@@ -113,7 +113,7 @@
     if (!vms || !vms.length) return el("p", "muted", "No VMs recorded on this datastore.");
     const rows = vms.map((vm) => el("tr", "", [
       el("td", "mono", vm.name || "-"),
-      el("td", "", chip(vm.sev || "ok", vm.sev === "critical" ? "Alert" : vm.sev === "warning" ? "Warn" : "OK")),
+      el("td", "", chip(vm.sev || "unknown", WORD[vm.sev] || WORD.unknown)),
       el("td", "mono", vm.state || "-"),
       el("td", "", vm.ha || "-"),
       el("td", "mono", vm.sizing || "-")

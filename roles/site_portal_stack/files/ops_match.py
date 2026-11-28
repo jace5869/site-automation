@@ -88,9 +88,8 @@ def _protocol_label(ds_type, is_san):
 
 
 def _lif_index(ontap_lifs):
-    """Build (cluster, svm) -> [ip] and svm -> [ip] indexes from ONTAP LIF records."""
+    """Build (cluster, svm) -> [ip] index from ONTAP LIF records (exact cluster + SVM)."""
     by_cl_svm = {}
-    by_svm = {}
     for item in ontap_lifs or ():
         if not isinstance(item, dict):
             continue
@@ -99,10 +98,8 @@ def _lif_index(ontap_lifs):
         cl = str(item.get("cluster") or "").strip()
         if not svm or not ip:
             continue
-        by_svm.setdefault(svm, []).append(ip)
-        if cl:
-            by_cl_svm.setdefault((cl, svm), []).append(ip)
-    return by_cl_svm, by_svm
+        by_cl_svm.setdefault((cl, svm), []).append(ip)
+    return by_cl_svm
 
 
 def match_datastore(ds, ontap_volumes, ontap_luns, ontap_lifs, resolve=None):
@@ -126,8 +123,8 @@ def match_datastore(ds, ontap_volumes, ontap_luns, ontap_lifs, resolve=None):
             return {"matched": False, "reason": "ONTAP volumes not read"}
         if ontap_lifs is None:
             return {"matched": False, "reason": "SVM data LIFs not read from ONTAP"}
-        by_cl_svm, by_svm = _lif_index(ontap_lifs)
-        if not by_svm:
+        by_cl_svm = _lif_index(ontap_lifs)
+        if not by_cl_svm:
             return {"matched": False, "reason": "SVM data LIFs not read from ONTAP"}
 
         j_hits = []
@@ -147,7 +144,7 @@ def match_datastore(ds, ontap_volumes, ontap_luns, ontap_lifs, resolve=None):
         for v in j_hits:
             cl = str(v.get("cluster") or "").strip()
             svm = str(v.get("svm") or "").strip()
-            lifs = by_cl_svm.get((cl, svm)) if (cl and (cl, svm) in by_cl_svm) else by_svm.get(svm, [])
+            lifs = by_cl_svm.get((cl, svm), [])
             hit_ip = next((ip for ip in lifs if ip.lower() in host_tokens), "")
             if hit_ip:
                 matched.append((v, hit_ip))
@@ -179,6 +176,9 @@ def match_datastore(ds, ontap_volumes, ontap_luns, ontap_lifs, resolve=None):
     if is_vmfs:
         if not extents:
             return {"matched": False, "reason": "VMFS extent NAA not read from vCenter"}
+        uniq_extents = set(extents)
+        if len(uniq_extents) > 1:
+            return {"matched": False, "reason": "Multi-extent VMFS spans %d LUNs" % len(uniq_extents)}
         netapp_ext = [e for e in extents if e.startswith(NETAPP_NAA)]
         if not netapp_ext:
             return {"matched": False, "reason": "Local or non-NetApp extent (non-NetApp NAA prefix)"}
@@ -204,19 +204,31 @@ def match_datastore(ds, ontap_volumes, ontap_luns, ontap_lifs, resolve=None):
             key = (str(l_.get("cluster") or ""), str(l_.get("svm") or ""), str(l_.get("volume") or ""), lname)
             uniq.setdefault(key, (ext, l_, lname))
         if len(uniq) > 1:
-            return {"matched": False, "reason": "Multi-extent VMFS spans multiple LUNs"}
+            return {"matched": False, "reason": "Ambiguous VMFS match (spans %d LUNs)" % len(uniq)}
         ext, l_, lname = next(iter(uniq.values()))
+        cl = str(l_.get("cluster") or "")
+        svm = str(l_.get("svm") or "")
+        vol = str(l_.get("volume") or "")
+        aggr = str(l_.get("aggr") or "")
+        if not aggr and ontap_volumes:
+            for v in ontap_volumes:
+                if not isinstance(v, dict):
+                    continue
+                if str(v.get("cluster") or "") == cl and str(v.get("svm") or "") == svm and str(v.get("volume") or v.get("name") or "") == vol:
+                    aggr = str(v.get("aggr") or "")
+                    if aggr:
+                        break
         ser = str(l_.get("serial") or naa_to_serial(ext) or "")
         return {
             "matched": True,
             "protocol": "VMFS",
             "is_san": True,
-            "cluster": str(l_.get("cluster") or ""),
+            "cluster": cl,
             "address": str(l_.get("address") or ""),
-            "svm": str(l_.get("svm") or ""),
-            "volume": str(l_.get("volume") or ""),
+            "svm": svm,
+            "volume": vol,
             "lun": lname,
-            "aggr": str(l_.get("aggr") or ""),
+            "aggr": aggr,
             "proof": "serial %s" % (ser or ext),
         }
 
@@ -246,31 +258,45 @@ def match_all(vc_datastores, ontap_volumes, ontap_luns, ontap_lifs, resolve=None
                 "hosts": list(ds.get("hosts") or []),
                 "proof": res["proof"],
             }
-            for k in (
-                (res["cluster"], res["svm"], res["volume"], res["lun"]),
-                (res["svm"], res["volume"], res["lun"]),
-            ):
-                vol_to_ds.setdefault(k, entry)
+            vol_to_ds.setdefault((res["cluster"], res["svm"], res["volume"], res["lun"]), entry)
     return ds_to_backing, vol_to_ds
 
 
-def collect_ontap_from_view(view):
+def collect_ontap_from_view(view, now=None, stale_s=600):
     """Extract live ONTAP volumes, LUNs, LIFs, aggregates, and feed status from collector view."""
     sources = (view or {}).get("sources") or {}
     on_srcs = [dict(s, key=k) for k, s in sources.items() if isinstance(s, dict) and s.get("kind") == "ontap"]
     if not on_srcs:
-        return None, None, None, {}, {"configured": False, "any_ok": False, "unread": []}
+        return None, None, None, {}, {"configured": False, "any_ok": False, "unread": [], "fresh_by_cluster": {}, "why_by_cluster": {}, "feeds": []}
     vols, luns, lifs = [], [], []
     aggr_pct = {}
     any_vols = any_luns = any_lifs = False
     unread = []
+    fresh_by_cluster = {}
+    why_by_cluster = {}
+    feeds = []
     for src in on_srcs:
         addr = str(src.get("name") or "")
+        at = src.get("at")
+        age = max(0, int(float(now) - float(at))) if (now is not None and at is not None) else None
         snap = src.get("snap") if isinstance(src.get("snap"), dict) else None
+        cl = str((snap or {}).get("cluster") or addr)
+        is_fresh = (src.get("state") == "ok" and bool(snap) and (now is None or (age is not None and age <= float(stale_s))))
+        fresh_by_cluster[cl] = "ok" if is_fresh else "stale"
+        feeds.append({
+            "name": addr, "kind": "ontap", "state": src.get("state") or "never",
+            "fresh": "ok" if is_fresh else "stale", "asof": at, "age": age, "age_text": _fmt_age(age),
+            "why": src.get("why") or "",
+        })
         if src.get("state") != "ok" or not snap:
-            unread.append("ONTAP %s: %s" % (addr, src.get("why") or "not read"))
+            why = src.get("why") or "not read"
+            why_by_cluster[cl] = "ONTAP %s %s" % (addr, why)
+            unread.append("ONTAP %s: %s" % (addr, why))
             continue
-        cl = str(snap.get("cluster") or addr)
+        if not is_fresh:
+            why_by_cluster[cl] = "ONTAP %s data stale (%s)" % (cl, _fmt_age(age))
+        else:
+            why_by_cluster[cl] = ""
         for a in snap.get("aggrs") or ():
             if not isinstance(a, dict) or not a.get("name"):
                 continue
@@ -278,17 +304,23 @@ def collect_ontap_from_view(view):
             if isinstance(sz, (int, float)) and sz > 0 and isinstance(used, (int, float)) and used >= 0:
                 pct = round(100.0 * float(used) / float(sz), 1)
                 aggr_pct[(cl, a["name"])] = pct
-                aggr_pct[a["name"]] = pct
+        vol_aggr = {}
         if isinstance(snap.get("volumes"), list):
             any_vols = True
             for v in snap["volumes"]:
                 if isinstance(v, dict):
-                    vols.append(dict(v, cluster=cl, address=addr, volume=v.get("name") or ""))
+                    vn = str(v.get("name") or "")
+                    svm = str(v.get("svm") or "")
+                    ag = str(v.get("aggr") or "")
+                    if svm and vn and ag:
+                        vol_aggr[(svm, vn)] = ag
+                    vols.append(dict(v, cluster=cl, address=addr, volume=vn))
         if isinstance(snap.get("luns"), list):
             any_luns = True
             for l_ in snap["luns"]:
                 if isinstance(l_, dict):
-                    luns.append(dict(l_, cluster=cl, address=addr))
+                    ag = str(l_.get("aggr") or "") or vol_aggr.get((str(l_.get("svm") or ""), str(l_.get("volume") or "")), "")
+                    luns.append(dict(l_, cluster=cl, address=addr, aggr=ag))
         if isinstance(snap.get("interfaces"), list):
             any_lifs = True
             for i in snap["interfaces"]:
@@ -299,7 +331,10 @@ def collect_ontap_from_view(view):
         luns if any_luns else None,
         lifs if any_lifs else None,
         aggr_pct,
-        {"configured": True, "any_ok": any_vols or any_luns, "unread": unread},
+        {
+            "configured": True, "any_ok": any_vols or any_luns, "unread": unread,
+            "fresh_by_cluster": fresh_by_cluster, "why_by_cluster": why_by_cluster, "feeds": feeds,
+        },
     )
 
 
@@ -342,12 +377,12 @@ def _site_of(name, pattern=""):
     return m.group(1).upper() if m and m.groups() and m.group(1) else ""
 
 
-def _build_nal_indexes(nal_shown):
-    """Index NetappLive.shown_model volumes and aggregates for Expand... lookup."""
+def _build_nal_indexes(nal_shown, default_aggr_max=97.0):
+    """Index NetappLive.shown_model volumes and aggregates for Expand... lookup (exact cluster only)."""
     by_vol = {}
     by_lun = {}
     aggrs = {}
-    aggr_max_pct = 97.0
+    aggr_max_pct = float(default_aggr_max)
     if not isinstance(nal_shown, dict):
         return by_vol, by_lun, aggrs, aggr_max_pct
     opts = ((nal_shown.get("run") or {}).get("opts") or {})
@@ -359,7 +394,6 @@ def _build_nal_indexes(nal_shown):
     for a in nal_shown.get("aggrs") or ():
         if isinstance(a, dict) and a.get("a"):
             aggrs[(str(a.get("c") or ""), str(a["a"]))] = a
-            aggrs[str(a["a"])] = a
     for v in nal_shown.get("volumes") or ():
         if not isinstance(v, dict):
             continue
@@ -369,45 +403,45 @@ def _build_nal_indexes(nal_shown):
         cl = str(v.get("c") or "")
         if lun:
             by_lun[(cl, svm, vol, lun)] = v
-            by_lun[(svm, vol, lun)] = v
         else:
             by_vol[(cl, svm, vol)] = v
-            by_vol[(svm, vol)] = v
     return by_vol, by_lun, aggrs, aggr_max_pct
 
 
-def _expand_for_match(backing, nal_by_vol, nal_by_lun, nal_aggrs, live_aggr_pct, aggr_max_pct, nal_msg="", expand_meta=None):
+def _expand_for_match(backing, nal_by_vol, nal_by_lun, nal_aggrs, live_aggr_pct, aggr_max_pct, nal_msg="", expand_meta=None, stale_why=""):
     """Compute Expand... button state for a matched or unmatched datastore."""
     if not backing or not backing.get("matched"):
         return {"enabled": False, "href": "", "why": "Not matched: %s" % ((backing or {}).get("reason") or "no NetApp match")}
+
+    if stale_why:
+        return {"enabled": False, "href": "", "why": stale_why}
+
+    if isinstance(expand_meta, dict) and not expand_meta.get("on"):
+        return {"enabled": False, "href": "", "why": expand_meta.get("why") or "Expand is disabled"}
 
     svm = backing["svm"]
     vol = backing["volume"]
     lun = backing.get("lun") or ""
     cl = backing.get("cluster") or ""
-    aggr = backing.get("aggr") or ""
 
-    # Check aggregate limit from live ONTAP first, then NetApp DB run
+    nal_v = nal_by_lun.get((cl, svm, vol, lun)) if lun else nal_by_vol.get((cl, svm, vol))
+    aggr = backing.get("aggr") or (str(nal_v.get("aggr") or "") if isinstance(nal_v, dict) else "")
+
+    # Check aggregate limit from live ONTAP first, then NetApp DB run (exact cluster + aggr only)
     ag_pct = live_aggr_pct.get((cl, aggr))
-    if ag_pct is None:
-        ag_pct = live_aggr_pct.get(aggr)
-    nal_ag = nal_aggrs.get((cl, aggr)) or nal_aggrs.get(aggr)
+    nal_ag = nal_aggrs.get((cl, aggr))
     if ag_pct is None and nal_ag is not None:
         ag_pct = nal_ag.get("pct")
+    if ag_pct is None and isinstance(nal_v, dict):
+        ag_pct = nal_v.get("aggr_pct")
     if ag_pct is not None and float(ag_pct) > aggr_max_pct:
         return {
             "enabled": False, "href": "",
             "why": "Aggregate %s at %.1f%% (> %g%% limit)" % (aggr, float(ag_pct), aggr_max_pct),
         }
 
-    nal_v = (
-        (nal_by_lun.get((cl, svm, vol, lun)) or nal_by_lun.get((svm, vol, lun))) if lun
-        else (nal_by_vol.get((cl, svm, vol)) or nal_by_vol.get((svm, vol)))
-    )
     if nal_v is None:
         why = nal_msg or "Volume not in latest NetApp - refresh volume list run"
-        if isinstance(expand_meta, dict) and expand_meta.get("why") and not expand_meta.get("on"):
-            why = expand_meta["why"]
         return {"enabled": False, "href": "", "why": why}
 
     xs = nal_v.get("x") or []
@@ -428,8 +462,8 @@ def build_esxi_operations(view, wall_m, nal_shown, opts, now, zone="UTC", enclav
     vc_srcs = sorted([dict(s, key=k) for k, s in sources.items() if isinstance(s, dict) and s.get("kind") == "vcenter"],
                      key=lambda s: str(s.get("name") or ""))
 
-    on_vols, on_luns, on_lifs, live_aggr_pct, on_status = collect_ontap_from_view(view)
-    nal_by_vol, nal_by_lun, nal_aggrs, aggr_max_pct = _build_nal_indexes(nal_shown)
+    on_vols, on_luns, on_lifs, live_aggr_pct, on_status = collect_ontap_from_view(view, now=now, stale_s=stale_s)
+    nal_by_vol, nal_by_lun, nal_aggrs, aggr_max_pct = _build_nal_indexes(nal_shown, default_aggr_max=float(o.get("aggr_crit", 97.0)))
 
     # Index wall_m alerts/conditions/esxi outage data
     esxi_card = ((wall_m or {}).get("cards") or {}).get("esxi") or {}
@@ -441,7 +475,7 @@ def build_esxi_operations(view, wall_m, nal_shown, opts, now, zone="UTC", enclav
         if hn:
             conds_by_host.setdefault(hn, []).append(c)
 
-    feeds_out = []
+    feeds_out = list(on_status.get("feeds") or ())
     errors = []
     hosts_out = []
     all_ds_objs = []
@@ -544,10 +578,22 @@ def build_esxi_operations(view, wall_m, nal_shown, opts, now, zone="UTC", enclav
                     dsev = "ok"
 
                 backing = ds_backing.get(dname) or {"matched": False, "reason": "Not matched"}
-                exp = _expand_for_match(backing, nal_by_vol, nal_by_lun, nal_aggrs, live_aggr_pct, aggr_max_pct, nal_msg=nal_msg, expand_meta=expand_meta)
+                if fresh != "ok":
+                    stale_why = "vCenter feed stale (%s)" % _fmt_age(age)
+                elif backing.get("matched"):
+                    b_cl = backing.get("cluster") or ""
+                    stale_why = (on_status.get("why_by_cluster") or {}).get(b_cl) or (
+                        "ONTAP feed stale" if (on_status.get("fresh_by_cluster") or {}).get(b_cl, "stale") != "ok" else ""
+                    )
+                else:
+                    stale_why = ""
+                exp = _expand_for_match(
+                    backing, nal_by_vol, nal_by_lun, nal_aggrs, live_aggr_pct, aggr_max_pct,
+                    nal_msg=nal_msg, expand_meta=expand_meta, stale_why=stale_why,
+                )
                 if backing.get("matched"):
                     ag = backing.get("aggr") or ""
-                    ag_p = live_aggr_pct.get((backing.get("cluster") or "", ag)) or live_aggr_pct.get(ag)
+                    ag_p = live_aggr_pct.get((backing.get("cluster") or "", ag))
                     if ag_p is not None:
                         backing = dict(backing, aggr_pct=ag_p)
 
@@ -560,11 +606,15 @@ def build_esxi_operations(view, wall_m, nal_shown, opts, now, zone="UTC", enclav
                     vconn = str(vm.get("conn") or "")
                     vpow = str(vm.get("power") or "")
                     hb = str(vm.get("heartbeat") or "")
-                    if vconn in ("disconnected", "inaccessible", "orphaned") or (vpow == "poweredOn" and hb == "red"):
+                    if fresh == "stale" or not vconn or not vpow:
+                        vsev = "unknown"
+                    elif vconn in ("disconnected", "inaccessible", "orphaned") or (vpow == "poweredOn" and hb == "red"):
                         vsev = "critical"
                         down_vms += 1
                     elif hb == "yellow":
                         vsev = "warning"
+                    elif vconn != "connected":
+                        vsev = "unknown"
                     else:
                         vsev = "ok"
                     ha_str = "HA protected" if vm.get("das_protected") else "Not HA protected"
@@ -613,6 +663,8 @@ def build_esxi_operations(view, wall_m, nal_shown, opts, now, zone="UTC", enclav
                 hsev = "critical"
             elif maint or any(a["sev"] == "warning" for a in alarms) or any(d["sev"] == "warning" for d in ds_rows) or (cpu_pct is not None and cpu_pct >= 90) or (mem_pct is not None and mem_pct >= 90):
                 hsev = "warning"
+            elif state != "connected" or h.get("maint") is None:
+                hsev = "unknown"
             else:
                 hsev = "ok"
 
@@ -629,6 +681,8 @@ def build_esxi_operations(view, wall_m, nal_shown, opts, now, zone="UTC", enclav
                     break
             if not worst_parts and alarms:
                 worst_parts.append(alarms[0]["title"])
+            if not worst_parts and hsev == "unknown":
+                worst_parts.append("Host state not read")
             if not worst_parts:
                 worst_parts.append("Connected · %s CPU · %s Mem · 0 alarms" % (
                     ("%.0f%%" % cpu_pct) if cpu_pct is not None else "—",

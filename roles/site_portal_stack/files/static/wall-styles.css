@@ -6,7 +6,7 @@ html.screen body[data-page="wall"]{overflow:hidden}
 /* six styles: the header wraps to a second row before it would ever cover a control (1280 px) */
 .hdr-in{flex-wrap:wrap;row-gap:6px;padding-top:4px;padding-bottom:4px}
 .htools{flex-wrap:wrap;row-gap:6px}
-html.screen #stage{overflow:hidden;position:relative;flex:none}
+html.screen #stage{overflow:hidden;position:relative;flex:none;width:100%}
 /* kiosk: the wall's controls stay out of the board's clock - shown on a pointer or a key (Esc leaves kiosk); the board itself says
    what rotates and how often */
 html.screen body.kiosk .hdr{position:fixed;top:6px;right:8px;z-index:70;background:none;border:0;backdrop-filter:none;opacity:0;transition:opacity .2s}
@@ -358,8 +358,8 @@ html.moves .mx-grid .t.flip .face{transform:rotateX(90deg);transform-origin:50% 
 .dsc .share img{width:100%;border:1px solid var(--edge);border-radius:6px;display:block}
 @media (max-width:900px){.dsc .share .shg{grid-template-columns:minmax(0,1fr)}}
 @media (prefers-reduced-motion:reduce){html:not(.motion-always) .mx-grid .face,html:not(.motion-always) .mx-grid .back{transition:none!important}}
-/* 1.144.0: fix Metro horizontal/vertical overflow at 1280x800 and 1920x1080 */
-.wx-metro,.mx-hd,.mx-main,.mx-grid,.mx-grid .t,.mx-now,.mx-cap,.mx-cap .bb{min-width:0;max-width:100%;overflow:hidden}
+/* 1.144.0: fix Metro horizontal/vertical overflow at 1280x800 and 1920x1080 without clamping .wx-metro scale width */
+.mx-hd,.mx-main,.mx-grid,.mx-grid .t,.mx-now,.mx-cap,.mx-cap .bb{min-width:0;max-width:100%;overflow:hidden}
 .mx-grid .big,.mx-grid .nm,.mx-hd .t,.mx-now .wt,.mx-now .d{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .mx-grid .t.crit .big{font-size:88px}
 .mx-grid .t.crit .word{font-size:46px}
@@ -371,4 +371,7 @@ html.moves .mx-grid .t.flip .face{transform:rotateX(90deg);transform-origin:50% 
   .mx-grid .t{padding:12px 14px}
   .mx-grid .t.crit .big{font-size:74px}
   .mx-grid .t.crit .word{font-size:38px}
+  .mx-grid .t.warn .big{font-size:36px}
+  .mx-grid .t.warn .wb{padding:8px 0}
+  .mx-grid .t.warn .word{font-size:26px}
 }

@@ -7362,7 +7362,7 @@ class NetappLive(object):
             elif vc_any:
                 used_by_state = "no live ONTAP"
         aggr_crit = float((getattr(self.cfg, "wall_opts", None) or {}).get("aggr_crit", 97.0))
-        db_aggr_pct = {str(a.get("a") or ""): float(a["pct"]) for a in (m.get("aggrs") or ())
+        db_aggr_pct = {(str(a.get("c") or ""), str(a.get("a") or "")): float(a["pct"]) for a in (m.get("aggrs") or ())
                        if isinstance(a, dict) and a.get("a") and isinstance(a.get("pct"), (int, float))}
         vols = []
         for v in m.get("volumes") or []:
@@ -7371,15 +7371,13 @@ class NetappLive(object):
             svm = str(v.get("svm") or "")
             vol = str(v.get("v") or "")
             lun = str(v.get("lun") or "").rsplit("/", 1)[-1]
-            ub_raw = vol_used_by.get((str(v.get("c") or ""), svm, vol, lun)) or vol_used_by.get((svm, vol, lun))
+            ub_raw = vol_used_by.get((str(v.get("c") or ""), svm, vol, lun))
             v["used_by"] = [dict(ub_raw, datastore=ub_raw["ds"])] if isinstance(ub_raw, dict) and ub_raw.get("ds") else []
             v["used_by_state"] = used_by_state
             ag_name = str(v.get("aggr") or "")
             ag_pct = live_aggr_pct.get((str(v.get("c") or ""), ag_name))
             if ag_pct is None:
-                ag_pct = live_aggr_pct.get(ag_name)
-            if ag_pct is None:
-                ag_pct = db_aggr_pct.get(ag_name)
+                ag_pct = db_aggr_pct.get((str(v.get("c") or ""), ag_name))
             v["aggr_pct"] = ag_pct
             if ag_pct is not None and float(ag_pct) > aggr_crit:
                 v["off"] = "Aggregate %s at %.1f%% (> %g%% limit)" % (ag_name or "aggregate", float(ag_pct), aggr_crit)
@@ -8239,7 +8237,7 @@ def make_handler(cfg, portal, static_dir, wall=None):
                         nal_msg = stale or ("No NetApp - refresh volume list run yet" if (m and m.get("empty")) else
                                             ("Reading the report database…" if (reading or not read_at) else netapp_live.DB_ERROR))
                 doc = ops_match.build_esxi_operations(
-                    view, wall_m, nal_shown, cfg.wall_opts, time.time(),
+                    view, wall_m, nal_shown, getattr(cfg, "wall_opts", None) or {}, time.time(),
                     zone=getattr(cfg, "tz_name", "") or "UTC",
                     enclave=getattr(cfg, "wall_enclave", ""),
                     expand_meta=ex_meta, nal_msg=nal_msg,

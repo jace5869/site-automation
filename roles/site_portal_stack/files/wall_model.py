@@ -1510,11 +1510,11 @@ def build(view, nm, nm_asof, opts, tracker, now, enclave="", title="", nm_why=""
 
 
 LIGHTS_SERVICES = (
-    {"id": "storage", "name": "Storage (NetApp)", "view": "capacity"},
-    {"id": "vmware", "name": "VMware / ESXi", "view": "vmware"},
-    {"id": "network", "name": "Network (WAN/Switch)", "view": "health"},
-    {"id": "ad", "name": "Active Directory", "view": "health"},
-    {"id": "monitor", "name": "Ops monitor", "view": "monitor"},
+    {"id": "storage", "name": "Storage & Capacity", "sub": "ONTAP & DS", "view": "capacity"},
+    {"id": "vmware", "name": "VMware / ESXi", "sub": "vCenter & hosts", "view": "vmware"},
+    {"id": "network", "name": "Network & WAN", "sub": "Switches & MPLS", "view": "health"},
+    {"id": "ad", "name": "Active Directory", "sub": "DCs & repl", "view": "health"},
+    {"id": "monitor", "name": "Ops monitor", "sub": "Fleet nodes", "view": "monitor"},
 )
 
 
@@ -1544,6 +1544,20 @@ def _node_site(name, o):
     return m.group(1).upper() if m else ""
 
 
+def _svc_cond_match(c, sid_key):
+    """Match an open wall condition to a Lights grid service row."""
+    area = str(c.get("area") or "")
+    cid = str(c.get("id") or "")
+    kind = str(c.get("kind") or "")
+    if sid_key == "network":
+        return area == "network" or (area == "health" and (cid.startswith("net:") or kind.startswith("net_")))
+    if sid_key == "ad":
+        return area == "ad" or (area == "health" and (cid.startswith("ad:") or kind.startswith("ad_")))
+    if sid_key == "monitor":
+        return area == "monitor" or kind.startswith("fleet")
+    return area == sid_key
+
+
 def build_lights_grid(result, fleet, health, o, now):
     """1.144.0: Build real Service x Site status-light matrix for ANCC Lights view."""
     feeds = result.get("feeds") or {}
@@ -1565,7 +1579,17 @@ def build_lights_grid(result, fleet, health, o, now):
                 if sid and sid not in site_map:
                     site_map[sid] = place_of(sid, o)
     sites = [{"id": k, "place": v} for k, v in sorted(site_map.items())]
-    vm_sites = {(h.get("site") or "") for h in ((result.get("vmware") or {}).get("hosts") or []) if h.get("site")}
+    vm_hosts = (result.get("vmware") or {}).get("hosts") or []
+    vm_sites = {(h.get("site") or "") for h in vm_hosts if h.get("site")}
+    vm_hosts_by_site = collections.defaultdict(list)
+    for h in vm_hosts:
+        if h.get("site"):
+            vm_hosts_by_site[str(h["site"]).upper()].append(h)
+    ds_by_site = collections.defaultdict(list)
+    for d in ((result.get("storage") or {}).get("ds") or []):
+        dsid = str(d.get("site") or _node_site(d.get("n") or "", o) or "").upper()
+        if dsid and isinstance(d.get("v"), (int, float)):
+            ds_by_site[dsid].append(float(d["v"]))
     fleet_sites = collections.defaultdict(list)
     if isinstance(fleet, dict):
         for r in (fleet.get("nodes") or []):
@@ -1582,11 +1606,12 @@ def build_lights_grid(result, fleet, health, o, now):
         "ad": ["ad:db"] if "ad:db" in feeds else [],
         "monitor": ["sw:fleet"] if "sw:fleet" in feeds else [],
     }
+    health_incomplete = bool(isinstance(health, dict) and (health.get("incomplete") or []))
     area_complete = {
         "storage": bool((areas_by.get("storage") or {}).get("complete")) and all(k in feeds for k in ((areas_by.get("storage") or {}).get("feeds") or [])),
         "vmware": bool((areas_by.get("vmware") or {}).get("complete")) and all(k in feeds for k in ((areas_by.get("vmware") or {}).get("feeds") or [])),
-        "network": bool(isinstance(health, dict) and not (health.get("incomplete") or [])),
-        "ad": bool(isinstance(health, dict) and ("ad:db" in feeds)),
+        "network": bool(isinstance(health, dict) and ("sw:health" in feeds) and not health_incomplete),
+        "ad": bool(isinstance(health, dict) and ("ad:db" in feeds) and not health_incomplete),
         "monitor": bool(isinstance(fleet, dict) and fleet.get("complete", False)),
     }
     rows = []
@@ -1598,36 +1623,77 @@ def build_lights_grid(result, fleet, health, o, now):
         crit_n = warn_n = stale_n = ok_n = 0
         for s in sites:
             site_id = s["id"]
-            rel = [c for c in conds if (c.get("area") == sid_key or (sid_key == "monitor" and str(c.get("kind") or "").startswith("fleet")))
-                   and ((c.get("site") or "") == site_id or (not c.get("site") and _node_site(c.get("obj") or "", o) == site_id))]
+            site_up = site_id.upper()
+            rel = [c for c in conds if _svc_cond_match(c, sid_key)
+                   and (str(c.get("site") or "").upper() == site_up or (not c.get("site") and _node_site(c.get("obj") or "", o) == site_up))]
             crits = [c for c in rel if c.get("sev") == "crit"]
             warns = [c for c in rel if c.get("sev") == "warn"]
-            if sid_key == "monitor" and not rel and site_id in fleet_sites:
-                fdowns = [r for r in fleet_sites[site_id] if r[18] == "down"]
-                fwarns = [r for r in fleet_sites[site_id] if r[18] == "warn"]
-                if fdowns:
-                    crits = [{"t": "%d node(s) down (%s)" % (len(fdowns), ", ".join(r[1] for r in fdowns[:3]))}]
-                elif fwarns:
-                    warns = [{"t": "%d node(s) warning (%s)" % (len(fwarns), ", ".join(r[1] for r in fwarns[:3]))}]
+            total_n = up_n = 0
+            if sid_key == "vmware":
+                vh = vm_hosts_by_site.get(site_up, [])
+                total_n = len(vh)
+                up_n = sum(1 for h in vh if h.get("st") != "crit")
+            elif sid_key == "monitor":
+                fr = fleet_sites.get(site_id, [])
+                total_n = len(fr)
+                up_n = sum(1 for r in fr if r[18] != "down")
+                if not rel and fr:
+                    fdowns = [r for r in fr if r[18] == "down"]
+                    fwarns = [r for r in fr if r[18] == "warn"]
+                    if fdowns:
+                        crits = [{"t": "%d node(s) down (%s)" % (len(fdowns), ", ".join(r[1] for r in fdowns[:3]))}]
+                    elif fwarns:
+                        warns = [{"t": "%d node(s) warning (%s)" % (len(fwarns), ", ".join(r[1] for r in fwarns[:3]))}]
+            open_ref = ("c:" + str(crits[0]["id"])) if (crits and crits[0].get("id")) else (("c:" + str(warns[0]["id"])) if (warns and warns[0].get("id")) else "")
             if crits:
-                st, text, detail = "crit", "%d crit" % len(crits), str(crits[0].get("t") or "")
+                st, detail = "crit", str(crits[0].get("t") or "")
                 crit_n += 1
             elif warns:
-                st, text, detail = "warn", "%d warn" % len(warns), str(warns[0].get("t") or "")
+                st, detail = "warn", str(warns[0].get("t") or "")
                 warn_n += 1
             elif fv != "ok" or not complete or any(c.get("last_known") for c in rel):
-                st, text, detail = "stale", "not read", (fwhy or "not read")
+                st, detail = "stale", (fwhy or "not read")
                 stale_n += 1
             elif sid_key == "vmware" and vm_sites and site_id not in vm_sites:
-                st, text, detail = "off", "-", "no ESXi host at site"
+                st, detail = "off", "no ESXi host at site"
             else:
-                st, text, detail = "ok", "OK", "current"
+                st, detail = "ok", "current"
                 ok_n += 1
-            cells[site_id] = {"state": st, "label": text, "detail": detail, "count": len(crits) + len(warns)}
+
+            site_max_pct = max(ds_by_site.get(site_up, []), default=None)
+            if st == "stale":
+                ratio = ("?/%d" % total_n) if total_n else "?"
+                note = fwhy or "not read"
+            elif st == "off":
+                ratio, note = "-", "no hosts"
+            elif sid_key in ("vmware", "monitor") and total_n:
+                ratio = "%d/%d" % (up_n, total_n)
+                note = str((crits or warns)[0].get("obj") or (crits or warns)[0].get("t") or "") if (crits or warns) else "all up"
+            elif sid_key == "storage" and site_max_pct is not None:
+                ratio = "%.0f%%" % site_max_pct
+                note = str((crits or warns)[0].get("obj") or (crits or warns)[0].get("t") or "") if (crits or warns) else "within limit"
+            elif crits:
+                ratio = "%d crit" % len(crits)
+                note = str(crits[0].get("obj") or crits[0].get("t") or "")
+            elif warns:
+                ratio = "%d warn" % len(warns)
+                note = str(warns[0].get("obj") or warns[0].get("t") or "")
+            else:
+                ratio, note = "OK", "all ok"
+
+            cells[site_id] = {
+                "state": st, "label": ratio, "ratio": ratio, "note": note, "detail": detail,
+                "count": len(crits) + len(warns), "open_ref": open_ref,
+                "counts": {"crit": len(crits), "warn": len(warns), "total": total_n, "up": up_n},
+            }
         row_state = "crit" if crit_n else "warn" if warn_n else "stale" if (stale_n or fv != "ok" or not complete) else ("ok" if ok_n else "stale")
-        rows.append({"id": sid_key, "name": svc["name"], "view": svc["view"], "state": row_state,
+        rows.append({"id": sid_key, "name": svc["name"], "sub": svc.get("sub") or "", "view": svc["view"], "state": row_state,
                      "feed_state": fv, "why": fwhy, "cells": cells,
                      "counts": {"crit": crit_n, "warn": warn_n, "stale": stale_n, "ok": ok_n}})
+    for s in sites:
+        sid = s["id"]
+        cstates = [r["cells"][sid]["state"] for r in rows if sid in r["cells"] and r["cells"][sid]["state"] != "off"]
+        s["status"] = "crit" if "crit" in cstates else "warn" if "warn" in cstates else "stale" if ("stale" in cstates or not cstates) else "ok"
     return {"services": rows, "sites": sites}
 
 
@@ -1635,28 +1701,51 @@ def build_down_summary(result, fleet, health, now):
     """1.144.0: Combine all currently down nodes + ESXi affected VMs for persistent ANCC 'Report nodes down (n)' button."""
     esxi_hosts = ((result.get("cards") or {}).get("esxi") or {}).get("hosts") or []
     esxi_by_name = {}
+    esxi_by_ip = {}
     for h in esxi_hosts:
         nm = str(h.get("name") or "").strip().casefold()
+        ip_k = str(h.get("ip") or "").strip().casefold()
         if nm:
             esxi_by_name[nm] = h
-            esxi_by_name[nm.split(".", 1)[0]] = h
-    nodes_out, seen = [], set()
+        if ip_k:
+            esxi_by_ip[ip_k] = h
+    nodes_out, seen_names, seen_ips = [], set(), set()
+
+    def _mark_seen(name_str, ip_str=""):
+        nk = str(name_str or "").strip().casefold()
+        ik = str(ip_str or "").strip().casefold()
+        if nk:
+            seen_names.add(nk)
+        if ik:
+            seen_ips.add(ik)
+
+    def _is_seen(name_str, ip_str=""):
+        nk = str(name_str or "").strip().casefold()
+        ik = str(ip_str or "").strip().casefold()
+        return (nk and nk in seen_names) or (ik and ik in seen_ips)
+
     if isinstance(fleet, dict):
         gnames = fleet.get("groups") or []
         for r in (fleet.get("nodes") or []):
             if not isinstance(r, (list, tuple)) or len(r) < 19 or "v" in str(r[12]) or r[18] != "down":
                 continue
             name = str(r[1] or "")
+            ip_s = str(r[2] or "")
             key = name.strip().casefold()
-            short_key = key.split(".", 1)[0]
-            seen.add(key)
-            seen.add(short_key)
+            ip_k = ip_s.strip().casefold()
+            eh = esxi_by_name.get(key) or (esxi_by_ip.get(ip_k) if ip_k else None)
+            eh_name = str(eh.get("name") or "") if eh else ""
+            eh_ip = str(eh.get("ip") or "") if eh else ""
+            if _is_seen(name, ip_s) or (eh and _is_seen(eh_name, eh_ip)):
+                continue
+            _mark_seen(name, ip_s)
+            if eh:
+                _mark_seen(eh_name, eh_ip)
             gi = r[0]
             gname = gnames[gi][0] if isinstance(gi, int) and 0 <= gi < len(gnames) and gnames[gi][1] in ("g", "c") else ""
-            eh = esxi_by_name.get(key) or esxi_by_name.get(short_key)
             vms = list(eh.get("vms") or []) if eh else []
             nodes_out.append({
-                "name": name, "ip": str(r[2] or (eh.get("ip") if eh else "") or ""),
+                "name": name, "ip": ip_s or eh_ip,
                 "svc": gname or (eh.get("svc") if eh else "") or "",
                 "site": (eh.get("site") if eh else "") or "",
                 "since": r[6] or (eh.get("since") if eh else None),
@@ -1667,14 +1756,13 @@ def build_down_summary(result, fleet, health, now):
             })
     for h in esxi_hosts:
         name = str(h.get("name") or "")
-        key = name.strip().casefold()
-        if key in seen or key.split(".", 1)[0] in seen:
+        ip_s = str(h.get("ip") or "")
+        if _is_seen(name, ip_s):
             continue
-        seen.add(key)
-        seen.add(key.split(".", 1)[0])
+        _mark_seen(name, ip_s)
         vms = list(h.get("vms") or [])
         nodes_out.append({
-            "name": name, "ip": str(h.get("ip") or ""), "svc": h.get("svc") or "ESXi",
+            "name": name, "ip": ip_s, "svc": h.get("svc") or "ESXi",
             "site": h.get("site") or "", "since": h.get("since"), "kind": "esxi",
             "affected_vms": [{"name": v.get("name") or "", "power": v.get("power") or "",
                               "ha_restarted": bool(v.get("ha_restarted")), "ha_host": v.get("ha_host") or ""}
@@ -1684,13 +1772,22 @@ def build_down_summary(result, fleet, health, now):
         if not isinstance(c, dict) or c.get("end") is not None:
             continue
         cid = str(c.get("id") or "")
+        kind = str(c.get("kind") or "")
         if cid.startswith("net:down:"):
-            name = str(c.get("obj") or cid)
-            key = name.strip().casefold()
-            if key not in seen and key.split(".", 1)[0] not in seen:
-                seen.add(key)
-                nodes_out.append({"name": name, "ip": "", "svc": "Network", "site": c.get("site") or "",
-                                  "since": c.get("start"), "kind": "node", "affected_vms": []})
+            svc = "Network"
+            name = str(c.get("obj") or cid).strip()
+        elif cid.startswith("ad:dc:"):
+            svc = "Active Directory"
+            name = str(c.get("obj") or cid).strip()
+        elif kind == "node" or cid.startswith("node:"):
+            svc = "Storage"
+            name = str(c.get("obj_name") or c.get("cluster") or cid.split(":", 1)[-1]).strip()
+        else:
+            continue
+        if name and not _is_seen(name):
+            _mark_seen(name)
+            nodes_out.append({"name": name, "ip": "", "svc": svc, "site": c.get("site") or "",
+                              "since": c.get("start"), "kind": "node", "affected_vms": []})
     total_vms = sum(len(n["affected_vms"]) for n in nodes_out)
     return {"count": len(nodes_out), "vms_affected": total_vms, "nodes": nodes_out}
 

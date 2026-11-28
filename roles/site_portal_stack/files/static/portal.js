@@ -2113,10 +2113,18 @@ function portalNavDropdowns() {
       });
     }
     if (trig && menu) {
+      const findByAttr = (attr, val) => {
+        if (!val) return null;
+        const items = menu.querySelectorAll("[" + attr + "]");
+        for (let i = 0; i < items.length; i++) {
+          if (items[i].getAttribute(attr) === val) return items[i];
+        }
+        return null;
+      };
       let rem = "";
       try { rem = localStorage.getItem(kind === "ancc" ? KEY_ANCC : KEY_OPS) || ""; } catch (e) {}
       if (rem) {
-        const target = menu.querySelector(kind === "ancc" ? '[data-ancc-view="' + rem + '"]' : '[data-ops-view="' + rem + '"]');
+        const target = findByAttr(kind === "ancc" ? "data-ancc-view" : "data-ops-view", rem);
         if (target && !dd.classList.contains("is-cur")) trig.setAttribute("href", target.getAttribute("href"));
       }
       if (kind === "ancc") {
@@ -2127,9 +2135,9 @@ function portalNavDropdowns() {
         else if (page === "netmap") curView = "netmap";
         else if (page === "wall") curView = qs.get("view") || qs.get("style") || rem || "";
         if (curView) {
-          const item = menu.querySelector('[data-ancc-view="' + curView + '"]');
+          const item = findByAttr("data-ancc-view", curView);
           if (item) item.classList.add("is-cur");
-          try { if (qs.get("view") || page === "sitemap" || page === "netmap") localStorage.setItem(KEY_ANCC, curView); } catch (e) {}
+          try { if (item && (qs.get("view") || page === "sitemap" || page === "netmap")) localStorage.setItem(KEY_ANCC, curView); } catch (e) {}
         }
       } else if (kind === "ops") {
         const page = document.body.dataset.page || "";

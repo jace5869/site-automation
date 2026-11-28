@@ -713,6 +713,12 @@ class OntapSource(object):
             return st
 
         rows = lambda k, fn: None if got.get(k) is None else [fn(r) for r in got[k]]    # noqa: E731
+        vol_aggr = {}
+        for v in (got.get("volumes") or ()):
+            if isinstance(v, dict):
+                v_aggr = ((v.get("aggregates") or [{}])[0] or {}).get("name", "") if v.get("aggregates") else ""
+                if v_aggr:
+                    vol_aggr[(_g(v, "svm.name", "") or "", v.get("name") or "")] = v_aggr
         return {
             "cluster": c.get("name") or self.address, "version": _g(c, "version.full", "") or "", "failed": failed,
             "nodes": None if nodes is None else [{"name": n.get("name") or "", "state": txt(n.get("state")),
@@ -730,7 +736,9 @@ class OntapSource(object):
                                                   "snap_reserve": _int(_g(v, "space.snapshot.reserve_size"), None),
                                                   "snap_used": _int(_g(v, "space.snapshot.used"), None)}),
             "luns": rows("luns", lambda x: {"path": x.get("name") or "", "name": (x.get("name") or "").rsplit("/", 1)[-1], "svm": _g(x, "svm.name", "") or "",
-                                            "volume": _g(x, "location.volume.name", "") or "", "serial": str(x.get("serial_number") or ""),
+                                            "volume": _g(x, "location.volume.name", "") or "",
+                                            "aggr": vol_aggr.get((_g(x, "svm.name", "") or "", _g(x, "location.volume.name", "") or ""), ""),
+                                            "serial": str(x.get("serial_number") or ""),
                                             "size": _int(_g(x, "space.size"), None),
                                             "used": _int(_g(x, "space.used"), None), "state": lun_state(x)}),
             "interfaces": None if got.get("interfaces") is None else [{"svm": _g(i, "svm.name", "") or "", "ip": _g(i, "ip.address", "") or ""}

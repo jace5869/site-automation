@@ -471,7 +471,7 @@
   }
   function updateCockpitUi() {
     if (!cockpitBar) return;
-    var show = COCKPIT.on && S.view === "cockpit" && !QS.get("style");
+    var show = COCKPIT.on && S.view === "cockpit" && !QS.get("style") && !SCREEN[S.style];
     if (show) cockpitBar.removeAttribute("hidden"); else { cockpitBar.setAttribute("hidden", ""); return; }
     var seq = cockpitSeq();
     var curId = seq[COCKPIT.idx % seq.length];
@@ -574,7 +574,7 @@
     } else if (monArea()) window.SAWallFleet.render(API, stage);
     else if (healthArea()) window.SAWallHealth.render(API, stage);
     else RENDER[S.style](stage);
-    if (screenOn()) fitScreen();
+    if (screenOn()) { fitScreen(); if (window.requestAnimationFrame) requestAnimationFrame(function () { if (screenOn()) fitScreen(); }); }
     if (UNREACH) stage.insertBefore(h("div", "unreach", [lamp("stale"), h("b", "", ["Portal not reachable"]),
       " since " + hms(UNREACH_SINCE) + " - every value below is the last known one and not current. The page keeps trying every " + ((W && W.poll) || 30) + " s."],
       {role: "alert"}), stage.firstChild);
@@ -593,7 +593,7 @@
   function screenOn() { return S.area !== "watch" && !healthArea() && (!!SCREEN[S.style] || monArea()); }
   function monArea() { return S.area === "monitor" && fleetRenderer(); }   // only with the monitor on (its script loaded)
   function healthArea() { return S.area === "health" && healthRenderer(); } // 1.138.0: Network & AD health area
-  function setStyle(st, user) { if (STYLES.indexOf(st) < 0) return; S.style = st; if (user) sset(K_STYLE, st); closePops(); render(); }
+  function setStyle(st, user) { if (STYLES.indexOf(st) < 0) return; S.style = st; if (user) { sset(K_STYLE, st); if (SCREEN[st]) COCKPIT.on = false; } closePops(); render(); }
   function closePops() { ["#ddArea", "#ddRot"].forEach(function (sel) { var d = $(sel); if (d) { d.classList.remove("open"); d.querySelector("button").setAttribute("aria-expanded", "false"); } }); }
   function togglePop(sel) { var d = $(sel), o = !d.classList.contains("open"); closePops(); if (o) { d.classList.add("open"); d.querySelector("button").setAttribute("aria-expanded", "true"); } }
   function setKiosk(on, user) {
@@ -1557,76 +1557,148 @@
     return [];
   }
   function lOverview() {
-    var list = areaList(), out = [];
-    out.push(h("div", "whead", [h("h1", "", [W.title, h("small", "", ["Overview"])]), h("div", "meta", [h("span", "", [W.enclave || ""])])]));
-    var crit = nowList(null).filter(function (i) { return i.sev === "crit"; });
-    if (crit.length) {
-      var c = crit[0];
-      out.push(h("a", "lban", [lamp("crit"), h("div", "", [h("b", "", ["Critical now "]), h("span", "bt", [c.t + " · since " + hm(c.since) + " (" + dur(NOW() - c.since) + ")" + (crit.length > 1 ? " · +" + (crit.length - 1) + " more critical" : "")])]),
-        h("span", "go", ["Details ›"])], {tabindex: "0", role: "button", "data-d": "c:" + c.id}));
-    }
+    var out = [];
+    var legDot = function (cls, ic) { return h("span", "ancc-leg-dot " + cls, [icon(ic)], {"aria-hidden": "true"}); };
+    var feedKeys = Object.keys(W.feeds || {}).filter(function (k) { return k !== "netapp-run"; });
+    var ageChips = feedKeys.slice(0, 6).map(function (k) {
+      var f = feed(k), fst = UNREACH ? "stale" : feedFresh(k);
+      var ageTxt = f && f.asof ? ago(ageS(f.asof)).replace(" ago", "") : "never";
+      var nm = (f && f.name ? f.name : k).replace(/^(SolarWinds|vCenter|ONTAP)\s+/i, "$1 ").split(".")[0];
+      return h("button", "ancc-age-chip" + (fst === "stale" ? " stale" : fst === "late" ? " late" : ""), [
+        h("span", "", [nm + " "]),
+        h("b", "", [fst === "stale" ? (ageTxt === "never" ? "STALE" : ageTxt + " STALE") : fst === "late" ? ageTxt + " LATE" : ageTxt])
+      ], {type: "button", "data-d": "feed:" + k, title: (f && f.name ? f.name : k) + " · " + WORD[fst === "late" ? "warn" : fst]});
+    });
+    out.push(h("div", "ancc-lights-top", [
+      h("div", "ancc-lights-legend", [
+        h("span", "ancc-leg-item", [legDot("l-ok", LAMP_IC.ok), "OK (current)"]),
+        h("span", "ancc-leg-item", [legDot("l-warn", LAMP_IC.warn), "Warning"]),
+        h("span", "ancc-leg-item", [legDot("l-crit", LAMP_IC.crit), "Critical / down"]),
+        h("span", "ancc-leg-item", [legDot("l-stale", LAMP_IC.stale), "Not current (never green)"])
+      ]),
+      h("div", "ancc-lights-ages", ageChips)
+    ]));
+
     var lg = W && W.lights_grid;
-    if (lg && Array.isArray(lg.services) && lg.services.length) {
-      var gSites = lg.sites || [];
-      var tblHead = h("tr", "", [h("th", "", ["Service"])].concat(gSites.map(function (st) {
-        return h("th", "scol", [st.id], {title: st.place || st.id});
-      })).concat([h("th", "scol", ["Overall"])]));
-      var svcLiveOk = function (sid) {
-        if (sid === "storage" || sid === "vmware" || sid === "monitor") return areaState(sid) !== "stale" && areaState(sid) !== "off";
-        var fk = sid === "network" ? "sw:health" : sid === "ad" ? "ad:db" : "";
-        return fk ? feedFresh(fk) === "ok" : false;
-      };
-      var tblRows = lg.services.map(function (svc) {
-        var rCells = [h("th", "", [svc.name])];
-        var liveOk = svcLiveOk(svc.id);
-        gSites.forEach(function (st) {
-          var cell = (svc.cells && svc.cells[st.id]) || {state: "stale", label: "not read", detail: "not read"};
-          var cst = cell.state || "stale", clbl = cell.label || cst;
-          if (cst === "ok" && !liveOk) { cst = "stale"; clbl = "not read"; }
-          var cls = "ancc-pill s-" + cst;
-          var targetArea = (svc.id === "storage" || svc.id === "vmware" || svc.id === "monitor" || svc.id === "health") ? svc.id : "health";
-          var pill = h("button", cls, [h("span", "ancc-dot"), h("span", "", [clbl])],
-            {type: "button", title: svc.name + " · " + st.id + ": " + (cell.detail || clbl), "data-goto": targetArea});
-          rCells.push(h("td", "scol", [pill]));
-        });
-        var ost = svc.state || "stale";
-        if (ost === "ok" && !liveOk) ost = "stale";
-        var oCls = "ancc-pill s-" + ost;
-        var oLbl = WORD[ost] || ost || "Not read";
-        rCells.push(h("td", "scol", [h("span", oCls, [h("span", "ancc-dot"), h("span", "", [oLbl])])]));
-        return h("tr", "", rCells);
+    var svcs = (lg && Array.isArray(lg.services) && lg.services.length) ? lg.services : [];
+    var gSites = (lg && Array.isArray(lg.sites) && lg.sites.length) ? lg.sites : [{id: W.enclave || "SITEA", place: "Site", status: UNREACH ? "stale" : overallState()}];
+    var svcLiveOk = function (sid) {
+      if (UNREACH) return false;
+      if (sid === "storage" || sid === "vmware" || sid === "monitor") return areaState(sid) !== "stale" && areaState(sid) !== "off";
+      var fk = sid === "network" ? "sw:health" : sid === "ad" ? "ad:db" : "";
+      return fk ? feedFresh(fk) === "ok" : false;
+    };
+
+    var gridRows = [];
+    var hdrRow = h("div", "ancc-mx-row ancc-mx-hd", [
+      h("div", "ancc-mx-col-hd svc", [
+        h("span", "site-code", ["SERVICE"]),
+        h("span", "site-sub", [svcs.length + " monitored groups"])
+      ])
+    ].concat(gSites.map(function (st) {
+      var anyStale = svcs.some(function (svc) { return !svcLiveOk(svc.id); });
+      var sst = UNREACH ? "stale" : ((st.status === "ok" && anyStale) ? "stale" : (st.status || "stale"));
+      return h("div", "ancc-mx-col-hd", [
+        h("span", "site-code", [lamp(sst, "ancc-site-lamp"), st.id]),
+        st.place ? h("span", "site-sub", [st.place]) : null
+      ], {title: (st.place || st.id) + " · " + (WORD[sst] || sst)});
+    })));
+    gridRows.push(hdrRow);
+
+    svcs.forEach(function (svc) {
+      var liveOk = svcLiveOk(svc.id);
+      var rowSt = UNREACH ? "stale" : ((svc.state === "ok" && !liveOk) ? "stale" : (svc.state || "stale"));
+      var targetArea = (svc.id === "storage" || svc.id === "vmware" || svc.id === "monitor" || svc.id === "health") ? svc.id : "health";
+      var areaObj = areaOf(svc.id);
+      var rowLabel = (areaObj && areaObj.name ? areaObj.name : svc.name) + ": " + (WORD[rowSt] || WORD.stale);
+      var gn = (svc.id === "storage" || svc.id === "vmware" || svc.id === "monitor" || svc.id === "health") ? greyNote(svc.id) : null;
+      var rowEls = [
+        h("button", "ancc-mx-svc-hd s-" + rowSt, [
+          h("b", "", [svc.name]),
+          svc.sub ? h("small", "", [svc.sub]) : null,
+          gn
+        ], {type: "button", "data-goto": targetArea, "aria-label": rowLabel, title: "Open " + svc.name})
+      ];
+      gSites.forEach(function (st) {
+        var cell = (svc.cells && svc.cells[st.id]) || {state: rowSt, ratio: rowSt === "ok" ? "OK" : "?", note: svc.why || "not read", detail: svc.why || "not read", counts: {crit: 0, warn: 0, total: 0, up: 0}};
+        var cst = UNREACH ? "stale" : (cell.state || "stale");
+        if (cst === "ok" && !liveOk) cst = "stale";
+        var cnt = cell.counts || {};
+        var ratio = cst === "stale" ? (cnt.total ? "?/" + cnt.total : "?") : (cell.ratio || cell.label || (cst === "ok" ? "OK" : cst));
+        var note = cst === "stale" ? (UNREACH ? "portal unreachable" : (cell.note || cell.detail || "not read")) : (cell.note || cell.detail || "current");
+        var tipParts = [];
+        if (cnt.crit) tipParts.push(cnt.crit + " critical");
+        if (cnt.warn) tipParts.push(cnt.warn + " warning");
+        if (cnt.total) tipParts.push((cst === "stale" ? "?" : cnt.up) + "/" + cnt.total + " up");
+        tipParts.push(UNREACH ? "portal not answering" : (cell.detail || note));
+        var tipBody = tipParts.filter(Boolean).join(" · ");
+        var attrs = {
+          type: "button",
+          "data-tip": svc.name + " · " + st.id + (st.place ? " (" + st.place + ")" : "") + "|" + tipBody,
+          "aria-label": svc.name + " at " + st.id + ": " + (WORD[cst] || WORD.stale) + " " + ratio,
+          title: svc.name + " · " + st.id + ": " + tipBody
+        };
+        if (cell.open_ref && !UNREACH) attrs["data-d"] = cell.open_ref;
+        else attrs["data-goto"] = targetArea;
+        rowEls.push(h("button", "ancc-light-cell s-" + cst, [
+          lamp(cst, "ancc-bulb"),
+          h("span", "ancc-lc-meta", [
+            h("span", "ancc-lc-ratio", [ratio]),
+            h("span", "ancc-lc-note", [note])
+          ])
+        ], attrs));
       });
-      out.push(h("section", "ancc-lights-card", [
-        h("div", "ancc-lights-h", [h("h2", "", ["Service × Site status lights"]), h("span", "", [gSites.length ? gSites.length + " sites · missing feeds grey (not read)" : "Waiting for site feeds"])]),
-        h("table", "ancc-lights-tbl", [h("thead", "", [tblHead]), h("tbody", "", tblRows)])
+      gridRows.push(h("div", "ancc-mx-row", rowEls));
+    });
+
+    var matrixCard = h("section", "ancc-lights-card", [
+      h("div", "ancc-lights-h", [
+        h("h2", "", ["Service × Site status lights"]),
+        h("span", "", ["Hover any light for counts · click to inspect item · " + svcs.length + " services × " + gSites.length + " sites"])
+      ]),
+      h("div", "ancc-lights-grid", gridRows)
+    ]);
+
+    var items = nowList(null);
+    var condRows = items.slice(0, 11).map(function (i) {
+      var ist = UNREACH ? "stale" : i.sev;
+      var ageStr = i.type === "cond" ? dur(NOW() - i.since) : (i.since ? ago(ageS(i.since)).replace(" ago", "") : "never");
+      var subStr = [i.site || "", aShort(i.area), i.sub || ""].filter(Boolean).join(" · ");
+      return h("button", "ancc-cond-row s-" + ist, [
+        lamp(ist, "ancc-cond-lamp"),
+        h("span", "ancc-cr-body", [
+          h("span", "ancc-cr-t", [i.t]),
+          h("span", "ancc-cr-s", [subStr || aShort(i.area)])
+        ]),
+        h("span", "ancc-cr-age", [ageStr])
+      ], {type: "button", "data-d": i.type === "cond" ? "c:" + i.id : "feed:" + i.feed});
+    });
+    if (!condRows.length) {
+      var quietOk = !UNREACH && overallState() === "ok";
+      condRows.push(h("div", "ancc-cond-row s-" + (quietOk ? "ok" : "stale"), [
+        lamp(quietOk ? "ok" : "stale", "ancc-cond-lamp"),
+        h("span", "ancc-cr-body", [
+          h("span", "ancc-cr-t", [quietOk ? "Nothing on the wall" : "No current data"]),
+          h("span", "ancc-cr-s", [quietOk ? "no wall condition open" : "missing or stale feeds stay grey (never green)"])
+        ]),
+        h("span", "ancc-cr-age", [""])
       ]));
     }
-    var ov = h("div", "ov c3");
-    list.forEach(function (a) {
-      if (!a.on) return;
-      var st = areaState(a.id), n = areaCounts(a.id), nc = st === "stale";
-      ov.appendChild(h("a", "tile" + (st === "crit" ? " t-crit" : st === "warn" ? " t-warn" : st === "stale" ? " t-stale" : ""), [
-        h("div", "th", [areaIcon(a.id), a.name]),
-        h("div", "tb", [lamp(st), h("div", "", [h("div", "word" + (nc ? " sm" : ""), [WORD[st]]), h("div", "cnt", [nc ? h("span", "lastk", ["Last known: " + countText(lastKnown(a.id)).toLowerCase()]) : countText(n)])])]),
-        h("div", "worst", [lWorst(a.id)]), greyNote(a.id),
-        h("div", "mini", lMini(a.id).map(function (m) { return h("span", "", [h("b", "", [m[0]]), " " + m[1]], m[2] ? {"data-d": m[2], tabindex: "0", role: "button"} : null); })),
-        lFresh(a.id)], {"data-goto": a.id, tabindex: "0", "aria-label": a.name + ": " + WORD[st]}));
-    });
-    var items = nowList(null), feedL = h("ul", "feed");
-    items.slice(0, 9).forEach(function (i) {
-      feedL.appendChild(h("li", i.sev, [lamp(i.sev), h("span", "", [i.t, h("span", "a", [aShort(i.area) + " \u00b7 " + (i.type === "cond" ? dur(NOW() - i.since) : "data " + (i.since ? ago(ageS(i.since)).replace(" ago", " old") : "never read"))])])],
-        {tabindex: "0", role: "button", "data-d": i.type === "cond" ? "c:" + i.id : "feed:" + i.feed}));
-    });
-    if (!items.length) feedL.appendChild(overallState() === "ok" ? h("li", "", [lamp("ok"), h("span", "", ["Nothing on the wall", h("span", "a", ["no wall condition open"])])]) :
-      h("li", "", [lamp("stale"), h("span", "", ["No current data", h("span", "a", ["nothing read yet, or nothing on the wall here"])])]));
-    ov.appendChild(h("div", "tile feedt", [h("div", "th", [areaIcon("list"), "On the wall now", h("span", "chip", ["worst first, then longest"])]), feedL,
-      items.length > 9 ? h("div", "lastk", ["+" + (items.length - 9) + " more, lower ranked"]) : null]));
-    var offs = W.areas.filter(function (a) { return !a.on; }).map(function (a) { return [a.id, a.name, a.built ? (a.why || "no data yet") : "a later stage"]; }).concat([["list", "Network", "WAN and sites: a later stage"]]);
-    ov.appendChild(h("div", "tile t-off offs", [h("div", "th", ["Not on the wall yet"]), h("div", "offl", offs.map(function (o) {
-      return h("div", "offi", [lamp("off"), h("div", "", [h("b", "", [o[1]]), h("div", "muted", [o[2]])])]); }))]));
-    out.push(ov);
-    out.push(h("div", "foot", [h("span", "", ["Only wall conditions light the wall. Routine alarms and events never reach it."]), h("a", "", ["What the wall watches ›"], {"data-goto": "watch", tabindex: "0"}),
-      h("span", "", ["Grey with ? = data not current; the wall never shows green on old data. Network: not on the wall yet."])]));
+    var railCard = h("section", "ancc-lights-rail", [
+      h("div", "ancc-lights-h", [
+        h("h2", "", ["On the wall now"]),
+        h("span", "", ["worst first · click to inspect"])
+      ]),
+      h("div", "ancc-cond-list", condRows),
+      items.length > 11 ? h("div", "lastk", ["+" + (items.length - 11) + " more, lower ranked"]) : null
+    ]);
+
+    out.push(h("div", "ancc-lights-body", [matrixCard, railCard]));
+    out.push(h("div", "foot", [
+      h("span", "", ["Only wall conditions light the wall. Routine alarms and events never reach it."]),
+      h("a", "", ["What the wall watches ›"], {"data-goto": "watch", tabindex: "0"}),
+      h("span", "", ["Grey with ? = data not current; the wall never shows green on old data."])
+    ]));
     return out;
   }
   function lGauge(name, v, w, c, sub, st, d, fk) {
@@ -1986,7 +2058,21 @@
       S.view = S.area === "monitor" ? "monitor" : S.area === "health" ? "health" : S.area === "vmware" ? "vmware" : S.area === "storage" ? "capacity" : (S.style === "cockpit" ? "cockpit" : "lights");
     } else {
       var pick = reqView || (!reqArea ? (sget(K_ANCC_VIEW) || dfltView) : "");
-      if (pick && ANCC_VIEWS.some(function (x) { return x.id === pick; })) {
+      if (pick === "sitemap" || pick === "netmap") {
+        var targetUrl = root.getAttribute(pick === "sitemap" ? "data-sitemap-url" : "data-netmap-url");
+        if (targetUrl && !TEST) { location.replace(targetUrl); return; }
+        if (reqView) {
+          S.view = pick;
+          COCKPIT.on = false;
+          COCKPIT.err = pick === "sitemap"
+            ? {code: "SA-ANCC-01", title: "Site map off", cause: "portal_site_map is false."}
+            : {code: "SA-ANCC-02", title: "Network map off", cause: root.getAttribute("data-netmap-why") || "portal_netmap is false."};
+        } else {
+          S.view = dfltView;
+          if (dfltView === "cockpit") COCKPIT.on = true;
+          applyAnccSubView(dfltView);
+        }
+      } else if (pick && ANCC_VIEWS.some(function (x) { return x.id === pick; })) {
         S.view = pick;
         if (pick === "cockpit") COCKPIT.on = true;
         applyAnccSubView(pick);

@@ -133,10 +133,10 @@ def make_live_view(now=NOW, vc_ok=True, ontap_ok=True, down_host=True, high_aggr
         },
     ]
     vms = [
-        {"name": "sita01-web01", "host": "sita01-esx01.corp.example.mil", "power": "poweredOn", "vcpu": 4, "mem_mb": 16384, "cpu_pct": 25.0, "mem_pct": 40.0, "guest": "Red Hat Enterprise Linux 9", "ip": "192.0.2.101", "heartbeat": "green", "template": False, "tools_seen": True},
-        {"name": "sita01-db01", "host": "sita01-esx01.corp.example.mil", "power": "poweredOn", "vcpu": 8, "mem_mb": 32768, "cpu_pct": 35.0, "mem_pct": 62.0, "guest": "Microsoft Windows Server 2022", "ip": "192.0.2.102", "heartbeat": "green", "template": False, "tools_seen": True},
-        {"name": "sita01-app01", "host": "sita01-esx02.corp.example.mil", "power": "poweredOn", "vcpu": 2, "mem_mb": 8192, "cpu_pct": 10.0, "mem_pct": 25.0, "guest": "RHEL 9", "ip": "192.0.2.103", "heartbeat": "gray", "template": False, "tools_seen": True},
-        {"name": "sita01-app02", "host": "sita01-esx01.corp.example.mil", "power": "poweredOn", "vcpu": 2, "mem_mb": 8192, "cpu_pct": 10.0, "mem_pct": 25.0, "guest": "RHEL 9", "ip": "192.0.2.104", "heartbeat": "green", "template": False, "tools_seen": True},
+        {"name": "sita01-web01", "host": "sita01-esx01.corp.example.mil", "power": "poweredOn", "conn": "connected", "vcpu": 4, "mem_mb": 16384, "cpu_pct": 25.0, "mem_pct": 40.0, "guest": "Red Hat Enterprise Linux 9", "ip": "192.0.2.101", "heartbeat": "green", "template": False, "tools_seen": True},
+        {"name": "sita01-db01", "host": "sita01-esx01.corp.example.mil", "power": "poweredOn", "conn": "connected", "vcpu": 8, "mem_mb": 32768, "cpu_pct": 35.0, "mem_pct": 62.0, "guest": "Microsoft Windows Server 2022", "ip": "192.0.2.102", "heartbeat": "green", "template": False, "tools_seen": True},
+        {"name": "sita01-app01", "host": "sita01-esx02.corp.example.mil", "power": "poweredOn", "conn": "connected", "vcpu": 2, "mem_mb": 8192, "cpu_pct": 10.0, "mem_pct": 25.0, "guest": "RHEL 9", "ip": "192.0.2.103", "heartbeat": "gray", "template": False, "tools_seen": True},
+        {"name": "sita01-app02", "host": "sita01-esx01.corp.example.mil", "power": "poweredOn", "conn": "connected", "vcpu": 2, "mem_mb": 8192, "cpu_pct": 10.0, "mem_pct": 25.0, "guest": "RHEL 9", "ip": "192.0.2.104", "heartbeat": "green", "template": False, "tools_seen": True},
     ]
     ontap_snap = {
         "cluster": "cluster2.example.mil",
@@ -179,7 +179,7 @@ def make_live_view(now=NOW, vc_ok=True, ontap_ok=True, down_host=True, high_aggr
 def make_nal_shown(with_expand=True):
     return {
         "run": {"read_at": "2026-11-28 21:00 UTC"},
-        "aggrs": [{"c": "cluster2.example.mil", "a": "aggr2_c2n2", "pct": 85.0}, {"c": "cluster1.example.mil", "a": "aggr1_c1n1", "pct": 80.0}],
+        "aggrs": [{"c": "cluster2.example.mil", "a": "aggr2_c2n2", "pct": 85.0}, {"c": "cluster2.example.mil", "a": "aggr1_c1n1", "pct": 80.0}],
         "volumes": [
             {
                 "c": "cluster2.example.mil", "svm": "svm_b", "v": "vol_ds07", "lun": "",
@@ -187,7 +187,7 @@ def make_nal_shown(with_expand=True):
                 "off": "" if with_expand else "needs Execute on NetApp - expand a volume",
             },
             {
-                "c": "cluster1.example.mil", "svm": "svm_a", "v": "vol_ds01", "lun": "lun_ds01",
+                "c": "cluster2.example.mil", "svm": "svm_a", "v": "vol_ds01", "lun": "lun_ds01",
                 "x": [{"lun": "lun_ds01", "href": "/portal/actions/ontap_volume_expand?choice=svm_a%2Fvol_ds01%2Flun_ds01+%5Buuid-1%5D&portal-job-type=check&portal-expand=choice"}] if with_expand else [],
                 "off": "" if with_expand else "needs Execute on NetApp - expand a volume",
             },
@@ -221,9 +221,160 @@ class OpsMatchUnitTests(unittest.TestCase):
         self.assertFalse(res_bad["matched"])
         self.assertIn("export", res_bad["reason"].lower())
 
-        # Reverse NetApp Used by mapping populated
-        self.assertEqual(by_vol[("svm_b", "vol_ds07", "")]["ds"], "DS-SITEA-07")
-        self.assertEqual(by_vol[("svm_b", "vol_ds07", "")]["protocol"], "NFS")
+        # Reverse NetApp Used by mapping populated under exact cluster only
+        self.assertEqual(by_vol[("cluster2.example.mil", "svm_b", "vol_ds07", "")]["ds"], "DS-SITEA-07")
+        self.assertEqual(by_vol[("cluster2.example.mil", "svm_b", "vol_ds07", "")]["protocol"], "NFS")
+        self.assertNotIn(("svm_b", "vol_ds07", ""), by_vol)
+
+    def test_1144_p1_exact_cluster_and_multi_extent_rules(self):
+        # P1-1: clusterless by_svm LIF fallback must NOT match another cluster's same-named SVM
+        vols = [{"cluster": "cl1.example.mil", "svm": "svm_shared", "volume": "vol_x", "junction": "/vol_x"}]
+        lifs = [{"cluster": "cl2.example.mil", "svm": "svm_shared", "ip": "192.0.2.88"}]
+        res_cross = ops_match.match_datastore(
+            {"name": "DS-CROSS", "type": "NFS", "nas_hosts": ["192.0.2.88"], "nas_path": "/vol_x"},
+            vols, [], lifs,
+        )
+        self.assertFalse(res_cross["matched"])
+        self.assertIn("lif", res_cross["reason"].lower())
+
+        # P1-3: multi-extent VMFS (even when only 1 extent matches ontap_luns or 1 is non-NetApp) -> not matched, 'spans N LUNs'
+        s1 = "800000010101"
+        n1 = ops_match.serial_to_naa(s1)
+        n2 = ops_match.serial_to_naa("800000020202")
+        luns = [{"cluster": "cl1.example.mil", "svm": "svm_a", "volume": "vol_a", "name": "lun_a", "serial": s1, "aggr": "aggr1"}]
+        res_me = ops_match.match_datastore(
+            {"name": "DS-MULTI", "type": "VMFS", "vmfs_extents": [n1, n2]}, [], luns, [],
+        )
+        self.assertFalse(res_me["matched"])
+        self.assertIn("spans 2 luns", res_me["reason"].lower())
+
+        res_me2 = ops_match.match_datastore(
+            {"name": "DS-MULTI-MIX", "type": "VMFS", "vmfs_extents": [n1, "naa.5000000000000001"]}, [], luns, [],
+        )
+        self.assertFalse(res_me2["matched"])
+        self.assertIn("spans 2 luns", res_me2["reason"].lower())
+
+        # P1-2: clusterless (svm, vol, lun) mismatch disables Expand... and omits NetappLive Used by
+        view = make_live_view()
+        nal_wrong_cl = {
+            "run": {"read_at": "2026-11-28 21:00 UTC"},
+            "aggrs": [{"c": "cluster1.example.mil", "a": "aggr2_c2n2", "pct": 85.0}],
+            "volumes": [
+                {"c": "cluster1.example.mil", "svm": "svm_b", "v": "vol_ds07", "lun": "",
+                 "x": [{"lun": "", "href": "/portal/actions/ontap_volume_expand?choice=c1"}], "off": ""},
+            ],
+        }
+        doc = ops_match.build_esxi_operations(view, {}, nal_wrong_cl, {"aggr_crit": 97.0}, NOW, expand_meta={"on": True})
+        ds07 = {d["name"]: d for h in doc["hosts"] for d in h["datastores"]}["DS-SITEA-07"]
+        self.assertFalse(ds07["expand"]["enabled"])
+        self.assertIn("not in latest netapp", ds07["expand"]["why"].lower())
+
+    def test_1144_p2_lun_aggr_expand_meta_and_stale_feeds(self):
+        # P2-1: live LUN omitting aggr derives aggr from volume / nal_v and honors aggr_max_pct
+        view = make_live_view(high_aggr=False)
+        on_snap = view["sources"]["ontap:cluster2.example.mil"]["snap"]
+        on_snap["aggrs"][1]["used"] = int(19.6 * TB)  # aggr1_c1n1 = 98.0% (> 97%)
+        on_snap["luns"][0].pop("aggr", None)
+        nal = make_nal_shown(with_expand=True)
+        doc_ag = ops_match.build_esxi_operations(view, {}, nal, {"aggr_crit": 97.0}, NOW, expand_meta={"on": True})
+        ds01 = {d["name"]: d for h in doc_ag["hosts"] for d in h["datastores"]}["DS-SITEA-01"]
+        self.assertEqual(ds01["backed_by"]["aggr"], "aggr1_c1n1")
+        self.assertFalse(ds01["expand"]["enabled"])
+        self.assertIn("98.0%", ds01["expand"]["why"])
+
+        # P2-1: expand_meta["on"] == False disables Expand... even when nal_v has x[0].href
+        view_ok = make_live_view()
+        doc_off = ops_match.build_esxi_operations(view_ok, {}, nal, {"aggr_crit": 97.0}, NOW, expand_meta={"on": False, "why": "Expand template not executable"})
+        ds07_off = {d["name"]: d for h in doc_off["hosts"] for d in h["datastores"]}["DS-SITEA-07"]
+        self.assertFalse(ds07_off["expand"]["enabled"])
+        self.assertIn("not executable", ds07_off["expand"]["why"].lower())
+
+        # P2-1: stale vCenter or stale ONTAP disables Expand...
+        view_stale_vc = make_live_view()
+        view_stale_vc["sources"]["vc:vc01.corp.example.mil"]["at"] = NOW - 900
+        doc_svc = ops_match.build_esxi_operations(view_stale_vc, {}, nal, {"aggr_crit": 97.0, "stale": 600}, NOW, expand_meta={"on": True})
+        ds07_svc = {d["name"]: d for h in doc_svc["hosts"] for d in h["datastores"]}["DS-SITEA-07"]
+        self.assertFalse(ds07_svc["expand"]["enabled"])
+        self.assertIn("stale", ds07_svc["expand"]["why"].lower())
+
+        view_stale_on = make_live_view()
+        view_stale_on["sources"]["ontap:cluster2.example.mil"]["at"] = NOW - 900
+        doc_son = ops_match.build_esxi_operations(view_stale_on, {}, nal, {"aggr_crit": 97.0, "stale": 600}, NOW, expand_meta={"on": True})
+        ds07_son = {d["name"]: d for h in doc_son["hosts"] for d in h["datastores"]}["DS-SITEA-07"]
+        self.assertFalse(ds07_son["expand"]["enabled"])
+        self.assertIn("stale", ds07_son["expand"]["why"].lower())
+
+        # P2-1: wall_live.OntapSource.poll() populates LUN aggr from volume
+        import wall_live
+        class _StubOntap(wall_live.OntapSource):
+            def _read(self):
+                return (
+                    {"name": "cl2", "version": {"full": "9.14"}},
+                    [{"name": "n1", "state": "up", "ha": {"takeover_check": {"takeover_possible": True}}}],
+                    {
+                        "aggrs": [{"name": "aggr1", "node": {"name": "n1"}, "space": {"block_storage": {"size": 100, "used": 50}}}],
+                        "volumes": [{"name": "vol1", "svm": {"name": "svm1"}, "state": "online", "aggregates": [{"name": "aggr1"}], "space": {"size": 100, "used": 10}}],
+                        "luns": [{"name": "/vol/vol1/lun1", "svm": {"name": "svm1"}, "location": {"volume": {"name": "vol1"}}, "serial_number": "1234", "space": {"size": 50, "used": 10}, "status": {"state": "online", "container_state": "online"}}],
+                        "snapmirror": [],
+                        "interfaces": [],
+                    },
+                    {},
+                )
+        ontap_reader = _StubOntap("192.0.2.99", "u", "p")
+        polled = ontap_reader.poll()
+        self.assertEqual(polled["luns"][0]["aggr"], "aggr1")
+
+    def test_1144_p2_unknown_vm_and_host_states(self):
+        # P2-3: missing VM conn/power, missing host state/maint, or stale vCenter -> 'unknown'
+        view = make_live_view(down_host=False)
+        snap = view["sources"]["vc:vc01.corp.example.mil"]["snap"]
+        snap["datastores"][0]["free"] = int(5 * TB)  # DS-SITEA-07 ok so host severity reflects missing state
+        snap["vms"][0].pop("conn", None)
+        snap["hosts"][1].pop("state", None)
+        doc = ops_match.build_esxi_operations(view, {}, make_nal_shown(), {}, NOW, expand_meta={"on": True})
+        by_h = {h["name"]: h for h in doc["hosts"]}
+        self.assertEqual(by_h["sita01-esx02.corp.example.mil"]["sev"], "unknown")
+        vm_web = [v for d in by_h["sita01-esx01.corp.example.mil"]["datastores"] for v in d["vms"] if v["name"] == "sita01-web01"][0]
+        self.assertEqual(vm_web["sev"], "unknown")
+
+    def test_1144_p2_lights_health_and_down_summary(self):
+        # P2-2: area=='health' conds matched by net:/ad: prefix and incomplete health marks network/ad stale
+        result = {
+            "feeds": {"sw:health": {"state": "ok", "asof": NOW - 10}, "ad:db": {"state": "ok", "asof": NOW - 10}},
+            "sites": [{"id": "SITA01", "place": "Site A"}],
+            "conds": [
+                {"id": "net:down:1", "area": "health", "kind": "net_down", "sev": "crit", "t": "sw1 down", "obj": "sw1", "site": "SITA01", "end": None, "start": NOW - 60},
+                {"id": "ad:dc:dc1.corp.example.mil", "area": "health", "kind": "ad_down", "sev": "crit", "t": "DC1 down", "obj": "dc1.corp.example.mil", "site": "SITA01", "end": None, "start": NOW - 60},
+                {"id": "node:cluster2.example.mil:cl2-01", "area": "storage", "kind": "node", "sev": "crit", "t": "Storage node cl2-01 down", "obj_name": "cl2-01", "cluster": "cluster2.example.mil", "site": "SITA01", "end": None, "start": NOW - 60},
+            ],
+            "areas": [], "vmware": {"hosts": []}, "storage": {"ds": []}, "cards": {"esxi": {"hosts": []}},
+        }
+        grid_ok = wall_model.build_lights_grid(result, None, {"incomplete": []}, wall_model.opts_of({}), NOW)
+        by_svc = {s["id"]: s for s in grid_ok["services"]}
+        self.assertEqual(by_svc["network"]["cells"]["SITA01"]["state"], "crit")
+        self.assertEqual(by_svc["ad"]["cells"]["SITA01"]["state"], "crit")
+
+        # When health['incomplete'] is non-empty and no open conds, both network and ad must be stale (never ok)
+        clean_res = dict(result, conds=[])
+        grid_inc = wall_model.build_lights_grid(clean_res, None, {"incomplete": ["WAN links unreadable"]}, wall_model.opts_of({}), NOW)
+        by_inc = {s["id"]: s for s in grid_inc["services"]}
+        self.assertEqual(by_inc["network"]["cells"]["SITA01"]["state"], "stale")
+        self.assertEqual(by_inc["ad"]["cells"]["SITA01"]["state"], "stale")
+
+        # P2-4: distinct IPs sharing first octet & distinct FQDNs sharing shortname stay separate + storage/AD down conds included
+        fleet_dup = {
+            "groups": [["Servers", "g", "down", {}]],
+            "nodes": [
+                [0, "192.0.2.10", "192.0.2.10", 2, None, None, int(NOW - 100), 1, "", "", -1, 0, "", "sw:1", [], None, "", -1, "down", int(NOW + 60)],
+                [0, "192.0.2.20", "192.0.2.20", 2, None, None, int(NOW - 100), 1, "", "", -1, 0, "", "sw:1", [], None, "", -1, "down", int(NOW + 60)],
+                [0, "app01.sitea.example.mil", "192.0.2.31", 2, None, None, int(NOW - 100), 1, "", "", -1, 0, "", "sw:1", [], None, "", -1, "down", int(NOW + 60)],
+                [0, "app01.siteb.example.mil", "192.0.2.32", 2, None, None, int(NOW - 100), 1, "", "", -1, 0, "", "sw:1", [], None, "", -1, "down", int(NOW + 60)],
+            ],
+        }
+        ds_sum = wall_model.build_down_summary(result, fleet_dup, None, NOW)
+        names = [n["name"] for n in ds_sum["nodes"]]
+        for expected in ("192.0.2.10", "192.0.2.20", "app01.sitea.example.mil", "app01.siteb.example.mil", "sw1", "dc1.corp.example.mil", "cl2-01"):
+            self.assertIn(expected, names, names)
 
     def test_expand_enable_grey_aggregate_limit_and_errors(self):
         view_hi = make_live_view(high_aggr=True)
@@ -349,7 +500,7 @@ class PortalServerHarness(object):
         self.portal.found_at = time.time()
         choices = [
             "cluster2 / svm_b / vol_ds07 (100 GB free) [vol|cluster2.example.mil|svm_b|vol_ds07||1024||11111111]",
-            "cluster1 / svm_a / vol_ds01 / lun_ds01 (200 GB free) [vol|cluster1.example.mil|svm_a|vol_ds01|lun_ds01|2048||22222222]",
+            "cluster2 / svm_a / vol_ds01 / lun_ds01 (200 GB free) [vol|cluster2.example.mil|svm_a|vol_ds01|lun_ds01|2048||22222222]",
         ]
         if roles == "runner":
             self.portal.actions = {
@@ -372,6 +523,8 @@ class PortalServerHarness(object):
             self.portal.actions = {}
             self.portal.found = {"skipped": [], "no_execute": ["NetApp - expand a volume"]}
         payload_d = json.loads(payload)
+        payload_d["volumes"][1]["c"] = "cluster2.example.mil"
+        payload_d["volumes"][1]["addr"] = "cluster2.example.mil"
         payload_d["volumes"][0]["choice"] = choices[0]
         payload_d["volumes"][1]["choice"] = choices[1]
         self.nal_model = payload_d
@@ -403,27 +556,29 @@ class PortalServerHarness(object):
         def __init__(self, cfg):
             self.cfg = cfg
             self.lock = threading.Lock()
-            self.collector = types.SimpleNamespace(view=lambda: make_live_view())
+            self.collector = types.SimpleNamespace(view=lambda: make_live_view(now=time.time()))
             self.tracker = wall_model.Tracker()
-            self.cached = wall_model.build(make_live_view(), None, None, cfg.wall_opts, self.tracker, NOW,
+            cur_now = time.time()
+            self.cached = wall_model.build(make_live_view(now=cur_now), None, None, cfg.wall_opts, self.tracker, cur_now,
                                            title=cfg.wall_title, enclave="SITEA")
             # Inject mock health & fleet areas so monitor/health tabs render cleanly
             self.cached["areas"].append({"id": "monitor", "name": "Ops monitor", "on": True, "built": True, "complete": True, "feeds": ["sw:fleet"], "not_on_wall": ""})
             self.cached["areas"].append({"id": "health", "name": "Network & AD health", "on": True, "built": True, "complete": True, "feeds": ["sw:health"], "not_on_wall": ""})
-            self.cached["feeds"]["sw:fleet"] = {"name": "SolarWinds Fleet", "asof": NOW - 10, "state": "ok", "src": "SWIS"}
-            self.cached["feeds"]["sw:health"] = {"name": "SolarWinds Health", "asof": NOW - 10, "state": "ok", "src": "SWIS"}
+            self.cached["feeds"]["sw:fleet"] = {"name": "SolarWinds Fleet", "asof": cur_now - 10, "state": "ok", "src": "SWIS"}
+            self.cached["feeds"]["sw:health"] = {"name": "SolarWinds Health", "asof": cur_now - 10, "state": "ok", "src": "SWIS"}
+            self.cached["lights_grid"] = wall_model.build_lights_grid(self.cached, None, {"incomplete": []}, cfg.wall_opts, cur_now)
             self.fleet = types.SimpleNamespace(viewed=lambda: None, answer=lambda _c: (200, json.dumps({
-                "now": NOW, "zone": "UTC", "title": cfg.wall_title, "enclave": "SITEA", "feed": {"state": "ok", "asof": NOW - 10, "late": 180, "stale": 600},
+                "now": time.time(), "zone": "UTC", "title": cfg.wall_title, "enclave": "SITEA", "feed": {"state": "ok", "asof": time.time() - 10, "late": 180, "stale": 600},
                 "verdict": {"state": "crit", "label": "down", "total": 2, "up": 1, "down": 1, "warn": 0}, "groups": [["ESXi", "g", "down", {"state": "crit", "down": 1, "warn": 0, "up": 1}]],
-                "nodes": [[0, "sita01-esx02.corp.example.mil", "192.0.2.12", 2, None, None, int(NOW - 300), 1, "", "", -1, 0, "", "sw:1", [], None, "", -1, "down", int(NOW + 600)]],
+                "nodes": [[0, "sita01-esx02.corp.example.mil", "192.0.2.12", 2, None, None, int(time.time() - 300), 1, "", "", -1, 0, "", "sw:1", [], None, "", -1, "down", int(time.time() + 600)]],
                 "counts": {1: 1, 2: 1, 3: 0, 4: 0, 5: 0, 6: 0}, "vcs": [], "cmp": {"vc_only": 0, "not_in_vc": 0, "ambiguous": 0}, "notes": [], "incomplete": [], "complete": True
             })))
             self.health = types.SimpleNamespace(netlive=None, viewed=lambda force=False: None, answer_health=lambda _e="": (200, json.dumps({
-                "now": NOW, "version": "1.144.0", "state": "crit", "counts": {"crit": 1, "warn": 0, "ok": 4},
-                "kpis": [], "feeds": [{"id": "swis", "name": "SolarWinds SWIS", "fresh": "ok", "state": "ok", "asof": NOW - 10}],
+                "now": time.time(), "version": "1.144.0", "state": "crit", "counts": {"crit": 1, "warn": 0, "ok": 4},
+                "kpis": [], "feeds": [{"id": "swis", "name": "SolarWinds SWIS", "fresh": "ok", "state": "ok", "asof": time.time() - 10}],
                 "conds": [], "ad": {}, "net": {}, "sites": [{"id": "SITA01", "status": "ok"}], "links": {}
             }), '"h1"'), answer_sitemap=lambda _e="": (200, json.dumps({
-                "now": NOW, "version": "1.144.0", "state": "ok", "poll": 60, "feed": {"id": "swis", "name": "SolarWinds SWIS", "state": "ok", "fresh": "ok", "asof": NOW - 10, "late": 180, "stale": 600, "not_read": {}},
+                "now": time.time(), "version": "1.144.0", "state": "ok", "poll": 60, "feed": {"id": "swis", "name": "SolarWinds SWIS", "state": "ok", "fresh": "ok", "asof": time.time() - 10, "late": 180, "stale": 600, "not_read": {}},
                 "counts": {"all": 1, "placed": 1, "unplaced": 0, "crit": 0, "warn": 0, "stale": 0, "ok": 1}, "regions": [{"id": "all", "name": "All sites", "count": 1}],
                 "sites": [{"id": "SITA01", "name": "SITA01", "placed": True, "lat": 39.4, "lon": -93.2, "status": "crit", "nodes": 4, "up": 3, "down": 1, "warn": 0, "stale": 0, "issues": []}],
                 "links": [], "warnings": [], "limits": {"wan_util": [75, 90], "wan_rtt": [80, 150], "wan_loss": [1, 3]}
@@ -519,6 +674,19 @@ class RoutesAndAccessTests(unittest.TestCase):
         ds_v = {d["name"]: d for x in json.loads(body_v)["hosts"] for d in x["datastores"]}
         self.assertFalse(ds_v["DS-SITEA-07"]["expand"]["enabled"])
         self.assertTrue(ds_v["DS-SITEA-07"]["expand"]["why"])
+
+    def test_1144_p2_esxi_api_when_portal_wall_false(self):
+        # P2-7: /api/operations/esxi must not crash with AttributeError if cfg lacks wall_opts (portal_wall: false)
+        h = PortalServerHarness(os.path.join(self.d, "nowall"))
+        if hasattr(h.cfg, "wall_opts"):
+            delattr(h.cfg, "wall_opts")
+        srv, port = h.start()
+        self.addCleanup(srv.shutdown)
+        hdrs = {"X-SSL-Client-Verify": "SUCCESS", "X-SSL-Client-S-DN": DN}
+        code, _, body = self._req(port, "/portal/api/operations/esxi", hdrs)
+        self.assertEqual(code, 200)
+        doc = json.loads(body)
+        self.assertIn("summary", doc)
 
 
 @unittest.skipUnless(browser(), "no google-chrome or chromium")
@@ -622,7 +790,16 @@ class Browser144Tests(unittest.TestCase):
           const dLights = fLights.contentDocument;
           const bLights = dLights.getElementById("report-down-btn").getBoundingClientRect();
           out.lightsScrollOk = dLights.documentElement.scrollWidth <= 1280;
-          out.lightsGrid = !!dLights.querySelector(".ancc-lights-tbl");
+          out.lightsGrid = !!dLights.querySelector(".ancc-lights-grid");
+          const bulb = dLights.querySelector(".ancc-light-cell .lamp");
+          const bulbRect = bulb ? bulb.getBoundingClientRect() : {width: 0, height: 0};
+          out.lightsRoundBulb = bulbRect.width >= 16 && Math.abs(bulbRect.width - bulbRect.height) <= 1 && getComputedStyle(bulb).borderRadius.includes("50%");
+          out.lightsTipCount = dLights.querySelectorAll(".ancc-light-cell[data-tip]").length;
+          // Clicking an active light cell opens detail card
+          const critCell = dLights.querySelector(".ancc-light-cell[data-d]");
+          if (critCell) { critCell.click(); await wait(150); }
+          out.lightsClickOpens = !!dLights.querySelector("#dsBack.on");
+          if (out.lightsClickOpens) { dLights.querySelector("#dsBack").click(); await wait(100); }
           out.lightsBtnText = dLights.getElementById("report-down-btn").textContent.trim();
 
           // Open Report nodes down modal
@@ -647,17 +824,44 @@ class Browser144Tests(unittest.TestCase):
           await wait(200);
           out.cockpitPaused = (dCock.getElementById("cockpitBadge") || {}).textContent.includes("Paused");
 
-          // Metro 1280 overflow check
-          const fMetro = await openFrame("/portal/wall?style=metro&freeze=1", 1280, 800);
-          out.metroScrollOk = fMetro.contentDocument.documentElement.scrollWidth <= 1280;
+          // Metro 1280 and 1920 viewport fill & overflow check
+          const fMetro1280 = await openFrame("/portal/wall?style=metro&freeze=1", 1280, 800);
+          const dM1 = fMetro1280.contentDocument;
+          const st1 = dM1.getElementById("stage").getBoundingClientRect();
+          const wx1 = dM1.querySelector(".wx-metro").getBoundingClientRect();
+          out.metro1280ScrollOk = dM1.documentElement.scrollWidth <= 1280 && dM1.documentElement.scrollHeight <= 800;
+          out.metro1280Fills = wx1.width >= st1.width - 4 && wx1.height >= st1.height - 4;
+
+          const fMetro1920 = await openFrame("/portal/wall?style=metro&freeze=1", 1920, 1080);
+          const dM2 = fMetro1920.contentDocument;
+          const st2 = dM2.getElementById("stage").getBoundingClientRect();
+          const wx2 = dM2.querySelector(".wx-metro").getBoundingClientRect();
+          out.metro1920ScrollOk = dM2.documentElement.scrollWidth <= 1920 && dM2.documentElement.scrollHeight <= 1080;
+          out.metro1920Fills = wx2.width >= st2.width - 4 && wx2.height >= st2.height - 4;
+
+          // P2-5: remembered sitemap in sa.ancc.view redirects bare /portal/wall to /portal/sitemap
+          localStorage.setItem("sa.ancc.view", "sitemap");
+          const fRedir = await openFrame("/portal/wall", 1280, 800);
+          out.sitemapRedirected = fRedir.contentWindow.location.pathname.endsWith("/portal/sitemap");
+
+          // P2-6: unescaped ?view= / localStorage quote never aborts DOMContentLoaded
+          localStorage.setItem("sa.ancc.view", 'bad"quote');
+          const fBadQ = await openFrame('/portal/wall?view=bad"quote', 1280, 800);
+          const badDd = fBadQ.contentDocument.querySelector('[data-nav-dd="ancc"] .nav-dd-btn');
+          if (badDd) badDd.click();
+          out.badQuoteDdOk = !fBadQ.contentDocument.querySelector('[data-nav-dd="ancc"] .nav-dd-menu').hidden;
+          localStorage.removeItem("sa.ancc.view");
 
           // ESXi page -> plain arrow disclosure -> Backed by -> Expand... modal prefill
           const fEsxi = await openFrame("/portal/esxi", 1280, 800);
           const dEsxi = fEsxi.contentDocument;
           out.esxiScrollOk = dEsxi.documentElement.scrollWidth <= 1280;
-          const hBtn = dEsxi.querySelector("[data-toggle-host]");
-          out.esxiDiscText = hBtn ? hBtn.textContent.trim() : "";
-          if (hBtn) hBtn.click();
+          const hBtns = dEsxi.querySelectorAll("[data-toggle-host]");
+          out.esxiDiscText = hBtns[0] ? hBtns[0].textContent.trim() : "";
+          for (let i = 0; i < hBtns.length; i++) {
+            const curBtns = dEsxi.querySelectorAll("[data-toggle-host]");
+            if (curBtns[i]) curBtns[i].click();
+          }
           await wait(200);
           out.esxiBackedBy = (dEsxi.body.textContent || "").includes("svm_b / vol_ds07") && (dEsxi.body.textContent || "").includes("not matched");
           const expA = dEsxi.querySelector("a[data-expand-ds]");
@@ -694,7 +898,7 @@ class Browser144Tests(unittest.TestCase):
 
         self.psrv.RequestHandlerClass.do_GET = patched_do_get
         try:
-            dom = self._dom("/__drv/drv.html", w=1400, h=900, wait_ms=9000)
+            dom = self._dom("/__drv/drv.html", w=1960, h=1120, wait_ms=12000)
         finally:
             self.psrv.RequestHandlerClass.do_GET = orig_do_get
 
@@ -703,6 +907,9 @@ class Browser144Tests(unittest.TestCase):
         res = json.loads(m.group(1))
         self.assertTrue(res["lightsScrollOk"], res)
         self.assertTrue(res["lightsGrid"], res)
+        self.assertTrue(res["lightsRoundBulb"], res)
+        self.assertGreaterEqual(res["lightsTipCount"], 5, res)
+        self.assertTrue(res["lightsClickOpens"], res)
         self.assertIn("Report nodes down (1)", res["lightsBtnText"])
         self.assertTrue(res["downModalOpen"], res)
         self.assertTrue(res["downModalVMs"], res)
@@ -711,7 +918,12 @@ class Browser144Tests(unittest.TestCase):
         self.assertIn("Next:", res["cockpitNext"])
         self.assertTrue(res["sameCorner"], res)
         self.assertTrue(res["cockpitPaused"], res)
-        self.assertTrue(res["metroScrollOk"], res)
+        self.assertTrue(res["metro1280ScrollOk"], res)
+        self.assertTrue(res["metro1280Fills"], res)
+        self.assertTrue(res["metro1920ScrollOk"], res)
+        self.assertTrue(res["metro1920Fills"], res)
+        self.assertTrue(res["sitemapRedirected"], res)
+        self.assertTrue(res["badQuoteDdOk"], res)
         self.assertTrue(res["esxiScrollOk"], res)
         self.assertIn("datastores", res["esxiDiscText"])
         self.assertNotIn("Expand", res["esxiDiscText"])
