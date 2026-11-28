@@ -78,10 +78,12 @@
 - name: Before | check core settings syntax (SA-PORTAL-09)
   ansible.builtin.set_fact:
     _portal_c09_problems: >-
+      {%- set m_val = 'off' if portal_motion is sameas false else (portal_motion | string | lower) -%}
+      {%- set s_val = 'none' if portal_theme_season is sameas false else (portal_theme_season | string | trim | lower) -%}
       {{ ([] if (portal_path is match('^/[A-Za-z0-9_-]+/$')) else ['portal_path must match ^/[A-Za-z0-9_-]+/$'])
-         + ([] if (portal_motion in ['auto', 'always', 'off']) else ['portal_motion must be auto|always|off'])
-         + ([] if (portal_theme_season in ['none', 'christmas', 'auto']) else ['portal_theme_season must be none|christmas|auto'])
-         + ([] if (portal_wall_style in ['lights', 'cockpit', 'map', 'strata', 'relay', 'metro']) else ['portal_wall_style invalid'])
+         + ([] if (m_val in ['auto', 'always', 'off']) else ['portal_motion must be auto|always|off'])
+         + ([] if (s_val in ['none', 'christmas', 'auto']) else ['portal_theme_season must be none|christmas|auto'])
+         + ([] if ((portal_wall_style | default('cockpit') | string | lower | trim) in ['lights', 'cockpit', 'map', 'strata', 'relay', 'metro']) else ['portal_wall_style invalid'])
          + ([] if (portal_reports_dir is match('^/')) else ['portal_reports_dir must be absolute']) }}
 
 - name: Before | load actions for preflight check (SA-PORTAL-10)
@@ -114,29 +116,61 @@
 - name: Before | evaluate access lists (SA-PORTAL-26)
   ansible.builtin.set_fact:
     _portal_c26_problems: >-
-      {{ ([] if ('portal_requester_groups' not in vars or portal_run_groups == portal_requester_groups) else ['portal_run_groups != portal_requester_groups'])
-         + ([] if ('portal_requesters' not in vars or portal_runners == portal_requesters) else ['portal_runners != portal_requesters'])
-         + ([] if ('portal_approver_groups' not in vars or portal_approve_groups == portal_approver_groups) else ['portal_approve_groups != portal_approver_groups'])
-         + ([] if ('portal_reader_groups' not in vars or portal_view_groups == portal_reader_groups) else ['portal_view_groups != portal_reader_groups'])
-         + ([] if ('portal_readers' not in vars or portal_viewers == portal_readers) else ['portal_viewers != portal_readers']) }}
+      {%- set probs = [] -%}
+      {%- for item in [
+            {'name': 'portal_viewers', 'val': portal_viewers},
+            {'name': 'portal_runners', 'val': portal_runners},
+            {'name': 'portal_approvers', 'val': portal_approvers},
+            {'name': 'portal_admin_groups', 'val': portal_admin_groups},
+            {'name': 'portal_admins', 'val': portal_admins},
+            {'name': 'portal_view_groups', 'val': portal_view_groups},
+            {'name': 'portal_run_groups', 'val': portal_run_groups},
+            {'name': 'portal_approve_groups', 'val': portal_approve_groups}
+          ] -%}
+        {%- set e = item.val -%}
+        {%- if not (e is sequence and e is not string and e is not mapping)
+               or (e | select('string') | map('trim') | reject('equalto', '') | list | length) != (e | length) -%}
+          {%- set _ = probs.append(item.name ~ ' must be a list of nonblank strings') -%}
+        {%- endif -%}
+      {%- endfor -%}
+      {%- if 'portal_requester_groups' in vars and portal_run_groups != portal_requester_groups -%}
+        {%- set _ = probs.append('portal_run_groups != portal_requester_groups') -%}
+      {%- endif -%}
+      {%- if 'portal_requesters' in vars and portal_runners != portal_requesters -%}
+        {%- set _ = probs.append('portal_runners != portal_requesters') -%}
+      {%- endif -%}
+      {%- if 'portal_approver_groups' in vars and portal_approve_groups != portal_approver_groups -%}
+        {%- set _ = probs.append('portal_approve_groups != portal_approver_groups') -%}
+      {%- endif -%}
+      {%- if 'portal_reader_groups' in vars and portal_view_groups != portal_reader_groups -%}
+        {%- set _ = probs.append('portal_view_groups != portal_reader_groups') -%}
+      {%- endif -%}
+      {%- if 'portal_readers' in vars and portal_viewers != portal_readers -%}
+        {%- set _ = probs.append('portal_viewers != portal_readers') -%}
+      {%- endif -%}
+      {{ probs }}
     _portal_c26_warn: >-
-      {{ (portal_admins | default([], true) | length == 0)
-         and (portal_admin_groups | default([], true) | length == 0)
-         and (portal_runners | default([], true) | length == 0)
-         and (portal_run_groups | default([], true) | length == 0) }}
+      {{ (portal_admins is not sequence or portal_admins is string or portal_admins is mapping or (portal_admins | length == 0))
+         and (portal_admin_groups is not sequence or portal_admin_groups is string or portal_admin_groups is mapping or (portal_admin_groups | length == 0))
+         and (portal_runners is not sequence or portal_runners is string or portal_runners is mapping or (portal_runners | length == 0))
+         and (portal_run_groups is not sequence or portal_run_groups is string or portal_run_groups is mapping or (portal_run_groups | length == 0)) }}
 
 - name: Before | evaluate AD card-match rules (SA-PORTAL-27)
   ansible.builtin.set_fact:
+    _portal_c27_legacy_bad: >-
+      {{ (portal_ad_card_attribute is defined and (portal_ad_card_attribute is not string or (portal_ad_card_attribute | trim | length) == 0))
+         or (portal_ad_card_match is defined and (portal_ad_card_match is not string or (portal_ad_card_match | trim | length) == 0)) }}
     _portal_c27_candidate: >-
-      {{ [{'attribute': (portal_ad_card_attribute | trim) if portal_ad_card_attribute is defined else 'userPrincipalName',
-           'match': (portal_ad_card_match | trim) if portal_ad_card_match is defined else '{edipi}@mil'}]
+      {{ [{'attribute': (portal_ad_card_attribute | trim) if (portal_ad_card_attribute is defined and portal_ad_card_attribute is string) else 'userPrincipalName',
+           'match': (portal_ad_card_match | trim) if (portal_ad_card_match is defined and portal_ad_card_match is string) else '{edipi}@mil'}]
          if (_portal_legacy_card_rule | bool) else (portal_ad_card_matches | default([])) }}
 
 - name: Before | validate AD card-match forms (SA-PORTAL-27)
   ansible.builtin.set_fact:
     _portal_c27_problems: >-
-      {{ (['portal_ad_card_matches conflicts with portal_ad_card_attribute/_match']
-          if (_portal_legacy_card_rule | bool and portal_ad_card_matches is defined) else [])
+      {{ (['portal_ad_card_attribute / portal_ad_card_match is set but empty'] if (_portal_c27_legacy_bad | bool) else [])
+         + (['portal_ad_card_matches conflicts with portal_ad_card_attribute/_match']
+            if (_portal_legacy_card_rule | bool and portal_ad_card_matches is defined) else [])
          + (['portal_ad_card_matches must be a list']
             if (not (_portal_legacy_card_rule | bool) and not (portal_ad_card_matches is sequence and portal_ad_card_matches is not string and portal_ad_card_matches is not mapping))
             else []) }}
@@ -159,9 +193,15 @@
 - name: Before | gather configured AD groups and DC inventory
   ansible.builtin.set_fact:
     _portal_all_ad_groups: >-
-      {{ (portal_approve_groups | default([], true)) + (portal_run_groups | default([], true))
-         + (portal_view_groups | default([], true)) + (portal_admin_groups | default([], true))
-         + (portal_wall_feedback_groups | default([], true)) + (portal_wall_feedback_readers | default([], true)) }}
+      {%- set gs = [] -%}
+      {%- for gl in [portal_approve_groups, portal_run_groups, portal_view_groups, portal_admin_groups, portal_wall_feedback_groups, portal_wall_feedback_readers] -%}
+        {%- if gl is sequence and gl is not string and gl is not mapping -%}
+          {%- for item in gl -%}
+            {%- if item is string and (item | trim | length) > 0 -%}{%- set _ = gs.append(item) -%}{%- endif -%}
+          {%- endfor -%}
+        {%- endif -%}
+      {%- endfor -%}
+      {{ gs }}
     _portal_ldap_user_pre: "{{ lookup('ansible.builtin.env', portal_ldap_vars.user | default('MICROSOFT_AD_LDAP_USERNAME')) or (vars[portal_ldap_vars.user] | default('')) }}"
     _portal_ldap_pw_pre: "{{ lookup('ansible.builtin.env', portal_ldap_vars.password | default('MICROSOFT_AD_LDAP_PASSWORD')) or (vars[portal_ldap_vars.password] | default('')) }}"
   no_log: true
@@ -268,6 +308,7 @@
 - name: Before | finalize effective way and hard-stop guard
   ansible.builtin.set_fact:
     _portal_effective_way: "{{ _portal_proxy_decision.way }}"
+    _portal_effective_way_label: "{{ _portal_proxy_decision.label }}"
     _portal_use_own_nginx: "{{ _portal_proxy_decision.way == 'B' }}"
     _portal_net_name: "{{ 'site-portal' if _portal_proxy_decision.way == 'B' else portal_network }}"
     _portal_resolvers: "{{ _portal_preflight_mod.resolvers | default([]) }}"

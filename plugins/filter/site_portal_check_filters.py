@@ -199,22 +199,28 @@ def _clip(line, width=MAX_COLS):
     return line[:width - 3] + "..."
 
 
-def format_error_line(code, what=None, fix=None):
-    """Format: SA-PORTAL-nn: <what> - <fix>. See docs/SITE_PORTAL.md#sa-portal-nn"""
+def format_error_line(code, what=None, fix=None, doc="docs/SITE_PORTAL.md"):
+    """Format: SA-PORTAL-nn: <what> - <fix>. See <doc>#<code-lower> without cutting the doc link."""
     meta = CHECK_BY_CODE.get(code, {})
     w = _one_line(what if what is not None else meta.get("what", "Check failed"))
     f = _one_line(fix if fix is not None else meta.get("fix", "see docs"))
     anchor = str(code).lower()
-    suffix = ". See docs/SITE_PORTAL.md#" + anchor
+    suffix = ". See %s#%s" % (doc, anchor)
     prefix = "%s: " % code
     budget = MAX_COLS - 2 - len(prefix) - len(suffix) - 3  # 2-space indent + ' - '
-    if len(w) + len(f) > budget and budget > 12:
-        half = max(6, budget // 2)
+    if budget < 2:
+        avail = max(0, MAX_COLS - 2 - len(prefix) - len(suffix))
+        return "%s%s%s" % (prefix, w[:avail], suffix)
+    if len(w) + len(f) > budget:
+        half = max(1, budget // 2)
         if len(w) > half:
-            w = w[:half].rstrip(" .,-")
-        rem = max(6, budget - len(w))
+            w = w[:half].rstrip(" .,-") or w[:half]
+        rem = max(1, budget - len(w))
         if len(f) > rem:
-            f = f[:rem].rstrip(" .,-")
+            f = f[:rem].rstrip(" .,-") or f[:rem]
+        if len(w) + len(f) > budget:
+            w_cap = max(1, budget - len(f))
+            w = w[:w_cap].rstrip(" .,-") or w[:w_cap]
     return "%s%s - %s%s" % (prefix, w, f, suffix)
 
 
@@ -334,6 +340,28 @@ def portal_resolve_fallback_after_rollback(mode="auto", fallback=True, gates=Non
     return {"way": "none", "label": "none", "reason": "Way A rolled back; neither Way B nor Way C gates ready"}
 
 
+_WAY_A_GATES = frozenset((
+    "SA-PORTAL-12", "SA-PORTAL-13", "SA-PORTAL-14", "SA-PORTAL-15",
+    "SA-PORTAL-16", "SA-PORTAL-17", "SA-PORTAL-18", "SA-PORTAL-19",
+))
+_WAY_B_GATES = frozenset((
+    "SA-PORTAL-04", "SA-PORTAL-20", "SA-PORTAL-21",
+    "SA-PORTAL-22", "SA-PORTAL-23", "SA-PORTAL-24",
+))
+_WAY_C_GATES = frozenset(("SA-PORTAL-12", "SA-PORTAL-13"))
+
+
+def _selected_way(proxy_info):
+    way = str((proxy_info or {}).get("way") or "").strip().upper()
+    if way in ("A", "B", "C"):
+        return way
+    used = str((proxy_info or {}).get("used") or "").strip().upper()
+    for w in ("A", "B", "C"):
+        if used == w or used.startswith(w + " "):
+            return w
+    return ""
+
+
 def portal_build_report(meta=None, checks=None, proxy_info=None, changed_items=None, after_summary=None, log_path=""):
     """Normalize checks into an ordered report model for plain-text and HTML rendering."""
     meta = dict(meta or {})
@@ -397,6 +425,18 @@ def portal_build_report(meta=None, checks=None, proxy_info=None, changed_items=N
     check_only = bool(meta.get("check_only"))
     hard_stop = bool(meta.get("hard_stop"))
     fallback_used = bool(proxy_info.get("fallback_used"))
+    sel_way = _selected_way(proxy_info)
+    unselected_gates = frozenset()
+    if not hard_stop and sel_way:
+        if sel_way == "A":
+            unselected_gates = _WAY_B_GATES
+        elif sel_way == "B":
+            unselected_gates = _WAY_A_GATES
+        elif sel_way == "C":
+            unselected_gates = (_WAY_A_GATES - _WAY_C_GATES) | _WAY_B_GATES
+    if unselected_gates:
+        failures = [f for f in failures if f.get("code") not in unselected_gates]
+        blocking_failures = [f for f in blocking_failures if f.get("code") not in unselected_gates]
     unrecovered_blocking = [
         f for f in blocking_failures
         if not (fallback_used and f.get("code") in ("SA-PORTAL-33", "SA-PORTAL-34", "SA-PORTAL-35"))
@@ -480,7 +520,10 @@ def portal_format_job_output(report):
         lines.append("  None.")
     else:
         for f in failures:
-            lines.append("  " + _clip(f.get("error_line") or format_error_line(f["code"], f.get("what"), f.get("fix")), MAX_COLS - 2))
+            err_line = f.get("error_line") or format_error_line(f["code"], f.get("what"), f.get("fix"))
+            if len(err_line) > MAX_COLS - 2:
+                err_line = format_error_line(f["code"], f.get("what"), f.get("fix"))
+            lines.append("  " + err_line)
             lines.append("    " + _clip(f.get("cause_line") or format_cause_line(f.get("cause") or f.get("observed")), MAX_COLS - 4))
 
     lines.append("")
@@ -543,6 +586,7 @@ class FilterModule(object):
     def filters(self):
         return {
             "portal_redact_text": portal_redact_text,
+            "portal_format_error_line": format_error_line,
             "portal_resolve_proxy_way": portal_resolve_proxy_way,
             "portal_resolve_fallback_after_rollback": portal_resolve_fallback_after_rollback,
             "portal_build_report": portal_build_report,

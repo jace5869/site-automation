@@ -132,14 +132,14 @@ def _check_os_podman(scope):
 def _check_systemd_quadlet(scope, quadlet_dir):
     cmd = ["systemctl"] + (["--user"] if scope == "user" else []) + ["is-system-running"]
     rc, out, err = _run(cmd)
-    state = (out or "").strip()
-    # running or degraded is usable for systemctl status check; offline/unknown is failure
-    if rc not in (0, 1) and not state:
+    state = (out or "").strip().lower()
+    # Only running/degraded/starting confirm an active systemd manager; rc=1 with empty stdout is failure
+    if state not in ("running", "degraded", "starting"):
         return {"code": "SA-PORTAL-02", "phase": "before", "status": "fail", "blocking": True,
                 "what": "Systemd manager unreachable",
                 "fix": "ensure systemd session and become/user bus work",
                 "cause": _cmd_cause(cmd, rc, err, out),
-                "observed": "systemd unreachable"}
+                "observed": state or "systemd unreachable"}
     # Check quadlet_dir or nearest existing parent is writable
     probe = quadlet_dir
     while probe and not os.path.exists(probe):
@@ -249,7 +249,8 @@ def _check_reports(reports_dir, reports_mount, se_mode):
         c7 = {"code": "SA-PORTAL-07", "phase": "before", "status": "pass", "blocking": True,
               "observed": "%s readable dir" % reports_dir}
 
-    if se_mode.lower() not in ("enforcing", "permissive") or ":z" not in str(reports_mount).lower():
+    mount_opts = [tok.strip().lstrip(":") for tok in str(reports_mount or "").lower().split(",")]
+    if se_mode.lower() not in ("enforcing", "permissive") or "z" not in mount_opts:
         return c7, {"code": "SA-PORTAL-08", "phase": "before", "status": "skip", "blocking": True,
                     "observed": "SELinux=%s mount=%s" % (se_mode, reports_mount)}
 
@@ -357,6 +358,37 @@ def _check_network(net_name):
     return c12, c13, gateways
 
 
+def _own_nginx_holds_port(port):
+    """Return True if our own running site-portal-nginx container is publishing host port."""
+    rc, out, _ = _run(["podman", "ps", "--format", "json"])
+    if rc != 0:
+        return False
+    try:
+        rows = json.loads(out or "[]")
+    except Exception:  # noqa: BLE001
+        return False
+    target_port = int(port)
+    for r in rows:
+        if not isinstance(r, dict):
+            continue
+        names = r.get("Names") or ([r.get("Name")] if r.get("Name") else [])
+        if "site-portal-nginx" not in [str(n) for n in names]:
+            continue
+        ports = r.get("Ports") or []
+        for pt in ports:
+            if not isinstance(pt, dict):
+                continue
+            hp = pt.get("host_port")
+            if hp is None:
+                hp = pt.get("HostPort")
+            try:
+                if int(hp or 0) == target_port:
+                    return True
+            except (TypeError, ValueError):
+                continue
+    return False
+
+
 def _check_port_firewall(port, scope):
     # Check whether TCP port on 0.0.0.0/:: is free via socket bind probe or ss
     in_use = False
@@ -377,12 +409,16 @@ def _check_port_firewall(port, scope):
             holder = str(e)
         finally:
             s.close()
+    own_redeploy = False
     if in_use:
-        return {"code": "SA-PORTAL-24", "phase": "before", "status": "fail", "blocking": False,
-                "what": "Port %d already in use" % int(port),
-                "fix": "pick unused portal_port (e.g. 8443) or use Way A/C",
-                "cause": "port %d bound: %s" % (int(port), _redact(holder)[:140]),
-                "observed": "port %d busy" % int(port)}
+        if _own_nginx_holds_port(port):
+            own_redeploy = True
+        else:
+            return {"code": "SA-PORTAL-24", "phase": "before", "status": "fail", "blocking": False,
+                    "what": "Port %d already in use" % int(port),
+                    "fix": "pick unused portal_port (e.g. 8443) or use Way A/C",
+                    "cause": "port %d bound: %s" % (int(port), _redact(holder)[:140]),
+                    "observed": "port %d busy" % int(port)}
     fw_note = "user scope (no firewalld)"
     if scope == "system":
         rc_fw, out_fw, err_fw = _run(["firewall-cmd", "--state"])
@@ -390,8 +426,9 @@ def _check_port_firewall(port, scope):
             fw_note = "firewalld " + out_fw.strip()
         else:
             fw_note = "firewalld inactive"
+    obs = ("port %d held by site-portal-nginx (re-deploy ok); %s" if own_redeploy else "port %d free; %s") % (int(port), fw_note)
     return {"code": "SA-PORTAL-24", "phase": "before", "status": "pass", "blocking": False,
-            "observed": "port %d free; %s" % (int(port), fw_note)}
+            "observed": obs}
 
 
 def _check_aap(url, token, validate_certs, timeout):

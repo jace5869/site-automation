@@ -48,7 +48,9 @@ FAILURES=()
 CAUSES=()
 NOTES=()
 LOADED=()
+VERIFIED_FILES=()
 VERIFIED_COUNT=0
+KIT_REAL=""
 
 redact() {
   printf '%s' "$1" | sed -E 's/(Bearer[[:space:]]+)[A-Za-z0-9._~+\/=-]{4,}/\1<REDACTED>/Ig; s/\b(password|passwd|token|secret|bind_pw)=[^[:space:],;]+/\1=<REDACTED>/Ig'
@@ -65,10 +67,13 @@ add_fail() {
 # 1. Check kit dir & manifest (SA-KIT-01)
 if [ -z "$KIT_DIR" ] || [ ! -d "$KIT_DIR" ]; then
   add_fail "SA-KIT-01" "Air-gap kit directory missing" "pass --kit <dir> to unpacked kit" "kit_dir=${KIT_DIR:-<empty>} not a directory"
+elif [ -L "$KIT_DIR" ]; then
+  add_fail "SA-KIT-02" "Air-gap kit directory is a symlink" "pass a real unpacked directory to --kit" "symlinked kit_dir rejected: $KIT_DIR"
 else
+  KIT_REAL=$(realpath "$KIT_DIR" 2>/dev/null || (cd "$KIT_DIR" 2>/dev/null && pwd -P))
   [ -n "$MANIFEST" ] || MANIFEST="$KIT_DIR/SHA256SUMS"
-  if [ ! -f "$MANIFEST" ]; then
-    add_fail "SA-KIT-01" "SHA256SUMS manifest missing" "generate SHA256SUMS or pass --manifest" "manifest not found: $MANIFEST"
+  if [ ! -f "$MANIFEST" ] || [ -L "$MANIFEST" ]; then
+    add_fail "SA-KIT-01" "SHA256SUMS manifest missing or symlink" "generate SHA256SUMS or pass --manifest" "manifest missing or symlink: $MANIFEST"
   fi
 fi
 
@@ -90,22 +95,53 @@ if [ ${#FAILURES[@]} -eq 0 ]; then
         continue
         ;;
     esac
-    target="$KIT_DIR/$rel"
-    if [ -L "$target" ]; then
+    while case "$rel" in ./*) rel="${rel#./}" ;; *) false ;; esac; do :; done
+    if [ -z "$rel" ]; then
+      add_fail "SA-KIT-02" "Malformed manifest path" "use clean relative paths in SHA256SUMS" "empty path after normalization"
+      continue
+    fi
+    # Reject symlinks anywhere along the path (parent directories or target file)
+    cur="$KIT_DIR"
+    sym_hit=0
+    IFS='/' read -r -a parts <<< "$rel"
+    for part in "${parts[@]}"; do
+      [ -n "$part" ] || continue
+      cur="$cur/$part"
+      if [ -L "$cur" ]; then
+        sym_hit=1
+        break
+      fi
+    done
+    if [ $sym_hit -eq 1 ]; then
       add_fail "SA-KIT-02" "Symlink in kit rejected" "replace symlink with regular file" "symlink not allowed: $rel"
       continue
     fi
+    target="$KIT_DIR/$rel"
     if [ ! -f "$target" ]; then
       add_fail "SA-KIT-03" "Kit file missing from disk" "re-transfer complete air-gap kit" "missing file listed in manifest: $rel"
       continue
     fi
-    actual=$(sha256sum "$target" | awk '{print $1}')
-    if [ "$actual" != "$hash" ]; then
-      add_fail "SA-KIT-03" "SHA-256 mismatch on $rel" "re-transfer corrupted file" "$rel expected=$hash actual=$actual"
+    real_target=$(realpath "$target" 2>/dev/null || true)
+    case "$real_target" in
+      "$KIT_REAL"/*) ;;
+      *)
+        add_fail "SA-KIT-02" "Manifest path escapes kit directory" "use regular files contained inside kit dir" "path escapes kit: $rel -> ${real_target:-unresolved}"
+        continue
+        ;;
+    esac
+    actual=$(sha256sum "$real_target" | awk '{print $1}')
+    hash_lc=$(printf '%s' "$hash" | tr 'A-F' 'a-f')
+    if [ "$actual" != "$hash_lc" ]; then
+      add_fail "SA-KIT-03" "SHA-256 mismatch on $rel" "re-transfer corrupted file" "$rel expected=$hash_lc actual=$actual"
       continue
     fi
     VERIFIED_COUNT=$((VERIFIED_COUNT + 1))
+    VERIFIED_FILES+=("$real_target")
   done < "$MANIFEST"
+
+  if [ ${#FAILURES[@]} -eq 0 ] && [ "$VERIFIED_COUNT" -lt 1 ]; then
+    add_fail "SA-KIT-02" "SHA256SUMS manifest is empty" "generate SHA256SUMS with >=1 file entry" "0 verified entries in $MANIFEST"
+  fi
 fi
 
 # 3. Check freetds.tar.gz pinned SHA-256 if present (SA-KIT-08)
@@ -121,16 +157,36 @@ if [ -n "$KIT_DIR" ] && [ -d "$KIT_DIR" ]; then
   done < <(find "$KIT_DIR" -maxdepth 3 -type f -name 'freetds*.tar.gz' 2>/dev/null)
 fi
 
-# 4. Discover image tarballs and check podman (SA-KIT-04, SA-KIT-05, SA-KIT-06)
+# 4. Identify manifest-verified OCI/Docker image tarballs and check podman (SA-KIT-04, SA-KIT-05, SA-KIT-06)
+is_image_tarball() {
+  local tb="$1"
+  case "$tb" in
+    *.tar|*.tar.gz|*.tgz)
+      tar -tf "$tb" 2>/dev/null | awk '/^(\.\/)?(manifest\.json|oci-layout|index\.json)$/{found=1} END{exit !found}'
+      return $?
+      ;;
+    *.tar.zst)
+      command -v zstd >/dev/null 2>&1 || return 1
+      zstd -dc "$tb" 2>/dev/null | tar -tf - 2>/dev/null | awk '/^(\.\/)?(manifest\.json|oci-layout|index\.json)$/{found=1} END{exit !found}'
+      return $?
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
 TARBALLS=()
-if [ -n "$KIT_DIR" ] && [ -d "$KIT_DIR" ]; then
-  while IFS= read -r tb; do
+if [ ${#FAILURES[@]} -eq 0 ] && [ ${#VERIFIED_FILES[@]} -gt 0 ]; then
+  for tb in "${VERIFIED_FILES[@]}"; do
     [ -f "$tb" ] || continue
     case "$(basename "$tb")" in
       freetds*.tar.gz) continue ;;
     esac
-    TARBALLS+=("$tb")
-  done < <(find "$KIT_DIR" -maxdepth 4 -type f \( -name '*.tar' -o -name '*.tar.gz' -o -name '*.tgz' -o -name '*.tar.zst' \) 2>/dev/null | sort)
+    if is_image_tarball "$tb"; then
+      TARBALLS+=("$tb")
+    fi
+  done
 fi
 
 if [ $VERIFY_ONLY -eq 0 ] && [ ${#FAILURES[@]} -eq 0 ]; then

@@ -5,12 +5,12 @@
     _ready_run_id: "{{ lookup('pipe', 'date -u +%Y%m%d-%H%M%S') }}"
     _ready_images: "{{ (readiness_required_images | default([]) + readiness_extra_images | default([])) | reject('equalto', '') | unique | list }}"
 
-- name: Readiness | run read-only air-gap readiness probes
+- name: Readiness | run read-only air-gap readiness probes on target
   site_readiness_check:
     required_images: "{{ _ready_images }}"
     required_collections: "{{ readiness_required_collections }}"
     check_images: "{{ readiness_check_images | bool }}"
-    check_collections: "{{ readiness_check_collections | bool }}"
+    check_collections: false
     check_dns: "{{ readiness_check_dns | bool }}"
     dns_names: "{{ readiness_dns_names }}"
     check_ntp: "{{ readiness_check_ntp | bool }}"
@@ -28,13 +28,46 @@
   changed_when: false
   check_mode: false
 
+- name: Readiness | check Ansible collections on controller (SA-READY-02)
+  site_readiness_check:
+    required_collections: "{{ readiness_required_collections }}"
+    check_collections: "{{ readiness_check_collections | bool }}"
+    check_images: false
+    check_dns: false
+    check_ntp: false
+    check_certs: false
+    check_ad: false
+    offline_mode: false
+  register: _ready_ctrl_res
+  delegate_to: localhost
+  become: false
+  changed_when: false
+  check_mode: false
+
+- name: Readiness | merge controller SA-READY-02 into target checks
+  ansible.builtin.set_fact:
+    _ready_checks: >-
+      {%- set c02 = (_ready_ctrl_res.checks | selectattr('code', 'equalto', 'SA-READY-02') | first) -%}
+      {%- set merged = [] -%}
+      {%- for c in _ready_res.checks -%}
+        {%- set _ = merged.append(c02 if c.code == 'SA-READY-02' else c) -%}
+      {%- endfor -%}
+      {{ merged }}
+    _ready_failed_count: >-
+      {%- set c02 = (_ready_ctrl_res.checks | selectattr('code', 'equalto', 'SA-READY-02') | first) -%}
+      {%- set merged = [] -%}
+      {%- for c in _ready_res.checks -%}
+        {%- set _ = merged.append(c02 if c.code == 'SA-READY-02' else c) -%}
+      {%- endfor -%}
+      {{ merged | selectattr('status', 'equalto', 'fail') | list | length }}
+
 - name: Readiness | format ANSI-free plain-text summary
   ansible.builtin.set_fact:
     _ready_log_path: "{{ readiness_log_dir | regex_replace('/$', '') }}/readiness-{{ inventory_hostname }}-{{ _ready_run_id }}.txt"
     _ready_summary_text: >-
-      {%- set fails = _ready_res.checks | selectattr('status', 'equalto', 'fail') | list -%}
-      {%- set passes = _ready_res.checks | selectattr('status', 'equalto', 'pass') | list -%}
-      {%- set skips = _ready_res.checks | selectattr('status', 'equalto', 'skip') | list -%}
+      {%- set fails = _ready_checks | selectattr('status', 'equalto', 'fail') | list -%}
+      {%- set passes = _ready_checks | selectattr('status', 'equalto', 'pass') | list -%}
+      {%- set skips = _ready_checks | selectattr('status', 'equalto', 'skip') | list -%}
       {%- set lines = [
         '=' * 100,
         'SITE READINESS CHECK SUMMARY (1.143.0)',
@@ -47,12 +80,12 @@
         {%- set _ = lines.append('  None.') -%}
       {%- else -%}
         {%- for f in fails -%}
-          {%- set _ = lines.append(('  ' ~ f.code ~ ': ' ~ f.what ~ ' - ' ~ f.fix ~ '. See docs/AIRGAP_READINESS.md#' ~ (f.code | lower))[:100]) -%}
+          {%- set _ = lines.append('  ' ~ (f.code | portal_format_error_line(f.what, f.fix, 'docs/AIRGAP_READINESS.md'))) -%}
           {%- set _ = lines.append(('    Cause: ' ~ (f.cause | portal_redact_text))[:100]) -%}
         {%- endfor -%}
       {%- endif -%}
       {%- set _ = lines.extend(['', 'CHECKS (' ~ (passes | length) ~ ' pass, ' ~ (fails | length) ~ ' fail, ' ~ (skips | length) ~ ' skip)']) -%}
-      {%- for c in _ready_res.checks -%}
+      {%- for c in _ready_checks -%}
         {%- set _ = lines.append(('  ' ~ '%-12s %-5s %s' | format(c.code, c.status | upper, c.observed))[:100]) -%}
       {%- endfor -%}
       {%- set _ = lines.extend([
@@ -62,7 +95,9 @@
         'FULL LOG: ' ~ (readiness_log_dir | regex_replace('/$', '') ~ '/readiness-' ~ inventory_hostname ~ '-' ~ _ready_run_id ~ '.txt'),
         '=' * 100
       ]) -%}
-      {{ lines | join('\n') }}
+      {{ lines | join(_nl) }}
+  vars:
+    _nl: "\n"
 
 - name: Readiness | ensure controller log directory exists
   ansible.builtin.file:
@@ -90,8 +125,8 @@
       site_readiness_check:
         host: "{{ inventory_hostname }}"
         run_id: "{{ _ready_run_id }}"
-        checks: "{{ _ready_res.checks }}"
-        failed_count: "{{ _ready_res.failed_count }}"
+        checks: "{{ _ready_checks }}"
+        failed_count: "{{ _ready_failed_count | int }}"
         log_path: "{{ _ready_log_path }}"
 
 - name: Site readiness check summary
@@ -100,5 +135,5 @@
 
 - name: Readiness | fail when any readiness check failed
   ansible.builtin.fail:
-    msg: "Site readiness check failed ({{ _ready_res.failed_count }} failure(s)); see {{ _ready_log_path }}"
-  when: (_ready_res.failed_count | int) > 0
+    msg: "Site readiness check failed ({{ _ready_failed_count }} failure(s)); see {{ _ready_log_path }}"
+  when: (_ready_failed_count | int) > 0

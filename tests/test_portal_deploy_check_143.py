@@ -18,6 +18,7 @@
 import ast
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import re
@@ -25,6 +26,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 
@@ -412,25 +414,37 @@ class TlsAndLdapChecks(unittest.TestCase):
 
 
 class KitLoaderAndReadiness(unittest.TestCase):
+    @staticmethod
+    def _write_tar(path, members, gz=False):
+        mode = "w:gz" if gz else "w"
+        with tarfile.open(path, mode) as tf:
+            for name, payload in members.items():
+                ti = tarfile.TarInfo(name=name)
+                ti.size = len(payload)
+                tf.addfile(ti, io.BytesIO(payload))
+
     def test_kit_loader_verify_and_errors(self):
         tmp = tempfile.mkdtemp(prefix="sa-kit-143-")
         self.addCleanup(shutil.rmtree, tmp, True)
         kit = os.path.join(tmp, "kit")
         os.makedirs(kit)
         img_tar = os.path.join(kit, "site-ee.tar")
-        open(img_tar, "wb").write(b"MOCK-TAR")
-        h = hashlib.sha256(b"MOCK-TAR").hexdigest()
-        open(os.path.join(kit, "SHA256SUMS"), "w").write("%s  site-ee.tar\n" % h)
+        self._write_tar(img_tar, {"manifest.json": b"[]"})
+        with open(img_tar, "rb") as fh:
+            h = hashlib.sha256(fh.read()).hexdigest()
+        with open(os.path.join(kit, "SHA256SUMS"), "w", encoding="utf-8") as fh:
+            fh.write("%s  site-ee.tar\n" % h)
 
         bindir = os.path.join(tmp, "bin")
         os.makedirs(bindir)
         pod = os.path.join(bindir, "podman")
-        open(pod, "w").write(
-            "#!/bin/sh\n"
-            "if [ \"$1 $2\" = 'load -i' ]; then echo 'Loaded image: aap.example.mil/site-ee-all:1'; exit 0; fi\n"
-            "if [ \"$1 $2 $3\" = 'image exists aap.example.mil/site-ee-all:1' ]; then exit 0; fi\n"
-            "exit 1\n"
-        )
+        with open(pod, "w", encoding="utf-8") as fh:
+            fh.write(
+                "#!/bin/sh\n"
+                "if [ \"$1 $2\" = 'load -i' ]; then echo 'Loaded image: aap.example.mil/site-ee-all:1'; exit 0; fi\n"
+                "if [ \"$1 $2 $3\" = 'image exists aap.example.mil/site-ee-all:1' ]; then exit 0; fi\n"
+                "exit 1\n"
+            )
         os.chmod(pod, 0o755)
         logf = os.path.join(tmp, "kit.log")
         env = dict(os.environ, PATH=bindir + ":" + os.environ.get("PATH", ""))
@@ -439,10 +453,12 @@ class KitLoaderAndReadiness(unittest.TestCase):
                                "--kit", kit, "--expect-image", "aap.example.mil/site-ee-all:1", "--log", logf],
                               env=env, capture_output=True, text=True)
         self.assertEqual(r_ok.returncode, 0, r_ok.stdout + r_ok.stderr)
-        self.assertIn("RESULT:   PASS", open(logf).read())
+        with open(logf, encoding="utf-8") as fh:
+            self.assertIn("RESULT:   PASS", fh.read())
 
         # Tamper file -> SA-KIT-03
-        open(img_tar, "wb").write(b"TAMPERED")
+        with open(img_tar, "wb") as fh:
+            fh.write(b"TAMPERED")
         r_bad = subprocess.run(["bash", os.path.join(REPO, "scripts", "airgap-kit-load.sh"),
                                 "--kit", kit, "--verify-only", "--log", logf],
                                env=env, capture_output=True, text=True)
@@ -451,7 +467,8 @@ class KitLoaderAndReadiness(unittest.TestCase):
         self.assertIn("Cause:", r_bad.stdout)
 
         # Path traversal -> SA-KIT-02
-        open(os.path.join(kit, "SHA256SUMS"), "w").write("%s  ../etc/passwd\n" % h)
+        with open(os.path.join(kit, "SHA256SUMS"), "w", encoding="utf-8") as fh:
+            fh.write("%s  ../etc/passwd\n" % h)
         r_trav = subprocess.run(["bash", os.path.join(REPO, "scripts", "airgap-kit-load.sh"),
                                  "--kit", kit, "--verify-only", "--log", logf],
                                 env=env, capture_output=True, text=True)
@@ -510,7 +527,7 @@ class EndToEndPlaybookChecks(unittest.TestCase):
                 "esac\n"
             )
         with open(os.path.join(bindir, "systemctl"), "w", encoding="utf-8") as fh:
-            fh.write("#!/bin/sh\necho inactive\nexit 0\n")
+            fh.write("#!/bin/sh\ncase \"$*\" in *is-system-running*) echo running; exit 0;; *) echo inactive; exit 0;; esac\n")
         with open(os.path.join(bindir, "loginctl"), "w", encoding="utf-8") as fh:
             fh.write("#!/bin/sh\necho yes\nexit 0\n")
         for n in ("podman", "systemctl", "loginctl"):
@@ -565,8 +582,423 @@ class EndToEndPlaybookChecks(unittest.TestCase):
         self.assertNotEqual(r2.returncode, 0)
         self.assertIn("SITE READINESS CHECK SUMMARY", r2.stdout)
         self.assertIn("SA-READY-01:", r2.stdout)
+        # Check the generated .txt report file directly for <=100 cols and preserved doc link
+        r_txts = [f for f in os.listdir(rdir) if f.endswith(".txt")]
+        self.assertEqual(len(r_txts), 1)
+        with open(os.path.join(rdir, r_txts[0]), encoding="utf-8") as fh:
+            r_txt = fh.read()
+        self.assertIn(". See docs/AIRGAP_READINESS.md#sa-ready-01", r_txt)
+        for ln in r_txt.splitlines():
+            self.assertLessEqual(len(ln), 100, ln)
         self.assertIn("changed=0", r2.stdout)
-        self.assertEqual(len([f for f in os.listdir(rdir) if f.endswith(".txt")]), 1)
+
+
+class CarbonGateRegressions143(unittest.TestCase):
+    """1.143.0 regression tests covering all 8 Carbon gate review findings + check_public."""
+
+    SAMPLE_CONF = NginxWayAAndRollback.SAMPLE_CONF
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="sa-gate-143-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def test_f1_way_a_w_ok_fsync_rollback_and_quote_safe_args(self):
+        conf_dir = os.path.join(self.tmp, "conf.d")
+        bak_dir = os.path.join(self.tmp, "bak")
+        os.makedirs(conf_dir)
+        os.makedirs(bak_dir)
+        conf_path = os.path.join(conf_dir, "default.conf")
+        with open(conf_path, "w", encoding="utf-8") as fh:
+            fh.write(self.SAMPLE_CONF + "# trailing padding for shrink test\n" * 4)
+        inode_orig = os.stat(conf_path).st_ino
+        sha_orig = hashlib.sha256(open(conf_path, "rb").read()).hexdigest()
+
+        # Verify _write_inplace truncates BEFORE os.fsync so truncated size is on disk at fsync
+        observed_sizes = []
+        orig_fsync = ng.os.fsync
+
+        def spy_fsync(fd):
+            observed_sizes.append(os.fstat(fd).st_size)
+            return orig_fsync(fd)
+
+        ng.os.fsync = spy_fsync
+        try:
+            ng._write_inplace(conf_path, self.SAMPLE_CONF.encode("utf-8"))
+        finally:
+            ng.os.fsync = orig_fsync
+        self.assertEqual(observed_sizes, [len(self.SAMPLE_CONF.encode("utf-8"))])
+        self.assertEqual(os.stat(conf_path).st_ino, inode_orig)
+
+        # W_OK precheck fails SA-PORTAL-15 and _do_apply when conf_path is not writable
+        orig_access = ng.os.access
+        ng.os.access = lambda p, m: False if (os.path.realpath(p) == os.path.realpath(conf_path) and (m & os.W_OK)) else orig_access(p, m)
+        try:
+            res_apply = ng._do_apply({
+                "nginx_container": "", "nginx_conf": conf_path, "nginx_include_dir": conf_dir,
+                "container_conf_path": "", "container_inc_path": "",
+                "portal_path": "/portal/", "backup_dir": bak_dir, "baseline_url": "", "baseline_status": 0,
+                "ca_file": "", "timeout": 5, "inc_content": "location /portal/ { return 200; }\n",
+            })
+            self.assertFalse(res_apply["way_a_ok"])
+            self.assertFalse(res_apply["changed"])
+            self.assertEqual(res_apply["checks"][0]["code"], "SA-PORTAL-33")
+            self.assertEqual(res_apply["checks"][0]["status"], "fail")
+
+            # _do_inspect SA-PORTAL-15 also fails on W_OK=False
+            bindir = os.path.join(self.tmp, "bin")
+            os.makedirs(bindir, exist_ok=True)
+            with open(os.path.join(bindir, "podman"), "w", encoding="utf-8") as fh:
+                fh.write("#!/bin/sh\necho '[]'\nexit 0\n")
+            with open(os.path.join(bindir, "systemctl"), "w", encoding="utf-8") as fh:
+                fh.write("#!/bin/sh\ncase \"$*\" in\n  'is-active nginx.service') echo active; exit 0;;\n  'reload nginx.service') exit 0;;\n  *) echo inactive; exit 3;;\nesac\n")
+            with open(os.path.join(bindir, "nginx"), "w", encoding="utf-8") as fh:
+                fh.write("#!/bin/sh\nexit 0\n")
+            for n in ("podman", "systemctl", "nginx"):
+                os.chmod(os.path.join(bindir, n), 0o755)
+            old_path = os.environ.get("PATH", "")
+            os.environ["PATH"] = bindir + ":" + old_path
+            try:
+                ins = ng._do_inspect({
+                    "scope": "system", "nginx_container": "", "nginx_conf": conf_path, "nginx_include_dir": conf_dir,
+                    "portal_path": "/portal/", "baseline_url": "", "ca_file": "", "timeout": 5,
+                })
+                self.assertFalse(ins["way_a_ok"])
+                c15 = next(c for c in ins["checks"] if c["code"] == "SA-PORTAL-15")
+                self.assertEqual(c15["status"], "fail")
+                self.assertIn("not writable", c15["what"])
+            finally:
+                os.environ["PATH"] = old_path
+        finally:
+            ng.os.access = orig_access
+
+        # Write error in _write_inplace triggers _do_rollback restoring conf and removing site-portal.inc
+        sha_sample = hashlib.sha256(self.SAMPLE_CONF.encode("utf-8")).hexdigest()
+        orig_wip = ng._write_inplace
+
+        def fail_first_write(path, data):
+            if b"BEGIN site-portal include" in data:
+                raise OSError("simulated disk write error")
+            return orig_wip(path, data)
+
+        ng._write_inplace = fail_first_write
+        try:
+            old_path = os.environ.get("PATH", "")
+            os.environ["PATH"] = bindir + ":" + old_path
+            try:
+                rb = ng._do_apply({
+                    "nginx_container": "", "nginx_conf": conf_path, "nginx_include_dir": conf_dir,
+                    "container_conf_path": "", "container_inc_path": "",
+                    "portal_path": "/portal/", "backup_dir": bak_dir, "baseline_url": "", "baseline_status": 0,
+                    "ca_file": "", "timeout": 5, "inc_content": "location /portal/ { return 200; }\n",
+                })
+            finally:
+                os.environ["PATH"] = old_path
+        finally:
+            ng._write_inplace = orig_wip
+        self.assertFalse(rb["way_a_ok"])
+        self.assertTrue(rb["rolled_back"])
+        self.assertFalse(os.path.exists(os.path.join(conf_dir, "site-portal.inc")))
+        with open(conf_path, "rb") as fh:
+            self.assertEqual(hashlib.sha256(fh.read()).hexdigest(), sha_sample)
+        self.assertEqual(os.stat(conf_path).st_ino, inode_orig)
+
+        # Quote-safe $1 / $2 args in visibility check
+        seen_cmds = []
+        orig_run = ng._run
+
+        def spy_run(cmd, timeout=15):
+            seen_cmds.append(cmd)
+            return 0, "", ""
+
+        ng._run = spy_run
+        try:
+            ng._do_apply({
+                "nginx_container": "stigman-nginx", "nginx_conf": conf_path, "nginx_include_dir": conf_dir,
+                "container_conf_path": "/etc/nginx/conf.d/my conf;id.conf",
+                "container_inc_path": "/etc/nginx/conf.d/site-portal.inc",
+                "portal_path": "/portal/", "backup_dir": os.path.join(self.tmp, "bak2"),
+                "baseline_url": "", "baseline_status": 0, "ca_file": "", "timeout": 5,
+                "inc_content": "location /portal/ { return 200; }\n",
+            })
+        finally:
+            ng._run = orig_run
+        vis_cmds = [c for c in seen_cmds if len(c) >= 6 and c[:4] == ["podman", "exec", "stigman-nginx", "/bin/sh"]]
+        self.assertTrue(vis_cmds)
+        self.assertIn('"$1"', vis_cmds[0][5])
+        self.assertIn('"$2"', vis_cmds[0][5])
+        self.assertEqual(vis_cmds[0][6:], ["_", "/etc/nginx/conf.d/my conf;id.conf", "/etc/nginx/conf.d/site-portal.inc"])
+
+    def test_f2_way_a_to_b_fallback_reconfigures_app_and_passes_check_public(self):
+        import jinja2
+        with open(os.path.join(REPO, "roles", "site_portal_stack", "templates", "site-portal-app.container.j2"), encoding="utf-8") as fh:
+            tpl_src = fh.read()
+        env = jinja2.Environment()
+        env.filters["bool"] = lambda v: str(v).lower() in ("1", "true", "yes", "on") if not isinstance(v, bool) else v
+        rendered = env.from_string(tpl_src).render(
+            portal_own_nginx=False,
+            _portal_use_own_nginx=True,
+            portal_image="aap.example.mil/site-ee-all:1",
+            portal_network="stigman-net",
+            portal_config_dir="/etc/site-portal",
+            portal_reports_dir="/srv/reports",
+            portal_reports_mount="ro,z",
+            _portal_has_trust=False,
+            portal_scope="system",
+        )
+        self.assertIn("Requires=site-portal-network.service", rendered)
+        self.assertIn("Network=site-portal.network", rendered)
+        self.assertNotIn("Network=stigman-net", rendered)
+
+        with open(os.path.join(REPO, "roles", "site_portal_stack", "tasks", "deploy_proxy.yml"), encoding="utf-8") as fh:
+            dp_txt = fh.read()
+        self.assertIn("_portal_net_name: site-portal", dp_txt)
+        self.assertIn("site-portal-app.container", dp_txt)
+        self.assertIn("name: site-portal-app.service", dp_txt)
+        self.assertIn("state: restarted", dp_txt)
+        self.assertIn("or ['127.0.0.1']", dp_txt)
+        self.assertNotIn("10." + "89.0.1", dp_txt)
+
+        pub = subprocess.run([sys.executable, os.path.join(REPO, "tests", "check_public.py")], cwd=REPO, capture_output=True, text=True)
+        self.assertEqual(pub.returncode, 0, pub.stdout + pub.stderr)
+
+    def test_f3_main_yml_asserts_not_bypassed_and_sa_portal_26_stops_blank_false_null(self):
+        with open(os.path.join(REPO, "roles", "site_portal_stack", "tasks", "main.yml"), encoding="utf-8") as fh:
+            tasks = yaml.safe_load(fh)
+
+        def walk_asserts(ts):
+            out = []
+            for t in ts:
+                if "ansible.builtin.assert" in t:
+                    out.append((t.get("name", ""), str(t.get("when", ""))))
+                if "block" in t:
+                    out.extend(walk_asserts(t["block"]))
+            return out
+
+        bypassed = [(n, w) for n, w in walk_asserts(tasks) if "_portal_preflight_done" in w]
+        self.assertEqual(bypassed, [], "Asserts must never be bypassed by _portal_preflight_done: %r" % (bypassed,))
+
+        ap = shutil.which("ansible-playbook")
+        if not ap:
+            return
+        bindir = os.path.join(self.tmp, "bin")
+        os.makedirs(bindir)
+        with open(os.path.join(bindir, "podman"), "w", encoding="utf-8") as fh:
+            fh.write("#!/bin/sh\ncase \"$1 $2\" in 'version --format') echo '4.9.4';; 'ps --format') echo '[]';; *) exit 1;; esac\n")
+        with open(os.path.join(bindir, "systemctl"), "w", encoding="utf-8") as fh:
+            fh.write("#!/bin/sh\ncase \"$*\" in *is-system-running*) echo running; exit 0;; *) echo inactive; exit 0;; esac\n")
+        with open(os.path.join(bindir, "loginctl"), "w", encoding="utf-8") as fh:
+            fh.write("#!/bin/sh\necho yes; exit 0\n")
+        for n in ("podman", "systemctl", "loginctl"):
+            os.chmod(os.path.join(bindir, n), 0o755)
+        inv = os.path.join(self.tmp, "inv.yml")
+        with open(inv, "w", encoding="utf-8") as fh:
+            fh.write(
+                "all:\n  hosts:\n"
+                "    h_blank:\n      ansible_connection: local\n      portal_viewers: ['']\n"
+                "    h_false:\n      ansible_connection: local\n      portal_runners: false\n"
+                "    h_null:\n      ansible_connection: local\n      portal_admins: null\n"
+            )
+        logdir = os.path.join(self.tmp, "logs")
+        os.makedirs(logdir)
+        env = dict(os.environ, PATH=bindir + ":" + os.environ.get("PATH", ""), ANSIBLE_NOCOLOR="1",
+                   ANSIBLE_LOCAL_TEMP=os.path.join(self.tmp, "ans_loc"),
+                   ANSIBLE_REMOTE_TEMP=os.path.join(self.tmp, "ans_rem"))
+        r = subprocess.run(
+            [ap, "-i", inv, "playbooks/site_portal_check.yml", "-e", "target=all", "-e", "ansible_become=false",
+             "-e", "portal_scope=user", "-e", "portal_reports_dir=" + self.tmp,
+             "-e", "portal_backup_dir=" + os.path.join(self.tmp, "bak"),
+             "-e", "portal_report_dest=" + os.path.join(logdir, "out.html")],
+            cwd=REPO, env=env, capture_output=True, text=True,
+        )
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("SA-PORTAL-26:", r.stdout)
+        self.assertIn("changed=0", r.stdout)
+
+    def test_f4_sa_portal_24_own_nginx_discovery_and_unselected_way_gates(self):
+        # 4a: SA-PORTAL-24 allows our own site-portal-nginx on port 8443, rejects foreign holder
+        def fake_run_own(cmd, timeout=15):
+            if cmd[:2] == ["ss", "-ltnp"]:
+                return 0, "LISTEN 0 128 0.0.0.0:8443 0.0.0.0:*", ""
+            if cmd[:2] == ["podman", "ps"]:
+                return 0, json.dumps([{"Names": ["site-portal-nginx"], "Ports": [{"host_port": 8443}]}]), ""
+            if cmd[:2] == ["firewall-cmd", "--state"]:
+                return 0, "running\n", ""
+            return 1, "", ""
+
+        orig_run = pre._run
+        pre._run = fake_run_own
+        try:
+            c24_own = pre._check_port_firewall(8443, "system")
+        finally:
+            pre._run = orig_run
+        self.assertEqual(c24_own["status"], "pass")
+        self.assertIn("site-portal-nginx", c24_own["observed"])
+
+        def fake_run_other(cmd, timeout=15):
+            if cmd[:2] == ["ss", "-ltnp"]:
+                return 0, "LISTEN 0 128 0.0.0.0:8443 0.0.0.0:*", ""
+            if cmd[:2] == ["podman", "ps"]:
+                return 0, json.dumps([{"Names": ["other-proxy"], "Ports": [{"host_port": 8443}]}]), ""
+            return 1, "", ""
+
+        pre._run = fake_run_other
+        try:
+            c24_other = pre._check_port_firewall(8443, "system")
+        finally:
+            pre._run = orig_run
+        self.assertEqual(c24_other["status"], "fail")
+
+        # 4b: _discover_nginx_container ignores our own site-portal-nginx
+        orig_ng_run = ng._run
+        ng._run = lambda cmd, timeout=15: (0, json.dumps([
+            {"Names": ["site-portal-nginx"], "Image": "nginx:stable", "Ports": [{"host_port": 443}]},
+            {"Names": ["stigman-nginx"], "Image": "nginx:stable", "Ports": [{"host_port": 8443}]},
+        ]), "")
+        try:
+            chosen, _ = ng._discover_nginx_container("")
+        finally:
+            ng._run = orig_ng_run
+        self.assertEqual(chosen["Names"], ["stigman-nginx"])
+
+        # 4c: check_only ignores unselected-way gates when selected way succeeds
+        checks_a = [{"code": "SA-PORTAL-%02d" % i, "phase": cf.CHECK_BY_CODE["SA-PORTAL-%02d" % i]["phase"], "status": "pass"} for i in range(1, 49)]
+        for c in checks_a:
+            if c["code"] in ("SA-PORTAL-04", "SA-PORTAL-20", "SA-PORTAL-24"):
+                c["status"] = "fail"
+        rep_a = cf.portal_build_report(
+            meta={"check_only": True, "public_url": "https://stig.site-alpha.example/portal/"},
+            checks=checks_a,
+            proxy_info={"way": "A", "used": "A include"},
+        )
+        self.assertEqual(rep_a["result_status"], "PASS", rep_a)
+        self.assertEqual(rep_a["failures"], [])
+
+        checks_b = [{"code": "SA-PORTAL-%02d" % i, "phase": cf.CHECK_BY_CODE["SA-PORTAL-%02d" % i]["phase"], "status": "pass"} for i in range(1, 49)]
+        for c in checks_b:
+            if c["code"] in ("SA-PORTAL-12", "SA-PORTAL-14", "SA-PORTAL-16"):
+                c["status"] = "fail"
+        rep_b = cf.portal_build_report(
+            meta={"check_only": True, "public_url": "https://stig.site-alpha.example:8443/portal/"},
+            checks=checks_b,
+            proxy_info={"way": "B", "used": "B own nginx"},
+        )
+        self.assertEqual(rep_b["result_status"], "PASS", rep_b)
+        self.assertEqual(rep_b["failures"], [])
+
+    def test_f5_kit_loader_containment_empty_manifest_and_verified_tarballs_only(self):
+        kit = os.path.join(self.tmp, "kit")
+        outside = os.path.join(self.tmp, "outside")
+        os.makedirs(os.path.join(kit, "sub"))
+        os.makedirs(outside)
+
+        bindir = os.path.join(self.tmp, "bin")
+        os.makedirs(bindir)
+        loaded_log = os.path.join(self.tmp, "loaded.txt")
+        pod = os.path.join(bindir, "podman")
+        with open(pod, "w", encoding="utf-8") as fh:
+            fh.write(
+                "#!/bin/sh\n"
+                "if [ \"$1 $2\" = 'load -i' ]; then echo \"$3\" >> %r; echo 'Loaded image: x'; exit 0; fi\n"
+                "exit 0\n" % loaded_log
+            )
+        os.chmod(pod, 0o755)
+        env = dict(os.environ, PATH=bindir + ":" + os.environ.get("PATH", ""))
+
+        # Empty / comment-only SHA256SUMS -> SA-KIT-02
+        with open(os.path.join(kit, "SHA256SUMS"), "w", encoding="utf-8") as fh:
+            fh.write("# comment only\n\n")
+        r_empty = subprocess.run(["bash", os.path.join(REPO, "scripts", "airgap-kit-load.sh"), "--kit", kit, "--verify-only",
+                                  "--log", os.path.join(self.tmp, "e.log")], env=env, capture_output=True, text=True)
+        self.assertNotEqual(r_empty.returncode, 0)
+        self.assertIn("SA-KIT-02:", r_empty.stdout)
+
+        # Symlinked parent directory escaping kit -> SA-KIT-02
+        ext_file = os.path.join(outside, "evil.tar")
+        KitLoaderAndReadiness._write_tar(ext_file, {"manifest.json": b"[]"})
+        h_ext = hashlib.sha256(open(ext_file, "rb").read()).hexdigest()
+        os.symlink(outside, os.path.join(kit, "escape"))
+        with open(os.path.join(kit, "SHA256SUMS"), "w", encoding="utf-8") as fh:
+            fh.write("%s  escape/evil.tar\n" % h_ext)
+        r_symdir = subprocess.run(["bash", os.path.join(REPO, "scripts", "airgap-kit-load.sh"), "--kit", kit, "--verify-only",
+                                   "--log", os.path.join(self.tmp, "s.log")], env=env, capture_output=True, text=True)
+        self.assertNotEqual(r_symdir.returncode, 0)
+        self.assertIn("SA-KIT-02:", r_symdir.stdout)
+        os.unlink(os.path.join(kit, "escape"))
+
+        # Load ONLY manifest-verified image tarballs (skip unverified rogue.tar and verified non-image collection.tar.gz)
+        good_img = os.path.join(kit, "sub", "good.tar")
+        col_tar = os.path.join(kit, "sub", "collection.tar.gz")
+        rogue_tar = os.path.join(kit, "sub", "rogue.tar")
+        KitLoaderAndReadiness._write_tar(good_img, {"manifest.json": b"[]"})
+        KitLoaderAndReadiness._write_tar(col_tar, {"galaxy.yml": b"namespace: x\n"}, gz=True)
+        KitLoaderAndReadiness._write_tar(rogue_tar, {"manifest.json": b"[]"})
+        with open(os.path.join(kit, "SHA256SUMS"), "w", encoding="utf-8") as fh:
+            fh.write("%s  sub/good.tar\n" % hashlib.sha256(open(good_img, "rb").read()).hexdigest())
+            fh.write("%s  sub/collection.tar.gz\n" % hashlib.sha256(open(col_tar, "rb").read()).hexdigest())
+        r_load = subprocess.run(["bash", os.path.join(REPO, "scripts", "airgap-kit-load.sh"), "--kit", kit,
+                                 "--log", os.path.join(self.tmp, "l.log")], env=env, capture_output=True, text=True)
+        self.assertEqual(r_load.returncode, 0, r_load.stdout + r_load.stderr)
+        loaded = [ln.strip() for ln in open(loaded_log, encoding="utf-8").read().splitlines() if ln.strip()]
+        self.assertEqual(len(loaded), 1)
+        self.assertTrue(loaded[0].endswith("/sub/good.tar"), loaded)
+
+    def test_f6_sa_portal_02_and_sa_portal_08(self):
+        orig_run = pre._run
+        try:
+            # SA-PORTAL-02: rc=1 empty stdout must fail; running/degraded/starting pass
+            pre._run = lambda cmd, timeout=15: (1, "", "")
+            c2_fail = pre._check_systemd_quadlet("system", self.tmp)
+            self.assertEqual(c2_fail["status"], "fail")
+
+            for st in ("running\n", "degraded\n", "starting\n"):
+                pre._run = lambda cmd, timeout=15, s=st: (0 if "running" in s else 1, s, "")
+                c2_ok = pre._check_systemd_quadlet("system", self.tmp)
+                self.assertEqual(c2_ok["status"], "pass", st)
+
+            # SA-PORTAL-08: ro,z must NOT skip under Enforcing and must fail on private :Z MCS label
+            pre._run = lambda cmd, timeout=15: (0, "system_u:object_r:container_file_t:s0:c123,c456\n", "")
+            _, c8 = pre._check_reports(self.tmp, "ro,z", "Enforcing")
+            self.assertEqual(c8["status"], "fail")
+            self.assertIn(":Z", c8["what"])
+        finally:
+            pre._run = orig_run
+
+    def test_f7_sa_portal_48_requires_wall_200(self):
+        orig_run = ng._run
+        try:
+            ng._run = lambda cmd, timeout=15: (0, "/static/portal.css=200,/reports/=200,/wall=500\n", "")
+            res_fail = ng._do_probe_after({
+                "public_url": "", "ca_file": "", "timeout": 5, "way_used": "A",
+                "check_wall": True, "check_stigman": False, "baseline_url": "", "baseline_status": 0, "app_container": "site-portal-app",
+            })
+            self.assertEqual(next(c for c in res_fail["checks"] if c["code"] == "SA-PORTAL-48")["status"], "fail")
+
+            ng._run = lambda cmd, timeout=15: (0, "/static/portal.css=200,/reports/=200,/wall=200\n", "")
+            res_ok = ng._do_probe_after({
+                "public_url": "", "ca_file": "", "timeout": 5, "way_used": "A",
+                "check_wall": True, "check_stigman": False, "baseline_url": "", "baseline_status": 0, "app_container": "site-portal-app",
+            })
+            self.assertEqual(next(c for c in res_ok["checks"] if c["code"] == "SA-PORTAL-48")["status"], "pass")
+        finally:
+            ng._run = orig_run
+
+    def test_f8_sa_ready_02_delegated_and_error_lines_never_cut_doc_link(self):
+        with open(os.path.join(REPO, "roles", "site_readiness", "tasks", "main.yml"), encoding="utf-8") as fh:
+            tasks = yaml.safe_load(fh)
+        ctrl_task = next(t for t in tasks if "SA-READY-02" in t.get("name", ""))
+        self.assertEqual(ctrl_task.get("delegate_to"), "localhost")
+
+        long_w = "W" * 180
+        long_f = "F" * 180
+        for c in [c["code"] for c in cf.PORTAL_CHECKS]:
+            ln = cf.format_error_line(c, long_w, long_f)
+            self.assertLessEqual(len("  " + ln), 100)
+            self.assertTrue(ln.endswith(". See docs/SITE_PORTAL.md#" + c.lower()), ln)
+        for i in range(1, 11):
+            code = "SA-READY-%02d" % i
+            ln = cf.format_error_line(code, long_w, long_f, doc="docs/AIRGAP_READINESS.md")
+            self.assertLessEqual(len("  " + ln), 100)
+            self.assertTrue(ln.endswith(". See docs/AIRGAP_READINESS.md#" + code.lower()), ln)
 
 
 if __name__ == "__main__":

@@ -9,6 +9,18 @@
 - name: Check | run read-only 1.143.0 preflight and 3-way proxy decision
   ansible.builtin.include_tasks: check_before.yml
 
+- name: Check | run read-only After checks before exit when check-only or hard-stopped
+  ansible.builtin.include_tasks: check_after.yml
+  when: (portal_check_only | bool) or (_portal_hard_stop | default(false) | bool)
+
+- name: Check | emit plain-text summary and log before exit when check-only or hard-stopped
+  ansible.builtin.include_tasks: report.yml
+  when: (portal_check_only | bool) or (_portal_hard_stop | default(false) | bool)
+
+- name: Check | stop host without mutating when check-only or hard-stopped
+  ansible.builtin.meta: end_host
+  when: (portal_check_only | bool) or (_portal_hard_stop | default(false) | bool)
+
 - name: Preflight | check renamed access lists
   ansible.builtin.assert:
     that: item.old not in vars or lookup('ansible.builtin.vars', item.new) == lookup('ansible.builtin.vars', item.old)
@@ -22,7 +34,6 @@
     - {new: portal_viewers, old: portal_readers}
   loop_control:
     label: "{{ item.new }} / {{ item.old }}"
-  when: not (_portal_preflight_done | default(false) | bool)
 
 - name: Preflight | resolve AD card matches
   block:
@@ -37,7 +48,6 @@
           card forms in portal_ad_card_matches (userPrincipalName {edipi}@mil by default), or give a value such as userPrincipalName and "{edipi}@mil".
           Nothing was changed.
         quiet: true
-      when: not (_portal_preflight_done | default(false) | bool)
 
     - name: Preflight | check the AD card match settings
       ansible.builtin.assert:
@@ -49,7 +59,6 @@
           portal_ad_card_matches must be a list and cannot be used with
           portal_ad_card_attribute or portal_ad_card_match (1.132.0's settings: one rule) - use one or the other.
         quiet: true
-      when: not (_portal_preflight_done | default(false) | bool)
 
     - name: Preflight | select the AD card match rules
       ansible.builtin.set_fact:
@@ -66,7 +75,6 @@
         fail_msg: "Each portal_ad_card_matches entry (or legacy card rule) needs an attribute and a match containing {edipi} or {cn} to identify the person."
         quiet: true
       loop: "{{ _portal_ad_card_matches }}"
-      when: not (_portal_preflight_done | default(false) | bool)
 
     # 1.133.0: exact forms only - no * or ? anywhere ({digits6} is the only variable part); userPrincipalName or
     # sAMAccountName only (altSecurityIdentities and other attributes were removed)
@@ -82,7 +90,6 @@
       loop: "{{ _portal_ad_card_matches }}"
       loop_control:
         label: "{{ item.attribute }}"
-      when: not (_portal_preflight_done | default(false) | bool)
 
     - name: Preflight | a card is matched by the five forms only
       ansible.builtin.assert:
@@ -98,7 +105,6 @@
       loop: "{{ _portal_ad_card_matches }}"
       loop_control:
         label: "{{ item.attribute }}"
-      when: not (_portal_preflight_done | default(false) | bool)
 
 - name: Stack | paths for this scope
   ansible.builtin.set_fact:
@@ -118,14 +124,13 @@
       Missing credentials. Attach a "Red Hat Ansible Automation Platform" credential of the portal's own account WITH A
       TOKEN (OAuth token: AAP > Users > the account > Tokens) to the job template. docs/SITE_PORTAL.md, "The AAP account".
     quiet: true                           # 1.68.2: not no_log - the message holds no secret, and no_log hid it
-  when: not (_portal_preflight_done | default(false) | bool)
 
 - name: Preflight | the path, and the network or the own nginx's files
   ansible.builtin.assert:
     that:
       - portal_path is match('^/[A-Za-z0-9_-]+/$')
-      - portal_own_nginx | bool or (portal_network | length > 0 and portal_network != 'podman')
-      - not portal_own_nginx | bool or (portal_cert_file | length > 0 and portal_key_file | length > 0 and portal_ca_file | length > 0)
+      - (_portal_use_own_nginx | default(portal_own_nginx | bool)) | bool or (portal_network | length > 0 and portal_network != 'podman')
+      - not (_portal_use_own_nginx | default(portal_own_nginx | bool)) | bool or (portal_cert_file | length > 0 and portal_key_file | length > 0 and portal_ca_file | length > 0)
       - portal_reports_dir is match('^/')
     fail_msg: >-
       Set portal_path to a path like /portal/ and portal_reports_dir to the report folder (a full path). Behind STIG
@@ -133,7 +138,6 @@
       "{{ '{{' }}.Names{{ '}}' }} {{ '{{' }}.Networks{{ '}}' }}"; not podman's default network "podman"). With
       portal_own_nginx: portal_cert_file, portal_key_file and portal_ca_file. docs/SITE_PORTAL.md
     quiet: true
-  when: not (_portal_preflight_done | default(false) | bool)
 
 - name: Preflight | podman version
   ansible.builtin.command:
@@ -147,7 +151,6 @@
     that: _portal_podman.stdout is version('4.4', '>=')
     fail_msg: "podman {{ _portal_podman.stdout }} is too old for Quadlet; RHEL 9.2+/8.8+ ship 4.4 or newer."
     quiet: true
-  when: not (_portal_preflight_done | default(false) | bool)
 
 # ---------------------------------------------------------------- the images (1.70.3)
 # Before anything is written: every image must be on this host. The units never pull (PodmanArgs=--pull=never), so an
@@ -166,7 +169,7 @@
     argv: [podman, image, exists, "{{ item.image }}"]
   loop: >-
     {{ [{'var': 'portal_image', 'image': portal_image}]
-       + ([{'var': 'portal_nginx_image', 'image': portal_nginx_image}] if portal_own_nginx | bool else []) }}
+       + ([{'var': 'portal_nginx_image', 'image': portal_nginx_image}] if (_portal_use_own_nginx | default(portal_own_nginx | bool)) | bool else []) }}
   loop_control:
     label: "{{ item.var }}"
   register: _portal_img
@@ -195,7 +198,7 @@
       {%- else -%}
       {{ _portal_img.results | rejectattr('rc', 'equalto', 0) | map(attribute='item') | list }}
       {%- endif -%}
-  when: _portal_img_missing | length > 0 and not (_portal_preflight_done | default(false) | bool)
+  when: _portal_img_missing | length > 0
 
 - name: Preflight | the report folder
   ansible.builtin.stat:
@@ -209,14 +212,13 @@
       {{ portal_reports_dir }} (portal_reports_dir) is not a folder on {{ inventory_hostname }}: set it to the folder
       the report jobs write the pages to on this host (report_web_dest's folder). docs/SITE_PORTAL.md
     quiet: true
-  when: not (_portal_preflight_done | default(false) | bool)
 
 - name: Preflight | the own nginx's files (portal_own_nginx)
   ansible.builtin.stat:
     path: "{{ item }}"
   loop: "{{ [portal_cert_file, portal_key_file, portal_ca_file] + ([portal_crl_file] if portal_crl_file else []) }}"
   register: _portal_tls_files
-  when: portal_own_nginx | bool
+  when: (_portal_use_own_nginx | default(portal_own_nginx | bool)) | bool
 
 - name: Preflight | they are there
   ansible.builtin.assert:
@@ -225,7 +227,7 @@
       Not on {{ inventory_hostname }}: {{ _portal_tls_files.results | rejectattr('stat.exists') | map(attribute='item') | join(', ') }}
       (portal_cert_file, portal_key_file, portal_ca_file, portal_crl_file are paths on this server).
     quiet: true
-  when: portal_own_nginx | bool and not (_portal_preflight_done | default(false) | bool)
+  when: (_portal_use_own_nginx | default(portal_own_nginx | bool)) | bool
 
 # only read: the network is the reverse proxy's (made with it); its DNS address is the resolver in the nginx lines
 - name: Preflight | the reverse proxy's network
@@ -252,7 +254,7 @@
     quiet: true
   vars:
     _r: "{{ _portal_net.stdout.split()[1:] | select('match', '^[0-9.]+$') | list }}"
-  when: not (_portal_use_own_nginx | default(portal_own_nginx | bool)) | bool and not (_portal_preflight_done | default(false) | bool)
+  when: not (_portal_use_own_nginx | default(portal_own_nginx | bool)) | bool
 
 - name: Preflight | the network's DNS address (the resolver in the nginx lines)
   ansible.builtin.set_fact:
@@ -275,14 +277,12 @@
     that: _portal_merge.problems | length == 0
     fail_msg: "The actions are not right - nothing was changed: {{ _portal_merge.problems | join(' | ') }}"
     quiet: true
-  when: not (_portal_preflight_done | default(false) | bool)
 
 - name: Actions | portal_titles is right (1.78.1c)
   ansible.builtin.assert:
     that: (portal_titles | site_portal_titles).problems | length == 0
     fail_msg: "portal_titles is not right - nothing was changed: {{ (portal_titles | site_portal_titles).problems | join(' | ') }}"
     quiet: true
-  when: not (_portal_preflight_done | default(false) | bool)
 
 # YAML reads an unquoted off as false: portal_motion: off means off
 - name: Settings | portal_motion is auto, always or off
@@ -309,14 +309,12 @@
       - (portal_wall_style | default('cockpit') | string | lower | trim) in ['lights', 'cockpit', 'map', 'strata', 'relay', 'metro']
     fail_msg: "portal_wall_style must be lights, cockpit, map, strata, relay or metro."
     quiet: true
-  when: not (_portal_preflight_done | default(false) | bool)
 
 - name: Settings | portal_motion is auto, always or off (checked)
   ansible.builtin.assert:
     that: _portal_motion in ['auto', 'always', 'off']
     fail_msg: "portal_motion is {{ portal_motion }}; it must be auto, always or off - nothing was changed"
     quiet: true
-  when: not (_portal_preflight_done | default(false) | bool)
 
 # 1.115.0: the Christmas theme (YAML reads an unquoted off or no as false: none)
 - name: Settings | portal_theme_season is none, christmas or auto
@@ -330,7 +328,6 @@
       - report_theme_season_style | default('16bit') | string | trim | lower in ['16bit', '8bit']
     fail_msg: "portal_theme_season is {{ portal_theme_season }}; it must be none, christmas or auto (report_theme_season_style 16bit or 8bit) - nothing was changed"
     quiet: true
-  when: not (_portal_preflight_done | default(false) | bool)
 
 # A blank view entry could turn a restricted portal into an open one. 1.133.0: false or null is refused too (never "anyone").
 - name: Settings | check the access lists
@@ -351,7 +348,6 @@
     - {setting: portal_approve_groups, entries: "{{ portal_approve_groups }}"}
   loop_control:
     label: "{{ item.setting }}"
-  when: not (_portal_preflight_done | default(false) | bool)
 
 - name: Settings | check whether anyone is configured to administer or run portal actions
   ansible.builtin.set_fact:
@@ -393,7 +389,6 @@
       AD groups are set but the portal has no domain controller to ask: set portal_ldap_server: "dc01.<domain>,dc02.<domain>" or
       portal_ldap_domain: "<domain>" in all.yml (the groups would lock everyone out)
     quiet: true
-  when: not (_portal_preflight_done | default(false) | bool)
 
 # 1.85.0: the live Network map - on with a SolarWinds credential (auto), or as portal_netmap says
 - name: Settings | the live Network map (portal_netmap)
@@ -446,14 +441,13 @@
       {%- if hostvars[h]._portal_wall_vc | default(false) | bool or hostvars[h]._portal_wall_ontap | default(false) | bool -%}{%- set n.c = n.c + 1 -%}{%- endif -%}
       {%- endfor -%}{{ n.c }}
   run_once: true
-  when: not (_portal_preflight_done | default(false) | bool)
 
 - name: Settings | the wall runs on one portal host only (a reminder - separate runs are not checked)
   ansible.builtin.debug:
     msg: >-
       One portal host runs the wall: its live logins (the shared vCenter / ONTAP accounts) are on this host. Never turn them
       on on a second portal host, also not in a separate run - two walls would each log in on their own.
-  when: (_portal_wall_vc | bool or _portal_wall_ontap | bool) and not (_portal_preflight_done | default(false) | bool)
+  when: (_portal_wall_vc | bool or _portal_wall_ontap | bool)
 
 - name: Settings | the ops-center wall's settings are usable
   ansible.builtin.assert:
@@ -510,7 +504,6 @@
       as lists (no blank group names in portal_wall_feedback_groups / _readers) and portal_wall_site_places / portal_site_map_coords as mappings; portal_wall_vcenter: true needs the "VMware vCenter" credential on this deploy (or
       portal_wall_vcenter_host / _username / _password), portal_wall_ontap: true the "NetApp ONTAP" one and ontap_clusters - nothing was changed.
     quiet: true
-  when: not (_portal_preflight_done | default(false) | bool)
 
 - name: Settings | the live Network map has SolarWinds' address and login
   ansible.builtin.assert:
@@ -523,7 +516,7 @@
       address to this job template (or set netmap_solarwinds_url), and netmap_live_seconds 30 or more - nothing was changed.
       docs/NETWORK_MAP.md
     quiet: true
-  when: _portal_netmap | bool and not (_portal_preflight_done | default(false) | bool)
+  when: _portal_netmap | bool
 
 # 1.95.0: the discovery settings the live map reads - one that cannot work stops the deploy, with the reason
 - name: Settings | the live Network map's discovery settings
@@ -535,7 +528,7 @@
     _netmap_bad: >-
       {{ {'site_pattern': netmap_site_pattern | default(''), 'hierarchy': netmap_hierarchy | default([], true),
           'roles': netmap_roles | default({}, true)} | netmap_check_opts }}
-  when: _portal_netmap | bool and not (_portal_preflight_done | default(false) | bool)
+  when: _portal_netmap | bool
 
 # 1.78.2: the caps are settings; one outside its range stops the deploy, naming the setting
 - name: Settings | {{ item.name }} is in its range
@@ -551,7 +544,6 @@
     - {name: portal_inventories_max, max: 50}
   loop_control:
     label: "{{ item.name }}"
-  when: not (_portal_preflight_done | default(false) | bool)
 
 # the source is found as report_logo_file is: a full path as it is, else under the playbooks folder (files/x.png is playbooks/files/x.png)
 - name: Logo | where the source file is
@@ -565,7 +557,7 @@
     that: (_portal_logo_src_path | site_portal_logo_check) == ''
     fail_msg: "{{ _portal_logo_src_path | site_portal_logo_check }}"
     quiet: true
-  when: _portal_logo_src_path | length > 0 and not (_portal_preflight_done | default(false) | bool)
+  when: _portal_logo_src_path | length > 0
 
 # 1.78.3: portal_logo_src alone is enough (portal_logo then defaults to portal_config_dir/logo.<its extension>); one line says what applies publish settings
 - name: Site portal | portal_publish_* is applied by the setup job, not by this deploy
@@ -583,7 +575,6 @@
     that: (portal_area_rules | site_portal_area_rules).problems | length == 0
     fail_msg: "portal_area_rules is not right - nothing was changed: {{ (portal_area_rules | site_portal_area_rules).problems | join(' | ') }}"
     quiet: true
-  when: not (_portal_preflight_done | default(false) | bool)
 
 # the area of each playbook in the job-template catalog (aap/job_templates.yml, an 'area' on each entry), when the repository has it;
 # aap_templates_catalog (a path: your own catalog, as AAP - set up job templates reads it) when it is set
@@ -635,7 +626,6 @@
     that: _portal_check.problems | length == 0
     fail_msg: "The actions are not right - nothing was changed: {{ _portal_check.problems | join(' | ') }}"
     quiet: true
-  when: not (_portal_preflight_done | default(false) | bool)
 
 - name: Actions | an action that checks a host needs portal_inventory
   ansible.builtin.assert:
@@ -647,7 +637,6 @@
     _host_vars: >-
       {{ _portal_check.actions | dict2items | map(attribute='value') | selectattr('vars') | map(attribute='vars')
          | map('dict2items') | flatten | selectattr('value.kind', 'equalto', 'inventory_host') | map(attribute='key') | unique | list }}
-  when: not (_portal_preflight_done | default(false) | bool)
 
 - name: Actions | none listed - the portal serves the reports and the approvals only
   ansible.builtin.debug:
@@ -655,18 +644,6 @@
       No action is listed (roles/site_portal_stack/files/actions.yml or portal_actions): the portal serves the report
       website and the approvals; a report's Run link would answer "There is no action ...".
   when: _portal_check.actions | length == 0
-
-- name: Check | run read-only After checks before exit when check-only or hard-stopped
-  ansible.builtin.include_tasks: check_after.yml
-  when: (portal_check_only | bool) or (_portal_hard_stop | default(false) | bool)
-
-- name: Check | emit plain-text summary and log before exit when check-only or hard-stopped
-  ansible.builtin.include_tasks: report.yml
-  when: (portal_check_only | bool) or (_portal_hard_stop | default(false) | bool)
-
-- name: Check | stop host without mutating when check-only or hard-stopped
-  ansible.builtin.meta: end_host
-  when: (portal_check_only | bool) or (_portal_hard_stop | default(false) | bool)
 
 # ---------------------------------------------------------------- directories, the service's files
 - name: Files | directories

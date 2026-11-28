@@ -95,9 +95,30 @@ def _write_inplace(path, data):
     with open(path, "r+b") as fh:
         fh.seek(0)
         fh.write(data)
+        fh.truncate()
         fh.flush()
         os.fsync(fh.fileno())
-        fh.truncate()
+
+
+def _write_atomic_file(path, data, mode=0o644):
+    """Write bytes to a hidden temp file in path's dir, fsync, chmod, and os.replace."""
+    parent = os.path.dirname(path) or "."
+    base = os.path.basename(path)
+    tmp_path = os.path.join(parent, ".%s.tmp.%d" % (base, os.getpid()))
+    try:
+        with open(tmp_path, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp_path, mode)
+        os.replace(tmp_path, path)
+    except Exception:
+        try:
+            if os.path.exists(tmp_path):
+                os.unlink(tmp_path)
+        except Exception:  # noqa: BLE001
+            pass
+        raise
 
 
 def _copy_backup_verified(src_path, bak_path):
@@ -296,16 +317,20 @@ def _discover_nginx_container(preferred_name):
             if preferred_name in names:
                 return r, rows
         return None, rows
-    # Prefer container publishing 443 or with nginx in name/image
+    # Prefer container publishing 443 or with nginx in name/image (never our own site-portal-nginx)
     for r in rows:
+        names = r.get("Names") or ([r.get("Name")] if r.get("Name") else [])
+        if any(str(n) == "site-portal-nginx" for n in names):
+            continue
         ports = r.get("Ports") or []
         if any(int(pt.get("host_port") or 0) == 443 or int(pt.get("container_port") or 0) == 443 for pt in ports if isinstance(pt, dict)):
-            names = r.get("Names") or []
             img = str(r.get("Image") or "")
             if any("nginx" in str(n).lower() for n in names) or "nginx" in img.lower():
                 return r, rows
     for r in rows:
-        names = r.get("Names") or []
+        names = r.get("Names") or ([r.get("Name")] if r.get("Name") else [])
+        if any(str(n) == "site-portal-nginx" for n in names):
+            continue
         if any("nginx" in str(n).lower() for n in names):
             return r, rows
     return None, rows
@@ -489,6 +514,12 @@ def _do_inspect(p):
                            "fix": "enable ssl_verify_client on|optional or use Way B",
                            "cause": "%s: %s" % (conf_path, why15),
                            "observed": why15})
+        elif not os.access(conf_path, os.W_OK):
+            checks.append({"code": "SA-PORTAL-15", "phase": "before", "status": "fail", "blocking": False,
+                           "what": "Existing nginx server config not writable",
+                           "fix": "fix permissions on nginx conf or use Way B/C",
+                           "cause": "conf_path=%r not writable (W_OK failed)" % (conf_path,),
+                           "observed": "unwritable conf"})
         else:
             checks.append({"code": "SA-PORTAL-15", "phase": "before", "status": "pass", "blocking": False,
                            "observed": "%s L%d (ssl_verify_client %s)" % (conf_path, srv["location_root_lines"][0], srv["ssl_verify_client"])})
@@ -569,7 +600,8 @@ def _do_rollback(conf_path, bak_path, inc_path, inc_prev_path, cname, baseline_u
             bak_bytes = fh.read()
         sha_file = bak_path + ".sha256"
         if os.path.isfile(sha_file):
-            want = open(sha_file, "r", encoding="utf-8").read().split()[0]
+            with open(sha_file, "r", encoding="utf-8") as sf:
+                want = sf.read().split()[0]
             if _sha256_bytes(bak_bytes) != want:
                 return False, {"code": "SA-PORTAL-36", "phase": "deploy", "status": "fail", "blocking": True,
                                "what": "Backup SHA-256 mismatch during rollback",
@@ -583,10 +615,7 @@ def _do_rollback(conf_path, bak_path, inc_path, inc_prev_path, cname, baseline_u
     if inc_prev_path and os.path.isfile(inc_prev_path) and inc_path:
         with open(inc_prev_path, "rb") as fh:
             prev_bytes = fh.read()
-        with open(inc_path, "wb") as out_fh:
-            out_fh.write(prev_bytes)
-            out_fh.flush()
-            os.fsync(out_fh.fileno())
+        _write_atomic_file(inc_path, prev_bytes, 0o644)
         steps.append("restored previous %s" % inc_path)
     elif inc_path and os.path.isfile(inc_path):
         os.unlink(inc_path)
@@ -653,7 +682,10 @@ def _do_apply(p):
              "cause": ins_state}]}
 
     inc_existed = os.path.isfile(inc_path)
-    inc_same = inc_existed and open(inc_path, "r", encoding="utf-8").read() == p["inc_content"]
+    inc_same = False
+    if inc_existed:
+        with open(inc_path, "r", encoding="utf-8") as fh:
+            inc_same = fh.read() == p["inc_content"]
     if ins_state == "unchanged" and inc_same:
         # Idempotent second run: verify nginx -t cleanly without modifying any files
         t_cmd = ["podman", "exec", cname, "nginx", "-t"] if cname else ["nginx", "-t"]
@@ -679,21 +711,46 @@ def _do_apply(p):
             ],
         }
 
+    # Precheck write permissions before creating backups or modifying files
+    if (ins_state != "unchanged" and not os.access(conf_path, os.W_OK)) or (not inc_same and not os.access(include_dir, os.W_OK)):
+        return {"changed": False, "way_a_ok": False, "rolled_back": False, "checks": [
+            {"code": "SA-PORTAL-33", "phase": "deploy", "status": "fail", "blocking": True,
+             "what": "Way A target path not writable", "fix": "fix permissions or use Way B/C",
+             "cause": "W_OK failed (conf=%s inc_dir=%s)" % (os.access(conf_path, os.W_OK), os.access(include_dir, os.W_OK))}]}
+
     # Back up original nginx.conf and previous site-portal.inc outside conf.d BEFORE editing
-    bak_sha = _copy_backup_verified(conf_path, bak_path)
-    if inc_existed:
-        _copy_backup_verified(inc_path, inc_prev)
+    try:
+        bak_sha = _copy_backup_verified(conf_path, bak_path)
+        if inc_existed:
+            _copy_backup_verified(inc_path, inc_prev)
+    except Exception as e:  # noqa: BLE001
+        return {"changed": False, "way_a_ok": False, "rolled_back": False, "checks": [
+            {"code": "SA-PORTAL-33", "phase": "deploy", "status": "fail", "blocking": True,
+             "what": "Way A backup failed", "fix": "verify portal_backup_dir permissions or use B/C",
+             "cause": _exc_cause(e)}]}
 
-    # Write site-portal.inc and update nginx.conf in-place (preserving inode!)
-    if not inc_same:
-        with open(inc_path, "w", encoding="utf-8") as fh:
-            fh.write(p["inc_content"])
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.chmod(inc_path, 0o644)
-
-    if ins_state != "unchanged":
-        _write_inplace(conf_path, new_text.encode("utf-8"))
+    # Write site-portal.inc atomically and update nginx.conf in-place (preserving inode!) with rollback on error
+    try:
+        if not inc_same:
+            _write_atomic_file(inc_path, p["inc_content"].encode("utf-8"), 0o644)
+        if ins_state != "unchanged":
+            _write_inplace(conf_path, new_text.encode("utf-8"))
+    except Exception as e:  # noqa: BLE001
+        try:
+            rb_ok, rb_chk, rb_steps = _do_rollback(conf_path, bak_path, inc_path, inc_prev if inc_existed else "", cname, p["baseline_url"], p["ca_file"], p["timeout"])
+        except Exception as rb_exc:  # noqa: BLE001
+            rb_ok = False
+            rb_steps = []
+            rb_chk = {"code": "SA-PORTAL-36", "phase": "deploy", "status": "fail", "blocking": True,
+                      "what": "Way A rollback failed after write error",
+                      "fix": "restore %s manually and reload nginx" % bak_path,
+                      "cause": _exc_cause(rb_exc),
+                      "observed": "rollback failed"}
+        return {"changed": False, "way_a_ok": False, "rolled_back": rb_ok, "backup_path": bak_path, "rollback_steps": rb_steps,
+                "inode": os.stat(conf_path).st_ino, "sha256_before": sha_before, "sha256_after": _sha256_file(conf_path),
+                "checks": [{"code": "SA-PORTAL-33", "phase": "deploy", "status": "fail", "blocking": True,
+                            "what": "Way A write failed", "fix": "verify permissions/disk or use B/C",
+                            "cause": _exc_cause(e)}, rb_chk]}
 
     inode_after = os.stat(conf_path).st_ino
     sha_after = _sha256_file(conf_path)
@@ -708,7 +765,8 @@ def _do_apply(p):
                             "cause": "inode %d -> %d on %s" % (inode_before, inode_after, conf_path)}, rb_chk]}
 
     if cname:
-        vis_cmd = ["podman", "exec", cname, "/bin/sh", "-c", "grep -Fq 'site-portal.inc' %s && test -r %s" % (c_conf, c_inc)]
+        vis_cmd = ["podman", "exec", cname, "/bin/sh", "-c",
+                   'grep -Fq "site-portal.inc" "$1" && test -r "$2"', "_", c_conf, c_inc]
         rc_v, out_v, err_v = _run(vis_cmd)
         if rc_v != 0:
             rb_ok, rb_chk, rb_steps = _do_rollback(conf_path, bak_path, inc_path, inc_prev if inc_existed else "", cname, p["baseline_url"], p["ca_file"], p["timeout"])
@@ -857,7 +915,8 @@ def _do_probe_after(p):
              "for p in python3.13 python3.12 python3.11 python3.9 python3; do command -v $p >/dev/null 2>&1 && exec $p -c \"$1\"; done; exit 1",
              "_", py_probe]
     rc48, out48, err48 = _run(cmd48)
-    if rc48 == 0 and "/static/portal.css=200" in out48 and "/reports/=200" in out48:
+    wall_ok = (not p["check_wall"]) or ("/wall=200" in out48)
+    if rc48 == 0 and "/static/portal.css=200" in out48 and "/reports/=200" in out48 and wall_ok:
         checks.append({"code": "SA-PORTAL-48", "phase": "after", "status": "pass", "blocking": True,
                        "observed": out48.strip()})
     else:

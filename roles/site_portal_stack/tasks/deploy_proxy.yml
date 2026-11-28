@@ -75,7 +75,9 @@
     - name: Deploy | switch effective way after Way A rollback
       ansible.builtin.set_fact:
         _portal_effective_way: "{{ _portal_rb_fallback.way }}"
+        _portal_effective_way_label: "{{ _portal_rb_fallback.label }}"
         _portal_use_own_nginx: "{{ _portal_rb_fallback.way == 'B' }}"
+        _portal_net_name: "{{ 'site-portal' if _portal_rb_fallback.way == 'B' else portal_network }}"
         _portal_fallback_used: "{{ _portal_rb_fallback.way in ['B', 'C'] }}"
         _portal_proxy_chain: "{{ 'A include -> failed -> rolled back -> ' ~ _portal_rb_fallback.label }}"
         _portal_changed_items: >-
@@ -88,6 +90,11 @@
 - name: Deploy | execute Way B own nginx fallback after Way A rollback
   when: _portal_effective_way == 'B' and (_portal_fallback_used | default(false) | bool) and not ansible_check_mode
   block:
+    - name: Deploy Fallback Way B | ensure network and own-nginx facts are pinned to site-portal
+      ansible.builtin.set_fact:
+        _portal_net_name: site-portal
+        _portal_use_own_nginx: true
+
     - name: Deploy Fallback Way B | folders
       ansible.builtin.file:
         path: "{{ item.path }}"
@@ -134,23 +141,36 @@
       changed_when: false
       failed_when: false
 
-    - name: Deploy Fallback Way B | nginx server conf and container unit
+    - name: Deploy Fallback Way B | nginx server conf and container units
       ansible.builtin.template:
         src: "{{ item.src }}"
         dest: "{{ item.dest }}"
         mode: "0644"
       vars:
         _portal_has_crl: "{{ portal_crl_file | length > 0 }}"
-        _portal_resolvers: "{{ (_portal_fb_net.stdout | default('')).split() | select('match', '^[0-9.]+$') | list or ['10.89.0.1'] }}"
+        _portal_resolvers: "{{ (_portal_fb_net.stdout | default('')).split() | select('match', '^[0-9.]+$') | list or ['127.0.0.1'] }}"
+        _portal_has_trust: "{{ _portal_trust_parts.matched | int > 0 }}"
+        _portal_has_swis: "{{ _portal_swis | bool }}"
+        _portal_has_rdb: "{{ _portal_rdb | bool }}"
+        _portal_has_ldap: "{{ _portal_ldap_on | bool }}"
+        _portal_has_wall_vc: "{{ _portal_wall_vc | bool }}"
+        _portal_has_wall_ontap: "{{ _portal_wall_ontap | bool }}"
       loop:
         - {src: nginx-portal-server.conf.j2, dest: "{{ portal_config_dir }}/nginx/portal.conf"}
+        - {src: site-portal-app.container.j2, dest: "{{ _portal_quadlet_dir }}/site-portal-app.container"}
         - {src: site-portal-nginx.container.j2, dest: "{{ _portal_quadlet_dir }}/site-portal-nginx.container"}
 
-    - name: Deploy Fallback Way B | daemon-reload and start own nginx
+    - name: Deploy Fallback Way B | daemon-reload and restart site-portal-app on site-portal network
+      ansible.builtin.systemd_service:
+        name: site-portal-app.service
+        state: restarted
+        daemon_reload: true
+        scope: "{{ portal_scope }}"
+
+    - name: Deploy Fallback Way B | start own nginx
       ansible.builtin.systemd_service:
         name: site-portal-nginx.service
         state: started
-        daemon_reload: true
         scope: "{{ portal_scope }}"
 
     - name: Deploy Fallback Way B | open firewalld port without reload
