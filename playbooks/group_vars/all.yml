@@ -125,6 +125,17 @@
 # portal_site_map_coords:
 #   SITEA: [39.4, -93.2]
 #   SITEB: [50.1, 8.7]
+# 1.143.0: Site portal 3-way proxy wiring (A include -> B own_nginx -> C manual) & backups:
+# portal_proxy_mode: auto                           # auto | include | own_nginx | manual
+# portal_proxy_fallback: true                       # allow automatic fallback A -> B -> C in auto mode
+# portal_nginx_container: ""                        # existing nginx container name (empty = auto-discover)
+# portal_nginx_conf: ""                             # host path to existing nginx server-block file
+# portal_nginx_include_dir: ""                      # host directory mounted inside existing nginx for site-portal.inc
+# portal_backup_dir: /var/backups/site-portal
+# 1.143.0: Site - readiness check (playbooks/site_readiness_check.yml, docs/AIRGAP_READINESS.md):
+# readiness_ad_domain: corp.example.mil
+# readiness_dns_names: []
+# readiness_cert_paths: []
 
 # ---- AAP template descriptions: Contact line (docs/SETUP_AAP.md, "Describe the templates") ------
 # Read by "AAP - set up job templates", "AAP - set up portal actions" and "AAP - add workflow gates".

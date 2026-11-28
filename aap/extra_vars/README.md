@@ -105,6 +105,8 @@ the checks' common settings) apply to every job: set them once in `all.yml`.
 | ServiceNow - weekly activity report | `playbooks/servicenow_war.yml` | [servicenow_war.yml](servicenow_war.yml) |
 | ServiceNow health | `playbooks/servicenow_health.yml` | [servicenow_health.yml](servicenow_health.yml) |
 | ServiceNow tickets | `playbooks/servicenow_tickets.yml` | [servicenow_tickets.yml](servicenow_tickets.yml) |
+| Site - readiness check | `playbooks/site_readiness_check.yml` | [site_readiness_check.yml](site_readiness_check.yml) |
+| Site portal - check | `playbooks/site_portal_check.yml` | [site_portal_check.yml](site_portal_check.yml) |
 | Site portal - deploy | `playbooks/site_portal_deploy.yml` | [site_portal_deploy.yml](site_portal_deploy.yml) |
 | Site portal - open ticket | `playbooks/portal_open_ticket.yml` | [portal_open_ticket.yml](portal_open_ticket.yml) |
 | SolarWinds - snapshot | `playbooks/solarwinds_snapshot.yml` | [solarwinds_snapshot.yml](solarwinds_snapshot.yml) |

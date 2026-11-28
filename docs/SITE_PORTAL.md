@@ -2214,6 +2214,237 @@ and [VARIABLES_REFERENCE.md](VARIABLES_REFERENCE.md). The ones you are likely to
 | A workflow ends red at *Workflow gate - has a plan* | the check failed on an error, not on purpose: open the check job for it. Nothing waits for an approval |
 | *Not here* (a job, or an action) | the job was not started by the portal, or you are not its starter, an approver or one of the action's people; or there is no such action |
 
+## Site portal - check
+
+Run **`Site portal - check`** (`playbooks/site_portal_check.yml`) before deploying or after manual
+nginx changes. It runs all read-only **Before** (`SA-PORTAL-01`..`SA-PORTAL-29`) and **After**
+(`SA-PORTAL-40`..`SA-PORTAL-48`) checks with **zero host mutations** (`changed=0`):
+
+1. Run **`Site portal - check`** on an **existing working site** first to confirm `FAILURES (0)` and
+   verify zero false alarms.
+2. Run **`Site portal - check`** on the **new site** before `Site portal - deploy` to catch missing
+   air-gap images, CA trust, SELinux `:Z` conflicts, AAP token issues, or LDAP/AD problems before
+   touching any file.
+3. Re-run **`Site portal - check`** after pasting `/etc/site-portal/nginx-portal.conf` in **Way C**
+   to verify live routing, mTLS enforcement, AD groups, and reports.
+
+## Three proxy ways and automatic fallback
+
+`Site portal - deploy` (`playbooks/site_portal_deploy.yml`) prints plain-text results directly in
+**AAP Job Output** (`<= 100` columns, ANSI-free, failures first), saves an identical `.txt` file on
+the host (or controller on read-only/hard-stop runs), and writes an offline HTML copy only when the
+portal container is running (`portal_report_html: true`).
+
+Set `portal_proxy_mode` (default `auto`, with `portal_proxy_fallback: true`):
+
+- **Way A (`include`):** backs up `nginx.conf` + existing `site-portal.inc` outside `/etc/nginx/conf.d/`,
+  writes `site-portal.inc` into a verified mounted directory, inserts ONE managed `include` line
+  in-place (preserving inode) above `location /`, tests `nginx -t` inside the container, reloads,
+  and auto-rolls back (`SA-PORTAL-36`) on any failure.
+- **Way B (`own_nginx`, or `portal_own_nginx: true`):** deploys `site-portal-nginx` with server
+  cert/key, client CA, optional CRL, dedicated `site-portal` network, `nginx -t`, and firewalld port
+  (without `--reload`).
+- **Way C (`manual`):** deploys `site-portal-app` without modifying existing nginx, writes
+  `/etc/site-portal/nginx-portal.conf`, prints exact paste target and line number, and prompts you
+  to re-run **`Site portal - check`**.
+
+## Troubleshooting
+
+Every failure prints `SA-PORTAL-nn: what - fix. See docs/SITE_PORTAL.md#sa-portal-nn` followed by a
+redacted `Cause:` line and `FULL LOG:` path.
+
+### SA-PORTAL-01
+**Cause:** Host OS is older than RHEL 8.8+/9.2+, `podman` is `< 4.4` (no Quadlet), or rootless linger is off.  
+**Fix:** Upgrade to RHEL 8.8+/9.2+ with Podman `>= 4.4`, and run `loginctl enable-linger <user>` for `portal_scope: user`.
+
+### SA-PORTAL-02
+**Cause:** Systemd user/system manager is unreachable or the Quadlet directory is not writable.  
+**Fix:** Ensure `become: true` for `portal_scope: system` (or an active user systemd bus for `user`) and writable Quadlet directory.
+
+### SA-PORTAL-03
+**Cause:** `portal_image` is not present in Podman's local store and `portal_pull_images` is `false`.  
+**Fix:** Run `scripts/airgap-kit-load.sh` or `podman load -i <tar>` and `podman tag` to match `portal_image`.
+
+### SA-PORTAL-04
+**Cause:** `portal_nginx_image` is missing locally when Way B (`own_nginx`) is evaluated.  
+**Fix:** Load `portal_nginx_image` (`podman load -i`) or set `portal_pull_images: true` on connected hosts.
+
+### SA-PORTAL-05
+**Cause:** Free disk space or free inodes under `portal_config_dir`, `/var/lib/containers`, or `portal_backup_dir` is below `portal_min_free_mb`.  
+**Fix:** Free disk space or extend the logical volume before deploying.
+
+### SA-PORTAL-06
+**Cause:** `/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem` is missing or empty while `portal_trust_host_cas: true`.  
+**Fix:** Copy enclave Root, AAP, and DC CA certs into `/etc/pki/ca-trust/source/anchors/` and run `sudo update-ca-trust extract`.
+
+### SA-PORTAL-07
+**Cause:** `portal_reports_dir` is not an absolute path, does not exist, or is unreadable.  
+**Fix:** Create `portal_reports_dir` (e.g. `/srv/reports`) or set it to match `report_web_dest`.
+
+### SA-PORTAL-08
+**Cause:** SELinux context on `portal_reports_dir` shows private MCS categories (`:Z`) conflicting with `portal_reports_mount: ro,z`.  
+**Fix:** Change the other container's mount of `portal_reports_dir` from `:Z` to shared `:z` (or `:ro` for NFS with `virt_use_nfs`).
+
+### SA-PORTAL-09
+**Cause:** Core setting syntax invalid (`portal_path`, `portal_motion`, `portal_theme_season`, `portal_wall_style`, or `portal_reports_dir`).  
+**Fix:** Correct the named variable in `playbooks/group_vars/all.yml` or template Variables.
+
+### SA-PORTAL-10
+**Cause:** `portal_actions` / `_extra` / `_off`, `portal_titles`, `portal_area_rules` failed validation, or `portal_inventory` is empty for an `inventory_host` action.  
+**Fix:** Fix the reported action/title/rule error and set `portal_inventory` to your AAP inventory name.
+
+### SA-PORTAL-11
+**Cause:** `portal_logo_src` is missing, exceeds 1 MiB, or is not a valid PNG, JPEG, GIF, or WebP file.  
+**Fix:** Provide a valid image `<= 1 MiB` in `portal_logo_src` or clear it to use the default badge.
+
+### SA-PORTAL-12
+**Cause:** `portal_network` is empty, `podman`/`host`, or does not exist in Podman.  
+**Fix:** Set `portal_network` to the custom Podman network of STIG Manager's nginx container.
+
+### SA-PORTAL-13
+**Cause:** `portal_network` has DNS disabled (`DNSEnabled: false`) or no IPv4 gateway resolver.  
+**Fix:** Use a Podman network created with DNS enabled so nginx resolves `site-portal-app` by name.
+
+### SA-PORTAL-14
+**Cause:** No running nginx container publishing 443 (`portal_nginx_container`) or host `nginx.service` was found for Way A.  
+**Fix:** Start STIG Manager's nginx container, set `portal_nginx_container`, or let `auto` fall back to Way B/C.
+
+### SA-PORTAL-15
+**Cause:** Existing nginx HTTPS `server {}` block lacks `ssl_client_certificate`, `ssl_verify_client on|optional`, or `location /`.  
+**Fix:** Enable mTLS client verification in that `server {}` block or deploy with Way B (`own_nginx`).
+
+### SA-PORTAL-16
+**Cause:** Existing nginx mounts only a single `.conf` file (no mounted snippet directory) so `site-portal.inc` cannot be read inside the container.  
+**Fix:** Mount a config/snippet directory in STIG Manager's nginx or let `auto` fall back to Way B or Way C.
+
+### SA-PORTAL-17
+**Cause:** Existing `nginx.conf` has both a managed Way A block and a conflicting unmanaged `portal_path` block.  
+**Fix:** Remove the duplicate `location /portal/` block or change `portal_path`.
+
+### SA-PORTAL-18
+**Cause:** Informational notice: `nginx.conf` carries `# Managed by Ansible (stigman_stack)`.  
+**Fix:** After running `STIG Manager - deploy` in the future, re-run `Site portal - deploy` to re-insert the Way A include.
+
+### SA-PORTAL-19
+**Cause:** Baseline `nginx -t` failed before any portal edit.  
+**Fix:** Fix the pre-existing syntax error in `nginx.conf` before running Way A.
+
+### SA-PORTAL-20
+**Cause:** One or more Way B TLS files (`portal_cert_file`, `portal_key_file`, `portal_ca_file`, `portal_crl_file`) are missing or unreadable.  
+**Fix:** Stage valid PEM files on the target host and set their variables.
+
+### SA-PORTAL-21
+**Cause:** Way B private key is passphrase-encrypted, has permissions looser than `0640`, or does not match `portal_cert_file`.  
+**Fix:** Use an unencrypted `0640` PEM private key matching the server certificate's public key.
+
+### SA-PORTAL-22
+**Cause:** Way B server certificate is invalid PEM, expired, or its SAN/CN does not cover `portal_server_name`.  
+**Fix:** Replace `portal_cert_file` with a valid leaf-first PEM chain matching `portal_server_name`.
+
+### SA-PORTAL-23
+**Cause:** Way B `portal_ca_file` is invalid PEM, `portal_verify_depth` is outside `1..10`, or `portal_crl_file` is invalid/expired.  
+**Fix:** Supply a valid client CA PEM bundle, keep `portal_verify_depth` in `1..10`, and refresh or clear `portal_crl_file`.
+
+### SA-PORTAL-24
+**Cause:** Way B `portal_port` is already bound on the host or `firewalld` is unavailable.  
+**Fix:** Pick a free `portal_port` (e.g. `8443`) or use Way A/C behind existing nginx on `443`.
+
+### SA-PORTAL-25
+**Cause:** AAP URL/token is missing, `/api/controller/v2/me/` returned 401/403, or AAP's TLS cert is untrusted.  
+**Fix:** Attach the *Red Hat Ansible Automation Platform* credential with a valid OAuth token for `svc_site_portal` and trust AAP's CA.
+
+### SA-PORTAL-26
+**Cause:** Access lists (`portal_viewers`/`runners`/`approvers`/`admins` or `*_groups`) conflict with pre-1.133.0 aliases or contain blank/non-string entries.  
+**Fix:** Remove conflicting old/new aliases and ensure every access list contains only non-blank strings.
+
+### SA-PORTAL-27
+**Cause:** `portal_ad_card_matches` contains `*`/`?` wildcards, unsupported attributes/forms, or conflicts with `portal_ad_card_attribute`/`_match`.  
+**Fix:** Use only the 5 permitted exact forms (`userPrincipalName {edipi}@mil`, `{edipi}{digits6}@mil`; `sAMAccountName {edipi}.ctr/.civ/.mil`).
+
+### SA-PORTAL-28
+**Cause:** AD `*_groups` are configured but LDAP Bind Account is missing, DC CA is untrusted, bind was refused (stopped after 1 attempt to prevent lockout), or a group name is ambiguous/missing.  
+**Fix:** Attach *LDAP Bind Account*, trust the DC CA, single-quote `'CORP\Group'`, or use the exact group DN on duplicate CNs.
+
+### SA-PORTAL-29
+**Cause:** Optional feeds preflight failed (wall `warn >= crit` thresholds, multi-host wall, SWIS, or Report DB check).  
+**Fix:** Ensure every `warn` threshold is strictly less than `crit`, disable `portal_wall` on secondary portal hosts, and use a read-only Report DB account.
+
+### SA-PORTAL-30
+**Cause:** Writing `/etc/site-portal` app files, `trust.pem`, `settings.json`, or `actions.json` failed.  
+**Fix:** Verify root/sudo permissions and free space under `portal_config_dir`.
+
+### SA-PORTAL-31
+**Cause:** Creating or replacing a Podman secret via stdin failed.  
+**Fix:** Inspect `podman secret ls` and ensure Podman `>= 4.4` is healthy.
+
+### SA-PORTAL-32
+**Cause:** Writing Quadlet units or starting `site-portal-app.service` failed.  
+**Fix:** Run `journalctl -u site-portal-app -n 50` and `systemctl status site-portal-app`.
+
+### SA-PORTAL-33
+**Cause:** Way A backup verification, `site-portal.inc` write, inode preservation, or container visibility failed (auto-rollback triggered).  
+**Fix:** Check directory bind mounts and SELinux labels on the nginx container, or use Way B/C.
+
+### SA-PORTAL-34
+**Cause:** `nginx -t` failed inside the existing nginx container after Way A inserted the include line (auto-rollback triggered).  
+**Fix:** Check SELinux label (`:z` / `:ro`) and syntax in `Cause:`, or deploy with Way B (`own_nginx`).
+
+### SA-PORTAL-35
+**Cause:** `nginx -s reload` or post-reload STIG Manager `/` parity check failed after Way A (auto-rollback triggered).  
+**Fix:** Inspect the nginx container error log before retrying, or fall back to Way B/C.
+
+### SA-PORTAL-36
+**Cause:** Automatic Way A rollback failed while restoring `nginx.conf.bak` or reloading nginx.  
+**Fix:** Immediately run the manual in-place `cp` restore command from `portal_backup_dir/<run_id>/nginx.conf.bak` (never `mv`).
+
+### SA-PORTAL-37
+**Cause:** Way B `site-portal-nginx` container failed `nginx -t`, service start, or firewalld configuration.  
+**Fix:** Inspect `journalctl -u site-portal-nginx -n 50`, `podman exec site-portal-nginx nginx -t`, and `firewall-cmd --list-ports`.
+
+### SA-PORTAL-38
+**Cause:** Writing Way C `/etc/site-portal/nginx-portal.conf` failed.  
+**Fix:** Check permissions and free space under `portal_config_dir`.
+
+### SA-PORTAL-39
+**Cause:** Writing `portal_backup_dir/<run_id>/manifest.json` failed.  
+**Fix:** Ensure `portal_backup_dir` is writable by the deploy user.
+
+### SA-PORTAL-40
+**Cause:** `http://127.0.0.1:8080/healthz` inside `site-portal-app` did not return HTTP 200.  
+**Fix:** Inspect `journalctl -u site-portal-app -n 50` and `podman ps -a --filter name=site-portal`.
+
+### SA-PORTAL-41
+**Cause:** HTTPS request to `portal_public_url` failed TLS trust, Podman DNS resolution, or proxy routing.  
+**Fix:** In Way A/B check `portal_network` DNS and `nginx -T`; in Way C paste `/etc/site-portal/nginx-portal.conf`, reload nginx, and re-run `Site portal - check`.
+
+### SA-PORTAL-42
+**Cause:** Unauthenticated HTTPS request without a client certificate returned HTTP 200 instead of 400/403 or TLS handshake rejection.  
+**Fix:** Ensure `ssl_verify_client on` (or `optional` with `X-SSL-Client-Verify` header overwrite) is active on the proxy `server {}` block.
+
+### SA-PORTAL-43
+**Cause:** Existing STIG Manager `/` HTTP status changed after proxy wiring.  
+**Fix:** Verify `location /portal/` sits cleanly above `location /` in `nginx -T` without modifying STIG Manager's proxy block.
+
+### SA-PORTAL-44
+**Cause:** `start.sh --aap-check` inside `site-portal-app` failed to reach AAP or authenticate `svc_site_portal`.  
+**Fix:** Check outbound TCP 443 from the container to AAP, CA trust in `trust.pem`, and OAuth token validity.
+
+### SA-PORTAL-45
+**Cause:** AAP `ALLOW_JINJA_IN_EXTRA_VARS` is set to `always`.  
+**Fix:** In AAP go to **Settings > Job settings > Run Jinja in extra variables** and set it to **Only On Template Definitions** (`template`) or **Never**.
+
+### SA-PORTAL-46
+**Cause:** `svc_site_portal` lacks Organization Auditor (or System Auditor) while picker actions use `report_job`/`finding_id`.  
+**Fix:** Grant **Auditor** on the report organization to `svc_site_portal` (or run `AAP - set up portal actions` with `portal_setup_portal_auditor: true`).
+
+### SA-PORTAL-47
+**Cause:** Live AD groups refresh inside `site-portal-app` failed.  
+**Fix:** Inspect `journalctl -u site-portal-app | grep -i ad`, fix LDAP bind credential or DC CA trust, and re-run `Site portal - deploy`.
+
+### SA-PORTAL-48
+**Cause:** `/static/portal.css`, `/reports/`, or `/wall` inside `site-portal-app` failed to load (e.g., SELinux `:Z` denial or missing reports dir).  
+**Fix:** Verify `portal_reports_dir` permissions, shared `:z` SELinux context, and `site-portal-app` logs.
+
 ## Taking it out
 
 1. Take the lines out of STIG Manager's nginx: delete the `/portal/` lines you added (step 5), then `nginx -t` and

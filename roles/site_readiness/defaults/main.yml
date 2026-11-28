@@ -1,0 +1,28 @@
+---
+# SITE READINESS CHECK (1.143.0; playbooks/site_readiness_check.yml, docs/AIRGAP_READINESS.md):
+# Read-only air-gap readiness check: images present, collections, DNS/NTP, CA trust/certs, AD LDAPS, and offline traps.
+
+readiness_required_images:                        # images checked with podman image exists (default: site EE + portal/stack images when set)
+  - "{{ portal_image | default('aap.example.mil/site-ee-all:1') }}"
+readiness_extra_images: []                        # additional images (e.g. nginx:stable, stig-manager:1.6.17, mysql:8.4)
+readiness_required_collections:                   # collections verified locally on the controller / EE
+  - community.general
+  - community.crypto
+  - ansible.posix
+  - ansible.utils
+  - containers.podman
+readiness_check_images: true                      # verify required container images exist locally
+readiness_check_collections: true                 # verify required Ansible collections are installed
+readiness_check_dns: true                         # resolve readiness_dns_names forward
+readiness_dns_names: []                           # hostnames/FQDNs to resolve via system DNS
+readiness_check_ntp: true                         # check chronyc tracking / timedatectl NTP sync
+readiness_ntp_max_offset_ms: 5000                 # maximum allowed clock offset in milliseconds
+readiness_check_certs: true                       # check host CA trust bundle and readiness_cert_paths
+readiness_cert_paths: []                          # optional PEM certificate files on host to validate expiry
+readiness_cert_warn_days: 30                      # days-until-expiry warning threshold
+readiness_check_ad: true                          # check AD DNS SRV and LDAPS 636 TLS when readiness_ad_domain/servers set
+readiness_ad_domain: "{{ portal_ldap_domain | default('') }}"   # AD domain FQDN to probe
+readiness_ad_servers: []                          # explicit DC hostnames/IPs to probe on LDAPS 636
+readiness_ad_timeout: 5                           # seconds per AD TCP/TLS probe
+readiness_offline_mode: true                      # warn if pull_images or external URLs are left enabled
+readiness_log_dir: /tmp/site-readiness-logs       # directory on controller for plain-text readiness check logs

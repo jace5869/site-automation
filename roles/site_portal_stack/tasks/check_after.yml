@@ -1,0 +1,136 @@
+---
+# 1.143.0: Strictly read-only After verification (SA-PORTAL-40..48).
+# Runs after deploy AND during standalone Site portal - check whenever site-portal-app is running.
+
+- name: After | check whether site-portal-app is active
+  ansible.builtin.command:
+    argv: "{{ _portal_systemctl + ['is-active', 'site-portal-app.service'] }}"
+  register: _portal_app_active_cmd
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: After | set running flag
+  ansible.builtin.set_fact:
+    _portal_app_running: "{{ (_portal_app_active_cmd.stdout | default('') | trim) == 'active' }}"
+
+- name: After | mark SA-PORTAL-40..48 skipped when portal is not deployed yet
+  when: not (_portal_app_running | bool) or (_portal_hard_stop | default(false) | bool)
+  ansible.builtin.set_fact:
+    _portal_after_checks: >-
+      {%- set out = [] -%}
+      {%- for c in ['SA-PORTAL-40','SA-PORTAL-41','SA-PORTAL-42','SA-PORTAL-43','SA-PORTAL-44','SA-PORTAL-45','SA-PORTAL-46','SA-PORTAL-47','SA-PORTAL-48'] -%}
+        {%- set _ = out.append({'code': c, 'phase': 'after', 'status': 'skip', 'blocking': (c in ['SA-PORTAL-40','SA-PORTAL-41','SA-PORTAL-42','SA-PORTAL-43','SA-PORTAL-48']), 'observed': ('deploy did not run' if (_portal_hard_stop | default(false) | bool) else 'portal not deployed yet')}) -%}
+      {%- endfor -%}
+      {{ out }}
+    _portal_after_summary:
+      url: "SKIP  {{ 'deploy did not run' if (_portal_hard_stop | default(false) | bool) else 'portal not deployed yet' }}"
+      card: "SKIP  {{ 'deploy did not run' if (_portal_hard_stop | default(false) | bool) else 'portal not deployed yet' }}"
+      ad: "SKIP  {{ 'blocked in BEFORE' if (_portal_hard_stop | default(false) | bool) else 'portal not deployed yet' }}"
+      next_step: "{{ 'Fix failures above, then run Site portal - check before deploy.' if (_portal_hard_stop | default(false) | bool) else 'Run Site portal - deploy when BEFORE checks are green.' }}"
+
+- name: After | run live probes when site-portal-app is active
+  when: (_portal_app_running | bool) and not (_portal_hard_stop | default(false) | bool)
+  block:
+    - name: After | probe /healthz inside site-portal-app (SA-PORTAL-40)
+      ansible.builtin.command:
+        argv: [podman, exec, site-portal-app, /bin/sh, -c,
+               "for p in python3.13 python3.12 python3.11 python3.9 python3; do command -v $p >/dev/null 2>&1 && exec $p -c 'import urllib.request; print(urllib.request.urlopen(\"http://127.0.0.1:8080/healthz\", timeout=5).read().decode())'; done; exit 1"]
+      register: _portal_after_healthz
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: After | probe proxy URL, mTLS, STIG /, wall & reports (SA-PORTAL-41..43, 48)
+      site_portal_nginx:
+        mode: probe_after
+        public_url: "{{ portal_public_url }}"
+        ca_file: "{{ portal_after_check_ca }}"
+        baseline_url: "{{ portal_nginx_baseline_url }}"
+        baseline_status: "{{ _portal_nginx_inspect.baseline_status | default(0) | int }}"
+        way_used: "{{ _portal_effective_way | default('A') }}"
+        check_wall: "{{ portal_wall | bool }}"
+        check_stigman: "{{ (_portal_effective_way | default('A')) in ['A', 'C'] }}"
+      register: _portal_after_proxy
+      changed_when: false
+      check_mode: false
+
+    - name: After | run AAP & Jinja & Auditor check inside container (SA-PORTAL-44..46)
+      ansible.builtin.command:
+        argv: [podman, exec, site-portal-app, /bin/sh, /app/start.sh, --aap-check]
+      register: _portal_after_aap_cmd
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: After | parse AAP check output (SA-PORTAL-44..46)
+      ansible.builtin.set_fact:
+        _portal_after_aap: >-
+          {{ (_portal_after_aap_cmd.stdout | default('') | trim) | from_json
+             if ((_portal_after_aap_cmd.stdout | default('') | trim) is match('^[{]'))
+             else {'aap': 'unreadable: ' ~ (_portal_after_aap_cmd.stderr | default('') | trim)[-160:]} }}
+
+    - name: After | check live AD groups status inside container (SA-PORTAL-47)
+      ansible.builtin.command:
+        argv: [podman, exec, site-portal-app, /bin/sh, -c,
+               "for p in python3.13 python3.12 python3.11 python3.9 python3; do command -v $p >/dev/null 2>&1 && exec $p -c 'import urllib.request; req=urllib.request.Request(\"http://127.0.0.1:8080/api/access\", headers={\"X-SSL-Client-Verify\":\"SUCCESS\",\"X-SSL-Client-S-DN\":\"CN=HEALTH.PROBE.0000000001\"}); print(urllib.request.urlopen(req, timeout=5).read().decode())'; done; exit 1"]
+      register: _portal_after_ad_cmd
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      when: (_portal_all_ad_groups | default([]) | length) > 0
+
+    - name: After | compile SA-PORTAL-40..48 checks and summary lines
+      ansible.builtin.set_fact:
+        _portal_after_checks: >-
+          {%- set out = [] -%}
+          {%- set h_ok = (_portal_after_healthz.rc | default(1) == 0) -%}
+          {%- set _ = out.append({'code': 'SA-PORTAL-40', 'phase': 'after', 'status': ('pass' if h_ok else 'fail'), 'blocking': true,
+                                  'what': 'Portal app /healthz failed', 'fix': 'check journalctl -u site-portal-app -n 50',
+                                  'cause': ('http://127.0.0.1:8080/healthz failed: ' ~ (_portal_after_healthz.stderr | default('') | trim)),
+                                  'observed': (_portal_after_healthz.stdout | default('') | trim) if h_ok else 'unhealthy'}) -%}
+          {%- for pc in (_portal_after_proxy.checks | default([])) -%}
+            {%- set _ = out.append(pc) -%}
+          {%- endfor -%}
+          {%- set aap_ok = (_portal_after_aap.aap | default('') == 'ok') -%}
+          {%- set _ = out.append({'code': 'SA-PORTAL-44', 'phase': 'after', 'status': ('pass' if aap_ok else 'fail'), 'blocking': false,
+                                  'what': 'Live AAP API check failed', 'fix': 'check AAP reachability, token, and template roles',
+                                  'cause': ('aap=' ~ (_portal_after_aap.aap | default('unknown'))),
+                                  'observed': ('svc account ' ~ (_portal_after_aap.account | default('ok'))) if aap_ok else (_portal_after_aap.aap | default('failed'))}) -%}
+          {%- if not (portal_check_jinja | bool) -%}
+            {%- set _ = out.append({'code': 'SA-PORTAL-45', 'phase': 'after', 'status': 'skip', 'blocking': false, 'observed': 'portal_check_jinja=false'}) -%}
+          {%- elif (_portal_after_aap.jinja | default('')) == 'always' -%}
+            {%- set _ = out.append({'code': 'SA-PORTAL-45', 'phase': 'after', 'status': 'fail', 'blocking': false,
+                                    'what': 'AAP ALLOW_JINJA_IN_EXTRA_VARS is always', 'fix': 'set Run Jinja in extra variables to template',
+                                    'cause': 'ALLOW_JINJA_IN_EXTRA_VARS=always', 'observed': 'always'}) -%}
+          {%- else -%}
+            {%- set _ = out.append({'code': 'SA-PORTAL-45', 'phase': 'after', 'status': 'pass', 'blocking': false,
+                                    'observed': 'Jinja=' ~ (_portal_after_aap.jinja | default('template/unreadable'))}) -%}
+          {%- endif -%}
+          {%- set pick = _portal_after_aap.pick | default({}) -%}
+          {%- if not (pick.on | default(false)) -%}
+            {%- set _ = out.append({'code': 'SA-PORTAL-46', 'phase': 'after', 'status': 'skip', 'blocking': false, 'observed': 'no findings picker actions'}) -%}
+          {%- elif (pick.auditor | default([]) | length > 0) or (pick.system_auditor | default(false)) -%}
+            {%- set _ = out.append({'code': 'SA-PORTAL-46', 'phase': 'after', 'status': 'pass', 'blocking': false, 'observed': 'Auditor role ok'}) -%}
+          {%- else -%}
+            {%- set _ = out.append({'code': 'SA-PORTAL-46', 'phase': 'after', 'status': 'fail', 'blocking': false,
+                                    'what': 'Portal AAP account lacks Auditor role', 'fix': 'grant Organization Auditor to svc_site_portal',
+                                    'cause': 'auditor=[] system_auditor=false', 'observed': 'no Auditor role'}) -%}
+          {%- endif -%}
+          {%- if (_portal_all_ad_groups | default([]) | length) == 0 -%}
+            {%- set _ = out.append({'code': 'SA-PORTAL-47', 'phase': 'after', 'status': 'skip', 'blocking': false, 'observed': 'no AD *_groups configured'}) -%}
+          {%- elif (_portal_after_ad_cmd.rc | default(1) == 0) -%}
+            {%- set _ = out.append({'code': 'SA-PORTAL-47', 'phase': 'after', 'status': 'pass', 'blocking': false, 'observed': 'AD group endpoint answered ok'}) -%}
+          {%- else -%}
+            {%- set _ = out.append({'code': 'SA-PORTAL-47', 'phase': 'after', 'status': 'fail', 'blocking': false,
+                                    'what': 'Live AD groups sync failed', 'fix': 'fix LDAP bind/CA and re-run deploy',
+                                    'cause': (_portal_after_ad_cmd.stderr | default('') | trim) or 'AD probe failed', 'observed': 'AD sync failed'}) -%}
+          {%- endif -%}
+          {{ out }}
+        _portal_after_summary:
+          url: "{{ 'PASS  ' ~ portal_public_url ~ ' (healthz/TLS probed)' if ((_portal_after_healthz.rc | default(1)) == 0) else 'FAIL  /healthz failed' }}"
+          card: "{{ (_portal_after_proxy.checks | selectattr('code', 'equalto', 'SA-PORTAL-42') | map(attribute='status') | first | default('skip') | upper) ~ '  ' ~ (_portal_after_proxy.checks | selectattr('code', 'equalto', 'SA-PORTAL-42') | map(attribute='observed') | first | default('')) }}"
+          ad: "{{ 'SKIP  no *_groups configured' if ((_portal_all_ad_groups | default([]) | length) == 0) else ('PASS  AD groups endpoint ok' if (_portal_after_ad_cmd.rc | default(1) == 0) else 'FAIL  AD groups sync error') }}"
+          wall_reports: "{{ (_portal_after_proxy.checks | selectattr('code', 'equalto', 'SA-PORTAL-48') | map(attribute='status') | first | default('skip') | upper) ~ '  ' ~ (_portal_after_proxy.checks | selectattr('code', 'equalto', 'SA-PORTAL-48') | map(attribute='observed') | first | default('')) }}"
+          aap_stig: "{{ ('PASS  ' ~ (_portal_after_aap.account | default('ok')) ~ ' (Jinja=' ~ (_portal_after_aap.jinja | default('ok')) ~ ')') if (_portal_after_aap.aap | default('') == 'ok') else ('FAIL  ' ~ (_portal_after_aap.aap | default('AAP unreachable'))) }}"
+          next_step: "{{ 'Paste ' ~ portal_config_dir ~ '/nginx-portal.conf above location /, reload nginx, then run Site portal - check.' if ((_portal_effective_way | default('A')) == 'C') else '' }}"

@@ -1,0 +1,25 @@
+---
+# Site - readiness check (1.143.0): strictly read-only verification of container images, Ansible
+# collections, DNS, NTP/chrony, host CA trust & certs, and AD DNS/LDAPS before air-gap rollout.
+# docs/AIRGAP_READINESS.md.
+#
+#   ansible-playbook playbooks/site_readiness_check.yml -l aap01.corp.example.mil
+- name: Leave out the hosts of site_exclude_hosts (1.67.0)
+  ansible.builtin.import_playbook: site_exclude.yml
+
+- name: Target check (stops with a clear message when target matches no host)
+  hosts: "all{{ hostvars['localhost']['site_exclude_not'] | default('') }}"
+  gather_facts: false
+  tasks:
+    - name: The target leaves at least one host to run on
+      ansible.builtin.include_role:
+        name: site_findings
+        tasks_from: target_check.yml
+      vars:
+        _target_pattern: "{{ target | default('all') }}"
+
+- name: Site - readiness check
+  hosts: "{{ target | default('all') }}{{ hostvars['localhost']['site_exclude_not'] | default('') }}"
+  gather_facts: false
+  roles:
+    - role: site_readiness

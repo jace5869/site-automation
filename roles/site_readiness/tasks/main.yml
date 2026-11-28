@@ -1,0 +1,104 @@
+---
+# 1.143.0: Strictly read-only Site - readiness check (SA-READY-01..10).
+- name: Readiness | set run timestamp and log path
+  ansible.builtin.set_fact:
+    _ready_run_id: "{{ lookup('pipe', 'date -u +%Y%m%d-%H%M%S') }}"
+    _ready_images: "{{ (readiness_required_images | default([]) + readiness_extra_images | default([])) | reject('equalto', '') | unique | list }}"
+
+- name: Readiness | run read-only air-gap readiness probes
+  site_readiness_check:
+    required_images: "{{ _ready_images }}"
+    required_collections: "{{ readiness_required_collections }}"
+    check_images: "{{ readiness_check_images | bool }}"
+    check_collections: "{{ readiness_check_collections | bool }}"
+    check_dns: "{{ readiness_check_dns | bool }}"
+    dns_names: "{{ readiness_dns_names }}"
+    check_ntp: "{{ readiness_check_ntp | bool }}"
+    ntp_max_offset_ms: "{{ readiness_ntp_max_offset_ms | int }}"
+    check_certs: "{{ readiness_check_certs | bool }}"
+    cert_paths: "{{ readiness_cert_paths }}"
+    cert_warn_days: "{{ readiness_cert_warn_days | int }}"
+    check_ad: "{{ readiness_check_ad | bool }}"
+    ad_domain: "{{ readiness_ad_domain }}"
+    ad_servers: "{{ readiness_ad_servers }}"
+    ad_timeout: "{{ readiness_ad_timeout | int }}"
+    offline_mode: "{{ readiness_offline_mode | bool }}"
+    pull_images_on: "{{ portal_pull_images | default(false) | bool }}"
+  register: _ready_res
+  changed_when: false
+  check_mode: false
+
+- name: Readiness | format ANSI-free plain-text summary
+  ansible.builtin.set_fact:
+    _ready_log_path: "{{ readiness_log_dir | regex_replace('/$', '') }}/readiness-{{ inventory_hostname }}-{{ _ready_run_id }}.txt"
+    _ready_summary_text: >-
+      {%- set fails = _ready_res.checks | selectattr('status', 'equalto', 'fail') | list -%}
+      {%- set passes = _ready_res.checks | selectattr('status', 'equalto', 'pass') | list -%}
+      {%- set skips = _ready_res.checks | selectattr('status', 'equalto', 'skip') | list -%}
+      {%- set lines = [
+        '=' * 100,
+        'SITE READINESS CHECK SUMMARY (1.143.0)',
+        'Host: ' ~ inventory_hostname ~ '   Job: Site - readiness check   Run: ' ~ _ready_run_id ~ ' UTC',
+        '=' * 100,
+        '',
+        'FAILURES (' ~ (fails | length) ~ ')'
+      ] -%}
+      {%- if fails | length == 0 -%}
+        {%- set _ = lines.append('  None.') -%}
+      {%- else -%}
+        {%- for f in fails -%}
+          {%- set _ = lines.append(('  ' ~ f.code ~ ': ' ~ f.what ~ ' - ' ~ f.fix ~ '. See docs/AIRGAP_READINESS.md#' ~ (f.code | lower))[:100]) -%}
+          {%- set _ = lines.append(('    Cause: ' ~ (f.cause | portal_redact_text))[:100]) -%}
+        {%- endfor -%}
+      {%- endif -%}
+      {%- set _ = lines.extend(['', 'CHECKS (' ~ (passes | length) ~ ' pass, ' ~ (fails | length) ~ ' fail, ' ~ (skips | length) ~ ' skip)']) -%}
+      {%- for c in _ready_res.checks -%}
+        {%- set _ = lines.append(('  ' ~ '%-12s %-5s %s' | format(c.code, c.status | upper, c.observed))[:100]) -%}
+      {%- endfor -%}
+      {%- set _ = lines.extend([
+        '',
+        '-' * 100,
+        'RESULT:   ' ~ ('PASS - Site ready for air-gap deploy' if (fails | length == 0) else ('FAIL - ' ~ (fails | length) ~ ' readiness failure(s); fix above')),
+        'FULL LOG: ' ~ (readiness_log_dir | regex_replace('/$', '') ~ '/readiness-' ~ inventory_hostname ~ '-' ~ _ready_run_id ~ '.txt'),
+        '=' * 100
+      ]) -%}
+      {{ lines | join('\n') }}
+
+- name: Readiness | ensure controller log directory exists
+  ansible.builtin.file:
+    path: "{{ _ready_log_path | dirname }}"
+    state: directory
+    mode: "0750"
+  delegate_to: localhost
+  become: false
+  changed_when: false
+  check_mode: false
+
+- name: Readiness | write plain-text readiness log on controller
+  ansible.builtin.copy:
+    dest: "{{ _ready_log_path }}"
+    mode: "0640"
+    content: "{{ _ready_summary_text }}\n"
+  delegate_to: localhost
+  become: false
+  changed_when: false
+  check_mode: false
+
+- name: Readiness | expose site_readiness_check artifact
+  ansible.builtin.set_stats:
+    data:
+      site_readiness_check:
+        host: "{{ inventory_hostname }}"
+        run_id: "{{ _ready_run_id }}"
+        checks: "{{ _ready_res.checks }}"
+        failed_count: "{{ _ready_res.failed_count }}"
+        log_path: "{{ _ready_log_path }}"
+
+- name: Site readiness check summary
+  ansible.builtin.debug:
+    msg: "{{ _ready_summary_text.splitlines() }}"
+
+- name: Readiness | fail when any readiness check failed
+  ansible.builtin.fail:
+    msg: "Site readiness check failed ({{ _ready_res.failed_count }} failure(s)); see {{ _ready_log_path }}"
+  when: (_ready_res.failed_count | int) > 0

@@ -11,7 +11,7 @@ never out of date. Where to put a setting, and which place wins when it is in tw
 A setting that is a list (`[a, b]`) **replaces** the default list when you set it; it does not add
 to it. Repeat the entries you want to keep.
 
-**Contents:** [aap_backup](#aap_backup), [aap_credentials](#aap_credentials), [aap_ee](#aap_ee), [aap_email_question](#aap_email_question), [aap_health](#aap_health), [aap_inventory_move](#aap_inventory_move), [aap_portal_setup](#aap_portal_setup), [aap_template_audit](#aap_template_audit), [aap_templates](#aap_templates), [aap_workflow_gates](#aap_workflow_gates), [ad_lockout](#ad_lockout), [ad_report](#ad_report), [api_availability](#api_availability), [auditd_tune](#auditd_tune), [cert_inventory](#cert_inventory), [check_accounts](#check_accounts), [check_auditd](#check_auditd), [check_certs](#check_certs), [check_containers](#check_containers), [check_disk](#check_disk), [check_fapolicyd](#check_fapolicyd), [check_logging](#check_logging), [check_mariadb](#check_mariadb), [check_mounts](#check_mounts), [check_network](#check_network), [check_patching](#check_patching), [check_performance](#check_performance), [check_selinux](#check_selinux), [check_services](#check_services), [check_sso](#check_sso), [check_stig](#check_stig), [check_time](#check_time), [check_trust](#check_trust), [evaluate_stig_update](#evaluate_stig_update), [fapolicyd](#fapolicyd), [fapolicyd_fix](#fapolicyd_fix), [fapolicyd_rules](#fapolicyd_rules), [finding_ref](#finding_ref), [horizon](#horizon), [incident_docs](#incident_docs), [log_analysis](#log_analysis), [mail_relay](#mail_relay), [net_certs](#net_certs), [net_config](#net_config), [net_perf](#net_perf), [netmap_report](#netmap_report), [ontap_report](#ontap_report), [patch](#patch), [pki_bundle](#pki_bundle), [poam](#poam), [podman_discover](#podman_discover), [portal_request](#portal_request), [portal_result](#portal_result), [portal_service](#portal_service), [portal_stig](#portal_stig), [portal_ticket](#portal_ticket), [portal_triage](#portal_triage), [service_watch](#service_watch), [servicenow](#servicenow), [servicenow_insights](#servicenow_insights), [servicenow_war](#servicenow_war), [site_act](#site_act), [site_email](#site_email), [site_exclude](#site_exclude), [site_findings](#site_findings), [site_portal_stack](#site_portal_stack), [solarwinds_report](#solarwinds_report), [solarwinds_snapshot](#solarwinds_snapshot), [stigman_ckl_import](#stigman_ckl_import), [stigman_health](#stigman_health), [stigman_stack](#stigman_stack), [stigman_update](#stigman_update), [sw_inventory](#sw_inventory), [tenable_scan](#tenable_scan), [tmp_cleanup](#tmp_cleanup), [troubleshoot](#troubleshoot), [ucs_report](#ucs_report), [vmware_ask_stack](#vmware_ask_stack), [vmware_vm](#vmware_vm), [win_act](#win_act), [win_check_accounts](#win_check_accounts), [win_check_audit](#win_check_audit), [win_check_certs](#win_check_certs), [win_check_disk](#win_check_disk), [win_check_eventlog](#win_check_eventlog), [win_check_network](#win_check_network), [win_check_patching](#win_check_patching), [win_check_performance](#win_check_performance), [win_check_security](#win_check_security), [win_check_services](#win_check_services), [win_check_stig](#win_check_stig), [win_check_time](#win_check_time), [win_check_trust](#win_check_trust), [win_local_groups](#win_local_groups), [win_patch](#win_patch), [win_restart](#win_restart), [win_troubleshoot](#win_troubleshoot), [workflow_gate](#workflow_gate), [settings of one host](#settings-of-one-host)
+**Contents:** [aap_backup](#aap_backup), [aap_credentials](#aap_credentials), [aap_ee](#aap_ee), [aap_email_question](#aap_email_question), [aap_health](#aap_health), [aap_inventory_move](#aap_inventory_move), [aap_portal_setup](#aap_portal_setup), [aap_template_audit](#aap_template_audit), [aap_templates](#aap_templates), [aap_workflow_gates](#aap_workflow_gates), [ad_lockout](#ad_lockout), [ad_report](#ad_report), [api_availability](#api_availability), [auditd_tune](#auditd_tune), [cert_inventory](#cert_inventory), [check_accounts](#check_accounts), [check_auditd](#check_auditd), [check_certs](#check_certs), [check_containers](#check_containers), [check_disk](#check_disk), [check_fapolicyd](#check_fapolicyd), [check_logging](#check_logging), [check_mariadb](#check_mariadb), [check_mounts](#check_mounts), [check_network](#check_network), [check_patching](#check_patching), [check_performance](#check_performance), [check_selinux](#check_selinux), [check_services](#check_services), [check_sso](#check_sso), [check_stig](#check_stig), [check_time](#check_time), [check_trust](#check_trust), [evaluate_stig_update](#evaluate_stig_update), [fapolicyd](#fapolicyd), [fapolicyd_fix](#fapolicyd_fix), [fapolicyd_rules](#fapolicyd_rules), [finding_ref](#finding_ref), [horizon](#horizon), [incident_docs](#incident_docs), [log_analysis](#log_analysis), [mail_relay](#mail_relay), [net_certs](#net_certs), [net_config](#net_config), [net_perf](#net_perf), [netmap_report](#netmap_report), [ontap_report](#ontap_report), [patch](#patch), [pki_bundle](#pki_bundle), [poam](#poam), [podman_discover](#podman_discover), [portal_request](#portal_request), [portal_result](#portal_result), [portal_service](#portal_service), [portal_stig](#portal_stig), [portal_ticket](#portal_ticket), [portal_triage](#portal_triage), [service_watch](#service_watch), [servicenow](#servicenow), [servicenow_insights](#servicenow_insights), [servicenow_war](#servicenow_war), [site_act](#site_act), [site_email](#site_email), [site_exclude](#site_exclude), [site_findings](#site_findings), [site_portal_stack](#site_portal_stack), [site_readiness](#site_readiness), [solarwinds_report](#solarwinds_report), [solarwinds_snapshot](#solarwinds_snapshot), [stigman_ckl_import](#stigman_ckl_import), [stigman_health](#stigman_health), [stigman_stack](#stigman_stack), [stigman_update](#stigman_update), [sw_inventory](#sw_inventory), [tenable_scan](#tenable_scan), [tmp_cleanup](#tmp_cleanup), [troubleshoot](#troubleshoot), [ucs_report](#ucs_report), [vmware_ask_stack](#vmware_ask_stack), [vmware_vm](#vmware_vm), [win_act](#win_act), [win_check_accounts](#win_check_accounts), [win_check_audit](#win_check_audit), [win_check_certs](#win_check_certs), [win_check_disk](#win_check_disk), [win_check_eventlog](#win_check_eventlog), [win_check_network](#win_check_network), [win_check_patching](#win_check_patching), [win_check_performance](#win_check_performance), [win_check_security](#win_check_security), [win_check_services](#win_check_services), [win_check_stig](#win_check_stig), [win_check_time](#win_check_time), [win_check_trust](#win_check_trust), [win_local_groups](#win_local_groups), [win_patch](#win_patch), [win_restart](#win_restart), [win_troubleshoot](#win_troubleshoot), [workflow_gate](#workflow_gate), [settings of one host](#settings-of-one-host)
 
 ## aap_backup
 
@@ -2326,6 +2326,21 @@ File: `roles/site_portal_stack/defaults/main.yml`
 | `portal_crl_file` | (empty) | optional: their revocation list (PEM), a path on this server |
 | `portal_verify_depth` | `3` | how deep a card's chain may be |
 | `portal_firewall` | `true` | open portal_port in firewalld (own nginx only) |
+| `portal_proxy_mode` | `auto` | ---- 1.143.0: Iron-clad deploy, 3-way proxy wiring (A include -> B own_nginx -> C manual), preflight & check-only --- auto (A -> B -> C) \| include (Way A) \| own_nginx (Way B) \| manual (Way C). Legacy portal_own_nginx: true selects own_nginx |
+| `portal_proxy_fallback` | `true` | in auto mode, fall back to Way B or C if Way A gates fail or after a clean Way A rollback |
+| `portal_nginx_container` | (empty) | existing nginx container name (empty = auto-discover running container publishing 443 / matching nginx) |
+| `portal_nginx_conf` | (empty) | override host path to existing nginx server-block file (empty = auto-discovered via podman inspect or /etc/nginx) |
+| `portal_nginx_include_dir` | (empty) | override host directory mounted inside existing nginx for site-portal.inc (empty = auto-discovered) |
+| `portal_nginx_baseline_url` | (empty) | optional local probe URL for pre/post STIG Manager / parity check |
+| `portal_backup_dir` | `"{{ (ansible_user_dir ~ '/.local/share/site-portal-backups') if portal_scope == 'user' el…` | backup and manifest dir (kept outside /etc/nginx/conf.d/) |
+| `portal_backup_keep` | `10` | number of per-run backup directories retained |
+| `portal_min_free_mb` | `512` | minimum free MiB required in SA-PORTAL-05 preflight |
+| `portal_cert_warn_days` | `30` | days-until-expiry warning threshold for Way B server cert (SA-PORTAL-22) |
+| `portal_check_only` | `false` | true in playbooks/site_portal_check.yml: strictly read-only Before + After checks (0 host changes) |
+| `portal_report_html` | `true` | write self-contained offline deploy-check.html only when site-portal-app is running |
+| `portal_report_dest` | (empty) | optional extra copy path for HTML/text deploy-check report on controller |
+| `portal_ldap_check_live` | `true` | when AD groups are set, run single-attempt lockout-safe LDAPS/StartTLS probe in SA-PORTAL-28 |
+| `portal_after_check_ca` | (empty) | optional CA bundle path override for live TLS after-checks (empty = host trust store / trust.pem) |
 | `portal_ready_retries` | `30` | How long to wait after (re)starting for the service to answer |
 | `portal_ready_delay` | `4` | seconds between those tries |
 | `portal_netmap` | `auto` | ---- 1.85.0: the live Network map (docs/NETWORK_MAP.md, "Live on the portal") ----------------------------------------------- The portal's server reads SolarWinds (SWQL queries only, the report job's own reader) every netmap_live_seconds while someone has the page open - one read every viewer shares - and the page ani… (all of it: the role file) |
@@ -2429,6 +2444,33 @@ File: `roles/site_portal_stack/defaults/main.yml`
 | `portal_run_groups` | `portal_requester_groups` |
 
 Use either name. Setting both to different lists stops the deploy.
+
+## site_readiness
+
+File: `roles/site_readiness/defaults/main.yml`
+
+> SITE READINESS CHECK (1.143.0; playbooks/site_readiness_check.yml, docs/AIRGAP_READINESS.md): Read-only air-gap readiness check: images present, collections, DNS/NTP, CA trust/certs, AD LDAPS, and offline traps.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `readiness_required_images` | `- "{{ portal_image \| default('aap.example.mil/site-ee-all:1') }}"` | images checked with podman image exists (default: site EE + portal/stack images when set) |
+| `readiness_extra_images` | `[]` | additional images (e.g. nginx:stable, stig-manager:1.6.17, mysql:8.4) |
+| `readiness_required_collections` | `- community.general - community.crypto - ansible.posix - ansible.utils - containers.podman` | collections verified locally on the controller / EE |
+| `readiness_check_images` | `true` | verify required container images exist locally |
+| `readiness_check_collections` | `true` | verify required Ansible collections are installed |
+| `readiness_check_dns` | `true` | resolve readiness_dns_names forward |
+| `readiness_dns_names` | `[]` | hostnames/FQDNs to resolve via system DNS |
+| `readiness_check_ntp` | `true` | check chronyc tracking / timedatectl NTP sync |
+| `readiness_ntp_max_offset_ms` | `5000` | maximum allowed clock offset in milliseconds |
+| `readiness_check_certs` | `true` | check host CA trust bundle and readiness_cert_paths |
+| `readiness_cert_paths` | `[]` | optional PEM certificate files on host to validate expiry |
+| `readiness_cert_warn_days` | `30` | days-until-expiry warning threshold |
+| `readiness_check_ad` | `true` | check AD DNS SRV and LDAPS 636 TLS when readiness_ad_domain/servers set |
+| `readiness_ad_domain` | `"{{ portal_ldap_domain \| default('') }}"` | AD domain FQDN to probe |
+| `readiness_ad_servers` | `[]` | explicit DC hostnames/IPs to probe on LDAPS 636 |
+| `readiness_ad_timeout` | `5` | seconds per AD TCP/TLS probe |
+| `readiness_offline_mode` | `true` | warn if pull_images or external URLs are left enabled |
+| `readiness_log_dir` | `/tmp/site-readiness-logs` | directory on controller for plain-text readiness check logs |
 
 ## solarwinds_report
 

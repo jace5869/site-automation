@@ -690,8 +690,10 @@ vmware_ask_public_url: https://stigman.example.mil/ask/
     "site_portal_deploy.yml": ("Site portal - deploy", "Machine, Red Hat Ansible Automation Platform (the portal's own account, with a token), "
                           "Report database (reader) (optional: report_reader, for the AD page), Report database (optional: else the writer, warned), "
                           "VMware vCenter (optional: the wall's live VMware read), NetApp ONTAP (optional: the wall's live storage read)", "", """\
+## 1.143.0: 3-way proxy wiring (auto = A include -> B own_nginx -> C manual) with preflight checks (SA-PORTAL-01..29) and auto-rollback.
+portal_proxy_mode: auto
 ## The podman network of STIG Manager's nginx container (docs/SITE_PORTAL.md, step 1: sudo podman ps): the portal joins
-## it and sits behind that nginx at /portal/ - its mTLS (the card) says who it is; the job never changes STIG Manager
+## it and sits behind that nginx at /portal/ - its mTLS (the card) says who it is; Way A adds 1 include line with rollback
 portal_network: stigman
 ## The site's execution environment image (any image with Python 3), from your automation hub
 portal_image: aap.example.mil/site-ee-all:1
@@ -709,6 +711,27 @@ portal_approvers: [DOE.JANE.Q.1234567890]
 # portal_viewers: ["<card CN>"]
 ## The address people open
 portal_public_url: https://stigman.example.mil/portal/
+"""),
+    "site_portal_check.yml": ("Site portal - check", "Machine, Red Hat Ansible Automation Platform (the portal's own account, with a token), "
+                          "Report database (reader) (optional: report_reader, for the AD page), Report database (optional: else the writer, warned), "
+                          "VMware vCenter (optional: the wall's live VMware read), NetApp ONTAP (optional: the wall's live storage read)", "", """\
+## Strictly read-only (1.143.0): runs SA-PORTAL-01..29 (Before) and SA-PORTAL-40..48 (After) with zero host mutations.
+## Run on a working site first, then on a new site before deploy, and after Way C hand-paste.
+# portal_proxy_mode: auto
+# portal_network: stigman
+# portal_image: aap.example.mil/site-ee-all:1
+# portal_reports_dir: /srv/reports
+# portal_inventory: Site hosts
+"""),
+    "site_readiness_check.yml": ("Site - readiness check", "Machine (optional: omitted to run on controller only)", "", """\
+## Strictly read-only air-gap readiness check (1.143.0): container images, Ansible collections, DNS, NTP/chrony,
+## host CA trust bundle & certs, AD DNS/LDAPS 636, disk space, and offline trap guards (SA-READY-01..10).
+# readiness_required_images: [aap.example.mil/site-ee-all:1]
+# readiness_extra_images: []
+# readiness_dns_names: []
+# readiness_cert_paths: []
+# readiness_ad_domain: corp.example.mil
+# readiness_ad_servers: []
 """),
     "trust_report.yml": ("Trust store report", "Machine", "check_trust", """\
 ## Only the certificates this list names are looked for (roles/check_trust/vars/main.yml ships the October 2026

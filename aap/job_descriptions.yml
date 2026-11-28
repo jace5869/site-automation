@@ -551,10 +551,15 @@ templates:
     produces: "The running vmware-ask service, and the nginx lines to add in /etc/vmware-ask/nginx-ask.conf (shown at the end of the job)."
     supports: "Run constraint=Changes target hosts (/etc/vmware-ask, vmware-ask-* units, secrets, container); writes nothing else, not STIG Manager"
   "Site portal - deploy":
-    does: "Installs or updates the site portal (reports, actions that launch AAP jobs, live jobs, approvals) as podman containers; run after updates."
-    targets: "Linux hosts of the site_portal group or target (Machine credential, ssh + sudo); the portal's AAP token is kept as a podman secret."
-    produces: "The running site-portal service, and the nginx lines to add in /etc/site-portal/nginx-portal.conf (shown at the end of the job)."
-    supports: "Run constraint=Changes target hosts (/etc/site-portal, site-portal-* units, secret, containers); not AAP or STIG Manager; Check = dry run"
+    does: "Preflights (SA-PORTAL-01..29), deploys the site portal container, wires nginx via A include / B own / C paste with auto-rollback, and verifies live."
+    targets: "Linux hosts of site_portal (Machine ssh+sudo), AAP API token (podman secret), optional LDAP Bind Account, Report DB, vCenter, ONTAP, and SWIS."
+    produces: "Running portal service, verified nginx proxy wiring, plain-text AAP output, .txt log, SHA-256 backup manifest, and HTML report when running."
+    supports: "Run constraint=Changes target hosts (/etc/site-portal, units, Way A/B nginx with backup and auto-rollback); Check = dry run"
+  "Site portal - check":
+    does: "Runs strictly read-only Site portal Before (SA-PORTAL-01..29) and After (SA-PORTAL-40..48) checks on a working or new site; zero host changes."
+    targets: "Linux hosts of site_portal (Machine ssh+sudo), AAP API, optional LDAP Bind Account, Report DB, vCenter, ONTAP, and SolarWinds."
+    produces: "Plain-text AAP job output (failures first, <=100 cols), controller .txt log, site_portal_check artifact, and HTML report if portal is running."
+    supports: "Run constraint=Read-only on target hosts (changes nothing on host, skips SA-PORTAL-30..39); safe before deploy and after Way C paste"
   "VM - outage watch":
     does: "Every 5-15 minutes, checks for hosts not responding, datastores lost, HA failures, hung VMs; with vm_watch_review: true, an outage time line."
     targets: "vCenter via its API (VMware vCenter credential); probes suspect VMs; ServiceNow read for the review; ACT model key only with vm_outage_act"
@@ -890,6 +895,11 @@ templates:
     targets: "The AAP host (group aap_hosts) over SSH as ansible (sudo where needed; Machine credential); reads backup, installer dir and podman storage."
     produces: "One verified air-gap bundle archive with BUNDLE-INDEX.txt, single SHA256SUMS, bundle-manifest.json, archive .sha256 and total size breakdown."
     supports: "Run constraint=Changes target hosts (writes bundle and checksums under aap_backup_path/bundles); Check = dry run; stops on any mismatch."
+  "Site - readiness check":
+    does: "Runs read-only air-gap readiness checks (SA-READY-01..10): images, collections, DNS, NTP, CA trust, certs, AD LDAPS 636, disk, offline traps."
+    targets: "Target Linux hosts (Machine ssh) or controller (localhost); reads podman images, collections, DNS, chrony, /etc/pki, and AD."
+    produces: "Plain-text AAP job output (failures first, <=100 cols), controller .txt log, and site_readiness_check artifact."
+    supports: "Run constraint=Read-only on target hosts (writes nothing to targets; writes controller .txt log only)"
   "AAP - template variables audit":
     does: "Reads every job and workflow template's Variables and says which settings belong elsewhere: inventory, all.yml, enclave file, credential."
     targets: "AAP via its API (AAP credential; Organization Auditor is enough); the AAP side only, no Limit."
@@ -1680,3 +1690,14 @@ workflows:
     targets: "vCenter and its ESXi hosts, from the AAP side; their ServiceNow requests (read)."
     produces: "Check output (READY lines), the approval, install results, a work note on each request."
     supports: "Run constraint=Writes vCenter/ESXi certs and trusted roots after an approval (vCenter may restart); writes ServiceNow notes."
+  - name: "AAP - backup and bundle"
+    source: "docs/AAP_BACKUP.md Workflow: AAP - backup and bundle"
+    playbooks: [playbooks/aap_backup.yml, playbooks/aap_backup_bundle.yml]
+    prompts: {limit: true}
+    nodes:
+      - {id: backup, template: "AAP - backup", success: [bundle]}
+      - {id: bundle, template: "AAP - bundle for air-gap"}
+    does: "Runs AAP - backup on the AAP host and, on success, packages the verified backup, installer, custom EEs, collections and PDF into one air-gap bundle."
+    targets: "The AAP host (group aap_hosts) over SSH as ansible (sudo where needed; Machine credential); optional AAP API credential."
+    produces: "Verified dated AAP backup plus one verified air-gap bundle archive (.tar, .tar.sha256, BUNDLE-INDEX.txt, SHA256SUMS, and manifest)."
+    supports: "Run constraint=Changes target hosts (writes backup and bundle under aap_backup_path); serialized; Check = dry run"

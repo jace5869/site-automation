@@ -155,6 +155,7 @@ VMware collection ([VMWARE.md](VMWARE.md#before-you-start)).
 | VM - ask a question | `playbooks/vm_ask.yml` | On demand | [VM_ASK.md](VM_ASK.md#set-it-up-in-aap) |
 | VMware ask - deploy | `playbooks/vmware_ask_deploy.yml` | Setup or test | [VMWARE_ASK.md](VMWARE_ASK.md#set-it-up) |
 | Site portal - deploy | `playbooks/site_portal_deploy.yml` | Setup or test | [SITE_PORTAL.md](SITE_PORTAL.md#set-it-up) |
+| Site portal - check | `playbooks/site_portal_check.yml` | Setup or test (read-only) | [SITE_PORTAL.md](SITE_PORTAL.md#site-portal---check) |
 | VM - outage watch | `playbooks/vm_outage_watch.yml` | Watch | [VM_OUTAGE_WATCH.md](VM_OUTAGE_WATCH.md#set-it-up); the outage review, launched by hand with `vm_watch_review: true`: [the guide](VM_OUTAGE_WATCH.md#review-an-outage-the-time-line); workflow 28: [WORKFLOWS_AND_SCHEDULES.md](WORKFLOWS_AND_SCHEDULES.md#28-vm-outage-watch-every-5-to-15-minutes) |
 | VM - vCenter log analysis | `playbooks/vm_log_analysis.yml` | On demand | [LOG_ANALYSIS.md](LOG_ANALYSIS.md#set-it-up-in-aap) |
 | VM - capacity planning | `playbooks/vm_capacity_report.yml` | Report | [VMWARE.md](VMWARE.md#set-it-up) |
@@ -250,6 +251,7 @@ credential ([TENABLE.md](TENABLE.md#step-3-the-job-template)).
 | AAP - backup | `playbooks/aap_backup.yml` | On demand or weekly (Check first); serialized | [AAP_BACKUP.md](AAP_BACKUP.md#step-3-run-aap---backup) |
 | AAP - list backup targets | `playbooks/aap_backup_targets.yml` | Setup or test (read-only; never picks) | [AAP_BACKUP.md](AAP_BACKUP.md#step-1-list-backup-targets) |
 | AAP - bundle for air-gap | `playbooks/aap_backup_bundle.yml` | On demand (Check first); serialized | [AAP_BACKUP.md](AAP_BACKUP.md#step-4-assemble-the-air-gap-bundle) |
+| Site - readiness check | `playbooks/site_readiness_check.yml` | Setup or test (read-only) | [AIRGAP_READINESS.md](AIRGAP_READINESS.md#site---readiness-check) |
 | AAP - template variables audit | `playbooks/aap_template_audit.yml` | Report | [TEMPLATE_AUDIT.md](TEMPLATE_AUDIT.md#set-it-up-in-aap) |
 | Report website - copy | `playbooks/report_web_copy.yml` | Watch | [WEB_REPORTS.md](WEB_REPORTS.md#the-copy-job-report-templates-in-any-execution-environment) |
 

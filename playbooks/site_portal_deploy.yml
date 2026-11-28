@@ -1,9 +1,8 @@
 ---
-# Deploy / reconcile the site portal: the report website at /portal/reports/, the actions a report offers (a confirm
-# page, then AAP's workflow or job template launched with the checked values and the person's name), the live view of
-# what was started, and the approvals - behind STIG Manager's nginx (its mTLS says who it is), or with an nginx of its
-# own (portal_own_nginx: true). docs/SITE_PORTAL.md. It never changes STIG Manager: the lines its nginx needs are
-# written to /etc/site-portal/nginx-portal.conf and shown at the end, for a person to add.
+# Deploy / reconcile the site portal (1.143.0): preflight checks (SA-PORTAL-01..29) BEFORE any change, three proxy
+# ways with automatic fallback (A: single-line include into existing STIG Manager nginx with SHA-256 backup +
+# auto-rollback; B: own nginx container via portal_own_nginx; C: hand-paste lines + re-check), live after-checks
+# (SA-PORTAL-40..48), plain-text AAP Job Output + .txt log, and offline HTML copy when running. docs/SITE_PORTAL.md.
 #
 # AAP job template credentials: Machine (ssh + sudo), "Red Hat Ansible Automation Platform" (the portal's own account,
 # with a token: Execute on the listed workflows and templates, Approve on those with an approval node), and optionally

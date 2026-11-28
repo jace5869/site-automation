@@ -189,6 +189,23 @@ portal_crl_file: ""                                 # optional: their revocation
 portal_verify_depth: 3                              # how deep a card's chain may be
 portal_firewall: true                               # open portal_port in firewalld (own nginx only)
 
+# ---- 1.143.0: Iron-clad deploy, 3-way proxy wiring (A include -> B own_nginx -> C manual), preflight & check-only ---
+portal_proxy_mode: auto                             # auto (A -> B -> C) | include (Way A) | own_nginx (Way B) | manual (Way C). Legacy portal_own_nginx: true selects own_nginx
+portal_proxy_fallback: true                         # in auto mode, fall back to Way B or C if Way A gates fail or after a clean Way A rollback
+portal_nginx_container: ""                          # existing nginx container name (empty = auto-discover running container publishing 443 / matching nginx)
+portal_nginx_conf: ""                               # override host path to existing nginx server-block file (empty = auto-discovered via podman inspect or /etc/nginx)
+portal_nginx_include_dir: ""                        # override host directory mounted inside existing nginx for site-portal.inc (empty = auto-discovered)
+portal_nginx_baseline_url: ""                       # optional local probe URL for pre/post STIG Manager / parity check
+portal_backup_dir: "{{ (ansible_user_dir ~ '/.local/share/site-portal-backups') if portal_scope == 'user' else '/var/backups/site-portal' }}"   # backup and manifest dir (kept outside /etc/nginx/conf.d/)
+portal_backup_keep: 10                              # number of per-run backup directories retained
+portal_min_free_mb: 512                             # minimum free MiB required in SA-PORTAL-05 preflight
+portal_cert_warn_days: 30                           # days-until-expiry warning threshold for Way B server cert (SA-PORTAL-22)
+portal_check_only: false                            # true in playbooks/site_portal_check.yml: strictly read-only Before + After checks (0 host changes)
+portal_report_html: true                            # write self-contained offline deploy-check.html only when site-portal-app is running
+portal_report_dest: ""                              # optional extra copy path for HTML/text deploy-check report on controller
+portal_ldap_check_live: true                        # when AD groups are set, run single-attempt lockout-safe LDAPS/StartTLS probe in SA-PORTAL-28
+portal_after_check_ca: ""                           # optional CA bundle path override for live TLS after-checks (empty = host trust store / trust.pem)
+
 # How long to wait after (re)starting for the service to answer
 portal_ready_retries: 30
 portal_ready_delay: 4                               # seconds between those tries

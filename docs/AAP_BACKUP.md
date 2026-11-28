@@ -375,6 +375,22 @@ Each coded stop prints a link directly to its entry below plus the redacted `Cau
 - **How to check:** Confirm `Preflight passed` and `AAP state: untouched` in `Cause:`. If using opt-in `detach`, run `loginctl show-user ansible -p Linger` and `systemd-run --user true` as `ansible`.
 - **Fix:** For normal single-host backups, SSH to the AAP host as `ansible` and run the exact CLI command printed in `Cause:` (`ansible-playbook -i localhost, -c local -e target=localhost playbooks/aap_backup.yml`), then verify services with the printed `systemctl --user` / `podman ps` commands. To test opt-in `detach`, enable linger (`sudo loginctl enable-linger ansible`) and validate in a maintenance window.
 
+## Workflow: AAP - backup and bundle
+
+Run **`AAP - backup and bundle`** when you want one workflow to run **AAP - backup** first and,
+on success, immediately package the verified carry-over archive via **AAP - bundle for air-gap**:
+
+```workflow
+[AAP - backup]  aap_backup_path
+   |  Run on success
+   v
+[AAP - bundle for air-gap]
+```
+
+On a single-host containerized AAP where `aap_backup_self_hosted_mode` defaults to `"refuse"`,
+use the workflow from an external/secondary controller or execution environment, or run the printed
+CLI command on the AAP host first and then run **AAP - bundle for air-gap** directly.
+
 ## Settings reference
 
 Every setting and its default lives in `roles/aap_backup/defaults/main.yml` and is published in

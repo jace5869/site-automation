@@ -2258,14 +2258,33 @@ job_templates:
     area: Admin
     skip_areas: [Linux, Admin]
     description:
-      does: Installs or updates the site portal (reports, actions that launch AAP jobs, live jobs, approvals) as podman containers;
-        run after updates.
-      targets: Linux hosts of the site_portal group or target (Machine credential, ssh + sudo); the portal's AAP token is
-        kept as a podman secret.
-      produces: The running site-portal service, and the nginx lines to add in /etc/site-portal/nginx-portal.conf (shown at
-        the end of the job).
-      supports: Run constraint=Changes target hosts (/etc/site-portal, site-portal-* units, secret, containers); not AAP or
-        STIG Manager; Check = dry run
+      does: Preflights (SA-PORTAL-01..29), deploys the site portal container, wires nginx via A include / B own / C paste
+        with auto-rollback, and verifies live.
+      targets: Linux hosts of site_portal (Machine ssh+sudo), AAP API token (podman secret), optional LDAP Bind Account, Report
+        DB, vCenter, ONTAP, and SWIS.
+      produces: Running portal service, verified nginx proxy wiring, plain-text AAP output, .txt log, SHA-256 backup manifest,
+        and HTML report when running.
+      supports: Run constraint=Changes target hosts (/etc/site-portal, units, Way A/B nginx with backup and auto-rollback);
+        Check = dry run
+  - name: Site portal - check
+    playbook: playbooks/site_portal_check.yml
+    credentials: [machine, aap]
+    optional_credentials: [report_db_reader, report_db, vmware, ontap]
+    ask_limit: true
+    ask_variables: true
+    ask_inventory: false
+    ee: all
+    variables_file: aap/extra_vars/site_portal_check.yml
+    area: Linux
+    description:
+      does: Runs strictly read-only Site portal Before (SA-PORTAL-01..29) and After (SA-PORTAL-40..48) checks on a working
+        or new site; zero host changes.
+      targets: Linux hosts of site_portal (Machine ssh+sudo), AAP API, optional LDAP Bind Account, Report DB, vCenter, ONTAP,
+        and SolarWinds.
+      produces: Plain-text AAP job output (failures first, <=100 cols), controller .txt log, site_portal_check artifact, and
+        HTML report if portal is running.
+      supports: Run constraint=Read-only on target hosts (changes nothing on host, skips SA-PORTAL-30..39); safe before deploy
+        and after Way C paste
   - name: VM - outage watch
     playbook: playbooks/vm_outage_watch.yml
     credentials: [vmware]
@@ -3583,6 +3602,23 @@ job_templates:
         .sha256 and total size breakdown.
       supports: Run constraint=Changes target hosts (writes bundle and checksums under aap_backup_path/bundles); Check = dry
         run; stops on any mismatch.
+  - name: Site - readiness check
+    playbook: playbooks/site_readiness_check.yml
+    credentials: []
+    optional_credentials: [machine]
+    ask_limit: true
+    ask_variables: true
+    ask_inventory: false
+    ee: all
+    variables_file: aap/extra_vars/site_readiness_check.yml
+    area: Linux
+    description:
+      does: 'Runs read-only air-gap readiness checks (SA-READY-01..10): images, collections, DNS, NTP, CA trust, certs, AD
+        LDAPS 636, disk, offline traps.'
+      targets: Target Linux hosts (Machine ssh) or controller (localhost); reads podman images, collections, DNS, chrony,
+        /etc/pki, and AD.
+      produces: Plain-text AAP job output (failures first, <=100 cols), controller .txt log, and site_readiness_check artifact.
+      supports: Run constraint=Read-only on target hosts (writes nothing to targets; writes controller .txt log only)
   - name: AAP - template variables audit
     playbook: playbooks/aap_template_audit.yml
     credentials: [aap]
@@ -5064,6 +5100,26 @@ workflows:
           description: 'Open the check job: its READY lines say what each one changes - vCenter''s own may restart its services.'
         success: [install]
       - {id: install, template: VMware - certificate install - approved}
+  - name: AAP - backup and bundle
+    playbooks:
+      - playbooks/aap_backup.yml
+      - playbooks/aap_backup_bundle.yml
+    area: Admin
+    description:
+      does: Runs AAP - backup on the AAP host and, on success, packages the verified backup, installer, custom EEs, collections
+        and PDF into one air-gap bundle.
+      targets: The AAP host (group aap_hosts) over SSH as ansible (sudo where needed; Machine credential); optional AAP API
+        credential.
+      produces: Verified dated AAP backup plus one verified air-gap bundle archive (.tar, .tar.sha256, BUNDLE-INDEX.txt, SHA256SUMS,
+        and manifest).
+      supports: Run constraint=Changes target hosts (writes backup and bundle under aap_backup_path); serialized; Check =
+        dry run
+    prompts: {limit: true}
+    nodes:
+      - id: backup
+        template: AAP - backup
+        success: [bundle]
+      - {id: bundle, template: AAP - bundle for air-gap}
 vendored:
   - name: ACT - apply approved (vendored)
     playbook: vendor/act/ansible/playbooks/act_apply_approved.yml

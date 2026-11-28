@@ -503,6 +503,29 @@ Complete every acceptance check before re-enabling scheduled jobs:
 If any acceptance step fails (`SA-AAPRS-05`), keep the carry-over bundle intact, keep unapproved
 schedules paused, and remediate or retry on a clean isolated target.
 
+## Variables to change on the new site
+
+Before running the setup jobs or deploying the Site portal on the classified / air-gapped site,
+update these variables in `playbooks/group_vars/all.yml`, `inventories/site/hosts.yml`, and your
+AAP credentials (never reuse source-enclave endpoints, URLs, or credentials):
+
+| Group | Variable / setting | Change on new site to |
+|---|---|---|
+| Enclave & banner | `site_enclave`, `site_enclave_classified_domains`, `report_banner`, `report_banner_text`, `report_banner_color` | Classified enclave name, domain suffix list, and banner text (e.g. `SECRET`) |
+| Inventory & hosts | `inventories/site/hosts.yml` (`aap_hosts`, `site_portal`, `stigman`, `win_dc`, `domain_controllers`) | New site FQDNs and IPs (e.g. `aap-class01.classified.example.mil`, `stigman01.classified.example.mil`) |
+| AAP & Hub URLs | `portal_aap_url`, `portal_aap_ui`, `aap_templates_ee`, `aap_backup_ee_images` | Class-side AAP controller URL and class Automation Hub registry paths |
+| Container images | `portal_image`, `portal_nginx_image`, `stigman_images.*`, `vmware_ask_image`, `portal_pull_images` | Class registry tags loaded via `airgap-kit-load.sh`; keep `*_pull_images: false` |
+| Portal proxy & backup | `portal_proxy_mode`, `portal_network`, `portal_server_name`, `portal_public_url`, `portal_backup_dir`, `portal_reports_dir`, `portal_inventory` | `auto` (or `include`/`own_nginx`/`manual`), STIG Manager network, class portal FQDN, class inventory name |
+| Portal TLS (Way B) | `portal_cert_file`, `portal_key_file`, `portal_ca_file`, `portal_crl_file`, `portal_port` | Class-side server cert chain, unencrypted `0640` key, smart-card CA bundle, and CRL |
+| AD & LDAP | `portal_ldap_domain`, `portal_ldap_server`, `portal_ldap_base`, `ad_reader_domain`, `portal_view_groups`, `portal_run_groups`, `portal_approve_groups`, `portal_admin_groups`, `portal_ad_card_matches` | Class AD domain, DCs, group names/DNs (single-quoted `'CORP\\Group'`), and permitted card forms |
+| PKI & offline traps | `pki_bundle_url`, `portal_trust_host_cas`, `readiness_dns_names`, `readiness_ad_domain` | Point PKI bundle checks at local enclave copy (never external URLs); verify host CA trust |
+| Reports, DB & SMTP | `report_smtp_host`, `report_email_from`, `report_email_to`, `report_web_host`, `report_web_dest`, `report_portal_url`, `portal_report_db_*` | Class mail relay, recipients, report web path/share, class portal URL, and read-only DB host |
+| Integrations | `stigman_api_url`, `netmap_solarwinds_url`, `portal_solarwinds_url`, `portal_wall_vcenter_host`, `portal_wall_ontap_clusters`, `vmware_vcenters`, `ontap_clusters`, `netmap_sites`, `portal_site_map_coords` | Class STIG Manager, SolarWinds, vCenter, NetApp clusters, and site coordinates |
+| ACT (GenAI) | `site_act_enabled`, `site_act_model_url`, `site_act_ca_file` | Set `site_act_enabled: false` if no GenAI endpoint exists on the class side, else class URL/CA |
+| AAP backup | `aap_backup_path`, `aap_backup_expected_mount`, `aap_backup_expected_source`, `aap_installer_dir` | Class backup mount, NFS/local source, and offline installer path |
+| Template Contact | `aap_templates_description_owner`, `aap_templates_description_contact` | Class operations team owner and contact email/channel |
+| AAP Credentials | Machine SSH, Windows WinRM, AAP OAuth, LDAP Bind Account, Hub Registry, vCenter, ONTAP, SolarWinds, STIG Manager, ServiceNow | Recreate every credential with class-side accounts, keys, tokens, and CA verification |
+
 ## Operator sign-off checklist
 
 | Step | Verification item | Operator / Date | Result |

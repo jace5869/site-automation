@@ -1,0 +1,919 @@
+#!/usr/bin/python
+# -*- coding: utf-8 -*-
+"""1.143.0: Nginx discovery, Way A transactional include applier (inode-preserving,
+auto-rollback), and read-only live after-checks (SA-PORTAL-14..19, 33..36, 41..43, 48).
+
+Python 3.6+ safe; standard library + AnsibleModule only.
+"""
+from __future__ import absolute_import, division, print_function
+__metaclass__ = type
+
+DOCUMENTATION = r'''
+module: site_portal_nginx
+short_description: Inspect nginx, apply/rollback Way A single-line include, and run live proxy probes
+options:
+  mode: {type: str, required: true, choices: [inspect, apply, rollback, probe_after]}
+  scope: {type: str, default: system}
+  nginx_container: {type: str, default: ''}
+  nginx_conf: {type: str, default: ''}
+  nginx_include_dir: {type: str, default: ''}
+  portal_path: {type: str, default: /portal/}
+  baseline_url: {type: str, default: ''}
+  backup_dir: {type: str, default: ''}
+  inc_content: {type: str, default: ''}
+  container_conf_path: {type: str, default: ''}
+  container_inc_path: {type: str, default: ''}
+  public_url: {type: str, default: ''}
+  ca_file: {type: str, default: ''}
+  app_container: {type: str, default: site-portal-app}
+  check_wall: {type: bool, default: true}
+  check_stigman: {type: bool, default: true}
+  baseline_status: {type: int, default: 0}
+  way_used: {type: str, default: A}
+  timeout: {type: int, default: 8}
+author: site-automation (1.143.0)
+'''
+
+import hashlib
+import json
+import os
+import re
+import ssl
+import subprocess
+import sys
+import traceback
+
+try:
+    from urllib.request import Request, urlopen
+    from urllib.error import HTTPError, URLError
+except ImportError:  # pragma: no cover
+    Request = None
+    urlopen = None
+    HTTPError = Exception
+    URLError = Exception
+
+from ansible.module_utils.basic import AnsibleModule
+
+BEGIN_MARKER = "# BEGIN site-portal include (managed by site_portal_stack)"
+END_MARKER = "# END site-portal include"
+
+
+def _exc_cause(exc):
+    tb = traceback.extract_tb(sys.exc_info()[2])
+    loc = (" %s:%d" % (os.path.basename(tb[-1].filename), tb[-1].lineno)) if tb else ""
+    msg = " ".join(str(exc).splitlines()).strip() or exc.__class__.__name__
+    return "%s: %s%s" % (exc.__class__.__name__, msg[:160], loc)
+
+
+def _cmd_cause(cmd, rc, stderr, stdout=""):
+    tail = " ".join(((stderr or "").strip() or (stdout or "").strip()).splitlines()).strip()
+    if len(tail) > 160:
+        tail = tail[-160:]
+    return "%s (rc=%s): %s" % (" ".join(cmd), rc, tail or "failed")
+
+
+def _run(cmd, timeout=15):
+    try:
+        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+        out, err = p.communicate(timeout=timeout)
+        return p.returncode, out or "", err or ""
+    except Exception as e:  # noqa: BLE001
+        return 127, "", _exc_cause(e)
+
+
+def _sha256_bytes(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def _sha256_file(path):
+    with open(path, "rb") as fh:
+        return _sha256_bytes(fh.read())
+
+
+def _write_inplace(path, data):
+    """Write bytes in-place preserving the file's inode number on bind mounts."""
+    with open(path, "r+b") as fh:
+        fh.seek(0)
+        fh.write(data)
+        fh.flush()
+        os.fsync(fh.fileno())
+        fh.truncate()
+
+
+def _copy_backup_verified(src_path, bak_path):
+    """Copy src_path to bak_path outside conf.d, fsync, write .sha256, verify read-back."""
+    parent = os.path.dirname(bak_path)
+    if parent and not os.path.isdir(parent):
+        os.makedirs(parent)
+    with open(src_path, "rb") as sf:
+        data = sf.read()
+    digest = _sha256_bytes(data)
+    with open(bak_path, "wb") as bf:
+        bf.write(data)
+        bf.flush()
+        os.fsync(bf.fileno())
+    with open(bak_path + ".sha256", "w", encoding="utf-8") as hf:
+        hf.write("%s  %s\n" % (digest, os.path.basename(bak_path)))
+        hf.flush()
+        os.fsync(hf.fileno())
+    if _sha256_file(bak_path) != digest:
+        raise IOError("backup SHA-256 verification failed for %s" % bak_path)
+    return digest
+
+
+def _strip_nginx_comment(line):
+    """Strip unquoted # comment from an nginx config line."""
+    in_q = ""
+    esc = False
+    for i, ch in enumerate(line):
+        if esc:
+            esc = False
+            continue
+        if ch == "\\" and in_q:
+            esc = True
+            continue
+        if in_q:
+            if ch == in_q:
+                in_q = ""
+        elif ch in ("'", '"'):
+            in_q = ch
+        elif ch == "#":
+            return line[:i]
+    return line
+
+
+def parse_nginx_conf(text, portal_path="/portal/"):
+    """Parse nginx config text for HTTPS mTLS server block, location / anchor, and portal state."""
+    lines = text.splitlines(True)
+    has_stigman_marker = "Managed by Ansible (stigman_stack)" in text
+    has_managed_include = (BEGIN_MARKER in text and END_MARKER in text)
+    bare_portal = portal_path.rstrip("/") or "/portal"
+
+    # Find server { ... } blocks with brace tracking
+    servers = []
+    depth = 0
+    cur_server = None
+    in_location = False
+    loc_depth = 0
+    for idx, raw in enumerate(lines, 1):
+        code = _strip_nginx_comment(raw)
+        opens = code.count("{")
+        closes = code.count("}")
+
+        if cur_server is None and re.search(r"\bserver\s*\{", code):
+            cur_server = {
+                "start_line": idx,
+                "start_depth": depth,
+                "listen_443_ssl": False,
+                "ssl_client_certificate": False,
+                "ssl_verify_client": "",
+                "location_root_lines": [],
+                "location_portal_lines": [],
+                "indent": "    ",
+            }
+            in_location = False
+        elif cur_server is not None and depth == cur_server["start_depth"] + 1:
+            stripped = code.strip()
+            if re.search(r"\blisten\b.*\b443\b.*\bssl\b|\blisten\b.*\bssl\b.*\b443\b", stripped):
+                cur_server["listen_443_ssl"] = True
+            if re.search(r"^\s*ssl_client_certificate\b", stripped):
+                cur_server["ssl_client_certificate"] = True
+            m_ver = re.match(r"^\s*ssl_verify_client\s+([A-Za-z_]+)\s*;", stripped)
+            if m_ver:
+                cur_server["ssl_verify_client"] = m_ver.group(1).lower()
+            if re.match(r"^\s*location\s+/\s*\{", stripped):
+                cur_server["location_root_lines"].append(idx)
+                m_ws = re.match(r"^(\s*)", raw)
+                if m_ws:
+                    cur_server["indent"] = m_ws.group(1)
+            if re.match(r"^\s*location\s+(?:=\s+)?%s(?:/|\s|\{)" % re.escape(bare_portal), stripped):
+                cur_server["location_portal_lines"].append(idx)
+            if re.match(r"^\s*location\b.*\{", stripped):
+                in_location = True
+                loc_depth = depth
+
+        depth += opens - closes
+        if cur_server is not None and in_location and depth <= loc_depth:
+            in_location = False
+        if cur_server is not None and depth <= cur_server["start_depth"]:
+            cur_server["end_line"] = idx
+            servers.append(cur_server)
+            cur_server = None
+
+    # Pick primary HTTPS mTLS server block (or any 443 ssl server block)
+    target_srv = None
+    for srv in servers:
+        if srv["listen_443_ssl"] and srv["ssl_verify_client"] in ("on", "optional") and srv["ssl_client_certificate"]:
+            target_srv = srv
+            break
+    if target_srv is None:
+        for srv in servers:
+            if srv["listen_443_ssl"]:
+                target_srv = srv
+                break
+    if target_srv is None and servers:
+        target_srv = servers[0]
+
+    # Check whether location /portal/ exists outside managed markers
+    unmanaged_text = re.sub(
+        re.escape(BEGIN_MARKER) + r".*?" + re.escape(END_MARKER),
+        "",
+        text,
+        flags=re.S,
+    )
+    has_unmanaged_portal = bool(re.search(r"(?m)^\s*location\s+(?:=\s+)?%s(?:/|\s|\{)" % re.escape(bare_portal), unmanaged_text))
+    legacy_manual = has_unmanaged_portal and not has_managed_include
+    foreign_conflict = has_unmanaged_portal and has_managed_include
+
+    return {
+        "servers": servers,
+        "target_server": target_srv,
+        "has_stigman_marker": has_stigman_marker,
+        "has_managed_include": has_managed_include,
+        "legacy_manual": legacy_manual,
+        "foreign_conflict": foreign_conflict,
+    }
+
+
+def insert_or_update_include(text, container_inc_path, portal_path="/portal/"):
+    """Return (new_text, status, anchor_line) where status is 'unchanged'|'inserted'|'updated'|'error'."""
+    parsed = parse_nginx_conf(text, portal_path=portal_path)
+    srv = parsed.get("target_server")
+    if not srv:
+        return text, "error: no server {} block found", 0
+    if not srv["location_root_lines"]:
+        return text, "error: no location / {} anchor found in server block", 0
+
+    indent = srv.get("indent") or "    "
+    newline = "\r\n" if "\r\n" in text else "\n"
+    block = "%s%s%s%sinclude %s;%s%s%s" % (
+        indent, BEGIN_MARKER, newline,
+        indent, container_inc_path, newline,
+        indent, END_MARKER,
+    )
+
+    pat = re.compile(
+        r"^[ \t]*%s.*?^[ \t]*%s" % (re.escape(BEGIN_MARKER), re.escape(END_MARKER)),
+        re.M | re.S,
+    )
+    m = pat.search(text)
+    if m:
+        if m.group(0) == block:
+            line_no = text[:m.start()].count("\n") + 1
+            return text, "unchanged", line_no
+        new_text = text[:m.start()] + block + text[m.end():]
+        line_no = text[:m.start()].count("\n") + 1
+        return new_text, "updated", line_no
+
+    anchor_line = srv["location_root_lines"][0]
+    lines = text.splitlines(True)
+    idx = anchor_line - 1
+    before = "".join(lines[:idx])
+    after = "".join(lines[idx:])
+    return before + block + newline + after, "inserted", anchor_line
+
+
+def remove_managed_include(text):
+    """Remove managed BEGIN/END include block cleanly."""
+    pat = re.compile(
+        r"^[ \t]*%s.*?^[ \t]*%s\r?\n?" % (re.escape(BEGIN_MARKER), re.escape(END_MARKER)),
+        re.M | re.S,
+    )
+    return pat.sub("", text)
+
+
+def _discover_nginx_container(preferred_name):
+    rc, out, _ = _run(["podman", "ps", "--format", "json"])
+    if rc != 0:
+        return None, []
+    try:
+        rows = json.loads(out or "[]")
+    except Exception:  # noqa: BLE001
+        return None, []
+    if preferred_name:
+        for r in rows:
+            names = r.get("Names") or ([r.get("Name")] if r.get("Name") else [])
+            if preferred_name in names:
+                return r, rows
+        return None, rows
+    # Prefer container publishing 443 or with nginx in name/image
+    for r in rows:
+        ports = r.get("Ports") or []
+        if any(int(pt.get("host_port") or 0) == 443 or int(pt.get("container_port") or 0) == 443 for pt in ports if isinstance(pt, dict)):
+            names = r.get("Names") or []
+            img = str(r.get("Image") or "")
+            if any("nginx" in str(n).lower() for n in names) or "nginx" in img.lower():
+                return r, rows
+    for r in rows:
+        names = r.get("Names") or []
+        if any("nginx" in str(n).lower() for n in names):
+            return r, rows
+    return None, rows
+
+
+def _inspect_container_mounts(cname):
+    rc, out, err = _run(["podman", "inspect", cname])
+    if rc != 0:
+        return [], _cmd_cause(["podman", "inspect", cname], rc, err, out)
+    try:
+        data = json.loads(out or "[]")
+        info = data[0] if isinstance(data, list) and data else data
+        return info.get("Mounts") or [], ""
+    except Exception as e:  # noqa: BLE001
+        return [], _exc_cause(e)
+
+
+def _probe_http(url, ca_file="", timeout=8, send_cert=False):
+    if not url:
+        return 0, "no URL"
+    ctx = ssl.create_default_context(cafile=ca_file if ca_file and os.path.isfile(ca_file) else None)
+    if not ca_file and not os.path.isfile("/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem"):
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+
+    class _NoRedirectHandler(object):
+        pass
+
+    try:
+        from urllib.request import HTTPRedirectHandler, build_opener, HTTPSHandler
+
+        class _NR(HTTPRedirectHandler):
+            def redirect_request(self, req, fp, code, msg, headers, newurl):
+                return None
+
+        opener = build_opener(HTTPSHandler(context=ctx), _NR())
+        req = Request(url, method="GET")
+        resp = opener.open(req, timeout=int(timeout))
+        return int(getattr(resp, "status", None) or resp.getcode()), ""
+    except HTTPError as e:
+        return int(getattr(e, "code", 0) or 0), str(e)
+    except Exception as e:  # noqa: BLE001
+        return 0, _exc_cause(e)
+
+
+def _do_inspect(p):
+    checks = []
+    scope = p["scope"]
+    portal_path = p["portal_path"]
+
+    # Check if site-portal-nginx.service is already active (Way B upgrade safety)
+    rc_own, out_own, _ = _run(["systemctl"] + (["--user"] if scope == "user" else []) + ["is-active", "site-portal-nginx.service"])
+    own_nginx_active = (rc_own == 0 and out_own.strip() == "active")
+
+    cinfo, _ = _discover_nginx_container(p["nginx_container"])
+    cname = ""
+    host_nginx = False
+    if cinfo:
+        names = cinfo.get("Names") or []
+        cname = names[0] if names else (cinfo.get("Name") or p["nginx_container"])
+        checks.append({"code": "SA-PORTAL-14", "phase": "before", "status": "pass", "blocking": False,
+                       "observed": "container %s running" % cname})
+    else:
+        rc_hn, out_hn, _ = _run(["systemctl", "is-active", "nginx.service"])
+        if rc_hn == 0 and out_hn.strip() == "active":
+            host_nginx = True
+            checks.append({"code": "SA-PORTAL-14", "phase": "before", "status": "pass", "blocking": False,
+                           "observed": "host nginx.service active"})
+        else:
+            msg = "container %s not running" % p["nginx_container"] if p["nginx_container"] else "no running 443/nginx container or nginx.service"
+            checks.append({"code": "SA-PORTAL-14", "phase": "before", "status": "fail", "blocking": False,
+                           "what": "Existing nginx not found",
+                           "fix": "start nginx, set portal_nginx_container, or use Way B/C",
+                           "cause": msg,
+                           "observed": msg})
+            for code in ("SA-PORTAL-15", "SA-PORTAL-16", "SA-PORTAL-17", "SA-PORTAL-18", "SA-PORTAL-19"):
+                checks.append({"code": code, "phase": "before", "status": "skip", "blocking": False, "observed": "skipped (no existing nginx)"})
+            return {
+                "changed": False, "checks": checks, "way_a_ok": False,
+                "existing": {"own_nginx_active": own_nginx_active, "managed_include": False, "legacy_manual": False},
+                "nginx_kind": "none", "container_name": "", "conf_path": "", "container_conf_path": "",
+                "include_dir": "", "container_inc_path": "", "baseline_status": 0,
+            }
+
+    # Discover conf_path & writable directory mount
+    conf_path = p["nginx_conf"]
+    container_conf_path = ""
+    include_dir = p["nginx_include_dir"]
+    container_inc_dir = ""
+    mounts = []
+    if cname:
+        mounts, m_err = _inspect_container_mounts(cname)
+        for m in mounts:
+            dst = str(m.get("Destination") or "").rstrip("/")
+            src = str(m.get("Source") or "")
+            if not src or not dst:
+                continue
+            if not conf_path and (dst in ("/etc/nginx/conf.d/default.conf", "/etc/nginx/nginx.conf") or (dst.startswith("/etc/nginx/conf.d/") and dst.endswith(".conf"))):
+                if os.path.isfile(src):
+                    conf_path = src
+                    container_conf_path = dst
+            if dst in ("/etc/nginx/conf.d", "/etc/nginx/snippets", "/etc/nginx/default.d") and os.path.isdir(src):
+                if not include_dir:
+                    include_dir = src
+                if os.path.realpath(src) == os.path.realpath(include_dir):
+                    container_inc_dir = dst
+                if not conf_path:
+                    for cand in ("default.conf", "stigman.conf"):
+                        cp = os.path.join(src, cand)
+                        if os.path.isfile(cp):
+                            conf_path = cp
+                            container_conf_path = dst + "/" + cand
+                            break
+        # Handle case where override include_dir matches a mount
+        if include_dir and not container_inc_dir:
+            for m in mounts:
+                dst = str(m.get("Destination") or "").rstrip("/")
+                src = str(m.get("Source") or "")
+                if src and dst and os.path.isdir(src) and os.path.realpath(src) == os.path.realpath(include_dir):
+                    container_inc_dir = dst
+                    break
+        if conf_path and not container_conf_path:
+            for m in mounts:
+                dst = str(m.get("Destination") or "").rstrip("/")
+                src = str(m.get("Source") or "")
+                if src and dst and os.path.realpath(conf_path) == os.path.realpath(src):
+                    container_conf_path = dst
+                    break
+                if src and dst and os.path.isdir(src) and os.path.realpath(conf_path).startswith(os.path.realpath(src) + "/"):
+                    rel = os.path.relpath(os.path.realpath(conf_path), os.path.realpath(src))
+                    container_conf_path = dst + "/" + rel
+                    break
+    else:
+        if not conf_path:
+            for cand in ("/etc/nginx/conf.d/default.conf", "/etc/nginx/conf.d/stigman.conf", "/etc/nginx/nginx.conf"):
+                if os.path.isfile(cand):
+                    conf_path = cand
+                    break
+        container_conf_path = conf_path
+        if not include_dir:
+            for cand_dir in ("/etc/nginx/snippets", "/etc/nginx/conf.d"):
+                if os.path.isdir(cand_dir):
+                    include_dir = cand_dir
+                    break
+        container_inc_dir = include_dir
+
+    # SA-PORTAL-16: include-path reachability & writability
+    inc_ok = bool(include_dir and container_inc_dir and os.path.isdir(include_dir) and os.access(include_dir, os.W_OK))
+    if not inc_ok:
+        why16 = ("single-file bind mount only (%s); no mounted snippet dir in %s" % (conf_path or "none", cname)
+                 if cname and not container_inc_dir
+                 else "include_dir %r missing or not writable" % (include_dir,))
+        checks.append({"code": "SA-PORTAL-16", "phase": "before", "status": "fail", "blocking": False,
+                       "what": "Way A include dir not mounted or writable",
+                       "fix": "mount a config/snippet dir in nginx or use Way B/C",
+                       "cause": why16,
+                       "observed": why16})
+    else:
+        checks.append({"code": "SA-PORTAL-16", "phase": "before", "status": "pass", "blocking": False,
+                       "observed": "%s -> %s/site-portal.inc" % (include_dir, container_inc_dir)})
+
+    # Parse conf_path if readable
+    parsed = None
+    if not conf_path or not os.path.isfile(conf_path) or not os.access(conf_path, os.R_OK):
+        checks.append({"code": "SA-PORTAL-15", "phase": "before", "status": "fail", "blocking": False,
+                       "what": "Existing nginx server config unreadable",
+                       "fix": "set portal_nginx_conf or use Way B",
+                       "cause": "conf_path=%r not readable" % (conf_path,),
+                       "observed": "unreadable conf"})
+        checks.append({"code": "SA-PORTAL-17", "phase": "before", "status": "skip", "blocking": False, "observed": "skipped"})
+        checks.append({"code": "SA-PORTAL-18", "phase": "before", "status": "skip", "blocking": False, "observed": "skipped"})
+    else:
+        with open(conf_path, "r", encoding="utf-8", errors="replace") as fh:
+            conf_text = fh.read()
+        parsed = parse_nginx_conf(conf_text, portal_path=portal_path)
+        srv = parsed.get("target_server")
+        if not srv or not srv["listen_443_ssl"] or srv["ssl_verify_client"] not in ("on", "optional") or not srv["ssl_client_certificate"] or not srv["location_root_lines"]:
+            why15 = "missing 443 ssl, ssl_verify_client on|optional, ssl_client_certificate, or location / anchor"
+            checks.append({"code": "SA-PORTAL-15", "phase": "before", "status": "fail", "blocking": False,
+                           "what": "Existing nginx missing mTLS or location /",
+                           "fix": "enable ssl_verify_client on|optional or use Way B",
+                           "cause": "%s: %s" % (conf_path, why15),
+                           "observed": why15})
+        else:
+            checks.append({"code": "SA-PORTAL-15", "phase": "before", "status": "pass", "blocking": False,
+                           "observed": "%s L%d (ssl_verify_client %s)" % (conf_path, srv["location_root_lines"][0], srv["ssl_verify_client"])})
+
+        # SA-PORTAL-17: /portal/ conflict check
+        if parsed["foreign_conflict"]:
+            checks.append({"code": "SA-PORTAL-17", "phase": "before", "status": "fail", "blocking": False,
+                           "what": "Foreign %s block conflicts with Way A" % portal_path,
+                           "fix": "remove duplicate %s block or change portal_path" % portal_path,
+                           "cause": "both managed include and unmanaged %s block in %s" % (portal_path, conf_path),
+                           "observed": "foreign conflict"})
+        elif parsed["legacy_manual"]:
+            checks.append({"code": "SA-PORTAL-17", "phase": "before", "status": "pass", "blocking": False,
+                           "observed": "legacy hand-pasted %s block detected (preserved as Way C)" % portal_path})
+        elif parsed["has_managed_include"]:
+            checks.append({"code": "SA-PORTAL-17", "phase": "before", "status": "pass", "blocking": False,
+                           "observed": "managed Way A include present (idempotent)"})
+        else:
+            checks.append({"code": "SA-PORTAL-17", "phase": "before", "status": "pass", "blocking": False,
+                           "observed": "clean (%s unused)" % portal_path})
+
+        # SA-PORTAL-18: stigman_stack notice (advisory only)
+        checks.append({"code": "SA-PORTAL-18", "phase": "before", "status": "pass", "blocking": False,
+                       "observed": "stigman_stack managed header present (re-run deploy after STIG Manager deploy)"
+                       if parsed["has_stigman_marker"] else "not managed by stigman_stack"})
+
+    # SA-PORTAL-19: baseline nginx -t
+    test_cmd = ["podman", "exec", cname, "nginx", "-t"] if cname else ["nginx", "-t"]
+    rc_t, out_t, err_t = _run(test_cmd)
+    if rc_t != 0:
+        checks.append({"code": "SA-PORTAL-19", "phase": "before", "status": "fail", "blocking": False,
+                       "what": "Pre-change nginx -t failed",
+                       "fix": "fix existing nginx syntax error before Way A",
+                       "cause": _cmd_cause(test_cmd, rc_t, err_t, out_t),
+                       "observed": "baseline nginx -t failed"})
+    else:
+        checks.append({"code": "SA-PORTAL-19", "phase": "before", "status": "pass", "blocking": False,
+                       "observed": "baseline nginx -t ok"})
+
+    b_status = 0
+    if p["baseline_url"]:
+        b_status, _ = _probe_http(p["baseline_url"], ca_file=p["ca_file"], timeout=p["timeout"])
+
+    anchor_line = 0
+    if parsed and parsed.get("target_server") and parsed["target_server"]["location_root_lines"]:
+        anchor_line = parsed["target_server"]["location_root_lines"][0]
+
+    way_a_ok = all(c["status"] == "pass" for c in checks if c["code"] in ("SA-PORTAL-14", "SA-PORTAL-15", "SA-PORTAL-16", "SA-PORTAL-17", "SA-PORTAL-19"))
+    if parsed and parsed["legacy_manual"]:
+        way_a_ok = False
+
+    container_inc_path = (container_inc_dir.rstrip("/") + "/site-portal.inc") if container_inc_dir else ""
+    return {
+        "changed": False,
+        "checks": checks,
+        "way_a_ok": way_a_ok,
+        "existing": {
+            "own_nginx_active": own_nginx_active,
+            "managed_include": bool(parsed and parsed["has_managed_include"]),
+            "legacy_manual": bool(parsed and parsed["legacy_manual"]),
+        },
+        "nginx_kind": "container" if cname else "host",
+        "container_name": cname,
+        "conf_path": conf_path,
+        "container_conf_path": container_conf_path,
+        "include_dir": include_dir,
+        "container_inc_path": container_inc_path,
+        "anchor_line": anchor_line,
+        "baseline_status": b_status,
+    }
+
+
+def _do_rollback(conf_path, bak_path, inc_path, inc_prev_path, cname, baseline_url="", ca_file="", timeout=8):
+    steps = []
+    restored_conf = False
+    if bak_path and os.path.isfile(bak_path) and conf_path and os.path.isfile(conf_path):
+        with open(bak_path, "rb") as fh:
+            bak_bytes = fh.read()
+        sha_file = bak_path + ".sha256"
+        if os.path.isfile(sha_file):
+            want = open(sha_file, "r", encoding="utf-8").read().split()[0]
+            if _sha256_bytes(bak_bytes) != want:
+                return False, {"code": "SA-PORTAL-36", "phase": "deploy", "status": "fail", "blocking": True,
+                               "what": "Backup SHA-256 mismatch during rollback",
+                               "fix": "run manual cp restore from %s" % bak_path,
+                               "cause": "sha256 mismatch for %s" % bak_path,
+                               "observed": "rollback checksum failed"}, steps
+        _write_inplace(conf_path, bak_bytes)
+        restored_conf = True
+        steps.append("restored %s in-place (inode %d)" % (conf_path, os.stat(conf_path).st_ino))
+
+    if inc_prev_path and os.path.isfile(inc_prev_path) and inc_path:
+        with open(inc_prev_path, "rb") as fh:
+            prev_bytes = fh.read()
+        with open(inc_path, "wb") as out_fh:
+            out_fh.write(prev_bytes)
+            out_fh.flush()
+            os.fsync(out_fh.fileno())
+        steps.append("restored previous %s" % inc_path)
+    elif inc_path and os.path.isfile(inc_path):
+        os.unlink(inc_path)
+        steps.append("removed %s" % inc_path)
+
+    t_cmd = ["podman", "exec", cname, "nginx", "-t"] if cname else ["nginx", "-t"]
+    rc_t, out_t, err_t = _run(t_cmd)
+    if rc_t != 0:
+        return False, {"code": "SA-PORTAL-36", "phase": "deploy", "status": "fail", "blocking": True,
+                       "what": "Way A rollback nginx -t failed",
+                       "fix": "restore %s manually and reload nginx" % bak_path,
+                       "cause": _cmd_cause(t_cmd, rc_t, err_t, out_t),
+                       "observed": "rollback nginx -t failed"}, steps
+
+    r_cmd = ["podman", "exec", cname, "nginx", "-s", "reload"] if cname else ["systemctl", "reload", "nginx.service"]
+    rc_r, out_r, err_r = _run(r_cmd)
+    if rc_r != 0:
+        return False, {"code": "SA-PORTAL-36", "phase": "deploy", "status": "fail", "blocking": True,
+                       "what": "Way A rollback reload failed",
+                       "fix": "reload %s manually" % (cname or "nginx.service"),
+                       "cause": _cmd_cause(r_cmd, rc_r, err_r, out_r),
+                       "observed": "rollback reload failed"}, steps
+
+    if baseline_url:
+        st, p_err = _probe_http(baseline_url, ca_file=ca_file, timeout=timeout)
+        if st <= 0 or st >= 500:
+            return False, {"code": "SA-PORTAL-36", "phase": "deploy", "status": "fail", "blocking": True,
+                           "what": "Way A rollback / probe failed",
+                           "fix": "inspect %s and STIG Manager logs" % (cname or "nginx"),
+                           "cause": "GET %s returned %s (%s)" % (baseline_url, st, p_err),
+                           "observed": "HTTP %s" % st}, steps
+
+    return restored_conf, {"code": "SA-PORTAL-36", "phase": "deploy", "status": "pass", "blocking": False,
+                           "observed": "; ".join(steps) + "; nginx reloaded ok"}, steps
+
+
+def _do_apply(p):
+    conf_path = p["conf_path"] if "conf_path" in p else p["nginx_conf"]
+    include_dir = p["nginx_include_dir"]
+    cname = p["nginx_container"]
+    c_conf = p["container_conf_path"] or conf_path
+    c_inc = p["container_inc_path"] or (include_dir.rstrip("/") + "/site-portal.inc")
+    inc_path = os.path.join(include_dir, "site-portal.inc")
+    bak_dir = p["backup_dir"]
+    bak_path = os.path.join(bak_dir, "nginx.conf.bak")
+    inc_prev = os.path.join(bak_dir, "site-portal.inc.prev")
+
+    if not conf_path or not os.path.isfile(conf_path) or not include_dir or not os.path.isdir(include_dir):
+        return {"failed": True, "msg": "SA-PORTAL-33: missing nginx conf or include dir", "checks": [
+            {"code": "SA-PORTAL-33", "phase": "deploy", "status": "fail", "blocking": True,
+             "what": "Way A target paths invalid", "fix": "verify nginx_conf and include_dir",
+             "cause": "conf=%r inc_dir=%r" % (conf_path, include_dir)}]}
+
+    inode_before = os.stat(conf_path).st_ino
+    with open(conf_path, "r", encoding="utf-8") as fh:
+        orig_text = fh.read()
+    sha_before = _sha256_bytes(orig_text.encode("utf-8"))
+
+    new_text, ins_state, anchor_line = insert_or_update_include(orig_text, c_inc, portal_path=p["portal_path"])
+    if ins_state.startswith("error:"):
+        return {"changed": False, "rolled_back": False, "checks": [
+            {"code": "SA-PORTAL-33", "phase": "deploy", "status": "fail", "blocking": True,
+             "what": "Way A could not locate anchor", "fix": "check location / in %s" % conf_path,
+             "cause": ins_state}]}
+
+    inc_existed = os.path.isfile(inc_path)
+    inc_same = inc_existed and open(inc_path, "r", encoding="utf-8").read() == p["inc_content"]
+    if ins_state == "unchanged" and inc_same:
+        # Idempotent second run: verify nginx -t cleanly without modifying any files
+        t_cmd = ["podman", "exec", cname, "nginx", "-t"] if cname else ["nginx", "-t"]
+        rc_t, out_t, err_t = _run(t_cmd)
+        if rc_t != 0:
+            return {"changed": False, "rolled_back": False, "way_a_ok": False, "checks": [
+                {"code": "SA-PORTAL-34", "phase": "deploy", "status": "fail", "blocking": True,
+                 "what": "Way A nginx -t failed", "fix": "fix label or use B",
+                 "cause": _cmd_cause(t_cmd, rc_t, err_t, out_t)}]}
+        return {
+            "changed": False, "way_a_ok": True, "rolled_back": False,
+            "inode": inode_before, "sha256_before": sha_before, "sha256_after": sha_before,
+            "anchor_line": anchor_line, "backup_path": "", "inc_path": inc_path,
+            "checks": [
+                {"code": "SA-PORTAL-33", "phase": "deploy", "status": "pass", "blocking": True,
+                 "observed": "unchanged (inode %d, L%d)" % (inode_before, anchor_line)},
+                {"code": "SA-PORTAL-34", "phase": "deploy", "status": "pass", "blocking": True,
+                 "observed": "nginx -t ok"},
+                {"code": "SA-PORTAL-35", "phase": "deploy", "status": "pass", "blocking": True,
+                 "observed": "unchanged (no reload needed)"},
+                {"code": "SA-PORTAL-36", "phase": "deploy", "status": "skip", "blocking": False,
+                 "observed": "skipped (Way A succeeded)"},
+            ],
+        }
+
+    # Back up original nginx.conf and previous site-portal.inc outside conf.d BEFORE editing
+    bak_sha = _copy_backup_verified(conf_path, bak_path)
+    if inc_existed:
+        _copy_backup_verified(inc_path, inc_prev)
+
+    # Write site-portal.inc and update nginx.conf in-place (preserving inode!)
+    if not inc_same:
+        with open(inc_path, "w", encoding="utf-8") as fh:
+            fh.write(p["inc_content"])
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(inc_path, 0o644)
+
+    if ins_state != "unchanged":
+        _write_inplace(conf_path, new_text.encode("utf-8"))
+
+    inode_after = os.stat(conf_path).st_ino
+    sha_after = _sha256_file(conf_path)
+    checks = []
+
+    # SA-PORTAL-33: verify container visibility & inode preservation
+    if inode_after != inode_before:
+        rb_ok, rb_chk, rb_steps = _do_rollback(conf_path, bak_path, inc_path, inc_prev if inc_existed else "", cname, p["baseline_url"], p["ca_file"], p["timeout"])
+        return {"changed": False, "way_a_ok": False, "rolled_back": rb_ok, "backup_path": bak_path, "rollback_steps": rb_steps,
+                "checks": [{"code": "SA-PORTAL-33", "phase": "deploy", "status": "fail", "blocking": True,
+                            "what": "Way A inode changed unexpectedly", "fix": "use in-place edit or Way B/C",
+                            "cause": "inode %d -> %d on %s" % (inode_before, inode_after, conf_path)}, rb_chk]}
+
+    if cname:
+        vis_cmd = ["podman", "exec", cname, "/bin/sh", "-c", "grep -Fq 'site-portal.inc' %s && test -r %s" % (c_conf, c_inc)]
+        rc_v, out_v, err_v = _run(vis_cmd)
+        if rc_v != 0:
+            rb_ok, rb_chk, rb_steps = _do_rollback(conf_path, bak_path, inc_path, inc_prev if inc_existed else "", cname, p["baseline_url"], p["ca_file"], p["timeout"])
+            return {"changed": False, "way_a_ok": False, "rolled_back": rb_ok, "backup_path": bak_path, "rollback_steps": rb_steps,
+                    "checks": [{"code": "SA-PORTAL-33", "phase": "deploy", "status": "fail", "blocking": True,
+                                "what": "Way A include not visible inside %s" % cname, "fix": "verify mount/label or use B/C",
+                                "cause": _cmd_cause(vis_cmd, rc_v, err_v, out_v)}, rb_chk]}
+
+    checks.append({"code": "SA-PORTAL-33", "phase": "deploy", "status": "pass", "blocking": True,
+                   "observed": "%s at L%d (inode %d kept, bak sha256:%s)" % (conf_path, anchor_line, inode_after, bak_sha[:8])})
+
+    # SA-PORTAL-34: nginx -t
+    t_cmd = ["podman", "exec", cname, "nginx", "-t"] if cname else ["nginx", "-t"]
+    rc_t, out_t, err_t = _run(t_cmd)
+    if rc_t != 0:
+        rb_ok, rb_chk, rb_steps = _do_rollback(conf_path, bak_path, inc_path, inc_prev if inc_existed else "", cname, p["baseline_url"], p["ca_file"], p["timeout"])
+        return {"changed": False, "way_a_ok": False, "rolled_back": rb_ok, "backup_path": bak_path, "rollback_steps": rb_steps,
+                "inode": os.stat(conf_path).st_ino, "sha256_before": sha_before, "sha256_after": _sha256_file(conf_path),
+                "checks": checks + [{"code": "SA-PORTAL-34", "phase": "deploy", "status": "fail", "blocking": True,
+                                     "what": "Way A nginx -t failed", "fix": "fix label or use B",
+                                     "cause": _cmd_cause(t_cmd, rc_t, err_t, out_t)}, rb_chk]}
+
+    checks.append({"code": "SA-PORTAL-34", "phase": "deploy", "status": "pass", "blocking": True, "observed": "nginx -t ok"})
+
+    # SA-PORTAL-35: nginx -s reload & baseline parity
+    r_cmd = ["podman", "exec", cname, "nginx", "-s", "reload"] if cname else ["systemctl", "reload", "nginx.service"]
+    rc_r, out_r, err_r = _run(r_cmd)
+    if rc_r != 0:
+        rb_ok, rb_chk, rb_steps = _do_rollback(conf_path, bak_path, inc_path, inc_prev if inc_existed else "", cname, p["baseline_url"], p["ca_file"], p["timeout"])
+        return {"changed": False, "way_a_ok": False, "rolled_back": rb_ok, "backup_path": bak_path, "rollback_steps": rb_steps,
+                "inode": os.stat(conf_path).st_ino, "sha256_before": sha_before, "sha256_after": _sha256_file(conf_path),
+                "checks": checks + [{"code": "SA-PORTAL-35", "phase": "deploy", "status": "fail", "blocking": True,
+                                     "what": "Way A nginx reload failed", "fix": "inspect nginx logs or use B/C",
+                                     "cause": _cmd_cause(r_cmd, rc_r, err_r, out_r)}, rb_chk]}
+
+    if p["baseline_url"]:
+        st, p_err = _probe_http(p["baseline_url"], ca_file=p["ca_file"], timeout=p["timeout"])
+        want = int(p["baseline_status"] or 200)
+        if st <= 0 or st >= 500 or (want and st != want):
+            rb_ok, rb_chk, rb_steps = _do_rollback(conf_path, bak_path, inc_path, inc_prev if inc_existed else "", cname, p["baseline_url"], p["ca_file"], p["timeout"])
+            return {"changed": False, "way_a_ok": False, "rolled_back": rb_ok, "backup_path": bak_path, "rollback_steps": rb_steps,
+                    "inode": os.stat(conf_path).st_ino, "sha256_before": sha_before, "sha256_after": _sha256_file(conf_path),
+                    "checks": checks + [{"code": "SA-PORTAL-35", "phase": "deploy", "status": "fail", "blocking": True,
+                                         "what": "STIG Manager / changed after reload", "fix": "use B/C",
+                                         "cause": "GET %s returned HTTP %s (expected %s): %s" % (p["baseline_url"], st, want, p_err)}, rb_chk]}
+
+    checks.append({"code": "SA-PORTAL-35", "phase": "deploy", "status": "pass", "blocking": True,
+                   "observed": "nginx reloaded; baseline / ok"})
+    checks.append({"code": "SA-PORTAL-36", "phase": "deploy", "status": "skip", "blocking": False,
+                   "observed": "skipped (Way A succeeded)"})
+
+    return {
+        "changed": True,
+        "way_a_ok": True,
+        "rolled_back": False,
+        "inode": inode_after,
+        "sha256_before": sha_before,
+        "sha256_after": sha_after,
+        "bak_sha256": bak_sha,
+        "anchor_line": anchor_line,
+        "backup_path": bak_path,
+        "inc_path": inc_path,
+        "checks": checks,
+    }
+
+
+def _do_probe_after(p):
+    checks = []
+    pub = str(p["public_url"] or "").rstrip("/")
+    ca = p["ca_file"]
+    timeout = p["timeout"]
+    way = str(p["way_used"] or "A").upper()
+
+    # SA-PORTAL-41: URL over TLS with server trust (/portal -> 301 or 200/400/403 from proxy)
+    if pub:
+        bare = pub
+        st_redir, err_r = _probe_http(bare, ca_file=ca, timeout=timeout)
+        if st_redir in (301, 302, 200):
+            checks.append({"code": "SA-PORTAL-41", "phase": "after", "status": "pass", "blocking": True,
+                           "observed": "%s -> HTTP %d" % (bare, st_redir)})
+        elif st_redir in (400, 403):
+            # Some nginx configs enforce ssl_verify_client before location = /portal redirect
+            checks.append({"code": "SA-PORTAL-41", "phase": "after", "status": "pass", "blocking": True,
+                           "observed": "%s TLS answered HTTP %d (mTLS handshake active)" % (bare, st_redir)})
+        else:
+            checks.append({"code": "SA-PORTAL-41", "phase": "after", "status": "fail", "blocking": True,
+                           "what": "Portal URL %s did not answer over TLS" % bare,
+                           "fix": "check proxy wiring, DNS, and server CA trust",
+                           "cause": "GET %s -> HTTP %d (%s)" % (bare, st_redir, err_r),
+                           "observed": "HTTP %d" % st_redir})
+
+        # SA-PORTAL-42: Card login path (request without client cert MUST be refused 400/403 or TLS alert, never 200)
+        st_nocert, err_nc = _probe_http(pub + "/", ca_file=ca, timeout=timeout)
+        if st_nocert in (400, 403) or (st_nocert == 0 and "handshake" in err_nc.lower()):
+            checks.append({"code": "SA-PORTAL-42", "phase": "after", "status": "pass", "blocking": True,
+                           "observed": "mTLS enforced (no-cert HTTPS -> %s)" % (st_nocert or "TLS alert")})
+        elif st_nocert == 200:
+            checks.append({"code": "SA-PORTAL-42", "phase": "after", "status": "fail", "blocking": True,
+                           "what": "Portal answered 200 without client cert",
+                           "fix": "set ssl_verify_client on in nginx server block",
+                           "cause": "GET %s/ without client cert returned HTTP 200" % pub,
+                           "observed": "no-cert HTTP 200"})
+        else:
+            checks.append({"code": "SA-PORTAL-42", "phase": "after", "status": "fail", "blocking": True,
+                           "what": "Card login mTLS probe failed",
+                           "fix": "verify nginx ssl_verify_client and portal TLS",
+                           "cause": "GET %s/ -> HTTP %d (%s)" % (pub, st_nocert, err_nc),
+                           "observed": "HTTP %d" % st_nocert})
+    else:
+        checks.append({"code": "SA-PORTAL-41", "phase": "after", "status": "skip", "blocking": True, "observed": "portal_public_url empty"})
+        checks.append({"code": "SA-PORTAL-42", "phase": "after", "status": "skip", "blocking": True, "observed": "portal_public_url empty"})
+
+    # SA-PORTAL-43: STIG Manager / parity
+    if way in ("A", "C") and p["check_stigman"] and p["baseline_url"]:
+        st_root, err_root = _probe_http(p["baseline_url"], ca_file=ca, timeout=timeout)
+        want = int(p["baseline_status"] or 200)
+        if st_root > 0 and st_root < 500 and (not p["baseline_status"] or st_root == want):
+            checks.append({"code": "SA-PORTAL-43", "phase": "after", "status": "pass", "blocking": True,
+                           "observed": "STIG / HTTP %d" % st_root})
+        else:
+            checks.append({"code": "SA-PORTAL-43", "phase": "after", "status": "fail", "blocking": True,
+                           "what": "STIG Manager / failed parity check",
+                           "fix": "ensure location /portal/ sits cleanly above location /",
+                           "cause": "GET %s -> HTTP %d (expected %d): %s" % (p["baseline_url"], st_root, want, err_root),
+                           "observed": "HTTP %d" % st_root})
+    else:
+        checks.append({"code": "SA-PORTAL-43", "phase": "after", "status": "skip", "blocking": True,
+                       "observed": "Way B standalone or no baseline URL"})
+
+    # SA-PORTAL-48: wall + reports + static load inside site-portal-app
+    app = p["app_container"] or "site-portal-app"
+    py_probe = (
+        "import urllib.request, urllib.error; "
+        "paths = ['/static/portal.css', '/reports/']; "
+        + ("paths.append('/wall'); " if p["check_wall"] else "")
+        + "out = []; "
+        "for u in paths:\n"
+        "  req = urllib.request.Request('http://127.0.0.1:8080' + u, headers={'X-SSL-Client-Verify':'SUCCESS','X-SSL-Client-S-DN':'CN=TEST.CHECK.0000000001'});\n"
+        "  try:\n"
+        "    r = urllib.request.urlopen(req, timeout=5); out.append(u + '=' + str(r.status))\n"
+        "  except urllib.error.HTTPError as e:\n"
+        "    out.append(u + '=' + str(e.code))\n"
+        "print(','.join(out))"
+    )
+    cmd48 = ["podman", "exec", app, "/bin/sh", "-c",
+             "for p in python3.13 python3.12 python3.11 python3.9 python3; do command -v $p >/dev/null 2>&1 && exec $p -c \"$1\"; done; exit 1",
+             "_", py_probe]
+    rc48, out48, err48 = _run(cmd48)
+    if rc48 == 0 and "/static/portal.css=200" in out48 and "/reports/=200" in out48:
+        checks.append({"code": "SA-PORTAL-48", "phase": "after", "status": "pass", "blocking": True,
+                       "observed": out48.strip()})
+    else:
+        checks.append({"code": "SA-PORTAL-48", "phase": "after", "status": "fail", "blocking": True,
+                       "what": "Static, reports, or wall check failed",
+                       "fix": "check portal_reports_dir, SELinux :z, and app logs",
+                       "cause": _cmd_cause(["podman", "exec", app, "probe"], rc48, err48, out48),
+                       "observed": out48.strip() or "probe failed"})
+
+    return {"changed": False, "checks": checks}
+
+
+def main():
+    spec = dict(
+        mode=dict(type="str", required=True, choices=["inspect", "apply", "rollback", "probe_after"]),
+        scope=dict(type="str", default="system"),
+        nginx_container=dict(type="str", default=""),
+        nginx_conf=dict(type="str", default=""),
+        nginx_include_dir=dict(type="str", default=""),
+        portal_path=dict(type="str", default="/portal/"),
+        baseline_url=dict(type="str", default=""),
+        backup_dir=dict(type="str", default=""),
+        inc_content=dict(type="str", default=""),
+        container_conf_path=dict(type="str", default=""),
+        container_inc_path=dict(type="str", default=""),
+        public_url=dict(type="str", default=""),
+        ca_file=dict(type="str", default=""),
+        app_container=dict(type="str", default="site-portal-app"),
+        check_wall=dict(type="bool", default=True),
+        check_stigman=dict(type="bool", default=True),
+        baseline_status=dict(type="int", default=0),
+        way_used=dict(type="str", default="A"),
+        timeout=dict(type="int", default=8),
+    )
+    module = AnsibleModule(argument_spec=spec, supports_check_mode=True)
+    p = module.params
+    mode = p["mode"]
+
+    if mode == "inspect":
+        module.exit_json(**_do_inspect(p))
+    elif mode == "apply":
+        if module.check_mode:
+            module.exit_json(changed=False, checks=[])
+        res = _do_apply(p)
+        if res.get("failed"):
+            module.fail_json(**res)
+        module.exit_json(**res)
+    elif mode == "rollback":
+        inc_path = os.path.join(p["nginx_include_dir"], "site-portal.inc") if p["nginx_include_dir"] else ""
+        bak_path = os.path.join(p["backup_dir"], "nginx.conf.bak") if p["backup_dir"] else ""
+        inc_prev = os.path.join(p["backup_dir"], "site-portal.inc.prev") if p["backup_dir"] else ""
+        ok, chk, steps = _do_rollback(p["nginx_conf"], bak_path, inc_path, inc_prev, p["nginx_container"], p["baseline_url"], p["ca_file"], p["timeout"])
+        module.exit_json(changed=ok, rolled_back=ok, checks=[chk], rollback_steps=steps)
+    elif mode == "probe_after":
+        module.exit_json(**_do_probe_after(p))
+
+
+if __name__ == "__main__":
+    main()

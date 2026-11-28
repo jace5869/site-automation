@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en" data-page-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline';">
+<title>{{ 'Site Portal Check' if (_portal_report_obj.meta.check_only | default(false)) else 'Site Portal Deploy' }} — {{ _portal_report_obj.meta.host }}</title>
+<script>
+(function () {
+  try {
+    var p = new URLSearchParams(window.location.search);
+    var t = (p.get("theme") || "").toLowerCase();
+    if (t === "light" || t === "dark") {
+      document.documentElement.setAttribute("data-page-theme", t);
+    }
+  } catch (e) {}
+})();
+</script>
+<style>
+:root {
+  --sans: system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+  --mono: ui-monospace, "Liberation Mono", "DejaVu Sans Mono", Consolas, Menlo, monospace;
+  --bg: #0f1115; --card: #1b1e24; --bd: #2e3440; --ink: #e8ecf2; --muted: #9aa3b2;
+  --ok-bg: rgba(62,134,53,.20); --ok-ink: #7ee2a8;
+  --fail-bg: rgba(201,25,11,.22); --fail-ink: #f898a3;
+  --skip-bg: rgba(154,163,178,.14); --skip-ink: #b0b8c5;
+}
+:root[data-page-theme="light"] {
+  --bg: #f0f2f5; --card: #ffffff; --bd: #d2d6de; --ink: #15181e; --muted: #4f5866;
+  --ok-bg: rgba(20,102,70,.10); --ok-ink: #146646;
+  --fail-bg: rgba(164,37,58,.10); --fail-ink: #a4253a;
+  --skip-bg: rgba(79,88,102,.10); --skip-ink: #4f5866;
+}
+body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.45 var(--sans); }
+main { max-width: 1120px; margin: 0 auto; padding: 18px 20px 32px; display: grid; gap: 16px; }
+.card { background: var(--card); border: 1px solid var(--bd); border-radius: 6px; padding: 14px 16px; }
+h1 { margin: 0 0 6px; font-size: 18px; }
+h2 { margin: 0 0 10px; font-size: 15px; }
+.meta { color: var(--muted); font-size: 12.5px; display: flex; flex-wrap: wrap; gap: 14px; }
+.badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font: 700 11px/1.4 var(--sans); }
+.pass { background: var(--ok-bg); color: var(--ok-ink); }
+.fail { background: var(--fail-bg); color: var(--fail-ink); }
+.skip { background: var(--skip-bg); color: var(--skip-ink); }
+pre { margin: 0; padding: 12px; background: #151515; color: #e2e5e9; border-radius: 4px; overflow-x: auto; font: 12.5px/1.45 var(--mono); }
+table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--bd); vertical-align: top; }
+code { font-family: var(--mono); font-size: 11.5px; }
+</style>
+</head>
+<body>
+<main>
+  <section class="card">
+    <h1>{{ _portal_report_obj.meta.job }} — {{ _portal_report_obj.result_status }}</h1>
+    <div class="meta">
+      <span>Host: <b>{{ _portal_report_obj.meta.host }}</b></span>
+      <span>Run: <code>{{ _portal_report_obj.meta.run_id }}</code></span>
+      <span>Way: <b>{{ _portal_report_obj.proxy.used }}</b></span>
+      <span>Version: <code>{{ _portal_report_obj.version }}</code></span>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Plain-Text Job Output (Exact Copy)</h2>
+    <pre>{{ _portal_summary_text | e }}</pre>
+  </section>
+
+  <section class="card">
+    <h2>All Checks (SA-PORTAL-01 .. SA-PORTAL-48)</h2>
+    <table>
+      <thead><tr><th>Code</th><th>Phase</th><th>Status</th><th>Observed / Cause</th><th>Fix</th></tr></thead>
+      <tbody>
+      {% for c in _portal_report_obj.checks %}
+        <tr>
+          <td><code>{{ c.code }}</code></td>
+          <td>{{ c.phase | upper }}</td>
+          <td><span class="badge {{ c.status }}">{{ c.status | upper }}</span></td>
+          <td>{{ (c.cause or c.observed) | e }}</td>
+          <td>{{ (c.fix if c.status == 'fail' else '-') | e }}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </section>
+</main>
+</body>
+</html>

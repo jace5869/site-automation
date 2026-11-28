@@ -104,6 +104,9 @@ LAUNCH_DOCS = {
     "AAP - backup": {"ask_job_type": True, "ask_variables": True, "allow_simultaneous": False},
     "AAP - list backup targets": {"ask_variables": True},
     "AAP - bundle for air-gap": {"ask_job_type": True, "ask_variables": True, "allow_simultaneous": False},
+    # 1.143.0: read-only Site portal - check and Site - readiness check
+    "Site portal - check": {"ask_variables": True},
+    "Site - readiness check": {"ask_variables": True},
     # docs/WINDOWS.md, Schedule a restart: Check = the plan; the site portal launches them (its Hosts box = the Limit)
     # one run at a time: two could both find a SolarWinds node without an unmanage window and both write (Concurrent jobs off)
     "Windows - schedule a restart": {"ask_job_type": True, "portal": True, "allow_simultaneous": False},

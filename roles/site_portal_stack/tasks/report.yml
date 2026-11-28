@@ -1,0 +1,115 @@
+---
+# 1.143.0: Build unified report, save plain-text .txt/.log, write HTML only when portal is running,
+# print exact AAP Job Output summary (failures first, ANSI-free, <=100 cols), and expose set_stats.
+
+- name: Report | determine target log path
+  ansible.builtin.set_fact:
+    _portal_on_host_log: "{{ (not (portal_check_only | bool)) and (not (_portal_hard_stop | default(false) | bool)) and (not ansible_check_mode) }}"
+    _portal_host_txt_path: "{{ _portal_run_backup_dir }}/deploy-check.txt"
+    _portal_host_log_path: "{{ _portal_run_backup_dir }}/deploy-check.log"
+    _portal_ctrl_txt_path: "{{ (portal_report_dest | dirname) if (portal_report_dest | length > 0) else '/tmp/site-portal-logs' }}/site-portal-{{ 'check' if (portal_check_only | bool) else 'deploy' }}-{{ _portal_run_id }}.txt"
+
+- name: Report | assemble full 48-check report object
+  ansible.builtin.set_fact:
+    _portal_report_obj: >-
+      {{ {
+           'host': inventory_hostname,
+           'job': ('Site portal - check' if (portal_check_only | bool) else 'Site portal - deploy'),
+           'run_id': _portal_run_id,
+           'check_only': portal_check_only | bool,
+           'hard_stop': _portal_hard_stop | default(false) | bool,
+           'public_url': portal_public_url,
+           'backup_dir': (_portal_run_backup_dir if (_portal_on_host_log | bool) else ''),
+           'stage_notes': {
+             'before': ('hard stop on blocking preflight failure(s)' if (_portal_hard_stop | default(false) | bool) else 'preflight read-only'),
+             'deploy': ('read-only check mode - 0 host changes' if (portal_check_only | bool) else ('skipped - 0 changes made to host' if (_portal_hard_stop | default(false) | bool) else ('Way ' ~ (_portal_effective_way | default('none'))))),
+             'after': ('skipped - deploy did not run' if (_portal_hard_stop | default(false) | bool) else ('portal not deployed yet' if not (_portal_app_running | default(false) | bool) else 'live verification'))
+           }
+         } | portal_build_report(
+               (_portal_before_checks | default([])) + (_portal_deploy_checks | default([])) + (_portal_after_checks | default([])),
+               {
+                 'mode': portal_proxy_mode,
+                 'fallback_enabled': (portal_proxy_mode == 'auto') and (portal_proxy_fallback | bool),
+                 'fallback_used': _portal_fallback_used | default(false) | bool,
+                 'used': (_portal_proxy_decision.label | default('none') if not (_portal_hard_stop | default(false) | bool) else 'none (stopped in BEFORE; host untouched)'),
+                 'chain': _portal_proxy_chain | default('not started'),
+                 'rollback': _portal_rollback_note | default('')
+               },
+               _portal_changed_items | default([]),
+               _portal_after_summary | default({}),
+               (_portal_host_txt_path if (_portal_on_host_log | bool) else (_portal_ctrl_txt_path ~ ' (controller; 0 target host writes)'))
+             ) }}
+
+- name: Report | render ANSI-free plain-text summary
+  ansible.builtin.set_fact:
+    _portal_summary_text: "{{ _portal_report_obj | portal_format_job_output }}"
+
+- name: Report | save plain-text .txt and .log on target host when deploy mutated host
+  when: _portal_on_host_log | bool
+  block:
+    - name: Report | write deploy-check.txt on target host
+      ansible.builtin.copy:
+        dest: "{{ _portal_host_txt_path }}"
+        mode: "0640"
+        content: "{{ _portal_summary_text }}\n"
+
+    - name: Report | write deploy-check.log on target host
+      ansible.builtin.copy:
+        dest: "{{ _portal_host_log_path }}"
+        mode: "0640"
+        content: "{{ _portal_summary_text }}\n"
+
+- name: Report | save plain-text .txt on controller when read-only or hard-stopped
+  when: not (_portal_on_host_log | bool)
+  delegate_to: localhost
+  become: false
+  block:
+    - name: Report | ensure controller log directory exists
+      ansible.builtin.file:
+        path: "{{ _portal_ctrl_txt_path | dirname }}"
+        state: directory
+        mode: "0750"
+      changed_when: false
+      check_mode: false
+
+    - name: Report | write plain-text check/stop log on controller
+      ansible.builtin.copy:
+        dest: "{{ _portal_ctrl_txt_path }}"
+        mode: "0640"
+        content: "{{ _portal_summary_text }}\n"
+      changed_when: false
+      check_mode: false
+
+- name: Report | write self-contained HTML report ONLY when portal container is running
+  when: (portal_report_html | bool) and (_portal_app_running | default(false) | bool) and not ansible_check_mode
+  block:
+    - name: Report | write deploy-check.html to backup dir on deploy
+      ansible.builtin.template:
+        src: deploy-check.html.j2
+        dest: "{{ _portal_run_backup_dir }}/deploy-check.html"
+        mode: "0644"
+      when: _portal_on_host_log | bool
+
+    - name: Report | write optional portal_report_dest HTML copy
+      ansible.builtin.template:
+        src: deploy-check.html.j2
+        dest: "{{ portal_report_dest }}"
+        mode: "0644"
+      delegate_to: localhost
+      become: false
+      changed_when: false
+      when: portal_report_dest | length > 0
+
+- name: Report | expose site_portal_check artifact
+  ansible.builtin.set_stats:
+    data:
+      site_portal_check: "{{ _portal_report_obj }}"
+
+- name: Site portal deploy summary
+  ansible.builtin.debug:
+    msg: "{{ _portal_summary_text.splitlines() }}"
+
+- name: Report | fail play when blocking checks failed
+  ansible.builtin.fail:
+    msg: "{{ _portal_report_obj.result_line }} (see {{ _portal_report_obj.log_path }})"
+  when: _portal_report_obj.result_status == 'FAIL'
