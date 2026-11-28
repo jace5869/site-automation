@@ -183,7 +183,7 @@ report_web_tabs:
   - {tab: Network and storage, match: ["Network*", "NetApp*", "ONTAP*", "Cisco UCS*", "UCS*", "SolarWinds*"]}
   - {tab: Linux, match: ["Linux*", "Security*", "Health check*", "Troubleshoot*", "Patch*", "Database*", "Service watch*", "POA&M*", "STIG*", "Evaluate-STIG*",
                          "Log analysis*", "fapolicyd*", "Apply approved*", "Mail relay*", "ACT - *", "Disk - *", "Service - *"]}
-  - {tab: ServiceNow and AAP, match: ["ServiceNow*", "AAP *", "Report website*", "Site portal*", "Workflow gate*"]}
+  - {tab: ServiceNow and AAP, match: ["ServiceNow*", "AAP *", "Report website*", "Site portal*", "Site - *", "Workflow gate*"]}
 report_web_names: {}                     # your own {names}, e.g. {site: "{{ site_code }}"} for "{site}/{template}/..."
 report_web_json: true                    # the report's data as .json beside each page and index.json beside the index
 # 1.79.8: a report's files (its attachments, its workbook) also on the website, as Download links (docs/WEB_REPORTS.md).

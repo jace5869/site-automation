@@ -68,10 +68,13 @@
       {%- set fails = _ready_checks | selectattr('status', 'equalto', 'fail') | list -%}
       {%- set passes = _ready_checks | selectattr('status', 'equalto', 'pass') | list -%}
       {%- set skips = _ready_checks | selectattr('status', 'equalto', 'skip') | list -%}
+      {%- set _hdr = 'Host: ' ~ inventory_hostname ~ '   Job: Site - readiness check   Run: ' ~ _ready_run_id ~ ' UTC' -%}
+      {%- set _res_line = 'RESULT:   ' ~ ('PASS - Site ready for air-gap deploy' if (fails | length == 0) else ('FAIL - ' ~ (fails | length) ~ ' readiness failure(s); fix above')) -%}
+      {%- set _log_line = 'FULL LOG: ' ~ (readiness_log_dir | regex_replace('/$', '') ~ '/readiness-' ~ inventory_hostname ~ '-' ~ _ready_run_id ~ '.txt') -%}
       {%- set lines = [
         '=' * 100,
         'SITE READINESS CHECK SUMMARY (1.143.0)',
-        'Host: ' ~ inventory_hostname ~ '   Job: Site - readiness check   Run: ' ~ _ready_run_id ~ ' UTC',
+        (_hdr[:97] ~ '...') if (_hdr | length > 100) else _hdr,
         '=' * 100,
         '',
         'FAILURES (' ~ (fails | length) ~ ')'
@@ -91,8 +94,8 @@
       {%- set _ = lines.extend([
         '',
         '-' * 100,
-        'RESULT:   ' ~ ('PASS - Site ready for air-gap deploy' if (fails | length == 0) else ('FAIL - ' ~ (fails | length) ~ ' readiness failure(s); fix above')),
-        'FULL LOG: ' ~ (readiness_log_dir | regex_replace('/$', '') ~ '/readiness-' ~ inventory_hostname ~ '-' ~ _ready_run_id ~ '.txt'),
+        (_res_line[:97] ~ '...') if (_res_line | length > 100) else _res_line,
+        (_log_line[:97] ~ '...') if (_log_line | length > 100) else _log_line,
         '=' * 100
       ]) -%}
       {{ lines | join(_nl) }}

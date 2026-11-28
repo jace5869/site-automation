@@ -170,7 +170,7 @@ class Roles(unittest.TestCase):
     def test_the_portal_nginx_image_only_counts_with_its_own_nginx(self):
         with open(os.path.join(REPO, "roles", "site_portal_stack", "tasks", "main.yml")) as fh:
             text = fh.read()
-        self.assertIn("'image': portal_nginx_image}] if portal_own_nginx | bool else []", text)
+        self.assertIn("'image': portal_nginx_image}] if (_portal_use_own_nginx | default(portal_own_nginx | bool)) | bool else []", text)
 
 
 class Docs(unittest.TestCase):
