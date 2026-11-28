@@ -10,7 +10,7 @@ __metaclass__ = type
 
 import re
 
-SA_VERSION = "1.143.0"
+SA_VERSION = "1.144.0"
 MAX_COLS = 100
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 

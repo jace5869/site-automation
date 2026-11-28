@@ -115,13 +115,25 @@
   function size(b) { b = +b || 0; return b >= Math.pow(1024, 4) ? (b / Math.pow(1024, 4)).toFixed(1) + " TB" : Math.round(b / Math.pow(1024, 3)) + " GB"; }
 
   // ---------------------------------------------------------------- the model, freshness, the one set of rules
-  var S = {area: "overview", style: "cockpit", site: ""};
+  var S = {area: "overview", style: "cockpit", site: "", view: "lights"};
   // 1.135.0: three more styles - Strata, Relay, Metro (static/wall-styles.js; the same model, rule and detail cards)
   var STYLES = ["lights", "cockpit", "map", "strata", "relay", "metro"],
     STYLE_NAME = {lights: "Lights", cockpit: "Cockpit", map: "Map", strata: "Strata", relay: "Relay", metro: "Metro"},
     STYLE_CLASS = {lights: "sL", cockpit: "sK", map: "sM", strata: "sS", relay: "sR", metro: "sX"},
     SCREEN = {strata: 1, relay: 1, metro: 1};       // the styles drawn on a 1920 x 1080 board that fills the screen
-  var K_STYLE = "opsWall.style", K_THEME = "site-report-theme";
+  var K_STYLE = "opsWall.style", K_THEME = "site-report-theme", K_ANCC_VIEW = "sa.ancc.view";
+  var ANCC_VIEWS = [
+    {id: "lights", name: "Lights"},
+    {id: "cockpit", name: "Cockpit"},
+    {id: "monitor", name: "Ops monitor"},
+    {id: "health", name: "Network & AD health"},
+    {id: "sitemap", name: "Site map"},
+    {id: "netmap", name: "Network map"},
+    {id: "vmware", name: "VMware / ESXi"},
+    {id: "capacity", name: "Capacity"}
+  ];
+  var COCKPIT = {on: false, sec: 20, secCustom: false, idx: 0, paused: false, hoverPaused: false, manualPaused: false, elapsedMs: 0, err: null};
+  var anccBar = null, cockpitBar = null, reportBtn = null;
   function sget(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
   function sset(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* this page only */ } }
   function fleetRenderer() { return window.SAWallFleet && typeof window.SAWallFleet.render === "function"; }
@@ -380,11 +392,109 @@
         h("button", "hbtn hide-k", [icon([P("M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10", {"stroke-width": 1.6})], "0 0 16 16", "ic"), "Kiosk"], {type: "button", id: "kioskBtn", title: "Full screen, controls hidden (K)"}),
         h("button", "hbtn kexit", ["Exit kiosk (Esc)"], {type: "button", id: "kexit"})])])], {id: "hdr"});
     stage = h("div", "", null, {id: "stage"});
+    anccBar = h("div", "ancc-bar", [
+      h("div", "ancc-views", ANCC_VIEWS.map(function (v) {
+        return h("button", "ancc-vbtn", [v.name], {type: "button", "data-ancc-view": v.id});
+      })),
+      h("div", "ancc-right", [
+        (reportBtn = h("button", "ancc-down-btn", ["Report nodes down (0)"], {type: "button", id: "report-down-btn", hidden: true}))
+      ])
+    ], {id: "anccBar", role: "region", "aria-label": "ANCC views"});
+    cockpitBar = h("div", "cockpit-bar", [
+      h("span", "cockpit-badge", ["Cockpit · Auto"], {id: "cockpitBadge"}),
+      h("div", "cockpit-prog", [h("div", "cockpit-prog-fill", null, {id: "cockpitProgFill"})]),
+      h("span", "cockpit-next", ["Next: Lights"], {id: "cockpitNext"}),
+      h("button", "btn sm", ["Pause"], {type: "button", id: "cockpitPause"}),
+      h("select", "cockpit-sec", [5, 10, 15, 20, 30, 60, 120].map(function (sv) {
+        return h("option", "", [sv + " s"], {value: String(sv)});
+      }), {id: "cockpitSec", "aria-label": "Cockpit rotation seconds"}),
+      h("div", "cockpit-picks", ANCC_VIEWS.filter(function (v) { return v.id !== "cockpit" && v.id !== "sitemap" && v.id !== "netmap"; }).map(function (v) {
+        return h("button", "", [v.name], {type: "button", "data-cockpit-pick": v.id});
+      }), {id: "cockpitPicks"})
+    ], {id: "cockpitBar", hidden: true});
     tip = h("div", "", null, {id: "tip", role: "tooltip"});
     card = h("div", "dsc", null, {role: "dialog", "aria-modal": "true", id: "dsCard", "aria-labelledby": "dTitle"});
     back = h("div", "", [card], {id: "dsBack", role: "presentation"});
-    add(root, [hdr, stage, tip, back]);
+    add(root, [hdr, anccBar, cockpitBar, stage, tip, back]);
     wire();
+  }
+
+  function anccViewName(id) {
+    for (var i = 0; i < ANCC_VIEWS.length; i++) if (ANCC_VIEWS[i].id === id) return ANCC_VIEWS[i].name;
+    return id;
+  }
+  function cockpitSeq() {
+    var seq = ["cockpit", "lights"];
+    if (fleetRenderer()) seq.push("monitor");
+    if (healthRenderer()) seq.push("health");
+    seq.push("vmware", "capacity");
+    return seq;
+  }
+  function applyAnccSubView(id) {
+    COCKPIT.err = null;
+    if (id === "lights") { S.style = "lights"; S.area = "overview"; }
+    else if (id === "cockpit") { S.style = "cockpit"; S.area = "overview"; }
+    else if (id === "monitor") { S.area = fleetRenderer() ? "monitor" : "overview"; if (!fleetRenderer()) COCKPIT.err = {code: "SA-ANCC-01", title: "Ops monitor unavailable", cause: "portal_wall_monitor is off or SolarWinds feed not configured."}; }
+    else if (id === "health") { S.area = healthRenderer() ? "health" : "overview"; if (!healthRenderer()) COCKPIT.err = {code: "SA-ANCC-01", title: "Network & AD health unavailable", cause: "portal_wall_health is off or feeds not configured."}; }
+    else if (id === "vmware") { S.style = "lights"; S.area = "vmware"; }
+    else if (id === "capacity") { S.style = "lights"; S.area = "storage"; }
+  }
+  function selectAnccView(id, fromUser) {
+    if (id === "sitemap") {
+      if (fromUser) sset(K_ANCC_VIEW, "sitemap");
+      var smu = root.getAttribute("data-sitemap-url");
+      if (smu) { location.assign(smu); return; }
+      S.view = "sitemap"; COCKPIT.on = false; COCKPIT.err = {code: "SA-ANCC-01", title: "Site map off", cause: "portal_site_map is false."}; render(); return;
+    }
+    if (id === "netmap") {
+      if (fromUser) sset(K_ANCC_VIEW, "netmap");
+      var nmu = root.getAttribute("data-netmap-url");
+      if (nmu) { location.assign(nmu); return; }
+      S.view = "netmap"; COCKPIT.on = false;
+      COCKPIT.err = {code: "SA-ANCC-02", title: "Network map off", cause: root.getAttribute("data-netmap-why") || "portal_netmap is false."};
+      render(); return;
+    }
+    S.view = id;
+    if (fromUser) sset(K_ANCC_VIEW, id);
+    if (id === "cockpit") {
+      COCKPIT.on = true;
+      COCKPIT.idx = 0;
+      COCKPIT.elapsedMs = 0;
+      COCKPIT.paused = false;
+      COCKPIT.manualPaused = false;
+      applyAnccSubView("cockpit");
+    } else {
+      COCKPIT.on = false;
+      applyAnccSubView(id);
+    }
+    closePops(); closeDetail(); render();
+  }
+  function updateCockpitUi() {
+    if (!cockpitBar) return;
+    var show = COCKPIT.on && S.view === "cockpit" && !QS.get("style");
+    if (show) cockpitBar.removeAttribute("hidden"); else { cockpitBar.setAttribute("hidden", ""); return; }
+    var seq = cockpitSeq();
+    var curId = seq[COCKPIT.idx % seq.length];
+    var nxtId = seq[(COCKPIT.idx + 1) % seq.length];
+    var badge = $("#cockpitBadge"), nxt = $("#cockpitNext"), fill = $("#cockpitProgFill"), pbtn = $("#cockpitPause"), sel = $("#cockpitSec");
+    if (badge) {
+      badge.textContent = COCKPIT.paused ? "Cockpit · Paused" : "Cockpit · Auto (" + anccViewName(curId) + ")";
+      badge.className = "cockpit-badge" + (COCKPIT.paused ? " paused" : "");
+    }
+    if (nxt) nxt.textContent = "Next: " + anccViewName(nxtId);
+    var total = Math.max(5, COCKPIT.sec) * 1000;
+    var pctFill = Math.max(0, Math.min(100, (COCKPIT.elapsedMs / total) * 100));
+    if (fill) fill.style.width = pctFill.toFixed(1) + "%";
+    if (pbtn) pbtn.textContent = COCKPIT.paused ? "Resume" : "Pause";
+    if (sel && sel.value !== String(COCKPIT.sec)) {
+      var hasOpt = false;
+      [].forEach.call(sel.options, function (o) { if (o.value === String(COCKPIT.sec)) hasOpt = true; });
+      if (!hasOpt) sel.appendChild(h("option", "", [COCKPIT.sec + " s"], {value: String(COCKPIT.sec)}));
+      sel.value = String(COCKPIT.sec);
+    }
+    root.querySelectorAll("[data-cockpit-pick]").forEach(function (b) {
+      b.classList.toggle("on", b.getAttribute("data-cockpit-pick") === curId);
+    });
   }
 
   // ---------------------------------------------------------------- header state
@@ -420,6 +530,18 @@
     if (me.reader) { $("#fbList").removeAttribute("hidden"); $("#fbList").setAttribute("href", SRC.replace(/api\/wall$/, "wall/feedback")); } else $("#fbList").setAttribute("hidden", "");
     tickClock();
     renderRot();
+    if (anccBar) {
+      anccBar.querySelectorAll("[data-ancc-view]").forEach(function (b) {
+        b.classList.toggle("on", b.getAttribute("data-ancc-view") === S.view);
+      });
+    }
+    if (reportBtn && W) {
+      var ds = W.down_summary || {};
+      var dn = typeof ds.count === "number" ? ds.count : 0;
+      reportBtn.textContent = "Report nodes down (" + dn + ")";
+      if (dn > 0) reportBtn.removeAttribute("hidden"); else reportBtn.setAttribute("hidden", "");
+    }
+    updateCockpitUi();
   }
   function tickClock() { var c = clear($("#clock")); add(c, [hms(NOW()), h("small", "", [zoneName() + " · refresh every " + ((W && W.poll) || 30) + " s"])]); }
 
@@ -444,8 +566,12 @@
     clear(stage);
     tip.classList.remove("on");
     renderHeader();
-    // 1.136.0: Ops monitor; 1.138.0: Network & AD health area (static/wall-health.js)
-    if (monArea()) window.SAWallFleet.render(API, stage);
+    if (COCKPIT.err) {
+      add(stage, [h("div", "ancc-err", [
+        h("h2", "", [COCKPIT.err.code + " · " + COCKPIT.err.title]),
+        h("p", "", ["Cause: " + COCKPIT.err.cause])
+      ])]);
+    } else if (monArea()) window.SAWallFleet.render(API, stage);
     else if (healthArea()) window.SAWallHealth.render(API, stage);
     else RENDER[S.style](stage);
     if (screenOn()) fitScreen();
@@ -526,8 +652,58 @@
     $("#rotEvery").addEventListener("change", function () { ROT.every = +this.value; ROT.left = ROT.every; renderRot(); });
     root.querySelectorAll('input[name="rotMode"]').forEach(function (r) { r.addEventListener("change", function () { ROT.mode = this.value; ROT.left = ROT.every; renderRot(); }); });
     ["mousedown", "click", "keydown", "wheel", "touchstart"].forEach(function (t) { document.addEventListener(t, activity, {capture: true, passive: true}); });
-    // one click handler for the whole stage: a detail ref wins, then an area link
+    if (anccBar) {
+      anccBar.addEventListener("click", function (e) {
+        var b = e.target.closest("[data-ancc-view]");
+        if (b) { e.preventDefault(); selectAnccView(b.getAttribute("data-ancc-view"), true); }
+      });
+    }
+    if (reportBtn) {
+      reportBtn.addEventListener("click", function () {
+        if (W && window.SAOpenDownModal) window.SAOpenDownModal(W);
+      });
+    }
+    if (cockpitBar) {
+      var pbtn = $("#cockpitPause"), ssel = $("#cockpitSec"), pks = $("#cockpitPicks");
+      if (pbtn) pbtn.addEventListener("click", function () {
+        COCKPIT.paused = !COCKPIT.paused;
+        COCKPIT.manualPaused = COCKPIT.paused;
+        COCKPIT.hoverPaused = false;
+        updateCockpitUi();
+      });
+      if (ssel) ssel.addEventListener("change", function () {
+        COCKPIT.sec = Math.max(5, Math.min(300, +this.value || 20));
+        COCKPIT.secCustom = true;
+        COCKPIT.elapsedMs = 0;
+        updateCockpitUi();
+      });
+      if (pks) pks.addEventListener("click", function (e) {
+        var b = e.target.closest("[data-cockpit-pick]");
+        if (!b) return;
+        var pid = b.getAttribute("data-cockpit-pick"), seq = cockpitSeq();
+        var ni = seq.indexOf(pid);
+        COCKPIT.idx = ni >= 0 ? ni : 0;
+        COCKPIT.elapsedMs = 0;
+        COCKPIT.paused = true;
+        COCKPIT.manualPaused = true;
+        applyAnccSubView(pid);
+        render();
+      });
+    }
+    stage.addEventListener("mouseenter", function () {
+      if (COCKPIT.on && S.view === "cockpit" && !COCKPIT.paused) {
+        COCKPIT.paused = true; COCKPIT.hoverPaused = true; updateCockpitUi();
+      }
+    });
+    stage.addEventListener("mouseleave", function () {
+      if (COCKPIT.on && S.view === "cockpit" && COCKPIT.hoverPaused && !COCKPIT.manualPaused) {
+        COCKPIT.paused = false; COCKPIT.hoverPaused = false; updateCockpitUi();
+      }
+    });
     stage.addEventListener("click", function (e) {
+      if (COCKPIT.on && S.view === "cockpit") {
+        COCKPIT.paused = true; COCKPIT.manualPaused = true; updateCockpitUi();
+      }
       var d = e.target.closest("[data-d]");
       if (d && stage.contains(d)) { e.preventDefault(); openDetail(d.getAttribute("data-d")); return; }
       var g = e.target.closest("[data-goto]");
@@ -1389,6 +1565,42 @@
       out.push(h("a", "lban", [lamp("crit"), h("div", "", [h("b", "", ["Critical now "]), h("span", "bt", [c.t + " · since " + hm(c.since) + " (" + dur(NOW() - c.since) + ")" + (crit.length > 1 ? " · +" + (crit.length - 1) + " more critical" : "")])]),
         h("span", "go", ["Details ›"])], {tabindex: "0", role: "button", "data-d": "c:" + c.id}));
     }
+    var lg = W && W.lights_grid;
+    if (lg && Array.isArray(lg.services) && lg.services.length) {
+      var gSites = lg.sites || [];
+      var tblHead = h("tr", "", [h("th", "", ["Service"])].concat(gSites.map(function (st) {
+        return h("th", "scol", [st.id], {title: st.place || st.id});
+      })).concat([h("th", "scol", ["Overall"])]));
+      var svcLiveOk = function (sid) {
+        if (sid === "storage" || sid === "vmware" || sid === "monitor") return areaState(sid) !== "stale" && areaState(sid) !== "off";
+        var fk = sid === "network" ? "sw:health" : sid === "ad" ? "ad:db" : "";
+        return fk ? feedFresh(fk) === "ok" : false;
+      };
+      var tblRows = lg.services.map(function (svc) {
+        var rCells = [h("th", "", [svc.name])];
+        var liveOk = svcLiveOk(svc.id);
+        gSites.forEach(function (st) {
+          var cell = (svc.cells && svc.cells[st.id]) || {state: "stale", label: "not read", detail: "not read"};
+          var cst = cell.state || "stale", clbl = cell.label || cst;
+          if (cst === "ok" && !liveOk) { cst = "stale"; clbl = "not read"; }
+          var cls = "ancc-pill s-" + cst;
+          var targetArea = (svc.id === "storage" || svc.id === "vmware" || svc.id === "monitor" || svc.id === "health") ? svc.id : "health";
+          var pill = h("button", cls, [h("span", "ancc-dot"), h("span", "", [clbl])],
+            {type: "button", title: svc.name + " · " + st.id + ": " + (cell.detail || clbl), "data-goto": targetArea});
+          rCells.push(h("td", "scol", [pill]));
+        });
+        var ost = svc.state || "stale";
+        if (ost === "ok" && !liveOk) ost = "stale";
+        var oCls = "ancc-pill s-" + ost;
+        var oLbl = WORD[ost] || ost || "Not read";
+        rCells.push(h("td", "scol", [h("span", oCls, [h("span", "ancc-dot"), h("span", "", [oLbl])])]));
+        return h("tr", "", rCells);
+      });
+      out.push(h("section", "ancc-lights-card", [
+        h("div", "ancc-lights-h", [h("h2", "", ["Service × Site status lights"]), h("span", "", [gSites.length ? gSites.length + " sites · missing feeds grey (not read)" : "Waiting for site feeds"])]),
+        h("table", "ancc-lights-tbl", [h("thead", "", [tblHead]), h("tbody", "", tblRows)])
+      ]));
+    }
     var ov = h("div", "ov c3");
     list.forEach(function (a) {
       if (!a.on) return;
@@ -1763,10 +1975,27 @@
 
   // ---------------------------------------------------------------- start: the URL, this viewer's choice, the answer
   (function () {
-    // the address's style, else this viewer's last pick, else the site's portal_wall_style (data-style), else Cockpit
-    var st = QS.get("style"), dflt = root.getAttribute("data-style");
-    S.style = STYLES.indexOf(st) >= 0 ? st : (STYLES.indexOf(sget(K_STYLE)) >= 0 ? sget(K_STYLE) : (STYLES.indexOf(dflt) >= 0 ? dflt : "cockpit"));
-    S.area = canonicalArea(QS.get("area") || "overview");
+    // Coexistence: explicit ?style= / ?area= keeps 1.135-1.143 tests exact; otherwise ?view= -> saved sa.ancc.view -> data-view (lights)
+    var st = QS.get("style"), reqView = QS.get("view"), reqArea = QS.get("area");
+    var dflt = root.getAttribute("data-style"), dfltView = root.getAttribute("data-view") || "lights";
+    var csec = +root.getAttribute("data-cockpit-seconds");
+    if (csec >= 5 && csec <= 300) COCKPIT.sec = csec;
+    if (st && !reqView) {
+      S.style = STYLES.indexOf(st) >= 0 ? st : (STYLES.indexOf(dflt) >= 0 ? dflt : "cockpit");
+      S.area = canonicalArea(reqArea || "overview");
+      S.view = S.area === "monitor" ? "monitor" : S.area === "health" ? "health" : S.area === "vmware" ? "vmware" : S.area === "storage" ? "capacity" : (S.style === "cockpit" ? "cockpit" : "lights");
+    } else {
+      var pick = reqView || (!reqArea ? (sget(K_ANCC_VIEW) || dfltView) : "");
+      if (pick && ANCC_VIEWS.some(function (x) { return x.id === pick; })) {
+        S.view = pick;
+        if (pick === "cockpit") COCKPIT.on = true;
+        applyAnccSubView(pick);
+      } else {
+        S.style = STYLES.indexOf(sget(K_STYLE)) >= 0 ? sget(K_STYLE) : (STYLES.indexOf(dflt) >= 0 ? dflt : "cockpit");
+        S.area = canonicalArea(reqArea || "overview");
+        S.view = S.area === "monitor" ? "monitor" : S.area === "health" ? "health" : (S.style === "cockpit" ? "cockpit" : "lights");
+      }
+    }
     var th = QS.get("theme"); if (th === "dark" || th === "light") document.documentElement.setAttribute("data-theme", th);
     var r = QS.get("rotate"); if (r === "styles" || r === "areas") { ROT.on = true; ROT.mode = r; }
     var ev = +QS.get("every"); if (ev === 30 || ev === 60 || ev === 120) ROT.every = ev; ROT.left = ROT.every;
@@ -1795,11 +2024,13 @@
       if (!LOADED) {
         LOADED = true;
         frame();
+        if (!COCKPIT.secCustom && W && typeof W.cockpit_seconds === "number") COCKPIT.sec = Math.max(5, Math.min(300, W.cockpit_seconds));
         if (S.area !== "overview" && S.area !== "watch" && !areaOn(S.area)) S.area = "overview";
         if (QS.get("kiosk") === "1") setKiosk(true, false);
       }
       render();
       if (first && QS.get("open")) { if (QS.get("open") === "feedback") openFeedback(""); else openDetail(QS.get("open")); }
+      if (first && QS.get("report") === "down" && window.SAOpenDownModal) window.SAOpenDownModal(W);
       window.scrollTo(0, keepScroll);
       root.setAttribute("data-ready", "1");
     }).catch(function (e) {
@@ -1859,6 +2090,20 @@
   }
   load(true);
   if (!FREEZE) {
+    setInterval(function () {
+      if (!W || !COCKPIT.on || S.view !== "cockpit" || COCKPIT.paused || QS.get("style")) return;
+      COCKPIT.elapsedMs += 250;
+      var limitMs = Math.max(5, COCKPIT.sec) * 1000;
+      if (COCKPIT.elapsedMs >= limitMs) {
+        COCKPIT.elapsedMs = 0;
+        var seq = cockpitSeq();
+        COCKPIT.idx = (COCKPIT.idx + 1) % seq.length;
+        applyAnccSubView(seq[COCKPIT.idx]);
+        render();
+        return;
+      }
+      updateCockpitUi();
+    }, 250);
     var PULL = TEST && QS.get("pull") ? Math.max(2, +QS.get("pull") || 2) : 0;      // ?pull=N: a shorter read interval (the tests)
     var pullIn = PULL || 30;
     var firstIn = PULL || 30;

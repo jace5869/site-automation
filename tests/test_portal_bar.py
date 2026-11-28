@@ -27,7 +27,7 @@ sys.path[:0] = [os.path.join(REPO, "plugins", "filter"), os.path.join(REPO, "plu
 WIDTHS = (360, 640, 700, 800, 900, 1000, 1001, 1100, 1280)
 LOOKS = ("ops", "atlas", "brief")
 THEMES = ("light", "dark")
-TABS = ["Actions", "Jobs", "Reports", "Approvals", "Network map", "Active Directory"]
+TABS = ["Actions", "Jobs", "Reports", "Approvals", "Ops center", "Operations"]
 USER = "WILLIAMS-JOHNSON.ALEXANDRA.Q.1234567890"                      # test data: a long certificate name (39 characters)
 LONG_USER = "WILLIAMS-JOHNSON-" * 7 + "ALEXANDRA.Q.1234567890"           # 141 + ...: the longest the portal takes is 200
 LONG_USER = LONG_USER + "9" * (150 - len(LONG_USER))
@@ -57,7 +57,7 @@ MEASURE = """<script>
     var de = document.documentElement, w = de.clientWidth, bad = [];
     var q = function (s) { return Array.prototype.slice.call(document.querySelectorAll(s)); };
     var who = document.querySelector(".who"), seg = document.getElementById("theme"), toast = document.querySelector(".nm-toast");
-    var parts = [document.querySelector(".home"), who, seg].concat(q(".nav a")).filter(function (e) { return e && shown(e); });
+    var parts = [document.querySelector(".home"), who, seg].concat(q(".nav > a, .nav > .nav-dd")).filter(function (e) { return e && shown(e); });
     parts.forEach(function (e, i) {
       var a = box(e);
       if (a.l < -0.5 || a.r > w + 0.5) bad.push(name(e) + " is cut by the window: " + Math.round(a.l) + ".." + Math.round(a.r) + " of " + w);
@@ -84,7 +84,7 @@ MEASURE = """<script>
     }
     var logo = document.querySelector(".home img.logo");
     parent.postMessage({frame: document.body.getAttribute("data-frame"), width: innerWidth, bad: bad,
-                        tabs: q(".nav a").map(function (a) { return {text: a.firstChild.textContent, shown: shown(a), box: box(a)}; }),
+                        tabs: q(".nav > a, .nav > .nav-dd > a").map(function (a) { return {text: a.firstChild.textContent, shown: shown(a), box: box(a)}; }),
                         counts: q(".nav a .bdg").map(function (b) { return b.textContent; }),
                         labels: q("#theme label").filter(shown).map(function (l) { return l.textContent; }),
                         seg: box(seg), bar: box(document.querySelector(".appbar")), who: shown(who), whoTitle: who.title,
@@ -122,7 +122,8 @@ def page(tmp, look, theme, bar):
     """One portal page with the real bar: the counts on Jobs and Approvals showing (portal.js adds them), a long main."""
     import site_portal as sp
     kind, title, tabs, logo, banner, user, toast = bar
-    cfg = types.SimpleNamespace(banner={"on": banner, "text": BANNER}, path="", netmap=tabs, netmap_why="", ad=tabs, logo=logo, logo_v=1,
+    cfg = types.SimpleNamespace(banner={"on": banner, "text": BANNER}, path="", wall=tabs, wall_title="Ops center", site_map=tabs,
+                                netmap=tabs, netmap_why="", ad=tabs, netapp=tabs, netapp_tab=tabs, operations=tabs, logo=logo, logo_v=1,
                                 title=title, look=look, motion="auto", netmap_seconds=60, netmap_opts={},
                                 report_db=None, season="none", season_style="16bit", season_parts={}, tz=None)   # 1.111.0 history, 1.115.0 season: off
     html = sp.netmap_page(cfg, user, os.path.join(tmp, "no-map"), {})        # the live Network map page itself (no map: its stand-in)
@@ -201,13 +202,13 @@ class Bar(unittest.TestCase):
                 self.assertEqual(r["title"], dict((b[0], b[1]) for b in BARS)[r["frame"].rsplit("-", 1)[1]], f)
 
     def test_the_last_tab_and_the_switch_at_800(self):
-        # the case seen: Network map and Active Directory on, at 800 px - "Active Directory" was under Auto/Light/Dark
+        # 1.144.0: ANCC + Operations dropdowns at 800 px - "Operations" never sits under Auto/Light/Dark
         for r in self.frames(800):
             if not r["frame"].endswith("-four"):
                 a, b = r["tabs"][-1]["box"], r["seg"]
-                self.assertEqual(r["tabs"][-1]["text"], "Active Directory")
+                self.assertEqual(r["tabs"][-1]["text"], "Operations")
                 apart = a["r"] <= b["l"] + 0.5 or b["r"] <= a["l"] + 0.5 or a["b"] <= b["t"] + 0.5 or b["b"] <= a["t"] + 0.5
-                self.assertTrue(apart, "%s: Active Directory %s, the switch %s" % (r["frame"], a, b))
+                self.assertTrue(apart, "%s: Operations %s, the switch %s" % (r["frame"], a, b))
 
     def test_two_rows_of_tabs_at_800_not_more(self):
         for r in self.frames(800):

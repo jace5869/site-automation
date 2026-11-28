@@ -1,5 +1,5 @@
 {
-  "etag": "\"50d3a5f637d9f2057c41\"",
+  "etag": "\"886ec7aee5b81e058cdb\"",
   "repeat": 304,
   "fleet": [
     404,
@@ -36,6 +36,7 @@
     "runtime.bootTime",
     "runtime.dasVmProtection.dasProtected",
     "runtime.vmFailoverInProgress",
+    "summary.config.numCpu",
     "summary.quickStats.overallCpuUsage",
     "summary.runtime.maxCpuUsage",
     "summary.quickStats.guestMemoryUsage",
@@ -49,13 +50,14 @@
   ],
   "retrieve": [
     "RetrievePropertiesEx",
-    "<_this type=\"PropertyCollector\">pc</_this><specSet><propSet><type>HostSystem</type><pathSet>name</pathSet><pathSet>parent</pathSet><pathSet>runtime.connectionState</pathSet><pathSet>runtime.powerState</pathSet><pathSet>runtime.inMaintenanceMode</pathSet><pathSet>runtime.standbyMode</pathSet><pathSet>runtime.inQuarantineMode</pathSet><pathSet>runtime.bootTime</pathSet><pathSet>runtime.dasHostState.state</pathSet><pathSet>recentTask</pathSet><pathSet>summary.quickStats.overallCpuUsage</pathSet><pathSet>summary.quickStats.overallMemoryUsage</pathSet><pathSet>summary.hardware.cpuMhz</pathSet><pathSet>summary.hardware.numCpuCores</pathSet><pathSet>summary.hardware.memorySize</pathSet><pathSet>vm</pathSet><pathSet>datastore</pathSet><pathSet>overallStatus</pathSet><pathSet>triggeredAlarmState</pathSet></propSet><propSet><type>ClusterComputeResource</type><pathSet>name</pathSet><pathSet>host</pathSet><pathSet>configuration.dasConfig.enabled</pathSet></propSet><propSet><type>Datastore</type><pathSet>name</pathSet><pathSet>summary.capacity</pathSet><pathSet>summary.freeSpace</pathSet><pathSet>summary.accessible</pathSet><pathSet>summary.type</pathSet><pathSet>summary.multipleHostAccess</pathSet><pathSet>host</pathSet><pathSet>vm</pathSet></propSet><propSet><type>VirtualMachine</type><pathSet>name</pathSet><pathSet>runtime.host</pathSet><pathSet>runtime.powerState</pathSet><pathSet>runtime.connectionState</pathSet><pathSet>runtime.bootTime</pathSet><pathSet>runtime.dasVmProtection.dasProtected</pathSet><pathSet>runtime.vmFailoverInProgress</pathSet><pathSet>summary.quickStats.overallCpuUsage</pathSet><pathSet>summary.runtime.maxCpuUsage</pathSet><pathSet>summary.quickStats.guestMemoryUsage</pathSet><pathSet>summary.config.memorySizeMB</pathSet><pathSet>guestHeartbeatStatus</pathSet><pathSet>guest.toolsRunningStatus</pathSet><pathSet>guest.toolsVersionStatus2</pathSet><pathSet>config.template</pathSet><pathSet>config.managedBy.extensionKey</pathSet><pathSet>config.managedBy.type</pathSet></propSet><objectSet><obj type=\"ContainerView\">view</obj><skip>true</skip><selectSet xsi:type=\"TraversalSpec\"><name>view</name><type>ContainerView</type><path>view</path><skip>false</skip></selectSet></objectSet></specSet><options><maxObjects>1000</maxObjects></options>"
+    "<_this type=\"PropertyCollector\">pc</_this><specSet><propSet><type>HostSystem</type><pathSet>name</pathSet><pathSet>parent</pathSet><pathSet>runtime.connectionState</pathSet><pathSet>runtime.powerState</pathSet><pathSet>runtime.inMaintenanceMode</pathSet><pathSet>runtime.standbyMode</pathSet><pathSet>runtime.inQuarantineMode</pathSet><pathSet>runtime.bootTime</pathSet><pathSet>runtime.dasHostState.state</pathSet><pathSet>recentTask</pathSet><pathSet>config.product.fullName</pathSet><pathSet>summary.quickStats.overallCpuUsage</pathSet><pathSet>summary.quickStats.overallMemoryUsage</pathSet><pathSet>summary.hardware.cpuMhz</pathSet><pathSet>summary.hardware.numCpuCores</pathSet><pathSet>summary.hardware.memorySize</pathSet><pathSet>vm</pathSet><pathSet>datastore</pathSet><pathSet>overallStatus</pathSet><pathSet>triggeredAlarmState</pathSet></propSet><propSet><type>ClusterComputeResource</type><pathSet>name</pathSet><pathSet>host</pathSet><pathSet>configuration.dasConfig.enabled</pathSet></propSet><propSet><type>Datastore</type><pathSet>name</pathSet><pathSet>summary.capacity</pathSet><pathSet>summary.freeSpace</pathSet><pathSet>summary.accessible</pathSet><pathSet>summary.type</pathSet><pathSet>summary.multipleHostAccess</pathSet><pathSet>info.nas.remoteHost</pathSet><pathSet>info.nas.remoteHostNames</pathSet><pathSet>info.nas.remotePath</pathSet><pathSet>info.vmfs.extent</pathSet><pathSet>host</pathSet><pathSet>vm</pathSet></propSet><propSet><type>VirtualMachine</type><pathSet>name</pathSet><pathSet>runtime.host</pathSet><pathSet>runtime.powerState</pathSet><pathSet>runtime.connectionState</pathSet><pathSet>runtime.bootTime</pathSet><pathSet>runtime.dasVmProtection.dasProtected</pathSet><pathSet>runtime.vmFailoverInProgress</pathSet><pathSet>summary.config.numCpu</pathSet><pathSet>summary.quickStats.overallCpuUsage</pathSet><pathSet>summary.runtime.maxCpuUsage</pathSet><pathSet>summary.quickStats.guestMemoryUsage</pathSet><pathSet>summary.config.memorySizeMB</pathSet><pathSet>guestHeartbeatStatus</pathSet><pathSet>guest.toolsRunningStatus</pathSet><pathSet>guest.toolsVersionStatus2</pathSet><pathSet>config.template</pathSet><pathSet>config.managedBy.extensionKey</pathSet><pathSet>config.managedBy.type</pathSet></propSet><objectSet><obj type=\"ContainerView\">view</obj><skip>true</skip><selectSet xsi:type=\"TraversalSpec\"><name>view</name><type>ContainerView</type><path>view</path><skip>false</skip></selectSet></objectSet></specSet><options><maxObjects>1000</maxObjects></options>"
   ],
   "shape": {
     "hosts": [
       {
         "name": "host-a",
         "cluster": "",
+        "version": "",
         "overall": null,
         "triggered": [],
         "state": "connected",
@@ -75,6 +77,7 @@
       {
         "name": "host-b",
         "cluster": "",
+        "version": "",
         "overall": null,
         "triggered": [],
         "state": "disconnected",
@@ -102,7 +105,11 @@
         "free": 1024,
         "accessible": null,
         "hosts": [],
-        "vms": 0
+        "vms": 0,
+        "vm_names": [],
+        "nas_hosts": [],
+        "nas_path": "",
+        "vmfs_extents": []
       }
     ],
     "vms": [
@@ -119,6 +126,8 @@
         "boot_time": "",
         "das_protected": null,
         "failover": null,
+        "vcpu": null,
+        "mem_mb": null,
         "cpu_pct": null,
         "mem_pct": null,
         "heartbeat": null

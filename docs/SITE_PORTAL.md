@@ -2445,6 +2445,30 @@ redacted `Cause:` line and `FULL LOG:` path.
 **Cause:** `/static/portal.css`, `/reports/`, or `/wall` inside `site-portal-app` failed to load (e.g., SELinux `:Z` denial or missing reports dir).  
 **Fix:** Verify `portal_reports_dir` permissions, shared `:z` SELinux context, and `site-portal-app` logs.
 
+## ANCC & Operations unified portal (1.144.0)
+
+In 1.144.0, the portal top bar consolidates ops and infrastructure pages under two remembered dropdown tabs (alongside `Actions`, `Jobs`, `Reports`, `Approvals`, `My access`, and `Admin`):
+
+1. **ANCC (`portal_wall_title`)**: remembers your last view (`sa.ancc.view` or `portal_wall_view`, default `lights`) across all eight views: **Lights** (live `Service × Site` status-light matrix + overview tiles), **Cockpit** (auto-rotates through active views with progress bar, next-view label, pause on click/hover, manual pick, and `portal_wall_cockpit_seconds` interval 5–300 s, default `20`), **Ops monitor**, **Network & AD health**, **Site map**, **Network map**, **VMware / ESXi**, and **Capacity**. Old `/portal/wall`, `/portal/wall/map`, `/portal/sitemap`, `/portal/netmap`, `/portal/netapp`, `/portal/ad` URLs and new `/portal/ancc` / `/portal/operations` redirects all work cleanly. Every ANCC view shows a persistent red **`Report nodes down (n)`** button in the top-right corner when `>= 1` node is down, opening the combined 1.140.0 down-nodes + ESXi affected VMs Teams card with one click.
+2. **Operations (`portal_operations: true`)**: remembers your last Operations page across **NetApp** (`/portal/netapp`, adding a `Used by` datastore + protocol column and row checkboxes / `Copy selected` / `Copy all shown`), **ESXi / VMware** (`/portal/esxi`, report-by-server hosts -> `▸ N datastores` -> `▸ N VMs` with `Backed by` and **`Expand…`** for matched backing volumes/LUNs), and **Active Directory** (`/portal/ad`).
+   - **Matching rules:** NFS matches datastore `remoteHost` / `remoteHostNames` + `remotePath` against ONTAP SVM data LIF IP + volume `nas.path`; VMFS matches extent `naa.600a0980...` against ONTAP LUN `serial_number`; unmatched datastores stay grey **`not matched`** with a short reason.
+   - **Expand…** on both NetApp and ESXi opens `NetApp - expand a volume` (`playbooks/ontap_volume_expand.yml`) with `choice` and **Job type Check** preselected (greyed with reason when unmatched, aggregate exceeds `portal_wall_aggr_crit`, or user lacks run/approve role). Missing or stale feeds always render grey **`not read`**, never green.
+
+### Settings (1.144.0)
+
+- `portal_wall_view`: default ANCC view (`lights | cockpit | monitor | health | sitemap | netmap | vmware | capacity`; default `lights`).
+- `portal_wall_cockpit_seconds`: Cockpit auto-rotation interval in seconds (`5` to `300`; default `20`).
+- `portal_operations`: enable the Operations dropdown tab and `/portal/esxi` page (`true | false`; default `true`).
+
+### Coded ANCC & Operations errors
+
+- **`SA-ANCC-01`** — ANCC view unavailable. **Cause:** View feature disabled (e.g., `portal_wall_monitor`, `portal_wall_health`, or `portal_site_map` is off) or collector waiting.
+- **`SA-ANCC-02`** — Network map unavailable. **Cause:** `portal_netmap` is false or SolarWinds SWIS credentials/URL missing.
+- **`SA-OPS-01`** — vCenter inventory not read. **Cause:** No `VMware vCenter` credential configured or vCenter collector offline/stale.
+- **`SA-OPS-02`** — Live ONTAP storage not read. **Cause:** No `NetApp ONTAP` credential / `portal_wall_ontap_clusters` configured or ONTAP poll failed.
+- **`SA-OPS-03`** — Volume expansion blocked (`Expand…` greyed). **Cause:** Aggregate over limit, volume not matched, or missing `Execute` role on `NetApp - expand a volume`.
+- **`SA-OPS-04`** — Report database run not loaded. **Cause:** Waiting for `NetApp - refresh volume list` run or `Report database` credential missing.
+
 ## Taking it out
 
 1. Take the lines out of STIG Manager's nginx: delete the `/portal/` lines you added (step 5), then `nginx -t` and

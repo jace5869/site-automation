@@ -2359,6 +2359,9 @@ File: `roles/site_portal_stack/defaults/main.yml`
 | `portal_wall_title` | `"{{ outage_ops_center \| default('Ops center', true) }}"` | the tab's and the page's name: what your site calls its operations center |
 | `portal_wall_preview` | `true` | a thin banner on every wall style (kiosk too): "Preview - a light may show OK when data is missing or late. Check vCenter / NetApp before acting." - set false once the wall is trusted |
 | `portal_wall_style` | `cockpit` | 1.135.0: the wall's style when the address names none (?style=) and the viewer picked none - lights \| cockpit (the default, as before) \| map \| strata \| relay \| metro. Strata, Relay and Metro fill the screen (720p to 4K) for a room's TV; every style has Share to Teams on its detail cards. |
+| `portal_wall_view` | `lights` | 1.144.0: remembered default ANCC view (lights \| cockpit \| monitor \| health \| sitemap \| netmap \| vmware \| capacity) |
+| `portal_wall_cockpit_seconds` | `20` | 1.144.0: Cockpit auto-rotation interval in seconds (5 to 300) |
+| `portal_operations` | `true` | 1.144.0: enable the Operations dropdown tab (NetApp, ESXi / VMware, Active Directory) |
 | `portal_wall_enclave` | `"{{ site_enclave \| default('', true) }}"` | shown beside the title; one portal serves one enclave |
 | `portal_wall_seconds` | `60` | the collector reads vCenter (and ONTAP) every this many seconds (30 to 3600), whether or not anyone looks |
 | `portal_wall_auth_retry_minutes` | `15` | kept for the settings check (5 to 1440); 1.130.0: any unclear or refused login answer STOPS every wall login until the next Site portal - deploy |

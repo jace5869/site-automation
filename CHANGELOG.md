@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.144.0 — 2026-11-28
+
+### Site Portal — ANCC & Operations Consolidation (1.144.0)
+- **Two-tab ANCC & Operations portal bar (`roles/site_portal_stack`):**
+  - Consolidated navigation under `<portal_wall_title>` (**ANCC**) and **Operations** dropdown tabs (plus `Actions`, `Jobs`, `Reports`, `Approvals`, `My access`, `Admin`) with browser-remembered active views (`sa.ancc.view`, `sa.ops.view`) and backward-compatible URLs (`/portal/wall`, `/portal/wall/map`, `/portal/sitemap`, `/portal/netmap`, `/portal/netapp`, `/portal/ad`, plus `/portal/ancc`, `/portal/operations`, `/portal/esxi`).
+  - **ANCC (`wall-page.js/css`, `wall_model.py`, `wall_live.py`, `wall-styles.css`):** Added persistent top-right **`Report nodes down (n)`** button across every ANCC view opening the combined 1.140.0 down-nodes + ESXi affected VMs Teams card; added live **`Service × Site`** status-light grid on **Lights**; upgraded **Cockpit** with auto-rotation across views, progress bar, `Next:` label, pause on click/hover, manual pick, and `portal_wall_cockpit_seconds` setting (default `20`); fixed Metro overflow and responsive layout across `1280×800` and `1920×1080`.
+  - **Operations (`ops_match.py`, `esxi-page.js/css`, `netapp-page.js`, `ad-page.js`, `ops-common.css`):** Added `/portal/esxi` (`hosts → datastores → VMs`) with ONTAP `Backed by` matching (NFS data LIF IP + junction path; VMFS `naa.600a0980` + LUN serial; grey `not matched` + reason otherwise) and **`Expand…`** (`NetApp - expand a volume` / `playbooks/ontap_volume_expand.yml`, `choice` + `Check` preselected, greyed when unmatched/aggregate full/unauthorized); enriched NetApp with a **`Used by`** column + deep link and selection copy (`Copy selected` / `Copy all shown`); aligned plain `▸` row disclosures and grey `not read` states with coded errors (`SA-ANCC-01..02`, `SA-OPS-01..04`).
+  - Added defaults `portal_wall_view`, `portal_wall_cockpit_seconds`, `portal_operations`, docs in `docs/SITE_PORTAL.md`, tests (`tests/test_portal_144.py`, `tests/test_portal_bar.py`), and regenerated reference artifacts.
+
 ## 1.143.0 — 2026-11-28
 
 - **Iron-clad Site portal deploy (`roles/site_portal_stack`, `playbooks/site_portal_deploy.yml`) and standalone read-only `Site portal - check` (`playbooks/site_portal_check.yml`):**

@@ -358,3 +358,17 @@ html.moves .mx-grid .t.flip .face{transform:rotateX(90deg);transform-origin:50% 
 .dsc .share img{width:100%;border:1px solid var(--edge);border-radius:6px;display:block}
 @media (max-width:900px){.dsc .share .shg{grid-template-columns:minmax(0,1fr)}}
 @media (prefers-reduced-motion:reduce){html:not(.motion-always) .mx-grid .face,html:not(.motion-always) .mx-grid .back{transition:none!important}}
+/* 1.144.0: fix Metro horizontal/vertical overflow at 1280x800 and 1920x1080 */
+.wx-metro,.mx-hd,.mx-main,.mx-grid,.mx-grid .t,.mx-now,.mx-cap,.mx-cap .bb{min-width:0;max-width:100%;overflow:hidden}
+.mx-grid .big,.mx-grid .nm,.mx-hd .t,.mx-now .wt,.mx-now .d{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mx-grid .t.crit .big{font-size:88px}
+.mx-grid .t.crit .word{font-size:46px}
+.mx-grid .t.crit .mwhy{font-size:22px}
+@media (max-width:1440px), (max-height:860px){
+  .wx-metro{padding:12px 14px;gap:10px}
+  .mx-main{grid-template-columns:minmax(0,1fr) 360px;gap:10px}
+  .mx-grid{gap:10px}
+  .mx-grid .t{padding:12px 14px}
+  .mx-grid .t.crit .big{font-size:74px}
+  .mx-grid .t.crit .word{font-size:38px}
+}

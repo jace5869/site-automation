@@ -2065,9 +2065,280 @@ function keyboard() {
   window.SAPortalCopy = copyHelp;
 })();
 
+function portalNavDropdowns() {
+  const nav = document.querySelector(".nav");
+  if (!nav) return;
+  const dds = Array.from(nav.querySelectorAll(".nav-dd"));
+  if (!dds.length) return;
+  const KEY_ANCC = "sa.ancc.view", KEY_OPS = "sa.ops.view";
+  const closeAll = (except) => {
+    for (const dd of dds) {
+      if (dd === except) continue;
+      dd.classList.remove("open");
+      const btn = dd.querySelector(".nav-dd-btn");
+      const menu = dd.querySelector(".nav-dd-menu");
+      if (btn) btn.setAttribute("aria-expanded", "false");
+      if (menu) menu.hidden = true;
+    }
+  };
+  for (const dd of dds) {
+    const btn = dd.querySelector(".nav-dd-btn");
+    const menu = dd.querySelector(".nav-dd-menu");
+    const trig = dd.querySelector(":scope > a");
+    const kind = dd.getAttribute("data-nav-dd");
+    if (btn && menu) {
+      btn.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const willOpen = menu.hidden;
+        closeAll(willOpen ? dd : null);
+        menu.hidden = !willOpen;
+        dd.classList.toggle("open", willOpen);
+        btn.setAttribute("aria-expanded", willOpen ? "true" : "false");
+        if (willOpen) {
+          const first = menu.querySelector("a");
+          if (first) first.focus();
+        }
+      });
+      menu.addEventListener("click", (ev) => {
+        const a = ev.target && ev.target.closest ? ev.target.closest("a") : null;
+        if (!a) return;
+        const av = a.getAttribute("data-ancc-view");
+        const ov = a.getAttribute("data-ops-view");
+        try {
+          if (av && kind === "ancc") localStorage.setItem(KEY_ANCC, av);
+          if (ov && kind === "ops") localStorage.setItem(KEY_OPS, ov);
+        } catch (e) {}
+        closeAll();
+      });
+    }
+    if (trig && menu) {
+      let rem = "";
+      try { rem = localStorage.getItem(kind === "ancc" ? KEY_ANCC : KEY_OPS) || ""; } catch (e) {}
+      if (rem) {
+        const target = menu.querySelector(kind === "ancc" ? '[data-ancc-view="' + rem + '"]' : '[data-ops-view="' + rem + '"]');
+        if (target && !dd.classList.contains("is-cur")) trig.setAttribute("href", target.getAttribute("href"));
+      }
+      if (kind === "ancc") {
+        let curView = "";
+        const qs = new URLSearchParams(window.location.search);
+        const page = document.body.dataset.page || "";
+        if (page === "sitemap") curView = "sitemap";
+        else if (page === "netmap") curView = "netmap";
+        else if (page === "wall") curView = qs.get("view") || qs.get("style") || rem || "";
+        if (curView) {
+          const item = menu.querySelector('[data-ancc-view="' + curView + '"]');
+          if (item) item.classList.add("is-cur");
+          try { if (qs.get("view") || page === "sitemap" || page === "netmap") localStorage.setItem(KEY_ANCC, curView); } catch (e) {}
+        }
+      } else if (kind === "ops") {
+        const page = document.body.dataset.page || "";
+        if (page === "netapp" || page === "esxi" || page === "ad") {
+          try { localStorage.setItem(KEY_OPS, page); } catch (e) {}
+        }
+      }
+    }
+  }
+  document.addEventListener("click", (ev) => {
+    if (!ev.target || !ev.target.closest || !ev.target.closest(".nav-dd")) closeAll();
+  });
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape") {
+      closeAll();
+      const dm = document.getElementById("sa-down-modal");
+      if (dm) dm.hidden = true;
+    }
+  });
+}
+
+function anccSubbarMount() {
+  const host = document.getElementById("ancc-subbar");
+  if (!host) return;
+  const view = host.getAttribute("data-view") || "sitemap";
+  const wallUrl = host.getAttribute("data-wall") || "";
+  const smUrl = host.getAttribute("data-sitemap") || "";
+  const nmUrl = host.getAttribute("data-netmap") || "";
+  const views = [];
+  if (wallUrl) {
+    views.push(["lights", "Lights", wallUrl + "?view=lights"]);
+    views.push(["cockpit", "Cockpit", wallUrl + "?view=cockpit"]);
+    views.push(["monitor", "Ops monitor", wallUrl + "?view=monitor"]);
+    views.push(["health", "Network & AD health", wallUrl + "?view=health"]);
+  }
+  if (smUrl) views.push(["sitemap", "Site map", smUrl]);
+  if (nmUrl) views.push(["netmap", "Network map", nmUrl]);
+  if (wallUrl) {
+    views.push(["vmware", "VMware / ESXi", wallUrl + "?view=vmware"]);
+    views.push(["capacity", "Capacity", wallUrl + "?view=capacity"]);
+  }
+  const bar = document.createElement("div");
+  bar.className = "ancc-bar ancc-bar-sub";
+  bar.setAttribute("role", "region");
+  bar.setAttribute("aria-label", "ANCC views");
+  const tabs = document.createElement("div");
+  tabs.className = "ancc-views";
+  for (const [id, lbl, href] of views) {
+    const a = document.createElement("a");
+    a.className = "ancc-vbtn" + (id === view ? " on" : "");
+    a.href = href;
+    a.textContent = lbl;
+    a.setAttribute("data-ancc-view", id);
+    a.addEventListener("click", () => { try { localStorage.setItem("sa.ancc.view", id); } catch (e) {} });
+    tabs.appendChild(a);
+  }
+  const right = document.createElement("div");
+  right.className = "ancc-right";
+  const rbtn = document.createElement("button");
+  rbtn.type = "button";
+  rbtn.id = "report-down-btn";
+  rbtn.className = "btn ancc-down-btn";
+  rbtn.hidden = true;
+  rbtn.textContent = "Report nodes down (0)";
+  let latestWall = null;
+  rbtn.addEventListener("click", () => {
+    if (latestWall && window.SAOpenDownModal) window.SAOpenDownModal(latestWall);
+    else if (wallUrl) window.location.href = wallUrl + "?view=" + encodeURIComponent(view) + "&report=down";
+  });
+  right.appendChild(rbtn);
+  bar.appendChild(tabs);
+  bar.appendChild(right);
+  host.replaceChildren(bar);
+  if (wallUrl) {
+    const apiUrl = wallUrl.replace(/\/wall$/, "/api/wall");
+    const refreshDown = () => {
+      fetch(apiUrl, {credentials: "same-origin"}).then((r) => (r.ok ? r.json() : null)).then((d) => {
+        latestWall = d;
+        const ds = d && d.down_summary;
+        const n = ds && typeof ds.count === "number" ? ds.count : 0;
+        rbtn.textContent = "Report nodes down (" + n + ")";
+        rbtn.hidden = n < 1;
+      }).catch(() => {});
+    };
+    refreshDown();
+    setInterval(refreshDown, 30000);
+  }
+}
+
+window.SAOpenDownModal = function (wallData) {
+  const ds = wallData && wallData.down_summary ? wallData.down_summary : {count: 0, vms_affected: 0, nodes: []};
+  const nodes = Array.isArray(ds.nodes) ? ds.nodes : [];
+  if (!nodes.length) return;
+  let ov = document.getElementById("sa-down-modal");
+  if (!ov) {
+    ov = document.createElement("div");
+    ov.id = "sa-down-modal";
+    ov.className = "ancc-modal-ov";
+    ov.setAttribute("role", "dialog");
+    ov.setAttribute("aria-modal", "true");
+    ov.setAttribute("aria-label", "Report nodes down to Teams");
+    document.body.appendChild(ov);
+  }
+  const title = (wallData.title || "ANCC") + (wallData.enclave ? " (" + wallData.enclave + ")" : "");
+  const totalVms = ds.vms_affected || nodes.reduce((a, n) => a + ((n.affected_vms || []).length), 0);
+  const plainLines = [title + " \u2014 " + nodes.length + " node" + (nodes.length === 1 ? "" : "s") + " down" + (totalVms ? " (" + totalVms + " VMs affected)" : "")];
+  const htmlParts = ["<p><strong>" + escapeHtml(title) + " &mdash; " + nodes.length + " node" + (nodes.length === 1 ? "" : "s") + " down" + (totalVms ? " (" + totalVms + " VMs affected)" : "") + "</strong></p><ul>"];
+  for (const n of nodes) {
+    const meta = [n.ip, n.svc, n.site].filter(Boolean).join(" \u00b7 ");
+    const vms = Array.isArray(n.affected_vms) ? n.affected_vms : [];
+    plainLines.push("\u2022 [DOWN] " + n.name + (meta ? " (" + meta + ")" : "") + (vms.length ? " \u2014 " + vms.length + " VMs: " + vms.slice(0, 6).map((v) => v.name + (v.ha_restarted ? " (HA restarted)" : "")).join(", ") : ""));
+    htmlParts.push("<li><strong>[DOWN] " + escapeHtml(n.name) + "</strong>" + (meta ? " (" + escapeHtml(meta) + ")" : "") + (vms.length ? " &mdash; <strong>" + vms.length + " VMs affected:</strong> " + escapeHtml(vms.slice(0, 6).map((v) => v.name + (v.ha_restarted ? " (HA restarted)" : "")).join(", ")) : "") + "</li>");
+  }
+  htmlParts.push("</ul>");
+  const plain = plainLines.join("\n"), htmlStr = htmlParts.join("");
+  const drawCanvas = () => {
+    const cv = document.createElement("canvas");
+    const ctx = cv.getContext("2d");
+    const rowH = 54, shown = nodes.slice(0, 10), W = 720, H = 110 + shown.length * rowH + 34;
+    cv.width = W * 2; cv.height = H * 2; ctx.scale(2, 2);
+    ctx.fillStyle = "#111b2b"; ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = "#dc2626"; ctx.fillRect(0, 0, 8, H);
+    ctx.fillStyle = "#fca5a5"; ctx.font = "700 11px monospace"; ctx.fillText("NODES DOWN · TEAMS SUMMARY", 24, 28);
+    ctx.fillStyle = "#ffffff"; ctx.font = "700 20px sans-serif";
+    ctx.fillText(nodes.length + " node" + (nodes.length === 1 ? "" : "s") + " down" + (totalVms ? " · " + totalVms + " VMs affected" : ""), 24, 58);
+    ctx.fillStyle = "#334155"; ctx.fillRect(24, 76, W - 48, 1);
+    let y = 96;
+    for (const n of shown) {
+      ctx.fillStyle = "#f8fafc"; ctx.font = "700 14px sans-serif";
+      ctx.fillText(n.name + (n.ip ? " (" + n.ip + ")" : ""), 24, y);
+      ctx.fillStyle = "#94a3b8"; ctx.font = "400 12px monospace";
+      const vms = n.affected_vms || [];
+      const sub = [n.svc, n.site, vms.length ? vms.length + " VMs affected: " + vms.slice(0, 3).map((v) => v.name).join(", ") : ""].filter(Boolean).join(" · ");
+      ctx.fillText(sub.slice(0, 92), 24, y + 18);
+      y += rowH;
+    }
+    return cv;
+  };
+  ov.replaceChildren();
+  const box = document.createElement("div");
+  box.className = "ancc-modal";
+  const head = document.createElement("div");
+  head.className = "ancc-modal-h";
+  const h2 = document.createElement("h2");
+  h2.textContent = "Report nodes down (" + nodes.length + ")";
+  const x = document.createElement("button");
+  x.type = "button"; x.className = "btn"; x.textContent = "Close";
+  x.addEventListener("click", () => { ov.hidden = true; });
+  head.appendChild(h2); head.appendChild(x);
+  const sub = document.createElement("p");
+  sub.className = "sub";
+  sub.textContent = nodes.length + " down · " + totalVms + " ESXi VMs affected";
+  const cv = drawCanvas();
+  cv.className = "ancc-modal-cv";
+  const fb = window.SAPortalCopy && window.SAPortalCopy.createFeedbackBar ? window.SAPortalCopy.createFeedbackBar() : document.createElement("div");
+  const actions = document.createElement("div");
+  actions.className = "ancc-modal-a";
+  if (window.SAPortalCopy && window.SAPortalCopy.createSplitControl) {
+    const sp = window.SAPortalCopy.createSplitControl({
+      cls: "pri", scope: "all", baseLabel: "Copy Teams card", withCount: false,
+      title: "Copy all-down Teams summary (text + PNG)",
+      ariaLabel: "Copy Teams card", toggleLabel: "Copy format options",
+      onCopy: (mode, btn, finish) => {
+        const pngPromise = (mode === "text") ? Promise.resolve(null) : new Promise((res) => cv.toBlob((b) => res(b), "image/png"));
+        return pngPromise.then((blob) => window.SAPortalCopy.performCopy({
+          mode, plain, html: htmlStr, blob, button: btn, bar: fb,
+          doneLabel: "Copied", itemName: nodes.length + " down nodes"
+        })).finally(finish);
+      }
+    });
+    actions.appendChild(sp);
+  }
+  const ul = document.createElement("ul");
+  ul.className = "ancc-down-list";
+  for (const n of nodes) {
+    const li = document.createElement("li");
+    const st = document.createElement("strong");
+    st.textContent = n.name + (n.ip ? " (" + n.ip + ")" : "");
+    li.appendChild(st);
+    const meta = [n.svc, n.site].filter(Boolean).join(" · ");
+    if (meta) {
+      const sp = document.createElement("span");
+      sp.className = "muted";
+      sp.textContent = " — " + meta;
+      li.appendChild(sp);
+    }
+    if (n.affected_vms && n.affected_vms.length) {
+      const vd = document.createElement("div");
+      vd.className = "ancc-down-vms";
+      vd.textContent = "Affected VMs (" + n.affected_vms.length + "): " + n.affected_vms.slice(0, 8).map((v) => v.name + (v.ha_restarted ? " [HA restarted]" : "")).join(", ");
+      li.appendChild(vd);
+    }
+    ul.appendChild(li);
+  }
+  box.appendChild(head); box.appendChild(sub); box.appendChild(actions); box.appendChild(fb); box.appendChild(cv); box.appendChild(ul);
+  ov.appendChild(box);
+  ov.hidden = false;
+  ov.onclick = (ev) => { if (ev.target === ov) ov.hidden = true; };
+};
+
+function escapeHtml(s) {
+  return String(s || "").replace(/[&<>"]/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+}
+
 document.addEventListener("DOMContentLoaded", () => {
   const p = document.body.dataset.page;
   document.documentElement.classList.add("js-on");
+  portalNavDropdowns();
+  anccSubbarMount();
   if (p === "home") homePage();
   if (p === "action") { actionPage(); hostPickers(); pickList(); manyPage(); }
   if (p === "jobs") jobsPage();

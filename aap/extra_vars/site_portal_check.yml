@@ -503,6 +503,16 @@
 ## fill the screen (720p to 4K) for a room's TV; every style has Share to Teams on its detail cards.
 # portal_wall_style: cockpit
 
+## 1.144.0: remembered default ANCC view (lights | cockpit | monitor | health | sitemap | netmap |
+## vmware | capacity)
+# portal_wall_view: lights
+
+## 1.144.0: Cockpit auto-rotation interval in seconds (5 to 300)
+# portal_wall_cockpit_seconds: 20
+
+## 1.144.0: enable the Operations dropdown tab (NetApp, ESXi / VMware, Active Directory)
+# portal_operations: true
+
 ## shown beside the title; one portal serves one enclave
 # portal_wall_enclave: "{{ site_enclave | default('', true) }}"
 

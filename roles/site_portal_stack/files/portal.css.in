@@ -39,7 +39,17 @@ a{color:var(--accent);text-underline-offset:2px}
 .nav{flex:1 1 0;min-width:min(100%,24rem);display:flex;flex-wrap:wrap;gap:4px;padding:10px 0}
 .nav a{flex:none;display:inline-flex;align-items:center;text-decoration:none;color:var(--muted);font-size:13px;font-weight:600;border-radius:8px;padding:5px 10px;white-space:nowrap}
 .nav a:hover{color:var(--ink);background:var(--card-strong)}
-.nav a[aria-current="page"]{color:var(--ink);background:var(--accent-soft)}
+.nav a[aria-current="page"],.nav-dd.is-cur>a{color:var(--ink);background:var(--accent-soft)}
+.nav-dd{position:relative;display:inline-flex;align-items:center;flex:none}
+.nav-dd>a{border-top-right-radius:0;border-bottom-right-radius:0;padding-right:6px}
+.nav-dd-btn{border:0;background:transparent;color:var(--muted);font:inherit;font-size:11px;line-height:1;padding:6px 6px 6px 3px;margin:0;border-radius:0 8px 8px 0;cursor:pointer;display:inline-flex;align-items:center;align-self:stretch}
+.nav-dd.is-cur>.nav-dd-btn{color:var(--ink);background:var(--accent-soft)}
+.nav-dd-btn:hover,.nav-dd.open>.nav-dd-btn{color:var(--ink);background:var(--card-strong)}
+.nav-dd-menu{position:absolute;top:calc(100% + 4px);left:0;min-width:210px;z-index:60;background:var(--card-solid,var(--card));border:1px solid var(--edge);border-radius:10px;box-shadow:var(--shadow,0 8px 24px rgba(16,24,40,.18));padding:5px;display:flex;flex-direction:column;gap:2px}
+.nav-dd-menu[hidden]{display:none}
+.nav-dd-menu a{display:flex;align-items:center;justify-content:space-between;padding:7px 10px;border-radius:7px;font-size:13px;font-weight:600;color:var(--ink);text-decoration:none;white-space:nowrap}
+.nav-dd-menu a:hover,.nav-dd-menu a:focus-visible{background:var(--accent-soft);color:var(--ink);outline:none}
+.nav-dd-menu a[aria-current="page"],.nav-dd-menu a.is-cur{background:var(--accent-soft);color:var(--accent)}
 /* 1.112.3: the user name at most 40 characters wide (a longer one ends in ... - its title has it whole); the switch always whole */
 .tools{display:flex;gap:10px;align-items:center;flex:none;max-width:100%;margin-left:auto}
 .who{font-family:var(--mono);font-size:12px;color:var(--muted);white-space:nowrap;min-width:0;max-width:40ch;overflow:hidden;text-overflow:ellipsis}

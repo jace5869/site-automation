@@ -49,13 +49,15 @@ PAGE = 1000                         # objects per RetrievePropertiesEx page
 
 HOST_PATHS = ("name", "parent", "runtime.connectionState", "runtime.powerState", "runtime.inMaintenanceMode",
               "runtime.standbyMode", "runtime.inQuarantineMode", "runtime.bootTime", "runtime.dasHostState.state", "recentTask",
+              "config.product.fullName",
               "summary.quickStats.overallCpuUsage", "summary.quickStats.overallMemoryUsage", "summary.hardware.cpuMhz",
               "summary.hardware.numCpuCores", "summary.hardware.memorySize", "vm", "datastore", "overallStatus", "triggeredAlarmState")
 CLUSTER_PATHS = ("name", "host", "configuration.dasConfig.enabled")
-DS_PATHS = ("name", "summary.capacity", "summary.freeSpace", "summary.accessible", "summary.type", "summary.multipleHostAccess", "host", "vm")
+DS_PATHS = ("name", "summary.capacity", "summary.freeSpace", "summary.accessible", "summary.type", "summary.multipleHostAccess",
+            "info.nas.remoteHost", "info.nas.remoteHostNames", "info.nas.remotePath", "info.vmfs.extent", "host", "vm")
 VM_PATHS = ("name", "runtime.host", "runtime.powerState", "runtime.connectionState", "runtime.bootTime",
             "runtime.dasVmProtection.dasProtected", "runtime.vmFailoverInProgress",
-            "summary.quickStats.overallCpuUsage", "summary.runtime.maxCpuUsage",
+            "summary.config.numCpu", "summary.quickStats.overallCpuUsage", "summary.runtime.maxCpuUsage",
             "summary.quickStats.guestMemoryUsage", "summary.config.memorySizeMB", "guestHeartbeatStatus",
             "guest.toolsRunningStatus", "guest.toolsVersionStatus2", "config.template", "config.managedBy.extensionKey", "config.managedBy.type")
 SPECS = (("HostSystem", HOST_PATHS), ("ClusterComputeResource", CLUSTER_PATHS), ("Datastore", DS_PATHS), ("VirtualMachine", VM_PATHS))
@@ -183,6 +185,9 @@ def _val(el):
         return [("Alarm", alarm.text.strip(), state.findtext("v:overallStatus", "", NS)) for state in el
                 if state.findtext("v:overallStatus", "", NS) in ("red", "yellow")
                 for alarm in state.findall("v:alarm", NS) if alarm.text]
+    if xt.rsplit(":", 1)[-1] == "ArrayOfHostScsiDiskPartition":
+        # 1.144.0: VMFS extent NAA diskName values for datastore-to-LUN matching
+        return [dn.text.strip() for part in el for dn in part.findall("v:diskName", NS) if dn.text and dn.text.strip()]
     kids = list(el)
     if xt.startswith("ArrayOf") or (kids and xt != "ManagedObjectReference"):
         out = []
@@ -471,6 +476,7 @@ def shape(objs, fleet=False):
             state = v.get("runtime.connectionState") or ""
             ok = state == "connected"
             row = {"name": v.get("name", i), "cluster": nm(par) if isinstance(par, tuple) and par[0] == "ClusterComputeResource" else "",
+                   "version": str(v.get("config.product.fullName") or ""),
                    "overall": v.get("overallStatus"),
                    # 1.131.1 (Codex #11): the triggered alarms by name (None: its name not read) and color - the model
                    # lights Host hardware from the hardware alarms only, never from overallStatus
@@ -491,10 +497,26 @@ def shape(objs, fleet=False):
                 cl["ha"] = _bool(v.get("configuration.dasConfig.enabled"))
             clusters.append(cl)
         elif t == "Datastore":
+            nas_hosts = []
+            for hn in (v.get("info.nas.remoteHostNames") if isinstance(v.get("info.nas.remoteHostNames"), list) else ()):
+                hs = str(hn or "").strip()
+                if hs and hs not in nas_hosts:
+                    nas_hosts.append(hs)
+            rh = str(v.get("info.nas.remoteHost") or "").strip()
+            if rh and rh not in nas_hosts:
+                nas_hosts.append(rh)
+            vmfs_ext = []
+            for ext in (v.get("info.vmfs.extent") if isinstance(v.get("info.vmfs.extent"), list) else ()):
+                es = str(ext or "").strip().lower()
+                if es and es not in vmfs_ext:
+                    vmfs_ext.append(es)
             dss.append({"name": v.get("name", i), "type": v.get("summary.type") or "", "capacity": _int(v.get("summary.capacity"), None),
                         "shared": _bool(v.get("summary.multipleHostAccess")),
                         "free": _int(v.get("summary.freeSpace"), None), "accessible": _bool(v.get("summary.accessible")),
-                        "hosts": sorted(nm(r) for r in v.get("host") or [] if isinstance(r, tuple)), "vms": len(v.get("vm") or [])})
+                        "hosts": sorted(nm(r) for r in v.get("host") or [] if isinstance(r, tuple)), "vms": len(v.get("vm") or []),
+                        "vm_names": sorted(nm(r) for r in v.get("vm") or [] if isinstance(r, tuple)),
+                        "nas_hosts": nas_hosts, "nas_path": str(v.get("info.nas.remotePath") or "").strip(),
+                        "vmfs_extents": vmfs_ext})
         elif t == "VirtualMachine":
             on = v.get("runtime.powerState") == "poweredOn"
             managed = (v.get("config.managedBy.extensionKey"), v.get("config.managedBy.type"))
@@ -505,6 +527,8 @@ def shape(objs, fleet=False):
                         "conn": v.get("runtime.connectionState") or "", "boot_time": v.get("runtime.bootTime") or "",
                         "das_protected": _bool(v.get("runtime.dasVmProtection.dasProtected")),
                         "failover": _bool(v.get("runtime.vmFailoverInProgress")),
+                        "vcpu": _int(v.get("summary.config.numCpu"), None),
+                        "mem_mb": _int(v.get("summary.config.memorySizeMB"), None),
                         "cpu_pct": _pct(v.get("summary.quickStats.overallCpuUsage"), v.get("summary.runtime.maxCpuUsage")) if on else None,
                         "mem_pct": _pct(v.get("summary.quickStats.guestMemoryUsage"), v.get("summary.config.memorySizeMB")) if on else None,
                         "heartbeat": v.get("guestHeartbeatStatus") or None})     # not read: unknown
@@ -521,8 +545,8 @@ NODE_FIELDS_OLD = "name,state"                          # an ONTAP before 9.8 ha
 ONTAP_GETS = (
     ("aggrs", "/api/storage/aggregates", "name,node.name,space.block_storage.size,space.block_storage.used", ""),
     ("volumes", "/api/storage/volumes", "name,svm.name,state,type,is_svm_root,space.size,space.used,aggregates.name,autosize.mode,"
-                                         "space.snapshot.reserve_size,space.snapshot.used", "is_constituent=false"),
-    ("luns", "/api/storage/luns", "name,svm.name,location.volume.name,space.size,space.used,status.state,status.container_state", ""),
+                                         "space.snapshot.reserve_size,space.snapshot.used,nas.path", "is_constituent=false"),
+    ("luns", "/api/storage/luns", "name,svm.name,location.volume.name,space.size,space.used,status.state,status.container_state,serial_number", ""),
     ("snapmirror", "/api/snapmirror/relationships", "source.path,destination.path,state,healthy,lag_time,unhealthy_reason", ""),
 )
 BAD_STATES = ("offline", "restricted", "error", "mixed", "nvfail", "space_error", "foreign_lun_error", "aggregate_offline", "volume_offline")
@@ -652,6 +676,15 @@ class OntapSource(object):
             if k == "volumes" and version < (9, 7):
                 f = f.replace("is_svm_root,", "")    # added in ONTAP 9.7
             got[k] = one(k, lambda path=path, f=f, x=x: self.records(path, f, x))
+        vols = got.get("volumes") or []
+        if any(_g(v, "nas.path") for v in vols):
+            try:
+                got["interfaces"] = one("interfaces", lambda: self.records("/api/network/ip/interfaces", "svm.name,ip.address", "scope=svm"))
+            except HttpStatus as e:
+                failed["interfaces"] = short(e)
+                got["interfaces"] = None
+        else:
+            got["interfaces"] = []
         return c, nodes, got, failed
 
     def poll(self):
@@ -690,14 +723,18 @@ class OntapSource(object):
             "volumes": rows("volumes", lambda v: {"type": v.get("type"), "is_svm_root": v.get("is_svm_root"),
                                                   "is_node_root": v.get("is_node_root"), "destination_type": _g(v, "snapmirror.destination_type"),
                                                   "name": v.get("name") or "", "svm": _g(v, "svm.name", "") or "", "state": txt(v.get("state")),
+                                                  "junction": _g(v, "nas.path", "") or "",
                                                   "size": _int(_g(v, "space.size"), None), "used": _int(_g(v, "space.used"), None),
                                                   "aggr": ((v.get("aggregates") or [{}])[0] or {}).get("name", "") if v.get("aggregates") else "",
                                                   "autosize": (_g(v, "autosize.mode", "off") or "off") != "off",
                                                   "snap_reserve": _int(_g(v, "space.snapshot.reserve_size"), None),
                                                   "snap_used": _int(_g(v, "space.snapshot.used"), None)}),
             "luns": rows("luns", lambda x: {"path": x.get("name") or "", "name": (x.get("name") or "").rsplit("/", 1)[-1], "svm": _g(x, "svm.name", "") or "",
-                                            "volume": _g(x, "location.volume.name", "") or "", "size": _int(_g(x, "space.size"), None),
+                                            "volume": _g(x, "location.volume.name", "") or "", "serial": str(x.get("serial_number") or ""),
+                                            "size": _int(_g(x, "space.size"), None),
                                             "used": _int(_g(x, "space.used"), None), "state": lun_state(x)}),
+            "interfaces": None if got.get("interfaces") is None else [{"svm": _g(i, "svm.name", "") or "", "ip": _g(i, "ip.address", "") or ""}
+                                                                      for i in got["interfaces"] if _g(i, "ip.address")],
             "snapmirror": rows("snapmirror", lambda m: {"type": m.get("type"), "src": _g(m, "source.path", "") or "", "dst": _g(m, "destination.path", "") or "",
                                                        "state": txt(m.get("state")), "healthy": m.get("healthy") if isinstance(m.get("healthy"), bool) else None,
                                                        "lag_s": iso_seconds(m.get("lag_time")),

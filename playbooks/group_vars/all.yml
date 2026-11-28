@@ -132,6 +132,10 @@
 # portal_nginx_conf: ""                             # host path to existing nginx server-block file
 # portal_nginx_include_dir: ""                      # host directory mounted inside existing nginx for site-portal.inc
 # portal_backup_dir: /var/backups/site-portal
+# 1.144.0: ANCC (ops center) & Operations portal views:
+# portal_wall_view: lights                          # lights | cockpit | monitor | health | sitemap | netmap | vmware | capacity
+# portal_wall_cockpit_seconds: 20                   # Cockpit view auto-rotation seconds (5 to 300)
+# portal_operations: true                           # enable Operations tab (NetApp, ESXi / VMware, Active Directory)
 # 1.143.0: Site - readiness check (playbooks/site_readiness_check.yml, docs/AIRGAP_READINESS.md):
 # readiness_ad_domain: corp.example.mil
 # readiness_dns_names: []

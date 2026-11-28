@@ -67,7 +67,9 @@ DEFAULTS = {"ds_warn": 85.0, "ds_crit": 95.0, "aggr_warn": 85.0, "aggr_crit": 97
             "wan_loss_warn": 1.0, "wan_loss_crit": 3.0,
             "sustained_minutes": 15, "down_polls": 2,
             # 1.141.0: ESXi unexpected outage & Capacity Teams share cards
-            "planned_reboot": [], "planned_reboot_minutes": 30, "cap_trend_days": 7}
+            "planned_reboot": [], "planned_reboot_minutes": 30, "cap_trend_days": 7,
+            # 1.144.0: ANCC Cockpit auto-rotation interval
+            "cockpit_seconds": 20}
 
 
 def opts_of(o):
@@ -121,6 +123,7 @@ def opts_of(o):
     # 1.141.0: clamp planned reboot window and capacity trend lookback
     out["planned_reboot_minutes"] = max(5, min(1440, out["planned_reboot_minutes"]))
     out["cap_trend_days"] = max(1, min(90, out["cap_trend_days"]))
+    out["cockpit_seconds"] = max(5, min(300, out["cockpit_seconds"]))
     return out
 
 
@@ -1489,6 +1492,7 @@ def build(view, nm, nm_asof, opts, tracker, now, enclave="", title="", nm_why=""
         "capacity": capacity_card(view, vm, st, feeds, o, now),
     }
     result = {"now": now, "since": tracker.first if tracker is not None else None, "title": title or "Ops center", "enclave": enclave, "late": o["late"], "stale": o["stale"], "seconds": o["seconds"],
+            "cockpit_seconds": o["cockpit_seconds"],
             "areas": areas, "feeds": feeds, "kinds": ks, "conds": conds, "vmware": vm, "storage": st, "cards": cards,
             "thresholds": {"snapmirror_lag_hours": [o["snapmirror_lag_warn_hours"], o["snapmirror_lag_crit_hours"]], "ds": [o["ds_warn"], o["ds_crit"]], "vol": [o["volume_warn"], o["volume_crit"]], "aggr": [o["aggr_warn"], o["aggr_crit"]], "high": [o["high_pct"], o["high_minutes"]],
                            "maintenance_expected": o["maintenance_expected"], "vm_heartbeat": o["vm_heartbeat"], "cap_trend_days": o["cap_trend_days"]},
@@ -1500,7 +1504,195 @@ def build(view, nm, nm_asof, opts, tracker, now, enclave="", title="", nm_why=""
         # 1.138.0: project live Network & AD health area when enabled
         import wall_health
         wall_health.extend_wall(result, health)
+    result["lights_grid"] = build_lights_grid(result, fleet, health, o, now)
+    result["down_summary"] = build_down_summary(result, fleet, health, now)
     return result
+
+
+LIGHTS_SERVICES = (
+    {"id": "storage", "name": "Storage (NetApp)", "view": "capacity"},
+    {"id": "vmware", "name": "VMware / ESXi", "view": "vmware"},
+    {"id": "network", "name": "Network (WAN/Switch)", "view": "health"},
+    {"id": "ad", "name": "Active Directory", "view": "health"},
+    {"id": "monitor", "name": "Ops monitor", "view": "monitor"},
+)
+
+
+def _feed_verdict(feeds, keys, late_s, stale_s, now):
+    """Return ('ok'|'late'|'stale', reason) across all feed keys for a Lights service."""
+    if not keys:
+        return "stale", "not read"
+    worst, why = "ok", ""
+    for k in keys:
+        f = feeds.get(k)
+        if not isinstance(f, dict) or f.get("state") != "ok" or f.get("asof") is None:
+            w = (f.get("why") if isinstance(f, dict) else "") or "not read"
+            return "stale", w
+        age = max(0.0, now - float(f["asof"]))
+        fl = f.get("late") if isinstance(f.get("late"), (int, float)) else late_s
+        fs = f.get("stale") if isinstance(f.get("stale"), (int, float)) else stale_s
+        st = fstate(age, {"late": fl, "stale": fs})
+        if st == "stale":
+            return "stale", "not read (%d min old)" % int(age // 60)
+        if st == "late" and worst == "ok":
+            worst, why = "late", "late (%d min old)" % int(age // 60)
+    return worst, why
+
+
+def _node_site(name, o):
+    m = re.match(o.get("site_pattern") or AUTO_SITE, str(name or "").strip())
+    return m.group(1).upper() if m else ""
+
+
+def build_lights_grid(result, fleet, health, o, now):
+    """1.144.0: Build real Service x Site status-light matrix for ANCC Lights view."""
+    feeds = result.get("feeds") or {}
+    conds = [c for c in (result.get("conds") or []) if isinstance(c, dict) and c.get("end") is None]
+    areas_by = {a["id"]: a for a in (result.get("areas") or []) if isinstance(a, dict) and a.get("id")}
+    site_map = collections.OrderedDict()
+    for s in (result.get("sites") or []):
+        if isinstance(s, dict) and s.get("id"):
+            site_map[s["id"]] = s.get("place") or place_of(s["id"], o)
+    if isinstance(health, dict):
+        for s in (health.get("sites") or []):
+            sid = s.get("id") if isinstance(s, dict) else str(s or "")
+            if sid and sid not in site_map:
+                site_map[sid] = (s.get("place") if isinstance(s, dict) else "") or place_of(sid, o)
+    if isinstance(fleet, dict):
+        for r in (fleet.get("nodes") or []):
+            if isinstance(r, (list, tuple)) and len(r) > 1 and "v" not in str(r[12] if len(r) > 12 else ""):
+                sid = _node_site(r[1], o)
+                if sid and sid not in site_map:
+                    site_map[sid] = place_of(sid, o)
+    sites = [{"id": k, "place": v} for k, v in sorted(site_map.items())]
+    vm_sites = {(h.get("site") or "") for h in ((result.get("vmware") or {}).get("hosts") or []) if h.get("site")}
+    fleet_sites = collections.defaultdict(list)
+    if isinstance(fleet, dict):
+        for r in (fleet.get("nodes") or []):
+            if isinstance(r, (list, tuple)) and len(r) > 18 and "v" not in str(r[12]):
+                sid = _node_site(r[1], o)
+                if sid:
+                    fleet_sites[sid].append(r)
+
+    late_s, stale_s = result.get("late") or LATE_S, result.get("stale") or STALE_S
+    svc_feeds = {
+        "storage": [k for k in feeds if k.startswith("ontap:") or k == "netapp-run"],
+        "vmware": [k for k in feeds if k.startswith("vc:")],
+        "network": ["sw:health"] if "sw:health" in feeds else [],
+        "ad": ["ad:db"] if "ad:db" in feeds else [],
+        "monitor": ["sw:fleet"] if "sw:fleet" in feeds else [],
+    }
+    area_complete = {
+        "storage": bool((areas_by.get("storage") or {}).get("complete")) and all(k in feeds for k in ((areas_by.get("storage") or {}).get("feeds") or [])),
+        "vmware": bool((areas_by.get("vmware") or {}).get("complete")) and all(k in feeds for k in ((areas_by.get("vmware") or {}).get("feeds") or [])),
+        "network": bool(isinstance(health, dict) and not (health.get("incomplete") or [])),
+        "ad": bool(isinstance(health, dict) and ("ad:db" in feeds)),
+        "monitor": bool(isinstance(fleet, dict) and fleet.get("complete", False)),
+    }
+    rows = []
+    for svc in LIGHTS_SERVICES:
+        sid_key = svc["id"]
+        fv, fwhy = _feed_verdict(feeds, svc_feeds[sid_key], late_s, stale_s, now)
+        complete = area_complete[sid_key]
+        cells = {}
+        crit_n = warn_n = stale_n = ok_n = 0
+        for s in sites:
+            site_id = s["id"]
+            rel = [c for c in conds if (c.get("area") == sid_key or (sid_key == "monitor" and str(c.get("kind") or "").startswith("fleet")))
+                   and ((c.get("site") or "") == site_id or (not c.get("site") and _node_site(c.get("obj") or "", o) == site_id))]
+            crits = [c for c in rel if c.get("sev") == "crit"]
+            warns = [c for c in rel if c.get("sev") == "warn"]
+            if sid_key == "monitor" and not rel and site_id in fleet_sites:
+                fdowns = [r for r in fleet_sites[site_id] if r[18] == "down"]
+                fwarns = [r for r in fleet_sites[site_id] if r[18] == "warn"]
+                if fdowns:
+                    crits = [{"t": "%d node(s) down (%s)" % (len(fdowns), ", ".join(r[1] for r in fdowns[:3]))}]
+                elif fwarns:
+                    warns = [{"t": "%d node(s) warning (%s)" % (len(fwarns), ", ".join(r[1] for r in fwarns[:3]))}]
+            if crits:
+                st, text, detail = "crit", "%d crit" % len(crits), str(crits[0].get("t") or "")
+                crit_n += 1
+            elif warns:
+                st, text, detail = "warn", "%d warn" % len(warns), str(warns[0].get("t") or "")
+                warn_n += 1
+            elif fv != "ok" or not complete or any(c.get("last_known") for c in rel):
+                st, text, detail = "stale", "not read", (fwhy or "not read")
+                stale_n += 1
+            elif sid_key == "vmware" and vm_sites and site_id not in vm_sites:
+                st, text, detail = "off", "-", "no ESXi host at site"
+            else:
+                st, text, detail = "ok", "OK", "current"
+                ok_n += 1
+            cells[site_id] = {"state": st, "label": text, "detail": detail, "count": len(crits) + len(warns)}
+        row_state = "crit" if crit_n else "warn" if warn_n else "stale" if (stale_n or fv != "ok" or not complete) else ("ok" if ok_n else "stale")
+        rows.append({"id": sid_key, "name": svc["name"], "view": svc["view"], "state": row_state,
+                     "feed_state": fv, "why": fwhy, "cells": cells,
+                     "counts": {"crit": crit_n, "warn": warn_n, "stale": stale_n, "ok": ok_n}})
+    return {"services": rows, "sites": sites}
+
+
+def build_down_summary(result, fleet, health, now):
+    """1.144.0: Combine all currently down nodes + ESXi affected VMs for persistent ANCC 'Report nodes down (n)' button."""
+    esxi_hosts = ((result.get("cards") or {}).get("esxi") or {}).get("hosts") or []
+    esxi_by_name = {}
+    for h in esxi_hosts:
+        nm = str(h.get("name") or "").strip().casefold()
+        if nm:
+            esxi_by_name[nm] = h
+            esxi_by_name[nm.split(".", 1)[0]] = h
+    nodes_out, seen = [], set()
+    if isinstance(fleet, dict):
+        gnames = fleet.get("groups") or []
+        for r in (fleet.get("nodes") or []):
+            if not isinstance(r, (list, tuple)) or len(r) < 19 or "v" in str(r[12]) or r[18] != "down":
+                continue
+            name = str(r[1] or "")
+            key = name.strip().casefold()
+            short_key = key.split(".", 1)[0]
+            seen.add(key)
+            seen.add(short_key)
+            gi = r[0]
+            gname = gnames[gi][0] if isinstance(gi, int) and 0 <= gi < len(gnames) and gnames[gi][1] in ("g", "c") else ""
+            eh = esxi_by_name.get(key) or esxi_by_name.get(short_key)
+            vms = list(eh.get("vms") or []) if eh else []
+            nodes_out.append({
+                "name": name, "ip": str(r[2] or (eh.get("ip") if eh else "") or ""),
+                "svc": gname or (eh.get("svc") if eh else "") or "",
+                "site": (eh.get("site") if eh else "") or "",
+                "since": r[6] or (eh.get("since") if eh else None),
+                "kind": "esxi" if eh else "node",
+                "affected_vms": [{"name": v.get("name") or "", "power": v.get("power") or "",
+                                  "ha_restarted": bool(v.get("ha_restarted")), "ha_host": v.get("ha_host") or ""}
+                                 for v in vms],
+            })
+    for h in esxi_hosts:
+        name = str(h.get("name") or "")
+        key = name.strip().casefold()
+        if key in seen or key.split(".", 1)[0] in seen:
+            continue
+        seen.add(key)
+        seen.add(key.split(".", 1)[0])
+        vms = list(h.get("vms") or [])
+        nodes_out.append({
+            "name": name, "ip": str(h.get("ip") or ""), "svc": h.get("svc") or "ESXi",
+            "site": h.get("site") or "", "since": h.get("since"), "kind": "esxi",
+            "affected_vms": [{"name": v.get("name") or "", "power": v.get("power") or "",
+                              "ha_restarted": bool(v.get("ha_restarted")), "ha_host": v.get("ha_host") or ""}
+                             for v in vms],
+        })
+    for c in (result.get("conds") or []):
+        if not isinstance(c, dict) or c.get("end") is not None:
+            continue
+        cid = str(c.get("id") or "")
+        if cid.startswith("net:down:"):
+            name = str(c.get("obj") or cid)
+            key = name.strip().casefold()
+            if key not in seen and key.split(".", 1)[0] not in seen:
+                seen.add(key)
+                nodes_out.append({"name": name, "ip": "", "svc": "Network", "site": c.get("site") or "",
+                                  "since": c.get("start"), "kind": "node", "affected_vms": []})
+    total_vms = sum(len(n["affected_vms"]) for n in nodes_out)
+    return {"count": len(nodes_out), "vms_affected": total_vms, "nodes": nodes_out}
 
 
 # ---- 1.135.0: the areas in short, for the portal's looks (the Actions page's "Ops center" section) ---------------------------

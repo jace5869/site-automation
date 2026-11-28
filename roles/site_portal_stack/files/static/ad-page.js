@@ -223,7 +223,17 @@
                                     : d.runs_since >= n ? "OK all " + n + " runs" : "OK since " + hhmm(d.since_shown);
       const link = el("a", "", el("b", "", nameOf(m, d)));
       link.href = "#ad-dc-" + encodeURIComponent(id);
-      tr.append(el("td", "adp-dc", [link, why ? el("div", "adp-why", why) : null]), el("td", "nw adp-wide", d.site || "Site unknown"),
+      const discBtn = el("button", "ops-disc", [el("span", "ops-arr", "\u25b8"), String((d.problem_texts || []).length || 0) + " checks"]);
+      discBtn.type = "button";
+      discBtn.setAttribute("aria-expanded", "false");
+      discBtn.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        const openNow = panel.classList.toggle("open");
+        discBtn.setAttribute("aria-expanded", String(openNow));
+        const arr = discBtn.querySelector(".ops-arr");
+        if (arr) arr.textContent = openNow ? "\u25be" : "\u25b8";
+      });
+      tr.append(el("td", "adp-dc", [link, " ", discBtn, why ? el("div", "adp-why", why) : null]), el("td", "nw adp-wide", d.site || "Site unknown"),
                 el("td", "nw", staleJob(a) ? chip("unknown", "?") : chip(d.now, d.worst === "not polled" ? "not polled" : undefined)), el("td", "nw", since), el("td", "", strip),
                 el("td", "nw", [s ? ((a.sw.stale || a.down) && d.node_id != null ? chip("unknown", "? · " + s[0]) : chip(s[1] || "unknown", s[0])) : el("span", "muted", a.sw.on ? "not matched" : "not read"), sample]),
                 el("td", "adp-wide", why || el("span", "muted", "-")));
@@ -472,10 +482,31 @@
     last = now;
   }
 
+  function adOpsBar(a) {
+    const metaEl = document.getElementById("ops-subbar") || root;
+    const base = metaEl.getAttribute("data-ops-base");
+    if (!base) return null;
+    const tabs = el("div", "ops-subtabs");
+    if (metaEl.getAttribute("data-ops-netapp") === "1") {
+      const nt = el("a", "ops-subtab", "NetApp"); nt.href = base + "netapp"; tabs.appendChild(nt);
+    }
+    if (metaEl.getAttribute("data-ops-esxi") === "1") {
+      const es = el("a", "ops-subtab", "ESXi / VMware"); es.href = base + "esxi"; tabs.appendChild(es);
+    }
+    const adt = el("a", "ops-subtab on", "Active Directory"); adt.href = base + "ad"; adt.setAttribute("aria-current", "page");
+    tabs.appendChild(adt);
+    const db = (a && a.db) || {};
+    const fCls = (!db.on || db.stale || !db.model || !db.model.run) ? "ops-fresh stale" : db.model.run.old ? "ops-fresh warn" : "ops-fresh ok";
+    const fTxt = (!db.on || !db.model || !db.model.run) ? "Not read" : db.model.run.old ? "Old · " + db.model.run.age_min + " min" : "Live · current";
+    return el("div", "ops-bar", [tabs, el("div", "ops-meta", el("span", fCls, fTxt))]);
+  }
+
   // ---- the answer --------------------------------------------------------------------------------------------------------------
   function draw(a) {
     const db = a.db || {}, m = db.model;
     const parts = [];
+    const ob = adOpsBar(a);
+    if (ob) parts.push(ob);
     today = m && m.run && m.run.as_of ? String(m.run.as_of).slice(0, 10) : "";
     if (!db.on) {
       parts.push(note("warn", "The report database is off here: " + db.why + "."));

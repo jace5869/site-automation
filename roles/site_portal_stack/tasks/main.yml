@@ -757,6 +757,11 @@
     - {src: static/site-map.css, dest: static/site-map.css}
     - {src: static/my-access.js, dest: static/my-access.js}
     - {src: static/my-access.css, dest: static/my-access.css}
+    # 1.144.0: ANCC + Operations (ESXi / VMware backing match & shared Operations chrome)
+    - {src: ops_match.py, dest: ops_match.py}
+    - {src: static/ops-common.css, dest: static/ops-common.css}
+    - {src: static/esxi-page.js, dest: static/esxi-page.js}
+    - {src: static/esxi-page.css, dest: static/esxi-page.css}
   loop_control:
     label: "{{ item.dest }}"
   register: _portal_app_files
@@ -1293,6 +1298,9 @@
       PORTAL_WALL_TITLE: "{{ portal_wall_title | string | trim }}"
       PORTAL_WALL_PREVIEW: "{{ '1' if portal_wall_preview | bool else '0' }}"
       PORTAL_WALL_STYLE: "{{ portal_wall_style | default('cockpit') | string | lower | trim }}"    # 1.135.0
+      PORTAL_WALL_VIEW: "{{ portal_wall_view | default('lights') | string | lower | trim }}"        # 1.144.0
+      PORTAL_WALL_COCKPIT_SECONDS: "{{ portal_wall_cockpit_seconds | default(20) | int | string }}"  # 1.144.0
+      PORTAL_OPERATIONS: "{{ '1' if portal_operations | default(true) | bool else '0' }}"            # 1.144.0
       PORTAL_WALL_ENCLAVE: "{{ portal_wall_enclave | default('', true) | string | trim }}"
       PORTAL_WALL_AUTH_RETRY_SECONDS: "{{ (portal_wall_auth_retry_minutes | int * 60) | string }}"
       PORTAL_WALL_FEEDBACK: "{{ '1' if portal_wall_feedback | bool else '0' }}"
@@ -1320,6 +1328,7 @@
         volume_crit: "{{ portal_wall_volume_crit | float }}"
         vm_heartbeat: "{{ portal_wall_vm_heartbeat | bool }}"
         site_pattern: "{{ portal_wall_site_pattern | default('', true) }}"
+        cockpit_seconds: "{{ portal_wall_cockpit_seconds | default(20) | int }}"
         site_places: "{{ portal_wall_site_places | default({}, true) }}"
         netmap_sites: "{{ netmap_sites | default({}, true) }}"     # 1.131.0: the Map's places when portal_wall_site_places has none
       # 1.138.0: Network & AD health wall area, offline Site map, and read-only My access

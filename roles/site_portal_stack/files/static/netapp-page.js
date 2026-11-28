@@ -203,29 +203,90 @@
     if (c && c.closest("dialog") === dlg) { ev.preventDefault(); dlg.close(); }
   });
 
+  const naSel = new Set();
+  function naCopyCtx(m) {
+    const r = (m && m.run) || {};
+    return {site: "", report: "NetApp storage operations", dateTime: r.as_of || "", url: location.href};
+  }
+  function volToServer(v) {
+    const st = v.st || "unknown";
+    const lab = st === "critical" ? "Critical" : st === "warning" ? "Warning" : st === "ok" ? "OK" : "Not read";
+    const ub = (v.used_by || []).map((u) => u.datastore + " (" + u.protocol + ")").join(", ") || v.ds || "not matched";
+    const findings = st === "ok" ? [] : [{
+      sev: st, title: v.name + " (" + (v.pct == null ? "?" : fmt(Math.min(100, v.pct), 1)) + " % used, " + gb(v.free) + " GB free)",
+      evidence: "Aggregate: " + (v.aggr || "-") + " · Used by: " + ub,
+      whatToDo: v.x && v.x.length ? "Expand volume via Portal (NetApp - expand a volume)." : (v.off || "Check ONTAP aggregate and volume capacity.")
+    }];
+    return {host: v.name + " (" + (v.svm || "") + ")", ip: v.c || "", sev: st, statusLabel: lab,
+      worst: (v.pct == null ? "?" : fmt(Math.min(100, v.pct), 1)) + "% · " + gb(v.free) + " GB free",
+      summary: "Aggregate " + (v.aggr || "-") + " · Used by: " + ub, findings, totalFindings: findings.length, cappedCount: 0};
+  }
+
   // ---- Space runway
   function runway(m) {
     const o = m.run.opts || {};
     const all = m.volumes || [];
     const look = all.filter((v) => v.ds || v.st !== "ok" || v.pct >= (o.volume_warn_pct || 85) || (v.days != null && v.days <= (o.list_days || 90)));
     const q = query.trim().toLowerCase();
-    const vols = q ? all.filter((v) => (v.ds + " " + v.name + " " + v.svm + " " + v.aggr).toLowerCase().indexOf(q) >= 0) : showAll ? all : look;
+    const vols = q ? all.filter((v) => (v.ds + " " + v.name + " " + v.svm + " " + v.aggr + " " + (v.used_by || []).map((u) => u.datastore).join(" ")).toLowerCase().indexOf(q) >= 0) : showAll ? all : look;
     const vcWhy = !o.vmware ? "not read - attach the VMware vCenter credential to NetApp - refresh volume list"
       : o.vc_error ? "not read - vCenter: " + o.vc_error : "";
+    const opsBase = root.getAttribute("data-ops-base") || "/portal/";
+    const pc = window.SAPortalCopy && typeof window.SAPortalCopy.createSplitControl === "function" ? window.SAPortalCopy : null;
+    const copyBar = pc ? pc.createFeedbackBar() : null;
+    let copyAllSp = null, selCnt = null, selClr = null;
+    const syncSel = () => {
+      const picked = vols.filter((v) => naSel.has(v.k));
+      if (selCnt) { selCnt.textContent = picked.length + " selected"; selCnt.classList.toggle("has-sel", picked.length > 0); }
+      if (selClr) selClr.hidden = picked.length === 0;
+      if (copyAllSp && copyAllSp.setSelection) copyAllSp.setSelection(picked.length, vols.length, "volume");
+    };
     const row = (v) => {
       const ds = (n) => { const x = el("span", "nap-ds", n); x.title = n; return x; };          // one line; the full name on hover
-      return tr(v.st, [td("", chip(v.st)),
+      const ubs = v.used_by || [];
+      let ubCell;
+      if (ubs.length) {
+        ubCell = ubs.map((u) => el("div", "", [
+          el("a", "ops-link-badge", [el("span", "ops-proto", u.protocol || "NFS"), u.datastore], {href: opsBase + "esxi?ds=" + encodeURIComponent(u.datastore)}),
+          u.hosts && u.hosts.length ? sub(u.hosts.length + " host" + (u.hosts.length === 1 ? "" : "s")) : null
+        ]));
+      } else if (v.ds) {
+        ubCell = [
+          el("a", "ops-link-badge", [el("span", "ops-proto", v.lun ? "VMFS" : "NFS"), ds(v.ds)], {href: opsBase + "esxi?ds=" + encodeURIComponent(v.ds)}),
+          sub(v.kind + (v.lun ? (v.thick ? ", thick LUN" : ", thin LUN") : ""))
+        ];
+      } else {
+        const whyTxt = vcWhy || (v.used_by_state === "not read" ? "Not read (live vCenter/ONTAP unavailable)" : "not matched · no datastore on it");
+        ubCell = [el("span", "ops-grey", v.used_by_state === "not read" ? "not read" : "not matched"), sub(whyTxt), v.lun ? sub(v.thick ? "thick LUN" : "thin LUN") : null];
+      }
+      const cells = [];
+      let trCls = v.st;
+      if (pc) {
+        const cb = pc.createSelBox ? pc.createSelBox(v.name) : el("input", "srv-sel-cb");
+        cb.type = "checkbox";
+        cb.checked = naSel.has(v.k);
+        if (cb.checked) trCls += " srv-selected";
+        cb.addEventListener("change", () => {
+          if (cb.checked) naSel.add(v.k); else naSel.delete(v.k);
+          syncSel();
+        });
+        cells.push(td("dtab-sel", cb));
+      }
+      cells.push(
+        td("", chip(v.st)),
         td("", [el("b", "mono", v.name), sub(v.svm + " · " + v.c), sub((v.ds ? v.ds : "no datastore") + " · " + v.aggr, "nap-narrow")]),
-        td("nap-wide nap-dscol", v.ds ? [ds(v.ds), sub(v.kind + (v.lun ? (v.thick ? ", thick LUN" : ", thin LUN") : ""))]
-          : [el("span", "muted", vcWhy || "no datastore on it"), v.lun ? sub(v.thick ? "thick LUN" : "thin LUN") : null]),
+        td("nap-wide nap-dscol", ubCell),
         td("nap-wide mono", v.aggr),
-        (() => { const c = td("num", [v.pct == null ? "?" : fmt(Math.min(100, v.pct), 1), sub(v.src)]); if (v.pct > 100) c.title = fmt(v.pct, 1) + " % (more written than its size: ONTAP counts its metadata)"; return c; })(), td("num", gb(v.free)),
+        (() => { const c = td("num", [v.pct == null ? "?" : fmt(Math.min(100, v.pct), 1), sub(v.src)]); if (v.pct > 100) c.title = fmt(v.pct, 1) + " % (more written than its size: ONTAP counts its metadata)"; return c; })(),
+        td("num", gb(v.free)),
         (() => { const c = td("num", v.g == null ? el("span", "muted", "-") : (v.g > 0 ? "+" : "") + fmt(v.g, 1)); if (v.g == null && v.rate_why) c.title = v.rate_why; return c; })(),
-        expandCell(v)]);
+        expandCell(v)
+      );
+      return tr(trCls, cells);
     };
     // VMware datastores first, then the rest (the reader's order); a thin heading over each group when both are there
-    const onDs = vols.filter((v) => v.ds), others = vols.filter((v) => !v.ds);
-    const grp = (t) => { const th = el("th", "", t); th.colSpan = 8; th.scope = "colgroup"; return el("tr", "nap-grp", th); };
+    const onDs = vols.filter((v) => v.ds || (v.used_by && v.used_by.length)), others = vols.filter((v) => !v.ds && !(v.used_by && v.used_by.length));
+    const grp = (t) => { const th = el("th", "", t); th.colSpan = pc ? 9 : 8; th.scope = "colgroup"; return el("tr", "nap-grp", th); };
     const rows = onDs.length && others.length
       ? [grp("VMware datastores (" + onDs.length + ")")].concat(onDs.map(row), [grp("Other volumes and LUNs (" + others.length + ")")], others.map(row))
       : vols.map(row);
@@ -243,10 +304,29 @@
     const search = el("input", "nap-q");
     search.type = "search"; search.id = "nap-q"; search.value = query; search.placeholder = "Datastore, volume, SVM or aggregate";
     search.setAttribute("aria-label", "Find a datastore, volume, SVM or aggregate");
+    const tools = [search, toggle];
+    if (pc) {
+      selCnt = pc.createSelCount ? pc.createSelCount() : el("span", "srv-sel-count", "0 selected");
+      selClr = pc.createSelClear ? pc.createSelClear(() => { naSel.clear(); draw(); }) : el("button", "btn sm srv-sel-clear", "Clear");
+      copyAllSp = pc.createSplitControl({
+        cls: "pri", scope: "all", baseLabel: "Copy all shown", withCount: true, count: vols.length,
+        title: "Copy shown or selected NetApp volumes (text + picture)",
+        onCopy: (mode, btn, finish) => {
+          const picked = vols.filter((v) => naSel.has(v.k));
+          const list = (picked.length ? picked : vols).map(volToServer);
+          return pc.copyServers(list, mode, naCopyCtx(m), btn, copyBar).finally(finish);
+        }
+      });
+      tools.push(selCnt, selClr, copyAllSp);
+      syncSel();
+    }
+    const cols = [["Now"], ["Volume / LUN"], ["Used by (Datastore · Protocol)", "nap-wide"], ["Aggregate", "nap-wide"], ["Used %", "num"], ["Free GB", "num"],
+                  ["Growth GB/day", "num"], ["", "actcol"]];
+    if (pc) cols.unshift(["", "dtab-sel"]);
     return sec("runway", "Space runway", need + " LUNs or volumes, " + needA + " aggregates need a look", [
-      el("div", "ctrl", [el("p", "h3", "LUNs and volumes: VMware datastores first, each least free first"), el("div", "nap-tools", [search, toggle])]),
-      table([["Now"], ["Volume / LUN"], ["Datastore", "nap-wide"], ["Aggregate", "nap-wide"], ["Used %", "num"], ["Free GB", "num"],
-             ["Growth GB/day", "num"], ["", "actcol"]], rows, "nap-vols"),
+      el("div", "ctrl", [el("p", "h3", "LUNs and volumes: VMware datastores first, each least free first"), el("div", "nap-tools", tools)]),
+      copyBar,
+      table(cols, rows, "nap-vols"),
       el("p", "more-line", q ? vols.length + " of " + all.length + " match \u201c" + query.trim() + "\u201d." : more),
       vcWhy ? el("p", "more-line nap-nr", "Datastores " + vcWhy + ".") : null,
       el("p", "more-line", "A volume that holds a LUN is judged by its LUN: the datastore's own used space when vCenter was read, else the LUN's blocks written. " +
@@ -255,7 +335,7 @@
       table([["Now"], ["Aggregate"], ["Used %", "num"], ["Free TB", "num"], ["Size", "num nap-wide"], ["Growth GB/day", "num"]], aggrRows),
       el("p", "more-line", fmt(o.aggr_max_pct || 97) + " % is ontap_expand_aggr_max_pct: past it, the expand job refuses to grow a volume on that aggregate. " +
          "Growth: the slope of the points of the last " + fmt(o.growth_days || 7) + " days (ontap_live_growth_days), once they span " + fmt(o.min_hours || 6) + " h.")
-    ]);
+    ].filter(Boolean));
   }
 
   // ---- SnapMirror
@@ -362,10 +442,30 @@
     draw();
   }
 
+  function naOpsBar(d) {
+    const base = root.getAttribute("data-ops-base");
+    if (!base) return null;
+    const tabs = el("div", "ops-subtabs");
+    const naTab = el("a", "ops-subtab on", "NetApp"); naTab.href = base + "netapp"; naTab.setAttribute("aria-current", "page");
+    tabs.appendChild(naTab);
+    if (root.getAttribute("data-ops-esxi") === "1") {
+      const esTab = el("a", "ops-subtab", "ESXi / VMware"); esTab.href = base + "esxi"; tabs.appendChild(esTab);
+    }
+    if (root.getAttribute("data-ops-ad") === "1") {
+      const adTab = el("a", "ops-subtab", "Active Directory"); adTab.href = base + "ad"; tabs.appendChild(adTab);
+    }
+    const r = d && d.model && d.model.run ? d.model.run : null;
+    const fCls = !r ? "ops-fresh stale" : r.old || d.stale ? "ops-fresh warn" : "ops-fresh ok";
+    const fTxt = !r ? "Not read" : (r.old ? "Old · " + r.age_min + " min" : "Live · " + (r.as_of || "current"));
+    return el("div", "ops-bar", [tabs, el("div", "ops-meta", el("span", fCls, fTxt))]);
+  }
+
   function draw() {
     const d = last;
     if (!d) return;
     const kids = [];
+    const ob = naOpsBar(d);
+    if (ob) kids.push(ob);
     if (!d.model) {
       kids.push(el("p", "note" + (d.loading ? "" : " warn"), d.message || "Nothing to show."));
     } else {

@@ -1,0 +1,698 @@
+"""1.144.0: Live ESXi / VMware <-> NetApp ONTAP datastore-to-volume/LUN matching and Operations ESXi model.
+Reads strictly from the portal's live collector view, wall_model, and NetappLive.shown_model.
+Missing or stale data is always grey 'not read' (severity 'unknown'), never green.
+Standard library only."""
+import datetime
+import re
+
+NETAPP_NAA = "naa.600a0980"
+SEV_RANK = {"critical": 0, "warning": 1, "unknown": 2, "ok": 3}
+
+ERRORS = {
+    "SA-ANCC-01": ("Wall model unavailable", "The ops-center wall collector or model could not be read."),
+    "SA-ANCC-02": ("Network map feed unavailable", "SolarWinds network map data is disabled, missing, or not yet read."),
+    "SA-OPS-01": ("vCenter live inventory not read", "No current vCenter collector feed is available; ESXi hosts and datastores stay grey."),
+    "SA-OPS-02": ("ONTAP live inventory not read", "No current ONTAP collector feed is available; datastore backing stays unmatched."),
+    "SA-OPS-03": ("Datastore not matched to NetApp", "No NFS LIF+junction or VMFS naa.600a0980+serial match was found."),
+    "SA-OPS-04": ("Expand disabled", "Expand... is greyed out because the volume is unmatched, over aggregate cap, not offered, or lacks run access."),
+}
+
+
+def coded_error(code, cause=""):
+    """Return a short coded error dict with explicit Cause line."""
+    title, default_cause = ERRORS.get(code, ("Operations check failed", "Unknown error"))
+    c = str(cause or default_cause).strip()
+    return {"code": code, "title": title, "cause": c, "text": "%s: %s. Cause: %s" % (code, title, c)}
+
+
+def serial_to_naa(serial):
+    """ONTAP LUN serial_number -> lowercase naa.600a0980 + ASCII hex."""
+    s = str(serial or "").strip()
+    if not s:
+        return ""
+    return (NETAPP_NAA + s.encode("ascii", "replace").hex()).lower()
+
+
+def naa_to_serial(naa_id):
+    """naa.600a0980... -> decoded ASCII serial number, or '' for non-NetApp / invalid NAA."""
+    n = str(naa_id or "").strip().lower()
+    if not n.startswith(NETAPP_NAA):
+        return ""
+    hex_part = n[len(NETAPP_NAA):]
+    if not hex_part or len(hex_part) % 2 != 0:
+        return ""
+    try:
+        return bytes.fromhex(hex_part).decode("ascii")
+    except (ValueError, UnicodeDecodeError):
+        return ""
+
+
+def norm_path(path):
+    """Normalize an NFS export or ONTAP junction path for exact comparison."""
+    p = str(path or "").strip()
+    if not p:
+        return ""
+    p = re.sub(r"/+", "/", p)
+    if not p.startswith("/"):
+        p = "/" + p
+    if len(p) > 1:
+        p = p.rstrip("/")
+    return p
+
+
+def _host_tokens(hosts, resolve=None):
+    tokens = set()
+    raw = [str(h or "").strip() for h in (hosts or ()) if str(h or "").strip()]
+    for h in raw:
+        tokens.add(h.lower())
+    if resolve is not None and raw:
+        try:
+            for resolved in resolve(raw) or ():
+                rs = str(resolved or "").strip().lower()
+                if rs:
+                    tokens.add(rs)
+        except Exception:  # pylint: disable=broad-except
+            pass
+    return tokens
+
+
+def _protocol_label(ds_type, is_san):
+    t = str(ds_type or "").strip().upper()
+    if not is_san:
+        if "41" in t or "4.1" in t:
+            return "NFS 4.1"
+        if "4" in t:
+            return "NFS 4"
+        return "NFS"
+    return "VMFS"
+
+
+def _lif_index(ontap_lifs):
+    """Build (cluster, svm) -> [ip] and svm -> [ip] indexes from ONTAP LIF records."""
+    by_cl_svm = {}
+    by_svm = {}
+    for item in ontap_lifs or ():
+        if not isinstance(item, dict):
+            continue
+        svm = str(item.get("svm") or "").strip()
+        ip = str(item.get("ip") or item.get("address") or "").strip()
+        cl = str(item.get("cluster") or "").strip()
+        if not svm or not ip:
+            continue
+        by_svm.setdefault(svm, []).append(ip)
+        if cl:
+            by_cl_svm.setdefault((cl, svm), []).append(ip)
+    return by_cl_svm, by_svm
+
+
+def match_datastore(ds, ontap_volumes, ontap_luns, ontap_lifs, resolve=None):
+    """Match one vCenter datastore dict against live ONTAP volumes, LUNs, and SVM data LIFs.
+    NFS: datastore NFS server+path vs SVM data LIF + volume junction path.
+    VMFS: datastore extent naa.600a0980 + decoded LUN serial vs ONTAP LUN serial_number.
+    Returns {matched: True, ...} or {matched: False, reason: '...'}."""
+    ds_type = str(ds.get("type") or "").strip()
+    ds_tl = ds_type.lower()
+    nas_hosts = [str(h or "").strip() for h in (ds.get("nas_hosts") or ()) if str(h or "").strip()]
+    nas_path = norm_path(ds.get("nas_path") or "")
+    extents = [str(x or "").strip().lower() for x in (ds.get("vmfs_extents") or ()) if str(x or "").strip()]
+
+    is_nfs = ds_tl.startswith("nfs") or (not ds_tl.startswith("vmfs") and bool(nas_hosts or nas_path))
+    is_vmfs = ds_tl.startswith("vmfs") or (not is_nfs and bool(extents))
+
+    if is_nfs:
+        if not nas_hosts or not nas_path:
+            return {"matched": False, "reason": "NFS server or export path not read from vCenter"}
+        if ontap_volumes is None:
+            return {"matched": False, "reason": "ONTAP volumes not read"}
+        if ontap_lifs is None:
+            return {"matched": False, "reason": "SVM data LIFs not read from ONTAP"}
+        by_cl_svm, by_svm = _lif_index(ontap_lifs)
+        if not by_svm:
+            return {"matched": False, "reason": "SVM data LIFs not read from ONTAP"}
+
+        j_hits = []
+        for v in ontap_volumes:
+            if not isinstance(v, dict):
+                continue
+            if v.get("is_svm_root") is True or v.get("is_node_root") is True:
+                continue
+            jp = norm_path(v.get("junction") or v.get("nas_path") or "")
+            if jp and jp == nas_path:
+                j_hits.append(v)
+        if not j_hits:
+            return {"matched": False, "reason": "No ONTAP volume matches junction path %s" % nas_path}
+
+        host_tokens = _host_tokens(nas_hosts, resolve=resolve)
+        matched = []
+        for v in j_hits:
+            cl = str(v.get("cluster") or "").strip()
+            svm = str(v.get("svm") or "").strip()
+            lifs = by_cl_svm.get((cl, svm)) if (cl and (cl, svm) in by_cl_svm) else by_svm.get(svm, [])
+            hit_ip = next((ip for ip in lifs if ip.lower() in host_tokens), "")
+            if hit_ip:
+                matched.append((v, hit_ip))
+        if not matched:
+            return {"matched": False, "reason": "NFS server %s does not match any SVM data LIF" % ", ".join(nas_hosts[:2])}
+        # Deduplicate by (cluster, svm, volume)
+        uniq = {}
+        for v, hit_ip in matched:
+            vname = str(v.get("volume") or v.get("name") or "")
+            key = (str(v.get("cluster") or ""), str(v.get("svm") or ""), vname)
+            uniq.setdefault(key, (v, hit_ip))
+        if len(uniq) > 1:
+            return {"matched": False, "reason": "Ambiguous NFS match (multiple volumes)"}
+        v, hit_ip = next(iter(uniq.values()))
+        vname = str(v.get("volume") or v.get("name") or "")
+        return {
+            "matched": True,
+            "protocol": _protocol_label(ds_type, False),
+            "is_san": False,
+            "cluster": str(v.get("cluster") or ""),
+            "address": str(v.get("address") or ""),
+            "svm": str(v.get("svm") or ""),
+            "volume": vname,
+            "lun": "",
+            "aggr": str(v.get("aggr") or ""),
+            "proof": "LIF %s + %s" % (hit_ip, nas_path),
+        }
+
+    if is_vmfs:
+        if not extents:
+            return {"matched": False, "reason": "VMFS extent NAA not read from vCenter"}
+        netapp_ext = [e for e in extents if e.startswith(NETAPP_NAA)]
+        if not netapp_ext:
+            return {"matched": False, "reason": "Local or non-NetApp extent (non-NetApp NAA prefix)"}
+        if ontap_luns is None:
+            return {"matched": False, "reason": "ONTAP LUNs not read"}
+        lun_by_naa = {}
+        for l_ in ontap_luns:
+            if not isinstance(l_, dict):
+                continue
+            naa = str(l_.get("naa") or serial_to_naa(l_.get("serial")) or "").strip().lower()
+            if naa:
+                lun_by_naa.setdefault(naa, []).append(l_)
+        hits = []
+        for ext in netapp_ext:
+            for l_ in lun_by_naa.get(ext, ()):
+                hits.append((ext, l_))
+        if not hits:
+            ser = naa_to_serial(netapp_ext[0])
+            return {"matched": False, "reason": "No ONTAP LUN matches extent serial %s" % (ser or netapp_ext[0])}
+        uniq = {}
+        for ext, l_ in hits:
+            lname = str(l_.get("lun") or l_.get("name") or "").rsplit("/", 1)[-1]
+            key = (str(l_.get("cluster") or ""), str(l_.get("svm") or ""), str(l_.get("volume") or ""), lname)
+            uniq.setdefault(key, (ext, l_, lname))
+        if len(uniq) > 1:
+            return {"matched": False, "reason": "Multi-extent VMFS spans multiple LUNs"}
+        ext, l_, lname = next(iter(uniq.values()))
+        ser = str(l_.get("serial") or naa_to_serial(ext) or "")
+        return {
+            "matched": True,
+            "protocol": "VMFS",
+            "is_san": True,
+            "cluster": str(l_.get("cluster") or ""),
+            "address": str(l_.get("address") or ""),
+            "svm": str(l_.get("svm") or ""),
+            "volume": str(l_.get("volume") or ""),
+            "lun": lname,
+            "aggr": str(l_.get("aggr") or ""),
+            "proof": "serial %s" % (ser or ext),
+        }
+
+    return {"matched": False, "reason": "Unsupported datastore type (%s) or backing not read" % (ds_type or "unknown")}
+
+
+def match_all(vc_datastores, ontap_volumes, ontap_luns, ontap_lifs, resolve=None):
+    """Match all datastores against live ONTAP inventories.
+    Returns (ds_to_backing, vol_to_ds)."""
+    ds_to_backing = {}
+    vol_to_ds = {}
+    for ds in vc_datastores or ():
+        if not isinstance(ds, dict) or not ds.get("name"):
+            continue
+        name = str(ds["name"])
+        vc = str(ds.get("vc") or "")
+        res = match_datastore(ds, ontap_volumes, ontap_luns, ontap_lifs, resolve=resolve)
+        ds_to_backing[name] = res
+        if vc:
+            ds_to_backing[(vc, name)] = res
+        if res.get("matched"):
+            entry = {
+                "ds": name,
+                "vc": vc,
+                "protocol": res["protocol"],
+                "is_san": res["is_san"],
+                "hosts": list(ds.get("hosts") or []),
+                "proof": res["proof"],
+            }
+            for k in (
+                (res["cluster"], res["svm"], res["volume"], res["lun"]),
+                (res["svm"], res["volume"], res["lun"]),
+            ):
+                vol_to_ds.setdefault(k, entry)
+    return ds_to_backing, vol_to_ds
+
+
+def collect_ontap_from_view(view):
+    """Extract live ONTAP volumes, LUNs, LIFs, aggregates, and feed status from collector view."""
+    sources = (view or {}).get("sources") or {}
+    on_srcs = [dict(s, key=k) for k, s in sources.items() if isinstance(s, dict) and s.get("kind") == "ontap"]
+    if not on_srcs:
+        return None, None, None, {}, {"configured": False, "any_ok": False, "unread": []}
+    vols, luns, lifs = [], [], []
+    aggr_pct = {}
+    any_vols = any_luns = any_lifs = False
+    unread = []
+    for src in on_srcs:
+        addr = str(src.get("name") or "")
+        snap = src.get("snap") if isinstance(src.get("snap"), dict) else None
+        if src.get("state") != "ok" or not snap:
+            unread.append("ONTAP %s: %s" % (addr, src.get("why") or "not read"))
+            continue
+        cl = str(snap.get("cluster") or addr)
+        for a in snap.get("aggrs") or ():
+            if not isinstance(a, dict) or not a.get("name"):
+                continue
+            sz, used = a.get("size"), a.get("used")
+            if isinstance(sz, (int, float)) and sz > 0 and isinstance(used, (int, float)) and used >= 0:
+                pct = round(100.0 * float(used) / float(sz), 1)
+                aggr_pct[(cl, a["name"])] = pct
+                aggr_pct[a["name"]] = pct
+        if isinstance(snap.get("volumes"), list):
+            any_vols = True
+            for v in snap["volumes"]:
+                if isinstance(v, dict):
+                    vols.append(dict(v, cluster=cl, address=addr, volume=v.get("name") or ""))
+        if isinstance(snap.get("luns"), list):
+            any_luns = True
+            for l_ in snap["luns"]:
+                if isinstance(l_, dict):
+                    luns.append(dict(l_, cluster=cl, address=addr))
+        if isinstance(snap.get("interfaces"), list):
+            any_lifs = True
+            for i in snap["interfaces"]:
+                if isinstance(i, dict):
+                    lifs.append(dict(i, cluster=cl, address=addr))
+    return (
+        vols if any_vols else None,
+        luns if any_luns else None,
+        lifs if any_lifs else None,
+        aggr_pct,
+        {"configured": True, "any_ok": any_vols or any_luns, "unread": unread},
+    )
+
+
+def _fmt_cap(b):
+    if b is None or not isinstance(b, (int, float)):
+        return "—"
+    gb = float(b) / (1024 ** 3)
+    if gb >= 1024:
+        return "%.1f TB" % (gb / 1024.0)
+    return "%d GB" % int(round(gb))
+
+
+def _fmt_utc(ts, zone="UTC"):
+    if ts is None:
+        return "Not read"
+    try:
+        dt = datetime.datetime.fromtimestamp(float(ts), datetime.timezone.utc)
+        return dt.strftime("%H:%M:%S UTC")
+    except (OSError, OverflowError, ValueError):
+        return "Not read"
+
+
+def _fmt_age(sec):
+    if sec is None:
+        return "not read"
+    s = max(0, int(round(sec)))
+    if s < 60:
+        return "%ds ago" % s
+    if s < 3600:
+        return "%dm ago" % (s // 60)
+    return "%dh %dm ago" % (s // 3600, (s % 3600) // 60)
+
+
+def _site_of(name, pattern=""):
+    try:
+        rx = re.compile(str(pattern or "").strip() or r"^([A-Za-z]{4}[0-9]{2})")
+    except re.error:
+        rx = re.compile(r"^([A-Za-z]{4}[0-9]{2})")
+    m = rx.search(str(name or ""))
+    return m.group(1).upper() if m and m.groups() and m.group(1) else ""
+
+
+def _build_nal_indexes(nal_shown):
+    """Index NetappLive.shown_model volumes and aggregates for Expand... lookup."""
+    by_vol = {}
+    by_lun = {}
+    aggrs = {}
+    aggr_max_pct = 97.0
+    if not isinstance(nal_shown, dict):
+        return by_vol, by_lun, aggrs, aggr_max_pct
+    opts = ((nal_shown.get("run") or {}).get("opts") or {})
+    if opts.get("aggr_max_pct") is not None:
+        try:
+            aggr_max_pct = float(opts["aggr_max_pct"])
+        except (TypeError, ValueError):
+            pass
+    for a in nal_shown.get("aggrs") or ():
+        if isinstance(a, dict) and a.get("a"):
+            aggrs[(str(a.get("c") or ""), str(a["a"]))] = a
+            aggrs[str(a["a"])] = a
+    for v in nal_shown.get("volumes") or ():
+        if not isinstance(v, dict):
+            continue
+        svm = str(v.get("svm") or "")
+        vol = str(v.get("v") or "")
+        lun = str(v.get("lun") or "").rsplit("/", 1)[-1]
+        cl = str(v.get("c") or "")
+        if lun:
+            by_lun[(cl, svm, vol, lun)] = v
+            by_lun[(svm, vol, lun)] = v
+        else:
+            by_vol[(cl, svm, vol)] = v
+            by_vol[(svm, vol)] = v
+    return by_vol, by_lun, aggrs, aggr_max_pct
+
+
+def _expand_for_match(backing, nal_by_vol, nal_by_lun, nal_aggrs, live_aggr_pct, aggr_max_pct, nal_msg="", expand_meta=None):
+    """Compute Expand... button state for a matched or unmatched datastore."""
+    if not backing or not backing.get("matched"):
+        return {"enabled": False, "href": "", "why": "Not matched: %s" % ((backing or {}).get("reason") or "no NetApp match")}
+
+    svm = backing["svm"]
+    vol = backing["volume"]
+    lun = backing.get("lun") or ""
+    cl = backing.get("cluster") or ""
+    aggr = backing.get("aggr") or ""
+
+    # Check aggregate limit from live ONTAP first, then NetApp DB run
+    ag_pct = live_aggr_pct.get((cl, aggr))
+    if ag_pct is None:
+        ag_pct = live_aggr_pct.get(aggr)
+    nal_ag = nal_aggrs.get((cl, aggr)) or nal_aggrs.get(aggr)
+    if ag_pct is None and nal_ag is not None:
+        ag_pct = nal_ag.get("pct")
+    if ag_pct is not None and float(ag_pct) > aggr_max_pct:
+        return {
+            "enabled": False, "href": "",
+            "why": "Aggregate %s at %.1f%% (> %g%% limit)" % (aggr, float(ag_pct), aggr_max_pct),
+        }
+
+    nal_v = (
+        (nal_by_lun.get((cl, svm, vol, lun)) or nal_by_lun.get((svm, vol, lun))) if lun
+        else (nal_by_vol.get((cl, svm, vol)) or nal_by_vol.get((svm, vol)))
+    )
+    if nal_v is None:
+        why = nal_msg or "Volume not in latest NetApp - refresh volume list run"
+        if isinstance(expand_meta, dict) and expand_meta.get("why") and not expand_meta.get("on"):
+            why = expand_meta["why"]
+        return {"enabled": False, "href": "", "why": why}
+
+    xs = nal_v.get("x") or []
+    if xs and isinstance(xs[0], dict) and xs[0].get("href"):
+        return {"enabled": True, "href": xs[0]["href"], "why": ""}
+    return {"enabled": False, "href": "", "why": nal_v.get("off") or "Not offered for expansion"}
+
+
+def build_esxi_operations(view, wall_m, nal_shown, opts, now, zone="UTC", enclave="", expand_meta=None, nal_msg=""):
+    """Build the live /api/operations/esxi JSON document from live vCenter + ONTAP + NetApp DB."""
+    o = opts or {}
+    ds_warn = float(o.get("ds_warn", 85.0))
+    ds_crit = float(o.get("ds_crit", 95.0))
+    stale_s = float(o.get("stale", 600))
+    site_pat = str(o.get("site_pattern") or "")
+
+    sources = (view or {}).get("sources") or {}
+    vc_srcs = sorted([dict(s, key=k) for k, s in sources.items() if isinstance(s, dict) and s.get("kind") == "vcenter"],
+                     key=lambda s: str(s.get("name") or ""))
+
+    on_vols, on_luns, on_lifs, live_aggr_pct, on_status = collect_ontap_from_view(view)
+    nal_by_vol, nal_by_lun, nal_aggrs, aggr_max_pct = _build_nal_indexes(nal_shown)
+
+    # Index wall_m alerts/conditions/esxi outage data
+    esxi_card = ((wall_m or {}).get("cards") or {}).get("esxi") or {}
+    conds_by_host = {}
+    for c in (wall_m or {}).get("conds") or ():
+        if not isinstance(c, dict) or c.get("end") is not None:
+            continue
+        hn = str(c.get("host") or "").strip()
+        if hn:
+            conds_by_host.setdefault(hn, []).append(c)
+
+    feeds_out = []
+    errors = []
+    hosts_out = []
+    all_ds_objs = []
+    vc_ages = []
+
+    if not vc_srcs:
+        errors.append(coded_error("SA-OPS-01", "vCenter credential not configured or collector not running"))
+
+    for src in vc_srcs:
+        vc_name = str(src.get("name") or "")
+        at = src.get("at")
+        age = max(0, int(now - float(at))) if at is not None else None
+        if age is not None:
+            vc_ages.append(age)
+        fresh = "stale" if (src.get("state") != "ok" or not src.get("snap") or age is None or age > stale_s) else "ok"
+        feeds_out.append({
+            "name": vc_name, "kind": "vcenter", "state": src.get("state") or "never",
+            "fresh": fresh, "asof": at, "age": age, "age_text": _fmt_age(age),
+            "why": src.get("why") or "",
+        })
+        snap = src.get("snap") if isinstance(src.get("snap"), dict) else None
+        if src.get("state") != "ok" or not snap:
+            why = src.get("why") or "collector has not answered yet"
+            errors.append(coded_error("SA-OPS-01", "vCenter %s %s" % (vc_name, why)))
+            # Unknown placeholder host row so missing feed stays visibly grey, never hidden/green
+            hosts_out.append({
+                "id": "vc:" + vc_name, "name": vc_name, "vc": vc_name, "cluster": "Not read",
+                "site": _site_of(vc_name, site_pat), "ip": "", "version": "Not read",
+                "sev": "unknown", "cpu": "Not read", "mem": "Not read",
+                "vm_summary": "Not read", "alarm_summary": "Not read",
+                "checked": _fmt_age(age), "checked_utc": _fmt_utc(at, zone),
+                "worst": "Not read: vCenter %s (%s)" % (vc_name, why),
+                "not_read_reason": "SA-OPS-01: %s. Cause: %s" % ("vCenter not read", why),
+                "datastores": [],
+                "alarms": [{"sev": "unknown", "title": "vCenter telemetry not read (%s)" % vc_name,
+                            "since": _fmt_utc(at, zone), "what_to_do": "Check vCenter connectivity and credentials; wait for a fresh poll."}],
+            })
+            continue
+
+        ds_by_name = {str(d.get("name") or ""): dict(d, vc=vc_name) for d in snap.get("datastores") or () if isinstance(d, dict) and d.get("name")}
+        vm_by_name = {str(v.get("name") or ""): v for v in snap.get("vms") or () if isinstance(v, dict) and v.get("name")}
+        ds_backing, _ = match_all(list(ds_by_name.values()), on_vols, on_luns, on_lifs)
+
+        for d in ds_by_name.values():
+            all_ds_objs.append((d, ds_backing.get(d["name"])))
+
+        # Map down hosts' affected VMs from esxi_card if available
+        outage_vms_by_host = {}
+        for eh in esxi_card.get("hosts") or ():
+            if isinstance(eh, dict) and eh.get("name"):
+                outage_vms_by_host[eh["name"]] = eh
+
+        for h in snap.get("hosts") or ():
+            if not isinstance(h, dict) or not h.get("name"):
+                continue
+            hname = str(h["name"])
+            state = str(h.get("state") or "")
+            maint = bool(h.get("maint"))
+            disconnected = state in ("notResponding", "disconnected")
+            cpu_pct = h.get("cpu_pct")
+            mem_pct = h.get("mem_pct")
+            h_conds = conds_by_host.get(hname, [])
+            alarms = []
+            for c in h_conds:
+                alarms.append({
+                    "sev": "critical" if c.get("sev") == "crit" else "warning" if c.get("sev") == "warn" else "unknown",
+                    "title": c.get("t") or c.get("kind") or "Wall condition",
+                    "since": _fmt_utc(c.get("start"), zone),
+                    "what_to_do": c.get("check") or "Inspect host in vSphere Client.",
+                })
+            for trg in h.get("triggered") or ():
+                if isinstance(trg, (list, tuple)) and len(trg) >= 2:
+                    aname, acol = trg[0] or "Triggered alarm", str(trg[1] or "")
+                    if not any(aname.lower() in a["title"].lower() for a in alarms):
+                        alarms.append({
+                            "sev": "critical" if acol == "red" else "warning" if acol == "yellow" else "unknown",
+                            "title": aname,
+                            "since": _fmt_utc(at, zone),
+                            "what_to_do": "Check triggered alarm '%s' on %s in vSphere Client." % (aname, hname),
+                        })
+
+            ds_rows = []
+            total_vms = 0
+            down_vms = 0
+            ha_vms = 0
+            for dname in h.get("datastores") or ():
+                d = ds_by_name.get(dname)
+                if not d:
+                    continue
+                cap, free = d.get("capacity"), d.get("free")
+                used_pct = round(100.0 * float(cap - free) / float(cap), 1) if (isinstance(cap, (int, float)) and cap > 0 and isinstance(free, (int, float)) and free >= 0) else None
+                acc = d.get("accessible")
+                if fresh == "stale" or used_pct is None:
+                    dsev = "unknown"
+                elif acc is False or used_pct >= ds_crit:
+                    dsev = "critical"
+                elif used_pct >= ds_warn:
+                    dsev = "warning"
+                else:
+                    dsev = "ok"
+
+                backing = ds_backing.get(dname) or {"matched": False, "reason": "Not matched"}
+                exp = _expand_for_match(backing, nal_by_vol, nal_by_lun, nal_aggrs, live_aggr_pct, aggr_max_pct, nal_msg=nal_msg, expand_meta=expand_meta)
+                if backing.get("matched"):
+                    ag = backing.get("aggr") or ""
+                    ag_p = live_aggr_pct.get((backing.get("cluster") or "", ag)) or live_aggr_pct.get(ag)
+                    if ag_p is not None:
+                        backing = dict(backing, aggr_pct=ag_p)
+
+                vm_rows = []
+                for vname in d.get("vm_names") or ():
+                    vm = vm_by_name.get(vname)
+                    if not vm or vm.get("template") or vm.get("vcls"):
+                        continue
+                    total_vms += 1
+                    vconn = str(vm.get("conn") or "")
+                    vpow = str(vm.get("power") or "")
+                    hb = str(vm.get("heartbeat") or "")
+                    if vconn in ("disconnected", "inaccessible", "orphaned") or (vpow == "poweredOn" and hb == "red"):
+                        vsev = "critical"
+                        down_vms += 1
+                    elif hb == "yellow":
+                        vsev = "warning"
+                    else:
+                        vsev = "ok"
+                    ha_str = "HA protected" if vm.get("das_protected") else "Not HA protected"
+                    if vm.get("failover"):
+                        ha_str = "HA failover in progress"
+                        ha_vms += 1
+                    state_str = "%s · %s" % (vpow or "unknown", vconn or "unknown")
+                    if hb:
+                        state_str += " · HB %s" % hb
+                    sizing = []
+                    if vm.get("vcpu") is not None:
+                        sizing.append("%s vCPU" % vm["vcpu"])
+                    if vm.get("mem_mb") is not None:
+                        sizing.append("%s GB" % max(1, int(round(float(vm["mem_mb"]) / 1024.0))))
+                    vm_rows.append({
+                        "name": vname, "sev": vsev, "state": state_str, "ha": ha_str,
+                        "sizing": " · ".join(sizing) or "—",
+                    })
+                vm_rows.sort(key=lambda x: (SEV_RANK.get(x["sev"], 9), x["name"].casefold()))
+
+                mount_str = (
+                    ("%s:%s" % (", ".join(d.get("nas_hosts") or ()), d.get("nas_path") or ""))
+                    if (d.get("nas_hosts") or d.get("nas_path"))
+                    else (", ".join(d.get("vmfs_extents") or ()) or "—")
+                )
+                ds_rows.append({
+                    "name": dname,
+                    "type": d.get("type") or "—",
+                    "mount_or_extent": mount_str,
+                    "pct": used_pct,
+                    "warn": ds_warn,
+                    "crit": ds_crit,
+                    "free": _fmt_cap(free),
+                    "cap": _fmt_cap(cap),
+                    "sev": dsev,
+                    "accessible": acc,
+                    "backed_by": backing,
+                    "expand": exp,
+                    "vms": vm_rows,
+                })
+            ds_rows.sort(key=lambda x: (SEV_RANK.get(x["sev"], 9), -(x["pct"] if x["pct"] is not None else -1), x["name"].casefold()))
+
+            if fresh == "stale":
+                hsev = "unknown"
+            elif disconnected or any(a["sev"] == "critical" for a in alarms) or any(d["sev"] == "critical" for d in ds_rows):
+                hsev = "critical"
+            elif maint or any(a["sev"] == "warning" for a in alarms) or any(d["sev"] == "warning" for d in ds_rows) or (cpu_pct is not None and cpu_pct >= 90) or (mem_pct is not None and mem_pct >= 90):
+                hsev = "warning"
+            else:
+                hsev = "ok"
+
+            worst_parts = []
+            if fresh == "stale":
+                worst_parts.append("vCenter data stale (%s)" % _fmt_age(age))
+            elif disconnected:
+                worst_parts.append("Host %s" % state)
+            elif maint:
+                worst_parts.append("In maintenance mode")
+            for d in ds_rows:
+                if d["sev"] in ("critical", "warning"):
+                    worst_parts.append("%s %.1f%%" % (d["name"], d["pct"]) if d["pct"] is not None else "%s inaccessible" % d["name"])
+                    break
+            if not worst_parts and alarms:
+                worst_parts.append(alarms[0]["title"])
+            if not worst_parts:
+                worst_parts.append("Connected · %s CPU · %s Mem · 0 alarms" % (
+                    ("%.0f%%" % cpu_pct) if cpu_pct is not None else "—",
+                    ("%.0f%%" % mem_pct) if mem_pct is not None else "—",
+                ))
+
+            eh_out = outage_vms_by_host.get(hname) or {}
+            hosts_out.append({
+                "id": "%s:%s" % (vc_name, hname),
+                "name": hname,
+                "vc": vc_name,
+                "cluster": h.get("cluster") or "—",
+                "site": _site_of(h.get("cluster") or hname, site_pat),
+                "ip": eh_out.get("ip") or "",
+                "version": h.get("version") or "ESXi",
+                "sev": hsev,
+                "cpu": ("%.0f%%" % cpu_pct) if cpu_pct is not None else "—",
+                "mem": ("%.0f%%" % mem_pct) if mem_pct is not None else "—",
+                "vm_summary": "%d (%d impacted)" % (total_vms, down_vms) if down_vms else "%d up" % total_vms,
+                "alarm_summary": "%d" % len(alarms),
+                "checked": _fmt_age(age),
+                "checked_utc": _fmt_utc(at, zone),
+                "worst": "; ".join(worst_parts),
+                "datastores": ds_rows,
+                "alarms": alarms,
+            })
+
+    hosts_out.sort(key=lambda x: (SEV_RANK.get(x["sev"], 9), x["name"].casefold()))
+
+    if on_status["configured"] and not on_status["any_ok"]:
+        errors.append(coded_error("SA-OPS-02", "; ".join(on_status["unread"][:2]) or "No ONTAP cluster responded"))
+
+    # Deduplicated datastore counts for At a glance
+    uniq_ds = {}
+    for d, b in all_ds_objs:
+        uniq_ds.setdefault((d.get("vc") or "", d["name"]), (d, b))
+    ds_matched = sum(1 for _, b in uniq_ds.values() if b and b.get("matched"))
+    ds_crit_n = sum(1 for h in hosts_out for d in h["datastores"] if d["sev"] == "critical")
+    ds_warn_n = sum(1 for h in hosts_out for d in h["datastores"] if d["sev"] == "warning")
+    ds_expandable = sum(1 for h in hosts_out for d in h["datastores"] if (d.get("expand") or {}).get("enabled"))
+
+    return {
+        "now": now,
+        "as_of": _fmt_utc(now, zone),
+        "enclave": enclave,
+        "zone": zone,
+        "aggr_max_pct": aggr_max_pct,
+        "ds_warn": ds_warn,
+        "ds_crit": ds_crit,
+        "feeds": feeds_out,
+        "errors": errors,
+        "summary": {
+            "hosts_total": len(hosts_out),
+            "hosts_ok": sum(1 for h in hosts_out if h["sev"] == "ok"),
+            "hosts_crit": sum(1 for h in hosts_out if h["sev"] == "critical"),
+            "hosts_warn": sum(1 for h in hosts_out if h["sev"] == "warning"),
+            "hosts_unknown": sum(1 for h in hosts_out if h["sev"] == "unknown"),
+            "ds_total": len(uniq_ds),
+            "ds_matched": ds_matched,
+            "ds_unmatched": len(uniq_ds) - ds_matched,
+            "ds_crit": ds_crit_n,
+            "ds_warn": ds_warn_n,
+            "ds_expandable": ds_expandable,
+        },
+        "hosts": hosts_out,
+        "expand": expand_meta or {},
+    }
