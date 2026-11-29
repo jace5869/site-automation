@@ -1,6 +1,6 @@
 {#- A report as an email, in HTML that Outlook shows as intended: tables for the layout, every style
-    inline (a wide table's narrow-window rules: a <style> block, 1.55.0), no scripts; the only picture is the
-    site's logo (report_logo_file), attached to the email (cid:). Input: _report (see
+    inline (a wide table's narrow-window rules: a <style> block, 1.55.0), no scripts. The optional
+    logo and theme banner are attached to the email (cid:). Input: _report (see
     roles/site_email/tasks/main.yml), the footer line _email_footer, and
     _email_logo_cid ('' = no logo) with _email_logo_size ([width, height]). Every value is escaped
     (| e). Your own look: copy this file and point report_email_html_template at the copy. -#}
@@ -20,6 +20,13 @@
 {#- the web copy (report_web_dest) passes its own _page_logo_cid, _page_logo_size and _page_runs; an email links its web copy (_email_web_url) -#}
 {%- set logo_cid = _page_logo_cid | default(_email_logo_cid | default('')) -%}
 {%- set logo_size = _page_logo_size | default(_email_logo_size | default([0, 0])) -%}
+{%- set themes = {
+    'dragon_ball_super': {'alt': 'Site Automation - Power Check Edition', 'paper': '#ffffff', 'outer': '#ede9fe',
+                          'ink': '#15153b', 'accent': '#1939b7', 'heading': '#dbe5fa', 'number': '#b84205', 'font': 'Segoe UI'},
+    'attack_on_titan': {'alt': 'Site Automation - Wall Watch Edition', 'paper': '#fbefd8', 'outer': '#e5d0aa',
+                        'ink': '#312015', 'accent': '#752017', 'heading': '#ead3ad', 'number': '#752017', 'font': 'Georgia'}
+} -%}
+{%- set theme = themes.get(_email_theme_banner | default(''), {}) if _page_runs is not defined else {} -%}
 {%- set colour = {'ok': '#15803d', 'warning': '#b45309', 'critical': '#b91c1c', 'info': '#1d4ed8', 'unknown': '#6b7280', 'low': '#88358e'} -%}
 {#- a section may colour its rows: row_status (one status per row: a light tint of the whole row) and
     cell_status (per row, one status per cell: that cell in the full colour, white bold text) -#}
@@ -71,12 +78,17 @@
 {% include 'report_review_email.css.j2' %}
 </style>{% endif %}
 </head>
-<body style="margin:0;padding:0;background:#f3f4f6;">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#f3f4f6;">
+<body style="margin:0;padding:0;background:{{ theme.outer | default('#f3f4f6') }};">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:{{ theme.outer | default('#f3f4f6') }};">
 <tr><td align="center" style="padding:16px 8px;">
 {%- if _page_runs is defined %}<!--site-report-back w=1000-->{% endif %}
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:1000px;background:#ffffff;border:1px solid #d1d5db;font-family:'Segoe UI',Arial,Helvetica,sans-serif;font-size:14px;line-height:1.4;color:#111827;">
-<tr><td style="background:{{ band }};color:#ffffff;padding:16px 20px;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:1000px;background:{{ theme.paper | default('#ffffff') }};border:1px solid #d1d5db;font-family:'{{ theme.font | default('Segoe UI') }}',Arial,Helvetica,sans-serif;font-size:14px;line-height:1.4;color:{{ theme.ink | default('#111827') }};">
+{%- if theme %}
+<tr><td style="background:{{ theme.accent }};color:#ffffff;">
+<img src="cid:site-report-theme" width="1000" alt="{{ theme.alt | e }}" style="display:block;width:100%;max-width:1000px;height:auto;border:0;color:#ffffff;">
+</td></tr>
+{%- endif %}
+<tr><td style="background:{{ theme.accent | default(band) }};color:#ffffff;padding:16px 20px;">
 {%- if logo_cid %}
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr><td valign="middle" style="color:#ffffff;">
 {%- endif %}
@@ -107,7 +119,7 @@
 <td{% if _four %} width="25%"{% endif %} style="padding:0 8px 8px 0;vertical-align:top;">
 <table role="presentation" cellpadding="0" cellspacing="0" border="0"{% if _four %} width="100%"{% endif %} style="border:1px solid #d1d5db;border-top:4px solid {{ colour[t.status | default('')] | default('#6b7280') }};{{ 'width:100%;' if _four else 'min-width:120px;' }}">
 <tr><td style="padding:8px 12px;">
-<div style="font-size:22px;font-weight:bold;color:{{ colour[t.status | default('')] | default('#111827') }};">{{ t.value | string | e }}</div>
+<div style="font-size:22px;font-weight:bold;color:{{ colour[t.status | default('')] | default(theme.number | default('#111827')) }};">{{ t.value | string | e }}</div>
 <div style="font-size:12px;color:#4b5563;">{{ t.label | e }}</div>
 {%- if t.note | default('') %}
 <div style="font-size:11px;color:#6b7280;margin-top:2px;">{{ t.note | e }}</div>
@@ -122,7 +134,7 @@
 {%- endif %}
 {%- for s in r.sections | default([]) %}
 <tr><td style="padding:12px 20px 4px 20px;">
-<div style="font-size:16px;font-weight:bold;color:{{ colour[s.status | default('')] | default('#111827') }};border-bottom:2px solid #e5e7eb;padding-bottom:4px;">{{ s.title | e }}{% if s.rows is defined and not s.title.endswith('(' ~ (s.rows | length) ~ ')') %} <span style="font-weight:normal;color:#6b7280;">({{ s.rows | length }})</span>{% endif %}</div>
+<div style="font-size:16px;font-weight:bold;color:{{ colour[s.status | default('')] | default('#111827') }};border-bottom:2px solid {{ theme.accent | default('#e5e7eb') }};padding-bottom:4px;">{{ s.title | e }}{% if s.rows is defined and not s.title.endswith('(' ~ (s.rows | length) ~ ')') %} <span style="font-weight:normal;color:#6b7280;">({{ s.rows | length }})</span>{% endif %}</div>
 {%- if s.text | default('') %}
 <div style="padding:6px 0;color:#374151;">{{ s.text | e }}</div>
 {%- endif %}
@@ -137,7 +149,7 @@
 <table width="100%"{{ ' class="sa-stack"' if k == 'S' else (' class="sa-long"' if k == 'L' else '') }} cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;border:1px solid #d1d5db;font-size:13px;margin:4px 0 8px 0;">
 <tr{{ ' class="sa-head"' if k == 'S' else '' }}>
 {%- for c in s.columns %}
-<th align="left" style="background:#b8c3d4;color:#111827;padding:{{ '6px 5px' if s.columns | length >= 11 else '6px 8px' }};border:1px solid #9aa7bb;font-weight:bold;">{{ c | e }}</th>
+<th align="left" style="background:{{ theme.heading | default('#b8c3d4') }};color:{{ theme.ink | default('#111827') }};padding:{{ '6px 5px' if s.columns | length >= 11 else '6px 8px' }};border:1px solid #9aa7bb;font-weight:bold;">{{ c | e }}</th>
 {%- endfor %}
 </tr>
 {%- for row in s.rows %}
@@ -147,7 +159,7 @@
 {%- if rs in tint %}
 <tr bgcolor="{{ tint[rs] }}" style="background:{{ tint[rs] }};">
 {%- else %}
-<tr style="background:{{ '#ffffff' if loop.index is odd else '#f9fafb' }};">
+<tr style="background:{{ theme.paper if theme else ('#ffffff' if loop.index is odd else '#f9fafb') }};">
 {%- endif %}
 {%- for cell in row %}
 {%- set clu = (s.cell_links.urls[ri] if s.cell_links is defined and loop.index0 == s.cell_links.column and s.cell_links.urls | length > ri else '') | default('', true) %}
