@@ -1,0 +1,34 @@
+T-1129c - who reads the STIG answer files setting (tag v1.144.1). Placeholders only.
+Name checked: check_stig_evaluate_answers. win_check_stig_evaluate_answers does not exist anywhere in the repo.
+
+A) CODE THAT READS check_stig_evaluate_answers (file:line):
+roles/check_stig/tasks/answers.yml:20,22   read the share once, copy to each host (site_answer_files module)
+roles/check_stig/tasks/main.yml:34,37,42,78   scan; includes answers.yml at :50
+roles/check_stig/tasks/recheck_scan.yml:10,13,19,54   includes answers.yml at :29
+roles/check_stig/tasks/answer_keys_group.yml:8,10,11,13,56   reads the share too (own site_answer_files call)
+roles/check_stig/tasks/answer_keys_try.yml:31,35,87,109   includes answers.yml at :53
+roles/check_stig/library/site_stig_scan.py:510,866,870
+roles/check_stig/library/site_answer_files.py:5 (docstring only)
+plugins/filter/stig_filters.py:140,147,173 ; plugins/filter/stig_answer_try_filters.py:3,197
+playbooks/stig_answer_keys_try.yml:3 (comment only)
+Default: roles/check_stig/defaults/main.yml:37 (empty = no copy).
+
+B) PLAYBOOKS THAT REACH IT (all through role check_stig, Linux hosts):
+stig_drift_report.yml (run_check stig -> main.yml) | stig_recheck.yml (recheck.yml -> recheck_scan.yml)
+stig_full_scan.yml (full_scan.yml -> recheck_scan.yml) | stig_answer_keys.yml (answer_keys_group.yml)
+stig_answer_keys_try.yml (answer_keys_try.yml) | health_check.yml (only when health_checks names "stig")
+Windows playbooks (win_stig_*, win_health_check) use roles/win_check_stig, which never reads this setting.
+stig_fix_rule, stig_fix_apply, stigman_update, evaluate_stig_update: no read found.
+
+C) CREDENTIAL KIND NEEDED: windows_share (aap/credential_types/windows_share.yml; it sets SMB_SHARE_USERNAME / SMB_SHARE_PASSWORD, used at answers.yml:26-27 and answer_keys_group.yml:60-61). Not needed when the setting is empty, or when check_stig_evaluate_answers_user / _password are set.
+Every template also needs machine; the STIG ones need stigman_api.
+
+D) TEMPLATES (aap/job_templates.yml) AND windows_share:
+NOT LISTED AT ALL (neither required nor optional):
+ STIG - answer file generator (stig_answer_keys.yml): credentials machine, stigman_api; optional act_model_key
+ Health check (health_check.yml): machine; optional solarwinds, act_model_key, report_db. Reads it only when "stig" is asked.
+LISTED ONLY AS OPTIONAL (optional_credentials):
+ STIG - drift scan - Linux check (stig_recheck.yml), STIG recheck (stig_recheck.yml)
+ STIG - full scan - Linux check (stig_full_scan.yml)
+ STIG drift report (stig_drift_report.yml)
+LISTED AS REQUIRED: STIG answer keys - try my answer file (stig_answer_keys_try.yml)
