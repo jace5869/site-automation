@@ -159,6 +159,13 @@ def card_key(cn, match="{edipi}@mil"):
     return str(match).strip().lower().replace("{edipi}", e)
 
 
+def rule_value(cn, rule):
+    """1.145.0: the value tried for one card rule for `cn` (e.g. '1234567890.ctr'), or '' when the card has no EDIPI."""
+    e = edipi(cn)
+    m = str((rule or {}).get("match") or "").strip()
+    return m.replace("{edipi}", e) if (e and "{edipi}" in m) else ""
+
+
 def card_pattern(cn, match="{edipi}@mil", attribute=None):
     """an object whose fullmatch(value) is true for exactly this card's value under that form (ASCII only); None when the
     card has no EDIPI or the form is not one of the five"""
@@ -450,20 +457,26 @@ class Reader(object):
                 enabled = None
             if enabled is False:
                 continue                                  # disabled: not an account of the card (the DC's filter said so too)
-            attr = next((r["attribute"] for r in rules if any(value_edipi(r, x) == e_ for x in _values(a.get(r["attribute"])))), None)
+            matched_rules = [(r["attribute"], r["match"]) for r in rules
+                             if any(value_edipi(r, x) == e_ for x in _values(a.get(r["attribute"])))]
+            attr = matched_rules[0][0] if matched_rules else None
             # Codex 1.133.0 #1: fully read only with BOTH attributes returned (every AD account has a sAMAccountName); an
             # account not fully read is a candidate, and as the only one it grants nothing (its state is not known)
-            full = all(_values(a.get(x)) for x in ("userPrincipalName", "sAMAccountName"))
+            missing_attrs = [x for x in ("userPrincipalName", "sAMAccountName") if not _values(a.get(x))]
+            full = not missing_attrs
             if attr is None and full:
                 continue                                  # fully read and not this card's (the broad 16-digit filter's neighbour)
             dn = str(e.get("dn") or "") or "<no dn %d>" % n
             guid = _guid(a.get("objectGUID"))
             # Codex 1.133.0 #5: one entry per (DN, objectGUID) - the same DN seen with two GUIDs is two accounts (ambiguous)
             key = (dn.casefold(), guid or "<no guid %d>" % n)
-            row = {"dn": dn, "attr": attr, "enabled": enabled, "full": full, "edipis": entry_edipis(ALL_FORMS, a), "guid": guid}
+            row = {"dn": dn, "attr": attr, "matched_rules": matched_rules, "missing_attrs": missing_attrs,
+                   "enabled": enabled, "full": full, "edipis": entry_edipis(ALL_FORMS, a), "guid": guid}
             old = out.get(key)
             if old is not None:                           # Codex r2: the same account twice - any doubt in either row stays
                 row = {"dn": old["dn"], "attr": old["attr"] if old["attr"] == attr else None,
+                       "matched_rules": [m for m in old.get("matched_rules", ()) if m in matched_rules],
+                       "missing_attrs": sorted(set(old.get("missing_attrs", ())) | set(missing_attrs)),
                        "enabled": True if (old["enabled"] is True and enabled is True) else (False if False in (old["enabled"], enabled) else None),
                        "full": bool(old["full"] and full), "edipis": old["edipis"] | row["edipis"], "guid": guid}
             out[key] = row
@@ -557,6 +570,7 @@ class Groups(object):
         with self.lock:
             before = self.last
             self.__dict__.setdefault("_accts", {}).clear()      # 1.133.0: every group read drops the card lookups
+            self.__dict__.setdefault("_acct_diag", {}).clear()  # 1.145.0: drop cached per-card diagnostics too
             if self.__dict__.get("_held"):
                 # Codex r4 #7: a refused login (a card lookup's, while this read was under way) holds until the next
                 # deploy - a read that was already bound never lifts it, nor sets a next read
@@ -674,6 +688,34 @@ class Groups(object):
         with self.cn_lock(cn):
             return self._account(cn, now)[0]
 
+    def _active_rules(self):
+        return [{"attribute": r["attribute"], "match": r["match"]}
+                for r in self.reader.matches if _form(r["attribute"], r["match"])]
+
+    def _safe_lookup_cause(self, exc):
+        """1.145.0: redact a card-lookup exception for read-only diagnostics (never secrets, bind login, DCs, or IPs)."""
+        raw = self.reader.scrub(getattr(exc, "message", "") or str(exc) or type(exc).__name__)
+        # Strip bind account and configured DC hostnames/addresses if present
+        redacted = raw
+        for secret in ([self.reader.o.get("user")] +
+                       [s.get("fqdn") for s in (self.reader.o.get("servers") or []) if isinstance(s, dict)] +
+                       [s.get("address") for s in (self.reader.o.get("servers") or []) if isinstance(s, dict)]):
+            tok = str(secret or "").strip()
+            if len(tok) >= 3:
+                redacted = re.sub(re.escape(tok), "<redacted>", redacted, flags=re.IGNORECASE)
+        redacted = re.sub(r"ldaps?://[^\s,;'\"]+", "<redacted>", redacted, flags=re.IGNORECASE)
+        redacted = re.sub(r"\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?::[0-9]+)?\b", "<redacted>", redacted)
+        redacted = re.sub(r"\b[a-z0-9-]+(?:\.[a-z0-9-]+)+:[0-9]{2,5}\b", "<redacted>", redacted, flags=re.IGNORECASE)
+        if not isinstance(exc, LookupError):
+            sr = short_reason(raw)
+            if sr and sr != "AD could not be read":
+                return sr
+        return sl.short_err(redacted)[:180] if redacted else "lookup error"
+
+    def _rule_rows(self, cn, result, dn="", cause=""):
+        return [{"attribute": r["attribute"], "match": r["match"], "value": rule_value(cn, r),
+                 "result": result, "dn": dn, "cause": cause} for r in self._active_rules()]
+
     def _account(self, cn, now=None):
         """-> (answer, the wall-clock time it was made). Under the card's lock (one lookup per card at a time). From the
         domain root; kept per CN for CARD_CHECK_S (a failed lookup: RETRY), used only while no group read began after it
@@ -696,14 +738,21 @@ class Groups(object):
             return hit[2], hit[1]
         if skip:
             res, ttl, detail = (None, skip), RETRY, ""
+            st = "error" if held and skip.startswith("the LDAP login was refused") else "not_matched"
+            r_res = "error" if st == "error" else "not_tried"
+            trace = {"status": st, "matched": False, "dn": "", "attribute": "", "reason": skip,
+                     "rules": self._rule_rows(cn, r_res, cause="bind refused - held until the next deploy" if st == "error" else skip)}
         else:
-            res, ttl, detail = self._lookup(cn, cache)
+            res, ttl, detail, trace = self._lookup(cn, cache)
         made = time.time()
         with self.lock:
             cache[cn] = (now, made, res, ttl)
+            dcache = self.__dict__.setdefault("_acct_diag", {})
+            dcache[cn] = trace
             if len(cache) > 2000:
                 for k in sorted(cache, key=lambda k: cache[k][0])[:1000]:
                     cache.pop(k, None)
+                    dcache.pop(k, None)
         if res[0] is None and self.on_card_refused:
             with contextlib.suppress(Exception):           # a failed activity-log write must still return the refusal
                 self.on_card_refused(cn, res[1] + (" - " + detail if detail else ""))
@@ -711,6 +760,8 @@ class Groups(object):
 
     def _lookup(self, cn, cache):
         ttl, detail = RETRY, ""
+        rules = self._active_rules()
+        trace = None
         try:
             c, _server, err = self.reader.open(card=True)
             if c is None:
@@ -727,9 +778,17 @@ class Groups(object):
                             self.next_mono = time.monotonic() + 10 ** 9
                             last = self.last
                         cache.clear()                     # Neon 1330s #3: no cached answer outlives the refusal
+                        self.__dict__.setdefault("_acct_diag", {}).clear()
                     if last is not None and self.on_change:
                         self.on_change(last)              # said in the portal's log, as a group read's refusal is
-                    return (None, "the LDAP login was refused - held until the next deploy"), ttl, ""
+                    why = "the LDAP login was refused - held until the next deploy"
+                    trace = {"status": "error", "matched": False, "dn": "", "attribute": "", "reason": why,
+                             "rules": self._rule_rows(cn, "error", cause="bind refused - held until the next deploy")}
+                    return (None, why), ttl, "", trace
+                sr = short_reason(err) or "AD did not answer"
+                why = "AD did not answer (%s)" % sr if sr and sr != "AD could not be read" else "AD did not answer"
+                trace = {"status": "error", "matched": False, "dn": "", "attribute": "", "reason": why,
+                         "rules": self._rule_rows(cn, "error", cause=sr)}
             else:
                 try:
                     root, forest = self.reader.roots(c)
@@ -741,26 +800,93 @@ class Groups(object):
                         pass
                 if found is None:
                     res = (None, "the domain root is not known")
+                    trace = {"status": "error", "matched": False, "dn": "", "attribute": "", "reason": res[1],
+                             "rules": self._rule_rows(cn, "error", cause=res[1])}
                 else:
                     ttl = CARD_CHECK_S
                     if len(found) == 1:
                         x = next(iter(found.values()))
                         dn = x["dn"]
+                        safe_dn = "" if dn.startswith("<no dn") else dn
+                        mset = set(x.get("matched_rules") or ())
+                        if not mset and x.get("attr"):
+                            mset = {(r["attribute"], r["match"]) for r in rules if r["attribute"] == x["attr"]}
                         if x["enabled"] is not True or dn.startswith("<no dn") or not x["guid"] or not x["attr"] or not x["full"]:
                             res = (None, "the card's AD account state is not known")
+                            parts = []
+                            if x.get("missing_attrs"):
+                                parts.append("missing " + ", ".join(x["missing_attrs"]))
+                            elif not x["full"]:
+                                parts.append("missing userPrincipalName or sAMAccountName")
+                            if x["enabled"] is not True:
+                                parts.append("userAccountControl not read")
+                            if not x["guid"]:
+                                parts.append("objectGUID not read")
+                            if dn.startswith("<no dn"):
+                                parts.append("distinguishedName missing")
+                            if not x["attr"]:
+                                parts.append("matched attribute not read")
+                            why = res[1] + (" (" + "; ".join(parts) + ")" if parts else "")
+                            rrows = []
+                            for r in rules:
+                                hit = (r["attribute"], r["match"]) in mset or not mset
+                                rrows.append({"attribute": r["attribute"], "match": r["match"], "value": rule_value(cn, r),
+                                              "result": "error" if hit else "not_found",
+                                              "dn": safe_dn if hit else "", "cause": why if hit else ""})
+                            trace = {"status": "error", "matched": False, "dn": safe_dn, "attribute": x.get("attr") or "",
+                                     "reason": why, "rules": rrows}
                         elif x["edipis"] != {edipi(cn)}:
                             # Codex r3 #2: an account whose values name two EDIPIs is nobody's (refused for both cards)
                             res = (None, "the card's AD account also carries another EDIPI - none counts")
+                            rrows = []
+                            for r in rules:
+                                hit = (r["attribute"], r["match"]) in mset
+                                rrows.append({"attribute": r["attribute"], "match": r["match"], "value": rule_value(cn, r),
+                                              "result": "error" if hit else "not_found",
+                                              "dn": safe_dn if hit else "", "cause": res[1] if hit else ""})
+                            trace = {"status": "error", "matched": False, "dn": safe_dn, "attribute": x.get("attr") or "",
+                                     "reason": res[1], "rules": rrows}
                         else:
                             res = (dn, x["attr"], x["guid"])
+                            rrows = []
+                            for r in rules:
+                                hit = (r["attribute"], r["match"]) in mset
+                                rrows.append({"attribute": r["attribute"], "match": r["match"], "value": rule_value(cn, r),
+                                              "result": "found" if hit else "not_found",
+                                              "dn": dn if hit else "", "cause": ""})
+                            trace = {"status": "matched", "matched": True, "dn": dn, "attribute": x["attr"],
+                                     "reason": "Matched AD account via %s" % x["attr"], "rules": rrows}
                     elif not found:
                         res = (None, "no AD account matches this card")
+                        trace = {"status": "not_matched", "matched": False, "dn": "", "attribute": "", "reason": res[1],
+                                 "rules": self._rule_rows(cn, "not_found")}
                     else:
                         res = (None, "more than one AD account matches this card (%d) - none counts" % len(found))
+                        rrows = []
+                        for r in rules:
+                            rk = (r["attribute"], r["match"])
+                            dns = [v["dn"] for v in found.values() if rk in (v.get("matched_rules") or ()) and not v["dn"].startswith("<no dn")]
+                            if len(dns) == 1:
+                                rrows.append({"attribute": r["attribute"], "match": r["match"], "value": rule_value(cn, r),
+                                              "result": "found", "dn": dns[0],
+                                              "cause": "ambiguous (%d AD accounts matched - none counts)" % len(found)})
+                            elif len(dns) > 1:
+                                rrows.append({"attribute": r["attribute"], "match": r["match"], "value": rule_value(cn, r),
+                                              "result": "error", "dn": ", ".join(dns),
+                                              "cause": "more than one AD account matches (%d) - none counts" % len(dns)})
+                            else:
+                                rrows.append({"attribute": r["attribute"], "match": r["match"], "value": rule_value(cn, r),
+                                              "result": "not_found", "dn": "", "cause": ""})
+                        trace = {"status": "error", "matched": False, "dn": "", "attribute": "", "reason": res[1],
+                                 "rules": rrows}
         except Exception as exc:                          # noqa: BLE001 - not known: no group counts
             res = (None, "the card's AD account could not be looked up")
             detail = self.reader.scrub(getattr(exc, "message", "") or str(exc) or type(exc).__name__)
-        return res, ttl, sl.short_err(detail) if detail else ""
+            cause = self._safe_lookup_cause(exc)
+            why = "%s: %s" % (res[1], cause) if cause else res[1]
+            trace = {"status": "error", "matched": False, "dn": "", "attribute": "", "reason": why,
+                     "rules": self._rule_rows(cn, "error", cause=cause)}
+        return res, ttl, sl.short_err(detail) if detail else "", trace
 
     def card_found(self, cn, now=None):
         """1.130.0: does the card's person have an AD account (any rule of portal_ad_card_matches)? -> True / False / None
@@ -776,9 +902,47 @@ class Groups(object):
             return True
         return False if why.startswith("no AD account") else None
 
+    def card_diag(self, cn, now=None):
+        """1.145.0: read-only per-rule AD card-match diagnostics for `cn` (reuses the cached lookup; no secrets/DCs)."""
+        with self.lock:
+            r = self.last
+        ok = self.fresh(r)
+        if not ok:
+            why = short_reason((r or {}).get("error") or ("not read yet" if not r else "the last read is too old"))
+            return {"status": "not_read", "matched": None, "dn": "", "attribute": "", "reason": why,
+                    "rules": self._rule_rows(cn, "not_tried", cause=why)}
+        if not isinstance(cn, str) or not card_cn(cn):
+            return {"status": "not_matched", "matched": False, "dn": "", "attribute": "", "reason": BAD_CARD,
+                    "rules": self._rule_rows(cn, "not_tried", cause=BAD_CARD)}
+        rules = self._active_rules()
+        if not rules:
+            why = "no card form is set - no AD lookup"
+            return {"status": "not_matched", "matched": False, "dn": "", "attribute": "", "reason": why, "rules": []}
+        with self.cn_lock(cn):
+            res, _made = self._account(cn, now)
+            with self.lock:
+                trace = (self.__dict__.get("_acct_diag") or {}).get(cn)
+        if isinstance(trace, dict):
+            return dict(trace, rules=[dict(x) for x in (trace.get("rules") or [])])
+        # Fallback if a caller replaced _account without populating _acct_diag
+        if res[0]:
+            dn, attr = res[0], res[1]
+            rrows = [{"attribute": x["attribute"], "match": x["match"], "value": rule_value(cn, x),
+                      "result": "found" if x["attribute"] == attr else "not_found",
+                      "dn": dn if x["attribute"] == attr else "", "cause": ""} for x in rules]
+            return {"status": "matched", "matched": True, "dn": dn, "attribute": attr,
+                    "reason": "Matched AD account via %s" % attr, "rules": rrows}
+        why = str(res[1] or "no AD account matches this card")
+        if why.startswith("no AD account"):
+            return {"status": "not_matched", "matched": False, "dn": "", "attribute": "", "reason": why,
+                    "rules": self._rule_rows(cn, "not_found")}
+        return {"status": "error", "matched": False, "dn": "", "attribute": "", "reason": why,
+                "rules": self._rule_rows(cn, "error", cause=why)}
+
     def diag(self, cn):
-        """1.130.0: for a refused person - is AD read (and the short reason when not), each configured group (found, how many
-        members), and whether their card matched an AD account. Never names of members, never the bind account or a DC."""
+        """1.130.0 / 1.145.0: for a refused or signed-in person - is AD read (and the short reason when not), each
+        configured group (found, how many members), whether their card matched an AD account, and per-rule card match
+        diagnostics (card_detail). Never names of other members, never the bind account or a DC."""
         with self.lock:
             r = self.last
         ok = self.fresh(r)
@@ -788,8 +952,17 @@ class Groups(object):
                 g = next((x for x in ((r or {}).get("groups") or {}).get(role) or [] if x.get("name") == short_name(name)), None) if ok else None
                 groups.append({"role": role, "name": short_name(name), "found": None if g is None else bool(g.get("found")),
                                "members": None if g is None else int(g.get("count") or 0)})
+        cd = self.card_diag(cn)
+        if not ok:
+            card = None
+        elif cd["status"] == "matched" or cd["reason"].startswith("more than one"):
+            card = True
+        elif cd["status"] == "not_matched":
+            card = False
+        else:
+            card = None
         return {"read": ok, "why": "" if ok else short_reason((r or {}).get("error") or ("not read yet" if not r else "the last read is too old")),
-                "groups": groups, "card": self.card_found(cn)}
+                "groups": groups, "card": card, "card_detail": cd}
 
     def status(self, role):
         """{configured, ok, read (a read was made), at, next, error, groups: [{name, count, found}]} for the role."""

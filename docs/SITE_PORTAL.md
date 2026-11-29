@@ -1371,7 +1371,7 @@ The monitor's CA goes to its reader only. The shared trust bundle stays the same
 Use `portal_site_map_coords` when a site's pin on `/portal/sitemap` is in the wrong place in SolarWinds, missing from `Orion.WorldMap.Point`, or stuck in the unplaced queue with `(0, 0)` (Null Island).
 
 1. Open `/portal/sitemap` and note the exact site name shown in the side list or the **List (fallback)** view. Each site displays its coordinate source (`settings`, `SolarWinds`, or `none`) in the **Source** column and in its details drawer.
-2. Add `portal_site_map_coords` in `playbooks/group_vars/all.yml` (or the **Site portal - deploy** template's Variables) with `[latitude, longitude]` for each site to override (site names match case-insensitively):
+2. Add `portal_site_map_coords` in `playbooks/group_vars/all.yml` (or the **Site portal - deploy** template's Variables) with `[latitude, longitude]` or `{lat: ..., lon: ...}` (`{latitude: ..., longitude: ...}` also accepted in 1.145.0) for each site to override (site names match case-insensitively):
 
    ```yaml
    portal_site_map_coords:

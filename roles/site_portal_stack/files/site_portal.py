@@ -820,7 +820,7 @@ class Config(object):
                 self.site_map_coords = raw_smc
             else:
                 self.site_map_coords_warnings.append(
-                    "portal_site_map_coords must be a mapping of site name to [lat, lon]; overrides ignored."
+                    "portal_site_map_coords must be a mapping of site name to [lat, lon] or {lat, lon}; overrides ignored."
                 )
         self.my_access = flag(g("PORTAL_MY_ACCESS", "1")) and (my_access is not None)
         self.health_swis_url = g("PORTAL_HEALTH_SWIS_URL", self.swis_url).strip()
@@ -3093,8 +3093,14 @@ class Portal(object):
         self.log = log or Log(os.path.join(cfg.data, "portal-log.jsonl"))
         self.aap = aap or Aap(cfg)
         cfg.template_id = self._template_id         # 1.133.0 (Neon r2 #2): a built-in's id resolved where it is asked for
-        if cfg.ad_groups is None and site_ad_groups and cfg.ldap_opts["user"]:
-            cfg.ad_groups = site_ad_groups.Groups({}, cfg.ldap_opts, cfg.card_match, cfg.ad_groups_seconds)
+        if cfg.ad_groups is None and not cfg.ad_groups_why and site_ad_groups and cfg.ldap_opts["user"]:
+            try:
+                cfg.ad_groups = site_ad_groups.Groups({}, cfg.ldap_opts, cfg.card_match, cfg.ad_groups_seconds)
+            except ValueError as ex:
+                if cfg.ldap_opts.get("matches") == "conflict":
+                    ex = "portal_ad_card_matches and portal_ad_card_attribute / _match are both in the settings"
+                cfg.ad_groups = None
+                cfg.ad_groups_why = "The card rules are not usable (%s) - deploy again; the named lists only." % ex
         if cfg.ad_groups:
             cfg.ldap_opts["suggest_groups"] = True
 

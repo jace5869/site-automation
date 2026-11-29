@@ -109,8 +109,28 @@
       h("span", "ma-ro", ["Read-only · No changes made here"])
     ]));
 
-    // 2. Identity strip
-    var rulesTxt = (id.card_rules || []).map(function (r) { return r.attribute + " = " + r.match; }).join(", ") || "None configured";
+    // 2. Identity strip (1.145.0: real loaded card rules + honest AD card match status & reason)
+    var cm = ad.card_match || {};
+    var cmSt = cm.status || (ad.card_matched === true ? "matched" : ad.card_matched === false ? "not_matched" : (ad.read ? "error" : (ad.configured ? "not_read" : "off")));
+    if (ad.read && cmSt === "not_read") cmSt = "error";
+    var cmHeadline = cmSt === "matched" ? "Matched AD account"
+      : cmSt === "not_matched" ? "Not matched"
+      : cmSt === "error" ? "Not matched — lookup error"
+      : cmSt === "off" ? "Not used (no AD groups)"
+      : "AD not read";
+    var cmReason = "";
+    if (cmSt === "matched") {
+      var viaAttr = cm.attribute || ((id.matched_attributes && id.matched_attributes.length) ? id.matched_attributes.join(", ") : "");
+      cmReason = (viaAttr ? ("Matched via " + viaAttr) : "Matched AD account") + (cm.dn ? (" · " + cm.dn) : "");
+    } else if (cm.reason) {
+      cmReason = cm.reason;
+    } else if (cmSt === "not_read") {
+      cmReason = ad.why || "AD has not been read yet.";
+    }
+    var rulesList = id.card_rules || [];
+    var rulesTxt = rulesList.length
+      ? rulesList.map(function (r) { return r.attribute + " = " + r.match; }).join(", ")
+      : (id.card_rules_why || "None configured");
     ROOT.appendChild(h("div", "ma-id", [
       h("div", "ma-id-cell", [
         h("span", "k", ["Verified card CN"]),
@@ -119,8 +139,9 @@
       ]),
       h("div", "ma-id-cell", [
         h("span", "k", ["AD card match"]),
-        h("span", "v", [ad.card_matched === true ? "Matched AD account" : ad.card_matched === false ? "No AD account matched" : "Not known / AD not read"]),
-        h("span", "s", [(id.matched_attributes && id.matched_attributes.length) ? ("Matched via " + id.matched_attributes.join(", ")) : ("Rules: " + rulesTxt)])
+        h("span", "v", [cmHeadline]),
+        cmReason ? h("span", "s", [cmReason]) : null,
+        h("span", "s ma-mono", ["Rules: " + rulesTxt])
       ]),
       h("div", "ma-id-cell", [
         h("span", "k", ["Two-person approval rule"]),
@@ -246,26 +267,57 @@
 
     var adCard = h("section", "ma-card");
     var groups = ad.groups || [];
+    var cmRules = (cm.rules && cm.rules.length) ? cm.rules : [];
+    var badRules = id.card_rules_status === "conflict" || id.card_rules_status === "unreadable" || id.card_rules_status === "invalid";
     adCard.appendChild(h("div", "ma-ch", [
       h("h2", "", ["What the portal read from AD"]),
       h("span", "cnt", [ad.read ? "Read OK" : "Not read"])
     ]));
-    if (!ad.configured) {
+    if (!ad.configured && !badRules) {
       adCard.appendChild(h("div", "ma-empty", ["No AD groups are configured on this portal."]));
     } else {
-      var gRows = groups.length ? groups.map(function (g) {
-        return h("tr", g.matched ? "hi" : "", [
-          h("td", "ma-mono", [g.role]),
-          h("td", "ma-mono", [g.name]),
-          h("td", "", [h("span", "ma-pill " + (g.found === true ? "yes" : g.found === false ? "bad" : "unk"),
-            [g.found === true ? "Found" : g.found === false ? "Missing" : "Not known"])]),
-          h("td", "", [h("span", "ma-pill " + (g.matched ? "yes" : "no"), [g.matched ? "Member" : "Not member"])])
-        ]);
-      }) : [h("tr", "", [h("td", "", [ad.why || "No AD groups read yet."], {colspan: 4})])];
-      adCard.appendChild(h("div", "ma-tw", [h("table", "ma-tbl", [
-        h("thead", "", [h("tr", "", [h("th", "", ["Role"]), h("th", "", ["Group"]), h("th", "", ["In AD"]), h("th", "", ["Your card"])])]),
-        h("tbody", "", gRows)
-      ])]));
+      adCard.appendChild(h("div", "ma-subh", ["Card match rules tried for your card"]));
+      if (badRules) {
+        adCard.appendChild(h("div", "ma-empty", [id.card_rules_why || "Card match rules could not be loaded."]));
+      } else if (!cmRules.length) {
+        adCard.appendChild(h("div", "ma-empty", [id.card_rules_why || "No card match rules configured."]));
+      } else {
+        adCard.appendChild(h("div", "ma-tw", [h("table", "ma-tbl", [
+          h("thead", "", [h("tr", "", [
+            h("th", "", ["Rule & value tried"]),
+            h("th", "", ["AD result"]),
+            h("th", "", ["Account DN / cause"])
+          ])]),
+          h("tbody", "", cmRules.map(function (r) {
+            var res = r.result || "not_tried";
+            var pCls = res === "found" ? "yes" : res === "error" ? "bad" : res === "not_found" ? "no" : "unk";
+            var pTxt = res === "found" ? "Found" : res === "error" ? "Error" : res === "not_found" ? "Not found" : "Not tried";
+            var tried = r.attribute + " = " + (r.value || r.match);
+            var detail = r.dn && r.cause ? (r.dn + " — " + r.cause) : (r.dn || r.cause || "—");
+            return h("tr", res === "found" ? "hi" : "", [
+              h("td", "ma-mono", [tried, r.value && r.match ? h("div", "ma-subnote", ["rule: " + r.match]) : null]),
+              h("td", "", [h("span", "ma-pill " + pCls, [pTxt])]),
+              h("td", "ma-mono", [detail])
+            ]);
+          }))
+        ])]));
+      }
+      if (ad.configured) {
+        adCard.appendChild(h("div", "ma-subh", ["Configured AD groups"]));
+        var gRows = groups.length ? groups.map(function (g) {
+          return h("tr", g.matched ? "hi" : "", [
+            h("td", "ma-mono", [g.role]),
+            h("td", "ma-mono", [g.name]),
+            h("td", "", [h("span", "ma-pill " + (g.found === true ? "yes" : g.found === false ? "bad" : "unk"),
+              [g.found === true ? "Found" : g.found === false ? "Missing" : "Not known"])]),
+            h("td", "", [h("span", "ma-pill " + (g.matched ? "yes" : "no"), [g.matched ? "Member" : "Not member"])])
+          ]);
+        }) : [h("tr", "", [h("td", "", [ad.why || "No AD groups read yet."], {colspan: 4})])];
+        adCard.appendChild(h("div", "ma-tw", [h("table", "ma-tbl", [
+          h("thead", "", [h("tr", "", [h("th", "", ["Role"]), h("th", "", ["Group"]), h("th", "", ["In AD"]), h("th", "", ["Your card"])])]),
+          h("tbody", "", gRows)
+        ])]));
+      }
     }
     two.appendChild(adCard);
     ROOT.appendChild(two);

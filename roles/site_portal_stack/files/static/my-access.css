@@ -109,6 +109,9 @@
 .ma-tbl tr.hi td{background:var(--hover)}
 .ma-tbl th.mycol,.ma-tbl td.mycol{background:color-mix(in srgb,var(--accent-soft) 55%,transparent)}
 .ma-mono{font-family:var(--mono);font-size:12px}
+.ma-subh{margin:10px 0 6px;font:700 11px/1.2 var(--mono);text-transform:uppercase;letter-spacing:.07em;color:var(--label)}
+.ma-subh:first-of-type{margin-top:0}
+.ma-subnote{font-size:11px;color:var(--muted);margin-top:2px}
 .ma-empty{padding:14px 12px;border:1px dashed var(--edge);border-radius:6px;color:var(--muted);font-size:13px}
 
 /* Why is something greyed out? inspector */

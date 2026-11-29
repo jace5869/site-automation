@@ -13,7 +13,13 @@ Security invariants:
   * When AD is unread, failed, or expired and a role has AD groups configured (and user is not in a
     named list), reports that role honestly as 'unk' (Not known) — never guessing green/granted.
 Standard library only."""
+import re
 import time
+
+try:
+    import site_ad_groups
+except ImportError:
+    site_ad_groups = None
 
 VERSION = "1.138.0"
 
@@ -57,6 +63,62 @@ def short_cn(cn):
     return s
 
 
+def _rule_value(cn, rule):
+    """1.145.0: value tried for one card rule for `cn` (e.g. '1234567890.ctr'), or '' when no EDIPI."""
+    if site_ad_groups is not None and hasattr(site_ad_groups, "rule_value"):
+        return site_ad_groups.rule_value(cn, rule)
+    m = re.search(r"(?:^|\.)([0-9]{10})$", str(cn or "").strip(), re.ASCII)
+    e = m.group(1) if m else ""
+    pat = str((rule or {}).get("match") or "").strip()
+    return pat.replace("{edipi}", e) if (e and "{edipi}" in pat) else ""
+
+
+def _card_rules_info(cfg):
+    """1.145.0: read the real configured card rules from cfg.ldap_opts['matches'] (or ad_groups.reader.matches).
+    Never iterates string cfg.card_match. Returns (rules, status, why)."""
+    ldap_opts = getattr(cfg, "ldap_opts", None)
+    raw = ldap_opts.get("matches") if isinstance(ldap_opts, dict) else None
+    g = getattr(cfg, "ad_groups", None)
+    reader_matches = getattr(getattr(g, "reader", None), "matches", None)
+
+    if raw == "conflict":
+        return ([], "conflict",
+                "Conflict: portal_ad_card_matches and portal_ad_card_attribute / portal_ad_card_match are both set.")
+    if raw == "unreadable":
+        return ([], "unreadable",
+                "Unreadable: portal_ad_card_matches could not be read from portal settings.")
+    if isinstance(reader_matches, list):
+        rules = [{"attribute": str(r["attribute"]), "match": str(r["match"])}
+                 for r in reader_matches if isinstance(r, dict) and r.get("attribute") and r.get("match")]
+        if rules:
+            return rules, "ok", ""
+        return [], "empty", "None configured (portal_ad_card_matches is empty)."
+    if isinstance(raw, list):
+        if not raw:
+            return [], "empty", "None configured (portal_ad_card_matches is empty)."
+        if site_ad_groups is not None and hasattr(site_ad_groups, "card_matches"):
+            try:
+                validated = site_ad_groups.card_matches(raw)
+                if validated:
+                    return validated, "ok", ""
+                return [], "empty", "None configured (portal_ad_card_matches is empty)."
+            except ValueError as ex:
+                return [], "invalid", "Invalid card rules: %s" % ex
+        rules = [{"attribute": str(r["attribute"]), "match": str(r["match"])}
+                 for r in raw if isinstance(r, dict) and r.get("attribute") and r.get("match")]
+        if rules:
+            return rules, "ok", ""
+        return [], "unreadable", "Unreadable: portal_ad_card_matches entries are missing attribute or match."
+    # Fallback only if a custom test stub supplies a list of rule dicts (never iterate a str)
+    cm = getattr(cfg, "card_match", None)
+    if isinstance(cm, (list, tuple)):
+        rules = [{"attribute": str(r["attribute"]), "match": str(r["match"])}
+                 for r in cm if isinstance(r, dict) and r.get("attribute") and r.get("match")]
+        if rules:
+            return rules, "ok", ""
+    return [], "empty", "None configured."
+
+
 def _ad_cache_info(cfg, cn, ad_diag_fn, now):
     """Build redacted AD freshness and diagnostics for THIS user (never bind account, DCs, or member names)."""
     g = getattr(cfg, "ad_groups", None)
@@ -93,6 +155,8 @@ def _ad_cache_info(cfg, cn, ad_diag_fn, now):
         or getattr(cfg, "wall_feedback_groups", None)
         or getattr(cfg, "wall_feedback_readers", None)
     )
+    rules, rules_status, rules_why = _card_rules_info(cfg)
+
     if g is None and not has_any_groups:
         state = "off"
         why = "No AD groups configured; portal uses card lists / open defaults only."
@@ -102,18 +166,108 @@ def _ad_cache_info(cfg, cn, ad_diag_fn, now):
     elif isinstance(last, dict) and last.get("at") is not None:
         state = "stale"
         why = "The last AD read expired." if ok else "The last AD read failed."
+    elif g is None and rules_status in ("conflict", "unreadable", "invalid"):
+        state = "not_read"
+        why = rules_why
     else:
         state = "not_read"
         why = "AD has not been read yet."
 
-    rules = []
-    for r in getattr(cfg, "card_match", None) or []:
-        if isinstance(r, dict) and r.get("attribute") and r.get("match"):
-            rules.append({"attribute": str(r["attribute"]), "match": str(r["match"])})
+    read_ok = bool(diag.get("read"))
+    configured = bool(has_any_groups or g is not None)
+    cd = diag.get("card_detail") if isinstance(diag.get("card_detail"), dict) else None
+
+    if rules_status in ("conflict", "unreadable", "invalid"):
+        card_match = {
+            "status": "error",
+            "matched": False,
+            "dn": "",
+            "attribute": "",
+            "reason": rules_why,
+            "rules": [],
+        }
+    elif not configured:
+        card_match = {
+            "status": "off",
+            "matched": None,
+            "dn": "",
+            "attribute": "",
+            "reason": "No AD groups configured.",
+            "rules": [{"attribute": r["attribute"], "match": r["match"], "value": _rule_value(cn, r),
+                       "result": "not_tried", "dn": "", "cause": "No AD groups configured"} for r in rules],
+        }
+    elif cd is not None:
+        st = str(cd.get("status") or "")
+        if read_ok and st == "not_read":
+            st = "error"
+        card_match = {
+            "status": st or ("error" if read_ok else "not_read"),
+            "matched": cd.get("matched"),
+            "dn": str(cd.get("dn") or ""),
+            "attribute": str(cd.get("attribute") or ""),
+            "reason": str(cd.get("reason") or ("" if st == "matched" else (diag.get("why") or why or "Card lookup did not complete"))),
+            "rules": [
+                {
+                    "attribute": str(x.get("attribute") or ""),
+                    "match": str(x.get("match") or ""),
+                    "value": str(x.get("value") or _rule_value(cn, x)),
+                    "result": str(x.get("result") or "not_tried"),
+                    "dn": str(x.get("dn") or ""),
+                    "cause": str(x.get("cause") or ""),
+                }
+                for x in (cd.get("rules") or []) if isinstance(x, dict)
+            ],
+        }
+    else:
+        # Fallback when ad_diag comes from a lightweight fake without card_detail
+        cm = diag.get("card")
+        if not read_ok:
+            r_why = str(diag.get("why") or why or "AD not read")
+            card_match = {
+                "status": "not_read",
+                "matched": None,
+                "dn": "",
+                "attribute": "",
+                "reason": r_why,
+                "rules": [{"attribute": r["attribute"], "match": r["match"], "value": _rule_value(cn, r),
+                           "result": "not_tried", "dn": "", "cause": r_why} for r in rules],
+            }
+        elif cm is True:
+            card_match = {
+                "status": "matched",
+                "matched": True,
+                "dn": "",
+                "attribute": "",
+                "reason": "Matched AD account",
+                "rules": [{"attribute": r["attribute"], "match": r["match"], "value": _rule_value(cn, r),
+                           "result": "not_tried", "dn": "", "cause": ""} for r in rules],
+            }
+        elif cm is False:
+            r_why = "no AD account matches this card"
+            card_match = {
+                "status": "not_matched",
+                "matched": False,
+                "dn": "",
+                "attribute": "",
+                "reason": r_why,
+                "rules": [{"attribute": r["attribute"], "match": r["match"], "value": _rule_value(cn, r),
+                           "result": "not_found", "dn": "", "cause": ""} for r in rules],
+            }
+        else:
+            r_why = "Card lookup did not confirm a single AD account"
+            card_match = {
+                "status": "error",
+                "matched": False,
+                "dn": "",
+                "attribute": "",
+                "reason": r_why,
+                "rules": [{"attribute": r["attribute"], "match": r["match"], "value": _rule_value(cn, r),
+                           "result": "error", "dn": "", "cause": r_why} for r in rules],
+            }
 
     return {
-        "configured": bool(has_any_groups or g is not None),
-        "read": bool(diag.get("read")),
+        "configured": configured,
+        "read": read_ok,
         "ok": ok and fresh,
         "state": state,
         "degraded": bool(has_any_groups and not (ok and fresh)),
@@ -124,7 +278,10 @@ def _ad_cache_info(cfg, cn, ad_diag_fn, now):
         "stale_s": stale_s,
         "why": why,
         "card_matched": diag.get("card"),
+        "card_match": card_match,
         "card_rules": rules,
+        "card_rules_status": rules_status,
+        "card_rules_why": rules_why,
         "raw_groups": list(diag.get("groups") or []),
     }
 
@@ -448,6 +605,8 @@ def build_my_access(cfg, portal, cn, access_rows_fn, template_allowed_fn, run_re
             "limited": is_limited,
             "matched_attributes": matched_attrs,
             "card_rules": ad["card_rules"],
+            "card_rules_status": ad["card_rules_status"],
+            "card_rules_why": ad["card_rules_why"],
         },
         "highest": highest,
         "roles": roles,
@@ -464,6 +623,7 @@ def build_my_access(cfg, portal, cn, access_rows_fn, template_allowed_fn, run_re
             "stale_s": ad["stale_s"],
             "why": ad["why"],
             "card_matched": ad["card_matched"],
+            "card_match": ad["card_match"],
             "groups": safe_groups,
         },
         "access_file_error": "Saved template access could not be read." if access_err else "",
