@@ -805,16 +805,15 @@ def site_portal_logo_check(path):
 
 DEFAULT_SKIN = "metro-atlas"
 SKINS = (
+    ("atlas", "Contour Atlas", "Rounded Atlas surfaces with plain status tiles and counts"),
+    ("contour-lite", "Contour Lite", "Faint Atlas contour lines in the header band only - plain surfaces everywhere else"),
     ("metro-atlas", "Metro Atlas", "Hybrid: Atlas typography & calm surfaces with Metro modular tile grid & subtle live motion"),
     ("metro-calm", "Metro Calm", "Muted Metro tiles with colour only on status edges & badges - easy on the eyes for all-day use"),
     ("metro-wall", "Metro Wall", "Room-screen Metro with oversized numbers, high contrast, and trimmed text"),
+    ("metro", "Metro Live Tiles", "Flat colour tiles that turn over to their worst items on a timer"),
     ("atlas-clean", "Atlas Clean", "Atlas paper/ink typography & lines, no map - areas shown as plain status tiles with counts"),
     ("atlas-night", "Atlas Night", "Soft low-glare dark Atlas (no pure black, no neon) tuned for evening shifts"),
-    ("contour-lite", "Contour Lite", "Faint Atlas contour lines in the header band only - plain surfaces everywhere else"),
     ("strata", "Strata Console", "Console tiles with lamp modules and a spotlight stage stepping through areas worst first"),
-    ("metro", "Metro Live Tiles", "Flat colour tiles that turn over to their worst items on a timer"),
-    ("relay", "Relay Panel", "Annunciator plates with lamps and a colour edge per area"),
-    ("atlas", "Contour Atlas", "Rounded Atlas surfaces with plain status tiles and counts"),
 )
 SKIN_KEYS = tuple(k for k, _, _ in SKINS)
 

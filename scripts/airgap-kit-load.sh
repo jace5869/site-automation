@@ -5,7 +5,7 @@
 # site settings (e.g. group_vars/all.yml) or --expect-image, and logs coded SA-KIT-nn errors.
 set -uo pipefail
 
-VERSION="1.144.0"
+VERSION="1.145.0"
 FREETDS_SHA256="2e4d2d50840c8d4423aa9df7ef5de8b5f1f1881f72d402ed70c4ea55a464e31e"
 
 KIT_DIR=""

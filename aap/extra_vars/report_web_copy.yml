@@ -22,6 +22,11 @@
 ## the portal's path on the proxy
 # portal_path: /portal/
 
+## The initial portal look. Viewers can pick another in the bar or open a link with ?look=KEY.
+## Contour: atlas | contour-lite; Metro: metro-atlas | metro-calm | metro-wall | metro; Others:
+## atlas-clean | atlas-night | strata
+# portal_look: metro-atlas
+
 # ---- site_email - usually in all.yml -------------------------------------------------------------
 ## The look of the HTML version (docs/EMAIL_REPORTS.md, "The look"): standard = a header band in the
 ## report's colour (green, amber, red, blue) with number boxes under it; command = a dark header
@@ -167,6 +172,10 @@
 ## (the portal on the same server as the website: /portal/); an address (https://...) or a path
 ## (/portal/): that; "" = no link. The link only - the buttons stay with report_portal_url.
 # report_portal_link: auto
+
+## 1.145.0: look for the report website (matches the portal look ids). auto = portal_look when set,
+## else metro-atlas.
+# report_portal_look: auto
 
 ## every report's last runs, a tab per area ("" = none)
 # report_web_index: index.html

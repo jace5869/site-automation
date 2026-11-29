@@ -231,7 +231,7 @@
         mode: "0640"
         content: >-
           {{ {
-               'version': '1.144.0',
+               'version': '1.145.0',
                'run_id': _portal_run_id,
                'host': inventory_hostname,
                'way': _portal_effective_way,

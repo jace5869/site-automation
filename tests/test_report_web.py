@@ -1588,7 +1588,7 @@ class LookFirst1180(unittest.TestCase):
         r = [self.line("A", [24], "scheduled")]
         for look in rw.WEB_LOOKS:
             h = self.board(r, look, "/portal/")
-            self.assertIn('<a class="plink" href="/portal/" title="The site portal: run jobs, follow them, approvals">Site portal', h, look)
+            self.assertIn('<a class="plink" href="/portal/" title="The site portal: run jobs, follow them, approvals">&larr; Site portal', h, look)
             self.assertLess(h.index('class="plink"'), h.index('id="theme"'))                  # in the top bar, before Light / Auto / Dark
             self.assertNotIn('class="plink"', self.board(r, look, ""))
             self.assertNotIn('class="plink"', self.board(r, look, "javascript:x"))
@@ -1844,7 +1844,7 @@ class ReportSpeed(unittest.TestCase):
             self.assertLess(len(dom.tags) + dom.text_nodes, 3000, look)
             self.assertFalse(any(tag == 'table' and a.get('class') == 'mini' for tag, a in dom.tags), look)
             inline = [a.get('id') for tag, a in dom.tags if tag == 'script' and not a.get('src') and a.get('type') != 'application/json']
-            self.assertEqual(inline, ['site-report-js'] if look == 'ops' else [None, 'site-report-js'], look)
+            self.assertEqual(inline, [None, 'site-report-js'], look)
             self.assertIn('@media print{.capbar{display:none}tr[data-cap][hidden]{display:table-row!important}', page, look)
             self.assertEqual(rw.page_script(page), js, look)
             block, = [a for tag, a in dom.tags if a.get('class') == 'defer-main']

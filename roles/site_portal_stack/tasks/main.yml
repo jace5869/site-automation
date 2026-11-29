@@ -306,8 +306,8 @@
 - name: Settings | portal_wall_style is a known name
   ansible.builtin.assert:
     that:
-      - (portal_wall_style | default('cockpit') | string | lower | trim) in ['lights', 'cockpit', 'map', 'strata', 'relay', 'metro']
-    fail_msg: "portal_wall_style must be lights, cockpit, map, strata, relay or metro."
+      - (portal_wall_style | default('cockpit') | string | lower | trim) in ['lights', 'cockpit', 'map', 'strata', 'metro']
+    fail_msg: "portal_wall_style must be lights, cockpit, map, strata or metro."
     quiet: true
 
 - name: Settings | portal_motion is auto, always or off (checked)

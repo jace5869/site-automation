@@ -141,7 +141,7 @@
     "Wall: VMware off (portal_wall_vcenter: false), Storage off (ontap_clusters empty), Map places from netmap_sites: 0"
   ],
   "hashes": {
-    "wall-share.js": "4b7b76ff72e25cc0a79280d627370317b909ac13df34f16636759fb3b67b93b0",
+    "wall-share.js": "a06927f7a6cb433212670978ef2dfca0667e07567804b321dda0d2534f7384c9",
     "portal-looks.js": "876d10c715b1128dcced1e2722f466c9114f7267b5856ad92d4728bd3a141f1c"
   }
 }

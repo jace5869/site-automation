@@ -116,11 +116,11 @@
 
   // ---------------------------------------------------------------- the model, freshness, the one set of rules
   var S = {area: "overview", style: "cockpit", site: "", view: "lights"};
-  // 1.135.0: three more styles - Strata, Relay, Metro (static/wall-styles.js; the same model, rule and detail cards)
-  var STYLES = ["lights", "cockpit", "map", "strata", "relay", "metro"],
-    STYLE_NAME = {lights: "Lights", cockpit: "Cockpit", map: "Map", strata: "Strata", relay: "Relay", metro: "Metro"},
-    STYLE_CLASS = {lights: "sL", cockpit: "sK", map: "sM", strata: "sS", relay: "sR", metro: "sX"},
-    SCREEN = {strata: 1, relay: 1, metro: 1};       // the styles drawn on a 1920 x 1080 board that fills the screen
+  // 1.135.0 / 1.145.0: wall views (Lights, Cockpit, Map, Strata, Metro; the same model, rule and detail cards, styled by portal Look)
+  var STYLES = ["lights", "cockpit", "map", "strata", "metro"],
+    STYLE_NAME = {lights: "Lights", cockpit: "Cockpit", map: "Map", strata: "Strata", metro: "Metro"},
+    STYLE_CLASS = {lights: "sL", cockpit: "sK", map: "sM", strata: "sS", metro: "sX"},
+    SCREEN = {strata: 1, metro: 1};       // the views drawn on a 1920 x 1080 board that fills the screen
   var K_STYLE = "opsWall.style", K_THEME = "site-report-theme", K_ANCC_VIEW = "sa.ancc.view";
   var ANCC_VIEWS = [
     {id: "lights", name: "Lights"},
@@ -362,7 +362,6 @@
       cockpit: icon([P("M2.5 11.5a5.5 5.5 0 1 1 11 0", {"stroke-width": 1.6, "stroke-linecap": "round"}), P("M8 11.5l2.6-3.6", {"stroke-width": 1.6, "stroke-linecap": "round"})], "0 0 16 16"),
       map: icon([P("M1.5 3.5l4-1.5 5 1.5 4-1.5v10.5l-4 1.5-5-1.5-4 1.5z M5.5 2v10.5 M10.5 3.5V14", {"stroke-width": 1.4, "stroke-linejoin": "round"})], "0 0 16 16"),
       strata: icon([P("M2 3h12v4H2zM2 9h5v4H2zM9 9h5v4H9z", {"stroke-width": 1.4, "stroke-linejoin": "round"})], "0 0 16 16"),
-      relay: icon([["circle", {cx: 4, cy: 8, r: 2, fill: "currentColor"}], ["circle", {cx: 8, cy: 8, r: 2, fill: "none", stroke: "currentColor", "stroke-width": 1.4}], ["circle", {cx: 12, cy: 8, r: 2, fill: "none", stroke: "currentColor", "stroke-width": 1.4}]], "0 0 16 16"),
       metro: icon([["rect", {x: 2, y: 2, width: 7, height: 7, fill: "currentColor"}], ["rect", {x: 10.5, y: 2, width: 3.5, height: 7, fill: "none", stroke: "currentColor", "stroke-width": 1.3}], ["rect", {x: 2, y: 10.5, width: 12, height: 3.5, fill: "none", stroke: "currentColor", "stroke-width": 1.3}]], "0 0 16 16")
     };
     var rotPop = h("div", "pop rpop", [
@@ -380,7 +379,7 @@
       h("div", "dd hide-k", [h("button", "hbtn", null, {type: "button", id: "areaBtn", "aria-haspopup": "true", "aria-expanded": "false", title: "Wall area"}),
         h("div", "pop amenu", null, {role: "menu", id: "areaMenu"})], {id: "ddArea"}),
       h("div", "htools", [
-        seg("Style", STYLES.map(function (st, i) { return {v: st, t: STYLE_NAME[st], icon: styleIc[st], title: STYLE_NAME[st] + " (" + (i + 1) + ")"}; }), "style", "data-style"),
+        seg("View", STYLES.map(function (st, i) { return {v: st, t: STYLE_NAME[st], icon: styleIc[st], title: STYLE_NAME[st] + " (" + (i + 1) + ")"}; }), "style", "data-style"),
         h("div", "dd", [h("button", "hbtn", [icon([P("M13 8a5 5 0 1 1-1.6-3.7M13 2.5v3h-3", {"stroke-width": 1.6, "stroke-linecap": "round"})], "0 0 16 16", "ic"),
           h("span", "", ["Rotate"], {id: "rotLbl"}), h("span", "rcd", [""], {id: "rotCd"})],
           {type: "button", id: "rotBtn", "aria-haspopup": "true", "aria-expanded": "false", "aria-pressed": "false", title: "Rotate styles or areas on a wall screen (R)"}), rotPop], {id: "ddRot"}),
@@ -643,8 +642,11 @@
       var de = document.documentElement, dark = $("#themeBtn").textContent === "Light", t = dark ? "light" : "dark";
       de.setAttribute("data-theme", t); sset(K_THEME, t);
       var r = document.querySelector('#theme input[value="' + t + '"]'); if (r) r.checked = true;
+      try { document.dispatchEvent(new CustomEvent("portal-theme", {detail: t})); } catch (e) {}
       render();
     });
+    document.addEventListener("portal-look", function () { if (W) render(); });
+    document.addEventListener("portal-theme", function () { if (W) render(); });
     $("#kioskBtn").addEventListener("click", function () { setKiosk(true, true); });
     $("#fbBtn").addEventListener("click", function () { openFeedback(""); });
     $("#kexit").addEventListener("click", function () { setKiosk(false, true); });
@@ -728,7 +730,7 @@
     document.addEventListener("keydown", function (e) {
       if (e.target.closest && e.target.closest("select,input,textarea")) return;
       if (e.key === "Escape") { if (closeDetail()) return; closePops(); if (document.body.classList.contains("kiosk")) setKiosk(false, true); if (S.site) { S.site = ""; render(); } }
-      else if (/^[1-6]$/.test(e.key)) setStyle(STYLES[+e.key - 1], true);
+      else if (/^[1-5]$/.test(e.key)) setStyle(STYLES[+e.key - 1], true);
       else if (e.key === "k" || e.key === "K") setKiosk(!document.body.classList.contains("kiosk"), true);
       else if (e.key === "t" || e.key === "T") $("#themeBtn").click();
       else if (rotateShortcut(e)) togglePop("#ddRot");
@@ -1532,7 +1534,7 @@
   if (globalThis.SAWallFleet) Object.assign(API, {
     src: SRC, test: TEST, frozen: function () { return FREEZE; }, qs: QS, idleResume: IDLE_RESUME, styleName: function () { return STYLE_NAME[S.style]; }
   });
-  ["strata", "relay", "metro"].forEach(function (st) {
+  ["strata", "metro"].forEach(function (st) {
     RENDER[st] = function (r) {
       if (S.area === "watch") { add(r, [h("div", "kmain", [khead("What the wall watches"), h("div", "panel", [watchEl()])])]); return; }   // the setup list, as in Cockpit
       if (window.SAWallStyles && window.SAWallStyles[st]) window.SAWallStyles[st](API, r);
@@ -2050,10 +2052,18 @@
     // Coexistence: explicit ?style= / ?area= keeps 1.135-1.143 tests exact; otherwise ?view= -> saved sa.ancc.view -> data-view (lights)
     var st = QS.get("style"), reqView = QS.get("view"), reqArea = QS.get("area");
     var dflt = root.getAttribute("data-style"), dfltView = root.getAttribute("data-view") || "lights";
+    var fallbackStyle = STYLES.indexOf(dflt) >= 0 ? dflt : "cockpit";
+    var savedStyle = sget(K_STYLE);
+    if (st && STYLES.indexOf(st) < 0) {
+      console.warn("Wall view %s is unavailable. Using %s.", st, fallbackStyle);
+    } else if (!st && savedStyle && STYLES.indexOf(savedStyle) < 0) {
+      console.warn("Wall view %s is unavailable. Using %s.", savedStyle, fallbackStyle);
+      try { localStorage.removeItem(K_STYLE); } catch (e) {}
+    }
     var csec = +root.getAttribute("data-cockpit-seconds");
     if (csec >= 5 && csec <= 300) COCKPIT.sec = csec;
     if (st && !reqView) {
-      S.style = STYLES.indexOf(st) >= 0 ? st : (STYLES.indexOf(dflt) >= 0 ? dflt : "cockpit");
+      S.style = STYLES.indexOf(st) >= 0 ? st : fallbackStyle;
       S.area = canonicalArea(reqArea || "overview");
       S.view = S.area === "monitor" ? "monitor" : S.area === "health" ? "health" : S.area === "vmware" ? "vmware" : S.area === "storage" ? "capacity" : (S.style === "cockpit" ? "cockpit" : "lights");
     } else {
@@ -2077,7 +2087,7 @@
         if (pick === "cockpit") COCKPIT.on = true;
         applyAnccSubView(pick);
       } else {
-        S.style = STYLES.indexOf(sget(K_STYLE)) >= 0 ? sget(K_STYLE) : (STYLES.indexOf(dflt) >= 0 ? dflt : "cockpit");
+        S.style = STYLES.indexOf(savedStyle) >= 0 ? savedStyle : fallbackStyle;
         S.area = canonicalArea(reqArea || "overview");
         S.view = S.area === "monitor" ? "monitor" : S.area === "health" ? "health" : (S.style === "cockpit" ? "cockpit" : "lights");
       }

@@ -116,25 +116,43 @@
         if (!dataUrl || dataUrl.indexOf("data:image/png;base64,") !== 0) return body;
         return body + '<p><img width="' + w + '" style="max-width:100%;height:auto" alt="' + esc(alt || "Report card") + '" src="' + dataUrl + '"></p>';
       },
+      whyUnavailable: function (mode) {
+        if (window.isSecureContext === false) return "Rich HTML and picture copying needs HTTPS (secure context); this browser does not support picture copying over HTTP.";
+        if (!window.ClipboardItem) return "This browser does not support picture copying (no ClipboardItem support).";
+        if (!(navigator.clipboard && navigator.clipboard.write)) return "This browser does not support picture copying (Clipboard API unavailable).";
+        if (mode === "picture" && !help.canPicture()) return "This browser does not support picture copying.";
+        if (!help.canRichHtml()) return "This browser does not support picture copying.";
+        return "";
+      },
       copyTextFallback: function (plain) {
         var text = String(plain == null ? "" : plain);
         if (navigator.clipboard && navigator.clipboard.writeText && window.isSecureContext !== false) {
           return navigator.clipboard.writeText(text);
         }
-        return Promise.reject(new Error("Clipboard access is unavailable here."));
+        return new Promise(function (res, rej) {
+          var a = document.createElement("textarea");
+          a.value = text; a.setAttribute("readonly", ""); a.style.position = "fixed"; a.style.opacity = "0";
+          document.body.appendChild(a); a.select();
+          try {
+            if (typeof document.execCommand === "function" && document.execCommand("copy")) res();
+            else rej(new Error(window.isSecureContext === false ? "Clipboard access requires HTTPS." : "The browser blocked text copying."));
+          } catch (e) { rej(e); } finally { if (a.parentNode) a.parentNode.removeChild(a); }
+        });
       },
       copyMode: function (mode, opts) {
         var notify = opts.onState || function () {}, done = opts.onDone || function () {};
         var plain = String(opts.plain == null ? "" : opts.plain), html = String(opts.html || ""), dataUrl = opts.dataUrl || "";
         var failMsg = function (e) {
-          if (help.isBlocked(e)) return "Clipboard access denied. Allow clipboard access and retry.";
-          return (e && e.message) ? String(e.message) : "Clipboard write failed. Try copying again.";
+          if (help.isBlocked(e)) return "Clipboard permission was denied by the browser.";
+          return (e && e.message) ? String(e.message) : "Clipboard write failed.";
         };
         if (mode === "text") {
           notify("info", "Copying\u2026", "Writing text\u2026");
           var pf = function () {
-            return help.copyTextFallback(plain).then(function () { notify("good", "Copied", "Copied text. Ready to paste."); },
-              function (e) { notify("bad", "Copy failed", failMsg(e)); }).then(done, done);
+            return help.copyTextFallback(plain).then(function () {
+              notify(window.isSecureContext === false ? "warn" : "good", "Copied",
+                window.isSecureContext === false ? "Plain text copied (HTTP: full clipboard needs HTTPS)." : "Copied text. Ready to paste.");
+            }, function (e) { notify("bad", "Copy failed", failMsg(e) + " Use Save picture or copy manually."); }).then(done, done);
           };
           if (html && help.canRichHtml()) {
             try {
@@ -149,35 +167,28 @@
         }
         if (mode === "picture") {
           notify("info", "Copying\u2026", "Writing picture\u2026");
-          var fb = function (why) {
-            return help.copyTextFallback(plain).then(function () { notify("warn", "Text only", "Text copied. " + why); },
-              function (e) { notify("bad", "Copy failed", failMsg(e)); }).then(done, done);
-          };
           var blob = help.dataUrlToBlob(dataUrl);
           if (!help.canPicture() || !blob) {
-            return fb(window.isSecureContext === false ? "Picture copying needs HTTPS."
-              : !help.canPicture() ? "This browser does not support picture copying." : "Picture could not be drawn here.");
+            notify("bad", "Save picture", (!blob ? "Picture could not be drawn." : help.whyUnavailable("picture")) + " Use Save picture.");
+            done(); return Promise.resolve();
           }
           try {
             return navigator.clipboard.write([new ClipboardItem({"image/png": blob})]).then(function () {
               notify("good", "Copied", "Copied picture. Ready to paste."); done();
             }, function (e) {
-              if (help.isUnsupported(e)) return fb("This browser does not support picture copying.");
-              notify("bad", "Copy failed", failMsg(e)); done();
+              notify("bad", "Copy failed", failMsg(e) + " Use Save picture."); done();
             });
           } catch (e) {
-            if (help.isUnsupported(e)) return fb("This browser does not support picture copying.");
-            notify("bad", "Copy failed", failMsg(e)); done(); return Promise.resolve();
+            notify("bad", "Copy failed", failMsg(e) + " Use Save picture."); done(); return Promise.resolve();
           }
         }
         notify("info", "Copying\u2026", "Writing text and picture\u2026");
         var fbBoth = function (why) {
-          return help.copyTextFallback(plain).then(function () { notify("warn", "Text only", "Text copied. " + why); },
-            function (e) { notify("bad", "Copy failed", failMsg(e)); }).then(done, done);
+          return help.copyTextFallback(plain).then(function () { notify("warn", "Text only", "Plain text copied. " + why + " Use Save picture."); },
+            function (e) { notify("bad", "Copy failed", why + " " + failMsg(e) + " Use Save picture."); }).then(done, done);
         };
         if (!help.canRichHtml() || !dataUrl) {
-          return fbBoth(window.isSecureContext === false ? "Rich HTML and picture copying needs HTTPS."
-            : !help.canRichHtml() ? "This browser does not support picture copying." : "Picture could not be drawn here.");
+          return fbBoth(!dataUrl ? "Picture could not be drawn here." : help.whyUnavailable("both"));
         }
         var rich = help.embedPictureHtml(html, dataUrl, opts.alt, opts.width);
         try {
@@ -186,12 +197,12 @@
             "text/html": new Blob([rich], {type: "text/html"})
           })]).then(function () { notify("good", "Copied", "Copied text and picture. Ready to paste."); done(); },
             function (e) {
-              if (help.isUnsupported(e)) return fbBoth("This browser does not support picture copying.");
-              notify("bad", "Copy failed", failMsg(e)); done();
+              if (help.isUnsupported(e)) return fbBoth(failMsg(e));
+              notify("bad", "Copy failed", failMsg(e) + " Use Save picture."); done();
             });
         } catch (e) {
-          if (help.isUnsupported(e)) return fbBoth("This browser does not support picture copying.");
-          notify("bad", "Copy failed", failMsg(e)); done(); return Promise.resolve();
+          if (help.isUnsupported(e)) return fbBoth(failMsg(e));
+          notify("bad", "Copy failed", failMsg(e) + " Use Save picture."); done(); return Promise.resolve();
         }
       },
       setBtnState: function (btn, state, label, title) {
@@ -1081,7 +1092,7 @@
         return;
       }
       return copyHelp.copyMode(mode, {
-        plain: p.plain, html: p.html, dataUrl: p.dataUrl, alt: what, width: 720, focusEl: btn,
+        plain: p.plain, html: p.html, dataUrl: p.dataUrl, alt: what, width: 720, focusEl: btn, bar: opts.fb || null, filename: p.file,
         onState: function (st, shortLbl, msg) {
           copyHelp.setBtnState(btn, st, shortLbl, msg);
           if (opts.fb) opts.fb.setState(st, msg);

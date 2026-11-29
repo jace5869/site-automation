@@ -1,11 +1,11 @@
-/* 1.136.0: the wall's Ops monitor area (static/wall-fleet.js) - one 1920-wide board (board px) in every wall style, in that
-   style's colours and type (Strata, Relay, Metro: their --wx-* tokens; Lights, Cockpit, Map: the page's own, below). Status is a
+/* 1.136.0 / 1.145.0: the wall's Ops monitor area (static/wall-fleet.js) - one 1920-wide board (board px) in every wall view,
+   using the portal's active Look tokens (--bg, --card, --accent, --sans, --display, --mono). Status is a
    colour, a word and a mark; green (--fl-up) only for a node up in a current read; grey = no current data. No inline style. */
-html:not(.style-strata):not(.style-relay):not(.style-metro) .wx-fleet{
+.wx-fleet{
   --wx-bg:var(--bg);--wx-panel:var(--card);--wx-raised:var(--card-strong);--wx-line:var(--edge);--wx-ink:var(--ink);--wx-mute:var(--muted);
-  --wx-crit:var(--critical);--wx-crit-solid:var(--l-crit);--wx-warn:var(--warning);--wx-warn-solid:var(--l-warn);--wx-accent:var(--accent);--wx-accent-ink:var(--accent-ink);
-  --wx-disp:var(--display);--wx-sans:var(--sans);--wx-mono:var(--mono)}
-.wx-fleet{--fl-up:light-dark(#8fceac,#2a6e4f);--fl-warn:var(--wx-warn-solid);--fl-crit:var(--wx-crit-solid);--fl-grey:light-dark(#8b95a3,#6b7582);
+  --wx-crit:var(--critical);--wx-crit-solid:var(--l-crit,#c81e2e);--wx-warn:var(--warning);--wx-warn-solid:var(--l-warn,#d97706);--wx-accent:var(--accent);--wx-accent-ink:var(--accent-ink);
+  --wx-disp:var(--display);--wx-sans:var(--sans);--wx-mono:var(--mono);
+  --fl-up:light-dark(#8fceac,#2a6e4f);--fl-warn:var(--wx-warn-solid);--fl-crit:var(--wx-crit-solid);--fl-grey:light-dark(#8b95a3,#6b7582);
   --fl-accent:var(--wx-accent);--fl-label-ink:#ffffff;--fl-notch:light-dark(#3b2500,#2a1a00);
   font-family:var(--wx-sans);grid-template-rows:auto auto minmax(0,1fr) auto;gap:12px;font-size:17px}
 .wx-fleet>*{min-height:0}
@@ -145,16 +145,6 @@ body.kiosk .wx-fleet .fl-click{display:none}
 html.style-strata .wx-fleet .fl-panel{border-top:3px solid var(--wx-line)}
 html.style-strata .wx-fleet .fl-list{border-top-color:var(--wx-crit-solid)}
 html.style-strata .wx-fleet .fl-panel .ph h3{font:600 19px var(--wx-disp);letter-spacing:.02em}
-/* ---- Relay: an annunciator - square plates, condensed capitals, heavier rules */
-html.style-relay .wx-fleet{font-size:18px}
-html.style-relay .wx-fleet .fl-panel{border-radius:4px;border-width:2px}
-html.style-relay .wx-fleet .fl-panel .ph h3{text-transform:uppercase;letter-spacing:.08em;font:700 19px var(--wx-disp)}
-html.style-relay .wx-fleet .fl-svc .sv{border-radius:3px;border:2px solid var(--wx-line);border-left-width:6px}
-html.style-relay .wx-fleet .fl-svc .sv b{text-transform:uppercase;letter-spacing:.04em}
-html.style-relay .wx-fleet .fl-svc .sv.crit{background:var(--wx-crit-solid);border-color:var(--wx-crit-solid)}html.style-relay .wx-fleet .fl-svc .sv.crit *{color:#fff}
-html.style-relay .wx-fleet .fl-svc .sv.warn{background:var(--wx-warn-solid);border-color:var(--wx-warn-solid)}html.style-relay .wx-fleet .fl-svc .sv.warn *{color:#1a1103}
-html.style-relay .wx-fleet .fl-evs .ev,html.style-relay .wx-fleet .fl-chips .chip{border-radius:3px}
-html.style-relay .wx-fleet .fl-ttl b{text-transform:uppercase;letter-spacing:.04em}
 /* ---- Metro: flat live tiles - a service down fills its tile */
 html.style-metro .wx-fleet .fl-panel{border-radius:2px;border:0}
 html.style-metro .wx-fleet .fl-svc .sv{border-radius:0;border-left:0;padding:10px 12px}

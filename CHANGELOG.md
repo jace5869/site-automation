@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.145.0 — 2026-11-29
+
+### Unified Look, Reliable Copy & Operations Teams Share (1.145.0)
+- **One look across portal, ANCC (wall), Operations, and report website (`roles/site_portal_stack`, `roles/site_email`):**
+  - ANCC views (`wall-page.js/css`, `wall-styles.css`, `wall-fleet.css`) and Operations pages (`ops-common.css`) now follow the look and Auto/Light/Dark choice picked in the portal bar (`site-portal-look`, `site-report-theme`), keeping ANCC **View** (`lights` | `cockpit` | `map` | `strata` | `metro`) separate from **Look**.
+  - Removed **`relay`** (both wall view style and portal look); saved `'relay'` falls back to the default with one plain console/log warning, and the Look menu orders **Contour** looks first (`atlas`, `contour-lite`), then **Metro** looks (`metro-atlas`, `metro-calm`, `metro-wall`, `metro`), then remaining looks (`atlas-clean`, `atlas-night`, `strata`) (`plugins/filter/site_portal_filters.py`, `scripts/gen_portal_looks.py`).
+- **Report website look & `← Site portal` link (`roles/site_email`, `site_portal.py`):**
+  - Added `report_portal_look` (`auto` -> `portal_look` -> `metro-atlas`), embedded portal look tokens/fonts across `report_atlas/brief/ops.html.j2` + `index_board` (`site_report_web.py`) + `/portal/reports/` (`site_portal.py`), synced browser look/theme choices (`site_report.js`, `INDEX_SCRIPT`), and updated the header link to a visible **`← Site portal`** pill (`report_portal_link` defaulting from `report_portal_url`, `portal_url`, or `portal_path`).
+- **Reliable Copy & Share to Teams on Operations pages (`portal.js`, `site_report.js`, `wall-*.js`, `ad-page.js`, `netapp-page.js`, `esxi-page.js`, `wall-health.js`):**
+  - Fixed synchronous PNG clipboard writes (removing async `toBlob` before `navigator.clipboard.write`), added missing `SAPortalCopy.performCopy` / `copyOneServer` / `copyServers`, capped large-table HTML/plain copies (`grab` in `site_report.js`), deduplicated saved-page double runs (`capbar`, `selx`, `otf`, `#site-tip`, `copy-fb`), and added automatic `.copy-fb` (**Save picture** + **Select text**) fallbacks with explicit reasons for denied permissions, insecure HTTP context, and missing `ClipboardItem`.
+  - Added **`Share to Teams`** (`SAPortalCopy.openTeamsShareModal`) to Active Directory, NetApp, ESXi/VMware, and Network & AD health pages.
+  - Added `tests/test_portal_145.py`, updated docs/refs, and marked version `1.145.0`.
+
 ## 1.144.0 — 2026-11-28
 
 ### Site Portal — ANCC & Operations Consolidation (1.144.0)

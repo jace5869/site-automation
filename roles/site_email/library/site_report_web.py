@@ -158,6 +158,21 @@ from ansible.module_utils.site_banner import COLOURS, OTHER, colour_of, ink, inj
 from ansible.module_utils.site_report_page import KEEP_AT_LEAST, pack
 from ansible.module_utils import site_report_files as rf
 from ansible.module_utils.site_time import local as local_time, zone as zone_of
+try:
+    from ansible.module_utils.site_portal_looks import (
+        DEFAULT_SKIN as PORTAL_DEFAULT_SKIN,
+        REPORT_LOOKS_CSS as BOARD_LOOKS_CSS,
+        SKIN_KEYS as PORTAL_SKIN_KEYS,
+    )
+except ImportError:
+    PORTAL_DEFAULT_SKIN = 'metro-atlas'
+    PORTAL_SKIN_KEYS = ('atlas', 'contour-lite', 'metro-atlas', 'metro-calm', 'metro-wall', 'metro', 'atlas-clean', 'atlas-night', 'strata')
+    BOARD_LOOKS_CSS = ''
+
+
+def _portal_skin(look):
+    s = str(look or '').strip().lower()
+    return s if s in PORTAL_SKIN_KEYS else PORTAL_DEFAULT_SKIN
 from ansible.module_utils.six.moves.urllib.error import HTTPError, URLError
 from ansible.module_utils.six.moves.urllib.parse import quote, urlparse
 from ansible.module_utils.six.moves.urllib.request import Request, build_opener, HTTPRedirectHandler, HTTPSHandler
@@ -1181,16 +1196,18 @@ def portal_href(link):
 
 def back_link(page, rel, index, banner=None, portal=''):
     """The page rel with its way back to the index (an <a> to it, relative to rel) and data-site-index on <html>; page as it is when there is
-    no index (a page that is not on a website with one) or rel is the index. 1.118.0: portal (report_portal_link) adds
-    "· Site portal ›" beside All reports."""
-    if not page or not index or not rel or rel == index:
+    no index (unless portal is set, which adds "← Site portal") or rel is the index. 1.118.0: portal (report_portal_link) adds
+    "· ← Site portal" beside All reports."""
+    p_href = portal_href(portal)
+    if not page or not rel or rel == index or (not index and not p_href):
         return page
-    href = htmllib.escape(_href(rel, index), quote=True)
-    a = '<a class="sr-back" href="%s" style="%s">%sAll reports</a>' % (href, BACK_STYLE, BACK_ICON)
-    if portal_href(portal):
+    href = htmllib.escape(_href(rel, index), quote=True) if index else ''
+    a = '<a class="sr-back" href="%s" style="%s">%sAll reports</a>' % (href, BACK_STYLE, BACK_ICON) if href else ''
+    if p_href:
+        pa = ('<a class="sr-portal" href="%s" title="%s" style="%s">&larr; Site portal</a>'
+              % (htmllib.escape(p_href, quote=True), PORTAL_TITLE, BACK_STYLE.replace('gap:5px', 'gap:3px')))
         a = ('<span style="display:inline-flex;align-items:center;gap:8px;flex:none;white-space:nowrap">%s<span aria-hidden="true" style="opacity:.55">&middot;</span>'
-             '<a class="sr-portal" href="%s" title="%s" style="%s">Site portal%s</a></span>'
-             % (a, htmllib.escape(portal_href(portal), quote=True), PORTAL_TITLE, BACK_STYLE.replace('gap:5px', 'gap:3px'), PORTAL_ICON))
+             '%s</span>' % (a, pa)) if a else pa
 
     def put(m):
         w = m.group(1)
@@ -1204,7 +1221,9 @@ def back_link(page, rel, index, banner=None, portal=''):
         if top and out.startswith(top, at):
             at += len(top)
         out = out[:at] + '<div class="sr-backbar" style="padding:10px 16px 0;%s">%s</div>' % (BACK_LINE, a) + out[at:]
-    return re.sub(r'<html\b', '<html data-site-index="%s"' % href, out, count=1, flags=re.I)
+    if href:
+        out = re.sub(r'<html\b', '<html data-site-index="%s"' % href, out, count=1, flags=re.I)
+    return out
 
 
 def _href(src, dst):
@@ -1428,21 +1447,54 @@ INDEX_PAGE = """<!DOCTYPE html>
 
 
 INDEX_SCRIPT = """(function(){
-// A board published without a report script still keeps the theme choice.
+// A board published without a report script still keeps the theme and look choice.
 if(!window.siteReport){
   var root=document.documentElement;
-  try{var theme=localStorage.getItem('site-report-theme');
-    if(theme==='light'||theme==='dark')root.setAttribute('data-theme',theme)}catch(e){}
+  var looks={'atlas':1,'contour-lite':1,'metro-atlas':1,'metro-calm':1,'metro-wall':1,'metro':1,'atlas-clean':1,'atlas-night':1,'strata':1};
+  function applyLook(){
+    try{
+      var theme=localStorage.getItem('site-report-theme');
+      if(theme==='light'||theme==='dark')root.setAttribute('data-theme',theme);
+      else root.removeAttribute('data-theme');
+      var q=(new URLSearchParams(location.search)).get('look');
+      var s=q||localStorage.getItem('site-portal-look');
+      if(s){
+        if(looks[s])root.setAttribute('data-skin',s);
+        else{
+          if(!window.__saPortalLookWarned){window.__saPortalLookWarned=1;console.warn('Look "'+s+'" is not available; using default.');}
+          if(s==='relay'){try{localStorage.removeItem('site-portal-look')}catch(_e){}}
+          var def=root.getAttribute('data-skin-default');if(def&&looks[def])root.setAttribute('data-skin',def);
+        }
+      }else{var def0=root.getAttribute('data-skin-default');if(def0&&looks[def0])root.setAttribute('data-skin',def0);}
+    }catch(e){}
+  }
+  applyLook();
+  window.addEventListener('storage',function(ev){if(!ev||ev.key==='site-portal-look'||ev.key==='site-report-theme')applyLook()});
   document.addEventListener('DOMContentLoaded', function(){
     var seg=document.getElementById('theme');
-    if(!seg)return;
-    var selected=seg.querySelector('input[value="'+(root.getAttribute('data-theme')||'auto')+'"]');
-    if(selected)selected.checked=true;
-    seg.addEventListener('change',function(e){
-      var n=e.target.value;
-      if(n==='auto')root.removeAttribute('data-theme');else root.setAttribute('data-theme',n);
-      try{if(n==='auto')localStorage.removeItem('site-report-theme');else localStorage.setItem('site-report-theme',n)}catch(e){}
-    });
+    if(seg){
+      var selected=seg.querySelector('input[value="'+(root.getAttribute('data-theme')||'auto')+'"]');
+      if(selected)selected.checked=true;
+      seg.addEventListener('change',function(e){
+        var n=e.target.value;
+        if(n==='auto')root.removeAttribute('data-theme');else root.setAttribute('data-theme',n);
+        try{if(n==='auto')localStorage.removeItem('site-report-theme');else localStorage.setItem('site-report-theme',n)}catch(e){}
+      });
+    }
+    if(!document.getElementById('sa-portal-fonts')){
+      var linkEl=document.querySelector('.plink,.sr-portal');
+      var raw=root.getAttribute('data-portal-url')||(linkEl&&linkEl.getAttribute('href'))||'';
+      if(raw){
+        try{
+          var u=new URL(raw,location.href);
+          if(u.origin===location.origin){
+            var p=u.pathname.replace(/[^/]*$/,'');if(p.slice(-1)!=='/')p+='/';
+            var lk=document.createElement('link');lk.id='sa-portal-fonts';lk.rel='stylesheet';
+            lk.href=p+'static/portal-looks.css';document.head.appendChild(lk);
+          }
+        }catch(e){}
+      }
+    }
   });
 }
 })();
@@ -1465,14 +1517,15 @@ def motion_of(v):
 
 
 def index_html(reports, index, header_text, logo, generated, tabs=(), theme='portal', js='', tz=None, base='', files_line='', portal='',
-               motion='auto'):
+               motion='auto', portal_look='metro-atlas'):
     """The index page: a tab per area (All first), every report's line - worst first - opening to its last runs; at the foot
     the space the hosted files take and the limits (1.79.8, files_line - never the files themselves). 1.118.0: portal
     (report_portal_link) - a "Site portal" link in its top bar."""
     index_controls = theme in WEB_LOOKS and not js
     history_tag = script_tag(index, INDEX_SCRIPT, INDEX_SCRIPT_FILE) if index_controls else ''
     if theme in WEB_LOOKS:                               # 1.72.0: the board, in the look's colours
-        return index_board(reports, index, header_text, logo, generated, tabs, js, tz, base, theme, files_line, history_tag, portal, motion)
+        return index_board(reports, index, header_text, logo, generated, tabs, js, tz, base, theme, files_line, history_tag, portal,
+                           motion, portal_look)
     e = htmllib.escape
     counts = dict((k, 0) for k in PAL)
     for r in reports:
@@ -1535,7 +1588,7 @@ def index_html(reports, index, header_text, logo, generated, tabs=(), theme='por
     return INDEX_PAGE % {
         'header': e(header_text), 'card': card, 'logo': logo_img, 'n': len(reports), 'generated': e(local_time(generated, tz)), 'tiles': tiles,
         'portal': ('<td style="text-align:right;white-space:nowrap;"><a class="plink" href="%s" title="%s" style="color:#0f6b4f;font-size:13px;'
-                   'font-weight:600;text-decoration:none;">Site portal &rsaquo;</a></td>' % (e(portal_href(portal), quote=True), PORTAL_TITLE))
+                   'font-weight:600;text-decoration:none;">&larr; Site portal</a></td>' % (e(portal_href(portal), quote=True), PORTAL_TITLE))
                   if portal_href(portal) else '',
         'style': INDEX_STYLE % ''.join(rules) + history_tag,
         'tabs': (''.join(t[0] for t in tabs) + '\n<div class="bar">' + ''.join(t[1] for t in tabs) + '</div>\n') if reports else '',
@@ -1619,7 +1672,7 @@ BOARD_STYLE = """:root{@LIGHT@}
 *{box-sizing:border-box}
 [hidden]{display:none!important}
 html{-webkit-text-size-adjust:100%;background:var(--bg)}
-body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 "Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,"DejaVu Sans",Arial,sans-serif;
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 var(--sans,"Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,"DejaVu Sans",Arial,sans-serif);
 font-variant-numeric:tabular-nums}
 a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
 a:focus-visible,button:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:6px}
@@ -1631,7 +1684,7 @@ svg{display:block}
 .top .in{max-width:1240px;margin:0 auto;padding:12px 20px;display:flex;align-items:center;gap:14px}
 .mark{width:40px;height:40px;border-radius:10px;background:var(--ink);color:var(--card);display:grid;place-items:center;font-weight:800;letter-spacing:.02em;font-size:14px;flex:none}
 .logo{display:block;border-radius:8px;flex:none;max-height:44px;width:auto}
-.top h1{margin:0;font:700 clamp(18px,1.5vw,21px)/1.15 "Segoe UI Variable Display","Segoe UI",system-ui,sans-serif;letter-spacing:-.01em}
+.top h1{margin:0;font:700 clamp(18px,1.5vw,21px)/1.15 var(--display,"Segoe UI Variable Display","Segoe UI",system-ui,sans-serif);letter-spacing:-.01em}
 .top .site{color:var(--mute);font-size:12.5px}
 .top .grow{flex:1}
 .top .upd{color:var(--mute);font-size:12.5px;text-align:right;line-height:1.35}
@@ -1643,12 +1696,12 @@ svg{display:block}
 .seg input:checked+label{background:var(--card2);color:var(--ink);box-shadow:inset 0 0 0 1px var(--edge)}
 .seg input:focus-visible+label,.tabs label:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 main{max-width:1240px;margin:0 auto;padding:18px 20px 40px}
-.hero{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));background:var(--card);border:1px solid var(--edge);border-radius:14px;overflow:hidden}
+.hero{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));background:var(--card);border:1px solid var(--edge);border-radius:var(--r,14px);overflow:hidden}
 .tile{padding:14px 18px 16px;display:flex;flex-direction:column;gap:4px;min-width:0;border-left:1px solid var(--line);position:relative}
 .tile:first-child{border-left:0}
 .tlab{font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--mute);display:flex;gap:6px;align-items:center}
 .tv{display:flex;align-items:baseline;gap:6px}
-.big{font:700 clamp(28px,2.6vw,36px)/1.05 "Segoe UI Variable Display","Segoe UI",system-ui,sans-serif;letter-spacing:-.02em}
+.big{font:700 clamp(28px,2.6vw,36px)/1.05 var(--display,"Segoe UI Variable Display","Segoe UI",system-ui,sans-serif);letter-spacing:-.02em}
 .of{color:var(--mute);font-size:13px}
 .td{color:var(--mute);font-size:12.5px;overflow-wrap:anywhere}
 .t-good .tlab .ic{color:var(--ok)}
@@ -1657,7 +1710,7 @@ main{max-width:1240px;margin:0 auto;padding:18px 20px 40px}
 .t-bad .td{color:var(--ink2)}
 .totals{margin:10px 2px 0;color:var(--mute);font-size:12.5px;display:flex;flex-wrap:wrap;gap:4px 14px;align-items:center}
 .totals b{color:var(--ink);font-weight:600}
-.look{margin-top:18px;background:var(--card);border:1px solid var(--edge);border-radius:14px;padding:12px 16px 8px;position:relative;overflow:hidden}
+.look{margin-top:18px;background:var(--card);border:1px solid var(--edge);border-radius:var(--r,14px);padding:12px 16px 8px;position:relative;overflow:hidden}
 .look.lf-crit::before{content:"";position:absolute;left:0;right:0;top:0;height:3px;background:var(--crit-fill)}
 .look h2,.area h2{margin:0;font-size:11.5px;font-weight:700;letter-spacing:.09em;text-transform:uppercase;color:var(--mute)}
 .lf-gh{margin:10px 0 0;font-size:12px;font-weight:700;color:var(--ink);display:flex;gap:6px;align-items:baseline}
@@ -1705,7 +1758,7 @@ main{max-width:1240px;margin:0 auto;padding:18px 20px 40px}
 .tn{font-weight:400;opacity:.75}
 .tdot{width:7px;height:7px;border-radius:50%;background:var(--crit-fill);display:inline-block;box-shadow:0 0 0 2px var(--bg)}
 .grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
-.area{background:var(--card);border:1px solid var(--edge);border-radius:14px;padding:12px 16px 6px;min-width:0}
+.area{background:var(--card);border:1px solid var(--edge);border-radius:var(--r,14px);padding:12px 16px 6px;min-width:0}
 .span2{grid-column:span 2}
 .span2 .rows{columns:2;column-gap:28px;column-rule:1px solid var(--line)}
 .span2 .rr{break-inside:avoid}
@@ -1899,7 +1952,7 @@ def _cut(text, n=110):
 
 
 def index_board(reports, index, header_text, logo, generated, tabs=(), js='', tz=None, base='', look='atlas', files_line='', history_tag='',
-                portal='', motion='auto'):
+                portal='', motion='auto', portal_look='metro-atlas'):
     """1.72.0: the index page in the look made for a browser (atlas, brief, ops): At a glance (Runs ok, Not checked,
     Critical up since last run, Didn't run on time), the findings of the newest runs, Look at these first, a tab per
     area (radio buttons, no script), a card per area with each report's line (its state, what it said, the change since
@@ -2060,17 +2113,25 @@ def index_board(reports, index, header_text, logo, generated, tabs=(), js='', tz
                 % (BOARD_ICON['late'], ''.join(late_li))) if late_li else ''
     lookfirst = ('<section class="look%s" aria-labelledby="look-h" data-cap="%d"%s><h2 id="look-h">Look at these first</h2>%s%s</section>'
                  % (' lf-crit' if worse else '', LOOK_CAP, '' if worse else ' hidden', group, late_box)) if worse or late_li else ''
-    plink = ('<a class="plink" href="%s" title="%s">Site portal%s</a>' % (e(portal_href(portal), quote=True), PORTAL_TITLE, PORTAL_ICON)
+    plink = ('<a class="plink" href="%s" title="%s">&larr; Site portal</a>' % (e(portal_href(portal), quote=True), PORTAL_TITLE)
              if portal_href(portal) else '')
     newest = max(reports, key=lambda r: str(r.get('when') or '')) if reports else None
     words = [w for w in re.split(r'\W+', str(header_text or '')) if w][:2]
     mark = (('<img class="logo" src="%s" width="%d" height="%d" alt="">' % (logo[0], logo[1], logo[2])) if logo
             else '<div class="mark" aria-hidden="true">%s</div>' % e(''.join(w[0] for w in words).upper() or 'R'))
-    style = (BOARD_STYLE.replace('@LIGHT@', _tokens(look, False)).replace('@DARK@', _tokens(look, True)).replace('@TABS@', ''.join(rules)))
+    skin = _portal_skin(portal_look)
+    board_looks = (
+        '\n' + BOARD_LOOKS_CSS + '\n'
+        ':root[data-skin]{--card2:var(--card-strong);--ink2:var(--label);--mute:var(--muted);--ok-soft:var(--ok-bg);'
+        '--warn:var(--warning);--crit:var(--critical);--crit-fill:var(--critical);--crit-soft:var(--critical-bg);'
+        '--crit-edge:var(--critical-bd);--spark-base:var(--edge)}'
+    ) if BOARD_LOOKS_CSS else ''
+    style = (BOARD_STYLE.replace('@LIGHT@', _tokens(look, False)).replace('@DARK@', _tokens(look, True)).replace('@TABS@', ''.join(rules))
+             + board_looks)
     body = ((''.join(inputs) + '<nav class="tabs" aria-label="Areas">' + ''.join(labels) + '</nav>\n<div class="grid">\n' + '\n'.join(cards) + '\n</div>\n')
             if reports else '<div class="none">No reports yet. A report job writes its page here when it runs.</div>\n')
     mo = motion_of(motion)
-    return ('<!DOCTYPE html>\n<html lang="en"' + (' class="motion-%s"' % mo if mo != 'auto' else '') + '>\n<head>\n<meta charset="utf-8">\n'
+    return ('<!DOCTYPE html>\n<html lang="en" data-skin="' + e(skin) + '" data-skin-default="' + e(skin) + '"' + (' class="motion-%s"' % mo if mo != 'auto' else '') + '>\n<head>\n<meta charset="utf-8">\n'
             '<meta name="viewport" content="width=device-width, initial-scale=1">\n<meta name="color-scheme" content="light dark">\n'
             '<title>' + e(header_text) + ' - reports</title>\n' + (script_tag(index, js) if js else '') + history_tag +
             '\n<style>\n' + style + '</style>\n</head>\n<body class="board look-' + e(look) + '">\n'
@@ -2458,6 +2519,7 @@ def main():
             season_sleigh=dict(type='bool', default=True),
             motion=dict(type='str', default='auto'),
             portal_link=dict(type='str', default=''),          # 1.118.0: report_portal_link, resolved (vars/main.yml _web_portal_link)
+            portal_look=dict(type='str', default=''),          # 1.145.0: report_portal_look, resolved (vars/main.yml _web_portal_look)
         ),
         supports_check_mode=True,
     )
@@ -2821,7 +2883,7 @@ def main():
             files_line = rf.used_line(led, max(1, p['files_total_max_mb']), max(0, p['files_keep_days'])) if led else ''
             index_text = json.dumps(out_doc, indent=2, sort_keys=True, default=str) + '\n'
             index_page = banner_inject(index_html(reports, index, p['header_text'], logo, generated, p['tabs'], p['theme'], index_js, tz,
-                                                  base, files_line, p['portal_link'], p['motion']), top)
+                                                  base, files_line, p['portal_link'], p['motion'], p['portal_look']), top)
             index_page = deck(index_page, index, 'index')     # 1.115.0
             if isinstance(target, Staged) and index_js:
                 target.script_fallbacks[index] = (report_script_file(index_js), index_page.replace(script_tag(index, index_js), '', 1))

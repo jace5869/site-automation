@@ -1540,9 +1540,9 @@ class DefaultLook1400(Admin):
         f = self.look_form(self.http("/admin?tab=appearance")[1])
         self.assertEqual(self.http("/admin", form={
             "portal-token": f["portal-token"], "look_revision": f["look_revision"],
-            "op": "default-look", "look": "relay",
+            "op": "default-look", "look": "metro",
         })[0], 303)
-        self.assertEqual(self.cfg.skin, "relay")
+        self.assertEqual(self.cfg.skin, "metro")
 
         f2 = self.look_form(self.http("/admin?tab=appearance")[1])
         code, _, headers = self.http("/admin", form={
@@ -1558,7 +1558,7 @@ class DefaultLook1400(Admin):
         self.assertIn('id="look-undo" name="op" value="undo-default-look" disabled', ap)
 
         act = self.http("/admin?tab=activity&event=Look+changed")[1]
-        self.assertIn("Restored Metro Atlas (was Relay Panel)", act)
+        self.assertIn("Restored Metro Atlas (was Metro Live Tiles)", act)
 
         # Second undo is refused cleanly.
         f3 = self.look_form(ap)
@@ -1636,10 +1636,15 @@ class DefaultLook1400(Admin):
         self.assertEqual(self.cfg.skin, "metro-atlas")
 
         # Valid look with unknown previous keeps the valid look and disables undo.
-        look_file.write_text(json.dumps({"schema_version": 1, "look": "relay", "previous": "bogus", "saves": 3}))
+        look_file.write_text(json.dumps({"schema_version": 1, "look": "metro", "previous": "bogus", "saves": 3}))
         self.cfg.look_store.stamp = object()
-        self.assertEqual(self.cfg.skin, "relay")
+        self.assertEqual(self.cfg.skin, "metro")
         self.assertIsNone(self.cfg.look_store.read()[0]["previous"])
+
+        # Removed 'relay' look falls back to default.
+        look_file.write_text(json.dumps({"schema_version": 1, "look": "relay", "previous": "atlas", "saves": 4}))
+        self.cfg.look_store.stamp = object()
+        self.assertEqual(self.cfg.skin, "metro-atlas")
 
     def test_browser_pick_still_wins_over_live_default(self):
         import subprocess
@@ -1670,17 +1675,22 @@ class DefaultLook1400(Admin):
         }
         // 1. Visitor with no saved pick gets the live server default ("strata").
         assert.strictEqual(run("strata", null, "").skin, "strata");
-        // 2. Visitor with their own browser pick ("relay") keeps "relay" even after site default changed to "strata".
-        assert.strictEqual(run("strata", "relay", "").skin, "relay");
+        // 2. Visitor with their own browser pick ("metro") keeps "metro" even after site default changed to "strata".
+        assert.strictEqual(run("strata", "metro", "").skin, "metro");
         // 3. ?look= wins over both.
-        assert.strictEqual(run("strata", "relay", "?look=atlas-clean").skin, "atlas-clean");
+        assert.strictEqual(run("strata", "metro", "?look=atlas-clean").skin, "atlas-clean");
         // 4. Unknown browser pick clears storage, warns, and uses server default ("strata").
         const bad = run("strata", "no-such-look", "");
         assert.strictEqual(bad.skin, "strata");
         assert.strictEqual(bad.store.has("site-portal-look"), false);
         assert.strictEqual(bad.warnings.length, 1);
-        // 5. Unknown ?look= warns and uses server default.
-        const badQ = run("strata", "relay", "?look=bogus");
+        // 5. Removed "relay" browser pick warns once and uses server default ("strata").
+        const rel = run("strata", "relay", "");
+        assert.strictEqual(rel.skin, "strata");
+        assert.strictEqual(rel.store.has("site-portal-look"), false);
+        assert.strictEqual(rel.warnings.length, 1);
+        // 6. Unknown ?look= warns and uses server default.
+        const badQ = run("strata", "metro", "?look=bogus");
         assert.strictEqual(badQ.skin, "strata");
         assert.strictEqual(badQ.warnings.length, 1);
         """

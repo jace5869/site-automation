@@ -1162,12 +1162,12 @@ Stage 1 has **VMware** (live) and **Storage** (NetApp); VDI, Active Directory, O
 grey tiles "Not on the wall yet".
 
 - **Six styles of one model:** Lights (one big light per area), **Cockpit** (gauges, counters, the Now strip), Map (the
-  sites, the last 4 hours, the Now list) and, since 1.135.0, three styles for a room's screen - **Strata**, **Relay** and
-  **Metro** (see *The room's styles* below). The style a page starts with is the address's `?style=`, else the one this
-  viewer picked last (kept in this browser), else `portal_wall_style` (default `cockpit`, as before).
-  Links: `?style=lights|cockpit|map|strata|relay|metro`, `?area=overview|storage|vmware|watch`, `?kiosk=1` (full screen, controls
+  sites, the last 4 hours, the Now list) and, since 1.135.0, room-screen views - **Strata** and **Metro** (1.145.0 removed Relay).
+  All wall views follow the active **Look** and Auto/Light/Dark choice in the portal bar (`portal-look` / `site-report-theme`);
+  the View switcher selects layout only (`lights` | `cockpit` | `map` | `strata` | `metro`, default `portal_wall_style`).
+  Links: `?style=lights|cockpit|map|strata|metro`, `?area=overview|storage|vmware|watch`, `?kiosk=1` (full screen, controls
   hidden), `?rotate=styles|areas&every=30|60|120` (pauses on mouse or keyboard use, starts again after 60 s idle),
-  `?theme=dark|light`. Keys: 1 to 6 (styles), K (kiosk), T (light/dark), R (rotate), Esc.
+  `?theme=dark|light`. Keys: 1 to 5 (views), K (kiosk), T (light/dark), R (rotate), Esc.
 - **Every gauge, tile, counter, light and row opens a detail card:** what is wrong, since when and for how long, the
   value against its threshold, what it touches (the VMs and datastores on a host that is down, the hosts of a
   cluster, the datastores on an aggregate), the source and its age, and where to check it (the vSphere Client or ONTAP
@@ -1183,11 +1183,11 @@ grey tiles "Not on the wall yet".
 - **One portal, one enclave:** `portal_wall_enclave` (default: `site_enclave`) is shown beside the title. There is no
   enclave switch on the page; each enclave's portal has its own wall.
 
-### The room's styles: Strata, Relay, Metro (1.135.0)
+### The room's views: Strata and Metro (1.135.0; updated 1.145.0)
 
-Three styles made for a TV in the operations room. Each is drawn on a 1920 x 1080 board that fills the screen - 720p,
-1080p or 4K - in kiosk mode (`?kiosk=1`), and fits the page beside the portal's bar otherwise. They read the same model,
-thresholds, freshness rule and detail cards as the other styles; nothing new reads your systems.
+Board views made for a TV in the operations room (1.145.0 removed the legacy Relay style; saved `'relay'` falls back cleanly).
+Each is drawn on a 1920 x 1080 board that fills the screen - 720p,
+1080p or 4K - in kiosk mode (`?kiosk=1`), and fits the page beside the portal's bar while inheriting the portal **Look**.
 
 - **Strata** - a console. The header has your logo (`portal_logo_src`; else the letter badge), `portal_wall_title`,
   `portal_wall_enclave`, the areas counted Crit / Warn / OK / Not current, and the clock. A banner names the worst open
@@ -1196,9 +1196,6 @@ thresholds, freshness rule and detail cards as the other styles; nothing new rea
   **spotlight** on the right that steps through the areas with problems first every 10 s (*next in 8 s · problems first*;
   ‹ › step by hand and pause it for 60 s; a tile's *Click: on stage* puts that area there). The spotlight shows the
   capacity rows (Storage), or the sustained-high rows with their last hour and the hosts as squares (VMware).
-- **Relay** - an annunciator. System bays with a lamp plate per area (CRITICAL / WARNING / NORMAL ... in words and an
-  icon), the active events worst first, and a **Capacity watch** (the fullest datastore and aggregate, the busiest
-  cluster CPU) with each value against its warn / crit limit.
 - **Metro** - live tiles. A critical area takes four tiles and a warning two; every few seconds one tile turns over to
   its worst items (*Tiles turn over every 8 s*; with reduced motion, hovering turns it). The **Now** list has
   **Share to Teams** on each condition; *Last 4 hours* counts what opened and cleared; a capacity strip at the bottom.
@@ -1929,28 +1926,28 @@ templates of `workflows.yml` under their own names; leave them, or hide the acti
 
 ## The look
 
-In 1.136.1 the portal and classic wall share the same **Look** picker. Both start with `portal_look` (default
+In 1.145.0 the portal, ANCC wall views, Operations pages, and report website share the **Look** picker (ordered Contour
+looks first, then Metro looks, then remaining looks; Relay removed). Both start with `portal_look` (default
 `metro-atlas`). From 1.140.0, portal admins can also change the site's default look live in **Admin -> Appearance**
-(`/portal/admin?tab=appearance`) without redeploying: it shows a live preview of all ten looks, stores the chosen
+(`/portal/admin?tab=appearance`) without redeploying: it shows a live preview of all nine looks, stores the chosen
 default in the portal data volume (`portal-look.json`) over a CSRF-protected admin-only POST, records who changed it
 and when (shown on the Appearance banner and in **Admin -> Activity**), and supports one-step **Undo**. A viewer's own
 browser choice (`Look` picker or `?look=KEY`) still takes priority over the site default. Removed or unknown saved,
-stored, or configured looks fall back to the default (`metro-atlas` for `portal_look`, `atlas` for `report_web_theme`).
+stored, or configured looks (`relay` included) fall back to the default with one warning (`metro-atlas` for `portal_look`, `atlas` for `report_web_theme`).
 
 Each look has its own shape, on the real data of the page:
 
 | Look | Its shape |
 |---|---|
-| Strata Console | square tiles with lamp modules, a **spotlight stage** that steps through the wall's areas, worst first |
-| Metro Live Tiles | flat colour tiles; the area tiles **turn over** to their worst items (*tiles turn over every 8 s*) |
-| Relay Panel | an annunciator: a **lamp plate** and lamps per area, a colour per area on the cards |
+| Contour Atlas | rounded surfaces and plain status tiles with counts |
+| Contour Lite | faint contour lines in the header band |
 | Metro Atlas | Atlas typography and surfaces with a Metro tile grid |
 | Metro Calm | muted tiles with colour on status edges and badges |
 | Metro Wall | large numbers and high contrast for room screens |
+| Metro Live Tiles | flat colour tiles; the area tiles **turn over** to their worst items (*tiles turn over every 8 s*) |
 | Atlas Clean | plain status tiles with counts on a paper-like surface |
 | Atlas Night | low-glare dark surfaces for evening shifts |
-| Contour Lite | faint contour lines in the header band |
-| Contour Atlas | rounded surfaces and plain status tiles with counts |
+| Strata Console | square tiles with lamp modules, a **spotlight stage** that steps through the wall's areas, worst first |
 
 **The Ops center section (Actions page).** With the wall on (`portal_wall`), the default `line` mode shows a
 clickable status strip. Set `portal_actions_ops_center` to `off` to hide it or `full` to show the wall's
@@ -2184,9 +2181,9 @@ and [VARIABLES_REFERENCE.md](VARIABLES_REFERENCE.md). The ones you are likely to
 | `portal_launches_per_hour` | 20 | one person's launches in an hour, at most |
 | `portal_aap_ui` | AAP's address | the address of AAP's pages, for the *Open in AAP* links |
 | `portal_own_nginx` | false | its own nginx (TLS, the cards) instead of STIG Manager's |
-| `portal_look` | `metro-atlas` | shared portal and wall look: `metro-atlas`, `metro-calm`, `metro-wall`, `atlas-clean`, `atlas-night`, `contour-lite`, `strata`, `metro`, `relay` or `atlas` |
+| `portal_look` | `metro-atlas` | shared portal, wall, Ops and report look: `atlas`, `contour-lite`, `metro-atlas`, `metro-calm`, `metro-wall`, `metro`, `atlas-clean`, `atlas-night` or `strata` |
 | `portal_actions_ops_center` | `line` | Actions page Ops center display: `line` for a clickable strip, `full` for area details, or `off` to hide it |
-| `portal_wall_style` | `cockpit` | the wall's style when the address names none: `lights`, `cockpit`, `map`, `strata`, `relay` or `metro` |
+| `portal_wall_style` | `cockpit` | the wall view when the address names none: `lights`, `cockpit`, `map`, `strata` or `metro` |
 | `portal_wall_health` | `true` | enable the Network & AD health area on `/portal/wall?area=health` (live SolarWinds + AD report DB) |
 | `portal_site_map` | `true` | enable the offline Site map page (`/portal/sitemap`, SolarWinds lat/lon, bundled `wall-land.js`) |
 | `portal_site_map_coords` | `{}` | per-site `[lat, lon]` overrides for `/portal/sitemap` (case-insensitive; overrides SolarWinds) |
@@ -2450,7 +2447,7 @@ redacted `Cause:` line and `FULL LOG:` path.
 In 1.144.0, the portal top bar consolidates ops and infrastructure pages under two remembered dropdown tabs (alongside `Actions`, `Jobs`, `Reports`, `Approvals`, `My access`, and `Admin`):
 
 1. **ANCC (`portal_wall_title`)**: remembers your last view (`sa.ancc.view` or `portal_wall_view`, default `lights`) across all eight views: **Lights** (live `Service × Site` status-light matrix + overview tiles), **Cockpit** (auto-rotates through active views with progress bar, next-view label, pause on click/hover, manual pick, and `portal_wall_cockpit_seconds` interval 5–300 s, default `20`), **Ops monitor**, **Network & AD health**, **Site map**, **Network map**, **VMware / ESXi**, and **Capacity**. Old `/portal/wall`, `/portal/wall/map`, `/portal/sitemap`, `/portal/netmap`, `/portal/netapp`, `/portal/ad` URLs and new `/portal/ancc` / `/portal/operations` redirects all work cleanly. Every ANCC view shows a persistent red **`Report nodes down (n)`** button in the top-right corner when `>= 1` node is down, opening the combined 1.140.0 down-nodes + ESXi affected VMs Teams card with one click.
-2. **Operations (`portal_operations: true`)**: remembers your last Operations page across **NetApp** (`/portal/netapp`, adding a `Used by` datastore + protocol column and row checkboxes / `Copy selected` / `Copy all shown`), **ESXi / VMware** (`/portal/esxi`, report-by-server hosts -> `▸ N datastores` -> `▸ N VMs` with `Backed by` and **`Expand…`** for matched backing volumes/LUNs), and **Active Directory** (`/portal/ad`).
+2. **Operations (`portal_operations: true`)**: remembers your last Operations page across **NetApp** (`/portal/netapp`, adding a `Used by` datastore + protocol column and row checkboxes / `Copy selected` / `Copy all shown`), **ESXi / VMware** (`/portal/esxi`, report-by-server hosts -> `▸ N datastores` -> `▸ N VMs` with `Backed by` and **`Expand…`** for matched backing volumes/LUNs), and **Active Directory** (`/portal/ad`). From 1.145.0, **Active Directory**, **NetApp**, **ESXi / VMware**, and **Network & AD health** also include **Share to Teams** (same picture + text card as the wall) and automatic **Save picture** / **Select text** copy fallbacks when clipboard access is denied, missing `ClipboardItem`, or over plain HTTP.
    - **Matching rules:** NFS matches datastore `remoteHost` / `remoteHostNames` + `remotePath` against ONTAP SVM data LIF IP + volume `nas.path`; VMFS matches extent `naa.600a0980...` against ONTAP LUN `serial_number`; unmatched datastores stay grey **`not matched`** with a short reason.
    - **Expand…** on both NetApp and ESXi opens `NetApp - expand a volume` (`playbooks/ontap_volume_expand.yml`) with `choice` and **Job type Check** preselected (greyed with reason when unmatched, aggregate exceeds `portal_wall_aggr_crit`, or user lacks run/approve role). Missing or stale feeds always render grey **`not read`**, never green.
 

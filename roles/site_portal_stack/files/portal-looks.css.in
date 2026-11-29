@@ -1,8 +1,8 @@
-/* 1.136.1: the portal's looks (portal_look) - html[data-skin=KEY] over the report palette (html[data-look]).
-   Ten looks: metro-atlas (default), metro-calm, metro-wall, atlas-clean, atlas-night, contour-lite, strata, metro, relay,
-   atlas. Each sets the whole token set (light and dark, the Auto / Light / Dark switch) and its shape. Offline: the fonts
-   are the bundled woff2 files (static/fonts/, SIL Open Font License). No inline style. A status is a word and a mark; its
-   colour repeats them. */
+/* 1.136.1 / 1.145.0: the portal's looks (portal_look) - html[data-skin=KEY] over the report palette (html[data-look]).
+   Nine looks (Contour looks first, then Metro looks, then others): atlas, contour-lite, metro-atlas (default),
+   metro-calm, metro-wall, metro, atlas-clean, atlas-night, strata. Each sets the whole token set (light and dark,
+   the Auto / Light / Dark switch) and its shape. Offline: the fonts are the bundled woff2 files (static/fonts/,
+   SIL Open Font License). No inline style. A status is a word and a mark; its colour repeats them. */
 @@FONTS@@
 @@TOKENS@@
 
@@ -329,37 +329,6 @@ html.moves[data-skin="metro-atlas"] .ot-note.ma-swap{animation:maSwap .42s cubic
 :root[data-skin="metro"] .ot.flip .ot-back{visibility:visible;transform:none}
 html.moves[data-skin="metro"] .ot-face,html.moves[data-skin="metro"] .ot-back{transition:transform .6s cubic-bezier(.22,1,.36,1),visibility .6s}
 html.moves[data-skin="metro"] .ot.flip .ot-face{transform:rotateX(90deg);transform-origin:50% 100%}
-
-/* ================================================================ relay: Relay Panel */
-:root[data-skin="relay"] h1,:root[data-skin="relay"] .grp>h2,:root[data-skin="relay"] .tcard h3,:root[data-skin="relay"] .ops-h,:root[data-skin="relay"] .ot-h{text-transform:uppercase;letter-spacing:.02em}
-:root[data-skin="relay"] .appbar{border-bottom:2px solid var(--edge)}
-:root[data-skin="relay"] .home .mark{border-radius:3px;background:var(--accent);color:var(--accent-ink);box-shadow:0 0 12px color-mix(in srgb,var(--accent) 60%,transparent)}
-:root[data-skin="relay"] .card{border-width:2px;border-radius:4px;box-shadow:inset 0 1px 0 rgba(255,255,255,.06),0 3px 0 rgba(0,0,0,.22)}
-:root[data-skin="relay"] .ft{border-width:2px;border-radius:4px;border-left:6px solid var(--relay-c,var(--accent))}
-:root[data-skin="relay"] .ftiles .ft:nth-child(2){--relay-c:#5b8def}
-:root[data-skin="relay"] .ftiles .ft:nth-child(3){--relay-c:#a78bfa}
-:root[data-skin="relay"] .ftiles .ft.bad{--relay-c:var(--critical)}
-:root[data-skin="relay"] .tcard:not(.off){border:2px solid var(--edge);border-top:5px solid var(--area,var(--accent));border-radius:4px;box-shadow:0 3px 0 rgba(0,0,0,.22)}
-:root[data-skin="relay"] .tcard .ico{border-radius:3px;background:var(--area,var(--accent));color:var(--bg);border:0}
-:root[data-skin="relay"] .tcard:not(.off) .btn.pri{border-radius:3px;background:var(--area,var(--accent));border-color:var(--area,var(--accent));color:var(--bg);box-shadow:0 3px 0 rgba(0,0,0,.3)}
-:root[data-skin="relay"] .tcard:not(.off) .btn.pri:active{transform:translateY(2px);box-shadow:0 1px 0 rgba(0,0,0,.3)}
-:root[data-skin="relay"] .btn,:root[data-skin="relay"] button{border-radius:3px;border-width:2px}
-:root[data-skin="relay"] .chip,:root[data-skin="relay"] .ow{border-radius:2px;text-transform:uppercase;font-family:var(--mono);letter-spacing:.04em}
-:root[data-skin="relay"] .ot>a{border-width:2px;border-radius:4px;border-top:5px solid var(--rc,var(--edge))}
-:root[data-skin="relay"] .ot[data-id="storage"]>a{--rc:#2fb5a5}
-:root[data-skin="relay"] .ot[data-id="vmware"]>a{--rc:#5b8def}
-:root[data-skin="relay"] .ot[data-id="ad"]>a{--rc:#a78bfa}
-:root[data-skin="relay"] .ot[data-id="vdi"]>a{--rc:#7fb6c9}
-:root[data-skin="relay"] .ot[data-id="tickets"]>a{--rc:#d9a066}
-:root[data-skin="relay"] .ot-h{flex-wrap:wrap}
-:root[data-skin="relay"] .ot-h .ow{order:3;margin:0;justify-content:flex-start;width:100%;white-space:normal;border-radius:3px;border-width:2px;font-size:16px;padding:5px 10px;letter-spacing:.05em}
-:root[data-skin="relay"] .ot.s-off .ot-h .ow{font-size:12.5px}
-:root[data-skin="relay"] .ot-h .ow svg{width:18px;height:18px}
-:root[data-skin="relay"] .ot .olm{flex:1;justify-content:center;flex-direction:column;padding:6px 2px;border-width:2px;border-radius:3px}
-:root[data-skin="relay"] .ot .olm i{width:14px;height:14px}
-:root[data-skin="relay"] .ot .olm.on.crit i{box-shadow:0 0 10px var(--critical)}
-:root[data-skin="relay"] .ot .olm.on.warn i{box-shadow:0 0 10px var(--warning)}
-:root[data-skin="relay"] .ot .olm.on.ok i{box-shadow:0 0 8px var(--ok)}
 
 /* ================================================================ atlas: Contour Atlas (plain status tiles, no island map) */
 :root[data-skin="atlas"] body:not([data-page="wall"]) main{max-width:1760px}

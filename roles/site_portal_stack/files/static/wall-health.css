@@ -237,11 +237,6 @@ html.wh-board .wh-row{padding:11px 14px}
 :root[data-skin="metro-wall"] .wh-kpi .val{font-size:clamp(26px,2.2vw,36px)}
 :root[data-skin="strata"] .wh-card{border-top:2px solid var(--accent)}
 :root[data-skin="strata"] .wh-ch h2{font-family:var(--display);letter-spacing:.08em}
-:root[data-skin="relay"] .wh-card,:root[data-skin="relay"] .wh-kpi{border-radius:2px}
-:root[data-skin="relay"] .wh-kpi{border-top-width:1px;border-left:5px solid var(--unknown)}
-:root[data-skin="relay"] .wh-kpi.ok{border-left-color:var(--ok)}
-:root[data-skin="relay"] .wh-kpi.warn{border-left-color:var(--warning)}
-:root[data-skin="relay"] .wh-kpi.crit{border-left-color:var(--critical)}
 :root[data-skin="metro"] .wh-kpi,:root[data-skin="metro"] .wh-card{border-radius:2px}
 :root[data-skin="metro"] .wh-kpi.flipped{transform:rotateX(3deg);border-color:var(--accent)}
 :root[data-skin="atlas"] .wh-card,:root[data-skin="atlas"] .wh-kpi,:root[data-skin="atlas-night"] .wh-card,:root[data-skin="atlas-night"] .wh-kpi{border-radius:12px}

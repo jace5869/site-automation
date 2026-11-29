@@ -39,7 +39,7 @@ portal_public_url: "https://{{ portal_server_name }}{{ (':' ~ portal_port) if po
 # by policy - use it only if the site agrees); off: never. Print is still in every mode.
 portal_motion: auto                              # auto | always | off
 # The initial portal look. Viewers can pick another in the bar or open a link with ?look=KEY.
-# metro-atlas | metro-calm | metro-wall | atlas-clean | atlas-night | contour-lite | strata | metro | relay | atlas
+# Contour: atlas | contour-lite; Metro: metro-atlas | metro-calm | metro-wall | metro; Others: atlas-clean | atlas-night | strata
 portal_look: metro-atlas
 portal_actions_ops_center: line                   # 1.136.1: line|full|off
 # 1.115.0: the Christmas theme on the portal's pages (docs/SITE_PORTAL.md) - none | christmas | auto (Dec 1 to Jan 6, decided on each page). Default: the
@@ -258,8 +258,8 @@ portal_netapp_old_minutes: 60                       # a run older than this is s
 portal_wall: true
 portal_wall_title: "{{ outage_ops_center | default('Ops center', true) }}"   # the tab's and the page's name: what your site calls its operations center
 portal_wall_preview: true                           # a thin banner on every wall style (kiosk too): "Preview - a light may show OK when data is missing or late. Check vCenter / NetApp before acting." - set false once the wall is trusted
-# 1.135.0: the wall's style when the address names none (?style=) and the viewer picked none - lights | cockpit (the default, as before) | map
-# | strata | relay | metro. Strata, Relay and Metro fill the screen (720p to 4K) for a room's TV; every style has Share to Teams on its detail cards.
+# 1.135.0: the wall's view when the address names none (?style=) and the viewer picked none - lights | cockpit (the default, as before) | map
+# | strata | metro. Strata and Metro fill the screen (720p to 4K) for a room's TV; every view has Share to Teams on its detail cards.
 portal_wall_style: cockpit
 portal_wall_view: lights                            # 1.144.0: remembered default ANCC view (lights | cockpit | monitor | health | sitemap | netmap | vmware | capacity)
 portal_wall_cockpit_seconds: 20                     # 1.144.0: Cockpit auto-rotation interval in seconds (5 to 300)

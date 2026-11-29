@@ -10,7 +10,7 @@
   // 1.136.1 / 1.140.0: the look (portal_look or live admin default; html[data-skin], static/portal-looks.css).
   // ?look=KEY shows that look on this page only; a pick in the bar's Look list is kept in this browser (site-portal-look)
   // and wins over the site default. Removed or unknown names fall back to the default.
-  var LOOKS = ["metro-atlas", "metro-calm", "metro-wall", "atlas-clean", "atlas-night", "contour-lite", "strata", "metro", "relay", "atlas"];
+  var LOOKS = ["atlas", "contour-lite", "metro-atlas", "metro-calm", "metro-wall", "metro", "atlas-clean", "atlas-night", "strata"];
   var def = root.getAttribute("data-skin-default");
   if (LOOKS.indexOf(def) < 0) def = "metro-atlas";
   if (LOOKS.indexOf(root.getAttribute("data-skin")) < 0) root.setAttribute("data-skin", def);
@@ -20,7 +20,10 @@
   if (LOOKS.indexOf(lk) >= 0) root.setAttribute("data-skin", lk);
   else if (!lk && LOOKS.indexOf(picked) >= 0) root.setAttribute("data-skin", picked);
   else if (lk || picked) {
-    console.warn("Portal look %s is unavailable. Using %s.", lk || picked, def);
+    if (!window.__saPortalLookWarned) {
+      window.__saPortalLookWarned = true;
+      console.warn("Portal look %s is unavailable. Using %s.", lk || picked, def);
+    }
     if (root.getAttribute("data-skin") !== def) root.setAttribute("data-skin", def);
     if (!lk) {
       try { localStorage.removeItem("site-portal-look"); } catch (e) { /* storage is optional */ }
@@ -54,6 +57,7 @@
       var n = ev.target.value;
       if (n === "auto") root.removeAttribute("data-theme"); else root.setAttribute("data-theme", n);
       try { if (n === "auto") localStorage.removeItem("site-report-theme"); else localStorage.setItem("site-report-theme", n); } catch (e) { /* kept for this page only */ }
+      try { document.dispatchEvent(new CustomEvent("portal-theme", {detail: n})); } catch (e) { /* an old browser */ }
     });
   });
 })();

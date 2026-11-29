@@ -145,8 +145,8 @@ CONTOUR_SVG = (
     '<path d="M290 105 C338 80, 392 68, 456 76 C485 80, 512 85, 535 80"/>'
     '</g></svg></div>'
 )
-# 1.135.0: the wall's styles (static/wall-page.js draws lights, cockpit, map; static/wall-styles.js strata, relay, metro)
-WALL_STYLES = ("lights", "cockpit", "map", "strata", "relay", "metro")
+# 1.135.0 / 1.145.0: the wall's views (static/wall-page.js draws lights, cockpit, map; static/wall-styles.js strata, metro)
+WALL_STYLES = ("lights", "cockpit", "map", "strata", "metro")
 PAGE_CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; "
             "frame-ancestors 'none'; form-action 'self'; base-uri 'none'; object-src 'none'")
 # the report pages: their own script file (site-report.js), and their <style> blocks
@@ -733,9 +733,11 @@ class Config(object):
         self.wall = flag(g("PORTAL_WALL", "1"))
         self.wall_title = (str(g("PORTAL_WALL_TITLE", "Ops center")).strip() or "Ops center")[:40]
         self.wall_preview = flag(g("PORTAL_WALL_PREVIEW", "1"))
-        # 1.135.0: portal_wall_style - the wall's style when the address names none and the viewer picked none (cockpit, as before)
-        self.wall_style = str(g("PORTAL_WALL_STYLE", "cockpit")).strip().lower()
-        self.wall_style = self.wall_style if self.wall_style in WALL_STYLES else "cockpit"
+        # 1.135.0 / 1.145.0: portal_wall_style - the wall's view when the address names none and the viewer picked none (cockpit, as before)
+        requested_wall_style = str(g("PORTAL_WALL_STYLE", "cockpit")).strip().lower()
+        if requested_wall_style and requested_wall_style not in WALL_STYLES:
+            logging.getLogger(__name__).warning("portal_wall_style %r is unavailable. Using cockpit.", requested_wall_style)
+        self.wall_style = requested_wall_style if requested_wall_style in WALL_STYLES else "cockpit"
         # 1.144.0: ANCC remembered default view, Cockpit rotation seconds, and Operations dropdown tab
         _wv = str(g("PORTAL_WALL_VIEW", "lights")).strip().lower()
         self.wall_view = _wv if _wv in ("lights", "cockpit", "monitor", "health", "sitemap", "netmap", "vmware", "capacity") else "lights"
@@ -8405,12 +8407,34 @@ def make_handler(cfg, portal, static_dir, wall=None):
                 st = os.stat(full)
             except OSError:
                 return self._send(404, b"Not found", "text/plain")
-            tag = '"%x-%x"' % (int(st.st_mtime_ns), st.st_size)
+            portal_skin = cfg.skin if ctype.startswith("text/html") else ""
+            tag = (('"%x-%x-%s"' % (int(st.st_mtime_ns), st.st_size, portal_skin))
+                   if portal_skin else ('"%x-%x"' % (int(st.st_mtime_ns), st.st_size)))
             meta = [("ETag", tag), ("Last-Modified", self.date_time_string(int(st.st_mtime)))]
             if self._unchanged(tag):
                 return self._send(304, b"", ctype, meta, csp=REPORT_CSP, cache="no-cache")
             with open(full, "rb") as fh:
                 data = fh.read()
+            if portal_skin:
+                text = data.decode("utf-8", "replace")
+                esc_skin = html.escape(portal_skin, quote=True)
+                esc_portal = html.escape(cfg.path, quote=True)
+
+                def _patch_html_tag(m):
+                    attrs = m.group(1)
+                    for k, v in (("data-skin", esc_skin), ("data-skin-default", esc_skin), ("data-portal-url", esc_portal)):
+                        if re.search(r'\b' + k + r'=', attrs, re.I):
+                            attrs = re.sub(r'\b' + k + r'="[^"]*"', '%s="%s"' % (k, v), attrs, count=1, flags=re.I)
+                        else:
+                            attrs += ' %s="%s"' % (k, v)
+                    return "<html" + attrs + ">"
+
+                text = re.sub(r"<html\b([^>]*)>", _patch_html_tag, text, count=1, flags=re.I)
+                if 'id="sa-portal-fonts"' not in text:
+                    font_link = '<link id="sa-portal-fonts" rel="stylesheet" href="%sstatic/portal-looks.css">' % esc_portal
+                    if re.search(r"</head>", text, re.I):
+                        text = re.sub(r"</head>", font_link + "\n</head>", text, count=1, flags=re.I)
+                data = text.encode("utf-8")
             # 1.79.8: a run's hosted file (its page's <page>-files/ folder: an answer file, a Word document) is saved, never
             # shown in the browser - its address opened by itself too
             parent = os.path.basename(os.path.dirname(full))

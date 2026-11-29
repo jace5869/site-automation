@@ -12,16 +12,15 @@ from site_portal_filters import DEFAULT_SKIN, SKINS, templating
 
 # 1.140.0: short captions for the Admin Appearance look picker cards (matches mock/admin-default-look.html)
 LOOK_SUBTITLES = {
+    "atlas": "Rounded tiles",
+    "contour-lite": "Fine contours",
     "metro-atlas": "Modular grid",
     "metro-calm": "Muted tiles",
     "metro-wall": "Large figures",
+    "metro": "Color tiles",
     "atlas-clean": "Clean surfaces",
     "atlas-night": "Deep contrast",
-    "contour-lite": "Fine contours",
     "strata": "Layered panels",
-    "metro": "Color tiles",
-    "relay": "Status lamps",
-    "atlas": "Rounded tiles",
 }
 LOOK_NAMES = {k: title for k, title, _cue in SKINS}
 

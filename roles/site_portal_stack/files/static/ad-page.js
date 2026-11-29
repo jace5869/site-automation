@@ -248,7 +248,7 @@
             const cx = adCopyCtx(a, m), fmt = pc.formatOneServer(srv, cx);
             const pic = mode === "text" ? {dataUrl: ""} : pc.drawOneServerCard(srv, cx);
             return pc.copyMode(mode, {
-              plain: fmt.plain, html: fmt.html, dataUrl: pic.dataUrl, width: 700, alt: srv.host + " status card", focusEl: btn,
+              plain: fmt.plain, html: fmt.html, dataUrl: pic.dataUrl, width: 700, alt: srv.host + " status card", filename: srv.host + ".png", focusEl: btn, bar: copyBar,
               onState: (st, lab, msg) => pc.setFeedback(btn, copyBar, st, lab, msg), onDone: finish
             });
           }
@@ -310,12 +310,28 @@
           const cx = adCopyCtx(a, m), fmt = pc.formatAllShown(srvs, cx);
           const pic = mode === "text" ? {dataUrl: ""} : pc.drawAllShownCard(srvs, cx);
           return pc.copyMode(mode, {
-            plain: fmt.plain, html: fmt.html, dataUrl: pic.dataUrl, width: 700, alt: "Active Directory DCs summary card", focusEl: btn,
+            plain: fmt.plain, html: fmt.html, dataUrl: pic.dataUrl, width: 700, alt: "Active Directory DCs summary card", filename: "ad-dcs.png", focusEl: btn, bar: copyBar,
             onState: (st, lab, msg) => pc.setFeedback(btn, copyBar, st, lab, msg), onDone: finish
           });
         }
       });
-      tools.append(pills, qIn, el("span", "adp-tools-r", [expBtn, copyAllSp, selCnt, selClr, selCue]));
+      let shareBtn = null;
+      if (pc.openTeamsShareModal) {
+        shareBtn = el("button", "btn sm sa-teams-btn", "Share to Teams");
+        shareBtn.type = "button";
+        shareBtn.title = "Open Teams share card (text + PNG) for shown or selected DCs";
+        shareBtn.addEventListener("click", () => {
+          const picked = selectedEntries();
+          const list = picked.length ? picked : shownEntries();
+          const srvs = (list.length ? list : entries).map(e => e.srv);
+          const cx = adCopyCtx(a, m);
+          pc.openTeamsShareModal({
+            title: "Active Directory", area: "AD Operations", when: cx.dateTime, url: cx.url,
+            servers: srvs, ctx: cx, filename: "ad-teams-card.png"
+          });
+        });
+      }
+      tools.append(pills, qIn, el("span", "adp-tools-r", [expBtn, copyAllSp, shareBtn, selCnt, selClr, selCue].filter(Boolean)));
       applyFilter();
     }
     const cols = [["DC"], ["Site", "adp-wide"], ["Now"], ["Since"], ["Last 24 h (" + n + (n === 1 ? " run)" : " runs)")], ["SolarWinds"], ["What is wrong", "adp-wide"]];

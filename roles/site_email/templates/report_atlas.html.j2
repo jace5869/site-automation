@@ -47,14 +47,20 @@
 {%- from 'report_macros.html.j2' import section_count with context -%}
 <!DOCTYPE html>
 {%- set _motion = 'off' if report_motion | default('auto') is sameas false else (report_motion | default('auto') | string | trim | lower) %}{# YAML: an unquoted off is false #}
-<html lang="en"{% if glass_web | default(false) %} data-look="glass"{% endif %}{% if _motion in ['off', 'always'] %} class="motion-{{ _motion }}"{% endif %}>
+{%- set _portal_looks = ['atlas', 'contour-lite', 'metro-atlas', 'metro-calm', 'metro-wall', 'metro', 'atlas-clean', 'atlas-night', 'strata'] -%}
+{%- set _raw_skin = (report_portal_look | default('auto') | string | trim | lower) -%}
+{%- set _cfg_skin = (portal_look | default('metro-atlas', true) | string | trim | lower) if _raw_skin in ['', 'auto'] else _raw_skin -%}
+{%- set _portal_skin = _cfg_skin if _cfg_skin in _portal_looks else 'metro-atlas' -%}
+<html lang="en" data-skin="{{ _portal_skin }}" data-skin-default="{{ _portal_skin }}"{% if glass_web | default(false) %} data-look="glass"{% endif %}{% if _motion in ['off', 'always'] %} class="motion-{{ _motion }}"{% endif %}>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>{{ rhead.subject | e }}</title>
-<script>try{var t=localStorage.getItem('site-report-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);
-var d=localStorage.getItem('site-report-density');if(d==='compact')document.documentElement.setAttribute('data-density',d)}catch(e){}</script>
+<script>try{var r=document.documentElement,L={atlas:1,'contour-lite':1,'metro-atlas':1,'metro-calm':1,'metro-wall':1,metro:1,'atlas-clean':1,'atlas-night':1,strata:1},t=localStorage.getItem('site-report-theme');if(t==='light'||t==='dark')r.setAttribute('data-theme',t);
+var d=localStorage.getItem('site-report-density');if(d==='compact')r.setAttribute('data-density',d);
+var q=(new URLSearchParams(location.search)).get('look'),s=q||localStorage.getItem('site-portal-look');
+if(s){if(L[s])r.setAttribute('data-skin',s);else{if(!window.__saPortalLookWarned){window.__saPortalLookWarned=1;console.warn('Look "'+s+'" is not available; using default.')}if(s==='relay'){try{localStorage.removeItem('site-portal-look')}catch(_e){}}}}}catch(e){}</script>
 <script src="site-report.js"></script>
 <style>
 {%- set light %}
@@ -101,17 +107,18 @@ var d=localStorage.getItem('site-report-density');if(d==='compact')document.docu
 /* the switches work without the page's script too (a web server's Content-Security-Policy can block it): radio buttons */
 :root:has(#theme-light:checked){ {{- light -}} }
 :root:has(#theme-dark:checked){ {{- dark -}} }
+{%- include 'report_portal_looks.css.j2' %}
 :root{--cy:10px;--cx:14px;--fs:14px;--appbar:58px}
 :root[data-density="compact"]{--cy:5px;--cx:10px;--fs:13.5px}
 :root:has(#density-compact:checked){--cy:5px;--cx:10px;--fs:13.5px}
 *{box-sizing:border-box}
 [hidden]{display:none!important}
 html{background:var(--bg);scroll-padding-top:calc(var(--appbar) + 12px)}
-body{margin:0;color:var(--ink);font:15px/1.55 "Segoe UI",system-ui,-apple-system,Roboto,"Helvetica Neue",Arial,sans-serif;
+body{margin:0;color:var(--ink);font:15px/1.55 var(--sans,"Segoe UI",system-ui,-apple-system,Roboto,"Helvetica Neue",Arial,sans-serif);
   background:radial-gradient(1200px 520px at 0% -10%,var(--glow1),transparent 60%),radial-gradient(1000px 520px at 100% -6%,var(--glow2),transparent 60%),
   linear-gradient(180deg,var(--bg),var(--bg2));background-attachment:fixed;min-height:100vh;-webkit-font-smoothing:antialiased}
 a{color:var(--accent)}
-.mono,code,pre,td.lk,td.k-path{font-family:ui-monospace,"Cascadia Mono","Cascadia Code",Consolas,"SF Mono",Menlo,"DejaVu Sans Mono",monospace}
+.mono,code,pre,td.lk,td.k-path{font-family:var(--mono,ui-monospace,"Cascadia Mono","Cascadia Code",Consolas,"SF Mono",Menlo,"DejaVu Sans Mono",monospace)}
 .ic{width:15px;height:15px;flex:none;display:block}
 .c-ok{color:var(--ok)}.c-warning{color:var(--warning)}.c-critical{color:var(--critical)}.c-info{color:var(--info)}.c-low{color:var(--low)}.c-unknown{color:var(--unknown)}
 .chip{display:inline-flex;align-items:center;gap:6px;border-radius:999px;padding:2px 10px 2px 6px;font-size:12.5px;font-weight:650;line-height:1.5;white-space:nowrap;border:1px solid}
@@ -120,7 +127,7 @@ a{color:var(--accent)}
 .s-critical{color:var(--critical);background:var(--critical-bg);border-color:var(--critical-bd)}
 .s-info{color:var(--info);background:var(--info-bg);border-color:var(--info-bd)}.s-low{color:var(--low);background:var(--low-bg);border-color:var(--low-bd)}
 .s-unknown{color:var(--unknown);background:var(--unknown-bg);border-color:var(--unknown-bd)}
-.card{background:var(--card);border:1px solid var(--edge);border-radius:16px;box-shadow:var(--shadow)}
+.card{background:var(--card);border:1px solid var(--edge);border-radius:var(--r,16px);box-shadow:var(--shadow)}
 .wrap{max-width:1760px;margin:0 auto;padding:20px clamp(14px,2.6vw,40px) 48px}
 /* the bar at the top: the report, its sections, the switches */
 .appbar{position:sticky;top:0;z-index:20;background:var(--bar);border-bottom:1px solid var(--edge);
@@ -297,7 +304,15 @@ table.srv-tbl tbody tr.srv-selected>td,.srv-rollup-row.srv-selected,.srv-row.srv
 .srv-sel-count.has-sel{color:var(--accent)}
 .srv-sel-clear[hidden]{display:none}
 .srv-sel-cue{font:500 11.5px/1.2 var(--mono);color:var(--muted);white-space:nowrap}
-@media print{.copy-split,.copy-menu,.srv-copy-th,.srv-copy-td,input.srv-sel-cb,.srv-sel-count,.srv-sel-clear,.srv-sel-cue{display:none!important}}
+@media print{.copy-split,.copy-menu,.srv-copy-th,.srv-copy-td,input.srv-sel-cb,.srv-sel-count,.srv-sel-clear,.srv-sel-cue,.copy-fb,.sr-back,.sr-portal,.sr-backbar{display:none!important}}
+.sr-portal{border:1px solid var(--edge);background:var(--card);color:var(--accent)!important;border-radius:999px;padding:3px 10px!important;opacity:1!important;font-weight:600;text-decoration:none}
+.sr-portal:hover{background:var(--accent-soft);border-color:var(--accent);text-decoration:underline}
+.copy-fb{margin:8px 0 0;padding:10px 12px;border:1px solid var(--edge);border-radius:var(--r,10px);background:var(--card-strong,var(--card));color:var(--ink);font-size:13px}
+.copy-fb.is-warn{border-color:var(--warning-bd);background:var(--warning-bg)}
+.copy-fb.is-bad{border-color:var(--critical-bd);background:var(--critical-bg)}
+.copy-fb-msg{margin:0 0 8px;font-weight:600;color:var(--ink)}
+.copy-fb-acts{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.copy-fb-text{width:100%;min-height:92px;max-height:220px;margin-top:8px;padding:8px 10px;border:1px solid var(--edge);border-radius:6px;background:var(--card-solid,var(--card));color:var(--ink);font:12.5px/1.4 var(--mono);resize:vertical}
 .tcopy .i2,.scopy .i2,.ccopy .i2,.done .i1{display:none}.done .i2{display:block}
 .copy[hidden],.tcopy[hidden],.btn[hidden]{display:none}
 @media (hover:none){.tcopy{opacity:.8}}

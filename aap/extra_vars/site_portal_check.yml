@@ -63,8 +63,8 @@
 # portal_motion: auto
 
 ## The initial portal look. Viewers can pick another in the bar or open a link with ?look=KEY.
-## metro-atlas | metro-calm | metro-wall | atlas-clean | atlas-night | contour-lite | strata | metro
-## | relay | atlas
+## Contour: atlas | contour-lite; Metro: metro-atlas | metro-calm | metro-wall | metro; Others:
+## atlas-clean | atlas-night | strata
 # portal_look: metro-atlas
 
 ## 1.136.1: line|full|off
@@ -498,9 +498,9 @@
 ## missing or late. Check vCenter / NetApp before acting." - set false once the wall is trusted
 # portal_wall_preview: true
 
-## 1.135.0: the wall's style when the address names none (?style=) and the viewer picked none -
-## lights | cockpit (the default, as before) | map | strata | relay | metro. Strata, Relay and Metro
-## fill the screen (720p to 4K) for a room's TV; every style has Share to Teams on its detail cards.
+## 1.135.0: the wall's view when the address names none (?style=) and the viewer picked none -
+## lights | cockpit (the default, as before) | map | strata | metro. Strata and Metro fill the
+## screen (720p to 4K) for a room's TV; every view has Share to Teams on its detail cards.
 # portal_wall_style: cockpit
 
 ## 1.144.0: remembered default ANCC view (lights | cockpit | monitor | health | sitemap | netmap |

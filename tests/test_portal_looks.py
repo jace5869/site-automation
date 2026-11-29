@@ -36,12 +36,12 @@ class Settings(unittest.TestCase):
 
     def test_portal_look(self):
         self.assertEqual(self.cfg().skin, "metro-atlas")                                               # the default
-        for v, want in (("metro", "metro"), (" Relay ", "relay"), ("PRESS", "metro-atlas"), ("tower", "metro-atlas"),
+        for v, want in (("metro", "metro"), (" Relay ", "metro-atlas"), ("PRESS", "metro-atlas"), ("tower", "metro-atlas"),
                         ("chroma", "metro-atlas"), ("violet", "metro-atlas"),
                         ("bento", "metro-atlas"), ("", "metro-atlas"), ('x"><b>', "metro-atlas")):
             self.assertEqual(self.cfg(PORTAL_LOOK=v).skin, want, v)
-        self.assertEqual(sp.SKIN_KEYS, ("metro-atlas", "metro-calm", "metro-wall", "atlas-clean", "atlas-night", "contour-lite",
-                                        "strata", "metro", "relay", "atlas"))
+        self.assertEqual(sp.SKIN_KEYS, ("atlas", "contour-lite", "metro-atlas", "metro-calm", "metro-wall", "metro",
+                                        "atlas-clean", "atlas-night", "strata"))
 
     def test_unavailable_look_warns_once_and_uses_default(self):
         for key, attr, default in (("PORTAL_LOOK", "skin", sp.DEFAULT_SKIN), ("PORTAL_THEME", "look", "atlas")):
@@ -100,15 +100,16 @@ class Settings(unittest.TestCase):
 
     def test_portal_wall_style(self):
         self.assertEqual(self.cfg().wall_style, "cockpit")                                        # unchanged for current users
-        for v, want in (("strata", "strata"), ("RELAY", "relay"), ("metro", "metro"), ("map", "map"), ("lights", "lights"), ("tv", "cockpit"), ("", "cockpit")):
+        for v, want in (("strata", "strata"), ("RELAY", "cockpit"), ("metro", "metro"), ("map", "map"), ("lights", "lights"), ("tv", "cockpit"), ("", "cockpit")):
             self.assertEqual(self.cfg(PORTAL_WALL_STYLE=v).wall_style, want, v)
 
     def test_the_bar_has_the_look_picker(self):
-        page = sp.shell(self.cfg(PORTAL_LOOK="relay"), "T", "<p>x</p>")
-        self.assertIn('data-skin="relay" data-skin-default="relay"', page)
+        page = sp.shell(self.cfg(PORTAL_LOOK="strata"), "T", "<p>x</p>")
+        self.assertIn('data-skin="strata" data-skin-default="strata"', page)
         self.assertIn('<select id="look" aria-label="Look">', page)
         self.assertEqual(re.findall(r'<option value="([a-z-]+)"', page), list(sp.SKIN_KEYS))
-        self.assertRegex(page, r'<option value="relay" title="[^"]+" selected>Relay Panel</option>')
+        self.assertNotIn('value="relay"', page)
+        self.assertRegex(page, r'<option value="strata" title="[^"]+" selected>Strata Console</option>')
         self.assertRegex(page, r'<link rel="stylesheet" href="/portal/static/portal-looks\.css\?v=[0-9a-f]{10}">')
         self.assertNotIn("style=", page)
         self.assertNotRegex(page, r"<script>(?!</script>)")                                        # no inline script

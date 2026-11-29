@@ -103,7 +103,7 @@ Since 0.53.0:
   - **One server** copies its status, then all findings worst-first (each with its one-line *What to do*), then `Full report: <url>`.
   - **Row selection & Copy selected / Copy all shown:** every server row in report-by-server lists includes a checkbox (click or **Space** to toggle, **Shift+click** for a range), a live **`n selected`** count, **Clear**, and visible keyboard/click cues. With rows ticked, the button reads **Copy selected** (text / picture / both, same format and caps); with nothing ticked, it reads **Copy all shown** and copies only the rows the current filter/search shows: summary counts line, all **Critical** and **Not reached** servers, up to 10 **Warning** servers (`• ... n more`), OK servers counted only (`n servers OK`, never listed), and `Full report: <url>`, plus a compact ~700 px Teams picture card that stays bounded and readable at 50 servers.
   - **Standard sections** copy the section's visible content (lines, filtered/sorted table, cards, or chart) together with an embedded PNG snapshot in the `text/html` clipboard and plain text in `text/plain`.
-  - Over HTTPS, **Copy both** pastes both text and the inline picture into Word, Outlook, or Teams and shows four states: **Copying…**, **Copied**, **Text only** (with why, e.g. unsupported browser, plain HTTP, or canvas blocked), and **Copy failed** (with why, e.g. clipboard access denied). Over plain HTTP or from a saved `file://` copy, it falls back cleanly to plain text and explains why. Command/code copy blocks stay unchanged (raw command only), and email report templates are unchanged.
+  - Over HTTPS, **Copy both** pastes both text and the inline picture into Word, Outlook, or Teams and shows four states: **Copying…**, **Copied**, **Text only** (with why, e.g. unsupported browser, plain HTTP, or canvas blocked), and **Copy failed** (with why, e.g. clipboard permission denied or no `ClipboardItem`), alongside automatic **Save picture** and **Select text** fallback buttons. Over plain HTTP or from a saved `file://` copy, **Copy text** falls back cleanly when allowed and **Copy picture** / **Copy both** surface **Save picture** + **Select text** with a clear HTTPS explanation. Large HTML table copies cap at 500 rows (5,000 rows plain text) with a truncation notice directing to CSV export. Command/code copy blocks stay unchanged (raw command only), and email report templates are unchanged.
 - Sections that fold, tables that sort when a heading is clicked and, past 8 rows, a box to filter them. On a phone,
   a table's rows become small cards, each value under its column's name.
   - Sorting (1.20.0): numbers as numbers (`1,234`, `4.5 %`, `-7`); IP addresses by their four parts (`192.0.2.5`
@@ -574,19 +574,17 @@ vmware-snapshot-cleanup/
   insights' period and view add none either. So **Back** leaves the report in one click.
 - The page scrolls there smoothly (the ticket insights at once, as before), unless the system asks for reduced motion (or `?motion=off`).
 
-### The Site portal link (1.118.0)
+### The Site portal link and look (1.118.0; updated 1.145.0)
 
-**Site portal ›** in the index's top bar (between *Updated* and Light / Auto / Dark), and *‹ All reports · Site
-portal ›* on each report page. `report_portal_link` (role defaults, all.yml):
+**← Site portal** in the index's top bar (between *Updated* and Light / Auto / Dark), and *‹ All reports · ← Site portal* on each report page. `report_portal_link` (role defaults, all.yml) and `report_portal_look` (`auto` = `portal_look` when set, else `metro-atlas`):
 
 | Value | The link |
 |---|---|
-| `auto` (default) | `report_portal_url` when set; else `portal_path` when the inventory sets it (the portal on the website's own server: `/portal/`); else none |
+| `auto` (default) | `report_portal_url` when set; else `portal_url`, else `portal_path` when the inventory sets it (the portal on the website's own server: `/portal/`); else none |
 | an address or a path | that: `https://stigman.yoursite.mil/portal/`, or `/portal/` (from the server's root - the portal's nginx serves the reports at `/portal/reports/`, and STIG Manager's nginx can serve them at `/reports/`) |
 | `""` | no link |
 
-The link only: the pages' **Ask ACT**, **Recheck** and **Import checklists** buttons stay with `report_portal_url`. It is
-written into the page (no script); a value that is not an `http(s)://` address or a path from the root is left out.
+From 1.145.0, report web pages (`atlas`, `brief`, `ops`) and the index board also share the portal's looks and fonts (`report_portal_look` and live browser choice `site-portal-look` / `site-report-theme`, plus same-origin portal font loading). The link only: the pages' **Ask ACT**, **Recheck** and **Import checklists** buttons stay with `report_portal_url`. It is written into the page (no script); a value that is not an `http(s)://` address or a path from the root is left out.
 
 ### The index page: tabs, and each report's last runs
 

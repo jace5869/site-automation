@@ -15,7 +15,6 @@
 :root[data-skin="atlas-night"]{--sea:#d9dfec;--land:#f1f2f8;--landline:#adb4c8;--grat:rgba(69,82,148,.13)}
 :root[data-skin="contour-lite"]{--sea:#e2e6ee;--land:#fafbfc;--landline:#bbc2d1;--grat:rgba(72,64,135,.12)}
 :root[data-skin="strata"]{--sea:#d8dde2;--land:#f8f7f2;--landline:#aba79a;--grat:rgba(20,88,212,.13)}
-:root[data-skin="relay"]{--sea:#dbe2ea;--land:#f5f7f9;--landline:#a7b2c0;--grat:rgba(30,70,120,.14)}
 :root[data-skin="metro"]{--sea:#d8e4f0;--land:#f7f9fb;--landline:#a7bacd;--grat:rgba(0,103,184,.14)}
 :root[data-skin="atlas"]{--sea:#dfece8;--land:#f9fbfa;--landline:#adc4bc;--grat:rgba(11,115,82,.14)}
 
@@ -27,7 +26,6 @@
   :root[data-skin="atlas-night"]:not([data-theme="light"]){--sea:#161b27;--land:#262d3f;--landline:#424c68;--grat:rgba(163,176,235,.14)}
   :root[data-skin="contour-lite"]:not([data-theme="light"]){--sea:#131620;--land:#222633;--landline:#3a4156;--grat:rgba(166,158,232,.12)}
   :root[data-skin="strata"]:not([data-theme="light"]){--sea:#0f141e;--land:#1e2533;--landline:#394356;--grat:rgba(100,165,255,.14)}
-  :root[data-skin="relay"]:not([data-theme="light"]){--sea:#0d131a;--land:#1b232e;--landline:#354354;--grat:rgba(120,180,235,.14)}
   :root[data-skin="metro"]:not([data-theme="light"]){--sea:#0e1522;--land:#1d2738;--landline:#394c68;--grat:rgba(110,185,250,.14)}
   :root[data-skin="atlas"]:not([data-theme="light"]){--sea:#0b1416;--land:#182628;--landline:#2e484a;--grat:rgba(62,207,152,.13)}
 }
@@ -38,7 +36,6 @@
 :root[data-skin="atlas-night"][data-theme="dark"],:root[data-skin="atlas-night"]:has(#theme-dark:checked){--sea:#161b27;--land:#262d3f;--landline:#424c68;--grat:rgba(163,176,235,.14)}
 :root[data-skin="contour-lite"][data-theme="dark"],:root[data-skin="contour-lite"]:has(#theme-dark:checked){--sea:#131620;--land:#222633;--landline:#3a4156;--grat:rgba(166,158,232,.12)}
 :root[data-skin="strata"][data-theme="dark"],:root[data-skin="strata"]:has(#theme-dark:checked){--sea:#0f141e;--land:#1e2533;--landline:#394356;--grat:rgba(100,165,255,.14)}
-:root[data-skin="relay"][data-theme="dark"],:root[data-skin="relay"]:has(#theme-dark:checked){--sea:#0d131a;--land:#1b232e;--landline:#354354;--grat:rgba(120,180,235,.14)}
 :root[data-skin="metro"][data-theme="dark"],:root[data-skin="metro"]:has(#theme-dark:checked){--sea:#0e1522;--land:#1d2738;--landline:#394c68;--grat:rgba(110,185,250,.14)}
 :root[data-skin="atlas"][data-theme="dark"],:root[data-skin="atlas"]:has(#theme-dark:checked){--sea:#0b1416;--land:#182628;--landline:#2e484a;--grat:rgba(62,207,152,.13)}
 

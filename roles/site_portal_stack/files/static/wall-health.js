@@ -323,7 +323,26 @@
     var acts = h("div", "wh-drw-acts");
     var msg = h("span", "wh-msg");
     if (teamsText) {
-      var cp = h("button", "wh-btn pri", ["Copy Teams summary"], {type: "button"});
+      var pcDrw = portalCopy();
+      if (pcDrw && pcDrw.openTeamsShareModal) {
+        var stBtn = h("button", "wh-btn pri sa-teams-btn", ["Share to Teams"], {type: "button"});
+        stBtn.addEventListener("click", function () {
+          var cx = healthCopyCtx(doc);
+          var srvs = k === "cond" ? [condToServer(it)] : [{
+            host: it.name || it.dst || "Health check",
+            ip: it.ip || "", sev: k === "node" ? String(it.status || "unknown") : String(it.status || "warning"),
+            statusLabel: sevWord(it.status || it.sev || "warning"),
+            worst: teamsText.split("\n")[0], summary: teamsText, findings: [], totalFindings: 1, cappedCount: 0
+          }];
+          pcDrw.openTeamsShareModal({
+            title: k === "cond" ? (it.obj + " · " + it.title) : (it.name || it.dst || "Network & AD health"),
+            area: "Network & AD health", when: cx.dateTime, url: cx.url,
+            servers: srvs, ctx: cx, filename: "health-teams-card.png"
+          });
+        });
+        acts.appendChild(stBtn);
+      }
+      var cp = h("button", "wh-btn", ["Copy Teams summary"], {type: "button"});
       cp.addEventListener("click", function () { copyText(teamsText, msg); });
       acts.appendChild(cp);
     }
@@ -405,7 +424,7 @@
         var srv = condToServer(c), cx = healthCopyCtx(doc);
         var fmt = pc.formatOneServer(srv, cx), pic = mode === "text" ? {dataUrl: ""} : pc.drawOneServerCard(srv, cx);
         return pc.copyMode(mode, {
-          plain: fmt.plain, html: fmt.html, dataUrl: pic.dataUrl, width: 700, alt: srv.host + " status card", focusEl: btn,
+          plain: fmt.plain, html: fmt.html, dataUrl: pic.dataUrl, width: 700, alt: srv.host + " status card", filename: (c.obj || "health") + ".png", focusEl: btn, bar: bar,
           onState: function (st, lab, msg) { pc.setFeedback(btn, bar, st, lab, msg); },
           onDone: finish
         });
@@ -634,12 +653,25 @@
           var srvs = list.map(condToServer), cx = healthCopyCtx(doc);
           var fmt = pc.formatAllShown(srvs, cx), pic = mode === "text" ? {dataUrl: ""} : pc.drawAllShownCard(srvs, cx);
           return pc.copyMode(mode, {
-            plain: fmt.plain, html: fmt.html, dataUrl: pic.dataUrl, width: 700, alt: "Network & AD health summary card", focusEl: btn,
+            plain: fmt.plain, html: fmt.html, dataUrl: pic.dataUrl, width: 700, alt: "Network & AD health summary card", filename: "health-summary.png", focusEl: btn, bar: copyBar,
             onState: function (st, lab, msg) { pc.setFeedback(btn, copyBar, st, lab, msg); },
             onDone: finish
           });
         }
       });
+      var shareBtn = null;
+      if (pc.openTeamsShareModal) {
+        shareBtn = h("button", "btn sm sa-teams-btn", ["Share to Teams"], {type: "button", title: "Open Teams share card (text + PNG) for Network & AD health"});
+        shareBtn.addEventListener("click", function () {
+          var list = selectedConds();
+          if (!list.length) list = shown;
+          var srvs = list.map(condToServer), cx = healthCopyCtx(doc);
+          pc.openTeamsShareModal({
+            title: "Network & AD health", area: "Network & AD health", when: cx.dateTime, url: cx.url,
+            servers: srvs, ctx: cx, filename: "health-teams-card.png"
+          });
+        });
+      }
       if (selClr) {
         selClr.addEventListener("click", function () {
           ST.sel = Object.create(null);
@@ -648,7 +680,7 @@
           selCtx.sync();
         });
       }
-      var selBar = h("div", "wh-sel-bar", [copyAllBtn, selCnt, selClr, selCue]);
+      var selBar = h("div", "wh-sel-bar", [copyAllBtn, shareBtn, selCnt, selClr, selCue].filter(Boolean));
       flt.appendChild(selBar);
       selCtx.sync();
     }

@@ -243,13 +243,27 @@
     }) : null;
     if (copyAllBtn && copyAllBtn.setSelection) copyAllBtn.setSelection(SEL.size, filtered.length, "host");
 
+    let shareBtn = null;
+    if (pc && pc.openTeamsShareModal) {
+      shareBtn = el("button", "btn sm sa-teams-btn", "Share to Teams", {type: "button", title: "Open Teams share card (text + PNG) for shown or selected ESXi hosts"});
+      shareBtn.addEventListener("click", () => {
+        const picked = filtered.filter((h) => SEL.has(h.id));
+        const list = (picked.length ? picked : filtered).map(hostToServer);
+        const cx = copyCtx(data);
+        pc.openTeamsShareModal({
+          title: "ESXi / VMware", area: "Virtualization Operations", when: cx.dateTime, url: cx.url,
+          servers: list, ctx: cx, filename: "esxi-teams-card.png"
+        });
+      });
+    }
+
     const fBtns = [["all", "All (" + hosts.length + ")"], ["critical", "Critical"], ["warning", "Warning"], ["unknown", "Not read"], ["ok", "OK"]].map(([id, lbl]) => {
       return el("button", "ex-fbtn" + (FILTER === id ? " on" : ""), lbl, {type: "button", "data-filter": id});
     });
     const search = el("input", "ex-q", null, {type: "search", id: "esxi-q", value: QUERY, placeholder: "Host, datastore, SVM, volume, LUN or VM", "aria-label": "Filter ESXi hosts and datastores"});
     out.push(el("div", "ex-ctrl", [
       el("div", "ex-filters", fBtns),
-      el("div", "ex-filters", [search, selCount, clrBtn, copyAllBtn])
+      el("div", "ex-filters", [search, selCount, clrBtn, copyAllBtn, shareBtn].filter(Boolean))
     ]));
     if (copyBar) out.push(copyBar);
 

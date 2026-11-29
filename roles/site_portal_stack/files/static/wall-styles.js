@@ -1,9 +1,9 @@
-// 1.135.0: three wall styles for a room's screen - Strata (a console: area tiles, a threshold watch, a spotlight that steps through
-// the areas, problems first), Relay (an annunciator: system bays with lamp plates, the active events, a capacity watch) and Metro
-// (live tiles: a critical area takes four tiles, a warning two; tiles turn over to their worst items; the Now list with Share to
-// Teams). static/wall-page.js lends each the wall's model and its one rule (API): green only when the check ran and its source is
-// current; LATE / NOT CURRENT grey, never green; an area not on the wall yet stays grey "Not on the wall yet". Each is drawn on a
-// 1920 x 1080 board that wall-page.js scales to fill the screen (kiosk: the whole screen). No inline script; no HTML from strings.
+  // 1.135.0 / 1.145.0: wall views for a room's screen - Strata (a console: area tiles, a threshold watch, a spotlight that steps
+  // through the areas, problems first) and Metro (live tiles: a critical area takes four tiles, a warning two; tiles turn over to
+  // their worst items; the Now list with Share to Teams). static/wall-page.js lends each the wall's model and its one rule (API):
+  // green only when the check ran and its source is current; LATE / NOT CURRENT grey, never green; an area not on the wall yet
+  // stays grey "Not on the wall yet". Each is drawn on a 1920 x 1080 board that wall-page.js scales to fill the screen (kiosk:
+  // the whole screen) and follows the portal's active Look tokens. No inline script; no HTML from strings.
 (function () {
   "use strict";
   var A = null;                       // the wall's API (set on each draw)
@@ -259,52 +259,6 @@
     return A.s("svg", {viewBox: "0 0 " + w + " " + hh, preserveAspectRatio: "none", class: "spk", role: "img", "aria-label": "last hour against the " + line + " % line"}, kids);
   }
 
-  // ================================================================ RELAY
-  function relay(r) {
-    var w = W(), list = areas(), now = worstNow();
-    var board = h("div", "wx wx-relay");
-    board.appendChild(h("header", "rx-hd", [logo(), h("div", "rx-t", [h("b", "", [w.title || "Ops center"]), h("small", "", [[w.enclave, focusName()].filter(Boolean).join(" / ")])]),
-      h("div", "rx-time", [clock(), h("small", "wx-day", [dayTxt()])])]));
-    var crit = now.filter(function (i) { return i.type === "cond" && i.sev === "crit"; })[0];
-    if (crit) board.classList.add("ban");
-    if (crit) board.appendChild(h("div", "rx-alarm", [A.lamp("crit", "big"), h("div", "", [h("small", "", ["Critical alarm · " + A.aShort(crit.area)]), h("b", "", [crit.t])]),
-      h("div", "o", [h("b", "", [crit.sub || ""]), h("span", "", ["Since " + A.when(crit.since) + " (" + A.dur(A.NOW() - crit.since) + ")"])]),
-      h("button", "rx-go", ["View detail →"], {type: "button", "data-d": "c:" + crit.id})]));
-    var bays = h("div", "rx-bays");
-    list.forEach(function (a, i) {
-      var n = a.n.crit + a.n.warn;
-      bays.appendChild(h("div", "rx-bay " + a.st, [
-        h("div", "bh", [aIcon(a.id), h("b", "", [a.name]), h("small", "", ["B-0" + (i + 1)])]),
-        h("div", "plate " + a.st, [A.word(a.st, (a.word || sevWord(a.st)).toUpperCase()), h("span", "ticks", [n ? (n > 9 ? "9+" : String(n)) + " open" : ""])]),
-        h("p", "bs", [a.off ? "No live source yet - grey, never a guess" : a.n.crit + a.n.warn ? countTxt(a.n) : a.id === "monitor" ? a.big + " " + a.unit : a.st === "stale" ? lastTxt(a.id) : a.big ? a.big + " " + a.unit : ""]),
-        a.off ? h("div", "bf", ["Not on the wall yet" + (a.sub ? " · " + a.sub : "")]) : h("div", "bf", [srcLine(null, a.id)])
-      ], a.off ? null : {"data-goto": a.id, tabindex: "0", role: "button", title: "Show " + a.name + " on the wall (this style)"}));
-    });
-    var evs = h("div", "rx-evs", [h("div", "eh", [h("b", "", ["Active events"]), h("span", "", ["worst first · click for the detail card"])])]);
-    var conds = now.filter(function (i) { return i.type === "cond" || i.type === "feed"; });
-    conds.slice(0, 5).forEach(function (i) {
-      evs.appendChild(h("div", "ev " + i.sev, [A.lamp(i.sev), h("div", "", [h("small", "", [sevWord(i.sev) + " / " + A.aShort(i.area)]), h("b", "", [i.t]), h("span", "", [i.sub || ""])]),
-        h("time", "", [i.since ? A.hm(i.since) : ""])], i.type === "cond" ? {"data-d": "c:" + i.id, tabindex: "0", role: "button"} : {"data-d": "feed:" + i.feed, tabindex: "0", role: "button"}));
-    });
-    if (!conds.length) evs.appendChild(nothingOn());
-    evs.appendChild(h("div", "ef", [h("span", "", [conds.length + " active event" + (conds.length === 1 ? "" : "s")]), conds.length > 5 ? h("span", "", ["+" + (conds.length - 5) + " more in the Cockpit style"]) : null]));
-    board.appendChild(h("div", "rx-mid", [h("section", "rx-sys", [h("div", "sh", [h("b", "", ["System bays"]), h("span", "", [list.length + " areas · click a bay"])]), bays]), evs]));
-    var cap = h("div", "rx-cap");
-    var vm = list.filter(function (a) { return a.id === "vmware"; })[0];
-    var caps = capRows(focus() ? 3 : 2);
-    if (vm && vm.m && !focus()) caps.push({label: vm.m.obj, sub: "busiest cluster CPU", v: vm.m.v, w: vm.m.w, c: null, st: vm.m.st, ref: vm.m.ref});
-    caps.forEach(function (m) {
-      cap.appendChild(h("div", "cc " + m.st, [h("div", "ct", [h("b", "", [m.sub.charAt(0).toUpperCase() + m.sub.slice(1)]), h("small", "", [m.label])]),
-        h("div", "cv", [h("b", "", [num(m.v)]), h("span", "", ["%"]), h("em", "", [said(m).split(" · ").slice(1).join(" · ")])]), bar(m)], {"data-d": m.ref, tabindex: "0", role: "button"}));
-    });
-    if (!caps.length) cap.appendChild(h("p", "wx-empty", ["No value with a limit in the read."]));
-    board.appendChild(h("section", "rx-capw", [h("div", "sh", [h("b", "", ["Capacity watch"]), h("span", "", ["value against its warn / crit limit"])]), cap]));
-    var feeds = Object.keys(w.feeds || {}).filter(function (k) { return k !== "netapp-run"; }), cur = feeds.filter(function (k) { return A.feedFresh(k) === "ok"; }).length;
-    board.appendChild(h("footer", "rx-ft", [h("span", "", [cur + " of " + feeds.length + " sources current"]),
-      h("span", "rotcue", [rotCue()]),
-      h("span", "", ["Grey = no current data, never green"])]));
-    r.appendChild(board);
-  }
   // a stale area's last-known open conditions (kept until a read sees them recover), never "none" while one is kept
   function lastTxt(id) { var n = A.lastKnown(id), k = n.crit + n.warn; return k ? "Last known: " + countTxt(n) + " - data not current" : "Last known: no wall condition - data not current"; }
   function countTxt(n) { return [n.crit ? n.crit + " critical" : "", n.warn ? n.warn + " warning" : ""].filter(Boolean).join(" · "); }
@@ -409,7 +363,6 @@
 
   window.SAWallStyles = {
     strata: function (api, r) { A = api; strata(r); },
-    relay: function (api, r) { A = api; relay(r); },
     metro: function (api, r) { A = api; metro(r); }
   };
 })();

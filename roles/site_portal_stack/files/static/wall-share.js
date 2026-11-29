@@ -146,9 +146,55 @@
       Promise.all([document.fonts.load("700 24px Figtree"), document.fonts.load("500 21px Figtree"), document.fonts.load("600 16px 'Fira Code'")])
         .then(function () { CV = picture(a); img.src = CV.toDataURL("image/png"); }, function () { /* the system font stays */ });
     }
-    var blob = function () { return new Promise(function (res, rej) { CV.toBlob(function (bl) { if (bl) res(bl); else rej(new Error("no picture")); }, "image/png"); }); };
-    var can = function () { return !!(navigator.clipboard && navigator.clipboard.write && window.ClipboardItem && window.isSecureContext); };
+    var dataUrl = function () {
+      try { return CV.toDataURL("image/png"); } catch (e) { return ""; }
+    };
+    var blob = function () {
+      var u = dataUrl();
+      if (!u || u.indexOf("data:image/png;base64,") !== 0) return null;
+      try {
+        var raw = atob(u.slice(22)), arr = new Uint8Array(raw.length);
+        for (var i = 0; i < raw.length; i++) arr[i] = raw.charCodeAt(i);
+        return new Blob([arr], {type: "image/png"});
+      } catch (e) { return null; }
+    };
+    var selectMsg = function () {
+      try {
+        if (window.getSelection && document.createRange) {
+          var r = document.createRange();
+          r.selectNodeContents(msg);
+          var sel = window.getSelection();
+          sel.removeAllRanges();
+          sel.addRange(r);
+        }
+      } catch (e) {}
+    };
+    var whyNo = function (wantPic) {
+      if (window.isSecureContext === false) return "Clipboard requires a secure context (HTTPS) — ";
+      if (!window.ClipboardItem) return "This browser has no ClipboardItem support — ";
+      if (!(navigator.clipboard && navigator.clipboard.write)) return "Clipboard API is unavailable — ";
+      if (wantPic && window.ClipboardItem.supports && !window.ClipboardItem.supports("image/png")) return "This browser keeps PNG images off the clipboard — ";
+      return "";
+    };
+    var can = function () {
+      return !!(navigator.clipboard && navigator.clipboard.write && window.ClipboardItem && window.isSecureContext !== false
+        && (!window.ClipboardItem.supports || window.ClipboardItem.supports("text/html")));
+    };
+    var canPic = function () {
+      return !!(navigator.clipboard && navigator.clipboard.write && window.ClipboardItem && window.isSecureContext !== false
+        && (!window.ClipboardItem.supports || window.ClipboardItem.supports("image/png")));
+    };
     var blocked = function (e) { return e && (e.name === "NotAllowedError" || e.name === "SecurityError"); };
+    var execPlain = function (t) {
+      try {
+        var ta = document.createElement("textarea");
+        ta.value = t; ta.setAttribute("readonly", ""); ta.style.position = "fixed"; ta.style.opacity = "0";
+        document.body.appendChild(ta); ta.select();
+        var ok = typeof document.execCommand === "function" && document.execCommand("copy");
+        document.body.removeChild(ta);
+        return ok;
+      } catch (e) { return false; }
+    };
     var b = function (t, cls, fn, title) { var x = el("button", cls || "", [t], {type: "button", title: title}); x.addEventListener("click", fn); return x; };
     var write = function (items, ok, no) {
       try {
@@ -156,27 +202,73 @@
       } catch (e) { say.textContent = no(e); }
     };
     var copyText = b("Copy text", "pri", function () {
+      var pt = text(a);
       if (!can()) {
-        if (navigator.clipboard && navigator.clipboard.writeText && window.isSecureContext) {
-          navigator.clipboard.writeText(text(a)).then(function () { say.textContent = "Plain text copied (this browser takes no formatting) - in Teams press Ctrl+V."; },
-            function () { say.textContent = "The browser blocked the copy - select the message above and press Ctrl+C."; });
-        } else say.textContent = "This browser keeps the clipboard closed here - select the message above and press Ctrl+C.";
+        var w = whyNo(false);
+        if (navigator.clipboard && navigator.clipboard.writeText && window.isSecureContext !== false) {
+          navigator.clipboard.writeText(pt).then(
+            function () { say.textContent = "Plain text copied (" + (w || "rich HTML unsupported") + ") - in Teams press Ctrl+V."; },
+            function (e) {
+              selectMsg();
+              say.textContent = (blocked(e) ? "Clipboard permission denied" : "Clipboard copy failed") + " - message selected above, press Ctrl+C.";
+            }
+          );
+        } else if (execPlain(pt)) {
+          say.textContent = w + "plain text copied - in Teams press Ctrl+V.";
+        } else {
+          selectMsg();
+          say.textContent = (w || "Clipboard unavailable - ") + "message selected above, press Ctrl+C.";
+        }
         return;
       }
-      write({"text/plain": new Blob([text(a)], {type: "text/plain"}), "text/html": new Blob([html(a)], {type: "text/html"})},
+      write({"text/plain": new Blob([pt], {type: "text/plain"}), "text/html": new Blob([html(a)], {type: "text/html"})},
         "Text copied - in Teams click the chat box and press Ctrl+V.",
-        function (e) { return blocked(e) ? "The browser blocked the clipboard - select the message above and press Ctrl+C." : "The copy did not work here - select the message above and press Ctrl+C."; });
+        function (e) {
+          selectMsg();
+          return blocked(e)
+            ? "Clipboard permission denied - message selected above, press Ctrl+C."
+            : "Copy failed (" + ((e && e.message) || "error") + ") - message selected above, press Ctrl+C.";
+        });
     }, "The message, formatted (bold, the link) with a plain-text copy for apps that take only text");
     var copyPic = b("Copy picture", "", function () {
-      if (!can()) { say.textContent = "This browser keeps pictures off the clipboard - use Save picture and drag the file into the chat."; return; }
-      write({"image/png": blob()}, "Picture copied - in Teams press Ctrl+V.",
-        function (e) { return blocked(e) ? "The browser blocked the clipboard - use Save picture and drag the file into the chat." : "This browser takes no pictures on the clipboard - use Save picture."; });
+      var bl = blob();
+      if (!canPic() || !bl) {
+        say.textContent = (!bl ? "Picture could not be drawn - " : whyNo(true)) + "use Save picture and drag the file into the chat.";
+        return;
+      }
+      write({"image/png": bl}, "Picture copied - in Teams press Ctrl+V.",
+        function (e) {
+          return blocked(e)
+            ? "Clipboard permission denied - use Save picture and drag the file into the chat."
+            : "This browser takes no pictures on the clipboard - use Save picture.";
+        });
     }, "The alert card below, as a PNG picture");
     var copyBoth = b("Copy both", "", function () {
-      if (!can()) { say.textContent = "This browser keeps the clipboard closed here - select the message and press Ctrl+C, then use Save picture."; return; }
-      write({"text/plain": new Blob([text(a)], {type: "text/plain"}), "text/html": new Blob([html(a)], {type: "text/html"}), "image/png": blob()},
-        "Copied together - press Ctrl+V in Teams. If only the text arrives, press Copy picture and Ctrl+V again (Teams picks one form of a paste).",
-        function (e) { return blocked(e) ? "The browser blocked the clipboard - select the message and press Ctrl+C, then use Save picture." : "This browser takes one form at a time - use Copy text, paste, then Copy picture."; });
+      var pt = text(a), bl = blob();
+      if (!can() || !bl) {
+        var w = !bl ? "Picture unavailable - " : whyNo(true);
+        if (navigator.clipboard && navigator.clipboard.writeText && window.isSecureContext !== false) {
+          navigator.clipboard.writeText(pt).then(
+            function () { say.textContent = w + "plain text copied - use Save picture for the image."; },
+            function () { selectMsg(); say.textContent = w + "message selected (press Ctrl+C), and use Save picture."; }
+          );
+        } else if (execPlain(pt)) {
+          say.textContent = w + "plain text copied - use Save picture for the image.";
+        } else {
+          selectMsg();
+          say.textContent = w + "message selected (press Ctrl+C), and use Save picture.";
+        }
+        return;
+      }
+      var rich = html(a) + '<p><img width="680" style="max-width:100%;height:auto" alt="Alert card" src="' + dataUrl() + '"></p>';
+      write({"text/plain": new Blob([pt], {type: "text/plain"}), "text/html": new Blob([rich], {type: "text/html"})},
+        "Copied together - press Ctrl+V in Teams. If only the text arrives, press Copy picture and Ctrl+V again.",
+        function (e) {
+          selectMsg();
+          return blocked(e)
+            ? "Clipboard permission denied - message selected (Ctrl+C), and use Save picture."
+            : "Clipboard rejected rich copy - message selected (Ctrl+C), or use Copy text / Save picture.";
+        });
     }, "The message and the picture on the clipboard together (Teams may paste only one of them)");
     var save = b("Save picture", "", function () {
       try {

@@ -28,12 +28,62 @@
   /* the script runs: the headers' sort arrows and pointer show (CSS), not before */
   root.classList.add('js');
   /* the choices of the last page, before this one is drawn (no light page flashing before a dark one) */
-  try{var t=localStorage.getItem('site-report-theme');if(t==='light'||t==='dark')root.setAttribute('data-theme',t);
-    var d=localStorage.getItem('site-report-density');if(d==='compact')root.setAttribute('data-density',d);
-    if(localStorage.getItem('site-report-rail')==='hidden')root.setAttribute('data-rail','hidden')}catch(e){}
+  var PORTAL_LOOKS={'atlas':1,'contour-lite':1,'metro-atlas':1,'metro-calm':1,'metro-wall':1,'metro':1,'atlas-clean':1,'atlas-night':1,'strata':1};
+  function syncPortalLook(){
+    try{
+      var t=localStorage.getItem('site-report-theme');
+      if(t==='light'||t==='dark')root.setAttribute('data-theme',t);else root.removeAttribute('data-theme');
+      var d=localStorage.getItem('site-report-density');
+      if(d==='compact')root.setAttribute('data-density',d);else root.removeAttribute('data-density');
+      if(localStorage.getItem('site-report-rail')==='hidden')root.setAttribute('data-rail','hidden');
+      var q=(new URLSearchParams(location.search)).get('look');
+      var s=q||localStorage.getItem('site-portal-look');
+      if(s){
+        if(PORTAL_LOOKS[s])root.setAttribute('data-skin',s);
+        else{
+          if(!window.__saPortalLookWarned){window.__saPortalLookWarned=1;console.warn('Look "'+s+'" is not available; using default.')}
+          if(s==='relay'){try{localStorage.removeItem('site-portal-look')}catch(_e){}}
+          var def0=root.getAttribute('data-skin-default');if(def0&&PORTAL_LOOKS[def0])root.setAttribute('data-skin',def0);
+        }
+      }else{
+        var def1=root.getAttribute('data-skin-default');if(def1&&PORTAL_LOOKS[def1])root.setAttribute('data-skin',def1);
+      }
+    }catch(e){}
+  }
+  syncPortalLook();
+  window.addEventListener('storage',function(ev){
+    if(!ev||ev.key==='site-portal-look'||ev.key==='site-report-theme'||ev.key==='site-report-density')syncPortalLook();
+  });
   function ready(f){if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',f);else f()}
   ready(function(){
   function all(s,el){return [].slice.call((el||document).querySelectorAll(s))}
+  /* 1.145.0: load portal look fonts when served same-origin and guarantee visible Site portal header link */
+  (function(){
+    var portalAttr=root.getAttribute('data-portal-url')||'';
+    if(portalAttr&&!document.querySelector('.sr-portal,.plink')){
+      var ab=document.querySelector('.appbar-in');
+      if(ab){
+        var pa=document.createElement('a');pa.className='sr-portal';pa.href=portalAttr;
+        pa.title='The site portal: run jobs, follow them, approvals';
+        pa.textContent='\u2190 Site portal';
+        ab.insertBefore(pa,ab.firstChild);
+      }
+    }
+    if(!document.getElementById('sa-portal-fonts')){
+      var linkEl=document.querySelector('.sr-portal,.plink');
+      var raw=portalAttr||(linkEl&&linkEl.getAttribute('href'))||'';
+      if(raw){
+        try{
+          var u=new URL(raw,location.href);
+          if(u.origin===location.origin){
+            var bp=u.pathname.replace(/[^/]*$/,'');if(bp.slice(-1)!=='/')bp+='/';
+            var lk=document.createElement('link');lk.id='sa-portal-fonts';lk.rel='stylesheet';
+            lk.href=bp+'static/portal-looks.css';document.head.appendChild(lk);
+          }
+        }catch(e){}
+      }
+    }
+  })();
   /* 1.112.0: a saved copy of the page (file:) has no folder of files beside it - the head's file (the AAR) says where it is */
   if(location.protocol==='file:')all('.hfile a.hf-a').forEach(function(a){var s=document.createElement('span');s.className='hf-a off';
     [].slice.call(a.childNodes).forEach(function(n){s.appendChild(n)});var l=s.querySelector('.hf-l');if(l)l.textContent=l.textContent.replace(/^Download /,'');
@@ -183,6 +233,52 @@
           &&(!window.ClipboardItem.supports||window.ClipboardItem.supports('image/png')))},
       isBlocked:function(e){return !!(e&&(e.name==='NotAllowedError'||e.name==='SecurityError'))},
       isUnsupported:function(e){return !!(e&&(e.name==='NotSupportedError'||e.name==='DataError'||e.name==='TypeError'))},
+      whyUnavailable:function(mode){
+        if(window.isSecureContext===false)return 'Rich HTML and picture copying needs HTTPS (secure context); this browser does not support picture copying over HTTP.';
+        if(!window.ClipboardItem)return 'This browser does not support picture copying (no ClipboardItem support).';
+        if(!(navigator.clipboard&&navigator.clipboard.write))return 'This browser does not support picture copying (Clipboard API unavailable).';
+        if(mode==='picture'&&!copyHelp.canPicture())return 'This browser does not support picture copying.';
+        if(!copyHelp.canRichHtml())return 'This browser does not support picture copying.';
+        return ''},
+      failReason:function(e){
+        if(copyHelp.isBlocked(e))return 'Clipboard access denied by the browser. Allow clipboard access and retry.';
+        if(copyHelp.isUnsupported(e))return 'This browser rejected the requested clipboard format.';
+        return e&&e.message?String(e.message):'Clipboard write failed.'},
+      savePicture:function(dataUrl,filename){
+        if(!dataUrl||dataUrl.indexOf('data:image/png;base64,')!==0)return false;
+        try{var a=document.createElement('a');a.download=filename||'report-card.png';a.href=dataUrl;
+          document.body.appendChild(a);a.click();if(a.parentNode)a.parentNode.removeChild(a);return true}catch(e){return false}},
+      clearFallback:function(bar){
+        if(!bar||!bar.parentNode)return;
+        var nx=bar.nextElementSibling;if(nx&&nx.classList&&nx.classList.contains('copy-fb'))nx.parentNode.removeChild(nx)},
+      showFallback:function(bar,opts){
+        if(!bar||!bar.parentNode)return null;
+        copyHelp.clearFallback(bar);
+        opts=opts||{};
+        var box=document.createElement('div');
+        box.className='copy-fb'+(opts.state==='warn'?' is-warn':opts.state==='bad'?' is-bad':'');
+        box.setAttribute('role','region');box.setAttribute('aria-label','Manual copy and save options');
+        var mp=document.createElement('p');mp.className='copy-fb-msg';mp.textContent=opts.msg||'Clipboard unavailable.';
+        box.appendChild(mp);
+        var acts=document.createElement('div');acts.className='copy-fb-acts';
+        if(opts.dataUrl){
+          var sv=document.createElement('button');sv.type='button';sv.className='btn sm pri';sv.textContent='Save picture';
+          sv.addEventListener('click',function(){copyHelp.savePicture(opts.dataUrl,opts.filename||'report-card.png')});
+          acts.appendChild(sv)}
+        var area=document.createElement('textarea');area.className='copy-fb-text';area.setAttribute('readonly','');
+        area.setAttribute('aria-label','Copyable plain text');area.value=String(opts.plain===undefined||opts.plain===null?'':opts.plain);
+        area.hidden=!opts.openText;
+        var selB=document.createElement('button');selB.type='button';selB.className='btn sm';selB.textContent='Select text';
+        selB.addEventListener('click',function(){area.hidden=false;area.focus();area.select();
+          try{area.setSelectionRange(0,area.value.length)}catch(e){}});
+        acts.appendChild(selB);
+        var disB=document.createElement('button');disB.type='button';disB.className='btn sm';disB.textContent='Dismiss';
+        disB.addEventListener('click',function(){if(box.parentNode)box.parentNode.removeChild(box)});
+        acts.appendChild(disB);
+        box.appendChild(acts);box.appendChild(area);
+        bar.parentNode.insertBefore(box,bar.nextSibling);
+        if(opts.openText){try{area.select()}catch(e){}}
+        return box},
       pngDataUrl:function(cv){
         if(!cv||typeof cv.toDataURL!=='function')return '';
         try{var u=cv.toDataURL('image/png');return typeof u==='string'&&u.indexOf('data:image/png;base64,')===0?u:''}catch(e){return ''}},
@@ -207,69 +303,100 @@
         var notify=opts.onState||function(){},done=opts.onDone||function(){};
         var plain=String(opts.plain===undefined||opts.plain===null?'':opts.plain);
         var dataUrl=opts.dataUrl||'',html=copyHelp.embedPictureHtml(opts.html||'',dataUrl,opts.alt,opts.width);
-        var failMsg=function(e){if(copyHelp.isBlocked(e))return 'Clipboard access denied. Allow clipboard access and retry.';
-          return e&&e.message?String(e.message):'Clipboard write failed. Try copying again.'};
+        var fn=opts.filename||'report-card.png';
+        copyHelp.clearFallback(opts.bar);
         var fallbackText=function(why){
           return copyHelp.copyTextFallback(plain,opts.focusEl).then(function(){
-            notify('warn','Text only','Text copied. '+why)},function(e){notify('bad','Copy failed',failMsg(e))}).then(done,done)};
+            var m='Plain text copied. '+why+(dataUrl?' Use Save picture below for the image.':'');
+            copyHelp.showFallback(opts.bar,{state:'warn',msg:m,plain:plain,dataUrl:dataUrl,filename:fn});
+            notify('warn','Text only',m)},function(e){
+            var m=why+' '+copyHelp.failReason(e)+' Use '+(dataUrl?'Save picture and ':'')+'Select text below.';
+            copyHelp.showFallback(opts.bar,{state:'bad',msg:m,plain:plain,dataUrl:dataUrl,filename:fn,openText:true});
+            notify('bad','Copy failed',m)}).then(done,done)};
         notify('info','Copying\u2026','Writing text and picture\u2026');
         var canRich=copyHelp.canRichHtml();
         if(!canRich||!dataUrl){
-          var why=window.isSecureContext===false?'Rich HTML and picture copying needs HTTPS.'
-            :!canRich?'This browser does not support picture copying.':'Picture could not be drawn here.';
+          var why=!dataUrl?'Picture could not be drawn here.':copyHelp.whyUnavailable('both');
           return fallbackText(why)}
         var items={'text/plain':new Blob([plain],{type:'text/plain'}),'text/html':new Blob([html],{type:'text/html'})};
         try{
           return navigator.clipboard.write([new ClipboardItem(items)]).then(function(){
+            copyHelp.clearFallback(opts.bar);
             notify('good','Copied','Copied text and picture. Ready to paste.');done()},function(e){
-            if(copyHelp.isUnsupported(e))return fallbackText('This browser does not support picture copying.');
-            notify('bad','Copy failed',failMsg(e));done()})}
+            var why=copyHelp.failReason(e);
+            if(copyHelp.isUnsupported(e))return fallbackText(why);
+            var m=why+' Use '+(dataUrl?'Save picture and ':'')+'Select text below.';
+            copyHelp.showFallback(opts.bar,{state:'bad',msg:m,plain:plain,dataUrl:dataUrl,filename:fn,openText:true});
+            notify('bad','Copy failed',m);done()})}
         catch(e){
-          if(copyHelp.isUnsupported(e))return fallbackText('This browser does not support picture copying.');
-          notify('bad','Copy failed',failMsg(e));done();return Promise.resolve()}}};
+          var why=copyHelp.failReason(e);
+          if(copyHelp.isUnsupported(e))return fallbackText(why);
+          var m=why+' Use '+(dataUrl?'Save picture and ':'')+'Select text below.';
+          copyHelp.showFallback(opts.bar,{state:'bad',msg:m,plain:plain,dataUrl:dataUrl,filename:fn,openText:true});
+          notify('bad','Copy failed',m);done();return Promise.resolve()}}};
   }
   function runCopyMode(mode,opts){
-    if(mode==='both')return copyHelp.copyBothRich(opts);
+    if(mode==='both'||!mode)return copyHelp.copyBothRich(opts);
     if(copyHelp.copyMode)return copyHelp.copyMode(mode,opts);
     var notify=opts.onState||function(){},done=opts.onDone||function(){};
     var plain=String(opts.plain===undefined||opts.plain===null?'':opts.plain),html=String(opts.html||'');
-    var failMsg=function(e){if(copyHelp.isBlocked(e))return 'Clipboard access denied. Allow clipboard access and retry.';
-      return e&&e.message?String(e.message):'Clipboard write failed. Try copying again.'};
+    var dataUrl=opts.dataUrl||'',fn=opts.filename||'report-card.png';
+    var clearFb=function(){if(copyHelp.clearFallback)copyHelp.clearFallback(opts.bar)};
+    var showFb=function(st,m,ot,pu){if(copyHelp.showFallback)copyHelp.showFallback(opts.bar,{state:st,msg:m,plain:plain,dataUrl:pu||'',filename:fn,openText:!!ot})};
+    var failR=function(e){return copyHelp.failReason?copyHelp.failReason(e):(copyHelp.isBlocked(e)?'Clipboard permission was denied by the browser.':(e&&e.message?String(e.message):'Clipboard write failed.'))};
+    var whyU=function(m){return copyHelp.whyUnavailable?copyHelp.whyUnavailable(m):(window.isSecureContext===false?'Clipboard access requires a secure context (HTTPS).':'This browser does not support this clipboard format.')};
+    clearFb();
     if(mode==='text'){
       notify('info','Copying\u2026','Writing text\u2026');
       var plainFallback=function(){
         return copyHelp.copyTextFallback(plain,opts.focusEl).then(function(){
-          notify('good','Copied','Copied text. Ready to paste.')},function(e){notify('bad','Copy failed',failMsg(e))}).then(done,done)};
+          if(window.isSecureContext===false){
+            var m='Plain text copied (rich/picture clipboard requires HTTPS over HTTP).';
+            showFb('warn',m,false,dataUrl);notify('warn','Plain text',m);
+          }else{
+            notify('good','Copied',!window.ClipboardItem?'Plain text copied (no ClipboardItem for HTML formatting).':'Copied text. Ready to paste.');
+          }
+        },function(e){
+          var m=failR(e)+(window.isSecureContext===false?' Clipboard needs HTTPS here.':'')+' Use Select text below.';
+          showFb('bad',m,true,dataUrl);notify('bad','Copy failed',m);
+        }).then(done,done)};
       if(html&&copyHelp.canRichHtml()){
         try{
           var titems={'text/plain':new Blob([plain],{type:'text/plain'}),'text/html':new Blob([html],{type:'text/html'})};
           return navigator.clipboard.write([new ClipboardItem(titems)]).then(function(){
-            notify('good','Copied','Copied text. Ready to paste.');done()},function(e){
+            clearFb();notify('good','Copied','Copied text. Ready to paste.');done()},function(e){
             if(copyHelp.isUnsupported(e))return plainFallback();
-            notify('bad','Copy failed',failMsg(e));done()})}
-        catch(e){if(copyHelp.isUnsupported(e))return plainFallback();notify('bad','Copy failed',failMsg(e));done();return Promise.resolve()}}
+            var m=failR(e)+' Use Select text below.';showFb('bad',m,true,dataUrl);
+            notify('bad','Copy failed',m);done()})}
+        catch(e){
+          if(copyHelp.isUnsupported(e))return plainFallback();
+          var m=failR(e)+' Use Select text below.';showFb('bad',m,true,dataUrl);
+          notify('bad','Copy failed',m);done();return Promise.resolve()}}
       return plainFallback()}
     /* mode === 'picture' */
     notify('info','Copying\u2026','Writing picture\u2026');
     var picFallback=function(why){
       return copyHelp.copyTextFallback(plain,opts.focusEl).then(function(){
-        notify('warn','Text only','Text copied. '+why)},function(e){notify('bad','Copy failed',failMsg(e))}).then(done,done)};
+        var m='Text copied. '+why+(dataUrl?' Use Save picture below.':'');
+        showFb('warn',m,false,dataUrl);notify('warn','Text only',m)},function(e){
+        var m=why+' '+failR(e)+(dataUrl?' Use Save picture and Select text below.':' Use Select text below.');
+        showFb('bad',m,true,dataUrl);notify('bad','Copy failed',m)}).then(done,done)};
     var canPic=typeof copyHelp.canPicture==='function'?copyHelp.canPicture():
       !!(navigator.clipboard&&navigator.clipboard.write&&window.ClipboardItem&&window.isSecureContext!==false
         &&(!window.ClipboardItem.supports||window.ClipboardItem.supports('image/png')));
-    var blob=(typeof copyHelp.dataUrlToBlob==='function'?copyHelp.dataUrlToBlob:dataUrlToBlob)(opts.dataUrl||'');
+    var blob=(typeof copyHelp.dataUrlToBlob==='function'?copyHelp.dataUrlToBlob:dataUrlToBlob)(dataUrl);
     if(!canPic||!blob){
-      var why=window.isSecureContext===false?'Picture copying needs HTTPS.'
-        :!canPic?'This browser does not support picture copying.':'Picture could not be drawn here.';
-      return picFallback(why)}
+      return picFallback(!blob?'Picture could not be drawn here.':whyU('picture'))}
     try{
       return navigator.clipboard.write([new ClipboardItem({'image/png':blob})]).then(function(){
-        notify('good','Copied','Copied picture. Ready to paste.');done()},function(e){
+        clearFb();notify('good','Copied','Copied picture. Ready to paste.');done()},function(e){
         if(copyHelp.isUnsupported(e))return picFallback('This browser does not support picture copying.');
-        notify('bad','Copy failed',failMsg(e));done()})}
+        var m=failR(e)+' Use Save picture below.';showFb('bad',m,false,dataUrl);
+        notify('bad','Copy failed',m);done()})}
     catch(e){
       if(copyHelp.isUnsupported(e))return picFallback('This browser does not support picture copying.');
-      notify('bad','Copy failed',failMsg(e));done();return Promise.resolve()}}
+      var m=failR(e)+' Use Save picture below.';showFb('bad',m,false,dataUrl);
+      notify('bad','Copy failed',m);done();return Promise.resolve()}}
   function picFit(ctx,s,maxW){s=String(s||'');if(!s)return '';
     if(ctx.measureText(s).width<=maxW)return s;
     var lo=0,hi=s.length;while(lo<hi){var m=(lo+hi+1)>>1;if(ctx.measureText(s.slice(0,m)+'\u2026').width<=maxW)lo=m;else hi=m-1}
@@ -666,6 +793,8 @@
     var existing=directKids(body,'scopy-bar');
     if(!existing.length)existing=all('.scopy-bar',body);
     if(existing.length>1)existing.slice(1).forEach(function(x){if(x.parentNode)x.parentNode.removeChild(x)});
+    var fbs=directKids(body,'copy-fb');if(!fbs.length)fbs=all('.copy-fb',body);
+    fbs.forEach(function(x){if(x.parentNode)x.parentNode.removeChild(x)});
     if(existing.length)return existing[0];
     var bar=document.createElement('div');bar.className='scopy-bar';bar.setAttribute('role','status');bar.setAttribute('aria-live','polite');bar.hidden=true;
     var g=document.createElement('span');g.className='sg';g.setAttribute('aria-hidden','true');
@@ -1026,7 +1155,7 @@
               var fmt=formatOneServer(srv,ctx);
               var pic=mode==='text'?{dataUrl:''}:drawOneServerCard(srv,ctx);
               return runCopyMode(mode,{
-                plain:fmt.plain,html:fmt.html,dataUrl:pic.dataUrl,width:700,alt:srv.host+' status card',focusEl:btn,
+                plain:fmt.plain,html:fmt.html,dataUrl:pic.dataUrl,width:700,alt:srv.host+' status card',filename:shortHost+'.png',focusEl:btn,bar:bar,
                 onState:function(st,lab,msg){setCopyState(btn,bar,st,lab,msg)},
                 onDone:finish})}};
           if(existingSp){
@@ -1054,7 +1183,7 @@
             var fmt=formatAllShown(servers,ctx);
             var pic=mode==='text'?{dataUrl:''}:drawAllShownCard(servers,ctx);
             return runCopyMode(mode,{
-              plain:fmt.plain,html:fmt.html,dataUrl:pic.dataUrl,width:700,alt:(ctx.report||'Report')+' summary card',focusEl:btn,
+              plain:fmt.plain,html:fmt.html,dataUrl:pic.dataUrl,width:700,alt:(ctx.report||'Report')+' summary card',filename:'servers-summary.png',focusEl:btn,bar:bar,
               onState:function(st,lab,msg){setCopyState(btn,bar,st,lab,msg)},
               onDone:finish})}};
         var sp=olds[0];
@@ -1143,7 +1272,7 @@
           onCopy:function(mode,btn,finish){
             var ctx=extractContext(sec),srv=readRollup(item),fmt=formatOneServer(srv,ctx);
             var pic=mode==='text'?{dataUrl:''}:drawOneServerCard(srv,ctx);
-            return runCopyMode(mode,{plain:fmt.plain,html:fmt.html,dataUrl:pic.dataUrl,width:700,alt:srv.host+' status card',focusEl:btn,
+            return runCopyMode(mode,{plain:fmt.plain,html:fmt.html,dataUrl:pic.dataUrl,width:700,alt:srv.host+' status card',filename:srv.host+'.png',focusEl:btn,bar:bar,
               onState:function(st,lab,msg){setCopyState(btn,bar,st,lab,msg)},onDone:finish})}};
         if(ex){var mb=ex.querySelector('.copy-main');if(mb)wireSplitControl(ex,mb,opts)}
         else wrap.appendChild(createSplitButton(opts))});
@@ -1162,7 +1291,7 @@
             var items=targetRollup();if(!items.length){finish();return Promise.resolve()}
             var ctx=extractContext(sec),servers=items.map(readRollup),fmt=formatAllShown(servers,ctx);
             var pic=mode==='text'?{dataUrl:''}:drawAllShownCard(servers,ctx);
-            return runCopyMode(mode,{plain:fmt.plain,html:fmt.html,dataUrl:pic.dataUrl,width:700,alt:(ctx.report||'Certificate rollup')+' summary card',focusEl:btn,
+            return runCopyMode(mode,{plain:fmt.plain,html:fmt.html,dataUrl:pic.dataUrl,width:700,alt:(ctx.report||'Certificate rollup')+' summary card',filename:'cert-rollup.png',focusEl:btn,bar:bar,
               onState:function(st,lab,msg){setCopyState(btn,bar,st,lab,msg)},onDone:finish})}};
         var sp=olds[0];
         if(!sp){sp=createSplitButton(allOpts);tools.appendChild(sp)}
@@ -1226,7 +1355,7 @@
           onCopy:function(mode,btn,finish){
             var ctx=extractContext(sec),srv=readListServer(li),fmt=formatOneServer(srv,ctx);
             var pic=mode==='text'?{dataUrl:''}:drawOneServerCard(srv,ctx);
-            return runCopyMode(mode,{plain:fmt.plain,html:fmt.html,dataUrl:pic.dataUrl,width:700,alt:srv.host+' status card',focusEl:btn,
+            return runCopyMode(mode,{plain:fmt.plain,html:fmt.html,dataUrl:pic.dataUrl,width:700,alt:srv.host+' status card',filename:srv.host+'.png',focusEl:btn,bar:bar,
               onState:function(st,lab,msg){setCopyState(btn,bar,st,lab,msg)},onDone:finish})}};
         if(ex){var mb=ex.querySelector('.copy-main');if(mb)wireSplitControl(ex,mb,opts)}
         else head.appendChild(createSplitButton(opts))});
@@ -1246,7 +1375,7 @@
             var items=targetList();if(!items.length){finish();return Promise.resolve()}
             var ctx=extractContext(sec),servers=items.map(readListServer),fmt=formatAllShown(servers,ctx);
             var pic=mode==='text'?{dataUrl:''}:drawAllShownCard(servers,ctx);
-            return runCopyMode(mode,{plain:fmt.plain,html:fmt.html,dataUrl:pic.dataUrl,width:700,alt:(ctx.report||'Report')+' summary card',focusEl:btn,
+            return runCopyMode(mode,{plain:fmt.plain,html:fmt.html,dataUrl:pic.dataUrl,width:700,alt:(ctx.report||'Report')+' summary card',filename:'report-summary.png',focusEl:btn,bar:bar,
               onState:function(st,lab,msg){setCopyState(btn,bar,st,lab,msg)},onDone:finish})}};
         var sp=olds[0];
         if(sp){var mb=sp.querySelector('.copy-main');if(mb)wireSplitControl(sp,mb,allOpts)}
@@ -1293,14 +1422,20 @@
     hs.forEach(function(h,i){if(getComputedStyle(h).display!=='none'&&!h.classList.contains('k-x'))on.push(i)});   /* not the open buttons' column */
     return [on.map(function(i){return head(hs[i])}),
       [].filter.call(tb.tBodies[0].rows,function(r){return (!r.hidden||r._c)&&!r.classList.contains('xr')&&!r.classList.contains('pt-fold')}).map(function(r){return on.map(function(i){return f(r.cells[i])})})]}
-  /* a section as text and HTML: its lines as a list, its table (as shown) as rows with tabs between the columns, its
+  /* a section as text and HTML: its lines as a list, its table (as shown, capped for clipboard reliability) as rows with tabs between the columns, its
      cards one after the other; its words (what the section is) only when it has nothing else */
   function grab(body){var P=[],H=[],W=[],WH=[];
+    var MAX_HTML_ROWS=500,MAX_PLAIN_ROWS=5000;
     function table(tb){var v=view(tb,one),hd=v[0],rs=v[1];
-      P.push([hd].concat(rs).map(function(r){return r.join('\t')}).join('\n'));
-      H.push('<table style="border-collapse:collapse">'+tr(hd,'th')+rs.map(function(r){return tr(r,'td')}).join('')+'</table>')}
+      var pRows=rs.length>MAX_PLAIN_ROWS?rs.slice(0,MAX_PLAIN_ROWS):rs;
+      var pLines=[hd].concat(pRows).map(function(r){return r.join('\t')});
+      if(rs.length>MAX_PLAIN_ROWS)pLines.push('... ('+(rs.length-MAX_PLAIN_ROWS)+' more rows truncated for clipboard size; use CSV export for all rows)');
+      P.push(pLines.join('\n'));
+      var hRows=rs.length>MAX_HTML_ROWS?rs.slice(0,MAX_HTML_ROWS):rs;
+      var hNote=rs.length>MAX_HTML_ROWS?('<tr><td colspan="'+Math.max(1,hd.length)+'" style="border:1px solid #999;padding:3px 6px;font-style:italic">... ('+(rs.length-MAX_HTML_ROWS)+' more rows omitted for HTML clipboard size; use CSV export for all rows)</td></tr>'):'';
+      H.push('<table style="border-collapse:collapse">'+tr(hd,'th')+hRows.map(function(r){return tr(r,'td')}).join('')+hNote+'</table>')}
     [].forEach.call(body.children,function(el){
-      if(el.classList.contains('tools2')||el.classList.contains('scopy-bar')||el.hidden)return;
+      if(el.classList.contains('tools2')||el.classList.contains('scopy-bar')||el.classList.contains('copy-fb')||el.hidden)return;
       if(el.tagName==='UL'){var li=[].filter.call(el.children,function(x){return !x.hidden}).map(one).filter(Boolean);
         P.push(li.map(function(x){return '- '+x}).join('\n'));H.push('<ul>'+li.map(function(x){return '<li>'+esc(x)+'</li>'}).join('')+'</ul>');return}
       if(el.classList.contains('tw')){table(el.querySelector('table'));return}
@@ -1384,7 +1519,7 @@
           var body=sec&&sec.querySelector('.body');if(!body){finish();return Promise.resolve()}
           var g=grab(body),dataUrl=mode==='text'?'':sectionPicture(sec,g[0]);
           return runCopyMode(mode,{
-            plain:g[0],html:g[1],dataUrl:dataUrl,alt:title+' snapshot',focusEl:btn,
+            plain:g[0],html:g[1],dataUrl:dataUrl,alt:title+' snapshot',filename:fname(title)+'.png',focusEl:btn,bar:bar,
             onState:function(st,lab,msg){setCopyState(btn,bar,st,lab,msg)},
             onDone:finish})}})}});
   /* CSV: the table as shown, for Excel - a byte order mark (its accents read right), every value in quotes, and a value
@@ -1475,7 +1610,9 @@
       if(capBtn){capBtn.hidden=open||!folded;if(capTxt)capTxt.nodeValue='The first '+left+' of '+(left+folded)+' rows are shown'+(modern?'. ':' (critical and warning rows always are). ');
         if(capAll_)capAll_.textContent='Show all '+(left+folded)+(modern?' rows':'')}
       counts.forEach(function(c){c()})}
-    if(capOn&&tb.parentNode){capBtn=document.createElement('p');capBtn.className='capbar';capTxt=document.createTextNode('The first '+limit+' of '+(countAll||rows.length)+' rows are shown. ');capBtn.appendChild(capTxt);
+    if(capOn&&tb.parentNode){
+      var oldCap=tb.parentNode.nextElementSibling;if(oldCap&&oldCap.classList.contains('capbar'))oldCap.parentNode.removeChild(oldCap);
+      capBtn=document.createElement('p');capBtn.className='capbar';capTxt=document.createTextNode('The first '+limit+' of '+(countAll||rows.length)+' rows are shown. ');capBtn.appendChild(capTxt);
       var cb=document.createElement('button');cb.type='button';cb.className='btn';cb.textContent='Show all '+(countAll||rows.length)+(modern?' rows':'');capAll_=cb;
       cb.addEventListener('click',function(){tb._open=true;capApply();fitRows(tb)});capBtn.appendChild(cb);tb.parentNode.parentNode.insertBefore(capBtn,tb.parentNode.nextSibling)}
     /* a header's click sorts by its column, the next one the other way; the arrows as characters (textContent: a page
@@ -1969,7 +2106,9 @@
       otClear=document.createElement('button');otClear.type='button';otClear.textContent='Clear';otClear.hidden=true;
       otClear.addEventListener('click',function(){OTF={h:'',v:'',vm:''};[fh,fv,fm].forEach(function(x){if(x)x.value=''});otApply();var f0=fh||fv||fm;if(f0)f0.focus()});
       fo.appendChild(otShown);fo.appendChild(otClear);fr.appendChild(fo);
-      var ob=document.querySelector('.ot-over')||otEl;ob.parentNode.insertBefore(fr,ob)}
+      var ob=document.querySelector('.ot-over')||otEl;
+      if(ob&&ob.parentNode){var oldOtf=ob.parentNode.querySelector('.otf');if(oldOtf)oldOtf.parentNode.removeChild(oldOtf)}
+      ob.parentNode.insertBefore(fr,ob)}
     /* motion (html.pop-move: report_motion, the system's reduced-motion wish): the marks come in left to right once the time line is in view,
        the lead-up draws in back from its critical event, its tab shows, that event pings once. Still: all of it is simply there */
     if(document.documentElement.classList.contains('pop-move')&&'IntersectionObserver' in window){
@@ -1987,8 +2126,8 @@
   else if(otRows.length){otApply()}
   var tips=all('[data-tip]'),sparks=all('svg.spark[data-points]');
   if(tips.length||sparks.length||document.querySelector('script.defer-main,script.defer-detail,script.defer-mini')){
-    var tt=document.createElement('div'),owner=null,pinned=null,NS='http://www.w3.org/2000/svg';
-    tt.className='tt';tt.id='site-tip';tt.setAttribute('role','tooltip');tt.hidden=true;document.body.appendChild(tt);
+    var tt=document.getElementById('site-tip')||document.createElement('div'),owner=null,pinned=null,NS='http://www.w3.org/2000/svg';
+    tt.className='tt';tt.id='site-tip';tt.setAttribute('role','tooltip');tt.hidden=true;if(!tt.parentNode)document.body.appendChild(tt);
     var place=function(x,y){var w=tt.offsetWidth,h=tt.offsetHeight,vw=document.documentElement.clientWidth,vh=window.innerHeight,
         lo=8,hi=vw-w-8,box=owner&&owner.closest&&tt.classList.contains('tt-list')?owner.closest('.ot-plot'):null;
       if(box){var b=box.getBoundingClientRect();lo=Math.max(8,b.left);hi=Math.min(hi,b.right-w);if(hi<lo)hi=Math.max(8,vw-w-8),lo=8}
@@ -2249,8 +2388,10 @@
     var tb=sec.querySelector('.tw table');if(!tb||!tb.tBodies[0])return;
     /* the rows now (a table of more than 100 rows adds the rest later: Show all, a filter) - each gets its box when it comes */
     var rows=[];var take=function(){rows=[].slice.call(tb.tBodies[0].rows).filter(function(r){return r.hasAttribute('data-sel')});
-      rows.forEach(function(r){if(r._sel)return;var c=r.cells[0];if(!c)return;var b=document.createElement('input');b.type='checkbox';b.className='selc';
-        b.setAttribute('aria-label','Select this row');b.addEventListener('change',function(){upd()});r._sel=b;c.insertBefore(b,c.firstChild)})};
+      rows.forEach(function(r){if(r._sel)return;var c=r.cells[0];if(!c)return;var oldB=c.querySelector('input.selc');
+        if(oldB){r._sel=oldB;if(!oldB._selCBound){oldB._selCBound=true;oldB.addEventListener('change',function(){upd()})}return}
+        var b=document.createElement('input');b.type='checkbox';b.className='selc';
+        b.setAttribute('aria-label','Select this row');b._selCBound=true;b.addEventListener('change',function(){upd()});r._sel=b;c.insertBefore(b,c.firstChild)})};
     take();if(!rows.length&&!tb.tBodies[0].querySelector('script.defer-main'))return;
     var bar=document.createElement('div');bar.className='selx';
     var lab=document.createElement('label');lab.className='sela';var allb=document.createElement('input');allb.type='checkbox';
@@ -2282,7 +2423,9 @@
     if(window.MutationObserver)new MutationObserver(function(){upd()}).observe(tb.tBodies[0],{childList:true});
     /* 1.122.2: ticking it shows every row first (the ones past the first 100 too, as Show all does): all of them go in the export */
     allb.addEventListener('change',function(){var on=allb.checked;if(on&&tb._capApply){tb._open=true;tb._capApply()}shown().forEach(function(r){r._sel.checked=on});upd()});
-    var w=tb.closest('.tw');w.parentNode.insertBefore(bar,w);upd();
+    var w=tb.closest('.tw');
+    if(w&&w.parentNode){var oldSelx=w.previousElementSibling;if(oldSelx&&oldSelx.classList.contains('selx'))oldSelx.parentNode.removeChild(oldSelx)}
+    w.parentNode.insertBefore(bar,w);upd();
     document.addEventListener('site-facets',upd);var f=document.getElementById('fhost');if(f)f.addEventListener('input',function(){setTimeout(upd,200)})});
   });
 })();

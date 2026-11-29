@@ -318,6 +318,21 @@
         }
       });
       tools.push(selCnt, selClr, copyAllSp);
+      if (pc.openTeamsShareModal) {
+        const shareBtn = el("button", "btn sm sa-teams-btn", "Share to Teams");
+        shareBtn.type = "button";
+        shareBtn.title = "Open Teams share card (text + PNG) for shown or selected volumes";
+        shareBtn.addEventListener("click", () => {
+          const picked = vols.filter((v) => naSel.has(v.k));
+          const list = (picked.length ? picked : vols).map(volToServer);
+          const cx = naCopyCtx(m);
+          pc.openTeamsShareModal({
+            title: "NetApp storage", area: "Storage Operations", when: cx.dateTime, url: cx.url,
+            servers: list, ctx: cx, filename: "netapp-teams-card.png"
+          });
+        });
+        tools.push(shareBtn);
+      }
       syncSel();
     }
     const cols = [["Now"], ["Volume / LUN"], ["Used by (Datastore · Protocol)", "nap-wide"], ["Aggregate", "nap-wide"], ["Used %", "num"], ["Free GB", "num"],
