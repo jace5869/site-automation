@@ -237,6 +237,231 @@ class NginxParser1441Tests(unittest.TestCase):
         finally:
             os.environ["PATH"] = old_path
 
+    def test_unexpanded_line_numbers_with_large_include_and_port80_sibling(self):
+        # Large included file before server blocks MUST NOT shift edit line numbers
+        mime_file = os.path.join(self.tmp, "mime.types")
+        with open(mime_file, "w", encoding="utf-8") as fh:
+            fh.write("types {\n" + "".join("    text/plain txt%d;\n" % i for i in range(60)) + "}\n")
+
+        conf_path = os.path.join(self.tmp, "nginx.conf")
+        conf_text = (
+            "http {\n"
+            "    include %s;\n"
+            "    server {\n"
+            "        listen 80;\n"
+            "        location / {\n"
+            "            return 301 https://$host$request_uri;\n"
+            "        }\n"
+            "    }\n"
+            "    server {\n"
+            "        listen 443 ssl;\n"
+            "        ssl_client_certificate /etc/nginx/ca.pem;\n"
+            "        ssl_verify_client on;\n"
+            "        location / {\n"
+            "            proxy_pass http://stigman:54000;\n"
+            "        }\n"
+            "    }\n"
+            "}\n" % mime_file
+        )
+        with open(conf_path, "w", encoding="utf-8") as fh:
+            fh.write(conf_text)
+
+        # Unexpanded line 13 is the 443 ssl mTLS `location / {` (line 5 is port 80 redirect)
+        expected_line = next(i for i, ln in enumerate(conf_text.splitlines(), 1) if "location / {" in ln and i > 8)
+        self.assertEqual(expected_line, 13)
+
+        p_no_path = ng.parse_nginx_conf(conf_text)
+        self.assertEqual(p_no_path["top_location_root_lines"], [expected_line])
+        self.assertEqual(p_no_path["target_server"]["location_root_lines"], [expected_line])
+
+        p_with_path = ng.parse_nginx_conf(conf_text, conf_path=conf_path)
+        self.assertEqual(p_with_path["top_location_root_lines"], [expected_line])
+        self.assertEqual(p_with_path["target_server"]["location_root_lines"], [expected_line])
+
+        new_text, state, anchor = ng.insert_or_update_include(conf_text, "/etc/nginx/conf.d/site-portal.inc")
+        self.assertEqual(state, "inserted")
+        self.assertEqual(anchor, expected_line)
+        lines = new_text.splitlines()
+        # Port-80 block remains completely untouched; include sits directly before line 13 inside 443 block
+        inc_idx = lines.index("        " + ng.BEGIN_MARKER)
+        self.assertEqual(inc_idx, expected_line - 1)
+        self.assertEqual(lines[inc_idx + 3], "        location / {")
+        self.assertNotIn("site-portal.inc", "\n".join(lines[:8]))
+
+    def test_port80_only_in_top_conf_with_tls_in_include_refuses_way_a(self):
+        inc_dir = os.path.join(self.tmp, "conf.d")
+        os.makedirs(inc_dir)
+        top_conf = os.path.join(self.tmp, "nginx.conf")
+        site_conf = os.path.join(inc_dir, "stigman.conf")
+        top_text = (
+            "http {\n"
+            "    server {\n"
+            "        listen 80;\n"
+            "        location / {\n"
+            "            return 301 https://$host$request_uri;\n"
+            "        }\n"
+            "    }\n"
+            "    include /etc/nginx/conf.d/*.conf;\n"
+            "}\n"
+        )
+        site_no_portal = (
+            "server {\n"
+            "    listen 443 ssl;\n"
+            "    ssl_client_certificate /etc/nginx/ca.pem;\n"
+            "    ssl_verify_client on;\n"
+            "    location / {\n"
+            "        proxy_pass http://stigman:54000;\n"
+            "    }\n"
+            "}\n"
+        )
+        with open(top_conf, "w", encoding="utf-8") as fh:
+            fh.write(top_text)
+        with open(site_conf, "w", encoding="utf-8") as fh:
+            fh.write(site_no_portal)
+
+        # Parser must NOT match port-80 block as top_location_root_lines
+        parsed = ng.parse_nginx_conf(top_text, conf_path=top_conf, mount_map={"/etc/nginx/conf.d": inc_dir})
+        self.assertEqual(parsed["top_location_root_lines"], [])
+        self.assertIsNone(parsed["edit_server"])
+        self.assertTrue(parsed["server_in_include"])
+
+        # insert_or_update_include MUST refuse to touch port-80 block
+        out_txt, state, anchor = ng.insert_or_update_include(top_text, "/etc/nginx/conf.d/site-portal.inc")
+        self.assertTrue(state.startswith("error:"), state)
+        self.assertEqual(anchor, 0)
+        self.assertEqual(out_txt, top_text)
+
+        # _do_inspect with writable conf.d must still set way_a_ok=False, anchor_line=0, clear message -> Way C
+        bindir = os.path.join(self.tmp, "bin-inc")
+        os.makedirs(bindir)
+        ps_json = json.dumps([{"Names": ["stigman-nginx"], "Image": "nginx:stable", "Ports": [{"host_port": 443}]}])
+        insp_json = json.dumps([{"Mounts": [
+            {"Source": top_conf, "Destination": "/etc/nginx/nginx.conf"},
+            {"Source": inc_dir, "Destination": "/etc/nginx/conf.d"},
+        ]}])
+        pod = os.path.join(bindir, "podman")
+        with open(pod, "w", encoding="utf-8") as fh:
+            fh.write(
+                "#!/usr/bin/env python3\nimport sys\na = sys.argv[1:]\n"
+                "if a[:2] == ['ps', '--format']: print(%r); sys.exit(0)\n"
+                "if a[:1] == ['inspect']: print(%r); sys.exit(0)\n"
+                "if a == ['exec', 'stigman-nginx', 'nginx', '-t']: sys.exit(0)\n"
+                "sys.exit(1)\n" % (ps_json, insp_json)
+            )
+        os.chmod(pod, 0o755)
+        sc = os.path.join(bindir, "systemctl")
+        with open(sc, "w", encoding="utf-8") as fh:
+            fh.write("#!/bin/sh\necho inactive\nexit 3\n")
+        os.chmod(sc, 0o755)
+
+        old_path = os.environ.get("PATH", "")
+        os.environ["PATH"] = bindir + ":" + old_path
+        try:
+            ins = ng._do_inspect({
+                "scope": "system", "nginx_container": "", "nginx_conf": top_conf, "nginx_include_dir": inc_dir,
+                "portal_path": "/portal/", "baseline_url": "", "ca_file": "", "timeout": 5,
+            })
+            self.assertFalse(ins["way_a_ok"])
+            self.assertEqual(ins["anchor_line"], 0)
+            c15 = next(c for c in ins["checks"] if c["code"] == "SA-PORTAL-15")
+            self.assertEqual(c15["status"], "warn")
+            self.assertIn("included", c15["what"].lower())
+            self.assertIn("Way C", c15["observed"])
+            dec = cf.portal_resolve_proxy_way("auto", False, True, ins["existing"], {"way_a_ok": ins["way_a_ok"], "way_b_ok": False, "way_c_ok": True})
+            self.assertEqual(dec["way"], "C")
+
+            # When included TLS block already has /portal/ -> keep existing /portal/ (Way C), no edit
+            with open(site_conf, "w", encoding="utf-8") as fh:
+                fh.write(site_no_portal.replace("location / {", "location /portal/ { proxy_pass http://site-portal-app:8080/; }\n    location / {"))
+            ins_kept = ng._do_inspect({
+                "scope": "system", "nginx_container": "", "nginx_conf": top_conf, "nginx_include_dir": inc_dir,
+                "portal_path": "/portal/", "baseline_url": "", "ca_file": "", "timeout": 5,
+            })
+            self.assertFalse(ins_kept["way_a_ok"])
+            self.assertEqual(ins_kept["anchor_line"], 0)
+            self.assertTrue(ins_kept["existing"]["legacy_manual"])
+            dec_kept = cf.portal_resolve_proxy_way("auto", False, True, ins_kept["existing"], {"way_a_ok": ins_kept["way_a_ok"], "way_b_ok": False, "way_c_ok": True})
+            self.assertEqual(dec_kept["way"], "C")
+            self.assertTrue(dec_kept["existing_kept"])
+        finally:
+            os.environ["PATH"] = old_path
+
+    def test_ambiguous_tls_servers_and_redirect_only_443_refuse_edit(self):
+        amb_text = (
+            "server {\n"
+            "    listen 443 ssl;\n"
+            "    server_name app1.corp.example.mil;\n"
+            "    ssl_client_certificate /etc/nginx/ca.pem;\n"
+            "    ssl_verify_client on;\n"
+            "    location / { proxy_pass http://app1:8080; }\n"
+            "}\n"
+            "server {\n"
+            "    listen 443 ssl;\n"
+            "    server_name app2.corp.example.mil;\n"
+            "    ssl_client_certificate /etc/nginx/ca.pem;\n"
+            "    ssl_verify_client on;\n"
+            "    location / { proxy_pass http://app2:8080; }\n"
+            "}\n"
+        )
+        p_amb = ng.parse_nginx_conf(amb_text)
+        self.assertTrue(p_amb["way_a_ambiguous"])
+        self.assertEqual(p_amb["top_location_root_lines"], [])
+        self.assertIsNone(p_amb["edit_server"])
+        out_amb, st_amb, ln_amb = ng.insert_or_update_include(amb_text, "/etc/nginx/conf.d/site-portal.inc")
+        self.assertTrue(st_amb.startswith("error:") and "ambiguous" in st_amb.lower(), st_amb)
+        self.assertEqual(ln_amb, 0)
+        self.assertEqual(out_amb, amb_text)
+
+        # Redirect-only 443 server block must never be edited
+        redir_443 = (
+            "server {\n"
+            "    listen 443 ssl;\n"
+            "    ssl_client_certificate /etc/nginx/ca.pem;\n"
+            "    ssl_verify_client on;\n"
+            "    location / {\n"
+            "        return 301 https://new.corp.example.mil$request_uri;\n"
+            "    }\n"
+            "}\n"
+        )
+        p_red = ng.parse_nginx_conf(redir_443)
+        self.assertEqual(p_red["top_location_root_lines"], [])
+        out_red, st_red, ln_red = ng.insert_or_update_include(redir_443, "/etc/nginx/conf.d/site-portal.inc")
+        self.assertTrue(st_red.startswith("error:"), st_red)
+        self.assertEqual(ln_red, 0)
+        self.assertEqual(out_red, redir_443)
+
+        # _do_inspect on ambiguous conf_path -> way_a_ok=False, clear SA-PORTAL-15 warn -> Way C
+        conf_path = os.path.join(self.tmp, "amb.conf")
+        inc_dir = os.path.join(self.tmp, "amb-inc")
+        os.makedirs(inc_dir)
+        with open(conf_path, "w", encoding="utf-8") as fh:
+            fh.write(amb_text)
+        bindir = os.path.join(self.tmp, "bin-amb")
+        os.makedirs(bindir)
+        with open(os.path.join(bindir, "podman"), "w", encoding="utf-8") as fh:
+            fh.write("#!/bin/sh\necho '[]'\nexit 0\n")
+        with open(os.path.join(bindir, "systemctl"), "w", encoding="utf-8") as fh:
+            fh.write("#!/bin/sh\ncase \"$*\" in 'is-active nginx.service') echo active; exit 0;; *) echo inactive; exit 3;; esac\n")
+        with open(os.path.join(bindir, "nginx"), "w", encoding="utf-8") as fh:
+            fh.write("#!/bin/sh\nexit 0\n")
+        for n in ("podman", "systemctl", "nginx"):
+            os.chmod(os.path.join(bindir, n), 0o755)
+        old_path = os.environ.get("PATH", "")
+        os.environ["PATH"] = bindir + ":" + old_path
+        try:
+            ins = ng._do_inspect({
+                "scope": "system", "nginx_container": "", "nginx_conf": conf_path, "nginx_include_dir": inc_dir,
+                "portal_path": "/portal/", "baseline_url": "", "ca_file": "", "timeout": 5,
+            })
+            self.assertFalse(ins["way_a_ok"])
+            self.assertEqual(ins["anchor_line"], 0)
+            c15 = next(c for c in ins["checks"] if c["code"] == "SA-PORTAL-15")
+            self.assertEqual(c15["status"], "warn")
+            self.assertIn("ambiguous", c15["observed"].lower())
+            self.assertIn("Way C", c15["observed"])
+        finally:
+            os.environ["PATH"] = old_path
+
 
 class LogoResolution1441Tests(unittest.TestCase):
     def setUp(self):
@@ -291,6 +516,70 @@ class LogoResolution1441Tests(unittest.TestCase):
         c11_miss = pre._check_logo("files/report_logo.png", logo_dest_path=host_logo, search_dirs=[pb_dir, role_dir])
         self.assertEqual(c11_miss["status"], "fail")
         self.assertTrue(c11_miss["blocking"])
+
+    def test_unreadable_host_logo_returns_sa_portal_11_fail_with_cause_no_crash(self):
+        host_logo = os.path.join(self.tmp, "restricted_logo.png")
+        with open(host_logo, "wb") as fh:
+            fh.write(TINY_PNG)
+
+        # 1. Real 0000 mode when non-root
+        if os.geteuid() != 0:
+            os.chmod(host_logo, 0o000)
+            try:
+                c11 = pre._check_logo("files/report_logo.png", logo_dest_path=host_logo)
+                self.assertEqual(c11["code"], "SA-PORTAL-11")
+                self.assertEqual(c11["status"], "fail")
+                self.assertTrue(c11["blocking"])
+                self.assertIn("PermissionError", c11["cause"])
+            finally:
+                os.chmod(host_logo, 0o600)
+
+        # 2. Deterministic OSError on open() (works even under root)
+        orig_open = pre.open if hasattr(pre, "open") else None
+        import builtins
+        real_open = builtins.open
+
+        def deny_open(p, *a, **kw):
+            if os.path.abspath(str(p)) == os.path.abspath(host_logo):
+                raise PermissionError(13, "Permission denied", p)
+            return real_open(p, *a, **kw)
+
+        pre.open = deny_open
+        try:
+            c11_open = pre._check_logo("files/report_logo.png", logo_dest_path=host_logo)
+        finally:
+            if orig_open is None:
+                delattr(pre, "open")
+            else:
+                pre.open = orig_open
+        self.assertEqual(c11_open["code"], "SA-PORTAL-11")
+        self.assertEqual(c11_open["status"], "fail")
+        self.assertTrue(c11_open["blocking"])
+        self.assertIn("Permission denied", c11_open["cause"])
+
+        # 3. Deterministic OSError on os.path.getsize()
+        orig_getsize = pre.os.path.getsize
+        pre.os.path.getsize = lambda p: (_ for _ in ()).throw(OSError(13, "Permission denied", p)) if p == host_logo else orig_getsize(p)
+        try:
+            c11_stat = pre._validate_logo_file(host_logo, used_host_logo=True)
+        finally:
+            pre.os.path.getsize = orig_getsize
+        self.assertEqual(c11_stat["code"], "SA-PORTAL-11")
+        self.assertEqual(c11_stat["status"], "fail")
+        self.assertTrue(c11_stat["blocking"])
+        self.assertIn("Permission denied", c11_stat["cause"])
+
+        # Verify report formatter renders SA-PORTAL-11 failure with Cause cleanly (<=100 cols)
+        rep = cf.portal_build_report(
+            meta={"host": "stig01.corp.example.mil", "run_id": "20261129-071500"},
+            checks=[c11_open],
+            proxy_info={"mode": "auto", "way": "C", "used": "C hand-paste"},
+        )
+        txt = cf.portal_format_job_output(rep)
+        self.assertIn("SA-PORTAL-11:", txt)
+        self.assertIn("Cause:", txt)
+        for ln in txt.splitlines():
+            self.assertLessEqual(len(ln), 100, ln)
 
 
 class _MockLdapServer(object):

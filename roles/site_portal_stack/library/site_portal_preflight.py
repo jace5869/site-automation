@@ -274,15 +274,29 @@ def _check_reports(reports_dir, reports_mount, se_mode):
 
 
 def _validate_logo_file(path, used_host_logo=False, observed_prefix=""):
-    sz = os.path.getsize(path)
+    try:
+        sz = os.path.getsize(path)
+    except OSError as e:
+        return {"code": "SA-PORTAL-11", "phase": "before", "status": "fail", "blocking": True,
+                "what": "Portal logo file unreadable",
+                "fix": "fix read permissions on logo file or run with become",
+                "cause": "%s: %s" % (path, _exc_cause(e)),
+                "observed": "unreadable logo"}
     if sz > 1024 * 1024 or sz == 0:
         return {"code": "SA-PORTAL-11", "phase": "before", "status": "fail", "blocking": True,
                 "what": "Portal logo size invalid (%d bytes)" % sz,
                 "fix": "use an image file <= 1 MiB",
                 "cause": "%s size=%d bytes (allowed 1..1048576)" % (path, sz),
                 "observed": "%d bytes" % sz}
-    with open(path, "rb") as fh:
-        hdr = fh.read(16)
+    try:
+        with open(path, "rb") as fh:
+            hdr = fh.read(16)
+    except OSError as e:
+        return {"code": "SA-PORTAL-11", "phase": "before", "status": "fail", "blocking": True,
+                "what": "Portal logo file unreadable",
+                "fix": "fix read permissions on logo file or run with become",
+                "cause": "%s: %s" % (path, _exc_cause(e)),
+                "observed": "unreadable logo"}
     ok_magic = (
         hdr.startswith(b"\x89PNG\r\n\x1a\n")
         or hdr.startswith(b"\xff\xd8\xff")

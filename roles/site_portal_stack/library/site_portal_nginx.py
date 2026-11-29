@@ -248,9 +248,107 @@ def _expand_nginx_includes(text, conf_path="", mount_map=None, _seen=None, _dept
     return "".join(out_parts), unresolved
 
 
+VALID_SSL_VERIFY = ("on", "optional", "optional_no_ca")
+
+
+def _normalize_open_braces(text):
+    """Normalize multi-line `server\\n{` or `http\\n{` while preserving exact line numbers."""
+    return re.sub(r"\b(server|http)([ \t]*)\r?\n([ \t]*)\{", r"\1 {\2\n\3", str(text or ""))
+
+
+def _parse_server_directives(cur_server, code_fragment):
+    """Parse `;`-delimited server-level directives from a single line fragment."""
+    for stmt in str(code_fragment or "").split(";"):
+        s = stmt.strip()
+        if not s:
+            continue
+        m_listen = re.match(r"^listen\s+(.+)$", s)
+        if m_listen:
+            args = m_listen.group(1)
+            is_80 = bool(re.search(r"(?:^|[\s:])80(?:\s|$)", args))
+            is_443 = bool(re.search(r"(?:^|[\s:])443(?:\s|$)", args))
+            is_ssl = bool(re.search(r"\bssl\b", args))
+            if is_80:
+                cur_server["listen_80"] = True
+            if is_443:
+                cur_server["listen_443"] = True
+            if is_ssl:
+                cur_server["listen_443_ssl"] = True
+            if is_443 and is_ssl:
+                cur_server["listen_443_tls"] = True
+            continue
+        m_son = re.match(r"^ssl\s+(on|off)$", s)
+        if m_son and m_son.group(1).lower() == "on":
+            cur_server["ssl_on"] = True
+            continue
+        if re.match(r"^ssl_certificate\b", s):
+            cur_server["ssl_cert"] = True
+            continue
+        if re.match(r"^ssl_client_certificate\b", s):
+            cur_server["ssl_client_certificate"] = True
+            continue
+        m_ver = re.match(r"^ssl_verify_client\s+([A-Za-z_]+)$", s)
+        if m_ver:
+            cur_server["ssl_verify_client"] = m_ver.group(1).lower()
+            continue
+        m_sn = re.match(r"^server_name\s+(.+)$", s)
+        if m_sn:
+            cur_server["server_names"].extend(m_sn.group(1).split())
+            continue
+        if re.match(r"^return\s+(?:301|302|303|307|308)\b", s):
+            cur_server["is_redirect"] = True
+            continue
+        if re.match(r"^rewrite\s+.*\b(?:redirect|permanent)\b", s):
+            cur_server["is_redirect"] = True
+            continue
+
+
+def _is_mtls_server(srv):
+    return bool(
+        srv
+        and srv.get("listen_443_ssl")
+        and srv.get("ssl_verify_client") in VALID_SSL_VERIFY
+        and srv.get("ssl_client_certificate")
+    )
+
+
+def _is_way_a_server(srv):
+    """Strict Way A eligibility: server listening 443 ssl with client-cert check, never port-80/redirect."""
+    return bool(
+        srv
+        and srv.get("listen_443_tls")
+        and not srv.get("listen_80")
+        and not srv.get("is_redirect")
+        and srv.get("ssl_verify_client") in VALID_SSL_VERIFY
+        and srv.get("ssl_client_certificate")
+    )
+
+
+def _select_target_server(servers):
+    for srv in servers:
+        if srv["location_portal_lines"] and _is_mtls_server(srv):
+            return srv
+    for srv in servers:
+        if srv["location_portal_lines"] and srv["listen_443_ssl"]:
+            return srv
+    for srv in servers:
+        if srv["location_portal_lines"]:
+            return srv
+    for srv in servers:
+        if _is_way_a_server(srv):
+            return srv
+    for srv in servers:
+        if _is_mtls_server(srv):
+            return srv
+    for srv in servers:
+        if srv["listen_443_ssl"]:
+            return srv
+    return servers[0] if servers else None
+
+
 def _scan_nginx_blocks(text, bare_portal):
     """Scan nginx config text (possibly expanded or nginx -T dump) for http mTLS and server blocks."""
-    lines = str(text or "").splitlines(True)
+    lines = _normalize_open_braces(text).splitlines(True)
     servers = []
     depth = 0
     in_http = False
@@ -260,9 +358,11 @@ def _scan_nginx_blocks(text, bare_portal):
     cur_server = None
     in_location = False
     loc_depth = 0
+    cur_root_loc = None
 
     loc_portal_re = re.compile(r"^\s*location\s+(?:=\s*|\^~\s*|~\*?\s*)?\^?%s(?:/(?:\.\*)?|\s|\{|$)" % re.escape(bare_portal))
     loc_root_re = re.compile(r"^\s*location\s+(?:=\s*|\^~\s*)?/\s*\{")
+    redir_re = re.compile(r"\b(?:return\s+(?:301|302|303|307|308)\b|rewrite\s+.*\b(?:redirect|permanent)\b)")
 
     for idx, raw in enumerate(lines, 1):
         code = _strip_nginx_comment(raw)
@@ -279,52 +379,47 @@ def _scan_nginx_blocks(text, bare_portal):
                 "start_line": idx,
                 "start_depth": depth,
                 "listen_443_ssl": False,
+                "listen_443_tls": False,
                 "listen_443": False,
+                "listen_80": False,
+                "is_redirect": False,
                 "ssl_on": False,
                 "ssl_cert": False,
                 "ssl_client_certificate": False,
                 "ssl_verify_client": "",
                 "location_root_lines": [],
+                "editable_root_lines": [],
                 "location_portal_lines": [],
                 "indent": "    ",
+                "editable_indent": "",
                 "server_names": [],
             }
             in_location = False
-            # Handle inline directives on the same line after `server {`
+            cur_root_loc = None
             after_brace = code.split("{", 1)[1].strip()
             if after_brace:
-                if re.search(r"\blisten\b.*\bssl\b", after_brace):
-                    cur_server["listen_443_ssl"] = True
-                if re.search(r"\blisten\b.*\b443\b", after_brace):
-                    cur_server["listen_443"] = True
+                _parse_server_directives(cur_server, after_brace.split("{", 1)[0].split("}", 1)[0])
         elif cur_server is not None and depth == cur_server["start_depth"] + 1:
-            if re.search(r"\blisten\b.*\bssl\b", stripped):
-                cur_server["listen_443_ssl"] = True
-            if re.search(r"\blisten\b.*\b443\b", stripped):
-                cur_server["listen_443"] = True
-            m_son = re.match(r"^\s*ssl\s+(on|off)\s*;", stripped)
-            if m_son and m_son.group(1).lower() == "on":
-                cur_server["ssl_on"] = True
-            if re.search(r"^\s*ssl_certificate\b", stripped):
-                cur_server["ssl_cert"] = True
-            if re.search(r"^\s*ssl_client_certificate\b", stripped):
-                cur_server["ssl_client_certificate"] = True
-            m_ver = re.match(r"^\s*ssl_verify_client\s+([A-Za-z_]+)\s*;", stripped)
-            if m_ver:
-                cur_server["ssl_verify_client"] = m_ver.group(1).lower()
-            m_sn = re.match(r"^\s*server_name\s+([^;]+);", stripped)
-            if m_sn:
-                cur_server["server_names"].extend(m_sn.group(1).split())
+            _parse_server_directives(cur_server, stripped.split("{", 1)[0].split("}", 1)[0])
             if loc_root_re.match(stripped):
                 cur_server["location_root_lines"].append(idx)
                 m_ws = re.match(r"^(\s*)", raw)
-                if m_ws:
-                    cur_server["indent"] = m_ws.group(1)
+                ws = m_ws.group(1) if m_ws else "    "
+                cur_server["indent"] = ws
+                cur_root_loc = {
+                    "line": idx,
+                    "indent": ws,
+                    "depth": depth,
+                    "is_redirect": bool(redir_re.search(code.split("{", 1)[1])),
+                }
             if loc_portal_re.match(stripped):
                 cur_server["location_portal_lines"].append(idx)
             if re.match(r"^\s*location\b.*\{", stripped):
                 in_location = True
                 loc_depth = depth
+        elif cur_server is not None and cur_root_loc is not None:
+            if redir_re.search(code):
+                cur_root_loc["is_redirect"] = True
         elif in_http and cur_server is None and depth == http_depth + 1:
             if re.search(r"^\s*ssl_client_certificate\b", stripped):
                 http_ssl_client_cert = True
@@ -333,14 +428,23 @@ def _scan_nginx_blocks(text, bare_portal):
                 http_ssl_verify = m_hver.group(1).lower()
 
         depth += opens - closes
+        if cur_server is not None and cur_root_loc is not None and depth <= cur_root_loc["depth"]:
+            if not cur_root_loc["is_redirect"]:
+                cur_server["editable_root_lines"].append(cur_root_loc["line"])
+                if not cur_server["editable_indent"]:
+                    cur_server["editable_indent"] = cur_root_loc["indent"]
+            cur_root_loc = None
         if cur_server is not None and in_location and depth <= loc_depth:
             in_location = False
         if cur_server is not None and depth <= cur_server["start_depth"]:
             if not cur_server["listen_443_ssl"] and ((cur_server["listen_443"] and cur_server["ssl_on"]) or cur_server["ssl_cert"]):
                 cur_server["listen_443_ssl"] = True
+            if not cur_server["listen_443_tls"] and cur_server["listen_443"] and (cur_server["ssl_on"] or cur_server["ssl_cert"]):
+                cur_server["listen_443_tls"] = True
             cur_server["end_line"] = idx
             servers.append(cur_server)
             cur_server = None
+            cur_root_loc = None
         if in_http and depth <= http_depth:
             in_http = False
             http_depth = -1
@@ -354,58 +458,34 @@ def _scan_nginx_blocks(text, bare_portal):
     return servers
 
 
-def parse_nginx_conf(text, portal_path="/portal/", conf_path="", mount_map=None):
-    """Parse nginx config text (expanding include files when available) for mTLS server block, / anchor, and portal state."""
+def parse_nginx_conf(text, portal_path="/portal/", conf_path="", mount_map=None, expand_includes=None):
+    """Parse nginx config text; edit anchors come ONLY from unexpanded text, includes only for read-only checks."""
     bare_portal = portal_path.rstrip("/") or "/portal"
     top_text = str(text or "")
     top_servers = _scan_nginx_blocks(top_text, bare_portal)
-    top_root_lines = []
-    for tsrv in top_servers:
-        if tsrv["location_root_lines"]:
-            top_root_lines = list(tsrv["location_root_lines"])
-            break
 
-    expanded_text, unresolved = _expand_nginx_includes(top_text, conf_path=conf_path, mount_map=mount_map)
+    do_expand = bool(conf_path or mount_map) if expand_includes is None else bool(expand_includes)
+    if do_expand:
+        expanded_text, unresolved = _expand_nginx_includes(top_text, conf_path=conf_path, mount_map=mount_map)
+        inspect_servers = _scan_nginx_blocks(expanded_text, bare_portal)
+    else:
+        expanded_text = top_text
+        unresolved = []
+        inspect_servers = top_servers
+
+    way_a_top = [s for s in top_servers if _is_way_a_server(s)]
+    way_a_all = [s for s in inspect_servers if _is_way_a_server(s)] if do_expand else way_a_top
+    way_a_ambiguous = (len(way_a_top) > 1) or (len(way_a_top) == 1 and len(way_a_all) > 1)
+    way_a_server_count = max(len(way_a_top), len(way_a_all) if way_a_top else 0)
+
+    edit_server = None
+    top_root_lines = []
+    if not way_a_ambiguous and len(way_a_top) == 1 and way_a_top[0]["editable_root_lines"]:
+        edit_server = way_a_top[0]
+        top_root_lines = list(edit_server["editable_root_lines"])
+
     has_stigman_marker = "Managed by Ansible (stigman_stack)" in expanded_text
     has_managed_include = (BEGIN_MARKER in expanded_text and END_MARKER in expanded_text)
-
-    # Normalize multi-line `server\n{` into `server {` while preserving line numbers before block scanning
-    norm_text = re.sub(r"\b(server|http)([ \t]*)\r?\n([ \t]*)\{", r"\1 {\2\n\3", expanded_text)
-    servers = _scan_nginx_blocks(norm_text, bare_portal)
-
-    valid_verify = ("on", "optional", "optional_no_ca")
-
-    def _is_mtls(s):
-        return bool(s["listen_443_ssl"] and s["ssl_verify_client"] in valid_verify and s["ssl_client_certificate"])
-
-    # Prefer the server block that actually serves /portal/ (with TLS+mTLS first if multiple)
-    target_srv = None
-    for srv in servers:
-        if srv["location_portal_lines"] and _is_mtls(srv):
-            target_srv = srv
-            break
-    if target_srv is None:
-        for srv in servers:
-            if srv["location_portal_lines"] and srv["listen_443_ssl"]:
-                target_srv = srv
-                break
-    if target_srv is None:
-        for srv in servers:
-            if srv["location_portal_lines"]:
-                target_srv = srv
-                break
-    if target_srv is None:
-        for srv in servers:
-            if _is_mtls(srv):
-                target_srv = srv
-                break
-    if target_srv is None:
-        for srv in servers:
-            if srv["listen_443_ssl"]:
-                target_srv = srv
-                break
-    if target_srv is None and servers:
-        target_srv = servers[0]
 
     # Check whether location /portal/ exists outside managed markers
     unmanaged_text = re.sub(
@@ -423,10 +503,37 @@ def parse_nginx_conf(text, portal_path="/portal/", conf_path="", mount_map=None)
     legacy_manual = has_unmanaged_portal and not has_managed_include
     foreign_conflict = has_unmanaged_portal and has_managed_include
 
+    inspect_target = _select_target_server(inspect_servers)
+    if edit_server is not None:
+        target_srv = dict(edit_server)
+        target_srv["from_include"] = False
+    elif not do_expand:
+        chosen = _select_target_server(top_servers)
+        target_srv = dict(chosen) if chosen is not None else None
+        if target_srv is not None:
+            target_srv["from_include"] = False
+    else:
+        target_srv = dict(inspect_target) if inspect_target is not None else None
+        if target_srv is not None:
+            target_srv["from_include"] = True
+
+    server_in_include = bool(
+        do_expand
+        and not way_a_ambiguous
+        and edit_server is None
+        and inspect_target is not None
+        and _is_mtls_server(inspect_target)
+    )
+
     return {
-        "servers": servers,
+        "servers": inspect_servers,
+        "top_servers": top_servers,
         "target_server": target_srv,
+        "edit_server": edit_server,
         "top_location_root_lines": top_root_lines,
+        "way_a_ambiguous": way_a_ambiguous,
+        "way_a_server_count": way_a_server_count,
+        "server_in_include": server_in_include,
         "unresolved_includes": unresolved,
         "has_stigman_marker": has_stigman_marker,
         "has_managed_include": has_managed_include,
@@ -437,14 +544,23 @@ def parse_nginx_conf(text, portal_path="/portal/", conf_path="", mount_map=None)
 
 def insert_or_update_include(text, container_inc_path, portal_path="/portal/"):
     """Return (new_text, status, anchor_line) where status is 'unchanged'|'inserted'|'updated'|'error'."""
-    parsed = parse_nginx_conf(text, portal_path=portal_path)
-    srv = parsed.get("target_server")
+    parsed = parse_nginx_conf(text, portal_path=portal_path, expand_includes=False)
+    if parsed.get("legacy_manual"):
+        return text, "error: unmanaged %s block already exists; refusing Way A edit" % portal_path, 0
+    if parsed.get("foreign_conflict"):
+        return text, "error: foreign %s block conflicts with managed include" % portal_path, 0
+    if parsed.get("way_a_ambiguous"):
+        return text, "error: ambiguous config (%d 443 ssl mTLS server blocks); refusing Way A edit" % int(parsed.get("way_a_server_count") or 2), 0
+    srv = parsed.get("edit_server")
     if not srv:
-        return text, "error: no server {} block found", 0
-    if not srv["location_root_lines"]:
-        return text, "error: no location / {} anchor found in server block", 0
+        if not parsed.get("top_servers"):
+            return text, "error: no server {} block found", 0
+        return text, "error: no 443 ssl mTLS server {} block with non-redirect location / found in conf file", 0
+    root_lines = srv.get("editable_root_lines") or []
+    if not root_lines:
+        return text, "error: no non-redirect location / {} anchor found in 443 ssl mTLS server block", 0
 
-    indent = srv.get("indent") or "    "
+    indent = srv.get("editable_indent") or srv.get("indent") or "    "
     newline = "\r\n" if "\r\n" in text else "\n"
     block = "%s%s%s%sinclude %s;%s%s%s" % (
         indent, BEGIN_MARKER, newline,
@@ -465,7 +581,7 @@ def insert_or_update_include(text, container_inc_path, portal_path="/portal/"):
         line_no = text[:m.start()].count("\n") + 1
         return new_text, "updated", line_no
 
-    anchor_line = srv["location_root_lines"][0]
+    anchor_line = root_lines[0]
     lines = text.splitlines(True)
     idx = anchor_line - 1
     before = "".join(lines[:idx])
@@ -691,9 +807,9 @@ def _do_inspect(p):
     else:
         with open(conf_path, "r", encoding="utf-8", errors="replace") as fh:
             conf_text = fh.read()
-        parsed = parse_nginx_conf(conf_text, portal_path=portal_path, conf_path=conf_path, mount_map=mount_map)
+        parsed = parse_nginx_conf(conf_text, portal_path=portal_path, conf_path=conf_path, mount_map=mount_map, expand_includes=True)
         srv = parsed.get("target_server")
-        valid_verify = ("on", "optional", "optional_no_ca")
+        valid_verify = VALID_SSL_VERIFY
         mtls_confirmed = bool(
             srv and srv["listen_443_ssl"] and srv["ssl_verify_client"] in valid_verify
             and srv["ssl_client_certificate"]
@@ -701,11 +817,11 @@ def _do_inspect(p):
         )
 
         # If host-side include expansion left unresolved includes or mTLS/portal is unconfirmed, read `nginx -T`
-        if parsed.get("unresolved_includes") or not mtls_confirmed or not parsed.get("legacy_manual"):
+        if parsed.get("unresolved_includes") or not mtls_confirmed or (not parsed.get("legacy_manual") and not parsed.get("has_managed_include")):
             dump_cmd = ["podman", "exec", cname, "nginx", "-T"] if cname else ["nginx", "-T"]
             rc_d, out_d, _ = _run(dump_cmd)
             if rc_d == 0 and out_d and ("server" in out_d) and ("# configuration file" in out_d or "listen" in out_d):
-                dump_parsed = parse_nginx_conf(out_d, portal_path=portal_path)
+                dump_parsed = parse_nginx_conf(out_d, portal_path=portal_path, expand_includes=False)
                 if dump_parsed.get("target_server"):
                     dsrv = dump_parsed["target_server"]
                     parsed["target_server"] = dsrv
@@ -727,10 +843,26 @@ def _do_inspect(p):
                            "fix": "fix permissions on nginx conf or use Way B/C",
                            "cause": "conf_path=%r not writable (W_OK failed)" % (conf_path,),
                            "observed": "unwritable conf"})
-        elif mtls_confirmed:
-            line_ref = (srv["location_root_lines"] or srv["location_portal_lines"] or [srv.get("start_line") or 1])[0]
+        elif mtls_confirmed and (parsed.get("top_location_root_lines") or parsed["legacy_manual"]):
+            if parsed.get("top_location_root_lines"):
+                obs15 = "%s L%d (ssl_verify_client %s)" % (conf_path, parsed["top_location_root_lines"][0], srv["ssl_verify_client"])
+            else:
+                obs15 = "%s (mTLS confirmed in included config; ssl_verify_client %s)" % (conf_path, srv["ssl_verify_client"])
             checks.append({"code": "SA-PORTAL-15", "phase": "before", "status": "pass", "blocking": False,
-                           "observed": "%s L%d (ssl_verify_client %s)" % (conf_path, line_ref, srv["ssl_verify_client"])})
+                           "observed": obs15})
+        elif parsed.get("way_a_ambiguous"):
+            cnt = int(parsed.get("way_a_server_count") or 2)
+            checks.append({"code": "SA-PORTAL-15", "phase": "before", "status": "warn", "blocking": False,
+                           "what": "Ambiguous nginx TLS server blocks in %s" % os.path.basename(conf_path),
+                           "fix": "set portal_nginx_conf to one server file or use Way C",
+                           "cause": "%s has %d 443 ssl mTLS server {} blocks (ambiguous); Way A will not edit, use Way C" % (conf_path, cnt),
+                           "observed": "ambiguous (%d 443 ssl mTLS server blocks; no Way A edit, use Way C)" % cnt})
+        elif mtls_confirmed:
+            checks.append({"code": "SA-PORTAL-15", "phase": "before", "status": "warn", "blocking": False,
+                           "what": "TLS/mTLS server block lives in included file",
+                           "fix": "set portal_nginx_conf to included TLS file or use Way C",
+                           "cause": "%s has no direct 443 ssl mTLS server {} with location / (found in included config); Way A will not edit, use Way C" % conf_path,
+                           "observed": "TLS server block in included file (no Way A edit; use Way C)"})
         else:
             missing_parts = []
             if not srv or not srv["listen_443_ssl"]:
@@ -792,11 +924,9 @@ def _do_inspect(p):
     anchor_line = 0
     if parsed and parsed.get("top_location_root_lines"):
         anchor_line = parsed["top_location_root_lines"][0]
-    elif parsed and parsed.get("target_server") and parsed["target_server"]["location_root_lines"]:
-        anchor_line = parsed["target_server"]["location_root_lines"][0]
 
     way_a_ok = all(c["status"] == "pass" for c in checks if c["code"] in ("SA-PORTAL-14", "SA-PORTAL-15", "SA-PORTAL-16", "SA-PORTAL-17", "SA-PORTAL-19"))
-    if parsed and (parsed["legacy_manual"] or not parsed.get("top_location_root_lines")):
+    if parsed and (parsed["legacy_manual"] or parsed.get("way_a_ambiguous") or not parsed.get("top_location_root_lines")):
         way_a_ok = False
 
     container_inc_path = (container_inc_dir.rstrip("/") + "/site-portal.inc") if container_inc_dir else ""
@@ -904,7 +1034,7 @@ def _do_apply(p):
 
     new_text, ins_state, anchor_line = insert_or_update_include(orig_text, c_inc, portal_path=p["portal_path"])
     if ins_state.startswith("error:"):
-        return {"changed": False, "rolled_back": False, "checks": [
+        return {"changed": False, "way_a_ok": False, "rolled_back": False, "checks": [
             {"code": "SA-PORTAL-33", "phase": "deploy", "status": "fail", "blocking": True,
              "what": "Way A could not locate anchor", "fix": "check location / in %s" % conf_path,
              "cause": ins_state}]}
