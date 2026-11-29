@@ -1385,7 +1385,8 @@ def short_err(e):
             self.assertTrue(parsed["connected"])
             self.assertEqual(parsed["resolved"]["SITEA-Approvers"]["enabled_members"], 2)
 
-            # 2. Legacy base=OU=Groups (no user_base): usr_bases stays domain root -> catches duplicate card account!
+            # 2. Legacy base=OU=Groups (no user_base/group_base): memberOf stays strictly under OU=Groups (0 members,
+            #    no widening), while usr_bases stays domain root -> catches duplicate card account!
             res_leg = ldapc._probe_via_container({
                 "groups": ["SITEA-Approvers"],
                 "servers": [{"fqdn": "dc01.corp.example.mil"}],
@@ -1401,7 +1402,8 @@ def short_err(e):
             self.assertEqual(res_leg["status"], "fail", res_leg)
             self.assertIn("matched 2 accounts", res_leg["cause"])
             self.assertEqual(res_leg["user_bases"], ["DC=corp,DC=example,DC=mil"])
-            self.assertEqual(res_leg["resolved"]["SITEA-Approvers"]["enabled_members"], 3)
+            self.assertEqual(res_leg["member_bases"], [ou_grp])
+            self.assertEqual(res_leg["resolved"]["SITEA-Approvers"]["enabled_members"], 0)
 
             # 3. Early-exit branch (if not sl.ldap3 or not srvs:) executes cleanly with no SyntaxError
             early = subprocess.run(

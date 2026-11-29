@@ -512,8 +512,15 @@ class Reader(object):
         """1.145.0: configured group-lookup base DNs (portal_ldap_group_base, falling back to legacy portal_ldap_base)."""
         return normalize_bases(self.o.get("group_base")) or normalize_bases(self.o.get("base"))
 
+    def legacy_base_only(self):
+        """1.145.0: True when only legacy portal_ldap_base is set (neither portal_ldap_user_base nor
+        portal_ldap_group_base is set)."""
+        return (bool(normalize_bases(self.o.get("base")))
+                and not normalize_bases(self.o.get("user_base"))
+                and not normalize_bases(self.o.get("group_base")))
+
     def user_bases(self, c):
-        """1.145.0: effective base DNs for card lookups and member searches (portal_ldap_user_base -> domain root)."""
+        """1.145.0: effective base DNs for card lookups (portal_ldap_user_base -> domain root)."""
         cfg = self.configured_user_bases()
         return cfg if cfg else self._default_bases(c)
 
@@ -521,6 +528,14 @@ class Reader(object):
         """1.145.0: list of base DNs for group lookups (portal_ldap_group_base -> portal_ldap_base -> domain root)."""
         cfg = self.configured_group_bases()
         return cfg if cfg else self._default_bases(c)
+
+    def member_bases(self, c):
+        """1.145.0: effective base DNs for group membership searches.
+        When only legacy portal_ldap_base is set (no portal_ldap_user_base / portal_ldap_group_base), keep membership
+        scoped strictly to that legacy base (never widen to domain root on upgrade). Otherwise use user_bases(c)."""
+        if self.legacy_base_only():
+            return normalize_bases(self.o.get("base"))
+        return self.user_bases(c) or self.group_bases(c)
 
     def bases(self, c):
         """1.145.0: list of base DNs for group reads (portal_ldap_group_base, else portal_ldap_base, else domain root)."""
@@ -694,9 +709,11 @@ class Reader(object):
             bases = self.group_bases(c)
             if not bases:
                 raise LookupError("no base DN (portal_ldap_group_base, portal_ldap_base, or the domain's name)")
-            member_bases = self.user_bases(c) or bases
+            member_bases = self.member_bases(c)
+            user_bases = self.user_bases(c) or bases
             res["group_bases"] = list(bases)
-            res["user_bases"] = list(member_bases)
+            res["user_bases"] = list(user_bases)
+            res["member_bases"] = list(member_bases)
             forest = self.roots(c)[1] if any(b.casefold().startswith("dc=") for b in bases + member_bases) else ""
             seen = {}
             for role in ROLES:

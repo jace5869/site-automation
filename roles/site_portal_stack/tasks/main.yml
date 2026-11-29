@@ -1797,7 +1797,7 @@
       {{ (portal_ldap_group_base | map('string') | map('trim') | reject('equalto', '') | list)
          if (portal_ldap_group_base is sequence and portal_ldap_group_base is not string)
          else ([portal_ldap_group_base | string | trim] if (portal_ldap_group_base | default('', true) | string | trim | length > 0) else []) }}
-    _card_bases: "{{ _user_bases_raw if (_user_bases_raw | length > 0) else _legacy_bases }}"
+    _card_bases: "{{ _user_bases_raw }}"
     _group_bases: "{{ _group_bases_raw if (_group_bases_raw | length > 0) else _legacy_bases }}"
     _default_root_label: >-
       {{ ((portal_ldap_domain | default('', true) | trim | length > 0)

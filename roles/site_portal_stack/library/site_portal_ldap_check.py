@@ -534,15 +534,18 @@ def _build_container_probe_script():
         "    return [s] if s else []",
         "",
         "legacy_bases = _nb(p.get('base'))",
-        "grp_bases = _nb(p.get('group_base')) or legacy_bases",
+        "exp_grp_bases = _nb(p.get('group_base'))",
+        "grp_bases = exp_grp_bases or legacy_bases",
         "exp_usr_bases = _nb(p.get('user_base'))",
         "usr_bases = list(exp_usr_bases)",
+        "legacy_only = bool(legacy_bases) and not exp_usr_bases and not exp_grp_bases",
         "db = sag.base_of(p.get('domain') or '')",
         "def_bases = [db] if db else []",
         "probs = []",
         "warns = []",
         "res = {}",
         "card_res = {}",
+        "mbr_bases = []",
         "try:",
         "    if (not grp_bases or not usr_bases) and not def_bases:",
         "        conn.search('', '(objectClass=*)', search_scope='BASE', attributes=['defaultNamingContext'])",
@@ -554,6 +557,7 @@ def _build_container_probe_script():
         "        grp_bases = list(def_bases)",
         "    if not usr_bases:",
         "        usr_bases = list(def_bases)",
+        "    mbr_bases = list(legacy_bases) if legacy_only else (usr_bases or grp_bases)",
         "    for orig, grp in zip(groups, stripped):",
         "        if sag.is_dn(orig):",
         "            ok = conn.search(orig, '(objectClass=group)', search_scope='BASE', attributes=['distinguishedName', 'cn'])",
@@ -580,7 +584,7 @@ def _build_container_probe_script():
         "            dn = dns[0]",
         "            mf = '(&(objectCategory=person)(objectClass=user)(memberOf:%s:=%s)(!(userAccountControl:%s:=2)))' % (sag.IN_CHAIN, sag.escape_filter_chars(dn), sag.BIT_AND)",
         "            seen_m = set()",
-        "            for sb in (usr_bases or grp_bases or [dn]):",
+        "            for sb in (mbr_bases or [dn]):",
         "                conn.search(sb, mf, search_scope='SUBTREE', attributes=['sAMAccountName'])",
         "                for e in list(getattr(conn, 'entries', []) or []):",
         "                    seen_m.add(str(getattr(e, 'entry_dn', '') or getattr(e, 'sAMAccountName', '')).casefold())",
@@ -619,7 +623,7 @@ def _build_container_probe_script():
         "        conn.unbind()",
         "    except Exception:",
         "        pass",
-        "out.update({'connected': True, 'used_srv': used, 'problems': probs, 'warnings': warns, 'resolved': res, 'group_bases': grp_bases, 'user_bases': usr_bases, 'card_tested': card_res})",
+        "out.update({'connected': True, 'used_srv': used, 'problems': probs, 'warnings': warns, 'resolved': res, 'group_bases': grp_bases, 'user_bases': usr_bases, 'member_bases': mbr_bases, 'card_tested': card_res})",
         "print(json.dumps(out))",
     ]
     return "\n".join(lines) + "\n"
@@ -681,7 +685,7 @@ def _probe_via_container(params):
                     "observed": "; ".join(probs),
                     "stripped_groups": stripped, "resolved": data.get("resolved") or {},
                     "group_bases": data.get("group_bases") or [], "user_bases": data.get("user_bases") or [],
-                    "card_tested": data.get("card_tested") or {}}
+                    "member_bases": data.get("member_bases") or [], "card_tested": data.get("card_tested") or {}}
         warns = data.get("warnings") or []
         obs = "bound %s via %s; %d/%d groups unique" % (
             data.get("used_srv") or "DC", app, len(data.get("resolved") or {}), len(params.get("groups") or [])
@@ -691,7 +695,7 @@ def _probe_via_container(params):
         return {"code": "SA-PORTAL-28", "phase": "before", "status": "pass", "blocking": True,
                 "observed": obs, "warnings": warns, "stripped_groups": stripped, "resolved": data.get("resolved") or {},
                 "group_bases": data.get("group_bases") or [], "user_bases": data.get("user_bases") or [],
-                "card_tested": data.get("card_tested") or {}}
+                "member_bases": data.get("member_bases") or [], "card_tested": data.get("card_tested") or {}}
 
     if data.get("bind_refused"):
         errs = data.get("errors") or []
@@ -835,15 +839,19 @@ def probe_ldap(params, connect_fn=None, container_probe_fn=None):
                 "bind_refused": False,
                 "stripped_groups": stripped, "resolved": {}}
 
-    # Query group base(s) for groups, and effective user base(s) for members & card checks
+    # Query group base(s) for groups, effective member base(s) for members (legacy base stays scoped when split
+    # settings are unset), and effective user base(s) for card uniqueness checks
     resolved = {}
     card_tested = {}
     problems = []
     warnings = []
     legacy_bases = sag.normalize_bases(params.get("base")) if hasattr(sag, "normalize_bases") else []
-    grp_bases = (sag.normalize_bases(params.get("group_base")) if hasattr(sag, "normalize_bases") else []) or legacy_bases
+    exp_grp_bases = sag.normalize_bases(params.get("group_base")) if hasattr(sag, "normalize_bases") else []
+    grp_bases = exp_grp_bases or legacy_bases
     exp_usr_bases = sag.normalize_bases(params.get("user_base")) if hasattr(sag, "normalize_bases") else []
     usr_bases = list(exp_usr_bases)
+    legacy_only = bool(legacy_bases) and not exp_usr_bases and not exp_grp_bases
+    mbr_bases = []
     db = sag.base_of(params.get("domain") or "")
     def_bases = [db] if db else []
     try:
@@ -857,6 +865,7 @@ def probe_ldap(params, connect_fn=None, container_probe_fn=None):
             grp_bases = list(def_bases)
         if not usr_bases:
             usr_bases = list(def_bases)
+        mbr_bases = list(legacy_bases) if legacy_only else (usr_bases or grp_bases)
         for orig, grp in zip(groups, stripped):
             if sag.is_dn(orig):
                 ok = conn.search(orig, "(objectClass=group)", search_scope="BASE", attributes=["distinguishedName", "cn"])
@@ -881,12 +890,12 @@ def probe_ldap(params, connect_fn=None, container_probe_fn=None):
                 problems.append("group %r matched %d OUs (%s) - use exact DN" % (orig, len(dns), ", ".join(dns[:3])))
             else:
                 dn = dns[0]
-                # Count enabled member users (nested) across effective user base(s)
+                # Count enabled member users (nested) across effective member base(s)
                 m_flt = "(&(objectCategory=person)(objectClass=user)(memberOf:%s:=%s)(!(userAccountControl:%s:=2)))" % (
                     sag.IN_CHAIN, sag.escape_filter_chars(dn), sag.BIT_AND
                 )
                 seen_m = set()
-                for idx_b, sb in enumerate(usr_bases or grp_bases or [dn]):
+                for idx_b, sb in enumerate(mbr_bases or [dn]):
                     conn.search(sb, m_flt, search_scope="SUBTREE", attributes=["sAMAccountName"])
                     for idx_e, e in enumerate(list(getattr(conn, "entries", []) or [])):
                         key = str(getattr(e, "entry_dn", "") or getattr(e, "sAMAccountName", "") or ("%d:%d" % (idx_b, idx_e))).casefold()
@@ -941,14 +950,14 @@ def probe_ldap(params, connect_fn=None, container_probe_fn=None):
                 "cause": "; ".join(problems),
                 "observed": "; ".join(problems),
                 "stripped_groups": stripped, "resolved": resolved,
-                "group_bases": grp_bases, "user_bases": usr_bases, "card_tested": card_tested}
+                "group_bases": grp_bases, "user_bases": usr_bases, "member_bases": mbr_bases, "card_tested": card_tested}
 
     obs = "bound %s; %d/%d groups unique" % (used_srv, len(resolved), len(groups))
     if warnings:
         obs += " (WARN: " + "; ".join(warnings) + ")"
     return {"code": "SA-PORTAL-28", "phase": "before", "status": "pass", "blocking": True,
             "observed": obs, "warnings": warnings, "stripped_groups": stripped, "resolved": resolved,
-            "group_bases": grp_bases, "user_bases": usr_bases, "card_tested": card_tested}
+            "group_bases": grp_bases, "user_bases": usr_bases, "member_bases": mbr_bases, "card_tested": card_tested}
 
 
 def main():
