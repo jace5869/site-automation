@@ -4045,12 +4045,20 @@ def servicenow_insights_doc(model, key="all", opts=None):
                 ("Resolved, not closed after %g days" % (cl.get("days") or 7), cl.get("count") or 0,
                  ["%s %s, resolved %s" % (x["number"], x["group"], x["resolved"]) for x in (cl.get("rows") or [])[:5]])]
         lines = []
+        grouped = []
         for lbl, cnt, first in acts:
             lines.append("%s: %d" % (lbl, cnt))
             lines += ["  - " + x for x in first]
             if cnt > len(first):
                 lines.append("  - ... and %d more (the web page lists them all)" % (cnt - len(first)))
-        secs.append({"title": "Act on", "status": "warning" if any(cnt for _, cnt, _ in acts) else "ok", "lines": lines})
+            grouped.append({
+                "title": lbl,
+                "status": "warning" if cnt else "ok",
+                "count": cnt,
+                "lines": first + (["... and %d more" % (cnt - len(first))] if cnt > len(first) else []),
+            })
+        secs.append({"title": "Act on", "status": "warning" if any(cnt for _, cnt, _ in acts) else "ok",
+                     "role": "summary", "collapsed": False, "grouped_items": grouped, "lines": lines})
     side = (s.get("side") or {}).get("rows") or (s.get("teams") if key in (None, "all") else None)
     if side:
         kind = (s.get("side") or {}).get("kind") or "Teams"
@@ -4181,7 +4189,8 @@ def servicenow_insights_doc(model, key="all", opts=None):
         secs.insert(0, {"title": "Records cut: some figures are incomplete", "status": "critical", "lines": list(model["cut"])})
     elif model.get("compare_cut"):
         secs.insert(0, {"title": "No compare this run", "status": "warning", "lines": [model["compare_cut"]]})
-    secs.append({"title": "Read", "lines": ["%s: %d record(s) kept of %d read" % (t["table"], t["kept"], t["read"]) for t in model.get("tables") or [] if not t.get("error")] +
+    secs.append({"title": "Read", "role": "notes", "collapsed": True,
+                 "lines": ["%s: %d record(s) kept of %d read" % (t["table"], t["kept"], t["read"]) for t in model.get("tables") or [] if not t.get("error")] +
                  ["Window: %s, compared with %s (%s)" % (win.get("label"), win.get("prev_label") or "nothing", win.get("time_zone") or "UTC")] +
                  ["ACT: %s" % act_line(model)] +
                  ["Response left out (servicenow_insights_response_skip_groups) - %s" % x for x in response_skip_lines(model)]})

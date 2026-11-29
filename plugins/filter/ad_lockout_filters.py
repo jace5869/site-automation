@@ -563,7 +563,8 @@ def ad_lockout_report(finds, dcs, unlocks=None, sources=None, opts=None):
             notes.append("%s (source computer): %s" % (nm, ("UNREACHABLE - " if not s.get("reachable", True) else "") + (s.get("error") or "no answer")))
         notes += ["%s (source computer): %s" % (nm, e) for e in d.get("errors") or []]
     if notes:
-        sections.append({"title": "Not read", "text": "What could not be read (the report is complete apart from these):", "lines": notes[:100]})
+        sections.append({"title": "Not read", "role": "notes", "collapsed": True,
+                         "text": "What could not be read (the report is complete apart from these):", "lines": notes[:100]})
 
     n_locked = sum(1 for a in accounts if a["locked"] and not a["unlocked"])
     doms = ", ".join(sorted(set(pick.keys()))) or "no domain read"

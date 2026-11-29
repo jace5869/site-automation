@@ -1,0 +1,23 @@
+/* 1.146.0: Shared Report Rules UI styles (R2/R4/R5/R6): inline details fold, grouped cross-server summaries,
+   host pills, and concise notes. Uses only existing look tokens. */
+.more-det{display:inline-block;margin:0 0 10px;font-size:13px;color:var(--muted)}
+.more-det>summary{cursor:pointer;color:var(--accent);font-weight:650;list-style:none;display:inline-flex;align-items:center;gap:4px}
+.more-det>summary::-webkit-details-marker{display:none}
+.more-det[open]>p{margin:6px 0 4px;padding:8px 12px;border-left:2px solid var(--accent);background:var(--card-strong);border-radius:0 8px 8px 0;color:var(--label);font-size:13px}
+.grp-list{display:grid;gap:7px;margin-top:4px}
+.grp-item{border:1px solid var(--edge);border-radius:10px;background:var(--card-strong);overflow:hidden}
+.grp-item>summary{list-style:none;cursor:pointer;display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:9px 12px}
+.grp-item>summary::-webkit-details-marker{display:none}
+.grp-code{font-size:12.5px;font-family:var(--mono,ui-monospace,Consolas,Menlo,monospace);background:var(--code);padding:2px 7px;border-radius:5px;border:1px solid var(--line);flex:1;min-width:180px;overflow-wrap:anywhere}
+.grp-txt{font-size:13.5px;font-weight:600;flex:1;min-width:180px;overflow-wrap:anywhere}
+.grp-cnt{margin-left:auto;font-size:12px;font-weight:700;color:var(--accent);background:var(--accent-soft);border:1px solid var(--edge);border-radius:999px;padding:2px 9px;white-space:nowrap}
+.grp-body{padding:10px 12px 12px;border-top:1px solid var(--line);background:var(--card)}
+.grp-line{margin:0 0 5px;font-size:13px;color:var(--label);overflow-wrap:anywhere}
+.grp-hosts{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.host-pill{font-size:12px;padding:2px 8px;border-radius:6px;background:var(--card-strong);border:1px solid var(--edge);text-decoration:none;color:var(--ink)}
+a.host-pill:hover{border-color:var(--accent);color:var(--accent)}
+.notes-list{margin:0;padding-left:18px;font-size:13.5px;color:var(--label)}
+.notes-list li{margin:4px 0}
+@media (max-width:680px){
+  .grp-code,.grp-txt{min-width:0}
+}

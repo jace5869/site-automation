@@ -583,6 +583,36 @@ def _cap_host_findings(norm_fs, raw_cap, max_per_kind, kind_caps, artifact_kinds
     return kept, cap_merged
 
 
+def _unreached_fix(reason, host=""):
+    """1.146.0 (R3): Return (fix_prose, readonly_hint) for an unreachable/unread host."""
+    r = str(reason or "").lower()
+    h = str(host or "").strip()
+    if any(k in r for k in ("winrm", "5985", "5986", "kerberos", "credssp", "ntlm")):
+        fix = "Check WinRM port 5985/5986, Kerberos ticket/realm, and the Windows credential in AAP, then re-run."
+        hint = ("Test-WSMan -ComputerName %s" % h) if h else ""
+        return fix, hint
+    if any(k in r for k in ("ssh", "unreachable", "timed out", "timeout", "connection refused", "no route", "name or service not known", "port 22")):
+        fix = "Check host power, DNS/firewall on TCP/22, and SSH service status, then re-run this job."
+        hint = ("ssh -o BatchMode=yes -o ConnectTimeout=5 %s true" % h) if h else ""
+        return fix, hint
+    if any(k in r for k in ("permission denied", "auth", "sudo", "privilege", "password", "key")):
+        fix = "Verify the Machine credential, SSH key/password, and sudoers permissions in AAP, then re-run."
+        return fix, ""
+    if "python" in r or "interpreter" in r:
+        fix = "Verify Python 3 is installed on the host and ansible_python_interpreter is set correctly."
+        return fix, ""
+    if "not in solarwinds" in r or "orion" in r:
+        fix = "Confirm the node exists in SolarWinds Orion with a matching FQDN or IP, or add it to skip_hosts if retired."
+        return fix, ""
+    if "not installed" in r:
+        fix = "Install or enable the checked component on this host if it is in scope, or exclude the host."
+        return fix, ""
+    if any(k in r for k in ("no checks", "not read", "no result", "failed before")):
+        fix = "Inspect the AAP job log for this host, fix the failing pre-check or credential, and re-run."
+        return fix, ""
+    return "Verify host reachability, AAP credentials, and job log for this host, then re-run.", ""
+
+
 def server_view(by_host, health=None, missing=None, capped=None, opts=None):
     """1.139.0: Build the server-first report section from per-host findings, health, missing and capped data.
 
@@ -632,6 +662,12 @@ def server_view(by_host, health=None, missing=None, capped=None, opts=None):
     breakdown_map = o.get("checklist_breakdown") if isinstance(o.get("checklist_breakdown"), dict) else {}
     host_buttons_map = o.get("host_buttons") if isinstance(o.get("host_buttons"), dict) else {}
     host_meta_map = o.get("host_meta") if isinstance(o.get("host_meta"), dict) else {}
+    host_subs_map = o.get("host_subs") if isinstance(o.get("host_subs"), dict) else {}
+    host_metrics_map = o.get("host_metrics") if isinstance(o.get("host_metrics"), dict) else {}
+    host_summary_map = o.get("host_summary") if isinstance(o.get("host_summary"), dict) else {}
+    host_status_map = o.get("host_status_override") if isinstance(o.get("host_status_override"), dict) else {}
+    host_fixes_map = o.get("host_fixes") if isinstance(o.get("host_fixes"), dict) else {}
+    metric_cols = [mc for mc in (o.get("metric_cols") or []) if isinstance(mc, dict) and mc.get("key") and mc.get("label")]
 
     hc = host_counts(by_host, missing)
     hosts_c = hc["hosts"]
@@ -672,6 +708,42 @@ def server_view(by_host, health=None, missing=None, capped=None, opts=None):
         # 1.139.0 (vdi-design-check #4 & #22): ignore site_health.status; empty site_checks_run -> Not checked (unknown)
         st = cnt["status"]
         st_label = STATUS_LABELS.get(st, st.capitalize())
+        if h in host_status_map:
+            ov = host_status_map[h]
+            if isinstance(ov, (tuple, list)) and len(ov) >= 2:
+                ov_st, ov_lbl = str(ov[0]), str(ov[1])
+            elif isinstance(ov, str) and ov.strip():
+                ov_st = ov.strip()
+                ov_lbl = STATUS_LABELS.get(ov_st, ov_st.capitalize())
+            else:
+                ov_st, ov_lbl = st, st_label
+            if ov_st in STATUS_ORDER and ov_st != st:
+                if st == "ok":
+                    totals["clear"] -= 1
+                    totals["healthy"] -= 1
+                elif st in ("critical", "warning", "low", "info", "unknown"):
+                    totals[st + "_hosts"] -= 1
+                if ov_st == "ok":
+                    totals["clear"] += 1
+                    totals["healthy"] += 1
+                elif ov_st in ("critical", "warning", "low", "info", "unknown"):
+                    totals[ov_st + "_hosts"] += 1
+                st, st_label = ov_st, ov_lbl
+            elif ov_st == st:
+                st_label = ov_lbl
+
+        subs = [dict(sb) for sb in (host_subs_map.get(h) or []) if isinstance(sb, dict)]
+        h_fix, h_hint = ("", "")
+        fx_val = host_fixes_map.get(h)
+        if isinstance(fx_val, (tuple, list)) and len(fx_val) >= 3:
+            fx_why, fx_todo, fx_cmd = str(fx_val[0] or ""), str(fx_val[1] or ""), str(fx_val[2] or "")
+            if fx_why and not reason:
+                reason = fx_why
+        elif isinstance(fx_val, (tuple, list)) and len(fx_val) >= 2:
+            fx_todo, fx_cmd = str(fx_val[0] or ""), str(fx_val[1] or "")
+        else:
+            fx_todo, fx_cmd = ("", "")
+
         unchecked = bool(reason)
         if unchecked:
             checked = "-"
@@ -683,7 +755,15 @@ def server_view(by_host, health=None, missing=None, capped=None, opts=None):
                 totals["healthy"] -= 1
                 totals["unknown_hosts"] += 1
 
-        if unchecked and not norm_fs and not cap_n:
+        if (unchecked or st == "unknown") and not norm_fs and not subs:
+            if fx_todo:
+                h_fix, h_hint = fx_todo, fx_cmd
+            else:
+                h_fix, h_hint = _unreached_fix(reason, h)
+
+        if h in host_summary_map and str(host_summary_map[h]).strip():
+            worst = str(host_summary_map[h]).strip()
+        elif unchecked and not norm_fs and not cap_n and not subs:
             worst = reason.rstrip(".")
         elif norm_fs:
             worst = norm_fs[0]["title"]
@@ -694,6 +774,10 @@ def server_view(by_host, health=None, missing=None, capped=None, opts=None):
         else:
             worst = "No findings"
 
+        expandable = bool(unchecked or norm_fs or subs or cap_list)
+        if st == "ok" and not expandable:
+            expandable = False
+
         servers.append({
             "host": h,
             "ip": ip,
@@ -703,6 +787,9 @@ def server_view(by_host, health=None, missing=None, capped=None, opts=None):
             "missing": False,
             "unchecked": unchecked,
             "reason": reason,
+            "fix": h_fix,
+            "hint": h_hint,
+            "expandable": expandable,
             "counts": {
                 "critical": cnt["critical"],
                 "warning": cnt["warning"],
@@ -710,6 +797,7 @@ def server_view(by_host, health=None, missing=None, capped=None, opts=None):
                 "info": cnt["info"],
                 "total": cnt["total"],
             },
+            "metrics": dict(host_metrics_map.get(h) or {}),
             "worst": worst,
             "checked": checked,
             "checked_iso": raw_time,
@@ -718,6 +806,7 @@ def server_view(by_host, health=None, missing=None, capped=None, opts=None):
             "checklist_breakdown": list(breakdown_map.get(h) or []),
             "host_buttons": list(host_buttons_map.get(h) or []),
             "findings": norm_fs,
+            "subs": subs,
             "capped": cap_list,
             "capped_total": cap_n,
             "capped_text": "; ".join(x["text"] for x in cap_list),
@@ -727,17 +816,30 @@ def server_view(by_host, health=None, missing=None, capped=None, opts=None):
         reason = miss_c[h]
         hmeta = health.get(h) if isinstance(health.get(h), dict) else {}
         ip = str(ips.get(h) or hmeta.get("ip") or "").strip()
-        worst = reason if reason else "Unreachable, or failed before checks ran"
+        worst = str(host_summary_map.get(h) or "").strip() or (reason if reason else "Unreachable, or failed before checks ran")
+        fx_m = host_fixes_map.get(h)
+        if isinstance(fx_m, (tuple, list)) and len(fx_m) >= 3:
+            h_fix, h_hint = str(fx_m[1] or ""), str(fx_m[2] or "")
+        elif isinstance(fx_m, (tuple, list)) and len(fx_m) >= 2:
+            h_fix, h_hint = str(fx_m[0] or ""), str(fx_m[1] or "")
+        else:
+            h_fix, h_hint = _unreached_fix(reason or worst, h)
+        ov_m = host_status_map.get(h)
+        st_lbl_m = ov_m[1] if isinstance(ov_m, (tuple, list)) and len(ov_m) >= 2 else STATUS_LABELS["unknown"]
         servers.append({
             "host": h,
             "ip": ip,
             "meta": str(host_meta_map.get(h) or hmeta.get("label") or "").strip(),
             "status": "unknown",
-            "status_label": STATUS_LABELS["unknown"],
+            "status_label": st_lbl_m,
             "missing": True,
             "unchecked": False,
             "reason": reason,
+            "fix": h_fix,
+            "hint": h_hint,
+            "expandable": True,
             "counts": {"critical": 0, "warning": 0, "low": 0, "info": 0, "total": 0},
+            "metrics": dict(host_metrics_map.get(h) or {}),
             "worst": worst,
             "checked": "-",
             "checked_iso": "",
@@ -746,6 +848,7 @@ def server_view(by_host, health=None, missing=None, capped=None, opts=None):
             "checklist_breakdown": [],
             "host_buttons": [],
             "findings": [],
+            "subs": [],
             "capped": [],
             "capped_total": 0,
             "capped_text": "",
@@ -762,28 +865,38 @@ def server_view(by_host, health=None, missing=None, capped=None, opts=None):
     ))
 
     # Build table arrays + glance + details + row_tags (emitting data.sev so report_pop.js sevChips() wakes up)
-    columns = ["", "Server", "Status", "Crit", "Warn", "Low", "Info", "Worst finding", checked_col]
-    column_titles = ["Open", "Server", "Status", "Critical", "Warning", "Low", "Info", "Worst finding", checked_col]
-    kinds = ["x", "wrap", "nw", "num", "num", "num", "num", "long", "nw"]
+    summary_hdr = str(o.get("summary_col_label") or ("Summary" if metric_cols else "Worst finding"))
+    if metric_cols:
+        columns = ["", "Server", "Status"] + [mc["label"] for mc in metric_cols] + [summary_hdr, checked_col]
+        column_titles = ["Open", "Server", "Status"] + [mc.get("title") or mc["label"] for mc in metric_cols] + [summary_hdr, checked_col]
+        kinds = ["x", "wrap", "nw"] + ["num"] * len(metric_cols) + ["long", "nw"]
+    else:
+        columns = ["", "Server", "Status", "Crit", "Warn", "Low", "Info", summary_hdr, checked_col]
+        column_titles = ["Open", "Server", "Status", "Critical", "Warning", "Low", "Info", summary_hdr, checked_col]
+        kinds = ["x", "wrap", "nw", "num", "num", "num", "num", "long", "nw"]
     rows, row_status, row_tags, details, glance = [], [], [], [], []
 
     for idx, s in enumerate(servers):
         rid = "srv-%d" % idx
         c = s["counts"]
-        hide_nums = s["missing"] or (s["unchecked"] and not s["findings"])
-        rows.append([
-            "",
-            s["host"],
-            s["status_label"],
-            "-" if hide_nums else c["critical"],
-            "-" if hide_nums else c["warning"],
-            "-" if hide_nums else c["low"],
-            "-" if hide_nums else c["info"],
-            s["worst"],
-            s["checked"] or "-",
-        ])
+        hide_nums = s["missing"] or (s["unchecked"] and not s["findings"] and not s["subs"])
+        if metric_cols:
+            mvals = ["-" if hide_nums else int(s["metrics"].get(mc["key"], 0)) for mc in metric_cols]
+            rows.append(["", s["host"], s["status_label"]] + mvals + [s["worst"], s["checked"] or "-"])
+        else:
+            rows.append([
+                "",
+                s["host"],
+                s["status_label"],
+                "-" if hide_nums else c["critical"],
+                "-" if hide_nums else c["warning"],
+                "-" if hide_nums else c["low"],
+                "-" if hide_nums else c["info"],
+                s["worst"],
+                s["checked"] or "-",
+            ])
         row_status.append(s["status"])
-        tag_data = {"sev": s["status"], "host": s["host"]}
+        tag_data = {"sev": s["status"], "host": s["host"], "expandable": "1" if s["expandable"] else "0"}
         if teams:
             tag_data["team"] = json.dumps(tmap.get(s["host"]) or [tother], separators=(",", ":"))
         row_tags.append({"id": rid, "data": tag_data})
@@ -794,9 +907,13 @@ def server_view(by_host, health=None, missing=None, capped=None, opts=None):
             "status_label": s["status_label"],
             "missing": s["missing"],
             "reason": s["reason"],
+            "fix": s["fix"],
+            "hint": s["hint"],
+            "expandable": s["expandable"],
             "checked": s["checked"],
             "checks": s["checks"],
             "findings": s["findings"],
+            "subs": s["subs"],
             "capped": s["capped"],
             "capped_text": s["capped_text"],
         })
@@ -911,6 +1028,9 @@ def server_view(by_host, health=None, missing=None, capped=None, opts=None):
             },
         ]
 
+    if isinstance(o.get("custom_tiles"), list) and o.get("custom_tiles"):
+        tiles = list(o["custom_tiles"])
+
     # 1.139.0 (vdi-design-check #20): not-reached / unchecked gives status 'unknown', never 'warning'
     if totals["critical"] or totals["critical_hosts"]:
         sec_status = "critical"
@@ -955,6 +1075,7 @@ def server_view(by_host, health=None, missing=None, capped=None, opts=None):
     sec = {
         "title": str(o.get("title") or "Servers"),
         "status": sec_status,
+        "role": "servers",
         "server_view": True,
         "rail": True,
         "counts": dict(totals, capped=total_capped, unchecked=unchecked_hosts),
@@ -969,7 +1090,15 @@ def server_view(by_host, health=None, missing=None, capped=None, opts=None):
         "details": details,
         "servers": servers,
         "summary_text": summary_text,
+        "host_ids": {s["host"]: "#srv-%d" % i for i, s in enumerate(servers)},
     }
+    if metric_cols:
+        sec["metric_cols"] = metric_cols
+        sec["summary_col_label"] = summary_hdr
+    if isinstance(o.get("filter_labels"), dict) and o.get("filter_labels"):
+        sec["filter_labels"] = dict(o["filter_labels"])
+    if o.get("intro"):
+        sec["text"] = str(o["intro"])
     if extra_note:
         sec["note"] = extra_note
     if other_health:
@@ -1014,11 +1143,450 @@ def _stig_rule_text(rec, texts):
     return chk, fix
 
 
-def stig_server_view(results, missing=None, texts=None, opts=None, findings_by_host=None):
-    """1.139.0 (Step 9 + vdi-design-check #9, #10, #11, #12): Fold multi-checklist STIG drift results
-    into one row per server with checklist pills, per-checklist breakdown, and per-rule expander cards
-    (DISA check command -> read-only hint with Copy; DISA fix text -> plain 'What to do' prose, no Copy)."""
+def _recheck_rule_item(rec, group_label, cl_name, sev, fix_prose="", hint="", why_txt=""):
+    """Build one compact .srv-sub item dict for a STIG recheck rule record."""
+    rkey = str(rec.get("key") or rec.get("v") or rec.get("ruleId") or rec.get("stigid") or "").strip()
+    rtitle = str(rec.get("title") or rkey).strip()
+    raw_s = str(rec.get("severity") or "").strip().lower()
+    cat = CAT_LABELS.get(raw_s, raw_s.upper() if raw_s else "")
+    meta_parts = [p for p in (cl_name, cat, rtitle if rkey and rtitle != rkey else "", group_label) if p]
+    return {
+        "severity": sev,
+        "code": rkey or rtitle,
+        "meta": " · ".join(meta_parts[:4]),
+        "why": why_txt,
+        "fix": fix_prose,
+        "hint": hint,
+    }
+
+
+def stig_recheck_server_view(results, missing=None, plan=None, protected=None, answer_files=None,
+                             texts=None, opts=None, findings_by_host=None):
+    """1.146.0 (R1-R9): Per-server view for STIG recheck reports.
+    Each host row shows 'n still open · n to write · n passes now · n protected' in Summary with metric
+    columns (Still open, To write). Clean 0-finding hosts have expandable=False (no arrow). Not-rechecked
+    hosts render Why + What to do. Expanding a host shows grouped .srv-sub sections + answer files used."""
     o = opts if isinstance(opts, dict) else {}
+    texts = texts if isinstance(texts, dict) else {}
+    max_per_host = int(o.get("max_per_host") or 50)
+    portal_url = str(o.get("portal_url") or "").strip().rstrip("/")
+    results = [c for c in (results or []) if isinstance(c, dict)]
+
+    try:
+        st_mod = _report_filter("stig_text_filters")
+    except Exception:
+        st_mod = None
+
+    grouped = {}
+    display_name = {}
+    for c in results:
+        h = str(c.get("host") or c.get("label") or "").strip()
+        if not h:
+            continue
+        hk = h.lower()
+        display_name.setdefault(hk, h)
+        grouped.setdefault(hk, []).append(c)
+
+    plan_by_host = {}
+    plan_creates = {}
+    if plan is not None:
+        for p in plan or []:
+            if not isinstance(p, dict):
+                continue
+            hk = str(p.get("host") or p.get("label") or "").strip().lower()
+            if not hk:
+                continue
+            if p.get("kind") == "create":
+                plan_creates.setdefault(hk, []).append(p)
+            else:
+                plan_by_host.setdefault(hk, []).append(p)
+
+    prot_by_host = {}
+    if protected is not None:
+        for p in protected or []:
+            if not isinstance(p, dict):
+                continue
+            hk = str(p.get("host") or p.get("label") or "").strip().lower()
+            if hk:
+                prot_by_host.setdefault(hk, []).append(p)
+
+    af_staged = {}
+    for f in ((answer_files or {}).get("files") if isinstance(answer_files, dict) else []) or []:
+        if isinstance(f, dict) and f.get("name"):
+            af_staged[str(f["name"])] = f
+
+    af_from_words = {
+        "staged": "site share", "args": "evaluate args", "own": "Evaluate-STIG AnswerFiles",
+        "read": "Evaluate-STIG AnswerFiles",
+    }
+
+    by_host = {}
+    checklists_map = {}
+    breakdown_map = {}
+    host_buttons = {}
+    host_subs = {}
+    host_metrics = {}
+    host_summary = {}
+    host_status_override = {}
+    host_fixes = {}
+    health = dict(o.get("health") or {})
+
+    tot_so = tot_tw = tot_pn = tot_pr = tot_cat1 = tot_unscanned = 0
+
+    for hk in sorted(grouped):
+        h = display_name[hk]
+        cs = grouped[hk]
+        cl_pills = []
+        cl_break = []
+        any_scanned = any(bool(c.get("scanned")) or bool(c.get("nothing")) or bool(c.get("new_import")) for c in cs)
+
+        still_open_items = []
+        passes_now_items = []
+        synthetic_tw_items = []
+        prot_inline_items = []
+        person_items = []
+        held_items = []
+        by_hand_items = []
+        create_items = []
+        meta_findings = []
+        unscanned_reasons = []
+        unscanned_hints = []
+        af_kv = []
+        seen_af = set()
+
+        for c in cs:
+            cl_name = _stig_checklist_name(c)
+            if cl_name and cl_name not in cl_pills:
+                cl_pills.append(cl_name)
+
+            if c.get("checklist_time") and h not in health:
+                health[h] = {"time": c.get("checklist_time"), "checks": ["stig"]}
+            if not c.get("scanned") and not c.get("nothing") and not c.get("new_import"):
+                w = str(c.get("why") or "").strip()
+                if w:
+                    unscanned_reasons.append(w)
+
+            for raw_f in c.get("findings") or []:
+                if not isinstance(raw_f, dict):
+                    continue
+                fid = str(raw_f.get("id") or "")
+                if fid in ("stig:stigman", "stig:not-scanned"):
+                    if raw_f.get("summary"):
+                        unscanned_reasons.append(str(raw_f["summary"]))
+                    if raw_f.get("hint"):
+                        unscanned_hints.append(str(raw_f["hint"]))
+                else:
+                    meta_findings.append(dict(raw_f, check="stig", kind="stig_meta", check_label=cl_name))
+
+            for rec in c.get("still_open") or []:
+                if not isinstance(rec, dict):
+                    continue
+                raw_s = str(rec.get("severity") or "").strip().lower()
+                if raw_s in ("high", "critical"):
+                    tot_cat1 += 1
+                chk_txt, fix_txt = _stig_rule_text(rec, texts)
+                cmd = ""
+                if chk_txt and st_mod is not None:
+                    try:
+                        cmd = str(st_mod.commands_of(chk_txt, registry=True) or "").strip()
+                    except Exception:
+                        cmd = ""
+                det = _clip_prose(str(rec.get("details") or ""), 240)
+                if not det and rec.get("scap"):
+                    det = ", ".join(str(x) for x in rec["scap"])
+                why_s = det or ("Open in STIG Manager and still fails on %s." % h)
+                fix_s = _clip_prose(fix_txt, 500) if fix_txt else "Remediate the rule on the host or track under POA&M."
+                still_open_items.append(_recheck_rule_item(
+                    rec, "still open", cl_name, normalize_severity(raw_s, default="warning"),
+                    fix_prose=fix_s, hint=cmd, why_txt=why_s,
+                ))
+                if rec.get("sm_protect"):
+                    prot_inline_items.append(_recheck_rule_item(
+                        rec, "protected", cl_name, "info",
+                        why_txt="Still open · %s" % rec["sm_protect"],
+                        fix_prose="Review directly in STIG Manager.",
+                    ))
+
+            for kind_name, lbl in (("fixed", "passes now -> Not a Finding"), ("now_na", "n/a -> Not Applicable")):
+                for rec in c.get(kind_name) or []:
+                    if not isinstance(rec, dict):
+                        continue
+                    sm_cur = str(rec.get("sm") or "open")
+                    why_s = "Scan says %s (STIG Manager has %s)." % (
+                        "Not a Finding" if kind_name == "fixed" else "Not Applicable", sm_cur)
+                    passes_now_items.append(_recheck_rule_item(
+                        rec, lbl, cl_name, "info", why_txt=why_s,
+                        fix_prose="Approved updates write this review in STIG Manager." if not rec.get("sm_protect")
+                                  else ("Protected (%s) — left untouched." % rec["sm_protect"]),
+                    ))
+                    if rec.get("sm_protect"):
+                        prot_inline_items.append(_recheck_rule_item(
+                            rec, "protected", cl_name, "info",
+                            why_txt=rec["sm_protect"],
+                            fix_prose="Review directly in STIG Manager.",
+                        ))
+                    elif plan is None:
+                        synthetic_tw_items.append(_recheck_rule_item(
+                            rec, "-> " + ("Not a Finding" if kind_name == "fixed" else "Not Applicable"),
+                            cl_name, "info", why_txt=why_s,
+                            fix_prose="Queued for STIG Manager approval.",
+                        ))
+
+            for kind_name in ("answered", "carried"):
+                for rec in c.get(kind_name) or []:
+                    if not isinstance(rec, dict):
+                        continue
+                    now = str(rec.get("now") or "")
+                    sev_now = normalize_severity(rec.get("severity") if now == "fail" else "info", default="info")
+                    if now == "fail" and str(rec.get("severity") or "").lower() in ("high", "critical"):
+                        tot_cat1 += 1
+                    why_s = "Scan answered %s%s." % (now or "checked",
+                                                      (" (carried from %s)" % rec["carried_from"]) if rec.get("carried_from") else "")
+                    if rec.get("sm_protect"):
+                        prot_inline_items.append(_recheck_rule_item(
+                            rec, "protected", cl_name, "info", why_txt=rec["sm_protect"],
+                            fix_prose="Review directly in STIG Manager.",
+                        ))
+                    elif plan is None:
+                        synthetic_tw_items.append(_recheck_rule_item(
+                            rec, "answered: " + (now or "-"), cl_name, sev_now,
+                            why_txt=why_s,
+                            fix_prose="Fix on host or track under POA&M." if now == "fail" else "Queued for STIG Manager approval.",
+                        ))
+
+            for rec in c.get("person") or []:
+                if isinstance(rec, dict):
+                    person_items.append(_recheck_rule_item(
+                        rec, "set by person, scan says Open", cl_name, "warning",
+                        why_txt="STIG Manager was updated manually after our last write, and the scan still fails.",
+                        fix_prose="Verify whether this rule is a false Open or was closed by mistake.",
+                    ))
+            for rec in c.get("held") or []:
+                if isinstance(rec, dict):
+                    held_items.append(_recheck_rule_item(
+                        rec, "held back", cl_name, "unknown",
+                        why_txt=str(rec.get("no_answer") or "Scan STIG revision is older than STIG Manager."),
+                        fix_prose="Update Evaluate-STIG to STIG Manager's revision and recheck.",
+                    ))
+            for rec in c.get("by_hand") or []:
+                if isinstance(rec, dict):
+                    by_hand_items.append(_recheck_rule_item(
+                        rec, "manual review", cl_name, "info",
+                        why_txt=str(rec.get("no_answer") or "No automated check; manual review or answer file needed."),
+                        fix_prose="Review manually in STIG Manager or add an answer file.",
+                    ))
+            if c.get("create"):
+                nc = c["create"]
+                create_items.append({
+                    "severity": "info",
+                    "code": str(nc.get("name") or h),
+                    "meta": "%s · %s %s" % (nc.get("collection") or "", nc.get("benchmark") or "", nc.get("revision") or ""),
+                    "why": "No STIG Manager asset exists yet for this host.",
+                    "fix": "Approval creates the asset and writes the initial scan reviews.",
+                })
+
+            # Answer files metadata for this host
+            af = c.get("answer_files") if isinstance(c.get("answer_files"), dict) else {}
+            given = af_from_words.get(str(af.get("given") or ""), str(af.get("given") or ""))
+            rules_af = af.get("rules") or []
+            for af_f in af.get("files") or []:
+                if not isinstance(af_f, dict):
+                    continue
+                fn = str(af_f.get("name") or "").strip()
+                sha = str(af_f.get("sha256") or "")[:12]
+                key = (fn, sha)
+                if fn and key not in seen_af:
+                    seen_af.add(key)
+                    cnt_r = sum(1 for r in rules_af if str(r.get("file") or "").strip() == fn)
+                    val_bits = [x for x in (
+                        str(af_f.get("stig") or "").strip(),
+                        given,
+                        ("%d rules answered" % cnt_r) if cnt_r else ("staged" if fn in af_staged else ""),
+                        ("sha256 " + sha) if sha else "",
+                    ) if x]
+                    af_kv.append({"label": fn, "value": " · ".join(val_bits) or "loaded", "mono": True})
+            if not af_kv and rules_af:
+                files_used = sorted(set(str(r.get("file") or "").strip() for r in rules_af if r.get("file")))
+                af_kv.append({
+                    "label": ", ".join(files_used[:4]) or "Answer file rules",
+                    "value": "%d rules answered%s" % (len(rules_af), (" (" + given + ")") if given else ""),
+                    "mono": True,
+                })
+
+            so_c = len(c.get("still_open") or [])
+            tw_c = len([p for p in (c.get("fixed") or []) + (c.get("now_na") or []) + (c.get("answered") or []) + (c.get("carried") or [])
+                        if isinstance(p, dict) and not p.get("sm_protect")])
+            cl_st = ("critical" if any(str(r.get("severity") or "").lower() in ("high", "critical")
+                                       for r in (c.get("still_open") or [])) else
+                     "warning" if (so_c or c.get("person") or c.get("held")) else
+                     "unknown" if not c.get("scanned") and not c.get("nothing") else
+                     "info" if tw_c else "ok")
+            cl_break.append({
+                "name": cl_name,
+                "status": cl_st,
+                "scanned": bool(c.get("scanned") or c.get("nothing")),
+                "drift": so_c,
+                "new": tw_c,
+                "disagree": len(c.get("person") or []),
+                "fixed_open": len(c.get("fixed") or []) + len(c.get("now_na") or []),
+            })
+
+        # Resolve plan-backed To Write items and Protected items when explicit lists are passed
+        host_plan_items = []
+        if plan is not None:
+            sm_word = {"pass": "Not a Finding", "fail": "Open", "notapplicable": "Not Applicable"}
+            for p in plan_by_host.get(hk, []):
+                to_w = sm_word.get(p.get("result"), str(p.get("result") or ""))
+                was_r = ((p.get("was") or {}).get("result") or "no review") if isinstance(p.get("was"), dict) else "no review"
+                sev_p = "warning" if p.get("result") == "fail" and str(p.get("severity") or "").lower() in ("high", "critical") else "info"
+                host_plan_items.append({
+                    "severity": sev_p,
+                    "code": str(p.get("v") or p.get("ruleId") or p.get("asset") or ""),
+                    "meta": "%s · %s -> %s" % (p.get("benchmark") or "", was_r, to_w or p.get("kind") or ""),
+                    "why": str(p.get("title") or p.get("line") or ""),
+                    "fix": "Queued for STIG Manager approval.",
+                })
+        else:
+            host_plan_items = synthetic_tw_items
+
+        if protected is not None:
+            host_prot_items = [{
+                "severity": "info",
+                "code": str(p.get("v") or p.get("ruleId") or ""),
+                "meta": "%s · scan %s" % (p.get("benchmark") or "", p.get("result") or "-"),
+                "why": str(p.get("protected") or "Protected"),
+                "fix": "Never overwritten by recheck; review in STIG Manager.",
+            } for p in prot_by_host.get(hk, [])]
+        else:
+            host_prot_items = prot_inline_items
+
+        n_so = len(still_open_items)
+        n_tw = len(host_plan_items) if (plan is None or plan_by_host.get(hk)) else sum(
+            int(pc.get("reviews") or 0) for pc in plan_creates.get(hk, []))
+        n_pn = len(passes_now_items)
+        n_pr = len(host_prot_items)
+
+        tot_so += n_so
+        tot_tw += n_tw
+        tot_pn += n_pn
+        tot_pr += n_pr
+
+        subs = []
+        if still_open_items:
+            subs.append({"title": "Still open", "count": n_so, "items": still_open_items[:max_per_host]})
+        if host_plan_items:
+            subs.append({"title": "Reviews to write", "count": len(host_plan_items), "items": host_plan_items[:max_per_host]})
+        if passes_now_items:
+            subs.append({"title": "Passes now", "count": n_pn, "items": passes_now_items[:max_per_host]})
+        if host_prot_items:
+            subs.append({"title": "Protected — left as they are", "count": n_pr, "items": host_prot_items[:max_per_host]})
+        if person_items:
+            subs.append({"title": "Set by a person — scan says Open", "count": len(person_items), "items": person_items[:max_per_host]})
+        if held_items:
+            subs.append({"title": "Held back — scan STIG older", "count": len(held_items), "items": held_items[:max_per_host]})
+        if by_hand_items:
+            subs.append({"title": "Manual review", "count": len(by_hand_items), "items": by_hand_items[:max_per_host]})
+        if create_items:
+            subs.append({"title": "New STIG Manager asset", "count": len(create_items), "items": create_items})
+        if af_kv and (subs or not any_scanned):
+            subs.append({"title": "Answer file used", "count": len(af_kv), "kv": af_kv})
+
+        extra_f = [f for f in ((findings_by_host or {}).get(h) or [])
+                   if isinstance(f, dict) and f.get("check") != "stig"]
+        by_host[h] = meta_findings + extra_f
+        checklists_map[h] = cl_pills
+        breakdown_map[h] = cl_break
+        host_metrics[h] = {"still_open": n_so, "to_write": n_tw}
+
+        if not any_scanned:
+            tot_unscanned += 1
+            why_u = unscanned_reasons[0] if unscanned_reasons else "STIG Manager asset not read or Evaluate-STIG gave no result."
+            host_summary[h] = "Not rechecked — " + _clip_prose(why_u, 90)
+            host_status_override[h] = "unknown"
+            host_fixes[h] = (
+                why_u,
+                "Verify check_stig_stigman_asset and check_stig_stigman_collection, or inspect Evaluate-STIG logs on the host, then re-run.",
+                unscanned_hints[0] if unscanned_hints else "",
+            )
+            host_subs[h] = []
+        elif n_so == 0 and n_tw == 0 and n_pn == 0 and n_pr == 0 and not (person_items or held_items or by_hand_items or create_items or meta_findings or extra_f):
+            host_summary[h] = "Clean — no findings · STIG Manager up to date"
+            host_status_override[h] = "ok"
+            host_subs[h] = []
+        else:
+            host_summary[h] = "%d still open · %d to write · %d passes now · %d protected" % (n_so, n_tw, n_pn, n_pr)
+            has_cat1 = any(it.get("severity") == "critical" for it in still_open_items + host_plan_items)
+            host_status_override[h] = (
+                "critical" if has_cat1 else
+                "warning" if (n_so > 0 or person_items or held_items or any(f.get("severity") in ("critical", "warning") for f in meta_findings + extra_f)) else
+                "info" if (n_tw > 0 or n_pn > 0 or n_pr > 0 or by_hand_items or create_items) else
+                "ok"
+            )
+            host_subs[h] = subs
+            if (n_so > 0 or n_tw > 0) and portal_url:
+                link = _report_filter("portal_filters").portal_link(portal_url, "stig_recheck", {"target": h})
+                if link:
+                    host_buttons[h] = [{"label": "Recheck host", "url": link}]
+
+    tiles = [
+        {"label": "Still open", "value": tot_so,
+         "status": "critical" if tot_cat1 > 0 else ("warning" if tot_so > 0 else "ok"),
+         "note": ("%d CAT I · fail on host now" % tot_cat1) if tot_cat1 else "fail on host now",
+         "mask": []},
+        {"label": "Reviews to write", "value": tot_tw,
+         "status": "info" if tot_tw > 0 else "ok",
+         "note": "queued for STIG Manager approval",
+         "mask": []},
+        {"label": "Passes now", "value": tot_pn,
+         "status": "ok" if tot_pn > 0 else "info",
+         "note": "fixed or not applicable on host",
+         "mask": []},
+    ]
+    if tot_unscanned > 0:
+        tiles.append({"label": "Not rechecked", "value": tot_unscanned,
+                      "status": "unknown", "note": "check asset link or scanner", "mask": []})
+    else:
+        tiles.append({"label": "Protected", "value": tot_pr,
+                      "status": "info" if tot_pr else "ok", "note": "RA, POA&M, or Accepted kept", "mask": []})
+
+    sv_opts = dict(o)
+    sv_opts.setdefault("title", "Servers")
+    sv_opts["checklists"] = checklists_map
+    sv_opts["checklist_breakdown"] = breakdown_map
+    sv_opts["host_buttons"] = host_buttons
+    sv_opts["host_subs"] = host_subs
+    sv_opts["host_metrics"] = host_metrics
+    sv_opts["host_summary"] = host_summary
+    sv_opts["host_status_override"] = host_status_override
+    sv_opts["host_fixes"] = host_fixes
+    sv_opts["custom_tiles"] = tiles
+    sv_opts["summary_col_label"] = "Recheck summary"
+    sv_opts["metric_cols"] = [
+        {"key": "still_open", "label": "Still open", "tone": "warning"},
+        {"key": "to_write", "label": "To write", "tone": "info"},
+    ]
+    sv_opts["filter_labels"] = {
+        "critical": "Critical", "warning": "Warning", "info": "To update", "unknown": "Not rechecked", "ok": "Clean",
+    }
+    sv_opts.setdefault("kind_caps", {})
+    return server_view(by_host, health=health, missing=missing, opts=sv_opts)
+
+
+def stig_server_view(results, missing=None, texts=None, opts=None, findings_by_host=None):
+    """1.139.0 / 1.146.0: Fold multi-checklist STIG drift results into one row per server, or automatically
+    delegate to stig_recheck_server_view when results are from STIG recheck."""
+    o = opts if isinstance(opts, dict) else {}
+    raw_res = [c for c in (results or []) if isinstance(c, dict)]
+    is_recheck = any(
+        any(k in c for k in ("still_open", "fixed", "answered", "now_na", "by_hand", "held")) and "drift" not in c
+        for c in raw_res
+    )
+    if is_recheck:
+        return stig_recheck_server_view(
+            raw_res, missing=missing, plan=o.get("stig_update_plan"),
+            protected=o.get("stig_protected"), answer_files=o.get("stig_answer_files"),
+            texts=texts, opts=o, findings_by_host=findings_by_host,
+        )
     texts = texts if isinstance(texts, dict) else {}
     smap = o.get("severity_map") if isinstance(o.get("severity_map"), dict) else {}
     disagree_sev = str(o.get("disagree_severity") or "low").strip().lower()
@@ -1170,15 +1738,17 @@ def stig_server_view(results, missing=None, texts=None, opts=None, findings_by_h
 # ---- Step 10: fapolicyd (fapolicyd.yml / fapolicyd_denials.yml) ------------------------------------
 
 def fapolicyd_server_view(hostvars_list, names, opts=None):
-    """1.139.0 (Step 10 + vdi-design-check #13): One row per server for fapolicyd / fapolicyd_denials.
-    - Permissive 'would deny' entries are low (never amber).
-    - Denials capped per host (default 10) with 'and N more of fapolicyd_deny, not listed'.
-    - Read-only ausearch / fapolicyd-cli / rpm hints get Copy; proposed allow rules are prose only (no Copy).
-    - Portal buttons folded into the host's finding cards."""
+    """1.139.0 / 1.146.0: One row per server for fapolicyd / fapolicyd_denials matching the approved mockup.
+    - Reads ALL per-host data: fixes, changes, held back, for a person, kept, trust DB, journal, ACT old copies, blocks.
+    - Clean enforcing OK hosts: single table row, expandable=False (no expand arrow, no empty expand).
+    - Not reached hosts: status 'unknown', Why + What to do + optional read-only SSH check hint.
+    - Host detail inside expandable row uses grouped .srv-sub sections (Changes to approve, Held back, For a person,
+      Kept: needed by Ansible, Trust database & service state, Journal, ACT old copies)."""
     o = opts if isinstance(opts, dict) else {}
     since = shlex.quote(str(o.get("since") or "today").strip())
     max_denials = int(o.get("max_denials") or 10)
     portal = o.get("portal") if isinstance(o.get("portal"), dict) else None
+    workflow = bool(o.get("workflow", True))
 
     # Optional portal button builder from finding_filters
     btn_fn = None
@@ -1186,11 +1756,20 @@ def fapolicyd_server_view(hostvars_list, names, opts=None):
         ff_mod = _report_filter("finding_filters")
         btn_fn = lambda e: ff_mod.finding_buttons(e, portal["actions"], portal["url"], str(portal["job"]))
 
+    fa_mod = _report_filter("fapolicyd_filters")
     by_host = {}
     health = {}
     missing = {}
     capped = {}
     skipped = []
+    host_subs = {}
+    host_metrics = {}
+    host_summary = {}
+    host_status_override = {}
+    total_changes = 0
+    total_held = 0
+    ok_clean_n = 0
+    ok_fap_n = 0
 
     for hv, name in zip(hostvars_list or [], names or []):
         h = str(name or "").strip()
@@ -1209,6 +1788,13 @@ def fapolicyd_server_view(hostvars_list, names, opts=None):
         fr = hv.get("_fr") if isinstance(hv.get("_fr"), dict) else {}
         art = hv.get("_fa_sf") if isinstance(hv.get("_fa_sf"), dict) else {}
         act = hv.get("act_triage_result") if isinstance(hv.get("act_triage_result"), dict) else {}
+        raw_old = hv.get("site_act_old_copies")
+        if isinstance(raw_old, dict):
+            act_old_lines = list(raw_old.get("lines") or [])
+        elif isinstance(raw_old, list):
+            act_old_lines = [str(x).split(": ", 1)[1] if (": " in str(x) and str(x).lower().startswith(h.lower() + ":")) else str(x) for x in raw_old if str(x).strip()]
+        else:
+            act_old_lines = []
 
         # Map artifact entries by path/program so portal buttons attach inside each finding card
         art_by_key = {}
@@ -1222,20 +1808,21 @@ def fapolicyd_server_view(hostvars_list, names, opts=None):
 
         fs = []
         mode = str(ff.get("mode") or fr.get("mode") or "").strip().lower()
-        permissive = mode == "permissive"
+        permissive = bool(fr.get("permissive")) or mode == "permissive"
 
         if ff.get("error") or fr.get("error") or "not read" in (ff.get("state"), fr.get("state")):
             missing[h] = ff.get("error") or fr.get("error") or "fapolicyd was not read"
             continue
+
         blocks = fr.get("blocks") or []
-        if not ff and not fr:
-            reader = _report_filter("fapolicyd_filters")
-            host = reader.host_result(h, hv)
+        denials_mode = not ff and not fr
+        if denials_mode:
+            host = fa_mod.host_result(h, hv)
             if host["state"] == "not read":
                 missing[h] = "No fapolicyd result for this host"
                 continue
             if host["state"] == "read":
-                blocks = [dict(group, exe=exe, path=path) for (exe, path), group in reader._groups(hv).items()]
+                blocks = [dict(group, exe=exe, path=path) for (exe, path), group in fa_mod._groups(hv).items()]
                 if host["count"] and not blocks:
                     fs.append({"check": "fapolicyd", "severity": "warning",
                                "summary": "%d denials in the audit log" % host["count"]})
@@ -1243,10 +1830,10 @@ def fapolicyd_server_view(hostvars_list, names, opts=None):
                     if host[service] != "active":
                         fs.append({"check": "fapolicyd", "severity": "critical" if service == "active" else "warning",
                                    "summary": "%s is %s" % ("fapolicyd" if service == "active" else service, host[service])})
-        # Service / health issues
-        # 1.139.0: The denial reader also reports service activity.
+
         st_ff = str(ff.get("active") or fr.get("active") or ff.get("state") or "").strip().lower()
-        if st_ff in ("down", "failed", "still down", "inactive"):
+        is_down = st_ff in ("down", "failed", "still down", "inactive")
+        if is_down:
             fs.append({
                 "check": "fapolicyd",
                 "kind": "fapolicyd_health",
@@ -1270,7 +1857,7 @@ def fapolicyd_server_view(hostvars_list, names, opts=None):
                     "hint": "fapolicyd-cli --check-trustdb",
                 })
 
-        # Denials / blocks (permissive 'would deny' -> low, NEVER amber!)
+        # Denials / blocks (only when in denials mode or when not already represented as changes)
         if not blocks and act.get("denials"):
             blocks = act.get("denials") or []
         for idx, b in enumerate(blocks):
@@ -1302,7 +1889,6 @@ def fapolicyd_server_view(hostvars_list, names, opts=None):
                 "buttons": btns,
             })
 
-        # ACT triage error on fapolicyd_denials playbook
         if act and str(act.get("status") or "").lower() == "error":
             fs.append({
                 "check": "fapolicyd",
@@ -1314,13 +1900,240 @@ def fapolicyd_server_view(hostvars_list, names, opts=None):
                 "hint": "",
             })
 
+        # Compute per-host Changes to approve vs Held back for a person
+        changes_items = []
+        held_items = []
+        seen_lines = set()
+        ff_apply = hv.get("_ff_apply") if isinstance(hv.get("_ff_apply"), dict) else {}
+        fr_apply = hv.get("_fr_apply") if isinstance(hv.get("_fr_apply"), dict) else {}
+        done_lines = set()
+        for ap in (ff_apply, fr_apply):
+            for c in ap.get("applied") or []:
+                if isinstance(c, dict) and c.get("line"):
+                    done_lines.add(fa_mod._norm(c["line"]))
+
+        for fx in ff.get("fixes") or []:
+            if not isinstance(fx, dict):
+                continue
+            line = fa_mod._norm(fx.get("line"))
+            if not line or line in done_lines or line in seen_lines:
+                continue
+            seen_lines.add(line)
+            changes_items.append({
+                "severity": "warning",
+                "chip": "Change",
+                "code": line,
+                "meta": "Approve makes this" if workflow else "",
+                "why": str(fx.get("why") or "Required to keep fapolicyd running cleanly."),
+                "fix": str(fx.get("effect") or "Applies the fapolicyd fix once approved."),
+                "fix_label": "What it does",
+            })
+
+        raw_changes = fr.get("changes") or []
+        would_cnt = sum(g.get("count", 0) for g in blocks if isinstance(g, dict) and g.get("kind") == "would deny")
+        stricter_cnt = any(isinstance(c, dict) and c.get("stricter") for c in raw_changes)
+        running_fr = (fr.get("active") or st_ff) == "active"
+        for ch in raw_changes:
+            if not isinstance(ch, dict):
+                continue
+            line = fa_mod._norm(ch.get("line"))
+            if not line or line in done_lines or line in seen_lines:
+                continue
+            seen_lines.add(line)
+            is_held = False
+            held_why = ch.get("why") or ""
+            if line == "permissive: 0 -> 1":
+                is_held = True
+                held_why = held_why or "Disables fapolicyd enforcement; human security decision required."
+            elif ch.get("stricter") and not permissive:
+                is_held = True
+                held_why = held_why or "Tightening rule on enforcing host — only safe while permissive."
+            elif line == "permissive: 1 -> 0" and (would_cnt or stricter_cnt or not running_fr):
+                is_held = True
+                held_why = held_why or ("fapolicyd is not running yet." if not running_fr else "Wait for a quiet day before switching to enforcing.")
+            if is_held:
+                held_items.append({
+                    "severity": "low",
+                    "chip": "Held back",
+                    "code": line,
+                    "why": str(held_why),
+                })
+            else:
+                changes_items.append({
+                    "severity": "warning",
+                    "chip": "Change",
+                    "code": line,
+                    "meta": "Approve makes this" if workflow else "",
+                    "why": str(ch.get("why") or ""),
+                    "fix": str(ch.get("effect") or "Applies this rule or trust entry once approved."),
+                    "fix_label": "What it does",
+                })
+
+        person_items = []
+        for bh in list(ff.get("by_hand") or []) + list(fr.get("by_hand") or []):
+            if str(bh).strip():
+                person_items.append({"severity": "info", "chip": "Review", "title": str(bh).strip(), "why": "Requires operator review with the workload owner."})
+        if hv.get("_fa_rules_wait") is True or str(hv.get("_fa_rules_wait", "")).strip() == "True":
+            person_items.append({"severity": "info", "chip": "Review", "title": "Approved trust/rule changes deferred until fapolicyd runs."})
+        if hv.get("_fa_act_skip"):
+            person_items.append({"severity": "info", "chip": "Review", "title": str(hv["_fa_act_skip"])})
+
+        kept_items = [
+            {"severity": "info", "chip": "Kept", "code": str(k).strip(),
+             "why": "Required for Ansible module execution; turn on pipelining = True in ansible.cfg to retire."}
+            for k in (fr.get("kept") or []) if str(k).strip()
+        ]
+
+        journal_lines = []
+        for ap in (ff_apply, fr_apply):
+            for jl in ap.get("journal") or []:
+                if str(jl).strip():
+                    journal_lines.append(str(jl).strip()[:300])
+
+        subs = []
+        if fs and (denials_mode or is_down or ff.get("problems") or (act and str(act.get("status") or "").lower() == "error")):
+            subs.append({
+                "title": "Service faults & blocks",
+                "count": len(fs),
+                "items": [{
+                    "severity": f.get("severity", "warning"),
+                    "chip": SEV_LABELS.get(f.get("severity", "warning"), "Warning"),
+                    "title": f.get("summary", ""),
+                    "why": f.get("note", ""),
+                    "fix": f.get("fix", ""),
+                    "hint": f.get("hint", ""),
+                    "buttons": f.get("buttons") or [],
+                } for f in fs[:max_denials]],
+            })
+        if changes_items:
+            subs.append({"title": "Changes to approve", "count": len(changes_items), "items": changes_items})
+        if held_items:
+            subs.append({"title": "Held back for a person", "count": len(held_items), "items": held_items})
+        if person_items:
+            subs.append({"title": "For a person", "count": len(person_items), "items": person_items})
+        if kept_items:
+            subs.append({"title": "Kept: needed by Ansible", "count": len(kept_items), "items": kept_items})
+        if journal_lines:
+            subs.append({
+                "title": "Journal",
+                "count": len(journal_lines),
+                "items": [{"severity": "low", "chip": "Journal", "code": jl} for jl in journal_lines[:10]],
+            })
+        if act_old_lines:
+            subs.append({
+                "title": "ACT old copies",
+                "count": len(act_old_lines),
+                "items": [{"severity": "info", "chip": "ACT cache", "title": ln} for ln in act_old_lines],
+            })
+
+        # Trust database & service state kv grid ONLY on expandable hosts
+        db = ff.get("db") if isinstance(ff.get("db"), dict) else {}
+        if subs or fs or is_down or permissive:
+            tdb_kv = []
+            if st_ff or fr.get("active"):
+                mode_lbl = "permissive" if permissive else "enforcing"
+                tdb_kv.append({"label": "fapolicyd", "value": "%s (%s)" % (st_ff or fr.get("active") or "?", mode_lbl)})
+            if ff.get("enabled"):
+                tdb_kv.append({"label": "At boot", "value": str(ff["enabled"])})
+            if ff.get("version") or fr.get("version"):
+                tdb_kv.append({"label": "Version", "value": str(ff.get("version") or fr.get("version")), "mono": True})
+            if ff.get("auditd") or fr.get("auditd"):
+                tdb_kv.append({"label": "auditd", "value": str(ff.get("auditd") or fr.get("auditd"))})
+            if db.get("current"):
+                tdb_kv.append({"label": "db_max_size", "value": "%s MB" % db["current"]})
+            if db.get("need_mb") is not None:
+                tdb_kv.append({"label": "Estimate", "value": "%s MB (%s MB trust, %s RPM)" % (
+                    db.get("need_mb"), db.get("trust_mb", "?"), "{:,}".format(int(db.get("rpm_files") or 0)))})
+            if tdb_kv:
+                subs.append({"title": "Trust database & service state", "kv": tdb_kv})
+
+        if subs:
+            host_subs[h] = subs
+        n_chg = len(changes_items)
+        n_held = len(held_items)
+        total_changes += n_chg
+        total_held += n_held
+        host_metrics[h] = {"changes": n_chg, "held": n_held}
+
+        # Status & summary text
+        if is_down:
+            ok_fap_n += 0
+            ov_st, ov_lbl = "critical", "Critical"
+        else:
+            ok_fap_n += 1
+            if n_chg or any(f.get("severity") in ("critical", "warning") for f in fs):
+                ov_st, ov_lbl = "warning", "Needs review"
+            elif n_held or person_items or kept_items or act_old_lines or journal_lines or fs or permissive:
+                ov_st, ov_lbl = "low", "Notes only"
+            else:
+                ov_st, ov_lbl = "ok", "OK"
+                ok_clean_n += 1
+
+        host_status_override[h] = (ov_st, ov_lbl)
+        sum_bits = []
+        if is_down:
+            sum_bits.append("fapolicyd %s" % st_ff)
+        if permissive:
+            sum_bits.append("permissive")
+        if n_chg:
+            sum_bits.append("%d change%s to approve" % (n_chg, "" if n_chg == 1 else "s"))
+        if n_held:
+            sum_bits.append("%d held back" % n_held)
+        if person_items:
+            sum_bits.append("%d for a person" % len(person_items))
+        if kept_items and not n_chg and not n_held:
+            sum_bits.append("%d kept" % len(kept_items))
+        if act_old_lines:
+            sum_bits.append("ACT old copy")
+        if not sum_bits and fs:
+            sum_bits.append(fs[0]["summary"])
+        host_summary[h] = " · ".join(sum_bits) if sum_bits else "Active · Enforcing · clean"
+
+        # Keep raw findings in by_host when in denials mode or when blocks have no changes list (preserves capping & findings[])
+        keep_fs = denials_mode or is_down or bool(ff.get("problems")) or (bool(fs) and not raw_changes) or (act and str(act.get("status") or "").lower() == "error")
+        if not keep_fs:
+            fs = []
         ip = str((hv.get("ansible_default_ipv4") or {}).get("address") or hv.get("ansible_host") or "").strip()
         by_host[h] = fs
         health[h] = {"checks": ["fapolicyd"], "ip": ip, "time": str(o.get("now") or "")}
 
+    total_n = len(by_host) + len(missing)
+    miss_n = len(missing)
+    chg_hosts_n = sum(1 for m in host_metrics.values() if m["changes"] > 0)
+    custom_tiles = [
+        {"label": "Changes to approve", "value": total_changes,
+         "note": "Across %d server%s · %d held back" % (chg_hosts_n, "" if chg_hosts_n == 1 else "s", total_held) if total_changes else ("0 changes · %d held back" % total_held if total_held else "None"),
+         "status": "warning" if total_changes else "ok",
+         "mask": _meter_mask([host_metrics.get(h, {}).get("changes", 0) > 0 for h in by_host])},
+        {"label": "Not reached", "value": miss_n,
+         "note": "Open each row for why & fix" if miss_n else "All servers reached",
+         "status": "unknown" if miss_n else "ok",
+         "mask": _meter_mask([True] * miss_n + [False] * len(by_host))},
+        {"label": "fapolicyd OK", "value": ok_fap_n,
+         "note": "Enforcing · %d clean one-liners" % ok_clean_n,
+         "status": "ok" if ok_fap_n else "unknown",
+         "mask": _meter_mask([h not in missing for h in list(by_host) + list(missing)])},
+        {"label": "Total servers", "value": total_n,
+         "note": "%d reached · %d not reached" % (len(by_host), miss_n),
+         "status": "info",
+         "mask": _meter_mask([True] * max(total_n, 1))},
+    ]
+
     sv_opts = dict(o)
     sv_opts.setdefault("title", "Servers")
     sv_opts["kind_caps"] = dict(sv_opts.get("kind_caps") or {}, fapolicyd_deny=max_denials)
+    sv_opts["host_subs"] = host_subs
+    sv_opts["host_metrics"] = host_metrics
+    sv_opts["host_summary"] = host_summary
+    sv_opts["host_status_override"] = host_status_override
+    sv_opts["metric_cols"] = [
+        {"key": "changes", "label": "Changes", "tone": "warning"},
+        {"key": "held", "label": "Held", "tone": "low"},
+    ]
+    sv_opts["summary_col_label"] = "Summary"
+    sv_opts["filter_labels"] = {"critical": "Critical", "warning": "Changes", "low": "Notes only", "unknown": "Not reached", "ok": "OK"}
+    sv_opts["custom_tiles"] = custom_tiles
+    sv_opts.setdefault("intro", "Click any server with an arrow to view its changes, why, held-back items, kept rules, trust DB, or reachability fix.")
     if skipped:
         sk_note = "%d left out on purpose." % len(skipped)
         sv_opts["note"] = (str(sv_opts.get("note") or "") + " " + sk_note).strip()
@@ -1355,9 +2168,19 @@ def _list_only_section(title, servers_in, tiles, opts=None):
 
     for idx, s in enumerate(servers):
         rid = "srv-%d" % idx
+        if not s.get("fix") and (s.get("missing") or (s.get("status") == "unknown" and not s.get("findings"))):
+            h_fix, h_hint = _unreached_fix(s.get("reason") or s.get("worst"), s.get("host"))
+            s["fix"] = h_fix
+            if h_hint and not s.get("hint"):
+                s["hint"] = h_hint
+        expandable = bool(s.get("missing") or s.get("status") == "unknown" or s.get("findings") or s.get("subs") or s.get("capped"))
+        s["expandable"] = expandable
+        s.setdefault("subs", [])
+        s.setdefault("fix", "")
+        s.setdefault("hint", "")
         rows.append(["", s["host"], s["status_label"], s.get("meta") or "-", s["worst"], s["checked"] or "-"])
         row_status.append(s["status"])
-        tag_data = {"sev": s["status"], "host": s["host"]}
+        tag_data = {"sev": s["status"], "host": s["host"], "expandable": "1" if expandable else "0"}
         if s.get("changed"):
             tag_data["changed"] = "1"
         row_tags.append({"id": rid, "data": tag_data})
@@ -1367,7 +2190,11 @@ def _list_only_section(title, servers_in, tiles, opts=None):
             "status_label": s["status_label"],
             "missing": s["missing"],
             "reason": s["reason"],
+            "fix": s["fix"],
+            "hint": s["hint"],
+            "expandable": expandable,
             "findings": s["findings"],
+            "subs": s["subs"],
             "capped": s["capped"],
             "capped_text": s["capped_text"],
         })
@@ -2243,6 +3070,7 @@ class FilterModule(object):
             "host_counts": host_counts,
             "fleet_summary_lines": fleet_summary_lines,
             "stig_server_view": stig_server_view,
+            "stig_recheck_server_view": stig_recheck_server_view,
             "fapolicyd_server_view": fapolicyd_server_view,
             "sw_inventory_server_view": sw_inventory_server_view,
             "swr_server_view": swr_server_view,

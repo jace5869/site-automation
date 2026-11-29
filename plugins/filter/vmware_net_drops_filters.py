@@ -127,6 +127,11 @@ def vm_net_drops_doc(doc, drops, opts=None):
         d["title"] = "%s - network: %d warning(s)" % (d.get("title", "VMware health report"), len(ps))
         order = ["ok", "info", "warning", "critical"]
         d["status"] = max([d.get("status") or "ok", "warning"], key=lambda s: order.index(s) if s in order else 0)
+    if not d.get("summary") and (reads or errs):
+        d["summary"] = [
+            {"label": "vCenters read", "value": len(reads), "status": "ok" if reads else "warning"},
+            {"label": "Drop warnings", "value": len(ps), "status": "warning" if ps else "ok"},
+        ]
     return d
 
 

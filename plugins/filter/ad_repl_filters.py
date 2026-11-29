@@ -400,6 +400,7 @@ def ad_repl_view(repl, runs=None, opts=None):
     if hist_why:
         t_text += " No history: %s." % hist_why
     trend_sec = {"title": "Replication trend: worst age per site", "text": t_text,
+                 "role": "summary", "collapsed": True,
                  "columns": ["Site", "Worst age, %d days" % days, "Now", "Since last week", "Status"], "kinds": ["", "spark", "", "", ""],
                  "rows": t_rows, "row_status": [x if x in ("critical", "warning", "low", "unknown") else "" for x in t_rst],
                  "cell_status": [[""] * 4 + [x] for x in t_rst], "sparks": sparks}
@@ -433,14 +434,14 @@ def ad_repl_view(repl, runs=None, opts=None):
                   "site. Hover a cell for the partition, last success, last failure and error.")
         if mx.get("note"):
             m_text += " " + mx["note"]
-        matrix_sec = {"title": "Replication matrix", "text": m_text, "cards": cards, "matrix": mx}
+        matrix_sec = {"title": "Replication matrix", "text": m_text, "role": "summary", "collapsed": False, "cards": cards, "matrix": mx}
     else:
         s_rows, s_rst, n_pairs = _site_list(pairs, site_keys, top, site_names)
         m_text = ("%d sites: too many for a grid that fits the page, so each pair of sites is listed, worst first. The "
                   "workbook has every link." % len(sites))
         if n_pairs > top:
             m_text += " The first %d of %d pairs are shown." % (top, n_pairs)
-        matrix_sec = {"title": "Replication matrix", "text": m_text, "cards": cards,
+        matrix_sec = {"title": "Replication matrix", "text": m_text, "role": "summary", "collapsed": False, "cards": cards,
                       "columns": ["From site", "To site", "Links", "Worst link", "Last success", "Status"], "rows": s_rows,
                       "row_status": [x if x != "ok" else "" for x in s_rst], "cell_status": [[""] * 5 + [x] for x in s_rst]}
     if status in ("critical", "warning"):

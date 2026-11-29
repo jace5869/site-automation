@@ -22,6 +22,8 @@
 {%- if _act_old | default([]) and 'ACT old copies' not in (r.sections | default([]) | map(attribute='title', default='') | list) -%}
 {%- set r = dict(r, sections=(r.sections | default([])) + [{'title': 'ACT old copies', 'status': 'info', 'lines': _act_old}]) -%}
 {%- endif -%}
+{%- set r = r | report_tidy(false, true, true) -%}
+{%- from 'report_macros.html.j2' import email_section_extra with context -%}
 {#- the web copy (report_web_dest) passes its own _page_logo_cid, _page_logo_size and _page_runs; an email links its web copy (_email_web_url) -#}
 {%- set web = _page_runs is defined -%}
 {%- set logo_cid = _page_logo_cid | default(_email_logo_cid | default('')) -%}
@@ -334,6 +336,7 @@ body>table:first-of-type{position:relative;z-index:1;background:transparent !imp
 <td class="g-sec-pill" align="right" valign="middle">{{ pill(ss) }}</td>
 {%- endif %}
 </tr></table>
+{{ email_section_extra(s, '#e3eaf1', '#f2f6fa', '#0f2236', '#4a5d71') }}
 {%- if s.cards is defined %}{{ s.cards | report_cards_html(ink, muted, accent) }}{% endif %}
 {%- include 'report_section_kind.html.j2' %}
 {%- if s.kind | default('') == 'raw_events' %}<details><summary>Show every event</summary>{% endif %}

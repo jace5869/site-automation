@@ -392,7 +392,7 @@ def vm_rightsize_doc(result, sized, opts=None):
     if by[RIGHT]:
         sections.append(_table(RIGHT, "Sized for what they use.", [_size_row(v, multi) for v in by[RIGHT]], "", mx,
                                cell=[_cells(v, o) for v in by[RIGHT]]))
-    sections.append({"title": "How the suggestions are worked out", "lines": [
+    sections.append({"title": "How the suggestions are worked out", "role": "notes", "collapsed": True, "lines": [
         "From vCenter's own statistics of the last %d days (%s) - the hypervisor's measurements, nothing from inside the guests - "
         "and each VM's busiest days of the last year (daily averages)." % (days, avg),
         "CPU: the busiest 5%% of the time is left out (the 95th percentile); vCPUs are suggested so that use would be about %d%%, "

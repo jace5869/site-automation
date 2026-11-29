@@ -259,8 +259,14 @@ def backup_report(res, opts=None):
     if o.get("commit"):
         lines.append("Commit: %s" % o["commit"])
     if lines:
-        sections.insert(0, {"title": "Where", "lines": lines})
-    return {"title": title, "status": status, "sections": sections,
+        sections.insert(0, {"title": "Where", "role": "notes", "collapsed": True, "lines": lines})
+    summary = [
+        {"label": "Devices", "value": len(devs), "status": "ok" if devs else "warning"},
+        {"label": "Changed", "value": c.get("changed", 0), "status": "warning" if c.get("changed") else "ok"},
+        {"label": "Unchanged", "value": c.get("unchanged", 0), "status": "ok"},
+        {"label": "Failed", "value": c.get("failed", 0), "status": "critical" if c.get("failed") else "ok"},
+    ]
+    return {"title": title, "status": status, "summary": summary, "sections": sections,
             "footer": "Read only from the devices." + (" DRY RUN (Check): nothing was written." if o.get("check_mode") else "")}
 
 
@@ -331,8 +337,14 @@ def load_report(results, opts=None):
     if o.get("source"):
         lines.append("From: %s" % o["source"])
     if lines:
-        sections.insert(0, {"title": "Change", "lines": lines})
-    return {"title": title, "status": "critical" if failed else ("warning" if done else "ok"), "sections": sections,
+        sections.insert(0, {"title": "Change", "role": "notes", "collapsed": True, "lines": lines})
+    summary = [
+        {"label": "Devices", "value": len(rs), "status": "ok" if rs else "warning"},
+        {"label": "Would change" if o.get("check_mode") else "Changed", "value": len(done), "status": "warning" if done else "ok"},
+        {"label": "Unchanged", "value": sum(1 for r in rs if r.get("status") == "unchanged"), "status": "ok"},
+        {"label": "Failed", "value": len(failed), "status": "critical" if failed else "ok"},
+    ]
+    return {"title": title, "status": "critical" if failed else ("warning" if done else "ok"), "summary": summary, "sections": sections,
             "footer": ("DRY RUN (Check): nothing was sent to the devices." if o.get("check_mode")
                        else "Secret values are shown as %s." % HIDDEN)}
 

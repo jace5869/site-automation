@@ -1131,6 +1131,244 @@ def fapolicyd_all_report(hostvars_list, names, since="today", title="", check=Fa
                      "text": "Lines in fapolicyd_approved that no host of this run has now: made already, for a host outside this "
                              "run's Limit, a file that changed since, or not exactly the report's line. Nothing was changed for them.",
                      "lines": sorted(idle - used)})
+    if web:
+        # 1.146.0 (R1-R9): Cross-server grouped summaries matching the approved fapolicyd mockup
+        w_plan = fapolicyd_workflow(hostvars_list, names) if workflow else None
+        held_set = set((h, _norm(l)) for h, l, _ in (w_plan["held"] if w_plan else []))
+        # Group Changes to approve by line (excluding held-back lines when workflow is active)
+        chg_groups = {}
+        rows_src = ([[r[0], r[1], r[2], "gets fapolicyd running"] for r in (fs.get("Why each fix") or {}).get("rows") or []]
+                    + list((rs.get("Why each change") or {}).get("rows") or []))
+        for r_row in rows_src:
+            hosts_str, line_txt, why_txt, eff_txt = r_row[0], r_row[1], r_row[2], r_row[3]
+            h_list = [x.strip() for x in str(hosts_str or "").split(",") if x.strip()]
+            if w_plan:
+                h_list = [h for h in h_list if (h, _norm(line_txt)) not in held_set]
+            if not h_list:
+                continue
+            g = chg_groups.setdefault(line_txt, {"code": line_txt, "why": why_txt, "effect": eff_txt, "hosts": []})
+            for hn in h_list:
+                if hn not in g["hosts"]:
+                    g["hosts"].append(hn)
+        if chg_groups:
+            glist = []
+            for idx_g, (line_txt, g) in enumerate(chg_groups.items(), 1):
+                glist.append({
+                    "id": "chg-%02d" % idx_g,
+                    "status": "warning",
+                    "chip": "Approve",
+                    "code": g["code"],
+                    "why": g["why"],
+                    "effect": g["effect"],
+                    "workflow": "Approve makes this when approved in fapolicyd_approved." if workflow else "",
+                    "hosts": sorted(g["hosts"]),
+                })
+            n_chg = len(glist)
+            n_chg_hosts = len(set(hn for g in glist for hn in g["hosts"]))
+            secs.append({
+                "title": "Changes to approve",
+                "status": "warning",
+                "role": "summary",
+                "primary_open": True,
+                "count": n_chg,
+                "text": "%d distinct change%s grouped by rule or trust entry; click any change to inspect why, what it does, and its servers." % (n_chg, "" if n_chg == 1 else "s"),
+                "text_more": "Approve through security change control (ISSO) before listing exact lines in fapolicyd_approved or approving the workflow gate. Run in Check mode first; any host where fapolicyd stops or a binary fails to launch is rolled back automatically.",
+                "grouped_items": glist,
+            })
+
+        # Held back for a person (grouped by rule line)
+        held_list = list(w_plan["held"]) if (w_plan and w_plan.get("held")) else []
+        if not held_list and not workflow:
+            # Also collect enforcing tightening rules / permissive: 0 -> 1 even when workflow=False
+            held_list = list(fapolicyd_workflow(hostvars_list, names).get("held") or [])
+        if held_list:
+            h_groups = {}
+            for hn, line_txt, why_txt in held_list:
+                g = h_groups.setdefault(line_txt, {"code": line_txt, "why": why_txt, "hosts": []})
+                if hn not in g["hosts"]:
+                    g["hosts"].append(hn)
+            hg_items = [{
+                "status": "low",
+                "chip": "Held back",
+                "code": g["code"],
+                "why": g["why"],
+                "hosts": sorted(g["hosts"]),
+            } for g in sorted(h_groups.values(), key=lambda x: (-len(x["hosts"]), x["code"]))]
+            secs.append({
+                "title": "Held back for a person",
+                "status": "low",
+                "role": "summary",
+                "collapsed": True,
+                "count": len(held_list),
+                "text": "%d host-level rule%s held back from automatic approval because tightening on an enforcing host requires human review." % (len(held_list), "" if len(held_list) == 1 else "s"),
+                "text_more": "Stricter rules and permissive: 0 -> 1 are never pushed by the workflow approval gate automatically. Decide per rule with the system owner and ISSO, or stage during a permissive maintenance window.",
+                "grouped_items": hg_items,
+            })
+
+        # What fapolicyd blocked (table)
+        if "What fapolicyd blocked" in rs:
+            blk_sec = dict(rs["What fapolicyd blocked"], role="summary", collapsed=True)
+            secs.append(blk_sec)
+
+        # ACT analysis cards (if ACT ran)
+        ran = [(n, dict(_get(hv, "act_triage_result"))) for n, hv in zip(names, hostvars_list)
+               if hasattr(_get(hv, "act_triage_result"), "keys") and _get(hv, "_fa_act_ran")]
+        items = _block_items(hostvars_list, names)
+        cards = act_cards([{"host": n, "act": a} for n, a in ran], items) if ran and items else None
+        if cards:
+            for cs in cards["sections"]:
+                secs.append(dict(cs, role="summary", collapsed=True))
+
+        # For a person (grouped by review item)
+        person = list((fs.get("For a person") or {}).get("lines") or []) + list((rs.get("For a person") or {}).get("lines") or [])
+        for n, hv in zip(names, hostvars_list):
+            if _get(hv, "_fa_rules_wait") is True or str(_get(hv, "_fa_rules_wait", "")).strip() == "True":
+                person.insert(0, "%s: approved trust/rule changes deferred until fapolicyd runs" % n)
+            if _get(hv, "_fa_act_skip"):
+                person.append("%s: %s" % (n, _get(hv, "_fa_act_skip")))
+        if person:
+            p_groups = {}
+            for line in person:
+                if ": " in line:
+                    hn, desc = line.split(": ", 1)
+                else:
+                    hn, desc = "", line
+                g = p_groups.setdefault(desc.strip(), {"title": desc.strip(), "hosts": []})
+                if hn.strip() and hn.strip() not in g["hosts"]:
+                    g["hosts"].append(hn.strip())
+            pg_items = [{
+                "status": "info",
+                "chip": "Review",
+                "title": g["title"],
+                "why": "Requires operator confirmation with the workload owner.",
+                "hosts": sorted(g["hosts"]),
+            } for g in sorted(p_groups.values(), key=lambda x: (-len(x["hosts"]), x["title"]))]
+            secs.append({
+                "title": "For a person",
+                "status": "info",
+                "role": "summary",
+                "collapsed": True,
+                "count": len(person),
+                "text": "%d manual operator decision%s grouped into %d item%s." % (
+                    len(person), "" if len(person) == 1 else "s", len(pg_items), "" if len(pg_items) == 1 else "s"),
+                "grouped_items": pg_items,
+            })
+
+        # Kept: needed by Ansible (grouped by rule)
+        kept_lines = list((rs.get("Kept: needed by Ansible") or {}).get("lines") or [])
+        if kept_lines:
+            k_groups = {}
+            for line in kept_lines:
+                if ": " in line:
+                    hn, rule_txt = line.split(": ", 1)
+                else:
+                    hn, rule_txt = "", line
+                g = k_groups.setdefault(rule_txt.strip(), {"code": rule_txt.strip(), "hosts": []})
+                if hn.strip() and hn.strip() not in g["hosts"]:
+                    g["hosts"].append(hn.strip())
+            kg_items = [{
+                "status": "info",
+                "chip": "Kept",
+                "code": g["code"],
+                "why": "Required for Ansible module execution; turn on pipelining = True in ansible.cfg to retire.",
+                "hosts": sorted(g["hosts"]),
+            } for g in sorted(k_groups.values(), key=lambda x: (-len(x["hosts"]), x["code"]))]
+            secs.append({
+                "title": "Kept: needed by Ansible",
+                "status": "info",
+                "role": "summary",
+                "collapsed": True,
+                "count": len(kept_lines),
+                "text": "Rules allowing Ansible remote module directories are kept so future automation jobs can run.",
+                "text_more": "Enabling pipelining = True in ansible.cfg removes temporary module files on disk so these allow rules can be retired safely.",
+                "grouped_items": kg_items,
+            })
+
+        # Trust database summary (aggregated across reached hosts — NEVER per-host)
+        tdb_buckets = {}
+        tdb_total = 0
+        tdb_warn = 0
+        for n, hv in zip(names, hostvars_list):
+            ff_h = _fix_host(n, hv)
+            fr_h = _rules_host(n, hv)
+            if ff_h.get("state") != "read" or ff_h.get("error"):
+                continue
+            tdb_total += 1
+            act_s = (fr_h.get("active") or ff_h.get("active") or "?").capitalize()
+            mode_s = "Permissive" if fr_h.get("permissive") else "Enforcing"
+            db_h = ff_h.get("db") or {}
+            cur_mb = str(db_h.get("current") or "-")
+            need_mb = db_h.get("need_mb")
+            rpm_n = int(db_h.get("rpm_files") or 0)
+            needs_resize = False
+            try:
+                if need_mb is not None and cur_mb.isdigit() and float(need_mb) > float(cur_mb):
+                    needs_resize = True
+            except (TypeError, ValueError):
+                pass
+            if needs_resize:
+                tdb_warn += 1
+                st_b = "warning"
+                st_txt = "Raise to %d MB" % max(int(float(need_mb) * 1.4), int(cur_mb) + 50)
+            elif act_s.lower() != "active" or mode_s == "Permissive":
+                st_b = "critical"
+                st_txt = "Permissive" if mode_s == "Permissive" else act_s
+            else:
+                st_b = "ok"
+                st_txt = "Healthy"
+            bkey = ("%s · %s" % (act_s, mode_s), "%s MB" % cur_mb if cur_mb != "-" else "-", st_b, st_txt)
+            bk = tdb_buckets.setdefault(bkey, {"needs": [], "rpms": [], "count": 0})
+            bk["count"] += 1
+            if need_mb is not None:
+                bk["needs"].append(int(round(float(need_mb))))
+            if rpm_n:
+                bk["rpms"].append(rpm_n)
+        if tdb_buckets:
+            tdb_rows, tdb_rs = [], []
+            for (ms_lbl, db_lbl, st_b, st_txt), bk in sorted(tdb_buckets.items(), key=lambda kv: (0 if kv[0][2] != "ok" else 1, -kv[1]["count"])):
+                if bk["needs"]:
+                    lo_m, hi_m = min(bk["needs"]), max(bk["needs"])
+                    est_m = "%d MB" % lo_m if lo_m == hi_m else "%d–%d MB" % (lo_m, hi_m)
+                else:
+                    est_m = "-"
+                if bk["rpms"]:
+                    lo_r, hi_r = min(bk["rpms"]), max(bk["rpms"])
+                    est_r = " (%dk RPM)" % round(lo_r / 1000) if lo_r == hi_r else " (%dk–%dk RPM)" % (round(lo_r / 1000), round(hi_r / 1000))
+                else:
+                    est_r = ""
+                tdb_rows.append([ms_lbl, db_lbl, est_m + est_r, bk["count"], st_txt])
+                tdb_rs.append(st_b)
+            secs.append({
+                "title": "Trust database summary",
+                "status": "warning" if tdb_warn else "ok",
+                "role": "summary",
+                "collapsed": True,
+                "count": tdb_total,
+                "text": "Cross-fleet trust DB sizing across %d reached server%s (per-server values live inside each server row above)." % (tdb_total, "" if tdb_total == 1 else "s"),
+                "columns": ["Mode & Service", "db_max_size", "Estimate range", "Servers", "Status"],
+                "kinds": ["mid", "nw", "mid", "num", "nw"],
+                "rows": tdb_rows,
+                "row_status": tdb_rs,
+            })
+
+        # Notes (role=notes, collapsed, <= 5 bullets)
+        notes_lines = [
+            "Security approval required (ISSO) before applying any line in fapolicyd_approved.",
+            "Automatic rollback restores touched trust/rules files if fapolicyd stops or a test binary fails to start.",
+            "Audit window: ausearch -m FANOTIFY -ts %s across %d inventory targets." % (since, len(names)),
+        ]
+        if "fapolicyd not installed" in rs:
+            notes_lines.extend(rs["fapolicyd not installed"].get("lines") or [])
+        secs.append({
+            "title": "Notes",
+            "status": "info",
+            "role": "notes",
+            "collapsed": True,
+            "count": len(notes_lines[:5]),
+            "lines": notes_lines[:5],
+        })
+        return report
+
     if lines:
         rows = [[r[0], r[1], r[2], "gets fapolicyd running"] for r in (fs.get("Why each fix") or {}).get("rows") or []] \
             + list((rs.get("Why each change") or {}).get("rows") or [])

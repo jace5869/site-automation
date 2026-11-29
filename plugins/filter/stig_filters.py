@@ -1678,11 +1678,196 @@ def stig_fixed_open(results, read_at="", max_rows=500):
     return {"v": 1, "read_at": str(read_at or ""), "assets": assets, "rows": rows[:cap], "more": max(0, len(rows) - cap)}
 
 
+def _group_recheck_rules(items):
+    """Group (host, record, action_meta, why_txt) pairs by rule key/id -> list of grouped_items sorted worst/commonest first."""
+    buckets = {}
+    for host, rec, meta_txt, why_txt, sev_in in items:
+        rkey = str(rec.get("key") or rec.get("v") or rec.get("ruleId") or rec.get("stigid") or "").strip()
+        rtitle = str(rec.get("title") or rkey or "").strip()
+        raw_s = str(rec.get("severity") or "").strip().lower()
+        cat = CAT.get(raw_s, raw_s.upper() if raw_s else "")
+        bk = (rkey or rtitle, cat)
+        b = buckets.setdefault(bk, {
+            "code": rkey or "-",
+            "text": rtitle,
+            "sev": sev_in,
+            "sev_ord": SEV_ORDER.get(raw_s, 3),
+            "meta": [],
+            "hosts": [],
+            "lines": [],
+        })
+        if SEV_ORDER.get(sev_in, 4) < SEV_ORDER.get(b["sev"], 4):
+            b["sev"] = sev_in
+        if meta_txt and meta_txt not in b["meta"]:
+            b["meta"].append(meta_txt)
+        h = str(host or "").strip()
+        if h and h not in b["hosts"]:
+            b["hosts"].append(h)
+        if why_txt and len(b["lines"]) < 3 and why_txt not in b["lines"]:
+            b["lines"].append("%s: %s" % (h, why_txt) if h else why_txt)
+    out = []
+    for (_, cat), b in sorted(buckets.items(), key=lambda kv: (kv[1]["sev_ord"], -len(kv[1]["hosts"]), kv[0][0])):
+        meta_parts = [p for p in ([cat] if cat else []) + b["meta"][:2] if p]
+        out.append({
+            "code": b["code"],
+            "text": b["text"],
+            "meta": " · ".join(meta_parts),
+            "count": len(b["hosts"]),
+            "hosts": b["hosts"],
+            "severity": b["sev"],
+            "lines": b["lines"],
+        })
+    return out
+
+
+def stig_recheck_web_sections(results, plan=None, protected=None, answer_files=None, list_max=200):
+    """1.146.0 (R1-R9): Cross-server rule-grouped summary sections for STIG recheck web reports.
+    All per-host detail lives inside expandable Servers rows (stig_recheck_server_view); sections below
+    group findings by STIG rule with host counts and collapse secondary/notes groups."""
+    results = [r for r in (results or []) if isinstance(r, dict)]
+    new = [c for c in results if c.get("create") and c.get("scanned")]
+    old = [c for c in results if not (c.get("create") and c.get("scanned"))]
+    cap = max(1, int(list_max or 200))
+
+    # Build Reviews to write pairs (from explicit plan when provided, else non-protected fixed/now_na/answered/carried)
+    tw_pairs = []
+    if plan is not None:
+        for p in plan or []:
+            if not isinstance(p, dict) or p.get("kind") == "create":
+                continue
+            was_r = SM_WORD.get((p.get("was") or {}).get("result"), "no review") if isinstance(p.get("was"), dict) and (p.get("was") or {}).get("result") else "no review"
+            to_r = "Open - refreshed" if p.get("kind") == "refresh" else SM_WORD.get(p.get("result"), p.get("result") or "")
+            sev = "warning" if p.get("result") == "fail" and str(p.get("severity") or "").lower() in ("high", "critical") else "info"
+            rec = {"key": p.get("v") or p.get("ruleId"), "title": p.get("title"), "severity": p.get("severity")}
+            tw_pairs.append((p.get("host") or p.get("label") or "", rec, "%s -> %s" % (was_r, to_r), "", sev))
+    else:
+        for c in old:
+            h = c.get("host") or _who(c)
+            for k, word in (("fixed", "-> Not a Finding"), ("now_na", "-> Not Applicable")):
+                for r in c.get(k) or []:
+                    if not r.get("sm_protect"):
+                        tw_pairs.append((h, r, word, "", "info"))
+            for k in ("answered", "carried"):
+                for r in c.get(k) or []:
+                    if not r.get("sm_protect"):
+                        now = r.get("now") or ""
+                        tw_pairs.append((h, r, "answered " + SM_WORD.get(now, now), "", "warning" if now == "fail" else "info"))
+
+    so_pairs, pn_pairs, pr_pairs, pe_pairs, he_pairs, bh_pairs = [], [], [], [], [], []
+    for c in old:
+        h = c.get("host") or _who(c)
+        for r in c.get("still_open") or []:
+            det = _details_short(r)
+            sev = r.get("level") or ("critical" if r.get("severity") == "high" else "warning")
+            so_pairs.append((h, r, "Open · still fails", det, sev))
+            if r.get("sm_protect") and protected is None:
+                pr_pairs.append((h, r, r["sm_protect"], det, "info"))
+        for k, lbl in (("fixed", "Not a Finding"), ("now_na", "Not Applicable")):
+            for r in c.get(k) or []:
+                pn_pairs.append((h, r, lbl, "", "info"))
+                if r.get("sm_protect") and protected is None:
+                    pr_pairs.append((h, r, r["sm_protect"], "", "info"))
+        for k in ("answered", "carried"):
+            for r in c.get(k) or []:
+                if r.get("sm_protect") and protected is None:
+                    pr_pairs.append((h, r, r["sm_protect"], "", "info"))
+        for r in c.get("person") or []:
+            pe_pairs.append((h, r, "set by person · scan fails", _details_short(r), "warning"))
+        for r in c.get("held") or []:
+            he_pairs.append((h, r, "scan STIG older", r.get("no_answer") or "", "unknown"))
+        for r in c.get("by_hand") or []:
+            bh_pairs.append((h, r, "manual review", r.get("no_answer") or "", "info"))
+
+    if protected is not None:
+        for p in protected or []:
+            if not isinstance(p, dict) or not p.get("protected"):
+                continue
+            rec = {"key": p.get("v") or p.get("ruleId"), "title": p.get("title"), "severity": p.get("severity")}
+            pr_pairs.append((p.get("host") or p.get("label") or "", rec, str(p["protected"]), "", "info"))
+
+    sections = []
+    primary_open = False
+
+    def _add_grp(title, pairs, status, text, text_more="", allow_open=False):
+        nonlocal primary_open
+        if not pairs:
+            return
+        g = _group_recheck_rules(pairs)[:cap]
+        is_open = bool(allow_open and not primary_open)
+        if is_open:
+            primary_open = True
+        sec = {
+            "title": title, "status": status, "role": "summary", "collapsed": not is_open,
+            "count": len(g), "grouped_items": g, "text": text,
+        }
+        if text_more:
+            sec["text_more"] = text_more
+        sections.append(sec)
+
+    _add_grp("Reviews to write by rule", tw_pairs, "info",
+             "Reviews queued in STIG Manager once approved (%d rule-host changes across servers)." % len(tw_pairs),
+             allow_open=True)
+    _add_grp("Still open by rule", so_pairs,
+             "critical" if any(x[4] == "critical" for x in so_pairs) else "warning",
+             "Open in STIG Manager and still failing on one or more hosts.",
+             allow_open=True)
+    _add_grp("Passes now by rule", pn_pairs, "ok",
+             "Hosts now pass or mark Not Applicable; queued for STIG Manager update.")
+    _add_grp("Protected — left as they are", pr_pairs, "info",
+             "Protected reviews (POA&M, RA, Accepted, or attachments) never overwritten by recheck.")
+    _add_grp("Set by a person — scan says Open", pe_pairs, "warning",
+             "Manually marked Not a Finding/N/A after an earlier write, while scans still fail.")
+    _add_grp("Held back — scan STIG older", he_pairs, "warning",
+             "Evaluate-STIG ran an older STIG revision than STIG Manager.")
+    _add_grp("Manual review", bh_pairs, "info",
+             "Rules requiring a manual check or an answer file.")
+
+    if new:
+        twice = _new_twice(new)
+        rows = []
+        for c in sorted(new, key=_who):
+            n = _new_counts(c)
+            nc = c.get("create") or {}
+            both = twice.get((str(nc.get("collectionId", "")), (nc.get("name") or "").lower()))
+            rows.append([_who(c), nc.get("name", "") + (" - duplicate asset name" if both else ""),
+                         nc.get("fqdn", "") or "-", nc.get("collection", ""),
+                         "%s %s" % (nc.get("benchmark", ""), nc.get("revision", "")),
+                         str(n["pass"]), str(n["fail"]), str(n["notapplicable"])])
+        sections.append({
+            "title": "New STIG Manager assets to create", "status": "info", "role": "summary", "collapsed": True,
+            "columns": ["Host", "Asset name", "FQDN", "Collection", "STIG", "Not a Finding", "Open", "Not Applicable"],
+            "rows": rows, "row_status": ["info"] * len(rows),
+            "text": "Hosts with no asset in STIG Manager yet; approval creates these assets before writing reviews.",
+        })
+
+    if not sections:
+        sections.append({
+            "title": "Nothing to update in STIG Manager", "status": "ok", "role": "summary", "collapsed": False,
+            "lines": ["Every checked rule matches STIG Manager; no reviews need updating."],
+        })
+
+    not_done = [c for c in results if not c.get("scanned") and not c.get("nothing")]
+    notes_lines = [
+        "Only rules currently Open or Not Reviewed in STIG Manager were rechecked.",
+        "This report never modifies STIG Manager; approved updates run separately.",
+        "Expand any server row above for per-host Still open, Reviews to write, Passes now, Protected rules, and answer files.",
+    ]
+    if not_done:
+        notes_lines.append("%d host-checklist check(s) were not rechecked; inspect Why and What to do in their server row." % len(not_done))
+    sections.append({"title": "Notes", "status": "info", "role": "notes", "collapsed": True, "lines": notes_lines})
+
+    head = recheck_headline(results)
+    sections[0].update(
+        top=True, start_here=[], headline=head["text"], headline_status=head["status"], summary_only=True,
+    )
+    return sections
+
+
 class FilterModule(object):
     def filters(self):
         return {"stig_compare": stig_compare, "stig_report_sections": stig_report_sections, "stig_lines": stig_lines,
                 "stig_findings": stig_findings, "stig_recheck_vulns": stig_recheck_vulns, "stig_only_rules": stig_only_rules, "stig_only_sm": stig_only_sm, "stig_recheck": stig_recheck,
-                "stig_recheck_sections": stig_recheck_sections, "stig_recheck_lines": stig_recheck_lines,
+                "stig_recheck_sections": stig_recheck_sections, "stig_recheck_web_sections": stig_recheck_web_sections, "stig_recheck_lines": stig_recheck_lines,
                 "stig_update_plan": stig_update_plan, "stig_update_sections": stig_update_sections,
                 "stig_update_protected": stig_update_protected, "stig_update_protected_section": stig_update_protected_section, "stig_update_lines": stig_update_lines,
                 "stig_update_item_lines": stig_update_item_lines,

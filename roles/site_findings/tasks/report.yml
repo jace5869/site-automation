@@ -249,8 +249,11 @@
       {%-   endfor -%}
       {%-   set out = {'enabled': true, 'health': health, 'capped': capped, 'zone': report_time_zone | default(''),
                        'max_per_kind': site_findings_max_per_kind | default(50) | int} -%}
-      {%-   if stig_res and stig_res[0].drift is defined -%}
+      {%-   if stig_res and (stig_res[0].drift is defined or stig_res[0].still_open is defined or stig_res[0].fixed is defined or stig_res[0].answered is defined or stig_res[0].now_na is defined) -%}
       {%-     set _ = out.update({'stig_results': stig_res, 'stig_texts': _stig_texts | default({}),
+                                  'stig_update_plan': _stig_update_plan | default(none),
+                                  'stig_protected': _stig_protected | default(none),
+                                  'stig_answer_files': _stig_af | default({}),
                                   'severity_map': check_stig_severity | default({}),
                                   'disagree_severity': check_stig_disagree_severity | default('low'),
                                   'portal_url': report_portal_url | default('')}) -%}

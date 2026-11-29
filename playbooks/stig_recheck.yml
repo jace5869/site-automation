@@ -194,6 +194,14 @@
         approval_summary_items: "{{ _stig_update_plan | stig_ckl_approval_items }}"
       when: check_stig_update_workflow | default(false) | bool and _stig_update_plan | length > 0
 
+    - name: The web sections for the report website (rule-grouped summaries + Notes)
+      ansible.builtin.set_fact:
+        site_report_web_sections: >-
+          {{ ansible_play_hosts | map('extract', hostvars) | selectattr('check_stig_results', 'defined')
+             | map(attribute='check_stig_results') | flatten(levels=1)
+             | stig_recheck_web_sections(_stig_update_plan | default(none), _stig_protected | default(none), _stig_af | default({}), check_stig_list_max | default(200) | int) }}
+      run_once: true
+
     # 1.73.0 (check_stig_rule_texts): each rule the tables above list, with DISA's check text and fix text - from STIG
     # Manager (read-only, once per STIG revision) or Evaluate-STIG's checklist (roles/check_stig/tasks/texts.yml)
     - name: Each listed rule's check text and fix text (check_stig_rule_texts)

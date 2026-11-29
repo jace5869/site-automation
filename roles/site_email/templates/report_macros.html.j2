@@ -96,5 +96,40 @@
 {%- for key in (['rows', 'servers', 'rollup_hosts', 'cards', 'passed', 'groups', 'causes', 'issues', 'glance', 'tiles', 'lines'] if has_servers else ['rows']) -%}
 {%- if not count.value and s[key] | default([]) -%}{%- set count.value = s[key] | length -%}{%- endif -%}
 {%- endfor -%}
-{{ count.value or (r.teams.hosts | default({}) | length if has_servers and s.team_view | default(false) and r.teams is defined else 0) }}
+{%- if not count.value and s.grouped_items | default([]) -%}
+{%- set gsum = namespace(n=0) -%}
+{%- for g in s.grouped_items -%}{%- set gsum.n = gsum.n + ([1, g.hosts | default([]) | length] | max) -%}{%- endfor -%}
+{%- set count.value = gsum.n -%}
+{%- endif -%}
+{{ count.value or (r.teams.hosts | default({}) | length if has_servers and s.team_view | default(false) and r.teams is defined else (1 if (s.text | default('') or s.note | default('')) else 0)) }}
+{%- endmacro -%}
+{%- macro email_section_extra(s, border_col, head_bg, text_col, muted_col) -%}
+{%- if s.text_more | default('') %}
+<details style="margin:4px 0 8px 0;font-size:13px;color:{{ muted_col }};"><summary style="cursor:pointer;font-weight:600;color:#0f6b4f;">&#9656; details</summary><div style="padding:4px 0 4px 10px;border-left:2px solid {{ border_col }};margin-top:4px;color:{{ text_col }};">{{ s.text_more | e }}</div></details>
+{%- endif %}
+{%- if s.grouped_items | default([]) %}
+<table width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;border:1px solid {{ border_col }};font-size:13px;margin:6px 0 8px 0;">
+<tr><th align="left" style="background:{{ head_bg }};color:#111827;padding:6px 8px;border:1px solid {{ border_col }};font-weight:bold;">Item</th><th align="left" style="background:{{ head_bg }};color:#111827;padding:6px 8px;border:1px solid {{ border_col }};font-weight:bold;">Details</th><th align="left" style="background:{{ head_bg }};color:#111827;padding:6px 8px;border:1px solid {{ border_col }};font-weight:bold;">Servers</th></tr>
+{%- for g in s.grouped_items %}
+{%- set ghosts = g.hosts | default([]) %}
+<tr style="background:{{ '#ffffff' if loop.index is odd else '#f9fafb' }};">
+<td style="padding:5px 8px;border:1px solid {{ border_col }};vertical-align:top;font-family:Consolas,monospace;font-size:12px;">{{ (g.code or g.title or '') | e }}</td>
+<td style="padding:5px 8px;border:1px solid {{ border_col }};vertical-align:top;color:{{ text_col }};">{{ [g.why | default(''), g.effect | default('')] | select | join(' — ') | e }}</td>
+<td style="padding:5px 8px;border:1px solid {{ border_col }};vertical-align:top;color:{{ muted_col }};">{{ ghosts | length }} ({% for gh in ghosts[:5] %}{{ ', ' if not loop.first else '' }}{{ (gh.host if gh is mapping else gh) | e }}{% endfor %}{% if ghosts | length > 5 %}, +{{ ghosts | length - 5 }} more{% endif %})</td>
+</tr>
+{%- endfor %}
+</table>
+{%- endif %}
+{%- if s.server_view | default(false) and s.servers | default([]) and not s.rows | default([]) %}
+<table width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;border:1px solid {{ border_col }};font-size:13px;margin:6px 0 8px 0;">
+<tr><th align="left" style="background:{{ head_bg }};color:#111827;padding:6px 8px;border:1px solid {{ border_col }};font-weight:bold;">Server</th><th align="left" style="background:{{ head_bg }};color:#111827;padding:6px 8px;border:1px solid {{ border_col }};font-weight:bold;">Status</th><th align="left" style="background:{{ head_bg }};color:#111827;padding:6px 8px;border:1px solid {{ border_col }};font-weight:bold;">Summary</th></tr>
+{%- for srv in s.servers %}
+<tr style="background:{{ '#ffffff' if loop.index is odd else '#f9fafb' }};">
+<td style="padding:5px 8px;border:1px solid {{ border_col }};vertical-align:top;">{{ srv.host | e }}</td>
+<td style="padding:5px 8px;border:1px solid {{ border_col }};vertical-align:top;">{{ srv.status_label | default(srv.status) | e }}</td>
+<td style="padding:5px 8px;border:1px solid {{ border_col }};vertical-align:top;">{{ srv.worst | default('') | e }}</td>
+</tr>
+{%- endfor %}
+</table>
+{%- endif %}
 {%- endmacro -%}

@@ -41,7 +41,7 @@
       }
       table.addEventListener('click',function(event){
         var row=event.target.closest('tr[data-sev]');
-        if(!row)return;
+        if(!row||row.getAttribute('data-expandable')==='0')return;
         if(event.target.closest('.xb')){
           setTimeout(function(){
             var xr=row._x||row.nextElementSibling;
@@ -59,7 +59,7 @@
           button.addEventListener('click',function(){
             var open=button.classList.contains('srv-exp');
             if(open){table._open=true;expand();api.rowsChanged()}
-            rows().forEach(function(row){if(!open||!row.hidden)toggle(row,open)});
+            rows().forEach(function(row){if(row.getAttribute('data-expandable')!=='0'&&(!open||!row.hidden))toggle(row,open)});
           });
         });
         function nodeText(node){return typeof node==='string'?node:node.slice(1).map(nodeText).join('')}
@@ -223,6 +223,23 @@
           var open=btn.classList.contains('srv-chrome-exp');
           toList(document.querySelectorAll('details.sec')).forEach(function(d){d.open=open});
         });
+      });
+    });
+    /* Host pills inside grouped summaries jump to and open that server row */
+    toList(document.querySelectorAll('.host-pill[data-jump-host]')).forEach(function(a){
+      a.addEventListener('click',function(ev){
+        var href=a.getAttribute('href')||'';
+        if(!href||href.charAt(0)!=='#')return;
+        var target=document.getElementById(href.slice(1));
+        if(!target)return;
+        ev.preventDefault();
+        var sec=target.closest('details.srv-sec');
+        if(sec)sec.open=true;
+        var tbl=target.closest('table.srv-tbl');
+        if(tbl&&tbl._expand)tbl._expand();
+        var xb=target.querySelector('.xb');
+        if(xb&&xb.getAttribute('aria-expanded')!=='true')xb.click();
+        target.scrollIntoView({block:'center'});
       });
     });
   }

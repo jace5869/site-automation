@@ -1961,7 +1961,7 @@ _CELL_SOFT = re.compile(r"(?<=[_./\\,-])(?=[^\s_./\\,-])")
 
 
 _TIDY_CONTENT = ("rows", "lines", "text", "cards", "board", "squares", "matrix", "timeline", "heat", "outage", "details", "groups", "tiles", "glance",
-                 "buttons", "links", "sparks", "actions", "passed", "rule_texts", "cell_links",
+                 "buttons", "links", "sparks", "actions", "passed", "rule_texts", "cell_links", "grouped_items",
                  "team_view",              # 1.86.0 review: the team view has no rows of its own - an all-clear run keeps it
                  "server_view",            # 1.139.0: the server-first view (report_servers.html.j2)
                  "cert_rollup",            # 1.139.0: certificate host rollup (report_servers.html.j2)
@@ -2039,15 +2039,151 @@ def _humanize(sec, raw_keys=False):
 
 _PROSE_COLUMNS = ("why", "reason", "reasons", "note", "notes", "explanation", "comment", "comments", "advice", "what to do", "next step")
 _NOT_A_TABLE = ("cards", "matrix", "board", "squares", "timeline", "heat", "outage", "details", "groups", "glance", "tiles", "passed",
-                "server_view", "cert_rollup", "chrome_view")
+                "grouped_items", "server_view", "cert_rollup", "chrome_view")
+
+_NOTES_TITLES = {
+    "notes", "checked, nothing found", "act", "how this was read", "how it was read",
+    "how this was made", "how the scorecard counts", "how the suggestions are worked out",
+    "before you resize", "what was read", "read", "where", "fapolicyd not installed",
+    "your question", "the question, as the job read it", "domains not read",
+    "clusters not read", "not read", "scope & safety", "act off",
+}
+_PER_HOST_DROP_TITLES = {
+    "the hosts", "the trust database", "not read", "approve makes these",
+    "did not report",
+}
+_HOST_PREFIX_RE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9_.-]{1,80})(?::|\s+-)\s+(.+)$")
 
 
 def _sentences(text):
     return [x for x in re.split(r"(?<=[.!?])\s+", str(text).strip()) if x]
 
 
+def _split_lead_text(text, limit=158):
+    """1.146.0 (R6): Keep lead prose <= 160 chars on a single line; put overflow in text_more."""
+    clean = re.sub(r"\s+", " ", str(text or "")).strip()
+    if len(clean) <= 160:
+        return clean, ""
+    sents = _sentences(clean)
+    if sents and 20 <= len(sents[0]) <= 160:
+        lead = sents[0]
+        rest = " ".join(sents[1:]).strip()
+        if rest:
+            return lead, rest
+    cut = clean[:limit - 3]
+    for sep in (". ", "; ", ": ", " - ", " "):
+        idx = cut.rfind(sep)
+        if idx >= 40:
+            lead = cut[:idx].rstrip(" ;:-") + "..."
+            return lead, clean
+    return cut + "...", clean
+
+
+def _lines_to_grouped_or_table(lines, status="info", host_ids=None):
+    """1.146.0 (R2, R5): Convert >5 lines or host-prefixed lines into grouped_items or a table."""
+    clean = [re.sub(r"\s+", " ", str(x or "")).strip() for x in (lines or []) if str(x or "").strip()]
+    if not clean:
+        return {}
+    host_ids = host_ids or {}
+    parsed = []
+    for ln in clean:
+        m = _HOST_PREFIX_RE.match(ln)
+        if m and ("." in m.group(1) or any(ch.isdigit() for ch in m.group(1)) or m.group(1).lower() in host_ids):
+            parsed.append((m.group(1), m.group(2).strip()))
+        else:
+            parsed.append((None, ln))
+    prefixed = [p for p in parsed if p[0]]
+    if len(prefixed) * 2 >= len(clean):
+        # Group by identical detail when repeated across hosts
+        by_detail = {}
+        for h, det in parsed:
+            key = det if h else h or det
+            grp = by_detail.setdefault(det, [])
+            if h and h not in grp:
+                grp.append(h)
+        if len(by_detail) < len(clean) or any(len(hs) > 1 for hs in by_detail.values()):
+            gitems = []
+            for det, hs in by_detail.items():
+                gitems.append({
+                    "title": det,
+                    "status": status if status in ("critical", "warning", "low", "info", "ok", "unknown") else "info",
+                    "hosts": hs,
+                    "host_links": [host_ids.get(h, "") for h in hs],
+                })
+            return {"grouped_items": gitems}
+        return {
+            "columns": ["Server", "Detail"],
+            "kinds": ["wrap", "long"],
+            "rows": [[h or "-", det] for h, det in parsed],
+        }
+    if any(": " in ln and len(ln.split(": ", 1)[0]) <= 40 for ln in clean):
+        rows = []
+        for ln in clean:
+            if ": " in ln and len(ln.split(": ", 1)[0]) <= 40:
+                a, b = ln.split(": ", 1)
+                rows.append([a.strip(), b.strip()])
+            else:
+                rows.append(["-", ln])
+        return {"columns": ["Item", "Detail"], "kinds": ["mid", "long"], "rows": rows}
+    return {
+        "columns": ["#", "Item"],
+        "kinds": ["num", "long"],
+        "rows": [[i + 1, ln] for i, ln in enumerate(clean)],
+    }
+
+
+def _section_role(sec):
+    """1.146.0 (R1): Classify section into servers | summary | notes."""
+    if not isinstance(sec, dict):
+        return "summary"
+    if sec.get("server_view") or sec.get("cert_rollup") or sec.get("chrome_view") or sec.get("team_view"):
+        return "servers"
+    role = str(sec.get("role") or "").strip().lower()
+    if role in ("servers", "summary", "notes"):
+        return role
+    if sec.get("kind") == "raw_events":
+        return "notes"
+    tl = str(sec.get("title") or "").strip().lower()
+    if tl in _NOTES_TITLES or tl.startswith(("notes", "how this was", "how it was", "checked, nothing")):
+        return "notes"
+    return "summary"
+
+
+def _section_count_val(sec):
+    """1.146.0 (R4): Compute integer badge count for a section summary heading."""
+    if not isinstance(sec, dict):
+        return 0
+    if sec.get("count") is not None:
+        try:
+            return int(sec["count"])
+        except (TypeError, ValueError):
+            pass
+    if sec.get("issue_count") is not None:
+        try:
+            return int(sec["issue_count"])
+        except (TypeError, ValueError):
+            pass
+    for key in ("grouped_items", "rows", "servers", "rollup_hosts", "cards", "causes", "groups", "passed", "lines", "tiles", "glance"):
+        val = sec.get(key)
+        if isinstance(val, list) and val:
+            if key == "grouped_items":
+                # Count total host occurrences if host lists exist, else item count
+                total = sum(max(1, len(g.get("hosts") or [])) for g in val if isinstance(g, dict))
+                return total or len(val)
+            return len(val)
+    if isinstance(sec.get("matrix"), dict) and sec["matrix"].get("rows"):
+        return len(sec["matrix"]["rows"])
+    for key in ("timeline", "heat", "board", "squares"):
+        val = sec.get(key)
+        if isinstance(val, (list, dict)) and val:
+            return len(val)
+    if sec.get("text") or sec.get("note"):
+        return 1
+    return 0
+
+
 def _tidy_table(sec):
-    """A section with a table: results first, so its description goes under the table as a muted note (the first two sentences; the rest behind More), and a
+    """A section with a table: results first, so its description goes under the table as a muted note (the first sentence <= 160 chars; the rest behind details), and a
     sentence that three or more rows repeat in a text column is said once in that note, not in every row."""
     rows = sec.get("rows")
     if not rows or any(sec.get(k) for k in _NOT_A_TABLE):
@@ -2080,32 +2216,202 @@ def _tidy_table(sec):
                 rows = new
                 shared += sorted(drop, key=lambda x: -count[x])
         out["rows"] = rows
-    sents = _sentences(sec["text"]) if sec.get("text") else []
-    if sec.get("text"):
+    extra = ("Said once, for the rows it applies to: " + "; ".join(shared) + ".") if shared else ""
+    raw_text = str(sec.get("text") or "").strip()
+    if raw_text:
         out["text"] = ""
-    extra = ["Said once, for the rows it applies to: " + "; ".join(shared) + "."] if shared else []
-    out["note"] = " ".join(sents[:2])
-    more = sents[2:] + extra
-    if not sents:
-        out["note"], more = " ".join(extra), []
-    out["note_more"] = " ".join(more)
+    combined = (raw_text + (" " + extra if extra else "")).strip()
+    if combined:
+        lead, more = _split_lead_text(combined)
+        out["note"] = lead
+        prev_more = str(out.get("note_more") or "").strip()
+        out["note_more"] = (" ".join(x for x in (more, prev_more) if x)).strip()
+    elif out.get("note"):
+        lead, more = _split_lead_text(out["note"])
+        out["note"] = lead
+        prev_more = str(out.get("note_more") or "").strip()
+        out["note_more"] = (" ".join(x for x in (more, prev_more) if x)).strip()
     return out
 
 
-def report_tidy(report, notes=True, raw_keys=False):
-    """1.76.5, look only: a section with no rows and nothing to say is left off, and the sections that only say 'None.' (all clear) become one last section,
-    'Checked, nothing found', with their titles - so the first screen is the findings. Sections with a status of warning or critical, or with anything
-    in them, stay as they are. -> the report with its sections tidied (a copy; the report itself is not changed). notes false (the ops look, which has its own two-line description and Explore): the descriptions stay where they are."""
+def _sync_r9_hosts(sections):
+    """1.146.0 (R9): No server row may say OK/no findings while any section lists an item for that host."""
+    sv = next((s for s in sections if isinstance(s, dict) and s.get("server_view") and isinstance(s.get("servers"), list)), None)
+    if not sv or sv.get("cert_rollup") or sv.get("chrome_view"):
+        return
+    sv_servers = sv["servers"]
+    host_lookup = {}
+    short_counts = {}
+    for idx, srv in enumerate(sv_servers):
+        h = str(srv.get("host") or "").strip()
+        if not h:
+            continue
+        hl = h.lower()
+        host_lookup[hl] = idx
+        sh = hl.split(".", 1)[0]
+        short_counts[sh] = short_counts.get(sh, 0) + 1
+    for idx, srv in enumerate(sv_servers):
+        hl = str(srv.get("host") or "").strip().lower()
+        sh = hl.split(".", 1)[0]
+        if sh and short_counts.get(sh) == 1 and sh not in host_lookup:
+            host_lookup[sh] = idx
+
+    ok_indices = {i for i, srv in enumerate(sv_servers) if srv.get("status") == "ok"}
+    if not ok_indices:
+        return
+
+    hits = {}  # idx -> list of (sec_title, sec_status, item_text)
+    sev_rank = {"critical": 0, "warning": 1, "unknown": 2, "low": 3, "info": 4, "ok": 5}
+    for sec in sections:
+        if not isinstance(sec, dict) or sec is sv or sec.get("server_view") or sec.get("cert_rollup") or sec.get("chrome_view"):
+            continue
+        title = str(sec.get("title") or "").strip()
+        tl = title.lower()
+        if tl in ("checked, nothing found", "notes", "healthy") or tl.startswith("healthy ("):
+            continue
+        sec_st = str(sec.get("status") or "info").lower()
+        if sec_st not in sev_rank:
+            sec_st = "info"
+        # Scan rows
+        rs_list = sec.get("row_status") or []
+        for ri, row in enumerate(sec.get("rows") or []):
+            rst = str(rs_list[ri] if ri < len(rs_list) else sec_st).lower()
+            if rst == "ok":
+                continue
+            for cell in row:
+                cl = str(cell or "").strip().lower()
+                if cl in host_lookup and host_lookup[cl] in ok_indices:
+                    idx = host_lookup[cl]
+                    txt = " · ".join(str(x or "").strip() for x in row if str(x or "").strip() and str(x or "").strip().lower() != cl)[:180]
+                    hits.setdefault(idx, []).append((title, rst if rst in sev_rank else sec_st, txt or title))
+                    break
+        # Scan grouped_items
+        for gi in sec.get("grouped_items") or []:
+            if not isinstance(gi, dict):
+                continue
+            gst = str(gi.get("status") or sec_st).lower()
+            if gst == "ok":
+                continue
+            for gh in gi.get("hosts") or []:
+                gl = str(gh or "").strip().lower()
+                if gl in host_lookup and host_lookup[gl] in ok_indices:
+                    idx = host_lookup[gl]
+                    hits.setdefault(idx, []).append((title, gst if gst in sev_rank else sec_st, str(gi.get("title") or title)[:180]))
+        # Scan lines
+        for ln in sec.get("lines") or []:
+            m = _HOST_PREFIX_RE.match(str(ln or "").strip())
+            if m and m.group(1).lower() in host_lookup and host_lookup[m.group(1).lower()] in ok_indices:
+                idx = host_lookup[m.group(1).lower()]
+                hits.setdefault(idx, []).append((title, sec_st, m.group(2).strip()[:180]))
+        # Scan cards
+        for c in sec.get("cards") or []:
+            if not isinstance(c, dict):
+                continue
+            cst = str(c.get("status") or sec_st).lower()
+            if cst == "ok":
+                continue
+            subj = str(c.get("subject") or "").strip()
+            for tok in re.split(r"[\s,;]+", subj):
+                tlk = tok.lower()
+                if tlk in host_lookup and host_lookup[tlk] in ok_indices:
+                    idx = host_lookup[tlk]
+                    hits.setdefault(idx, []).append((title, cst if cst in sev_rank else sec_st, str(c.get("title") or subj)[:180]))
+                    break
+
+    if not hits:
+        return
+    sv_mod = server_view_module()
+    changed_count = False
+    for idx, item_list in hits.items():
+        srv = sv_servers[idx]
+        worst_st = min((st for _, st, _ in item_list), key=lambda x: sev_rank.get(x, 4))
+        if worst_st == "ok":
+            worst_st = "info"
+        by_sec = {}
+        for stitle, st, itxt in item_list:
+            by_sec.setdefault(stitle, []).append((st, itxt))
+        subs = list(srv.get("subs") or [])
+        for stitle, entries in by_sec.items():
+            subs.append({
+                "title": stitle,
+                "count": len(entries),
+                "items": [{"severity": est, "chip": sv_mod.STATUS_LABELS.get(est, est.capitalize()), "title": itxt} for est, itxt in entries[:25]],
+            })
+        srv["subs"] = subs
+        srv["expandable"] = True
+        srv["status"] = worst_st
+        srv["status_label"] = "Notes only" if worst_st == "low" else ("Info" if worst_st == "info" else sv_mod.STATUS_LABELS.get(worst_st, worst_st.capitalize()))
+        srv["worst"] = "; ".join("%d %s" % (len(v), k) for k, v in list(by_sec.items())[:2])
+        if idx < len(sv.get("rows") or []):
+            sv["rows"][idx][2] = srv["status_label"]
+            sv["rows"][idx][-2] = srv["worst"]
+        if idx < len(sv.get("row_status") or []):
+            sv["row_status"][idx] = worst_st
+        if idx < len(sv.get("row_tags") or []):
+            tg = sv["row_tags"][idx].setdefault("data", {})
+            tg["sev"] = worst_st
+            tg["expandable"] = "1"
+        if idx < len(sv.get("details") or []):
+            sv["details"][idx]["status"] = worst_st
+            sv["details"][idx]["status_label"] = srv["status_label"]
+            sv["details"][idx]["expandable"] = True
+            sv["details"][idx]["subs"] = subs
+        changed_count = True
+
+    if changed_count:
+        # Resync counts & tiles so At a glance matches tr[data-sev] (R7)
+        clear_n = sum(1 for s in sv_servers if s.get("status") == "ok")
+        crit_n = sum(1 for s in sv_servers if s.get("status") == "critical")
+        warn_n = sum(1 for s in sv_servers if s.get("status") == "warning")
+        low_n = sum(1 for s in sv_servers if s.get("status") == "low")
+        info_n = sum(1 for s in sv_servers if s.get("status") == "info")
+        if isinstance(sv.get("counts"), dict):
+            sv["counts"]["clear"] = clear_n
+            sv["counts"]["healthy"] = clear_n
+            sv["counts"]["critical_hosts"] = crit_n
+            sv["counts"]["warning_hosts"] = warn_n
+            sv["counts"]["low_hosts"] = low_n
+            sv["counts"]["info_hosts"] = info_n
+        for t in sv.get("tiles") or []:
+            lbl = str(t.get("label") or "").lower()
+            if lbl == "clear servers":
+                t["value"] = clear_n
+            elif lbl == "critical servers":
+                t["value"] = crit_n
+
+
+def report_tidy(report, notes=True, raw_keys=False, rules=None):
+    """1.76.5 / 1.146.0: Enforce report layout & behaviour rules (R1-R9) on a copy of report."""
     if not isinstance(report, dict) or not isinstance(report.get("sections"), list):
         return report
-    if any(s.get("kind") == "raw_events" for s in report["sections"] if isinstance(s, dict)):
-        # The four review parts, including empty ones, and the final raw record have fixed places.
-        sections = [s for s in report["sections"] if s.get("kind") != "raw_events"]
-        return dict(report, sections=sections + [s for s in report["sections"] if s.get("kind") == "raw_events"])
+    enforce_rules = bool(notes) if rules is None else bool(rules)
+    is_raw_review = any(s.get("kind") == "raw_events" for s in report["sections"] if isinstance(s, dict))
+    raw_sections = [s for s in report["sections"] if isinstance(s, dict) and s.get("kind") == "raw_events"]
+    base_sections = [s for s in report["sections"] if not (isinstance(s, dict) and s.get("kind") == "raw_events")] if is_raw_review else list(report["sections"])
+
+    has_sv = any(isinstance(s, dict) and (s.get("server_view") or s.get("cert_rollup") or s.get("chrome_view")) for s in base_sections)
+    sv_sec = next((s for s in base_sections if isinstance(s, dict) and s.get("server_view") and isinstance(s.get("servers"), list)), None)
+    host_ids = (sv_sec.get("host_ids") or {}) if sv_sec else {}
+    if sv_sec and not host_ids:
+        host_ids = {}
+        for i, s in enumerate(sv_sec["servers"]):
+            h = str(s.get("host") or "")
+            if h:
+                host_ids[h] = "#srv-%d" % i
+                host_ids[h.lower()] = "#srv-%d" % i
+    elif host_ids:
+        host_ids = dict(host_ids)
+        for h, v in list(host_ids.items()):
+            host_ids.setdefault(h.lower(), v)
+
     keep, clear = [], []
-    for sec in report["sections"]:
+    for sec in base_sections:
         if not isinstance(sec, dict):
             keep.append(sec)
+            continue
+        tl = str(sec.get("title") or "").strip().lower()
+        # R2: Drop redundant per-host dump sections when server_view is active
+        if has_sv and sv_sec and (tl in _PER_HOST_DROP_TITLES or tl.startswith("healthy (") or tl.endswith(": fapolicyd's journal")):
             continue
         if sec.get("kind") in ("by_kind", "story", "review_chart", "noc") or sec.get("rows") or any(sec.get(k) for k in _TIDY_CONTENT if k not in ("rows", "lines", "text")):
             keep.append(sec)
@@ -2113,23 +2419,182 @@ def report_tidy(report, notes=True, raw_keys=False):
         said = [str(x).strip() for x in (sec.get("lines") or [])] + ([str(sec["text"]).strip()] if sec.get("text") else [])
         said = [x for x in said if x]
         if not said:
-            if sec.get("columns") and sec.get("status") in (None, "", "ok"):       # a table with no row: all clear, said once
+            if sec.get("columns") and sec.get("status") in (None, "", "ok"):
                 clear.append(sec)
-            elif not sec.get("columns") and sec.get("status") in (None, "", "ok"):    # a heading with nothing under it
+            elif not sec.get("columns") and sec.get("status") in (None, "", "ok"):
                 continue
             else:
                 keep.append(sec)
         elif sec.get("status") in (None, "", "ok") and (all(_NOTHING.match(x) for x in said) or (
-                len(said) == 1 and _whole_all_clear(said[0]))):      # only when the WHOLE text says all is well
+                len(said) == 1 and _whole_all_clear(said[0]))):
             clear.append(sec)
         else:
             keep.append(sec)
-    keep = [(_tidy_table(_humanize(sec, raw_keys)) if notes else _humanize(sec, raw_keys)) if isinstance(sec, dict) else sec for sec in keep]
+
+    normed = []
+    for sec in keep:
+        if not isinstance(sec, dict):
+            normed.append(sec)
+            continue
+        s = dict(_humanize(sec, raw_keys))
+        if notes:
+            s = dict(_tidy_table(s))
+        # Ensure server_view pre-built fixtures satisfy R3 (expandable + unreached fix)
+        if s.get("server_view") and isinstance(s.get("servers"), list):
+            sv_mod = server_view_module()
+            new_srvs = []
+            for ri, srv in enumerate(s["servers"]):
+                srv = dict(srv)
+                if not srv.get("fix") and (srv.get("missing") or (srv.get("status") == "unknown" and not srv.get("findings") and not srv.get("subs"))):
+                    fx, hn = sv_mod._unreached_fix(srv.get("reason") or srv.get("worst"), srv.get("host"))
+                    srv["fix"] = fx
+                    if hn and not srv.get("hint"):
+                        srv["hint"] = hn
+                exp = bool(srv.get("missing") or srv.get("unchecked") or srv.get("findings") or srv.get("subs") or srv.get("capped"))
+                if srv.get("status") == "ok" and not exp:
+                    exp = False
+                srv["expandable"] = exp
+                if ri < len(s.get("row_tags") or []):
+                    tg = dict(s["row_tags"][ri])
+                    tgd = dict(tg.get("data") or {})
+                    tgd["expandable"] = "1" if exp else "0"
+                    tg["data"] = tgd
+                    s["row_tags"][ri] = tg
+                if ri < len(s.get("details") or []):
+                    det = dict(s["details"][ri])
+                    det.setdefault("fix", srv.get("fix", ""))
+                    det.setdefault("hint", srv.get("hint", ""))
+                    det["expandable"] = exp
+                    s["details"][ri] = det
+                new_srvs.append(srv)
+            s["servers"] = new_srvs
+
+        if enforce_rules:
+            # R6: Keep visible lead text <= 160 chars single line, move overflow to text_more
+            if s.get("text"):
+                lead, more = _split_lead_text(s["text"])
+                s["text"] = lead
+                if more:
+                    prev = str(s.get("text_more") or "").strip()
+                    s["text_more"] = (" ".join(x for x in (more, prev) if x)).strip()
+            if s.get("note"):
+                lead, more = _split_lead_text(s["note"])
+                s["note"] = lead
+                if more:
+                    prev = str(s.get("note_more") or "").strip()
+                    s["note_more"] = (" ".join(x for x in (more, prev) if x)).strip()
+
+            # R2 & R5: Never render >5 lines in flat ul.lines or >=50% host-prefixed lines
+            lines = [str(x).strip() for x in (s.get("lines") or []) if str(x or "").strip()]
+            line_folds = list(s.get("line_folds") or [])
+            if lines and not s.get("rows") and not s.get("grouped_items"):
+                host_prefixed = sum(1 for ln in lines if _HOST_PREFIX_RE.match(ln))
+                if len(lines) + len(line_folds) > 5 or (len(lines) >= 2 and host_prefixed * 2 >= len(lines)):
+                    all_lines = lines + [("%s: %s" % (fl.get("text", ""), fl.get("more", ""))).strip(": ") for fl in line_folds if isinstance(fl, dict)]
+                    conv = _lines_to_grouped_or_table(all_lines, s.get("status") or "info", host_ids)
+                    if conv:
+                        s.update(conv)
+                        s["lines"] = []
+                        s["line_folds"] = []
+        # Resolve host_links (#srv-N) on grouped_items when server_view is present
+        if host_ids and isinstance(s.get("grouped_items"), list):
+            new_gi = []
+            for gi in s["grouped_items"]:
+                if isinstance(gi, dict):
+                    gc = dict(gi)
+                    hs = gc.get("hosts") or []
+                    if hs and isinstance(hs[0], str) and not gc.get("host_links"):
+                        gc["host_links"] = [host_ids.get(h) or host_ids.get(h.lower(), "") for h in hs]
+                    new_gi.append(gc)
+                else:
+                    new_gi.append(gi)
+            s["grouped_items"] = new_gi
+
+        if enforce_rules:
+            # R1/R4: Explicit role + integer count
+            s["role"] = _section_role(s)
+            s["count"] = _section_count_val(s)
+        normed.append(s)
+
     if len(clear) >= 2:
-        keep.append({"title": "Checked, nothing found", "status": "ok", "text": ", ".join(str(c.get("title") or "").strip() for c in clear if c.get("title")) + "."})
-    else:
-        keep += clear
-    return dict(report, sections=keep)
+        normed.append({
+            "title": "Checked, nothing found",
+            "status": "ok",
+            "role": "notes",
+            "count": len(clear),
+            "text": ", ".join(str(c.get("title") or "").strip() for c in clear if c.get("title")) + ".",
+        })
+    elif len(clear) == 1:
+        c0 = dict(clear[0])
+        if enforce_rules:
+            c0["role"] = "notes"
+            c0["count"] = _section_count_val(c0)
+        normed.append(c0)
+
+    # R9: Reconcile any OK host in server_view that appears in another section
+    _sync_r9_hosts(normed)
+
+    # Append raw_events at the end with role=notes
+    for rs in raw_sections:
+        rc = dict(rs)
+        if enforce_rules:
+            rc["role"] = "notes"
+            rc["count"] = _section_count_val(rc)
+        normed.append(rc)
+
+    if not enforce_rules:
+        return dict(report, sections=normed)
+
+    # R1: Strict order servers -> summary -> notes
+    srv_secs = [s for s in normed if isinstance(s, dict) and s.get("role") == "servers"]
+    sum_secs = [s for s in normed if isinstance(s, dict) and s.get("role") == "summary"]
+    note_secs = [s for s in normed if isinstance(s, dict) and s.get("role") == "notes"]
+    other_secs = [s for s in normed if not isinstance(s, dict)]
+
+    # R4: Collapse all notes; allow at most one primary summary open
+    primary_found = False
+    for s in sum_secs:
+        if s.get("primary_open"):
+            s["collapsed"] = False
+            primary_found = True
+    if not primary_found and sum_secs:
+        for s in sum_secs:
+            if s.get("status") in ("critical", "warning") or not srv_secs:
+                if not s.get("collapsed", False):
+                    s["collapsed"] = False
+                    primary_found = True
+                    break
+        if not primary_found:
+            sum_secs[0]["collapsed"] = False
+            primary_found = True
+    first_open_used = False
+    for s in sum_secs:
+        if not s.get("collapsed", False):
+            if not first_open_used:
+                first_open_used = True
+            else:
+                s["collapsed"] = True
+        else:
+            s["collapsed"] = True
+    for s in note_secs:
+        s["collapsed"] = True
+
+    out = dict(report, sections=srv_secs + sum_secs + note_secs + other_secs)
+
+    # R1/R7: Ensure every report has an At a glance strip when neither summary nor server/chrome tiles exist
+    has_tiles = bool(out.get("summary")) or bool(out.get("dashboard")) or any(
+        isinstance(s, dict) and (s.get("tiles") or s.get("chrome_view")) for s in out["sections"]
+    )
+    if not has_tiles and out["sections"]:
+        st = out.get("status") if out.get("status") in ("critical", "warning", "low", "info", "ok", "unknown") else "info"
+        total_items = sum(int(s.get("count") or 0) for s in out["sections"] if isinstance(s, dict))
+        issue_secs = sum(1 for s in out["sections"] if isinstance(s, dict) and s.get("status") in ("critical", "warning"))
+        out["summary"] = [
+            {"label": "Status", "value": st.upper() if st != "ok" else "OK", "status": st},
+            {"label": "Sections", "value": len(out["sections"]), "status": "info"},
+            {"label": "Items", "value": total_items, "status": "warning" if issue_secs else "ok"},
+        ]
+    return out
 
 
 def report_cell_html(value, min_len=_CELL_LONG):
@@ -2406,14 +2871,87 @@ def report_act_off(report, off=False):
 
 def report_act_old(report, lines=None):
     """The report with what roles/site_act/tasks/old_copies.yml found or did on each host ("web01: /usr/local/bin/act was
-    an old copy (ACT 0.4.2): linked to ...") as one section, last, once (roles/site_email); as it is with no lines."""
+    an old copy (ACT 0.4.2): linked to ...") grouped into server rows (when present) and one collapsed cross-server
+    summary section; as it is with no lines."""
     if not lines:
         return report
     r = dict(report or {})
-    sections = list(r.get("sections") or [])
+    sections = [dict(s) if isinstance(s, dict) else s for s in (r.get("sections") or [])]
     if any(isinstance(s, dict) and s.get("title") == ACT_OLD for s in sections):
         return r
-    r["sections"] = sections + [{"title": ACT_OLD, "status": "info", "lines": [str(x) for x in lines]}]
+    clean_lines = [str(x).strip() for x in lines if str(x).strip()]
+    if not clean_lines:
+        return r
+    sv = next((s for s in sections if isinstance(s, dict) and s.get("server_view") and isinstance(s.get("servers"), list)), None)
+    host_ids = (sv.get("host_ids") or {}) if sv else {}
+    by_host = {}
+    by_detail = {}
+    for ln in clean_lines:
+        m = _HOST_PREFIX_RE.match(ln)
+        if m:
+            h, det = m.group(1), m.group(2).strip()
+            by_host.setdefault(h.lower(), []).append(det)
+            by_detail.setdefault(det, [])
+            if h not in by_detail[det]:
+                by_detail[det].append(h)
+        else:
+            by_detail.setdefault(ln, [])
+    if sv:
+        sv_mod = server_view_module()
+        for idx, srv in enumerate(sv["servers"]):
+            hl = str(srv.get("host") or "").strip().lower()
+            items = by_host.get(hl) or by_host.get(hl.split(".", 1)[0])
+            if not items:
+                continue
+            subs = list(srv.get("subs") or [])
+            subs.append({
+                "title": ACT_OLD,
+                "count": len(items),
+                "items": [{"severity": "info", "chip": "ACT cache", "title": it} for it in items],
+            })
+            srv["subs"] = subs
+            srv["expandable"] = True
+            if srv.get("status") == "ok":
+                srv["status"] = "info"
+                srv["status_label"] = "Info"
+                srv["worst"] = "%d ACT old %s" % (len(items), "copy" if len(items) == 1 else "copies")
+                if idx < len(sv.get("row_status") or []):
+                    sv["row_status"][idx] = "info"
+                if idx < len(sv.get("rows") or []):
+                    sv["rows"][idx][2] = "Info"
+                    sv["rows"][idx][-2] = srv["worst"]
+            if idx < len(sv.get("row_tags") or []):
+                tg = dict(sv["row_tags"][idx])
+                tgd = dict(tg.get("data") or {})
+                tgd["sev"] = srv["status"]
+                tgd["expandable"] = "1"
+                tg["data"] = tgd
+                sv["row_tags"][idx] = tg
+            if idx < len(sv.get("details") or []):
+                sv["details"][idx]["subs"] = subs
+                sv["details"][idx]["expandable"] = True
+                sv["details"][idx]["status"] = srv["status"]
+                sv["details"][idx]["status_label"] = srv["status_label"]
+            _ = sv_mod
+    grouped = []
+    for det, hs in by_detail.items():
+        grouped.append({
+            "chip": "ACT cache",
+            "status": "info",
+            "title": det,
+            "hosts": hs,
+            "host_links": [host_ids.get(h, "") for h in hs],
+        })
+    sections.append({
+        "title": ACT_OLD,
+        "status": "info",
+        "role": "summary",
+        "collapsed": True,
+        "count": len(clean_lines),
+        "text": "%d host%s still hold stale ACT files from an earlier release." % (len(by_host) or len(clean_lines), "" if (len(by_host) or len(clean_lines)) == 1 else "s"),
+        "grouped_items": grouped,
+    })
+    r["sections"] = sections
     return r
 
 
@@ -2843,10 +3381,10 @@ def findings_report(by_host, title, missing=None, checks=None, extra=None, porta
         # 1.86.0: the team view instead of Start here - each team's own first steps, tiles, runs (team_filters.team_block)
         block = team_module().team_block(by_host, miss_map, tmap, tv.get("names") or [], findings_cards,
                                          tv.get("other") or "Unassigned", tv.get("setting"))
-        sections.insert(0, {"title": "Your team", "status": status, "team_view": True, "rail": True})
+        sections.insert(0, {"title": "Your team", "status": status, "team_view": True, "rail": True, "role": "servers"})
     elif cards:
         sections.insert(0, {"title": "Start here", "status": "critical" if any(c.get("status") == "critical" for c in cards) else status,
-                            "cards": cards, "text": text})
+                            "cards": cards, "text": text, "role": "summary", "collapsed": bool(sv_on)})
     sv_sec = None
     if sv_on:
         # 1.139.0: server-first / rollup view (report_servers_view, website only); placed FIRST so At a glance is on top
@@ -2865,9 +3403,10 @@ def findings_report(by_host, title, missing=None, checks=None, extra=None, porta
             extra = [sv_mod.cert_table_tag(s, warn_d, notice_d, crit_d)
                      if isinstance(s, dict) and s.get("columns") and any(str(c).strip().lower().startswith("days") for c in s["columns"])
                      else s for s in (extra or [])]
-        elif sopts.get("stig_results"):
-            # Step 9: STIG drift reports fold multiple checklists per host with per-rule expander cards
-            sv_sec = sv_mod.stig_server_view(sopts["stig_results"], missing=miss_map, texts=sopts.get("stig_texts"),
+        elif sopts.get("stig_results") or sopts.get("stig_recheck_results"):
+            # Step 9 / 1.146.0: STIG drift & STIG recheck fold checklists/updates per host
+            st_res = sopts.get("stig_recheck_results") or sopts.get("stig_results")
+            sv_sec = sv_mod.stig_server_view(st_res, missing=miss_map, texts=sopts.get("stig_texts"),
                                              opts=sopts, findings_by_host=by_host)
         else:
             # Merge optional fapolicyd_deny artifact entries with portal buttons into per-host findings (Step 10)
@@ -2903,6 +3442,7 @@ def findings_report(by_host, title, missing=None, checks=None, extra=None, porta
             sv_sec["tiles_kept"] = [b for s in first + list(extra or []) + under for b in list(s.get("boxes") or [])]
     if rows:
         sections.append({"title": "Findings", "status": status,
+                         "role": "summary", "collapsed": bool(sv_on),
                          "columns": ([] if single else ["Host"]) + ["Severity", "Check", "Finding", "Look further"],
                          "rows": rows})
         if ask:
@@ -2914,17 +3454,18 @@ def findings_report(by_host, title, missing=None, checks=None, extra=None, porta
             if tv:
                 sections[-1]["team_fold"] = True
     sections += under
-    if miss_names:
-        sections.append({"title": "Did not report", "status": "warning",
+    if miss_names and not (sv_sec and sv_sec.get("server_view")):
+        sections.append({"title": "Did not report", "status": "warning", "role": "notes", "collapsed": True,
                          "text": "Unreachable, or the job failed on them before the checks ran: their health is unknown.",
                          "lines": miss_lines})
     sections += [s for s in extra or [] if not s.get("top")]
     healthy = [h for h in hosts if h not in bad]
     if sv_sec and sv_sec.get("servers") is not None:
         healthy = [s["host"] for s in sv_sec["servers"] if s["status"] == "ok"]
-    if healthy and not single and not (head and head.get("summary_only")):
+    if healthy and not single and not (head and head.get("summary_only")) and not (sv_sec and sv_sec.get("server_view")):
         # passed / passed_checks: the web look (report_web_theme: atlas) shows them with check marks; the emails, the text
         sections.append({"title": "Healthy (%d)" % len(healthy), "text": ", ".join(healthy), "passed": healthy,
+                         "role": "notes", "collapsed": True,
                          "passed_checks": list(dict.fromkeys(str(c) for c in checks or []))})
     if sv_sec is not None:
         # 1.139.0 (vdi-design-check #16): At a glance / server view ALWAYS goes at index 0, above SolarWinds first:true sections

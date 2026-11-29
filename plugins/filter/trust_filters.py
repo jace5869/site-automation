@@ -416,7 +416,16 @@ def trust_vmware_doc(vmware, overrides=None, check_mode=False):
     if removed:
         done = sum(1 for r in removed if r.get("done"))
         title += "; %d removed" % done if not check_mode else "; %d would be removed" % len(removed)
-    return {"title": title, "status": worst if worst != "ok" else "ok", "bad": bad,
+    summary = [
+        {"label": "Stores read", "value": len(stores), "status": "ok" if stores else "warning"},
+        {"label": "Flagged", "value": len(bad), "status": worst if bad else "ok"},
+        {"label": "Not read", "value": not_read, "status": "warning" if not_read else "ok"},
+    ]
+    if removed:
+        summary.append({"label": "Removed" if not check_mode else "Would remove",
+                        "value": sum(1 for r in removed if r.get("done")) if not check_mode else len(removed),
+                        "status": "info"})
+    return {"title": title, "status": worst if worst != "ok" else "ok", "summary": summary, "bad": bad,
             "sections": trust_report_sections(None, vm, None, overrides)}
 
 

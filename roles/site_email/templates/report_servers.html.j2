@@ -8,7 +8,8 @@
     No-script fallback: Expand all / Collapse all stay hidden; tr.xr unhides and <details class="srv-det"> opens by hand. -#}
 {%- set _card_cls = 'card ' if hover_look | default('') in ['atlas', 'glass'] else '' %}
 {%- set _list_only = s.list_only | default(false) %}
-{%- set _chk_hdr = s.columns[5] if (_list_only and s.columns is defined and s.columns | length > 5) else (s.columns[8] if s.columns is defined and s.columns | length > 8 else 'Checked (UTC)') %}
+{%- set _metric_cols = s.metric_cols | default([]) %}
+{%- set _chk_hdr = s.columns[5] if (_list_only and s.columns is defined and s.columns | length > 5) else (s.columns[-1] if (_metric_cols and s.columns is defined and s.columns | length > 0) else (s.columns[8] if s.columns is defined and s.columns | length > 8 else 'Checked (UTC)')) %}
 {%- if s.tiles | default([]) %}
 <div class="srv-glance"{% if s.chrome_view | default(false) %} id="s{{ si }}"{% endif %} aria-label="At a glance">
 <div class="srv-ghead"><span class="srv-gic" aria-hidden="true"><svg class="ic" viewBox="0 0 16 16"><rect x="2" y="2" width="5" height="5" rx="1" fill="none" stroke="currentColor" stroke-width="1.5"/><rect x="9" y="2" width="5" height="5" rx="1" fill="none" stroke="currentColor" stroke-width="1.5"/><rect x="2" y="9" width="5" height="5" rx="1" fill="none" stroke="currentColor" stroke-width="1.5"/><rect x="9" y="9" width="5" height="5" rx="1" fill="none" stroke="currentColor" stroke-width="1.5"/></svg></span><h2 class="srv-gh">At a glance</h2>{% if s.kind_label | default('') %}<span class="srv-chrome-tag">{{ s.kind_label | e }}</span>{% endif %}</div>
@@ -92,24 +93,27 @@
 </div>
 </details>
 {%- else %}
-<details class="{{ _card_cls }}sec srv-sec" id="s{{ si }}"{{ '' if s.collapsed | default(false) else ' open' }}>
+<details class="{{ _card_cls }}sec srv-sec" id="s{{ si }}" data-role="servers"{{ '' if s.collapsed | default(false) else ' open' }}>
 <summary><h2>{{ s.title | e }}<span class="count">{{ s.servers | default(s.rows | default([])) | length }}</span></h2>
 {%- if ss in words %}{{ chip(ss, chipword[ss]) }}{% endif %}
 <svg class="caret" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></summary>
 <div class="body">
+{%- if s.text | default('') %}<p>{{ s.text | e }}</p>{% endif %}
 {%- if s.servers | default([]) %}
 {%- set statuses = s.servers | map(attribute='status') | unique | list %}
 {%- set has_changed = _list_only and (s.servers | selectattr('changed', 'defined') | selectattr('changed') | list | length > 0) %}
+{%- set _flabs = s.filter_labels | default({}) %}
 {%- if statuses | length > 1 or has_changed %}
 <div class="srv-severity pt-sev" role="group" aria-label="Severity" hidden>
-<button type="button" class="pt-sb" data-sev="" aria-pressed="true">All</button>
+<button type="button" class="pt-sb" data-sev="" aria-pressed="true">All ({{ s.servers | length }})</button>
 {%- if _list_only %}
-{%- if 'unknown' in statuses %}<button type="button" class="pt-sb s-unknown" data-sev="unknown" aria-pressed="false">Not read / uncertain</button>{% endif %}
+{%- if 'unknown' in statuses %}<button type="button" class="pt-sb s-unknown" data-sev="unknown" aria-pressed="false">Not read / uncertain ({{ s.servers | selectattr('status', 'equalto', 'unknown') | list | length }})</button>{% endif %}
 {%- if has_changed %}<button type="button" class="pt-sb s-info" data-sev="" data-changed="1" aria-pressed="false">{{ s.changed_chip_label | default('Changed') | e }}</button>{% endif %}
-{%- if 'ok' in statuses %}<button type="button" class="pt-sb s-ok" data-sev="ok" aria-pressed="false">Read</button>{% endif %}
+{%- if 'ok' in statuses %}<button type="button" class="pt-sb s-ok" data-sev="ok" aria-pressed="false">Read ({{ s.servers | selectattr('status', 'equalto', 'ok') | list | length }})</button>{% endif %}
 {%- else %}
 {%- for k in ['critical', 'warning', 'low', 'info', 'unknown', 'ok'] if k in statuses %}
-<button type="button" class="pt-sb s-{{ k }}" data-sev="{{ k }}" aria-pressed="false">{{ 'Not reached' if k == 'unknown' else chipword[k] }}</button>
+{%- set _kcnt = s.servers | selectattr('status', 'equalto', k) | list | length %}
+<button type="button" class="pt-sb s-{{ k }}" data-sev="{{ k }}" aria-pressed="false">{{ _flabs.get(k, 'Not reached' if k == 'unknown' else chipword[k]) | e }} ({{ _kcnt }})</button>
 {%- endfor %}
 {%- endif %}
 </div>
@@ -129,40 +133,55 @@
 {%- if _list_only %}
 <th class="k-mid" scope="col"><button type="button">{{ s.meta_col_label | default('Details') | e }}<span class="sort" aria-hidden="true">&#8597;</span></button></th>
 <th class="k-long" scope="col"><button type="button">{{ s.summary_col_label | default('Summary') | e }}<span class="sort" aria-hidden="true">&#8597;</span></button></th>
+{%- elif _metric_cols %}
+{%- for mc in _metric_cols %}
+<th class="k-num" scope="col" title="{{ mc.title | default(mc.label) | e }}"><button type="button">{{ mc.label | e }}<span class="sort" aria-hidden="true">&#8597;</span></button></th>
+{%- endfor %}
+<th class="k-long" scope="col"><button type="button">{{ s.summary_col_label | default('Summary') | e }}<span class="sort" aria-hidden="true">&#8597;</span></button></th>
 {%- else %}
 <th class="k-num" scope="col" title="Critical"><button type="button">Crit<span class="sort" aria-hidden="true">&#8597;</span></button></th>
 <th class="k-num" scope="col" title="Warning"><button type="button">Warn<span class="sort" aria-hidden="true">&#8597;</span></button></th>
 <th class="k-num" scope="col" title="Low"><button type="button">Low<span class="sort" aria-hidden="true">&#8597;</span></button></th>
 <th class="k-num" scope="col" title="Info"><button type="button">Info<span class="sort" aria-hidden="true">&#8597;</span></button></th>
-<th class="k-long" scope="col"><button type="button">Worst finding<span class="sort" aria-hidden="true">&#8597;</span></button></th>
+<th class="k-long" scope="col"><button type="button">{{ s.summary_col_label | default('Worst finding') | e }}<span class="sort" aria-hidden="true">&#8597;</span></button></th>
 {%- endif %}
 <th class="k-nw" scope="col"><button type="button">{{ _chk_hdr | e }}<span class="sort" aria-hidden="true">&#8597;</span></button></th>
 </tr></thead>
 <tbody>
-{%- set _colspan = 6 if _list_only else 9 %}
+{%- set _colspan = 6 if _list_only else ((5 + (_metric_cols | length)) if _metric_cols else 9) %}
 {%- for srv in s.servers %}
 {%- set ri = loop.index0 %}
 {%- set tg = (s.row_tags[ri] if s.row_tags is defined and s.row_tags | length > ri else {}) | default({}, true) %}
 {%- set tgd = tg.data | default({}) | safe_data %}
 {%- set rst = srv.status if srv.status in words else 'unknown' %}
-{%- set hide_nums = srv.missing or (srv.unchecked | default(false) and not srv.findings) %}
-<tr class="r-{{ rst }}"{% for k in tgd %} data-{{ k | e }}="{{ tgd[k] | e }}"{% endfor %}{% if tg.id | default('') %} id="{{ tg.id | e }}"{% endif %}>
-<td class="k-x"><button class="xb" type="button" aria-expanded="false" aria-label="Open {{ srv.host | e }}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button></td>
+{%- set _subs = srv.subs | default([]) %}
+{%- set _exp = srv.expandable if srv.expandable is defined else (srv.missing or srv.unchecked | default(false) or srv.findings or _subs or srv.capped | default([])) %}
+{%- set hide_nums = srv.missing or (srv.unchecked | default(false) and not srv.findings and not _subs) %}
+<tr class="r-{{ rst }}"{% for k in tgd if k != 'expandable' %} data-{{ k | e }}="{{ tgd[k] | e }}"{% endfor %} data-expandable="{{ '1' if _exp else '0' }}"{% if tg.id | default('') %} id="{{ tg.id | e }}"{% endif %}>
+<td class="k-x">{% if _exp %}<button class="xb" type="button" aria-expanded="false" aria-label="Open {{ srv.host | e }}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>{% endif %}</td>
 <td class="k-wrap srv-name" data-l="Server" data-v="{{ srv.host | e }}"><span class="cv"><strong class="srv-host mono">{{ dw(srv.host, true) }}</strong>{% if srv.ip | default('') %}<span class="srv-ip mono">{{ nbw(srv.ip) }}</span>{% endif %}{% if not _list_only and srv.meta | default('') %}<span class="srv-ip">{{ srv.meta | e }}</span>{% endif %}{% if srv.checklists | default([]) %}<span class="cl-pills">{% for cl in srv.checklists %}<span class="cl-pill">{{ cl | e }}</span>{% endfor %}</span>{% endif %}</span></td>
 <td class="nw" data-l="Status" data-v="{{ srv.status_label | e }}">{{ chip(rst, srv.status_label) }}</td>
 {%- if _list_only %}
 <td class="k-mid srv-meta-col" data-l="{{ s.meta_col_label | default('Details') | e }}" data-v="{{ (srv.meta or '-') | e }}"><span class="cv">{{ (srv.meta or '-') | e }}</span></td>
 <td class="k-long srv-worst" data-l="{{ s.summary_col_label | default('Summary') | e }}" data-v="{{ srv.worst | e }}"><span class="cv">{% if srv.missing %}<span class="srv-nc">Not checked:</span> {% endif %}{{ keep(srv.findings[0].title if not _list_only and srv.findings else srv.worst) }}{% if srv.capped_total | default(0) > 0 %}<br><span class="cap-pill">and {{ srv.capped_total }} more not listed</span>{% endif %}</span></td>
+{%- elif _metric_cols %}
+{%- for mc in _metric_cols %}
+{%- set _mv = (srv.metrics | default({})).get(mc.key, 0) %}
+{%- set _mt = mc.tone | default('warning') %}
+<td class="k-num srv-cnt" data-l="{{ mc.label | e }}" data-v="{{ '-' if hide_nums else _mv }}">{% if hide_nums %}<span class="srv-zero">-</span>{% elif _mv %}<b class="c-{{ _mt }}">{{ _mv }}</b>{% else %}<span class="srv-zero">0</span>{% endif %}</td>
+{%- endfor %}
+<td class="k-long srv-worst" data-l="{{ s.summary_col_label | default('Summary') | e }}" data-v="{{ srv.worst | e }}"><span class="cv">{% if srv.missing %}<span class="srv-nc">Not checked:</span> {% endif %}{{ keep(srv.worst) }}{% if srv.capped_total | default(0) > 0 %}<br><span class="cap-pill">and {{ srv.capped_total }} more not listed</span>{% endif %}</span></td>
 {%- else %}
 <td class="k-num srv-cnt" data-l="Critical" data-v="{{ '-' if hide_nums else srv.counts.critical }}">{% if hide_nums %}<span class="srv-zero">-</span>{% elif srv.counts.critical %}<b class="c-critical">{{ srv.counts.critical }}</b>{% else %}<span class="srv-zero">0</span>{% endif %}</td>
 <td class="k-num srv-cnt" data-l="Warning" data-v="{{ '-' if hide_nums else srv.counts.warning }}">{% if hide_nums %}<span class="srv-zero">-</span>{% elif srv.counts.warning %}<b class="c-warning">{{ srv.counts.warning }}</b>{% else %}<span class="srv-zero">0</span>{% endif %}</td>
 <td class="k-num srv-cnt" data-l="Low" data-v="{{ '-' if hide_nums else srv.counts.low }}">{% if hide_nums %}<span class="srv-zero">-</span>{% elif srv.counts.low %}<b class="c-low">{{ srv.counts.low }}</b>{% else %}<span class="srv-zero">0</span>{% endif %}</td>
 <td class="k-num srv-cnt" data-l="Info" data-v="{{ '-' if hide_nums else srv.counts.info }}">{% if hide_nums %}<span class="srv-zero">-</span>{% elif srv.counts.info %}<b class="c-info">{{ srv.counts.info }}</b>{% else %}<span class="srv-zero">0</span>{% endif %}</td>
-<td class="k-long srv-worst" data-l="Worst finding" data-v="{{ srv.worst | e }}"><span class="cv">{% if srv.missing %}<span class="srv-nc">Not checked:</span> {% endif %}{{ keep(srv.findings[0].title if not _list_only and srv.findings else srv.worst) }}{% if srv.capped_total | default(0) > 0 %}<br><span class="cap-pill">and {{ srv.capped_total }} more not listed</span>{% endif %}</span></td>
+<td class="k-long srv-worst" data-l="{{ s.summary_col_label | default('Worst finding') | e }}" data-v="{{ srv.worst | e }}"><span class="cv">{% if srv.missing %}<span class="srv-nc">Not checked:</span> {% endif %}{{ keep(srv.findings[0].title if not _list_only and srv.findings else srv.worst) }}{% if srv.capped_total | default(0) > 0 %}<br><span class="cap-pill">and {{ srv.capped_total }} more not listed</span>{% endif %}</span></td>
 {%- endif %}
 <td class="k-nw srv-time mono" data-l="{{ _chk_hdr | e }}" data-v="{{ (srv.checked or '-') | e }}">{% if srv.checked and srv.checked != '-' %}<time{% if srv.checked_iso %} datetime="{{ srv.checked_iso | e }}"{% endif %}>{{ keep(srv.checked) }}</time>{% else %}-{% endif %}</td>
 </tr>
-<!--defer-detail--><tr class="xr" hidden><td class="xd srv-xd" colspan="{{ _colspan }}"><details class="srv-det"><summary class="srv-det-s">Findings for {{ srv.host | e }}{% if srv.counts.total %} ({{ srv.counts.total }}){% endif %}</summary><div class="srv-detail">
+{%- if _exp %}
+<!--defer-detail--><tr class="xr" hidden><td class="xd srv-xd" colspan="{{ _colspan }}"><details class="srv-det"><summary class="srv-det-s">Details for {{ srv.host | e }}{% if srv.counts.total %} ({{ srv.counts.total }}){% endif %}</summary><div class="srv-detail">
 {%- if srv.checklist_breakdown | default([]) %}
 <div class="srv-cl-strip">{% for cb in srv.checklist_breakdown %}<span class="cl-box">{{ chip(cb.status if cb.status in words else 'ok', cb.name) }}<span>{% if not cb.scanned %}not scanned{% else %}{{ cb.drift }} drift · {{ cb.new }} new{% if cb.disagree %} · {{ cb.disagree }} disagree{% endif %}{% if cb.fixed_open %} · {{ cb.fixed_open }} fixed-open{% endif %}{% endif %}</span></span>{% endfor %}</div>
 {%- endif %}
@@ -172,10 +191,29 @@
 <div class="srv-host-acts">{% for b in srv.host_buttons %}{% set url = b.url | default('') | safe_ref(portal_base) %}{% if url %}<a class="btn pl" href="{{ url | e }}" target="_blank" rel="noopener" title="Opens the site portal: you check and press Run there"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.5 3.5H3.5v9h9v-3M9.5 2.5h4v4M13.2 2.8 7.5 8.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg><span>{{ b.label | e }}</span></a>{% endif %}{% endfor %}</div>
 {%- endif %}
 {%- if srv.missing %}
-<article class="srv-finding sf-unknown"><div class="srv-fhead">{{ chip('unknown', srv.status_label) }}<h3>Host did not report</h3></div><p class="srv-ev">{{ (srv.reason or 'Unreachable, or the job failed on this host before the checks ran. Health is unknown.') | e }}</p></article>
-{%- elif srv.unchecked | default(false) and not srv.findings %}
-<article class="srv-finding sf-unknown"><div class="srv-fhead">{{ chip('unknown', srv.status_label) }}<h3>Host was not checked</h3></div><p class="srv-ev">{{ (srv.reason or 'No checks ran on this host.') | e }}</p></article>
+<article class="srv-finding sf-unknown srv-unreached"><div class="srv-fhead">{{ chip('unknown', srv.status_label) }}<h3>Host did not report</h3></div><p class="srv-ev"><b>Why:</b> {{ (srv.reason or 'Unreachable, or the job failed on this host before the checks ran. Health is unknown.') | e }}</p><p class="srv-fix"><b>What to do:</b> {{ (srv.fix or 'Verify host reachability, AAP credentials, and job logs, then re-run.') | e }}</p>{% if srv.hint | default('') %}<div class="srv-hint-lbl">Check command (read-only hint)</div><div class="code"><pre><code>{{ srv.hint | e }}</code></pre><button class="copy" type="button" hidden>Copy</button></div>{% endif %}</article>
+{%- elif srv.unchecked | default(false) and not srv.findings and not _subs %}
+<article class="srv-finding sf-unknown srv-unreached"><div class="srv-fhead">{{ chip('unknown', srv.status_label) }}<h3>Host was not checked</h3></div><p class="srv-ev"><b>Why:</b> {{ (srv.reason or 'No checks ran on this host.') | e }}</p><p class="srv-fix"><b>What to do:</b> {{ (srv.fix or 'Inspect the job log for this host, resolve the failing pre-check, and re-run.') | e }}</p>{% if srv.hint | default('') %}<div class="srv-hint-lbl">Check command (read-only hint)</div><div class="code"><pre><code>{{ srv.hint | e }}</code></pre><button class="copy" type="button" hidden>Copy</button></div>{% endif %}</article>
+{%- endif %}
+{%- if _subs %}
+{%- for sub in _subs %}
+<section class="srv-sub"><h4 class="srv-sub-h">{{ sub.title | e }}{% if sub.count is defined and sub.count is not none %} <span class="count">{{ sub.count | int }}</span>{% endif %}</h4>
+{%- if sub.text | default('') %}<p class="srv-ev">{{ sub.text | e }}</p>{% endif %}
+{%- if sub.kv | default([]) %}<div class="tdb-grid">{% for k in sub.kv %}<div><span>{{ k.label | e }}</span><b{% if k.mono | default(false) %} class="mono"{% endif %}>{{ k.value | e }}</b></div>{% endfor %}</div>{% endif %}
+{%- for it in sub.get('items', []) %}
+{%- set ist = it.severity if it.severity in words else 'info' %}
+<article class="srv-finding sf-{{ ist }}"><div class="srv-fhead">{{ chip(ist, it.chip | default(chipword[ist])) }}{% if it.code | default('') %}<code class="srv-rule">{{ breakable(it.code) }}</code>{% elif it.title | default('') %}<h3>{{ it.title | e }}</h3>{% endif %}{% if it.meta | default('') %}<span class="srv-fmeta">{{ it.meta | e }}</span>{% endif %}</div>
+{%- if it.why | default('') %}<p class="srv-ev"><b>{{ it.why_label | default('Why') | e }}:</b> {{ it.why | e }}</p>{% endif %}
+{%- if it.fix | default('') %}<p class="srv-fix"><b>{{ it.fix_label | default('What to do') | e }}:</b> {{ it.fix | e }}</p>{% endif %}
+{%- if it.hint | default('') %}<div class="srv-hint-lbl">Check command (read-only hint)</div><div class="code"><pre><code>{{ it.hint | e }}</code></pre><button class="copy" type="button" hidden>Copy</button></div>{% endif %}
+{%- if it.buttons | default([]) %}<div class="srv-acts">{% for b in it.buttons %}{% set url = b.url | default('') | safe_ref(portal_base) %}{% if url %}<a class="btn pl" href="{{ url | e }}" target="_blank" rel="noopener"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.5 3.5H3.5v9h9v-3M9.5 2.5h4v4M13.2 2.8 7.5 8.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg><span>{{ b.label | e }}</span></a>{% endif %}{% endfor %}</div>{% endif %}
+</article>
+{%- endfor %}
+{%- if sub.table | default({}) %}{{ xmini(sub.table) }}{% endif %}
+</section>
+{%- endfor %}
 {%- elif srv.findings %}
+<section class="srv-sub"><h4 class="srv-sub-h">Findings <span class="count">{{ srv.findings | length }}</span></h4>
 {%- if srv.unchecked | default(false) %}<p class="srv-ev">Host check: {{ srv.reason | e }}</p>{% endif %}
 {%- for f in srv.findings %}
 {%- set fst = f.severity if f.severity in words else 'warning' %}
@@ -187,17 +225,17 @@
 {%- if f.buttons | default([]) %}<div class="srv-acts">{% for b in f.buttons %}{% set url = b.url | default('') | safe_ref(portal_base) %}{% if url %}<a class="btn pl" href="{{ url | e }}" target="_blank" rel="noopener" title="Opens the site portal: you check and press Run there"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.5 3.5H3.5v9h9v-3M9.5 2.5h4v4M13.2 2.8 7.5 8.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg><span>{{ b.label | e }}</span></a>{% endif %}{% endfor %}</div>{% endif %}
 </article>
 {%- endfor %}
-{%- else %}
-<p class="srv-ok">No findings recorded.{% if srv.checks %} Checks passed: {% for c in srv.checks %}{{ chip('ok', c) }} {% endfor %}{% endif %}</p>
+</section>
 {%- endif %}
 {%- if srv.capped | default([]) %}
 <p class="srv-capped" role="note">{{ icon('warning') }}<span>Findings truncated: {{ srv.capped_text | e }}.</span></p>
 {%- endif %}
 </div></details></td></tr><!--/defer-detail-->
+{%- endif %}
 {%- endfor %}
 </tbody>
 </table></div>
-{%- if s.note | default('') %}<p class="srv-note">{{ s.note | e }}</p>{% endif %}
+{%- if s.note | default('') %}<p class="srv-note">{{ s.note | e }}</p>{% if s.note_more | default('') %}<details class="more-det"><summary>&#9656; details</summary><p>{{ s.note_more | e }}</p></details>{% endif %}{% endif %}
 <div class="srv-foot"><span>{{ s.summary_text | e }}</span><span>{{ 'Not read / changed first' if _list_only else 'Worst first' }} &darr;</span></div>
 {%- else %}
 <div class="none">No servers in this run.</div>

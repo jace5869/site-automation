@@ -610,6 +610,7 @@ th.k-cat1,th.k-cat2,th.k-cat3,td.k-catn{text-align:right}
 .tile.tc{box-shadow:inset 0 3px 0 var(--cat)}
 @media (prefers-reduced-motion:reduce){.xb svg{transition:none}}
 @media (max-width:640px){tr.xr>td.xd{padding:4px 8px 12px}}
+{%- include 'report_rules.css.j2' %}
 {%- if has_servers %}
 {%- include 'report_servers.css.j2' %}
 {%- endif %}
@@ -712,6 +713,8 @@ th.k-cat1,th.k-cat2,th.k-cat3,td.k-catn{text-align:right}
 </div>
 {%- endfor %}
 </div>
+{%- elif show_dashboard %}
+<div class="srv-glance" aria-label="At a glance"></div>
 {%- endif %}
 {#- 1.67.0: the page's filter buttons (r.facets: the STIG scorecard's Platform and Collection) - site-report.js shows
     them and hides the rows and the collections that are not the choice; without the script they are not shown #}
@@ -750,13 +753,12 @@ th.k-cat1,th.k-cat2,th.k-cat3,td.k-catn{text-align:right}
 {%- include 'report_servers.html.j2' %}
 {%- else %}
 {#- a section the report marks collapsed (a long list - 1.6.1) starts closed: a click, the search or Print opens it #}
-<details class="card sec" id="s{{ si }}"{{ '' if s.collapsed | default(false) else ' open' }}{% if s.select_export is defined %} data-sel-export="{{ s.select_export | tojson | forceescape }}"{% endif %}>
-<summary><h2>{{ s.title | e }}{% if s.issue_count is defined %}<span class="count">{{ s.issue_count | int }}</span>{% endif %}{% if s.rows is defined %}<span class="count">{{ s.rows | length }}</span>{% endif %}</h2>
+<details class="card sec" id="s{{ si }}" data-role="{{ 'glance' if (s.glance | default([]) and show_dashboard) else (s.role | default('summary')) | e }}"{{ '' if s.collapsed | default(false) else ' open' }}{% if s.select_export is defined %} data-sel-export="{{ s.select_export | tojson | forceescape }}"{% endif %}>
+<summary><h2>{{ s.title | e }}{% if not (s.glance | default([]) and show_dashboard) %}<span class="count">{{ (s.count if s.count is defined else (s.issue_count if s.issue_count is defined else section_count(s, true))) | int }}</span>{% endif %}</h2>
 {%- if ss in words and not (s.glance | default([]) and show_dashboard) %}{{ chip(ss, chipword[ss]) }}{% endif %}
 <button class="copy scopy share-teams" type="button" hidden title="Share this section to Teams (picture card + text)" aria-label="Share {{ s.title | e }} to Teams">{{ copyicons() }}<span class="t">Share to Teams</span></button>
 <svg class="caret" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></summary>
 <div class="body">
-{#- 1.139.0: dashboard promoted from ops to atlas and brief too -#}
 {%- if s.glance | default([]) and show_dashboard %}{% include 'report_dash.html.j2' %}{% endif %}
 {%- if s.passed | default([]) %}
 {%- if s.passed_checks | default([]) %}
@@ -769,6 +771,26 @@ th.k-cat1,th.k-cat2,th.k-cat3,td.k-catn{text-align:right}
 </ul>
 {%- elif s.text | default('') %}
 <p>{{ s.text | e }}</p>
+{%- if s.text_more | default('') %}<details class="more-det"><summary>&#9656; details</summary><p>{{ s.text_more | e }}</p></details>{% endif %}
+{%- endif %}
+{%- if s.grouped_items | default([]) %}
+<div class="grp-list">
+{%- for g in s.grouped_items %}
+{%- set gst = g.status if g.status | default('') in words else 'info' %}
+{%- set ghosts = g.hosts | default([]) %}
+{%- set glinks = g.host_links | default([]) %}
+<details class="grp-item"{% if g.id | default('') %} id="{{ g.id | e }}"{% endif %}>
+<summary>{{ chip(gst, g.chip | default(chipword[gst])) }}{% if g.code | default('') %}<code class="grp-code">{{ g.code | e }}</code>{% else %}<span class="grp-txt">{{ g.title | default('') | e }}</span>{% endif %}<span class="grp-cnt">{{ ghosts | length if ghosts else (g.count | default(1)) }} {{ 'server' if (ghosts | length if ghosts else (g.count | default(1))) == 1 else 'servers' }} &#9656;</span></summary>
+<div class="grp-body">
+{%- if g.why | default('') %}<p class="grp-line"><b>Why:</b> {{ g.why | e }}</p>{% endif %}
+{%- if g.effect | default('') %}<p class="grp-line"><b>What it does:</b> {{ g.effect | e }}</p>{% endif %}
+{%- if g.workflow | default('') %}<p class="grp-line"><b>Workflow:</b> {{ g.workflow | e }}</p>{% endif %}
+{%- for gl in g.lines | default([]) %}<p class="grp-line">{{ gl | e }}</p>{% endfor %}
+{%- if ghosts %}<div class="grp-hosts">{% for gh in ghosts %}{% if gh is mapping %}{% set hname = gh.host | default('') %}{% set hhref = gh.href | default('') %}{% else %}{% set hname = gh %}{% set hhref = glinks[loop.index0] if glinks | length > loop.index0 else '' %}{% endif %}{% if hhref %}<a class="host-pill mono" href="{{ hhref | e }}" data-jump-host="{{ hname | e }}">{{ hname | e }}</a>{% else %}<span class="host-pill mono">{{ hname | e }}</span>{% endif %}{% endfor %}</div>{% endif %}
+</div>
+</details>
+{%- endfor %}
+</div>
 {%- endif %}
 {%- if s.download_file | default('') %}<a class="dl" href="site-report-file:{{ s.download_file | urlencode }}" download>Download {{ s.download_file | e }}</a>{% endif %}
 {%- if s.cards | default([]) %}
@@ -1002,8 +1024,8 @@ th.k-cat1,th.k-cat2,th.k-cat3,td.k-catn{text-align:right}
 {%- if s.note | default('') %}
 <div class="snote"><p>{{ s.note | e }}</p>{% if s.note_more | default('') %}<details class="snm"><summary>More</summary><p>{{ s.note_more | e }}</p></details>{% endif %}</div>
 {%- endif %}
-{%- if (s.lines | default([]) or s.line_folds | default([])) and not s.glance | default([]) %}
-<ul class="lines">
+{%- if (s.lines | default([]) or s.line_folds | default([])) and not s.glance | default([]) and not s.grouped_items | default([]) %}
+<ul class="{{ 'notes-list' if s.role | default('') == 'notes' else 'lines' }}">
 {%- for l in s.lines | default([]) if l | trim %}
 <li>{{ l | e }}</li>
 {%- endfor %}

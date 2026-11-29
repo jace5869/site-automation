@@ -81,6 +81,7 @@
           {{ ansible_play_hosts_all | map('extract', hostvars) | list
              | fapolicyd_server_view(ansible_play_hosts_all,
                                      {'since': fapolicyd_since | default('today'), 'zone': report_time_zone | default(''),
+                                      'workflow': fapolicyd_workflow | default(false) | bool,
                                       'portal': {'url': report_portal_url | default(''),
                                                  'job': awx_job_id | default(tower_job_id | default('')) | string,
                                                  'actions': _fa_actions}}) }}

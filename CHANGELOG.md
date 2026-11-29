@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.146.0 — 2026-11-29
+
+### Report Rules R1–R9, fapolicyd & STIG Recheck Per-Server Redesign (1.146.0)
+- **Shared report rules & templates (`plugins/filter/server_view_filters.py`, `plugins/filter/site_filters.py`, `roles/site_email/templates`):**
+  - Enforced `docs/REPORT_RULES.md` (**R1–R9**) across `atlas`, `brief`, `ops`, `glass`, and email templates (`report_atlas.html.j2`, `report_brief.html.j2`, `report_ops.html.j2`, `report_servers.html.j2`, `report_servers.css.j2`, `report_servers.js`, `report_rules.css.j2`, `report_macros.html.j2`, `report.html.j2`, `report_command.html.j2`, `report_portal.html.j2`, `report_glass.html.j2`): consistent order (`At a glance -> Servers -> Cross-server summaries -> Notes`), single-line leads with `▸ details` fold (`text_more`), lists over 5 rendered as tables or collapsed `.grp-item` groups with `.count` badges, secondary summaries and `Notes` collapsed by default, and static no-JS HTML tables in email reports while keeping the standard `Share to Teams` control.
+  - Added per-host `subs`, `metric_cols`, `host_summary`, `host_status_override`, `host_fixes`, and `expandable` flags to `server_view`: clean `OK` rows stay a single line with **no expand arrow**, never emitting empty `"No findings recorded."` blocks; `Not reached` / `Not checked` rows always show **Why** and **What to do**; **R9** status synchronization reconciles `server_view` so a host is never shown `OK` while any report section lists items for it.
+- **`fapolicyd` daily report matching the approved design (`plugins/filter/server_view_filters.py`, `plugins/filter/fapolicyd_filters.py`, `playbooks/fapolicyd.yml`):**
+  - Folded per-host `Changes to approve`, `Held back for a person`, `For a person`, `Kept: needed by Ansible`, `Journal`, `ACT old copies`, and `Trust database & service state` into each server's expandable `.srv-sub` groups, with cross-server summaries below grouped by change/rule and collapsed secondary/notes sections.
+- **STIG recheck & drift per-host view (`plugins/filter/server_view_filters.py`, `plugins/filter/stig_filters.py`, `roles/site_findings/tasks/report.yml`, `playbooks/stig_recheck.yml`, `playbooks/win_stig_recheck.yml`):**
+  - Added `stig_recheck_server_view` and `stig_recheck_web_sections` and enabled `roles/site_findings/tasks/report.yml` for recheck results: each server displays `n still open · n to write · n passes now · n protected`, expands to grouped lists plus `Answer file used`, and summarizes below grouped by STIG rule with host counts.
+- **AUDIT.md report builders & enforcing render suite (`tests/test_report_rules.py`):**
+  - Updated `servicenow_insights_filters.py`, `ad_repl_filters.py`, `stig_scorecard_filters.py`, `net_config_filters.py`, `trust_filters.py`, `vcenter_sso_filters.py`, `vmware_net_drops_filters.py`, `vmware_rightsize_filters.py`, and `ad_lockout_filters.py` for R1–R9 compliance, and added `tests/test_report_rules.py` verifying all 127 `report_fit` fixtures and live web/email pipelines in both `atlas` and `brief`.
+- **To set up:** No new variables or configuration changes are required; existing AAP report templates inherit the updated web and email layout automatically.
+
 ## 1.145.0 — 2026-11-29
 
 ### Unified Look, Reliable Copy & Operations Teams Share (1.145.0)

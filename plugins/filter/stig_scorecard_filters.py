@@ -1701,7 +1701,7 @@ def stig_scorecard(read, point, runs, opts=None):
         _utc(now).strftime("%Y-%m-%d %H:%M"), " from STIG Manager at %s" % host if host else "", _count(len(good), "collection"),
         _count(tot["assets"], "asset"), "; compared with %s" % day_word(base["_t"]) if base else "") + only
     # 1.68.0: short, and on the website only (collapsed); the long history lines are in the job output
-    notes = {"title": "How the scorecard counts", "collapsed": True, "lines": [
+    notes = {"title": "How the scorecard counts", "role": "notes", "collapsed": True, "lines": [
         "A finding is a rule Open on an asset, as STIG Manager has it. Nothing is written to STIG Manager.",
         "Since last week: each host's findings of a category against the run of 6 to 8 days ago. Fewer is closed, more is opened.",
         "An asset counts under each platform it has a STIG of. A finding counts under its own STIG's platform (stigman_scorecard_platforms)."]

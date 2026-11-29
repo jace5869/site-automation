@@ -199,6 +199,11 @@ def vcenter_sso_doc(doc, sso, opts=None):
                                                   ", ".join(x for x in ("%d critical" % crit if crit else "", "%d warning(s)" % warn if warn else "") if x))
         order = ["ok", "info", "warning", "critical"]
         d["status"] = max([d.get("status") or "ok", _status(ps)], key=lambda s: order.index(s) if s in order else 0)
+    if not d.get("summary") and rows:
+        d["summary"] = [
+            {"label": "SSO endpoints", "value": len(rows), "status": "ok"},
+            {"label": "Issues", "value": len(real), "status": d.get("status") or "ok"},
+        ]
     return d
 
 
