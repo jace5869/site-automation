@@ -2280,10 +2280,11 @@ File: `roles/site_portal_stack/defaults/main.yml`
 | `portal_ad_groups_seconds` | `300` | how often the members are read (60 to 3600); 60 s after a failed read |
 | `portal_ldap_server` | (empty) | a DC (or several, comma-separated); "" = the inventory's DCs (win_dc / domain_controllers), else portal_ldap_domain's from DNS |
 | `portal_ldap_domain` | `"{{ ad_reader_domain \| default('') }}"` | the domain's DNS name (its DCs from DNS; the base DN from it) |
-| `portal_ldap_base` | (empty) | where the groups and users are searched; "" = from portal_ldap_domain, else the DC's defaultNamingContext |
-| `portal_ldap_starttls` | `false` | true = StartTLS on 389 when LDAPS (636) does not answer - never a bind in clear |
+| `portal_ldap_base` | (empty) | base DN string OR list of base DNs searched for cards and groups; "" = from portal_ldap_domain, else the DC's defaultNamingContext |
+| `portal_ldap_starttls` | `false` | true = StartTLS on 389 (or 3268 with portal_ldap_global_catalog) when LDAPS does not answer - never a bind in clear |
+| `portal_ldap_global_catalog` | `false` | true = search the Global Catalog (3269 LDAPS, else 3268 StartTLS with portal_ldap_starttls; never plain) so domain-root searches return no referrals |
 | `portal_ldap_validate_certs` | `true` | the DC's certificate checked (the server's trust, as for AAP) before the password is sent |
-| `portal_ldap_ports` | `{ldaps: 636, ldap: 389}` | the ports the DCs answer LDAPS and LDAP (StartTLS) on |
+| `portal_ldap_ports` | `{ldaps: 636, ldap: 389}` | the ports the DCs answer LDAPS and LDAP (StartTLS) on (Global Catalog uses 3269 / 3268, or gc_ldaps / gc_ldap when set) |
 | `portal_ldap_timeout` | `5` | seconds per connection |
 | `portal_actions` | `{}` | ---- the actions: {} = the role's files/actions.yml; a dict of the same shape here replaces it ----------------------- |
 | `portal_actions_extra` | `{}` | 1.75.3: your own actions, beside the built-in ones (same shape as actions.yml's actions, checked by the same rules; a name a built-in has is an error), and built-in actions to hide (a list of their names). docs/SITE_PORTAL.md, "Adding your own action". |
@@ -2415,7 +2416,7 @@ File: `roles/site_portal_stack/defaults/main.yml`
 | `portal_wall_sustained_minutes` | `15` | 1.138.0: minutes a utilization, error, latency or loss breach must hold to appear on the wall (1 to 240) |
 | `portal_wall_down_polls` | `2` | 1.138.0: consecutive down polls required before raising a node/WAN down wall condition (1 to 10) |
 | `portal_site_map` | `true` | 1.138.0: enable the offline Site map page (/portal/sitemap, alias /portal/wall/map; true \| false) |
-| `portal_site_map_coords` | `{}` | 1.141.1: per-site [lat, lon] overrides for /portal/sitemap (matched case-insensitively; overrides SolarWinds WorldMapPoint; bad values are ignored with a warning on the page) |
+| `portal_site_map_coords` | `{}` | 1.141.1 / 1.145.0: per-site [lat, lon] or {lat, lon} / {latitude, longitude} overrides for /portal/sitemap (matched case-insensitively; overrides SolarWinds WorldMapPoint; bad values are ignored with a warning on the page) |
 | `portal_my_access` | `true` | 1.138.0: enable the read-only My access page (/portal/access, alias /portal/my-access; true \| false) |
 | `portal_wall_feedback` | `true` | Feedback (docs/SITE_PORTAL.md, "Wall feedback: how to open it and who sees it"): a Feedback button on the wall (hidden in kiosk), kept on the portal server (its data volume), listed at <portal>/wall/feedback for the readers. No email. |
 | `portal_wall_feedback_groups` | `[]` | AD groups that see and may use the button ([] = everyone who can open the wall) |

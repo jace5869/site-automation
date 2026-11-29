@@ -176,6 +176,16 @@ def _ad_cache_info(cfg, cn, ad_diag_fn, now):
     read_ok = bool(diag.get("read"))
     configured = bool(has_any_groups or g is not None)
     cd = diag.get("card_detail") if isinstance(diag.get("card_detail"), dict) else None
+    ldap_opts = getattr(cfg, "ldap_opts", None)
+    cfg_gc = bool(ldap_opts.get("global_catalog")) if isinstance(ldap_opts, dict) else False
+    raw_cfg_base = ldap_opts.get("base") if isinstance(ldap_opts, dict) else ""
+    if site_ad_groups is not None and hasattr(site_ad_groups, "normalize_bases"):
+        cfg_bases = site_ad_groups.normalize_bases(raw_cfg_base)
+    elif isinstance(raw_cfg_base, (list, tuple)):
+        cfg_bases = [str(x or "").strip() for x in raw_cfg_base if str(x or "").strip()]
+    else:
+        s_b = str(raw_cfg_base or "").strip()
+        cfg_bases = [s_b] if s_b else []
 
     if rules_status in ("conflict", "unreadable", "invalid"):
         card_match = {
@@ -184,6 +194,10 @@ def _ad_cache_info(cfg, cn, ad_diag_fn, now):
             "dn": "",
             "attribute": "",
             "reason": rules_why,
+            "bases": cfg_bases,
+            "failed_base": "",
+            "referrals": [],
+            "global_catalog": cfg_gc,
             "rules": [],
         }
     elif not configured:
@@ -193,19 +207,32 @@ def _ad_cache_info(cfg, cn, ad_diag_fn, now):
             "dn": "",
             "attribute": "",
             "reason": "No AD groups configured.",
+            "bases": cfg_bases,
+            "failed_base": "",
+            "referrals": [],
+            "global_catalog": cfg_gc,
             "rules": [{"attribute": r["attribute"], "match": r["match"], "value": _rule_value(cn, r),
-                       "result": "not_tried", "dn": "", "cause": "No AD groups configured"} for r in rules],
+                       "result": "not_tried", "dn": "", "cause": "No AD groups configured",
+                       "base": "; ".join(cfg_bases)} for r in rules],
         }
     elif cd is not None:
         st = str(cd.get("status") or "")
         if read_ok and st == "not_read":
             st = "error"
+        cd_bases = [str(x) for x in (cd.get("bases") or []) if str(x or "").strip()] or cfg_bases
+        cd_failed_base = str(cd.get("failed_base") or "")
+        cd_refs = [str(x) for x in (cd.get("referrals") or []) if str(x or "").strip()]
+        cd_gc = bool(cd.get("global_catalog")) if "global_catalog" in cd else cfg_gc
         card_match = {
             "status": st or ("error" if read_ok else "not_read"),
             "matched": cd.get("matched"),
             "dn": str(cd.get("dn") or ""),
             "attribute": str(cd.get("attribute") or ""),
             "reason": str(cd.get("reason") or ("" if st == "matched" else (diag.get("why") or why or "Card lookup did not complete"))),
+            "bases": cd_bases,
+            "failed_base": cd_failed_base,
+            "referrals": cd_refs,
+            "global_catalog": cd_gc,
             "rules": [
                 {
                     "attribute": str(x.get("attribute") or ""),
@@ -214,6 +241,7 @@ def _ad_cache_info(cfg, cn, ad_diag_fn, now):
                     "result": str(x.get("result") or "not_tried"),
                     "dn": str(x.get("dn") or ""),
                     "cause": str(x.get("cause") or ""),
+                    "base": str(x.get("base") or cd_failed_base or "; ".join(cd_bases)),
                 }
                 for x in (cd.get("rules") or []) if isinstance(x, dict)
             ],
@@ -221,6 +249,7 @@ def _ad_cache_info(cfg, cn, ad_diag_fn, now):
     else:
         # Fallback when ad_diag comes from a lightweight fake without card_detail
         cm = diag.get("card")
+        b_txt = "; ".join(cfg_bases)
         if not read_ok:
             r_why = str(diag.get("why") or why or "AD not read")
             card_match = {
@@ -229,8 +258,12 @@ def _ad_cache_info(cfg, cn, ad_diag_fn, now):
                 "dn": "",
                 "attribute": "",
                 "reason": r_why,
+                "bases": cfg_bases,
+                "failed_base": "",
+                "referrals": [],
+                "global_catalog": cfg_gc,
                 "rules": [{"attribute": r["attribute"], "match": r["match"], "value": _rule_value(cn, r),
-                           "result": "not_tried", "dn": "", "cause": r_why} for r in rules],
+                           "result": "not_tried", "dn": "", "cause": r_why, "base": b_txt} for r in rules],
             }
         elif cm is True:
             card_match = {
@@ -239,8 +272,12 @@ def _ad_cache_info(cfg, cn, ad_diag_fn, now):
                 "dn": "",
                 "attribute": "",
                 "reason": "Matched AD account",
+                "bases": cfg_bases,
+                "failed_base": "",
+                "referrals": [],
+                "global_catalog": cfg_gc,
                 "rules": [{"attribute": r["attribute"], "match": r["match"], "value": _rule_value(cn, r),
-                           "result": "not_tried", "dn": "", "cause": ""} for r in rules],
+                           "result": "not_tried", "dn": "", "cause": "", "base": b_txt} for r in rules],
             }
         elif cm is False:
             r_why = "no AD account matches this card"
@@ -250,8 +287,12 @@ def _ad_cache_info(cfg, cn, ad_diag_fn, now):
                 "dn": "",
                 "attribute": "",
                 "reason": r_why,
+                "bases": cfg_bases,
+                "failed_base": "",
+                "referrals": [],
+                "global_catalog": cfg_gc,
                 "rules": [{"attribute": r["attribute"], "match": r["match"], "value": _rule_value(cn, r),
-                           "result": "not_found", "dn": "", "cause": ""} for r in rules],
+                           "result": "not_found", "dn": "", "cause": "", "base": b_txt} for r in rules],
             }
         else:
             r_why = "Card lookup did not confirm a single AD account"
@@ -261,8 +302,12 @@ def _ad_cache_info(cfg, cn, ad_diag_fn, now):
                 "dn": "",
                 "attribute": "",
                 "reason": r_why,
+                "bases": cfg_bases,
+                "failed_base": "",
+                "referrals": [],
+                "global_catalog": cfg_gc,
                 "rules": [{"attribute": r["attribute"], "match": r["match"], "value": _rule_value(cn, r),
-                           "result": "error", "dn": "", "cause": r_why} for r in rules],
+                           "result": "error", "dn": "", "cause": r_why, "base": b_txt} for r in rules],
             }
 
     return {

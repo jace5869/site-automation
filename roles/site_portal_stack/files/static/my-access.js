@@ -131,6 +131,16 @@
     var rulesTxt = rulesList.length
       ? rulesList.map(function (r) { return r.attribute + " = " + r.match; }).join(", ")
       : (id.card_rules_why || "None configured");
+    var cmBases = (cm.bases && cm.bases.length) ? cm.bases : [];
+    var baseLabel = cm.failed_base && cmBases.length > 1
+      ? ("Base failed: " + cm.failed_base + " (of " + cmBases.join("; ") + ")")
+      : cmBases.length
+      ? ((cmBases.length > 1 ? "Bases: " : "Base: ") + cmBases.join("; "))
+      : "";
+    if (cm.global_catalog) {
+      baseLabel = baseLabel ? (baseLabel + " · Global Catalog") : "Global Catalog (3269/3268)";
+    }
+    var cmRefs = (cm.referrals && cm.referrals.length) ? cm.referrals : [];
     ROOT.appendChild(h("div", "ma-id", [
       h("div", "ma-id-cell", [
         h("span", "k", ["Verified card CN"]),
@@ -141,6 +151,8 @@
         h("span", "k", ["AD card match"]),
         h("span", "v", [cmHeadline]),
         cmReason ? h("span", "s", [cmReason]) : null,
+        cmRefs.length ? h("span", "s ma-mono", ["Referral not followed: " + cmRefs.join(", ")]) : null,
+        baseLabel ? h("span", "s ma-mono", [baseLabel]) : null,
         h("span", "s ma-mono", ["Rules: " + rulesTxt])
       ]),
       h("div", "ma-id-cell", [
@@ -295,7 +307,11 @@
             var tried = r.attribute + " = " + (r.value || r.match);
             var detail = r.dn && r.cause ? (r.dn + " — " + r.cause) : (r.dn || r.cause || "—");
             return h("tr", res === "found" ? "hi" : "", [
-              h("td", "ma-mono", [tried, r.value && r.match ? h("div", "ma-subnote", ["rule: " + r.match]) : null]),
+              h("td", "ma-mono", [
+                tried,
+                r.value && r.match ? h("div", "ma-subnote", ["rule: " + r.match]) : null,
+                r.base ? h("div", "ma-subnote", ["base: " + r.base]) : null
+              ]),
               h("td", "", [h("span", "ma-pill " + pCls, [pTxt])]),
               h("td", "ma-mono", [detail])
             ]);

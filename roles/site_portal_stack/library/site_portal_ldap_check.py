@@ -14,10 +14,11 @@ options:
   groups: {type: list, elements: str, default: []}
   servers: {type: list, elements: dict, default: []}
   domain: {type: str, default: ''}
-  base: {type: str, default: ''}
+  base: {type: raw, default: ''}
   user: {type: str, default: ''}
   password: {type: str, default: '', no_log: true}
   starttls: {type: bool, default: false}
+  global_catalog: {type: bool, default: false}
   validate_certs: {type: bool, default: true}
   ca_file: {type: str, default: ''}
   ports: {type: dict, default: {ldaps: 636, ldap: 389}}
@@ -468,6 +469,7 @@ def _probe_via_container(params):
         "user": params.get("user") or "",
         "password": params.get("password") or "",
         "starttls": bool(params.get("starttls", False)),
+        "global_catalog": bool(params.get("global_catalog", False)),
         "validate_certs": bool(params.get("validate_certs", True)),
         "ca_file": params.get("ca_file") or "",
         "ports": params.get("ports") or {"ldaps": 636, "ldap": 389},
@@ -481,14 +483,18 @@ def _probe_via_container(params):
         "p = json.loads(sys.stdin.read()); "
         "groups = [str(g).strip() for g in (p.get('groups') or []) if str(g or '').strip()]; "
         "stripped = [sag.account_name(g) for g in groups]; "
+        "gc = bool(p.get('global_catalog')); "
         "reader = sag.Reader({'servers': p.get('servers') or [], 'domain': p.get('domain') or '', 'base': p.get('base') or '', "
         "'user': p.get('user') or '', 'password': p.get('password') or '', 'ports': p.get('ports') or {'ldaps': 636, 'ldap': 389}, "
-        "'starttls': bool(p.get('starttls')), 'validate': bool(p.get('validate_certs', True)), 'ca_file': p.get('ca_file') or '', 'timeout': int(p.get('timeout') or 5)}); "
+        "'starttls': bool(p.get('starttls')), 'global_catalog': gc, 'validate': bool(p.get('validate_certs', True)), 'ca_file': p.get('ca_file') or '', 'timeout': int(p.get('timeout') or 5)}); "
         "srvs = reader.servers(); "
         "out = {'available': bool(sl.ldap3), 'servers': srvs, 'stripped': stripped}; "
         "if not sl.ldap3 or not srvs:\n"
         "  print(json.dumps(out)); sys.exit(0)\n"
-        "modes = [('ldaps', int((p.get('ports') or {}).get('ldaps') or 636))] + ([('starttls', int((p.get('ports') or {}).get('ldap') or 389))] if p.get('starttls') else []); "
+        "pts = p.get('ports') or {}; "
+        "lp_tls = int(pts.get('gc_ldaps') or 3269) if gc else int(pts.get('ldaps') or 636); "
+        "lp_st = int(pts.get('gc_ldap') or 3268) if gc else int(pts.get('ldap') or 389); "
+        "modes = [('ldaps', lp_tls)] + ([('starttls', lp_st)] if p.get('starttls') else []); "
         "conn = None; used = ''; errs = []; refused = False; pw = str(p.get('password') or ''); ca = p.get('ca_file') or '/etc/site-portal/trust.pem'; "
         "import os; ca = ca if (ca and os.path.isfile(ca)) else None\n"
         "for s in srvs[:5]:\n"
@@ -504,27 +510,44 @@ def _probe_via_container(params):
         "  if conn is not None or refused: break\n"
         "if conn is None:\n"
         "  out['bind_refused'] = refused; out['errors'] = errs; print(json.dumps(out)); sys.exit(0)\n"
-        "base = str(p.get('base') or '').strip() or sag.base_of(p.get('domain') or ''); probs = []; warns = []; res = {}\n"
+        "bases = sag.normalize_bases(p.get('base')) if hasattr(sag, 'normalize_bases') else ([str(p.get('base') or '').strip()] if str(p.get('base') or '').strip() else []); "
+        "if not bases:\n"
+        "  db = sag.base_of(p.get('domain') or '')\n"
+        "  if db: bases = [db]\n"
+        "probs = []; warns = []; res = {}\n"
         "try:\n"
-        "  if not base:\n"
+        "  if not bases:\n"
         "    conn.search('', '(objectClass=*)', search_scope='BASE', attributes=['defaultNamingContext'])\n"
-        "    if conn.entries: base = str(getattr(conn.entries[0], 'defaultNamingContext', '') or '')\n"
+        "    if conn.entries:\n"
+        "      dnc = str(getattr(conn.entries[0], 'defaultNamingContext', '') or '').strip()\n"
+        "      if dnc: bases = [dnc]\n"
         "  for orig, grp in zip(groups, stripped):\n"
-        "    if sag.is_dn(orig): flt, sb, sc = '(objectClass=group)', orig, 'BASE'\n"
+        "    if sag.is_dn(orig):\n"
+        "      ok = conn.search(orig, '(objectClass=group)', search_scope='BASE', attributes=['distinguishedName', 'cn'])\n"
+        "      ents = list(getattr(conn, 'entries', []) or []) if ok else []\n"
+        "      dns = [str(getattr(e, 'distinguishedName', '') or getattr(e, 'entry_dn', '')) for e in ents]\n"
+        "      sb_lbl = orig\n"
         "    else:\n"
         "      esc = sag.escape_filter_chars(grp)\n"
-        "      flt, sb, sc = '(&(objectClass=group)(|(cn=%s)(sAMAccountName=%s)))' % (esc, esc), base, 'SUBTREE'\n"
-        "    ok = conn.search(sb, flt, search_scope=sc, attributes=['distinguishedName', 'cn'])\n"
-        "    ents = list(getattr(conn, 'entries', []) or []) if ok else []\n"
-        "    if len(ents) == 0: probs.append('group %r not found under %s' % (orig, sb))\n"
-        "    elif len(ents) > 1:\n"
-        "      dns = [str(getattr(e, 'distinguishedName', '') or getattr(e, 'entry_dn', '')) for e in ents[:3]]\n"
-        "      probs.append('group %r matched %d OUs (%s) - use exact DN' % (orig, len(ents), ', '.join(dns)))\n"
+        "      flt = '(&(objectClass=group)(|(cn=%s)(sAMAccountName=%s)))' % (esc, esc)\n"
+        "      dns_s = []\n"
+        "      for sb in (bases or ['']):\n"
+        "        ok = conn.search(sb, flt, search_scope='SUBTREE', attributes=['distinguishedName', 'cn'])\n"
+        "        for e in (list(getattr(conn, 'entries', []) or []) if ok else []):\n"
+        "          d = str(getattr(e, 'distinguishedName', '') or getattr(e, 'entry_dn', ''))\n"
+        "          if d and d.casefold() not in {x.casefold() for x in dns_s}: dns_s.append(d)\n"
+        "      dns = dns_s; sb_lbl = '; '.join(bases)\n"
+        "    if len(dns) == 0: probs.append('group %r not found under %s' % (orig, sb_lbl))\n"
+        "    elif len(dns) > 1: probs.append('group %r matched %d OUs (%s) - use exact DN' % (orig, len(dns), ', '.join(dns[:3])))\n"
         "    else:\n"
-        "      dn = str(getattr(ents[0], 'distinguishedName', '') or getattr(ents[0], 'entry_dn', ''))\n"
+        "      dn = dns[0]\n"
         "      mf = '(&(objectCategory=person)(objectClass=user)(memberOf:%s:=%s)(!(userAccountControl:%s:=2)))' % (sag.IN_CHAIN, sag.escape_filter_chars(dn), sag.BIT_AND)\n"
-        "      conn.search(base or dn, mf, search_scope='SUBTREE', attributes=['sAMAccountName'])\n"
-        "      cnt = len(list(getattr(conn, 'entries', []) or []))\n"
+        "      seen_m = set()\n"
+        "      for sb in (bases or [dn]):\n"
+        "        conn.search(sb, mf, search_scope='SUBTREE', attributes=['sAMAccountName'])\n"
+        "        for e in list(getattr(conn, 'entries', []) or []):\n"
+        "          seen_m.add(str(getattr(e, 'entry_dn', '') or getattr(e, 'sAMAccountName', '')).casefold())\n"
+        "      cnt = len(seen_m)\n"
         "      res[orig] = {'dn': dn, 'enabled_members': cnt}\n"
         "      if cnt == 0: warns.append('group %r has 0 enabled members' % orig)\n"
         "except Exception as ex:\n"
@@ -614,6 +637,7 @@ def probe_ldap(params, connect_fn=None, container_probe_fn=None):
         if os.path.isfile(cfg_trust):
             ca_file = cfg_trust
 
+    gc = bool(params.get("global_catalog", False))
     reader = sag.Reader({
         "servers": params.get("servers") or [],
         "domain": params.get("domain") or "",
@@ -622,6 +646,7 @@ def probe_ldap(params, connect_fn=None, container_probe_fn=None):
         "password": password,
         "ports": params.get("ports") or {"ldaps": 636, "ldap": 389},
         "starttls": bool(params.get("starttls", False)),
+        "global_catalog": gc,
         "validate": bool(params.get("validate_certs", True)),
         "ca_file": ca_file,
         "timeout": int(params.get("timeout") or 5),
@@ -661,10 +686,12 @@ def probe_ldap(params, connect_fn=None, container_probe_fn=None):
     ca_arg = ca_file or None
     timeout = int(params.get("timeout") or 5)
 
-    # Cleartext LDAP (389 without StartTLS) is NEVER allowed
-    modes = [("ldaps", int(ports.get("ldaps") or 636))]
+    # Cleartext LDAP (389 / 3268 without StartTLS) is NEVER allowed
+    ldaps_port = int(ports.get("gc_ldaps") or 3269) if gc else int(ports.get("ldaps") or 636)
+    ldap_port = int(ports.get("gc_ldap") or 3268) if gc else int(ports.get("ldap") or 389)
+    modes = [("ldaps", ldaps_port)]
     if starttls:
-        modes.append(("starttls", int(ports.get("ldap") or 389)))
+        modes.append(("starttls", ldap_port))
 
     conn = None
     used_srv = ""
@@ -705,41 +732,57 @@ def probe_ldap(params, connect_fn=None, container_probe_fn=None):
                 "bind_refused": False,
                 "stripped_groups": stripped, "resolved": {}}
 
-    # Query base & verify each group resolves uniquely with >= 1 enabled member
+    # Query base(s) & verify each group resolves uniquely with >= 1 enabled member
     resolved = {}
     problems = []
     warnings = []
-    base = str(params.get("base") or "").strip() or sag.base_of(params.get("domain") or "")
+    bases = sag.normalize_bases(params.get("base")) if hasattr(sag, "normalize_bases") else []
+    if not bases:
+        db = sag.base_of(params.get("domain") or "")
+        if db:
+            bases = [db]
     try:
-        if not base:
+        if not bases:
             conn.search("", "(objectClass=*)", search_scope="BASE", attributes=["defaultNamingContext"])
             if conn.entries:
-                base = str(getattr(conn.entries[0], "defaultNamingContext", "") or "")
+                dnc = str(getattr(conn.entries[0], "defaultNamingContext", "") or "").strip()
+                if dnc:
+                    bases = [dnc]
         for orig, grp in zip(groups, stripped):
             if sag.is_dn(orig):
-                flt = "(objectClass=group)"
-                s_base = orig
-                scope = "BASE"
+                ok = conn.search(orig, "(objectClass=group)", search_scope="BASE", attributes=["distinguishedName", "cn"])
+                entries = list(getattr(conn, "entries", []) or []) if ok else []
+                dns = [str(getattr(e, "distinguishedName", "") or getattr(e, "entry_dn", "")) for e in entries]
+                s_base_lbl = orig
             else:
                 esc = sag.escape_filter_chars(grp)
                 flt = "(&(objectClass=group)(|(cn=%s)(sAMAccountName=%s)))" % (esc, esc)
-                s_base = base
-                scope = "SUBTREE"
-            ok = conn.search(s_base, flt, search_scope=scope, attributes=["distinguishedName", "cn"])
-            entries = list(getattr(conn, "entries", []) or []) if ok else []
-            if len(entries) == 0:
-                problems.append("group %r not found under %s" % (orig, s_base))
-            elif len(entries) > 1:
-                dns = [str(getattr(e, "distinguishedName", "") or getattr(e, "entry_dn", "")) for e in entries[:3]]
-                problems.append("group %r matched %d OUs (%s) - use exact DN" % (orig, len(entries), ", ".join(dns)))
+                dns, seen_g = [], set()
+                for sb in (bases or [""]):
+                    ok = conn.search(sb, flt, search_scope="SUBTREE", attributes=["distinguishedName", "cn"])
+                    for e in (list(getattr(conn, "entries", []) or []) if ok else []):
+                        d = str(getattr(e, "distinguishedName", "") or getattr(e, "entry_dn", ""))
+                        if d and d.casefold() not in seen_g:
+                            seen_g.add(d.casefold())
+                            dns.append(d)
+                s_base_lbl = "; ".join(bases)
+            if len(dns) == 0:
+                problems.append("group %r not found under %s" % (orig, s_base_lbl))
+            elif len(dns) > 1:
+                problems.append("group %r matched %d OUs (%s) - use exact DN" % (orig, len(dns), ", ".join(dns[:3])))
             else:
-                dn = str(getattr(entries[0], "distinguishedName", "") or getattr(entries[0], "entry_dn", ""))
-                # Count enabled member users (nested)
+                dn = dns[0]
+                # Count enabled member users (nested) across all bases
                 m_flt = "(&(objectCategory=person)(objectClass=user)(memberOf:%s:=%s)(!(userAccountControl:%s:=2)))" % (
                     sag.IN_CHAIN, sag.escape_filter_chars(dn), sag.BIT_AND
                 )
-                conn.search(base or dn, m_flt, search_scope="SUBTREE", attributes=["sAMAccountName"])
-                cnt = len(list(getattr(conn, "entries", []) or []))
+                seen_m = set()
+                for idx_b, sb in enumerate(bases or [dn]):
+                    conn.search(sb, m_flt, search_scope="SUBTREE", attributes=["sAMAccountName"])
+                    for idx_e, e in enumerate(list(getattr(conn, "entries", []) or [])):
+                        key = str(getattr(e, "entry_dn", "") or getattr(e, "sAMAccountName", "") or ("%d:%d" % (idx_b, idx_e))).casefold()
+                        seen_m.add(key)
+                cnt = len(seen_m)
                 resolved[orig] = {"dn": dn, "enabled_members": cnt}
                 if cnt == 0:
                     warnings.append("group %r has 0 enabled members" % orig)
@@ -771,10 +814,11 @@ def main():
         groups=dict(type="list", elements="str", default=[]),
         servers=dict(type="list", elements="dict", default=[]),
         domain=dict(type="str", default=""),
-        base=dict(type="str", default=""),
+        base=dict(type="raw", default=""),
         user=dict(type="str", default=""),
         password=dict(type="str", default="", no_log=True),
         starttls=dict(type="bool", default=False),
+        global_catalog=dict(type="bool", default=False),
         validate_certs=dict(type="bool", default=True),
         ca_file=dict(type="str", default=""),
         ports=dict(type="dict", default={"ldaps": 636, "ldap": 389}),

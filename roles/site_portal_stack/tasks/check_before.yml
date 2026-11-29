@@ -239,6 +239,7 @@
     user: "{{ _portal_ldap_user_pre }}"
     password: "{{ _portal_ldap_pw_pre }}"
     starttls: "{{ portal_ldap_starttls | bool }}"
+    global_catalog: "{{ portal_ldap_global_catalog | default(false) | bool }}"
     validate_certs: "{{ portal_ldap_validate_certs | bool }}"
     ca_file: "{{ portal_after_check_ca }}"
     ports: "{{ portal_ldap_ports }}"

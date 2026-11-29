@@ -10,10 +10,11 @@ __metaclass__ = type
 
 import contextlib
 import ipaddress
+import json
 import re
 import threading
 from threading import local as _thread_local
-from urllib.parse import unquote
+from urllib.parse import unquote, urlsplit
 import uuid
 import time
 
@@ -219,6 +220,119 @@ def _partition_reference(entry, partitions):
     return True
 
 
+def _format_referral_url(url):
+    """1.145.0: format one LDAP referral URI as 'host / DN' (no credentials, query params, or secrets)."""
+    if not isinstance(url, str) or not url.strip():
+        return "<invalid referral>"
+    s = url.strip()
+    if not re.match(r"(?i)^ldaps?://", s):
+        return "<unparsed referral>"
+    try:
+        p = urlsplit(s)
+        host = p.hostname or ""
+        if ":" in host and not host.startswith("["):
+            host = "[%s]" % host
+        try:
+            port = p.port
+        except ValueError:
+            port = None
+        if host and port:
+            host = "%s:%d" % (host, port)
+        raw_dn = (p.path or "").lstrip("/")
+        dn = unquote(raw_dn) if raw_dn else ""
+    except ValueError:
+        return "<unparsed referral>"
+    host = re.sub(r"[\r\n\t]+", " ", host).strip()[:120]
+    dn = re.sub(r"[\r\n\t]+", " ", dn).strip()[:180]
+    if host and dn:
+        return "%s / %s" % (host, dn)
+    if host:
+        return "%s / <no DN>" % host
+    if dn:
+        return "<no host> / %s" % dn
+    return "<unparsed referral>"
+
+
+def _unfollowed_referrals(response, partitions):
+    """1.145.0: formatted 'host / DN' list for every searchResRef not in known `partitions` (no secrets)."""
+    refs, seen = [], set()
+    for e in (response or []):
+        if e.get("type") != "searchResRef" or _partition_reference(e, partitions):
+            continue
+        urls = e.get("uri")
+        if not isinstance(urls, (list, tuple)) or not urls:
+            tok = "<empty referral>"
+            if tok not in seen:
+                seen.add(tok)
+                refs.append(tok)
+            continue
+        for url in urls:
+            if isinstance(url, str) and _partition_reference({"uri": [url]}, partitions):
+                continue
+            tok = _format_referral_url(url)
+            if tok.casefold() not in seen:
+                seen.add(tok.casefold())
+                refs.append(tok)
+    return refs
+
+
+class ReferralError(LookupError):
+    """1.145.0: strict LDAP search returned one or more referrals it does not follow (host + DN, no secrets)."""
+
+    def __init__(self, base, referrals):
+        self.base = str(base or "")
+        self.referrals = list(referrals or [])
+        shown = ", ".join(self.referrals[:5])
+        if len(self.referrals) > 5:
+            shown += " (+%d more)" % (len(self.referrals) - 5)
+        msg = "the search returned a reference it does not follow - not complete"
+        if self.base and shown:
+            msg += " (base: %s; referral: %s)" % (self.base, shown)
+        elif self.base:
+            msg += " (base: %s)" % self.base
+        elif shown:
+            msg += " (referral: %s)" % shown
+        LookupError.__init__(self, msg)
+
+
+def normalize_bases(raw):
+    """1.145.0: portal_ldap_base as a list of unique non-empty base DNs (order kept; accepts string, list, or JSON list)."""
+    if raw is None or raw is False:
+        return []
+    if isinstance(raw, str):
+        s = raw.strip()
+        if not s:
+            return []
+        if s.startswith("["):
+            try:
+                parsed = json.loads(s)
+            except ValueError:
+                parsed = None
+            if isinstance(parsed, list):
+                raw = parsed
+            else:
+                return [s]
+        else:
+            return [s]
+    if not isinstance(raw, (list, tuple)):
+        s = str(raw).strip()
+        return [s] if s else []
+    out, seen = [], set()
+    for item in raw:
+        s = str(item or "").strip()
+        if s and s.casefold() not in seen:
+            seen.add(s.casefold())
+            out.append(s)
+    return out
+
+
+def _base_partitions(base, forest=""):
+    parts = {"dc=domaindnszones," + base.casefold()} if base else set()
+    if forest:
+        parts.update(prefix + forest.casefold() for prefix in ("dc=forestdnszones,", "cn=configuration,"))
+    return parts
+
+
 def is_dn(name):
     return bool(re.match(r"(?i)^\s*cn=.+,.*dc=", str(name or "")))
 
@@ -281,15 +395,26 @@ class Reader(object):
             return s
         try:                                              # the domain's DCs from DNS (the AD report's way too)
             import dns.resolver
-            ans = dns.resolver.resolve("_ldap._tcp.dc._msdcs." + self.o["domain"].strip("."), "SRV", lifetime=float(self.o.get("timeout") or 5) * 2)
-            return [{"fqdn": str(a.target).rstrip("."), "address": str(a.target).rstrip(".")} for a in sorted(ans, key=lambda a: (a.priority, -a.weight))]
+            dom_name = self.o["domain"].strip(".")
+            qnames = (("_gc._tcp." + dom_name, "_ldap._tcp.gc._msdcs." + dom_name, "_ldap._tcp.dc._msdcs." + dom_name)
+                      if self.o.get("global_catalog") else ("_ldap._tcp.dc._msdcs." + dom_name,))
+            for qn in qnames:
+                try:
+                    ans = dns.resolver.resolve(qn, "SRV", lifetime=float(self.o.get("timeout") or 5) * 2)
+                    rows = [{"fqdn": str(a.target).rstrip("."), "address": str(a.target).rstrip(".")}
+                            for a in sorted(ans, key=lambda a: (a.priority, -a.weight))]
+                    if rows:
+                        return rows
+                except Exception:                         # noqa: BLE001
+                    continue
+            return []
         except Exception:                                 # noqa: BLE001 - no DC from DNS: said by read()
             return []
 
     def open(self, card=False):
-        """-> (conn, server, error): the first DC that takes the bind, LDAPS first, StartTLS on 389 when it is allowed. None
-        once a bind was refused (invalidCredentials): held until the next deploy. card: a card lookup's own connection,
-        under its own lock (the refusal hold is shared)."""
+        """-> (conn, server, error): the first DC that takes the bind, LDAPS first, StartTLS on 389 (or 3268 in GC mode)
+        when it is allowed. None once a bind was refused (invalidCredentials): held until the next deploy. card: a card
+        lookup's own connection, under its own lock (the refusal hold is shared)."""
         with (self.card_lock if card else self.bind_lock):
             if self.refused:
                 return None, "", "the bind was refused (invalidCredentials) - held until the next deploy"
@@ -308,10 +433,14 @@ class Reader(object):
             return None, "", "no domain controller to ask (portal_ldap_server, the inventory's DCs or ad_reader_domain)"
         why = []
         ports = self.o.get("ports") or {}
+        gc = bool(self.o.get("global_catalog"))
+        ldaps_port = int(ports.get("gc_ldaps") or 3269) if gc else int(ports.get("ldaps") or 636)
+        ldap_port = int(ports.get("gc_ldap") or 3268) if gc else int(ports.get("ldap") or 389)
+        modes = (("ldaps", ldaps_port),) + ((("starttls", ldap_port),) if self.o.get("starttls") else ())
         for s in servers[:5]:
             fqdn = s.get("fqdn") or s.get("address")
             addr = s.get("address") or fqdn
-            for how, port in (("ldaps", ports.get("ldaps") or 636),) + ((("starttls", ports.get("ldap") or 389),) if self.o.get("starttls") else ()):
+            for how, port in modes:
                 c, _ms, err = sl.connect(fqdn, addr, port, how, self.o["user"], self.o["password"], int(self.o.get("timeout") or 5),
                                          bool(self.o.get("validate", True)), self.o.get("ca_file") or None)
                 if c is not None:
@@ -338,33 +467,49 @@ class Reader(object):
             kw = {} if scope == "base" else {"paged_size": 500, "paged_cookie": cookie}
             c.search(base, flt, sc, attributes=attrs, **kw)
             page = [e for e in (c.response or []) if e.get("type") == "searchResEntry"]
-            if strict and any(not _partition_reference(e, partitions) for e in (c.response or []) if e.get("type") == "searchResRef"):
-                raise LookupError("the search returned a reference it does not follow - not complete")
+            if strict:
+                bad_refs = _unfollowed_referrals(c.response, partitions)
+                if bad_refs:
+                    raise ReferralError(base, bad_refs)
             res = c.result or {}
             code = res.get("result")
             if code == 32 and missing_ok:
                 return []
             if code != 0:
-                raise LookupError("%s %s" % (res.get("description") or "search failed (%s)" % code, res.get("message") or ""))
+                err = LookupError("%s %s" % (res.get("description") or "search failed (%s)" % code, res.get("message") or ""))
+                err.base = str(base or "")
+                raise err
             out += page
             raw = (res.get("controls") or {}).get("1.2.840.113556.1.4.319")
             if strict and scope != "base" and not (isinstance(raw, dict) and isinstance(raw.get("value"), dict) and "cookie" in raw["value"]):
-                raise LookupError("the paged search ended without its end marker - not complete")
+                err = LookupError("the paged search ended without its end marker - not complete")
+                err.base = str(base or "")
+                raise err
             ctl = (raw or {}).get("value") or {} if isinstance(raw, dict) else {}
             cookie = ctl.get("cookie") if isinstance(ctl, dict) else None
             if scope == "base" or not cookie:
                 return out
 
-    def base(self, c):
-        b = str(self.o.get("base") or "").strip() or base_of(self.o.get("domain"))
+    def bases(self, c):
+        """1.145.0: list of base DNs to search (portal_ldap_base string/list, else domain/first DC/defaultNamingContext)."""
+        cfg = normalize_bases(self.o.get("base"))
+        if cfg:
+            return cfg
+        b = base_of(self.o.get("domain"))
         if b:
-            return b
+            return [b]
         first = (self.servers() or [{}])[0].get("fqdn") or ""
         if "." in first and not re.match(r"^[0-9.:]+$", first):
-            return base_of(first.split(".", 1)[1])        # the first DC's domain: the same base whichever DC answers
+            b = base_of(first.split(".", 1)[1])           # the first DC's domain: the same base whichever DC answers
+            return [b] if b else []
         r = self.search(c, "", "(objectClass=*)", ["defaultNamingContext"], "base")
         v = ((r[0].get("attributes") or {}).get("defaultNamingContext") if r else "") or ""
-        return v[0] if isinstance(v, list) and v else str(v or "")
+        b = (v[0] if isinstance(v, list) and v else str(v or "")).strip()
+        return [b] if b else []
+
+    def base(self, c):
+        bs = self.bases(c)
+        return bs[0] if bs else ""
 
     def roots(self, c):
         """Read both naming contexts from the same DC. Only the account domain has a configured fallback."""
@@ -394,38 +539,60 @@ class Reader(object):
             r = self.search(c, name.strip(), "(objectClass=group)", ["distinguishedName"], "base", missing_ok=True)
             return (name.strip(), "") if r else ("", "not found in AD")
         n = escape_filter_chars(account_name(name))
-        r = self.search(c, base, "(&(objectCategory=group)(|(cn=%s)(sAMAccountName=%s)))" % (n, n), ["distinguishedName"])
-        dns = sorted(set(e.get("dn") or "" for e in r) - {""})
+        flt = "(&(objectCategory=group)(|(cn=%s)(sAMAccountName=%s)))" % (n, n)
+        dns = set()
+        for b in normalize_bases(base):
+            r = self.search(c, b, flt, ["distinguishedName"])
+            dns.update(e.get("dn") or "" for e in r)
+        dns = sorted(dns - {""})
         if len(dns) > 1:
             return "", "%d groups have this name - give its DN" % len(dns)       # never one of them by chance
         return (dns[0], "") if dns else ("", "not found in AD")
 
-    def members(self, c, base, dn):
-        """The enabled users in the group, nested groups too with values kept under the attribute they came from."""
+    def members(self, c, base, dn, forest=""):
+        """The enabled users in the group, nested groups too with values kept under the attribute they came from.
+        1.145.0: `base` may be a single DN or a list of base DNs; each base is searched strictly (referral-free subtree)
+        and merged."""
         flt = "(&(objectCategory=person)(objectClass=user)(memberOf:%s:=%s)(!(userAccountControl:%s:=%d)))" % (
             IN_CHAIN, escape_filter_chars(dn), BIT_AND, DISABLED)
-        out = []
+        out, seen = [], set()
         attrs = list(dict.fromkeys(self.attributes + ["userAccountControl", "objectGUID"]))
-        for e in self.search(c, base, flt, attrs):
-            a = e.get("attributes") or {}
-            uac = a.get("userAccountControl")
-            uac = uac[0] if isinstance(uac, list) and uac else uac
-            try:
-                if uac in (None, "") or int(uac) & DISABLED:
-                    continue                              # disabled - or not said: never a member, whatever the DC's filter did
-            except (TypeError, ValueError):
-                continue
-            member = {"dn": str(e.get("dn") or ""), "guid": _guid(a.get("objectGUID"))}    # which account it is: DN and objectGUID
-            for attr in self.attributes:
-                v = a.get(attr)
-                vals = [str(x) for x in (v if isinstance(v, list) else [v]) if x not in (None, "")]
-                if vals:
-                    member[attr] = vals
-            out.append(member)              # Codex #21: every enabled member counts; one with no card value just matches no card
+        bases = normalize_bases(base) or ([""] if isinstance(base, str) else [])
+        for b in bases:
+            partitions = _base_partitions(b, forest)
+            if getattr(self.search, "__func__", None) is Reader.search:
+                rows = self.search(c, b, flt, attrs, strict=True, partitions=partitions)
+            else:
+                try:
+                    rows = self.search(c, b, flt, attrs, strict=True, partitions=partitions)
+                except TypeError:
+                    rows = self.search(c, b, flt, attrs)
+            for e in rows:
+                a = e.get("attributes") or {}
+                uac = a.get("userAccountControl")
+                uac = uac[0] if isinstance(uac, list) and uac else uac
+                try:
+                    if uac in (None, "") or int(uac) & DISABLED:
+                        continue                              # disabled - or not said: never a member, whatever the DC's filter did
+                except (TypeError, ValueError):
+                    continue
+                member = {"dn": str(e.get("dn") or ""), "guid": _guid(a.get("objectGUID"))}    # which account it is: DN and objectGUID
+                for attr in self.attributes:
+                    v = a.get(attr)
+                    vals = [str(x) for x in (v if isinstance(v, list) else [v]) if x not in (None, "")]
+                    if vals:
+                        member[attr] = vals
+                if len(bases) > 1 and member["dn"]:
+                    mkey = (member["dn"].casefold(), member["guid"]) if member["guid"] else (member["dn"].casefold(),)
+                    if mkey in seen:
+                        continue
+                    seen.add(mkey)
+                out.append(member)              # Codex #21: every enabled member counts; one with no card value just matches no card
         return out
 
     def accounts(self, c, base, cn, forest=""):
-        """1.133.0: the candidate accounts of a card, from the domain root -> {(dn, guid): {"dn", "attr", "enabled", "full", "edipis", "guid"}}.
+        """1.133.0 / 1.145.0: the candidate accounts of a card, across one base DN or a list of base DNs ->
+        {(dn, guid): {"dn", "attr", "enabled", "full", "edipis", "guid", "base"}}.
         The filter takes the site's forms; userPrincipalName AND sAMAccountName are read for every entry, whatever forms the
         site enabled (Codex r4 #2). edipis: every EDIPI its values name under ANY of the five forms (two: refused for both
         cards). attr: the site's form that matched this card, None when none did. A candidate is every entry whose values
@@ -435,7 +602,8 @@ class Reader(object):
         enabled: True (userAccountControl read, ACCOUNTDISABLE not set), None (not known)."""
         e_ = edipi(cn)
         rules = [r for r in self.matches if _form(r["attribute"], r["match"])]
-        if not rules or not base or not e_:
+        bases = normalize_bases(base)
+        if not rules or not bases or not e_:
             return {}
         terms = []
         for r in rules:
@@ -444,42 +612,44 @@ class Reader(object):
         attrs = ["userPrincipalName", "sAMAccountName", "userAccountControl", "objectGUID"]
         flt = "(&(objectCategory=person)(objectClass=user)(!(userAccountControl:%s:=%d))(|%s))" % (BIT_AND, DISABLED, "".join(terms))
         out = {}
-        partitions = {"dc=domaindnszones," + base.casefold()}
-        if forest:
-            partitions.update(prefix + forest.casefold() for prefix in ("dc=forestdnszones,", "cn=configuration,"))
-        for n, e in enumerate(self.search(c, base, flt, attrs, strict=True, partitions=partitions)):
-            a = e.get("attributes") or {}
-            uac = a.get("userAccountControl")
-            uac = uac[0] if isinstance(uac, list) and uac else uac
-            try:
-                enabled = None if uac in (None, "") else not (int(uac) & DISABLED)
-            except (TypeError, ValueError):
-                enabled = None
-            if enabled is False:
-                continue                                  # disabled: not an account of the card (the DC's filter said so too)
-            matched_rules = [(r["attribute"], r["match"]) for r in rules
-                             if any(value_edipi(r, x) == e_ for x in _values(a.get(r["attribute"])))]
-            attr = matched_rules[0][0] if matched_rules else None
-            # Codex 1.133.0 #1: fully read only with BOTH attributes returned (every AD account has a sAMAccountName); an
-            # account not fully read is a candidate, and as the only one it grants nothing (its state is not known)
-            missing_attrs = [x for x in ("userPrincipalName", "sAMAccountName") if not _values(a.get(x))]
-            full = not missing_attrs
-            if attr is None and full:
-                continue                                  # fully read and not this card's (the broad 16-digit filter's neighbour)
-            dn = str(e.get("dn") or "") or "<no dn %d>" % n
-            guid = _guid(a.get("objectGUID"))
-            # Codex 1.133.0 #5: one entry per (DN, objectGUID) - the same DN seen with two GUIDs is two accounts (ambiguous)
-            key = (dn.casefold(), guid or "<no guid %d>" % n)
-            row = {"dn": dn, "attr": attr, "matched_rules": matched_rules, "missing_attrs": missing_attrs,
-                   "enabled": enabled, "full": full, "edipis": entry_edipis(ALL_FORMS, a), "guid": guid}
-            old = out.get(key)
-            if old is not None:                           # Codex r2: the same account twice - any doubt in either row stays
-                row = {"dn": old["dn"], "attr": old["attr"] if old["attr"] == attr else None,
-                       "matched_rules": [m for m in old.get("matched_rules", ()) if m in matched_rules],
-                       "missing_attrs": sorted(set(old.get("missing_attrs", ())) | set(missing_attrs)),
-                       "enabled": True if (old["enabled"] is True and enabled is True) else (False if False in (old["enabled"], enabled) else None),
-                       "full": bool(old["full"] and full), "edipis": old["edipis"] | row["edipis"], "guid": guid}
-            out[key] = row
+        n = 0
+        for b in bases:
+            partitions = _base_partitions(b, forest)
+            for e in self.search(c, b, flt, attrs, strict=True, partitions=partitions):
+                a = e.get("attributes") or {}
+                uac = a.get("userAccountControl")
+                uac = uac[0] if isinstance(uac, list) and uac else uac
+                try:
+                    enabled = None if uac in (None, "") else not (int(uac) & DISABLED)
+                except (TypeError, ValueError):
+                    enabled = None
+                if enabled is False:
+                    continue                                  # disabled: not an account of the card (the DC's filter said so too)
+                matched_rules = [(r["attribute"], r["match"]) for r in rules
+                                 if any(value_edipi(r, x) == e_ for x in _values(a.get(r["attribute"])))]
+                attr = matched_rules[0][0] if matched_rules else None
+                # Codex 1.133.0 #1: fully read only with BOTH attributes returned (every AD account has a sAMAccountName); an
+                # account not fully read is a candidate, and as the only one it grants nothing (its state is not known)
+                missing_attrs = [x for x in ("userPrincipalName", "sAMAccountName") if not _values(a.get(x))]
+                full = not missing_attrs
+                if attr is None and full:
+                    continue                                  # fully read and not this card's (the broad 16-digit filter's neighbour)
+                dn = str(e.get("dn") or "") or "<no dn %d>" % n
+                guid = _guid(a.get("objectGUID"))
+                # Codex 1.133.0 #5: one entry per (DN, objectGUID) - the same DN seen with two GUIDs is two accounts (ambiguous)
+                key = (dn.casefold(), guid or "<no guid %d>" % n)
+                n += 1
+                row = {"dn": dn, "attr": attr, "matched_rules": matched_rules, "missing_attrs": missing_attrs,
+                       "enabled": enabled, "full": full, "edipis": entry_edipis(ALL_FORMS, a), "guid": guid, "base": b}
+                old = out.get(key)
+                if old is not None:                           # Codex r2: the same account twice - any doubt in either row stays
+                    row = {"dn": old["dn"], "attr": old["attr"] if old["attr"] == attr else None,
+                           "matched_rules": [m for m in old.get("matched_rules", ()) if m in matched_rules],
+                           "missing_attrs": sorted(set(old.get("missing_attrs", ())) | set(missing_attrs)),
+                           "enabled": True if (old["enabled"] is True and enabled is True) else (False if False in (old["enabled"], enabled) else None),
+                           "full": bool(old["full"] and full), "edipis": old["edipis"] | row["edipis"], "guid": guid,
+                           "base": old.get("base") or b}
+                out[key] = row
         return out
 
     def read(self, groups):
@@ -502,23 +672,27 @@ class Reader(object):
             return res
         res["server"] = server
         try:
-            base = self.base(c)
-            if not base:
+            bases = self.bases(c)
+            if not bases:
                 raise LookupError("no base DN (portal_ldap_base, or the domain's name)")
+            forest = self.roots(c)[1] if any(b.casefold().startswith("dc=") for b in bases) else ""
             seen = {}
             for role in ROLES:
                 for name in want[role]:
                     if name not in seen:
-                        dn, why = self.group_dn(c, base, name)
-                        seen[name] = {"setting": name, "name": short_name(name), "dn": dn, "found": bool(dn), "why": why, "keys": self.members(c, base, dn) if dn else []}
+                        dn, why = self.group_dn(c, bases, name)
+                        seen[name] = {"setting": name, "name": short_name(name), "dn": dn, "found": bool(dn), "why": why,
+                                      "keys": self.members(c, bases, dn, forest=forest) if dn else []}
                         seen[name]["count"] = len(seen[name]["keys"])
                     res["groups"][role].append(seen[name])
             if self.o.get("suggest_groups"):
                 # 1.134.0: the Admin page's group names to pick from - optional, never costs the membership read
                 try:
-                    rows = self.search(c, base, "(objectCategory=group)", ["sAMAccountName"])
-                    res["suggestions"] = sorted({e["dn"] for e in rows if isinstance(e, dict) and isinstance(e.get("dn"), str) and e["dn"]},
-                                                key=str.casefold)
+                    sug = set()
+                    for b in bases:
+                        rows = self.search(c, b, "(objectCategory=group)", ["sAMAccountName"])
+                        sug.update(e["dn"] for e in rows if isinstance(e, dict) and isinstance(e.get("dn"), str) and e["dn"])
+                    res["suggestions"] = sorted(sug, key=str.casefold)
                 except Exception:                 # noqa: BLE001
                     res["suggestions"] = []
             res["ok"] = True
@@ -693,7 +867,26 @@ class Groups(object):
                 for r in self.reader.matches if _form(r["attribute"], r["match"])]
 
     def _safe_lookup_cause(self, exc):
-        """1.145.0: redact a card-lookup exception for read-only diagnostics (never secrets, bind login, DCs, or IPs)."""
+        """1.145.0: redact a card-lookup exception for read-only diagnostics (never secrets, bind login, DCs, or IPs).
+        ReferralError keeps the unfollowed referral's host + DN (no credentials/secrets) and searched base."""
+        if isinstance(exc, ReferralError):
+            user = str(self.reader.o.get("user") or "").strip()
+
+            def _clean(s):
+                t = self.reader.scrub(s)
+                return re.sub(re.escape(user), "<redacted>", t, flags=re.IGNORECASE) if len(user) >= 3 else t
+
+            base_s = _clean(exc.base)
+            refs = [_clean(r) for r in (exc.referrals or [])]
+            shown = ", ".join(refs[:5]) + (" (+%d more)" % (len(refs) - 5) if len(refs) > 5 else "")
+            msg = "the search returned a reference it does not follow - not complete"
+            if base_s and shown:
+                msg += " (base: %s; referral: %s)" % (base_s, shown)
+            elif base_s:
+                msg += " (base: %s)" % base_s
+            elif shown:
+                msg += " (referral: %s)" % shown
+            return sl.short_err(msg)[:280]
         raw = self.reader.scrub(getattr(exc, "message", "") or str(exc) or type(exc).__name__)
         # Strip bind account and configured DC hostnames/addresses if present
         redacted = raw
@@ -712,15 +905,15 @@ class Groups(object):
                 return sr
         return sl.short_err(redacted)[:180] if redacted else "lookup error"
 
-    def _rule_rows(self, cn, result, dn="", cause=""):
+    def _rule_rows(self, cn, result, dn="", cause="", base=""):
         return [{"attribute": r["attribute"], "match": r["match"], "value": rule_value(cn, r),
-                 "result": result, "dn": dn, "cause": cause} for r in self._active_rules()]
+                 "result": result, "dn": dn, "cause": cause, "base": base} for r in self._active_rules()]
 
     def _account(self, cn, now=None):
-        """-> (answer, the wall-clock time it was made). Under the card's lock (one lookup per card at a time). From the
-        domain root; kept per CN for CARD_CHECK_S (a failed lookup: RETRY), used only while no group read began after it
-        was made, and dropped at every group read. The bind goes through the reader's guard: a refused login holds every
-        lookup until the next deploy, as it holds the group reads."""
+        """-> (answer, the wall-clock time it was made). Under the card's lock (one lookup per card at a time). Searches
+        each configured portal_ldap_base (or the domain root when unset); kept per CN for CARD_CHECK_S (a failed lookup:
+        RETRY), used only while no group read began after it was made, and dropped at every group read. The bind goes
+        through the reader's guard: a refused login holds every lookup until the next deploy, as it holds the group reads."""
         now = time.monotonic() if now is None else now           # Neon r2 #3: the cache's clock never steps back
         with self.lock:
             cache = self.__dict__.setdefault("_accts", {})
@@ -740,8 +933,12 @@ class Groups(object):
             res, ttl, detail = (None, skip), RETRY, ""
             st = "error" if held and skip.startswith("the LDAP login was refused") else "not_matched"
             r_res = "error" if st == "error" else "not_tried"
+            cfg_bases = normalize_bases(self.reader.o.get("base"))
             trace = {"status": st, "matched": False, "dn": "", "attribute": "", "reason": skip,
-                     "rules": self._rule_rows(cn, r_res, cause="bind refused - held until the next deploy" if st == "error" else skip)}
+                     "bases": cfg_bases, "failed_base": "", "referrals": [],
+                     "global_catalog": bool(self.reader.o.get("global_catalog")),
+                     "rules": self._rule_rows(cn, r_res, cause="bind refused - held until the next deploy" if st == "error" else skip,
+                                              base="; ".join(cfg_bases))}
         else:
             res, ttl, detail, trace = self._lookup(cn, cache)
         made = time.time()
@@ -762,6 +959,9 @@ class Groups(object):
         ttl, detail = RETRY, ""
         rules = self._active_rules()
         trace = None
+        gc = bool(self.reader.o.get("global_catalog"))
+        cfg_bases = normalize_bases(self.reader.o.get("base"))
+        search_bases = list(cfg_bases)
         try:
             c, _server, err = self.reader.open(card=True)
             if c is None:
@@ -783,31 +983,43 @@ class Groups(object):
                         self.on_change(last)              # said in the portal's log, as a group read's refusal is
                     why = "the LDAP login was refused - held until the next deploy"
                     trace = {"status": "error", "matched": False, "dn": "", "attribute": "", "reason": why,
-                             "rules": self._rule_rows(cn, "error", cause="bind refused - held until the next deploy")}
+                             "bases": search_bases, "failed_base": "", "referrals": [], "global_catalog": gc,
+                             "rules": self._rule_rows(cn, "error", cause="bind refused - held until the next deploy",
+                                                      base="; ".join(search_bases))}
                     return (None, why), ttl, "", trace
                 sr = short_reason(err) or "AD did not answer"
                 why = "AD did not answer (%s)" % sr if sr and sr != "AD could not be read" else "AD did not answer"
                 trace = {"status": "error", "matched": False, "dn": "", "attribute": "", "reason": why,
-                         "rules": self._rule_rows(cn, "error", cause=sr)}
+                         "bases": search_bases, "failed_base": "", "referrals": [], "global_catalog": gc,
+                         "rules": self._rule_rows(cn, "error", cause=sr, base="; ".join(search_bases))}
             else:
                 try:
-                    root, forest = self.reader.roots(c)
-                    found = self.reader.accounts(c, root, cn, forest) if root else None
+                    need_roots = (not cfg_bases) or any(b.casefold().startswith("dc=") for b in cfg_bases)
+                    root, forest = self.reader.roots(c) if need_roots else ("", "")
+                    search_bases = cfg_bases if cfg_bases else ([root] if root else [])
+                    if not search_bases:
+                        found = None
+                    else:
+                        base_arg = search_bases[0] if len(search_bases) == 1 else search_bases
+                        found = self.reader.accounts(c, base_arg, cn, forest)
                 finally:
                     try:
                         c.unbind()
                     except Exception:                     # noqa: BLE001
                         pass
+                bases_txt = "; ".join(search_bases)
                 if found is None:
                     res = (None, "the domain root is not known")
                     trace = {"status": "error", "matched": False, "dn": "", "attribute": "", "reason": res[1],
-                             "rules": self._rule_rows(cn, "error", cause=res[1])}
+                             "bases": search_bases, "failed_base": "", "referrals": [], "global_catalog": gc,
+                             "rules": self._rule_rows(cn, "error", cause=res[1], base=bases_txt)}
                 else:
                     ttl = CARD_CHECK_S
                     if len(found) == 1:
                         x = next(iter(found.values()))
                         dn = x["dn"]
                         safe_dn = "" if dn.startswith("<no dn") else dn
+                        hit_base = x.get("base") or bases_txt
                         mset = set(x.get("matched_rules") or ())
                         if not mset and x.get("attr"):
                             mset = {(r["attribute"], r["match"]) for r in rules if r["attribute"] == x["attr"]}
@@ -832,9 +1044,11 @@ class Groups(object):
                                 hit = (r["attribute"], r["match"]) in mset or not mset
                                 rrows.append({"attribute": r["attribute"], "match": r["match"], "value": rule_value(cn, r),
                                               "result": "error" if hit else "not_found",
-                                              "dn": safe_dn if hit else "", "cause": why if hit else ""})
+                                              "dn": safe_dn if hit else "", "cause": why if hit else "",
+                                              "base": hit_base if hit else bases_txt})
                             trace = {"status": "error", "matched": False, "dn": safe_dn, "attribute": x.get("attr") or "",
-                                     "reason": why, "rules": rrows}
+                                     "reason": why, "bases": search_bases, "failed_base": hit_base, "referrals": [],
+                                     "global_catalog": gc, "rules": rrows}
                         elif x["edipis"] != {edipi(cn)}:
                             # Codex r3 #2: an account whose values name two EDIPIs is nobody's (refused for both cards)
                             res = (None, "the card's AD account also carries another EDIPI - none counts")
@@ -843,9 +1057,11 @@ class Groups(object):
                                 hit = (r["attribute"], r["match"]) in mset
                                 rrows.append({"attribute": r["attribute"], "match": r["match"], "value": rule_value(cn, r),
                                               "result": "error" if hit else "not_found",
-                                              "dn": safe_dn if hit else "", "cause": res[1] if hit else ""})
+                                              "dn": safe_dn if hit else "", "cause": res[1] if hit else "",
+                                              "base": hit_base if hit else bases_txt})
                             trace = {"status": "error", "matched": False, "dn": safe_dn, "attribute": x.get("attr") or "",
-                                     "reason": res[1], "rules": rrows}
+                                     "reason": res[1], "bases": search_bases, "failed_base": hit_base, "referrals": [],
+                                     "global_catalog": gc, "rules": rrows}
                         else:
                             res = (dn, x["attr"], x["guid"])
                             rrows = []
@@ -853,39 +1069,54 @@ class Groups(object):
                                 hit = (r["attribute"], r["match"]) in mset
                                 rrows.append({"attribute": r["attribute"], "match": r["match"], "value": rule_value(cn, r),
                                               "result": "found" if hit else "not_found",
-                                              "dn": dn if hit else "", "cause": ""})
+                                              "dn": dn if hit else "", "cause": "",
+                                              "base": hit_base if hit else bases_txt})
                             trace = {"status": "matched", "matched": True, "dn": dn, "attribute": x["attr"],
-                                     "reason": "Matched AD account via %s" % x["attr"], "rules": rrows}
+                                     "reason": "Matched AD account via %s" % x["attr"],
+                                     "bases": search_bases, "failed_base": "", "referrals": [], "global_catalog": gc,
+                                     "rules": rrows}
                     elif not found:
                         res = (None, "no AD account matches this card")
                         trace = {"status": "not_matched", "matched": False, "dn": "", "attribute": "", "reason": res[1],
-                                 "rules": self._rule_rows(cn, "not_found")}
+                                 "bases": search_bases, "failed_base": "", "referrals": [], "global_catalog": gc,
+                                 "rules": self._rule_rows(cn, "not_found", base=bases_txt)}
                     else:
                         res = (None, "more than one AD account matches this card (%d) - none counts" % len(found))
                         rrows = []
                         for r in rules:
                             rk = (r["attribute"], r["match"])
-                            dns = [v["dn"] for v in found.values() if rk in (v.get("matched_rules") or ()) and not v["dn"].startswith("<no dn")]
+                            hits = [v for v in found.values() if rk in (v.get("matched_rules") or ()) and not v["dn"].startswith("<no dn")]
+                            dns = [v["dn"] for v in hits]
+                            hbases = "; ".join(dict.fromkeys(v.get("base") or "" for v in hits if v.get("base"))) or bases_txt
                             if len(dns) == 1:
                                 rrows.append({"attribute": r["attribute"], "match": r["match"], "value": rule_value(cn, r),
-                                              "result": "found", "dn": dns[0],
+                                              "result": "found", "dn": dns[0], "base": hbases,
                                               "cause": "ambiguous (%d AD accounts matched - none counts)" % len(found)})
                             elif len(dns) > 1:
                                 rrows.append({"attribute": r["attribute"], "match": r["match"], "value": rule_value(cn, r),
-                                              "result": "error", "dn": ", ".join(dns),
+                                              "result": "error", "dn": ", ".join(dns), "base": hbases,
                                               "cause": "more than one AD account matches (%d) - none counts" % len(dns)})
                             else:
                                 rrows.append({"attribute": r["attribute"], "match": r["match"], "value": rule_value(cn, r),
-                                              "result": "not_found", "dn": "", "cause": ""})
+                                              "result": "not_found", "dn": "", "cause": "", "base": bases_txt})
                         trace = {"status": "error", "matched": False, "dn": "", "attribute": "", "reason": res[1],
+                                 "bases": search_bases, "failed_base": "", "referrals": [], "global_catalog": gc,
                                  "rules": rrows}
         except Exception as exc:                          # noqa: BLE001 - not known: no group counts
             res = (None, "the card's AD account could not be looked up")
             detail = self.reader.scrub(getattr(exc, "message", "") or str(exc) or type(exc).__name__)
             cause = self._safe_lookup_cause(exc)
+            failed_base = str(getattr(exc, "base", "") or "")
+            referrals = list(exc.referrals) if isinstance(exc, ReferralError) else []
+            if referrals:
+                user = str(self.reader.o.get("user") or "").strip()
+                referrals = [re.sub(re.escape(user), "<redacted>", self.reader.scrub(rf), flags=re.IGNORECASE)
+                             if len(user) >= 3 else self.reader.scrub(rf) for rf in referrals]
+            base_label = failed_base or "; ".join(search_bases)
             why = "%s: %s" % (res[1], cause) if cause else res[1]
             trace = {"status": "error", "matched": False, "dn": "", "attribute": "", "reason": why,
-                     "rules": self._rule_rows(cn, "error", cause=cause)}
+                     "bases": search_bases, "failed_base": failed_base, "referrals": referrals, "global_catalog": gc,
+                     "rules": self._rule_rows(cn, "error", cause=cause, base=base_label)}
         return res, ttl, sl.short_err(detail) if detail else "", trace
 
     def card_found(self, cn, now=None):
@@ -904,40 +1135,50 @@ class Groups(object):
 
     def card_diag(self, cn, now=None):
         """1.145.0: read-only per-rule AD card-match diagnostics for `cn` (reuses the cached lookup; no secrets/DCs)."""
+        cfg_bases = normalize_bases(self.reader.o.get("base"))
+        gc = bool(self.reader.o.get("global_catalog"))
         with self.lock:
             r = self.last
         ok = self.fresh(r)
         if not ok:
             why = short_reason((r or {}).get("error") or ("not read yet" if not r else "the last read is too old"))
             return {"status": "not_read", "matched": None, "dn": "", "attribute": "", "reason": why,
-                    "rules": self._rule_rows(cn, "not_tried", cause=why)}
+                    "bases": cfg_bases, "failed_base": "", "referrals": [], "global_catalog": gc,
+                    "rules": self._rule_rows(cn, "not_tried", cause=why, base="; ".join(cfg_bases))}
         if not isinstance(cn, str) or not card_cn(cn):
             return {"status": "not_matched", "matched": False, "dn": "", "attribute": "", "reason": BAD_CARD,
-                    "rules": self._rule_rows(cn, "not_tried", cause=BAD_CARD)}
+                    "bases": cfg_bases, "failed_base": "", "referrals": [], "global_catalog": gc,
+                    "rules": self._rule_rows(cn, "not_tried", cause=BAD_CARD, base="; ".join(cfg_bases))}
         rules = self._active_rules()
         if not rules:
             why = "no card form is set - no AD lookup"
-            return {"status": "not_matched", "matched": False, "dn": "", "attribute": "", "reason": why, "rules": []}
+            return {"status": "not_matched", "matched": False, "dn": "", "attribute": "", "reason": why,
+                    "bases": cfg_bases, "failed_base": "", "referrals": [], "global_catalog": gc, "rules": []}
         with self.cn_lock(cn):
             res, _made = self._account(cn, now)
             with self.lock:
                 trace = (self.__dict__.get("_acct_diag") or {}).get(cn)
         if isinstance(trace, dict):
-            return dict(trace, rules=[dict(x) for x in (trace.get("rules") or [])])
+            return dict(trace, bases=list(trace.get("bases") or []), referrals=list(trace.get("referrals") or []),
+                        rules=[dict(x) for x in (trace.get("rules") or [])])
         # Fallback if a caller replaced _account without populating _acct_diag
+        bases_txt = "; ".join(cfg_bases)
         if res[0]:
             dn, attr = res[0], res[1]
             rrows = [{"attribute": x["attribute"], "match": x["match"], "value": rule_value(cn, x),
                       "result": "found" if x["attribute"] == attr else "not_found",
-                      "dn": dn if x["attribute"] == attr else "", "cause": ""} for x in rules]
+                      "dn": dn if x["attribute"] == attr else "", "cause": "", "base": bases_txt} for x in rules]
             return {"status": "matched", "matched": True, "dn": dn, "attribute": attr,
-                    "reason": "Matched AD account via %s" % attr, "rules": rrows}
+                    "reason": "Matched AD account via %s" % attr,
+                    "bases": cfg_bases, "failed_base": "", "referrals": [], "global_catalog": gc, "rules": rrows}
         why = str(res[1] or "no AD account matches this card")
         if why.startswith("no AD account"):
             return {"status": "not_matched", "matched": False, "dn": "", "attribute": "", "reason": why,
-                    "rules": self._rule_rows(cn, "not_found")}
+                    "bases": cfg_bases, "failed_base": "", "referrals": [], "global_catalog": gc,
+                    "rules": self._rule_rows(cn, "not_found", base=bases_txt)}
         return {"status": "error", "matched": False, "dn": "", "attribute": "", "reason": why,
-                "rules": self._rule_rows(cn, "error", cause=why)}
+                "bases": cfg_bases, "failed_base": "", "referrals": [], "global_catalog": gc,
+                "rules": self._rule_rows(cn, "error", cause=why, base=bases_txt)}
 
     def diag(self, cn):
         """1.130.0 / 1.145.0: for a refused or signed-in person - is AD read (and the short reason when not), each

@@ -275,9 +275,10 @@ class MyAccessHttpTests(unittest.TestCase):
 class _StubLdapConn(object):
     """Minimal read-only ldap3 Connection stub for real site_ad_groups card-lookup diagnostics."""
 
-    def __init__(self, users=None, card_exc=None, group_dn="CN=SITEA-Portal-View,OU=Groups,DC=corp,DC=example,DC=mil"):
+    def __init__(self, users=None, card_exc=None, card_refs=None, group_dn="CN=SITEA-Portal-View,OU=Groups,DC=corp,DC=example,DC=mil"):
         self.users = list(users or [])
         self.card_exc = card_exc
+        self.card_refs = list(card_refs or [])
         self.group_dn = group_dn
         self.response = []
         self.result = {}
@@ -301,7 +302,10 @@ class _StubLdapConn(object):
         if "objectCategory=person" in flt:
             if self.card_exc is not None:
                 raise self.card_exc
-            return self._ok(self.users)
+            ok = self._ok([u for u in self.users if str(u.get("dn") or "").lower().endswith(base.lower())])
+            for uris in self.card_refs:
+                self.response.append({"type": "searchResRef", "uri": list(uris)})
+            return ok
         return self._ok([])
 
     def unbind(self):
@@ -487,19 +491,46 @@ class MyAccessCardRulesAndDiagTests(unittest.TestCase):
         doc_not_matched = self._build(cfg2, sp.Portal(cfg2, start_ad=False), "DOE.JANE.Q.1234567890")
 
         cfg3 = self._cfg_with_rules({"PORTAL_AD_CARD_MATCHES": json.dumps(rules)})
-        conn3 = _StubLdapConn(card_exc=LookupError("the search returned a reference it does not follow - not complete"))
+        conn3 = _StubLdapConn(card_refs=[["ldap://svc:RefSecret99@child.corp.example.mil/DC=child,DC=corp,DC=example,DC=mil"]])
         cfg3.ad_groups.reader.opener = lambda _o: (conn3, "dc01.corp.example.mil:636", "")
         cfg3.ad_groups.refresh()
         doc_error = self._build(cfg3, sp.Portal(cfg3, start_ad=False), "DOE.JANE.Q.1234567890")
+        self.assertEqual(doc_error["ad"]["card_match"]["failed_base"], "DC=corp,DC=example,DC=mil")
+        self.assertEqual(doc_error["ad"]["card_match"]["referrals"], ["child.corp.example.mil / DC=child,DC=corp,DC=example,DC=mil"])
+        self.assertNotIn("RefSecret99", json.dumps(doc_error))
+        self.assertNotIn("SECRET_BIND_PW_999", json.dumps(doc_error))
 
         cfg4 = self._cfg_with_rules({"PORTAL_AD_CARD_MATCHES": json.dumps(rules), "PORTAL_AD_CARD_MATCH": "{edipi}@mil"})
         doc_conflict = self._build(cfg4, sp.Portal(cfg4, start_ad=False), "DOE.JANE.Q.1234567890")
+
+        cfg5 = self._cfg_with_rules({
+            "PORTAL_AD_CARD_MATCHES": json.dumps(rules),
+            "PORTAL_LDAP_BASE": json.dumps(["OU=Users,DC=corp,DC=example,DC=mil", "OU=SA,DC=corp,DC=example,DC=mil"]),
+            "PORTAL_LDAP_GLOBAL_CATALOG": "1",
+        })
+        conn5 = _StubLdapConn(users=[
+            {"dn": "CN=Doe Jane,OU=Users,DC=corp,DC=example,DC=mil", "attributes": {
+                "userPrincipalName": "1234567890@mil", "sAMAccountName": "jdoe",
+                "userAccountControl": 512, "objectGUID": "11111111222222223333333344444444",
+            }},
+            {"dn": "CN=Doe Jane SA,OU=SA,DC=corp,DC=example,DC=mil", "attributes": {
+                "userPrincipalName": "jdoe.sa@corp.example.mil", "sAMAccountName": "1234567890.ctr",
+                "userAccountControl": 512, "objectGUID": "55555555666666667777777788888888",
+            }},
+        ])
+        cfg5.ad_groups.reader.opener = lambda _o: (conn5, "dc01.corp.example.mil:3269", "")
+        cfg5.ad_groups.refresh()
+        doc_dup = self._build(cfg5, sp.Portal(cfg5, start_ad=False), "DOE.JANE.Q.1234567890")
+        self.assertEqual(doc_dup["ad"]["card_match"]["status"], "error")
+        self.assertTrue(doc_dup["ad"]["card_match"]["global_catalog"])
+        self.assertEqual(doc_dup["ad"]["card_match"]["bases"], ["OU=Users,DC=corp,DC=example,DC=mil", "OU=SA,DC=corp,DC=example,DC=mil"])
 
         cases = json.dumps([
             ("matched", doc_matched),
             ("not_matched", doc_not_matched),
             ("error", doc_error),
             ("conflict", doc_conflict),
+            ("dup_gc", doc_dup),
         ])
         harness = """
         const assert = require("node:assert/strict");
@@ -569,11 +600,20 @@ class MyAccessCardRulesAndDiagTests(unittest.TestCase):
             } else if (name === "error") {
               assert.match(cardBox, /Not matched/);
               assert.match(cardBox, /reference it does not follow/);
+              assert.match(cardBox, /child\\.corp\\.example\\.mil \\/ DC=child,DC=corp,DC=example,DC=mil/);
+              assert.match(cardBox, /Base: DC=corp,DC=example,DC=mil/);
+              assert.match(cardBox, /Rules: /);
               assert.doesNotMatch(cardBox, /AD not read/);
+              assert.doesNotMatch(txt, /RefSecret99/);
               assert.match(txt, /Error/);
             } else if (name === "conflict") {
               assert.match(cardBox, /Conflict/);
               assert.match(txt, /Conflict/);
+            } else if (name === "dup_gc") {
+              assert.match(cardBox, /more than one AD account/);
+              assert.match(cardBox, /OU=Users,DC=corp,DC=example,DC=mil/);
+              assert.match(cardBox, /OU=SA,DC=corp,DC=example,DC=mil/);
+              assert.match(cardBox, /Global Catalog/);
             }
           }
         })();

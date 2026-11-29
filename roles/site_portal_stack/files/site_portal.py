@@ -640,10 +640,25 @@ class Config(object):
             srv = json.loads(srv) if isinstance(srv, str) else srv
         except ValueError:
             srv = []
+        raw_base = e.get("PORTAL_LDAP_BASE")
+        if isinstance(raw_base, list):
+            ldap_base = [str(x or "").strip() for x in raw_base if str(x or "").strip()]
+        else:
+            s_base = str(g("PORTAL_LDAP_BASE", "")).strip()
+            ldap_base = s_base
+            if s_base.startswith("["):
+                try:
+                    parsed_base = json.loads(s_base)
+                    if isinstance(parsed_base, list):
+                        ldap_base = [str(x or "").strip() for x in parsed_base if str(x or "").strip()]
+                except ValueError:
+                    pass
         self.ldap_opts = {"user": str(lg.get("user") or ""), "password": str(lg.get("password") or ""),
                           "servers": [x for x in (srv if isinstance(srv, list) else []) if isinstance(x, dict)],
-                          "domain": str(g("PORTAL_LDAP_DOMAIN", "")).strip(), "base": str(g("PORTAL_LDAP_BASE", "")).strip(),
-                          "ports": {"ldaps": int(g("PORTAL_LDAP_LDAPS_PORT", "636")), "ldap": int(g("PORTAL_LDAP_PORT", "389"))},
+                          "domain": str(g("PORTAL_LDAP_DOMAIN", "")).strip(), "base": ldap_base,
+                          "global_catalog": flag(g("PORTAL_LDAP_GLOBAL_CATALOG", "0")),
+                          "ports": {"ldaps": int(g("PORTAL_LDAP_LDAPS_PORT", "636")), "ldap": int(g("PORTAL_LDAP_PORT", "389")),
+                                    "gc_ldaps": int(g("PORTAL_LDAP_GC_LDAPS_PORT", "3269")), "gc_ldap": int(g("PORTAL_LDAP_GC_PORT", "3268"))},
                           "starttls": flag(g("PORTAL_LDAP_STARTTLS", "0")), "validate": flag(g("PORTAL_LDAP_VERIFY", "1")),
                           "ca_file": e.get("SSL_CERT_FILE", ""), "timeout": max(2, min(60, int(g("PORTAL_LDAP_TIMEOUT", "5")))),
                           "attribute": "userPrincipalName"}

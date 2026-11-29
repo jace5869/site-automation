@@ -718,12 +718,14 @@ portal_run_groups: []                            # the same for who may run the 
   set together with the list. Set to `false`, `null` or blank, either stops the deploy: remove the line instead. Values are compared in ASCII lower case only.
 - **The card's name.** Only a card whose CN has the shape LAST.FIRST.EDIPI with up to three more name parts between (a middle name, a generation such as JR) is looked up in
   AD. A certificate with two CNs is refused.
-- **One card, one account.** The account is looked up over the whole domain (its root, not `portal_ldap_base`), with
-  both `userPrincipalName` and `sAMAccountName` read for every candidate whatever forms the site kept. No group counts
-  for the card when: no enabled account matches; more than one does (a separate `.adm` account with a matching value,
-  two 16-digit UPNs); a returned account cannot be fully read - both `userPrincipalName` and `sAMAccountName` must come
-  back, in every row of it (it may be the card's); the search did not end cleanly (every page, to the end) or returned
-  a reference to another server; or the account's values name
+- **One card, one account.** When `portal_ldap_base` is empty, the account is looked up over the whole domain (its root);
+  when `portal_ldap_base` is set (one base DN or a list of base DNs, 1.145.0), each base is searched strictly (referral-free
+  subtree) and merged. Both `userPrincipalName` and `sAMAccountName` are read for every candidate whatever forms the site kept.
+  No group counts for the card when: no enabled account matches; more than one does (a separate `.adm` account with a matching
+  value, two 16-digit UPNs, or matching accounts found in two bases); a returned account cannot be fully read - both
+  `userPrincipalName` and `sAMAccountName` must come back, in every row of it (it may be the card's); the search did not end
+  cleanly (every page, to the end) or returned a reference to another server (the log and **My access** name the unfollowed
+  referral host and DN); or the account's values name
   another EDIPI under any of the five forms. A group membership counts only for that account's DN and objectGUID.
   One card is looked up at a time, and decided on the group read taken right after its lookup. Lookups are kept per
   person for 5 minutes, dropped at every group read, and never used with a group read that began after them.
@@ -767,10 +769,46 @@ portal cannot see a second account there and may take a card's account as the on
   `domain_controllers`, as the AD report finds them). Else the DCs of `portal_ldap_domain` (default `ad_reader_domain`)
   from DNS.
 - **The connection:** LDAPS (636) first. StartTLS on 389 only with `portal_ldap_starttls: true`. Never a bind in clear.
+  Set `portal_ldap_global_catalog: true` (1.145.0) to query the Global Catalog instead: LDAPS on `3269` first, or StartTLS on
+  `3268` when `portal_ldap_starttls: true` (still never plain).
 - **The certificate:** the DC's certificate is checked against the server's trust store, the same one as for AAP
   (`portal_ldap_validate_certs`).
-- **The base DN:** `portal_ldap_base`. Empty: from the domain's name (`DC=corp,DC=example,DC=mil`), else the DC's
-  `defaultNamingContext`.
+- **The base DN:** `portal_ldap_base` accepts either a single DN string or a list of base DNs (1.145.0). Empty: from the
+  domain's name (`DC=corp,DC=example,DC=mil`), else the DC's `defaultNamingContext`.
+
+#### Users in several OUs (1.145.0)
+
+When a domain has child domains, application partitions, or subordinate references under the domain root, a strict LDAPS (636)
+search from `DC=corp,DC=example,DC=mil` is refused (`the search returned a reference it does not follow - not complete`).
+The portal log (`portal-log.jsonl`) and the **AD card match** box on **My access** (`/portal/access`) name the rule, the base
+searched, and each unfollowed referral (host and DN, never credentials).
+
+When standard user accounts and admin/SA accounts live in different OU trees (sharing only the domain), pick **either** option:
+
+1. **List each OU in `portal_ldap_base`** (recommended when you know the user and group OUs):
+
+   ```yaml
+   portal_ldap_base:
+     - 'OU=Users,OU=SITEA,DC=corp,DC=example,DC=mil'
+     - 'OU=SA_Accounts,OU=SITEA,DC=corp,DC=example,DC=mil'
+     - 'OU=Groups,OU=SITEA,DC=corp,DC=example,DC=mil'
+   ```
+
+   Always single-quote DNs in YAML. A single DN string (for example `'OU=Users,OU=SITEA,DC=corp,DC=example,DC=mil'`) still
+   works. Both card lookups and group member reads search each listed base strictly (referral-free subtree each) and merge the
+   results; a card matching accounts in two bases is still refused (never guessed). If your AD groups live in another OU,
+   either include that OU in `portal_ldap_base` or give each group's full DN in `portal_*_groups`.
+
+2. **Use the Global Catalog (`portal_ldap_global_catalog: true`)** (recommended when users are spread across many OUs):
+
+   ```yaml
+   portal_ldap_global_catalog: true
+   portal_ldap_base: ''
+   ```
+
+   The Global Catalog answers LDAPS on port `3269` (or StartTLS on `3268` when `portal_ldap_starttls: true`; never plain) and
+   searches the whole domain root without returning subordinate referrals. Keep `portal_ldap_base` empty so the whole domain
+   is covered in one search, or pair it with a base DN list to narrow the search.
 
 ### On the job page (1.92.0)
 
