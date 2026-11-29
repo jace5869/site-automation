@@ -1133,17 +1133,17 @@ def fapolicyd_all_report(hostvars_list, names, since="today", title="", check=Fa
                      "lines": sorted(idle - used)})
     if web:
         # 1.146.0 (R1-R9): Cross-server grouped summaries matching the approved fapolicyd mockup
-        w_plan = fapolicyd_workflow(hostvars_list, names) if workflow else None
-        held_set = set((h, _norm(l)) for h, l, _ in (w_plan["held"] if w_plan else []))
-        # Group Changes to approve by line (excluding held-back lines when workflow is active)
+        w_plan = fapolicyd_workflow(hostvars_list, names)
+        held_list = list(w_plan.get("held") or [])
+        held_set = set((h, _norm(l)) for h, l, _ in held_list)
+        # Group Changes to approve by line (excluding held-back host/rule pairs in both workflow modes)
         chg_groups = {}
         rows_src = ([[r[0], r[1], r[2], "gets fapolicyd running"] for r in (fs.get("Why each fix") or {}).get("rows") or []]
                     + list((rs.get("Why each change") or {}).get("rows") or []))
         for r_row in rows_src:
             hosts_str, line_txt, why_txt, eff_txt = r_row[0], r_row[1], r_row[2], r_row[3]
             h_list = [x.strip() for x in str(hosts_str or "").split(",") if x.strip()]
-            if w_plan:
-                h_list = [h for h in h_list if (h, _norm(line_txt)) not in held_set]
+            h_list = [h for h in h_list if (h, _norm(line_txt)) not in held_set]
             if not h_list:
                 continue
             g = chg_groups.setdefault(line_txt, {"code": line_txt, "why": why_txt, "effect": eff_txt, "hosts": []})
@@ -1164,7 +1164,6 @@ def fapolicyd_all_report(hostvars_list, names, since="today", title="", check=Fa
                     "hosts": sorted(g["hosts"]),
                 })
             n_chg = len(glist)
-            n_chg_hosts = len(set(hn for g in glist for hn in g["hosts"]))
             secs.append({
                 "title": "Changes to approve",
                 "status": "warning",
@@ -1177,10 +1176,6 @@ def fapolicyd_all_report(hostvars_list, names, since="today", title="", check=Fa
             })
 
         # Held back for a person (grouped by rule line)
-        held_list = list(w_plan["held"]) if (w_plan and w_plan.get("held")) else []
-        if not held_list and not workflow:
-            # Also collect enforcing tightening rules / permissive: 0 -> 1 even when workflow=False
-            held_list = list(fapolicyd_workflow(hostvars_list, names).get("held") or [])
         if held_list:
             h_groups = {}
             for hn, line_txt, why_txt in held_list:
@@ -1351,21 +1346,60 @@ def fapolicyd_all_report(hostvars_list, names, since="today", title="", check=Fa
                 "row_status": tdb_rs,
             })
 
-        # Notes (role=notes, collapsed, <= 5 bullets)
+        # Installation exceptions grouped across all affected hosts (never sliced)
+        not_inst = sorted(set(
+            n for n, hv in zip(names, hostvars_list)
+            if _fix_host(n, hv).get("state") == "not installed" or _rules_host(n, hv).get("state") == "not installed"
+        ))
+        extra_inst_lines = []
+        for src_map in (rs, fs):
+            if "fapolicyd not installed" in src_map:
+                for ln in src_map["fapolicyd not installed"].get("lines") or []:
+                    s_ln = str(ln or "").strip()
+                    if s_ln and not s_ln.endswith(": " + ", ".join(not_inst)) and s_ln not in extra_inst_lines:
+                        if not not_inst or not any(h in s_ln for h in not_inst):
+                            extra_inst_lines.append(s_ln)
+        if not_inst or extra_inst_lines:
+            inst_items = []
+            if not_inst:
+                inst_items.append({
+                    "status": "info",
+                    "chip": "Not installed",
+                    "title": "fapolicyd is not installed on these hosts",
+                    "why": "Skipped from trust and rule checks because the fapolicyd package is absent.",
+                    "hosts": not_inst,
+                })
+            for ln in extra_inst_lines:
+                inst_items.append({
+                    "status": "info",
+                    "chip": "Not installed",
+                    "title": ln,
+                    "hosts": [],
+                })
+            secs.append({
+                "title": "fapolicyd not installed",
+                "status": "info",
+                "role": "notes",
+                "collapsed": True,
+                "count": len(not_inst) + len(extra_inst_lines),
+                "text": "%d host%s without fapolicyd installed (not inspected)." % (
+                    len(not_inst) or len(extra_inst_lines), "" if (len(not_inst) or len(extra_inst_lines)) == 1 else "s"),
+                "grouped_items": inst_items,
+            })
+
+        # Notes (role=notes, collapsed, no slicing)
         notes_lines = [
             "Security approval required (ISSO) before applying any line in fapolicyd_approved.",
             "Automatic rollback restores touched trust/rules files if fapolicyd stops or a test binary fails to start.",
             "Audit window: ausearch -m FANOTIFY -ts %s across %d inventory targets." % (since, len(names)),
         ]
-        if "fapolicyd not installed" in rs:
-            notes_lines.extend(rs["fapolicyd not installed"].get("lines") or [])
         secs.append({
             "title": "Notes",
             "status": "info",
             "role": "notes",
             "collapsed": True,
-            "count": len(notes_lines[:5]),
-            "lines": notes_lines[:5],
+            "count": len(notes_lines),
+            "lines": notes_lines,
         })
         return report
 

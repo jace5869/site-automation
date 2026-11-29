@@ -2234,12 +2234,11 @@ def _tidy_table(sec):
     return out
 
 
-def _sync_r9_hosts(sections):
-    """1.146.0 (R9): No server row may say OK/no findings while any section lists an item for that host."""
-    sv = next((s for s in sections if isinstance(s, dict) and s.get("server_view") and isinstance(s.get("servers"), list)), None)
-    if not sv or sv.get("cert_rollup") or sv.get("chrome_view"):
-        return
-    sv_servers = sv["servers"]
+_NOT_READ_HOST_RE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9_.-]{1,80})(?:\s*\(([^)]*)\))?(?::|\s+-)\s+(.+)$")
+
+
+def _sv_host_lookup(sv_servers):
+    """1.146.0: Case-insensitive FQDN + unique shortname index into server_view servers."""
     host_lookup = {}
     short_counts = {}
     for idx, srv in enumerate(sv_servers):
@@ -2255,6 +2254,195 @@ def _sync_r9_hosts(sections):
         sh = hl.split(".", 1)[0]
         if sh and short_counts.get(sh) == 1 and sh not in host_lookup:
             host_lookup[sh] = idx
+    return host_lookup
+
+
+def _resync_sv_counts(sv):
+    """1.146.0: Keep server_view counts and summary tiles aligned with final server rows."""
+    sv_servers = sv.get("servers") or []
+    clear_n = sum(1 for s in sv_servers if s.get("status") == "ok")
+    crit_n = sum(1 for s in sv_servers if s.get("status") == "critical")
+    warn_n = sum(1 for s in sv_servers if s.get("status") == "warning")
+    low_n = sum(1 for s in sv_servers if s.get("status") == "low")
+    info_n = sum(1 for s in sv_servers if s.get("status") == "info")
+    unk_n = sum(1 for s in sv_servers if s.get("status") == "unknown")
+    if isinstance(sv.get("counts"), dict):
+        sv["counts"] = dict(sv["counts"])
+        sv["counts"]["clear"] = clear_n
+        sv["counts"]["healthy"] = clear_n
+        sv["counts"]["critical_hosts"] = crit_n
+        sv["counts"]["warning_hosts"] = warn_n
+        sv["counts"]["low_hosts"] = low_n
+        sv["counts"]["info_hosts"] = info_n
+        sv["counts"]["unknown_hosts"] = unk_n
+    if isinstance(sv.get("tiles"), list):
+        new_tiles = []
+        for t in sv["tiles"]:
+            tc = dict(t) if isinstance(t, dict) else t
+            if isinstance(tc, dict):
+                lbl = str(tc.get("label") or "").lower()
+                if lbl in ("clear servers", "fapolicyd ok"):
+                    tc["value"] = clear_n
+                elif lbl == "critical servers":
+                    tc["value"] = crit_n
+            new_tiles.append(tc)
+        sv["tiles"] = new_tiles
+
+
+def _clone_sv_section(sv):
+    """Shallow-clone mutable lists inside a server_view section before updating rows/subs."""
+    out = dict(sv)
+    out["servers"] = [dict(s) if isinstance(s, dict) else s for s in (sv.get("servers") or [])]
+    if isinstance(sv.get("rows"), list):
+        out["rows"] = [list(r) if isinstance(r, list) else r for r in sv["rows"]]
+    if isinstance(sv.get("row_status"), list):
+        out["row_status"] = list(sv["row_status"])
+    if isinstance(sv.get("row_tags"), list):
+        out["row_tags"] = [dict(t, data=dict(t.get("data") or {})) if isinstance(t, dict) else t for t in sv["row_tags"]]
+    if isinstance(sv.get("details"), list):
+        out["details"] = [dict(d) if isinstance(d, dict) else d for d in sv["details"]]
+    if isinstance(sv.get("counts"), dict):
+        out["counts"] = dict(sv["counts"])
+    if isinstance(sv.get("tiles"), list):
+        out["tiles"] = [dict(t) if isinstance(t, dict) else t for t in sv["tiles"]]
+    return out
+
+
+def _apply_sv_host_sub(sv, idx, sub_title, new_items, promote_status, promote_label, summary_txt):
+    """Attach items to a server_view host's subsection and promote OK hosts cleanly."""
+    srv = sv["servers"][idx]
+    subs = [dict(sb) if isinstance(sb, dict) else sb for sb in (srv.get("subs") or [])]
+    merged = False
+    for sb in subs:
+        if isinstance(sb, dict) and sb.get("title") == sub_title:
+            cur = list(sb.get("items") or [])
+            cur.extend(new_items)
+            sb["items"] = cur
+            sb["count"] = len(cur)
+            merged = True
+            break
+    if not merged:
+        subs.append({"title": sub_title, "count": len(new_items), "items": list(new_items)})
+    srv["subs"] = subs
+    srv["expandable"] = True
+    if srv.get("status") == "ok":
+        srv["status"] = promote_status
+        srv["status_label"] = promote_label
+        srv["worst"] = summary_txt
+        if idx < len(sv.get("rows") or []):
+            sv["rows"][idx][2] = promote_label
+            sv["rows"][idx][-2] = summary_txt
+        if idx < len(sv.get("row_status") or []):
+            sv["row_status"][idx] = promote_status
+    if idx < len(sv.get("row_tags") or []):
+        tg = sv["row_tags"][idx].setdefault("data", {})
+        tg["sev"] = srv["status"]
+        tg["expandable"] = "1"
+    if idx < len(sv.get("details") or []):
+        sv["details"][idx]["status"] = srv["status"]
+        sv["details"][idx]["status_label"] = srv["status_label"]
+        sv["details"][idx]["expandable"] = True
+        sv["details"][idx]["subs"] = subs
+
+
+def _move_dropped_section(sec, sv, host_lookup):
+    """1.146.0: Move Not read / Did not report / per-host journal entries into matching server_view
+    rows and return any unmatched entries in a collapsed Notes section so nothing is lost."""
+    tl = str(sec.get("title") or "").strip().lower()
+    sv_mod = server_view_module()
+    moved = False
+
+    if tl.endswith(": fapolicyd's journal"):
+        jh = str(sec.get("title") or "").rsplit(":", 1)[0].strip().lower()
+        jlines = [str(x).strip() for x in (sec.get("lines") or []) if str(x).strip()]
+        if not jlines:
+            return [], False
+        if jh in host_lookup:
+            idx = host_lookup[jh]
+            srv = sv["servers"][idx]
+            existing = set()
+            for sb in srv.get("subs") or []:
+                if isinstance(sb, dict) and sb.get("title") == "Journal":
+                    for it in sb.get("items") or []:
+                        if isinstance(it, dict):
+                            existing.add(str(it.get("code") or it.get("title") or "").strip())
+            add_items = [{"severity": "low", "chip": "Journal", "code": jl[:300]} for jl in jlines if jl[:300] not in existing]
+            if add_items:
+                _apply_sv_host_sub(sv, idx, "Journal", add_items, "low", "Notes only",
+                                   "%d journal %s" % (len(add_items), "entry" if len(add_items) == 1 else "entries"))
+                moved = True
+            return [], moved
+        return [dict(sec, title="Journal notes", role="notes", collapsed=True)], False
+
+    if tl not in ("not read", "did not report"):
+        return [], False
+
+    def _attach_not_read(idx, lbl_txt, why_txt):
+        nonlocal moved
+        srv = sv["servers"][idx]
+        existing_r = str(srv.get("reason") or "").strip().lower()
+        wl = why_txt.strip().lower()
+        if (srv.get("missing") or srv.get("unchecked")) and existing_r and (wl in existing_r or existing_r in wl):
+            return
+        for sb in srv.get("subs") or []:
+            if isinstance(sb, dict) and sb.get("title") == "Not read":
+                for it in sb.get("items") or []:
+                    if isinstance(it, dict) and str(it.get("why") or "").strip().lower() == wl:
+                        return
+        fx, hn = sv_mod._unreached_fix(why_txt, srv.get("host"))
+        item = {"severity": "unknown", "chip": "Not read", "title": lbl_txt, "why": why_txt, "fix": fx, "hint": hn}
+        _apply_sv_host_sub(sv, idx, "Not read", [item], "unknown", "Not checked", "%s: %s" % (lbl_txt, why_txt[:120]))
+        moved = True
+
+    extras = []
+    if sec.get("rows"):
+        unmatched_rows = []
+        unmatched_rs = []
+        rs_in = sec.get("row_status") or []
+        for ri, row in enumerate(sec["rows"]):
+            c0 = str(row[0] or "").strip().lower() if row else ""
+            if c0 in host_lookup:
+                det = " · ".join(str(x or "").strip() for x in row[1:] if str(x or "").strip()) or str(sec.get("title") or "Not read")
+                _attach_not_read(host_lookup[c0], str(sec.get("title") or "Not read"), det)
+            else:
+                unmatched_rows.append(row)
+                if ri < len(rs_in):
+                    unmatched_rs.append(rs_in[ri])
+        if unmatched_rows:
+            ns = dict(sec, title="Sources not read", role="notes", collapsed=True, rows=unmatched_rows)
+            if unmatched_rs:
+                ns["row_status"] = unmatched_rs
+            else:
+                ns.pop("row_status", None)
+            extras.append(ns)
+    elif sec.get("lines"):
+        unmatched_lines = []
+        for ln in sec["lines"]:
+            s_ln = str(ln or "").strip()
+            if not s_ln:
+                continue
+            m = _NOT_READ_HOST_RE.match(s_ln)
+            if m and m.group(1).lower() in host_lookup:
+                qual = (m.group(2) or "").strip()
+                det = m.group(3).strip()
+                lbl = ("Not read (%s)" % qual) if qual else "Not read"
+                _attach_not_read(host_lookup[m.group(1).lower()], lbl, det)
+            else:
+                unmatched_lines.append(s_ln)
+        if unmatched_lines:
+            extras.append(dict(sec, title="Sources not read", role="notes", collapsed=True, lines=unmatched_lines))
+    elif sec.get("text"):
+        extras.append(dict(sec, title="Sources not read", role="notes", collapsed=True))
+    return extras, moved
+
+
+def _sync_r9_hosts(sections):
+    """1.146.0 (R9): No server row may say OK/no findings while any section lists an item for that host."""
+    sv = next((s for s in sections if isinstance(s, dict) and s.get("server_view") and isinstance(s.get("servers"), list)), None)
+    if not sv or sv.get("cert_rollup") or sv.get("chrome_view"):
+        return
+    sv_servers = sv["servers"]
+    host_lookup = _sv_host_lookup(sv_servers)
 
     ok_indices = {i for i, srv in enumerate(sv_servers) if srv.get("status") == "ok"}
     if not ok_indices:
@@ -2335,7 +2523,7 @@ def _sync_r9_hosts(sections):
             subs.append({
                 "title": stitle,
                 "count": len(entries),
-                "items": [{"severity": est, "chip": sv_mod.STATUS_LABELS.get(est, est.capitalize()), "title": itxt} for est, itxt in entries[:25]],
+                "items": [{"severity": est, "chip": sv_mod.STATUS_LABELS.get(est, est.capitalize()), "title": itxt} for est, itxt in entries],
             })
         srv["subs"] = subs
         srv["expandable"] = True
@@ -2359,25 +2547,7 @@ def _sync_r9_hosts(sections):
         changed_count = True
 
     if changed_count:
-        # Resync counts & tiles so At a glance matches tr[data-sev] (R7)
-        clear_n = sum(1 for s in sv_servers if s.get("status") == "ok")
-        crit_n = sum(1 for s in sv_servers if s.get("status") == "critical")
-        warn_n = sum(1 for s in sv_servers if s.get("status") == "warning")
-        low_n = sum(1 for s in sv_servers if s.get("status") == "low")
-        info_n = sum(1 for s in sv_servers if s.get("status") == "info")
-        if isinstance(sv.get("counts"), dict):
-            sv["counts"]["clear"] = clear_n
-            sv["counts"]["healthy"] = clear_n
-            sv["counts"]["critical_hosts"] = crit_n
-            sv["counts"]["warning_hosts"] = warn_n
-            sv["counts"]["low_hosts"] = low_n
-            sv["counts"]["info_hosts"] = info_n
-        for t in sv.get("tiles") or []:
-            lbl = str(t.get("label") or "").lower()
-            if lbl == "clear servers":
-                t["value"] = clear_n
-            elif lbl == "critical servers":
-                t["value"] = crit_n
+        _resync_sv_counts(sv)
 
 
 def report_tidy(report, notes=True, raw_keys=False, rules=None):
@@ -2390,7 +2560,12 @@ def report_tidy(report, notes=True, raw_keys=False, rules=None):
     base_sections = [s for s in report["sections"] if not (isinstance(s, dict) and s.get("kind") == "raw_events")] if is_raw_review else list(report["sections"])
 
     has_sv = any(isinstance(s, dict) and (s.get("server_view") or s.get("cert_rollup") or s.get("chrome_view")) for s in base_sections)
-    sv_sec = next((s for s in base_sections if isinstance(s, dict) and s.get("server_view") and isinstance(s.get("servers"), list)), None)
+    sv_idx = next((i for i, s in enumerate(base_sections) if isinstance(s, dict) and s.get("server_view") and isinstance(s.get("servers"), list)), None)
+    sv_sec = _clone_sv_section(base_sections[sv_idx]) if sv_idx is not None else None
+    if sv_idx is not None:
+        base_sections[sv_idx] = sv_sec
+    sv_lookup = _sv_host_lookup(sv_sec["servers"]) if sv_sec else {}
+    sv_mutated = False
     host_ids = (sv_sec.get("host_ids") or {}) if sv_sec else {}
     if sv_sec and not host_ids:
         host_ids = {}
@@ -2410,8 +2585,12 @@ def report_tidy(report, notes=True, raw_keys=False, rules=None):
             keep.append(sec)
             continue
         tl = str(sec.get("title") or "").strip().lower()
-        # R2: Drop redundant per-host dump sections when server_view is active
+        # R2: Drop redundant per-host dump sections when server_view is active, moving any non-redundant entries first
         if has_sv and sv_sec and (tl in _PER_HOST_DROP_TITLES or tl.startswith("healthy (") or tl.endswith(": fapolicyd's journal")):
+            preserved, did_move = _move_dropped_section(sec, sv_sec, sv_lookup)
+            if did_move:
+                sv_mutated = True
+            keep.extend(preserved)
             continue
         if sec.get("kind") in ("by_kind", "story", "review_chart", "noc") or sec.get("rows") or any(sec.get(k) for k in _TIDY_CONTENT if k not in ("rows", "lines", "text")):
             keep.append(sec)
@@ -2430,6 +2609,9 @@ def report_tidy(report, notes=True, raw_keys=False, rules=None):
             clear.append(sec)
         else:
             keep.append(sec)
+
+    if sv_mutated and sv_sec:
+        _resync_sv_counts(sv_sec)
 
     normed = []
     for sec in keep:
@@ -2933,6 +3115,7 @@ def report_act_old(report, lines=None):
                 sv["details"][idx]["status"] = srv["status"]
                 sv["details"][idx]["status_label"] = srv["status_label"]
             _ = sv_mod
+        _resync_sv_counts(sv)
     grouped = []
     for det, hs in by_detail.items():
         grouped.append({

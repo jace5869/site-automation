@@ -508,5 +508,262 @@ class ReportRulesAllFixturesTest(unittest.TestCase):
                     _check_email_rules(self, "%s[%s]" % (name, tpl), html)
 
 
+class ReportRulesCodexRegressions1460Test(unittest.TestCase):
+    """1.146.0: Regression tests for every P2 finding from Codex's 1.146.0 review."""
+
+    def test_1460_stig_recheck_partial_coverage_unknown_and_preserves_each_failure(self):
+        # 1.146.0 P2: One clean checklist must not mask another checklist's scan failure; preserve each failure.
+        hosts = [
+            {
+                "host": "app01.corp.example.mil", "scanned": True, "nothing": True, "benchmark": "RHEL_9_STIG",
+                "still_open": [], "fixed": [], "now_na": [], "answered": [], "carried": [],
+                "by_hand": [], "held": [], "person": [], "ignored": [],
+            },
+            {
+                "host": "app01.corp.example.mil", "scanned": False, "benchmark": "Apache_STIG",
+                "why": "Evaluate-STIG timed out on Apache checklist",
+                "still_open": [], "fixed": [], "now_na": [], "answered": [], "carried": [],
+                "by_hand": [], "held": [], "person": [], "ignored": [],
+            },
+            {
+                "host": "app01.corp.example.mil", "scanned": False, "benchmark": "PostgreSQL_STIG",
+                "still_open": [], "fixed": [], "now_na": [], "answered": [], "carried": [],
+                "by_hand": [], "held": [], "person": [], "ignored": [],
+                "findings": [{"check": "stig", "id": "stig:stigman", "severity": "warning",
+                              "summary": "No PostgreSQL asset in STIG Manager"}],
+            },
+        ]
+        sv = svf.stig_recheck_server_view(hosts, plan=[], protected=[])
+        srv = sv["servers"][0]
+        self.assertEqual(srv["status"], "unknown")
+        self.assertTrue(srv["expandable"])
+        doc = {"title": "STIG recheck — SITEA", "status": "unknown", "sections": [sv]}
+        for tpl in ("report_atlas.html.j2", "report_brief.html.j2"):
+            html = _render(tpl, doc, web=True)
+            _check_web_rules(self, "partial_stig[%s]" % tpl, html, doc)
+            self.assertIn("Evaluate-STIG timed out on Apache checklist", html)
+            self.assertIn("No PostgreSQL asset in STIG Manager", html)
+
+    def test_1460_stig_recheck_low_and_info_retained_findings_not_ok(self):
+        # 1.146.0 P2: Low/info/critical retained findings alone must never produce an OK host.
+        hosts = [
+            {
+                "host": "low01.corp.example.mil", "scanned": True, "benchmark": "RHEL_9_STIG",
+                "still_open": [], "fixed": [], "now_na": [], "answered": [], "carried": [],
+                "by_hand": [], "held": [], "person": [], "ignored": [],
+                "findings": [{"check": "stig", "id": "stig:answers-unused", "severity": "low",
+                              "summary": "Answer file staged but unused on low01"}],
+            },
+            {
+                "host": "info01.corp.example.mil", "scanned": True, "benchmark": "RHEL_9_STIG",
+                "still_open": [], "fixed": [], "now_na": [], "answered": [], "carried": [],
+                "by_hand": [], "held": [], "person": [], "ignored": [],
+            },
+            {
+                "host": "crit01.corp.example.mil", "scanned": True, "benchmark": "RHEL_9_STIG",
+                "still_open": [], "fixed": [], "now_na": [], "answered": [], "carried": [],
+                "by_hand": [], "held": [], "person": [], "ignored": [],
+            },
+        ]
+        fbh = {
+            "info01.corp.example.mil": [{"check": "certs", "id": "cert:soon", "severity": "info",
+                                         "summary": "TLS cert expires in 45 days"}],
+            "crit01.corp.example.mil": [{"check": "certs", "id": "cert:exp", "severity": "critical",
+                                         "summary": "TLS cert expired yesterday"}],
+        }
+        sv = svf.stig_recheck_server_view(hosts, plan=[], protected=[], findings_by_host=fbh)
+        by_h = {s["host"]: s for s in sv["servers"]}
+        self.assertEqual(by_h["low01.corp.example.mil"]["status"], "low")
+        self.assertEqual(by_h["info01.corp.example.mil"]["status"], "info")
+        self.assertEqual(by_h["crit01.corp.example.mil"]["status"], "critical")
+        for s in by_h.values():
+            self.assertTrue(s["expandable"])
+        doc = {"title": "STIG recheck — SITEA", "status": "critical", "sections": [sv]}
+        for tpl in ("report_atlas.html.j2", "report_brief.html.j2"):
+            html = _render(tpl, doc, web=True)
+            _check_web_rules(self, "retained_stig[%s]" % tpl, html, doc)
+            self.assertIn("Answer file staged but unused on low01", html)
+            self.assertIn("TLS cert expires in 45 days", html)
+            self.assertIn("TLS cert expired yesterday", html)
+
+    def test_1460_findings_render_alongside_subsections_cert_and_act(self):
+        # 1.146.0 P2: Subsections (e.g. ACT old copies) must never hide ordinary srv.findings (e.g. cert alert).
+        doc = _live_act_old_copies()
+        for tpl in ("report_atlas.html.j2", "report_brief.html.j2"):
+            html = _render(tpl, doc, web=True)
+            _check_web_rules(self, "cert_and_act[%s]" % tpl, html, doc)
+            self.assertIn("TLS cert expires in 3 days", html)
+            self.assertIn("Renew certificate on app01", html)
+            self.assertIn("/usr/local/bin/act was an old copy", html)
+
+    def test_1460_not_read_moves_entries_and_preserves_ad_source_computers(self):
+        # 1.146.0 P2: Removing 'Not read' by title must preserve AD source-computer errors and move DC errors.
+        ad_res = {
+            "dcs": [
+                {"host": "dc01.corp.example.mil", "dc": "DC01", "domain": "corp.example.mil", "read": True},
+                {"host": "dc02.corp.example.mil", "dc": "DC02", "domain": "corp.example.mil", "read": False, "error": "WinRM failed"},
+            ],
+            "problems": [],
+            "low_problems": [],
+        }
+        doc = {
+            "title": "AD lockout check — SITEA",
+            "status": "warning",
+            "sections": svf.ad_server_view(ad_res) + [
+                {
+                    "title": "Not read",
+                    "status": "warning",
+                    "text": "What could not be read:",
+                    "lines": [
+                        "dc02: UNREACHABLE - WinRM failed",
+                        "dc01 (accounts): access denied reading Security log",
+                        "ws01 (source computer): UNREACHABLE - WinRM connection timed out",
+                        "ws02 (source computer): Access is denied",
+                    ],
+                },
+            ],
+        }
+        tidied = sf.report_tidy(doc)
+        sv = next(s for s in tidied["sections"] if s.get("server_view"))
+        by_h = {s["host"]: s for s in sv["servers"]}
+        self.assertEqual(by_h["dc01.corp.example.mil"]["status"], "unknown")
+        self.assertTrue(by_h["dc01.corp.example.mil"]["expandable"])
+        for tpl in ("report_atlas.html.j2", "report_brief.html.j2"):
+            html = _render(tpl, doc, web=True)
+            _check_web_rules(self, "ad_not_read[%s]" % tpl, html, doc)
+            self.assertIn("access denied reading Security log", html)
+            self.assertIn("ws01 (source computer): UNREACHABLE - WinRM connection timed out", html)
+            self.assertIn("ws02 (source computer): Access is denied", html)
+
+    def test_1460_fapolicyd_collection_journal_makes_host_not_ok(self):
+        # 1.146.0 P2: _ff.journal (collection journal) makes a journal-only host non-OK and keeps all lines.
+        jlines = ["fapolicyd[%d]: TrustDB warning item %d" % (1000 + i, i) for i in range(12)]
+        hvs = [
+            {
+                "_ff": {"state": "read", "error": "", "active": "active", "fixes": [], "by_hand": [], "journal": jlines, "db": {}},
+                "_fr": {"state": "read", "error": "", "active": "active", "permissive": False, "changes": [], "blocks": [], "by_hand": [], "kept": []},
+            },
+            {
+                "_ff": {"state": "read", "error": "", "active": "active", "fixes": [], "by_hand": [], "journal": [], "db": {}},
+                "_fr": {"state": "read", "error": "", "active": "active", "permissive": False, "changes": [], "blocks": [], "by_hand": [], "kept": []},
+            },
+        ]
+        names = ["jhost01.corp.example.mil", "clean01.corp.example.mil"]
+        sv = svf.fapolicyd_server_view(hvs, names, {"workflow": False})
+        by_h = {s["host"]: s for s in sv["servers"]}
+        self.assertEqual(by_h["jhost01.corp.example.mil"]["status"], "low")
+        self.assertTrue(by_h["jhost01.corp.example.mil"]["expandable"])
+        self.assertNotIn("clean", by_h["jhost01.corp.example.mil"]["worst"].lower())
+        self.assertEqual(by_h["clean01.corp.example.mil"]["status"], "ok")
+        ok_tile = next(t for t in sv["tiles"] if t["label"] == "fapolicyd OK")
+        self.assertEqual(ok_tile["value"], 1)
+        doc = {"title": "fapolicyd — SITEA", "status": "low", "sections": [sv]}
+        for tpl in ("report_atlas.html.j2", "report_brief.html.j2"):
+            html = _render(tpl, doc, web=True)
+            _check_web_rules(self, "fap_journal[%s]" % tpl, html, doc)
+            plain = re.sub(r"<[^>]+>", "", html)
+            for jl in jlines:
+                self.assertIn(jl, plain)
+
+    def test_1460_fapolicyd_workflow_off_excludes_held_from_approvable(self):
+        # 1.146.0 P2: Workflow-off reports must exclude held host/rule pairs from Changes to approve.
+        hvs = [{
+            "_ff": {"state": "read", "error": "", "active": "active", "fixes": [], "by_hand": [], "journal": [], "db": {}},
+            "_fr": {
+                "state": "read", "error": "", "active": "active", "permissive": False,
+                "changes": [
+                    {"kind": "trust", "line": "trust add /opt/app/run.py", "why": "Denied today", "effect": "Allows binary"},
+                    {"kind": "remove", "line": "allow perm=any all : all", "why": "Too broad", "effect": "Tightens rules", "stricter": True},
+                    {"kind": "mode", "line": "permissive: 0 -> 1", "why": "Disable enforcing", "effect": "Switches to permissive"},
+                ],
+                "blocks": [], "by_hand": [], "kept": [],
+            },
+        }]
+        names = ["web01.corp.example.mil"]
+        for wf in (False, True):
+            rep = fpf.fapolicyd_all_report(hvs, names, "today", "", check=False, workflow=wf, web=True)
+            secs = {s["title"]: s for s in rep["sections"]}
+            chg_codes = [g["code"] for g in secs["Changes to approve"]["grouped_items"]]
+            held_codes = [g["code"] for g in secs["Held back for a person"]["grouped_items"]]
+            self.assertEqual(chg_codes, ["trust add /opt/app/run.py"])
+            self.assertIn("allow perm=any all : all", held_codes)
+            self.assertIn("permissive: 0 -> 1", held_codes)
+
+    def test_1460_fapolicyd_not_installed_grouped_never_sliced(self):
+        # 1.146.0 P2: Installation exceptions must be grouped across all affected hosts, never dropped by [:5].
+        ni_names = ["ni%02d.corp.example.mil" % i for i in range(1, 7)]
+        names = ["ok01.corp.example.mil"] + ni_names
+        hvs = [{
+            "_ff": {"state": "read", "error": "", "active": "active", "fixes": [], "by_hand": [], "journal": [], "db": {}},
+            "_fr": {"state": "read", "error": "", "active": "active", "permissive": False, "changes": [], "blocks": [], "by_hand": [], "kept": []},
+        }] + [
+            {"_ff": {"state": "not installed"}, "_fr": {"state": "not installed"}} for _ in ni_names
+        ]
+        rep = fpf.fapolicyd_all_report(hvs, names, "today", "", check=False, workflow=True, web=True)
+        sv = svf.fapolicyd_server_view(hvs, names, {"workflow": True})
+        by_h = {s["host"]: s for s in sv["servers"]}
+        for h in ni_names:
+            self.assertNotEqual(by_h[h]["status"], "ok")
+        doc = {"title": rep["title"], "status": rep["status"], "sections": [sv] + list(rep["sections"])}
+        for tpl in ("report_atlas.html.j2", "report_brief.html.j2"):
+            html = _render(tpl, doc, web=True)
+            _check_web_rules(self, "fap_not_installed[%s]" % tpl, html, doc)
+            self.assertIn("fapolicyd not installed", html)
+            for h in ni_names:
+                self.assertIn(h, html)
+
+    def test_1460_fapolicyd_ok_tile_counts_final_ok_rows_only(self):
+        # 1.146.0 P2: The fapolicyd OK tile must count only final OK rows, never permissive hosts with denials.
+        names = [
+            "ok01.corp.example.mil", "perm01.corp.example.mil", "chg01.corp.example.mil",
+            "held01.corp.example.mil", "down01.corp.example.mil", "miss01.corp.example.mil",
+        ]
+        hvs = [
+            {
+                "_ff": {"state": "read", "active": "active", "fixes": [], "by_hand": [], "journal": [], "db": {}},
+                "_fr": {"state": "read", "active": "active", "permissive": False, "changes": [], "blocks": [], "by_hand": [], "kept": []},
+            },
+            {
+                "_ff": {"state": "read", "active": "active", "fixes": [], "by_hand": [], "journal": [], "db": {}},
+                "_fr": {
+                    "state": "read", "active": "active", "permissive": True, "changes": [],
+                    "blocks": [{"kind": "would deny", "exe": "/usr/bin/python3", "path": "/opt/app/x.py", "perm": "execute", "count": 3}],
+                    "by_hand": [], "kept": [],
+                },
+            },
+            {
+                "_ff": {"state": "read", "active": "active", "fixes": [], "by_hand": [], "journal": [], "db": {}},
+                "_fr": {
+                    "state": "read", "active": "active", "permissive": False,
+                    "changes": [{"kind": "trust", "line": "trust add /opt/app/y.py", "why": "Denied", "effect": "Allow"}],
+                    "blocks": [], "by_hand": [], "kept": [],
+                },
+            },
+            {
+                "_ff": {"state": "read", "active": "active", "fixes": [], "by_hand": [], "journal": [], "db": {}},
+                "_fr": {
+                    "state": "read", "active": "active", "permissive": False,
+                    "changes": [{"kind": "remove", "line": "allow perm=any all : all", "why": "Broad", "effect": "Tighten", "stricter": True}],
+                    "blocks": [], "by_hand": [], "kept": [],
+                },
+            },
+            {
+                "_ff": {"state": "read", "active": "inactive", "fixes": [], "by_hand": [], "journal": [], "db": {}},
+                "_fr": {"state": "read", "active": "inactive", "permissive": False, "changes": [], "blocks": [], "by_hand": [], "kept": []},
+            },
+            {"_ff": {"state": "not read", "error": "SSH timeout"}, "_fr": {"state": "not read", "error": "SSH timeout"}},
+        ]
+        sv = svf.fapolicyd_server_view(hvs, names, {"workflow": True})
+        ok_rows = [s["host"] for s in sv["servers"] if s["status"] == "ok"]
+        self.assertEqual(ok_rows, ["ok01.corp.example.mil"])
+        ok_tile = next(t for t in sv["tiles"] if t["label"] == "fapolicyd OK")
+        self.assertEqual(ok_tile["value"], 1)
+
+        # Permissive-only fleet must show 0 on fapolicyd OK tile
+        sv_perm = svf.fapolicyd_server_view([hvs[1]], ["perm01.corp.example.mil"], {"workflow": True})
+        ok_tile_perm = next(t for t in sv_perm["tiles"] if t["label"] == "fapolicyd OK")
+        self.assertEqual(ok_tile_perm["value"], 0)
+
+
 if __name__ == "__main__":
     unittest.main()

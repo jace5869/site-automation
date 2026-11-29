@@ -1232,6 +1232,11 @@ def stig_recheck_server_view(results, missing=None, plan=None, protected=None, a
     health = dict(o.get("health") or {})
 
     tot_so = tot_tw = tot_pn = tot_pr = tot_cat1 = tot_unscanned = 0
+    fbh_lower = {str(k).strip().lower(): v for k, v in (findings_by_host or {}).items() if str(k).strip()}
+    default_unscanned_fix = (
+        "Verify check_stig_stigman_asset and check_stig_stigman_collection, "
+        "or inspect Evaluate-STIG logs on the host, then re-run."
+    )
 
     for hk in sorted(grouped):
         h = display_name[hk]
@@ -1249,8 +1254,8 @@ def stig_recheck_server_view(results, missing=None, plan=None, protected=None, a
         by_hand_items = []
         create_items = []
         meta_findings = []
-        unscanned_reasons = []
-        unscanned_hints = []
+        scan_failure_items = []
+        seen_scan_fails = set()
         af_kv = []
         seen_af = set()
 
@@ -1261,22 +1266,47 @@ def stig_recheck_server_view(results, missing=None, plan=None, protected=None, a
 
             if c.get("checklist_time") and h not in health:
                 health[h] = {"time": c.get("checklist_time"), "checks": ["stig"]}
-            if not c.get("scanned") and not c.get("nothing") and not c.get("new_import"):
-                w = str(c.get("why") or "").strip()
-                if w:
-                    unscanned_reasons.append(w)
+            c_scanned = bool(c.get("scanned")) or bool(c.get("nothing")) or bool(c.get("new_import"))
+            c_fail_items = []
+
+            def _add_scan_fail(why_txt, fix_txt="", hint_txt="", meta_txt="not rechecked"):
+                w_clean = str(why_txt or "").strip() or "STIG Manager asset not read or Evaluate-STIG gave no result."
+                fk = (cl_name, w_clean.lower())
+                if fk in seen_scan_fails:
+                    return
+                seen_scan_fails.add(fk)
+                it = {
+                    "severity": "unknown",
+                    "chip": "Not rechecked",
+                    "code": cl_name or "STIG scan",
+                    "meta": meta_txt,
+                    "why": w_clean,
+                    "fix": str(fix_txt or "").strip() or default_unscanned_fix,
+                    "hint": str(hint_txt or "").strip(),
+                }
+                c_fail_items.append(it)
+                scan_failure_items.append(it)
 
             for raw_f in c.get("findings") or []:
                 if not isinstance(raw_f, dict):
                     continue
                 fid = str(raw_f.get("id") or "")
                 if fid in ("stig:stigman", "stig:not-scanned"):
-                    if raw_f.get("summary"):
-                        unscanned_reasons.append(str(raw_f["summary"]))
-                    if raw_f.get("hint"):
-                        unscanned_hints.append(str(raw_f["hint"]))
+                    _add_scan_fail(
+                        raw_f.get("summary") or c.get("why"),
+                        raw_f.get("fix"),
+                        raw_f.get("hint"),
+                        fid,
+                    )
                 else:
                     meta_findings.append(dict(raw_f, check="stig", kind="stig_meta", check_label=cl_name))
+
+            if not c_scanned:
+                w = str(c.get("why") or "").strip()
+                if w:
+                    _add_scan_fail(w)
+                elif not c_fail_items:
+                    _add_scan_fail("")
 
             for rec in c.get("still_open") or []:
                 if not isinstance(rec, dict):
@@ -1419,12 +1449,12 @@ def stig_recheck_server_view(results, missing=None, plan=None, protected=None, a
             cl_st = ("critical" if any(str(r.get("severity") or "").lower() in ("high", "critical")
                                        for r in (c.get("still_open") or [])) else
                      "warning" if (so_c or c.get("person") or c.get("held")) else
-                     "unknown" if not c.get("scanned") and not c.get("nothing") else
+                     "unknown" if (not c_scanned or c_fail_items) else
                      "info" if tw_c else "ok")
             cl_break.append({
                 "name": cl_name,
                 "status": cl_st,
-                "scanned": bool(c.get("scanned") or c.get("nothing")),
+                "scanned": bool(c_scanned and not c_fail_items),
                 "drift": so_c,
                 "new": tw_c,
                 "disagree": len(c.get("person") or []),
@@ -1491,39 +1521,68 @@ def stig_recheck_server_view(results, missing=None, plan=None, protected=None, a
         if af_kv and (subs or not any_scanned):
             subs.append({"title": "Answer file used", "count": len(af_kv), "kv": af_kv})
 
-        extra_f = [f for f in ((findings_by_host or {}).get(h) or [])
+        extra_f = [f for f in ((findings_by_host or {}).get(h) or fbh_lower.get(hk) or [])
                    if isinstance(f, dict) and f.get("check") != "stig"]
-        by_host[h] = meta_findings + extra_f
+        retained_fs = meta_findings + extra_f
+        retained_sevs = []
+        for rf in retained_fs:
+            rsv = normalize_severity(rf.get("severity"), default="info")
+            retained_sevs.append("info" if rsv == "ok" else rsv)
+        by_host[h] = retained_fs
         checklists_map[h] = cl_pills
         breakdown_map[h] = cl_break
         host_metrics[h] = {"still_open": n_so, "to_write": n_tw}
 
         if not any_scanned:
             tot_unscanned += 1
-            why_u = unscanned_reasons[0] if unscanned_reasons else "STIG Manager asset not read or Evaluate-STIG gave no result."
+            why_u = scan_failure_items[0]["why"] if scan_failure_items else "STIG Manager asset not read or Evaluate-STIG gave no result."
+            fix_u = scan_failure_items[0]["fix"] if scan_failure_items else default_unscanned_fix
+            hint_u = next((it["hint"] for it in scan_failure_items if it.get("hint")), "")
             host_summary[h] = "Not rechecked — " + _clip_prose(why_u, 90)
-            host_status_override[h] = "unknown"
-            host_fixes[h] = (
-                why_u,
-                "Verify check_stig_stigman_asset and check_stig_stigman_collection, or inspect Evaluate-STIG logs on the host, then re-run.",
-                unscanned_hints[0] if unscanned_hints else "",
-            )
-            host_subs[h] = []
-        elif n_so == 0 and n_tw == 0 and n_pn == 0 and n_pr == 0 and not (person_items or held_items or by_hand_items or create_items or meta_findings or extra_f):
+            cands = ["unknown"] + retained_sevs
+            host_status_override[h] = min(cands, key=lambda x: STATUS_ORDER.get(x, 4))
+            host_fixes[h] = (why_u, fix_u, hint_u)
+            if len(scan_failure_items) > 1 or subs or retained_fs:
+                if scan_failure_items:
+                    subs.insert(0, {"title": "Not rechecked", "count": len(scan_failure_items), "items": scan_failure_items, "covers_unreached": True})
+                host_subs[h] = subs
+            else:
+                host_subs[h] = []
+        elif n_so == 0 and n_tw == 0 and n_pn == 0 and n_pr == 0 and not (scan_failure_items or person_items or held_items or by_hand_items or create_items or retained_fs):
             host_summary[h] = "Clean — no findings · STIG Manager up to date"
             host_status_override[h] = "ok"
             host_subs[h] = []
         else:
-            host_summary[h] = "%d still open · %d to write · %d passes now · %d protected" % (n_so, n_tw, n_pn, n_pr)
-            has_cat1 = any(it.get("severity") == "critical" for it in still_open_items + host_plan_items)
-            host_status_override[h] = (
-                "critical" if has_cat1 else
-                "warning" if (n_so > 0 or person_items or held_items or any(f.get("severity") in ("critical", "warning") for f in meta_findings + extra_f)) else
-                "info" if (n_tw > 0 or n_pn > 0 or n_pr > 0 or by_hand_items or create_items) else
-                "ok"
-            )
+            if scan_failure_items:
+                tot_unscanned += 1
+                subs.insert(0, {"title": "Not rechecked", "count": len(scan_failure_items), "items": scan_failure_items, "covers_unreached": True})
+            cands = list(retained_sevs)
+            if any(it.get("severity") == "critical" for it in still_open_items + host_plan_items):
+                cands.append("critical")
+            if n_so > 0 or person_items or held_items:
+                cands.append("warning")
+            if scan_failure_items:
+                cands.append("unknown")
+            if n_tw > 0 or n_pn > 0 or n_pr > 0 or by_hand_items or create_items:
+                cands.append("info")
+            ov_st = min(cands, key=lambda x: STATUS_ORDER.get(x, 4)) if cands else "info"
+            host_status_override[h] = ov_st
+            if n_so or n_tw or n_pn or n_pr:
+                sum_txt = "%d still open · %d to write · %d passes now · %d protected" % (n_so, n_tw, n_pn, n_pr)
+                if scan_failure_items:
+                    sum_txt += " · %d not rechecked" % len(scan_failure_items)
+                host_summary[h] = sum_txt
+            elif scan_failure_items:
+                host_summary[h] = "Partial coverage — %d checklist%s not rechecked: %s" % (
+                    len(scan_failure_items), "" if len(scan_failure_items) == 1 else "s",
+                    _clip_prose(scan_failure_items[0]["why"], 70),
+                )
+            elif retained_fs:
+                host_summary[h] = str(retained_fs[0].get("summary") or retained_fs[0].get("title") or "%d finding(s)" % len(retained_fs))
+            else:
+                host_summary[h] = "%d still open · %d to write · %d passes now · %d protected" % (n_so, n_tw, n_pn, n_pr)
             host_subs[h] = subs
-            if (n_so > 0 or n_tw > 0) and portal_url:
+            if (n_so > 0 or n_tw > 0 or scan_failure_items) and portal_url:
                 link = _report_filter("portal_filters").portal_link(portal_url, "stig_recheck", {"target": h})
                 if link:
                     host_buttons[h] = [{"label": "Recheck host", "url": link}]
@@ -1566,7 +1625,7 @@ def stig_recheck_server_view(results, missing=None, plan=None, protected=None, a
         {"key": "to_write", "label": "To write", "tone": "info"},
     ]
     sv_opts["filter_labels"] = {
-        "critical": "Critical", "warning": "Warning", "info": "To update", "unknown": "Not rechecked", "ok": "Clean",
+        "critical": "Critical", "warning": "Warning", "low": "Low", "info": "To update", "unknown": "Not rechecked", "ok": "Clean",
     }
     sv_opts.setdefault("kind_caps", {})
     return server_view(by_host, health=health, missing=missing, opts=sv_opts)
@@ -1769,7 +1828,6 @@ def fapolicyd_server_view(hostvars_list, names, opts=None):
     total_changes = 0
     total_held = 0
     ok_clean_n = 0
-    ok_fap_n = 0
 
     for hv, name in zip(hostvars_list or [], names or []):
         h = str(name or "").strip()
@@ -1816,11 +1874,14 @@ def fapolicyd_server_view(hostvars_list, names, opts=None):
 
         blocks = fr.get("blocks") or []
         denials_mode = not ff and not fr
+        not_installed = "not installed" in (ff.get("state"), fr.get("state"))
         if denials_mode:
             host = fa_mod.host_result(h, hv)
             if host["state"] == "not read":
                 missing[h] = "No fapolicyd result for this host"
                 continue
+            if host["state"] == "not installed":
+                not_installed = True
             if host["state"] == "read":
                 blocks = [dict(group, exe=exe, path=path) for (exe, path), group in fa_mod._groups(hv).items()]
                 if host["count"] and not blocks:
@@ -1830,6 +1891,25 @@ def fapolicyd_server_view(hostvars_list, names, opts=None):
                     if host[service] != "active":
                         fs.append({"check": "fapolicyd", "severity": "critical" if service == "active" else "warning",
                                    "summary": "%s is %s" % ("fapolicyd" if service == "active" else service, host[service])})
+
+        if not_installed:
+            host_subs[h] = [{
+                "title": "Package state",
+                "count": 1,
+                "items": [{
+                    "severity": "info",
+                    "chip": "Not installed",
+                    "title": "fapolicyd is not installed on this host",
+                    "why": "Host was skipped from trust and rule checks because fapolicyd is not installed.",
+                }],
+            }]
+            host_metrics[h] = {"changes": 0, "held": 0}
+            host_status_override[h] = ("info", "Not installed")
+            host_summary[h] = "fapolicyd not installed"
+            ip = str((hv.get("ansible_default_ipv4") or {}).get("address") or hv.get("ansible_host") or "").strip()
+            by_host[h] = []
+            health[h] = {"checks": ["fapolicyd"], "ip": ip, "time": str(o.get("now") or "")}
+            continue
 
         st_ff = str(ff.get("active") or fr.get("active") or ff.get("state") or "").strip().lower()
         is_down = st_ff in ("down", "failed", "still down", "inactive")
@@ -1985,16 +2065,20 @@ def fapolicyd_server_view(hostvars_list, names, opts=None):
         ]
 
         journal_lines = []
-        for ap in (ff_apply, fr_apply):
-            for jl in ap.get("journal") or []:
-                if str(jl).strip():
-                    journal_lines.append(str(jl).strip()[:300])
+        seen_jl = set()
+        for src in (ff, fr, ff_apply, fr_apply):
+            for jl in src.get("journal") or []:
+                sjl = str(jl).strip()[:300]
+                if sjl and sjl not in seen_jl:
+                    seen_jl.add(sjl)
+                    journal_lines.append(sjl)
 
         subs = []
         if fs and (denials_mode or is_down or ff.get("problems") or (act and str(act.get("status") or "").lower() == "error")):
             subs.append({
                 "title": "Service faults & blocks",
                 "count": len(fs),
+                "covers_findings": True,
                 "items": [{
                     "severity": f.get("severity", "warning"),
                     "chip": SEV_LABELS.get(f.get("severity", "warning"), "Warning"),
@@ -2017,7 +2101,7 @@ def fapolicyd_server_view(hostvars_list, names, opts=None):
             subs.append({
                 "title": "Journal",
                 "count": len(journal_lines),
-                "items": [{"severity": "low", "chip": "Journal", "code": jl} for jl in journal_lines[:10]],
+                "items": [{"severity": "low", "chip": "Journal", "code": jl} for jl in journal_lines],
             })
         if act_old_lines:
             subs.append({
@@ -2057,17 +2141,14 @@ def fapolicyd_server_view(hostvars_list, names, opts=None):
 
         # Status & summary text
         if is_down:
-            ok_fap_n += 0
             ov_st, ov_lbl = "critical", "Critical"
+        elif n_chg or any(f.get("severity") in ("critical", "warning") for f in fs):
+            ov_st, ov_lbl = "warning", "Needs review"
+        elif n_held or person_items or kept_items or act_old_lines or journal_lines or fs or permissive:
+            ov_st, ov_lbl = "low", "Notes only"
         else:
-            ok_fap_n += 1
-            if n_chg or any(f.get("severity") in ("critical", "warning") for f in fs):
-                ov_st, ov_lbl = "warning", "Needs review"
-            elif n_held or person_items or kept_items or act_old_lines or journal_lines or fs or permissive:
-                ov_st, ov_lbl = "low", "Notes only"
-            else:
-                ov_st, ov_lbl = "ok", "OK"
-                ok_clean_n += 1
+            ov_st, ov_lbl = "ok", "OK"
+            ok_clean_n += 1
 
         host_status_override[h] = (ov_st, ov_lbl)
         sum_bits = []
@@ -2083,6 +2164,8 @@ def fapolicyd_server_view(hostvars_list, names, opts=None):
             sum_bits.append("%d for a person" % len(person_items))
         if kept_items and not n_chg and not n_held:
             sum_bits.append("%d kept" % len(kept_items))
+        if journal_lines and not n_chg and not n_held:
+            sum_bits.append("%d journal" % len(journal_lines))
         if act_old_lines:
             sum_bits.append("ACT old copy")
         if not sum_bits and fs:
@@ -2109,10 +2192,10 @@ def fapolicyd_server_view(hostvars_list, names, opts=None):
          "note": "Open each row for why & fix" if miss_n else "All servers reached",
          "status": "unknown" if miss_n else "ok",
          "mask": _meter_mask([True] * miss_n + [False] * len(by_host))},
-        {"label": "fapolicyd OK", "value": ok_fap_n,
-         "note": "Enforcing · %d clean one-liners" % ok_clean_n,
-         "status": "ok" if ok_fap_n else "unknown",
-         "mask": _meter_mask([h not in missing for h in list(by_host) + list(missing)])},
+        {"label": "fapolicyd OK", "value": ok_clean_n,
+         "note": "Enforcing · clean one-liners" if ok_clean_n else "No clean enforcing hosts",
+         "status": "ok" if ok_clean_n else ("warning" if by_host else "unknown"),
+         "mask": _meter_mask([host_status_override.get(h, ("", ""))[0] == "ok" for h in by_host] + [False] * miss_n)},
         {"label": "Total servers", "value": total_n,
          "note": "%d reached · %d not reached" % (len(by_host), miss_n),
          "status": "info",
@@ -2131,13 +2214,22 @@ def fapolicyd_server_view(hostvars_list, names, opts=None):
         {"key": "held", "label": "Held", "tone": "low"},
     ]
     sv_opts["summary_col_label"] = "Summary"
-    sv_opts["filter_labels"] = {"critical": "Critical", "warning": "Changes", "low": "Notes only", "unknown": "Not reached", "ok": "OK"}
+    sv_opts["filter_labels"] = {"critical": "Critical", "warning": "Changes", "low": "Notes only", "info": "Not installed", "unknown": "Not reached", "ok": "OK"}
     sv_opts["custom_tiles"] = custom_tiles
     sv_opts.setdefault("intro", "Click any server with an arrow to view its changes, why, held-back items, kept rules, trust DB, or reachability fix.")
     if skipped:
         sk_note = "%d left out on purpose." % len(skipped)
         sv_opts["note"] = (str(sv_opts.get("note") or "") + " " + sk_note).strip()
     sec = server_view(by_host, health=health, missing=missing, capped=capped, opts=sv_opts)
+    # 1.146.0: Sync OK tile strictly to final OK rows
+    final_ok = sum(1 for s in sec.get("servers") or [] if s.get("status") == "ok")
+    final_mask = _meter_mask([s.get("status") == "ok" for s in sec.get("servers") or []])
+    for t in sec.get("tiles") or []:
+        if t.get("label") == "fapolicyd OK":
+            t["value"] = final_ok
+            t["note"] = "Enforcing · clean one-liners" if final_ok else "No clean enforcing hosts"
+            t["status"] = "ok" if final_ok else ("warning" if by_host else "unknown")
+            t["mask"] = final_mask
     if skipped:
         sec["summary_text"] += " · %d left out on purpose" % len(skipped)
     return sec

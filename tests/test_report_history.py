@@ -751,8 +751,8 @@ class BriefLook(unittest.TestCase):
         self.assertIn('<div class="tiles">', h)
         self.assertIn('<div class="tile hot-critical">', h)
         self.assertEqual(h.count('<button class="tcopy" type="button" hidden'), 2)
-        self.assertIn('<details class="sec band" id="s1" open>', h)                # Start here on its band
-        self.assertIn('<details class="sec" id="s2" open>', h)
+        self.assertIn('<details class="sec band" id="s1" data-role="summary" open>', h)  # 1.146.0: Start here on its band
+        self.assertIn('<details class="sec" id="s2" data-role="summary">', h)            # 1.146.0 (R4): secondary summary collapsed
         self.assertEqual(h.count('<span class="num" aria-hidden="true"></span>'), 2)   # numbered by the CSS
         self.assertIn("counter(step,decimal-leading-zero)", h)
         self.assertIn('<pre>du -xh &lt;/x&gt;</pre><button class="copy" type="button" hidden>Copy</button>', h)
