@@ -465,7 +465,7 @@ class Reader(object):
         out, cookie = [], None
         while True:
             kw = {} if scope == "base" else {"paged_size": 500, "paged_cookie": cookie}
-            ok = c.search(base, flt, sc, attributes=attrs, **kw)
+            c.search(base, flt, sc, attributes=attrs, **kw)
             page = [e for e in (c.response or []) if e.get("type") == "searchResEntry"]
             if strict:
                 bad_refs = _unfollowed_referrals(c.response, partitions)
@@ -475,9 +475,8 @@ class Reader(object):
             code = res.get("result")
             if code == 32 and missing_ok:
                 return []
-            if ok is False or code != 0:
-                desc = res.get("description") if code not in (None, 0) else ""
-                err = LookupError(("%s %s" % (desc or "search failed (%s)" % code, res.get("message") or "")).strip())
+            if code != 0:
+                err = LookupError(("%s %s" % (res.get("description") or "search failed (%s)" % code, res.get("message") or "")).strip())
                 err.base = str(base or "")
                 raise err
             out += page

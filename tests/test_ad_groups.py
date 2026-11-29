@@ -76,7 +76,8 @@ class FakeConn(object):
         self.response = [dict(e, type="searchResEntry") for e in entries]
         # the paging control with its empty cookie: the search is complete (a card lookup checks it)
         self.result = {"result": 0, "description": "success", "controls": {"1.2.840.113556.1.4.319": {"value": {"size": 0, "cookie": b""}}}}
-        return True
+        # Real ldap3 returns False with result=0 (success) when zero entries matched.
+        return bool(self.response)
 
     def search(self, base, flt, scope, attributes=None, **kw):
         self.searches.append((base, flt))
@@ -1503,11 +1504,11 @@ class MultiOuAndGlobalCatalog145(unittest.TestCase):
 
         class ScopedConn(FakeConn):
             def search(self, base, flt, scope, attributes=None, **kw):
-                ok = super().search(base, flt, scope, attributes, **kw)
+                super().search(base, flt, scope, attributes, **kw)
                 if "memberOf:" in flt or "(objectCategory=group)" in flt:
                     # Strictly filter entries by the requested subtree base
                     self.response = [e for e in self.response if str(e.get("dn") or "").lower().endswith(base.lower())]
-                return ok
+                return bool(self.response)
 
         conn = ScopedConn()
         ad = G.Groups({"requesters": ["SITEA-Runners"]},
@@ -1666,18 +1667,27 @@ class MultiOuAndGlobalCatalog145(unittest.TestCase):
         class _CheckConn:
             def __init__(self):
                 self.entries = []
+                self.result = {"result": 0, "description": "success", "message": ""}
+                self.response = []
 
             def search(self, sb, flt, search_scope="SUBTREE", attributes=None):
                 searched.append((sb, flt))
+                self.entries = []
+                self.response = []
+                self.result = {"result": 0, "description": "success", "message": ""}
+                if search_scope == "BASE" and flt == "(objectClass=*)":
+                    if sb in bases:
+                        self.entries = [type("E", (), {"distinguishedName": sb, "entry_dn": sb})()]
+                        return True
+                    self.result = {"result": 32, "description": "noSuchObject", "message": "not found"}
+                    return False
                 if "(objectClass=group)" in flt and sb == bases[1]:
                     e = type("E", (), {"distinguishedName": "CN=Ops," + bases[1], "entry_dn": "CN=Ops," + bases[1]})()
                     self.entries = [e]
                 elif "memberOf:" in flt:
                     u = "CN=User1," + sb
                     self.entries = [type("E", (), {"entry_dn": u, "sAMAccountName": "u1"})()]
-                else:
-                    self.entries = []
-                return True
+                return bool(self.entries)
 
             def unbind(self):
                 return True
@@ -1735,12 +1745,12 @@ class MultiOuAndGlobalCatalog145(unittest.TestCase):
         #    A subordinate referral on domain-root card searches never fires because card lookups only search user_bases!
         class FieldConn(FakeConn):
             def search(self, base, flt, scope, attributes=None, **kw):
-                ok = super().search(base, flt, scope, attributes, **kw)
+                super().search(base, flt, scope, attributes, **kw)
                 if "memberOf:" in flt or "(objectCategory=group)" in flt:
                     self.response = [e for e in self.response if str(e.get("dn") or "").lower().endswith(base.lower())]
                 if "objectCategory=person" in flt and "(|" in flt and base.lower() == BASE.lower():
                     self.response.append({"type": "searchResRef", "uri": ["ldap://child.corp.example.mil/DC=child," + BASE]})
-                return ok
+                return bool(self.response)
 
         cfg = sp.Config({
             "PORTAL_DATA": tempfile.mkdtemp(),
@@ -1801,27 +1811,30 @@ class MultiOuAndGlobalCatalog145(unittest.TestCase):
         class _SplitCheckConn:
             def __init__(self):
                 self.entries = []
+                self.result = {"result": 0, "description": "success", "message": ""}
+                self.response = []
 
             def search(self, sb, flt, search_scope="SUBTREE", attributes=None):
                 searched.append((sb, flt, search_scope))
+                self.entries = []
+                self.response = []
+                self.result = {"result": 0, "description": "success", "message": ""}
                 if search_scope == "BASE" and flt == "(objectClass=*)":
                     if sb in (ou_std, ou_adm, ou_grp, BASE):
                         self.entries = [type("E", (), {"distinguishedName": sb, "entry_dn": sb})()]
                         return True
-                    self.entries = []
+                    self.result = {"result": 32, "description": "noSuchObject", "message": "not found"}
                     return False
                 if "(objectClass=group)" in flt:
                     if grp_dn.lower().endswith(sb.lower()):
                         self.entries = [type("E", (), {"distinguishedName": grp_dn, "entry_dn": grp_dn})()]
-                    else:
-                        self.entries = []
-                    return True
+                    return bool(self.entries)
                 if "memberOf:" in flt:
                     self.entries = [
                         type("E", (), {"entry_dn": dn, "sAMAccountName": u["sam"]})()
                         for dn, u in users.items() if dn.lower().endswith(sb.lower())
                     ]
-                    return True
+                    return bool(self.entries)
                 if "objectCategory=person" in flt and "(|" in flt:
                     self.entries = [
                         type("E", (), {"distinguishedName": dn, "entry_dn": dn,
@@ -1829,9 +1842,8 @@ class MultiOuAndGlobalCatalog145(unittest.TestCase):
                         for dn, u in users.items()
                         if dn.lower().endswith(sb.lower()) and "1111111111" in flt and u["upn"].startswith("1111111111")
                     ]
-                    return True
-                self.entries = []
-                return True
+                    return bool(self.entries)
+                return bool(self.entries)
 
             def unbind(self):
                 return True
@@ -1955,10 +1967,10 @@ class MultiOuAndGlobalCatalog145(unittest.TestCase):
 
         class ScopedConn(FakeConn):
             def search(self, base, flt, scope, attributes=None, **kw):
-                ok = super().search(base, flt, scope, attributes, **kw)
+                super().search(base, flt, scope, attributes, **kw)
                 if "memberOf:" in flt or "(objectCategory=group)" in flt:
                     self.response = [e for e in self.response if str(e.get("dn") or "").lower().endswith(base.lower())]
-                return ok
+                return bool(self.response)
 
         # 1. Runtime via site_portal.Config (exact production upgrade path: only PORTAL_LDAP_BASE set)
         cfg = sp.Config({
@@ -2012,9 +2024,14 @@ class MultiOuAndGlobalCatalog145(unittest.TestCase):
         class _LegCheckConn:
             def __init__(self):
                 self.entries = []
+                self.result = {"result": 0, "description": "success", "message": ""}
+                self.response = []
 
             def search(self, sb, flt, search_scope="SUBTREE", attributes=None):
                 searched.append((sb, flt))
+                self.entries = []
+                self.response = []
+                self.result = {"result": 0, "description": "success", "message": ""}
                 if "(objectClass=group)" in flt:
                     self.entries = [type("E", (), {"distinguishedName": grp_dn, "entry_dn": grp_dn})()] if grp_dn.lower().endswith(sb.lower()) else []
                 elif "memberOf:" in flt:
@@ -2029,9 +2046,7 @@ class MultiOuAndGlobalCatalog145(unittest.TestCase):
                         for d, u in users_dup.items()
                         if d.lower().endswith(sb.lower()) and "1111111111" in flt and "1111111111" in (u["upn"] + u["sam"])
                     ]
-                else:
-                    self.entries = []
-                return True
+                return bool(self.entries)
 
             def unbind(self):
                 return True
@@ -2105,31 +2120,38 @@ class MultiOuAndGlobalCatalog145(unittest.TestCase):
                     self.assertFalse(ad_s.has("approvers", cn))
                     self.assertIn("no AD account", ad_s.account(cn)[1])
 
-        # --- Runtime (2): failed subtree search in second base must refuse (never treated as empty) ---
-        class FailSecondBaseConn(FakeConn):
+        # --- Runtime (2): failed subtree search (non-zero LDAP code) refuses, while real ldap3 empty search (False + code 0) is accepted ---
+        class SecondBaseConn(FakeConn):
             def __init__(self, mode="code50"):
                 super().__init__()
                 self.mode = mode
+                self.second_base_outcomes = []
 
             def search(self, base, flt, scope, attributes=None, **kw):
                 if base == ou_b and "objectCategory=person" in flt and "(|" in flt:
                     if self.mode == "code50":
                         self.response = []
                         self.result = {"result": 50, "description": "insufficientAccessRights", "message": "Access denied on UsersB"}
+                        self.second_base_outcomes.append((False, 50))
                         return False
-                    if self.mode == "false_stale_zero":
+                    if self.mode == "code32":
                         self.response = []
-                        self.result = {"result": 0, "description": "success", "message": ""}
+                        self.result = {"result": 32, "description": "noSuchObject", "message": "OU missing"}
+                        self.second_base_outcomes.append((False, 32))
                         return False
+                    if self.mode == "empty_ldap3":
+                        ok = self._set([])
+                        self.second_base_outcomes.append((ok, self.result["result"]))
+                        return ok
                 return super().search(base, flt, scope, attributes, **kw)
 
-        for mode in ("code50", "false_stale_zero"):
+        for mode in ("code50", "code32"):
             with self.subTest(runtime_failed_base_mode=mode):
                 users_ok = {u_exact: {"upn": "1234567890123456@mil", "sam": "jdoe", "uac": 512, "alt": []}}
                 ad_f = G.Groups(
                     {"approvers": ["SITEA-Approvers"]},
                     {"domain": "corp.example.mil", "group_base": ou_grp, "user_base": [ou_a, ou_b], "matches": digits6_rule},
-                    opener=opener(FailSecondBaseConn(mode)),
+                    opener=opener(SecondBaseConn(mode)),
                 )
                 with patch.dict(USERS, users_ok, clear=True), patch.dict(GROUPS, {grp_dn: [u_exact]}, clear=True):
                     self.assertTrue(ad_f.refresh()["ok"])
@@ -2140,6 +2162,21 @@ class MultiOuAndGlobalCatalog145(unittest.TestCase):
                     diag = ad_f.card_diag(cn)
                     self.assertEqual(diag["status"], "error")
                     self.assertEqual(diag["failed_base"], ou_b)
+
+        # Regression: match in OU 1 with OU 2 empty (real ldap3 returns False with result code 0) = accepted!
+        conn_empty = SecondBaseConn("empty_ldap3")
+        users_ou1_only = {u_exact: {"upn": "1234567890123456@mil", "sam": "jdoe", "uac": 512, "alt": []}}
+        ad_empty = G.Groups(
+            {"approvers": ["SITEA-Approvers"]},
+            {"domain": "corp.example.mil", "group_base": ou_grp, "user_base": [ou_a, ou_b], "matches": digits6_rule},
+            opener=opener(conn_empty),
+        )
+        with patch.dict(USERS, users_ou1_only, clear=True), patch.dict(GROUPS, {grp_dn: [u_exact]}, clear=True):
+            self.assertTrue(ad_empty.refresh()["ok"])
+            self.assertTrue(ad_empty.has("approvers", cn))
+            self.assertEqual(ad_empty.account(cn)[0], u_exact)
+            self.assertEqual(ad_empty.card_diag(cn)["status"], "matched")
+            self.assertIn((False, 0), conn_empty.second_base_outcomes)
 
         # --- Preflight direct path (site_portal_ldap_check.probe_ldap) ---
         spec = importlib.util.spec_from_file_location(
@@ -2155,7 +2192,7 @@ class MultiOuAndGlobalCatalog145(unittest.TestCase):
         self.assertIn(b"1234567890", ber_sub)
         self.assertIn(b"@mil", ber_sub)
 
-        def _make_pre_conn(user_rows, fail_card_base=None, fail_mode="code50"):
+        def _make_pre_conn(user_rows, fail_card_base=None, fail_mode="code50", outcomes=None):
             class _PreConn:
                 def __init__(self):
                     self.entries = []
@@ -2175,13 +2212,13 @@ class MultiOuAndGlobalCatalog145(unittest.TestCase):
                     if "(objectClass=group)" in flt:
                         if grp_dn.lower().endswith(sb.lower()):
                             self.entries = [type("E", (), {"distinguishedName": grp_dn, "entry_dn": grp_dn})()]
-                        return True
+                        return bool(self.entries)
                     if "memberOf:" in flt:
                         self.entries = [
                             type("E", (), {"entry_dn": d, "sAMAccountName": u["sam"]})()
                             for d, u in user_rows.items() if d.lower().endswith(sb.lower())
                         ]
-                        return True
+                        return bool(self.entries)
                     if "objectCategory=person" in flt and "(|" in flt:
                         if fail_card_base and sb.lower() == fail_card_base.lower():
                             if fail_mode == "code50":
@@ -2201,8 +2238,12 @@ class MultiOuAndGlobalCatalog145(unittest.TestCase):
                                     "userPrincipalName": u["upn"], "sAMAccountName": u["sam"],
                                     "userAccountControl": u.get("uac", 512),
                                 })())
-                        return True
-                    return True
+                        # Real ldap3 returns False with result code 0 when zero entries matched.
+                        ok = bool(self.entries)
+                        if outcomes is not None:
+                            outcomes.append((sb, ok, self.result["result"]))
+                        return ok
+                    return bool(self.entries)
 
                 def unbind(self):
                     return True
@@ -2248,8 +2289,15 @@ class MultiOuAndGlobalCatalog145(unittest.TestCase):
         self.assertEqual(chk_dup["status"], "fail", chk_dup)
         self.assertIn("matched 2 accounts", chk_dup["cause"])
 
-        # (2a) Second configured base fails subtree search -> FAIL with cause (never passes with uniqueness unverified)
+        # (2a) Match in OU 1 with OU 2 empty (real ldap3 returns False with result=0) -> PASS (accepted)
         rows_one = {u_exact: {"upn": "1234567890123456@mil", "sam": "jdoe"}}
+        pre_outcomes = []
+        chk_empty_ou2 = mod.probe_ldap(base_params, connect_fn=lambda *a: (_make_pre_conn(rows_one, outcomes=pre_outcomes), 1, ""))
+        self.assertEqual(chk_empty_ou2["status"], "pass", chk_empty_ou2)
+        self.assertEqual(chk_empty_ou2["card_tested"]["dns"], [u_exact])
+        self.assertEqual(pre_outcomes, [(ou_a, True, 0), (ou_b, False, 0)])
+
+        # (2b) Second configured base fails subtree search (non-zero code) -> FAIL with cause (never passes with uniqueness unverified)
         chk_err = mod.probe_ldap(base_params, connect_fn=lambda *a: (_make_pre_conn(rows_one, fail_card_base=ou_b, fail_mode="code50"), 1, ""))
         self.assertEqual(chk_err["status"], "fail", chk_err)
         self.assertTrue(chk_err["blocking"])
@@ -2257,7 +2305,7 @@ class MultiOuAndGlobalCatalog145(unittest.TestCase):
         self.assertIn(ou_b, chk_err["cause"])
         self.assertIn("insufficientAccessRights", chk_err["cause"])
 
-        # (2b) Second configured base returns unfollowed referral -> FAIL with referral cause
+        # (2c) Second configured base returns unfollowed referral -> FAIL with referral cause
         chk_ref = mod.probe_ldap(base_params, connect_fn=lambda *a: (_make_pre_conn(rows_one, fail_card_base=ou_b, fail_mode="referral"), 1, ""))
         self.assertEqual(chk_ref["status"], "fail", chk_ref)
         self.assertIn("unfollowed referral", chk_ref["cause"])

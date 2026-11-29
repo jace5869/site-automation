@@ -1317,17 +1317,17 @@ class _Conn(object):
         self.response = []
         self.result = {'result': 0, 'description': 'success', 'message': ''}
         if search_scope == 'BASE' and flt == '(objectClass=*)':
-            ok = sbl in ('ou=standard,dc=corp,dc=example,dc=mil', 'ou=admins,dc=corp,dc=example,dc=mil', 'ou=failcard,dc=corp,dc=example,dc=mil', 'ou=groups,dc=corp,dc=example,dc=mil', 'dc=corp,dc=example,dc=mil')
+            ok = sbl in ('ou=standard,dc=corp,dc=example,dc=mil', 'ou=admins,dc=corp,dc=example,dc=mil', 'ou=empty,dc=corp,dc=example,dc=mil', 'ou=failcard,dc=corp,dc=example,dc=mil', 'ou=groups,dc=corp,dc=example,dc=mil', 'dc=corp,dc=example,dc=mil')
             self.entries = [_E(sb)] if ok else []
             if not ok:
                 self.result = {'result': 32, 'description': 'noSuchObject', 'message': 'not found'}
-            return ok
+            return bool(self.entries)
         if '(objectClass=group)' in flt:
             self.entries = [_E(self.grp)] if self.grp.lower().endswith(sbl) else []
-            return True
+            return bool(self.entries)
         if 'memberOf:' in flt:
             self.entries = [_E(dn, sam, upn) for dn, upn, sam in self.users[:3] if dn.lower().endswith(sbl)]
-            return True
+            return bool(self.entries)
         if 'objectCategory=person' in flt and '(|' in flt:
             if sbl == 'ou=failcard,dc=corp,dc=example,dc=mil':
                 self.result = {'result': 50, 'description': 'insufficientAccessRights', 'message': 'Access denied on FailCard'}
@@ -1339,8 +1339,8 @@ class _Conn(object):
                 vals = {'userPrincipalName': upn, 'sAMAccountName': sam}
                 if any(fnmatch.fnmatchcase(vals.get(attr, '').lower(), pat.lower()) for attr, pat in terms):
                     self.entries.append(_E(dn, sam, upn))
-            return True
-        return True
+            return bool(self.entries)
+        return bool(self.entries)
 
     def unbind(self):
         return True
@@ -1469,7 +1469,7 @@ def short_err(e):
             self.assertIn("not found", res_near_sole["cause"])
             self.assertEqual(res_near_sole["card_tested"]["dns"], [])
 
-            # 6. P2 #2 (container probe): failed subtree search in second base FAILS with cause (never empty)
+            # 6. P2 #2 (container probe): failed subtree search (non-zero code) in second base FAILS with cause (never empty)
             ou_fail = "OU=FailCard,DC=corp,DC=example,DC=mil"
             res_sub_fail = ldapc._probe_via_container({
                 "groups": ["SITEA-Approvers"],
@@ -1488,6 +1488,23 @@ def short_err(e):
             self.assertIn("subtree search failed", res_sub_fail["cause"])
             self.assertIn(ou_fail, res_sub_fail["cause"])
             self.assertIn("insufficientAccessRights", res_sub_fail["cause"])
+
+            # 7. Regression (container probe): match in OU 1 with OU 2 empty (real ldap3 returns False with result=0) PASSES
+            ou_empty = "OU=Empty,DC=corp,DC=example,DC=mil"
+            res_empty_ou2 = ldapc._probe_via_container({
+                "groups": ["SITEA-Approvers"],
+                "servers": [{"fqdn": "dc01.corp.example.mil"}],
+                "domain": "corp.example.mil",
+                "group_base": ou_grp,
+                "user_base": [ou_std, ou_empty],
+                "card_test_cn": "PIV.EXACT.A.3333333333",
+                "card_matches": digits6_rules,
+                "user": "svc", "password": "pw",
+                "app_container": "site-portal-app",
+            })
+            self.assertIsNotNone(res_empty_ou2)
+            self.assertEqual(res_empty_ou2["status"], "pass", res_empty_ou2)
+            self.assertEqual(res_empty_ou2["card_tested"]["dns"], ["CN=Piv Exact,OU=Standard,DC=corp,DC=example,DC=mil"])
         finally:
             ldapc._run_cmd = orig_run_cmd
 

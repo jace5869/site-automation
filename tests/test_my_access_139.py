@@ -287,7 +287,7 @@ class _StubLdapConn(object):
         self.response = [dict(e, type="searchResEntry") for e in entries]
         self.result = {"result": 0, "description": "success",
                        "controls": {"1.2.840.113556.1.4.319": {"value": {"size": 0, "cookie": b""}}}}
-        return True
+        return bool(self.response)
 
     def search(self, base, flt, scope, attributes=None, **kw):
         if base == "" and "objectClass=*" in flt:

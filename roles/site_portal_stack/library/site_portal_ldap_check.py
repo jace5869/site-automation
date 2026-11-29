@@ -393,7 +393,7 @@ class _StdlibLdapConn(object):
             elif op_tag == 0x65:  # SearchResultDone
                 done_code, _, done_diag = _parse_ldap_result(op_val)
         self.result = {"result": done_code, "message": done_diag}
-        return done_code == 0
+        return done_code == 0 and bool(self.entries)
 
     def unbind(self):
         try:
@@ -507,10 +507,12 @@ def _entry_attr_values(e, attr):
 
 
 def _search_error(conn, ok, base, partitions=None):
-    """Return a non-empty cause string when a subtree/base LDAP search failed or returned unfollowed referrals."""
+    """Return a non-empty cause string when a subtree/base LDAP search failed or returned unfollowed referrals.
+    ldap3 returns False with LDAP result code 0 (success) for a valid search matching zero entries;
+    only a non-zero result code (or ok=False with no result dict) is a failure."""
     res = getattr(conn, "result", None)
     code = res.get("result") if isinstance(res, dict) else None
-    if ok is False or (code is not None and code != 0):
+    if (code is not None and code != 0) or (code is None and ok is False):
         parts = []
         if isinstance(res, dict):
             desc = str(res.get("description") or "").strip()
@@ -645,7 +647,7 @@ def _build_container_probe_script():
         "def _serr(c, ok, sb, parts=None):",
         "    r = getattr(c, 'result', None)",
         "    code = r.get('result') if isinstance(r, dict) else None",
-        "    if ok is False or (code is not None and code != 0):",
+        "    if (code is not None and code != 0) or (code is None and ok is False):",
         "        pts_e = []",
         "        if isinstance(r, dict):",
         "            desc = str(r.get('description') or '').strip()",
@@ -747,10 +749,10 @@ def _build_container_probe_script():
         "                    warns.append('group %r has 0 enabled members' % orig)",
         "    for ub in exp_usr_bases:",
         "        ok_u = conn.search(ub, '(objectClass=*)', search_scope='BASE', attributes=['distinguishedName'])",
-        "        res_u = getattr(conn, 'result', None)",
-        "        code_u = res_u.get('result') if isinstance(res_u, dict) else None",
-        "        if ok_u is False or (code_u is not None and code_u != 0):",
-        "            probs.append(_red('user base %r not found or unreadable (%s)' % (ub, _serr(conn, False, ub))))",
+        "        se_u = _serr(conn, ok_u, ub)",
+        "        if se_u or ok_u is False:",
+        "            msg_u = 'user base %r not found or unreadable (%s)' % (ub, se_u) if se_u else 'user base %r not found or unreadable' % ub",
+        "            probs.append(_red(msg_u))",
         "    tcn = str(p.get('card_test_cn') or '').strip()",
         "    if tcn:",
         "        e_ = sag.edipi(tcn)",
@@ -1128,10 +1130,10 @@ def probe_ldap(params, connect_fn=None, container_probe_fn=None):
                         warnings.append("group %r has 0 enabled members" % orig)
         for ub in exp_usr_bases:
             ok_u = conn.search(ub, "(objectClass=*)", search_scope="BASE", attributes=["distinguishedName"])
-            res_u = getattr(conn, "result", None)
-            code_u = res_u.get("result") if isinstance(res_u, dict) else None
-            if ok_u is False or (code_u is not None and code_u != 0):
-                problems.append(_redact_pw("user base %r not found or unreadable (%s)" % (ub, _search_error(conn, False, ub)), password))
+            se_u = _search_error(conn, ok_u, ub)
+            if se_u or ok_u is False:
+                msg_u = "user base %r not found or unreadable (%s)" % (ub, se_u) if se_u else "user base %r not found or unreadable" % ub
+                problems.append(_redact_pw(msg_u, password))
         tcn = str(params.get("card_test_cn") or "").strip()
         if tcn:
             e_ = sag.edipi(tcn)
