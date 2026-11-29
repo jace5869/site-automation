@@ -203,10 +203,10 @@ class Pages(unittest.TestCase):
 
     def test_motion(self):
         for look in ("atlas", "brief", "ops"):
-            self.assertIn('<html lang="en">', render(look, report(False)))
-            self.assertIn('<html lang="en" class="motion-off">', render(look, report(False), report_motion="off"))
-            self.assertIn('<html lang="en" class="motion-always">', render(look, report(False), report_motion="Always"))
-            self.assertIn('<html lang="en">', render(look, report(False), report_motion="sideways"))
+            self.assertIn('<html lang="en" data-skin="metro-atlas" data-skin-default="metro-atlas">', render(look, report(False)))
+            self.assertIn('<html lang="en" data-skin="metro-atlas" data-skin-default="metro-atlas" class="motion-off">', render(look, report(False), report_motion="off"))
+            self.assertIn('<html lang="en" data-skin="metro-atlas" data-skin-default="metro-atlas" class="motion-always">', render(look, report(False), report_motion="Always"))
+            self.assertIn('<html lang="en" data-skin="metro-atlas" data-skin-default="metro-atlas">', render(look, report(False), report_motion="sideways"))
 
     def test_the_script(self):
         js = open(os.path.join(TPL, "report_pop.js"), encoding="utf-8").read()

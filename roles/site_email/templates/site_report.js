@@ -51,7 +51,7 @@
     }catch(e){}
   }
   syncPortalLook();
-  window.addEventListener('storage',function(ev){
+  if(window.addEventListener)window.addEventListener('storage',function(ev){
     if(!ev||ev.key==='site-portal-look'||ev.key==='site-report-theme'||ev.key==='site-report-density')syncPortalLook();
   });
   function ready(f){if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',f);else f()}
