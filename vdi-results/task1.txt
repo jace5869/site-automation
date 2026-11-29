@@ -1,0 +1,37 @@
+TASK 1 - error codes vs docs (v1.144.0, 89 codes). Doc entry = "### CODE" heading. Raise line = first real raise, not comment or table.
+Paths: A=roles/aap_backup/library/site_aap_backup.py  P=roles/site_portal_stack  R=roles/site_readiness/library/site_readiness_check.py  K=scripts/airgap-kit-load.sh
+
+A) CODES WITH NO DOC ENTRY (no heading or anchor):
+SA-ANCC-01, SA-ANCC-02, SA-OPS-01..SA-OPS-04: only bullets in docs/SITE_PORTAL.md:2465-2470 ("Coded ANCC & Operations errors"), no heading, no anchor.
+All 83 PORTAL/AAPBK/KIT/READY codes have a heading (SITE_PORTAL.md 2256-2444, AAP_BACKUP.md 259-371, AIRGAP_READINESS.md 27-102).
+Note: KIT/READY headings sit under "## Air-gap kit loader" / "## Site - readiness check", not a "Troubleshooting" heading.
+
+B) DOC ENTRIES WITH NO CODE THAT RAISES THEM:
+SA-KIT-04: heading AIRGAP_READINESS.md:39; code has it only in a comment K:160, never add_fail.
+SA-OPS-03, SA-OPS-04: bullets SITE_PORTAL.md:2469-2470; code has them only in the ERRORS table ops_match.py:16-17, never coded_error().
+Every other doc code is raised in code.
+
+C) CODES WHOSE MESSAGE DOES NOT END "See docs/...#code":
+SA-ANCC-01: P/files/static/wall-page.js:437,438,447,2068 (shows title + cause, no doc link)
+SA-ANCC-02: P/files/static/wall-page.js:454,2069
+SA-OPS-01: P/files/ops_match.py:485,502,511 (text "CODE: title. Cause: ..."); also P/files/static/esxi-page.js:216,354
+SA-OPS-02: P/files/ops_match.py:716
+SA-OPS-03, SA-OPS-04: never raised.
+All other codes get the suffix (checked by code path, not run):
+ AAPBK via StopError, A:520 and schedule.py:122; AAPBK-04 also tasks/account.yml:21
+ KIT via add_fail, K:63; PORTAL and READY via format_error_line, plugins/filter/site_portal_check_filters.py:202-221 (READY passes docs/AIRGAP_READINESS.md, roles/site_readiness/tasks/main.yml:86)
+
+D) WHERE RAISED (first real raise, file:line):
+AAPBK (A): 01:1259 02:1292 03:1037 04:1450 05:1221 06:1519 07:2683 08:2719 09:1592 10:968 11:791 12:863 13:753 14:4058 15:4729 17:2858
+AAPBK-16: roles/aap_backup/library/site_aap_backup_schedule.py:119
+KIT (K): 01:69 02:71 03:121 04:none 05:194 06:200 07:211 08:153
+READY (R): 01:63 02:81 03:103 04:122 05:151 06:152 07:203 08:204 09:260 10:267
+PORTAL preflight (P/library/site_portal_preflight.py): 01:107 02:138 03:510 04:512 05:206 06:219 07:234 08:239 11:273 12:308 13:313 24:417 25:436
+PORTAL nginx (P/library/site_portal_nginx.py): 14:394 15-19:409 33:667 34:695 35:707 36:606 41:848 42:864 43:887 48:920
+PORTAL tls_check (P/library/site_portal_tls_check.py): 20:93 21:98 22:98 23:98
+PORTAL ldap_check: 28: P/library/site_portal_ldap_check.py:57
+PORTAL check_before.yml (P/tasks): 09:78 10:89 26:116 27:158 29:243
+PORTAL deploy_proxy.yml (P/tasks): 30:15 31:17 32:19 37:183 38:212 39:225
+PORTAL check_after.yml (P/tasks): 40, 44, 45, 46, 47 first at line 22 (skip list); real results at lines 88-125
+ANCC: 01:wall-page.js:437  02:wall-page.js:454 (P/files/static)
+OPS: 01:ops_match.py:485  02:ops_match.py:716 (P/files); 03, 04 none

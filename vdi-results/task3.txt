@@ -1,0 +1,22 @@
+TASK 3 - removed look names chroma, press, tower, relay (v1.144.0). Searched docs/*.md, README.md, all.yml comments, docs/pdf/build_*.py.
+
+chroma, press, tower: not offered or recommended as a look anywhere in these files.
+ (Only unrelated text: "press Enter", "press Approve", and the AAP path /var/log/tower in docs/LOG_ANALYSIS.md:128.)
+README.md, playbooks/group_vars/all.yml and docs/pdf/build_*.py: no look names at all.
+
+relay: still offered in 2 docs files (as a portal look key or a wall style):
+docs/SITE_PORTAL.md:2187  portal_look list ends "... `strata`, `metro`, `relay` or `atlas`"
+docs/SITE_PORTAL.md:2189  portal_wall_style: `lights`, `cockpit`, `map`, `strata`, `relay` or `metro`
+docs/SITE_PORTAL.md:1165  three room styles "**Strata**, **Relay** and ..."
+docs/SITE_PORTAL.md:1168  Links: `?style=lights|cockpit|map|strata|relay|metro`
+docs/SITE_PORTAL.md:1186  heading "The room's styles: Strata, Relay, Metro (1.135.0)"
+docs/SITE_PORTAL.md:1199  "- **Relay** - an annunciator. System bays with a lamp plate"
+docs/SITE_PORTAL.md:1242  "... in every style - Strata, Relay and Metro draw ..."
+docs/SITE_PORTAL.md:1411  example link `?style=relay&area=storage&kiosk=1`
+docs/SITE_PORTAL.md:1424  wall styles list "Lights, Cockpit, Map, Strata, Relay, Metro"
+docs/SITE_PORTAL.md:1946  look table row "Relay Panel | an annunciator: a lamp plate ..."
+docs/VARIABLES_REFERENCE.md:2255  portal_look: "... strata | metro | relay | atlas"
+docs/VARIABLES_REFERENCE.md:2361  portal_wall_style: "... map | strata | relay | metro. Strata, Relay and Metro fill the screen"
+
+Caution: at v1.144.0 the code still accepts relay: SKINS in plugins/filter/site_portal_filters.py:816 and the portal_wall_style check in roles/site_portal_stack/tasks/main.yml:309. So relay may not be removed in code. Check before editing.
+Not counted: "relay" meaning the mail relay (MAIL_RELAY.md, EMAIL_REPORTS.md and others).

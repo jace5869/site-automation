@@ -1,0 +1,28 @@
+TASK 2 - old setting names (v1.144.0). Searched docs/*.md, README.md, playbooks/group_vars/all.yml, docs/pdf/build_*.py.
+Result: 17 lines use an OLD name, all in 2 files. README.md, all.yml and docs/pdf/build_*.py have none. Most are rename notes or "was X" aliases.
+
+A) OLD NAMES STILL IN TEXT (file:line  line):
+docs/SITE_PORTAL.md:59  `portal_approve_groups` replace `portal_readers`, `portal_reader_groups`, `portal_requesters`, `portal_requester_groups`
+docs/SITE_PORTAL.md:60  and `portal_approver_groups`. The old names still work. Setting both names of one list to different values stops the
+docs/SITE_PORTAL.md:76  | `portal_run_groups` | `portal_requester_groups` |
+docs/SITE_PORTAL.md:77  | `portal_runners` | `portal_requesters` |
+docs/SITE_PORTAL.md:78  | `portal_approve_groups` | `portal_approver_groups` |
+docs/SITE_PORTAL.md:79  | `portal_view_groups` | `portal_reader_groups` |
+docs/SITE_PORTAL.md:80  | `portal_viewers` | `portal_readers` |
+docs/VARIABLES_REFERENCE.md:2263  | `portal_viewers` | `"{{ portal_readers | default([]) }}"` | ---- who may do what: ...
+docs/VARIABLES_REFERENCE.md:2264  | `portal_view_groups` | `"{{ portal_reader_groups | default([]) }}"` | was portal_reader_groups. AD groups allowed to view...
+docs/VARIABLES_REFERENCE.md:2266  | `portal_runners` | `"{{ portal_requesters | default([]) }}"` | was portal_requesters. Card CNs allowed to run...
+docs/VARIABLES_REFERENCE.md:2271  | `portal_approve_groups` | `"{{ portal_approver_groups | default([]) }}"` | View, approve, run and admin access from AD groups...
+docs/VARIABLES_REFERENCE.md:2272  | `portal_run_groups` | `"{{ portal_requester_groups | default([]) }}"` | was portal_requester_groups. AD groups allowed to run...
+docs/VARIABLES_REFERENCE.md:2443  | `portal_viewers` | `portal_readers` |
+docs/VARIABLES_REFERENCE.md:2444  | `portal_view_groups` | `portal_reader_groups` |
+docs/VARIABLES_REFERENCE.md:2445  | `portal_runners` | `portal_requesters` |
+docs/VARIABLES_REFERENCE.md:2446  | `portal_approve_groups` | `portal_approver_groups` |
+docs/VARIABLES_REFERENCE.md:2447  | `portal_run_groups` | `portal_requester_groups` |
+Rename notes on purpose: SITE_PORTAL.md:59-60,76-80 and VARIABLES_REFERENCE.md:2443-2447. The "was X" and default-alias rows (2263-2272) are the alias mapping.
+
+B) TEXT SAYING ADMINS MAY "RUN" ACTIONS:
+No sentence says admins may run actions outright.
+Doubtful: docs/VARIABLES_REFERENCE.md:2271 (portal_approve_groups row): "View, approve, run and admin access from AD groups ..." - reads as if approve groups give run and admin.
+Doubtful: docs/SITE_PORTAL.md:693 "AD groups and card names can grant view, run, approve and admin access." - ok, but does not say admin alone cannot run.
+Correct as written (admin only opens the Admin page): SITE_PORTAL.md:52 and 2176; VARIABLES_REFERENCE.md:2273-2274.
