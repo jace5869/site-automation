@@ -640,22 +640,27 @@ class Config(object):
             srv = json.loads(srv) if isinstance(srv, str) else srv
         except ValueError:
             srv = []
-        raw_base = e.get("PORTAL_LDAP_BASE")
-        if isinstance(raw_base, list):
-            ldap_base = [str(x or "").strip() for x in raw_base if str(x or "").strip()]
-        else:
-            s_base = str(g("PORTAL_LDAP_BASE", "")).strip()
-            ldap_base = s_base
-            if s_base.startswith("["):
+        def _parse_ldap_base(key):
+            raw_b = e.get(key)
+            if isinstance(raw_b, list):
+                return [str(x or "").strip() for x in raw_b if str(x or "").strip()]
+            s_b = str(g(key, "")).strip()
+            if s_b.startswith("["):
                 try:
-                    parsed_base = json.loads(s_base)
-                    if isinstance(parsed_base, list):
-                        ldap_base = [str(x or "").strip() for x in parsed_base if str(x or "").strip()]
+                    parsed_b = json.loads(s_b)
+                    if isinstance(parsed_b, list):
+                        return [str(x or "").strip() for x in parsed_b if str(x or "").strip()]
                 except ValueError:
                     pass
+            return s_b
+
+        ldap_base = _parse_ldap_base("PORTAL_LDAP_BASE")
+        ldap_user_base = _parse_ldap_base("PORTAL_LDAP_USER_BASE") or ldap_base
+        ldap_group_base = _parse_ldap_base("PORTAL_LDAP_GROUP_BASE") or ldap_base
         self.ldap_opts = {"user": str(lg.get("user") or ""), "password": str(lg.get("password") or ""),
                           "servers": [x for x in (srv if isinstance(srv, list) else []) if isinstance(x, dict)],
                           "domain": str(g("PORTAL_LDAP_DOMAIN", "")).strip(), "base": ldap_base,
+                          "user_base": ldap_user_base, "group_base": ldap_group_base,
                           "global_catalog": flag(g("PORTAL_LDAP_GLOBAL_CATALOG", "0")),
                           "ports": {"ldaps": int(g("PORTAL_LDAP_LDAPS_PORT", "636")), "ldap": int(g("PORTAL_LDAP_PORT", "389")),
                                     "gc_ldaps": int(g("PORTAL_LDAP_GC_LDAPS_PORT", "3269")), "gc_ldap": int(g("PORTAL_LDAP_GC_PORT", "3268"))},

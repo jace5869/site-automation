@@ -525,12 +525,41 @@ class MyAccessCardRulesAndDiagTests(unittest.TestCase):
         self.assertTrue(doc_dup["ad"]["card_match"]["global_catalog"])
         self.assertEqual(doc_dup["ad"]["card_match"]["bases"], ["OU=Users,DC=corp,DC=example,DC=mil", "OU=SA,DC=corp,DC=example,DC=mil"])
 
+        cfg6 = self._cfg_with_rules({
+            "PORTAL_AD_CARD_MATCHES": json.dumps(rules),
+            "PORTAL_LDAP_BASE": "",
+            "PORTAL_LDAP_USER_BASE": json.dumps([
+                "OU=Standard,OU=Accounts,DC=corp,DC=example,DC=mil",
+                "OU=Admins,OU=Privileged,DC=corp,DC=example,DC=mil",
+            ]),
+            "PORTAL_LDAP_GROUP_BASE": "",
+        })
+        conn6 = _StubLdapConn(users=[{
+            "dn": "CN=Doe Jane,OU=Standard,OU=Accounts,DC=corp,DC=example,DC=mil",
+            "attributes": {
+                "userPrincipalName": "jdoe@corp.example.mil",
+                "sAMAccountName": "1234567890.ctr",
+                "userAccountControl": 512,
+                "objectGUID": "11111111222222223333333344444444",
+            },
+        }])
+        cfg6.ad_groups.reader.opener = lambda _o: (conn6, "dc01.corp.example.mil:636", "")
+        cfg6.ad_groups.refresh()
+        doc_split = self._build(cfg6, sp.Portal(cfg6, start_ad=False), "DOE.JANE.Q.1234567890")
+        self.assertEqual(doc_split["ad"]["card_match"]["status"], "matched")
+        self.assertEqual(doc_split["ad"]["user_bases"], [
+            "OU=Standard,OU=Accounts,DC=corp,DC=example,DC=mil",
+            "OU=Admins,OU=Privileged,DC=corp,DC=example,DC=mil",
+        ])
+        self.assertEqual(doc_split["ad"]["group_bases"], ["DC=corp,DC=example,DC=mil"])
+
         cases = json.dumps([
             ("matched", doc_matched),
             ("not_matched", doc_not_matched),
             ("error", doc_error),
             ("conflict", doc_conflict),
             ("dup_gc", doc_dup),
+            ("split_bases", doc_split),
         ])
         harness = """
         const assert = require("node:assert/strict");
@@ -601,7 +630,8 @@ class MyAccessCardRulesAndDiagTests(unittest.TestCase):
               assert.match(cardBox, /Not matched/);
               assert.match(cardBox, /reference it does not follow/);
               assert.match(cardBox, /child\\.corp\\.example\\.mil \\/ DC=child,DC=corp,DC=example,DC=mil/);
-              assert.match(cardBox, /Base: DC=corp,DC=example,DC=mil/);
+              assert.match(cardBox, /User base: DC=corp,DC=example,DC=mil/);
+              assert.match(cardBox, /Group base: DC=corp,DC=example,DC=mil/);
               assert.match(cardBox, /Rules: /);
               assert.doesNotMatch(cardBox, /AD not read/);
               assert.doesNotMatch(txt, /RefSecret99/);
@@ -614,6 +644,11 @@ class MyAccessCardRulesAndDiagTests(unittest.TestCase):
               assert.match(cardBox, /OU=Users,DC=corp,DC=example,DC=mil/);
               assert.match(cardBox, /OU=SA,DC=corp,DC=example,DC=mil/);
               assert.match(cardBox, /Global Catalog/);
+            } else if (name === "split_bases") {
+              assert.match(cardBox, /Matched AD account/);
+              assert.match(cardBox, /User base: OU=Standard,OU=Accounts,DC=corp,DC=example,DC=mil; OU=Admins,OU=Privileged,DC=corp,DC=example,DC=mil/);
+              assert.match(cardBox, /Group base: DC=corp,DC=example,DC=mil/);
+              assert.match(txt, /Configured AD groups.*base: DC=corp,DC=example,DC=mil/);
             }
           }
         })();

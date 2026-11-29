@@ -178,14 +178,27 @@ def _ad_cache_info(cfg, cn, ad_diag_fn, now):
     cd = diag.get("card_detail") if isinstance(diag.get("card_detail"), dict) else None
     ldap_opts = getattr(cfg, "ldap_opts", None)
     cfg_gc = bool(ldap_opts.get("global_catalog")) if isinstance(ldap_opts, dict) else False
-    raw_cfg_base = ldap_opts.get("base") if isinstance(ldap_opts, dict) else ""
-    if site_ad_groups is not None and hasattr(site_ad_groups, "normalize_bases"):
-        cfg_bases = site_ad_groups.normalize_bases(raw_cfg_base)
-    elif isinstance(raw_cfg_base, (list, tuple)):
-        cfg_bases = [str(x or "").strip() for x in raw_cfg_base if str(x or "").strip()]
-    else:
-        s_b = str(raw_cfg_base or "").strip()
-        cfg_bases = [s_b] if s_b else []
+
+    def _norm_bases(raw_b):
+        if site_ad_groups is not None and hasattr(site_ad_groups, "normalize_bases"):
+            return site_ad_groups.normalize_bases(raw_b)
+        if isinstance(raw_b, (list, tuple)):
+            return [str(x or "").strip() for x in raw_b if str(x or "").strip()]
+        s_b = str(raw_b or "").strip()
+        return [s_b] if s_b else []
+
+    cfg_legacy_bases = _norm_bases(ldap_opts.get("base") if isinstance(ldap_opts, dict) else "")
+    cfg_bases = _norm_bases(ldap_opts.get("user_base") if isinstance(ldap_opts, dict) else "") or cfg_legacy_bases
+    cfg_group_bases = _norm_bases(ldap_opts.get("group_base") if isinstance(ldap_opts, dict) else "") or cfg_legacy_bases
+    live_group_bases = (
+        [str(x) for x in (diag.get("group_bases") or []) if str(x or "").strip()]
+        or [str(x) for x in ((last.get("group_bases") if isinstance(last, dict) else None) or []) if str(x or "").strip()]
+        or cfg_group_bases
+    )
+    if not live_group_bases and isinstance(ldap_opts, dict) and ldap_opts.get("domain"):
+        dom_b = site_ad_groups.base_of(ldap_opts.get("domain")) if (site_ad_groups is not None and hasattr(site_ad_groups, "base_of")) else ""
+        if dom_b:
+            live_group_bases = [dom_b]
 
     if rules_status in ("conflict", "unreadable", "invalid"):
         card_match = {
@@ -310,6 +323,14 @@ def _ad_cache_info(cfg, cn, ad_diag_fn, now):
                            "result": "error", "dn": "", "cause": r_why, "base": b_txt} for r in rules],
             }
 
+    live_user_bases = list(card_match.get("bases") or [])
+    if not live_user_bases and isinstance(ldap_opts, dict) and ldap_opts.get("domain"):
+        dom_b = site_ad_groups.base_of(ldap_opts.get("domain")) if (site_ad_groups is not None and hasattr(site_ad_groups, "base_of")) else ""
+        if dom_b:
+            live_user_bases = [dom_b]
+    card_match["user_bases"] = list(live_user_bases)
+    card_match["group_bases"] = list(live_group_bases)
+
     return {
         "configured": configured,
         "read": read_ok,
@@ -324,6 +345,9 @@ def _ad_cache_info(cfg, cn, ad_diag_fn, now):
         "why": why,
         "card_matched": diag.get("card"),
         "card_match": card_match,
+        "user_bases": list(live_user_bases),
+        "group_bases": list(live_group_bases),
+        "global_catalog": bool(card_match.get("global_catalog")),
         "card_rules": rules,
         "card_rules_status": rules_status,
         "card_rules_why": rules_why,
@@ -669,6 +693,9 @@ def build_my_access(cfg, portal, cn, access_rows_fn, template_allowed_fn, run_re
             "why": ad["why"],
             "card_matched": ad["card_matched"],
             "card_match": ad["card_match"],
+            "user_bases": ad["user_bases"],
+            "group_bases": ad["group_bases"],
+            "global_catalog": ad["global_catalog"],
             "groups": safe_groups,
         },
         "access_file_error": "Saved template access could not be read." if access_err else "",

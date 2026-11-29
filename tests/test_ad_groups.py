@@ -1684,11 +1684,169 @@ class MultiOuAndGlobalCatalog145(unittest.TestCase):
         with open(os.path.join(REPO, "roles", "site_portal_stack", "defaults", "main.yml"), encoding="utf-8") as fh:
             defaults_txt = fh.read()
         self.assertRegex(defaults_txt, r"(?m)^portal_ldap_global_catalog:\s+false\b")
+        self.assertRegex(defaults_txt, r'(?m)^portal_ldap_user_base:\s+""')
+        self.assertRegex(defaults_txt, r'(?m)^portal_ldap_group_base:\s+""')
         with open(os.path.join(REPO, "docs", "SITE_PORTAL.md"), encoding="utf-8") as fh:
             doc_txt = fh.read()
         self.assertIn("Users in several OUs", doc_txt)
         self.assertIn("portal_ldap_global_catalog: true", doc_txt)
         self.assertIn("'OU=Users,OU=SITEA,DC=corp,DC=example,DC=mil'", doc_txt)
+        self.assertIn("'OU=Standard,OU=Accounts,DC=corp,DC=example,DC=mil'", doc_txt)
+        self.assertIn("'OU=Admins,OU=Privileged,DC=corp,DC=example,DC=mil'", doc_txt)
+        self.assertIn("portal_ldap_group_base: ''", doc_txt)
+
+    def test_split_user_and_group_bases_field_case(self):
+        """1.145.0 field bug: portal_ldap_user_base set to user OUs while groups live elsewhere -> SA-PORTAL-28 & card lookup both pass."""
+        import importlib.util
+        import site_portal as sp
+
+        ou_std = "OU=Standard,OU=Accounts," + BASE
+        ou_adm = "OU=Admins,OU=Privileged," + BASE
+        ou_grp = "OU=Groups," + BASE
+        u_std = "CN=Standard User," + ou_std
+        u_adm = "CN=Admin User," + ou_adm
+        grp_dn = "CN=SITEA-Runners," + ou_grp
+        users = {
+            u_std: {"upn": "1111111111@mil", "sam": "1111111111.civ", "uac": 512, "alt": []},
+            u_adm: {"upn": "2222222222@mil", "sam": "2222222222.ctr", "uac": 512, "alt": []},
+        }
+        groups = {grp_dn: [u_std, u_adm]}
+
+        # 1. Runtime: user_base set to two user OUs, group_base empty (defaults to domain root).
+        #    A subordinate referral on domain-root card searches never fires because card lookups only search user_bases!
+        class FieldConn(FakeConn):
+            def search(self, base, flt, scope, attributes=None, **kw):
+                ok = super().search(base, flt, scope, attributes, **kw)
+                if "memberOf:" in flt or "(objectCategory=group)" in flt:
+                    self.response = [e for e in self.response if str(e.get("dn") or "").lower().endswith(base.lower())]
+                if "objectCategory=person" in flt and "(|" in flt and base.lower() == BASE.lower():
+                    self.response.append({"type": "searchResRef", "uri": ["ldap://child.corp.example.mil/DC=child," + BASE]})
+                return ok
+
+        cfg = sp.Config({
+            "PORTAL_DATA": tempfile.mkdtemp(),
+            "PORTAL_LDAP_DOMAIN": "corp.example.mil",
+            "PORTAL_LDAP_BASE": "",
+            "PORTAL_LDAP_USER_BASE": [ou_std, ou_adm],
+            "PORTAL_LDAP_GROUP_BASE": "",
+            "PORTAL_REQUESTER_GROUPS": json.dumps([r"CORP\SITEA-Runners"]),
+            "PORTAL_AD_CARD_MATCHES": json.dumps(G.ALL_FORMS),
+        })
+        self.assertEqual(cfg.ldap_opts["user_base"], [ou_std, ou_adm])
+        self.assertEqual(cfg.ldap_opts["group_base"], "")
+
+        conn = FieldConn()
+        ad = G.Groups({"requesters": [r"CORP\SITEA-Runners"]}, cfg.ldap_opts, opener=opener(conn))
+        with patch.dict(USERS, users, clear=True), patch.dict(GROUPS, groups, clear=True):
+            res = ad.refresh()
+            self.assertTrue(res["ok"], res.get("error"))
+            self.assertEqual(res["groups"]["requesters"][0]["dn"], grp_dn)
+            self.assertEqual(res["groups"]["requesters"][0]["count"], 2)
+            self.assertEqual(res["group_bases"], [BASE])
+            self.assertTrue(ad.has("requesters", "USER.STANDARD.A.1111111111"))
+            self.assertTrue(ad.has("requesters", "ADMIN.USER.B.2222222222"))
+            # Card lookups searched ONLY the two user OUs, never domain root
+            card_bases = [b for b, f in conn.searches if "objectCategory=person" in f and "(|" in f]
+            self.assertIn(ou_std, card_bases)
+            self.assertIn(ou_adm, card_bases)
+            self.assertNotIn(BASE, card_bases)
+            # Group lookups searched domain root, never narrowed to user OUs
+            grp_bases = [b for b, f in conn.searches if "(objectCategory=group)" in f]
+            self.assertEqual(grp_bases, [BASE])
+            # diag reports both bases
+            diag = ad.diag("USER.STANDARD.A.1111111111")
+            self.assertEqual(diag["user_bases"], [ou_std, ou_adm])
+            self.assertEqual(diag["group_bases"], [BASE])
+
+        # 2. Legacy portal_ldap_base fallback: sets both when user_base & group_base are empty
+        cfg_leg = sp.Config({
+            "PORTAL_DATA": tempfile.mkdtemp(),
+            "PORTAL_LDAP_BASE": "OU=Legacy," + BASE,
+        })
+        self.assertEqual(cfg_leg.ldap_opts["user_base"], "OU=Legacy," + BASE)
+        self.assertEqual(cfg_leg.ldap_opts["group_base"], "OU=Legacy," + BASE)
+
+        # 3. SA-PORTAL-28 preflight: reproduces exact field failure with legacy base=ou_std, and passes with split user_base
+        spec = importlib.util.spec_from_file_location(
+            "site_portal_ldap_check_split_145",
+            os.path.join(REPO, "roles", "site_portal_stack", "library", "site_portal_ldap_check.py"),
+        )
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        searched = []
+
+        class _SplitCheckConn:
+            def __init__(self):
+                self.entries = []
+
+            def search(self, sb, flt, search_scope="SUBTREE", attributes=None):
+                searched.append((sb, flt, search_scope))
+                if search_scope == "BASE" and flt == "(objectClass=*)":
+                    if sb in (ou_std, ou_adm, ou_grp, BASE):
+                        self.entries = [type("E", (), {"distinguishedName": sb, "entry_dn": sb})()]
+                        return True
+                    self.entries = []
+                    return False
+                if "(objectClass=group)" in flt:
+                    if grp_dn.lower().endswith(sb.lower()):
+                        self.entries = [type("E", (), {"distinguishedName": grp_dn, "entry_dn": grp_dn})()]
+                    else:
+                        self.entries = []
+                    return True
+                if "memberOf:" in flt:
+                    self.entries = [
+                        type("E", (), {"entry_dn": dn, "sAMAccountName": u["sam"]})()
+                        for dn, u in users.items() if dn.lower().endswith(sb.lower())
+                    ]
+                    return True
+                if "objectCategory=person" in flt and "(|" in flt:
+                    self.entries = [
+                        type("E", (), {"distinguishedName": dn, "entry_dn": dn})()
+                        for dn, u in users.items()
+                        if dn.lower().endswith(sb.lower()) and "1111111111" in flt and u["upn"].startswith("1111111111")
+                    ]
+                    return True
+                self.entries = []
+                return True
+
+            def unbind(self):
+                return True
+
+        # Reproducing the old field failure: setting legacy `base` to user OU misses group in OU=Groups
+        chk_old = mod.probe_ldap({
+            "groups": [r"CORP\SITEA-Runners"],
+            "servers": [{"fqdn": "dc01.corp.example.mil"}],
+            "domain": "corp.example.mil",
+            "base": ou_std,
+            "user": "svc", "password": "pw", "live_probe": True,
+        }, connect_fn=lambda *a: (_SplitCheckConn(), 1, ""))
+        self.assertEqual(chk_old["status"], "fail")
+        self.assertIn("not found under " + ou_std, chk_old["cause"])
+
+        # Fixed field case: user_base set to [ou_std, ou_adm], group_base empty -> deploy preflight PASSES, card found
+        searched.clear()
+        chk_new = mod.probe_ldap({
+            "groups": [r"CORP\SITEA-Runners"],
+            "servers": [{"fqdn": "dc01.corp.example.mil"}],
+            "domain": "corp.example.mil",
+            "base": "",
+            "user_base": [ou_std, ou_adm],
+            "group_base": "",
+            "card_test_cn": "USER.STANDARD.A.1111111111",
+            "card_matches": G.ALL_FORMS,
+            "user": "svc", "password": "pw", "live_probe": True,
+        }, connect_fn=lambda *a: (_SplitCheckConn(), 1, ""))
+        self.assertEqual(chk_new["status"], "pass", chk_new)
+        self.assertEqual(chk_new["resolved"][r"CORP\SITEA-Runners"]["dn"], grp_dn)
+        self.assertEqual(chk_new["resolved"][r"CORP\SITEA-Runners"]["enabled_members"], 2)
+        self.assertEqual(chk_new["group_bases"], [BASE])
+        self.assertEqual(chk_new["user_bases"], [ou_std, ou_adm])
+        self.assertEqual(chk_new["card_tested"]["dns"], [u_std])
+        grp_probe_bases = [b for b, f, _ in searched if "(objectClass=group)" in f]
+        card_probe_bases = [b for b, f, _ in searched if "objectCategory=person" in f and "(|" in f]
+        self.assertEqual(grp_probe_bases, [BASE])
+        self.assertEqual(card_probe_bases, [ou_std, ou_adm])
 
 
 if __name__ == "__main__":

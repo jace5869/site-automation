@@ -2280,7 +2280,9 @@ File: `roles/site_portal_stack/defaults/main.yml`
 | `portal_ad_groups_seconds` | `300` | how often the members are read (60 to 3600); 60 s after a failed read |
 | `portal_ldap_server` | (empty) | a DC (or several, comma-separated); "" = the inventory's DCs (win_dc / domain_controllers), else portal_ldap_domain's from DNS |
 | `portal_ldap_domain` | `"{{ ad_reader_domain \| default('') }}"` | the domain's DNS name (its DCs from DNS; the base DN from it) |
-| `portal_ldap_base` | (empty) | base DN string OR list of base DNs searched for cards and groups; "" = from portal_ldap_domain, else the DC's defaultNamingContext |
+| `portal_ldap_base` | (empty) | legacy base DN string OR list of base DNs for both cards and groups (used when portal_ldap_user_base / portal_ldap_group_base are unset); "" = from portal_ldap_domain, else the DC's defaultNamingContext |
+| `portal_ldap_user_base` | (empty) | base DN string OR list of base DNs searched for AD card lookups; "" = portal_ldap_base when set, else domain root (defaultNamingContext) |
+| `portal_ldap_group_base` | (empty) | base DN string OR list of base DNs searched for AD group lookups and member reads; "" = portal_ldap_base when set, else domain root (defaultNamingContext) |
 | `portal_ldap_starttls` | `false` | true = StartTLS on 389 (or 3268 with portal_ldap_global_catalog) when LDAPS does not answer - never a bind in clear |
 | `portal_ldap_global_catalog` | `false` | true = search the Global Catalog (3269 LDAPS, else 3268 StartTLS with portal_ldap_starttls; never plain) so domain-root searches return no referrals |
 | `portal_ldap_validate_certs` | `true` | the DC's certificate checked (the server's trust, as for AAP) before the password is sent |

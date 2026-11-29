@@ -236,6 +236,8 @@
     servers: "{{ _portal_pre_dcs_list }}"
     domain: "{{ portal_ldap_domain }}"
     base: "{{ portal_ldap_base }}"
+    user_base: "{{ portal_ldap_user_base }}"
+    group_base: "{{ portal_ldap_group_base }}"
     user: "{{ _portal_ldap_user_pre }}"
     password: "{{ _portal_ldap_pw_pre }}"
     starttls: "{{ portal_ldap_starttls | bool }}"

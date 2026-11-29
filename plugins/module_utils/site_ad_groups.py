@@ -490,11 +490,7 @@ class Reader(object):
             if scope == "base" or not cookie:
                 return out
 
-    def bases(self, c):
-        """1.145.0: list of base DNs to search (portal_ldap_base string/list, else domain/first DC/defaultNamingContext)."""
-        cfg = normalize_bases(self.o.get("base"))
-        if cfg:
-            return cfg
+    def _default_bases(self, c):
         b = base_of(self.o.get("domain"))
         if b:
             return [b]
@@ -507,8 +503,30 @@ class Reader(object):
         b = (v[0] if isinstance(v, list) and v else str(v or "")).strip()
         return [b] if b else []
 
+    def configured_user_bases(self):
+        """1.145.0: configured card-lookup base DNs (portal_ldap_user_base, falling back to legacy portal_ldap_base)."""
+        return normalize_bases(self.o.get("user_base")) or normalize_bases(self.o.get("base"))
+
+    def configured_group_bases(self):
+        """1.145.0: configured group-lookup & member-read base DNs (portal_ldap_group_base, falling back to legacy portal_ldap_base)."""
+        return normalize_bases(self.o.get("group_base")) or normalize_bases(self.o.get("base"))
+
+    def user_bases(self, c):
+        """1.145.0: list of base DNs for card lookups (portal_ldap_user_base -> portal_ldap_base -> domain root)."""
+        cfg = self.configured_user_bases()
+        return cfg if cfg else self._default_bases(c)
+
+    def group_bases(self, c):
+        """1.145.0: list of base DNs for group lookups & member reads (portal_ldap_group_base -> portal_ldap_base -> domain root)."""
+        cfg = self.configured_group_bases()
+        return cfg if cfg else self._default_bases(c)
+
+    def bases(self, c):
+        """1.145.0: list of base DNs for group reads (portal_ldap_group_base, else portal_ldap_base, else domain root)."""
+        return self.group_bases(c)
+
     def base(self, c):
-        bs = self.bases(c)
+        bs = self.group_bases(c)
         return bs[0] if bs else ""
 
     def roots(self, c):
@@ -672,9 +690,10 @@ class Reader(object):
             return res
         res["server"] = server
         try:
-            bases = self.bases(c)
+            bases = self.group_bases(c)
             if not bases:
-                raise LookupError("no base DN (portal_ldap_base, or the domain's name)")
+                raise LookupError("no base DN (portal_ldap_group_base, portal_ldap_base, or the domain's name)")
+            res["group_bases"] = list(bases)
             forest = self.roots(c)[1] if any(b.casefold().startswith("dc=") for b in bases) else ""
             seen = {}
             for role in ROLES:
@@ -933,7 +952,7 @@ class Groups(object):
             res, ttl, detail = (None, skip), RETRY, ""
             st = "error" if held and skip.startswith("the LDAP login was refused") else "not_matched"
             r_res = "error" if st == "error" else "not_tried"
-            cfg_bases = normalize_bases(self.reader.o.get("base"))
+            cfg_bases = self.reader.configured_user_bases()
             trace = {"status": st, "matched": False, "dn": "", "attribute": "", "reason": skip,
                      "bases": cfg_bases, "failed_base": "", "referrals": [],
                      "global_catalog": bool(self.reader.o.get("global_catalog")),
@@ -960,7 +979,7 @@ class Groups(object):
         rules = self._active_rules()
         trace = None
         gc = bool(self.reader.o.get("global_catalog"))
-        cfg_bases = normalize_bases(self.reader.o.get("base"))
+        cfg_bases = self.reader.configured_user_bases()
         search_bases = list(cfg_bases)
         try:
             c, _server, err = self.reader.open(card=True)
@@ -1135,7 +1154,7 @@ class Groups(object):
 
     def card_diag(self, cn, now=None):
         """1.145.0: read-only per-rule AD card-match diagnostics for `cn` (reuses the cached lookup; no secrets/DCs)."""
-        cfg_bases = normalize_bases(self.reader.o.get("base"))
+        cfg_bases = self.reader.configured_user_bases()
         gc = bool(self.reader.o.get("global_catalog"))
         with self.lock:
             r = self.last
@@ -1203,7 +1222,9 @@ class Groups(object):
         else:
             card = None
         return {"read": ok, "why": "" if ok else short_reason((r or {}).get("error") or ("not read yet" if not r else "the last read is too old")),
-                "groups": groups, "card": card, "card_detail": cd}
+                "groups": groups, "card": card, "card_detail": cd,
+                "user_bases": list(cd.get("bases") or []) or self.reader.configured_user_bases(),
+                "group_bases": list((r or {}).get("group_bases") or []) or self.reader.configured_group_bases()}
 
     def status(self, role):
         """{configured, ok, read (a read was made), at, next, error, groups: [{name, count, found}]} for the role."""

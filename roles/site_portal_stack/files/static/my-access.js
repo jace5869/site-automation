@@ -131,15 +131,22 @@
     var rulesTxt = rulesList.length
       ? rulesList.map(function (r) { return r.attribute + " = " + r.match; }).join(", ")
       : (id.card_rules_why || "None configured");
-    var cmBases = (cm.bases && cm.bases.length) ? cm.bases : [];
-    var baseLabel = cm.failed_base && cmBases.length > 1
-      ? ("Base failed: " + cm.failed_base + " (of " + cmBases.join("; ") + ")")
-      : cmBases.length
-      ? ((cmBases.length > 1 ? "Bases: " : "Base: ") + cmBases.join("; "))
-      : "";
-    if (cm.global_catalog) {
-      baseLabel = baseLabel ? (baseLabel + " · Global Catalog") : "Global Catalog (3269/3268)";
+    var userBases = (cm.user_bases && cm.user_bases.length) ? cm.user_bases
+      : (cm.bases && cm.bases.length) ? cm.bases
+      : (ad.user_bases && ad.user_bases.length) ? ad.user_bases : [];
+    var groupBases = (ad.group_bases && ad.group_bases.length) ? ad.group_bases
+      : (cm.group_bases && cm.group_bases.length) ? cm.group_bases : [];
+    var userBaseLabel = cm.failed_base && userBases.length > 1
+      ? ("User base failed: " + cm.failed_base + " (of " + userBases.join("; ") + ")")
+      : userBases.length
+      ? ("User base: " + userBases.join("; "))
+      : (ad.configured ? "User base: domain root" : "");
+    if (cm.global_catalog || ad.global_catalog) {
+      userBaseLabel = userBaseLabel ? (userBaseLabel + " · Global Catalog") : "Global Catalog (3269/3268)";
     }
+    var groupBaseLabel = groupBases.length
+      ? ("Group base: " + groupBases.join("; "))
+      : (ad.configured ? "Group base: domain root" : "");
     var cmRefs = (cm.referrals && cm.referrals.length) ? cm.referrals : [];
     ROOT.appendChild(h("div", "ma-id", [
       h("div", "ma-id-cell", [
@@ -152,7 +159,8 @@
         h("span", "v", [cmHeadline]),
         cmReason ? h("span", "s", [cmReason]) : null,
         cmRefs.length ? h("span", "s ma-mono", ["Referral not followed: " + cmRefs.join(", ")]) : null,
-        baseLabel ? h("span", "s ma-mono", [baseLabel]) : null,
+        userBaseLabel ? h("span", "s ma-mono", [userBaseLabel]) : null,
+        groupBaseLabel ? h("span", "s ma-mono", [groupBaseLabel]) : null,
         h("span", "s ma-mono", ["Rules: " + rulesTxt])
       ]),
       h("div", "ma-id-cell", [
@@ -319,7 +327,9 @@
         ])]));
       }
       if (ad.configured) {
-        adCard.appendChild(h("div", "ma-subh", ["Configured AD groups"]));
+        adCard.appendChild(h("div", "ma-subh", [
+          "Configured AD groups · " + (groupBases.length ? ("base: " + groupBases.join("; ")) : "base: domain root")
+        ]));
         var gRows = groups.length ? groups.map(function (g) {
           return h("tr", g.matched ? "hi" : "", [
             h("td", "ma-mono", [g.role]),
