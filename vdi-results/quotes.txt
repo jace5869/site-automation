@@ -1,0 +1,24 @@
+T-1129e - backslash values not in single quotes (tag v1.144.1). Placeholders only.
+Searched docs/*.md (code fences and inline code) and playbooks/group_vars/all.yml. Only YAML-style settings are listed; shell/PowerShell commands, regexes in prose and the markdown table pipe escape (\|) are left out.
+
+A) DOUBLE QUOTES WITH A SINGLE BACKSLASH (YAML would break on \U, \x ...): none found.
+B) DOUBLE QUOTES, BACKSLASHES DOUBLED (valid YAML, but still double-quoted) - 1:
+docs/VARIABLES_REFERENCE.md:3465  | `win_restart_task_path` | `"\site-automation\\"` | The scheduled task's folder in Task Scheduler. |
+
+C) UNQUOTED (shown as a bare value in backticks; fine in a plain YAML scalar, but not the single-quoted form the docs recommend):
+docs/ACTIVE_DIRECTORY.md:594  | `ad_lockout_user` | `""` | the account(s): `jdoe`, `CORP\jdoe`, `jdoe@corp.example.mil`; ...
+docs/HORIZON.md:327  *Horizon - user help* with `horizon_user` = `jdoe`, `CORP\jdoe`, `jdoe@corp.example.mil` or a SID:
+docs/HORIZON.md:470  (`horizon_fslogix_shares`, one `\server\share\folder` per line). It reads them over SMB from the AAP
+docs/LINUX_SW_INVENTORY.md:102  `sw_inventory_share`: a Windows file share's folder, `\fileserver.corp.example.mil\share\folder`, written over SMB
+docs/LINUX_SW_INVENTORY.md:173  | `sw_inventory_share` | `''` | `\server\share\folder` (or a mounted folder) the files are copied to |
+docs/STIG_DRIFT.md:289  | `check_stig_evaluate_answers` | empty: none copied | the share's folder (`\server\share\folder`, `smb://...`), or a ...
+docs/STIG_DRIFT.md:403  - **Where it is**: `win_check_stig_evaluate` (its folder, e.g. `C:\Evaluate-STIG`). Empty, the job finds
+docs/REPORT_SHARE.md:175  | `Server not found in Kerberos database` | ... | its full name: `\fileserver.yourdomain.mil\its\...` (step 6) |
+docs/WEB_REPORTS.md:1067  | `report_web_dest` | `""` (off) | the folder on `report_web_host` (`D:\reports`), the upload address ...
+docs/WEB_REPORTS.md:970  ... `report_web_dest` is a folder **on** that server (`D:\reports`), not a share
+docs/CERT_INVENTORY.md:56  ... `cert_inventory_dir` is a Windows path, e.g. `D:\Shares\Certificates`).
+docs/VARIABLES_REFERENCE.md:1007  | `evaluate_stig_update_version_regex` | `(?:^[ \t]*#[ \t#]*Version:[ \t]*\|\$EvaluateStigVersion\s*=\s*["'])...` | (default regex; has \t \s \$)
+
+D) ALREADY CORRECT (single-quoted):
+playbooks/group_vars/all.yml:86  # report_web_dest: 'D:\reports'   (the only backslash in all.yml)
+docs/LINUX_SW_INVENTORY.md:129 says "in single quotes"; docs/RUNBOOKS.md:1050 `cert_renew_issuer: 'O=U\.S\. Government'`; docs/NETAPP.md:597 list of single-quoted patterns.
