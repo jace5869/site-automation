@@ -1,0 +1,7 @@
+TASK 4 - broken relative links (v1.144.0). Checked README.md and docs/*.md: 1162 relative links, 631 of them with #anchor. Skipped http(s), mailto, and anything inside code fences or backticks.
+Anchors use GitHub rules (lowercase, punctuation removed, spaces to hyphens, repeated headings get -1, -2). A test with deliberately broken links showed the checker finds missing files and missing anchors.
+
+RESULT: no broken links.
+Missing files: 0
+Anchors with no matching heading: 0 (same-file #links included)
+Worst first: nothing to list.

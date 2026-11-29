@@ -1,0 +1,21 @@
+TASK 1 - settings vs docs/VARIABLES_REFERENCE.md (v1.144.0). 99 roles/*/defaults/main.yml, 2630 top-level keys (2623 distinct). A key counts as documented when its name appears in the doc; every public key is also a table row.
+
+A) DEFINED IN A ROLE, MISSING IN THE DOC (18, all private keys starting "_", set inside the role, not user settings):
+net_config _ncl_lines, _ncl_parents
+podman_discover _pd_userns_reason
+portal_stig _portal_stig_windows
+service_watch _watch_no_heal, _watch_nl, _watch_what, _watch_units, _watch_how_text, _watch_fix_patterns
+servicenow _servicenow_node_hosts
+site_findings _site_host_is_windows
+site_portal_stack _portal_legacy_card_rule, _portal_default_card_matches
+win_troubleshoot _ts_svc, _ts_host, _ts_port, _ts_since
+No public (non-underscore) key is missing.
+
+B) IN THE DOC, NO ROLE DEFAULTS FILE DEFINES THEM (6, docs/VARIABLES_REFERENCE.md:3503-3508):
+net_config_address (3503): per-host variable, used in roles/net_config/tasks/read.yml, load_one.yml
+net_config_platform (3504): per-host variable; only named in a defaults comment (net_config/defaults/main.yml:16)
+net_cert_address (3505): per-host variable, used in roles/net_certs/tasks/read.yml
+net_cert_servername (3506): per-host variable, used in roles/net_certs/tasks/read.yml
+servicenow_node_label (3507): per-node variable; only named in a defaults comment (servicenow/defaults/main.yml:166)
+patch_physical (3508): per-host variable; only named in a defaults comment (patch/defaults/main.yml:90), used in roles/patch/tasks/snapshot_vms.yml
+These are inventory/host variables, so they look intended. All other 2605 doc keys are still defined by a role.

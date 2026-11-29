@@ -1,0 +1,36 @@
+TASK 2 - playbooks vs template catalog (v1.144.0). Catalog = aap/job_templates.yml (183 job templates, 58 workflows, 4 vendored). roles/aap_templates only reads it. A playbook is "run" if a job template names it, or a workflow step does.
+
+A) PLAYBOOKS WITH NO TEMPLATE (2 of 172):
+playbooks/site_exclude.yml: no template, no workflow step. It is a helper imported as the first play of other playbooks (import_playbook).
+playbooks/workflow_dry_run.yml: no template, no workflow step. It is a helper imported by net_config_load, patch_hosts, stigman_deploy, win_act_install, win_patch.
+Both look intended, as they are not meant to be launched alone.
+
+B) TEMPLATES POINTING TO A PLAYBOOK THAT DOES NOT EXIST: none.
+Checked every playbook: of the 183 job templates, 164 workflow steps and 4 vendored entries (vendor/act/ansible/playbooks/*), the file exists.
+
+C) THE OTHER 170 PLAYBOOKS: each is named by at least one job template.
+ALL 172 playbooks/*.yml (name without .yml; the two without a template are marked):
+aap_backup, aap_backup_bundle, aap_backup_targets, aap_credentials_setup, aap_ee, aap_email_question, aap_health_check, aap_inventory_move
+aap_portal_setup, aap_template_audit, aap_templates_setup, aap_workflow_gates, act_fix_approved, act_old_copies, act_triage_finding, ad_health_report
+ad_lockout, auditd_tuning, cert_install_approved, cert_install_check, cert_renew_csr, cert_report, cert_restore, database_health, disk_cleanup
+disk_cleanup_plan, disk_report, disk_space_request, esxi_network_check, esxi_security, evaluate_stig_update, fapolicyd, fapolicyd_allow
+fapolicyd_denials, health_check, horizon_api_test, horizon_capacity_report, horizon_desktops_check, horizon_desktops_fix_approved
+horizon_events_report, horizon_fslogix_report, horizon_health_report, horizon_host_maintenance_end, horizon_host_maintenance_plan
+horizon_host_maintenance_start, horizon_image_check, horizon_image_push_approved, horizon_image_push_plan, horizon_internal_vms_report
+horizon_logon_report, horizon_message_users, horizon_session_cleanup, horizon_sessions_report, horizon_settings_report, horizon_user_help
+incident_aar, incident_docs_survey, incident_sop, java4shell, linux_sw_inventory, log_analysis, mail_relay_approved, mail_relay_format
+mail_relay_plan, mail_relay_unused, net_cert_renew, net_cert_report, net_config_backup, net_config_load, net_perf_report, netmap_report
+ontap_capacity_trends, ontap_hardware_report, ontap_health_report, ontap_volume_expand, ontap_volume_list, patch_hosts, pki_bundle_check, poam_status
+portal_open_ticket, report_web_copy, service_fix_approved, service_restart, service_watch, servicenow_availability, servicenow_catalog_test
+servicenow_health, servicenow_insights, servicenow_test_ticket, servicenow_tickets, servicenow_war, site_exclude(NO TEMPLATE), site_portal_check
+site_portal_deploy, site_readiness_check, solarwinds_snapshot, stig_answer_keys, stig_answer_keys_try, stig_drift_report, stig_finding_recheck
+stig_fix_apply, stig_fix_rule, stig_full_scan, stig_recheck, stigman_availability, stigman_ckl_import, stigman_deploy, stigman_health, stigman_update
+tenable_scan, tmp_cleanup, troubleshoot, trust_report, ucs_inventory_report, vm_alarm_act_analysis, vm_alarm_report, vm_ask, vm_capacity_report
+vm_created_report, vm_datastore_report, vm_deploy_from_ticket, vm_deploy_inventory, vm_deploy_placement, vm_deploy_poll, vm_health_report
+vm_inventory_report, vm_log_analysis, vm_notes, vm_outage_watch, vm_pick_refresh, vm_reboot, vm_reboot_picked, vm_rightsizing_report
+vm_secure_boot_report, vm_shutdown, vm_snapshot, vm_snapshot_cleanup, vm_snapshot_delete, vm_snapshot_delete_picked, vm_snapshot_report
+vm_tools_report, vm_vlan, vmware_ask_deploy, vmware_cert_install_approved, vmware_cert_install_check, vmware_cert_renew, vmware_cert_report
+vmware_cert_request, vmware_hardware_report, vmware_placement_snapshot, vmware_trust_report, vmware_version_report, win_act_install
+win_cert_install_approved, win_cert_install_check, win_cert_renew_csr, win_cert_report, win_cert_restore, win_connection_test, win_health_check
+win_local_groups, win_patch, win_restart_cancel, win_restart_schedule, win_stig_drift_report, win_stig_finding_recheck, win_stig_full_scan
+win_stig_recheck, win_troubleshoot, win_trust_report, workflow_dry_run(NO TEMPLATE), workflow_gate

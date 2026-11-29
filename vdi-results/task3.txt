@@ -1,0 +1,12 @@
+TASK 3 - template descriptions (v1.144.0). Checked all 241 catalog entries in aap/job_templates.yml (183 job templates, 58 workflows/vendored) for the 5 parts, and aap/job_descriptions.yml (183 templates, same names).
+
+A) MISSING A PART - Contact, on EVERY template (241 of 241):
+Does, Targets, Produces and Supports are written by hand in the catalog. Contact is never stored there: roles/aap_templates builds it from aap_templates_description_owner and aap_templates_description_contact.
+Both default to "" (roles/aap_templates/defaults/main.yml:52-53), and with both empty no Contact line is written.
+In playbooks/group_vars/all.yml:147-148 both are only commented examples (SITEA operations team / automation@corp.example.mil).
+So until a site sets them, no template shows a Contact line.
+
+B) MISSING Does, Targets, Produces or Supports: none.
+All 183 job templates, 58 workflows and vendored entries have all four, non-empty.
+Every job template name in the catalog also has an entry in aap/job_descriptions.yml, and no entry there lacks a template.
+(Not checked: whether the text is accurate, or each line is within 160 characters.)
