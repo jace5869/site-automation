@@ -1272,6 +1272,82 @@ def _do_apply(p):
     }
 
 
+def _build_app_probe_script(check_wall=True, default_path=""):
+    """Return a multi-line Python probe script for SA-PORTAL-48."""
+    paths = ["/static/portal.css", "/reports/"]
+    if check_wall:
+        paths.append("/wall")
+    default_prefix = "/" + str(default_path or "").strip("/")
+    if default_prefix == "/":
+        default_prefix = ""
+    lines = [
+        "import json",
+        "import os",
+        "import sys",
+        "import urllib.error",
+        "import urllib.request",
+        "",
+        "raw = {}",
+        "settings_path = os.environ.get('PORTAL_SETTINGS') or '/etc/site-portal/settings.json'",
+        "try:",
+        "    with open(settings_path, encoding='utf-8') as fh:",
+        "        loaded = json.load(fh)",
+        "        if isinstance(loaded, dict):",
+        "            raw = loaded",
+        "except Exception:",
+        "    pass",
+        "",
+        "listen = str(os.environ.get('PORTAL_LISTEN') or raw.get('PORTAL_LISTEN') or '0.0.0.0:8080').strip()",
+        "host, sep, port = listen.rpartition(':')",
+        "if not sep or not port.isdigit():",
+        "    host, port = '127.0.0.1', '8080'",
+        "elif host in ('', '0.0.0.0', '::', '[::]'):",
+        "    host = '127.0.0.1'",
+        "elif ':' in host and not (host.startswith('[') and host.endswith(']')):",
+        "    host = '[%s]' % host",
+        "base = 'http://%s:%s' % (host, port)",
+        "",
+        "raw_prefix = os.environ.get('PORTAL_PATH') or raw.get('PORTAL_PATH') or %r" % default_prefix,
+        "prefix = '/' + str(raw_prefix or '').strip('/')",
+        "if prefix == '/':",
+        "    prefix = ''",
+        "",
+        "hdrs = {",
+        "    'X-SSL-Client-Verify': 'SUCCESS',",
+        "    'X-SSL-Client-S-DN': 'CN=TEST.CHECK.0000000001',",
+        "}",
+        "paths = %r" % paths,
+        "out = []",
+        "errs = []",
+        "",
+        "def fetch(url):",
+        "    req = urllib.request.Request(url, headers=hdrs)",
+        "    try:",
+        "        with urllib.request.urlopen(req, timeout=5) as resp:",
+        "            return resp.status",
+        "    except urllib.error.HTTPError as exc:",
+        "        return exc.code",
+        "",
+        "for u in paths:",
+        "    try:",
+        "        code = fetch(base + u)",
+        "        if code == 404 and prefix and not u.startswith(prefix + '/'):",
+        "            alt = fetch(base + prefix + u)",
+        "            if alt != 404:",
+        "                code = alt",
+        "        out.append('%s=%s' % (u, code))",
+        "    except Exception as exc:",
+        "        errs.append('%s%s: %s' % (base, u, exc))",
+        "        out.append('%s=ERR' % u)",
+        "",
+        "print(','.join(out))",
+        "if errs:",
+        "    sys.stderr.write('; '.join(errs) + '\\n')",
+        "    sys.exit(1)",
+    ]
+    return "\n".join(lines) + "\n"
+
+
 def _do_probe_after(p):
     checks = []
     pub = str(p["public_url"] or "").rstrip("/")
@@ -1337,25 +1413,18 @@ def _do_probe_after(p):
 
     # SA-PORTAL-48: wall + reports + static load inside site-portal-app
     app = p["app_container"] or "site-portal-app"
-    py_probe = (
-        "import urllib.request, urllib.error; "
-        "paths = ['/static/portal.css', '/reports/']; "
-        + ("paths.append('/wall'); " if p["check_wall"] else "")
-        + "out = []; "
-        "for u in paths:\n"
-        "  req = urllib.request.Request('http://127.0.0.1:8080' + u, headers={'X-SSL-Client-Verify':'SUCCESS','X-SSL-Client-S-DN':'CN=TEST.CHECK.0000000001'});\n"
-        "  try:\n"
-        "    r = urllib.request.urlopen(req, timeout=5); out.append(u + '=' + str(r.status))\n"
-        "  except urllib.error.HTTPError as e:\n"
-        "    out.append(u + '=' + str(e.code))\n"
-        "print(','.join(out))"
-    )
-    cmd48 = ["podman", "exec", app, "/bin/sh", "-c",
-             "for p in python3.13 python3.12 python3.11 python3.9 python3; do command -v $p >/dev/null 2>&1 && exec $p -c \"$1\"; done; exit 1",
-             "_", py_probe]
+    check_wall = bool(p["check_wall"])
+    py_probe = _build_app_probe_script(check_wall=check_wall, default_path=p.get("portal_path", ""))
+    cmd48 = [
+        "podman", "exec", app, "/bin/sh", "-c",
+        'for p in python3.13 python3.12 python3.11 python3.10 python3.9 python3.8 python3; do '
+        'command -v "$p" >/dev/null 2>&1 && exec "$p" -c "$1"; done; exit 1',
+        "_", py_probe,
+    ]
     rc48, out48, err48 = _run(cmd48)
-    wall_ok = (not p["check_wall"]) or ("/wall=200" in out48)
-    if rc48 == 0 and "/static/portal.css=200" in out48 and "/reports/=200" in out48 and wall_ok:
+    tokens48 = set(t.strip() for t in out48.strip().split(",") if t.strip())
+    wall_ok = (not check_wall) or ("/wall=200" in tokens48)
+    if rc48 == 0 and "/static/portal.css=200" in tokens48 and "/reports/=200" in tokens48 and wall_ok:
         checks.append({"code": "SA-PORTAL-48", "phase": "after", "status": "pass", "blocking": True,
                        "observed": out48.strip()})
     else:

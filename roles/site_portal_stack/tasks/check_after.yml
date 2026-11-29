@@ -44,6 +44,7 @@
     - name: After | probe proxy URL, mTLS, STIG /, wall & reports (SA-PORTAL-41..43, 48)
       site_portal_nginx:
         mode: probe_after
+        portal_path: "{{ portal_path }}"
         public_url: "{{ portal_public_url }}"
         ca_file: "{{ portal_after_check_ca }}"
         baseline_url: "{{ portal_nginx_baseline_url }}"
@@ -113,7 +114,7 @@
           {%- elif (pick.auditor | default([]) | length > 0) or (pick.system_auditor | default(false)) -%}
             {%- set _ = out.append({'code': 'SA-PORTAL-46', 'phase': 'after', 'status': 'pass', 'blocking': false, 'observed': 'Auditor role ok'}) -%}
           {%- else -%}
-            {%- set _ = out.append({'code': 'SA-PORTAL-46', 'phase': 'after', 'status': 'fail', 'blocking': false,
+            {%- set _ = out.append({'code': 'SA-PORTAL-46', 'phase': 'after', 'status': 'warn', 'blocking': false,
                                     'what': 'Portal AAP account lacks Auditor role', 'fix': 'grant Organization Auditor to svc_site_portal',
                                     'cause': 'auditor=[] system_auditor=false', 'observed': 'no Auditor role'}) -%}
           {%- endif -%}

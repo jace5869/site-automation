@@ -1129,5 +1129,156 @@ class EndToEndFieldBugReproductionTests(unittest.TestCase):
             self.assertLessEqual(len(ln), 100, ln)
 
 
+class ProbeAfterAndAuditorWarningTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="sa-probe48-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def _start_server(self, responses):
+        seen = []
+
+        class _H(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                seen.append((self.path, self.headers.get("X-SSL-Client-Verify"), self.headers.get("X-SSL-Client-S-DN")))
+                code = responses.get(self.path, 404)
+                self.send_response(code)
+                self.end_headers()
+                self.wfile.write(b"ok")
+
+            def log_message(self, *args):
+                pass
+
+        srv = http.server.HTTPServer(("127.0.0.1", 0), _H)
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        return srv.server_address[1], seen
+
+    def _run_probe_exec(self, settings, params):
+        settings_path = os.path.join(self.tmp, "settings.json")
+        with open(settings_path, "w", encoding="utf-8") as fh:
+            json.dump(settings, fh)
+        env = dict(os.environ, PORTAL_SETTINGS=settings_path)
+        env.pop("PORTAL_LISTEN", None)
+        env.pop("PORTAL_PATH", None)
+        captured = {}
+        orig_run = ng._run
+
+        def fake_run(cmd, timeout=15):
+            captured["cmd"] = list(cmd)
+            # Execute the exact shell + python3 command generated for podman exec (cmd[3:])
+            p = subprocess.run(cmd[3:], env=env, capture_output=True, text=True, timeout=timeout)
+            return p.returncode, p.stdout, p.stderr
+
+        try:
+            ng._run = fake_run
+            res = ng._do_probe_after(params)
+        finally:
+            ng._run = orig_run
+        return res, captured["cmd"], env
+
+    def test_sa_portal_48_executes_probe_against_live_http_server(self):
+        # 1. Wall ON, non-default listen port from PORTAL_SETTINGS -> PASS
+        port, seen = self._start_server({
+            "/static/portal.css": 200,
+            "/reports/": 200,
+            "/wall": 200,
+        })
+        base_params = {
+            "public_url": "", "ca_file": "", "timeout": 5, "way_used": "A",
+            "portal_path": "/portal/", "check_wall": True, "check_stigman": False,
+            "baseline_url": "", "baseline_status": 0, "app_container": "site-portal-app",
+        }
+        res, cmd, env = self._run_probe_exec({"PORTAL_LISTEN": "127.0.0.1:%d" % port, "PORTAL_PATH": "/portal/"}, base_params)
+        c48 = next(c for c in res["checks"] if c["code"] == "SA-PORTAL-48")
+        self.assertEqual(c48["status"], "pass", c48)
+        self.assertEqual(c48["observed"], "/static/portal.css=200,/reports/=200,/wall=200")
+        self.assertEqual([p for p, _, _ in seen], ["/static/portal.css", "/reports/", "/wall"])
+        for _, vfy, dn in seen:
+            self.assertEqual(vfy, "SUCCESS")
+            self.assertIn("CN=", dn)
+
+        # Also execute the generated script directly via python3 -c to guard against any syntax issue
+        direct = subprocess.run([sys.executable, "-c", cmd[-1]], env=env, capture_output=True, text=True, timeout=10)
+        self.assertEqual(direct.returncode, 0, direct.stderr)
+        self.assertEqual(direct.stdout.strip(), "/static/portal.css=200,/reports/=200,/wall=200")
+
+        # 2. Wall OFF -> /wall is NOT probed even if server would fail it
+        port2, seen2 = self._start_server({
+            "/static/portal.css": 200,
+            "/reports/": 200,
+            "/wall": 500,
+        })
+        params_nowall = dict(base_params, check_wall=False)
+        res2, _, _ = self._run_probe_exec({"PORTAL_LISTEN": "0.0.0.0:%d" % port2}, params_nowall)
+        c48_2 = next(c for c in res2["checks"] if c["code"] == "SA-PORTAL-48")
+        self.assertEqual(c48_2["status"], "pass", c48_2)
+        self.assertEqual(c48_2["observed"], "/static/portal.css=200,/reports/=200")
+        self.assertNotIn("/wall", [p for p, _, _ in seen2])
+
+        # 3. Server serves under PORTAL_PATH prefix read from settings.json -> PASS
+        port3, seen3 = self._start_server({
+            "/ops/static/portal.css": 200,
+            "/ops/reports/": 200,
+            "/ops/wall": 200,
+        })
+        res3, _, _ = self._run_probe_exec({"PORTAL_LISTEN": "127.0.0.1:%d" % port3, "PORTAL_PATH": "/ops/"}, base_params)
+        c48_3 = next(c for c in res3["checks"] if c["code"] == "SA-PORTAL-48")
+        self.assertEqual(c48_3["status"], "pass", c48_3)
+        self.assertIn("/ops/wall", [p for p, _, _ in seen3])
+
+        # 4. Failing endpoint keeps clear Cause (no SyntaxError)
+        port4, _ = self._start_server({
+            "/static/portal.css": 200,
+            "/reports/": 500,
+            "/wall": 200,
+        })
+        res4, _, _ = self._run_probe_exec({"PORTAL_LISTEN": "127.0.0.1:%d" % port4}, base_params)
+        c48_4 = next(c for c in res4["checks"] if c["code"] == "SA-PORTAL-48")
+        self.assertEqual(c48_4["status"], "fail", c48_4)
+        self.assertIn("/reports/=500", c48_4["cause"])
+        self.assertNotIn("SyntaxError", c48_4["cause"])
+
+        # 5. Unreachable port keeps clear Cause (no SyntaxError)
+        sock = socket.socket()
+        sock.bind(("127.0.0.1", 0))
+        closed_port = sock.getsockname()[1]
+        sock.close()
+        res5, _, _ = self._run_probe_exec({"PORTAL_LISTEN": "127.0.0.1:%d" % closed_port}, base_params)
+        c48_5 = next(c for c in res5["checks"] if c["code"] == "SA-PORTAL-48")
+        self.assertEqual(c48_5["status"], "fail", c48_5)
+        self.assertIn(str(closed_port), c48_5["cause"])
+        self.assertNotIn("SyntaxError", c48_5["cause"])
+
+    def test_sa_portal_46_is_warning_never_blocking(self):
+        # Verify check_after.yml emits SA-PORTAL-46 as status 'warn' (never 'fail')
+        with open(os.path.join(REPO, "roles", "site_portal_stack", "tasks", "check_after.yml"), encoding="utf-8") as fh:
+            after_yml = fh.read()
+        self.assertIn("'code': 'SA-PORTAL-46', 'phase': 'after', 'status': 'warn', 'blocking': false", after_yml)
+        self.assertNotIn("'code': 'SA-PORTAL-46', 'phase': 'after', 'status': 'fail'", after_yml)
+
+        # Even if a caller passes SA-PORTAL-46 as fail/blocking=True, classifier + report keep it warn & non-blocking
+        for check_only in (False, True):
+            rep = cf.portal_build_report(
+                meta={"host": "stig01.corp.example.mil", "run_id": "20261129-110000",
+                      "public_url": "https://stig01.corp.example.mil/portal/", "check_only": check_only},
+                checks=[
+                    {"code": "SA-PORTAL-46", "phase": "after", "status": "fail", "blocking": True,
+                     "what": "Portal AAP account lacks Auditor role",
+                     "fix": "grant Organization Auditor to svc_site_portal",
+                     "cause": "auditor=[] system_auditor=false"},
+                ],
+                proxy_info={"mode": "auto", "way": "C", "existing_kept": True},
+            )
+            self.assertEqual(rep["result_status"], "WARN", (check_only, rep["result_line"]))
+            self.assertEqual(rep["failures"], [])
+            self.assertEqual(rep["blocking_failures"], [])
+            self.assertEqual(len(rep["warnings"]), 1)
+            self.assertEqual(rep["warnings"][0]["code"], "SA-PORTAL-46")
+            self.assertEqual(rep["warnings"][0]["status"], "warn")
+            self.assertFalse(rep["warnings"][0]["blocking"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -519,6 +519,10 @@ def portal_classify_checks(checks, proxy_info=None):
                     blocking = False
                 else:
                     blocking = bool(way_a_forced) and (st == "fail")
+            elif code == "SA-PORTAL-46":
+                blocking = False
+                if st == "fail":
+                    st = "warn"
             if st in ("warn", "info", "skip", "pass"):
                 blocking = False
 
