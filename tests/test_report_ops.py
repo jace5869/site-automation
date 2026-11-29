@@ -278,7 +278,7 @@ class Look(unittest.TestCase):
     def test_what_the_script_works_on(self):
         h = render(DOC)
         for part in ('id="theme"', 'id="density"', 'id="print"', 'id="find"', 'class="nav railed"', 'class="card rail"', 'id="rail-hide"', '<details class="sec', '<div class="tools2">',
-                     '<div class="tw">', 'class="copy scopy"', 'class="tcopy"', 'class="btn csv"', '<details class="cols">', '<summary><div class="hr">'):
+                     '<div class="tw">', 'class="copy scopy share-teams"', 'class="tcopy"', 'class="btn csv"', '<details class="cols">', '<summary><div class="hr">'):
             self.assertIn(part, h, part)
         # the tools row is just before its table (site_report.js finds it there), the count in the summary
         self.assertRegex(h, re.compile(r'<div class="tools2">.*?</div>\n<div class="tw">', re.S))

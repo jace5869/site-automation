@@ -50,10 +50,6 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>{{ rhead.subject | e }}</title>
-<script>try{var r=document.documentElement,L={atlas:1,'contour-lite':1,'metro-atlas':1,'metro-calm':1,'metro-wall':1,metro:1,'atlas-clean':1,'atlas-night':1,strata:1},t=localStorage.getItem('site-report-theme');if(t==='light'||t==='dark')r.setAttribute('data-theme',t);
-var d=localStorage.getItem('site-report-density');if(d==='compact')r.setAttribute('data-density',d);
-var q=(new URLSearchParams(location.search)).get('look'),s=q||localStorage.getItem('site-portal-look');
-if(s){if(L[s])r.setAttribute('data-skin',s);else{if(!window.__saPortalLookWarned){window.__saPortalLookWarned=1;console.warn('Look "'+s+'" is not available; using default.')}if(s==='relay'){try{localStorage.removeItem('site-portal-look')}catch(_e){}}}}}catch(e){}</script>
 <script src="site-report.js"></script>
 <style>
 {#- the palette (roles/site_email/library/site_report_web.py has the same, for the index - tests/test_report_web.py

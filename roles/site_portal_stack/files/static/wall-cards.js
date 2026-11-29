@@ -213,7 +213,7 @@
         help.clearFallback(opts.bar);
         notify("info", "Copying\u2026", "Writing picture card and text\u2026");
         return wp.then(function () {
-          help.clearFallback(opts.bar);
+          help.showFallback(opts.bar, {state: "good", msg: "Copied picture card and text. Press Ctrl+V in Teams. If Teams pastes only one, use Save picture or Select text below.", plain: plain, dataUrl: dataUrl, filename: fn});
           notify("good", "Copied", "Copied picture card and text. Press Ctrl+V in Teams."); done();
         }, function (e) {
           if (help.isUnsupported(e) && !help.isBlocked(e)) return fbBoth(failMsg(e));
@@ -1095,7 +1095,8 @@
         plain: p.plain, html: p.html, dataUrl: p.dataUrl, canvas: p.pic && p.pic.cv,
         alt: what, width: 720, button: btn, focusEl: btn, bar: opts.fb || null, filename: p.file,
         onState: function (st, shortLbl, msg) {
-          copyHelp.setBtnState(btn, st, shortLbl, msg);
+          if (typeof copyHelp.setFeedback === "function") copyHelp.setFeedback(btn, null, st, shortLbl, msg);
+          else if (typeof copyHelp.setBtnState === "function") copyHelp.setBtnState(btn, st, shortLbl, msg);
           if (opts.fb) opts.fb.setState(st, msg);
         },
         onDone: finish

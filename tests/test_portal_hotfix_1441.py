@@ -1279,6 +1279,235 @@ class ProbeAfterAndAuditorWarningTests(unittest.TestCase):
             self.assertEqual(rep["warnings"][0]["status"], "warn")
             self.assertFalse(rep["warnings"][0]["blocking"])
 
+    def test_sa_portal_28_container_probe_executes_with_python3(self):
+        """SA-PORTAL-28 container probe script compiles & runs cleanly under python3 (no SyntaxError),
+        searches effective USER bases for group members, and keeps domain-wide card uniqueness on legacy base."""
+        stub_dir = os.path.join(self.tmp, "stub_app")
+        os.makedirs(stub_dir, exist_ok=True)
+        # Stub site_ldap with a subtree-scoped fake directory: group in OU=Groups, users in OU=Standard & OU=Admins
+        stub_site_ldap = """
+import fnmatch, re
+ldap3 = True
+class _E(object):
+    def __init__(self, dn, sam='', upn='', uac=512):
+        self.distinguishedName = dn
+        self.entry_dn = dn
+        self.sAMAccountName = sam
+        self.userPrincipalName = upn
+        self.userAccountControl = uac
+
+class _Conn(object):
+    def __init__(self):
+        self.entries = []
+        self.result = {'result': 0, 'description': 'success', 'message': ''}
+        self.response = []
+        self.users = [
+            ('CN=Standard User,OU=Standard,DC=corp,DC=example,DC=mil', '1111111111@mil', '1111111111.civ'),
+            ('CN=Admin User,OU=Admins,DC=corp,DC=example,DC=mil', '2222222222@mil', '2222222222.ctr'),
+            ('CN=Dup User,OU=Other,DC=corp,DC=example,DC=mil', '1111111111@mil', '1111111111.ctr'),
+            ('CN=Piv Exact,OU=Standard,DC=corp,DC=example,DC=mil', '3333333333123456@mil', 'pivuser'),
+            ('CN=Piv Near,OU=Admins,DC=corp,DC=example,DC=mil', '3333333333.adm@mil', 'pivuser.adm'),
+            ('CN=Sole Near,OU=Standard,DC=corp,DC=example,DC=mil', '4444444444123@mil', 'solenear'),
+        ]
+        self.grp = 'CN=SITEA-Approvers,OU=Groups,DC=corp,DC=example,DC=mil'
+
+    def search(self, sb, flt, search_scope='SUBTREE', attributes=None):
+        sbl = str(sb or '').lower()
+        self.entries = []
+        self.response = []
+        self.result = {'result': 0, 'description': 'success', 'message': ''}
+        if search_scope == 'BASE' and flt == '(objectClass=*)':
+            ok = sbl in ('ou=standard,dc=corp,dc=example,dc=mil', 'ou=admins,dc=corp,dc=example,dc=mil', 'ou=empty,dc=corp,dc=example,dc=mil', 'ou=failcard,dc=corp,dc=example,dc=mil', 'ou=groups,dc=corp,dc=example,dc=mil', 'dc=corp,dc=example,dc=mil')
+            self.entries = [_E(sb)] if ok else []
+            if not ok:
+                self.result = {'result': 32, 'description': 'noSuchObject', 'message': 'not found'}
+            return bool(self.entries)
+        if '(objectClass=group)' in flt:
+            self.entries = [_E(self.grp)] if self.grp.lower().endswith(sbl) else []
+            return bool(self.entries)
+        if 'memberOf:' in flt:
+            self.entries = [_E(dn, sam, upn) for dn, upn, sam in self.users[:3] if dn.lower().endswith(sbl)]
+            return bool(self.entries)
+        if 'objectCategory=person' in flt and '(|' in flt:
+            if sbl == 'ou=failcard,dc=corp,dc=example,dc=mil':
+                self.result = {'result': 50, 'description': 'insufficientAccessRights', 'message': 'Access denied on FailCard'}
+                return False
+            terms = re.findall(r'\\((\\w+)=([^()]*)\\)', flt.split('(|', 1)[1])
+            for dn, upn, sam in self.users:
+                if not dn.lower().endswith(sbl):
+                    continue
+                vals = {'userPrincipalName': upn, 'sAMAccountName': sam}
+                if any(fnmatch.fnmatchcase(vals.get(attr, '').lower(), pat.lower()) for attr, pat in terms):
+                    self.entries.append(_E(dn, sam, upn))
+            return bool(self.entries)
+        return bool(self.entries)
+
+    def unbind(self):
+        return True
+
+def connect(fqdn, addr, port, how, user, pw, timeout, validate, ca):
+    return _Conn(), 1, ''
+
+def short_err(e):
+    return str(e)
+"""
+        with open(os.path.join(stub_dir, "site_ldap.py"), "w", encoding="utf-8") as fh:
+            fh.write(stub_site_ldap)
+
+        env = dict(os.environ)
+        py_path = [stub_dir, os.path.join(REPO, "plugins", "module_utils")]
+        if env.get("PYTHONPATH"):
+            py_path.append(env["PYTHONPATH"])
+        env["PYTHONPATH"] = os.pathsep.join(py_path)
+
+        captured = {}
+        orig_run_cmd = ldapc._run_cmd
+
+        def fake_run_cmd(cmd, timeout=10, stdin_text=None):
+            if cmd[:2] == ["podman", "inspect"]:
+                return 0, "true\n", ""
+            captured["cmd"] = list(cmd)
+            captured["stdin"] = stdin_text
+            # Execute the exact /bin/sh -c ... python3 -c "$1" probe command (cmd[4:])
+            p = subprocess.run(cmd[4:], input=stdin_text, env=env, capture_output=True, text=True, timeout=timeout)
+            return p.returncode, p.stdout, p.stderr
+
+        ou_grp = "OU=Groups,DC=corp,DC=example,DC=mil"
+        ou_std = "OU=Standard,DC=corp,DC=example,DC=mil"
+        ou_adm = "OU=Admins,DC=corp,DC=example,DC=mil"
+        try:
+            ldapc._run_cmd = fake_run_cmd
+            # 1. Separate group_base & user_base -> group found in OU=Groups, 2 members found in user OUs (NOT 0!)
+            res = ldapc._probe_via_container({
+                "groups": ["SITEA-Approvers"],
+                "servers": [{"fqdn": "dc01.corp.example.mil"}],
+                "domain": "corp.example.mil",
+                "group_base": ou_grp,
+                "user_base": [ou_std, ou_adm],
+                "card_test_cn": "USER.STANDARD.A.1111111111",
+                "user": "svc", "password": "pw",
+                "app_container": "site-portal-app",
+            })
+            self.assertIsNotNone(res)
+            self.assertEqual(res["status"], "pass", res)
+            self.assertEqual(res["resolved"]["SITEA-Approvers"]["enabled_members"], 2)
+            self.assertEqual(res["group_bases"], [ou_grp])
+            self.assertEqual(res["user_bases"], [ou_std, ou_adm])
+            self.assertEqual(len(res["card_tested"]["dns"]), 1)
+
+            # Also run the generated script directly via python3 -c to prove syntax & execution
+            direct = subprocess.run(
+                [sys.executable, "-c", captured["cmd"][-1]],
+                input=captured["stdin"], env=env, capture_output=True, text=True, timeout=10,
+            )
+            self.assertEqual(direct.returncode, 0, direct.stderr)
+            self.assertNotIn("SyntaxError", direct.stderr)
+            parsed = json.loads(direct.stdout.strip())
+            self.assertTrue(parsed["connected"])
+            self.assertEqual(parsed["resolved"]["SITEA-Approvers"]["enabled_members"], 2)
+
+            # 2. Legacy base=OU=Groups (no user_base/group_base): memberOf stays strictly under OU=Groups (0 members,
+            #    no widening), while usr_bases stays domain root -> catches duplicate card account!
+            res_leg = ldapc._probe_via_container({
+                "groups": ["SITEA-Approvers"],
+                "servers": [{"fqdn": "dc01.corp.example.mil"}],
+                "domain": "corp.example.mil",
+                "base": ou_grp,
+                "user_base": "",
+                "group_base": "",
+                "card_test_cn": "USER.STANDARD.A.1111111111",
+                "user": "svc", "password": "pw",
+                "app_container": "site-portal-app",
+            })
+            self.assertIsNotNone(res_leg)
+            self.assertEqual(res_leg["status"], "fail", res_leg)
+            self.assertIn("matched 2 accounts", res_leg["cause"])
+            self.assertEqual(res_leg["user_bases"], ["DC=corp,DC=example,DC=mil"])
+            self.assertEqual(res_leg["member_bases"], [ou_grp])
+            self.assertEqual(res_leg["resolved"]["SITEA-Approvers"]["enabled_members"], 0)
+
+            # 3. Early-exit branch (if not sl.ldap3 or not srvs:) executes cleanly with no SyntaxError
+            early = subprocess.run(
+                [sys.executable, "-c", ldapc._build_container_probe_script()],
+                input=json.dumps({"groups": ["SITEA-Approvers"], "servers": [], "domain": ""}),
+                env=env, capture_output=True, text=True, timeout=10,
+            )
+            self.assertEqual(early.returncode, 0, early.stderr)
+            self.assertEqual(json.loads(early.stdout.strip())["servers"], [])
+
+            # 4. P2 #1 (container probe): {digits6} wildcard near-match alongside exact match PASSES (not duplicate)
+            digits6_rules = [{"attribute": "userPrincipalName", "match": "{edipi}{digits6}@mil"}]
+            res_near_ok = ldapc._probe_via_container({
+                "groups": ["SITEA-Approvers"],
+                "servers": [{"fqdn": "dc01.corp.example.mil"}],
+                "domain": "corp.example.mil",
+                "group_base": ou_grp,
+                "user_base": [ou_std, ou_adm],
+                "card_test_cn": "PIV.EXACT.A.3333333333",
+                "card_matches": digits6_rules,
+                "user": "svc", "password": "pw",
+                "app_container": "site-portal-app",
+            })
+            self.assertIsNotNone(res_near_ok)
+            self.assertEqual(res_near_ok["status"], "pass", res_near_ok)
+            self.assertEqual(res_near_ok["card_tested"]["dns"], ["CN=Piv Exact,OU=Standard,DC=corp,DC=example,DC=mil"])
+
+            # 5. P2 #1 (container probe): {digits6} wildcard near-match as SOLE hit FAILS (never passes)
+            res_near_sole = ldapc._probe_via_container({
+                "groups": ["SITEA-Approvers"],
+                "servers": [{"fqdn": "dc01.corp.example.mil"}],
+                "domain": "corp.example.mil",
+                "group_base": ou_grp,
+                "user_base": [ou_std, ou_adm],
+                "card_test_cn": "NEAR.SOLE.B.4444444444",
+                "card_matches": digits6_rules,
+                "user": "svc", "password": "pw",
+                "app_container": "site-portal-app",
+            })
+            self.assertIsNotNone(res_near_sole)
+            self.assertEqual(res_near_sole["status"], "fail", res_near_sole)
+            self.assertIn("not found", res_near_sole["cause"])
+            self.assertEqual(res_near_sole["card_tested"]["dns"], [])
+
+            # 6. P2 #2 (container probe): failed subtree search (non-zero code) in second base FAILS with cause (never empty)
+            ou_fail = "OU=FailCard,DC=corp,DC=example,DC=mil"
+            res_sub_fail = ldapc._probe_via_container({
+                "groups": ["SITEA-Approvers"],
+                "servers": [{"fqdn": "dc01.corp.example.mil"}],
+                "domain": "corp.example.mil",
+                "group_base": ou_grp,
+                "user_base": [ou_std, ou_fail],
+                "card_test_cn": "PIV.EXACT.A.3333333333",
+                "card_matches": digits6_rules,
+                "user": "svc", "password": "pw",
+                "app_container": "site-portal-app",
+            })
+            self.assertIsNotNone(res_sub_fail)
+            self.assertEqual(res_sub_fail["status"], "fail", res_sub_fail)
+            self.assertTrue(res_sub_fail["blocking"])
+            self.assertIn("subtree search failed", res_sub_fail["cause"])
+            self.assertIn(ou_fail, res_sub_fail["cause"])
+            self.assertIn("insufficientAccessRights", res_sub_fail["cause"])
+
+            # 7. Regression (container probe): match in OU 1 with OU 2 empty (real ldap3 returns False with result=0) PASSES
+            ou_empty = "OU=Empty,DC=corp,DC=example,DC=mil"
+            res_empty_ou2 = ldapc._probe_via_container({
+                "groups": ["SITEA-Approvers"],
+                "servers": [{"fqdn": "dc01.corp.example.mil"}],
+                "domain": "corp.example.mil",
+                "group_base": ou_grp,
+                "user_base": [ou_std, ou_empty],
+                "card_test_cn": "PIV.EXACT.A.3333333333",
+                "card_matches": digits6_rules,
+                "user": "svc", "password": "pw",
+                "app_container": "site-portal-app",
+            })
+            self.assertIsNotNone(res_empty_ou2)
+            self.assertEqual(res_empty_ou2["status"], "pass", res_empty_ou2)
+            self.assertEqual(res_empty_ou2["card_tested"]["dns"], ["CN=Piv Exact,OU=Standard,DC=corp,DC=example,DC=mil"])
+        finally:
+            ldapc._run_cmd = orig_run_cmd
+
 
 if __name__ == "__main__":
     unittest.main()

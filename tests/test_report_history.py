@@ -572,8 +572,8 @@ class AtlasLook(unittest.TestCase):
         self.assertIn('aria-label="Copy Done &lt;x&gt;" data-copy="Done &lt;x&gt;: 4 (in &#34;the&#34; week)"', h)
         self.assertIn('data-copy="Failed: 0">', h)                                 # no note: no brackets
         self.assertEqual(h.count('<button class="tcopy" type="button" hidden'), 2)  # one per tile, shown by the script
-        self.assertEqual(h.count('<button class="copy scopy" type="button" hidden'), 2)  # one per section
-        self.assertIn('aria-label="Copy WAR &lt;lines&gt;"', h)
+        self.assertEqual(h.count('<button class="copy scopy share-teams" type="button" hidden'), 2)  # one per section
+        self.assertIn('aria-label="Share WAR &lt;lines&gt; to Teams"', h)
         self.assertIn("e.preventDefault();e.stopPropagation()", h)                 # a click on it does not fold the section
         self.assertIn("'text/html':new Blob", h)                                   # a table pastes as a table
         self.assertIn(".appbar,.tools2,.copy,.tcopy,.hero:after{display:none!important}", h)   # not printed
@@ -768,7 +768,7 @@ class BriefLook(unittest.TestCase):
         """The parts site_report.js looks for are atlas's: the one script serves both looks."""
         h = self.render()
         for part in ('id="theme"', 'id="density"', 'id="print"', 'id="find"', 'id="rail-hide"', 'class="nav railed"', 'class="card rail"',
-                     'class="copy scopy"', 'class="btn csv"', '<details class="cols">', 'class="tw"', 'class="todo c-critical"', 'class="row1"',
+                     'class="copy scopy share-teams"', 'class="btn csv"', '<details class="cols">', 'class="tw"', 'class="todo c-critical"', 'class="row1"',
                      '<div class="body">', '<summary><h2>', '<script id="site-report-js">', '<script src="site-report.js"></script>'):
             self.assertIn(part, h, part)
         self.assertIn("if(window.siteReport)return;", h)

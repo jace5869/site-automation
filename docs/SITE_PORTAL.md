@@ -718,12 +718,15 @@ portal_run_groups: []                            # the same for who may run the 
   set together with the list. Set to `false`, `null` or blank, either stops the deploy: remove the line instead. Values are compared in ASCII lower case only.
 - **The card's name.** Only a card whose CN has the shape LAST.FIRST.EDIPI with up to three more name parts between (a middle name, a generation such as JR) is looked up in
   AD. A certificate with two CNs is refused.
-- **One card, one account.** The account is looked up over the whole domain (its root, not `portal_ldap_base`), with
-  both `userPrincipalName` and `sAMAccountName` read for every candidate whatever forms the site kept. No group counts
-  for the card when: no enabled account matches; more than one does (a separate `.adm` account with a matching value,
-  two 16-digit UPNs); a returned account cannot be fully read - both `userPrincipalName` and `sAMAccountName` must come
-  back, in every row of it (it may be the card's); the search did not end cleanly (every page, to the end) or returned
-  a reference to another server; or the account's values name
+- **One card, one account.** When `portal_ldap_user_base` (and legacy `portal_ldap_base`) is empty, the account is looked up
+  over the whole domain (its root); when `portal_ldap_user_base` is set (one base DN or a list of base DNs, 1.145.0), each
+  user base is searched strictly (referral-free subtree) and merged while group lookups and member reads stay under
+  `portal_ldap_group_base` (domain root when empty). Both `userPrincipalName` and `sAMAccountName` are read for every candidate whatever forms the site kept.
+  No group counts for the card when: no enabled account matches; more than one does (a separate `.adm` account with a matching
+  value, two 16-digit UPNs, or matching accounts found in two bases); a returned account cannot be fully read - both
+  `userPrincipalName` and `sAMAccountName` must come back, in every row of it (it may be the card's); the search did not end
+  cleanly (every page, to the end) or returned a reference to another server (the log and **My access** name the unfollowed
+  referral host and DN); or the account's values name
   another EDIPI under any of the five forms. A group membership counts only for that account's DN and objectGUID.
   One card is looked up at a time, and decided on the group read taken right after its lookup. Lookups are kept per
   person for 5 minutes, dropped at every group read, and never used with a group read that began after them.
@@ -767,10 +770,57 @@ portal cannot see a second account there and may take a card's account as the on
   `domain_controllers`, as the AD report finds them). Else the DCs of `portal_ldap_domain` (default `ad_reader_domain`)
   from DNS.
 - **The connection:** LDAPS (636) first. StartTLS on 389 only with `portal_ldap_starttls: true`. Never a bind in clear.
+  Set `portal_ldap_global_catalog: true` (1.145.0) to query the Global Catalog instead: LDAPS on `3269` first, or StartTLS on
+  `3268` when `portal_ldap_starttls: true` (still never plain).
 - **The certificate:** the DC's certificate is checked against the server's trust store, the same one as for AAP
   (`portal_ldap_validate_certs`).
-- **The base DN:** `portal_ldap_base`. Empty: from the domain's name (`DC=corp,DC=example,DC=mil`), else the DC's
-  `defaultNamingContext`.
+- **The base DNs (split in 1.145.0):**
+  - `portal_ldap_user_base`: single DN string or list of base DNs searched for **card lookups**; empty falls back to
+    `portal_ldap_base`, else the domain root (`DC=corp,DC=example,DC=mil` / DC `defaultNamingContext`).
+  - `portal_ldap_group_base`: single DN string or list of base DNs searched for **group lookups and member reads** (including
+    `SA-PORTAL-28` preflight); empty falls back to `portal_ldap_base`, else the domain root.
+  - `portal_ldap_base` (legacy): single DN string or list of base DNs used as the fallback for **both** when the split
+    settings are empty.
+
+#### Users in several OUs (1.145.0)
+
+When a domain has child domains, application partitions, or subordinate references under the domain root, a strict LDAPS (636)
+card lookup from `DC=corp,DC=example,DC=mil` is refused (`the search returned a reference it does not follow - not complete`).
+The portal log (`portal-log.jsonl`) and the **AD card match** box on **My access** (`/portal/access`) name the rule, both
+configured bases (user base and group base), and each unfollowed referral (host and DN, never credentials).
+
+Setting legacy `portal_ldap_base` to a user OU stops referrals for card lookups, **but** also narrows group lookups to that
+user OU so `SA-PORTAL-28` fails when groups live in another OU. When standard user accounts and admin/SA accounts live in
+different OU trees while groups live elsewhere in the domain, pick **either** option:
+
+1. **List the user OUs in `portal_ldap_user_base` and leave `portal_ldap_group_base` empty** (recommended when you know the user OUs):
+
+   ```yaml
+   portal_ldap_user_base:
+     - 'OU=Standard,OU=Accounts,DC=corp,DC=example,DC=mil'
+     - 'OU=Admins,OU=Privileged,DC=corp,DC=example,DC=mil'
+   portal_ldap_group_base: ''
+   ```
+
+   Always single-quote DNs in YAML. A single DN string (for example `'OU=Users,OU=SITEA,DC=corp,DC=example,DC=mil'`) still
+   works. Card lookups search each listed `portal_ldap_user_base` strictly (referral-free subtree each) and merge the results;
+   a card matching accounts in two bases is still refused (never guessed). Leaving `portal_ldap_group_base` (and legacy
+   `portal_ldap_base`) empty keeps group lookups (`SA-PORTAL-28` and runtime sync) and member reads on the domain root so
+   groups in other OUs are still found. Set `portal_ldap_group_base` only if you also want to scope group lookups to specific
+   OUs (or give each group's full DN in `portal_*_groups`).
+
+2. **Use the Global Catalog (`portal_ldap_global_catalog: true`)** (recommended when users are spread across many OUs):
+
+   ```yaml
+   portal_ldap_global_catalog: true
+   portal_ldap_user_base: ''
+   portal_ldap_group_base: ''
+   ```
+
+   The Global Catalog answers LDAPS on port `3269` (or StartTLS on `3268` when `portal_ldap_starttls: true`; never plain) and
+   searches the whole domain root without returning subordinate referrals. Keep `portal_ldap_user_base`,
+   `portal_ldap_group_base`, and `portal_ldap_base` empty so the whole domain is covered in one search, or pair it with a base
+   DN list to narrow the search.
 
 ### On the job page (1.92.0)
 
@@ -1371,7 +1421,7 @@ The monitor's CA goes to its reader only. The shared trust bundle stays the same
 Use `portal_site_map_coords` when a site's pin on `/portal/sitemap` is in the wrong place in SolarWinds, missing from `Orion.WorldMap.Point`, or stuck in the unplaced queue with `(0, 0)` (Null Island).
 
 1. Open `/portal/sitemap` and note the exact site name shown in the side list or the **List (fallback)** view. Each site displays its coordinate source (`settings`, `SolarWinds`, or `none`) in the **Source** column and in its details drawer.
-2. Add `portal_site_map_coords` in `playbooks/group_vars/all.yml` (or the **Site portal - deploy** template's Variables) with `[latitude, longitude]` for each site to override (site names match case-insensitively):
+2. Add `portal_site_map_coords` in `playbooks/group_vars/all.yml` (or the **Site portal - deploy** template's Variables) with `[latitude, longitude]` or `{lat: ..., lon: ...}` (`{latitude: ..., longitude: ...}` also accepted in 1.145.0) for each site to override (site names match case-insensitively):
 
    ```yaml
    portal_site_map_coords:
@@ -2351,8 +2401,8 @@ redacted `Cause:` line and `FULL LOG:` path.
 **Fix:** Use only the 5 permitted exact forms (`userPrincipalName {edipi}@mil`, `{edipi}{digits6}@mil`; `sAMAccountName {edipi}.ctr/.civ/.mil`).
 
 ### SA-PORTAL-28
-**Cause:** AD `*_groups` are configured but LDAP Bind Account is missing, bind was refused (stopped after 1 attempt to prevent lockout), a group name is ambiguous/missing, or LDAPS could not be tested from the preflight host (reported as a non-blocking warning and verified via `SA-PORTAL-47` after deploy).  
-**Fix:** Attach *LDAP Bind Account*, trust the DC CA, single-quote `'CORP\Group'`, or use the exact group DN on duplicate CNs.
+**Cause:** AD `*_groups` are configured but LDAP Bind Account is missing, bind was refused (stopped after 1 attempt to prevent lockout), a group name is ambiguous/missing under `portal_ldap_group_base` (or legacy `portal_ldap_base` / domain root), a configured `portal_ldap_user_base` is missing/unreadable, or LDAPS could not be tested from the preflight host (reported as a non-blocking warning and verified via `SA-PORTAL-47` after deploy).  
+**Fix:** Attach *LDAP Bind Account*, trust the DC CA, single-quote `'CORP\Group'`, keep `portal_ldap_group_base` empty (or include the group OU while scoping cards with `portal_ldap_user_base`), or use the exact group DN on duplicate CNs.
 
 ### SA-PORTAL-29
 **Cause:** Optional feeds preflight failed (wall `warn >= crit` thresholds, multi-host wall, SWIS, or Report DB check).  

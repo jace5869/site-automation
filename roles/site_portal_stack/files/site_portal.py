@@ -640,10 +640,30 @@ class Config(object):
             srv = json.loads(srv) if isinstance(srv, str) else srv
         except ValueError:
             srv = []
+        def _parse_ldap_base(key):
+            raw_b = e.get(key)
+            if isinstance(raw_b, list):
+                return [str(x or "").strip() for x in raw_b if str(x or "").strip()]
+            s_b = str(g(key, "")).strip()
+            if s_b.startswith("["):
+                try:
+                    parsed_b = json.loads(s_b)
+                    if isinstance(parsed_b, list):
+                        return [str(x or "").strip() for x in parsed_b if str(x or "").strip()]
+                except ValueError:
+                    pass
+            return s_b
+
+        ldap_base = _parse_ldap_base("PORTAL_LDAP_BASE")
+        ldap_user_base = _parse_ldap_base("PORTAL_LDAP_USER_BASE")
+        ldap_group_base = _parse_ldap_base("PORTAL_LDAP_GROUP_BASE")
         self.ldap_opts = {"user": str(lg.get("user") or ""), "password": str(lg.get("password") or ""),
                           "servers": [x for x in (srv if isinstance(srv, list) else []) if isinstance(x, dict)],
-                          "domain": str(g("PORTAL_LDAP_DOMAIN", "")).strip(), "base": str(g("PORTAL_LDAP_BASE", "")).strip(),
-                          "ports": {"ldaps": int(g("PORTAL_LDAP_LDAPS_PORT", "636")), "ldap": int(g("PORTAL_LDAP_PORT", "389"))},
+                          "domain": str(g("PORTAL_LDAP_DOMAIN", "")).strip(), "base": ldap_base,
+                          "user_base": ldap_user_base, "group_base": ldap_group_base,
+                          "global_catalog": flag(g("PORTAL_LDAP_GLOBAL_CATALOG", "0")),
+                          "ports": {"ldaps": int(g("PORTAL_LDAP_LDAPS_PORT", "636")), "ldap": int(g("PORTAL_LDAP_PORT", "389")),
+                                    "gc_ldaps": int(g("PORTAL_LDAP_GC_LDAPS_PORT", "3269")), "gc_ldap": int(g("PORTAL_LDAP_GC_PORT", "3268"))},
                           "starttls": flag(g("PORTAL_LDAP_STARTTLS", "0")), "validate": flag(g("PORTAL_LDAP_VERIFY", "1")),
                           "ca_file": e.get("SSL_CERT_FILE", ""), "timeout": max(2, min(60, int(g("PORTAL_LDAP_TIMEOUT", "5")))),
                           "attribute": "userPrincipalName"}
@@ -820,7 +840,7 @@ class Config(object):
                 self.site_map_coords = raw_smc
             else:
                 self.site_map_coords_warnings.append(
-                    "portal_site_map_coords must be a mapping of site name to [lat, lon]; overrides ignored."
+                    "portal_site_map_coords must be a mapping of site name to [lat, lon] or {lat, lon}; overrides ignored."
                 )
         self.my_access = flag(g("PORTAL_MY_ACCESS", "1")) and (my_access is not None)
         self.health_swis_url = g("PORTAL_HEALTH_SWIS_URL", self.swis_url).strip()
@@ -3093,8 +3113,14 @@ class Portal(object):
         self.log = log or Log(os.path.join(cfg.data, "portal-log.jsonl"))
         self.aap = aap or Aap(cfg)
         cfg.template_id = self._template_id         # 1.133.0 (Neon r2 #2): a built-in's id resolved where it is asked for
-        if cfg.ad_groups is None and site_ad_groups and cfg.ldap_opts["user"]:
-            cfg.ad_groups = site_ad_groups.Groups({}, cfg.ldap_opts, cfg.card_match, cfg.ad_groups_seconds)
+        if cfg.ad_groups is None and not cfg.ad_groups_why and site_ad_groups and cfg.ldap_opts["user"]:
+            try:
+                cfg.ad_groups = site_ad_groups.Groups({}, cfg.ldap_opts, cfg.card_match, cfg.ad_groups_seconds)
+            except ValueError as ex:
+                if cfg.ldap_opts.get("matches") == "conflict":
+                    ex = "portal_ad_card_matches and portal_ad_card_attribute / _match are both in the settings"
+                cfg.ad_groups = None
+                cfg.ad_groups_why = "The card rules are not usable (%s) - deploy again; the named lists only." % ex
         if cfg.ad_groups:
             cfg.ldap_opts["suggest_groups"] = True
 

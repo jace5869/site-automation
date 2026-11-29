@@ -421,6 +421,9 @@ class FieldBugAndUnifiedShareChromeTests(unittest.TestCase):
         self.assertEqual(rep_clip[0].get("pngHeader"), [137, 80, 78, 71, 13, 10, 26, 10], rep_clip)
         self.assertIn("Reboot required", rep_clip[0].get("plain", ""), rep_clip)
         self.assertIn("<img", rep_clip[0].get("html", ""), rep_clip)
+        ok_fb_btns = cdp.js("(() => { const fb = document.querySelector('#s1 .copy-fb'); return fb ? [...fb.querySelectorAll('button')].map(b => b.textContent) : []; })()")
+        self.assertIn("Save picture", ok_fb_btns, ok_fb_btns)
+        self.assertIn("Select text", ok_fb_btns, ok_fb_btns)
 
         # Rejected pngPromise -> button shows failure (NOT 'Copied') and offers Save picture + Select text
         cdp.js("""(() => {
@@ -479,6 +482,9 @@ class FieldBugAndUnifiedShareChromeTests(unittest.TestCase):
         ad_clip = cdp.js(_read_clipboard_js())
         self.assertEqual(ad_clip[0].get("pngHeader"), [137, 80, 78, 71, 13, 10, 26, 10], ad_clip)
         self.assertIn("dc01.corp.example.mil", ad_clip[0].get("plain", ""), ad_clip)
+        ad_fb_btns = cdp.js("(() => { const fb = document.querySelector('.copy-fb'); return fb ? [...fb.querySelectorAll('button')].map(b => b.textContent) : []; })()")
+        self.assertIn("Save picture", ad_fb_btns, ad_fb_btns)
+        self.assertIn("Select text", ad_fb_btns, ad_fb_btns)
 
         # ------------------------------------------------------------------
         # (2) Unified 'Share to Teams' everywhere + raw 'Copy' on code blocks
@@ -551,6 +557,122 @@ class FieldBugAndUnifiedShareChromeTests(unittest.TestCase):
             self.assertEqual(audit["bad"], 0, audit)
             self.assertEqual(audit["forbidden"], [], audit)
             self.assertTrue(all(lbl == "Share to Teams" for lbl in audit["labels"]), audit)
+
+    @unittest.skipUnless(_find_chrome(), "no headless chrome")
+    def test_open_share_to_teams_zero_js_errors_all_surfaces(self):
+        """1.145.0 gate #1: OPEN Share to Teams in headless Chrome on a wall detail card,
+        an ANCC card, a report row, and an Operations page, asserting zero JS errors."""
+        tmp_dir, inner_srv, psrv, px_port = _start_proxy_with_report()
+        self.addCleanup(shutil.rmtree, tmp_dir, ignore_errors=True)
+        self.addCleanup(inner_srv.server_close)
+        self.addCleanup(inner_srv.shutdown)
+        self.addCleanup(psrv.server_close)
+        self.addCleanup(psrv.shutdown)
+
+        chrome_bin = _find_chrome()
+        cdp = t145.Cdp145(chrome_bin, 1440, 900)
+        self.addCleanup(cdp.close)
+        base = "http://127.0.0.1:%d" % px_port
+        cdp.call("Emulation.setDeviceMetricsOverride", width=1440, height=900, deviceScaleFactor=1, mobile=False)
+        cdp.call("Page.enable")
+        cdp.call("Page.addScriptToEvaluateOnNewDocument", source="""
+          window.__saJsErrors = [];
+          window.addEventListener('error', (ev) => {
+            window.__saJsErrors.push('error: ' + (ev.message || (ev.error && ev.error.stack) || String(ev)));
+          });
+          window.addEventListener('unhandledrejection', (ev) => {
+            const r = ev.reason;
+            window.__saJsErrors.push('rejection: ' + (r && r.stack ? r.stack : String(r)));
+          });
+        """)
+        cdp.call("Page.bringToFront")
+        cdp.call("Browser.grantPermissions", origin=base, permissions=["clipboardReadWrite", "clipboardSanitizedWrite"])
+        cdp.call("Browser.setPermission", origin=base, permission={"name": "clipboard-write"}, setting="granted")
+
+        # (1) Wall detail card (wall-share.js:299 SAWallShare.open -> Share to Teams + Close)
+        cdp.go(base + "/portal/wall?style=cockpit")
+        cdp.wait_js("!!document.querySelector('[data-d^=\"c:\"]')")
+        _cdp_click(cdp, '[data-d^="c:"]')
+        cdp.wait_js("!!document.querySelector('.dsc [data-share]')")
+        _cdp_click(cdp, ".dsc [data-share]")
+        cdp.wait_js("!!document.querySelector('.dsc .share .share-teams')")
+        wall_panel = cdp.js("""(() => {
+          const sh = document.querySelector('.dsc .share');
+          const btns = sh ? [...sh.querySelectorAll('.btns button')].map(b => b.textContent.trim()) : [];
+          return {
+            errors: window.__saJsErrors,
+            hasImg: !!(sh && sh.querySelector('img.shi') && sh.querySelector('img.shi').src.startsWith('data:image/png')),
+            btns,
+          };
+        })()""")
+        self.assertEqual(wall_panel["errors"], [], wall_panel)
+        self.assertTrue(wall_panel["hasImg"], wall_panel)
+        self.assertIn("Share to Teams", wall_panel["btns"], wall_panel)
+        self.assertIn("Close", wall_panel["btns"], wall_panel)
+        cdp.js("navigator.clipboard.writeText('PREVIOUS_CLIPBOARD_SENTINEL')")
+        _cdp_click(cdp, ".dsc .share .share-teams")
+        cdp.wait_js("document.querySelector('.dsc .share .share-teams .t').textContent === 'Copied'")
+        wall_clip = cdp.js(_read_clipboard_js())
+        self.assertEqual(wall_clip[0].get("pngHeader"), [137, 80, 78, 71, 13, 10, 26, 10], wall_clip)
+        self.assertIn("Wall:", wall_clip[0].get("plain", ""), wall_clip)
+        cdp.js("""(() => {
+          const cb = [...document.querySelectorAll('.dsc .share .btns button')].find(b => b.textContent.trim() === 'Close');
+          if (cb) cb.click();
+        })()""")
+        cdp.wait_js("!document.querySelector('.dsc .share')")
+        self.assertEqual(cdp.js("window.__saJsErrors"), [])
+
+        # (2) ANCC card: Report nodes down modal (wall-fleet.js nodesPanel -> actions) + Ops monitor card
+        cdp.go(base + "/portal/wall?style=cockpit")
+        cdp.wait_js("!!document.getElementById('report-down-btn')")
+        _cdp_click(cdp, "#report-down-btn")
+        cdp.wait_js("!!document.querySelector('.fl-share .share-teams, .ancc-modal .share-teams')")
+        cdp.js("navigator.clipboard.writeText('PREVIOUS_CLIPBOARD_SENTINEL')")
+        _cdp_click(cdp, ".fl-share .share-teams, .ancc-modal .share-teams")
+        cdp.wait_js("(() => { const b = document.querySelector('.fl-share .share-teams .t, .ancc-modal .share-teams .t'); return b && b.textContent === 'Copied'; })()")
+        ancc_clip = cdp.js(_read_clipboard_js())
+        self.assertEqual(ancc_clip[0].get("pngHeader"), [137, 80, 78, 71, 13, 10, 26, 10], ancc_clip)
+        self.assertEqual(cdp.js("window.__saJsErrors"), [])
+
+        # Also open an ANCC Teams card modal (card:esxi via SAWallCards.renderModal) and share
+        cdp.go(base + "/portal/wall?area=vmware&open=card%3Aesxi")
+        cdp.wait_js("!!document.querySelector('.wc-modal .share-teams')")
+        cdp.js("navigator.clipboard.writeText('PREVIOUS_CLIPBOARD_SENTINEL')")
+        _cdp_click(cdp, ".wc-modal .share-teams")
+        cdp.wait_js("document.querySelector('.wc-modal .share-teams .t').textContent === 'Copied'")
+        card_clip = cdp.js(_read_clipboard_js())
+        self.assertEqual(card_clip[0].get("pngHeader"), [137, 80, 78, 71, 13, 10, 26, 10], card_clip)
+        self.assertIn("sita01-esx", card_clip[0].get("plain", ""), card_clip)
+        self.assertEqual(cdp.js("window.__saJsErrors"), [])
+
+        # (3) Report row (server-view report per-row Share to Teams)
+        cdp.go(base + "/portal/reports/linux/servers.html")
+        cdp.wait_js("!!document.querySelector('td.srv-copy-td .share-teams')")
+        cdp.js("navigator.clipboard.writeText('PREVIOUS_CLIPBOARD_SENTINEL')")
+        _cdp_click(cdp, "td.srv-copy-td .share-teams")
+        cdp.wait_js("(() => { const t = document.querySelector('td.srv-copy-td .share-teams .t'); return (window.__saJsErrors && window.__saJsErrors.length) || (t && t.textContent !== 'Share to Teams' && t.textContent !== 'Copying\\u2026'); })()")
+        row_st = cdp.js("""(() => ({
+          errors: window.__saJsErrors,
+          lbl: document.querySelector('td.srv-copy-td .share-teams .t')?.textContent,
+          bar: document.querySelector('.scopy-bar .st')?.textContent
+        }))()""")
+        self.assertEqual(row_st["errors"], [], row_st)
+        self.assertEqual(row_st["lbl"], "Copied", row_st)
+        row_clip = cdp.js(_read_clipboard_js())
+        self.assertEqual(row_clip[0].get("pngHeader"), [137, 80, 78, 71, 13, 10, 26, 10], row_clip)
+        self.assertIn("srv01.corp.example.mil", row_clip[0].get("plain", ""), row_clip)
+        self.assertEqual(cdp.js("window.__saJsErrors"), [])
+
+        # (4) Operations page (/portal/esxi toolbar + row Share to Teams)
+        cdp.go(base + "/portal/esxi")
+        cdp.wait_js("!!document.querySelector('.share-teams[data-scope=\"all\"]')")
+        cdp.js("navigator.clipboard.writeText('PREVIOUS_CLIPBOARD_SENTINEL')")
+        _cdp_click(cdp, '.share-teams[data-scope="all"]')
+        cdp.wait_js("document.querySelector('.share-teams[data-scope=\"all\"] .t').textContent === 'Copied'")
+        ops_clip = cdp.js(_read_clipboard_js())
+        self.assertEqual(ops_clip[0].get("pngHeader"), [137, 80, 78, 71, 13, 10, 26, 10], ops_clip)
+        self.assertIn("sita01-esx", ops_clip[0].get("plain", ""), ops_clip)
+        self.assertEqual(cdp.js("window.__saJsErrors"), [])
 
 
 class DocAndErrorCodeConsistencyTests(unittest.TestCase):

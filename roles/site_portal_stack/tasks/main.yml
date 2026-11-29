@@ -1283,11 +1283,16 @@
       PORTAL_AD_GROUPS_SECONDS: "{{ portal_ad_groups_seconds | string }}"
       PORTAL_LDAP_SERVERS: "{{ _portal_ldap_servers | to_json }}"
       PORTAL_LDAP_DOMAIN: "{{ portal_ldap_domain | default('', true) | trim }}"
-      PORTAL_LDAP_BASE: "{{ portal_ldap_base | default('', true) | trim }}"
+      PORTAL_LDAP_BASE: "{{ (portal_ldap_base | map('string') | map('trim') | reject('equalto', '') | list) if (portal_ldap_base is sequence and portal_ldap_base is not string) else (portal_ldap_base | default('', true) | string | trim) }}"
+      PORTAL_LDAP_USER_BASE: "{{ (portal_ldap_user_base | map('string') | map('trim') | reject('equalto', '') | list) if (portal_ldap_user_base is sequence and portal_ldap_user_base is not string) else (portal_ldap_user_base | default('', true) | string | trim) }}"
+      PORTAL_LDAP_GROUP_BASE: "{{ (portal_ldap_group_base | map('string') | map('trim') | reject('equalto', '') | list) if (portal_ldap_group_base is sequence and portal_ldap_group_base is not string) else (portal_ldap_group_base | default('', true) | string | trim) }}"
       PORTAL_LDAP_STARTTLS: "{{ '1' if portal_ldap_starttls | bool else '0' }}"
+      PORTAL_LDAP_GLOBAL_CATALOG: "{{ '1' if portal_ldap_global_catalog | default(false) | bool else '0' }}"
       PORTAL_LDAP_VERIFY: "{{ '1' if portal_ldap_validate_certs | bool else '0' }}"
       PORTAL_LDAP_LDAPS_PORT: "{{ portal_ldap_ports.ldaps | default(636) | string }}"
       PORTAL_LDAP_PORT: "{{ portal_ldap_ports.ldap | default(389) | string }}"
+      PORTAL_LDAP_GC_LDAPS_PORT: "{{ portal_ldap_ports.gc_ldaps | default(3269) | string }}"
+      PORTAL_LDAP_GC_PORT: "{{ portal_ldap_ports.gc_ldap | default(3268) | string }}"
       PORTAL_LDAP_TIMEOUT: "{{ portal_ldap_timeout | string }}"
       PORTAL_LAUNCHES_PER_HOUR: "{{ portal_launches_per_hour | string }}"
       PORTAL_JOB_OUTPUT_EMOJI: "{{ portal_job_output_emoji | bool | string }}"
@@ -1779,12 +1784,31 @@
               | map(attribute='value')) | map('join', ' - ') | join('; ')) ~ '.'] if _acts else ['No action is listed.'])
          + ([_portal_access_warning] if _portal_access_warning else []) + [_wall_line] + ([_card_line] if _portal_ldap_on | bool else []) }}
     _acts: "{{ _portal_aap.actions | default({}) }}"
-    # 1.133.0 (Codex #7, #8): where a card's account is looked up, and what the bind account must be able to read
+    # 1.133.0 / 1.145.0: where a card's account and groups are looked up, and what the bind account must be able to read
+    _legacy_bases: >-
+      {{ (portal_ldap_base | map('string') | map('trim') | reject('equalto', '') | list)
+         if (portal_ldap_base is sequence and portal_ldap_base is not string)
+         else ([portal_ldap_base | string | trim] if (portal_ldap_base | default('', true) | string | trim | length > 0) else []) }}
+    _user_bases_raw: >-
+      {{ (portal_ldap_user_base | map('string') | map('trim') | reject('equalto', '') | list)
+         if (portal_ldap_user_base is sequence and portal_ldap_user_base is not string)
+         else ([portal_ldap_user_base | string | trim] if (portal_ldap_user_base | default('', true) | string | trim | length > 0) else []) }}
+    _group_bases_raw: >-
+      {{ (portal_ldap_group_base | map('string') | map('trim') | reject('equalto', '') | list)
+         if (portal_ldap_group_base is sequence and portal_ldap_group_base is not string)
+         else ([portal_ldap_group_base | string | trim] if (portal_ldap_group_base | default('', true) | string | trim | length > 0) else []) }}
+    _card_bases: "{{ _user_bases_raw }}"
+    _group_bases: "{{ _group_bases_raw if (_group_bases_raw | length > 0) else _legacy_bases }}"
+    _default_root_label: >-
+      {{ ((portal_ldap_domain | default('', true) | trim | length > 0)
+          | ternary((portal_ldap_domain | trim).strip('.').split('.') | map('regex_replace', '^', 'DC=') | join(','), 'the answering DC''s domain root')
+          ~ ' (the DC''s defaultNamingContext first)') }}
     _card_line: >-
       {{ 'AD card lookups: the forms ' ~ (_portal_ad_card_matches | map(attribute='match') | join(', ') or 'none (no card is matched in AD)')
-         ~ '; searched under ' ~ ((portal_ldap_domain | default('', true) | trim | length > 0)
-            | ternary((portal_ldap_domain | trim).strip('.').split('.') | map('regex_replace', '^', 'DC=') | join(','), 'the answering DC''s domain root'))
-         ~ ' (the DC''s defaultNamingContext first). One domain only; the LDAP Bind Account must be able to read every user object in it.' }}
+         ~ '; users searched under ' ~ ((_card_bases | join('; ')) if (_card_bases | length > 0) else _default_root_label)
+         ~ '; groups searched under ' ~ ((_group_bases | join('; ')) if (_group_bases | length > 0) else _default_root_label)
+         ~ (' via Global Catalog (3269/3268)' if (portal_ldap_global_catalog | default(false) | bool) else '')
+         ~ '. One domain only; the LDAP Bind Account must be able to read every user object in it.' }}
     # 1.131.0: the wall's on/off and why, and how many network-map places the Map uses (no secret: only whether one is set)
     _wall_line: >-
       {{ {'wall': portal_wall | bool, 'vc_on': _portal_wall_vc | bool, 'vc_mode': portal_wall_vcenter | string,

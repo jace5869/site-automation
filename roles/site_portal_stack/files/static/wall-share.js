@@ -266,7 +266,11 @@
       catch (e) { wp = Promise.reject(e); }
       setFb("info", "Copying\u2026", "Writing picture card and text\u2026");
       return wp.then(
-        function () { setFb("good", "Copied", "Copied picture card and text. Press Ctrl+V in Teams."); finish(); },
+        function () {
+          showManual("good", "Copied picture card and text. Press Ctrl+V in Teams. If Teams pastes only one, use Save picture or Select text below.", false);
+          setFb("good", "Copied", "Copied picture card and text. Press Ctrl+V in Teams.");
+          finish();
+        },
         function (e) {
           selectMsg();
           var rsn = blocked(e) ? "Clipboard access denied by the browser. Allow clipboard access and retry." : ((e && e.message) ? String(e.message) : "Clipboard write failed.");
@@ -296,7 +300,8 @@
         if (!done) shareBtn.disabled = true;
       });
     }
-    var close = b("Close", "", function () { panel.parentNode.removeChild(panel); if (onClose) onClose(); }, "Back to the detail card (drawn again from the latest read)");
+    var close = el("button", "", ["Close"], {type: "button", title: "Back to the detail card (drawn again from the latest read)"});
+    close.addEventListener("click", function () { if (panel.parentNode) panel.parentNode.removeChild(panel); if (onClose) onClose(); });
     var panel = el("section", "share", [
       el("h3", "", ["Share to Teams", el("small", "", [" " + a.title + " · " + a.area])]),
       el("div", "shg", [

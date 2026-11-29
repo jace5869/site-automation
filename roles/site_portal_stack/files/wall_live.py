@@ -341,17 +341,21 @@ class VcenterSource(object):
                 raise RuntimeError("vCenter's answer to the login had no %s" % ("session key" if not key else "session cookie" if not self.cookie else "LoginResponse"))
             self.logins += 1
             self.login_ok = True
+            self.login_sent = False                                # Login succeeded: non-auth view/read faults stay per-source
         self.session_key = key                                     # this session's key (vCenter's Sessions list shows it)
         try:
             self._make_view()
             if not self.view:
                 raise RuntimeError("vCenter made no inventory view for the new session")
         except Exception as e:
-            self._drop()                                           # never a session left behind (and no new login a minute later)
+            if isinstance(e, AuthError):
+                self._drop()
+                raise
             if isinstance(e, SoapFault) and (e.kind in ("NoPermission", "NotAuthenticated") or self._gone(e)):
+                self._drop()                                       # never a session left behind on an auth refusal
                 raise AuthError("vCenter refused the new session at once (%s) - logins stopped" % (e.kind or "NotAuthenticated"))
+            self.view = ""                                         # keep the good session cookie so the next cycle retries only _make_view (no re-login loop)
             raise
-        self.login_sent = False                                    # session established: later read faults never stop all logins
 
     def _drop(self):
         """forget the session - no Logout (1.130.0: after any failure nothing more is sent; vCenter ends an idle session itself)"""
@@ -485,10 +489,14 @@ class VcenterSource(object):
         with self.lock:
             self.login_sent = self.login_ok = False
             fresh = False
-            if not self.cookie or not self.view:
+            if not self.cookie:
                 self._login()
                 fresh = True
             try:
+                if not self.view:
+                    self._make_view()
+                    if not self.view:
+                        raise RuntimeError("vCenter made no inventory view for the session")
                 objs = self._retrieve()
             except SoapFault as e:
                 err = e

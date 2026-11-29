@@ -166,7 +166,8 @@ def valid_coord(lat, lon):
 
 
 def parse_site_map_coords(raw):
-    """1.141.1: parse and validate portal_site_map_coords ({site_name: [lat, lon]}).
+    """1.141.1 / 1.145.0: parse and validate portal_site_map_coords
+    ({site_name: [lat, lon]} or {site_name: {lat: x, lon: y}} / {latitude: x, longitude: y}).
     - Matches site names case-insensitively (keyed by casefolded trimmed site name).
     - Validates every coordinate pair with valid_coord(); bad entries are ignored with a plain warning, never a crash.
     Returns (valid_by_cf, warnings) where valid_by_cf maps cf -> {'name': original_name, 'coord': (lat, lon)}."""
@@ -183,7 +184,7 @@ def parse_site_map_coords(raw):
         if raw is None:
             return {}, []
     if not isinstance(raw, dict):
-        return {}, ["portal_site_map_coords must be a mapping of site name to [lat, lon]; overrides ignored."]
+        return {}, ["portal_site_map_coords must be a mapping of site name to [lat, lon] or {lat, lon}; overrides ignored."]
     valid = {}
     seen_cf = {}
     warnings = []
@@ -200,10 +201,25 @@ def parse_site_map_coords(raw):
             )
             continue
         seen_cf[cf] = name
-        if not isinstance(val, (list, tuple)) or len(val) != 2:
-            warnings.append("portal_site_map_coords['%s'] ignored: expected [lat, lon]." % name)
+        if isinstance(val, (list, tuple)) and len(val) == 2:
+            lat_raw, lon_raw = val[0], val[1]
+        elif isinstance(val, dict):
+            # 1.145.0: accept {lat: x, lon: y} and {latitude: x, longitude: y} (case-insensitive keys)
+            low = {str(k).strip().lower(): v for k, v in val.items() if k is not None}
+            lat_key = "lat" if "lat" in low else ("latitude" if "latitude" in low else None)
+            lon_key = "lon" if "lon" in low else ("longitude" if "longitude" in low else None)
+            if lat_key is None or lon_key is None:
+                warnings.append(
+                    "portal_site_map_coords['%s'] ignored: expected [lat, lon] or {lat: x, lon: y} / {latitude: x, longitude: y}." % name
+                )
+                continue
+            lat_raw, lon_raw = low[lat_key], low[lon_key]
+        else:
+            warnings.append(
+                "portal_site_map_coords['%s'] ignored: expected [lat, lon] or {lat: x, lon: y} / {latitude: x, longitude: y}." % name
+            )
             continue
-        ok, coord, why = valid_coord(val[0], val[1])
+        ok, coord, why = valid_coord(lat_raw, lon_raw)
         if not ok:
             warnings.append("portal_site_map_coords['%s'] ignored: %s." % (name, why))
             continue

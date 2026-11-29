@@ -129,7 +129,8 @@ class SiteMapCoordsModelTests(unittest.TestCase):
             "BAD_LON": [10.0, -181.0],          # lon out of range
             "BAD_BOOL": [True, 10.0],           # bool rejected by valid_coord
             "BAD_NAN": [float("nan"), 10.0],    # NaN rejected by valid_coord
-            "BAD_DICT": {"lat": 39.4, "lon": -93.2},
+            "BAD_DICT": {"x": 39.4, "y": -93.2},        # dict without lat/lon keys
+            "BAD_DICT_HALF": {"lat": 39.4},             # dict missing lon/longitude
             "BAD_NONE": None,
             "": [39.4, -93.2],                  # blank site name
         }
@@ -152,8 +153,8 @@ class SiteMapCoordsModelTests(unittest.TestCase):
         joined = "\n".join(sm["warnings"])
         self.assertEqual(len(sm["warnings"]), len(bad_map))
         for needle in ("SITEA", "out of valid range", "SITEB", "Null Island", "SITEC",
-                       "SITED", "expected [lat, lon]", "BAD_LEN", "BAD_LON", "BAD_BOOL",
-                       "BAD_NAN", "BAD_DICT", "BAD_NONE", "blank site name"):
+                       "SITED", "expected [lat, lon] or {lat: x, lon: y}", "BAD_LEN", "BAD_LON",
+                       "BAD_BOOL", "BAD_NAN", "BAD_DICT", "BAD_DICT_HALF", "BAD_NONE", "blank site name"):
             self.assertIn(needle, joined)
 
         # Malformed top-level values (bad JSON string, list, int) never crash and warn
@@ -162,6 +163,53 @@ class SiteMapCoordsModelTests(unittest.TestCase):
                                       site_map_coords=bad_top)
             self.assertTrue(sm_bad["warnings"], bad_top)
             self.assertEqual(len(sm_bad["sites"]), 4)
+
+    def test_dict_coord_forms_lat_lon_and_latitude_longitude(self):
+        """1.145.0: portal_site_map_coords accepts [lat, lon], {lat, lon}, and {latitude, longitude};
+        expected-form warning appears only when neither form fits."""
+        snap = sample_swis(NOW)
+        sm = wh.build_sitemap(
+            snap, {"state": "ok", "asof": NOW - 10}, {}, wh.HealthTracker(), NOW,
+            site_map_coords={
+                "SITEA": {"lat": 39.4, "lon": -93.2},
+                "SITEB": {"latitude": 51.5074, "longitude": -0.1278},
+                "SITEC": {"Lat": 34.9, "Lon": -112.8},
+                "SITED": [41.88, -87.63],
+            },
+        )
+        by = {s["name"]: s for s in sm["sites"]}
+        self.assertEqual((by["SITEA"]["lat"], by["SITEA"]["lon"]), (39.4, -93.2))
+        self.assertEqual(by["SITEA"]["coord_source_kind"], "settings")
+        self.assertEqual((by["SITEB"]["lat"], by["SITEB"]["lon"]), (51.5074, -0.1278))
+        self.assertEqual(by["SITEB"]["coord_source_kind"], "settings")
+        self.assertEqual((by["SITEC"]["lat"], by["SITEC"]["lon"]), (34.9, -112.8))
+        self.assertEqual(by["SITEC"]["coord_source_kind"], "settings")
+        self.assertEqual((by["SITED"]["lat"], by["SITED"]["lon"]), (41.88, -87.63))
+        self.assertEqual(by["SITED"]["coord_source_kind"], "settings")
+        self.assertEqual(sm["warnings"], [])
+        self.assertEqual(sm["unknown_coord_sites"], [])
+
+        # Invalid numeric values inside {lat, lon} / {latitude, longitude} report valid_coord reason,
+        # NOT the expected-form warning; malformed dicts report expected-form warning.
+        _, warns = wh.parse_site_map_coords({
+            "OUT_OF_RANGE": {"lat": 95.0, "lon": 10.0},
+            "NULL_ISLAND": {"latitude": 0, "longitude": 0},
+            "NON_NUM": {"lat": "north", "lon": -77.0},
+            "BOOL_VAL": {"lat": True, "lon": 10.0},
+            "NO_KEYS": {"x": 1, "y": 2},
+            "ONLY_LAT": {"latitude": 39.4},
+        })
+        by_w = {w.split("'")[1]: w for w in warns}
+        self.assertIn("out of valid range", by_w["OUT_OF_RANGE"])
+        self.assertNotIn("expected [lat, lon]", by_w["OUT_OF_RANGE"])
+        self.assertIn("Null Island", by_w["NULL_ISLAND"])
+        self.assertNotIn("expected [lat, lon]", by_w["NULL_ISLAND"])
+        self.assertIn("no latitude/longitude", by_w["NON_NUM"])
+        self.assertNotIn("expected [lat, lon]", by_w["NON_NUM"])
+        self.assertIn("no latitude/longitude", by_w["BOOL_VAL"])
+        self.assertNotIn("expected [lat, lon]", by_w["BOOL_VAL"])
+        self.assertIn("expected [lat, lon] or {lat: x, lon: y} / {latitude: x, longitude: y}", by_w["NO_KEYS"])
+        self.assertIn("expected [lat, lon] or {lat: x, lon: y} / {latitude: x, longitude: y}", by_w["ONLY_LAT"])
 
     def test_unknown_site_in_setting_reported(self):
         snap = sample_swis(NOW)
@@ -213,8 +261,13 @@ class EnvAndDeployWiringTests(unittest.TestCase):
         self.assertEqual(c_list.site_map_coords, {})
         self.assertTrue(any("mapping" in w for w in c_list.site_map_coords_warnings))
 
-        # End-to-end through HealthBoard.answer_sitemap()
-        hb = wh.HealthBoard(c_json, None)
+        # End-to-end through HealthBoard.answer_sitemap() with both [lat, lon] and {lat, lon} / {latitude, longitude}
+        c_mix = self.cfg(PORTAL_SITE_MAP_COORDS=json.dumps({
+            "sitea": {"lat": 39.4, "lon": -93.2},
+            "SITEC": {"latitude": 34.9, "longitude": -112.8},
+            "SITEZ": [35.0, -80.0],
+        }))
+        hb = wh.HealthBoard(c_mix, None)
         hb.swis_snap = sample_swis(NOW)
         hb.swis_meta = {"state": "ok", "asof": NOW - 10, "why": ""}
         code, body, etag = hb.answer_sitemap(now=NOW)
@@ -224,6 +277,8 @@ class EnvAndDeployWiringTests(unittest.TestCase):
         by = {s["name"]: s for s in doc["sites"]}
         self.assertEqual((by["SITEA"]["lat"], by["SITEA"]["lon"]), (39.4, -93.2))
         self.assertEqual(by["SITEA"]["coord_source_kind"], "settings")
+        self.assertEqual((by["SITEC"]["lat"], by["SITEC"]["lon"]), (34.9, -112.8))
+        self.assertEqual(by["SITEC"]["coord_source_kind"], "settings")
         self.assertEqual(doc["unknown_coord_sites"], ["SITEZ"])
         self.assertTrue(any("SITEZ" in w for w in doc["warnings"]))
 
