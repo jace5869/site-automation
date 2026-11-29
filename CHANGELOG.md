@@ -11,9 +11,22 @@
 - **Unified Share to Teams & synchronous Promise-blob clipboard fix (`portal.js`, `portal.css.in`, `site_report.js`, `report_*.html.j2`, `wall-*.js`, `ad-page.js`, `netapp-page.js`, `esxi-page.js`, `site-map.js`):**
   - **Root cause & fix for stale previous clipboard on paste:** Starting `navigator.clipboard.write([new ClipboardItem({'image/png': pngPromise, 'text/html': ..., 'text/plain': ...})])` synchronously inside the click handler with Promise-valued blobs (never `await`-ing canvas `toBlob` before `write`), encoding via async `canvas.toBlob`, keeping the button at `Copying…` until the write promise settles, and showing `Copied` only on resolve or explicit failure reasons (`Text only` / `Copy failed`) with automatic `.copy-fb` (**Save picture** + **Select text**) fallbacks.
   - **One `'Share to Teams'` control everywhere:** Standardized report sections, server rows, bulk shown/selected toolbars, ANCC wall/cards/site-map, and Operations AD/NetApp/ESXi/health pages onto a single `.share-teams` **Share to Teams** action sending picture card + rich/plain text together; removed split `Copy text` / `Copy picture` / `Copy both` / `Save PNG` menu variants while keeping plain **`Copy`** on raw command/code blocks.
-- **Error-code & documentation alignment (`ops_match.py`, `site_portal.py`, `scripts/airgap-kit-load.sh`, `roles/site_portal_stack/defaults/main.yml`, `docs/SITE_PORTAL.md`, `docs/VARIABLES_REFERENCE.md`):**
+- **Error-code, Way A re-run & documentation alignment (`ops_match.py`, `site_portal.py`, `site_portal_nginx.py`, `scripts/airgap-kit-load.sh`, `roles/site_portal_stack/defaults/main.yml`, `docs/SITE_PORTAL.md`, `docs/VARIABLES_REFERENCE.md`):**
   - Added troubleshooting sections `SA-ANCC-01..02` and `SA-OPS-01..02`, wired `SA-KIT-04` for no-tarball load failure, removed dead `SA-OPS-03..04`, added `See docs/SITE_PORTAL.md#...` links to error messages, clarified that `portal_admins`/`portal_admin_groups` open Admin/view only and running actions requires `portal_runners`/`portal_run_groups`, and removed stale `relay` look/wall-style references from `docs/SITE_PORTAL.md`.
-  - Added `tests/test_portal_145.py` and `tests/test_copy_share_145.py`, updated copy/wall/look tests, and marked version `1.145.0`.
+  - Fixed Way A re-run `SA-PORTAL-17` false conflict when `nginx -T` dumps our own managed `site-portal.inc` outside the `BEGIN`/`END` markers, and added `tests/test_portal_145.py`, `tests/test_copy_share_145.py`, and regression coverage in `tests/test_portal_hotfix_1441.py`.
+
+## 1.144.1 — 2026-11-29
+
+### Site Portal — Preflight & Existing-Nginx Hotfix (1.144.1)
+- **Non-blocking unused-way classification & existing `/portal/` preservation (`plugins/filter/site_portal_check_filters.py`, `roles/site_portal_stack/tasks/check_before.yml`, `deploy_proxy.yml`, `check_after.yml`, `report.yml`, `templates/deploy-check.html.j2`):**
+  - Added `portal_classify_checks`: checks belonging only to an unselected proxy way become `info` and never block (`SA-PORTAL-04`, `20`–`24` block only when Way B is selected or chosen as fallback; `SA-PORTAL-15`, `16` block only when Way A is forced).
+  - Existing working hand-made `/portal/` locations are preserved (`existing /portal/ kept`, nginx untouched, no hard stop, no duplicate hand-paste prompt), updating the portal container/config normally with `WARNINGS (n)` rendered cleanly in job output and `deploy-check.html`.
+- **Full nginx include/dump parsing (`roles/site_portal_stack/library/site_portal_nginx.py`):**
+  - `SA-PORTAL-15` expands `include` files (via container mount mappings and `nginx -T` fallback), inspects `http {}`-level mTLS directives and the `server {}` block serving `portal_path` (including non-443 SSL ports), and warns instead of blocking when mTLS cannot be confirmed statically.
+- **Controller-relative & host-deployed logo check (`plugins/filter/site_portal_check_filters.py`, `roles/site_portal_stack/library/site_portal_preflight.py`, `tasks/main.yml`):**
+  - Added `portal_check_logo_src` resolving relative `portal_logo_src` across `playbook_dir`, `role_path/files`, and repo root (`files/`), and updated `SA-PORTAL-11` to accept an already-deployed valid `portal_logo` on the host.
+- **Lockout-safe LDAPS probe without `ldap3` in EE (`roles/site_portal_stack/library/site_portal_ldap_check.py`):**
+  - `SA-PORTAL-28` probes inside the running `site-portal-app` container (stdin JSON only) when active, otherwise uses `site_ldap` or a pure-stdlib RFC 4511 LDAPv3 over LDAPS/StartTLS client (with `dig`/`host` SRV fallback); when LDAPS cannot be tested from the preflight host, it warns with the reason instead of blocking (actual bind refusals remain lockout-safe single-attempt `fail`).
 
 ## 1.144.0 — 2026-11-28
 

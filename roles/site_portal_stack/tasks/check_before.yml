@@ -30,9 +30,13 @@
   changed_when: false
   check_mode: false
 
-- name: Before | resolve effective network for inspection
+- name: Before | resolve effective network and logo source for inspection
   ansible.builtin.set_fact:
     _portal_inspect_net: "{{ portal_network }}"
+    _portal_logo_ctrl: "{{ portal_logo_src | portal_check_logo_src(playbook_dir, role_path) }}"
+    _portal_logo_dest_pre: >-
+      {{ portal_logo if (portal_logo | default('') | string | trim | length > 0) else
+         ((portal_config_dir ~ '/logo' ~ (portal_logo_src | splitext)[1]) if (portal_logo_src | default('') | string | trim | length > 0) else '') }}
 
 - name: Before | run host and AAP preflight checks
   site_portal_preflight:
@@ -47,7 +51,11 @@
     trust_host_cas: "{{ portal_trust_host_cas | bool }}"
     reports_dir: "{{ portal_reports_dir }}"
     reports_mount: "{{ portal_reports_mount }}"
-    logo_path: "{{ portal_logo_src }}"
+    logo_path: "{{ _portal_logo_ctrl.path if (_portal_logo_ctrl.found | default(false) | bool) else portal_logo_src }}"
+    logo_dest_path: "{{ _portal_logo_dest_pre }}"
+    logo_src_valid: "{{ _portal_logo_ctrl.valid | default(false) | bool }}"
+    logo_src_observed: "{{ _portal_logo_ctrl.observed | default('') }}"
+    logo_src_error: "{{ _portal_logo_ctrl.error | default('') }}"
     portal_network: "{{ _portal_inspect_net }}"
     portal_port: "{{ portal_port | int }}"
     aap_url: "{{ portal_aap_url }}"
@@ -232,9 +240,12 @@
     password: "{{ _portal_ldap_pw_pre }}"
     starttls: "{{ portal_ldap_starttls | bool }}"
     validate_certs: "{{ portal_ldap_validate_certs | bool }}"
+    ca_file: "{{ portal_after_check_ca }}"
     ports: "{{ portal_ldap_ports }}"
     timeout: "{{ portal_ldap_timeout | int }}"
     live_probe: "{{ portal_ldap_check_live | bool }}"
+    app_container: site-portal-app
+    config_dir: "{{ portal_config_dir }}"
   register: _portal_ldap_mod
   changed_when: false
   check_mode: false
@@ -284,7 +295,10 @@
     _portal_img_nginx_ok: "{{ (_portal_preflight_mod.checks | selectattr('code', 'equalto', 'SA-PORTAL-04') | map(attribute='status') | first | default('skip')) == 'pass' }}"
     _portal_port_free_ok: "{{ (_portal_preflight_mod.checks | selectattr('code', 'equalto', 'SA-PORTAL-24') | map(attribute='status') | first | default('skip')) == 'pass' }}"
     _portal_net_ok: "{{ (_portal_preflight_mod.checks | selectattr('code', 'equalto', 'SA-PORTAL-12') | map(attribute='status') | first | default('fail')) == 'pass' and (_portal_preflight_mod.checks | selectattr('code', 'equalto', 'SA-PORTAL-13') | map(attribute='status') | first | default('fail')) == 'pass' }}"
-    _portal_core_blocking_fails: "{{ _portal_before_checks | selectattr('status', 'equalto', 'fail') | selectattr('blocking', 'equalto', true) | map(attribute='code') | list }}"
+    _portal_way_b_gate_fails: >-
+      {{ ((_portal_preflight_mod.checks | default([])) + (_portal_tls_mod.checks | default([])))
+         | selectattr('code', 'in', ['SA-PORTAL-04', 'SA-PORTAL-20', 'SA-PORTAL-21', 'SA-PORTAL-22', 'SA-PORTAL-23', 'SA-PORTAL-24'])
+         | selectattr('status', 'equalto', 'fail') | list }}
 
 - name: Before | resolve 3-way proxy decision
   ansible.builtin.set_fact:
@@ -298,21 +312,34 @@
              'way_a_failed': _portal_nginx_inspect.checks | default([]) | selectattr('status', 'equalto', 'fail') | map(attribute='code') | list,
              'way_a_reason': (_portal_nginx_inspect.checks | default([]) | selectattr('status', 'equalto', 'fail') | map(attribute='what') | first | default('Way A gate failed')),
              'way_b_ok': (_portal_way_b_tls_ok | bool) and (_portal_img_nginx_ok | bool) and (_portal_port_free_ok | bool),
-             'way_b_failed': (_portal_tls_mod.checks | default([]) | selectattr('status', 'equalto', 'fail') | map(attribute='code') | list),
-             'way_b_reason': (_portal_tls_mod.checks | default([]) | selectattr('status', 'equalto', 'fail') | map(attribute='what') | first | default('Way B certs/image/port not ready')),
+             'way_b_failed': (_portal_way_b_gate_fails | map(attribute='code') | list),
+             'way_b_reason': (_portal_way_b_gate_fails | map(attribute='what') | first | default('Way B certs/image/port not ready')),
              'way_c_ok': (_portal_net_ok | bool),
              'way_c_failed': ([] if (_portal_net_ok | bool) else ['SA-PORTAL-12']),
              'way_c_reason': 'portal_network missing or DNS disabled'
            }) }}
 
+- name: Before | classify checks by selected proxy way
+  ansible.builtin.set_fact:
+    _portal_before_checks: >-
+      {{ _portal_before_checks | portal_classify_checks({
+           'mode': portal_proxy_mode,
+           'own_nginx': portal_own_nginx | bool,
+           'way': _portal_proxy_decision.way
+         }) }}
+
 - name: Before | finalize effective way and hard-stop guard
   ansible.builtin.set_fact:
+    _portal_core_blocking_fails: "{{ _portal_before_checks | selectattr('status', 'equalto', 'fail') | selectattr('blocking', 'equalto', true) | map(attribute='code') | list }}"
     _portal_effective_way: "{{ _portal_proxy_decision.way }}"
     _portal_effective_way_label: "{{ _portal_proxy_decision.label }}"
     _portal_use_own_nginx: "{{ _portal_proxy_decision.way == 'B' }}"
     _portal_net_name: "{{ 'site-portal' if _portal_proxy_decision.way == 'B' else portal_network }}"
     _portal_resolvers: "{{ _portal_preflight_mod.resolvers | default([]) }}"
-    _portal_hard_stop: "{{ (_portal_core_blocking_fails | length > 0) or (_portal_proxy_decision.way == 'none') }}"
+    _portal_logo_host_only: "{{ (not (_portal_logo_ctrl.found | default(false) | bool)) and (_portal_preflight_mod.used_host_logo | default(false) | bool) }}"
+    _portal_hard_stop: >-
+      {{ ((_portal_before_checks | selectattr('status', 'equalto', 'fail') | selectattr('blocking', 'equalto', true) | list | length) > 0)
+         or (_portal_proxy_decision.way == 'none') }}
     _portal_preflight_done: true
     _portal_fallback_used: false
     _portal_rollback_note: ""

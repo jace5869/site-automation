@@ -118,11 +118,12 @@ portal_public_url: https://stigman.example.mil/portal/
 ## true = an approver may approve or deny a run they started themselves
 # portal_allow_self_approval: false
 
-## 1.134.0: AD groups that may use the Admin page (/portal/admin): names, DOMAIN\Group or DNs. Both
-## admin lists empty = nobody.
+## 1.134.0: AD groups allowed to open the Admin page (/portal/admin) and view only; does NOT grant
+## run access (use portal_runners / portal_run_groups). Both admin lists empty = nobody.
 # portal_admin_groups: []
 
-## 1.134.0: card CNs that may use the Admin page, also while AD cannot be read
+## 1.134.0: card CNs allowed to open the Admin page (/portal/admin) and view only; does NOT grant
+## run access (use portal_runners / portal_run_groups).
 # portal_admins: []
 
 ## 1.132.0's setting, unset by default. Set: the one rule's attribute (userPrincipalName when left

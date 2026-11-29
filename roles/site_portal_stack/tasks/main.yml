@@ -552,6 +552,11 @@
       {%- set f = portal_logo_src | default('') | string | trim -%}
       {{ '' if not f else (f if f.startswith('/') else playbook_dir ~ '/' ~ (f[10:] if f.startswith('playbooks/') else f)) }}
 
+- name: Logo | apply resolved controller or host logo path from preflight
+  ansible.builtin.set_fact:
+    _portal_logo_src_path: "{{ _portal_logo_ctrl.path if (_portal_logo_ctrl.found | default(false) | bool) else '' }}"
+  when: _portal_logo_ctrl is defined and ((_portal_logo_ctrl.found | default(false) | bool) or (_portal_logo_host_only | default(false) | bool))
+
 - name: Logo | the source file is checked before anything is copied (size, first bytes)
   ansible.builtin.assert:
     that: (_portal_logo_src_path | site_portal_logo_check) == ''

@@ -584,6 +584,10 @@
 ## pages as before.
 # report_portal_url: ""
 
+## 1.145.0: optional shared portal URL (fallback when report_portal_url is empty for the "Site
+## portal" header link).
+# portal_url: ""
+
 ## 1.118.0: the "Site portal" link on the report website - the index's top bar and "All reports ·
 ## Site portal" on each page. auto: report_portal_url, else portal_path when the inventory sets it
 ## (the portal on the same server as the website: /portal/); an address (https://...) or a path

@@ -22,12 +22,16 @@
   --mono: ui-monospace, "Liberation Mono", "DejaVu Sans Mono", Consolas, Menlo, monospace;
   --bg: #0f1115; --card: #1b1e24; --bd: #2e3440; --ink: #e8ecf2; --muted: #9aa3b2;
   --ok-bg: rgba(62,134,53,.20); --ok-ink: #7ee2a8;
+  --warn-bg: rgba(240,171,0,.20); --warn-ink: #f7c966;
+  --info-bg: rgba(115,188,247,.16); --info-ink: #8bc1f7;
   --fail-bg: rgba(201,25,11,.22); --fail-ink: #f898a3;
   --skip-bg: rgba(154,163,178,.14); --skip-ink: #b0b8c5;
 }
 :root[data-page-theme="light"] {
   --bg: #f0f2f5; --card: #ffffff; --bd: #d2d6de; --ink: #15181e; --muted: #4f5866;
   --ok-bg: rgba(20,102,70,.10); --ok-ink: #146646;
+  --warn-bg: rgba(154,91,0,.12); --warn-ink: #8a5300;
+  --info-bg: rgba(0,102,204,.10); --info-ink: #0059b3;
   --fail-bg: rgba(164,37,58,.10); --fail-ink: #a4253a;
   --skip-bg: rgba(79,88,102,.10); --skip-ink: #4f5866;
 }
@@ -39,6 +43,8 @@ h2 { margin: 0 0 10px; font-size: 15px; }
 .meta { color: var(--muted); font-size: 12.5px; display: flex; flex-wrap: wrap; gap: 14px; }
 .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font: 700 11px/1.4 var(--sans); }
 .pass { background: var(--ok-bg); color: var(--ok-ink); }
+.warn { background: var(--warn-bg); color: var(--warn-ink); }
+.info { background: var(--info-bg); color: var(--info-ink); }
 .fail { background: var(--fail-bg); color: var(--fail-ink); }
 .skip { background: var(--skip-bg); color: var(--skip-ink); }
 pre { margin: 0; padding: 12px; background: #151515; color: #e2e5e9; border-radius: 4px; overflow-x: auto; font: 12.5px/1.45 var(--mono); }
@@ -75,7 +81,7 @@ code { font-family: var(--mono); font-size: 11.5px; }
           <td>{{ c.phase | upper }}</td>
           <td><span class="badge {{ c.status }}">{{ c.status | upper }}</span></td>
           <td>{{ (c.cause or c.observed) | e }}</td>
-          <td>{{ (c.fix if c.status == 'fail' else '-') | e }}</td>
+          <td>{{ (c.fix if c.status in ['fail', 'warn'] else '-') | e }}</td>
         </tr>
       {% endfor %}
       </tbody>

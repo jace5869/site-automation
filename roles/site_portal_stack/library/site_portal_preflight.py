@@ -22,6 +22,11 @@ options:
   reports_dir: {type: str, default: /srv/reports}
   reports_mount: {type: str, default: 'ro,z'}
   logo_path: {type: str, default: ''}
+  logo_dest_path: {type: str, default: ''}
+  logo_src_valid: {type: bool, default: false}
+  logo_src_observed: {type: str, default: ''}
+  logo_src_error: {type: str, default: ''}
+  logo_search_dirs: {type: list, elements: str, default: []}
   portal_network: {type: str, default: ''}
   portal_port: {type: int, default: 443}
   aap_url: {type: str, default: ''}
@@ -268,25 +273,30 @@ def _check_reports(reports_dir, reports_mount, se_mode):
                 "observed": (out.strip() if rc == 0 else "SELinux shared label ok")}
 
 
-def _check_logo(logo_path):
-    if not logo_path:
-        return {"code": "SA-PORTAL-11", "phase": "before", "status": "skip", "blocking": True,
-                "observed": "no portal_logo_src set (using badge)"}
-    if not os.path.isfile(logo_path):
+def _validate_logo_file(path, used_host_logo=False, observed_prefix=""):
+    try:
+        sz = os.path.getsize(path)
+    except OSError as e:
         return {"code": "SA-PORTAL-11", "phase": "before", "status": "fail", "blocking": True,
-                "what": "Portal logo file not found",
-                "fix": "provide valid PNG/JPEG/GIF/WebP <= 1 MiB or clear portal_logo_src",
-                "cause": "file not found: %s" % logo_path,
-                "observed": "missing " + logo_path}
-    sz = os.path.getsize(logo_path)
+                "what": "Portal logo file unreadable",
+                "fix": "fix read permissions on logo file or run with become",
+                "cause": "%s: %s" % (path, _exc_cause(e)),
+                "observed": "unreadable logo"}
     if sz > 1024 * 1024 or sz == 0:
         return {"code": "SA-PORTAL-11", "phase": "before", "status": "fail", "blocking": True,
                 "what": "Portal logo size invalid (%d bytes)" % sz,
                 "fix": "use an image file <= 1 MiB",
-                "cause": "%s size=%d bytes (allowed 1..1048576)" % (logo_path, sz),
+                "cause": "%s size=%d bytes (allowed 1..1048576)" % (path, sz),
                 "observed": "%d bytes" % sz}
-    with open(logo_path, "rb") as fh:
-        hdr = fh.read(16)
+    try:
+        with open(path, "rb") as fh:
+            hdr = fh.read(16)
+    except OSError as e:
+        return {"code": "SA-PORTAL-11", "phase": "before", "status": "fail", "blocking": True,
+                "what": "Portal logo file unreadable",
+                "fix": "fix read permissions on logo file or run with become",
+                "cause": "%s: %s" % (path, _exc_cause(e)),
+                "observed": "unreadable logo"}
     ok_magic = (
         hdr.startswith(b"\x89PNG\r\n\x1a\n")
         or hdr.startswith(b"\xff\xd8\xff")
@@ -297,10 +307,64 @@ def _check_logo(logo_path):
         return {"code": "SA-PORTAL-11", "phase": "before", "status": "fail", "blocking": True,
                 "what": "Portal logo not PNG/JPEG/GIF/WebP",
                 "fix": "convert logo to PNG, JPEG, GIF, or WebP",
-                "cause": "%s magic bytes=%r" % (logo_path, hdr[:8]),
+                "cause": "%s magic bytes=%r" % (path, hdr[:8]),
                 "observed": "invalid image header"}
+    obs = ("%s (%d bytes)" % (observed_prefix, sz)) if observed_prefix else ("%s (%d bytes)" % (path, sz))
     return {"code": "SA-PORTAL-11", "phase": "before", "status": "pass", "blocking": True,
-            "observed": "%s (%d bytes)" % (logo_path, sz)}
+            "observed": obs, "used_host_logo": bool(used_host_logo)}
+
+
+def _check_logo(logo_path, logo_dest_path="", logo_src_valid=False, logo_src_observed="", logo_src_error="", search_dirs=None):
+    logo_path = str(logo_path or "").strip()
+    logo_dest_path = str(logo_dest_path or "").strip()
+    if logo_src_valid:
+        return {"code": "SA-PORTAL-11", "phase": "before", "status": "pass", "blocking": True,
+                "observed": str(logo_src_observed or logo_path or "controller logo ok"),
+                "used_host_logo": False}
+    if logo_src_error:
+        return {"code": "SA-PORTAL-11", "phase": "before", "status": "fail", "blocking": True,
+                "what": "Portal logo file invalid",
+                "fix": "provide valid PNG/JPEG/GIF/WebP <= 1 MiB or clear portal_logo_src",
+                "cause": str(logo_src_error),
+                "observed": "invalid logo"}
+
+    if logo_path:
+        cands = []
+        if os.path.isabs(logo_path):
+            cands.append(logo_path)
+        else:
+            cands.append(logo_path)
+            rel_pb = logo_path[10:] if logo_path.startswith("playbooks/") else logo_path
+            rel_nf = logo_path[6:] if logo_path.startswith("files/") else logo_path
+            for d in (search_dirs or []):
+                ds = str(d or "").strip()
+                if not ds:
+                    continue
+                for r in (logo_path, rel_pb, rel_nf, os.path.join("files", rel_nf)):
+                    cands.append(os.path.normpath(os.path.join(ds, r)))
+        for cand in cands:
+            if os.path.isfile(cand):
+                return _validate_logo_file(cand, used_host_logo=False)
+
+    if logo_dest_path and os.path.isfile(logo_dest_path):
+        return _validate_logo_file(logo_dest_path, used_host_logo=True, observed_prefix="%s on host" % logo_dest_path)
+
+    if not logo_path and not logo_dest_path:
+        return {"code": "SA-PORTAL-11", "phase": "before", "status": "skip", "blocking": True,
+                "observed": "no portal_logo_src or portal_logo set (using badge)"}
+
+    if not logo_path and logo_dest_path:
+        return {"code": "SA-PORTAL-11", "phase": "before", "status": "skip", "blocking": True,
+                "observed": "portal_logo %s not on host yet (using badge)" % logo_dest_path}
+
+    cause = "file not found: %s" % logo_path
+    if logo_dest_path:
+        cause += " (host %s also absent)" % logo_dest_path
+    return {"code": "SA-PORTAL-11", "phase": "before", "status": "fail", "blocking": True,
+            "what": "Portal logo file not found",
+            "fix": "provide valid PNG/JPEG/GIF/WebP <= 1 MiB or clear portal_logo_src",
+            "cause": cause,
+            "observed": "missing " + logo_path}
 
 
 def _check_network(net_name):
@@ -492,6 +556,11 @@ def main():
         reports_dir=dict(type="str", default="/srv/reports"),
         reports_mount=dict(type="str", default="ro,z"),
         logo_path=dict(type="str", default=""),
+        logo_dest_path=dict(type="str", default=""),
+        logo_src_valid=dict(type="bool", default=False),
+        logo_src_observed=dict(type="str", default=""),
+        logo_src_error=dict(type="str", default=""),
+        logo_search_dirs=dict(type="list", elements="str", default=[]),
         portal_network=dict(type="str", default=""),
         portal_port=dict(type="int", default=443),
         aap_url=dict(type="str", default=""),
@@ -519,7 +588,15 @@ def main():
     c07, c08 = _check_reports(p["reports_dir"], p["reports_mount"], se_mode)
     checks.append(c07)
     checks.append(c08)
-    checks.append(_check_logo(p["logo_path"]))
+    c11 = _check_logo(
+        p["logo_path"],
+        logo_dest_path=p["logo_dest_path"],
+        logo_src_valid=p["logo_src_valid"],
+        logo_src_observed=p["logo_src_observed"],
+        logo_src_error=p["logo_src_error"],
+        search_dirs=p["logo_search_dirs"],
+    )
+    checks.append(c11)
     c12, c13, resolvers = _check_network(p["portal_network"])
     checks.append(c12)
     checks.append(c13)
@@ -527,7 +604,8 @@ def main():
     if p["check_aap"]:
         checks.append(_check_aap(p["aap_url"], p["aap_token"], p["aap_validate_certs"], p["aap_timeout"]))
 
-    module.exit_json(changed=False, checks=checks, selinux_mode=se_mode, resolvers=resolvers)
+    module.exit_json(changed=False, checks=checks, selinux_mode=se_mode, resolvers=resolvers,
+                     used_host_logo=bool(c11.get("used_host_logo")))
 
 
 if __name__ == "__main__":
