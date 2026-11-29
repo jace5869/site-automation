@@ -2294,8 +2294,8 @@ redacted `Cause:` line and `FULL LOG:` path.
 **Fix:** Fix the reported action/title/rule error and set `portal_inventory` to your AAP inventory name.
 
 ### SA-PORTAL-11
-**Cause:** `portal_logo_src` is missing, exceeds 1 MiB, or is not a valid PNG, JPEG, GIF, or WebP file.  
-**Fix:** Provide a valid image `<= 1 MiB` in `portal_logo_src` or clear it to use the default badge.
+**Cause:** `portal_logo_src` (resolved against `playbook_dir`, role `files/`, and repo `files/`) and the deployed `portal_logo` path on the host are missing, exceed 1 MiB, or are not a valid PNG, JPEG, GIF, or WebP file.  
+**Fix:** Provide a valid image `<= 1 MiB` in `portal_logo_src` (or pre-stage `portal_logo` on the host) or clear both to use the default badge.
 
 ### SA-PORTAL-12
 **Cause:** `portal_network` is empty, `podman`/`host`, or does not exist in Podman.  
@@ -2310,8 +2310,8 @@ redacted `Cause:` line and `FULL LOG:` path.
 **Fix:** Start STIG Manager's nginx container, set `portal_nginx_container`, or let `auto` fall back to Way B/C.
 
 ### SA-PORTAL-15
-**Cause:** Existing nginx HTTPS `server {}` block lacks `ssl_client_certificate`, `ssl_verify_client on|optional`, or `location /`.  
-**Fix:** Enable mTLS client verification in that `server {}` block or deploy with Way B (`own_nginx`).
+**Cause:** Existing nginx config (including `include` files and `nginx -T`) did not confirm `ssl_client_certificate`, `ssl_verify_client on|optional`, or `location /` in the server block serving `portal_path` (advisory `warn` unless Way A is forced and the file is unwritable).  
+**Fix:** Verify `ssl_verify_client on|optional` in the active nginx server block or keep your existing `/portal/` proxy / use Way B.
 
 ### SA-PORTAL-16
 **Cause:** Existing nginx mounts only a single `.conf` file (no mounted snippet directory) so `site-portal.inc` cannot be read inside the container.  
@@ -2362,7 +2362,7 @@ redacted `Cause:` line and `FULL LOG:` path.
 **Fix:** Use only the 5 permitted exact forms (`userPrincipalName {edipi}@mil`, `{edipi}{digits6}@mil`; `sAMAccountName {edipi}.ctr/.civ/.mil`).
 
 ### SA-PORTAL-28
-**Cause:** AD `*_groups` are configured but LDAP Bind Account is missing, DC CA is untrusted, bind was refused (stopped after 1 attempt to prevent lockout), or a group name is ambiguous/missing.  
+**Cause:** AD `*_groups` are configured but LDAP Bind Account is missing, bind was refused (stopped after 1 attempt to prevent lockout), a group name is ambiguous/missing, or LDAPS could not be tested from the preflight host (reported as a non-blocking warning and verified via `SA-PORTAL-47` after deploy).  
 **Fix:** Attach *LDAP Bind Account*, trust the DC CA, single-quote `'CORP\Group'`, or use the exact group DN on duplicate CNs.
 
 ### SA-PORTAL-29

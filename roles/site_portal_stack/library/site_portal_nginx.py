@@ -34,6 +34,7 @@ options:
 author: site-automation (1.143.0)
 '''
 
+import glob
 import hashlib
 import json
 import os
@@ -163,70 +164,241 @@ def _strip_nginx_comment(line):
     return line
 
 
-def parse_nginx_conf(text, portal_path="/portal/"):
-    """Parse nginx config text for HTTPS mTLS server block, location / anchor, and portal state."""
-    lines = text.splitlines(True)
-    has_stigman_marker = "Managed by Ansible (stigman_stack)" in text
-    has_managed_include = (BEGIN_MARKER in text and END_MARKER in text)
-    bare_portal = portal_path.rstrip("/") or "/portal"
+def _map_nginx_include_pattern(pattern, conf_path="", mount_map=None):
+    """Map an nginx include pattern (container or relative path) to host glob pattern(s)."""
+    pat = str(pattern or "").strip().strip("'\"")
+    if not pat:
+        return []
+    out = []
+    if mount_map:
+        for dst, src in sorted(mount_map.items(), key=lambda kv: len(kv[0]), reverse=True):
+            dst_n = dst.rstrip("/")
+            if pat == dst_n or pat.startswith(dst_n + "/"):
+                rel = pat[len(dst_n):].lstrip("/")
+                mapped = os.path.join(src, rel) if rel else src
+                out.append(mapped)
+                break
+    if os.path.isabs(pat):
+        if pat not in out:
+            out.append(pat)
+    else:
+        base_dir = os.path.dirname(conf_path) if conf_path else ""
+        if base_dir:
+            out.append(os.path.join(base_dir, pat))
+        out.append(os.path.join("/etc/nginx", pat))
+    return out
 
-    # Find server { ... } blocks with brace tracking
+
+def _expand_nginx_includes(text, conf_path="", mount_map=None, _seen=None, _depth=0, _budget=None):
+    """Recursively expand nginx include directives on host; returns (expanded_text, unresolved)."""
+    if _seen is None:
+        _seen = set()
+    if _budget is None:
+        _budget = [64]
+    if conf_path and os.path.isfile(conf_path):
+        _seen.add(os.path.realpath(conf_path))
+    if _depth >= 8 or _budget[0] <= 0:
+        return text, []
+
+    unresolved = []
+    out_parts = []
+    for raw in str(text or "").splitlines(True):
+        code = _strip_nginx_comment(raw)
+        m = re.match(r"^\s*include\s+([^;]+);", code)
+        if not m:
+            out_parts.append(raw)
+            continue
+        inc_pat = m.group(1).strip().strip("'\"")
+        cands = _map_nginx_include_pattern(inc_pat, conf_path=conf_path, mount_map=mount_map)
+        matched_files = []
+        for cand in cands:
+            hits = sorted(glob.glob(cand))
+            if hits:
+                matched_files.extend([h for h in hits if os.path.isfile(h)])
+                break
+        if not matched_files:
+            # Wildcard globs (like conf.d/*.conf) matching 0 files are valid in nginx, but record
+            # concrete unresolvable files (or container-only paths) as unresolved hints.
+            if not any(ch in inc_pat for ch in "*?[]"):
+                unresolved.append(inc_pat)
+            elif not any(os.path.isdir(os.path.dirname(c)) for c in cands if os.path.dirname(c)):
+                unresolved.append(inc_pat)
+            out_parts.append(raw)
+            continue
+        out_parts.append(raw)
+        for mf in matched_files:
+            if _budget[0] <= 0:
+                break
+            rp = os.path.realpath(mf)
+            if rp in _seen:
+                continue
+            _seen.add(rp)
+            _budget[0] -= 1
+            try:
+                with open(mf, "r", encoding="utf-8", errors="replace") as fh:
+                    sub_txt = fh.read()
+            except OSError:
+                unresolved.append(inc_pat)
+                continue
+            sub_exp, sub_unres = _expand_nginx_includes(
+                sub_txt, conf_path=mf, mount_map=mount_map, _seen=_seen, _depth=_depth + 1, _budget=_budget
+            )
+            unresolved.extend(sub_unres)
+            out_parts.append("\n# included: %s\n%s\n" % (mf, sub_exp))
+    return "".join(out_parts), unresolved
+
+
+def _scan_nginx_blocks(text, bare_portal):
+    """Scan nginx config text (possibly expanded or nginx -T dump) for http mTLS and server blocks."""
+    lines = str(text or "").splitlines(True)
     servers = []
     depth = 0
+    in_http = False
+    http_depth = -1
+    http_ssl_client_cert = False
+    http_ssl_verify = ""
     cur_server = None
     in_location = False
     loc_depth = 0
+
+    loc_portal_re = re.compile(r"^\s*location\s+(?:=\s*|\^~\s*|~\*?\s*)?\^?%s(?:/(?:\.\*)?|\s|\{|$)" % re.escape(bare_portal))
+    loc_root_re = re.compile(r"^\s*location\s+(?:=\s*|\^~\s*)?/\s*\{")
+
     for idx, raw in enumerate(lines, 1):
         code = _strip_nginx_comment(raw)
+        stripped = code.strip()
         opens = code.count("{")
         closes = code.count("}")
+
+        if not in_http and re.search(r"\bhttp\s*\{", code):
+            in_http = True
+            http_depth = depth
 
         if cur_server is None and re.search(r"\bserver\s*\{", code):
             cur_server = {
                 "start_line": idx,
                 "start_depth": depth,
                 "listen_443_ssl": False,
+                "listen_443": False,
+                "ssl_on": False,
+                "ssl_cert": False,
                 "ssl_client_certificate": False,
                 "ssl_verify_client": "",
                 "location_root_lines": [],
                 "location_portal_lines": [],
                 "indent": "    ",
+                "server_names": [],
             }
             in_location = False
+            # Handle inline directives on the same line after `server {`
+            after_brace = code.split("{", 1)[1].strip()
+            if after_brace:
+                if re.search(r"\blisten\b.*\bssl\b", after_brace):
+                    cur_server["listen_443_ssl"] = True
+                if re.search(r"\blisten\b.*\b443\b", after_brace):
+                    cur_server["listen_443"] = True
         elif cur_server is not None and depth == cur_server["start_depth"] + 1:
-            stripped = code.strip()
-            if re.search(r"\blisten\b.*\b443\b.*\bssl\b|\blisten\b.*\bssl\b.*\b443\b", stripped):
+            if re.search(r"\blisten\b.*\bssl\b", stripped):
                 cur_server["listen_443_ssl"] = True
+            if re.search(r"\blisten\b.*\b443\b", stripped):
+                cur_server["listen_443"] = True
+            m_son = re.match(r"^\s*ssl\s+(on|off)\s*;", stripped)
+            if m_son and m_son.group(1).lower() == "on":
+                cur_server["ssl_on"] = True
+            if re.search(r"^\s*ssl_certificate\b", stripped):
+                cur_server["ssl_cert"] = True
             if re.search(r"^\s*ssl_client_certificate\b", stripped):
                 cur_server["ssl_client_certificate"] = True
             m_ver = re.match(r"^\s*ssl_verify_client\s+([A-Za-z_]+)\s*;", stripped)
             if m_ver:
                 cur_server["ssl_verify_client"] = m_ver.group(1).lower()
-            if re.match(r"^\s*location\s+/\s*\{", stripped):
+            m_sn = re.match(r"^\s*server_name\s+([^;]+);", stripped)
+            if m_sn:
+                cur_server["server_names"].extend(m_sn.group(1).split())
+            if loc_root_re.match(stripped):
                 cur_server["location_root_lines"].append(idx)
                 m_ws = re.match(r"^(\s*)", raw)
                 if m_ws:
                     cur_server["indent"] = m_ws.group(1)
-            if re.match(r"^\s*location\s+(?:=\s+)?%s(?:/|\s|\{)" % re.escape(bare_portal), stripped):
+            if loc_portal_re.match(stripped):
                 cur_server["location_portal_lines"].append(idx)
             if re.match(r"^\s*location\b.*\{", stripped):
                 in_location = True
                 loc_depth = depth
+        elif in_http and cur_server is None and depth == http_depth + 1:
+            if re.search(r"^\s*ssl_client_certificate\b", stripped):
+                http_ssl_client_cert = True
+            m_hver = re.match(r"^\s*ssl_verify_client\s+([A-Za-z_]+)\s*;", stripped)
+            if m_hver:
+                http_ssl_verify = m_hver.group(1).lower()
 
         depth += opens - closes
         if cur_server is not None and in_location and depth <= loc_depth:
             in_location = False
         if cur_server is not None and depth <= cur_server["start_depth"]:
+            if not cur_server["listen_443_ssl"] and ((cur_server["listen_443"] and cur_server["ssl_on"]) or cur_server["ssl_cert"]):
+                cur_server["listen_443_ssl"] = True
             cur_server["end_line"] = idx
             servers.append(cur_server)
             cur_server = None
+        if in_http and depth <= http_depth:
+            in_http = False
+            http_depth = -1
 
-    # Pick primary HTTPS mTLS server block (or any 443 ssl server block)
+    for srv in servers:
+        if not srv["ssl_client_certificate"] and http_ssl_client_cert:
+            srv["ssl_client_certificate"] = True
+        if not srv["ssl_verify_client"] and http_ssl_verify:
+            srv["ssl_verify_client"] = http_ssl_verify
+
+    return servers
+
+
+def parse_nginx_conf(text, portal_path="/portal/", conf_path="", mount_map=None):
+    """Parse nginx config text (expanding include files when available) for mTLS server block, / anchor, and portal state."""
+    bare_portal = portal_path.rstrip("/") or "/portal"
+    top_text = str(text or "")
+    top_servers = _scan_nginx_blocks(top_text, bare_portal)
+    top_root_lines = []
+    for tsrv in top_servers:
+        if tsrv["location_root_lines"]:
+            top_root_lines = list(tsrv["location_root_lines"])
+            break
+
+    expanded_text, unresolved = _expand_nginx_includes(top_text, conf_path=conf_path, mount_map=mount_map)
+    has_stigman_marker = "Managed by Ansible (stigman_stack)" in expanded_text
+    has_managed_include = (BEGIN_MARKER in expanded_text and END_MARKER in expanded_text)
+
+    # Normalize multi-line `server\n{` into `server {` while preserving line numbers before block scanning
+    norm_text = re.sub(r"\b(server|http)([ \t]*)\r?\n([ \t]*)\{", r"\1 {\2\n\3", expanded_text)
+    servers = _scan_nginx_blocks(norm_text, bare_portal)
+
+    valid_verify = ("on", "optional", "optional_no_ca")
+
+    def _is_mtls(s):
+        return bool(s["listen_443_ssl"] and s["ssl_verify_client"] in valid_verify and s["ssl_client_certificate"])
+
+    # Prefer the server block that actually serves /portal/ (with TLS+mTLS first if multiple)
     target_srv = None
     for srv in servers:
-        if srv["listen_443_ssl"] and srv["ssl_verify_client"] in ("on", "optional") and srv["ssl_client_certificate"]:
+        if srv["location_portal_lines"] and _is_mtls(srv):
             target_srv = srv
             break
+    if target_srv is None:
+        for srv in servers:
+            if srv["location_portal_lines"] and srv["listen_443_ssl"]:
+                target_srv = srv
+                break
+    if target_srv is None:
+        for srv in servers:
+            if srv["location_portal_lines"]:
+                target_srv = srv
+                break
+    if target_srv is None:
+        for srv in servers:
+            if _is_mtls(srv):
+                target_srv = srv
+                break
     if target_srv is None:
         for srv in servers:
             if srv["listen_443_ssl"]:
@@ -239,16 +411,23 @@ def parse_nginx_conf(text, portal_path="/portal/"):
     unmanaged_text = re.sub(
         re.escape(BEGIN_MARKER) + r".*?" + re.escape(END_MARKER),
         "",
-        text,
+        expanded_text,
         flags=re.S,
     )
-    has_unmanaged_portal = bool(re.search(r"(?m)^\s*location\s+(?:=\s+)?%s(?:/|\s|\{)" % re.escape(bare_portal), unmanaged_text))
+    has_unmanaged_portal = bool(
+        re.search(
+            r"(?m)^\s*location\s+(?:=\s*|\^~\s*|~\*?\s*)?\^?%s(?:/(?:\.\*)?|\s|\{|$)" % re.escape(bare_portal),
+            unmanaged_text,
+        )
+    )
     legacy_manual = has_unmanaged_portal and not has_managed_include
     foreign_conflict = has_unmanaged_portal and has_managed_include
 
     return {
         "servers": servers,
         "target_server": target_srv,
+        "top_location_root_lines": top_root_lines,
+        "unresolved_includes": unresolved,
         "has_stigman_marker": has_stigman_marker,
         "has_managed_include": has_managed_include,
         "legacy_manual": legacy_manual,
@@ -492,12 +671,19 @@ def _do_inspect(p):
         checks.append({"code": "SA-PORTAL-16", "phase": "before", "status": "pass", "blocking": False,
                        "observed": "%s -> %s/site-portal.inc" % (include_dir, container_inc_dir)})
 
-    # Parse conf_path if readable
+    # Parse conf_path if readable (plus includes and full `nginx -T` dump when needed)
+    mount_map = {}
+    for m in mounts:
+        dst = str(m.get("Destination") or "").rstrip("/")
+        src = str(m.get("Source") or "")
+        if dst and src:
+            mount_map[dst] = src
+
     parsed = None
     if not conf_path or not os.path.isfile(conf_path) or not os.access(conf_path, os.R_OK):
-        checks.append({"code": "SA-PORTAL-15", "phase": "before", "status": "fail", "blocking": False,
+        checks.append({"code": "SA-PORTAL-15", "phase": "before", "status": "warn", "blocking": False,
                        "what": "Existing nginx server config unreadable",
-                       "fix": "set portal_nginx_conf or use Way B",
+                       "fix": "set portal_nginx_conf or keep manual proxy",
                        "cause": "conf_path=%r not readable" % (conf_path,),
                        "observed": "unreadable conf"})
         checks.append({"code": "SA-PORTAL-17", "phase": "before", "status": "skip", "blocking": False, "observed": "skipped"})
@@ -505,24 +691,64 @@ def _do_inspect(p):
     else:
         with open(conf_path, "r", encoding="utf-8", errors="replace") as fh:
             conf_text = fh.read()
-        parsed = parse_nginx_conf(conf_text, portal_path=portal_path)
+        parsed = parse_nginx_conf(conf_text, portal_path=portal_path, conf_path=conf_path, mount_map=mount_map)
         srv = parsed.get("target_server")
-        if not srv or not srv["listen_443_ssl"] or srv["ssl_verify_client"] not in ("on", "optional") or not srv["ssl_client_certificate"] or not srv["location_root_lines"]:
-            why15 = "missing 443 ssl, ssl_verify_client on|optional, ssl_client_certificate, or location / anchor"
-            checks.append({"code": "SA-PORTAL-15", "phase": "before", "status": "fail", "blocking": False,
-                           "what": "Existing nginx missing mTLS or location /",
-                           "fix": "enable ssl_verify_client on|optional or use Way B",
-                           "cause": "%s: %s" % (conf_path, why15),
-                           "observed": why15})
-        elif not os.access(conf_path, os.W_OK):
+        valid_verify = ("on", "optional", "optional_no_ca")
+        mtls_confirmed = bool(
+            srv and srv["listen_443_ssl"] and srv["ssl_verify_client"] in valid_verify
+            and srv["ssl_client_certificate"]
+            and (srv["location_root_lines"] or srv["location_portal_lines"])
+        )
+
+        # If host-side include expansion left unresolved includes or mTLS/portal is unconfirmed, read `nginx -T`
+        if parsed.get("unresolved_includes") or not mtls_confirmed or not parsed.get("legacy_manual"):
+            dump_cmd = ["podman", "exec", cname, "nginx", "-T"] if cname else ["nginx", "-T"]
+            rc_d, out_d, _ = _run(dump_cmd)
+            if rc_d == 0 and out_d and ("server" in out_d) and ("# configuration file" in out_d or "listen" in out_d):
+                dump_parsed = parse_nginx_conf(out_d, portal_path=portal_path)
+                if dump_parsed.get("target_server"):
+                    dsrv = dump_parsed["target_server"]
+                    parsed["target_server"] = dsrv
+                    parsed["servers"] = dump_parsed.get("servers") or parsed["servers"]
+                    parsed["legacy_manual"] = bool(parsed["legacy_manual"] or dump_parsed.get("legacy_manual"))
+                    parsed["has_managed_include"] = bool(parsed["has_managed_include"] or dump_parsed.get("has_managed_include"))
+                    parsed["foreign_conflict"] = bool(parsed["foreign_conflict"] or dump_parsed.get("foreign_conflict"))
+                    parsed["has_stigman_marker"] = bool(parsed["has_stigman_marker"] or dump_parsed.get("has_stigman_marker"))
+                    srv = dsrv
+
+        mtls_confirmed = bool(
+            srv and srv["listen_443_ssl"] and srv["ssl_verify_client"] in valid_verify
+            and srv["ssl_client_certificate"]
+            and (srv["location_root_lines"] or srv["location_portal_lines"])
+        )
+        if not os.access(conf_path, os.W_OK) and not parsed["legacy_manual"]:
             checks.append({"code": "SA-PORTAL-15", "phase": "before", "status": "fail", "blocking": False,
                            "what": "Existing nginx server config not writable",
                            "fix": "fix permissions on nginx conf or use Way B/C",
                            "cause": "conf_path=%r not writable (W_OK failed)" % (conf_path,),
                            "observed": "unwritable conf"})
-        else:
+        elif mtls_confirmed:
+            line_ref = (srv["location_root_lines"] or srv["location_portal_lines"] or [srv.get("start_line") or 1])[0]
             checks.append({"code": "SA-PORTAL-15", "phase": "before", "status": "pass", "blocking": False,
-                           "observed": "%s L%d (ssl_verify_client %s)" % (conf_path, srv["location_root_lines"][0], srv["ssl_verify_client"])})
+                           "observed": "%s L%d (ssl_verify_client %s)" % (conf_path, line_ref, srv["ssl_verify_client"])})
+        else:
+            missing_parts = []
+            if not srv or not srv["listen_443_ssl"]:
+                missing_parts.append("SSL listen")
+            if not srv or srv["ssl_verify_client"] not in valid_verify:
+                missing_parts.append("ssl_verify_client on|optional")
+            if not srv or not srv["ssl_client_certificate"]:
+                missing_parts.append("ssl_client_certificate")
+            if not srv or (not srv["location_root_lines"] and not srv["location_portal_lines"]):
+                missing_parts.append("location / or " + portal_path)
+            if parsed.get("unresolved_includes"):
+                missing_parts.append("unresolved include: " + ", ".join(parsed["unresolved_includes"][:3]))
+            why15 = "could not confirm " + ", ".join(missing_parts)
+            checks.append({"code": "SA-PORTAL-15", "phase": "before", "status": "warn", "blocking": False,
+                           "what": "Existing nginx mTLS not confirmed from config",
+                           "fix": "verify ssl_verify_client in included nginx files",
+                           "cause": "%s: %s" % (conf_path, why15),
+                           "observed": why15})
 
         # SA-PORTAL-17: /portal/ conflict check
         if parsed["foreign_conflict"]:
@@ -533,7 +759,7 @@ def _do_inspect(p):
                            "observed": "foreign conflict"})
         elif parsed["legacy_manual"]:
             checks.append({"code": "SA-PORTAL-17", "phase": "before", "status": "pass", "blocking": False,
-                           "observed": "legacy hand-pasted %s block detected (preserved as Way C)" % portal_path})
+                           "observed": "existing %s kept (hand-made location detected; nginx untouched)" % portal_path})
         elif parsed["has_managed_include"]:
             checks.append({"code": "SA-PORTAL-17", "phase": "before", "status": "pass", "blocking": False,
                            "observed": "managed Way A include present (idempotent)"})
@@ -564,11 +790,13 @@ def _do_inspect(p):
         b_status, _ = _probe_http(p["baseline_url"], ca_file=p["ca_file"], timeout=p["timeout"])
 
     anchor_line = 0
-    if parsed and parsed.get("target_server") and parsed["target_server"]["location_root_lines"]:
+    if parsed and parsed.get("top_location_root_lines"):
+        anchor_line = parsed["top_location_root_lines"][0]
+    elif parsed and parsed.get("target_server") and parsed["target_server"]["location_root_lines"]:
         anchor_line = parsed["target_server"]["location_root_lines"][0]
 
     way_a_ok = all(c["status"] == "pass" for c in checks if c["code"] in ("SA-PORTAL-14", "SA-PORTAL-15", "SA-PORTAL-16", "SA-PORTAL-17", "SA-PORTAL-19"))
-    if parsed and parsed["legacy_manual"]:
+    if parsed and (parsed["legacy_manual"] or not parsed.get("top_location_root_lines")):
         way_a_ok = False
 
     container_inc_path = (container_inc_dir.rstrip("/") + "/site-portal.inc") if container_inc_dir else ""

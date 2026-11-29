@@ -215,11 +215,15 @@
     _portal_deploy_checks: >-
       {{ _portal_deploy_checks + [
            {'code': 'SA-PORTAL-38', 'phase': 'deploy', 'status': 'pass', 'blocking': true,
-            'observed': 'rendered ' ~ portal_config_dir ~ '/nginx-portal.conf (0 edits to existing nginx)'}
+            'observed': ('existing ' ~ portal_path ~ ' kept (0 edits to existing nginx)')
+                        if (_portal_proxy_decision.existing_kept | default(false) | bool)
+                        else ('rendered ' ~ portal_config_dir ~ '/nginx-portal.conf (0 edits to existing nginx)')}
          ] }}
     _portal_changed_items: >-
       {{ _portal_changed_items + [
-           'created   ' ~ portal_config_dir ~ '/nginx-portal.conf (paste above location / in ' ~ (_portal_nginx_inspect.conf_path | default('nginx.conf')) ~ ' L' ~ (_portal_nginx_inspect.anchor_line | default(1)) ~ ')'
+           ('kept      existing ' ~ portal_path ~ ' in ' ~ (_portal_nginx_inspect.conf_path | default('nginx.conf')) ~ ' (nginx untouched)')
+           if (_portal_proxy_decision.existing_kept | default(false) | bool)
+           else ('created   ' ~ portal_config_dir ~ '/nginx-portal.conf (paste above location / in ' ~ (_portal_nginx_inspect.conf_path | default('nginx.conf')) ~ ' L' ~ (_portal_nginx_inspect.anchor_line | default(1)) ~ ')')
          ] }}
 
 - name: Deploy | write backup and change ledger manifest.json (SA-PORTAL-39)
@@ -231,7 +235,7 @@
         mode: "0640"
         content: >-
           {{ {
-               'version': '1.144.0',
+               'version': '1.144.1',
                'run_id': _portal_run_id,
                'host': inventory_hostname,
                'way': _portal_effective_way,

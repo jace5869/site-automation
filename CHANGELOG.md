@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.144.1 — 2026-11-29
+
+### Site Portal — Preflight & Existing-Nginx Hotfix (1.144.1)
+- **Non-blocking unused-way classification & existing `/portal/` preservation (`plugins/filter/site_portal_check_filters.py`, `roles/site_portal_stack/tasks/check_before.yml`, `deploy_proxy.yml`, `check_after.yml`, `report.yml`, `templates/deploy-check.html.j2`):**
+  - Added `portal_classify_checks`: checks belonging only to an unselected proxy way become `info` and never block (`SA-PORTAL-04`, `20`–`24` block only when Way B is selected or chosen as fallback; `SA-PORTAL-15`, `16` block only when Way A is forced).
+  - Existing working hand-made `/portal/` locations are preserved (`existing /portal/ kept`, nginx untouched, no hard stop, no duplicate hand-paste prompt), updating the portal container/config normally with `WARNINGS (n)` rendered cleanly in job output and `deploy-check.html`.
+- **Full nginx include/dump parsing (`roles/site_portal_stack/library/site_portal_nginx.py`):**
+  - `SA-PORTAL-15` expands `include` files (via container mount mappings and `nginx -T` fallback), inspects `http {}`-level mTLS directives and the `server {}` block serving `portal_path` (including non-443 SSL ports), and warns instead of blocking when mTLS cannot be confirmed statically.
+- **Controller-relative & host-deployed logo check (`plugins/filter/site_portal_check_filters.py`, `roles/site_portal_stack/library/site_portal_preflight.py`, `tasks/main.yml`):**
+  - Added `portal_check_logo_src` resolving relative `portal_logo_src` across `playbook_dir`, `role_path/files`, and repo root (`files/`), and updated `SA-PORTAL-11` to accept an already-deployed valid `portal_logo` on the host.
+- **Lockout-safe LDAPS probe without `ldap3` in EE (`roles/site_portal_stack/library/site_portal_ldap_check.py`):**
+  - `SA-PORTAL-28` probes inside the running `site-portal-app` container (stdin JSON only) when active, otherwise uses `site_ldap` or a pure-stdlib RFC 4511 LDAPv3 over LDAPS/StartTLS client (with `dig`/`host` SRV fallback); when LDAPS cannot be tested from the preflight host, it warns with the reason instead of blocking (actual bind refusals remain lockout-safe single-attempt `fail`).
+
 ## 1.144.0 — 2026-11-28
 
 ### Site Portal — ANCC & Operations Consolidation (1.144.0)

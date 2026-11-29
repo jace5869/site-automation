@@ -32,6 +32,7 @@
                  'way': _portal_effective_way | default('none'),
                  'fallback_enabled': (portal_proxy_mode == 'auto') and (portal_proxy_fallback | bool),
                  'fallback_used': _portal_fallback_used | default(false) | bool,
+                 'existing_kept': _portal_proxy_decision.existing_kept | default(false) | bool,
                  'used': (_portal_effective_way_label | default(_portal_proxy_decision.label | default('none')) if not (_portal_hard_stop | default(false) | bool) else 'none (stopped in BEFORE; host untouched)'),
                  'chain': _portal_proxy_chain | default('not started'),
                  'rollback': _portal_rollback_note | default('')

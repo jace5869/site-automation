@@ -8,9 +8,10 @@ Standard library only; Python 3.6+ safe.
 from __future__ import absolute_import, division, print_function
 __metaclass__ = type
 
+import os
 import re
 
-SA_VERSION = "1.144.0"
+SA_VERSION = "1.144.1"
 MAX_COLS = 100
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
@@ -230,6 +231,73 @@ def format_cause_line(cause):
     return _clip("Cause: " + c, MAX_COLS - 4)
 
 
+def portal_check_logo_src(src, playbook_dir="", role_path=""):
+    """Resolve relative portal_logo_src like Ansible copy/playbook lookup and validate image bytes."""
+    s = str(src or "").strip()
+    if not s:
+        return {"configured": False, "found": False, "valid": False, "path": "", "error": "", "observed": "", "checked": []}
+
+    candidates = []
+    if os.path.isabs(s):
+        candidates.append(s)
+    else:
+        pb = str(playbook_dir or "").strip()
+        rp = str(role_path or "").strip()
+        rel_pb = s[10:] if s.startswith("playbooks/") else s
+        rel_nf = s[6:] if s.startswith("files/") else s
+        raw_cands = []
+        if pb:
+            raw_cands.append(os.path.join(pb, rel_pb))
+            raw_cands.append(os.path.join(pb, "files", rel_nf))
+        if rp:
+            raw_cands.append(os.path.join(rp, "files", rel_nf))
+            raw_cands.append(os.path.join(rp, "files", s))
+            repo_root = os.path.normpath(os.path.join(rp, "..", ".."))
+            raw_cands.append(os.path.join(repo_root, s))
+            raw_cands.append(os.path.join(repo_root, "playbooks", rel_pb))
+        raw_cands.append(os.path.abspath(s))
+        seen = set()
+        for c in raw_cands:
+            norm = os.path.normpath(c)
+            if norm not in seen:
+                seen.add(norm)
+                candidates.append(norm)
+
+    for cand in candidates:
+        if not os.path.isfile(cand):
+            continue
+        try:
+            sz = os.path.getsize(cand)
+        except OSError as exc:
+            return {"configured": True, "found": True, "valid": False, "path": cand,
+                    "error": "cannot stat %s: %s" % (cand, exc), "observed": "invalid " + cand, "checked": candidates}
+        if sz == 0 or sz > 1024 * 1024:
+            return {"configured": True, "found": True, "valid": False, "path": cand,
+                    "error": "%s size=%d bytes (allowed 1..1048576)" % (cand, sz),
+                    "observed": "invalid " + cand, "checked": candidates}
+        try:
+            with open(cand, "rb") as fh:
+                hdr = fh.read(16)
+        except OSError as exc:
+            return {"configured": True, "found": True, "valid": False, "path": cand,
+                    "error": "cannot read %s: %s" % (cand, exc), "observed": "invalid " + cand, "checked": candidates}
+        ok_magic = (
+            hdr.startswith(b"\x89PNG\r\n\x1a\n")
+            or hdr.startswith(b"\xff\xd8\xff")
+            or hdr.startswith((b"GIF87a", b"GIF89a"))
+            or (hdr[:4] == b"RIFF" and hdr[8:12] == b"WEBP")
+        )
+        if not ok_magic:
+            return {"configured": True, "found": True, "valid": False, "path": cand,
+                    "error": "%s magic bytes=%r (expected PNG/JPEG/GIF/WebP)" % (cand, hdr[:8]),
+                    "observed": "invalid " + cand, "checked": candidates}
+        return {"configured": True, "found": True, "valid": True, "path": cand,
+                "error": "", "observed": "%s (%d bytes)" % (cand, sz), "checked": candidates}
+
+    return {"configured": True, "found": False, "valid": False, "path": "",
+            "error": "", "observed": "not found on controller: " + s, "checked": candidates}
+
+
 def portal_resolve_proxy_way(mode="auto", own_nginx=False, fallback=True, existing=None, gates=None):
     """Decide proxy way (A, B, C, or none) respecting upgrade safety and fallback order A -> B -> C."""
     mode = str(mode or "auto").strip().lower()
@@ -256,47 +324,59 @@ def portal_resolve_proxy_way(mode="auto", own_nginx=False, fallback=True, existi
         if existing.get("own_nginx_active"):
             if way_b_ok:
                 return {"way": "B", "label": "B own nginx", "mode": mode, "fallback_enabled": fallback,
+                        "existing_kept": False,
                         "reason": "existing site-portal-nginx active (upgrade safety)",
                         "chain": "existing B own nginx", "blocked_by": []}
             return {"way": "none", "label": "none", "mode": mode, "fallback_enabled": fallback,
+                    "existing_kept": False,
                     "reason": "existing Way B active but Way B gates failed: " + b_reason,
                     "chain": "blocked (existing Way B gate failed)", "blocked_by": gates.get("way_b_failed") or []}
         if existing.get("managed_include"):
             if way_a_ok:
                 return {"way": "A", "label": "A include", "mode": mode, "fallback_enabled": fallback,
+                        "existing_kept": False,
                         "reason": "existing managed Way A include detected (idempotent reconcile)",
                         "chain": "existing A include -> reconcile", "blocked_by": []}
             if fallback and way_b_ok:
                 return {"way": "B", "label": "B own nginx", "mode": mode, "fallback_enabled": fallback,
+                        "existing_kept": False,
                         "reason": "Way A gate failed (%s) -> fallback to Way B" % a_reason,
                         "chain": "A include skipped (%s) -> B own nginx" % a_reason, "blocked_by": []}
             if fallback and way_c_ok:
                 return {"way": "C", "label": "C hand-paste", "mode": mode, "fallback_enabled": fallback,
+                        "existing_kept": False,
                         "reason": "Way A/B gates failed -> fallback to Way C",
                         "chain": "A include skipped -> B skipped -> C hand-paste", "blocked_by": []}
             return {"way": "none", "label": "none", "mode": mode, "fallback_enabled": fallback,
+                    "existing_kept": False,
                     "reason": a_reason, "chain": "blocked in BEFORE", "blocked_by": gates.get("way_a_failed") or []}
         if existing.get("legacy_manual"):
             if way_c_ok:
-                return {"way": "C", "label": "C hand-paste", "mode": mode, "fallback_enabled": fallback,
-                        "reason": "existing legacy /portal/ block preserved (stays Way C)",
-                        "chain": "existing manual /portal/ preserved -> C hand-paste", "blocked_by": []}
+                return {"way": "C", "label": "C (existing /portal/ kept)", "mode": mode, "fallback_enabled": fallback,
+                        "existing_kept": True,
+                        "reason": "existing /portal/ kept (nginx untouched)",
+                        "chain": "existing /portal/ kept (nginx untouched)", "blocked_by": []}
             return {"way": "none", "label": "none", "mode": mode, "fallback_enabled": fallback,
+                    "existing_kept": False,
                     "reason": c_reason, "chain": "blocked in BEFORE", "blocked_by": gates.get("way_c_failed") or []}
 
         # New site auto ladder: A -> B -> C
         if way_a_ok:
             return {"way": "A", "label": "A include", "mode": mode, "fallback_enabled": fallback,
+                    "existing_kept": False,
                     "reason": "all Way A gates passed", "chain": "A include", "blocked_by": []}
         if fallback and way_b_ok:
             return {"way": "B", "label": "B own nginx", "mode": mode, "fallback_enabled": fallback,
+                    "existing_kept": False,
                     "reason": "Way A unavailable (%s); fell back to Way B" % a_reason,
                     "chain": "A skipped -> B own nginx", "blocked_by": []}
         if fallback and way_c_ok:
             return {"way": "C", "label": "C hand-paste", "mode": mode, "fallback_enabled": fallback,
+                    "existing_kept": False,
                     "reason": "Way A & B unavailable; fell back to Way C",
                     "chain": "A skipped -> B skipped -> C hand-paste", "blocked_by": []}
         return {"way": "none", "label": "none", "mode": mode, "fallback_enabled": fallback,
+                "existing_kept": False,
                 "reason": "all proxy ways blocked (%s; %s; %s)" % (a_reason, b_reason, c_reason),
                 "chain": "blocked in BEFORE",
                 "blocked_by": (gates.get("way_a_failed") or []) + (gates.get("way_c_failed") or [])}
@@ -305,24 +385,39 @@ def portal_resolve_proxy_way(mode="auto", own_nginx=False, fallback=True, existi
     if mode == "include":
         if way_a_ok:
             return {"way": "A", "label": "A include", "mode": mode, "fallback_enabled": False,
+                    "existing_kept": False,
                     "reason": "pinned Way A include", "chain": "A include", "blocked_by": []}
         return {"way": "none", "label": "none", "mode": mode, "fallback_enabled": False,
+                "existing_kept": False,
                 "reason": "Way A pinned and gate failed: " + a_reason,
                 "chain": "blocked in BEFORE (Way A pinned)", "blocked_by": gates.get("way_a_failed") or []}
 
     if mode == "own_nginx":
         if way_b_ok:
             return {"way": "B", "label": "B own nginx", "mode": mode, "fallback_enabled": False,
+                    "existing_kept": False,
                     "reason": "Way B own nginx selected", "chain": "B own nginx", "blocked_by": []}
         return {"way": "none", "label": "none", "mode": mode, "fallback_enabled": False,
+                "existing_kept": False,
                 "reason": "Way B selected and gate failed: " + b_reason,
                 "chain": "blocked in BEFORE (Way B pinned)", "blocked_by": gates.get("way_b_failed") or []}
 
     # mode == "manual"
+    if existing.get("legacy_manual"):
+        if way_c_ok:
+            return {"way": "C", "label": "C (existing /portal/ kept)", "mode": mode, "fallback_enabled": False,
+                    "existing_kept": True,
+                    "reason": "existing /portal/ kept (nginx untouched)",
+                    "chain": "existing /portal/ kept (nginx untouched)", "blocked_by": []}
+        return {"way": "none", "label": "none", "mode": mode, "fallback_enabled": False,
+                "existing_kept": False,
+                "reason": c_reason, "chain": "blocked in BEFORE (Way C pinned)", "blocked_by": gates.get("way_c_failed") or []}
     if way_c_ok:
         return {"way": "C", "label": "C hand-paste", "mode": mode, "fallback_enabled": False,
+                "existing_kept": False,
                 "reason": "Way C hand-paste selected", "chain": "C hand-paste", "blocked_by": []}
     return {"way": "none", "label": "none", "mode": mode, "fallback_enabled": False,
+            "existing_kept": False,
             "reason": "Way C selected and gate failed: " + c_reason,
             "chain": "blocked in BEFORE (Way C pinned)", "blocked_by": gates.get("way_c_failed") or []}
 
@@ -344,6 +439,10 @@ _WAY_A_GATES = frozenset((
     "SA-PORTAL-12", "SA-PORTAL-13", "SA-PORTAL-14", "SA-PORTAL-15",
     "SA-PORTAL-16", "SA-PORTAL-17", "SA-PORTAL-18", "SA-PORTAL-19",
 ))
+_WAY_A_ONLY_GATES = frozenset((
+    "SA-PORTAL-14", "SA-PORTAL-15", "SA-PORTAL-16", "SA-PORTAL-17",
+    "SA-PORTAL-18", "SA-PORTAL-19",
+))
 _WAY_B_GATES = frozenset((
     "SA-PORTAL-04", "SA-PORTAL-20", "SA-PORTAL-21",
     "SA-PORTAL-22", "SA-PORTAL-23", "SA-PORTAL-24",
@@ -362,6 +461,73 @@ def _selected_way(proxy_info):
     return ""
 
 
+def _normalize_status(raw_status):
+    st = str(raw_status or "skip").strip().lower()
+    if st in ("pass", "warn", "fail", "info", "skip"):
+        return st
+    if st in ("error", "failed"):
+        return "fail"
+    if st in ("warning",):
+        return "warn"
+    return "skip"
+
+
+def portal_classify_checks(checks, proxy_info=None):
+    """Reclassify checks by selected/pinned proxy way so unused-way checks are info and never block."""
+    pinfo = proxy_info if isinstance(proxy_info, dict) else {}
+    mode = str(pinfo.get("mode") or "auto").strip().lower()
+    if bool(pinfo.get("own_nginx")) and mode == "auto":
+        mode = "own_nginx"
+    sel_way = _selected_way(pinfo)
+    way_a_forced = (mode == "include")
+    way_b_selected = (sel_way == "B") or (mode == "own_nginx")
+
+    if sel_way == "A":
+        unused_codes = _WAY_B_GATES
+    elif sel_way == "B":
+        unused_codes = _WAY_A_GATES
+    elif sel_way == "C":
+        unused_codes = _WAY_A_ONLY_GATES | _WAY_B_GATES
+    elif mode == "include":
+        unused_codes = _WAY_B_GATES
+    elif mode == "own_nginx":
+        unused_codes = _WAY_A_GATES
+    elif mode == "manual":
+        unused_codes = _WAY_A_ONLY_GATES | _WAY_B_GATES
+    else:
+        unused_codes = frozenset()
+
+    out = []
+    for item in (checks or []):
+        if not isinstance(item, dict):
+            continue
+        row = dict(item)
+        code = row.get("code")
+        st = _normalize_status(row.get("status"))
+        base = CHECK_BY_CODE.get(code, {})
+        blocking = bool(row.get("blocking", base.get("blocking", False)))
+
+        if code in unused_codes:
+            blocking = False
+            if st in ("fail", "warn"):
+                st = "info"
+        else:
+            if code in _WAY_B_GATES:
+                blocking = bool(way_b_selected) and (st == "fail")
+            elif code in _WAY_A_ONLY_GATES:
+                if code == "SA-PORTAL-15" and st == "warn":
+                    blocking = False
+                else:
+                    blocking = bool(way_a_forced) and (st == "fail")
+            if st in ("warn", "info", "skip", "pass"):
+                blocking = False
+
+        row["status"] = st
+        row["blocking"] = blocking
+        out.append(row)
+    return out
+
+
 def portal_build_report(meta=None, checks=None, proxy_info=None, changed_items=None, after_summary=None, log_path=""):
     """Normalize checks into an ordered report model for plain-text and HTML rendering."""
     meta = dict(meta or {})
@@ -369,18 +535,20 @@ def portal_build_report(meta=None, checks=None, proxy_info=None, changed_items=N
     after_summary = dict(after_summary or {})
     changed_items = list(changed_items or [])
 
+    classified = portal_classify_checks(checks, proxy_info)
     by_code = {}
-    for item in (checks or []):
+    for item in classified:
         if isinstance(item, dict) and item.get("code"):
             by_code[item["code"]] = dict(item)
 
     ordered = []
     stages = {
-        "before": {"pass": 0, "fail": 0, "skip": 0, "note": ""},
-        "deploy": {"pass": 0, "fail": 0, "skip": 0, "note": ""},
-        "after": {"pass": 0, "fail": 0, "skip": 0, "note": ""},
+        "before": {"pass": 0, "warn": 0, "fail": 0, "info": 0, "skip": 0, "note": ""},
+        "deploy": {"pass": 0, "warn": 0, "fail": 0, "info": 0, "skip": 0, "note": ""},
+        "after": {"pass": 0, "warn": 0, "fail": 0, "info": 0, "skip": 0, "note": ""},
     }
     failures = []
+    warnings = []
     blocking_failures = []
     for base in PORTAL_CHECKS:
         code = base["code"]
@@ -399,14 +567,12 @@ def portal_build_report(meta=None, checks=None, proxy_info=None, changed_items=N
                 "doc": "docs/SITE_PORTAL.md#" + code.lower(),
             }
         else:
-            st = str(got.get("status") or "skip").lower()
-            if st not in ("pass", "fail", "skip"):
-                st = "fail" if st in ("error", "failed") else "skip"
+            st = _normalize_status(got.get("status"))
             row = {
                 "code": code,
                 "phase": got.get("phase") or phase,
                 "status": st,
-                "blocking": bool(got.get("blocking", base["blocking"])),
+                "blocking": bool(got.get("blocking", base["blocking"])) if st == "fail" else False,
                 "what": _one_line(got.get("what") or base["what"]),
                 "fix": _one_line(got.get("fix") or base["fix"]),
                 "observed": _one_line(got.get("observed") or ""),
@@ -421,6 +587,10 @@ def portal_build_report(meta=None, checks=None, proxy_info=None, changed_items=N
             failures.append(row)
             if row["blocking"]:
                 blocking_failures.append(row)
+        elif row["status"] == "warn":
+            row["error_line"] = format_error_line(code, row["what"], row["fix"])
+            row["cause_line"] = format_cause_line(row["cause"] or row["observed"] or "check warning")
+            warnings.append(row)
 
     check_only = bool(meta.get("check_only"))
     hard_stop = bool(meta.get("hard_stop"))
@@ -436,6 +606,7 @@ def portal_build_report(meta=None, checks=None, proxy_info=None, changed_items=N
             unselected_gates = (_WAY_A_GATES - _WAY_C_GATES) | _WAY_B_GATES
     if unselected_gates:
         failures = [f for f in failures if f.get("code") not in unselected_gates]
+        warnings = [w for w in warnings if w.get("code") not in unselected_gates]
         blocking_failures = [f for f in blocking_failures if f.get("code") not in unselected_gates]
     unrecovered_blocking = [
         f for f in blocking_failures
@@ -458,6 +629,12 @@ def portal_build_report(meta=None, checks=None, proxy_info=None, changed_items=N
             result_line = "FAIL - %d check failure%s (0 host changes; read-only check)" % (
                 len(failures), "" if len(failures) == 1 else "s"
             )
+        elif warnings:
+            result_status = "WARN"
+            url = meta.get("public_url") or ""
+            result_line = "PASS WITH WARNINGS (%d warning%s; read-only)%s" % (
+                len(warnings), "" if len(warnings) == 1 else "s", (" - " + url) if url else ""
+            )
         else:
             result_status = "PASS"
             url = meta.get("public_url") or ""
@@ -466,10 +643,15 @@ def portal_build_report(meta=None, checks=None, proxy_info=None, changed_items=N
         result_status = "PASS WITH FALLBACK"
         url = meta.get("public_url") or ""
         result_line = "PASS WITH FALLBACK (%d fail recovered) - %s" % (len(failures), url)
-    elif failures:
+    elif failures or warnings:
         result_status = "WARN"
         url = meta.get("public_url") or ""
-        result_line = "PASS WITH WARNINGS (%d advisory fail) - %s" % (len(failures), url)
+        parts = []
+        if failures:
+            parts.append("%d advisory fail" % len(failures))
+        if warnings:
+            parts.append("%d warning%s" % (len(warnings), "" if len(warnings) == 1 else "s"))
+        result_line = "PASS WITH WARNINGS (%s)%s" % (", ".join(parts), (" - " + url) if url else "")
     else:
         result_status = "PASS"
         url = meta.get("public_url") or ""
@@ -481,6 +663,7 @@ def portal_build_report(meta=None, checks=None, proxy_info=None, changed_items=N
         "meta": meta,
         "checks": ordered,
         "failures": failures,
+        "warnings": warnings,
         "blocking_failures": blocking_failures,
         "stages": stages,
         "proxy": proxy_info,
@@ -499,6 +682,7 @@ def portal_format_job_output(report):
     stages = r.get("stages") or {}
     proxy = r.get("proxy") or {}
     failures = r.get("failures") or []
+    warnings = r.get("warnings") or []
     changed = r.get("changed") or []
     after = r.get("after") or {}
 
@@ -526,17 +710,34 @@ def portal_format_job_output(report):
             lines.append("  " + err_line)
             lines.append("    " + _clip(f.get("cause_line") or format_cause_line(f.get("cause") or f.get("observed")), MAX_COLS - 4))
 
+    if warnings:
+        lines.append("")
+        lines.append("WARNINGS (%d)" % len(warnings))
+        for w in warnings:
+            err_line = w.get("error_line") or format_error_line(w["code"], w.get("what"), w.get("fix"))
+            if len(err_line) > MAX_COLS - 2:
+                err_line = format_error_line(w["code"], w.get("what"), w.get("fix"))
+            lines.append("  " + err_line)
+            lines.append("    " + _clip(w.get("cause_line") or format_cause_line(w.get("cause") or w.get("observed")), MAX_COLS - 4))
+
     lines.append("")
     lines.append("STAGES")
     stage_notes = meta.get("stage_notes") or {}
     for key, label in (("before", "BEFORE"), ("deploy", "DEPLOY"), ("after", "AFTER ")):
-        st = stages.get(key) or {"pass": 0, "fail": 0, "skip": 0}
+        st = stages.get(key) or {"pass": 0, "warn": 0, "fail": 0, "info": 0, "skip": 0}
         note = stage_notes.get(key) or ""
-        base = "  %s  %2d pass, %2d fail, %2d skip" % (label, int(st.get("pass", 0)), int(st.get("fail", 0)), int(st.get("skip", 0)))
+        w_cnt = int(st.get("warn", 0))
+        i_cnt = int(st.get("info", 0))
+        extra = ""
+        if w_cnt:
+            extra += ", %d warn" % w_cnt
+        if i_cnt:
+            extra += ", %d info" % i_cnt
+        base = "  %s  %2d pass, %2d fail%s, %2d skip" % (label, int(st.get("pass", 0)), int(st.get("fail", 0)), extra, int(st.get("skip", 0)))
         if note:
             lines.append(_clip("%s  (%s)" % (base, _one_line(note))))
         else:
-            lines.append(base)
+            lines.append(_clip(base))
 
     lines.append("")
     lines.append("PROXY WAY")
@@ -587,8 +788,10 @@ class FilterModule(object):
         return {
             "portal_redact_text": portal_redact_text,
             "portal_format_error_line": format_error_line,
+            "portal_check_logo_src": portal_check_logo_src,
             "portal_resolve_proxy_way": portal_resolve_proxy_way,
             "portal_resolve_fallback_after_rollback": portal_resolve_fallback_after_rollback,
+            "portal_classify_checks": portal_classify_checks,
             "portal_build_report": portal_build_report,
             "portal_format_job_output": portal_format_job_output,
         }
