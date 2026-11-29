@@ -1,0 +1,27 @@
+T-1129d - Linux templates whose playbook also handles Windows hosts (tag v1.144.1). Placeholders only.
+Method: for each Linux playbook in aap/job_templates.yml, a win_<name>.yml twin, or WinRM/Windows handling in the playbook or role. Then: is there a Windows template?
+
+A) MISSING A WINDOWS TEMPLATE (1):
+STIG - answer file generator (playbooks/stig_answer_keys.yml:53-60): one play for Linux hosts (SSH, become) AND Windows Server 2019/2022/2025 hosts (WinRM). Catalog lists credentials machine, stigman_api only - no machine_windows, not even optional. No "Windows" twin template and no win_stig_answer_keys playbook.
+
+B) SAME TEMPLATE TAKES WINDOWS HOSTS, NO SEPARATE WINDOWS TEMPLATE (one template, a Windows Machine credential only optional):
+Log analysis (log_analysis.yml:6; credentials machine, act_model_key; optional machine_windows) - Windows event logs over WinRM
+Possible gap: AAP allows one Machine-type credential per template, so Linux and Windows hosts may need two templates.
+
+C) WINDOWS TEMPLATE EXISTS, BUT NOT IN aap/job_templates.yml (made by "AAP - set up portal actions", roles/site_portal_stack/files/workflows.yml):
+Service - restart -> "Service - look (Windows)", "Service - restart (Windows)" (workflows.yml:92,108)
+ACT - triage finding -> "Windows ACT - triage finding" (workflows.yml:30)
+ServiceNow health (servicenow_health.yml:7, MID hosts on Windows) -> the template itself carries optional machine_windows; "ServiceNow health - nodes" is the Linux one.
+
+D) WINDOWS TWIN TEMPLATE EXISTS IN THE CATALOG (all 12 pairs with a win_<name>.yml playbook):
+Certificate install - approved / install - check / renewal - CSRs / report / restore -> "Windows certificate ..." (5)
+Health check -> Windows health check | Troubleshoot -> Windows troubleshoot | Trust store report -> Windows - trust store report
+STIG drift report -> Windows STIG drift report | STIG - recheck one finding -> Windows STIG - recheck one finding
+STIG - full scan - Linux check -> STIG - full scan - Windows check
+STIG recheck / STIG - drift scan - Linux check -> Windows STIG recheck / STIG - drift scan - Windows check
+Patch hosts, Patch hosts (dry run) -> Windows patch, Windows patch (dry run) (playbooks/win_patch.yml)
+ACT - find and replace old copies -> no twin; "ACT for Windows - install" (+ dry run) is a different job.
+
+E) WINDOWS-ONLY OR LINUX-ONLY, NOT A GAP:
+Active Directory health report and Horizon - golden image check need machine_windows themselves (no Linux side).
+STIG - fix one rule / apply (stig_fix_rule.yml:34, stig_fix_apply.yml:30) skip Windows hosts on purpose.
