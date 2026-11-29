@@ -34,7 +34,7 @@
 # _report_xlsx_file (1.132.0): the workbook's sheets as a JSON file instead of _report_xlsx - large tables never in the job events.
 # The report website hosts them too, with the workbook, beside the run's page (1.79.8, report_web_files) - or
 # _report_files: [{path, filename}], its own list for the website.
-# The look: report_email_theme (standard | command | portal | glass | dragon_ball_super | attack_on_titan), report_logo_file. The strip of past runs (all but standard)
+# The look: report_email_theme (standard | command | portal | glass), report_logo_file. The strip of past runs (all but standard)
 # reads this template's earlier jobs from AAP (site_report_history); each run keeps its report's status and
 # first plain-number summary value as the job artifact site_report_run, the height of its bar.
 # The website (report_web_dest; docs/WEB_REPORTS.md): the page in report_web_theme's look, named by report_web_page,
@@ -160,11 +160,11 @@
       {{ '' if not f else (f if f.startswith('/') else playbook_dir ~ '/' ~ (f[10:] if f.startswith('playbooks/') else f)) }}
   when: _email_any | bool
 
-- name: Email | validate the report email theme
+- name: Email | report_email_theme is standard, command, portal or glass
   ansible.builtin.assert:
-    that: _email_theme in ['standard', 'command', 'portal', 'glass', 'dragon_ball_super', 'attack_on_titan']
+    that: _email_theme in ['standard', 'command', 'portal', 'glass']
     fail_msg: >-
-      report_email_theme must be standard, command, portal, glass, dragon_ball_super or attack_on_titan, not '{{ report_email_theme }}'
+      report_email_theme must be standard, command, portal or glass, not '{{ report_email_theme }}'
       {{- ' - ' ~ _email_theme ~ ' is a look of the report website only (report_web_theme): mail programs do not draw it' if _email_theme in ['atlas', 'brief', 'ops'] else '' }}
       (docs/EMAIL_REPORTS.md, "The look").
     quiet: true
@@ -227,9 +227,6 @@
       {{ _email_hist.runs | report_runs(_web_report, report_history_runs | int, _bar_tops[_web_theme] | default(36), zone=report_time_zone | default('', true) | string | trim)
          if _email_hist.ok | default(false) else [] }}
     _email_logo_cid: "{{ 'site-report-logo' if _email_logo_file | length > 0 and (_email_logo_size | default([0]))[0] > 0 else '' }}"
-    _email_theme_banner: >-
-      {{ _email_theme if _email_theme in ['dragon_ball_super', 'attack_on_titan']
-         and report_email_html_template == 'report.html.j2' else '' }}
     _email_template: >-
       {{ report_email_html_template if report_email_html_template != 'report.html.j2' else
          ('report_' ~ _email_theme ~ '.html.j2' if _email_theme in _strip_looks else 'report.html.j2') }}
@@ -361,7 +358,11 @@
         page_extra: "{{ _report_page_extra | default({}, true) if _web_copy | bool else {} }}"
         max_kb: "{{ report_web_copy_max_kb | int }}"
         footer: "{{ _email_footer | default('') }}"
-        images: "{{ [{'cid': 'site-report-logo', 'path': _email_logo_file}] if _web_logo_cid | bool else [] }}"
+        images: >-
+          {{ ([{'cid': 'site-report-logo', 'path': _email_logo_file}] if _web_logo_cid | bool else [])
+             + ([{'cid': 'site-report-dragon-ball-super', 'path': role_path ~ '/files/dragon_ball_super.jpg'},
+                 {'cid': 'site-report-attack-on-titan', 'path': role_path ~ '/files/attack_on_titan.jpg'}]
+                if _web_theme in ['atlas', 'brief', 'ops'] else []) }}
         logo_size: "{{ _web_logo_size if _web_logo_cid | bool else [] }}"
         header_text: "{{ report_email_header_text | default('Site automation report') }}"
         portal_link: "{{ _web_portal_link }}"
@@ -574,10 +575,7 @@
                   ~ ((_email_nl ~ _email_nl ~ 'ACT old copies:' ~ _email_nl ~ (_act_old | join(_email_nl))) if _act_old | length > 0 else '')
                   ~ _email_nl ~ _email_nl ~ '--' ~ _email_nl ~ _email_footer ~ _email_web_line)) | report_banner_text(_banner) }}
             html: "{{ lookup('ansible.builtin.template', _email_template) | report_banner_html(_banner) if _email_html | bool else omit }}"
-            images: >-
-              {{ ([{'cid': _email_logo_cid, 'path': _email_logo_file}] if _email_logo_cid else [])
-                 + ([{'cid': 'site-report-theme', 'path': role_path ~ '/files/' ~ _email_theme_banner ~ '.jpg'}]
-                    if _email_theme_banner else []) if _email_html | bool else [] }}
+            images: "{{ [{'cid': _email_logo_cid, 'path': _email_logo_file}] if _email_html | bool and _email_logo_cid else [] }}"
             # the workbook, and the files the job hands over (_report_attachments: [{path, filename}] - the outage AAR's Word documents)
             attachments: "{{ ([{'path': _email_xlsx.path, 'filename': _email_xlsx_name}] if _email_xlsx is succeeded and _email_xlsx.path | default('') else []) + _report_attachments | default([]) }}"
             ca_path: "{{ report_email_ca_path | default(omit, true) }}"

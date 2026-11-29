@@ -963,7 +963,7 @@ def inline_images(page, images):
     for img in images or []:
         cid, path = str(img.get('cid') or ''), str(img.get('path') or '')
         ctype = IMAGE_TYPES.get(os.path.splitext(path)[1].lower())
-        if not cid or not ctype or not os.path.isfile(path):
+        if not cid or 'cid:' + cid not in page or not ctype or not os.path.isfile(path):
             continue
         with open(path, 'rb') as f:
             uri = 'data:%s;base64,%s' % (ctype, base64.b64encode(f.read()).decode('ascii'))

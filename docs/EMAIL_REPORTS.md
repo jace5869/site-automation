@@ -67,7 +67,7 @@ mail clients that do not show HTML. One email per job run, whatever the number o
 | `report_email_to` / `report_email_cc` | (none) | who gets it; a list, or text with commas |
 | `report_email_html` | `true` | send the formatted version too; `false` = plain text only |
 | `report_email_xlsx` | `false` | `true` = attach the report's tables as an Excel workbook ("A workbook attached", below) |
-| `report_email_theme` | `standard` | the look: `standard`, `command`, `portal`, `glass`, `dragon_ball_super` or `attack_on_titan` ("The look", below) |
+| `report_email_theme` | `standard` | the look: `standard`, `command` or `portal` ("The look", below) |
 | `report_logo_file` | (none) | your logo in the header, e.g. `files/report_logo.png` |
 | `report_email_html_template` | `report.html.j2` | your own look instead (below) |
 | `report_email_subject_prefix` | `[AAP]` | put before every subject |
@@ -183,9 +183,9 @@ the hosts that did not report. The ServiceNow weekly activity report has none: i
 here card and never makes a report amber: a report whose worst row is Low reads green. Reports sort critical, warning,
 low, info, ok. Which rows are Low: CHANGELOG 1.56.0, "Behaviour changes".
 
-## The look, your logo, and the last runs
+## The look: standard, command, portal or glass, your logo, the last runs
 
-`report_email_theme` picks a look, for every report job at once when it is in `all.yml`:
+`report_email_theme` picks one of four looks, for every report job at once when it is in `all.yml`:
 
 - **standard** (the default): the header band in the report's colour, number boxes under it - as
   described above. Since 1.18.0 the boxes go four to a row, as in portal and glass, so a report with many
@@ -236,11 +236,6 @@ it must be. A mail program that drops the block shows the table as before too.
 The report website has a look of its own, **atlas** - its default since 0.43.0: light and dark with a switch,
 status chips with check marks, tables that sort and filter ([WEB_REPORTS.md](WEB_REPORTS.md), "The look") - or,
 since 0.92.0, **brief** (the same page read like a morning brief: "The brief look" there). Neither is ever an email's:
-- **dragon_ball_super** gives the email a 16-bit Power Check banner with Goku firing a Kamehameha at Frieza.
-- **attack_on_titan** gives the email a sepia Wall Watch banner with the Colossal Titan peeking over the wall.
-
-Set `report_email_theme: dragon_ball_super` or `report_email_theme: attack_on_titan` in the job template's Variables or in `all.yml`. Both use the standard report layout with their own colours and an embedded banner. The report title and data stay readable if images are blocked. These themes use the built-in HTML template. A custom `report_email_html_template` still takes precedence.
-
 `report_email_theme: atlas` (or `brief`) stops the job and says so. The emails keep their own look whichever the
 website has.
 
