@@ -104,6 +104,7 @@ class CopyPictureBehavior(unittest.TestCase):
 
         const reportSrc = fs.readFileSync(process.argv[1], "utf8");
         const wallSrc = fs.readFileSync(process.argv[2], "utf8");
+        const portalSrc = fs.readFileSync(process.argv[3], "utf8");
         const FAKE_PNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aU9sAAAAASUVORK5CYII=";
 
         class Node {
@@ -145,6 +146,19 @@ class CopyPictureBehavior(unittest.TestCase):
             this.children.push(c);
             return c;
           }
+          append(...kids) {
+            for (const c of kids) {
+              if (c == null) continue;
+              if (typeof c === "string") this.appendChild({ nodeType: 3, textContent: c, parentNode: null });
+              else this.appendChild(c);
+            }
+          }
+          get nextSibling() {
+            if (!this.parentNode) return null;
+            const i = this.parentNode.children.indexOf(this);
+            return i >= 0 && i + 1 < this.parentNode.children.length ? this.parentNode.children[i + 1] : null;
+          }
+          get nextElementSibling() { return this.nextSibling; }
           insertBefore(c, ref) {
             if (c.parentNode) c.parentNode.removeChild(c);
             c.parentNode = this;
@@ -502,44 +516,172 @@ class CopyPictureBehavior(unittest.TestCase):
             assert.strictEqual(env.lbl.textContent, "Copied");
           }
 
-          // 8. Wall helper export and reuse in site_report.js.
+          // 8. Wall helper shares window.SAPortalCopy from portal.js (one shared helper, not a copy)
+          //    and exercises pngPromise inside click, null blob -> reject, Text only when no PNG, and Copied only after write resolves.
           {
-            const wallWin = { setInterval: () => 0 };
-            const wallCtx = {
-              window: wallWin,
-              document: { hidden: false, createElement: () => new Node("div") },
-              setInterval: () => 0,
-              Blob, Promise, console,
+            const makeWallEnv = (envOpts = {}) => {
+              const docRoot = new Node("html"), bodyRoot = new Node("body");
+              docRoot.appendChild(bodyRoot);
+              const makeEl = tag => {
+                const n = new Node(tag);
+                if (tag === "canvas") {
+                  n.getContext = () => ({
+                    scale() {}, fillRect() {}, strokeRect() {}, beginPath() {}, moveTo() {}, lineTo() {}, stroke() {},
+                    fillText() {}, measureText: s => ({ width: String(s || "").length * 7 }),
+                    createLinearGradient: () => ({ addColorStop() {} }),
+                    setLineDash() {},
+                  });
+                  n.toDataURL = envOpts.toDataURL || (() => FAKE_PNG);
+                  n.toBlob = envOpts.toBlob || (cb => cb(new Blob([Buffer.from(FAKE_PNG.slice(22), "base64")], { type: "image/png" })));
+                }
+                return n;
+              };
+              const doc = {
+                hidden: false, body: bodyRoot, documentElement: docRoot,
+                getElementById: () => null,
+                querySelector: () => null,
+                querySelectorAll: () => [],
+                addEventListener() {},
+                createElement: makeEl,
+                createTextNode: t => ({ nodeType: 3, textContent: String(t == null ? "" : t) }),
+                execCommand: () => true,
+              };
+              class FakeCI {
+                constructor(parts) { this.parts = parts; }
+                static supports(t) { return envOpts.supports ? envOpts.supports(t) : true; }
+              }
+              const wallWin = {
+                setInterval: () => 0, setTimeout, clearTimeout,
+                isSecureContext: true, ClipboardItem: FakeCI,
+                addEventListener() {},
+              };
+              const nav = { clipboard: envOpts.clipboard || {} };
+              const wallCtx = {
+                window: wallWin, document: doc, navigator: nav,
+                ClipboardItem: FakeCI,
+                location: { href: "https://portal.corp.example.mil/portal/wall", origin: "https://portal.corp.example.mil", pathname: "/portal/wall", search: "" },
+                setInterval: () => 0, setTimeout, clearTimeout,
+                Blob, Promise, console, atob, btoa, Uint8Array, ArrayBuffer, URLSearchParams,
+              };
+              vm.runInNewContext(portalSrc, wallCtx);
+              vm.runInNewContext(wallSrc, wallCtx);
+              return { wallWin, doc, bodyRoot };
             };
-            vm.runInNewContext(wallSrc, wallCtx);
-            const helper = wallWin.SAWallFleet && wallWin.SAWallFleet.copy;
-            assert(helper, "wall-fleet.js must export window.SAWallFleet.copy");
-            for (const fn of ["canRichHtml", "isBlocked", "isUnsupported", "pngDataUrl", "embedPictureHtml", "copyTextFallback", "shareToTeams", "copyBothRich"]) {
-              assert.strictEqual(typeof helper[fn], "function", "missing helper " + fn);
-            }
-            const embedded = helper.embedPictureHtml("<p>hi</p>", FAKE_PNG, 'A "B" <C>');
-            assert(embedded.includes('alt="A &quot;B&quot; &lt;C&gt;"'));
-            assert(embedded.includes('src="' + FAKE_PNG + '"'));
 
-            // When SAWallFleet.copy is present, site_report.js delegates to it.
-            let delegated = 0;
-            const spyHelper = Object.assign({}, helper, {
-              shareToTeams: opts => { delegated++; opts.onState("good", "Copied", "Copied picture card and text. Press Ctrl+V in Teams."); opts.onDone(); return Promise.resolve(); },
-              copyBothRich: opts => { delegated++; opts.onState("good", "Copied", "Copied picture card and text. Press Ctrl+V in Teams."); opts.onDone(); return Promise.resolve(); }
-            });
-            const env = makeEnv({ wallHelper: spyHelper, clipboard: {} });
-            vm.runInNewContext(reportSrc, env.ctx);
-            assert.strictEqual(env.win.siteReport.copyHelp, spyHelper);
-            env.btn.dispatch("click");
-            assert.strictEqual(delegated, 1);
-            assert.strictEqual(env.lbl.textContent, "Copied");
+            // (8a) Same shared helper object + site_report.js delegation
+            {
+              const { wallWin } = makeWallEnv();
+              const helper = wallWin.SAWallFleet && wallWin.SAWallFleet.copy;
+              assert(helper, "wall-fleet.js must export window.SAWallFleet.copy");
+              assert.strictEqual(helper, wallWin.SAPortalCopy, "SAWallFleet.copy must be window.SAPortalCopy (one shared helper, not a copy)");
+              for (const fn of ["canRichHtml", "isBlocked", "isUnsupported", "pngDataUrl", "embedPictureHtml", "copyTextFallback", "shareToTeams", "copyBothRich"]) {
+                assert.strictEqual(typeof helper[fn], "function", "missing helper " + fn);
+              }
+              const embedded = helper.embedPictureHtml("<p>hi</p>", FAKE_PNG, 'A "B" <C>');
+              assert(embedded.includes('alt="A &quot;B&quot; &lt;C&gt;"'));
+              assert(embedded.includes('src="' + FAKE_PNG + '"'));
+
+              let delegated = 0;
+              const spyHelper = Object.assign({}, helper, {
+                shareToTeams: opts => { delegated++; opts.onState("good", "Copied", "Copied picture card and text. Press Ctrl+V in Teams."); opts.onDone(); return Promise.resolve(); },
+                copyBothRich: opts => { delegated++; opts.onState("good", "Copied", "Copied picture card and text. Press Ctrl+V in Teams."); opts.onDone(); return Promise.resolve(); }
+              });
+              const env = makeEnv({ wallHelper: spyHelper, clipboard: {} });
+              vm.runInNewContext(reportSrc, env.ctx);
+              assert.strictEqual(env.win.siteReport.copyHelp, spyHelper);
+              env.btn.dispatch("click");
+              assert.strictEqual(delegated, 1);
+              assert.strictEqual(env.lbl.textContent, "Copied");
+            }
+
+            // (8b) wall-fleet nodesPanel Share to Teams: pngPromise inside click, Copied ONLY after write resolves, <img> embedded even with dataUrl:""
+            {
+              let resolveWrite, capturedParts = null;
+              const { wallWin, bodyRoot } = makeWallEnv({
+                clipboard: {
+                  write: items => {
+                    capturedParts = items[0].parts;
+                    return new Promise(res => { resolveWrite = res; });
+                  }
+                }
+              });
+              const rows = [{ st: "DOWN", sev: "crit", name: "app01", svc: "App", ip: "192.0.2.10", host: "esx01", downSince: "05:21", downFor: "20 min" }];
+              const ctx = { site: "SITEA", stamp: "05:41", day: "29 Nov", zone: "CET", src: "SolarWinds", link: "https://portal.corp.example.mil/portal/wall", stale: "" };
+              const panel = wallWin.SAWallFleet.nodes.panel(rows, ctx, [], () => [rows, ctx]);
+              bodyRoot.appendChild(panel);
+              const btn = panel.querySelector(".share-teams");
+              const lbl = btn.querySelector(".t");
+              const say = panel.querySelector(".shd");
+              assert(btn && lbl && say, "nodesPanel must have Share to Teams button and status line");
+              btn.dispatch("click");
+              assert(capturedParts && capturedParts["image/png"] && typeof capturedParts["image/png"].then === "function",
+                "wall-fleet Share to Teams must pass pngPromise synchronously inside click");
+              assert.strictEqual(lbl.textContent, "Copying\u2026", "Must NOT say Copied before write resolves");
+              const htmlBlob = await capturedParts["text/html"];
+              const htmlTxt = await htmlBlob.text();
+              assert(htmlTxt.includes("<img "), "text/html must embed <img> resolved from pngPromise");
+              resolveWrite();
+              await new Promise(r => setImmediate(r));
+              await new Promise(r => setImmediate(r));
+              assert.strictEqual(lbl.textContent, "Copied", "Must report Copied only after write resolves");
+              assert(say.textContent.includes("Copied picture card and text"), say.textContent);
+            }
+
+            // (8c) null blob on toBlob failure + failing toDataURL -> rejects (Copy failed, NOT Copied)
+            {
+              const { wallWin, bodyRoot } = makeWallEnv({
+                toBlob: cb => cb(null),
+                toDataURL: () => { throw new Error("tainted"); },
+                clipboard: {
+                  write: items => Promise.all(Object.values(items[0].parts).map(p => Promise.resolve(p))).then(() => undefined)
+                }
+              });
+              const btn = new Node("button", { class: "share-teams" });
+              const lbl = new Node("span", { class: "t" }); lbl.textContent = "Share to Teams"; btn.appendChild(lbl);
+              const bar = wallWin.SAWallFleet.copy.createFeedbackBar();
+              bodyRoot.appendChild(btn); bodyRoot.appendChild(bar);
+              const fakeCv = { toBlob: cb => cb(null), toDataURL: () => { throw new Error("tainted"); } };
+              await wallWin.SAWallFleet.copy.shareToTeams({
+                plain: "down node", html: "<p>down node</p>", dataUrl: "", canvas: fakeCv,
+                button: btn, focusEl: btn, bar
+              });
+              assert.strictEqual(lbl.textContent, "Copy failed", "null blob must reject -> Copy failed");
+              assert.strictEqual(btn.classList.contains("st-bad"), true);
+            }
+
+            // (8d) canPicture() === false -> wrotePng is false -> reports "Text only" (NOT "Copied") and shows Save picture
+            {
+              const { wallWin, bodyRoot } = makeWallEnv({
+                supports: t => t !== "image/png",
+                clipboard: {
+                  write: items => Promise.all(Object.values(items[0].parts).map(p => Promise.resolve(p))).then(() => undefined)
+                }
+              });
+              const btn = new Node("button", { class: "share-teams" });
+              const lbl = new Node("span", { class: "t" }); lbl.textContent = "Share to Teams"; btn.appendChild(lbl);
+              const bar = wallWin.SAWallFleet.copy.createFeedbackBar();
+              bodyRoot.appendChild(btn); bodyRoot.appendChild(bar);
+              const fakeCv = {
+                toBlob: cb => cb(new Blob([Buffer.from(FAKE_PNG.slice(22), "base64")], { type: "image/png" })),
+                toDataURL: () => FAKE_PNG
+              };
+              await wallWin.SAWallFleet.copy.shareToTeams({
+                plain: "down node", html: "<p>down node</p>", dataUrl: "", canvas: fakeCv,
+                button: btn, focusEl: btn, bar
+              });
+              assert.strictEqual(lbl.textContent, "Text only", "Missing image/png support must report Text only, never Copied");
+              assert.strictEqual(btn.classList.contains("st-warn"), true);
+              const fb = bodyRoot.querySelector(".copy-fb");
+              assert(fb && fb.textContent.includes("Save picture"), "Fallback must offer Save picture");
+            }
           }
         }
 
         runAll().catch(e => { console.error(e); process.exit(1); });
         """
         subprocess.run(
-            ["node", "-e", js_driver, os.path.join(TEMPLATES, "site_report.js"), os.path.join(PORTAL_STATIC, "wall-fleet.js")],
+            ["node", "-e", js_driver, os.path.join(TEMPLATES, "site_report.js"),
+             os.path.join(PORTAL_STATIC, "wall-fleet.js"), os.path.join(PORTAL_STATIC, "portal.js")],
             check=True,
         )
 

@@ -381,10 +381,10 @@ class AnyDoubtStopsEverything(Base):
         self.assertAllStopped(col, 1)
 
     def test_r6_2_no_logout_and_no_further_source_after_a_stop(self):
-        for status, body in ((403, b""), (502, b"")):
-            with self.subTest(status=status):
+        for where, status, body in (("CreateContainerView", 403, b""), ("Login", 502, b"")):
+            with self.subTest(where=where, status=status):
                 self.setUp()
-                self.wire.hook = lambda h, w, s=status, b=body: (s, [], b) if w == "CreateContainerView" else None
+                self.wire.hook = lambda h, w, wh=where, s=status, b=body: (s, [], b) if w == wh else None
                 col = self.coll(self.vc(), self.ontap())
                 col.cycle()
                 self.assertNotIn(("vc1", "Logout"), self.wire.calls)
@@ -624,7 +624,8 @@ class R7(Base):
         self.assertEqual(self.wire.logins(), 1)
 
     def test_neon_r7_4_a_login_that_left_counts_whatever_fails_after(self):
-        """Login sent and answered, then the view's own connection cannot open: the password left - stopped, no Login every 60 s"""
+        """Login succeeded, then the view's own connection cannot open: read error for vc1 only (does not stop ONTAP)
+        and vc1 keeps its valid session so it retries CreateContainerView without sending a second Login every 60 s."""
         col = self.coll(self.vc(), self.ontap())
 
         def hook(h, w):
@@ -632,12 +633,15 @@ class R7(Base):
                 self.wire.connect_error["vc1"] = ConnectionRefusedError("refused")   # the next connection (the view) cannot open
         self.wire.hook = hook
         col.cycle()
+        self.assertIsNone(col.stopped)
+        self.assertEqual(col.view()["sources"]["vcenter:vc1"]["state"], "error")
+        self.assertEqual(col.view()["sources"]["ontap:on1"]["state"], "ok")
         self.wire.hook = None
         self.wire.connect_error.pop("vc1", None)
         self.run_for(col, 3600)
-        per_account = {h: self.wire.logins(h) for h in ("vc1", "on1")}
-        self.assertEqual(per_account, {"vc1": 1, "on1": 0})
-        self.assertTrue(col.stopped)
+        self.assertEqual(self.wire.logins("vc1"), 1)
+        self.assertEqual(col.view()["sources"]["vcenter:vc1"]["state"], "ok")
+        self.assertGreater(self.wire.logins("on1"), 0)
 
     def test_neon_r7_4_no_connection_for_the_login_itself_sent_nothing(self):
         self.wire.add_vc("vc1")
@@ -1174,6 +1178,41 @@ class FieldBug1450(Base):
         self.assertNotIn("vc1", v["ontap:on1"]["why"])
         self.assertIn("not tried", v["ontap:on1"]["why"])
         self.assertIn("Site portal - deploy", v["ontap:on1"]["why"])
+
+    def test_create_container_view_non_auth_fault_is_per_source_read_error(self):
+        """1.145.0 gate #3: login_sent is cleared right after Login succeeds (before _make_view),
+        so a non-auth CreateContainerView fault/502 is a read error for that vCenter only and does not stop ONTAP."""
+        for label, reply in (
+            ("soap_fault", (500, [], fault("RuntimeFault", "view creation failed"))),
+            ("http_502", (502, [], b"")),
+        ):
+            with self.subTest(case=label):
+                self.setUp()
+                self.wire.hook = lambda h, w, r=reply: r if h == "vc1" and w == "CreateContainerView" else None
+                col = self.coll(self.vc("vc1"), self.ontap("on1"))
+                col.cycle()
+                self.assertIsNone(col.stopped)
+                self.assertFalse(self.stopped())
+                self.assertEqual(self.journal()["inflight"], [])
+                self.assertNotIn(("vc1", "Logout"), self.wire.calls)
+                v = col.view()["sources"]
+                self.assertEqual(v["vcenter:vc1"]["state"], "error")
+                self.assertNotIn("Logins stopped", v["vcenter:vc1"]["why"])
+                self.assertEqual(v["ontap:on1"]["state"], "ok")
+                self.assertGreater(self.wire.logins("on1"), 0)
+        # Explicit auth refusal on CreateContainerView STILL stops all logins
+        for label, reply in (
+            ("NoPermission", (500, [], fault("NoPermission", "denied"))),
+            ("NotAuthenticated", (500, [], fault("NotAuthenticated", "gone"))),
+            ("http_403", (403, [], b"")),
+        ):
+            with self.subTest(auth_case=label):
+                self.setUp()
+                self.wire.hook = lambda h, w, r=reply: r if h == "vc1" and w == "CreateContainerView" else None
+                col = self.coll(self.vc("vc1"), self.ontap("on1"))
+                col.cycle()
+                self.assertEqual(self.wire.logins("on1"), 0)
+                self.assertAllStopped(col, 1)
 
 
 if __name__ == "__main__":

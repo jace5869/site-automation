@@ -1734,7 +1734,11 @@ function keyboard() {
         if (b) pngPromise = Promise.resolve(b);
       }
       if (pngPromise && !syncBlob) {
-        pngPromise = pngPromise.then((b) => { if (b) syncBlob = b; return b; });
+        pngPromise = pngPromise.then((b) => {
+          if (!b) throw new Error("Picture could not be encoded.");
+          syncBlob = b;
+          return b;
+        });
       }
       if (pngPromise && !syncDataUrl) {
         pngPromise.then((b) => blobToDataUrl(b)).then((u) => { if (u) syncDataUrl = u; }, () => {});
@@ -2155,15 +2159,17 @@ function keyboard() {
       for (const k of STATE_CLS) { if (btn) btn.classList.remove(k); if (sp) sp.classList.remove(k); }
       if (state) { if (btn) btn.classList.add("st-" + state); if (sp) sp.classList.add("st-" + state); }
       if (state === "good") { if (btn) btn.classList.add("done"); if (sp) sp.classList.add("done"); }
-      const t = btn && btn.querySelector(".t,.lbl");
+      const t = btn && btn.querySelector ? btn.querySelector(".t,.lbl") : null;
       if (t && label !== undefined) t.textContent = label;
+      else if (btn && label !== undefined) btn.textContent = label;
       if (btn && msg) btn.title = msg;
       if (bar) {
         for (const k of ["st-info", "st-good", "st-warn", "st-bad"]) bar.classList.remove(k);
         if (state) bar.classList.add("st-" + state);
-        const g = bar.querySelector(".sg"), tx = bar.querySelector(".st");
+        const g = bar.querySelector ? bar.querySelector(".sg") : null, tx = bar.querySelector ? bar.querySelector(".st") : null;
         if (g) g.textContent = STATE_GLYPH[state] || "";
         if (tx) tx.textContent = msg || "";
+        else if (!g) bar.textContent = msg || "";
         bar.hidden = !msg;
       }
     },

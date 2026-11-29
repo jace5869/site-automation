@@ -296,7 +296,8 @@
         if (!done) shareBtn.disabled = true;
       });
     }
-    var close = b("Close", "", function () { panel.parentNode.removeChild(panel); if (onClose) onClose(); }, "Back to the detail card (drawn again from the latest read)");
+    var close = el("button", "", ["Close"], {type: "button", title: "Back to the detail card (drawn again from the latest read)"});
+    close.addEventListener("click", function () { if (panel.parentNode) panel.parentNode.removeChild(panel); if (onClose) onClose(); });
     var panel = el("section", "share", [
       el("h3", "", ["Share to Teams", el("small", "", [" " + a.title + " · " + a.area])]),
       el("div", "shg", [

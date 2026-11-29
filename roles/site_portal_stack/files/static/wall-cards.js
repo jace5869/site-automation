@@ -1095,7 +1095,8 @@
         plain: p.plain, html: p.html, dataUrl: p.dataUrl, canvas: p.pic && p.pic.cv,
         alt: what, width: 720, button: btn, focusEl: btn, bar: opts.fb || null, filename: p.file,
         onState: function (st, shortLbl, msg) {
-          copyHelp.setBtnState(btn, st, shortLbl, msg);
+          if (typeof copyHelp.setFeedback === "function") copyHelp.setFeedback(btn, null, st, shortLbl, msg);
+          else if (typeof copyHelp.setBtnState === "function") copyHelp.setBtnState(btn, st, shortLbl, msg);
           if (opts.fb) opts.fb.setState(st, msg);
         },
         onDone: finish

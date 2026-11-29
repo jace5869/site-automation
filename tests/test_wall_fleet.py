@@ -695,6 +695,8 @@ const api = {S: {area: "overview"}, h: el, NOW: () => clock, W: () => ({}), feed
 Object.assign(data, {boot:1, seq:1});
 const env = {window: {}, document: {getElementById: () => null}, location: {origin: "https://portal.example.mil"},
   Blob, AbortController, setTimeout, clearTimeout, setInterval(){}, requestAnimationFrame(){}, assert, api, data, el,
+  atob, btoa, Uint8Array, ArrayBuffer,
+  loadPortal() { vm.runInContext("(function(){" + fs.readFileSync(dir + "/portal.js", "utf8") + "\n})();", env); },
   performance: {now: () => clock}, shiftDate(s) {dateOffset += s*1000;}, advance(s) { clock += s * 1000; }, Date: class extends Date { static now() { return clock + dateOffset; } }};
 vm.createContext(env);
 function script(name, setup) {
@@ -1182,8 +1184,13 @@ class Gate4(unittest.TestCase):
             nodesPanel = realPanel;
             const painted = [], saved = [], copies = [];
             document.createTextNode = t => t; document.body = el();
+            document.addEventListener = () => {}; document.querySelector = () => null; document.querySelectorAll = () => [];
+            window.addEventListener = () => {};
             document.createElement = tag => Object.assign(el(tag), {
-              setAttribute(){}, getContext:()=>({scale(){}, fillRect(){}, fillText(t){painted.push(t);},
+              setAttribute(){},
+              append(...xs) { xs.forEach(x => { if (x != null) this.children.push(x); }); },
+              classList: {add(){}, remove(){}, toggle(){}, contains(){ return false; }},
+              getContext:()=>({scale(){}, fillRect(){}, fillText(t){painted.push(t);},
                 measureText(t){return {width:t.length*6};}}),
               toBlob: cb => cb(new Blob([painted.join(" ")])), toDataURL:()=>painted.join(" "),
               click(){saved.push(this.href);}
@@ -1191,6 +1198,7 @@ class Gate4(unittest.TestCase):
             window.ClipboardItem = globalThis.ClipboardItem = class { constructor(parts){this.parts=parts;} };
             window.isSecureContext = true;
             globalThis.navigator = {clipboard:{write:async items => copies.push(items[0].parts)}};
+            loadPortal();
             openCard([F.nodes[0]]);
             const buttons = P.ov.querySelectorAll("button");
             const shareBtn = buttons.find(b => b.className && b.className.includes("share-teams"));
