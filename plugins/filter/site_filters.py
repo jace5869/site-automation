@@ -2216,21 +2216,29 @@ def _tidy_table(sec):
                 rows = new
                 shared += sorted(drop, key=lambda x: -count[x])
         out["rows"] = rows
-    extra = ("Said once, for the rows it applies to: " + "; ".join(shared) + ".") if shared else ""
-    raw_text = str(sec.get("text") or "").strip()
-    if raw_text:
+    sents = _sentences(sec["text"]) if sec.get("text") else []
+    if sec.get("text"):
         out["text"] = ""
-    combined = (raw_text + (" " + extra if extra else "")).strip()
-    if combined:
-        lead, more = _split_lead_text(combined)
-        out["note"] = lead
-        prev_more = str(out.get("note_more") or "").strip()
-        out["note_more"] = (" ".join(x for x in (more, prev_more) if x)).strip()
+    extra = ["Said once, for the rows it applies to: " + "; ".join(shared) + "."] if shared else []
+    prev_more = str(out.get("note_more") or "").strip()
+    if sents:
+        note_raw = " ".join(sents[:2])
+        rest_parts = sents[2:] + extra + ([prev_more] if prev_more else [])
+    elif extra:
+        note_raw = " ".join(extra)
+        rest_parts = [prev_more] if prev_more else []
     elif out.get("note"):
-        lead, more = _split_lead_text(out["note"])
+        note_raw = str(out["note"]).strip()
+        rest_parts = [prev_more] if prev_more else []
+    else:
+        note_raw = ""
+        rest_parts = [prev_more] if prev_more else []
+    if note_raw:
+        lead, overflow = _split_lead_text(note_raw)
         out["note"] = lead
-        prev_more = str(out.get("note_more") or "").strip()
-        out["note_more"] = (" ".join(x for x in (more, prev_more) if x)).strip()
+        out["note_more"] = " ".join(x for x in ([overflow] if overflow else []) + rest_parts if x).strip()
+    elif rest_parts:
+        out["note_more"] = " ".join(rest_parts).strip()
     return out
 
 
@@ -3199,7 +3207,30 @@ def report_text(report, footer="", runs=None):
             else:
                 out.append("None.")
         out += report_rule_texts_text(s)            # 1.73.0: a STIG rule's check and fix text
-        out += ["- " + str(x) for x in s.get("lines") or [] if str(x).strip()]
+        if s.get("grouped_items"):
+            for g in s["grouped_items"]:
+                if not isinstance(g, dict):
+                    continue
+                hosts = [h.get("host", "") if isinstance(h, dict) else str(h) for h in (g.get("hosts") or []) if h]
+                hosts = [h for h in hosts if h]
+                label = str(g.get("code") or g.get("title") or "").strip()
+                if hosts and label:
+                    out.append("- %s: %s" % (", ".join(hosts), label))
+                elif label:
+                    out.append("- " + label)
+                elif hosts:
+                    out.append("- " + ", ".join(hosts))
+                if g.get("why"):
+                    out.append("  Why: " + str(g["why"]))
+                if g.get("effect"):
+                    out.append("  What it does: " + str(g["effect"]))
+                if g.get("workflow"):
+                    out.append("  Workflow: " + str(g["workflow"]))
+                for gl in g.get("lines") or []:
+                    if str(gl).strip():
+                        out.append("  " + str(gl).strip())
+        else:
+            out += ["- " + str(x) for x in s.get("lines") or [] if str(x).strip()]
     out += ["", "--"]
     if hd.get("method"):
         out.append(hd["method"])

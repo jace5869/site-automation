@@ -1213,6 +1213,10 @@ def fapolicyd_all_report(hostvars_list, names, since="today", title="", check=Fa
         if cards:
             for cs in cards["sections"]:
                 secs.append(dict(cs, role="summary", collapsed=True))
+        for n, a in ran:
+            if cards is None or n in cards["left"]:
+                for asec in act_sections(n, a):
+                    secs.append(dict(asec, role="summary", collapsed=True, rail=False))
 
         # For a person (grouped by review item)
         person = list((fs.get("For a person") or {}).get("lines") or []) + list((rs.get("For a person") or {}).get("lines") or [])
