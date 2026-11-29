@@ -34,6 +34,39 @@
   function ready(f){if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',f);else f()}
   ready(function(){
   function all(s,el){return [].slice.call((el||document).querySelectorAll(s))}
+  var skinPicker=document.getElementById('report-skin');
+  if(skinPicker){
+    var skinKey='site-report-artwork';
+    var skinImages=all('.report-skin-banner[data-src^="data:image/jpeg;base64,"]');
+    var setSkin=function(value){
+      var active='';
+      skinImages.forEach(function(img){
+        var selected=img.id==='report-skin-'+value;
+        img.hidden=!selected;
+        if(selected){
+          if(!img.hasAttribute('src'))img.src=img.getAttribute('data-src');
+          active=value;
+        }
+      });
+      if(active)root.setAttribute('data-report-skin',active);
+      else root.removeAttribute('data-report-skin');
+      skinPicker.value=active;
+      return active;
+    };
+    all('option',skinPicker).forEach(function(option){
+      if(option.value)option.disabled=!skinImages.some(function(img){return img.id==='report-skin-'+option.value});
+    });
+    if(skinImages.length){
+      var savedSkin='';
+      try{savedSkin=localStorage.getItem(skinKey)||''}catch(e){}
+      setSkin(savedSkin);
+      document.getElementById('report-skin-picker').hidden=false;
+      skinPicker.addEventListener('change',function(){
+        var selection=setSkin(skinPicker.value);
+        try{localStorage.setItem(skinKey,selection)}catch(e){}
+      });
+    }
+  }
   /* 1.112.0: a saved copy of the page (file:) has no folder of files beside it - the head's file (the AAR) says where it is */
   if(location.protocol==='file:')all('.hfile a.hf-a').forEach(function(a){var s=document.createElement('span');s.className='hf-a off';
     [].slice.call(a.childNodes).forEach(function(n){s.appendChild(n)});var l=s.querySelector('.hf-l');if(l)l.textContent=l.textContent.replace(/^Download /,'');

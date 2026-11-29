@@ -1,0 +1,20 @@
+#report-skin-picker:not([hidden]){display:inline-flex;align-items:center;gap:.4rem;flex-wrap:wrap}
+#report-skin{font:inherit;color:var(--ink);background:var(--card-solid,var(--bg));border:1px solid var(--edge,var(--line));border-radius:.35rem;padding:.25rem}
+.report-skin-banner:not([hidden]){display:block;width:100%;height:auto;margin:0 0 1rem;border-radius:.5rem}
+:root[data-report-skin="dragon-ball-super"] body{
+  --bg:light-dark(#efebff,#151126);--bg2:light-dark(#e1e0fa,#211938);
+  --card:light-dark(#fff,#211b35);--card-solid:var(--card);--card-strong:light-dark(#f3efff,#2a2143);
+  --accent:light-dark(#263ca6,#b0bfff);--accent-ink:light-dark(#fff,#17132b);--accent-soft:light-dark(#e8e9ff,#302850);
+  --edge:light-dark(#cbc9e8,#403756);--line:var(--edge);--zebra:var(--card-strong);
+  --bar:var(--card);--hover:var(--accent-soft);
+  background:var(--bg);
+}
+:root[data-report-skin="attack-on-titan"] body{
+  --bg:light-dark(#ebdcc3,#231913);--bg2:light-dark(#dfc8a5,#2c1f17);
+  --card:light-dark(#fff2dc,#34261f);--card-solid:var(--card);--card-strong:light-dark(#f5e5ca,#3d2c24);
+  --accent:light-dark(#79241a,#ffb7a0);--accent-ink:light-dark(#fff,#28140f);--accent-soft:light-dark(#f3ddd1,#4b2922);
+  --edge:light-dark(#cfb796,#5a4438);--line:var(--edge);--zebra:var(--card-strong);
+  --bar:var(--card);--hover:var(--accent-soft);
+  background:var(--bg);
+}
+@media print{ #report-skin-picker,.report-skin-banner{display:none!important}}

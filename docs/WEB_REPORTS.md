@@ -26,6 +26,8 @@ ok: [localhost] => {
 
 ## The look
 
+Open an Atlas, Brief or Ops report and use **Report theme** in its toolbar. Choose **Dragon Ball Super** for the 16-bit Goku versus Frieza banner, **Attack on Titan** for the Wall Watch banner, or **Default** for the base report design. The browser remembers your selection across report pages. The Light, Auto and Dark controls still work independently. Republish existing report pages to give them the selector.
+
 The website has its own look, **atlas** (`report_web_theme: atlas`, the default) - or **brief** (0.92.0) or **ops**
 (1.69.0), below; the emails keep theirs (`report_email_theme`: standard, command, portal or glass -
 [EMAIL_REPORTS.md](EMAIL_REPORTS.md), "The look"). Atlas, brief and ops use what a browser draws and a mail program
