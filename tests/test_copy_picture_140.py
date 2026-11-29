@@ -173,6 +173,8 @@ class CopyPictureBehavior(unittest.TestCase):
             return c;
           }
           remove() { if (this.parentNode) this.parentNode.removeChild(this); }
+          focus() {}
+          select() {}
           addEventListener(ev, fn) { (this.listeners[ev] = this.listeners[ev] || []).push(fn); }
           dispatch(ev, e = {}) {
             e.preventDefault = e.preventDefault || (() => { e.defaultPrevented = true; });
@@ -407,6 +409,17 @@ class CopyPictureBehavior(unittest.TestCase):
             assert.strictEqual(bar.classList.contains("st-good"), true);
             assert.strictEqual(bar.querySelector(".sg").textContent, "\u2713");
             assert.strictEqual(bar.querySelector(".st").textContent, "Copied picture card and text. Press Ctrl+V in Teams.");
+            // After a successful Teams write, Save picture and Select text stay available (in case Teams pastes only one)
+            const okFb = env.sbody.querySelector(".copy-fb");
+            assert(okFb, "Success must keep recovery controls (.copy-fb) available");
+            const okBtns = okFb.querySelectorAll("button").map(b => b.textContent);
+            assert(okBtns.includes("Save picture"), "Success recovery must include Save picture: " + JSON.stringify(okBtns));
+            assert(okBtns.includes("Select text"), "Success recovery must include Select text: " + JSON.stringify(okBtns));
+            const okTa = okFb.querySelector(".copy-fb-text");
+            assert(okTa && okTa.hidden === true, "Text area stays collapsed until Select text is clicked");
+            okFb.querySelectorAll("button").find(b => b.textContent === "Select text").dispatch("click");
+            assert.strictEqual(okTa.hidden, false);
+            assert(okTa.value.includes("Latest 18 ms <gw01>"));
           }
 
           // 2. Text only: browser does not support text/html ClipboardItem -> falls back to writeText + why.
@@ -625,6 +638,17 @@ class CopyPictureBehavior(unittest.TestCase):
               await new Promise(r => setImmediate(r));
               assert.strictEqual(lbl.textContent, "Copied", "Must report Copied only after write resolves");
               assert(say.textContent.includes("Copied picture card and text"), say.textContent);
+              // portal.js shareToTeams must keep Save picture and Select text available after a successful Teams write
+              const okFb = panel.querySelector(".copy-fb");
+              assert(okFb, "portal.js success must keep Save picture / Select text recovery bar");
+              const okBtns = okFb.querySelectorAll("button").map(b => b.textContent);
+              assert(okBtns.includes("Save picture"), "portal.js success must keep Save picture: " + JSON.stringify(okBtns));
+              assert(okBtns.includes("Select text"), "portal.js success must keep Select text: " + JSON.stringify(okBtns));
+              const okTa = okFb.querySelector(".copy-fb-text");
+              assert(okTa && okTa.hidden === true);
+              okFb.querySelectorAll("button").find(b => b.textContent === "Select text").dispatch("click");
+              assert.strictEqual(okTa.hidden, false);
+              assert(okTa.value.includes("app01"), "Select text must expose the plain text");
             }
 
             // (8c) null blob on toBlob failure + failing toDataURL -> rejects (Copy failed, NOT Copied)

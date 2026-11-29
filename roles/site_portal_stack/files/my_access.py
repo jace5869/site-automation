@@ -188,7 +188,7 @@ def _ad_cache_info(cfg, cn, ad_diag_fn, now):
         return [s_b] if s_b else []
 
     cfg_legacy_bases = _norm_bases(ldap_opts.get("base") if isinstance(ldap_opts, dict) else "")
-    cfg_bases = _norm_bases(ldap_opts.get("user_base") if isinstance(ldap_opts, dict) else "") or cfg_legacy_bases
+    cfg_bases = _norm_bases(ldap_opts.get("user_base") if isinstance(ldap_opts, dict) else "")
     cfg_group_bases = _norm_bases(ldap_opts.get("group_base") if isinstance(ldap_opts, dict) else "") or cfg_legacy_bases
     live_group_bases = (
         [str(x) for x in (diag.get("group_bases") or []) if str(x or "").strip()]

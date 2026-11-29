@@ -505,7 +505,7 @@ class MyAccessCardRulesAndDiagTests(unittest.TestCase):
 
         cfg5 = self._cfg_with_rules({
             "PORTAL_AD_CARD_MATCHES": json.dumps(rules),
-            "PORTAL_LDAP_BASE": json.dumps(["OU=Users,DC=corp,DC=example,DC=mil", "OU=SA,DC=corp,DC=example,DC=mil"]),
+            "PORTAL_LDAP_USER_BASE": json.dumps(["OU=Users,DC=corp,DC=example,DC=mil", "OU=SA,DC=corp,DC=example,DC=mil"]),
             "PORTAL_LDAP_GLOBAL_CATALOG": "1",
         })
         conn5 = _StubLdapConn(users=[

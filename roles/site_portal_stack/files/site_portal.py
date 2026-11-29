@@ -655,7 +655,7 @@ class Config(object):
             return s_b
 
         ldap_base = _parse_ldap_base("PORTAL_LDAP_BASE")
-        ldap_user_base = _parse_ldap_base("PORTAL_LDAP_USER_BASE") or ldap_base
+        ldap_user_base = _parse_ldap_base("PORTAL_LDAP_USER_BASE")
         ldap_group_base = _parse_ldap_base("PORTAL_LDAP_GROUP_BASE") or ldap_base
         self.ldap_opts = {"user": str(lg.get("user") or ""), "password": str(lg.get("password") or ""),
                           "servers": [x for x in (srv if isinstance(srv, list) else []) if isinstance(x, dict)],

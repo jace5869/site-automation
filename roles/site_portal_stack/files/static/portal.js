@@ -1830,7 +1830,7 @@ function keyboard() {
       return writePromise.then(
         () => {
           if (wrotePng) {
-            copyHelp.clearFallback(opts.bar);
+            showFb("good", "Copied picture card and text. Press Ctrl+V in Teams. If Teams pastes only one, use Save picture or Select text below.", false);
             notify("good", "Copied", "Copied picture card and text. Press Ctrl+V in Teams.");
           } else {
             warnTextOnly(copyHelp.whyUnavailable("picture"));

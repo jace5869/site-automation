@@ -421,6 +421,9 @@ class FieldBugAndUnifiedShareChromeTests(unittest.TestCase):
         self.assertEqual(rep_clip[0].get("pngHeader"), [137, 80, 78, 71, 13, 10, 26, 10], rep_clip)
         self.assertIn("Reboot required", rep_clip[0].get("plain", ""), rep_clip)
         self.assertIn("<img", rep_clip[0].get("html", ""), rep_clip)
+        ok_fb_btns = cdp.js("(() => { const fb = document.querySelector('#s1 .copy-fb'); return fb ? [...fb.querySelectorAll('button')].map(b => b.textContent) : []; })()")
+        self.assertIn("Save picture", ok_fb_btns, ok_fb_btns)
+        self.assertIn("Select text", ok_fb_btns, ok_fb_btns)
 
         # Rejected pngPromise -> button shows failure (NOT 'Copied') and offers Save picture + Select text
         cdp.js("""(() => {
@@ -479,6 +482,9 @@ class FieldBugAndUnifiedShareChromeTests(unittest.TestCase):
         ad_clip = cdp.js(_read_clipboard_js())
         self.assertEqual(ad_clip[0].get("pngHeader"), [137, 80, 78, 71, 13, 10, 26, 10], ad_clip)
         self.assertIn("dc01.corp.example.mil", ad_clip[0].get("plain", ""), ad_clip)
+        ad_fb_btns = cdp.js("(() => { const fb = document.querySelector('.copy-fb'); return fb ? [...fb.querySelectorAll('button')].map(b => b.textContent) : []; })()")
+        self.assertIn("Save picture", ad_fb_btns, ad_fb_btns)
+        self.assertIn("Select text", ad_fb_btns, ad_fb_btns)
 
         # ------------------------------------------------------------------
         # (2) Unified 'Share to Teams' everywhere + raw 'Copy' on code blocks

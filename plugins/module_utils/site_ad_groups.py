@@ -504,20 +504,21 @@ class Reader(object):
         return [b] if b else []
 
     def configured_user_bases(self):
-        """1.145.0: configured card-lookup base DNs (portal_ldap_user_base, falling back to legacy portal_ldap_base)."""
-        return normalize_bases(self.o.get("user_base")) or normalize_bases(self.o.get("base"))
+        """1.145.0: explicitly configured user/card-lookup base DNs (portal_ldap_user_base only; never narrowed by
+        legacy portal_ldap_base so domain-wide duplicate-account checks stay intact on upgrade)."""
+        return normalize_bases(self.o.get("user_base"))
 
     def configured_group_bases(self):
-        """1.145.0: configured group-lookup & member-read base DNs (portal_ldap_group_base, falling back to legacy portal_ldap_base)."""
+        """1.145.0: configured group-lookup base DNs (portal_ldap_group_base, falling back to legacy portal_ldap_base)."""
         return normalize_bases(self.o.get("group_base")) or normalize_bases(self.o.get("base"))
 
     def user_bases(self, c):
-        """1.145.0: list of base DNs for card lookups (portal_ldap_user_base -> portal_ldap_base -> domain root)."""
+        """1.145.0: effective base DNs for card lookups and member searches (portal_ldap_user_base -> domain root)."""
         cfg = self.configured_user_bases()
         return cfg if cfg else self._default_bases(c)
 
     def group_bases(self, c):
-        """1.145.0: list of base DNs for group lookups & member reads (portal_ldap_group_base -> portal_ldap_base -> domain root)."""
+        """1.145.0: list of base DNs for group lookups (portal_ldap_group_base -> portal_ldap_base -> domain root)."""
         cfg = self.configured_group_bases()
         return cfg if cfg else self._default_bases(c)
 
@@ -693,15 +694,17 @@ class Reader(object):
             bases = self.group_bases(c)
             if not bases:
                 raise LookupError("no base DN (portal_ldap_group_base, portal_ldap_base, or the domain's name)")
+            member_bases = self.user_bases(c) or bases
             res["group_bases"] = list(bases)
-            forest = self.roots(c)[1] if any(b.casefold().startswith("dc=") for b in bases) else ""
+            res["user_bases"] = list(member_bases)
+            forest = self.roots(c)[1] if any(b.casefold().startswith("dc=") for b in bases + member_bases) else ""
             seen = {}
             for role in ROLES:
                 for name in want[role]:
                     if name not in seen:
                         dn, why = self.group_dn(c, bases, name)
                         seen[name] = {"setting": name, "name": short_name(name), "dn": dn, "found": bool(dn), "why": why,
-                                      "keys": self.members(c, bases, dn, forest=forest) if dn else []}
+                                      "keys": self.members(c, member_bases, dn, forest=forest) if dn else []}
                         seen[name]["count"] = len(seen[name]["keys"])
                     res["groups"][role].append(seen[name])
             if self.o.get("suggest_groups"):
@@ -1223,7 +1226,7 @@ class Groups(object):
             card = None
         return {"read": ok, "why": "" if ok else short_reason((r or {}).get("error") or ("not read yet" if not r else "the last read is too old")),
                 "groups": groups, "card": card, "card_detail": cd,
-                "user_bases": list(cd.get("bases") or []) or self.reader.configured_user_bases(),
+                "user_bases": list(cd.get("bases") or []) or list((r or {}).get("user_bases") or []) or self.reader.configured_user_bases(),
                 "group_bases": list((r or {}).get("group_bases") or []) or self.reader.configured_group_bases()}
 
     def status(self, role):

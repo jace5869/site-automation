@@ -456,6 +456,175 @@ def _stdlib_connect(fqdn, address, port, how, user="", password="", timeout=5, v
         return None, None, " ".join(str(e).splitlines()).strip()[:200] or e.__class__.__name__
 
 
+def _build_container_probe_script():
+    """Return the multi-line Python script run inside site-portal-app for SA-PORTAL-28."""
+    lines = [
+        "import json",
+        "import os",
+        "import sys",
+        "if '/app' not in sys.path:",
+        "    sys.path.insert(0, '/app')",
+        "import site_ldap as sl",
+        "import site_ad_groups as sag",
+        "",
+        "p = json.loads(sys.stdin.read())",
+        "groups = [str(g).strip() for g in (p.get('groups') or []) if str(g or '').strip()]",
+        "stripped = [sag.account_name(g) for g in groups]",
+        "gc = bool(p.get('global_catalog'))",
+        "reader = sag.Reader({",
+        "    'servers': p.get('servers') or [],",
+        "    'domain': p.get('domain') or '',",
+        "    'base': p.get('base') or '',",
+        "    'user_base': p.get('user_base') or '',",
+        "    'group_base': p.get('group_base') or '',",
+        "    'user': p.get('user') or '',",
+        "    'password': p.get('password') or '',",
+        "    'ports': p.get('ports') or {'ldaps': 636, 'ldap': 389},",
+        "    'starttls': bool(p.get('starttls')),",
+        "    'global_catalog': gc,",
+        "    'validate': bool(p.get('validate_certs', True)),",
+        "    'ca_file': p.get('ca_file') or '',",
+        "    'timeout': int(p.get('timeout') or 5),",
+        "})",
+        "srvs = reader.servers()",
+        "out = {'available': bool(sl.ldap3), 'servers': srvs, 'stripped': stripped}",
+        "if not sl.ldap3 or not srvs:",
+        "    print(json.dumps(out))",
+        "    sys.exit(0)",
+        "",
+        "pts = p.get('ports') or {}",
+        "lp_tls = int(pts.get('gc_ldaps') or 3269) if gc else int(pts.get('ldaps') or 636)",
+        "lp_st = int(pts.get('gc_ldap') or 3268) if gc else int(pts.get('ldap') or 389)",
+        "modes = [('ldaps', lp_tls)] + ([('starttls', lp_st)] if p.get('starttls') else [])",
+        "conn = None",
+        "used = ''",
+        "errs = []",
+        "refused = False",
+        "pw = str(p.get('password') or '')",
+        "ca = p.get('ca_file') or '/etc/site-portal/trust.pem'",
+        "ca = ca if (ca and os.path.isfile(ca)) else None",
+        "for s in srvs[:5]:",
+        "    fq = s.get('fqdn') or s.get('address')",
+        "    ad = s.get('address') or fq",
+        "    for how, pt in modes:",
+        "        c, _ms, err = sl.connect(fq, ad, pt, how, p['user'], pw, int(p.get('timeout') or 5), bool(p.get('validate_certs', True)), ca)",
+        "        if c is not None:",
+        "            conn = c",
+        "            used = '%s:%s (%s)' % (fq, pt, how)",
+        "            break",
+        "        ce = str(err or '').replace(pw, '<REDACTED>') if len(pw) >= 2 else str(err or '')",
+        "        errs.append('%s:%s %s' % (fq, pt, ce))",
+        "        if 'bind was refused' in ce.lower() or 'invalidcredentials' in ce.lower():",
+        "            refused = True",
+        "            break",
+        "    if conn is not None or refused:",
+        "        break",
+        "if conn is None:",
+        "    out['bind_refused'] = refused",
+        "    out['errors'] = errs",
+        "    print(json.dumps(out))",
+        "    sys.exit(0)",
+        "",
+        "def _nb(v):",
+        "    if hasattr(sag, 'normalize_bases'):",
+        "        return sag.normalize_bases(v)",
+        "    if isinstance(v, list):",
+        "        return [str(x or '').strip() for x in v if str(x or '').strip()]",
+        "    s = str(v or '').strip()",
+        "    return [s] if s else []",
+        "",
+        "legacy_bases = _nb(p.get('base'))",
+        "grp_bases = _nb(p.get('group_base')) or legacy_bases",
+        "exp_usr_bases = _nb(p.get('user_base'))",
+        "usr_bases = list(exp_usr_bases)",
+        "db = sag.base_of(p.get('domain') or '')",
+        "def_bases = [db] if db else []",
+        "probs = []",
+        "warns = []",
+        "res = {}",
+        "card_res = {}",
+        "try:",
+        "    if (not grp_bases or not usr_bases) and not def_bases:",
+        "        conn.search('', '(objectClass=*)', search_scope='BASE', attributes=['defaultNamingContext'])",
+        "        if conn.entries:",
+        "            dnc = str(getattr(conn.entries[0], 'defaultNamingContext', '') or '').strip()",
+        "            if dnc:",
+        "                def_bases = [dnc]",
+        "    if not grp_bases:",
+        "        grp_bases = list(def_bases)",
+        "    if not usr_bases:",
+        "        usr_bases = list(def_bases)",
+        "    for orig, grp in zip(groups, stripped):",
+        "        if sag.is_dn(orig):",
+        "            ok = conn.search(orig, '(objectClass=group)', search_scope='BASE', attributes=['distinguishedName', 'cn'])",
+        "            ents = list(getattr(conn, 'entries', []) or []) if ok else []",
+        "            dns = [str(getattr(e, 'distinguishedName', '') or getattr(e, 'entry_dn', '')) for e in ents]",
+        "            sb_lbl = orig",
+        "        else:",
+        "            esc = sag.escape_filter_chars(grp)",
+        "            flt = '(&(objectClass=group)(|(cn=%s)(sAMAccountName=%s)))' % (esc, esc)",
+        "            dns_s = []",
+        "            for sb in (grp_bases or ['']):",
+        "                ok = conn.search(sb, flt, search_scope='SUBTREE', attributes=['distinguishedName', 'cn'])",
+        "                for e in (list(getattr(conn, 'entries', []) or []) if ok else []):",
+        "                    d = str(getattr(e, 'distinguishedName', '') or getattr(e, 'entry_dn', ''))",
+        "                    if d and d.casefold() not in {x.casefold() for x in dns_s}:",
+        "                        dns_s.append(d)",
+        "            dns = dns_s",
+        "            sb_lbl = '; '.join(grp_bases)",
+        "        if len(dns) == 0:",
+        "            probs.append('group %r not found under %s' % (orig, sb_lbl))",
+        "        elif len(dns) > 1:",
+        "            probs.append('group %r matched %d OUs (%s) - use exact DN' % (orig, len(dns), ', '.join(dns[:3])))",
+        "        else:",
+        "            dn = dns[0]",
+        "            mf = '(&(objectCategory=person)(objectClass=user)(memberOf:%s:=%s)(!(userAccountControl:%s:=2)))' % (sag.IN_CHAIN, sag.escape_filter_chars(dn), sag.BIT_AND)",
+        "            seen_m = set()",
+        "            for sb in (usr_bases or grp_bases or [dn]):",
+        "                conn.search(sb, mf, search_scope='SUBTREE', attributes=['sAMAccountName'])",
+        "                for e in list(getattr(conn, 'entries', []) or []):",
+        "                    seen_m.add(str(getattr(e, 'entry_dn', '') or getattr(e, 'sAMAccountName', '')).casefold())",
+        "            cnt = len(seen_m)",
+        "            res[orig] = {'dn': dn, 'enabled_members': cnt}",
+        "            if cnt == 0:",
+        "                warns.append('group %r has 0 enabled members' % orig)",
+        "    for ub in exp_usr_bases:",
+        "        if not conn.search(ub, '(objectClass=*)', search_scope='BASE', attributes=['distinguishedName']):",
+        "            probs.append('user base %r not found or unreadable' % ub)",
+        "    tcn = str(p.get('card_test_cn') or '').strip()",
+        "    if tcn:",
+        "        e_ = sag.edipi(tcn)",
+        "        rules = sag.card_matches(p.get('card_matches') or None)",
+        "        if not e_ or not rules:",
+        "            probs.append('card test CN or rules invalid')",
+        "        else:",
+        "            terms = ['(%s=%s)' % (r['attribute'], '*'.join(sag.escape_filter_chars(pt) for pt in r['match'].replace('{edipi}', e_).replace('{digits6}', '*').split('*'))) for r in rules]",
+        "            cflt = '(&(objectCategory=person)(objectClass=user)(!(userAccountControl:%s:=2))(|%s))' % (sag.BIT_AND, ''.join(terms))",
+        "            cdns = []",
+        "            for ub in (usr_bases or ['']):",
+        "                ok = conn.search(ub, cflt, search_scope='SUBTREE', attributes=['distinguishedName', 'userPrincipalName', 'sAMAccountName'])",
+        "                for e in (list(getattr(conn, 'entries', []) or []) if ok else []):",
+        "                    d = str(getattr(e, 'distinguishedName', '') or getattr(e, 'entry_dn', ''))",
+        "                    if d and d.casefold() not in {x.casefold() for x in cdns}:",
+        "                        cdns.append(d)",
+        "            card_res = {'cn': tcn, 'bases': usr_bases, 'dns': cdns}",
+        "            if len(cdns) == 0:",
+        "                probs.append('card %r not found under %s' % (tcn, '; '.join(usr_bases)))",
+        "            elif len(cdns) > 1:",
+        "                probs.append('card %r matched %d accounts under %s' % (tcn, len(cdns), '; '.join(usr_bases)))",
+        "except Exception as ex:",
+        "    probs.append(str(ex))",
+        "finally:",
+        "    try:",
+        "        conn.unbind()",
+        "    except Exception:",
+        "        pass",
+        "out.update({'connected': True, 'used_srv': used, 'problems': probs, 'warnings': warns, 'resolved': res, 'group_bases': grp_bases, 'user_bases': usr_bases, 'card_tested': card_res})",
+        "print(json.dumps(out))",
+    ]
+    return "\n".join(lines) + "\n"
+
+
 def _probe_via_container(params):
     """Run SA-PORTAL-28 inside running portal container using its own Python/site_ldap (credentials via stdin only)."""
     app = str(params.get("app_container") or "site-portal-app").strip()
@@ -485,117 +654,7 @@ def _probe_via_container(params):
         "live_probe": True,
     })
 
-    py_script = (
-        "import json, sys; sys.path.insert(0, '/app'); "
-        "import site_ldap as sl, site_ad_groups as sag; "
-        "p = json.loads(sys.stdin.read()); "
-        "groups = [str(g).strip() for g in (p.get('groups') or []) if str(g or '').strip()]; "
-        "stripped = [sag.account_name(g) for g in groups]; "
-        "gc = bool(p.get('global_catalog')); "
-        "reader = sag.Reader({'servers': p.get('servers') or [], 'domain': p.get('domain') or '', 'base': p.get('base') or '', "
-        "'user_base': p.get('user_base') or '', 'group_base': p.get('group_base') or '', "
-        "'user': p.get('user') or '', 'password': p.get('password') or '', 'ports': p.get('ports') or {'ldaps': 636, 'ldap': 389}, "
-        "'starttls': bool(p.get('starttls')), 'global_catalog': gc, 'validate': bool(p.get('validate_certs', True)), 'ca_file': p.get('ca_file') or '', 'timeout': int(p.get('timeout') or 5)}); "
-        "srvs = reader.servers(); "
-        "out = {'available': bool(sl.ldap3), 'servers': srvs, 'stripped': stripped}; "
-        "if not sl.ldap3 or not srvs:\n"
-        "  print(json.dumps(out)); sys.exit(0)\n"
-        "pts = p.get('ports') or {}; "
-        "lp_tls = int(pts.get('gc_ldaps') or 3269) if gc else int(pts.get('ldaps') or 636); "
-        "lp_st = int(pts.get('gc_ldap') or 3268) if gc else int(pts.get('ldap') or 389); "
-        "modes = [('ldaps', lp_tls)] + ([('starttls', lp_st)] if p.get('starttls') else []); "
-        "conn = None; used = ''; errs = []; refused = False; pw = str(p.get('password') or ''); ca = p.get('ca_file') or '/etc/site-portal/trust.pem'; "
-        "import os; ca = ca if (ca and os.path.isfile(ca)) else None\n"
-        "for s in srvs[:5]:\n"
-        "  fq = s.get('fqdn') or s.get('address'); ad = s.get('address') or fq\n"
-        "  for how, pt in modes:\n"
-        "    c, _ms, err = sl.connect(fq, ad, pt, how, p['user'], pw, int(p.get('timeout') or 5), bool(p.get('validate_certs', True)), ca)\n"
-        "    if c is not None:\n"
-        "      conn = c; used = '%s:%s (%s)' % (fq, pt, how); break\n"
-        "    ce = str(err or '').replace(pw, '<REDACTED>') if len(pw) >= 2 else str(err or '')\n"
-        "    errs.append('%s:%s %s' % (fq, pt, ce))\n"
-        "    if 'bind was refused' in ce.lower() or 'invalidcredentials' in ce.lower():\n"
-        "      refused = True; break\n"
-        "  if conn is not None or refused: break\n"
-        "if conn is None:\n"
-        "  out['bind_refused'] = refused; out['errors'] = errs; print(json.dumps(out)); sys.exit(0)\n"
-        "def _nb(v):\n"
-        "  if hasattr(sag, 'normalize_bases'): return sag.normalize_bases(v)\n"
-        "  if isinstance(v, list): return [str(x or '').strip() for x in v if str(x or '').strip()]\n"
-        "  s = str(v or '').strip(); return [s] if s else []\n"
-        "legacy_bases = _nb(p.get('base'))\n"
-        "grp_bases = _nb(p.get('group_base')) or legacy_bases\n"
-        "exp_usr_bases = _nb(p.get('user_base'))\n"
-        "usr_bases = exp_usr_bases or legacy_bases\n"
-        "db = sag.base_of(p.get('domain') or '')\n"
-        "def_bases = [db] if db else []\n"
-        "probs = []; warns = []; res = {}; card_res = {}\n"
-        "try:\n"
-        "  if (not grp_bases or not usr_bases) and not def_bases:\n"
-        "    conn.search('', '(objectClass=*)', search_scope='BASE', attributes=['defaultNamingContext'])\n"
-        "    if conn.entries:\n"
-        "      dnc = str(getattr(conn.entries[0], 'defaultNamingContext', '') or '').strip()\n"
-        "      if dnc: def_bases = [dnc]\n"
-        "  if not grp_bases: grp_bases = list(def_bases)\n"
-        "  if not usr_bases: usr_bases = list(def_bases)\n"
-        "  for orig, grp in zip(groups, stripped):\n"
-        "    if sag.is_dn(orig):\n"
-        "      ok = conn.search(orig, '(objectClass=group)', search_scope='BASE', attributes=['distinguishedName', 'cn'])\n"
-        "      ents = list(getattr(conn, 'entries', []) or []) if ok else []\n"
-        "      dns = [str(getattr(e, 'distinguishedName', '') or getattr(e, 'entry_dn', '')) for e in ents]\n"
-        "      sb_lbl = orig\n"
-        "    else:\n"
-        "      esc = sag.escape_filter_chars(grp)\n"
-        "      flt = '(&(objectClass=group)(|(cn=%s)(sAMAccountName=%s)))' % (esc, esc)\n"
-        "      dns_s = []\n"
-        "      for sb in (grp_bases or ['']):\n"
-        "        ok = conn.search(sb, flt, search_scope='SUBTREE', attributes=['distinguishedName', 'cn'])\n"
-        "        for e in (list(getattr(conn, 'entries', []) or []) if ok else []):\n"
-        "          d = str(getattr(e, 'distinguishedName', '') or getattr(e, 'entry_dn', ''))\n"
-        "          if d and d.casefold() not in {x.casefold() for x in dns_s}: dns_s.append(d)\n"
-        "      dns = dns_s; sb_lbl = '; '.join(grp_bases)\n"
-        "    if len(dns) == 0: probs.append('group %r not found under %s' % (orig, sb_lbl))\n"
-        "    elif len(dns) > 1: probs.append('group %r matched %d OUs (%s) - use exact DN' % (orig, len(dns), ', '.join(dns[:3])))\n"
-        "    else:\n"
-        "      dn = dns[0]\n"
-        "      mf = '(&(objectCategory=person)(objectClass=user)(memberOf:%s:=%s)(!(userAccountControl:%s:=2)))' % (sag.IN_CHAIN, sag.escape_filter_chars(dn), sag.BIT_AND)\n"
-        "      seen_m = set()\n"
-        "      for sb in (grp_bases or [dn]):\n"
-        "        conn.search(sb, mf, search_scope='SUBTREE', attributes=['sAMAccountName'])\n"
-        "        for e in list(getattr(conn, 'entries', []) or []):\n"
-        "          seen_m.add(str(getattr(e, 'entry_dn', '') or getattr(e, 'sAMAccountName', '')).casefold())\n"
-        "      cnt = len(seen_m)\n"
-        "      res[orig] = {'dn': dn, 'enabled_members': cnt}\n"
-        "      if cnt == 0: warns.append('group %r has 0 enabled members' % orig)\n"
-        "  for ub in exp_usr_bases:\n"
-        "    if not conn.search(ub, '(objectClass=*)', search_scope='BASE', attributes=['distinguishedName']):\n"
-        "      probs.append('user base %r not found or unreadable' % ub)\n"
-        "  tcn = str(p.get('card_test_cn') or '').strip()\n"
-        "  if tcn:\n"
-        "    e_ = sag.edipi(tcn)\n"
-        "    rules = sag.card_matches(p.get('card_matches') or None)\n"
-        "    if not e_ or not rules:\n"
-        "      probs.append('card test CN or rules invalid')\n"
-        "    else:\n"
-        "      terms = ['(%s=%s)' % (r['attribute'], '*'.join(sag.escape_filter_chars(pt) for pt in r['match'].replace('{edipi}', e_).replace('{digits6}', '*').split('*'))) for r in rules]\n"
-        "      cflt = '(&(objectCategory=person)(objectClass=user)(!(userAccountControl:%s:=2))(|%s))' % (sag.BIT_AND, ''.join(terms))\n"
-        "      cdns = []\n"
-        "      for ub in (usr_bases or ['']):\n"
-        "        ok = conn.search(ub, cflt, search_scope='SUBTREE', attributes=['distinguishedName', 'userPrincipalName', 'sAMAccountName'])\n"
-        "        for e in (list(getattr(conn, 'entries', []) or []) if ok else []):\n"
-        "          d = str(getattr(e, 'distinguishedName', '') or getattr(e, 'entry_dn', ''))\n"
-        "          if d and d.casefold() not in {x.casefold() for x in cdns}: cdns.append(d)\n"
-        "      card_res = {'cn': tcn, 'bases': usr_bases, 'dns': cdns}\n"
-        "      if len(cdns) == 0: probs.append('card %r not found under %s' % (tcn, '; '.join(usr_bases)))\n"
-        "      elif len(cdns) > 1: probs.append('card %r matched %d accounts under %s' % (tcn, len(cdns), '; '.join(usr_bases)))\n"
-        "except Exception as ex:\n"
-        "  probs.append(str(ex))\n"
-        "finally:\n"
-        "  try: conn.unbind()\n"
-        "  except Exception: pass\n"
-        "out.update({'connected': True, 'used_srv': used, 'problems': probs, 'warnings': warns, 'resolved': res, 'group_bases': grp_bases, 'user_bases': usr_bases, 'card_tested': card_res})\n"
-        "print(json.dumps(out))"
-    )
+    py_script = _build_container_probe_script()
     sh_cmd = "for py in python3.13 python3.12 python3.11 python3.10 python3.9 python3.8 python3; do command -v $py >/dev/null 2>&1 && exec $py -c \"$1\"; done; exit 1"
     rc_p, out_p, _ = _run_cmd(
         ["podman", "exec", "-i", app, "/bin/sh", "-c", sh_cmd, "_", py_script],
@@ -776,7 +835,7 @@ def probe_ldap(params, connect_fn=None, container_probe_fn=None):
                 "bind_refused": False,
                 "stripped_groups": stripped, "resolved": {}}
 
-    # Query group base(s) for groups & members, and user base(s) for user-base / card checks
+    # Query group base(s) for groups, and effective user base(s) for members & card checks
     resolved = {}
     card_tested = {}
     problems = []
@@ -784,7 +843,7 @@ def probe_ldap(params, connect_fn=None, container_probe_fn=None):
     legacy_bases = sag.normalize_bases(params.get("base")) if hasattr(sag, "normalize_bases") else []
     grp_bases = (sag.normalize_bases(params.get("group_base")) if hasattr(sag, "normalize_bases") else []) or legacy_bases
     exp_usr_bases = sag.normalize_bases(params.get("user_base")) if hasattr(sag, "normalize_bases") else []
-    usr_bases = exp_usr_bases or legacy_bases
+    usr_bases = list(exp_usr_bases)
     db = sag.base_of(params.get("domain") or "")
     def_bases = [db] if db else []
     try:
@@ -822,12 +881,12 @@ def probe_ldap(params, connect_fn=None, container_probe_fn=None):
                 problems.append("group %r matched %d OUs (%s) - use exact DN" % (orig, len(dns), ", ".join(dns[:3])))
             else:
                 dn = dns[0]
-                # Count enabled member users (nested) across group base(s)
+                # Count enabled member users (nested) across effective user base(s)
                 m_flt = "(&(objectCategory=person)(objectClass=user)(memberOf:%s:=%s)(!(userAccountControl:%s:=2)))" % (
                     sag.IN_CHAIN, sag.escape_filter_chars(dn), sag.BIT_AND
                 )
                 seen_m = set()
-                for idx_b, sb in enumerate(grp_bases or [dn]):
+                for idx_b, sb in enumerate(usr_bases or grp_bases or [dn]):
                     conn.search(sb, m_flt, search_scope="SUBTREE", attributes=["sAMAccountName"])
                     for idx_e, e in enumerate(list(getattr(conn, "entries", []) or [])):
                         key = str(getattr(e, "entry_dn", "") or getattr(e, "sAMAccountName", "") or ("%d:%d" % (idx_b, idx_e))).casefold()

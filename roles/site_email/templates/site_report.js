@@ -405,7 +405,7 @@
           notify('warn','Text only',tm)};
         return wp.then(function(){
           if(wrotePng){
-            copyHelp.clearFallback(opts.bar);
+            copyHelp.showFallback(opts.bar,{state:'good',msg:'Copied picture card and text. Press Ctrl+V in Teams. If Teams pastes only one, use Save picture or Select text below.',plain:plain,dataUrl:syncDataUrl,blob:syncBlob,pngPromise:pngPromise,filename:fn});
             notify('good','Copied','Copied picture card and text. Press Ctrl+V in Teams.');
           }else{
             warnTextOnly(copyHelp.whyUnavailable('picture'));
