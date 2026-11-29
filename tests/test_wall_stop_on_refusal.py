@@ -103,6 +103,7 @@ class Net(object):
     def vim(self, host, body, headers):
         v = self.vc[host]
         b = body.decode() if isinstance(body, bytes) else body
+        self.last_body = b
         m = b.split("<soapenv:Body><", 1)[1].split(" ", 1)[0].split(">", 1)[0]
         self.calls.append((host, m))
         if m == "Login":
@@ -1018,6 +1019,162 @@ class NeonR8(unittest.TestCase):
         self.assertEqual(order, ["wall-backoff.json", "wall-reset-token"])
         with self.assertRaises(ValueError):
             sp.write_wall_token(d, "b" * 32 + "x")
+
+
+class FieldBug1450(Base):
+    """1.145.0 field bug: SOAP fault after a successful vCenter login never stops all wall logins or ONTAP;
+    InvalidProperty names the property in Cause, drops unsupported paths per vCenter, and Datastore.info is valid vim25."""
+
+    @staticmethod
+    def invalid_prop_fault(prop, text=""):
+        return env('<soapenv:Fault><faultcode>ServerFaultCode</faultcode><faultstring>%s</faultstring>'
+                   '<detail><InvalidPropertyFault xmlns="urn:vim25" xsi:type="InvalidProperty">'
+                   '<name>%s</name></InvalidPropertyFault></detail></soapenv:Fault>' % (text, prop))
+
+    def test_fault_after_login_does_not_stop_ontap_and_names_property(self):
+        """Exact field repro: vCenter logs in + creates view, then RetrievePropertiesEx faults with InvalidProperty."""
+        import ops_match
+        self.wire.hook = lambda h, w: (
+            (500, [], self.invalid_prop_fault("summary.bogusProp")) if h == "vc1" and w == "RetrievePropertiesEx" else None
+        )
+        col = self.coll(self.vc("vc1"), self.ontap("on1"))
+        col.cycle()
+        self.assertIsNone(col.stopped)
+        self.assertFalse(self.stopped())
+        self.assertEqual(self.journal()["inflight"], [])
+        view = col.view()
+        vc_st = view["sources"]["vcenter:vc1"]
+        on_st = view["sources"]["ontap:on1"]
+        self.assertEqual(vc_st["state"], "error")
+        self.assertIn("InvalidProperty", vc_st["why"])
+        self.assertIn("summary.bogusProp", vc_st["why"])
+        self.assertNotIn("Logins stopped", vc_st["why"])
+        self.assertEqual(on_st["state"], "ok")
+        self.assertEqual(on_st["why"], "")
+        self.assertGreater(self.wire.logins("on1"), 0)
+
+        # Next cycle reuses the kept vCenter session (no second Login) and ONTAP keeps polling
+        on_before = self.wire.logins("on1")
+        self.c.step(60)
+        col.cycle()
+        self.assertEqual(self.wire.logins("vc1"), 1)
+        self.assertGreater(self.wire.logins("on1"), on_before)
+        self.assertEqual(col.view()["sources"]["ontap:on1"]["state"], "ok")
+
+        # Operations ESXi page: SA-OPS-01 shows vCenter's own cause; no SA-OPS-02
+        doc = ops_match.build_esxi_operations(col.view(), {}, None, {}, self.c.wall())
+        codes = {e["code"]: e for e in doc["errors"]}
+        self.assertIn("SA-OPS-01", codes)
+        self.assertIn("summary.bogusProp", codes["SA-OPS-01"]["cause"])
+        self.assertNotIn("SA-OPS-02", codes)
+
+    def test_invalid_property_retries_without_unsupported_and_remembers_per_vcenter(self):
+        """Unsupported paths are dropped and remembered per vCenter so the rest of the inventory still shows."""
+        vc1_reqs, vc2_reqs = [], []
+        ok_body = env('<RetrievePropertiesExResponse xmlns="urn:vim25"><returnval>'
+                      '<objects><obj type="HostSystem">host-1</obj>'
+                      '<propSet><name>name</name><val xsi:type="xsd:string">esx01.corp.example.mil</val></propSet>'
+                      '<propSet><name>runtime.connectionState</name><val xsi:type="HostSystemConnectionState">connected</val></propSet>'
+                      '</objects></returnval></RetrievePropertiesExResponse>')
+
+        def hook(h, w):
+            if w != "RetrievePropertiesEx":
+                return None
+            b = self.wire.last_body
+            if h == "vc1":
+                vc1_reqs.append(b)
+                for bad in ("runtime.vmFailoverInProgress", "runtime.inQuarantineMode"):
+                    if "<pathSet>%s</pathSet>" % bad in b:
+                        return 500, [], self.invalid_prop_fault(bad)
+                return 200, [], ok_body
+            if h == "vc2":
+                vc2_reqs.append(b)
+                return 200, [], ok_body
+            return None
+
+        self.wire.hook = hook
+        col = self.coll(self.vc("vc1"), self.vc("vc2"), self.ontap("on1"))
+        col.cycle()
+        self.assertIsNone(col.stopped)
+        v = col.view()["sources"]
+        self.assertEqual(v["vcenter:vc1"]["state"], "ok")
+        self.assertEqual(v["vcenter:vc2"]["state"], "ok")
+        self.assertEqual(v["ontap:on1"]["state"], "ok")
+        self.assertEqual([h["name"] for h in v["vcenter:vc1"]["snap"]["hosts"]], ["esx01.corp.example.mil"])
+        self.assertEqual(len(vc1_reqs), 3)                               # initial + 2 dropped props
+        self.assertEqual(len(vc2_reqs), 1)
+        self.assertIn("<pathSet>runtime.vmFailoverInProgress</pathSet>", vc2_reqs[0])
+        self.assertIn("<pathSet>runtime.inQuarantineMode</pathSet>", vc2_reqs[0])
+
+        # Second cycle: vc1 remembers skipped props and succeeds in 1 RetrievePropertiesEx call
+        self.c.step(60)
+        col.cycle()
+        self.assertEqual(len(vc1_reqs), 4)
+        self.assertNotIn("<pathSet>runtime.vmFailoverInProgress</pathSet>", vc1_reqs[-1])
+        self.assertNotIn("<pathSet>runtime.inQuarantineMode</pathSet>", vc1_reqs[-1])
+        self.assertEqual(self.wire.logins("vc1"), 1)
+
+    def test_datastore_info_xml_parsing_and_all_specs_valid(self):
+        """DS_PATHS uses valid Datastore.info (never info.nas.* / info.vmfs.*); Nas/Vmfs/LocalDatastoreInfo parse cleanly."""
+        self.assertIn("info", W.DS_PATHS)
+        for bad in ("info.nas.remoteHost", "info.nas.remoteHostNames", "info.nas.remotePath", "info.vmfs.extent"):
+            self.assertNotIn(bad, W.DS_PATHS)
+        try:
+            from pyVmomi import vim
+        except ImportError:
+            vim = None
+        if vim is not None:
+            for typ, paths in W.SPECS:
+                cls = getattr(vim, typ)
+                for p in paths:
+                    cur = cls
+                    for part in p.split("."):
+                        props = {pr.name: pr for pr in cur._GetPropertyList()}
+                        self.assertIn(part, props, "%s.%s invalid on %s" % (typ, p, cur.__name__))
+                        cur = props[part].type
+
+        ds_xml = env(
+            '<RetrievePropertiesExResponse xmlns="urn:vim25"><returnval>'
+            '<objects><obj type="Datastore">ds-1</obj>'
+            '<propSet><name>name</name><val xsi:type="xsd:string">DS-NFS-01</val></propSet>'
+            '<propSet><name>summary.type</name><val xsi:type="xsd:string">NFS</val></propSet>'
+            '<propSet><name>info</name><val xsi:type="NasDatastoreInfo">'
+            '<name>DS-NFS-01</name><nas><remoteHost>192.0.2.50</remoteHost>'
+            '<remoteHostNames>lif01.corp.example.mil</remoteHostNames>'
+            '<remotePath>/vol_ds01</remotePath></nas></val></propSet></objects>'
+            '<objects><obj type="Datastore">ds-2</obj>'
+            '<propSet><name>name</name><val xsi:type="xsd:string">DS-VMFS-01</val></propSet>'
+            '<propSet><name>summary.type</name><val xsi:type="xsd:string">VMFS</val></propSet>'
+            '<propSet><name>info</name><val xsi:type="VmfsDatastoreInfo">'
+            '<name>DS-VMFS-01</name><vmfs><extent><diskName>naa.600A098038303132</diskName><partition>1</partition></extent>'
+            '</vmfs></val></propSet></objects>'
+            '<objects><obj type="Datastore">ds-3</obj>'
+            '<propSet><name>name</name><val xsi:type="xsd:string">DS-LOCAL</val></propSet>'
+            '<propSet><name>summary.type</name><val xsi:type="xsd:string">VMFS</val></propSet>'
+            '<propSet><name>info</name><val xsi:type="LocalDatastoreInfo"><name>DS-LOCAL</name></val></propSet></objects>'
+            '</returnval></RetrievePropertiesExResponse>'
+        )
+        self.wire.hook = lambda h, w: (200, [], ds_xml) if w == "RetrievePropertiesEx" else None
+        snap = self.vc("vc1").poll()
+        by = {d["name"]: d for d in snap["datastores"]}
+        self.assertEqual(by["DS-NFS-01"]["nas_hosts"], ["lif01.corp.example.mil", "192.0.2.50"])
+        self.assertEqual(by["DS-NFS-01"]["nas_path"], "/vol_ds01")
+        self.assertEqual(by["DS-VMFS-01"]["vmfs_extents"], ["naa.600a098038303132"])
+        self.assertEqual(by["DS-LOCAL"]["vmfs_extents"], [])
+
+    def test_real_login_refusal_keeps_each_sources_own_cause(self):
+        """A real login refusal on vCenter still stops all logins, but ONTAP never displays vCenter's error text."""
+        self.wire.add_vc("vc1", password="right")
+        col = self.coll(self.vc("vc1", pw="wrong"), self.ontap("on1"))
+        col.cycle()
+        self.assertAllStopped(col, 1)
+        v = col.view()["sources"]
+        self.assertIn("vc1", v["vcenter:vc1"]["why"])
+        self.assertIn("refused", v["vcenter:vc1"]["why"])
+        self.assertNotIn("vc1", v["ontap:on1"]["why"])
+        self.assertIn("not tried", v["ontap:on1"]["why"])
+        self.assertIn("Site portal - deploy", v["ontap:on1"]["why"])
+
 
 if __name__ == "__main__":
     unittest.main()

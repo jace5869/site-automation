@@ -54,7 +54,7 @@ HOST_PATHS = ("name", "parent", "runtime.connectionState", "runtime.powerState",
               "summary.hardware.numCpuCores", "summary.hardware.memorySize", "vm", "datastore", "overallStatus", "triggeredAlarmState")
 CLUSTER_PATHS = ("name", "host", "configuration.dasConfig.enabled")
 DS_PATHS = ("name", "summary.capacity", "summary.freeSpace", "summary.accessible", "summary.type", "summary.multipleHostAccess",
-            "info.nas.remoteHost", "info.nas.remoteHostNames", "info.nas.remotePath", "info.vmfs.extent", "host", "vm")
+            "info", "host", "vm")
 VM_PATHS = ("name", "runtime.host", "runtime.powerState", "runtime.connectionState", "runtime.bootTime",
             "runtime.dasVmProtection.dasProtected", "runtime.vmFailoverInProgress",
             "summary.config.numCpu", "summary.quickStats.overallCpuUsage", "summary.runtime.maxCpuUsage",
@@ -129,9 +129,13 @@ def _connect(conn, what):
 
 
 class SoapFault(Exception):
-    def __init__(self, kind, text):
-        Exception.__init__(self, "%s: %s" % (kind or "fault", text))
-        self.kind, self.text = kind or "", text or ""
+    def __init__(self, kind, text, prop=""):
+        msg = (text or "").strip()
+        p = (prop or "").strip()
+        if p and p not in msg:
+            msg = ("%s (%s)" % (msg, p)) if msg else p
+        Exception.__init__(self, "%s: %s" % (kind or "fault", msg) if msg else (kind or "fault"))
+        self.kind, self.text, self.prop = kind or "", text or "", p
 
 
 def _ctx(verify, cafile):
@@ -180,14 +184,35 @@ def _mor(tag, typ, value):
 def _val(el):
     """a propSet <val> -> a Python value: text, a (type, id) reference, or a list of either (ArrayOf...)"""
     xt = el.get(XSI_TYPE) or ""
-    if xt.rsplit(":", 1)[-1] == "ArrayOfAlarmState":
+    xt_base = xt.rsplit(":", 1)[-1]
+    if xt_base == "ArrayOfAlarmState":
         # 1.131.1: each triggered alarm with its own color (the host's hardware light comes from its hardware alarms)
         return [("Alarm", alarm.text.strip(), state.findtext("v:overallStatus", "", NS)) for state in el
                 if state.findtext("v:overallStatus", "", NS) in ("red", "yellow")
                 for alarm in state.findall("v:alarm", NS) if alarm.text]
-    if xt.rsplit(":", 1)[-1] == "ArrayOfHostScsiDiskPartition":
+    if xt_base == "ArrayOfHostScsiDiskPartition":
         # 1.144.0: VMFS extent NAA diskName values for datastore-to-LUN matching
         return [dn.text.strip() for part in el for dn in part.findall("v:diskName", NS) if dn.text and dn.text.strip()]
+    if xt_base == "NasDatastoreInfo":
+        # 1.145.0: Datastore.info is DatastoreInfo on the wire; extract NFS backing from NasDatastoreInfo
+        nas = el.find("v:nas", NS)
+        if nas is None:
+            return {}
+        hosts = [h.text.strip() for h in nas.findall("v:remoteHostNames", NS) if h.text and h.text.strip()]
+        rh = (nas.findtext("v:remoteHost", "", NS) or "").strip()
+        if rh and rh not in hosts:
+            hosts.append(rh)
+        return {"nas_hosts": hosts, "nas_path": (nas.findtext("v:remotePath", "", NS) or "").strip()}
+    if xt_base == "VmfsDatastoreInfo":
+        # 1.145.0: extract VMFS extent NAA diskName values from VmfsDatastoreInfo
+        vmfs = el.find("v:vmfs", NS)
+        if vmfs is None:
+            return {}
+        ext = [dn.text.strip() for p in vmfs.findall("v:extent", NS)
+               for dn in p.findall("v:diskName", NS) if dn.text and dn.text.strip()]
+        return {"vmfs_extents": ext}
+    if xt_base.endswith("DatastoreInfo"):
+        return {}
     kids = list(el)
     if xt.startswith("ArrayOf") or (kids and xt != "ManagedObjectReference"):
         out = []
@@ -225,6 +250,7 @@ class VcenterSource(object):
         self.secret = (self.user, self._pw)                    # the logins' fingerprint (a changed credential starts the logins again)
         self.stop_ev = None                                    # the collector's stop: no credentialed send after it
         self.lock = threading.Lock()
+        self._skip_paths = set()                               # per-vCenter unsupported PropertyCollector paths (InvalidProperty)
 
     # -- the wire --------------------------------------------------------------------------------------------------------
     def _send(self, method, args=""):
@@ -262,17 +288,20 @@ class VcenterSource(object):
         f = root.find(".//s:Fault", NS)
         if f is not None:
             det = next((x for x in f if x.tag.rsplit("}", 1)[-1] == "detail"), None)     # detail, soapenv:detail ...
-            kind = ""
+            kind, prop = "", ""
             if det is not None and len(det):
                 kind = det[0].get(XSI_TYPE) or det[0].tag.split("}")[-1]
             kind = kind.rsplit(":", 1)[-1]                        # vim25:NoPermission -> NoPermission
             kind = kind.replace("Fault", "") if kind.endswith("Fault") else kind
+            if kind == "InvalidProperty" and det is not None and len(det):
+                prop = next((c.text.strip() for c in det[0].iter()
+                             if c.tag.rsplit("}", 1)[-1] == "name" and c.text and c.text.strip()), "")
             if kind in ("NoPermission", "SecurityError", "InvalidLogin", "NotAuthorized"):   # whatever the call: a refusal
                 self.cookie, self.view = "", ""
                 if kind == "InvalidLogin":
                     raise AuthError("login refused - check the credential")
                 raise AuthError("vCenter: %s on %s - check the account's role" % (kind, method))
-            raise SoapFault(kind, (f.findtext("faultstring") or "").strip())
+            raise SoapFault(kind, (f.findtext("faultstring") or "").strip(), prop=prop)
         if r.status != 200:
             raise RuntimeError("vCenter answered HTTP %s" % r.status)
         return body[0]
@@ -322,6 +351,7 @@ class VcenterSource(object):
             if isinstance(e, SoapFault) and (e.kind in ("NoPermission", "NotAuthenticated") or self._gone(e)):
                 raise AuthError("vCenter refused the new session at once (%s) - logins stopped" % (e.kind or "NotAuthenticated"))
             raise
+        self.login_sent = False                                    # session established: later read faults never stop all logins
 
     def _drop(self):
         """forget the session - no Logout (1.130.0: after any failure nothing more is sent; vCenter ends an idle session itself)"""
@@ -347,14 +377,52 @@ class VcenterSource(object):
                           "".join("<type>%s</type>" % t for t, _p in SPECS)))
         self.view = r.findtext("v:returnval", "", NS).strip()
 
+    @staticmethod
+    def _invalid_props(err, specs):
+        """match an InvalidProperty fault back to the requested pathSet entries to drop (never 'name')"""
+        requested = [p for _, paths in specs for p in paths]
+        cand = (getattr(err, "prop", "") or "").strip()
+        hits = []
+        if cand:
+            hits = [p for p in requested if p == cand]
+            if not hits:
+                hits = [p for p in requested if p.startswith(cand + ".")]
+        if not hits and err.text:
+            for p in sorted(set(requested), key=len, reverse=True):
+                if re.search(r"(?<![A-Za-z0-9_.])" + re.escape(p) + r"(?![A-Za-z0-9_.])", err.text):
+                    hits = [p]
+                    break
+        return [p for p in dict.fromkeys(hits) if p != "name"]
+
     def _retrieve(self):
-        specs = SPECS
+        skip = getattr(self, "_skip_paths", None)
+        if skip is None:
+            skip = set()
+            self._skip_paths = skip
+        base_specs = SPECS
         if getattr(self, "fleet", False):
-            specs = SPECS[:-1] + (("VirtualMachine", VM_PATHS + ("guest.ipAddress", "guest.hostName")),)
-        props = "".join("<propSet><type>%s</type>%s</propSet>" % (t, "".join("<pathSet>%s</pathSet>" % p for p in paths)) for t, paths in specs)
-        spec = ('<specSet>%s<objectSet>%s<skip>true</skip><selectSet xsi:type="TraversalSpec"><name>view</name><type>ContainerView</type>'
-                '<path>view</path><skip>false</skip></selectSet></objectSet></specSet>' % (props, _mor("obj", "ContainerView", self.view)))
-        objs = self._properties(spec)
+            base_specs = SPECS[:-1] + (("VirtualMachine", VM_PATHS + ("guest.ipAddress", "guest.hostName")),)
+        max_retries = sum(len(paths) for _, paths in base_specs)
+        tried = 0
+        while True:
+            specs = [(t, tuple(p for p in paths if p not in skip)) for t, paths in base_specs]
+            specs = [(t, paths) for t, paths in specs if paths]
+            if not specs:
+                raise SoapFault("InvalidProperty", "no supported inventory properties left")
+            props = "".join("<propSet><type>%s</type>%s</propSet>" % (t, "".join("<pathSet>%s</pathSet>" % p for p in paths)) for t, paths in specs)
+            spec = ('<specSet>%s<objectSet>%s<skip>true</skip><selectSet xsi:type="TraversalSpec"><name>view</name><type>ContainerView</type>'
+                    '<path>view</path><skip>false</skip></selectSet></objectSet></specSet>' % (props, _mor("obj", "ContainerView", self.view)))
+            try:
+                objs = self._properties(spec)
+                break
+            except SoapFault as e:
+                if e.kind != "InvalidProperty":
+                    raise
+                drop = [p for p in self._invalid_props(e, specs) if p not in skip]
+                if not drop or tried >= max_retries:
+                    raise
+                skip.update(drop)
+                tried += 1
         alarms = sorted({ref[1] for typ, _, v in objs if typ == "HostSystem"
                          for ref in v.get("triggeredAlarmState") or [] if isinstance(ref, tuple) and ref[0] == "Alarm"})
         if alarms:
@@ -497,8 +565,9 @@ def shape(objs, fleet=False):
                 cl["ha"] = _bool(v.get("configuration.dasConfig.enabled"))
             clusters.append(cl)
         elif t == "Datastore":
+            info = v.get("info") if isinstance(v.get("info"), dict) else {}
             nas_hosts = []
-            for hn in (v.get("info.nas.remoteHostNames") if isinstance(v.get("info.nas.remoteHostNames"), list) else ()):
+            for hn in list(info.get("nas_hosts") or ()) + list(v.get("info.nas.remoteHostNames") if isinstance(v.get("info.nas.remoteHostNames"), list) else ()):
                 hs = str(hn or "").strip()
                 if hs and hs not in nas_hosts:
                     nas_hosts.append(hs)
@@ -506,7 +575,7 @@ def shape(objs, fleet=False):
             if rh and rh not in nas_hosts:
                 nas_hosts.append(rh)
             vmfs_ext = []
-            for ext in (v.get("info.vmfs.extent") if isinstance(v.get("info.vmfs.extent"), list) else ()):
+            for ext in list(info.get("vmfs_extents") or ()) + list(v.get("info.vmfs.extent") if isinstance(v.get("info.vmfs.extent"), list) else ()):
                 es = str(ext or "").strip().lower()
                 if es and es not in vmfs_ext:
                     vmfs_ext.append(es)
@@ -515,7 +584,7 @@ def shape(objs, fleet=False):
                         "free": _int(v.get("summary.freeSpace"), None), "accessible": _bool(v.get("summary.accessible")),
                         "hosts": sorted(nm(r) for r in v.get("host") or [] if isinstance(r, tuple)), "vms": len(v.get("vm") or []),
                         "vm_names": sorted(nm(r) for r in v.get("vm") or [] if isinstance(r, tuple)),
-                        "nas_hosts": nas_hosts, "nas_path": str(v.get("info.nas.remotePath") or "").strip(),
+                        "nas_hosts": nas_hosts, "nas_path": str(info.get("nas_path") or v.get("info.nas.remotePath") or "").strip(),
                         "vmfs_extents": vmfs_ext})
         elif t == "VirtualMachine":
             on = v.get("runtime.powerState") == "poweredOn"
@@ -1124,14 +1193,18 @@ class Collector(object):
         persisted when it comes from a poll (its write-ahead mark replaced)"""
         if not keep_token:
             self.stop_token = self._token() if self.state_file else ""
+        hhmm = time.strftime("%H:%M", time.localtime(self.clock()))
         text = why if keep_token else "Logins stopped at %s: %s. Fix the cause (password, account), then run Site portal - deploy." % (
-            time.strftime("%H:%M", time.localtime(self.clock())), why)
+            hhmm, why)
+        other_text = ("Logins stopped at %s: not tried (all wall logins paused after another source failed login). "
+                      "Fix the cause (password, account), then run Site portal - deploy." % hhmm) if (src is not None and not keep_token) else text
         self.stopped = text
         for s in self.sources:
             s.gate.bad = True
         with self.lock:
             for k in self.st:
-                self.st[k].update(state="auth", why=text, next_try=None, fail_since=self.st[k]["fail_since"] or self.clock())
+                src_why = text if (src is None or k == src.key) else other_text
+                self.st[k].update(state="auth", why=src_why, next_try=None, fail_since=self.st[k]["fail_since"] or self.clock())
         if persist and self.journal is not None:
             h = self._hkey(src.key) if src is not None else None
 
