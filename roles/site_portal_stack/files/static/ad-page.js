@@ -238,18 +238,17 @@
                 el("td", "nw", [s ? ((a.sw.stale || a.down) && d.node_id != null ? chip("unknown", "? · " + s[0]) : chip(s[1] || "unknown", s[0])) : el("span", "muted", a.sw.on ? "not matched" : "not read"), sample]),
                 el("td", "adp-wide", why || el("span", "muted", "-")));
       if (pc) {
-        const sp = pc.createSplitControl({
-          cls: "sm", scope: "server", baseLabel: "Copy",
-          title: "Copy " + srv.host + " status and findings (text + picture)",
-          ariaLabel: "Copy " + srv.host, toggleLabel: "Copy options for " + srv.host,
-          menuTitle: String(srv.host).split(".")[0], menuTag: "Server row",
-          subtitles: {both: "Text + inline PNG", text: "Status + all findings", picture: "PNG server card"},
-          onCopy: (mode, btn, finish) => {
+        const sp = (pc.createShareControl || pc.createSplitControl)({
+          cls: "sm", scope: "server",
+          title: "Share " + srv.host + " status and findings to Teams (picture card + text)",
+          ariaLabel: "Share " + srv.host + " to Teams",
+          onShare: (btn, finish) => {
             const cx = adCopyCtx(a, m), fmt = pc.formatOneServer(srv, cx);
-            const pic = mode === "text" ? {dataUrl: ""} : pc.drawOneServerCard(srv, cx);
-            return pc.copyMode(mode, {
-              plain: fmt.plain, html: fmt.html, dataUrl: pic.dataUrl, width: 700, alt: srv.host + " status card", filename: srv.host + ".png", focusEl: btn, bar: copyBar,
-              onState: (st, lab, msg) => pc.setFeedback(btn, copyBar, st, lab, msg), onDone: finish
+            const pic = pc.drawOneServerCard(srv, cx);
+            return pc.shareToTeams({
+              plain: fmt.plain, html: fmt.html, canvas: pic.canvas, dataUrl: pic.dataUrl, width: 700,
+              alt: srv.host + " status card", filename: srv.host + ".png",
+              button: btn, focusEl: btn, bar: copyBar, onDone: finish
             });
           }
         });
@@ -296,46 +295,29 @@
         syncSel();
       }) : el("button", "btn sm srv-sel-clear", "Clear");
       const selCue = pc.createSelCue ? pc.createSelCue() : el("span", "srv-sel-cue", "Tick rows or Space to select · Shift+click range");
-      copyAllSp = pc.createSplitControl({
-        cls: "pri adp-copy-all", scope: "all", baseLabel: "Copy all shown", withCount: true, count: entries.length,
-        title: "Copy every DC currently shown after filters (text + picture)",
-        ariaLabel: "Copy all shown DCs", toggleLabel: "Copy all shown or selected options",
-        menuTitle: "Copy all shown", menuTag: entries.length + " row" + (entries.length === 1 ? "" : "s"),
-        subtitles: {both: "Text summary + PNG", text: "Plain + HTML summary", picture: "PNG summary card"},
+      copyAllSp = (pc.createShareControl || pc.createSplitControl)({
+        cls: "pri adp-copy-all", scope: "all", withCount: true, count: entries.length,
+        title: "Share shown or selected DCs to Teams (picture card + text)",
+        ariaLabel: "Share shown DCs to Teams",
         isEmpty: () => !(selectedEntries().length || shownEntries().length),
-        onCopy: (mode, btn, finish) => {
+        onShare: (btn, finish) => {
           const picked = selectedEntries();
           const srvs = (picked.length ? picked : shownEntries()).map(e => e.srv);
           if (!srvs.length) { finish(); return Promise.resolve(); }
           const cx = adCopyCtx(a, m), fmt = pc.formatAllShown(srvs, cx);
-          const pic = mode === "text" ? {dataUrl: ""} : pc.drawAllShownCard(srvs, cx);
-          return pc.copyMode(mode, {
-            plain: fmt.plain, html: fmt.html, dataUrl: pic.dataUrl, width: 700, alt: "Active Directory DCs summary card", filename: "ad-dcs.png", focusEl: btn, bar: copyBar,
-            onState: (st, lab, msg) => pc.setFeedback(btn, copyBar, st, lab, msg), onDone: finish
+          const pic = pc.drawAllShownCard(srvs, cx);
+          return pc.shareToTeams({
+            plain: fmt.plain, html: fmt.html, canvas: pic.canvas, dataUrl: pic.dataUrl, width: 700,
+            alt: "Active Directory DCs summary card", filename: "ad-dcs.png",
+            button: btn, focusEl: btn, bar: copyBar, onDone: finish
           });
         }
       });
-      let shareBtn = null;
-      if (pc.openTeamsShareModal) {
-        shareBtn = el("button", "btn sm sa-teams-btn", "Share to Teams");
-        shareBtn.type = "button";
-        shareBtn.title = "Open Teams share card (text + PNG) for shown or selected DCs";
-        shareBtn.addEventListener("click", () => {
-          const picked = selectedEntries();
-          const list = picked.length ? picked : shownEntries();
-          const srvs = (list.length ? list : entries).map(e => e.srv);
-          const cx = adCopyCtx(a, m);
-          pc.openTeamsShareModal({
-            title: "Active Directory", area: "AD Operations", when: cx.dateTime, url: cx.url,
-            servers: srvs, ctx: cx, filename: "ad-teams-card.png"
-          });
-        });
-      }
-      tools.append(pills, qIn, el("span", "adp-tools-r", [expBtn, copyAllSp, shareBtn, selCnt, selClr, selCue].filter(Boolean)));
+      tools.append(pills, qIn, el("span", "adp-tools-r", [expBtn, copyAllSp, selCnt, selClr, selCue].filter(Boolean)));
       applyFilter();
     }
     const cols = [["DC"], ["Site", "adp-wide"], ["Now"], ["Since"], ["Last 24 h (" + n + (n === 1 ? " run)" : " runs)")], ["SolarWinds"], ["What is wrong", "adp-wide"]];
-    if (pc) { cols.unshift(["", "adp-sel-th"]); cols.push(["Copy"]); }
+    if (pc) { cols.unshift(["", "adp-sel-th"]); cols.push(["Share"]); }
     const leg = el("p", "adp-leg", [["ok", "OK"], ["warning", "Warning"], ["critical", "Critical"], ["none", "No run"]].map(([k, t]) => el("span", "", [el("i", "k-" + k), t])));
     const kids = [pc ? tools : null, table(cols, entries.map(e => e.tr), "adp-dcs"), copyBar, leg, ...entries.map(e => e.panel)].filter(Boolean);
     const section = sec("Domain controllers", m.dcs.length, "worst first · a square is one run, oldest left", kids);

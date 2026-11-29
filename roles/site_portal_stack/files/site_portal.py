@@ -8217,7 +8217,7 @@ def make_handler(cfg, portal, static_dir, wall=None):
                 if path == "/esxi":
                     return self._send(200, esxi_page(cfg, cn, statics, portal.token(cn)), "text/html; charset=utf-8")
                 if ops_match is None:
-                    return self._send(503, {"error": "SA-OPS-01: Operations matching module unavailable. Cause: ops_match.py missing."})
+                    return self._send(503, {"error": "SA-OPS-01: Operations matching module unavailable. Cause: ops_match.py missing. See docs/SITE_PORTAL.md#sa-ops-01"})
                 view = wall.collector.view() if (wall and getattr(wall, "collector", None)) else None
                 wall_m = getattr(wall, "cached", None) if wall else None
                 wall_m = wall_m if isinstance(wall_m, dict) else None

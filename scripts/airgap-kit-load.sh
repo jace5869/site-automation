@@ -189,6 +189,10 @@ if [ ${#FAILURES[@]} -eq 0 ] && [ ${#VERIFIED_FILES[@]} -gt 0 ]; then
   done
 fi
 
+if [ $VERIFY_ONLY -eq 0 ] && [ ${#FAILURES[@]} -eq 0 ] && [ ${#TARBALLS[@]} -eq 0 ]; then
+  add_fail "SA-KIT-04" "No container image tarballs found in kit" "export missing images with podman save and add to SHA256SUMS" "0 OCI/Docker image tarballs among ${#VERIFIED_FILES[@]} verified kit files"
+fi
+
 if [ $VERIFY_ONLY -eq 0 ] && [ ${#FAILURES[@]} -eq 0 ]; then
   if ! command -v podman >/dev/null 2>&1; then
     add_fail "SA-KIT-05" "Podman CLI not found" "install podman >= 4.4 on target host" "command -v podman failed (rc=127)"

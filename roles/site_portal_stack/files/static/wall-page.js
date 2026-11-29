@@ -566,9 +566,10 @@
     tip.classList.remove("on");
     renderHeader();
     if (COCKPIT.err) {
+      var errDoc = COCKPIT.err.doc || ("docs/SITE_PORTAL.md#" + String(COCKPIT.err.code || "SA-ANCC-01").toLowerCase());
       add(stage, [h("div", "ancc-err", [
         h("h2", "", [COCKPIT.err.code + " · " + COCKPIT.err.title]),
-        h("p", "", ["Cause: " + COCKPIT.err.cause])
+        h("p", "", ["Cause: " + COCKPIT.err.cause + " See " + errDoc])
       ])]);
     } else if (monArea()) window.SAWallFleet.render(API, stage);
     else if (healthArea()) window.SAWallHealth.render(API, stage);
@@ -959,7 +960,7 @@
       var hostCtx = {site: (W && W.enclave) || "", report: "ESXi hosts · " + cl.n, dateTime: hms(NOW()) + " " + zoneName(), url: typeof location !== "undefined" ? location.href : ""};
       var hostSel = Object.create(null), hostRows = [], lastHostRow = null;
       var ths = [h("th", "", ["Host"]), h("th", "", ["State"]), h("th", "n", ["CPU %"]), h("th", "n", ["Memory %"]), h("th", "n", ["VMs"])];
-      if (pc) { ths.unshift(h("th", "dtab-sel", [h("span", "sr", ["Select"])])); ths.push(h("th", "", ["Copy"])); }
+      if (pc) { ths.unshift(h("th", "dtab-sel", [h("span", "sr", ["Select"])])); ths.push(h("th", "", ["Share"])); }
       var tb = h("table", "dtab", [h("thead", "", [h("tr", "", ths)])]), body = h("tbody");
       var syncHostSel = function () {};
       hs.forEach(function (x) {
@@ -970,17 +971,17 @@
         if (pc) {
           cb = pc.createSelBox ? pc.createSelBox(x.n) : h("input", "srv-sel-cb", null, {type: "checkbox", "aria-label": "Select " + x.n});
           cells.unshift(h("td", "dtab-sel", [cb]));
-          cells.push(h("td", "", [pc.createSplitControl({
-            cls: "sm", scope: "server", baseLabel: "Copy", title: "Copy " + x.n + " status and findings (text + picture)",
-            ariaLabel: "Copy " + x.n, toggleLabel: "Copy options for " + x.n,
-            menuTitle: String(x.n).split(".")[0], menuTag: "Server row",
-            subtitles: {both: "Text + inline PNG", text: "Status + findings", picture: "PNG server card"},
-            onCopy: function (mode, btn, finish) {
+          cells.push(h("td", "", [(pc.createShareControl || pc.createSplitControl)({
+            cls: "sm", scope: "server",
+            title: "Share " + x.n + " status and findings to Teams (picture card + text)",
+            ariaLabel: "Share " + x.n + " to Teams",
+            onShare: function (btn, finish) {
               var srv = hostToSrv(x), fmt = pc.formatOneServer(srv, hostCtx);
-              var pic = mode === "text" ? {dataUrl: ""} : pc.drawOneServerCard(srv, hostCtx);
-              return pc.copyMode(mode, {
-                plain: fmt.plain, html: fmt.html, dataUrl: pic.dataUrl, width: 700, alt: srv.host + " status card", focusEl: btn,
-                onState: function (s2, lab, msg) { pc.setFeedback(btn, hostBar, s2, lab, msg); }, onDone: finish
+              var pic = pc.drawOneServerCard(srv, hostCtx);
+              return (pc.shareToTeams || pc.copyBothRich)({
+                plain: fmt.plain, html: fmt.html, canvas: pic.canvas, dataUrl: pic.dataUrl, width: 700,
+                alt: srv.host + " status card", filename: (srv.host || "host") + ".png",
+                button: btn, focusEl: btn, bar: hostBar, onDone: finish
               });
             }
           })]));
@@ -1022,20 +1023,20 @@
         var hostCnt = pc.createSelCount ? pc.createSelCount() : h("span", "srv-sel-count", ["0 selected"]);
         var hostClr = pc.createSelClear ? pc.createSelClear() : h("button", "btn sm srv-sel-clear", ["Clear"], {type: "button", hidden: true});
         var hostCue = pc.createSelCue ? pc.createSelCue() : h("span", "srv-sel-cue", ["Tick rows or Space to select · Shift+click range"]);
-        var copyAllHosts = pc.createSplitControl({
-          cls: "pri", scope: "all", baseLabel: "Copy all shown", withCount: true, count: hs.length,
-          title: "Copy all shown ESXi hosts in " + cl.n + " (text + picture)", ariaLabel: "Copy all shown hosts",
-          toggleLabel: "Copy all shown or selected options", menuTitle: "Copy all shown", menuTag: hs.length + " row" + (hs.length === 1 ? "" : "s"),
-          subtitles: {both: "Text summary + PNG", text: "Plain + HTML summary", picture: "PNG summary card"},
+        var copyAllHosts = (pc.createShareControl || pc.createSplitControl)({
+          cls: "pri", scope: "all", withCount: true, count: hs.length,
+          title: "Share shown or selected ESXi hosts in " + cl.n + " to Teams (picture card + text)",
+          ariaLabel: "Share ESXi hosts to Teams",
           isEmpty: function () { return !(pickedHosts().length || hs.length); },
-          onCopy: function (mode, btn, finish) {
+          onShare: function (btn, finish) {
             var list = pickedHosts();
             if (!list.length) list = hs;
             var srvs = list.map(hostToSrv), fmt = pc.formatAllShown(srvs, hostCtx);
-            var pic = mode === "text" ? {dataUrl: ""} : pc.drawAllShownCard(srvs, hostCtx);
-            return pc.copyMode(mode, {
-              plain: fmt.plain, html: fmt.html, dataUrl: pic.dataUrl, width: 700, alt: cl.n + " hosts summary card", focusEl: btn,
-              onState: function (s2, lab, msg) { pc.setFeedback(btn, hostBar, s2, lab, msg); }, onDone: finish
+            var pic = pc.drawAllShownCard(srvs, hostCtx);
+            return (pc.shareToTeams || pc.copyBothRich)({
+              plain: fmt.plain, html: fmt.html, canvas: pic.canvas, dataUrl: pic.dataUrl, width: 700,
+              alt: cl.n + " hosts summary card", filename: (cl.n || "cluster") + "-hosts.png",
+              button: btn, focusEl: btn, bar: hostBar, onDone: finish
             });
           }
         });
@@ -1140,7 +1141,7 @@
     if (!m) { if (again) { closeDetail(); return; } m = {title: "Not on the wall any more", st: "off", rows: [["", "It cleared or left the read since this was drawn."]]}; }
     if (!again) lastFocus = document.activeElement;
     openRef = ref;
-    var share = kind === "c" && BY[key] && window.SAWallShare ? h("button", "shareon", ["Share to Teams…"], {type: "button", "data-share": key, title: "Copy this condition as text and as a picture, to paste into a Teams chat"}) : null;
+    var share = kind === "c" && BY[key] && window.SAWallShare ? h("button", "shareon share-teams", ["Share to Teams"], {type: "button", "data-share": key, title: "Share this condition to Teams (picture card + text)"}) : null;
     add(card, [dHead(m.title, m.st, m.chips, m.fk), h("div", "dbody " + (m.st || ""), [kv(m.rows)]), dFoot(m.area, share)]);
     back.classList.add("on");
     tip.classList.remove("on");
@@ -1995,8 +1996,8 @@
     [["crit", "down"], ["warn", "warning"], ["stale", "not current"], ["ok", "ok"]].forEach(function (k) { if (!n[k[0]]) return; t.appendChild(h("span", "tag k-" + k[0], [h("i", "", [GLYPH[k[0]]]), " " + n[k[0]] + " " + k[1]])); });
     if (scopeArea()) add(t, [fullLink(scopeArea())]);          // none for VMware (no portal page): nothing added
     if (window.SAWallCards && (scopeArea() === "vmware" || scopeArea() === "storage")) {
-      t.appendChild(h("button", "wc-prevbtn kxh", [scopeArea() === "vmware" ? "Share ESXi outage" : "Share capacity"],
-        {type: "button", "data-d": scopeArea() === "vmware" ? "card:esxi" : "card:capacity"}));
+      t.appendChild(h("button", "wc-prevbtn kxh", ["Share to Teams"],
+        {type: "button", "data-d": scopeArea() === "vmware" ? "card:esxi" : "card:capacity", title: scopeArea() === "vmware" ? "Open ESXi outage Teams card" : "Open Capacity Teams card"}));
     }
     c.appendChild(t);
     r.appendChild(c);

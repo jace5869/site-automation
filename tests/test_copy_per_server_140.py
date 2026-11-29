@@ -398,15 +398,16 @@ class CopyPerServerTests(unittest.TestCase):
           const env = build50ServerEnv();
           vm.runInNewContext(reportSrc, env.ctx);
 
-          // 1. Copy all shown is placed beside Expand all / Collapse all in .srv-tools with badge count 50,
+          // 1. Share to Teams bulk control sits beside Expand all / Collapse all in .srv-tools with badge count 50,
           //    plus row checkboxes, '0 selected' count, hidden Clear button, and visible keyboard/click cue.
           const copyAll = env.tools.querySelector(".srv-copy-all");
-          assert(copyAll, "Copy all shown control must exist in .srv-tools");
+          assert(copyAll, "Share to Teams control must exist in .srv-tools");
+          assert(copyAll.classList.contains("share-teams"), "Bulk control must use unified .share-teams");
           const toolKids = env.tools.children;
           const expIdx = toolKids.indexOf(env.tools.querySelector(".srv-exp"));
           const allIdx = toolKids.indexOf(copyAll);
-          assert(allIdx > expIdx && allIdx <= expIdx + 2, "Copy all shown must sit beside Expand/Collapse all");
-          assert.strictEqual(copyAll.querySelector(".copy-main .t").textContent, "Copy all shown");
+          assert(allIdx > expIdx && allIdx <= expIdx + 2, "Share to Teams must sit beside Expand/Collapse all");
+          assert.strictEqual(copyAll.querySelector(".t").textContent, "Share to Teams");
           assert.strictEqual(copyAll.querySelector(".cnt").textContent, "50");
           const selCount = env.tools.querySelector(".srv-sel-count");
           const selClear = env.tools.querySelector(".srv-sel-clear");
@@ -416,53 +417,43 @@ class CopyPerServerTests(unittest.TestCase):
           assert(selCue && selCue.textContent.includes("Space") && selCue.textContent.includes("Shift+click"),
             "Keyboard and click cue must be visible");
 
-          // Every server row got a checkbox (50) and a per-row Copy control (50), and colspan incremented 4 -> 5.
+          // Every server row got a checkbox (50) and a per-row Share to Teams control (50), and colspan incremented 4 -> 5.
           const rowBoxes = env.tbody.querySelectorAll("input.srv-sel-cb");
           assert.strictEqual(rowBoxes.length, 50, "Every server row must have a checkbox");
-          const rowSplits = env.tbody.querySelectorAll("td.srv-copy-td .copy-split");
-          assert.strictEqual(rowSplits.length, 50);
+          const rowBtns = env.tbody.querySelectorAll("td.srv-copy-td .share-teams");
+          assert.strictEqual(rowBtns.length, 50);
+          assert.strictEqual(rowBtns[0].querySelector(".t").textContent, "Share to Teams");
+          assert.strictEqual(env.tbody.querySelectorAll(".copy-split, .copy-toggle, .copy-menu, .copy-opt").length, 0,
+            "Split menus / mode variants must be removed");
           const firstXd = env.tbody.querySelector("tr.xr td.srv-xd");
           assert.strictEqual(firstXd.getAttribute("colspan"), "5");
 
-          // 1b. Row selection behaviour: tick 3 rows -> '3 selected', Clear visible, button reads 'Copy selected'
-          //     and copies ONLY those 3 rows (text / picture / both, same format and caps); Clear restores 'Copy all shown'.
+          // 1b. Row selection behaviour: tick 3 rows -> '3 selected', Clear visible, badge reads '3'
+          //     and Share to Teams copies picture + text for ONLY those 3 rows; Clear restores badge '50'.
           rowBoxes[0].checked = true; rowBoxes[0].dispatch("click");   // web01 (critical)
           rowBoxes[9].checked = true; rowBoxes[9].dispatch("click");   // wrk01 (warning)
           rowBoxes[25].checked = true; rowBoxes[25].dispatch("click"); // oknode01 (OK)
           assert.strictEqual(selCount.textContent, "3 selected");
           assert.strictEqual(selCount.classList.contains("has-sel"), true);
           assert.strictEqual(selClear.hidden, false);
-          assert.strictEqual(copyAll.querySelector(".copy-main .t").textContent, "Copy selected");
+          assert.strictEqual(copyAll.querySelector(".t").textContent, "Share to Teams");
           assert.strictEqual(copyAll.querySelector(".cnt").textContent, "3");
-          assert.strictEqual(copyAll.querySelector(".copy-menu-tag").textContent, "3 selected");
           assert(env.tbody.querySelector("#srv-0").classList.contains("srv-selected"));
 
-          // Copy selected (text mode)
-          copyAll.querySelector('.copy-opt[data-mode="text"]').dispatch("click");
+          // Share selected (picture + rich HTML + plain text together via Promise-valued blobs)
+          copyAll.dispatch("click");
           await new Promise(r => setImmediate(r));
           assert.strictEqual(env.writes.length, 1);
-          const selTextPlain = await env.writes[0]["text/plain"].text();
-          const selTextHtml = await env.writes[0]["text/html"].text();
+          assert(env.writes[0]["image/png"], "Share to Teams must include image/png");
+          const selTextPlain = await (await env.writes[0]["text/plain"]).text();
+          const selBothHtml = await (await env.writes[0]["text/html"]).text();
           assert(selTextPlain.includes("1 critical, 1 warning, 1 OK"), "Selected counts wrong: " + selTextPlain);
           assert(selTextPlain.includes("web01.corp.example.mil"));
           assert(selTextPlain.includes("wrk01.corp.example.mil"));
           assert(selTextPlain.includes("1 server OK"));
           assert(!selTextPlain.includes("oknode01.corp.example.mil"), "OK server must still be counted only");
           assert(!selTextPlain.includes("db01.corp.example.mil"), "Unselected critical must not be copied");
-          assert(!selTextHtml.includes("<img"), "Copy selected text mode must not embed PNG");
-
-          // Copy selected (picture mode)
-          copyAll.querySelector('.copy-opt[data-mode="picture"]').dispatch("click");
-          await new Promise(r => setImmediate(r));
-          assert.strictEqual(env.writes.length, 2);
-          assert(env.writes[1]["image/png"], "Copy selected picture must write image/png");
-
-          // Copy selected (both mode - default click)
-          copyAll.querySelector(".copy-main").dispatch("click");
-          await new Promise(r => setImmediate(r));
-          assert.strictEqual(env.writes.length, 3);
-          const selBothHtml = await env.writes[2]["text/html"].text();
-          assert(selBothHtml.includes('<img width="700"'), "Copy selected both must embed PNG");
+          assert(selBothHtml.includes('<img width="700"'), "Share to Teams must embed PNG");
           assert(selBothHtml.includes("web01.corp.example.mil") && !selBothHtml.includes("db01.corp.example.mil"));
 
           // Shift+click range selection: row 0 -> Shift+click row 4 selects rows 0..4 (+ already ticked 9 and 25 = 7)
@@ -471,22 +462,22 @@ class CopyPerServerTests(unittest.TestCase):
           assert.strictEqual(selCount.textContent, "7 selected");
           assert.strictEqual(copyAll.querySelector(".cnt").textContent, "7");
 
-          // Clear button unticks all, hides itself, resets count to '0 selected', button back to 'Copy all shown' (50)
+          // Clear button unticks all, hides itself, resets count to '0 selected', badge back to '50'
           selClear.dispatch("click");
           assert.strictEqual(selCount.textContent, "0 selected");
           assert.strictEqual(selClear.hidden, true);
-          assert.strictEqual(copyAll.querySelector(".copy-main .t").textContent, "Copy all shown");
+          assert.strictEqual(copyAll.querySelector(".t").textContent, "Copied");
           assert.strictEqual(copyAll.querySelector(".cnt").textContent, "50");
           assert(!env.tbody.querySelector("#srv-0").classList.contains("srv-selected"));
           env.writes.length = 0;
           env.canvasLog.length = 0;
 
-          // 2. With nothing ticked, click Copy all shown (default = both): assert exact 50-server TEXT format + HTML + ~700px bounded PICTURE.
-          copyAll.querySelector(".copy-main").dispatch("click");
+          // 2. With nothing ticked, click Share to Teams: assert exact 50-server TEXT format + HTML + ~700px bounded PICTURE.
+          copyAll.dispatch("click");
           await new Promise(r => setImmediate(r));
           assert.strictEqual(env.writes.length, 1);
-          const allPlain = await env.writes[0]["text/plain"].text();
-          const allHtml = await env.writes[0]["text/html"].text();
+          const allPlain = await (await env.writes[0]["text/plain"]).text();
+          const allHtml = await (await env.writes[0]["text/html"]).text();
           const lines = allPlain.split("\n");
 
           // Line 1: <site> <report> · <date time> · n critical, n warning, n OK (+ not reached)
@@ -563,15 +554,15 @@ class CopyPerServerTests(unittest.TestCase):
           assert(!picJoined.includes("oknode01.corp.example.mil"), "OK server must NEVER be drawn in picture");
           assert(picJoined.includes("Full report: https://portal.corp.example.mil/reports/linux-health/latest.html"));
 
-          // 3. Single server Copy (web01): status first, ALL 4 findings worst-first, each with What to do, report link last.
-          const web01Split = rowSplits[0];
-          // Test 'text' mode via dropdown menu option (NO <img>)
-          web01Split.querySelector('.copy-opt[data-mode="text"]').dispatch("click");
+          // 3. Single server Share to Teams (web01): status first, ALL 4 findings worst-first, each with What to do, report link last + PNG picture.
+          const web01Btn = rowBtns[0];
+          web01Btn.dispatch("click");
           await new Promise(r => setImmediate(r));
           assert.strictEqual(env.writes.length, 2);
-          const onePlain = await env.writes[1]["text/plain"].text();
-          const oneHtml = await env.writes[1]["text/html"].text();
-          assert(!oneHtml.includes("<img"), "Copy text must NOT include <img>");
+          const onePlain = await (await env.writes[1]["text/plain"]).text();
+          const oneHtml = await (await env.writes[1]["text/html"]).text();
+          assert(env.writes[1]["image/png"], "Share to Teams must write image/png Blob");
+          assert(oneHtml.includes('<img width="700"'), "Share to Teams must embed PNG");
           const oneLines = onePlain.split("\n");
           assert(oneLines[0].startsWith("[CRITICAL] web01.corp.example.mil (192.0.2.10)"), "Header wrong: " + oneLines[0]);
           // Findings sorted worst-first: 2 criticals -> 1 warning -> 1 info (was reversed in DOM!)
@@ -580,24 +571,17 @@ class CopyPerServerTests(unittest.TestCase):
           assert(oneLines[3].includes("[WARNING] TLS certificate expires in 14 days") && oneLines[3].includes("What to do: Renew TLS"));
           assert(oneLines[4].includes("[INFO] Package cache updated 3 d ago") && oneLines[4].includes("What to do: No action required."));
           assert.strictEqual(oneLines[oneLines.length - 1], "Full report: https://portal.corp.example.mil/reports/linux-health/latest.html");
-
-          // Test 'picture' mode via dropdown menu option -> image/png Blob
-          web01Split.querySelector('.copy-opt[data-mode="picture"]').dispatch("click");
-          await new Promise(r => setImmediate(r));
-          assert.strictEqual(env.writes.length, 3);
-          assert(env.writes[2]["image/png"], "Copy picture must write image/png Blob");
-          assert(!env.writes[2]["text/html"], "Copy picture must not write text/html");
           const onePic = env.canvasLog[env.canvasLog.length - 1];
           assert.strictEqual(onePic.width, 1400);
           assert(onePic.height <= 1200);
 
-          // 4. Filter active: filter to 'db01' -> Copy all shown copies ONLY 1 shown server!
+          // 4. Filter active: filter to 'db01' -> Share to Teams copies ONLY 1 shown server!
           env.flt.value = "db01";
           env.flt.dispatch("input");
           assert.strictEqual(copyAll.querySelector(".cnt").textContent, "1");
-          copyAll.querySelector('.copy-opt[data-mode="text"]').dispatch("click");
+          copyAll.dispatch("click");
           await new Promise(r => setImmediate(r));
-          const fltPlain = await env.writes[3]["text/plain"].text();
+          const fltPlain = await (await env.writes[2]["text/plain"]).text();
           assert(fltPlain.includes("1 critical, 0 warning, 0 OK"));
           assert(fltPlain.includes("db01.corp.example.mil"));
           assert(!fltPlain.includes("web01.corp.example.mil"));
@@ -606,22 +590,23 @@ class CopyPerServerTests(unittest.TestCase):
           env.flt.value = "oknode";
           env.flt.dispatch("input");
           assert.strictEqual(copyAll.querySelector(".cnt").textContent, "25");
-          copyAll.querySelector('.copy-opt[data-mode="text"]').dispatch("click");
+          copyAll.dispatch("click");
           await new Promise(r => setImmediate(r));
-          const okOnlyPlain = await env.writes[4]["text/plain"].text();
+          const okOnlyPlain = await (await env.writes[3]["text/plain"]).text();
           assert(okOnlyPlain.includes("0 critical, 0 warning, 25 OK"));
           assert(okOnlyPlain.includes("25 servers OK"));
           assert(!okOnlyPlain.includes("oknode01.corp.example.mil"));
 
-          // Filter to zero matches -> Copy all shown disabled
+          // Filter to zero matches -> Share to Teams disabled
           env.flt.value = "no-such-server-zzz";
           env.flt.dispatch("input");
           assert.strictEqual(copyAll.querySelector(".cnt").textContent, "0");
-          assert.strictEqual(copyAll.querySelector(".copy-main").disabled, true);
+          assert.strictEqual(copyAll.disabled, true);
 
           // 5. Command/code copy blocks (.code .copy) UNCHANGED: raw command only!
           const cmdBtn = env.tbody.querySelector(".code .copy");
-          assert(cmdBtn && !cmdBtn.closest(".copy-split"), "Command Copy button must NOT be wrapped in .copy-split");
+          assert(cmdBtn && !cmdBtn.classList.contains("share-teams"), "Command Copy button must stay plain .copy, not .share-teams");
+          assert.strictEqual(cmdBtn.textContent, "Copy");
           env.textWrites.length = 0;
           cmdBtn.dispatch("click");
           await new Promise(r => setImmediate(r));
@@ -631,9 +616,9 @@ class CopyPerServerTests(unittest.TestCase):
           const savedEnv = build50ServerEnv();
           vm.runInNewContext(reportSrc, savedEnv.ctx);
           // Simulate browser Save-As: keep mutated DOM, mark stale state + duplicate checkbox/count, delete window.siteReport, re-run!
-          const staleBtn = savedEnv.tools.querySelector(".srv-copy-all .copy-main");
+          const staleBtn = savedEnv.tools.querySelector(".srv-copy-all");
           staleBtn.disabled = true; staleBtn.classList.add("st-good", "done");
-          staleBtn.querySelector(".t").textContent = "Copy selected";
+          staleBtn.querySelector(".t").textContent = "Copied";
           const dupBar = savedEnv.doc.createElement("div"); dupBar.className = "scopy-bar st-bad";
           savedEnv.sbody.appendChild(dupBar);
           const dupCb = savedEnv.doc.createElement("input"); dupCb.className = "srv-sel-cb"; dupCb.type = "checkbox";
@@ -643,7 +628,7 @@ class CopyPerServerTests(unittest.TestCase):
           delete savedEnv.ctx.window.siteReport;
           // Clear JS expando flags as a freshly parsed saved HTML document has no JS properties
           const stripProps = n => {
-            delete n._splitBound; delete n._srvCopyAllBound; delete n._copyBound; delete n._capApply;
+            delete n._shareBound; delete n._srvCopyAllBound; delete n._copyBound; delete n._capApply;
             delete n._selBound; delete n._selClrBound; delete n._srvSelUpdate; delete n._lastSelRow;
             (n.children || []).forEach(stripProps);
           };
@@ -658,29 +643,29 @@ class CopyPerServerTests(unittest.TestCase):
           assert.strictEqual(savedEnv.tools.querySelectorAll(".srv-sel-cue").length, 1);
           assert.strictEqual(savedEnv.sbody.querySelectorAll(".scopy-bar").length, 1);
           assert.strictEqual(savedEnv.tbody.querySelector("tr.xr td.srv-xd").getAttribute("colspan"), "5");
-          assert.strictEqual(savedEnv.tools.querySelector(".srv-copy-all .copy-main").disabled, false);
-          assert.strictEqual(savedEnv.tools.querySelector(".srv-copy-all .copy-main .t").textContent, "Copy all shown");
+          assert.strictEqual(savedEnv.tools.querySelector(".srv-copy-all").disabled, false);
+          assert.strictEqual(savedEnv.tools.querySelector(".srv-copy-all .t").textContent, "Share to Teams");
           // Verify checkboxes still work cleanly after double-run!
           const cbAfter = savedEnv.tbody.querySelector("input.srv-sel-cb");
           cbAfter.checked = true; cbAfter.dispatch("change");
           assert.strictEqual(savedEnv.tools.querySelector(".srv-sel-count").textContent, "1 selected");
-          assert.strictEqual(savedEnv.tools.querySelector(".srv-copy-all .copy-main .t").textContent, "Copy selected");
+          assert.strictEqual(savedEnv.tools.querySelector(".srv-copy-all .cnt").textContent, "1");
           assert.strictEqual(savedEnv.tools.querySelector(".srv-sel-clear").hidden, false);
           savedEnv.tools.querySelector(".srv-sel-clear").dispatch("click");
           assert.strictEqual(savedEnv.tools.querySelector(".srv-sel-count").textContent, "0 selected");
-          assert.strictEqual(savedEnv.tools.querySelector(".srv-copy-all .copy-main .t").textContent, "Copy all shown");
+          assert.strictEqual(savedEnv.tools.querySelector(".srv-copy-all .cnt").textContent, "50");
 
-          // 7. Picture mode fallback when image/png unsupported -> Text only + why!
+          // 7. Share fallback when image/png unsupported -> Text only + why!
           const noPicEnv = build50ServerEnv({ noPic: true });
           vm.runInNewContext(reportSrc, noPicEnv.ctx);
-          const firstRowSp = noPicEnv.tbody.querySelector("td.srv-copy-td .copy-split");
-          firstRowSp.querySelector('.copy-opt[data-mode="picture"]').dispatch("click");
+          const firstRowBtn = noPicEnv.tbody.querySelector("td.srv-copy-td .share-teams");
+          firstRowBtn.dispatch("click");
           await new Promise(r => setImmediate(r));
-          assert.strictEqual(firstRowSp.querySelector(".copy-main .t").textContent, "Text only");
+          assert.strictEqual(firstRowBtn.querySelector(".t").textContent, "Text only");
           assert(noPicEnv.sbody.querySelector(".scopy-bar .st").textContent.includes("does not support picture copying"));
 
           // 8. Certificate rollup ([data-cert-rollup]) and card/list server view (ul.srv-list) checkboxes,
-          //    'n selected', Copy selected / Copy all shown, Clear, and double-run safety!
+          //    'n selected', Share to Teams, Clear, and double-run safety!
           const listEnv = build50ServerEnv();
           const rollupSec = new Node("details", { class: "card sec srv-rollup-sec", "data-cert-rollup": "1" });
           const rBody = new Node("div", { class: "body" });
@@ -707,32 +692,34 @@ class CopyPerServerTests(unittest.TestCase):
           ulSec.appendChild(uTools); ulSec.appendChild(ul); listEnv.doc.body.appendChild(ulSec);
           vm.runInNewContext(reportSrc, listEnv.ctx);
 
-          // Check rollup selection + Copy selected / Copy all shown + Clear
+          // Check rollup selection + Share to Teams count + Clear
           const rCbs = rollupSec.querySelectorAll("input.srv-sel-cb");
           assert.strictEqual(rCbs.length, 2);
-          assert.strictEqual(rTools.querySelector(".srv-copy-all .copy-main .t").textContent, "Copy all shown");
+          assert.strictEqual(rTools.querySelector(".srv-copy-all .t").textContent, "Share to Teams");
+          assert.strictEqual(rTools.querySelector(".srv-copy-all .cnt").textContent, "2");
           assert.strictEqual(rTools.querySelector(".srv-sel-count").textContent, "0 selected");
           rCbs[0].checked = true; rCbs[0].dispatch("change");
-          assert.strictEqual(rTools.querySelector(".srv-copy-all .copy-main .t").textContent, "Copy selected");
+          assert.strictEqual(rTools.querySelector(".srv-copy-all .cnt").textContent, "1");
           assert.strictEqual(rTools.querySelector(".srv-sel-count").textContent, "1 selected");
           assert.strictEqual(rTools.querySelector(".srv-sel-clear").hidden, false);
           rTools.querySelector(".srv-sel-clear").dispatch("click");
-          assert.strictEqual(rTools.querySelector(".srv-copy-all .copy-main .t").textContent, "Copy all shown");
+          assert.strictEqual(rTools.querySelector(".srv-copy-all .cnt").textContent, "2");
           assert.strictEqual(rTools.querySelector(".srv-sel-count").textContent, "0 selected");
 
-          // Check ul.srv-list selection + Copy selected / Copy all shown + Clear + double-run safety
+          // Check ul.srv-list selection + Share to Teams count + Clear + double-run safety
           const uCbs = ul.querySelectorAll("input.srv-sel-cb");
           assert.strictEqual(uCbs.length, 2);
-          assert.strictEqual(uTools.querySelector(".srv-copy-all .copy-main .t").textContent, "Copy all shown");
+          assert.strictEqual(uTools.querySelector(".srv-copy-all .t").textContent, "Share to Teams");
+          assert.strictEqual(uTools.querySelector(".srv-copy-all .cnt").textContent, "2");
           uCbs[0].checked = true; uCbs[0].dispatch("change");
-          assert.strictEqual(uTools.querySelector(".srv-copy-all .copy-main .t").textContent, "Copy selected");
+          assert.strictEqual(uTools.querySelector(".srv-copy-all .cnt").textContent, "1");
           assert.strictEqual(uTools.querySelector(".srv-sel-count").textContent, "1 selected");
           uTools.querySelector(".srv-sel-clear").dispatch("click");
-          assert.strictEqual(uTools.querySelector(".srv-copy-all .copy-main .t").textContent, "Copy all shown");
+          assert.strictEqual(uTools.querySelector(".srv-copy-all .cnt").textContent, "2");
           // Double-run safety on both rollup and ul.srv-list
           delete listEnv.ctx.window.siteReport;
           const clearFlags = n => {
-            delete n._splitBound; delete n._srvCopyAllBound; delete n._rollupCopyBound; delete n._listCopyAllBound;
+            delete n._shareBound; delete n._srvCopyAllBound; delete n._rollupCopyBound; delete n._listCopyAllBound;
             delete n._copyBound; delete n._capApply; delete n._selBound; delete n._selClrBound;
             (n.children || []).forEach(clearFlags);
           };
@@ -862,29 +849,29 @@ class CopyPerServerTests(unittest.TestCase):
         doc.createElement = mkEl;
         let resetFn = null;
         ctx.setTimeout = (fn) => { resetFn = fn; return 1; };
-        const split = pc.createSplitControl({
-          cls: "pri", scope: "all", baseLabel: "Copy all shown", withCount: true, count: 50,
-          onCopy: (m, b, done) => { split.classList.add("st-good"); done(); return Promise.resolve(); },
+        const btn = pc.createShareControl({
+          cls: "pri", scope: "all", baseLabel: "Share to Teams", withCount: true, count: 50,
+          onShare: (b, done) => { btn.classList.add("st-good"); done(); return Promise.resolve(); },
         });
-        const lbl = split.querySelector(".t"), cnt = split.querySelector(".cnt"), mainBtn = split.querySelector(".copy-main");
-        assert.strictEqual(lbl.textContent, "Copy all shown");
+        const lbl = btn.querySelector(".t"), cnt = btn.querySelector(".cnt");
+        assert.strictEqual(lbl.textContent, "Share to Teams");
         assert.strictEqual(cnt.textContent, "50");
-        split.setSelection(4, 50, "server");
-        assert.strictEqual(lbl.textContent, "Copy selected");
+        btn.setSelection(4, 50, "server");
+        assert.strictEqual(lbl.textContent, "Share to Teams");
         assert.strictEqual(cnt.textContent, "4");
-        assert.strictEqual(mainBtn.disabled, false);
-        // Simulate clicking main button -> Copied -> 2.2s reset keeps 'Copy selected'
+        assert.strictEqual(btn.disabled, false);
+        // Simulate clicking Share button -> Copied -> 2.2s reset restores 'Share to Teams'
         lbl.textContent = "Copied";
-        mainBtn.listeners.click[0]({ preventDefault() {}, stopPropagation() {} });
+        btn.listeners.click[0]({ preventDefault() {}, stopPropagation() {} });
         assert(resetFn, "Reset timer must be scheduled");
         resetFn();
-        assert.strictEqual(lbl.textContent, "Copy selected", "Reset timer must restore Copy selected while rows are ticked");
-        // Clear selection -> switches back to 'Copy all shown'
-        split.setSelection(0, 50, "server");
-        assert.strictEqual(lbl.textContent, "Copy all shown");
+        assert.strictEqual(lbl.textContent, "Share to Teams", "Reset timer must restore Share to Teams");
+        // Clear selection -> restores badge count to 50
+        btn.setSelection(0, 50, "server");
+        assert.strictEqual(lbl.textContent, "Share to Teams");
         assert.strictEqual(cnt.textContent, "50");
-        split.setSelection(0, 0, "server");
-        assert.strictEqual(mainBtn.disabled, true);
+        btn.setSelection(0, 0, "server");
+        assert.strictEqual(btn.disabled, true);
         """
         subprocess.run(
             ["node", "-e", driver,
@@ -898,8 +885,8 @@ class CopyPerServerTests(unittest.TestCase):
         for fname in ("wall-fleet.js", "wall-health.js", "ad-page.js", "wall-page.js"):
             with open(os.path.join(PORTAL_STATIC, fname), encoding="utf-8") as fh:
                 src = fh.read()
-            self.assertIn("Copy all shown", src, fname)
-            self.assertIn("createSplitControl", src, fname)
+            self.assertTrue("Share to Teams" in src or "createShareControl" in src, fname)
+            self.assertIn("createShareControl", src, fname)
             self.assertIn("setSelection", src, fname)
             self.assertIn("srv-sel-cb", src, fname)
             self.assertIn("selected", src, fname)

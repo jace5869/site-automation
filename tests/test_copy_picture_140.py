@@ -65,12 +65,12 @@ class CopyPictureTemplates(unittest.TestCase):
         for tpl in ("report_atlas.html.j2", "report_brief.html.j2", "report_ops.html.j2"):
             with self.subTest(template=tpl):
                 html = render_template(tpl)
-                self.assertEqual(html.count('<button class="copy scopy" type="button" hidden'), 2)
-                self.assertIn('<span class="t">Copy</span>', html)
-                self.assertIn('aria-label="Copy Latency snapshot"', html)
+                self.assertEqual(html.count('<button class="copy scopy share-teams" type="button" hidden'), 2)
+                self.assertIn('<span class="t">Share to Teams</span>', html)
+                self.assertIn('aria-label="Share Latency snapshot to Teams"', html)
                 for cls in (".scopy.st-info", ".scopy.st-good", ".scopy.st-warn", ".scopy.st-bad",
                             ".scopy-bar", ".scopy-bar.st-info", ".scopy-bar.st-good", ".scopy-bar.st-warn", ".scopy-bar.st-bad",
-                            ".copy-split", ".copy-menu", ".copy-opt",
+                            ".share-teams", ".share-teams.pri", ".share-teams.sm",
                             "@media print{.scopy-bar{display:none!important}}"):
                     self.assertIn(cls, html)
                 if tpl == "report_ops.html.j2":
@@ -328,6 +328,8 @@ class CopyPictureBehavior(unittest.TestCase):
             localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
             Blob,
             Promise,
+            Uint8Array,
+            atob: s => Buffer.from(s, "base64").toString("binary"),
             ClipboardItem: win.ClipboardItem,
             getComputedStyle: () => ({ display: "block", position: "static" }),
             setTimeout, clearTimeout,
@@ -356,11 +358,9 @@ class CopyPictureBehavior(unittest.TestCase):
             });
             vm.runInNewContext(reportSrc, env.ctx);
             assert.strictEqual(env.btn.hidden, false);
-            assert.strictEqual(env.lbl.textContent, "Copy");
-            const sp = env.btn.closest(".copy-split");
-            assert(sp, "standard section button should be upgraded to .copy-split");
-            assert(sp.querySelector(".copy-toggle"), "should have dropdown toggle");
-            assert.strictEqual(sp.querySelectorAll(".copy-opt").length, 3);
+            assert.strictEqual(env.lbl.textContent, "Share to Teams");
+            assert.strictEqual(env.btn.classList.contains("share-teams"), true);
+            assert.strictEqual(env.doc.querySelectorAll(".copy-toggle,.copy-menu,.copy-opt").length, 0);
             const ev = env.btn.dispatch("click");
             assert.strictEqual(ev.defaultPrevented, true);
             assert.strictEqual(ev.stopped, true);
@@ -372,15 +372,17 @@ class CopyPictureBehavior(unittest.TestCase):
             assert.strictEqual(bar.hidden, false);
             assert.strictEqual(bar.classList.contains("st-info"), true);
             assert.strictEqual(bar.querySelector(".sg").textContent, "\u25f7");
-            assert.strictEqual(bar.querySelector(".st").textContent, "Writing text and picture\u2026");
+            assert.strictEqual(bar.querySelector(".st").textContent, "Writing picture card and text\u2026");
 
-            // Check clipboard payload has BOTH escaped text AND embedded PNG data URL.
-            const plain = await writes[0]["text/plain"].text();
-            const html = await writes[0]["text/html"].text();
+            // Check clipboard payload has Promise-valued blobs for BOTH escaped text AND embedded PNG data URL + image/png.
+            const plain = await (await writes[0]["text/plain"]).text();
+            const html = await (await writes[0]["text/html"]).text();
+            const png = await writes[0]["image/png"];
             assert(plain.includes("Latest 18 ms <gw01>"));
             assert(html.includes("Latest 18 ms &lt;gw01&gt;"));
             assert(html.includes('<img width="640" style="max-width:100%;height:auto"'));
             assert(html.includes('src="' + FAKE_PNG + '"'));
+            assert(png && png.type === "image/png");
 
             resolveWrite();
             await new Promise(r => setImmediate(r));
@@ -390,7 +392,7 @@ class CopyPictureBehavior(unittest.TestCase):
             assert.strictEqual(env.btn.classList.contains("st-good"), true);
             assert.strictEqual(bar.classList.contains("st-good"), true);
             assert.strictEqual(bar.querySelector(".sg").textContent, "\u2713");
-            assert.strictEqual(bar.querySelector(".st").textContent, "Copied text and picture. Ready to paste.");
+            assert.strictEqual(bar.querySelector(".st").textContent, "Copied picture card and text. Press Ctrl+V in Teams.");
           }
 
           // 2. Text only: browser does not support text/html ClipboardItem -> falls back to writeText + why.
@@ -490,7 +492,7 @@ class CopyPictureBehavior(unittest.TestCase):
             const env = makeEnv({ savedDirty: true, clipboard: { write: async items => writes.push(items[0].parts) } });
             vm.runInNewContext(reportSrc, env.ctx);
             assert.strictEqual(env.btn.disabled, false);
-            assert.strictEqual(env.lbl.textContent, "Copy");
+            assert.strictEqual(env.lbl.textContent, "Share to Teams");
             assert.strictEqual(env.btn.classList.contains("done"), false);
             assert.strictEqual(env.sbody.querySelectorAll(".scopy-bar").length, 1);
             assert.strictEqual(env.sbody.querySelector(".scopy-bar").hidden, true);
@@ -512,7 +514,7 @@ class CopyPictureBehavior(unittest.TestCase):
             vm.runInNewContext(wallSrc, wallCtx);
             const helper = wallWin.SAWallFleet && wallWin.SAWallFleet.copy;
             assert(helper, "wall-fleet.js must export window.SAWallFleet.copy");
-            for (const fn of ["canRichHtml", "isBlocked", "isUnsupported", "pngDataUrl", "embedPictureHtml", "copyTextFallback", "copyBothRich"]) {
+            for (const fn of ["canRichHtml", "isBlocked", "isUnsupported", "pngDataUrl", "embedPictureHtml", "copyTextFallback", "shareToTeams", "copyBothRich"]) {
               assert.strictEqual(typeof helper[fn], "function", "missing helper " + fn);
             }
             const embedded = helper.embedPictureHtml("<p>hi</p>", FAKE_PNG, 'A "B" <C>');
@@ -522,7 +524,8 @@ class CopyPictureBehavior(unittest.TestCase):
             // When SAWallFleet.copy is present, site_report.js delegates to it.
             let delegated = 0;
             const spyHelper = Object.assign({}, helper, {
-              copyBothRich: opts => { delegated++; opts.onState("good", "Copied", "Copied text and picture. Ready to paste."); opts.onDone(); return Promise.resolve(); }
+              shareToTeams: opts => { delegated++; opts.onState("good", "Copied", "Copied picture card and text. Press Ctrl+V in Teams."); opts.onDone(); return Promise.resolve(); },
+              copyBothRich: opts => { delegated++; opts.onState("good", "Copied", "Copied picture card and text. Press Ctrl+V in Teams."); opts.onDone(); return Promise.resolve(); }
             });
             const env = makeEnv({ wallHelper: spyHelper, clipboard: {} });
             vm.runInNewContext(reportSrc, env.ctx);

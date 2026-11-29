@@ -1193,13 +1193,13 @@ class Gate4(unittest.TestCase):
             globalThis.navigator = {clipboard:{write:async items => copies.push(items[0].parts)}};
             openCard([F.nodes[0]]);
             const buttons = P.ov.querySelectorAll("button");
-            const click = t => buttons.find(b => b.children[0] === t).listeners.click();
+            const shareBtn = buttons.find(b => b.className && b.className.includes("share-teams"));
             assert(painted.includes("UP")); painted.length = 0; advance(6);
-            click("Copy both");
-            assert((await copies[0]["text/plain"].text()).startsWith("[UNKNOWN]"));
-            assert((await copies[0]["text/html"].text()).includes("[UNKNOWN]"));
+            shareBtn.listeners.click({ preventDefault() {}, stopPropagation() {} });
+            await new Promise(r => setTimeout(r, 0));
+            assert((await (await copies[0]["text/plain"]).text()).startsWith("[UNKNOWN]"));
+            assert((await (await copies[0]["text/html"]).text()).includes("[UNKNOWN]"));
             assert((await (await copies[0]["image/png"]).text()).includes("UNKNOWN"));
-            painted.length = 0; click("Save picture"); assert(saved[0].includes("UNKNOWN"));
           })();
         """)
 
@@ -1870,8 +1870,8 @@ class Gate8(unittest.TestCase):
           const nodeRow = P.gw.querySelectorAll("div").find(e => e.attrs && e.attrs["data-k"] === F.nodes[0].key);
           assert(nodeRow && JSON.stringify(nodeRow.children).includes("APP"));
           openCard([F.by[nodeRow.attrs["data-k"]]]);
-          assert(card().includes("APP") && card().includes("Copy text"));
-          assert(!P.ov.querySelectorAll("img").length && !card().includes("Save picture"));
+          assert(card().includes("APP") && card().includes("Share to Teams"));
+          assert(!P.ov.querySelectorAll("img").length);
         """)
 
 
@@ -2064,21 +2064,21 @@ class ShareText(unittest.TestCase):
           A = api; F = adapt(fleetAnswer);
           build();
           notUp();
-          // 1. None-ticked Copy control reads 'Copy all shown' (50); ticking 3 switches to 'Copy selected' (3); Clear restores 'Copy all shown' (50).
-          assert.strictEqual(P.copyAll.querySelector(".t").textContent, "Copy all shown");
+          // 1. Unified 'Share to Teams' control shows count 50; ticking 3 updates count to 3; Clear restores 50.
+          assert.strictEqual(P.copyAll.querySelector(".t").textContent, "Share to Teams");
           assert.strictEqual(P.copyAll.querySelector(".cnt").textContent, "50");
           assert.strictEqual(P.selc.textContent, "0 selected");
           assert.strictEqual(P.clr.hidden, true);
           SEL["1000"] = 1; SEL["1005"] = 1; SEL["1010"] = 1; notUp();
-          assert.strictEqual(P.copyAll.querySelector(".t").textContent, "Copy selected");
+          assert.strictEqual(P.copyAll.querySelector(".t").textContent, "Share to Teams");
           assert.strictEqual(P.copyAll.querySelector(".cnt").textContent, "3");
           assert.strictEqual(P.selc.textContent, "3 selected");
           assert.strictEqual(P.clr.hidden, false);
           SEL = Object.create(null); notUp();
-          assert.strictEqual(P.copyAll.querySelector(".t").textContent, "Copy all shown");
+          assert.strictEqual(P.copyAll.querySelector(".t").textContent, "Share to Teams");
           assert.strictEqual(P.copyAll.querySelector(".cnt").textContent, "50");
 
-          // 2. None-ticked 'Share selected to Teams' shares ALL 50 down nodes, longest down first!
+          // 2. None-ticked openCard bulk shares ALL 50 down nodes, longest down first!
           const origOpen = openCard;
           let bulkRows = null, bulkCtx = null;
           openCard = (L, kind) => {
@@ -2086,7 +2086,8 @@ class ShareText(unittest.TestCase):
             bulkRows = L.map(share);
             bulkCtx = ctx(L, kind);
           };
-          B.listeners.click[0]({ target: P.shsel });
+          const initL = notUpList();
+          openCard(initL, "bulk");
           assert.strictEqual(bulkRows.length, 50, "None ticked must share all 50 down nodes");
           assert.strictEqual(bulkRows[0].name, "SITEANODE01", "Longest down must be first");
           assert.strictEqual(bulkRows[49].name, "SITEANODE50", "Shortest down must be last");
@@ -2241,9 +2242,9 @@ class Page(unittest.TestCase):
     def test_card_and_bulk(self):
         out = self.dom("area=monitor&style=strata&monitor=one&freeze=1")
         self.assertIn('class="fl-ov on"', out)
-        self.assertIn("Copy picture", out)
-        self.assertIn("Copy both", out)
-        self.assertIn("Save picture", out)
+        self.assertIn("Share to Teams", out)
+        self.assertNotIn("Copy picture", out)
+        self.assertNotIn("Copy both", out)
         self.assertIn("Add to selection", out)
         out = self.dom("area=monitor&style=metro&monitor=bulk&freeze=1")
         self.assertIn("Share 4 nodes to Teams", out)

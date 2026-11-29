@@ -195,101 +195,118 @@
         return ok;
       } catch (e) { return false; }
     };
-    var b = function (t, cls, fn, title) { var x = el("button", cls || "", [t], {type: "button", title: title}); x.addEventListener("click", fn); return x; };
-    var write = function (items, ok, no) {
-      try {
-        navigator.clipboard.write([new ClipboardItem(items)]).then(function () { say.textContent = ok; }, function (e) { say.textContent = no(e); });
-      } catch (e) { say.textContent = no(e); }
-    };
-    var copyText = b("Copy text", "pri", function () {
-      var pt = text(a);
-      if (!can()) {
-        var w = whyNo(false);
-        if (navigator.clipboard && navigator.clipboard.writeText && window.isSecureContext !== false) {
-          navigator.clipboard.writeText(pt).then(
-            function () { say.textContent = "Plain text copied (" + (w || "rich HTML unsupported") + ") - in Teams press Ctrl+V."; },
-            function (e) {
-              selectMsg();
-              say.textContent = (blocked(e) ? "Clipboard permission denied" : "Clipboard copy failed") + " - message selected above, press Ctrl+C.";
-            }
-          );
-        } else if (execPlain(pt)) {
-          say.textContent = w + "plain text copied - in Teams press Ctrl+V.";
-        } else {
-          selectMsg();
-          say.textContent = (w || "Clipboard unavailable - ") + "message selected above, press Ctrl+C.";
+    var fname = String(a.area || "wall").toLowerCase().replace(/[^a-z0-9]+/g, "-") + "-" + String(a.stamp || "").replace(/[^0-9]/g, "") + ".png";
+    var fbBar = el("div", "copy-bar", null, {role: "status", "aria-live": "polite", hidden: "hidden"});
+    fbBar.appendChild(el("span", "sg", null, {"aria-hidden": "true"}));
+    fbBar.appendChild(el("span", "st", null));
+    var pc = window.SAPortalCopy;
+    var shareBtn;
+    var runStandaloneShare = function (btn, finish) {
+      var pt = text(a), u = dataUrl(), bl = blob();
+      var rich = html(a) + (u ? '<p><img width="680" style="max-width:100%;height:auto" alt="Alert card" src="' + u + '"></p>' : "");
+      var setFb = function (st, lab, m) {
+        ["st-info", "st-good", "st-warn", "st-bad", "done"].forEach(function (k) { btn.classList.remove(k); });
+        if (st) btn.classList.add("st-" + st);
+        if (st === "good") btn.classList.add("done");
+        var sp = btn.querySelector(".t");
+        if (sp) sp.textContent = lab; else btn.textContent = lab;
+        say.textContent = m || "";
+      };
+      var showManual = function (state, m, openText) {
+        var nx = say.nextElementSibling;
+        if (nx && nx.classList && nx.classList.contains("copy-fb")) nx.parentNode.removeChild(nx);
+        var box = el("div", "copy-fb" + (state === "warn" ? " is-warn" : state === "bad" ? " is-bad" : ""), null, {role: "region", "aria-label": "Manual copy and save options"});
+        box.appendChild(el("p", "copy-fb-msg", [m]));
+        var acts = el("div", "copy-fb-acts");
+        if (u) {
+          var sv = el("button", "btn sm pri", ["Save picture"], {type: "button"});
+          sv.addEventListener("click", function () {
+            try {
+              var l = document.createElement("a"); l.download = fname; l.href = u;
+              document.body.appendChild(l); l.click(); document.body.removeChild(l);
+            } catch (e) {}
+          });
+          acts.appendChild(sv);
         }
-        return;
-      }
-      write({"text/plain": new Blob([pt], {type: "text/plain"}), "text/html": new Blob([html(a)], {type: "text/html"})},
-        "Text copied - in Teams click the chat box and press Ctrl+V.",
-        function (e) {
-          selectMsg();
-          return blocked(e)
-            ? "Clipboard permission denied - message selected above, press Ctrl+C."
-            : "Copy failed (" + ((e && e.message) || "error") + ") - message selected above, press Ctrl+C.";
-        });
-    }, "The message, formatted (bold, the link) with a plain-text copy for apps that take only text");
-    var copyPic = b("Copy picture", "", function () {
-      var bl = blob();
-      if (!canPic() || !bl) {
-        say.textContent = (!bl ? "Picture could not be drawn - " : whyNo(true)) + "use Save picture and drag the file into the chat.";
-        return;
-      }
-      write({"image/png": bl}, "Picture copied - in Teams press Ctrl+V.",
-        function (e) {
-          return blocked(e)
-            ? "Clipboard permission denied - use Save picture and drag the file into the chat."
-            : "This browser takes no pictures on the clipboard - use Save picture.";
-        });
-    }, "The alert card below, as a PNG picture");
-    var copyBoth = b("Copy both", "", function () {
-      var pt = text(a), bl = blob();
+        var area = el("textarea", "copy-fb-text", null, {readonly: "", "aria-label": "Copyable plain text"});
+        area.value = pt; area.hidden = !openText;
+        var selB = el("button", "btn sm", ["Select text"], {type: "button"});
+        selB.addEventListener("click", function () { area.hidden = false; area.focus(); area.select(); });
+        acts.appendChild(selB);
+        var disB = el("button", "btn sm", ["Dismiss"], {type: "button"});
+        disB.addEventListener("click", function () { if (box.parentNode) box.parentNode.removeChild(box); });
+        acts.appendChild(disB);
+        box.appendChild(acts); box.appendChild(area);
+        say.parentNode.insertBefore(box, say.nextSibling);
+      };
       if (!can() || !bl) {
-        var w = !bl ? "Picture unavailable - " : whyNo(true);
+        var w = !bl ? "Picture could not be drawn here. " : whyNo(true);
+        setFb("info", "Copying\u2026", "Writing text\u2026");
         if (navigator.clipboard && navigator.clipboard.writeText && window.isSecureContext !== false) {
-          navigator.clipboard.writeText(pt).then(
-            function () { say.textContent = w + "plain text copied - use Save picture for the image."; },
-            function () { selectMsg(); say.textContent = w + "message selected (press Ctrl+C), and use Save picture."; }
+          return navigator.clipboard.writeText(pt).then(
+            function () { var m = "Plain text copied. " + w + (u ? "Use Save picture below for the picture card." : ""); showManual("warn", m, false); setFb("warn", "Text only", m); finish(); },
+            function (e) { selectMsg(); var m = w + (blocked(e) ? "Clipboard permission denied. " : "Clipboard copy failed. ") + "Use " + (u ? "Save picture and " : "") + "Select text below."; showManual("bad", m, true); setFb("bad", "Copy failed", m); finish(); }
           );
-        } else if (execPlain(pt)) {
-          say.textContent = w + "plain text copied - use Save picture for the image.";
-        } else {
-          selectMsg();
-          say.textContent = w + "message selected (press Ctrl+C), and use Save picture.";
         }
-        return;
+        if (execPlain(pt)) {
+          var wm = "Plain text copied. " + w + (u ? "Use Save picture below for the picture card." : "");
+          showManual("warn", wm, false); setFb("warn", "Text only", wm); finish(); return Promise.resolve();
+        }
+        selectMsg();
+        var bm = w + "Use " + (u ? "Save picture and " : "") + "Select text below.";
+        showManual("bad", bm, true); setFb("bad", "Copy failed", bm); finish(); return Promise.resolve();
       }
-      var rich = html(a) + '<p><img width="680" style="max-width:100%;height:auto" alt="Alert card" src="' + dataUrl() + '"></p>';
-      write({"text/plain": new Blob([pt], {type: "text/plain"}), "text/html": new Blob([rich], {type: "text/html"})},
-        "Copied together - press Ctrl+V in Teams. If only the text arrives, press Copy picture and Ctrl+V again.",
+      var items = {
+        "text/html": Promise.resolve(new Blob([rich], {type: "text/html"})),
+        "text/plain": Promise.resolve(new Blob([pt], {type: "text/plain"}))
+      };
+      if (canPic() && bl) items["image/png"] = Promise.resolve(bl);
+      var wp;
+      try { wp = navigator.clipboard.write([new ClipboardItem(items)]); }
+      catch (e) { wp = Promise.reject(e); }
+      setFb("info", "Copying\u2026", "Writing picture card and text\u2026");
+      return wp.then(
+        function () { setFb("good", "Copied", "Copied picture card and text. Press Ctrl+V in Teams."); finish(); },
         function (e) {
           selectMsg();
-          return blocked(e)
-            ? "Clipboard permission denied - message selected (Ctrl+C), and use Save picture."
-            : "Clipboard rejected rich copy - message selected (Ctrl+C), or use Copy text / Save picture.";
-        });
-    }, "The message and the picture on the clipboard together (Teams may paste only one of them)");
-    var save = b("Save picture", "", function () {
-      try {
-        var l = document.createElement("a");
-        l.download = String(a.area || "wall").toLowerCase().replace(/[^a-z0-9]+/g, "-") + "-" + String(a.stamp || "").replace(/[^0-9]/g, "") + ".png";
-        l.href = CV.toDataURL("image/png");
-        document.body.appendChild(l); l.click(); document.body.removeChild(l);
-        say.textContent = "Picture saved - drag it from your downloads into the Teams chat.";
-      } catch (e) { say.textContent = "The picture could not be saved here - right-click the picture and save it."; }
-    }, "Download the picture (when the browser keeps pictures off the clipboard)");
+          var rsn = blocked(e) ? "Clipboard access denied by the browser. Allow clipboard access and retry." : ((e && e.message) ? String(e.message) : "Clipboard write failed.");
+          var m = rsn + " Use " + (u ? "Save picture and " : "") + "Select text below.";
+          showManual("bad", m, true); setFb("bad", "Copy failed", m); finish();
+        }
+      );
+    };
+    if (pc && (pc.createShareControl || pc.createSplitControl) && pc.shareToTeams) {
+      shareBtn = (pc.createShareControl || pc.createSplitControl)({
+        cls: "pri", scope: "wall-share",
+        title: "Share picture card and text to Teams",
+        onShare: function (btn, finish) {
+          return pc.shareToTeams({
+            plain: text(a), html: html(a), canvas: CV, width: 680,
+            alt: "Alert card", filename: fname, button: btn, focusEl: btn, bar: fbBar, onDone: finish
+          });
+        }
+      });
+    } else {
+      shareBtn = el("button", "share-teams pri", [el("span", "t", ["Share to Teams"])], {type: "button", title: "Share picture card and text to Teams"});
+      shareBtn.addEventListener("click", function (ev) {
+        ev.preventDefault(); ev.stopPropagation();
+        var done = false;
+        var finish = function () { done = true; shareBtn.disabled = false; };
+        runStandaloneShare(shareBtn, finish);
+        if (!done) shareBtn.disabled = true;
+      });
+    }
     var close = b("Close", "", function () { panel.parentNode.removeChild(panel); if (onClose) onClose(); }, "Back to the detail card (drawn again from the latest read)");
     var panel = el("section", "share", [
       el("h3", "", ["Share to Teams", el("small", "", [" " + a.title + " · " + a.area])]),
       el("div", "shg", [
-        el("div", "", [el("p", "lab", ["Message - pastes formatted"]), msg, el("div", "btns", [copyText, copyPic, copyBoth, save, close]), say,
-          el("p", "hint", ["In Teams: click the chat box, then Ctrl+V. Copy both puts the text and the picture on together; Teams may paste only one - then Copy picture and paste again."])]),
+        el("div", "", [el("p", "lab", ["Message - pastes formatted"]), msg, el("div", "btns", [shareBtn, close]), fbBar, say,
+          el("p", "hint", ["Click Share to Teams, then press Ctrl+V in Teams."])]),
         el("div", "", [el("p", "lab", ["Picture - drawn from the wall's data, not a screen grab"]), img])])
     ], {"aria-label": "Share to Teams"});
     card.appendChild(panel);
     panel.scrollIntoView({block: "nearest"});
-    copyText.focus();
+    shareBtn.focus();
     return panel;
   }
   window.SAWallShare = {open: open, text: text, html: html, esc: esc, words: words};

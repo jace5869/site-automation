@@ -579,16 +579,47 @@
 
     var acts = h("div", "sm-drw-acts");
     var msg = h("span", "sm-msg");
+    var pcSm = window.SAPortalCopy && (window.SAPortalCopy.createShareControl || window.SAPortalCopy.createSplitControl) ? window.SAPortalCopy : null;
+    var smBar = pcSm && pcSm.createFeedbackBar ? pcSm.createFeedbackBar() : null;
     if (k === "site" && it.placed) {
       var z = h("button", "sm-btn", ["Center on map"], {type: "button"});
       z.addEventListener("click", function () { S.cx = it.lon; S.cy = latToY(it.lat); S.zoom = Math.max(S.zoom, 5); S.drawer = null; render(); });
       acts.appendChild(z);
     }
-    var cp = h("button", "sm-btn pri", ["Copy Teams summary"], {type: "button"});
-    cp.addEventListener("click", function () { copyText(teams, msg); });
-    acts.appendChild(cp);
+    if (pcSm && pcSm.shareToTeams) {
+      var cp = (pcSm.createShareControl || pcSm.createSplitControl)({
+        cls: "pri", scope: "drawer",
+        title: "Share picture card and text to Teams",
+        onShare: function (btn, finish) {
+          var srv = k === "site" ? {
+            host: it.name, ip: "", sev: it.status, statusLabel: statusWord(it.status),
+            worst: it.up + "/" + it.nodes + " up (" + it.down + " down)",
+            summary: it.up + "/" + it.nodes + " up (" + it.down + " down)" + (it.placed ? " · " + it.lat.toFixed(3) + ", " + it.lon.toFixed(3) : ""),
+            findings: (it.issues || []).map(function (iss) { return {sev: iss.sev, title: iss.obj, evidence: iss.why || "", whatToDo: "Inspect site on Site map"}; }),
+            totalFindings: (it.issues || []).length, cappedCount: 0
+          } : {
+            host: it.a + " <-> " + it.b, ip: "", sev: it.status, statusLabel: statusWord(it.status),
+            worst: "Util " + (it.util == null ? "not read" : it.util + "%") + " · " + (it.why || "OK"),
+            summary: teams, findings: [], totalFindings: 0, cappedCount: 0
+          };
+          var cx = {site: it.name || "Site map", report: "Site map", url: location.href};
+          var pic = pcSm.drawOneServerCard(srv, cx);
+          return pcSm.shareToTeams({
+            plain: teams, html: "<p><b>" + esc(teams.split("\n")[0]) + "</b></p><p><a href=\"" + esc(location.href) + "\">" + esc(location.href) + "</a></p>",
+            canvas: pic.canvas, dataUrl: pic.dataUrl, width: 700, alt: "Site map Teams card", filename: "site-map-card.png",
+            button: btn, focusEl: btn, bar: smBar, onDone: finish
+          });
+        }
+      });
+      acts.appendChild(cp);
+    } else {
+      var cpFallback = h("button", "sm-btn pri share-teams", ["Share to Teams"], {type: "button"});
+      cpFallback.addEventListener("click", function () { copyText(teams, msg); });
+      acts.appendChild(cpFallback);
+    }
     acts.appendChild(msg);
     drw.appendChild(acts);
+    if (smBar) drw.appendChild(smBar);
     back.appendChild(drw);
   }
 

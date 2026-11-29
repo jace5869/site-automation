@@ -1494,6 +1494,45 @@ function keyboard() {
       return new Blob([arr], { type: "image/png" });
     } catch (e) { return null; }
   }
+  function blobToDataUrl(blob) {
+    if (!blob) return Promise.resolve("");
+    if (typeof FileReader === "function") {
+      return new Promise((res) => {
+        try {
+          const fr = new FileReader();
+          fr.onload = () => res(typeof fr.result === "string" && fr.result.indexOf("data:image/png;base64,") === 0 ? fr.result : "");
+          fr.onerror = () => res("");
+          fr.readAsDataURL(blob);
+        } catch (e) { res(""); }
+      });
+    }
+    if (typeof blob.arrayBuffer === "function" && typeof btoa === "function") {
+      return blob.arrayBuffer().then((buf) => {
+        const bytes = new Uint8Array(buf);
+        let bin = "";
+        for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+        return "data:image/png;base64," + btoa(bin);
+      }, () => "");
+    }
+    return Promise.resolve("");
+  }
+  function canvasToPngPromise(cv) {
+    if (!cv) return null;
+    return new Promise((res, rej) => {
+      if (typeof cv.toBlob === "function") {
+        try {
+          cv.toBlob((blob) => {
+            if (blob) return res(blob);
+            const fb = dataUrlToBlob(copyHelp.pngDataUrl(cv));
+            if (fb) res(fb); else rej(new Error("Picture could not be encoded."));
+          }, "image/png");
+          return;
+        } catch (e) {}
+      }
+      const fb = dataUrlToBlob(copyHelp.pngDataUrl(cv));
+      if (fb) res(fb); else rej(new Error("Picture could not be drawn here."));
+    });
+  }
   function serverWorstLine(s) {
     const fs = sortFindings(s.findings || []);
     const worst = oneLine((fs[0] && (fs[0].title || fs[0].summary)) || s.worst || s.summary || s.statusLabel || "Issue");
@@ -1539,6 +1578,24 @@ function keyboard() {
         return true;
       } catch (e) { return false; }
     },
+    savePictureBlob(blobOrUrl, filename) {
+      if (typeof blobOrUrl === "string") return copyHelp.savePicture(blobOrUrl, filename);
+      if (!blobOrUrl) return false;
+      try {
+        if (typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
+          const u = URL.createObjectURL(blobOrUrl);
+          const a = document.createElement("a");
+          a.download = filename || "snapshot.png";
+          a.href = u;
+          document.body.appendChild(a);
+          a.click();
+          if (a.parentNode) a.parentNode.removeChild(a);
+          setTimeout(() => { try { URL.revokeObjectURL(u); } catch (e) {} }, 4000);
+          return true;
+        }
+      } catch (e) {}
+      return false;
+    },
     clearFallback(bar) {
       if (!bar || !bar.parentNode) return;
       const nx = bar.nextElementSibling;
@@ -1553,11 +1610,26 @@ function keyboard() {
       box.setAttribute("aria-label", "Manual copy and save options");
       box.append(el("p", "copy-fb-msg", opts.msg || "Clipboard unavailable here. Use the options below."));
       const acts = el("div", "copy-fb-acts");
-      if (opts.dataUrl) {
+      if (opts.dataUrl || opts.pngPromise || opts.blob) {
         const sv = el("button", "btn sm pri", "Save picture");
         sv.type = "button";
         sv.addEventListener("click", () => {
-          copyHelp.savePicture(opts.dataUrl, opts.filename || "snapshot.png");
+          const fname = opts.filename || "snapshot.png";
+          if (opts.dataUrl) { copyHelp.savePicture(opts.dataUrl, fname); return; }
+          if (opts.blob) {
+            if (!copyHelp.savePictureBlob(opts.blob, fname)) {
+              blobToDataUrl(opts.blob).then((u) => { if (u) copyHelp.savePicture(u, fname); });
+            }
+            return;
+          }
+          if (opts.pngPromise) {
+            Promise.resolve(opts.pngPromise).then((b) => {
+              if (!b) return;
+              if (!copyHelp.savePictureBlob(b, fname)) {
+                blobToDataUrl(b).then((u) => { if (u) copyHelp.savePicture(u, fname); });
+              }
+            }, () => {});
+          }
         });
         acts.append(sv);
       }
@@ -1624,180 +1696,216 @@ function keyboard() {
       }
       return copyHelp._execCopy(text, focusEl);
     },
-    copyBothRich(opts) {
-      const notify = opts.onState || (() => {}), done = opts.onDone || (() => {});
+    shareToTeams(opts) {
+      opts = opts || {};
+      const notify = opts.onState || ((st, lab, msg) => copyHelp.setFeedback(opts.button || opts.focusEl || null, opts.bar || null, st, st === "good" && opts.doneLabel ? opts.doneLabel : lab, msg));
+      const done = opts.onDone || (() => {});
       const plain = String(opts.plain == null ? "" : opts.plain);
-      const dataUrl = opts.dataUrl || (opts.canvas ? copyHelp.pngDataUrl(opts.canvas) : "");
-      const html = copyHelp.embedPictureHtml(opts.html || "", dataUrl, opts.alt, opts.width);
+      const rawHtml = String(opts.html || "");
       const fname = opts.filename || "snapshot.png";
-      copyHelp.clearFallback(opts.bar);
+      let syncDataUrl = opts.dataUrl || "";
+      let syncBlob = opts.blob || null;
+      let pngPromise = null;
+      if (opts.pngPromise) {
+        pngPromise = Promise.resolve(opts.pngPromise);
+      } else if (typeof opts.buildPicture === "function") {
+        pngPromise = Promise.resolve().then(() => opts.buildPicture()).then((pic) => {
+          if (!pic) return null;
+          if (typeof pic === "string") { syncDataUrl = pic; return dataUrlToBlob(pic); }
+          if (typeof Blob === "function" && pic instanceof Blob) return pic;
+          if (pic.blob) return pic.blob;
+          if (pic.dataUrl) { syncDataUrl = pic.dataUrl; return dataUrlToBlob(pic.dataUrl); }
+          if (pic.canvas) return canvasToPngPromise(pic.canvas);
+          if (typeof pic.toBlob === "function" || typeof pic.toDataURL === "function") return canvasToPngPromise(pic);
+          return null;
+        });
+      } else if (syncBlob) {
+        pngPromise = Promise.resolve(syncBlob);
+      } else if (opts.canvas) {
+        if (typeof opts.canvas.toBlob === "function") {
+          pngPromise = canvasToPngPromise(opts.canvas);
+        } else {
+          if (!syncDataUrl) syncDataUrl = copyHelp.pngDataUrl(opts.canvas);
+          const b = dataUrlToBlob(syncDataUrl);
+          if (b) pngPromise = Promise.resolve(b);
+        }
+      } else if (syncDataUrl) {
+        const b = dataUrlToBlob(syncDataUrl);
+        if (b) pngPromise = Promise.resolve(b);
+      }
+      if (pngPromise && !syncBlob) {
+        pngPromise = pngPromise.then((b) => { if (b) syncBlob = b; return b; });
+      }
+      if (pngPromise && !syncDataUrl) {
+        pngPromise.then((b) => blobToDataUrl(b)).then((u) => { if (u) syncDataUrl = u; }, () => {});
+      }
+      const hasPic = !!(pngPromise || syncDataUrl);
+      const canRich = copyHelp.canRichHtml();
+      const canPic = copyHelp.canPicture();
       const showFb = (state, msg, openText) => {
-        copyHelp.showFallback(opts.bar, { state, msg, plain, dataUrl, filename: fname, openText: !!openText });
+        copyHelp.showFallback(opts.bar, {
+          state, msg, plain, dataUrl: syncDataUrl, blob: syncBlob, pngPromise, filename: fname, openText: !!openText
+        });
       };
       const fallbackText = (why, stateOnFail) => copyHelp.copyTextFallback(plain, opts.focusEl).then(
         () => {
-          const msg = "Plain text copied. " + why + (dataUrl ? " Use Save picture below for the image." : "");
+          const msg = "Plain text copied. " + why + (hasPic ? " Use Save picture below for the picture card." : "");
           showFb("warn", msg, false);
           notify("warn", "Text only", msg);
         },
         (e) => {
           const rsn = copyHelp.failReason(e);
-          const msg = why + " " + rsn + " Use " + (dataUrl ? "Save picture and " : "") + "Select text below.";
+          const msg = why + " " + rsn + " Use " + (hasPic ? "Save picture and " : "") + "Select text below.";
           showFb(stateOnFail || "bad", msg, true);
           notify("bad", "Copy failed", msg);
         }
       ).then(done, done);
-      notify("info", "Copying\u2026", "Writing text and picture\u2026");
-      const canRich = copyHelp.canRichHtml();
-      if (!canRich || !dataUrl) {
-        const why = !dataUrl ? "Picture could not be drawn here." : copyHelp.whyUnavailable("both");
+
+      // Start clipboard write synchronously inside the user click gesture before any await or DOM disable!
+      if (!canRich || !pngPromise) {
+        copyHelp.clearFallback(opts.bar);
+        notify("info", "Copying\u2026", "Writing text\u2026");
+        const why = !pngPromise ? "Picture could not be drawn here." : copyHelp.whyUnavailable("both");
         return fallbackText(why, "bad");
       }
-      const items = { "text/plain": new Blob([plain], { type: "text/plain" }), "text/html": new Blob([html], { type: "text/html" }) };
-      if (opts.extraItems) {
-        for (const k of Object.keys(opts.extraItems)) items[k] = opts.extraItems[k];
-      }
-      try {
-        return navigator.clipboard.write([new ClipboardItem(items)]).then(() => {
-          copyHelp.clearFallback(opts.bar);
-          notify("good", "Copied", "Copied text and picture. Ready to paste."); done();
-        }, (e) => {
-          const why = copyHelp.failReason(e);
-          if (copyHelp.isUnsupported(e)) return fallbackText(why, "bad");
-          const msg = why + " Use " + (dataUrl ? "Save picture and " : "") + "Select text below.";
-          showFb("bad", msg, true);
-          notify("bad", "Copy failed", msg); done();
+
+      const plainPromise = Promise.resolve(new Blob([plain], { type: "text/plain" }));
+      const htmlPromise = syncDataUrl
+        ? Promise.resolve(new Blob([copyHelp.embedPictureHtml(rawHtml, syncDataUrl, opts.alt, opts.width)], { type: "text/html" }))
+        : pngPromise.then((b) => {
+          if (!b) throw new Error("Picture could not be drawn here.");
+          return blobToDataUrl(b).then((u) => {
+            if (u) syncDataUrl = u;
+            return new Blob([copyHelp.embedPictureHtml(rawHtml, u, opts.alt, opts.width)], { type: "text/html" });
+          });
         });
-      } catch (e) {
-        const why = copyHelp.failReason(e);
-        if (copyHelp.isUnsupported(e)) return fallbackText(why, "bad");
-        const msg = why + " Use " + (dataUrl ? "Save picture and " : "") + "Select text below.";
-        showFb("bad", msg, true);
-        notify("bad", "Copy failed", msg); done();
-        return Promise.resolve();
-      }
-    },
-    copyMode(mode, opts) {
-      if (mode === "both" || !mode) return copyHelp.copyBothRich(opts);
-      const notify = opts.onState || (() => {}), done = opts.onDone || (() => {});
-      const plain = String(opts.plain == null ? "" : opts.plain), html = String(opts.html || "");
-      const dataUrl = opts.dataUrl || (opts.canvas ? copyHelp.pngDataUrl(opts.canvas) : "");
-      const fname = opts.filename || "snapshot.png";
-      copyHelp.clearFallback(opts.bar);
-      const showFb = (state, msg, openText, picUrl) => {
-        copyHelp.showFallback(opts.bar, { state, msg, plain, dataUrl: picUrl || "", filename: fname, openText: !!openText });
-      };
-      if (mode === "text") {
-        notify("info", "Copying\u2026", "Writing text\u2026");
-        const plainFallback = (whyNote) => copyHelp.copyTextFallback(plain, opts.focusEl).then(
-          () => {
-            if (window.isSecureContext === false) {
-              const msg = "Plain text copied (rich/picture clipboard requires HTTPS over HTTP).";
-              showFb("warn", msg, false, dataUrl);
-              notify("warn", "Plain text", msg);
-            } else if (!window.ClipboardItem) {
-              notify("good", "Copied", "Plain text copied (browser has no ClipboardItem for HTML formatting).");
-            } else {
-              notify("good", "Copied", whyNote ? ("Copied plain text (" + whyNote + ").") : "Copied text. Ready to paste.");
-            }
-          },
-          (e) => {
-            const msg = copyHelp.failReason(e) + (window.isSecureContext === false ? " Clipboard needs HTTPS here." : "") + " Use Select text below.";
-            showFb("bad", msg, true, dataUrl);
-            notify("bad", "Copy failed", msg);
-          }
-        ).then(done, done);
-        if (html && copyHelp.canRichHtml()) {
-          try {
-            return navigator.clipboard.write([new ClipboardItem({
-              "text/plain": new Blob([plain], { type: "text/plain" }),
-              "text/html": new Blob([html], { type: "text/html" })
-            })]).then(() => { copyHelp.clearFallback(opts.bar); notify("good", "Copied", "Copied text. Ready to paste."); done(); }, (e) => {
-              if (copyHelp.isUnsupported(e)) return plainFallback("HTML not supported");
-              const msg = copyHelp.failReason(e) + " Use Select text below.";
-              showFb("bad", msg, true, dataUrl);
-              notify("bad", "Copy failed", msg); done();
-            });
-          } catch (e) {
-            if (copyHelp.isUnsupported(e)) return plainFallback("HTML not supported");
-            const msg = copyHelp.failReason(e) + " Use Select text below.";
-            showFb("bad", msg, true, dataUrl);
-            notify("bad", "Copy failed", msg); done();
-            return Promise.resolve();
-          }
+
+      const writeItems = (includePng) => {
+        const items = { "text/html": htmlPromise, "text/plain": plainPromise };
+        if (includePng && canPic) items["image/png"] = pngPromise;
+        if (opts.extraItems) {
+          for (const k of Object.keys(opts.extraItems)) items[k] = opts.extraItems[k];
         }
-        return plainFallback("");
+        return navigator.clipboard.write([new ClipboardItem(items)]);
+      };
+
+      let writePromise;
+      let syncErr = null;
+      let wrotePng = canPic;
+      try {
+        writePromise = writeItems(true);
+      } catch (e) {
+        syncErr = e;
       }
-      notify("info", "Copying\u2026", "Writing picture\u2026");
-      const picFallback = (why) => copyHelp.copyTextFallback(plain, opts.focusEl).then(
+      copyHelp.clearFallback(opts.bar);
+      notify("info", "Copying\u2026", wrotePng ? "Writing picture card and text\u2026" : "Writing text\u2026");
+
+      if (syncErr) {
+        if (copyHelp.isUnsupported(syncErr)) {
+          wrotePng = false;
+          try {
+            writePromise = writeItems(false);
+          } catch (e2) {
+            return fallbackText(copyHelp.failReason(e2), "bad");
+          }
+        } else {
+          const msg = copyHelp.failReason(syncErr) + " Use " + (hasPic ? "Save picture and " : "") + "Select text below.";
+          showFb("bad", msg, true);
+          notify("bad", "Copy failed", msg);
+          done();
+          return Promise.resolve();
+        }
+      }
+
+      const warnTextOnly = (whyMsg) => {
+        const msg = "Text copied. " + (whyMsg || "Picture copying is unsupported in this browser.") + " Use Save picture below for the picture card.";
+        showFb("warn", msg, false);
+        notify("warn", "Text only", msg);
+      };
+
+      return writePromise.then(
         () => {
-          const msg = "Text copied. " + why + (dataUrl ? " Use Save picture below." : "");
-          showFb("warn", msg, false, dataUrl);
-          notify("warn", "Text only", msg);
+          if (wrotePng) {
+            copyHelp.clearFallback(opts.bar);
+            notify("good", "Copied", "Copied picture card and text. Press Ctrl+V in Teams.");
+          } else {
+            warnTextOnly(copyHelp.whyUnavailable("picture"));
+          }
+          done();
         },
         (e) => {
-          const msg = why + " " + copyHelp.failReason(e) + (dataUrl ? " Use Save picture and Select text below." : " Use Select text below.");
-          showFb("bad", msg, true, dataUrl);
+          if (copyHelp.isUnsupported(e) && canPic && !copyHelp.isBlocked(e)) {
+            wrotePng = false;
+            return writeItems(false).then(
+              () => {
+                warnTextOnly(copyHelp.failReason(e));
+                done();
+              },
+              (e2) => {
+                if (copyHelp.isUnsupported(e2)) return fallbackText(copyHelp.failReason(e2), "bad");
+                const msg = copyHelp.failReason(e2) + " Use " + (hasPic ? "Save picture and " : "") + "Select text below.";
+                showFb("bad", msg, true);
+                notify("bad", "Copy failed", msg);
+                done();
+              }
+            );
+          }
+          const why = copyHelp.failReason(e);
+          const msg = why + " Use " + (hasPic ? "Save picture and " : "") + "Select text below.";
+          showFb("bad", msg, true);
           notify("bad", "Copy failed", msg);
+          done();
         }
-      ).then(done, done);
-      const canPic = copyHelp.canPicture(), blob = opts.blob || dataUrlToBlob(dataUrl);
-      if (!canPic || !blob) {
-        const why = !blob ? "Picture could not be drawn here." : copyHelp.whyUnavailable("picture");
-        return picFallback(why);
-      }
-      try {
-        return navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]).then(() => {
-          copyHelp.clearFallback(opts.bar);
-          notify("good", "Copied", "Copied picture. Ready to paste."); done();
-        }, (e) => {
-          if (copyHelp.isUnsupported(e)) return picFallback(copyHelp.whyUnavailable("picture") || copyHelp.failReason(e));
-          const msg = copyHelp.failReason(e) + " Use Save picture below.";
-          showFb("bad", msg, false, dataUrl);
-          notify("bad", "Copy failed", msg); done();
-        });
-      } catch (e) {
-        if (copyHelp.isUnsupported(e)) return picFallback(copyHelp.whyUnavailable("picture") || copyHelp.failReason(e));
-        const msg = copyHelp.failReason(e) + " Use Save picture below.";
-        showFb("bad", msg, false, dataUrl);
-        notify("bad", "Copy failed", msg); done();
-        return Promise.resolve();
-      }
+      );
+    },
+    copyBothRich(opts) {
+      return copyHelp.shareToTeams(opts);
+    },
+    copyMode(mode, opts) {
+      return copyHelp.shareToTeams(opts);
     },
     performCopy(opts) {
       opts = opts || {};
       const btn = opts.button || opts.focusEl || null;
       const bar = opts.bar || null;
-      const dataUrl = opts.dataUrl || (opts.canvas ? copyHelp.pngDataUrl(opts.canvas) : "");
-      return copyHelp.copyMode(opts.mode || "both", {
-        plain: opts.plain || "", html: opts.html || "", dataUrl, blob: opts.blob || null,
+      return copyHelp.shareToTeams({
+        plain: opts.plain || "", html: opts.html || "", dataUrl: opts.dataUrl || "",
+        canvas: opts.canvas || null, blob: opts.blob || null,
+        pngPromise: opts.pngPromise || null, buildPicture: opts.buildPicture || null,
         width: opts.width || 700, alt: opts.alt || opts.itemName || "Snapshot",
-        filename: opts.filename || "snapshot.png", focusEl: btn, bar,
+        filename: opts.filename || "snapshot.png", button: btn, focusEl: btn, bar,
+        doneLabel: opts.doneLabel, extraItems: opts.extraItems,
         onState: (st, lab, msg) => copyHelp.setFeedback(btn, bar, st, st === "good" && opts.doneLabel ? opts.doneLabel : lab, msg),
         onDone: opts.onDone || (() => {})
       });
     },
-    copyOneServer(server, mode, ctx, btn, bar) {
-      const fmt = copyHelp.formatOneServer(server, ctx || {});
-      const pic = mode === "text" ? { dataUrl: "" } : copyHelp.drawOneServerCard(server, ctx || {});
+    copyOneServer(server, modeOrCtx, ctxOrBtn, btnOrBar, maybeBar) {
+      let ctx, btn, bar;
+      if (typeof modeOrCtx === "string") { ctx = ctxOrBtn || {}; btn = btnOrBar; bar = maybeBar; }
+      else { ctx = modeOrCtx || {}; btn = ctxOrBtn; bar = btnOrBar; }
+      const fmt = copyHelp.formatOneServer(server, ctx);
+      const pic = copyHelp.drawOneServerCard(server, ctx);
       const slug = String((server && server.host) || "server").toLowerCase().replace(/[^a-z0-9]+/g, "-");
-      return copyHelp.copyMode(mode, {
-        plain: fmt.plain, html: fmt.html, dataUrl: pic.dataUrl, width: 700,
+      return copyHelp.shareToTeams({
+        plain: fmt.plain, html: fmt.html, canvas: pic.canvas, dataUrl: pic.dataUrl, width: 700,
         alt: ((server && server.host) || "Server") + " status card",
-        filename: slug + ".png", focusEl: btn, bar,
+        filename: slug + ".png", button: btn, focusEl: btn, bar,
         onState: (st, lab, msg) => copyHelp.setFeedback(btn, bar, st, lab, msg)
       });
     },
-    copyServers(servers, mode, ctx, btn, bar) {
+    copyServers(servers, modeOrCtx, ctxOrBtn, btnOrBar, maybeBar) {
+      let ctx, btn, bar;
+      if (typeof modeOrCtx === "string") { ctx = ctxOrBtn || {}; btn = btnOrBar; bar = maybeBar; }
+      else { ctx = modeOrCtx || {}; btn = ctxOrBtn; bar = btnOrBar; }
       const list = Array.isArray(servers) ? servers : [];
       if (!list.length) return Promise.resolve();
-      const fmt = copyHelp.formatAllShown(list, ctx || {});
-      const pic = mode === "text" ? { dataUrl: "" } : copyHelp.drawAllShownCard(list, ctx || {});
+      const fmt = copyHelp.formatAllShown(list, ctx);
+      const pic = copyHelp.drawAllShownCard(list, ctx);
       const slug = String((ctx && ctx.report) || "servers").toLowerCase().replace(/[^a-z0-9]+/g, "-");
-      return copyHelp.copyMode(mode, {
-        plain: fmt.plain, html: fmt.html, dataUrl: pic.dataUrl, width: 700,
+      return copyHelp.shareToTeams({
+        plain: fmt.plain, html: fmt.html, canvas: pic.canvas, dataUrl: pic.dataUrl, width: 700,
         alt: ((ctx && ctx.report) || "Servers") + " summary card",
-        filename: slug + ".png", focusEl: btn, bar,
+        filename: slug + ".png", button: btn, focusEl: btn, bar,
         onState: (st, lab, msg) => copyHelp.setFeedback(btn, bar, st, lab, msg)
       });
     },
@@ -1936,7 +2044,7 @@ function keyboard() {
         g.fillStyle = "#3c5669"; g.fillRect(22, H - 34, W - 44, 1);
         g.fillStyle = "#aec6d8"; g.font = "400 10.5px " + mono;
         g.fillText(picFit(g, "Full report: " + (ctx.url || topL), W - 44), 22, H - 14);
-        return { dataUrl: copyHelp.pngDataUrl(cv), width: W, height: H };
+        return { canvas: cv, dataUrl: typeof cv.toBlob === "function" ? "" : copyHelp.pngDataUrl(cv), width: W, height: H };
       } catch (e) { return { dataUrl: "", width: 0, height: 0 }; }
     },
     drawAllShownCard(servers, ctx) {
@@ -2032,7 +2140,7 @@ function keyboard() {
         if (ok.length) { g.fillStyle = "#72d4a2"; g.font = "700 12px " + mono; g.fillText("\u2713  " + ok.length + " server" + (ok.length === 1 ? "" : "s") + " OK", 22, y + 15); y += 26; }
         g.fillStyle = "#3c5669"; g.fillRect(22, H - 34, W - 44, 1);
         g.fillStyle = "#aec6d8"; g.font = "400 10.5px " + mono; g.fillText(picFit(g, "Full report: " + (ctx.url || topL), W - 44), 22, H - 14);
-        return { dataUrl: copyHelp.pngDataUrl(cv), width: W, height: H };
+        return { canvas: cv, dataUrl: typeof cv.toBlob === "function" ? "" : copyHelp.pngDataUrl(cv), width: W, height: H };
       } catch (e) { return { dataUrl: "", width: 0, height: 0 }; }
     },
     createFeedbackBar() {
@@ -2043,7 +2151,7 @@ function keyboard() {
       return bar;
     },
     setFeedback(btn, bar, state, label, msg) {
-      const sp = btn && btn.closest ? btn.closest(".copy-split") : null;
+      const sp = btn && btn.closest ? btn.closest(".copy-split,.share-teams") : null;
       for (const k of STATE_CLS) { if (btn) btn.classList.remove(k); if (sp) sp.classList.remove(k); }
       if (state) { if (btn) btn.classList.add("st-" + state); if (sp) sp.classList.add("st-" + state); }
       if (state === "good") { if (btn) btn.classList.add("done"); if (sp) sp.classList.add("done"); }
@@ -2059,14 +2167,7 @@ function keyboard() {
         bar.hidden = !msg;
       }
     },
-    closeMenus(except) {
-      document.querySelectorAll(".copy-split.open").forEach((sp) => {
-        if (sp === except) return;
-        sp.classList.remove("open", "drop-up");
-        const tg = sp.querySelector(".copy-toggle");
-        if (tg) tg.setAttribute("aria-expanded", "false");
-      });
-    },
+    closeMenus() {},
     createSelCount() {
       const s = el("span", "srv-sel-count", "0 selected");
       s.setAttribute("aria-live", "polite");
@@ -2090,131 +2191,67 @@ function keyboard() {
       cb.title = "Select " + (label || "server") + " (Space to toggle, Shift+click for range)";
       return cb;
     },
-    createSplitControl(opts) {
-      const baseLabel = opts.baseLabel || "Copy", baseTitle = opts.title || "Copy as text and picture";
-      let curLabel = baseLabel, curTitle = baseTitle;
-      const sp = el("div", "copy-split" + (opts.cls ? " " + opts.cls : ""));
-      if (opts.scope) sp.setAttribute("data-scope", opts.scope);
-      const mainBtn = el("button", "copy-main");
-      mainBtn.type = "button"; mainBtn.title = curTitle;
-      if (opts.ariaLabel) mainBtn.setAttribute("aria-label", opts.ariaLabel);
-      const lbl = el("span", "t", curLabel);
-      mainBtn.append(lbl);
+    createShareControl(opts) {
+      opts = opts || {};
+      const baseLabel = "Share to Teams";
+      const baseTitle = opts.title || "Share picture card and text to Teams";
+      let curTitle = baseTitle;
+      const btn = el("button", "share-teams" + (opts.cls ? " " + opts.cls : ""));
+      btn.type = "button";
+      btn.title = curTitle;
+      if (opts.scope) btn.setAttribute("data-scope", opts.scope);
+      btn.setAttribute("aria-label", opts.ariaLabel || baseLabel);
+      const lbl = el("span", "t", baseLabel);
+      btn.append(lbl);
       let cntEl = null;
-      if (opts.withCount) { cntEl = el("span", "cnt", String(opts.count || 0)); mainBtn.append(cntEl); }
-      const tog = el("button", "copy-toggle", "\u25be");
-      tog.type = "button"; tog.setAttribute("aria-haspopup", "menu"); tog.setAttribute("aria-expanded", "false");
-      tog.setAttribute("aria-label", opts.toggleLabel || (baseLabel + " options"));
-      const menu = el("div", "copy-menu"); menu.setAttribute("role", "menu");
-      const menuTitleEl = el("span", "", opts.menuTitle || baseLabel);
-      const tagEl = el("span", "copy-menu-tag", opts.menuTag || "");
-      menu.append(el("div", "copy-menu-head", null));
-      menu.firstChild.append(menuTitleEl, tagEl);
-      const subs = opts.subtitles || {};
-      const entries = [
-        ["both", "\u25cf", "Copy both", subs.both || "Text + inline PNG", true],
-        ["text", "T", "Copy text", subs.text || "Plain + HTML", false],
-        ["picture", "\u25a3", "Copy picture", subs.picture || "PNG card", false]
-      ];
-      for (const e of entries) {
-        const b = el("button", "copy-opt"); b.type = "button"; b.setAttribute("role", "menuitem"); b.setAttribute("data-mode", e[0]);
-        const mid = el("span"); mid.append(el("strong", "", e[2]), el("small", "", e[3]));
-        const tag = el("span", e[4] ? "def-tag" : "", e[4] ? "Default" : "");
-        b.append(el("span", "omark", e[1]), mid, tag);
-        menu.append(b);
-      }
-      // 1.141.0: optional extra menu actions (e.g. Save picture, Preview card)
-      if (Array.isArray(opts.extraEntries) && opts.extraEntries.length) {
-        menu.append(el("div", "copy-sep"));
-        for (const e of opts.extraEntries) {
-          const b = el("button", "copy-opt"); b.type = "button"; b.setAttribute("role", "menuitem"); b.setAttribute("data-mode", e[0]);
-          const mid = el("span"); mid.append(el("strong", "", e[2]), el("small", "", e[3] || ""));
-          b.append(el("span", "omark", e[1]), mid, el("span", "", e[4] || ""));
-          menu.append(b);
-        }
-      }
-      sp.append(mainBtn, tog, menu);
+      if (opts.withCount) { cntEl = el("span", "cnt", String(opts.count || 0)); btn.append(cntEl); }
       let resetTimer = null;
-      const run = (mode) => {
-        copyHelp.closeMenus();
+      const run = () => {
         if (resetTimer) { clearTimeout(resetTimer); resetTimer = null; }
-        mainBtn.disabled = true; tog.disabled = true;
+        let finished = false;
         const finish = () => {
+          finished = true;
           const empty = !!(opts.isEmpty && opts.isEmpty());
-          mainBtn.disabled = empty; tog.disabled = empty;
-          if (sp.classList.contains("st-good")) {
+          btn.disabled = empty;
+          if (btn.classList.contains("st-good")) {
             resetTimer = setTimeout(() => {
-              if (sp.classList.contains("st-good")) {
-                for (const k of STATE_CLS) { mainBtn.classList.remove(k); sp.classList.remove(k); }
-                lbl.textContent = curLabel; mainBtn.title = curTitle;
+              if (btn.classList.contains("st-good")) {
+                for (const k of STATE_CLS) btn.classList.remove(k);
+                lbl.textContent = baseLabel;
+                btn.title = curTitle;
               }
             }, 2200);
           }
         };
-        return opts.onCopy(mode, mainBtn, finish);
+        const res = typeof opts.onShare === "function" ? opts.onShare(btn, finish) : opts.onCopy("both", btn, finish);
+        if (!finished) btn.disabled = true;
+        return res;
       };
-      const openMenu = (focusFirst) => {
-        copyHelp.closeMenus(sp);
-        sp.classList.add("open"); tog.setAttribute("aria-expanded", "true");
-        if (typeof sp.getBoundingClientRect === "function" && window.innerHeight) {
-          const r = sp.getBoundingClientRect();
-          if (r && r.bottom && window.innerHeight - r.bottom < 190) sp.classList.add("drop-up");
-        }
-        if (focusFirst) { const f = menu.querySelector(".copy-opt"); if (f && f.focus) f.focus(); }
-      };
-      mainBtn.addEventListener("click", (ev) => { ev.preventDefault(); ev.stopPropagation(); run("both"); });
-      tog.addEventListener("click", (ev) => {
-        ev.preventDefault(); ev.stopPropagation();
-        const was = sp.classList.contains("open");
-        copyHelp.closeMenus(sp);
-        if (was) { sp.classList.remove("open", "drop-up"); tog.setAttribute("aria-expanded", "false"); }
-        else openMenu(false);
-      });
-      tog.addEventListener("keydown", (ev) => {
-        if (ev.key === "ArrowDown" || ev.key === "Down") { ev.preventDefault(); ev.stopPropagation(); openMenu(true); }
-      });
-      menu.addEventListener("keydown", (ev) => {
-        const items = [...menu.querySelectorAll(".copy-opt")], idx = items.indexOf(document.activeElement);
-        if (ev.key === "ArrowDown" || ev.key === "Down") { ev.preventDefault(); const nx = items[(idx + 1 + items.length) % items.length]; if (nx && nx.focus) nx.focus(); }
-        else if (ev.key === "ArrowUp" || ev.key === "Up") { ev.preventDefault(); const pv = items[(idx - 1 + items.length) % items.length]; if (pv && pv.focus) pv.focus(); }
-        else if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); copyHelp.closeMenus(); if (tog.focus) tog.focus(); }
-      });
-      menu.querySelectorAll(".copy-opt").forEach((opt) => {
-        opt.addEventListener("click", (ev) => { ev.preventDefault(); ev.stopPropagation(); run(opt.getAttribute("data-mode") || "both"); });
-      });
-      sp.setSelection = (selectedCount, shownCount, kindWord) => {
+      btn.addEventListener("click", (ev) => { ev.preventDefault(); ev.stopPropagation(); run(); });
+      btn.setSelection = (selectedCount, shownCount, kindWord) => {
         const kw = kindWord || "row", nsel = Math.max(0, selectedCount || 0), nsh = Math.max(0, shownCount || 0);
-        const nextLabel = nsel > 0 ? "Copy selected" : baseLabel;
-        const changed = curLabel !== nextLabel;
-        const copying = sp.classList.contains("st-info");
-        if (!copying && changed) {
-          if (resetTimer) { clearTimeout(resetTimer); resetTimer = null; }
-          for (const k of STATE_CLS) { mainBtn.classList.remove(k); sp.classList.remove(k); }
-        }
-        const keepFeedback = copying || (!changed && (sp.classList.contains("st-good") || sp.classList.contains("st-warn") || sp.classList.contains("st-bad")));
+        const copying = btn.classList.contains("st-info");
+        const keepFeedback = copying || btn.classList.contains("st-good") || btn.classList.contains("st-warn") || btn.classList.contains("st-bad");
         if (nsel > 0) {
-          curLabel = "Copy selected";
-          curTitle = "Copy " + nsel + " selected " + kw + (nsel === 1 ? "" : "s") + " (text + picture)";
-          if (!keepFeedback) { lbl.textContent = curLabel; mainBtn.title = curTitle; }
-          mainBtn.setAttribute("aria-label", "Copy selected " + kw + "s");
+          curTitle = "Share " + nsel + " selected " + kw + (nsel === 1 ? "" : "s") + " to Teams (picture card + text)";
+          if (!keepFeedback) { lbl.textContent = baseLabel; btn.title = curTitle; }
+          btn.setAttribute("aria-label", "Share " + nsel + " selected " + kw + "s to Teams");
           if (cntEl) cntEl.textContent = String(nsel);
-          menuTitleEl.textContent = "Copy selected";
-          tagEl.textContent = nsel + " selected";
-          if (!copying) { mainBtn.disabled = false; tog.disabled = false; }
+          if (!copying) btn.disabled = false;
         } else {
-          curLabel = baseLabel;
-          curTitle = baseTitle;
-          if (!keepFeedback) { lbl.textContent = curLabel; mainBtn.title = curTitle; }
-          if (opts.ariaLabel) mainBtn.setAttribute("aria-label", opts.ariaLabel);
+          curTitle = opts.title || ("Share all " + nsh + " shown " + kw + (nsh === 1 ? "" : "s") + " to Teams (picture card + text)");
+          if (!keepFeedback) { lbl.textContent = baseLabel; btn.title = curTitle; }
+          btn.setAttribute("aria-label", opts.ariaLabel || baseLabel);
           if (cntEl) cntEl.textContent = String(nsh);
-          menuTitleEl.textContent = opts.menuTitle || baseLabel;
-          tagEl.textContent = nsh + " row" + (nsh === 1 ? "" : "s");
-          if (!copying) { mainBtn.disabled = nsh === 0; tog.disabled = nsh === 0; }
+          if (!copying) btn.disabled = nsh === 0;
         }
       };
-      sp.setCount = (n) => { sp.setSelection(0, n); };
-      if (opts.withCount) sp.setCount(opts.count || 0);
-      return sp;
+      btn.setCount = (n) => { btn.setSelection(0, n); };
+      if (opts.withCount) btn.setCount(opts.count || 0);
+      return btn;
+    },
+    createSplitControl(opts) {
+      return copyHelp.createShareControl(opts);
     },
     openTeamsShareModal(spec) {
       spec = spec || {};
@@ -2228,7 +2265,7 @@ function keyboard() {
       if (!dataUrl && spec.canvas) dataUrl = copyHelp.pngDataUrl(spec.canvas);
       if (!dataUrl && servers.length) {
         const pic = copyHelp.drawAllShownCard(servers, ctx);
-        dataUrl = pic.dataUrl;
+        dataUrl = pic.dataUrl || (pic.canvas ? copyHelp.pngDataUrl(pic.canvas) : "");
       }
       if (!dataUrl) {
         const cv = document.createElement("canvas");
@@ -2283,26 +2320,16 @@ function keyboard() {
       const sub = el("p", "sub", [spec.area, spec.subtitle].filter(Boolean).join(" \u00b7 "));
       const bar = copyHelp.createFeedbackBar();
       const msgPre = el("pre", "sa-teams-msg", fmt.plain);
-      const runMode = (mode, btn) => copyHelp.performCopy({
-        mode, plain: fmt.plain, html: fmt.html, dataUrl, filename,
-        width: 700, alt: (spec.title || "Operations") + " Teams card", button: btn, bar
+      const shareBtn = copyHelp.createShareControl({
+        cls: "pri", scope: "modal",
+        title: "Share picture card and text to Teams",
+        onShare: (btn, finish) => copyHelp.shareToTeams({
+          plain: fmt.plain, html: fmt.html, dataUrl, filename,
+          width: 700, alt: (spec.title || "Operations") + " Teams card", button: btn, bar, onDone: finish
+        })
       });
-      const bText = el("button", "btn sm pri", "Copy text");
-      bText.type = "button"; bText.addEventListener("click", () => runMode("text", bText));
-      const bPic = el("button", "btn sm", "Copy picture");
-      bPic.type = "button"; bPic.addEventListener("click", () => runMode("picture", bPic));
-      const bBoth = el("button", "btn sm", "Copy both");
-      bBoth.type = "button"; bBoth.addEventListener("click", () => runMode("both", bBoth));
-      const bSave = el("button", "btn sm", "Save picture");
-      bSave.type = "button"; bSave.addEventListener("click", () => {
-        if (copyHelp.savePicture(dataUrl, filename)) {
-          copyHelp.setFeedback(bSave, bar, "good", "Saved", "Picture saved \u2014 drag it into Teams.");
-        } else {
-          copyHelp.setFeedback(bSave, bar, "bad", "Failed", "Picture could not be saved here.");
-        }
-      });
-      const btns = el("div", "sa-teams-btns"); btns.append(bText, bPic, bBoth, bSave);
-      const hint = el("p", "sa-teams-hint", "In Teams: click the chat box, then Ctrl+V. Copy both writes text + picture; if Teams picks only one, click Copy picture and paste again.");
+      const btns = el("div", "sa-teams-btns"); btns.append(shareBtn);
+      const hint = el("p", "sa-teams-hint", "Click Share to Teams, then press Ctrl+V in Teams.");
       const left = el("div", ""); left.append(el("p", "sa-teams-lab", "Message - pastes formatted"), msgPre, btns, bar, hint);
       const right = el("div", ""); right.append(el("p", "sa-teams-lab", "Picture - drawn from page data"));
       if (dataUrl) {
@@ -2315,7 +2342,7 @@ function keyboard() {
       const grid = el("div", "sa-teams-grid"); grid.append(left, right);
       if (sub.textContent) box.append(head, sub, grid); else box.append(head, grid);
       ov.appendChild(box);
-      bText.focus();
+      shareBtn.focus();
       return ov;
     }
   };
@@ -2554,28 +2581,17 @@ window.SAOpenDownModal = function (wallData) {
   const fb = window.SAPortalCopy && window.SAPortalCopy.createFeedbackBar ? window.SAPortalCopy.createFeedbackBar() : document.createElement("div");
   const actions = document.createElement("div");
   actions.className = "ancc-modal-a";
-  if (window.SAPortalCopy && window.SAPortalCopy.createSplitControl) {
-    const sp = window.SAPortalCopy.createSplitControl({
-      cls: "pri", scope: "all", baseLabel: "Copy Teams card", withCount: false,
-      title: "Copy all-down Teams summary (text + PNG)",
-      ariaLabel: "Copy Teams card", toggleLabel: "Copy format options",
-      onCopy: (mode, btn, finish) => {
-        const dataUrl = (mode === "text") ? "" : window.SAPortalCopy.pngDataUrl(cv);
-        return window.SAPortalCopy.performCopy({
-          mode, plain, html: htmlStr, dataUrl, filename: "ancc-nodes-down.png", button: btn, bar: fb,
-          doneLabel: "Copied", itemName: nodes.length + " down nodes"
-        }).finally(finish);
-      }
+  if (window.SAPortalCopy && (window.SAPortalCopy.createShareControl || window.SAPortalCopy.createSplitControl)) {
+    const mk = window.SAPortalCopy.createShareControl || window.SAPortalCopy.createSplitControl;
+    const sp = mk({
+      cls: "pri", scope: "all",
+      title: "Share all-down summary to Teams (picture card + text)",
+      onShare: (btn, finish) => window.SAPortalCopy.shareToTeams({
+        plain, html: htmlStr, canvas: cv, filename: "ancc-nodes-down.png",
+        button: btn, bar: fb, itemName: nodes.length + " down nodes", onDone: finish
+      })
     });
-    const saveBtn = document.createElement("button");
-    saveBtn.type = "button"; saveBtn.className = "btn sm"; saveBtn.textContent = "Save picture";
-    saveBtn.addEventListener("click", () => {
-      const dataUrl = window.SAPortalCopy.pngDataUrl(cv);
-      if (window.SAPortalCopy.savePicture(dataUrl, "ancc-nodes-down.png")) {
-        window.SAPortalCopy.setFeedback(saveBtn, fb, "good", "Saved", "Picture saved \u2014 drag it into Teams.");
-      }
-    });
-    actions.append(sp, saveBtn);
+    actions.append(sp);
   }
   const ul = document.createElement("ul");
   ul.className = "ancc-down-list";

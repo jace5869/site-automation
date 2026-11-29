@@ -13,16 +13,15 @@ ERRORS = {
     "SA-ANCC-02": ("Network map feed unavailable", "SolarWinds network map data is disabled, missing, or not yet read."),
     "SA-OPS-01": ("vCenter live inventory not read", "No current vCenter collector feed is available; ESXi hosts and datastores stay grey."),
     "SA-OPS-02": ("ONTAP live inventory not read", "No current ONTAP collector feed is available; datastore backing stays unmatched."),
-    "SA-OPS-03": ("Datastore not matched to NetApp", "No NFS LIF+junction or VMFS naa.600a0980+serial match was found."),
-    "SA-OPS-04": ("Expand disabled", "Expand... is greyed out because the volume is unmatched, over aggregate cap, not offered, or lacks run access."),
 }
 
 
 def coded_error(code, cause=""):
-    """Return a short coded error dict with explicit Cause line."""
+    """Return a short coded error dict with explicit Cause line and doc anchor."""
     title, default_cause = ERRORS.get(code, ("Operations check failed", "Unknown error"))
     c = str(cause or default_cause).strip()
-    return {"code": code, "title": title, "cause": c, "text": "%s: %s. Cause: %s" % (code, title, c)}
+    doc = "docs/SITE_PORTAL.md#%s" % str(code).lower()
+    return {"code": code, "title": title, "cause": c, "doc": doc, "text": "%s: %s. Cause: %s See %s" % (code, title, c, doc)}
 
 
 def serial_to_naa(serial):
@@ -508,7 +507,7 @@ def build_esxi_operations(view, wall_m, nal_shown, opts, now, zone="UTC", enclav
                 "vm_summary": "Not read", "alarm_summary": "Not read",
                 "checked": _fmt_age(age), "checked_utc": _fmt_utc(at, zone),
                 "worst": "Not read: vCenter %s (%s)" % (vc_name, why),
-                "not_read_reason": "SA-OPS-01: %s. Cause: %s" % ("vCenter not read", why),
+                "not_read_reason": "SA-OPS-01: %s. Cause: %s See docs/SITE_PORTAL.md#sa-ops-01" % ("vCenter not read", why),
                 "datastores": [],
                 "alarms": [{"sev": "unknown", "title": "vCenter telemetry not read (%s)" % vc_name,
                             "since": _fmt_utc(at, zone), "what_to_do": "Check vCenter connectivity and credentials; wait for a fresh poll."}],

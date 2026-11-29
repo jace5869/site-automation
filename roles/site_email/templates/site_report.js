@@ -221,6 +221,31 @@
       for(var i=0;i<n;i++)arr[i]=raw.charCodeAt(i);
       return new Blob([arr],{type:'image/png'})}
     catch(e){return null}}
+  function blobToDataUrl(blob){
+    if(!blob)return Promise.resolve('');
+    if(typeof FileReader==='function'){
+      return new Promise(function(res){
+        try{var fr=new FileReader();
+          fr.onload=function(){res(typeof fr.result==='string'&&fr.result.indexOf('data:image/png;base64,')===0?fr.result:'')};
+          fr.onerror=function(){res('')};fr.readAsDataURL(blob)}catch(e){res('')}})}
+    if(typeof blob.arrayBuffer==='function'&&typeof btoa==='function'){
+      return blob.arrayBuffer().then(function(buf){
+        var bytes=new Uint8Array(buf),bin='';
+        for(var i=0;i<bytes.length;i++)bin+=String.fromCharCode(bytes[i]);
+        return 'data:image/png;base64,'+btoa(bin)},function(){return ''})}
+    return Promise.resolve('')}
+  function canvasToPngPromise(cv){
+    if(!cv)return null;
+    return new Promise(function(res,rej){
+      if(typeof cv.toBlob==='function'){
+        try{cv.toBlob(function(b){
+          if(b){res(b);return}
+          var u=copyHelp.pngDataUrl?copyHelp.pngDataUrl(cv):'';
+          var fb=dataUrlToBlob(u);
+          if(fb)res(fb);else rej(new Error('Picture could not be encoded.'))},'image/png');return}catch(e){}}
+      var u2=copyHelp.pngDataUrl?copyHelp.pngDataUrl(cv):'';
+      var fb2=dataUrlToBlob(u2);
+      if(fb2)res(fb2);else rej(new Error('Picture could not be drawn here.'))})}
   var extCopy=(window.SAWallFleet&&window.SAWallFleet.copy)||(window.SAPortalCopy)||null;
   var copyHelp=extCopy||null;
   if(!copyHelp){
@@ -248,6 +273,15 @@
         if(!dataUrl||dataUrl.indexOf('data:image/png;base64,')!==0)return false;
         try{var a=document.createElement('a');a.download=filename||'report-card.png';a.href=dataUrl;
           document.body.appendChild(a);a.click();if(a.parentNode)a.parentNode.removeChild(a);return true}catch(e){return false}},
+      savePictureBlob:function(blobOrUrl,filename){
+        if(typeof blobOrUrl==='string')return copyHelp.savePicture(blobOrUrl,filename);
+        if(!blobOrUrl)return false;
+        try{if(typeof URL!=='undefined'&&typeof URL.createObjectURL==='function'){
+          var u=URL.createObjectURL(blobOrUrl),a=document.createElement('a');
+          a.download=filename||'report-card.png';a.href=u;document.body.appendChild(a);a.click();
+          if(a.parentNode)a.parentNode.removeChild(a);
+          setTimeout(function(){try{URL.revokeObjectURL(u)}catch(e){}},4000);return true}}catch(e){}
+        return false},
       clearFallback:function(bar){
         if(!bar||!bar.parentNode)return;
         var nx=bar.nextElementSibling;if(nx&&nx.classList&&nx.classList.contains('copy-fb'))nx.parentNode.removeChild(nx)},
@@ -261,9 +295,14 @@
         var mp=document.createElement('p');mp.className='copy-fb-msg';mp.textContent=opts.msg||'Clipboard unavailable.';
         box.appendChild(mp);
         var acts=document.createElement('div');acts.className='copy-fb-acts';
-        if(opts.dataUrl){
+        if(opts.dataUrl||opts.pngPromise||opts.blob){
           var sv=document.createElement('button');sv.type='button';sv.className='btn sm pri';sv.textContent='Save picture';
-          sv.addEventListener('click',function(){copyHelp.savePicture(opts.dataUrl,opts.filename||'report-card.png')});
+          sv.addEventListener('click',function(){
+            var fname=opts.filename||'report-card.png';
+            if(opts.dataUrl){copyHelp.savePicture(opts.dataUrl,fname);return}
+            if(opts.blob){if(!copyHelp.savePictureBlob(opts.blob,fname))blobToDataUrl(opts.blob).then(function(u){if(u)copyHelp.savePicture(u,fname)});return}
+            if(opts.pngPromise){Promise.resolve(opts.pngPromise).then(function(b){
+              if(!b)return;if(!copyHelp.savePictureBlob(b,fname))blobToDataUrl(b).then(function(u){if(u)copyHelp.savePicture(u,fname)})},function(){})}});
           acts.appendChild(sv)}
         var area=document.createElement('textarea');area.className='copy-fb-text';area.setAttribute('readonly','');
         area.setAttribute('aria-label','Copyable plain text');area.value=String(opts.plain===undefined||opts.plain===null?'':opts.plain);
@@ -299,104 +338,96 @@
           return navigator.clipboard.writeText(text).then(function(){},function(e){
             if(copyHelp.isBlocked(e))throw e;return copyHelp._execCopy(text,focusEl)})}
         return copyHelp._execCopy(text,focusEl)},
-      copyBothRich:function(opts){
+      shareToTeams:function(opts){
+        opts=opts||{};
         var notify=opts.onState||function(){},done=opts.onDone||function(){};
-        var plain=String(opts.plain===undefined||opts.plain===null?'':opts.plain);
-        var dataUrl=opts.dataUrl||'',html=copyHelp.embedPictureHtml(opts.html||'',dataUrl,opts.alt,opts.width);
+        var plain=String(opts.plain===undefined||opts.plain===null?'':opts.plain),rawHtml=String(opts.html||'');
         var fn=opts.filename||'report-card.png';
-        copyHelp.clearFallback(opts.bar);
+        var syncDataUrl=opts.dataUrl||'',syncBlob=opts.blob||null,pngPromise=null;
+        if(opts.pngPromise){pngPromise=Promise.resolve(opts.pngPromise)}
+        else if(typeof opts.buildPicture==='function'){
+          pngPromise=Promise.resolve().then(function(){return opts.buildPicture()}).then(function(pic){
+            if(!pic)return null;
+            if(typeof pic==='string'){syncDataUrl=pic;return dataUrlToBlob(pic)}
+            if(typeof Blob==='function'&&pic instanceof Blob)return pic;
+            if(pic.blob)return pic.blob;
+            if(pic.dataUrl){syncDataUrl=pic.dataUrl;return dataUrlToBlob(pic.dataUrl)}
+            if(pic.canvas)return canvasToPngPromise(pic.canvas);
+            if(typeof pic.toBlob==='function'||typeof pic.toDataURL==='function')return canvasToPngPromise(pic);
+            return null})}
+        else if(syncBlob){pngPromise=Promise.resolve(syncBlob)}
+        else if(opts.canvas){if(typeof opts.canvas.toBlob==='function'){pngPromise=canvasToPngPromise(opts.canvas)}else{if(!syncDataUrl)syncDataUrl=copyHelp.pngDataUrl(opts.canvas);var bc=dataUrlToBlob(syncDataUrl);if(bc)pngPromise=Promise.resolve(bc)}}
+        else if(syncDataUrl){var b0=dataUrlToBlob(syncDataUrl);if(b0)pngPromise=Promise.resolve(b0)}
+        if(pngPromise&&!syncBlob){pngPromise=pngPromise.then(function(b){if(b)syncBlob=b;return b})}
+        if(pngPromise&&!syncDataUrl){pngPromise.then(blobToDataUrl).then(function(u){if(u)syncDataUrl=u},function(){})}
+        var hasPic=!!(pngPromise||syncDataUrl);
         var fallbackText=function(why){
           return copyHelp.copyTextFallback(plain,opts.focusEl).then(function(){
-            var m='Plain text copied. '+why+(dataUrl?' Use Save picture below for the image.':'');
-            copyHelp.showFallback(opts.bar,{state:'warn',msg:m,plain:plain,dataUrl:dataUrl,filename:fn});
+            var m='Plain text copied. '+why+(hasPic?' Use Save picture below for the picture card.':'');
+            copyHelp.showFallback(opts.bar,{state:'warn',msg:m,plain:plain,dataUrl:syncDataUrl,blob:syncBlob,pngPromise:pngPromise,filename:fn});
             notify('warn','Text only',m)},function(e){
-            var m=why+' '+copyHelp.failReason(e)+' Use '+(dataUrl?'Save picture and ':'')+'Select text below.';
-            copyHelp.showFallback(opts.bar,{state:'bad',msg:m,plain:plain,dataUrl:dataUrl,filename:fn,openText:true});
+            var m=why+' '+copyHelp.failReason(e)+' Use '+(hasPic?'Save picture and ':'')+'Select text below.';
+            copyHelp.showFallback(opts.bar,{state:'bad',msg:m,plain:plain,dataUrl:syncDataUrl,blob:syncBlob,pngPromise:pngPromise,filename:fn,openText:true});
             notify('bad','Copy failed',m)}).then(done,done)};
-        notify('info','Copying\u2026','Writing text and picture\u2026');
-        var canRich=copyHelp.canRichHtml();
-        if(!canRich||!dataUrl){
-          var why=!dataUrl?'Picture could not be drawn here.':copyHelp.whyUnavailable('both');
+        var canRich=copyHelp.canRichHtml(),canPic=copyHelp.canPicture();
+        if(!canRich||!pngPromise){
+          copyHelp.clearFallback(opts.bar);
+          notify('info','Copying\u2026','Writing text\u2026');
+          var why=!pngPromise?'Picture could not be drawn here.':copyHelp.whyUnavailable('both');
           return fallbackText(why)}
-        var items={'text/plain':new Blob([plain],{type:'text/plain'}),'text/html':new Blob([html],{type:'text/html'})};
-        try{
-          return navigator.clipboard.write([new ClipboardItem(items)]).then(function(){
+        var plainPromise=Promise.resolve(new Blob([plain],{type:'text/plain'}));
+        var htmlPromise=syncDataUrl
+          ?Promise.resolve(new Blob([copyHelp.embedPictureHtml(rawHtml,syncDataUrl,opts.alt,opts.width)],{type:'text/html'}))
+          :pngPromise.then(function(b){
+            if(!b)throw new Error('Picture could not be drawn here.');
+            return blobToDataUrl(b).then(function(u){
+              if(u)syncDataUrl=u;
+              return new Blob([copyHelp.embedPictureHtml(rawHtml,u,opts.alt,opts.width)],{type:'text/html'})})});
+        var writeItems=function(includePng){
+          var items={'text/html':htmlPromise,'text/plain':plainPromise};
+          if(includePng&&canPic)items['image/png']=pngPromise;
+          return navigator.clipboard.write([new ClipboardItem(items)])};
+        var wp=null,syncErr=null,wrotePng=canPic;
+        try{wp=writeItems(true)}catch(e){syncErr=e}
+        copyHelp.clearFallback(opts.bar);
+        notify('info','Copying\u2026',wrotePng?'Writing picture card and text\u2026':'Writing text\u2026');
+        if(syncErr){
+          if(copyHelp.isUnsupported(syncErr)){
+            wrotePng=false;
+            try{wp=writeItems(false)}catch(e2){return fallbackText(copyHelp.failReason(e2))}
+          }else{
+            var sm=copyHelp.failReason(syncErr)+' Use '+(hasPic?'Save picture and ':'')+'Select text below.';
+            copyHelp.showFallback(opts.bar,{state:'bad',msg:sm,plain:plain,dataUrl:syncDataUrl,blob:syncBlob,pngPromise:pngPromise,filename:fn,openText:true});
+            notify('bad','Copy failed',sm);done();return Promise.resolve()}}
+        var warnTextOnly=function(whyMsg){
+          var tm='Text copied. '+(whyMsg||'Picture copying is unsupported in this browser.')+' Use Save picture below for the picture card.';
+          copyHelp.showFallback(opts.bar,{state:'warn',msg:tm,plain:plain,dataUrl:syncDataUrl,blob:syncBlob,pngPromise:pngPromise,filename:fn});
+          notify('warn','Text only',tm)};
+        return wp.then(function(){
+          if(wrotePng){
             copyHelp.clearFallback(opts.bar);
-            notify('good','Copied','Copied text and picture. Ready to paste.');done()},function(e){
-            var why=copyHelp.failReason(e);
-            if(copyHelp.isUnsupported(e))return fallbackText(why);
-            var m=why+' Use '+(dataUrl?'Save picture and ':'')+'Select text below.';
-            copyHelp.showFallback(opts.bar,{state:'bad',msg:m,plain:plain,dataUrl:dataUrl,filename:fn,openText:true});
-            notify('bad','Copy failed',m);done()})}
-        catch(e){
+            notify('good','Copied','Copied picture card and text. Press Ctrl+V in Teams.');
+          }else{
+            warnTextOnly(copyHelp.whyUnavailable('picture'));
+          }
+          done()},function(e){
+          if(copyHelp.isUnsupported(e)&&canPic&&!copyHelp.isBlocked(e)){
+            wrotePng=false;
+            return writeItems(false).then(function(){
+              warnTextOnly(copyHelp.failReason(e));done()},function(e2){
+              if(copyHelp.isUnsupported(e2))return fallbackText(copyHelp.failReason(e2));
+              var m2=copyHelp.failReason(e2)+' Use '+(hasPic?'Save picture and ':'')+'Select text below.';
+              copyHelp.showFallback(opts.bar,{state:'bad',msg:m2,plain:plain,dataUrl:syncDataUrl,blob:syncBlob,pngPromise:pngPromise,filename:fn,openText:true});
+              notify('bad','Copy failed',m2);done()})}
           var why=copyHelp.failReason(e);
-          if(copyHelp.isUnsupported(e))return fallbackText(why);
-          var m=why+' Use '+(dataUrl?'Save picture and ':'')+'Select text below.';
-          copyHelp.showFallback(opts.bar,{state:'bad',msg:m,plain:plain,dataUrl:dataUrl,filename:fn,openText:true});
-          notify('bad','Copy failed',m);done();return Promise.resolve()}}};
+          var m=why+' Use '+(hasPic?'Save picture and ':'')+'Select text below.';
+          copyHelp.showFallback(opts.bar,{state:'bad',msg:m,plain:plain,dataUrl:syncDataUrl,blob:syncBlob,pngPromise:pngPromise,filename:fn,openText:true});
+          notify('bad','Copy failed',m);done()})},
+      copyBothRich:function(opts){return copyHelp.shareToTeams(opts)}};
   }
   function runCopyMode(mode,opts){
-    if(mode==='both'||!mode)return copyHelp.copyBothRich(opts);
-    if(copyHelp.copyMode)return copyHelp.copyMode(mode,opts);
-    var notify=opts.onState||function(){},done=opts.onDone||function(){};
-    var plain=String(opts.plain===undefined||opts.plain===null?'':opts.plain),html=String(opts.html||'');
-    var dataUrl=opts.dataUrl||'',fn=opts.filename||'report-card.png';
-    var clearFb=function(){if(copyHelp.clearFallback)copyHelp.clearFallback(opts.bar)};
-    var showFb=function(st,m,ot,pu){if(copyHelp.showFallback)copyHelp.showFallback(opts.bar,{state:st,msg:m,plain:plain,dataUrl:pu||'',filename:fn,openText:!!ot})};
-    var failR=function(e){return copyHelp.failReason?copyHelp.failReason(e):(copyHelp.isBlocked(e)?'Clipboard permission was denied by the browser.':(e&&e.message?String(e.message):'Clipboard write failed.'))};
-    var whyU=function(m){return copyHelp.whyUnavailable?copyHelp.whyUnavailable(m):(window.isSecureContext===false?'Clipboard access requires a secure context (HTTPS).':'This browser does not support this clipboard format.')};
-    clearFb();
-    if(mode==='text'){
-      notify('info','Copying\u2026','Writing text\u2026');
-      var plainFallback=function(){
-        return copyHelp.copyTextFallback(plain,opts.focusEl).then(function(){
-          if(window.isSecureContext===false){
-            var m='Plain text copied (rich/picture clipboard requires HTTPS over HTTP).';
-            showFb('warn',m,false,dataUrl);notify('warn','Plain text',m);
-          }else{
-            notify('good','Copied',!window.ClipboardItem?'Plain text copied (no ClipboardItem for HTML formatting).':'Copied text. Ready to paste.');
-          }
-        },function(e){
-          var m=failR(e)+(window.isSecureContext===false?' Clipboard needs HTTPS here.':'')+' Use Select text below.';
-          showFb('bad',m,true,dataUrl);notify('bad','Copy failed',m);
-        }).then(done,done)};
-      if(html&&copyHelp.canRichHtml()){
-        try{
-          var titems={'text/plain':new Blob([plain],{type:'text/plain'}),'text/html':new Blob([html],{type:'text/html'})};
-          return navigator.clipboard.write([new ClipboardItem(titems)]).then(function(){
-            clearFb();notify('good','Copied','Copied text. Ready to paste.');done()},function(e){
-            if(copyHelp.isUnsupported(e))return plainFallback();
-            var m=failR(e)+' Use Select text below.';showFb('bad',m,true,dataUrl);
-            notify('bad','Copy failed',m);done()})}
-        catch(e){
-          if(copyHelp.isUnsupported(e))return plainFallback();
-          var m=failR(e)+' Use Select text below.';showFb('bad',m,true,dataUrl);
-          notify('bad','Copy failed',m);done();return Promise.resolve()}}
-      return plainFallback()}
-    /* mode === 'picture' */
-    notify('info','Copying\u2026','Writing picture\u2026');
-    var picFallback=function(why){
-      return copyHelp.copyTextFallback(plain,opts.focusEl).then(function(){
-        var m='Text copied. '+why+(dataUrl?' Use Save picture below.':'');
-        showFb('warn',m,false,dataUrl);notify('warn','Text only',m)},function(e){
-        var m=why+' '+failR(e)+(dataUrl?' Use Save picture and Select text below.':' Use Select text below.');
-        showFb('bad',m,true,dataUrl);notify('bad','Copy failed',m)}).then(done,done)};
-    var canPic=typeof copyHelp.canPicture==='function'?copyHelp.canPicture():
-      !!(navigator.clipboard&&navigator.clipboard.write&&window.ClipboardItem&&window.isSecureContext!==false
-        &&(!window.ClipboardItem.supports||window.ClipboardItem.supports('image/png')));
-    var blob=(typeof copyHelp.dataUrlToBlob==='function'?copyHelp.dataUrlToBlob:dataUrlToBlob)(dataUrl);
-    if(!canPic||!blob){
-      return picFallback(!blob?'Picture could not be drawn here.':whyU('picture'))}
-    try{
-      return navigator.clipboard.write([new ClipboardItem({'image/png':blob})]).then(function(){
-        clearFb();notify('good','Copied','Copied picture. Ready to paste.');done()},function(e){
-        if(copyHelp.isUnsupported(e))return picFallback('This browser does not support picture copying.');
-        var m=failR(e)+' Use Save picture below.';showFb('bad',m,false,dataUrl);
-        notify('bad','Copy failed',m);done()})}
-    catch(e){
-      if(copyHelp.isUnsupported(e))return picFallback('This browser does not support picture copying.');
-      var m=failR(e)+' Use Save picture below.';showFb('bad',m,false,dataUrl);
-      notify('bad','Copy failed',m);done();return Promise.resolve()}}
+    if(copyHelp.shareToTeams)return copyHelp.shareToTeams(opts);
+    return copyHelp.copyBothRich(opts)}
   function picFit(ctx,s,maxW){s=String(s||'');if(!s)return '';
     if(ctx.measureText(s).width<=maxW)return s;
     var lo=0,hi=s.length;while(lo<hi){var m=(lo+hi+1)>>1;if(ctx.measureText(s.slice(0,m)+'\u2026').width<=maxW)lo=m;else hi=m-1}
@@ -591,8 +622,8 @@
       g.fillStyle='#3c5669';g.fillRect(22,H-34,W-44,1);
       g.fillStyle='#aec6d8';g.font='400 10.5px '+mono;
       g.fillText(picFit(g,'Full report: '+(ctx.url||topL),W-44),22,H-14);
-      return {dataUrl:copyHelp.pngDataUrl(cv),width:W,height:H}
-    }catch(e){return {dataUrl:'',width:0,height:0}}}
+      return {canvas:cv,dataUrl:typeof cv.toBlob==='function'?'':copyHelp.pngDataUrl(cv),width:W,height:H}
+    }catch(e){return {canvas:null,dataUrl:'',width:0,height:0}}}
   function drawAllShownCard(servers,ctx){
     ctx=ctx||{};
     try{
@@ -688,15 +719,17 @@
       g.fillStyle='#3c5669';g.fillRect(22,H-34,W-44,1);
       g.fillStyle='#aec6d8';g.font='400 10.5px '+mono;
       g.fillText(picFit(g,'Full report: '+(ctx.url||topL),W-44),22,H-14);
-      return {dataUrl:copyHelp.pngDataUrl(cv),width:W,height:H}
-    }catch(e){return {dataUrl:'',width:0,height:0}}}
+      return {canvas:cv,dataUrl:typeof cv.toBlob==='function'?'':copyHelp.pngDataUrl(cv),width:W,height:H}
+    }catch(e){return {canvas:null,dataUrl:'',width:0,height:0}}}
   /* 1.140.0: draw a crisp 2x PNG snapshot of a report section (or reuse an existing section canvas) for Copy both */
   function sectionPicture(sec,plain){
     try{
-      var body=sec&&sec.querySelector('.body');if(!body)return '';
+      var body=sec&&sec.querySelector('.body');if(!body)return {canvas:null,dataUrl:''};
       var existing=body.querySelector('canvas');
-      if(existing&&existing.width>0&&existing.height>0){var u0=copyHelp.pngDataUrl(existing);if(u0)return u0}
-      var cv=document.createElement('canvas'),ctx=cv&&cv.getContext?cv.getContext('2d'):null;if(!ctx)return '';
+      if(existing&&existing.width>0&&existing.height>0){
+        if(typeof existing.toBlob==='function')return {canvas:existing,dataUrl:''};
+        var u0=copyHelp.pngDataUrl(existing);if(u0)return {canvas:existing,dataUrl:u0}}
+      var cv=document.createElement('canvas'),ctx=cv&&cv.getContext?cv.getContext('2d'):null;if(!ctx)return {canvas:null,dataUrl:''};
       var title=secHeading(sec),pageTitle=one(document.querySelector('h1'))||document.title||'Operations report';
       var meta=one(document.querySelector('.hero .meta,.meta,.sub,.when'))||'';
       var badgeEl=sec.querySelector('summary .chip,summary .stc'),badgeTxt=one(badgeEl),sev='info';
@@ -783,8 +816,8 @@
       }
       ctx.fillStyle='#aec6d8';ctx.font='500 11px '+mono;
       ctx.fillText(picFit(ctx,pageTitle+(meta?'  /  '+meta:''),W-48),24,H-14);
-      return copyHelp.pngDataUrl(cv);
-    }catch(e){return ''}
+      return {canvas:cv,dataUrl:typeof cv.toBlob==='function'?'':copyHelp.pngDataUrl(cv)};
+    }catch(e){return {canvas:null,dataUrl:''}}
   }
   function directKids(parent,cls){
     return [].filter.call((parent&&parent.children)||[],function(x){return x.classList&&x.classList.contains(cls)})}
@@ -803,7 +836,7 @@
   var STATE_GLYPH={info:'\u25f7',good:'\u2713',warn:'T',bad:'!'};
   var STATE_CLS=['done','st-info','st-good','st-warn','st-bad'];
   function setCopyState(btn,bar,state,label,msg){
-    var sp=btn&&btn.closest?btn.closest('.copy-split'):null;
+    var sp=btn&&btn.closest?btn.closest('.copy-split,.share-teams'):null;
     STATE_CLS.forEach(function(k){if(btn)btn.classList.remove(k);if(sp)sp.classList.remove(k)});
     if(state){if(btn)btn.classList.add('st-'+state);if(sp)sp.classList.add('st-'+state)}
     if(state==='good'){if(btn)btn.classList.add('done');if(sp)sp.classList.add('done')}
@@ -816,36 +849,6 @@
       if(g)g.textContent=STATE_GLYPH[state]||'';
       if(tx)tx.textContent=msg||'';
       bar.hidden=!msg}}
-  function closeCopyMenus(except){
-    all('.copy-split.open').forEach(function(sp){
-      if(sp===except)return;
-      sp.classList.remove('open');sp.classList.remove('drop-up');
-      var tg=sp.querySelector('.copy-toggle');if(tg)tg.setAttribute('aria-expanded','false')})}
-  document.addEventListener('click',function(e){if(!e.target||!e.target.closest||!e.target.closest('.copy-split'))closeCopyMenus()});
-  document.addEventListener('keydown',function(e){if(e.key==='Escape')closeCopyMenus()});
-  function makeCopyMenu(headTitle,headTag,subtitles){
-    var menu=document.createElement('div');menu.className='copy-menu';menu.setAttribute('role','menu');
-    var hd=document.createElement('div');hd.className='copy-menu-head';
-    var h1=document.createElement('span');h1.textContent=headTitle||'Copy';
-    var h2=document.createElement('span');h2.className='copy-menu-tag';h2.textContent=headTag||'';
-    hd.appendChild(h1);hd.appendChild(h2);menu.appendChild(hd);
-    var opts=[
-      ['both','\u25cf','Copy both',(subtitles&&subtitles.both)||'Text + inline PNG',true],
-      ['text','T','Copy text',(subtitles&&subtitles.text)||'Plain + HTML',false],
-      ['picture','\u25a3','Copy picture',(subtitles&&subtitles.picture)||'PNG card',false]
-    ];
-    opts.forEach(function(o){
-      var b=document.createElement('button');b.type='button';b.className='copy-opt';b.setAttribute('role','menuitem');b.setAttribute('data-mode',o[0]);
-      var mk=document.createElement('span');mk.className='omark';mk.textContent=o[1];
-      var mid=document.createElement('span');
-      var st=document.createElement('strong');st.textContent=o[2];
-      var sm=document.createElement('small');sm.textContent=o[3];
-      mid.appendChild(st);mid.appendChild(sm);
-      var tag=document.createElement('span');
-      if(o[4]){tag.className='def-tag';tag.textContent='Default'}
-      b.appendChild(mk);b.appendChild(mid);b.appendChild(tag);
-      menu.appendChild(b)});
-    return menu}
   function makeCopyIcon(){
     var svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
     svg.setAttribute('class','ic i1');svg.setAttribute('viewBox','0 0 16 16');svg.setAttribute('aria-hidden','true');
@@ -856,110 +859,76 @@
     p.setAttribute('d','M10.8 3.2V3a1.6 1.6 0 00-1.6-1.6H3.4A1.6 1.6 0 001.8 3v5.8a1.6 1.6 0 001.6 1.6h.2');
     p.setAttribute('fill','none');p.setAttribute('stroke','currentColor');p.setAttribute('stroke-width','1.5');p.setAttribute('stroke-linecap','round');
     svg.appendChild(r);svg.appendChild(p);return svg}
-  function wireSplitControl(sp,mainBtn,opts){
-    if(sp._splitBound)return sp;
-    sp._splitBound=true;
-    sp._baseLabel=opts.baseLabel||'Copy';
-    sp._baseTitle=opts.title||'Copy as text and picture';
-    mainBtn.classList.add('copy-main');
-    mainBtn.hidden=false;mainBtn.disabled=false;
-    STATE_CLS.forEach(function(k){mainBtn.classList.remove(k);sp.classList.remove(k)});
-    sp.classList.remove('open');sp.classList.remove('drop-up');
-    var lbl=mainBtn.querySelector('.t,.lbl');if(lbl)lbl.textContent=sp._baseLabel;
-    mainBtn.title=sp._baseTitle;
-    /* Deduplicate toggle/menu on saved-after-run DOM */
-    var togs=directKids(sp,'copy-toggle');if(!togs.length)togs=all('.copy-toggle',sp);
-    if(togs.length>1)togs.slice(1).forEach(function(x){if(x.parentNode)x.parentNode.removeChild(x)});
-    var tog=togs[0];
-    if(!tog){
-      tog=document.createElement('button');tog.type='button';tog.className='copy-toggle';
-      tog.setAttribute('aria-haspopup','menu');tog.textContent='\u25be';
-      sp.appendChild(tog)}
-    tog.hidden=false;tog.disabled=false;tog.setAttribute('aria-expanded','false');
-    tog.setAttribute('aria-label',opts.toggleLabel||(sp._baseLabel+' options'));
-    var menus=directKids(sp,'copy-menu');if(!menus.length)menus=all('.copy-menu',sp);
-    if(menus.length>1)menus.slice(1).forEach(function(x){if(x.parentNode)x.parentNode.removeChild(x)});
-    var menu=menus[0];
-    if(!menu){menu=makeCopyMenu(opts.menuTitle||sp._baseLabel,opts.menuTag||'',opts.subtitles);sp.appendChild(menu)}
-    var resetTimer=null;
-    function trigger(mode){
-      closeCopyMenus();
-      if(resetTimer){clearTimeout(resetTimer);resetTimer=null}
-      mainBtn.disabled=true;tog.disabled=true;
-      var finish=function(){
-        mainBtn.disabled=!!(opts.isEmpty&&opts.isEmpty());
-        tog.disabled=mainBtn.disabled;
-        if(sp.classList.contains('st-good')){
-          resetTimer=setTimeout(function(){
-            if(sp.classList.contains('st-good')){
-              STATE_CLS.forEach(function(k){mainBtn.classList.remove(k);sp.classList.remove(k)});
-              if(lbl)lbl.textContent=sp._baseLabel;mainBtn.title=sp._baseTitle}},2200)}};
-      return opts.onCopy(mode,mainBtn,finish)}
-    function openMenu(focusFirst){
-      closeCopyMenus(sp);
-      sp.classList.add('open');tog.setAttribute('aria-expanded','true');
-      if(typeof sp.getBoundingClientRect==='function'&&window.innerHeight){
-        var r=sp.getBoundingClientRect();
-        if(r&&r.bottom&&window.innerHeight-r.bottom<190)sp.classList.add('drop-up')}
-      if(focusFirst){var f=menu.querySelector('.copy-opt');if(f&&f.focus)f.focus()}}
-    mainBtn.addEventListener('click',function(e){e.preventDefault();e.stopPropagation();trigger('both')});
-    tog.addEventListener('click',function(e){
-      e.preventDefault();e.stopPropagation();
-      if(sp.classList.contains('open')){sp.classList.remove('open');sp.classList.remove('drop-up');tog.setAttribute('aria-expanded','false')}
-      else openMenu(false)});
-    tog.addEventListener('keydown',function(e){
-      if(e.key==='ArrowDown'||e.key==='Down'){e.preventDefault();e.stopPropagation();openMenu(true)}});
-    menu.addEventListener('keydown',function(e){
-      var items=all('.copy-opt',menu),idx=items.indexOf(document.activeElement);
-      if(e.key==='ArrowDown'||e.key==='Down'){e.preventDefault();var nx=items[(idx+1+items.length)%items.length];if(nx&&nx.focus)nx.focus()}
-      else if(e.key==='ArrowUp'||e.key==='Up'){e.preventDefault();var pv=items[(idx-1+items.length)%items.length];if(pv&&pv.focus)pv.focus()}
-      else if(e.key==='Escape'){e.preventDefault();e.stopPropagation();closeCopyMenus();if(tog.focus)tog.focus()}});
-    all('.copy-opt',menu).forEach(function(opt){
-      opt.addEventListener('click',function(e){
-        e.preventDefault();e.stopPropagation();
-        trigger(opt.getAttribute('data-mode')||'both')})});
-    sp._setModeLabel=function(label,count,title,ariaLabel,menuTitle,menuTag,disabled){
-      var changed=sp._baseLabel!==label;
-      sp._baseLabel=label;sp._baseTitle=title;
-      var copying=sp.classList.contains('st-info');
-      if(!copying&&changed){
-        if(resetTimer){clearTimeout(resetTimer);resetTimer=null}
-        STATE_CLS.forEach(function(k){mainBtn.classList.remove(k);sp.classList.remove(k)})}
-      var keepFeedback=copying||(!changed&&(sp.classList.contains('st-good')||sp.classList.contains('st-warn')||sp.classList.contains('st-bad')));
-      if(lbl&&!keepFeedback)lbl.textContent=label;
-      if(!keepFeedback)mainBtn.title=title;
-      if(ariaLabel)mainBtn.setAttribute('aria-label',ariaLabel);
-      var cEl=sp.querySelector('.cnt');if(cEl&&count!==undefined)cEl.textContent=String(count);
-      var mh=menu.querySelector('.copy-menu-head span:first-child');if(mh&&menuTitle)mh.textContent=menuTitle;
-      var mt=menu.querySelector('.copy-menu-tag');if(mt&&menuTag!==undefined)mt.textContent=menuTag;
-      if(!copying){mainBtn.disabled=!!disabled;tog.disabled=!!disabled}};
-    return sp}
-  function createSplitButton(opts){
-    var sp=document.createElement('div');
-    sp.className='copy-split'+(opts.cls?' '+opts.cls:'');
-    if(opts.scope)sp.setAttribute('data-scope',opts.scope);
-    var mainBtn=document.createElement('button');mainBtn.type='button';mainBtn.className='copy-main';
-    mainBtn.setAttribute('data-action','both');
-    if(opts.ariaLabel)mainBtn.setAttribute('aria-label',opts.ariaLabel);
-    mainBtn.appendChild(makeCopyIcon());
-    var lbl=document.createElement('span');lbl.className='t';lbl.textContent=opts.baseLabel||'Copy';
-    mainBtn.appendChild(lbl);
+  function wireShareControl(btn,opts){
+    if(!btn||btn._shareBound)return btn;
+    btn._shareBound=true;
+    opts=opts||{};
+    var oldSp=btn.closest&&btn.closest('.copy-split');
+    if(oldSp&&oldSp.parentNode){
+      all('.copy-toggle,.copy-menu',oldSp).forEach(function(x){if(x.parentNode)x.parentNode.removeChild(x)});
+      oldSp.parentNode.insertBefore(btn,oldSp);
+      oldSp.parentNode.removeChild(oldSp)}
+    btn.classList.add('share-teams');
+    if(opts.cls)opts.cls.split(/\s+/).filter(Boolean).forEach(function(k){btn.classList.add(k)});
+    if(opts.scope)btn.setAttribute('data-scope',opts.scope);
+    if(opts.ariaLabel)btn.setAttribute('aria-label',opts.ariaLabel);
+    btn._baseLabel='Share to Teams';
+    btn._baseTitle=opts.title||'Share picture card and text to Teams';
+    btn.hidden=false;btn.disabled=false;
+    STATE_CLS.forEach(function(k){btn.classList.remove(k)});
+    var lbl=btn.querySelector('.t,.lbl');
+    if(!lbl){lbl=document.createElement('span');lbl.className='t';btn.appendChild(lbl)}
+    lbl.textContent=btn._baseLabel;
+    btn.title=btn._baseTitle;
     if(opts.withCount){
-      var cnt=document.createElement('span');cnt.className='cnt';cnt.textContent='0';
-      mainBtn.appendChild(cnt)}
-    sp.appendChild(mainBtn);
-    wireSplitControl(sp,mainBtn,opts);
-    return sp}
-  function copySection(btn,mode){
+      var cnt=btn.querySelector('.cnt');
+      if(!cnt){cnt=document.createElement('span');cnt.className='cnt';cnt.textContent=String(opts.count||0);btn.appendChild(cnt)}}
+    var resetTimer=null;
+    btn.addEventListener('click',function(e){
+      e.preventDefault();e.stopPropagation();
+      if(resetTimer){clearTimeout(resetTimer);resetTimer=null}
+      var finished=false;
+      var finish=function(){
+        finished=true;
+        btn.disabled=!!(opts.isEmpty&&opts.isEmpty());
+        if(btn.classList.contains('st-good')){
+          resetTimer=setTimeout(function(){
+            if(btn.classList.contains('st-good')){
+              STATE_CLS.forEach(function(k){btn.classList.remove(k)});
+              lbl.textContent=btn._baseLabel;btn.title=btn._baseTitle}},2200)}};
+      var res=typeof opts.onShare==='function'?opts.onShare(btn,finish):opts.onCopy('both',btn,finish);
+      if(!finished)btn.disabled=true;
+      return res});
+    btn._setModeLabel=function(count,title,ariaLabel,disabled){
+      btn._baseTitle=title||btn._baseTitle;
+      var copying=btn.classList.contains('st-info');
+      var keepFeedback=copying||btn.classList.contains('st-good')||btn.classList.contains('st-warn')||btn.classList.contains('st-bad');
+      if(!keepFeedback){lbl.textContent=btn._baseLabel;btn.title=btn._baseTitle}
+      if(ariaLabel)btn.setAttribute('aria-label',ariaLabel);
+      var cEl=btn.querySelector('.cnt');if(cEl&&count!==undefined)cEl.textContent=String(count);
+      if(!copying)btn.disabled=!!disabled};
+    return btn}
+  function createShareButton(opts){
+    opts=opts||{};
+    var btn=document.createElement('button');btn.type='button';
+    btn.className='share-teams'+(opts.cls?' '+opts.cls:'');
+    if(opts.scope)btn.setAttribute('data-scope',opts.scope);
+    if(opts.ariaLabel)btn.setAttribute('aria-label',opts.ariaLabel);
+    btn.appendChild(makeCopyIcon());
+    var lbl=document.createElement('span');lbl.className='t';lbl.textContent='Share to Teams';
+    btn.appendChild(lbl);
+    if(opts.withCount){
+      var cnt=document.createElement('span');cnt.className='cnt';cnt.textContent=String(opts.count||0);
+      btn.appendChild(cnt)}
+    return wireShareControl(btn,opts)}
+  function copySection(btn){
     var sec=btn&&btn.closest('details'),body=sec&&sec.querySelector('.body');if(!body)return Promise.resolve();
-    var bar=copyBarOf(sec),g=grab(body),title=secHeading(sec),m=mode||'both';
-    var dataUrl=m==='text'?'':sectionPicture(sec,g[0]);
-    btn.disabled=true;
-    return runCopyMode(m,{
-      plain:g[0],html:g[1],dataUrl:dataUrl,alt:title+' snapshot',focusEl:btn,
-      onState:function(st,lab,msg){setCopyState(btn,bar,st,lab,msg)},
-      onDone:function(){btn.disabled=false}})}
-  function copyBothSection(btn){return copySection(btn,'both')}
+    var bar=copyBarOf(sec),g=grab(body),title=secHeading(sec);
+    var pic=sectionPicture(sec,g[0]);
+    return runCopyMode('both',{
+      plain:g[0],html:g[1],canvas:pic.canvas,dataUrl:pic.dataUrl,alt:title+' snapshot',filename:fname(title)+'.png',focusEl:btn,bar:bar,
+      onState:function(st,lab,msg){setCopyState(btn,bar,st,lab,msg)}})}
+  function copyBothSection(btn){return copySection(btn)}
   /* 1.140.0: extract structured server data from a report-by-server table row + paired detail row */
   function parseDetailNodes(rawJson){
     var out={findings:[],cappedCount:0,reason:''};
@@ -1090,7 +1059,7 @@
         if(hths.length>1)hths.slice(1).forEach(function(x){if(x.parentNode)x.parentNode.removeChild(x)});
         if(!hths.length){
           var th=document.createElement('th');th.className='k-x srv-copy-th';th.setAttribute('scope','col');
-          var vh=document.createElement('span');vh.className='vh';vh.textContent='Copy';
+          var vh=document.createElement('span');vh.className='vh';vh.textContent='Share';
           th.appendChild(vh);hrow.appendChild(th)}}
       /* Per-server row checkbox + Copy control */
       var dataRows=function(){
@@ -1140,29 +1109,24 @@
             if(xd&&!xd.getAttribute('data-copy-colspan')){
               var curCs=parseInt(xd.getAttribute('colspan')||'1',10)||1;
               xd.setAttribute('colspan',String(curCs+1));xd.setAttribute('data-copy-colspan','1')}}
-          var existingSp=td.querySelector('.copy-split');
-          if(existingSp&&existingSp._splitBound)return;
+          var existingSh=td.querySelector('.share-teams')||(td.querySelector('.copy-split')&&td.querySelector('.copy-split .copy-main'));
+          if(existingSh&&existingSh._shareBound)return;
           var shortHost=host.split('.')[0]||host;
           var copyOpts={
-            cls:'sm',scope:'server',baseLabel:'Copy',
-            title:'Copy '+host+' status and findings (text + picture)',
-            ariaLabel:'Copy '+host,
-            toggleLabel:'Copy options for '+host,
-            menuTitle:shortHost,menuTag:'Server row',
-            subtitles:{both:'Text + inline PNG',text:'Status + all findings',picture:'PNG server card'},
-            onCopy:function(mode,btn,finish){
+            cls:'sm',scope:'server',
+            title:'Share '+host+' status and findings to Teams (picture card + text)',
+            ariaLabel:'Share '+host+' to Teams',
+            onShare:function(btn,finish){
               var ctx=extractContext(sec),srv=readTableServer(r);
               var fmt=formatOneServer(srv,ctx);
-              var pic=mode==='text'?{dataUrl:''}:drawOneServerCard(srv,ctx);
-              return runCopyMode(mode,{
-                plain:fmt.plain,html:fmt.html,dataUrl:pic.dataUrl,width:700,alt:srv.host+' status card',filename:shortHost+'.png',focusEl:btn,bar:bar,
+              var pic=drawOneServerCard(srv,ctx);
+              return runCopyMode('both',{
+                plain:fmt.plain,html:fmt.html,canvas:pic.canvas,dataUrl:pic.dataUrl,width:700,alt:srv.host+' status card',filename:shortHost+'.png',focusEl:btn,bar:bar,
                 onState:function(st,lab,msg){setCopyState(btn,bar,st,lab,msg)},
                 onDone:finish})}};
-          if(existingSp){
-            var mbtn=existingSp.querySelector('.copy-main');
-            if(mbtn)wireSplitControl(existingSp,mbtn,copyOpts);
-          }else{td.appendChild(createSplitButton(copyOpts))}})}
-      /* Copy all shown / Copy selected + n selected + Clear beside Expand all in .srv-tools */
+          if(existingSh){wireShareControl(existingSh,copyOpts)}
+          else{td.appendChild(createShareButton(copyOpts))}})}
+      /* Share to Teams (shown or selected) + n selected + Clear beside Expand all in .srv-tools */
       var tools=sec&&sec.querySelector('.srv-tools');
       if(tools&&!tools._srvCopyAllBound){
         tools._srvCopyAllBound=true;
@@ -1170,28 +1134,25 @@
         if(olds.length>1)olds.slice(1).forEach(function(x){if(x.parentNode)x.parentNode.removeChild(x)});
         var targetRows=function(){var sel=selectedRows();return sel.length?sel:shownRows()};
         var allOpts={
-          cls:'pri srv-copy-all',scope:'all',baseLabel:'Copy all shown',withCount:true,
-          title:'Copy every server currently shown after filters (text + picture)',
-          ariaLabel:'Copy all shown servers',
-          toggleLabel:'Copy all shown or selected options',
-          menuTitle:'Copy all shown',menuTag:'0 rows',
-          subtitles:{both:'Text summary + PNG',text:'Plain + HTML summary',picture:'PNG summary card'},
+          cls:'pri srv-copy-all',scope:'all',withCount:true,
+          title:'Share every server currently shown to Teams (picture card + text)',
+          ariaLabel:'Share shown servers to Teams',
           isEmpty:function(){return targetRows().length===0},
-          onCopy:function(mode,btn,finish){
+          onShare:function(btn,finish){
             var rs=targetRows();if(!rs.length){finish();return Promise.resolve()}
             var ctx=extractContext(sec),servers=rs.map(readTableServer);
             var fmt=formatAllShown(servers,ctx);
-            var pic=mode==='text'?{dataUrl:''}:drawAllShownCard(servers,ctx);
-            return runCopyMode(mode,{
-              plain:fmt.plain,html:fmt.html,dataUrl:pic.dataUrl,width:700,alt:(ctx.report||'Report')+' summary card',filename:'servers-summary.png',focusEl:btn,bar:bar,
+            var pic=drawAllShownCard(servers,ctx);
+            return runCopyMode('both',{
+              plain:fmt.plain,html:fmt.html,canvas:pic.canvas,dataUrl:pic.dataUrl,width:700,alt:(ctx.report||'Report')+' summary card',filename:'servers-summary.png',focusEl:btn,bar:bar,
               onState:function(st,lab,msg){setCopyState(btn,bar,st,lab,msg)},
               onDone:finish})}};
         var sp=olds[0];
         if(sp){
-          var mb=sp.querySelector('.copy-main');
-          if(mb)wireSplitControl(sp,mb,allOpts);
+          var mb=sp.classList.contains('share-teams')?sp:sp.querySelector('.copy-main');
+          if(mb)sp=wireShareControl(mb,allOpts);
         }else{
-          sp=createSplitButton(allOpts);
+          sp=createShareButton(allOpts);
           var anchor=tools.querySelector('.srv-col')||tools.querySelector('.srv-exp');
           if(anchor&&anchor.parentNode===tools)tools.insertBefore(sp,anchor.nextSibling);
           else tools.appendChild(sp)}
@@ -1202,13 +1163,13 @@
           selUI.cnt.classList.toggle('has-sel',nsel>0);
           selUI.clr.hidden=nsel===0;
           if(nsel>0){
-            sp._setModeLabel('Copy selected',nsel,
-              'Copy '+nsel+' selected server'+(nsel===1?'':'s')+' (text + picture)',
-              'Copy selected servers','Copy selected',nsel+' selected',false);
+            sp._setModeLabel(nsel,
+              'Share '+nsel+' selected server'+(nsel===1?'':'s')+' to Teams (picture card + text)',
+              'Share '+nsel+' selected servers to Teams',false);
           }else{
-            sp._setModeLabel('Copy all shown',nshown,
-              'Copy every server currently shown after filters (text + picture)',
-              'Copy all shown servers','Copy all shown',nshown+' row'+(nshown===1?'':'s'),nshown===0)}};
+            sp._setModeLabel(nshown,
+              'Share every server currently shown to Teams (picture card + text)',
+              'Share shown servers to Teams',nshown===0)}};
         if(!selUI.clr._selClrBound){
           selUI.clr._selClrBound=true;
           selUI.clr.addEventListener('click',function(){
@@ -1216,7 +1177,7 @@
               var cb=r.querySelector('input.srv-sel-cb');if(cb)cb.checked=false;
               r.classList.remove('srv-selected')});
             tb._lastSelRow=null;upd();
-            var mb2=sp.querySelector('.copy-main');if(mb2&&mb2.focus)mb2.focus()})}
+            if(sp&&sp.focus)sp.focus()})}
         tb._srvSelUpdate=upd;
         copyAllUpdaters.push(upd);upd();
         var sevBar=sec&&sec.querySelector('.srv-severity');
@@ -1263,39 +1224,37 @@
                   if(rcb){rcb.checked=st;rw.classList.toggle('srv-selected',st)}}}}
             lastRollup=item;wrap.classList.toggle('srv-selected',!!cb.checked);upd()});
           cb.addEventListener('change',function(){wrap.classList.toggle('srv-selected',!!cb.checked);upd()})}
-        var ex=wrap.querySelector('.copy-split');if(ex&&ex._splitBound)return;
+        var ex=wrap.querySelector('.share-teams')||(wrap.querySelector('.copy-split')&&wrap.querySelector('.copy-split .copy-main'));
+        if(ex&&ex._shareBound)return;
         var opts={
-          cls:'sm',scope:'server',baseLabel:'Copy',title:'Copy '+host+' certificate status',
-          ariaLabel:'Copy '+host,toggleLabel:'Copy options for '+host,
-          menuTitle:host.split('.')[0]||host,menuTag:'Server row',
-          subtitles:{both:'Text + inline PNG',text:'Status + findings',picture:'PNG server card'},
-          onCopy:function(mode,btn,finish){
+          cls:'sm',scope:'server',
+          title:'Share '+host+' certificate status to Teams (picture card + text)',
+          ariaLabel:'Share '+host+' to Teams',
+          onShare:function(btn,finish){
             var ctx=extractContext(sec),srv=readRollup(item),fmt=formatOneServer(srv,ctx);
-            var pic=mode==='text'?{dataUrl:''}:drawOneServerCard(srv,ctx);
-            return runCopyMode(mode,{plain:fmt.plain,html:fmt.html,dataUrl:pic.dataUrl,width:700,alt:srv.host+' status card',filename:srv.host+'.png',focusEl:btn,bar:bar,
+            var pic=drawOneServerCard(srv,ctx);
+            return runCopyMode('both',{plain:fmt.plain,html:fmt.html,canvas:pic.canvas,dataUrl:pic.dataUrl,width:700,alt:srv.host+' status card',filename:srv.host+'.png',focusEl:btn,bar:bar,
               onState:function(st,lab,msg){setCopyState(btn,bar,st,lab,msg)},onDone:finish})}};
-        if(ex){var mb=ex.querySelector('.copy-main');if(mb)wireSplitControl(ex,mb,opts)}
-        else wrap.appendChild(createSplitButton(opts))});
+        if(ex){wireShareControl(ex,opts)}
+        else wrap.appendChild(createShareButton(opts))});
       var tools=sec.querySelector('.srv-tools');
       if(tools){
         var olds=all('.srv-copy-all',tools);
         if(olds.length>1)olds.slice(1).forEach(function(x){if(x.parentNode)x.parentNode.removeChild(x)});
         var targetRollup=function(){var sel=selectedRollup();return sel.length?sel:shownRollup()};
         var allOpts={
-          cls:'pri srv-copy-all',scope:'all',baseLabel:'Copy all shown',withCount:true,
-          title:'Copy every host currently shown (text + picture)',ariaLabel:'Copy all shown hosts',
-          toggleLabel:'Copy all shown or selected options',menuTitle:'Copy all shown',menuTag:'0 rows',
-          subtitles:{both:'Text summary + PNG',text:'Plain + HTML summary',picture:'PNG summary card'},
+          cls:'pri srv-copy-all',scope:'all',withCount:true,
+          title:'Share every host currently shown to Teams (picture card + text)',ariaLabel:'Share shown hosts to Teams',
           isEmpty:function(){return targetRollup().length===0},
-          onCopy:function(mode,btn,finish){
+          onShare:function(btn,finish){
             var items=targetRollup();if(!items.length){finish();return Promise.resolve()}
             var ctx=extractContext(sec),servers=items.map(readRollup),fmt=formatAllShown(servers,ctx);
-            var pic=mode==='text'?{dataUrl:''}:drawAllShownCard(servers,ctx);
-            return runCopyMode(mode,{plain:fmt.plain,html:fmt.html,dataUrl:pic.dataUrl,width:700,alt:(ctx.report||'Certificate rollup')+' summary card',filename:'cert-rollup.png',focusEl:btn,bar:bar,
+            var pic=drawAllShownCard(servers,ctx);
+            return runCopyMode('both',{plain:fmt.plain,html:fmt.html,canvas:pic.canvas,dataUrl:pic.dataUrl,width:700,alt:(ctx.report||'Certificate rollup')+' summary card',filename:'cert-rollup.png',focusEl:btn,bar:bar,
               onState:function(st,lab,msg){setCopyState(btn,bar,st,lab,msg)},onDone:finish})}};
         var sp=olds[0];
-        if(!sp){sp=createSplitButton(allOpts);tools.appendChild(sp)}
-        else{var mb=sp.querySelector('.copy-main');if(mb)wireSplitControl(sp,mb,allOpts)}
+        if(!sp){sp=createShareButton(allOpts);tools.appendChild(sp)}
+        else{var mb=sp.classList.contains('share-teams')?sp:sp.querySelector('.copy-main');if(mb)sp=wireShareControl(mb,allOpts)}
         var selUI=ensureSelTools(tools,sp);
         upd=function(){
           all('.srv-rollup-row',sec).forEach(function(rw){var it=rw.querySelector('.srv-rollup-item');if(it)rw.hidden=!!it.hidden});
@@ -1303,11 +1262,11 @@
           selUI.cnt.textContent=nsel+' selected';selUI.cnt.classList.toggle('has-sel',nsel>0);
           selUI.clr.hidden=nsel===0;
           if(nsel>0){
-            sp._setModeLabel('Copy selected',nsel,'Copy '+nsel+' selected host'+(nsel===1?'':'s')+' (text + picture)',
-              'Copy selected hosts','Copy selected',nsel+' selected',false);
+            sp._setModeLabel(nsel,'Share '+nsel+' selected host'+(nsel===1?'':'s')+' to Teams (picture card + text)',
+              'Share '+nsel+' selected hosts to Teams',false);
           }else{
-            sp._setModeLabel('Copy all shown',nshown,'Copy every host currently shown (text + picture)',
-              'Copy all shown hosts','Copy all shown',nshown+' row'+(nshown===1?'':'s'),nshown===0)}};
+            sp._setModeLabel(nshown,'Share every host currently shown to Teams (picture card + text)',
+              'Share shown hosts to Teams',nshown===0)}};
         if(!selUI.clr._selClrBound){
           selUI.clr._selClrBound=true;
           selUI.clr.addEventListener('click',function(){
@@ -1346,41 +1305,39 @@
                   if(rcb){rcb.checked=st;vis[k].classList.toggle('srv-selected',st)}}}}
             lastLi=li;li.classList.toggle('srv-selected',!!cb.checked);upd()});
           cb.addEventListener('change',function(){li.classList.toggle('srv-selected',!!cb.checked);upd()})}
-        var ex=head.querySelector('.copy-split');if(ex&&ex._splitBound)return;
+        var ex=head.querySelector('.share-teams')||(head.querySelector('.copy-split')&&head.querySelector('.copy-split .copy-main'));
+        if(ex&&ex._shareBound)return;
         var opts={
-          cls:'sm',scope:'server',baseLabel:'Copy',title:'Copy '+srv0.host+' status and findings (text + picture)',
-          ariaLabel:'Copy '+srv0.host,toggleLabel:'Copy options for '+srv0.host,
-          menuTitle:srv0.host.split('.')[0]||srv0.host,menuTag:'Server row',
-          subtitles:{both:'Text + inline PNG',text:'Status + all findings',picture:'PNG server card'},
-          onCopy:function(mode,btn,finish){
+          cls:'sm',scope:'server',
+          title:'Share '+srv0.host+' status and findings to Teams (picture card + text)',
+          ariaLabel:'Share '+srv0.host+' to Teams',
+          onShare:function(btn,finish){
             var ctx=extractContext(sec),srv=readListServer(li),fmt=formatOneServer(srv,ctx);
-            var pic=mode==='text'?{dataUrl:''}:drawOneServerCard(srv,ctx);
-            return runCopyMode(mode,{plain:fmt.plain,html:fmt.html,dataUrl:pic.dataUrl,width:700,alt:srv.host+' status card',filename:srv.host+'.png',focusEl:btn,bar:bar,
+            var pic=drawOneServerCard(srv,ctx);
+            return runCopyMode('both',{plain:fmt.plain,html:fmt.html,canvas:pic.canvas,dataUrl:pic.dataUrl,width:700,alt:srv.host+' status card',filename:srv.host+'.png',focusEl:btn,bar:bar,
               onState:function(st,lab,msg){setCopyState(btn,bar,st,lab,msg)},onDone:finish})}};
-        if(ex){var mb=ex.querySelector('.copy-main');if(mb)wireSplitControl(ex,mb,opts)}
-        else head.appendChild(createSplitButton(opts))});
+        if(ex){wireShareControl(ex,opts)}
+        else head.appendChild(createShareButton(opts))});
       var tools=sec&&sec.querySelector('.toolbar-right,.srv-tools');
       if(tools&&!tools._listCopyAllBound){
         tools._listCopyAllBound=true;
-        var olds=all('.copy-split[data-scope="all"],.srv-copy-all',tools);
+        var olds=all('.share-teams[data-scope="all"],.copy-split[data-scope="all"],.srv-copy-all',tools);
         if(olds.length>1)olds.slice(1).forEach(function(x){if(x.parentNode)x.parentNode.removeChild(x)});
         var targetList=function(){var sel=selectedList();return sel.length?sel:shownList()};
         var allOpts={
-          cls:'pri srv-copy-all',scope:'all',baseLabel:'Copy all shown',withCount:true,
-          title:'Copy every server currently shown after filters (text + picture)',ariaLabel:'Copy all shown servers',
-          toggleLabel:'Copy all shown or selected options',menuTitle:'Copy all shown',menuTag:'0 rows',
-          subtitles:{both:'Text summary + PNG',text:'Plain + HTML summary',picture:'PNG summary card'},
+          cls:'pri srv-copy-all',scope:'all',withCount:true,
+          title:'Share every server currently shown to Teams (picture card + text)',ariaLabel:'Share shown servers to Teams',
           isEmpty:function(){return targetList().length===0},
-          onCopy:function(mode,btn,finish){
+          onShare:function(btn,finish){
             var items=targetList();if(!items.length){finish();return Promise.resolve()}
             var ctx=extractContext(sec),servers=items.map(readListServer),fmt=formatAllShown(servers,ctx);
-            var pic=mode==='text'?{dataUrl:''}:drawAllShownCard(servers,ctx);
-            return runCopyMode(mode,{plain:fmt.plain,html:fmt.html,dataUrl:pic.dataUrl,width:700,alt:(ctx.report||'Report')+' summary card',filename:'report-summary.png',focusEl:btn,bar:bar,
+            var pic=drawAllShownCard(servers,ctx);
+            return runCopyMode('both',{plain:fmt.plain,html:fmt.html,canvas:pic.canvas,dataUrl:pic.dataUrl,width:700,alt:(ctx.report||'Report')+' summary card',filename:'report-summary.png',focusEl:btn,bar:bar,
               onState:function(st,lab,msg){setCopyState(btn,bar,st,lab,msg)},onDone:finish})}};
         var sp=olds[0];
-        if(sp){var mb=sp.querySelector('.copy-main');if(mb)wireSplitControl(sp,mb,allOpts)}
+        if(sp){var mb=sp.classList.contains('share-teams')?sp:sp.querySelector('.copy-main');if(mb)sp=wireShareControl(mb,allOpts)}
         else{
-          sp=createSplitButton(allOpts);
+          sp=createShareButton(allOpts);
           var anchor=tools.querySelector('#expand-all,.srv-col,.srv-exp');
           if(anchor&&anchor.parentNode===tools)tools.insertBefore(sp,anchor.nextSibling);
           else tools.appendChild(sp)}
@@ -1390,11 +1347,11 @@
           selUI.cnt.textContent=nsel+' selected';selUI.cnt.classList.toggle('has-sel',nsel>0);
           selUI.clr.hidden=nsel===0;
           if(nsel>0){
-            sp._setModeLabel('Copy selected',nsel,'Copy '+nsel+' selected server'+(nsel===1?'':'s')+' (text + picture)',
-              'Copy selected servers','Copy selected',nsel+' selected',false);
+            sp._setModeLabel(nsel,'Share '+nsel+' selected server'+(nsel===1?'':'s')+' to Teams (picture card + text)',
+              'Share '+nsel+' selected servers to Teams',false);
           }else{
-            sp._setModeLabel('Copy all shown',nshown,'Copy every server currently shown after filters (text + picture)',
-              'Copy all shown servers','Copy all shown',nshown+' row'+(nshown===1?'':'s'),nshown===0)}};
+            sp._setModeLabel(nshown,'Share every server currently shown to Teams (picture card + text)',
+              'Share shown servers to Teams',nshown===0)}};
         if(!selUI.clr._selClrBound){
           selUI.clr._selClrBound=true;
           selUI.clr.addEventListener('click',function(){
@@ -1506,22 +1463,17 @@
     if(c._copyBound)return;c._copyBound=true;
     var sec=c.closest('details'),title=secHeading(sec),bar=sec&&copyBarOf(sec);
     if(bar)bar.hidden=true;
-    var sp=c.closest('.copy-split');
-    if(!sp&&c.parentNode){
-      sp=document.createElement('div');sp.className='copy-split';sp.setAttribute('data-scope','section');
-      c.parentNode.insertBefore(sp,c);sp.appendChild(c)}
-    if(sp){
-      wireSplitControl(sp,c,{
-        baseLabel:'Copy',title:'Copy this section as text and picture',
-        toggleLabel:title+' copy options',menuTitle:title,menuTag:'Section',
-        subtitles:{both:'Text + inline PNG',text:'Plain + HTML text',picture:'PNG snapshot'},
-        onCopy:function(mode,btn,finish){
-          var body=sec&&sec.querySelector('.body');if(!body){finish();return Promise.resolve()}
-          var g=grab(body),dataUrl=mode==='text'?'':sectionPicture(sec,g[0]);
-          return runCopyMode(mode,{
-            plain:g[0],html:g[1],dataUrl:dataUrl,alt:title+' snapshot',filename:fname(title)+'.png',focusEl:btn,bar:bar,
-            onState:function(st,lab,msg){setCopyState(btn,bar,st,lab,msg)},
-            onDone:finish})}})}});
+    wireShareControl(c,{
+      scope:'section',
+      title:'Share this section to Teams (picture card + text)',
+      ariaLabel:'Share '+title+' to Teams',
+      onShare:function(btn,finish){
+        var body=sec&&sec.querySelector('.body');if(!body){finish();return Promise.resolve()}
+        var g=grab(body),pic=sectionPicture(sec,g[0]);
+        return runCopyMode('both',{
+          plain:g[0],html:g[1],canvas:pic.canvas,dataUrl:pic.dataUrl,alt:title+' snapshot',filename:fname(title)+'.png',focusEl:btn,bar:bar,
+          onState:function(st,lab,msg){setCopyState(btn,bar,st,lab,msg)},
+          onDone:finish})}})});
   /* CSV: the table as shown, for Excel - a byte order mark (its accents read right), every value in quotes, and a value
      that Excel would take for a formula (= + - @ at its start, not a number) made text with a ' before it */
   function csvf(v){if(/^[=+\-@\t\r]/.test(v)&&!/^[-+]?[\d.,]+%?$/.test(v))v="'"+v;return '"'+v.replace(/"/g,'""')+'"'}
@@ -1961,14 +1913,14 @@
         else base=el.textContent||'';
         var s=base+(detail?' '+detailText(detail):el._x?' '+el._x.textContent:'');   /* a row: what opens under it too */
         if(el.tagName!=='TR'){s='';var w=document.createTreeWalker(el,NodeFilter.SHOW_TEXT,null),t;
-          while((t=w.nextNode()))if(!t.parentNode.closest('button,.copy-split,.copy-menu'))s+=t.nodeValue+' '}
+          while((t=w.nextNode()))if(!t.parentNode.closest('button,.share-teams,.copy-split,.copy-menu'))s+=t.nodeValue+' '}
         el._t=s.toLowerCase()}return el._t};
     /* a section's title, without its row count */
     var title=function(d){var h=d.querySelector('summary h2'),f=h&&h.firstChild;
       return (f&&f.nodeType===3?f.textContent:(h?h.textContent:'')).toLowerCase()};
     var mark=function(q){if(!HL)return;CSS.highlights['delete']('site-find');if(!q)return;var h=new Highlight(),n=0;
       secs.forEach(function(d){if(d.hidden||n>=3000)return;var w=document.createTreeWalker(d.querySelector('.body')||d,NodeFilter.SHOW_TEXT,null),t;
-        while(n<3000&&(t=w.nextNode())){var pe=t.parentNode;if(pe.closest('[hidden],button,svg,script,summary,.tools2,.scopy-bar,.copy-split,.copy-menu,.srv-copy-td'))continue;
+        while(n<3000&&(t=w.nextNode())){var pe=t.parentNode;if(pe.closest('[hidden],button,svg,script,summary,.tools2,.scopy-bar,.share-teams,.copy-split,.copy-menu,.srv-copy-td'))continue;
           var s=t.nodeValue.toLowerCase(),i=s.indexOf(q);
           while(i>=0&&n<3000){var r=document.createRange();r.setStart(t,i);r.setEnd(t,i+q.length);h.add(r);n++;i=s.indexOf(q,i+q.length)}}});
       CSS.highlights.set('site-find',h)};

@@ -308,31 +308,25 @@
     if (pc) {
       selCnt = pc.createSelCount ? pc.createSelCount() : el("span", "srv-sel-count", "0 selected");
       selClr = pc.createSelClear ? pc.createSelClear(() => { naSel.clear(); draw(); }) : el("button", "btn sm srv-sel-clear", "Clear");
-      copyAllSp = pc.createSplitControl({
-        cls: "pri", scope: "all", baseLabel: "Copy all shown", withCount: true, count: vols.length,
-        title: "Copy shown or selected NetApp volumes (text + picture)",
-        onCopy: (mode, btn, finish) => {
+      copyAllSp = (pc.createShareControl || pc.createSplitControl)({
+        cls: "pri", scope: "all", withCount: true, count: vols.length,
+        title: "Share shown or selected NetApp volumes to Teams (picture card + text)",
+        ariaLabel: "Share NetApp volumes to Teams",
+        isEmpty: () => !(vols.some((v) => naSel.has(v.k)) || vols.length),
+        onShare: (btn, finish) => {
           const picked = vols.filter((v) => naSel.has(v.k));
           const list = (picked.length ? picked : vols).map(volToServer);
-          return pc.copyServers(list, mode, naCopyCtx(m), btn, copyBar).finally(finish);
+          if (!list.length) { finish(); return Promise.resolve(); }
+          const cx = naCopyCtx(m), fmt = pc.formatAllShown(list, cx);
+          const pic = pc.drawAllShownCard(list, cx);
+          return pc.shareToTeams({
+            plain: fmt.plain, html: fmt.html, canvas: pic.canvas, dataUrl: pic.dataUrl, width: 700,
+            alt: "NetApp storage summary card", filename: "netapp-teams-card.png",
+            button: btn, focusEl: btn, bar: copyBar, onDone: finish
+          });
         }
       });
       tools.push(selCnt, selClr, copyAllSp);
-      if (pc.openTeamsShareModal) {
-        const shareBtn = el("button", "btn sm sa-teams-btn", "Share to Teams");
-        shareBtn.type = "button";
-        shareBtn.title = "Open Teams share card (text + PNG) for shown or selected volumes";
-        shareBtn.addEventListener("click", () => {
-          const picked = vols.filter((v) => naSel.has(v.k));
-          const list = (picked.length ? picked : vols).map(volToServer);
-          const cx = naCopyCtx(m);
-          pc.openTeamsShareModal({
-            title: "NetApp storage", area: "Storage Operations", when: cx.dateTime, url: cx.url,
-            servers: list, ctx: cx, filename: "netapp-teams-card.png"
-          });
-        });
-        tools.push(shareBtn);
-      }
       syncSel();
     }
     const cols = [["Now"], ["Volume / LUN"], ["Used by (Datastore · Protocol)", "nap-wide"], ["Aggregate", "nap-wide"], ["Used %", "num"], ["Free GB", "num"],

@@ -247,28 +247,26 @@
       h("div", "ph", [h("h3", "", ["Every node, by service group"]), P.gcue]), P.gw]);
     P.ncount = h("span", "cue", [""]);
     P.selall = h("button", "btn", ["Select all down"], {type: "button", title: "Tick every node that is down now"});
-    P.shsel = h("button", "btn pri", ["Share selected to Teams"], {type: "button", title: "The ticked nodes (none ticked: every node down) as one message and one picture"});
     P.selc = h("span", "selc", ["0 selected"], {"aria-live": "polite"});
     P.clr = h("button", "btn lnk", ["Clear"], {type: "button", title: "Untick every node", hidden: true});
     P.selcue = h("span", "srv-sel-cue fl-click", ["Tick or Space to select · Shift+click range"]);
     P.copyBar = copyHelp.createFeedbackBar ? copyHelp.createFeedbackBar() : h("div", "copy-bar", null, {hidden: true});
-    P.copyAll = copyHelp.createSplitControl ? copyHelp.createSplitControl({
-      cls: "pri fl-copy-all", scope: "all", baseLabel: "Copy all shown", withCount: true, count: 0,
-      title: "Copy every node currently shown in Not up (text + picture)",
-      ariaLabel: "Copy all shown nodes", toggleLabel: "Copy all shown or selected options",
-      menuTitle: "Copy all shown", menuTag: "0 rows",
-      subtitles: {both: "Text summary + PNG", text: "Plain + HTML summary", picture: "PNG summary card"},
+    var mkFleetShare = copyHelp.createShareControl || copyHelp.createSplitControl;
+    P.copyAll = mkFleetShare ? mkFleetShare({
+      cls: "pri fl-copy-all", scope: "all", withCount: true, count: 0,
+      title: "Share shown or selected Not up nodes to Teams (picture card + text)",
+      ariaLabel: "Share Not up nodes to Teams",
       isEmpty: function () { return !(selected().length || notUpList().length); },
-      onCopy: function (mode, btn, finish) {
+      onShare: function (btn, finish) {
         var sel = selected(), L = sel.length ? sel : notUpList();
         if (!L.length) { finish(); return Promise.resolve(); }
-        return copyNodesList(L, mode, btn, P.copyBar, finish);
+        return copyNodesList(L, "both", btn, P.copyBar, finish);
       }
     }) : null;
     P.evs = h("div", "fl-evs");
     P.more = h("button", "fl-more", [""], {type: "button", hidden: true, title: "Every node not up, with checkboxes"});
     var list = h("section", "fl-panel fl-list", [h("div", "ph", [h("h3", "", ["Not up · worst first"]), P.ncount]),
-      h("div", "evh", [P.selall, P.shsel, P.copyAll, P.selc, P.clr, P.selcue]), P.evs, P.more, P.copyBar]);
+      h("div", "evh", [P.selall, P.copyAll, P.selc, P.clr, P.selcue]), P.evs, P.more, P.copyBar]);
     P.cmp = h("div", "fl-cmp");
     P.cmpcue = h("span", "cue", [""]);
     var cmp = h("section", "fl-panel fl-cov", [h("div", "ph", [h("h3", "", ["SolarWinds vs vCenter"]), P.cmpcue]), P.cmp]);
@@ -419,37 +417,32 @@
   function copyOneNode(n, mode, btn, bar, finish) {
     var srv = nodeToServer(n), c = fleetCopyCtx([n]);
     var fmt = copyHelp.formatOneServer(srv, c);
-    var pic = mode === "text" ? {dataUrl: ""} : copyHelp.drawOneServerCard(srv, c);
-    return copyHelp.copyMode(mode, {
-      plain: fmt.plain, html: fmt.html, dataUrl: pic.dataUrl, width: 700, alt: srv.host + " status card",
+    var pic = copyHelp.drawOneServerCard(srv, c);
+    return (copyHelp.shareToTeams || copyHelp.copyBothRich)({
+      plain: fmt.plain, html: fmt.html, canvas: pic.canvas, dataUrl: pic.dataUrl, width: 700, alt: srv.host + " status card",
       filename: (String(n.name || "node").toLowerCase().replace(/[^a-z0-9]+/g, "-")) + ".png",
-      focusEl: btn, bar: bar,
-      onState: function (st, lab, msg) { copyHelp.setFeedback(btn, bar, st, lab, msg); },
-      onDone: finish
+      button: btn, focusEl: btn, bar: bar, onDone: finish
     });
   }
   function copyNodesList(L, mode, btn, bar, finish) {
     var servers = L.map(nodeToServer), c = fleetCopyCtx(L);
     var fmt = copyHelp.formatAllShown(servers, c);
-    var pic = mode === "text" ? {dataUrl: ""} : copyHelp.drawAllShownCard(servers, c);
-    return copyHelp.copyMode(mode, {
-      plain: fmt.plain, html: fmt.html, dataUrl: pic.dataUrl, width: 700, alt: "Ops monitor summary card",
-      filename: "ops-monitor-summary.png", focusEl: btn, bar: bar,
-      onState: function (st, lab, msg) { copyHelp.setFeedback(btn, bar, st, lab, msg); },
-      onDone: finish
+    var pic = copyHelp.drawAllShownCard(servers, c);
+    return (copyHelp.shareToTeams || copyHelp.copyBothRich)({
+      plain: fmt.plain, html: fmt.html, canvas: pic.canvas, dataUrl: pic.dataUrl, width: 700, alt: "Ops monitor summary card",
+      filename: "ops-monitor-summary.png", button: btn, focusEl: btn, bar: bar, onDone: finish
     });
   }
   function row(n, cls, barEl) {
     var s = shown(n), ticked = !!SEL[n.key];
     var cb = h("input", "srv-sel-cb", null, {type: "checkbox", "data-k": n.key, "aria-label": "select " + n.name,
       title: "Select " + n.name + " (Space to toggle, Shift+click for range)", checked: ticked});
-    var cp = copyHelp.createSplitControl ? copyHelp.createSplitControl({
-      cls: "sm fl-row-copy", scope: "server", baseLabel: "Copy",
-      title: "Copy " + n.name + " status and findings (text + picture)",
-      ariaLabel: "Copy " + n.name, toggleLabel: "Copy options for " + n.name,
-      menuTitle: String(n.name || "Node").split(".")[0], menuTag: "Server row",
-      subtitles: {both: "Text + inline PNG", text: "Status + all findings", picture: "PNG server card"},
-      onCopy: function (mode, btn, finish) { return copyOneNode(n, mode, btn, barEl || P.copyBar, finish); }
+    var mkRow = copyHelp.createShareControl || copyHelp.createSplitControl;
+    var cp = mkRow ? mkRow({
+      cls: "sm fl-row-copy", scope: "server",
+      title: "Share " + n.name + " status and findings to Teams (picture card + text)",
+      ariaLabel: "Share " + n.name + " to Teams",
+      onShare: function (btn, finish) { return copyOneNode(n, "both", btn, barEl || P.copyBar, finish); }
     }) : null;
     return h("div", "ev " + sevOf(s) + (ticked ? " srv-selected" : "") + (cls ? " " + cls : ""), [
       h("span", "s", [statusWord(n, s)]), h("span", "n", [cb, h("b", "", [n.name])]), h("span", "a", [n.since ? A.dur(NOW() - n.since) + (n.exact ? "" : "+") : ""]),
@@ -769,7 +762,6 @@
     clear(P.ov);
     var x = h("button", "x", ["×"], {type: "button", title: "Close (Esc)", "aria-label": "Close"});
     x.addEventListener("click", closeOv);
-    var shareB = h("button", "btn pri", ["Share these to Teams"], {type: "button"});
     var selB = h("button", "btn", ["Tick all of these"], {type: "button"});
     var selcModal = h("span", "selc", ["0 selected"], {"aria-live": "polite"});
     var clrModal = h("button", "btn lnk", ["Clear"], {type: "button", title: "Untick selected nodes in this list", hidden: true});
@@ -777,18 +769,17 @@
     var pickedInList = function () {
       return L.map(function (n) { return F.by[n.key]; }).filter(function (n) { return n && SEL[n.key]; }).sort(nodeOrder);
     };
-    var copyAllModal = copyHelp.createSplitControl ? copyHelp.createSplitControl({
-      cls: "pri fl-copy-all", scope: "all", baseLabel: "Copy all shown", withCount: true, count: L.length,
-      title: "Copy every node in this list (text + picture)",
-      ariaLabel: "Copy all shown nodes", toggleLabel: "Copy all shown or selected options",
-      menuTitle: "Copy all shown", menuTag: L.length + " row" + (L.length === 1 ? "" : "s"),
-      subtitles: {both: "Text summary + PNG", text: "Plain + HTML summary", picture: "PNG summary card"},
+    var mkModalShare = copyHelp.createShareControl || copyHelp.createSplitControl;
+    var copyAllModal = mkModalShare ? mkModalShare({
+      cls: "pri fl-copy-all", scope: "all", withCount: true, count: L.length,
+      title: "Share shown or selected nodes in this list to Teams (picture card + text)",
+      ariaLabel: "Share nodes to Teams",
       isEmpty: function () { return !(pickedInList().length || L.length); },
-      onCopy: function (mode, btn, finish) {
+      onShare: function (btn, finish) {
         var sel = pickedInList();
         var now = sel.length ? sel : L.map(function (n) { return F.by[n.key]; }).filter(Boolean);
         if (!now.length) { finish(); return Promise.resolve(); }
-        return copyNodesList(now, mode, btn, modalBar, finish);
+        return copyNodesList(now, "both", btn, modalBar, finish);
       }
     }) : null;
     var box = h("div", "fl-evs all");
@@ -818,16 +809,11 @@
     box.appendChild(more);
     more.addEventListener("click", function (e) { e.stopPropagation(); page(); });
     do { page(); } while (shownRows < Math.min(limit || 200, L.length));
-    shareB.addEventListener("click", function () {
-      var now = L.map(function (n) { return F.by[n.key]; }).filter(Boolean);     // the latest read's rows, never the list's old ones
-      var sel = now.filter(function (n) { return SEL[n.key]; });
-      openCard((sel.length ? sel : now).sort(nodeOrder), "bulk");
-    });
     selB.addEventListener("click", function () { L.forEach(function (n) { if (F.by[n.key]) SEL[n.key] = 1; }); syncModalSel(); notUp(); drawGrid(); });
     clrModal.addEventListener("click", function () { L.forEach(function (n) { delete SEL[n.key]; }); LAST_SEL = ""; syncModalSel(); notUp(); drawGrid(); });
     syncModalSel();
     P.ov.appendChild(h("div", "fl-card list", [h("h2", "", [h("span", "nm", [title]), h("small", "", [filter === "v" && !coverageCurrent() ? "–" : L.length + " node" + (L.length === 1 ? "" : "s")]), x]),
-      note ? h("p", "fl-note", [note]) : null, h("div", "evh", [selB, shareB, copyAllModal, selcModal, clrModal, h("span", "srv-sel-cue fl-click", ["Tick or Space to select · Shift+click range · click row for card"])]), box, modalBar], {role: "dialog", "aria-modal": "true", "aria-label": title}));
+      note ? h("p", "fl-note", [note]) : null, h("div", "evh", [selB, copyAllModal, selcModal, clrModal, h("span", "srv-sel-cue fl-click", ["Tick or Space to select · Shift+click range · click row for card"])]), box, modalBar], {role: "dialog", "aria-modal": "true", "aria-label": title}));
     P.ov.classList.add("on");
     if (!limit) x.focus();
     spotlight();
@@ -839,7 +825,7 @@
     B.addEventListener("click", function (e) {
       if (!F) return;
       var t = e.target;
-      if (t.closest && t.closest(".copy-split")) return;
+      if (t.closest && t.closest(".copy-split,.share-teams")) return;
       if (t.closest(".fl-card") && t.closest("button") && !t.closest(".fl-evs")) return;    // the card's own buttons
       var cb = t.closest("input[type=checkbox][data-k]");
       if (cb) {
@@ -871,12 +857,6 @@
       }
       if (t === P.selall) { notUpList().forEach(function (n) { if (shown(n) === "down") SEL[n.key] = 1; }); notUp(); drawGrid(); return; }
       if (t === P.clr) { SEL = Object.create(null); LAST_SEL = ""; notUp(); drawGrid(); return; }
-      if (t === P.shsel) {
-        var sel = selected(), L2 = sel.length ? sel : notUpList().filter(function (n) { return shown(n) === "down"; });
-        if (!L2.length) L2 = notUpList();                       // nothing ticked, nothing down: every node not up
-        if (!L2.length) { P.selc.textContent = "nothing to share - nothing down or warning in this read"; return; }
-        openCard(L2, "bulk"); return;
-      }
       if (t === P.more) { openList("Not up · worst first"); return; }
       if (t === P.prev || t === P.next) { step(t === P.next ? 1 : -1, true); return; }
       if (t === P.ov) closeOv();
@@ -1075,219 +1055,99 @@
       var nx = bar.nextElementSibling;
       if (nx && nx.classList && nx.classList.contains("copy-fb")) nx.parentNode.removeChild(nx);
     },
-    copyBothRich: function (opts) {
+    shareToTeams: function (opts) {
       var notify = opts.onState || function () {}, done = opts.onDone || function () {};
       var plain = String(opts.plain == null ? "" : opts.plain), dataUrl = opts.dataUrl || "";
       var html = copyHelp.embedPictureHtml(opts.html || "", dataUrl, opts.alt, opts.width);
       var fname = opts.filename || "snapshot.png";
-      copyHelp.clearFallback(opts.bar);
+      var blob = opts.blob || copyHelp.dataUrlToBlob(dataUrl);
+      var pngPromise = opts.pngPromise ? Promise.resolve(opts.pngPromise)
+        : (blob ? Promise.resolve(blob)
+        : (opts.canvas && typeof opts.canvas.toBlob === "function"
+          ? new Promise(function (res) { try { opts.canvas.toBlob(function (b) { res(b || null); }, "image/png"); } catch (e) { res(null); } })
+          : null));
       var fallbackText = function (why) {
         return copyHelp.copyTextFallback(plain, opts.focusEl).then(function () {
-          var msg = "Plain text copied. " + why + (dataUrl ? " Use Save picture below for the image." : "");
-          copyHelp.showFallback(opts.bar, {state: "warn", msg: msg, plain: plain, dataUrl: dataUrl, filename: fname});
+          var msg = "Plain text copied. " + why + (dataUrl || pngPromise ? " Use Save picture below for the picture card." : "");
+          copyHelp.showFallback(opts.bar, {state: "warn", msg: msg, plain: plain, dataUrl: dataUrl, pngPromise: pngPromise, filename: fname});
           notify("warn", "Text only", msg);
         }, function (e) {
-          var msg = why + " " + copyHelp.failReason(e) + " Use " + (dataUrl ? "Save picture and " : "") + "Select text below.";
-          copyHelp.showFallback(opts.bar, {state: "bad", msg: msg, plain: plain, dataUrl: dataUrl, filename: fname, openText: true});
+          var msg = why + " " + copyHelp.failReason(e) + " Use " + (dataUrl || pngPromise ? "Save picture and " : "") + "Select text below.";
+          copyHelp.showFallback(opts.bar, {state: "bad", msg: msg, plain: plain, dataUrl: dataUrl, pngPromise: pngPromise, filename: fname, openText: true});
           notify("bad", "Copy failed", msg);
         }).then(done, done);
       };
-      notify("info", "Copying\u2026", "Writing text and picture\u2026");
-      var canRich = copyHelp.canRichHtml();
-      if (!canRich || !dataUrl) return fallbackText(!dataUrl ? "Picture could not be drawn here." : copyHelp.whyUnavailable("both"));
-      var items = {"text/plain": new Blob([plain], {type: "text/plain"}), "text/html": new Blob([html], {type: "text/html"})};
-      try {
-        return navigator.clipboard.write([new ClipboardItem(items)]).then(function () {
-          copyHelp.clearFallback(opts.bar);
-          notify("good", "Copied", "Copied text and picture. Ready to paste."); done();
-        }, function (e) {
-          if (copyHelp.isUnsupported(e)) return fallbackText(copyHelp.failReason(e));
-          var msg = copyHelp.failReason(e) + " Use " + (dataUrl ? "Save picture and " : "") + "Select text below.";
-          copyHelp.showFallback(opts.bar, {state: "bad", msg: msg, plain: plain, dataUrl: dataUrl, filename: fname, openText: true});
-          notify("bad", "Copy failed", msg); done();
-        });
-      } catch (e) {
-        if (copyHelp.isUnsupported(e)) return fallbackText(copyHelp.failReason(e));
-        var msg = copyHelp.failReason(e) + " Use " + (dataUrl ? "Save picture and " : "") + "Select text below.";
-        copyHelp.showFallback(opts.bar, {state: "bad", msg: msg, plain: plain, dataUrl: dataUrl, filename: fname, openText: true});
-        notify("bad", "Copy failed", msg); done(); return Promise.resolve();
+      if (!copyHelp.canRichHtml() || (!dataUrl && !pngPromise)) {
+        copyHelp.clearFallback(opts.bar);
+        notify("info", "Copying\u2026", "Writing text\u2026");
+        return fallbackText((!dataUrl && !pngPromise) ? "Picture could not be drawn here." : copyHelp.whyUnavailable("both"));
       }
+      var items = {
+        "text/html": Promise.resolve(new Blob([html], {type: "text/html"})),
+        "text/plain": Promise.resolve(new Blob([plain], {type: "text/plain"}))
+      };
+      if (copyHelp.canPicture() && pngPromise) items["image/png"] = pngPromise;
+      var wp;
+      try { wp = navigator.clipboard.write([new ClipboardItem(items)]); }
+      catch (e) {
+        if (copyHelp.isUnsupported(e)) return fallbackText(copyHelp.failReason(e));
+        var sm = copyHelp.failReason(e) + " Use Save picture and Select text below.";
+        copyHelp.showFallback(opts.bar, {state: "bad", msg: sm, plain: plain, dataUrl: dataUrl, filename: fname, openText: true});
+        notify("bad", "Copy failed", sm); done(); return Promise.resolve();
+      }
+      copyHelp.clearFallback(opts.bar);
+      notify("info", "Copying\u2026", "Writing picture card and text\u2026");
+      return wp.then(function () {
+        copyHelp.clearFallback(opts.bar);
+        notify("good", "Copied", "Copied picture card and text. Press Ctrl+V in Teams."); done();
+      }, function (e) {
+        if (copyHelp.isUnsupported(e) && !copyHelp.isBlocked(e)) return fallbackText(copyHelp.failReason(e));
+        var msg = copyHelp.failReason(e) + " Use Save picture and Select text below.";
+        copyHelp.showFallback(opts.bar, {state: "bad", msg: msg, plain: plain, dataUrl: dataUrl, filename: fname, openText: true});
+        notify("bad", "Copy failed", msg); done();
+      });
+    },
+    copyBothRich: function (opts) {
+      return copyHelp.shareToTeams(opts);
     },
     copyMode: function (mode, opts) {
-      if (mode === "both" || !mode) return copyHelp.copyBothRich(opts);
-      var notify = opts.onState || function () {}, done = opts.onDone || function () {};
-      var plain = String(opts.plain == null ? "" : opts.plain), html = String(opts.html || "");
-      var dataUrl = opts.dataUrl || "", fname = opts.filename || "snapshot.png";
-      copyHelp.clearFallback(opts.bar);
-      if (mode === "text") {
-        notify("info", "Copying\u2026", "Writing text\u2026");
-        var plainFallback = function () {
-          return copyHelp.copyTextFallback(plain, opts.focusEl).then(function () {
-            if (window.isSecureContext === false) {
-              var m = "Plain text copied (rich/picture clipboard requires HTTPS over HTTP).";
-              copyHelp.showFallback(opts.bar, {state: "warn", msg: m, plain: plain, dataUrl: dataUrl, filename: fname});
-              notify("warn", "Plain text", m);
-            } else {
-              notify("good", "Copied", !window.ClipboardItem ? "Plain text copied (no ClipboardItem for HTML formatting)." : "Copied text. Ready to paste.");
-            }
-          }, function (e) {
-            var m = copyHelp.failReason(e) + (window.isSecureContext === false ? " Clipboard needs HTTPS here." : "") + " Use Select text below.";
-            copyHelp.showFallback(opts.bar, {state: "bad", msg: m, plain: plain, dataUrl: dataUrl, filename: fname, openText: true});
-            notify("bad", "Copy failed", m);
-          }).then(done, done);
-        };
-        if (html && copyHelp.canRichHtml()) {
-          try {
-            return navigator.clipboard.write([new ClipboardItem({
-              "text/plain": new Blob([plain], {type: "text/plain"}), "text/html": new Blob([html], {type: "text/html"})
-            })]).then(function () { copyHelp.clearFallback(opts.bar); notify("good", "Copied", "Copied text. Ready to paste."); done(); }, function (e) {
-              if (copyHelp.isUnsupported(e)) return plainFallback();
-              var m = copyHelp.failReason(e) + " Use Select text below.";
-              copyHelp.showFallback(opts.bar, {state: "bad", msg: m, plain: plain, dataUrl: dataUrl, filename: fname, openText: true});
-              notify("bad", "Copy failed", m); done();
-            });
-          } catch (e) {
-            if (copyHelp.isUnsupported(e)) return plainFallback();
-            var m = copyHelp.failReason(e) + " Use Select text below.";
-            copyHelp.showFallback(opts.bar, {state: "bad", msg: m, plain: plain, dataUrl: dataUrl, filename: fname, openText: true});
-            notify("bad", "Copy failed", m); done(); return Promise.resolve();
-          }
-        }
-        return plainFallback();
-      }
-      notify("info", "Copying\u2026", "Writing picture\u2026");
-      var picFallback = function (why) {
-        return copyHelp.copyTextFallback(plain, opts.focusEl).then(function () {
-          var m = "Text copied. " + why + (dataUrl ? " Use Save picture below." : "");
-          copyHelp.showFallback(opts.bar, {state: "warn", msg: m, plain: plain, dataUrl: dataUrl, filename: fname});
-          notify("warn", "Text only", m);
-        }, function (e) {
-          var m = why + " " + copyHelp.failReason(e) + (dataUrl ? " Use Save picture and Select text below." : " Use Select text below.");
-          copyHelp.showFallback(opts.bar, {state: "bad", msg: m, plain: plain, dataUrl: dataUrl, filename: fname, openText: true});
-          notify("bad", "Copy failed", m);
-        }).then(done, done);
-      };
-      var canPic = copyHelp.canPicture(), blob = copyHelp.dataUrlToBlob(dataUrl);
-      if (!canPic || !blob) {
-        return picFallback(!blob ? "Picture could not be drawn here." : copyHelp.whyUnavailable("picture"));
-      }
-      try {
-        return navigator.clipboard.write([new ClipboardItem({"image/png": blob})]).then(function () {
-          copyHelp.clearFallback(opts.bar); notify("good", "Copied", "Copied picture. Ready to paste."); done();
-        }, function (e) {
-          if (copyHelp.isUnsupported(e)) return picFallback("This browser does not support picture copying.");
-          var msg = copyHelp.failReason(e) + " Use Save picture below.";
-          copyHelp.showFallback(opts.bar, {state: "bad", msg: msg, plain: plain, dataUrl: dataUrl, filename: fname});
-          notify("bad", "Copy failed", msg); done();
-        });
-      } catch (e) {
-        if (copyHelp.isUnsupported(e)) return picFallback("This browser does not support picture copying.");
-        var msg = copyHelp.failReason(e) + " Use Save picture below.";
-        copyHelp.showFallback(opts.bar, {state: "bad", msg: msg, plain: plain, dataUrl: dataUrl, filename: fname});
-        notify("bad", "Copy failed", msg); done(); return Promise.resolve();
-      }
+      return copyHelp.shareToTeams(opts);
     }
   };
-  // Monitor share controls: Copy text, Copy picture (PNG), Copy both, Save picture - each says in words what happened.
+  // Monitor share control: unified Share to Teams (picture card + text together).
   function actions(o) {
     var say = o.say;
     var picUrl = function (cv) {
       if (copyHelp.pngDataUrl) return copyHelp.pngDataUrl(cv || o.canvas());
       try { return (cv || o.canvas()).toDataURL("image/png"); } catch (e) { return ""; }
     };
-    var syncBlob = function (cv) {
-      var u = picUrl(cv), b = copyHelp.dataUrlToBlob(u);
-      if (b) return b;
-      var syncB = null;
-      if (cv && typeof cv.toBlob === "function") {
-        try { cv.toBlob(function (x) { syncB = x; }, "image/png"); } catch (e) {}
-      }
-      return syncB;
-    };
-    var can = copyHelp.canRichHtml;
-    var canPic = copyHelp.canPicture;
-    var blocked = copyHelp.isBlocked;
-    var whyNo = function (wantPic) {
-      if (window.isSecureContext === false) return "Clipboard needs a secure context (HTTPS) - ";
-      if (!window.ClipboardItem) return "No ClipboardItem support in this browser - ";
-      if (!(navigator.clipboard && navigator.clipboard.write)) return "Clipboard API unavailable - ";
-      if (wantPic && window.ClipboardItem.supports && !window.ClipboardItem.supports("image/png")) return "PNG clipboard not supported - ";
-      return "";
-    };
-    var b = function (t, cls, fn, title) {
-      var x = shareElement("button", cls || "", [t], {type: "button", title: title});
-      x.addEventListener("click", function () { if (o.prepare) o.prepare(); fn(); });
-      return x;
-    };
-    var write = function (items, ok, no) {
-      try {
-        navigator.clipboard.write([new ClipboardItem(items)]).then(function () { say.textContent = ok; }, function (e) { say.textContent = no(e); });
-      } catch (e) { say.textContent = no(e); }
-    };
-    var copyText = b("Copy text", "pri", function () {
-      if (!can()) {
-        var w = whyNo(false);
-        if (navigator.clipboard && navigator.clipboard.writeText && window.isSecureContext !== false) {
-          navigator.clipboard.writeText(o.text()).then(
-            function () { say.textContent = "Plain text copied (" + (w || "no formatted clipboard") + ") - press Ctrl+V in Teams."; },
-            function (e) { say.textContent = (blocked(e) ? "Clipboard permission denied" : "Copy blocked") + " - copy the message text manually."; }
-          );
-        } else say.textContent = (w || "Clipboard unavailable - ") + "select the message text above and press Ctrl+C.";
-        return;
-      }
-      write({"text/plain": new Blob([o.text()], {type: "text/plain"}), "text/html": new Blob([o.html()], {type: "text/html"})},
-        "Text copied - in Teams click the chat box and press Ctrl+V.",
-        function (e) { return blocked(e) ? "Clipboard permission denied - select the message above and press Ctrl+C." : "The copy did not work here - select the message above and press Ctrl+C."; });
-    }, "The message, formatted (bold, the link) with a plain-text copy for apps that take only text");
-    if (!o.canvas) return [copyText];
-    var copyPic = b("Copy picture", "", function () {
-      var bl = syncBlob();
-      if (!canPic() || !bl) { say.textContent = (!bl ? "Picture could not be drawn - " : whyNo(true)) + "use Save picture and drag the file into the chat."; return; }
-      write({"image/png": bl}, "Picture copied - in Teams press Ctrl+V.",
-        function (e) { return blocked(e) ? "Clipboard permission denied - use Save picture and drag the file into the chat." : "This browser takes no pictures on the clipboard - use Save picture."; });
-    }, o.pic || "The picture, as a PNG");
-    var copyBoth = b("Copy both", "", function () {
-      var cv = o.canvas(), u = picUrl(cv), bl = syncBlob(cv);
-      if (!can() || (!u && !bl)) {
-        var w = (!u && !bl) ? "Picture unavailable - " : whyNo(true);
-        if (navigator.clipboard && navigator.clipboard.writeText && window.isSecureContext !== false) {
-          navigator.clipboard.writeText(o.text()).then(
-            function () { say.textContent = w + "plain text copied - use Save picture for the image."; },
-            function () { say.textContent = w + "use Copy text or Save picture."; }
-          );
-        } else say.textContent = w + "select the message (Ctrl+C), then use Save picture.";
-        return;
-      }
-      var html = u ? copyHelp.embedPictureHtml(o.html(), u, o.pic || "Ops monitor snapshot") : o.html();
-      var rich = {"text/plain": new Blob([o.text()], {type: "text/plain"}), "text/html": new Blob([html], {type: "text/html"})};
-      var items = Object.assign({}, rich);
-      if (canPic() && bl) items["image/png"] = bl;
-      var okMsg = "Copied together - press Ctrl+V in Teams. If only the text arrives, press Copy picture and Ctrl+V again.";
-      var errMsg = function (e) { return blocked(e) ? "Clipboard permission denied - use Save picture and copy text manually." : "This browser rejected rich copy - use Copy text, paste, then Copy picture / Save picture."; };
-      try {
-        navigator.clipboard.write([new ClipboardItem(items)]).then(function () {
-          say.textContent = okMsg;
-        }, function (e) {
-          if (items["image/png"] && u && !blocked(e)) {
-            return write(rich, okMsg, errMsg);
-          }
-          say.textContent = errMsg(e);
-        });
-      } catch (e) {
-        if (items["image/png"] && u && !blocked(e)) { write(rich, okMsg, errMsg); return; }
-        say.textContent = errMsg(e);
-      }
-    }, "The message and the picture on the clipboard together (Teams may paste only one of them)");
-    var save = b("Save picture", "", function () {
-      try {
-        var l = document.createElement("a");
-        l.download = o.file;
-        l.href = o.canvas().toDataURL("image/png");
-        document.body.appendChild(l); l.click(); document.body.removeChild(l);
-        say.textContent = "Picture saved - drag it from your downloads into the Teams chat.";
-      } catch (e) { say.textContent = "The picture could not be saved here - right-click the picture and save it."; }
-    }, "Download the picture (when the browser keeps pictures off the clipboard)");
-    return [copyText, copyPic, copyBoth, save];
+    var lbl = shareElement("span", "t", ["Share to Teams"]);
+    var shareBtn = shareElement("button", "share-teams pri", [lbl], {
+      type: "button", title: "Share picture card and text to Teams"
+    });
+    shareBtn.addEventListener("click", function (ev) {
+      ev.preventDefault(); ev.stopPropagation();
+      if (o.prepare) o.prepare();
+      var cv = o.canvas ? o.canvas() : null, u = cv ? picUrl(cv) : "";
+      var finished = false;
+      var finish = function () { finished = true; shareBtn.disabled = false; };
+      var fn = copyHelp.shareToTeams || copyHelp.copyBothRich;
+      fn({
+        plain: o.text(), html: o.html(), dataUrl: u, canvas: cv, width: 720,
+        alt: o.pic || "Ops monitor snapshot", filename: o.file || "ops-monitor.png",
+        button: shareBtn, focusEl: shareBtn, bar: say,
+        onState: function (st, lab, msg) {
+          ["st-info", "st-good", "st-warn", "st-bad", "done"].forEach(function (k) { shareBtn.classList.remove(k); });
+          if (st) shareBtn.classList.add("st-" + st);
+          if (st === "good") shareBtn.classList.add("done");
+          if (lab != null) lbl.textContent = lab;
+          if (say && msg) say.textContent = msg;
+        },
+        onDone: finish
+      });
+      if (!finished) shareBtn.disabled = true;
+    });
+    return [shareBtn];
   }
   var NSEV = {crit: {c: "#e0454b", ink: "#ffffff"}, warn: {c: "#e8a92c", ink: "#1a1200"}, stale: {c: "#8b95a3", ink: "#111418"},
               off: {c: "#8b95a3", ink: "#111418"}, ok: {c: "#2f9e65", ink: "#ffffff"}};
@@ -1604,7 +1464,7 @@
                         say: say, pic: "The picture on the right, as a PNG"});
     var panel = shareElement("div", "fl-share", [
       shareElement("div", "", [shareElement("p", "lab", ["Message - pastes formatted"]), msg, shareElement("div", "btns", acts.concat(extra || [])), say,
-        shareElement("p", "hint", [cv ? "In Teams: click the chat box, then Ctrl+V. Copy both puts the text and the picture on together; Teams may paste only one - then Copy picture and paste again." : "In Teams: click the chat box, then Ctrl+V."])]),
+        shareElement("p", "hint", ["Click Share to Teams, then press Ctrl+V in Teams."])]),
       picture]);
     panel.__focus = acts[0];
     return panel;

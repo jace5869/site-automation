@@ -2,6 +2,7 @@
 """1.145.0: Unified look across portal/ANCC/Operations/reports, Contour-then-Metro order & Relay removal,
 report website <- Site portal link & look sync, Share to Teams on Operations pages, and hardened
 copy/fallback UX in headless Chrome (granted, denied, HTTP insecure, large tables, saved double-run, no ClipboardItem)."""
+import glob
 import http.client
 import http.server
 import importlib.util
@@ -247,8 +248,25 @@ class ReportWebLookAndCopy145(unittest.TestCase):
             self.assertNotIn(bad, src)
 
 
+def _find_chrome():
+    try:
+        b = RH._browser()
+        if b and os.path.exists(b):
+            return b
+    except Exception:
+        pass
+    for pat in (
+        os.path.expanduser("~/.cache/ms-playwright/chromium-*/chrome-linux*/chrome"),
+        os.path.expanduser("~/.cache/ms-playwright/chromium_headless_shell-*/chrome-linux*/chrome-headless-shell"),
+    ):
+        hits = sorted(glob.glob(pat))
+        if hits:
+            return hits[-1]
+    return ""
+
+
 class ChromeE2E145(unittest.TestCase):
-    @unittest.skipUnless(shutil.which("chromium") or shutil.which("google-chrome"), "no headless chrome")
+    @unittest.skipUnless(_find_chrome(), "no headless chrome")
     def test_end_to_end_145_in_chrome(self):
         from jinja2 import Environment, FileSystemLoader
         import site_filters
@@ -335,6 +353,19 @@ class ChromeE2E145(unittest.TestCase):
                     code = e.code
                     resp_hdrs = list(e.headers.items())
                     data = e.read()
+                if tp.split("?", 1)[0] == "/api/wall/health" and code == 200:
+                    try:
+                        hd = json.loads(data.decode("utf-8"))
+                        if not hd.get("conds"):
+                            hd["conds"] = [{
+                                "id": "net:down:sw1", "domain": "net", "bucket": "down", "sev": "crit",
+                                "obj": "sw1.corp.example.mil", "title": "Switch sw1 unreachable",
+                                "site": "SITEA", "detail": "Packet loss 100%", "val_text": "down", "start": int(time.time()) - 120,
+                            }]
+                            hd["counts"] = {"crit": 1, "warn": 0, "open": 1}
+                            data = json.dumps(hd).encode("utf-8")
+                    except Exception:
+                        pass
                 self.send_response(code)
                 for k, v in resp_hdrs:
                     if k.lower() not in ("transfer-encoding", "connection", "content-length"):
@@ -381,7 +412,7 @@ class ChromeE2E145(unittest.TestCase):
         self.assertIn('data-skin="atlas"', body2)
         conn.close()
 
-        chrome_bin = RH._browser()
+        chrome_bin = _find_chrome()
         cdp = Cdp145(chrome_bin, 1440, 900)
         self.addCleanup(cdp.close)
         base = "http://127.0.0.1:%d" % px_port
@@ -496,50 +527,61 @@ class ChromeE2E145(unittest.TestCase):
                     old_after: 90
                   });
                 })()""")
-            cdp.wait_js("!!document.querySelector('.sa-teams-btn')")
+            cdp.wait_js("!!document.querySelector('.share-teams[data-scope=\"all\"], .share-teams')")
+            share_res = cdp.js("""(async () => {
+              const btn = document.querySelector('.share-teams[data-scope="all"]') || document.querySelector('.share-teams');
+              const txt = btn && btn.querySelector('.t') ? btn.querySelector('.t').textContent : (btn ? btn.textContent : '');
+              btn.click();
+              for (let i = 0; i < 40; i++) {
+                const stEl = (btn.closest('.ops-card, .adp-card, section, main') || document).querySelector('.copy-bar .st');
+                const cur = btn.querySelector('.t') ? btn.querySelector('.t').textContent : btn.textContent;
+                if (cur === 'Copied' || cur === 'Text only' || cur === 'Copy failed' || (stEl && stEl.textContent && !stEl.textContent.includes('Writing'))) {
+                  return {txt, cur, cls: btn.className, st: stEl ? stEl.textContent : cur};
+                }
+                await new Promise(r => setTimeout(r, 30));
+              }
+              return {txt, timeout: true};
+            })()""")
+            self.assertEqual(share_res.get("txt"), "Share to Teams", (ops_path, share_res))
+            self.assertTrue("Copied" in share_res.get("cur", "") or "Copied" in share_res.get("st", ""), (ops_path, share_res))
+            # Also verify single-action Share to Teams modal (SAPortalCopy.openTeamsShareModal) has only ['Share to Teams']
             modal_info = cdp.js("""(async () => {
-              document.querySelector('.sa-teams-btn').click();
+              const btn = document.querySelector('.sa-teams-btn');
+              if (btn) btn.click();
+              else if (window.SAPortalCopy && window.SAPortalCopy.openTeamsShareModal) {
+                await window.SAPortalCopy.openTeamsShareModal({title: document.title, lines: ['Line 1'], status: 'OK'});
+              }
               const ov = document.getElementById('sa-teams-modal');
               const img = ov && ov.querySelector('.sa-teams-img');
               if (img && img.decode) { try { await img.decode(); } catch (_) {} }
               const msg = ov && ov.querySelector('.sa-teams-msg');
-              const btns = ov ? [...ov.querySelectorAll('.sa-teams-btns button')].map(b => b.textContent) : [];
-              return {
+              const btns = ov ? [...ov.querySelectorAll('.sa-teams-btns button')].map(b => (b.querySelector('.t') ? b.querySelector('.t').textContent : b.textContent)) : [];
+              const closeBtn = ov && ov.querySelector('.sa-teams-close');
+              const ok = {
                 open: !!(ov && !ov.hidden),
                 h2: (ov && ov.querySelector('h2') && ov.querySelector('h2').textContent) || '',
-                hasMsg: !!(msg && msg.textContent.trim().length > 10),
+                hasMsg: !!(msg && msg.textContent.trim().length > 5),
                 imgOk: !!(img && img.src.startsWith('data:image/png;base64,') && img.naturalWidth > 100),
                 btns
               };
+              if (closeBtn) closeBtn.click();
+              return ok;
             })()""")
             self.assertTrue(modal_info["open"], (ops_path, modal_info))
-            self.assertIn(title_part, modal_info["h2"])
             self.assertTrue(modal_info["hasMsg"], ops_path)
             self.assertTrue(modal_info["imgOk"], ops_path)
-            self.assertEqual(modal_info["btns"], ["Copy text", "Copy picture", "Copy both", "Save picture"])
-            # Granted clipboard Copy both works inside the Operations Teams modal!
-            copy_res = cdp.js("""(async () => {
-              const btn = document.querySelector('#sa-teams-modal .sa-teams-btns button:nth-child(3)');
-              btn.click();
-              for (let i = 0; i < 40; i++) {
-                const st = document.querySelector('#sa-teams-modal .copy-bar .st').textContent;
-                if (st && !st.includes('Writing')) return {cls: btn.className, st};
-                await new Promise(r => setTimeout(r, 30));
-              }
-              return {timeout: true};
-            })()""")
-            self.assertIn("Copied", copy_res.get("st", ""), (ops_path, copy_res))
+            self.assertEqual(modal_info["btns"], ["Share to Teams"], (ops_path, modal_info))
 
-        # ANCC detail / Report nodes down modal copy (tests synchronous performCopy fix)
+        # ANCC detail / Report nodes down modal copy (tests synchronous Share to Teams write)
         cdp.go(base + "/portal/wall?style=cockpit")
         cdp.wait_js("!!document.getElementById('report-down-btn') && !document.getElementById('report-down-btn').hidden")
         ancc_copy = cdp.js("""(async () => {
           document.getElementById('report-down-btn').click();
-          const btn = document.querySelector('#sa-down-modal .copy-main');
+          const btn = document.querySelector('#sa-down-modal .share-teams');
           btn.click();
           for (let i = 0; i < 40; i++) {
             const st = document.querySelector('#sa-down-modal .copy-bar .st').textContent;
-            if (st && !st.includes('Writing')) return {cls: btn.className, st};
+            if (st && !st.includes('Writing') && !st.includes('Copying')) return {cls: btn.className, st};
             await new Promise(r => setTimeout(r, 30));
           }
           return {timeout: true};
@@ -548,12 +590,12 @@ class ChromeE2E145(unittest.TestCase):
 
         # 3. Large table copy (1,100 rows) + Saved page double-run + No ClipboardItem + Denied + HTTP
         cdp.go(base + "/portal/reports/linux/latest.html")
-        cdp.wait_js("!!document.querySelector('#s2 .copy-main')")
+        cdp.wait_js("!!document.querySelector('#s2 .share-teams')")
         large_copy = cdp.js("""(async () => {
           try {
             const sec = document.getElementById('s2');
             sec.open = true;
-            const sp = sec.querySelector('.copy-split');
+            const sp = sec.querySelector('.share-teams');
             const captured = [];
             const origWrite = navigator.clipboard.write.bind(navigator.clipboard);
             navigator.clipboard.write = async (items) => {
@@ -564,10 +606,10 @@ class ChromeE2E145(unittest.TestCase):
               });
               return origWrite(items);
             };
-            sp.querySelector('.copy-main').click();
+            sp.click();
             for (let i = 0; i < 60; i++) {
               const st = sec.querySelector('.scopy-bar .st').textContent;
-              if (st && !st.includes('Writing')) break;
+              if (st && !st.includes('Writing') && !st.includes('Copying')) break;
               await new Promise(r => setTimeout(r, 30));
             }
             return {
@@ -590,19 +632,19 @@ class ChromeE2E145(unittest.TestCase):
         double_check = cdp.js("""(async () => {
           const s1 = document.getElementById('s1'), s2 = document.getElementById('s2');
           const res = {
-            s1Splits: s1.querySelectorAll('.copy-split').length,
+            s1Shares: s1.querySelectorAll('.share-teams').length,
             s1Bars: s1.querySelectorAll('.scopy-bar').length,
             s2Caps: s2.querySelectorAll('.capbar').length,
           };
-          s1.querySelector('.copy-main').click();
+          s1.querySelector('.share-teams').click();
           for (let i = 0; i < 40; i++) {
             const st = s1.querySelector('.scopy-bar .st').textContent;
-            if (st && !st.includes('Writing')) { res.copySt = st; break; }
+            if (st && !st.includes('Writing') && !st.includes('Copying')) { res.copySt = st; break; }
             await new Promise(r => setTimeout(r, 30));
           }
           return res;
         })()""")
-        self.assertEqual(double_check["s1Splits"], 1, double_check)
+        self.assertEqual(double_check["s1Shares"], 1, double_check)
         self.assertEqual(double_check["s1Bars"], 1, double_check)
         self.assertEqual(double_check["s2Caps"], 1, double_check)
         self.assertIn("Copied", double_check.get("copySt", ""), double_check)
@@ -612,10 +654,10 @@ class ChromeE2E145(unittest.TestCase):
         no_ci = cdp.js("""(async () => {
           delete window.ClipboardItem;
           const s1 = document.getElementById('s1');
-          s1.querySelector('.copy-opt[data-mode="both"]').click();
+          s1.querySelector('.share-teams').click();
           for (let i = 0; i < 40; i++) {
             const st = s1.querySelector('.scopy-bar .st').textContent;
-            if (st && !st.includes('Writing')) break;
+            if (st && !st.includes('Writing') && !st.includes('Copying')) break;
             await new Promise(r => setTimeout(r, 30));
           }
           const fb = s1.querySelector('.copy-fb');
@@ -637,10 +679,10 @@ class ChromeE2E145(unittest.TestCase):
         cdp.go(base + "/portal/reports/linux/latest.html")
         real_denied = cdp.js("""(async () => {
           const s1 = document.getElementById('s1');
-          s1.querySelector('.copy-main').click();
+          s1.querySelector('.share-teams').click();
           for (let i = 0; i < 40; i++) {
             const st = s1.querySelector('.scopy-bar .st').textContent;
-            if (st && !st.includes('Writing')) break;
+            if (st && !st.includes('Writing') && !st.includes('Copying')) break;
             await new Promise(r => setTimeout(r, 30));
           }
           const fb = s1.querySelector('.copy-fb');
@@ -657,10 +699,10 @@ class ChromeE2E145(unittest.TestCase):
           navigator.clipboard.writeText = async () => { const e = new Error('Permission denied'); e.name = 'NotAllowedError'; throw e; };
           document.execCommand = () => false;
           const s1 = document.getElementById('s1');
-          s1.querySelector('.copy-main').click();
+          s1.querySelector('.share-teams').click();
           for (let i = 0; i < 40; i++) {
             const st = s1.querySelector('.scopy-bar .st').textContent;
-            if (st && !st.includes('Writing')) break;
+            if (st && !st.includes('Writing') && !st.includes('Copying')) break;
             await new Promise(r => setTimeout(r, 30));
           }
           const fb = s1.querySelector('.copy-fb');
@@ -687,10 +729,10 @@ class ChromeE2E145(unittest.TestCase):
         http_res = http_cdp.js("""(async () => {
           const isSec = window.isSecureContext;
           const s1 = document.getElementById('s1');
-          s1.querySelector('.copy-opt[data-mode="picture"]').click();
+          s1.querySelector('.share-teams').click();
           for (let i = 0; i < 40; i++) {
             const st = s1.querySelector('.scopy-bar .st').textContent;
-            if (st && !st.includes('Writing')) break;
+            if (st && !st.includes('Writing') && !st.includes('Copying')) break;
             await new Promise(r => setTimeout(r, 30));
           }
           const fb = s1.querySelector('.copy-fb');

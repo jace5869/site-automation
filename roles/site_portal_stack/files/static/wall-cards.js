@@ -139,75 +139,95 @@
           } catch (e) { rej(e); } finally { if (a.parentNode) a.parentNode.removeChild(a); }
         });
       },
-      copyMode: function (mode, opts) {
+      showFallback: function (bar, opts) {
+        if (!bar || !bar.parentNode) return null;
+        var nx = bar.nextElementSibling;
+        if (nx && nx.classList && nx.classList.contains("copy-fb")) nx.parentNode.removeChild(nx);
+        opts = opts || {};
+        var box = h("div", "copy-fb" + (opts.state === "warn" ? " is-warn" : opts.state === "bad" ? " is-bad" : ""), [], {role: "region", "aria-label": "Manual copy and save options"});
+        box.appendChild(h("p", "copy-fb-msg", [opts.msg || "Clipboard unavailable."]));
+        var acts = h("div", "copy-fb-acts");
+        if (opts.dataUrl) {
+          var sv = h("button", "btn sm pri", ["Save picture"], {type: "button"});
+          sv.addEventListener("click", function () { savePng(opts.dataUrl, opts.filename || "snapshot.png"); });
+          acts.appendChild(sv);
+        }
+        var area = h("textarea", "copy-fb-text", [], {readonly: "", "aria-label": "Copyable plain text"});
+        area.value = String(opts.plain == null ? "" : opts.plain);
+        area.hidden = !opts.openText;
+        var selB = h("button", "btn sm", ["Select text"], {type: "button"});
+        selB.addEventListener("click", function () { area.hidden = false; area.focus(); area.select(); });
+        acts.appendChild(selB);
+        var disB = h("button", "btn sm", ["Dismiss"], {type: "button"});
+        disB.addEventListener("click", function () { if (box.parentNode) box.parentNode.removeChild(box); });
+        acts.appendChild(disB);
+        box.appendChild(acts); box.appendChild(area);
+        bar.parentNode.insertBefore(box, bar.nextSibling);
+        if (opts.openText) { try { area.select(); } catch (e) {} }
+        return box;
+      },
+      clearFallback: function (bar) {
+        if (!bar || !bar.parentNode) return;
+        var nx = bar.nextElementSibling;
+        if (nx && nx.classList && nx.classList.contains("copy-fb")) nx.parentNode.removeChild(nx);
+      },
+      shareToTeams: function (opts) {
         var notify = opts.onState || function () {}, done = opts.onDone || function () {};
         var plain = String(opts.plain == null ? "" : opts.plain), html = String(opts.html || ""), dataUrl = opts.dataUrl || "";
+        var fn = opts.filename || "snapshot.png";
+        var blob = opts.blob || help.dataUrlToBlob(dataUrl);
         var failMsg = function (e) {
-          if (help.isBlocked(e)) return "Clipboard permission was denied by the browser.";
+          if (help.isBlocked(e)) return "Clipboard access denied by the browser. Allow clipboard access and retry.";
           return (e && e.message) ? String(e.message) : "Clipboard write failed.";
         };
-        if (mode === "text") {
-          notify("info", "Copying\u2026", "Writing text\u2026");
-          var pf = function () {
-            return help.copyTextFallback(plain).then(function () {
-              notify(window.isSecureContext === false ? "warn" : "good", "Copied",
-                window.isSecureContext === false ? "Plain text copied (HTTP: full clipboard needs HTTPS)." : "Copied text. Ready to paste.");
-            }, function (e) { notify("bad", "Copy failed", failMsg(e) + " Use Save picture or copy manually."); }).then(done, done);
-          };
-          if (html && help.canRichHtml()) {
-            try {
-              return navigator.clipboard.write([new ClipboardItem({
-                "text/plain": new Blob([plain], {type: "text/plain"}),
-                "text/html": new Blob([html], {type: "text/html"})
-              })]).then(function () { notify("good", "Copied", "Copied text. Ready to paste."); done(); },
-                function (e) { if (help.isUnsupported(e)) return pf(); notify("bad", "Copy failed", failMsg(e)); done(); });
-            } catch (e) { if (help.isUnsupported(e)) return pf(); notify("bad", "Copy failed", failMsg(e)); done(); return Promise.resolve(); }
-          }
-          return pf();
-        }
-        if (mode === "picture") {
-          notify("info", "Copying\u2026", "Writing picture\u2026");
-          var blob = help.dataUrlToBlob(dataUrl);
-          if (!help.canPicture() || !blob) {
-            notify("bad", "Save picture", (!blob ? "Picture could not be drawn." : help.whyUnavailable("picture")) + " Use Save picture.");
-            done(); return Promise.resolve();
-          }
-          try {
-            return navigator.clipboard.write([new ClipboardItem({"image/png": blob})]).then(function () {
-              notify("good", "Copied", "Copied picture. Ready to paste."); done();
-            }, function (e) {
-              notify("bad", "Copy failed", failMsg(e) + " Use Save picture."); done();
-            });
-          } catch (e) {
-            notify("bad", "Copy failed", failMsg(e) + " Use Save picture."); done(); return Promise.resolve();
-          }
-        }
-        notify("info", "Copying\u2026", "Writing text and picture\u2026");
         var fbBoth = function (why) {
-          return help.copyTextFallback(plain).then(function () { notify("warn", "Text only", "Plain text copied. " + why + " Use Save picture."); },
-            function (e) { notify("bad", "Copy failed", why + " " + failMsg(e) + " Use Save picture."); }).then(done, done);
+          return help.copyTextFallback(plain).then(function () {
+            var m = "Plain text copied. " + why + (dataUrl ? " Use Save picture below for the picture card." : "");
+            help.showFallback(opts.bar, {state: "warn", msg: m, plain: plain, dataUrl: dataUrl, filename: fn});
+            notify("warn", "Text only", m);
+          }, function (e) {
+            var m = why + " " + failMsg(e) + " Use " + (dataUrl ? "Save picture and " : "") + "Select text below.";
+            help.showFallback(opts.bar, {state: "bad", msg: m, plain: plain, dataUrl: dataUrl, filename: fn, openText: true});
+            notify("bad", "Copy failed", m);
+          }).then(done, done);
         };
         if (!help.canRichHtml() || !dataUrl) {
+          help.clearFallback(opts.bar);
+          notify("info", "Copying\u2026", "Writing text\u2026");
           return fbBoth(!dataUrl ? "Picture could not be drawn here." : help.whyUnavailable("both"));
         }
         var rich = help.embedPictureHtml(html, dataUrl, opts.alt, opts.width);
-        try {
-          return navigator.clipboard.write([new ClipboardItem({
-            "text/plain": new Blob([plain], {type: "text/plain"}),
-            "text/html": new Blob([rich], {type: "text/html"})
-          })]).then(function () { notify("good", "Copied", "Copied text and picture. Ready to paste."); done(); },
-            function (e) {
-              if (help.isUnsupported(e)) return fbBoth(failMsg(e));
-              notify("bad", "Copy failed", failMsg(e) + " Use Save picture."); done();
-            });
-        } catch (e) {
+        var items = {
+          "text/html": Promise.resolve(new Blob([rich], {type: "text/html"})),
+          "text/plain": Promise.resolve(new Blob([plain], {type: "text/plain"}))
+        };
+        if (help.canPicture() && blob) items["image/png"] = Promise.resolve(blob);
+        var wp;
+        try { wp = navigator.clipboard.write([new ClipboardItem(items)]); }
+        catch (e) {
           if (help.isUnsupported(e)) return fbBoth(failMsg(e));
-          notify("bad", "Copy failed", failMsg(e) + " Use Save picture."); done(); return Promise.resolve();
+          var sm = failMsg(e) + " Use Save picture and Select text below.";
+          help.showFallback(opts.bar, {state: "bad", msg: sm, plain: plain, dataUrl: dataUrl, filename: fn, openText: true});
+          notify("bad", "Copy failed", sm); done(); return Promise.resolve();
         }
+        help.clearFallback(opts.bar);
+        notify("info", "Copying\u2026", "Writing picture card and text\u2026");
+        return wp.then(function () {
+          help.clearFallback(opts.bar);
+          notify("good", "Copied", "Copied picture card and text. Press Ctrl+V in Teams."); done();
+        }, function (e) {
+          if (help.isUnsupported(e) && !help.isBlocked(e)) return fbBoth(failMsg(e));
+          var m = failMsg(e) + " Use Save picture and Select text below.";
+          help.showFallback(opts.bar, {state: "bad", msg: m, plain: plain, dataUrl: dataUrl, filename: fn, openText: true});
+          notify("bad", "Copy failed", m); done();
+        });
+      },
+      copyMode: function (mode, opts) {
+        return help.shareToTeams(opts);
       },
       setBtnState: function (btn, state, label, title) {
         if (!btn) return;
-        var sp = btn.closest ? btn.closest(".copy-split") : null;
+        var sp = btn.closest ? btn.closest(".copy-split,.share-teams") : null;
         ["st-info", "st-good", "st-warn", "st-bad"].forEach(function (k) { btn.classList.remove(k); if (sp) sp.classList.remove(k); });
         if (state) { btn.classList.add("st-" + state); if (sp) sp.classList.add("st-" + state); }
         var t = btn.querySelector(".t");
@@ -1067,32 +1087,13 @@
   function makeSplitControl(opts) {
     var copyHelp = getCopyHelp();
     var kind = opts.kind;
-    var label = opts.label || (kind === "esxi" ? "Share ESXi outage" : "Share capacity");
     var what = opts.what || (kind === "esxi" ? "ESXi host outage card" : "Capacity card");
-    var extra = [["save", "\u2193", "Save picture", "Download 2\u00d7 PNG file"]];
-    if (opts.onPreview) extra.push(["preview", "\u25a3", "Preview card\u2026", "Picture + HTML & plain text"]);
-
-    var runAction = function (mode, btn, finish) {
-      if (mode === "preview" && opts.onPreview) {
-        if (finish) finish();
-        opts.onPreview();
-        return;
-      }
+    var runAction = function (btn, finish) {
       var p = opts.getPayload();
-      if (mode === "save") {
-        var ok = savePng(p.dataUrl, p.file);
-        if (ok) {
-          if (opts.fb) opts.fb.setState("good", "Saved PNG (" + p.file + "). Drag it into Teams.");
-          copyHelp.setBtnState(btn, "good", "Saved", "Saved " + p.file);
-        } else {
-          if (opts.fb) opts.fb.setState("bad", "Picture could not be saved here.");
-          copyHelp.setBtnState(btn, "bad", "Save failed", "Picture could not be saved");
-        }
-        if (finish) finish();
-        return;
-      }
-      return copyHelp.copyMode(mode, {
-        plain: p.plain, html: p.html, dataUrl: p.dataUrl, alt: what, width: 720, focusEl: btn, bar: opts.fb || null, filename: p.file,
+      var fn = copyHelp.shareToTeams || copyHelp.copyBothRich || function (o) { return copyHelp.copyMode("both", o); };
+      return fn({
+        plain: p.plain, html: p.html, dataUrl: p.dataUrl, canvas: p.pic && p.pic.cv,
+        alt: what, width: 720, button: btn, focusEl: btn, bar: opts.fb || null, filename: p.file,
         onState: function (st, shortLbl, msg) {
           copyHelp.setBtnState(btn, st, shortLbl, msg);
           if (opts.fb) opts.fb.setState(st, msg);
@@ -1100,24 +1101,26 @@
         onDone: finish
       });
     };
-
-    if (typeof copyHelp.createSplitControl === "function") {
-      return copyHelp.createSplitControl({
-        baseLabel: label,
-        title: "Copy " + what + " as text and picture for Teams",
+    var mk = copyHelp.createShareControl || copyHelp.createSplitControl;
+    if (typeof mk === "function") {
+      return mk({
+        title: "Share " + what + " to Teams (picture card + text)",
         cls: opts.pri ? "pri" : "sm",
         scope: "wall-card-" + kind,
-        menuTitle: kind === "esxi" ? "ESXi outage card" : "Capacity card",
-        menuTag: opts.tag || "Teams",
-        subtitles: {both: "Formatted text + 2\u00d7 PNG", text: "HTML table + plain text", picture: "2\u00d7 HiDPI PNG card"},
-        extraEntries: extra,
-        onCopy: runAction
+        onShare: function (btn, finish) { return runAction(btn, finish); }
       });
     }
-    // Standalone fallback button when portal.js is not present
-    var b = h("button", "copy-main", [h("span", "t", [label])], {type: "button"});
-    b.addEventListener("click", function () { runAction("both", b, function () {}); });
-    return h("div", "copy-split", [b]);
+    var b = h("button", "share-teams" + (opts.pri ? " pri" : " sm"), [h("span", "t", ["Share to Teams"])], {
+      type: "button", title: "Share " + what + " to Teams (picture card + text)"
+    });
+    b.addEventListener("click", function (ev) {
+      ev.preventDefault(); ev.stopPropagation();
+      var done = false;
+      var finish = function () { done = true; b.disabled = false; };
+      runAction(b, finish);
+      if (!done) b.disabled = true;
+    });
+    return b;
   }
 
   // ========================================================================= PURE-DOM PREVIEW BUILDERS (ZERO innerHTML)
@@ -1360,19 +1363,14 @@
       closeBtn
     ]);
 
-    var fb = makeFeedback("Click Copy to write text and picture together for Teams, or choose text / picture / Save PNG.");
+    var fb = makeFeedback("Click Share to Teams to copy picture card and text together for Teams.");
     var split = makeSplitControl({
-      kind: kind, label: kind === "esxi" ? "Copy ESXi outage card" : "Copy capacity card",
+      kind: kind,
       what: kind === "esxi" ? "ESXi host outage card" : "Capacity card (" + d.counts.total + " rows)",
       pri: true, tag: "Teams", fb: fb,
       getPayload: function () { return payload; }
     });
-    var saveBtn = h("button", "wc-prevbtn", ["Save PNG"], {type: "button", title: "Download 2\u00d7 PNG picture"});
-    saveBtn.addEventListener("click", function () {
-      var ok = savePng(payload.dataUrl, payload.file);
-      fb.setState(ok ? "good" : "bad", ok ? "Saved PNG (" + payload.file + "). Drag it into Teams." : "Picture could not be saved here.");
-    });
-    var bar = h("div", "wc-mbar-top", [split, saveBtn, fb]);
+    var bar = h("div", "wc-mbar-top", [split, fb]);
 
     // Section 1: Pasted picture (2x PNG)
     var img = h("img", "wc-mimg", [], {alt: title, src: payload.dataUrl});

@@ -971,19 +971,16 @@ const payload = ctx.window.SAWallCards.buildPayload("capacity", model, {now: mod
   ctx.isSecureContext = true;
   ctx.navigator.clipboard = { write: async () => {} };
   rec.copied = [];
-  await copy.copyMode("both", {plain: payload.plain, html: payload.html, dataUrl: payload.dataUrl, alt: "Capacity", onState: (st, l, m) => rec.copied.push([st, l, m])});
+  await copy.shareToTeams({plain: payload.plain, html: payload.html, dataUrl: payload.dataUrl, alt: "Capacity", onState: (st, l, m) => rec.copied.push([st, l, m])});
 
   // State 3: Text only (with why) when clipboard.write throws NotSupportedError / HTTP context
-  ctx.isSecureContext = false;
-  ctx.navigator.clipboard = { writeText: async () => {} };
-  // Use copyTextFallback override for non-secure context test
   ctx.isSecureContext = true;
   ctx.navigator.clipboard = {
     write: async () => { const e = new Error("unsupported"); e.name = "NotSupportedError"; throw e; },
     writeText: async () => {}
   };
   rec.textOnly = [];
-  await copy.copyMode("both", {plain: payload.plain, html: payload.html, dataUrl: payload.dataUrl, alt: "Capacity", onState: (st, l, m) => rec.textOnly.push([st, l, m])});
+  await copy.shareToTeams({plain: payload.plain, html: payload.html, dataUrl: payload.dataUrl, alt: "Capacity", onState: (st, l, m) => rec.textOnly.push([st, l, m])});
 
   // State 4: Copy failed (with why) when permission denied
   ctx.navigator.clipboard = {
@@ -991,7 +988,7 @@ const payload = ctx.window.SAWallCards.buildPayload("capacity", model, {now: mod
     writeText: async () => { const e = new Error("denied"); e.name = "NotAllowedError"; throw e; }
   };
   rec.failed = [];
-  await copy.copyMode("both", {plain: payload.plain, html: payload.html, dataUrl: payload.dataUrl, alt: "Capacity", onState: (st, l, m) => rec.failed.push([st, l, m])});
+  await copy.shareToTeams({plain: payload.plain, html: payload.html, dataUrl: payload.dataUrl, alt: "Capacity", onState: (st, l, m) => rec.failed.push([st, l, m])});
 
   console.log(JSON.stringify(rec));
 })();

@@ -212,9 +212,11 @@
 
     if (data.errors && data.errors.length) {
       for (const er of data.errors) {
+        const code = er.code || "SA-OPS-01";
+        const doc = er.doc || ("docs/SITE_PORTAL.md#" + code.toLowerCase());
         out.push(el("div", "ops-err", [
-          el("p", "ops-err-code", (er.code || "SA-OPS-01") + " · " + (er.title || "Telemetry issue")),
-          el("p", "ops-err-cause", "Cause: " + (er.cause || "Data could not be read."))
+          el("p", "ops-err-code", code + " · " + (er.title || "Telemetry issue")),
+          el("p", "ops-err-cause", "Cause: " + (er.cause || "Data could not be read.") + " See " + doc)
         ]));
       }
     }
@@ -232,30 +234,25 @@
     const clrBtn = el("button", "btn sm srv-sel-clear", "Clear", Object.assign({type: "button"}, SEL.size ? {} : {hidden: "hidden"}));
     clrBtn.addEventListener("click", () => { SEL.clear(); render(); });
 
-    const copyAllBtn = pc ? pc.createSplitControl({
-      cls: "pri", scope: "all", baseLabel: "Copy all shown", withCount: true, count: SEL.size || filtered.length,
-      title: "Copy shown or selected ESXi hosts (text + picture)", ariaLabel: "Copy all shown hosts",
-      onCopy: (mode, btn, finish) => {
+    const copyAllBtn = pc ? (pc.createShareControl || pc.createSplitControl)({
+      cls: "pri", scope: "all", withCount: true, count: SEL.size || filtered.length,
+      title: "Share shown or selected ESXi hosts to Teams (picture card + text)",
+      ariaLabel: "Share ESXi hosts to Teams",
+      isEmpty: () => !(filtered.some((h) => SEL.has(h.id)) || filtered.length),
+      onShare: (btn, finish) => {
         const picked = filtered.filter((h) => SEL.has(h.id));
         const list = (picked.length ? picked : filtered).map(hostToServer);
-        return pc.copyServers(list, mode, copyCtx(data), btn, copyBar).finally(finish);
+        if (!list.length) { finish(); return Promise.resolve(); }
+        const cx = copyCtx(data), fmt = pc.formatAllShown(list, cx);
+        const pic = pc.drawAllShownCard(list, cx);
+        return pc.shareToTeams({
+          plain: fmt.plain, html: fmt.html, canvas: pic.canvas, dataUrl: pic.dataUrl, width: 700,
+          alt: "ESXi hosts summary card", filename: "esxi-teams-card.png",
+          button: btn, focusEl: btn, bar: copyBar, onDone: finish
+        });
       }
     }) : null;
     if (copyAllBtn && copyAllBtn.setSelection) copyAllBtn.setSelection(SEL.size, filtered.length, "host");
-
-    let shareBtn = null;
-    if (pc && pc.openTeamsShareModal) {
-      shareBtn = el("button", "btn sm sa-teams-btn", "Share to Teams", {type: "button", title: "Open Teams share card (text + PNG) for shown or selected ESXi hosts"});
-      shareBtn.addEventListener("click", () => {
-        const picked = filtered.filter((h) => SEL.has(h.id));
-        const list = (picked.length ? picked : filtered).map(hostToServer);
-        const cx = copyCtx(data);
-        pc.openTeamsShareModal({
-          title: "ESXi / VMware", area: "Virtualization Operations", when: cx.dateTime, url: cx.url,
-          servers: list, ctx: cx, filename: "esxi-teams-card.png"
-        });
-      });
-    }
 
     const fBtns = [["all", "All (" + hosts.length + ")"], ["critical", "Critical"], ["warning", "Warning"], ["unknown", "Not read"], ["ok", "OK"]].map(([id, lbl]) => {
       return el("button", "ex-fbtn" + (FILTER === id ? " on" : ""), lbl, {type: "button", "data-filter": id});
@@ -263,7 +260,7 @@
     const search = el("input", "ex-q", null, {type: "search", id: "esxi-q", value: QUERY, placeholder: "Host, datastore, SVM, volume, LUN or VM", "aria-label": "Filter ESXi hosts and datastores"});
     out.push(el("div", "ex-ctrl", [
       el("div", "ex-filters", fBtns),
-      el("div", "ex-filters", [search, selCount, clrBtn, copyAllBtn, shareBtn].filter(Boolean))
+      el("div", "ex-filters", [search, selCount, clrBtn, copyAllBtn].filter(Boolean))
     ]));
     if (copyBar) out.push(copyBar);
 
@@ -280,9 +277,19 @@
         String((h.datastores || []).length) + " datastores"
       ], {type: "button", "aria-expanded": openH ? "true" : "false", "data-toggle-host": h.id});
 
-      const actSplit = pc ? pc.createSplitControl({
-        cls: "sm", scope: "row", baseLabel: "Copy",
-        onCopy: (mode, btn, finish) => pc.copyOneServer(hostToServer(h), mode, copyCtx(data), btn, copyBar).finally(finish)
+      const actSplit = pc ? (pc.createShareControl || pc.createSplitControl)({
+        cls: "sm", scope: "row",
+        title: "Share " + h.name + " status and findings to Teams (picture card + text)",
+        ariaLabel: "Share " + h.name + " to Teams",
+        onShare: (btn, finish) => {
+          const srv = hostToServer(h), cx = copyCtx(data);
+          const fmt = pc.formatOneServer(srv, cx), pic = pc.drawOneServerCard(srv, cx);
+          return pc.shareToTeams({
+            plain: fmt.plain, html: fmt.html, canvas: pic.canvas, dataUrl: pic.dataUrl, width: 700,
+            alt: srv.host + " status card", filename: (srv.host || "host") + ".png",
+            button: btn, focusEl: btn, bar: copyBar, onDone: finish
+          });
+        }
       }) : null;
 
       const rowCls = (h.sev === "critical" ? "r-critical " : h.sev === "warning" ? "r-warning " : "") + (checked ? "srv-selected" : "");
@@ -307,7 +314,7 @@
     const tbl = el("table", "ex-tbl", [
       el("thead", "", el("tr", "", [
         el("th", "dtab-sel", ""), el("th", "", "State"), el("th", "", "ESXi host"),
-        el("th", "", "CPU / Mem"), el("th", "", "Datastores"), el("th", "", "Summary"), el("th", "", "Copy")
+        el("th", "", "CPU / Mem"), el("th", "", "Datastores"), el("th", "", "Summary"), el("th", "", "Share")
       ])),
       tbody
     ]);
@@ -366,7 +373,7 @@
         buildOpsBar({feeds: []}),
         el("div", "ops-err", [
           el("p", "ops-err-code", "SA-OPS-01 · Could not read ESXi / VMware inventory"),
-          el("p", "ops-err-cause", "Cause: " + (e && e.message ? e.message : "portal API unavailable"))
+          el("p", "ops-err-cause", "Cause: " + (e && e.message ? e.message : "portal API unavailable") + " See docs/SITE_PORTAL.md#sa-ops-01")
         ])
       );
     }

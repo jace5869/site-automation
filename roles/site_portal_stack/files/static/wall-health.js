@@ -322,35 +322,39 @@
 
     var acts = h("div", "wh-drw-acts");
     var msg = h("span", "wh-msg");
+    var drwBar = null;
     if (teamsText) {
       var pcDrw = portalCopy();
-      if (pcDrw && pcDrw.openTeamsShareModal) {
-        var stBtn = h("button", "wh-btn pri sa-teams-btn", ["Share to Teams"], {type: "button"});
-        stBtn.addEventListener("click", function () {
-          var cx = healthCopyCtx(doc);
-          var srvs = k === "cond" ? [condToServer(it)] : [{
-            host: it.name || it.dst || "Health check",
-            ip: it.ip || "", sev: k === "node" ? String(it.status || "unknown") : String(it.status || "warning"),
-            statusLabel: sevWord(it.status || it.sev || "warning"),
-            worst: teamsText.split("\n")[0], summary: teamsText, findings: [], totalFindings: 1, cappedCount: 0
-          }];
-          pcDrw.openTeamsShareModal({
-            title: k === "cond" ? (it.obj + " · " + it.title) : (it.name || it.dst || "Network & AD health"),
-            area: "Network & AD health", when: cx.dateTime, url: cx.url,
-            servers: srvs, ctx: cx, filename: "health-teams-card.png"
-          });
+      if (pcDrw) {
+        drwBar = pcDrw.createFeedbackBar ? pcDrw.createFeedbackBar() : h("div", "copy-bar", [], {hidden: true});
+        var stBtn = (pcDrw.createShareControl || pcDrw.createSplitControl)({
+          cls: "pri sa-teams-btn", scope: "drawer",
+          title: "Share picture card and text to Teams",
+          onShare: function (btn, finish) {
+            var cx = healthCopyCtx(doc);
+            var srvs = k === "cond" ? [condToServer(it)] : [{
+              host: it.name || it.dst || "Health check",
+              ip: it.ip || "", sev: k === "node" ? String(it.status || "unknown") : String(it.status || "warning"),
+              statusLabel: sevWord(it.status || it.sev || "warning"),
+              worst: teamsText.split("\n")[0], summary: teamsText, findings: [], totalFindings: 1, cappedCount: 0
+            }];
+            var fmt = pcDrw.formatAllShown(srvs, cx), pic = pcDrw.drawAllShownCard(srvs, cx);
+            return (pcDrw.shareToTeams || pcDrw.copyBothRich)({
+              plain: fmt.plain || teamsText, html: fmt.html, canvas: pic.canvas, dataUrl: pic.dataUrl, width: 700,
+              alt: (it.obj || it.name || "Network & AD health") + " Teams card", filename: "health-teams-card.png",
+              button: btn, focusEl: btn, bar: drwBar, onDone: finish
+            });
+          }
         });
         acts.appendChild(stBtn);
       }
-      var cp = h("button", "wh-btn", ["Copy Teams summary"], {type: "button"});
-      cp.addEventListener("click", function () { copyText(teamsText, msg); });
-      acts.appendChild(cp);
     }
     var cl = h("button", "wh-btn", ["Close"], {type: "button"});
     cl.addEventListener("click", closeDrawer);
     acts.appendChild(cl);
     acts.appendChild(msg);
     drw.appendChild(acts);
+    if (drwBar) drw.appendChild(drwBar);
     back.appendChild(drw);
   }
 
@@ -414,19 +418,17 @@
     var cb = pc.createSelBox ? pc.createSelBox(c.obj || "condition") : h("input", "srv-sel-cb", [], {type: "checkbox", "aria-label": "Select " + (c.obj || "condition")});
     cb.checked = !!ST.sel[key];
     cb.setAttribute("data-sel-key", key);
-    var sp = pc.createSplitControl({
-      cls: "sm wh-row-copy", scope: "server", baseLabel: "Copy",
-      title: "Copy " + (c.obj || "item") + " status and findings (text + picture)",
-      ariaLabel: "Copy " + (c.obj || "item"), toggleLabel: "Copy options for " + (c.obj || "item"),
-      menuTitle: String(c.obj || "Host").split(".")[0], menuTag: "Server row",
-      subtitles: {both: "Text + inline PNG", text: "Status + findings", picture: "PNG server card"},
-      onCopy: function (mode, btn, finish) {
+    var sp = (pc.createShareControl || pc.createSplitControl)({
+      cls: "sm wh-row-copy", scope: "server",
+      title: "Share " + (c.obj || "item") + " status and findings to Teams (picture card + text)",
+      ariaLabel: "Share " + (c.obj || "item") + " to Teams",
+      onShare: function (btn, finish) {
         var srv = condToServer(c), cx = healthCopyCtx(doc);
-        var fmt = pc.formatOneServer(srv, cx), pic = mode === "text" ? {dataUrl: ""} : pc.drawOneServerCard(srv, cx);
-        return pc.copyMode(mode, {
-          plain: fmt.plain, html: fmt.html, dataUrl: pic.dataUrl, width: 700, alt: srv.host + " status card", filename: (c.obj || "health") + ".png", focusEl: btn, bar: bar,
-          onState: function (st, lab, msg) { pc.setFeedback(btn, bar, st, lab, msg); },
-          onDone: finish
+        var fmt = pc.formatOneServer(srv, cx), pic = pc.drawOneServerCard(srv, cx);
+        return (pc.shareToTeams || pc.copyBothRich)({
+          plain: fmt.plain, html: fmt.html, canvas: pic.canvas, dataUrl: pic.dataUrl, width: 700,
+          alt: srv.host + " status card", filename: (c.obj || "health") + ".png",
+          button: btn, focusEl: btn, bar: bar, onDone: finish
         });
       }
     });
@@ -639,39 +641,24 @@
       }
     };
     if (pc) {
-      copyAllBtn = pc.createSplitControl({
-        cls: "pri wh-copy-all", scope: "all", baseLabel: "Copy all shown", withCount: true, count: shown.length,
-        title: "Copy every condition currently shown after filters (text + picture)",
-        ariaLabel: "Copy all shown conditions", toggleLabel: "Copy all shown or selected options",
-        menuTitle: "Copy all shown", menuTag: shown.length + " row" + (shown.length === 1 ? "" : "s"),
-        subtitles: {both: "Text summary + PNG", text: "Plain + HTML summary", picture: "PNG summary card"},
+      copyAllBtn = (pc.createShareControl || pc.createSplitControl)({
+        cls: "pri wh-copy-all", scope: "all", withCount: true, count: shown.length,
+        title: "Share shown or selected conditions to Teams (picture card + text)",
+        ariaLabel: "Share Network & AD health to Teams",
         isEmpty: function () { return !(selectedConds().length || shown.length); },
-        onCopy: function (mode, btn, finish) {
+        onShare: function (btn, finish) {
           var list = selectedConds();
           if (!list.length) list = shown;
           if (!list.length) { finish(); return Promise.resolve(); }
           var srvs = list.map(condToServer), cx = healthCopyCtx(doc);
-          var fmt = pc.formatAllShown(srvs, cx), pic = mode === "text" ? {dataUrl: ""} : pc.drawAllShownCard(srvs, cx);
-          return pc.copyMode(mode, {
-            plain: fmt.plain, html: fmt.html, dataUrl: pic.dataUrl, width: 700, alt: "Network & AD health summary card", filename: "health-summary.png", focusEl: btn, bar: copyBar,
-            onState: function (st, lab, msg) { pc.setFeedback(btn, copyBar, st, lab, msg); },
-            onDone: finish
+          var fmt = pc.formatAllShown(srvs, cx), pic = pc.drawAllShownCard(srvs, cx);
+          return (pc.shareToTeams || pc.copyBothRich)({
+            plain: fmt.plain, html: fmt.html, canvas: pic.canvas, dataUrl: pic.dataUrl, width: 700,
+            alt: "Network & AD health summary card", filename: "health-summary.png",
+            button: btn, focusEl: btn, bar: copyBar, onDone: finish
           });
         }
       });
-      var shareBtn = null;
-      if (pc.openTeamsShareModal) {
-        shareBtn = h("button", "btn sm sa-teams-btn", ["Share to Teams"], {type: "button", title: "Open Teams share card (text + PNG) for Network & AD health"});
-        shareBtn.addEventListener("click", function () {
-          var list = selectedConds();
-          if (!list.length) list = shown;
-          var srvs = list.map(condToServer), cx = healthCopyCtx(doc);
-          pc.openTeamsShareModal({
-            title: "Network & AD health", area: "Network & AD health", when: cx.dateTime, url: cx.url,
-            servers: srvs, ctx: cx, filename: "health-teams-card.png"
-          });
-        });
-      }
       if (selClr) {
         selClr.addEventListener("click", function () {
           ST.sel = Object.create(null);
@@ -680,7 +667,7 @@
           selCtx.sync();
         });
       }
-      var selBar = h("div", "wh-sel-bar", [copyAllBtn, shareBtn, selCnt, selClr, selCue].filter(Boolean));
+      var selBar = h("div", "wh-sel-bar", [copyAllBtn, selCnt, selClr, selCue].filter(Boolean));
       flt.appendChild(selBar);
       selCtx.sync();
     }

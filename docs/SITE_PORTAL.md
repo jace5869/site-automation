@@ -49,7 +49,7 @@ Every person needs a verified card. Each role accepts exact card CNs and members
 | View | `portal_viewers`, `portal_view_groups` | Open portal pages and APIs, including reports and the wall in kiosk mode. Individual job visibility still applies. |
 | Run | `portal_runners`, `portal_run_groups` | View the portal and run every action that has no `who` list of its own. An action with a `who` list runs only for those people and the template’s own run groups - the general run lists never override it. |
 | Approve | `portal_approvers`, `portal_approve_groups` | View the portal and approve or deny eligible workflows. A workflow can also grant approval through its own AD groups. |
-| Admin | `portal_admins`, `portal_admin_groups` | View the portal and manage template access. With both lists empty, nobody may open the Admin page. |
+| Admin | `portal_admins`, `portal_admin_groups` | View the portal and open the Admin page (`/portal/admin`) to manage template access. Does **not** grant run access (run requires `portal_runners`, `portal_run_groups`, or template run access). With both lists empty, nobody may open the Admin page. |
 
 With both view lists empty, any verified card may view the portal. Set either list to restrict entry to people
 with view, run, approve or admin access, including members of a template’s own groups. With both run lists empty,
@@ -690,7 +690,7 @@ the check's plan (*What it will change*, below) and the report the steps before 
 
 ### Access from AD groups (1.120.0)
 
-AD groups and card names can grant view, run, approve and admin access. Each person still needs a verified card.
+AD groups and card names can grant view, run, approve and admin access separately (admin grants the Admin page and view access only, not permission to run actions). Each person still needs a verified card.
 
 ```yaml
 portal_approve_groups: [AAP-Approvers]           # a group's name (cn or sAMAccountName) or its DN
@@ -1161,7 +1161,7 @@ The **wall** (`/portal/wall`; its tab is named by `portal_wall_title`, by defaul
 Stage 1 has **VMware** (live) and **Storage** (NetApp); VDI, Active Directory, Outages & problems and Network show as
 grey tiles "Not on the wall yet".
 
-- **Six styles of one model:** Lights (one big light per area), **Cockpit** (gauges, counters, the Now strip), Map (the
+- **Five styles of one model:** Lights (one big light per area), **Cockpit** (gauges, counters, the Now strip), Map (the
   sites, the last 4 hours, the Now list) and, since 1.135.0, room-screen views - **Strata** and **Metro** (1.145.0 removed Relay).
   All wall views follow the active **Look** and Auto/Light/Dark choice in the portal bar (`portal-look` / `site-report-theme`);
   the View switcher selects layout only (`lights` | `cockpit` | `map` | `strata` | `metro`, default `portal_wall_style`).
@@ -1200,33 +1200,25 @@ Each is drawn on a 1920 x 1080 board that fills the screen - 720p,
   its worst items (*Tiles turn over every 8 s*; with reduced motion, hovering turns it). The **Now** list has
   **Share to Teams** on each condition; *Last 4 hours* counts what opened and cleared; a capacity strip at the bottom.
 
-In all three: an area not on the wall yet (VDI, Active Directory, Outages & problems, Network) is a grey tile "Not on the wall yet" - never made-up data; LATE and NOT CURRENT are grey, never green. Every limit chart has its warning and
+In both: an area not on the wall yet (VDI, Active Directory, Outages & problems, Network) is a grey tile "Not on the wall yet" - never made-up data; LATE and NOT CURRENT are grey, never green. Every limit chart has its warning and
 critical bands, labelled dashed limit lines and one sentence, for example *91% · 6 pts over warn 85 · crit at 97*. With
 `?area=storage` or `?area=vmware` the board keeps every tile, and its banner, events, spotlight and capacity rows are that
 area's.
 
-### Share to Teams (1.135.0)
+### Share to Teams (1.135.0; unified 1.145.0)
 
-Every condition's detail card, in every style, has **Share to Teams…**:
+Every shareable surface across the portal, Operations pages, ANCC wall, and web reports uses one **`Share to Teams`** control that writes the picture card (`image/png`) and formatted message (`text/html` + `text/plain`) together on the clipboard (command/code blocks keep a plain **`Copy`** of the raw command only):
 
-- **Copy text** puts the message on the clipboard formatted (the word in its colour, bold, the link back to the wall)
-  and as plain text: severity, area, what, since when, the value against its limits, the source and its age, where to
-  check, the wall's link.
-- **Copy picture** puts a PNG alert card on the clipboard, drawn from the wall's data (not a screen grab): the severity,
-  the object, the value against its warn / crit bar, the last hour when the wall has it (sustained high), the source and
-  its age, where to check.
-- **Copy both** puts the text and the picture on together (Teams may paste only one of them - then **Copy picture** and
-  paste again); **Save picture** downloads the PNG when the browser keeps pictures off the clipboard. Each says what happened ("Text copied - in Teams press Ctrl+V", or what to do when the
-  browser blocked it).
+- **`Share to Teams`** shows four states (*Copying…*, *Copied* only after the clipboard write resolves, *Text only* with why, *Copy failed* with why) and automatically offers **Save picture** + **Select text** on failure or over plain HTTP / browsers without `ClipboardItem`.
 
 In Teams: click the chat box, then Ctrl+V. The clipboard needs the portal's HTTPS address (it has one).
 
 Shared from a condition that has cleared, the text and picture say *CLEARED* and when it was open; shared from one that is
 no longer in the latest read, they say when it was last seen.
 
-Since 1.140.0, every portal server list (Ops monitor *Not up* and full list modal, Network & AD health wall, Active Directory domain controller status table, and VMware cluster ESXi hosts) also includes per-row checkboxes (**Space** to toggle, **Shift+click** for a range), a live **`n selected`** count, **Clear**, visible keyboard/click cues, a per-server **Copy ▾** control (**Copy both** / **Copy text** / **Copy picture**), and a **Copy selected** / **Copy all shown** control (copying ticked rows when selected, or all shown rows when nothing is ticked) as rich HTML + plain text and a ~700 px Teams picture card (command copy blocks stay raw command text only).
+Since 1.140.0, every portal server list (Ops monitor *Not up* and full list modal, Network & AD health wall, Active Directory domain controller status table, and VMware cluster ESXi hosts) also includes per-row checkboxes (**Space** to toggle, **Shift+click** for a range), a live **`n selected`** count, **Clear**, visible keyboard/click cues, a per-row **`Share to Teams`** control, and a toolbar **`Share to Teams`** control with count pill (sharing ticked rows when selected, or all shown rows when nothing is ticked) as rich HTML + plain text and a ~700 px PNG Teams picture card.
 
-Since 1.141.0, the ops wall adds two report-card Teams shares using the same dark card style and four-state **Copy ▾** helper (*Copying…*, *Copied*, *Text only* with why, *Copy failed* with why, plus *Save picture* and *Preview card*):
+Since 1.141.0, the ops wall adds two report-card Teams shares using the same dark card style and unified **`Share to Teams`** control:
 
 - **ESXi host unexpected outage card** (on the VMware area and `?open=card:esxi`): lists down ESXi hosts from the live vCenter collector, automatically excluding maintenance mode, quarantine, standby, recent vCenter reboot/shutdown/maintenance tasks (within `portal_wall_planned_reboot_minutes`), and host globs in `portal_wall_planned_reboot`. Each down host nests its affected VMs (**VM | Service | Powered state | HA restarted elsewhere?**), ordered worst first with total and per-host counts, and `Wall: <url>` last. Missing or stale vCenter fields stay grey **not read**, never green.
 - **Capacity card** (on the Storage area and `?open=card:capacity`): lists full VMware datastores (`DS`, using `portal_wall_datastore_warn` / `_crit`) and NetApp ONTAP volumes (`VOL`, using `portal_wall_volume_warn` / `_crit`) from live vCenter and ONTAP reads — **Name | Where | Used %** (with configured warning/critical limit ticks drawn on each bar) **| Free | Days to full** (computed from persisted live capacity trend samples over `portal_wall_capacity_trend_days`, or *no trend*). Ordered fullest first with header `<site> · <time> · n over critical, n over warning`, link last, readable with 40 rows at 2× HiDPI PNG, and grey **not read** whenever a source or field is missing or stale.
@@ -1236,7 +1228,7 @@ Since 1.141.0, the ops wall adds two report-card Teams shares using the same dar
 **On by default since 1.140.0.** Run **Site portal - deploy** with the **SolarWinds (read-only)** credential attached (the same credential the live Network map uses). Set `portal_wall_monitor: false` to hide the Ops monitor area and deploy without the monitor files or SolarWinds requirement.
 
 A wall area (`?area=monitor`, in the area menu and in *rotate areas*) with **every node SolarWinds watches as one square**,
-up or down, grouped by service, and what vCenter says of the same VM. It is in every style - Strata, Relay and Metro draw
+up or down, grouped by service, and what vCenter says of the same VM. It is in every style - Strata and Metro draw
 it in their own colours and type, Lights / Cockpit / Map in the page's - on a board that fills the screen like the room's
 styles (720p to 4K, kiosk too). The earlier link `?area=fleet` also opens Ops monitor.
 
@@ -1249,7 +1241,7 @@ styles (720p to 4K, kiosk too). The earlier link `?area=fleet` also opens Ops mo
   The squares shrink to fit (3,000 nodes fit at 1080p). Hover for the name, click for the node's card, **Ctrl** or
   **Shift + click** to select several, click a group's name for the Spotlight.
 - **Not up · worst first** - down then warning, the longest first, each with its service, IP, why and since when; tick the
-  boxes, or **Select all down**, then **Share selected to Teams**. *+N more · open the full list* lists them all.
+  boxes, or **Select all down**, then **`Share to Teams`**. *+N more · open the full list* lists them all.
 - **SolarWinds vs vCenter** lists VMs seen only in vCenter and SolarWinds VMs without an inventory match
   (identified by Vendor or MachineType using `portal_wall_monitor_vm_match`). Click a count to see its list.
 - **Spotlight** - one group at a time, problems first, every 20 s (a bar fills, *next in 14 s*; ◀ ▶ or the arrow keys step
@@ -1405,7 +1397,7 @@ Use `portal_site_map_coords` when a site's pin on `/portal/sitemap` is in the wr
    ```
 
    For example: screen 1 the overview (`?style=strata&kiosk=1`), screen 2 Storage only
-   (`?style=relay&area=storage&kiosk=1`), screen 3 the Map (`?style=map&kiosk=1`), or one screen that cycles
+   (`?style=cockpit&area=storage&kiosk=1`), screen 3 the Map (`?style=map&kiosk=1`), or one screen that cycles
    (`?style=metro&kiosk=1&rotate=areas&every=60`).
 3. **Your logo and name:** `portal_logo_src` (kept in your own site files, never in the repository),
    `portal_wall_title` (for example "Ops center") and `portal_wall_enclave`; `portal_wall_style` is the style when an
@@ -1418,7 +1410,7 @@ Use `portal_site_map_coords` when a site's pin on `/portal/sitemap` is in the wr
 
 ### The preview banner (portal_wall_preview)
 
-While `portal_wall_preview` is `true` (the default), every wall style - Lights, Cockpit, Map, Strata, Relay, Metro, and the kiosk / full screen -
+While `portal_wall_preview` is `true` (the default), every wall style - Lights, Cockpit, Map, Strata, Metro, and the kiosk / full screen -
 shows a thin amber banner that cannot be closed: *"Preview - a light may show OK when data is missing or late. Check
 vCenter / NetApp before acting."* The wall is built never to show green on missing, old or failed data, but until your teams
 have used it for a while, treat a green light as a hint, not a proof. Set `portal_wall_preview: false` and run the portal's
@@ -2170,7 +2162,7 @@ and [VARIABLES_REFERENCE.md](VARIABLES_REFERENCE.md). The ones you are likely to
 | `portal_access_contact` | `""` | contact to ask for view access |
 | `portal_runners`, `portal_run_groups` | `[]` | card CNs and AD groups allowed to run actions. Both run lists empty allows anyone with view access, subject to the action's own `who`. |
 | `portal_approvers`, `portal_approve_groups` | `[]` | card CNs and AD groups allowed to approve or deny eligible workflows. |
-| `portal_admins`, `portal_admin_groups` | `[]` | card CNs and AD groups allowed to manage template access. Both empty: nobody may open the Admin page. |
+| `portal_admins`, `portal_admin_groups` | `[]` | card CNs and AD groups allowed to open the Admin page and view only (does not grant run access; use `portal_runners` / `portal_run_groups`). Both empty: nobody may open the Admin page. |
 | `portal_actions` | `{}` | the actions; `{}` = the role's `files/actions.yml` |
 | `portal_actions_extra`, `portal_actions_off` | `{}`, `[]` | your own actions, and built-in ones to hide (*Adding your own action*) |
 | `portal_finding_days`, `portal_finding_jobs`, `portal_pick_max_launches`, `portal_pick_max_hosts` | 7, 5, 10, 50 | *Pick a host, then a finding* |
@@ -2447,7 +2439,7 @@ redacted `Cause:` line and `FULL LOG:` path.
 In 1.144.0, the portal top bar consolidates ops and infrastructure pages under two remembered dropdown tabs (alongside `Actions`, `Jobs`, `Reports`, `Approvals`, `My access`, and `Admin`):
 
 1. **ANCC (`portal_wall_title`)**: remembers your last view (`sa.ancc.view` or `portal_wall_view`, default `lights`) across all eight views: **Lights** (live `Service × Site` status-light matrix + overview tiles), **Cockpit** (auto-rotates through active views with progress bar, next-view label, pause on click/hover, manual pick, and `portal_wall_cockpit_seconds` interval 5–300 s, default `20`), **Ops monitor**, **Network & AD health**, **Site map**, **Network map**, **VMware / ESXi**, and **Capacity**. Old `/portal/wall`, `/portal/wall/map`, `/portal/sitemap`, `/portal/netmap`, `/portal/netapp`, `/portal/ad` URLs and new `/portal/ancc` / `/portal/operations` redirects all work cleanly. Every ANCC view shows a persistent red **`Report nodes down (n)`** button in the top-right corner when `>= 1` node is down, opening the combined 1.140.0 down-nodes + ESXi affected VMs Teams card with one click.
-2. **Operations (`portal_operations: true`)**: remembers your last Operations page across **NetApp** (`/portal/netapp`, adding a `Used by` datastore + protocol column and row checkboxes / `Copy selected` / `Copy all shown`), **ESXi / VMware** (`/portal/esxi`, report-by-server hosts -> `▸ N datastores` -> `▸ N VMs` with `Backed by` and **`Expand…`** for matched backing volumes/LUNs), and **Active Directory** (`/portal/ad`). From 1.145.0, **Active Directory**, **NetApp**, **ESXi / VMware**, and **Network & AD health** also include **Share to Teams** (same picture + text card as the wall) and automatic **Save picture** / **Select text** copy fallbacks when clipboard access is denied, missing `ClipboardItem`, or over plain HTTP.
+2. **Operations (`portal_operations: true`)**: remembers your last Operations page across **NetApp** (`/portal/netapp`, adding a `Used by` datastore + protocol column and row checkboxes / toolbar **`Share to Teams`**), **ESXi / VMware** (`/portal/esxi`, report-by-server hosts -> `▸ N datastores` -> `▸ N VMs` with `Backed by` and **`Expand…`** for matched backing volumes/LUNs), and **Active Directory** (`/portal/ad`). Every Operations page and Network & AD health uses the unified **`Share to Teams`** control (picture card + text together) with automatic **Save picture** / **Select text** copy fallbacks when clipboard access is denied, missing `ClipboardItem`, or over plain HTTP.
    - **Matching rules:** NFS matches datastore `remoteHost` / `remoteHostNames` + `remotePath` against ONTAP SVM data LIF IP + volume `nas.path`; VMFS matches extent `naa.600a0980...` against ONTAP LUN `serial_number`; unmatched datastores stay grey **`not matched`** with a short reason.
    - **Expand…** on both NetApp and ESXi opens `NetApp - expand a volume` (`playbooks/ontap_volume_expand.yml`) with `choice` and **Job type Check** preselected (greyed with reason when unmatched, aggregate exceeds `portal_wall_aggr_crit`, or user lacks run/approve role). Missing or stale feeds always render grey **`not read`**, never green.
 
@@ -2459,12 +2451,21 @@ In 1.144.0, the portal top bar consolidates ops and infrastructure pages under t
 
 ### Coded ANCC & Operations errors
 
-- **`SA-ANCC-01`** — ANCC view unavailable. **Cause:** View feature disabled (e.g., `portal_wall_monitor`, `portal_wall_health`, or `portal_site_map` is off) or collector waiting.
-- **`SA-ANCC-02`** — Network map unavailable. **Cause:** `portal_netmap` is false or SolarWinds SWIS credentials/URL missing.
-- **`SA-OPS-01`** — vCenter inventory not read. **Cause:** No `VMware vCenter` credential configured or vCenter collector offline/stale.
-- **`SA-OPS-02`** — Live ONTAP storage not read. **Cause:** No `NetApp ONTAP` credential / `portal_wall_ontap_clusters` configured or ONTAP poll failed.
-- **`SA-OPS-03`** — Volume expansion blocked (`Expand…` greyed). **Cause:** Aggregate over limit, volume not matched, or missing `Execute` role on `NetApp - expand a volume`.
-- **`SA-OPS-04`** — Report database run not loaded. **Cause:** Waiting for `NetApp - refresh volume list` run or `Report database` credential missing.
+### SA-ANCC-01
+**Cause:** An ANCC view feature is disabled (e.g., `portal_wall_monitor`, `portal_wall_health`, or `portal_site_map` is `false`) or the wall collector is waiting.  
+**Fix:** Enable the view setting in `playbooks/group_vars/all.yml`, attach the required credential, and re-run **Site portal - deploy**.
+
+### SA-ANCC-02
+**Cause:** The Network map is disabled (`portal_netmap: false`) or SolarWinds SWIS credentials/URL are missing.  
+**Fix:** Set `portal_netmap: true`, attach the **SolarWinds (read-only)** credential to **Site portal - deploy**, and redeploy.
+
+### SA-OPS-01
+**Cause:** No `VMware vCenter` credential is configured or the vCenter live collector feed is missing/stale.  
+**Fix:** Attach the **VMware vCenter** credential to **Site portal - deploy**, check vCenter connectivity and TLS trust, and wait for the next poll.
+
+### SA-OPS-02
+**Cause:** No `NetApp ONTAP` credential or `portal_wall_ontap_clusters` is configured, or the live ONTAP poll failed.  
+**Fix:** Configure `portal_wall_ontap_clusters`, attach the **NetApp ONTAP** credential to **Site portal - deploy**, and check ONTAP API reachability.
 
 ## Taking it out
 

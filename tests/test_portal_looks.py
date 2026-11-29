@@ -228,8 +228,9 @@ class LookFiles(unittest.TestCase):
                     "Click: on stage", "problems first", "Tiles turn over every", "Share to Teams", "click a row for its detail card", "live · read "):
             self.assertIn(cue, js, cue)
         share = read(STATIC, "wall-share.js")
-        for b in ('"Copy text"', '"Copy picture"', '"Copy both"', '"Save picture"'):
-            self.assertIn(b, share)
+        self.assertIn("Share to Teams", share)
+        for removed in ('"Copy text"', '"Copy picture"', '"Copy both"'):
+            self.assertNotIn(removed, share)
 
 
 def answer(now, vc_age=20, ontap_age=20, conds=None, complete=True):
