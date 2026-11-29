@@ -1286,39 +1286,60 @@ class ProbeAfterAndAuditorWarningTests(unittest.TestCase):
         os.makedirs(stub_dir, exist_ok=True)
         # Stub site_ldap with a subtree-scoped fake directory: group in OU=Groups, users in OU=Standard & OU=Admins
         stub_site_ldap = """
+import fnmatch, re
 ldap3 = True
 class _E(object):
-    def __init__(self, dn, sam=''):
+    def __init__(self, dn, sam='', upn='', uac=512):
         self.distinguishedName = dn
         self.entry_dn = dn
         self.sAMAccountName = sam
+        self.userPrincipalName = upn
+        self.userAccountControl = uac
 
 class _Conn(object):
     def __init__(self):
         self.entries = []
+        self.result = {'result': 0, 'description': 'success', 'message': ''}
+        self.response = []
         self.users = [
             ('CN=Standard User,OU=Standard,DC=corp,DC=example,DC=mil', '1111111111@mil', '1111111111.civ'),
             ('CN=Admin User,OU=Admins,DC=corp,DC=example,DC=mil', '2222222222@mil', '2222222222.ctr'),
             ('CN=Dup User,OU=Other,DC=corp,DC=example,DC=mil', '1111111111@mil', '1111111111.ctr'),
+            ('CN=Piv Exact,OU=Standard,DC=corp,DC=example,DC=mil', '3333333333123456@mil', 'pivuser'),
+            ('CN=Piv Near,OU=Admins,DC=corp,DC=example,DC=mil', '3333333333.adm@mil', 'pivuser.adm'),
+            ('CN=Sole Near,OU=Standard,DC=corp,DC=example,DC=mil', '4444444444123@mil', 'solenear'),
         ]
         self.grp = 'CN=SITEA-Approvers,OU=Groups,DC=corp,DC=example,DC=mil'
 
     def search(self, sb, flt, search_scope='SUBTREE', attributes=None):
         sbl = str(sb or '').lower()
+        self.entries = []
+        self.response = []
+        self.result = {'result': 0, 'description': 'success', 'message': ''}
         if search_scope == 'BASE' and flt == '(objectClass=*)':
-            ok = sbl in ('ou=standard,dc=corp,dc=example,dc=mil', 'ou=admins,dc=corp,dc=example,dc=mil', 'ou=groups,dc=corp,dc=example,dc=mil', 'dc=corp,dc=example,dc=mil')
+            ok = sbl in ('ou=standard,dc=corp,dc=example,dc=mil', 'ou=admins,dc=corp,dc=example,dc=mil', 'ou=failcard,dc=corp,dc=example,dc=mil', 'ou=groups,dc=corp,dc=example,dc=mil', 'dc=corp,dc=example,dc=mil')
             self.entries = [_E(sb)] if ok else []
+            if not ok:
+                self.result = {'result': 32, 'description': 'noSuchObject', 'message': 'not found'}
             return ok
         if '(objectClass=group)' in flt:
             self.entries = [_E(self.grp)] if self.grp.lower().endswith(sbl) else []
             return True
         if 'memberOf:' in flt:
-            self.entries = [_E(dn, sam) for dn, _upn, sam in self.users if dn.lower().endswith(sbl)]
+            self.entries = [_E(dn, sam, upn) for dn, upn, sam in self.users[:3] if dn.lower().endswith(sbl)]
             return True
         if 'objectCategory=person' in flt and '(|' in flt:
-            self.entries = [_E(dn, sam) for dn, upn, sam in self.users if dn.lower().endswith(sbl) and '1111111111' in flt and '1111111111' in upn]
+            if sbl == 'ou=failcard,dc=corp,dc=example,dc=mil':
+                self.result = {'result': 50, 'description': 'insufficientAccessRights', 'message': 'Access denied on FailCard'}
+                return False
+            terms = re.findall(r'\\((\\w+)=([^()]*)\\)', flt.split('(|', 1)[1])
+            for dn, upn, sam in self.users:
+                if not dn.lower().endswith(sbl):
+                    continue
+                vals = {'userPrincipalName': upn, 'sAMAccountName': sam}
+                if any(fnmatch.fnmatchcase(vals.get(attr, '').lower(), pat.lower()) for attr, pat in terms):
+                    self.entries.append(_E(dn, sam, upn))
             return True
-        self.entries = []
         return True
 
     def unbind(self):
@@ -1413,6 +1434,60 @@ def short_err(e):
             )
             self.assertEqual(early.returncode, 0, early.stderr)
             self.assertEqual(json.loads(early.stdout.strip())["servers"], [])
+
+            # 4. P2 #1 (container probe): {digits6} wildcard near-match alongside exact match PASSES (not duplicate)
+            digits6_rules = [{"attribute": "userPrincipalName", "match": "{edipi}{digits6}@mil"}]
+            res_near_ok = ldapc._probe_via_container({
+                "groups": ["SITEA-Approvers"],
+                "servers": [{"fqdn": "dc01.corp.example.mil"}],
+                "domain": "corp.example.mil",
+                "group_base": ou_grp,
+                "user_base": [ou_std, ou_adm],
+                "card_test_cn": "PIV.EXACT.A.3333333333",
+                "card_matches": digits6_rules,
+                "user": "svc", "password": "pw",
+                "app_container": "site-portal-app",
+            })
+            self.assertIsNotNone(res_near_ok)
+            self.assertEqual(res_near_ok["status"], "pass", res_near_ok)
+            self.assertEqual(res_near_ok["card_tested"]["dns"], ["CN=Piv Exact,OU=Standard,DC=corp,DC=example,DC=mil"])
+
+            # 5. P2 #1 (container probe): {digits6} wildcard near-match as SOLE hit FAILS (never passes)
+            res_near_sole = ldapc._probe_via_container({
+                "groups": ["SITEA-Approvers"],
+                "servers": [{"fqdn": "dc01.corp.example.mil"}],
+                "domain": "corp.example.mil",
+                "group_base": ou_grp,
+                "user_base": [ou_std, ou_adm],
+                "card_test_cn": "NEAR.SOLE.B.4444444444",
+                "card_matches": digits6_rules,
+                "user": "svc", "password": "pw",
+                "app_container": "site-portal-app",
+            })
+            self.assertIsNotNone(res_near_sole)
+            self.assertEqual(res_near_sole["status"], "fail", res_near_sole)
+            self.assertIn("not found", res_near_sole["cause"])
+            self.assertEqual(res_near_sole["card_tested"]["dns"], [])
+
+            # 6. P2 #2 (container probe): failed subtree search in second base FAILS with cause (never empty)
+            ou_fail = "OU=FailCard,DC=corp,DC=example,DC=mil"
+            res_sub_fail = ldapc._probe_via_container({
+                "groups": ["SITEA-Approvers"],
+                "servers": [{"fqdn": "dc01.corp.example.mil"}],
+                "domain": "corp.example.mil",
+                "group_base": ou_grp,
+                "user_base": [ou_std, ou_fail],
+                "card_test_cn": "PIV.EXACT.A.3333333333",
+                "card_matches": digits6_rules,
+                "user": "svc", "password": "pw",
+                "app_container": "site-portal-app",
+            })
+            self.assertIsNotNone(res_sub_fail)
+            self.assertEqual(res_sub_fail["status"], "fail", res_sub_fail)
+            self.assertTrue(res_sub_fail["blocking"])
+            self.assertIn("subtree search failed", res_sub_fail["cause"])
+            self.assertIn(ou_fail, res_sub_fail["cause"])
+            self.assertIn("insufficientAccessRights", res_sub_fail["cause"])
         finally:
             ldapc._run_cmd = orig_run_cmd
 

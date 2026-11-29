@@ -282,6 +282,17 @@ def _ber_encode_filter(flt):
         attr, val = s.split("=", 1)
         if val == "*":
             return _ber_str(attr.strip(), tag=0x87)
+        if "*" in val:
+            parts = val.split("*")
+            subs = []
+            if parts[0]:
+                subs.append(_ber_str(_unescape_ldap_assert(parts[0]), tag=0x80))
+            for mid in parts[1:-1]:
+                if mid:
+                    subs.append(_ber_str(_unescape_ldap_assert(mid), tag=0x81))
+            if parts[-1]:
+                subs.append(_ber_str(_unescape_ldap_assert(parts[-1]), tag=0x82))
+            return _ber_tlv(0xA4, _ber_str(attr.strip()) + _ber_seq(subs))
         return _ber_tlv(0xA3, _ber_str(attr.strip()) + _ber_str(_unescape_ldap_assert(val)))
     return _ber_str("objectClass", tag=0x87)
 
@@ -312,6 +323,7 @@ class _StdlibLdapConn(object):
         self._sock = sock
         self._msg_id = 1
         self.entries = []
+        self.response = []
         self.result = {}
 
     def _next_id(self):
@@ -344,6 +356,7 @@ class _StdlibLdapConn(object):
 
     def search(self, search_base, search_filter, search_scope="SUBTREE", attributes=None):
         self.entries = []
+        self.response = []
         sc_map = {"BASE": 0, "SINGLE": 1, "LEVEL": 1, "ONELEVEL": 1, "SUBTREE": 2, "SUB": 2}
         sc = sc_map.get(str(search_scope or "SUBTREE").upper(), 2)
         attr_list = _ber_seq([_ber_str(a) for a in (attributes or [])])
@@ -373,6 +386,10 @@ class _StdlibLdapConn(object):
                             avals = [v.decode("utf-8", "replace") for _t, v in _ber_decode_children(pair[1][1])]
                             attrs[aname] = avals
                 self.entries.append(_StdlibEntry(dn, attrs))
+                self.response.append({"type": "searchResEntry", "dn": dn, "attributes": attrs})
+            elif op_tag == 0x73:  # SearchResultReference
+                uris = [v.decode("utf-8", "replace") for _t, v in _ber_decode_children(op_val)]
+                self.response.append({"type": "searchResRef", "uri": uris})
             elif op_tag == 0x65:  # SearchResultDone
                 done_code, _, done_diag = _parse_ldap_result(op_val)
         self.result = {"result": done_code, "message": done_diag}
@@ -456,6 +473,65 @@ def _stdlib_connect(fqdn, address, port, how, user="", password="", timeout=5, v
         return None, None, " ".join(str(e).splitlines()).strip()[:200] or e.__class__.__name__
 
 
+def _entry_attr_values(e, attr):
+    """Extract non-empty attribute values from an ldap3 Entry, _StdlibEntry, dict, or mock object."""
+    def _norm(v):
+        vals = v if isinstance(v, (list, tuple)) else [v]
+        return [x for x in vals if x not in (None, "", b"")]
+
+    if isinstance(e, dict):
+        src = e.get("attributes") if isinstance(e.get("attributes"), dict) else e
+        for k, v in src.items():
+            if str(k).lower() == attr.lower():
+                return _norm(v)
+        return []
+    as_dict = getattr(e, "entry_attributes_as_dict", None)
+    if isinstance(as_dict, dict):
+        for k, v in as_dict.items():
+            if str(k).lower() == attr.lower():
+                return _norm(v)
+        return []
+    raw_attrs = getattr(e, "_attrs", None)
+    if isinstance(raw_attrs, dict):
+        for k, v in raw_attrs.items():
+            if str(k).lower() == attr.lower():
+                return _norm(v)
+        return []
+    for name in (attr, attr.lower()):
+        if hasattr(e, name):
+            v = getattr(e, name)
+            if hasattr(v, "values") and not isinstance(v, dict):
+                v = v.values
+            return _norm(v)
+    return []
+
+
+def _search_error(conn, ok, base, partitions=None):
+    """Return a non-empty cause string when a subtree/base LDAP search failed or returned unfollowed referrals."""
+    res = getattr(conn, "result", None)
+    code = res.get("result") if isinstance(res, dict) else None
+    if ok is False or (code is not None and code != 0):
+        parts = []
+        if isinstance(res, dict):
+            desc = str(res.get("description") or "").strip()
+            msg = str(res.get("message") or "").strip()
+            if desc and code not in (None, 0):
+                parts.append(desc)
+            if msg:
+                parts.append(msg)
+            if not parts and code not in (None, 0):
+                parts.append("LDAP result %s" % code)
+        detail = " ".join(parts).strip() or "search failed"
+        return "subtree search failed under %s: %s" % (base or "<root>", detail)
+    resp = getattr(conn, "response", None)
+    if partitions is not None and isinstance(resp, list) and hasattr(sag, "_unfollowed_referrals"):
+        bad_refs = sag._unfollowed_referrals(resp, partitions)
+        if bad_refs:
+            shown = ", ".join(bad_refs[:5])
+            return "subtree search incomplete under %s: unfollowed referral (%s)" % (base or "<root>", shown)
+    return ""
+
+
 def _build_container_probe_script():
     """Return the multi-line Python script run inside site-portal-app for SA-PORTAL-28."""
     lines = [
@@ -501,6 +577,9 @@ def _build_container_probe_script():
         "errs = []",
         "refused = False",
         "pw = str(p.get('password') or '')",
+        "def _red(s):",
+        "    t = str(s or '')",
+        "    return t.replace(pw, '<REDACTED>') if len(pw) >= 2 else t",
         "ca = p.get('ca_file') or '/etc/site-portal/trust.pem'",
         "ca = ca if (ca and os.path.isfile(ca)) else None",
         "for s in srvs[:5]:",
@@ -512,7 +591,7 @@ def _build_container_probe_script():
         "            conn = c",
         "            used = '%s:%s (%s)' % (fq, pt, how)",
         "            break",
-        "        ce = str(err or '').replace(pw, '<REDACTED>') if len(pw) >= 2 else str(err or '')",
+        "        ce = _red(err)",
         "        errs.append('%s:%s %s' % (fq, pt, ce))",
         "        if 'bind was refused' in ce.lower() or 'invalidcredentials' in ce.lower():",
         "            refused = True",
@@ -532,6 +611,59 @@ def _build_container_probe_script():
         "        return [str(x or '').strip() for x in v if str(x or '').strip()]",
         "    s = str(v or '').strip()",
         "    return [s] if s else []",
+        "",
+        "def _ev(e, attr):",
+        "    def _norm(v):",
+        "        vals = v if isinstance(v, (list, tuple)) else [v]",
+        "        return [x for x in vals if x not in (None, '', b'')]",
+        "    if isinstance(e, dict):",
+        "        src = e.get('attributes') if isinstance(e.get('attributes'), dict) else e",
+        "        for k, v in src.items():",
+        "            if str(k).lower() == attr.lower():",
+        "                return _norm(v)",
+        "        return []",
+        "    as_d = getattr(e, 'entry_attributes_as_dict', None)",
+        "    if isinstance(as_d, dict):",
+        "        for k, v in as_d.items():",
+        "            if str(k).lower() == attr.lower():",
+        "                return _norm(v)",
+        "        return []",
+        "    raw_a = getattr(e, '_attrs', None)",
+        "    if isinstance(raw_a, dict):",
+        "        for k, v in raw_a.items():",
+        "            if str(k).lower() == attr.lower():",
+        "                return _norm(v)",
+        "        return []",
+        "    for nm in (attr, attr.lower()):",
+        "        if hasattr(e, nm):",
+        "            v = getattr(e, nm)",
+        "            if hasattr(v, 'values') and not isinstance(v, dict):",
+        "                v = v.values",
+        "            return _norm(v)",
+        "    return []",
+        "",
+        "def _serr(c, ok, sb, parts=None):",
+        "    r = getattr(c, 'result', None)",
+        "    code = r.get('result') if isinstance(r, dict) else None",
+        "    if ok is False or (code is not None and code != 0):",
+        "        pts_e = []",
+        "        if isinstance(r, dict):",
+        "            desc = str(r.get('description') or '').strip()",
+        "            msg = str(r.get('message') or '').strip()",
+        "            if desc and code not in (None, 0):",
+        "                pts_e.append(desc)",
+        "            if msg:",
+        "                pts_e.append(msg)",
+        "            if not pts_e and code not in (None, 0):",
+        "                pts_e.append('LDAP result %s' % code)",
+        "        detail = ' '.join(pts_e).strip() or 'search failed'",
+        "        return 'subtree search failed under %s: %s' % (sb or '<root>', detail)",
+        "    resp = getattr(c, 'response', None)",
+        "    if parts is not None and isinstance(resp, list) and hasattr(sag, '_unfollowed_referrals'):",
+        "        bad_refs = sag._unfollowed_referrals(resp, parts)",
+        "        if bad_refs:",
+        "            return 'subtree search incomplete under %s: unfollowed referral (%s)' % (sb or '<root>', ', '.join(bad_refs[:5]))",
+        "    return ''",
         "",
         "legacy_bases = _nb(p.get('base'))",
         "exp_grp_bases = _nb(p.get('group_base'))",
@@ -559,10 +691,18 @@ def _build_container_probe_script():
         "        usr_bases = list(def_bases)",
         "    mbr_bases = list(legacy_bases) if legacy_only else (usr_bases or grp_bases)",
         "    for orig, grp in zip(groups, stripped):",
+        "        grp_failed = False",
         "        if sag.is_dn(orig):",
         "            ok = conn.search(orig, '(objectClass=group)', search_scope='BASE', attributes=['distinguishedName', 'cn'])",
-        "            ents = list(getattr(conn, 'entries', []) or []) if ok else []",
-        "            dns = [str(getattr(e, 'distinguishedName', '') or getattr(e, 'entry_dn', '')) for e in ents]",
+        "            res_d = getattr(conn, 'result', None)",
+        "            code_d = res_d.get('result') if isinstance(res_d, dict) else None",
+        "            if code_d not in (None, 0, 32):",
+        "                grp_failed = True",
+        "                probs.append(_red('group %r %s' % (orig, _serr(conn, False, orig))))",
+        "                dns = []",
+        "            else:",
+        "                ents = list(getattr(conn, 'entries', []) or []) if ok else []",
+        "                dns = [str(getattr(e, 'distinguishedName', '') or getattr(e, 'entry_dn', '')) for e in ents]",
         "            sb_lbl = orig",
         "        else:",
         "            esc = sag.escape_filter_chars(grp)",
@@ -570,31 +710,47 @@ def _build_container_probe_script():
         "            dns_s = []",
         "            for sb in (grp_bases or ['']):",
         "                ok = conn.search(sb, flt, search_scope='SUBTREE', attributes=['distinguishedName', 'cn'])",
-        "                for e in (list(getattr(conn, 'entries', []) or []) if ok else []):",
+        "                se = _serr(conn, ok, sb)",
+        "                if se:",
+        "                    grp_failed = True",
+        "                    probs.append(_red('group %r %s' % (orig, se)))",
+        "                    continue",
+        "                for e in list(getattr(conn, 'entries', []) or []):",
         "                    d = str(getattr(e, 'distinguishedName', '') or getattr(e, 'entry_dn', ''))",
         "                    if d and d.casefold() not in {x.casefold() for x in dns_s}:",
         "                        dns_s.append(d)",
         "            dns = dns_s",
         "            sb_lbl = '; '.join(grp_bases)",
-        "        if len(dns) == 0:",
-        "            probs.append('group %r not found under %s' % (orig, sb_lbl))",
-        "        elif len(dns) > 1:",
+        "        if len(dns) > 1:",
         "            probs.append('group %r matched %d OUs (%s) - use exact DN' % (orig, len(dns), ', '.join(dns[:3])))",
-        "        else:",
+        "        elif len(dns) == 0:",
+        "            if not grp_failed:",
+        "                probs.append('group %r not found under %s' % (orig, sb_lbl))",
+        "        elif not grp_failed:",
         "            dn = dns[0]",
         "            mf = '(&(objectCategory=person)(objectClass=user)(memberOf:%s:=%s)(!(userAccountControl:%s:=2)))' % (sag.IN_CHAIN, sag.escape_filter_chars(dn), sag.BIT_AND)",
         "            seen_m = set()",
+        "            mbr_failed = False",
         "            for sb in (mbr_bases or [dn]):",
-        "                conn.search(sb, mf, search_scope='SUBTREE', attributes=['sAMAccountName'])",
+        "                ok_m = conn.search(sb, mf, search_scope='SUBTREE', attributes=['sAMAccountName'])",
+        "                se_m = _serr(conn, ok_m, sb)",
+        "                if se_m:",
+        "                    mbr_failed = True",
+        "                    probs.append(_red('group %r member %s' % (orig, se_m)))",
+        "                    continue",
         "                for e in list(getattr(conn, 'entries', []) or []):",
         "                    seen_m.add(str(getattr(e, 'entry_dn', '') or getattr(e, 'sAMAccountName', '')).casefold())",
-        "            cnt = len(seen_m)",
-        "            res[orig] = {'dn': dn, 'enabled_members': cnt}",
-        "            if cnt == 0:",
-        "                warns.append('group %r has 0 enabled members' % orig)",
+        "            if not mbr_failed:",
+        "                cnt = len(seen_m)",
+        "                res[orig] = {'dn': dn, 'enabled_members': cnt}",
+        "                if cnt == 0:",
+        "                    warns.append('group %r has 0 enabled members' % orig)",
         "    for ub in exp_usr_bases:",
-        "        if not conn.search(ub, '(objectClass=*)', search_scope='BASE', attributes=['distinguishedName']):",
-        "            probs.append('user base %r not found or unreadable' % ub)",
+        "        ok_u = conn.search(ub, '(objectClass=*)', search_scope='BASE', attributes=['distinguishedName'])",
+        "        res_u = getattr(conn, 'result', None)",
+        "        code_u = res_u.get('result') if isinstance(res_u, dict) else None",
+        "        if ok_u is False or (code_u is not None and code_u != 0):",
+        "            probs.append(_red('user base %r not found or unreadable (%s)' % (ub, _serr(conn, False, ub))))",
         "    tcn = str(p.get('card_test_cn') or '').strip()",
         "    if tcn:",
         "        e_ = sag.edipi(tcn)",
@@ -602,22 +758,67 @@ def _build_container_probe_script():
         "        if not e_ or not rules:",
         "            probs.append('card test CN or rules invalid')",
         "        else:",
+        "            forest = ''",
+        "            if any(b.casefold().startswith('dc=') for b in usr_bases):",
+        "                try:",
+        "                    if conn.search('', '(objectClass=*)', search_scope='BASE', attributes=['rootDomainNamingContext']):",
+        "                        ents_r = list(getattr(conn, 'entries', []) or [])",
+        "                        if ents_r:",
+        "                            vf = _ev(ents_r[0], 'rootDomainNamingContext')",
+        "                            forest = str(vf[0]).strip() if vf else ''",
+        "                except Exception:",
+        "                    forest = ''",
         "            terms = ['(%s=%s)' % (r['attribute'], '*'.join(sag.escape_filter_chars(pt) for pt in r['match'].replace('{edipi}', e_).replace('{digits6}', '*').split('*'))) for r in rules]",
         "            cflt = '(&(objectCategory=person)(objectClass=user)(!(userAccountControl:%s:=2))(|%s))' % (sag.BIT_AND, ''.join(terms))",
         "            cdns = []",
+        "            seen_c = set()",
+        "            card_failed = False",
+        "            disabled_bit = getattr(sag, 'DISABLED', 2)",
         "            for ub in (usr_bases or ['']):",
-        "                ok = conn.search(ub, cflt, search_scope='SUBTREE', attributes=['distinguishedName', 'userPrincipalName', 'sAMAccountName'])",
-        "                for e in (list(getattr(conn, 'entries', []) or []) if ok else []):",
-        "                    d = str(getattr(e, 'distinguishedName', '') or getattr(e, 'entry_dn', ''))",
-        "                    if d and d.casefold() not in {x.casefold() for x in cdns}:",
+        "                ok = conn.search(ub, cflt, search_scope='SUBTREE', attributes=['distinguishedName', 'userPrincipalName', 'sAMAccountName', 'userAccountControl'])",
+        "                parts_ub = sag._base_partitions(ub, forest) if hasattr(sag, '_base_partitions') else set()",
+        "                se_c = _serr(conn, ok, ub, parts=parts_ub)",
+        "                if se_c:",
+        "                    card_failed = True",
+        "                    probs.append(_red('card %r %s' % (tcn, se_c)))",
+        "                    continue",
+        "                for e in list(getattr(conn, 'entries', []) or []):",
+        "                    uac_v = _ev(e, 'userAccountControl')",
+        "                    if uac_v:",
+        "                        try:",
+        "                            if int(uac_v[0]) & disabled_bit:",
+        "                                continue",
+        "                        except (TypeError, ValueError):",
+        "                            pass",
+        "                    amap = {'userPrincipalName': _ev(e, 'userPrincipalName'), 'sAMAccountName': _ev(e, 'sAMAccountName')}",
+        "                    matched = any(sag.value_edipi(r, v) == e_ for r in rules for v in amap.get(r['attribute'], ()))",
+        "                    dn_v = _ev(e, 'distinguishedName')",
+        "                    d = str((dn_v[0] if dn_v else '') or getattr(e, 'entry_dn', '')).strip()",
+        "                    if not matched:",
+        "                        miss_a = [r['attribute'] for r in rules if not amap.get(r['attribute'])]",
+        "                        if miss_a:",
+        "                            card_failed = True",
+        "                            probs.append('card %r returned account %s without readable %s - cannot verify exact match' % (tcn, d or '<unknown DN>', ', '.join(dict.fromkeys(miss_a))))",
+        "                        continue",
+        "                    other_e = sag.entry_edipis(sag.ALL_FORMS, amap) - {e_}",
+        "                    if other_e:",
+        "                        card_failed = True",
+        "                        probs.append('card %r matched account %s which also carries another EDIPI' % (tcn, d or '<unknown DN>'))",
+        "                        continue",
+        "                    if not d:",
+        "                        card_failed = True",
+        "                        probs.append('card %r matched an account with missing distinguishedName under %s' % (tcn, ub))",
+        "                        continue",
+        "                    if d.casefold() not in seen_c:",
+        "                        seen_c.add(d.casefold())",
         "                        cdns.append(d)",
         "            card_res = {'cn': tcn, 'bases': usr_bases, 'dns': cdns}",
-        "            if len(cdns) == 0:",
-        "                probs.append('card %r not found under %s' % (tcn, '; '.join(usr_bases)))",
-        "            elif len(cdns) > 1:",
+        "            if len(cdns) > 1:",
         "                probs.append('card %r matched %d accounts under %s' % (tcn, len(cdns), '; '.join(usr_bases)))",
+        "            elif len(cdns) == 0 and not card_failed:",
+        "                probs.append('card %r not found under %s' % (tcn, '; '.join(usr_bases)))",
         "except Exception as ex:",
-        "    probs.append(str(ex))",
+        "    probs.append(_red(str(ex)))",
         "finally:",
         "    try:",
         "        conn.unbind()",
@@ -867,10 +1068,18 @@ def probe_ldap(params, connect_fn=None, container_probe_fn=None):
             usr_bases = list(def_bases)
         mbr_bases = list(legacy_bases) if legacy_only else (usr_bases or grp_bases)
         for orig, grp in zip(groups, stripped):
+            grp_failed = False
             if sag.is_dn(orig):
                 ok = conn.search(orig, "(objectClass=group)", search_scope="BASE", attributes=["distinguishedName", "cn"])
-                entries = list(getattr(conn, "entries", []) or []) if ok else []
-                dns = [str(getattr(e, "distinguishedName", "") or getattr(e, "entry_dn", "")) for e in entries]
+                res_d = getattr(conn, "result", None)
+                code_d = res_d.get("result") if isinstance(res_d, dict) else None
+                if code_d not in (None, 0, 32):
+                    grp_failed = True
+                    problems.append(_redact_pw("group %r %s" % (orig, _search_error(conn, False, orig)), password))
+                    dns = []
+                else:
+                    entries = list(getattr(conn, "entries", []) or []) if ok else []
+                    dns = [str(getattr(e, "distinguishedName", "") or getattr(e, "entry_dn", "")) for e in entries]
                 s_base_lbl = orig
             else:
                 esc = sag.escape_filter_chars(grp)
@@ -878,35 +1087,51 @@ def probe_ldap(params, connect_fn=None, container_probe_fn=None):
                 dns, seen_g = [], set()
                 for sb in (grp_bases or [""]):
                     ok = conn.search(sb, flt, search_scope="SUBTREE", attributes=["distinguishedName", "cn"])
-                    for e in (list(getattr(conn, "entries", []) or []) if ok else []):
+                    serr_g = _search_error(conn, ok, sb)
+                    if serr_g:
+                        grp_failed = True
+                        problems.append(_redact_pw("group %r %s" % (orig, serr_g), password))
+                        continue
+                    for e in list(getattr(conn, "entries", []) or []):
                         d = str(getattr(e, "distinguishedName", "") or getattr(e, "entry_dn", ""))
                         if d and d.casefold() not in seen_g:
                             seen_g.add(d.casefold())
                             dns.append(d)
                 s_base_lbl = "; ".join(grp_bases)
-            if len(dns) == 0:
-                problems.append("group %r not found under %s" % (orig, s_base_lbl))
-            elif len(dns) > 1:
+            if len(dns) > 1:
                 problems.append("group %r matched %d OUs (%s) - use exact DN" % (orig, len(dns), ", ".join(dns[:3])))
-            else:
+            elif len(dns) == 0:
+                if not grp_failed:
+                    problems.append("group %r not found under %s" % (orig, s_base_lbl))
+            elif not grp_failed:
                 dn = dns[0]
                 # Count enabled member users (nested) across effective member base(s)
                 m_flt = "(&(objectCategory=person)(objectClass=user)(memberOf:%s:=%s)(!(userAccountControl:%s:=2)))" % (
                     sag.IN_CHAIN, sag.escape_filter_chars(dn), sag.BIT_AND
                 )
                 seen_m = set()
+                mbr_failed = False
                 for idx_b, sb in enumerate(mbr_bases or [dn]):
-                    conn.search(sb, m_flt, search_scope="SUBTREE", attributes=["sAMAccountName"])
+                    ok_m = conn.search(sb, m_flt, search_scope="SUBTREE", attributes=["sAMAccountName"])
+                    serr_m = _search_error(conn, ok_m, sb)
+                    if serr_m:
+                        mbr_failed = True
+                        problems.append(_redact_pw("group %r member %s" % (orig, serr_m), password))
+                        continue
                     for idx_e, e in enumerate(list(getattr(conn, "entries", []) or [])):
                         key = str(getattr(e, "entry_dn", "") or getattr(e, "sAMAccountName", "") or ("%d:%d" % (idx_b, idx_e))).casefold()
                         seen_m.add(key)
-                cnt = len(seen_m)
-                resolved[orig] = {"dn": dn, "enabled_members": cnt}
-                if cnt == 0:
-                    warnings.append("group %r has 0 enabled members" % orig)
+                if not mbr_failed:
+                    cnt = len(seen_m)
+                    resolved[orig] = {"dn": dn, "enabled_members": cnt}
+                    if cnt == 0:
+                        warnings.append("group %r has 0 enabled members" % orig)
         for ub in exp_usr_bases:
-            if not conn.search(ub, "(objectClass=*)", search_scope="BASE", attributes=["distinguishedName"]):
-                problems.append("user base %r not found or unreadable" % ub)
+            ok_u = conn.search(ub, "(objectClass=*)", search_scope="BASE", attributes=["distinguishedName"])
+            res_u = getattr(conn, "result", None)
+            code_u = res_u.get("result") if isinstance(res_u, dict) else None
+            if ok_u is False or (code_u is not None and code_u != 0):
+                problems.append(_redact_pw("user base %r not found or unreadable (%s)" % (ub, _search_error(conn, False, ub)), password))
         tcn = str(params.get("card_test_cn") or "").strip()
         if tcn:
             e_ = sag.edipi(tcn)
@@ -914,6 +1139,16 @@ def probe_ldap(params, connect_fn=None, container_probe_fn=None):
             if not e_ or not rules:
                 problems.append("card test CN or rules invalid")
             else:
+                forest = ""
+                if any(b.casefold().startswith("dc=") for b in usr_bases):
+                    try:
+                        if conn.search("", "(objectClass=*)", search_scope="BASE", attributes=["rootDomainNamingContext"]):
+                            ents_r = list(getattr(conn, "entries", []) or [])
+                            if ents_r:
+                                vals_f = _entry_attr_values(ents_r[0], "rootDomainNamingContext")
+                                forest = str(vals_f[0]).strip() if vals_f else ""
+                    except Exception:  # noqa: BLE001
+                        forest = ""
                 terms = [
                     "(%s=%s)" % (
                         r["attribute"],
@@ -923,18 +1158,66 @@ def probe_ldap(params, connect_fn=None, container_probe_fn=None):
                 ]
                 c_flt = "(&(objectCategory=person)(objectClass=user)(!(userAccountControl:%s:=2))(|%s))" % (sag.BIT_AND, "".join(terms))
                 cdns, seen_c = [], set()
+                card_failed = False
+                disabled_bit = getattr(sag, "DISABLED", 2)
                 for ub in (usr_bases or [""]):
-                    ok = conn.search(ub, c_flt, search_scope="SUBTREE", attributes=["distinguishedName", "userPrincipalName", "sAMAccountName"])
-                    for e in (list(getattr(conn, "entries", []) or []) if ok else []):
-                        d = str(getattr(e, "distinguishedName", "") or getattr(e, "entry_dn", ""))
-                        if d and d.casefold() not in seen_c:
+                    ok = conn.search(
+                        ub,
+                        c_flt,
+                        search_scope="SUBTREE",
+                        attributes=["distinguishedName", "userPrincipalName", "sAMAccountName", "userAccountControl"],
+                    )
+                    parts_ub = sag._base_partitions(ub, forest) if hasattr(sag, "_base_partitions") else set()
+                    serr_c = _search_error(conn, ok, ub, partitions=parts_ub)
+                    if serr_c:
+                        card_failed = True
+                        problems.append(_redact_pw("card %r %s" % (tcn, serr_c), password))
+                        continue
+                    for e in list(getattr(conn, "entries", []) or []):
+                        uac_vals = _entry_attr_values(e, "userAccountControl")
+                        if uac_vals:
+                            try:
+                                if int(uac_vals[0]) & disabled_bit:
+                                    continue
+                            except (TypeError, ValueError):
+                                pass
+                        attrs_map = {
+                            "userPrincipalName": _entry_attr_values(e, "userPrincipalName"),
+                            "sAMAccountName": _entry_attr_values(e, "sAMAccountName"),
+                        }
+                        matched = any(
+                            sag.value_edipi(r, v) == e_
+                            for r in rules
+                            for v in attrs_map.get(r["attribute"], ())
+                        )
+                        dn_vals = _entry_attr_values(e, "distinguishedName")
+                        d = str((dn_vals[0] if dn_vals else "") or getattr(e, "entry_dn", "")).strip()
+                        if not matched:
+                            missing_rule_attrs = [r["attribute"] for r in rules if not attrs_map.get(r["attribute"])]
+                            if missing_rule_attrs:
+                                card_failed = True
+                                problems.append(
+                                    "card %r returned account %s without readable %s - cannot verify exact match"
+                                    % (tcn, d or "<unknown DN>", ", ".join(dict.fromkeys(missing_rule_attrs)))
+                                )
+                            continue
+                        other_edipis = sag.entry_edipis(sag.ALL_FORMS, attrs_map) - {e_}
+                        if other_edipis:
+                            card_failed = True
+                            problems.append("card %r matched account %s which also carries another EDIPI" % (tcn, d or "<unknown DN>"))
+                            continue
+                        if not d:
+                            card_failed = True
+                            problems.append("card %r matched an account with missing distinguishedName under %s" % (tcn, ub))
+                            continue
+                        if d.casefold() not in seen_c:
                             seen_c.add(d.casefold())
                             cdns.append(d)
                 card_tested = {"cn": tcn, "bases": usr_bases, "dns": cdns}
-                if len(cdns) == 0:
-                    problems.append("card %r not found under %s" % (tcn, "; ".join(usr_bases)))
-                elif len(cdns) > 1:
+                if len(cdns) > 1:
                     problems.append("card %r matched %d accounts under %s" % (tcn, len(cdns), "; ".join(usr_bases)))
+                elif len(cdns) == 0 and not card_failed:
+                    problems.append("card %r not found under %s" % (tcn, "; ".join(usr_bases)))
     except Exception as e:  # noqa: BLE001
         problems.append(_redact_pw(str(e), password))
     finally:

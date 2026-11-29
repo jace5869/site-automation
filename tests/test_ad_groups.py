@@ -1824,7 +1824,8 @@ class MultiOuAndGlobalCatalog145(unittest.TestCase):
                     return True
                 if "objectCategory=person" in flt and "(|" in flt:
                     self.entries = [
-                        type("E", (), {"distinguishedName": dn, "entry_dn": dn})()
+                        type("E", (), {"distinguishedName": dn, "entry_dn": dn,
+                                       "userPrincipalName": u["upn"], "sAMAccountName": u["sam"]})()
                         for dn, u in users.items()
                         if dn.lower().endswith(sb.lower()) and "1111111111" in flt and u["upn"].startswith("1111111111")
                     ]
@@ -2023,7 +2024,8 @@ class MultiOuAndGlobalCatalog145(unittest.TestCase):
                     ]
                 elif "objectCategory=person" in flt and "(|" in flt:
                     self.entries = [
-                        type("E", (), {"distinguishedName": d, "entry_dn": d})()
+                        type("E", (), {"distinguishedName": d, "entry_dn": d,
+                                       "userPrincipalName": u["upn"], "sAMAccountName": u["sam"]})()
                         for d, u in users_dup.items()
                         if d.lower().endswith(sb.lower()) and "1111111111" in flt and "1111111111" in (u["upn"] + u["sam"])
                     ]
@@ -2052,6 +2054,214 @@ class MultiOuAndGlobalCatalog145(unittest.TestCase):
         self.assertEqual(chk["resolved"]["SITEA-Approvers"]["enabled_members"], 1)
         self.assertEqual([b for b, f in searched if "memberOf:" in f], [ou_leg])
         self.assertEqual([b for b, f in searched if "objectCategory=person" in f and "(|" in f], [BASE])
+
+    def test_card_wildcard_validation_and_failed_subtree_runtime_and_preflight(self):
+        """1.145.0 P2 regressions (runtime + preflight direct):
+        (1) Wildcard LDAP hits for {digits6} must be validated against exact {digits6}/EDIPI pattern:
+            a near match neither blocks as a duplicate nor passes as the sole match.
+        (2) A failed subtree search in any configured base is an error (refuses with cause),
+            never treated as empty so a duplicate in another base cannot slip past uniqueness."""
+        import fnmatch
+        import importlib.util
+
+        ou_a = "OU=UsersA," + BASE
+        ou_b = "OU=UsersB," + BASE
+        ou_grp = "OU=Groups," + BASE
+        grp_dn = "CN=SITEA-Approvers," + ou_grp
+        u_exact = "CN=Jane Doe," + ou_a
+        u_near = "CN=Jane Doe Adm," + ou_b
+        u_dup = "CN=Jane Doe Two," + ou_b
+        digits6_rule = [{"attribute": "userPrincipalName", "match": "{edipi}{digits6}@mil"}]
+        cn = "DOE.JANE.Q.1234567890"
+
+        # --- Runtime (1): exact {digits6} validation ---
+        # Near match alongside exact match -> does NOT block as duplicate
+        for near_upn in ("1234567890.adm@mil", "1234567890123@mil", "1234567890abcdef@mil", "12345678901234567@mil"):
+            with self.subTest(runtime_near_with_exact=near_upn):
+                users_both = {
+                    u_exact: {"upn": "1234567890123456@mil", "sam": "jdoe", "uac": 512, "alt": []},
+                    u_near: {"upn": near_upn, "sam": "jdoe.adm", "uac": 512, "alt": []},
+                }
+                ad = G.Groups(
+                    {"approvers": ["SITEA-Approvers"]},
+                    {"domain": "corp.example.mil", "group_base": ou_grp, "user_base": [ou_a, ou_b], "matches": digits6_rule},
+                    opener=opener(),
+                )
+                with patch.dict(USERS, users_both, clear=True), patch.dict(GROUPS, {grp_dn: [u_exact]}, clear=True):
+                    self.assertTrue(ad.refresh()["ok"])
+                    self.assertTrue(ad.has("approvers", cn))
+                    self.assertEqual(ad.account(cn)[0], u_exact)
+
+            # Near match as sole hit -> does NOT pass
+            with self.subTest(runtime_near_sole=near_upn):
+                users_sole = {u_near: {"upn": near_upn, "sam": "jdoe.adm", "uac": 512, "alt": []}}
+                ad_s = G.Groups(
+                    {"approvers": ["SITEA-Approvers"]},
+                    {"domain": "corp.example.mil", "group_base": ou_grp, "user_base": [ou_a, ou_b], "matches": digits6_rule},
+                    opener=opener(),
+                )
+                with patch.dict(USERS, users_sole, clear=True), patch.dict(GROUPS, {grp_dn: [u_near]}, clear=True):
+                    self.assertTrue(ad_s.refresh()["ok"])
+                    self.assertFalse(ad_s.has("approvers", cn))
+                    self.assertIn("no AD account", ad_s.account(cn)[1])
+
+        # --- Runtime (2): failed subtree search in second base must refuse (never treated as empty) ---
+        class FailSecondBaseConn(FakeConn):
+            def __init__(self, mode="code50"):
+                super().__init__()
+                self.mode = mode
+
+            def search(self, base, flt, scope, attributes=None, **kw):
+                if base == ou_b and "objectCategory=person" in flt and "(|" in flt:
+                    if self.mode == "code50":
+                        self.response = []
+                        self.result = {"result": 50, "description": "insufficientAccessRights", "message": "Access denied on UsersB"}
+                        return False
+                    if self.mode == "false_stale_zero":
+                        self.response = []
+                        self.result = {"result": 0, "description": "success", "message": ""}
+                        return False
+                return super().search(base, flt, scope, attributes, **kw)
+
+        for mode in ("code50", "false_stale_zero"):
+            with self.subTest(runtime_failed_base_mode=mode):
+                users_ok = {u_exact: {"upn": "1234567890123456@mil", "sam": "jdoe", "uac": 512, "alt": []}}
+                ad_f = G.Groups(
+                    {"approvers": ["SITEA-Approvers"]},
+                    {"domain": "corp.example.mil", "group_base": ou_grp, "user_base": [ou_a, ou_b], "matches": digits6_rule},
+                    opener=opener(FailSecondBaseConn(mode)),
+                )
+                with patch.dict(USERS, users_ok, clear=True), patch.dict(GROUPS, {grp_dn: [u_exact]}, clear=True):
+                    self.assertTrue(ad_f.refresh()["ok"])
+                    self.assertFalse(ad_f.has("approvers", cn))
+                    acct = ad_f.account(cn)
+                    self.assertIsNone(acct[0])
+                    self.assertIn("could not be looked up", acct[1])
+                    diag = ad_f.card_diag(cn)
+                    self.assertEqual(diag["status"], "error")
+                    self.assertEqual(diag["failed_base"], ou_b)
+
+        # --- Preflight direct path (site_portal_ldap_check.probe_ldap) ---
+        spec = importlib.util.spec_from_file_location(
+            "site_portal_ldap_check_p2_145",
+            os.path.join(REPO, "roles", "site_portal_stack", "library", "site_portal_ldap_check.py"),
+        )
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        # Verify stdlib BER encoder encodes wildcard substring filters as RFC 4511 0xA4
+        ber_sub = mod._ber_encode_filter("(userPrincipalName=1234567890*@mil)")
+        self.assertEqual(ber_sub[0], 0xA4)
+        self.assertIn(b"1234567890", ber_sub)
+        self.assertIn(b"@mil", ber_sub)
+
+        def _make_pre_conn(user_rows, fail_card_base=None, fail_mode="code50"):
+            class _PreConn:
+                def __init__(self):
+                    self.entries = []
+                    self.result = {"result": 0, "description": "success", "message": ""}
+                    self.response = []
+
+                def search(self, sb, flt, search_scope="SUBTREE", attributes=None):
+                    self.entries = []
+                    self.response = []
+                    self.result = {"result": 0, "description": "success", "message": ""}
+                    if search_scope == "BASE" and flt == "(objectClass=*)":
+                        if sb in (ou_a, ou_b, ou_grp, BASE):
+                            self.entries = [type("E", (), {"distinguishedName": sb, "entry_dn": sb})()]
+                            return True
+                        self.result = {"result": 32, "description": "noSuchObject", "message": "not found"}
+                        return False
+                    if "(objectClass=group)" in flt:
+                        if grp_dn.lower().endswith(sb.lower()):
+                            self.entries = [type("E", (), {"distinguishedName": grp_dn, "entry_dn": grp_dn})()]
+                        return True
+                    if "memberOf:" in flt:
+                        self.entries = [
+                            type("E", (), {"entry_dn": d, "sAMAccountName": u["sam"]})()
+                            for d, u in user_rows.items() if d.lower().endswith(sb.lower())
+                        ]
+                        return True
+                    if "objectCategory=person" in flt and "(|" in flt:
+                        if fail_card_base and sb.lower() == fail_card_base.lower():
+                            if fail_mode == "code50":
+                                self.result = {"result": 50, "description": "insufficientAccessRights", "message": "Access denied on UsersB"}
+                                return False
+                            if fail_mode == "referral":
+                                self.response = [{"type": "searchResRef", "uri": ["ldap://child.corp.example.mil/OU=Hidden," + BASE]}]
+                                return True
+                        terms = re.findall(r"\((\w+)=([^()]*)\)", flt.split("(|", 1)[1])
+                        for d, u in user_rows.items():
+                            if not d.lower().endswith(sb.lower()):
+                                continue
+                            vals = {"userPrincipalName": u["upn"], "sAMAccountName": u["sam"]}
+                            if any(fnmatch.fnmatchcase(vals.get(attr, "").lower(), pat.lower()) for attr, pat in terms):
+                                self.entries.append(type("E", (), {
+                                    "distinguishedName": d, "entry_dn": d,
+                                    "userPrincipalName": u["upn"], "sAMAccountName": u["sam"],
+                                    "userAccountControl": u.get("uac", 512),
+                                })())
+                        return True
+                    return True
+
+                def unbind(self):
+                    return True
+
+            return _PreConn()
+
+        base_params = {
+            "groups": ["SITEA-Approvers"],
+            "servers": [{"fqdn": "dc01.corp.example.mil"}],
+            "domain": "corp.example.mil",
+            "group_base": ou_grp,
+            "user_base": [ou_a, ou_b],
+            "card_test_cn": cn,
+            "card_matches": digits6_rule,
+            "user": "svc", "password": "pw", "live_probe": True,
+        }
+
+        # (1a) Near match alongside exact {digits6} -> PASS (does not block deploy as duplicate)
+        for near_upn in ("1234567890.adm@mil", "1234567890123@mil", "1234567890abcdef@mil", "12345678901234567@mil"):
+            with self.subTest(preflight_near_with_exact=near_upn):
+                rows = {
+                    u_exact: {"upn": "1234567890123456@mil", "sam": "jdoe"},
+                    u_near: {"upn": near_upn, "sam": "jdoe.adm"},
+                }
+                chk = mod.probe_ldap(base_params, connect_fn=lambda *a, r=rows: (_make_pre_conn(r), 1, ""))
+                self.assertEqual(chk["status"], "pass", chk)
+                self.assertEqual(chk["card_tested"]["dns"], [u_exact])
+
+            # (1b) Near match as SOLE hit -> FAIL (never passes as sole match)
+            with self.subTest(preflight_near_sole=near_upn):
+                rows = {u_near: {"upn": near_upn, "sam": "jdoe.adm"}}
+                chk = mod.probe_ldap(base_params, connect_fn=lambda *a, r=rows: (_make_pre_conn(r), 1, ""))
+                self.assertEqual(chk["status"], "fail", chk)
+                self.assertIn("not found", chk["cause"])
+                self.assertEqual(chk["card_tested"]["dns"], [])
+
+        # (1c) Real second {digits6} match -> FAIL as duplicate
+        rows_dup = {
+            u_exact: {"upn": "1234567890123456@mil", "sam": "jdoe"},
+            u_dup: {"upn": "1234567890654321@mil", "sam": "jdoe2"},
+        }
+        chk_dup = mod.probe_ldap(base_params, connect_fn=lambda *a: (_make_pre_conn(rows_dup), 1, ""))
+        self.assertEqual(chk_dup["status"], "fail", chk_dup)
+        self.assertIn("matched 2 accounts", chk_dup["cause"])
+
+        # (2a) Second configured base fails subtree search -> FAIL with cause (never passes with uniqueness unverified)
+        rows_one = {u_exact: {"upn": "1234567890123456@mil", "sam": "jdoe"}}
+        chk_err = mod.probe_ldap(base_params, connect_fn=lambda *a: (_make_pre_conn(rows_one, fail_card_base=ou_b, fail_mode="code50"), 1, ""))
+        self.assertEqual(chk_err["status"], "fail", chk_err)
+        self.assertTrue(chk_err["blocking"])
+        self.assertIn("subtree search failed", chk_err["cause"])
+        self.assertIn(ou_b, chk_err["cause"])
+        self.assertIn("insufficientAccessRights", chk_err["cause"])
+
+        # (2b) Second configured base returns unfollowed referral -> FAIL with referral cause
+        chk_ref = mod.probe_ldap(base_params, connect_fn=lambda *a: (_make_pre_conn(rows_one, fail_card_base=ou_b, fail_mode="referral"), 1, ""))
+        self.assertEqual(chk_ref["status"], "fail", chk_ref)
+        self.assertIn("unfollowed referral", chk_ref["cause"])
+        self.assertIn("child.corp.example.mil", chk_ref["cause"])
 
 
 if __name__ == "__main__":
