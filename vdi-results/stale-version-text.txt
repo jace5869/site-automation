@@ -1,0 +1,30 @@
+T-1129ae: guide text naming a version older than 1.146.1 with the words current, latest or now
+Scope: docs/pdf/build_*.py and docs/*.md at tag v1.146.1. Compared against 1.146.1.
+
+STRICT RESULT: NONE. No line names an older site-automation version together with current, latest or now.
+I grepped every line holding a 1.x.y and one of those three words (about 35 lines) and read each. All are
+coincidental: the version in brackets marks when a feature landed, while the word means something else -
+"nothing to do now" (ACTIVE_DIRECTORY.md:7, EMAIL_REPORTS.md:181, VMWARE.md:1423), "open now" (SERVICENOW_INSIGHTS.md
+:20-28), the UI label "Not current" (SITE_PORTAL.md:107), "now 600 s" as a timeout (CKL_IMPORT.md:406),
+`latest` as a literal survey answer or file name (INCIDENT_DOCS.md:151, LINUX_SW_INVENTORY.md:54, AAP_BACKUP.md:120),
+"now fixed" (WEB_REPORTS.md:519). None asserts a current version.
+
+THE BUILDERS ARE CLEAN
+docs/pdf/actpdf.py:22 holds the single source, SA_VERSION = "1.146.1" - correct for this tag (the 1.146.1 hotfix
+bumped it). Every build_*.py prints the version through that variable (for example build_5ws.py:48-50
+"site-automation %s" % SA_VERSION, build_aap_backup_restore.py:61 and build_aap_keycloak.py:37 use g.SA_VERSION),
+so no guide hard-codes a version into its text. The literal 1.131.0 in a dozen build_*.py files and the (1.142.0) /
+(1.143.0) in two more are "when this line was added" code comments, not claims about the current release.
+
+WORTH A LOOK ANYWAY - 2 lines that name an OLD release as the one to use, but without current/latest/now, so they
+do NOT meet the task's test. Reporting them rather than hiding them behind the wording:
+docs/AAP_BACKUP_RESTORE_RUNBOOK.md:5   | "... produced by **AAP - bundle for air-gap** (`site-automation 1.142.0`)."
+docs/AAP_BACKUP_RESTORE_RUNBOOK.md:411 | "Put the release (`site-automation 1.142.0`) in your class-side Git repository."
+  Line 411 is a numbered instruction an operator follows during a restore, so "1.142.0" reads as the release to
+  publish now, and it is four minor versions behind 1.146.1. Whether that is stale or deliberate (the bundle really
+  was built by 1.142.0) is a call for whoever owns the runbook; I am not changing it.
+
+CAVEAT ON THIRD-PARTY VERSIONS: lines naming a non-site-automation version are out of scope and were not counted,
+even where the number is numerically below 1.146.1 - PyMySQL 1.2.1-1.2.4 (REPORT_DATABASE.md:2197,2223),
+STIG Manager 1.6.18 and "current ansible-core" (CKL_IMPORT.md:789), ee-supported-rhel9:latest
+(EXECUTION_ENVIRONMENT.md:182). Comparing those to 1.146.1 would be meaningless.
