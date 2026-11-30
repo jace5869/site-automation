@@ -1,0 +1,33 @@
+T-1129f: names in docs that are not in the template catalog (worst first; tag v1.146.0)
+Method: bold/quoted/backticked "<Prefix> - ..." strings in docs/*.md, README.md, docs/pdf/build_*.py,
+checked against names in aap/job_templates.yml and roles/site_portal_stack/files/workflows.yml.
+Format: file:line | name written | closest real name
+
+docs/pdf/build_runbook.py:142 | ACT - Podman app health | ACT - podman health (vendored)
+docs/pdf/build_runbook.py:144 | ACT - fapolicyd denial analysis | ACT - fapolicyd denials (vendored)
+docs/pdf/build_runbook.py:146 | ACT - Triage (generic) | ACT - triage (vendored)
+docs/pdf/build_runbook.py:147 | ACT - Apply approved fixes | ACT - apply approved (vendored)
+docs/pdf/build_runbook.py:149 | ACT - Podman health + approve + fix | (no workflow of that name; nearest: ACT - podman health (vendored))
+docs/SETUP_AAP.md:949 | Report website - nginx | Report website - copy
+docs/VARIABLES_REFERENCE.md:85 | Report website - nginx | Report website - copy
+docs/SETUP_AAP.md:951 | AAP - site portal | Site portal - deploy
+docs/VARIABLES_REFERENCE.md:86 | AAP - site portal | Site portal - deploy
+docs/SITE_PORTAL.md:1905 | Site - health windows | Windows health check
+docs/SITE_PORTAL.md:1933 | STIG - recheck a host | STIG - recheck one host
+docs/WEB_REPORTS.md:557 | Linux - Certificate trust report | Trust store report
+docs/WEB_REPORTS.md:884 | Linux - Certificate trust report | Trust store report
+docs/VMWARE.md:710 | VM - snapshot cleanup (patching) | VM - snapshot cleanup (or: VM snapshot cleanup (with approval))
+docs/SETUP_AAP.md:476 | VMware - certificate install - check / approved | VMware - certificate install - check and VMware - certificate install - approved (shorthand, both exist)
+README.md:178 | AAP - bundle for air-gap | AAP - backup and bundle
+README.md:178 | AAP - backup / list backup targets / bundle for air-gap | shorthand of AAP - backup, AAP - list backup targets, AAP - backup and bundle
+docs/WORKFLOWS_AND_SCHEDULES.md:210 | Linux - fapolicyd* | fapolicyd - check / fapolicyd - approved
+
+Wildcard patterns (not names; no action): docs/SITE_PORTAL.md:1057,1059,1066,1068,1076,1884,1887
+  docs/VARIABLES_REFERENCE.md:277,2306
+
+Not template names (doc titles/prose, listed for completeness, no action):
+docs/pdf/build_ops_guide.py:32,35,38,48 (guide titles starting with a real name), docs/pdf/build_5ws_act.py:240 (PDF title),
+docs/pdf/build_service_watch.py:37 (PDF title), "AAP - set up job templates makes this workflow ..." in
+CERT_INSTALL, HORIZON, MAIL_RELAY, NETWORK_CONFIG, SERVICE_WATCH_DEMO, VMWARE, SETUP_AAP:820 (real names run together with prose;
+"AAP - set up job templates" and "AAP - set up portal actions" are real).
+Caveat: only names with a catalog prefix and " - " were checked; names without " - " (e.g. "Health check") were not.
