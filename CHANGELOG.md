@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.146.1 — 2026-11-30
+- **Hotfix — dict-producing Jinja `set_fact` / `vars` templates (`roles/site_act/tasks/evidence_many.yml`, `roles/check_stig/tasks/answer_keys_act.yml`, and 18 other role task files):** Fixed `"Unexpected templating type error"` in `Answer keys | ACT's drafts, rule by rule` when ACT is off (and across all 25 `set out = {}` dict producers in `roles/`) by ending each block with `{{ out | to_json | from_json }}` so Ansible always receives a real `dict` instead of a stringified dict; added `tests/test_answer_keys_act_dict_1461.py`. To set up: no variable or template changes required.
+- **Hotfix — email/report `.code` reads under strict undefined (`roles/site_email/templates/report_macros.html.j2`, `report_atlas/brief/ops/servers/teams.html.j2`, `plugins/filter/fapolicyd_filters.py`, `stig_filters.py`, `site_filters.py`):** Fixed `Email | send the report` failing with `'dict object' has no attribute 'code'` when a grouped item (such as `fapolicyd` `"For a person"`) omits `"code"`, by converting all 17 direct `.code`/`["code"]` reads to `| default('')` / `.get('code', '')`; added `tests/test_email_group_code_1461.py`. To set up: no variable or template changes required.
+
 ## 1.146.0 — 2026-11-29
 
 ### Report Rules R1–R9, fapolicyd & STIG Recheck Per-Server Redesign (1.146.0)

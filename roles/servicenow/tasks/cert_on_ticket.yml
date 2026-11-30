@@ -67,7 +67,7 @@
       {%-   set open = (r.json.result | default([])) | selectattr('active', 'in', ['true', true]) | list -%}
       {%-   if open -%}{%- set _ = out.update({r.item.id: open[0].number}) -%}{%- endif -%}
       {%- endfor -%}
-      {{ out }}
+      {{ out | to_json | from_json }}
     # the newest ticket with the CSR on it, open or not: the CSR is made
     cert_csr_on_ticket: >-
       {%- set out = {} -%}
@@ -83,4 +83,4 @@
       {%-     endif -%}
       {%-   endfor -%}
       {%- endfor -%}
-      {{ out }}
+      {{ out | to_json | from_json }}

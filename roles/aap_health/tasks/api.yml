@@ -101,7 +101,7 @@
           {%- for r in _aaph_api.results | default([]) -%}
           {%-   set _ = out.update({r.item.key: {'status': r.status | default(-1), 'json': r.json | default(none), 'msg': r.msg | default('')}}) -%}
           {%- endfor -%}
-          {{ out }}
+          {{ out | to_json | from_json }}
         _aaph_timings: >-
           {%- set out = {} -%}
           {%- for r in _aaph_timed.results | default([]) if r.stdout is defined -%}

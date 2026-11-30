@@ -56,4 +56,4 @@
       {%-     if c | length >= 6 -%}{%- set _ = out.setdefault(c[5], {}).update({when: c[3] | int, 'size': c[1] | int}) -%}{%- endif -%}
       {%-   endfor -%}
       {%- endfor -%}
-      {{ out }}
+      {{ out | to_json | from_json }}

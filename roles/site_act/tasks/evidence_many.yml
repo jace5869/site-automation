@@ -22,7 +22,7 @@
       {%- for q in _em_questions | default([]) -%}
       {%-   set _ = out.update({q.key: {'ran': false, 'raw': '', 'reason': 'ACT is off (site_act_enabled false).', 'model': ''}}) -%}
       {%- endfor -%}
-      {{ out }}
+      {{ out | to_json | from_json }}
     _ea_why_not: ACT is off (site_act_enabled false).
     _ea_url: ""
   when: _ea_off | bool
@@ -57,7 +57,7 @@
       {%-   set _ = out.update({q.key: {'ran': a.ran | bool, 'raw': a.summary | act_answer_text, 'reason': a.reason,
                                         'model': a.model} | combine({'tier': a.tier} if a.tier is defined else {})}) -%}
       {%- endfor -%}
-      {{ out }}
+      {{ out | to_json | from_json }}
     _ea_why_not: "{{ _ea_ask.why_not }}"
     _em_tiers_note: "{{ (_ea_ask.tiers | default({})).note | default((_ea_ask.tiers | default({})).why | default('')) }}"
   when: not _ea_off | bool and _em_questions | default([]) | length > 0

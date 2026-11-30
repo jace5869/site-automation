@@ -14,7 +14,7 @@
                      | unique | sort | list -%}
       {%-   if keys -%}{%- set _ = out.update({g: keys}) -%}{%- endif -%}
       {%- endfor -%}
-      {{ out }}
+      {{ out | to_json | from_json }}
   delegate_to: localhost
   run_once: true
   when: site_settings_notice | default(true) | bool

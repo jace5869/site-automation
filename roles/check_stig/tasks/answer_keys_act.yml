@@ -45,5 +45,5 @@
                                                             if not a.ran | bool
                                                             else 'gave no ```powershell block')}}) -%}
       {%- endfor -%}
-      {{ out }}
+      {{ out | to_json | from_json }}
   when: _ak_for_act | default([]) | length > 0

@@ -91,7 +91,7 @@
           {%- for x in _fp_scanned -%}
           {%-   set _ = out.update({x.file: x.target | combine({'alias': x.host})}) -%}
           {%- endfor -%}
-          {{ out }}
+          {{ out | to_json | from_json }}
         stigman_ckl_import_plan_before: "{{ _fp_first }}"
         stigman_ckl_import_title: "{{ _fp_title | default('STIG full scan') }}"
         stigman_ckl_import_sections_before: >-

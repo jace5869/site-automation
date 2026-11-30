@@ -63,7 +63,7 @@
       {%-   set items = hostvars[h].cert_install_host_plan | selectattr('status', 'in', ['ready', 'installed already']) | list -%}
       {%-   if items -%}{%- set _ = out.update({h: items}) -%}{%- endif -%}
       {%- endfor -%}
-      {{ out }}
+      {{ out | to_json | from_json }}
 
 - name: Certificate install | what the PKI issued, and what installing it would do
   ansible.builtin.debug:

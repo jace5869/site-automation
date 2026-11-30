@@ -184,7 +184,7 @@
           {%- for r in (_ncl_gfiles.results | default([])) + (_ncl_sfiles.results | default([])) if r.content is defined -%}
           {%-   set _ = out.update({r.item: r.content | b64decode}) -%}
           {%- endfor -%}
-          {{ out }}
+          {{ out | to_json | from_json }}
       no_log: true
 
     - name: Network config | a backup for each device

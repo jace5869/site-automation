@@ -1709,7 +1709,7 @@ def _group_recheck_rules(items):
     for (_, cat), b in sorted(buckets.items(), key=lambda kv: (kv[1]["sev_ord"], -len(kv[1]["hosts"]), kv[0][0])):
         meta_parts = [p for p in ([cat] if cat else []) + b["meta"][:2] if p]
         out.append({
-            "code": b["code"],
+            "code": b.get("code", ""),
             "text": b["text"],
             "meta": " · ".join(meta_parts),
             "count": len(b["hosts"]),

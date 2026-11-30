@@ -1157,7 +1157,7 @@ def fapolicyd_all_report(hostvars_list, names, since="today", title="", check=Fa
                     "id": "chg-%02d" % idx_g,
                     "status": "warning",
                     "chip": "Approve",
-                    "code": g["code"],
+                    "code": g.get("code", ""),
                     "why": g["why"],
                     "effect": g["effect"],
                     "workflow": "Approve makes this when approved in fapolicyd_approved." if workflow else "",
@@ -1185,10 +1185,10 @@ def fapolicyd_all_report(hostvars_list, names, since="today", title="", check=Fa
             hg_items = [{
                 "status": "low",
                 "chip": "Held back",
-                "code": g["code"],
+                "code": g.get("code", ""),
                 "why": g["why"],
                 "hosts": sorted(g["hosts"]),
-            } for g in sorted(h_groups.values(), key=lambda x: (-len(x["hosts"]), x["code"]))]
+            } for g in sorted(h_groups.values(), key=lambda x: (-len(x["hosts"]), x.get("code", "")))]
             secs.append({
                 "title": "Held back for a person",
                 "status": "low",
@@ -1268,10 +1268,10 @@ def fapolicyd_all_report(hostvars_list, names, since="today", title="", check=Fa
             kg_items = [{
                 "status": "info",
                 "chip": "Kept",
-                "code": g["code"],
+                "code": g.get("code", ""),
                 "why": "Required for Ansible module execution; turn on pipelining = True in ansible.cfg to retire.",
                 "hosts": sorted(g["hosts"]),
-            } for g in sorted(k_groups.values(), key=lambda x: (-len(x["hosts"]), x["code"]))]
+            } for g in sorted(k_groups.values(), key=lambda x: (-len(x["hosts"]), x.get("code", "")))]
             secs.append({
                 "title": "Kept: needed by Ansible",
                 "status": "info",
