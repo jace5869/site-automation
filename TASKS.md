@@ -153,3 +153,12 @@ Find every SolarWinds group name pattern in code and docs: svc_, loc_, os_, MAPS
 
 ## T-1129ar OPEN - docs that still say services come from SolarWinds groups
 Search docs/ and the wall help text in roles/site_portal_stack/files/static/ for text that says services come from SolarWinds groups (svc_ or "service group"). List file:line and the sentence. Output vdi-results/docs-services-source.txt. Read only.
+
+## T-1129as OPEN - AAP backup and bundle templates that need a target variable
+Read aap/job_templates.yml for the AAP - backup, AAP - bundle for air-gap, and AAP - backup and bundle templates. For each, check the playbook's first play uses hosts: "{{ target | default('aap_hosts') }}" (grep the playbook). List each template whose playbook has that line and whether its template Variables section (aap/extra_vars/) sets target. Output vdi-results/target-vars.txt. Read only.
+
+## T-1129at OPEN - settings in all.yml that the backup role never reads
+Find every aap_backup_* and aap_installer_* key the backup playbooks and roles/aap_backup read (grep). List each key the docs (docs/AAP_BACKUP.md, docs/AAP_BACKUP_RESTORE_RUNBOOK.md) mention that no code reads, and each key the code reads that the docs do not mention. Output vdi-results/aap-backup-keys.txt. Read only.
+
+## T-1129au OPEN - duplicate keys in the example all.yml
+In playbooks/group_vars/all.yml (and any example all.yml under docs/ or aap/), find every top-level key that appears more than once. Output vdi-results/duplicate-keys.txt with file:line of each copy. Read only. Do not change the file.
