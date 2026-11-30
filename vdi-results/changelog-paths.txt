@@ -1,0 +1,36 @@
+T-1129z: file paths named in the CHANGELOG 1.146.0 and 1.146.1 bullets, checked at tag v1.146.1
+40 distinct file references found. 1 does not exist. Worst first.
+
+DOES NOT EXIST ANYWHERE IN THE TREE (1)
+AUDIT.md  | CHANGELOG.md, the 1.146.0 section, bullet "**AUDIT.md report builders & enforcing render suite
+  (`tests/test_report_rules.py`):**". No file named AUDIT.md is tracked, and no near match exists either - the only
+  audit-named files are docs/TEMPLATE_AUDIT.md, playbooks/aap_template_audit.yml and roles/aap_template_audit/*.
+  Either the bullet names a file that was never committed (or was removed before the tag), or "AUDIT.md" is meant as
+  a label rather than a file. It is the one reference a reader cannot follow.
+
+NOT A PATH, SO NOT CHECKABLE AS ONE (1)
+report_atlas/brief/ops/servers/teams.html.j2 | shorthand for the five templates
+  roles/site_email/templates/report_{atlas,brief,ops,servers,teams}.html.j2. All five exist. Written this way it
+  looks like a directory path that does not exist; it is a compressed list.
+
+BARE FILE NAMES, ALL RESOLVED ELSEWHERE IN THE TREE (22, no action)
+The bullets name these without a directory, relying on a path given earlier in the same bullet. Each exists exactly
+once, so the reference is unambiguous:
+  under roles/site_email/templates/: report_atlas.html.j2, report_brief.html.j2, report_ops.html.j2,
+    report_servers.html.j2, report_servers.css.j2, report_servers.js, report_rules.css.j2, report_macros.html.j2,
+    report_command.html.j2, report_portal.html.j2, report_glass.html.j2
+  under plugins/filter/: site_filters.py, stig_filters.py, servicenow_insights_filters.py, ad_repl_filters.py,
+    stig_scorecard_filters.py, net_config_filters.py, trust_filters.py, vcenter_sso_filters.py,
+    vmware_net_drops_filters.py, vmware_rightsize_filters.py, ad_lockout_filters.py
+  report.html.j2 is the one ambiguous bare name: it exists twice (roles/aap_health/templates/ and
+    roles/site_email/templates/). Context says the site_email one.
+
+FULL PATHS, ALL EXIST (16, no action)
+roles/site_act/tasks/evidence_many.yml, roles/check_stig/tasks/answer_keys_act.yml,
+roles/site_email/templates/report_macros.html.j2, roles/site_findings/tasks/report.yml,
+plugins/filter/fapolicyd_filters.py, plugins/filter/server_view_filters.py, plugins/filter/site_filters.py,
+plugins/filter/stig_filters.py, playbooks/fapolicyd.yml, playbooks/stig_recheck.yml, playbooks/win_stig_recheck.yml,
+docs/REPORT_RULES.md, tests/test_report_rules.py, tests/test_answer_keys_act_dict_1461.py,
+tests/test_email_group_code_1461.py
+Method: pulled the two sections, matched anything shaped like a file name with a known extension, then tested each
+with a file-exists check and, for bare names, a tracked-file search for */<name>.
