@@ -1,0 +1,32 @@
+T-1129ak: aap/job_templates.yml job templates vs docs/JOB_TEMPLATES.md (tag v1.146.1)
+183 job templates in the catalog; 186 rows in the doc's job-template tables.
+
+TEMPLATES MISSING FROM THE DOC: NONE. All 183 appear by name.
+DOC ROWS WHOSE PLAYBOOK DIFFERS: NONE. Every one names the same playbook file as the catalog.
+
+THE 3 EXTRA DOC ROWS (in the doc, not job templates in the catalog - all correctly labelled as such in the doc)
+  VM - deploy from change (no touch)            | no playbook cell; the doc's Kind column says "One workflow node"
+  AAP jobs - leave hosts out (site_exclude_hosts)| playbooks/site_exclude.yml - the helper imported by 78 playbooks
+  Workflow dry run - the guard (1.107.0)         | playbooks/workflow_dry_run.yml - the doc says outright
+                                                   "Not a job template. The imported guard ..."
+  These are the same two helper playbooks T-1129w identified as imported rather than run by a template, plus one
+  workflow node. Nothing to fix.
+
+ONE METHOD TRAP, WORTH RECORDING SO THE RESULT IS NOT RE-DISPUTED
+A naive comparison reports 22 mismatches. Both causes are artefacts of parsing, not disagreements:
+  1. The doc's Playbook cell often annotates the file with the template's extra_vars, e.g.
+       catalog: playbooks/patch_hosts.yml
+       doc:     `playbooks/patch_hosts.yml` (`site_dry_run_only: true`: refused unless Check)
+     Same file, extra prose. 16 rows look different for this reason alone (the dry-run templates, the
+     fapolicyd / STIG / auditd / Horizon workflow-step variants, ServiceNow health - nodes, AAP - describe templates).
+     Comparing the playbooks/<name>.yml token instead of the whole cell removes all 16.
+  2. docs/JOB_TEMPLATES.md contains a SECOND table from line 274, "| From | Hands over | To | Workflow |", whose
+     second column is an artifact name, not a playbook (service_watch_fix, fapolicyd_workflow_plan,
+     disk_cleanup_plan, vm_snapshot_cleanup_candidates, horizon_push_plan ...). A row-shape match that does not
+     check the table header pulls those in and reports 6 more false mismatches.
+So: zero real differences. The doc and the catalog agree on every template name and every playbook file.
+
+METHOD: catalog names and playbooks read from the job_templates: section only (workflows: and vendored: excluded,
+183 entries). Doc rows taken only from tables headed "| Job template | Playbook | Kind | How-to |", with the
+playbook normalised to its playbooks/<name>.yml token. Names compared exactly after stripping bold markers.
+Not checked: the Kind and How-to columns, and whether a doc row's prose is accurate.
