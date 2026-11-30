@@ -1361,7 +1361,7 @@ wall's own collector (only with the monitor on does it read each VM's `guest.ipA
 | `portal_wall_monitor_group_by` | `groups` | SolarWinds' groups (a node in each group it is a direct member of), or `custom:<property>` - a node custom property such as `custom:ServiceGroup` |
 | `portal_wall_monitor_groups` | `[]` | only these groups, in this order (any case); the rest under *Workloads (no group)* |
 | `portal_wall_monitor_vm_match` | `["*VMware*"]` | Vendor / MachineType globs that make a node a VM (for *not found in vCenter*) |
-| `portal_wall_monitor_vm_exclude` | `["*ESX*", "*ESXi*", "*vCenter*", "*VCSA*", "*vSphere*"]` | Vendor, MachineType, or node name globs (any case) excluded from the *not found in vCenter* VM count and list (ignores ESXi hosts and vCenter servers) |
+| `portal_wall_monitor_vm_exclude` | `["*ESX*", "*ESXi*", "*vCenter*", "*VCSA*", "*vSphere*", "*Photon*", "*vCenter Server*"]` | Vendor, MachineType, OS, or node name globs (any case) excluded from VM matching and VM display in Ops monitor and Services (ignores ESXi hosts and vCenter appliances) |
 | `portal_wall_monitor_max_nodes` | `10000` | at most this many nodes read (100 to 50000) |
 | `portal_wall_monitor_poll_stale_minutes` | `15` | a node SolarWinds itself last polled (`LastSync`) longer ago is not current: grey, never green, never a recovery |
 

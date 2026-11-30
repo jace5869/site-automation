@@ -232,8 +232,62 @@
   function areaFeedName(id) { var fs = liveFeeds(areaFeeds(id)), w = null; fs.forEach(function (k) { if (!w || asofOf(k) < asofOf(w)) w = k; }); return w ? (feed(w) ? feed(w).name : w + " (not in the answer)") : "no source"; }
   // not current: its source old or failing - or a LAST KNOWN condition (no longer in the read, never seen OK: Codex verify 4)
   function condStale(c) { return UNREACH || !!c.last_known || !!(c.feed && feedFresh(c.feed) === "stale"); }
+  function toMs(ts) {
+    if (ts == null) return null;
+    var n = Number(ts);
+    if (!Number.isFinite(n)) return null;
+    return n < 1e12 ? n * 1000 : n;
+  }
+  function lightsFeedFresh(lg) {
+    if (UNREACH) return "stale";
+    var f = (lg && lg.feed) || null;
+    if (!f || f.stale || f.state !== "ok" || f.asof == null) return "stale";
+    var vu = toMs(f.valid_until);
+    if (vu != null && NOW() >= vu) return "stale";
+    var asofMs = toMs(f.asof);
+    var late = typeof f.late === "number" ? f.late : LATE();
+    var stale = typeof f.stale_s === "number" ? f.stale_s : STALE();
+    var age = asofMs == null ? null : Math.max(0, (NOW() - asofMs) / 1000);
+    var st = age == null ? "stale" : age >= stale ? "stale" : age >= late ? "late" : "ok";
+    if (feed("sw:fleet")) {
+      var swf = feedFresh("sw:fleet");
+      var rk = {ok: 0, late: 1, stale: 2};
+      if (rk[swf] > rk[st]) st = swf;
+    }
+    return st;
+  }
+  function lightsBoardStale(lg) {
+    return lightsFeedFresh(lg) !== "ok";
+  }
+  function lightsCellStatus(cell, boardStale) {
+    if (!cell) return "stale";
+    if (boardStale) return "stale";
+    var st = cell.status || "stale";
+    var vu = toMs(cell.valid_until);
+    if (st !== "gray" && st !== "stale" && vu != null && NOW() >= vu) return "stale";
+    return st;
+  }
+  function lightsSig() {
+    var lg = W && W.lights_grid;
+    if (!lg || lg.mode !== "matrix") return "";
+    if (lightsBoardStale(lg)) return "S";
+    var exp = 0;
+    (lg.services || []).forEach(function (svc) {
+      var cs = svc && svc.cells;
+      if (!cs) return;
+      Object.keys(cs).forEach(function (k) {
+        var c = cs[k];
+        if (!c || c.status === "gray" || c.status === "stale") return;
+        var vu = toMs(c.valid_until);
+        if (vu != null && NOW() >= vu) exp++;
+      });
+    });
+    var netSum = lg.network_summary;
+    var netExp = (netSum && toMs(netSum.valid_until) != null && NOW() >= toMs(netSum.valid_until)) ? 1 : 0;
+    return "O:" + exp + ":" + netExp;
+  }
   // the freshness of every feed (and the portal's): a change redraws the page, so nothing stays green past STALE
-  function freshSig() { return (UNREACH ? "U" : "") + (W && W.fleet ? areaState("monitor") : "") + Object.keys((W && W.feeds) || {}).sort().map(function (k) { return k + "=" + feedFresh(k); }).join(","); }
+  function freshSig() { return (UNREACH ? "U" : "") + (W && W.fleet ? areaState("monitor") : "") + "|L:" + lightsSig() + "|" + Object.keys((W && W.feeds) || {}).sort().map(function (k) { return k + "=" + feedFresh(k); }).join(","); }
   function openConds(area) { return W.conds.filter(function (c) { return c.end == null && (!area || c.area === area); }); }
   function areaCounts(id) { var n = {crit: 0, warn: 0}; openConds(id).forEach(function (c) { if (!condStale(c)) n[c.sev]++; }); return n; }
   function lastKnown(id) { var n = {crit: 0, warn: 0}; openConds(id).forEach(function (c) { n[c.sev]++; }); return n; }
@@ -856,10 +910,20 @@
     back.classList.add("on");
     ta.focus();
   }
+  function kindMeta(k) {
+    return (W && W.kinds && W.kinds[k]) || null;
+  }
+  function kindLabel(k) {
+    var m = kindMeta(k);
+    if (m && m.label) return m.label;
+    if (!k) return "Condition";
+    var s = String(k).replace(/[_-]+/g, " ").trim();
+    return s ? (s.charAt(0).toUpperCase() + s.slice(1)) : "Condition";
+  }
   function condBody(c) {
-    var k = W.kinds[c.kind] || {}, st = c.end != null ? status("ok", c.feed || "-live-") : condStale(c) ? "stale" : c.sev, rows = [];
+    var k = kindMeta(c.kind) || {}, st = c.end != null ? status("ok", c.feed || "-live-") : condStale(c) ? "stale" : c.sev, rows = [];
     rows.push(["What is wrong", h("span", "", [h("b", "", [c.t]), h("br"), c.obj || ""])]);
-    rows.push(["Wall rule", k.label + " (" + (c.sev === "crit" ? "critical" : "warning") + ")"]);
+    rows.push(["Wall rule", (k.label || kindLabel(c.kind)) + " (" + (c.sev === "crit" ? "critical" : "warning") + ")"]);
     if (c.last_known) rows.push(["Not current", h("span", "", [word("stale", "Last seen " + hms(c.seen || c.start)), " · not in the latest read and not seen OK since - last known, never cleared by missing data"])]);
     rows.push(["Since", c.end != null ? hms(c.start) + " → " + hms(c.end) + " · lasted " + dur(c.end - c.start) + " (cleared)" :
       when(c.start) + " · for " + dur(NOW() - c.start) + (c.kind === "cpu" || c.kind === "mem" ? " (start of the run at or over the line)" : " (first seen by the wall)")]);
@@ -928,11 +992,13 @@
   }
   var DET = {
     kind: function (kind) {
-      var rule = W.kinds[kind], list = nOpen(kind);
-      if (!rule) return null;
+      var rule = kindMeta(kind), list = nOpen(kind);
+      if (!rule && !list.length) return null;
       var current = list.filter(function (c) { return !condStale(c); });
-      var fk = rule.area === "vmware" ? vcFeed() : ntFeed();
-      return {title: rule.label, area: rule.area, st: current.length ? (current.some(function (c) { return c.sev === "crit"; }) ? "crit" : "warn") : "stale",
+      var area = (rule && rule.area) || (list[0] && list[0].area) || "";
+      var fk = rule ? (rule.area === "vmware" ? vcFeed() : ntFeed())
+        : ((list[0] && list[0].feed) || (area === "vmware" ? vcFeed() : area === "storage" ? ntFeed() : ""));
+      return {title: (rule && rule.label) || kindLabel(kind), area: area, st: current.length ? (current.some(function (c) { return c.sev === "crit"; }) ? "crit" : "warn") : "stale",
               rows: [["Open conditions", condRows(list, fk)], exclusions(kind === "voloff" ? ["volumes"] : [])]};
     },
     c: function (id) { var c = BY[id]; return c ? condBody(c) : null; },
@@ -1320,8 +1386,8 @@
     result.forEach(function (g) {
       if (!g.members || g.members.length < 2) return;
       var k = g.c.kind, count = g.members.length;
-      var names = g.members.slice(0, 3).map(function (c) { return c.vm || c.obj_name || c.ds || c.aggr || c.host || c.vc || c.cluster || c.t; });
-      g.t = (k === "vmhung" ? count + " VMs: no heartbeat" : count + " · " + W.kinds[k].label) + " · " + names.join(", ") + (count > 3 ? " +" + (count - 3) : "");
+      var names = g.members.slice(0, 3).map(function (c) { return c.vm || c.obj_name || c.ds || c.aggr || c.host || c.vc || c.cluster || c.group || c.obj || c.t; });
+      g.t = (k === "vmhung" ? count + " VMs: no heartbeat" : count + " · " + kindLabel(k)) + " · " + names.join(", ") + (count > 3 ? " +" + (count - 3) : "");
       g.detail = "kind:" + k;
     });
     return result;
@@ -1646,29 +1712,38 @@
     openRef = "lmx:" + svc.id + ":" + st.id;
     clear(card);
     card.classList.add("wc-modal");
-    var boardStale = UNREACH || !!(lg && lg.feed && lg.feed.stale);
-    var cst = boardStale ? "stale" : (cell.status || "stale");
+    var boardStale = lightsBoardStale(lg);
+    var cst = lightsCellStatus(cell, boardStale);
+    var cellStale = boardStale || cst === "stale";
     var nodes = Array.isArray(cell.nodes) ? cell.nodes : [];
     var cnt = cell.counts || {};
     var titleTxt = svc.name + " @ " + st.code;
     var subTxt = (cnt.total || nodes.length) + " nodes · " + (cnt.down || 0) + " down, " + (cnt.warn || 0) + " warn, " +
-      (boardStale ? "0" : (cnt.up || 0)) + " up" + (cnt.gray ? ", " + cnt.gray + " unmanaged" : "") +
-      (boardStale ? " · NOT CURRENT (grey = last known)" : "");
+      (cellStale ? "0" : (cnt.up || 0)) + " up" + (cnt.gray ? ", " + cnt.gray + " unmanaged" : "") +
+      (cellStale ? " · NOT CURRENT (grey = last known)" : "");
 
     var cp = window.SAPortalCopy;
     var fbBar = cp && cp.createFeedbackBar ? cp.createFeedbackBar() : h("div", "copy-fb");
     var closeBtn = h("button", "x", ["Close"], {type: "button", "aria-label": "Close"});
     var shareBtn = h("button", "shareon share-teams", ["Share to Teams"], {type: "button"});
+    var nodeEff = function (n) {
+      var st0 = n.status || "stale";
+      if (st0 === "unmgd") return "unmgd";
+      if (boardStale) return "stale";
+      var vu = toMs(n.valid_until);
+      if (vu != null && NOW() >= vu) return "stale";
+      return (cellStale && st0 === "up") ? "stale" : st0;
+    };
     shareBtn.addEventListener("click", function () {
       var plainLines = [titleTxt + " (" + subTxt + ")"];
       nodes.forEach(function (n) {
-        var nst = (boardStale && n.status === "up") ? "stale" : n.status;
+        var nst = nodeEff(n);
         plainLines.push("- " + String(nst || "").toUpperCase() + " · " + n.name + (n.ip ? " · " + n.ip : "") + (n.why ? " · " + n.why : ""));
       });
       if (cell.more) plainLines.push("... and " + cell.more + " more");
       var escH = function (v) { return String(v == null ? "" : v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); };
       var htmlRows = nodes.slice(0, 40).map(function (n) {
-        var nst = (boardStale && n.status === "up") ? "stale" : n.status;
+        var nst = nodeEff(n);
         return "<tr><td><b>" + escH(String(nst || "").toUpperCase()) + "</b></td><td>" + escH(n.name) + "</td><td>" + escH(n.ip || "") + "</td><td>" + escH(n.why || "") + "</td></tr>";
       }).join("");
       var html = "<p><strong>" + escH(titleTxt) + "</strong> — " + escH(subTxt) + "</p><table><tbody>" + htmlRows + "</tbody></table>";
@@ -1690,7 +1765,7 @@
     });
 
     var rowsEl = h("div", "lmx-modal-list", nodes.map(function (n) {
-      var nst = (boardStale && n.status === "up") ? "stale" : (n.status || "stale");
+      var nst = nodeEff(n);
       var ageTxt = n.mins_ago != null ? (n.mins_ago < 60 ? Math.round(n.mins_ago) + "m ago" : Math.floor(n.mins_ago / 60) + "h ago") : "";
       return h("div", "lmx-ml-row", [
         h("span", "lmx-dot st-" + nst),
@@ -1736,38 +1811,45 @@
     var swH = feed("sw:health");
     var adF = feed("ad:db");
     var netSum = (lg && lg.network_summary) || null;
-    var boardStale = UNREACH || !!(lg && lg.feed && lg.feed.stale);
+    var boardStale = lightsBoardStale(lg);
+    var swHealthPolled = !!(swH && swH.asof != null);
+    var useHealthPanel = swHealthPolled && !!np;
+    var netCut = swHealthPolled && !!(hData.cut || (swH && swH.cut));
+    var netSumExpired = !!(netSum && toMs(netSum.valid_until) != null && NOW() >= toMs(netSum.valid_until));
 
-    var netFresh = UNREACH ? "stale" : (swH ? feedFresh("sw:health") : (netSum && netSum.total > 0 && !boardStale ? "ok" : "stale"));
-    var netCrit = np ? (np.crit || 0) : (netSum ? (netSum.down || 0) : 0);
-    var netWarn = np ? (np.warn || 0) : (netSum ? (netSum.warn || 0) : 0);
+    var netFresh = UNREACH ? "stale" : (swHealthPolled ? feedFresh("sw:health") : (netSum && netSum.total > 0 && !boardStale && !netSumExpired ? "ok" : "stale"));
+    var netCrit = useHealthPanel ? (np.crit || 0) : (netSum ? (netSum.down || 0) : 0);
+    var netWarn = useHealthPanel ? (np.warn || 0) : (netSum ? (netSum.warn || 0) : 0);
+    var netIncomplete = netCut || (!useHealthPanel && !!(netSum && netSum.stale > 0));
     var netSt = (UNREACH || netFresh !== "ok")
       ? ((netFresh === "late" && netCrit > 0) ? "down" : (netFresh === "late" && netWarn > 0) ? "warn" : "stale")
-      : (netCrit > 0 ? "down" : netWarn > 0 ? "warn" : "ok");
-    var netBadge = netSt === "stale" ? "NOT CURRENT"
+      : (netCrit > 0 ? "down" : netWarn > 0 ? "warn" : netIncomplete ? "stale" : "ok");
+    var netBadge = netSt === "stale" ? (netCut ? "INCOMPLETE" : "NOT CURRENT")
       : (netCrit > 0 && netWarn > 0) ? (netCrit + " DOWN · " + netWarn + " WARN")
       : netCrit > 0 ? (netCrit + " DOWN")
       : netWarn > 0 ? (netWarn + " WARN")
       : "ALL HEALTHY";
     var netChips = [];
     var kNodes = kpiById.nodes;
-    if (netFresh === "ok" && kNodes && kNodes.value && kNodes.value !== "Not read") {
-      netChips.push(h("span", "lmx-hp-chip" + (netCrit ? " d" : netWarn ? " w" : ""), ["Monitored nodes ", h("b", "", [String(kNodes.value)])]));
+    if (useHealthPanel && netFresh === "ok" && kNodes && kNodes.value && kNodes.value !== "Not read") {
+      netChips.push(h("span", "lmx-hp-chip" + (netCrit ? " d" : netWarn ? " w" : netCut ? " s" : ""), ["Monitored nodes ", h("b", "", [String(kNodes.value)])]));
     } else if (netFresh === "ok" && netSum && netSum.total > 0) {
-      netChips.push(h("span", "lmx-hp-chip" + (netSum.down ? " d" : netSum.warn ? " w" : ""), ["Network gear ", h("b", "", [netSum.up + "/" + netSum.total])]));
+      netChips.push(h("span", "lmx-hp-chip" + (netSum.down ? " d" : netSum.warn ? " w" : netSum.stale ? " s" : ""), ["Network gear ", h("b", "", [netSum.up + "/" + netSum.total])]));
     }
     if (netCrit > 0) netChips.push(h("span", "lmx-hp-chip d", ["Down ", h("b", "", [String(netCrit)])]));
     if (netWarn > 0) netChips.push(h("span", "lmx-hp-chip w", ["Warnings ", h("b", "", [String(netWarn)])]));
-    if (swH && swH.asof != null) {
-      netChips.push(h("span", "lmx-hp-chip" + (netFresh !== "ok" ? " s" : ""), ["SolarWinds ", h("b", "", [ago(ageS(swH.asof)).replace(" ago", "")])]));
+    if (swHealthPolled) {
+      netChips.push(h("span", "lmx-hp-chip" + ((netFresh !== "ok" || netCut) ? " s" : ""), ["SolarWinds ", h("b", "", [ago(ageS(swH.asof)).replace(" ago", "")])]));
     } else {
-      netChips.push(h("span", "lmx-hp-chip s", ["SolarWinds ", h("b", "", [netFresh === "ok" ? "live" : "not current"])]));
+      netChips.push(h("span", "lmx-hp-chip s", ["SolarWinds ", h("b", "", [netFresh === "ok" ? "fleet live" : "not current"])]));
     }
-    var netWorst = (np && np.worst) ? np.worst : (netSum && netSum.worst ? {
+    var netWorst = (useHealthPanel && np.worst) ? np.worst : (!useHealthPanel && netSum && netSum.worst ? {
       obj: netSum.worst.name, ip: netSum.worst.ip, title: netSum.worst.why, start: null, sev: netSum.worst.status === "down" ? "crit" : "warn"
     } : null);
     var netFootTxt = netSt === "stale"
-      ? (UNREACH ? "Portal unreachable — network status held grey" : ((swH && swH.why) || "SolarWinds network feed not current"))
+      ? (UNREACH ? "Portal unreachable — network status held grey"
+        : netCut ? "SolarWinds inventory truncated — status incomplete (held grey)"
+        : ((swH && swH.why) || (!useHealthPanel && netSum && netSum.stale > 0 ? (netSum.stale + " network device(s) not current") : "SolarWinds network feed not current")))
       : netWorst
         ? ("Worst: " + netWorst.obj + (netWorst.ip ? " (" + netWorst.ip + ")" : "") + (netWorst.title ? " · " + netWorst.title : ""))
         : "All monitored network devices and links healthy";
@@ -1990,15 +2072,30 @@
   }
 
   function lLightsMatrix(lg, out) {
-    var boardStale = UNREACH || !!(lg.feed && lg.feed.stale);
+    var boardStale = lightsBoardStale(lg);
     var svcs = Array.isArray(lg.services) ? lg.services : [];
     var sites = Array.isArray(lg.sites) ? lg.sites : [];
     var stats = lg.stats || {};
     var sr = lg.source_rules || {};
 
+    var liveStats = {down: 0, warn: 0, up: 0, stale: 0, gray: 0, total: 0};
+    svcs.forEach(function (svc) {
+      var cs = svc && svc.cells;
+      if (!cs) return;
+      sites.forEach(function (st) {
+        var c = cs[st.id];
+        if (!c) return;
+        var est = lightsCellStatus(c, boardStale);
+        liveStats[est] = (liveStats[est] || 0) + 1;
+        liveStats.total++;
+      });
+    });
+
     if (boardStale) {
+      var asofMs = lg.feed ? toMs(lg.feed.asof) : null;
+      var liveMins = asofMs != null ? Math.floor(Math.max(0, (NOW() - asofMs) / 60000)) : (lg.feed ? lg.feed.mins : null);
       out.push(h("div", "lmx-warn is-stale", [
-        h("strong", "", ["NOT CURRENT · SolarWinds age " + (lg.feed && lg.feed.mins != null ? lg.feed.mins + "m" : "—")]),
+        h("strong", "", ["NOT CURRENT · SolarWinds age " + (liveMins != null ? liveMins + "m" : "—")]),
         " " + ((lg.feed && lg.feed.why) || "Data is stale; all green cells stay grey until refreshed.")
       ]));
     }
@@ -2015,11 +2112,11 @@
     var filters = [["all", "All (" + svcs.length + ")"], ["issues", "Issues only"], ["pri1", "PRI 1"]];
     var bar = h("div", "lmx-bar", [
       h("div", "lmx-summary", [
-        h("span", "lmx-chip st-down", [(stats.down || 0) + " Down"]),
-        h("span", "lmx-chip st-warn", [(stats.warn || 0) + " Warn"]),
-        h("span", "lmx-chip " + (boardStale ? "st-gray" : "st-up"), [(boardStale ? 0 : (stats.up || 0)) + " Up"]),
-        (stats.stale || boardStale) ? h("span", "lmx-chip st-gray", [(boardStale ? (stats.total || 0) : (stats.stale || 0)) + " Not current"]) : null,
-        stats.gray ? h("span", "lmx-chip st-gray", [stats.gray + " Not monitored"]) : null,
+        h("span", "lmx-chip st-down", [liveStats.down + " Down"]),
+        h("span", "lmx-chip st-warn", [liveStats.warn + " Warn"]),
+        h("span", "lmx-chip " + ((boardStale || liveStats.up === 0) ? "st-gray" : "st-up"), [liveStats.up + " Up"]),
+        (liveStats.stale || boardStale) ? h("span", "lmx-chip st-gray", [(boardStale ? (liveStats.total || stats.total || 0) : liveStats.stale) + " Not current"]) : null,
+        liveStats.gray ? h("span", "lmx-chip st-gray", [liveStats.gray + " Not monitored"]) : null,
         h("span", "lmx-chip", [(stats.total_nodes || 0) + " nodes · " + svcs.length + " services × " + sites.length + " sites"])
       ]),
       h("div", "lmx-filters", filters.map(function (f) {
@@ -2099,13 +2196,13 @@
             tds.push(h("td", "lmx-td is-empty" + (st.code === "??" ? " is-nosite" : ""), [h("span", "lmx-empty", [""], {"aria-label": "No nodes"})]));
             return;
           }
-          var est = boardStale ? "stale" : (cell.status || "stale");
+          var est = lightsCellStatus(cell, boardStale);
           var cnt = cell.counts || {};
           var txt = est === "down" ? (cnt.down + "✕") : est === "warn" ? (cnt.warn + "!") : est === "gray" ? "–" : est === "stale" ? "?" : "";
           var w = cell.worst || {};
           var worstLine = w.name ? ("Worst: " + w.name + (w.why ? " (" + w.why + ")" : (w.mins_ago != null ? " (" + Math.round(w.mins_ago) + "m)" : ""))) : "";
           var tipStr = svc.name + " · " + st.code + "|" + (cnt.down || 0) + " down, " + (cnt.warn || 0) + " warn, " +
-            (boardStale ? 0 : (cnt.up || 0)) + " up of " + (cnt.total || 0) + (worstLine ? " · " + worstLine : "");
+            ((boardStale || est === "stale") ? 0 : (cnt.up || 0)) + " up of " + (cnt.total || 0) + (worstLine ? " · " + worstLine : "");
           var cbtn = h("button", "lmx-cell st-" + est, [h("span", "lmx-cell-val", [txt])], {
             type: "button",
             "data-tip": tipStr,
@@ -2360,8 +2457,9 @@
       h("div", "card sum", [lamp(st), h("div", "", [h("div", "word", [WORD[st]]), h("div", "cnt", [(st === "stale" ? "Last known: " + countText(lastKnown(id)).toLowerCase() : countText(n)) + " · " + lWorst(id)]), greyNote(id), lFresh(id)])])];
   }
   function lLegend(id) {
-    var ks = Object.keys(W.kinds).filter(function (k) { return W.kinds[k].area === id; });
-    return h("p", "span3 legend", [h("b", "", ["Lights this area: "]), ks.map(function (k) { return W.kinds[k].label + " (" + (W.kinds[k].levels || (W.kinds[k].sev === "crit" ? "critical" : "warning")) + ")"; }).join(" · "), ". ",
+    var kinds = (W && W.kinds) || {};
+    var ks = Object.keys(kinds).filter(function (k) { return kinds[k] && kinds[k].area === id; });
+    return h("p", "span3 legend", [h("b", "", ["Lights this area: "]), ks.map(function (k) { var m = kinds[k] || {}; return (m.label || kindLabel(k)) + " (" + (m.levels || (m.sev === "crit" ? "critical" : "warning")) + ")"; }).join(" · "), ". ",
       h("b", "", ["Not on the wall: "]), areaOf(id).not_on_wall + " ", h("a", "lnk2", ["What the wall watches ›"], {"data-goto": "watch", tabindex: "0"})]);
   }
   function lBars(rows, w, c) {
@@ -2574,9 +2672,9 @@
   }
   var GROUPS = [["hostvc", "Host / vCenter down"], ["dsvm", "Datastore inaccessible / VM no heartbeat"], ["load", "CPU / memory sustained high"], ["ds", "Datastore full"], ["aggr", "Aggregate full / node down"], ["sm", "SnapMirror health and lag"]];
   function condTiles() {
-    var cardEl = h("section", "card wide"), g = h("div", "conds"), from = NOW() - 4 * 60 * MIN, a = scopeArea();
+    var cardEl = h("section", "card wide"), g = h("div", "conds"), from = NOW() - 4 * 60 * MIN, a = scopeArea(), kinds = (W && W.kinds) || {};
     GROUPS.forEach(function (gr) {
-      var ks = Object.keys(W.kinds).filter(function (k) { return W.kinds[k].grp === gr[0] && (!a || W.kinds[k].area === a); });
+      var ks = Object.keys(kinds).filter(function (k) { return kinds[k] && kinds[k].grp === gr[0] && (!a || kinds[k].area === a); });
       if (!ks.length) return;
       var now = openConds().filter(function (c) { return ks.indexOf(c.kind) >= 0 && (!S.site || c.site === S.site); });
       var h4 = W.conds.filter(function (c) { return ks.indexOf(c.kind) >= 0 && (c.end == null || c.end >= from) && (!S.site || c.site === S.site); }).length;
@@ -2592,11 +2690,14 @@
   DET.grp = function (g) {
     var gr = null; GROUPS.forEach(function (x) { if (x[0] === g) gr = x; });
     if (!gr) return null;
-    var ks = Object.keys(W.kinds).filter(function (k) { return W.kinds[k].grp === g; }), list = nOpen(ks), area = W.kinds[ks[0]].area;
+    var kinds = (W && W.kinds) || {};
+    var ks = Object.keys(kinds).filter(function (k) { return kinds[k] && kinds[k].grp === g; });
+    if (!ks.length) return null;
+    var list = nOpen(ks), area = (kinds[ks[0]] && kinds[ks[0]].area) || "";
     var from = NOW() - 4 * 60 * MIN, cl = W.conds.filter(function (c) { return ks.indexOf(c.kind) >= 0 && c.end != null && c.end >= from; });
     var cur = list.filter(function (c) { return !condStale(c); });
     return {title: gr[1], st: cur.length ? (cur.some(function (c) { return c.sev === "crit"; }) ? "crit" : "warn") : list.length ? "stale" : status("ok", g === "ds" ? dsFeed() : area === "storage" ? ntFeed() : vcFeed(), g === "sm" ? W.storage.ran.sm : g === "aggr" ? W.storage.ran.nodes : g === "dsvm" ? W.thresholds.vm_heartbeat : undefined), chips: [aShort(area)], area: area, rows: [
-      exclusions(g === "aggr" ? ["aggregates", "volumes"] : g === "ds" ? ["datastores"] : []), ["Wall rules", ks.map(function (k) { return W.kinds[k].label; }).join(" · ")], ["Open now", condRows(list, g === "ds" ? dsFeed() : area === "storage" ? ntFeed() : vcFeed(), g === "sm" ? W.storage.ran.sm : g === "aggr" ? W.storage.ran.nodes : g === "dsvm" ? W.thresholds.vm_heartbeat : undefined)], ["Cleared, last 4 h", cl.length ? condRows(cl, "-live-") : "none"]]};
+      exclusions(g === "aggr" ? ["aggregates", "volumes"] : g === "ds" ? ["datastores"] : []), ["Wall rules", ks.map(function (k) { return (kinds[k] && kinds[k].label) || kindLabel(k); }).join(" · ")], ["Open now", condRows(list, g === "ds" ? dsFeed() : area === "storage" ? ntFeed() : vcFeed(), g === "sm" ? W.storage.ran.sm : g === "aggr" ? W.storage.ran.nodes : g === "dsvm" ? W.thresholds.vm_heartbeat : undefined)], ["Cleared, last 4 h", cl.length ? condRows(cl, "-live-") : "none"]]};
   };
   function siteChips() {
     var cardEl = h("section", "card wide"), g = h("div", "sites");
@@ -2654,13 +2755,14 @@
         (W.thresholds.maintenance_expected || []).length ? "; maintenance expected for " + W.thresholds.maintenance_expected.join(", ") : "", ". The portal's settings portal_wall_* (docs/SITE_PORTAL.md)."]),
       h("p", "wlead", [h("b", "", ["Enclave: "]), (W.enclave || "this portal's") + " - one portal serves one enclave. ", h("b", "", ["Network: not on the wall yet."]), " VDI, Active Directory and Outages & problems: not on the wall yet (grey tiles)."])]);
     var tb = h("table", "wtab", [h("thead", "", [h("tr", "", [h("th", "", ["Area"]), h("th", "", ["Wall condition"]), h("th", "", ["Level"]), h("th", "", ["Read from"]), h("th", "", ["Not on the wall"])])])]), body = h("tbody");
+    var kinds = (W && W.kinds) || {};
     W.areas.forEach(function (a) {
-      var ks = Object.keys(W.kinds).filter(function (k) { return W.kinds[k].area === a.id; });
+      var ks = Object.keys(kinds).filter(function (k) { return kinds[k] && kinds[k].area === a.id; });
       if (!ks.length) { body.appendChild(h("tr", "", [h("td", "ar", [a.name]), h("td", "muted", ["not on the wall yet"]), h("td"), h("td"), h("td", "no", [""])])); return; }
       ks.forEach(function (k, i) {
-        var tr = h("tr");
+        var tr = h("tr"), m = kinds[k] || {};
         if (i === 0) tr.appendChild(h("td", "ar", [a.name], {rowspan: ks.length}));
-        add(tr, [h("td", "", [W.kinds[k].label]), h("td", "lv " + W.kinds[k].sev, [W.kinds[k].levels || (W.kinds[k].sev === "crit" ? "critical" : "warning")]),
+        add(tr, [h("td", "", [m.label || kindLabel(k)]), h("td", "lv " + (m.sev || "warn"), [m.levels || (m.sev === "crit" ? "critical" : "warning")]),
           h("td", "muted", [k === "voloff" ? "ONTAP, live (the NetApp ONTAP credential)" : ["aggrfull", "aggrwarn", "sm", "node"].indexOf(k) >= 0 ?
             (liveOntap() ? "ONTAP, live" : "NetApp - refresh volume list's run (report database)") : "vCenter, live"])]);
         if (i === 0) tr.appendChild(h("td", "no", [a.not_on_wall], {rowspan: ks.length}));

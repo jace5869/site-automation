@@ -487,6 +487,11 @@
     var viewCrit = curConds.filter(function (c) { return c.sev === "crit"; }).length;
     var viewWarn = curConds.filter(function (c) { return c.sev === "warn"; }).length;
     var coreFreshOk = coreFeeds.length > 0 && coreFeeds.every(function (f) { return f.fresh === "ok"; });
+    var viewCut = !isAd && (!!doc.cut || coreFeeds.some(function (f) { return !!f.cut; }));
+    var adFeed = allFeeds.find(function (f) { return f.id === "adjob"; });
+    var adStaleOnly = !isAd && adFeed && adFeed.fresh !== "ok";
+    var viewServerStale = !isAd && doc.state === "stale" && !adStaleOnly && !viewCrit && !viewWarn;
+    var coreWholeOk = coreFreshOk && !viewCut && !viewServerStale;
 
     // 1. Control & freshness strip
     var ctrl = h("div", "wh-ctrl");
@@ -525,20 +530,21 @@
     ctrl.appendChild(acts);
     wrap.appendChild(ctrl);
 
-    // 2. Status banner (never green when core feeds missing/stale; optional unread sources stay info/grey, never critical)
+    // 2. Status banner (never green when core feeds missing/stale/truncated; optional unread sources stay info/grey, never critical)
     var banState = ST.failMsg ? "stale"
       : viewCrit ? "crit"
       : viewWarn ? "warn"
-      : coreFreshOk ? "ok"
+      : coreWholeOk ? "ok"
       : "stale";
     var banHead = ST.failMsg ? ST.failMsg
       : banState === "crit" ? (viewCrit + " critical " + viewTitle.toLowerCase() + " condition" + (viewCrit === 1 ? "" : "s") + " active")
       : banState === "warn" ? (viewWarn + " warning " + viewTitle.toLowerCase() + " condition" + (viewWarn === 1 ? "" : "s") + " active")
       : banState === "ok" ? ("All live " + viewTitle + " feeds current — no wall conditions open")
+      : viewCut ? ("Incomplete — " + viewTitle + " inventory was truncated (shown grey, never green)")
       : ("Not current — " + viewTitle + " feed is missing, unread, or stale (shown grey, never green)");
-    var banSub = coreFeeds.filter(function (f) { return f.fresh !== "ok" && f.why; }).map(function (f) { return f.name + ": " + f.why; }).slice(0, 2).join(" · ");
+    var banSub = coreFeeds.filter(function (f) { return (f.fresh !== "ok" || f.cut) && f.why; }).map(function (f) { return f.name + ": " + f.why; }).slice(0, 2).join(" · ");
     var ban = h("div", "wh-ban " + banState, [
-      h("span", "tag", [sevWord(banState)]),
+      h("span", "tag", [viewCut && banState === "stale" ? "INCOMPLETE" : sevWord(banState)]),
       h("b", "", [banHead]),
       banSub ? h("span", "sub", [banSub]) : null
     ]);
@@ -565,8 +571,8 @@
       return Object.assign({}, kp, {
         label: isAd ? "Active AD conditions" : "Active network conditions",
         value: coreFreshOk || curConds.length ? String(curConds.length) : "Not read",
-        sub: coreFreshOk || curConds.length ? (viewCrit + " crit · " + viewWarn + " warn") : "No current feed",
-        state: viewCrit ? "crit" : viewWarn ? "warn" : (coreFreshOk ? "ok" : "stale")
+        sub: coreFreshOk || curConds.length ? (viewCrit + " crit · " + viewWarn + " warn" + (viewCut ? " · inventory truncated" : "")) : "No current feed",
+        state: viewCrit ? "crit" : viewWarn ? "warn" : (coreWholeOk ? "ok" : "stale")
       });
     });
     var kpis = h("div", "wh-kpis k" + kpiList.length);

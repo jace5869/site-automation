@@ -918,6 +918,7 @@ def build_health_model(swis_snap, swis_meta, ad_run, ad_meta, opts, tracker, now
     ad_why = str(ad_m.get("why") or "")
     ad_fresh, ad_age = feed_freshness(ad_state, ad_asof, now, ad_old_s, ad_stale_s)
 
+    sw_cut = bool(isinstance(swis_snap, dict) and swis_snap.get("cut"))
     not_read = dict((swis_snap or {}).get("not_read") or {})
     vol_state = "ok" if (sw_fresh == "ok" and isinstance(swis_snap, dict) and swis_snap.get("volumes_read")) else (
         "late" if (sw_fresh == "late" and isinstance(swis_snap, dict) and swis_snap.get("volumes_read")) else "not_read")
@@ -927,7 +928,8 @@ def build_health_model(swis_snap, swis_meta, ad_run, ad_meta, opts, tracker, now
     feeds = [
         {"id": "swis", "name": "SolarWinds SWIS", "state": sw_state, "fresh": sw_fresh, "asof": sw_asof,
          "age_s": round(sw_age, 1) if sw_age is not None else None, "late": o["late"], "stale": o["stale"],
-         "why": sw_why or (not_read.get("volumes") if not swis_snap else "") or ("not configured (attach SolarWinds read-only credential)" if sw_state == "never" else "")},
+         "cut": sw_cut,
+         "why": sw_why or ("SolarWinds inventory truncated at read limit (incomplete)" if sw_cut else "") or (not_read.get("volumes") if not swis_snap else "") or ("not configured (attach SolarWinds read-only credential)" if sw_state == "never" else "")},
         {"id": "adjob", "name": "AD Health Report DB", "state": ad_state, "fresh": ad_fresh, "asof": ad_asof,
          "age_s": round(ad_age, 1) if ad_age is not None else None, "late": ad_old_s, "stale": ad_stale_s,
          "why": ad_why or ("no AD report run in report database yet" if ad_state == "never" else "")},
@@ -1375,14 +1377,14 @@ def build_health_model(swis_snap, swis_meta, ad_run, ad_meta, opts, tracker, now
             "id": "conds", "label": "Active wall conditions",
             "value": ("%d" % len(cur_conds)) if any_fresh else "Not read",
             "sub": ("%d crit · %d warn · %d suppressed" % (crit_cnt, warn_cnt, len(suppressed))) if any_fresh else "No current feed",
-            "state": "crit" if crit_cnt else "warn" if warn_cnt else ("ok" if (any_fresh and not any_stale) else "stale"),
+            "state": "crit" if crit_cnt else "warn" if warn_cnt else ("ok" if (any_fresh and not any_stale and not sw_cut) else "stale"),
             "spark": [p.get("conds") for p in tracker.trends],
         },
         {
             "id": "nodes", "label": "Monitored nodes",
             "value": ("%d / %d" % (up_cnt, len(nodes))) if (sw_fresh in ("ok", "late") and nodes) else "Not read",
             "sub": ("%d down · %d warn · %d unman" % (down_cnt, warn_cnt, unman_cnt)) if (sw_fresh in ("ok", "late") and nodes) else (feeds[0]["why"] or "SolarWinds not read"),
-            "state": "stale" if sw_fresh in ("stale", "not_read") or not nodes else ("crit" if down_cnt else "warn" if warn_cnt else ("stale" if unk_cnt else "ok")),
+            "state": "stale" if (sw_fresh in ("stale", "not_read") or sw_cut or not nodes) else ("crit" if down_cnt else "warn" if warn_cnt else ("stale" if unk_cnt else "ok")),
             "spark": [p.get("down") for p in tracker.trends],
         },
         {
@@ -1419,6 +1421,7 @@ def build_health_model(swis_snap, swis_meta, ad_run, ad_meta, opts, tracker, now
         "title": title or "Network & AD health",
         "enclave": enclave,
         "state": overall,
+        "cut": sw_cut,
         "poll": o["seconds"],
         "feeds": feeds,
         "kpis": kpis,
@@ -1928,12 +1931,14 @@ def extend_wall(result, health_m):
     sw_live = sw.get("state") not in ("never", "off") or bool(sw.get("asof"))
     ad_live = ad.get("state") not in ("never", "off") or bool(ad.get("asof"))
 
+    sw_cut = bool(health_m.get("cut") or sw.get("cut"))
     if sw_live:
         feeds["sw:health"] = {
             "name": sw.get("name") or "SolarWinds SWIS",
             "state": sw.get("state") or "never",
             "asof": sw.get("asof"),
             "fresh": sw.get("fresh") or "stale",
+            "cut": sw_cut,
             "why": sw.get("why") or "",
             "late": sw.get("late"),
             "stale": sw.get("stale"),
@@ -1966,7 +1971,7 @@ def extend_wall(result, health_m):
                 a["on"] = True
                 a["built"] = True
                 a["feeds"] = ["sw:health"]
-                a["complete"] = sw.get("fresh") == "ok"
+                a["complete"] = sw.get("fresh") == "ok" and not sw_cut
                 a["why"] = sw.get("why") or ""
 
     if not has_net:
@@ -1979,8 +1984,8 @@ def extend_wall(result, health_m):
             "built": True,
             "feeds": ["sw:health"] if sw_live else [],
             "not_on_wall": "",
-            "complete": sw_live and sw.get("fresh") == "ok",
-            "incomplete": [] if sw_live else ["no live SolarWinds feed yet"],
+            "complete": sw_live and sw.get("fresh") == "ok" and not sw_cut,
+            "incomplete": (["SolarWinds inventory truncated (incomplete)"] if sw_cut else []) if sw_live else ["no live SolarWinds feed yet"],
             "why": sw.get("why") or ("" if sw_live else "Waiting for SolarWinds feed"),
         })
 
@@ -2052,6 +2057,7 @@ def extend_wall(result, health_m):
 
     result["health"] = {
         "state": health_m.get("state") or "stale",
+        "cut": sw_cut,
         "counts": health_m.get("counts") or {},
         "kpis": health_m.get("kpis") or [],
         "feeds": health_m.get("feeds") or [],

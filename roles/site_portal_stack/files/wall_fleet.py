@@ -41,7 +41,7 @@ IDLE = 300                                 # no viewer for this long: SolarWinds
 LATE_S, STALE_S = 180, 600                 # the wall's own (wall_model.LATE_S / STALE_S)
 IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}\Z")      # a custom property's name goes into the SWQL text: nothing else
 DEFAULTS = {"seconds": 60, "group_by": "groups", "groups": [], "vm_match": ["*VMware*"],
-            "vm_exclude": ["*ESX*", "*ESXi*", "*vCenter*", "*VCSA*", "*vSphere*"],
+            "vm_exclude": ["*ESX*", "*ESXi*", "*vCenter*", "*VCSA*", "*vSphere*", "*Photon*", "*vCenter Server*"],
             "max_nodes": 10000, "page": 1000, "poll_stale_minutes": 15,
             "service_from": "group:svc_*", "site_from": "group:loc_*"}
 NODE_COLS = ["N.NodeID", "N.Caption", "N.DNS", "N.IPAddress", "N.Status", "N.StatusDescription", "N.Vendor", "N.MachineType",
@@ -535,7 +535,7 @@ def vcenter_vms(view, now, late=LATE_S, owners=None):
                 continue                        # a template, a vCLS agent: never a workload
             ips = v.get("ip")
             fields = {key: _txt(v[key], None) if isinstance(v.get(key), str) else None
-                      for key in ("name", "host", "power", "heartbeat", "tools", "tools_version", "guest", "id")}
+                      for key in ("name", "host", "power", "heartbeat", "tools", "tools_version", "guest", "id", "os", "guest_os")}
             if v.get("template") is not False and fields["power"] != "poweredOn":
                 continue                        # its template flag not read and not running: maybe a template - left out
             if _generic(fields["guest"]):
@@ -657,18 +657,25 @@ def model(snap, view, o, now, since=None, late=LATE_S):
         out["notes"].append(_txt(snap["groups_why"], 500))
     membership_until = None
     groups_until = None
-    if rows is not None and (o["group_by"] == "groups" or snap.get("groups") is not None or snap.get("groups_at") is not None):
+    groups_incomplete = ""
+    if rows is not None and (o["group_by"] == "groups" or snap.get("groups") is not None or snap.get("groups_at") is not None or snap.get("groups_why")):
         gat = _num(snap.get("groups_at"))
         groups_until = gat + GROUPS_EVERY + 2 * o["seconds"] if gat is not None else None
+        if not snap.get("groups") or snap.get("groups_why"):
+            groups_incomplete = _txt(snap.get("groups_why"), 500) or "the SolarWinds groups were not read"
+        elif isinstance(snap.get("groups"), dict) and snap["groups"].get("cut"):
+            groups_incomplete = "the group membership read was incomplete"
+        if groups_incomplete:
+            groups_until = None
     if rows is not None and o["group_by"] == "groups":       # the services need their members: not read or cut is not whole
         membership_until = groups_until
-        if not snap.get("groups") or snap.get("groups_why"):
-            out["incomplete"].append(_txt(snap.get("groups_why"), 500) or "the SolarWinds groups were not read")
-        elif snap["groups"].get("cut"):
-            out["incomplete"].append("the group membership read was incomplete")
+        if groups_incomplete:
+            out["incomplete"].append(groups_incomplete)
     out["membership_until"] = membership_until
     out["groups_until"] = groups_until
-    membership_old = o["group_by"] == "groups" and (membership_until is None or now >= membership_until)
+    if groups_incomplete:
+        out["groups_incomplete"] = groups_incomplete
+    membership_old = o["group_by"] == "groups" and not groups_incomplete and (membership_until is None or now >= membership_until)
     if any(n.startswith("custom property") for n in snap.get("notes") or []):
         out["incomplete"].append("the custom property %s was not read - nodes not in their services" % o["group_by"][7:])
     if rows is None:
@@ -717,6 +724,7 @@ def model(snap, view, o, now, since=None, late=LATE_S):
         by_id[nid] = {"id": nid, "name": _txt(r.get("Caption") or r.get("DNS"), None),
                       "at": _num(r.get("_read_at", at)), "dns": _txt(r.get("DNS"), None), "ip": _txt(r.get("IPAddress"), None), "c": UNKNOWN if r.get("_duplicate") else c, "rt": rt, "loss": loss,
                       "desc": desc[:MAX_TEXT], "vendor": _txt(r.get("Vendor"), 60), "model": _txt(r.get("MachineType"), 60),
+                      "os": _txt(r.get("OS") or r.get("OperatingSystem"), 60),
                       "polled": epoch(r.get("LastSync")) if lastsync else None, "cp": {_txt(r.get("cp_group"), None)} if prop else set(),
                       "svc_cp": svc_val, "site_cp": site_val}
         by_id[nid]["cp"].update(r.get("_claimed_groups", ()))
@@ -781,7 +789,7 @@ def model(snap, view, o, now, since=None, late=LATE_S):
     ex = o["vm_exclude"]
     vm_owners = Counter()
     vms, vcs = vcenter_vms(view, now, late, vm_owners)
-    vms = [v for v in vms if not _vm_glob(ex, v.get("name"), v.get("guest"))]
+    vms = [v for v in vms if not _vm_glob(ex, v.get("name"), v.get("guest"), v.get("os"), v.get("guest_os"))]
     solar_owners = Counter()
     for n in nodes if vms else []:
         solar_owners.update(_identity(n["name"], n["dns"], n["ip"])[0])
@@ -794,7 +802,13 @@ def model(snap, view, o, now, since=None, late=LATE_S):
     if feed["state"] == "ok" and at is not None and now < at + sw_late:
         deadlines.append(at + sw_late)
     poll_stale = out["poll_stale"]
-    excluded_nodes = {ni for ni, n in enumerate(nodes) if _vm_glob(ex, n["vendor"], n["model"], n["name"], n["dns"])}
+    excluded_nodes = {ni for ni, n in enumerate(nodes) if _vm_glob(ex, n["vendor"], n["model"], n["name"], n["dns"], n.get("os"))}
+    excluded_ident = set()
+    for ni in excluded_nodes:
+        n = nodes[ni]
+        excluded_ident.update({_full(n["name"]), _full(n["dns"]), _ip(n["ip"])} - {""})
+    if excluded_ident:
+        vms = [v for v in vms if not ((({_full(v["name"]), _full(v["guest"])} | set(map(_ip, v["ip"]))) - {""}) & excluded_ident)]
     vm_cand_idx = [ni for ni in range(len(nodes)) if ni not in excluded_nodes]
     raw_pairs, used_vm = match([nodes[ni] for ni in vm_cand_idx], vms) if (vms and vm_cand_idx) else ({}, set())
     pairs = {vm_cand_idx[k]: v for k, v in raw_pairs.items()}
@@ -973,7 +987,7 @@ def model(snap, view, o, now, since=None, late=LATE_S):
             idxs = sorted({raw_idx_by_gid[str(gid)] for gid in gids if str(gid) in raw_idx_by_gid})
             if idxs:
                 by_node[str(nid)] = idxs
-        out["all_groups"] = {"names": all_names, "by_node": by_node}
+        out["all_groups"] = {"names": all_names, "by_node": by_node, "cut": bool(raw_g.get("cut"))}
     return out
 
 

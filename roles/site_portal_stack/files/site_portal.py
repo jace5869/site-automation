@@ -8195,8 +8195,12 @@ def make_handler(cfg, portal, static_dir, wall=None):
                 with wall.lock:
                     view = wall.collector.view() if getattr(wall, "collector", None) is not None else None
                     fm = wall.fleet.model(view, now_s)
+                svc_opts = dict(getattr(cfg, "wall_opts", {}) or {})
+                if "vm_exclude" not in svc_opts and isinstance(getattr(cfg, "wall_fleet_opts", None), dict):
+                    if "vm_exclude" in cfg.wall_fleet_opts:
+                        svc_opts["vm_exclude"] = cfg.wall_fleet_opts["vm_exclude"]
                 doc = wall_model.build_services_board(
-                    fm, getattr(cfg, "wall_opts", {}), now_s,
+                    fm, svc_opts, now_s,
                     enclave=getattr(cfg, "wall_enclave", ""),
                     title=getattr(cfg, "wall_title", "ANCC"),
                     zone=getattr(cfg, "tz_name", "") or "UTC",

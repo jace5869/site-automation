@@ -458,7 +458,7 @@ class Ancc147UnitTests(unittest.TestCase):
         }
         opts, bad = wf.opts_of({})
         self.assertEqual(bad, [])
-        self.assertEqual(opts["vm_exclude"], ["*ESX*", "*ESXi*", "*vCenter*", "*VCSA*", "*vSphere*"])
+        self.assertEqual(opts["vm_exclude"], ["*ESX*", "*ESXi*", "*vCenter*", "*VCSA*", "*vSphere*", "*Photon*", "*vCenter Server*"])
         fm = wf.model(snap, view, opts, NOW)
         self.assertTrue(fm["cmp"]["vc_read"])
         self.assertEqual(fm["cmp"]["not_in_vc"], 1)
@@ -790,6 +790,527 @@ class Ancc147UnitTests(unittest.TestCase):
             res = subprocess.run(["node", "-e", js_test, os.path.join(FILES, "static"), json.dumps(fm)],
                                  capture_output=True, text=True, timeout=20)
             self.assertEqual(res.returncode, 0, f"configured={configured_groups}: {res.stderr}")
+
+    def test_fix_a_cockpit_missing_kind_renders_generic_group(self):
+        if not shutil.which("node"):
+            self.skipTest("no node")
+        js_test = r"""
+        const fs = require("fs"), vm = require("vm"), assert = require("assert");
+        const dir = process.argv[1];
+        function el(tag, cls, children, attrs) {
+          return {tag, cls, attrs: attrs || {}, children: (children || []).filter(x => x != null),
+            style: {}, classList: {add(){}, remove(){}, toggle(){}, contains(){ return false; }},
+            appendChild(x) { this.children.push(x); }, removeChild() {},
+            setAttribute(k, v) { this.attrs[k] = v; }, getAttribute(k) { return this.attrs[k] || null; },
+            addEventListener(){}, querySelector(){ return null; }, querySelectorAll(){ return []; }};
+        }
+        const root = el("div", "", [], {"data-src": "/api/wall", "data-test": "1", "data-view": "cockpit"});
+        const env = {
+          window: {location: {search: "?view=cockpit&freeze=1", origin: "https://portal.example.mil", href: "https://portal.example.mil/portal/wall?view=cockpit&freeze=1"},
+                   scrollY: 0, scrollTo(){}, innerWidth: 1280, innerHeight: 800, addEventListener(){}, requestAnimationFrame(){}},
+          document: {documentElement: el("html"), body: el("body"), getElementById: (id) => id === "wall" ? root : null,
+                     createElement: (t) => el(t), createElementNS: (ns, t) => el(t), createTextNode: (t) => t,
+                     querySelector: () => null, querySelectorAll: () => [], addEventListener(){}},
+          location: {search: "?view=cockpit&freeze=1", origin: "https://portal.example.mil", href: "https://portal.example.mil/portal/wall?view=cockpit&freeze=1", replace(){}},
+          URLSearchParams, Intl, localStorage: {getItem: () => null, setItem(){}},
+          fetch: () => new Promise(() => {}), setInterval(){}, setTimeout(){}, clearTimeout(){},
+          performance: {now: () => 0}, assert
+        };
+        env.globalThis = env;
+        env.window.document = env.document;
+        vm.createContext(env);
+        const code = fs.readFileSync(dir + "/wall-page.js", "utf8");
+        const hook = `
+          W = adapt({
+            now: 1764500000, seconds: 60, late: 180, stale: 600, zone: "UTC",
+            kinds: {host: {label: "Host not responding", area: "vmware", sev: "crit", grp: "hostvc"}},
+            areas: [{id: "network", name: "Network", short: "Net", on: true, built: true, feeds: ["sw:health"], complete: true, not_on_wall: ""}],
+            feeds: {"sw:health": {name: "SolarWinds SWIS", state: "ok", asof: 1764499980}},
+            conds: [
+              {id: "net:down:1", kind: "net_down", area: "network", sev: "crit", t: "SITEA-SW01: Node unreachable", obj: "SITEA-SW01", start: 1764499700, feed: "sw:health"},
+              {id: "net:down:2", kind: "net_down", area: "network", sev: "crit", t: "SITEA-SW02: Node unreachable", obj: "SITEA-SW02", start: 1764499760, feed: "sw:health"}
+            ],
+            vmware: {hosts: [], clusters: [], datastores: [], vcenters: [], hot: [], building: [], excluded: []},
+            storage: {nodes: [0, 0], smRel: 0, ran: {}, excluded: []}
+          });
+          const items = nowList(null);
+          const grouped = groupNow(items);
+          assert.strictEqual(grouped.length, 1);
+          assert(grouped[0].t.includes("2 · Net down"), "Expected generic group label, got: " + grouped[0].t);
+          assert(grouped[0].t.includes("SITEA-SW01"), "Expected member names: " + grouped[0].t);
+          const det = DET.kind("net_down");
+          assert(det && det.title === "Net down", "DET.kind failed: " + JSON.stringify(det));
+          const body = condBody(W.conds[0]);
+          assert(body && body.title, "condBody failed");
+          assert.strictEqual(DET.grp("missing_grp"), null);
+        })();`;
+        vm.runInContext(code.replace(/\}\)\(\);\s*$/, () => hook), env);
+        """
+        res = subprocess.run(["node", "-e", js_test, os.path.join(FILES, "static")],
+                             capture_output=True, text=True, timeout=20)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+    def test_fix_b_photon_vcenter_excluded_in_fleet_and_services(self):
+        import wall_fleet as wf
+        sync = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(NOW - 30))
+        snap = {
+            "state": "ok", "why": "", "at": NOW - 20,
+            "nodes": [
+                {"NodeID": 301, "Caption": "SITEA-VC02", "DNS": "sitea-vc02.corp.example.mil", "IPAddress": "192.0.2.112",
+                 "Status": 1, "StatusDescription": "Node status is Up.", "Vendor": "VMware, Inc.",
+                 "MachineType": "VMware Photon OS", "ResponseTime": 6, "PercentLoss": 0, "UnManaged": False,
+                 "LastSync": sync, "_read_at": NOW - 20},
+                {"NodeID": 302, "Caption": "SITEA-VC03", "DNS": "sitea-vc03.corp.example.mil", "IPAddress": "192.0.2.113",
+                 "Status": 1, "StatusDescription": "Node status is Up.", "Vendor": "VMware Inc.",
+                 "MachineType": "VMware vCenter Server Appliance", "ResponseTime": 5, "PercentLoss": 0, "UnManaged": False,
+                 "LastSync": sync, "_read_at": NOW - 20},
+                {"NodeID": 303, "Caption": "SITEA-APP09", "DNS": "sitea-app09.corp.example.mil", "IPAddress": "192.0.2.114",
+                 "Status": 1, "StatusDescription": "Node status is Up.", "Vendor": "VMware, Inc.",
+                 "MachineType": "VMware Virtual Platform", "ResponseTime": 5, "PercentLoss": 0, "UnManaged": False,
+                 "LastSync": sync, "_read_at": NOW - 20},
+            ],
+            "cut": False, "notes": [],
+            "groups": {"list": [[10, "svc_Core", 1], [20, "loc_SITEA", 1]],
+                       "members": {"301": [10, 20], "302": [10, 20], "303": [10, 20]}, "cut": False},
+            "groups_at": NOW - 20, "groups_why": "",
+        }
+        view = {
+            "sources": {
+                "vc01.corp.example.mil": {
+                    "kind": "vcenter", "name": "vc01.corp.example.mil", "state": "ok", "at": NOW - 15,
+                    "snap": {
+                        "vms": [
+                            {"id": "vm-vc02", "name": "SITEA-VC02", "guest": "sitea-vc02.corp.example.mil",
+                             "ip": ["192.0.2.112"], "power": "poweredOn", "heartbeat": "green", "template": False,
+                             "host": "sitea-esx01.corp.example.mil"},
+                            {"id": "vm-app09", "name": "SITEA-APP09", "guest": "sitea-app09.corp.example.mil",
+                             "ip": ["192.0.2.114"], "power": "poweredOn", "heartbeat": "green", "template": False,
+                             "host": "sitea-esx01.corp.example.mil"},
+                        ]
+                    },
+                }
+            }
+        }
+        opts, bad = wf.opts_of({})
+        self.assertEqual(bad, [])
+        self.assertIn("*Photon*", opts["vm_exclude"])
+        self.assertIn("*vCenter Server*", opts["vm_exclude"])
+        fm = wf.model(snap, view, opts, NOW)
+        by_name = {r[1]: r for r in fm["nodes"]}
+        # Neither Photon OS vCenter nor vCenter Server Appliance is matched as a VM or emitted as vCenter-only
+        self.assertEqual(fm["cmp"]["matched"], 1)
+        self.assertEqual(fm["cmp"]["not_in_vc"], 0)
+        self.assertEqual(fm["cmp"]["vc_only"], 0)
+        for nm in ("SITEA-VC02", "SITEA-VC03"):
+            self.assertEqual(by_name[nm][9], "", f"{nm} should not have vcenter_vm")
+            self.assertEqual(by_name[nm][10], -1, f"{nm} should not have ESXi host index")
+            self.assertEqual(by_name[nm][12], "", f"{nm} should not have VM flags")
+        self.assertEqual(by_name["SITEA-APP09"][9], "1")
+        # Services board also strips VM classification even if a fleet payload had vm_code set
+        fm_raw = json.loads(json.dumps(fm))
+        for r in fm_raw["nodes"]:
+            if r[1] == "SITEA-VC02":
+                r[9] = "1"
+        board = wm.build_services_board(fm_raw, {"service_from": "group:svc_*", "site_from": "group:loc_*"}, NOW)
+        svc_nodes = {n["name"]: n for s in board["services"] for n in s["nodes"]}
+        self.assertEqual(svc_nodes["SITEA-VC02"]["vm"], "")
+        self.assertEqual(svc_nodes["SITEA-VC03"]["vm"], "")
+        self.assertTrue(svc_nodes["SITEA-APP09"]["vm"])
+
+    def test_fix_c1_healthy_svc_never_hides_down_net_switch(self):
+        if not shutil.which("node"):
+            self.skipTest("no node")
+        import wall_fleet as wf
+        sync = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(NOW - 20))
+        snap = {
+            "state": "ok", "why": "", "at": NOW - 15,
+            "nodes": [
+                {"NodeID": 1, "Caption": "SITEA-EX01", "DNS": "sitea-ex01.corp.example.mil", "IPAddress": "192.0.2.10",
+                 "Status": 1, "StatusDescription": "Node status is Up.", "Vendor": "Dell Inc.", "MachineType": "PowerEdge",
+                 "ResponseTime": 4, "PercentLoss": 0, "UnManaged": False, "LastSync": sync, "_read_at": NOW - 15},
+                {"NodeID": 2, "Caption": "SITEA-SW01", "DNS": "sitea-sw01.corp.example.mil", "IPAddress": "192.0.2.50",
+                 "Status": 2, "StatusDescription": "Node status is Down.", "Vendor": "Cisco", "MachineType": "Catalyst 9300",
+                 "ResponseTime": -1, "PercentLoss": 100, "UnManaged": False, "LastSync": sync, "_read_at": NOW - 15},
+            ],
+            "cut": False, "notes": [],
+            "groups": {"list": [[10, "svc_Mail", 1], [11, "net_Switches", 2], [12, "loc_SITEA", 2]],
+                       "members": {"1": [10, 12], "2": [11, 12]}, "cut": False},
+            "groups_at": NOW - 15, "groups_why": "",
+        }
+        fm = wf.model(snap, None, wf.opts_of({})[0], NOW)
+        js_test = r"""
+        const fs = require("fs"), vm = require("vm"), assert = require("assert");
+        const [dir, input] = process.argv.slice(1);
+        const data = Object.assign(JSON.parse(input), {boot: 1, seq: 1});
+        let clock = data.now * 1000;
+        function el(tag, cls, children, attrs) {
+          return {tag, cls, attrs, children: (children || []).filter(x => x != null),
+            get firstChild() { return this.children[0]; }, get lastChild() { return this.children.at(-1); },
+            appendChild(x) { this.children.push(x); }, removeChild() { this.children.shift(); },
+            classList: {add(){}, remove(){}, toggle(){}}, addEventListener(){}};
+        }
+        const api = {S: {area: "monitor"}, h: el, add(e, kids) { (Array.isArray(kids) ? kids : [kids]).forEach(c => c && e.appendChild(c)); return e; }, NOW: () => clock, W: () => ({}), feed: () => null, unreach: () => false,
+          dur: String, styleName: () => "", zoneName: () => "UTC", hm: String, hms: String, ago: String, word: (s, w) => w,
+          nowList: () => [], src: "/api/wall"};
+        const env = {window: {}, document: {getElementById: () => null}, location: {origin: "https://portal.example.mil"},
+          performance: {now: () => clock}, assert, api, data, el, setInterval(){}, setTimeout, clearTimeout, requestAnimationFrame(){}};
+        vm.createContext(env);
+        const code = fs.readFileSync(dir + "/wall-fleet.js", "utf8");
+        vm.runInContext(code.replace(/\}\)\(\);\s*$/, () => "A = api; F = adapt(data); P = {svc: el(), ctxBar: el(), ov: el()}; services(); window._svc = P.svc;\n})();"), env);
+        const txt = JSON.stringify(env.window._svc);
+        assert(txt.includes("net_Switches"), "net_Switches down group hidden: " + txt);
+        assert(txt.includes("SITEA-SW01"), "down switch missing: " + txt);
+        assert(txt.includes("Services with Managed Down (1)"), "expected 1 down group: " + txt);
+        """
+        res = subprocess.run(["node", "-e", js_test, os.path.join(FILES, "static"), json.dumps(fm)],
+                             capture_output=True, text=True, timeout=20)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+    def test_fix_c2_unknown_member_never_folds_confirmed_down_group(self):
+        if not shutil.which("node"):
+            self.skipTest("no node")
+        import wall_fleet as wf
+        sync = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(NOW - 20))
+        snap = {
+            "state": "ok", "why": "", "at": NOW - 15,
+            "nodes": [
+                {"NodeID": 1, "Caption": "SITEA-DB01", "DNS": "sitea-db01.corp.example.mil", "IPAddress": "192.0.2.11",
+                 "Status": 2, "StatusDescription": "Node status is Down.", "Vendor": "Dell Inc.", "MachineType": "PowerEdge",
+                 "ResponseTime": -1, "PercentLoss": 100, "UnManaged": False, "LastSync": sync, "_read_at": NOW - 15},
+                {"NodeID": 2, "Caption": "SITEA-DB02", "DNS": "sitea-db02.corp.example.mil", "IPAddress": "192.0.2.12",
+                 "Status": 0, "StatusDescription": "Node status is Unknown.", "Vendor": "Dell Inc.", "MachineType": "PowerEdge",
+                 "ResponseTime": -1, "PercentLoss": 0, "UnManaged": False, "LastSync": sync, "_read_at": NOW - 15},
+            ],
+            "cut": False, "notes": [],
+            "groups": {"list": [[10, "svc_Database", 2]], "members": {"1": [10], "2": [10]}, "cut": False},
+            "groups_at": NOW - 15, "groups_why": "",
+        }
+        fm = wf.model(snap, None, wf.opts_of({})[0], NOW)
+        js_test = r"""
+        const fs = require("fs"), vm = require("vm"), assert = require("assert");
+        const [dir, input] = process.argv.slice(1);
+        const data = Object.assign(JSON.parse(input), {boot: 1, seq: 1});
+        let clock = data.now * 1000;
+        function el(tag, cls, children, attrs) {
+          return {tag, cls, attrs, children: (children || []).filter(x => x != null),
+            get firstChild() { return this.children[0]; }, get lastChild() { return this.children.at(-1); },
+            appendChild(x) { this.children.push(x); }, removeChild() { this.children.shift(); },
+            classList: {add(){}, remove(){}, toggle(){}}, addEventListener(){}};
+        }
+        const api = {S: {area: "monitor"}, h: el, add(e, kids) { (Array.isArray(kids) ? kids : [kids]).forEach(c => c && e.appendChild(c)); return e; }, NOW: () => clock, W: () => ({}), feed: () => null, unreach: () => false,
+          dur: String, styleName: () => "", zoneName: () => "UTC", hm: String, hms: String, ago: String, word: (s, w) => w,
+          nowList: () => [], src: "/api/wall"};
+        const env = {window: {}, document: {getElementById: () => null}, location: {origin: "https://portal.example.mil"},
+          performance: {now: () => clock}, assert, api, data, el, setInterval(){}, setTimeout, clearTimeout, requestAnimationFrame(){}};
+        vm.createContext(env);
+        const code = fs.readFileSync(dir + "/wall-fleet.js", "utf8");
+        vm.runInContext(code.replace(/\}\)\(\);\s*$/, () => "A = api; F = adapt(data); P = {svc: el(), ctxBar: el(), ov: el()}; services(); window._svc = P.svc;\n})();"), env);
+        const txt = JSON.stringify(env.window._svc);
+        assert(txt.includes("Services with Managed Down (1)"), "confirmed-down group was folded: " + txt);
+        assert(!txt.includes("0 Managed Down"), "should not appear under 0 Managed Down: " + txt);
+        assert(txt.includes("1 down"), "down chip missing: " + txt);
+        assert(txt.includes("1 not current"), "not current chip missing: " + txt);
+        """
+        res = subprocess.run(["node", "-e", js_test, os.path.join(FILES, "static"), json.dumps(fm)],
+                             capture_output=True, text=True, timeout=20)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+    def test_fix_c3_custom_ops_grouping_truncated_memberships_not_green_in_lights(self):
+        import wall_fleet as wf
+        sync = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(NOW - 20))
+        snap = {
+            "state": "ok", "why": "", "at": NOW - 15,
+            "nodes": [
+                {"NodeID": 1, "Caption": "SITEA-APP01", "DNS": "sitea-app01.corp.example.mil", "IPAddress": "192.0.2.10",
+                 "Status": 1, "StatusDescription": "Node status is Up.", "Vendor": "Dell Inc.", "MachineType": "PowerEdge",
+                 "ResponseTime": 4, "PercentLoss": 0, "UnManaged": False, "LastSync": sync, "cp_group": "App", "_read_at": NOW - 15},
+            ],
+            "cut": False, "notes": [],
+            "groups": {"list": [[10, "svc_App", 1], [11, "loc_SITEA", 1]], "members": {"1": [10, 11]}, "cut": True},
+            "groups_at": NOW - 15, "groups_why": "",
+        }
+        opts = wf.opts_of({"group_by": "custom:Service", "service_from": "group:svc_*", "site_from": "group:loc_*"})[0]
+        fm = wf.model(snap, None, opts, NOW)
+        self.assertTrue(fm.get("groups_incomplete"))
+        self.assertTrue(fm.get("all_groups", {}).get("cut"))
+        lg = wm.build_lights_grid({}, fm, None, {"service_from": "group:svc_*", "site_from": "group:loc_*"}, NOW)
+        self.assertTrue(lg["feed"]["stale"])
+        self.assertTrue(lg["feed"]["mem_stale"])
+        self.assertEqual(lg["stats"]["up"], 0)
+        for row in lg["services"]:
+            for cell in row["cells"].values():
+                if cell is not None:
+                    self.assertEqual(cell["status"], "stale")
+
+    def test_fix_c4_truncated_swis_inventory_never_green_network_banner(self):
+        if not shutil.which("node"):
+            self.skipTest("no node")
+        import wall_health as wh
+        swis_snap = {
+            "nodes": [
+                {"id": 1, "name": "SITEA-RTR01", "ip": "192.0.2.1", "status_code": 1, "status_text": "Up",
+                 "unmanaged": False, "last_sync": NOW - 15, "resp": 5, "loss": 0, "location": "SITEA"},
+            ],
+            "connections": [], "volumes": [], "volumes_read": False, "interfaces": [], "interfaces_read": False,
+            "groups": {}, "not_read": {}, "cut": True,
+        }
+        hm = wh.build_health_model(
+            swis_snap, {"state": "ok", "asof": NOW - 15, "why": ""},
+            None, {"state": "never", "asof": None, "why": ""},
+            wh.health_opts({}), wh.HealthTracker(), NOW,
+        )
+        self.assertTrue(hm["cut"])
+        self.assertEqual(hm["state"], "stale")
+        js_test = r"""
+        const fs = require("fs"), vm = require("vm"), assert = require("assert");
+        const [dir, input] = process.argv.slice(1);
+        const doc = JSON.parse(input);
+        function el(tag, cls, children, attrs) {
+          return {tag, cls: cls || "", attrs: attrs || {}, children: (children || []).filter(x => x != null),
+            style: {}, classList: {add(){}, remove(){}, toggle(){}},
+            appendChild(x) { this.children.push(x); }, removeChild() {},
+            setAttribute(k, v) { this.attrs[k] = v; }, getAttribute(k) { return this.attrs[k] || ""; },
+            addEventListener(){}};
+        }
+        const stage = el("div");
+        const env = {
+          window: {}, document: {documentElement: el("html"), body: el("body"),
+            createElement: (t) => el(t), createElementNS: (ns, t) => el(t), createTextNode: (t) => t,
+            getElementById: () => null, querySelector: () => null, addEventListener(){}},
+          location: {origin: "https://portal.example.mil", href: "https://portal.example.mil/portal/wall?view=network"},
+          fetch: () => new Promise(() => {}), setInterval(){}, clearInterval(){}, setTimeout(){}, clearTimeout(){}, assert
+        };
+        vm.createContext(env);
+        const code = fs.readFileSync(dir + "/wall-health.js", "utf8");
+        vm.runInContext(code.replace(/\}\)\(\);\s*$/, () => "ST.stage = stage; ST.viewMode = 'net'; ST.data = doc; draw();\n})();"), Object.assign(env, {stage, doc}));
+        const txt = JSON.stringify(stage);
+        assert(!txt.includes("wh-ban ok"), "Truncated SWIS produced green banner: " + txt);
+        assert(txt.includes("wh-ban stale"), "Expected grey stale banner: " + txt);
+        assert(txt.includes("INCOMPLETE") || txt.includes("truncated"), "Expected incomplete/truncated wording: " + txt);
+        """
+        res = subprocess.run(["node", "-e", js_test, os.path.join(FILES, "static"), json.dumps(hm)],
+                             capture_output=True, text=True, timeout=20)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+    def test_fix_c5_lights_and_services_share_exact_service_ids(self):
+        fleet = _sample_fleet()
+        gnames = fleet["all_groups"]["names"]
+        for nm in ("svc_NET", "svc_Net-2"):
+            fleet["groups"].append([nm, "g", None, {"down": 0, "warn": 0, "up": 1}])
+            gnames.append(nm)
+        net_i = gnames.index("svc_NET")
+        net2_i = gnames.index("svc_Net-2")
+        loc_i = gnames.index("loc_SITEA")
+        fleet["nodes"].append([net_i, "SITEA-NETAPP1", "192.0.2.81", "u", 3, 0, NOW - 3600, True, "Up", "", 0, -1, "", "n:81", [], NOW - 20, "Up", 0, "up", NOW + 60])
+        fleet["nodes"].append([net2_i, "SITEA-NETAPP2", "192.0.2.82", "u", 3, 0, NOW - 3600, True, "Up", "", 0, -1, "", "n:82", [], NOW - 20, "Up", 0, "up", NOW + 60])
+        fleet["all_groups"]["by_node"]["n:81"] = [net_i, loc_i]
+        fleet["all_groups"]["by_node"]["n:82"] = [net2_i, loc_i]
+        opts = {"service_from": "group:svc_*", "site_from": "group:loc_*"}
+        board = wm.build_services_board(fleet, opts, NOW)
+        lg = wm.build_lights_grid({"feeds": {"sw:fleet": {"ok": True, "asof": NOW - 20}}, "conds": [], "areas": [], "sites": []}, fleet, None, opts, NOW)
+        svc_ids = {s["name"]: s["id"] for s in board["services"] if s["id"] != "unknown"}
+        lg_ids = {s["name"]: s["id"] for s in lg["services"]}
+        self.assertEqual(lg_ids["NET"], svc_ids["NET"])
+        self.assertEqual(lg_ids["Net-2"], svc_ids["Net-2"])
+        self.assertNotEqual(lg_ids["NET"], lg_ids["Net-2"])
+        self.assertNotIn("net", lg_ids.values())
+        self.assertNotIn("unknown", lg_ids.values())
+
+    def test_fix_c6_never_polled_health_does_not_override_fleet_down_switch(self):
+        if not shutil.which("node"):
+            self.skipTest("no node")
+        js_test = r"""
+        const fs = require("fs"), vm = require("vm"), assert = require("assert");
+        const dir = process.argv[1];
+        function el(tag, cls, children, attrs) {
+          return {tag, cls: cls || "", attrs: attrs || {}, children: (children || []).filter(x => x != null),
+            style: {}, classList: {add(){}, remove(){}, toggle(){}, contains(){ return false; }},
+            appendChild(x) { this.children.push(x); }, removeChild() {},
+            setAttribute(k, v) { this.attrs[k] = v; }, getAttribute(k) { return this.attrs[k] || null; },
+            addEventListener(){}, querySelector(){ return null; }, querySelectorAll(){ return []; }};
+        }
+        const root = el("div", "", [], {"data-src": "/api/wall", "data-test": "1", "data-view": "lights"});
+        const env = {
+          window: {location: {search: "?view=lights&freeze=1", origin: "https://portal.example.mil", href: "https://portal.example.mil/portal/wall?view=lights&freeze=1"},
+                   scrollY: 0, scrollTo(){}, innerWidth: 1280, innerHeight: 800, addEventListener(){}, requestAnimationFrame(){}},
+          document: {documentElement: el("html"), body: el("body"), getElementById: (id) => id === "wall" ? root : null,
+                     createElement: (t) => el(t), createElementNS: (ns, t) => el(t), createTextNode: (t) => t,
+                     querySelector: () => null, querySelectorAll: () => [], addEventListener(){}},
+          location: {search: "?view=lights&freeze=1", origin: "https://portal.example.mil", href: "https://portal.example.mil/portal/wall?view=lights&freeze=1", replace(){}},
+          URLSearchParams, Intl, localStorage: {getItem: () => null, setItem(){}},
+          fetch: () => new Promise(() => {}), setInterval(){}, setTimeout(){}, clearTimeout(){},
+          performance: {now: () => 0}, assert
+        };
+        env.globalThis = env;
+        env.window.document = env.document;
+        vm.createContext(env);
+        const code = fs.readFileSync(dir + "/wall-page.js", "utf8");
+        const hook = `
+          W = adapt({
+            now: 1764500000, seconds: 60, late: 180, stale: 600, zone: "UTC",
+            kinds: {}, areas: [], conds: [],
+            feeds: {"sw:fleet": {name: "SolarWinds", state: "ok", asof: 1764499980, late: 180, stale: 600}},
+            health: {state: "stale", kpis: [], net_panel: {crit: 0, warn: 0, worst: null}, ad_panel: {crit: 0, warn: 0, worst: null}},
+            vmware: {hosts: [], clusters: [], datastores: [], vcenters: [], hot: [], building: [], excluded: []},
+            storage: {nodes: [0, 0], smRel: 0, ran: {}, excluded: []}
+          });
+          const lg = {
+            mode: "matrix",
+            feed: {state: "ok", asof: 1764499980, stale: false, late: 180, stale_s: 600, valid_until: 1764500160},
+            network_summary: {total: 1, up: 0, down: 1, warn: 0, unmgd: 0, stale: 0, valid_until: 1764500160,
+                              worst: {name: "SITEA-SW01", ip: "192.0.2.50", status: "down", why: "not answering (100% loss)"}}
+          };
+          const splitPanels = lHealthSplitPanels(lg);
+          const txt = JSON.stringify(splitPanels);
+          assert(txt.includes("1 DOWN"), "Expected 1 DOWN from fleet network_summary, got: " + txt);
+          assert(!txt.includes("ALL HEALTHY"), "Must not show ALL HEALTHY for down switch: " + txt);
+          assert(txt.includes("SITEA-SW01"), "Expected down switch in worst line: " + txt);
+        })();`;
+        vm.runInContext(code.replace(/\}\)\(\);\s*$/, () => hook), env);
+        """
+        res = subprocess.run(["node", "-e", js_test, os.path.join(FILES, "static")],
+                             capture_output=True, text=True, timeout=20)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+    def test_fix_c7_lights_cells_expire_when_next_request_hangs(self):
+        if not shutil.which("node"):
+            self.skipTest("no node")
+        js_test = r"""
+        const fs = require("fs"), vm = require("vm"), assert = require("assert");
+        const dir = process.argv[1];
+        function el(tag, cls, children, attrs) {
+          return {tag, cls: cls || "", attrs: attrs || {}, children: (children || []).filter(x => x != null),
+            style: {}, classList: {add(){}, remove(){}, toggle(){}, contains(){ return false; }},
+            appendChild(x) { this.children.push(x); }, removeChild() {},
+            setAttribute(k, v) { this.attrs[k] = v; }, getAttribute(k) { return this.attrs[k] || null; },
+            addEventListener(){}, querySelector(){ return null; }, querySelectorAll(){ return []; }};
+        }
+        const root = el("div", "", [], {"data-src": "/api/wall", "data-test": "1", "data-view": "lights"});
+        const clock = {ms: 1764500000 * 1000};
+        const RealDate = Date;
+        function FakeDate(...a) { return a.length ? new RealDate(...a) : new RealDate(clock.ms); }
+        FakeDate.now = () => clock.ms;
+        FakeDate.UTC = RealDate.UTC; FakeDate.parse = RealDate.parse; FakeDate.prototype = RealDate.prototype;
+        const env = {
+          Date: FakeDate, clock,
+          window: {location: {search: "?view=lights", origin: "https://portal.example.mil", href: "https://portal.example.mil/portal/wall?view=lights"},
+                   scrollY: 0, scrollTo(){}, innerWidth: 1280, innerHeight: 800, addEventListener(){}, requestAnimationFrame(){}},
+          document: {documentElement: el("html"), body: el("body"), getElementById: (id) => id === "wall" ? root : null,
+                     createElement: (t) => el(t), createElementNS: (ns, t) => el(t), createTextNode: (t) => t,
+                     querySelector: () => null, querySelectorAll: () => [], addEventListener(){}},
+          location: {search: "?view=lights", origin: "https://portal.example.mil", href: "https://portal.example.mil/portal/wall?view=lights", replace(){}},
+          URLSearchParams, Intl, localStorage: {getItem: () => null, setItem(){}},
+          fetch: () => new Promise(() => {}), setInterval(){}, setTimeout(){}, clearTimeout(){},
+          performance: {now: () => 0}, assert
+        };
+        env.globalThis = env;
+        env.window.document = env.document;
+        vm.createContext(env);
+        const code = fs.readFileSync(dir + "/wall-page.js", "utf8");
+        const hook = `
+          W = adapt({
+            now: 1764500000, seconds: 60, late: 180, stale: 600, zone: "UTC",
+            kinds: {}, areas: [], conds: [],
+            feeds: {"sw:fleet": {name: "SolarWinds", state: "ok", asof: 1764499980, late: 180, stale: 600}},
+            lights_grid: {
+              mode: "matrix",
+              feed: {state: "ok", asof: 1764499980, stale: false, mins: 0, late: 180, stale_s: 600, valid_until: 1764500160},
+              sites: [{id: "SITEA", code: "SITEA", label: "SITEA", down: 0, warn: 0}],
+              services: [{id: "mail", name: "Mail", pri: 1, down: 0, warn: 0,
+                          cells: {SITEA: {status: "up", valid_until: 1764500050, counts: {up: 1, down: 0, warn: 0, total: 1}, nodes: []}}}],
+              stats: {up: 1, down: 0, warn: 0, stale: 0, gray: 0, total: 1, total_nodes: 1},
+              not_up: [], not_up_total: 0, warnings: []
+            },
+            vmware: {hosts: [], clusters: [], datastores: [], vcenters: [], hot: [], building: [], excluded: []},
+            storage: {nodes: [0, 0], smRel: 0, ran: {}, excluded: []}
+          });
+          const sig0 = freshSig();
+          const out0 = []; lLightsMatrix(W.lights_grid, out0);
+          assert(JSON.stringify(out0).includes("lmx-cell st-up"), "Expected green cell while current");
+
+          // Advance past cell valid_until (60s later, next request hung)
+          clock.ms = 1764500060 * 1000;
+          const sig1 = freshSig();
+          assert.notStrictEqual(sig1, sig0, "freshSig must change when cell validity expires");
+          const out1 = []; lLightsMatrix(W.lights_grid, out1);
+          const t1 = JSON.stringify(out1);
+          assert(!t1.includes("lmx-cell st-up"), "Cell stayed green past valid_until: " + t1);
+          assert(t1.includes("lmx-cell st-stale"), "Expected grey stale cell: " + t1);
+          assert(t1.includes("0 Up"), "Expected 0 Up chip: " + t1);
+
+          // Advance past feed late deadline (250s later, next request still hung)
+          clock.ms = 1764500250 * 1000;
+          const out2 = []; lLightsMatrix(W.lights_grid, out2);
+          const t2 = JSON.stringify(out2);
+          assert(t2.includes("NOT CURRENT"), "Expected NOT CURRENT banner past feed deadline: " + t2);
+          assert(!t2.includes("lmx-cell st-up"), "Board stayed green past feed deadline: " + t2);
+        })();`;
+        vm.runInContext(code.replace(/\}\)\(\);\s*$/, () => hook), env);
+        """
+        res = subprocess.run(["node", "-e", js_test, os.path.join(FILES, "static")],
+                             capture_output=True, text=True, timeout=20)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+    def test_fix_c8_services_issues_only_never_reports_healthy_when_all_polls_stale(self):
+        if not shutil.which("node"):
+            self.skipTest("no node")
+        js_test = r"""
+        const fs = require("fs"), vm = require("vm"), assert = require("assert");
+        const dir = process.argv[1];
+        function el(tag, cls, children, attrs) {
+          return {tag, className: cls || "", attrs: attrs || {}, children: (children || []).filter(x => x != null),
+            style: {}, classList: {add(){}, remove(){}, toggle(){}},
+            appendChild(x) { this.children.push(x); }, removeChild() {},
+            setAttribute(k, v) { this.attrs[k] = v; }, getAttribute(k) { return this.attrs[k] || ""; },
+            addEventListener(){}};
+        }
+        const root = el("div");
+        const env = {
+          window: {}, document: {documentElement: el("html"), body: el("body"),
+            createElement: (t) => el(t), createElementNS: (ns, t) => el(t), createTextNode: (t) => t,
+            getElementById: () => null, querySelector: () => null, addEventListener(){}},
+          location: {origin: "https://portal.example.mil", href: "https://portal.example.mil/portal/wall?view=services"},
+          localStorage: {getItem: () => null, setItem(){}},
+          fetch: () => new Promise(() => {}), setInterval(){}, clearInterval(){}, setTimeout(){}, clearTimeout(){}, assert
+        };
+        vm.createContext(env);
+        const code = fs.readFileSync(dir + "/wall-services.js", "utf8");
+        const hook = `
+          ST.root = root;
+          ST.api = {src: "/api/wall"};
+          ST.filter = "problems";
+          ST.data = {
+            enclave: "SITEA",
+            feed: {state: "ok", stale: false, mins: 0, why: ""},
+            incomplete: ["2 nodes without a current SolarWinds poll"],
+            summary: {up: 0, warn: 0, down: 0, unmgd: 0, stale: 2, total: 2},
+            services: [
+              {id: "dir", name: "Directory", pri: 1, counts: {up: 0, warn: 0, down: 0, unmgd: 0, stale: 2, total: 2},
+               nodes: [
+                 {key: "dir:1", nid: "1", svcId: "dir", svcName: "Directory", site: "SITEA", name: "SITEA-DC01", ip: "192.0.2.10", status: "stale", raw_status: "up", managed: true, why: "SolarWinds last polled it 30 min ago", vm: "", model: "Dell"},
+                 {key: "dir:2", nid: "2", svcId: "dir", svcName: "Directory", site: "SITEA", name: "SITEA-DC02", ip: "192.0.2.11", status: "stale", raw_status: "up", managed: true, why: "SolarWinds last polled it 30 min ago", vm: "", model: "Dell"}
+               ]}
+            ],
+            network: {id: "net", name: "Network equipment", counts: {total: 0}, nodes: []}
+          };
+          renderBoard();
+          const t1 = JSON.stringify(root);
+          assert(!t1.includes("All monitored services are healthy"), "Reported healthy when polls are stale: " + t1);
+          assert(t1.includes("Directory"), "Expected stale service row in Issues only: " + t1);
+
+          // Also check empty services with boardStale=true never says healthy
+          ST.data.feed.stale = true;
+          ST.data.services = [];
+          renderBoard();
+          const t2 = JSON.stringify(root);
+          assert(!t2.includes("All monitored services are healthy"), "Reported healthy when boardStale: " + t2);
+          assert(t2.includes("Data not current"), "Expected Data not current message: " + t2);
+        })();`;
+        vm.runInContext(code.replace(/\}\)\(\);\s*$/, () => hook), Object.assign(env, {root}));
+        """
+        res = subprocess.run(["node", "-e", js_test, os.path.join(FILES, "static")],
+                             capture_output=True, text=True, timeout=20)
+        self.assertEqual(res.returncode, 0, res.stderr)
 
 
 class Ancc147HttpTests(unittest.TestCase):

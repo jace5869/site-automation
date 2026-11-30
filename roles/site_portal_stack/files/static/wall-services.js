@@ -918,18 +918,24 @@
       : el("div", "copy-fb");
     ST.root.appendChild(ST.fbBar);
 
+    var hasStaleNodes = services.some(function (s) { return (s.counts && s.counts.stale) > 0; });
+    var hasIncomplete = Array.isArray(d.incomplete) && d.incomplete.length > 0;
+    var notCurrent = boardStale || hasStaleNodes || hasIncomplete;
     var shownRows = 0;
     var listWrap = el("div", "svc-rows");
     for (var i = 0; i < services.length; i++) {
       var svc = services[i];
-      if (ST.filter === "problems" && !(svc.counts.down || svc.counts.warn)) continue;
+      if (ST.filter === "problems" && !(svc.counts.down || svc.counts.warn || svc.counts.stale)) continue;
       shownRows++;
       listWrap.appendChild(buildServiceRow(svc, boardStale, false));
     }
     if (shownRows === 0) {
-      listWrap.appendChild(el("div", "svc-empty-row",
-        ST.filter === "problems" ? "All monitored services are healthy." : "No services reported yet."
-      ));
+      var emptyMsg = ST.filter === "problems"
+        ? (notCurrent
+            ? "Data not current — cannot confirm services are healthy."
+            : (services.length ? "All monitored services are healthy." : "No services reported yet."))
+        : "No services reported yet.";
+      listWrap.appendChild(el("div", "svc-empty-row" + (notCurrent ? " is-stale" : ""), emptyMsg));
     }
     ST.root.appendChild(listWrap);
 

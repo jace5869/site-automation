@@ -74,6 +74,8 @@ DEFAULTS = {"ds_warn": 85.0, "ds_crit": 95.0, "aggr_warn": 85.0, "aggr_crit": 97
             "service_from": "group:svc_*", "site_from": "group:loc_*",
             "service_priority": {}, "tile_shape": "square"}
 
+DEFAULT_VM_EXCLUDE = ["*ESX*", "*ESXi*", "*vCenter*", "*VCSA*", "*vSphere*", "*Photon*", "*vCenter Server*"]
+
 _ANCC_IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}\Z")
 OS_GROUP_RE = re.compile(r"^os_", re.IGNORECASE)
 MAPS_GUID_RE = re.compile(r"^maps-(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{8,})\b", re.IGNORECASE)
@@ -1705,17 +1707,24 @@ def classify_fleet_nodes(fleet, o, now):
     uses_groups = (svc_kind == "group" or site_kind == "group")
     mem_stale = False
     mem_why = ""
+    mem_until = None
     fleet_gb = str(fleet.get("group_by") or "groups")
     if uses_groups:
+        if fleet.get("groups_incomplete"):
+            mem_stale = True
+            mem_why = str(fleet.get("groups_incomplete"))
+        elif isinstance(fleet.get("all_groups"), dict) and fleet["all_groups"].get("cut"):
+            mem_stale = True
+            mem_why = "the group membership read was incomplete"
         if "membership_until" in fleet or "groups_until" in fleet:
             mem_until = fleet.get("membership_until") if fleet.get("membership_until") is not None else fleet.get("groups_until")
             if mem_until is None:
                 if fleet_gb == "groups" or not fleet.get("all_groups"):
                     mem_stale = True
-                    mem_why = "SolarWinds group membership is not current"
+                    mem_why = mem_why or "SolarWinds group membership is not current"
             elif float(now) >= float(mem_until):
                 mem_stale = True
-                mem_why = "SolarWinds group membership is not current"
+                mem_why = mem_why or "SolarWinds group membership is not current"
         for inc_msg in (fleet.get("incomplete") or ()):
             low_msg = str(inc_msg).lower()
             if "group membership" in low_msg or "groups were not read" in low_msg:
@@ -1725,6 +1734,11 @@ def classify_fleet_nodes(fleet, o, now):
     board_stale = (feed_fresh != "ok") or mem_stale
     feed_why = feed.get("why") or (mem_why if mem_stale else "")
     feed_mins = int(max(0.0, float(now) - float(sw_asof)) // 60) if sw_asof is not None else None
+    feed_valid_until = None
+    if not board_stale and sw_state == "ok" and sw_asof is not None:
+        feed_valid_until = float(sw_asof) + float(sw_late)
+        if uses_groups and mem_until is not None:
+            feed_valid_until = min(feed_valid_until, float(mem_until))
 
     fgroups = fleet.get("groups") or []
     all_g = fleet.get("all_groups") if isinstance(fleet.get("all_groups"), dict) else None
@@ -1743,7 +1757,7 @@ def classify_fleet_nodes(fleet, o, now):
         elif isinstance(cmp_ex, (list, tuple)):
             raw_vm_ex = [str(x).strip() for x in cmp_ex if str(x).strip()]
         else:
-            raw_vm_ex = ["*ESX*", "*ESXi*", "*vCenter*", "*VCSA*", "*vSphere*"]
+            raw_vm_ex = list(DEFAULT_VM_EXCLUDE)
     vm_exclude = [str(x).strip() for x in (raw_vm_ex or ()) if isinstance(x, str) and x.strip()]
 
     nodes_out = []
@@ -1883,29 +1897,58 @@ def classify_fleet_nodes(fleet, o, now):
             "sites": sites,
             "is_network": is_network,
             "polled": polled,
+            "until": float(until) if until is not None else None,
         })
 
+    incomplete_out = list(fleet.get("incomplete") or [])
+    if mem_stale and mem_why and mem_why not in incomplete_out:
+        incomplete_out.append(mem_why)
     return {
         "nodes": nodes_out,
         "feed": {"name": feed.get("name") or "SolarWinds", "asof": sw_asof, "state": sw_state,
                  "fresh": feed_fresh, "stale": board_stale, "mem_stale": mem_stale, "why": feed_why,
-                 "mins": feed_mins,
+                 "mins": feed_mins, "valid_until": feed_valid_until,
                  "seconds": int(fleet.get("seconds") or o.get("seconds") or 60),
                  "late": sw_late, "stale_s": sw_stale},
-        "incomplete": list(fleet.get("incomplete") or []),
+        "incomplete": incomplete_out,
         "pri_map": pri_map,
         "source_rules": {"service_from": "%s:%s" % (svc_kind, svc_pat), "site_from": "%s:%s" % (site_kind, site_pat)},
         "warnings": warnings,
     }
 
 
+def _service_id_map(nodes):
+    """Assign deterministic, collision-free service IDs shared by Lights and Services."""
+    labels_by_cf = {}
+    for n in nodes:
+        for lbl, _src, _raw_name in n.get("services") or ():
+            cf = lbl.casefold()
+            if cf not in labels_by_cf:
+                labels_by_cf[cf] = lbl
+    used_ids = {"net", "unknown"}
+    id_map = {}
+    for cf in sorted(labels_by_cf.keys()):
+        base = _slug(labels_by_cf[cf], "svc")
+        sid = base
+        idx = 2
+        while sid in used_ids:
+            sid = "%s-%d" % (base, idx)
+            idx += 1
+        used_ids.add(sid)
+        id_map[cf] = sid
+    return id_map
+
+
 def build_services_board(fleet, opts, now, enclave="", title="", zone="UTC"):
     """1.147.0: Build /api/wall/services JSON for ANCC Services view."""
     o = opts_of(opts)
+    if isinstance(opts, dict) and "vm_exclude" in opts and opts["vm_exclude"] is not None:
+        o["vm_exclude"] = opts["vm_exclude"]
     cl = classify_fleet_nodes(fleet, o, now)
     nodes = cl["nodes"]
     pri_map = cl["pri_map"]
     rank_node = {"down": 0, "warn": 1, "stale": 2, "up": 3, "unmgd": 4}
+    svc_id_map = _service_id_map(nodes)
 
     def _node_dict(n, svc_id, svc_name):
         return {
@@ -1926,6 +1969,7 @@ def build_services_board(fleet, opts, now, enclave="", title="", zone="UTC"):
             "why": n["why"],
             "vm": n["vm"],
             "model": n["model"],
+            "valid_until": n.get("until"),
         }
 
     def _counts_of(nlist):
@@ -1937,21 +1981,11 @@ def build_services_board(fleet, opts, now, enclave="", title="", zone="UTC"):
 
     buckets = collections.OrderedDict()
     net_nodes = []
-    used_ids = {"net", "unknown"}
 
     def _get_bucket(lbl, src, raw_name, fixed_id=None):
         cf = lbl.casefold()
         if cf not in buckets:
-            if fixed_id:
-                bid = fixed_id
-            else:
-                base = _slug(lbl, "svc")
-                bid = base
-                idx = 2
-                while bid in used_ids:
-                    bid = "%s-%d" % (base, idx)
-                    idx += 1
-                used_ids.add(bid)
+            bid = fixed_id if fixed_id else svc_id_map[cf]
             buckets[cf] = {
                 "id": bid,
                 "name": lbl,
@@ -2030,11 +2064,15 @@ def build_lights_grid(result, fleet, health, o, now):
     """1.144.0 / 1.147.0: Build Service x Site priority matrix (when SolarWinds fleet is active) or area fallback."""
     if isinstance(fleet, dict):
         o_eff = opts_of(o)
+        if isinstance(o, dict) and "vm_exclude" in o and o["vm_exclude"] is not None:
+            o_eff["vm_exclude"] = o["vm_exclude"]
         cl = classify_fleet_nodes(fleet, o_eff, now)
         nodes = cl["nodes"]
         pri_map = cl["pri_map"]
         board_stale = cl["feed"]["stale"]
+        feed_valid_until = cl["feed"].get("valid_until")
         rank_node = {"down": 0, "warn": 1, "stale": 2, "up": 3, "unmgd": 4}
+        svc_id_map = _service_id_map(nodes)
 
         # Lights only shows real services (svc_* / service_from) and sites (loc_* / site_from):
         # never networking-only items or SolarWinds organisation groups without a matching service.
@@ -2054,21 +2092,11 @@ def build_lights_grid(result, fleet, health, o, now):
 
         svc_meta = collections.OrderedDict()
         cell_nodes = collections.defaultdict(list)
-        used_ids = {"unknown"}
 
         def _ensure_svc(lbl, raw_name, src, fixed_id=None):
             cf = lbl.casefold()
             if cf not in svc_meta:
-                if fixed_id:
-                    sid = fixed_id
-                else:
-                    base = _slug(lbl, "svc")
-                    sid = base
-                    idx = 2
-                    while sid in used_ids:
-                        sid = "%s-%d" % (base, idx)
-                        idx += 1
-                    used_ids.add(sid)
+                sid = fixed_id if fixed_id else svc_id_map[cf]
                 svc_meta[cf] = {
                     "id": sid,
                     "name": lbl,
@@ -2129,8 +2157,13 @@ def build_lights_grid(result, fleet, health, o, now):
                     svc_warn += cnt["warn"]
 
                 w = nlist_sorted[0]
+                cell_deadlines = [float(x["until"]) for x in nlist_sorted if x["status"] != "unmgd" and x.get("until") is not None]
+                if feed_valid_until is not None:
+                    cell_deadlines.append(float(feed_valid_until))
+                cell_valid_until = min(cell_deadlines) if (cst in ("up", "warn", "down") and cell_deadlines) else None
                 cells[sc] = {
                     "status": cst,
+                    "valid_until": cell_valid_until,
                     "counts": cnt,
                     "worst": {
                         "name": w["name"],
@@ -2153,6 +2186,7 @@ def build_lights_grid(result, fleet, health, o, now):
                             "since": x["since"],
                             "mins_ago": x["mins_ago"],
                             "why": x["why"],
+                            "valid_until": x.get("until"),
                         }
                         for x in nlist_sorted[:80]
                     ],
@@ -2217,6 +2251,10 @@ def build_lights_grid(result, fleet, health, o, now):
         net_only = [n for n in nodes if n["is_network"]]
         net_only_sorted = sorted(net_only, key=lambda x: (rank_node.get(x["status"], 9), -(x["mins_ago"] or 0), x["name"].casefold()))
         net_worst = next((x for x in net_only_sorted if x["status"] in ("down", "warn", "stale")), None)
+        net_deadlines = [float(x["until"]) for x in net_only_sorted if x["status"] != "unmgd" and x.get("until") is not None]
+        if feed_valid_until is not None:
+            net_deadlines.append(float(feed_valid_until))
+        net_valid_until = min(net_deadlines) if (not board_stale and net_deadlines) else None
         net_summary = {
             "total": len(net_only),
             "up": sum(1 for x in net_only if x["status"] == "up"),
@@ -2224,6 +2262,7 @@ def build_lights_grid(result, fleet, health, o, now):
             "warn": sum(1 for x in net_only if x["status"] == "warn"),
             "unmgd": sum(1 for x in net_only if x["status"] == "unmgd"),
             "stale": sum(1 for x in net_only if x["status"] == "stale"),
+            "valid_until": net_valid_until,
             "worst": {
                 "name": net_worst["name"],
                 "ip": net_worst["ip"],

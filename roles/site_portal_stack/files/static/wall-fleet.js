@@ -734,6 +734,31 @@
   function isNetOrOsGroup(name) {
     return /^(?:net[_-]|os_)/i.test(String(name || "").trim());
   }
+  function confirmedDownCount(g) {
+    var members = g.members || g.nodes || [];
+    var n = 0;
+    for (var i = 0; i < members.length; i++) {
+      if (shown(members[i]) === "down") n++;
+    }
+    return n;
+  }
+  function confirmedWarnCount(g) {
+    var members = g.members || g.nodes || [];
+    var n = 0;
+    for (var i = 0; i < members.length; i++) {
+      if (shown(members[i]) === "warn") n++;
+    }
+    return n;
+  }
+  function notCurrentMemberCount(g) {
+    var members = g.members || g.nodes || [];
+    var n = 0;
+    for (var i = 0; i < members.length; i++) {
+      var s = shown(members[i]);
+      if (s === "unk" || s === "lastdown" || s === "lastwarn") n++;
+    }
+    return n;
+  }
   function boardGroups() {
     var gs = F.groups.filter(function (g) { return g.kind === "g" || g.kind === "c"; });
     var svcRule = ruleGlob(F.serviceFrom || "group:svc_*", "group:svc_*");
@@ -765,20 +790,43 @@
         if (svcGs.length) {
           svcGrouped = true;
           var coveredDown = Object.create(null);
-          svcGs.forEach(function (g) {
+          var markCovered = function (g) {
             (g.members || g.nodes || []).forEach(function (n) {
               var sn = shown(n);
               if (sn === "down" || sn === "lastdown") coveredDown[n.key] = 1;
             });
-          });
-          gs = gs.filter(function (g) {
-            if (isConfiguredSvc(g.name)) return true;
-            if (isConfiguredLoc(g.name) || isNetOrOsGroup(g.name) || isGuidGroup(g.name)) return false;
-            return groupHasOutage(g) || (g.members || g.nodes || []).some(function (n) {
+          };
+          var hasUncoveredDown = function (g) {
+            return (g.members || g.nodes || []).some(function (n) {
               var sn = shown(n);
               return (sn === "down" || sn === "lastdown") && !coveredDown[n.key];
             });
+          };
+          svcGs.forEach(markCovered);
+          var kept = [];
+          var deferred = [];
+          gs.forEach(function (g) {
+            if (isConfiguredSvc(g.name)) {
+              kept.push(g);
+            } else if (isConfiguredLoc(g.name) || /^os_/i.test(String(g.name || "").trim()) || isGuidGroup(g.name)) {
+              deferred.push(g);
+            } else if (/^net[_-]/i.test(String(g.name || "").trim())) {
+              if (hasUncoveredDown(g)) {
+                kept.push(g);
+                markCovered(g);
+              }
+            } else if (groupHasOutage(g) || hasUncoveredDown(g)) {
+              kept.push(g);
+              markCovered(g);
+            }
           });
+          deferred.forEach(function (g) {
+            if (hasUncoveredDown(g)) {
+              kept.push(g);
+              markCovered(g);
+            }
+          });
+          gs = kept;
         } else {
           gs = gs.filter(function (g) { return !isNetOrOsGroup(g.name) || groupHasOutage(g); });
         }
@@ -799,13 +847,16 @@
     var rk = {crit: 0, warn: 1, stale: 2, ok: 3, off: 4};
     var downGroups = [], foldGroups = [], guidGroups = [];
     gs.forEach(function (g) {
-      if (isGuidGroup(g.name)) guidGroups.push(g);
-      else if (gState(g).down > 0) downGroups.push(g);
+      var hasConfirmedDown = gState(g).down > 0 || confirmedDownCount(g) > 0;
+      if (hasConfirmedDown) downGroups.push(g);
+      else if (isGuidGroup(g.name)) guidGroups.push(g);
       else foldGroups.push(g);
     });
     downGroups.sort(function (a, b) {
       var sa = gState(a), sb = gState(b);
-      return sb.down - sa.down || sb.warn - sa.warn || a.name.localeCompare(b.name);
+      var da = Math.max(sa.down, confirmedDownCount(a)), db = Math.max(sb.down, confirmedDownCount(b));
+      var wa = Math.max(sa.warn, confirmedWarnCount(a)), wb = Math.max(sb.warn, confirmedWarnCount(b));
+      return db - da || wb - wa || a.name.localeCompare(b.name);
     });
     foldGroups.sort(function (a, b) {
       var sa = gState(a), sb = gState(b);
@@ -841,26 +892,30 @@
       var dgrid = h("div", "fl-down-grid", null, {title: "Down service groups · current member state"});
       downGroups.forEach(function (g) {
         var c = gState(g), members = g.members || g.nodes || [];
+        var downN = Math.max(c.down, confirmedDownCount(g));
+        var warnN = Math.max(c.warn, confirmedWarnCount(g));
+        var unkN = notCurrentMemberCount(g);
         var dInfo = serviceDisplay(g.name, svcRule);
         var spotBtn = h("button", "sv-spot-btn" + (SPOT.g === g.i ? " on" : ""), ["Spotlight"], {"data-g": String(g.i), type: "button", title: "Focus " + g.name + " in Spotlight"});
         var ttlKids = [h("b", "", [dInfo.label], {title: g.name})];
         if (dInfo.code) ttlKids.push(h("span", "fl-svc-code", [dInfo.code]));
         var countChips = [
-          c.down ? h("span", "fl-mc d", [c.down + " down"]) : null,
-          c.warn ? h("span", "fl-mc w", [c.warn + " warn"]) : null,
-          c.up && !isStale ? h("span", "fl-mc u", [c.up + " up"]) : null,
-          isStale ? h("span", "fl-mc nc", [c.n + " not current"]) : null
+          downN ? h("span", "fl-mc d", [downN + " down"]) : null,
+          warnN ? h("span", "fl-mc w", [warnN + " warn"]) : null,
+          c.up && !isStale && c.st !== "stale" ? h("span", "fl-mc u", [c.up + " up"]) : null,
+          (isStale || unkN > 0 || c.st === "stale") ? h("span", "fl-mc nc", [(isStale ? c.n : (unkN || c.n)) + " not current"]) : null
         ].filter(Boolean);
         var worstDown = members.filter(function (n) { return shown(n) === "down" || shown(n) === "lastdown"; })
           .sort(function (a, b) { return (a.since || 9e15) - (b.since || 9e15); })[0];
         var worstTxt = worstDown
           ? ("Worst: " + worstDown.name + (worstDown.sites && worstDown.sites.length ? " (" + worstDown.sites[0] + (worstDown.ip ? ", " + worstDown.ip : "") + ")" : (worstDown.ip ? " (" + worstDown.ip + ")" : "")) + " · " + phrase(worstDown))
           : "";
+        var cardSt = (c.st === "stale" && downN > 0) ? "crit" : c.st;
         var cardKids = [
           h("div", "fl-dcard-hd", [
             h("div", "fl-dcard-ttl", [
               h("div", "fl-dcard-nm-row", ttlKids),
-              h("span", "ln", countChips.concat([h("small", "", [isStale ? c.n + " members" : c.up + "/" + c.n + " up"])]))
+              h("span", "ln", countChips.concat([h("small", "", [(isStale || c.st === "stale") ? (c.n + " members · incomplete") : (c.up + "/" + c.n + " up")])]))
             ]),
             h("div", "fl-dcard-acts", [spotBtn, makeGroupShareBtn(g, members)])
           ]),
@@ -868,15 +923,21 @@
           renderSiteTagsRow(g, false),
           makeTileGrid(filterBySite(g, members))
         ].filter(Boolean);
-        var card = h("article", "fl-dcard " + c.st + (SPOT.g === g.i ? " on" : ""), cardKids);
+        var card = h("article", "fl-dcard " + cardSt + (SPOT.g === g.i ? " on" : ""), cardKids);
         dgrid.appendChild(card);
       });
       P.svc.appendChild(h("section", "fl-sec", [downHdr, dgrid], {title: "Down service groups · current member state", "aria-label": "Services with nodes down"}));
     }
 
     if (foldGroups.length) {
+      var anyFoldStale = isStale || foldGroups.some(function (g) { return gState(g).st === "stale"; });
+      var foldTitle = isStale
+        ? "Other Services — Not Current (" + foldGroups.length + ")"
+        : anyFoldStale
+          ? "Other Services — 0 Confirmed Down · Some Not Current (" + foldGroups.length + ")"
+          : "Other Services — 0 Managed Down (" + foldGroups.length + ")";
       var foldHdr = h("div", "fl-sec-hdr", [
-        h("h4", "", [h("span", "fl-sec-dot " + (isStale ? "is-stale" : "is-ok"), null, {"aria-hidden": "true"}), "Other Services — 0 Managed Down (" + foldGroups.length + ")"]),
+        h("h4", "", [h("span", "fl-sec-dot " + (anyFoldStale ? "is-stale" : "is-ok"), null, {"aria-hidden": "true"}), foldTitle]),
         h("span", "fl-sec-cue", ["Folded by default · Click to expand nodes"])
       ]);
       var foldWrap = h("div", "fl-fold-list", null, {title: "Service groups · 0 down"});
