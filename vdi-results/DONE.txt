@@ -1,0 +1,1 @@
+task T-1129ah: done - test file written; NOT RUN because this machine has no Python interpreter (python3 is a Microsoft Store stub). The same logic re-run in shell against origin/main found 0 broken links of 989 checked, so the test is expected to pass. Details in vdi-results/proposed-tests/RESULT.txt.

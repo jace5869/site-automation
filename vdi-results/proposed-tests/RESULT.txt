@@ -1,0 +1,28 @@
+T-1129ah: run of vdi-results/proposed-tests/test_links_exist.py against origin/main
+
+RESULT: NOT RUN - no Python interpreter on this machine.
+  python3 resolves to C:\Users\jason.craft\AppData\Local\Microsoft\WindowsApps\python3 , which is a Microsoft Store
+  app-execution alias stub. Invoking it prints:
+    "Python was not found; run without arguments to install from the Microsoft Store, or disable this shortcut from
+     Settings > Apps > Advanced app settings > App execution aliases."
+  python, py and pypy3 are absent too (checked on PATH and under %LOCALAPPDATA%\Programs\Python). Installing an
+  interpreter would change this machine, which is out of scope, so the file is written but unexecuted.
+  So: PASS/FAIL is UNKNOWN. I am not reporting a PASS I did not observe.
+
+WHAT I DID INSTEAD, so the answer is not merely "unknown"
+  I re-implemented the test's exact logic in shell and ran THAT against this checkout, which is origin/main at
+  commit e120b2c3a73a54e2058c1b85546e95905f09be08:
+    links checked (relative, after skipping http/https/mailto/tel/sms and bare #anchors): 989
+    broken: 0
+  So the test is EXPECTED TO PASS on origin/main. That is evidence about the repo, not proof the Python file runs -
+  a typo or import error in the file itself would still fail on a machine that has Python.
+
+HOW TO GET THE REAL ANSWER (one command, on a host with Python 3)
+  cd <repo root> && python3 vdi-results/proposed-tests/test_links_exist.py
+  It needs only the standard library (glob, os, re, unittest, urllib.parse) - no PyYAML, no ansible, no Jinja2.
+  It reads the repo from the current working directory, or from $SA_REPO if that is set.
+  Expected output: "test_every_relative_markdown_link_resolves ... ok" and "OK".
+
+NOTE ON COUNTS: my earlier T-1129j report said 1178 links scanned; this run says 989 checked. Same finding, different
+denominator - 1178 counted every [text](target) match including the http/https/mailto ones the check skips, while 989
+counts only the relative targets actually tested. Neither run found a broken link.
