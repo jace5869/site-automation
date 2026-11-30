@@ -35,3 +35,12 @@ heading or anchor for <anchor> (GitHub style: lower case, spaces -> -). List the
 ## T-1129h OPEN - settings in all.yml examples that no role reads
 List every key shown (commented or not) in playbooks/group_vars/all.yml that no file under roles/ plugins/ playbooks/ reads
 (grep for the key name). Output vdi-results/unused.txt.
+
+## T-1129i OPEN - SA codes with no troubleshooting entry
+List every SA-<AREA>-nn code written in roles/ plugins/ scripts/ (grep -rhoE 'SA-[A-Z]+-[0-9]+' ) that does not appear in docs/TROUBLESHOOTING.md or any docs/*.md heading/anchor for that code. file:line + the code. Output vdi-results/codes-no-doc.txt.
+
+## T-1129j OPEN - broken links in docs
+For every relative markdown link [text](path) in docs/*.md and README.md, check the target file exists. List the broken ones with file:line and the target. Output vdi-results/broken-links.txt.
+
+## T-1129k OPEN - coded errors with no Cause line
+For every SA-<AREA>-nn code in roles/ and plugins/ message text, check the same message also contains "Cause:". List the codes without it with file:line. Output vdi-results/no-cause.txt.
