@@ -1,0 +1,1 @@
+not done - 4 of the 5 rule ids (V-230484, V-258155, V-258047, V-257778) appear nowhere in the repo at v1.146.0: no Not drafted message, no check text, not in the answer_keys_values section. Only V-244521 is answered (it needs no site value). Details in site-decisions.txt.

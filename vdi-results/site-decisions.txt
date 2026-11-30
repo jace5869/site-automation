@@ -1,0 +1,29 @@
+T-1129p: what the site must decide for five STIG answer keys (tag v1.146.0)
+NOT DONE for 4 of the 5 rules. Four of the rule ids appear NOWHERE in the repo (grep over the whole tree):
+V-230484, V-258155, V-258047, V-257778. There is no per-rule "Not drafted" message and no check text for them in
+plugins/filter/stig_answer_filters.py, and the answer_keys_values section of docs/STIG_ANSWER_KEYS.md does not list them.
+What each rule checks is therefore not knowable from this repo, and I will not write it from memory or invent a value.
+
+V-244521 (RHEL 8, UEFI) - the one rule that is in the repo:
+(1) The rule: the GRUB boot loader must have a superuser set, and that name must not be a common/guessable one
+    (docs/STIG_ANSWER_KEYS.md:188-200; code at plugins/filter/stig_answer_filters.py:460-478).
+(2) answer_keys_values key the code asks for: NONE. The doc says "RHEL 8 V-244521 (UEFI), RHEL 9 V-257789 and
+    RHEL 10 V-281167 need no site value" - the pattern reads the GRUB files itself and compares against DISA's
+    common names (root, admin, administrator, superuser, unlock), case ignored.
+(3) Value format: n/a. Optionally the site may add more forbidden names via the OPTIONAL_VALUES key
+    grub_superusers_not_allowed (a YAML list of account names, e.g. [grubadmin, bootadmin], or one comma-separated
+    text; it only adds to DISA's names, never removes one). stig_answer_filters.py:184, docs:206-209.
+(4) What the site must decide: only whether it has extra local boot-loader account names that must also be refused.
+    Nothing is required for the rule to be drafted.
+
+Why the other four cannot be answered, and the ids that look adjacent (NOT a substitution - for a human to check
+against the task list, since these are the only two site values the code has, VALUES at stig_answer_filters.py:177-179):
+- min_release ("the RHEL release the site supports, at least - one, or one per major release"; format: a YAML list of
+  quoted releases, e.g. ['8.10', '9.4', '10.0'], or one text field) is asked for by RHEL 10 V-282965,
+  RHEL 9 V-257777, RHEL 8 V-230221 (docs:181, code:263). Note V-257777, not the task's V-257778.
+- world_writable_owners ("the accounts approved to own world-writable directories"; format: a YAML list of account
+  names, e.g. [root, sys, bin, appuser]) is asked for by RHEL 9 V-257928, RHEL 8 V-230318 (docs:182, code:685).
+- The GRUB superuser family is V-244521 / V-257789 / V-281167 (docs:188).
+No other rule id anywhere in the code or docs needs an answer_keys_values key, so for V-230484, V-258155, V-258047 and
+V-257778 the repo gives no key, no format and no site decision. To answer them a person needs the DISA check text for
+those four rules (from STIG Manager or the STIG itself), which this repo does not carry.
