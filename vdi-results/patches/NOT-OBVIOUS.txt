@@ -1,0 +1,37 @@
+T-1129ad: proposed patches for the broken links (T-1129j) and missing CHANGELOG paths (T-1129z)
+NO .diff FILE WAS WRITTEN, because no item has an obvious correct target. Both inputs and both items are below.
+
+INPUT 1 - T-1129j broken-links.txt (branch vdi-done-T-1129j): "Result: NONE broken."
+  1178 relative markdown links in docs/*.md and README.md were checked and every target exists. There is nothing
+  to patch here, so this half of the task has no output by construction, not by omission.
+
+INPUT 2 - T-1129z changelog-paths.txt (branch vdi-done-T-1129z): 1 missing path, 1 non-path. Both NOT OBVIOUS:
+
+ITEM A - AUDIT.md
+  Where: CHANGELOG.md, 1.146.0 section, the bullet
+    "- **AUDIT.md report builders & enforcing render suite (`tests/test_report_rules.py`):**"
+  Why not obvious: it was never a file in this repo. I checked the whole history, not just the tag:
+    git log --all --name-only --diff-filter=AD -- '*AUDIT*.md'
+  returns exactly one path ever added or deleted - docs/TEMPLATE_AUDIT.md, from commit b371b28e (0.99.0, the
+  "AAP - template variables audit" job). So AUDIT.md is not a rename of anything, and there is no file to point at.
+  Candidates I considered and rejected, so nobody repeats the work:
+    docs/TEMPLATE_AUDIT.md        - about auditing a template's Variables in AAP. Nothing to do with report builders
+                                    or the render suite, so substituting it would make the bullet say something false.
+    roles/aap_template_audit/*, playbooks/aap_template_audit.yml - same job, same mismatch.
+    docs/REPORT_RULES.md          - this IS the report-rules document the render suite enforces, and it is already
+                                    named in its own bullet in the same section. Plausible, but it is a guess about
+                                    intent, not a rename, and the bullet's wording ("AUDIT.md report builders") does
+                                    not match its title.
+  Most likely explanation: "AUDIT.md" names a working or internal audit document that was never committed. Fixing
+  the text needs the author's intent, which is a decision for whoever wrote the bullet, not something to infer.
+
+ITEM B - report_atlas/brief/ops/servers/teams.html.j2
+  Where: CHANGELOG.md, the 1.146.1 hotfix bullet.
+  Why not obvious: nothing is broken. It is shorthand for the five real files
+    roles/site_email/templates/report_{atlas,brief,ops,servers,teams}.html.j2, and all five exist at v1.146.1.
+  A patch expanding it into five paths is writable, but it would be an editorial rewrite of a released version's
+  CHANGELOG prose, not the repair of a dangling reference, and the task's own test for "obvious" is "a file renamed
+  in the same tree" - this is not a rename. I am leaving the wording alone rather than redrafting it. If the owner
+  wants the expansion, say so and it is a one-line change.
+
+No repo file was edited on this branch; vdi-results/ is the only directory touched.
