@@ -114,3 +114,24 @@ Take the broken links from T-1129j (vdi-results/broken-links.txt on vdi-done-T-1
 
 ## T-1129ae OPEN - guide text that names an old version
 Look at docs/pdf/build_*.py and docs/*.md. Find each place a version number appears in text that says "current" or "latest" (for example "latest is 1.14"). Compare to v1.146.1. List lines that name a version older than 1.146.1 with the words current, latest or now. Output vdi-results/stale-version-text.txt.
+
+## T-1129af OPEN - proposed patches for stale version text (writes diffs only)
+Take the findings of T-1129ae (vdi-done-T-1129ae, vdi-results/stale-version-text.txt). For each line where the fix is plain (the current version is 1.146.1), write a unified diff to vdi-results/patches/stale-<n>.diff. Do not edit files on your branch except under vdi-results/. Output vdi-results/patches/INDEX.txt listing each diff and its file:line. Max 60 lines.
+
+## T-1129ag OPEN - draft release notes for the next release (writes a draft only)
+Read the top section of CHANGELOG.md on origin/main (the released 1.146.1 section) and the 1.147.0 notes if any exist on origin/vdi-tasks. Write vdi-results/draft-release-notes.md: a plain list of what changed, one line per change, placeholders only, no internal names. Mark anything you are not sure of with "?" . The director edits it. Max 60 lines.
+
+## T-1129ah OPEN - proposed regression tests for the link and path checks (writes files only)
+Write vdi-results/proposed-tests/test_links_exist.py: a standalone unittest that checks every relative markdown link in docs/*.md and README.md points to an existing file (use the same logic as T-1129j). Do not add it to tests/ on your branch. Run it once against origin/main with python3 and record PASS/FAIL in vdi-results/proposed-tests/RESULT.txt. Max 60 lines.
+
+## T-1129ai OPEN - playbooks without a "Does" header
+For each file in playbooks/*.yml, check the first 15 lines for a comment line that says what the playbook does. List the files with no such comment. Output vdi-results/playbook-headers.txt.
+
+## T-1129aj OPEN - roles without defaults documented
+For each directory in roles/ that has defaults/main.yml, list each variable in it that is not mentioned in docs/VARIABLES_REFERENCE.md. Count per role and list the roles with more than 5 undocumented variables. Output vdi-results/roles-undocumented.txt (max 60 lines).
+
+## T-1129ak OPEN - job templates vs docs/JOB_TEMPLATES.md
+For each job template name in aap/job_templates.yml, check it appears in docs/JOB_TEMPLATES.md with the same playbook file name. List the templates missing from the doc, and the doc rows whose playbook differs from aap/job_templates.yml. Output vdi-results/template-doc-diff.txt.
+
+## T-1129al OPEN - workflow steps naming a missing template
+For each workflow in roles/site_portal_stack/files/workflows.yml, check every step template name exists in aap/job_templates.yml. List each step name that does not match exactly. Output vdi-results/workflow-steps-missing.txt.
