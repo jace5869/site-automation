@@ -139,9 +139,9 @@
   var anccBar = null, cockpitBar = null, reportBtn = null;
   function sget(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
   function sset(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* this page only */ } }
-  function servicesRenderer() { return window.SAWallServices && typeof window.SAWallServices.render === "function"; }
-  function fleetRenderer() { return window.SAWallFleet && typeof window.SAWallFleet.render === "function"; }
-  function healthRenderer() { return window.SAWallHealth && typeof window.SAWallHealth.render === "function"; }
+  function servicesRenderer() { return typeof window !== "undefined" && window.SAWallServices && typeof window.SAWallServices.render === "function"; }
+  function fleetRenderer() { return typeof window !== "undefined" && window.SAWallFleet && typeof window.SAWallFleet.render === "function"; }
+  function healthRenderer() { return typeof window !== "undefined" && window.SAWallHealth && typeof window.SAWallHealth.render === "function"; }
   function adapt(a) {
     // Codex verify 4: an answer missing a part never throws and never passes - a missing list is empty, a missing feed is
     // not current, a missing state is not "ok"

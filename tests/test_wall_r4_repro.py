@@ -456,7 +456,8 @@ class WallPage(unittest.TestCase):
                 sources["vcenter:" + VC].update(state=state, why=why, at=at)
                 result = self.render(model(sources), """
                     const c = W.vmware.clusters.find(x => x.vc === "vc2.example.mil");
-                    return [lOverview()[lOverview().length - 2].textContent,
+                    const body = lOverview().find(e => e.className === "ancc-lights-body");
+                    return [body.textContent,
                             clGauge(c, "cpu").textContent,
                             lGauge("CPU", c.cpu, 90, 95, "", withFresh("ok", c.feed), "", c.feed).textContent];
                 """)

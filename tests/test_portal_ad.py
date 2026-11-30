@@ -790,7 +790,9 @@ class Routes1012(unittest.TestCase):
         base = self.serve(Site(self), PORTAL_AD="0")
         self.assertEqual(self.get(base + "/ad")[0], 404)
         self.assertEqual(self.get(base + "/api/ad")[0], 404)
-        self.assertNotIn(">Active Directory</a>", self.get(base + "/")[1])
+        home = self.get(base + "/")[1]
+        self.assertNotIn('href="/portal/ad"', home)
+        self.assertNotIn('data-ops-view="ad"', home)
 
     def test_3_a_signed_in_person_only(self):
         base = self.serve(Site(self))

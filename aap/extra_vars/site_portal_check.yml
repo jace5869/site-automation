@@ -667,9 +667,10 @@
 ## found in vCenter" when vCenter has none of its name
 # portal_wall_monitor_vm_match: ["*VMware*"]
 
-## a SolarWinds node whose Vendor, MachineType, or name matches (globs, any case) is never counted
-## as a VM "not found in vCenter" (excludes ESXi hosts and vCenter servers)
-# portal_wall_monitor_vm_exclude: ["*ESX*", "*ESXi*", "*vCenter*", "*VCSA*", "*vSphere*"]
+## a SolarWinds node whose Vendor, MachineType, OS, or name matches (globs, any case) is excluded
+## from VM matching and VM display in Ops monitor and Services (excludes ESXi hosts and vCenter
+## appliances)
+# portal_wall_monitor_vm_exclude: ["*ESX*", "*ESXi*", "*vCenter*", "*VCSA*", "*vSphere*", "*Photon*", "*vCenter Server*"]
 
 ## at most this many nodes read (100 to 50000); more: the area says it was cut and is never shown OK
 # portal_wall_monitor_max_nodes: 10000

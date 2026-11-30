@@ -40,7 +40,10 @@ class Deploy(unittest.TestCase):
                                   "not enabled or (rendered | from_json).PORTAL_WALL_MONITOR_OPTS == expected_opts"]}}])
                 values.update(enabled=enabled, expected=BASE + (", Ops monitor on (by groups)" if enabled else ""),
                               expected_opts=dict(seconds=60, max_nodes=10000, poll_stale_minutes=15, group_by="groups",
-                                                 groups=[], vm_match=["*VMware*"], ca="", swis_url=values["portal_solarwinds_url"]))
+                                                 groups=[], vm_match=["*VMware*"],
+                                                 vm_exclude=["*ESX*", "*ESXi*", "*vCenter*", "*VCSA*", "*vSphere*", "*Photon*", "*vCenter Server*"],
+                                                 service_from="group:svc_*", site_from="group:loc_*",
+                                                 ca="", swis_url=values["portal_solarwinds_url"]))
                 overrides = Path(tmp) / ("case-%d.yml" % len(plays))
                 overrides.write_text(yaml.safe_dump(values))
                 plays.append(dict(hosts="localhost", gather_facts=False,

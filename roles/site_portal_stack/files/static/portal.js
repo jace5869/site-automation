@@ -1992,7 +1992,7 @@ function keyboard() {
       const plural = (n) => n + " " + itemWord + (n === 1 ? "" : "s");
       addGroup("Critical", crit, 0);
       addGroup("Not reached", unk, 0);
-      addGroup("Warning", warn, 0);
+      addGroup("Warning", warn, WARN_CAP);
       if (low.length) { const lt = plural(low.length) + " low"; plain.push("", lt); html.push("<p>" + escHtml(lt) + "</p>"); }
       if (info.length) { const it = plural(info.length) + " info"; plain.push("", it); html.push("<p>" + escHtml(it) + "</p>"); }
       if (ok.length) { const ot = plural(ok.length) + " OK"; plain.push("", ot); html.push("<p><strong>" + escHtml(ot) + "</strong></p>"); }
