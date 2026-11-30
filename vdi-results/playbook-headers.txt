@@ -1,0 +1,23 @@
+T-1129ai: playbooks/*.yml with no comment in the first 15 lines saying what the playbook does (tag v1.146.1)
+172 playbooks checked. 1 has no such comment.
+
+THE ONE FILE
+playbooks/vm_deploy_placement.yml
+  It has NO "#" comment at all - not in the first 15 lines and not anywhere in the file (11 lines in total).
+  Every other playbook opens with a prose header comment.
+  Mitigation worth knowing before anyone calls this a gap: line 2 does say what it does, just not as a comment:
+      - name: Change the placement of a checked VM before approval
+  And it is documented elsewhere - aap/job_templates.yml carries its catalog entry with a four-line description
+  (Does / Targets / Produces / Supports) under the template "VM - deploy placement change", and
+  aap/extra_vars/vm_deploy_placement.yml holds its settings file. So a reader is not left guessing; the file just
+  does not follow the house style of a comment header.
+
+METHOD, AND WHY THE COUNT IS TRUSTWORTHY
+Two passes, both giving the same single answer:
+  1. loose - any line starting with "#" in the first 15 lines (ignoring a "#!" shebang).
+  2. strict - a comment line in the first 15 that still carries prose after the "#" marks are stripped: at least
+     4 words and 25 characters, and not a bare "----" or "====" separator or a lone version marker.
+The strict pass is the one that would catch a playbook whose only header is a rule of dashes or a "# GENERATED"
+line. It found nothing extra, so no playbook is relying on a separator or a bare marker as its description.
+Not judged: whether each header is ACCURATE or up to date. That is T-1129r territory (it checked 16 templates'
+"Does" text against the code and found no false promise); this task only asks whether a describing comment exists.
