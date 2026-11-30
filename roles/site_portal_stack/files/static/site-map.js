@@ -1,4 +1,4 @@
-/* 1.138.0 / 1.141.1: Offline Wall Map of Sites placed by portal_site_map_coords overrides & SolarWinds Orion.WorldMap.Point lat/lon (/portal/sitemap).
+/* Offline Site map of configured site-code coordinates and WAN links (/portal/sitemap).
    Matches mock/site-map.html across all 10 portal looks, light & dark, 800 / 1280 / 1920 px board.
    Uses bundled Natural Earth 1:110m vector land polygons from static/wall-land.js (window.WALL_LAND) - zero internet.
    Strict CSP: pure DOM/SVG creation only (no HTML string injection or inline style attributes). */
@@ -175,8 +175,10 @@
 
   // Distinct status pin marker (color + shape + icon)
   function pinGroup(site, x, y) {
+    var note = site.node_note || (site.up + " of " + site.nodes + " nodes up");
     var g = sv("g", {class: "sm-pin" + (S.dimOk && site.status === "ok" ? " dim" : ""), tabindex: "0", role: "button",
-      "aria-label": site.name + " " + statusWord(site.status) + ", " + site.up + " of " + site.nodes + " nodes up"});
+      "aria-label": site.name + " " + statusWord(site.status) + ", " + note});
+    if (site.node_note) g.appendChild(sv("title", {}, [site.node_note]));
     if (site.status === "crit") {
       g.appendChild(sv("circle", {cx: x, cy: y, r: 10, fill: "none", stroke: "var(--critical)", "stroke-width": 2, class: "sm-pulse"}));
       // Octagon for critical
@@ -305,7 +307,6 @@
         var sa = byId[lk.a], sb = byId[lk.b];
         if (!sa || !sb) return;
         var pa = toScreen(sa.lat, sa.lon), pb = toScreen(sb.lat, sb.lon);
-        if (Math.abs(pa[0] - pb[0]) > MAP_W * 0.65) return;
         var mx = (pa[0] + pb[0]) / 2, my = (pa[1] + pb[1]) / 2 - Math.min(36, Math.hypot(pb[0] - pa[0], pb[1] - pa[1]) * 0.16);
         var path = sv("path", {
           d: "M" + pa[0].toFixed(1) + "," + pa[1].toFixed(1) + " Q" + mx.toFixed(1) + "," + my.toFixed(1) + " " + pb[0].toFixed(1) + "," + pb[1].toFixed(1),
@@ -314,7 +315,7 @@
         path.addEventListener("click", function (ev) { ev.stopPropagation(); S.drawer = {kind: "link", item: lk}; render(); });
         svg.appendChild(path);
         if (lk.status === "crit") {
-          svg.appendChild(sv("text", {x: mx.toFixed(1), y: (my - 3).toFixed(1), class: "sm-wandown"}, ["WAN DOWN"]));
+          svg.appendChild(sv("text", {x: mx.toFixed(1), y: (my - 3).toFixed(1), class: "sm-wandown"}, ["DOWN"]));
         }
       });
     }
@@ -381,8 +382,8 @@
 
     if (!placed.length) {
       var msg = (S.data && S.data.sites && S.data.sites.length)
-        ? "No placed sites match this filter (see Unplaced sites in the side list)."
-        : ((S.data && S.data.feed && S.data.feed.why) || "No live site coordinates read from SolarWinds yet.");
+        ? "No sites match this filter."
+        : "Add coordinates in portal_site_map_coords.";
       wrap.appendChild(h("div", "sm-map-empty", [h("span", "", [msg])]));
     }
 
@@ -493,7 +494,7 @@
           h("td", "", [h("span", "sm-badge " + s.status, [statusWord(s.status)])]),
           h("td", "mono", [s.placed ? (s.lat.toFixed(3) + ", " + s.lon.toFixed(3)) : ("Unplaced — " + (s.unplaced_why || "no coords"))]),
           h("td", "", [h("span", "sm-src " + srcKind.toLowerCase(), [srcKind], {title: coordSourceDetail(s)})]),
-          h("td", "mono", [s.up + "/" + s.nodes + (s.down ? " (" + s.down + " down)" : "")]),
+          h("td", "mono", [s.node_note || (s.up + "/" + s.nodes + (s.down ? " (" + s.down + " down)" : ""))]),
           h("td", "mono", [s.wan_util == null ? "Not read" : s.wan_util + "%"]),
           h("td", "mono", [s.rtt != null ? (s.rtt + " ms") : "—"]),
           h("td", "mono", [s.loss != null ? (s.loss + "%") : "—"]),
@@ -536,7 +537,7 @@
       // 1.141.1: explicit coordinate source (settings / SolarWinds / none) in site details
       addKV("Coordinate source", coordSourceDetail(it));
       addKV("Region", it.region || "—");
-      addKV("Nodes", it.up + " up / " + it.down + " down / " + it.warn + " warn / " + it.stale + " stale (of " + it.nodes + ")");
+      addKV("Nodes", it.node_note || (it.up + " up / " + it.down + " down / " + it.warn + " warn / " + it.stale + " stale (of " + it.nodes + ")"));
       addKV("WAN", (it.wan_down ? (it.wan_down + " link down · ") : "") + "Max util " + (it.wan_util == null ? "not read" : it.wan_util + "%"));
       addKV("RTT / Loss", (it.rtt !== null ? (it.rtt + " ms") : "—") + " / " + (it.loss !== null ? (it.loss + "%") : "—"));
       drw.appendChild(kv);
@@ -569,12 +570,10 @@
       teams = "[SITE " + statusWord(it.status) + "] " + it.name + " · " + it.up + "/" + it.nodes + " up (" + it.down + " down)" +
         (it.placed ? (" · " + it.lat.toFixed(3) + ", " + it.lon.toFixed(3)) : " · unplaced") + "\nSite map: " + location.href;
     } else {
-      addKV("Endpoints", it.na + " (" + (it.ia || "if") + ") ↔ " + it.nb + " (" + (it.ib || "if") + ")");
-      addKV("Utilization", (it.util == null ? "not read" : it.util + "%"));
-      addKV("RTT / Loss", (it.rtt !== null ? (it.rtt + " ms") : "—") + " / " + (it.loss !== null ? (it.loss + "%") : "—"));
+      addKV("Sites", it.a + " ↔ " + it.b);
       addKV("Reason", it.why || "Operational");
       drw.appendChild(kv);
-      teams = "[WAN " + statusWord(it.status) + "] " + it.a + " <-> " + it.b + " · Util " + (it.util == null ? "not read" : it.util + "%") + " · " + (it.why || "OK");
+      teams = "[WAN " + statusWord(it.status) + "] " + it.a + " <-> " + it.b + " · " + (it.why || "OK");
     }
 
     var acts = h("div", "sm-drw-acts");
@@ -599,7 +598,7 @@
             totalFindings: (it.issues || []).length, cappedCount: 0
           } : {
             host: it.a + " <-> " + it.b, ip: "", sev: it.status, statusLabel: statusWord(it.status),
-            worst: "Util " + (it.util == null ? "not read" : it.util + "%") + " · " + (it.why || "OK"),
+            worst: it.why || "OK",
             summary: teams, findings: [], totalFindings: 0, cappedCount: 0
           };
           var cx = {site: it.name || "Site map", report: "Site map", url: location.href};
@@ -629,7 +628,7 @@
     if (!S.data) {
       ROOT.appendChild(h("div", "sm-ban stale", [
         h("span", "tag", ["NOT READ"]),
-        h("b", "", [S.failMsg || "Reading live SolarWinds site locations…"])
+        h("b", "", [S.failMsg || "Reading the Site map…"])
       ]));
       return;
     }
@@ -658,7 +657,7 @@
       h("i"),
       h("span", "", ["SolarWinds: " + (feed.fresh === "ok" ? fmtAge(feed.age_s) : feed.fresh === "late" ? ("LATE · " + fmtAge(feed.age_s)) : "not read")])
     ], {title: feed.why || "SolarWinds SWIS"}));
-    hudR.appendChild(h("a", "sm-btn", ["Health wall"], {href: WALL_URL + "?area=health"}));
+    hudR.appendChild(h("a", "sm-btn", ["AD health"], {href: WALL_URL + "?view=ad"}));
     var bBoard = h("button", "sm-btn", [S.board ? "Exit 1920 Board" : "1920 Board"], {type: "button", "aria-pressed": S.board ? "true" : "false"});
     bBoard.addEventListener("click", function () { S.board = !S.board; render(); });
     hudR.appendChild(bBoard);
@@ -686,7 +685,7 @@
       ROOT.appendChild(h("div", "sm-ban warn sm-coord-warn", [
         h("span", "tag", ["SETTINGS WARNING"]),
         h("div", "sm-warn-body", [
-          h("b", "", ["Site map coordinate overrides (portal_site_map_coords):"]),
+          h("b", "", ["Site map settings"]),
           wList
         ])
       ], {role: "status"}));
@@ -758,7 +757,7 @@
         var srcKind = coordSourceKind(s);
         var it = h("button", "sm-item " + s.status + (S.selected === s.id ? " sel" : ""), [
           h("div", "sm-item-t", [h("b", "", [s.name]), h("span", "sm-badge " + s.status, [statusWord(s.status)])]),
-          h("div", "sm-item-m", [s.up + "/" + s.nodes + " up" + (s.down ? " · " + s.down + " down" : "") +
+          h("div", "sm-item-m", [(s.node_note || s.up + "/" + s.nodes + " up" + (s.down ? " · " + s.down + " down" : "")) +
             (s.rtt != null ? " · " + s.rtt + " ms" : "") + " · " + srcKind +
             (s.placed ? "" : " · " + (s.unplaced_why || "no coordinates"))])
         ], {type: "button"});

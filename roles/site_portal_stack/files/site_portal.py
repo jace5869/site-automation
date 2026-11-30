@@ -48,6 +48,8 @@ import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+NETWORK_COMING_LATER = "Coming later - networking is being rebuilt"
+
 APP = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, APP)
 import site_portal_filters as rules  # noqa: E402  the actions' loader and rules (the deploy checks with the same)
@@ -710,6 +712,7 @@ class Config(object):
                               "The portal's AD groups reader (site_ad_groups.py) is not in the service's files - deploy again; the named lists only."))
         # 1.85.0: the live network map - SolarWinds' address and its read-only login (the secret PORTAL_SWIS_LOGIN: JSON
         # {user, password}), read every netmap_live_seconds (30 at least) while someone has the page open
+        self.wall_network_views = flag(g("PORTAL_WALL_NETWORK_VIEWS", "0"))
         self.netmap = flag(g("PORTAL_NETMAP", "0"))
         self.netmap_seconds = max(30, min(3600, int(g("PORTAL_NETMAP_SECONDS", "60"))))
         self.swis_url = g("PORTAL_SWIS_URL").strip()
@@ -727,7 +730,8 @@ class Config(object):
         except ValueError:
             nm = {}
         self.netmap_opts = nm if isinstance(nm, dict) else {}
-        self.netmap_why = ("" if self.netmap and self.swis_url and self.swis_user and self.swis_password and site_swis else
+        self.netmap_why = (NETWORK_COMING_LATER if not self.wall_network_views else
+                           "" if self.netmap and self.swis_url and self.swis_user and self.swis_password and site_swis else
                            "portal_netmap is off" if not self.netmap else
                            "the site_swis.py reader is not in the service's files - deploy again" if not site_swis else
                            "no SolarWinds address (a \"SolarWinds (read-only)\" credential on the deploy, or netmap_solarwinds_url)" if not self.swis_url else
@@ -840,8 +844,15 @@ class Config(object):
                 self.site_map_coords = raw_smc
             else:
                 self.site_map_coords_warnings.append(
-                    "portal_site_map_coords must be a mapping of site name to [lat, lon] or {lat, lon}; overrides ignored."
+                    "portal_site_map_coords must be a mapping of site code to [lat, lon] or {lat, lon}; overrides ignored."
                 )
+        self.site_map_links = e.get("PORTAL_SITE_MAP_LINKS")
+        raw_match = g("PORTAL_WALL_NETWORK_MATCH", "null")
+        try:
+            raw_match = json.loads(raw_match) if isinstance(raw_match, str) else raw_match
+        except ValueError:
+            raw_match = None
+        self.wall_network_match = raw_match if isinstance(raw_match, list) else None
         self.my_access = flag(g("PORTAL_MY_ACCESS", "1")) and (my_access is not None)
         self.health_swis_url = g("PORTAL_HEALTH_SWIS_URL", self.swis_url).strip()
         self.swis_ca = g("PORTAL_SWIS_CA", "") or None
@@ -4865,6 +4876,7 @@ def _ancc_nav(cfg, page):
     has_wall = bool(getattr(cfg, "wall", False))
     has_smap = bool(getattr(cfg, "site_map", False))
     has_nmap = bool(getattr(cfg, "netmap", False) and not getattr(cfg, "netmap_why", ""))
+    network_cue = "" if getattr(cfg, "wall_network_views", False) else NETWORK_COMING_LATER
     if not (has_wall or has_smap or has_nmap):
         return ""
     title = getattr(cfg, "wall_title", "Ops center") or "Ops center"
@@ -4874,11 +4886,16 @@ def _ancc_nav(cfg, page):
     if has_wall:
         for vid, lbl in (("services", "Services"), ("lights", "Lights"), ("cockpit", "Cockpit"), ("monitor", "Ops monitor"),
                          ("network", "Network"), ("ad", "Active Directory")):
-            items.append('<a href="%swall?view=%s" role="menuitem" data-ancc-view="%s">%s</a>' % (cfg.path, vid, vid, esc(lbl)))
+            if vid == "network" and network_cue:
+                items.append('<span role="menuitem" aria-disabled="true">Network · %s</span>' % network_cue)
+            else:
+                items.append('<a href="%swall?view=%s" role="menuitem" data-ancc-view="%s">%s</a>' % (cfg.path, vid, vid, esc(lbl)))
     if has_smap:
         items.append('<a href="%ssitemap" role="menuitem" data-ancc-view="sitemap"%s>Site map</a>'
                      % (cfg.path, ' aria-current="page"' if page == "sitemap" else ""))
-    if has_nmap:
+    if network_cue:
+        items.append('<span role="menuitem" aria-disabled="true">Network map · %s</span>' % network_cue)
+    elif has_nmap:
         items.append('<a href="%snetmap" role="menuitem" data-ancc-view="netmap"%s>Network map</a>'
                      % (cfg.path, ' aria-current="page"' if page == "netmap" else ""))
     if has_wall:
@@ -7640,7 +7657,7 @@ class WallLive(object):
         if self.nal is not None:
             self.nal.viewed()
         if getattr(self, "health", None) is not None and getattr(self.cfg, "wall_health", False):
-            self.health.viewed()
+            self.health.viewed(swis=self.cfg.wall_network_views)
 
     def follow(self):
         """with a collector: the model every read, whether or not anyone looks (the NetApp run too, as a viewer would)"""
@@ -7828,7 +7845,7 @@ def wall_page(cfg, cn, statics, token=""):
     health_on = bool(getattr(cfg, "wall_health", False))
     body = ((WALL_PREVIEW if getattr(cfg, "wall_preview", True) else "") +
             '<div id="wall" class="wall" data-src="%sapi/wall" data-health-src="%sapi/wall/health" data-title="%s" data-enclave="%s" data-style="%s"'
-            ' data-view="%s" data-cockpit-seconds="%d" data-tile-shape="%s" data-sitemap-url="%s" data-netmap-url="%s" data-netmap-why="%s" data-fleet-on="%d" data-health-on="%d"%s%s>'
+            ' data-view="%s" data-cockpit-seconds="%d" data-tile-shape="%s" data-sitemap-url="%s" data-netmap-url="%s" data-netmap-why="%s" data-fleet-on="%d" data-health-on="%d" data-network-disabled="%s"%s%s>'
             '<p class="note" id="wall-wait">Reading the wall\u2026</p></div>'
             '<noscript><p class="note warn">The wall draws with a script: turn scripts on for this site.</p></noscript>'
             '<script src="%sstatic/wall-land.js?v=%s" defer></script><script src="%sstatic/wall-share.js?v=%s" defer></script>'
@@ -7841,7 +7858,7 @@ def wall_page(cfg, cn, statics, token=""):
                esc((cfg.path + "netmap") if (cfg.netmap and not cfg.netmap_why) else ""),
                esc(cfg.netmap_why or ""),
                1 if getattr(cfg, "wall_fleet", False) else 0,
-               1 if health_on else 0,
+               1 if health_on else 0, "" if cfg.wall_network_views else NETWORK_COMING_LATER,
                (' data-logo="%sstatic/logo?v=%d"' % (cfg.path, cfg.logo_v)) if getattr(cfg, "logo", "") else "",
                ' data-test="1"' if getattr(cfg, "wall_test", False) else "",
                cfg.path, v("wall-land.js"), cfg.path, v("wall-share.js"), cfg.path, v("wall-cards.js"), cfg.path, v("wall-styles.js"),
@@ -7858,11 +7875,11 @@ def wall_page(cfg, cn, statics, token=""):
 
 
 def sitemap_page(cfg, cn, statics, token=""):
-    """1.138.0: /portal/sitemap (alias /portal/wall/map) - offline wall map of sites by SolarWinds lat/lon."""
+    """1.138.0: /portal/sitemap (alias /portal/wall/map) - offline map of configured site coordinates and WAN links."""
     v = lambda n: statics.get(n, "")
-    body = ('<div id="ancc-subbar" data-view="sitemap" data-wall="%s" data-sitemap="%ssitemap" data-netmap="%s" data-cockpit-seconds="%d" data-fleet-on="%d" data-health-on="%d"></div>'
+    body = ('<div id="ancc-subbar" data-view="sitemap" data-wall="%s" data-sitemap="%ssitemap" data-netmap="%s" data-cockpit-seconds="%d" data-fleet-on="%d" data-health-on="%d" data-network-disabled="%s"></div>'
             '<div id="site-map" class="sm-root" data-src="%sapi/sitemap" data-wall="%swall" data-enclave="%s">'
-            '<p class="note" id="sm-wait">Reading live site locations from SolarWinds\u2026</p></div>'
+            '<p class="note" id="sm-wait">Reading the Site map\u2026</p></div>'
             '<noscript><p class="note warn">Site map draws with a script: turn scripts on for this site.</p></noscript>'
             '<script src="%sstatic/wall-land.js?v=%s" defer></script>'
             '<script src="%sstatic/wall-share.js?v=%s" defer></script>'
@@ -7872,6 +7889,7 @@ def sitemap_page(cfg, cn, statics, token=""):
                int(getattr(cfg, "wall_cockpit_seconds", 20)),
                1 if getattr(cfg, "wall_fleet", False) else 0,
                1 if getattr(cfg, "wall_health", False) else 0,
+               "" if cfg.wall_network_views else NETWORK_COMING_LATER,
                cfg.path, cfg.path, esc(getattr(cfg, "wall_enclave", "")),
                cfg.path, v("wall-land.js"), cfg.path, v("wall-share.js"), cfg.path, v("site-map.js")))
     return shell(cfg, "Site map", body, cn, token=token, page="sitemap",
@@ -8132,6 +8150,8 @@ def make_handler(cfg, portal, static_dir, wall=None):
                 return self._report(path[len("/reports"):] or "/")
             # 1.85.0: the live network map - nothing of AAP: served before the actions are looked at
             if path == "/netmap":
+                if not cfg.wall_network_views:
+                    return self._send(200, message_page(cfg, "Network map", NETWORK_COMING_LATER, cn), "text/html; charset=utf-8")
                 if not live:
                     return self._send(404, message_page(cfg, "Network map off", "The network map is off here: %s (docs/NETWORK_MAP.md)." % cfg.netmap_why, cn),
                                       "text/html; charset=utf-8")
@@ -8212,7 +8232,7 @@ def make_handler(cfg, portal, static_dir, wall=None):
                     return self._send(404, {"error": "Network & AD health wall is off here (portal_wall_health: false)."})
                 q = urllib.parse.parse_qs(u.query)
                 force = (q.get("poll") or [""])[-1] == "now" and portal.poll_ok(cn)
-                health_board.viewed(force=force)
+                health_board.viewed(force=force, swis=cfg.wall_network_views)
                 code, body, etag = health_board.answer_health((self.headers.get("If-None-Match") or "").strip())
                 return self._send(code, body if code == 200 else b"", "application/json", [("ETag", etag)] if etag else None)
             # 1.138.0: Site map (offline coastline, SolarWinds WorldMapPoint lat/lon)

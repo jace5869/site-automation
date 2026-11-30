@@ -683,7 +683,13 @@
 ## SolarWinds WorldMapPoint lat/lon, offline bundled wall-land.js coastline), and read-only My
 ## access (/portal/access). Live from SolarWinds SWIS + AD report DB; missing or stale feeds always
 ## show grey 'not read' / 'Not current', never green. Only down, full, and sustained errors appear
-## on the wall. 1.138.0: enable the Network & AD health area on /portal/wall (true | false)
+## on the wall. Enable the Network and Network map views.
+# portal_wall_network_views: false
+
+## Network device MachineType or Vendor globs for WAN link status.
+# portal_wall_network_match: ["*Cisco*", "*Juniper*", "*Palo Alto*", "*F5*", "*Riverbed*"]
+
+## 1.138.0: enable the Network & AD health area on /portal/wall (true | false)
 # portal_wall_health: true
 
 ## 1.138.0: how often SolarWinds SWIS is polled for Network & AD health and Site map (30 to 3600)
@@ -735,10 +741,11 @@
 ## 1.138.0: enable the offline Site map page (/portal/sitemap, alias /portal/wall/map; true | false)
 # portal_site_map: true
 
-## 1.141.1 / 1.145.0: per-site [lat, lon] or {lat, lon} / {latitude, longitude} overrides for
-## /portal/sitemap (matched case-insensitively; overrides SolarWinds WorldMapPoint; bad values are
-## ignored with a warning on the page)
+## Site code to [lat, lon] or {lat, lon} for /portal/sitemap (case-insensitive).
 # portal_site_map_coords: {}
+
+## List of [code, code] WAN links to draw on the Site map.
+# portal_site_map_links: []
 
 ## 1.138.0: enable the read-only My access page (/portal/access, alias /portal/my-access; true |
 ## false)

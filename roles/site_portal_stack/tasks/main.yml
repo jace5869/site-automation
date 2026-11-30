@@ -1358,7 +1358,10 @@
       # 1.138.0: Network & AD health wall area, offline Site map, and read-only My access
       PORTAL_WALL_HEALTH: "{{ '1' if portal_wall_health | bool else '0' }}"
       PORTAL_SITE_MAP: "{{ '1' if portal_site_map | bool else '0' }}"
-      PORTAL_SITE_MAP_COORDS: "{{ portal_site_map_coords | default({}, true) }}"   # 1.141.1: per-site [lat, lon] overrides for /portal/sitemap
+      PORTAL_SITE_MAP_COORDS: "{{ portal_site_map_coords }}"
+      PORTAL_SITE_MAP_LINKS: "{{ portal_site_map_links }}"
+      PORTAL_WALL_NETWORK_VIEWS: "{{ '1' if portal_wall_network_views | bool else '0' }}"
+      PORTAL_WALL_NETWORK_MATCH: "{{ portal_wall_network_match }}"
       PORTAL_MY_ACCESS: "{{ '1' if portal_my_access | bool else '0' }}"
       PORTAL_SWIS_CA: "{{ '/app/solarwinds-health.pem' if _portal_swis_health | bool and portal_solarwinds_ca_file | length else '' }}"
       PORTAL_HEALTH_SWIS_URL: "{{ portal_solarwinds_url | trim if _portal_swis_health | bool else '' }}"

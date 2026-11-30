@@ -7,6 +7,7 @@
   "use strict";
   var root = document.getElementById("wall");
   if (!root) return;
+  var NETWORK_DISABLED = root.getAttribute("data-network-disabled") || "";
   var SRC = root.getAttribute("data-src");
   var QS = new URLSearchParams(location.search);
   // Codex 1.130.0: ?freeze= (a still clock, no reads: screenshots) and ?pull= only where the portal runs as the test harness -
@@ -142,6 +143,9 @@
   function servicesRenderer() { return typeof window !== "undefined" && window.SAWallServices && typeof window.SAWallServices.render === "function"; }
   function fleetRenderer() { return typeof window !== "undefined" && window.SAWallFleet && typeof window.SAWallFleet.render === "function"; }
   function healthRenderer() { return typeof window !== "undefined" && window.SAWallHealth && typeof window.SAWallHealth.render === "function"; }
+  function networkDisabled(id) {
+    return !!NETWORK_DISABLED && (id === "network" || id === "health" || id === "netmap");
+  }
   function adapt(a) {
     // Codex verify 4: an answer missing a part never throws and never passes - a missing list is empty, a missing feed is
     // not current, a missing state is not "ok"
@@ -451,8 +455,9 @@
     stage = h("div", "", null, {id: "stage"});
     anccBar = h("div", "ancc-bar", [
       h("div", "ancc-views", ANCC_VIEWS.map(function (v) {
-        return h("button", "ancc-vbtn", [v.name], {type: "button", "data-ancc-view": v.id});
+        return h("button", "ancc-vbtn", [v.name], {type: "button", "data-ancc-view": v.id, disabled: networkDisabled(v.id)});
       })),
+      NETWORK_DISABLED ? h("span", "ancc-network-cue", [NETWORK_DISABLED]) : null,
       h("div", "ancc-right", [
         (reportBtn = h("button", "ancc-down-btn", ["Report nodes down (0)"], {type: "button", id: "report-down-btn", hidden: true}))
       ])
@@ -466,7 +471,7 @@
         return h("option", "", [sv + " s"], {value: String(sv)});
       }), {id: "cockpitSec", "aria-label": "Cockpit rotation seconds"}),
       h("div", "cockpit-picks", ANCC_VIEWS.filter(function (v) { return v.id !== "cockpit" && v.id !== "sitemap" && v.id !== "netmap"; }).map(function (v) {
-        return h("button", "", [v.name], {type: "button", "data-cockpit-pick": v.id});
+        return h("button", "", [v.name], {type: "button", "data-cockpit-pick": v.id, disabled: networkDisabled(v.id)});
       }), {id: "cockpitPicks"})
     ], {id: "cockpitBar", hidden: true});
     tip = h("div", "", null, {id: "tip", role: "tooltip"});
@@ -485,7 +490,8 @@
     if (servicesRenderer()) seq.push("services");
     seq.push("lights");
     if (fleetRenderer()) seq.push("monitor");
-    if (healthRenderer()) seq.push("network", "ad");
+    if (healthRenderer() && !NETWORK_DISABLED) seq.push("network");
+    if (healthRenderer()) seq.push("ad");
     seq.push("vmware", "capacity");
     return seq;
   }
@@ -501,6 +507,7 @@
     else if (id === "capacity") { S.style = "lights"; S.area = "storage"; }
   }
   function selectAnccView(id, fromUser) {
+    if (networkDisabled(id)) return;
     if (id === "sitemap") {
       if (fromUser) sset(K_ANCC_VIEW, "sitemap");
       var smu = root.getAttribute("data-sitemap-url");
@@ -595,7 +602,7 @@
     renderRot();
     if (anccBar) {
       anccBar.querySelectorAll("[data-ancc-view]").forEach(function (b) {
-        b.classList.toggle("on", b.getAttribute("data-ancc-view") === S.view);
+        b.classList.toggle("on", !b.disabled && b.getAttribute("data-ancc-view") === S.view);
       });
     }
     if (reportBtn && W) {
@@ -632,7 +639,9 @@
     clear(stage);
     tip.classList.remove("on");
     renderHeader();
-    if (COCKPIT.err) {
+    if (networkDisabled(S.view)) {
+      add(stage, [h("p", "ancc-err", [NETWORK_DISABLED])]);
+    } else if (COCKPIT.err) {
       var errDoc = COCKPIT.err.doc || ("docs/SITE_PORTAL.md#" + String(COCKPIT.err.code || "SA-ANCC-01").toLowerCase());
       add(stage, [h("div", "ancc-err", [
         h("h2", "", [COCKPIT.err.code + " · " + COCKPIT.err.title]),
@@ -654,6 +663,8 @@
   function canonicalArea(id) { return id === "fleet" && globalThis.SAWallFleet ? "monitor" : id; }
   function setArea(id) {
     id = canonicalArea(id);
+    if (NETWORK_DISABLED && id === "health") id = "ad";
+    if (networkDisabled(id)) return;
     if (id !== "overview" && id !== "watch" && !(id === "services" && servicesRenderer()) && !((id === "network" || id === "ad") && healthRenderer()) && !areaOn(id)) id = "overview";
     S.area = id; S.site = "";
     if (id === "network" || id === "ad" || id === "services" || id === "monitor") S.view = id;
@@ -662,7 +673,7 @@
   function screenOn() { return S.area !== "watch" && !healthArea() && !servicesArea() && !monArea() && !!SCREEN[S.style]; }
   function servicesArea() { return S.area === "services" && servicesRenderer(); }
   function monArea() { return S.area === "monitor" && fleetRenderer(); }   // only with the monitor on (its script loaded)
-  function healthArea() { return (S.area === "network" || S.area === "ad" || S.area === "health") && healthRenderer(); } // Network and AD are separate views
+  function healthArea() { return !networkDisabled(S.area) && (S.area === "network" || S.area === "ad" || S.area === "health") && healthRenderer(); } // Network and AD are separate views
   function setStyle(st, user) { if (STYLES.indexOf(st) < 0) return; S.style = st; if (user) { sset(K_STYLE, st); if (SCREEN[st]) COCKPIT.on = false; } closePops(); render(); }
   function closePops() { ["#ddArea", "#ddRot"].forEach(function (sel) { var d = $(sel); if (d) { d.classList.remove("open"); d.querySelector("button").setAttribute("aria-expanded", "false"); } }); }
   function togglePop(sel) { var d = $(sel), o = !d.classList.contains("open"); closePops(); if (o) { d.classList.add("open"); d.querySelector("button").setAttribute("aria-expanded", "true"); } }
@@ -1518,6 +1529,7 @@
     var netArea = areaOf("network"), adArea = areaOf("ad");
     var splitDom = h("div", "split even");
     var netCard = (function () {
+      if (NETWORK_DISABLED) return offPanel({name: "Network", why: NETWORK_DISABLED});
       var nst = netArea && netArea.on ? areaState("network") : "off";
       var nc = areaCounts("network");
       var body = h("div", "counters cc2", [
@@ -1888,36 +1900,40 @@
         : "Domain Controllers, LDAPS, and replication healthy";
 
     function makePanel(cfg) {
+      var disabled = networkDisabled(cfg.view);
       var btn = h("button", "lmx-hp-cta", [cfg.btnText + " ", h("span", "arr", ["↗"], {"aria-hidden": "true"})], {
         type: "button",
         id: cfg.btnId,
-        "data-open-report": cfg.view
+        "data-open-report": cfg.view,
+        disabled: disabled
       });
       btn.addEventListener("click", function (ev) {
         ev.stopPropagation();
         selectAnccView(cfg.view, true);
       });
       var ico = s("svg", {viewBox: "0 0 16 16", fill: "none", stroke: "currentColor", "stroke-width": "1.6", "aria-hidden": "true"}, cfg.svgNodes);
-      var panel = h("div", "lmx-hp st-" + cfg.st, [
+      var panel = h("div", "lmx-hp st-" + (disabled ? "stale" : cfg.st), [
         h("div", "lmx-hp-top", [
           h("div", "lmx-hp-tw", [
             h("span", "lmx-hp-ico", [ico], {"aria-hidden": "true"}),
             h("h2", "lmx-hp-title", [cfg.title]),
-            h("span", "lmx-hp-badge " + cfg.st, [cfg.badge])
+            disabled ? null : h("span", "lmx-hp-badge " + cfg.st, [cfg.badge])
           ]),
           btn
         ]),
-        h("div", "lmx-hp-metrics", cfg.chips),
+        disabled ? null : h("div", "lmx-hp-metrics", cfg.chips),
         h("div", "lmx-hp-foot", [
-          h("span", "lmx-hp-issue " + cfg.st, [cfg.foot]),
-          h("span", "lmx-hp-cue", ["Click panel ›"])
+          h("span", "lmx-hp-issue " + cfg.st, [disabled ? NETWORK_DISABLED : cfg.foot]),
+          disabled ? null : h("span", "lmx-hp-cue", ["Click panel ›"])
         ])
       ], {
         id: cfg.panelId,
         role: "button",
-        tabindex: "0",
-        "aria-label": cfg.title + " panel — click to open " + cfg.reportLabel
+        tabindex: disabled ? null : "0",
+        "aria-disabled": disabled ? "true" : null,
+        "aria-label": disabled ? cfg.title : cfg.title + " panel — click to open " + cfg.reportLabel
       });
+      if (disabled) return panel;
       panel.addEventListener("click", function () { selectAnccView(cfg.view, true); });
       panel.addEventListener("keydown", function (ev) {
         if (ev.key === "Enter" || ev.key === " ") {
@@ -2334,15 +2350,17 @@
       var liveOk = svcLiveOk(svc.id);
       var rowSt = UNREACH ? "stale" : ((svc.state === "ok" && !liveOk) ? "stale" : (svc.state || "stale"));
       var targetArea = (svc.id === "storage" || svc.id === "vmware" || svc.id === "monitor" || svc.id === "network" || svc.id === "ad" || svc.id === "health") ? svc.id : "health";
+      var disabled = networkDisabled(svc.id);
+      if (disabled) rowSt = "stale";
       var areaObj = areaOf(svc.id);
       var rowLabel = (areaObj && areaObj.name ? areaObj.name : svc.name) + ": " + (WORD[rowSt] || WORD.stale);
       var gn = (svc.id === "storage" || svc.id === "vmware" || svc.id === "monitor" || svc.id === "health") ? greyNote(svc.id) : null;
       var rowEls = [
         h("button", "ancc-mx-svc-hd s-" + rowSt, [
           h("b", "", [svc.name]),
-          svc.sub ? h("small", "", [svc.sub]) : null,
+          disabled || svc.sub ? h("small", "", [disabled ? NETWORK_DISABLED : svc.sub]) : null,
           gn
-        ], {type: "button", "data-goto": targetArea, "aria-label": rowLabel, title: "Open " + svc.name})
+        ], {type: "button", "data-goto": targetArea, disabled: disabled, "aria-label": rowLabel, title: disabled ? NETWORK_DISABLED : "Open " + svc.name})
       ];
       gSites.forEach(function (st) {
         var cell = (svc.cells && svc.cells[st.id]) || {state: rowSt, ratio: rowSt === "ok" ? "OK" : "?", note: svc.why || "not read", detail: svc.why || "not read", counts: {crit: 0, warn: 0, total: 0, up: 0}};
@@ -2363,7 +2381,8 @@
           "aria-label": svc.name + " at " + st.id + ": " + (WORD[cst] || WORD.stale) + " " + ratio,
           title: svc.name + " · " + st.id + ": " + tipBody
         };
-        if (cell.open_ref && !UNREACH) attrs["data-d"] = cell.open_ref;
+        if (disabled) { attrs.disabled = true; cst = "stale"; ratio = "?"; note = NETWORK_DISABLED; }
+        else if (cell.open_ref && !UNREACH) attrs["data-d"] = cell.open_ref;
         else attrs["data-goto"] = targetArea;
         rowEls.push(h("button", "ancc-light-cell s-" + cst, [
           lamp(cst, "ancc-bulb"),
@@ -2799,7 +2818,10 @@
       S.view = S.area === "monitor" ? "monitor" : (S.area === "health" || S.area === "network") ? "network" : S.area === "ad" ? "ad" : S.area === "vmware" ? "vmware" : S.area === "storage" ? "capacity" : (S.style === "cockpit" ? "cockpit" : "lights");
     } else {
       var pick = reqView || (!reqArea ? (sget(K_ANCC_VIEW) || dfltView) : "");
-      if (pick === "sitemap" || pick === "netmap") {
+      if (networkDisabled(pick)) {
+        S.view = reqView ? pick : "lights";
+        S.style = "lights";
+      } else if (pick === "sitemap" || pick === "netmap") {
         var targetUrl = root.getAttribute(pick === "sitemap" ? "data-sitemap-url" : "data-netmap-url");
         if (targetUrl && !TEST) { location.replace(targetUrl); return; }
         if (reqView) {
@@ -2852,7 +2874,7 @@
         LOADED = true;
         frame();
         if (!COCKPIT.secCustom && W && typeof W.cockpit_seconds === "number") COCKPIT.sec = Math.max(5, Math.min(300, W.cockpit_seconds));
-        if (S.area !== "overview" && S.area !== "watch" && !servicesArea() && !areaOn(S.area)) S.area = "overview";
+        if (S.area !== "overview" && S.area !== "watch" && !servicesArea() && !healthArea() && !areaOn(S.area)) S.area = "overview";
         if (QS.get("kiosk") === "1") setKiosk(true, false);
       }
       render();

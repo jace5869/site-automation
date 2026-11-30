@@ -1,8 +1,5 @@
 #!/usr/bin/env python3
-"""1.141.1: Unit & UI tests for Site map coordinate overrides (portal_site_map_coords):
-override wins over SolarWinds, case-insensitive match, bad coords ignored+warned (never crash),
-unknown site reported, coordinate source (settings / SolarWinds / none) in details & list view,
-portal env wiring, all.yml example, docs, and CHANGELOG. Placeholders only (SITEA/SITEB, 192.0.2.x)."""
+"""Unit and UI regressions for Site map coordinates, validation, and settings warnings."""
 import json
 import os
 import re
@@ -66,57 +63,10 @@ def sample_swis(now=NOW):
 
 
 class SiteMapCoordsModelTests(unittest.TestCase):
-    def test_override_wins_over_solarwinds_and_places_unplaced_site(self):
-        snap = sample_swis(NOW)
-        sm = wh.build_sitemap(
-            snap, {"state": "ok", "asof": NOW - 10}, {}, wh.HealthTracker(), NOW,
-            netmap_opts={"site_by": "location", "lat_property": "Lat", "lon_property": "Lon"},
-            site_places={"SITEA": [-100.0, 40.0]},
-            site_map_coords={"SITEA": [39.4, -93.2], "SITEC": [34.9, -112.8]},
-        )
-        by = {s["name"]: s for s in sm["sites"]}
-        # Override wins over SolarWinds WorldMapPoint, CustomProperty, and site_places
-        self.assertTrue(by["SITEA"]["placed"])
-        self.assertEqual((by["SITEA"]["lat"], by["SITEA"]["lon"]), (39.4, -93.2))
-        self.assertEqual(by["SITEA"]["coord_source"], "portal_site_map_coords")
-        self.assertEqual(by["SITEA"]["coord_source_kind"], "settings")
-        self.assertEqual(by["SITEA"]["unplaced_why"], "")
-        # Null Island site placed cleanly by override
-        self.assertTrue(by["SITEC"]["placed"])
-        self.assertEqual((by["SITEC"]["lat"], by["SITEC"]["lon"]), (34.9, -112.8))
-        self.assertEqual(by["SITEC"]["coord_source_kind"], "settings")
-        self.assertEqual(by["SITEC"]["unplaced_why"], "")
-        # Non-overridden sites keep SolarWinds / none
-        self.assertEqual((by["SITEB"]["lat"], by["SITEB"]["lon"]), (50.11, 8.682))
-        self.assertEqual(by["SITEB"]["coord_source"], "Orion.WorldMap.Point")
-        self.assertEqual(by["SITEB"]["coord_source_kind"], "SolarWinds")
-        self.assertFalse(by["SITED"]["placed"])
-        self.assertEqual(by["SITED"]["coord_source_kind"], "none")
-        self.assertEqual(sm["warnings"], [])
-        self.assertEqual(sm["unknown_coord_sites"], [])
-
-    def test_case_insensitive_match_and_duplicate_case_warning(self):
-        snap = sample_swis(NOW)
-        sm = wh.build_sitemap(
-            snap, {"state": "ok", "asof": NOW - 10}, {}, wh.HealthTracker(), NOW,
-            site_map_coords={"sitea": [39.4, -93.2], "SiteB": [51.5, -0.12]},
-        )
-        by = {s["name"]: s for s in sm["sites"]}
-        self.assertEqual((by["SITEA"]["lat"], by["SITEA"]["lon"]), (39.4, -93.2))
-        self.assertEqual(by["SITEA"]["coord_source_kind"], "settings")
-        self.assertEqual((by["SITEB"]["lat"], by["SITEB"]["lon"]), (51.5, -0.12))
-        self.assertEqual(by["SITEB"]["coord_source_kind"], "settings")
-        self.assertEqual(sm["warnings"], [])
-        self.assertEqual(sm["unknown_coord_sites"], [])
-
-        # Duplicate case-insensitive keys: keeps first, warns clearly
-        sm_dup = wh.build_sitemap(
-            snap, {"state": "ok", "asof": NOW - 10}, {}, wh.HealthTracker(), NOW,
-            site_map_coords={"SITEA": [39.4, -93.2], "sitea": [40.0, -75.0]},
-        )
-        by_dup = {s["name"]: s for s in sm_dup["sites"]}
-        self.assertEqual((by_dup["SITEA"]["lat"], by_dup["SITEA"]["lon"]), (39.4, -93.2))
-        self.assertTrue(any("more than once" in w and "sitea" in w for w in sm_dup["warnings"]))
+    def test_case_insensitive_duplicate_keeps_first_entry(self):
+        coords, warnings = wh.parse_site_map_coords({"XX01": [39.4, -93.2], "xx01": [40.0, -75.0]})
+        self.assertEqual(coords["xx01"]["coord"], (39.4, -93.2))
+        self.assertTrue(any("more than once" in w and "xx01" in w for w in warnings))
 
     def test_bad_coords_ignored_and_warned_never_crashes(self):
         snap = sample_swis(NOW)
@@ -132,29 +82,19 @@ class SiteMapCoordsModelTests(unittest.TestCase):
             "BAD_DICT": {"x": 39.4, "y": -93.2},        # dict without lat/lon keys
             "BAD_DICT_HALF": {"lat": 39.4},             # dict missing lon/longitude
             "BAD_NONE": None,
-            "": [39.4, -93.2],                  # blank site name
+            "": [39.4, -93.2],                  # blank site code
         }
         sm = wh.build_sitemap(
             snap, {"state": "ok", "asof": NOW - 10}, {}, wh.HealthTracker(), NOW,
             site_map_coords=bad_map,
         )
-        by = {s["name"]: s for s in sm["sites"]}
-        # SITEA and SITEB fall back to valid SolarWinds coordinates
-        self.assertEqual((by["SITEA"]["lat"], by["SITEA"]["lon"]), (38.895, -77.036))
-        self.assertEqual(by["SITEA"]["coord_source_kind"], "SolarWinds")
-        self.assertEqual((by["SITEB"]["lat"], by["SITEB"]["lon"]), (50.11, 8.682))
-        self.assertEqual(by["SITEB"]["coord_source_kind"], "SolarWinds")
-        # SITEC and SITED remain unplaced (never crashed, never dropped)
-        self.assertFalse(by["SITEC"]["placed"])
-        self.assertEqual(by["SITEC"]["coord_source_kind"], "none")
-        self.assertFalse(by["SITED"]["placed"])
-        self.assertEqual(by["SITED"]["coord_source_kind"], "none")
+        self.assertEqual(sm["sites"], [])
         # Every bad entry produced a plain warning
         joined = "\n".join(sm["warnings"])
         self.assertEqual(len(sm["warnings"]), len(bad_map))
         for needle in ("SITEA", "out of valid range", "SITEB", "Null Island", "SITEC",
                        "SITED", "expected [lat, lon] or {lat: x, lon: y}", "BAD_LEN", "BAD_LON",
-                       "BAD_BOOL", "BAD_NAN", "BAD_DICT", "BAD_DICT_HALF", "BAD_NONE", "blank site name"):
+                       "BAD_BOOL", "BAD_NAN", "BAD_DICT", "BAD_DICT_HALF", "BAD_NONE", "blank site code"):
             self.assertIn(needle, joined)
 
         # Malformed top-level values (bad JSON string, list, int) never crash and warn
@@ -162,7 +102,7 @@ class SiteMapCoordsModelTests(unittest.TestCase):
             sm_bad = wh.build_sitemap(snap, {"state": "ok", "asof": NOW - 10}, {}, wh.HealthTracker(), NOW,
                                       site_map_coords=bad_top)
             self.assertTrue(sm_bad["warnings"], bad_top)
-            self.assertEqual(len(sm_bad["sites"]), 4)
+            self.assertEqual(sm_bad["sites"], [])
 
     def test_dict_coord_forms_lat_lon_and_latitude_longitude(self):
         """1.145.0: portal_site_map_coords accepts [lat, lon], {lat, lon}, and {latitude, longitude};
@@ -171,21 +111,21 @@ class SiteMapCoordsModelTests(unittest.TestCase):
         sm = wh.build_sitemap(
             snap, {"state": "ok", "asof": NOW - 10}, {}, wh.HealthTracker(), NOW,
             site_map_coords={
-                "SITEA": {"lat": 39.4, "lon": -93.2},
-                "SITEB": {"latitude": 51.5074, "longitude": -0.1278},
-                "SITEC": {"Lat": 34.9, "Lon": -112.8},
-                "SITED": [41.88, -87.63],
+                "xx01": {"lat": 39.4, "lon": -93.2},
+                "yy02": {"latitude": 51.5074, "longitude": -0.1278},
+                "zz03": {"Lat": 34.9, "Lon": -112.8},
+                "ww04": [41.88, -87.63],
             },
         )
         by = {s["name"]: s for s in sm["sites"]}
-        self.assertEqual((by["SITEA"]["lat"], by["SITEA"]["lon"]), (39.4, -93.2))
-        self.assertEqual(by["SITEA"]["coord_source_kind"], "settings")
-        self.assertEqual((by["SITEB"]["lat"], by["SITEB"]["lon"]), (51.5074, -0.1278))
-        self.assertEqual(by["SITEB"]["coord_source_kind"], "settings")
-        self.assertEqual((by["SITEC"]["lat"], by["SITEC"]["lon"]), (34.9, -112.8))
-        self.assertEqual(by["SITEC"]["coord_source_kind"], "settings")
-        self.assertEqual((by["SITED"]["lat"], by["SITED"]["lon"]), (41.88, -87.63))
-        self.assertEqual(by["SITED"]["coord_source_kind"], "settings")
+        self.assertEqual((by["xx01"]["lat"], by["xx01"]["lon"]), (39.4, -93.2))
+        self.assertEqual(by["xx01"]["coord_source_kind"], "settings")
+        self.assertEqual((by["yy02"]["lat"], by["yy02"]["lon"]), (51.5074, -0.1278))
+        self.assertEqual(by["yy02"]["coord_source_kind"], "settings")
+        self.assertEqual((by["zz03"]["lat"], by["zz03"]["lon"]), (34.9, -112.8))
+        self.assertEqual(by["zz03"]["coord_source_kind"], "settings")
+        self.assertEqual((by["ww04"]["lat"], by["ww04"]["lon"]), (41.88, -87.63))
+        self.assertEqual(by["ww04"]["coord_source_kind"], "settings")
         self.assertEqual(sm["warnings"], [])
         self.assertEqual(sm["unknown_coord_sites"], [])
 
@@ -210,30 +150,6 @@ class SiteMapCoordsModelTests(unittest.TestCase):
         self.assertNotIn("expected [lat, lon]", by_w["BOOL_VAL"])
         self.assertIn("expected [lat, lon] or {lat: x, lon: y} / {latitude: x, longitude: y}", by_w["NO_KEYS"])
         self.assertIn("expected [lat, lon] or {lat: x, lon: y} / {latitude: x, longitude: y}", by_w["ONLY_LAT"])
-
-    def test_unknown_site_in_setting_reported(self):
-        snap = sample_swis(NOW)
-        sm = wh.build_sitemap(
-            snap, {"state": "ok", "asof": NOW - 10}, {}, wh.HealthTracker(), NOW,
-            site_map_coords={"sitea": [39.4, -93.2], "SITEZ": [35.0, -80.0], "GhostSite": [48.8, 2.3]},
-        )
-        self.assertEqual(sm["unknown_coord_sites"], ["SITEZ", "GhostSite"])
-        joined = "\n".join(sm["warnings"])
-        self.assertIn("SITEZ", joined)
-        self.assertIn("GhostSite", joined)
-        self.assertIn("unknown site", joined)
-        self.assertNotIn("sitea", joined)
-
-        # Before SolarWinds is read (no nodes yet), valid sites are NOT falsely flagged as unknown,
-        # while invalid coordinates are still warned immediately.
-        sm_empty = wh.build_sitemap(
-            None, {"state": "never", "why": "not read"}, {}, wh.HealthTracker(), NOW,
-            site_map_coords={"SITEZ": [35.0, -80.0], "BAD": [999, 0]},
-        )
-        self.assertEqual(sm_empty["unknown_coord_sites"], [])
-        self.assertEqual(len(sm_empty["warnings"]), 1)
-        self.assertIn("BAD", sm_empty["warnings"][0])
-
 
 class EnvAndDeployWiringTests(unittest.TestCase):
     def cfg(self, **env):
@@ -263,8 +179,8 @@ class EnvAndDeployWiringTests(unittest.TestCase):
 
         # End-to-end through HealthBoard.answer_sitemap() with both [lat, lon] and {lat, lon} / {latitude, longitude}
         c_mix = self.cfg(PORTAL_SITE_MAP_COORDS=json.dumps({
-            "sitea": {"lat": 39.4, "lon": -93.2},
-            "SITEC": {"latitude": 34.9, "longitude": -112.8},
+            "xx01": {"lat": 39.4, "lon": -93.2},
+            "zz03": {"latitude": 34.9, "longitude": -112.8},
             "SITEZ": [35.0, -80.0],
         }))
         hb = wh.HealthBoard(c_mix, None)
@@ -275,10 +191,10 @@ class EnvAndDeployWiringTests(unittest.TestCase):
         self.assertTrue(etag)
         doc = json.loads(body)
         by = {s["name"]: s for s in doc["sites"]}
-        self.assertEqual((by["SITEA"]["lat"], by["SITEA"]["lon"]), (39.4, -93.2))
-        self.assertEqual(by["SITEA"]["coord_source_kind"], "settings")
-        self.assertEqual((by["SITEC"]["lat"], by["SITEC"]["lon"]), (34.9, -112.8))
-        self.assertEqual(by["SITEC"]["coord_source_kind"], "settings")
+        self.assertEqual((by["xx01"]["lat"], by["xx01"]["lon"]), (39.4, -93.2))
+        self.assertEqual(by["xx01"]["coord_source_kind"], "settings")
+        self.assertEqual((by["zz03"]["lat"], by["zz03"]["lon"]), (34.9, -112.8))
+        self.assertEqual(by["zz03"]["coord_source_kind"], "settings")
         self.assertEqual(doc["unknown_coord_sites"], ["SITEZ"])
         self.assertTrue(any("SITEZ" in w for w in doc["warnings"]))
 
@@ -300,7 +216,7 @@ class EnvAndDeployWiringTests(unittest.TestCase):
         # 1.141.1 changelog header present
         self.assertIn("\n## 1.141.1 — 2026-11-28\n", ch)
         # Setting default and comment
-        self.assertRegex(defaults, r"(?m)^portal_site_map_coords:\s*\{\}\s*#.*1\.141\.1")
+        self.assertRegex(defaults, r"(?m)^portal_site_map_coords:\s*\{\}\s*#.*Site code")
         # Task validation and env wiring
         parsed_tasks = yaml.safe_load(tasks)
         settings, = [t["vars"]["_settings"] for t in parsed_tasks if "_settings" in t.get("vars", {})]
@@ -309,18 +225,16 @@ class EnvAndDeployWiringTests(unittest.TestCase):
         self.assertIn("portal_site_map_coords is mapping", tasks)
         # Commented example in playbooks/group_vars/all.yml with SITEA/SITEB placeholders (not live)
         self.assertRegex(all_yml, r"(?m)^#\s*portal_site_map_coords:")
-        self.assertRegex(all_yml, r"(?m)^#\s+SITEA:\s*\[")
-        self.assertRegex(all_yml, r"(?m)^#\s+SITEB:\s*\[")
+        self.assertRegex(all_yml, r"(?m)^#\s+it03:\s*\[")
+        self.assertRegex(all_yml, r"(?m)^#\s+de02:\s*\[")
         self.assertNotRegex(all_yml, r"(?m)^portal_site_map_coords:")
-        # Docs section 'Correct a site's place on the map'
-        self.assertIn("Correct a site's place on the map", doc)
+        # Docs section 'Site map: coordinates by site code and WAN links'
+        self.assertIn("Site map: coordinates by site code and WAN links", doc)
         self.assertIn("portal_site_map_coords", doc)
         # Strict CSP on site-map.js
         self.assertNotIn("innerHTML", js)
         self.assertNotIn("insertAdjacentHTML", js)
         self.assertNotIn("eval(", js)
-        self.assertIn("1.141.1", js)
-        self.assertEqual(wh.VERSION, "1.141.1")
 
 
 @unittest.skipUnless(shutil.which("node"), "UI DOM tests need Node")
@@ -328,7 +242,8 @@ class SiteMapUiTests(unittest.TestCase):
     def test_list_view_details_drawer_side_list_and_warning_banner(self):
         sm = wh.build_sitemap(
             sample_swis(NOW), {"state": "ok", "asof": NOW - 10}, {}, wh.HealthTracker(), NOW,
-            site_map_coords={"sitea": [39.4, -93.2], "SITEB": [99, 0], "SITEZ": [35.0, -80.0]},
+            site_map_coords={"XX01": [39.4, -93.2], "YY02": [99, 0], "zz03": [35.0, -80.0], "SITEA": [40, -80]},
+            site_map_links=[["xx01", "zz03"]],
         )
         payload = json.dumps(sm)
         harness = """
@@ -388,46 +303,28 @@ class SiteMapUiTests(unittest.TestCase):
         (async () => {
           await flush();
           await flush();
-          // 1. Plain settings warning banner rendered on page (bad coord SITEB + unknown site SITEZ)
           const warnBanner = page.findAll(e => e.className.includes("sm-coord-warn"))[0];
           assert.ok(warnBanner, "warning banner must render");
           assert.match(warnBanner.textContent, /SETTINGS WARNING/);
-          assert.match(warnBanner.textContent, /SITEB.*out of valid range/);
-          assert.match(warnBanner.textContent, /unknown site 'SITEZ'/);
+          assert.match(warnBanner.textContent, /YY02.*out of valid range/);
+          assert.match(warnBanner.textContent, /SITEA.*matches no node names/);
 
-          // 2. List view shows Source column with settings / SolarWinds / none
           const rows = page.findAll(e => e.tagName === "TR");
-          assert.ok(rows.length >= 5, "header + 4 sites");
+          assert.equal(rows.length, 4, "header + three configured sites");
           assert.match(rows[0].textContent, /Source/);
-          const rowBy = {};
-          for (const tr of rows.slice(1)) {
-            const first = tr.children[0]?.textContent.trim();
-            rowBy[first] = tr;
-          }
-          assert.match(rowBy.SITEA.textContent, /39\\.400, -93\\.200/);
-          assert.match(rowBy.SITEA.textContent, /\\bsettings\\b/);
-          assert.match(rowBy.SITEB.textContent, /50\\.110, 8\\.682/);
-          assert.match(rowBy.SITEB.textContent, /\\bSolarWinds\\b/);
-          assert.match(rowBy.SITEC.textContent, /\\bnone\\b/);
-          assert.match(rowBy.SITED.textContent, /\\bnone\\b/);
+          const pinRow = rows.slice(1).find(row => row.children[0]?.textContent.trim() === "xx01");
+          assert.match(pinRow.textContent, /39\\.400, -93\\.200/);
+          assert.match(pinRow.textContent, /settings/);
+          assert.match(pinRow.textContent, /no nodes with this code/);
+          pinRow.click();
+          assert.match(drawerBack.textContent, /Coordinate source.*settings/);
+          assert.match(drawerBack.textContent, /no nodes with this code/);
 
-          // 3. Site details drawer shows Coordinate source for settings, SolarWinds, and none
-          rowBy.SITEA.click();
-          assert.match(drawerBack.textContent, /Coordinate source.*settings \\(portal_site_map_coords\\)/);
-          rowBy.SITEB.click();
-          assert.match(drawerBack.textContent, /Coordinate source.*SolarWinds \\(Orion\\.WorldMap\\.Point\\)/);
-          rowBy.SITED.click();
-          assert.match(drawerBack.textContent, /Coordinate source.*none/);
-
-          // 4. Split view side list also shows settings / SolarWinds / none
           const splitBtn = page.findAll(e => e.tagName === "BUTTON" && e.textContent.trim() === "Split")[0];
-          assert.ok(splitBtn, "Split button present");
           splitBtn.click();
+          assert.equal(page.findAll(e => e.getAttribute("class") === "sm-link stale").length, 1);
           const sideItems = page.findAll(e => e.className.includes("sm-item "));
-          const sideText = sideItems.map(e => e.textContent).join("\\n");
-          assert.match(sideText, /SITEA.*settings/);
-          assert.match(sideText, /SITEB.*SolarWinds/);
-          assert.match(sideText, /SITED.*none/);
+          assert.match(sideItems.map(e => e.textContent).join(" "), /xx01.*no nodes with this code/);
         })();
         """
         subprocess.run(["node", "-"], text=True, timeout=10, check=True,

@@ -886,12 +886,16 @@
       document.documentElement.classList.remove("wh-board");
     },
     render: function (api, stage, mode) {
+      var root = document.getElementById("wall");
+      if (mode !== "ad" && root && root.getAttribute("data-network-disabled")) {
+        this.leave();
+        return;
+      }
       var entering = !ST.stage;
       ST.api = api;
       ST.stage = stage;
       ST.viewMode = mode === "ad" ? "ad" : "net";
       ST.trend = ST.viewMode === "ad" ? "ad" : "rtt";
-      var root = document.getElementById("wall");
       if (root && root.getAttribute("data-health-src")) ST.src = root.getAttribute("data-health-src");
       var qs = new URLSearchParams(location.search);
       if (qs.get("board") === "1") ST.board = true;

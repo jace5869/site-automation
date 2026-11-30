@@ -8,9 +8,7 @@ Active Directory report DB runs via AdDb.read_wall, and optional Ops monitor fle
   children behind a down parent are suppressed and counted.
 - Missing, unconfigured, failed, or stale feeds always report grey 'not read' / 'Not current' with why,
   never green.
-- Site map places sites by portal_site_map_coords overrides first (1.141.1, case-insensitive, overriding
-  SolarWinds), then SolarWinds Orion.WorldMap.Point lat/lon (then custom properties, then
-  portal_wall_site_places / netmap_sites), rejects invalid / (0, 0) coordinates, and never drops unplaced sites.
+- Site map plots configured site codes and WAN pairs, using SolarWinds for status.
 Standard library only (site_swis imported optionally)."""
 import collections
 import datetime
@@ -61,8 +59,8 @@ HISTORY_HOURS = 4        # rolling 4h trend and timeline window
 BUCKET_SECONDS = 300     # 5-minute trend buckets (48 points = 4h)
 MAX_CONDITIONS = 500
 MAX_SUPPRESSED = 200
-MAX_SITES = 2000
 
+NETWORK_MATCH = ["*Cisco*", "*Juniper*", "*Palo Alto*", "*F5*", "*Riverbed*"]
 SEV_RANK = {"crit": 3, "warn": 2, "stale": 1, "ok": 0}
 BUCKET_ORDER = ("down", "full", "err")
 
@@ -167,8 +165,8 @@ def valid_coord(lat, lon):
 
 def parse_site_map_coords(raw):
     """1.141.1 / 1.145.0: parse and validate portal_site_map_coords
-    ({site_name: [lat, lon]} or {site_name: {lat: x, lon: y}} / {latitude: x, longitude: y}).
-    - Matches site names case-insensitively (keyed by casefolded trimmed site name).
+    ({site_code: [lat, lon]} or {site_code: {lat: x, lon: y}} / {latitude: x, longitude: y}).
+    - Normalizes coordinate keys case-insensitively.
     - Validates every coordinate pair with valid_coord(); bad entries are ignored with a plain warning, never a crash.
     Returns (valid_by_cf, warnings) where valid_by_cf maps cf -> {'name': original_name, 'coord': (lat, lon)}."""
     if raw is None or raw == "":
@@ -184,14 +182,14 @@ def parse_site_map_coords(raw):
         if raw is None:
             return {}, []
     if not isinstance(raw, dict):
-        return {}, ["portal_site_map_coords must be a mapping of site name to [lat, lon] or {lat, lon}; overrides ignored."]
+        return {}, ["portal_site_map_coords must be a mapping of site code to [lat, lon] or {lat, lon}; overrides ignored."]
     valid = {}
     seen_cf = {}
     warnings = []
     for raw_key, val in raw.items():
         name = "" if raw_key is None else str(raw_key).strip()
         if not name:
-            warnings.append("portal_site_map_coords has a blank site name; ignored.")
+            warnings.append("portal_site_map_coords has a blank site code; ignored.")
             continue
         cf = name.casefold()
         if cf in seen_cf:
@@ -225,28 +223,6 @@ def parse_site_map_coords(raw):
             continue
         valid[cf] = {"name": name, "coord": coord}
     return valid, warnings
-
-
-def _mean_valid(pts):
-    """Vector spherical mean of validated (lat, lon) points (works across the date line)."""
-    good = []
-    for p in pts or []:
-        if isinstance(p, (list, tuple)) and len(p) >= 2:
-            ok, coord, _ = valid_coord(p[0], p[1])
-            if ok:
-                good.append(coord)
-    if not good:
-        return None
-    x = y = z = 0.0
-    for la, lo in good:
-        a, b = math.radians(la), math.radians(lo)
-        x += math.cos(a) * math.cos(b)
-        y += math.cos(a) * math.sin(b)
-        z += math.sin(a)
-    h = math.hypot(x, y)
-    if h < 1e-9 and abs(z) < 1e-9:
-        return good[0]
-    return (round(math.degrees(math.atan2(z, h)), 4), round(math.degrees(math.atan2(y, x)), 4))
 
 
 def feed_freshness(state, asof, now, late, stale):
@@ -292,7 +268,6 @@ class SwisHealthReader(object):
 
     ENTITIES = (
         "Orion.Nodes",
-        "Orion.WorldMap.Point",
         "Orion.Volumes",
         "Orion.NPM.Interfaces",
         "Orion.TopologyConnections",
@@ -321,7 +296,7 @@ class SwisHealthReader(object):
         return site_swis.Client(self.url, self.user, self.password, verify=self.verify, timeout=self.timeout, ca_path=self.ca)
 
     def read(self, now=None):
-        """Read nodes, WorldMap points, volumes, interfaces, topology, and service groups (SWQL SELECT only).
+        """Read nodes, volumes, interfaces, topology, and service groups (SWQL SELECT only).
         Returns snapshot dict with per-entity not_read reasons; raises SwisError/RuntimeError on core failure."""
         now = time.time() if now is None else float(now)
         cl = self._client()
@@ -335,12 +310,9 @@ class SwisHealthReader(object):
             "SELECT FullName FROM Metadata.Entity WHERE FullName IN @names", {"names": list(self.ENTITIES)}))
         self._entities = have
 
-        # Custom properties for site / lat / lon
-        props = []
-        for p in (nm.get("site_by"), nm.get("lat_property"), nm.get("lon_property")):
-            p = str(p or "").strip()
-            if p and p.lower() not in ("location", "auto") and p not in props and site_swis.IDENT.match(p):
-                props.append(p)
+        # Network health can group nodes by a custom property.
+        site_by = str(nm.get("site_by") or "").strip()
+        props = [site_by] if site_by.lower() not in ("location", "auto") and site_swis.IDENT.fullmatch(site_by) else []
 
         cols = [
             "N.NodeID", "N.Caption", "N.DNS", "N.IPAddress", "N.Status", "N.StatusDescription",
@@ -348,10 +320,6 @@ class SwisHealthReader(object):
             "N.UnManaged", "N.LastSync",
         ]
         extra = [("N.CustomProperties.%s AS cp_%s" % (p, p), "custom property %s" % p) for p in props]
-        if "Orion.WorldMap.Point" in have:
-            extra.append(("N.WorldMapPoint.Latitude AS WmLat, N.WorldMapPoint.Longitude AS WmLon", "Orion.WorldMap.Point"))
-        else:
-            not_read["worldmap"] = "Orion.WorldMap.Point is not available on this SolarWinds server"
 
         base = "SELECT %s FROM Orion.Nodes N"
         try:
@@ -370,9 +338,6 @@ class SwisHealthReader(object):
 
         nodes = []
         for r in rows:
-            wm = None
-            if "WmLat" in r or "WmLon" in r:
-                wm = [_num(r.get("WmLat")), _num(r.get("WmLon"))]
             nodes.append({
                 "id": r.get("NodeID"),
                 "name": str(r.get("Caption") or r.get("DNS") or r.get("IPAddress") or r.get("NodeID") or ""),
@@ -388,7 +353,6 @@ class SwisHealthReader(object):
                 "unmanaged": bool(r.get("UnManaged")),
                 "last_sync": parse_ts(r.get("LastSync")),
                 "props": {p: r.get("cp_" + p) for p in props if "cp_" + p in r},
-                "wm": wm,
             })
 
         # Optional: Orion.Volumes (Full bucket)
@@ -600,7 +564,7 @@ class HealthTracker(object):
         self.cleared = [c for c in self.cleared if (c.get("end") or 0) >= horizon][-200:]
         return list(self.open_conds.values()), list(self.cleared)
 
-    def record_trend(self, now, point, site_rtts=None):
+    def record_trend(self, now, point):
         """Append or update current 5-minute trend bucket."""
         bucket = int(now // BUCKET_SECONDS) * BUCKET_SECONDS
         if self.trends and self.trends[-1]["t"] == bucket:
@@ -613,18 +577,31 @@ class HealthTracker(object):
         cutoff = now - HISTORY_HOURS * 3600 - BUCKET_SECONDS
         while self.trends and self.trends[0]["t"] < cutoff:
             self.trends.popleft()
-        if site_rtts:
-            for site_name, rtt_val in site_rtts.items():
-                dq = self.site_rtt[site_name]
-                if dq and dq[-1][0] == bucket:
-                    dq[-1] = [bucket, rtt_val]
-                else:
-                    dq.append([bucket, rtt_val])
+
+    def record_site_rtts(self, now, nodes, poll_stale_s):
+        """Record a Site map RTT sample by hostname code for each SolarWinds poll."""
+        by_site = collections.defaultdict(list)
+        for n in nodes:
+            code = wall_model.site_code_of(n.get("name"))
+            rtt = n.get("resp")
+            last_sync = n.get("last_sync")
+            if (code and rtt is not None and rtt >= 0
+                    and _node_status(n.get("status_code"), n.get("unmanaged")) in ("up", "warn")
+                    and (last_sync is None or now - last_sync <= poll_stale_s)):
+                by_site[code].append(rtt)
+        bucket = int(now // BUCKET_SECONDS) * BUCKET_SECONDS
+        for code, samples in by_site.items():
+            history = self.site_rtt[code]
+            point = [bucket, round(sum(samples) / len(samples), 1)]
+            if history and history[-1][0] == bucket:
+                history[-1] = point
+            else:
+                history.append(point)
 
 
 # ---- 1.138.0 / 1.141.1: Pure model builders (deterministic, easily unit-tested) -------------------------------
-def _assign_sites(nodes, connections, netmap_opts, site_places, site_map_coords=None):
-    """Map every node id -> site name, and gather site coordinates with provenance and override warnings."""
+def _assign_sites(nodes, connections, netmap_opts):
+    """Map each node id to its discovered site for Network health."""
     nm = dict(netmap_opts or {"site_by": "location"})
     no_site = str(nm.get("no_site") or "Unassigned")
     node_site = {}
@@ -672,107 +649,7 @@ def _assign_sites(nodes, connections, netmap_opts, site_places, site_map_coords=
     for nid, sname in list(node_site.items()):
         node_site[nid] = canon.setdefault(sname.casefold(), sname)
 
-    # Gather coordinates by provenance: 1) WorldMapPoint, 2) custom lat/lon props, 3) site_places / netmap_sites
-    wm_pts = collections.defaultdict(list)
-    wm_rejected = collections.defaultdict(list)
-    prop_pts = collections.defaultdict(list)
-    lat_p = str(nm.get("lat_property") or "").strip()
-    lon_p = str(nm.get("lon_property") or "").strip()
-    for n in nodes:
-        sname = node_site[n["id"]]
-        wm = n.get("wm")
-        if isinstance(wm, (list, tuple)) and len(wm) >= 2 and (wm[0] is not None or wm[1] is not None):
-            ok, coord, why = valid_coord(wm[0], wm[1])
-            if ok:
-                wm_pts[sname].append(coord)
-            elif why:
-                wm_rejected[sname].append(why)
-        props = n.get("props") or {}
-        if lat_p and lon_p and (props.get(lat_p) is not None or props.get(lon_p) is not None):
-            ok, coord, _ = valid_coord(props.get(lat_p), props.get(lon_p))
-            if ok:
-                prop_pts[sname].append(coord)
-
-    # Configured fallback map (portal_wall_site_places / netmap_sites)
-    conf_places = {}
-    for src in (nm.get("sites") or {}, site_places or {}):
-        if not isinstance(src, dict):
-            continue
-        for k, v in src.items():
-            if isinstance(v, dict):
-                ok, coord, _ = valid_coord(v.get("lat"), v.get("lon"))
-                if ok:
-                    conf_places[str(k).strip()] = coord
-            elif isinstance(v, (list, tuple)) and len(v) >= 2:
-                # portal_wall_site_places pairs are [longitude, latitude].
-                ok, coord, _ = valid_coord(v[1], v[0])
-                if ok:
-                    conf_places[str(k).strip()] = coord
-
-    def lookup_conf(sname):
-        for k, coord in conf_places.items():
-            if "*" not in k and "?" not in k and k.casefold() == sname.casefold():
-                return coord
-        if site_swis is not None:
-            hit = site_swis.place(conf_places, sname)
-            if hit:
-                return tuple(hit)
-        return None
-
-    # 1.141.1: per-site [lat, lon] overrides (portal_site_map_coords) win over SolarWinds; bad entries ignored + warned
-    overrides, coord_warnings = parse_site_map_coords(site_map_coords)
-    site_names = set(node_site.values())
-    site_cf_set = {s.casefold() for s in site_names}
-
-    coords = {}
-    for sname in site_names:
-        ov = overrides.get(sname.casefold())
-        if ov:
-            p = ov["coord"]
-            coords[sname] = {
-                "placed": True, "lat": p[0], "lon": p[1],
-                "source": "portal_site_map_coords", "kind": "settings", "why": "",
-            }
-            continue
-        p = _mean_valid(wm_pts.get(sname))
-        if p:
-            coords[sname] = {
-                "placed": True, "lat": p[0], "lon": p[1],
-                "source": "Orion.WorldMap.Point", "kind": "SolarWinds", "why": "",
-            }
-            continue
-        p = _mean_valid(prop_pts.get(sname))
-        if p:
-            coords[sname] = {
-                "placed": True, "lat": p[0], "lon": p[1],
-                "source": "CustomProperty(%s/%s)" % (lat_p, lon_p), "kind": "SolarWinds", "why": "",
-            }
-            continue
-        if sname != no_site:
-            c = lookup_conf(sname)
-            if c:
-                coords[sname] = {
-                    "placed": True, "lat": c[0], "lon": c[1],
-                    "source": "Configured site_places", "kind": "settings", "why": "",
-                }
-                continue
-        why = (wm_rejected[sname][0] if wm_rejected.get(sname)
-               else "no Orion.WorldMap.Point latitude/longitude or portal_site_map_coords entry")
-        coords[sname] = {"placed": False, "lat": None, "lon": None, "source": "", "kind": "none", "why": why}
-
-    unknown_sites = []
-    known_names = sorted(s for s in site_names if s != no_site)
-    known_txt = ", ".join(known_names) if known_names else "(none)"
-    if nodes:
-        for cf, ov in overrides.items():
-            if cf not in site_cf_set:
-                unknown_sites.append(ov["name"])
-                coord_warnings.append(
-                    "portal_site_map_coords names unknown site '%s' — site names must match the loc_ group names "
-                    "exactly (the name without the loc_ prefix). Known sites: %s." % (ov["name"], known_txt)
-                )
-
-    return node_site, coords, no_site, coord_warnings, unknown_sites
+    return node_site, no_site
 
 
 def _ad_matrix(ad_run, o, ad_fresh, now):
@@ -896,7 +773,7 @@ def _if_err_rate(ifc):
 
 
 def build_health_model(swis_snap, swis_meta, ad_run, ad_meta, opts, tracker, now,
-                       netmap_opts=None, site_places=None, enclave="", title="", full_links=None):
+                       netmap_opts=None, enclave="", title="", full_links=None):
     """1.138.0: Build the Network & AD health wall model from live SolarWinds + AD report DB snapshots.
     Strict rules:
     - Only important conditions on the wall (buckets: down, full, err).
@@ -959,7 +836,7 @@ def build_health_model(swis_snap, swis_meta, ad_run, ad_meta, opts, tracker, now
     volumes = list((swis_snap or {}).get("volumes") or [])
     interfaces = list((swis_snap or {}).get("interfaces") or [])
     node_groups = dict((swis_snap or {}).get("groups") or {})
-    node_site, _, no_site, _, _ = _assign_sites(nodes, conns, netmap_opts, site_places)
+    node_site, no_site = _assign_sites(nodes, conns, netmap_opts)
     node_by = {n["id"]: n for n in nodes if n.get("id") is not None}
 
     # Pre-compute confirmed down nodes + parent/child dependency suppression via topology
@@ -1168,10 +1045,9 @@ def build_health_model(swis_snap, swis_meta, ad_run, ad_meta, opts, tracker, now
             elif sw_current and err_pct is not None:
                 ok_ids.add(cid_e)
 
-    # Evaluate node RTT / packet loss (sustained errors) + gather site RTTs
+    # Evaluate node RTT / packet loss (sustained errors)
     worst_rtt = None
     worst_loss = None
-    site_rtts = collections.defaultdict(list)
     if swis_snap and sw_fresh in ("ok", "late"):
         for n in nodes:
             nid = n["id"]
@@ -1181,7 +1057,6 @@ def build_health_model(swis_snap, swis_meta, ad_run, ad_meta, opts, tracker, now
             rtt = n.get("resp")
             loss = n.get("loss")
             if rtt is not None and rtt >= 0:
-                site_rtts[sname].append(rtt)
                 if worst_rtt is None or rtt > worst_rtt:
                     worst_rtt = round(rtt, 1)
             if loss is not None and loss >= 0:
@@ -1361,7 +1236,6 @@ def build_health_model(swis_snap, swis_meta, ad_run, ad_meta, opts, tracker, now
         overall = "ok"
 
     # Record rolling 4h trend sample
-    site_rtt_avg = {s: round(sum(vals) / len(vals), 1) for s, vals in site_rtts.items() if vals}
     tracker.record_trend(now, {
         "conds": len(cur_conds) if any_fresh else None,
         "down": down_cnt if sw_fresh in ("ok", "late") else None,
@@ -1369,7 +1243,7 @@ def build_health_model(swis_snap, swis_meta, ad_run, ad_meta, opts, tracker, now
         "loss": worst_loss,
         "ad_lag_min": ad_mx["max_lag_min"] if ad_fresh in ("ok", "late") else None,
         "vol_pct": max_vol_pct,
-    }, site_rtts=site_rtt_avg)
+    })
 
     # 4 KPI tiles matching mockup (grey 'not read' when source missing/stale)
     kpis = [
@@ -1467,14 +1341,38 @@ def _region_of(lat, lon):
     return "Other"
 
 
-def build_sitemap(swis_snap, swis_meta, opts, tracker, now, netmap_opts=None, site_places=None, enclave="", title="",
-                  site_map_coords=None, coord_warnings=None):
-    """1.138.0 / 1.141.1: Build the live Site map model from SolarWinds nodes, portal_site_map_coords overrides,
-    Orion.WorldMap.Point lat/lon, and topology.
-    - portal_site_map_coords overrides SolarWinds case-insensitively; bad entries & unknown sites are warned, never crash.
-    - Rejects (0, 0) / invalid coordinates.
-    - Never drops unplaced sites (placed: false + unplaced_why).
-    - Missing/failed/stale SolarWinds feed -> every site status is 'stale' (grey), never green."""
+def _sitemap_links(raw, coords, endpoint_states, warnings):
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            warnings.append("portal_site_map_links could not be read (invalid JSON).")
+            return []
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        warnings.append("portal_site_map_links must be a list of [code, code] pairs.")
+        return []
+
+    links = []
+    for index, pair in enumerate(raw, 1):
+        if not isinstance(pair, (list, tuple)) or len(pair) != 2 or not all(isinstance(v, str) for v in pair):
+            warnings.append("portal_site_map_links pair %d skipped: expected [code, code]." % index)
+            continue
+        a, b = (code.strip().casefold() for code in pair)
+        missing = [code for code in (a, b) if code not in coords]
+        if missing:
+            warnings.append("portal_site_map_links pair %d skipped: %s has no plotted coordinates."
+                            % (index, ", ".join(missing)))
+            continue
+        status, why = max((endpoint_states[a], endpoint_states[b]), key=lambda state: SEV_RANK[state[0]])
+        links.append({"id": "%s--%s" % (a, b), "a": a, "b": b, "status": status, "why": why})
+    return links
+
+
+def build_sitemap(swis_snap, swis_meta, opts, tracker, now, enclave="", title="",
+                  site_map_coords=None, coord_warnings=None, site_map_links=None, network_match=None):
+    """Build the configured Site map with status from SolarWinds nodes and WAN interfaces."""
     o = health_opts(opts)
     now = float(now)
     meta = dict(swis_meta or {})
@@ -1487,93 +1385,69 @@ def build_sitemap(swis_snap, swis_meta, opts, tracker, now, netmap_opts=None, si
     if site_map_coords is None and isinstance(opts, dict) and "site_map_coords" in opts:
         site_map_coords = opts.get("site_map_coords")
 
-    nodes = list((swis_snap or {}).get("nodes") or [])
-    conns = list((swis_snap or {}).get("connections") or [])
-    interfaces = list((swis_snap or {}).get("interfaces") or [])
-    if_by = {i.get("id"): i for i in interfaces if i.get("id") is not None}
-    node_site, coords, no_site, assign_warnings, unknown_sites = _assign_sites(
-        nodes, conns, netmap_opts, site_places, site_map_coords=site_map_coords
-    )
-    all_warnings = []
-    for w in list(coord_warnings or []) + list(assign_warnings or []):
-        s = str(w).strip()
-        if s and s not in all_warnings:
-            all_warnings.append(s)
-    node_by = {n["id"]: n for n in nodes if n.get("id") is not None}
+    if site_map_links is None and isinstance(opts, dict):
+        site_map_links = opts.get("site_map_links")
+    if network_match is None:
+        network_match = NETWORK_MATCH
 
-    # Group nodes into sites
+    coords, warnings = parse_site_map_coords(site_map_coords)
+    all_warnings = list(dict.fromkeys(list(coord_warnings or []) + warnings))
+    snap = swis_snap or {}
     site_nodes = collections.defaultdict(list)
-    for n in nodes:
-        site_nodes[node_site[n["id"]]].append(n)
+    node_site = {}
+    for node in snap.get("nodes") or []:
+        code = wall_model.site_code_of(node.get("name"))
+        if code:
+            site_nodes[code].append(node)
+            node_site[node["id"]] = code
 
-    # Inter-site WAN links
-    links = []
-    seen_lk = set()
-    site_wan_down = collections.defaultdict(int)
-    site_wan_warn = collections.defaultdict(int)
-    site_wan_util = collections.defaultdict(float)
-    for c in conns:
-        if len(c) < 4 or c[0] not in node_by or c[2] not in node_by:
+    # Topology identifies WAN interfaces for status only. The settings define which lines appear.
+    wan_interfaces = {}
+    for conn in snap.get("connections") or []:
+        if len(conn) < 4:
             continue
-        sa, sb = node_site[c[0]], node_site[c[2]]
-        if sa == sb:
+        a, ia, b, ib = conn[:4]
+        sa, sb = node_site.get(a), node_site.get(b)
+        if sa and sb and sa != sb:
+            if ia is not None:
+                wan_interfaces[ia] = sa
+            if ib is not None:
+                wan_interfaces[ib] = sb
+
+    site_wan_down = collections.Counter()
+    site_wan_util = {}
+    endpoint_samples = collections.defaultdict(list)
+    for iface in snap.get("interfaces") or []:
+        code = wan_interfaces.get(iface.get("id"))
+        if code not in coords or stale_feed:
             continue
-        pair_key = tuple(sorted((sa, sb))) + (str(c[1]), str(c[3]))
-        if pair_key in seen_lk:
-            continue
-        seen_lk.add(pair_key)
-        fa, fb = if_by.get(c[1]) or {}, if_by.get(c[3]) or {}
-        na, nb = node_by[c[0]], node_by[c[2]]
-        sta, stb = _node_status(na.get("status_code"), na.get("unmanaged")), _node_status(nb.get("status_code"), nb.get("unmanaged"))
-        util = max((u for u in (fa.get("in_util"), fa.get("out_util"), fb.get("in_util"), fb.get("out_util")) if u is not None and u >= 0), default=None)
-        if stale_feed:
-            lst, lwhy = "stale", "SolarWinds feed not current"
-        elif fa.get("oper_status") == 2 or fa.get("status") == 2 or fb.get("oper_status") == 2 or fb.get("status") == 2:
-            lst, lwhy = "crit", "WAN interface operationally down"
-        elif sta == "down" or stb == "down":
-            lst, lwhy = "crit", "%s unreachable" % (na["name"] if sta == "down" else nb["name"])
-        elif util is not None and util >= o["wan_util_crit"]:
-            lst, lwhy = "crit", "WAN utilization %.0f%% (crit %.0f%%)" % (util, o["wan_util_crit"])
-        elif util is not None and util >= o["wan_util_warn"]:
-            lst, lwhy = "warn", "WAN utilization %.0f%%" % util
-        elif fa.get("status") == 3 or fb.get("status") == 3:
-            lst, lwhy = "warn", "Interface warning"
-        elif util is None:
-            lst, lwhy = "stale", "WAN utilization not read"
-        elif sta == "unknown" or stb == "unknown":
-            lst, lwhy = "stale", "endpoint status unknown"
-        else:
-            lst, lwhy = "ok", ""
-        if lst == "crit":
-            site_wan_down[sa] += 1
-            site_wan_down[sb] += 1
-        elif lst == "warn":
-            site_wan_warn[sa] += 1
-            site_wan_warn[sb] += 1
+        util = max((v for v in (iface.get("in_util"), iface.get("out_util")) if v is not None and v >= 0), default=None)
         if util is not None:
-            site_wan_util[sa] = max(site_wan_util[sa], util)
-            site_wan_util[sb] = max(site_wan_util[sb], util)
-        rtts = [r for r in (na.get("resp"), nb.get("resp")) if r is not None and r >= 0]
-        losses = [l for l in (na.get("loss"), nb.get("loss")) if l is not None and l >= 0]
-        spd = min([s for s in (fa.get("speed"), fb.get("speed")) if s and s > 0] or [0])
-        links.append({
-            "id": "%s--%s" % (sa, sb),
-            "a": sa, "b": sb,
-            "na": na["name"], "nb": nb["name"],
-            "ia": fa.get("name") or "", "ib": fb.get("name") or "",
-            "status": lst, "why": lwhy,
-            "util": round(util, 1) if util is not None else None,
-            "speed_bps": spd or None,
-            "rtt": round(max(rtts), 1) if rtts else None,
-            "loss": round(max(losses), 1) if losses else None,
-        })
+            site_wan_util[code] = max(site_wan_util.get(code, 0), util)
+        if 2 in (iface.get("oper_status"), iface.get("status")):
+            site_wan_down[code] += 1
+            endpoint_samples[code].append(("crit", "%s WAN interface down" % code))
+        elif iface.get("status") == 3 or (util is not None and util >= o["wan_util_warn"]):
+            endpoint_samples[code].append(("warn", "%s WAN interface warning" % code))
+        elif 1 in (iface.get("oper_status"), iface.get("status")):
+            endpoint_samples[code].append(("ok", ""))
+        else:
+            endpoint_samples[code].append(("stale", "%s WAN interface status unknown" % code))
 
-    # Build site entries (placed + unplaced)
+    # Build one pin per valid coordinate entry.
     sites = []
     region_pts = collections.defaultdict(list)
     poll_stale_s = o["poll_stale_minutes"] * 60
-    for sname, snodes in site_nodes.items():
-        cinfo = coords.get(sname) or {"placed": False, "lat": None, "lon": None, "source": "", "kind": "none", "why": "no coordinate"}
+    unknown_sites = []
+    endpoint_states = {}
+    for sname, entry in coords.items():
+        label = entry["name"]
+        valid_code = bool(wall_model.SITE_CODE_PATTERN.fullmatch(label))
+        if not valid_code:
+            unknown_sites.append(label)
+            all_warnings.append("portal_site_map_coords key '%s' matches no node names: expected two letters and two digits." % label)
+        snodes = site_nodes[sname] if valid_code else []
+        lat, lon = entry["coord"]
         up = down = warn = unk = unman = 0
         issues = []
         rtts = []
@@ -1594,6 +1468,10 @@ def build_sitemap(swis_snap, swis_meta, opts, tracker, now, netmap_opts=None, si
                 up += 1
             else:
                 unk += 1
+            if not stale_feed and any(wall_model.matches(n.get(field) or "", network_match) for field in ("model", "vendor")):
+                nst = {"down": "crit", "warn": "warn", "up": "ok" if not old_poll else "stale"}.get(st, "stale")
+                why = "" if nst == "ok" else "%s network device %s" % (n["name"], st if nst != "stale" else "status unknown")
+                endpoint_samples[sname].append((nst, why))
             if n.get("resp") is not None and n["resp"] >= 0 and st != "down":
                 rtts.append(n["resp"])
             if n.get("loss") is not None and n["loss"] >= 0:
@@ -1603,31 +1481,33 @@ def build_sitemap(swis_snap, swis_meta, opts, tracker, now, netmap_opts=None, si
         max_loss = round(max(losses), 1) if losses else None
         if stale_feed:
             sst = "stale"
-        elif down or site_wan_down[sname] or (max_loss is not None and max_loss >= o["wan_loss_crit"]):
+        elif down:
             sst = "crit"
-        elif warn or site_wan_warn[sname] or (max_rtt is not None and max_rtt >= o["wan_rtt_warn"]) or (max_loss is not None and max_loss >= o["wan_loss_warn"]):
+        elif warn:
             sst = "warn"
-        elif up == 0 or unk == len(snodes):
+        elif not up or unk or unman:
             sst = "stale"
         else:
             sst = "ok"
 
-        reg = _region_of(cinfo["lat"], cinfo["lon"]) if cinfo["placed"] else "Unplaced"
-        if cinfo["placed"]:
-            region_pts[reg].append((cinfo["lat"], cinfo["lon"]))
+        endpoint_states[sname] = max(endpoint_samples[sname], key=lambda state: SEV_RANK[state[0]],
+                                    default=("stale", "%s WAN and network device status unknown" % sname))
+        reg = _region_of(lat, lon)
+        region_pts[reg].append((lat, lon))
 
         issues.sort(key=lambda x: (-SEV_RANK.get(x["sev"], 0), x["obj"].lower()))
         rtt_hist = list(tracker.site_rtt.get(sname) or []) if tracker is not None else []
         sites.append({
             "id": sname,
-            "name": sname,
+            "name": sname if valid_code else label,
             "region": reg,
-            "placed": bool(cinfo["placed"]),
-            "lat": cinfo["lat"],
-            "lon": cinfo["lon"],
-            "coord_source": cinfo["source"],
-            "coord_source_kind": cinfo.get("kind") or ("none" if not cinfo["placed"] else "SolarWinds"),   # 1.141.1: settings | SolarWinds | none
-            "unplaced_why": cinfo["why"],
+            "placed": True,
+            "lat": lat,
+            "lon": lon,
+            "coord_source": "portal_site_map_coords",
+            "coord_source_kind": "settings",
+            "unplaced_why": "",
+            "node_note": "" if snodes else "no nodes with this code",
             "status": sst,
             "nodes": len(snodes),
             "up": up, "down": down, "warn": warn, "stale": unk, "unmanaged": unman,
@@ -1639,11 +1519,11 @@ def build_sitemap(swis_snap, swis_meta, opts, tracker, now, netmap_opts=None, si
             "rtt_hist": rtt_hist,
         })
 
-    sites.sort(key=lambda s: (-SEV_RANK.get(s["status"], 0), 0 if s["placed"] else 1, -s["down"], -s["warn"], s["name"].lower()))
-    sites = sites[:MAX_SITES]
+    sites.sort(key=lambda s: (-SEV_RANK.get(s["status"], 0), -s["down"], -s["warn"], s["name"].lower()))
+    links = _sitemap_links(site_map_links, coords, endpoint_states, all_warnings)
 
     # Dynamic quick-zoom region presets derived from placed live sites
-    regions = [{"id": "all", "name": "All sites", "count": sum(1 for s in sites if s["placed"])}]
+    regions = [{"id": "all", "name": "All sites", "count": len(sites)}]
     for rname, pts in sorted(region_pts.items(), key=lambda kv: (-len(kv[1]), kv[0])):
         lats = [p[0] for p in pts]
         lons = [p[1] for p in pts]
@@ -1656,8 +1536,8 @@ def build_sitemap(swis_snap, swis_meta, opts, tracker, now, netmap_opts=None, si
 
     counts = {
         "all": len(sites),
-        "placed": sum(1 for s in sites if s["placed"]),
-        "unplaced": sum(1 for s in sites if not s["placed"]),
+        "placed": len(sites),
+        "unplaced": 0,
         "crit": sum(1 for s in sites if s["status"] == "crit"),
         "warn": sum(1 for s in sites if s["status"] == "warn"),
         "stale": sum(1 for s in sites if s["status"] == "stale"),
@@ -1692,8 +1572,8 @@ def build_sitemap(swis_snap, swis_meta, opts, tracker, now, netmap_opts=None, si
         "regions": regions,
         "sites": sites,
         "links": links,
-        "warnings": all_warnings,                # 1.141.1: plain warnings for ignored/unknown portal_site_map_coords entries
-        "unknown_coord_sites": unknown_sites,    # 1.141.1: configured override site names not present on the map
+        "warnings": all_warnings,
+        "unknown_coord_sites": unknown_sites,
         "limits": {
             "wan_util": [o["wan_util_warn"], o["wan_util_crit"]],
             "wan_rtt": [o["wan_rtt_warn"], o["wan_rtt_crit"]],
@@ -1716,7 +1596,7 @@ class HealthBoard(object):
         self.tracker = HealthTracker()
         self.lock = threading.Lock()
         self.wake = threading.Event()
-        self.seen = 0.0
+        self.seen = self.seen_swis = 0.0
         self.thread = None
         self.swis_snap = None
         self.swis_meta = {"state": "never", "asof": None, "why": ""}
@@ -1751,15 +1631,18 @@ class HealthBoard(object):
             self.ad_meta = {"state": "never", "asof": None,
                             "why": 'no report database login: attach the "Report database" credential on Site portal - deploy'}
 
-    def viewed(self, force=False):
+    def viewed(self, force=False, swis=True):
         now = time.time()
         with self.lock:
             self.seen = now
+            if swis:
+                self.seen_swis = now
             if force and now >= self.force_until:
-                self.swis_at = 0.0
+                if swis:
+                    self.swis_at = 0.0
                 self.ad_at = 0.0
                 self.force_until = now + 15.0
-            if (self.reader is not None or self.ad_db is not None) and (self.thread is None or not self.thread.is_alive()):
+            if ((swis and self.reader is not None) or self.ad_db is not None) and (self.thread is None or not self.thread.is_alive()):
                 self.thread = threading.Thread(target=self._loop, name="wall-health", daemon=True)
                 self.thread.start()
         self.wake.set()
@@ -1776,6 +1659,8 @@ class HealthBoard(object):
                 self.swis_meta = {"state": "ok", "asof": snap.get("read_at") or now, "why": ""}
                 self.swis_fails = 0
                 self.swis_at = now
+                if not snap.get("cut"):
+                    self.tracker.record_site_rtts(now, snap.get("nodes") or [], self.opts["poll_stale_minutes"] * 60)
         except Exception as exc:  # pylint: disable=broad-except
             msg = str(exc)
             is_auth = getattr(exc, "kind", "") == "auth" or "401" in msg or "403" in msg
@@ -1824,7 +1709,8 @@ class HealthBoard(object):
             now = time.time()
             with self.lock:
                 idle = now - self.seen
-                do_sw = self.reader is not None and (now - self.swis_at >= self.opts["seconds"])
+                do_sw = (self.reader is not None and now - self.seen_swis <= IDLE_STOP
+                         and now - self.swis_at >= self.opts["seconds"])
                 do_ad = self.ad_db is not None and (now - self.ad_at >= max(60, self.opts["seconds"]))
             if idle > IDLE_STOP:
                 return
@@ -1869,7 +1755,10 @@ class HealthBoard(object):
     def health_model(self, now=None):
         now = time.time() if now is None else float(now)
         with self.lock:
-            snap, sw_meta = self._swis_fallback()
+            if getattr(self.cfg, "wall_network_views", True):
+                snap, sw_meta = self._swis_fallback()
+            else:
+                snap, sw_meta = None, {"state": "off"}
             ad_run, ad_meta = self.ad_run, dict(self.ad_meta)
             links = {
                 "ad": (self.cfg.path + "ad") if getattr(self.cfg, "ad", False) else "",
@@ -1880,7 +1769,6 @@ class HealthBoard(object):
             return build_health_model(
                 snap, sw_meta, ad_run, ad_meta, self.opts, self.tracker, now,
                 netmap_opts=getattr(self.cfg, "netmap_opts", None),
-                site_places=(getattr(self.cfg, "wall_opts", None) or {}).get("site_places"),
                 enclave=getattr(self.cfg, "wall_enclave", ""),
                 title=getattr(self.cfg, "wall_title", "Ops center"),
                 full_links=links,
@@ -1892,12 +1780,12 @@ class HealthBoard(object):
             snap, sw_meta = self._swis_fallback()
             return build_sitemap(
                 snap, sw_meta, self.opts, self.tracker, now,
-                netmap_opts=getattr(self.cfg, "netmap_opts", None),
-                site_places=(getattr(self.cfg, "wall_opts", None) or {}).get("site_places"),
                 enclave=getattr(self.cfg, "wall_enclave", ""),
                 title="Site map",
                 site_map_coords=getattr(self.cfg, "site_map_coords", None),
                 coord_warnings=getattr(self.cfg, "site_map_coords_warnings", None),
+                site_map_links=getattr(self.cfg, "site_map_links", None),
+                network_match=getattr(self.cfg, "wall_network_match", None),
             )
 
     def answer_health(self, etag_in="", now=None):

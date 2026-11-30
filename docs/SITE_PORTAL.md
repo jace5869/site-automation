@@ -1078,6 +1078,8 @@ portal_area_rules:
 
 ## The live Network map
 
+Set `portal_wall_network_views: true` to enable this view while networking is being rebuilt.
+
 The portal can show the [NETWORK_MAP.md](NETWORK_MAP.md) map live in its menu, level by level. Every viewer shares one server-side read.
 
 **Set it up:**
@@ -1392,18 +1394,18 @@ The monitor's CA goes to its reader only. The shared trust bundle stays the same
 
 1.138.0 adds two live operational views built for all ten portal looks, light and dark, at 800 px, 1280 px, and 1920 px board mode, using only the portal's existing read-only feeds (SolarWinds SWIS `SELECT` queries and the report database's AD health runs — never static data):
 
-- **Network & AD health** (`/portal/wall?area=health`, API `/portal/api/wall/health`, enabled by `portal_wall_health: true`):
+- **Network and Active Directory health** are separate views (`/portal/wall?view=network` and `/portal/wall?view=ad`). Both use `/portal/api/wall/health` when enabled. See the networking switch below.
   - Shows **only important wall conditions** grouped into three buckets: **Down / unreachable** (nodes confirmed down across `portal_wall_down_polls`, down WAN uplinks, DCs failing two consecutive AD checks, or critical AD service/FSMO faults), **Full / near capacity** (`Orion.Volumes` above `portal_wall_volume_warn` / `_crit` and sustained WAN utilization above `portal_wall_wan_util_warn` / `_crit`), and **Sustained errors** (AD replication failures/lag above `portal_wall_ad_repl_warn_hours` / `_crit_hours`, sustained interface errors above `portal_wall_if_err_warn` / `_crit`, and sustained WAN RTT/loss breaches holding for `portal_wall_sustained_minutes`). Short blips, unmanaged nodes, and leaf devices behind a down parent stay off the wall and are listed in the **Suppressed** drawer.
   - Includes live feed freshness pills, 4 KPI tiles with rolling 4 h sparklines, Spotlight strip, 4 h limit-banded trends, DC-to-DC AD replication matrix, monitored estate node squares, 4 h timeline, a slide-over detail drawer with **Copy Teams summary**, and a **1920 Board** mode (`?area=health&board=1`).
   - Missing, unconfigured, failed, or stale feeds always show grey **Not read** / **Not current** with the exact reason — never green.
 - **Site map** (`/portal/sitemap`, alias `/portal/wall/map`, API `/portal/api/sitemap`, enabled by `portal_site_map: true`):
-  - Places sites by `portal_site_map_coords` overrides first (matched case-insensitively, overriding SolarWinds), then SolarWinds `Orion.WorldMap.Point` latitude/longitude, then custom properties (`netmap_lat_property` / `netmap_lon_property`), then `portal_wall_site_places` / `netmap_sites`. Invalid coordinates and `(0, 0)` (Null Island) are rejected with a reason, and **unplaced sites are never dropped** — they stay in the side list's unplaced queue and the sortable **List (fallback)** view. Each site shows its coordinate source (`settings`, `SolarWinds`, or `none`) in its details drawer and the list view.
+  - Plots the coordinates and WAN links configured for the site. SolarWinds supplies the live status.
   - Works completely **offline** (zero internet requests): coastlines are drawn from the locally bundled Natural Earth 1:110m vector land polygons (`static/wall-land.js`).
   - Supports pan/zoom, spatial clustering with multi-segment status rings and cluster popovers, curved inter-site WAN links, distinct accessible status pin shapes (critical octagon, warning diamond, stale dashed hollow circle, OK circle), region quick-zoom pills derived from placed sites, **Auto-tour**, **1920 Board** mode (`?board=1`), and a site/WAN detail drawer with RTT limit trend and Teams summary copy.
 
 | Setting | Default | What it does |
 |---|---|---|
-| `portal_wall_health` | `true` | Enable the Network & AD health area on `/portal/wall` (`?area=health`) |
+| `portal_wall_health` | `true` | Enable Active Directory health and allow Network health when networking views are enabled |
 | `portal_wall_health_seconds` | `60` | SolarWinds SWIS poll interval for Network & AD health and Site map (30 to 3600 s) |
 | `portal_wall_ad_repl_warn_hours`, `portal_wall_ad_repl_crit_hours` | `6`, `24` | AD replication lag warning and critical thresholds in hours |
 | `portal_wall_volume_warn`, `portal_wall_volume_crit` | `85`, `95` | `Orion.Volumes` percent-used warning and critical limits |
@@ -1414,28 +1416,31 @@ The monitor's CA goes to its reader only. The shared trust bundle stays the same
 | `portal_wall_sustained_minutes` | `15` | Minutes a metric breach must hold before appearing on the wall (1 to 240) |
 | `portal_wall_down_polls` | `2` | Consecutive down polls required to confirm a node/WAN outage (1 to 10) |
 | `portal_site_map` | `true` | Enable the offline Site map page (`/portal/sitemap`, alias `/portal/wall/map`) |
-| `portal_site_map_coords` | `{}` | Per-site `[lat, lon]` overrides for `/portal/sitemap` (case-insensitive; overrides SolarWinds) |
+| `portal_site_map_coords` | `{}` | Latitude and longitude by site code for `/portal/sitemap` |
+| `portal_site_map_links` | `[]` | WAN links to draw between configured sites |
+| `portal_wall_network_match` | `["*Cisco*", "*Juniper*", "*Palo Alto*", "*F5*", "*Riverbed*"]` | Case-insensitive MachineType or Vendor globs for network device status on WAN links |
+| `portal_wall_network_views` | `false` | Enable the Network and Network map views |
 | `portal_my_access` | `true` | Enable the read-only My access page (`/portal/access`, alias `/portal/my-access`) |
 
-#### Correct a site's place on the map
+#### Site map: coordinates by site code and WAN links
 
-Use `portal_site_map_coords` when a site's pin on `/portal/sitemap` is in the wrong place in SolarWinds, missing from `Orion.WorldMap.Point`, or stuck in the unplaced queue with `(0, 0)` (Null Island).
+Set the map coordinates and WAN pairs in `playbooks/group_vars/all.yml` or on the **Site portal - deploy** template, then rerun the deploy.
 
-1. Open `/portal/sitemap` and note the exact site name shown in the side list or the **List (fallback)** view. Each site displays its coordinate source (`settings`, `SolarWinds`, or `none`) in the **Source** column and in its details drawer.
-2. Add `portal_site_map_coords` in `playbooks/group_vars/all.yml` (or the **Site portal - deploy** template's Variables) with `[latitude, longitude]` or `{lat: ..., lon: ...}` (`{latitude: ..., longitude: ...}` also accepted in 1.145.0) for each site to override (site names match case-insensitively):
+```yaml
+portal_site_map_coords:
+  it03: [39.4, -93.2]
+  de02: {lat: 50.1, lon: 8.7}
+portal_site_map_links:
+  - [it03, de02]
+```
 
-   ```yaml
-   portal_site_map_coords:
-     SITEA: [39.4, -93.2]
-     SITEB: [50.1, 8.7]
-   ```
+The site code is characters 3–6 of the short hostname, with two letters followed by two digits. For example, `NPIT03.corp.example.mil` matches `it03`. Matching is case-insensitive.
 
-3. Run **Site portal - deploy** and reload `/portal/sitemap`.
-4. Confirm the site pin moved and its coordinate source reads `settings` (`portal_site_map_coords`) in the site details drawer and list view.
+Each valid coordinate entry gets a pin. Use `[lat, lon]`, `{lat: ..., lon: ...}`, or `{latitude: ..., longitude: ...}`. Latitude must be between −90 and 90 and longitude between −180 and 180. The map skips malformed values and `(0, 0)` and shows a warning. The worst matching node status determines the pin colour. A pin with no matching nodes is grey and shows **no nodes with this code**. A key with the wrong format still gets a pin when its coordinates are valid and produces a warning.
 
-- **Precedence:** `portal_site_map_coords` always wins over SolarWinds `Orion.WorldMap.Point`, custom properties, and `portal_wall_site_places` / `netmap_sites` for matching sites.
-- **Validation and warnings:** every `[lat, lon]` entry is checked with `valid_coord` (latitude `-90` to `90`, longitude `-180` to `180`, not `(0, 0)`). Invalid values are ignored (the site keeps its SolarWinds position or stays unplaced) and shown in a plain warning banner on the page — never crashing the map.
-- **Unknown site names:** any valid entry whose site name does not match a site on the map is reported in the same warning banner so spelling differences stand out immediately.
+The map draws only the WAN pairs listed in `portal_site_map_links`. It warns and skips a pair if either endpoint lacks valid coordinates. At each end it checks the network devices and SolarWinds interfaces on inter-site topology connections. A down device or WAN interface at either end makes the link red. A warning makes it amber. It is green when both ends are up and grey when status is unknown.
+
+With `portal_wall_network_views: false`, **Network** and **Network map** show **Coming later - networking is being rebuilt** and their views do not fetch data. **Active Directory health** and the **Site map** remain available through their own settings.
 
 ### Make a screen the ops wall (1.135.0)
 
@@ -2227,9 +2232,9 @@ and [VARIABLES_REFERENCE.md](VARIABLES_REFERENCE.md). The ones you are likely to
 | `portal_look` | `metro-atlas` | shared portal, wall, Ops and report look: `atlas`, `contour-lite`, `metro-atlas`, `metro-calm`, `metro-wall`, `metro`, `atlas-clean`, `atlas-night` or `strata` |
 | `portal_actions_ops_center` | `line` | Actions page Ops center display: `line` for a clickable strip, `full` for area details, or `off` to hide it |
 | `portal_wall_style` | `cockpit` | the wall view when the address names none: `lights`, `cockpit`, `map`, `strata` or `metro` |
-| `portal_wall_health` | `true` | enable the Network & AD health area on `/portal/wall?area=health` (live SolarWinds + AD report DB) |
-| `portal_site_map` | `true` | enable the offline Site map page (`/portal/sitemap`, SolarWinds lat/lon, bundled `wall-land.js`) |
-| `portal_site_map_coords` | `{}` | per-site `[lat, lon]` overrides for `/portal/sitemap` (case-insensitive; overrides SolarWinds) |
+| `portal_wall_health` | `true` | enable Active Directory health and allow Network health when networking views are enabled |
+| `portal_site_map` | `true` | enable the offline Site map page (`/portal/sitemap`, bundled `wall-land.js`) |
+| `portal_site_map_coords` | `{}` | coordinates by case-insensitive site code for `/portal/sitemap` |
 | `portal_my_access` | `true` | enable the read-only My access page (`/portal/access`) |
 
 ## When something is wrong
