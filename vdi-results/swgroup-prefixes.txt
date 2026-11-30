@@ -1,0 +1,46 @@
+T-1129aq: SolarWinds group name patterns, where each is read, and the docs line (tag v1.146.1)
+HEADLINE: the four prefixes the task names do NOT exist as SolarWinds group patterns in this repo. There is no
+prefix convention for SolarWinds groups at all - group names are used verbatim. Details, worst first.
+
+THE FOUR NAMED PREFIXES - what each actually is here
+svc_   | NOT a SolarWinds group pattern. Every occurrence is a service-ACCOUNT name in a credential example:
+         docs/ACTIVE_DIRECTORY.md:186 svc_aap_adhealth, :344-345 svc_aap_adreader (and CORP\svc_aap_adreader),
+         :385, :432, :437; docs/EXECUTION_ENVIRONMENT.md:586 svc_aap@EXAMPLE.MIL;
+         docs/AAP_BACKUP_RESTORE_RUNBOOK.md:445,462 svc_site_portal (an AAP Execution-Environment credential).
+         Decides: which account a credential logs in as. Nothing reads a "svc_" prefix off a group name.
+loc_   | NOT a group pattern. The only matches are a location-parsing helper:
+         plugins/module_utils/site_swis.py:543 _loc_part(loc, i, split) and its uses at :570-573 and :673
+         ("Location, first part", "second part", "last part", "all of it"). Decides: which part of a node's
+         SolarWinds Location string becomes its site, with netmap_site_by / netmap_site_split.
+         Also plugins/filter/site_portal_filters.py / site_portal_nginx.py:361,364 loc_depth / loc_portal_re -
+         nginx "location" blocks, unrelated to SolarWinds.
+os_    | A group prefix, but an ANSIBLE INVENTORY group from an LDAP sync, not SolarWinds:
+         docs/EXECUTION_ENVIRONMENT.md:674-677 keyed_groups: [{key: os_name, prefix: os}] and :716 the expected
+         result "groups such as os_Windows_Server_2022_Standard". Decides: which inventory group a Windows host
+         lands in after the AD sync, so a job can target it. Set by the inventory plugin, read by nobody in roles/.
+MAPS-  | ABSENT. Zero occurrences in any tracked text file (the only hit in the whole tree is inside the binary
+         guides/Site-Automation-Ops-Runbooks-Guide.pdf, so not a code or doc string).
+
+HOW SOLARWINDS GROUPS ARE REALLY READ (no prefix anywhere in the path)
+roles/site_portal_stack/files/wall_fleet.py:6     | reads the groups from Orion.Container / Orion.ContainerMembers
+                                                    every GROUPS_EVERY seconds
+roles/site_portal_stack/files/wall_fleet.py:14,36 | a node in no group falls to NO_GROUP = "Workloads (no group)"
+roles/site_portal_stack/files/wall_fleet.py:67,331,631 | group_by is either "groups" (SolarWinds' own groups, used
+                                                    by their exact name) or "custom:<property>"; :70 refuses
+                                                    anything else and falls back to groups
+roles/site_portal_stack/files/static/wall-fleet.js:17 | the legend: g = "SolarWinds group", c = "custom property",
+                                                    n = "in SolarWinds, no group", v = "vCenter inventory only"
+roles/site_portal_stack/files/static/wall-fleet.js:375-382 | the services strip is the group list as read
+roles/site_portal_stack/defaults/main.yml:307,310 | the read-only login is restricted to SELECTs on Orion.Nodes,
+                                                    Orion.Container, Orion.ContainerMembers
+DOCS LINES THAT DESCRIBE IT
+docs/SITE_PORTAL.md:1361        | portal_wall_monitor_group_by: "SolarWinds' groups (a node in each group it is a
+                                  direct member of), or custom:<property>"
+docs/VARIABLES_REFERENCE.md:2399| the same setting, same wording
+
+THE ONE REAL GROUP-NAME PATTERN RULE IN THE REPO (inventory groups, not SolarWinds)
+plugins/filter/team_filters.py:9-11 | report_teams matchers: "group:<name>" (exact inventory group; a bare word is
+  a group too), "host:<pattern>" (* and ?), "inventory:<name>". Decides which team owns a finding on the report
+  website. Docs: docs/WEB_REPORTS.md, "Teams".
+Also pattern-matched by name, for contrast, are STIG names (docs/CKL_IMPORT.md:464-469, e.g. RHEL_*, MS_Windows_*,
+Cisco_*) and netmap_roles ({"*-WC??": wireless}, docs/NETWORK_MAP.md:278) - neither is a SolarWinds group.
