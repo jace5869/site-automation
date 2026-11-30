@@ -263,6 +263,16 @@ def feed_freshness(state, asof, now, late, stale):
     return "ok", age
 
 
+def _node_valid_until(last_sync, status, poll_stale_s, expired=False):
+    """Per-node poll deadline from SolarWinds LastSync only: missing LastSync is never renewed on SWIS read."""
+    if expired or status == "unmanaged":
+        return None
+    ts = parse_ts(last_sync) if isinstance(last_sync, str) else wall_model._to_ts(last_sync)
+    if ts is None:
+        return None
+    return ts + float(poll_stale_s)
+
+
 def _node_status(code, unmanaged=False):
     """SolarWinds Orion.Nodes Status integer -> 'up'|'down'|'warn'|'unmanaged'|'unknown'."""
     if unmanaged:
@@ -986,17 +996,7 @@ def build_health_model(swis_snap, swis_meta, ad_run, ad_meta, opts, tracker, now
     for n in nodes:
         nid = n["id"]
         st = _node_status(n.get("status_code"), n.get("unmanaged"))
-        ls = n.get("last_sync")
-        if sw_board_stale:
-            vu = None
-        elif st == "unmanaged":
-            vu = None
-        elif ls is not None:
-            vu = float(ls) + poll_stale_s
-        elif sw_asof is not None:
-            vu = float(sw_asof) + (o["stale"] if st in ("down", "warn") else o["late"])
-        else:
-            vu = None
+        vu = _node_valid_until(n.get("last_sync"), st, poll_stale_s, expired=sw_board_stale)
         m = {"name": n["name"], "status": "unmgd" if st == "unmanaged" else st, "valid_until": vu}
         node_members[nid] = m
         est = wall_model.member_effective_status(m, now, board_stale=sw_board_stale)
@@ -1616,17 +1616,7 @@ def build_sitemap(swis_snap, swis_meta, opts, tracker, now, netmap_opts=None, si
         site_members = []
         for n in snodes:
             st = _node_status(n.get("status_code"), n.get("unmanaged"))
-            ls = n.get("last_sync")
-            if feed_expired:
-                vu = None
-            elif st == "unmanaged":
-                vu = None
-            elif ls is not None:
-                vu = float(ls) + poll_stale_s
-            elif sw_asof is not None:
-                vu = float(sw_asof) + (o["stale"] if st in ("down", "warn") else o["late"])
-            else:
-                vu = None
+            vu = _node_valid_until(n.get("last_sync"), st, poll_stale_s, expired=feed_expired)
             m = {"name": n["name"], "status": "unmgd" if st == "unmanaged" else st, "valid_until": vu}
             site_members.append(m)
             eff = wall_model.member_effective_status(m, now, board_stale=feed_expired)
@@ -1665,6 +1655,15 @@ def build_sitemap(swis_snap, swis_meta, opts, tracker, now, netmap_opts=None, si
 
         issues.sort(key=lambda x: (-SEV_RANK.get(x["sev"], 0), x["obj"].lower()))
         rtt_hist = list(tracker.site_rtt.get(sname) or []) if tracker is not None else []
+        site_valid_until = site_ev["valid_until"]
+        if sst == "ok" and sw_asof is not None:
+            feed_ok_until = float(sw_asof) + float(o["late"])
+            site_valid_until = min(site_valid_until, feed_ok_until) if site_valid_until is not None else feed_ok_until
+        elif sst in ("crit", "warn") and sw_asof is not None:
+            feed_hard_until = float(sw_asof) + float(o["stale"])
+            site_valid_until = min(site_valid_until, feed_hard_until) if site_valid_until is not None else feed_hard_until
+        elif sst == "stale":
+            site_valid_until = None
         sites.append({
             "id": sname,
             "name": sname,
@@ -1676,6 +1675,7 @@ def build_sitemap(swis_snap, swis_meta, opts, tracker, now, netmap_opts=None, si
             "coord_source_kind": cinfo.get("kind") or ("none" if not cinfo["placed"] else "SolarWinds"),   # 1.141.1: settings | SolarWinds | none
             "unplaced_why": cinfo["why"],
             "status": sst,
+            "valid_until": site_valid_until,
             "nodes": len(snodes),
             "up": up, "down": down, "warn": warn, "stale": unk, "unmanaged": unman,
             "wan_util": round(site_wan_util[sname], 1) if sname in site_wan_util else None,
@@ -1734,6 +1734,7 @@ def build_sitemap(swis_snap, swis_meta, opts, tracker, now, netmap_opts=None, si
             "id": "swis", "name": "SolarWinds SWIS", "state": sw_state, "fresh": sw_fresh,
             "asof": sw_asof, "age_s": round(sw_age, 1) if sw_age is not None else None,
             "late": o["late"], "stale": o["stale"], "cut": sw_cut, "cached": sw_cached,
+            "valid_until": (float(sw_asof) + float(o["stale"])) if (not feed_expired and sw_asof is not None) else None,
             "why": sw_why or trunc["why"] or ("SolarWinds not configured (attach SolarWinds read-only credential)" if sw_state == "never" else ""),
             "not_read": dict((swis_snap or {}).get("not_read") or {}),
         },

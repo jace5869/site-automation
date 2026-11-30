@@ -7866,6 +7866,7 @@ def sitemap_page(cfg, cn, statics, token=""):
             '<noscript><p class="note warn">Site map draws with a script: turn scripts on for this site.</p></noscript>'
             '<script src="%sstatic/wall-land.js?v=%s" defer></script>'
             '<script src="%sstatic/wall-share.js?v=%s" defer></script>'
+            '<script src="%sstatic/wall-cards.js?v=%s" defer></script>'
             '<script src="%sstatic/site-map.js?v=%s" defer></script>'
             % ((cfg.path + "wall") if getattr(cfg, "wall", False) else "", cfg.path,
                (cfg.path + "netmap") if (cfg.netmap and not cfg.netmap_why) else "",
@@ -7873,7 +7874,7 @@ def sitemap_page(cfg, cn, statics, token=""):
                1 if getattr(cfg, "wall_fleet", False) else 0,
                1 if getattr(cfg, "wall_health", False) else 0,
                cfg.path, cfg.path, esc(getattr(cfg, "wall_enclave", "")),
-               cfg.path, v("wall-land.js"), cfg.path, v("wall-share.js"), cfg.path, v("site-map.js")))
+               cfg.path, v("wall-land.js"), cfg.path, v("wall-share.js"), cfg.path, v("wall-cards.js"), cfg.path, v("site-map.js")))
     return shell(cfg, "Site map", body, cn, token=token, page="sitemap",
                  head='<link rel="stylesheet" href="%sstatic/site-map.css?v=%s"><link rel="stylesheet" href="%sstatic/wall-page.css?v=%s">'
                  % (cfg.path, v("site-map.css"), cfg.path, v("wall-page.css")))

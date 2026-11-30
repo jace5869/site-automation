@@ -112,11 +112,22 @@
     return wf.isBoardStale(d.feed, nowMs(), {unreach: isUnreach()});
   }
 
+  function isMemIncomplete(d) {
+    if (!d) return false;
+    var wf = wallFresh();
+    if (wf && typeof wf.isMembershipIncomplete === "function") return wf.isMembershipIncomplete(d.feed, nowMs());
+    return !!(d.feed && d.feed.mem_stale);
+  }
+
   function nodeEffStatus(n, boardStale) {
     if (!n) return "stale";
     var wf = wallFresh();
     if (!wf) return n.status === "unmgd" ? "unmgd" : "stale";
-    return wf.memberStatus(n, nowMs(), {boardStale: !!boardStale, feedValidUntil: feedValidUntilOf(ST.data)});
+    return wf.memberStatus(n, nowMs(), {
+      boardStale: !!boardStale,
+      incomplete: isMemIncomplete(ST.data),
+      feedValidUntil: feedValidUntilOf(ST.data)
+    });
   }
 
   function svcLiveCounts(svc, boardStale) {
@@ -128,6 +139,7 @@
     }
     var ev = wf.evaluateMembers(nodes, nowMs(), {
       boardStale: !!boardStale,
+      incomplete: isMemIncomplete(ST.data),
       feedValidUntil: feedValidUntilOf(ST.data),
       fallbackCounts: (svc && svc.counts) || null
     });
@@ -762,7 +774,7 @@
       ])
     ]));
 
-    if (boardStale) {
+    if (boardStale || isMemIncomplete(d)) {
       ST.root.appendChild(el("div", "svc-warn-box is-stale", [
         el("strong", "", "NOT CURRENT · SolarWinds age " + ((d.feed && d.feed.mins) != null ? d.feed.mins + "m" : "—")),
         el("span", "", " " + ((d.feed && d.feed.why) || "Collector data is stale; green status suppressed until refreshed."))
@@ -918,7 +930,7 @@
     ]);
     ST.root.appendChild(hd);
 
-    if (boardStale) {
+    if (boardStale || isMemIncomplete(d)) {
       ST.root.appendChild(el("div", "svc-warn-box is-stale", [
         el("strong", "", "NOT CURRENT · SolarWinds age " + ((d.feed && d.feed.mins) != null ? d.feed.mins + "m" : "—")),
         el("span", "", " " + ((d.feed && d.feed.why) || "Collector data is stale; green status suppressed until refreshed."))

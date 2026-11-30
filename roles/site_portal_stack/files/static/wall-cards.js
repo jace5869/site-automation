@@ -1431,7 +1431,7 @@
       if (!feed) return "not_read";
       if (feed.cached || feed.state === "cached") return "stale";
       if (feed.state === "never" || feed.state === "off") return "not_read";
-      if (feed.stale === true || feed.state !== "ok") return "stale";
+      if (feed.feed_stale === true || (feed.stale === true && !feed.mem_stale) || feed.state !== "ok") return "stale";
       var hasAsof = Object.prototype.hasOwnProperty.call(feed, "asof");
       if ((hasAsof && feed.asof === null) || (opts.requireAsof && feed.asof == null)) return "not_read";
       var vu = toMs(feed.valid_until);
@@ -1457,6 +1457,13 @@
       return feedFreshness(feed, nowMs, opts) !== "ok";
     }
 
+    function isMembershipIncomplete(feed, nowMs) {
+      if (!feed) return false;
+      if (feed.mem_stale === true) return true;
+      var mvu = toMs(feed.mem_valid_until);
+      return mvu != null && nowMs >= mvu;
+    }
+
     function memberStatus(m, nowMs, opts) {
       if (!m) return "stale";
       var st = normStatus(m.status);
@@ -1470,6 +1477,7 @@
       if (hasVu && rawVu === null) return "stale";
       var vu = toMs(rawVu);
       if (vu != null && nowMs >= vu) return "stale";
+      if (opts.incomplete && st === "up") return "stale";
       return st;
     }
 
@@ -1589,9 +1597,11 @@
       var netCut = swHealthPolled && !!(hData.cut || (swH && swH.cut));
       var useHealthPanel = swHealthPolled && !swHealthCached && !!np;
 
+      var memInc = !!cfg.incomplete;
       var hasFleetNet = !!(netSum && ((Array.isArray(netSum.nodes) && netSum.nodes.length > 0) || (netSum.total || 0) > 0));
       var fleetEval = hasFleetNet ? evaluateMembers(netSum.nodes || [], nowMs, {
         boardStale: boardStale || unreach,
+        incomplete: memInc,
         feedValidUntil: feedValidUntil,
         extraMembers: netSum.extra_members,
         fallbackCounts: netSum,
@@ -1610,7 +1620,7 @@
 
       var healthNodesStale = !!(swHealthPolled && (swHealthCached || !kNodes || kNodes.state === "stale" || kNodes.value === "Not read"));
       var healthReadyOk = !!(useHealthPanel && healthFresh === "ok" && !netCut && !healthNodesStale && kNodes && kNodes.state === "ok");
-      var fleetIncomplete = !!(hasFleetNet && (boardStale || fleetEval.counts.stale > 0 || fleetEval.status === "stale"));
+      var fleetIncomplete = !!(hasFleetNet && (boardStale || memInc || fleetEval.counts.stale > 0 || fleetEval.status === "stale"));
       var fleetReadyOk = !!(hasFleetNet && !boardStale && !fleetIncomplete && fleetEval.status === "up");
 
       var netSt;
@@ -1734,13 +1744,133 @@
       };
     }
 
+    function evaluateLightsNotUp(lg, nowMs, opts) {
+      opts = opts || {};
+      var boardStale = !!opts.boardStale;
+      var fvu = opts.feedValidUntil != null ? opts.feedValidUntil : (lg && lg.feed ? lg.feed.valid_until : null);
+      var memInc = opts.incomplete != null ? !!opts.incomplete : isMembershipIncomplete(lg && lg.feed, nowMs);
+      var list = (lg && Array.isArray(lg.not_up)) ? lg.not_up : [];
+      var extra = (lg && Array.isArray(lg.not_up_extra)) ? lg.not_up_extra : [];
+      var cappedWithoutExtra = !extra.length && lg && Number(lg.not_up_total) > list.length && Array.isArray(lg.services) && lg.services.length > 0;
+      if (!cappedWithoutExtra) {
+        return evaluateMembers(list, nowMs, {
+          boardStale: boardStale,
+          incomplete: memInc,
+          feedValidUntil: fvu,
+          extraMembers: extra
+        });
+      }
+      var counts = {down: 0, warn: 0, up: 0, stale: 0, unmgd: 0, gray: 0, total: 0};
+      var svcs = lg.services;
+      for (var i = 0; i < svcs.length; i++) {
+        var cs = svcs[i] && svcs[i].cells;
+        if (!cs) continue;
+        var ks = Object.keys(cs);
+        for (var j = 0; j < ks.length; j++) {
+          var c = cs[ks[j]];
+          if (!c) continue;
+          var ev = evaluateLightsCell(c, nowMs, {boardStale: boardStale, incomplete: memInc, feedValidUntil: fvu});
+          counts.down += ev.counts.down;
+          counts.warn += ev.counts.warn;
+          counts.stale += ev.counts.stale;
+          counts.unmgd += ev.counts.unmgd;
+          counts.gray += ev.counts.gray;
+        }
+      }
+      counts.total = counts.down + counts.warn + counts.stale + counts.unmgd;
+      var st = boardStale ? "stale" : counts.down > 0 ? "down" : counts.warn > 0 ? "warn" : (memInc || counts.stale > 0) ? "stale" : counts.unmgd > 0 ? "gray" : "stale";
+      return {status: st, counts: counts, worst: null, incomplete: !!(boardStale || memInc || counts.stale > 0)};
+    }
+
+    function evaluateSiteMap(doc, nowMs, opts) {
+      opts = opts || {};
+      var failMsg = opts.failMsg || "";
+      var rawFeed = (doc && doc.feed) ? doc.feed : {};
+      var liveFresh = failMsg ? "stale" : feedFreshness(rawFeed, nowMs, {
+        unreach: !!failMsg,
+        requireAsof: true,
+        late: rawFeed.late,
+        stale: rawFeed.stale
+      });
+      var rk = {ok: 0, late: 1, stale: 2, not_read: 3};
+      var srvFresh = rawFeed.fresh || "not_read";
+      var effFresh = failMsg ? "stale" : ((rk[liveFresh] || 0) >= (rk[srvFresh] || 0) ? liveFresh : srvFresh);
+      var asofMs = toMs(rawFeed.asof);
+      var liveAgeS = asofMs != null ? Math.max(0, (nowMs - asofMs) / 1000) : rawFeed.age_s;
+      var isCached = !!(doc && (doc.cached || rawFeed.cached || rawFeed.state === "cached"));
+      var isCut = !!(doc && (doc.cut || rawFeed.cut));
+      var feedExpired = !!failMsg || isCached || effFresh === "stale" || effFresh === "not_read";
+      var feedIncomplete = feedExpired || effFresh !== "ok" || isCut;
+      var fvu = toMs(rawFeed.valid_until);
+      if (fvu != null && nowMs >= fvu) {
+        feedExpired = true;
+        feedIncomplete = true;
+        effFresh = "stale";
+      }
+
+      var rawSites = (doc && Array.isArray(doc.sites)) ? doc.sites : [];
+      var counts = {all: rawSites.length, placed: 0, unplaced: 0, crit: 0, warn: 0, stale: 0, ok: 0};
+      var sites = rawSites.map(function (s) {
+        var est = memberStatus(s, nowMs, {boardStale: feedExpired, incomplete: feedIncomplete});
+        var sst = est === "down" ? "crit" : est === "warn" ? "warn" : est === "up" ? "ok" : "stale";
+        if (s && s.placed) counts.placed++;
+        else counts.unplaced++;
+        counts[sst] = (counts[sst] || 0) + 1;
+        if (s && s.status === sst) return s;
+        var cp = {};
+        if (s) Object.keys(s).forEach(function (k) { cp[k] = s[k]; });
+        cp.status = sst;
+        return cp;
+      });
+
+      var rawLinks = (doc && Array.isArray(doc.links)) ? doc.links : [];
+      var links = rawLinks.map(function (lk) {
+        var lst = feedExpired ? "stale"
+          : (feedIncomplete && lk && lk.status === "ok") ? "stale"
+          : ((lk && lk.status) || "stale");
+        if (lk && lk.status === lst) return lk;
+        var cp = {};
+        if (lk) Object.keys(lk).forEach(function (k) { cp[k] = lk[k]; });
+        cp.status = lst;
+        return cp;
+      });
+
+      var state;
+      if (failMsg || feedExpired || !sites.length) state = "stale";
+      else if (counts.crit > 0) state = "crit";
+      else if (counts.warn > 0) state = "warn";
+      else if (feedIncomplete || counts.stale > 0 || counts.ok === 0) state = "stale";
+      else state = "ok";
+
+      var feedOut = {};
+      Object.keys(rawFeed).forEach(function (k) { feedOut[k] = rawFeed[k]; });
+      feedOut.fresh = effFresh;
+      feedOut.age_s = liveAgeS;
+      if (failMsg) feedOut.why = failMsg;
+      else if (feedExpired && !feedOut.why) feedOut.why = "SolarWinds feed expired";
+
+      var sig = [effFresh, state, isCut ? 1 : 0, counts.crit, counts.warn, counts.stale, counts.ok].join("|");
+      return {
+        state: state,
+        feed: feedOut,
+        counts: counts,
+        sites: sites,
+        links: links,
+        isCut: isCut,
+        feedExpired: feedExpired,
+        feedIncomplete: feedIncomplete,
+        sig: sig
+      };
+    }
+
     function lightsSignature(lg, nowMs, opts) {
       opts = opts || {};
       if (!lg || lg.mode !== "matrix") return "";
       var bs = isBoardStale(lg.feed, nowMs, opts);
       if (bs) return "S";
+      var memInc = isMembershipIncomplete(lg.feed, nowMs);
       var fvu = lg.feed ? lg.feed.valid_until : null;
-      var parts = ["O"];
+      var parts = [memInc ? "I" : "O"];
       var svcs = Array.isArray(lg.services) ? lg.services : [];
       for (var i = 0; i < svcs.length; i++) {
         var cs = svcs[i] && svcs[i].cells;
@@ -1749,23 +1879,17 @@
         for (var j = 0; j < ks.length; j++) {
           var c = cs[ks[j]];
           if (!c) continue;
-          var ev = evaluateLightsCell(c, nowMs, {boardStale: false, feedValidUntil: fvu});
+          var ev = evaluateLightsCell(c, nowMs, {boardStale: false, incomplete: memInc, feedValidUntil: fvu});
           parts.push(ev.status + ":" + ev.counts.down + "," + ev.counts.warn + "," + ev.counts.up + "," + ev.counts.stale);
         }
       }
-      var nu = Array.isArray(lg.not_up) ? lg.not_up : [];
-      var nuD = 0, nuW = 0, nuS = 0;
-      for (var k = 0; k < nu.length; k++) {
-        var nst = memberStatus(nu[k], nowMs, {boardStale: false, feedValidUntil: fvu});
-        if (nst === "down") nuD++;
-        else if (nst === "warn") nuW++;
-        else if (nst === "stale") nuS++;
-      }
-      parts.push("NU:" + nuD + "," + nuW + "," + nuS);
+      var nuEv = evaluateLightsNotUp(lg, nowMs, {boardStale: false, incomplete: memInc, feedValidUntil: fvu});
+      parts.push("NU:" + nuEv.counts.down + "," + nuEv.counts.warn + "," + nuEv.counts.stale);
       var netSum = lg.network_summary;
       if (netSum) {
         var nev = evaluateMembers(netSum.nodes || [], nowMs, {
           boardStale: false,
+          incomplete: memInc,
           feedValidUntil: fvu,
           extraMembers: netSum.extra_members,
           fallbackCounts: netSum,
@@ -1783,16 +1907,17 @@
       if (!d || d.err) return "";
       var bs = isBoardStale(d.feed, nowMs, opts);
       if (bs) return "S";
+      var memInc = isMembershipIncomplete(d.feed, nowMs);
       var fvu = d.feed ? d.feed.valid_until : null;
-      var parts = ["O"];
+      var parts = [memInc ? "I" : "O"];
       var svcs = Array.isArray(d.services) ? d.services : [];
       for (var i = 0; i < svcs.length; i++) {
-        var ev = evaluateMembers(svcs[i].nodes || [], nowMs, {boardStale: false, feedValidUntil: fvu});
+        var ev = evaluateMembers(svcs[i].nodes || [], nowMs, {boardStale: false, incomplete: memInc, feedValidUntil: fvu});
         parts.push(ev.counts.down + "," + ev.counts.warn + "," + ev.counts.up + "," + ev.counts.stale);
       }
       var netNodes = (d.network && Array.isArray(d.network.nodes)) ? d.network.nodes : [];
       if (netNodes.length) {
-        var nev = evaluateMembers(netNodes, nowMs, {boardStale: false, feedValidUntil: fvu});
+        var nev = evaluateMembers(netNodes, nowMs, {boardStale: false, incomplete: memInc, feedValidUntil: fvu});
         parts.push("NET:" + nev.counts.down + "," + nev.counts.warn + "," + nev.counts.up + "," + nev.counts.stale);
       }
       return parts.join("|");
@@ -1803,11 +1928,14 @@
       normStatus: normStatus,
       feedFreshness: feedFreshness,
       isBoardStale: isBoardStale,
+      isMembershipIncomplete: isMembershipIncomplete,
       memberStatus: memberStatus,
       evaluateMembers: evaluateMembers,
       evaluateLightsCell: evaluateLightsCell,
+      evaluateLightsNotUp: evaluateLightsNotUp,
       evaluateLightsNetwork: evaluateLightsNetwork,
       evaluateHealthBanner: evaluateHealthBanner,
+      evaluateSiteMap: evaluateSiteMap,
       lightsSignature: lightsSignature,
       servicesSignature: servicesSignature
     };

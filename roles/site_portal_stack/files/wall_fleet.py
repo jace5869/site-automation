@@ -805,13 +805,10 @@ def model(snap, view, o, now, since=None, late=LATE_S):
             fqdn_h = _full(hs)
             if fqdn_h:
                 vc_ident.add(fqdn_h)
-            ip_h = _ip(hs)
-            if ip_h:
-                vc_ident.add(ip_h)
 
     def _is_vc_appliance(v):
-        # Exact rules only: vm_exclude globs on name/guest/guest OS/guest_id, and exact vCenter FQDN/IP match
-        # (never short-name prefix, never free-text annotation words).
+        # Exact rules only: vm_exclude globs on name/guest/guest OS/guest_id, and exact vCenter FQDN match
+        # (never IP, never short-name prefix, never free-text annotation words).
         if _vm_glob(ex, v.get("name"), v.get("guest"), v.get("os"), v.get("guest_os"), v.get("guest_id")):
             return True
         if vc_ident:
@@ -819,8 +816,6 @@ def model(snap, view, o, now, since=None, late=LATE_S):
                 fq = _full(cand)
                 if fq and fq in vc_ident:
                     return True
-            if any(_ip(ip) in vc_ident for ip in (v.get("ip") or ()) if _ip(ip)):
-                return True
         return False
 
     excluded_vms = []
@@ -833,7 +828,7 @@ def model(snap, view, o, now, since=None, late=LATE_S):
     vms = kept_vms
     excluded_vc_ident = set(vc_ident)
     for v in excluded_vms:
-        excluded_vc_ident.update(({_full(v["name"]), _full(v["guest"])} | set(map(_ip, v["ip"]))) - {""})
+        excluded_vc_ident.update({_full(v["name"]), _full(v["guest"])} - {""})
     solar_owners = Counter()
     for n in nodes if vms else []:
         solar_owners.update(_identity(n["name"], n["dns"], n["ip"])[0])
@@ -849,14 +844,14 @@ def model(snap, view, o, now, since=None, late=LATE_S):
     excluded_nodes = {
         ni for ni, n in enumerate(nodes)
         if _vm_glob(ex, n["vendor"], n["model"], n["name"], n["dns"], n.get("os"))
-        or (excluded_vc_ident and (({_full(n["name"]), _full(n["dns"]), _ip(n["ip"])} - {""}) & excluded_vc_ident))
+        or (excluded_vc_ident and (({_full(n["name"]), _full(n["dns"])} - {""}) & excluded_vc_ident))
     }
     excluded_ident = set()
     for ni in excluded_nodes:
         n = nodes[ni]
-        excluded_ident.update({_full(n["name"]), _full(n["dns"]), _ip(n["ip"])} - {""})
+        excluded_ident.update({_full(n["name"]), _full(n["dns"])} - {""})
     if excluded_ident:
-        vms = [v for v in vms if not ((({_full(v["name"]), _full(v["guest"])} | set(map(_ip, v["ip"]))) - {""}) & excluded_ident)]
+        vms = [v for v in vms if not (({_full(v["name"]), _full(v["guest"])} - {""}) & excluded_ident)]
     vm_cand_idx = [ni for ni in range(len(nodes)) if ni not in excluded_nodes]
     raw_pairs, used_vm = match([nodes[ni] for ni in vm_cand_idx], vms) if (vms and vm_cand_idx) else ({}, set())
     pairs = {vm_cand_idx[k]: v for k, v in raw_pairs.items()}

@@ -2291,6 +2291,384 @@ class Ancc147UnitTests(unittest.TestCase):
         self.assertEqual(by_name["SITEA-APP05"][9], "1")
         self.assertIn("SITEA-APP06", by_name)
 
+    def test_g4_1_photon_shared_secondary_ip_does_not_exclude_workload(self):
+        import wall_fleet as wf
+        sync = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(NOW - 20))
+        snap = {
+            "state": "ok", "why": "", "at": NOW - 15,
+            "nodes": [
+                {"NodeID": 1, "Caption": "mgmt01", "DNS": "mgmt01.corp.example.mil", "IPAddress": "192.0.2.250",
+                 "Status": 1, "StatusDescription": "Node status is Up.", "Vendor": "VMware, Inc.",
+                 "MachineType": "VMware Virtual Platform", "ResponseTime": 3, "PercentLoss": 0, "UnManaged": False,
+                 "LastSync": sync, "_read_at": NOW - 15},
+                {"NodeID": 2, "Caption": "SITEA-APP77", "DNS": "sitea-app77.corp.example.mil", "IPAddress": "192.0.2.77",
+                 "Status": 1, "StatusDescription": "Node status is Up.", "Vendor": "VMware, Inc.",
+                 "MachineType": "VMware Virtual Platform", "ResponseTime": 4, "PercentLoss": 0, "UnManaged": False,
+                 "LastSync": sync, "_read_at": NOW - 15},
+            ],
+            "cut": False, "notes": [],
+            "groups": {"list": [[10, "svc_App", 1], [11, "loc_SITEA", 1]],
+                       "members": {"1": [10, 11], "2": [10, 11]}, "cut": False},
+            "groups_at": NOW - 15, "groups_why": "",
+        }
+        view = {"sources": {"vcenter:vc01.corp.example.mil": {
+            "kind": "vcenter", "name": "vc01.corp.example.mil", "state": "ok", "at": NOW - 10,
+            "snap": {"vms": [
+                # Photon appliance carries a secondary/VIP IP also present on SITEA-APP77
+                {"id": "vm-photon", "name": "mgmt01", "guest": "mgmt01.corp.example.mil",
+                 "ip": ["192.0.2.250", "192.0.2.77"],
+                 "power": "poweredOn", "heartbeat": "green", "template": False, "host": "sitea-esx01.corp.example.mil",
+                 "guest_os": "VMware Photon OS (64-bit)", "guest_id": "vmwarePhoton64Guest"},
+                # Real workload sharing secondary IP 192.0.2.77 -> MUST stay in VM matching
+                {"id": "vm-app77", "name": "SITEA-APP77", "guest": "sitea-app77.corp.example.mil",
+                 "ip": ["192.0.2.77"],
+                 "power": "poweredOn", "heartbeat": "green", "template": False, "host": "sitea-esx01.corp.example.mil",
+                 "guest_os": "Red Hat Enterprise Linux 9 (64-bit)", "guest_id": "rhel9_64Guest"},
+            ]}}}}
+        opts = wf.opts_of({})[0]
+        fm = wf.model(snap, view, opts, NOW)
+        by_name = {r[1]: r for r in fm["nodes"]}
+        self.assertEqual(fm["cmp"]["matched"], 1, "Shared secondary IP on Photon appliance excluded real workload")
+        self.assertEqual(fm["cmp"]["not_in_vc"], 0)
+        self.assertEqual(fm["cmp"]["vc_only"], 0)
+        self.assertEqual(by_name["SITEA-APP77"][9], "1")
+        self.assertEqual(by_name["mgmt01"][9], "")
+
+    def test_g4_2_truncated_group_membership_keeps_fresh_down_switch_red_in_lights(self):
+        if not shutil.which("node"):
+            self.skipTest("no node")
+        import wall_fleet as wf
+        sync = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(NOW - 20))
+        snap = {
+            "state": "ok", "why": "", "at": NOW - 15,
+            "nodes": [
+                {"NodeID": 1, "Caption": "SITEA-APP01", "DNS": "sitea-app01.corp.example.mil", "IPAddress": "192.0.2.10",
+                 "Status": 1, "StatusDescription": "Node status is Up.", "Vendor": "Dell Inc.", "MachineType": "PowerEdge R750",
+                 "ResponseTime": 4, "PercentLoss": 0, "UnManaged": False, "LastSync": sync, "_read_at": NOW - 15},
+                {"NodeID": 2, "Caption": "SITEA-SW01", "DNS": "sitea-sw01.corp.example.mil", "IPAddress": "192.0.2.50",
+                 "Status": 2, "StatusDescription": "Node status is Down.", "Vendor": "Cisco", "MachineType": "Cisco Catalyst 9300",
+                 "ResponseTime": -1, "PercentLoss": 100, "UnManaged": False, "LastSync": sync, "_read_at": NOW - 15},
+                {"NodeID": 3, "Caption": "SITEA-SW02", "DNS": "sitea-sw02.corp.example.mil", "IPAddress": "192.0.2.51",
+                 "Status": 1, "StatusDescription": "Node status is Up.", "Vendor": "Cisco", "MachineType": "Cisco Catalyst 9300",
+                 "ResponseTime": 3, "PercentLoss": 0, "UnManaged": False, "LastSync": sync, "_read_at": NOW - 15},
+            ],
+            "cut": False, "notes": [],
+            "groups": {"list": [[10, "svc_App", 1], [11, "loc_SITEA", 1]], "members": {"1": [10, 11]}, "cut": True},
+            "groups_at": NOW - 15, "groups_why": "",
+        }
+        opts = wf.opts_of({})[0]
+        fm = wf.model(snap, None, opts, NOW)
+        lg = wm.build_lights_grid({}, fm, None, {"service_from": "group:svc_*", "site_from": "group:loc_*"}, NOW)
+        self.assertTrue(lg["feed"]["mem_stale"])
+        self.assertFalse(lg["feed"]["feed_stale"])
+        self.assertEqual(lg["stats"]["up"], 0, "All-up cell must stay stale when group membership is truncated")
+        self.assertEqual(lg["services"][0]["cells"]["SITEA"]["status"], "stale")
+        self.assertEqual(lg["network_summary"]["status"], "down", "Fresh down Cisco switch was greyed by truncated group membership")
+        self.assertEqual(lg["network_summary"]["down"], 1, "Lights reported zero network devices down under group truncation")
+
+        js_test = r"""
+        const fs = require("fs"), vm = require("vm"), assert = require("assert");
+        const [dir, lgJson] = process.argv.slice(1);
+        const lg0 = JSON.parse(lgJson);
+        function el(tag, cls, children, attrs) {
+          return {tag, cls: cls || "", attrs: attrs || {}, children: (children || []).filter(x => x != null),
+            style: {}, classList: {add(){}, remove(){}, toggle(){}, contains(){ return false; }},
+            appendChild(x) { this.children.push(x); }, removeChild() {},
+            setAttribute(k, v) { this.attrs[k] = v; }, getAttribute(k) { return this.attrs[k] || null; },
+            addEventListener(){}, querySelector(){ return null; }, querySelectorAll(){ return []; }};
+        }
+        const root = el("div", "", [], {"data-src": "/api/wall", "data-test": "1", "data-view": "lights"});
+        const clock = {ms: 1764500000 * 1000};
+        const RealDate = Date;
+        function FakeDate(...a) { return a.length ? new RealDate(...a) : new RealDate(clock.ms); }
+        FakeDate.now = () => clock.ms;
+        FakeDate.UTC = RealDate.UTC; FakeDate.parse = RealDate.parse; FakeDate.prototype = RealDate.prototype;
+        const env = {
+          Date: FakeDate, clock, lg0,
+          window: {location: {search: "?view=lights", origin: "https://portal.example.mil", href: "https://portal.example.mil/portal/wall?view=lights"},
+                   scrollY: 0, scrollTo(){}, innerWidth: 1280, innerHeight: 800, addEventListener(){}, requestAnimationFrame(){}},
+          document: {documentElement: el("html"), body: el("body"), getElementById: (id) => id === "wall" ? root : null,
+                     createElement: (t) => el(t), createElementNS: (ns, t) => el(t), createTextNode: (t) => t,
+                     querySelector: () => null, querySelectorAll: () => [], addEventListener(){}},
+          location: {search: "?view=lights", origin: "https://portal.example.mil", href: "https://portal.example.mil/portal/wall?view=lights", replace(){}},
+          URLSearchParams, Intl, localStorage: {getItem: () => null, setItem(){}},
+          fetch: () => new Promise(() => {}), setInterval(){}, setTimeout(){}, clearTimeout(){},
+          performance: {now: () => 0}, assert
+        };
+        env.globalThis = env;
+        env.window.document = env.document;
+        vm.createContext(env);
+        vm.runInContext(fs.readFileSync(dir + "/wall-cards.js", "utf8"), env);
+        const code = fs.readFileSync(dir + "/wall-page.js", "utf8");
+        const hook = `
+          W = adapt({
+            now: 1764500000, seconds: 60, late: 180, stale: 600, zone: "UTC",
+            kinds: {}, areas: [], conds: [],
+            feeds: {"sw:fleet": {name: "SolarWinds", state: "ok", asof: 1764499985, late: 180, stale: 600}},
+            lights_grid: lg0,
+            vmware: {hosts: [], clusters: [], datastores: [], vcenters: [], hot: [], building: [], excluded: []},
+            storage: {nodes: [0, 0], smRel: 0, ran: {}, excluded: []}
+          });
+          const out0 = []; lLightsMatrix(W.lights_grid, out0);
+          const t0 = JSON.stringify(out0);
+          assert(t0.includes("1 DOWN"), "Expected Lights Network Health to show 1 DOWN despite truncated membership: " + t0);
+          assert(t0.includes("lmx-cell st-stale") && !t0.includes("lmx-cell st-up"), "All-up service cell must remain grey under truncated membership: " + t0);
+          assert(!t0.includes("ALL HEALTHY"), "Network panel must never show ALL HEALTHY under truncated membership: " + t0);
+
+          // Advance past the feed/switch deadline -> must expire to NOT CURRENT
+          clock.ms = 1764500200 * 1000;
+          const out1 = []; lLightsMatrix(W.lights_grid, out1);
+          const t1 = JSON.stringify(out1);
+          assert(!t1.includes("1 DOWN"), "Expired switch must not stay 1 DOWN: " + t1);
+          assert(t1.includes("NOT CURRENT"), "Expired switch must turn NOT CURRENT: " + t1);
+        })();`;
+        vm.runInContext(code.replace(/\}\)\(\);\s*$/, () => hook), env);
+        """
+        res = subprocess.run(["node", "-e", js_test, os.path.join(FILES, "static"), json.dumps(lg)],
+                             capture_output=True, text=True, timeout=20)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+    def test_g4_3_lights_not_up_counts_all_151_members_beyond_150_cap(self):
+        if not shutil.which("node"):
+            self.skipTest("no node")
+        nodes = []
+        by_node = {}
+        for i in range(1, 152):
+            nid = f"n:{i}"
+            # First 150 have longer outage (sort into not_up[:150]) and expire at NOW + 30;
+            # 151st sorts last (omitted from not_up[:150]) and stays valid until NOW + 120.
+            since = (NOW - 600) if i <= 150 else (NOW - 60)
+            until = (NOW + 30) if i <= 150 else (NOW + 120)
+            polled = (NOW - 870) if i <= 150 else (NOW - 780)
+            nodes.append([0, f"SITEA-N{i:03d}", f"192.0.2.{(i % 200) + 1}", "d", -1, 100, since, True,
+                          "Down", "", 0, -1, "", nid, [], polled, "Down", 0, "down", until])
+            by_node[nid] = [0, 1]
+        fleet = {
+            "now": NOW, "seconds": 60,
+            "feed": {"ok": True, "state": "ok", "asof": NOW - 15, "late": 180, "stale": 600, "why": ""},
+            "poll_stale": 900, "incomplete": [], "hosts": [""], "models": ["Dell"], "vcs": [],
+            "groups": [["svc_App", "g", None, {"down": 151, "warn": 0, "up": 0}],
+                       ["loc_SITEA", "g", None, {"down": 151, "warn": 0, "up": 0}]],
+            "all_groups": {"names": ["svc_App", "loc_SITEA"], "by_node": by_node,
+                           "at": NOW - 15, "stale": False, "cut": False},
+            "nodes": nodes,
+        }
+        lg0 = wm.build_lights_grid({}, fleet, None, {"service_from": "group:svc_*", "site_from": "group:loc_*"}, NOW)
+        self.assertEqual(len(lg0["not_up"]), 150)
+        self.assertEqual(lg0["not_up_total"], 151)
+        self.assertEqual(len(lg0.get("not_up_extra") or []), 1)
+
+        js_test = r"""
+        const fs = require("fs"), vm = require("vm"), assert = require("assert");
+        const [dir, lgJson] = process.argv.slice(1);
+        const lg0 = JSON.parse(lgJson);
+        function el(tag, cls, children, attrs) {
+          return {tag, cls: cls || "", attrs: attrs || {}, children: (children || []).filter(x => x != null),
+            style: {}, classList: {add(){}, remove(){}, toggle(){}, contains(){ return false; }},
+            appendChild(x) { this.children.push(x); }, removeChild() {},
+            setAttribute(k, v) { this.attrs[k] = v; }, getAttribute(k) { return this.attrs[k] || null; },
+            addEventListener(){}, querySelector(){ return null; }, querySelectorAll(){ return []; }};
+        }
+        const root = el("div", "", [], {"data-src": "/api/wall", "data-test": "1", "data-view": "lights"});
+        const clock = {ms: 1764500000 * 1000};
+        const RealDate = Date;
+        function FakeDate(...a) { return a.length ? new RealDate(...a) : new RealDate(clock.ms); }
+        FakeDate.now = () => clock.ms;
+        FakeDate.UTC = RealDate.UTC; FakeDate.parse = RealDate.parse; FakeDate.prototype = RealDate.prototype;
+        const env = {
+          Date: FakeDate, clock, lg0,
+          window: {location: {search: "?view=lights", origin: "https://portal.example.mil", href: "https://portal.example.mil/portal/wall?view=lights"},
+                   scrollY: 0, scrollTo(){}, innerWidth: 1280, innerHeight: 800, addEventListener(){}, requestAnimationFrame(){}},
+          document: {documentElement: el("html"), body: el("body"), getElementById: (id) => id === "wall" ? root : null,
+                     createElement: (t) => el(t), createElementNS: (ns, t) => el(t), createTextNode: (t) => t,
+                     querySelector: () => null, querySelectorAll: () => [], addEventListener(){}},
+          location: {search: "?view=lights", origin: "https://portal.example.mil", href: "https://portal.example.mil/portal/wall?view=lights", replace(){}},
+          URLSearchParams, Intl, localStorage: {getItem: () => null, setItem(){}},
+          fetch: () => new Promise(() => {}), setInterval(){}, setTimeout(){}, clearTimeout(){},
+          performance: {now: () => 0}, assert
+        };
+        env.globalThis = env;
+        env.window.document = env.document;
+        vm.createContext(env);
+        vm.runInContext(fs.readFileSync(dir + "/wall-cards.js", "utf8"), env);
+        const code = fs.readFileSync(dir + "/wall-page.js", "utf8");
+        const hook = `
+          W = adapt({
+            now: 1764500000, seconds: 60, late: 180, stale: 600, zone: "UTC",
+            kinds: {}, areas: [], conds: [],
+            feeds: {"sw:fleet": {name: "SolarWinds", state: "ok", asof: 1764499985, late: 180, stale: 600}},
+            lights_grid: lg0,
+            vmware: {hosts: [], clusters: [], datastores: [], vcenters: [], hot: [], building: [], excluded: []},
+            storage: {nodes: [0, 0], smRel: 0, ran: {}, excluded: []}
+          });
+          const sig0 = freshSig();
+          const out0 = []; lLightsMatrix(W.lights_grid, out0);
+          assert(JSON.stringify(out0).includes("151 nodes (151 down, 0 warn)"), "Expected 151 down initially");
+
+          // Advance past first 150 down nodes' valid_until (NOW + 30); 151st omitted node still valid until NOW + 120
+          clock.ms = 1764500040 * 1000;
+          const sig1 = freshSig();
+          assert.notStrictEqual(sig1, sig0, "freshSig must change when first 150 expire");
+          const out1 = []; lLightsMatrix(W.lights_grid, out1);
+          const t1 = JSON.stringify(out1);
+          assert(t1.includes("151 nodes (1 down, 0 warn, 150 not current)"), "Not up must count omitted 151st down node, not 0 down: " + t1);
+
+          // Also verify cell-aggregation fallback when not_up_extra is absent on a capped payload
+          const lgNoExtra = Object.assign({}, lg0);
+          delete lgNoExtra.not_up_extra;
+          const out1b = []; lLightsMatrix(lgNoExtra, out1b);
+          assert(JSON.stringify(out1b).includes("151 nodes (1 down, 0 warn, 150 not current)"), "Fallback without not_up_extra must still count 151st down node");
+
+          // Advance past 151st node's valid_until (NOW + 120) -> 0 down, 151 not current
+          clock.ms = 1764500130 * 1000;
+          const sig2 = freshSig();
+          assert.notStrictEqual(sig2, sig1, "freshSig must change when 151st down node expires");
+          const out2 = []; lLightsMatrix(W.lights_grid, out2);
+          assert(JSON.stringify(out2).includes("151 nodes (0 down, 0 warn, 151 not current)"), "Expected 0 down after 151st expires");
+        })();`;
+        vm.runInContext(code.replace(/\}\)\(\);\s*$/, () => hook), env);
+        """
+        res = subprocess.run(["node", "-e", js_test, os.path.join(FILES, "static"), json.dumps(lg0)],
+                             capture_output=True, text=True, timeout=20)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+    def test_g4_5_missing_last_sync_not_renewed_on_swis_reads(self):
+        import wall_health as wh
+        swis_snap = {
+            "read_at": NOW - 10,
+            "nodes": [
+                {"id": 1, "name": "SITEA-RTR01", "ip": "192.0.2.1", "status_code": 1, "status_text": "Up",
+                 "unmanaged": False, "last_sync": None, "resp": 5, "loss": 0, "location": "SITEA", "wm": [38.9, -77.0]},
+            ],
+            "connections": [], "volumes": [], "volumes_read": False, "interfaces": [], "interfaces_read": False,
+            "groups": {1: ["Core"]}, "not_read": {}, "cut": False,
+        }
+        ad_run = {"read_at": NOW - 60, "dcs": [{"dc": "SITEA-DC01", "site": "SITEA", "read": True, "repl_read": True, "status": "ok"}], "links": []}
+        tr = wh.HealthTracker()
+        hm1 = wh.build_health_model(swis_snap, {"state": "ok", "asof": NOW - 10, "why": ""}, ad_run, {"state": "ok", "asof": NOW - 60}, wh.health_opts({}), tr, NOW)
+        self.assertEqual(hm1["state"], "stale", "Node with missing LastSync must not produce ok Health verdict")
+        nodes_kpi1 = next(k for k in hm1["kpis"] if k["id"] == "nodes")
+        self.assertEqual(nodes_kpi1["state"], "stale")
+        self.assertEqual(hm1["estate"][0]["up"], 0)
+        self.assertEqual(hm1["estate"][0]["stale"], 1)
+
+        # Second fresh SWIS read 600s later MUST NOT renew an Up verdict when LastSync is still missing
+        ad_run2 = {"read_at": NOW + 540, "dcs": [{"dc": "SITEA-DC01", "site": "SITEA", "read": True, "repl_read": True, "status": "ok"}], "links": []}
+        hm2 = wh.build_health_model(swis_snap, {"state": "ok", "asof": NOW + 590, "why": ""}, ad_run2, {"state": "ok", "asof": NOW + 540}, wh.health_opts({}), tr, NOW + 600)
+        self.assertEqual(hm2["state"], "stale", "Subsequent SWIS read renewed Up verdict for node with missing LastSync")
+        self.assertEqual(hm2["estate"][0]["up"], 0)
+        self.assertEqual(hm2["estate"][0]["stale"], 1)
+
+        # Site map also treats missing LastSync as not current (never green)
+        sm = wh.build_sitemap(swis_snap, {"state": "ok", "asof": NOW + 590, "why": ""}, wh.health_opts({}), tr, NOW + 600)
+        self.assertEqual(sm["state"], "stale")
+        self.assertEqual(sm["sites"][0]["status"], "stale")
+        self.assertEqual(sm["sites"][0]["up"], 0)
+        self.assertEqual(sm["sites"][0]["stale"], 1)
+
+    def test_g4_7_site_map_expires_via_sawallfresh_on_hung_refresh(self):
+        if not shutil.which("node"):
+            self.skipTest("no node")
+        import site_portal as sp
+        import types
+        import wall_health as wh
+
+        # 1) sitemap_page loads wall-cards.js (SAWallFresh) before site-map.js
+        cfg = sp.Config({"PORTAL_SITE_MAP": "1", "PORTAL_WALL": "1", "PORTAL_WALL_HEALTH": "1"})
+        html = sp.sitemap_page(cfg, "cn", {"wall-land.js": "1", "wall-share.js": "2", "wall-cards.js": "3", "site-map.js": "4", "site-map.css": "5", "wall-page.css": "6"})
+        self.assertIn("wall-cards.js?v=3", html)
+        self.assertLess(html.index("wall-cards.js"), html.index("site-map.js"))
+
+        # 2) Build live OK site map payload and verify hung refresh expires via SAWallFresh deadline
+        swis_snap = {
+            "read_at": NOW - 15,
+            "nodes": [
+                {"id": 1, "name": "SITEA-RTR01", "ip": "192.0.2.1", "status_code": 1, "status_text": "Up",
+                 "unmanaged": False, "last_sync": NOW - 15, "resp": 5, "loss": 0, "location": "SITEA", "wm": [38.9, -77.0]},
+            ],
+            "connections": [], "volumes": [], "volumes_read": False, "interfaces": [], "interfaces_read": False,
+            "groups": {}, "not_read": {}, "cut": False,
+        }
+        sm = wh.build_sitemap(swis_snap, {"state": "ok", "asof": NOW - 15, "why": ""}, wh.health_opts({}), wh.HealthTracker(), NOW)
+        self.assertEqual(sm["state"], "ok")
+        self.assertIsNotNone(sm["sites"][0].get("valid_until"))
+        self.assertIsNotNone(sm["feed"].get("valid_until"))
+
+        js_test = r"""
+        const fs = require("fs"), vm = require("vm"), assert = require("assert");
+        const [dir, smJson] = process.argv.slice(1);
+        const smDoc = JSON.parse(smJson);
+        class Element {
+          constructor(tag) {
+            this.tag = tag || "div"; this.className = ""; this.attrs = {}; this.children = [];
+            this.style = {}; this.classList = {add(){}, remove(){}, toggle(){}};
+          }
+          setAttribute(k, v) { this.attrs[k] = String(v); }
+          getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; }
+          get firstChild() { return this.children[0]; }
+          appendChild(c) { this.children.push(c); }
+          removeChild(c) { const i = this.children.indexOf(c); if (i >= 0) this.children.splice(i, 1); }
+          addEventListener() {}
+          querySelector() { return null; }
+          get textContent() { return this.children.map(c => (c && typeof c === "object") ? c.textContent : String(c)).join(" "); }
+        }
+        const root = new Element("div");
+        root.setAttribute("data-src", "/portal/api/sitemap");
+        const clock = {ms: 1764500000 * 1000};
+        const RealDate = Date;
+        function FakeDate(...a) { return a.length ? new RealDate(...a) : new RealDate(clock.ms); }
+        FakeDate.now = () => clock.ms;
+        FakeDate.UTC = RealDate.UTC; FakeDate.parse = RealDate.parse; FakeDate.prototype = RealDate.prototype;
+        const timers = [];
+        const requests = [];
+        const env = {
+          Date: FakeDate, clock,
+          window: {addEventListener(){}, WALL_LAND: []},
+          document: {
+            documentElement: new Element("html"), body: new Element("body"),
+            getElementById: (id) => id === "site-map" ? root : null,
+            createElement: (t) => new Element(t), createElementNS: (ns, t) => new Element(t),
+            createTextNode: (t) => String(t), addEventListener(){}
+          },
+          location: {search: "?view=list", href: "https://portal.example.mil/portal/sitemap"},
+          URLSearchParams,
+          fetch: () => new Promise((ok, fail) => requests.push({ok, fail})),
+          setInterval: (fn) => { timers.push(fn); return fn; },
+          clearInterval() {},
+          assert
+        };
+        env.globalThis = env;
+        env.window.document = env.document;
+        vm.createContext(env);
+        vm.runInContext(fs.readFileSync(dir + "/wall-cards.js", "utf8"), env);
+        vm.runInContext(fs.readFileSync(dir + "/site-map.js", "utf8"), env);
+        (async () => {
+          const flush = () => new Promise(r => setImmediate(r));
+          const tick = (n) => { while (n--) timers.forEach(fn => fn()); };
+          // Initial load succeeds with fresh OK map
+          requests.shift().ok({status: 200, ok: true, headers: {get: () => ""}, json: async () => smDoc});
+          await flush();
+          assert(root.textContent.includes("current and OK"), "Expected initial OK banner: " + root.textContent);
+          assert(root.textContent.includes("OK 1"), "Expected OK 1 tally initially: " + root.textContent);
+
+          // Next refresh starts at 60s and HANGS forever (never resolves)
+          clock.ms += 60 * 1000;
+          tick(60);
+          assert.strictEqual(requests.length, 1, "Expected refresh request to be in-flight");
+          assert(root.textContent.includes("current and OK"), "Still within late deadline at +60s");
+
+          // Advance past feed late / site valid_until deadline (+200s total) while refresh stays hung
+          clock.ms += 140 * 1000;
+          tick(1);
+          assert(!root.textContent.includes("current and OK"), "Hung map refresh stayed 'current and OK' past deadline: " + root.textContent);
+          assert(root.textContent.includes("Not current"), "Expected Not current banner after expiry: " + root.textContent);
+          assert(root.textContent.includes("OK 0") && root.textContent.includes("Stale 1"), "Expected OK 0 / Stale 1 after expiry: " + root.textContent);
+        })().catch(e => { console.error(e); process.exit(1); });
+        """
+        res = subprocess.run(["node", "-e", js_test, os.path.join(FILES, "static"), json.dumps(sm)],
+                             capture_output=True, text=True, timeout=20)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
 
 class Ancc147HttpTests(unittest.TestCase):
     def setUp(self):

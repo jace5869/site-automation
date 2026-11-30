@@ -255,11 +255,20 @@
   function lightsBoardStale(lg) {
     return lightsFeedFresh(lg) !== "ok";
   }
+  function lightsMemIncomplete(lg) {
+    var wf = wallFresh();
+    if (wf && typeof wf.isMembershipIncomplete === "function") return wf.isMembershipIncomplete(lg && lg.feed, NOW());
+    return !!(lg && lg.feed && lg.feed.mem_stale);
+  }
   function lightsCellEval(cell, boardStale, lg) {
     var wf = wallFresh();
     if (!wf) return {status: "stale", counts: {down: 0, warn: 0, up: 0, stale: 0, unmgd: 0, gray: 0, total: 0}, worst: null, incomplete: true};
     var fvu = lg && lg.feed ? lg.feed.valid_until : null;
-    return wf.evaluateLightsCell(cell, NOW(), {boardStale: !!boardStale, feedValidUntil: fvu});
+    return wf.evaluateLightsCell(cell, NOW(), {
+      boardStale: !!boardStale,
+      incomplete: lightsMemIncomplete(lg),
+      feedValidUntil: fvu
+    });
   }
   function lightsCellStatus(cell, boardStale) {
     return lightsCellEval(cell, boardStale, W && W.lights_grid).status;
@@ -1805,6 +1814,7 @@
     var adF = feed("ad:db");
     var netSum = (lg && lg.network_summary) || null;
     var boardStale = lightsBoardStale(lg);
+    var memIncomplete = lightsMemIncomplete(lg);
     var fvu = lg && lg.feed ? lg.feed.valid_until : null;
     var netEv = wf ? wf.evaluateLightsNetwork({
       nowMs: NOW(),
@@ -1814,6 +1824,7 @@
       healthData: hData,
       networkSummary: netSum,
       boardStale: boardStale,
+      incomplete: memIncomplete,
       feedValidUntil: fvu
     }) : {
       st: "stale", badge: "NOT CURRENT", crit: 0, warn: 0,
@@ -1974,9 +1985,10 @@
   function lNotUpPanel(lg, svcsById, sitesByCode, boardStale, liveStats) {
     var wf = wallFresh();
     var fvu = lg && lg.feed ? lg.feed.valid_until : null;
+    var memIncomplete = lightsMemIncomplete(lg);
     var allNotUp = Array.isArray(lg.not_up) ? lg.not_up : [];
     var nuEff = function (n) {
-      if (wf) return wf.memberStatus(n, NOW(), {boardStale: boardStale, feedValidUntil: fvu});
+      if (wf) return wf.memberStatus(n, NOW(), {boardStale: boardStale, incomplete: memIncomplete, feedValidUntil: fvu});
       return (n && n.status === "unmgd") ? "unmgd" : "stale";
     };
     var items = allNotUp.filter(function (n) {
@@ -1985,13 +1997,12 @@
       if (LMX.nuFilter === "warn") return eff === "warn";
       return true;
     });
-    var dCnt = 0, wCnt = 0, sCnt = 0;
-    allNotUp.forEach(function (n) {
-      var eff = nuEff(n);
-      if (eff === "down") dCnt++;
-      else if (eff === "warn") wCnt++;
-      else if (eff === "stale") sCnt++;
-    });
+    var nuEv = (wf && typeof wf.evaluateLightsNotUp === "function")
+      ? wf.evaluateLightsNotUp(lg, NOW(), {boardStale: boardStale, incomplete: memIncomplete, feedValidUntil: fvu})
+      : {counts: {down: 0, warn: 0, stale: Math.max(allNotUp.length, lg.not_up_total || 0), unmgd: 0, total: Math.max(allNotUp.length, lg.not_up_total || 0)}};
+    var dCnt = nuEv.counts.down || 0;
+    var wCnt = nuEv.counts.warn || 0;
+    var sCnt = nuEv.counts.stale || 0;
 
     var cp = window.SAPortalCopy;
     var fbBar = cp && cp.createFeedbackBar ? cp.createFeedbackBar() : h("div", "copy-fb");
@@ -2077,16 +2088,20 @@
       }
     }
     var hasIncomplete = Array.isArray(lg.incomplete) && lg.incomplete.length > 0;
-    var notCurrent = boardStale || hasStaleCells || hasIncomplete || sCnt > 0;
+    var notCurrent = boardStale || memIncomplete || hasStaleCells || hasIncomplete || sCnt > 0;
     if (!rows.length) {
-      rows.push(h("div", "lmx-nu-empty" + (notCurrent ? " is-stale" : ""), [
-        notCurrent ? "Data not current — waiting for fresh SolarWinds read"
-          : (LMX.nuFilter !== "all" ? "No " + LMX.nuFilter + " nodes right now."
-            : (liveStats && liveStats.total === 0 ? "No monitored service nodes reported yet." : "All monitored service nodes are up."))
-      ]));
+      var emptyMsg = (LMX.nuFilter === "down" && dCnt > 0)
+        ? (dCnt + " down node" + (dCnt === 1 ? "" : "s") + " outside the first " + allNotUp.length + " listed.")
+        : (LMX.nuFilter === "warn" && wCnt > 0)
+          ? (wCnt + " warning node" + (wCnt === 1 ? "" : "s") + " outside the first " + allNotUp.length + " listed.")
+          : notCurrent ? "Data not current — waiting for fresh SolarWinds read"
+            : (LMX.nuFilter !== "all" ? "No " + LMX.nuFilter + " nodes right now."
+              : (liveStats && liveStats.total === 0 ? "No monitored service nodes reported yet." : "All monitored service nodes are up."));
+      rows.push(h("div", "lmx-nu-empty" + (notCurrent ? " is-stale" : ""), [emptyMsg]));
     }
 
-    var subText = (lg.not_up_total || allNotUp.length) + " nodes (" + dCnt + " down, " + wCnt + " warn" + (sCnt ? ", " + sCnt + " not current" : "") + ") · Full width below Lights dashboard · Sorted worst first";
+    var totalNotUp = Math.max(lg.not_up_total || 0, nuEv.counts.total || 0, allNotUp.length);
+    var subText = totalNotUp + " nodes (" + dCnt + " down, " + wCnt + " warn" + (sCnt ? ", " + sCnt + " not current" : "") + ") · Full width below Lights dashboard · Sorted worst first";
     return h("section", "lmx-notup-card" + (notCurrent ? " is-stale" : ""), [
       h("div", "lmx-notup-hd", [
         h("div", "lmx-notup-tg", [
@@ -2102,6 +2117,7 @@
 
   function lLightsMatrix(lg, out) {
     var boardStale = lightsBoardStale(lg);
+    var memIncomplete = lightsMemIncomplete(lg);
     var svcs = Array.isArray(lg.services) ? lg.services : [];
     var sites = Array.isArray(lg.sites) ? lg.sites : [];
     var stats = lg.stats || {};
@@ -2138,7 +2154,7 @@
       });
     });
 
-    if (boardStale) {
+    if (boardStale || memIncomplete) {
       var asofMs = lg.feed ? toMs(lg.feed.asof) : null;
       var liveMins = asofMs != null ? Math.floor(Math.max(0, (NOW() - asofMs) / 60000)) : (lg.feed ? lg.feed.mins : null);
       out.push(h("div", "lmx-warn is-stale", [
@@ -2161,7 +2177,7 @@
       h("div", "lmx-summary", [
         h("span", "lmx-chip st-down", [liveStats.down + " Down"]),
         h("span", "lmx-chip st-warn", [liveStats.warn + " Warn"]),
-        h("span", "lmx-chip " + ((boardStale || liveStats.up === 0) ? "st-gray" : "st-up"), [liveStats.up + " Up"]),
+        h("span", "lmx-chip " + ((boardStale || memIncomplete || liveStats.up === 0) ? "st-gray" : "st-up"), [liveStats.up + " Up"]),
         (liveStats.stale || boardStale) ? h("span", "lmx-chip st-gray", [(boardStale ? (liveStats.total || stats.total || 0) : liveStats.stale) + " Not current"]) : null,
         liveStats.gray ? h("span", "lmx-chip st-gray", [liveStats.gray + " Not monitored"]) : null,
         h("span", "lmx-chip", [(stats.total_nodes || 0) + " nodes · " + svcs.length + " services × " + sites.length + " sites"])

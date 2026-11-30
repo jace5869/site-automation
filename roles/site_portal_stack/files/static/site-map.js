@@ -13,7 +13,7 @@
   var WALL_URL = ROOT.getAttribute("data-wall") || "/portal/wall";
 
   var S = {
-    data: null, etag: "", failMsg: "", loading: false,
+    data: null, etag: "", failMsg: "", loading: false, receivedAt: 0, lastSig: "",
     view: "split", filter: "all", query: "", region: "all",
     cluster: true, wan: true, dimOk: false, board: false,
     tour: false, tourIdx: 0, tourTick: 0,
@@ -121,8 +121,51 @@
     return raw && raw.toLowerCase() !== kind.toLowerCase() ? (kind + " (" + raw + ")") : kind;
   }
 
-  function filteredSites() {
-    var list = (S.data && S.data.sites) || [];
+  function wallFresh() { return (typeof window !== "undefined" && window.SAWallFresh) || null; }
+  function mapNowMs(doc) {
+    if (doc && doc.now != null) {
+      var elapsed = S.receivedAt ? Math.max(0, Date.now() - S.receivedAt) : 0;
+      return Number(doc.now) * 1000 + elapsed;
+    }
+    return Date.now();
+  }
+  function evalMap(doc) {
+    var wf = wallFresh();
+    if (wf && typeof wf.evaluateSiteMap === "function") {
+      return wf.evaluateSiteMap(doc, mapNowMs(doc), {failMsg: S.failMsg});
+    }
+    var rawSites = (doc && Array.isArray(doc.sites)) ? doc.sites : [];
+    var rawLinks = (doc && Array.isArray(doc.links)) ? doc.links : [];
+    var rawFeed = (doc && doc.feed) ? doc.feed : {};
+    var isCut = !!(doc && (doc.cut || rawFeed.cut));
+    var sites = rawSites.map(function (s) {
+      var cp = {};
+      if (s) Object.keys(s).forEach(function (k) { cp[k] = s[k]; });
+      cp.status = "stale";
+      return cp;
+    });
+    var links = rawLinks.map(function (lk) {
+      var cp = {};
+      if (lk) Object.keys(lk).forEach(function (k) { cp[k] = lk[k]; });
+      cp.status = "stale";
+      return cp;
+    });
+    var placed = sites.filter(function (s) { return s.placed; }).length;
+    return {
+      state: "stale",
+      feed: S.failMsg ? {fresh: "stale", why: S.failMsg} : {fresh: "stale", why: rawFeed.why || "Freshness model unavailable"},
+      counts: {all: sites.length, placed: placed, unplaced: sites.length - placed, crit: 0, warn: 0, stale: sites.length, ok: 0},
+      sites: sites,
+      links: links,
+      isCut: isCut,
+      feedExpired: true,
+      feedIncomplete: true,
+      sig: "stale|" + sites.length + "|" + (S.failMsg ? 1 : 0)
+    };
+  }
+
+  function filteredSites(allSites) {
+    var list = Array.isArray(allSites) ? allSites : ((S.data && S.data.sites) || []);
     var q = (S.query || "").trim().toLowerCase();
     return list.filter(function (s) {
       if (S.filter === "unplaced" && s.placed) return false;
@@ -148,6 +191,7 @@
       S.failMsg = "";
       if (doc) {
         S.data = doc;
+        S.receivedAt = Date.now();
         S.pollLeft = Math.max(15, Number(doc.poll) || 60);
         if (!S.fitted) { S.fitted = true; fitAllPlaced(); }
       }
@@ -506,7 +550,7 @@
     return h("div", "sm-tbl-wrap", [h("table", "sm-tbl", [h("thead", "", [trH]), tb])]);
   }
 
-  function renderDrawer() {
+  function renderDrawer(ev) {
     var back = document.getElementById("sm-back");
     if (!back) {
       back = h("div", "sm-back", [], {id: "sm-back", role: "dialog", "aria-modal": "true"});
@@ -517,6 +561,13 @@
     if (!S.drawer) { back.classList.remove("on"); return; }
     back.classList.add("on");
     var k = S.drawer.kind, it = S.drawer.item, doc = S.data || {};
+    var curEv = ev || (S.data ? evalMap(S.data) : null);
+    if (curEv && it && it.id != null) {
+      var pool = k === "site" ? curEv.sites : curEv.links;
+      for (var pi = 0; pi < pool.length; pi++) {
+        if (pool[pi] && pool[pi].id === it.id) { it = pool[pi]; break; }
+      }
+    }
     var drw = h("div", "sm-drw");
     var xBtn = h("button", "sm-drw-x", ["×"], {type: "button", "aria-label": "Close drawer"});
     xBtn.addEventListener("click", function () { S.drawer = null; renderDrawer(); });
@@ -634,9 +685,11 @@
       return;
     }
     var doc = S.data;
-    var feed = S.failMsg ? {fresh: "stale", why: S.failMsg} : (doc.feed || {});
-    var cnt = doc.counts || {};
-    var sites = filteredSites();
+    var ev = evalMap(doc);
+    S.lastSig = ev.sig;
+    var feed = ev.feed;
+    var cnt = ev.counts;
+    var sites = filteredSites(ev.sites);
 
     // 1. HUD
     var hud = h("div", "sm-hud");
@@ -666,8 +719,8 @@
     ROOT.appendChild(hud);
 
     // 2. Status banner (never green when stale/unread/truncated; fresh confirmed crit/warn always wins)
-    var isCut = !!(doc.cut || feed.cut);
-    var bSt = S.failMsg ? "stale" : (doc.state || "stale");
+    var isCut = ev.isCut;
+    var bSt = ev.state;
     var bTxt = S.failMsg ? S.failMsg + " — showing last known map"
       : bSt === "crit" ? ((cnt.crit || 0) + " site" + (cnt.crit === 1 ? "" : "s") + " critical" + (isCut ? " · inventory incomplete" : ""))
       : bSt === "warn" ? ((cnt.warn || 0) + " site" + (cnt.warn === 1 ? "" : "s") + " warning" + (isCut ? " · inventory incomplete" : ""))
@@ -747,7 +800,7 @@
     if (S.view === "list") {
       stage.appendChild(buildFallbackTable(sites));
     } else {
-      stage.appendChild(buildMapCanvas(sites, doc.links || []));
+      stage.appendChild(buildMapCanvas(sites, ev.links || []));
       // Side list (placed worst-first + unplaced queue)
       var side = h("aside", "sm-side");
       var qIn = h("input", "sm-q", [], {type: "search", placeholder: "Search sites or regions…", value: S.query, "aria-label": "Search sites"});
@@ -783,7 +836,7 @@
       stage.appendChild(side);
     }
     ROOT.appendChild(stage);
-    renderDrawer();
+    renderDrawer(ev);
   }
 
   window.addEventListener("mouseup", function () {
@@ -803,6 +856,10 @@
   if (qs.get("view") && ["split", "wall", "list"].indexOf(qs.get("view")) >= 0) S.view = qs.get("view");
 
   setInterval(function () {
+    if (S.data) {
+      var ev = evalMap(S.data);
+      if (ev.sig && ev.sig !== S.lastSig) render();
+    }
     S.pollLeft--;
     if (S.pollLeft <= 0) { S.pollLeft = Math.max(15, Number(S.data && S.data.poll) || 60); fetchMap(false); }
     if (S.tour && S.data) {
