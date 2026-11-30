@@ -1,0 +1,45 @@
+T-1129am: the site-code rule (site = characters 3 to 6) against the names in tests/ (tag v1.146.1)
+Rule under test: chars 3-6 of a node name, matching [a-z]{2}[0-9]{2}.
+
+FINDING 0, AND THE ONE THAT MATTERS MOST: the rule's own examples do not exist in this repo.
+  nait03ntw, nade02ntw, npms01ssn, ntms01ib, ndms01 - zero occurrences of any of the five, anywhere in the tree
+  (not in tests/, not in roles/, not in docs/). So there is no fixture written in the naming scheme the rule
+  describes, and nothing here exercises it. Any test built on these fixtures tests the rule against names it was
+  never designed for.
+
+I took the 507 distinct host names in tests/fixtures/ and tests/*.py (the host label of every *.example.mil /
+*.example.com name). 65 satisfy [a-z]{2}[0-9]{2} at chars 3-6; 442 do not.
+
+WORST: THE 65 THAT "MATCH" ARE FALSE POSITIVES - the rule returns a confident, wrong site for each
+  rhel01            -> "el01"   tests/fixtures/report_fit/plan_section.json:102
+  node01            -> "de01"   tests/fixtures/report_fit/e2e-servicenow-health.json:7
+  host01            -> "st01"   tests/auditd/run_auditd_test.sh:22
+  vcsa01            -> "sa01"   tests/email/run_email_test.sh:99
+  stig01            -> "ig01"   tests/availability/run_availability_test.sh:53
+  mgmt91            -> "mt91"   tests/solarwinds/run_swreport_test.sh:182
+  naap01            -> "ap01"   tests/test_aap_backup.py:79
+  sita01-esx01      -> "ta01"   tests/test_portal_144.py:60   (and -esx02/03/05/10, -dc01, -nas: all "ta01")
+  Same shape, same silent wrong answer: rhel02-rhel10, node02-node09, host00-host04, edge01-03, cert01-02,
+  mail01, home01, self01, gone01, down01/03, core01, jump01, fail01, lost01, phys01, gpos01, auth01, mgmt01,
+  ldap01, info01, crit01, perm01, held01, miss01, skip01, solo01, rhsm01, sitb02-* -> "tb02".
+  None of these is an enclave+environment+code name. The rule finds a site in a name that has none, so a caller
+  cannot tell a real site code from "el01". That is worse than a clean failure.
+
+THE 442 THAT DO NOT MATCH (not listed individually - it would take 440 lines; counts and shapes instead)
+  Too short for chars 3-6 to exist at all: db01 -> "01", dc01/dc02/dc09 -> "01"/"02"/"09", sw01, pr01, mv01, ec01,
+    aap -> "p", web -> "b", jks -> "s", sat -> "t", ntp1 -> "p1" (file:line e.g. db01 in
+    tests/fixtures/report_fit/*.json, dc01 in tests/test_ad_groups.py).
+  Letters where digits are expected: web01 -> "b01", app01 -> "p01", old01 -> "d01", imm01 -> "m01", cap01 -> "p01",
+    sat01 -> "t01", jks01 -> "s01", der01 -> "r01", mut01 -> "t01".
+  No digits in the window: corp -> "rp", name -> "me", later -> "ter", winder -> "nder", registry -> "gist",
+    tlsonly -> "sonl", proxy01 -> "oxy0", partner01 -> "rtne", anchor01 -> "chor", relay01 -> "lay0",
+    console1 -> "nsol", bundle1 -> "ndle", alice01 -> "ice0", quote01 -> "ote0".
+  A different scheme entirely: esx-siteb-prod-east-000 .. -042 (43 names) -> "x-si"; server-long-name-02 -> "rver";
+    east-region, old-intranet, fw-edge-01, sw-core-01, w11-gold, node01-application.
+  Digits inside the window but misaligned: p12web -> "2web", p12open -> "2ope", tls8443 -> "s844", pkcs12 -> "cs12".
+
+CONCLUSION: this corpus cannot validate the rule. 0 names are in the rule's format, 65 produce a plausible wrong
+answer, 442 produce none. Before trusting chars 3-6 anywhere, the rule needs fixtures in the real naming scheme and
+a guard that rejects a name whose shape it does not recognise - see T-1129an for where the rule is applied in code.
+METHOD: read-only. Host label = text before the first dot of a *.example.mil/.example.com name in tests/; chars 3-6
+taken 1-indexed (substr(name,3,4)), as the rule states.
