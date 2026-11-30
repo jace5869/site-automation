@@ -1,0 +1,25 @@
+T-1129i: SA codes in roles/ plugins/ scripts/ with no troubleshooting entry (tag v1.146.0)
+Note: docs/TROUBLESHOOTING.md does not exist at this tag. So "documented" = a docs/*.md heading containing the code.
+105 distinct codes checked; 87 have such a heading. 18 do not. Format: file:line (first use) | code
+SA-RENEW-20270131 is a date-stamped placeholder, not a real code (probably a false hit).
+The 17 SA-SWI codes are mentioned in the body of docs/LINUX_SW_INVENTORY.md but have no heading/anchor,
+so "See docs/...#sa-swi-nn" links would not resolve.
+
+roles/net_certs/defaults/main.yml:37 | SA-RENEW-20270131
+roles/sw_inventory/library/site_sw_inventory.py:145 | SA-SWI-20
+roles/sw_inventory/library/site_sw_inventory.py:165 | SA-SWI-35
+roles/sw_inventory/library/site_sw_inventory.py:166 | SA-SWI-21
+roles/sw_inventory/library/site_sw_inventory.py:168 | SA-SWI-22
+roles/sw_inventory/library/site_sw_inventory.py:195 | SA-SWI-23
+roles/sw_inventory/library/site_sw_inventory.py:198 | SA-SWI-24
+roles/sw_inventory/library/site_sw_inventory.py:212 | SA-SWI-25
+roles/sw_inventory/library/site_sw_inventory.py:213 | SA-SWI-29
+roles/sw_inventory/library/site_sw_inventory.py:236 | SA-SWI-26
+roles/sw_inventory/library/site_sw_inventory.py:249 | SA-SWI-27
+roles/sw_inventory/library/site_sw_inventory.py:264 | SA-SWI-28
+roles/sw_inventory/library/site_sw_inventory.py:332 | SA-SWI-30
+roles/sw_inventory/library/site_sw_inventory.py:345 | SA-SWI-31
+roles/sw_inventory/library/site_sw_inventory.py:356 | SA-SWI-34
+roles/sw_inventory/library/site_sw_inventory.py:369 | SA-SWI-32
+roles/sw_inventory/library/site_sw_inventory.py:633 | SA-SWI-01
+roles/sw_inventory/library/site_sw_inventory.py:829 | SA-SWI-33
