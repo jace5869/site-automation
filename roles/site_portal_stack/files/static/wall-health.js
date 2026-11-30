@@ -8,7 +8,7 @@
   var ICON = "M3 12h4l2.5-6 5 12 2.5-6H21";
   var ST = {
     data: null, etag: "", paused: false, board: false,
-    domain: "all", bucket: "all", query: "", trend: "rtt",
+    viewMode: "net", bucket: "all", query: "", trend: "rtt",
     spotIdx: 0, spotPaused: false, spotTick: 0,
     pollLeft: 60, flipIdx: 0, timer: null, stage: null, api: null,
     src: "/portal/api/wall/health", loading: false, failMsg: "", drawer: null,
@@ -472,19 +472,35 @@
     }
     var doc = ST.data;
     var now = doc.now || (Date.now() / 1000);
+    var isAd = ST.viewMode === "ad";
+    var viewTitle = isAd ? "Active Directory" : "Network";
+    if (isAd && ST.trend !== "ad") ST.trend = "ad";
+    if (!isAd && ST.trend === "ad") ST.trend = "rtt";
+
+    var allFeeds = doc.feeds || [];
+    var viewFeeds = allFeeds.filter(function (f) { return isAd ? f.id === "adjob" : f.id !== "adjob"; });
+    var coreFeeds = viewFeeds.filter(function (f) { return !f.optional; });
+    var optUnread = viewFeeds.filter(function (f) { return f.optional && f.fresh !== "ok" && f.why; });
+
+    var conds = (doc.conds || []).filter(function (c) { return isAd ? c.domain === "ad" : c.domain !== "ad"; });
+    var curConds = conds.filter(function (c) { return !c.last_known; });
+    var viewCrit = curConds.filter(function (c) { return c.sev === "crit"; }).length;
+    var viewWarn = curConds.filter(function (c) { return c.sev === "warn"; }).length;
+    var coreFreshOk = coreFeeds.length > 0 && coreFeeds.every(function (f) { return f.fresh === "ok"; });
 
     // 1. Control & freshness strip
     var ctrl = h("div", "wh-ctrl");
     ctrl.appendChild(h("div", "wh-ttl", [
-      h("h1", "", ["Network & AD health"]),
+      h("h1", "", [viewTitle]),
       doc.enclave ? h("span", "enc", [doc.enclave]) : null
     ]));
     var feedsEl = h("div", "wh-feeds");
-    (doc.feeds || []).forEach(function (f) {
-      var fp = h("button", "wh-fp " + (f.fresh || "not_read"), [
+    viewFeeds.forEach(function (f) {
+      var fpCls = "wh-fp " + (f.fresh || "not_read") + (f.optional ? " optional" : "");
+      var fp = h("button", fpCls, [
         h("i"),
         h("span", "", [f.name + ": " + (f.fresh === "ok" ? fmtAge(f.age_s) : f.fresh === "late" ? ("LATE · " + fmtAge(f.age_s)) : "not read")])
-      ], {type: "button", title: f.why || f.name});
+      ], {type: "button", title: (f.optional ? "(Optional info) " : "") + (f.why || f.name)});
       fp.addEventListener("click", function () { openDrawer("feed", f); });
       feedsEl.appendChild(fp);
     });
@@ -503,43 +519,67 @@
     acts.appendChild(bPause);
     acts.appendChild(bPoll);
     acts.appendChild(bRules);
-    if (doc.links && doc.links.sitemap) acts.appendChild(h("a", "wh-btn", ["Site map"], {href: doc.links.sitemap}));
+    if (!isAd && doc.links && doc.links.sitemap) acts.appendChild(h("a", "wh-btn", ["Site map"], {href: doc.links.sitemap}));
+    if (isAd && doc.links && doc.links.ad) acts.appendChild(h("a", "wh-btn", ["Full AD page"], {href: doc.links.ad}));
     acts.appendChild(bBoard);
     ctrl.appendChild(acts);
     wrap.appendChild(ctrl);
 
-    // 2. Status banner (never green when feeds missing/stale!)
-    var banState = ST.failMsg ? "stale" : (doc.state || "stale");
+    // 2. Status banner (never green when core feeds missing/stale; optional unread sources stay info/grey, never critical)
+    var banState = ST.failMsg ? "stale"
+      : viewCrit ? "crit"
+      : viewWarn ? "warn"
+      : coreFreshOk ? "ok"
+      : "stale";
     var banHead = ST.failMsg ? ST.failMsg
-      : banState === "crit" ? ((doc.counts.crit || 0) + " critical wall condition" + (doc.counts.crit === 1 ? "" : "s") + " active")
-      : banState === "warn" ? ((doc.counts.warn || 0) + " warning wall condition" + (doc.counts.warn === 1 ? "" : "s") + " active")
-      : banState === "ok" ? "All live Network & AD feeds current — no wall conditions open"
-      : "Not current — one or more live feeds are missing, unread, or stale (shown grey, never green)";
-    var banSub = (doc.feeds || []).filter(function (f) { return f.fresh !== "ok" && f.why; }).map(function (f) { return f.name + ": " + f.why; }).slice(0, 2).join(" · ");
+      : banState === "crit" ? (viewCrit + " critical " + viewTitle.toLowerCase() + " condition" + (viewCrit === 1 ? "" : "s") + " active")
+      : banState === "warn" ? (viewWarn + " warning " + viewTitle.toLowerCase() + " condition" + (viewWarn === 1 ? "" : "s") + " active")
+      : banState === "ok" ? ("All live " + viewTitle + " feeds current — no wall conditions open")
+      : ("Not current — " + viewTitle + " feed is missing, unread, or stale (shown grey, never green)");
+    var banSub = coreFeeds.filter(function (f) { return f.fresh !== "ok" && f.why; }).map(function (f) { return f.name + ": " + f.why; }).slice(0, 2).join(" · ");
     var ban = h("div", "wh-ban " + banState, [
       h("span", "tag", [sevWord(banState)]),
       h("b", "", [banHead]),
       banSub ? h("span", "sub", [banSub]) : null
     ]);
-    if (doc.conds && doc.conds.length) {
+    if (conds.length) {
       var ins = h("button", "wh-btn go", ["Inspect worst"], {type: "button"});
-      ins.addEventListener("click", function () { openDrawer("cond", doc.conds[0]); });
+      ins.addEventListener("click", function () { openDrawer("cond", conds[0]); });
       ban.appendChild(ins);
     }
     wrap.appendChild(ban);
 
-    // 3. 4 KPI tiles
-    var kpis = h("div", "wh-kpis");
+    if (optUnread.length) {
+      wrap.appendChild(h("div", "wh-ban stale wh-opt-note", [
+        h("span", "tag", ["NOT READ"]),
+        h("span", "sub", [optUnread.map(function (f) { return f.name + ": " + f.why; }).join(" · ")])
+      ]));
+    }
+
+    // 3. Domain-scoped KPI tiles (never mixing Network and AD in one card set)
+    var kpiList = (doc.kpis || []).filter(function (kp) {
+      if (kp.id === "conds") return true;
+      return isAd ? kp.id === "ad" : (kp.id === "nodes" || kp.id === "capacity");
+    }).map(function (kp) {
+      if (kp.id !== "conds") return kp;
+      return Object.assign({}, kp, {
+        label: isAd ? "Active AD conditions" : "Active network conditions",
+        value: coreFreshOk || curConds.length ? String(curConds.length) : "Not read",
+        sub: coreFreshOk || curConds.length ? (viewCrit + " crit · " + viewWarn + " warn") : "No current feed",
+        state: viewCrit ? "crit" : viewWarn ? "warn" : (coreFreshOk ? "ok" : "stale")
+      });
+    });
+    var kpis = h("div", "wh-kpis k" + kpiList.length);
     var skin = document.documentElement.getAttribute("data-skin") || "";
-    (doc.kpis || []).forEach(function (kp, idx) {
-      var flipped = skin === "metro" && (idx === ST.flipIdx) && (doc.conds || []).length > 0;
+    kpiList.forEach(function (kp, idx) {
+      var flipped = skin === "metro" && (idx === ST.flipIdx) && conds.length > 0;
       var tile = h("div", "wh-kpi " + (kp.state || "stale") + (flipped ? " flipped" : ""));
       tile.appendChild(h("div", "k", [
         h("span", "", [kp.label || ""]),
         h("span", "st", [kp.state === "ok" ? "OK" : kp.state === "crit" ? "CRIT" : kp.state === "warn" ? "WARN" : "NOT READ"])
       ]));
       tile.appendChild(h("div", "val", [kp.value || "Not read"]));
-      var subText = flipped && doc.conds[0] ? ("Worst: " + doc.conds[0].obj + " — " + doc.conds[0].title) : (kp.sub || "");
+      var subText = flipped && conds[0] ? ("Worst: " + conds[0].obj + " — " + conds[0].title) : (kp.sub || "");
       tile.appendChild(h("div", "sub", [subText], {title: subText}));
       tile.appendChild(sparkSvg(kp.spark, kp.state));
       kpis.appendChild(tile);
@@ -547,7 +587,6 @@
     wrap.appendChild(kpis);
 
     // 4. Spotlight strip (when >= 1 active condition)
-    var conds = doc.conds || [];
     if (conds.length) {
       if (ST.spotIdx >= conds.length) ST.spotIdx = 0;
       var sc = conds[ST.spotIdx];
@@ -584,28 +623,21 @@
       h("span", "cnt", [conds.length + " open · only down, full, and sustained errors"])
     ]));
 
-    // Filter controls
+    // Filter controls (scoped to active view: Network or AD)
     var flt = h("div", "wh-flt");
-    var domSeg = h("div", "wh-seg", [], {role: "group", "aria-label": "Domain filter"});
-    [["all", "All"], ["net", "Network"], ["ad", "AD"]].forEach(function (pair) {
-      var b = h("button", "", [pair[1]], {type: "button", "aria-pressed": ST.domain === pair[0] ? "true" : "false"});
-      b.addEventListener("click", function () { ST.domain = pair[0]; draw(); });
-      domSeg.appendChild(b);
-    });
     var bktSeg = h("div", "wh-seg", [], {role: "group", "aria-label": "Bucket filter"});
     [["all", "All"], ["down", "Down"], ["full", "Full"], ["err", "Sustained"]].forEach(function (pair) {
       var b = h("button", "", [pair[1]], {type: "button", "aria-pressed": ST.bucket === pair[0] ? "true" : "false"});
       b.addEventListener("click", function () { ST.bucket = pair[0]; draw(); });
       bktSeg.appendChild(b);
     });
-    var qIn = h("input", "wh-q", [], {type: "search", placeholder: "Filter host, DC, site…", value: ST.query, "aria-label": "Filter conditions"});
+    var qIn = h("input", "wh-q", [], {type: "search", placeholder: isAd ? "Filter DC, site…" : "Filter host, link, site…", value: ST.query, "aria-label": "Filter conditions"});
     qIn.addEventListener("input", function () { ST.query = qIn.value; draw(); });
-    flt.appendChild(domSeg); flt.appendChild(bktSeg); flt.appendChild(qIn);
+    flt.appendChild(bktSeg); flt.appendChild(qIn);
     condCard.appendChild(flt);
 
     var qLow = (ST.query || "").trim().toLowerCase();
     var shown = conds.filter(function (c) {
-      if (ST.domain !== "all" && c.domain !== ST.domain) return false;
       if (ST.bucket !== "all" && c.bucket !== ST.bucket) return false;
       if (qLow && ((c.obj || "") + " " + (c.title || "") + " " + (c.site || "") + " " + (c.detail || "")).toLowerCase().indexOf(qLow) < 0) return false;
       return true;
@@ -701,10 +733,11 @@
     ]));
     left.appendChild(condCard);
 
-    // Right 1: 4h Trends with limits
+    // Right 1: 4h Trends with limits (domain-scoped)
     var trCard = h("section", "wh-card");
     var trSeg = h("div", "wh-seg", [], {role: "group", "aria-label": "Trend metric"});
-    [["rtt", "WAN RTT"], ["loss", "Loss"], ["ad", "AD Lag"], ["vol", "Volume"]].forEach(function (p) {
+    var trOpts = isAd ? [["ad", "AD Lag"]] : [["rtt", "WAN RTT"], ["loss", "Loss"], ["vol", "Volume"]];
+    trOpts.forEach(function (p) {
       var b = h("button", "", [p[1]], {type: "button", "aria-pressed": ST.trend === p[0] ? "true" : "false"});
       b.addEventListener("click", function () { ST.trend = p[0]; draw(); });
       trSeg.appendChild(b);
@@ -713,89 +746,91 @@
     trCard.appendChild(trendChart(doc));
     right.appendChild(trCard);
 
-    // Right 2: AD replication matrix
-    var adCard = h("section", "wh-card");
-    var ad = doc.ad || {};
-    adCard.appendChild(h("div", "wh-ch", [
-      h("h2", "", ["AD replication matrix"]),
-      h("span", "cnt", [ad.read ? ((ad.dcs || []).length + " DCs · " + (ad.ok_pairs || 0) + "/" + (ad.total_pairs || 0) + " pairs OK") : "Not read"]),
-      doc.links && doc.links.ad ? h("a", "wh-btn r", ["Full AD page"], {href: doc.links.ad}) : null
-    ]));
-    if (!ad.read || !(ad.dcs || []).length) {
-      var adFeed = (doc.feeds || []).filter(function (f) { return f.id === "adjob"; })[0];
-      adCard.appendChild(h("div", "wh-empty", ["AD replication not read: " + ((adFeed && adFeed.why) || "attach Report database credential and run AD health job.")]));
-    } else {
-      var dcs = (ad.dcs || []).slice(0, 10);
-      var pmap = {};
-      (ad.pairs || []).forEach(function (p) { pmap[p.src.toLowerCase() + ">" + p.dst.toLowerCase()] = p; });
-      var mx = h("table", "wh-mx");
-      var thr = h("tr", "", [h("th", "", ["Src ↓ / Dst →"])]);
-      dcs.forEach(function (d) { thr.appendChild(h("th", "", [d.name.split(".")[0]], {title: d.name + (d.site ? " (" + d.site + ")" : "")})); });
-      mx.appendChild(h("thead", "", [thr]));
-      var tb = h("tbody");
-      dcs.forEach(function (sr) {
-        var tr = h("tr", "", [h("th", "rh", [sr.name.split(".")[0]], {title: sr.name})]);
-        dcs.forEach(function (ds) {
-          var td = h("td");
-          if (sr.id === ds.id) {
-            td.appendChild(h("span", "wh-mc self", ["—"]));
-          } else {
-            var pair = pmap[sr.id + ">" + ds.id];
-            if (!pair) {
-              td.appendChild(h("span", "wh-mc " + (ds.repl_read ? "self" : "stale"), [ds.repl_read ? "·" : "?"], {title: ds.repl_read ? "Not replication partners" : "Destination replication not read"}));
+    if (isAd) {
+      // Right 2 (AD view only): AD replication matrix
+      var adCard = h("section", "wh-card");
+      var ad = doc.ad || {};
+      adCard.appendChild(h("div", "wh-ch", [
+        h("h2", "", ["AD replication matrix"]),
+        h("span", "cnt", [ad.read ? ((ad.dcs || []).length + " DCs · " + (ad.ok_pairs || 0) + "/" + (ad.total_pairs || 0) + " pairs OK") : "Not read"]),
+        doc.links && doc.links.ad ? h("a", "wh-btn r", ["Full AD page"], {href: doc.links.ad}) : null
+      ]));
+      if (!ad.read || !(ad.dcs || []).length) {
+        var adFeed = (doc.feeds || []).filter(function (f) { return f.id === "adjob"; })[0];
+        adCard.appendChild(h("div", "wh-empty", ["AD replication not read: " + ((adFeed && adFeed.why) || "attach Report database credential and run AD health job.")]));
+      } else {
+        var dcs = (ad.dcs || []).slice(0, 10);
+        var pmap = {};
+        (ad.pairs || []).forEach(function (p) { pmap[p.src.toLowerCase() + ">" + p.dst.toLowerCase()] = p; });
+        var mx = h("table", "wh-mx");
+        var thr = h("tr", "", [h("th", "", ["Src ↓ / Dst →"])]);
+        dcs.forEach(function (d) { thr.appendChild(h("th", "", [d.name.split(".")[0]], {title: d.name + (d.site ? " (" + d.site + ")" : "")})); });
+        mx.appendChild(h("thead", "", [thr]));
+        var tb = h("tbody");
+        dcs.forEach(function (sr) {
+          var tr = h("tr", "", [h("th", "rh", [sr.name.split(".")[0]], {title: sr.name})]);
+          dcs.forEach(function (ds) {
+            var td = h("td");
+            if (sr.id === ds.id) {
+              td.appendChild(h("span", "wh-mc self", ["—"]));
             } else {
-              var lbl = pair.status === "stale" ? "?" : pair.lag_min !== null ? (Math.round(pair.lag_min) + "m") : (pair.failures + "f");
-              var btn = h("button", "wh-mc " + pair.status, [lbl], {type: "button", title: pair.src + " → " + pair.dst + ": " + sevWord(pair.status)});
-              btn.addEventListener("click", (function (pp) { return function () { openDrawer("pair", pp); }; })(pair));
-              td.appendChild(btn);
+              var pair = pmap[sr.id + ">" + ds.id];
+              if (!pair) {
+                td.appendChild(h("span", "wh-mc " + (ds.repl_read ? "self" : "stale"), [ds.repl_read ? "·" : "?"], {title: ds.repl_read ? "Not replication partners" : "Destination replication not read"}));
+              } else {
+                var lbl = pair.status === "stale" ? "?" : pair.lag_min !== null ? (Math.round(pair.lag_min) + "m") : (pair.failures + "f");
+                var btn = h("button", "wh-mc " + pair.status, [lbl], {type: "button", title: pair.src + " → " + pair.dst + ": " + sevWord(pair.status)});
+                btn.addEventListener("click", (function (pp) { return function () { openDrawer("pair", pp); }; })(pair));
+                td.appendChild(btn);
+              }
             }
-          }
-          tr.appendChild(td);
-        });
-        tb.appendChild(tr);
-      });
-      mx.appendChild(tb);
-      adCard.appendChild(h("div", "wh-mx-wrap", [mx]));
-    }
-    right.appendChild(adCard);
-
-    // Right 3: Monitored estate node squares
-    var estCard = h("section", "wh-card");
-    var est = doc.estate || [];
-    estCard.appendChild(h("div", "wh-ch", [
-      h("h2", "", ["Monitored estate"]),
-      h("span", "cnt", [est.length ? (est.length + " groups · click any square") : "Not read"])
-    ]));
-    if (!est.length) {
-      var swFeed = (doc.feeds || []).filter(function (f) { return f.id === "swis"; })[0];
-      estCard.appendChild(h("div", "wh-empty", ["SolarWinds nodes not read: " + ((swFeed && swFeed.why) || "attach SolarWinds read-only credential.")]));
-    } else {
-      var egBox = h("div", "wh-est");
-      est.slice(0, 8).forEach(function (g) {
-        var sqg = h("div", "wh-sqg");
-        (g.nodes || []).forEach(function (nd) {
-          var sq = h("button", "wh-sq " + (nd.status || "stale"), [], {
-            type: "button", title: nd.name + " (" + (nd.status || "stale").toUpperCase() + ")" + (nd.why ? " · " + nd.why : ""),
-            "aria-label": nd.name + " " + (nd.status || "stale")
+            tr.appendChild(td);
           });
-          sq.addEventListener("click", (function (nn) { return function () { openDrawer("node", nn); }; })(nd));
-          sqg.appendChild(sq);
+          tb.appendChild(tr);
         });
-        egBox.appendChild(h("div", "wh-eg", [
-          h("div", "wh-egh", [
-            h("b", "", [g.name]),
-            h("span", "cnt", [g.up + "/" + g.total + " up" + (g.down ? " · " + g.down + " down" : "") + (g.warn ? " · " + g.warn + " warn" : "")])
-          ]),
-          sqg
-        ]));
-      });
-      estCard.appendChild(egBox);
+        mx.appendChild(tb);
+        adCard.appendChild(h("div", "wh-mx-wrap", [mx]));
+      }
+      right.appendChild(adCard);
+    } else {
+      // Right 2 (Network view only): Monitored estate node squares
+      var estCard = h("section", "wh-card");
+      var est = doc.estate || [];
+      estCard.appendChild(h("div", "wh-ch", [
+        h("h2", "", ["Monitored estate"]),
+        h("span", "cnt", [est.length ? (est.length + " groups · click any square") : "Not read"])
+      ]));
+      if (!est.length) {
+        var swFeed = (doc.feeds || []).filter(function (f) { return f.id === "swis"; })[0];
+        estCard.appendChild(h("div", "wh-empty", ["SolarWinds nodes not read: " + ((swFeed && swFeed.why) || "attach SolarWinds read-only credential.")]));
+      } else {
+        var egBox = h("div", "wh-est");
+        est.slice(0, 8).forEach(function (g) {
+          var sqg = h("div", "wh-sqg");
+          (g.nodes || []).forEach(function (nd) {
+            var sq = h("button", "wh-sq " + (nd.status || "stale"), [], {
+              type: "button", title: nd.name + " (" + (nd.status || "stale").toUpperCase() + ")" + (nd.why ? " · " + nd.why : ""),
+              "aria-label": nd.name + " " + (nd.status || "stale")
+            });
+            sq.addEventListener("click", (function (nn) { return function () { openDrawer("node", nn); }; })(nd));
+            sqg.appendChild(sq);
+          });
+          egBox.appendChild(h("div", "wh-eg", [
+            h("div", "wh-egh", [
+              h("b", "", [g.name]),
+              h("span", "cnt", [g.up + "/" + g.total + " up" + (g.down ? " · " + g.down + " down" : "") + (g.warn ? " · " + g.warn + " warn" : "")])
+            ]),
+            sqg
+          ]));
+        });
+        estCard.appendChild(egBox);
+      }
+      right.appendChild(estCard);
     }
-    right.appendChild(estCard);
 
-    // Right 4: Last 4h timeline
+    // Right 3: Last 4h timeline (domain-scoped)
     var tlCard = h("section", "wh-card");
-    var tl = doc.timeline || [];
+    var tl = (doc.timeline || []).filter(function (ev) { return isAd ? ev.domain === "ad" : ev.domain !== "ad"; });
     tlCard.appendChild(h("div", "wh-ch", [h("h2", "", ["Last 4 hours timeline"]), h("span", "cnt", [tl.length + " events"])]));
     if (!tl.length) {
       tlCard.appendChild(h("div", "wh-empty", ["No wall conditions opened or cleared in the last 4 hours."]));
@@ -844,10 +879,12 @@
       closeDrawer();
       document.documentElement.classList.remove("wh-board");
     },
-    render: function (api, stage) {
+    render: function (api, stage, mode) {
       var entering = !ST.stage;
       ST.api = api;
       ST.stage = stage;
+      ST.viewMode = mode === "ad" ? "ad" : "net";
+      ST.trend = ST.viewMode === "ad" ? "ad" : "rtt";
       var root = document.getElementById("wall");
       if (root && root.getAttribute("data-health-src")) ST.src = root.getAttribute("data-health-src");
       var qs = new URLSearchParams(location.search);

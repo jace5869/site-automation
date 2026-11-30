@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.147.0 — 2026-11-30
+
+### ANCC Services View, Lights Priority Matrix & Full-Width Ops Monitor (1.147.0)
+- **ANCC Services view (`wall-services.js`, `wall-services.css`, `/api/wall/services`):**
+  - Added the **Services** ANCC tab and `services` view option: service rows sorted worst-first (`down -> warn -> healthy`) with Squares or Honeycomb Hexagons (`portal_wall_tile_shape` or live toggle), multi-select tiles across services (row tick, `Select tiles`, Ctrl/Shift-click) with a floating `n selected` bar (`Select all down`, `Share selected to Teams`, `Clear`), per-row **`Share service (n)`** sending every server in that service as one Teams card, and a collapsed bottom **Network equipment** row with the same tick and `Share service (n)` action.
+- **ANCC Lights priority matrix (`wall_model.py`, `wall-page.js`, `wall-page.css`):**
+  - Replaced the fixed 5-row Lights table when SolarWinds fleet data is active with a Service × Site priority matrix grouped into **PRI 1**, **PRI 2**, **PRI 3**, and **Service Unknown** bands, with **`??`** as the trailing no-site column, `All` / `Issues` / `PRI 1` filters, solid green/yellow/red/gray status cells (stale = gray, never green), worst-node hover tooltips, node-list click modals with `Share to Teams`, the persistent red `Report nodes down (n)` button, and settings guidance for `portal_wall_service_priority`.
+- **Full-width Ops monitor redesign (`wall-fleet.js`, `wall-fleet.css`):**
+  - Expanded the Ops monitor board to full width (no permanent right sidebar): groups with down nodes stay expanded 2-up, 0-down groups fold into 1-line rows with proportional health bars (click to expand), GUID-like auto groups (`MAPS-<GUID>`, `GRP-<GUID>`, `AUTO-<GUID>`) shorten with the full ID on hover inside a collapsible **Other groups** section, and **Not up**, **SolarWinds vs vCenter**, and **Spotlight** move into a slide-out drawer toggled by the **`Panels`** button.
+- **Source & priority rules (`wall_fleet.py`, `wall_model.py`, `roles/site_portal_stack`):**
+  - Added `portal_wall_service_from` (default `group:svc_*`) and `portal_wall_site_from` (default `group:loc_*`), each accepting `"group:<glob>"` or `"property:<name>"`; `os_*` OS groups are ignored, `MAPS-<GUID>` groups are hidden from Services and Lights, and unmatched nodes map to **Service Unknown** and **`??`**. Added `portal_wall_service_priority` (default `3` when unset), `portal_wall_tile_shape` (`square` / `hex`), and coded configuration warnings **`SA-ANCC-03`** and **`SA-ANCC-04`**.
+- **To set up:** Existing deployments work automatically with `group:svc_*` services, `group:loc_*` sites, `square` tiles, and default PRI 3 priorities. Set `portal_wall_service_priority`, `portal_wall_service_from`, `portal_wall_site_from`, or `portal_wall_tile_shape` in `playbooks/group_vars/all.yml` if customizing group/property mappings or priority tiers, and re-run **Site portal - deploy**.
+
 ## 1.146.0 — 2026-11-29
 
 ### Report Rules R1–R9, fapolicyd & STIG Recheck Per-Server Redesign (1.146.0)

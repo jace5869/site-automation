@@ -498,10 +498,18 @@
       - portal_wall_down_polls | int >= 1 and portal_wall_down_polls | int <= 10
       # 1.141.1: Site map coordinate overrides mapping (individual entries are validated at runtime with valid_coord)
       - portal_site_map_coords is mapping
+      # 1.147.0: ANCC Services, Lights Matrix & Ops Monitor settings
+      - (portal_wall_view | default('lights') | string | lower | trim) in ['services', 'lights', 'cockpit', 'monitor', 'network', 'ad', 'health', 'sitemap', 'netmap', 'vmware', 'capacity']
+      - (portal_wall_service_from | default('group:svc_*', true) | string | trim) is match('^(group:.+|property:[A-Za-z_][A-Za-z0-9_]{0,63})$')
+      - (portal_wall_site_from | default('group:loc_*', true) | string | trim) is match('^(group:.+|property:[A-Za-z_][A-Za-z0-9_]{0,63})$')
+      - portal_wall_service_priority is mapping
+      - portal_wall_service_priority.values() | map('string') | map('trim') | reject('in', ['1', '2', '3']) | list | length == 0
+      - (portal_wall_tile_shape | default('square') | string | lower | trim) in ['square', 'hex']
     fail_msg: >-
       The wall's settings (docs/SITE_PORTAL.md, "The ops-center wall"): portal_wall_title 1 to 40 characters; portal_wall_seconds 30 to 3600;
       portal_wall_auth_retry_minutes 5 to 1440; each warning under its critical, both 1 to 100; portal_wall_high_minutes 1 to 240; the lists
-      as lists (no blank group names in portal_wall_feedback_groups / _readers) and portal_wall_site_places / portal_site_map_coords as mappings; portal_wall_vcenter: true needs the "VMware vCenter" credential on this deploy (or
+      as lists (no blank group names in portal_wall_feedback_groups / _readers) and portal_wall_site_places / portal_site_map_coords / portal_wall_service_priority as mappings (priority values 1, 2 or 3);
+      portal_wall_service_from / portal_wall_site_from as group:<glob> or property:<name>; portal_wall_tile_shape square or hex; portal_wall_vcenter: true needs the "VMware vCenter" credential on this deploy (or
       portal_wall_vcenter_host / _username / _password), portal_wall_ontap: true the "NetApp ONTAP" one and ontap_clusters - nothing was changed.
     quiet: true
 
@@ -745,6 +753,8 @@
     - {src: wall_live.py, dest: wall_live.py}
     - {src: static/wall-page.js, dest: static/wall-page.js}
     - {src: static/wall-page.css, dest: static/wall-page.css}
+    - {src: static/wall-services.js, dest: static/wall-services.js}      # 1.147.0: ANCC Services view
+    - {src: static/wall-services.css, dest: static/wall-services.css}
     - {src: static/wall-land.js, dest: static/wall-land.js}
     - {src: static/wall-styles.js, dest: static/wall-styles.js}          # 1.135.0: the Strata, Relay and Metro styles
     - {src: static/wall-styles.css, dest: static/wall-styles.css}
@@ -1339,6 +1349,10 @@
         vm_heartbeat: "{{ portal_wall_vm_heartbeat | bool }}"
         site_pattern: "{{ portal_wall_site_pattern | default('', true) }}"
         cockpit_seconds: "{{ portal_wall_cockpit_seconds | default(20) | int }}"
+        service_from: "{{ portal_wall_service_from | default('group:svc_*', true) | string | trim }}"
+        site_from: "{{ portal_wall_site_from | default('group:loc_*', true) | string | trim }}"
+        service_priority: "{{ portal_wall_service_priority | default({}, true) }}"
+        tile_shape: "{{ portal_wall_tile_shape | default('square', true) | string | lower | trim }}"
         site_places: "{{ portal_wall_site_places | default({}, true) }}"
         netmap_sites: "{{ netmap_sites | default({}, true) }}"     # 1.131.0: the Map's places when portal_wall_site_places has none
       # 1.138.0: Network & AD health wall area, offline Site map, and read-only My access

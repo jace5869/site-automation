@@ -123,19 +123,23 @@
     SCREEN = {strata: 1, metro: 1};       // the views drawn on a 1920 x 1080 board that fills the screen
   var K_STYLE = "opsWall.style", K_THEME = "site-report-theme", K_ANCC_VIEW = "sa.ancc.view";
   var ANCC_VIEWS = [
+    {id: "services", name: "Services"},
     {id: "lights", name: "Lights"},
     {id: "cockpit", name: "Cockpit"},
     {id: "monitor", name: "Ops monitor"},
-    {id: "health", name: "Network & AD health"},
+    {id: "network", name: "Network"},
+    {id: "ad", name: "Active Directory"},
     {id: "sitemap", name: "Site map"},
     {id: "netmap", name: "Network map"},
     {id: "vmware", name: "VMware / ESXi"},
     {id: "capacity", name: "Capacity"}
   ];
+  var LMX = {filter: "all", nuFilter: "all"};
   var COCKPIT = {on: false, sec: 20, secCustom: false, idx: 0, paused: false, hoverPaused: false, manualPaused: false, elapsedMs: 0, err: null};
   var anccBar = null, cockpitBar = null, reportBtn = null;
   function sget(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
   function sset(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* this page only */ } }
+  function servicesRenderer() { return window.SAWallServices && typeof window.SAWallServices.render === "function"; }
   function fleetRenderer() { return window.SAWallFleet && typeof window.SAWallFleet.render === "function"; }
   function healthRenderer() { return window.SAWallHealth && typeof window.SAWallHealth.render === "function"; }
   function adapt(a) {
@@ -423,18 +427,22 @@
     return id;
   }
   function cockpitSeq() {
-    var seq = ["cockpit", "lights"];
+    var seq = ["cockpit"];
+    if (servicesRenderer()) seq.push("services");
+    seq.push("lights");
     if (fleetRenderer()) seq.push("monitor");
-    if (healthRenderer()) seq.push("health");
+    if (healthRenderer()) seq.push("network", "ad");
     seq.push("vmware", "capacity");
     return seq;
   }
   function applyAnccSubView(id) {
     COCKPIT.err = null;
-    if (id === "lights") { S.style = "lights"; S.area = "overview"; }
+    if (id === "services") { S.area = servicesRenderer() ? "services" : "overview"; if (!servicesRenderer()) COCKPIT.err = {code: "SA-ANCC-01", title: "Services view unavailable", cause: "portal_wall_monitor is off or SolarWinds feed not configured."}; }
+    else if (id === "lights") { S.style = "lights"; S.area = "overview"; }
     else if (id === "cockpit") { S.style = "cockpit"; S.area = "overview"; }
     else if (id === "monitor") { S.area = fleetRenderer() ? "monitor" : "overview"; if (!fleetRenderer()) COCKPIT.err = {code: "SA-ANCC-01", title: "Ops monitor unavailable", cause: "portal_wall_monitor is off or SolarWinds feed not configured."}; }
-    else if (id === "health") { S.area = healthRenderer() ? "health" : "overview"; if (!healthRenderer()) COCKPIT.err = {code: "SA-ANCC-01", title: "Network & AD health unavailable", cause: "portal_wall_health is off or feeds not configured."}; }
+    else if (id === "network" || id === "health") { S.area = healthRenderer() ? "network" : "overview"; if (!healthRenderer()) COCKPIT.err = {code: "SA-ANCC-01", title: "Network view unavailable", cause: "portal_wall_health is off or SolarWinds feed not configured."}; }
+    else if (id === "ad") { S.area = healthRenderer() ? "ad" : "overview"; if (!healthRenderer()) COCKPIT.err = {code: "SA-ANCC-01", title: "Active Directory view unavailable", cause: "portal_wall_health is off or AD report DB feed not configured."}; }
     else if (id === "vmware") { S.style = "lights"; S.area = "vmware"; }
     else if (id === "capacity") { S.style = "lights"; S.area = "storage"; }
   }
@@ -453,6 +461,8 @@
       COCKPIT.err = {code: "SA-ANCC-02", title: "Network map off", cause: root.getAttribute("data-netmap-why") || "portal_netmap is false."};
       render(); return;
     }
+    if (id === "services" && fromUser && !S._fromLightsRow) S.focusService = "";
+    S._fromLightsRow = false;
     S.view = id;
     if (fromUser) sset(K_ANCC_VIEW, id);
     if (id === "cockpit") {
@@ -497,8 +507,8 @@
   }
 
   // ---------------------------------------------------------------- header state
-  function areaTitle(id) { return id === "overview" ? "Overview" : id === "watch" ? "What the wall watches" : areaOf(id).name; }
-  function areaLampState(id) { return id === "overview" ? overallState() : id === "watch" ? null : areaState(id); }
+  function areaTitle(id) { return id === "overview" ? "Overview" : id === "watch" ? "What the wall watches" : id === "services" ? "Services" : id === "network" ? "Network" : id === "ad" ? "Active Directory" : areaOf(id).name; }
+  function areaLampState(id) { return id === "overview" ? overallState() : id === "watch" ? null : id === "services" ? (areaOn("monitor") ? areaState("monitor") : overallState()) : areaState(id); }
   function renderHeader() {
     $("#wTitle").textContent = W.title;
     $("#encLbl").textContent = W.enclave || "";
@@ -537,7 +547,8 @@
     if (reportBtn && W) {
       var ds = W.down_summary || {};
       var dn = typeof ds.count === "number" ? ds.count : 0;
-      reportBtn.textContent = "Report nodes down (" + dn + ")";
+      reportBtn.textContent = "Report nodes down (" + dn + ")" + (ds.stale ? " · last known" : "");
+      reportBtn.classList.toggle("is-stale", !!ds.stale);
       if (dn > 0) reportBtn.removeAttribute("hidden"); else reportBtn.setAttribute("hidden", "");
     }
     updateCockpitUi();
@@ -549,16 +560,18 @@
   function render() {
     if (!W) return;
     if (S.area === "monitor" && !fleetRenderer()) S.area = "overview";
-    if (S.area === "health" && !healthRenderer()) S.area = "overview";
+    if ((S.area === "health" || S.area === "network" || S.area === "ad") && !healthRenderer()) S.area = "overview";
     var de = document.documentElement;
     STYLES.forEach(function (st) { de.classList.remove("style-" + st); });
     de.classList.add("style-" + S.style);
     de.classList.toggle("freeze", FREEZE);
     de.classList.toggle("fit", S.style === "map" && S.area !== "watch" && innerWidth >= 1600 && innerHeight >= 960);
     de.classList.toggle("screen", screenOn());
+    if (globalThis.SAWallServices) de.classList.toggle("area-services", S.area === "services");
     if (globalThis.SAWallFleet) de.classList.toggle("area-monitor", S.area === "monitor");
-    if (globalThis.SAWallHealth) de.classList.toggle("area-health", S.area === "health");
+    if (globalThis.SAWallHealth) de.classList.toggle("area-health", healthArea());
     // 1.138.0: release the shared stage before another area renders.
+    if (!servicesArea() && window.SAWallServices && typeof window.SAWallServices.leave === "function") window.SAWallServices.leave();
     if (!healthArea() && window.SAWallHealth) window.SAWallHealth.leave();
     if (!screenOn()) stage.style.height = "";
     stage.className = STYLE_CLASS[S.style];
@@ -571,8 +584,9 @@
         h("h2", "", [COCKPIT.err.code + " · " + COCKPIT.err.title]),
         h("p", "", ["Cause: " + COCKPIT.err.cause + " See " + errDoc])
       ])]);
-    } else if (monArea()) window.SAWallFleet.render(API, stage);
-    else if (healthArea()) window.SAWallHealth.render(API, stage);
+    } else if (servicesArea()) window.SAWallServices.render(API, stage, S.focusService || "");
+    else if (monArea()) window.SAWallFleet.render(API, stage);
+    else if (healthArea()) window.SAWallHealth.render(API, stage, S.area === "ad" ? "ad" : "net");
     else RENDER[S.style](stage);
     if (screenOn()) { fitScreen(); if (window.requestAnimationFrame) requestAnimationFrame(function () { if (screenOn()) fitScreen(); }); }
     if (UNREACH) stage.insertBefore(h("div", "unreach", [lamp("stale"), h("b", "", ["Portal not reachable"]),
@@ -586,19 +600,21 @@
   function canonicalArea(id) { return id === "fleet" && globalThis.SAWallFleet ? "monitor" : id; }
   function setArea(id) {
     id = canonicalArea(id);
-    if (id !== "overview" && id !== "watch" && !areaOn(id)) id = "overview";
-    S.area = id; S.site = ""; closePops(); closeDetail(); render();
+    if (id !== "overview" && id !== "watch" && !(id === "services" && servicesRenderer()) && !((id === "network" || id === "ad") && healthRenderer()) && !areaOn(id)) id = "overview";
+    S.area = id; S.site = "";
+    if (id === "network" || id === "ad" || id === "services" || id === "monitor") S.view = id;
+    closePops(); closeDetail(); render();
   }
-  // the styles drawn on a 1920 x 1080 board that fills the screen - and the Ops monitor area in every style (1.136.0)
-  function screenOn() { return S.area !== "watch" && !healthArea() && (!!SCREEN[S.style] || monArea()); }
+  function screenOn() { return S.area !== "watch" && !healthArea() && !servicesArea() && !monArea() && !!SCREEN[S.style]; }
+  function servicesArea() { return S.area === "services" && servicesRenderer(); }
   function monArea() { return S.area === "monitor" && fleetRenderer(); }   // only with the monitor on (its script loaded)
-  function healthArea() { return S.area === "health" && healthRenderer(); } // 1.138.0: Network & AD health area
+  function healthArea() { return (S.area === "network" || S.area === "ad" || S.area === "health") && healthRenderer(); } // Network and AD are separate views
   function setStyle(st, user) { if (STYLES.indexOf(st) < 0) return; S.style = st; if (user) { sset(K_STYLE, st); if (SCREEN[st]) COCKPIT.on = false; } closePops(); render(); }
   function closePops() { ["#ddArea", "#ddRot"].forEach(function (sel) { var d = $(sel); if (d) { d.classList.remove("open"); d.querySelector("button").setAttribute("aria-expanded", "false"); } }); }
   function togglePop(sel) { var d = $(sel), o = !d.classList.contains("open"); closePops(); if (o) { d.classList.add("open"); d.querySelector("button").setAttribute("aria-expanded", "true"); } }
   function setKiosk(on, user) {
     document.body.classList.toggle("kiosk", on);
-    if (SCREEN[S.style] || monArea()) fitScreen(); // 1.135.0: the board takes the room the page now leaves
+    if (screenOn()) fitScreen(); // 1.135.0: the board takes the room the page now leaves
     if (user) { try { if (on && document.documentElement.requestFullscreen) document.documentElement.requestFullscreen().catch(function () {}); else if (!on && document.fullscreenElement) document.exitFullscreen(); } catch (e) { /* not allowed here */ } }
   }
   var ROT = {on: false, mode: "styles", every: 60, left: 60, resumeAt: 0}, IDLE_RESUME = 20;
@@ -748,8 +764,8 @@
       tip.classList.remove("on");
     });
     var rt;
-    document.addEventListener("fullscreenchange", function () { if (SCREEN[S.style] || monArea()) fitScreen(); });
-    window.addEventListener("resize", function () { clearTimeout(rt); rt = setTimeout(function () { if (S.style === "map" && !monArea()) render(); else if (SCREEN[S.style] || monArea()) fitScreen(); }, 150); });
+    document.addEventListener("fullscreenchange", function () { if (screenOn()) fitScreen(); });
+    window.addEventListener("resize", function () { clearTimeout(rt); rt = setTimeout(function () { if (S.style === "map" && !monArea() && !servicesArea()) render(); else if (screenOn()) fitScreen(); }, 150); });
   }
   function showTip(lines, x, y) {
     clear(tip);
@@ -1433,10 +1449,32 @@
     teams.appendChild(st.on ? teamStorage(2) : offPanel(st, "n2"));
     teams.appendChild(vm.on ? teamVmware(3) : offPanel(vm, "n3"));
     parts.push(teams);
-    var more = h("div", "counters cc4");
-    W.areas.forEach(function (a) { if (!a.built) more.appendChild(h("div", "ctr off", [h("div", "cl", [a.name]), h("div", "row", [h("span", "big", ["–"]), word("off", "Not on the wall yet")]), h("div", "det", ["a later stage"])], {title: a.name + ": not on the wall yet"})); });
-    more.appendChild(h("div", "ctr off", [h("div", "cl", ["Network"]), h("div", "row", [h("span", "big", ["–"]), word("off", "Not on the wall yet")]), h("div", "det", ["WAN and sites: a later stage"])]));
-    parts.push(panel("Directory, outages, problems, network", "grey = not on the wall yet", null, more));
+    var netArea = areaOf("network"), adArea = areaOf("ad");
+    var splitDom = h("div", "split even");
+    var netCard = (function () {
+      var nst = netArea && netArea.on ? areaState("network") : "off";
+      var nc = areaCounts("network");
+      var body = h("div", "counters cc2", [
+        h("div", "ctr " + nst, [h("div", "cl", ["Network conditions"]), h("div", "row", [h("span", "big", [nst === "off" ? "–" : String(nc.crit + nc.warn)]), word(nst, nst === "off" ? "Not on the wall yet" : null)]), h("div", "det", [netArea && netArea.why ? netArea.why : (nc.crit ? nc.crit + " critical" : nc.warn ? nc.warn + " warning" : "SolarWinds nodes & links")])])
+      ]);
+      return panel("Network", "SolarWinds nodes & links", netArea && netArea.on ? "area:network" : null, body, "", netArea && netArea.on ? "network" : "");
+    })();
+    var adCard = (function () {
+      var ast = adArea && adArea.on ? areaState("ad") : "off";
+      var ac = areaCounts("ad");
+      var body = h("div", "counters cc2", [
+        h("div", "ctr " + ast, [h("div", "cl", ["Active Directory conditions"]), h("div", "row", [h("span", "big", [ast === "off" ? "–" : String(ac.crit + ac.warn)]), word(ast, ast === "off" ? "Not on the wall yet" : null)]), h("div", "det", [adArea && adArea.why ? adArea.why : (ac.crit ? ac.crit + " critical" : ac.warn ? ac.warn + " warning" : "Domain controllers & replication")])])
+      ]);
+      return panel("Active Directory", "DCs & replication", adArea && adArea.on ? "area:ad" : null, body, "", adArea && adArea.on ? "ad" : "");
+    })();
+    add(splitDom, [netCard, adCard]);
+    parts.push(splitDom);
+    var unbuilt = W.areas.filter(function (a) { return !a.built && a.id !== "network" && a.id !== "ad"; });
+    if (unbuilt.length) {
+      var more = h("div", "counters cc4");
+      unbuilt.forEach(function (a) { more.appendChild(h("div", "ctr off", [h("div", "cl", [a.name]), h("div", "row", [h("span", "big", ["–"]), word("off", "Not on the wall yet")]), h("div", "det", ["a later stage"])], {title: a.name + ": not on the wall yet"})); });
+      parts.push(panel("Other areas", "grey = not on the wall yet", null, more));
+    }
     parts.push(vm.on ? hotPanel(true) : h("div", "grow"));
     return parts;
   }
@@ -1532,8 +1570,10 @@
     wallPath: String(SRC || "").replace(/api\/wall$/, "wall"),
     share: function (id) { if (!BY[id]) return; openDetail("c:" + id); openShare(id); }
   };
-  if (globalThis.SAWallFleet) Object.assign(API, {
-    src: SRC, test: TEST, frozen: function () { return FREEZE; }, qs: QS, idleResume: IDLE_RESUME, styleName: function () { return STYLE_NAME[S.style]; }
+  if (globalThis.SAWallFleet || globalThis.SAWallServices) Object.assign(API, {
+    src: SRC, test: TEST, frozen: function () { return FREEZE; }, qs: QS, idleResume: IDLE_RESUME, styleName: function () { return STYLE_NAME[S.style]; },
+    tileShape: root.getAttribute("data-tile-shape") || "square",
+    openLights: function () { S.focusService = ""; selectAnccView("lights", true); }
   });
   ["strata", "metro"].forEach(function (st) {
     RENDER[st] = function (r) {
@@ -1559,6 +1599,585 @@
     if (id === "vmware") { var hu = hostsUp(), v = W.vmware.vcenters; return [[hu[0] + " / " + hu[1], "hosts up", "ctr:hosts"], [v.filter(function (x) { return x.up; }).length + " / " + v.length, "vCenters up", "ctr:vc"]]; }
     return [];
   }
+  function drawMatrixCellCanvas(title, sub, nodes, effSt) {
+    var shown = nodes.slice(0, 24);
+    var width = 720, rowH = 25, topH = sub ? 82 : 64;
+    var height = topH + shown.length * rowH + (nodes.length > shown.length ? 26 : 12) + 10;
+    var cv = document.createElement("canvas");
+    cv.width = width;
+    cv.height = height;
+    var ctx = cv.getContext && cv.getContext("2d");
+    if (!ctx) return cv;
+    ctx.fillStyle = "#0f172a";
+    ctx.fillRect(0, 0, width, height);
+    ctx.fillStyle = effSt === "down" ? "#dc2626" : effSt === "warn" ? "#d97706" : (effSt === "up" ? "#16a34a" : "#64748b");
+    ctx.fillRect(0, 0, width, 6);
+    ctx.fillStyle = "#f8fafc";
+    ctx.font = "700 17px system-ui, sans-serif";
+    ctx.fillText(title, 18, 32);
+    ctx.fillStyle = "#cbd5e1";
+    ctx.font = "500 12.5px system-ui, sans-serif";
+    if (sub) ctx.fillText(sub.slice(0, 92), 18, 54);
+    for (var i = 0; i < shown.length; i++) {
+      var n = shown[i], y = topH + i * rowH;
+      ctx.fillStyle = i % 2 === 0 ? "#1e293b" : "#162032";
+      ctx.fillRect(14, y, width - 28, rowH - 2);
+      var st = n.status || "stale";
+      ctx.fillStyle = st === "down" ? "#ef4444" : st === "warn" ? "#eab308" : st === "up" ? "#22c55e" : "#64748b";
+      ctx.fillRect(22, y + 6, 8, 11);
+      ctx.fillStyle = "#f1f5f9";
+      ctx.font = "600 12px system-ui, sans-serif";
+      ctx.fillText(String(n.name || "").slice(0, 28), 38, y + 16);
+      ctx.fillStyle = "#94a3b8";
+      ctx.font = "400 12px system-ui, sans-serif";
+      ctx.fillText(String(n.ip || "").slice(0, 16), 270, y + 16);
+      ctx.fillText(String(n.why || n.status || "").slice(0, 34), 410, y + 16);
+    }
+    if (nodes.length > shown.length) {
+      ctx.fillStyle = "#94a3b8";
+      ctx.font = "italic 12px system-ui, sans-serif";
+      ctx.fillText("+ " + (nodes.length - shown.length) + " more nodes", 18, height - 14);
+    }
+    return cv;
+  }
+
+  function openMatrixCellModal(svc, st, cell, lg, triggerEl) {
+    lastFocus = triggerEl || document.activeElement;
+    openRef = "lmx:" + svc.id + ":" + st.id;
+    clear(card);
+    card.classList.add("wc-modal");
+    var boardStale = UNREACH || !!(lg && lg.feed && lg.feed.stale);
+    var cst = boardStale ? "stale" : (cell.status || "stale");
+    var nodes = Array.isArray(cell.nodes) ? cell.nodes : [];
+    var cnt = cell.counts || {};
+    var titleTxt = svc.name + " @ " + st.code;
+    var subTxt = (cnt.total || nodes.length) + " nodes · " + (cnt.down || 0) + " down, " + (cnt.warn || 0) + " warn, " +
+      (boardStale ? "0" : (cnt.up || 0)) + " up" + (cnt.gray ? ", " + cnt.gray + " unmanaged" : "") +
+      (boardStale ? " · NOT CURRENT (grey = last known)" : "");
+
+    var cp = window.SAPortalCopy;
+    var fbBar = cp && cp.createFeedbackBar ? cp.createFeedbackBar() : h("div", "copy-fb");
+    var closeBtn = h("button", "x", ["Close"], {type: "button", "aria-label": "Close"});
+    var shareBtn = h("button", "shareon share-teams", ["Share to Teams"], {type: "button"});
+    shareBtn.addEventListener("click", function () {
+      var plainLines = [titleTxt + " (" + subTxt + ")"];
+      nodes.forEach(function (n) {
+        var nst = (boardStale && n.status === "up") ? "stale" : n.status;
+        plainLines.push("- " + String(nst || "").toUpperCase() + " · " + n.name + (n.ip ? " · " + n.ip : "") + (n.why ? " · " + n.why : ""));
+      });
+      if (cell.more) plainLines.push("... and " + cell.more + " more");
+      var escH = function (v) { return String(v == null ? "" : v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); };
+      var htmlRows = nodes.slice(0, 40).map(function (n) {
+        var nst = (boardStale && n.status === "up") ? "stale" : n.status;
+        return "<tr><td><b>" + escH(String(nst || "").toUpperCase()) + "</b></td><td>" + escH(n.name) + "</td><td>" + escH(n.ip || "") + "</td><td>" + escH(n.why || "") + "</td></tr>";
+      }).join("");
+      var html = "<p><strong>" + escH(titleTxt) + "</strong> — " + escH(subTxt) + "</p><table><tbody>" + htmlRows + "</tbody></table>";
+      var cv = drawMatrixCellCanvas(titleTxt, subTxt, nodes, cst);
+      if (cp && typeof cp.shareToTeams === "function") {
+        cp.shareToTeams({
+          plain: plainLines.join("\n"),
+          html: html,
+          canvas: cv,
+          width: cv.width,
+          alt: titleTxt,
+          filename: ("lights-" + svc.id + "-" + st.code).toLowerCase().replace(/[^a-z0-9-]+/g, "-") + ".png",
+          itemName: titleTxt,
+          button: shareBtn,
+          focusEl: shareBtn,
+          bar: fbBar
+        });
+      }
+    });
+
+    var rowsEl = h("div", "lmx-modal-list", nodes.map(function (n) {
+      var nst = (boardStale && n.status === "up") ? "stale" : (n.status || "stale");
+      var ageTxt = n.mins_ago != null ? (n.mins_ago < 60 ? Math.round(n.mins_ago) + "m ago" : Math.floor(n.mins_ago / 60) + "h ago") : "";
+      return h("div", "lmx-ml-row", [
+        h("span", "lmx-dot st-" + nst),
+        h("span", "lmx-ml-name", [n.name]),
+        h("span", "lmx-ml-ip", [n.ip || "—"]),
+        h("span", "lmx-ml-st", [nst.toUpperCase() + (ageTxt ? " · " + ageTxt : "")]),
+        h("span", "lmx-ml-why", [n.why || "—"])
+      ]);
+    }));
+    if (cell.more > 0) {
+      rowsEl.appendChild(h("div", "lmx-ml-more", ["+" + cell.more + " more nodes in " + titleTxt]));
+    }
+
+    add(card, [
+      h("div", "dhead", [
+        h("div", "", [
+          h("h2", "", [titleTxt], {id: "dTitle"}),
+          h("div", "lmx-modal-sub", [subTxt])
+        ]),
+        h("div", "lmx-modal-acts", [shareBtn, closeBtn])
+      ]),
+      h("div", "dbody", [rowsEl, fbBar])
+    ]);
+    back.classList.add("on");
+    tip.classList.remove("on");
+    closeBtn.focus();
+  }
+
+  function fmtMinsShort(m) {
+    m = Math.max(0, Math.round(Number(m) || 0));
+    if (m >= 60) return Math.floor(m / 60) + "h " + (m % 60) + "m";
+    return m + "m";
+  }
+
+  function lHealthSplitPanels(lg) {
+    var hData = (W && W.health) || {};
+    var np = hData.net_panel || null;
+    var adp = hData.ad_panel || null;
+    var ads = hData.ad_summary || null;
+    var kpis = Array.isArray(hData.kpis) ? hData.kpis : [];
+    var kpiById = {};
+    kpis.forEach(function (k) { if (k && k.id) kpiById[k.id] = k; });
+    var swH = feed("sw:health");
+    var adF = feed("ad:db");
+    var netSum = (lg && lg.network_summary) || null;
+    var boardStale = UNREACH || !!(lg && lg.feed && lg.feed.stale);
+
+    var netFresh = UNREACH ? "stale" : (swH ? feedFresh("sw:health") : (netSum && netSum.total > 0 && !boardStale ? "ok" : "stale"));
+    var netCrit = np ? (np.crit || 0) : (netSum ? (netSum.down || 0) : 0);
+    var netWarn = np ? (np.warn || 0) : (netSum ? (netSum.warn || 0) : 0);
+    var netSt = (UNREACH || netFresh !== "ok")
+      ? ((netFresh === "late" && netCrit > 0) ? "down" : (netFresh === "late" && netWarn > 0) ? "warn" : "stale")
+      : (netCrit > 0 ? "down" : netWarn > 0 ? "warn" : "ok");
+    var netBadge = netSt === "stale" ? "NOT CURRENT"
+      : (netCrit > 0 && netWarn > 0) ? (netCrit + " DOWN · " + netWarn + " WARN")
+      : netCrit > 0 ? (netCrit + " DOWN")
+      : netWarn > 0 ? (netWarn + " WARN")
+      : "ALL HEALTHY";
+    var netChips = [];
+    var kNodes = kpiById.nodes;
+    if (netFresh === "ok" && kNodes && kNodes.value && kNodes.value !== "Not read") {
+      netChips.push(h("span", "lmx-hp-chip" + (netCrit ? " d" : netWarn ? " w" : ""), ["Monitored nodes ", h("b", "", [String(kNodes.value)])]));
+    } else if (netFresh === "ok" && netSum && netSum.total > 0) {
+      netChips.push(h("span", "lmx-hp-chip" + (netSum.down ? " d" : netSum.warn ? " w" : ""), ["Network gear ", h("b", "", [netSum.up + "/" + netSum.total])]));
+    }
+    if (netCrit > 0) netChips.push(h("span", "lmx-hp-chip d", ["Down ", h("b", "", [String(netCrit)])]));
+    if (netWarn > 0) netChips.push(h("span", "lmx-hp-chip w", ["Warnings ", h("b", "", [String(netWarn)])]));
+    if (swH && swH.asof != null) {
+      netChips.push(h("span", "lmx-hp-chip" + (netFresh !== "ok" ? " s" : ""), ["SolarWinds ", h("b", "", [ago(ageS(swH.asof)).replace(" ago", "")])]));
+    } else {
+      netChips.push(h("span", "lmx-hp-chip s", ["SolarWinds ", h("b", "", [netFresh === "ok" ? "live" : "not current"])]));
+    }
+    var netWorst = (np && np.worst) ? np.worst : (netSum && netSum.worst ? {
+      obj: netSum.worst.name, ip: netSum.worst.ip, title: netSum.worst.why, start: null, sev: netSum.worst.status === "down" ? "crit" : "warn"
+    } : null);
+    var netFootTxt = netSt === "stale"
+      ? (UNREACH ? "Portal unreachable — network status held grey" : ((swH && swH.why) || "SolarWinds network feed not current"))
+      : netWorst
+        ? ("Worst: " + netWorst.obj + (netWorst.ip ? " (" + netWorst.ip + ")" : "") + (netWorst.title ? " · " + netWorst.title : ""))
+        : "All monitored network devices and links healthy";
+
+    var adFresh = UNREACH ? "stale" : (adF ? feedFresh("ad:db") : "stale");
+    var adCrit = adp ? (adp.crit || 0) : 0;
+    var adWarn = adp ? (adp.warn || 0) : 0;
+    var adSt = (UNREACH || adFresh !== "ok")
+      ? ((adFresh === "late" && adCrit > 0) ? "down" : (adFresh === "late" && adWarn > 0) ? "warn" : "stale")
+      : (adCrit > 0 ? "down" : adWarn > 0 ? "warn" : "ok");
+    var adBadge = adSt === "stale" ? "NOT CURRENT"
+      : (adCrit > 0 && adWarn > 0) ? (adCrit + " DOWN · " + adWarn + " WARN")
+      : adCrit > 0 ? (adCrit + " DOWN")
+      : adWarn > 0 ? (adWarn + " WARN")
+      : "ALL HEALTHY";
+    var adChips = [];
+    if (adFresh === "ok" && ads && ads.read) {
+      adChips.push(h("span", "lmx-hp-chip" + (adCrit ? " d" : ""), ["Domain Controllers ", h("b", "", [String(ads.dcs || 0)])]));
+      adChips.push(h("span", "lmx-hp-chip" + (ads.failing ? " w" : ""), ["Replication ", h("b", "", [ads.ok_pairs + "/" + ads.total_pairs])]));
+      if (ads.max_lag_min != null) adChips.push(h("span", "lmx-hp-chip", ["Max lag ", h("b", "", [Math.round(ads.max_lag_min) + " m"])]));
+    } else if (adFresh === "ok" && kpiById.ad && kpiById.ad.value && kpiById.ad.value !== "Not read") {
+      adChips.push(h("span", "lmx-hp-chip", ["AD replication ", h("b", "", [String(kpiById.ad.value)])]));
+    }
+    if (adCrit > 0) adChips.push(h("span", "lmx-hp-chip d", ["Down ", h("b", "", [String(adCrit)])]));
+    if (adWarn > 0) adChips.push(h("span", "lmx-hp-chip w", ["Warnings ", h("b", "", [String(adWarn)])]));
+    if (adF && adF.asof != null) {
+      adChips.push(h("span", "lmx-hp-chip" + (adFresh !== "ok" ? " s" : ""), ["AD report DB ", h("b", "", [ago(ageS(adF.asof)).replace(" ago", "")])]));
+    } else {
+      adChips.push(h("span", "lmx-hp-chip s", ["AD report DB ", h("b", "", ["not read"])]));
+    }
+    var adWorst = adp && adp.worst ? adp.worst : null;
+    var adFootTxt = adSt === "stale"
+      ? (UNREACH ? "Portal unreachable — AD status held grey" : ((adF && adF.why) || "AD report database feed not current"))
+      : adWorst
+        ? ("Worst: " + adWorst.obj + (adWorst.ip ? " (" + adWorst.ip + ")" : "") + (adWorst.title ? " · " + adWorst.title : ""))
+        : "Domain Controllers, LDAPS, and replication healthy";
+
+    function makePanel(cfg) {
+      var btn = h("button", "lmx-hp-cta", [cfg.btnText + " ", h("span", "arr", ["↗"], {"aria-hidden": "true"})], {
+        type: "button",
+        id: cfg.btnId,
+        "data-open-report": cfg.view
+      });
+      btn.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        selectAnccView(cfg.view, true);
+      });
+      var ico = s("svg", {viewBox: "0 0 16 16", fill: "none", stroke: "currentColor", "stroke-width": "1.6", "aria-hidden": "true"}, cfg.svgNodes);
+      var panel = h("div", "lmx-hp st-" + cfg.st, [
+        h("div", "lmx-hp-top", [
+          h("div", "lmx-hp-tw", [
+            h("span", "lmx-hp-ico", [ico], {"aria-hidden": "true"}),
+            h("h2", "lmx-hp-title", [cfg.title]),
+            h("span", "lmx-hp-badge " + cfg.st, [cfg.badge])
+          ]),
+          btn
+        ]),
+        h("div", "lmx-hp-metrics", cfg.chips),
+        h("div", "lmx-hp-foot", [
+          h("span", "lmx-hp-issue " + cfg.st, [cfg.foot]),
+          h("span", "lmx-hp-cue", ["Click panel ›"])
+        ])
+      ], {
+        id: cfg.panelId,
+        role: "button",
+        tabindex: "0",
+        "aria-label": cfg.title + " panel — click to open " + cfg.reportLabel
+      });
+      panel.addEventListener("click", function () { selectAnccView(cfg.view, true); });
+      panel.addEventListener("keydown", function (ev) {
+        if (ev.key === "Enter" || ev.key === " ") {
+          ev.preventDefault();
+          selectAnccView(cfg.view, true);
+        }
+      });
+      return panel;
+    }
+
+    var netPanel = makePanel({
+      panelId: "panelNetwork",
+      btnId: "openNetReportBtn",
+      view: "network",
+      reportLabel: "Network report",
+      btnText: "Open Network report",
+      title: "Network Health",
+      st: netSt,
+      badge: netBadge,
+      chips: netChips,
+      foot: netFootTxt,
+      svgNodes: [
+        s("rect", {x: 2, y: 2, width: 4, height: 4, rx: 1}),
+        s("rect", {x: 10, y: 2, width: 4, height: 4, rx: 1}),
+        s("rect", {x: 6, y: 10, width: 4, height: 4, rx: 1}),
+        s("path", {d: "M4 6v2h8V6M8 8v2"})
+      ]
+    });
+    var adPanel = makePanel({
+      panelId: "panelAD",
+      btnId: "openAdReportBtn",
+      view: "ad",
+      reportLabel: "AD report",
+      btnText: "Open AD report",
+      title: "Active Directory Health",
+      st: adSt,
+      badge: adBadge,
+      chips: adChips,
+      foot: adFootTxt,
+      svgNodes: [
+        s("circle", {cx: 8, cy: 4.5, r: 2.2}),
+        s("path", {d: "M3.5 13c0-2.4 2-4 4.5-4s4.5 1.6 4.5 4"}),
+        s("path", {d: "M12.5 5.5l1.5 1.5-1.5 1.5"})
+      ]
+    });
+
+    return h("section", "lmx-health-split", [netPanel, adPanel], {"aria-label": "Network and Active Directory health panels"});
+  }
+
+  function lNotUpPanel(lg, svcsById, sitesByCode, boardStale) {
+    var allNotUp = Array.isArray(lg.not_up) ? lg.not_up : [];
+    var items = allNotUp.filter(function (n) {
+      var eff = (boardStale && n.status !== "unmgd") ? "stale" : n.status;
+      if (LMX.nuFilter === "down") return eff === "down";
+      if (LMX.nuFilter === "warn") return eff === "warn";
+      return true;
+    });
+    var dCnt = 0, wCnt = 0;
+    allNotUp.forEach(function (n) {
+      var eff = (boardStale && n.status !== "unmgd") ? "stale" : n.status;
+      if (eff === "down") dCnt++;
+      else if (eff === "warn") wCnt++;
+    });
+
+    var cp = window.SAPortalCopy;
+    var fbBar = cp && cp.createFeedbackBar ? cp.createFeedbackBar() : h("div", "copy-fb");
+    var shareBtn = h("button", "shareon share-teams lmx-nu-share", ["Share down to Teams"], {type: "button", id: "shareNotUpBtn"});
+    shareBtn.addEventListener("click", function () {
+      var list = items.length ? items : allNotUp;
+      var titleTxt = "Lights: Not up — worst first (" + list.length + ")";
+      var subTxt = (boardStale ? "NOT CURRENT (stale SolarWinds read)" : (dCnt + " down, " + wCnt + " warn")) + " · " + (W.enclave || "");
+      var plain = [titleTxt + " · " + subTxt];
+      list.slice(0, 60).forEach(function (n) {
+        var eff = (boardStale && n.status !== "unmgd") ? "stale" : n.status;
+        plain.push("- " + eff.toUpperCase() + " | P" + (n.pri || "?") + " | " + n.name + (n.ip ? " (" + n.ip + ")" : "") + " | " + n.svcName + " @ " + n.site + " | " + fmtMinsShort(n.mins_ago) + (n.why ? " | " + n.why : ""));
+      });
+      var escH = function (v) { return String(v == null ? "" : v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); };
+      var html = "<p><strong>" + escH(titleTxt) + "</strong> — " + escH(subTxt) + "</p><table><tbody>" +
+        list.slice(0, 40).map(function (n) {
+          var eff = (boardStale && n.status !== "unmgd") ? "stale" : n.status;
+          return "<tr><td><b>" + escH(eff.toUpperCase()) + "</b></td><td>" + escH(n.name) + "</td><td>" + escH(n.svcName) + " @ " + escH(n.site) + "</td><td>" + escH(n.why || "") + "</td></tr>";
+        }).join("") + "</tbody></table>";
+      var cv = drawMatrixCellCanvas(titleTxt, subTxt, list.map(function (n) {
+        return {name: n.name, ip: n.ip, status: (boardStale && n.status !== "unmgd") ? "stale" : n.status, why: n.svcName + " @ " + n.site + (n.why ? " · " + n.why : "")};
+      }), boardStale ? "stale" : (dCnt ? "down" : wCnt ? "warn" : "stale"));
+      if (cp && typeof cp.shareToTeams === "function") {
+        cp.shareToTeams({
+          plain: plain.join("\n"), html: html, canvas: cv, width: cv.width, alt: titleTxt,
+          filename: "lights-not-up.png", itemName: titleTxt, button: shareBtn, focusEl: shareBtn, bar: fbBar
+        });
+      }
+    });
+
+    var nuFilters = [["all", "All"], ["down", "Down"], ["warn", "Warn"]];
+    var fltGrp = h("div", "lmx-filters", nuFilters.map(function (f) {
+      var b = h("button", "lmx-fbtn" + (LMX.nuFilter === f[0] ? " is-on" : ""), [f[1]], {
+        type: "button",
+        "data-nuflt": f[0],
+        "aria-pressed": String(LMX.nuFilter === f[0])
+      });
+      b.addEventListener("click", function () { LMX.nuFilter = f[0]; render(); });
+      return b;
+    }), {role: "group", "aria-label": "Not up filter"});
+
+    var rows = items.map(function (item) {
+      var eff = (boardStale && item.status !== "unmgd") ? "stale" : item.status;
+      var stCls = eff === "unmgd" ? "gray" : eff;
+      var stLbl = eff === "down" ? "DOWN" : eff === "warn" ? "WARN" : eff === "unmgd" ? "UNMGD" : "STALE";
+      var priNum = item.pri == null ? 3 : item.pri;
+      var priLbl = priNum === 0 ? "UNK" : "P" + priNum;
+      var priCls = priNum === 0 ? "pu" : "p" + priNum;
+      var row = h("button", "lmx-nu-row st-" + stCls, [
+        h("span", "lmx-nu-st " + stCls, [stLbl]),
+        h("span", "lmx-nu-pri " + priCls, [priLbl]),
+        h("span", "lmx-nu-node", [
+          h("b", "", [item.name]),
+          item.ip ? h("small", "", [item.ip]) : null
+        ]),
+        h("span", "lmx-nu-svc", [item.svcName]),
+        h("span", "lmx-nu-site", [item.site]),
+        h("span", "lmx-nu-age", [fmtMinsShort(item.mins_ago)]),
+        h("span", "lmx-nu-why", [item.why || "—"]),
+        h("span", "lmx-nu-go", ["Inspect ›"])
+      ], {type: "button", "data-nu-cell": item.svcId + ":" + item.site});
+      row.addEventListener("click", function () {
+        var svcObj = svcsById[item.svcId];
+        var siteObj = sitesByCode[item.site];
+        var cellObj = svcObj && svcObj.cells ? svcObj.cells[item.site] : null;
+        if (svcObj && siteObj && cellObj) openMatrixCellModal(svcObj, siteObj, cellObj, lg, row);
+      });
+      return row;
+    });
+    if (!rows.length) {
+      rows.push(h("div", "lmx-nu-empty" + (boardStale ? " is-stale" : ""), [
+        boardStale ? "Data not current — waiting for fresh SolarWinds read"
+          : (LMX.nuFilter !== "all" ? "No " + LMX.nuFilter + " nodes right now." : "All monitored service nodes are up.")
+      ]));
+    }
+
+    var subText = (lg.not_up_total || allNotUp.length) + " nodes (" + dCnt + " down, " + wCnt + " warn) · Full width below Lights dashboard · Sorted worst first";
+    return h("section", "lmx-notup-card" + (boardStale ? " is-stale" : ""), [
+      h("div", "lmx-notup-hd", [
+        h("div", "lmx-notup-tg", [
+          h("h2", "", [h("span", "lmx-nu-dot" + (boardStale ? " is-stale" : ""), null, {"aria-hidden": "true"}), "Not up — worst first"]),
+          h("span", "lmx-nu-sub", [subText])
+        ]),
+        h("div", "lmx-notup-acts", [fltGrp, shareBtn])
+      ]),
+      fbBar,
+      h("div", "lmx-notup-list", rows)
+    ], {"aria-label": "Not up worst first list"});
+  }
+
+  function lLightsMatrix(lg, out) {
+    var boardStale = UNREACH || !!(lg.feed && lg.feed.stale);
+    var svcs = Array.isArray(lg.services) ? lg.services : [];
+    var sites = Array.isArray(lg.sites) ? lg.sites : [];
+    var stats = lg.stats || {};
+    var sr = lg.source_rules || {};
+
+    if (boardStale) {
+      out.push(h("div", "lmx-warn is-stale", [
+        h("strong", "", ["NOT CURRENT · SolarWinds age " + (lg.feed && lg.feed.mins != null ? lg.feed.mins + "m" : "—")]),
+        " " + ((lg.feed && lg.feed.why) || "Data is stale; all green cells stay grey until refreshed.")
+      ]));
+    }
+    (lg.warnings || []).forEach(function (w) {
+      out.push(h("div", "lmx-warn", [
+        h("strong", "", [w.code + " · " + w.title + " — "]),
+        "Cause: " + w.cause + " See " + (w.doc || "docs/SITE_PORTAL.md")
+      ]));
+    });
+
+    // Separate Network Health and Active Directory Health panels above the Lights matrix
+    out.push(lHealthSplitPanels(lg));
+
+    var filters = [["all", "All (" + svcs.length + ")"], ["issues", "Issues only"], ["pri1", "PRI 1"]];
+    var bar = h("div", "lmx-bar", [
+      h("div", "lmx-summary", [
+        h("span", "lmx-chip st-down", [(stats.down || 0) + " Down"]),
+        h("span", "lmx-chip st-warn", [(stats.warn || 0) + " Warn"]),
+        h("span", "lmx-chip " + (boardStale ? "st-gray" : "st-up"), [(boardStale ? 0 : (stats.up || 0)) + " Up"]),
+        (stats.stale || boardStale) ? h("span", "lmx-chip st-gray", [(boardStale ? (stats.total || 0) : (stats.stale || 0)) + " Not current"]) : null,
+        stats.gray ? h("span", "lmx-chip st-gray", [stats.gray + " Not monitored"]) : null,
+        h("span", "lmx-chip", [(stats.total_nodes || 0) + " nodes · " + svcs.length + " services × " + sites.length + " sites"])
+      ]),
+      h("div", "lmx-filters", filters.map(function (f) {
+        var b = h("button", "lmx-fbtn" + (LMX.filter === f[0] ? " is-on" : ""), [f[1]], {type: "button", "data-flt": f[0], "aria-pressed": String(LMX.filter === f[0])});
+        b.addEventListener("click", function () { LMX.filter = f[0]; render(); });
+        return b;
+      })),
+      h("div", "lmx-legend", [
+        h("span", "lmx-leg-it", [h("i", "lmx-leg-sw st-up", null, {"aria-hidden": "true"}), "Up"]),
+        h("span", "lmx-leg-it", [h("i", "lmx-leg-sw st-warn", ["!"], {"aria-hidden": "true"}), "Warn"]),
+        h("span", "lmx-leg-it", [h("i", "lmx-leg-sw st-down", ["✕"], {"aria-hidden": "true"}), "Down"]),
+        h("span", "lmx-leg-it", [h("i", "lmx-leg-sw st-gray", ["–"], {"aria-hidden": "true"}), "Not monitored"]),
+        h("span", "lmx-leg-it", [h("i", "lmx-leg-sw st-empty", null, {"aria-hidden": "true"}), "Not at site"])
+      ], {"aria-label": "Cell status legend"})
+    ]);
+
+    var svcsById = {};
+    svcs.forEach(function (svc) { svcsById[svc.id] = svc; });
+    var sitesByCode = {};
+    sites.forEach(function (st) { sitesByCode[st.code] = st; });
+
+    var theadCols = [
+      h("th", "lmx-th-pri", ["PRI"]),
+      h("th", "lmx-th-svc", ["Service"])
+    ].concat(sites.map(function (st) {
+      var stCls = "lmx-th-site" + (st.code === "??" ? " is-nosite" : "") + (!boardStale && st.down ? " has-down" : !boardStale && st.warn ? " has-warn" : "");
+      return h("th", stCls, [
+        h("span", "lmx-site-code", [st.code]),
+        (st.down || st.warn) && !boardStale ? h("span", "lmx-site-cnt", [(st.down ? st.down + "D " : "") + (st.warn ? st.warn + "W" : "")]) : null
+      ], {title: st.label || st.code});
+    }));
+
+    var bands = [
+      {pri: 1, title: "Priority 1", shortLbl: "1", cls: "p1"},
+      {pri: 2, title: "Priority 2", shortLbl: "2", cls: "p2"},
+      {pri: 3, title: "Priority 3", shortLbl: "3", cls: "p3"},
+      {pri: 0, title: "Service Unknown", shortLbl: "?", cls: "pu"}
+    ];
+    var tbodyRows = [];
+    var stackedItems = [];
+    var stOrder = {down: 0, warn: 1, stale: 2, gray: 3, up: 4};
+
+    bands.forEach(function (band) {
+      var list = svcs.filter(function (svc) {
+        if ((svc.pri == null ? 3 : svc.pri) !== band.pri) return false;
+        if (LMX.filter === "pri1") return band.pri === 1;
+        if (LMX.filter === "issues") return (svc.down || 0) > 0 || (svc.warn || 0) > 0;
+        return true;
+      });
+      if (!list.length) return;
+
+      stackedItems.push(h("div", "lmx-st-band " + band.cls, [band.title + " (" + list.length + ")"]));
+
+      list.forEach(function (svc, idx) {
+        var rowDown = !boardStale && (svc.down || 0) > 0;
+        var rowWarn = !boardStale && !rowDown && (svc.warn || 0) > 0;
+        var svcBtn = h("button", "lmx-svc-btn", [
+          h("span", "lmx-svc-name", [svc.name]),
+          rowDown ? h("span", "lmx-svc-bad d", [svc.down + "↓"]) : (rowWarn ? h("span", "lmx-svc-bad w", [svc.warn + "!"]) : null)
+        ], {type: "button", title: "Open " + svc.name + " service page" + (svc.src ? " (" + svc.src + ")" : "")});
+        svcBtn.addEventListener("click", function () {
+          S.focusService = svc.id;
+          S._fromLightsRow = true;
+          selectAnccView("services", true);
+        });
+
+        var tds = [];
+        if (idx === 0) {
+          tds.push(h("td", "lmx-td-pri " + band.cls, [band.shortLbl], {rowSpan: String(list.length), title: band.title}));
+        }
+        tds.push(h("th", "lmx-svc-cell", [svcBtn], {scope: "row"}));
+
+        var activeCells = [];
+        sites.forEach(function (st) {
+          var cell = svc.cells && svc.cells[st.id];
+          if (!cell) {
+            tds.push(h("td", "lmx-td is-empty" + (st.code === "??" ? " is-nosite" : ""), [h("span", "lmx-empty", [""], {"aria-label": "No nodes"})]));
+            return;
+          }
+          var est = boardStale ? "stale" : (cell.status || "stale");
+          var cnt = cell.counts || {};
+          var txt = est === "down" ? (cnt.down + "✕") : est === "warn" ? (cnt.warn + "!") : est === "gray" ? "–" : est === "stale" ? "?" : "";
+          var w = cell.worst || {};
+          var worstLine = w.name ? ("Worst: " + w.name + (w.why ? " (" + w.why + ")" : (w.mins_ago != null ? " (" + Math.round(w.mins_ago) + "m)" : ""))) : "";
+          var tipStr = svc.name + " · " + st.code + "|" + (cnt.down || 0) + " down, " + (cnt.warn || 0) + " warn, " +
+            (boardStale ? 0 : (cnt.up || 0)) + " up of " + (cnt.total || 0) + (worstLine ? " · " + worstLine : "");
+          var cbtn = h("button", "lmx-cell st-" + est, [h("span", "lmx-cell-val", [txt])], {
+            type: "button",
+            "data-tip": tipStr,
+            "aria-label": svc.name + " at " + st.code + ": " + est + ", " + (cnt.total || 0) + " nodes"
+          });
+          cbtn.addEventListener("click", function () { openMatrixCellModal(svc, st, cell, lg, cbtn); });
+          tds.push(h("td", "lmx-td" + (st.code === "??" ? " is-nosite" : ""), [cbtn]));
+          activeCells.push({st: st, cell: cell, eff: est, cnt: cnt, tip: tipStr});
+        });
+
+        var trCls = "lmx-svc-row pri-" + band.pri + (rowDown ? " row-down" : "") + (idx === list.length - 1 ? " band-end" : "");
+        tbodyRows.push(h("tr", trCls, tds));
+
+        // Narrow (<= 960px) wrapped card for zero horizontal scroll at 800px
+        activeCells.sort(function (a, b) {
+          return (stOrder[a.eff] || 9) - (stOrder[b.eff] || 9) || a.st.code.localeCompare(b.st.code);
+        });
+        var stSvcBtn = h("button", "lmx-svc-btn is-stacked", [
+          h("span", "lmx-svc-name", [svc.name])
+        ], {type: "button", title: "Open " + svc.name + " service page"});
+        stSvcBtn.addEventListener("click", function () {
+          S.focusService = svc.id;
+          S._fromLightsRow = true;
+          selectAnccView("services", true);
+        });
+        var pills = activeCells.map(function (ac) {
+          var mark = ac.eff === "down" ? (" ✕" + ac.cnt.down) : ac.eff === "warn" ? (" !" + ac.cnt.warn) : ac.eff === "gray" ? " –" : ac.eff === "stale" ? " ?" : "";
+          var pb = h("button", "lmx-site-pill st-" + ac.eff, [ac.st.code + mark], {
+            type: "button",
+            "data-tip": ac.tip
+          });
+          pb.addEventListener("click", function () { openMatrixCellModal(svc, ac.st, ac.cell, lg, pb); });
+          return pb;
+        });
+        stackedItems.push(h("div", "lmx-st-row" + (rowDown ? " row-down" : rowWarn ? " row-warn" : ""), [
+          h("div", "lmx-st-hd", [
+            stSvcBtn,
+            rowDown ? h("span", "lmx-svc-bad d", [svc.down + " down"]) : (rowWarn ? h("span", "lmx-svc-bad w", [svc.warn + " warn"]) : null)
+          ]),
+          h("div", "lmx-st-pills", pills)
+        ]));
+      });
+    });
+
+    if (!tbodyRows.length) {
+      tbodyRows.push(h("tr", "", [h("td", "lmx-empty-row", ["No services match the active filter."], {colSpan: String(Math.max(3, sites.length + 2))})]));
+      stackedItems.push(h("div", "lmx-empty-row", ["No services match the active filter."]));
+    }
+
+    var matrixCard = h("section", "lmx-card", [
+      h("div", "lmx-card-hd", [
+        h("h2", "", ["Lights Dashboard · Service × Site Priority Matrix"]),
+        h("span", "lmx-card-cue", ["Click any cell to inspect nodes · Auto-wraps below 960 px"])
+      ]),
+      h("div", "lmx-table-wrap", [
+        h("table", "lmx-table", [
+          h("thead", "", [h("tr", "", theadCols)]),
+          h("tbody", "", tbodyRows)
+        ])
+      ]),
+      h("div", "lmx-stacked", stackedItems),
+      h("div", "lmx-note", [
+        h("span", "", ["Priority groups set by portal_wall_service_priority (default PRI 3 when unset). "]),
+        h("span", "", [sr.note || "Services from group:svc_*, sites from group:loc_* (prefix dropped). Click a service row for its own page. Grey = not current or unmanaged."])
+      ])
+    ]);
+    out.push(bar);
+    out.push(matrixCard);
+    out.push(lNotUpPanel(lg, svcsById, sitesByCode, boardStale));
+    return out;
+  }
+
   function lOverview() {
     var out = [];
     var legDot = function (cls, ic) { return h("span", "ancc-leg-dot " + cls, [icon(ic)], {"aria-hidden": "true"}); };
@@ -1583,6 +2202,12 @@
     ]));
 
     var lg = W && W.lights_grid;
+    if (lg && lg.mode === "matrix") {
+      return lLightsMatrix(lg, out);
+    }
+    if (healthRenderer() && root.getAttribute("data-health-on") !== "0") {
+      out.push(lHealthSplitPanels(lg));
+    }
     var svcs = (lg && Array.isArray(lg.services) && lg.services.length) ? lg.services : [];
     var gSites = (lg && Array.isArray(lg.sites) && lg.sites.length) ? lg.sites : [{id: W.enclave || "SITEA", place: "Site", status: UNREACH ? "stale" : overallState()}];
     var svcLiveOk = function (sid) {
@@ -1611,7 +2236,7 @@
     svcs.forEach(function (svc) {
       var liveOk = svcLiveOk(svc.id);
       var rowSt = UNREACH ? "stale" : ((svc.state === "ok" && !liveOk) ? "stale" : (svc.state || "stale"));
-      var targetArea = (svc.id === "storage" || svc.id === "vmware" || svc.id === "monitor" || svc.id === "health") ? svc.id : "health";
+      var targetArea = (svc.id === "storage" || svc.id === "vmware" || svc.id === "monitor" || svc.id === "network" || svc.id === "ad" || svc.id === "health") ? svc.id : "health";
       var areaObj = areaOf(svc.id);
       var rowLabel = (areaObj && areaObj.name ? areaObj.name : svc.name) + ": " + (WORD[rowSt] || WORD.stale);
       var gn = (svc.id === "storage" || svc.id === "vmware" || svc.id === "monitor" || svc.id === "health") ? greyNote(svc.id) : null;
@@ -1657,13 +2282,13 @@
     var matrixCard = h("section", "ancc-lights-card", [
       h("div", "ancc-lights-h", [
         h("h2", "", ["Service × Site status lights"]),
-        h("span", "", ["Hover any light for counts · click to inspect item · " + svcs.length + " services × " + gSites.length + " sites"])
+        h("span", "", ["Hover any light for counts · click to inspect · " + svcs.length + " services × " + gSites.length + " sites"])
       ]),
       h("div", "ancc-lights-grid", gridRows)
     ]);
 
     var items = nowList(null);
-    var condRows = items.slice(0, 11).map(function (i) {
+    var condRows = items.slice(0, 15).map(function (i) {
       var ist = UNREACH ? "stale" : i.sev;
       var ageStr = i.type === "cond" ? dur(NOW() - i.since) : (i.since ? ago(ageS(i.since)).replace(" ago", "") : "never");
       var subStr = [i.site || "", aShort(i.area), i.sub || ""].filter(Boolean).join(" · ");
@@ -1681,22 +2306,25 @@
       condRows.push(h("div", "ancc-cond-row s-" + (quietOk ? "ok" : "stale"), [
         lamp(quietOk ? "ok" : "stale", "ancc-cond-lamp"),
         h("span", "ancc-cr-body", [
-          h("span", "ancc-cr-t", [quietOk ? "Nothing on the wall" : "No current data"]),
+          h("span", "ancc-cr-t", [quietOk ? "Nothing down or warning" : "No current data"]),
           h("span", "ancc-cr-s", [quietOk ? "no wall condition open" : "missing or stale feeds stay grey (never green)"])
         ]),
         h("span", "ancc-cr-age", [""])
       ]));
     }
-    var railCard = h("section", "ancc-lights-rail", [
-      h("div", "ancc-lights-h", [
-        h("h2", "", ["On the wall now"]),
-        h("span", "", ["worst first · click to inspect"])
+    var notUpFallback = h("section", "lmx-notup-card", [
+      h("div", "lmx-notup-hd", [
+        h("div", "lmx-notup-tg", [
+          h("h2", "", [h("span", "lmx-nu-dot" + (UNREACH || overallState() === "stale" ? " is-stale" : ""), null, {"aria-hidden": "true"}), "Not up — worst first"]),
+          h("span", "lmx-nu-sub", ["Full width below Lights dashboard · click any row to inspect"])
+        ])
       ]),
       h("div", "ancc-cond-list", condRows),
-      items.length > 11 ? h("div", "lastk", ["+" + (items.length - 11) + " more, lower ranked"]) : null
-    ]);
+      items.length > 15 ? h("div", "lastk", ["+" + (items.length - 15) + " more, lower ranked"]) : null
+    ], {"aria-label": "Not up worst first list"});
 
-    out.push(h("div", "ancc-lights-body", [matrixCard, railCard]));
+    out.push(h("div", "ancc-lights-body", [matrixCard]));
+    out.push(notUpFallback);
     out.push(h("div", "foot", [
       h("span", "", ["Only wall conditions light the wall. Routine alarms and events never reach it."]),
       h("a", "", ["What the wall watches ›"], {"data-goto": "watch", tabindex: "0"}),
@@ -2066,7 +2694,7 @@
     if (st && !reqView) {
       S.style = STYLES.indexOf(st) >= 0 ? st : fallbackStyle;
       S.area = canonicalArea(reqArea || "overview");
-      S.view = S.area === "monitor" ? "monitor" : S.area === "health" ? "health" : S.area === "vmware" ? "vmware" : S.area === "storage" ? "capacity" : (S.style === "cockpit" ? "cockpit" : "lights");
+      S.view = S.area === "monitor" ? "monitor" : (S.area === "health" || S.area === "network") ? "network" : S.area === "ad" ? "ad" : S.area === "vmware" ? "vmware" : S.area === "storage" ? "capacity" : (S.style === "cockpit" ? "cockpit" : "lights");
     } else {
       var pick = reqView || (!reqArea ? (sget(K_ANCC_VIEW) || dfltView) : "");
       if (pick === "sitemap" || pick === "netmap") {
@@ -2083,14 +2711,14 @@
           if (dfltView === "cockpit") COCKPIT.on = true;
           applyAnccSubView(dfltView);
         }
-      } else if (pick && ANCC_VIEWS.some(function (x) { return x.id === pick; })) {
-        S.view = pick;
-        if (pick === "cockpit") COCKPIT.on = true;
-        applyAnccSubView(pick);
+      } else if (pick && (pick === "health" || ANCC_VIEWS.some(function (x) { return x.id === pick; }))) {
+        S.view = pick === "health" ? "network" : pick;
+        if (S.view === "cockpit") COCKPIT.on = true;
+        applyAnccSubView(S.view);
       } else {
         S.style = STYLES.indexOf(savedStyle) >= 0 ? savedStyle : fallbackStyle;
         S.area = canonicalArea(reqArea || "overview");
-        S.view = S.area === "monitor" ? "monitor" : S.area === "health" ? "health" : (S.style === "cockpit" ? "cockpit" : "lights");
+        S.view = S.area === "monitor" ? "monitor" : (S.area === "health" || S.area === "network") ? "network" : S.area === "ad" ? "ad" : (S.style === "cockpit" ? "cockpit" : "lights");
       }
     }
     var th = QS.get("theme"); if (th === "dark" || th === "light") document.documentElement.setAttribute("data-theme", th);
@@ -2122,7 +2750,7 @@
         LOADED = true;
         frame();
         if (!COCKPIT.secCustom && W && typeof W.cockpit_seconds === "number") COCKPIT.sec = Math.max(5, Math.min(300, W.cockpit_seconds));
-        if (S.area !== "overview" && S.area !== "watch" && !areaOn(S.area)) S.area = "overview";
+        if (S.area !== "overview" && S.area !== "watch" && !servicesArea() && !areaOn(S.area)) S.area = "overview";
         if (QS.get("kiosk") === "1") setKiosk(true, false);
       }
       render();

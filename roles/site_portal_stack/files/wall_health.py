@@ -761,12 +761,15 @@ def _assign_sites(nodes, connections, netmap_opts, site_places, site_map_coords=
         coords[sname] = {"placed": False, "lat": None, "lon": None, "source": "", "kind": "none", "why": why}
 
     unknown_sites = []
+    known_names = sorted(s for s in site_names if s != no_site)
+    known_txt = ", ".join(known_names) if known_names else "(none)"
     if nodes:
         for cf, ov in overrides.items():
             if cf not in site_cf_set:
                 unknown_sites.append(ov["name"])
                 coord_warnings.append(
-                    "portal_site_map_coords names unknown site '%s' (not found among the map's sites)." % ov["name"]
+                    "portal_site_map_coords names unknown site '%s' — site names must match the loc_ group names "
+                    "exactly (the name without the loc_ prefix). Known sites: %s." % (ov["name"], known_txt)
                 )
 
     return node_site, coords, no_site, coord_warnings, unknown_sites
@@ -928,12 +931,14 @@ def build_health_model(swis_snap, swis_meta, ad_run, ad_meta, opts, tracker, now
         {"id": "adjob", "name": "AD Health Report DB", "state": ad_state, "fresh": ad_fresh, "asof": ad_asof,
          "age_s": round(ad_age, 1) if ad_age is not None else None, "late": ad_old_s, "stale": ad_stale_s,
          "why": ad_why or ("no AD report run in report database yet" if ad_state == "never" else "")},
-        {"id": "interfaces", "name": "NPM Interfaces", "state": "ok" if (swis_snap and swis_snap.get("interfaces_read")) else "never",
+        {"id": "interfaces", "name": "NPM Interfaces", "optional": True,
+         "state": "ok" if (swis_snap and swis_snap.get("interfaces_read")) else "never",
          "fresh": if_state, "asof": sw_asof if (swis_snap and swis_snap.get("interfaces_read")) else None,
          "age_s": round(sw_age, 1) if (sw_age is not None and swis_snap and swis_snap.get("interfaces_read")) else None,
          "late": o["late"], "stale": o["stale"],
          "why": not_read.get("interfaces") or (sw_why if not swis_snap else "") or ("" if (swis_snap and swis_snap.get("interfaces_read")) else "SolarWinds interfaces not read")},
-        {"id": "volumes", "name": "Orion Volumes", "state": "ok" if (swis_snap and swis_snap.get("volumes_read")) else "never",
+        {"id": "volumes", "name": "Orion Volumes", "optional": True,
+         "state": "ok" if (swis_snap and swis_snap.get("volumes_read")) else "never",
          "fresh": vol_state, "asof": sw_asof if (swis_snap and swis_snap.get("volumes_read")) else None,
          "age_s": round(sw_age, 1) if (sw_age is not None and swis_snap and swis_snap.get("volumes_read")) else None,
          "late": o["late"], "stale": o["stale"],
@@ -1947,6 +1952,7 @@ def extend_wall(result, health_m):
     # Add health area descriptor (Network & AD health)
     area_feeds = ([k for k in ("sw:health", "ad:db") if k in feeds])
     areas = result.setdefault("areas", [])
+    has_net = False
     for a in areas:
         if a.get("id") == "ad" and ad_live:
             a["on"] = True
@@ -1954,12 +1960,29 @@ def extend_wall(result, health_m):
             a["feeds"] = ["ad:db"]
             a["complete"] = ad.get("fresh") == "ok"
             a["why"] = ad.get("why") or ""
-        elif a.get("id") == "network" and sw_live:
-            a["on"] = True
-            a["built"] = True
-            a["feeds"] = ["sw:health"]
-            a["complete"] = sw.get("fresh") == "ok"
-            a["why"] = sw.get("why") or ""
+        elif a.get("id") == "network":
+            has_net = True
+            if sw_live:
+                a["on"] = True
+                a["built"] = True
+                a["feeds"] = ["sw:health"]
+                a["complete"] = sw.get("fresh") == "ok"
+                a["why"] = sw.get("why") or ""
+
+    if not has_net:
+        areas.append({
+            "id": "network",
+            "name": "Network",
+            "short": "Network",
+            "team": "Network",
+            "on": sw_live,
+            "built": True,
+            "feeds": ["sw:health"] if sw_live else [],
+            "not_on_wall": "",
+            "complete": sw_live and sw.get("fresh") == "ok",
+            "incomplete": [] if sw_live else ["no live SolarWinds feed yet"],
+            "why": sw.get("why") or ("" if sw_live else "Waiting for SolarWinds feed"),
+        })
 
     if not any(a.get("id") == "health" for a in areas):
         areas.append({
@@ -2004,10 +2027,44 @@ def extend_wall(result, health_m):
             "check": c.get("check") or "",
         })
 
+    ad_mx = health_m.get("ad") if isinstance(health_m.get("ad"), dict) else {}
+
+    def _panel_summary(domain):
+        rel = [c for c in (health_m.get("conds") or []) if isinstance(c, dict)
+               and ((c.get("domain") == "ad") if domain == "ad" else (c.get("domain") != "ad"))]
+        crit = sum(1 for c in rel if not c.get("last_known") and c.get("sev") == "crit")
+        warn = sum(1 for c in rel if not c.get("last_known") and c.get("sev") == "warn")
+        rk = {"crit": 0, "warn": 1}
+        cur = sorted([c for c in rel if not c.get("last_known")],
+                     key=lambda c: (rk.get(c.get("sev"), 2), c.get("start") or 0))
+        w = cur[0] if cur else (rel[0] if rel else None)
+        worst = None
+        if w:
+            worst = {
+                "obj": w.get("obj") or "",
+                "ip": w.get("ip") or "",
+                "title": w.get("title") or "",
+                "detail": w.get("detail") or "",
+                "start": w.get("start"),
+                "sev": w.get("sev") or "warn",
+            }
+        return {"crit": crit, "warn": warn, "worst": worst}
+
     result["health"] = {
         "state": health_m.get("state") or "stale",
         "counts": health_m.get("counts") or {},
         "kpis": health_m.get("kpis") or [],
         "feeds": health_m.get("feeds") or [],
+        "links": dict(health_m.get("links") or {}),
+        "ad_summary": {
+            "read": bool(ad_mx.get("read")),
+            "dcs": len(ad_mx.get("dcs") or []),
+            "ok_pairs": int(ad_mx.get("ok_pairs") or 0),
+            "total_pairs": int(ad_mx.get("total_pairs") or 0),
+            "failing": int(ad_mx.get("failing") or 0),
+            "max_lag_min": ad_mx.get("max_lag_min"),
+        },
+        "net_panel": _panel_summary("net"),
+        "ad_panel": _panel_summary("ad"),
     }
     return result

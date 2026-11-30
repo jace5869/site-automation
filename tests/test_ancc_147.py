@@ -1,0 +1,1244 @@
+#!/usr/bin/env python3
+"""ANCC 1.147.0 tests: Services view, Lights priority matrix, Ops monitor fold/drawer, source & priority rules."""
+import glob
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+FILES = os.path.join(ROOT, "roles", "site_portal_stack", "files")
+sys.path.insert(0, os.path.join(ROOT, "plugins", "filter"))
+sys.path.insert(0, os.path.join(ROOT, "plugins", "module_utils"))
+sys.path.insert(0, FILES)
+sys.path.insert(0, os.path.join(ROOT, "tests", "wall"))
+sys.path.insert(0, os.path.join(ROOT, "tests", "netapp"))
+
+import wall_model as wm  # noqa: E402
+import demo  # noqa: E402
+
+
+NOW = 1764500000
+GUID_GRP = "MAPS-a1b2c3d4-1111-2222-3333-444455556666"
+
+
+def _find_browser():
+    for name in ("google-chrome", "chromium", "chromium-browser"):
+        p = shutil.which(name)
+        if p:
+            return p
+    for pat in (
+        os.path.expanduser("~/.cache/ms-playwright/chromium_headless_shell-*/chrome-headless-shell-linux*/chrome-headless-shell"),
+        os.path.expanduser("~/.cache/ms-playwright/chromium-*/chrome-linux*/chrome"),
+    ):
+        hits = sorted(glob.glob(pat))
+        if hits and os.access(hits[0], os.X_OK):
+            return hits[0]
+    return ""
+
+
+def _sample_fleet(now=NOW, stale=False, extra_props=False):
+    asof = (now - 1200) if stale else (now - 20)
+    groups = [
+        ["svc_Directory", "g", None, {"down": 1, "warn": 0, "up": 2}],
+        ["svc_Messaging", "g", None, {"down": 0, "warn": 1, "up": 2}],
+        ["svc_Database", "g", None, {"down": 0, "warn": 0, "up": 3}],
+        ["svc_Backup", "g", None, {"down": 0, "warn": 0, "up": 2}],
+        ["loc_SITEA", "g", None, {"down": 1, "warn": 1, "up": 5}],
+        ["loc_SITEB", "g", None, {"down": 0, "warn": 0, "up": 3}],
+        ["os_Linux", "g", None, {"down": 1, "warn": 0, "up": 4}],
+        [GUID_GRP, "g", None, {"down": 0, "warn": 0, "up": 2}],
+        ["net_Switches", "g", None, {"down": 0, "warn": 0, "up": 1}],
+    ]
+    rows = [
+        [0, "SITEA-DC01", "192.0.2.10", "d", None, 100, now - 600, True, "Unreachable", "", 0, -1, "c", "n:1", [], asof, "ICMP timeout", 0, "down", now + 60],
+        [0, "SITEA-DC02", "192.0.2.11", "u", 4, 0, now - 7200, True, "Up", "", 0, -1, "", "n:2", [], asof, "Up", 0, "up", now + 60],
+        [0, "SITEB-DC01", "192.0.2.21", "u", 9, 0, now - 7200, True, "Up", "", 0, -1, "", "n:3", [], asof, "Up", 0, "up", now + 60],
+        [1, "SITEA-EX01", "192.0.2.12", "w", 180, 20, now - 300, True, "Packet loss 20%", "", 0, -1, "", "n:4", [], asof, "20% loss", 0, "warn", now + 60],
+        [1, "SITEA-EX02", "192.0.2.13", "u", 6, 0, now - 7200, True, "Up", "", 0, -1, "", "n:5", [], asof, "Up", 0, "up", now + 60],
+        [1, "SITEB-EX01", "192.0.2.22", "u", 7, 0, now - 7200, True, "Up", "", 0, -1, "", "n:6", [], asof, "Up", 0, "up", now + 60],
+        [2, "SITEA-DB01", "192.0.2.14", "u", 3, 0, now - 7200, True, "Up", "", 0, -1, "", "n:7", [], asof, "Up", 0, "up", now + 60],
+        [2, "SITEB-DB01", "192.0.2.23", "u", 8, 0, now - 7200, True, "Up", "", 0, -1, "", "n:8", [], asof, "Up", 0, "up", now + 60],
+        [2, "ORPHAN-DB02", "192.0.2.31", "u", 5, 0, now - 7200, True, "Up", "", 0, -1, "", "n:9", [], asof, "Up", 0, "up", now + 60],
+        [3, "SITEA-BK01", "192.0.2.15", "u", 4, 0, now - 7200, True, "Up", "", 0, -1, "", "n:10", [], asof, "Up", 0, "up", now + 60],
+        [3, "SITEA-BK02", "192.0.2.16", "u", 4, 0, now - 7200, True, "Up", "", 0, -1, "", "n:11", [], asof, "Up", 0, "up", now + 60],
+        [6, "UNMAPPED-SRV01", "192.0.2.41", "u", 5, 0, now - 7200, True, "Up", "", 0, -1, "", "n:12", [], asof, "Up", 0, "up", now + 60],
+        [8, "NET-SW01", "192.0.2.51", "u", 2, 0, now - 7200, True, "Up", "", 0, -1, "", "n:13", [], asof, "Up", 1, "up", now + 60],
+    ]
+    gnames = [g[0] for g in groups]
+    gi = {nm: idx for idx, nm in enumerate(gnames)}
+    raw_map = {
+        "n:1": ["svc_Directory", "loc_SITEA", "os_Linux", GUID_GRP],
+        "n:2": ["svc_Directory", "loc_SITEA", "os_Linux"],
+        "n:3": ["svc_Directory", "loc_SITEB", "os_Linux"],
+        "n:4": ["svc_Messaging", "loc_SITEA"],
+        "n:5": ["svc_Messaging", "loc_SITEA"],
+        "n:6": ["svc_Messaging", "loc_SITEB"],
+        "n:7": ["svc_Database", "loc_SITEA", "os_Linux"],
+        "n:8": ["svc_Database", "loc_SITEB", "os_Linux"],
+        "n:9": ["svc_Database"],
+        "n:10": ["svc_Backup", "loc_SITEA"],
+        "n:11": ["svc_Backup", "loc_SITEA"],
+        "n:12": ["os_Linux", GUID_GRP],
+        "n:13": [GUID_GRP, "loc_SITEA", "net_Switches"],
+    }
+    by_node = {k: [gi[nm] for nm in v] for k, v in raw_map.items()}
+    fleet = {
+        "v": 2,
+        "boot": 1,
+        "seq": 2,
+        "now": now,
+        "zone": "UTC",
+        "enclave": "SITEA",
+        "title": "ANCC",
+        "seconds": 60,
+        "group_by": "groups",
+        "groups": groups,
+        "hosts": ["esx01.corp.example.mil"],
+        "models": ["PowerEdge R750", "Catalyst 9300"],
+        "vcs": [],
+        "vmw": {},
+        "nodes": rows,
+        "cmp": {},
+        "incomplete": [] if not stale else ["SolarWinds age 20m"],
+        "notes": [],
+        "feed": {"ok": not stale, "asof": asof, "state": "ok", "why": "20m old" if stale else "", "name": "SolarWinds"},
+        "all_groups": {"names": gnames, "by_node": by_node},
+    }
+    if extra_props:
+        fleet["node_props"] = {
+            "n:1": {"service": "CoreAuth", "site": "SITEA"},
+            "n:4": {"service": "Mail", "site": "SITEB"},
+            "n:12": {"service": "", "site": ""},
+        }
+    return fleet
+
+
+class _SampleSwisReader:
+    """Fake wall_fleet.Reader backed by _sample_fleet groups and nodes for HTTP + Chromium E2E tests."""
+
+    def __init__(self, age_s=20, state="ok", empty=False):
+        self.age_s = age_s
+        self.state = state
+        self.empty = empty
+        self.viewed_count = 0
+
+    def viewed(self):
+        self.viewed_count += 1
+
+    def snapshot(self):
+        now = time.time()
+        at = now - self.age_s
+        sync = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(at - 10))
+        if self.empty or self.state != "ok":
+            return {"state": self.state, "why": "offline" if self.state != "ok" else "", "at": at if self.state == "ok" else None,
+                    "tried": now, "fail_since": None, "next_try": now + 60, "nodes": [], "cut": False, "notes": [],
+                    "groups": {"list": [], "members": {}}, "groups_at": at, "groups_why": "", "reads": 1}
+        fleet = _sample_fleet(now=now, stale=self.age_s >= 600)
+        nodes = []
+        status_map = {"d": 2, "w": 3, "u": 1, "m": 9}
+        desc_map = {
+            "d": "Node status is Down.",
+            "w": "Node status is Warning.",
+            "u": "Node status is Up.",
+            "m": "Node is Unmanaged.",
+        }
+        for idx, r in enumerate(fleet["nodes"], start=1):
+            nid = 3000 + idx
+            model = fleet["models"][r[17]] if r[17] < len(fleet["models"]) else "PowerEdge R750"
+            vendor = "Cisco" if "Catalyst" in model else "Dell Inc."
+            st_code = status_map.get(r[3], 1)
+            nodes.append({
+                "NodeID": nid,
+                "Caption": r[1],
+                "DNS": str(r[1]).lower() + ".corp.example.mil",
+                "IPAddress": r[2],
+                "Status": st_code,
+                "StatusDescription": desc_map.get(r[3], "Node status is Up."),
+                "Vendor": vendor,
+                "MachineType": model,
+                "ResponseTime": r[4] if r[4] is not None else -1,
+                "PercentLoss": r[5] or 0,
+                "UnManaged": r[3] == "m",
+                "LastSync": sync,
+                "_read_at": at,
+            })
+        gnames = fleet["all_groups"]["names"]
+        by_node_idx = fleet["all_groups"]["by_node"]
+        glist = [[100 + gi, nm, 1] for gi, nm in enumerate(gnames)]
+        members = {}
+        for idx, r in enumerate(fleet["nodes"], start=1):
+            nid_str = str(3000 + idx)
+            cids = [100 + gi for gi in by_node_idx.get(r[13], [])]
+            if cids:
+                members[nid_str] = cids
+        return {
+            "state": "ok",
+            "why": "",
+            "at": at,
+            "tried": at,
+            "fail_since": None,
+            "next_try": at + 60,
+            "nodes": nodes,
+            "cut": False,
+            "notes": [],
+            "groups": {"list": glist, "members": members, "cut": False},
+            "groups_at": at,
+            "groups_why": "",
+            "reads": 1,
+        }
+
+
+class Ancc147UnitTests(unittest.TestCase):
+    def test_source_rules_and_priority_defaults(self):
+        fleet = _sample_fleet()
+        opts = {
+            "service_from": "group:svc_*",
+            "site_from": "group:loc_*",
+            "service_priority": {"Directory": 1, "svc_Messaging": 2},
+            "tile_shape": "hex",
+        }
+        board = wm.build_services_board(fleet, opts, NOW, enclave="SITEA", title="ANCC", zone="UTC")
+        self.assertEqual(board["tile_shape"], "hex")
+        self.assertEqual(board["warnings"], [])
+
+        svc_names = [s["name"] for s in board["services"]]
+        self.assertIn("Directory", svc_names)
+        self.assertIn("Messaging", svc_names)
+        self.assertIn("Database", svc_names)
+        self.assertIn("Service Unknown", svc_names)
+        self.assertFalse(any("os_" in n.lower() for n in svc_names))
+        self.assertFalse(any("maps-" in n.lower() for n in svc_names))
+
+        # Worst-first sort: Directory (1 down) -> Messaging (1 warn) -> healthy -> Service Unknown
+        self.assertEqual(svc_names[0], "Directory")
+        self.assertEqual(svc_names[1], "Messaging")
+        self.assertEqual(svc_names[-1], "Service Unknown")
+
+        # Network equipment collapsed bucket captures net_Switches switch not in svc_*
+        self.assertEqual(board["network"]["counts"]["total"], 1)
+        self.assertEqual(board["network"]["nodes"][0]["name"], "NET-SW01")
+
+        # Priority assignment (unset -> 3; Service Unknown -> 0)
+        by_name = {s["name"]: s for s in board["services"]}
+        self.assertEqual(by_name["Directory"]["pri"], 1)
+        self.assertEqual(by_name["Messaging"]["pri"], 2)
+        self.assertEqual(by_name["Database"]["pri"], 3)
+        self.assertEqual(by_name["Service Unknown"]["pri"], 0)
+
+        # Lights matrix mode: ONLY svc_* services and loc_* sites (no Service Unknown, no networking, no org groups)
+        res = {"feeds": {"sw:fleet": {"ok": True, "asof": NOW - 20}}, "conds": [], "areas": [], "sites": []}
+        lg = wm.build_lights_grid(res, fleet, None, opts, NOW)
+        self.assertEqual(lg["mode"], "matrix")
+        self.assertEqual([s["code"] for s in lg["sites"]], ["SITEA", "SITEB", "??"])
+        self.assertEqual([r["name"] for r in lg["services"]], ["Directory", "Messaging", "Backup", "Database"])
+        self.assertNotIn("Service Unknown", [r["name"] for r in lg["services"]])
+        self.assertNotIn("Switches", [r["name"] for r in lg["services"]])
+
+    def test_item1_3_lights_excludes_org_and_network_groups(self):
+        fleet = _sample_fleet()
+        # Add a SolarWinds organisation group with its own node
+        fleet["groups"].append(["Org_Finance", "g", None, {"down": 0, "warn": 0, "up": 1}])
+        fleet["all_groups"]["names"].append("Org_Finance")
+        org_idx = len(fleet["all_groups"]["names"]) - 1
+        fleet["nodes"].append([org_idx, "FIN-ORG01", "192.0.2.77", "u", 3, 0, NOW - 3600, True, "Up", "", 0, -1, "", "n:99", [], NOW - 20, "Up", 0, "up", NOW + 60])
+        fleet["all_groups"]["by_node"]["n:99"] = [org_idx, fleet["all_groups"]["names"].index("loc_SITEA")]
+        res = {"feeds": {"sw:fleet": {"ok": True, "asof": NOW - 20}}, "conds": [], "areas": [], "sites": []}
+        lg = wm.build_lights_grid(res, fleet, None, {"service_from": "group:svc_*", "site_from": "group:loc_*"}, NOW)
+        svc_names = [r["name"] for r in lg["services"]]
+        self.assertEqual(sorted(svc_names), ["Backup", "Database", "Directory", "Messaging"])
+        self.assertNotIn("Org_Finance", svc_names)
+        self.assertNotIn("Service Unknown", svc_names)
+        # Ensure NET-SW01 and FIN-ORG01 are not in any Lights cell
+        all_cell_nodes = [
+            nd["name"]
+            for r in lg["services"]
+            for c in r["cells"].values() if c
+            for nd in c["nodes"]
+        ]
+        self.assertNotIn("NET-SW01", all_cell_nodes)
+        self.assertNotIn("FIN-ORG01", all_cell_nodes)
+
+    def test_item4_npm_interfaces_not_read_is_not_critical(self):
+        import wall_health as wh
+        swis_snap = {
+            "nodes": [
+                {"id": 1, "name": "SITEA-RTR01", "ip": "192.0.2.1", "status_code": 1, "status_text": "Up",
+                 "unmanaged": False, "last_sync": NOW - 15, "resp": 5, "loss": 0, "location": "SITEA"},
+            ],
+            "connections": [],
+            "volumes": [],
+            "volumes_read": False,
+            "interfaces": [],
+            "interfaces_read": False,
+            "groups": {},
+            "not_read": {
+                "interfaces": "Orion.NPM.Interfaces not read: SolarWinds could not run this query (HTTP 400)",
+                "volumes": "Orion.Volumes not read: HTTP 400",
+            },
+            "cut": False,
+        }
+        swis_meta = {"state": "ok", "asof": NOW - 15, "why": ""}
+        ad_run = {"read_at": NOW - 60, "dcs": [{"dc": "SITEA-DC01", "site": "SITEA", "read": True, "repl_read": True, "status": "ok"}], "links": []}
+        ad_meta = {"state": "ok", "asof": NOW - 60, "why": ""}
+        tracker = wh.HealthTracker()
+        hm = wh.build_health_model(swis_snap, swis_meta, ad_run, ad_meta, wh.health_opts({}), tracker, NOW)
+        self.assertEqual(hm["counts"]["crit"], 0)
+        self.assertEqual(hm["counts"]["warn"], 0)
+        self.assertEqual(hm["state"], "ok")
+        by_id = {f["id"]: f for f in hm["feeds"]}
+        self.assertTrue(by_id["interfaces"].get("optional"))
+        self.assertEqual(by_id["interfaces"]["fresh"], "not_read")
+        self.assertIn("HTTP 400", by_id["interfaces"]["why"])
+        # Also verify extend_wall does not add a critical condition for unread optional interfaces
+        wall_res = {"feeds": {}, "areas": [], "conds": []}
+        wh.extend_wall(wall_res, hm)
+        self.assertEqual([c for c in wall_res["conds"] if c.get("sev") == "crit"], [])
+
+    def test_item6_esxi_expand_button_nowrap_css(self):
+        css_path = os.path.join(FILES, "static", "esxi-page.css")
+        with open(css_path, encoding="utf-8") as fh:
+            css = fh.read()
+        self.assertIn(".btn.nap-x{", css)
+        self.assertIn("white-space:nowrap", css)
+        self.assertIn("min-width:78px", css)
+        self.assertIn(".ex-subtbl-wrap", css)
+
+    def test_item9_site_map_coord_warning_mentions_loc_prefix_and_known_sites(self):
+        import wall_health as wh
+        nodes = [
+            {"id": 1, "name": "SITEA-SW01", "location": "SITEA"},
+            {"id": 2, "name": "SITEB-SW01", "location": "SITEB"},
+        ]
+        _, _, _, warns, unknown = wh._assign_sites(
+            nodes, [], {"site_by": "location"}, {},
+            site_map_coords={"NO_SUCH_SITE": [48.1, 11.5]},
+        )
+        self.assertEqual(unknown, ["NO_SUCH_SITE"])
+        self.assertEqual(len(warns), 1)
+        self.assertIn("loc_", warns[0])
+        self.assertIn("SITEA", warns[0])
+        self.assertIn("SITEB", warns[0])
+
+    def test_property_rules_and_coded_errors(self):
+        fleet = _sample_fleet(extra_props=True)
+        opts = {"service_from": "property:ServiceTier", "site_from": "property:SiteCode"}
+        board = wm.build_services_board(fleet, opts, NOW)
+        names = [s["name"] for s in board["services"]]
+        self.assertIn("CoreAuth", names)
+        self.assertIn("Mail", names)
+        self.assertIn("Service Unknown", names)
+
+        # Invalid source rule -> SA-ANCC-03 warning + safe fallback
+        bad_src = wm.build_services_board(_sample_fleet(), {"service_from": "bogus:rule"}, NOW)
+        codes = [w["code"] for w in bad_src["warnings"]]
+        self.assertIn("SA-ANCC-03", codes)
+        self.assertTrue(any("docs/SITE_PORTAL.md#sa-ancc-03" in w["doc"] for w in bad_src["warnings"]))
+
+        # Invalid service priority -> SA-ANCC-04 warning
+        bad_pri = wm.build_services_board(_sample_fleet(), {"service_priority": {"Directory": 9}}, NOW)
+        self.assertIn("SA-ANCC-04", [w["code"] for w in bad_pri["warnings"]])
+
+    def test_stale_suppresses_green(self):
+        fleet = _sample_fleet(stale=True)
+        res = {"feeds": {"sw:fleet": {"ok": False, "asof": NOW - 1200}}, "conds": [], "areas": [], "sites": []}
+        lg = wm.build_lights_grid(res, fleet, None, {}, NOW)
+        self.assertTrue(lg["feed"]["stale"])
+        self.assertEqual(lg["stats"]["up"], 0)
+        for row in lg["services"]:
+            for cell in row["cells"].values():
+                if cell is not None:
+                    self.assertNotEqual(cell["status"], "up")
+
+    def test_vm_exclude_ignores_esxi_and_vcenter_keeps_guests(self):
+        import wall_fleet as wf
+
+        sync = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(NOW - 30))
+        snap = {
+            "state": "ok",
+            "why": "",
+            "at": NOW - 20,
+            "nodes": [
+                {
+                    "NodeID": 101,
+                    "Caption": "SITEA-ESX01.corp.example.mil",
+                    "DNS": "sitea-esx01.corp.example.mil",
+                    "IPAddress": "192.0.2.101",
+                    "Status": 1,
+                    "StatusDescription": "Node status is Up.",
+                    "Vendor": "VMware Inc.",
+                    "MachineType": "VMware ESXi 8.0",
+                    "ResponseTime": 3,
+                    "PercentLoss": 0,
+                    "UnManaged": False,
+                    "LastSync": sync,
+                    "_read_at": NOW - 20,
+                },
+                {
+                    "NodeID": 102,
+                    "Caption": "SITEA-VCSA01.corp.example.mil",
+                    "DNS": "sitea-vcsa01.corp.example.mil",
+                    "IPAddress": "192.0.2.102",
+                    "Status": 1,
+                    "StatusDescription": "Node status is Up.",
+                    "Vendor": "VMware Inc.",
+                    "MachineType": "VMware vCenter Server Appliance",
+                    "ResponseTime": 4,
+                    "PercentLoss": 0,
+                    "UnManaged": False,
+                    "LastSync": sync,
+                    "_read_at": NOW - 20,
+                },
+                {
+                    "NodeID": 103,
+                    "Caption": "SITEA-MGMT01",
+                    "DNS": "sitea-vcenter02.corp.example.mil",
+                    "IPAddress": "192.0.2.103",
+                    "Status": 1,
+                    "StatusDescription": "Node status is Up.",
+                    "Vendor": "VMware, Inc.",
+                    "MachineType": "Linux",
+                    "ResponseTime": 4,
+                    "PercentLoss": 0,
+                    "UnManaged": False,
+                    "LastSync": sync,
+                    "_read_at": NOW - 20,
+                },
+                {
+                    "NodeID": 104,
+                    "Caption": "SITEA-APP01",
+                    "DNS": "sitea-app01.corp.example.mil",
+                    "IPAddress": "192.0.2.104",
+                    "Status": 1,
+                    "StatusDescription": "Node status is Up.",
+                    "Vendor": "VMware, Inc.",
+                    "MachineType": "VMware Virtual Platform",
+                    "ResponseTime": 5,
+                    "PercentLoss": 0,
+                    "UnManaged": False,
+                    "LastSync": sync,
+                    "_read_at": NOW - 20,
+                },
+            ],
+            "cut": False,
+            "notes": [],
+            "groups": {"list": [], "members": {}, "cut": False},
+            "groups_at": NOW - 20,
+            "groups_why": "",
+        }
+        view = {
+            "sources": {
+                "vc01.corp.example.mil": {
+                    "kind": "vcenter",
+                    "name": "vc01.corp.example.mil",
+                    "state": "ok",
+                    "at": NOW - 15,
+                    "snap": {
+                        "vms": [
+                            {
+                                "name": "SITEA-OTHER01",
+                                "guest": "sitea-other01.corp.example.mil",
+                                "ip": ["192.0.2.200"],
+                                "power": "poweredOn",
+                                "host": "sitea-esx01.corp.example.mil",
+                            }
+                        ]
+                    },
+                }
+            }
+        }
+        opts, bad = wf.opts_of({})
+        self.assertEqual(bad, [])
+        self.assertEqual(opts["vm_exclude"], ["*ESX*", "*ESXi*", "*vCenter*", "*VCSA*", "*vSphere*"])
+        fm = wf.model(snap, view, opts, NOW)
+        self.assertTrue(fm["cmp"]["vc_read"])
+        self.assertEqual(fm["cmp"]["not_in_vc"], 1)
+        self.assertEqual(fm["cmp"]["not_in_vc_names"], ["SITEA-APP01"])
+        flagged = [r[1] for r in fm["nodes"] if "n" in r[12]]
+        self.assertEqual(flagged, ["SITEA-APP01"])
+        self.assertIn("*ESX*", fm["cmp"]["vm_exclude"])
+
+    def test_vcenter_and_esxi_not_drawn_or_counted_as_vm_tiles(self):
+        import wall_fleet as wf
+
+        sync = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(NOW - 30))
+        snap = {
+            "state": "ok",
+            "why": "",
+            "at": NOW - 20,
+            "nodes": [
+                {
+                    "NodeID": 201,
+                    "Caption": "SITEA-ESX01.corp.example.mil",
+                    "DNS": "sitea-esx01.corp.example.mil",
+                    "IPAddress": "192.0.2.201",
+                    "Status": 1,
+                    "StatusDescription": "Node status is Up.",
+                    "Vendor": "VMware Inc.",
+                    "MachineType": "VMware ESXi 8.0",
+                    "ResponseTime": 2,
+                    "PercentLoss": 0,
+                    "UnManaged": False,
+                    "LastSync": sync,
+                    "_read_at": NOW - 20,
+                },
+                {
+                    "NodeID": 202,
+                    "Caption": "SITEA-VCSA01.corp.example.mil",
+                    "DNS": "sitea-vcsa01.corp.example.mil",
+                    "IPAddress": "192.0.2.202",
+                    "Status": 2,
+                    "StatusDescription": "Node status is Down.",
+                    "Vendor": "VMware Inc.",
+                    "MachineType": "VMware vCenter Server Appliance",
+                    "ResponseTime": -1,
+                    "PercentLoss": 100,
+                    "UnManaged": False,
+                    "LastSync": sync,
+                    "_read_at": NOW - 20,
+                },
+                {
+                    "NodeID": 203,
+                    "Caption": "SITEA-GUEST01.corp.example.mil",
+                    "DNS": "sitea-guest01.corp.example.mil",
+                    "IPAddress": "192.0.2.203",
+                    "Status": 1,
+                    "StatusDescription": "Node status is Up.",
+                    "Vendor": "VMware, Inc.",
+                    "MachineType": "VMware Virtual Platform",
+                    "ResponseTime": 4,
+                    "PercentLoss": 0,
+                    "UnManaged": False,
+                    "LastSync": sync,
+                    "_read_at": NOW - 20,
+                },
+                {
+                    "NodeID": 204,
+                    "Caption": "SITEA-APP02",
+                    "DNS": "sitea-app02.corp.example.mil",
+                    "IPAddress": "192.0.2.204",
+                    "Status": 1,
+                    "StatusDescription": "Node status is Up.",
+                    "Vendor": "VMware, Inc.",
+                    "MachineType": "VMware Virtual Platform",
+                    "ResponseTime": 5,
+                    "PercentLoss": 0,
+                    "UnManaged": False,
+                    "LastSync": sync,
+                    "_read_at": NOW - 20,
+                },
+            ],
+            "cut": False,
+            "notes": [],
+            "groups": {
+                "list": [
+                    [10, "svc_Core", 1],
+                    [20, "loc_SITEA", 1],
+                ],
+                "members": {
+                    "201": [10, 20],
+                    "202": [10, 20],
+                    "203": [10, 20],
+                    "204": [10, 20],
+                },
+                "cut": False,
+            },
+            "groups_at": NOW - 20,
+            "groups_why": "",
+        }
+        view = {
+            "sources": {
+                "vc01.corp.example.mil": {
+                    "kind": "vcenter",
+                    "name": "vc01.corp.example.mil",
+                    "state": "ok",
+                    "at": NOW - 15,
+                    "snap": {
+                        "vms": [
+                            {
+                                "id": "vm-vcsa",
+                                "name": "SITEA-VCSA01.corp.example.mil",
+                                "guest": "sitea-vcsa01.corp.example.mil",
+                                "ip": ["192.0.2.202"],
+                                "power": "poweredOff",
+                                "template": False,
+                                "host": "sitea-esx01.corp.example.mil",
+                            },
+                            {
+                                "id": "vm-vcsa-unmon",
+                                "name": "SITEA-VCENTER02.corp.example.mil",
+                                "guest": "sitea-vcenter02.corp.example.mil",
+                                "ip": ["192.0.2.209"],
+                                "power": "poweredOn",
+                                "heartbeat": "green",
+                                "template": False,
+                                "host": "sitea-esx01.corp.example.mil",
+                            },
+                            {
+                                "id": "vm-guest01",
+                                "name": "SITEA-GUEST01.corp.example.mil",
+                                "guest": "sitea-guest01.corp.example.mil",
+                                "ip": ["192.0.2.203"],
+                                "power": "poweredOn",
+                                "heartbeat": "green",
+                                "template": False,
+                                "host": "sitea-esx01.corp.example.mil",
+                            },
+                            {
+                                "id": "vm-only01",
+                                "name": "SITEA-VCONLY01",
+                                "guest": "sitea-vconly01.corp.example.mil",
+                                "ip": ["192.0.2.210"],
+                                "power": "poweredOn",
+                                "heartbeat": "green",
+                                "template": False,
+                                "host": "sitea-esx01.corp.example.mil",
+                            },
+                        ]
+                    },
+                }
+            }
+        }
+        opts, bad = wf.opts_of({})
+        self.assertEqual(bad, [])
+        fm = wf.model(snap, view, opts, NOW)
+        by_name = {r[1]: r for r in fm["nodes"]}
+
+        # Only normal VMware guests are counted in VM comparison metrics
+        self.assertEqual(fm["cmp"]["matched"], 1)
+        self.assertEqual(fm["cmp"]["not_in_vc"], 1)
+        self.assertEqual(fm["cmp"]["not_in_vc_names"], ["SITEA-APP02"])
+        self.assertEqual(fm["cmp"]["vc_only"], 1)
+        self.assertEqual(fm["cmp"]["ambiguous"], 0)
+
+        # Unmonitored vCenter appliance is never emitted as a grey "vCenter only" VM tile
+        vc_only_names = [r[1] for r in fm["nodes"] if "v" in r[12]]
+        self.assertEqual(vc_only_names, ["SITEA-VCONLY01"])
+
+        # ESXi host: not matched as VM, keeps own model label and SolarWinds up verdict
+        esx = by_name["SITEA-ESX01.corp.example.mil"]
+        self.assertEqual(esx[9], "")
+        self.assertEqual(esx[12], "")
+        self.assertEqual(esx[18], "up")
+        self.assertIn("ESXi", fm["models"][esx[17]])
+
+        # vCenter node: not matched as VM, NOT overridden to grey powered-off ("p"/"off"), stays down with own model label
+        vcsa = by_name["SITEA-VCSA01.corp.example.mil"]
+        self.assertEqual(vcsa[9], "")
+        self.assertEqual(vcsa[12], "")
+        self.assertEqual(vcsa[3], wf.DOWN)
+        self.assertEqual(vcsa[18], "down")
+        self.assertIn("vCenter", fm["models"][vcsa[17]])
+
+        # Normal VMware guest: still matched as a VM tile
+        guest = by_name["SITEA-GUEST01.corp.example.mil"]
+        self.assertEqual(guest[9], "1")
+        self.assertEqual(guest[18], "up")
+
+        # Services board (feeds wall-services.js tiles): ESXi & vCenter have vm="" (no VM glyph), guest keeps vm text
+        board = wm.build_services_board(fm, {"service_from": "group:svc_*", "site_from": "group:loc_*"}, NOW)
+        svc_nodes = {n["name"]: n for s in board["services"] for n in s["nodes"]}
+        self.assertEqual(svc_nodes["SITEA-ESX01.corp.example.mil"]["vm"], "")
+        self.assertEqual(svc_nodes["SITEA-ESX01.corp.example.mil"]["status"], "up")
+        self.assertIn("ESXi", svc_nodes["SITEA-ESX01.corp.example.mil"]["model"])
+        self.assertEqual(svc_nodes["SITEA-VCSA01.corp.example.mil"]["vm"], "")
+        self.assertEqual(svc_nodes["SITEA-VCSA01.corp.example.mil"]["status"], "down")
+        self.assertIn("vCenter", svc_nodes["SITEA-VCSA01.corp.example.mil"]["model"])
+        self.assertTrue(svc_nodes["SITEA-GUEST01.corp.example.mil"]["vm"])
+        self.assertEqual(svc_nodes["SITEA-GUEST01.corp.example.mil"]["status"], "up")
+
+    def test_codex1_lights_expired_membership_not_green(self):
+        import wall_fleet as wf
+        snap = _SampleSwisReader(age_s=20).snapshot()
+        snap["groups_at"] = NOW - 4800  # membership expired (> 900s + 120s) while node polls are fresh
+        opts = wf.opts_of({})[0]
+        fm = wf.model(snap, None, opts, NOW)
+        lg = wm.build_lights_grid({}, fm, None, {}, NOW)
+        self.assertTrue(lg["feed"]["stale"])
+        self.assertTrue(lg["feed"]["mem_stale"])
+        self.assertEqual(lg["stats"]["up"], 0)
+        for row in lg["services"]:
+            for cell in row["cells"].values():
+                if cell is not None:
+                    self.assertNotEqual(cell["status"], "up")
+
+        # Also check node-level freshness: an expired individual node deadline is marked stale, never green
+        snap_ok = _SampleSwisReader(age_s=20).snapshot()
+        fm_ok = wf.model(snap_ok, None, opts, NOW)
+        for idx, r in enumerate(fm_ok["nodes"]):
+            if r[1] == "SITEA-DB01":
+                r[19] = NOW - 5
+                break
+        cl = wm.classify_fleet_nodes(fm_ok, {}, NOW)
+        db01 = next(n for n in cl["nodes"] if n["name"] == "SITEA-DB01")
+        self.assertEqual(db01["status"], "stale")
+
+    def test_codex2_blank_service_and_site_property_matches_nothing(self):
+        import wall_fleet as wf
+        snap = _SampleSwisReader(age_s=20).snapshot()
+        opts_wf = wf.opts_of({"group_by": "custom:Service", "service_from": "property:Service", "site_from": "property:Site"})[0]
+        fm = wf.model(snap, None, opts_wf, NOW)
+        opts_wm = {"service_from": "property:Service", "site_from": "property:Site"}
+        board = wm.build_services_board(fm, opts_wm, NOW)
+        svc_names = [s["name"] for s in board["services"]]
+        self.assertEqual(svc_names, ["Service Unknown"], svc_names)
+        self.assertNotIn("loc_SITEA", svc_names)
+        self.assertNotIn("svc_Directory", svc_names)
+        self.assertTrue(all(n["site"] == "??" for n in board["services"][0]["nodes"]))
+        lg = wm.build_lights_grid({}, fm, None, opts_wm, NOW)
+        self.assertEqual(lg["services"], [])
+
+        # Partial custom properties: blank node must still match NO service and NO site (not loc_SITEA)
+        fleet_partial = _sample_fleet(extra_props=True)
+        fleet_partial["group_by"] = "custom:ServiceTier"
+        board2 = wm.build_services_board(fleet_partial, {"service_from": "property:ServiceTier", "site_from": "property:SiteCode"}, NOW)
+        names2 = [s["name"] for s in board2["services"]]
+        self.assertNotIn("loc_SITEA", names2)
+        self.assertNotIn("os_Linux", names2)
+        unk_nodes = {n["name"]: n for s in board2["services"] if s["id"] == "unknown" for n in s["nodes"]}
+        self.assertIn("UNMAPPED-SRV01", unk_nodes)
+        self.assertEqual(unk_nodes["UNMAPPED-SRV01"]["site"], "??")
+
+    def test_codex3_warning_freshness_rule(self):
+        import wall_fleet as wf
+        opts = wf.opts_of({})[0]
+        # 1. Fresh Warning with valid LastSync and StatusDescription reaches Lights as warn
+        snap = _SampleSwisReader(age_s=20).snapshot()
+        fm = wf.model(snap, None, opts, NOW)
+        lg = wm.build_lights_grid({}, fm, None, {}, NOW)
+        self.assertEqual(lg["stats"]["warn"], 1)
+        msg_row = next(r for r in lg["services"] if r["name"] == "Messaging")
+        self.assertEqual(msg_row["cells"]["SITEA"]["status"], "warn")
+
+        # 2. Stale LastSync on the Warning node -> must be stale, NOT warn
+        snap_old_poll = _SampleSwisReader(age_s=20).snapshot()
+        for r in snap_old_poll["nodes"]:
+            if r["Caption"] == "SITEA-EX01":
+                r["LastSync"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(NOW - 3600))
+        fm_old = wf.model(snap_old_poll, None, opts, NOW)
+        lg_old = wm.build_lights_grid({}, fm_old, None, {}, NOW)
+        self.assertEqual(lg_old["stats"]["warn"], 0)
+        msg_old = next(r for r in lg_old["services"] if r["name"] == "Messaging")
+        self.assertEqual(msg_old["cells"]["SITEA"]["status"], "stale")
+
+        # 3. Contradictory StatusDescription ("Node status is Up.") with Status=3 -> unk/stale, NOT warn
+        snap_bad_desc = _SampleSwisReader(age_s=20).snapshot()
+        for r in snap_bad_desc["nodes"]:
+            if r["Caption"] == "SITEA-EX01":
+                r["StatusDescription"] = "Node status is Up."
+        fm_bad = wf.model(snap_bad_desc, None, opts, NOW)
+        lg_bad = wm.build_lights_grid({}, fm_bad, None, {}, NOW)
+        self.assertEqual(lg_bad["stats"]["warn"], 0)
+
+    def test_codex4_ops_prefix_filter_never_hides_outage(self):
+        if not shutil.which("node"):
+            self.skipTest("no node")
+        import wall_fleet as wf
+        snap = {
+            "state": "ok", "why": "", "at": NOW - 15,
+            "nodes": [
+                {"NodeID": 1, "Caption": "SITEA-EX01", "DNS": "sitea-ex01.corp.example.mil", "IPAddress": "192.0.2.10",
+                 "Status": 1, "StatusDescription": "Node status is Up.", "Vendor": "Dell Inc.", "MachineType": "PowerEdge",
+                 "ResponseTime": 4, "PercentLoss": 0, "UnManaged": False,
+                 "LastSync": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(NOW - 20)), "_read_at": NOW - 15},
+                {"NodeID": 2, "Caption": "SITEA-DB01", "DNS": "sitea-db01.corp.example.mil", "IPAddress": "192.0.2.20",
+                 "Status": 2, "StatusDescription": "Node status is Down.", "Vendor": "Dell Inc.", "MachineType": "PowerEdge",
+                 "ResponseTime": -1, "PercentLoss": 100, "UnManaged": False,
+                 "LastSync": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(NOW - 20)), "_read_at": NOW - 15},
+            ],
+            "cut": False, "notes": [],
+            "groups": {"list": [[10, "svc_Mail", 1], [11, "Database", 2], [12, "loc_SITEA", 2], [13, "os_Linux", 2]],
+                       "members": {"1": [10, 12, 13], "2": [11, 12, 13]}, "cut": False},
+            "groups_at": NOW - 15, "groups_why": "",
+        }
+        for configured_groups in (["svc_Mail", "Database"], []):
+            opts = wf.opts_of({"groups": configured_groups})[0]
+            fm = wf.model(snap, None, opts, NOW)
+            js_test = r"""
+            const fs = require("fs"), vm = require("vm"), assert = require("assert");
+            const [dir, input] = process.argv.slice(1);
+            const data = Object.assign(JSON.parse(input), {boot: 1, seq: 1});
+            let clock = data.now * 1000;
+            function el(tag, cls, children, attrs) {
+              return {tag, cls, attrs, children: (children || []).filter(x => x != null),
+                get firstChild() { return this.children[0]; }, get lastChild() { return this.children.at(-1); },
+                appendChild(x) { this.children.push(x); }, removeChild() { this.children.shift(); },
+                classList: {add(){}, remove(){}, toggle(){}}, addEventListener(){}};
+            }
+            const api = {S: {area: "monitor"}, h: el, add(e, kids) { (Array.isArray(kids) ? kids : [kids]).forEach(c => c && e.appendChild(c)); return e; }, NOW: () => clock, W: () => ({}), feed: () => null, unreach: () => false,
+              dur: String, styleName: () => "", zoneName: () => "UTC", hm: String, hms: String, ago: String, word: (s, w) => w,
+              nowList: () => [], src: "/api/wall"};
+            const env = {window: {}, document: {getElementById: () => null}, location: {origin: "https://portal.example.mil"},
+              performance: {now: () => clock}, assert, api, data, el, setInterval(){}, setTimeout, clearTimeout, requestAnimationFrame(){}};
+            vm.createContext(env);
+            const code = fs.readFileSync(dir + "/wall-fleet.js", "utf8");
+            vm.runInContext(code.replace(/\}\)\(\);\s*$/, () => "A = api; F = adapt(data); P = {svc: el(), ctxBar: el(), ov: el()}; services(); window._svc = P.svc;\n})();"), env);
+            const txt = JSON.stringify(env.window._svc);
+            assert(txt.includes("Database"), "Database outage missing: " + txt);
+            assert(txt.includes("Mail"), "svc_Mail missing: " + txt);
+            assert(txt.includes("1 down"), "1 down missing: " + txt);
+            """
+            res = subprocess.run(["node", "-e", js_test, os.path.join(FILES, "static"), json.dumps(fm)],
+                                 capture_output=True, text=True, timeout=20)
+            self.assertEqual(res.returncode, 0, f"configured={configured_groups}: {res.stderr}")
+
+
+class Ancc147HttpTests(unittest.TestCase):
+    def setUp(self):
+        self.reader = _SampleSwisReader(age_s=20)
+        self.base, self.stop = demo.portal(
+            opts={"service_from": "group:svc_*", "site_from": "group:loc_*", "service_priority": {"Directory": 1, "Messaging": 2}, "tile_shape": "square"},
+            fleet=self.reader,
+        )
+        self.addCleanup(self.stop)
+
+    def _get(self, suffix):
+        try:
+            with urllib.request.urlopen(self.base + suffix, timeout=10) as r:
+                return r.status, r.read().decode("utf-8")
+        except urllib.error.HTTPError as e:
+            return e.code, e.read().decode("utf-8")
+
+    def test_api_wall_services_and_disabled_error(self):
+        code, body = self._get("api/wall/services")
+        self.assertEqual(code, 200)
+        doc = json.loads(body)
+        self.assertEqual(doc["tile_shape"], "square")
+        self.assertGreaterEqual(doc["down_count"], 1)
+        self.assertEqual(doc["network"]["counts"]["total"], 1)
+
+        code_html, html = self._get("wall?view=services")
+        self.assertEqual(code_html, 200)
+        self.assertIn("wall-services.js", html)
+        self.assertIn('data-tile-shape="square"', html)
+
+        # Disabled monitor returns SA-ANCC-01
+        url2, stop2 = demo.portal(fleet=None)
+        self.addCleanup(stop2)
+        try:
+            urllib.request.urlopen(url2 + "api/wall/services", timeout=10)
+            self.fail("Expected 404 when fleet is disabled")
+        except urllib.error.HTTPError as e:
+            self.assertEqual(e.code, 404)
+            self.assertEqual(json.loads(e.read().decode("utf-8"))["code"], "SA-ANCC-01")
+
+
+@unittest.skipUnless(_find_browser(), "no headless chromium available")
+class Ancc147BrowserTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        now_t = int(time.time())
+        cls.reader = _SampleSwisReader(age_s=20)
+        cls.portal_base, cls.stop_portal = demo.portal(
+            opts={
+                "service_from": "group:svc_*",
+                "site_from": "group:loc_*",
+                "service_priority": {"Directory": 1, "Messaging": 2},
+                "tile_shape": "square",
+            },
+            fleet=cls.reader,
+            collector=demo.FakeCollector(lambda: demo.view(now_t)),
+        )
+        cls.drv_dir = tempfile.mkdtemp(dir=os.environ.get("TMPDIR"))
+        drv_dir = cls.drv_dir
+        portal_root = cls.portal_base.rsplit("/portal/", 1)[0]
+
+        class Wrapper(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                if self.path == "/__drv/drv.html":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.end_headers()
+                    self.wfile.write(open(os.path.join(drv_dir, "drv.html"), "rb").read())
+                    return
+                if self.path == "/__drv/drv.js":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/javascript")
+                    self.end_headers()
+                    self.wfile.write(open(os.path.join(drv_dir, "drv.js"), "rb").read())
+                    return
+                try:
+                    with urllib.request.urlopen(portal_root + self.path, timeout=15) as r:
+                        code, ctype, data = r.status, r.headers.get("Content-Type", "text/html"), r.read()
+                except urllib.error.HTTPError as e:
+                    code, ctype, data = e.code, e.headers.get("Content-Type", "text/plain"), e.read()
+                self.send_response(code)
+                self.send_header("Content-Type", ctype)
+                self.end_headers()
+                self.wfile.write(data)
+
+        cls.srv = ThreadingHTTPServer(("127.0.0.1", 0), Wrapper)
+        cls.port = cls.srv.server_address[1]
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+        cls.srv.server_close()
+        cls.stop_portal()
+        shutil.rmtree(cls.drv_dir, True)
+
+    def test_services_lights_and_opsmonitor_e2e(self):
+        driver_code = r"""
+        window.addEventListener("load", async () => {
+          const out = {};
+          const wait = (ms) => new Promise(r => setTimeout(r, ms));
+          async function openFrame(path, w, h, waitSel) {
+            const ifr = document.createElement("iframe");
+            ifr.width = w; ifr.height = h; ifr.style.border = "0";
+            ifr.src = path;
+            document.body.appendChild(ifr);
+            await new Promise(res => { ifr.onload = res; });
+            const t0 = Date.now();
+            while (Date.now() - t0 < 8000) {
+              const doc = ifr.contentDocument;
+              if (doc && (!waitSel || doc.querySelector(waitSel))) break;
+              await wait(60);
+            }
+            await wait(120);
+            return ifr;
+          }
+          try {
+
+          // 1. SERVICES VIEW
+          const fSvc = await openFrame("/portal/wall?view=services&freeze=1", 1280, 800, ".svc-row");
+          const dS = fSvc.contentDocument;
+          out.svc1280Fit = dS.documentElement.scrollWidth <= 1280;
+          const rows = Array.from(dS.querySelectorAll(".svc-row:not(.is-net)"));
+          out.svcFirstIsDir = rows[0] && rows[0].getAttribute("data-svc-id") === "directory";
+          out.svcShareBtnText = rows[0] && rows[0].querySelector(".svc-share-row").textContent.trim();
+          const netRow = dS.querySelector(".svc-row.is-net");
+          out.netCollapsed = !!netRow && netRow.querySelector(".svc-net-toggle").getAttribute("aria-expanded") === "false";
+          out.netShareText = netRow && netRow.querySelector(".svc-share-row").textContent.trim();
+
+          rows[0].querySelector(".svc-row-chk").click();
+          await wait(80);
+          const rowsAfter = Array.from(dS.querySelectorAll(".svc-row:not(.is-net)"));
+          const msgTile = rowsAfter[1].querySelector(".svc-tile");
+          msgTile.dispatchEvent(new MouseEvent("click", {bubbles: true, ctrlKey: true}));
+          await wait(80);
+          out.selBarText = (dS.querySelector(".svc-selcount") || {}).textContent;
+          out.hasShareSelBtn = (dS.body.textContent || "").includes("Share selected to Teams");
+          const hexBtn = Array.from(dS.querySelectorAll(".svc-seg-btn")).find(b => b.textContent === "Hexagons");
+          if (hexBtn) { hexBtn.click(); await wait(80); }
+          out.hexTiles = dS.querySelectorAll(".svc-tile.shape-hex").length;
+          const rptSvc = dS.getElementById("report-down-btn");
+          out.svcReportBtn = rptSvc && !rptSvc.hidden && rptSvc.textContent.trim();
+          if (rptSvc) { rptSvc.click(); await wait(120); }
+          out.svcReportModal = !!dS.getElementById("sa-down-modal") && !dS.getElementById("sa-down-modal").hidden;
+
+          const fSvc800 = await openFrame("/portal/wall?view=services&freeze=1", 800, 600, ".svc-row");
+          fSvc800.contentDocument.documentElement.setAttribute("data-theme", "dark");
+          await wait(120);
+          out.svc800Fit = fSvc800.contentDocument.documentElement.scrollWidth <= 800;
+
+          // 2. LIGHTS MATRIX (split Network & AD panels, zero X-scroll at 1280/800, full-width Not up below matrix)
+          const fLmx = await openFrame("/portal/wall?view=lights&freeze=1", 1280, 800, ".lmx-table");
+          const dL = fLmx.contentDocument;
+          out.lmx1280Fit = dL.documentElement.scrollWidth <= 1280;
+          out.lmxHasPri1 = (dL.body.textContent || "").includes("PRI 1");
+          out.lmxHasUnknown = (dL.body.textContent || "").includes("Service Unknown");
+          out.lmxHasOnTheWall = (dL.body.textContent || "").includes("On the wall now");
+          out.lmxHasNoSite = (dL.body.textContent || "").includes("??");
+          out.lmxHasPriNote = (dL.body.textContent || "").includes("portal_wall_service_priority");
+          const pNet = dL.getElementById("panelNetwork");
+          const pAd = dL.getElementById("panelAD");
+          const bNet = dL.getElementById("openNetReportBtn");
+          const bAd = dL.getElementById("openAdReportBtn");
+          out.lmxSeparateHealthPanels = !!(pNet && pAd && bNet && bAd && !pNet.contains(pAd) && !pAd.contains(pNet));
+          out.lmxNetBtnText = bNet ? bNet.textContent.trim() : "";
+          out.lmxAdBtnText = bAd ? bAd.textContent.trim() : "";
+          const mxCard = dL.querySelector(".lmx-card");
+          const nuCard = dL.querySelector(".lmx-notup-card");
+          const mxR = mxCard ? mxCard.getBoundingClientRect() : null;
+          const nuR = nuCard ? nuCard.getBoundingClientRect() : null;
+          out.lmxNotUpBelowFull = !!(mxR && nuR && nuR.top >= mxR.bottom - 1 && nuR.width >= mxR.width - 2);
+          const nuStatuses = Array.from(dL.querySelectorAll(".lmx-nu-st")).map(x => x.textContent.trim());
+          out.lmxNotUpWorstFirst = nuStatuses.length >= 2 && nuStatuses[0] === "DOWN" && nuStatuses[1] === "WARN";
+          const cellBtn = dL.querySelector(".lmx-cell.st-down");
+          out.lmxHasTip = !!(cellBtn && cellBtn.getAttribute("data-tip"));
+          if (cellBtn) { cellBtn.click(); await wait(120); }
+          out.lmxModalOpens = !!dL.querySelector("#dsBack.on");
+          out.lmxModalShare = !!(dL.querySelector("#dsCard .share-teams"));
+          const closeBtn = dL.querySelector("#dsCard .x");
+          if (closeBtn) { closeBtn.click(); await wait(80); }
+          // Clicking AD panel button opens AD report (and Network opens Network)
+          if (bAd) { bAd.click(); await wait(200); }
+          out.lmxAdBtnOpensAd = !!(dL.querySelector(".wh-ttl h1") && dL.querySelector(".wh-ttl h1").textContent.includes("Active Directory"));
+          const lmxBarBtn = dL.querySelector('#anccBar [data-ancc-view="lights"]');
+          if (lmxBarBtn) { lmxBarBtn.click(); await wait(160); }
+          const bNet2 = dL.getElementById("openNetReportBtn");
+          if (bNet2) { bNet2.click(); await wait(200); }
+          out.lmxNetBtnOpensNet = !!(dL.querySelector(".wh-ttl h1") && dL.querySelector(".wh-ttl h1").textContent.includes("Network"));
+          if (lmxBarBtn) { lmxBarBtn.click(); await wait(160); }
+          // Clicking a service row opens that service's own page
+          const svcRowBtn = dL.querySelector(".lmx-svc-btn");
+          out.lmxHasSvcRowBtn = !!svcRowBtn;
+          if (svcRowBtn) { svcRowBtn.click(); await wait(350); }
+          out.svcDetailPageOpen = !!dL.querySelector(".svc-detail-hd") && !!dL.querySelector(".svc-dt-tbl");
+          const fLmx800 = await openFrame("/portal/wall?view=lights&freeze=1", 800, 600, ".lmx-stacked");
+          fLmx800.contentDocument.documentElement.setAttribute("data-theme", "dark");
+          await wait(120);
+          out.lmx800Fit = fLmx800.contentDocument.documentElement.scrollWidth <= 800;
+          out.lmx800StackedVisible = fLmx800.contentDocument.defaultView.getComputedStyle(fLmx800.contentDocument.querySelector(".lmx-stacked")).display !== "none";
+
+          // 2b. NETWORK & AD ARE TWO SEPARATE VIEWS + ITEM 7 SHARE TO TEAMS MULTI-SELECT TEXT
+          const anccBtns = Array.from(dS.querySelectorAll(".ancc-vbtn")).map(b => b.getAttribute("data-ancc-view"));
+          out.anccHasNet = anccBtns.includes("network");
+          out.anccHasAd = anccBtns.includes("ad");
+          out.anccHasCombinedHealth = anccBtns.includes("health");
+          const pc = fSvc.contentWindow.SAPortalCopy;
+          const shareMulti = pc.formatAllShown([
+            {host: "vol_crit1 [DS-CRIT1]", sev: "critical", worst: "97.2% · 12 GB free", findings: [{sev: "critical", title: "vol_crit1 (97.2% used)"}]},
+            {host: "vol_warn1 [DS-WARN1]", sev: "warning", worst: "89.1% · 45 GB free", findings: [{sev: "warning", title: "vol_warn1 (89.1% used)"}]},
+            {host: "vol_warn2 [DS-WARN2]", sev: "warning", worst: "86.4% · 60 GB free", findings: [{sev: "warning", title: "vol_warn2 (86.4% used)"}]},
+            {host: "vol_ok1 [DS-OK1]", sev: "ok", worst: "40.0% · 500 GB free", findings: []},
+            {host: "vol_ok2 [DS-OK2]", sev: "ok", worst: "35.0% · 600 GB free", findings: []},
+            {host: "vol_ok3 [DS-OK3]", sev: "ok", worst: "20.0% · 800 GB free", findings: []}
+          ], {site: "SITEA", report: "NetApp storage operations", itemWord: "volume"});
+          out.sharePlain = shareMulti.plain;
+
+          // 3. OPS MONITOR (svc_* services with site tags inside; no loc_* / net_* / os_* / org / MAPS-GUID cards)
+          const fMon = await openFrame("/portal/wall?view=monitor&freeze=1", 1280, 800, ".fl-dcard");
+          const dM = fMon.contentDocument;
+          out.mon1280Fit = dM.documentElement.scrollWidth <= 1280;
+          out.monDownCards = dM.querySelectorAll(".fl-dcard").length;
+          out.monFoldRows = dM.querySelectorAll(".fl-fold-row").length;
+          out.monHealthBars = dM.querySelectorAll(".fl-hbar").length;
+          out.monSiteTags = dM.querySelectorAll(".fl-site-tag").length;
+          out.monTileSiteTags = dM.querySelectorAll(".fl-nt-site").length;
+          out.monSvcCodes = Array.from(dM.querySelectorAll(".fl-svc-code")).map(x => x.textContent.trim());
+          const siteTagBtn = dM.querySelector(".fl-dcard .fl-site-tag");
+          const tilesBefore = dM.querySelectorAll(".fl-dcard .fl-ntile").length;
+          if (siteTagBtn) { siteTagBtn.click(); await wait(80); }
+          const tilesAfter = dM.querySelectorAll(".fl-dcard .fl-ntile").length;
+          out.monSiteFilterWorks = tilesBefore > 0 && tilesAfter <= tilesBefore && !!dM.querySelector(".fl-site-tag.is-active");
+          if (dM.querySelector(".fl-site-tag.is-active")) { dM.querySelector(".fl-site-tag.is-active").click(); await wait(80); }
+          const csM = (sel) => { const el = dM.querySelector(sel); return el ? parseFloat(dM.defaultView.getComputedStyle(el).fontSize) : 0; };
+          out.monBodyPx = csM(".fl-ntile");
+          out.monSiteTagPx = csM(".fl-site-tag");
+          out.monCtxPx = csM(".fl-ctx-note");
+          out.monGroupPx = csM(".fl-dcard-ttl b");
+          out.monFoldNamePx = csM(".fl-fold-name");
+          out.monFoldCntPx = csM(".fl-fold-cnt");
+          out.monWordPx = csM(".fl-fold-word");
+          out.monPillPx = csM(".fl-pills .pill");
+          const hbEl = dM.querySelector(".fl-hbar");
+          out.monHbarPx = hbEl ? hbEl.getBoundingClientRect().height : 0;
+          const dCards = Array.from(dM.querySelectorAll(".fl-dcard"));
+          out.monDownOnePerRow = dCards.length < 2 || dCards[1].getBoundingClientRect().top >= dCards[0].getBoundingClientRect().bottom - 1;
+          const firstFold = dM.querySelector(".fl-fold-row");
+          if (firstFold) { firstFold.click(); await wait(80); }
+          out.monFoldExpanded = dM.querySelectorAll(".fl-fold-body").length;
+          const monText = dM.body.textContent || "";
+          out.monHasNetGroup = monText.includes("net_Switches");
+          out.monHasOsGroup = monText.includes("os_Linux");
+          out.monHasLocGroup = monText.includes("loc_SITEA") || monText.includes("loc_SITEB");
+          const panelsBtn = dM.querySelector(".fl-panels-btn");
+          out.monPanelsBtn = !!(panelsBtn && panelsBtn.textContent.includes("Panels"));
+          if (panelsBtn) { panelsBtn.click(); await wait(120); }
+          out.monDrawerOpen = !!dM.querySelector(".fl-drawer.on");
+          const fMon800 = await openFrame("/portal/wall?view=monitor&freeze=1", 800, 600, ".fl-dcard");
+          fMon800.contentDocument.documentElement.setAttribute("data-theme", "dark");
+          await wait(120);
+          out.mon800Fit = fMon800.contentDocument.documentElement.scrollWidth <= 800;
+
+          document.getElementById("res").textContent = "OK147:" + JSON.stringify(out);
+          } catch (err) {
+            document.getElementById("res").textContent = "ERR147:" + String(err && err.stack || err) + " :: " + JSON.stringify(out);
+          }
+        });
+        """
+        with open(os.path.join(self.drv_dir, "drv.js"), "w", encoding="utf-8") as fh:
+            fh.write(driver_code)
+        with open(os.path.join(self.drv_dir, "drv.html"), "w", encoding="utf-8") as fh:
+            fh.write('<!doctype html><html><body><pre id="res"></pre><script src="/__drv/drv.js"></script></body></html>')
+
+        prof_dir = os.path.join(self.drv_dir, "chrome-prof")
+        os.makedirs(prof_dir, exist_ok=True)
+        args = [
+            _find_browser(),
+            "--no-sandbox",
+            "--disable-gpu",
+            "--disable-dev-shm-usage",
+            "--user-data-dir=" + prof_dir,
+            "--hide-scrollbars",
+            "--window-size=1600,1000",
+            "--virtual-time-budget=30000",
+            "--dump-dom",
+            f"http://127.0.0.1:{self.port}/__drv/drv.html",
+        ]
+        if not _find_browser().endswith("chrome-headless-shell"):
+            args.insert(1, "--headless=new")
+        dom = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=90).stdout
+        m = re.search(r"OK147:(\{.*?\})", dom)
+        self.assertIsNotNone(m, dom[-600:])
+        res = json.loads(m.group(1))
+        self.assertTrue(res["svc1280Fit"], res)
+        self.assertTrue(res["svc800Fit"], res)
+        self.assertTrue(res["svcFirstIsDir"], res)
+        self.assertEqual(res["svcShareBtnText"], "Share service (3)", res)
+        self.assertTrue(res["netCollapsed"], res)
+        self.assertEqual(res["netShareText"], "Share service (1)", res)
+        self.assertIn("4 selected", res["selBarText"], res)
+        self.assertTrue(res["hasShareSelBtn"], res)
+        self.assertGreater(res["hexTiles"], 0, res)
+        self.assertRegex(res["svcReportBtn"], r"^Report nodes down \([1-9]\d*\)", res)
+        self.assertTrue(res["svcReportModal"], res)
+
+        self.assertTrue(res["lmx1280Fit"], res)
+        self.assertTrue(res["lmx800Fit"], res)
+        self.assertTrue(res["lmx800StackedVisible"], res)
+        self.assertTrue(res["lmxHasPri1"], res)
+        self.assertFalse(res["lmxHasUnknown"], res)
+        self.assertFalse(res["lmxHasOnTheWall"], res)
+        self.assertTrue(res["lmxHasNoSite"], res)
+        self.assertTrue(res["lmxHasPriNote"], res)
+        self.assertTrue(res["lmxSeparateHealthPanels"], res)
+        self.assertIn("Open Network report", res["lmxNetBtnText"], res)
+        self.assertIn("Open AD report", res["lmxAdBtnText"], res)
+        self.assertTrue(res["lmxNotUpBelowFull"], res)
+        self.assertTrue(res["lmxNotUpWorstFirst"], res)
+        self.assertTrue(res["lmxHasTip"], res)
+        self.assertTrue(res["lmxModalOpens"], res)
+        self.assertTrue(res["lmxModalShare"], res)
+        self.assertTrue(res["lmxAdBtnOpensAd"], res)
+        self.assertTrue(res["lmxNetBtnOpensNet"], res)
+        self.assertTrue(res["lmxHasSvcRowBtn"], res)
+        self.assertTrue(res["svcDetailPageOpen"], res)
+
+        self.assertTrue(res["anccHasNet"], res)
+        self.assertTrue(res["anccHasAd"], res)
+        self.assertFalse(res["anccHasCombinedHealth"], res)
+        sp = res["sharePlain"]
+        self.assertIn("vol_crit1", sp)
+        self.assertIn("vol_warn1", sp)
+        self.assertIn("vol_warn2", sp)
+        self.assertIn("3 volumes OK", sp)
+        self.assertNotIn("vol_ok1", sp)
+        self.assertNotIn("vol_ok2", sp)
+        self.assertNotIn("vol_ok3", sp)
+
+        self.assertTrue(res["mon1280Fit"], res)
+        self.assertTrue(res["mon800Fit"], res)
+        self.assertGreaterEqual(res["monDownCards"], 1, res)
+        self.assertGreaterEqual(res["monFoldRows"], 3, res)
+        self.assertGreaterEqual(res["monHealthBars"], 3, res)
+        self.assertGreaterEqual(res["monSiteTags"], 4, res)
+        self.assertGreaterEqual(res["monTileSiteTags"], 2, res)
+        self.assertIn("svc_Directory", res["monSvcCodes"], res)
+        self.assertTrue(res["monSiteFilterWorks"], res)
+        self.assertGreaterEqual(res["monBodyPx"], 14, res)
+        self.assertGreaterEqual(res["monSiteTagPx"], 14, res)
+        self.assertGreaterEqual(res["monCtxPx"], 14, res)
+        self.assertGreaterEqual(res["monGroupPx"], 16, res)
+        self.assertGreaterEqual(res["monFoldNamePx"], 16, res)
+        self.assertGreaterEqual(res["monFoldCntPx"], 16, res)
+        self.assertGreaterEqual(res["monWordPx"], 14, res)
+        self.assertGreaterEqual(res["monPillPx"], 16, res)
+        self.assertGreaterEqual(res["monHbarPx"], 10, res)
+        self.assertTrue(res["monDownOnePerRow"], res)
+        self.assertEqual(res["monFoldExpanded"], 1, res)
+        self.assertFalse(res["monHasNetGroup"], res)
+        self.assertFalse(res["monHasOsGroup"], res)
+        self.assertFalse(res["monHasLocGroup"], res)
+        self.assertTrue(res["monPanelsBtn"], res)
+        self.assertTrue(res["monDrawerOpen"], res)
+
+    def test_codex5_lights_ad_row_targets_ad_not_health(self):
+        now_t = int(time.time())
+        base_no_fleet, stop_no_fleet = demo.portal(
+            fleet=None,
+            collector=demo.FakeCollector(lambda: demo.view(now_t)),
+        )
+        self.addCleanup(stop_no_fleet)
+        drv_script = r"""
+        window.addEventListener("load", async () => {
+          const wait = (ms) => new Promise(r => setTimeout(r, ms));
+          const ifr = document.createElement("iframe");
+          ifr.width = 1280; ifr.height = 800; ifr.style.border = "0";
+          ifr.src = "__URL__";
+          document.body.appendChild(ifr);
+          await new Promise(res => { ifr.onload = res; });
+          const t0 = Date.now();
+          while (Date.now() - t0 < 8000) {
+            if (ifr.contentDocument && ifr.contentDocument.querySelector(".ancc-mx-svc-hd")) break;
+            await wait(60);
+          }
+          await wait(120);
+          const doc = ifr.contentDocument;
+          const rows = Array.from(doc.querySelectorAll(".ancc-mx-svc-hd"));
+          const adBtn = rows.find(b => (b.textContent || "").includes("Active Directory"));
+          const netBtn = rows.find(b => (b.textContent || "").includes("Network"));
+          const adGoto = adBtn ? adBtn.getAttribute("data-goto") : "";
+          const netGoto = netBtn ? netBtn.getAttribute("data-goto") : "";
+          if (adBtn) { adBtn.click(); await wait(250); }
+          const adTitle = (doc.querySelector(".wh-ttl h1") || {}).textContent || "";
+          document.getElementById("res").textContent = "CODEX5:" + JSON.stringify({adGoto, netGoto, adTitle});
+        });
+        """.replace("__URL__", "/portal/wall?view=lights&freeze=1")
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as td:
+            html_p = os.path.join(td, "c5.html")
+            js_p = os.path.join(td, "c5.js")
+            prof = os.path.join(td, "prof")
+            os.makedirs(prof, exist_ok=True)
+            with open(js_p, "w", encoding="utf-8") as fh:
+                fh.write(drv_script)
+            with open(html_p, "w", encoding="utf-8") as fh:
+                fh.write('<!doctype html><html><body><pre id="res"></pre><script src="c5.js"></script></body></html>')
+            # Serve via tiny local HTTP server so iframe is same-origin with base_no_fleet
+            portal_root = base_no_fleet.rsplit("/portal/", 1)[0]
+
+            class H(BaseHTTPRequestHandler):
+                def log_message(self, *a):
+                    pass
+
+                def do_GET(self):
+                    if self.path == "/__c5/c5.html":
+                        self.send_response(200); self.send_header("Content-Type", "text/html; charset=utf-8"); self.end_headers()
+                        self.wfile.write(open(html_p, "rb").read()); return
+                    if self.path == "/__c5/c5.js":
+                        self.send_response(200); self.send_header("Content-Type", "application/javascript"); self.end_headers()
+                        self.wfile.write(open(js_p, "rb").read()); return
+                    try:
+                        with urllib.request.urlopen(portal_root + self.path, timeout=15) as r:
+                            code, ct, data = r.status, r.headers.get("Content-Type", "text/html"), r.read()
+                    except urllib.error.HTTPError as e:
+                        code, ct, data = e.code, e.headers.get("Content-Type", "text/plain"), e.read()
+                    self.send_response(code); self.send_header("Content-Type", ct); self.end_headers(); self.wfile.write(data)
+
+            srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            self.addCleanup(srv.shutdown)
+            self.addCleanup(srv.server_close)
+            url_c5 = f"http://127.0.0.1:{srv.server_address[1]}/__c5/c5.html"
+            args = [
+                _find_browser(), "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage",
+                "--user-data-dir=" + prof, "--hide-scrollbars", "--window-size=1280,800",
+                "--virtual-time-budget=20000", "--dump-dom", url_c5,
+            ]
+            if not _find_browser().endswith("chrome-headless-shell"):
+                args.insert(1, "--headless=new")
+            dom = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=60).stdout
+        m = re.search(r"CODEX5:(\{.*?\})", dom)
+        self.assertIsNotNone(m, dom[-500:])
+        res = json.loads(m.group(1))
+        self.assertEqual(res["adGoto"], "ad", res)
+        self.assertEqual(res["netGoto"], "network", res)
+        self.assertIn("Active Directory", res["adTitle"], res)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=1)

@@ -758,9 +758,9 @@ class Config(object):
         if requested_wall_style and requested_wall_style not in WALL_STYLES:
             logging.getLogger(__name__).warning("portal_wall_style %r is unavailable. Using cockpit.", requested_wall_style)
         self.wall_style = requested_wall_style if requested_wall_style in WALL_STYLES else "cockpit"
-        # 1.144.0: ANCC remembered default view, Cockpit rotation seconds, and Operations dropdown tab
+        # 1.144.0 / 1.147.0: ANCC remembered default view, Cockpit rotation seconds, and Operations dropdown tab
         _wv = str(g("PORTAL_WALL_VIEW", "lights")).strip().lower()
-        self.wall_view = _wv if _wv in ("lights", "cockpit", "monitor", "health", "sitemap", "netmap", "vmware", "capacity") else "lights"
+        self.wall_view = _wv if _wv in ("services", "lights", "cockpit", "monitor", "network", "ad", "health", "sitemap", "netmap", "vmware", "capacity") else "lights"
         try:
             _cs = int(g("PORTAL_WALL_COCKPIT_SECONDS", "20"))
         except (TypeError, ValueError):
@@ -4872,8 +4872,8 @@ def _ancc_nav(cfg, page):
     cur_any = page in ("wall", "sitemap", "netmap")
     items = []
     if has_wall:
-        for vid, lbl in (("lights", "Lights"), ("cockpit", "Cockpit"), ("monitor", "Ops monitor"),
-                         ("health", "Network & AD health")):
+        for vid, lbl in (("services", "Services"), ("lights", "Lights"), ("cockpit", "Cockpit"), ("monitor", "Ops monitor"),
+                         ("network", "Network"), ("ad", "Active Directory")):
             items.append('<a href="%swall?view=%s" role="menuitem" data-ancc-view="%s">%s</a>' % (cfg.path, vid, vid, esc(lbl)))
     if has_smap:
         items.append('<a href="%ssitemap" role="menuitem" data-ancc-view="sitemap"%s>Site map</a>'
@@ -7509,7 +7509,7 @@ def esxi_page(cfg, cn, statics, token=""):
 # ---- 1.130.0: the ops-center wall (/portal/wall): the live collector's reads + the NetApp page's run, one model, three styles --------
 WALL_STATIC = ("wall-page.js", "wall-page.css", "wall-land.js", "wall-styles.js", "wall-styles.css", "wall-share.js", "wall-cards.js")
 OPS_STATIC = ("ops-common.css", "esxi-page.js", "esxi-page.css")
-FLEET_STATIC = ("wall-fleet.js", "wall-fleet.css")
+FLEET_STATIC = ("wall-fleet.js", "wall-fleet.css", "wall-services.js", "wall-services.css")
 HEALTH_STATIC = ("wall-health.js", "wall-health.css")           # 1.138.0: Network & AD health wall area
 SITEMAP_STATIC = ("site-map.js", "site-map.css")                # 1.138.0: Site map (SolarWinds lat/lon, offline wall-land.js)
 ACCESS_STATIC = ("my-access.js", "my-access.css")               # 1.138.0: read-only My access page
@@ -7828,14 +7828,15 @@ def wall_page(cfg, cn, statics, token=""):
     health_on = bool(getattr(cfg, "wall_health", False))
     body = ((WALL_PREVIEW if getattr(cfg, "wall_preview", True) else "") +
             '<div id="wall" class="wall" data-src="%sapi/wall" data-health-src="%sapi/wall/health" data-title="%s" data-enclave="%s" data-style="%s"'
-            ' data-view="%s" data-cockpit-seconds="%d" data-sitemap-url="%s" data-netmap-url="%s" data-netmap-why="%s" data-fleet-on="%d" data-health-on="%d"%s%s>'
+            ' data-view="%s" data-cockpit-seconds="%d" data-tile-shape="%s" data-sitemap-url="%s" data-netmap-url="%s" data-netmap-why="%s" data-fleet-on="%d" data-health-on="%d"%s%s>'
             '<p class="note" id="wall-wait">Reading the wall\u2026</p></div>'
             '<noscript><p class="note warn">The wall draws with a script: turn scripts on for this site.</p></noscript>'
             '<script src="%sstatic/wall-land.js?v=%s" defer></script><script src="%sstatic/wall-share.js?v=%s" defer></script>'
             '<script src="%sstatic/wall-cards.js?v=%s" defer></script>'
-            '<script src="%sstatic/wall-styles.js?v=%s" defer></script>%s%s<script src="%sstatic/wall-page.js?v=%s" defer></script>'
+            '<script src="%sstatic/wall-styles.js?v=%s" defer></script>%s%s%s<script src="%sstatic/wall-page.js?v=%s" defer></script>'
             % (cfg.path, cfg.path, esc(cfg.wall_title), esc(cfg.wall_enclave), esc(getattr(cfg, "wall_style", "cockpit")),
                esc(getattr(cfg, "wall_view", "lights")), int(getattr(cfg, "wall_cockpit_seconds", 20)),
+               esc((getattr(cfg, "wall_opts", {}) or {}).get("tile_shape", "square")),
                esc((cfg.path + "sitemap") if getattr(cfg, "site_map", False) else ""),
                esc((cfg.path + "netmap") if (cfg.netmap and not cfg.netmap_why) else ""),
                esc(cfg.netmap_why or ""),
@@ -7845,12 +7846,14 @@ def wall_page(cfg, cn, statics, token=""):
                ' data-test="1"' if getattr(cfg, "wall_test", False) else "",
                cfg.path, v("wall-land.js"), cfg.path, v("wall-share.js"), cfg.path, v("wall-cards.js"), cfg.path, v("wall-styles.js"),
                ('<script src="%sstatic/wall-fleet.js?v=%s" defer></script>' % (cfg.path, v("wall-fleet.js"))) if cfg.wall_fleet else "",
+               ('<script src="%sstatic/wall-services.js?v=%s" defer></script>' % (cfg.path, v("wall-services.js"))) if cfg.wall_fleet else "",
                ('<script src="%sstatic/wall-health.js?v=%s" defer></script>' % (cfg.path, v("wall-health.js"))) if health_on else "",
                cfg.path, v("wall-page.js")))
     return shell(cfg, cfg.wall_title, body, cn, token=token, page="wall",
                  head='<link rel="stylesheet" href="%sstatic/wall-page.css?v=%s"><link rel="stylesheet" href="%sstatic/wall-styles.css?v=%s">'
                  % (cfg.path, v("wall-page.css"), cfg.path, v("wall-styles.css")) +
                  (('<link rel="stylesheet" href="%sstatic/wall-fleet.css?v=%s">' % (cfg.path, v("wall-fleet.css"))) if cfg.wall_fleet else "") +
+                 (('<link rel="stylesheet" href="%sstatic/wall-services.css?v=%s">' % (cfg.path, v("wall-services.css"))) if cfg.wall_fleet else "") +
                  (('<link rel="stylesheet" href="%sstatic/wall-health.css?v=%s">' % (cfg.path, v("wall-health.css"))) if health_on else ""))
 
 
@@ -8182,6 +8185,23 @@ def make_handler(cfg, portal, static_dir, wall=None):
                 with wall.lock:
                     code, body = wall.fleet.answer(wall.collector)
                 return self._send(code, body, "application/json")
+            if path == "/api/wall/services":
+                if not wall or getattr(wall, "fleet", None) is None or wall_model is None:
+                    err = (ops_match.coded_error("SA-ANCC-01", "portal_wall_monitor is off or SolarWinds feed not configured.")
+                           if ops_match is not None else {"code": "SA-ANCC-01", "error": "portal_wall_monitor is off"})
+                    return self._send(404, err)
+                wall.fleet.viewed()
+                now_s = time.time()
+                with wall.lock:
+                    view = wall.collector.view() if getattr(wall, "collector", None) is not None else None
+                    fm = wall.fleet.model(view, now_s)
+                doc = wall_model.build_services_board(
+                    fm, getattr(cfg, "wall_opts", {}), now_s,
+                    enclave=getattr(cfg, "wall_enclave", ""),
+                    title=getattr(cfg, "wall_title", "ANCC"),
+                    zone=getattr(cfg, "tz_name", "") or "UTC",
+                )
+                return self._send(200, doc, "application/json", cache="no-store")
             # 1.138.0: Network & AD health wall API
             if path == "/api/wall/health":
                 if not getattr(cfg, "wall_health", False) or health_board is None:

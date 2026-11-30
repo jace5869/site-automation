@@ -23,6 +23,7 @@ import os
 import re
 
 UP_DESC = re.compile(r"node status is up\.?", re.IGNORECASE)
+WARN_DESC = re.compile(r"node status is warning\.?", re.IGNORECASE)
 import threading
 import time
 
@@ -39,7 +40,10 @@ GROUPS_EVERY = 900                         # the groups change seldom: read agai
 IDLE = 300                                 # no viewer for this long: SolarWinds is not read until the next one
 LATE_S, STALE_S = 180, 600                 # the wall's own (wall_model.LATE_S / STALE_S)
 IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}\Z")      # a custom property's name goes into the SWQL text: nothing else
-DEFAULTS = {"seconds": 60, "group_by": "groups", "groups": [], "vm_match": ["*VMware*"], "max_nodes": 10000, "page": 1000, "poll_stale_minutes": 15}
+DEFAULTS = {"seconds": 60, "group_by": "groups", "groups": [], "vm_match": ["*VMware*"],
+            "vm_exclude": ["*ESX*", "*ESXi*", "*vCenter*", "*VCSA*", "*vSphere*"],
+            "max_nodes": 10000, "page": 1000, "poll_stale_minutes": 15,
+            "service_from": "group:svc_*", "site_from": "group:loc_*"}
 NODE_COLS = ["N.NodeID", "N.Caption", "N.DNS", "N.IPAddress", "N.Status", "N.StatusDescription", "N.Vendor", "N.MachineType",
              "N.ResponseTime", "N.PercentLoss", "N.UnManaged"]
 OPTIONAL = [("N.LastSync", "LastSync", "the last poll time (LastSync)")]
@@ -68,13 +72,24 @@ def opts_of(o):
         out["group_by"] = "custom:" + gb.split(":", 1)[1].strip()
     else:
         bad.append("portal_wall_monitor_group_by is groups or custom:<a node custom property> (letters, digits and _): %r - groups used" % gb[:64])
-    for k in ("groups", "vm_match"):
+    for k in ("groups", "vm_match", "vm_exclude"):
         v = o.get(k, DEFAULTS[k])
         if isinstance(v, list) and all(isinstance(y, str) for y in v):
             seen = set()                        # once each, any case (a duplicate would draw an empty tile)
             out[k] = [x for x in (_txt(y, 200) for y in v) if x and not (x.casefold() in seen or seen.add(x.casefold()))]
         else:
             bad.append("portal_wall_monitor_%s needs a list of strings; default used" % k)
+    for key in ("service_from", "site_from"):
+        raw_src = o.get(key, DEFAULTS[key])
+        src_s = raw_src.strip() if isinstance(raw_src, str) else ""
+        low = src_s.lower()
+        if low.startswith("group:") and src_s.split(":", 1)[1].strip():
+            out[key] = "group:" + src_s.split(":", 1)[1].strip()
+        elif low.startswith("property:") and IDENT.match(src_s.split(":", 1)[1].strip()):
+            out[key] = "property:" + src_s.split(":", 1)[1].strip()
+        else:
+            out[key] = DEFAULTS[key]
+            bad.append("portal_wall_%s needs group:<glob> or property:<name>; default used" % key)
     for key in ("swis_url", "ca"):
         value = o.get(key, "")
         if not isinstance(value, str):
@@ -145,7 +160,7 @@ def _cap_rows(rows, cap):
     return kept
 
 
-def read_nodes(client, o, prop="", refused=None, clock=time.time):
+def read_nodes(client, o, prop="", refused=None, clock=time.time, extra_props=None):
     """-> (rows, cut, [not read]). Orion.Nodes, named columns only, paged; an optional column this Orion refuses is left out
     (said) - and, with refused (a set kept by the caller), not asked again at the next reads. prop: a node custom property
     (IDENT checked) read as cp_group."""
@@ -159,6 +174,15 @@ def read_nodes(client, o, prop="", refused=None, clock=time.time):
             notes.append("custom property %s: not read (this Orion refused it earlier) - is it one of your node custom properties? (the case counts)" % prop)
         else:
             extra.append(("N.CustomProperties.%s AS cp_group" % prop, "cp_group", "custom property %s" % prop))
+    for pname, alias, lbl in (extra_props or ()):
+        if not pname:
+            continue
+        if not IDENT.match(pname):
+            raise ValueError("not a property name: %r" % pname[:64])
+        if alias in refused:
+            notes.append("%s: not read (this Orion refused it earlier) - is it one of your node custom properties? (the case counts)" % lbl)
+        else:
+            extra.append(("N.CustomProperties.%s AS %s" % (pname, alias), alias, lbl))
     def pages(columns):
         fields = ", ".join(NODE_COLS + [x[0] for x in columns])
         rows, last, overlap = [], -1, 0
@@ -209,7 +233,7 @@ def read_nodes(client, o, prop="", refused=None, clock=time.time):
             if getattr(e2, "kind", "") != "query":
                 raise
             refused.add(x[1])
-            notes.append("%s: not read (%s)%s" % (x[2], e2, " - is it one of your node custom properties? (the case counts)" if x[1] == "cp_group" else ""))
+            notes.append("%s: not read (%s)%s" % (x[2], e2, " - is it one of your node custom properties? (the case counts)" if x[1].startswith("cp_") else ""))
     return pages(good)
 
 
@@ -329,9 +353,23 @@ class Reader(object):
         client = self.client_fn()
         self.url, self.timeout = getattr(client, "url", ""), getattr(client, "timeout", 60)
         prop = o["group_by"].split(":", 1)[1] if o["group_by"].startswith("custom:") else ""
+        svc_from = str(o.get("service_from") or "group:svc_*").strip()
+        site_from = str(o.get("site_from") or "group:loc_*").strip()
+        svc_prop = svc_from.split(":", 1)[1].strip() if svc_from.lower().startswith("property:") else ""
+        site_prop = site_from.split(":", 1)[1].strip() if site_from.lower().startswith("property:") else ""
+        if svc_prop and not IDENT.match(svc_prop):
+            svc_prop = ""
+        if site_prop and not IDENT.match(site_prop):
+            site_prop = ""
+        extra_props = []
+        if svc_prop and svc_prop != prop:
+            extra_props.append((svc_prop, "cp_service", "custom property %s" % svc_prop))
+        if site_prop and site_prop != prop and site_prop != svc_prop:
+            extra_props.append((site_prop, "cp_site", "custom property %s" % site_prop))
+        need_groups = (not prop) or svc_from.lower().startswith("group:") or site_from.lower().startswith("group:")
         with self.lock:
             groups, gwhy, gat, gtried = self.st["groups"], self.st["groups_why"], self.st["groups_at"], self.st["groups_tried"]
-        if not prop and (gtried is None or now - gtried >= GROUPS_EVERY):
+        if need_groups and (gtried is None or now - gtried >= GROUPS_EVERY):
             gtried = now                        # an attempt, good or not: the next one GROUPS_EVERY s later (never each minute)
             try:
                 groups, gwhy, gat = read_groups(client, o), "", now
@@ -341,13 +379,14 @@ class Reader(object):
                 gwhy = "the groups were not read: %s" % _txt(e, 200) + (" - the last read's groups are shown" if groups else "")
             with self.lock:                     # the attempt and what it gave, together - kept even when the node read fails
                 self.st.update(groups=groups, groups_why=gwhy, groups_at=gat, groups_tried=gtried)
-        rows, cut, notes = read_nodes(client, o, prop, self.refused, self.clock)
+        rows, cut, notes = (read_nodes(client, o, prop, self.refused, self.clock, extra_props=extra_props)
+                            if extra_props else read_nodes(client, o, prop, self.refused, self.clock))
         done = self.clock()
         with self.lock:
             was = self.st["state"]
             self.fails = 0
             self.st.update(state="ok", why="", at=done, tried=now, fail_since=None, next_try=done + o["seconds"], nodes=rows, cut=bool(cut),
-                           notes=notes, groups=groups if not prop else None, groups_at=gat, groups_tried=gtried, groups_why=gwhy, reads=self.st["reads"] + 1)
+                           notes=notes, groups=groups if need_groups else None, groups_at=gat, groups_tried=gtried, groups_why=gwhy, reads=self.st["reads"] + 1)
         if was in ("auth", "error"):
             self.log({"event": "wall", "source": "solarwinds-monitor", "state": "read again"})
         return self.snapshot()
@@ -554,6 +593,13 @@ def override_match(node, vm, solar_owners, vm_owners):
     return True
 
 
+def _vm_glob(patterns, *values):
+    return bool(patterns) and any(
+        fnmatch.fnmatchcase(x.casefold(), p.casefold())
+        for p in patterns for x in values if x
+    )
+
+
 def match(nodes, vms):
     """Only a one-to-one identity across both inventories supplies a note. Index keys once, even for shared names."""
     vm_keys = [({_full(v["name"]), _full(v["guest"])} | set(map(_ip, v["ip"]))) - {""} for v in vms]
@@ -602,20 +648,26 @@ def model(snap, view, o, now, since=None, late=LATE_S):
             "src": "live, read every %d s while the wall is open" % o["seconds"], "fail_since": snap.get("fail_since"),
             "next_try": snap.get("next_try"), "late": sw_late, "stale": sw_stale}
     out = {"v": 1, "now": now, "seconds": o["seconds"], "late": sw_late, "stale": sw_stale, "feed": feed, "group_by": o["group_by"],
+           "groups_configured": bool(o["groups"]), "service_from": o.get("service_from", "group:svc_*"), "site_from": o.get("site_from", "group:loc_*"),
            "poll_stale": o["poll_stale_minutes"] * 60, "row": ROW, "vmw": VMW, "groups": [], "nodes": [], "vcs": [], "hosts": [], "models": [], "incomplete": [], "notes": [_txt(note, 500) for note in snap.get("notes") or []], "counts": {},
            "cmp": {"vc_only": 0, "not_in_vc": 0, "not_in_vc_names": [], "ambiguous": 0, "matched": 0,
-                   "vm_rule": ", ".join(o["vm_match"]) or "(none)", "vc_read": False}}
+                   "vm_rule": ", ".join(o["vm_match"]) or "(none)",
+                   "vm_exclude": ", ".join(o["vm_exclude"]) or "(none)", "vc_read": False}}
     if snap.get("groups_why"):
         out["notes"].append(_txt(snap["groups_why"], 500))
     membership_until = None
-    if rows is not None and o["group_by"] == "groups":       # the services need their members: not read or cut is not whole
+    groups_until = None
+    if rows is not None and (o["group_by"] == "groups" or snap.get("groups") is not None or snap.get("groups_at") is not None):
         gat = _num(snap.get("groups_at"))
-        membership_until = gat + GROUPS_EVERY + 2 * o["seconds"] if gat is not None else None
+        groups_until = gat + GROUPS_EVERY + 2 * o["seconds"] if gat is not None else None
+    if rows is not None and o["group_by"] == "groups":       # the services need their members: not read or cut is not whole
+        membership_until = groups_until
         if not snap.get("groups") or snap.get("groups_why"):
             out["incomplete"].append(_txt(snap.get("groups_why"), 500) or "the SolarWinds groups were not read")
         elif snap["groups"].get("cut"):
             out["incomplete"].append("the group membership read was incomplete")
     out["membership_until"] = membership_until
+    out["groups_until"] = groups_until
     membership_old = o["group_by"] == "groups" and (membership_until is None or now >= membership_until)
     if any(n.startswith("custom property") for n in snap.get("notes") or []):
         out["incomplete"].append("the custom property %s was not read - nodes not in their services" % o["group_by"][7:])
@@ -629,6 +681,10 @@ def model(snap, view, o, now, since=None, late=LATE_S):
     if rows == [] and feed["state"] == "ok":
         out["incomplete"].append("SolarWinds answered with no node (does the account see the nodes?)")
     prop = o["group_by"].split(":", 1)[1] if o["group_by"].startswith("custom:") else ""
+    svc_from = str(o.get("service_from") or "group:svc_*").strip()
+    site_from = str(o.get("site_from") or "group:loc_*").strip()
+    svc_prop = svc_from.split(":", 1)[1].strip() if svc_from.lower().startswith("property:") else ""
+    site_prop = site_from.split(":", 1)[1].strip() if site_from.lower().startswith("property:") else ""
     by_id, odd = {}, 0
     lastsync = not any("LastSync" in x for x in snap.get("notes") or [])     # this Orion gives a node's last poll
     for r in rows:
@@ -643,17 +699,26 @@ def model(snap, view, o, now, since=None, late=LATE_S):
         up = (status == UP and not unmanaged and loss is not None and loss < 100 and rt is not None and rt >= 0
               and (not desc or UP_DESC.fullmatch(desc.strip())))   # only SolarWinds' own "Node status is Up." - a
         #                                                   history ("previous status: Up") or any other text is not up
-        c = UP if up else DOWN if status == DOWN and not unmanaged else UNKNOWN
+        warn = (status == WARN and not unmanaged and (loss is None or loss < 100)
+                and (not desc or WARN_DESC.fullmatch(desc.strip())))
+        c = UP if up else DOWN if status == DOWN and not unmanaged else WARN if warn else UNKNOWN
         nid = str(r["NodeID"])
+        svc_val = _txt(r.get("cp_service") if svc_prop and svc_prop != prop else r.get("cp_group"), 80) if svc_prop else ""
+        site_val = _txt(r.get("cp_site") if site_prop and site_prop not in (prop, svc_prop) else (r.get("cp_service") if site_prop and site_prop == svc_prop else r.get("cp_group")), 80) if site_prop else ""
         if nid in by_id:
             by_id[nid].update(c=UNKNOWN, desc="")
             by_id[nid]["cp"].add(_txt(r.get("cp_group"), None))
             by_id[nid]["cp"].update(r.get("_claimed_groups", ()))
+            if svc_val and not by_id[nid].get("svc_cp"):
+                by_id[nid]["svc_cp"] = svc_val
+            if site_val and not by_id[nid].get("site_cp"):
+                by_id[nid]["site_cp"] = site_val
             continue
         by_id[nid] = {"id": nid, "name": _txt(r.get("Caption") or r.get("DNS"), None),
                       "at": _num(r.get("_read_at", at)), "dns": _txt(r.get("DNS"), None), "ip": _txt(r.get("IPAddress"), None), "c": UNKNOWN if r.get("_duplicate") else c, "rt": rt, "loss": loss,
                       "desc": desc[:MAX_TEXT], "vendor": _txt(r.get("Vendor"), 60), "model": _txt(r.get("MachineType"), 60),
-                      "polled": epoch(r.get("LastSync")) if lastsync else None, "cp": {_txt(r.get("cp_group"), None)} if prop else set()}
+                      "polled": epoch(r.get("LastSync")) if lastsync else None, "cp": {_txt(r.get("cp_group"), None)} if prop else set(),
+                      "svc_cp": svc_val, "site_cp": site_val}
         by_id[nid]["cp"].update(r.get("_claimed_groups", ()))
     nodes = list(by_id.values())
     if odd:
@@ -712,8 +777,11 @@ def model(snap, view, o, now, since=None, late=LATE_S):
     fallback_status = worst_status(swst[k] for k in (used | ambiguous_names) - gi_of.keys() if k in swst)
     groups.append([NO_GROUP, "n", fallback_status])
     # ---- vCenter
+    rx = o["vm_match"]
+    ex = o["vm_exclude"]
     vm_owners = Counter()
     vms, vcs = vcenter_vms(view, now, late, vm_owners)
+    vms = [v for v in vms if not _vm_glob(ex, v.get("name"), v.get("guest"))]
     solar_owners = Counter()
     for n in nodes if vms else []:
         solar_owners.update(_identity(n["name"], n["dns"], n["ip"])[0])
@@ -726,7 +794,10 @@ def model(snap, view, o, now, since=None, late=LATE_S):
     if feed["state"] == "ok" and at is not None and now < at + sw_late:
         deadlines.append(at + sw_late)
     poll_stale = out["poll_stale"]
-    pairs, used_vm = match(nodes, vms) if vms else ({}, set())
+    excluded_nodes = {ni for ni, n in enumerate(nodes) if _vm_glob(ex, n["vendor"], n["model"], n["name"], n["dns"])}
+    vm_cand_idx = [ni for ni in range(len(nodes)) if ni not in excluded_nodes]
+    raw_pairs, used_vm = match([nodes[ni] for ni in vm_cand_idx], vms) if (vms and vm_cand_idx) else ({}, set())
+    pairs = {vm_cand_idx[k]: v for k, v in raw_pairs.items()}
     identities_complete = not nodes_cut and not odd and not missing and all(v[2] is not None for v in vcs)
     override_until = None
     sources = (view or {}).get("sources") or {}
@@ -736,7 +807,6 @@ def model(snap, view, o, now, since=None, late=LATE_S):
             and nodes and not any(r.get("_duplicate") for r in rows)
             and all(n["at"] is not None and 0 < n["at"] <= now < n["at"] + sw_late for n in nodes)):
         override_until = min(min(v[2] + late for v in vcs), min(n["at"] + sw_late for n in nodes))
-    rx = o["vm_match"]
     codes = {}
     built = []
     tabs = {"hosts": {}, "models": {}}
@@ -772,7 +842,8 @@ def model(snap, view, o, now, since=None, late=LATE_S):
             v = vms[vi]
             out["cmp"]["matched"] += 1
             vcode, host, vci = _vm_code(v), v["host"], v["vc"]
-        elif ni not in pairs and out["cmp"]["vc_read"] and any(fnmatch.fnmatchcase(x.casefold(), p.casefold()) for p in rx for x in (n["vendor"], n["model"]) if x):
+        elif (ni not in pairs and ni not in excluded_nodes and out["cmp"]["vc_read"]
+              and _vm_glob(rx, n["vendor"], n["model"])):
             flags += "n"
             out["cmp"]["not_in_vc"] += 1
             if len(out["cmp"]["not_in_vc_names"]) < 20:
@@ -875,6 +946,34 @@ def model(snap, view, o, now, since=None, late=LATE_S):
     cnt[UNKNOWN] += len(missing)
     out["counts"] = cnt
     out["complete"] = not out["incomplete"]
+    if svc_prop or site_prop:
+        nprops = {}
+        for n in nodes:
+            entry = {}
+            if n.get("svc_cp"):
+                entry["service"] = n["svc_cp"]
+            if n.get("site_cp"):
+                entry["site"] = n["site_cp"]
+            if entry:
+                nprops[n["id"]] = entry
+        if nprops:
+            out["node_props"] = nprops
+    if (o["groups"] or prop) and isinstance(snap.get("groups"), dict) and snap["groups"].get("list"):
+        raw_g = snap["groups"]
+        all_names, raw_idx_by_gid = [], {}
+        for gid, gname, _ in raw_g.get("list") or []:
+            gn = _txt(gname, None)
+            if gn:
+                if gn not in raw_idx_by_gid.get("_names", {}):
+                    raw_idx_by_gid.setdefault("_names", {})[gn] = len(all_names)
+                    all_names.append(gn)
+                raw_idx_by_gid[str(gid)] = raw_idx_by_gid["_names"][gn]
+        by_node = {}
+        for nid, gids in (raw_g.get("members") or {}).items():
+            idxs = sorted({raw_idx_by_gid[str(gid)] for gid in gids if str(gid) in raw_idx_by_gid})
+            if idxs:
+                by_node[str(nid)] = idxs
+        out["all_groups"] = {"names": all_names, "by_node": by_node}
     return out
 
 

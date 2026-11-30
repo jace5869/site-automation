@@ -106,7 +106,7 @@
 
   function copyCtx(data) {
     const f0 = (data.feeds || [])[0];
-    return {site: data.enclave || "", report: "ESXi / VMware operations", dateTime: (f0 && f0.age_text) || "", url: location.href};
+    return {site: data.enclave || "", report: "ESXi / VMware operations", itemWord: "host", dateTime: (f0 && f0.age_text) || "", url: location.href};
   }
 
   function renderVmTable(vms) {
@@ -175,13 +175,13 @@
         tbody.appendChild(el("tr", "ex-vm-row", el("td", "", renderVmTable(ds.vms || []), {colSpan: "6"})));
       }
     }
-    return el("table", "ex-subtbl", [
+    return el("div", "ex-subtbl-wrap", el("table", "ex-subtbl", [
       el("thead", "", el("tr", "", [
         el("th", "", "State"), el("th", "", "Datastore"), el("th", "num", "Used"),
         el("th", "", "Backed by (SVM / volume / LUN)"), el("th", "", "VMs"), el("th", "", "Expand")
       ])),
       tbody
-    ]);
+    ]));
   }
 
   function render() {

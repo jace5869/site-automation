@@ -1293,7 +1293,7 @@ styles (720p to 4K, kiosk too). The earlier link `?area=fleet` also opens Ops mo
 - **Not up · worst first** - down then warning, the longest first, each with its service, IP, why and since when; tick the
   boxes, or **Select all down**, then **`Share to Teams`**. *+N more · open the full list* lists them all.
 - **SolarWinds vs vCenter** lists VMs seen only in vCenter and SolarWinds VMs without an inventory match
-  (identified by Vendor or MachineType using `portal_wall_monitor_vm_match`). Click a count to see its list.
+  (identified by Vendor or MachineType using `portal_wall_monitor_vm_match`, excluding hosts and appliances matching `portal_wall_monitor_vm_exclude`). Click a count to see its list.
 - **Spotlight** - one group at a time, problems first, every 20 s (a bar fills, *next in 14 s*; ◀ ▶ or the arrow keys step
   and pause it for 60 s; it holds while a card is open).
 
@@ -1361,6 +1361,7 @@ wall's own collector (only with the monitor on does it read each VM's `guest.ipA
 | `portal_wall_monitor_group_by` | `groups` | SolarWinds' groups (a node in each group it is a direct member of), or `custom:<property>` - a node custom property such as `custom:ServiceGroup` |
 | `portal_wall_monitor_groups` | `[]` | only these groups, in this order (any case); the rest under *Workloads (no group)* |
 | `portal_wall_monitor_vm_match` | `["*VMware*"]` | Vendor / MachineType globs that make a node a VM (for *not found in vCenter*) |
+| `portal_wall_monitor_vm_exclude` | `["*ESX*", "*ESXi*", "*vCenter*", "*VCSA*", "*vSphere*"]` | Vendor, MachineType, or node name globs (any case) excluded from the *not found in vCenter* VM count and list (ignores ESXi hosts and vCenter servers) |
 | `portal_wall_monitor_max_nodes` | `10000` | at most this many nodes read (100 to 50000) |
 | `portal_wall_monitor_poll_stale_minutes` | `15` | a node SolarWinds itself last polled (`LastSync`) longer ago is not current: grey, never green, never a recovery |
 
@@ -2495,9 +2496,16 @@ In 1.144.0, the portal top bar consolidates ops and infrastructure pages under t
 
 ### Settings (1.144.0)
 
-- `portal_wall_view`: default ANCC view (`lights | cockpit | monitor | health | sitemap | netmap | vmware | capacity`; default `lights`).
+- `portal_wall_view`: default ANCC view (`services | lights | cockpit | monitor | health | sitemap | netmap | vmware | capacity`; default `lights`).
 - `portal_wall_cockpit_seconds`: Cockpit auto-rotation interval in seconds (`5` to `300`; default `20`).
 - `portal_operations`: enable the Operations dropdown tab and `/portal/esxi` page (`true | false`; default `true`).
+
+### Settings (1.147.0)
+
+- `portal_wall_service_from`: how nodes map into ANCC Services rows and Lights matrix rows (`"group:<glob>"` or `"property:<name>"`; default `"group:svc_*"`). Matching group prefixes are stripped for display labels, `os_*` OS groups are ignored, `MAPS-<GUID>` map groups are hidden, and nodes without a match appear under **Service Unknown** (or collapsed under **Network equipment** on Services when identified as network devices).
+- `portal_wall_site_from`: how nodes map into ANCC Lights matrix site columns (`"group:<glob>"` or `"property:<name>"`; default `"group:loc_*"`). Matching prefixes are stripped for column labels and unmatched nodes appear in the trailing **`??`** column.
+- `portal_wall_service_priority`: mapping of service name or raw group/property value to priority tier `1`, `2`, or `3` (default `3` when unset). Groups Lights matrix rows into **PRI 1**, **PRI 2**, **PRI 3**, and **Service Unknown**.
+- `portal_wall_tile_shape`: default tile geometry on the Services view (`square | hex`; default `square`).
 
 ### Coded ANCC & Operations errors
 
@@ -2508,6 +2516,14 @@ In 1.144.0, the portal top bar consolidates ops and infrastructure pages under t
 ### SA-ANCC-02
 **Cause:** The Network map is disabled (`portal_netmap: false`) or SolarWinds SWIS credentials/URL are missing.  
 **Fix:** Set `portal_netmap: true`, attach the **SolarWinds (read-only)** credential to **Site portal - deploy**, and redeploy.
+
+### SA-ANCC-03
+**Cause:** Invalid `portal_wall_service_from` or `portal_wall_site_from` rule syntax (must be `group:<glob>` or `property:<name>`).  
+**Fix:** Correct `portal_wall_service_from` / `portal_wall_site_from` in `playbooks/group_vars/all.yml` and re-run **Site portal - deploy**. See `docs/SITE_PORTAL.md#sa-ancc-03`.
+
+### SA-ANCC-04
+**Cause:** Invalid value in `portal_wall_service_priority` (each tier must be `1`, `2`, or `3`).  
+**Fix:** Set every `portal_wall_service_priority` value to `1`, `2`, or `3` in `playbooks/group_vars/all.yml` and re-run **Site portal - deploy**. See `docs/SITE_PORTAL.md#sa-ancc-04`.
 
 ### SA-OPS-01
 **Cause:** No `VMware vCenter` credential is configured or the vCenter live collector feed is missing/stale.  

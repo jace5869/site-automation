@@ -206,7 +206,7 @@
   const naSel = new Set();
   function naCopyCtx(m) {
     const r = (m && m.run) || {};
-    return {site: "", report: "NetApp storage operations", dateTime: r.as_of || "", url: location.href};
+    return {site: "", report: "NetApp storage operations", itemWord: "volume", dateTime: r.as_of || "", url: location.href};
   }
   function volToServer(v) {
     const st = v.st || "unknown";
@@ -217,7 +217,8 @@
       evidence: "Aggregate: " + (v.aggr || "-") + " · Used by: " + ub,
       whatToDo: v.x && v.x.length ? "Expand volume via Portal (NetApp - expand a volume)." : (v.off || "Check ONTAP aggregate and volume capacity.")
     }];
-    return {host: v.name + " (" + (v.svm || "") + ")", ip: v.c || "", sev: st, statusLabel: lab,
+    const hostLabel = v.ds ? (v.name + " [" + v.ds + "]") : (v.name + (v.svm ? " (" + v.svm + ")" : ""));
+    return {host: hostLabel, ip: v.c || "", sev: st, statusLabel: lab,
       worst: (v.pct == null ? "?" : fmt(Math.min(100, v.pct), 1)) + "% · " + gb(v.free) + " GB free",
       summary: "Aggregate " + (v.aggr || "-") + " · Used by: " + ub, findings, totalFindings: findings.length, cappedCount: 0};
   }
@@ -268,6 +269,8 @@
         if (cb.checked) trCls += " srv-selected";
         cb.addEventListener("change", () => {
           if (cb.checked) naSel.add(v.k); else naSel.delete(v.k);
+          const trEl = cb.closest && cb.closest("tr");
+          if (trEl) trEl.classList.toggle("srv-selected", cb.checked);
           syncSel();
         });
         cells.push(td("dtab-sel", cb));

@@ -1988,12 +1988,14 @@ function keyboard() {
         }
         html.push("<p><strong>" + escHtml(heading + " (" + list.length + ")") + "</strong></p><ul>" + lis.join("") + "</ul>");
       };
+      const itemWord = ctx.itemWord || "server";
+      const plural = (n) => n + " " + itemWord + (n === 1 ? "" : "s");
       addGroup("Critical", crit, 0);
       addGroup("Not reached", unk, 0);
-      addGroup("Warning", warn, WARN_CAP);
-      if (low.length) { const lt = low.length + " server" + (low.length === 1 ? "" : "s") + " low"; plain.push("", lt); html.push("<p>" + escHtml(lt) + "</p>"); }
-      if (info.length) { const it = info.length + " server" + (info.length === 1 ? "" : "s") + " info"; plain.push("", it); html.push("<p>" + escHtml(it) + "</p>"); }
-      if (ok.length) { const ot = ok.length + " server" + (ok.length === 1 ? "" : "s") + " OK"; plain.push("", ot); html.push("<p><strong>" + escHtml(ot) + "</strong></p>"); }
+      addGroup("Warning", warn, 0);
+      if (low.length) { const lt = plural(low.length) + " low"; plain.push("", lt); html.push("<p>" + escHtml(lt) + "</p>"); }
+      if (info.length) { const it = plural(info.length) + " info"; plain.push("", it); html.push("<p>" + escHtml(it) + "</p>"); }
+      if (ok.length) { const ot = plural(ok.length) + " OK"; plain.push("", ot); html.push("<p><strong>" + escHtml(ot) + "</strong></p>"); }
       if (ctx.url) { plain.push("", "Full report: " + ctx.url); html.push("<p><strong>Full report:</strong> " + linkHtml(ctx.url) + "</p>"); }
       return { plain: plain.join("\n"), html: html.join(""), counts: { critical: crit.length, unknown: unk.length, warning: warn.length, low: low.length, info: info.length, ok: ok.length, total: (servers || []).length } };
     },
@@ -2460,10 +2462,12 @@ function anccSubbarMount() {
   const nmUrl = host.getAttribute("data-netmap") || "";
   const views = [];
   if (wallUrl) {
+    views.push(["services", "Services", wallUrl + "?view=services"]);
     views.push(["lights", "Lights", wallUrl + "?view=lights"]);
     views.push(["cockpit", "Cockpit", wallUrl + "?view=cockpit"]);
     views.push(["monitor", "Ops monitor", wallUrl + "?view=monitor"]);
-    views.push(["health", "Network & AD health", wallUrl + "?view=health"]);
+    views.push(["network", "Network", wallUrl + "?view=network"]);
+    views.push(["ad", "Active Directory", wallUrl + "?view=ad"]);
   }
   if (smUrl) views.push(["sitemap", "Site map", smUrl]);
   if (nmUrl) views.push(["netmap", "Network map", nmUrl]);

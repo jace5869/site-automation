@@ -61,8 +61,11 @@ html.wh-board .wh-row{padding:11px 14px}
 .wh-ban b{font-weight:700}.wh-ban .sub{color:var(--muted);font-size:12.5px}
 .wh-ban .go{margin-left:auto}
 
-/* 4 KPI tiles + Metro flip & Metro-Atlas swap */
+/* KPI tiles + Metro flip & Metro-Atlas swap */
 .wh-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+.wh-kpis.k3{grid-template-columns:repeat(3,minmax(0,1fr))}
+.wh-kpis.k2{grid-template-columns:repeat(2,minmax(0,1fr))}
+.wh-opt-note{padding:6px 12px;font-size:12px}
 .wh-kpi{
   background:var(--card);border:1px solid var(--edge);border-radius:var(--wh-r);
   padding:12px 14px;box-shadow:var(--shadow);display:flex;flex-direction:column;gap:4px;

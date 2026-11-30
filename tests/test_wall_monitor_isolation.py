@@ -8,7 +8,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 HOOKED = ("wall-page.js", "wall-styles.js", "portal-theme.js", "portal-looks.css",
           "portal.css", "portal.js", "wall-page.css", "wall-styles.css",
-          "wall-health.css", "wall-share.js", "wall-cards.js", "wall-health.js")
+          "wall-health.css", "wall-share.js", "wall-cards.js", "wall-health.js",
+          "wall-services.js", "wall-services.css")
 
 
 def normalize(html):

@@ -69,7 +69,69 @@ DEFAULTS = {"ds_warn": 85.0, "ds_crit": 95.0, "aggr_warn": 85.0, "aggr_crit": 97
             # 1.141.0: ESXi unexpected outage & Capacity Teams share cards
             "planned_reboot": [], "planned_reboot_minutes": 30, "cap_trend_days": 7,
             # 1.144.0: ANCC Cockpit auto-rotation interval
-            "cockpit_seconds": 20}
+            "cockpit_seconds": 20,
+            # 1.147.0: ANCC Services & Lights Matrix source rules, priorities, and tile shape
+            "service_from": "group:svc_*", "site_from": "group:loc_*",
+            "service_priority": {}, "tile_shape": "square"}
+
+_ANCC_IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}\Z")
+OS_GROUP_RE = re.compile(r"^os_", re.IGNORECASE)
+MAPS_GUID_RE = re.compile(r"^maps-(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{8,})\b", re.IGNORECASE)
+NET_GROUP_RE = re.compile(r"^net[_-]", re.IGNORECASE)
+NET_MODEL_RE = re.compile(r"\b(cisco|juniper|arista|palo\s*alto|fortinet|switch|router|firewall|nexus|catalyst|asa|wlc|wireless|access\s*point|aruba|f5|big-ip)\b", re.IGNORECASE)
+
+
+def _coded_error(code, cause=""):
+    try:
+        import ops_match
+        return ops_match.coded_error(code, cause)
+    except ImportError:
+        return {"code": code, "title": code, "cause": str(cause), "doc": "docs/SITE_PORTAL.md#%s" % code.lower(),
+                "text": "%s. Cause: %s See docs/SITE_PORTAL.md#%s" % (code, cause, code.lower())}
+
+
+def parse_source_rule(spec, default_spec="group:svc_*"):
+    """Parse 'group:<glob>' or 'property:<name>' -> (kind, value, err_dict_or_None)."""
+    d_kind, d_val = default_spec.split(":", 1)
+    if spec is None or (isinstance(spec, str) and not spec.strip()):
+        return d_kind, d_val, None
+    if not isinstance(spec, str):
+        return d_kind, d_val, _coded_error("SA-ANCC-03", "Source rule %r must be a string; using %s." % (spec, default_spec))
+    s = spec.strip()
+    low = s.lower()
+    if low.startswith("group:"):
+        pat = s.split(":", 1)[1].strip()
+        if pat:
+            return "group", pat, None
+        return d_kind, d_val, _coded_error("SA-ANCC-03", "Empty group glob in %r; using %s." % (s, default_spec))
+    if low.startswith("property:"):
+        prop = s.split(":", 1)[1].strip()
+        if _ANCC_IDENT.match(prop):
+            return "property", prop, None
+        return d_kind, d_val, _coded_error("SA-ANCC-03", "Invalid property name in %r; using %s." % (s, default_spec))
+    return d_kind, d_val, _coded_error("SA-ANCC-03", "Invalid source rule %r (expected group:<glob> or property:<name>); using %s." % (s, default_spec))
+
+
+def parse_service_priority(raw):
+    """Validate portal_wall_service_priority mapping -> ({name_lower: 1|2|3}, [SA-ANCC-04 errors])."""
+    if raw is None or raw == {}:
+        return {}, []
+    if not isinstance(raw, dict):
+        return {}, [_coded_error("SA-ANCC-04", "portal_wall_service_priority must be a mapping; using default PRI 3.")]
+    out, errs = {}, []
+    for k, v in raw.items():
+        ks = str(k or "").strip()
+        if not ks:
+            continue
+        if isinstance(v, bool) or not (isinstance(v, int) or (isinstance(v, str) and v.strip() in ("1", "2", "3"))):
+            errs.append(_coded_error("SA-ANCC-04", "Service %r has invalid priority %r (must be 1, 2, or 3); using PRI 3." % (ks[:40], v)))
+            continue
+        pv = int(v)
+        if pv not in (1, 2, 3):
+            errs.append(_coded_error("SA-ANCC-04", "Service %r priority %r out of range (must be 1, 2, or 3); using PRI 3." % (ks[:40], v)))
+            continue
+        out[ks.casefold()] = pv
+    return out, errs
 
 
 def opts_of(o):
@@ -124,6 +186,23 @@ def opts_of(o):
     out["planned_reboot_minutes"] = max(5, min(1440, out["planned_reboot_minutes"]))
     out["cap_trend_days"] = max(1, min(90, out["cap_trend_days"]))
     out["cockpit_seconds"] = max(5, min(300, out["cockpit_seconds"]))
+    # 1.147.0: ANCC Services & Lights Matrix source rules, priorities, and tile shape
+    ancc_warns = []
+    sk, sv, serr = parse_source_rule((o or {}).get("service_from"), DEFAULTS["service_from"])
+    out["service_from"] = "%s:%s" % (sk, sv)
+    if serr:
+        ancc_warns.append(serr)
+    lk, lv, lerr = parse_source_rule((o or {}).get("site_from"), DEFAULTS["site_from"])
+    out["site_from"] = "%s:%s" % (lk, lv)
+    if lerr:
+        ancc_warns.append(lerr)
+    pmap, perrs = parse_service_priority((o or {}).get("service_priority"))
+    out["service_priority"] = pmap
+    ancc_warns.extend(perrs)
+    ts = str(out.get("tile_shape") or "square").strip().lower()
+    out["tile_shape"] = ts if ts in ("square", "hex") else "square"
+    if ancc_warns:
+        out["_ancc_warnings"] = ancc_warns
     return out
 
 
@@ -1505,15 +1584,15 @@ def build(view, nm, nm_asof, opts, tracker, now, enclave="", title="", nm_why=""
         import wall_health
         wall_health.extend_wall(result, health)
     result["lights_grid"] = build_lights_grid(result, fleet, health, o, now)
-    result["down_summary"] = build_down_summary(result, fleet, health, now)
+    result["down_summary"] = build_down_summary(result, fleet, health, now, o)
     return result
 
 
 LIGHTS_SERVICES = (
     {"id": "storage", "name": "Storage & Capacity", "sub": "ONTAP & DS", "view": "capacity"},
     {"id": "vmware", "name": "VMware / ESXi", "sub": "vCenter & hosts", "view": "vmware"},
-    {"id": "network", "name": "Network & WAN", "sub": "Switches & MPLS", "view": "health"},
-    {"id": "ad", "name": "Active Directory", "sub": "DCs & repl", "view": "health"},
+    {"id": "network", "name": "Network & WAN", "sub": "Switches & MPLS", "view": "network"},
+    {"id": "ad", "name": "Active Directory", "sub": "DCs & repl", "view": "ad"},
     {"id": "monitor", "name": "Ops monitor", "sub": "Fleet nodes", "view": "monitor"},
 )
 
@@ -1558,8 +1637,615 @@ def _svc_cond_match(c, sid_key):
     return area == sid_key
 
 
+def is_os_group(name):
+    return bool(OS_GROUP_RE.match(str(name or "").strip()))
+
+
+def is_map_guid_group(name):
+    return bool(MAPS_GUID_RE.match(str(name or "").strip()))
+
+
+def strip_glob_prefix(name, glob_pat):
+    """Drop literal prefix before the first wildcard (*, ?, [) in glob_pat (e.g. loc_SITEA -> SITEA)."""
+    s = str(name or "").strip()
+    pat = str(glob_pat or "").strip()
+    m = re.search(r"[*?\[\]]", pat)
+    prefix = pat[:m.start()] if m else ""
+    if prefix and s.casefold().startswith(prefix.casefold()):
+        trimmed = s[len(prefix):].strip()
+        if trimmed:
+            return trimmed
+    return s
+
+
+def service_priority_of(name, raw_name, pri_map):
+    """Lookup PRI 1/2/3 from portal_wall_service_priority (default 3; 0 for Service Unknown)."""
+    if name == "Service Unknown":
+        return 0
+    if not isinstance(pri_map, dict) or not pri_map:
+        return 3
+    cands = []
+    for base in (name, raw_name):
+        b = str(base or "").strip()
+        if b:
+            cands.extend([b.casefold(), b.replace("_", " ").casefold(), b.replace(" ", "_").casefold()])
+    for k in cands:
+        if k in pri_map:
+            return pri_map[k]
+    return 3
+
+
+def _slug(name, fallback="svc"):
+    s = re.sub(r"[^a-z0-9]+", "-", str(name or "").strip().lower()).strip("-")
+    return s or fallback
+
+
+def classify_fleet_nodes(fleet, o, now):
+    """1.147.0: Classify SolarWinds nodes using portal_wall_service_from / _site_from, os_* ignored, MAPS-<GUID> hidden."""
+    o = opts_of(o) if not (isinstance(o, dict) and "service_priority" in o and "service_from" in o) else o
+    svc_kind, svc_pat, svc_err = parse_source_rule(o.get("service_from"), DEFAULTS["service_from"])
+    site_kind, site_pat, site_err = parse_source_rule(o.get("site_from"), DEFAULTS["site_from"])
+    pri_map, pri_errs = (o.get("service_priority"), []) if isinstance(o.get("service_priority"), dict) else parse_service_priority(o.get("service_priority"))
+    warnings = list(o.get("_ancc_warnings") or [])
+    for err in [svc_err, site_err] + list(pri_errs):
+        if err and err not in warnings:
+            warnings.append(err)
+
+    fleet = fleet if isinstance(fleet, dict) else {}
+    feed = fleet.get("feed") if isinstance(fleet.get("feed"), dict) else {}
+    sw_state = feed.get("state") or "never"
+    sw_asof = feed.get("asof")
+    sw_late = float(fleet.get("late") or feed.get("late") or LATE_S)
+    sw_stale = float(fleet.get("stale") or feed.get("stale") or STALE_S)
+    if sw_state != "ok" or sw_asof is None:
+        feed_fresh = "stale"
+    else:
+        age = max(0.0, float(now) - float(sw_asof))
+        feed_fresh = "ok" if age < sw_late else ("late" if age < sw_stale else "stale")
+    uses_groups = (svc_kind == "group" or site_kind == "group")
+    mem_stale = False
+    mem_why = ""
+    fleet_gb = str(fleet.get("group_by") or "groups")
+    if uses_groups:
+        if "membership_until" in fleet or "groups_until" in fleet:
+            mem_until = fleet.get("membership_until") if fleet.get("membership_until") is not None else fleet.get("groups_until")
+            if mem_until is None:
+                if fleet_gb == "groups" or not fleet.get("all_groups"):
+                    mem_stale = True
+                    mem_why = "SolarWinds group membership is not current"
+            elif float(now) >= float(mem_until):
+                mem_stale = True
+                mem_why = "SolarWinds group membership is not current"
+        for inc_msg in (fleet.get("incomplete") or ()):
+            low_msg = str(inc_msg).lower()
+            if "group membership" in low_msg or "groups were not read" in low_msg:
+                mem_stale = True
+                if not mem_why:
+                    mem_why = str(inc_msg)
+    board_stale = (feed_fresh != "ok") or mem_stale
+    feed_why = feed.get("why") or (mem_why if mem_stale else "")
+    feed_mins = int(max(0.0, float(now) - float(sw_asof)) // 60) if sw_asof is not None else None
+
+    fgroups = fleet.get("groups") or []
+    all_g = fleet.get("all_groups") if isinstance(fleet.get("all_groups"), dict) else None
+    all_g_names = all_g.get("names") or [] if all_g else []
+    all_g_by_node = all_g.get("by_node") or {} if all_g else {}
+    node_props = fleet.get("node_props") if isinstance(fleet.get("node_props"), dict) else {}
+    models_tab = fleet.get("models") or []
+    hosts_tab = fleet.get("hosts") or []
+    vcs_tab = fleet.get("vcs") or []
+    vmw_map = fleet.get("vmw") if isinstance(fleet.get("vmw"), dict) else {}
+    raw_vm_ex = o.get("vm_exclude")
+    if raw_vm_ex is None:
+        cmp_ex = (fleet.get("cmp") or {}).get("vm_exclude") if isinstance(fleet.get("cmp"), dict) else None
+        if isinstance(cmp_ex, str):
+            raw_vm_ex = [] if cmp_ex.strip() in ("", "(none)") else [x.strip() for x in cmp_ex.split(",") if x.strip()]
+        elif isinstance(cmp_ex, (list, tuple)):
+            raw_vm_ex = [str(x).strip() for x in cmp_ex if str(x).strip()]
+        else:
+            raw_vm_ex = ["*ESX*", "*ESXi*", "*vCenter*", "*VCSA*", "*vSphere*"]
+    vm_exclude = [str(x).strip() for x in (raw_vm_ex or ()) if isinstance(x, str) and x.strip()]
+
+    nodes_out = []
+    for r in (fleet.get("nodes") or []):
+        if not isinstance(r, (list, tuple)) or len(r) < 19:
+            continue
+        flags = str(r[12] or "")
+        if "v" in flags:
+            continue
+        nid = str(r[13] if len(r) > 13 and r[13] is not None else r[1] or "")
+        name = str(r[1] or r[2] or nid)
+        ip_s = str(r[2] or "")
+        code = str(r[3] or "x")
+        rt = r[4]
+        loss = r[5]
+        since = r[6] or 0
+        why = str(r[8] or "") or ("Node status is Up" if code == "u" else "Status unknown")
+        vm_code = str(r[9] or "")
+        host_idx = r[10] if isinstance(r[10], int) else -1
+        vci = r[11] if isinstance(r[11], int) else -1
+        host_name = hosts_tab[host_idx] if 0 <= host_idx < len(hosts_tab) else ""
+        vc_name = vcs_tab[vci][0] if 0 <= vci < len(vcs_tab) and isinstance(vcs_tab[vci], (list, tuple)) else ""
+        model_idx = r[17] if len(r) > 17 and isinstance(r[17], int) else -1
+        model_str = models_tab[model_idx] if 0 <= model_idx < len(models_tab) else ""
+        vm_excluded = bool(vm_exclude) and any(
+            fnmatch.fnmatchcase(v.casefold(), p.casefold())
+            for p in vm_exclude for v in (name, model_str) if v
+        )
+        vm_desc = ""
+        if vm_excluded:
+            host_name = ""
+        elif vm_code:
+            vword = vmw_map.get(vm_code) or vm_code
+            vm_desc = "%s (%s%s)" % (name, vword, (" · " + vc_name) if vc_name else "")
+        polled = r[15] if len(r) > 15 else None
+        verdict = str(r[18] or "unk")
+        until = r[19] if len(r) > 19 else None
+
+        gidxs = [r[0]] + list(r[14] or () if len(r) > 14 else ())
+        c_groups = [
+            fgroups[gi][0] for gi in gidxs
+            if isinstance(gi, int) and 0 <= gi < len(fgroups)
+            and isinstance(fgroups[gi], (list, tuple)) and len(fgroups[gi]) >= 2
+            and fgroups[gi][1] == "c" and fgroups[gi][0]
+        ]
+        if all_g is not None:
+            raw_groups = [all_g_names[idx] for idx in (all_g_by_node.get(nid) or ())
+                          if isinstance(idx, int) and 0 <= idx < len(all_g_names)]
+        else:
+            raw_groups = [fgroups[gi][0] for gi in gidxs
+                          if isinstance(gi, int) and 0 <= gi < len(fgroups)
+                          and isinstance(fgroups[gi], (list, tuple)) and len(fgroups[gi]) >= 2
+                          and fgroups[gi][1] in ("g", "c") and fgroups[gi][0]]
+
+        # Source rules: os_* ignored, MAPS-<GUID> hidden
+        clean_groups = [g for g in raw_groups if g and not is_os_group(g) and not is_map_guid_group(g)]
+
+        # Service mapping (a blank property matches NO service)
+        svcs = []
+        seen_svc = set()
+        if svc_kind == "property":
+            if nid in node_props:
+                pval = str((node_props.get(nid) or {}).get("service") or "").strip()
+            elif not node_props and fleet_gb.lower() == ("custom:" + svc_pat).lower():
+                pval = next((g for g in c_groups if not is_os_group(g) and not is_map_guid_group(g)), "")
+            else:
+                pval = ""
+            if pval and not is_os_group(pval) and not is_map_guid_group(pval):
+                svcs.append((pval, "prop:%s=%s" % (svc_pat, pval), pval))
+                seen_svc.add(pval.casefold())
+        else:
+            pat_cf = svc_pat.casefold()
+            for g in clean_groups:
+                if fnmatch.fnmatchcase(g.casefold(), pat_cf):
+                    lbl = strip_glob_prefix(g, svc_pat)
+                    if lbl.casefold() not in seen_svc:
+                        seen_svc.add(lbl.casefold())
+                        svcs.append((lbl, "SW group: %s" % g, g))
+
+        is_network = any(NET_GROUP_RE.match(g) for g in clean_groups) or (not svcs and bool(NET_MODEL_RE.search(model_str)))
+
+        # Site mapping (a blank property matches NO site -> ??)
+        sites = []
+        seen_site = set()
+        if site_kind == "property":
+            if nid in node_props:
+                sval = str((node_props.get(nid) or {}).get("site") or "").strip()
+            elif not node_props and fleet_gb.lower() == ("custom:" + site_pat).lower():
+                sval = next((g for g in c_groups if not is_os_group(g) and not is_map_guid_group(g)), "")
+            else:
+                sval = ""
+            if sval and not is_os_group(sval) and not is_map_guid_group(sval):
+                sites.append(sval)
+                seen_site.add(sval.casefold())
+        else:
+            pat_cf = site_pat.casefold()
+            for g in clean_groups:
+                if fnmatch.fnmatchcase(g.casefold(), pat_cf):
+                    lbl = strip_glob_prefix(g, site_pat)
+                    if lbl.casefold() not in seen_site:
+                        seen_site.add(lbl.casefold())
+                        sites.append(lbl)
+        if not sites:
+            sites = ["??"]
+
+        managed = code not in ("m", "p")
+        raw_status = ("down" if code == "d" else "warn" if code == "w" else "unmgd" if code in ("m", "p")
+                      else "up" if code == "u" else "stale")
+        node_current = (not board_stale) and ("o" not in flags) and verdict != "unk" and until is not None and float(now) < float(until)
+        if board_stale:
+            status = "stale"
+        elif code in ("m", "p"):
+            status = "unmgd"
+        elif node_current and verdict in ("down", "warn", "up"):
+            status = verdict
+        else:
+            status = "stale"
+
+        mins_ago = max(0, int((float(now) - float(since)) // 60)) if since else 0
+        nodes_out.append({
+            "key": nid,
+            "nid": nid,
+            "name": name,
+            "ip": ip_s,
+            "status": status,
+            "raw_status": raw_status,
+            "managed": managed,
+            "since": since or None,
+            "mins_ago": mins_ago,
+            "rt": rt,
+            "loss": loss,
+            "why": why,
+            "vm": vm_desc,
+            "host": host_name,
+            "model": model_str or "SolarWinds node",
+            "services": svcs,
+            "sites": sites,
+            "is_network": is_network,
+            "polled": polled,
+        })
+
+    return {
+        "nodes": nodes_out,
+        "feed": {"name": feed.get("name") or "SolarWinds", "asof": sw_asof, "state": sw_state,
+                 "fresh": feed_fresh, "stale": board_stale, "mem_stale": mem_stale, "why": feed_why,
+                 "mins": feed_mins,
+                 "seconds": int(fleet.get("seconds") or o.get("seconds") or 60),
+                 "late": sw_late, "stale_s": sw_stale},
+        "incomplete": list(fleet.get("incomplete") or []),
+        "pri_map": pri_map,
+        "source_rules": {"service_from": "%s:%s" % (svc_kind, svc_pat), "site_from": "%s:%s" % (site_kind, site_pat)},
+        "warnings": warnings,
+    }
+
+
+def build_services_board(fleet, opts, now, enclave="", title="", zone="UTC"):
+    """1.147.0: Build /api/wall/services JSON for ANCC Services view."""
+    o = opts_of(opts)
+    cl = classify_fleet_nodes(fleet, o, now)
+    nodes = cl["nodes"]
+    pri_map = cl["pri_map"]
+    rank_node = {"down": 0, "warn": 1, "stale": 2, "up": 3, "unmgd": 4}
+
+    def _node_dict(n, svc_id, svc_name):
+        return {
+            "key": svc_id + ":" + n["key"],
+            "nid": n["nid"],
+            "svcId": svc_id,
+            "svcName": svc_name,
+            "site": n["sites"][0] if n["sites"] else "??",
+            "name": n["name"],
+            "ip": n["ip"],
+            "status": n["status"],
+            "raw_status": n["raw_status"],
+            "managed": n["managed"],
+            "since": n["since"],
+            "mins_ago": n["mins_ago"],
+            "rt": n["rt"],
+            "loss": n["loss"],
+            "why": n["why"],
+            "vm": n["vm"],
+            "model": n["model"],
+        }
+
+    def _counts_of(nlist):
+        c = {"up": 0, "warn": 0, "down": 0, "unmgd": 0, "stale": 0, "total": len(nlist)}
+        for x in nlist:
+            st = x["status"]
+            c[st] = c.get(st, 0) + 1
+        return c
+
+    buckets = collections.OrderedDict()
+    net_nodes = []
+    used_ids = {"net", "unknown"}
+
+    def _get_bucket(lbl, src, raw_name, fixed_id=None):
+        cf = lbl.casefold()
+        if cf not in buckets:
+            if fixed_id:
+                bid = fixed_id
+            else:
+                base = _slug(lbl, "svc")
+                bid = base
+                idx = 2
+                while bid in used_ids:
+                    bid = "%s-%d" % (base, idx)
+                    idx += 1
+                used_ids.add(bid)
+            buckets[cf] = {
+                "id": bid,
+                "name": lbl,
+                "raw_name": raw_name,
+                "source": src,
+                "pri": service_priority_of(lbl, raw_name, pri_map),
+                "nodes": [],
+            }
+        return buckets[cf]
+
+    srv_unique = []
+    for n in nodes:
+        if n["services"]:
+            srv_unique.append(n)
+            for lbl, src, raw_name in n["services"]:
+                b = _get_bucket(lbl, src, raw_name)
+                b["nodes"].append(_node_dict(n, b["id"], b["name"]))
+        elif n["is_network"]:
+            net_nodes.append(_node_dict(n, "net", "Network equipment"))
+        else:
+            srv_unique.append(n)
+            b = _get_bucket("Service Unknown", "No matching group or property", "", fixed_id="unknown")
+            b["nodes"].append(_node_dict(n, "unknown", "Service Unknown"))
+
+    services = []
+    for b in buckets.values():
+        b["nodes"].sort(key=lambda x: (rank_node.get(x["status"], 9), -(x["mins_ago"] or 0), x["name"].casefold()))
+        c = _counts_of(b["nodes"])
+        services.append({
+            "id": b["id"],
+            "name": b["name"],
+            "raw_name": b["raw_name"],
+            "source": b["source"],
+            "pri": b["pri"],
+            "counts": c,
+            "nodes": b["nodes"],
+        })
+
+    services.sort(key=lambda s: (
+        0 if s["counts"]["down"] > 0 else (1 if s["counts"]["warn"] > 0 else (2 if s["id"] != "unknown" else 3)),
+        -s["counts"]["down"],
+        -s["counts"]["warn"],
+        s["name"].casefold(),
+    ))
+
+    net_nodes.sort(key=lambda x: (rank_node.get(x["status"], 9), -(x["mins_ago"] or 0), x["name"].casefold()))
+    net_counts = _counts_of(net_nodes)
+    summary_counts = _counts_of(srv_unique)
+    down_count = sum(1 for n in nodes if n["managed"] and (n["status"] == "down" or (cl["feed"]["stale"] and n["raw_status"] == "down")))
+
+    return {
+        "v": 1,
+        "now": now,
+        "zone": zone,
+        "title": title or "ANCC",
+        "enclave": enclave,
+        "tile_shape": o["tile_shape"],
+        "feed": cl["feed"],
+        "incomplete": cl["incomplete"],
+        "source_rules": cl["source_rules"],
+        "warnings": cl["warnings"],
+        "summary": summary_counts,
+        "down_count": down_count,
+        "services": services,
+        "network": {
+            "id": "net",
+            "name": "Network equipment",
+            "source": "Network groups / devices (collapsed by default)",
+            "counts": net_counts,
+            "nodes": net_nodes,
+        },
+    }
+
+
 def build_lights_grid(result, fleet, health, o, now):
-    """1.144.0: Build real Service x Site status-light matrix for ANCC Lights view."""
+    """1.144.0 / 1.147.0: Build Service x Site priority matrix (when SolarWinds fleet is active) or area fallback."""
+    if isinstance(fleet, dict):
+        o_eff = opts_of(o)
+        cl = classify_fleet_nodes(fleet, o_eff, now)
+        nodes = cl["nodes"]
+        pri_map = cl["pri_map"]
+        board_stale = cl["feed"]["stale"]
+        rank_node = {"down": 0, "warn": 1, "stale": 2, "up": 3, "unmgd": 4}
+
+        # Lights only shows real services (svc_* / service_from) and sites (loc_* / site_from):
+        # never networking-only items or SolarWinds organisation groups without a matching service.
+        svc_nodes = [n for n in nodes if n["services"] and not n["is_network"]]
+
+        site_set = set()
+        for n in svc_nodes:
+            for s in n["sites"]:
+                if s != "??":
+                    site_set.add(s)
+        named_sites = sorted(site_set, key=str.casefold)
+        sites_order = list(named_sites)
+        if any("??" in n["sites"] for n in svc_nodes) and not sites_order:
+            sites_order.append("??")
+        elif any("??" in n["sites"] for n in svc_nodes):
+            sites_order.append("??")
+
+        svc_meta = collections.OrderedDict()
+        cell_nodes = collections.defaultdict(list)
+        used_ids = {"unknown"}
+
+        def _ensure_svc(lbl, raw_name, src, fixed_id=None):
+            cf = lbl.casefold()
+            if cf not in svc_meta:
+                if fixed_id:
+                    sid = fixed_id
+                else:
+                    base = _slug(lbl, "svc")
+                    sid = base
+                    idx = 2
+                    while sid in used_ids:
+                        sid = "%s-%d" % (base, idx)
+                        idx += 1
+                    used_ids.add(sid)
+                svc_meta[cf] = {
+                    "id": sid,
+                    "name": lbl,
+                    "raw_name": raw_name,
+                    "src": src,
+                    "pri": service_priority_of(lbl, raw_name, pri_map),
+                }
+            return svc_meta[cf]
+
+        for n in svc_nodes:
+            for lbl, src, raw_name in n["services"]:
+                meta = _ensure_svc(lbl, raw_name, src)
+                for site_code in n["sites"]:
+                    cell_nodes[(meta["id"], site_code)].append(n)
+
+        band_rank = {1: 0, 2: 1, 3: 2, 0: 3}
+        ordered_svcs = sorted(svc_meta.values(), key=lambda s: (band_rank.get(s["pri"], 3), s["name"].casefold()))
+
+        site_stats = {sc: {"down": 0, "warn": 0} for sc in sites_order}
+        cell_stats = {"down": 0, "warn": 0, "up": 0, "gray": 0, "stale": 0, "total": 0}
+        rows = []
+        for s in ordered_svcs:
+            cells = {}
+            svc_down = svc_warn = 0
+            for sc in sites_order:
+                nlist = cell_nodes.get((s["id"], sc))
+                if not nlist:
+                    cells[sc] = None
+                    continue
+                nlist_sorted = sorted(nlist, key=lambda x: (rank_node.get(x["status"], 9), -(x["mins_ago"] or 0), x["name"].casefold()))
+                cnt = {"up": 0, "warn": 0, "down": 0, "gray": 0, "stale": 0, "total": len(nlist_sorted)}
+                for x in nlist_sorted:
+                    st = x["status"]
+                    if st == "unmgd":
+                        cnt["gray"] += 1
+                    else:
+                        cnt[st] = cnt.get(st, 0) + 1
+                if board_stale:
+                    cst = "stale"
+                elif cnt["down"] > 0:
+                    cst = "down"
+                elif cnt["warn"] > 0:
+                    cst = "warn"
+                elif cnt["stale"] > 0:
+                    cst = "stale"
+                elif cnt["up"] > 0:
+                    cst = "up"
+                else:
+                    cst = "gray"
+
+                cell_stats[cst] = cell_stats.get(cst, 0) + 1
+                cell_stats["total"] += 1
+                if cst == "down":
+                    site_stats[sc]["down"] += cnt["down"]
+                    svc_down += cnt["down"]
+                elif cst == "warn":
+                    site_stats[sc]["warn"] += cnt["warn"]
+                    svc_warn += cnt["warn"]
+
+                w = nlist_sorted[0]
+                cells[sc] = {
+                    "status": cst,
+                    "counts": cnt,
+                    "worst": {
+                        "name": w["name"],
+                        "ip": w["ip"],
+                        "status": w["status"],
+                        "raw_status": w["raw_status"],
+                        "since": w["since"],
+                        "mins_ago": w["mins_ago"],
+                        "why": w["why"],
+                    },
+                    "nodes": [
+                        {
+                            "name": x["name"],
+                            "ip": x["ip"],
+                            "site": sc,
+                            "svc": s["name"],
+                            "status": x["status"],
+                            "raw_status": x["raw_status"],
+                            "managed": x["managed"],
+                            "since": x["since"],
+                            "mins_ago": x["mins_ago"],
+                            "why": x["why"],
+                        }
+                        for x in nlist_sorted[:80]
+                    ],
+                    "more": max(0, len(nlist_sorted) - 80),
+                }
+            rows.append({
+                "id": s["id"],
+                "name": s["name"],
+                "raw_name": s["raw_name"],
+                "src": s["src"],
+                "pri": s["pri"],
+                "down": svc_down,
+                "warn": svc_warn,
+                "cells": cells,
+            })
+
+        sites_out = [
+            {
+                "id": sc,
+                "code": sc,
+                "tier": "nosite" if sc == "??" else "site",
+                "label": "?? (No site)" if sc == "??" else (place_of(sc, o_eff) or sc),
+                "down": site_stats[sc]["down"],
+                "warn": site_stats[sc]["warn"],
+            }
+            for sc in sites_order
+        ]
+        down_nodes_n = sum(1 for n in svc_nodes if n["managed"] and (n["status"] == "down" or (board_stale and n["raw_status"] == "down")))
+        nu_rank = {"down": 0, "warn": 1, "stale": 2, "unmgd": 3}
+        pri_rank = {1: 0, 2: 1, 3: 2, 0: 3}
+        not_up = []
+        seen_nu = set()
+        for s in ordered_svcs:
+            for sc in sites_order:
+                nlist = cell_nodes.get((s["id"], sc)) or []
+                for x in nlist:
+                    if x["status"] == "up":
+                        continue
+                    dk = (x["nid"], s["id"], sc)
+                    if dk in seen_nu:
+                        continue
+                    seen_nu.add(dk)
+                    not_up.append({
+                        "name": x["name"],
+                        "ip": x["ip"],
+                        "svcId": s["id"],
+                        "svcName": s["name"],
+                        "pri": s["pri"],
+                        "site": sc,
+                        "status": x["status"],
+                        "raw_status": x["raw_status"],
+                        "mins_ago": x["mins_ago"],
+                        "since": x["since"],
+                        "why": x["why"],
+                    })
+        not_up.sort(key=lambda item: (
+            nu_rank.get(item["status"], 9),
+            pri_rank.get(item["pri"], 9),
+            -(item["mins_ago"] or 0),
+            item["name"].casefold(),
+        ))
+        net_only = [n for n in nodes if n["is_network"]]
+        net_only_sorted = sorted(net_only, key=lambda x: (rank_node.get(x["status"], 9), -(x["mins_ago"] or 0), x["name"].casefold()))
+        net_worst = next((x for x in net_only_sorted if x["status"] in ("down", "warn", "stale")), None)
+        net_summary = {
+            "total": len(net_only),
+            "up": sum(1 for x in net_only if x["status"] == "up"),
+            "down": sum(1 for x in net_only if x["status"] == "down"),
+            "warn": sum(1 for x in net_only if x["status"] == "warn"),
+            "unmgd": sum(1 for x in net_only if x["status"] == "unmgd"),
+            "stale": sum(1 for x in net_only if x["status"] == "stale"),
+            "worst": {
+                "name": net_worst["name"],
+                "ip": net_worst["ip"],
+                "status": net_worst["status"],
+                "why": net_worst["why"],
+                "mins_ago": net_worst["mins_ago"],
+            } if net_worst else None,
+        }
+        return {
+            "mode": "matrix",
+            "services": rows,
+            "sites": sites_out,
+            "stats": dict(cell_stats, total_nodes=len(svc_nodes), down_nodes=down_nodes_n),
+            "not_up": not_up[:150],
+            "not_up_total": len(not_up),
+            "network_summary": net_summary,
+            "feed": cl["feed"],
+            "incomplete": cl["incomplete"],
+            "source_rules": cl["source_rules"],
+            "warnings": cl["warnings"],
+        }
+
     feeds = result.get("feeds") or {}
     conds = [c for c in (result.get("conds") or []) if isinstance(c, dict) and c.get("end") is None]
     areas_by = {a["id"]: a for a in (result.get("areas") or []) if isinstance(a, dict) and a.get("id")}
@@ -1572,12 +2258,6 @@ def build_lights_grid(result, fleet, health, o, now):
             sid = s.get("id") if isinstance(s, dict) else str(s or "")
             if sid and sid not in site_map:
                 site_map[sid] = (s.get("place") if isinstance(s, dict) else "") or place_of(sid, o)
-    if isinstance(fleet, dict):
-        for r in (fleet.get("nodes") or []):
-            if isinstance(r, (list, tuple)) and len(r) > 1 and "v" not in str(r[12] if len(r) > 12 else ""):
-                sid = _node_site(r[1], o)
-                if sid and sid not in site_map:
-                    site_map[sid] = place_of(sid, o)
     sites = [{"id": k, "place": v} for k, v in sorted(site_map.items())]
     vm_hosts = (result.get("vmware") or {}).get("hosts") or []
     vm_sites = {(h.get("site") or "") for h in vm_hosts if h.get("site")}
@@ -1590,13 +2270,7 @@ def build_lights_grid(result, fleet, health, o, now):
         dsid = str(d.get("site") or _node_site(d.get("n") or "", o) or "").upper()
         if dsid and isinstance(d.get("v"), (int, float)):
             ds_by_site[dsid].append(float(d["v"]))
-    fleet_sites = collections.defaultdict(list)
-    if isinstance(fleet, dict):
-        for r in (fleet.get("nodes") or []):
-            if isinstance(r, (list, tuple)) and len(r) > 18 and "v" not in str(r[12]):
-                sid = _node_site(r[1], o)
-                if sid:
-                    fleet_sites[sid].append(r)
+    fleet_sites = {}
 
     late_s, stale_s = result.get("late") or LATE_S, result.get("stale") or STALE_S
     svc_feeds = {
@@ -1612,7 +2286,7 @@ def build_lights_grid(result, fleet, health, o, now):
         "vmware": bool((areas_by.get("vmware") or {}).get("complete")) and all(k in feeds for k in ((areas_by.get("vmware") or {}).get("feeds") or [])),
         "network": bool(isinstance(health, dict) and ("sw:health" in feeds) and not health_incomplete),
         "ad": bool(isinstance(health, dict) and ("ad:db" in feeds) and not health_incomplete),
-        "monitor": bool(isinstance(fleet, dict) and fleet.get("complete", False)),
+        "monitor": False,
     }
     rows = []
     for svc in LIGHTS_SERVICES:
@@ -1697,8 +2371,8 @@ def build_lights_grid(result, fleet, health, o, now):
     return {"services": rows, "sites": sites}
 
 
-def build_down_summary(result, fleet, health, now):
-    """1.144.0: Combine all currently down nodes + ESXi affected VMs for persistent ANCC 'Report nodes down (n)' button."""
+def build_down_summary(result, fleet, health, now, o=None):
+    """1.144.0 / 1.147.0: Combine all currently down nodes + ESXi affected VMs for persistent ANCC 'Report nodes down (n)' button."""
     esxi_hosts = ((result.get("cards") or {}).get("esxi") or {}).get("hosts") or []
     esxi_by_name = {}
     esxi_by_ip = {}
@@ -1725,6 +2399,13 @@ def build_down_summary(result, fleet, health, now):
         return (nk and nk in seen_names) or (ik and ik in seen_ips)
 
     if isinstance(fleet, dict):
+        cl_by_nid = {}
+        try:
+            cl = classify_fleet_nodes(fleet, o or {}, now)
+            for cn in cl["nodes"]:
+                cl_by_nid[cn["nid"]] = cn
+        except Exception:  # pylint: disable=broad-except
+            cl_by_nid = {}
         gnames = fleet.get("groups") or []
         for r in (fleet.get("nodes") or []):
             if not isinstance(r, (list, tuple)) or len(r) < 19 or "v" in str(r[12]) or r[18] != "down":
@@ -1743,11 +2424,15 @@ def build_down_summary(result, fleet, health, now):
                 _mark_seen(eh_name, eh_ip)
             gi = r[0]
             gname = gnames[gi][0] if isinstance(gi, int) and 0 <= gi < len(gnames) and gnames[gi][1] in ("g", "c") else ""
+            nid = str(r[13] if len(r) > 13 and r[13] is not None else r[1] or "")
+            cnode = cl_by_nid.get(nid)
+            c_svc = cnode["services"][0][0] if (cnode and cnode["services"]) else ""
+            c_site = cnode["sites"][0] if (cnode and cnode["sites"] and cnode["sites"][0] != "??") else ""
             vms = list(eh.get("vms") or []) if eh else []
             nodes_out.append({
                 "name": name, "ip": ip_s or eh_ip,
-                "svc": gname or (eh.get("svc") if eh else "") or "",
-                "site": (eh.get("site") if eh else "") or "",
+                "svc": c_svc or gname or (eh.get("svc") if eh else "") or "",
+                "site": c_site or (eh.get("site") if eh else "") or "",
                 "since": r[6] or (eh.get("since") if eh else None),
                 "kind": "esxi" if eh else "node",
                 "affected_vms": [{"name": v.get("name") or "", "power": v.get("power") or "",

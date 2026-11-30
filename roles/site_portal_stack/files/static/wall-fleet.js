@@ -15,6 +15,38 @@
   var LAY = {blocks: [], S: 10, k: 1};
   var ST_WORD = {d: "DOWN", w: "WARN", p: "OFF", m: "UNMANAGED", x: "UNKNOWN", u: "UP"};
   var KIND = {g: "SolarWinds group", c: "custom property", n: "in SolarWinds, no group", v: "vCenter inventory only"};
+  var DRAWER = {open: false, tab: "notup", selectMode: false, expanded: Object.create(null), otherOpen: false};
+  var SITE_FLT = Object.create(null);
+  var GUID_RE = /^(?:(MAPS|GRP|AUTO)[-_])?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+
+  function isGuidGroup(name) {
+    return GUID_RE.test(String(name || "").trim());
+  }
+  function shortGroupName(name) {
+    var s = String(name || "").trim();
+    var m = GUID_RE.exec(s);
+    if (!m) return s;
+    return (m[1] ? (m[1].toUpperCase() + "-") : "") + m[2].slice(0, 8) + "\u2026";
+  }
+  function ruleGlob(rule, fallback) {
+    var raw = String(rule || fallback || "").trim();
+    var idx = raw.indexOf(":");
+    var kind = idx > 0 ? raw.slice(0, idx).toLowerCase() : "group";
+    var pat = idx > 0 ? raw.slice(idx + 1).trim() : raw;
+    if (kind !== "property") kind = "group";
+    if (!pat) pat = fallback && fallback.indexOf(":") > 0 ? fallback.split(":")[1] : "*";
+    var wild = pat.search(/[*?[\]]/);
+    var prefix = wild >= 0 ? pat.slice(0, wild) : "";
+    return {kind: kind, pat: pat, prefix: prefix, re: kind === "group" ? globToRe(pat) : null};
+  }
+  function stripRulePrefix(name, ruleObj) {
+    var s = String(name || "").trim();
+    if (ruleObj && ruleObj.prefix && s.toLowerCase().indexOf(ruleObj.prefix.toLowerCase()) === 0) {
+      var trimmed = s.slice(ruleObj.prefix.length).trim();
+      if (trimmed) return trimmed;
+    }
+    return s;
+  }
 
   function h(t, c, k, a) { return A.h(t, c, k, a); }
   function W() { return A.W(); }
@@ -36,12 +68,31 @@
     return encodeURIComponent(s.toWellFormed ? s.toWellFormed() :
       s.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]|[\uD800-\uDFFF]/g, function (m) { return m.length === 2 ? m : "\uFFFD"; }));
   }
+  function globToRe(pat) {
+    var s = String(pat || "").trim();
+    if (!s || s === "(none)") return null;
+    var re = s.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".");
+    return new RegExp("^" + re + "$", "i");
+  }
+  function parseGlobs(raw) {
+    var list = Array.isArray(raw) ? raw : String(raw || "").split(",");
+    return list.map(globToRe).filter(Boolean);
+  }
+  function isVmExcluded(n, res) {
+    if (!res || !res.length || !n) return false;
+    var vals = [n.name, n.model];
+    return vals.some(function (v) {
+      var s = String(v || "").trim();
+      return s && res.some(function (re) { return re.test(s); });
+    });
+  }
   function url() { return A.src + "/fleet"; }
   function adapt(a) {
     var receipt = performance.now();
     var arr = function (x) { return Array.isArray(x) ? x : []; };
     var groups = arr(a.groups).map(function (g, i) { return {i: i, name: String(g[0] || ""), kind: g[1] || "g", verdict: g[3] || {}, nodes: []}; });
     var hosts = arr(a.hosts), models = arr(a.models), vcs = arr(a.vcs), vmw = a.vmw || {};
+    var vmExRe = parseGlobs((a.cmp || {}).vm_exclude);
     var nodes = arr(a.nodes).filter(Array.isArray).map(function (r) {
       var n = {g: +r[0] || 0, name: String(r[1] == null ? "" : r[1]), ip: String(r[2] || ""), c: ST_WORD[r[3]] ? r[3] : "x", rt: typeof r[4] === "number" ? r[4] : null,
                loss: typeof r[5] === "number" ? r[5] : null, since: r[6] ? r[6] * 1000 : 0, exact: !!r[7], why: String(r[8] || ""), vm: vmw[r[9]] || "",
@@ -50,13 +101,59 @@
       n.verdict = r[18] || "unk"; n.until = r[19];
       n.vcAt = (vcs[n.vci] || [])[1];
       n.vconly = n.flags.indexOf("v") >= 0;
+      n.vmExcluded = isVmExcluded(n, vmExRe);
+      if (n.vmExcluded) {
+        n.vm = "";
+        n.host = "";
+        n.flags = n.flags.replace(/[na]/g, "");
+      }
       return n;
-    });
+    }).filter(function (n) { return !(n.vconly && n.vmExcluded); });
     // g.nodes: its squares (each node once, in its first group); g.members: every node in it (a node in two groups counts in both)
     groups.forEach(function (g) { g.members = []; });
     nodes.forEach(function (n) { var g = groups[n.g]; if (g) { g.nodes.push(n); g.members.push(n); } else n.g = -1; });
     nodes.forEach(function (n) { if (n.g >= 0) n.also.forEach(function (i) { if (groups[i] && i !== n.g) groups[i].members.push(n); }); });
     nodes = nodes.filter(function (n) { return n.g >= 0; });
+    var siteRule = ruleGlob(a.site_from, "group:loc_*");
+    var allG = a.all_groups && Array.isArray(a.all_groups.names) ? a.all_groups : null;
+    var allGNames = allG ? allG.names : [];
+    var allGByNode = allG && a.all_groups.by_node ? a.all_groups.by_node : {};
+    var nodeProps = a.node_props && typeof a.node_props === "object" ? a.node_props : {};
+    var hasSites = false;
+    nodes.forEach(function (n) {
+      var sites = [], seenSite = Object.create(null);
+      if (siteRule.kind === "property") {
+        var sval = String((nodeProps[n.key] && nodeProps[n.key].site) || "").trim();
+        if (sval && !/^os_/i.test(sval) && !isGuidGroup(sval)) {
+          sites.push(sval);
+        }
+      } else {
+        var rawNames = [];
+        if (allG && Array.isArray(allGByNode[n.key])) {
+          allGByNode[n.key].forEach(function (gi) {
+            if (typeof gi === "number" && allGNames[gi]) rawNames.push(String(allGNames[gi]));
+          });
+        } else {
+          if (groups[n.g] && groups[n.g].name) rawNames.push(groups[n.g].name);
+          n.also.forEach(function (gi) { if (groups[gi] && groups[gi].name) rawNames.push(groups[gi].name); });
+        }
+        rawNames.forEach(function (gn) {
+          var s = String(gn || "").trim();
+          if (!s || /^os_/i.test(s) || isGuidGroup(s)) return;
+          if (siteRule.re && siteRule.re.test(s)) {
+            var code = stripRulePrefix(s, siteRule);
+            var cf = code.toLowerCase();
+            if (code && !seenSite[cf]) {
+              seenSite[cf] = 1;
+              sites.push(code);
+            }
+          }
+        });
+      }
+      sites.sort(function (x, y) { return x.localeCompare(y); });
+      n.sites = sites;
+      if (sites.length) hasSites = true;
+    });
     var by = Object.create(null);
     nodes.forEach(function (n) { by[n.key] = n; });
     var f = a.feed || {};
@@ -65,7 +162,8 @@
     VER++;
     return {now: a.now, receipt: receipt, coverageUntil: (a.verdict || {}).valid_until, deadlines: deadlines, expired: 0, groups: groups, nodes: nodes, by: by, cmp: a.cmp || {}, counts: a.counts || {}, vcs: vcs, incomplete: arr(a.incomplete), notes: arr(a.notes),
             seconds: a.seconds || 60, feed: f, zone: a.zone || "UTC", title: a.title || "", enclave: a.enclave || "", group_by: a.group_by || "groups",
-            vmRule: (a.cmp || {}).vm_rule || "", late: +a.late || 180, stale: +a.stale || 600};
+            groupsConfigured: !!a.groups_configured, serviceFrom: a.service_from || "group:svc_*", siteFrom: a.site_from || "group:loc_*", hasSites: hasSites,
+            vmRule: (a.cmp || {}).vm_rule || "", vmExclude: (a.cmp || {}).vm_exclude || "", late: +a.late || 180, stale: +a.stale || 600};
   }
   async function load(first) {
     if (BUSY) return;
@@ -146,7 +244,7 @@
   }
   function shown(n) {
     if (n.vconly) return "info";
-    if (n.c === "p" && !inventoriesCurrent()) return "unk";
+    if (n.c === "p" && !n.vmExcluded && !inventoriesCurrent()) return "unk";
     if (n.verdict !== "unk" && swFresh() === "ok" && current(n.until)) return n.verdict;
     if (n.c === "d") return "lastdown";
     if (n.c === "w") return "lastwarn";
@@ -165,7 +263,18 @@
     return {st: usable ? v.state : "stale", label: usable ? v.label : "not current",
             up: usable ? v.up : 0, down: usable ? v.down : 0, warn: usable ? v.warn : 0, n: v.total || 0};
   }
-  function svcOf(n) { var g = F.groups[n.g]; return g ? (g.kind === "n" ? "no group" : g.name) : ""; }
+  function svcOf(n) {
+    var g = F.groups[n.g];
+    if (!g) return "";
+    if (g.kind === "n") return "no group";
+    var svcRule = ruleGlob(F.serviceFrom || "group:svc_*", "group:svc_*");
+    var isSvc = function (nm) { return svcRule.kind === "group" && svcRule.re ? svcRule.re.test(String(nm || "").trim()) : /^svc_/i.test(String(nm || "").trim()); };
+    if (F.group_by === "groups" && !isSvc(g.name)) {
+      var alt = (n.also || []).map(function (i) { return F.groups[i]; }).find(function (ag) { return ag && ag.name && isSvc(ag.name); });
+      if (alt) return alt.name;
+    }
+    return g.name;
+  }
   function hm(ms) { return A.hm(ms); }
   function phrase(n) {
     var s = shown(n), d = n.since ? A.dur(NOW() - n.since) : "";
@@ -225,6 +334,34 @@
   }
 
   // ---------------------------------------------------------------- the board
+  function setDrawer(open, tab) {
+    DRAWER.open = !!open;
+    if (tab) DRAWER.tab = tab;
+    if (P.drawerOv) P.drawerOv.classList.toggle("on", DRAWER.open);
+    if (P.drawer) {
+      P.drawer.classList.toggle("on", DRAWER.open);
+      P.drawer.setAttribute("aria-hidden", DRAWER.open ? "false" : "true");
+    }
+    if (P.panelsBtn) P.panelsBtn.setAttribute("aria-expanded", DRAWER.open ? "true" : "false");
+    setDrawerTab(DRAWER.tab);
+    if (DRAWER.open && DRAWER.tab === "notup") soon(fitList);
+    if (DRAWER.open && DRAWER.tab === "spot") soon(drawGrid);
+  }
+  function setDrawerTab(tab) {
+    DRAWER.tab = tab || "notup";
+    if (P.drawerTabs) {
+      P.drawerTabs.forEach(function (b) {
+        var on = b.getAttribute("data-tab") === DRAWER.tab;
+        b.classList.toggle("is-on", on);
+        b.setAttribute("aria-selected", on ? "true" : "false");
+      });
+    }
+    if (P.drawerPanes) {
+      Object.keys(P.drawerPanes).forEach(function (k) {
+        P.drawerPanes[k].classList.toggle("is-on", k === DRAWER.tab);
+      });
+    }
+  }
   function build() {
     B = h("div", "wx wx-fleet", null, {"aria-label": "Ops monitor"});
     P.title = h("b", "", ["Ops monitor"]);
@@ -232,27 +369,61 @@
     P.site = h("span", "fl-site", [""]);
     P.pills = h("div", "fl-pills", null, {"aria-live": "polite"});
     P.src = h("div", "fl-src");
+    P.panelsBtn = h("button", "btn fl-panels-btn", ["Panels"], {
+      type: "button",
+      "aria-expanded": "false",
+      "aria-controls": "flDrawer",
+      title: "Open Not up, SolarWinds vs vCenter, and Spotlight drawer"
+    });
     P.clock = h("span", "wx-clock", [h("b", "", [""]), h("small", "", [""])]);
     P.logo = h("span", "fl-logo");
-    B.appendChild(h("header", "fl-hd", [P.logo, h("div", "fl-ttl", [P.small, P.title]), P.site, P.pills, P.src, P.clock]));
+    B.appendChild(h("header", "fl-hd", [P.logo, h("div", "fl-ttl", [P.small, P.title]), P.site, P.pills, P.src, P.panelsBtn, P.clock]));
     P.ban = h("div", "fl-ban", null, {role: "status"});
     B.appendChild(P.ban);
-    P.svc = h("div", "fl-svc");
+
+    var cp = getCopy();
+    var mkFleetShare = cp && (cp.createShareControl || cp.createSplitControl);
+    P.boardSelBtn = h("button", "btn fl-selmode-btn", ["Select nodes"], {type: "button", "aria-pressed": "false", title: "Toggle node selection mode across groups"});
+    P.boardSelAllDown = h("button", "btn", ["Select all down"], {type: "button"});
+    P.boardSelCount = h("span", "selc", ["0 selected"], {"aria-live": "polite"});
+    P.boardClr = h("button", "btn lnk", ["Clear"], {type: "button", hidden: true});
+    P.boardShare = mkFleetShare ? mkFleetShare({
+      cls: "pri fl-board-share", scope: "all", withCount: true, count: 0,
+      title: "Share selected or Not up nodes to Teams (picture card + text)",
+      ariaLabel: "Share to Teams",
+      isEmpty: function () { return !(selected().length || notUpList().length); },
+      onShare: function (btn, finish) {
+        var sel = selected(), L = sel.length ? sel : notUpList();
+        if (!L.length) { finish(); return Promise.resolve(); }
+        return copyNodesList(L, "both", btn, P.boardCopyBar, finish);
+      }
+    }) : null;
+    P.boardCopyBar = cp && cp.createFeedbackBar ? cp.createFeedbackBar() : h("div", "copy-bar", null, {hidden: true});
+    P.boardBar = h("div", "fl-board-bar", [
+      P.boardSelBtn, P.boardSelAllDown, P.boardShare, P.boardSelCount, P.boardClr,
+      h("span", "cue fl-click", ["Click any tile for details · Ctrl/Shift-click or tick to select"])
+    ]);
+    B.appendChild(P.boardBar);
+    B.appendChild(P.boardCopyBar);
+
+    P.ctxBar = h("div", "fl-ctx-bar");
+    P.svc = h("div", "fl-svc fl-board");
     P.cv = h("canvas", "fl-cv", null, {role: "img", "aria-label": "Every node as a square, by service group"});
     P.tip = h("div", "fl-tip", null, {role: "tooltip"});
     P.gw = h("div", "fl-gw", [P.cv, P.tip]);
-    P.gcue = h("span", "cue fl-click", ["each square = one node · click it for its card · Ctrl+click to select several · click a group name for the Spotlight"]);
+    P.gcue = h("span", "cue fl-click", ["each square = one node · click for its card · Ctrl+click to select"]);
     var left = h("section", "fl-panel fl-left", [
-      h("div", "ph", [h("h3", "", ["Services"]), h("span", "cue", [h("span", "", [""], {id: "flSvcCue"}), h("span", "fl-click", [" · click a service"])])]), P.svc,
-      h("div", "ph", [h("h3", "", ["Every node, by service group"]), P.gcue]), P.gw]);
+      h("div", "ph", [h("h3", "", ["Services & groups"]), h("span", "cue", [h("span", "", [""], {id: "flSvcCue"}), h("span", "fl-click", [" · click 0-down row to expand"])])]),
+      P.ctxBar,
+      P.svc
+    ]);
+
     P.ncount = h("span", "cue", [""]);
     P.selall = h("button", "btn", ["Select all down"], {type: "button", title: "Tick every node that is down now"});
     P.selc = h("span", "selc", ["0 selected"], {"aria-live": "polite"});
     P.clr = h("button", "btn lnk", ["Clear"], {type: "button", title: "Untick every node", hidden: true});
     P.selcue = h("span", "srv-sel-cue fl-click", ["Tick or Space to select · Shift+click range"]);
-    var cp = getCopy();
     P.copyBar = cp && cp.createFeedbackBar ? cp.createFeedbackBar() : h("div", "copy-bar", null, {hidden: true});
-    var mkFleetShare = cp && (cp.createShareControl || cp.createSplitControl);
     P.copyAll = mkFleetShare ? mkFleetShare({
       cls: "pri fl-copy-all", scope: "all", withCount: true, count: 0,
       title: "Share shown or selected Not up nodes to Teams (picture card + text)",
@@ -277,8 +448,29 @@
     P.prev = h("button", "stp", ["◀"], {type: "button", title: "The group before (←)"});
     P.next = h("button", "stp", ["▶"], {type: "button", title: "The next group (→)"});
     P.chips = h("div", "fl-chips");
-    var spot = h("section", "fl-panel fl-spot", [h("div", "ph", [P.sph, P.spcue, h("span", "stps", [P.prev, P.next])]), h("div", "dwell", [P.dw], {"aria-hidden": "true"}), P.chips]);
-    B.appendChild(h("div", "fl-main", [left, h("div", "fl-right", [list, cmp, spot])]));
+    var spot = h("section", "fl-panel fl-spot", [h("div", "ph", [P.sph, P.spcue, h("span", "stps", [P.prev, P.next])]), h("div", "dwell", [P.dw], {"aria-hidden": "true"}), P.chips,
+      h("div", "fl-spot-grid-wrap", [h("div", "ph", [h("h4", "", ["Every node, by service group"]), P.gcue]), P.gw])]);
+
+    B.appendChild(h("div", "fl-main is-fullwidth", [left]));
+
+    var tNotUp = h("button", "fl-dtab is-on", ["Not up"], {type: "button", role: "tab", "aria-selected": "true", "data-tab": "notup"});
+    var tCmp = h("button", "fl-dtab", ["SW vs vCenter"], {type: "button", role: "tab", "aria-selected": "false", "data-tab": "cmp"});
+    var tSpot = h("button", "fl-dtab", ["Spotlight"], {type: "button", role: "tab", "aria-selected": "false", "data-tab": "spot"});
+    P.drawerTabs = [tNotUp, tCmp, tSpot];
+    P.drawerClose = h("button", "fl-dclose", ["×"], {type: "button", "aria-label": "Close panels drawer", title: "Close (Esc)"});
+    var paneNotUp = h("div", "fl-tab-pane is-on", [list], {"data-pane": "notup"});
+    var paneCmp = h("div", "fl-tab-pane", [cmp], {"data-pane": "cmp"});
+    var paneSpot = h("div", "fl-tab-pane", [spot], {"data-pane": "spot"});
+    P.drawerPanes = {notup: paneNotUp, cmp: paneCmp, spot: paneSpot};
+    P.drawer = h("aside", "fl-drawer", [
+      h("div", "fl-drawer-hd", [h("strong", "", ["Panels"]), P.drawerClose]),
+      h("div", "fl-drawer-tabs", P.drawerTabs, {role: "tablist"}),
+      h("div", "fl-drawer-body", [paneNotUp, paneCmp, paneSpot])
+    ], {id: "flDrawer", role: "dialog", "aria-label": "Ops monitor panels", "aria-hidden": "true"});
+    P.drawerOv = h("div", "fl-drawer-ov", null, {role: "presentation"});
+    B.appendChild(P.drawerOv);
+    B.appendChild(P.drawer);
+
     P.ft = h("footer", "fl-ft");
     B.appendChild(P.ft);
     P.ov = h("div", "fl-ov", null, {role: "presentation"});
@@ -313,6 +505,10 @@
       clear(P.pills); clear(P.svc); clear(P.evs); clear(P.cmp); clear(P.chips); clear(P.ft);
       P.ban.className = "fl-ban on"; P.ban.textContent = FAIL ? "The Ops monitor area could not be read: " + FAIL + ". It tries again every 30 s." : "Reading SolarWinds…";
       return;
+    }
+    if (P.panelsBtn) {
+      var nc = notUpList().length;
+      P.panelsBtn.textContent = nc ? ("Panels (" + nc + ")") : "Panels";
     }
     pills(); banner(); services(); notUp(); compare(); spotlight(); footer();
     if (P.tip) P.tip.classList.remove("on");
@@ -355,13 +551,17 @@
   function pills() {
     var c = counts(), last = c.lastdown + c.lastwarn;
     clear(P.pills);
-    var p = function (cls, st, txt, title) { return h("span", "pill " + cls, [A.word(st, txt)], {title: title}); };
+    var p = function (cls, st, txt, title, tabTarget) {
+      var attrs = {title: title};
+      if (tabTarget) { attrs.tabindex = "0"; attrs.role = "button"; attrs["data-open-drawer"] = tabTarget; }
+      return h("span", "pill " + cls + (tabTarget ? " is-btn" : ""), [A.word(st, txt)], attrs);
+    };
     add(P.pills, [
-      p("c" + (c.down ? " on" : ""), c.down ? "crit" : "off", c.down + " down", "nodes down now (SolarWinds)"),
-      p("w" + (c.warn ? " on" : ""), c.warn ? "warn" : "off", c.warn + " warning", "packet loss or slow answers"),
-      p("o", c.up ? "ok" : "off", c.up.toLocaleString("en") + " up", "up, from a current read"),
-      p("g", "off", c.off + " off", "powered off or unmanaged"),
-      c.unk || last ? p("s", "stale", (c.unk + last).toLocaleString("en") + " no current data", "grey: no current read - never green" + (last ? " · " + last + " of them last known not up (in the Not up list)" : "")) : null]);
+      p("c" + (c.down ? " on" : ""), c.down ? "crit" : "off", c.down + " down", "nodes down now (SolarWinds) · click for Not up panel", "notup"),
+      p("w" + (c.warn ? " on" : ""), c.warn ? "warn" : "off", c.warn + " warning", "packet loss or slow answers · click for Not up panel", "notup"),
+      p("o", c.up ? "ok" : "off", c.up.toLocaleString("en") + " up", "up, from a current read", ""),
+      p("g", "off", c.off + " off", "powered off or unmanaged", ""),
+      c.unk || last ? p("s", "stale", (c.unk + last).toLocaleString("en") + " no current data", "grey: no current read - never green" + (last ? " · " + last + " of them last known not up (in the Not up list)" : ""), "notup") : null]);
   }
   function add(e, kids) { return A.add(e, kids); }
   function banner() {
@@ -372,27 +572,334 @@
     else if (inc.length) add(P.ban, [A.word("stale", "NOT WHOLE"), h("span", "", [inc.slice(0, 2).join(" · ") + " - the area is not shown OK until the read is whole."])]);
     else if (F.notes.length) { P.ban.className = "fl-ban on note"; add(P.ban, [A.word("off", "NOTE"), h("span", "", [F.notes.slice(0, 2).join(" · ")])]); }
   }
-  // the services strip: SolarWinds' groups (or the custom property's values)
+  function makeGroupShareBtn(g, nodes) {
+    var shareBtn = h("button", "btn fl-grp-share", ["Share (" + nodes.length + ")"], {type: "button", title: "Share " + shortGroupName(g.name) + " (" + nodes.length + ") to Teams"});
+    shareBtn.addEventListener("click", function (ev) {
+      ev.stopPropagation();
+      if (nodes.length) copyNodesList(nodes, "both", shareBtn, P.boardCopyBar || P.copyBar);
+    });
+    return shareBtn;
+  }
+  function makeTileGrid(nodes) {
+    var grid = h("div", "fl-tgrid");
+    var ordered = (nodes || []).slice().sort(nodeOrder);
+    ordered.forEach(function (n) {
+      var st = shown(n), sel = !!SEL[n.key];
+      var cls = "fl-ntile st-" + (st === "up" ? "up" : st === "warn" || st === "lastwarn" ? "warn" : st === "down" || st === "lastdown" ? "down" : st === "off" ? "off" : "stale") + (sel ? " is-sel" : "");
+      var sym = st === "down" || st === "lastdown" ? "✕ " : st === "warn" || st === "lastwarn" ? "! " : st === "unk" ? "? " : st === "off" ? "– " : "";
+      var siteCode = n.sites && n.sites.length ? n.sites[0] : "";
+      var tipTxt = n.name + (siteCode ? " (" + siteCode + ")" : "") + (n.ip ? " · " + n.ip : "") + " · " + phrase(n);
+      var kids = [h("span", "fl-nt-dot", null), h("span", "fl-nt-nm", [(sym ? sym : "") + n.name])];
+      if (siteCode) kids.push(h("span", "fl-nt-site", [siteCode]));
+      var tb = h("button", cls, kids, {
+        type: "button",
+        "data-k": n.key,
+        title: tipTxt,
+        "aria-label": n.name + (siteCode ? " at " + siteCode : "") + ": " + statusWord(n, st) + " · " + phrase(n),
+        "aria-pressed": sel ? "true" : "false"
+      });
+      tb.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        if (DRAWER.selectMode || ev.ctrlKey || ev.metaKey || ev.shiftKey) {
+          if (SEL[n.key]) delete SEL[n.key];
+          else SEL[n.key] = 1;
+          LAST_SEL = n.key;
+          services(); notUp(); drawGrid();
+        } else {
+          openCard([n]);
+        }
+      });
+      grid.appendChild(tb);
+    });
+    return grid;
+  }
+  function makeHealthBar(c, isStale) {
+    var bar = h("div", "fl-hbar", null, {"aria-hidden": "true"});
+    var tot = Math.max(1, c.n || 1);
+    var addSeg = function (cls, cnt) {
+      if (!cnt) return;
+      var seg = h("span", "fl-hseg " + cls);
+      if (seg.style) seg.style.width = ((cnt / tot) * 100).toFixed(2) + "%";
+      bar.appendChild(seg);
+    };
+    addSeg("is-down", c.down);
+    addSeg("is-warn", c.warn);
+    if (isStale) addSeg("is-stale", c.up + (c.unk || 0));
+    else {
+      addSeg("is-up", c.up);
+      addSeg("is-stale", c.unk || 0);
+    }
+    addSeg("is-off", c.off || 0);
+    return bar;
+  }
+  function siteSummaryOfGroup(g) {
+    var bySite = Object.create(null);
+    var members = g.members || g.nodes || [];
+    members.forEach(function (n) {
+      var list = n.sites && n.sites.length ? n.sites : [];
+      var st = shown(n);
+      list.forEach(function (sc) {
+        if (!bySite[sc]) bySite[sc] = {site: sc, down: 0, warn: 0, up: 0, notcur: 0, off: 0, total: 0};
+        var s = bySite[sc];
+        if (st === "down" || st === "lastdown") s.down++;
+        else if (st === "warn" || st === "lastwarn") s.warn++;
+        else if (st === "up") s.up++;
+        else if (st === "off") s.off++;
+        else s.notcur++;
+        s.total++;
+      });
+    });
+    return Object.keys(bySite).map(function (k) { return bySite[k]; }).sort(function (a, b) {
+      var ra = a.down > 0 ? 0 : a.warn > 0 ? 1 : a.notcur > 0 ? 2 : 3;
+      var rb = b.down > 0 ? 0 : b.warn > 0 ? 1 : b.notcur > 0 ? 2 : 3;
+      if (ra !== rb) return ra - rb;
+      return a.site.localeCompare(b.site);
+    });
+  }
+  function renderSiteTagsRow(g, expandOnClick) {
+    var sites = siteSummaryOfGroup(g);
+    if (!sites.length) return null;
+    var active = SITE_FLT[g.name] || "";
+    var isStale = swFresh() !== "ok";
+    var tags = sites.map(function (s) {
+      var stCls = isStale ? "st-notcur" : (s.down > 0 ? "st-down" : s.warn > 0 ? "st-warn" : s.notcur > 0 ? "st-notcur" : "st-up");
+      var detail = isStale ? (s.total + " nodes") : (s.down > 0 ? s.down + " down" : s.warn > 0 ? s.warn + " warn" : s.notcur > 0 ? s.notcur + " late" : s.total + " up");
+      var isAct = active === s.site;
+      var btn = h("button", "fl-site-tag " + stCls + (isAct ? " is-active" : ""), [
+        h("span", "fl-st-dot", null, {"aria-hidden": "true"}),
+        s.site + " · " + detail
+      ], {type: "button", "data-sfilter": g.name + ":" + s.site, "aria-pressed": isAct ? "true" : "false", title: "Filter " + g.name + " nodes by " + s.site});
+      btn.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        SITE_FLT[g.name] = active === s.site ? "" : s.site;
+        if (expandOnClick && SITE_FLT[g.name]) DRAWER.expanded[g.name] = true;
+        services();
+      });
+      return btn;
+    });
+    return h("div", "fl-site-tags-row", [h("span", "fl-site-tags-lbl", ["Sites:"])].concat(tags));
+  }
+  function filterBySite(g, members) {
+    var active = SITE_FLT[g.name] || "";
+    if (!active) return members;
+    var filtered = members.filter(function (n) { return n.sites && n.sites.indexOf(active) >= 0; });
+    return filtered.length ? filtered : members;
+  }
+  function serviceDisplay(name, svcRule) {
+    var s = String(name || "").trim();
+    if (isGuidGroup(s)) return {label: shortGroupName(s), code: ""};
+    if (svcRule && svcRule.kind === "group" && svcRule.re && svcRule.re.test(s)) {
+      var trimmed = stripRulePrefix(s, svcRule).replace(/_/g, " ");
+      return {label: trimmed || s, code: s !== trimmed ? s : ""};
+    }
+    return {label: s, code: ""};
+  }
+  function renderFoldedRow(g, useShort, svcRule) {
+    var c = gState(g), members = g.members || g.nodes || [];
+    var isStale = swFresh() !== "ok" || c.st === "stale";
+    var exp = !!DRAWER.expanded[g.name];
+    var dInfo = useShort ? {label: shortGroupName(g.name), code: ""} : serviceDisplay(g.name, svcRule);
+    var wrap = h("div", "fl-fold-item " + c.st + (exp ? " is-open" : ""));
+    var rowKids = [
+      h("span", "fl-fold-chev", [exp ? "▾" : "▸"]),
+      h("span", "fl-fold-name", [dInfo.label])
+    ];
+    if (dInfo.code) rowKids.push(h("span", "fl-svc-code", [dInfo.code]));
+    rowKids.push(
+      makeHealthBar(c, isStale),
+      h("span", "fl-fold-word", [A.word(c.st === "ok" && !isStale ? "ok" : c.st, isStale ? "not current" : (c.warn ? c.warn + " warn" : c.up + "/" + c.n + " up"))]),
+      h("span", "fl-fold-cnt", [c.n + " nodes"])
+    );
+    var rowBtn = h("button", "fl-fold-row", rowKids, {
+      type: "button",
+      "aria-expanded": exp ? "true" : "false",
+      title: g.name + (useShort ? " (auto-generated GUID group; click to expand)" : " · click to expand " + c.n + " nodes")
+    });
+    rowBtn.addEventListener("click", function () {
+      DRAWER.expanded[g.name] = !exp;
+      services();
+    });
+    var shareBtn = makeGroupShareBtn(g, members);
+    var headLine = h("div", "fl-fold-head", [rowBtn, shareBtn]);
+    wrap.appendChild(headLine);
+    var siteRow = renderSiteTagsRow(g, true);
+    if (siteRow) {
+      siteRow.className = "fl-site-tags-row fl-fold-sites";
+      wrap.appendChild(siteRow);
+    }
+    if (exp) wrap.appendChild(h("div", "fl-fold-body", [makeTileGrid(filterBySite(g, members))]));
+    return wrap;
+  }
+  // the full-width board: grouped by svc_* service sections with clickable site tags, 0-down groups folded, outages never hidden
+  function isNetOrOsGroup(name) {
+    return /^(?:net[_-]|os_)/i.test(String(name || "").trim());
+  }
+  function boardGroups() {
+    var gs = F.groups.filter(function (g) { return g.kind === "g" || g.kind === "c"; });
+    var svcRule = ruleGlob(F.serviceFrom || "group:svc_*", "group:svc_*");
+    var siteRule = ruleGlob(F.siteFrom || "group:loc_*", "group:loc_*");
+    var isConfiguredSvc = function (name) {
+      var s = String(name || "").trim();
+      if (svcRule.kind === "group" && svcRule.re) return svcRule.re.test(s);
+      return /^svc_/i.test(s);
+    };
+    var isConfiguredLoc = function (name) {
+      var s = String(name || "").trim();
+      if (siteRule.kind === "group" && siteRule.re) return siteRule.re.test(s);
+      return /^loc_/i.test(s);
+    };
+    var groupHasOutage = function (g) {
+      if (gState(g).down > 0) return true;
+      return (g.members || g.nodes || []).some(function (n) {
+        var sn = shown(n);
+        return sn === "down" || sn === "lastdown";
+      });
+    };
+
+    var svcGrouped = false;
+    if (F.group_by === "groups") {
+      if (F.groupsConfigured) {
+        svcGrouped = gs.some(function (g) { return isConfiguredSvc(g.name); });
+      } else {
+        var svcGs = gs.filter(function (g) { return isConfiguredSvc(g.name); });
+        if (svcGs.length) {
+          svcGrouped = true;
+          var coveredDown = Object.create(null);
+          svcGs.forEach(function (g) {
+            (g.members || g.nodes || []).forEach(function (n) {
+              var sn = shown(n);
+              if (sn === "down" || sn === "lastdown") coveredDown[n.key] = 1;
+            });
+          });
+          gs = gs.filter(function (g) {
+            if (isConfiguredSvc(g.name)) return true;
+            if (isConfiguredLoc(g.name) || isNetOrOsGroup(g.name) || isGuidGroup(g.name)) return false;
+            return groupHasOutage(g) || (g.members || g.nodes || []).some(function (n) {
+              var sn = shown(n);
+              return (sn === "down" || sn === "lastdown") && !coveredDown[n.key];
+            });
+          });
+        } else {
+          gs = gs.filter(function (g) { return !isNetOrOsGroup(g.name) || groupHasOutage(g); });
+        }
+      }
+    }
+    return {groups: gs, svcGrouped: svcGrouped, svcRule: svcRule};
+  }
   function services() {
     clear(P.svc);
-    var gs = F.groups.filter(function (g) { return g.kind === "g" || g.kind === "c"; });
-    var cue = document.getElementById("flSvcCue");
-    if (cue) cue.textContent = (F.group_by === "groups" ? "SolarWinds groups" : "by the custom property " + F.group_by.slice(7)) + " · current members";
+    var bg = boardGroups();
+    var gs = bg.groups, svcGrouped = bg.svcGrouped, svcRule = bg.svcRule;
+    var cue = typeof document !== "undefined" && document.getElementById ? document.getElementById("flSvcCue") : null;
+    if (cue) cue.textContent = (svcGrouped ? "Grouped by service (" + svcRule.pat + ")" : (F.group_by === "groups" ? "SolarWinds groups" : "by custom property " + F.group_by.slice(7))) + " · sites as tags inside each service";
     if (!gs.length && F.feed.asof == null) { P.svc.appendChild(h("p", "wx-empty", ["SolarWinds not read yet - no service to show."])); return; }
     if (!gs.length) { P.svc.appendChild(h("p", "wx-empty", [F.group_by === "groups" ? "No SolarWinds group with nodes in it - every node is under Workloads (no group)." : "No node has a value in " + F.group_by.slice(7) + "."])); return; }
-    var max = 16, list = gs;
-    if (gs.length > max) {
-      var rk = {crit: 0, warn: 1, stale: 2, ok: 3, off: 4};
-      list = gs.slice().sort(function (a, b) { return rk[gState(a).st] - rk[gState(b).st] || a.i - b.i; }).slice(0, max - 1).sort(function (a, b) { return a.i - b.i; });
-    }
-    P.svc.classList.toggle("two", list.length > 8);
-    list.forEach(function (g) {
-      var c = gState(g), word = c.down ? c.down + " down" : c.warn ? c.warn + " warn" : c.st === "ok" && c.up === c.n ? "all up" : c.label;
-      P.svc.appendChild(h("div", "sv " + c.st + (SPOT.g === g.i ? " on" : ""), [h("b", "", [g.name]),
-        h("span", "ln", [A.word(c.st === "ok" ? "ok" : c.st, word), h("small", "", [c.st === "stale" ? c.n + " members" : c.up + "/" + c.n + " up"])])],
-        {"data-g": String(g.i), tabindex: "0", role: "button", title: g.name + ": put it in the Spotlight"}));
+
+    var isStale = swFresh() !== "ok";
+    var rk = {crit: 0, warn: 1, stale: 2, ok: 3, off: 4};
+    var downGroups = [], foldGroups = [], guidGroups = [];
+    gs.forEach(function (g) {
+      if (isGuidGroup(g.name)) guidGroups.push(g);
+      else if (gState(g).down > 0) downGroups.push(g);
+      else foldGroups.push(g);
     });
-    if (gs.length > list.length) P.svc.appendChild(h("div", "sv more", [h("b", "", ["+" + (gs.length - list.length) + " more groups"]), h("span", "", ["all in the grid below"])]));
+    downGroups.sort(function (a, b) {
+      var sa = gState(a), sb = gState(b);
+      return sb.down - sa.down || sb.warn - sa.warn || a.name.localeCompare(b.name);
+    });
+    foldGroups.sort(function (a, b) {
+      var sa = gState(a), sb = gState(b);
+      return (rk[sa.st] || 9) - (rk[sb.st] || 9) || sb.warn - sa.warn || a.name.localeCompare(b.name);
+    });
+    guidGroups.sort(function (a, b) {
+      var sa = gState(a), sb = gState(b);
+      return sb.down - sa.down || (rk[sa.st] || 9) - (rk[sb.st] || 9) || a.name.localeCompare(b.name);
+    });
+
+    if (P.ctxBar) {
+      clear(P.ctxBar);
+      add(P.ctxBar, [
+        h("span", "fl-ctx-note", [
+          svcGrouped ? ("Grouped by service (" + svcRule.pat + ", not location groups)") : "Grouped by SolarWinds service",
+          F.hasSites ? " · Sites shown as clickable tags inside each service" : ""
+        ]),
+        h("div", "fl-legend", [
+          h("span", "fl-leg-it", [h("i", "fl-leg-sw down", ["✕"], {"aria-hidden": "true"}), "Down"]),
+          h("span", "fl-leg-it", [h("i", "fl-leg-sw warn", ["!"], {"aria-hidden": "true"}), "Warn"]),
+          h("span", "fl-leg-it", [h("i", "fl-leg-sw up", null, {"aria-hidden": "true"}), "Up"]),
+          h("span", "fl-leg-it", [h("i", "fl-leg-sw notcur", ["?"], {"aria-hidden": "true"}), "Not current"]),
+          h("span", "fl-leg-it", [h("i", "fl-leg-sw unmgd", ["–"], {"aria-hidden": "true"}), "Unmanaged"])
+        ])
+      ]);
+    }
+
+    if (downGroups.length) {
+      var downHdr = h("div", "fl-sec-hdr", [
+        h("h4", "", [h("span", "fl-sec-dot", null, {"aria-hidden": "true"}), "Services with Managed Down (" + downGroups.length + ")"]),
+        h("span", "fl-sec-cue", ["Click a site tag to filter nodes · Click a node tile for details"])
+      ]);
+      var dgrid = h("div", "fl-down-grid", null, {title: "Down service groups · current member state"});
+      downGroups.forEach(function (g) {
+        var c = gState(g), members = g.members || g.nodes || [];
+        var dInfo = serviceDisplay(g.name, svcRule);
+        var spotBtn = h("button", "sv-spot-btn" + (SPOT.g === g.i ? " on" : ""), ["Spotlight"], {"data-g": String(g.i), type: "button", title: "Focus " + g.name + " in Spotlight"});
+        var ttlKids = [h("b", "", [dInfo.label], {title: g.name})];
+        if (dInfo.code) ttlKids.push(h("span", "fl-svc-code", [dInfo.code]));
+        var countChips = [
+          c.down ? h("span", "fl-mc d", [c.down + " down"]) : null,
+          c.warn ? h("span", "fl-mc w", [c.warn + " warn"]) : null,
+          c.up && !isStale ? h("span", "fl-mc u", [c.up + " up"]) : null,
+          isStale ? h("span", "fl-mc nc", [c.n + " not current"]) : null
+        ].filter(Boolean);
+        var worstDown = members.filter(function (n) { return shown(n) === "down" || shown(n) === "lastdown"; })
+          .sort(function (a, b) { return (a.since || 9e15) - (b.since || 9e15); })[0];
+        var worstTxt = worstDown
+          ? ("Worst: " + worstDown.name + (worstDown.sites && worstDown.sites.length ? " (" + worstDown.sites[0] + (worstDown.ip ? ", " + worstDown.ip : "") + ")" : (worstDown.ip ? " (" + worstDown.ip + ")" : "")) + " · " + phrase(worstDown))
+          : "";
+        var cardKids = [
+          h("div", "fl-dcard-hd", [
+            h("div", "fl-dcard-ttl", [
+              h("div", "fl-dcard-nm-row", ttlKids),
+              h("span", "ln", countChips.concat([h("small", "", [isStale ? c.n + " members" : c.up + "/" + c.n + " up"])]))
+            ]),
+            h("div", "fl-dcard-acts", [spotBtn, makeGroupShareBtn(g, members)])
+          ]),
+          worstTxt ? h("div", "fl-dcard-call", [worstTxt]) : null,
+          renderSiteTagsRow(g, false),
+          makeTileGrid(filterBySite(g, members))
+        ].filter(Boolean);
+        var card = h("article", "fl-dcard " + c.st + (SPOT.g === g.i ? " on" : ""), cardKids);
+        dgrid.appendChild(card);
+      });
+      P.svc.appendChild(h("section", "fl-sec", [downHdr, dgrid], {title: "Down service groups · current member state", "aria-label": "Services with nodes down"}));
+    }
+
+    if (foldGroups.length) {
+      var foldHdr = h("div", "fl-sec-hdr", [
+        h("h4", "", [h("span", "fl-sec-dot " + (isStale ? "is-stale" : "is-ok"), null, {"aria-hidden": "true"}), "Other Services — 0 Managed Down (" + foldGroups.length + ")"]),
+        h("span", "fl-sec-cue", ["Folded by default · Click to expand nodes"])
+      ]);
+      var foldWrap = h("div", "fl-fold-list", null, {title: "Service groups · 0 down"});
+      foldGroups.forEach(function (g) { foldWrap.appendChild(renderFoldedRow(g, false, svcRule)); });
+      P.svc.appendChild(h("section", "fl-sec", [foldHdr, foldWrap], {"aria-label": "Services with nothing down"}));
+    }
+
+    if (guidGroups.length) {
+      var ogBtn = h("button", "fl-other-toggle", [
+        (DRAWER.otherOpen ? "▾ " : "▸ ") + "Other groups (" + guidGroups.length + " auto GUID)"
+      ], {type: "button", "aria-expanded": DRAWER.otherOpen ? "true" : "false", title: "Auto-generated MAPS-/GRP-/AUTO- GUID groups (shortened IDs; hover name for full ID)"});
+      ogBtn.addEventListener("click", function () {
+        DRAWER.otherOpen = !DRAWER.otherOpen;
+        services();
+      });
+      var ogWrap = h("div", "fl-other-wrap", [ogBtn]);
+      if (DRAWER.otherOpen) {
+        var ogList = h("div", "fl-fold-list is-other");
+        guidGroups.forEach(function (g) { ogList.appendChild(renderFoldedRow(g, true, svcRule)); });
+        ogWrap.appendChild(ogList);
+      }
+      P.svc.appendChild(ogWrap);
+    }
   }
   function notUpList() {
     return F.nodes.filter(function (n) { var s = shown(n); return s === "down" || s === "warn" || s === "lastdown" || s === "lastwarn"; })
@@ -458,6 +965,21 @@
   }
   function notUp() {
     var L = notUpList(), nsel = Object.keys(SEL).length;
+    if (P.panelsBtn) {
+      P.panelsBtn.textContent = L.length ? ("Panels (" + L.length + ")") : "Panels";
+    }
+    if (P.boardSelBtn) {
+      P.boardSelBtn.classList.toggle("pri", DRAWER.selectMode);
+      P.boardSelBtn.setAttribute("aria-pressed", DRAWER.selectMode ? "true" : "false");
+      P.boardSelBtn.textContent = DRAWER.selectMode ? "Done selecting" : "Select nodes";
+    }
+    if (P.boardSelCount) {
+      P.boardSelCount.textContent = nsel + " selected";
+      P.boardSelCount.classList.toggle("has-sel", nsel > 0);
+    }
+    if (P.boardClr) P.boardClr.hidden = !nsel;
+    if (P.boardShare && P.boardShare.setSelection) P.boardShare.setSelection(nsel, L.length, "node");
+    else if (P.boardShare && P.boardShare.setCount) P.boardShare.setCount(nsel || L.length);
     P.ncount.textContent = L.length ? L.length + " node" + (L.length === 1 ? "" : "s") : "";
     P.selc.textContent = nsel + " selected";
     P.selc.classList.toggle("has-sel", nsel > 0);
@@ -481,6 +1003,11 @@
   // as many rows as the panel shows (whole rows only); the rest behind "+N more" - measured again after every fit and draw
   function fitList() {
     var rows = P.evs.querySelectorAll(".ev"), box = P.evs.getBoundingClientRect(), shownN = 0;
+    if (!box || box.height <= 0) {
+      for (var k = 0; k < rows.length; k++) rows[k].classList.remove("cut");
+      P.more.hidden = (P.evs.__n || 0) <= rows.length;
+      return;
+    }
     for (var i = 0; i < rows.length; i++) {
       var r = rows[i].getBoundingClientRect(), vis = r.bottom <= box.bottom + 0.5;
       rows[i].classList.toggle("cut", !vis);
@@ -506,16 +1033,21 @@
     };
     var curVc = F.vcs.every(function (v, i) { return vcFreshI(i) === "ok"; });
     var vco = coverageCurrent() ? c.vc_only : null, nf = c.vc_read && curVc ? c.not_in_vc || 0 : null;
+    var vmRuleNote = "identified by SolarWinds Vendor or MachineType (" + F.vmRule + ")" + (F.vmExclude && F.vmExclude !== "(none)" ? "; excluding " + F.vmExclude : "");
     add(P.cmp, [
       line(vco == null ? "–" : vco, "", "VMs in vCenter, not monitored in SolarWinds", vco == null ? "not counted: SolarWinds' read is not whole and current" : "grey inventory rows in the vCenter only group", "v"),
-      line(nf == null ? "–" : nf, "", "SolarWinds VMs not found in vCenter", nf != null ? "identified by SolarWinds Vendor or MachineType (" + F.vmRule + ")" : "not counted: not every vCenter's read is current", "n"),
+      line(nf == null ? "–" : nf, "", "SolarWinds VMs not found in vCenter", nf != null ? vmRuleNote : "not counted: not every vCenter's read is current", "n"),
       c.ambiguous ? line(c.ambiguous, "", "Ambiguous inventory matches", "more than one node or VM fits the available names and IPs", "a") : null,
       curVc ? null : h("p", "wx-empty", ["A vCenter is not current: its last read is dated on matched cards."])]);
   }
   // the Spotlight: one group at a time, problems first; steps every DWELL s, or by ◀ ▶ (a click pauses it for 60 s)
   function spotOrder() {
     var rk = {crit: 0, warn: 1, stale: 2, ok: 3, off: 4, info: 5};
-    return F.groups.filter(function (g) { return (g.members || g.nodes).length && (g.kind !== "v" || coverageCurrent()); }).map(function (g) { return {g: g, s: gState(g)}; })
+    var bg = boardGroups();
+    var allowed = bg.groups.concat(F.groups.filter(function (g) {
+      return (g.kind === "n" && !bg.svcGrouped) || (g.kind === "v" && coverageCurrent());
+    }));
+    return allowed.filter(function (g) { return (g.members || g.nodes).length; }).map(function (g) { return {g: g, s: gState(g)}; })
       .sort(function (a, b) { return rk[a.s.st] - rk[b.s.st] || b.s.down - a.s.down || b.s.warn - a.s.warn || a.g.i - b.g.i; }).map(function (x) { return x.g; });
   }
   function spotlight() {
@@ -627,13 +1159,13 @@
       col.forEach(function (b) {
         var g = b.g, c = gState(g), y = b.y;
         x.textBaseline = "alphabetic"; x.textAlign = "left";
-        x.font = "600 14px " + C.sans; x.fillStyle = C["--wx-ink"];
+        x.font = "600 16px " + C.sans; x.fillStyle = C["--wx-ink"];
         var nm = g.kind === "n" ? "Workloads" : g.name, tw = Math.min(x.measureText(nm).width, L.colW * 0.5);
-        x.fillText(fit(x, nm, L.colW * 0.5), x0, y + 14);
-        x.font = "500 12px " + C.mono; x.fillStyle = C["--wx-mute"];
-        x.fillText(fit(x, KIND[g.kind] || "", L.colW * 0.5 - tw - 30), x0 + tw + 10, y + 14);
+        x.fillText(fit(x, nm, L.colW * 0.5), x0, y + 15);
+        x.font = "500 14px " + C.mono; x.fillStyle = C["--wx-mute"];
+        x.fillText(fit(x, KIND[g.kind] || "", L.colW * 0.5 - tw - 30), x0 + tw + 10, y + 15);
         x.fillStyle = c.down ? C["--fl-crit"] : c.warn ? C["--fl-warn"] : C["--wx-mute"]; x.textAlign = "right";
-        x.fillText(fit(x, c.n.toLocaleString("en") + " nodes · " + c.label, L.colW * 0.48), x0 + L.colW, y + 14);
+        x.fillText(fit(x, c.n.toLocaleString("en") + " nodes · " + c.label, L.colW * 0.48), x0 + L.colW, y + 15);
         x.textAlign = "left";
         var top = y + 22;
         LAY.blocks.push({name: g.name, kind: g.kind, keys: g.nodes.map(function (n) { return n.key; }), x: x0, y: y, top: top, w: L.colW, per: L.per, rows: b.rows});
@@ -656,13 +1188,13 @@
     });
     // the names of the nodes down: the longest down first, at most 14
     labels.sort(function (a, b) { return (a.n.since || 9e15) - (b.n.since || 9e15); }).slice(0, 14).forEach(function (l) {
-      x.font = "700 13px " + C.mono;
-      var t = fit(x, l.n.name, 220), w = x.measureText(t).width + 12, lx = Math.min(l.x + S + Math.max(S, 7) / 2 + 6, Wd - w - 2), ly = Math.max(0, Math.min(Hd - 22, l.y + S / 2 - 11));
-      x.fillStyle = C["--fl-crit"]; x.beginPath(); if (x.roundRect) x.roundRect(lx, ly, w, 22, 6); else x.rect(lx, ly, w, 22); x.fill();
-      x.fillStyle = C["--fl-label-ink"]; x.fillText(t, lx + 6, ly + 15);
+      x.font = "700 14px " + C.mono;
+      var t = fit(x, l.n.name, 220), w = x.measureText(t).width + 12, lx = Math.min(l.x + S + Math.max(S, 7) / 2 + 6, Wd - w - 2), ly = Math.max(0, Math.min(Hd - 24, l.y + S / 2 - 12));
+      x.fillStyle = C["--fl-crit"]; x.beginPath(); if (x.roundRect) x.roundRect(lx, ly, w, 24, 6); else x.rect(lx, ly, w, 24); x.fill();
+      x.fillStyle = C["--fl-label-ink"]; x.fillText(t, lx + 6, ly + 16);
     });
     fitList();
-    if (L.cut) { x.font = "600 13px " + C.mono; x.fillStyle = C["--wx-mute"]; x.fillText("more nodes than this screen shows at 3 px - the list and the Spotlight have them all", 0, Hd - 4); }
+    if (L.cut) { x.font = "600 14px " + C.mono; x.fillStyle = C["--wx-mute"]; x.fillText("more nodes than this screen shows at 3 px - the list and the Spotlight have them all", 0, Hd - 4); }
   }
   function fit(x, t, w) {
     t = String(t || "");
@@ -757,6 +1289,7 @@
   // the full list (from "+N more") and the comparison's lists: rows with checkboxes, Share these
   function comparisonRows(w) {
     return F.nodes.filter(function (n) {
+      if (n.vmExcluded) return false;
       if (w === "v") return coverageCurrent() && n.vconly;
       if (w === "n" && !F.vcs.every(function (_, i) { return vcFreshI(i) === "ok"; })) return false;
       return n.flags.includes(w);
@@ -859,11 +1392,20 @@
       if (cm) {
         var w = cm.getAttribute("data-cmp");
         openList({v: "VMs in vCenter, not monitored in SolarWinds", n: "SolarWinds VMs not found in vCenter", a: "Ambiguous inventory matches"}[w], w,
-                 w === "n" ? "A node is a VM by its Vendor or MachineType (" + F.vmRule + "); not found by exact name or guest IP in any vCenter." : "");
+                 w === "n" ? "A node is a VM by its Vendor or MachineType (" + F.vmRule + ")" + (F.vmExclude && F.vmExclude !== "(none)" ? ", excluding " + F.vmExclude : "") + "; not found by exact name or guest IP in any vCenter." : "");
         return;
       }
-      if (t === P.selall) { notUpList().forEach(function (n) { if (shown(n) === "down") SEL[n.key] = 1; }); notUp(); drawGrid(); return; }
-      if (t === P.clr) { SEL = Object.create(null); LAST_SEL = ""; notUp(); drawGrid(); return; }
+      var dtb = t.closest("[data-tab]");
+      if (dtb && P.drawer && P.drawer.contains(dtb)) { setDrawerTab(dtb.getAttribute("data-tab")); if (DRAWER.tab === "notup") soon(fitList); if (DRAWER.tab === "spot") soon(drawGrid); return; }
+      var dp = t.closest("[data-open-drawer]");
+      if (dp) { setDrawer(true, dp.getAttribute("data-open-drawer") || "notup"); return; }
+      if (t === P.panelsBtn) { setDrawer(!DRAWER.open); return; }
+      if (t === P.drawerClose || t === P.drawerOv) { setDrawer(false); return; }
+      if (t === P.boardSelBtn) { DRAWER.selectMode = !DRAWER.selectMode; services(); notUp(); return; }
+      if (t === P.boardSelAllDown) { notUpList().forEach(function (n) { if (shown(n) === "down") SEL[n.key] = 1; }); services(); notUp(); drawGrid(); return; }
+      if (t === P.boardClr) { SEL = Object.create(null); LAST_SEL = ""; services(); notUp(); drawGrid(); return; }
+      if (t === P.selall) { notUpList().forEach(function (n) { if (shown(n) === "down") SEL[n.key] = 1; }); services(); notUp(); drawGrid(); return; }
+      if (t === P.clr) { SEL = Object.create(null); LAST_SEL = ""; services(); notUp(); drawGrid(); return; }
       if (t === P.more) { openList("Not up · worst first"); return; }
       if (t === P.prev || t === P.next) { step(t === P.next ? 1 : -1, true); return; }
       if (t === P.ov) closeOv();
@@ -892,10 +1434,11 @@
         else openCard([r.n]);
       } else if (r.g) { SPOT.g = r.g.i; SPOT.left = DWELL; SPOT.pausedUntil = Date.now() + 60000; services(); spotlight(); drawGrid(); }
     });
-    // Esc closes the card first (and never leaves kiosk while one is open); ← → step the Spotlight
+    // Esc closes the card first, then the drawer (and never leaves kiosk while one is open); ← → step the Spotlight
     document.addEventListener("keydown", function (e) {
       if (!F || !A || A.S.area !== "monitor" || !B || !B.isConnected) return;
       if (e.key === "Escape" && OV) { e.stopImmediatePropagation(); e.preventDefault(); closeOv(); return; }
+      if (e.key === "Escape" && DRAWER.open) { e.stopImmediatePropagation(); e.preventDefault(); setDrawer(false); return; }
       if (OV || (e.target.closest && e.target.closest("select,input,textarea"))) return;
       if (e.key === "ArrowRight" || e.key === "ArrowLeft") { e.preventDefault(); step(e.key === "ArrowRight" ? 1 : -1, true); }
     }, true);
