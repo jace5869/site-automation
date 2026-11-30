@@ -1,0 +1,23 @@
+T-1129aa: TODO / FIXME / XXX markers in roles/ plugins/ playbooks/ scripts/ (tag v1.146.1)
+Result: NO markers. Counts per file below; the 4 XXX hits are not markers.
+
+TODO   | 0 occurrences, 0 files (0 in the whole repo, including docs/ and tests/)
+FIXME  | 0 occurrences, 0 files (0 in the whole repo)
+XXX    | 4 occurrences, 3 files - every one is a literal placeholder inside prose or a comment, not a work marker:
+  roles/aap_template_audit/library/site_aap_template_audit.py:358
+    """-pXXXX after any command: a password when it has a digit or a sign in it (tool -pS3cret) - letters only are flags
+  roles/aap_template_audit/library/site_aap_template_audit.py:413
+    -pXXXX (any value - mysql's port is -P), curl -u svc:XXXX or -usvc:XXXX, smbclient -U svc%XXXX, sqlcmd -P XXXX ...
+  roles/site_email/library/site_report_web.py:700
+    # character as an HTML character reference (the JSON is ASCII already: \uXXXX)
+  roles/site_portal_stack/files/portal_access.py:160
+    # JSON (the reviewed document of an Apply): read as JSON on every image - YAML would read a \uXXXX pair as two
+  The first two are the secret-redaction documentation (XXXX standing for a masked password); the last two are the
+  \uXXXX Unicode escape notation. None marks unfinished work.
+
+Also checked and not present in these four directories: HACK (0).
+Lower-case "todo" appears 336 times case-insensitively, but every one is an identifier - a work-queue variable such
+as `todo = [cpid]` in playbooks/java4shell.yml:185, `_net_cisco_todo` in playbooks/net_cert_renew.yml:44,
+`tiers_summary(T, rows, todo, ...)` in plugins/action/site_act_ask.py:499. Not markers, so not listed.
+Method: git grep -nE '\b(TODO|FIXME|XXX)\b' over roles plugins playbooks scripts, then a case-insensitive pass to
+confirm nothing was hidden by case.
