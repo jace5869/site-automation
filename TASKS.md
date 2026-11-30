@@ -44,3 +44,15 @@ For every relative markdown link [text](path) in docs/*.md and README.md, check 
 
 ## T-1129k OPEN - coded errors with no Cause line
 For every SA-<AREA>-nn code in roles/ and plugins/ message text, check the same message also contains "Cause:". List the codes without it with file:line. Output vdi-results/no-cause.txt.
+
+## T-1129l OPEN - report rules R1-R9 vs tests
+Read docs/REPORT_RULES.md. For each rule R1 to R9, name the test file and test function that enforces it (grep tests/). Mark a rule NOT ENFORCED if no test checks it. Output vdi-results/report-rules-coverage.txt (one line per rule: rule | test file::function | ENFORCED or NOT ENFORCED).
+
+## T-1129m OPEN - portal settings with no doc
+Every key set in roles/site_portal_stack/defaults/main.yml (lines starting portal_). For each, check whether the key appears in docs/SITE_PORTAL.md or docs/VARIABLES_REFERENCE.md. List the keys in neither. Output vdi-results/portal-keys-undocumented.txt.
+
+## T-1129n OPEN - changelog vs changed files
+For each tag v1.144.0, v1.145.0 and v1.146.0: list the files changed from the previous tag (git diff --name-only prev..tag, skip tests/ and docs/pdf/). For each changed file under roles/ or playbooks/, check the CHANGELOG.md section for that version mentions the file name or its directory. List the files not mentioned. Output vdi-results/changelog-gaps.txt.
+
+## T-1129o OPEN - templates without descriptions
+In aap/job_templates.yml (and roles/aap_templates if it holds templates), list each job template whose description lacks any of these labels: Does, Targets, Produces, Supports, Contact. Output vdi-results/template-descriptions-missing.txt.
