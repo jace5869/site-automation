@@ -1,0 +1,8 @@
+T-1129q: review the 1.146.1 hotfix diff - NOT DONE, the branch is not on origin.
+Checked 2026-11-30 against github.com/jace5869/site-automation:
+- git fetch origin rel-1461 -> fatal: couldn't find remote ref rel-1461
+- git ls-remote --heads origin: 170 branches, none named rel-1461 (nearest by name: ci-hot-1661, ci-1871hf,
+  ci-hfquote, ci-rel-batch1, rel-0.79.0 and older rel-0.x.y release branches).
+- git ls-remote --tags origin 'v1.146*': only v1.146.0. No v1.146.1 tag either.
+The task says to say so and stop if the branch is not on origin, so no diff was reviewed.
+To run this review, push the hotfix branch as rel-1461 (or name the branch/tag that actually holds the 1.146.1 work).
