@@ -1,0 +1,22 @@
+T-1129s: CHANGELOG.md version headings vs release tags (CHANGELOG from origin/main; tags from git ls-remote --tags origin)
+Totals: 374 version headings, 260 remote tags (259 of the form vX.Y.Z plus one preview-1.14.0).
+116 headings have no vX.Y.Z tag. 1 tag has no heading. Worst first.
+
+A. TAG WITH NO CHANGELOG HEADING (1) - a shipped release nobody wrote up:
+   v1.126.1
+B. NON-RELEASE TAG (1) - not vX.Y.Z, out of the task's scope, listed so it is not mistaken for a gap:
+   preview-1.14.0
+C. HEADINGS WITH NO TAG (116) - newest first. NOTE: nothing from 1.119.0 to 1.146.0 is missing a tag;
+   every gap is 1.118.6 and older, so this reads as old history that was never tagged, not as a live release problem.
+   1.118.6 1.118.5 1.118.3 1.118.2 1.118.0 1.116.2 1.113.0 1.112.5 1.112.4 1.112.3 1.111.0 1.110.0 1.109.0
+   1.108.0 1.107.0 1.106.0 1.105.0 1.104.0 1.103.0 1.102.0 1.101.2 1.101.1 1.101.0 1.100.0 1.99.0 1.97.0
+   1.96.2 1.96.1 1.96.0 1.95.1 1.95.0 1.94.0 1.93.0 1.92.0 1.91.0 1.90.2 1.90.1 1.90.0 1.89.0 1.88.0
+   1.87.2 1.87.1 1.87.0 1.86.0 1.85.0 1.84.0 1.83.1 1.83.0 1.82.0 1.81.2 1.79.19 1.79.17 1.79.16 1.79.15
+   1.79.14 1.78.3 1.78.2 1.78.1 1.78.0 1.69.1 1.69.0 1.65.0 1.64.0 1.63.0 1.62.0 1.59.0 1.58.0 1.57.0
+   1.56.0 1.54.0 1.53.0 1.52.0 1.51.0 1.49.0 1.48.0 1.47.0 1.46.0 1.45.0 1.44.0 1.43.0 1.42.0 1.41.0
+   1.39.0 1.38.0 1.33.0 1.32.1 1.32.0 1.31.0 1.30.0 1.29.0 1.28.0 1.26.0 1.24.0 1.22.0 1.21.0 1.20.0
+   1.18.0 1.17.0 1.16.0 1.15.0 1.14.0 1.13.0 1.12.0 1.11.0 1.10.0 1.9.0 1.8.0 1.7.0 1.6.1 1.6.0 1.5.0
+   1.4.0 1.3.0 1.2.0 1.1.0 1.0.0
+   (The 1.146.1 hotfix of T-1129q has neither a heading nor a tag, consistent with that branch not being on origin.)
+Method: headings matched as "^## X.Y.Z"; a heading counts as tagged when a remote tag vX.Y.Z exists. The local clone
+matched the remote tag list exactly except for preview-1.14.0, so the result does not depend on a stale fetch.
