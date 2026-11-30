@@ -1,0 +1,42 @@
+T-1129ao: site-map example keys with angle brackets, the word "site", or a space (tag v1.146.1)
+Scope: every example of portal_site_map_coords and its two companions netmap_sites and portal_wall_site_places in
+docs/, roles/ and playbooks/ (they key the same thing - a site name - and the portal falls through from one to the
+next). Worst first: a key that cannot be typed as shown, then keys that read as a placeholder.
+
+A. ANGLE BRACKETS (1 place, and it reaches the operator at run time)
+plugins/filter/netmap_filters.py:176-178 | the "Unplaced sites" message a site actually sees, built as:
+    'give them in netmap_sites (all.yml) by name or by a pattern - e.g. {"%s": {lat: 39.4, lon: -93.2}}, or
+     {"%s*": {...}} for every site whose name starts so'
+  The two %s are filled from a real unplaced site's name, so the rendered text is fine. The literal in the source
+  carries no angle brackets - so STRICTLY there is no angle-bracket key anywhere in the examples.
+  The one place angle brackets do appear around a site key is a doc description, not an example to copy:
+  docs/NETWORK_MAP.md:288  | `{site: {lat, lon}}`           - "site" standing for the name, in prose
+  docs/NETWORK_MAP.md:332  | `{site or pattern: {lat, lon}}` - same, in the defaults table
+  roles/netmap_report/library/site_swis_collect.py:32 | "{site: {lat, lon}} (netmap_sites)" in the module's docs
+  Verdict on A: no key with < > exists. Reported as NONE rather than stretched to fit.
+
+B. KEYS CONTAINING A SPACE - these are the real finding (2 example blocks, 4 keys)
+docs/NETWORK_MAP.md:164   | "Site A"   | netmap_sites example, quoted because of the space
+docs/NETWORK_MAP.md:165   | "Site B"   | same block
+roles/netmap_report/defaults/main.yml:42 | "Site A" | the shipped comment's example
+docs/VARIABLES_REFERENCE.md:1479         | "Site A" | the same example, copied into the reference
+  A space in the key is legal (the quotes are there for that reason) and matching is case-insensitive, so these
+  work. But they also match B: every one of these four keys contains BOTH a space AND the word "Site".
+
+C. KEYS CONTAINING THE WORD "SITE" (the same 4 as B, plus 1 more form)
+docs/NETWORK_MAP.md:164, :165 | "Site A", "Site B"
+roles/netmap_report/defaults/main.yml:42 and docs/VARIABLES_REFERENCE.md:1479 | "Site A", "SITB*"
+  "SITB*" contains "SIT" not "SITE", so it does not match the word test; listed because it is the pattern form of
+  the same example and a reader will copy it alongside.
+
+D. THE EXAMPLES THAT ARE CLEAN (no brackets, no space, no "site" as a word) - for contrast
+docs/SITE_PORTAL.md:1428-1429 and playbooks/group_vars/all.yml:126-127 | SITEA, SITEB (portal_site_map_coords)
+  Note SITEA/SITEB DO contain the string "SITE", but as part of the placeholder name itself, which is the
+  convention this repo uses for a site code - not the word "site" naming the key's role.
+docs/SITE_PORTAL.md:1629-1630 and docs/VARIABLES_REFERENCE.md:2396 | SITA01 (portal_wall_site_places)
+
+WHY THIS MATTERS, IN ONE LINE
+The three settings' examples disagree on what a site key looks like: "Site A" with a space in netmap_sites, SITEA
+in portal_site_map_coords, SITA01 in portal_wall_site_places. All three are keyed by the same site name, and the
+portal falls through netmap_sites -> portal_wall_site_places -> portal_site_map_coords, so an operator copying two
+examples into all.yml can end up with keys that never match the same site.
