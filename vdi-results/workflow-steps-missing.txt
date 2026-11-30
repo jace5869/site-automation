@@ -1,0 +1,35 @@
+T-1129al: workflow step template names not found in aap/job_templates.yml (tag v1.146.1)
+Source: the nodes: of every workflow in roles/site_portal_stack/files/workflows.yml. 19 distinct step template
+names; 8 do not match any name in aap/job_templates.yml exactly. Worst first (fully absent, then suffixed).
+
+ABSENT FROM THE CATALOG UNDER ANY SPELLING (1)
+Windows ACT - triage finding
+  Not in aap/job_templates.yml at all - no exact match and not even as a substring, and no catalog name contains
+  "Windows ACT". It is used as workflow 44's Windows node. The catalog's ACT - triage finding entry carries
+  made_by: AAP - set up portal actions and the note "a second template with portal_triage_os: windows", so the
+  Windows twin is deliberately left to that job - but it is never named in the catalog, so a name check cannot
+  resolve it. This is the one a reader cannot follow at all.
+
+SUFFIXED: THE CATALOG CARRIES THE BASE NAME, THE WORKFLOW ADDS A STEP OR PLATFORM SUFFIX (7)
+  workflow step name                           | nearest catalog name        | catalog's playbook
+  STIG Manager - import checklists - check     | STIG Manager - import checklists | playbooks/stigman_ckl_import.yml
+  fapolicyd - allow this: check                | fapolicyd - allow this           | playbooks/fapolicyd_allow.yml
+  fapolicyd - allow this: approved             | fapolicyd - allow this           | playbooks/fapolicyd_allow.yml
+  Service - look (Linux)                       | Service - restart                | playbooks/service_restart.yml
+  Service - look (Windows)                     | Service - restart                | playbooks/service_restart.yml
+  Service - restart (Linux)                    | Service - restart                | playbooks/service_restart.yml
+  Service - restart (Windows)                  | Service - restart                | playbooks/service_restart.yml
+  Each catalog entry above is marked portal: true, and the four Service ones map to a single catalog entry whose
+  doc row says "four templates, only as workflow 50's steps" - so one catalog name stands for four real templates.
+
+WHY NOTHING IS ACTUALLY BROKEN, AND WHAT IS
+All 8 names ARE defined in the templates: section of the SAME file (roles/site_portal_stack/files/workflows.yml,
+21 templates), which is what "AAP - set up portal actions" creates in AAP. So the workflows are internally
+consistent and will resolve at run time; the catalog is simply not the authority for these portal-made templates.
+The defect is in cross-referencing, not in behaviour: 8 of 19 step names cannot be looked up in
+aap/job_templates.yml, so any check, audit or doc generator that validates workflow steps against the catalog
+reports false failures - as this task's own test does. Worth either naming the portal-made templates in the
+catalog (including the Windows twin) or stating in the catalog header that workflows.yml is the authority for
+names marked made_by.
+METHOD: step names from every "template:" value under nodes: (flow and block style), compared exactly - no
+normalisation - against the 237 names in aap/job_templates.yml. Approval nodes have no template and were skipped.
