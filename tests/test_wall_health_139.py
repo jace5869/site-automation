@@ -208,34 +208,23 @@ class SiteMapModelTests(unittest.TestCase):
             self.assertIsNone(coord)
             self.assertTrue(why, bad)
 
-    def test_placement_and_unplaced_sites_never_dropped(self):
-        snap = sample_swis(NOW)
-        snap["nodes"].extend([
-            {"id": 4, "name": "SITEC-RTR01.corp.example.mil", "ip": "192.0.2.21", "status_code": 2, "status_text": "Down",
-             "location": "SITEC, Bldg 4", "resp": None, "loss": 100.0, "unmanaged": False, "last_sync": NOW - 20, "props": {}, "wm": [0.0, 0.0]},
-            {"id": 5, "name": "SITED-RTR01.corp.example.mil", "ip": "192.0.2.31", "status_code": 1, "status_text": "Up",
-             "location": "SITED, Room 2", "resp": 20.0, "loss": 0.0, "unmanaged": False, "last_sync": NOW - 20, "props": {}, "wm": None},
-        ])
-        sm = wh.build_sitemap(snap, {"state": "ok", "asof": NOW - 10}, {}, wh.HealthTracker(), NOW)
-        by = {s["name"]: s for s in sm["sites"]}
-        self.assertTrue(by["SITEA"]["placed"])
-        self.assertEqual(by["SITEA"]["coord_source"], "Orion.WorldMap.Point")
-        self.assertTrue(by["SITEB"]["placed"])
-        # Null Island (0, 0) rejected and site NOT dropped
-        self.assertFalse(by["SITEC"]["placed"])
-        self.assertEqual(by["SITEC"]["status"], "crit")
-        self.assertIn("Null Island", by["SITEC"]["unplaced_why"])
-        # Missing coords NOT dropped
-        self.assertFalse(by["SITED"]["placed"])
-        self.assertEqual(sm["counts"]["unplaced"], 2)
-        self.assertEqual(len(sm["links"]), 1)
+    def test_placement_and_regions_follow_settings(self):
+        sm = wh.build_sitemap(sample_swis(NOW), {"state": "ok", "asof": NOW - 10}, {}, wh.HealthTracker(), NOW,
+                              site_map_coords={"xx01": [39.4, -93.2], "yy02": [50.1, 8.7], "zz03": [0, 0]})
+        self.assertEqual({s["id"] for s in sm["sites"]}, {"xx01", "yy02"})
+        self.assertTrue(all(s["coord_source"] == "portal_site_map_coords" for s in sm["sites"]))
+        self.assertEqual(sm["links"], [])
+        self.assertTrue(any("Null Island" in w for w in sm["warnings"]))
         self.assertTrue(any(r["name"] == "North America" for r in sm["regions"]))
         self.assertTrue(any(r["name"] == "Europe" for r in sm["regions"]))
 
     def test_stale_sitemap_never_green(self):
-        sm = wh.build_sitemap(sample_swis(NOW - 900), {"state": "ok", "asof": NOW - 900}, {}, wh.HealthTracker(), NOW)
+        snap = sample_swis(NOW - 900)
+        snap["nodes"][0]["name"] = "npxx01"
+        sm = wh.build_sitemap(snap, {"state": "ok", "asof": NOW - 900}, {}, wh.HealthTracker(), NOW,
+                              site_map_coords={"xx01": [39.4, -93.2]})
         self.assertEqual(sm["state"], "stale")
-        self.assertTrue(all(s["status"] == "stale" for s in sm["sites"]))
+        self.assertEqual([(s["nodes"], s["status"]) for s in sm["sites"]], [(1, "stale")])
 
 
 @unittest.skipUnless(shutil.which("node"), "browser polling tests need Node")

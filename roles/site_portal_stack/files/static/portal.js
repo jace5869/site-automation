@@ -2460,17 +2460,18 @@ function anccSubbarMount() {
   const wallUrl = host.getAttribute("data-wall") || "";
   const smUrl = host.getAttribute("data-sitemap") || "";
   const nmUrl = host.getAttribute("data-netmap") || "";
+  const networkCue = host.getAttribute("data-network-disabled") || "";
   const views = [];
   if (wallUrl) {
     views.push(["services", "Services", wallUrl + "?view=services"]);
     views.push(["lights", "Lights", wallUrl + "?view=lights"]);
     views.push(["cockpit", "Cockpit", wallUrl + "?view=cockpit"]);
     views.push(["monitor", "Ops monitor", wallUrl + "?view=monitor"]);
-    views.push(["network", "Network", wallUrl + "?view=network"]);
+    views.push(["network", "Network", networkCue ? "" : wallUrl + "?view=network"]);
     views.push(["ad", "Active Directory", wallUrl + "?view=ad"]);
   }
   if (smUrl) views.push(["sitemap", "Site map", smUrl]);
-  if (nmUrl) views.push(["netmap", "Network map", nmUrl]);
+  if (nmUrl || networkCue) views.push(["netmap", "Network map", networkCue ? "" : nmUrl]);
   if (wallUrl) {
     views.push(["vmware", "VMware / ESXi", wallUrl + "?view=vmware"]);
     views.push(["capacity", "Capacity", wallUrl + "?view=capacity"]);
@@ -2482,12 +2483,13 @@ function anccSubbarMount() {
   const tabs = document.createElement("div");
   tabs.className = "ancc-views";
   for (const [id, lbl, href] of views) {
-    const a = document.createElement("a");
+    const a = document.createElement(href ? "a" : "button");
     a.className = "ancc-vbtn" + (id === view ? " on" : "");
-    a.href = href;
+    if (href) a.href = href;
+    else { a.type = "button"; a.disabled = true; }
     a.textContent = lbl;
     a.setAttribute("data-ancc-view", id);
-    a.addEventListener("click", () => { try { localStorage.setItem("sa.ancc.view", id); } catch (e) {} });
+    if (href) a.addEventListener("click", () => { try { localStorage.setItem("sa.ancc.view", id); } catch (e) {} });
     tabs.appendChild(a);
   }
   const right = document.createElement("div");
@@ -2505,6 +2507,12 @@ function anccSubbarMount() {
   });
   right.appendChild(rbtn);
   bar.appendChild(tabs);
+  if (networkCue) {
+    const cue = document.createElement("span");
+    cue.className = "ancc-network-cue";
+    cue.textContent = networkCue;
+    bar.appendChild(cue);
+  }
   bar.appendChild(right);
   host.replaceChildren(bar);
   if (wallUrl) {

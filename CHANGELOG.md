@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.148.0 — groundwork
+
+- The Site map plots configured coordinates by hostname site code and draws the configured WAN links. Network and Network map are disabled by default while networking is rebuilt. Active Directory health remains available.
+- **To set up**, use site codes in `portal_site_map_coords`, list the WAN pairs in `portal_site_map_links`, and rerun **Site portal - deploy**.
+
 ## 1.147.0 — 2026-11-30
 
 ### ANCC Services View, Lights Priority Matrix & Full-Width Ops Monitor (1.147.0)

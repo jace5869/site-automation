@@ -313,22 +313,6 @@ class Ancc147UnitTests(unittest.TestCase):
         self.assertIn("min-width:78px", css)
         self.assertIn(".ex-subtbl-wrap", css)
 
-    def test_item9_site_map_coord_warning_mentions_loc_prefix_and_known_sites(self):
-        import wall_health as wh
-        nodes = [
-            {"id": 1, "name": "SITEA-SW01", "location": "SITEA"},
-            {"id": 2, "name": "SITEB-SW01", "location": "SITEB"},
-        ]
-        _, _, _, warns, unknown = wh._assign_sites(
-            nodes, [], {"site_by": "location"}, {},
-            site_map_coords={"NO_SUCH_SITE": [48.1, 11.5]},
-        )
-        self.assertEqual(unknown, ["NO_SUCH_SITE"])
-        self.assertEqual(len(warns), 1)
-        self.assertIn("loc_", warns[0])
-        self.assertIn("SITEA", warns[0])
-        self.assertIn("SITEB", warns[0])
-
     def test_property_rules_and_coded_errors(self):
         fleet = _sample_fleet(extra_props=True)
         opts = {"service_from": "property:ServiceTier", "site_from": "property:SiteCode"}
@@ -847,6 +831,7 @@ class Ancc147BrowserTests(unittest.TestCase):
             },
             fleet=cls.reader,
             collector=demo.FakeCollector(lambda: demo.view(now_t)),
+            env_more={"PORTAL_WALL_NETWORK_VIEWS": "1"},
         )
         cls.drv_dir = tempfile.mkdtemp(dir=os.environ.get("TMPDIR"))
         drv_dir = cls.drv_dir

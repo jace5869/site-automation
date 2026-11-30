@@ -341,6 +341,15 @@ def hardware_of(h, o):
     return "yellow" if "yellow" in colors else "green"
 
 
+SITE_CODE_PATTERN = re.compile(r"[a-z]{2}[0-9]{2}", re.I | re.ASCII)
+
+
+def site_code_of(name):
+    """Return characters 3–6 of the short hostname when they form a site code."""
+    code = str(name or "").split(".", 1)[0][2:6]
+    return code.lower() if SITE_CODE_PATTERN.fullmatch(code) else None
+
+
 def site_of(rx, *names):
     for n in names:
         m = rx.search(str(n or "")) if rx is not None else None

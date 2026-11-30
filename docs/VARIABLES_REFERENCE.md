@@ -2406,7 +2406,9 @@ File: `roles/site_portal_stack/defaults/main.yml`
 | `portal_wall_monitor_vm_exclude` | `["*ESX*", "*ESXi*", "*vCenter*", "*VCSA*", "*vSphere*"]` | a SolarWinds node whose Vendor, MachineType, or name matches (globs, any case) is never counted as a VM "not found in vCenter" (excludes ESXi hosts and vCenter servers) |
 | `portal_wall_monitor_max_nodes` | `10000` | at most this many nodes read (100 to 50000); more: the area says it was cut and is never shown OK |
 | `portal_wall_monitor_poll_stale_minutes` | `15` | a node SolarWinds itself last polled (LastSync) longer ago than this is not current: never green, never a recovery (5 to 1440) |
-| `portal_wall_health` | `true` | 1.138.0: Network & AD health wall area (?area=health + 1920 board), Site map (/portal/sitemap, SolarWinds WorldMapPoint lat/lon, offline bundled wall-land.js coastline), and read-only My access (/portal/access). Live from SolarWinds SWIS + AD report DB; missing or stale feeds always show grey 'not read' / 'Not current… (all of it: the role file) |
+| `portal_wall_network_views` | `false` | 1.138.0: Network & AD health wall area (?area=health + 1920 board), Site map (/portal/sitemap, SolarWinds WorldMapPoint lat/lon, offline bundled wall-land.js coastline), and read-only My access (/portal/access). Live from SolarWinds SWIS + AD report DB; missing or stale feeds always show grey 'not read' / 'Not current… (all of it: the role file) |
+| `portal_wall_network_match` | `["*Cisco*", "*Juniper*", "*Palo Alto*", "*F5*", "*Riverbed*"]` | Network device MachineType or Vendor globs for WAN link status. |
+| `portal_wall_health` | `true` | 1.138.0: enable the Network & AD health area on /portal/wall (true \| false) |
 | `portal_wall_health_seconds` | `60` | 1.138.0: how often SolarWinds SWIS is polled for Network & AD health and Site map (30 to 3600) |
 | `portal_wall_ad_repl_warn_hours` | `6` | 1.138.0: AD replication lag warning threshold in hours (0.1 to 720, below crit) |
 | `portal_wall_ad_repl_crit_hours` | `24` | 1.138.0: AD replication lag critical threshold in hours (above warn, max 720) |
@@ -2423,7 +2425,8 @@ File: `roles/site_portal_stack/defaults/main.yml`
 | `portal_wall_sustained_minutes` | `15` | 1.138.0: minutes a utilization, error, latency or loss breach must hold to appear on the wall (1 to 240) |
 | `portal_wall_down_polls` | `2` | 1.138.0: consecutive down polls required before raising a node/WAN down wall condition (1 to 10) |
 | `portal_site_map` | `true` | 1.138.0: enable the offline Site map page (/portal/sitemap, alias /portal/wall/map; true \| false) |
-| `portal_site_map_coords` | `{}` | 1.141.1 / 1.145.0: per-site [lat, lon] or {lat, lon} / {latitude, longitude} overrides for /portal/sitemap (matched case-insensitively; overrides SolarWinds WorldMapPoint; bad values are ignored with a warning on the page) |
+| `portal_site_map_coords` | `{}` | Site code to [lat, lon] or {lat, lon} for /portal/sitemap (case-insensitive). |
+| `portal_site_map_links` | `[]` | List of [code, code] WAN links to draw on the Site map. |
 | `portal_my_access` | `true` | 1.138.0: enable the read-only My access page (/portal/access, alias /portal/my-access; true \| false) |
 | `portal_wall_feedback` | `true` | Feedback (docs/SITE_PORTAL.md, "Wall feedback: how to open it and who sees it"): a Feedback button on the wall (hidden in kiosk), kept on the portal server (its data volume), listed at <portal>/wall/feedback for the readers. No email. |
 | `portal_wall_feedback_groups` | `[]` | AD groups that see and may use the button ([] = everyone who can open the wall) |
