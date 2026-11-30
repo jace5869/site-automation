@@ -39,45 +39,45 @@ List every key shown (commented or not) in playbooks/group_vars/all.yml that no 
 ## T-1129i OPEN - SA codes with no troubleshooting entry
 List every SA-<AREA>-nn code written in roles/ plugins/ scripts/ (grep -rhoE 'SA-[A-Z]+-[0-9]+' ) that does not appear in docs/TROUBLESHOOTING.md or any docs/*.md heading/anchor for that code. file:line + the code. Output vdi-results/codes-no-doc.txt.
 
-## T-1129j OPEN - broken links in docs
+## T-1129j DONE - broken links in docs
 For every relative markdown link [text](path) in docs/*.md and README.md, check the target file exists. List the broken ones with file:line and the target. Output vdi-results/broken-links.txt.
 
-## T-1129k OPEN - coded errors with no Cause line
+## T-1129k DONE - coded errors with no Cause line
 For every SA-<AREA>-nn code in roles/ and plugins/ message text, check the same message also contains "Cause:". List the codes without it with file:line. Output vdi-results/no-cause.txt.
 
-## T-1129l OPEN - report rules R1-R9 vs tests
+## T-1129l DONE - report rules R1-R9 vs tests
 Read docs/REPORT_RULES.md. For each rule R1 to R9, name the test file and test function that enforces it (grep tests/). Mark a rule NOT ENFORCED if no test checks it. Output vdi-results/report-rules-coverage.txt (one line per rule: rule | test file::function | ENFORCED or NOT ENFORCED).
 
-## T-1129m OPEN - portal settings with no doc
+## T-1129m DONE - portal settings with no doc
 Every key set in roles/site_portal_stack/defaults/main.yml (lines starting portal_). For each, check whether the key appears in docs/SITE_PORTAL.md or docs/VARIABLES_REFERENCE.md. List the keys in neither. Output vdi-results/portal-keys-undocumented.txt.
 
-## T-1129n OPEN - changelog vs changed files
+## T-1129n DONE - changelog vs changed files
 For each tag v1.144.0, v1.145.0 and v1.146.0: list the files changed from the previous tag (git diff --name-only prev..tag, skip tests/ and docs/pdf/). For each changed file under roles/ or playbooks/, check the CHANGELOG.md section for that version mentions the file name or its directory. List the files not mentioned. Output vdi-results/changelog-gaps.txt.
 
-## T-1129o OPEN - templates without descriptions
+## T-1129o DONE - templates without descriptions
 In aap/job_templates.yml (and roles/aap_templates if it holds templates), list each job template whose description lacks any of these labels: Does, Targets, Produces, Supports, Contact. Output vdi-results/template-descriptions-missing.txt.
 
-## T-1129p OPEN - what the site must decide for five STIG answer keys
+## T-1129p NOT DONE (VDI says 4 rule ids missing; disputed by director, see vdi-done-T-1129p) - what the site must decide for five STIG answer keys
 For these RHEL rules: V-230484, V-244521, V-258155, V-258047, V-257778. Read the "Not drafted" messages for them in
 plugins/filter/stig_answer_filters.py and the answer_keys_values section of docs/STIG_ANSWER_KEYS.md. For each rule write
 4 lines: (1) the rule in one plain sentence, (2) the exact answer_keys_values key the code asks for, (3) the value format it
 expects, (4) what the site must decide (a value only the site knows). Do NOT invent a site value. Output
 vdi-results/site-decisions.txt (max 60 lines).
 
-## T-1129q OPEN - review the 1.146.1 hotfix diff (read-only)
+## T-1129q NOT DONE (rel-1461 branch was not on origin; release is v1.146.1 now) - review the 1.146.1 hotfix diff (read-only)
 Check out origin/v1.146.1 is not ready yet, so review the branch rel-1461 diff from origin/main: git fetch origin rel-1461 and git diff origin/main origin/rel-1461 (if the branch is not on origin, say so and stop). For each changed file: does the change only add a safe read (default or get) or a to_json/from_json round trip? Name any change that does more. Output vdi-results/hotfix-1461-review.txt (max 60 lines, worst first).
 
-## T-1129r OPEN - template descriptions that promise what the code does not
+## T-1129r DONE - template descriptions that promise what the code does not
 For every job template in aap/job_templates.yml with a description: the "Does" text names what it does. For 15 templates you pick (spread across backup, STIG, fapolicyd, ACT, site portal), find the playbook it runs and check the "Does" claim against that playbook's tasks (grep the task names). List each template whose Does text names an action no task performs. Output vdi-results/does-vs-code.txt (max 60 lines).
 
-## T-1129s OPEN - CHANGELOG entries without a matching release tag
+## T-1129s DONE - CHANGELOG entries without a matching release tag
 For every version heading in CHANGELOG.md, check a tag vX.Y.Z exists (git tag -l). List the versions with a heading but no tag, and tags with no heading. Output vdi-results/changelog-tags.txt.
 
-## T-1129t OPEN - every answer_keys_values key read vs documented
+## T-1129t DONE - every answer_keys_values key read vs documented
 Find every key the code reads from answer_keys_values (grep values.get and _need and the names in plugins/filter/stig_answer_filters.py). For each: is it in docs/STIG_ANSWER_KEYS.md and docs/VARIABLES_REFERENCE.md? List the ones missing from either doc, and list the documented keys no code reads. Output vdi-results/answer-keys-docs.txt.
 
-## T-1129u OPEN - secrets and private-looking strings in committed files
+## T-1129u DONE - secrets and private-looking strings in committed files
 Scan all tracked files (git ls-files) for these patterns only: a literal password= or secret= with a value that is not a Jinja expression or a placeholder; a 10-digit number that looks like a card EDIPI; a RFC 1918 IP that is not 192.0.2.x or 10.0.2.x as an example. List file:line and the matching text (mask all but the first 3 chars). Do not change anything. Output vdi-results/secret-scan.txt.
 
-## T-1129v OPEN - portal pages that list a Share button with no visible cue
+## T-1129v DONE - portal pages that list a Share button with no visible cue
 In roles/site_portal_stack/files/static/*.js, find every element created with a click handler that has no visible label or icon text (empty textContent, icon-only). List file:line and the handler name. Output vdi-results/unlabeled-buttons.txt (max 60 lines).
