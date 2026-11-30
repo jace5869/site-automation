@@ -1,0 +1,45 @@
+T-1129ar: text in docs/ and the wall's static files saying services come from SolarWinds groups (tag v1.146.1)
+Read only. Found: 10 places. They are CONSISTENT with the code (wall_fleet.py reads Orion.Container /
+Orion.ContainerMembers and groups nodes by SolarWinds group, or by a custom property). Worst first = the ones that
+state it as fact without the custom-property alternative, since those read as the only possible source.
+
+STATES IT PLAINLY, NO MENTION OF THE ALTERNATIVE (6)
+docs/SITE_PORTAL.md:1281
+  "up or down, grouped by service, and what vCenter says of the same VM."
+docs/SITE_PORTAL.md:1287
+  "**Every node, by service group** - one square a node: green up, amber with a dark centre warning ..."
+docs/SITE_PORTAL.md:1345
+  "**What lights the wall:** one condition per group with a node down (critical) and one with a node warning -
+   never one per node; a node in two groups counts in both."
+roles/site_portal_stack/files/static/wall-fleet.js:1
+  "// 1.136.0: the ops wall's \"Ops monitor\" area (?area=monitor) - every node SolarWinds watches, up or down, by
+   service group"
+roles/site_portal_stack/files/static/wall-fleet.js:241
+  aria-label: "Every node as a square, by service group"   (the canvas's only description for a screen reader)
+roles/site_portal_stack/files/static/wall-fleet.js:247
+  the panel heading: "Every node, by service group"
+
+STATES IT AND NAMES THE ALTERNATIVE (4) - these are the accurate ones
+docs/SITE_PORTAL.md:1284-1285
+  "- **Services** - one tile per SolarWinds group (or per value of a node custom property, below): the server shows
+   the group verdict (*1 down*, *1 warn*, *all up*, *no monitored nodes*, or *not current*) and the true member count."
+roles/site_portal_stack/files/static/wall-fleet.js:375
+  "// the services strip: SolarWinds' groups (or the custom property's values)"
+roles/site_portal_stack/files/static/wall-fleet.js:17
+  the legend: KIND = {g: "SolarWinds group", c: "custom property", n: "in SolarWinds, no group", v: "vCenter
+  inventory only"} - the only place a viewer is told which source produced a given tile
+roles/site_portal_stack/files/static/wall-fleet.js:381
+  "SolarWinds not read yet - no services" (the empty state, SolarWinds named as the source)
+
+NO STALE TEXT FOUND, AND WHY I AM SAYING SO RATHER THAN FINDING SOMETHING
+The task's wording ("docs that STILL say services come from SolarWinds groups") implies the source may have moved.
+It has not, at this tag: roles/site_portal_stack/files/wall_fleet.py:6 reads the groups from Orion.Container and
+Orion.ContainerMembers, :67 and :331/:631 accept only group_by "groups" or "custom:<property>", :70 refuses anything
+else and falls back to groups, and :36 puts a node in no group under "Workloads (no group)". So every line above is
+true today. If services are MEANT to come from somewhere else now, the 6 lines in the first block are the ones to
+change, and wall-fleet.js:241 matters most of them - it is the accessible description of the whole canvas.
+SEPARATELY, NOT WHAT THIS TASK ASKS BUT WORTH KNOWING: "svc_" in this repo never names a SolarWinds group. Every
+occurrence is a service-ACCOUNT name in a credential example (docs/ACTIVE_DIRECTORY.md:186,344,345,385,432,437;
+docs/NETWORK_MAP.md:126 svc_swis_ro; docs/AAP_BACKUP_RESTORE_RUNBOOK.md:445,462 svc_site_portal). A search for
+"svc_" to find service-group text will only return account names - see vdi-results/swgroup-prefixes.txt
+(branch vdi-done-T-1129aq).
