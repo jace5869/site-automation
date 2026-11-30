@@ -1,0 +1,29 @@
+T-1129t: keys read from answer_keys_values vs the two docs (tag v1.146.0)
+Docs checked: docs/STIG_ANSWER_KEYS.md (SAK) and docs/VARIABLES_REFERENCE.md (VR).
+VR has ONE row for the whole setting (VARIABLES_REFERENCE.md:928, `answer_keys_values`) and names only two keys inside
+it, so "missing from VR" below means the key is nowhere in VR, not even in that row. Worst first.
+
+MISSING FROM docs/VARIABLES_REFERENCE.md (3 named keys + 1 open family); all four ARE in SAK:
+1. approved_<user_right>_accounts  (a FAMILY, not one key: the name is built at run time from DISA's text -
+   plugins/module_utils/stig_answer_win.py:503, "approved_" + the right in snake_case + "_accounts"). Read at
+   stig_answer_win.py:508-515. SAK:477 documents one instance (approved_se_security_privilege_accounts); tests use at
+   least 5 more (se_network_logon_right, se_interactive_logon_right, se_increase_base_priority_privilege,
+   se_debug_privilege - tests/test_stig_answer_win.py). Neither doc lists the full set, and no doc states the naming
+   rule, so a site cannot know the key name for a right it has not already hit. Worst of the four.
+2. documented_required_features - read at stig_answer_win.py:591 and normalised at stig_answer_filters.py:217.
+   In SAK:478 only. Not in VR.
+3. grub_superusers_not_allowed - read at stig_answer_filters.py:488 (OPTIONAL_VALUES, line 184).
+   In SAK:207 only. Not in VR.
+(The two keys that ARE in both: min_release - stig_answer_filters.py:258,263, SAK:30,181, VR:928;
+ world_writable_owners - stig_answer_filters.py:682,685, SAK:31,182, VR:928.)
+
+DOCUMENTED KEYS NO CODE READS: none. Every key either doc names is read somewhere.
+
+COMPLETE LIST OF WHAT THE CODE READS (5 entries; VALUES at stig_answer_filters.py:177-179, OPTIONAL_VALUES:184,
+plus the two Windows readers):
+  min_release | world_writable_owners | grub_superusers_not_allowed | documented_required_features |
+  approved_<right>_accounts (open family)
+Only the first two are asked for by _need() with an example line (stig_answer_filters.py:263,685); the Windows two
+ask via their own "needs" dicts (stig_answer_win.py:591-596), and grub_superusers_not_allowed is never asked for -
+it is used only when given, so a site that does not know of it gets no prompt.
+Method: grep for values.get, _need(, VALUES/OPTIONAL_VALUES and the dynamic key build; docs by literal name match.
