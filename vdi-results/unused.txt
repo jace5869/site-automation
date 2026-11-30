@@ -1,0 +1,9 @@
+T-1129h: keys in playbooks/group_vars/all.yml that no file under roles/ plugins/ playbooks/ reads (tag v1.146.0)
+Method: 91 distinct keys (commented or not) found by regex; each grepped as a literal string in roles/ plugins/ playbooks/
+(excluding all.yml itself). Only a name match is checked, not whether the code path is live.
+
+Not found anywhere (2):
+playbooks/group_vars/all.yml:103  health_one_host  (commented example entry "health_one_host: {title: Health check of one host, ...}")
+playbooks/group_vars/all.yml:127  SITEB            (commented example "SITEB: [50.1, 8.7]" - a placeholder site key)
+Both are example sub-keys inside a commented map (an action entry and a site-coordinates entry), not top-level settings;
+they look like sample data the user replaces, so probably no action. The other 89 keys are named in at least one file.
