@@ -1,0 +1,38 @@
+T-1129p2: recheck of T-1129p. The earlier finding STANDS. Checked at BOTH v1.146.0 and v1.146.1.
+Searched each id and its bare 6-digit number (grep -rn "V-230484\|230484" style), whole repo and the two named
+locations (plugins/filter/stig_answer_filters.py, roles/check_stig).
+
+PER RULE
+V-230484  NOT FOUND. 0 hits for "V-230484" and 0 for bare "230484", anywhere in the tree, at either tag.
+V-258155  NOT FOUND. 0 hits for the id and 0 for bare "258155".
+V-258047  NOT FOUND. 0 hits for the id and 0 for bare "258047".
+V-257778  NOT FOUND. 0 hits for the id and 0 for bare "257778".
+V-244521  FOUND (4 files): plugins/filter/stig_answer_filters.py:460 and :478;
+          docs/STIG_ANSWER_KEYS.md:188; CHANGELOG.md:3292,3296; tests/test_stig_answer_keys.py:457.
+
+MESSAGE TEXT V-244521 PRODUCES (the only found rule)
+It produces NO "Not drafted" message: it gets a fixed pattern, so stig_answer_drafts returns a draft, not a why.
+The pattern is _grub_superusers (stig_answer_filters.py:466-516); its two answer lines come from _done() at :513-516
+with PREFIX at :49, so the text written into the AnswerKey block is:
+  NotAFinding: "site-automation answer key: the boot loader's superuser is set and is not <other> (DISA: <cmds>)."
+  Open:        "site-automation answer key: the boot loader's superuser is not set, could not be read, or is <other>
+                (DISA: <cmds>)."
+  <other> is the refused-name list: GRUB_COMMON (:463) = root, admin, administrator, superuser, unlock, plus the
+  site's optional answer_keys_values.grub_superusers_not_allowed (:488, folded in at :516).
+  Docs agree: STIG_ANSWER_KEYS.md:188 "RHEL 8 V-244521 (UEFI), RHEL 9 V-257789 and RHEL 10 V-281167 need no site value."
+
+WHY THE DISPUTE IS PLAUSIBLE: near neighbours DO exist, so a loose search looks like a hit
+- V-257777 (one digit off V-257778) is real and asks for min_release: aap/extra_vars/stig_answer_keys.yml:24,
+  docs/STIG_ANSWER_KEYS.md:28,181.
+- V-257779 (also one digit off) is real but unrelated - an ignore-rules example: docs/STIG_DRIFT.md:124,
+  CHANGELOG.md:50626.
+- V-230221 and V-230318 are real (min_release / world_writable_owners): aap/extra_vars/stig_answer_keys_try.yml:20,
+  docs/STIG_ANSWER_KEYS.md:181,182.
+- V-258176, V-258012, V-258013, SV-230504 and ~40 more SV-230xxx/SV-258xxx ids exist ONLY in tests/ fixtures, never
+  in the filter or the role, so a whole-tree grep for "258" or "230" hits plenty while the four ids still do not exist.
+The in-scope files name exactly these ids: V-257777, SV-257777, V-244521, V-257789, V-281167, V-257985, SV-257985,
+SV-257900, V-244531. None of the four disputed ids is among them.
+
+CONCLUSION: the four rules cannot be answered from this repo, and I did not invent a site value for them. To do the
+original T-1129p for them, someone must supply DISA's check text for those four ids (from STIG Manager or the STIG).
+If the dispute rests on a specific file:line, name it and I will look again.
