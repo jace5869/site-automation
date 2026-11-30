@@ -1,0 +1,38 @@
+T-1129v: clickable elements in roles/site_portal_stack/files/static/*.js with no visible label (20 files, 130 click
+handlers; tag v1.146.0). Worst first. "handler" = the function the click runs.
+
+REAL GAPS (clickable, no visible cue at all)
+1. site-map.js:502 | handler: inline fn -> S.selected = s.id; S.drawer = {kind:"site", item:s}; render()
+   A whole <tr> is clickable. The row is built by h("tr", "", [...]) at :491 with NO class, so nothing in site-map.css
+   gives it cursor:pointer, and it gets no role, no tabindex and no aria-label. Nothing tells a person the row can be
+   clicked, and the keyboard cannot reach it. Compare the SVG pins in the same file (:178, :234), which do set
+   tabindex="0", role="button" and aria-label. This is the one finding I would act on.
+2. netmap-history.js:198 | handler: expand(open) via tr click at :235
+   The ▸ toggle button is created with the glyph only, and its aria-label is set INSIDE `if (links)` (:200-203).
+   On the non-links branch the button is never appended, so nothing breaks today, but the label and the element's
+   presence depend on the same flag - a later change that appends it unconditionally ships an unlabelled button.
+   (The row itself is fine: .nmh-open sets cursor:pointer in netmap-history.css:29 and the ▸ is a visible cue.)
+
+CREATED EMPTY, FILLED IMMEDIATELY (not a defect, listed so a reader does not flag it)
+3. wall-health.js:387-396 | handler: openDrawer("cond", c)
+   row = h("button", cls, [], {type:"button"}) - empty children, and the click handler is attached at :388 before any
+   content. The severity chip, object and title are appended at :389+, so the button does end up labelled.
+
+ICON-ONLY, BUT ALL CARRY AN aria-label (accessible, though the only visible cue is the glyph)
+4. portal.js:423  x  "×"  aria-label "Remove <name>"       | handler: picked.delete(name); sync(); draw(); q.focus()
+5. portal.js:649  b  "★"  aria-label "Pin <title>"         | handler: toggles pins, keep("site-portal-pins"), place(), apply()
+6. portal.js:1356 x  "×"  aria-label "Dismiss"             | handler: close(t)
+7. ad-page.js:469 x  "×"  aria-label "Close"               | handler: box.remove()
+8. ad-page.js:129 close "×" aria-label "Close DC details"  | <a href="#ad-dcs">, no JS handler
+9. esxi-page.js:75 dlg-x "×" aria-label "Close"            | delegated via data-close="1" (root listener :325)
+
+CHECKED AND FINE (word labels, so not listed individually)
+- portal.js:2205 the Share to Teams button: created with no text argument, but :2210-2211 append a visible
+  <span class="t"> with the label, plus title and aria-label. The task's premise of a Share button with no visible
+  cue does not hold at this tag.
+- admin.js:149 the clickable look cards are real <button type="button" class="look-card"> with text and aria set in
+  roles/site_portal_stack/files/portal_admin.py:71.
+- 40+ container divs created with no text (ops-subtabs, copy-bar, pk-chips, ancc-modal ...) get NO click handler;
+  clicks on those pages are delegated to root/document listeners that match on closest(...) selectors.
+Method: read every el(...)/h(...)/createElement call that takes a click handler, then checked each element for text,
+an aria-label and a CSS cursor rule. Static reading only; no page was rendered or driven.
