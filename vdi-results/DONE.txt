@@ -1,0 +1,1 @@
+task T-1129ag: done - drafted from the released 1.146.1 section; no 1.147.0 notes exist on origin/vdi-tasks or origin/main (that branch holds only TASKS.md), which the draft states up front.
