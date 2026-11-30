@@ -31,14 +31,15 @@ plugins/module_utils/site_swis.py:658-667 | the netmap_hierarchy / netmap_site_p
 plugins/module_utils/site_swis.py:693-699 | validates netmap_site_pattern and refuses one with no capture group,
     suggesting '^([A-Z]{4})' - again a prefix
 
-SHIPPED DEFAULTS AND A DOC CONTRADICTION WORTH FIXING
+SHIPPED DEFAULTS (corrected: there is NO doc contradiction - see the note below)
 roles/netmap_report/defaults/main.yml:25   | netmap_site_pattern: ""  -> no name-based site at all for the map
 roles/site_portal_stack/defaults/main.yml:301 | portal_wall_site_pattern inherits netmap_site_pattern, else AUTO_SITE
 roles/ontap_report/defaults/main.yml:107   | documents "" = ^([A-Za-z]{4}[0-9]{2}) - 4 letters, 2 digits
 docs/NETWORK_MAP.md:327 and docs/VARIABLES_REFERENCE.md:1473 | default (empty) - agrees with the code
-docs/NETWORK_MAP.md:276 | default '^([A-Z]{4}[0-9]{4})' - FOUR digits, and not empty. Contradicts line 327 of the
-    same file, the variables reference, and roles/netmap_report/defaults/main.yml:25. One of the two tables is wrong.
-docs/SITE_PORTAL.md:1630-1631 | "default: netmap_site_pattern when set, else a 4-letter, 2-digit prefix" - correct
+docs/NETWORK_MAP.md:276 | shows '^([A-Z]{4}[0-9]{4})' - FOUR digits - but that table is headed "| Setting | e.g. |
+    What |" under "Or name it yourself", so it is an EXAMPLE a site might set, NOT the default. My first pass read it
+    as a default contradicting line 327 and the variables reference; checking the table header shows it is not.
+    CORRECTION: there is no doc contradiction here. The defaults agree everywhere.
 
 NOT SITE-FROM-NAME, CHECKED AND EXCLUDED: the many site_of dictionaries in plugins/filter/ad_repl_filters.py,
 ad_map_filters.py, plugins/module_utils/site_ad_layer.py and site_ad_swis.py look like this task but are AD-site
