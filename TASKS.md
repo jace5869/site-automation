@@ -56,3 +56,10 @@ For each tag v1.144.0, v1.145.0 and v1.146.0: list the files changed from the pr
 
 ## T-1129o OPEN - templates without descriptions
 In aap/job_templates.yml (and roles/aap_templates if it holds templates), list each job template whose description lacks any of these labels: Does, Targets, Produces, Supports, Contact. Output vdi-results/template-descriptions-missing.txt.
+
+## T-1129p OPEN - what the site must decide for five STIG answer keys
+For these RHEL rules: V-230484, V-244521, V-258155, V-258047, V-257778. Read the "Not drafted" messages for them in
+plugins/filter/stig_answer_filters.py and the answer_keys_values section of docs/STIG_ANSWER_KEYS.md. For each rule write
+4 lines: (1) the rule in one plain sentence, (2) the exact answer_keys_values key the code asks for, (3) the value format it
+expects, (4) what the site must decide (a value only the site knows). Do NOT invent a site value. Output
+vdi-results/site-decisions.txt (max 60 lines).
