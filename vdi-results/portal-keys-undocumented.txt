@@ -1,0 +1,3 @@
+T-1129m: portal_ keys in roles/site_portal_stack/defaults/main.yml in neither docs/SITE_PORTAL.md nor docs/VARIABLES_REFERENCE.md (tag v1.146.0)
+Result: NONE. All 195 distinct keys starting portal_ appear (whole-word match) in at least one of the two files.
+Caveat: a name match only; it does not check that the entry explains the key.
