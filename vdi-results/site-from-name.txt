@@ -1,0 +1,45 @@
+T-1129an: every place that derives a site from a node or host name (tag v1.146.1). Read only.
+
+HEADLINE: NOT ONE of them uses characters 3 to 6. Every site-from-name rule in this code is a PREFIX match -
+"^([A-Za-z]{4}[0-9]{2})", i.e. characters 1 to 6 - or a site-specific regex a site supplies. On the rule's own
+example nait03ntw the code returns NAIT03; the "characters 3 to 6" rule would return it03. The two disagree on
+every name, so whichever is intended, something here is wrong.
+
+THE DEFAULT RULE, HARD-CODED IN THREE PLACES (identical regex, each its own copy)
+roles/site_portal_stack/files/wall_model.py:26      | AUTO_SITE = r"^([A-Za-z]{4}[0-9]{2})" | chars 1-6, NOT 3-6
+roles/site_portal_stack/files/netapp_live.py:164    | AUTO_SITE = same literal, commented "a site code as the
+                                                      cluster's (or SVM's) prefix" | chars 1-6, NOT 3-6
+roles/site_portal_stack/files/ops_match.py:372,374  | the same literal inline, twice (once as the fallback when a
+                                                      site's own pattern fails to compile) | chars 1-6, NOT 3-6
+
+WHERE THAT RULE IS APPLIED TO A NAME
+roles/site_portal_stack/files/wall_model.py:265 site_of(rx, *names) | first match over several names, upper-cased
+roles/site_portal_stack/files/wall_model.py:1542 _node_site(name, o) | re.match (anchored) of site_pattern or
+    AUTO_SITE on the node name -> group(1).upper() | chars 1-6, NOT 3-6
+roles/site_portal_stack/files/wall_model.py:403, :622 | site_rule(o["site_pattern"]) then site_of per row
+roles/site_portal_stack/files/netapp_live.py:176 site_of(rx, cluster, svm) | tries the CLUSTER name, then the SVM
+    name | chars 1-6, NOT 3-6
+roles/site_portal_stack/files/netapp_live.py:185 add_sites(m) | each row's site + the page's site filter
+roles/site_portal_stack/files/ops_match.py:370 _site_of(name, pattern) | rx.search (unanchored!) -> group(1).upper()
+    | chars 1-6 when the default applies, NOT 3-6
+roles/site_portal_stack/files/wall_health.py:626 _assign_sites(...) | site from SolarWinds first (location or a
+    custom property, optionally split at site_split); the NAME is used only as the last resort at :665-667,
+    pat.search(name) -> group(1) | whatever netmap_site_pattern says; with the shipped default ("") there is no
+    pattern, so no site is derived from the name at all and the node falls to "Unassigned"
+plugins/module_utils/site_swis.py:658-667 | the netmap_hierarchy / netmap_site_pattern override: rx.search on the
+    node's name, then on its DNS name -> group(1) or group(0) | site-supplied, NOT 3-6
+plugins/module_utils/site_swis.py:693-699 | validates netmap_site_pattern and refuses one with no capture group,
+    suggesting '^([A-Z]{4})' - again a prefix
+
+SHIPPED DEFAULTS AND A DOC CONTRADICTION WORTH FIXING
+roles/netmap_report/defaults/main.yml:25   | netmap_site_pattern: ""  -> no name-based site at all for the map
+roles/site_portal_stack/defaults/main.yml:301 | portal_wall_site_pattern inherits netmap_site_pattern, else AUTO_SITE
+roles/ontap_report/defaults/main.yml:107   | documents "" = ^([A-Za-z]{4}[0-9]{2}) - 4 letters, 2 digits
+docs/NETWORK_MAP.md:327 and docs/VARIABLES_REFERENCE.md:1473 | default (empty) - agrees with the code
+docs/NETWORK_MAP.md:276 | default '^([A-Z]{4}[0-9]{4})' - FOUR digits, and not empty. Contradicts line 327 of the
+    same file, the variables reference, and roles/netmap_report/defaults/main.yml:25. One of the two tables is wrong.
+docs/SITE_PORTAL.md:1630-1631 | "default: netmap_site_pattern when set, else a 4-letter, 2-digit prefix" - correct
+
+NOT SITE-FROM-NAME, CHECKED AND EXCLUDED: the many site_of dictionaries in plugins/filter/ad_repl_filters.py,
+ad_map_filters.py, plugins/module_utils/site_ad_layer.py and site_ad_swis.py look like this task but are AD-site
+lookups keyed by DC id from data SolarWinds/AD returned - no name is parsed.
