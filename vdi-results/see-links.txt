@@ -1,0 +1,14 @@
+T-1129g: "See docs/<file>.md#<anchor>" links that do not resolve (tag v1.146.0)
+Result: NONE broken.
+Checked:
+- 4 literal links (roles/aap_backup/tasks/account.yml:21 -> AAP_BACKUP.md#sa-aapbk-04;
+  ops_match.py:510, site_portal.py:8246, static/esxi-page.js:376 -> SITE_PORTAL.md#sa-ops-01): file exists, heading present
+  (docs/AAP_BACKUP.md:280 "### SA-AAPBK-04", docs/SITE_PORTAL.md:2512 "### SA-OPS-01").
+- Built links (anchor = code.lower()): site_aap_backup.py:519-535, site_aap_backup_schedule.py:120-160: every SA-AAPBK-nn code
+  under roles/aap_backup, plugins, scripts has a heading in docs/AAP_BACKUP.md.
+- scripts/airgap-kit-load.sh:63 (anchor = code lower-cased): the 8 distinct codes passed to add_fail all have a heading in
+  docs/AIRGAP_READINESS.md.
+- Built links to docs/SITE_PORTAL.md# (ops_match.py:23, esxi-page.js:216, wall-page.js:569 default SA-ANCC-01 (heading at line 2504),
+  site_portal_check_filters.py:571,584): every SA- code literal in roles/site_portal_stack and site_portal_check_filters.py
+  has a "### SA-..." heading in docs/SITE_PORTAL.md. Codes made at run time elsewhere were not traced.
+Other "See docs/X.md" without #anchor (ACTIVE_DIRECTORY, SECRETS x2) were not in scope.
