@@ -1,0 +1,44 @@
+T-1129r: template "Does" text vs the playbook's tasks - 16 templates (tag v1.146.0)
+Result: NO template was found promising an action no task performs. Every Does claim I could falsify is backed by code.
+Worst first = the two notes below, then the checks that passed.
+
+NOTE 1 (wording, not a false promise) - "ACT - triage finding" (playbooks/act_triage_finding.yml)
+  Does says "explains one Linux fapolicyd finding". The code is wider: the playbook runs on "Linux or Windows hosts",
+  roles/portal_triage has evidence_windows.yml, and portal_filters.py KIND_OS/portal_finding_kind route other finding
+  kinds. The template understates its scope; it does not over-promise. (The catalog's workflow entry of the same name
+  says "fapolicyd or event-log finding".)
+NOTE 2 (reader trap) - "ACT - triage finding" and "fapolicyd - allow this" each appear TWICE in aap/job_templates.yml
+  (job template ~line 610/3763) with different Does text: one under job_templates:, one under workflows:. A name grep
+  returns the wrong one half the time.
+
+Checked and backed by code (claim -> evidence):
+AAP - backup | preflight + coded stops SA-AAPBK-nn + verified SHA-256 manifest -> roles/aap_backup/tasks/backup.yml,
+  library/site_aap_backup.py (140 sha256/manifest hits), account.yml:21 SA-AAPBK-04
+AAP - list backup targets | scans mounts, marks them, "never picks a destination" -> tasks/targets.yml:3,8 ("NEVER
+  ranks, picks or configures a destination")
+AAP - bundle for air-gap | backup + installer inventory + same installer + custom EE images + collections + restore PDF
+  -> tasks/bundle.yml:3-4,22,44,53-59,63
+Site portal - deploy | preflight SA-PORTAL-01..29, A include / B own / C paste, auto-rollback -> tasks/check_before.yml
+  (codes 01-29), deploy_proxy.yml:2,29,48,64 (Way A rollback, codes 30-39)
+Site portal - check | read-only Before 01..29 + After 40..48, zero host changes -> site_portal_check.yml:28
+  portal_check_only: true; tasks/main.yml:9-22 ends the host before any mutating task; check_after.yml holds 40-48
+STIG - answer file generator | builds AnswerKey blocks, people copy them -> docs/STIG_ANSWER_KEYS.md:15 "Nothing is
+  written anywhere ... never writes a whole answer file"; roles/check_stig/tasks/answer_keys*.yml
+STIG recheck | only the rules STIG Manager has Open or Not Reviewed -> roles/check_stig/tasks/recheck.yml:2, recheck_read.yml
+STIG - fix one rule - apply | approved commands only, "no model" -> playbooks/stig_fix_apply.yml:3 ("no model involved")
+Evaluate-STIG - update | carries answer files over, rolls back on failure -> library/site_evaluate_stig.py:6,344,406-411
+  (<folder>.previous-<version>, put back if the quick run fails); tasks/main.yml:109 "answer files carried over"
+STIG Manager - health | API, nodes, versions, database, Keycloak, containers, disk -> playbooks/stigman_health.yml:55,76;
+  roles/stigman_health/library/site_stigman_health.py
+ACT - find and replace old copies | links, deletes or only reports -> roles/site_act/library/site_act_old_copies.py:10,22
+  (action: choices [link, delete, report])
+Apply approved ACT fix | runs exactly the approved commands, then rechecks -> playbooks/act_fix_approved.yml:10-12,71
+  (apply-time guard refusing destructive/restart commands; "checks run again and the job fails if the problem is still there")
+fapolicyd - check | reads since yesterday, hands changes to the approval -> the template's extra_vars set
+  fapolicyd_since: yesterday (the role default is `today`, roles/fapolicyd/defaults/main.yml:23) and fapolicyd_workflow: true
+fapolicyd - allow this | picks the one trust entry or rule line for approval -> playbooks/fapolicyd_allow.yml:46-84
+fapolicyd denials | reads the audit log, ACT explains and proposes -> playbooks/fapolicyd_denials.yml:16-50
+fapolicyd | makes only the fixes given in fapolicyd_approved -> roles/fapolicyd/defaults/main.yml:17 and the
+  fapolicyd_fix / fapolicyd_rules roles that take _approved lists from it
+Method: read the Does text, then the playbook's task names and the roles/libraries it includes. Tests were not run; a
+claim backed by a task name is not proof the task does it correctly.
