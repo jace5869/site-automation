@@ -1,0 +1,38 @@
+T-1129q2: review of git diff v1.146.0 v1.146.1 (33 files, +470/-43). Worst first.
+Classification: 25 of the changes are {{ out | to_json | from_json }} round trips, 17 are safe reads
+(| default('') or .get('code','')), 1 is the CHANGELOG, and the 3 below are none of those.
+
+CHANGES THAT DO MORE THAN THE THREE ALLOWED KINDS (3)
+1. docs/pdf/actpdf.py:22 | SA_VERSION = "1.146.0" -> "1.146.1". A version string stamped onto every built PDF.
+   Not a read and not a round trip. Harmless and expected for a release, but it is the one production-code line in
+   the diff that changes a value rather than guarding one.
+2. tests/test_answer_keys_act_dict_1461.py | NEW, 166 lines, 3 tests. Checks the dict producers return a real dict
+   and scans roles/ for any remaining bare {{ out }} dict producer. Test-only, no production code touched.
+3. tests/test_email_group_code_1461.py | NEW, 257 lines, 5 tests. Checks the report templates survive a grouped item
+   with no "code". Test-only.
+Nothing else in the diff adds a task, changes a default, writes to a host, or alters control flow.
+
+THE SAFE READS ARE SAFE, WITH ONE RENDERING CONSEQUENCE WORTH KNOWING
+4. roles/site_email/templates/report_atlas.html.j2, report_brief.html.j2, report_teams.html.j2
+   <div class="code"><pre>{{ c.code | default('') | e }}</pre> ... is NOT wrapped in a guard, so where the old
+   template raised 'dict object has no attribute code' it now renders an EMPTY code box with a hidden Copy button.
+   report_ops.html.j2 has the guard ({%- if c.code | default('') %} ... {% endif %}) and omits the block instead.
+   So the three looks and ops now disagree on a missing code: empty box vs no box. An empty box is the kind of thing
+   docs/REPORT_RULES.md R3 ("never an empty expand row") exists to stop. A crash became a blank element, not a
+   correct element. Worth a look before this is called finished.
+5. The other safe reads are redundant but harmless: in report_servers.html.j2:236, report_macros.html.j2:116 and the
+   <summary> lines of atlas/brief/ops the | default('') sits INSIDE an {% if ... | default('') %} that already
+   proved the value is non-empty. No behaviour change.
+
+COVERAGE OF THE DICT-PRODUCER FIX (the CHANGELOG claims "all 25 set out = {} dict producers in roles/")
+6. The count is 25 round trips in 20 files, but roles/ holds 27 "set out = {}" sites. The 2 not round-tripped end
+   in a different shape, so neither is a missed copy of the same bug, but neither is covered either:
+     roles/aap_health/tasks/api.yml:106 -> :111 ends {{ out.values() | list }} - a list of dicts, which Jinja can
+       stringify the same way; the hotfix's reasoning would apply, and it was not applied here.
+     roles/check_certs/tasks/csr.yml:40 -> :44 ends {{ out | to_json }} with no | from_json, so it deliberately
+       hands over a JSON string. Fine if the consumer wants a string; it is not a dict producer.
+7. ~160 bare {{ out }} remain in roles/, but those belong to the 172 "set out = []" list producers in 108 files,
+   which the hotfix did not claim to cover. Same stringify risk in principle; out of scope for this release.
+
+VERDICT: the release is what it says it is - two hotfixes, no behaviour changes beyond the empty-code-box in item 4,
+plus a version bump and two new test files. I did not run the tests.
