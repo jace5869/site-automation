@@ -1,0 +1,42 @@
+T-1129k: SA codes in roles/ and plugins/ whose message has no "Cause:" (tag v1.146.0)
+Method: each non-comment line with SA-<AREA>-nn; "has" = the word "Cause:" within that line or the next 3 lines.
+Result: 538 uses; 5 have "Cause:" nearby, 533 do not. This is an UPPER bound on real gaps: much of the code builds its
+message at run time (aap_backup adds "\nCause: ..." in site_aap_backup.py:523 and _schedule.py:154; the portal filters and
+JS add "Cause" as a separate field), and table/dict entries and docs lookups are not messages at all.
+Needs a human check per file. Per file: distinct codes without a nearby Cause (worst first), then 1st location per code.
+1 distinct codes - roles/site_readiness/tasks/main.yml
+10 distinct codes - roles/site_readiness/library/site_readiness_check.py
+13 distinct codes - roles/site_portal_stack/library/site_portal_preflight.py
+14 distinct codes - roles/site_portal_stack/library/site_portal_nginx.py
+4 distinct codes - roles/site_portal_stack/files/ops_match.py
+8 distinct codes - roles/site_portal_stack/tasks/check_after.yml
+2 distinct codes - roles/site_portal_stack/files/static/wall-page.js
+1 distinct codes - roles/site_portal_stack/files/static/esxi-page.js
+1 distinct codes - roles/net_certs/defaults/main.yml
+17 distinct codes - roles/aap_backup/library/site_aap_backup.py
+1 distinct codes - roles/aap_backup/library/site_aap_backup_schedule.py
+7 distinct codes - roles/site_portal_stack/tasks/deploy_proxy.yml
+17 distinct codes - roles/sw_inventory/library/site_sw_inventory.py
+2 distinct codes - roles/site_portal_stack/library/site_portal_ldap_check.py
+3 distinct codes - roles/site_portal_stack/defaults/main.yml
+14 distinct codes - roles/site_portal_stack/tasks/check_before.yml
+48 distinct codes - plugins/filter/site_portal_check_filters.py
+1 distinct codes - roles/site_portal_stack/templates/deploy-check.html.j2
+4 distinct codes - roles/site_portal_stack/library/site_portal_tls_check.py
+1 distinct codes - roles/site_readiness/meta/main.yml
+-- first location per code (some files, space-limited) --
+roles/aap_backup/library/site_aap_backup_schedule.py:119 SA-AAPBK-16
+roles/net_certs/defaults/main.yml:37 SA-RENEW-20270131
+roles/site_portal_stack/defaults/main.yml:205 SA-PORTAL-05
+roles/site_portal_stack/defaults/main.yml:206 SA-PORTAL-22
+roles/site_portal_stack/defaults/main.yml:210 SA-PORTAL-28
+roles/site_portal_stack/files/ops_match.py:12 SA-ANCC-01
+roles/site_portal_stack/files/ops_match.py:13 SA-ANCC-02
+roles/site_portal_stack/files/ops_match.py:14 SA-OPS-01
+roles/site_portal_stack/files/ops_match.py:15 SA-OPS-02
+roles/site_portal_stack/files/static/esxi-page.js:215 SA-OPS-01
+roles/site_portal_stack/files/static/wall-page.js:436 SA-ANCC-01
+roles/site_portal_stack/files/static/wall-page.js:453 SA-ANCC-02
+roles/site_portal_stack/templates/deploy-check.html.j2:74 SA-PORTAL-01
+roles/site_readiness/meta/main.yml:6 SA-READY-01
+roles/site_readiness/tasks/main.yml:31 SA-READY-02
