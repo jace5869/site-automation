@@ -1,0 +1,7 @@
+T-1129o: templates whose description lacks a label (aap/job_templates.yml, tag v1.146.0)
+Scanned: 241 entries (job templates, workflows and vendored ACT templates). roles/aap_templates holds no templates (code only).
+Does / Targets / Produces / Supports: all 241 entries have all four. Missing: none.
+Contact: absent from all 241 in the catalog, by design - aap/job_descriptions.yml says Contact comes from the site's settings
+(aap_templates_description_owner / _contact) when "AAP - set up job templates" writes the description in AAP, never from the catalog.
+So whether a made template shows Contact depends on those two settings being set; that is not checkable from the repo.
+Caveat: presence of the key was checked, not that its text is filled or true.
