@@ -1,0 +1,12 @@
+T-1129l: report rules R1-R9 (docs/REPORT_RULES.md) vs tests, tag v1.146.0
+rule | test file::function | ENFORCED or NOT ENFORCED
+R1 | tests/test_report_rules.py::ReportRulesAllFixturesTest::test_all_127_fixtures_atlas_and_brief (via _check_web_rules: KPI strip at top, section-order monotonic); live: test_live_pipelines_r1_to_r9 | ENFORCED (email order not checked)
+R2 | tests/test_report_rules.py::test_all_127_fixtures_atlas_and_brief (_check_web_rules: forbidden per-host section titles, no Healthy/Journal section below Servers, no host-prefixed flat list outside Servers); tests/test_copy_per_server_140.py (srv-sub) | ENFORCED
+R3 | tests/test_report_rules.py::test_all_127_fixtures_atlas_and_brief (clean OK row has no .xb / tr.xr; unreached row has .srv-ev + .srv-fix; no "No findings recorded."; no .srv-ok in tr.xr) | ENFORCED
+R4 | tests/test_report_rules.py::test_all_127_fixtures_atlas_and_brief (count pill on h2, notes closed, at most 1 summary open); tests/test_report_history.py:755; tests/test_outage_one_place.py:213 | ENFORCED
+R5 | tests/test_report_rules.py::test_all_127_fixtures_atlas_and_brief (ul.lines <= 5 in .body); ::test_email_templates_no_js_and_rules (email ul.lines <= 5) | ENFORCED
+R6 | tests/test_report_rules.py::test_all_127_fixtures_atlas_and_brief (visible lead p <= 160 chars, one line) | ENFORCED for the 160-char/one-line part; NOT ENFORCED: long text sits in closed details.more-det
+R7 | tests/test_report_rules.py::test_all_127_fixtures_atlas_and_brief (Share to Teams control; no Copy button in .srv-fix; Copy only in .code); ::test_email_templates_no_js_and_rules (no script in email) | ENFORCED for Copy/Share; NOT ENFORCED: tile totals match tr[data-sev], low != warning
+R8 | tests/test_report_fit.py::Fit::test_every_report_fits and ::OpsFit::test_every_report_fits_in_ops (no sideways page scroll, 1280/800, light and dark); tests/test_layout_sweep.py::Pages... test_5_no_page_scrolls_sideways_at_800 | ENFORCED for overflow; NOT ENFORCED: details work with JS stripped (no-JS parity)
+R9 | tests/test_report_rules.py::test_all_127_fixtures_atlas_and_brief (no clean OK host in summary pills or table rows below Servers); ::test_live_pipelines_r1_to_r9; ::ReportRulesCodexRegressions1460Test (test_1460_stig_recheck_low_and_info_retained_findings_not_ok etc.) | ENFORCED
+Note: no rule is wholly NOT ENFORCED; the gaps are the parts named under R6, R7, R8 (and R1/R2 in email templates). Judged by reading, tests were not run.
