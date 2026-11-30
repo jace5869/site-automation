@@ -63,3 +63,21 @@ plugins/filter/stig_answer_filters.py and the answer_keys_values section of docs
 4 lines: (1) the rule in one plain sentence, (2) the exact answer_keys_values key the code asks for, (3) the value format it
 expects, (4) what the site must decide (a value only the site knows). Do NOT invent a site value. Output
 vdi-results/site-decisions.txt (max 60 lines).
+
+## T-1129q OPEN - review the 1.146.1 hotfix diff (read-only)
+Check out origin/v1.146.1 is not ready yet, so review the branch rel-1461 diff from origin/main: git fetch origin rel-1461 and git diff origin/main origin/rel-1461 (if the branch is not on origin, say so and stop). For each changed file: does the change only add a safe read (default or get) or a to_json/from_json round trip? Name any change that does more. Output vdi-results/hotfix-1461-review.txt (max 60 lines, worst first).
+
+## T-1129r OPEN - template descriptions that promise what the code does not
+For every job template in aap/job_templates.yml with a description: the "Does" text names what it does. For 15 templates you pick (spread across backup, STIG, fapolicyd, ACT, site portal), find the playbook it runs and check the "Does" claim against that playbook's tasks (grep the task names). List each template whose Does text names an action no task performs. Output vdi-results/does-vs-code.txt (max 60 lines).
+
+## T-1129s OPEN - CHANGELOG entries without a matching release tag
+For every version heading in CHANGELOG.md, check a tag vX.Y.Z exists (git tag -l). List the versions with a heading but no tag, and tags with no heading. Output vdi-results/changelog-tags.txt.
+
+## T-1129t OPEN - every answer_keys_values key read vs documented
+Find every key the code reads from answer_keys_values (grep values.get and _need and the names in plugins/filter/stig_answer_filters.py). For each: is it in docs/STIG_ANSWER_KEYS.md and docs/VARIABLES_REFERENCE.md? List the ones missing from either doc, and list the documented keys no code reads. Output vdi-results/answer-keys-docs.txt.
+
+## T-1129u OPEN - secrets and private-looking strings in committed files
+Scan all tracked files (git ls-files) for these patterns only: a literal password= or secret= with a value that is not a Jinja expression or a placeholder; a 10-digit number that looks like a card EDIPI; a RFC 1918 IP that is not 192.0.2.x or 10.0.2.x as an example. List file:line and the matching text (mask all but the first 3 chars). Do not change anything. Output vdi-results/secret-scan.txt.
+
+## T-1129v OPEN - portal pages that list a Share button with no visible cue
+In roles/site_portal_stack/files/static/*.js, find every element created with a click handler that has no visible label or icon text (empty textContent, icon-only). List file:line and the handler name. Output vdi-results/unlabeled-buttons.txt (max 60 lines).
