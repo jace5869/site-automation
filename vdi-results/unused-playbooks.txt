@@ -1,0 +1,15 @@
+T-1129w: playbooks/*.yml that no job template and no workflow uses (tag v1.146.1)
+Result: NONE unused. 170 of the 172 playbooks are named in aap/job_templates.yml or
+roles/site_portal_stack/files/workflows.yml; the 2 that are not are imported helpers, so nothing is orphaned.
+
+The 2 not in the catalog, and why each is still used:
+playbooks/site_exclude.yml      | imported as the first play of 78 playbooks (- import_playbook: site_exclude.yml).
+  Its own header says so: it puts site_exclude_hosts / site_exclude_groups into the group site_excluded and connects
+  to nothing. Documented at aap/extra_vars/README.md:28.
+playbooks/workflow_dry_run.yml  | imported by 5 playbooks (net_config_load.yml, patch_hosts.yml, stigman_deploy.yml,
+  win_act_install.yml, win_patch.yml). It is the guard that makes a dry-run template refuse to run outside Check mode.
+  docs/JOB_TEMPLATES.md:243 states outright "Not a job template. The imported guard ...".
+Neither is named *_check, *_plan or *_gate, so the task's skip rule did not apply by name; they qualify by the same
+reasoning (helpers reached by import_playbook, not by a template).
+Method: basename of each playbooks/*.yml grepped as a literal against the two catalog files, then every non-match
+checked for include_playbook / import_playbook / include_tasks references across playbooks/, roles/, aap/ and docs/.
