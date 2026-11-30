@@ -1,0 +1,31 @@
+T-1129ac: test run on v1.146.1 - NOT DONE. There is no Python interpreter on this machine, so no test ran.
+
+WHAT I CHECKED (all on PATH and in the usual places)
+  python, python3, python3.11, python3.12, py, pypy3  -> all MISSING
+  ansible, ansible-playbook                           -> MISSING
+  /c/Users/jason.craft/AppData/Local/Microsoft/WindowsApps/python.exe and python3.exe exist but are Microsoft Store
+    app-execution alias stubs. Running either prints:
+    "Python was not found; run without arguments to install from the Microsoft Store, or disable this shortcut from
+     Settings > Apps > Advanced app settings > App execution aliases."
+  No /c/Python*, no "/c/Program Files/Python*", no Git-Bash or ucrt64 python binary.
+Installing an interpreter is a change to this machine, and the task says not to install anything, so I stopped.
+
+RESULT PER FILE
+224 files match tests/test_*.py at v1.146.1 (222 of them use unittest). Every one has the same outcome:
+  SKIP - no Python interpreter available on this host (not a property of the test).
+The per-file lines are not printed: 224 identical lines would break the 60-line cap and tell you nothing that this
+one line does not. The full list is reproducible with: git ls-tree --name-only v1.146.1 tests | grep '^test_.*\.py$'
+
+COUNT LINE
+PASS 0 | FAIL 0 | SKIP 224 | total 224 (reason for every skip: no interpreter)
+
+WHAT A MACHINE WOULD NEED TO ACTUALLY RUN THESE (from the tests' own imports, for whoever retries this)
+  CPython 3 (the files use f-strings and unittest; several import __future__ annotations)
+  PyYAML        - imported by 41 test files
+  ansible       - imported by 31 (ansible.module_utils / ansible.errors)
+  Jinja2        - imported by 8
+  cryptography  - imported by 3
+  The rest resolve inside the repo (plugins/filter, plugins/module_utils, roles/*/library) and need those on
+  PYTHONPATH; tests also shell out to git and expect a clean worktree.
+The clone I used is a clean checkout of v1.146.1 (git status reported no changes), so the only thing missing is the
+interpreter.

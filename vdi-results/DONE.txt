@@ -1,0 +1,1 @@
+task T-1129ac: not done - no Python interpreter on this machine (python/python3/py all missing; the WindowsApps python.exe is a Microsoft Store stub). 224 test files all recorded SKIP. Installing Python was out of scope.
