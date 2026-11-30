@@ -1,0 +1,37 @@
+T-1129af: proposed patches for stale version text (from T-1129ae)
+DIFFS WRITTEN: 0. No line has a plain fix. Index of what was considered, worst first.
+
+INPUT: vdi-done-T-1129ae, vdi-results/stale-version-text.txt
+  Its strict result was NONE - no line names an older site-automation version together with current, latest or now.
+  So the set this task patches is empty by construction. The two "worth a look anyway" lines are below, and neither
+  is a plain substitution.
+
+CONSIDERED 1 - docs/AAP_BACKUP_RESTORE_RUNBOOK.md:5
+  "... produced by **AAP - bundle for air-gap** (`site-automation 1.142.0`)."
+  NOT PLAIN, and changing it would make the sentence false. It states which release PRODUCED the carry-over bundle
+  being restored. That was 1.142.0 - the release that added the bundle job (docs/AAP_BACKUP.md and the CHANGELOG
+  1.142.0 section). Writing 1.146.1 here would assert a different provenance than the bundle actually has.
+
+CONSIDERED 2 - docs/AAP_BACKUP_RESTORE_RUNBOOK.md:411
+  "Put the release (`site-automation 1.142.0`) in your class-side Git repository."
+  NOT PLAIN, and this is the one that needs a human. It is step 7 of a restore an operator follows, so the version
+  could mean either of two things, and the right patch differs:
+    (a) "use the current release" -> 1.146.1 is correct, and the line is stale.
+    (b) "use the release that made this bundle" -> 1.142.0 is correct and deliberate, because the restored templates
+        and inventories came from that release; publishing a newer one mid-restore could reintroduce drift the
+        runbook is trying to avoid.
+  Reading (b) is at least as likely as (a): the same version appears at line 5 as the bundle's producer, and the
+  surrounding steps are about reproducing the source side exactly. Choosing between them is the runbook owner's
+  call, not something to infer, and a wrong guess here lands in a classified-side restore procedure. So no diff.
+
+WHAT I DID NOT PATCH, DELIBERATELY
+  The ~35 lines where current/latest/now sits near a version are all coincidences (a feature's landing version plus
+  an unrelated "nothing to do now", "open now", the UI label "Not current"). Rewriting any of them would change
+  correct text.
+  Third-party versions (PyMySQL 1.2.x, STIG Manager 1.6.18, ee-supported-rhel9:latest) are not site-automation
+  versions; bumping them to 1.146.1 would be nonsense.
+  docs/pdf/actpdf.py:22 already reads SA_VERSION = "1.146.1" and every builder prints that variable, so there is
+  nothing to patch in the guide builders.
+
+If the owner confirms reading (a) for line 411, the patch is one line and I will write it on request.
+No repo file was edited on this branch; vdi-results/ is the only directory touched.
