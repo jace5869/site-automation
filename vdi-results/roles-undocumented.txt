@@ -1,0 +1,32 @@
+T-1129aj: variables in roles/*/defaults/main.yml not mentioned in docs/VARIABLES_REFERENCE.md (tag v1.146.1)
+99 roles have defaults/main.yml; 2635 top-level variables in total. 18 are not named in the reference.
+
+ROLES WITH MORE THAN 5 UNDOCUMENTED VARIABLES: 1
+service_watch | 6 of 19 undocumented
+  _watch_no_heal  _watch_nl  _watch_what  _watch_units  _watch_how_text  _watch_fix_patterns
+  All six start with "_". In this repo that prefix marks an internal value the role computes and uses itself, not a
+  setting a site is meant to put in a template's Variables box. So this role clears the task's threshold on a
+  technicality, not because six real settings are missing from the docs.
+
+THE OTHER 12, FOR COMPLETENESS (all below the threshold, all "_"-prefixed internals, so the same story)
+win_troubleshoot    | 4 of 10  | _ts_svc  _ts_host  _ts_port  _ts_since
+net_config          | 2 of 40  | _ncl_lines  _ncl_parents
+site_portal_stack   | 2 of 199 | _portal_legacy_card_rule  _portal_default_card_matches
+podman_discover     | 1 of 8   | _pd_userns_reason
+portal_stig         | 1 of 5   | _portal_stig_windows
+servicenow          | 1 of 108 | _servicenow_node_hosts
+site_findings       | 1 of 23  | _site_host_is_windows
+
+THE REAL ANSWER
+Every one of the 18 is "_"-prefixed. Not a single variable without that prefix - that is, not one actual site
+setting out of 2617 - is missing from docs/VARIABLES_REFERENCE.md. The reference is complete for the settings a
+site can set, and the gaps are internals that arguably should not be in the reference at all.
+If the point of the task was to find undocumented SETTINGS, the answer is none. If the point was to find any
+variable absent from the reference, the 18 above are it, led by service_watch.
+
+METHOD AND ITS LIMITS
+Variables taken as "^name:" at the top level of each defaults/main.yml (2635 distinct). Documented = the name
+appears anywhere in docs/VARIABLES_REFERENCE.md, matched against the file's full token set - a name match, not a
+check that the entry is correct, current, or says anything useful. A variable documented only inside another
+entry's prose therefore counts as documented here. Nested keys under a top-level mapping were not counted as
+variables of their own.
