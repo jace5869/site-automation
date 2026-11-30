@@ -14,7 +14,7 @@
       {%-   for n in names if lookup('ansible.builtin.env', n) | trim | length > 0 -%}{%- set _ = found.append(n) -%}{%- endfor -%}
       {%-   set _ = out.update({k: found[0] | default('')}) -%}
       {%- endfor -%}
-      {{ out }}
+      {{ out | to_json | from_json }}
 
 - name: VMware | where AAP is, and how to log in to it
   ansible.builtin.set_fact:

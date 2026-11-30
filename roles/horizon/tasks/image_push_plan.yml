@@ -38,7 +38,7 @@
       {%- for vc in _hz_vcs -%}
       {%-   set _ = out.update({vc: (_hz.raw['base_vms:' ~ vc] | default([])) | hz_pick(horizon_push_base_vm, 'golden image VM')}) -%}
       {%- endfor -%}
-      {{ out }}
+      {{ out | to_json | from_json }}
 
 - name: Horizon | its snapshots
   ansible.builtin.include_tasks: read.yml

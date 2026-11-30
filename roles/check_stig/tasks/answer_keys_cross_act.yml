@@ -42,7 +42,7 @@
       {%-   set _ = out.update({x.id: (a.raw | default('') | string | site_redact) if a.ran | bool
                                 else 'unsure' ~ _nl ~ 'ACT did not answer: ' ~ (a.reason | default('') | string | site_redact | truncate(200))}) -%}
       {%- endfor -%}
-      {{ out }}
+      {{ out | to_json | from_json }}
   vars:
     _nl: "\n"                          # the reader takes the first line as the verdict, the second as why
   when: _akx_asks.asks | default([]) | length > 0

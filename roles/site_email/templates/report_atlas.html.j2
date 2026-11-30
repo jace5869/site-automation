@@ -780,7 +780,7 @@ th.k-cat1,th.k-cat2,th.k-cat3,td.k-catn{text-align:right}
 {%- set ghosts = g.hosts | default([]) %}
 {%- set glinks = g.host_links | default([]) %}
 <details class="grp-item"{% if g.id | default('') %} id="{{ g.id | e }}"{% endif %}>
-<summary>{{ chip(gst, g.chip | default(chipword[gst])) }}{% if g.code | default('') %}<code class="grp-code">{{ g.code | e }}</code>{% else %}<span class="grp-txt">{{ g.title | default('') | e }}</span>{% endif %}<span class="grp-cnt">{{ ghosts | length if ghosts else (g.count | default(1)) }} {{ 'server' if (ghosts | length if ghosts else (g.count | default(1))) == 1 else 'servers' }} &#9656;</span></summary>
+<summary>{{ chip(gst, g.chip | default(chipword[gst])) }}{% if g.code | default('') %}<code class="grp-code">{{ g.code | default('') | e }}</code>{% else %}<span class="grp-txt">{{ g.title | default('') | e }}</span>{% endif %}<span class="grp-cnt">{{ ghosts | length if ghosts else (g.count | default(1)) }} {{ 'server' if (ghosts | length if ghosts else (g.count | default(1))) == 1 else 'servers' }} &#9656;</span></summary>
 <div class="grp-body">
 {%- if g.why | default('') %}<p class="grp-line"><b>Why:</b> {{ g.why | e }}</p>{% endif %}
 {%- if g.effect | default('') %}<p class="grp-line"><b>What it does:</b> {{ g.effect | e }}</p>{% endif %}
@@ -807,7 +807,7 @@ th.k-cat1,th.k-cat2,th.k-cat3,td.k-catn{text-align:right}
 <div class="next"><b>Next &rarr;</b> {{ c.next | e }}</div>
 {%- endif %}
 {%- if c.code | default('') %}
-<div class="code"><pre>{{ c.code | e }}</pre><button class="copy" type="button" hidden>Copy</button></div>
+<div class="code"><pre>{{ c.code | default('') | e }}</pre><button class="copy" type="button" hidden>Copy</button></div>
 {%- endif %}
 </article>
 {%- endfor %}

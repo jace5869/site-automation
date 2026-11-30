@@ -64,13 +64,13 @@
           {%- for d in _ncl_keep_res.devices if d.status != 'failed' -%}
           {%-   set _ = out.update({d.host: true}) -%}
           {%- endfor -%}
-          {{ out }}
+          {{ out | to_json | from_json }}
         _ncl_keep_why: >-
           {%- set out = {} -%}
           {%- for d in _ncl_keep_res.devices if d.status == 'failed' -%}
           {%-   set _ = out.update({d.host: d.error | default('?')}) -%}
           {%- endfor -%}
-          {{ out }}
+          {{ out | to_json | from_json }}
         _ncl_keep_where: >-
           {{ ((['git ' ~ net_config_git_repo ~ ': ' ~ (('tag ' ~ _ncg_tag) if _ncg_tag | default('') else ('branch ' ~ net_config_git_branch
                ~ ((', commit ' ~ _ncg_commit) if _ncg_commit | default('') else '') ~ ' (the tag could not be pushed)'))])

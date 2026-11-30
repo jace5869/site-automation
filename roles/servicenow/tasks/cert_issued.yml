@@ -61,4 +61,4 @@
       {%-   set host, base = r.key.split('|', 1) -%}
       {%-   set _ = out.update({host: out.get(host, []) + [r | combine({'base': base})]}) -%}
       {%- endfor -%}
-      {{ out }}
+      {{ out | to_json | from_json }}

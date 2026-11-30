@@ -22,7 +22,7 @@
       {%-   set _ = out.update({v.name: '' if vm_notes_mode == 'clear' else (vm_notes | trim if vm_notes_mode == 'replace'
                                 else ((v.annotation | trim ~ '\n') if v.annotation | trim else '') ~ line)}) -%}
       {%- endfor -%}
-      {{ out }}
+      {{ out | to_json | from_json }}
 
 - name: VMware | write the notes ({{ vm_notes_mode }})
   vmware.vmware.vm:

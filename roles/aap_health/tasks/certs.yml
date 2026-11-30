@@ -12,12 +12,12 @@
       {%-     set _ = out.update({m[0]: (out[m[0]] | default([])) + [c]}) -%}
       {%-   endfor -%}
       {%- endfor -%}
-      {{ out }}
+      {{ out | to_json | from_json }}
     _aaph_labels: >-
       {%- set out = {} -%}
       {%- for p, cs in _aaph_mounted.items() -%}{%- set _ = out.update({p: cs | unique | join(', ')}) -%}{%- endfor -%}
       {%- for v in _aaph_cert_vars -%}{%- set _ = out.update({v.value: v.key}) -%}{%- endfor -%}
-      {{ out }}
+      {{ out | to_json | from_json }}
     _aaph_cert_list: "{{ (_aaph_cert_vars | map(attribute='value') | list + _aaph_mounted.keys() | list + aap_health_cert_files) | unique | list }}"
   block:
     - name: AAP health | certificates - read their dates (as {{ aap_health_user }})

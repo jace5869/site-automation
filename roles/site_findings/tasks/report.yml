@@ -117,7 +117,7 @@
       {%-   set fs = hostvars[h].site_findings | default([]) -%}
       {%-   set _ = out.update({h: fs | stigman_collector_findings if _smh_server_hosts is defined else fs}) -%}
       {%- endfor -%}
-      {{ out }}
+      {{ out | to_json | from_json }}
     _sf_missing: >-
       {%- set out = {} -%}
       {%- for h in ansible_play_hosts_all | difference(ansible_play_hosts) | sort -%}
@@ -127,7 +127,7 @@
       {%-   set reason = un if un else ((sk | trim) if (sk is string and sk | trim) else ('skipped' if sk | bool else '')) -%}
       {%-   set _ = out.update({h: reason}) -%}
       {%- endfor -%}
-      {{ out }}
+      {{ out | to_json | from_json }}
   run_once: true
 
 # 1.139.0: per-host counts computed once in server_view_filters (replaces inline debug counting)

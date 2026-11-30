@@ -193,7 +193,7 @@
                                      ~ ('; refused as a .txt file too' if t else '')}}) -%}
           {%-   endif -%}
           {%- endfor -%}
-          {{ out }}
+          {{ out | to_json | from_json }}
 
     - name: Certificate renewal | order the item - one request per certificate
       ansible.builtin.uri:

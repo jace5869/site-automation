@@ -13,7 +13,7 @@
       {%- for c, ms in _aaph.mounts.items() -%}
       {%-   for m in ms if m[1] is search('receptor') and m[1] is search('\.sock$') -%}{%- set _ = out.update({c: m[1]}) -%}{%- endfor -%}
       {%- endfor -%}
-      {{ out }}
+      {{ out | to_json | from_json }}
   block:
     - name: AAP health | receptor - receptorctl status (as {{ aap_health_user }})
       ansible.builtin.shell:

@@ -131,7 +131,7 @@
       {%- for k, cmds in service_watch.fix_by.items() if cmds | difference(_watch_fixes_run | default([])) | length > 0 -%}
       {%-   set _ = out.update({k: cmds}) -%}
       {%- endfor -%}
-      {{ out }}
+      {{ out | to_json | from_json }}
     _watch_proposed_act: >-
       {{ (act_triage_result | default({})).denied | default([]) | selectattr('pre_approvable', 'defined')
          | selectattr('pre_approvable') | map(attribute='command') | list }}

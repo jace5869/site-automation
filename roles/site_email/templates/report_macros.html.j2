@@ -113,7 +113,7 @@
 {%- for g in s.grouped_items %}
 {%- set ghosts = g.hosts | default([]) %}
 <tr style="background:{{ '#ffffff' if loop.index is odd else '#f9fafb' }};">
-<td style="padding:5px 8px;border:1px solid {{ border_col }};vertical-align:top;font-family:Consolas,monospace;font-size:12px;">{{ (g.code or g.title or '') | e }}</td>
+<td style="padding:5px 8px;border:1px solid {{ border_col }};vertical-align:top;font-family:Consolas,monospace;font-size:12px;">{{ ((g.code | default('')) or (g.title | default('')) or '') | e }}</td>
 <td style="padding:5px 8px;border:1px solid {{ border_col }};vertical-align:top;color:{{ text_col }};">{{ [g.why | default(''), g.effect | default('')] | select | join(' — ') | e }}</td>
 <td style="padding:5px 8px;border:1px solid {{ border_col }};vertical-align:top;color:{{ muted_col }};">{{ ghosts | length }} ({% for gh in ghosts[:5] %}{{ ', ' if not loop.first else '' }}{{ (gh.host if gh is mapping else gh) | e }}{% endfor %}{% if ghosts | length > 5 %}, +{{ ghosts | length - 5 }} more{% endif %})</td>
 </tr>
