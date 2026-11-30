@@ -135,3 +135,21 @@ For each job template name in aap/job_templates.yml, check it appears in docs/JO
 
 ## T-1129al OPEN - workflow steps naming a missing template
 For each workflow in roles/site_portal_stack/files/workflows.yml, check every step template name exists in aap/job_templates.yml. List each step name that does not match exactly. Output vdi-results/workflow-steps-missing.txt.
+
+## T-1129am OPEN - test the site-code rule against real-looking names (read-only)
+The site code is characters 3 to 6 of a node name (enclave, environment, then code: nait03ntw -> it03, npms01ssn -> ms01, ntms01ib -> ms01, ndms01 -> ms01). Check every node or host name in tests/fixtures/ and tests/*.py that contains a site-looking token. For each name, say whether characters 3 to 6 match [a-z]{2}[0-9]{2}. List the names that do not match, with file:line. Output vdi-results/sitecode-fixtures.txt (max 60 lines).
+
+## T-1129an OPEN - every place that reads a site from a name
+Find every place in roles/ plugins/ scripts/ and the site_portal_stack files that derives a site from a node or host name (grep for regex, slicing like [2:6] or [:5], "site" parsing). For each: file:line, the rule it applies, and whether it matches characters 3 to 6. Output vdi-results/site-from-name.txt. Read only.
+
+## T-1129ao OPEN - site map keys in docs and examples
+Find every portal_site_map_coords example in docs/, roles/ and playbooks/ and every key in it. List keys that have angle brackets, the word "site", or a space, with file:line. Output vdi-results/sitemap-keys.txt.
+
+## T-1129ap OPEN - proposed test cases for the site-code rule (writes a file only)
+Write vdi-results/proposed-tests/test_sitecode_rule.py: a standalone unittest with the rule "site code = characters 3 to 6". Cases: nait03ntw -> it03, nade02ntw -> de02, npms01ssn -> ms01, ntms01ib -> ms01, ndms01 -> ms01, short name x -> none, name with no digits -> none. Run it with python3 and write vdi-results/proposed-tests/RESULT.txt. Do not add it to tests/. Max 60 lines.
+
+## T-1129aq OPEN - SolarWinds group prefixes and where each is read
+Find every SolarWinds group name pattern in code and docs: svc_, loc_, os_, MAPS-, and any others (grep for "_\*" and "group:"). For each: file:line, what it decides, and the docs line that describes it. Output vdi-results/swgroup-prefixes.txt (max 60 lines).
+
+## T-1129ar OPEN - docs that still say services come from SolarWinds groups
+Search docs/ and the wall help text in roles/site_portal_stack/files/static/ for text that says services come from SolarWinds groups (svc_ or "service group"). List file:line and the sentence. Output vdi-results/docs-services-source.txt. Read only.
