@@ -1,0 +1,40 @@
+T-1129as: the AAP backup/bundle templates, the target line in their playbook, and whether their Variables set it
+Tag v1.146.1. Read only.
+
+FIRST, A CORRECTION TO THE TASK'S PREMISE: "AAP - backup and bundle" is NOT a job template.
+  aap/job_templates.yml:5103 - it sits in the workflows: section, not job_templates:, so it has no playbook: and no
+  variables_file: of its own. It is a workflow of two steps (playbooks: aap_backup.yml then aap_backup_bundle.yml)
+  and takes its hosts from whichever step is running. Nothing to check for it directly; the two steps are below.
+
+PER TEMPLATE (worst first = the one whose Variables file is switched off while the template still prompts)
+AAP - backup | playbook playbooks/aap_backup.yml
+  playbook line: aap_backup.yml:20
+    hosts: "{{ target | default('aap_hosts') }}{{ hostvars['localhost']['site_exclude_not'] | default('') }}"
+    HAS the line (plus the site_exclude_not suffix every host-running playbook carries).
+  Variables file: aap/extra_vars/aap_backup.yml:20 has "# target: aap01.corp.example.mil" - COMMENTED OUT, so the
+    template's Variables do NOT set target. The job falls back to the group aap_hosts.
+  The template does prompt: ask_limit: true and ask_variables: true, so a person can supply target or a Limit at
+    launch. Not setting it is therefore a working default, not a gap - but it does mean the job targets the whole
+    aap_hosts group unless someone types something.
+
+AAP - bundle for air-gap | playbook playbooks/aap_backup_bundle.yml
+  playbook line: aap_backup_bundle.yml:14 - the same hosts: line. HAS it.
+  Variables file: aap/extra_vars/aap_backup_bundle.yml:19 "# target: aap01.corp.example.mil" - COMMENTED OUT.
+  ask_limit: true, ask_variables: true. Same story as above.
+
+ALSO CHECKED, SINCE IT IS THE THIRD REAL TEMPLATE OF THIS FAMILY (the task named a workflow instead)
+AAP - list backup targets | playbook playbooks/aap_backup_targets.yml
+  playbook line: aap_backup_targets.yml:13 - the same hosts: line. HAS it.
+  Variables file: aap/extra_vars/aap_backup_targets.yml:19 "# target: aap01.corp.example.mil" - COMMENTED OUT.
+  ask_limit: true, ask_variables: true.
+
+SUMMARY
+  3 of 3 playbooks have hosts: "{{ target | default('aap_hosts') }}".
+  0 of 3 Variables files set target - all three ship it commented out with the same placeholder host name.
+  3 of 3 templates prompt for both Limit and Variables, so target can be given at launch.
+  Consistent across the family; no template is missing a line its siblings have.
+NOTE ON THE PLACEHOLDER: the commented example reads aap01.corp.example.mil in all three files, which is already a
+placeholder, so nothing here needs redacting.
+METHOD: template entries read from the job_templates: section of aap/job_templates.yml; the hosts: line taken from
+the FIRST play of each playbook (each file's first hosts: occurrence); "sets target" judged on whether the key is
+live or commented out in the file named by variables_file:.
