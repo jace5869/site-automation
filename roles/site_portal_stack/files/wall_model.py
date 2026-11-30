@@ -54,6 +54,17 @@ HW_ALARMS = ["Host hardware fan status", "Host hardware power status", "Host har
              "Host storage status", "Host battery status", "Host IPMI System Event Log status",
              "Host Baseboard Management Controller status", "Status of other host hardware objects"]
 
+DEFAULT_SERVICE_NAMES = {
+    "adir": {"name": "Active Directory", "pri": 1},
+    "dbse": {"name": "Database", "pri": 1},
+    "dbv": {"name": "Database", "pri": 1},
+    "acas": {"name": "ACAS", "pri": 2},
+    "iav": {"name": "IAV", "pri": 2},
+    "nmv": {"name": "NMV", "pri": 2},
+    "ansb": {"name": "Ansible", "pri": 2},
+}
+DEFAULT_SITE_ORDER = ["de02", "it03", "dj", "us"]
+
 DEFAULTS = {"ds_warn": 85.0, "ds_crit": 95.0, "aggr_warn": 85.0, "aggr_crit": 97.0, "high_pct": 90.0, "high_minutes": 15,
             "exclude": {}, "ds_ignore": ["iso", "isos", "iso-*", "iso_*", "*-iso", "*_iso", "*-isos", "*content-library*"], "snapmirror_lag_warn_hours": 24.0, "snapmirror_lag_crit_hours": 72.0,
             "seconds": 60, "maintenance_expected": [], "vm_heartbeat": True, "site_pattern": "", "site_places": {},
@@ -70,9 +81,10 @@ DEFAULTS = {"ds_warn": 85.0, "ds_crit": 95.0, "aggr_warn": 85.0, "aggr_crit": 97
             "planned_reboot": [], "planned_reboot_minutes": 30, "cap_trend_days": 7,
             # 1.144.0: ANCC Cockpit auto-rotation interval
             "cockpit_seconds": 20,
-            # 1.147.0: ANCC Services & Lights Matrix source rules, priorities, and tile shape
+            # 1.147.0 / 1.148.0: ANCC Services & Lights Matrix source rules, service names, priorities, site order, and tile shape
             "service_from": "group:svc_*", "site_from": "group:loc_*",
-            "service_priority": {}, "tile_shape": "square"}
+            "service_priority": {}, "service_names": dict(DEFAULT_SERVICE_NAMES),
+            "site_order": list(DEFAULT_SITE_ORDER), "tile_shape": "square"}
 
 DEFAULT_VM_EXCLUDE = ["*ESX*", "*ESXi*", "*vCenter*", "*VCSA*", "*vSphere*", "*Photon*", "*vCenter Server*"]
 
@@ -136,9 +148,87 @@ def parse_service_priority(raw):
     return out, errs
 
 
+def parse_service_names(raw):
+    """Validate portal_wall_service_names token -> {name, pri} mapping -> (dict, [SA-ANCC-04 errors])."""
+    base = {k: dict(v) for k, v in DEFAULT_SERVICE_NAMES.items()}
+    if raw is None or raw == {}:
+        return base, []
+    if not isinstance(raw, dict):
+        return base, [_coded_error("SA-ANCC-04", "portal_wall_service_names must be a mapping; using defaults.")]
+    out, errs = {}, []
+    for k, v in raw.items():
+        ks = str(k or "").strip().lower()
+        if not ks:
+            continue
+        if isinstance(v, dict):
+            nm = str(v.get("name") or "").strip()
+            pv_raw = v.get("pri", 3)
+        elif isinstance(v, str):
+            nm = v.strip()
+            pv_raw = 3
+        else:
+            errs.append(_coded_error("SA-ANCC-04", "Service token %r entry must be {name, pri}; skipped." % ks[:30]))
+            continue
+        if not nm:
+            continue
+        if isinstance(pv_raw, bool) or not (isinstance(pv_raw, int) or (isinstance(pv_raw, str) and pv_raw.strip() in ("1", "2", "3"))):
+            errs.append(_coded_error("SA-ANCC-04", "Service token %r has invalid priority %r (must be 1, 2, or 3); using PRI 3." % (ks[:30], pv_raw)))
+            pv = 3
+        else:
+            pv = int(pv_raw)
+            if pv not in (1, 2, 3):
+                errs.append(_coded_error("SA-ANCC-04", "Service token %r priority %r out of range (must be 1, 2, or 3); using PRI 3." % (ks[:30], pv_raw)))
+                pv = 3
+        out[ks] = {"name": nm, "pri": pv}
+    return (out if out else base), errs
+
+
+def parse_site_order(raw):
+    """Normalize portal_wall_site_order list of full codes or prefixes."""
+    if raw is None:
+        return list(DEFAULT_SITE_ORDER)
+    if not isinstance(raw, (list, tuple)):
+        return list(DEFAULT_SITE_ORDER)
+    out = []
+    seen = set()
+    for item in raw:
+        s = str(item or "").strip().lower()
+        if s and s not in seen:
+            seen.add(s)
+            out.append(s)
+    return out
+
+
+def order_sites(codes, site_order=None):
+    """Sort site codes: portal_wall_site_order (exact code or prefix match), then A-Z, then ?? last."""
+    order = list(DEFAULT_SITE_ORDER) if site_order is None else parse_site_order(site_order)
+
+    def _key(code):
+        sc = str(code or "").strip()
+        low = sc.lower()
+        if low == "??" or not low:
+            return (2, 0, low)
+        for idx, pref in enumerate(order):
+            if low == pref or low.startswith(pref):
+                return (0, idx, low)
+        return (1, 0, low)
+
+    seen = {}
+    for c in codes or ():
+        s = str(c or "").strip()
+        if not s:
+            continue
+        cf = s.casefold()
+        if cf not in seen:
+            seen[cf] = s
+    return sorted(seen.values(), key=_key)
+
+
 def opts_of(o):
     """the settings with their defaults; a wrong value falls back to the default (the deploy checks them first)"""
     out = dict(DEFAULTS)
+    out["service_names"] = {k: dict(v) for k, v in DEFAULT_SERVICE_NAMES.items()}
+    out["site_order"] = list(DEFAULT_SITE_ORDER)
     for k, v in (o or {}).items():
         if k not in DEFAULTS or v is None:
             continue
@@ -201,6 +291,10 @@ def opts_of(o):
     pmap, perrs = parse_service_priority((o or {}).get("service_priority"))
     out["service_priority"] = pmap
     ancc_warns.extend(perrs)
+    snames, sn_errs = parse_service_names((o or {}).get("service_names"))
+    out["service_names"] = snames
+    ancc_warns.extend(sn_errs)
+    out["site_order"] = parse_site_order((o or {}).get("site_order"))
     ts = str(out.get("tile_shape") or "square").strip().lower()
     out["tile_shape"] = ts if ts in ("square", "hex") else "square"
     if ancc_warns:
@@ -1691,14 +1785,217 @@ def _slug(name, fallback="svc"):
     return s or fallback
 
 
+def _service_pri_override(lbl, token, pri_map, default_pri):
+    if not isinstance(pri_map, dict) or not pri_map:
+        return default_pri
+    for base in (lbl, token):
+        b = str(base or "").strip()
+        if not b:
+            continue
+        for cand in (b.casefold(), b.replace("_", " ").casefold(), b.replace(" ", "_").casefold()):
+            if cand in pri_map:
+                return pri_map[cand]
+    return default_pri
+
+
+def resolve_node_service_site(
+    name,
+    groups=(),
+    service_names=None,
+    svc_rule=("group", "svc_*"),
+    site_rule=("group", "loc_*"),
+    node_props=None,
+    pri_map=None,
+    is_network=False,
+    fleet_gb="groups",
+    c_groups=(),
+):
+    """1.148.0: Single authoritative resolver for node site code, service name, priority, and source tag.
+
+    Rules:
+      - Site code = chars 3-6 lowercased (domain stripped) via site_code_of(); falls back to
+        site_rule (group:loc_* or property:*) only when the hostname has no 4-char site code
+        (or site_rule is property:*), or '??' if unmatched.
+      - New names (char 2 in p, t, d with site_code_of): letters after char 6 before digits =
+        service + 3-letter type (when >3 letters). Service name = longest key in
+        portal_wall_service_names that the service part starts with (plus exact match on full
+        letters when 4-letter roles omit a type suffix).
+      - Old names (char 2 == a with site_code_of): service from SolarWinds svc_* group, tagged
+        'from SolarWinds group'.
+      - Legacy hostnames without site_code_of: resolved via svc_rule (backward compatible).
+      - Unmatched site-coded nodes (non-network) -> 'Unassigned (<letters>)'.
+    """
+    raw_name = str(name or "").strip()
+    short = raw_name.split(".", 1)[0].lower()
+    sc = site_code_of(short)
+    char2 = short[1] if len(short) >= 2 else ""
+    svc_kind, svc_pat = svc_rule if isinstance(svc_rule, (list, tuple)) and len(svc_rule) == 2 else ("group", "svc_*")
+    site_kind, site_pat = site_rule if isinstance(site_rule, (list, tuple)) and len(site_rule) == 2 else ("group", "loc_*")
+
+    clean_groups = [str(g).strip() for g in (groups or ()) if str(g or "").strip() and not is_os_group(g) and not is_map_guid_group(g)]
+    clean_c = [str(g).strip() for g in (c_groups or ()) if str(g or "").strip() and not is_os_group(g) and not is_map_guid_group(g)]
+
+    # 1. Site resolution
+    sites = []
+    seen_site = set()
+    if site_kind == "property":
+        if isinstance(node_props, dict):
+            sval = str(node_props.get("site") or "").strip()
+        elif not node_props and str(fleet_gb or "").lower() == ("custom:" + site_pat).lower():
+            sval = next((g for g in clean_c), "")
+        else:
+            sval = ""
+        if sval and not is_os_group(sval) and not is_map_guid_group(sval):
+            sites.append(sval)
+            seen_site.add(sval.casefold())
+    elif sc:
+        sites.append(sc)
+        seen_site.add(sc)
+    else:
+        pat_cf = str(site_pat or "loc_*").casefold()
+        for g in clean_groups:
+            if fnmatch.fnmatchcase(g.casefold(), pat_cf):
+                lbl = strip_glob_prefix(g, site_pat)
+                if lbl.casefold() not in seen_site:
+                    seen_site.add(lbl.casefold())
+                    sites.append(lbl)
+    if not sites:
+        sites = ["??"]
+
+    # 2. Extract post-site letters for site-coded names
+    letters = ""
+    svc_part = ""
+    type_part = ""
+    if sc and len(short) > 6:
+        m = re.match(r"([a-z]+)", short[6:])
+        if m:
+            letters = m.group(1)
+
+    if service_names is None:
+        snames = {k: dict(v) for k, v in DEFAULT_SERVICE_NAMES.items()}
+    elif isinstance(service_names, dict) and not service_names:
+        snames = {}
+    else:
+        snames, _ = parse_service_names(service_names)
+
+    # 3. Service resolution
+    services = []
+    seen_svc = set()
+    naming = "legacy"
+
+    if svc_kind == "property":
+        naming = "property"
+        if isinstance(node_props, dict):
+            pval = str(node_props.get("service") or "").strip()
+        elif not node_props and str(fleet_gb or "").lower() == ("custom:" + svc_pat).lower():
+            pval = next((g for g in clean_c), "")
+        else:
+            pval = ""
+        if pval and not is_os_group(pval) and not is_map_guid_group(pval):
+            pri = service_priority_of(pval, pval, pri_map)
+            services.append({
+                "name": pval,
+                "pri": pri,
+                "raw_name": pval,
+                "source": "prop:%s=%s" % (svc_pat, pval),
+                "source_kind": "property",
+                "source_tag": "property:%s" % svc_pat,
+                "token": pval,
+                "node_type": "",
+            })
+    elif sc and char2 in ("p", "t", "d"):
+        naming = "new"
+        if len(letters) > 3:
+            svc_part, type_part = letters[:-3], letters[-3:]
+        else:
+            svc_part, type_part = letters, ""
+        snames_sorted = sorted(snames.keys(), key=lambda k: (-len(k), k))
+        matched_key = next((k for k in snames_sorted if svc_part.startswith(k)), None)
+        if matched_key is None and type_part and letters in snames:
+            matched_key = letters
+            svc_part, type_part = letters, ""
+        if matched_key is not None:
+            entry = snames[matched_key]
+            lbl = entry["name"]
+            pri = _service_pri_override(lbl, matched_key, pri_map, entry.get("pri", 3))
+            src_detail = "Name prefix: %s" % (("%s/%s" % (svc_part, type_part)) if type_part else svc_part)
+            services.append({
+                "name": lbl,
+                "pri": pri,
+                "raw_name": matched_key,
+                "source": src_detail,
+                "source_kind": "name",
+                "source_tag": "name prefix: %s" % matched_key,
+                "token": matched_key,
+                "node_type": type_part,
+            })
+        elif not is_network:
+            tok = (svc_part if len(svc_part) >= 2 else letters) or "?"
+            lbl = "Unassigned (%s)" % tok
+            services.append({
+                "name": lbl,
+                "pri": 0,
+                "raw_name": tok,
+                "source": "Unmatched name prefix: %s" % (("%s/%s" % (svc_part, type_part)) if type_part else tok),
+                "source_kind": "unassigned",
+                "source_tag": "Unassigned",
+                "token": tok,
+                "node_type": type_part,
+            })
+    else:
+        naming = "old" if (sc and char2 == "a") else "legacy"
+        pat_cf = str(svc_pat or "svc_*").casefold()
+        for g in clean_groups:
+            if fnmatch.fnmatchcase(g.casefold(), pat_cf):
+                lbl = strip_glob_prefix(g, svc_pat)
+                if lbl.casefold() not in seen_svc:
+                    seen_svc.add(lbl.casefold())
+                    pri = service_priority_of(lbl, g, pri_map)
+                    services.append({
+                        "name": lbl,
+                        "pri": pri,
+                        "raw_name": g,
+                        "source": "from SolarWinds group: %s" % g,
+                        "source_kind": "sw_group",
+                        "source_tag": "from SolarWinds group",
+                        "token": g,
+                        "node_type": letters,
+                    })
+        if not services and naming == "old" and not is_network:
+            tok = letters or "?"
+            lbl = "Unassigned (%s)" % tok
+            services.append({
+                "name": lbl,
+                "pri": 0,
+                "raw_name": tok,
+                "source": "No SolarWinds svc_ group (%s)" % tok,
+                "source_kind": "unassigned",
+                "source_tag": "Unassigned",
+                "token": tok,
+                "node_type": "",
+            })
+
+    return {
+        "site": sites[0],
+        "sites": sites,
+        "services": services,
+        "naming": naming,
+        "letters": letters,
+        "service_part": svc_part,
+        "type_part": type_part,
+    }
+
+
 def classify_fleet_nodes(fleet, o, now):
-    """1.147.0: Classify SolarWinds nodes using portal_wall_service_from / _site_from, os_* ignored, MAPS-<GUID> hidden."""
-    o = opts_of(o) if not (isinstance(o, dict) and "service_priority" in o and "service_from" in o) else o
+    """1.147.0 / 1.148.0: Classify SolarWinds nodes using 1.148 hostname & group rules, os_* ignored, MAPS-<GUID> hidden."""
+    o = opts_of(o) if not (isinstance(o, dict) and "service_priority" in o and "service_names" in o and "site_order" in o and "service_from" in o) else o
     svc_kind, svc_pat, svc_err = parse_source_rule(o.get("service_from"), DEFAULTS["service_from"])
     site_kind, site_pat, site_err = parse_source_rule(o.get("site_from"), DEFAULTS["site_from"])
     pri_map, pri_errs = (o.get("service_priority"), []) if isinstance(o.get("service_priority"), dict) else parse_service_priority(o.get("service_priority"))
+    snames_map, sn_errs = (o.get("service_names"), []) if isinstance(o.get("service_names"), dict) and o.get("service_names") else parse_service_names(o.get("service_names"))
+    site_order = parse_site_order(o.get("site_order"))
     warnings = list(o.get("_ancc_warnings") or [])
-    for err in [svc_err, site_err] + list(pri_errs):
+    for err in [svc_err, site_err] + list(pri_errs) + list(sn_errs):
         if err and err not in warnings:
             warnings.append(err)
 
@@ -1824,53 +2121,25 @@ def classify_fleet_nodes(fleet, o, now):
         # Source rules: os_* ignored, MAPS-<GUID> hidden
         clean_groups = [g for g in raw_groups if g and not is_os_group(g) and not is_map_guid_group(g)]
 
-        # Service mapping (a blank property matches NO service)
-        svcs = []
-        seen_svc = set()
-        if svc_kind == "property":
-            if nid in node_props:
-                pval = str((node_props.get(nid) or {}).get("service") or "").strip()
-            elif not node_props and fleet_gb.lower() == ("custom:" + svc_pat).lower():
-                pval = next((g for g in c_groups if not is_os_group(g) and not is_map_guid_group(g)), "")
-            else:
-                pval = ""
-            if pval and not is_os_group(pval) and not is_map_guid_group(pval):
-                svcs.append((pval, "prop:%s=%s" % (svc_pat, pval), pval))
-                seen_svc.add(pval.casefold())
-        else:
-            pat_cf = svc_pat.casefold()
-            for g in clean_groups:
-                if fnmatch.fnmatchcase(g.casefold(), pat_cf):
-                    lbl = strip_glob_prefix(g, svc_pat)
-                    if lbl.casefold() not in seen_svc:
-                        seen_svc.add(lbl.casefold())
-                        svcs.append((lbl, "SW group: %s" % g, g))
-
-        is_network = any(NET_GROUP_RE.match(g) for g in clean_groups) or (not svcs and bool(NET_MODEL_RE.search(model_str)))
-
-        # Site mapping (a blank property matches NO site -> ??)
-        sites = []
-        seen_site = set()
-        if site_kind == "property":
-            if nid in node_props:
-                sval = str((node_props.get(nid) or {}).get("site") or "").strip()
-            elif not node_props and fleet_gb.lower() == ("custom:" + site_pat).lower():
-                sval = next((g for g in c_groups if not is_os_group(g) and not is_map_guid_group(g)), "")
-            else:
-                sval = ""
-            if sval and not is_os_group(sval) and not is_map_guid_group(sval):
-                sites.append(sval)
-                seen_site.add(sval.casefold())
-        else:
-            pat_cf = site_pat.casefold()
-            for g in clean_groups:
-                if fnmatch.fnmatchcase(g.casefold(), pat_cf):
-                    lbl = strip_glob_prefix(g, site_pat)
-                    if lbl.casefold() not in seen_site:
-                        seen_site.add(lbl.casefold())
-                        sites.append(lbl)
-        if not sites:
-            sites = ["??"]
+        has_net_group = any(NET_GROUP_RE.match(g) for g in clean_groups)
+        is_net_model = bool(NET_MODEL_RE.search(model_str))
+        np_arg = (node_props.get(nid) or {}) if nid in node_props else (None if not node_props else {})
+        resolved = resolve_node_service_site(
+            name,
+            groups=clean_groups,
+            service_names=snames_map,
+            svc_rule=(svc_kind, svc_pat),
+            site_rule=(site_kind, site_pat),
+            node_props=np_arg,
+            pri_map=pri_map,
+            is_network=(has_net_group or is_net_model),
+            fleet_gb=fleet_gb,
+            c_groups=c_groups,
+        )
+        svc_meta_list = resolved["services"]
+        svcs = [(s["name"], s["source"], s["raw_name"]) for s in svc_meta_list]
+        sites = resolved["sites"]
+        is_network = has_net_group or (not svc_meta_list and is_net_model)
 
         managed = code not in ("m", "p")
         raw_status = ("down" if code == "d" else "warn" if code == "w" else "unmgd" if code in ("m", "p")
@@ -1900,10 +2169,14 @@ def classify_fleet_nodes(fleet, o, now):
             "loss": loss,
             "why": why,
             "vm": vm_desc,
+            "is_vm": (not vm_excluded) and bool(vm_desc),
+            "is_infra": bool(vm_excluded),
             "host": host_name,
             "model": model_str or "SolarWinds node",
             "services": svcs,
+            "service_meta": svc_meta_list,
             "sites": sites,
+            "naming": resolved["naming"],
             "is_network": is_network,
             "polled": polled,
             "until": float(until) if until is not None else None,
@@ -1921,6 +2194,8 @@ def classify_fleet_nodes(fleet, o, now):
                  "late": sw_late, "stale_s": sw_stale},
         "incomplete": incomplete_out,
         "pri_map": pri_map,
+        "service_names": snames_map,
+        "site_order": site_order,
         "source_rules": {"service_from": "%s:%s" % (svc_kind, svc_pat), "site_from": "%s:%s" % (site_kind, site_pat)},
         "warnings": warnings,
     }
@@ -1949,17 +2224,19 @@ def _service_id_map(nodes):
 
 
 def build_services_board(fleet, opts, now, enclave="", title="", zone="UTC"):
-    """1.147.0: Build /api/wall/services JSON for ANCC Services view."""
+    """1.147.0 / 1.148.0: Build /api/wall/services JSON for ANCC Services & Service Detail views."""
     o = opts_of(opts)
     if isinstance(opts, dict) and "vm_exclude" in opts and opts["vm_exclude"] is not None:
         o["vm_exclude"] = opts["vm_exclude"]
     cl = classify_fleet_nodes(fleet, o, now)
     nodes = cl["nodes"]
     pri_map = cl["pri_map"]
+    site_order = cl["site_order"]
     rank_node = {"down": 0, "warn": 1, "stale": 2, "up": 3, "unmgd": 4}
     svc_id_map = _service_id_map(nodes)
 
-    def _node_dict(n, svc_id, svc_name):
+    def _node_dict(n, svc_id, svc_name, meta=None):
+        m = meta or {}
         return {
             "key": svc_id + ":" + n["key"],
             "nid": n["nid"],
@@ -1977,7 +2254,14 @@ def build_services_board(fleet, opts, now, enclave="", title="", zone="UTC"):
             "loss": n["loss"],
             "why": n["why"],
             "vm": n["vm"],
+            "is_vm": bool(n.get("is_vm")),
+            "is_infra": bool(n.get("is_infra")),
+            "host": n.get("host") or "",
             "model": n["model"],
+            "naming": n.get("naming") or "legacy",
+            "source_kind": m.get("source_kind") or "",
+            "source_tag": m.get("source_tag") or "",
+            "node_type": m.get("node_type") or "",
             "valid_until": n.get("until"),
         }
 
@@ -1991,7 +2275,7 @@ def build_services_board(fleet, opts, now, enclave="", title="", zone="UTC"):
     buckets = collections.OrderedDict()
     net_nodes = []
 
-    def _get_bucket(lbl, src, raw_name, fixed_id=None):
+    def _get_bucket(lbl, src, raw_name, pri=None, source_kind="", fixed_id=None):
         cf = lbl.casefold()
         if cf not in buckets:
             bid = fixed_id if fixed_id else svc_id_map[cf]
@@ -2000,7 +2284,8 @@ def build_services_board(fleet, opts, now, enclave="", title="", zone="UTC"):
                 "name": lbl,
                 "raw_name": raw_name,
                 "source": src,
-                "pri": service_priority_of(lbl, raw_name, pri_map),
+                "pri": pri if pri is not None else service_priority_of(lbl, raw_name, pri_map),
+                "source_kind": source_kind,
                 "nodes": [],
             }
         return buckets[cf]
@@ -2009,32 +2294,46 @@ def build_services_board(fleet, opts, now, enclave="", title="", zone="UTC"):
     for n in nodes:
         if n["services"]:
             srv_unique.append(n)
-            for lbl, src, raw_name in n["services"]:
-                b = _get_bucket(lbl, src, raw_name)
-                b["nodes"].append(_node_dict(n, b["id"], b["name"]))
+            metas = n.get("service_meta") or []
+            for idx_s, (lbl, src, raw_name) in enumerate(n["services"]):
+                meta = metas[idx_s] if idx_s < len(metas) else {}
+                b = _get_bucket(lbl, src, raw_name, pri=meta.get("pri"), source_kind=meta.get("source_kind") or "")
+                b["nodes"].append(_node_dict(n, b["id"], b["name"], meta=meta))
         elif n["is_network"]:
             net_nodes.append(_node_dict(n, "net", "Network equipment"))
         else:
             srv_unique.append(n)
-            b = _get_bucket("Service Unknown", "No matching group or property", "", fixed_id="unknown")
+            b = _get_bucket("Service Unknown", "No matching group or property", "", pri=0, source_kind="unknown", fixed_id="unknown")
             b["nodes"].append(_node_dict(n, "unknown", "Service Unknown"))
 
     services = []
     for b in buckets.values():
         b["nodes"].sort(key=lambda x: (rank_node.get(x["status"], 9), -(x["mins_ago"] or 0), x["name"].casefold()))
         c = _counts_of(b["nodes"])
+        svc_sites = order_sites({x["site"] for x in b["nodes"]}, site_order)
+        sw_grp_n = sum(1 for x in b["nodes"] if x.get("source_kind") == "sw_group")
+        name_pref_n = sum(1 for x in b["nodes"] if x.get("source_kind") == "name")
+        unass_n = sum(1 for x in b["nodes"] if x.get("source_kind") == "unassigned")
+        vm_n = sum(1 for x in b["nodes"] if x.get("is_vm"))
         services.append({
             "id": b["id"],
             "name": b["name"],
             "raw_name": b["raw_name"],
             "source": b["source"],
+            "source_kind": b["source_kind"],
+            "is_unassigned": b["source_kind"] == "unassigned" or b["name"].startswith("Unassigned ("),
             "pri": b["pri"],
+            "sites": svc_sites,
+            "sw_group_count": sw_grp_n,
+            "name_prefix_count": name_pref_n,
+            "unassigned_count": unass_n,
+            "vm_count": vm_n,
             "counts": c,
             "nodes": b["nodes"],
         })
 
     services.sort(key=lambda s: (
-        0 if s["counts"]["down"] > 0 else (1 if s["counts"]["warn"] > 0 else (2 if s["id"] != "unknown" else 3)),
+        0 if s["counts"]["down"] > 0 else (1 if s["counts"]["warn"] > 0 else (2 if (s["id"] != "unknown" and not s["is_unassigned"]) else (3 if s["is_unassigned"] else 4))),
         -s["counts"]["down"],
         -s["counts"]["warn"],
         s["name"].casefold(),
@@ -2052,6 +2351,7 @@ def build_services_board(fleet, opts, now, enclave="", title="", zone="UTC"):
         "title": title or "ANCC",
         "enclave": enclave,
         "tile_shape": o["tile_shape"],
+        "site_order": site_order,
         "feed": cl["feed"],
         "incomplete": cl["incomplete"],
         "source_rules": cl["source_rules"],
@@ -2070,7 +2370,7 @@ def build_services_board(fleet, opts, now, enclave="", title="", zone="UTC"):
 
 
 def build_lights_grid(result, fleet, health, o, now):
-    """1.144.0 / 1.147.0: Build Service x Site priority matrix (when SolarWinds fleet is active) or area fallback."""
+    """1.144.0 / 1.147.0 / 1.148.0: Build Service x Site matrix (worst first, site_order respected) or area fallback."""
     if isinstance(fleet, dict):
         o_eff = opts_of(o)
         if isinstance(o, dict) and "vm_exclude" in o and o["vm_exclude"] is not None:
@@ -2078,13 +2378,13 @@ def build_lights_grid(result, fleet, health, o, now):
         cl = classify_fleet_nodes(fleet, o_eff, now)
         nodes = cl["nodes"]
         pri_map = cl["pri_map"]
+        site_order = cl["site_order"]
         board_stale = cl["feed"]["stale"]
         feed_valid_until = cl["feed"].get("valid_until")
         rank_node = {"down": 0, "warn": 1, "stale": 2, "up": 3, "unmgd": 4}
         svc_id_map = _service_id_map(nodes)
 
-        # Lights only shows real services (svc_* / service_from) and sites (loc_* / site_from):
-        # never networking-only items or SolarWinds organisation groups without a matching service.
+        # Lights only shows real services and sites (never networking-only items)
         svc_nodes = [n for n in nodes if n["services"] and not n["is_network"]]
 
         site_set = set()
@@ -2092,17 +2392,14 @@ def build_lights_grid(result, fleet, health, o, now):
             for s in n["sites"]:
                 if s != "??":
                     site_set.add(s)
-        named_sites = sorted(site_set, key=str.casefold)
-        sites_order = list(named_sites)
-        if any("??" in n["sites"] for n in svc_nodes) and not sites_order:
-            sites_order.append("??")
-        elif any("??" in n["sites"] for n in svc_nodes):
+        sites_order = order_sites(site_set, site_order)
+        if any("??" in n["sites"] for n in svc_nodes):
             sites_order.append("??")
 
         svc_meta = collections.OrderedDict()
         cell_nodes = collections.defaultdict(list)
 
-        def _ensure_svc(lbl, raw_name, src, fixed_id=None):
+        def _ensure_svc(lbl, raw_name, src, pri=None, source_kind="", fixed_id=None):
             cf = lbl.casefold()
             if cf not in svc_meta:
                 sid = fixed_id if fixed_id else svc_id_map[cf]
@@ -2111,25 +2408,27 @@ def build_lights_grid(result, fleet, health, o, now):
                     "name": lbl,
                     "raw_name": raw_name,
                     "src": src,
-                    "pri": service_priority_of(lbl, raw_name, pri_map),
+                    "source_kind": source_kind,
+                    "pri": pri if pri is not None else service_priority_of(lbl, raw_name, pri_map),
                 }
             return svc_meta[cf]
 
         for n in svc_nodes:
-            for lbl, src, raw_name in n["services"]:
-                meta = _ensure_svc(lbl, raw_name, src)
+            metas = n.get("service_meta") or []
+            for idx_s, (lbl, src, raw_name) in enumerate(n["services"]):
+                m = metas[idx_s] if idx_s < len(metas) else {}
+                meta = _ensure_svc(lbl, raw_name, src, pri=m.get("pri"), source_kind=m.get("source_kind") or "")
                 for site_code in n["sites"]:
                     cell_nodes[(meta["id"], site_code)].append(n)
 
         band_rank = {1: 0, 2: 1, 3: 2, 0: 3}
-        ordered_svcs = sorted(svc_meta.values(), key=lambda s: (band_rank.get(s["pri"], 3), s["name"].casefold()))
-
         site_stats = {sc: {"down": 0, "warn": 0} for sc in sites_order}
         cell_stats = {"down": 0, "warn": 0, "up": 0, "gray": 0, "stale": 0, "total": 0}
         rows = []
-        for s in ordered_svcs:
+        for s in svc_meta.values():
             cells = {}
-            svc_down = svc_warn = 0
+            svc_down = svc_warn = svc_stale = svc_up = svc_total = 0
+            sw_group_n = 0
             for sc in sites_order:
                 nlist = cell_nodes.get((s["id"], sc))
                 if not nlist:
@@ -2143,8 +2442,12 @@ def build_lights_grid(result, fleet, health, o, now):
                         cnt["gray"] += 1
                     else:
                         cnt[st] = cnt.get(st, 0) + 1
+                    if any(m.get("source_kind") == "sw_group" for m in (x.get("service_meta") or ()) if m.get("name") == s["name"]):
+                        sw_group_n += 1
+                svc_total += cnt["total"]
                 if board_stale:
                     cst = "stale"
+                    svc_stale += cnt["total"]
                 elif cnt["down"] > 0:
                     cst = "down"
                 elif cnt["warn"] > 0:
@@ -2164,6 +2467,9 @@ def build_lights_grid(result, fleet, health, o, now):
                 elif cst == "warn":
                     site_stats[sc]["warn"] += cnt["warn"]
                     svc_warn += cnt["warn"]
+                if not board_stale:
+                    svc_stale += cnt["stale"]
+                    svc_up += cnt["up"]
 
                 w = nlist_sorted[0]
                 cell_deadlines = [float(x["until"]) for x in nlist_sorted if x["status"] != "unmgd" and x.get("until") is not None]
@@ -2192,6 +2498,9 @@ def build_lights_grid(result, fleet, health, o, now):
                             "status": x["status"],
                             "raw_status": x["raw_status"],
                             "managed": x["managed"],
+                            "is_vm": bool(x.get("is_vm")),
+                            "is_infra": bool(x.get("is_infra")),
+                            "source_tag": next((m.get("source_tag") or "" for m in (x.get("service_meta") or ()) if m.get("name") == s["name"]), ""),
                             "since": x["since"],
                             "mins_ago": x["mins_ago"],
                             "why": x["why"],
@@ -2206,11 +2515,29 @@ def build_lights_grid(result, fleet, health, o, now):
                 "name": s["name"],
                 "raw_name": s["raw_name"],
                 "src": s["src"],
+                "source_kind": s["source_kind"],
+                "is_unassigned": s["source_kind"] == "unassigned" or s["name"].startswith("Unassigned ("),
+                "has_sw_group": sw_group_n > 0,
                 "pri": s["pri"],
                 "down": svc_down,
                 "warn": svc_warn,
+                "stale": svc_stale,
+                "up": svc_up,
+                "total": svc_total,
                 "cells": cells,
             })
+
+        # Sort Lights rows worst-first, then priority, then name A-Z
+        rows.sort(key=lambda r: (
+            0 if r["down"] > 0 else (1 if r["warn"] > 0 else (2 if r["stale"] > 0 else (4 if r["is_unassigned"] else 3))),
+            -r["down"],
+            -r["warn"],
+            -r["stale"],
+            band_rank.get(r["pri"], 3),
+            r["name"].casefold(),
+        ))
+        row_order = {r["id"]: idx for idx, r in enumerate(rows)}
+        ordered_svcs = sorted(svc_meta.values(), key=lambda s: row_order.get(s["id"], 9999))
 
         sites_out = [
             {
@@ -2284,6 +2611,7 @@ def build_lights_grid(result, fleet, health, o, now):
             "mode": "matrix",
             "services": rows,
             "sites": sites_out,
+            "site_order": site_order,
             "stats": dict(cell_stats, total_nodes=len(svc_nodes), down_nodes=down_nodes_n),
             "not_up": not_up[:150],
             "not_up_total": len(not_up),

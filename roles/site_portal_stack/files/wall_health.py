@@ -122,6 +122,7 @@ def health_opts(raw=None):
         "sustained_minutes": _int(r.get("sustained_minutes"), 1, 240, DEFAULTS["sustained_minutes"]),
         "down_polls": _int(r.get("down_polls"), 1, 10, DEFAULTS["down_polls"]),
         "poll_stale_minutes": _int(r.get("poll_stale_minutes"), 2, 1440, DEFAULTS["poll_stale_minutes"]),
+        "site_order": wall_model.parse_site_order(r.get("site_order")),
         "max_nodes": _int(r.get("max_nodes"), 100, 50000, DEFAULTS["max_nodes"]),
         "page": _int(r.get("page"), 50, 5000, DEFAULTS["page"]),
     }
@@ -1519,8 +1520,57 @@ def build_sitemap(swis_snap, swis_meta, opts, tracker, now, enclave="", title=""
             "rtt_hist": rtt_hist,
         })
 
-    sites.sort(key=lambda s: (-SEV_RANK.get(s["status"], 0), -s["down"], -s["warn"], s["name"].lower()))
+    site_order = o.get("site_order") if isinstance(o.get("site_order"), list) else list(wall_model.DEFAULT_SITE_ORDER)
+    order_rank = {code: idx for idx, code in enumerate(wall_model.order_sites([s["id"] for s in sites], site_order))}
+    sites.sort(key=lambda s: (-SEV_RANK.get(s["status"], 0), -s["down"], -s["warn"], order_rank.get(s["id"], 9999), s["name"].lower()))
     links = _sitemap_links(site_map_links, coords, endpoint_states, all_warnings)
+
+    # All Sites summary grid in strict portal_wall_site_order (plotted + discovered from SolarWinds nodes)
+    placed_by_id = {s["id"]: s for s in sites}
+    all_codes = wall_model.order_sites(list(placed_by_id.keys()) + list(site_nodes.keys()), site_order)
+    all_sites = []
+    for sc in all_codes:
+        if sc in placed_by_id:
+            all_sites.append(placed_by_id[sc])
+            continue
+        snodes = site_nodes.get(sc) or []
+        up = down = warn = unk = unman = 0
+        for n in snodes:
+            st = _node_status(n.get("status_code"), n.get("unmanaged"))
+            ls = n.get("last_sync")
+            old_poll = (ls is not None and (now - ls) > poll_stale_s)
+            if st == "unmanaged":
+                unman += 1
+            elif st == "down":
+                down += 1
+            elif st == "warn":
+                warn += 1
+            elif st == "up" and not old_poll:
+                up += 1
+            else:
+                unk += 1
+        sst = "stale" if stale_feed else ("crit" if down else ("warn" if warn else ("ok" if (up and not unk and not unman) else "stale")))
+        all_sites.append({
+            "id": sc,
+            "name": sc,
+            "region": "",
+            "placed": False,
+            "lat": None,
+            "lon": None,
+            "coord_source": "",
+            "coord_source_kind": "none",
+            "unplaced_why": "no coordinates in portal_site_map_coords",
+            "node_note": "",
+            "status": sst,
+            "nodes": len(snodes),
+            "up": up, "down": down, "warn": warn, "stale": unk, "unmanaged": unman,
+            "wan_util": round(site_wan_util[sc], 1) if sc in site_wan_util else None,
+            "wan_down": site_wan_down[sc],
+            "rtt": None,
+            "loss": None,
+            "issues": [],
+            "rtt_hist": [],
+        })
 
     # Dynamic quick-zoom region presets derived from placed live sites
     regions = [{"id": "all", "name": "All sites", "count": len(sites)}]
@@ -1571,6 +1621,8 @@ def build_sitemap(swis_snap, swis_meta, opts, tracker, now, enclave="", title=""
         "counts": counts,
         "regions": regions,
         "sites": sites,
+        "all_sites": all_sites,
+        "site_order": site_order,
         "links": links,
         "warnings": all_warnings,
         "unknown_coord_sites": unknown_sites,

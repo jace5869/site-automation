@@ -2369,6 +2369,8 @@ File: `roles/site_portal_stack/defaults/main.yml`
 | `portal_wall_service_from` | `"group:svc_*"` | 1.147.0: SolarWinds source for ANCC Services & Lights rows ("group:<glob>" or "property:<name>"; unmatched -> Service Unknown) |
 | `portal_wall_site_from` | `"group:loc_*"` | 1.147.0: SolarWinds source for ANCC Lights site columns ("group:<glob>" or "property:<name>"; prefix dropped; unmatched -> ??) |
 | `portal_wall_service_priority` | `{}` | 1.147.0: mapping of service name (or raw group) to priority 1, 2, or 3 on ANCC Lights (default 3 when unset) |
+| `portal_wall_service_names` | `adir: {name: "Active Directory", pri: 1} dbse: {name: "Database", pri: 1} dbv: {name: "Da…` | 1.148.0: hostname prefix token -> {name, pri} for new names (char 2 in p,t,d; longest match wins) |
+| `portal_wall_site_order` | `[de02, it03, dj, us]` | 1.148.0: display order for site codes (exact codes or prefixes; remaining sites A-Z) |
 | `portal_wall_tile_shape` | `square` | 1.147.0: default tile shape on ANCC Services view (square \| hex) |
 | `portal_operations` | `true` | 1.144.0: enable the Operations dropdown tab (NetApp, ESXi / VMware, Active Directory) |
 | `portal_wall_enclave` | `"{{ site_enclave \| default('', true) }}"` | shown beside the title; one portal serves one enclave |
@@ -2403,7 +2405,7 @@ File: `roles/site_portal_stack/defaults/main.yml`
 | `portal_wall_monitor_group_by` | `groups` | groups (SolarWinds' groups, a node in each group it is a direct member of) \| custom:<a node custom property, e.g. custom:ServiceGroup> |
 | `portal_wall_monitor_groups` | `[]` | only these groups, in this order (names, any case; [] = every group with a node in it, A to Z); the rest under "Workloads (no group)" |
 | `portal_wall_monitor_vm_match` | `["*VMware*"]` | a SolarWinds node whose Vendor or MachineType matches (globs, any case) is a VM: counted "not found in vCenter" when vCenter has none of its name |
-| `portal_wall_monitor_vm_exclude` | `["*ESX*", "*ESXi*", "*vCenter*", "*VCSA*", "*vSphere*"]` | a SolarWinds node whose Vendor, MachineType, or name matches (globs, any case) is never counted as a VM "not found in vCenter" (excludes ESXi hosts and vCenter servers) |
+| `portal_wall_monitor_vm_exclude` | `["*ESX*", "*ESXi*", "*vCenter*", "*VCSA*", "*vSphere*", "*Photon*", "*vCenter Server*"]` | a SolarWinds node whose Vendor, MachineType, OS, or name matches (globs, any case) is excluded from VM matching and VM display in Ops monitor and Services (excludes ESXi hosts and vCenter appliances) |
 | `portal_wall_monitor_max_nodes` | `10000` | at most this many nodes read (100 to 50000); more: the area says it was cut and is never shown OK |
 | `portal_wall_monitor_poll_stale_minutes` | `15` | a node SolarWinds itself last polled (LastSync) longer ago than this is not current: never green, never a recovery (5 to 1440) |
 | `portal_wall_network_views` | `false` | 1.138.0: Network & AD health wall area (?area=health + 1920 board), Site map (/portal/sitemap, SolarWinds WorldMapPoint lat/lon, offline bundled wall-land.js coastline), and read-only My access (/portal/access). Live from SolarWinds SWIS + AD report DB; missing or stale feeds always show grey 'not read' / 'Not current… (all of it: the role file) |

@@ -116,7 +116,7 @@
   function size(b) { b = +b || 0; return b >= Math.pow(1024, 4) ? (b / Math.pow(1024, 4)).toFixed(1) + " TB" : Math.round(b / Math.pow(1024, 3)) + " GB"; }
 
   // ---------------------------------------------------------------- the model, freshness, the one set of rules
-  var S = {area: "overview", style: "cockpit", site: "", view: "lights"};
+  var S = {area: "overview", style: "cockpit", site: "", view: "lights", focusService: "", focusSite: ""};
   // 1.135.0 / 1.145.0: wall views (Lights, Cockpit, Map, Strata, Metro; the same model, rule and detail cards, styled by portal Look)
   var STYLES = ["lights", "cockpit", "map", "strata", "metro"],
     STYLE_NAME = {lights: "Lights", cockpit: "Cockpit", map: "Map", strata: "Strata", metro: "Metro"},
@@ -522,7 +522,7 @@
       COCKPIT.err = {code: "SA-ANCC-02", title: "Network map off", cause: root.getAttribute("data-netmap-why") || "portal_netmap is false."};
       render(); return;
     }
-    if (id === "services" && fromUser && !S._fromLightsRow) S.focusService = "";
+    if (id === "services" && fromUser && !S._fromLightsRow) { S.focusService = ""; S.focusSite = ""; }
     S._fromLightsRow = false;
     S.view = id;
     if (fromUser) sset(K_ANCC_VIEW, id);
@@ -647,7 +647,7 @@
         h("h2", "", [COCKPIT.err.code + " · " + COCKPIT.err.title]),
         h("p", "", ["Cause: " + COCKPIT.err.cause + " See " + errDoc])
       ])]);
-    } else if (servicesArea()) window.SAWallServices.render(API, stage, S.focusService || "");
+    } else if (servicesArea()) window.SAWallServices.render(API, stage, S.focusService || "", S.focusSite || "");
     else if (monArea()) window.SAWallFleet.render(API, stage);
     else if (healthArea()) window.SAWallHealth.render(API, stage, S.area === "ad" ? "ad" : "net");
     else RENDER[S.style](stage);
@@ -1651,7 +1651,13 @@
   if (globalThis.SAWallFleet || globalThis.SAWallServices) Object.assign(API, {
     src: SRC, test: TEST, frozen: function () { return FREEZE; }, qs: QS, idleResume: IDLE_RESUME, styleName: function () { return STYLE_NAME[S.style]; },
     tileShape: root.getAttribute("data-tile-shape") || "square",
-    openLights: function () { S.focusService = ""; selectAnccView("lights", true); }
+    openLights: function () { S.focusService = ""; S.focusSite = ""; selectAnccView("lights", true); },
+    openServiceDetail: function (svcId, siteCode) {
+      S.focusService = String(svcId || "");
+      S.focusSite = String(siteCode || "");
+      S._fromLightsRow = true;
+      selectAnccView("services", true);
+    }
   });
   ["strata", "metro"].forEach(function (st) {
     RENDER[st] = function (r) {
@@ -1791,13 +1797,37 @@
       rowsEl.appendChild(h("div", "lmx-ml-more", ["+" + cell.more + " more nodes in " + titleTxt]));
     }
 
+    var detailBtn = h("button", "hbtn pri lmx-detail-btn", ["Service detail (" + st.code + ") \u2192"], {type: "button"});
+    detailBtn.addEventListener("click", function () {
+      closeDetail();
+      S.focusService = svc.id;
+      S.focusSite = st.code;
+      S._fromLightsRow = true;
+      selectAnccView("services", true);
+    });
+
+    var mBar = h("div", "lmx-mbar", null, {"aria-hidden": "true"});
+    var totM = Math.max(1, cnt.total || nodes.length || 1);
+    var addBarSeg = function (cls, nCnt) {
+      if (!nCnt) return;
+      var seg = h("span", "lmx-mbar-seg " + cls);
+      if (seg.style) seg.style.width = ((nCnt / totM) * 100).toFixed(2) + "%";
+      mBar.appendChild(seg);
+    };
+    addBarSeg("st-down", cnt.down || 0);
+    addBarSeg("st-warn", cnt.warn || 0);
+    addBarSeg("st-stale", (cnt.stale || 0) + (cellStale ? (cnt.up || 0) : 0));
+    if (!cellStale) addBarSeg("st-up", cnt.up || 0);
+    addBarSeg("st-gray", cnt.gray || 0);
+
     add(card, [
       h("div", "dhead", [
         h("div", "", [
           h("h2", "", [titleTxt], {id: "dTitle"}),
-          h("div", "lmx-modal-sub", [subTxt])
+          h("div", "lmx-modal-sub", [subTxt]),
+          mBar
         ]),
-        h("div", "lmx-modal-acts", [shareBtn, closeBtn])
+        h("div", "lmx-modal-acts", [detailBtn, shareBtn, closeBtn])
       ]),
       h("div", "dbody", [rowsEl, fbBar])
     ]);
@@ -1901,7 +1931,7 @@
 
     function makePanel(cfg) {
       var disabled = networkDisabled(cfg.view);
-      var btn = h("button", "lmx-hp-cta", [cfg.btnText + " ", h("span", "arr", ["↗"], {"aria-hidden": "true"})], {
+      var btn = h("button", "lmx-hp-cta", [disabled ? "Coming later" : cfg.btnText + " ", disabled ? null : h("span", "arr", ["\u2192"], {"aria-hidden": "true"})], {
         type: "button",
         id: cfg.btnId,
         "data-open-report": cfg.view,
@@ -1912,26 +1942,26 @@
         selectAnccView(cfg.view, true);
       });
       var ico = s("svg", {viewBox: "0 0 16 16", fill: "none", stroke: "currentColor", "stroke-width": "1.6", "aria-hidden": "true"}, cfg.svgNodes);
-      var panel = h("div", "lmx-hp st-" + (disabled ? "stale" : cfg.st), [
+      var panel = h("div", "lmx-hp st-" + (disabled ? "stale hp-later" : cfg.st), [
         h("div", "lmx-hp-top", [
           h("div", "lmx-hp-tw", [
             h("span", "lmx-hp-ico", [ico], {"aria-hidden": "true"}),
             h("h2", "lmx-hp-title", [cfg.title]),
-            disabled ? null : h("span", "lmx-hp-badge " + cfg.st, [cfg.badge])
+            disabled ? h("span", "lmx-hp-badge stale", ["COMING LATER"]) : h("span", "lmx-hp-badge " + cfg.st, [cfg.badge])
           ]),
           btn
         ]),
         disabled ? null : h("div", "lmx-hp-metrics", cfg.chips),
         h("div", "lmx-hp-foot", [
-          h("span", "lmx-hp-issue " + cfg.st, [disabled ? NETWORK_DISABLED : cfg.foot]),
-          disabled ? null : h("span", "lmx-hp-cue", ["Click panel ›"])
+          h("span", "lmx-hp-issue " + (disabled ? "stale" : cfg.st), [disabled ? NETWORK_DISABLED : cfg.foot]),
+          disabled ? null : h("span", "lmx-hp-cue", ["Click panel \u203a"])
         ])
       ], {
         id: cfg.panelId,
         role: "button",
         tabindex: disabled ? null : "0",
         "aria-disabled": disabled ? "true" : null,
-        "aria-label": disabled ? cfg.title : cfg.title + " panel — click to open " + cfg.reportLabel
+        "aria-label": disabled ? (cfg.title + " - Coming later") : (cfg.title + " panel — click to open " + cfg.reportLabel)
       });
       if (disabled) return panel;
       panel.addEventListener("click", function () { selectAnccView(cfg.view, true); });
@@ -1980,7 +2010,7 @@
       ]
     });
 
-    return h("section", "lmx-health-split", [netPanel, adPanel], {"aria-label": "Network and Active Directory health panels"});
+    return h("section", "lmx-health-split", [adPanel, netPanel], {"aria-label": "Active Directory and Network health panels"});
   }
 
   function lNotUpPanel(lg, svcsById, sitesByCode, boardStale) {
@@ -2125,7 +2155,7 @@
     // Separate Network Health and Active Directory Health panels above the Lights matrix
     out.push(lHealthSplitPanels(lg));
 
-    var filters = [["all", "All (" + svcs.length + ")"], ["issues", "Issues only"], ["pri1", "PRI 1"]];
+    var filters = [["all", "All (" + svcs.length + ")"], ["issues", "Issues only"], ["pri1", "PRI 1"], ["down", "Down only"]];
     var bar = h("div", "lmx-bar", [
       h("div", "lmx-summary", [
         h("span", "lmx-chip st-down", [liveStats.down + " Down"]),
@@ -2133,7 +2163,7 @@
         h("span", "lmx-chip " + ((boardStale || liveStats.up === 0) ? "st-gray" : "st-up"), [liveStats.up + " Up"]),
         (liveStats.stale || boardStale) ? h("span", "lmx-chip st-gray", [(boardStale ? (liveStats.total || stats.total || 0) : liveStats.stale) + " Not current"]) : null,
         liveStats.gray ? h("span", "lmx-chip st-gray", [liveStats.gray + " Not monitored"]) : null,
-        h("span", "lmx-chip", [(stats.total_nodes || 0) + " nodes · " + svcs.length + " services × " + sites.length + " sites"])
+        h("span", "lmx-chip", [(stats.total_nodes || 0) + " nodes \u00b7 " + svcs.length + " services \u00d7 " + sites.length + " sites"])
       ]),
       h("div", "lmx-filters", filters.map(function (f) {
         var b = h("button", "lmx-fbtn" + (LMX.filter === f[0] ? " is-on" : ""), [f[1]], {type: "button", "data-flt": f[0], "aria-pressed": String(LMX.filter === f[0])});
@@ -2141,11 +2171,12 @@
         return b;
       })),
       h("div", "lmx-legend", [
-        h("span", "lmx-leg-it", [h("i", "lmx-leg-sw st-up", null, {"aria-hidden": "true"}), "Up"]),
-        h("span", "lmx-leg-it", [h("i", "lmx-leg-sw st-warn", ["!"], {"aria-hidden": "true"}), "Warn"]),
-        h("span", "lmx-leg-it", [h("i", "lmx-leg-sw st-down", ["✕"], {"aria-hidden": "true"}), "Down"]),
-        h("span", "lmx-leg-it", [h("i", "lmx-leg-sw st-gray", ["–"], {"aria-hidden": "true"}), "Not monitored"]),
-        h("span", "lmx-leg-it", [h("i", "lmx-leg-sw st-empty", null, {"aria-hidden": "true"}), "Not at site"])
+        h("span", "lmx-leg-it", [h("i", "lmx-leg-sw st-up", ["#"], {"aria-hidden": "true"}), "Up (count)"]),
+        h("span", "lmx-leg-it", [h("i", "lmx-leg-sw st-warn", ["\u25b2"], {"aria-hidden": "true"}), "Warn"]),
+        h("span", "lmx-leg-it", [h("i", "lmx-leg-sw st-down", ["\u2715"], {"aria-hidden": "true"}), "Down"]),
+        h("span", "lmx-leg-it", [h("i", "lmx-leg-sw st-stale", ["?"], {"aria-hidden": "true"}), "Stale"]),
+        h("span", "lmx-leg-it", [h("i", "lmx-leg-sw st-gray", ["\u2013"], {"aria-hidden": "true"}), "Unmanaged"]),
+        h("span", "lmx-leg-it", [h("i", "lmx-leg-sw st-empty", null, {"aria-hidden": "true"}), "None"])
       ], {"aria-label": "Cell status legend"})
     ]);
 
@@ -2165,102 +2196,99 @@
       ], {title: st.label || st.code});
     }));
 
-    var bands = [
-      {pri: 1, title: "Priority 1", shortLbl: "1", cls: "p1"},
-      {pri: 2, title: "Priority 2", shortLbl: "2", cls: "p2"},
-      {pri: 3, title: "Priority 3", shortLbl: "3", cls: "p3"},
-      {pri: 0, title: "Service Unknown", shortLbl: "?", cls: "pu"}
-    ];
     var tbodyRows = [];
     var stackedItems = [];
-    var stOrder = {down: 0, warn: 1, stale: 2, gray: 3, up: 4};
+    var filteredSvcs = svcs.filter(function (svc) {
+      var p = svc.pri == null ? 3 : svc.pri;
+      if (LMX.filter === "pri1") return p === 1;
+      if (LMX.filter === "down") return (svc.down || 0) > 0;
+      if (LMX.filter === "issues") return (svc.down || 0) > 0 || (svc.warn || 0) > 0 || (svc.stale || 0) > 0 || boardStale;
+      return true;
+    });
 
-    bands.forEach(function (band) {
-      var list = svcs.filter(function (svc) {
-        if ((svc.pri == null ? 3 : svc.pri) !== band.pri) return false;
-        if (LMX.filter === "pri1") return band.pri === 1;
-        if (LMX.filter === "issues") return (svc.down || 0) > 0 || (svc.warn || 0) > 0;
-        return true;
+    filteredSvcs.forEach(function (svc) {
+      var priNum = svc.pri == null ? 3 : svc.pri;
+      var priCls = priNum === 0 ? "pu" : ("p" + priNum);
+      var priText = priNum === 0 ? "UN" : ("PRI " + priNum);
+      var rowDown = !boardStale && (svc.down || 0) > 0;
+      var rowWarn = !boardStale && !rowDown && (svc.warn || 0) > 0;
+      var rowStale = boardStale || (!rowDown && !rowWarn && (svc.stale || 0) > 0);
+      var svcBtn = h("button", "lmx-svc-btn", [
+        h("span", "lmx-svc-name", [svc.name]),
+        svc.has_sw_group && !svc.is_unassigned ? h("span", "lmx-sw-tag", ["SW"], {title: "Includes nodes from SolarWinds group"}) : null,
+        rowDown ? h("span", "lmx-svc-bad d", [svc.down + "\u2193"])
+          : (rowWarn ? h("span", "lmx-svc-bad w", [svc.warn + "\u25b2"])
+          : (rowStale ? h("span", "lmx-svc-bad s", ["?"]) : null))
+      ], {type: "button", title: "Open " + svc.name + " Service Detail" + (svc.src ? " (" + svc.src + ")" : "")});
+      svcBtn.addEventListener("click", function () {
+        S.focusService = svc.id;
+        S.focusSite = "";
+        S._fromLightsRow = true;
+        selectAnccView("services", true);
       });
-      if (!list.length) return;
 
-      stackedItems.push(h("div", "lmx-st-band " + band.cls, [band.title + " (" + list.length + ")"]));
+      var tds = [
+        h("td", "lmx-td-pri " + priCls, [priText], {title: priNum === 0 ? "Unassigned service" : ("Priority " + priNum)}),
+        h("th", "lmx-svc-cell", [svcBtn], {scope: "row"})
+      ];
 
-      list.forEach(function (svc, idx) {
-        var rowDown = !boardStale && (svc.down || 0) > 0;
-        var rowWarn = !boardStale && !rowDown && (svc.warn || 0) > 0;
-        var svcBtn = h("button", "lmx-svc-btn", [
-          h("span", "lmx-svc-name", [svc.name]),
-          rowDown ? h("span", "lmx-svc-bad d", [svc.down + "↓"]) : (rowWarn ? h("span", "lmx-svc-bad w", [svc.warn + "!"]) : null)
-        ], {type: "button", title: "Open " + svc.name + " service page" + (svc.src ? " (" + svc.src + ")" : "")});
-        svcBtn.addEventListener("click", function () {
-          S.focusService = svc.id;
-          S._fromLightsRow = true;
-          selectAnccView("services", true);
-        });
-
-        var tds = [];
-        if (idx === 0) {
-          tds.push(h("td", "lmx-td-pri " + band.cls, [band.shortLbl], {rowSpan: String(list.length), title: band.title}));
+      var activeCells = [];
+      sites.forEach(function (st) {
+        var cell = svc.cells && svc.cells[st.id];
+        if (!cell) {
+          tds.push(h("td", "lmx-td is-empty" + (st.code === "??" ? " is-nosite" : ""), [h("span", "lmx-empty", [""], {"aria-label": "No nodes"})]));
+          return;
         }
-        tds.push(h("th", "lmx-svc-cell", [svcBtn], {scope: "row"}));
-
-        var activeCells = [];
-        sites.forEach(function (st) {
-          var cell = svc.cells && svc.cells[st.id];
-          if (!cell) {
-            tds.push(h("td", "lmx-td is-empty" + (st.code === "??" ? " is-nosite" : ""), [h("span", "lmx-empty", [""], {"aria-label": "No nodes"})]));
-            return;
-          }
-          var est = lightsCellStatus(cell, boardStale);
-          var cnt = cell.counts || {};
-          var txt = est === "down" ? (cnt.down + "✕") : est === "warn" ? (cnt.warn + "!") : est === "gray" ? "–" : est === "stale" ? "?" : "";
-          var w = cell.worst || {};
-          var worstLine = w.name ? ("Worst: " + w.name + (w.why ? " (" + w.why + ")" : (w.mins_ago != null ? " (" + Math.round(w.mins_ago) + "m)" : ""))) : "";
-          var tipStr = svc.name + " · " + st.code + "|" + (cnt.down || 0) + " down, " + (cnt.warn || 0) + " warn, " +
-            ((boardStale || est === "stale") ? 0 : (cnt.up || 0)) + " up of " + (cnt.total || 0) + (worstLine ? " · " + worstLine : "");
-          var cbtn = h("button", "lmx-cell st-" + est, [h("span", "lmx-cell-val", [txt])], {
-            type: "button",
-            "data-tip": tipStr,
-            "aria-label": svc.name + " at " + st.code + ": " + est + ", " + (cnt.total || 0) + " nodes"
-          });
-          cbtn.addEventListener("click", function () { openMatrixCellModal(svc, st, cell, lg, cbtn); });
-          tds.push(h("td", "lmx-td" + (st.code === "??" ? " is-nosite" : ""), [cbtn]));
-          activeCells.push({st: st, cell: cell, eff: est, cnt: cnt, tip: tipStr});
+        var est = lightsCellStatus(cell, boardStale);
+        var cnt = cell.counts || {};
+        var txt = est === "down" ? ("\u2715" + cnt.down)
+          : est === "warn" ? ("\u25b2" + cnt.warn)
+          : est === "stale" ? ("?" + (cnt.stale || (boardStale ? (cnt.total || "") : "")))
+          : est === "gray" ? ("\u2013" + (cnt.gray || ""))
+          : String(cnt.up || cnt.total || "");
+        var w = cell.worst || {};
+        var worstLine = w.name ? ("Worst: " + w.name + (w.why ? " (" + w.why + ")" : (w.mins_ago != null ? " (" + Math.round(w.mins_ago) + "m)" : ""))) : "";
+        var tipStr = svc.name + " \u00b7 " + st.code + "|" + (cnt.down || 0) + " down, " + (cnt.warn || 0) + " warn, " +
+          ((boardStale || est === "stale") ? 0 : (cnt.up || 0)) + " up of " + (cnt.total || 0) + (worstLine ? " \u00b7 " + worstLine : "");
+        var cbtn = h("button", "lmx-cell st-" + est, [h("span", "lmx-cell-val", [txt])], {
+          type: "button",
+          "data-tip": tipStr,
+          "aria-label": svc.name + " at " + st.code + ": " + est + ", " + (cnt.total || 0) + " nodes"
         });
-
-        var trCls = "lmx-svc-row pri-" + band.pri + (rowDown ? " row-down" : "") + (idx === list.length - 1 ? " band-end" : "");
-        tbodyRows.push(h("tr", trCls, tds));
-
-        // Narrow (<= 960px) wrapped card for zero horizontal scroll at 800px
-        activeCells.sort(function (a, b) {
-          return (stOrder[a.eff] || 9) - (stOrder[b.eff] || 9) || a.st.code.localeCompare(b.st.code);
-        });
-        var stSvcBtn = h("button", "lmx-svc-btn is-stacked", [
-          h("span", "lmx-svc-name", [svc.name])
-        ], {type: "button", title: "Open " + svc.name + " service page"});
-        stSvcBtn.addEventListener("click", function () {
-          S.focusService = svc.id;
-          S._fromLightsRow = true;
-          selectAnccView("services", true);
-        });
-        var pills = activeCells.map(function (ac) {
-          var mark = ac.eff === "down" ? (" ✕" + ac.cnt.down) : ac.eff === "warn" ? (" !" + ac.cnt.warn) : ac.eff === "gray" ? " –" : ac.eff === "stale" ? " ?" : "";
-          var pb = h("button", "lmx-site-pill st-" + ac.eff, [ac.st.code + mark], {
-            type: "button",
-            "data-tip": ac.tip
-          });
-          pb.addEventListener("click", function () { openMatrixCellModal(svc, ac.st, ac.cell, lg, pb); });
-          return pb;
-        });
-        stackedItems.push(h("div", "lmx-st-row" + (rowDown ? " row-down" : rowWarn ? " row-warn" : ""), [
-          h("div", "lmx-st-hd", [
-            stSvcBtn,
-            rowDown ? h("span", "lmx-svc-bad d", [svc.down + " down"]) : (rowWarn ? h("span", "lmx-svc-bad w", [svc.warn + " warn"]) : null)
-          ]),
-          h("div", "lmx-st-pills", pills)
-        ]));
+        cbtn.addEventListener("click", function () { openMatrixCellModal(svc, st, cell, lg, cbtn); });
+        tds.push(h("td", "lmx-td" + (st.code === "??" ? " is-nosite" : ""), [cbtn]));
+        activeCells.push({st: st, cell: cell, eff: est, cnt: cnt, tip: tipStr, val: txt});
       });
+
+      var trCls = "lmx-svc-row pri-" + priNum + (rowDown ? " row-down" : rowWarn ? " row-warn" : "");
+      tbodyRows.push(h("tr", trCls, tds));
+
+      // Responsive stacked card (<= 1020px) keeping worst-first row order & strict site_order pills
+      var stSvcBtn = h("button", "lmx-svc-btn is-stacked", [
+        h("span", "lmx-st-pri " + priCls, [priText]),
+        h("span", "lmx-svc-name", [svc.name])
+      ], {type: "button", title: "Open " + svc.name + " Service Detail"});
+      stSvcBtn.addEventListener("click", function () {
+        S.focusService = svc.id;
+        S.focusSite = "";
+        S._fromLightsRow = true;
+        selectAnccView("services", true);
+      });
+      var pills = activeCells.map(function (ac) {
+        var pb = h("button", "lmx-site-pill st-" + ac.eff, [ac.st.code + " " + ac.val], {
+          type: "button",
+          "data-tip": ac.tip
+        });
+        pb.addEventListener("click", function () { openMatrixCellModal(svc, ac.st, ac.cell, lg, pb); });
+        return pb;
+      });
+      stackedItems.push(h("div", "lmx-st-row" + (rowDown ? " row-down" : rowWarn ? " row-warn" : ""), [
+        h("div", "lmx-st-hd", [
+          stSvcBtn,
+          rowDown ? h("span", "lmx-svc-bad d", [svc.down + " down"]) : (rowWarn ? h("span", "lmx-svc-bad w", [svc.warn + " warn"]) : null)
+        ]),
+        h("div", "lmx-st-pills", pills)
+      ]));
     });
 
     if (!tbodyRows.length) {
@@ -2270,8 +2298,8 @@
 
     var matrixCard = h("section", "lmx-card", [
       h("div", "lmx-card-hd", [
-        h("h2", "", ["Lights Dashboard · Service × Site Priority Matrix"]),
-        h("span", "lmx-card-cue", ["Click any cell to inspect nodes · Auto-wraps below 960 px"])
+        h("h2", "", ["Lights Matrix \u00b7 Services \u00d7 Sites (Worst First)"]),
+        h("span", "lmx-card-cue", ["Click service or cell to inspect \u00b7 Ordered by portal_wall_site_order"])
       ]),
       h("div", "lmx-table-wrap", [
         h("table", "lmx-table", [
@@ -2281,8 +2309,8 @@
       ]),
       h("div", "lmx-stacked", stackedItems),
       h("div", "lmx-note", [
-        h("span", "", ["Priority groups set by portal_wall_service_priority (default PRI 3 when unset). "]),
-        h("span", "", [sr.note || "Services from group:svc_*, sites from group:loc_* (prefix dropped). Click a service row for its own page. Grey = not current or unmanaged."])
+        h("span", "", ["Services from portal_wall_service_names / SolarWinds group; priority via portal_wall_service_priority; sites via portal_wall_site_order. "]),
+        h("span", "", ["Click any service row or cell to open Service Detail. Grey = stale/unknown/unmanaged (never green)."])
       ])
     ]);
     out.push(bar);
@@ -2845,6 +2873,9 @@
         S.view = S.area === "monitor" ? "monitor" : (S.area === "health" || S.area === "network") ? "network" : S.area === "ad" ? "ad" : (S.style === "cockpit" ? "cockpit" : "lights");
       }
     }
+    var reqSvc = QS.get("service"), reqSite = QS.get("site");
+    if (reqSvc) S.focusService = String(reqSvc);
+    if (reqSite) S.focusSite = String(reqSite);
     var th = QS.get("theme"); if (th === "dark" || th === "light") document.documentElement.setAttribute("data-theme", th);
     var r = QS.get("rotate"); if (r === "styles" || r === "areas") { ROT.on = true; ROT.mode = r; }
     var ev = +QS.get("every"); if (ev === 30 || ev === 60 || ev === 120) ROT.every = ev; ROT.left = ROT.every;

@@ -520,6 +520,19 @@ portal_public_url: https://stigman.example.mil/portal/
 ## when unset)
 # portal_wall_service_priority: {}
 
+## 1.148.0: hostname prefix token -> {name, pri} for new names (char 2 in p,t,d; longest match wins)
+# portal_wall_service_names:
+#   adir: {name: "Active Directory", pri: 1}
+#   dbse: {name: "Database", pri: 1}
+#   dbv:  {name: "Database", pri: 1}
+#   acas: {name: "ACAS", pri: 2}
+#   iav:  {name: "IAV", pri: 2}
+#   nmv:  {name: "NMV", pri: 2}
+#   ansb: {name: "Ansible", pri: 2}
+
+## 1.148.0: display order for site codes (exact codes or prefixes; remaining sites A-Z)
+# portal_wall_site_order: [de02, it03, dj, us]
+
 ## 1.147.0: default tile shape on ANCC Services view (square | hex)
 # portal_wall_tile_shape: square
 

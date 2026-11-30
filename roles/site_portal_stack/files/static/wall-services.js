@@ -16,6 +16,9 @@
     selectMode: false,
     netExpanded: false,
     focusService: "",
+    focusSite: "",
+    detailFilter: "all",
+    detailQuery: "",
     selected: Object.create(null),
     lastAnchorKey: "",
     orderKeys: [],
@@ -510,12 +513,13 @@
       "aria-hidden": "true",
       focusable: "false"
     });
+    var isVm = (node.is_vm === true) || (node.is_vm === undefined && !!node.vm && !node.is_infra);
     if (shape === "hex") {
       svg.appendChild(svgEl("polygon", { class: "tile-shape", points: HEX_POINTS }));
-      if (node.vm) svg.appendChild(svgEl("circle", { class: "tile-glyph", cx: 14, cy: 15, r: 3.2 }));
+      if (isVm) svg.appendChild(svgEl("circle", { class: "tile-glyph", cx: 14, cy: 15, r: 3.2 }));
     } else {
       svg.appendChild(svgEl("rect", { class: "tile-shape", x: 1.5, y: 1.5, width: 21, height: 21, rx: 4.5 }));
-      if (node.vm) svg.appendChild(svgEl("circle", { class: "tile-glyph", cx: 12, cy: 12, r: 2.8 }));
+      if (isVm) svg.appendChild(svgEl("circle", { class: "tile-glyph", cx: 12, cy: 12, r: 2.8 }));
     }
     btn.appendChild(svg);
     if (isSel) btn.appendChild(el("span", "svc-tile-chk", "✓"));
@@ -600,7 +604,7 @@
       var titleBtn = el("button", "svc-row-title", svc.name);
       titleBtn.type = "button";
       titleBtn.title = "Open " + svc.name + " service page (" + svc.counts.total + " servers)";
-      titleBtn.addEventListener("click", function () { ST.focusService = svc.id; renderBoard(); });
+      titleBtn.addEventListener("click", function () { ST.focusService = svc.id; ST.focusSite = ""; ST.detailFilter = "all"; renderBoard(); });
       left.push(titleBtn);
       if (svc.pri === 1 || svc.pri === 2 || svc.pri === 3) {
         left.push(el("span", "svc-pri pri-" + svc.pri, "PRI " + svc.pri));
@@ -644,8 +648,51 @@
     ]);
   }
 
+  function orderSiteCodes(codes, siteOrder) {
+    var order = Array.isArray(siteOrder) ? siteOrder.map(function (x) { return String(x || "").toLowerCase(); }) : ["de02", "it03", "dj", "us"];
+    var keyOf = function (c) {
+      var low = String(c || "").trim().toLowerCase();
+      if (!low || low === "??") return [2, 0, "??"];
+      for (var i = 0; i < order.length; i++) {
+        if (low === order[i] || low.indexOf(order[i]) === 0) return [0, i, low];
+      }
+      return [1, 0, low];
+    };
+    return (codes || []).slice().sort(function (a, b) {
+      var ka = keyOf(a), kb = keyOf(b);
+      if (ka[0] !== kb[0]) return ka[0] - kb[0];
+      if (ka[1] !== kb[1]) return ka[1] - kb[1];
+      return ka[2].localeCompare(kb[2]);
+    });
+  }
+
+  function makePropHealthBar(counts, boardStale, cls) {
+    var bar = el("div", cls || "svcd-hbar");
+    bar.setAttribute("aria-hidden", "true");
+    var c = counts || {};
+    var downN = c.down || 0;
+    var warnN = c.warn || 0;
+    var upN = boardStale ? 0 : (c.up || 0);
+    var staleN = (c.stale || 0) + (boardStale ? (c.up || 0) : 0);
+    var offN = c.unmgd || 0;
+    var tot = Math.max(1, downN + warnN + upN + staleN + offN);
+    var addSeg = function (sc, cnt) {
+      if (!cnt) return;
+      var seg = el("span", "svcd-hseg " + sc);
+      if (seg.style) seg.style.width = ((cnt / tot) * 100).toFixed(2) + "%";
+      bar.appendChild(seg);
+    };
+    addSeg("is-down", downN);
+    addSeg("is-warn", warnN);
+    addSeg("is-stale", staleN);
+    addSeg("is-up", upN);
+    addSeg("is-off", offN);
+    return bar;
+  }
+
   function renderServicePage(svc, d, boardStale) {
     var nodes = svc.nodes || [];
+    var allSvcs = Array.isArray(d.services) ? d.services : [svc];
     ST.fbBar = window.SAPortalCopy && window.SAPortalCopy.createFeedbackBar
       ? window.SAPortalCopy.createFeedbackBar()
       : el("div", "copy-fb");
@@ -654,6 +701,7 @@
     backLights.type = "button";
     backLights.addEventListener("click", function () {
       ST.focusService = "";
+      ST.focusSite = "";
       if (ST.api && typeof ST.api.openLights === "function") ST.api.openLights();
       else renderBoard();
     });
@@ -662,6 +710,23 @@
     backAll.type = "button";
     backAll.addEventListener("click", function () {
       ST.focusService = "";
+      ST.focusSite = "";
+      renderBoard();
+    });
+
+    var picker = el("select", "svcd-picker");
+    picker.setAttribute("aria-label", "Switch service");
+    allSvcs.forEach(function (item) {
+      var opt = el("option", "", item.name + " (" + (item.counts ? item.counts.total : (item.nodes || []).length) + ")");
+      opt.value = item.id;
+      if (item.id === svc.id) opt.selected = true;
+      picker.appendChild(opt);
+    });
+    picker.addEventListener("change", function () {
+      ST.focusService = picker.value;
+      ST.focusSite = "";
+      ST.detailFilter = "all";
+      ST.detailQuery = "";
       renderBoard();
     });
 
@@ -681,58 +746,193 @@
       });
     });
 
+    var swN = 0, nameN = 0, unN = 0, vmN = 0, srvN = 0;
+    var bySite = Object.create(null);
+    nodes.forEach(function (n) {
+      if (n.source_kind === "sw_group") swN++;
+      else if (n.source_kind === "name") nameN++;
+      else if (n.source_kind === "unassigned") unN++;
+      if (n.is_vm) vmN++;
+      else if (!n.is_infra) srvN++;
+      var sc = n.site || "??";
+      if (!bySite[sc]) bySite[sc] = [];
+      bySite[sc].push(n);
+    });
+    var orderedSites = orderSiteCodes(Object.keys(bySite), d.site_order);
+    if (ST.focusSite && orderedSites.indexOf(ST.focusSite) < 0) {
+      var lc = ST.focusSite.toLowerCase();
+      var matchSc = orderedSites.find(function (sc) { return sc.toLowerCase() === lc; });
+      ST.focusSite = matchSc || "";
+    }
+
     var leftTitle = [el("h2", "svc-title", svc.name)];
     if (svc.pri === 1 || svc.pri === 2 || svc.pri === 3) {
       leftTitle.push(el("span", "svc-pri pri-" + svc.pri, "PRI " + svc.pri));
+    } else if (svc.is_unassigned) {
+      leftTitle.push(el("span", "svc-pri", "UNASSIGNED"));
     }
-    if (svc.source) leftTitle.push(el("span", "svc-row-src", svc.source));
+    if (nameN) leftTitle.push(el("span", "svcd-src-tag is-name", nameN + " name prefix"));
+    if (swN) leftTitle.push(el("span", "svcd-src-tag is-sw", swN + " from SolarWinds group"));
+    if (unN) leftTitle.push(el("span", "svcd-src-tag is-un", unN + " unassigned"));
+
+    var cAll = summarizeNodes(nodes, boardStale);
+    var totPct = function (v) { return cAll.total ? Math.round((v / cAll.total) * 100) + "%" : "0%"; };
+    var legParts = [
+      cAll.down ? el("span", "svcd-leg is-down", cAll.down + " down (" + totPct(cAll.down) + ")") : null,
+      cAll.warn ? el("span", "svcd-leg is-warn", cAll.warn + " warn (" + totPct(cAll.warn) + ")") : null,
+      cAll.stale ? el("span", "svcd-leg is-stale", cAll.stale + " not current (" + totPct(cAll.stale) + ")") : null,
+      cAll.up ? el("span", "svcd-leg is-up", cAll.up + " up (" + totPct(cAll.up) + ")") : null,
+      cAll.unmgd ? el("span", "svcd-leg is-off", cAll.unmgd + " unmanaged") : null,
+      el("span", "svcd-leg is-meta", vmN + " VMs \u00b7 " + srvN + " physical/other")
+    ].filter(Boolean);
 
     ST.root.appendChild(el("div", "svc-hd svc-detail-hd", [
-      el("div", "svc-hd-left", [
-        el("div", "svc-detail-nav", [backLights, backAll]),
-        el("div", "svc-hd-title-row", leftTitle)
+      el("div", "svcd-top-grid", [
+        el("div", "svc-hd-left", [
+          el("div", "svc-detail-nav", [backLights, backAll, picker]),
+          el("div", "svc-hd-title-row", leftTitle)
+        ]),
+        el("div", "svc-hd-right", [
+          countPillsEl(svc.counts, boardStale),
+          el("div", "svc-ctrl-row", [shareBtn])
+        ])
       ]),
-      el("div", "svc-hd-right", [
-        countPillsEl(svc.counts, boardStale),
-        el("div", "svc-ctrl-row", [shareBtn])
-      ])
+      makePropHealthBar(svc.counts, boardStale, "svcd-hbar"),
+      el("div", "svcd-leg-row", legParts)
     ]));
 
     if (boardStale) {
       ST.root.appendChild(el("div", "svc-warn-box is-stale", [
-        el("strong", "", "NOT CURRENT · SolarWinds age " + ((d.feed && d.feed.mins) != null ? d.feed.mins + "m" : "—")),
+        el("strong", "", "NOT CURRENT \u00b7 SolarWinds age " + ((d.feed && d.feed.mins) != null ? d.feed.mins + "m" : "\u2014")),
         el("span", "", " " + ((d.feed && d.feed.why) || "Collector data is stale; green status suppressed until refreshed."))
       ]));
     }
     ST.root.appendChild(ST.fbBar);
 
-    ST.root.appendChild(el("div", "svc-row", [
-      el("div", "svc-row-hd", [el("strong", "", "Servers (" + nodes.length + ")"), el("span", "svc-sub-meta", "Click a tile for details")]),
-      el("div", "svc-row-body", [renderTilesContainer(nodes, ST.shape, boardStale)])
+    // Filter bar
+    var fButtons = [
+      ["all", "All (" + nodes.length + ")"],
+      ["issues", "Issues & Stale"],
+      ["vm", "VMs (" + vmN + ")"],
+      ["srv", "Servers (" + srvN + ")"],
+      swN ? ["sw", "from SolarWinds group (" + swN + ")"] : null,
+      nameN ? ["name", "Name prefix (" + nameN + ")"] : null
+    ].filter(Boolean).map(function (f) {
+      var b = el("button", "svc-seg-btn" + (ST.detailFilter === f[0] ? " is-on" : ""), f[1]);
+      b.type = "button";
+      b.setAttribute("aria-pressed", ST.detailFilter === f[0] ? "true" : "false");
+      b.addEventListener("click", function () { ST.detailFilter = f[0]; renderBoard(); });
+      return b;
+    });
+    var qIn = el("input", "svcd-search");
+    qIn.type = "search";
+    qIn.placeholder = "Filter host, IP, site\u2026";
+    qIn.value = ST.detailQuery;
+    qIn.setAttribute("aria-label", "Filter service nodes");
+    qIn.addEventListener("input", function () { ST.detailQuery = qIn.value; renderBoard(); });
+
+    ST.root.appendChild(el("div", "svcd-filter-bar", [
+      el("div", "svc-seg", fButtons),
+      qIn
     ]));
 
-    var rows = nodes.map(function (n) {
-      var est = nodeEffStatus(n, boardStale);
-      var dur = fmtDur(n.mins_ago);
-      var tr = el("tr", "svc-dt-row st-" + est, [
-        el("td", "", [el("span", "svc-pill st-" + est, statusLabel(est, boardStale).toUpperCase())]),
-        el("td", "svc-dt-name", n.name || ""),
-        el("td", "", n.site || "??"),
-        el("td", "svc-dt-mono", n.ip || "—"),
-        el("td", "svc-dt-mono", (n.rt != null ? n.rt + " ms" : "—") + (n.loss != null ? " · " + n.loss + "%" : "")),
-        el("td", "", (n.why || "—") + (dur ? " (" + dur + ")" : ""))
+    // Site jump strip (ordered strictly by d.site_order)
+    var sitePills = [];
+    var allSitePill = el("button", "svcd-site-pill" + (!ST.focusSite ? " is-on" : ""), "All sites (" + orderedSites.length + ")");
+    allSitePill.type = "button";
+    allSitePill.addEventListener("click", function () { ST.focusSite = ""; renderBoard(); });
+    sitePills.push(allSitePill);
+    orderedSites.forEach(function (sc) {
+      var sn = bySite[sc];
+      var cSite = summarizeNodes(sn, boardStale);
+      var stCls = cSite.down ? "st-down" : cSite.warn ? "st-warn" : (boardStale || cSite.stale) ? "st-stale" : cSite.up ? "st-up" : "st-unmgd";
+      var label = sc + " (" + (cSite.down ? cSite.down + "D/" : "") + cSite.total + ")";
+      var sp = el("button", "svcd-site-pill " + stCls + (ST.focusSite === sc ? " is-on" : ""), [
+        el("span", "svcd-site-dot " + stCls),
+        el("span", "svcd-site-code", sc),
+        el("span", "svcd-site-cnt", String(cSite.down ? (cSite.down + "\u2715/" + cSite.total) : cSite.total))
       ]);
-      tr.addEventListener("click", function () { openNodeModal(n, tr); });
-      return tr;
+      sp.type = "button";
+      sp.setAttribute("data-site-pill", sc);
+      sp.title = label;
+      sp.addEventListener("click", function () {
+        ST.focusSite = ST.focusSite === sc ? "" : sc;
+        renderBoard();
+      });
+      sitePills.push(sp);
     });
-    var tbl = el("table", "svc-dt-tbl", [
-      el("thead", "", [el("tr", "", [
-        el("th", "", "State"), el("th", "", "Server"), el("th", "", "Site"),
-        el("th", "", "IP"), el("th", "", "RTT / Loss"), el("th", "", "Detail")
-      ])]),
-      el("tbody", "", rows.length ? rows : [el("tr", "", [el("td", "svc-empty-row", "No servers in this service.")])])
-    ]);
-    ST.root.appendChild(el("div", "svc-row svc-dt-wrap", [tbl]));
+    ST.root.appendChild(el("div", "svcd-sites", sitePills));
+
+    // Per-site Neon D panes
+    var q = (ST.detailQuery || "").trim().toLowerCase();
+    var matchNode = function (n) {
+      var est = nodeEffStatus(n, boardStale);
+      if (ST.detailFilter === "issues" && est !== "down" && est !== "warn" && est !== "stale") return false;
+      if (ST.detailFilter === "vm" && !n.is_vm) return false;
+      if (ST.detailFilter === "srv" && (n.is_vm || n.is_infra)) return false;
+      if (ST.detailFilter === "sw" && n.source_kind !== "sw_group") return false;
+      if (ST.detailFilter === "name" && n.source_kind !== "name") return false;
+      if (q && ((n.name || "") + " " + (n.ip || "") + " " + (n.site || "") + " " + (n.host || "") + " " + (n.model || "")).toLowerCase().indexOf(q) < 0) return false;
+      return true;
+    };
+
+    var panes = el("div", "svcd-panes");
+    var visibleSites = ST.focusSite ? orderedSites.filter(function (sc) { return sc === ST.focusSite; }) : orderedSites;
+    var renderedAny = false;
+    visibleSites.forEach(function (sc) {
+      var sNodes = (bySite[sc] || []).filter(matchNode);
+      if (!sNodes.length) return;
+      renderedAny = true;
+      var scCounts = summarizeNodes(sNodes, boardStale);
+      var paneSt = scCounts.down ? "st-down" : scCounts.warn ? "st-warn" : (boardStale || scCounts.stale) ? "st-stale" : scCounts.up ? "st-up" : "st-unmgd";
+      var rows = sNodes.map(function (n) {
+        var est = nodeEffStatus(n, boardStale);
+        var dur = fmtDur(n.mins_ago);
+        var kindPill = n.is_vm
+          ? el("span", "svcd-kind is-vm", "VM")
+          : (n.is_infra ? el("span", "svcd-kind is-infra", "INFRA") : el("span", "svcd-kind is-srv", "SRV"));
+        var srcBadge = n.source_kind === "sw_group"
+          ? el("span", "svcd-src-tag is-sw", "from SolarWinds group")
+          : (n.source_kind === "unassigned" ? el("span", "svcd-src-tag is-un", "Unassigned") : null);
+        var hostTxt = n.host ? ("ESXi: " + n.host) : (n.model || "\u2014");
+        var tr = el("tr", "svc-dt-row st-" + est, [
+          el("td", "", [el("span", "svc-pill st-" + est, statusLabel(est, boardStale).toUpperCase())]),
+          el("td", "svc-dt-name", [
+            el("span", "svcd-node-nm", n.name || ""),
+            kindPill,
+            srcBadge
+          ]),
+          el("td", "svc-dt-mono svcd-col-hide-sm", hostTxt),
+          el("td", "svc-dt-mono", n.ip || "\u2014"),
+          el("td", "svc-dt-mono svcd-col-hide-sm", (n.rt != null ? n.rt + " ms" : "\u2014") + (n.loss != null ? " \u00b7 " + n.loss + "%" : "")),
+          el("td", "", (n.why || "\u2014") + (dur ? " (" + dur + ")" : ""))
+        ]);
+        tr.addEventListener("click", function () { openNodeModal(n, tr); });
+        return tr;
+      });
+      var tbl = el("table", "svc-dt-tbl", [
+        el("thead", "", [el("tr", "", [
+          el("th", "", "State"), el("th", "", "Workload"),
+          el("th", "svcd-col-hide-sm", "Host / Platform"), el("th", "", "IP"),
+          el("th", "svcd-col-hide-sm", "RTT / Loss"), el("th", "", "Detail")
+        ])]),
+        el("tbody", "", rows)
+      ]);
+      panes.appendChild(el("section", "svcd-pane " + paneSt, [
+        el("div", "svcd-pane-hd", [
+          el("div", "svcd-pane-tl", [
+            el("span", "svcd-pane-code", sc),
+            countPillsEl(scCounts, boardStale)
+          ]),
+          makePropHealthBar(scCounts, boardStale, "svcd-shbar")
+        ]),
+        el("div", "svc-dt-wrap", [tbl])
+      ]));
+    });
+    if (!renderedAny) {
+      panes.appendChild(el("div", "svc-empty-row", "No servers match the active filter."));
+    }
+    ST.root.appendChild(panes);
   }
 
   function renderBoard() {
@@ -984,7 +1184,7 @@
       });
   }
 
-  function render(api, stage, focusSvc) {
+  function render(api, stage, focusSvc, focusSite) {
     ST.destroyed = false;
     ST.api = api || {};
     ST.stage = stage;
@@ -993,6 +1193,11 @@
       ST.focusService = String(focusSvc || "");
     } else if (api && api.qs && typeof api.qs.get === "function" && api.qs.get("service")) {
       ST.focusService = String(api.qs.get("service"));
+    }
+    if (focusSite !== undefined) {
+      ST.focusSite = String(focusSite || "");
+    } else if (api && api.qs && typeof api.qs.get === "function" && api.qs.get("site")) {
+      ST.focusSite = String(api.qs.get("site"));
     }
     clear(stage);
 

@@ -15,7 +15,7 @@
   var S = {
     data: null, etag: "", failMsg: "", loading: false,
     view: "split", filter: "all", query: "", region: "all",
-    cluster: true, wan: true, dimOk: false, board: false,
+    cluster: false, wan: true, dimOk: false, board: false,
     tour: false, tourIdx: 0, tourTick: 0,
     zoom: 1.0, cx: 0.0, cy: 0.36, // Mercator normalized [0..1] x [0..1], cx in [-180..180] lon, cy in [0..1]
     selected: null, drawer: null, clusterPop: null,
@@ -173,47 +173,71 @@
     }
   }
 
-  // Distinct status pin marker (color + shape + icon)
-  function pinGroup(site, x, y) {
-    var note = site.node_note || (site.up + " of " + site.nodes + " nodes up");
-    var g = sv("g", {class: "sm-pin" + (S.dimOk && site.status === "ok" ? " dim" : ""), tabindex: "0", role: "button",
-      "aria-label": site.name + " " + statusWord(site.status) + ", " + note});
-    if (site.node_note) g.appendChild(sv("title", {}, [site.node_note]));
-    if (site.status === "crit") {
-      g.appendChild(sv("circle", {cx: x, cy: y, r: 10, fill: "none", stroke: "var(--critical)", "stroke-width": 2, class: "sm-pulse"}));
-      // Octagon for critical
-      var r = 8.5, pts = [];
-      for (var i = 0; i < 8; i++) {
-        var a = (i * 45 + 22.5) * Math.PI / 180;
-        pts.push((x + r * Math.cos(a)).toFixed(1) + "," + (y + r * Math.sin(a)).toFixed(1));
+  function orderSiteObjects(list, siteOrder) {
+    var order = Array.isArray(siteOrder) && siteOrder.length ? siteOrder.map(function (x) { return String(x || "").toLowerCase(); }) : ["de02", "it03", "dj", "us"];
+    var keyOf = function (s) {
+      var low = String((s && (s.id || s.name)) || "").trim().toLowerCase();
+      if (!low || low === "??") return [2, 0, "??"];
+      for (var i = 0; i < order.length; i++) {
+        if (low === order[i] || low.indexOf(order[i]) === 0) return [0, i, low];
       }
-      g.appendChild(sv("polygon", {points: pts.join(" "), fill: "var(--critical)", stroke: "var(--card-solid,var(--card))", "stroke-width": 1.6}));
-      g.appendChild(sv("text", {x: x, y: y + 0.5, fill: "#ffffff", "font-size": 10, "font-weight": 800, "text-anchor": "middle", "dominant-baseline": "central"}, ["!"]));
-    } else if (site.status === "warn") {
-      // Diamond for warning
-      var d = 8.5;
-      g.appendChild(sv("polygon", {points: x + "," + (y - d) + " " + (x + d) + "," + y + " " + x + "," + (y + d) + " " + (x - d) + "," + y,
-        fill: "var(--warning)", stroke: "var(--card-solid,var(--card))", "stroke-width": 1.5}));
-    } else if (site.status === "stale") {
-      // Dashed hollow circle for stale / not current (never green!)
-      g.appendChild(sv("circle", {cx: x, cy: y, r: 7.5, fill: "var(--card-solid,var(--card))", stroke: "var(--unknown)", "stroke-width": 2, "stroke-dasharray": "3 2"}));
-      g.appendChild(sv("text", {x: x, y: y + 0.5, fill: "var(--unknown)", "font-size": 9.5, "font-weight": 700, "text-anchor": "middle", "dominant-baseline": "central"}, ["?"]));
+      return [1, 0, low];
+    };
+    return (list || []).slice().sort(function (a, b) {
+      var ka = keyOf(a), kb = keyOf(b);
+      if (ka[0] !== kb[0]) return ka[0] - kb[0];
+      if (ka[1] !== kb[1]) return ka[1] - kb[1];
+      return ka[2].localeCompare(kb[2]);
+    });
+  }
+
+  // Distinct Neon F callout box + anchor pin (color + shape + glyph + dashed grey for stale/unknown/0-node)
+  function pinGroup(site, x, y, boxRect) {
+    var note = site.node_note || (site.up + " of " + site.nodes + " nodes up");
+    var isStaleOrEmpty = site.status === "stale" || !site.nodes;
+    var effSt = isStaleOrEmpty && site.status !== "crit" && site.status !== "warn" ? "stale" : site.status;
+    var g = sv("g", {class: "sm-pin sm-callout st-" + effSt + (S.dimOk && effSt === "ok" ? " dim" : "") + (S.selected === site.id ? " is-sel" : ""),
+      tabindex: "0", role: "button",
+      "aria-label": site.name + " " + statusWord(effSt) + ", " + note});
+    g.appendChild(sv("title", {}, [site.name.toUpperCase() + " \u00b7 " + note]));
+
+    if (boxRect) {
+      var bx = boxRect.l, by = boxRect.t, bw = boxRect.r - boxRect.l, bh = boxRect.b - boxRect.t;
+      var cxEdge = Math.max(bx, Math.min(bx + bw, x));
+      var cyEdge = Math.max(by, Math.min(by + bh, y));
+      g.appendChild(sv("line", {x1: x.toFixed(1), y1: y.toFixed(1), x2: cxEdge.toFixed(1), y2: cyEdge.toFixed(1), class: "sm-leader st-" + effSt}));
+      var rectAttrs = {x: bx.toFixed(1), y: by.toFixed(1), width: bw.toFixed(1), height: bh.toFixed(1), rx: 5, class: "sm-callout-box st-" + effSt};
+      if (isStaleOrEmpty && effSt === "stale") rectAttrs["stroke-dasharray"] = "3 2";
+      g.appendChild(sv("rect", rectAttrs));
+      var codeTxt = String(site.name || site.id || "").toUpperCase().slice(0, 6);
+      var statGlyph = effSt === "crit" ? ("\u2715" + (site.down || "!")) : effSt === "warn" ? ("\u25b2" + (site.warn || "!")) : effSt === "ok" ? "\u2713" : "?";
+      g.appendChild(sv("text", {x: (bx + 7).toFixed(1), y: (by + bh / 2 + 0.5).toFixed(1), class: "sm-callout-code"}, [codeTxt]));
+      g.appendChild(sv("text", {x: (bx + bw - 7).toFixed(1), y: (by + bh / 2 + 0.5).toFixed(1), class: "sm-callout-st st-" + effSt}, [statGlyph]));
+    }
+
+    if (effSt === "crit") {
+      g.appendChild(sv("circle", {cx: x, cy: y, r: 9, fill: "none", stroke: "var(--critical)", "stroke-width": 1.8, class: "sm-pulse"}));
+      g.appendChild(sv("circle", {cx: x, cy: y, r: 5.5, fill: "var(--critical)", stroke: "var(--card-solid,var(--card))", "stroke-width": 1.5}));
+    } else if (effSt === "warn") {
+      g.appendChild(sv("circle", {cx: x, cy: y, r: 5.2, fill: "var(--warning)", stroke: "var(--card-solid,var(--card))", "stroke-width": 1.5}));
+    } else if (effSt === "stale") {
+      g.appendChild(sv("circle", {cx: x, cy: y, r: 5, fill: "var(--card-solid,var(--card))", stroke: "var(--unknown)", "stroke-width": 1.8, "stroke-dasharray": "2.5 2"}));
     } else {
-      g.appendChild(sv("circle", {cx: x, cy: y, r: 6.5, fill: "var(--ok)", stroke: "var(--card-solid,var(--card))", "stroke-width": 1.5}));
+      g.appendChild(sv("circle", {cx: x, cy: y, r: 4.8, fill: "var(--ok)", stroke: "var(--card-solid,var(--card))", "stroke-width": 1.5}));
     }
     if (S.selected === site.id) {
-      g.appendChild(sv("circle", {cx: x, cy: y, r: 12.5, fill: "none", stroke: "var(--accent)", "stroke-width": 2}));
+      g.appendChild(sv("circle", {cx: x, cy: y, r: 10.5, fill: "none", stroke: "var(--accent)", "stroke-width": 2}));
     }
     g.addEventListener("click", function (ev) { ev.stopPropagation(); S.selected = site.id; S.drawer = {kind: "site", item: site}; S.clusterPop = null; S.tour = false; render(); });
     g.addEventListener("keydown", function (ev) { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); S.selected = site.id; S.drawer = {kind: "site", item: site}; render(); } });
     return g;
   }
 
-  // Spatial clustering (44px merge radius)
+  // Spatial clustering (22px merge radius so callouts fan out cleanly without losing coincidental sites)
   function buildClusters(placed) {
     var items = placed.map(function (s) { var p = toScreen(s.lat, s.lon); return {site: s, x: p[0], y: p[1]}; });
     if (!S.cluster) return items.map(function (it) { return {x: it.x, y: it.y, items: [it.site]}; });
-    var R2 = 44 * 44;
+    var R2 = 22 * 22;
     var clusters = [];
     items.forEach(function (it) {
       var hit = null;
@@ -320,25 +344,36 @@
       });
     }
 
-    // 4. Site pins & clusters + collision-avoiding labels
+    // 4. Neon F Site Callouts & Clusters with collision-avoiding placement
     var placed = sites.filter(function (s) { return s.placed && s.lat !== null && s.lon !== null; });
     var clusters = buildClusters(placed);
     var placedBoxes = [];
+    var cw = 76, ch = 22;
+    var offsets = [
+      [14, -26], [14, 8], [-90, -26], [-90, 8],
+      [14, -50], [-90, -50], [14, 32], [-90, 32],
+      [42, -26], [-118, -26]
+    ];
     clusters.forEach(function (cl) {
       if (cl.items.length > 1) {
         svg.appendChild(clusterGroup(cl));
       } else {
         var s = cl.items[0];
-        svg.appendChild(pinGroup(s, cl.x, cl.y));
-        // Collision-avoiding label
-        var lw = Math.min(120, s.name.length * 6.5 + 10), lh = 14;
-        var lx = cl.x + 11, ly = cl.y + 4;
-        var box = {l: lx, r: lx + lw, t: ly - lh, b: ly};
-        var clash = placedBoxes.some(function (b) { return box.l < b.r && b.l < box.r && box.t < b.b && b.t < box.b; });
-        if (!clash || s.status === "crit" || S.selected === s.id) {
-          placedBoxes.push(box);
-          svg.appendChild(sv("text", {x: lx.toFixed(1), y: ly.toFixed(1), class: "sm-lbl"}, [s.name]));
+        var chosen = null;
+        for (var oi = 0; oi < offsets.length; oi++) {
+          var bx = Math.max(6, Math.min(MAP_W - cw - 6, cl.x + offsets[oi][0]));
+          var by = Math.max(6, Math.min(MAP_H - ch - 6, cl.y + offsets[oi][1]));
+          var cand = {l: bx, r: bx + cw, t: by, b: by + ch};
+          var clash = placedBoxes.some(function (b) { return cand.l < b.r + 3 && b.l < cand.r + 3 && cand.t < b.b + 3 && b.t < cand.b + 3; });
+          if (!clash) { chosen = cand; break; }
         }
+        if (!chosen) {
+          var fx = Math.max(6, Math.min(MAP_W - cw - 6, cl.x + 12));
+          var fy = Math.max(6, Math.min(MAP_H - ch - 6, cl.y - 24));
+          chosen = {l: fx, r: fx + cw, t: fy, b: fy + ch};
+        }
+        placedBoxes.push(chosen);
+        svg.appendChild(pinGroup(s, cl.x, cl.y, chosen));
       }
     });
 
@@ -780,6 +815,68 @@
       stage.appendChild(side);
     }
     ROOT.appendChild(stage);
+
+    if (S.view !== "list") {
+      var allSites = orderSiteObjects(doc.all_sites && doc.all_sites.length ? doc.all_sites : doc.sites, doc.site_order);
+      if (allSites.length) {
+        var gridCards = allSites.map(function (st) {
+          var tot = Math.max(1, st.nodes || 0);
+          var hb = h("div", "sm-hbar", null, {"aria-hidden": "true"});
+          [["crit", st.down || 0], ["warn", st.warn || 0], ["stale", st.stale || 0], ["ok", st.up || 0], ["off", st.unmanaged || 0]].forEach(function (seg) {
+            if (!seg[1] || !st.nodes) return;
+            var sp = h("span", "sm-hseg " + seg[0]);
+            if (sp.style) sp.style.width = ((seg[1] / tot) * 100).toFixed(2) + "%";
+            hb.appendChild(sp);
+          });
+          var card = h("button", "sm-all-site " + (st.status || "stale") + (S.selected === st.id ? " sel" : ""), [
+            h("div", "sm-all-top", [
+              h("span", "sm-all-code", [String(st.name || st.id || "").toUpperCase()]),
+              h("span", "sm-badge " + (st.status || "stale"), [statusWord(st.status || "stale")])
+            ]),
+            hb,
+            h("div", "sm-all-meta", [
+              st.nodes ? ((st.up || 0) + "/" + st.nodes + " up" + (st.down ? (" \u00b7 " + st.down + " down") : st.warn ? (" \u00b7 " + st.warn + " warn") : "")) : "0 monitored nodes",
+              !st.placed ? " \u00b7 no map pin" : ""
+            ])
+          ], {type: "button", "data-site-card": st.id});
+          card.addEventListener("click", function () {
+            S.selected = st.id;
+            S.drawer = {kind: "site", item: st};
+            if (st.placed && st.lat !== null && st.lon !== null) {
+              S.cx = st.lon; S.cy = latToY(st.lat); S.zoom = Math.max(S.zoom, 4);
+            }
+            render();
+          });
+          return card;
+        });
+        ROOT.appendChild(h("section", "sm-all-card", [
+          h("div", "sm-sec-hd", [
+            h("h2", "", ["All Sites (" + allSites.length + ")"]),
+            h("span", "sm-sec-sub", ["Ordered by portal_wall_site_order \u00b7 Grey = stale, unknown, or 0 nodes"])
+          ]),
+          h("div", "sm-all-grid", gridCards)
+        ], {"aria-label": "All sites summary grid"}));
+      }
+
+      var wanLinks = Array.isArray(doc.links) ? doc.links : [];
+      var wanBody = wanLinks.length ? h("div", "sm-wan-grid", wanLinks.map(function (lk) {
+        var card = h("button", "sm-wan-item " + (lk.status || "stale"), [
+          h("div", "sm-wan-pair", [String(lk.a || "").toUpperCase() + " \u2194 " + String(lk.b || "").toUpperCase()]),
+          h("span", "sm-badge " + (lk.status || "stale"), [statusWord(lk.status || "stale")]),
+          h("div", "sm-wan-why", [lk.why || "Operational"])
+        ], {type: "button"});
+        card.addEventListener("click", function () { S.drawer = {kind: "link", item: lk}; render(); });
+        return card;
+      })) : h("p", "sm-sec-sub", ["No WAN links configured (set portal_site_map_links in group_vars/all.yml)."]);
+      ROOT.appendChild(h("section", "sm-wan-card", [
+        h("div", "sm-sec-hd", [
+          h("h2", "", ["WAN Pair Matrix (" + wanLinks.length + ")"]),
+          h("span", "sm-sec-sub", ["Configured links from portal_site_map_links only"])
+        ]),
+        wanBody
+      ], {"aria-label": "WAN pair matrix"}));
+    }
+
     renderDrawer();
   }
 

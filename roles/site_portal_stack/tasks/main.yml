@@ -504,6 +504,8 @@
       - (portal_wall_site_from | default('group:loc_*', true) | string | trim) is match('^(group:.+|property:[A-Za-z_][A-Za-z0-9_]{0,63})$')
       - portal_wall_service_priority is mapping
       - portal_wall_service_priority.values() | map('string') | map('trim') | reject('in', ['1', '2', '3']) | list | length == 0
+      - portal_wall_service_names is mapping
+      - portal_wall_site_order is sequence and portal_wall_site_order is not string and portal_wall_site_order is not mapping
       - (portal_wall_tile_shape | default('square') | string | lower | trim) in ['square', 'hex']
     fail_msg: >-
       The wall's settings (docs/SITE_PORTAL.md, "The ops-center wall"): portal_wall_title 1 to 40 characters; portal_wall_seconds 30 to 3600;
@@ -1352,6 +1354,8 @@
         service_from: "{{ portal_wall_service_from | default('group:svc_*', true) | string | trim }}"
         site_from: "{{ portal_wall_site_from | default('group:loc_*', true) | string | trim }}"
         service_priority: "{{ portal_wall_service_priority | default({}, true) }}"
+        service_names: "{{ portal_wall_service_names | default({}, true) }}"
+        site_order: "{{ portal_wall_site_order | default(['de02', 'it03', 'dj', 'us'], true) }}"
         tile_shape: "{{ portal_wall_tile_shape | default('square', true) | string | lower | trim }}"
         site_places: "{{ portal_wall_site_places | default({}, true) }}"
         netmap_sites: "{{ netmap_sites | default({}, true) }}"     # 1.131.0: the Map's places when portal_wall_site_places has none
@@ -1383,6 +1387,7 @@
         sustained_minutes: "{{ portal_wall_sustained_minutes | int }}"
         down_polls: "{{ portal_wall_down_polls | int }}"
         poll_stale_minutes: "{{ portal_wall_monitor_poll_stale_minutes | int }}"
+        site_order: "{{ portal_wall_site_order | default(['de02', 'it03', 'dj', 'us'], true) }}"
         max_nodes: "{{ netmap_max_nodes | default(5000) | int }}"
         page: "{{ netmap_page_size | default(1000) | int }}"
       # the NetApp page (its runs from the report database; the tab only once there is one)

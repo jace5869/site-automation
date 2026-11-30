@@ -18,10 +18,127 @@ import tempfile
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-if HERE not in sys.path:
-    sys.path.insert(0, HERE)
+ROOT = os.path.dirname(HERE)
+FILES = os.path.join(ROOT, "roles", "site_portal_stack", "files")
+UTILS = os.path.join(ROOT, "plugins", "module_utils")
+for _p in (HERE, FILES, UTILS):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
 import render_field_148 as harness  # noqa: E402
+import wall_fleet  # noqa: E402
+import wall_model  # noqa: E402
+
+
+class ServiceSiteRuleTests(unittest.TestCase):
+    """Unit tests for 1.148.0 service-name, site-order, VM/infra, and stale/down precedence rules."""
+
+    def test_new_names_resolve_service_type_and_site(self):
+        r1 = wall_model.resolve_node_service_site("ntde02ansbcmv01.example.test")
+        self.assertEqual(r1["site"], "de02")
+        self.assertEqual(r1["service_part"], "ansb")
+        self.assertEqual(r1["type_part"], "cmv")
+        self.assertEqual(r1["services"][0]["name"], "Ansible")
+        self.assertEqual(r1["services"][0]["source_kind"], "name")
+
+        r2 = wall_model.resolve_node_service_site("npms01dbsedbv01")
+        self.assertEqual(r2["site"], "ms01")
+        self.assertEqual(r2["service_part"], "dbse")
+        self.assertEqual(r2["type_part"], "dbv")
+        self.assertEqual(r2["services"][0]["name"], "Database")
+
+    def test_longest_key_match_and_unassigned(self):
+        custom = {"ac": {"name": "AC Short", "pri": 3}, "acas": {"name": "ACAS", "pri": 1}}
+        r_hit = wall_model.resolve_node_service_site("ntde02acascmv01", service_names=custom)
+        self.assertEqual(r_hit["services"][0]["name"], "ACAS")
+        self.assertEqual(r_hit["services"][0]["pri"], 1)
+
+        r_miss = wall_model.resolve_node_service_site("ntde02foobcmv01")
+        self.assertEqual(r_miss["services"][0]["name"], "Unassigned (foob)")
+        self.assertEqual(r_miss["services"][0]["source_kind"], "unassigned")
+
+    def test_old_a_name_uses_sw_group_with_tag(self):
+        r = wall_model.resolve_node_service_site("nade02cmv07", groups=("svc_Directory", "loc_Ignore"))
+        self.assertEqual(r["site"], "de02")
+        self.assertEqual(r["naming"], "old")
+        self.assertEqual(r["services"][0]["name"], "Directory")
+        self.assertEqual(r["services"][0]["source_kind"], "sw_group")
+        self.assertEqual(r["services"][0]["source_tag"], "from SolarWinds group")
+
+    def test_order_sites_prefixes_then_az(self):
+        got = wall_model.order_sites(
+            ["us02", "de02", "it03", "dj01", "zz01", "aa01"],
+            ["de02", "it03", "dj", "us"],
+        )
+        self.assertEqual(got, ["de02", "it03", "dj01", "us02", "aa01", "zz01"])
+
+    def test_esxi_vcenter_photon_never_vms_and_down_stale_rules(self):
+        import datetime as _dt
+        now = 1_800_000_000
+        at_curr = now - 10
+        at_stale = now - 7200
+        sync_curr = _dt.datetime.fromtimestamp(at_curr, _dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        sync_old = _dt.datetime.fromtimestamp(at_stale, _dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        snap = {
+            "state": "ok",
+            "at": at_curr,
+            "groups_at": at_curr,
+            "nodes": [
+                {"NodeID": 1, "Caption": "npde02esxi01", "DNS": "npde02esxi01.example.test", "IPAddress": "192.0.2.1", "Status": 1, "ResponseTime": 1, "PercentLoss": 0, "UnManaged": False, "StatusDescription": "Node status is Up.", "Vendor": "VMware", "MachineType": "VMware ESXi 8", "LastSync": sync_curr},
+                {"NodeID": 2, "Caption": "npde02vcenter01", "DNS": "npde02vcenter01.example.test", "IPAddress": "192.0.2.2", "Status": 1, "ResponseTime": 1, "PercentLoss": 0, "UnManaged": False, "StatusDescription": "Node status is Up.", "Vendor": "VMware", "MachineType": "VMware Photon OS", "LastSync": sync_curr},
+                {"NodeID": 3, "Caption": "npde02acascmv01", "DNS": "npde02acascmv01.example.test", "IPAddress": "192.0.2.3", "Status": 2, "ResponseTime": -1, "PercentLoss": 100, "UnManaged": False, "StatusDescription": "Node status is Down.", "Vendor": "Linux", "MachineType": "Linux", "LastSync": sync_curr},
+                {"NodeID": 4, "Caption": "npde02acascmv02", "DNS": "npde02acascmv02.example.test", "IPAddress": "192.0.2.4", "Status": 1, "ResponseTime": 1, "PercentLoss": 0, "UnManaged": False, "StatusDescription": "Node status is Up.", "Vendor": "Linux", "MachineType": "Linux", "LastSync": sync_old},
+                {"NodeID": 5, "Caption": "npde02dbsecmv01", "DNS": "npde02dbsecmv01.example.test", "IPAddress": "192.0.2.5", "Status": 1, "ResponseTime": 2, "PercentLoss": 0, "UnManaged": False, "StatusDescription": "Node status is Up.", "Vendor": "Linux", "MachineType": "Linux", "LastSync": sync_old},
+            ],
+            "groups": {
+                "list": [(10, "svc_Infrastructure", 1)],
+                "members": {"1": [10], "2": [10]},
+            },
+        }
+        view = {
+            "sources": {
+                "vc1": {
+                    "kind": "vcenter",
+                    "name": "vcenter01",
+                    "state": "ok",
+                    "at": now - 10,
+                    "snap": {
+                        "hosts": [{"name": "npde02esxi01.example.test", "state": "connected"}],
+                        "vms": [
+                            {"name": "npde02esxi01", "guest": "npde02esxi01.example.test", "ip": ["192.0.2.1"], "host": "npde02esxi01.example.test", "power": "poweredOn"},
+                            {"name": "npde02vcenter01", "guest": "npde02vcenter01.example.test", "ip": ["192.0.2.2"], "host": "npde02esxi01.example.test", "power": "poweredOn"},
+                            {"name": "npde02acascmv01", "guest": "npde02acascmv01.example.test", "ip": ["192.0.2.3"], "host": "npde02esxi01.example.test", "power": "poweredOn"},
+                        ],
+                    },
+                }
+            },
+            "history": {},
+        }
+        fo, _ = wall_fleet.opts_of({"group_by": "groups"})
+        fleet = wall_fleet.model(snap, view, fo, now)
+        cl = wall_model.classify_fleet_nodes(fleet, {}, now)
+        by_name = {n["name"]: n for n in cl["nodes"]}
+        self.assertFalse(by_name["npde02esxi01"]["is_vm"])
+        self.assertFalse(by_name["npde02vcenter01"]["is_vm"])
+        self.assertTrue(by_name["npde02esxi01"]["is_infra"])
+        self.assertTrue(by_name["npde02vcenter01"]["is_infra"])
+        self.assertTrue(by_name["npde02acascmv01"]["is_vm"])
+        # Confirmed down wins over stale/up; stale poll is never green ("up")
+        lights = wall_model.build_lights_grid({}, fleet, {}, {}, now)
+        acas_row = next(r for r in lights["services"] if r["name"] == "ACAS")
+        self.assertEqual(acas_row["cells"]["de02"]["status"], "down")
+        self.assertEqual(acas_row["cells"]["de02"]["counts"]["down"], 1)
+        db_row = next(r for r in lights["services"] if r["name"] == "Database")
+        self.assertEqual(db_row["cells"]["de02"]["status"], "stale")
+        self.assertNotEqual(db_row["cells"]["de02"]["status"], "up")
+        # Stale/truncated feed is never green ("up")
+        snap_stale = dict(snap, at=at_stale, groups_at=at_stale)
+        fleet_stale = wall_fleet.model(snap_stale, view, fo, now)
+        lights_stale = wall_model.build_lights_grid({}, fleet_stale, {}, {}, now)
+        self.assertTrue(lights_stale["feed"]["stale"])
+        db_stale = next(r for r in lights_stale["services"] if r["name"] == "Database")
+        self.assertNotEqual(db_stale["cells"]["de02"]["status"], "up")
+
 
 
 class Field148FixtureTests(unittest.TestCase):
@@ -115,6 +232,32 @@ class Field148AcceptanceGates(unittest.TestCase):
                         % (v["id"], c["w"], c["h"], c["theme"], c.get("counts"), c.get("ready"))
                     )
         self.assertEqual(bad, [], "View rendered zero rows despite fixture data:\n  " + "\n  ".join(bad))
+
+    def test_gate_services_resolve_per_rules(self):
+        s = self.report.get("service_summary") or {}
+        named_svcs = s.get("named_services") or []
+        named_nodes = int(s.get("named_nodes") or 0)
+        unassigned_nodes = int(s.get("unassigned_nodes") or 0)
+        sw_nodes = int(s.get("sw_group_nodes") or 0)
+        self.assertGreaterEqual(len(named_svcs), 5, "Too few named services: %r" % (named_svcs,))
+        self.assertGreater(named_nodes, unassigned_nodes * 4, "Too many Unassigned nodes (%d vs %d named)" % (unassigned_nodes, named_nodes))
+        self.assertGreater(sw_nodes, 0, "Expected old 'a' hostnames resolved from SolarWinds groups")
+
+    def test_gate_site_order_respected(self):
+        cfg_order = ((harness.load_fixture().get("portal_config") or {}).get("wall_opts") or {}).get("site_order") or ["xb02", "xm", "xa01", "xc"]
+        checked = 0
+        for v in self.report["views"]:
+            if v["id"] not in ("lights", "service_detail", "sitemap"):
+                continue
+            for c in v["combos"]:
+                if c["w"] != 1280:
+                    continue
+                dom_sites = c.get("site_order_dom") or []
+                self.assertTrue(dom_sites, "%s [%dx%d %s]: site_order_dom empty" % (v["id"], c["w"], c["h"], c["theme"]))
+                expected = wall_model.order_sites(dom_sites, cfg_order)
+                self.assertEqual(dom_sites, expected, "%s [%dx%d %s]: site order mismatch" % (v["id"], c["w"], c["h"], c["theme"]))
+                checked += 1
+        self.assertGreaterEqual(checked, 6)
 
 
 if __name__ == "__main__":

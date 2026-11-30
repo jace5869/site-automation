@@ -72,6 +72,13 @@ VIEWS = [
         "expect_data": True,
     },
     {
+        "id": "service_detail",
+        "label": "Service detail",
+        "path": "/portal/wall?view=services&service=database&freeze=1",
+        "wait_js": "!!(document.querySelector('.svc-detail-hd') && document.querySelector('.svc-dt-tbl'))",
+        "expect_data": True,
+    },
+    {
         "id": "cockpit",
         "label": "Cockpit",
         "path": "/portal/wall?view=cockpit&freeze=1",
@@ -405,6 +412,7 @@ def start_field_portal(fixture_dir=FIXTURE_DIR):
         "PORTAL_WALL_HEALTH": "1",
         "PORTAL_SITE_MAP": "1",
         "PORTAL_SITE_MAP_COORDS": json.dumps(pcfg.get("portal_site_map_coords") or {}),
+        "PORTAL_SITE_MAP_LINKS": pcfg.get("portal_site_map_links") or [],
         "PORTAL_OPERATIONS": "1",
         "PORTAL_NETAPP": "0",
         "PORTAL_AD": "0",
@@ -506,7 +514,8 @@ class CdpClient(object):
         ]
         if not browser.endswith("chrome-headless-shell"):
             args.insert(1, "--headless=new")
-        self.p = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        cdp_env = dict(os.environ, XDG_CONFIG_HOME=self.prof, XDG_CACHE_HOME=self.prof)
+        self.p = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, env=cdp_env)
         port_file, end, got = os.path.join(self.prof, "DevToolsActivePort"), time.time() + 30, ""
         while not got:
             if os.path.exists(port_file):
@@ -677,6 +686,7 @@ MEASURE_JS = r"""((viewId, vpW, infraNames) => {
 
   // 1. Per-view counts of drawn rows / tiles
   const counts = {};
+  const siteOrderDom = [];
   let primaryDrawn = 0;
   if (viewId === 'lights') {
     counts.matrix_rows = visCount('.lmx-table tbody tr');
@@ -685,7 +695,21 @@ MEASURE_JS = r"""((viewId, vpW, infraNames) => {
     counts.not_up_rows = visCount('.lmx-nu-row');
     counts.fallback_rows = visCount('.ancc-mx-row');
     primaryDrawn = counts.matrix_rows + counts.stacked_rows + counts.fallback_rows;
+    const hdCodes = Array.from(document.querySelectorAll('.lmx-table thead th .lmx-site-code')).filter(isVis);
+    if (hdCodes.length) {
+      for (const el of hdCodes) {
+        const t = (el.textContent || '').trim().toLowerCase();
+        if (t && !siteOrderDom.includes(t)) siteOrderDom.push(t);
+      }
+    } else {
+      for (const el of document.querySelectorAll('.lmx-st-row .lmx-site-pill')) {
+        if (!isVis(el)) continue;
+        const t = (el.textContent || '').trim().toLowerCase().split(/\s+/)[0];
+        if (t && !siteOrderDom.includes(t)) siteOrderDom.push(t);
+      }
+    }
   } else if (viewId === 'monitor') {
+    counts.swimlanes = visCount('.fl-dcard.fl-swim');
     counts.down_cards = visCount('.fl-dcard');
     counts.fold_rows = visCount('.fl-fold-row');
     counts.tiles = visCount('.fl-ntile');
@@ -694,6 +718,17 @@ MEASURE_JS = r"""((viewId, vpW, infraNames) => {
     counts.service_rows = visCount('.svc-row');
     counts.tiles = visCount('.svc-tile');
     primaryDrawn = counts.service_rows;
+  } else if (viewId === 'service_detail') {
+    counts.health_bars = visCount('.svcd-hbar, .svcd-shbar');
+    counts.site_pills = visCount('.svcd-site-pill');
+    counts.panes = visCount('.svcd-pane');
+    counts.rows = visCount('.svc-dt-row');
+    primaryDrawn = counts.panes + counts.rows;
+    for (const el of document.querySelectorAll('.svcd-pane-code')) {
+      if (!isVis(el)) continue;
+      const t = (el.textContent || '').trim().toLowerCase();
+      if (t && !siteOrderDom.includes(t)) siteOrderDom.push(t);
+    }
   } else if (viewId === 'cockpit') {
     counts.panels = visCount('.kmain .panel');
     counts.gauges = visCount('.kmain .gauge');
@@ -710,8 +745,16 @@ MEASURE_JS = r"""((viewId, vpW, infraNames) => {
     counts.site_items = visCount('.sm-item');
     counts.table_rows = visCount('.sm-tbl tbody tr');
     counts.map_pins = document.querySelectorAll('.sm-pin').length;
+    counts.callouts = document.querySelectorAll('.sm-callout').length;
+    counts.all_sites = visCount('.sm-all-site');
+    counts.wan_pairs = visCount('.sm-wan-item');
     counts.warnings = visCount('.sm-warn-list li');
-    primaryDrawn = counts.site_items + counts.table_rows;
+    primaryDrawn = counts.site_items + counts.all_sites + counts.table_rows;
+    for (const el of document.querySelectorAll('.sm-all-code')) {
+      if (!isVis(el)) continue;
+      const t = (el.textContent || '').trim().toLowerCase();
+      if (t && !siteOrderDom.includes(t)) siteOrderDom.push(t);
+    }
   } else if (viewId === 'vmware') {
     counts.cards = visCount('.av .card');
     counts.host_cells = visCount('.av .cell');
@@ -782,7 +825,7 @@ MEASURE_JS = r"""((viewId, vpW, infraNames) => {
     }
   }
 
-  // 4. Check DOM for ESXi / vCenter nodes drawn as VM tiles (Services view tile-glyph)
+  // 4. Check DOM for ESXi / vCenter nodes drawn as VM tiles across Services, Service Detail, and Ops Monitor
   const infraSet = new Set((infraNames || []).map(x => String(x).toLowerCase()));
   const infraShort = new Set((infraNames || []).map(x => String(x).toLowerCase().split('.')[0]));
   const domVmHits = [];
@@ -797,11 +840,32 @@ MEASURE_JS = r"""((viewId, vpW, infraNames) => {
         }
       }
     }
+  } else if (viewId === 'service_detail') {
+    for (const row of document.querySelectorAll('.svc-dt-row')) {
+      if (!row.querySelector('.svcd-kind.is-vm')) continue;
+      const nmEl = row.querySelector('.svcd-node-nm');
+      const lbl = ((nmEl ? nmEl.textContent : row.textContent) || '').trim().toLowerCase();
+      for (const sn of infraShort) {
+        if (sn && (lbl === sn || lbl.startsWith(sn + '.'))) {
+          domVmHits.push({view: 'service_detail', node: sn, label: lbl.slice(0, 80)});
+        }
+      }
+    }
+  } else if (viewId === 'monitor') {
+    for (const tile of document.querySelectorAll('.fl-ntile')) {
+      if (!tile.querySelector('.fl-nt-kind.is-vm')) continue;
+      const nmEl = tile.querySelector('.fl-nt-nm');
+      const lbl = ((nmEl ? nmEl.textContent : tile.textContent) || '').trim().toLowerCase();
+      for (const sn of infraShort) {
+        if (sn && lbl.includes(sn)) domVmHits.push({view: 'monitor', node: sn, label: lbl.slice(0, 80)});
+      }
+    }
   }
 
   return {
     counts,
     primary_drawn: primaryDrawn,
+    site_order_dom: siteOrderDom,
     doc_scroll_w: docScrollW,
     client_w: clientW,
     viewport_w: vpW,
@@ -859,8 +923,8 @@ def check_api_infra_as_vm(base_url, fx):
     for n in all_nodes:
         name = str(n.get("name") or "")
         short = name.lower().split(".")[0]
-        if short in infra_kind and n.get("vm"):
-            k = (short, n.get("vm"))
+        if short in infra_kind and (n.get("is_vm") or n.get("vm")):
+            k = (short, n.get("vm") or n.get("is_vm"))
             if k not in seen_svc:
                 seen_svc.add(k)
                 hits.append({
@@ -868,10 +932,21 @@ def check_api_infra_as_vm(base_url, fx):
                     "kind": infra_kind[short],
                     "name": name,
                     "vm": n.get("vm"),
+                    "is_vm": n.get("is_vm"),
                     "model": n.get("model") or "",
                 })
 
-    return hits, fleet, svcs
+    svc_list = svcs.get("services") or []
+    svc_summary = {
+        "service_count": len(svc_list),
+        "named_services": [s["name"] for s in svc_list if not str(s.get("name", "")).startswith("Unassigned (") and s.get("id") != "unknown"],
+        "unassigned_services": [s["name"] for s in svc_list if str(s.get("name", "")).startswith("Unassigned (")],
+        "named_nodes": sum(len(s.get("nodes") or []) for s in svc_list if not str(s.get("name", "")).startswith("Unassigned (") and s.get("id") != "unknown"),
+        "unassigned_nodes": sum(len(s.get("nodes") or []) for s in svc_list if str(s.get("name", "")).startswith("Unassigned (")),
+        "sw_group_nodes": sum(1 for n in all_nodes if n.get("source_kind") == "sw_group"),
+        "site_order": svcs.get("site_order") or [],
+    }
+    return hits, fleet, svcs, svc_summary
 
 
 def build_montage(shot_paths, labels, out_jpg):
@@ -910,6 +985,19 @@ def format_shape_txt(report):
     lines.append("ESXi/vCenter drawn or classified as VM (API): %d" % len(api_vm_hits))
     for h in api_vm_hits:
         lines.append("  - [%s] %s (%s): %s" % (h["api"], h["name"], h["kind"], json.dumps(h)))
+    svc_sum = report.get("service_summary") or {}
+    if svc_sum:
+        lines.append(
+            "Services resolved: named=%d (%d nodes) | unassigned=%d (%d nodes) | sw_group=%d nodes | site_order=%s"
+            % (
+                len(svc_sum.get("named_services") or []),
+                svc_sum.get("named_nodes") or 0,
+                len(svc_sum.get("unassigned_services") or []),
+                svc_sum.get("unassigned_nodes") or 0,
+                svc_sum.get("sw_group_nodes") or 0,
+                svc_sum.get("site_order") or [],
+            )
+        )
     lines.append("")
 
     for v in report["views"]:
@@ -939,7 +1027,7 @@ def format_shape_txt(report):
     return "\n".join(lines)
 
 
-def run_harness(out_dir=DEFAULT_OUT, fixture_dir=FIXTURE_DIR, make_shots=True):
+def run_harness(out_dir=DEFAULT_OUT, fixture_dir=FIXTURE_DIR, make_shots=True, shots_dir=None):
     browser = find_browser()
     if not browser:
         raise RuntimeError("No headless Chrome/Chromium found")
@@ -947,15 +1035,24 @@ def run_harness(out_dir=DEFAULT_OUT, fixture_dir=FIXTURE_DIR, make_shots=True):
     raw_dir = os.path.join(out_dir, "raw")
     if make_shots:
         os.makedirs(raw_dir, exist_ok=True)
+        if shots_dir:
+            os.makedirs(shots_dir, exist_ok=True)
 
     base_url, stop, fx = start_field_portal(fixture_dir)
     pcfg = fx["portal_config"]
     infra_names = list(pcfg.get("esxi_nodes") or []) + list(pcfg.get("vcenter_nodes") or []) + \
                   list(pcfg.get("esxi_dns") or []) + list(pcfg.get("vcenter_dns") or [])
 
+    shot_alias = {
+        "lights": "lights",
+        "monitor": "ops-monitor",
+        "service_detail": "service-detail",
+        "sitemap": "site-map",
+    }
+
     cdp = CdpClient(browser, 1280, 800)
     try:
-        api_vm_hits, _, _ = check_api_infra_as_vm(base_url, fx)
+        api_vm_hits, _, _, svc_summary = check_api_infra_as_vm(base_url, fx)
 
         # Prime origin so we can set localStorage cleanly
         cdp.go(base_url + "/portal/wall?view=lights&freeze=1")
@@ -986,7 +1083,7 @@ def run_harness(out_dir=DEFAULT_OUT, fixture_dir=FIXTURE_DIR, make_shots=True):
                 meas = cdp.js("(%s)(%s, %d, %s)" % (
                     MEASURE_JS, json.dumps(vid), w, json.dumps(infra_names)
                 )) or {
-                    "counts": {}, "primary_drawn": 0, "doc_scroll_w": 0, "client_w": w,
+                    "counts": {}, "primary_drawn": 0, "site_order_dom": [], "doc_scroll_w": 0, "client_w": w,
                     "viewport_w": w, "hscroll": False, "wider_elements": [],
                     "text_overflow_count": 0, "text_overflow_samples": [], "dom_infra_as_vm": [],
                 }
@@ -1002,6 +1099,9 @@ def run_harness(out_dir=DEFAULT_OUT, fixture_dir=FIXTURE_DIR, make_shots=True):
                     meas["screenshot"] = png_path
                     shot_paths.append(png_path)
                     shot_labels.append("%s · %dx%d · %s" % (view["label"], w, h, theme))
+                    if shots_dir and w == 1280 and vid in shot_alias:
+                        dst = os.path.join(shots_dir, "%s-1280-%s.png" % (shot_alias[vid], theme))
+                        shutil.copy2(png_path, dst)
 
                 combos_out.append(meas)
 
@@ -1024,6 +1124,7 @@ def run_harness(out_dir=DEFAULT_OUT, fixture_dir=FIXTURE_DIR, make_shots=True):
             "generated_at": _iso(time.time()),
             "out_dir": out_dir,
             "api_infra_as_vm": api_vm_hits,
+            "service_summary": svc_summary,
             "views": view_reports,
         }
 
@@ -1044,8 +1145,9 @@ def main():
     ap = argparse.ArgumentParser(description="Render real portal pages against the field_148 fixture.")
     ap.add_argument("--out", default=DEFAULT_OUT, help="Output directory for shots, montages, and SHAPE.txt")
     ap.add_argument("--no-shots", action="store_true", help="Skip PNG screenshots and JPEG montages")
+    ap.add_argument("--shots-dir", default="", help="Optional directory to save 1280x800 light+dark shots for the 4 core pages")
     args = ap.parse_args()
-    rep = run_harness(out_dir=args.out, make_shots=not args.no_shots)
+    rep = run_harness(out_dir=args.out, make_shots=not args.no_shots, shots_dir=args.shots_dir or None)
     print(format_shape_txt(rep))
 
 

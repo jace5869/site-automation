@@ -8204,6 +8204,90 @@ def make_handler(cfg, portal, static_dir, wall=None):
             if path == "/api/wall/fleet" and wall and getattr(wall, "fleet", None) is not None:
                 with wall.lock:
                     code, body = wall.fleet.answer(wall.collector)
+                    if code == 200 and wall_model is not None and isinstance(getattr(wall.fleet, "cached", None), dict):
+                        fm = wall.fleet.cached
+                        now_s = time.time()
+                        svc_opts = dict(getattr(cfg, "wall_opts", {}) or {})
+                        if "vm_exclude" not in svc_opts and isinstance(getattr(cfg, "wall_fleet_opts", None), dict):
+                            if "vm_exclude" in cfg.wall_fleet_opts:
+                                svc_opts["vm_exclude"] = cfg.wall_fleet_opts["vm_exclude"]
+                        svc_doc = wall_model.build_services_board(
+                            fm, svc_opts, now_s,
+                            enclave=getattr(cfg, "wall_enclave", ""),
+                            title=getattr(cfg, "wall_title", "ANCC"),
+                            zone=getattr(cfg, "tz_name", "") or "UTC",
+                        )
+                        view = wall.collector.view() if getattr(wall, "collector", None) is not None else None
+                        infra_by = {}
+                        for src in ((view or {}).get("sources") or {}).values():
+                            if not isinstance(src, dict) or src.get("kind") != "vcenter":
+                                continue
+                            snap = src.get("snap") or {}
+                            vc_name = src.get("name") or ""
+                            stale_vc = src.get("state") != "ok"
+                            for h in snap.get("hosts") or ():
+                                hname = str(h.get("name") or "").strip()
+                                if not hname:
+                                    continue
+                                sk = hname.split(".", 1)[0].lower()
+                                conn = h.get("conn")
+                                st = "stale" if stale_vc else ("crit" if conn and conn != "connected" else ("warn" if h.get("maint") else "up"))
+                                infra_by[sk] = {
+                                    "name": hname,
+                                    "site": wall_model.site_code_of(hname) or "??",
+                                    "kind": "esxi",
+                                    "status": st,
+                                    "ip": "",
+                                    "model": "ESXi Host",
+                                    "vc": vc_name,
+                                    "nvms": h.get("nvms") if isinstance(h.get("nvms"), int) else None,
+                                    "cpu": h.get("cpu"),
+                                    "mem": h.get("mem"),
+                                }
+                        models_tab = fm.get("models") or []
+                        for row in fm.get("nodes") or ():
+                            if not isinstance(row, (list, tuple)) or len(row) < 19 or "v" in str(row[12]):
+                                continue
+                            nname = str(row[1] or "").strip()
+                            mi = row[17] if isinstance(row[17], int) else -1
+                            mstr = models_tab[mi] if 0 <= mi < len(models_tab) else ""
+                            low = (nname + " " + mstr).lower()
+                            if not any(tok in low for tok in ("esxi", "esx", "vcenter", "vcsa", "photon", "vsphere")):
+                                continue
+                            sk = nname.split(".", 1)[0].lower()
+                            kind = "vcenter" if ("vcenter" in low or "vcsa" in low) else ("photon" if "photon" in low else "esxi")
+                            verd = str(row[18] or "unk")
+                            st = "crit" if verd == "down" else ("warn" if verd == "warn" else ("up" if verd == "up" else ("off" if verd == "off" else "stale")))
+                            cur = infra_by.get(sk)
+                            if cur:
+                                if not cur["ip"] and row[2]:
+                                    cur["ip"] = str(row[2])
+                                if mstr and cur["model"] == "ESXi Host":
+                                    cur["model"] = mstr
+                                if st == "crit":
+                                    cur["status"] = "crit"
+                            else:
+                                infra_by[sk] = {
+                                    "name": nname,
+                                    "site": wall_model.site_code_of(nname) or "??",
+                                    "kind": kind,
+                                    "status": st,
+                                    "ip": str(row[2] or ""),
+                                    "model": mstr or kind.upper(),
+                                    "vc": "",
+                                    "nvms": None,
+                                    "cpu": None,
+                                    "mem": None,
+                                }
+                        rk_i = {"crit": 0, "warn": 1, "stale": 2, "up": 3, "off": 4}
+                        infra_list = sorted(infra_by.values(), key=lambda x: (rk_i.get(x["status"], 9), 0 if x["kind"] == "vcenter" else 1, x["name"].casefold()))
+                        extra = ',"site_order":%s,"resolved_services":%s,"infra_hosts":%s' % (
+                            json.dumps(svc_doc.get("site_order") or [], separators=(",", ":")),
+                            json.dumps({"services": svc_doc.get("services") or [], "summary": svc_doc.get("summary") or {}, "warnings": svc_doc.get("warnings") or []}, separators=(",", ":"), default=str),
+                            json.dumps(infra_list, separators=(",", ":"), default=str),
+                        )
+                        if isinstance(body, str) and body.endswith("}"):
+                            body = body[:-1] + extra + "}"
                 return self._send(code, body, "application/json")
             if path == "/api/wall/services":
                 if not wall or getattr(wall, "fleet", None) is None or wall_model is None:
