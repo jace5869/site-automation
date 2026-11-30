@@ -1,0 +1,78 @@
+{
+  "base_now": 1764500000,
+  "seed": 148001,
+  "enclave": "ENCLAVE-N",
+  "title": "ANCC",
+  "time_zone": "Europe/Berlin",
+  "portal_site_map_coords": {
+    "xa01": [
+      39.12,
+      -77.21
+    ],
+    "xb02": [
+      38.84,
+      -104.82
+    ],
+    "xc03": [
+      32.715,
+      -117.16
+    ],
+    "xd04": [
+      48.775,
+      9.182
+    ],
+    "xe05": [
+      49.44,
+      7.6
+    ],
+    "xf06": [
+      52.37,
+      1.41
+    ],
+    "xg07": [
+      35.68,
+      139.34
+    ],
+    "xz99": [
+      41.5,
+      -81.69
+    ]
+  },
+  "wall_opts": {
+    "service_from": "group:svc_*",
+    "site_from": "group:loc_*",
+    "service_priority": {
+      "Directory_Services": 1,
+      "Enterprise_Database": 1,
+      "Virtualization_Platform": 1,
+      "Core_Messaging": 2,
+      "Web_FrontEnd": 2
+    },
+    "tile_shape": "square",
+    "cockpit_seconds": 20
+  },
+  "esxi_nodes": [
+    "naxa01esx01.corp.example.mil",
+    "naxa01esx02.corp.example.mil",
+    "npxb02esx01.corp.example.mil",
+    "npxb02esx02.corp.example.mil",
+    "ntxc03esx01.corp.example.mil",
+    "ndxd04esx01.corp.example.mil"
+  ],
+  "esxi_dns": [
+    "naxa01esx01.corp.example.mil",
+    "naxa01esx02.corp.example.mil",
+    "npxb02esx01.corp.example.mil",
+    "npxb02esx02.corp.example.mil",
+    "ntxc03esx01.corp.example.mil",
+    "ndxd04esx01.corp.example.mil"
+  ],
+  "vcenter_nodes": [
+    "naxa01vc01.corp.example.mil",
+    "npxb02vc01"
+  ],
+  "vcenter_dns": [
+    "naxa01vc01.corp.example.mil",
+    "npxb02vc01.corp.example.mil"
+  ]
+}
