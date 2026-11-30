@@ -1,0 +1,24 @@
+T-1129ab: SA codes documented in docs/ with nothing behind them in roles/ plugins/ scripts/ (tag v1.146.1)
+docs/TROUBLESHOOTING.md does not exist at this tag. The files that list codes are docs/AAP_BACKUP.md,
+docs/AIRGAP_READINESS.md, docs/SITE_PORTAL.md (as "### SA-..." headings) and docs/AAP_BACKUP_RESTORE_RUNBOOK.md
+(as a table plus step headings). Both readings are reported.
+
+STRICT READING (codes that are themselves a heading, "^#+ SA-..."): 87 codes, ALL 87 are written in
+roles/ plugins/ scripts/. Nothing missing.
+  By area: PORTAL 48, AAPBK 17, READY 10, KIT 8, ANCC 2, OPS 2.
+
+WIDER READING (any SA code named anywhere in docs/*.md): 110 codes, 5 have no code behind them. Worst first:
+SA-AAPRS-01 | docs/AAP_BACKUP_RESTORE_RUNBOOK.md:43, step heading at :49 - archive/manifest SHA-256 mismatch on receipt
+SA-AAPRS-02 | docs/AAP_BACKUP_RESTORE_RUNBOOK.md:44, step heading at :87 - target host mismatch
+SA-AAPRS-03 | docs/AAP_BACKUP_RESTORE_RUNBOOK.md:45, step heading at :87 - missing escrowed credentials / TLS / repo
+SA-AAPRS-04 | docs/AAP_BACKUP_RESTORE_RUNBOOK.md:46 - containerized installer install/restore failed
+SA-AAPRS-05 | docs/AAP_BACKUP_RESTORE_RUNBOOK.md:47 - post-restore EE/collection load or acceptance failed
+  Outside docs/ the AAPRS family appears only in CHANGELOG.md:82 and inside the built PDF
+  guides/Site-Automation-AAP-Backup-Restore-Guide.pdf. No role, plugin or script emits them.
+  This looks deliberate rather than broken: AAP_BACKUP_RESTORE_RUNBOOK.md is the classified-side restore procedure a
+  person follows by hand, so its codes are labels for a human step, not strings any job prints. Worth confirming with
+  whoever owns that runbook; if a code is only ever read by a person, it will never match a code search.
+
+Reverse direction, for context: 105 distinct codes exist in roles/ plugins/ scripts/, and 18 of them have no docs
+heading (that is T-1129i - 17 SA-SWI-nn plus one false hit).
+Method: headings matched with ^#+ +SA-[A-Z]+-[0-9]+ ; code side with git grep -hoE over roles plugins scripts.
