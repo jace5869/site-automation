@@ -918,8 +918,14 @@ def build_health_model(swis_snap, swis_meta, ad_run, ad_meta, opts, tracker, now
     ad_why = str(ad_m.get("why") or "")
     ad_fresh, ad_age = feed_freshness(ad_state, ad_asof, now, ad_old_s, ad_stale_s)
 
-    sw_cut = bool(isinstance(swis_snap, dict) and swis_snap.get("cut"))
     not_read = dict((swis_snap or {}).get("not_read") or {})
+    sw_cut = bool(isinstance(swis_snap, dict) and (
+        swis_snap.get("cut")
+        or swis_snap.get("interfaces_cut")
+        or swis_snap.get("volumes_cut")
+        or not_read.get("interfaces_cut")
+        or not_read.get("volumes_cut")
+    ))
     vol_state = "ok" if (sw_fresh == "ok" and isinstance(swis_snap, dict) and swis_snap.get("volumes_read")) else (
         "late" if (sw_fresh == "late" and isinstance(swis_snap, dict) and swis_snap.get("volumes_read")) else "not_read")
     if_state = "ok" if (sw_fresh == "ok" and isinstance(swis_snap, dict) and swis_snap.get("interfaces_read")) else (
@@ -929,7 +935,7 @@ def build_health_model(swis_snap, swis_meta, ad_run, ad_meta, opts, tracker, now
         {"id": "swis", "name": "SolarWinds SWIS", "state": sw_state, "fresh": sw_fresh, "asof": sw_asof,
          "age_s": round(sw_age, 1) if sw_age is not None else None, "late": o["late"], "stale": o["stale"],
          "cut": sw_cut,
-         "why": sw_why or ("SolarWinds inventory truncated at read limit (incomplete)" if sw_cut else "") or (not_read.get("volumes") if not swis_snap else "") or ("not configured (attach SolarWinds read-only credential)" if sw_state == "never" else "")},
+         "why": sw_why or not_read.get("interfaces_cut") or not_read.get("volumes_cut") or ("SolarWinds inventory truncated at read limit (incomplete)" if sw_cut else "") or (not_read.get("volumes") if not swis_snap else "") or ("not configured (attach SolarWinds read-only credential)" if sw_state == "never" else "")},
         {"id": "adjob", "name": "AD Health Report DB", "state": ad_state, "fresh": ad_fresh, "asof": ad_asof,
          "age_s": round(ad_age, 1) if ad_age is not None else None, "late": ad_old_s, "stale": ad_stale_s,
          "why": ad_why or ("no AD report run in report database yet" if ad_state == "never" else "")},
@@ -938,13 +944,13 @@ def build_health_model(swis_snap, swis_meta, ad_run, ad_meta, opts, tracker, now
          "fresh": if_state, "asof": sw_asof if (swis_snap and swis_snap.get("interfaces_read")) else None,
          "age_s": round(sw_age, 1) if (sw_age is not None and swis_snap and swis_snap.get("interfaces_read")) else None,
          "late": o["late"], "stale": o["stale"],
-         "why": not_read.get("interfaces") or (sw_why if not swis_snap else "") or ("" if (swis_snap and swis_snap.get("interfaces_read")) else "SolarWinds interfaces not read")},
+         "why": not_read.get("interfaces") or not_read.get("interfaces_cut") or (sw_why if not swis_snap else "") or ("" if (swis_snap and swis_snap.get("interfaces_read")) else "SolarWinds interfaces not read")},
         {"id": "volumes", "name": "Orion Volumes", "optional": True,
          "state": "ok" if (swis_snap and swis_snap.get("volumes_read")) else "never",
          "fresh": vol_state, "asof": sw_asof if (swis_snap and swis_snap.get("volumes_read")) else None,
          "age_s": round(sw_age, 1) if (sw_age is not None and swis_snap and swis_snap.get("volumes_read")) else None,
          "late": o["late"], "stale": o["stale"],
-         "why": not_read.get("volumes") or (sw_why if not swis_snap else "") or ("" if (swis_snap and swis_snap.get("volumes_read")) else "SolarWinds volumes not read")},
+         "why": not_read.get("volumes") or not_read.get("volumes_cut") or (sw_why if not swis_snap else "") or ("" if (swis_snap and swis_snap.get("volumes_read")) else "SolarWinds volumes not read")},
     ]
 
     active_conds = []
@@ -966,7 +972,7 @@ def build_health_model(swis_snap, swis_meta, ad_run, ad_meta, opts, tracker, now
     raw_down_ids = set()
     node_verdict = {}
     up_cnt = down_cnt = warn_cnt = unk_cnt = unman_cnt = 0
-    sw_current = sw_fresh == "ok" and sw_state == "ok" and not (swis_snap or {}).get("cut")
+    sw_current = sw_fresh == "ok" and sw_state == "ok" and not sw_cut
     for n in nodes:
         nid = n["id"]
         st = _node_status(n.get("status_code"), n.get("unmanaged"))
@@ -1355,7 +1361,7 @@ def build_health_model(swis_snap, swis_meta, ad_run, ad_meta, opts, tracker, now
         overall = "crit"
     elif warn_cnt:
         overall = "warn"
-    elif not any_fresh or any_stale or not ad_mx["read"] or (swis_snap and swis_snap.get("cut")):
+    elif not any_fresh or any_stale or not ad_mx["read"] or sw_cut:
         overall = "stale"
     else:
         overall = "ok"
@@ -1482,7 +1488,16 @@ def build_sitemap(swis_snap, swis_meta, opts, tracker, now, netmap_opts=None, si
     sw_asof = meta.get("asof") if meta.get("asof") is not None else (swis_snap.get("read_at") if isinstance(swis_snap, dict) else None)
     sw_why = str(meta.get("why") or "")
     sw_fresh, sw_age = feed_freshness(sw_state, sw_asof, now, o["late"], o["stale"])
-    stale_feed = sw_fresh in ("stale", "not_read") or bool((swis_snap or {}).get("cut"))
+    sw_not_read = (swis_snap or {}).get("not_read") or {}
+    stale_feed = sw_fresh in ("stale", "not_read") or bool(
+        isinstance(swis_snap, dict) and (
+            swis_snap.get("cut")
+            or swis_snap.get("interfaces_cut")
+            or swis_snap.get("volumes_cut")
+            or sw_not_read.get("interfaces_cut")
+            or sw_not_read.get("volumes_cut")
+        )
+    )
 
     if site_map_coords is None and isinstance(opts, dict) and "site_map_coords" in opts:
         site_map_coords = opts.get("site_map_coords")

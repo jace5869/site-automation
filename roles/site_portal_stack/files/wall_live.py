@@ -405,7 +405,11 @@ class VcenterSource(object):
             self._skip_paths = skip
         base_specs = SPECS
         if getattr(self, "fleet", False):
-            base_specs = SPECS[:-1] + (("VirtualMachine", VM_PATHS + ("guest.ipAddress", "guest.hostName")),)
+            base_specs = SPECS[:-1] + (("VirtualMachine", VM_PATHS + (
+                "guest.ipAddress", "guest.hostName",
+                "guest.guestFullName", "config.guestFullName",
+                "guest.guestId", "config.guestId", "config.annotation",
+            )),)
         max_retries = sum(len(paths) for _, paths in base_specs)
         tried = 0
         while True:
@@ -610,7 +614,15 @@ def shape(objs, fleet=False):
                         "mem_pct": _pct(v.get("summary.quickStats.guestMemoryUsage"), v.get("summary.config.memorySizeMB")) if on else None,
                         "heartbeat": v.get("guestHeartbeatStatus") or None})     # not read: unknown
             if fleet:
-                vms[-1].update(ip=v.get("guest.ipAddress") or "", guest=v.get("guest.hostName") or "")
+                guest_os = v.get("guest.guestFullName") or v.get("config.guestFullName") or ""
+                guest_id = v.get("guest.guestId") or v.get("config.guestId") or ""
+                vms[-1].update(
+                    ip=v.get("guest.ipAddress") or "",
+                    guest=v.get("guest.hostName") or "",
+                    guest_os=guest_os,
+                    guest_id=guest_id,
+                    annotation=v.get("config.annotation") or "",
+                )
     for lst in (hosts, clusters, dss, vms):
         lst.sort(key=lambda x: x["name"])
     return {"hosts": hosts, "clusters": clusters, "datastores": dss, "vms": vms}

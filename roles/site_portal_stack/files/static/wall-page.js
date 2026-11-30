@@ -1816,40 +1816,51 @@
     var useHealthPanel = swHealthPolled && !!np;
     var netCut = swHealthPolled && !!(hData.cut || (swH && swH.cut));
     var netSumExpired = !!(netSum && toMs(netSum.valid_until) != null && NOW() >= toMs(netSum.valid_until));
+    var fleetNetOk = !!(netSum && netSum.total > 0 && !boardStale && !netSumExpired);
 
-    var netFresh = UNREACH ? "stale" : (swHealthPolled ? feedFresh("sw:health") : (netSum && netSum.total > 0 && !boardStale && !netSumExpired ? "ok" : "stale"));
-    var netCrit = useHealthPanel ? (np.crit || 0) : (netSum ? (netSum.down || 0) : 0);
-    var netWarn = useHealthPanel ? (np.warn || 0) : (netSum ? (netSum.warn || 0) : 0);
-    var netIncomplete = netCut || (!useHealthPanel && !!(netSum && netSum.stale > 0));
-    var netSt = (UNREACH || netFresh !== "ok")
-      ? ((netFresh === "late" && netCrit > 0) ? "down" : (netFresh === "late" && netWarn > 0) ? "warn" : "stale")
-      : (netCrit > 0 ? "down" : netWarn > 0 ? "warn" : netIncomplete ? "stale" : "ok");
+    var healthFresh = swHealthPolled ? feedFresh("sw:health") : "stale";
+    var netFresh = UNREACH ? "stale" : (swHealthPolled ? healthFresh : (fleetNetOk ? "ok" : "stale"));
+    var healthCrit = (useHealthPanel && (healthFresh === "ok" || healthFresh === "late")) ? (np.crit || 0) : 0;
+    var healthWarn = (useHealthPanel && (healthFresh === "ok" || healthFresh === "late")) ? (np.warn || 0) : 0;
+    var fleetCrit = fleetNetOk ? (netSum.down || 0) : 0;
+    var fleetWarn = fleetNetOk ? (netSum.warn || 0) : 0;
+    var netCrit = Math.max(healthCrit, fleetCrit);
+    var netWarn = Math.max(healthWarn, fleetWarn);
+    var kNodes = kpiById.nodes;
+    var healthNodesStale = !!(useHealthPanel && kNodes && (kNodes.state === "stale" || kNodes.value === "Not read"));
+    var netIncomplete = netCut || healthNodesStale || (!useHealthPanel && !!(netSum && netSum.stale > 0)) || (fleetNetOk && !!(netSum && netSum.stale > 0));
+    var netSt = UNREACH ? "stale"
+      : (netCrit > 0 ? "down"
+        : netWarn > 0 ? "warn"
+        : (netFresh !== "ok" || netIncomplete) ? "stale"
+        : "ok");
     var netBadge = netSt === "stale" ? (netCut ? "INCOMPLETE" : "NOT CURRENT")
       : (netCrit > 0 && netWarn > 0) ? (netCrit + " DOWN · " + netWarn + " WARN")
       : netCrit > 0 ? (netCrit + " DOWN")
       : netWarn > 0 ? (netWarn + " WARN")
       : "ALL HEALTHY";
     var netChips = [];
-    var kNodes = kpiById.nodes;
     if (useHealthPanel && netFresh === "ok" && kNodes && kNodes.value && kNodes.value !== "Not read") {
-      netChips.push(h("span", "lmx-hp-chip" + (netCrit ? " d" : netWarn ? " w" : netCut ? " s" : ""), ["Monitored nodes ", h("b", "", [String(kNodes.value)])]));
+      netChips.push(h("span", "lmx-hp-chip" + (netCrit ? " d" : netWarn ? " w" : (netCut || healthNodesStale) ? " s" : ""), ["Monitored nodes ", h("b", "", [String(kNodes.value)])]));
     } else if (netFresh === "ok" && netSum && netSum.total > 0) {
       netChips.push(h("span", "lmx-hp-chip" + (netSum.down ? " d" : netSum.warn ? " w" : netSum.stale ? " s" : ""), ["Network gear ", h("b", "", [netSum.up + "/" + netSum.total])]));
     }
     if (netCrit > 0) netChips.push(h("span", "lmx-hp-chip d", ["Down ", h("b", "", [String(netCrit)])]));
     if (netWarn > 0) netChips.push(h("span", "lmx-hp-chip w", ["Warnings ", h("b", "", [String(netWarn)])]));
     if (swHealthPolled) {
-      netChips.push(h("span", "lmx-hp-chip" + ((netFresh !== "ok" || netCut) ? " s" : ""), ["SolarWinds ", h("b", "", [ago(ageS(swH.asof)).replace(" ago", "")])]));
+      netChips.push(h("span", "lmx-hp-chip" + ((netFresh !== "ok" || netCut || healthNodesStale) ? " s" : ""), ["SolarWinds ", h("b", "", [ago(ageS(swH.asof)).replace(" ago", "")])]));
     } else {
       netChips.push(h("span", "lmx-hp-chip s", ["SolarWinds ", h("b", "", [netFresh === "ok" ? "fleet live" : "not current"])]));
     }
-    var netWorst = (useHealthPanel && np.worst) ? np.worst : (!useHealthPanel && netSum && netSum.worst ? {
+    var fleetWorstObj = (fleetNetOk && netSum && netSum.worst) ? {
       obj: netSum.worst.name, ip: netSum.worst.ip, title: netSum.worst.why, start: null, sev: netSum.worst.status === "down" ? "crit" : "warn"
-    } : null);
+    } : null;
+    var netWorst = (useHealthPanel && np.worst && !(fleetCrit > healthCrit)) ? np.worst : (fleetWorstObj || (useHealthPanel && np.worst ? np.worst : null));
     var netFootTxt = netSt === "stale"
       ? (UNREACH ? "Portal unreachable — network status held grey"
         : netCut ? "SolarWinds inventory truncated — status incomplete (held grey)"
-        : ((swH && swH.why) || (!useHealthPanel && netSum && netSum.stale > 0 ? (netSum.stale + " network device(s) not current") : "SolarWinds network feed not current")))
+        : healthNodesStale ? "SolarWinds monitored node polls not current"
+        : ((swH && swH.why) || (netSum && netSum.stale > 0 ? (netSum.stale + " network device(s) not current") : "SolarWinds network feed not current")))
       : netWorst
         ? ("Worst: " + netWorst.obj + (netWorst.ip ? " (" + netWorst.ip + ")" : "") + (netWorst.title ? " · " + netWorst.title : ""))
         : "All monitored network devices and links healthy";
@@ -1967,7 +1978,7 @@
     return h("section", "lmx-health-split", [netPanel, adPanel], {"aria-label": "Network and Active Directory health panels"});
   }
 
-  function lNotUpPanel(lg, svcsById, sitesByCode, boardStale) {
+  function lNotUpPanel(lg, svcsById, sitesByCode, boardStale, liveStats) {
     var allNotUp = Array.isArray(lg.not_up) ? lg.not_up : [];
     var items = allNotUp.filter(function (n) {
       var eff = (boardStale && n.status !== "unmgd") ? "stale" : n.status;
@@ -2050,18 +2061,33 @@
       });
       return row;
     });
+    var hasStaleCells = !!(liveStats && liveStats.stale > 0);
+    if (!liveStats && Array.isArray(lg.services)) {
+      var lgSites = Array.isArray(lg.sites) ? lg.sites : [];
+      for (var si = 0; si < lg.services.length && !hasStaleCells; si++) {
+        var cs = lg.services[si] && lg.services[si].cells;
+        if (!cs) continue;
+        for (var sj = 0; sj < lgSites.length; sj++) {
+          var cc = cs[lgSites[sj].id];
+          if (cc && lightsCellStatus(cc, boardStale) === "stale") { hasStaleCells = true; break; }
+        }
+      }
+    }
+    var hasIncomplete = Array.isArray(lg.incomplete) && lg.incomplete.length > 0;
+    var notCurrent = boardStale || hasStaleCells || hasIncomplete;
     if (!rows.length) {
-      rows.push(h("div", "lmx-nu-empty" + (boardStale ? " is-stale" : ""), [
-        boardStale ? "Data not current — waiting for fresh SolarWinds read"
-          : (LMX.nuFilter !== "all" ? "No " + LMX.nuFilter + " nodes right now." : "All monitored service nodes are up.")
+      rows.push(h("div", "lmx-nu-empty" + (notCurrent ? " is-stale" : ""), [
+        notCurrent ? "Data not current — waiting for fresh SolarWinds read"
+          : (LMX.nuFilter !== "all" ? "No " + LMX.nuFilter + " nodes right now."
+            : (liveStats && liveStats.total === 0 ? "No monitored service nodes reported yet." : "All monitored service nodes are up."))
       ]));
     }
 
     var subText = (lg.not_up_total || allNotUp.length) + " nodes (" + dCnt + " down, " + wCnt + " warn) · Full width below Lights dashboard · Sorted worst first";
-    return h("section", "lmx-notup-card" + (boardStale ? " is-stale" : ""), [
+    return h("section", "lmx-notup-card" + (notCurrent ? " is-stale" : ""), [
       h("div", "lmx-notup-hd", [
         h("div", "lmx-notup-tg", [
-          h("h2", "", [h("span", "lmx-nu-dot" + (boardStale ? " is-stale" : ""), null, {"aria-hidden": "true"}), "Not up — worst first"]),
+          h("h2", "", [h("span", "lmx-nu-dot" + (notCurrent ? " is-stale" : ""), null, {"aria-hidden": "true"}), "Not up — worst first"]),
           h("span", "lmx-nu-sub", [subText])
         ]),
         h("div", "lmx-notup-acts", [fltGrp, shareBtn])
@@ -2271,7 +2297,7 @@
     ]);
     out.push(bar);
     out.push(matrixCard);
-    out.push(lNotUpPanel(lg, svcsById, sitesByCode, boardStale));
+    out.push(lNotUpPanel(lg, svcsById, sitesByCode, boardStale, liveStats));
     return out;
   }
 

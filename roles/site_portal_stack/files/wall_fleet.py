@@ -535,7 +535,8 @@ def vcenter_vms(view, now, late=LATE_S, owners=None):
                 continue                        # a template, a vCLS agent: never a workload
             ips = v.get("ip")
             fields = {key: _txt(v[key], None) if isinstance(v.get(key), str) else None
-                      for key in ("name", "host", "power", "heartbeat", "tools", "tools_version", "guest", "id", "os", "guest_os")}
+                      for key in ("name", "host", "power", "heartbeat", "tools", "tools_version", "guest", "id",
+                                  "os", "guest_os", "guest_id", "annotation", "notes", "product", "vendor", "model")}
             if v.get("template") is not False and fields["power"] != "poweredOn":
                 continue                        # its template flag not read and not running: maybe a template - left out
             if _generic(fields["guest"]):
@@ -789,7 +790,39 @@ def model(snap, view, o, now, since=None, late=LATE_S):
     ex = o["vm_exclude"]
     vm_owners = Counter()
     vms, vcs = vcenter_vms(view, now, late, vm_owners)
-    vms = [v for v in vms if not _vm_glob(ex, v.get("name"), v.get("guest"), v.get("os"), v.get("guest_os"))]
+    vc_ident = set()
+    for sk, sv in ((view or {}).get("sources") or {}).items():
+        if not isinstance(sv, dict) or sv.get("kind") != "vcenter":
+            continue
+        for raw_host in (sv.get("name"), sk[8:] if isinstance(sk, str) and sk.startswith("vcenter:") else sk):
+            hs = str(raw_host or "").strip().rstrip(".").casefold()
+            if not hs:
+                continue
+            if ":" in hs and not hs.startswith("["):
+                hs = hs.split(":", 1)[0]
+            vc_ident.add(hs)
+            short_h = hs.split(".", 1)[0]
+            if short_h and short_h not in ("localhost", "localhost-live"):
+                vc_ident.add(short_h)
+            ip_h = _ip(hs)
+            if ip_h:
+                vc_ident.add(ip_h)
+
+    def _is_vc_appliance(v):
+        if _vm_glob(ex, v.get("name"), v.get("guest"), v.get("os"), v.get("guest_os"),
+                    v.get("guest_id"), v.get("annotation"), v.get("notes"),
+                    v.get("product"), v.get("vendor"), v.get("model")):
+            return True
+        if vc_ident:
+            for cand in (v.get("name"), v.get("guest")):
+                c = str(cand or "").strip().rstrip(".").casefold()
+                if c and (c in vc_ident or c.split(".", 1)[0] in vc_ident):
+                    return True
+            if any(_ip(ip) in vc_ident for ip in (v.get("ip") or ()) if _ip(ip)):
+                return True
+        return False
+
+    vms = [v for v in vms if not _is_vc_appliance(v)]
     solar_owners = Counter()
     for n in nodes if vms else []:
         solar_owners.update(_identity(n["name"], n["dns"], n["ip"])[0])

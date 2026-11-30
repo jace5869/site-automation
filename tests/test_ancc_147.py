@@ -1312,6 +1312,456 @@ class Ancc147UnitTests(unittest.TestCase):
                              capture_output=True, text=True, timeout=20)
         self.assertEqual(res.returncode, 0, res.stderr)
 
+    def test_p2_1_photon_appliance_without_guest_os_not_vcenter_only_vm(self):
+        import wall_fleet as wf
+        import wall_live as wl
+        sync = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(NOW - 20))
+        snap = {
+            "state": "ok", "why": "", "at": NOW - 15,
+            "nodes": [
+                {"NodeID": 1, "Caption": "SITEA-APP01", "DNS": "sitea-app01.corp.example.mil", "IPAddress": "192.0.2.10",
+                 "Status": 1, "StatusDescription": "Node status is Up.", "Vendor": "VMware, Inc.",
+                 "MachineType": "VMware Virtual Platform", "ResponseTime": 4, "PercentLoss": 0, "UnManaged": False,
+                 "LastSync": sync, "_read_at": NOW - 15},
+            ],
+            "cut": False, "notes": [],
+            "groups": {"list": [[10, "svc_App", 1], [11, "loc_SITEA", 1]],
+                       "members": {"1": [10, 11]}, "cut": False},
+            "groups_at": NOW - 15, "groups_why": "",
+        }
+        # 1) Live collector shape(fleet=True) must preserve guest_os, guest_id, annotation
+        raw_objs = [
+            ("HostSystem", "host-1", {"name": "sitea-esx01.corp.example.mil", "runtime.connectionState": "connected", "runtime.powerState": "poweredOn"}),
+            ("VirtualMachine", "vm-1", {
+                "name": "mgmt01", "runtime.host": ("HostSystem", "host-1"), "runtime.powerState": "poweredOn",
+                "config.template": "false", "guestHeartbeatStatus": "green", "guest.ipAddress": "192.0.2.250",
+                "guest.hostName": "mgmt01.corp.example.mil", "config.guestFullName": "VMware Photon OS (64-bit)",
+                "config.guestId": "vmwarePhoton64Guest", "config.annotation": "VMware vCenter Server Appliance",
+            }),
+            ("VirtualMachine", "vm-2", {
+                "name": "SITEA-APP01", "runtime.host": ("HostSystem", "host-1"), "runtime.powerState": "poweredOn",
+                "config.template": "false", "guestHeartbeatStatus": "green", "guest.ipAddress": "192.0.2.10",
+                "guest.hostName": "sitea-app01.corp.example.mil", "config.guestFullName": "Red Hat Enterprise Linux 9 (64-bit)",
+            }),
+        ]
+        shaped = wl.shape(raw_objs, fleet=True)
+        mgmt_vm = next(v for v in shaped["vms"] if v["name"] == "mgmt01")
+        self.assertIn("Photon", mgmt_vm.get("guest_os") or "")
+        self.assertIn("Photon", mgmt_vm.get("guest_id") or "")
+        self.assertIn("vCenter", mgmt_vm.get("annotation") or "")
+
+        opts = wf.opts_of({})[0]
+        # 1a) Shaped live snapshot: mgmt01 excluded via guest_os/guest_id/annotation
+        view_live = {"sources": {"vcenter:vc01.corp.example.mil": {
+            "kind": "vcenter", "name": "vc01.corp.example.mil", "state": "ok", "at": NOW - 10, "snap": shaped}}}
+        fm_live = wf.model(snap, view_live, opts, NOW)
+        self.assertEqual(fm_live["cmp"]["vc_only"], 0)
+        self.assertNotIn("mgmt01", [r[1] for r in fm_live["nodes"]])
+
+        # 1b) Guest OS omitted, only annotation identifies Photon/vCenter appliance
+        view_ann = {"sources": {"vcenter:vc01.corp.example.mil": {
+            "kind": "vcenter", "name": "vc01.corp.example.mil", "state": "ok", "at": NOW - 10,
+            "snap": {"vms": [
+                {"id": "vm-1", "name": "mgmt01", "guest": "mgmt01.corp.example.mil", "ip": ["192.0.2.250"],
+                 "power": "poweredOn", "heartbeat": "green", "template": False, "host": "sitea-esx01.corp.example.mil",
+                 "annotation": "VMware vCenter Server Appliance (Photon)"},
+                {"id": "vm-2", "name": "SITEA-APP01", "guest": "sitea-app01.corp.example.mil", "ip": ["192.0.2.10"],
+                 "power": "poweredOn", "heartbeat": "green", "template": False, "host": "sitea-esx01.corp.example.mil"},
+            ]}}}}
+        fm_ann = wf.model(snap, view_ann, opts, NOW)
+        self.assertEqual(fm_ann["cmp"]["vc_only"], 0)
+        self.assertNotIn("mgmt01", [r[1] for r in fm_ann["nodes"]])
+
+        # 1c) Guest OS and annotation both omitted, but mgmt01 IS the vCenter source itself
+        view_self = {"sources": {"vcenter:mgmt01.corp.example.mil": {
+            "kind": "vcenter", "name": "mgmt01.corp.example.mil", "state": "ok", "at": NOW - 10,
+            "snap": {"vms": [
+                {"id": "vm-1", "name": "mgmt01", "guest": "", "ip": ["192.0.2.250"],
+                 "power": "poweredOn", "heartbeat": "green", "template": False, "host": "sitea-esx01.corp.example.mil"},
+                {"id": "vm-2", "name": "SITEA-APP01", "guest": "sitea-app01.corp.example.mil", "ip": ["192.0.2.10"],
+                 "power": "poweredOn", "heartbeat": "green", "template": False, "host": "sitea-esx01.corp.example.mil"},
+            ]}}}}
+        fm_self = wf.model(snap, view_self, opts, NOW)
+        self.assertEqual(fm_self["cmp"]["vc_only"], 0)
+        self.assertNotIn("mgmt01", [r[1] for r in fm_self["nodes"]])
+
+    def test_p2_2_services_click_net_opens_net_not_down_net2(self):
+        if not shutil.which("node"):
+            self.skipTest("no node")
+        js_test = r"""
+        const fs = require("fs"), vm = require("vm"), assert = require("assert");
+        const dir = process.argv[1];
+        function el(tag, cls, children, attrs) {
+          return {tag, className: cls || "", attrs: attrs || {}, children: (children || []).filter(x => x != null),
+            style: {}, classList: {add(){}, remove(){}, toggle(){}},
+            appendChild(x) { this.children.push(x); }, removeChild() {},
+            setAttribute(k, v) { this.attrs[k] = v; }, getAttribute(k) { return this.attrs[k] || ""; },
+            addEventListener(){}};
+        }
+        const root = el("div");
+        const env = {
+          window: {}, document: {documentElement: el("html"), body: el("body"),
+            createElement: (t) => el(t), createElementNS: (ns, t) => el(t), createTextNode: (t) => t,
+            getElementById: () => null, querySelector: () => null, addEventListener(){}},
+          location: {origin: "https://portal.example.mil", href: "https://portal.example.mil/portal/wall?view=services"},
+          localStorage: {getItem: () => null, setItem(){}},
+          fetch: () => new Promise(() => {}), setInterval(){}, clearInterval(){}, setTimeout(){}, clearTimeout(){}, assert
+        };
+        vm.createContext(env);
+        const code = fs.readFileSync(dir + "/wall-services.js", "utf8");
+        const hook = `
+          ST.root = root;
+          ST.api = {src: "/api/wall"};
+          ST.data = {
+            enclave: "SITEA",
+            feed: {state: "ok", stale: false, mins: 0, why: ""},
+            summary: {up: 1, warn: 0, down: 1, unmgd: 0, stale: 0, total: 2},
+            services: [
+              // Down Net-2 sorts BEFORE healthy NET; NET's unique id is "net-2" (because "net" is reserved)
+              {id: "net-2-2", name: "Net-2", pri: 2, counts: {up: 0, warn: 0, down: 1, unmgd: 0, stale: 0, total: 1},
+               nodes: [{key: "net-2-2:1", nid: "1", svcId: "net-2-2", svcName: "Net-2", site: "SITEA", name: "SITEA-NET2-BAD", ip: "192.0.2.82", status: "down", raw_status: "down", managed: true, why: "Down", vm: "", model: "Dell"}]},
+              {id: "net-2", name: "NET", pri: 2, counts: {up: 1, warn: 0, down: 0, unmgd: 0, stale: 0, total: 1},
+               nodes: [{key: "net-2:2", nid: "2", svcId: "net-2", svcName: "NET", site: "SITEA", name: "SITEA-NET-OK", ip: "192.0.2.81", status: "up", raw_status: "up", managed: true, why: "Up", vm: "", model: "Dell"}]}
+            ],
+            network: {id: "net", name: "Network equipment", counts: {total: 0}, nodes: []}
+          };
+          ST.focusService = "net-2";
+          renderBoard();
+          const txt = JSON.stringify(root);
+          assert(txt.includes("SITEA-NET-OK"), "Clicking NET (id net-2) did not open NET: " + txt);
+          assert(!txt.includes("SITEA-NET2-BAD"), "Clicking NET (id net-2) wrongly opened Net-2: " + txt);
+        })();`;
+        vm.runInContext(code.replace(/\}\)\(\);\s*$/, () => hook), Object.assign(env, {root}));
+        """
+        res = subprocess.run(["node", "-e", js_test, os.path.join(FILES, "static")],
+                             capture_output=True, text=True, timeout=20)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+    def test_p2_3_cached_netlive_health_asof_does_not_override_fleet_down_switch(self):
+        if not shutil.which("node"):
+            self.skipTest("no node")
+        js_test = r"""
+        const fs = require("fs"), vm = require("vm"), assert = require("assert");
+        const dir = process.argv[1];
+        function el(tag, cls, children, attrs) {
+          return {tag, cls: cls || "", attrs: attrs || {}, children: (children || []).filter(x => x != null),
+            style: {}, classList: {add(){}, remove(){}, toggle(){}, contains(){ return false; }},
+            appendChild(x) { this.children.push(x); }, removeChild() {},
+            setAttribute(k, v) { this.attrs[k] = v; }, getAttribute(k) { return this.attrs[k] || null; },
+            addEventListener(){}, querySelector(){ return null; }, querySelectorAll(){ return []; }};
+        }
+        const root = el("div", "", [], {"data-src": "/api/wall", "data-test": "1", "data-view": "lights"});
+        const env = {
+          window: {location: {search: "?view=lights&freeze=1", origin: "https://portal.example.mil", href: "https://portal.example.mil/portal/wall?view=lights&freeze=1"},
+                   scrollY: 0, scrollTo(){}, innerWidth: 1280, innerHeight: 800, addEventListener(){}, requestAnimationFrame(){}},
+          document: {documentElement: el("html"), body: el("body"), getElementById: (id) => id === "wall" ? root : null,
+                     createElement: (t) => el(t), createElementNS: (ns, t) => el(t), createTextNode: (t) => t,
+                     querySelector: () => null, querySelectorAll: () => [], addEventListener(){}},
+          location: {search: "?view=lights&freeze=1", origin: "https://portal.example.mil", href: "https://portal.example.mil/portal/wall?view=lights&freeze=1", replace(){}},
+          URLSearchParams, Intl, localStorage: {getItem: () => null, setItem(){}},
+          fetch: () => new Promise(() => {}), setInterval(){}, setTimeout(){}, clearTimeout(){},
+          performance: {now: () => 0}, assert
+        };
+        env.globalThis = env;
+        env.window.document = env.document;
+        vm.createContext(env);
+        const code = fs.readFileSync(dir + "/wall-page.js", "utf8");
+        const hook = `
+          W = adapt({
+            now: 1764500000, seconds: 60, late: 180, stale: 600, zone: "UTC",
+            kinds: {}, areas: [], conds: [],
+            feeds: {
+              "sw:fleet": {name: "SolarWinds", state: "ok", asof: 1764499985, late: 180, stale: 600},
+              "sw:health": {name: "SolarWinds SWIS", state: "ok", asof: 1764499970, fresh: "ok", late: 180, stale: 600}
+            },
+            health: {state: "ok", kpis: [], net_panel: {crit: 0, warn: 0, worst: null}, ad_panel: {crit: 0, warn: 0, worst: null}},
+            vmware: {hosts: [], clusters: [], datastores: [], vcenters: [], hot: [], building: [], excluded: []},
+            storage: {nodes: [0, 0], smRel: 0, ran: {}, excluded: []}
+          });
+          const lg = {
+            mode: "matrix",
+            feed: {state: "ok", asof: 1764499985, stale: false, late: 180, stale_s: 600, valid_until: 1764500165},
+            network_summary: {total: 1, up: 0, down: 1, warn: 0, unmgd: 0, stale: 0, valid_until: 1764500165,
+                              worst: {name: "SITEA-SW01", ip: "192.0.2.50", status: "down", why: "not answering (100% loss)"}}
+          };
+          const splitPanels = lHealthSplitPanels(lg);
+          const txt = JSON.stringify(splitPanels);
+          assert(txt.includes("1 DOWN"), "Expected 1 DOWN from fresh fleet switch, got: " + txt);
+          assert(!txt.includes("ALL HEALTHY"), "Cached NetLive empty panel overrode fresh down switch with ALL HEALTHY: " + txt);
+          assert(txt.includes("SITEA-SW01"), "Expected SITEA-SW01 in worst line: " + txt);
+        })();`;
+        vm.runInContext(code.replace(/\}\)\(\);\s*$/, () => hook), env);
+        """
+        res = subprocess.run(["node", "-e", js_test, os.path.join(FILES, "static")],
+                             capture_output=True, text=True, timeout=20)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+    def test_p2_4_fresh_health_with_only_stale_switch_polls_never_all_healthy(self):
+        if not shutil.which("node"):
+            self.skipTest("no node")
+        js_test = r"""
+        const fs = require("fs"), vm = require("vm"), assert = require("assert");
+        const dir = process.argv[1];
+        function el(tag, cls, children, attrs) {
+          return {tag, cls: cls || "", attrs: attrs || {}, children: (children || []).filter(x => x != null),
+            style: {}, classList: {add(){}, remove(){}, toggle(){}, contains(){ return false; }},
+            appendChild(x) { this.children.push(x); }, removeChild() {},
+            setAttribute(k, v) { this.attrs[k] = v; }, getAttribute(k) { return this.attrs[k] || null; },
+            addEventListener(){}, querySelector(){ return null; }, querySelectorAll(){ return []; }};
+        }
+        const root = el("div", "", [], {"data-src": "/api/wall", "data-test": "1", "data-view": "lights"});
+        const env = {
+          window: {location: {search: "?view=lights&freeze=1", origin: "https://portal.example.mil", href: "https://portal.example.mil/portal/wall?view=lights&freeze=1"},
+                   scrollY: 0, scrollTo(){}, innerWidth: 1280, innerHeight: 800, addEventListener(){}, requestAnimationFrame(){}},
+          document: {documentElement: el("html"), body: el("body"), getElementById: (id) => id === "wall" ? root : null,
+                     createElement: (t) => el(t), createElementNS: (ns, t) => el(t), createTextNode: (t) => t,
+                     querySelector: () => null, querySelectorAll: () => [], addEventListener(){}},
+          location: {search: "?view=lights&freeze=1", origin: "https://portal.example.mil", href: "https://portal.example.mil/portal/wall?view=lights&freeze=1", replace(){}},
+          URLSearchParams, Intl, localStorage: {getItem: () => null, setItem(){}},
+          fetch: () => new Promise(() => {}), setInterval(){}, setTimeout(){}, clearTimeout(){},
+          performance: {now: () => 0}, assert
+        };
+        env.globalThis = env;
+        env.window.document = env.document;
+        vm.createContext(env);
+        const code = fs.readFileSync(dir + "/wall-page.js", "utf8");
+        const hook = `
+          W = adapt({
+            now: 1764500000, seconds: 60, late: 180, stale: 600, zone: "UTC",
+            kinds: {}, areas: [], conds: [],
+            feeds: {
+              "sw:health": {name: "SolarWinds SWIS", state: "ok", asof: 1764499985, fresh: "ok", late: 180, stale: 600}
+            },
+            health: {
+              state: "ok",
+              kpis: [{id: "nodes", label: "Monitored nodes", value: "0 / 2", sub: "0 down · 0 warn · 0 unman", state: "stale"}],
+              net_panel: {crit: 0, warn: 0, worst: null},
+              ad_panel: {crit: 0, warn: 0, worst: null}
+            },
+            vmware: {hosts: [], clusters: [], datastores: [], vcenters: [], hot: [], building: [], excluded: []},
+            storage: {nodes: [0, 0], smRel: 0, ran: {}, excluded: []}
+          });
+          const lg = {
+            mode: "matrix",
+            feed: {state: "ok", asof: 1764499985, stale: false, late: 180, stale_s: 600, valid_until: 1764500165},
+            network_summary: {total: 2, up: 0, down: 0, warn: 0, unmgd: 0, stale: 2, valid_until: 1764500165, worst: null}
+          };
+          const splitPanels = lHealthSplitPanels(lg);
+          const txt = JSON.stringify(splitPanels);
+          assert(!txt.includes("ALL HEALTHY"), "Fresh Health with only stale switch polls showed ALL HEALTHY: " + txt);
+          assert(txt.includes("NOT CURRENT"), "Expected NOT CURRENT for stale switch polls: " + txt);
+        })();`;
+        vm.runInContext(code.replace(/\}\)\(\);\s*$/, () => hook), env);
+        """
+        res = subprocess.run(["node", "-e", js_test, os.path.join(FILES, "static")],
+                             capture_output=True, text=True, timeout=20)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+    def test_p2_5_truncated_interfaces_alone_sets_sw_cut_and_grey_banner(self):
+        if not shutil.which("node"):
+            self.skipTest("no node")
+        import wall_health as wh
+        swis_snap = {
+            "nodes": [
+                {"id": 1, "name": "SITEA-RTR01", "ip": "192.0.2.1", "status_code": 1, "status_text": "Up",
+                 "unmanaged": False, "last_sync": NOW - 15, "resp": 5, "loss": 0, "location": "SITEA"},
+            ],
+            "connections": [], "volumes": [], "volumes_read": False,
+            "interfaces": [{"id": 10, "node_id": 1, "name": "Gi0/1", "speed": 1000000000, "status": 1, "oper_status": 1}],
+            "interfaces_read": True, "groups": {},
+            "not_read": {"interfaces_cut": "interface list cut at 5000 rows"},
+            "cut": False,
+        }
+        hm = wh.build_health_model(
+            swis_snap, {"state": "ok", "asof": NOW - 15, "why": ""},
+            None, {"state": "never", "asof": None, "why": ""},
+            wh.health_opts({}), wh.HealthTracker(), NOW,
+        )
+        self.assertTrue(hm["cut"], "Truncating interfaces alone must set hm['cut']=True")
+        self.assertEqual(hm["state"], "stale")
+        js_test = r"""
+        const fs = require("fs"), vm = require("vm"), assert = require("assert");
+        const [dir, input] = process.argv.slice(1);
+        const doc = JSON.parse(input);
+        function el(tag, cls, children, attrs) {
+          return {tag, cls: cls || "", attrs: attrs || {}, children: (children || []).filter(x => x != null),
+            style: {}, classList: {add(){}, remove(){}, toggle(){}},
+            appendChild(x) { this.children.push(x); }, removeChild() {},
+            setAttribute(k, v) { this.attrs[k] = v; }, getAttribute(k) { return this.attrs[k] || ""; },
+            addEventListener(){}};
+        }
+        const stage = el("div");
+        const env = {
+          window: {}, document: {documentElement: el("html"), body: el("body"),
+            createElement: (t) => el(t), createElementNS: (ns, t) => el(t), createTextNode: (t) => t,
+            getElementById: () => null, querySelector: () => null, addEventListener(){}},
+          location: {origin: "https://portal.example.mil", href: "https://portal.example.mil/portal/wall?view=network"},
+          fetch: () => new Promise(() => {}), setInterval(){}, clearInterval(){}, setTimeout(){}, clearTimeout(){}, assert
+        };
+        vm.createContext(env);
+        const code = fs.readFileSync(dir + "/wall-health.js", "utf8");
+        vm.runInContext(code.replace(/\}\)\(\);\s*$/, () => "ST.stage = stage; ST.viewMode = 'net'; ST.data = doc; draw();\n})();"), Object.assign(env, {stage, doc}));
+        const txt = JSON.stringify(stage);
+        assert(!txt.includes("wh-ban ok"), "Truncated interfaces produced green Network banner: " + txt);
+        assert(txt.includes("wh-ban stale"), "Expected grey stale Network banner: " + txt);
+        """
+        res = subprocess.run(["node", "-e", js_test, os.path.join(FILES, "static"), json.dumps(hm)],
+                             capture_output=True, text=True, timeout=20)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+    def test_p2_6_expiring_up_member_never_turns_confirmed_down_cell_grey(self):
+        fleet = {
+            "now": NOW, "seconds": 60,
+            "feed": {"ok": True, "state": "ok", "asof": NOW - 15, "late": 180, "stale": 600, "why": ""},
+            "poll_stale": 900, "incomplete": [], "hosts": [""], "models": ["Dell"], "vcs": [],
+            "groups": [["svc_Database", "g", None, {"down": 1, "warn": 0, "up": 1}],
+                       ["loc_SITEA", "g", None, {"down": 1, "warn": 0, "up": 1}]],
+            "all_groups": {"names": ["svc_Database", "loc_SITEA"], "by_node": {"n:1": [0, 1], "n:2": [0, 1]},
+                           "at": NOW - 15, "stale": False, "cut": False},
+            "nodes": [
+                # Confirmed down member valid until NOW + 600
+                [0, "SITEA-DB01", "192.0.2.11", "d", -1, 100, NOW - 300, True, "Down", "", 0, -1, "", "n:1", [], NOW - 15, "Down", 0, "down", NOW + 600],
+                # Up member about to expire at NOW + 30
+                [0, "SITEA-DB02", "192.0.2.12", "u", 4, 0, NOW - 3600, True, "Up", "", 0, -1, "", "n:2", [], NOW - 870, "Up", 0, "up", NOW + 30],
+            ],
+        }
+        lg = wm.build_lights_grid({}, fleet, None, {"service_from": "group:svc_*", "site_from": "group:loc_*"}, NOW)
+        cell = lg["services"][0]["cells"]["SITEA"]
+        self.assertEqual(cell["status"], "down")
+        # Cell valid_until must NOT be shortened to the expiring up member's NOW + 30
+        self.assertGreater(cell["valid_until"], NOW + 100)
+
+    def test_p2_7_lights_not_up_panel_never_says_all_up_after_sole_cell_expires(self):
+        if not shutil.which("node"):
+            self.skipTest("no node")
+        js_test = r"""
+        const fs = require("fs"), vm = require("vm"), assert = require("assert");
+        const dir = process.argv[1];
+        function el(tag, cls, children, attrs) {
+          return {tag, cls: cls || "", attrs: attrs || {}, children: (children || []).filter(x => x != null),
+            style: {}, classList: {add(){}, remove(){}, toggle(){}, contains(){ return false; }},
+            appendChild(x) { this.children.push(x); }, removeChild() {},
+            setAttribute(k, v) { this.attrs[k] = v; }, getAttribute(k) { return this.attrs[k] || null; },
+            addEventListener(){}, querySelector(){ return null; }, querySelectorAll(){ return []; }};
+        }
+        const root = el("div", "", [], {"data-src": "/api/wall", "data-test": "1", "data-view": "lights"});
+        const clock = {ms: 1764500000 * 1000};
+        const RealDate = Date;
+        function FakeDate(...a) { return a.length ? new RealDate(...a) : new RealDate(clock.ms); }
+        FakeDate.now = () => clock.ms;
+        FakeDate.UTC = RealDate.UTC; FakeDate.parse = RealDate.parse; FakeDate.prototype = RealDate.prototype;
+        const env = {
+          Date: FakeDate, clock,
+          window: {location: {search: "?view=lights", origin: "https://portal.example.mil", href: "https://portal.example.mil/portal/wall?view=lights"},
+                   scrollY: 0, scrollTo(){}, innerWidth: 1280, innerHeight: 800, addEventListener(){}, requestAnimationFrame(){}},
+          document: {documentElement: el("html"), body: el("body"), getElementById: (id) => id === "wall" ? root : null,
+                     createElement: (t) => el(t), createElementNS: (ns, t) => el(t), createTextNode: (t) => t,
+                     querySelector: () => null, querySelectorAll: () => [], addEventListener(){}},
+          location: {search: "?view=lights", origin: "https://portal.example.mil", href: "https://portal.example.mil/portal/wall?view=lights", replace(){}},
+          URLSearchParams, Intl, localStorage: {getItem: () => null, setItem(){}},
+          fetch: () => new Promise(() => {}), setInterval(){}, setTimeout(){}, clearTimeout(){},
+          performance: {now: () => 0}, assert
+        };
+        env.globalThis = env;
+        env.window.document = env.document;
+        vm.createContext(env);
+        const code = fs.readFileSync(dir + "/wall-page.js", "utf8");
+        const hook = `
+          W = adapt({
+            now: 1764500000, seconds: 60, late: 180, stale: 600, zone: "UTC",
+            kinds: {}, areas: [], conds: [],
+            feeds: {"sw:fleet": {name: "SolarWinds", state: "ok", asof: 1764499980, late: 180, stale: 600}},
+            lights_grid: {
+              mode: "matrix",
+              feed: {state: "ok", asof: 1764499980, stale: false, mins: 0, late: 180, stale_s: 600, valid_until: 1764500160},
+              sites: [{id: "SITEA", code: "SITEA", label: "SITEA", down: 0, warn: 0}],
+              services: [{id: "mail", name: "Mail", pri: 1, down: 0, warn: 0,
+                          cells: {SITEA: {status: "up", valid_until: 1764500050, counts: {up: 1, down: 0, warn: 0, total: 1}, nodes: []}}}],
+              stats: {up: 1, down: 0, warn: 0, stale: 0, gray: 0, total: 1, total_nodes: 1},
+              not_up: [], not_up_total: 0, warnings: []
+            },
+            vmware: {hosts: [], clusters: [], datastores: [], vcenters: [], hot: [], building: [], excluded: []},
+            storage: {nodes: [0, 0], smRel: 0, ran: {}, excluded: []}
+          });
+          // Advance past the sole up cell's valid_until (while feed is still within late)
+          clock.ms = 1764500060 * 1000;
+          const out1 = []; lLightsMatrix(W.lights_grid, out1);
+          const t1 = JSON.stringify(out1);
+          assert(!t1.includes("All monitored service nodes are up"), "Lights still said all service nodes are up after sole cell expired: " + t1);
+          assert(t1.includes("Data not current"), "Expected Data not current in Not up panel: " + t1);
+        })();`;
+        vm.runInContext(code.replace(/\}\)\(\);\s*$/, () => hook), env);
+        """
+        res = subprocess.run(["node", "-e", js_test, os.path.join(FILES, "static")],
+                             capture_output=True, text=True, timeout=20)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+    def test_p2_8_services_issues_only_expires_past_node_deadlines_on_hung_refresh(self):
+        if not shutil.which("node"):
+            self.skipTest("no node")
+        js_test = r"""
+        const fs = require("fs"), vm = require("vm"), assert = require("assert");
+        const dir = process.argv[1];
+        function el(tag, cls, children, attrs) {
+          return {tag, className: cls || "", attrs: attrs || {}, children: (children || []).filter(x => x != null),
+            style: {}, classList: {add(){}, remove(){}, toggle(){}},
+            get firstChild() { return this.children[0] || null; },
+            appendChild(x) { this.children.push(x); },
+            removeChild(x) { const i = this.children.indexOf(x); if (i >= 0) this.children.splice(i, 1); },
+            setAttribute(k, v) { this.attrs[k] = v; }, getAttribute(k) { return this.attrs[k] || ""; },
+            addEventListener(){}};
+        }
+        const root = el("div");
+        const clock = {ms: 1764500000 * 1000};
+        const RealDate = Date;
+        function FakeDate(...a) { return a.length ? new RealDate(...a) : new RealDate(clock.ms); }
+        FakeDate.now = () => clock.ms;
+        FakeDate.UTC = RealDate.UTC; FakeDate.parse = RealDate.parse; FakeDate.prototype = RealDate.prototype;
+        const env = {
+          Date: FakeDate, clock,
+          window: {}, document: {documentElement: el("html"), body: el("body"),
+            createElement: (t) => el(t), createElementNS: (ns, t) => el(t), createTextNode: (t) => t,
+            getElementById: () => null, querySelector: () => null, addEventListener(){}},
+          location: {origin: "https://portal.example.mil", href: "https://portal.example.mil/portal/wall?view=services"},
+          localStorage: {getItem: () => null, setItem(){}},
+          fetch: () => new Promise(() => {}), setInterval(){}, clearInterval(){}, setTimeout(){}, clearTimeout(){}, assert
+        };
+        vm.createContext(env);
+        const code = fs.readFileSync(dir + "/wall-services.js", "utf8");
+        const hook = `
+          ST.root = root;
+          ST.api = {src: "/api/wall", NOW: () => clock.ms};
+          ST.filter = "problems";
+          ST.data = {
+            enclave: "SITEA",
+            feed: {state: "ok", stale: false, asof: 1764499980, late: 180, stale_s: 600, valid_until: 1764500160, mins: 0, why: ""},
+            incomplete: [],
+            summary: {up: 1, warn: 0, down: 0, unmgd: 0, stale: 0, total: 1},
+            services: [
+              {id: "mail", name: "Mail", pri: 1, counts: {up: 1, warn: 0, down: 0, unmgd: 0, stale: 0, total: 1},
+               nodes: [
+                 {key: "mail:1", nid: "1", svcId: "mail", svcName: "Mail", site: "SITEA", name: "SITEA-EX01", ip: "192.0.2.10", status: "up", raw_status: "up", managed: true, why: "Up", vm: "", model: "Dell", valid_until: 1764500050}
+               ]}
+            ],
+            network: {id: "net", name: "Network equipment", counts: {total: 0}, nodes: []}
+          };
+          renderBoard();
+          const t0 = JSON.stringify(root);
+          assert(t0.includes("All monitored services are healthy"), "Expected healthy before deadline: " + t0);
+
+          // Advance past every node's deadline while refreshes are hung
+          clock.ms = 1764500060 * 1000;
+          renderBoard();
+          const t1 = JSON.stringify(root);
+          assert(!t1.includes("All monitored services are healthy"), "Issues only still reported healthy past node deadline: " + t1);
+          assert(t1.includes("Mail"), "Expected expired service row in Issues only: " + t1);
+        })();`;
+        vm.runInContext(code.replace(/\}\)\(\);\s*$/, () => hook), Object.assign(env, {root}));
+        """
+        res = subprocess.run(["node", "-e", js_test, os.path.join(FILES, "static")],
+                             capture_output=True, text=True, timeout=20)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
 
 class Ancc147HttpTests(unittest.TestCase):
     def setUp(self):

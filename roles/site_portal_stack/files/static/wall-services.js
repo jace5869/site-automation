@@ -11,6 +11,8 @@
     root: null,
     data: null,
     timer: null,
+    tickTimer: null,
+    lastFreshSig: "",
     shape: "square",
     filter: "all",
     selectMode: false,
@@ -89,10 +91,98 @@
     return st || "unknown";
   }
 
+  function nowMs() {
+    return (ST.api && typeof ST.api.NOW === "function") ? ST.api.NOW() : Date.now();
+  }
+
+  function toMs(v) {
+    if (v == null || v === "") return null;
+    var n = Number(v);
+    if (!isFinite(n)) return null;
+    return n < 1e12 ? n * 1000 : n;
+  }
+
+  function isBoardStale(d) {
+    if (!d) return false;
+    if (ST.api && typeof ST.api.unreach === "function" && ST.api.unreach()) return true;
+    var f = d.feed;
+    if (!f) return false;
+    if (f.stale) return true;
+    var now = nowMs();
+    var vu = toMs(f.valid_until);
+    if (vu != null && now >= vu) return true;
+    var asof = toMs(f.asof);
+    if (asof != null) {
+      var lateS = Number(f.late) > 0 ? Number(f.late) : 180;
+      if (now >= asof + lateS * 1000) return true;
+    }
+    return false;
+  }
+
   function nodeEffStatus(n, boardStale) {
     if (!n) return "stale";
-    if (boardStale && n.status === "up") return "stale";
-    return n.status || "stale";
+    var st = n.status || "stale";
+    if (st === "unmgd") return "unmgd";
+    var vu = toMs(n.valid_until);
+    if (vu != null && nowMs() >= vu) return "stale";
+    if (boardStale && st === "up") return "stale";
+    return st;
+  }
+
+  function svcLiveCounts(svc, boardStale) {
+    var nodes = svc && Array.isArray(svc.nodes) ? svc.nodes : [];
+    if (nodes.length) return summarizeNodes(nodes, boardStale);
+    var src = (svc && svc.counts) || {};
+    var c = {
+      down: src.down || 0,
+      warn: src.warn || 0,
+      up: src.up || 0,
+      unmgd: src.unmgd || 0,
+      stale: src.stale || 0,
+      total: src.total || 0
+    };
+    if (boardStale && c.up > 0) {
+      c.stale += c.up;
+      c.up = 0;
+    }
+    return c;
+  }
+
+  function boardLiveSummary(d, services, boardStale) {
+    var seen = Object.create(null);
+    var uniq = [];
+    for (var i = 0; i < services.length; i++) {
+      var ns = services[i].nodes || [];
+      for (var j = 0; j < ns.length; j++) {
+        var n = ns[j];
+        var k = n.nid != null ? String(n.nid) : String(n.key || (i + ":" + j));
+        if (!seen[k]) {
+          seen[k] = true;
+          uniq.push(n);
+        }
+      }
+    }
+    if (uniq.length) return summarizeNodes(uniq, boardStale);
+    return d.summary;
+  }
+
+  function freshnessSig(d) {
+    if (!d || d.err) return "";
+    var bs = isBoardStale(d);
+    if (bs) return "S";
+    var exp = 0;
+    var svcs = Array.isArray(d.services) ? d.services : [];
+    var now = nowMs();
+    for (var i = 0; i < svcs.length; i++) {
+      var ns = svcs[i].nodes || [];
+      for (var j = 0; j < ns.length; j++) {
+        var n = ns[j];
+        if (!n || n.status === "unmgd" || n.status === "stale") continue;
+        var vu = toMs(n.valid_until);
+        if (vu != null && now >= vu) exp++;
+      }
+    }
+    return "O:" + exp;
   }
 
   function fmtDur(mins) {
@@ -573,7 +663,8 @@
   function buildServiceRow(svc, boardStale, isNetwork) {
     var nodes = svc.nodes || [];
     var rs = rowSelState(nodes);
-    var hasProblems = (svc.counts.down || 0) > 0 || (svc.counts.warn || 0) > 0;
+    var counts = svcLiveCounts(svc, boardStale);
+    var hasProblems = (counts.down || 0) > 0 || (counts.warn || 0) > 0;
     var row = el("section", "svc-row" + (isNetwork ? " is-net" : "") + (hasProblems ? " has-prob" : ""));
     row.setAttribute("data-svc-id", svc.id);
 
@@ -626,7 +717,7 @@
 
     var hd = el("div", "svc-row-hd", [
       el("div", "svc-row-left", left),
-      el("div", "svc-row-right", [countPillsEl(svc.counts, boardStale), shareRowBtn])
+      el("div", "svc-row-right", [countPillsEl(counts, boardStale), shareRowBtn])
     ]);
     row.appendChild(hd);
 
@@ -693,7 +784,7 @@
         el("div", "svc-hd-title-row", leftTitle)
       ]),
       el("div", "svc-hd-right", [
-        countPillsEl(svc.counts, boardStale),
+        countPillsEl(svcLiveCounts(svc, boardStale), boardStale),
         el("div", "svc-ctrl-row", [shareBtn])
       ])
     ]));
@@ -752,7 +843,8 @@
       return;
     }
 
-    var boardStale = !!(d.feed && d.feed.stale);
+    var boardStale = isBoardStale(d);
+    ST.lastFreshSig = freshnessSig(d);
     ST.root.setAttribute("data-stale", boardStale ? "1" : "0");
 
     var services = Array.isArray(d.services) ? d.services : [];
@@ -766,12 +858,24 @@
 
     if (ST.focusService) {
       var fKey = String(ST.focusService).toLowerCase();
+      var focusMatch = null;
       for (var fi = 0; fi < services.length; fi++) {
-        var fs = services[fi];
-        if (String(fs.id || "").toLowerCase() === fKey || String(fs.name || "").toLowerCase() === fKey) {
-          renderServicePage(fs, d, boardStale);
-          return;
+        if (String(services[fi].id || "").toLowerCase() === fKey) {
+          focusMatch = services[fi];
+          break;
         }
+      }
+      if (!focusMatch) {
+        for (var fn = 0; fn < services.length; fn++) {
+          if (String(services[fn].name || "").toLowerCase() === fKey) {
+            focusMatch = services[fn];
+            break;
+          }
+        }
+      }
+      if (focusMatch) {
+        renderServicePage(focusMatch, d, boardStale);
+        return;
       }
       ST.focusService = "";
     }
@@ -831,7 +935,7 @@
         )
       ]),
       el("div", "svc-hd-right", [
-        countPillsEl(d.summary, boardStale),
+        countPillsEl(boardLiveSummary(d, services, boardStale), boardStale),
         el("div", "svc-ctrl-row", [
           el("div", "svc-seg", [sqBtn, hxBtn]),
           el("div", "svc-seg", [allBtn, probBtn]),
@@ -918,14 +1022,16 @@
       : el("div", "copy-fb");
     ST.root.appendChild(ST.fbBar);
 
-    var hasStaleNodes = services.some(function (s) { return (s.counts && s.counts.stale) > 0; });
+    var liveCounts = services.map(function (s) { return svcLiveCounts(s, boardStale); });
+    var hasStaleNodes = liveCounts.some(function (c) { return (c && c.stale) > 0; });
     var hasIncomplete = Array.isArray(d.incomplete) && d.incomplete.length > 0;
     var notCurrent = boardStale || hasStaleNodes || hasIncomplete;
     var shownRows = 0;
     var listWrap = el("div", "svc-rows");
     for (var i = 0; i < services.length; i++) {
       var svc = services[i];
-      if (ST.filter === "problems" && !(svc.counts.down || svc.counts.warn || svc.counts.stale)) continue;
+      var lc = liveCounts[i];
+      if (ST.filter === "problems" && !(lc.down || lc.warn || lc.stale)) continue;
       shownRows++;
       listWrap.appendChild(buildServiceRow(svc, boardStale, false));
     }
@@ -1006,14 +1112,21 @@
     renderBoard();
     loadData();
     if (ST.timer) clearInterval(ST.timer);
+    if (ST.tickTimer) clearInterval(ST.tickTimer);
     if (!(api && typeof api.frozen === "function" && api.frozen())) {
       ST.timer = setInterval(loadData, 20000);
+      ST.tickTimer = setInterval(function () {
+        if (!ST.data || ST.destroyed) return;
+        var sig = freshnessSig(ST.data);
+        if (sig !== ST.lastFreshSig) renderBoard();
+      }, 2000);
     }
   }
 
   function leave() {
     ST.destroyed = true;
     if (ST.timer) { clearInterval(ST.timer); ST.timer = null; }
+    if (ST.tickTimer) { clearInterval(ST.tickTimer); ST.tickTimer = null; }
     hideTip();
     closeModal();
     if (ST.tipEl && ST.tipEl.parentNode) { ST.tipEl.parentNode.removeChild(ST.tipEl); ST.tipEl = null; }

@@ -2157,10 +2157,23 @@ def build_lights_grid(result, fleet, health, o, now):
                     svc_warn += cnt["warn"]
 
                 w = nlist_sorted[0]
-                cell_deadlines = [float(x["until"]) for x in nlist_sorted if x["status"] != "unmgd" and x.get("until") is not None]
-                if feed_valid_until is not None:
-                    cell_deadlines.append(float(feed_valid_until))
-                cell_valid_until = min(cell_deadlines) if (cst in ("up", "warn", "down") and cell_deadlines) else None
+                if cst in ("down", "warn"):
+                    # Confirmed-down/warn cell stays down/warn as long as at least one matching member and the feed are valid;
+                    # an expiring 'up' member must never turn a confirmed-down cell grey.
+                    dom_nodes = [x for x in nlist_sorted if x["status"] == cst]
+                    cands = []
+                    if dom_nodes and all(x.get("until") is not None for x in dom_nodes):
+                        cands.append(max(float(x["until"]) for x in dom_nodes))
+                    if feed_valid_until is not None:
+                        cands.append(float(feed_valid_until))
+                    cell_valid_until = min(cands) if cands else None
+                elif cst == "up":
+                    cell_deadlines = [float(x["until"]) for x in nlist_sorted if x["status"] != "unmgd" and x.get("until") is not None]
+                    if feed_valid_until is not None:
+                        cell_deadlines.append(float(feed_valid_until))
+                    cell_valid_until = min(cell_deadlines) if cell_deadlines else None
+                else:
+                    cell_valid_until = None
                 cells[sc] = {
                     "status": cst,
                     "valid_until": cell_valid_until,
@@ -2251,10 +2264,23 @@ def build_lights_grid(result, fleet, health, o, now):
         net_only = [n for n in nodes if n["is_network"]]
         net_only_sorted = sorted(net_only, key=lambda x: (rank_node.get(x["status"], 9), -(x["mins_ago"] or 0), x["name"].casefold()))
         net_worst = next((x for x in net_only_sorted if x["status"] in ("down", "warn", "stale")), None)
-        net_deadlines = [float(x["until"]) for x in net_only_sorted if x["status"] != "unmgd" and x.get("until") is not None]
-        if feed_valid_until is not None:
-            net_deadlines.append(float(feed_valid_until))
-        net_valid_until = min(net_deadlines) if (not board_stale and net_deadlines) else None
+        net_down_nodes = [x for x in net_only_sorted if x["status"] == "down"]
+        net_warn_nodes = [x for x in net_only_sorted if x["status"] == "warn"]
+        if board_stale:
+            net_valid_until = None
+        elif net_down_nodes or net_warn_nodes:
+            dom = net_down_nodes or net_warn_nodes
+            cands = []
+            if all(x.get("until") is not None for x in dom):
+                cands.append(max(float(x["until"]) for x in dom))
+            if feed_valid_until is not None:
+                cands.append(float(feed_valid_until))
+            net_valid_until = min(cands) if cands else None
+        else:
+            net_deadlines = [float(x["until"]) for x in net_only_sorted if x["status"] != "unmgd" and x.get("until") is not None]
+            if feed_valid_until is not None:
+                net_deadlines.append(float(feed_valid_until))
+            net_valid_until = min(net_deadlines) if net_deadlines else None
         net_summary = {
             "total": len(net_only),
             "up": sum(1 for x in net_only if x["status"] == "up"),
