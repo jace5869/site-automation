@@ -81,3 +81,27 @@ Scan all tracked files (git ls-files) for these patterns only: a literal passwor
 
 ## T-1129v DONE - portal pages that list a Share button with no visible cue
 In roles/site_portal_stack/files/static/*.js, find every element created with a click handler that has no visible label or icon text (empty textContent, icon-only). List file:line and the handler name. Output vdi-results/unlabeled-buttons.txt (max 60 lines).
+
+## T-1129p2 OPEN - recheck of T-1129p (the earlier answer said 4 rules are missing)
+The earlier result said V-230484, V-258155, V-258047 and V-257778 appear nowhere in the repo. That is disputed. Search plugins/filter/stig_answer_filters.py and roles/check_stig for each rule id AND for its V-number without the id prefix (grep -rn "V-230484\|230484"). For each rule say: found (file:line) or not found. For each found rule, quote the message text it produces. Output vdi-results/site-decisions-recheck.txt (max 60 lines).
+
+## T-1129q2 OPEN - review the released 1.146.1 tag
+The rel-1461 branch is not needed. Review git diff v1.146.0 v1.146.1 (run git fetch --tags first). For each changed file: is the change only a safe read (default or get), a to_json/from_json round trip, or a CHANGELOG line? Name any change that does more. Output vdi-results/release-1461-review.txt (max 60 lines, worst first).
+
+## T-1129w OPEN - playbooks with no job template
+List every file in playbooks/*.yml that no entry in aap/job_templates.yml and no workflow in roles/site_portal_stack/files/workflows.yml uses (grep the file name). Skip playbooks named *_check, *_plan or *_gate if they are helpers used by another playbook (grep for include or import). Output vdi-results/unused-playbooks.txt.
+
+## T-1129x OPEN - extra-var files with keys no playbook reads
+For each file in aap/extra_vars/*.yml, list each top-level key. Check whether its playbook (same name in playbooks/) or the role it calls reads that key (grep the key name). List keys read by nothing. Output vdi-results/extra-var-unread.txt (max 60 lines).
+
+## T-1129y OPEN - README links and anchors
+For every link in README.md that points to docs/*.md#anchor, check the file exists and has a heading that makes that anchor (GitHub style: lower case, spaces to hyphens, punctuation removed). List the ones that do not resolve. Output vdi-results/readme-links.txt.
+
+## T-1129z OPEN - CHANGELOG bullets that name a file
+For the sections 1.146.0 and 1.146.1 of CHANGELOG.md, find each file path named in a bullet (for example roles/x/y.yml or plugins/filter/z.py). Check the file exists at tag v1.146.1. List the paths that do not exist. Output vdi-results/changelog-paths.txt.
+
+## T-1129aa OPEN - TODO, FIXME and XXX markers
+Find every TODO, FIXME and XXX in roles/, plugins/, playbooks/ and scripts/ (git grep -n). Group them by file, count each, and list the first line of each marker with file:line. Output vdi-results/markers.txt (max 60 lines).
+
+## T-1129ab OPEN - troubleshooting codes with no code behind them
+For every SA-<AREA>-nn code heading in docs/TROUBLESHOOTING.md (or the file that lists codes), check the code is written somewhere in roles/ plugins/ scripts/. List the codes in docs but not in code. Output vdi-results/doc-codes-not-in-code.txt.
