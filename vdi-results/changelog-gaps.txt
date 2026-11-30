@@ -1,0 +1,40 @@
+T-1129n: files under roles/ or playbooks/ changed between tags but not named in that version's CHANGELOG.md section
+Rule: a file counts as mentioned if the file name or its exact directory path appears in the section for the new version
+(CHANGELOG as of that tag). Tests and docs/pdf skipped. Pairs: v1.143.0..v1.144.0, v1.144.0..v1.145.0, v1.145.0..v1.146.0.
+Note: v1.144.1 has a CHANGELOG section but no tag; its changes fall in the v1.145.0 diff and are not credited to that section.
+Counts: v1.144.0 19 files, 10 not mentioned; v1.145.0 51 files, 22 not mentioned; v1.146.0 16 files, 0 not mentioned.
+
+== v1.144.0
+playbooks/group_vars/all.yml
+roles/site_portal_stack/defaults/main.yml
+roles/site_portal_stack/files/portal.css.in
+roles/site_portal_stack/files/site_portal.py
+roles/site_portal_stack/files/static/esxi-page.css
+roles/site_portal_stack/files/static/portal.css
+roles/site_portal_stack/files/static/portal.js
+roles/site_portal_stack/files/static/wall-page.css
+roles/site_portal_stack/tasks/deploy_proxy.yml
+roles/site_portal_stack/tasks/main.yml
+== v1.145.0
+roles/site_email/tasks/copy_page.yml
+roles/site_email/tasks/pages.yml
+roles/site_email/templates/report_atlas.html.j2
+roles/site_email/templates/report_brief.html.j2
+roles/site_email/templates/report_ops.html.j2
+roles/site_email/templates/report_portal_looks.css.j2
+roles/site_portal_stack/files/static/portal-looks.css
+roles/site_portal_stack/files/static/portal-theme.js
+roles/site_portal_stack/files/static/site-map.css
+roles/site_portal_stack/files/static/wall-cards.js
+roles/site_portal_stack/files/static/wall-fleet.js
+roles/site_portal_stack/files/static/wall-health.css
+roles/site_portal_stack/files/static/wall-health.js
+roles/site_portal_stack/files/static/wall-page.css
+roles/site_portal_stack/files/static/wall-share.js
+roles/site_portal_stack/files/static/wall-styles.js
+roles/site_portal_stack/library/site_portal_preflight.py
+roles/site_portal_stack/tasks/check_after.yml
+roles/site_portal_stack/tasks/check_before.yml
+roles/site_portal_stack/tasks/deploy_proxy.yml
+roles/site_portal_stack/tasks/report.yml
+roles/site_portal_stack/templates/deploy-check.html.j2
