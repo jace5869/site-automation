@@ -665,15 +665,17 @@
     hud.appendChild(hudR);
     ROOT.appendChild(hud);
 
-    // 2. Status banner (never green when stale/unread)
+    // 2. Status banner (never green when stale/unread/truncated; fresh confirmed crit/warn always wins)
+    var isCut = !!(doc.cut || feed.cut);
     var bSt = S.failMsg ? "stale" : (doc.state || "stale");
     var bTxt = S.failMsg ? S.failMsg + " — showing last known map"
-      : bSt === "crit" ? ((cnt.crit || 0) + " site" + (cnt.crit === 1 ? "" : "s") + " critical")
-      : bSt === "warn" ? ((cnt.warn || 0) + " site" + (cnt.warn === 1 ? "" : "s") + " warning")
+      : bSt === "crit" ? ((cnt.crit || 0) + " site" + (cnt.crit === 1 ? "" : "s") + " critical" + (isCut ? " · inventory incomplete" : ""))
+      : bSt === "warn" ? ((cnt.warn || 0) + " site" + (cnt.warn === 1 ? "" : "s") + " warning" + (isCut ? " · inventory incomplete" : ""))
       : bSt === "ok" ? ((cnt.placed || 0) + " placed sites current and OK")
+      : isCut ? ("Incomplete — " + (feed.why || "SolarWinds inventory truncated (shown grey, never green)"))
       : ("Not current — " + (feed.why || "SolarWinds feed not read yet (shown grey, never green)"));
     ROOT.appendChild(h("div", "sm-ban " + bSt, [
-      h("span", "tag", [statusWord(bSt)]),
+      h("span", "tag", [isCut && bSt === "stale" ? "INCOMPLETE" : statusWord(bSt)]),
       h("b", "", [bTxt]),
       cnt.unplaced ? h("span", "sub", [cnt.unplaced + " unplaced site(s) kept in queue — never dropped"]) : null
     ]));

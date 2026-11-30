@@ -91,61 +91,47 @@
     return st || "unknown";
   }
 
+  function wallFresh() { return (typeof window !== "undefined" && window.SAWallFresh) || null; }
+
   function nowMs() {
     return (ST.api && typeof ST.api.NOW === "function") ? ST.api.NOW() : Date.now();
   }
 
-  function toMs(v) {
-    if (v == null || v === "") return null;
-    var n = Number(v);
-    if (!isFinite(n)) return null;
-    return n < 1e12 ? n * 1000 : n;
+  function isUnreach() {
+    return !!(ST.api && typeof ST.api.unreach === "function" && ST.api.unreach());
+  }
+
+  function feedValidUntilOf(d) {
+    return (d && d.feed && d.feed.valid_until != null) ? d.feed.valid_until : null;
   }
 
   function isBoardStale(d) {
-    if (!d) return false;
-    if (ST.api && typeof ST.api.unreach === "function" && ST.api.unreach()) return true;
-    var f = d.feed;
-    if (!f) return false;
-    if (f.stale) return true;
-    var now = nowMs();
-    var vu = toMs(f.valid_until);
-    if (vu != null && now >= vu) return true;
-    var asof = toMs(f.asof);
-    if (asof != null) {
-      var lateS = Number(f.late) > 0 ? Number(f.late) : 180;
-      if (now >= asof + lateS * 1000) return true;
-    }
-    return false;
+    if (!d) return true;
+    var wf = wallFresh();
+    if (!wf) return true;
+    return wf.isBoardStale(d.feed, nowMs(), {unreach: isUnreach()});
   }
 
   function nodeEffStatus(n, boardStale) {
     if (!n) return "stale";
-    var st = n.status || "stale";
-    if (st === "unmgd") return "unmgd";
-    var vu = toMs(n.valid_until);
-    if (vu != null && nowMs() >= vu) return "stale";
-    if (boardStale && st === "up") return "stale";
-    return st;
+    var wf = wallFresh();
+    if (!wf) return n.status === "unmgd" ? "unmgd" : "stale";
+    return wf.memberStatus(n, nowMs(), {boardStale: !!boardStale, feedValidUntil: feedValidUntilOf(ST.data)});
   }
 
   function svcLiveCounts(svc, boardStale) {
     var nodes = svc && Array.isArray(svc.nodes) ? svc.nodes : [];
-    if (nodes.length) return summarizeNodes(nodes, boardStale);
-    var src = (svc && svc.counts) || {};
-    var c = {
-      down: src.down || 0,
-      warn: src.warn || 0,
-      up: src.up || 0,
-      unmgd: src.unmgd || 0,
-      stale: src.stale || 0,
-      total: src.total || 0
-    };
-    if (boardStale && c.up > 0) {
-      c.stale += c.up;
-      c.up = 0;
+    var wf = wallFresh();
+    if (!wf) {
+      var tot0 = nodes.length || ((svc && svc.counts && svc.counts.total) || 0);
+      return {down: 0, warn: 0, up: 0, unmgd: 0, stale: tot0, total: tot0};
     }
-    return c;
+    var ev = wf.evaluateMembers(nodes, nowMs(), {
+      boardStale: !!boardStale,
+      feedValidUntil: feedValidUntilOf(ST.data),
+      fallbackCounts: (svc && svc.counts) || null
+    });
+    return ev.counts;
   }
 
   function boardLiveSummary(d, services, boardStale) {
@@ -163,26 +149,14 @@
       }
     }
     if (uniq.length) return summarizeNodes(uniq, boardStale);
-    return d.summary;
+    return svcLiveCounts({counts: d && d.summary}, boardStale);
   }
 
   function freshnessSig(d) {
     if (!d || d.err) return "";
-    var bs = isBoardStale(d);
-    if (bs) return "S";
-    var exp = 0;
-    var svcs = Array.isArray(d.services) ? d.services : [];
-    var now = nowMs();
-    for (var i = 0; i < svcs.length; i++) {
-      var ns = svcs[i].nodes || [];
-      for (var j = 0; j < ns.length; j++) {
-        var n = ns[j];
-        if (!n || n.status === "unmgd" || n.status === "stale") continue;
-        var vu = toMs(n.valid_until);
-        if (vu != null && now >= vu) exp++;
-      }
-    }
-    return "O:" + exp;
+    var wf = wallFresh();
+    if (!wf) return "S";
+    return wf.servicesSignature(d, nowMs(), {unreach: isUnreach()});
   }
 
   function fmtDur(mins) {
@@ -202,12 +176,10 @@
   }
 
   function summarizeNodes(nodes, boardStale) {
-    var c = { down: 0, warn: 0, up: 0, unmgd: 0, stale: 0, total: nodes.length };
-    for (var i = 0; i < nodes.length; i++) {
-      var st = nodeEffStatus(nodes[i], boardStale);
-      c[st] = (c[st] || 0) + 1;
-    }
-    return c;
+    var list = Array.isArray(nodes) ? nodes : [];
+    var wf = wallFresh();
+    if (!wf) return {down: 0, warn: 0, up: 0, unmgd: 0, stale: list.length, total: list.length};
+    return wf.evaluateMembers(list, nowMs(), {boardStale: !!boardStale, feedValidUntil: feedValidUntilOf(ST.data)}).counts;
   }
 
   function buildSharePlain(title, subtitle, nodes, boardStale) {
@@ -435,7 +407,7 @@
 
   function openNodeModal(node, returnFocusEl) {
     closeModal();
-    var boardStale = !!(ST.data && ST.data.feed && ST.data.feed.stale);
+    var boardStale = isBoardStale(ST.data);
     var est = nodeEffStatus(node, boardStale);
     var back = el("div", "svc-modal-back");
     var card = el("div", "svc-modal", []);
@@ -501,7 +473,8 @@
 
   function openServiceModal(svc, returnFocusEl) {
     closeModal();
-    var boardStale = !!(ST.data && ST.data.feed && ST.data.feed.stale);
+    var boardStale = isBoardStale(ST.data);
+    var liveSvcCounts = svcLiveCounts(svc, boardStale);
     var back = el("div", "svc-modal-back");
     var card = el("div", "svc-modal svc-modal-wide");
     card.setAttribute("role", "dialog");
@@ -546,8 +519,8 @@
     }
 
     card.appendChild(el("div", "svc-modal-hd", [
-      el("h3", "", svc.name + " · " + svc.counts.total + " node" + (svc.counts.total === 1 ? "" : "s")),
-      countPillsEl(svc.counts, boardStale)
+      el("h3", "", svc.name + " · " + liveSvcCounts.total + " node" + (liveSvcCounts.total === 1 ? "" : "s")),
+      countPillsEl(liveSvcCounts, boardStale)
     ]));
     if (svc.source) card.appendChild(el("p", "svc-modal-sub", "Mapped via " + svc.source));
     card.appendChild(list);

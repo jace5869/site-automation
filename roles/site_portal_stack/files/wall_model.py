@@ -1599,6 +1599,173 @@ LIGHTS_SERVICES = (
 )
 
 
+def _to_ts(v):
+    if v is None or isinstance(v, bool):
+        return None
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return f if math.isfinite(f) else None
+
+
+def normalize_member_status(status):
+    """Canonical member status for the shared freshness model: down | warn | up | unmgd | stale."""
+    s = str(status or "").strip().lower()
+    if s in ("down", "crit", "critical"):
+        return "down"
+    if s in ("warn", "warning"):
+        return "warn"
+    if s in ("up", "ok"):
+        return "up"
+    if s in ("unmgd", "unmanaged", "off", "gray"):
+        return "unmgd"
+    return "stale"
+
+
+def member_effective_status(member, now, board_stale=False, feed_valid_until=None):
+    """Evaluate a single member's live status at `now` from its own valid_until (and feed bounds)."""
+    if not isinstance(member, dict):
+        return "stale"
+    st = normalize_member_status(member.get("status"))
+    if st == "unmgd":
+        return "unmgd"
+    if board_stale or st == "stale":
+        return "stale"
+    now_f = float(now)
+    fvu = _to_ts(feed_valid_until)
+    if fvu is not None and now_f >= fvu:
+        return "stale"
+    has_vu_key = "valid_until" in member or "until" in member
+    raw_vu = member.get("valid_until") if "valid_until" in member else member.get("until")
+    if has_vu_key and raw_vu is None:
+        return "stale"
+    vu = _to_ts(raw_vu)
+    if vu is not None and now_f >= vu:
+        return "stale"
+    return st
+
+
+def evaluate_members(members, now, board_stale=False, incomplete=False, feed_valid_until=None):
+    """ONE shared Python freshness rollup over per-member valid_until.
+    Rules:
+      - Per-member status and counts recompute at `now` from each member's valid_until.
+      - A still-valid confirmed-down (then warn) member always wins, even when incomplete/truncated.
+      - Nothing expired, truncated/incomplete, never-polled, or cached-only is ever 'up' (green).
+      - valid_until tracks verdict longevity; next_change_at tracks the earliest member/feed expiry > now."""
+    now_f = float(now)
+    fvu = _to_ts(feed_valid_until)
+    eff_board_stale = bool(board_stale) or (fvu is not None and now_f >= fvu)
+    counts = {"down": 0, "warn": 0, "up": 0, "stale": 0, "unmgd": 0, "gray": 0, "total": 0}
+    rank = {"down": 0, "warn": 1, "stale": 2, "unmgd": 3, "up": 4}
+    worst = None
+    worst_key = None
+    dom_deadlines = {"down": [], "warn": [], "up": []}
+    all_deadlines = []
+
+    for m in members or ():
+        counts["total"] += 1
+        est = member_effective_status(m, now_f, board_stale=eff_board_stale, feed_valid_until=fvu)
+        if est == "unmgd":
+            counts["unmgd"] += 1
+            counts["gray"] += 1
+        else:
+            counts[est] += 1
+        raw_vu = m.get("valid_until") if isinstance(m, dict) and "valid_until" in m else (m.get("until") if isinstance(m, dict) else None)
+        vu = _to_ts(raw_vu)
+        eff_vu = min(vu, fvu) if (vu is not None and fvu is not None) else (vu if vu is not None else fvu)
+        if est in dom_deadlines and eff_vu is not None:
+            dom_deadlines[est].append(eff_vu)
+        if est in ("down", "warn", "up") and eff_vu is not None and eff_vu > now_f:
+            all_deadlines.append(eff_vu)
+        mins = m.get("mins_ago") if isinstance(m, dict) else None
+        nm = str(m.get("name") or "") if isinstance(m, dict) else ""
+        mk = (rank.get(est, 9), -(mins or 0), nm.casefold())
+        if worst is None or mk < worst_key:
+            worst = m
+            worst_key = mk
+
+    if fvu is not None and fvu > now_f and not eff_board_stale:
+        all_deadlines.append(fvu)
+
+    if eff_board_stale:
+        status = "stale"
+    elif counts["down"] > 0:
+        status = "down"
+    elif counts["warn"] > 0:
+        status = "warn"
+    elif incomplete or counts["stale"] > 0:
+        status = "stale"
+    elif counts["up"] > 0:
+        status = "up"
+    elif counts["unmgd"] > 0:
+        status = "gray"
+    else:
+        status = "stale"
+
+    if status in ("down", "warn"):
+        dls = dom_deadlines[status]
+        cands = []
+        if dls:
+            cands.append(max(dls))
+        if fvu is not None:
+            cands.append(fvu)
+        valid_until = min(cands) if cands else None
+    elif status == "up":
+        dls = list(dom_deadlines["up"])
+        if fvu is not None:
+            dls.append(fvu)
+        valid_until = min(dls) if dls else None
+    else:
+        valid_until = None
+
+    next_change_at = min(all_deadlines) if all_deadlines else None
+    return {
+        "status": status,
+        "counts": counts,
+        "valid_until": valid_until,
+        "next_change_at": next_change_at,
+        "worst": worst,
+        "incomplete": bool(eff_board_stale or incomplete or counts["stale"] > 0 or counts["total"] == 0),
+    }
+
+
+def swis_truncations(swis_snap):
+    """Detect any SolarWinds truncation across inventory (nodes), topology, interfaces, and volumes."""
+    if not isinstance(swis_snap, dict):
+        return {"any": False, "nodes": False, "topology": False, "interfaces": False, "volumes": False, "why": ""}
+    nr = swis_snap.get("not_read") if isinstance(swis_snap.get("not_read"), dict) else {}
+    nodes_cut = bool(swis_snap.get("cut") or nr.get("nodes_cut"))
+    topo_nr = str(nr.get("topology") or "")
+    topo_cut = bool(
+        swis_snap.get("topology_cut")
+        or nr.get("topology_cut")
+        or ("cut" in topo_nr.lower())
+        or (swis_snap.get("topology") and swis_snap.get("topology_ok") is False and ("not read" not in topo_nr.lower()))
+    )
+    if_nr = str(nr.get("interfaces") or "")
+    if_cut = bool(swis_snap.get("interfaces_cut") or nr.get("interfaces_cut") or ("cut" in if_nr.lower()))
+    vol_nr = str(nr.get("volumes") or "")
+    vol_cut = bool(swis_snap.get("volumes_cut") or nr.get("volumes_cut") or ("cut" in vol_nr.lower()))
+    reasons = []
+    if nodes_cut:
+        reasons.append(str(nr.get("nodes_cut") or "SolarWinds inventory truncated at read limit (incomplete)"))
+    if topo_cut:
+        reasons.append(str(nr.get("topology_cut") or (topo_nr if "cut" in topo_nr.lower() else "SolarWinds topology truncated at read limit (incomplete)")))
+    if if_cut:
+        reasons.append(str(nr.get("interfaces_cut") or (if_nr if "cut" in if_nr.lower() else "SolarWinds interfaces truncated at read limit (incomplete)")))
+    if vol_cut:
+        reasons.append(str(nr.get("volumes_cut") or (vol_nr if "cut" in vol_nr.lower() else "SolarWinds volumes truncated at read limit (incomplete)")))
+    return {
+        "any": nodes_cut or topo_cut or if_cut or vol_cut,
+        "nodes": nodes_cut,
+        "topology": topo_cut,
+        "interfaces": if_cut,
+        "volumes": vol_cut,
+        "why": "; ".join(reasons),
+    }
+
+
 def _feed_verdict(feeds, keys, late_s, stale_s, now):
     """Return ('ok'|'late'|'stale', reason) across all feed keys for a Lights service."""
     if not keys:
@@ -1866,15 +2033,10 @@ def classify_fleet_nodes(fleet, o, now):
         managed = code not in ("m", "p")
         raw_status = ("down" if code == "d" else "warn" if code == "w" else "unmgd" if code in ("m", "p")
                       else "up" if code == "u" else "stale")
-        node_current = (not board_stale) and ("o" not in flags) and verdict != "unk" and until is not None and float(now) < float(until)
-        if board_stale:
-            status = "stale"
-        elif code in ("m", "p"):
-            status = "unmgd"
-        elif node_current and verdict in ("down", "warn", "up"):
-            status = verdict
-        else:
-            status = "stale"
+        base_st = "unmgd" if code in ("m", "p") else (verdict if ("o" not in flags and verdict in ("down", "warn", "up")) else "stale")
+        status = "stale" if board_stale else member_effective_status(
+            {"status": base_st, "valid_until": until}, now, board_stale=board_stale, feed_valid_until=feed_valid_until
+        )
 
         mins_ago = max(0, int((float(now) - float(since)) // 60)) if since else 0
         nodes_out.append({
@@ -1973,11 +2135,9 @@ def build_services_board(fleet, opts, now, enclave="", title="", zone="UTC"):
         }
 
     def _counts_of(nlist):
-        c = {"up": 0, "warn": 0, "down": 0, "unmgd": 0, "stale": 0, "total": len(nlist)}
-        for x in nlist:
-            st = x["status"]
-            c[st] = c.get(st, 0) + 1
-        return c
+        ev = evaluate_members(nlist, now, board_stale=cl["feed"]["stale"], feed_valid_until=cl["feed"].get("valid_until"))
+        c = ev["counts"]
+        return {"up": c["up"], "warn": c["warn"], "down": c["down"], "unmgd": c["unmgd"], "stale": c["stale"], "total": c["total"]}
 
     buckets = collections.OrderedDict()
     net_nodes = []
@@ -2127,56 +2287,33 @@ def build_lights_grid(result, fleet, health, o, now):
                     cells[sc] = None
                     continue
                 nlist_sorted = sorted(nlist, key=lambda x: (rank_node.get(x["status"], 9), -(x["mins_ago"] or 0), x["name"].casefold()))
-                cnt = {"up": 0, "warn": 0, "down": 0, "gray": 0, "stale": 0, "total": len(nlist_sorted)}
-                for x in nlist_sorted:
-                    st = x["status"]
-                    if st == "unmgd":
-                        cnt["gray"] += 1
-                    else:
-                        cnt[st] = cnt.get(st, 0) + 1
-                if board_stale:
-                    cst = "stale"
-                elif cnt["down"] > 0:
-                    cst = "down"
-                elif cnt["warn"] > 0:
-                    cst = "warn"
-                elif cnt["stale"] > 0:
-                    cst = "stale"
-                elif cnt["up"] > 0:
-                    cst = "up"
-                else:
-                    cst = "gray"
+                ev = evaluate_members(nlist_sorted, now, board_stale=board_stale, feed_valid_until=feed_valid_until)
+                cst = ev["status"]
+                cnt = {
+                    "up": ev["counts"]["up"],
+                    "warn": ev["counts"]["warn"],
+                    "down": ev["counts"]["down"],
+                    "gray": ev["counts"]["gray"],
+                    "stale": ev["counts"]["stale"],
+                    "total": ev["counts"]["total"],
+                }
 
                 cell_stats[cst] = cell_stats.get(cst, 0) + 1
                 cell_stats["total"] += 1
-                if cst == "down":
+                if not board_stale:
                     site_stats[sc]["down"] += cnt["down"]
                     svc_down += cnt["down"]
-                elif cst == "warn":
                     site_stats[sc]["warn"] += cnt["warn"]
                     svc_warn += cnt["warn"]
 
-                w = nlist_sorted[0]
-                if cst in ("down", "warn"):
-                    # Confirmed-down/warn cell stays down/warn as long as at least one matching member and the feed are valid;
-                    # an expiring 'up' member must never turn a confirmed-down cell grey.
-                    dom_nodes = [x for x in nlist_sorted if x["status"] == cst]
-                    cands = []
-                    if dom_nodes and all(x.get("until") is not None for x in dom_nodes):
-                        cands.append(max(float(x["until"]) for x in dom_nodes))
-                    if feed_valid_until is not None:
-                        cands.append(float(feed_valid_until))
-                    cell_valid_until = min(cands) if cands else None
-                elif cst == "up":
-                    cell_deadlines = [float(x["until"]) for x in nlist_sorted if x["status"] != "unmgd" and x.get("until") is not None]
-                    if feed_valid_until is not None:
-                        cell_deadlines.append(float(feed_valid_until))
-                    cell_valid_until = min(cell_deadlines) if cell_deadlines else None
-                else:
-                    cell_valid_until = None
-                cells[sc] = {
+                w = ev["worst"] or nlist_sorted[0]
+                cell_valid_until = ev["valid_until"]
+                cell_next_change = ev["next_change_at"]
+                extra_members = [[x["status"], x.get("until")] for x in nlist_sorted[80:]] if len(nlist_sorted) > 80 else []
+                cell_obj = {
                     "status": cst,
                     "valid_until": cell_valid_until,
+                    "next_change_at": cell_next_change,
                     "counts": cnt,
                     "worst": {
                         "name": w["name"],
@@ -2205,6 +2342,9 @@ def build_lights_grid(result, fleet, health, o, now):
                     ],
                     "more": max(0, len(nlist_sorted) - 80),
                 }
+                if extra_members:
+                    cell_obj["extra_members"] = extra_members
+                cells[sc] = cell_obj
             rows.append({
                 "id": s["id"],
                 "name": s["name"],
@@ -2254,6 +2394,7 @@ def build_lights_grid(result, fleet, health, o, now):
                         "mins_ago": x["mins_ago"],
                         "since": x["since"],
                         "why": x["why"],
+                        "valid_until": x.get("until"),
                     })
         not_up.sort(key=lambda item: (
             nu_rank.get(item["status"], 9),
@@ -2263,40 +2404,40 @@ def build_lights_grid(result, fleet, health, o, now):
         ))
         net_only = [n for n in nodes if n["is_network"]]
         net_only_sorted = sorted(net_only, key=lambda x: (rank_node.get(x["status"], 9), -(x["mins_ago"] or 0), x["name"].casefold()))
-        net_worst = next((x for x in net_only_sorted if x["status"] in ("down", "warn", "stale")), None)
-        net_down_nodes = [x for x in net_only_sorted if x["status"] == "down"]
-        net_warn_nodes = [x for x in net_only_sorted if x["status"] == "warn"]
-        if board_stale:
-            net_valid_until = None
-        elif net_down_nodes or net_warn_nodes:
-            dom = net_down_nodes or net_warn_nodes
-            cands = []
-            if all(x.get("until") is not None for x in dom):
-                cands.append(max(float(x["until"]) for x in dom))
-            if feed_valid_until is not None:
-                cands.append(float(feed_valid_until))
-            net_valid_until = min(cands) if cands else None
-        else:
-            net_deadlines = [float(x["until"]) for x in net_only_sorted if x["status"] != "unmgd" and x.get("until") is not None]
-            if feed_valid_until is not None:
-                net_deadlines.append(float(feed_valid_until))
-            net_valid_until = min(net_deadlines) if net_deadlines else None
+        net_ev = evaluate_members(net_only_sorted, now, board_stale=board_stale, feed_valid_until=feed_valid_until)
+        net_w = net_ev["worst"] if (net_ev["worst"] and net_ev["worst"]["status"] in ("down", "warn", "stale")) else None
+        net_extra = [[x["status"], x.get("until")] for x in net_only_sorted[80:]] if len(net_only_sorted) > 80 else []
         net_summary = {
-            "total": len(net_only),
-            "up": sum(1 for x in net_only if x["status"] == "up"),
-            "down": sum(1 for x in net_only if x["status"] == "down"),
-            "warn": sum(1 for x in net_only if x["status"] == "warn"),
-            "unmgd": sum(1 for x in net_only if x["status"] == "unmgd"),
-            "stale": sum(1 for x in net_only if x["status"] == "stale"),
-            "valid_until": net_valid_until,
+            "status": net_ev["status"],
+            "total": net_ev["counts"]["total"],
+            "up": net_ev["counts"]["up"],
+            "down": net_ev["counts"]["down"],
+            "warn": net_ev["counts"]["warn"],
+            "unmgd": net_ev["counts"]["unmgd"],
+            "stale": net_ev["counts"]["stale"],
+            "valid_until": net_ev["valid_until"],
+            "next_change_at": net_ev["next_change_at"],
+            "nodes": [
+                {
+                    "name": x["name"],
+                    "ip": x["ip"],
+                    "status": x["status"],
+                    "why": x["why"],
+                    "mins_ago": x["mins_ago"],
+                    "valid_until": x.get("until"),
+                }
+                for x in net_only_sorted[:80]
+            ],
             "worst": {
-                "name": net_worst["name"],
-                "ip": net_worst["ip"],
-                "status": net_worst["status"],
-                "why": net_worst["why"],
-                "mins_ago": net_worst["mins_ago"],
-            } if net_worst else None,
+                "name": net_w["name"],
+                "ip": net_w["ip"],
+                "status": net_w["status"],
+                "why": net_w["why"],
+                "mins_ago": net_w["mins_ago"],
+            } if net_w else None,
         }
+        if net_extra:
+            net_summary["extra_members"] = net_extra
         return {
             "mode": "matrix",
             "services": rows,
@@ -2474,6 +2615,9 @@ def build_down_summary(result, fleet, health, now, o=None):
         gnames = fleet.get("groups") or []
         for r in (fleet.get("nodes") or []):
             if not isinstance(r, (list, tuple)) or len(r) < 19 or "v" in str(r[12]) or r[18] != "down":
+                continue
+            row_until = r[19] if len(r) > 19 else None
+            if row_until is not None and float(now) >= float(row_until):
                 continue
             name = str(r[1] or "")
             ip_s = str(r[2] or "")
