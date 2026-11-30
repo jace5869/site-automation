@@ -1,0 +1,4 @@
+T-1129j: broken relative markdown links in docs/*.md and README.md (tag v1.146.0)
+Result: NONE broken.
+1178 links of the form [text](target) were scanned; every target that is not http(s)/mailto/#anchor-only
+exists on disk relative to the file that holds the link. (Anchors after # were not checked here; see T-1129g.)
