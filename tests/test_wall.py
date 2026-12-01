@@ -1966,14 +1966,14 @@ const cond = {
   detail: '1 consecutive failures · 8524', val: 7.0, unit: 'h', warn: 6, crit: 24,
   val_text: '7.0h lag', start: curNowMs / 1000 - 300, feed: 'adjob', check: 'repadmin /showrepl npit03ad01 /verbose'
 };
-function makeDoc(nowMs, conds, condsCut, openTotal, pairSt) {
+function makeDoc(nowMs, conds, condsCut, openTotal, pairSt, timeline) {
   const pair = {src: 'npde02ad01', dst: 'npit03ad01', src_short: 'ad01', dst_short: 'ad01', src_site: 'de02', dst_site: 'it03',
                 status: pairSt, lag_min: pairSt === 'ok' ? 5 : 420, failures: pairSt === 'ok' ? 0 : 1, error: pairSt === 'ok' ? '' : '8524', partitions: []};
   return {
     now: nowMs / 1000, poll: 60, enclave: 'TEST', conds_cut: condsCut,
     counts: {crit: 0, warn: conds.length, open: conds.length, open_total: openTotal},
     feeds: [{id: 'adjob', name: 'AD Job', state: 'ok', fresh: 'ok', asof: nowMs / 1000, age_s: 0, late: 300, stale: 600}],
-    conds, trends: [], timeline: [], limits: {ad_repl_hours: [6, 24]},
+    conds, trends: [], timeline: timeline || [], limits: {ad_repl_hours: [6, 24]},
     ad: {
       read: true, max_lag_min: pair.lag_min,
       dcs: [
@@ -2007,14 +2007,22 @@ async function run() {
   await new Promise(r => setImmediate(r));
   const sev2 = back.findAll(e => e.tagName === 'DD')[0].textContent;
 
+  // Poll 2b: displaced by response limit AND an earlier closure with the same ID exists in timeline
+  curNowMs += 30000;
+  const earlierClosure = [{id: cond.id, start: curNowMs / 1000 - 7200, end: curNowMs / 1000 - 3600, sev: 'warn'}];
+  payload = makeDoc(curNowMs, [], true, 501, 'warn', earlierClosure);
+  stage.findAll(e => e.tagName === 'BUTTON' && e.textContent === 'Poll now')[0].click();
+  await new Promise(r => setImmediate(r));
+  const sev2b = back.findAll(e => e.tagName === 'DD')[0].textContent;
+
   // Poll 3: complete read confirms healthy (conds_cut=false, all DCs read)
   curNowMs += 30000;
-  payload = makeDoc(curNowMs, [], false, 0, 'ok');
+  payload = makeDoc(curNowMs, [], false, 0, 'ok', earlierClosure);
   stage.findAll(e => e.tagName === 'BUTTON' && e.textContent === 'Poll now')[0].click();
   await new Promise(r => setImmediate(r));
   const sev3 = back.findAll(e => e.tagName === 'DD')[0].textContent;
   window.SAWallHealth.leave();
-  console.log(JSON.stringify({sev1, sev2, sev3}));
+  console.log(JSON.stringify({sev1, sev2, sev2b, sev3}));
 }
 run();
 """
@@ -2027,6 +2035,8 @@ run();
         self.assertEqual(res["sev1"], "WARNING", res)
         self.assertIn("response limit", res["sev2"].lower(), res)
         self.assertNotIn("CLEARED", res["sev2"].upper(), res)
+        self.assertIn("response limit", res["sev2b"].lower(), res)
+        self.assertNotIn("CLEARED", res["sev2b"].upper(), res)
         self.assertIn("CLEARED", res["sev3"].upper(), res)
 
 

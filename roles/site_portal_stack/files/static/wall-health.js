@@ -864,21 +864,9 @@
       var adObj = doc.ad || {};
       var adDcsDrw = Array.isArray(adObj.dcs) ? adObj.dcs : [];
       var adReadComplete = !!adObj.read && adDcsDrw.length > 0 && adDcsDrw.every(function (d) { return !!d.read && !!d.repl_read; });
-      var condConfirmedCleared = false;
-      if (resolved.missing && !condStale) {
-        var tl = Array.isArray(doc.timeline) ? doc.timeline : [];
-        var pidC = it.id != null ? String(it.id) : "";
-        for (var ti = 0; ti < tl.length; ti++) {
-          if (tl[ti] && tl[ti].end != null && pidC && String(tl[ti].id || "") === pidC) {
-            condConfirmedCleared = true;
-            break;
-          }
-        }
-      }
       var condSevTxt = it.last_known || condStale ? "LAST KNOWN (stale feed)"
         : resolved.missing ? (
-            condConfirmedCleared ? "CLEARED (no longer active)"
-            : (condsCut || (it.domain !== "ad" && !!doc.cut)) ? "NOT CURRENT (response limit)"
+            (condsCut || (it.domain !== "ad" && !!doc.cut)) ? "NOT CURRENT (response limit)"
             : (it.domain === "ad" && !adReadComplete) ? "NOT CURRENT (incomplete read)"
             : "CLEARED (no longer active)"
           )

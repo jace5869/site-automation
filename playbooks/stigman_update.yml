@@ -15,11 +15,15 @@
 # Manager, with an approval"; docs/WORKFLOWS_AND_SCHEDULES.md, 37.
 - name: STIG Manager - update
   # 1.148.2 (SA-LIMIT): a workflow Limit (the portal's recheck host) used to filter out localhost and the play
-  # skipped ("no hosts matched") while the job showed Success. Now it runs once, locally, whatever the Limit.
-  hosts: all:localhost
-  run_once: true
+  # skipped ("no hosts matched") while the job showed Success. On the AAP side: localhost - or, when the Limit leaves
+  # localhost out, the Limit's first host standing in for it (connection local: nothing runs on it).
+  hosts: >-
+    {{ 'localhost' if ansible_limit | default('', true) | length == 0
+       or 'localhost' in query('ansible.builtin.inventory_hostnames', ansible_limit)
+       else query('ansible.builtin.inventory_hostnames', ansible_limit) | first | default('localhost') }}
   connection: local
   gather_facts: false
+  become: false
   vars:
     ansible_connection: local
     ansible_become: false
@@ -34,11 +38,15 @@
 # the approved reviews (and the new asset) are written - the portal's job page says fixed
 - name: Site portal - written to STIG Manager
   # 1.148.2 (SA-LIMIT): a workflow Limit (the portal's recheck host) used to filter out localhost and the play
-  # skipped ("no hosts matched") while the job showed Success. Now it runs once, locally, whatever the Limit.
-  hosts: all:localhost
-  run_once: true
+  # skipped ("no hosts matched") while the job showed Success. On the AAP side: localhost - or, when the Limit leaves
+  # localhost out, the Limit's first host standing in for it (connection local: nothing runs on it).
+  hosts: >-
+    {{ 'localhost' if ansible_limit | default('', true) | length == 0
+       or 'localhost' in query('ansible.builtin.inventory_hostnames', ansible_limit)
+       else query('ansible.builtin.inventory_hostnames', ansible_limit) | first | default('localhost') }}
   connection: local
   gather_facts: false
+  become: false
   vars:
     ansible_connection: local
     ansible_become: false
