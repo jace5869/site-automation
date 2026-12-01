@@ -767,6 +767,7 @@
         unmanaged: isUnmgd,
         since: item.since != null ? item.since : item.start,
         since_exact: item.since_exact !== undefined ? item.since_exact : (item.since != null),
+        down_since_src: item.down_since_src || "",
         unmanage_from: item.unmanage_from,
         unmanage_until: item.unmanage_until
       }, nowTs != null ? nowTs : (doc && doc.now));
@@ -901,6 +902,7 @@
         unmanaged: !!c.unmanaged,
         since: c.since != null ? c.since : c.start,
         since_exact: c.since_exact !== undefined ? c.since_exact : (c.since != null),
+        down_since_src: c.down_since_src || "",
         unmanage_from: c.unmanage_from,
         unmanage_until: c.unmanage_until
       }, nowTs != null ? nowTs : (ST.doc && ST.doc.now));

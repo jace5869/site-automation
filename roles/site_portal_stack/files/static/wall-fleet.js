@@ -342,6 +342,7 @@
       unmanaged: isUnmgd,
       since: n.since || null,
       exact: n.exact,
+      down_since_src: n.down_since_src || "",
       unmanage_from: n.unmanage_from,
       unmanage_until: n.unmanage_until
     }, NOW());
@@ -392,8 +393,9 @@
         sinceLocal = fm ? sh.fmtBerlinTime(fm) : "not known";
         durText = dt;
       } else {
-        sinceLocal = (n.since && n.exact) ? sh.fmtBerlinTime(n.since) : "start time not known";
-        durText = (n.since && n.exact) ? sh.fmtCompactDur(Math.max(0, (NOW() - n.since) / 1000)) : "start time not known";
+        var isLup = n.down_since_src === "LastSystemUpTimePollUtc";
+        sinceLocal = (n.since && n.exact) ? ((isLup ? "last answered " : "") + sh.fmtBerlinTime(n.since)) : "start time not known";
+        durText = (n.since && n.exact) ? ((isLup ? "about " : "") + sh.fmtCompactDur(Math.max(0, (NOW() - n.since) / 1000))) : "start time not known";
       }
     } else {
       sinceLocal = n.since ? ((A && A.when ? A.when(n.since) : hm(n.since)) + (n.exact ? "" : " or earlier"))
@@ -961,6 +963,9 @@
         label: label,
         raw_name: svc.raw_name || "",
         source_kind: svc.source_kind || "",
+        pri: svc.pri,
+        is_unassigned: !!(svc.is_unassigned || svc.source_kind === "unassigned" || label.indexOf("Unassigned (") === 0),
+        is_unknown: svc.id === "unknown" || label === "Service Unknown",
         swGroupByKey: swGroupByKey,
         kind: "s",
         verdict: {
@@ -1090,13 +1095,25 @@
       else if (isGuidGroup(g.name)) guidGroups.push(g);
       else foldGroups.push(g);
     });
+    var svcPriRank = function (g) {
+      if (!g) return 9;
+      if (g.is_unknown || g.id === "unknown" || g.label === "Service Unknown" || g.name === "Service Unknown") return 4;
+      if (g.is_unassigned || g.source_kind === "unassigned" || String(g.label || g.name || "").indexOf("Unassigned (") === 0) return 3;
+      if (g.pri === 1) return 0;
+      if (g.pri === 2) return 1;
+      return 2;
+    };
     downGroups.sort(function (a, b) {
+      var pa = svcPriRank(a), pb = svcPriRank(b);
+      if (pa !== pb) return pa - pb;
       var sa = gState(a), sb = gState(b);
       var da = Math.max(sa.down, confirmedDownCount(a)), db = Math.max(sb.down, confirmedDownCount(b));
       var wa = Math.max(sa.warn, confirmedWarnCount(a)), wb = Math.max(sb.warn, confirmedWarnCount(b));
       return db - da || wb - wa || (a.label || a.name).localeCompare(b.label || b.name);
     });
     foldGroups.sort(function (a, b) {
+      var pa = svcPriRank(a), pb = svcPriRank(b);
+      if (pa !== pb) return pa - pb;
       var sa = gState(a), sb = gState(b);
       return (rk[sa.st] || 9) - (rk[sb.st] || 9) || sb.warn - sa.warn || (a.label || a.name).localeCompare(b.label || b.name);
     });
@@ -1417,8 +1434,16 @@
     var allowed = bg.groups.concat(F.groups.filter(function (g) {
       return (g.kind === "n" && !bg.svcGrouped) || (g.kind === "v" && coverageCurrent());
     }));
+    var priOf = function (g) {
+      if (!g) return 9;
+      if (g.is_unknown || g.id === "unknown" || g.label === "Service Unknown" || g.name === "Service Unknown") return 4;
+      if (g.is_unassigned || g.source_kind === "unassigned" || String(g.label || g.name || "").indexOf("Unassigned (") === 0) return 3;
+      if (g.pri === 1) return 0;
+      if (g.pri === 2) return 1;
+      return 2;
+    };
     return allowed.filter(function (g) { return (g.members || g.nodes).length; }).map(function (g) { return {g: g, s: gState(g)}; })
-      .sort(function (a, b) { return rk[a.s.st] - rk[b.s.st] || b.s.down - a.s.down || b.s.warn - a.s.warn || a.g.i - b.g.i; }).map(function (x) { return x.g; });
+      .sort(function (a, b) { return priOf(a.g) - priOf(b.g) || rk[a.s.st] - rk[b.s.st] || b.s.down - a.s.down || b.s.warn - a.s.warn || (a.g.label || a.g.name).localeCompare(b.g.label || b.g.name); }).map(function (x) { return x.g; });
   }
   function spotlight() {
     var order = spotOrder();

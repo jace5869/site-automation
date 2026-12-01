@@ -436,6 +436,89 @@ CHECK_JS = r"""((vpW) => {
 })"""
 
 
+DRAWERS = [
+    (
+        "lights_cell_drawer",
+        "/portal/wall?view=lights&freeze=1",
+        "!!(document.querySelector('.lmx-cell, .lmx-st-pills button'))",
+        "(() => { const el = Array.from(document.querySelectorAll('.lmx-cell, .lmx-st-pills button')).find(e => e.getBoundingClientRect().width > 0); if (el) el.click(); return !!el; })()",
+        "!!(document.querySelector('#dsBack.on #dsCard'))",
+        "#dsBack.on #dsCard",
+        "#dsBack.on #dsCard .x",
+    ),
+    (
+        "services_modal",
+        "/portal/wall?view=services&freeze=1",
+        "document.querySelectorAll('.svc-tile').length > 0",
+        "(() => { const el = Array.from(document.querySelectorAll('.svc-tile')).find(e => e.getBoundingClientRect().width > 0); if (el) el.click(); return !!el; })()",
+        "!!(document.querySelector('.svc-modal-back .svc-modal'))",
+        ".svc-modal-back .svc-modal",
+        "CLOSE_BTN",
+    ),
+    (
+        "ops_panels_drawer",
+        "/portal/wall?view=monitor&freeze=1",
+        "!!(document.querySelector('[data-open-drawer]'))",
+        "(() => { const el = Array.from(document.querySelectorAll('[data-open-drawer]')).find(e => e.getBoundingClientRect().width > 0); if (el) el.click(); return !!el; })()",
+        "!!(document.querySelector('.fl-drawer.on'))",
+        ".fl-drawer.on",
+        ".fl-drawer.on .fl-dclose",
+    ),
+    (
+        "ops_node_card",
+        "/portal/wall?view=monitor&freeze=1",
+        "!!(document.querySelector('.fl-swim-lane [data-k], [data-k][role=\"button\"]'))",
+        "(() => { const el = Array.from(document.querySelectorAll('.fl-swim-lane [data-k], [data-k][role=\"button\"]')).find(e => e.getBoundingClientRect().width > 0); if (el) el.click(); return !!el; })()",
+        "!!(document.querySelector('.fl-card'))",
+        ".fl-card",
+        ".fl-card .x",
+    ),
+    (
+        "ad_pair_drawer",
+        "/portal/wall?view=ad&freeze=1",
+        "!!(document.querySelector('.ad-mx-tbl tbody button, .ad-pair-row, .wh-row'))",
+        "(() => { const cell = Array.from(document.querySelectorAll('.ad-mx-tbl tbody button, .ad-pair-row button')).find(e => e.getBoundingClientRect().width > 0); if (cell) cell.click(); const drw = Array.from(document.querySelectorAll('button')).find(b => b.textContent.trim() === 'Drawer' && b.getBoundingClientRect().width > 0); if (drw) drw.click(); return !!(cell || drw); })()",
+        "!!(document.querySelector('.wh-drw'))",
+        ".wh-drw",
+        ".wh-drw .wh-drw-x",
+    ),
+    (
+        "sitemap_drawer",
+        "/portal/sitemap",
+        "document.querySelectorAll('.sm-all-site, .sm-item, .sm-tbl tbody tr').length > 0",
+        "(() => { const el = Array.from(document.querySelectorAll('.sm-all-site, .sm-item, .sm-tbl tbody tr')).find(e => e.getBoundingClientRect().width > 0); if (el) el.click(); return !!el; })()",
+        "!!(document.querySelector('.sm-drw'))",
+        ".sm-drw",
+        ".sm-drw .sm-drw-x",
+    ),
+]
+
+DRAWER_CHECK_JS = r"""((boxSel, closeSel, vpW, vpH) => {
+  const box = document.querySelector(boxSel);
+  if (!box) return {ok: false, why: 'drawer box missing: ' + boxSel};
+  const br = box.getBoundingClientRect();
+  if (br.width < 20 || br.height < 20) return {ok: false, why: 'drawer box not visible'};
+  let closeEl = null;
+  if (closeSel === 'CLOSE_BTN') {
+    closeEl = Array.from(box.querySelectorAll('button')).find(b => /close/i.test((b.textContent || '') + ' ' + (b.getAttribute('aria-label') || '')));
+  } else {
+    closeEl = document.querySelector(closeSel);
+  }
+  if (!closeEl) return {ok: false, why: 'close button missing: ' + closeSel};
+  const cr = closeEl.getBoundingClientRect();
+  if (cr.width < 10 || cr.height < 10) return {ok: false, why: 'close button not visible'};
+  const issues = [];
+  if (br.left < -1.5 || br.right > vpW + 1.5) issues.push(`drawer out of viewport x=[${Math.round(br.left)},${Math.round(br.right)}] vpW=${vpW}`);
+  if (cr.left < br.left - 1.5 || cr.right > br.right + 1.5 || cr.top < br.top - 1.5 || cr.bottom > br.bottom + 1.5) {
+    issues.push(`close outside drawer close=[${Math.round(cr.left)},${Math.round(cr.top)},${Math.round(cr.right)},${Math.round(cr.bottom)}] box=[${Math.round(br.left)},${Math.round(br.top)},${Math.round(br.right)},${Math.round(br.bottom)}]`);
+  }
+  if (cr.left < -0.5 || cr.right > vpW + 1.5 || cr.top < -0.5 || cr.bottom > vpH + 1.5) {
+    issues.push(`close off-screen close=[${Math.round(cr.left)},${Math.round(cr.top)},${Math.round(cr.right)},${Math.round(cr.bottom)}] vp=${vpW}x${vpH}`);
+  }
+  return {ok: issues.length === 0, why: issues.join('; ')};
+})"""
+
+
 class SiteWideNoSideScroll(unittest.TestCase):
     def test_no_side_scroll_every_page_light_dark_1280_800(self):
         browser = rf.find_browser()
@@ -466,6 +549,31 @@ class SiteWideNoSideScroll(unittest.TestCase):
                     offs = res.get("offenders") or []
                     if offs:
                         failures.append((pid, path, theme, width, offs))
+
+        for did, path, wait_js, open_js, open_wait_js, box_sel, close_sel in DRAWERS:
+            for theme in ("light", "dark"):
+                for width in (1280, 800):
+                    cdp.set_viewport(width, 900)
+                    cdp.call("Emulation.setEmulatedMedia", features=[{"name": "prefers-color-scheme", "value": theme}])
+                    cdp.go(base + path)
+                    cdp.js("try { localStorage.setItem('portal_theme', %s); document.documentElement.setAttribute('data-theme', %s); } catch(e){}" % (json.dumps(theme), json.dumps(theme)))
+                    ok = cdp.wait_js(wait_js, timeout=15)
+                    self.assertTrue(ok, "Timed out waiting for %s (%s) [%s, %dpx]" % (did, path, theme, width))
+                    time.sleep(0.2)
+                    clicked = cdp.js(open_js)
+                    self.assertTrue(clicked, "Could not trigger drawer %s [%s, %dpx]" % (did, theme, width))
+                    opened = cdp.wait_js(open_wait_js, timeout=10)
+                    self.assertTrue(opened, "Drawer %s did not open [%s, %dpx]" % (did, theme, width))
+                    time.sleep(0.25)
+                    dchk = cdp.js("%s(%s, %s, %d, %d)" % (DRAWER_CHECK_JS, json.dumps(box_sel), json.dumps(close_sel), width, 900))
+                    self.assertIsInstance(dchk, dict, (did, theme, width, dchk))
+                    if not dchk.get("ok"):
+                        failures.append((did, path, theme, width, [{"kind": "drawer-close", "sel": box_sel, "scrollW": 0, "clientW": width, "overflowX": "", "text": dchk.get("why", "")}]))
+                    res = cdp.js("%s(%d)" % (CHECK_JS, width))
+                    self.assertIsInstance(res, dict, (did, theme, width, res))
+                    offs = res.get("offenders") or []
+                    if offs:
+                        failures.append((did, path, theme, width, offs))
 
         if failures:
             lines = ["Site-wide no-side-scroll gate failed:"]

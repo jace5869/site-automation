@@ -126,12 +126,11 @@
 
   // ---------------------------------------------------------------- the model, freshness, the one set of rules
   var S = {area: "overview", style: "cockpit", site: "", view: "lights", focusService: "", focusSite: ""};
-  // 1.135.0 / 1.145.0: wall views (Lights, Cockpit, Map, Strata, Metro; the same model, rule and detail cards, styled by portal Look)
-  var STYLES = ["lights", "cockpit", "map", "strata", "metro"],
-    STYLE_NAME = {lights: "Lights", cockpit: "Cockpit", map: "Map", strata: "Strata", metro: "Metro"},
-    STYLE_CLASS = {lights: "sL", cockpit: "sK", map: "sM", strata: "sS", metro: "sX"},
-    SCREEN = {strata: 1, metro: 1};       // the views drawn on a 1920 x 1080 board that fills the screen
-  var K_STYLE = "opsWall.style", K_THEME = "site-report-theme", K_ANCC_VIEW = "sa.ancc.view";
+  // 1.148.4: wall layouts (Lights, Cockpit, Map; Strata/Metro styles removed — wall follows portal Look & Light/Dark only)
+  var STYLES = ["lights", "cockpit", "map"],
+    STYLE_NAME = {lights: "Lights", cockpit: "Cockpit", map: "Map"},
+    STYLE_CLASS = {lights: "sL", cockpit: "sK", map: "sM"};
+  var K_STYLE = "opsWall.style", K_ANCC_VIEW = "sa.ancc.view";
   var ANCC_VIEWS = [
     {id: "services", name: "Services"},
     {id: "lights", name: "Lights"},
@@ -422,27 +421,15 @@
 
   // ---------------------------------------------------------------- the frame: header, stage, tooltip, detail card
   var hdr, stage, tip, back, card;
-  function seg(label, items, cls, attr) {
-    var g = h("span", "hseg " + cls + " hide-k", [label ? h("span", "lbl", [label]) : null], {role: "group", "aria-label": label || cls});
-    items.forEach(function (it) { var b = h("button", "", [it.icon || null, it.t], {type: "button", title: it.title || null}); b.setAttribute(attr, it.v); g.appendChild(b); });
-    return g;
-  }
   function frame() {
     clear(root);
     root.className = "wall";
     var brandMark = s("svg", {viewBox: "0 0 16 16", "aria-hidden": "true"}, [s("circle", {cx: 8, cy: 8, r: 5.6, fill: "none", stroke: "currentColor", "stroke-width": 2}), s("circle", {cx: 8, cy: 8, r: 2, fill: "currentColor"})]);
-    var styleIc = {
-      lights: icon([["circle", {cx: 5, cy: 8, r: 3.2, fill: "currentColor"}], ["circle", {cx: 12, cy: 8, r: 2.2, fill: "none", stroke: "currentColor", "stroke-width": 1.5}]], "0 0 16 16"),
-      cockpit: icon([P("M2.5 11.5a5.5 5.5 0 1 1 11 0", {"stroke-width": 1.6, "stroke-linecap": "round"}), P("M8 11.5l2.6-3.6", {"stroke-width": 1.6, "stroke-linecap": "round"})], "0 0 16 16"),
-      map: icon([P("M1.5 3.5l4-1.5 5 1.5 4-1.5v10.5l-4 1.5-5-1.5-4 1.5z M5.5 2v10.5 M10.5 3.5V14", {"stroke-width": 1.4, "stroke-linejoin": "round"})], "0 0 16 16"),
-      strata: icon([P("M2 3h12v4H2zM2 9h5v4H2zM9 9h5v4H9z", {"stroke-width": 1.4, "stroke-linejoin": "round"})], "0 0 16 16"),
-      metro: icon([["rect", {x: 2, y: 2, width: 7, height: 7, fill: "currentColor"}], ["rect", {x: 10.5, y: 2, width: 3.5, height: 7, fill: "none", stroke: "currentColor", "stroke-width": 1.3}], ["rect", {x: 2, y: 10.5, width: 12, height: 3.5, fill: "none", stroke: "currentColor", "stroke-width": 1.3}]], "0 0 16 16")
-    };
     var rotPop = h("div", "pop rpop", [
       h("h3", "", ["Rotate for a wall screen"]),
       h("div", "row", [h("label", "", [h("input", "", null, {type: "checkbox", id: "rotOn"}), " Rotate"]),
         h("label", "", ["every ", h("select", "", [h("option", "", ["30 s"], {value: "30"}), h("option", "", ["60 s"], {value: "60"}), h("option", "", ["120 s"], {value: "120"})], {id: "rotEvery"})])]),
-      h("div", "row", [h("label", "", [h("input", "", null, {type: "radio", name: "rotMode", value: "styles", id: "rotStyles"}), " rotate styles"]),
+      h("div", "row", [h("label", "", [h("input", "", null, {type: "radio", name: "rotMode", value: "styles", id: "rotStyles"}), " rotate views"]),
         h("label", "", [h("input", "", null, {type: "radio", name: "rotMode", value: "areas", id: "rotAreas"}), " rotate areas"])]),
       h("p", "note", [""], {id: "rotNote"})], {id: "rotPop"});
     hdr = h("header", "hdr", [h("div", "hdr-in", [
@@ -453,15 +440,13 @@
       h("div", "dd hide-k", [h("button", "hbtn", null, {type: "button", id: "areaBtn", "aria-haspopup": "true", "aria-expanded": "false", title: "Wall area"}),
         h("div", "pop amenu", null, {role: "menu", id: "areaMenu"})], {id: "ddArea"}),
       h("div", "htools", [
-        seg("View", STYLES.map(function (st, i) { return {v: st, t: STYLE_NAME[st], icon: styleIc[st], title: STYLE_NAME[st] + " (" + (i + 1) + ")"}; }), "style", "data-style"),
         h("div", "dd", [h("button", "hbtn", [icon([P("M13 8a5 5 0 1 1-1.6-3.7M13 2.5v3h-3", {"stroke-width": 1.6, "stroke-linecap": "round"})], "0 0 16 16", "ic"),
           h("span", "", ["Rotate"], {id: "rotLbl"}), h("span", "rcd", [""], {id: "rotCd"})],
-          {type: "button", id: "rotBtn", "aria-haspopup": "true", "aria-expanded": "false", "aria-pressed": "false", title: "Rotate styles or areas on a wall screen (R)"}), rotPop], {id: "ddRot"}),
+          {type: "button", id: "rotBtn", "aria-haspopup": "true", "aria-expanded": "false", "aria-pressed": "false", title: "Rotate views or areas on a wall screen (R)"}), rotPop], {id: "ddRot"}),
         h("span", "hsep hide-k"),
         h("span", "hclock", [""], {id: "clock"}),
         h("button", "hbtn hide-k fbk", ["Feedback"], {type: "button", id: "fbBtn", title: "Tell the wall's team what is good, missing or wrong", hidden: true}),
         h("a", "hbtn hide-k fbk", ["Feedback list"], {id: "fbList", href: "#", hidden: true}),
-        h("button", "hbtn hide-k", ["Light"], {type: "button", id: "themeBtn", title: "Light or dark (T)"}),
         h("button", "hbtn hide-k", [icon([P("M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10", {"stroke-width": 1.6})], "0 0 16 16", "ic"), "Kiosk"], {type: "button", id: "kioskBtn", title: "Full screen, controls hidden (K)"}),
         h("button", "hbtn kexit", ["Exit kiosk (Esc)"], {type: "button", id: "kexit"})])])], {id: "hdr"});
     stage = h("div", "", null, {id: "stage"});
@@ -553,7 +538,7 @@
   }
   function updateCockpitUi() {
     if (!cockpitBar) return;
-    var show = COCKPIT.on && S.view === "cockpit" && !QS.get("style") && !SCREEN[S.style];
+    var show = COCKPIT.on && S.view === "cockpit" && !QS.get("style");
     if (show) cockpitBar.removeAttribute("hidden"); else { cockpitBar.setAttribute("hidden", ""); return; }
     var seq = cockpitSeq();
     var curId = seq[COCKPIT.idx % seq.length];
@@ -585,7 +570,6 @@
   function renderHeader() {
     $("#wTitle").textContent = W.title;
     $("#encLbl").textContent = W.enclave || "";
-    root.querySelectorAll(".hseg.style button").forEach(function (b) { b.setAttribute("aria-pressed", String(b.getAttribute("data-style") === S.style)); });
     var ls = areaLampState(S.area), ab = clear($("#areaBtn"));
     add(ab, [ls ? lamp(ls) : null, h("span", "", [areaTitle(S.area)]), icon([P("M4 6l4 4 4-4", {"stroke-width": 1.8})], "0 0 16 16", "cv")]);
     var m = clear($("#areaMenu"));
@@ -604,8 +588,6 @@
     W.areas.forEach(function (a) { if (!a.built) m.appendChild(h("a", "off", [lamp("off"), h("span", "", [a.name]), h("span", "w off", ["not on the wall yet"])], {role: "menuitem", "aria-disabled": "true"})); });
     m.appendChild(h("hr"));
     m.appendChild(h("a", S.area === "watch" ? "cur" : "", [h("span"), h("span", "", ["What the wall watches"]), h("span", "w off", ["setup"])], {role: "menuitem", tabindex: "0", "data-area": "watch"}));
-    var dark = document.documentElement.getAttribute("data-theme") === "dark" || (!document.documentElement.getAttribute("data-theme") && matchMedia && matchMedia("(prefers-color-scheme: dark)").matches);
-    $("#themeBtn").textContent = dark ? "Light" : "Dark";
     $("#karea").textContent = areaTitle(S.area) + " · " + STYLE_NAME[S.style];
     var me = W.me || {};
     if (me.feedback) $("#fbBtn").removeAttribute("hidden"); else $("#fbBtn").setAttribute("hidden", "");
@@ -639,14 +621,13 @@
     de.classList.add("style-" + S.style);
     de.classList.toggle("freeze", FREEZE);
     de.classList.toggle("fit", S.style === "map" && S.area !== "watch" && innerWidth >= 1600 && innerHeight >= 960);
-    de.classList.toggle("screen", screenOn());
     if (globalThis.SAWallServices) de.classList.toggle("area-services", S.area === "services");
     if (globalThis.SAWallFleet) de.classList.toggle("area-monitor", S.area === "monitor");
     if (globalThis.SAWallHealth) de.classList.toggle("area-health", healthArea());
     // 1.138.0: release the shared stage before another area renders.
     if (!servicesArea() && window.SAWallServices && typeof window.SAWallServices.leave === "function") window.SAWallServices.leave();
     if (!healthArea() && window.SAWallHealth) window.SAWallHealth.leave();
-    if (!screenOn()) stage.style.height = "";
+    stage.style.height = "";
     stage.className = STYLE_CLASS[S.style];
     clear(stage);
     tip.classList.remove("on");
@@ -663,7 +644,6 @@
     else if (monArea()) window.SAWallFleet.render(API, stage);
     else if (healthArea()) window.SAWallHealth.render(API, stage, S.area === "ad" ? "ad" : "net");
     else RENDER[S.style](stage);
-    if (screenOn()) { fitScreen(); if (window.requestAnimationFrame) requestAnimationFrame(function () { if (screenOn()) fitScreen(); }); }
     if (UNREACH) stage.insertBefore(h("div", "unreach", [lamp("stale"), h("b", "", ["Portal not reachable"]),
       " since " + hms(UNREACH_SINCE) + " - every value below is the last known one and not current. The page keeps trying every " + ((W && W.poll) || 30) + " s."],
       {role: "alert"}), stage.firstChild);
@@ -682,16 +662,14 @@
     if (id === "network" || id === "ad" || id === "services" || id === "monitor") S.view = id;
     closePops(); closeDetail(); render();
   }
-  function screenOn() { return S.area !== "watch" && !healthArea() && !servicesArea() && !monArea() && !!SCREEN[S.style]; }
   function servicesArea() { return S.area === "services" && servicesRenderer(); }
   function monArea() { return S.area === "monitor" && fleetRenderer(); }   // only with the monitor on (its script loaded)
   function healthArea() { return !networkDisabled(S.area) && (S.area === "network" || S.area === "ad" || S.area === "health") && healthRenderer(); } // Network and AD are separate views
-  function setStyle(st, user) { if (STYLES.indexOf(st) < 0) return; S.style = st; if (user) { sset(K_STYLE, st); if (SCREEN[st]) COCKPIT.on = false; } closePops(); render(); }
+  function setStyle(st, user) { if (STYLES.indexOf(st) < 0) return; S.style = st; if (user) sset(K_STYLE, st); closePops(); render(); }
   function closePops() { ["#ddArea", "#ddRot"].forEach(function (sel) { var d = $(sel); if (d) { d.classList.remove("open"); d.querySelector("button").setAttribute("aria-expanded", "false"); } }); }
   function togglePop(sel) { var d = $(sel), o = !d.classList.contains("open"); closePops(); if (o) { d.classList.add("open"); d.querySelector("button").setAttribute("aria-expanded", "true"); } }
   function setKiosk(on, user) {
     document.body.classList.toggle("kiosk", on);
-    if (screenOn()) fitScreen(); // 1.135.0: the board takes the room the page now leaves
     if (user) { try { if (on && document.documentElement.requestFullscreen) document.documentElement.requestFullscreen().catch(function () {}); else if (!on && document.fullscreenElement) document.exitFullscreen(); } catch (e) { /* not allowed here */ } }
   }
   var ROT = {on: false, mode: "styles", every: 60, left: 60, resumeAt: 0}, IDLE_RESUME = 20;
@@ -731,14 +709,6 @@
     $("#areaMenu").addEventListener("keydown", function (e) { var a = e.target.closest("[data-area]"); if (a && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); setArea(a.getAttribute("data-area")); } });
     $("#rotPop").addEventListener("click", function (e) { e.stopPropagation(); });
     document.addEventListener("click", function (e) { if (!e.target.closest || !e.target.closest(".dd")) closePops(); });
-    root.querySelectorAll(".hseg.style button").forEach(function (b) { b.addEventListener("click", function () { setStyle(b.getAttribute("data-style"), true); }); });
-    $("#themeBtn").addEventListener("click", function () {
-      var de = document.documentElement, dark = $("#themeBtn").textContent === "Light", t = dark ? "light" : "dark";
-      de.setAttribute("data-theme", t); sset(K_THEME, t);
-      var r = document.querySelector('#theme input[value="' + t + '"]'); if (r) r.checked = true;
-      try { document.dispatchEvent(new CustomEvent("portal-theme", {detail: t})); } catch (e) {}
-      render();
-    });
     document.addEventListener("portal-look", function () { if (W) render(); });
     document.addEventListener("portal-theme", function () { if (W) render(); });
     $("#kioskBtn").addEventListener("click", function () { setKiosk(true, true); });
@@ -824,9 +794,7 @@
     document.addEventListener("keydown", function (e) {
       if (e.target.closest && e.target.closest("select,input,textarea")) return;
       if (e.key === "Escape") { if (closeDetail()) return; closePops(); if (document.body.classList.contains("kiosk")) setKiosk(false, true); if (S.site) { S.site = ""; render(); } }
-      else if (/^[1-5]$/.test(e.key)) setStyle(STYLES[+e.key - 1], true);
       else if (e.key === "k" || e.key === "K") setKiosk(!document.body.classList.contains("kiosk"), true);
-      else if (e.key === "t" || e.key === "T") $("#themeBtn").click();
       else if (rotateShortcut(e)) togglePop("#ddRot");
     });
     document.addEventListener("pointermove", function (e) {
@@ -841,8 +809,7 @@
       tip.classList.remove("on");
     });
     var rt;
-    document.addEventListener("fullscreenchange", function () { if (screenOn()) fitScreen(); });
-    window.addEventListener("resize", function () { clearTimeout(rt); rt = setTimeout(function () { if (S.style === "map" && !monArea() && !servicesArea()) render(); else if (screenOn()) fitScreen(); }, 150); });
+    window.addEventListener("resize", function () { clearTimeout(rt); rt = setTimeout(function () { if (S.style === "map" && !monArea() && !servicesArea()) render(); }, 150); });
   }
   function showTip(lines, x, y) {
     clear(tip);
@@ -1626,21 +1593,6 @@
     later(countHidden);
   };
 
-  // ================================================================ 1.135.0: Strata, Relay, Metro - drawn by static/wall-styles.js on a
-  // 1920 x 1080 board scaled to the room the page leaves (kiosk: the whole screen); this page lends it its model, rule and helpers
-  function fitScreen() {
-    var b = stage.querySelector(".wx");
-    if (!b) return;
-    // the room below the stage's top, less the lower classification banner (report_banner) that follows the page
-    var low = document.querySelector("main ~ .banner"), lowH = low ? low.getBoundingClientRect().height : 0;
-    var top = stage.getBoundingClientRect().top + window.scrollY, w = Math.max(320, stage.clientWidth), hh = Math.max(240, Math.floor(innerHeight - Math.ceil(Math.max(0, top)) - Math.ceil(lowH)));     // whole pixels: never a 1 px scroll
-    var k = Math.min(w / 1920, hh / 1080);
-    b.style.width = (w / k) + "px";
-    b.style.height = (hh / k) + "px";
-    b.style.transform = "scale(" + k + ")";
-    stage.style.height = hh + "px";
-    if (monArea()) window.SAWallFleet.fitted(k);
-  }
   // Share to Teams over the detail card: a snapshot; closing it draws the card again from the latest read
   function openShare(id) {
     if (!window.SAWallShare || !BY[id]) return;
@@ -1681,7 +1633,7 @@
     overallState: overallState, openConds: openConds, condStale: condStale, nowList: nowList, feed: feed, feedFresh: feedFresh, status: status,
     level: level, thr: thr, greyReasons: greyReasons, freshTxt: freshTxt, freshK: freshK, freshArea: freshArea, dsLevel: dsLevel, vcFeed: vcFeed, ntFeed: ntFeed,
     unreach: function () { return UNREACH; }, logo: root.getAttribute("data-logo") || "", later: later, ROT: ROT,
-    dsRef: dsRef, cond: function (id) { return BY[id] || null; }, condFeed: condFeed, lastKnown: lastKnown, openDetail: openDetail, setArea: setArea, render: function () { render(); }, fit: fitScreen,
+    dsRef: dsRef, cond: function (id) { return BY[id] || null; }, condFeed: condFeed, lastKnown: lastKnown, openDetail: openDetail, setArea: setArea, render: function () { render(); }, fit: function () {},
     wallPath: String(SRC || "").replace(/api\/wall$/, "wall"),
     share: function (id) { if (!BY[id]) return; openDetail("c:" + id); openShare(id); }
   };
@@ -1695,13 +1647,6 @@
       S._fromLightsRow = true;
       selectAnccView("services", true);
     }
-  });
-  ["strata", "metro"].forEach(function (st) {
-    RENDER[st] = function (r) {
-      if (S.area === "watch") { add(r, [h("div", "kmain", [khead("What the wall watches"), h("div", "panel", [watchEl()])])]); return; }   // the setup list, as in Cockpit
-      if (window.SAWallStyles && window.SAWallStyles[st]) window.SAWallStyles[st](API, r);
-      else r.appendChild(h("p", "note warn", ["This style's file (wall-styles.js) did not load - reload the page."]));
-    };
   });
 
   // ================================================================ LIGHTS: one big status light per area
@@ -1784,7 +1729,7 @@
 
     var cp = window.SAPortalCopy;
     var fbBar = cp && cp.createFeedbackBar ? cp.createFeedbackBar() : h("div", "copy-fb");
-    var closeBtn = h("button", "x", ["Close"], {type: "button", "aria-label": "Close"});
+    var closeBtn = h("button", "x lmx-close", ["\u00d7 Close"], {type: "button", "aria-label": "Close", title: "Close (Esc)"});
     var shareBtn = h("button", "shareon share-teams", ["Share to Teams"], {type: "button"});
     var nodeEff = function (n) {
       if (wf) return wf.memberStatus(n, NOW(), {boardStale: boardStale, incomplete: memInc, feedValidUntil: fvu, anchor: ANCHOR});
@@ -1801,6 +1746,7 @@
         unmanaged: isUnmgd,
         since: n.since,
         since_exact: n.since_exact,
+        down_since_src: n.down_since_src || "",
         unmanage_from: n.unmanage_from,
         unmanage_until: n.unmanage_until
       }, NOW());
@@ -1884,8 +1830,8 @@
     addBarSeg("st-gray", cnt.gray || 0);
 
     add(card, [
-      h("div", "dhead", [
-        h("div", "", [
+      h("div", "dh lmx-dhead", [
+        h("div", "lmx-dh-main", [
           h("h2", "", [titleTxt], {id: "dTitle"}),
           h("div", "lmx-modal-sub", [subTxt]),
           mBar
@@ -2127,6 +2073,7 @@
         unmanaged: isUnmgd,
         since: n.since,
         since_exact: n.since_exact,
+        down_since_src: n.down_since_src || "",
         unmanage_from: n.unmanage_from,
         unmanage_until: n.unmanage_until
       }, NOW());
@@ -3030,7 +2977,6 @@
     var reqSvc = QS.get("service"), reqSite = QS.get("site");
     if (reqSvc) S.focusService = String(reqSvc);
     if (reqSite) S.focusSite = String(reqSite);
-    var th = QS.get("theme"); if (th === "dark" || th === "light") document.documentElement.setAttribute("data-theme", th);
     var r = QS.get("rotate"); if (r === "styles" || r === "areas") { ROT.on = true; ROT.mode = r; }
     var ev = +QS.get("every"); if (ev === 30 || ev === 60 || ev === 120) ROT.every = ev; ROT.left = ROT.every;
   })();

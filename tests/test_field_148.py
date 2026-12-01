@@ -327,7 +327,7 @@ class Field148AcceptanceGates(unittest.TestCase):
             for c in v["combos"]:
                 labels = c.get("row_labels") or []
                 self.assertTrue(labels, "lights [%dx%d %s]: row_labels empty" % (c["w"], c["h"], c["theme"]))
-                bad_tok = [lbl for lbl in labels if "_" in lbl or "svc_" in lbl.lower()]
+                bad_tok = [lbl for lbl in labels if lbl != "Unassigned (no SolarWinds svc_ group)" and ("_" in lbl or "svc_" in lbl.lower())]
                 self.assertEqual(bad_tok, [], "lights [%dx%d %s]: raw _ or svc_ label: %r" % (c["w"], c["h"], c["theme"], bad_tok))
                 seen = {}
                 dups = []
@@ -730,6 +730,10 @@ const healthSrv = sandbox.SAWallHealth._condToServer({
 const healthPlain = sandbox.SAPortalCopy.formatOneServer(healthSrv, { site: "SITEA", report: "Network & AD health", now: NOW_S }).plain;
 assert(healthPlain.includes("down 3h 12m (since 01 Dec 05:10 CET)"), healthPlain);
 
+// 1.148.4 part 2: LastSystemUpTimePollUtc fallback uses 'down about ... (last answered ...)'
+const downLup = { status: "down", since: Date.parse("2026-12-01T04:10:00Z") / 1000, since_exact: true, down_since_src: "LastSystemUpTimePollUtc" };
+assert.strictEqual(SH.nodeDowntime(downLup, NOW_S), "down about 3h 12m (last answered 01 Dec 05:10 CET)");
+
 // Paths 7 & 8: site-map.js & wall-page.js share-text wiring verified via live nodeDowntime + source check
 for (const fname of ["site-map.js", "wall-page.js"]) {
   const src = fs.readFileSync(path.join(STATIC, fname), "utf8");
@@ -739,6 +743,81 @@ console.log("ALL_SHARE_PATHS_OK");
 """ % json.dumps(static_dir)
         out = self._run_node(script)
         self.assertIn("ALL_SHARE_PATHS_OK", out)
+
+
+class TestAddendum1484Part2(unittest.TestCase):
+    def test_unassigned_never_shows_question_mark(self):
+        # Old names without a svc_ group -> "Unassigned (no SolarWinds svc_ group)" (with or without trailing letters)
+        for host in ("naxa01cmv07", "naxa0101", "naxa01-01"):
+            r = wall_model.resolve_node_service_site(host, groups=())
+            self.assertEqual(r["naming"], "old", host)
+            self.assertEqual(len(r["services"]), 1, host)
+            svc = r["services"][0]
+            self.assertEqual(svc["name"], "Unassigned (no SolarWinds svc_ group)", (host, svc))
+            self.assertNotIn("?", svc["name"])
+            self.assertNotIn("?", svc["source"])
+            self.assertNotIn("?", svc["token"])
+
+        # New names with no service letters -> "Unassigned (no service letters)"
+        for host in ("ntxa0101", "npxa01-99"):
+            r = wall_model.resolve_node_service_site(host, groups=())
+            self.assertEqual(r["naming"], "new", host)
+            self.assertEqual(len(r["services"]), 1, host)
+            svc = r["services"][0]
+            self.assertEqual(svc["name"], "Unassigned (no service letters)", (host, svc))
+            self.assertNotIn("?", svc["name"])
+            self.assertNotIn("?", svc["source"])
+            self.assertNotIn("?", svc["token"])
+
+    def test_services_and_lights_strict_priority_sort_unassigned_unknown_last(self):
+        now = 1796112000.0
+        # Build nodes where Unassigned, Service Unknown, and P3 have DOWN nodes, while P1 and P2 are UP
+        fleet = {
+            "now": now,
+            "feed": {"state": "ok", "asof": now - 10, "late": 180, "stale": 600},
+            "valid_until": now + 600,
+            "group_by": "groups",
+            "groups": [
+                {"name": "svc_Zeta_P3", "kind": "g", "i": 0},
+                {"name": "svc_Beta_P2", "kind": "g", "i": 1},
+                {"name": "svc_Alpha_P1", "kind": "g", "i": 2},
+            ],
+            "nodes": [
+                # [g_idx, name, ip, code, rt, loss, since, exact, why, vm, host_i, vc_i, flags, nid, vc_at, polled, site, model_i, verdict, until]
+                [2, "naxa01ap01", "192.0.2.1", "u", 5, 0, 0, 0, "Up", "", -1, -1, "", "1", None, now - 10, "xa01", -1, "up", now + 600],
+                [1, "naxa01ap02", "192.0.2.2", "u", 5, 0, 0, 0, "Up", "", -1, -1, "", "2", None, now - 10, "xa01", -1, "up", now + 600],
+                [0, "naxa01ap03", "192.0.2.3", "d", -1, 100, now - 300, 1, "Down", "", -1, -1, "", "3", None, now - 10, "xa01", -1, "down", now + 600],
+                [-1, "ntxa01foobcmv01", "192.0.2.4", "d", -1, 100, now - 300, 1, "Down", "", -1, -1, "", "4", None, now - 10, "xa01", -1, "down", now + 600],
+                [-1, "legacybox01", "192.0.2.5", "d", -1, 100, now - 300, 1, "Down", "", -1, -1, "", "5", None, now - 10, "", -1, "down", now + 600],
+            ],
+            "all_groups": {
+                "names": ["svc_Zeta_P3", "svc_Beta_P2", "svc_Alpha_P1"],
+                "by_node": {"1": [2], "2": [1], "3": [0]},
+            },
+        }
+        opts = wall_model.opts_of({
+            "service_priority": {"Alpha P1": 1, "Beta P2": 2, "Zeta P3": 3},
+        })
+        svc_doc = wall_model.build_services_board(fleet, opts, now)
+        svc_names = [s["name"] for s in svc_doc["services"]]
+        self.assertEqual(svc_names, ["Alpha P1", "Beta P2", "Zeta P3", "Unassigned (foob)", "Service Unknown"])
+
+        lg = wall_model.build_lights_grid({}, fleet, None, opts, now)
+        row_names = [r["name"] for r in lg["services"]]
+        self.assertEqual(row_names, ["Alpha P1", "Beta P2", "Zeta P3", "Unassigned (foob)"])
+
+    def test_wall_header_no_view_seg_no_theme_btn_no_strata_metro(self):
+        import site_portal as sp
+        self.assertEqual(sp.WALL_STYLES, ("lights", "cockpit", "map"))
+        self.assertNotIn("wall-styles.js", sp.WALL_STATIC)
+        self.assertNotIn("wall-styles.css", sp.WALL_STATIC)
+        with open(os.path.join(ROOT, "roles", "site_portal_stack", "files", "static", "wall-page.js"), "r", encoding="utf-8") as fh:
+            wp_js = fh.read()
+        self.assertNotIn('id: "themeBtn"', wp_js)
+        self.assertNotIn("hseg.style", wp_js)
+        self.assertNotIn("SAWallStyles", wp_js)
+        self.assertFalse(os.path.exists(os.path.join(ROOT, "roles", "site_portal_stack", "files", "static", "wall-styles.js")))
+        self.assertFalse(os.path.exists(os.path.join(ROOT, "roles", "site_portal_stack", "files", "static", "wall-styles.css")))
 
 
 if __name__ == "__main__":

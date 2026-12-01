@@ -92,6 +92,10 @@
       var sinceMs = explicitInexact ? null : toEpochMs(node.since != null ? node.since : node.downSinceTs);
       if (sinceMs != null && sinceMs <= nowMs + 60000) {
         var dDur = fmtCompactDur(Math.max(0, (nowMs - sinceMs) / 1000));
+        var src = String(node.down_since_src || node.since_src || "").trim();
+        if (src === "LastSystemUpTimePollUtc") {
+          return "down about " + dDur + " (last answered " + fmtBerlinTime(sinceMs) + ")";
+        }
         return "down " + dDur + " (since " + fmtBerlinTime(sinceMs) + ")";
       }
       return "down (start time not known)";

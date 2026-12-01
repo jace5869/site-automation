@@ -1097,7 +1097,12 @@ def build_health_model(swis_snap, swis_meta, ad_run, ad_meta, opts, tracker, now
                 continue
             sname = node_site.get(nid) or no_site
             lup = n.get("last_uptime_poll")
-            down_since = lup if (lup is not None and lup <= now) else first_ts
+            if lup is not None and lup <= now:
+                down_since = lup
+                down_since_src = "LastSystemUpTimePollUtc"
+            else:
+                down_since = first_ts
+                down_since_src = "tracker" if first_ts else ""
             active_conds.append({
                 "id": cid, "domain": "net", "bucket": "down", "sev": "crit",
                 "obj": n["name"], "site": sname, "ip": n.get("ip") or "",
@@ -1106,6 +1111,7 @@ def build_health_model(swis_snap, swis_meta, ad_run, ad_meta, opts, tracker, now
                 "val": 100.0, "unit": "% loss", "warn": o["wan_loss_warn"], "crit": o["wan_loss_crit"],
                 "val_text": "DOWN (%d polls)" % streak,
                 "start": down_since or sw_read_ts, "since": down_since, "since_exact": bool(down_since),
+                "down_since_src": down_since_src,
                 "feed": "swis",
                 "check": "SolarWinds › Node Details › %s (%s)" % (n["name"], n.get("ip") or "no IP"),
             })
@@ -1617,10 +1623,11 @@ def _eval_sitemap_site(snodes, now, poll_stale_s, feed_expired, feed_incomplete,
         if eff == "down":
             lup = n.get("last_uptime_poll")
             ds = lup if (lup is not None and lup <= now) else n.get("since")
+            ds_src = "LastSystemUpTimePollUtc" if (lup is not None and lup <= now) else ("tracker" if n.get("since") else "")
             issues.append({
                 "sev": "crit", "status": "down", "obj": n["name"], "ip": n.get("ip") or "",
                 "why": n.get("status_text") or "Down",
-                "since": ds, "since_exact": bool(ds),
+                "since": ds, "since_exact": bool(ds), "down_since_src": ds_src,
             })
         elif eff == "warn":
             issues.append({"sev": "warn", "status": "warn", "obj": n["name"], "ip": n.get("ip") or "", "why": n.get("status_text") or "Warning"})

@@ -2135,13 +2135,14 @@ def resolve_node_service_site(
                 "node_type": type_part,
             })
         elif not is_network:
-            tok = (svc_part if len(svc_part) >= 2 else letters) or "?"
-            lbl = "Unassigned (%s)" % tok
+            tok = (svc_part if len(svc_part) >= 2 else letters) or ""
+            lbl = ("Unassigned (%s)" % tok) if tok else "Unassigned (no service letters)"
+            src = ("Unmatched name prefix: %s" % (("%s/%s" % (svc_part, type_part)) if type_part else tok)) if tok else "No service letters in hostname"
             services.append({
                 "name": lbl,
                 "pri": 0,
                 "raw_name": tok,
-                "source": "Unmatched name prefix: %s" % (("%s/%s" % (svc_part, type_part)) if type_part else tok),
+                "source": src,
                 "source_kind": "unassigned",
                 "source_tag": "Unassigned",
                 "token": tok,
@@ -2175,13 +2176,14 @@ def resolve_node_service_site(
                         "node_type": letters,
                     })
         if not services and naming == "old" and not is_network:
-            tok = letters or "?"
-            lbl = "Unassigned (%s)" % tok
+            tok = letters or ""
+            lbl = "Unassigned (no SolarWinds svc_ group)"
+            src = ("No SolarWinds svc_ group (%s)" % tok) if tok else "No SolarWinds svc_ group"
             services.append({
                 "name": lbl,
                 "pri": 0,
                 "raw_name": tok,
-                "source": "No SolarWinds svc_ group (%s)" % tok,
+                "source": src,
                 "source_kind": "unassigned",
                 "source_tag": "Unassigned",
                 "token": tok,
@@ -2568,10 +2570,19 @@ def build_services_board(fleet, opts, now, enclave="", title="", zone="UTC"):
             "nodes": b["nodes"],
         })
 
+    def _svc_pri_rank(pri, is_unassigned, is_unknown):
+        if is_unknown:
+            return 4
+        if is_unassigned:
+            return 3
+        return {1: 0, 2: 1, 3: 2}.get(pri, 2)
+
     services.sort(key=lambda s: (
-        0 if s["counts"]["down"] > 0 else (1 if s["counts"]["warn"] > 0 else (2 if (s["id"] != "unknown" and not s["is_unassigned"]) else (3 if s["is_unassigned"] else 4))),
+        _svc_pri_rank(s["pri"], s["is_unassigned"], s["id"] == "unknown" or s["name"] == "Service Unknown"),
+        0 if s["counts"]["down"] > 0 else (1 if s["counts"]["warn"] > 0 else (2 if s["counts"].get("stale", 0) > 0 else 3)),
         -s["counts"]["down"],
         -s["counts"]["warn"],
+        -s["counts"].get("stale", 0),
         s["name"].casefold(),
     ))
 
@@ -2779,13 +2790,20 @@ def build_lights_grid(result, fleet, health, o, now):
                 "cells": cells,
             })
 
-        # Sort Lights rows worst-first, then priority, then name A-Z
+        # Sort Lights rows strictly P1 -> P2 -> P3 -> Unassigned -> Service Unknown, then worst state, then name A-Z
+        def _row_pri_rank(r):
+            if r["id"] == "unknown" or r["name"] == "Service Unknown":
+                return 4
+            if r["is_unassigned"]:
+                return 3
+            return band_rank.get(r["pri"], 2)
+
         rows.sort(key=lambda r: (
-            0 if r["down"] > 0 else (1 if r["warn"] > 0 else (2 if r["stale"] > 0 else (4 if r["is_unassigned"] else 3))),
+            _row_pri_rank(r),
+            0 if r["down"] > 0 else (1 if r["warn"] > 0 else (2 if r["stale"] > 0 else 3)),
             -r["down"],
             -r["warn"],
             -r["stale"],
-            band_rank.get(r["pri"], 3),
             r["name"].casefold(),
         ))
         row_order = {r["id"]: idx for idx, r in enumerate(rows)}
@@ -2832,6 +2850,7 @@ def build_lights_grid(result, fleet, health, o, now):
                         "mins_ago": x["mins_ago"],
                         "since": x["since"],
                         "since_exact": bool(x.get("since_exact")),
+                        "down_since_src": x.get("down_since_src") or "",
                         "why": x["why"],
                         "valid_until": x.get("until"),
                     })

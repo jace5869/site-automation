@@ -147,8 +147,8 @@ CONTOUR_SVG = (
     '<path d="M290 105 C338 80, 392 68, 456 76 C485 80, 512 85, 535 80"/>'
     '</g></svg></div>'
 )
-# 1.135.0 / 1.145.0: the wall's views (static/wall-page.js draws lights, cockpit, map; static/wall-styles.js strata, metro)
-WALL_STYLES = ("lights", "cockpit", "map", "strata", "metro")
+# 1.148.4: wall layouts (static/wall-page.js draws lights, cockpit, map; follows portal look/light/dark only)
+WALL_STYLES = ("lights", "cockpit", "map")
 PAGE_CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; "
             "frame-ancestors 'none'; form-action 'self'; base-uri 'none'; object-src 'none'")
 # the report pages: their own script file (site-report.js), and their <style> blocks
@@ -7531,7 +7531,7 @@ def esxi_page(cfg, cn, statics, token=""):
 
 
 # ---- 1.130.0: the ops-center wall (/portal/wall): the live collector's reads + the NetApp page's run, one model, three styles --------
-WALL_STATIC = ("wall-page.js", "wall-page.css", "wall-land.js", "wall-styles.js", "wall-styles.css", "wall-share.js", "wall-cards.js")
+WALL_STATIC = ("wall-page.js", "wall-page.css", "wall-land.js", "wall-share.js", "wall-cards.js")
 OPS_STATIC = ("ops-common.css", "esxi-page.js", "esxi-page.css")
 FLEET_STATIC = ("wall-fleet.js", "wall-fleet.css", "wall-services.js", "wall-services.css")
 HEALTH_STATIC = ("wall-health.js", "wall-health.css")           # 1.138.0: Network & AD health wall area
@@ -7860,7 +7860,7 @@ def wall_page(cfg, cn, statics, token=""):
             '<noscript><p class="note warn">The wall draws with a script: turn scripts on for this site.</p></noscript>'
             '<script src="%sstatic/wall-land.js?v=%s" defer></script><script src="%sstatic/wall-share.js?v=%s" defer></script>'
             '<script src="%sstatic/wall-cards.js?v=%s" defer></script>'
-            '<script src="%sstatic/wall-styles.js?v=%s" defer></script>%s%s%s<script src="%sstatic/wall-page.js?v=%s" defer></script>'
+            '%s%s%s<script src="%sstatic/wall-page.js?v=%s" defer></script>'
             % (cfg.path, cfg.path, esc(cfg.wall_title), esc(cfg.wall_enclave), esc(getattr(cfg, "wall_style", "cockpit")),
                esc(getattr(cfg, "wall_view", "lights")), int(getattr(cfg, "wall_cockpit_seconds", 20)),
                esc((getattr(cfg, "wall_opts", {}) or {}).get("tile_shape", "square")),
@@ -7871,14 +7871,14 @@ def wall_page(cfg, cn, statics, token=""):
                1 if health_on else 0, "" if cfg.wall_network_views else NETWORK_COMING_LATER,
                (' data-logo="%sstatic/logo?v=%d"' % (cfg.path, cfg.logo_v)) if getattr(cfg, "logo", "") else "",
                ' data-test="1"' if getattr(cfg, "wall_test", False) else "",
-               cfg.path, v("wall-land.js"), cfg.path, v("wall-share.js"), cfg.path, v("wall-cards.js"), cfg.path, v("wall-styles.js"),
+               cfg.path, v("wall-land.js"), cfg.path, v("wall-share.js"), cfg.path, v("wall-cards.js"),
                ('<script src="%sstatic/wall-fleet.js?v=%s" defer></script>' % (cfg.path, v("wall-fleet.js"))) if cfg.wall_fleet else "",
                ('<script src="%sstatic/wall-services.js?v=%s" defer></script>' % (cfg.path, v("wall-services.js"))) if cfg.wall_fleet else "",
                ('<script src="%sstatic/wall-health.js?v=%s" defer></script>' % (cfg.path, v("wall-health.js"))) if health_on else "",
                cfg.path, v("wall-page.js")))
     return shell(cfg, cfg.wall_title, body, cn, token=token, page="wall",
-                 head='<link rel="stylesheet" href="%sstatic/wall-page.css?v=%s"><link rel="stylesheet" href="%sstatic/wall-styles.css?v=%s">'
-                 % (cfg.path, v("wall-page.css"), cfg.path, v("wall-styles.css")) +
+                 head='<link rel="stylesheet" href="%sstatic/wall-page.css?v=%s">'
+                 % (cfg.path, v("wall-page.css")) +
                  (('<link rel="stylesheet" href="%sstatic/wall-fleet.css?v=%s">' % (cfg.path, v("wall-fleet.css"))) if cfg.wall_fleet else "") +
                  (('<link rel="stylesheet" href="%sstatic/wall-services.css?v=%s">' % (cfg.path, v("wall-services.css"))) if cfg.wall_fleet else "") +
                  (('<link rel="stylesheet" href="%sstatic/wall-health.css?v=%s">' % (cfg.path, v("wall-health.css"))) if health_on else ""))

@@ -154,8 +154,8 @@
 /* Slide-out Panels drawer */
 .fl-drawer-ov{position:fixed;inset:0;background:rgba(15,23,42,.45);display:none;z-index:24}
 .fl-drawer-ov.on{display:block}
-.fl-drawer{position:fixed;top:0;right:0;bottom:0;width:480px;max-width:94vw;background:var(--wx-panel);color:var(--wx-ink);border-left:1px solid var(--wx-line);box-shadow:-12px 0 40px rgba(0,0,0,.38);z-index:25;display:flex;flex-direction:column;transform:translateX(100%);transition:transform .16s ease}
-.fl-drawer.on{transform:translateX(0)}
+.fl-drawer{position:fixed;top:0;right:0;bottom:0;width:480px;max-width:94vw;background:var(--wx-panel);color:var(--wx-ink);border-left:1px solid var(--wx-line);box-shadow:-12px 0 40px rgba(0,0,0,.38);z-index:25;display:flex;flex-direction:column;transform:translateX(100%);visibility:hidden;pointer-events:none;transition:transform .16s ease}
+.fl-drawer.on{transform:translateX(0);visibility:visible;pointer-events:auto}
 .fl-drawer-hd{display:flex;justify-content:space-between;align-items:center;padding:14px 16px;border-bottom:1px solid var(--wx-line)}
 .fl-drawer-hd strong{font-size:18px}
 .fl-dclose{appearance:none;border:1px solid var(--wx-line);background:var(--wx-raised);color:var(--wx-ink);border-radius:6px;width:34px;height:34px;font-size:22px;line-height:1;cursor:pointer}
@@ -224,27 +224,28 @@
 /* the card and the lists over the board */
 .fl-ov{position:fixed;inset:0;background:rgba(0,0,0,.62);display:none;align-items:center;justify-content:center;z-index:30}
 .fl-ov.on{display:flex}
-.fl-card{width:1460px;max-width:calc(100% - 80px);max-height:calc(100% - 60px);overflow:auto;background:var(--wx-panel);color:var(--wx-ink);border:1px solid var(--wx-line);border-radius:16px;padding:20px 24px;
-  display:grid;grid-template-columns:600px minmax(0,1fr);gap:8px 22px;box-shadow:0 30px 80px rgba(0,0,0,.6);align-content:start}
+.fl-card{width:1460px;max-width:calc(100% - 32px);max-height:calc(100% - 48px);overflow-y:auto;overflow-x:hidden;background:var(--wx-panel);color:var(--wx-ink);border:1px solid var(--wx-line);border-radius:16px;padding:18px 20px;
+  display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);gap:8px 22px;box-shadow:0 30px 80px rgba(0,0,0,.6);align-content:start}
 .fl-card.bulk,.fl-card.list{grid-template-columns:minmax(0,1fr)}
-.fl-card h2{grid-column:1/-1;display:flex;align-items:center;gap:12px;font:600 24px var(--wx-sans);margin:0 0 6px;min-width:0}
-.fl-card h2 .nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.fl-card h2 small{font:500 15px var(--wx-mono);color:var(--wx-mute);white-space:nowrap}
-.fl-card h2 .x{margin-left:auto;background:none;border:0;color:var(--wx-mute);font-size:30px;line-height:1;padding:0 6px}
-.fl-card .tag{font:700 14px var(--wx-mono);padding:4px 10px;border-radius:6px;background:var(--fl-grey);color:#111418}
+.fl-card h2{grid-column:1/-1;display:flex;align-items:center;gap:12px;font:600 22px var(--wx-sans);margin:0 0 6px;min-width:0}
+.fl-card h2 .nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.fl-card h2 small{font:500 14px var(--wx-mono);color:var(--wx-mute);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.fl-card h2 .x{margin-left:auto;background:none;border:0;color:var(--wx-mute);font-size:30px;line-height:1;padding:0 6px;flex:none}
+.fl-card .tag{font:700 14px var(--wx-mono);padding:4px 10px;border-radius:6px;background:var(--fl-grey);color:#111418;flex:none}
 .fl-card .tag.crit{background:var(--wx-crit-solid);color:#fff}.fl-card .tag.warn{background:var(--wx-warn-solid);color:#1a1200}.fl-card .tag.ok{background:#3ccf86;color:#06140c}
-.fl-card .kv{display:grid;grid-template-columns:150px minmax(0,1fr);gap:6px 12px;font-size:15.5px}
+.fl-card .kv{display:grid;grid-template-columns:130px minmax(0,1fr);gap:6px 12px;font-size:15px}
 .fl-card .kv span{color:var(--wx-mute)}.fl-card .kv b{font-weight:600;overflow-wrap:anywhere}.fl-card .kv b.mono{font-family:var(--wx-mono)}
 .fl-card .kv b.crit{color:var(--wx-crit)}.fl-card .kv b.warn{color:var(--wx-warn)}
-.fl-card .fl-cb{grid-column:1;grid-row:2}
-.fl-card .fl-share{grid-column:1/-1;display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:22px}
-.fl-card.bulk .msg td:last-child,.fl-card.list .msg td:last-child{white-space:normal;min-width:200px}
+.fl-card .fl-cb{grid-column:1;grid-row:2;min-width:0}
+.fl-card .fl-share{grid-column:1/-1;display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:22px;min-width:0}
+.fl-card .fl-share>*{min-width:0}
+.fl-card.bulk .msg td:last-child,.fl-card.list .msg td:last-child{white-space:normal}
 .fl-card:not(.bulk):not(.list) .fl-share{grid-column:2;grid-row:2 / span 2;grid-template-columns:minmax(0,1fr)}
-.fl-card .lab{font:700 14px var(--wx-mono);letter-spacing:.08em;color:var(--wx-mute);margin:6px 0 8px;text-transform:uppercase}
-.fl-card .msg{background:var(--wx-raised);border:1px solid var(--wx-line);border-radius:10px;padding:10px 14px;font:500 14.5px/1.5 var(--wx-sans);max-height:300px;overflow:auto}
-.fl-card .msg p{margin:0 0 6px}.fl-card .msg table{border-collapse:collapse;width:100%}
-.fl-card .msg th{font:700 14px/1.2 var(--wx-mono);text-transform:uppercase;letter-spacing:.06em;color:var(--wx-mute);text-align:left;padding:3px 10px 5px 0;border-bottom:1px solid var(--wx-line);white-space:nowrap}
-.fl-card .msg td{padding:3px 10px 3px 0;vertical-align:top;white-space:nowrap}.fl-card .msg td.s,.fl-card .msg span.s{font-weight:700}.fl-card .msg td.mono{font-family:var(--wx-mono);font-size:14px}
+.fl-card .lab{font:700 13px var(--wx-mono);letter-spacing:.08em;color:var(--wx-mute);margin:6px 0 8px;text-transform:uppercase;overflow-wrap:anywhere}
+.fl-card .msg{background:var(--wx-raised);border:1px solid var(--wx-line);border-radius:10px;padding:10px 14px;font:500 14px/1.45 var(--wx-sans);max-height:300px;overflow-y:auto;overflow-x:hidden;overflow-wrap:anywhere}
+.fl-card .msg p{margin:0 0 6px;overflow-wrap:anywhere}.fl-card .msg table{border-collapse:collapse;width:100%;table-layout:fixed}
+.fl-card .msg th{font:700 12.5px/1.2 var(--wx-mono);text-transform:uppercase;letter-spacing:.06em;color:var(--wx-mute);text-align:left;padding:3px 8px 5px 0;border-bottom:1px solid var(--wx-line);white-space:normal;overflow-wrap:anywhere}
+.fl-card .msg td{padding:3px 8px 3px 0;vertical-align:top;white-space:normal;overflow-wrap:anywhere}.fl-card .msg td.s,.fl-card .msg span.s{font-weight:700}.fl-card .msg td.mono{font-family:var(--wx-mono);font-size:13px}
 .fl-card .msg td.s.crit,.fl-card .msg span.s.crit{color:var(--wx-crit)}.fl-card .msg td.s.warn,.fl-card .msg span.s.warn{color:var(--wx-warn)}
 .fl-card .btns{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
 .fl-card .btns button{font:600 14px var(--wx-sans);border:1px solid var(--wx-line);background:var(--wx-raised);color:var(--wx-ink);border-radius:8px;padding:7px 12px}
@@ -255,21 +256,12 @@
 .fl-card .fl-note{margin:0 0 8px;color:var(--wx-mute);font-size:14px}
 /* kiosk: the click cues step back; what moves by itself keeps its cue */
 body.kiosk .wx-fleet .fl-click{display:none}
-/* ---- Strata: a console - panels with a top rule, the display face for the titles */
-html.style-strata .wx-fleet .fl-panel{border-top:3px solid var(--wx-line)}
-html.style-strata .wx-fleet .fl-list{border-top-color:var(--wx-crit-solid)}
-html.style-strata .wx-fleet .fl-panel .ph h3{font:600 19px var(--wx-disp);letter-spacing:.02em}
-/* ---- Metro: flat live tiles - a service down fills its tile */
-html.style-metro .wx-fleet .fl-panel{border-radius:2px;border:0}
-html.style-metro .wx-fleet .fl-svc .sv{border-radius:0;border-left:0;padding:10px 12px}
-html.style-metro .wx-fleet .fl-svc .sv.crit{background:var(--wx-crit-solid)}html.style-metro .wx-fleet .fl-svc .sv.crit *{color:#fff}
-html.style-metro .wx-fleet .fl-svc .sv.warn{background:var(--wx-warn-solid)}html.style-metro .wx-fleet .fl-svc .sv.warn *{color:#1a1103}
-html.style-metro .wx-fleet .fl-svc .sv.ok{box-shadow:inset 0 -4px 0 var(--ok)}
-html.style-metro .wx-fleet .fl-evs .ev,html.style-metro .wx-fleet .fl-chips .chip,html.style-metro .wx-fleet .btn{border-radius:0}
-html.style-metro .wx-fleet .fl-ttl b{font-weight:300;font-size:28px}
 .fl-svc .wx-empty{grid-column:1/-1}
 @media (max-width:980px){
   .fl-dcard.fl-swim{grid-template-columns:minmax(0,1fr)}
+  .fl-card{grid-template-columns:minmax(0,1fr)}
+  .fl-card:not(.bulk):not(.list) .fl-share{grid-column:1;grid-row:auto}
+  .fl-card .fl-share{grid-template-columns:minmax(0,1fr)}
 }
 @media (max-width:920px){
   .area-monitor #stage{padding:10px 10px 20px}

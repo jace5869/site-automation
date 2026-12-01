@@ -703,6 +703,7 @@
           unmanaged: isUnmgd,
           since: iss.since,
           since_exact: iss.since_exact,
+          down_since_src: iss.down_since_src || "",
           unmanage_from: iss.unmanage_from,
           unmanage_until: iss.unmanage_until
         }, doc && doc.now);

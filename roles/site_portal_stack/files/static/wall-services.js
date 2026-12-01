@@ -224,6 +224,7 @@
         unmanaged: isUnmgd,
         since: n.since,
         since_exact: n.since_exact,
+        down_since_src: n.down_since_src || "",
         unmanage_from: n.unmanage_from,
         unmanage_until: n.unmanage_until
       }, nowVal);
@@ -724,8 +725,9 @@
       });
       left.push(tog);
     } else {
-      var priNum = svc.pri === 1 ? 1 : svc.pri === 2 ? 2 : 3;
-      left.push(el("span", "svc-mini-pri svc-pri pri-" + priNum + " p" + priNum, "P" + priNum));
+      var isUn = !!(svc.is_unassigned || svc.id === "unknown" || svc.name === "Service Unknown");
+      var priNum = isUn ? 0 : (svc.pri === 1 ? 1 : svc.pri === 2 ? 2 : 3);
+      left.push(el("span", "svc-mini-pri svc-pri pri-" + priNum + (isUn ? " pu" : (" p" + priNum)), isUn ? "UN" : ("P" + priNum)));
       left.push(chk);
       var titleBtn = el("button", "svc-row-title", svc.name);
       titleBtn.type = "button";
@@ -813,9 +815,33 @@
     return bar;
   }
 
+  function svcPriRank(svc) {
+    if (!svc) return 9;
+    if (svc.id === "unknown" || svc.name === "Service Unknown") return 4;
+    if (svc.is_unassigned || svc.source_kind === "unassigned" || String(svc.name || "").indexOf("Unassigned (") === 0) return 3;
+    if (svc.pri === 1) return 0;
+    if (svc.pri === 2) return 1;
+    return 2;
+  }
+
+  function sortServicesList(list, boardStale) {
+    return (Array.isArray(list) ? list : []).slice().sort(function (a, b) {
+      var pa = svcPriRank(a), pb = svcPriRank(b);
+      if (pa !== pb) return pa - pb;
+      var ca = svcLiveCounts(a, boardStale), cb = svcLiveCounts(b, boardStale);
+      var sa = (ca.down > 0) ? 0 : (ca.warn > 0) ? 1 : (ca.stale > 0) ? 2 : 3;
+      var sb = (cb.down > 0) ? 0 : (cb.warn > 0) ? 1 : (cb.stale > 0) ? 2 : 3;
+      if (sa !== sb) return sa - sb;
+      if ((cb.down || 0) !== (ca.down || 0)) return (cb.down || 0) - (ca.down || 0);
+      if ((cb.warn || 0) !== (ca.warn || 0)) return (cb.warn || 0) - (ca.warn || 0);
+      if ((cb.stale || 0) !== (ca.stale || 0)) return (cb.stale || 0) - (ca.stale || 0);
+      return String(a.name || "").toLowerCase().localeCompare(String(b.name || "").toLowerCase());
+    });
+  }
+
   function renderServicePage(svc, d, boardStale) {
     var nodes = svc.nodes || [];
-    var allSvcs = Array.isArray(d.services) ? d.services : [svc];
+    var allSvcs = sortServicesList(Array.isArray(d.services) ? d.services : [svc], boardStale);
     ST.fbBar = window.SAPortalCopy && window.SAPortalCopy.createFeedbackBar
       ? window.SAPortalCopy.createFeedbackBar()
       : el("div", "copy-fb");
@@ -1094,7 +1120,7 @@
     ST.lastFreshSig = freshnessSig(d);
     ST.root.setAttribute("data-stale", boardStale ? "1" : "0");
 
-    var services = Array.isArray(d.services) ? d.services : [];
+    var services = sortServicesList(Array.isArray(d.services) ? d.services : [], boardStale);
     var net = d.network || { id: "net", name: "Network equipment", source: "", counts: { total: 0 }, nodes: [] };
     for (var si = 0; si < services.length; si++) {
       var sn = services[si].nodes || [];

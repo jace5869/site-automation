@@ -722,7 +722,8 @@ if (data.wall) {
     api.areaOn = areaOn; api.areaList = areaList; api.areaState = areaState; api.areaCounts = areaCounts; window.freshSignature = freshSig;`);
   env.document.getElementById = () => null;
 }
-script("wall-styles.js", "A = api; window.tile = () => window.SAWallFleet.tile(api, sevWord); window.stage = st => stageOf({id:'monitor', st, name:'Ops monitor'});");
+env.window.tile = () => env.window.SAWallFleet.tile(api, (st, w) => el("span", "word " + st, [w]));
+env.window.stage = st => { const box = el("div", "", []); env.window.SAWallFleet.groupChart(api, {id: 'monitor', st, name: 'Ops monitor'}, box); return box; };
 script("wall-fleet.js", `
   const realPanel = nodesPanel; nodesPanel = fakePanel;
   A = api; F = adapt(data); B = {};
@@ -2229,7 +2230,7 @@ class Page(unittest.TestCase):
         return subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, universal_newlines=True, timeout=180).stdout
 
     def test_every_style_draws_the_area(self):
-        for st in ("strata", "relay", "metro", "cockpit", "lights", "map"):
+        for st in ("cockpit", "lights", "map"):
             out = self.dom("area=monitor&style=%s&freeze=1" % st)
             self.assertIn('data-ready="1"', out, st)
             self.assertIn('class="wx wx-fleet"', out, st)
@@ -2239,22 +2240,22 @@ class Page(unittest.TestCase):
             self.assertIn("VMs in vCenter, not monitored in SolarWinds", out, st)
             self.assertRegex(out, r"group \d+ of \d+ · problems first", st)    # the Spotlight's cue
             self.assertNotIn("<img src=\"x\"", out, st)                  # the markup in a caption stays text
-        out = self.dom("style=strata&freeze=1")
-        self.assertIn("Ops monitor", out)                      # its tile in the room's overview
+        out = self.dom("style=cockpit&freeze=1")
+        self.assertIn("Ops monitor", out)                      # its tile in the overview
         self.assertIn("Network", out)
 
     def test_legacy_area_url_opens_monitor(self):
-        out = self.dom("area=fleet&style=strata&freeze=1")
+        out = self.dom("area=fleet&style=cockpit&freeze=1")
         self.assertIn('aria-label="Ops monitor"', out)
 
     def test_card_and_bulk(self):
-        out = self.dom("area=monitor&style=strata&monitor=one&freeze=1")
+        out = self.dom("area=monitor&style=cockpit&monitor=one&freeze=1")
         self.assertIn('class="fl-ov on"', out)
         self.assertIn("Share to Teams", out)
         self.assertNotIn("Copy picture", out)
         self.assertNotIn("Copy both", out)
         self.assertIn("Add to selection", out)
-        out = self.dom("area=monitor&style=metro&monitor=bulk&freeze=1")
+        out = self.dom("area=monitor&style=lights&monitor=bulk&freeze=1")
         self.assertIn("Share 4 nodes to Teams", out)
         self.assertIn("4 selected", out)
         self.assertIn("Wall: " + self.url + "wall?area=monitor", out)
@@ -2263,7 +2264,7 @@ class Page(unittest.TestCase):
         import demo
         url, stop = demo.portal(vc2_state="ok", fleet=fd.FakeReader(self.fx, age_s=900), collector=demo.FakeCollector(lambda: fd.view(fx=self.fx, vc_age=900)))
         self.addCleanup(stop)
-        for st in ("strata", "metro", "cockpit"):
+        for st in ("lights", "cockpit", "map"):
             out = self.dom("area=monitor&style=%s&freeze=1" % st, url=url)
             self.assertIn('data-ready="1"', out, st)
             board = out[out.index('class="wx wx-fleet"'):]

@@ -2363,7 +2363,7 @@ File: `roles/site_portal_stack/defaults/main.yml`
 | `portal_wall` | `true` | ---- 1.130.0: the ops-center wall (docs/SITE_PORTAL.md, "The ops-center wall") ------------------------------------------- /portal/wall: one page for a wall screen - Lights, Cockpit (the default) or Map, saved per viewer - with only the wall conditions below lit (routine alarms never). VMware is read live by the porta… (all of it: the role file) |
 | `portal_wall_title` | `"{{ outage_ops_center \| default('Ops center', true) }}"` | the tab's and the page's name: what your site calls its operations center |
 | `portal_wall_preview` | `true` | a thin banner on every wall style (kiosk too): "Preview - a light may show OK when data is missing or late. Check vCenter / NetApp before acting." - set false once the wall is trusted |
-| `portal_wall_style` | `cockpit` | 1.135.0: the wall's view when the address names none (?style=) and the viewer picked none - lights \| cockpit (the default, as before) \| map \| strata \| metro. Strata and Metro fill the screen (720p to 4K) for a room's TV; every view has Share to Teams on its detail cards. |
+| `portal_wall_style` | `cockpit` | 1.148.4: the wall's layout when ?style= is unset - lights \| cockpit (default) \| map. Follows portal_look and light/dark only. |
 | `portal_wall_view` | `lights` | 1.144.0 / 1.147.0: remembered default ANCC view (services \| lights \| cockpit \| monitor \| health \| sitemap \| netmap \| vmware \| capacity) |
 | `portal_wall_cockpit_seconds` | `20` | 1.144.0: Cockpit auto-rotation interval in seconds (5 to 300) |
 | `portal_wall_service_from` | `"group:svc_*"` | 1.147.0: SolarWinds source for ANCC Services & Lights rows ("group:<glob>" or "property:<name>"; unmatched -> Service Unknown) |

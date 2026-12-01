@@ -1924,6 +1924,7 @@ function keyboard() {
               unmanaged: !!server.unmanaged,
               since: server.since,
               since_exact: server.since_exact !== undefined ? server.since_exact : server.exact,
+              down_since_src: server.down_since_src || "",
               unmanage_from: server.unmanage_from,
               unmanage_until: server.unmanage_until
             }, ctx.now)
@@ -2000,6 +2001,7 @@ function keyboard() {
                   unmanaged: !!s.unmanaged,
                   since: s.since,
                   since_exact: s.since_exact !== undefined ? s.since_exact : s.exact,
+                  down_since_src: s.down_since_src || "",
                   unmanage_from: s.unmanage_from,
                   unmanage_until: s.unmanage_until
                 }, ctx.now)

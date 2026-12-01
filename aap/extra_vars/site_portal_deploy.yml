@@ -496,9 +496,8 @@ portal_public_url: https://stigman.example.mil/portal/
 ## missing or late. Check vCenter / NetApp before acting." - set false once the wall is trusted
 # portal_wall_preview: true
 
-## 1.135.0: the wall's view when the address names none (?style=) and the viewer picked none -
-## lights | cockpit (the default, as before) | map | strata | metro. Strata and Metro fill the
-## screen (720p to 4K) for a room's TV; every view has Share to Teams on its detail cards.
+## 1.148.4: the wall's layout when ?style= is unset - lights | cockpit (default) | map. Follows
+## portal_look and light/dark only.
 # portal_wall_style: cockpit
 
 ## 1.144.0 / 1.147.0: remembered default ANCC view (services | lights | cockpit | monitor | health |

@@ -584,10 +584,10 @@ html.style-map.fit body[data-page="wall"]{height:100vh;overflow:hidden}
 .wwatch .lv{font-weight:700;white-space:nowrap}.wwatch .lv.crit{color:var(--critical)}.wwatch .lv.warn{color:var(--warning)}
 
 /* ============ the storage path card: one datastore, what is behind it on NetApp (px sizes: same in every style) ============ */
-#dsBack{position:fixed;inset:0;z-index:70;background:rgba(5,10,20,.55);display:none;align-items:flex-start;justify-content:center;padding:70px 16px 16px;overflow:auto}
+#dsBack{position:fixed;inset:0;z-index:70;background:rgba(5,10,20,.55);display:none;align-items:flex-start;justify-content:center;padding:56px 12px 16px;overflow:auto;box-sizing:border-box}
 html[data-theme="light"] body[data-page="wall"] #dsBack{background:rgba(20,33,61,.28)}
 #dsBack.on{display:flex}
-.dsc{width:min(960px,100%);background:var(--card);border:1px solid var(--edge);border-radius:14px;box-shadow:0 20px 60px rgba(0,0,0,.45);font:14px/1.4 var(--sans);color:var(--ink)}
+.dsc{width:min(960px,100%);max-width:100%;box-sizing:border-box;overflow:hidden;background:var(--card);border:1px solid var(--edge);border-radius:14px;box-shadow:0 20px 60px rgba(0,0,0,.45);font:14px/1.4 var(--sans);color:var(--ink)}
 .dsc .dh{display:flex;align-items:flex-start;gap:14px;padding:14px 18px 12px;border-bottom:1px solid var(--line)}
 .dsc .dh h2{margin:0;font:700 20px/1.2 var(--mono);letter-spacing:-.01em}
 .dsc .dh .meta{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;margin-top:5px;font-size:13px;color:var(--muted)}
@@ -1233,16 +1233,48 @@ body.kiosk .ancc-bar{display:none}
 .lmx-nu-go{font:700 11.5px/1 var(--sans);color:var(--accent);text-align:right;white-space:nowrap}
 .lmx-nu-empty{padding:14px;font:500 13px/1.35 var(--sans);color:var(--muted);text-align:center}
 
-.lmx-modal-sub{font-size:12px;color:var(--muted);margin-top:2px}
-.lmx-modal-acts{display:flex;align-items:center;gap:8px}
-.lmx-modal-list{display:flex;flex-direction:column;gap:4px;max-height:48vh;overflow:auto;margin-bottom:10px}
-.lmx-ml-row{display:grid;grid-template-columns:10px minmax(120px,1.2fr) 110px 100px minmax(100px,1.4fr);gap:8px;align-items:center;padding:5px 6px;border-bottom:1px solid var(--line,var(--edge));font-size:12px}
+.dsc .dh.lmx-dhead{display:flex;flex-wrap:wrap;align-items:flex-start;justify-content:space-between;gap:10px 14px;padding:14px 18px 12px;border-bottom:1px solid var(--line)}
+.lmx-dh-main{flex:1 1 280px;min-width:0}
+.lmx-modal-sub{font-size:12px;color:var(--muted);margin-top:2px;overflow-wrap:anywhere}
+.lmx-modal-acts{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:8px;max-width:100%}
+.dsc .x.lmx-close{margin-left:0;width:auto;min-width:32px;height:32px;padding:0 11px;font:600 13px/1 var(--sans);display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
+.lmx-modal-list{display:flex;flex-direction:column;gap:4px;max-height:48vh;overflow-y:auto;overflow-x:hidden;margin-bottom:10px}
+.lmx-ml-row{display:grid;grid-template-columns:10px minmax(0,1.2fr) minmax(0,110px) minmax(0,130px) minmax(0,1.4fr);gap:8px;align-items:center;padding:5px 6px;border-bottom:1px solid var(--line,var(--edge));font-size:12px}
 .lmx-ml-row:last-child{border-bottom:0}
 .lmx-dot{width:9px;height:9px;border-radius:999px;display:inline-block}
 .lmx-dot.st-down{background:#dc2626}.lmx-dot.st-warn{background:#eab308}.lmx-dot.st-up{background:#16a34a}.lmx-dot.st-gray,.lmx-dot.st-stale{background:#64748b}
-.lmx-ml-name{font-weight:600;color:var(--ink)}
-.lmx-ml-ip,.lmx-ml-st,.lmx-ml-why{color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lmx-ml-name{font-weight:600;color:var(--ink);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lmx-ml-ip,.lmx-ml-st,.lmx-ml-why{color:var(--muted);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .lmx-ml-more{padding:6px;font-size:12px;color:var(--muted);font-style:italic}
+@media (max-width:860px){
+  .lmx-ml-row{grid-template-columns:10px minmax(0,1.2fr) minmax(0,95px) minmax(0,110px) minmax(0,1fr);gap:6px}
+}
+/* 1.148.4: header wrap, full-width wall main, Share to Teams panel, and shared Ops monitor header utilities */
+.wx,.wx *{box-sizing:border-box}
+.hdr-in{flex-wrap:wrap;row-gap:6px;padding-top:4px;padding-bottom:4px}
+.htools{flex-wrap:wrap;row-gap:6px}
+:root[data-skin] body[data-page="wall"] main{max-width:none}
+.wx-empty{color:var(--muted);margin:0;font-size:16px}
+.wx-logo{display:inline-grid;place-items:center;flex:none;height:72px;min-width:72px;max-width:220px;border-radius:10px;overflow:hidden}
+.wx-logo img{max-height:72px;max-width:220px;object-fit:contain;display:block}
+.wx-logo.badge{width:72px;background:var(--accent);color:var(--accent-ink);font:800 38px/1 var(--display)}
+.wx-clock{display:inline-flex;align-items:baseline;gap:8px;font:600 40px/1 var(--mono);font-variant-numeric:tabular-nums;white-space:nowrap}
+.wx-clock b{font:inherit}
+.wx-clock small{font-size:14px;color:var(--muted);letter-spacing:.06em}
+.dsc .shareon{font-weight:700}
+.dsc .share{margin:12px 16px 16px;border:1px solid var(--edge);border-radius:10px;padding:14px 16px;background:var(--card-strong)}
+.dsc .share h3{margin:0 0 10px;font-size:17px;display:flex;flex-wrap:wrap;gap:4px 10px;align-items:baseline}
+.dsc .share h3 small{font:500 12.5px var(--mono);color:var(--muted)}
+.dsc .share .shg{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px}
+.dsc .share .lab{margin:0 0 6px;font:700 11px var(--mono);letter-spacing:.1em;text-transform:uppercase;color:var(--label)}
+.dsc .share .msg{background:var(--card);border:1px solid var(--edge);border-radius:8px;padding:10px 12px;font-size:13.5px;line-height:1.5;overflow-wrap:anywhere}
+.dsc .share .btns{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.dsc .share .btns button{font:600 13px var(--sans);border:1px solid var(--edge);background:var(--card);color:var(--ink);border-radius:8px;padding:7px 12px;cursor:pointer}
+.dsc .share .btns button.pri{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+.dsc .share .shd{min-height:1.4em;margin:8px 0 0;font-weight:600;font-size:13px}
+.dsc .share .hint{margin:4px 0 0;font-size:12.5px;color:var(--muted)}
+.dsc .share img{width:100%;border:1px solid var(--edge);border-radius:6px;display:block}
+@media (max-width:900px){.dsc .share .shg{grid-template-columns:minmax(0,1fr)}}
 @media (max-width:1020px){
   .sL{padding:10px 12px 14px}
   .lmx-health-split{grid-template-columns:1fr}
