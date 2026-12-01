@@ -762,7 +762,6 @@
     - {src: static/wall-cards.js, dest: static/wall-cards.js}            # 1.141.0: ESXi outage & Capacity Teams share cards
     - {src: static/portal-looks.css, dest: static/portal-looks.css}      # 1.135.0: the looks (portal_look)
     - {src: static/portal-looks.js, dest: static/portal-looks.js}
-    - {src: static/portal-ops.js, dest: static/portal-ops.js}
     # 1.138.0: Network & AD health wall area, offline Site map (reuses wall-land.js), and read-only My access
     - {src: wall_health.py, dest: wall_health.py}
     - {src: my_access.py, dest: my_access.py}

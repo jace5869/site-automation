@@ -5749,5 +5749,35 @@ class Described17911(unittest.TestCase):
         self.assertIn("&lt;b&gt;", sp.described_html({"described": {"Does": "x", "Targets": "<b>"}}))
 
 
+class ActionsNoAnccBanner11484(unittest.TestCase):
+    """1.148.4: Actions page removes the ANCC wall banner/section; ANCC top-nav menu stays."""
+
+    def test_actions_page_has_no_ancc_wall_banner(self):
+        tmp = tempfile.mkdtemp(prefix="sa-no-ops-")
+        try:
+            act_file = os.path.join(tmp, "actions.json")
+            with open(act_file, "w", encoding="utf-8") as fh:
+                fh.write("{}\n")
+            for mode in ("line", "full"):
+                cfg = sp.Config({
+                    "PORTAL_DATA": tmp, "PORTAL_REPORTS": tmp, "PORTAL_ACTIONS": act_file,
+                    "PORTAL_AAP_URL": "http://127.0.0.1:9", "PORTAL_AAP_TOKEN": "x",
+                    "PORTAL_WALL": "1", "PORTAL_WALL_TITLE": "Ops center",
+                    "PORTAL_ACTIONS_OPS_CENTER": mode,
+                })
+                p = sp.Portal(cfg, sp.Aap(cfg, api=StubApi(lambda m, path, b: (200, {"results": [], "next": None}))))
+                html = sp.home_page(cfg, p, "DOE.JANE.Q.1234567890", {})
+                self.assertNotIn('id="ops"', html)
+                self.assertNotIn("portal-ops.js", html)
+                self.assertNotIn("/api/wall/summary", html)
+                self.assertNotIn("ops-strip", html)
+                self.assertIn('data-nav-dd="ancc"', html)
+                self.assertIn('href="/portal/wall"', html)
+            self.assertFalse(hasattr(sp, "ops_section"))
+            self.assertFalse(os.path.exists(os.path.join(FILES, "static", "portal-ops.js")))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

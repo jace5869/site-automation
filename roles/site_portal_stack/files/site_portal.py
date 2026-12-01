@@ -5512,24 +5512,11 @@ def home_page(cfg, portal, cn, query=None):
         '<section class="grp tint-%s" data-area="%s"%s><h2>%s <span class="count">%d</span></h2><ul class="acts cols3">%s</ul></section>'
         % (CARD_GROUPS.get(g, CARD_GROUPS["Other"])[1], esc(g), "" if any(c in vis for c in groups[g]) else " hidden",
            esc(g), len([c for c in groups[g] if c in vis]), "".join(card(c) for c in groups[g])) for g in order)
-    ops = ops_section(cfg)
     body = ('<div class="hero"><p class="crumb"><span class="eyebrow">Portal</span></p><h1>What you can start</h1>'
             '<p class="lede">Every job from AAP that the portal\'s account may run and that carries the portal label, and the portal\'s own actions. Run asks you to confirm.</p></div>'
             '%s%s%s%s%s%s<dialog class="dlg" id="dlg" aria-labelledby="dlg-t"></dialog><dialog class="dlg drawer" id="drawer" aria-label="Details"></dialog>'
-            % (strip + ops, why_panel(cfg, portal) if cfg.label and cfg.viewer_133(cn) else "", tiles, find, grid if cards else "", '' if cards else '<p class="empty">No action is open to you here. Check the run lists (portal_run_groups, portal_runners) and the action\'s own access settings.</p>'))
-    return shell(cfg, "Actions", body, cn, token=portal.token(cn), page="home",
-                 head=('<script src="%sstatic/portal-ops.js?v=%s" defer></script>' % (cfg.path, static_version("portal-ops.js"))) if ops else "")
-
-
-def ops_section(cfg):
-    """1.136.1: the Actions page's Ops center section - drawn by static/portal-ops.js from /api/wall/summary in the
-    viewer's look. portal_actions_ops_center selects line (one clickable strip, default), full (status tiles and limit
-    charts; plain status tiles for Atlas looks) or off (omitted). Only with the wall on; hidden until its first answer."""
-    mode = getattr(cfg, "actions_ops_center", "line")
-    if not getattr(cfg, "wall", False) or mode == "off":
-        return ""
-    return ('<section class="ops" id="ops" data-mode="%s" data-src="%sapi/wall/summary" data-wall="%swall" data-title="%s" aria-labelledby="ops-h" hidden>'
-            '<h2 class="ops-h" id="ops-h">%s</h2></section>' % (esc(mode), cfg.path, cfg.path, esc(cfg.wall_title), esc(cfg.wall_title)))
+            % (strip, why_panel(cfg, portal) if cfg.label and cfg.viewer_133(cn) else "", tiles, find, grid if cards else "", '' if cards else '<p class="empty">No action is open to you here. Check the run lists (portal_run_groups, portal_runners) and the action\'s own access settings.</p>'))
+    return shell(cfg, "Actions", body, cn, token=portal.token(cn), page="home")
 
 
 def details_html(cfg, portal, cn, name):
@@ -7835,7 +7822,7 @@ HEALTH_STATIC = ("wall-health.js", "wall-health.css")           # 1.138.0: Netwo
 SITEMAP_STATIC = ("site-map.js", "site-map.css")                # 1.138.0: Site map (SolarWinds lat/lon, offline wall-land.js)
 ACCESS_STATIC = ("my-access.js", "my-access.css")               # 1.138.0: read-only My access page
 # 1.135.0: the looks' files - the Actions page's Ops center section, and the fonts (woff2, SIL Open Font License, licence beside each)
-LOOKS_STATIC = ("portal-looks.js", "portal-ops.js")
+LOOKS_STATIC = ("portal-looks.js",)
 FONT_NAME = re.compile(r"^fonts/[a-z0-9-]{1,60}-latin-[0-9]{3}-normal\.woff2$")
 
 
