@@ -285,8 +285,9 @@ SYNTH_TASK = (
     "and which items share one cause. Use only what the analyses say; where they are unsure, say what to check first.\n\n"
     "End your answer with exactly one JSON object between a line BEGIN_ACT_ANALYSIS and a line END_ACT_ANALYSIS, nothing "
     "else between them:\nBEGIN_ACT_ANALYSIS\n"
-    '{"overall": "three or four sentences in plain text: what to do first, and which items share a cause"}\n'
-    "END_ACT_ANALYSIS")
+    '{"overall": "OVERALL: <imperative step> (items P1, P2, hosts host1)\\nOVERALL: <next step> (items P3, hosts host2)"}\n'
+    "END_ACT_ANALYSIS\n"
+    "overall: at most 4 short lines (under 25 words each) in the form 'OVERALL: <imperative step> (items P.., hosts ..)'.")
 _readers = {}
 
 
@@ -479,10 +480,14 @@ def synth_read(summary):
                 v = json.loads(attempt)
             except ValueError:
                 continue
-            if isinstance(v, dict) and isinstance(v.get("overall"), str) and v["overall"].strip():
-                # redacted whole, then cut: the report and the cache never show a secret it quoted (Codex r2)
-                C = _cache()[0]
-                return _cut(C._scrub(C._redact_all(" ".join(v["overall"].split()))), 1500)
+            if isinstance(v, dict) and v.get("overall") is not None:
+                raw_ov = v["overall"]
+                lines = raw_ov if isinstance(raw_ov, list) else (raw_ov.splitlines() if isinstance(raw_ov, str) else [])
+                joined = "\n".join(" ".join(str(x).split()) for x in lines if isinstance(x, str) and x.strip())
+                if joined:
+                    # redacted whole, then cut: the report and the cache never show a secret it quoted (Codex r2)
+                    C = _cache()[0]
+                    return _cut(C._scrub(C._redact_all(joined)), 1500)
     return ""
 
 

@@ -104,6 +104,23 @@
 {{ count.value or (r.teams.hosts | default({}) | length if has_servers and s.team_view | default(false) and r.teams is defined else (1 if (s.text | default('') or s.note | default('')) else 0)) }}
 {%- endmacro -%}
 {%- macro email_section_extra(s, border_col, head_bg, text_col, muted_col) -%}
+{%- if s.cause_overall | default([]) or (s.cause_overall_view is defined and s.cause_overall_view.steps | default([])) %}
+{%- set ov = s.cause_overall_view if (s.cause_overall_view is defined and s.cause_overall_view) else (s.cause_overall | default([]) | cause_overall_view(s)) %}
+{%- if ov.steps %}
+<div style="margin:6px 0 10px 0;">
+<div style="font-size:11px;font-weight:bold;letter-spacing:.06em;text-transform:uppercase;color:{{ muted_col }};margin-bottom:4px;">Start here</div>
+<ol style="margin:0;padding-left:20px;color:{{ text_col }};">
+{%- for st in ov.steps %}
+{%- set _its = st['items'] | default([]) %}{%- set _hs = st['hosts'] | default([]) %}
+<li style="margin:4px 0;line-height:1.45;">{{ st.action | e }}{% for p in _its[:6] %} <span style="display:inline-block;font-family:Consolas,monospace;font-size:11px;padding:1px 5px;border:1px solid {{ border_col }};border-radius:4px;background:{{ head_bg }};color:{{ text_col }};">{{ p | e }}</span>{% endfor %}{% if _its | length > 6 %} <span style="display:inline-block;font-family:Consolas,monospace;font-size:11px;padding:1px 5px;border:1px solid {{ border_col }};border-radius:4px;background:{{ head_bg }};color:{{ text_col }};">+{{ _its | length - 6 }}</span>{% endif %}{% for h in _hs[:4] %} <span{% if h.full != h.short %} title="{{ h.full | e }}"{% endif %} style="display:inline-block;font-family:Consolas,monospace;font-size:11px;padding:1px 5px;border:1px solid {{ border_col }};border-radius:4px;color:{{ muted_col }};">{{ h.short | e }}</span>{% endfor %}{% if _hs | length > 4 %} <span style="display:inline-block;font-family:Consolas,monospace;font-size:11px;padding:1px 5px;border:1px solid {{ border_col }};border-radius:4px;color:{{ muted_col }};">+{{ _hs | length - 4 }}</span>{% endif %}</li>
+{%- endfor %}
+</ol>
+{%- if ov.full %}
+<details style="margin:6px 0 0 0;font-size:12px;color:{{ muted_col }};"><summary style="cursor:pointer;font-weight:600;color:#0f6b4f;">ACT&#39;s full summary</summary><div style="padding:4px 0 4px 10px;border-left:2px solid {{ border_col }};margin-top:4px;color:{{ text_col }};">{% for ln in ov.full.splitlines() if ln | trim %}<p style="margin:0 0 4px 0;">{{ ln | e }}</p>{% endfor %}</div></details>
+{%- endif %}
+</div>
+{%- endif %}
+{%- endif %}
 {%- if s.text_more | default('') %}
 <details style="margin:4px 0 8px 0;font-size:13px;color:{{ muted_col }};"><summary style="cursor:pointer;font-weight:600;color:#0f6b4f;">&#9656; details</summary><div style="padding:4px 0 4px 10px;border-left:2px solid {{ border_col }};margin-top:4px;color:{{ text_col }};">{{ s.text_more | e }}</div></details>
 {%- endif %}

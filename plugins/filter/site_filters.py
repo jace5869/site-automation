@@ -4021,10 +4021,13 @@ def report_cause_cards(parsed, items, opts=None):
     worst = min([k["level"] for k in cards] or ["info"], key=lambda x: CAUSE_LEVEL.get(x, 9))
     web = []
     overall = [x for x in (o.get("overall") if isinstance(o.get("overall"), list) else [o.get("overall")]) if x]
+    known_hosts = list(o.get("known_hosts") or []) + [h for i in items or [] for h in i.get("hosts") or []] + [h for k in cards for h in k.get("hosts") or []]
+    ov_view = act_causes.parse_overall(overall, known_hosts=known_hosts, known_items=order) if overall else {"steps": [], "full": ""}
     if first or overall:
         sec = {"title": "What to do first", "status": first["status"] if first else CAUSE_STATUS.get("info")}
         if overall:
             sec["cause_overall"] = overall          # ACT's own words, above the first step (report_causes.html.j2)
+            sec["cause_overall_view"] = ov_view
         if first:
             sec["cause_first"] = first
         web.append(sec)
@@ -4040,10 +4043,15 @@ def report_cause_cards(parsed, items, opts=None):
         rows.append(["%d" % k["n"], k["title"], k["patterns_text"], _and(k["hosts"][:6]) + (" ..." if len(k["hosts"]) > 6 else ""),
                      k["conf_text"] or "-", _step_line(st) or "-"])
     if first or overall:
-        email.append({"title": "What to do first", "status": first["status"] if first else "info",
-                      "lines": overall + (["Cause %d · %s (%s, %s)" % (first["n"], first["title"], first["patterns_text"], first["hosts_text"]),
-                                           "1. " + _step_line(first["step"])]
-                                          if first else [])})
+        ov_email_lines = act_causes.format_overall_lines(ov_view, max_lines=3 if first else act_causes.MAX_OVERALL_STEPS)
+        esec = {"title": "What to do first", "status": first["status"] if first else "info",
+                "lines": ov_email_lines + (["Cause %d · %s (%s, %s)" % (first["n"], first["title"], first["patterns_text"], first["hosts_text"]),
+                                            "1. " + _step_line(first["step"])]
+                                           if first else [])}
+        if ov_view.get("steps"):
+            esec["cause_overall_view"] = ov_view
+            esec["cause_overall_skip"] = len(ov_email_lines)
+        email.append(esec)
     email.append({"title": o.get("title") or "Likely causes and fixes", "text": ((str(o["note"]) + " ") if o.get("note") else "") + count + ". Each cause's steps: the report website and the workbook.",
                   "status": CAUSE_STATUS.get(worst, "info"),
                   "columns": ["#", "Cause", (o.get("label") or noun.capitalize()) + "s", "Hosts", "Confidence", "First step"], "rows": rows,
@@ -4081,9 +4089,22 @@ def report_hidden_columns(section):
     return list(want) if want and len(cols) >= 9 and all(w in cols for w in want) else []
 
 
+def cause_overall_view(overall, section=None):
+    """Jinja filter: turn cause_overall into structured {steps: [{action, items, hosts}], full} (max 4 steps, <=25 words)."""
+    if isinstance(section, dict) and isinstance(section.get("cause_overall_view"), dict):
+        return section["cause_overall_view"]
+    known_hosts, known_items = [], []
+    if isinstance(section, dict):
+        for c in section.get("causes") or []:
+            if isinstance(c, dict):
+                known_hosts.extend(c.get("hosts") or [])
+                known_items.extend(c.get("patterns") or [])
+    return act_causes.parse_overall(overall, known_hosts=known_hosts, known_items=known_items)
+
+
 class FilterModule(object):
     def filters(self):
-        return {"report_cause_cards": report_cause_cards, "report_hidden_columns": report_hidden_columns, "safe_link": safe_link, "safe_ref": safe_ref, "safe_site_url": safe_site_url, "safe_data": safe_data, "report_rule_texts_html": report_rule_texts_html, "report_banner": report_banner, "report_banner_hosts": report_banner_hosts, "report_banner_html": report_banner_html, "report_banner_text": report_banner_text,
+        return {"report_cause_cards": report_cause_cards, "cause_overall_view": cause_overall_view, "report_hidden_columns": report_hidden_columns, "safe_link": safe_link, "safe_ref": safe_ref, "safe_site_url": safe_site_url, "safe_data": safe_data, "report_rule_texts_html": report_rule_texts_html, "report_banner": report_banner, "report_banner_hosts": report_banner_hosts, "report_banner_html": report_banner_html, "report_banner_text": report_banner_text,
                 "report_banner_subject": report_banner_subject, "report_act_off": report_act_off,
                 "report_head": report_head, "report_plural": _head.plural,
                 "report_act_old": report_act_old,

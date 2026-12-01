@@ -33,6 +33,11 @@ _banner = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_banner)
 
 _spec = importlib.util.spec_from_file_location(
+    "act_causes_for_incident", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "module_utils", "act_causes.py"))
+_act_causes = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_act_causes)
+
+_spec = importlib.util.spec_from_file_location(
     "site_redact", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "module_utils", "site_redact.py"))
 _redactor = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_redactor)
@@ -386,7 +391,10 @@ def incident_review_causes(act, hint=""):
     a = act if isinstance(act, dict) else {}
     web = a.get("web") if isinstance(a.get("web"), dict) else {}
     causes = [x for x in (_cause_text(c) for c in (web.get("causes") or a.get("causes") or [])) if x][:6]
-    overall = " ".join(str(x) for x in (web.get("cause_overall") or [a.get("overall") or ""]) if x).strip()
+    raw_overall = web.get("cause_overall") or ([a.get("overall")] if a.get("overall") else [])
+    ov_view = web.get("cause_overall_view") if isinstance(web.get("cause_overall_view"), dict) else _act_causes.parse_overall(raw_overall)
+    ov_steps = _act_causes.format_overall_lines(ov_view)
+    overall = "; ".join(ov_steps) if len(ov_steps) > 1 else (ov_steps[0] if ov_steps else "")
     asked = bool(a)
     if causes:
         note = ""
@@ -395,6 +403,8 @@ def incident_review_causes(act, hint=""):
     else:
         note = "ACT was not asked (vm_outage_act is off for this review)."
     out = {"asked": asked, "causes": causes, "overall": overall[:600], "note": note}
+    if ov_steps:
+        out["overall_steps"] = ov_steps
     h = " ".join(str(hint or "").split())
     if h:
         out["hint"] = h[:400]

@@ -560,7 +560,8 @@ def log_act_task(problems, opts=None):
         "exact command when there is one. A person applies them; never claim you changed anything;",
         "- confidence: how sure you are that the cause is right, a whole number from 0 to 100: 80 or more = the evidence shows it; "
         "50-79 = likely, other causes possible; under 50 = a guess (then make the first step what to check to be sure).",
-        "In overall: what to do first" + (", and the answer to the team's question" if q else "") + ".",
+        "In overall: at most 4 short lines (under 25 words each) in the form 'OVERALL: <imperative step> (items P.., hosts ..)'"
+        + (", answering the team's question first" if q else "") + ".",
         "",
     ] + _ac.prompt_lines("pattern") + (["", str(o["extra"])] if o.get("extra") else []))
 
@@ -644,7 +645,9 @@ def log_report(data, parsed=None, opts=None):
                   "examples": [{"time": _hhmm(_tm.local(_t(e.get("time")), tz)) if e.get("time") else "", "sort": e.get("time") or "",
                                 "host": _short(e.get("host", "")), "message": e.get("message", "")} for e in p.get("examples") or []]}
                  for p in ps]
-        cc = _sf.report_cause_cards(causes, items, {"noun": "pattern", "overall": pa.get("overall_lines") or pa.get("overall") or ""})
+        all_hosts = sorted(set(str(h) for p in ps for h in (p.get("hosts") or []) if h))
+        cc = _sf.report_cause_cards(causes, items, {"noun": "pattern", "overall": pa.get("overall_lines") or pa.get("overall") or "",
+                                                    "known_hosts": all_hosts})
     confs = [k["confidence"] for k in (cc or {}).get("cards", []) if k["confidence"] is not None and not k["unexplained"]]
     summary = [{"label": "Hosts read", "value": len(read)},
                {"label": "Not read", "value": len(unread), "status": "critical" if unread else "ok"},

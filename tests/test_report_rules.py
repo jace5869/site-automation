@@ -223,6 +223,21 @@ def _check_web_rules(testcase, label, html, raw_doc):
                     ptxt = bch.full_text().strip()
                     testcase.assertLessEqual(len(ptxt), 160, "%s: R6 visible paragraph > 160 chars (%d)" % (label, len(ptxt)))
                     testcase.assertNotIn("\n", ptxt, "%s: R6 multi-line visible lead paragraph" % label)
+                # R6 / cause_overall: no wall-of-text paragraph inside .cz-ov; <= 4 numbered lines, <= 25 words each, closed details
+                if bch.tag == "div" and "cz-ov" in bch.classes:
+                    for ov_ch in bch.children:
+                        if ov_ch.tag == "p":
+                            ptxt = ov_ch.full_text().strip()
+                            testcase.assertLessEqual(len(ptxt), 160, "%s: R6 visible .cz-ov paragraph > 160 chars (%d)" % (label, len(ptxt)))
+                        elif ov_ch.tag == "ol" and "cz-start" in ov_ch.classes:
+                            lis = [li for li in ov_ch.children if li.tag == "li"]
+                            testcase.assertLessEqual(len(lis), 4, "%s: .cz-ov Start here has %d > 4 lines" % (label, len(lis)))
+                            for li in lis:
+                                acts = li.find_all("span", cls="cz-ov-act")
+                                atxt = (acts[0].full_text() if acts else li.full_text()).strip()
+                                testcase.assertLessEqual(len(atxt.split()), 25, "%s: .cz-ov visible line > 25 words (%d)" % (label, len(atxt.split())))
+                        elif ov_ch.tag == "details" and "cz-full" in ov_ch.classes:
+                            testcase.assertNotIn("open", ov_ch.attrs, "%s: .cz-ov full summary details started open" % label)
 
     # Check R1 ordering monotonicity
     ranks_only = [r for r, _ in seen_ranks]
@@ -763,6 +778,65 @@ class ReportRulesCodexRegressions1460Test(unittest.TestCase):
         sv_perm = svf.fapolicyd_server_view([hvs[1]], ["perm01.corp.example.mil"], {"workflow": True})
         ok_tile_perm = next(t for t in sv_perm["tiles"] if t["label"] == "fapolicyd OK")
         self.assertEqual(ok_tile_perm["value"], 0)
+
+    def test_1484_cause_overall_long_prose_renders_concise_start_here_and_closed_details(self):
+        # 1.148.4: What to do first (cause_overall) never renders a ~150-word wall of text; max 4 numbered lines + chips + closed details.
+        prose = (
+            "First, repair the Kerberos SPN mismatch and time drift (P1, P2) on win-dc01.corp.example.mil and "
+            "win-dc02.corp.example.mil because repeated ticket rejections are blocking downstream Windows services "
+            "across SITEA and causing cascading authentication timeouts for every dependent application pool. "
+            "Second, clear full disk space on the system volume of win-app01.corp.example.mil (P3) before restarting "
+            "the application service so event log rotation can resume cleanly without dropping records. "
+            "Third, renew the expired TLS binding on win-web01.corp.example.mil (P4) which is triggering schannel "
+            "handshake failures every minute. "
+            "Fourth, check DNS forwarder reachability from win-db01.corp.example.mil (P5) toward 192.0.2.53. "
+            "Fifth, review harmless startup chatter on win-util01.corp.example.mil (P6) during the next window."
+        )
+        items = [
+            {"id": "P%d" % i, "level": "critical" if i <= 2 else "warning", "title": "Event %d" % i,
+             "hosts": ["win-dc01.corp.example.mil", "win-dc02.corp.example.mil"] if i <= 2 else ["win-app01.corp.example.mil"],
+             "count": 10 * i, "examples": [{"time": "08:10", "host": "win-dc01", "message": "Kerberos error %d" % i}]}
+            for i in range(1, 6)
+        ]
+        parsed = sf.act_causes.parse({
+            "overall": prose,
+            "causes": [{"key": "kerb-spn", "title": "Kerberos SPN mismatch", "patterns": ["P1", "P2"],
+                        "hosts": ["win-dc01.corp.example.mil"], "confidence": 85,
+                        "steps": [{"do": "Check SPN.", "cmd": "setspn -L win-dc01", "why": "Confirm registration."}]}],
+            "noise": [],
+        }, [i["id"] for i in items])
+        cc = sf.report_cause_cards(parsed, items, {"noun": "pattern", "overall": prose})
+        web_doc = {
+            "title": "Windows log analysis — SITEA", "status": "critical",
+            "summary": [{"label": "Patterns", "value": 5, "status": "critical"}],
+            "sections": cc["web"],
+        }
+        for tpl in ("report_atlas.html.j2", "report_brief.html.j2"):
+            html = _render(tpl, web_doc, web=True)
+            _check_web_rules(self, "cause_overall[%s]" % tpl, html, web_doc)
+            root = _parse(html)
+            ols = root.find_all("ol", cls="cz-start")
+            self.assertEqual(len(ols), 1, tpl)
+            lis = [li for li in ols[0].children if li.tag == "li"]
+            self.assertEqual(len(lis), 4, tpl)
+            self.assertIn("P1", html)
+            self.assertIn('title="win-dc01.corp.example.mil"', html)
+            dets = root.find_all("details", cls="cz-full")
+            self.assertEqual(len(dets), 1, tpl)
+            self.assertNotIn("open", dets[0].attrs, tpl)
+            self.assertIn("ACT's full summary", dets[0].full_text(), tpl)
+
+        email_doc = {
+            "title": "Windows log analysis — SITEA", "status": "critical",
+            "summary": [{"label": "Patterns", "value": 5, "status": "critical"}],
+            "sections": cc["email"],
+        }
+        for tpl in ("report.html.j2", "report_command.html.j2", "report_portal.html.j2", "report_glass.html.j2"):
+            html = _render(tpl, email_doc, web=False)
+            _check_email_rules(self, "cause_overall_email[%s]" % tpl, html)
+            self.assertIn("Start here", html, tpl)
+            self.assertIn("ACT&#39;s full summary", html, tpl)
+            self.assertIn('title="win-dc01.corp.example.mil"', html, tpl)
 
 
 if __name__ == "__main__":

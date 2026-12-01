@@ -1003,7 +1003,7 @@ footer{margin-top:32px}
 {%- set cols = s.columns | default([]) %}
 {%- set rws = s.rows | default([]) %}
 {%- set nk = namespace(ok=true, num=true, mx=0, cs=false, w=0) %}
-{%- for k in ['team_view', 'server_view', 'cert_rollup', 'chrome_view', 'grouped_items', 'cards', 'board', 'squares', 'matrix', 'timeline', 'heat', 'outage', 'details', 'groups', 'tiles', 'glance', 'cell_links', 'buttons', 'links', 'sparks', 'actions', 'passed', 'causes', 'cause_first'] %}
+{%- for k in ['team_view', 'server_view', 'cert_rollup', 'chrome_view', 'grouped_items', 'cards', 'board', 'squares', 'matrix', 'timeline', 'heat', 'outage', 'details', 'groups', 'tiles', 'glance', 'cell_links', 'buttons', 'links', 'sparks', 'actions', 'passed', 'causes', 'cause_first', 'cause_overall'] %}
 {%- if s[k] is defined and s[k] %}{% set nk.ok = false %}{% endif %}
 {%- endfor %}
 {%- if cols | length > 4 or rws | length > 25 %}{% set nk.ok = false %}{% endif %}

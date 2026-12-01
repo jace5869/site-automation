@@ -115,14 +115,16 @@ def outage_act_input(timeline, opts=None):
         "",
         "End your answer with exactly one JSON object between a line %s and a line %s, nothing else between them:" % (MARK_BEGIN, MARK_END),
         MARK_BEGIN,
-        '{"overall": "what to check first, in one or two sentences",',
+        '{"overall": "OVERALL: <imperative step> (items #26, #27, hosts esx07)",',
         ' "causes": [{"key": "short-name", "title": "the cause in one line", "why": "why, naming the events (#26, #27)",',
         '             "patterns": ["#26", "#27"], "hosts": ["esx07"], "confidence": 80,',
         '             "steps": [{"kind": "check", "do": "what to look at", "cmd": "the exact command, or empty", "why": "one sentence"},',
         '                       {"kind": "fix", "do": "what could fix it", "cmd": "", "why": ""}]}],',
         ' "noise": ["#1"], "noise_why": {"#1": "why it is harmless"}}',
         MARK_END,
-        "key: a-z, 0-9 and -. At most %d steps per cause. Plain text inside the JSON strings (no markdown)." % act_causes.MAX_STEPS,
+        "overall: at most %d short lines (under %d words each) in the form 'OVERALL: <imperative step> (items #.., hosts ..)'. "
+        "key: a-z, 0-9 and -. At most %d steps per cause. Plain text inside the JSON strings (no markdown)."
+        % (act_causes.MAX_OVERALL_STEPS, act_causes.MAX_OVERALL_WORDS, act_causes.MAX_STEPS),
         "Write # only before an event's number (#26). Write any other number without it (PSU 2, vmnic1, slot 3).",
     ]
     if o.get("extra"):
@@ -238,8 +240,12 @@ def outage_act_section(timeline, parsed, opts=None):
     count = "%d possible cause%s from %d event%s%s." % (n, "" if n == 1 else "s", len(named), "" if len(named) == 1 else "s",
                                                      (" (" + o["model"] + ")") if o.get("model") else "")
     sec.update(title=TITLE, act_suggest=True, status="info", noise=[], act_note=NOTE, count_text=" ".join([count] + extra))
+    ov_view = None
     if overall:
+        known_hosts = sorted(set(h for k in sec.get("causes") or [] for h in k.get("hosts") or []))
+        ov_view = act_causes.parse_overall(str(overall), known_hosts=known_hosts, known_items=list(named))
         sec["cause_overall"] = [str(overall)]
+        sec["cause_overall_view"] = ov_view
     # 1.104.0 (Neon P1): the email always says the causes in plain form, with their first check - a report website may
     # show this email's doc (a theme without cards), may not have been published, or report_web_dest may be blank; with a
     # website that shows the cards (web: report_web_dest and an atlas / brief / ops theme) one more line points there
@@ -251,7 +257,10 @@ def outage_act_section(timeline, parsed, opts=None):
         lines.append("Cause %d (%s%s, events %s): %s%s" % (
             k["n"], k["level_word"], (", " + k["conf_text"]) if k.get("conf_text") else "", ", ".join(k["patterns"]), k["title"],
             (" First check: %s" % chk["do"]) if chk and chk.get("do") else ""))
-    email = [{"title": TITLE, "status": "info", "lines": lines}]
+    esec = {"title": TITLE, "status": "info", "lines": lines}
+    if ov_view and ov_view.get("steps"):
+        esec["cause_overall_view"] = ov_view
+    email = [esec]
     return {"web": sec, "email": email, "judged": ""}
 
 

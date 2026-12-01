@@ -9,6 +9,9 @@
     - `UNMANAGED`: `unmanaged 2d 4h (since 29 Nov 09:00 CET, until 03 Dec 09:00 CET)`, `(since ..., no end set)`, or `(..., unmanage window ended <when>)` when `UnManageUntil` is past.
     - Up/other nodes remain unchanged.
   - Updated `tests/fixtures/field_148` with unmanaged nodes covering active windows, no-end-set, and ended windows plus down nodes with/without `LastSystemUpTimePollUtc`, and added unit and per-share-path tests in `tests/test_field_148.py`.
+- **ACT "What to do first" (`cause_overall`) — no wall of text (`act_causes.py`, `site_filters.py`, `log_filters.py`, `outage_act_filters.py`, `incident_doc_filters.py`, `site_act_ask.py`, `report_causes.html.j2`, `report_causes.css.j2`, `report_macros.html.j2`, `site_report.js`):**
+  - Updated ACT prompts to request at most 4 short lines (`OVERALL: <imperative step> (items P.., hosts ..)`, under 25 words each) and added server-side `parse_overall` / `cause_overall_view` splitting for older/free-text answers.
+  - Rendered `cause_overall` across web, email, Teams copy, and print/PDF as a numbered **Start here** list (max 4 steps, `<= 25` words per line) with item chips (`P1`, `P3`...) and short host chips (full FQDN on hover), keeping the full ACT text collapsed under **ACT's full summary** (`<details>`, closed by default); added report-rules length checks in `tests/test_report_rules.py`.
 - **To set up:** Re-run **Site portal - deploy** to deploy the updated collector and wall assets (no new variables required).
 ## 1.148.3 — 2026-12-01
 - **STIG answer keys — sandbox no-data mounts (`roles/check_stig/library/site_stig_answer_host.py`):**
