@@ -151,10 +151,10 @@ return ($LASTEXITCODE -eq 0 -and $o.Count -eq 1 -and $o[0] -eq 'root')
    | The boot loader's superuser (1.79.10) | `grep -iw "superusers" /boot/grub2/grub.cfg` | `Get-Content` of DISA's GRUB files: set, and not a common name (below) |
    | An sshd setting (1.79.10) | `sshd -dd ... \| xargs grep -iH '^\s*permitrootlogin'` | `Select-String` of sshd's files: the value sshd uses (below) |
    | A mount's option, or a separate mount (1.79.10) | `mount \| grep /home` | `Get-Content /proc/self/mounts`: that mount point exactly, with the option |
-   | Patch / package update age (1.148.3) | `dnf history list \| more` | `/usr/bin/rpm -qa --qf '%{INSTALLTIME}\n'`: newest install within `max_patch_age_days` |
-   | Audit log filesystem size (1.148.3) | `grep log_file /etc/audit/auditd.conf` + `df -h` | `Get-Content /etc/audit/auditd.conf` + `/usr/bin/df -P -B1`: holding filesystem `>= min_audit_storage_gb` |
-   | Temporary accounts expiration (1.148.3) | `chage -l system_account_name` | `/usr/bin/chage -l USER` (expires within 72h), or pass with "site has none" when `temporary_accounts: []` |
-   | Authoritative NTP servers (1.148.3) | `grep -i server /etc/chrony.conf` (and `maxpoll`) | `Get-Content /etc/chrony.conf`: configured server lines match `ntp_servers` (and `maxpoll` when required) |
+   | Patch / update transaction age (1.148.3) | `dnf history list \| more` (`yum history list \| more`) | `/usr/bin/dnf history list`: last update/upgrade transaction within `max_patch_age_days` |
+   | Audit log partition capacity (1.148.3) | `grep log_file /etc/audit/auditd.conf` + `df -h` | `Get-Content /etc/audit/auditd.conf` + `/usr/bin/df -P -B1`: dedicated partition size or shared available space `>= min_audit_storage_gb` |
+   | Temporary accounts expiration (1.148.3) | `chage -l <temporary_account_name> \| grep -i "account expires"` | `/etc/passwd` + `/etc/shadow` host check for unlisted/expiring accounts, plus `/usr/bin/chage -l USER` (expiration `<= 72h` after creation/password change) |
+   | Authoritative NTP servers (1.148.3) | `grep maxpoll /etc/chrony.conf` + `grep -i server /etc/chrony.conf` | `Get-Content /etc/chrony.conf` + included `confdir`/`sourcedir`/`include` files: loaded sources match `ntp_servers` (and `maxpoll` when required) |
 
    A pattern covers **every** command of the check text and every value it shows, or there is none: a check of two
    commands gets one only where a pattern is made for both (`systemctl is-enabled` and `is-active` of one unit, both
@@ -184,20 +184,17 @@ did not give is *Not drafted*, with `answer_keys_values.<name>` and the line to 
 |---|---|---|---|
 | `min_release` | the RHEL release the site supports, at least: one, or one per major release (each rule compares a host of its own RHEL only) | RHEL 10 V-282965, RHEL 9 V-257777, RHEL 8 V-230221 (a vendor-supported release) | `min_release: ['8.10', '9.4', '10.0']` |
 | `world_writable_owners` | the accounts approved to own world-writable directories | RHEL 9 V-257928, RHEL 8 V-230318 | `world_writable_owners: [root, sys, bin, appuser]` |
-| `max_patch_age_days` | maximum age in days since the newest installed package or security update (1.148.3) | RHEL 9 V-257778, RHEL 8 V-230222 | `max_patch_age_days: 30` (or `[30]`) |
-| `min_audit_storage_gb` | minimum size in GB of the filesystem holding `log_file` from `/etc/audit/auditd.conf` (1.148.3) | RHEL 9 V-258155, RHEL 8 V-230392 | `min_audit_storage_gb: 10` (or `[10]`) |
-| `temporary_accounts` | the site's temporary accounts, each checked for expiration within 72 hours; `[]` means the site has none (1.148.3) | RHEL 9 V-258047, RHEL 8 V-230322 | `temporary_accounts: []` |
-| `ntp_servers` | the site's authoritative NTP servers configured in `/etc/chrony.conf` (1.148.3) | RHEL 9 chrony / RHEL 8 V-230484 | `ntp_servers: [de.time.corp.example.mil, it.time.corp.example.mil]` |
+| `max_patch_age_days` | maximum age in days since the last `dnf history` update/upgrade transaction (1.148.3) | RHEL 9 V-257778, RHEL 8 V-230222 | `max_patch_age_days: 30` (or `[30]`) |
+| `min_audit_storage_gb` | minimum size in GB allocated (dedicated partition) or available (shared filesystem) for `log_file` from `/etc/audit/auditd.conf` (1.148.3) | RHEL 10 V-281106, RHEL 9 V-258155, RHEL 8 V-230476 | `min_audit_storage_gb: 10` (or `[10]`) |
+| `temporary_accounts` | the site's temporary accounts, checked via `chage -l` for expiration within 72h of creation/password change; explicit `[]` checks `/etc/passwd` and `/etc/shadow` to verify none exist on the host (1.148.3) | RHEL 10 V-281173, RHEL 9 V-258047, RHEL 8 V-230374 | `temporary_accounts: []` |
+| `ntp_servers` | the site's authoritative NTP servers loaded by chrony (`/etc/chrony.conf` plus explicitly included `confdir`/`sourcedir`/`include` files) (1.148.3) | RHEL 10 V-281336, RHEL 9 V-257945, RHEL 8 V-230484 | `ntp_servers: [de.time.corp.example.mil, it.time.corp.example.mil]` |
 
 Quote a release (`'8.10'`): unquoted, YAML reads `8.10` as the number 8.1.
 
 Scalar number values may be written as `30` or `[30]` (a one-item list for a number value is treated as that number).
-An empty list (such as `temporary_accounts: []`) means "the site has none" and is passed to patterns and ACT as a set
-value, never as missing. When the site gave the value(s) a rule needs, the draft does not depend on ACT: fixed patterns
-(including the value patterns above) always run first, ACT runs only when no pattern fits, and if ACT fails, refuses,
-or answers `NEEDS-VALUE` while a pattern exists for that value, the job falls back to the pattern instead of leaving
-the rule *Not drafted*. For a custom site value with no fixed pattern, if ACT answers `NEEDS-VALUE` for a key that is
-already set, the job retries once with that value named explicitly; if ACT still gives no code, the row says
+Only an explicit empty list (`[]`) means "the site has none" (a blank string for a list value is treated as missing / needs value).
+Each value pattern applies only to its exact DISA STIG rule IDs together with a matching check-text signature — never as a generic fallback for unrelated rules.
+For rules no fixed pattern fits, if ACT answers `NEEDS-VALUE` for a key that is already set, the job retries once with that value named explicitly; if ACT still gives no code, the row says
 `Not drafted - answer_keys_values.<name> is set (<value>) but ACT did not use it: write this one by hand`. The report
 also lists any `answer_keys_values` key that no rule used (*set but not used by any rule*).
 
@@ -297,6 +294,7 @@ not offered.
   | `/usr/sbin/getenforce`, `/usr/sbin/sestatus` | no arguments |
   | `/usr/bin/df` | `-P -B1` (and an optional `/path`) only |
   | `/usr/bin/chage` | `-l USER` only |
+  | `/usr/bin/dnf` | `history list` only |
 
 - **Types:** only `[regex]`, `[version]`, `[int]`, `[string]`, `[bool]`, `[char]` (casts, `-is`, `-as`). Static calls
   only `[regex]::Match`, `Matches`, `IsMatch`, `[version]::Parse`, and `[string]::IsNullOrWhiteSpace` and

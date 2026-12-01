@@ -124,7 +124,7 @@ $cmdlets = @{
 }
 $external = @('/usr/bin/stat', '/usr/bin/find', '/usr/sbin/sysctl', '/usr/bin/sysctl', '/usr/bin/rpm', '/usr/bin/systemctl',
               '/usr/sbin/getenforce', '/usr/sbin/sestatus', '/usr/bin/grep', '/usr/bin/getent', '/usr/bin/id', '/usr/sbin/auditctl',
-              '/usr/bin/df', '/usr/bin/chage')
+              '/usr/bin/df', '/usr/bin/chage', '/usr/bin/dnf')
 # types a value may be cast to or tested against; none of them is called (static calls: the list below only)
 $types = @('regex', 'version', 'int', 'int32', 'int64', 'long', 'string', 'bool', 'boolean', 'char',
            'system.management.automation.errorrecord')
@@ -183,6 +183,10 @@ function Gram([string] $p, [string[]] $a) {
         '/usr/bin/chage' {
             if ($n -eq 2 -and $a[0] -ceq '-l' -and $a[1] -cmatch $rxName) { return '' }
             return 'chage: only -l USER'
+        }
+        '/usr/bin/dnf' {
+            if ($n -eq 2 -and $a[0] -ceq 'history' -and $a[1] -ceq 'list') { return '' }
+            return 'dnf: only history list'
         }
         '/usr/sbin/sysctl' { if ($n -eq 2 -and $a[0] -ceq '-n' -and $a[1] -cmatch $rxKey) { return '' }; return 'sysctl: only -n KEY' }
         '/usr/bin/sysctl' { if ($n -eq 2 -and $a[0] -ceq '-n' -and $a[1] -cmatch $rxKey) { return '' }; return 'sysctl: only -n KEY' }
@@ -582,7 +586,7 @@ def sandbox_props(version):
 
 CAP_DAC_READ_SEARCH = 1 << 2
 # what is replayed: every call of these programs (a daemon's socket, the kernel's audit socket, NSS - sssd, LDAP)...
-REPLAY_ALWAYS = ["/usr/sbin/auditctl", "/usr/bin/systemctl", "/usr/bin/getent", "/usr/bin/id", "/usr/bin/chage", "/usr/bin/df"]
+REPLAY_ALWAYS = ["/usr/sbin/auditctl", "/usr/bin/systemctl", "/usr/bin/getent", "/usr/bin/id", "/usr/bin/chage", "/usr/bin/df", "/usr/bin/dnf"]
 # ...and every call of these when one of a code's calls needs it: an IPC setting (the namespace), a user or group name
 # (NSS: stat %U %G, find -user -group -nouser -nogroup and -printf %u %g), a path in or above /tmp, /var/tmp, /dev/shm
 # (find and stat only look at file entries, they never open one: a host FIFO there is safe outside)
@@ -923,6 +927,8 @@ def replay_ok(argv):
         return len(a) == 2 and a[0] == "-l" and _NAME.match(a[1]) is not None
     if prog == "/usr/bin/df":
         return a[:2] == ["-P", "-B1"] and (len(a) == 2 or (len(a) == 3 and _PATH.match(a[2]) is not None))
+    if prog == "/usr/bin/dnf":
+        return a == ["history", "list"]
     return False
 
 

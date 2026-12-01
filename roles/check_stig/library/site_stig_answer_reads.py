@@ -68,7 +68,7 @@ GREP_FLAGS = ("-i", "-r", "-h", "-E", "-q", "-s", "-n", "-l", "-c", "-v", "-w", 
 PROGRAMS = {"stat": "/usr/bin/stat", "find": "/usr/bin/find", "sysctl": "/usr/sbin/sysctl", "rpm": "/usr/bin/rpm",
             "systemctl": "/usr/bin/systemctl", "getenforce": "/usr/sbin/getenforce", "sestatus": "/usr/sbin/sestatus",
             "grep": "/usr/bin/grep", "getent": "/usr/bin/getent", "id": "/usr/bin/id", "auditctl": "/usr/sbin/auditctl",
-            "df": "/usr/bin/df", "chage": "/usr/bin/chage"}
+            "df": "/usr/bin/df", "chage": "/usr/bin/chage", "dnf": "/usr/bin/dnf"}
 KNOWN = set(PROGRAMS.values()) | {"/usr/bin/sysctl"}
 
 
@@ -95,6 +95,10 @@ def gram(prog, a):
         if n == 2 and a[0] == "-l" and _m(RX_NAME, a[1]):
             return ""
         return "chage: only -l USER"
+    if prog == "/usr/bin/dnf":
+        if a == ["history", "list"]:
+            return ""
+        return "dnf is not allowed with those arguments (only: history list)"
     if prog in ("/usr/sbin/sysctl", "/usr/bin/sysctl"):
         return "" if n == 2 and a[0] == "-n" and _m(RX_KEY, a[1]) else "sysctl: only -n KEY"
     if prog == "/usr/sbin/auditctl":
@@ -343,6 +347,10 @@ def _source(s, after):
         return [[["/usr/bin/grep", "-s", "-E", r"(^|\s)%s\s" % re.escape(a[0]), "/proc/self/mounts"]]]
     if p in ("dnf", "yum") and a[:2] in (["list", "installed"], ["list", "--installed"]) and len(a) <= 3 and all(_m(RX_GLOB_PKG, x) for x in a[2:]):
         return [[["/usr/bin/rpm", "-qa"] + a[2:]]]
+    if p == "yum" and a in (["history", "list"], ["history"]):
+        return [[["/usr/bin/dnf", "history", "list"]]]
+    if p == "dnf" and a == ["history"]:
+        return [[["/usr/bin/dnf", "history", "list"]]]
     if p == "systemctl" and len(a) == 2 and a[0] == "status" and _m(RX_UNIT, a[1]) and not after:
         return [[["/usr/bin/systemctl", "is-enabled", a[1]]], [["/usr/bin/systemctl", "is-active", a[1]]]]
     if p == "systemctl" and a == ["get-default"]:
@@ -456,7 +464,9 @@ def pipelines_of(line):
     # whether PKG is there - read as rpm -q PKG, which never reaches a repository (dnf itself may refresh them)
     if len(first) == 4 and first[0] in ("dnf", "yum") and first[1] == "list" and first[2] in ("installed", "--installed") and _m(RX_PKG, first[3]):
         alts = [[["rpm", "-q", first[3]]] + clean[1:]]
-    elif PROGRAMS.get(first[0], first[0]) in KNOWN and not (first[0].rsplit("/", 1)[-1] == "systemctl" and first[1:2] in (["status"], ["get-default"])):
+    elif PROGRAMS.get(first[0], first[0]) in KNOWN and not (
+            (first[0].rsplit("/", 1)[-1] == "systemctl" and first[1:2] in (["status"], ["get-default"])) or
+            (first[0].rsplit("/", 1)[-1] == "dnf" and (first[1:3] in (["list", "installed"], ["list", "--installed"]) or first[1:] == ["history"]))):
         alts = [[_find_action(first) if first[0] in ("find", "/usr/bin/find") else first] + clean[1:]]
     else:
         src = _source(first, clean[1:])
