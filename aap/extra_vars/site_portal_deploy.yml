@@ -531,7 +531,7 @@ portal_public_url: https://stigman.example.mil/portal/
 #   ansb: {name: "Ansible", pri: 2}
 
 ## 1.148.0: display order for site codes (exact codes or prefixes; remaining sites A-Z)
-# portal_wall_site_order: [xa01, xb02, xc, xd]
+# portal_wall_site_order: []
 
 ## 1.147.0: default tile shape on ANCC Services view (square | hex)
 # portal_wall_tile_shape: square
