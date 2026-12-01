@@ -120,9 +120,11 @@ $cmdlets = @{
     'Write-Verbose' = @('Message')
     'Join-Path' = @('Path', 'ChildPath', 'AdditionalChildPath')
     'Split-Path' = @('Path', 'Parent', 'Leaf', 'LeafBase', 'Extension', 'NoQualifier')
+    'Get-Date' = @('Date', 'Format', 'UFormat', 'AsUTC')
 }
 $external = @('/usr/bin/stat', '/usr/bin/find', '/usr/sbin/sysctl', '/usr/bin/sysctl', '/usr/bin/rpm', '/usr/bin/systemctl',
-              '/usr/sbin/getenforce', '/usr/sbin/sestatus', '/usr/bin/grep', '/usr/bin/getent', '/usr/bin/id', '/usr/sbin/auditctl')
+              '/usr/sbin/getenforce', '/usr/sbin/sestatus', '/usr/bin/grep', '/usr/bin/getent', '/usr/bin/id', '/usr/sbin/auditctl',
+              '/usr/bin/df', '/usr/bin/chage')
 # types a value may be cast to or tested against; none of them is called (static calls: the list below only)
 $types = @('regex', 'version', 'int', 'int32', 'int64', 'long', 'string', 'bool', 'boolean', 'char',
            'system.management.automation.errorrecord')
@@ -169,7 +171,18 @@ function Gram([string] $p, [string[]] $a) {
         '/usr/bin/rpm' {
             if ($n -eq 2 -and $a[0] -ceq '-q' -and $a[1] -cmatch $rxPkg) { return '' }
             if ($n -eq 4 -and $a[0] -ceq '-q' -and @('--qf', '--queryformat') -ccontains $a[1] -and $a[2] -cmatch $rxQf -and $a[3] -cmatch $rxPkg) { return '' }
-            return 'rpm: only -q PACKAGE, or -q --qf FORMAT PACKAGE (the FORMAT of %{NAME}-like tags)'
+            if ($n -eq 2 -and $a[0] -ceq '-qa' -and $a[1] -ceq '--last') { return '' }
+            if ($n -eq 3 -and $a[0] -ceq '-qa' -and @('--qf', '--queryformat') -ccontains $a[1] -and $a[2] -cmatch $rxQf) { return '' }
+            return 'rpm: only -q PACKAGE, -q --qf FORMAT PACKAGE, -qa --last or -qa --qf FORMAT (the FORMAT of %{NAME}-like tags)'
+        }
+        '/usr/bin/df' {
+            if ($n -eq 2 -and $a[0] -ceq '-P' -and $a[1] -ceq '-B1') { return '' }
+            if ($n -eq 3 -and $a[0] -ceq '-P' -and $a[1] -ceq '-B1' -and $a[2] -cmatch $rxPath) { return '' }
+            return 'df: only -P -B1 (and an optional /path)'
+        }
+        '/usr/bin/chage' {
+            if ($n -eq 2 -and $a[0] -ceq '-l' -and $a[1] -cmatch $rxName) { return '' }
+            return 'chage: only -l USER'
         }
         '/usr/sbin/sysctl' { if ($n -eq 2 -and $a[0] -ceq '-n' -and $a[1] -cmatch $rxKey) { return '' }; return 'sysctl: only -n KEY' }
         '/usr/bin/sysctl' { if ($n -eq 2 -and $a[0] -ceq '-n' -and $a[1] -cmatch $rxKey) { return '' }; return 'sysctl: only -n KEY' }
@@ -509,6 +522,7 @@ TMP_ROOTS = ["/tmp", "/var/tmp", "/dev/shm"]
 # never skipped), the devices and the PID namespace looked at by the probe.
 SANDBOX_COMMON = ["ProtectSystem=strict", "ReadOnlyPaths=/", "ProtectHome=read-only", "PrivateTmp=yes", "PrivateDevices=yes",
                   "TemporaryFileSystem=/dev/shm", "TemporaryFileSystem=/run/user:ro", "InaccessiblePaths=-/dev/mqueue",
+                  "InaccessiblePaths=-/run/netns",
                   # 1.76.1f: no mount of the host reaches the sandbox after it starts - an automount fired inside (or
                   # one that expires and fires again) mounts in the host's namespace, writable, and would propagate
                   # in past the read-only remount (tried on systemd 255). Automounts are fired before each run instead
@@ -568,7 +582,7 @@ def sandbox_props(version):
 
 CAP_DAC_READ_SEARCH = 1 << 2
 # what is replayed: every call of these programs (a daemon's socket, the kernel's audit socket, NSS - sssd, LDAP)...
-REPLAY_ALWAYS = ["/usr/sbin/auditctl", "/usr/bin/systemctl", "/usr/bin/getent", "/usr/bin/id"]
+REPLAY_ALWAYS = ["/usr/sbin/auditctl", "/usr/bin/systemctl", "/usr/bin/getent", "/usr/bin/id", "/usr/bin/chage", "/usr/bin/df"]
 # ...and every call of these when one of a code's calls needs it: an IPC setting (the namespace), a user or group name
 # (NSS: stat %U %G, find -user -group -nouser -nogroup and -printf %u %g), a path in or above /tmp, /var/tmp, /dev/shm
 # (find and stat only look at file entries, they never open one: a host FIFO there is safe outside)
@@ -622,8 +636,8 @@ try {
     $rwm = @(foreach ($k in $top.Keys) {
         $p = [regex]::Replace([string]$k, '\\([0-7]{3})', { param($m) [string][char][Convert]::ToInt32($m.Groups[1].Value, 8) })
         if (($top[$k].Split(',')) -notcontains 'rw') { continue }
-        # An nsfs mount is a namespace handle, including Podman's /run/netns entries.
-        if ($fst[$k] -ceq 'nsfs') { continue }
+        # 1.148.3: no-data kernel pseudo-fs handles (podman/netavark /run/netns/* nsfs, NFS rpc_pipefs/nfsd)
+        if (@('nsfs', 'rpc_pipefs', 'nfsd') -ccontains $fst[$k]) { continue }
         if ($fst[$k] -eq 'autofs') { continue }
         # 1.76.1h: a name that is not UTF-8 (read as U+FFFD) cannot be looked at by name: writable is refused
         if ($p.Contains([string][char]0xFFFD)) { $p; continue }
@@ -905,6 +919,10 @@ def replay_ok(argv):
             all(_PATH.match(x) for x in a[2:])
     if prog == "/usr/bin/find":
         return len(a) >= 1 and a[0].startswith("/") and not any(x in FIND_NEVER for x in a)
+    if prog == "/usr/bin/chage":
+        return len(a) == 2 and a[0] == "-l" and _NAME.match(a[1]) is not None
+    if prog == "/usr/bin/df":
+        return a[:2] == ["-P", "-B1"] and (len(a) == 2 or (len(a) == 3 and _PATH.match(a[2]) is not None))
     return False
 
 
@@ -936,7 +954,7 @@ def _needs(argv):
 # dynamic user's /var/lib/private, /var/cache/private and /var/log/private (DynamicUser: inaccessible, its UID gets past
 # no mode of theirs; a service's /var/lib/NAME links into them), the kernel's modules (ProtectKernelModules), /dev
 # (PrivateDevices: only its pseudo-devices, the same as the host's)
-PRIVATE_ROOTS = ["/tmp", "/var/tmp", "/dev", "/proc", "/run/user", "/var/lib/private", "/var/cache/private",
+PRIVATE_ROOTS = ["/tmp", "/var/tmp", "/dev", "/proc", "/run/user", "/run/netns", "/var/lib/private", "/var/cache/private",
                  "/var/log/private", "/usr/lib/modules", "/lib/modules"]
 PROC_HOST = ["/proc/sys", "/proc/cmdline"]
 DEV_HOST = ["/dev/null", "/dev/zero", "/dev/full", "/dev/random", "/dev/urandom", "/dev/tty", "/dev/stdin",
@@ -1019,6 +1037,7 @@ PLACE = {"/tmp": "a temporary folder (/tmp, /var/tmp: the sandbox has its own)",
          "/dev": "/dev (the sandbox has its own: no host device, its own /dev/shm and message queues)",
          "/proc": "/proc of the processes (the sandbox sees its own, or none of other users)",
          "/run/user": "/run/user (hidden in the sandbox)",
+         "/run/netns": "/run/netns (hidden in the sandbox)",
          "/var/lib/private": "a dynamic user's private folder (hidden in the sandbox)",
          "/var/cache/private": "a dynamic user's private folder (hidden in the sandbox)",
          "/var/log/private": "a dynamic user's private folder (hidden in the sandbox)",
@@ -1155,6 +1174,7 @@ def mounts():
 # the sandbox's own: not the host's to keep read-only - the kernel's file systems (guarded by capabilities it has not)
 # and the places the sandbox replaces with its own (no host data shown)
 OWN_MOUNTS = ("/proc", "/sys", "/dev", "/run/user", "/tmp", "/var/tmp")
+NO_DATA_FS = ("nsfs", "rpc_pipefs", "nfsd")
 # what systemd's property parser takes as a path: no space, quote, backslash or control character (else no sandbox)
 SAFE_PATH = re.compile(r"^/[^\s\"'\\\x00-\x1f\x7f]*$")
 
@@ -1165,7 +1185,7 @@ def probe_mounts():
     systemd cannot be given, or more than MOUNTS_MAX -> MountsError: no sandbox rather than one with a mount left out."""
     out = []
     for mp, fs, _ in mounts():
-        if fs in ("autofs", "nsfs") or any(mp == x or mp.startswith(x + "/") for x in OWN_MOUNTS) or mp in out:
+        if fs in ("autofs",) + NO_DATA_FS or any(mp == x or mp.startswith(x + "/") for x in OWN_MOUNTS) or mp in out:
             continue
         # 1.76.1g: a name systemd cannot be given is left out of the list - the probe still looks at it (its own
         # mount table): never a refusal for a name or a count, only for a mount that is writable inside

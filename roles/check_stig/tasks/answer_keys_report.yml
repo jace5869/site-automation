@@ -33,7 +33,7 @@
                                                 ~ ', at most ' ~ answer_keys_max_rules ~ ' per STIG; never a review Not a Finding, Not Applicable, with RA / POA&M words or attachments')
                                                if _ak_rules.auto | default(false) else '', _ak_m.answered | default({}),
                                                answer_keys_trial | bool, answer_keys_evidence | default('web'),
-                                               _ak_site_stigs | default([])) }}
+                                               _ak_site_stigs | default([]), answer_keys_values | default({})) }}
 
 - name: Answer keys | the cross-check in the report (1.77.0, answer_keys_cross_check) - its tile, sections, column, sheet
   ansible.builtin.set_fact:

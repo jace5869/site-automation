@@ -130,7 +130,18 @@ def stig_answer_cross_act_task(rule, evidence, values=None):
     ev = []
     for e in evidence or []:
         ev.append("$ %s   (exit %s)\n%s" % (redact(_s(e.get("cmd")), backstop=False), _s(e.get("rc")), (redact(_s(e.get("out"))) or "(nothing)")[:EV_MAX]))
-    vals = "\n".join("%s = %s" % (k, ", ".join(v) if isinstance(v, list) else v) for k, v in sorted((values or {}).items()))
+    norm_vals = {}
+    for k, v in sorted((values or {}).items()):
+        if isinstance(v, list):
+            if not v:
+                norm_vals[k] = "[] (the site has none)"
+            elif len(v) == 1 and not isinstance(v[0], bool) and (isinstance(v[0], (int, float)) or (isinstance(v[0], str) and re.match(r"^\s*\d+(?:\.\d+)?\s*$", v[0]))):
+                norm_vals[k] = str(v[0]).strip()
+            else:
+                norm_vals[k] = ", ".join(str(x) for x in v)
+        else:
+            norm_vals[k] = str(v)
+    vals = "\n".join("%s = %s" % (k, v) for k, v in sorted(norm_vals.items()))
     return ("You check one DISA STIG rule on one %s host, from evidence only. You run nothing.\n"
             "Rule %s: %s\n\nDISA's check text:\n%s\n\nWhat the host returned for these read-only commands:\n%s\n\n%s"
             "Answer on the first line with exactly one of NF (not a finding), Open, NA (not applicable) or unsure. "

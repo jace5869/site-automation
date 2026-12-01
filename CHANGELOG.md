@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.148.3 — 2026-12-01
+- **STIG answer keys — sandbox no-data mounts (`roles/check_stig/library/site_stig_answer_host.py`):**
+  - Made `/run/netns` inaccessible in the trial sandbox (`InaccessiblePaths=-/run/netns`) and exempted no-data kernel pseudo-filesystems (`nsfs`, `rpc_pipefs`, `nfsd`) in both `probe_mounts()` and `PROBE_PS1`, while continuing to refuse real writable host data mounts (`ext4`, `xfs`, `nfs`, `nfs4`, `tmpfs`, etc.).
+- **STIG answer keys — `answer_keys_values` handling, ACT retry, and unused-key reporting (`plugins/filter/stig_answer_filters.py`, `plugins/filter/stig_answer_cross_filters.py`, `roles/check_stig/tasks/answer_keys_act.yml`, `roles/check_stig/tasks/answer_keys_report.yml`):**
+  - Unwrapped one-item numeric lists (`max_patch_age_days: [30]` -> `30`, `min_audit_storage_gb: [10]` -> `10`) and preserved empty lists (`temporary_accounts: []`) as a set value ("the site has none"), passing it explicitly to patterns and ACT instead of blank/missing.
+  - Added a single ACT retry when ACT responds `NEEDS-VALUE <name>` for a key that is already set in `answer_keys_values`, naming that value explicitly; if ACT still gives no code, the row reports `Not drafted - answer_keys_values.<name> is set (<value>) but ACT did not use it: write this one by hand.` instead of asking the user to add it.
+  - Listed any `answer_keys_values` key that no rule used in the report (*set but not used by any rule*).
+- **STIG answer keys — four new fixed patterns (`plugins/filter/stig_answer_filters.py`, `roles/check_stig/library/site_stig_answer_host.py`, `roles/check_stig/library/site_stig_answer_reads.py`, `docs/STIG_ANSWER_KEYS.md`):**
+  - Added read-only fixed patterns (no ACT required) for `max_patch_age_days` (V-257778 via `/usr/bin/rpm -qa --qf '%{INSTALLTIME}\n'`), `min_audit_storage_gb` (V-258155 via `/etc/audit/auditd.conf` + `/usr/bin/df -P -B1`), `temporary_accounts` (V-258047 via `/usr/bin/chage -l USER`, or immediate pass with "site has none" when `[]`), and `ntp_servers` (chrony `server`/`pool` lines in `/etc/chrony.conf` plus `maxpoll` when required), with strict read-only allowlist grammars (`Get-Date`, `/usr/bin/rpm -qa --qf`/`--last`, `/usr/bin/df -P -B1`, `/usr/bin/chage -l USER`).
+  - Documented scalar number forms (`30` or `[30]`), empty-list semantics, and the four new patterns in `docs/STIG_ANSWER_KEYS.md`; bumped `SA_VERSION` to `1.148.3`.
+- **To set up:** Set `answer_keys_values` in `playbooks/group_vars/all.yml` or job template Variables (e.g. `max_patch_age_days: 30` or `[30]`, `min_audit_storage_gb: 10`, `temporary_accounts: []`, `ntp_servers: [de.time.corp.example.mil, it.time.corp.example.mil]`) and re-run **STIG answer keys**.
+
 ## 1.148.2 — 2026-12-01
 - **AD replication map & Site × Site drill-down (`/portal/ad`, ANCC AD wall view — `wall_health.py`, `ad_replication.py`, `site_portal.py`, `wall-health.js/css`, `ad-page.js/css`):**
   - Replaced the wide side-scrolling SRC × DST DC matrix with a full-width offline AD Site & Replication Map by 4-char site code (`site_code_of` / `order_sites`, coordinates from `portal_site_map_coords`) with replication corridors coloured by worst DC pair + lag pills, unplaced site chips, failing/late/unknown DC pairs pinned first, active AD conditions, and 4h lag trends.

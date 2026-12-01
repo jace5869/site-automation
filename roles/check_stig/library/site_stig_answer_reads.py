@@ -67,7 +67,8 @@ GREP_FLAGS = ("-i", "-r", "-h", "-E", "-q", "-s", "-n", "-l", "-c", "-v", "-w", 
 # a program as DISA writes it -> the path the read-only check knows
 PROGRAMS = {"stat": "/usr/bin/stat", "find": "/usr/bin/find", "sysctl": "/usr/sbin/sysctl", "rpm": "/usr/bin/rpm",
             "systemctl": "/usr/bin/systemctl", "getenforce": "/usr/sbin/getenforce", "sestatus": "/usr/sbin/sestatus",
-            "grep": "/usr/bin/grep", "getent": "/usr/bin/getent", "id": "/usr/bin/id", "auditctl": "/usr/sbin/auditctl"}
+            "grep": "/usr/bin/grep", "getent": "/usr/bin/getent", "id": "/usr/bin/id", "auditctl": "/usr/sbin/auditctl",
+            "df": "/usr/bin/df", "chage": "/usr/bin/chage"}
 KNOWN = set(PROGRAMS.values()) | {"/usr/bin/sysctl"}
 
 
@@ -81,9 +82,19 @@ def gram(prog, a):
     n = len(a)
     if prog == "/usr/bin/rpm":
         if (n == 2 and a[0] == "-q" and _m(RX_PKG, a[1])) or \
-                (n == 4 and a[0] == "-q" and a[1] in ("--qf", "--queryformat") and _m(RX_QF, a[2]) and _m(RX_PKG, a[3])):
+                (n == 4 and a[0] == "-q" and a[1] in ("--qf", "--queryformat") and _m(RX_QF, a[2]) and _m(RX_PKG, a[3])) or \
+                (n == 2 and a[0] == "-qa" and a[1] == "--last") or \
+                (n == 3 and a[0] == "-qa" and a[1] in ("--qf", "--queryformat") and _m(RX_QF, a[2])):
             return ""
-        return "rpm: only -q PACKAGE, or -q --qf FORMAT PACKAGE"
+        return "rpm: only -q PACKAGE, -q --qf FORMAT PACKAGE, -qa --last or -qa --qf FORMAT"
+    if prog == "/usr/bin/df":
+        if a[:2] == ["-P", "-B1"] and (n == 2 or (n == 3 and _m(RX_PATH, a[2]))):
+            return ""
+        return "df: only -P -B1 (and an optional /path)"
+    if prog == "/usr/bin/chage":
+        if n == 2 and a[0] == "-l" and _m(RX_NAME, a[1]):
+            return ""
+        return "chage: only -l USER"
     if prog in ("/usr/sbin/sysctl", "/usr/bin/sysctl"):
         return "" if n == 2 and a[0] == "-n" and _m(RX_KEY, a[1]) else "sysctl: only -n KEY"
     if prog == "/usr/sbin/auditctl":

@@ -151,6 +151,10 @@ return ($LASTEXITCODE -eq 0 -and $o.Count -eq 1 -and $o[0] -eq 'root')
    | The boot loader's superuser (1.79.10) | `grep -iw "superusers" /boot/grub2/grub.cfg` | `Get-Content` of DISA's GRUB files: set, and not a common name (below) |
    | An sshd setting (1.79.10) | `sshd -dd ... \| xargs grep -iH '^\s*permitrootlogin'` | `Select-String` of sshd's files: the value sshd uses (below) |
    | A mount's option, or a separate mount (1.79.10) | `mount \| grep /home` | `Get-Content /proc/self/mounts`: that mount point exactly, with the option |
+   | Patch / package update age (1.148.3) | `dnf history list \| more` | `/usr/bin/rpm -qa --qf '%{INSTALLTIME}\n'`: newest install within `max_patch_age_days` |
+   | Audit log filesystem size (1.148.3) | `grep log_file /etc/audit/auditd.conf` + `df -h` | `Get-Content /etc/audit/auditd.conf` + `/usr/bin/df -P -B1`: holding filesystem `>= min_audit_storage_gb` |
+   | Temporary accounts expiration (1.148.3) | `chage -l system_account_name` | `/usr/bin/chage -l USER` (expires within 72h), or pass with "site has none" when `temporary_accounts: []` |
+   | Authoritative NTP servers (1.148.3) | `grep -i server /etc/chrony.conf` (and `maxpoll`) | `Get-Content /etc/chrony.conf`: configured server lines match `ntp_servers` (and `maxpoll` when required) |
 
    A pattern covers **every** command of the check text and every value it shows, or there is none: a check of two
    commands gets one only where a pattern is made for both (`systemctl is-enabled` and `is-active` of one unit, both
@@ -180,8 +184,19 @@ did not give is *Not drafted*, with `answer_keys_values.<name>` and the line to 
 |---|---|---|---|
 | `min_release` | the RHEL release the site supports, at least: one, or one per major release (each rule compares a host of its own RHEL only) | RHEL 10 V-282965, RHEL 9 V-257777, RHEL 8 V-230221 (a vendor-supported release) | `min_release: ['8.10', '9.4', '10.0']` |
 | `world_writable_owners` | the accounts approved to own world-writable directories | RHEL 9 V-257928, RHEL 8 V-230318 | `world_writable_owners: [root, sys, bin, appuser]` |
+| `max_patch_age_days` | maximum age in days since the newest installed package or security update (1.148.3) | RHEL 9 V-257778, RHEL 8 V-230222 | `max_patch_age_days: 30` (or `[30]`) |
+| `min_audit_storage_gb` | minimum size in GB of the filesystem holding `log_file` from `/etc/audit/auditd.conf` (1.148.3) | RHEL 9 V-258155, RHEL 8 V-230392 | `min_audit_storage_gb: 10` (or `[10]`) |
+| `temporary_accounts` | the site's temporary accounts, each checked for expiration within 72 hours; `[]` means the site has none (1.148.3) | RHEL 9 V-258047, RHEL 8 V-230322 | `temporary_accounts: []` |
+| `ntp_servers` | the site's authoritative NTP servers configured in `/etc/chrony.conf` (1.148.3) | RHEL 9 chrony / RHEL 8 V-230484 | `ntp_servers: [de.time.corp.example.mil, it.time.corp.example.mil]` |
 
 Quote a release (`'8.10'`): unquoted, YAML reads `8.10` as the number 8.1.
+
+Scalar number values may be written as `30` or `[30]` (a one-item list for a number value is treated as that number).
+An empty list (such as `temporary_accounts: []`) means "the site has none" and is passed to patterns and ACT as a set
+value, never as missing. If ACT answers `NEEDS-VALUE` for a key that is already set, the job retries once with that
+value named explicitly; if ACT still gives no code, the row says `Not drafted - answer_keys_values.<name> is set
+(<value>) but ACT did not use it: write this one by hand`. The report also lists any `answer_keys_values` key that no
+rule used (*set but not used by any rule*).
 
 ### The boot loader's superuser (1.79.10)
 
@@ -259,7 +274,7 @@ not offered.
   | `Get-ChildItem` | Path, LiteralPath, Filter, Include, Exclude, Recurse, Depth, File, Directory, Hidden, Force, Name, ErrorAction |
   | `Where-Object`, `ForEach-Object` | a literal script block (FilterScript; Process, Begin, End) |
   | `Select-Object`, `Measure-Object`, `Sort-Object` | First, Last, Skip, SkipLast, Unique, ExpandProperty, Property, Index; Sum, Minimum, Maximum, Average, Line, Word, Character; Descending |
-  | `Write-Verbose`, `Join-Path`, `Split-Path` | Message; Path, ChildPath, AdditionalChildPath; Parent, Leaf, LeafBase, Extension, NoQualifier |
+  | `Write-Verbose`, `Join-Path`, `Split-Path`, `Get-Date` | Message; Path, ChildPath, AdditionalChildPath; Parent, Leaf, LeafBase, Extension, NoQualifier; Date, Format, UFormat, AsUTC |
 
   So never `-OutVariable`, `-PipelineVariable` or splatting (`@p`).
 - **Programs, by full path, each with an exact grammar.** Every argument is a fixed quoted word, separated from the
@@ -268,7 +283,7 @@ not offered.
 
   | Program | Allowed |
   |---|---|
-  | `/usr/bin/rpm` | `-q PACKAGE`, or `-q --qf 'FORMAT' PACKAGE` (FORMAT of tags such as `%{VERSION}`). Never `-D`, `-E`, `--eval`, `--define`, `--macros`, `--rcfile` |
+  | `/usr/bin/rpm` | `-q PACKAGE`, `-q --qf 'FORMAT' PACKAGE`, `-qa --last`, or `-qa --qf 'FORMAT'` (FORMAT of tags such as `%{VERSION}`, `%{INSTALLTIME}`). Never `-D`, `-E`, `--eval`, `--define`, `--macros`, `--rcfile` |
   | `/usr/sbin/sysctl` | `-n KEY` only. Never `-p`, `-f`, `--load`, `--system`, `-w` |
   | `/usr/sbin/auditctl` | `-l` only |
   | `/usr/bin/stat` | `-c 'FORMAT' /path ...` (FORMAT of `%U %G %a %A %u %g %n`) |
@@ -277,6 +292,8 @@ not offered.
   | `/usr/bin/grep` | `-i -r -h -E -q -s -n -l -c -v -w -x` (each alone), a pattern or `-e PATTERN`, `/paths`. Never `-f` |
   | `/usr/bin/getent`, `/usr/bin/id` | `passwd`, `group`, `shadow` or `gshadow` and a name; `-u -g -G -n` and a name |
   | `/usr/sbin/getenforce`, `/usr/sbin/sestatus` | no arguments |
+  | `/usr/bin/df` | `-P -B1` (and an optional `/path`) only |
+  | `/usr/bin/chage` | `-l USER` only |
 
 - **Types:** only `[regex]`, `[version]`, `[int]`, `[string]`, `[bool]`, `[char]` (casts, `-is`, `-as`). Static calls
   only `[regex]::Match`, `Matches`, `IsMatch`, `[version]::Parse`, and `[string]::IsNullOrWhiteSpace` and
