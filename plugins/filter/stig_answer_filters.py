@@ -314,14 +314,15 @@ def stig_answer_draft(text, values=None, rule_id=None):
     if re.search(r"\bask the (system administrator|sa|isso|issm)\b|\bhave the (sa|isso)\b", low):
         return None                      # a person's answer decides it (ACT may draft it, or by hand)
     vp = (_temporary_accounts(cmds, text, values, rid) or _patch_age(cmds, text, values, rid) or
-          _audit_storage(cmds, text, values, rid) or _chrony_servers(cmds, text, values, rid))
+          _audit_storage(cmds, text, values, rid) or _chrony_servers(cmds, text, values, rid) or
+          _openssl_crypto_policy(cmds, text, rid))
     if vp:
         return vp
     g = _grub_superusers(cmds, text, values) or _mount_option(cmds, text) or _sshd_setting(cmds, text)
     if g:
         return g
     if len(cmds) == 1:
-        return _one(cmds[0], text, low, values)
+        return _one(cmds[0], text, low, values, rid)
     return _services(cmds, text)
 
 
@@ -353,7 +354,7 @@ def _build_min_release(text, values, require_major=False):
                  "cat /etc/redhat-release", {"min_release": mr})
 
 
-def _one(c, text, low, values):
+def _one(c, text, low, values, rule_id=""):
     """The patterns of a check text with ONE command."""
     # the release: supported by the vendor - the site's own minimum for the STIG's RHEL (answer_keys_values.min_release: one,
     # or one per major release - '9.4' or ['8.10', '9.4', '10.0']); a host of another major release is not that STIG's
@@ -387,8 +388,10 @@ def _one(c, text, low, values):
                      ("the %d audit rules DISA lists are loaded (auditctl -l)" % len(lines),
                       "an audit rule DISA lists is not loaded, or auditctl -l failed"), c)
     # a directive line in a file (".include = /etc/crypto-policies/back-ends/opensslcnf.config"), with or without "="
+    # 1.148.3: when a rule_id is given, OpenSSL's crypto-policies include is bound strictly to OPENSSL_CRYPTO_POLICY_RULES
     m = re.match(r"^grep\s+(?:-i\s+)?['\"]?([\w.\-/]*[.\-/][\w.\-/]*)['\"]?\s+(/\S+)$", c)
-    if m and _plain_path(m.group(2)) and re.search(r"is not (defined|present|found|configured) in", text):
+    if (m and _plain_path(m.group(2)) and re.search(r"is not (defined|present|found|configured) in", text) and
+            not (rule_id and m.group(2) == "/etc/pki/tls/openssl.cnf" and "opensslcnf.config" in m.group(1).lower())):
         ex = re.search(r"(?m)^\s*(\.?[A-Za-z][\w.]*)\s*=?\s*(\S*%s\S*)\s*$" % re.escape(m.group(1)), text.split(c, 1)[-1])
         if not ex:
             return None
@@ -796,6 +799,7 @@ PATCH_AGE_RULES = frozenset(("V-230222", "V-257778"))
 AUDIT_STORAGE_RULES = frozenset(("V-230476", "V-258155", "V-281106"))
 TEMP_ACCOUNTS_RULES = frozenset(("V-230374", "V-258047", "V-281173"))
 CHRONY_NTP_RULES = frozenset(("V-230484", "V-257945", "V-281336"))
+OPENSSL_CRYPTO_POLICY_RULES = frozenset(("V-288829", "V-288833", "V-288827"))
 
 
 def _build_patch_age(c, values):
@@ -805,14 +809,14 @@ def _build_patch_age(c, values):
                      "maximum age in days since the last dnf history update/upgrade transaction")
     days = int(raw)
     code = "\n".join([
-        "# DISA: %s - last dnf history update/upgrade transaction within %d days (answer_keys_values.max_patch_age_days)?" % (c, days),
+        "# DISA: %s - last full dnf history update/upgrade transaction within %d days (answer_keys_values.max_patch_age_days)?" % (c, days),
         "$o = @(& /usr/bin/dnf history list 2>$null)",
         "$rc = $LASTEXITCODE",
         "if ($rc -ne 0 -or $o.Count -eq 0) { Write-Verbose ('read: dnf history list failed (' + $rc + ')'); return $false }",
         "$now = [int64](([string](Get-Date -AsUTC -UFormat '%s') -split '\\.')[0])",
         "$newest = [int64]0; $newestDt = ''; $newestCmd = ''",
-        "$valOpts = @('-c', '--config', '--enablerepo', '--disablerepo', '--repo', '--repoid', '--setopt', '--releasever', '--installroot', '-x', '--exclude', '--advisory', '--advisories', '--bz', '--cve', '--sec-severity', '--secseverity')",
-        "$upCmds = @('update', 'upgrade', 'update-minimal', 'upgrade-minimal', 'distro-sync')",
+        "$safeFlags = @('-y', '--assumeyes', '-q', '--quiet', '-v', '--verbose', '-b', '--best', '--nobest', '--refresh', '--security', '--allowerasing', '--nodocs', '--cacheonly')",
+        "$upCmds = @('update', 'upgrade', 'distro-sync')",
         "foreach ($x in $o) {",
         "    $line = ([string]$x).Trim()",
         "    $m = [regex]::Match($line, '^\\d+\\s*\\|\\s*(.*?)\\s*\\|\\s*(\\d{4}-\\d{2}-\\d{2}\\s+\\d{2}:\\d{2}(?::\\d{2})?)\\s*\\|\\s*(.*?)\\s*\\|\\s*(.+?)\\s*$')",
@@ -828,34 +832,33 @@ def _build_patch_age(c, values):
         "    if ($alt -notmatch '^[1-9]\\d*(?:\\s+.*)?$' -or ([string]$alt).Contains('*')) { continue }",
         "    if ($act -cnotmatch '(?:^|[,\\s])(?:Update|Upgrade|U)(?:[,\\s]|$)') { continue }",
         "    $toks = @(([string]$cmd) -split '\\s+' | Where-Object { $_ })",
-        "    $sub = ''; $skipNext = $false; $badArg = $false; $idx = 0",
+        "    $sub = ''; $badArg = $false; $idx = 0",
         "    foreach ($t in $toks) {",
         "        $tl = ([string]$t).ToLower()",
         "        if ($idx -eq 0 -and @('dnf', 'dnf5', 'dnf-3', 'yum', '/usr/bin/dnf', '/usr/bin/yum') -contains $tl) { $idx++; continue }",
         "        $idx++",
-        "        if ($skipNext) { $skipNext = $false; continue }",
-        "        if (([string]$tl).StartsWith('-')) {",
-        "            if ($valOpts -contains $tl) { $skipNext = $true }",
-        "            continue",
+        "        if (([string]$t).StartsWith('-')) {",
+        "            if ($safeFlags -ccontains $tl -or ([string]$t) -cmatch '^-[yqvbC]+$') { continue }",
+        "            $badArg = $true; break",
         "        }",
         "        if ([string]::IsNullOrEmpty($sub)) { $sub = $tl; continue }",
-        "        if ($tl -ne '*') { $badArg = $true; break }",
+        "        $badArg = $true; break",
         "    }",
-        "    if ($upCmds -notcontains $sub -or $badArg) { continue }",
+        "    if ($upCmds -cnotcontains $sub -or $badArg) { continue }",
         "    try {",
         "        $ts = [int64](([string](Get-Date -Date $dt -AsUTC -UFormat '%s') -split '\\.')[0])",
         "        if ($ts -le ($now + [int64]300) -and $ts -gt $newest) { $newest = $ts; $newestDt = $dt; $newestCmd = $cmd }",
         "    } catch { continue }",
         "}",
-        "if ($newest -le 0) { Write-Verbose 'read: no dnf history update/upgrade transaction found'; return $false }",
+        "if ($newest -le 0) { Write-Verbose 'read: no full dnf history update/upgrade transaction found'; return $false }",
         "$ageDays = [int](($now - $newest) / 86400)",
-        "Write-Verbose ('read: last update transaction ' + $newestDt + ' (' + $newestCmd + '), age ' + $ageDays + ' days (max %d)')" % days,
+        "Write-Verbose ('read: last full update transaction ' + $newestDt + ' (' + $newestCmd + '), age ' + $ageDays + ' days (max %d)')" % days,
         "return (($now - $newest) -le ([int64]%d * 86400))" % days,
     ])
     return _done(code, [["/usr/bin/dnf", CMD_WHAT["/usr/bin/dnf"]], ["Get-Date", CMD_WHAT["Get-Date"]],
                         ["Where-Object", CMD_WHAT["Where-Object"]], ["[regex]", "compare text in memory"]],
-                 ("the last dnf history update/upgrade transaction is within %d days (dnf history list)" % days,
-                  "no dnf history update/upgrade transaction was found within the last %d days, or dnf history list failed" % days),
+                 ("the last full dnf history update/upgrade transaction (no excludes or package arguments) is within %d days (dnf history list)" % days,
+                  "no full dnf history update/upgrade transaction was found within the last %d days, or dnf history list could not run read-only" % days),
                  c, {"max_patch_age_days": str(days)})
 
 
@@ -887,7 +890,7 @@ def _build_audit_storage(cmd_str, values):
         "if (-not ([string]$lf).StartsWith('/') -or ([string]$lf).Contains('..')) { Write-Verbose ('read: invalid log_file path ' + $lf); return $false }",
         "$dir = [string](Split-Path -Path $lf -Parent)",
         "if ([string]::IsNullOrWhiteSpace($dir) -or -not ([string]$dir).StartsWith('/')) { Write-Verbose 'read: empty log_file directory'; return $false }",
-        "$dirClean = ([string]$dir).TrimEnd('/')",
+        "$dirClean = ([string](([string]$dir) -replace '/+', '/')).TrimEnd('/')",
         "if ([string]::IsNullOrEmpty($dirClean)) { $dirClean = '/' }",
         "$df = @(& /usr/bin/df -P -B1 2>$null)",
         "$rc = $LASTEXITCODE",
@@ -908,7 +911,7 @@ def _build_audit_storage(cmd_str, values):
         "}",
         "if ([string]::IsNullOrEmpty($bestMp)) { Write-Verbose ('read: no mount found for ' + $dir); return $false }",
         "$bestClean = ([string]$bestMp).TrimEnd('/')",
-        "$dedicated = ($bestMp -cne '/' -and $bestClean -ceq $dirClean)",
+        "$dedicated = ($dirClean -ceq '/var/log/audit' -and $bestClean -ceq '/var/log/audit')",
         "$haveBytes = $(if ($dedicated) { $bestTotal } else { $bestAvail })",
         "Write-Verbose ('read: log_file dir ' + $dir + ' on ' + $bestMp + $(if ($dedicated) { ' (dedicated, size ' } else { ' (shared, avail ' }) + $haveBytes + ' bytes, need >= %d)')" % need_bytes,
         "return ($haveBytes -ge [int64]%d)" % need_bytes,
@@ -916,7 +919,7 @@ def _build_audit_storage(cmd_str, values):
     return _done(code, [["Get-Content", CMD_WHAT["Get-Content"]], ["Split-Path", CMD_WHAT["Split-Path"]],
                         ["/usr/bin/df", CMD_WHAT["/usr/bin/df"]], ["Where-Object", CMD_WHAT["Where-Object"]],
                         ["Select-Object", CMD_WHAT["Select-Object"]]],
-                 ("the partition holding audit log_file has at least %s GB allocated (dedicated) or available (shared) (df -P -B1)" % raw,
+                 ("the partition holding audit log_file has at least %s GB allocated (dedicated /var/log/audit) or available (shared) (df -P -B1)" % raw,
                   "the partition holding audit log_file lacks %s GB of dedicated size or shared available space, or auditd.conf/df could not be read" % raw),
                  cmd_str, {"min_audit_storage_gb": raw})
 
@@ -939,32 +942,33 @@ def _build_temporary_accounts(cmd_str, values):
     if not _value_is_set(values, "temporary_accounts"):
         return _need("temporary_accounts", "answer_keys_values: {temporary_accounts: []}",
                      "the site's temporary accounts ([] if the site has none)")
-    accts = values["temporary_accounts"]
-    if not isinstance(accts, list):
+    raw_accts = values["temporary_accounts"]
+    if not isinstance(raw_accts, list):
         return _need("temporary_accounts", "answer_keys_values: {temporary_accounts: []}",
                      "the site's temporary accounts ([] if the site has none)")
-    accts = [str(x).strip() for x in accts if str(x).strip()]
-    if any(not re.match(r"^[A-Za-z_][A-Za-z0-9._-]*$", u) for u in accts):
-        return None
-    listed_ps = ", ".join(_q(u) for u in accts)
+    accts = [str(x).strip() for x in raw_accts if str(x).strip()]
+    if raw_accts and not accts:
+        return _need("temporary_accounts", "answer_keys_values: {temporary_accounts: []}",
+                     "the site's temporary accounts ([] if the site has none)")
+    if accts:
+        # 1.148.3: Linux does not reliably store account creation dates (/etc/shadow tracks only last password change,
+        # so a 30-day account whose password changed on day 29 would falsely pass). Never draft a pass for listed accounts.
+        return {"kind": "manual", "why": "Not drafted: verify the 72-hour expiry by hand"}
     lines = [
-        "# DISA: %s - temporary accounts expire within 72 hours of creation/password change (answer_keys_values.temporary_accounts%s)?" % (
-            cmd_str, ": site has none - verify host has none" if not accts else ""),
+        "# DISA: %s - site attests no temporary accounts (answer_keys_values.temporary_accounts: []); verify host has none?" % cmd_str,
         "$todayStr = [string](Get-Date -Format 'yyyy-MM-dd')",
         "$today = [int64](([string](Get-Date -Date ($todayStr + ' 00:00:00Z') -AsUTC -UFormat '%s') -split '\\.')[0])",
         "$todayDays = [int64]($today / 86400)",
-        "$listed = @(%s)" % listed_ps,
         "$pw = @(Get-Content -LiteralPath '/etc/passwd' -ErrorAction Stop)",
         "$sh = @(Get-Content -LiteralPath '/etc/shadow' -ErrorAction Stop)",
         "if ($pw.Count -eq 0 -or $sh.Count -eq 0) { Write-Verbose 'read: /etc/passwd or /etc/shadow is empty'; return $false }",
-        "$bad = @(); $seen = @()",
+        "$bad = @()",
         "foreach ($ln in $pw) {",
         "    $s = ([string]$ln).Trim()",
         "    if ([string]::IsNullOrEmpty($s) -or ([string]$s).StartsWith('#')) { continue }",
         "    $f = ([string]$s) -split ':'",
         "    if ($f.Count -lt 7) { continue }",
         "    $u = ([string]$f[0]).Trim(); $gecos = ([string]$f[4]).Trim(); $shell = ([string]$f[6]).Trim()",
-        "    if ($listed -contains $u) { continue }",
         "    $noLogin = ($shell -match '(?:/nologin|/false)$')",
         "    if ($u -match '(?i)^(?:temp|tmp)[a-z0-9._-]*$' -or $u -match '(?i)(?:^|[._-])(?:temp|tmp|guest|visitor)(?:[0-9._-]|$)' -or (-not $noLogin -and $gecos -match '(?i)\\b(?:temp|temporary|guest|visitor)\\b')) {",
         "        $bad += ($u + ': unlisted temporary account on host (/etc/passwd)')",
@@ -976,64 +980,17 @@ def _build_temporary_accounts(cmd_str, values):
         "    $f = ([string]$s) -split ':'",
         "    if ($f.Count -lt 8) { continue }",
         "    $u = ([string]$f[0]).Trim(); $expStr = ([string]$f[7]).Trim()",
-        "    if ($listed -contains $u) { continue }",
         "    if ($expStr -match '^\\d+$' -and [int64]$expStr -ge $todayDays) {",
         "        $bad += ($u + ': unlisted expiring account on host (/etc/shadow)')",
         "    }",
         "}",
-    ]
-    if not accts:
-        lines += [
-            "Write-Verbose ('read: ' + $(if ($bad.Count) { 'failed: ' + ($bad -join ' | ') } else { 'checked /etc/passwd and /etc/shadow: no temporary or expiring accounts on host' }))",
-            "return ($bad.Count -eq 0)",
-        ]
-        return _done("\n".join(lines), [["Get-Content", CMD_WHAT["Get-Content"]], ["Get-Date", CMD_WHAT["Get-Date"]]],
-                     ("no temporary or active expiring accounts exist on the host (/etc/passwd, /etc/shadow; answer_keys_values.temporary_accounts is [])",
-                      "an unlisted temporary or active expiring account exists on the host, or /etc/passwd or /etc/shadow could not be read"),
-                     cmd_str, {"temporary_accounts": "[] (site has none)"})
-    for u in accts:
-        qu = _q(u)
-        lines += [
-            "$o = @(& /usr/bin/chage -l %s 2>&1)" % qu,
-            "$rc = $LASTEXITCODE",
-            "if ($rc -ne 0) {",
-            "    if (($o -join ' ') -match 'does not exist') { $seen += (%s + ': not on host') }" % qu,
-            "    else { $bad += (%s + ': chage failed (' + $rc + ')') }" % qu,
-            "} else {",
-            "    $el = @($o | Where-Object { ([string]$_) -match '^Account expires\\s*:\\s*(.+)$' })",
-            "    $cl = @($o | Where-Object { ([string]$_) -match '^Last password change\\s*:\\s*(.+)$' })",
-            "    if ($el.Count -ne 1) { $bad += (%s + ': no Account expires line') }" % qu,
-            "    elseif ($cl.Count -ne 1) { $bad += (%s + ': no Last password change line') }" % qu,
-            "    else {",
-            "        $em = [regex]::Match([string]$el[0], '^Account expires\\s*:\\s*(.+)$')",
-            "        $cm = [regex]::Match([string]$cl[0], '^Last password change\\s*:\\s*(.+)$')",
-            "        $ev = ([string]$em.Groups[1].Value).Trim()",
-            "        $cv = ([string]$cm.Groups[1].Value).Trim()",
-            "        if ($ev -eq 'never' -or [string]::IsNullOrWhiteSpace($ev)) { $bad += (%s + ': never expires') }" % qu,
-            "        elseif ($cv -eq 'never' -or $cv -match 'must be changed' -or [string]::IsNullOrWhiteSpace($cv)) { $bad += (%s + ': unknown creation/password change date (' + $cv + ')') }" % qu,
-            "        else {",
-            "            try {",
-            "                $exp = [int64](([string](Get-Date -Date ($ev + ' 00:00:00Z') -AsUTC -UFormat '%s') -split '\\.')[0])",
-            "                $chg = [int64](([string](Get-Date -Date ($cv + ' 00:00:00Z') -AsUTC -UFormat '%s') -split '\\.')[0])",
-            "                $seen += (%s + ': changed ' + $cv + ', expires ' + $ev)" % qu,
-            "                if ($chg -gt ($today + [int64]86400)) { $bad += (%s + ': future password change date ' + $cv) }" % qu,
-            "                elseif ($exp -lt $chg) { $bad += (%s + ': expires ' + $ev + ' before password change ' + $cv) }" % qu,
-            "                elseif (($exp - $chg) -gt [int64]259200) { $bad += (%s + ': window ' + [int](($exp - $chg) / 86400) + 'd (> 72h)') }" % qu,
-            "                elseif ($exp -gt ($today + [int64]259200)) { $bad += (%s + ': expires ' + $ev + ' (> 72h from today)') }" % qu,
-            "            } catch { $bad += (%s + ': unreadable date (' + $cv + ' / ' + $ev + ')') }" % qu,
-            "        }",
-            "    }",
-            "}",
-        ]
-    lines += [
-        "Write-Verbose ('read: ' + $(if ($bad.Count) { 'failed: ' + ($bad -join ' | ') } else { ($seen -join ' | ') }))",
+        "Write-Verbose ('read: ' + $(if ($bad.Count) { 'failed: ' + ($bad -join ' | ') } else { 'site attests no temporary accounts (answer_keys_values.temporary_accounts: []); checked /etc/passwd and /etc/shadow: no temporary or expiring accounts on host' }))",
         "return ($bad.Count -eq 0)",
     ]
-    return _done("\n".join(lines), [["Get-Content", CMD_WHAT["Get-Content"]], ["/usr/bin/chage", CMD_WHAT["/usr/bin/chage"]],
-                                    ["Get-Date", CMD_WHAT["Get-Date"]], ["Where-Object", CMD_WHAT["Where-Object"]]],
-                 ("every listed temporary account (%s) expires within 72 hours of creation/password change and no unlisted temporary accounts exist" % ", ".join(accts),
-                  "a listed temporary account has no expiration date, exceeds a 72-hour lifetime, an unlisted temporary account exists, or chage/passwd/shadow failed"),
-                 cmd_str, {"temporary_accounts": ", ".join(accts)})
+    return _done("\n".join(lines), [["Get-Content", CMD_WHAT["Get-Content"]], ["Get-Date", CMD_WHAT["Get-Date"]]],
+                 ("site attests no temporary accounts (answer_keys_values.temporary_accounts: []) and /etc/passwd and /etc/shadow show no temporary or active expiring accounts",
+                  "an unlisted temporary or active expiring account exists on the host, or /etc/passwd or /etc/shadow could not be read"),
+                 cmd_str, {"temporary_accounts": "[] (site has none)"})
 
 
 def _temporary_accounts(cmds, text, values, rule_id=""):
@@ -1072,33 +1029,45 @@ def _build_chrony_servers(cmds, text, values):
         "$loadConfD = $false; $needConfD = $false; $loadSrcD = $false; $loadRunDhcp = $false; $loadVarRunDhcp = $false; $unread = 0",
         "foreach ($raw in $main) {",
         "    $t = ([string]$raw).Trim()",
-        "    if ([string]::IsNullOrEmpty($t) -or $t -match '^[#!;%]') { continue }",
-        "    $t = ([string](([string]$t) -replace '\\s+#.*$', '')).Trim()",
-        "    if ([string]::IsNullOrEmpty($t)) { continue }",
-        "    if ($t -match '^(?i:confdir|sourcedir|include)\\b') {",
-        "        if ($t -match '^(?i:confdir)\\s+/etc/chrony\\.d/?\\s*$') { $loadConfD = $true }",
-        "        elseif ($t -match '^(?i:include)\\s+/etc/chrony\\.d/\\*\\.conf\\s*$') { $loadConfD = $true; $needConfD = $true }",
-        "        elseif ($t -match '^(?i:sourcedir)\\s+/etc/chrony\\.d/?\\s*$') { $loadSrcD = $true }",
-        "        elseif ($t -match '^(?i:sourcedir)\\s+/run/chrony-dhcp/?\\s*$') { $loadRunDhcp = $true }",
-        "        elseif ($t -match '^(?i:sourcedir)\\s+/var/run/chrony-dhcp/?\\s*$') { $loadVarRunDhcp = $true }",
+        "    if ([string]::IsNullOrEmpty($t) -or $t -cmatch '^[#!;%]') { continue }",
+        "    if ($t -cmatch '^(?i:confdir|sourcedir|include)\\b') {",
+        "        if ($t -cmatch '^(?i:confdir)\\s+/etc/chrony\\.d/?\\s*$') { $loadConfD = $true }",
+        "        elseif ($t -cmatch '^(?i:include)\\s+/etc/chrony\\.d/\\*\\.conf\\s*$') { $loadConfD = $true; $needConfD = $true }",
+        "        elseif ($t -cmatch '^(?i:sourcedir)\\s+/etc/chrony\\.d/?\\s*$') { $loadSrcD = $true }",
+        "        elseif ($t -cmatch '^(?i:sourcedir)\\s+/run/chrony-dhcp/?\\s*$') { $loadRunDhcp = $true }",
+        "        elseif ($t -cmatch '^(?i:sourcedir)\\s+/var/run/chrony-dhcp/?\\s*$') { $loadVarRunDhcp = $true }",
         "        else { $unread++ }",
         "        continue",
         "    }",
+        "    $t = ([string](([string]$t) -replace '\\s+#.*$', '')).Trim()",
+        "    if ([string]::IsNullOrEmpty($t)) { continue }",
         "    $lines += $t",
         "}",
         "if ($loadConfD) {",
-        "    if (Test-Path -Path '/etc/chrony.d/*.conf') { $extra += @(Get-Content -Path '/etc/chrony.d/*.conf' -ErrorAction Stop) }",
-        "    elseif ($needConfD) { $unread++ }",
+        "    if (Test-Path -LiteralPath '/etc/chrony.d' -PathType Container) {",
+        "        $cf = @(Get-ChildItem -LiteralPath '/etc/chrony.d' -File -ErrorAction Stop | Where-Object { ([string]$_.Name) -cmatch '^[^.].*\\.conf$' })",
+        "        if ($cf.Count -gt 0) { $extra += @(Get-Content -Path '/etc/chrony.d/*.conf' -ErrorAction Stop | Where-Object { ([string]$_.PSChildName) -cmatch '^[^.].*\\.conf$' }) }",
+        "        elseif ($needConfD) { $unread++ }",
+        "    } elseif ($needConfD) { $unread++ }",
         "}",
-        "if ($loadSrcD -and (Test-Path -Path '/etc/chrony.d/*.sources')) { $extra += @(Get-Content -Path '/etc/chrony.d/*.sources' -ErrorAction Stop) }",
-        "if ($loadRunDhcp -and (Test-Path -Path '/run/chrony-dhcp/*.sources')) { $extra += @(Get-Content -Path '/run/chrony-dhcp/*.sources' -ErrorAction Stop) }",
-        "if ($loadVarRunDhcp -and (Test-Path -Path '/var/run/chrony-dhcp/*.sources')) { $extra += @(Get-Content -Path '/var/run/chrony-dhcp/*.sources' -ErrorAction Stop) }",
+        "if ($loadSrcD -and (Test-Path -LiteralPath '/etc/chrony.d' -PathType Container)) {",
+        "    $sf = @(Get-ChildItem -LiteralPath '/etc/chrony.d' -File -ErrorAction Stop | Where-Object { ([string]$_.Name) -cmatch '^[^.].*\\.sources$' })",
+        "    if ($sf.Count -gt 0) { $extra += @(Get-Content -Path '/etc/chrony.d/*.sources' -ErrorAction Stop | Where-Object { ([string]$_.PSChildName) -cmatch '^[^.].*\\.sources$' }) }",
+        "}",
+        "if ($loadRunDhcp -and (Test-Path -LiteralPath '/run/chrony-dhcp' -PathType Container)) {",
+        "    $rf = @(Get-ChildItem -LiteralPath '/run/chrony-dhcp' -File -ErrorAction Stop | Where-Object { ([string]$_.Name) -cmatch '^[^.].*\\.sources$' })",
+        "    if ($rf.Count -gt 0) { $extra += @(Get-Content -Path '/run/chrony-dhcp/*.sources' -ErrorAction Stop | Where-Object { ([string]$_.PSChildName) -cmatch '^[^.].*\\.sources$' }) }",
+        "}",
+        "if ($loadVarRunDhcp -and (Test-Path -LiteralPath '/var/run/chrony-dhcp' -PathType Container)) {",
+        "    $vf = @(Get-ChildItem -LiteralPath '/var/run/chrony-dhcp' -File -ErrorAction Stop | Where-Object { ([string]$_.Name) -cmatch '^[^.].*\\.sources$' })",
+        "    if ($vf.Count -gt 0) { $extra += @(Get-Content -Path '/var/run/chrony-dhcp/*.sources' -ErrorAction Stop | Where-Object { ([string]$_.PSChildName) -cmatch '^[^.].*\\.sources$' }) }",
+        "}",
         "foreach ($raw in $extra) {",
         "    $t = ([string]$raw).Trim()",
-        "    if ([string]::IsNullOrEmpty($t) -or $t -match '^[#!;%]') { continue }",
+        "    if ([string]::IsNullOrEmpty($t) -or $t -cmatch '^[#!;%]') { continue }",
+        "    if ($t -cmatch '^(?i:confdir|sourcedir|include)\\b') { $unread++; continue }",
         "    $t = ([string](([string]$t) -replace '\\s+#.*$', '')).Trim()",
         "    if ([string]::IsNullOrEmpty($t)) { continue }",
-        "    if ($t -match '^(?i:confdir|sourcedir|include)\\b') { $unread++; continue }",
         "    $lines += $t",
         "}",
         "$srvLines = @($lines | Where-Object { ([string]$_) -match '^(?i:server|pool|peer)\\s+(\\S+)' })",
@@ -1120,8 +1089,9 @@ def _build_chrony_servers(cmds, text, values):
         + " + $(if ($unread) { ' - unread include/confdir/sourcedir (' + $unread + ')' } else { '' }))",
         "return ($unread -eq 0 -and $servers.Count -ge 1 -and $bad.Count -eq 0%s)" % (" -and $badPoll.Count -eq 0" if maxpoll else ""),
     ]
-    reads = [["Get-Content", CMD_WHAT["Get-Content"]], ["Test-Path", CMD_WHAT["Test-Path"]],
-             ["Where-Object", CMD_WHAT["Where-Object"]], ["[regex]", "compare text in memory"]]
+    reads = [["Get-Content", CMD_WHAT["Get-Content"]], ["Get-ChildItem", CMD_WHAT["Get-ChildItem"]],
+             ["Test-Path", CMD_WHAT["Test-Path"]], ["Where-Object", CMD_WHAT["Where-Object"]],
+             ["[regex]", "compare text in memory"]]
     poll_txt = (" with maxpoll <= %d" % maxpoll) if maxpoll else ""
     return _done("\n".join(lines), reads,
                  ("chrony loaded configuration uses only the site's NTP servers (%s)%s" % (", ".join(srvs), poll_txt),
@@ -1141,6 +1111,42 @@ def _chrony_servers(cmds, text, values, rule_id=""):
     if not (re.search(r"authoritative.*time source|ntp server", text, re.I) and "chrony.conf" in text.lower()):
         return None
     return _build_chrony_servers(cmds, text, values)
+
+
+def _build_openssl_crypto_policy(c):
+    code = "\n".join([
+        "# DISA: %s - uncommented .include of /etc/crypto-policies/back-ends/opensslcnf.config?" % c,
+        "if (-not (Test-Path -LiteralPath '/etc/pki/tls/openssl.cnf' -PathType Leaf)) { Write-Verbose 'read: /etc/pki/tls/openssl.cnf not found'; return $false }",
+        "try {",
+        "    $raw = @(Get-Content -LiteralPath '/etc/pki/tls/openssl.cnf' -ErrorAction Stop)",
+        "} catch {",
+        "    Write-Verbose 'read: /etc/pki/tls/openssl.cnf could not be read'",
+        "    return $false",
+        "}",
+        "$l = @($raw | Where-Object { ([string]$_) -cmatch '^\\s*\\.include(?:\\s*=\\s*|\\s+)/etc/crypto-policies/back-ends/opensslcnf\\.config(?:\\s+[#;].*)?\\s*$' })",
+        "Write-Verbose ('read: ' + $(if ($l.Count) { (@($l | ForEach-Object { ([string]$_).Trim() }) -join ' | ') } else { 'no uncommented .include for /etc/crypto-policies/back-ends/opensslcnf.config in /etc/pki/tls/openssl.cnf' }))",
+        "return ($l.Count -ge 1)",
+    ])
+    reads = [["Test-Path", CMD_WHAT["Test-Path"]], ["Get-Content", CMD_WHAT["Get-Content"]],
+             ["Where-Object", CMD_WHAT["Where-Object"]], ["ForEach-Object", CMD_WHAT["ForEach-Object"]]]
+    return _done(code, reads,
+                 ("/etc/pki/tls/openssl.cnf has an uncommented .include for /etc/crypto-policies/back-ends/opensslcnf.config",
+                  "/etc/pki/tls/openssl.cnf is missing, unreadable, or has no uncommented .include for /etc/crypto-policies/back-ends/opensslcnf.config"),
+                 c)
+
+
+def _openssl_crypto_policy(cmds, text, rule_id=""):
+    """1.148.3: RHEL 8 V-288829 / RHEL 9 V-288833 / RHEL 10 V-288827 (OpenSSL includes crypto-policies opensslcnf.config)."""
+    if rule_id not in OPENSSL_CRYPTO_POLICY_RULES or len(cmds) != 1:
+        return None
+    c = cmds[0]
+    if not re.match(r"^grep\s+(?:-\w+\s+)*['\"]?opensslcnf\.config['\"]?\s+/etc/pki/tls/openssl\.cnf$", c, re.I):
+        return None
+    if "/etc/crypto-policies/back-ends/opensslcnf.config" not in text:
+        return None
+    if not re.search(r"is not (?:defined|present|found|configured) in", text, re.I):
+        return None
+    return _build_openssl_crypto_policy(c)
 
 
 # ---- ACT, for a rule no pattern fits ------------------------------------------------------------------------------------
@@ -1342,6 +1348,8 @@ def stig_answer_drafts(picks, values=None, act_on=True, act=None, windows=False)
                 out[p["v"]]["disa"] = d.get("disa") or ""
         elif d and d["kind"] == "role_scoped":
             out[p["v"]] = {"why": "Not drafted - the check applies only to a specific server role. A shared key cannot represent that scope."}
+        elif d and d["kind"] == "manual":
+            out[p["v"]] = {"why": d["why"]}
         elif d and d["kind"] == "needs":
             out[p["v"]] = {"why": "Not drafted - needs answer_keys_values.%s (%s). Add to the template's Variables: %s" % (
                 d["needs"], d["why"], d["example"])}

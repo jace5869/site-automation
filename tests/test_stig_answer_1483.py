@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
@@ -103,6 +104,16 @@ $ sudo grep -i server /etc/chrony.conf
 server de.time.corp.example.mil
 
 If the parameter "server" is not set or is not set to an authoritative DoW time source, this is a finding."""
+
+T_OPENSSL_V288829 = """Verify the RHEL 8 OpenSSL library is configured to use only ciphers employing FIPS 140-3-approved algorithms with the following command:
+
+$ grep -i opensslcnf.config /etc/pki/tls/openssl.cnf
+.include = /etc/crypto-policies/back-ends/opensslcnf.config
+
+If the "opensslcnf.config" is not defined in the "/etc/pki/tls/openssl.cnf" file, this is a finding."""
+
+T_OPENSSL_V288833 = T_OPENSSL_V288829.replace("RHEL 8", "RHEL 9")
+T_OPENSSL_V288827 = T_OPENSSL_V288829.replace("RHEL 8", "RHEL 10")
 
 # Unrelated DISA rules whose V-IDs were wrongly mapped in the buggy fallback (Codex P1 findings 1-3)
 T_V230392_DISK_FULL = """Verify RHEL 8 takes the appropriate action when the audit storage volume is full.
@@ -413,11 +424,19 @@ class TestFixedPatterns1483(unittest.TestCase):
             dict(v="V-257945", sv="SV-257945", title="Chrony NTP RHEL 9", ok=True, expected="Not_Reviewed", check_text=T_CHRONY_V257945),
             dict(v="V-230484", sv="SV-230484", title="Chrony NTP RHEL 8", ok=True, expected="Not_Reviewed", check_text=T_CHRONY_V257945),
             dict(v="V-281336", sv="SV-281336", title="Chrony NTP RHEL 10", ok=True, expected="Not_Reviewed", check_text=T_CHRONY_V257945),
+            dict(v="V-288829", sv="SV-288829r1261888_rule", title="OpenSSL RHEL 8", ok=True, expected="Not_Reviewed", check_text=T_OPENSSL_V288829),
+            dict(v="V-288833", sv="SV-288833r1268237_rule", title="OpenSSL RHEL 9", ok=True, expected="Not_Reviewed", check_text=T_OPENSSL_V288833),
+            dict(v="V-288827", sv="SV-288827r1273576_rule", title="OpenSSL RHEL 10", ok=True, expected="Not_Reviewed", check_text=T_OPENSSL_V288827),
         ]
         self.assertEqual(a.stig_answer_for_act(picks, SITE_VALUES), [])
         drafts = a.stig_answer_drafts(picks, SITE_VALUES, act_on=False)
         for p in picks:
             self.assertEqual(drafts[p["v"]]["by"], "pattern", (p["v"], drafts[p["v"]]))
+        # OpenSSL pattern needs NO site values and works with SV-...r..._rule IDs too
+        d_sv = a.stig_answer_draft(T_OPENSSL_V288829, {}, rule_id="SV-288829r1261888_rule")
+        self.assertEqual(d_sv["kind"], "pattern")
+        self.assertEqual(d_sv["uses"], {})
+        self.assertTrue(d_sv["code"].startswith("# DISA:"))
 
         # Matching check text with wrong/missing rule_id -> None
         self.assertIsNone(a.stig_answer_draft(T_PATCH_V257778, SITE_VALUES))
@@ -425,12 +444,17 @@ class TestFixedPatterns1483(unittest.TestCase):
         self.assertIsNone(a.stig_answer_draft(T_AUDIT_SPACE_V258155, SITE_VALUES, rule_id="V-230392"))
         self.assertIsNone(a.stig_answer_draft(T_TEMP_ACCT_V258047, SITE_VALUES, rule_id="V-230322"))
         self.assertIsNone(a.stig_answer_draft(T_CHRONY_V257945, SITE_VALUES, rule_id="V-257941"))
+        self.assertIsNone(a.stig_answer_draft(T_OPENSSL_V288829, {}, rule_id="V-999999"))
+        self.assertIsNone(a.stig_answer_draft(T_OPENSSL_V288833, {}, rule_id="V-257941"))
 
         # Matching rule_id with wrong check text -> None (even if ACT fails)
         self.assertIsNone(a.stig_answer_draft(T_ASK_ONLY, SITE_VALUES, rule_id="V-257778"))
         self.assertIsNone(a.stig_answer_draft(T_ASK_ONLY, SITE_VALUES, rule_id="V-258155"))
         self.assertIsNone(a.stig_answer_draft(T_ASK_ONLY, SITE_VALUES, rule_id="V-258047"))
         self.assertIsNone(a.stig_answer_draft(T_ASK_ONLY, SITE_VALUES, rule_id="V-257945"))
+        self.assertIsNone(a.stig_answer_draft(T_ASK_ONLY, {}, rule_id="V-288829"))
+        self.assertIsNone(a.stig_answer_draft(T_ASK_ONLY, {}, rule_id="V-288833"))
+        self.assertIsNone(a.stig_answer_draft(T_ASK_ONLY, {}, rule_id="V-288827"))
 
     def test_missing_values_ask_for_the_right_key(self):
         self.assertEqual(a.stig_answer_draft(T_PATCH_V257778, {}, rule_id="V-257778")["needs"], "max_patch_age_days")
@@ -440,17 +464,16 @@ class TestFixedPatterns1483(unittest.TestCase):
         self.assertEqual(a.stig_answer_draft(T_CHRONY_V257945, {"ntp_servers": []}, rule_id="V-257945")["needs"], "ntp_servers")
 
     def test_replay_and_reads_grammar_for_commands(self):
-        self.assertTrue(host.replay_ok(["/usr/bin/chage", "-l", "temp_sa1"]))
+        # None of chage / df / dnf may be replayed outside the sandbox (dnf writes /var/log/dnf.log on DNF4)
+        self.assertFalse(host.replay_ok(["/usr/bin/chage", "-l", "temp_sa1"]))
         self.assertFalse(host.replay_ok(["/usr/bin/chage", "-E", "2030-01-01", "temp_sa1"]))
-        self.assertTrue(host.replay_ok(["/usr/bin/df", "-P", "-B1"]))
+        self.assertFalse(host.replay_ok(["/usr/bin/df", "-P", "-B1"]))
         self.assertFalse(host.replay_ok(["/usr/bin/df", "-h"]))
-        self.assertTrue(host.replay_ok(["/usr/bin/dnf", "history", "list"]))
+        self.assertFalse(host.replay_ok(["/usr/bin/dnf", "history", "list"]))
         self.assertFalse(host.replay_ok(["/usr/bin/dnf", "install", "aide"]))
         self.assertFalse(host.replay_ok(["/usr/bin/dnf", "repolist"]))
-        self.assertEqual(reads.gram("/usr/bin/dnf", ["history", "list"]), "")
+        self.assertNotEqual(reads.gram("/usr/bin/dnf", ["history", "list"]), "")
         self.assertNotEqual(reads.gram("/usr/bin/dnf", ["repolist"]), "")
-        self.assertEqual(reads.pipeline_of("sudo dnf history list | more")[0], [["/usr/bin/dnf", "history", "list"]])
-        self.assertEqual(reads.pipeline_of("sudo yum history list | more")[0], [["/usr/bin/dnf", "history", "list"]])
         self.assertEqual(reads.gram("/usr/bin/df", ["-P", "-B1"]), "")
         self.assertEqual(reads.gram("/usr/bin/chage", ["-l", "temp_sa1"]), "")
         self.assertNotEqual(reads.gram("/usr/bin/chage", ["-d", "0", "temp_sa1"]), "")
@@ -463,8 +486,10 @@ class TestFixedPatterns1483(unittest.TestCase):
             ("V-258155", T_AUDIT_SPACE_V258155, {"min_audit_storage_gb": [10]}),
             ("V-230476", T_AUDIT_SPACE_V230476, {"min_audit_storage_gb": [10]}),
             ("V-258047", T_TEMP_ACCT_V258047, {"temporary_accounts": []}),
-            ("V-258047", T_TEMP_ACCT_V258047, {"temporary_accounts": ["temp_sa1"]}),
             ("V-257945", T_CHRONY_V257945, {"ntp_servers": ["de.time.corp.example.mil", "it.time.corp.example.mil"]}),
+            ("V-288829", T_OPENSSL_V288829, {}),
+            ("V-288833", T_OPENSSL_V288833, {}),
+            ("V-288827", T_OPENSSL_V288827, {}),
         ]
         for rid, text, vals in cases:
             d = a.stig_answer_draft(text, vals, rule_id=rid)
@@ -474,8 +499,7 @@ class TestFixedPatterns1483(unittest.TestCase):
             calls = [[str(x) for x in c] for c in (g.get("calls") or []) if isinstance(c, list)]
             gp = g.get("paths") or []
             self.assertEqual(host.blind(d["code"], calls, [gp] if isinstance(gp, dict) else gp), "", (rid, vals, g))
-            for argv in host.replays_for(calls):
-                self.assertTrue(host.replay_ok(argv), argv)
+            self.assertEqual(host.replays_for(calls), [], (rid, calls))
         # Unsafe forms still refused by GATE_PS1
         for bad_code in (
             "& /usr/bin/chage -E 2030-01-01 'temp_sa1'",
@@ -650,45 +674,9 @@ class TestFixedPatterns1483(unittest.TestCase):
             r = _eval_ps(code_empty)
             self.assertEqual(r["values"], [False], r)
 
-            # 4) Listed temporary account: 30-day account on day 29 -> MUST BE FALSE!
+            # 4) Non-empty temporary_accounts list -> never drafted (creation date unreadable on Linux)
             d_ta = a.stig_answer_draft(T_TEMP_ACCT_V258047, {"temporary_accounts": ["temp_sa1"]}, rule_id="V-258047")
-            write_host(
-                ["root:x:0:0:root:/root:/bin/bash", "temp_sa1:x:1001:1001:Temp SA:/home/temp_sa1:/bin/bash"],
-                ["root:!:19000:0:99999:7:::", "temp_sa1:!:%d:0:99999:7::%d:" % (today_days - 29, today_days + 1)],
-            )
-
-            def run_chage(chg_s, exp_s):
-                ch = os.path.join(td, "fake-chage")
-                with open(ch, "w") as f:
-                    f.write("#!/bin/sh\necho 'Last password change : %s'\necho 'Account expires : %s'\n" % (chg_s, exp_s))
-                os.chmod(ch, 0o755)
-                code = (d_ta["code"]
-                        .replace("'/etc/passwd'", "'%s'" % pw)
-                        .replace("'/etc/shadow'", "'%s'" % sh)
-                        .replace("/usr/bin/chage", ch))
-                return _eval_ps(code)
-
-            day_minus_29 = (today - datetime.timedelta(days=29)).strftime("%b %d, %Y")
-            tomorrow = (today + datetime.timedelta(days=1)).strftime("%b %d, %Y")
-            today_fmt = today.strftime("%b %d, %Y")
-            in_3_days = (today + datetime.timedelta(days=3)).strftime("%b %d, %Y")
-            in_4_days = (today + datetime.timedelta(days=4)).strftime("%b %d, %Y")
-
-            # 30-day account on day 29 -> FALSE!
-            r = run_chage(day_minus_29, tomorrow)
-            self.assertEqual(r["values"], [False], r)
-            # 4-day (96h) account created today -> FALSE!
-            r = run_chage(today_fmt, in_4_days)
-            self.assertEqual(r["values"], [False], r)
-            # Never expires -> FALSE!
-            r = run_chage(today_fmt, "never")
-            self.assertEqual(r["values"], [False], r)
-            # Unknown creation/password change -> FALSE!
-            r = run_chage("password must be changed", tomorrow)
-            self.assertEqual(r["values"], [False], r)
-            # Genuine 72h account created today -> TRUE!
-            r = run_chage(today_fmt, in_3_days)
-            self.assertEqual(r["values"], [True], r)
+            self.assertEqual(d_ta, {"kind": "manual", "why": "Not drafted: verify the 72-hour expiry by hand"})
         finally:
             shutil.rmtree(td, ignore_errors=True)
 
@@ -713,8 +701,11 @@ class TestFixedPatterns1483(unittest.TestCase):
                         .replace("'/etc/chrony.conf'", "'%s'" % cf)
                         .replace("'/etc/chrony.d/*.conf'", "'%s/*.conf'" % cd)
                         .replace("'/etc/chrony.d/*.sources'", "'%s/*.sources'" % cd)
+                        .replace("'/etc/chrony.d'", "'%s'" % cd)
                         .replace("'/run/chrony-dhcp/*.sources'", "'%s/*.sources'" % dhcp)
-                        .replace("'/var/run/chrony-dhcp/*.sources'", "'%s/*.sources'" % dhcp))
+                        .replace("'/var/run/chrony-dhcp/*.sources'", "'%s/*.sources'" % dhcp)
+                        .replace("'/run/chrony-dhcp'", "'%s'" % dhcp)
+                        .replace("'/var/run/chrony-dhcp'", "'%s'" % dhcp))
                 return _eval_ps(code)
 
             # Put an approved server in /etc/chrony.d/10-ntp.conf, but DO NOT include it in chrony.conf!
@@ -757,6 +748,375 @@ class TestFixedPatterns1483(unittest.TestCase):
             self.assertEqual(r["values"], [False], r)
         finally:
             shutil.rmtree(td, ignore_errors=True)
+
+    @unittest.skipUnless(PWSH, "pwsh is not here")
+    def test_openssl_crypto_policy_forms_comments_missing_and_unreadable(self):
+        td = tempfile.mkdtemp(prefix="sa-1483-ossl-")
+        try:
+            d = a.stig_answer_draft(T_OPENSSL_V288829, {}, rule_id="V-288829")
+            self.assertEqual(d["kind"], "pattern")
+            self.assertEqual(d["uses"], {})
+            self.assertIn("DISA:", d["code"].splitlines()[0])
+            self.assertIn("Write-Verbose", d["code"])
+
+            cnf = os.path.join(td, "openssl.cnf")
+
+            def eval_cnf(content):
+                if content is None:
+                    if os.path.exists(cnf):
+                        os.chmod(cnf, 0o600)
+                        os.remove(cnf)
+                else:
+                    if os.path.exists(cnf):
+                        os.chmod(cnf, 0o600)
+                    with open(cnf, "w") as f:
+                        f.write(content)
+                return _eval_ps(d["code"].replace("'/etc/pki/tls/openssl.cnf'", "'%s'" % cnf))
+
+            # Both forms pass (with '=' and without '='), leading whitespace and inline comments allowed
+            for ok_txt in (
+                "[openssl_init]\n.include = /etc/crypto-policies/back-ends/opensslcnf.config\n",
+                "[openssl_init]\n.include /etc/crypto-policies/back-ends/opensslcnf.config\n",
+                "   .include = /etc/crypto-policies/back-ends/opensslcnf.config  \n",
+                "\t.include   /etc/crypto-policies/back-ends/opensslcnf.config\n",
+                ".include=/etc/crypto-policies/back-ends/opensslcnf.config\n",
+                ".include = /etc/crypto-policies/back-ends/opensslcnf.config # FIPS\n",
+            ):
+                r = eval_cnf(ok_txt)
+                self.assertTrue(r["ok"], (ok_txt, r))
+                self.assertEqual(r["values"], [True], (ok_txt, r))
+                self.assertIn("read:", r["read"])
+
+            # Commented lines (# or ;) and path inside another word fail
+            for bad_txt in (
+                "# .include = /etc/crypto-policies/back-ends/opensslcnf.config\n",
+                "  # .include /etc/crypto-policies/back-ends/opensslcnf.config\n",
+                "; .include = /etc/crypto-policies/back-ends/opensslcnf.config\n",
+                "  ; .include /etc/crypto-policies/back-ends/opensslcnf.config\n",
+                ".include = /etc/crypto-policies/back-ends/opensslcnf.config.bak\n",
+                ".include = /tmp/etc/crypto-policies/back-ends/opensslcnf.config\n",
+                ".include/etc/crypto-policies/back-ends/opensslcnf.config\n",
+                "foo.include = /etc/crypto-policies/back-ends/opensslcnf.config\n",
+                ".include = /etc/crypto-policies/back-ends/opensslcnf.config extra\n",
+                "[openssl_init]\n",
+            ):
+                r = eval_cnf(bad_txt)
+                self.assertTrue(r["ok"], (bad_txt, r))
+                self.assertEqual(r["values"], [False], (bad_txt, r))
+                self.assertIn("read:", r["read"])
+
+            # Missing file -> false (clean boolean, not exception)
+            r = eval_cnf(None)
+            self.assertTrue(r["ok"], r)
+            self.assertEqual(r["values"], [False], r)
+            self.assertIn("not found", r["read"])
+
+            # Unreadable file -> false (when non-root)
+            if os.geteuid() != 0:
+                with open(cnf, "w") as f:
+                    f.write(".include = /etc/crypto-policies/back-ends/opensslcnf.config\n")
+                os.chmod(cnf, 0o000)
+                try:
+                    r = _eval_ps(d["code"].replace("'/etc/pki/tls/openssl.cnf'", "'%s'" % cnf))
+                    self.assertTrue(r["ok"], r)
+                    self.assertEqual(r["values"], [False], r)
+                    self.assertIn("could not be read", r["read"])
+                finally:
+                    os.chmod(cnf, 0o600)
+        finally:
+            shutil.rmtree(td, ignore_errors=True)
+
+    @unittest.skipUnless(os.path.isdir(os.path.expanduser("~/relpub/disa")), "DISA XCCDF benchmarks not present")
+    def test_disa_xccdf_sweep_exact_match_counts(self):
+        disa_dir = os.path.expanduser("~/relpub/disa")
+        ns = {"x": "http://checklists.nist.gov/xccdf/1.1"}
+        expected_total = {
+            "U_RHEL_8_STIG_V2R9_Manual-xccdf.xml": (371, 75, {"V-230222", "V-230476", "V-230374", "V-230484", "V-288829"}),
+            "U_RHEL_9_STIG_V2R10_Manual-xccdf.xml": (445, 229, {"V-257778", "V-258155", "V-258047", "V-257945", "V-288833"}),
+            "U_RHEL_10_STIG_V1R3_Manual-xccdf.xml": (435, 225, {"V-281106", "V-281173", "V-281336", "V-288827"}),
+        }
+        bound_all = (a.PATCH_AGE_RULES | a.AUDIT_STORAGE_RULES | a.TEMP_ACCOUNTS_RULES |
+                     a.CHRONY_NTP_RULES | a.OPENSSL_CRYPTO_POLICY_RULES)
+        ossl_hits = set()
+        for fn, (exp_rules, exp_matched, exp_bound) in expected_total.items():
+            path = os.path.join(disa_dir, fn)
+            if not os.path.isfile(path):
+                continue
+            root = ET.parse(path).getroot()
+            total = matched = 0
+            bound_hits = set()
+            for g in root.findall(".//x:Group", ns):
+                gid = g.attrib.get("id", "")
+                r = g.find("x:Rule", ns)
+                if r is None:
+                    continue
+                cc = r.findtext(".//x:check-content", "", ns) or ""
+                total += 1
+                d = a.stig_answer_draft(cc, SITE_VALUES, rule_id=gid)
+                if d:
+                    matched += 1
+                    if gid in bound_all:
+                        bound_hits.add(gid)
+                    if "opensslcnf.config" in (d.get("code") or ""):
+                        ossl_hits.add(gid)
+            self.assertEqual(total, exp_rules, fn)
+            self.assertEqual(matched, exp_matched, fn)
+            self.assertEqual(bound_hits, exp_bound, fn)
+        self.assertEqual(ossl_hits, set(a.OPENSSL_CRYPTO_POLICY_RULES))
+
+
+class TestCodexReGate1483e(unittest.TestCase):
+    """Regression tests for the 5 Codex re-gate findings (must fail before fix, pass after)."""
+
+    @unittest.skipUnless(PWSH, "pwsh is not here")
+    def test_1_audit_storage_shared_var_log_with_var_log_audit_log_fails(self):
+        """Finding 1: log_file = /var/log/audit.log on a shared 100 GiB /var/log mount with only
+        1 GiB free must use AVAILABLE space (shared), NOT total size -> MUST BE FALSE."""
+        td = tempfile.mkdtemp(prefix="sa-1483e-au-")
+        try:
+            ac = os.path.join(td, "auditd.conf")
+            with open(ac, "w") as f:
+                f.write("log_file = /var/log/audit.log\n")
+            d_au = a.stig_answer_draft(T_AUDIT_SPACE_V258155, {"min_audit_storage_gb": [10]}, rule_id="V-258155")
+
+            def run_df(rows):
+                p = os.path.join(td, "fake-df")
+                with open(p, "w") as f:
+                    f.write("#!/bin/sh\necho 'Filesystem 1-blocks Used Available Capacity Mounted on'\n")
+                    for row in rows:
+                        f.write("echo '%s'\n" % row)
+                os.chmod(p, 0o755)
+                code = d_au["code"].replace("'/etc/audit/auditd.conf'", "'%s'" % ac).replace("/usr/bin/df", p)
+                return _eval_ps(code)
+
+            # Shared /var/log (100 GiB total, 1 GiB free) with log_file = /var/log/audit.log -> FALSE!
+            r = run_df([
+                "/dev/sda1 5368709120 100 5000000000 1% /",
+                "/dev/sda2 107374182400 106300440576 1073741824 99% /var/log",
+            ])
+            self.assertEqual(r["values"], [False], r)
+
+            # Shared /var/log (100 GiB total, 20 GiB free) with log_file = /var/log/audit.log -> TRUE!
+            r = run_df([
+                "/dev/sda1 5368709120 100 5000000000 1% /",
+                "/dev/sda2 107374182400 85899345920 21474836480 80% /var/log",
+            ])
+            self.assertEqual(r["values"], [True], r)
+        finally:
+            shutil.rmtree(td, ignore_errors=True)
+
+    @unittest.skipUnless(PWSH, "pwsh is not here")
+    def test_2_temporary_accounts_nonempty_never_drafted_empty_has_attestation_note(self):
+        """Finding 2: account creation date is not reliably readable on Linux (a 30-day account whose
+        password changed on day 29 falsely passed chage -l). Non-empty list -> Not drafted (no pattern,
+        no ACT, never pass). Empty [] -> passes clean host with site-attestation note."""
+        # Non-empty list -> never a pattern, never sent to ACT, Not drafted by hand
+        d_nonempty = a.stig_answer_draft(T_TEMP_ACCT_V258047, {"temporary_accounts": ["temp_sa1"]}, rule_id="V-258047")
+        self.assertIsNotNone(d_nonempty)
+        self.assertNotEqual(d_nonempty.get("kind"), "pattern", d_nonempty)
+        self.assertNotIn("code", d_nonempty, d_nonempty)
+        pick = dict(v="V-258047", sv="SV-258047", title="Temp accts", ok=True, expected="Not_Reviewed",
+                    check_text=T_TEMP_ACCT_V258047)
+        self.assertEqual(a.stig_answer_for_act([pick], {"temporary_accounts": ["temp_sa1"]}), [])
+        drafts = a.stig_answer_drafts([pick], {"temporary_accounts": ["temp_sa1"]}, act_on=True,
+                                      act={"V-258047": {"code": "return $true"}})
+        self.assertNotIn("code", drafts["V-258047"], drafts["V-258047"])
+        self.assertIn("Not drafted: verify the 72-hour expiry by hand", drafts["V-258047"]["why"])
+
+        # Empty list [] -> passes on clean host with explicit site attestation note
+        d_empty = a.stig_answer_draft(T_TEMP_ACCT_V258047, {"temporary_accounts": []}, rule_id="V-258047")
+        self.assertEqual(d_empty["kind"], "pattern", d_empty)
+        note = "site attests no temporary accounts (answer_keys_values.temporary_accounts: [])"
+        self.assertIn(note, d_empty["true"])
+        td = tempfile.mkdtemp(prefix="sa-1483e-ta-")
+        try:
+            pw = os.path.join(td, "passwd")
+            sh = os.path.join(td, "shadow")
+            with open(pw, "w") as f:
+                f.write("root:x:0:0:root:/root:/bin/bash\njdoe:x:1000:1000:Jane Doe:/home/jdoe:/bin/bash\n")
+            with open(sh, "w") as f:
+                f.write("root:!:19000:0:99999:7:::\njdoe:!:19000:0:99999:7:::\n")
+            code = d_empty["code"].replace("'/etc/passwd'", "'%s'" % pw).replace("'/etc/shadow'", "'%s'" % sh)
+            r = _eval_ps(code)
+            self.assertEqual(r["values"], [True], r)
+            self.assertIn(note, r["read"])
+        finally:
+            shutil.rmtree(td, ignore_errors=True)
+
+    @unittest.skipUnless(PWSH, "pwsh is not here")
+    def test_3_chrony_case_sensitive_paths_and_exact_include_rules(self):
+        """Finding 3: chrony include/confdir/sourcedir path matching MUST be case-sensitive;
+        confdir /etc/CHRONY.d must NOT load /etc/chrony.d, and uppercase .CONF files must NOT be loaded."""
+        td = tempfile.mkdtemp(prefix="sa-1483e-ch-")
+        try:
+            cf = os.path.join(td, "chrony.conf")
+            cd = os.path.join(td, "chrony.d")
+            dhcp = os.path.join(td, "chrony-dhcp")
+            os.makedirs(cd)
+            os.makedirs(dhcp)
+            d_ch = a.stig_answer_draft(
+                T_CHRONY_V257945,
+                {"ntp_servers": ["de.time.corp.example.mil", "it.time.corp.example.mil"]},
+                rule_id="V-257945",
+            )
+
+            def eval_chrony(main_txt):
+                with open(cf, "w") as f:
+                    f.write(main_txt)
+                code = (d_ch["code"]
+                        .replace("'/etc/chrony.conf'", "'%s'" % cf)
+                        .replace("'/etc/chrony.d/*.conf'", "'%s/*.conf'" % cd)
+                        .replace("'/etc/chrony.d/*.sources'", "'%s/*.sources'" % cd)
+                        .replace("'/etc/chrony.d'", "'%s'" % cd)
+                        .replace("'/run/chrony-dhcp/*.sources'", "'%s/*.sources'" % dhcp)
+                        .replace("'/var/run/chrony-dhcp/*.sources'", "'%s/*.sources'" % dhcp)
+                        .replace("'/run/chrony-dhcp'", "'%s'" % dhcp)
+                        .replace("'/var/run/chrony-dhcp'", "'%s'" % dhcp))
+                return _eval_ps(code)
+
+            # Approved server sitting in /etc/chrony.d/10-ntp.conf
+            with open(os.path.join(cd, "10-ntp.conf"), "w") as f:
+                f.write("server de.time.corp.example.mil iburst maxpoll 16\n")
+
+            # 1) confdir /etc/CHRONY.d (wrong case) must NOT load /etc/chrony.d -> MUST BE FALSE!
+            r = eval_chrony("confdir /etc/CHRONY.d\ndriftfile /var/lib/chrony/drift\n")
+            self.assertEqual(r["values"], [False], r)
+
+            # 2) include /etc/CHRONY.d/*.conf (wrong case) -> MUST BE FALSE!
+            r = eval_chrony("include /etc/CHRONY.d/*.conf\n")
+            self.assertEqual(r["values"], [False], r)
+
+            # 3) sourcedir /etc/chrony.d does NOT load *.conf -> MUST BE FALSE!
+            r = eval_chrony("sourcedir /etc/chrony.d\n")
+            self.assertEqual(r["values"], [False], r)
+
+            # 4) Uppercase extension .CONF is NOT loaded by chrony confdir on Linux -> MUST BE FALSE!
+            os.remove(os.path.join(cd, "10-ntp.conf"))
+            with open(os.path.join(cd, "10-ntp.CONF"), "w") as f:
+                f.write("server de.time.corp.example.mil iburst maxpoll 16\n")
+            r = eval_chrony("confdir /etc/chrony.d\n")
+            self.assertEqual(r["values"], [False], r)
+            r = eval_chrony("include /etc/chrony.d/*.conf\n")
+            self.assertEqual(r["values"], [False], r)
+        finally:
+            shutil.rmtree(td, ignore_errors=True)
+
+    @unittest.skipUnless(PWSH, "pwsh is not here")
+    def test_4_patch_age_rejects_excludes_and_readonly_failure_returns_false(self):
+        """Finding 4: upgrade --exclude=kernel* / -x kernel* / partial updates must be ignored so overdue
+        patches fail; if dnf history list fails (cannot run read-only), return False (Open)."""
+        td = tempfile.mkdtemp(prefix="sa-1483e-pa-")
+        try:
+            now = datetime.datetime.now()
+            today_s = (now - datetime.timedelta(hours=2)).strftime("%Y-%m-%d %H:%M")
+            stale_s = (now - datetime.timedelta(days=60)).strftime("%Y-%m-%d %H:%M")
+            d_pa = a.stig_answer_draft(T_PATCH_V257778, {"max_patch_age_days": [30]}, rule_id="V-257778")
+
+            def run_dnf(lines, rc=0):
+                p = os.path.join(td, "fake-dnf")
+                with open(p, "w") as f:
+                    f.write("#!/bin/sh\ncat <<'EOF'\n" + "\n".join(lines) + "\nEOF\nexit %d\n" % rc)
+                os.chmod(p, 0o755)
+                return _eval_ps(d_pa["code"].replace("/usr/bin/dnf", p))
+
+            for excluded_cmd in (
+                "upgrade --exclude=kernel*",
+                "upgrade --exclude kernel* -y",
+                "upgrade -x kernel* -y",
+                "upgrade -xkernel*",
+                "upgrade -yx kernel*",
+                "upgrade --excludepkgs=kernel*",
+                "upgrade --setopt=exclude=kernel* -y",
+                "update --advisory=RHSA-2026:0001 -y",
+                "upgrade --disablerepo=* --enablerepo=epel -y",
+                "upgrade kernel*",
+            ):
+                r = run_dnf([
+                    "ID | Command line | Date and time | Action(s) | Altered",
+                    "-------------------------------------------------------------------------------",
+                    "75 | %s | %s | Upgrade | 12" % (excluded_cmd, today_s),
+                    "69 | update -y | %s | Update | 18 EE" % stale_s,
+                ])
+                self.assertEqual(r["values"], [False], (excluded_cmd, r))
+
+            # If dnf history list fails inside the read-only sandbox -> False (Open), never True
+            r = run_dnf(["PermissionError: /var/log/dnf.log is read-only"], rc=1)
+            self.assertEqual(r["values"], [False], r)
+        finally:
+            shutil.rmtree(td, ignore_errors=True)
+
+    @unittest.skipUnless(PWSH, "pwsh is not here")
+    def test_5_no_pattern_command_runs_outside_sandbox(self):
+        """Finding 5: dnf history list (and every 1.148.3 pattern command) must run INSIDE the read-only
+        sandbox via the sandbox runner - NEVER replayed outside the sandbox via host.capture."""
+        self.assertNotIn("/usr/bin/dnf", host.REPLAY_ALWAYS)
+        self.assertNotIn("/usr/bin/df", host.REPLAY_ALWAYS)
+        self.assertNotIn("/usr/bin/chage", host.REPLAY_ALWAYS)
+        self.assertFalse(host.replay_ok(["/usr/bin/dnf", "history", "list"]))
+        self.assertFalse(host.replay_ok(["/usr/bin/df", "-P", "-B1"]))
+        self.assertFalse(host.replay_ok(["/usr/bin/chage", "-l", "temp_sa1"]))
+        # Cross-check reads module also must not run dnf outside a sandbox
+        self.assertNotEqual(reads.gram("/usr/bin/dnf", ["history", "list"]), "")
+
+        cases = [
+            ("V-257778", T_PATCH_V257778, {"max_patch_age_days": [30]}),
+            ("V-230222", T_PATCH_V230222, {"max_patch_age_days": [30]}),
+            ("V-258155", T_AUDIT_SPACE_V258155, {"min_audit_storage_gb": [10]}),
+            ("V-230476", T_AUDIT_SPACE_V230476, {"min_audit_storage_gb": [10]}),
+            ("V-258047", T_TEMP_ACCT_V258047, {"temporary_accounts": []}),
+            ("V-257945", T_CHRONY_V257945, {"ntp_servers": ["de.time.corp.example.mil"]}),
+            ("V-288829", T_OPENSSL_V288829, {}),
+        ]
+        for rid, text, vals in cases:
+            d = a.stig_answer_draft(text, vals, rule_id=rid)
+            self.assertEqual(d["kind"], "pattern", (rid, d))
+            g = _run_gate(d["code"])
+            self.assertTrue(g["ok"], (rid, g))
+            calls = [[str(x) for x in c] for c in (g.get("calls") or []) if isinstance(c, list)]
+            # Zero outside-sandbox replays for every pattern command
+            self.assertEqual(host.replays_for(calls), [], (rid, calls))
+            for argv in calls:
+                self.assertFalse(host.replay_ok(argv), (rid, argv))
+            # Verify sandbox_cmd wraps the trial command through the sandbox runner (systemd-run)
+            cmd = host.sandbox_cmd("/usr/bin/systemd-run", 30, binds={}, version=255) + host.trial_command(PWSH, d["code"])
+            self.assertEqual(cmd[0], "/usr/bin/systemd-run")
+            self.assertIn("ProtectSystem=strict", cmd)
+            self.assertIn("ReadOnlyPaths=/", cmd)
+
+        # End-to-end check on run_trial: every pattern command passes through the sandbox runner, never host.capture
+        orig_capture = host.capture
+        orig_run = host.subprocess.run
+        sandbox_invocations = []
+
+        def forbid_capture(*args, **kwargs):
+            raise AssertionError("capture() must never be called for pattern commands: %r" % (args,))
+
+        def fake_run(argv, *args, **kwargs):
+            sandbox_invocations.append(list(argv))
+
+            class _FakeProc:
+                returncode = 0
+                stdout = json.dumps({"ok": True, "values": [False], "kinds": ["Boolean"], "read": "read: mock"}).encode()
+                stderr = b""
+
+            return _FakeProc()
+
+        host.capture = forbid_capture
+        host.subprocess.run = fake_run
+        try:
+            for rid, text, vals in cases:
+                d = a.stig_answer_draft(text, vals, rule_id=rid)
+                r, err, _ = host.run_trial(PWSH, "/usr/bin/systemd-run", d["code"], 30, binds={}, version=255)
+                self.assertEqual(err, "", (rid, err))
+                self.assertIsInstance(r, dict, (rid, r))
+            self.assertEqual(len(sandbox_invocations), len(cases))
+            for argv in sandbox_invocations:
+                self.assertEqual(argv[0], "/usr/bin/systemd-run")
+                self.assertIn("ProtectSystem=strict", argv)
+                self.assertIn("ReadOnlyPaths=/", argv)
+        finally:
+            host.capture = orig_capture
+            host.subprocess.run = orig_run
 
 
 if __name__ == "__main__":
