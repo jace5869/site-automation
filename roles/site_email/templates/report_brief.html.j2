@@ -796,14 +796,31 @@ th.k-cat1,th.k-cat2,th.k-cat3,td.k-catn{text-align:right}
 {%- set gst = g.status if g.status | default('') in words else 'info' %}
 {%- set ghosts = g.hosts | default([]) %}
 {%- set glinks = g.host_links | default([]) %}
+{%- set gentries = g.entries | default([]) %}
+{%- set gcnt = (gentries | length) if gentries else (ghosts | length if ghosts else (g.count | default(1))) %}
 <details class="grp-item"{% if g.id | default('') %} id="{{ g.id | e }}"{% endif %}>
-<summary>{{ chip(gst, g.chip | default(chipword[gst])) }}{% if g.code | default('') %}<code class="grp-code">{{ g.code | default('') | e }}</code>{% else %}<span class="grp-txt">{{ g.title | default('') | e }}</span>{% endif %}<span class="grp-cnt">{{ ghosts | length if ghosts else (g.count | default(1)) }} {{ 'server' if (ghosts | length if ghosts else (g.count | default(1))) == 1 else 'servers' }} &#9656;</span></summary>
+<summary>{{ chip(gst, g.chip | default(chipword[gst])) }}{% if g.code | default('') %}<code class="grp-code">{{ g.code | default('') | e }}</code>{% if gentries and g.title | default(g.text | default('')) and g.title | default(g.text | default('')) != g.code | default('') %}<span class="grp-txt">{{ g.title | default(g.text | default('')) | e }}</span>{% endif %}{% else %}<span class="grp-txt">{{ g.title | default('') | e }}</span>{% endif %}<span class="grp-cnt">{{ gcnt }} {{ ('asset' if gcnt == 1 else 'assets') if gentries else ('server' if gcnt == 1 else 'servers') }} &#9656;</span></summary>
 <div class="grp-body">
+{%- if gentries %}
+{%- set g_has_note = gentries | selectattr('action', 'defined') | selectattr('action') | list | length > 0 or gentries | selectattr('why', 'defined') | selectattr('why') | list | length > 0 %}
+<table class="grp-tbl"><thead><tr><th>Host</th><th>Collection</th><th>Asset</th><th>STIG Manager now</th>{% if g_has_note %}<th>Note</th>{% endif %}</tr></thead><tbody>
+{%- for ge in gentries %}
+<tr>
+<td class="mono">{% if ge.href | default('') %}<a class="host-pill mono" href="{{ ge.href | e }}" data-jump-host="{{ ge.host | default('') | e }}">{{ ge.host | default('') | e }}</a>{% else %}{{ ge.host | default('') | e }}{% endif %}</td>
+<td{% if ge.collection_id | default('') %} title="collectionId: {{ ge.collection_id | e }}"{% endif %}>{{ ge.collection | default('-') | e }}</td>
+<td class="mono">{{ ge.asset | default('-') | e }}</td>
+<td>{{ ge.sm | default('-') | e }}</td>
+{%- if g_has_note %}<td>{{ [ge.action | default(''), ge.why | default('')] | select | join(' — ') | e }}</td>{% endif %}
+</tr>
+{%- endfor %}
+</tbody></table>
+{%- else %}
 {%- if g.why | default('') %}<p class="grp-line"><b>Why:</b> {{ g.why | e }}</p>{% endif %}
 {%- if g.effect | default('') %}<p class="grp-line"><b>What it does:</b> {{ g.effect | e }}</p>{% endif %}
 {%- if g.workflow | default('') %}<p class="grp-line"><b>Workflow:</b> {{ g.workflow | e }}</p>{% endif %}
 {%- for gl in g.lines | default([]) %}<p class="grp-line">{{ gl | e }}</p>{% endfor %}
 {%- if ghosts %}<div class="grp-hosts">{% for gh in ghosts %}{% if gh is mapping %}{% set hname = gh.host | default('') %}{% set hhref = gh.href | default('') %}{% else %}{% set hname = gh %}{% set hhref = glinks[loop.index0] if glinks | length > loop.index0 else '' %}{% endif %}{% if hhref %}<a class="host-pill mono" href="{{ hhref | e }}" data-jump-host="{{ hname | e }}">{{ hname | e }}</a>{% else %}<span class="host-pill mono">{{ hname | e }}</span>{% endif %}{% endfor %}</div>{% endif %}
+{%- endif %}
 </div>
 </details>
 {%- endfor %}
@@ -943,6 +960,7 @@ th.k-cat1,th.k-cat2,th.k-cat3,td.k-catn{text-align:right}
 {%- set dt = (s.details[ri] if s.details is defined and s.details | length > ri else none) %}
 {%- set rs = (s.row_status[loop.index0] if s.row_status is defined and s.row_status | length > loop.index0 else '') | default('', true) %}
 {%- set cs = (s.cell_status[loop.index0] if s.cell_status is defined and s.cell_status | length > loop.index0 else []) | default([], true) %}
+{%- set cts = (s.cell_titles[ri] if s.cell_titles is defined and s.cell_titles | length > ri else []) | default([], true) %}
 {%- set tg = (s.row_tags[ri] if s.row_tags is defined and s.row_tags | length > ri else {}) | default({}, true) %}
 <tr{% if rs in words %} class="r-{{ rs }}"{% endif %}{% if tg.pf | default('') %} data-pf="{{ tg.pf | e }}"{% endif %}{% set tgd = tg.data | default({}) | safe_data %}{% for k in tgd %} data-{{ k | e }}="{{ tgd[k] | e }}"{% endfor %}{% if tg.col | default('') %} data-col="{{ tg.col | e }}"{% endif %}{% if tg.id | default('') %} id="{{ tg.id | e }}"{% endif %}{% if 'cat' in tg and tg.cat is not none %} data-cat="{{ tg.cat | e }}"{% endif %}{% if tg.h | default('') %} data-h="{{ tg.h | lower | e }}"{% endif %}{% if s.row_filters is defined and s.row_filters | length > ri %}{% for vals in s.row_filters[ri] %} data-f{{ loop.index0 }}="|{{ vals | join('|') | e }}|"{% endfor %}{% endif %}>
 {%- for cell in row %}
@@ -950,6 +968,7 @@ th.k-cat1,th.k-cat2,th.k-cat3,td.k-catn{text-align:right}
 {%- set lbl = (s.column_titles[loop.index0] if s.column_titles is defined and s.column_titles | length > loop.index0 else s.columns[loop.index0] | default('')) | string %}
 {%- set kd = kinds[loop.index0] | default('mid') %}
 {%- set cst = (cs[loop.index0] if cs | length > loop.index0 else '') | default('', true) %}
+{%- set ct = (cts[loop.index0] if cts | length > loop.index0 else '') | default('', true) %}
 {%- if kd == 'x' %}
 <td class="k-x">{% if dt %}<button class="xb" type="button" aria-expanded="false" aria-label="Open {{ (row[1] if row | length > 1 else '') | string | e }}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>{% endif %}</td>
 {%- elif kd in ['cat1', 'cat2', 'cat3'] %}
@@ -991,12 +1010,12 @@ th.k-cat1,th.k-cat2,th.k-cat3,td.k-catn{text-align:right}
 {%- elif kd == 'wrap' %}
 {#- a column the report says wraps (1.12.0): its lines kept, a word up to 16 characters kept whole (cluster1-01, AFF-A400),
     a longer one breaks at its hyphens rather than widen the table (na-cluster-site-a-prod) #}
-<td class="k-wrap" data-l="{{ lbl | e }}" data-v="{{ text | e }}"><span class="cv">{% for ln in text.split('\n') %}{% if not loop.first %}{{ '\n' }}{% endif %}{% for w in ln.split(' ') %}{{ ' ' if not loop.first else '' }}{% if s.details is defined and w.isascii() and w.isalpha() and w | length <= 12 %}{{ w | e }}{% elif w | length <= 16 %}<span class="w">{{ nbw(w) }}</span>{% else %}{{ dw(w, ('link' in kinds or 'buttons' in kinds)) }}{% endif %}{% endfor %}{% endfor %}</span></td>
+<td class="k-wrap" data-l="{{ lbl | e }}" data-v="{{ text | e }}"{% if ct %} title="{{ ct | e }}"{% endif %}><span class="cv">{% for ln in text.split('\n') %}{% if not loop.first %}{{ '\n' }}{% endif %}{% for w in ln.split(' ') %}{{ ' ' if not loop.first else '' }}{% if s.details is defined and w.isascii() and w.isalpha() and w | length <= 12 %}{{ w | e }}{% elif w | length <= 16 %}<span class="w">{{ nbw(w) }}</span>{% else %}{{ dw(w, ('link' in kinds or 'buttons' in kinds)) }}{% endif %}{% endfor %}{% endfor %}</span></td>
 {%- elif kd == 'mid' %}
 {#- each word kept whole: a line breaks at a space, never at a hyphen inside an id (RHEL-09-412035) #}
-<td class="k-mid" data-l="{{ lbl | e }}"><span class="cv">{% for ln in text.split('\n') %}{{ '\n' if not loop.first else '' }}{% for w in ln.split(' ') %}{{ ' ' if not loop.first else '' }}{% if s.details is defined and w.isascii() and w.isalpha() and w | length <= 12 %}{{ w | e }}{% elif w | length <= 24 %}<span class="w">{{ nbw(w) }}</span>{% else %}{{ dw(w, ('link' in kinds or 'buttons' in kinds)) }}{% endif %}{% endfor %}{% endfor %}</span></td>
+<td class="k-mid" data-l="{{ lbl | e }}"{% if ct %} title="{{ ct | e }}"{% endif %}><span class="cv">{% for ln in text.split('\n') %}{{ '\n' if not loop.first else '' }}{% for w in ln.split(' ') %}{{ ' ' if not loop.first else '' }}{% if s.details is defined and w.isascii() and w.isalpha() and w | length <= 12 %}{{ w | e }}{% elif w | length <= 24 %}<span class="w">{{ nbw(w) }}</span>{% else %}{{ dw(w, ('link' in kinds or 'buttons' in kinds)) }}{% endif %}{% endfor %}{% endfor %}</span></td>
 {%- else %}
-<td class="k-{{ ('num' if kd == 'pct' else kd) | e }}" data-l="{{ lbl | e }}">{% if ('link' in kinds or 'buttons' in kinds) and kd == 'long' and '\n' not in text and text | length > 24 %}<span class="cv">{% for w in text.split(' ') %}{{ ' ' if not loop.first else '' }}{{ dw(w, true) }}{% endfor %}</span>{% else %}{% set kv = text | e if kd in ['num', 'pct'] else keep(text) %}{% if '<' in kv %}<span class="cv">{{ kv }}</span>{% else %}{{ kv }}{% endif %}{% endif %}</td>
+<td class="k-{{ ('num' if kd == 'pct' else kd) | e }}" data-l="{{ lbl | e }}"{% if ct %} title="{{ ct | e }}"{% endif %}>{% if ('link' in kinds or 'buttons' in kinds) and kd == 'long' and '\n' not in text and text | length > 24 %}<span class="cv">{% for w in text.split(' ') %}{{ ' ' if not loop.first else '' }}{{ dw(w, true) }}{% endfor %}</span>{% else %}{% set kv = text | e if kd in ['num', 'pct'] else keep(text) %}{% if '<' in kv %}<span class="cv">{{ kv }}</span>{% else %}{{ kv }}{% endif %}{% endif %}</td>
 {%- endif %}
 {%- endif %}
 {%- endfor %}

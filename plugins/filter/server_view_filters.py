@@ -1143,21 +1143,56 @@ def _stig_rule_text(rec, texts):
     return chk, fix
 
 
-def _recheck_rule_item(rec, group_label, cl_name, sev, fix_prose="", hint="", why_txt=""):
+_SM_WORDS = {"pass": "Not a Finding", "fail": "Open", "notapplicable": "Not Applicable", "notchecked": "Not Reviewed"}
+_RECHECK_NOT_WRITTEN = "Not written yet - written after approval in workflow 'STIG - recheck and update STIG Manager'."
+
+
+def _recheck_sm_target(obj):
+    if not isinstance(obj, dict):
+        return ("", "", "")
+    sm = obj.get("stigman") if isinstance(obj.get("stigman"), dict) else {}
+    asset = str(obj.get("asset") or sm.get("asset") or "").strip()
+    col = str(obj.get("collection") or sm.get("collection") or "").strip()
+    cid = str(obj.get("collectionId") or sm.get("collectionId") or "").strip()
+    return (asset, col, cid)
+
+
+def _recheck_sm_now(rec_or_was):
+    if not isinstance(rec_or_was, dict):
+        return "no review"
+    if "was" in rec_or_was and isinstance(rec_or_was.get("was"), dict):
+        w = rec_or_was["was"]
+        res, st, ts = str(w.get("result") or ""), str(w.get("status") or ""), str(w.get("ts") or "")
+    else:
+        res = str(rec_or_was.get("sm") or "")
+        st = str(rec_or_was.get("sm_status") or "")
+        ts = str(rec_or_was.get("sm_ts") or "")
+    if not res and not st:
+        return "no review"
+    return "%s (%s%s)" % (_SM_WORDS.get(res, res or "Not Reviewed"), st or "-", (", " + ts[:10]) if ts else "")
+
+
+def _recheck_rule_item(rec, group_label, cl_name, sev, fix_prose="", hint="", why_txt="",
+                       asset="", collection="", collection_id="", sm_now=""):
     """Build one compact .srv-sub item dict for a STIG recheck rule record."""
     rkey = str(rec.get("key") or rec.get("v") or rec.get("ruleId") or rec.get("stigid") or "").strip()
     rtitle = str(rec.get("title") or rkey).strip()
     raw_s = str(rec.get("severity") or "").strip().lower()
     cat = CAT_LABELS.get(raw_s, raw_s.upper() if raw_s else "")
-    meta_parts = [p for p in (cl_name, cat, rtitle if rkey and rtitle != rkey else "", group_label) if p]
-    return {
+    tgt = ("%s / %s" % (collection, asset)) if (collection and asset) else (collection or asset)
+    sm_tag = ("STIG Manager: " + sm_now) if sm_now else ""
+    meta_parts = [p for p in (tgt, sm_tag, cl_name, cat, rtitle if rkey and rtitle != rkey else "", group_label) if p]
+    item = {
         "severity": sev,
         "code": rkey or rtitle,
-        "meta": " · ".join(meta_parts[:4]),
+        "meta": " · ".join(meta_parts[:6]),
         "why": why_txt,
         "fix": fix_prose,
         "hint": hint,
     }
+    if collection_id:
+        item["meta_title"] = "collectionId: %s" % collection_id
+    return item
 
 
 def stig_recheck_server_view(results, missing=None, plan=None, protected=None, answer_files=None,
@@ -1308,6 +1343,7 @@ def stig_recheck_server_view(results, missing=None, plan=None, protected=None, a
                 elif not c_fail_items:
                     _add_scan_fail("")
 
+            c_asset, c_col, c_cid = _recheck_sm_target(c)
             for rec in c.get("still_open") or []:
                 if not isinstance(rec, dict):
                     continue
@@ -1324,42 +1360,48 @@ def stig_recheck_server_view(results, missing=None, plan=None, protected=None, a
                 det = _clip_prose(str(rec.get("details") or ""), 240)
                 if not det and rec.get("scap"):
                     det = ", ".join(str(x) for x in rec["scap"])
+                sm_now = _recheck_sm_now(rec)
                 why_s = det or ("Open in STIG Manager and still fails on %s." % h)
                 fix_s = _clip_prose(fix_txt, 500) if fix_txt else "Remediate the rule on the host or track under POA&M."
                 still_open_items.append(_recheck_rule_item(
                     rec, "still open", cl_name, normalize_severity(raw_s, default="warning"),
                     fix_prose=fix_s, hint=cmd, why_txt=why_s,
+                    asset=c_asset, collection=c_col, collection_id=c_cid, sm_now=sm_now,
                 ))
                 if rec.get("sm_protect"):
                     prot_inline_items.append(_recheck_rule_item(
                         rec, "protected", cl_name, "info",
                         why_txt="Still open · %s" % rec["sm_protect"],
-                        fix_prose="Review directly in STIG Manager.",
+                        fix_prose="Protected — never overwritten. Review directly in STIG Manager.",
+                        asset=c_asset, collection=c_col, collection_id=c_cid, sm_now=sm_now,
                     ))
 
             for kind_name, lbl in (("fixed", "passes now -> Not a Finding"), ("now_na", "n/a -> Not Applicable")):
                 for rec in c.get(kind_name) or []:
                     if not isinstance(rec, dict):
                         continue
-                    sm_cur = str(rec.get("sm") or "open")
+                    sm_now = _recheck_sm_now(rec)
                     why_s = "Scan says %s (STIG Manager has %s)." % (
-                        "Not a Finding" if kind_name == "fixed" else "Not Applicable", sm_cur)
+                        "Not a Finding" if kind_name == "fixed" else "Not Applicable", sm_now)
                     passes_now_items.append(_recheck_rule_item(
                         rec, lbl, cl_name, "info", why_txt=why_s,
-                        fix_prose="Approved updates write this review in STIG Manager." if not rec.get("sm_protect")
-                                  else ("Protected (%s) — left untouched." % rec["sm_protect"]),
+                        fix_prose=_RECHECK_NOT_WRITTEN if not rec.get("sm_protect")
+                                  else ("Protected (%s) — left untouched. Not written yet." % rec["sm_protect"]),
+                        asset=c_asset, collection=c_col, collection_id=c_cid, sm_now=sm_now,
                     ))
                     if rec.get("sm_protect"):
                         prot_inline_items.append(_recheck_rule_item(
                             rec, "protected", cl_name, "info",
                             why_txt=rec["sm_protect"],
-                            fix_prose="Review directly in STIG Manager.",
+                            fix_prose="Protected — never overwritten. Review directly in STIG Manager.",
+                            asset=c_asset, collection=c_col, collection_id=c_cid, sm_now=sm_now,
                         ))
                     elif plan is None:
                         synthetic_tw_items.append(_recheck_rule_item(
                             rec, "-> " + ("Not a Finding" if kind_name == "fixed" else "Not Applicable"),
                             cl_name, "info", why_txt=why_s,
-                            fix_prose="Queued for STIG Manager approval.",
+                            fix_prose=_RECHECK_NOT_WRITTEN,
+                            asset=c_asset, collection=c_col, collection_id=c_cid, sm_now=sm_now,
                         ))
 
             for kind_name in ("answered", "carried"):
@@ -1367,21 +1409,24 @@ def stig_recheck_server_view(results, missing=None, plan=None, protected=None, a
                     if not isinstance(rec, dict):
                         continue
                     now = str(rec.get("now") or "")
+                    sm_now = _recheck_sm_now(rec)
                     sev_now = normalize_severity(rec.get("severity") if now == "fail" else "info", default="info")
                     if now == "fail" and str(rec.get("severity") or "").lower() in ("high", "critical"):
                         tot_cat1 += 1
-                    why_s = "Scan answered %s%s." % (now or "checked",
-                                                      (" (carried from %s)" % rec["carried_from"]) if rec.get("carried_from") else "")
+                    why_s = "Scan answered %s%s (STIG Manager: %s)." % (now or "checked",
+                                                      (" (carried from %s)" % rec["carried_from"]) if rec.get("carried_from") else "", sm_now)
                     if rec.get("sm_protect"):
                         prot_inline_items.append(_recheck_rule_item(
                             rec, "protected", cl_name, "info", why_txt=rec["sm_protect"],
-                            fix_prose="Review directly in STIG Manager.",
+                            fix_prose="Protected — never overwritten. Review directly in STIG Manager.",
+                            asset=c_asset, collection=c_col, collection_id=c_cid, sm_now=sm_now,
                         ))
                     elif plan is None:
                         synthetic_tw_items.append(_recheck_rule_item(
                             rec, "answered: " + (now or "-"), cl_name, sev_now,
                             why_txt=why_s,
-                            fix_prose="Fix on host or track under POA&M." if now == "fail" else "Queued for STIG Manager approval.",
+                            fix_prose=("Fix on host or track under POA&M. " + _RECHECK_NOT_WRITTEN) if now == "fail" else _RECHECK_NOT_WRITTEN,
+                            asset=c_asset, collection=c_col, collection_id=c_cid, sm_now=sm_now,
                         ))
 
             for rec in c.get("person") or []:
@@ -1389,21 +1434,24 @@ def stig_recheck_server_view(results, missing=None, plan=None, protected=None, a
                     person_items.append(_recheck_rule_item(
                         rec, "set by person, scan says Open", cl_name, "warning",
                         why_txt="STIG Manager was updated manually after our last write, and the scan still fails.",
-                        fix_prose="Verify whether this rule is a false Open or was closed by mistake.",
+                        fix_prose="Not written yet — never overwritten. Verify whether this rule is a false Open or was closed by mistake.",
+                        asset=c_asset, collection=c_col, collection_id=c_cid, sm_now=_recheck_sm_now(rec),
                     ))
             for rec in c.get("held") or []:
                 if isinstance(rec, dict):
                     held_items.append(_recheck_rule_item(
                         rec, "held back", cl_name, "unknown",
                         why_txt=str(rec.get("no_answer") or "Scan STIG revision is older than STIG Manager."),
-                        fix_prose="Update Evaluate-STIG to STIG Manager's revision and recheck.",
+                        fix_prose="Not written yet. Update Evaluate-STIG to STIG Manager's revision and recheck.",
+                        asset=c_asset, collection=c_col, collection_id=c_cid, sm_now=_recheck_sm_now(rec),
                     ))
             for rec in c.get("by_hand") or []:
                 if isinstance(rec, dict):
                     by_hand_items.append(_recheck_rule_item(
                         rec, "manual review", cl_name, "info",
                         why_txt=str(rec.get("no_answer") or "No automated check; manual review or answer file needed."),
-                        fix_prose="Review manually in STIG Manager or add an answer file.",
+                        fix_prose="Not written yet. Review manually in STIG Manager or add an answer file.",
+                        asset=c_asset, collection=c_col, collection_id=c_cid, sm_now=_recheck_sm_now(rec),
                     ))
             if c.get("create"):
                 nc = c["create"]
@@ -1464,29 +1512,43 @@ def stig_recheck_server_view(results, missing=None, plan=None, protected=None, a
         # Resolve plan-backed To Write items and Protected items when explicit lists are passed
         host_plan_items = []
         if plan is not None:
-            sm_word = {"pass": "Not a Finding", "fail": "Open", "notapplicable": "Not Applicable"}
             for p in plan_by_host.get(hk, []):
-                to_w = sm_word.get(p.get("result"), str(p.get("result") or ""))
-                was_r = ((p.get("was") or {}).get("result") or "no review") if isinstance(p.get("was"), dict) else "no review"
+                to_w = _SM_WORDS.get(p.get("result"), str(p.get("result") or ""))
+                sm_now = _recheck_sm_now(p)
+                p_asset, p_col, p_cid = _recheck_sm_target(p)
+                tgt = ("%s / %s" % (p_col, p_asset)) if (p_col and p_asset) else (p_col or p_asset)
                 sev_p = "warning" if p.get("result") == "fail" and str(p.get("severity") or "").lower() in ("high", "critical") else "info"
-                host_plan_items.append({
+                meta_bits = [x for x in (tgt, "STIG Manager: " + sm_now, p.get("benchmark") or "", "-> %s" % (to_w or p.get("kind") or "")) if x]
+                it_p = {
                     "severity": sev_p,
                     "code": str(p.get("v") or p.get("ruleId") or p.get("asset") or ""),
-                    "meta": "%s · %s -> %s" % (p.get("benchmark") or "", was_r, to_w or p.get("kind") or ""),
+                    "meta": " · ".join(meta_bits),
                     "why": str(p.get("title") or p.get("line") or ""),
-                    "fix": "Queued for STIG Manager approval.",
-                })
+                    "fix": _RECHECK_NOT_WRITTEN,
+                }
+                if p_cid:
+                    it_p["meta_title"] = "collectionId: %s" % p_cid
+                host_plan_items.append(it_p)
         else:
             host_plan_items = synthetic_tw_items
 
         if protected is not None:
-            host_prot_items = [{
-                "severity": "info",
-                "code": str(p.get("v") or p.get("ruleId") or ""),
-                "meta": "%s · scan %s" % (p.get("benchmark") or "", p.get("result") or "-"),
-                "why": str(p.get("protected") or "Protected"),
-                "fix": "Never overwritten by recheck; review in STIG Manager.",
-            } for p in prot_by_host.get(hk, [])]
+            host_prot_items = []
+            for p in prot_by_host.get(hk, []):
+                sm_now = _recheck_sm_now(p)
+                p_asset, p_col, p_cid = _recheck_sm_target(p)
+                tgt = ("%s / %s" % (p_col, p_asset)) if (p_col and p_asset) else (p_col or p_asset)
+                meta_bits = [x for x in (tgt, "STIG Manager: " + sm_now, p.get("benchmark") or "", "scan %s" % (p.get("result") or "-")) if x]
+                it_pr = {
+                    "severity": "info",
+                    "code": str(p.get("v") or p.get("ruleId") or ""),
+                    "meta": " · ".join(meta_bits),
+                    "why": str(p.get("protected") or "Protected"),
+                    "fix": "Never overwritten by recheck; review in STIG Manager. Not written yet.",
+                }
+                if p_cid:
+                    it_pr["meta_title"] = "collectionId: %s" % p_cid
+                host_prot_items.append(it_pr)
         else:
             host_prot_items = prot_inline_items
 

@@ -641,7 +641,9 @@ def update(p, client, check):
     for n, it in enumerate(p["plan"]):
         if it.get("kind") in ("create", "move", "assign"):
             continue
-        row = {"n": n, "line": it.get("line", ""), "host": it.get("host", ""), "asset": it.get("asset", ""), "ruleId": it.get("ruleId", ""),
+        row = {"n": n, "line": it.get("line", ""), "host": it.get("host", ""),
+               "collection": it.get("collection", ""), "collectionId": str(it.get("collectionId", "")),
+               "asset": it.get("asset", ""), "assetId": str(it.get("assetId", "")), "ruleId": it.get("ruleId", ""),
                "v": it.get("v", ""), "result": it.get("result", ""), "status": it.get("status", ""), "was": it.get("was") or {}}
         if it.get("new_asset"):
             row["new_asset"] = it["new_asset"]
@@ -655,6 +657,7 @@ def update(p, client, check):
                 row.update(state="bad" if why else "would write", why=why)
                 items.append(row)
                 continue
+            row["assetId"] = a
             it = dict(it, assetId=a)
         # a review after a move or a STIG's assignment: written only once that is done (never half of it elsewhere)
         after = []
@@ -699,12 +702,14 @@ def update(p, client, check):
                 raw = client.review(c, a, it["ruleId"])
                 now = held(raw)
             except RuntimeError as e:
-                row.update(state="error", why=str(e))
+                row.update(state="no grant" if "HTTP 403" in str(e) else "error", why=str(e))
                 continue
             row["before"] = now
             fresh = it.get("kind") == "refresh"
             if now["result"] == it["result"] and now["status"] == it["status"] and not fresh:
-                row.update(state="already so", why="")          # written before (this plan run twice), or by a person
+                row.update(state="already so",
+                           why="STIG Manager already holds %s (%s%s) - nothing to write" % (
+                               now["result"] or "-", now["status"] or "-", (", " + str(now["ts"])[:10]) if now.get("ts") else ""))
                 continue
             if not same(it["was"], now):
                 row.update(state="changed since", why="STIG Manager has it as %s (%s, %s) now, not as the check read it - left as it is" % (
@@ -751,8 +756,9 @@ def update(p, client, check):
         try:
             ans = client.write(c, a, [body_of(it) for _, it in go])
         except RuntimeError as e:
+            st = "no grant" if "HTTP 403" in str(e) else "error"
             for row, it in go:
-                row.update(state="error", why=str(e))
+                row.update(state=st, why=str(e))
             continue
         refused = dict((r.get("ruleId"), r.get("reason") or "rejected") for r in ans.get("rejected") or [])
         for row, it in go:
@@ -777,8 +783,9 @@ def write_new(client, c, a, rows):
     try:
         ans = client.write(c, a, [body_of(it) for _, it in rows])
     except RuntimeError as e:
+        st = "no grant" if "HTTP 403" in str(e) else "error"
         for row, it in rows:
-            row.update(state="error", why=str(e))
+            row.update(state=st, why=str(e))
         return
     refused = dict((r.get("ruleId"), r.get("reason") or "rejected") for r in ans.get("rejected") or [])
     try:

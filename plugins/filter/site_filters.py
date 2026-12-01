@@ -2488,8 +2488,12 @@ def _sync_r9_hosts(sections):
             gst = str(gi.get("status") or sec_st).lower()
             if gst == "ok":
                 continue
-            for gh in gi.get("hosts") or []:
-                gl = str(gh or "").strip().lower()
+            g_hosts = list(gi.get("hosts") or [])
+            for ent in gi.get("entries") or []:
+                if isinstance(ent, dict) and ent.get("host"):
+                    g_hosts.append(ent["host"])
+            for gh in g_hosts:
+                gl = str(gh.get("host", "") if isinstance(gh, dict) else (gh or "")).strip().lower()
                 if gl in host_lookup and host_lookup[gl] in ok_indices:
                     idx = host_lookup[gl]
                     hits.setdefault(idx, []).append((title, gst if gst in sev_rank else sec_st, str(gi.get("title") or title)[:180]))
@@ -2695,6 +2699,12 @@ def report_tidy(report, notes=True, raw_keys=False, rules=None):
                     hs = gc.get("hosts") or []
                     if hs and isinstance(hs[0], str) and not gc.get("host_links"):
                         gc["host_links"] = [host_ids.get(h) or host_ids.get(h.lower(), "") for h in hs]
+                    if isinstance(gc.get("entries"), list) and gc["entries"]:
+                        gc["entries"] = [
+                            dict(e, href=e.get("href") or host_ids.get(str(e.get("host") or "")) or host_ids.get(str(e.get("host") or "").lower(), ""))
+                            if isinstance(e, dict) else e
+                            for e in gc["entries"]
+                        ]
                     new_gi.append(gc)
                 else:
                     new_gi.append(gi)
@@ -3211,9 +3221,27 @@ def report_text(report, footer="", runs=None):
             for g in s["grouped_items"]:
                 if not isinstance(g, dict):
                     continue
+                entries = [e for e in (g.get("entries") or []) if isinstance(e, dict)]
+                label = str(g.get("code") or g.get("title") or "").strip()
+                if entries:
+                    title_txt = str(g.get("title") or g.get("text") or "").strip()
+                    head_lbl = ("%s - %s" % (label, title_txt)) if (label and title_txt and title_txt != label) else (label or title_txt)
+                    out.append("- " + head_lbl)
+                    for e in entries:
+                        cid_s = (" (id %s)" % e["collection_id"]) if e.get("collection_id") else ""
+                        parts = [
+                            str(e.get("host") or ""),
+                            "%s%s / %s" % (e.get("collection") or "-", cid_s, e.get("asset") or "-"),
+                            "STIG Manager: %s" % (e.get("sm") or "-"),
+                        ]
+                        if e.get("action"):
+                            parts.append(str(e["action"]))
+                        if e.get("why"):
+                            parts.append(str(e["why"]))
+                        out.append("  * " + " | ".join(p for p in parts if p))
+                    continue
                 hosts = [h.get("host", "") if isinstance(h, dict) else str(h) for h in (g.get("hosts") or []) if h]
                 hosts = [h for h in hosts if h]
-                label = str(g.get("code") or g.get("title") or "").strip()
                 if hosts and label:
                     out.append("- %s: %s" % (", ".join(hosts), label))
                 elif label:
