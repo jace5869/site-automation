@@ -2,12 +2,12 @@
 # AAP - BACKUP (1.142.0, Phase 1): preflight with coded stops (SA-AAPBK-01..06), wraps the AAP 2.7 containerized
 # installer backup on the single AAP host as the non-root ansible account (with become only where needed), records
 # the exact AAP build/release and verified relative-path SHA-256 manifest, and optionally applies simple retention
-# and a weekly Europe/Berlin schedule (both off by default). AAP only (no MariaDB; Site portal deploys separately).
-# docs/AAP_BACKUP.md
+# (off by default). AAP only (no MariaDB; Site portal deploys separately). For optional scheduled runs, install
+# the host-side systemd --user timer via playbooks/aap_backup_timer.yml. docs/AAP_BACKUP.md
 #
 # As an AAP job template: group aap_hosts (or Limit = the AAP host), Machine credential (with sudo if logging in as
-# another account); optional Red Hat Ansible Automation Platform credential for pre-backup job snapshot and weekly
-# schedule. Concurrent jobs: OFF. On a self-hosted AAP host, aap_backup_self_hosted_mode defaults to 'refuse': the job
+# another account); optional Red Hat Ansible Automation Platform credential for pre-backup active-job snapshot.
+# Concurrent jobs: OFF. On a self-hosted AAP host, aap_backup_self_hosted_mode defaults to 'refuse': the job
 # runs preflight checks, never stops AAP services, and stops with SA-AAPBK-17 printing the exact CLI + restart/verify
 # commands to run directly on the AAP host as ansible. Check mode runs preflight with zero writes.
 #

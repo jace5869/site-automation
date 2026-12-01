@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""1.142.0 tests for AAP backup Phase 1 (roles/aap_backup, playbooks/aap_backup*.yml):
-- Python 3.6 syntax compatibility of site_aap_backup.py and site_aap_backup_schedule.py;
+"""1.142.0 / 1.148.3 tests for AAP backup Phase 1 (roles/aap_backup, playbooks/aap_backup*.yml):
+- Python 3.6 syntax compatibility of site_aap_backup.py, site_aap_backup_schedule.py and site_aap_backup_timer.py;
 - Preflight coded stops (SA-AAPBK-01..06), including exact capacity boundary (avail == req vs req - 1);
 - Backup execution (mock containerized installer), exact build/release + SHA-256 manifest + read-back verification,
   failure quarantine (SA-AAPBK-07, SA-AAPBK-08, SA-AAPBK-09), and simple retention (off by default);
@@ -8,8 +8,9 @@
 - Air-gap bundle (AAP - bundle for air-gap): backup + inventory + SAME installer + exported custom EEs +
   collections + restore runbook PDF + single SHA256SUMS + archive .tar/.tar.sha256 + sizes + stop codes
   SA-AAPBK-11..15;
-- Optional weekly Berlin schedule (off by default, RRULE Europe/Berlin, create/unchanged/update, SA-AAPBK-16);
-- End-to-end ansible-playbook runs for playbooks/aap_backup_targets.yml, aap_backup.yml, aap_backup_bundle.yml.
+- Optional host-side systemd --user backup timer (off by default, unit content, on/off, linger-missing SA-AAPBK-16,
+  AAP-job guard, optional bundle + result mail);
+- End-to-end ansible-playbook runs for playbooks/aap_backup_targets.yml, aap_backup.yml, aap_backup_bundle.yml, aap_backup_timer.yml.
 
     export TMPDIR=/tmp/site142 PATH=$HOME/.cache/sa-venv222/bin:$PATH ANSIBLE_LOCAL_TEMP=/tmp/site142/ansible
     python3 tests/test_aap_backup.py
@@ -47,6 +48,7 @@ site_aap = _load("ansible.module_utils.site_aap", "plugins", "module_utils", "si
 bk = _load("site_aap_backup", "roles", "aap_backup", "library", "site_aap_backup.py")
 sched = _load("site_aap_backup_schedule", "roles", "aap_backup", "library", "site_aap_backup_schedule.py")
 sched.site_aap = site_aap
+timer = _load("site_aap_backup_timer", "roles", "aap_backup", "library", "site_aap_backup_timer.py")
 
 GIB = bk.GIB
 
@@ -327,12 +329,12 @@ sys.exit(0)
 class Python36Syntax(unittest.TestCase):
     def test_modules_are_python_3_6_safe(self):
         for rel in ("roles/aap_backup/library/site_aap_backup.py",
-                    "roles/aap_backup/library/site_aap_backup_schedule.py"):
+                    "roles/aap_backup/library/site_aap_backup_schedule.py",
+                    "roles/aap_backup/library/site_aap_backup_timer.py"):
             with open(os.path.join(REPO, rel), encoding="utf-8") as fh:
                 src = fh.read()
             ast.parse(src, feature_version=(3, 6))
             self.assertNotIn(":=", src, rel)
-            self.assertIn("1.142.0", src, rel)
         ast.parse(bk._DETACHED_RUNNER_SRC, feature_version=(3, 6))
         self.assertNotIn(":=", bk._DETACHED_RUNNER_SRC)
 
@@ -816,88 +818,271 @@ class AirGapBundle(unittest.TestCase):
         self.assertEqual(cm4.exception.code, "SA-AAPBK-12")
 
 
-class WeeklyBerlinSchedule(unittest.TestCase):
+class PreCheckAndHostSideTimer(unittest.TestCase):
     class FakeApi(object):
         def __init__(self):
             self.base = "api/controller/v2/"
-            self.schedules = []
-            self.writes = []
 
         def probe(self):
             return ""
 
         def call(self, method, path, body=None):
-            if method == "GET":
-                if path.startswith("organizations/"):
-                    return 200, {"results": [{"id": 1, "name": "Default"}]}
-                if path.startswith("job_templates/?"):
-                    return 200, {"results": [{"id": 42, "name": "AAP - backup", "organization": 1}]}
-                if path.startswith("job_templates/42/schedules/"):
-                    return 200, {"results": list(self.schedules)}
-                if path.startswith("jobs/"):
-                    return 200, {"results": [
-                        {"id": 100, "name": "AAP - backup", "status": "running", "started": "2026-11-28T02:00:00Z"},
-                        {"id": 101, "name": "Health check", "status": "running", "started": "2026-11-28T01:58:00Z"},
-                    ]}
-            if method == "POST" and path == "job_templates/42/schedules/":
-                row = dict(body, id=500 + len(self.schedules))
-                self.schedules.append(row)
-                self.writes.append((method, path, body))
-                return 201, row
-            if method == "PATCH" and path.startswith("schedules/"):
-                sid = int(path.strip("/").split("/")[1])
-                for s in self.schedules:
-                    if s["id"] == sid:
-                        s.update(body)
-                self.writes.append((method, path, body))
-                return 200, body
+            if method == "GET" and path.startswith("jobs/"):
+                return 200, {"results": [
+                    {"id": 100, "name": "AAP - backup", "status": "running", "started": "2026-11-28T02:00:00Z"},
+                    {"id": 101, "name": "Health check", "status": "running", "started": "2026-11-28T01:58:00Z"},
+                ]}
             return 404, {"detail": "not found"}
 
-    def test_rrule_berlin_and_reconcile(self):
-        self.assertEqual(
-            sched.build_weekly_rrule("weekly Sun 02:00", "Europe/Berlin"),
-            "DTSTART;TZID=Europe/Berlin:20260105T020000 RRULE:FREQ=WEEKLY;INTERVAL=1;BYDAY=SU",
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="sa-aapbk-timer-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.home = os.path.join(self.tmp, "home_ansible")
+        self.unit_dir = os.path.join(self.home, ".config", "systemd", "user")
+        os.makedirs(self.home)
+        self.state_file = os.path.join(self.tmp, "systemctl_state.json")
+        self.loginctl_yes = _write_exe(
+            os.path.join(self.tmp, "loginctl-yes"),
+            "#!/bin/sh\necho yes\nexit 0\n",
         )
-        api = self.FakeApi()
-        # Off by default -> no API calls
-        off = sched.reconcile_schedule(api, {"enabled": False})
-        self.assertFalse(off["changed"])
-        self.assertEqual(api.writes, [])
+        self.loginctl_no = _write_exe(
+            os.path.join(self.tmp, "loginctl-no"),
+            "#!/bin/sh\necho no\nexit 0\n",
+        )
+        self.mock_systemctl = _write_exe(
+            os.path.join(self.tmp, "mock-systemctl"),
+            """#!/usr/bin/env python3
+import json, os, sys
+sf = %r
+state = {"enabled": [], "active": [], "reloads": 0, "calls": []}
+if os.path.isfile(sf):
+    with open(sf, encoding="utf-8") as fh:
+        state = json.load(fh)
+args = [a for a in sys.argv[1:] if a != "--user"]
+state["calls"].append(sys.argv[1:])
+cmd = args[0] if args else ""
+rc = 0
+if cmd == "daemon-reload":
+    state["reloads"] += 1
+elif cmd == "enable":
+    unit = args[-1]
+    if unit not in state["enabled"]:
+        state["enabled"].append(unit)
+    if "--now" in args and unit not in state["active"]:
+        state["active"].append(unit)
+elif cmd == "disable":
+    unit = args[-1]
+    if unit in state["enabled"]:
+        state["enabled"].remove(unit)
+    if "--now" in args and unit in state["active"]:
+        state["active"].remove(unit)
+elif cmd == "is-enabled":
+    rc = 0 if args[-1] in state["enabled"] else 1
+elif cmd == "is-active":
+    rc = 0 if args[-1] in state["active"] else 3
+with open(sf, "w", encoding="utf-8") as fh:
+    json.dump(state, fh)
+sys.exit(rc)
+""" % self.state_file,
+        )
 
-        # Invalid schedule string -> SA-AAPBK-16
-        bad = sched.reconcile_schedule(api, {"enabled": True, "schedule_when": "hourly 99:99", "schedule_timezone": "Europe/Berlin"})
-        self.assertTrue(bad.get("failed"))
-        self.assertEqual(bad.get("stop_code"), "SA-AAPBK-16")
+    def _params(self, **over):
+        p = dict(
+            enabled=True,
+            on_calendar="Sun *-*-* 02:00:00",
+            timezone="Europe/Berlin",
+            bundle=False,
+            email_to=[],
+            unit_name="sa-aap-backup",
+            backup_user="ansible",
+            backup_home=self.home,
+            repo_dir=REPO,
+            ansible_playbook_bin=AP,
+            systemctl_bin=self.mock_systemctl,
+            loginctl_bin=self.loginctl_yes,
+            unit_dir=self.unit_dir,
+            awx_job_id="",
+            smtp_host="",
+            smtp_port=25,
+            email_from="",
+            email_security="starttls",
+            email_ca_path="",
+            email_subject_prefix="[AAP]",
+        )
+        p.update(over)
+        return p
 
-        # Check mode previews create without writing
-        p = {"enabled": True, "schedule_name": "Weekly AAP backup", "schedule_when": "weekly Sun 02:00",
-             "schedule_timezone": "Europe/Berlin", "template_name": "AAP - backup", "organization": "Default"}
-        chk = sched.reconcile_schedule(api, p, check_mode=True)
+    def test_pre_check_kept_and_old_schedule_removed(self):
+        # Old AAP schedule option is gone from defaults and module; pre_check still works
+        self.assertFalse(hasattr(sched, "reconcile_schedule"))
+        self.assertFalse(hasattr(sched, "build_weekly_rrule"))
+        pc = sched.run_pre_check(self.FakeApi(), self_job_id="100")
+        self.assertEqual(len(pc["running_jobs"]), 1)
+        self.assertEqual(pc["running_jobs"][0]["id"], 101)
+        with open(os.path.join(REPO, "roles", "aap_backup", "defaults", "main.yml"), encoding="utf-8") as fh:
+            dflt = fh.read()
+        self.assertNotIn("aap_backup_schedule_", dflt)
+        self.assertRegex(dflt, re.compile(r"^aap_backup_timer_enabled:\s*false\s*$", re.M))
+        self.assertRegex(dflt, re.compile(r'^aap_backup_timer_on_calendar:\s*"Sun \*-\*-\* 02:00:00"\s*$', re.M))
+        self.assertRegex(dflt, re.compile(r"^aap_backup_timer_bundle:\s*false\s*$", re.M))
+        self.assertRegex(dflt, re.compile(r"^aap_backup_timer_email_to:\s*\[\]\s*$", re.M))
+
+    def test_timer_unit_content_and_on_off_lifecycle(self):
+        # 1. Absent by default when enabled=False
+        off0 = timer.reconcile_timer(self._params(enabled=False), check_mode=False, env={})
+        self.assertFalse(off0["changed"])
+        self.assertEqual(off0["action_taken"], "absent")
+
+        # 2. Check mode previews install without writing any files
+        chk = timer.reconcile_timer(self._params(enabled=True), check_mode=True, env={})
         self.assertTrue(chk["changed"])
-        self.assertEqual(chk["action_taken"], "would_create")
-        self.assertEqual(api.writes, [])
+        self.assertEqual(chk["action_taken"], "would_install")
+        self.assertFalse(os.path.exists(chk["paths"]["timer"]))
+        self.assertFalse(os.path.exists(chk["paths"]["service"]))
 
-        # Run creates schedule
-        cr = sched.reconcile_schedule(api, p, check_mode=False)
-        self.assertTrue(cr["changed"])
-        self.assertEqual(cr["action_taken"], "created")
-        self.assertEqual(len(api.writes), 1)
+        # 3. Install (enabled=True, bundle=False, email_to=[])
+        inst = timer.reconcile_timer(self._params(enabled=True), check_mode=False, env={})
+        self.assertTrue(inst["changed"])
+        self.assertEqual(inst["action_taken"], "installed")
+        self.assertEqual(inst["on_calendar"], "Sun *-*-* 02:00:00 Europe/Berlin")
+        with open(inst["paths"]["timer"], encoding="utf-8") as fh:
+            t_txt = fh.read()
+        with open(inst["paths"]["service"], encoding="utf-8") as fh:
+            s_txt = fh.read()
+        with open(inst["paths"]["runner"], encoding="utf-8") as fh:
+            r_txt = fh.read()
+        self.assertIn("OnCalendar=Sun *-*-* 02:00:00 Europe/Berlin", t_txt)
+        self.assertIn("Persistent=true", t_txt)
+        self.assertIn("Unit=sa-aap-backup.service", t_txt)
+        self.assertIn("WantedBy=timers.target", t_txt)
+        self.assertIn("Type=oneshot", s_txt)
+        self.assertIn("UMask=0077", s_txt)
+        self.assertIn("WorkingDirectory=%s" % REPO, s_txt)
+        self.assertIn("ExecStart=/bin/bash ", s_txt)
+        self.assertIn("-i localhost, -c local -e target=localhost playbooks/aap_backup.yml", r_txt)
+        self.assertNotIn("aap_backup_bundle.yml", r_txt)
+        self.assertNotIn("SA_AAPBK_MAIL_CFG", r_txt)
+        self.assertEqual(stat.S_IMODE(os.stat(inst["paths"]["timer"]).st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(os.stat(inst["paths"]["service"]).st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(os.stat(inst["paths"]["runner"]).st_mode), 0o700)
 
-        # Idempotent repeat
-        rep = sched.reconcile_schedule(api, p, check_mode=False)
+        # 4. Idempotent repeat
+        rep = timer.reconcile_timer(self._params(enabled=True), check_mode=False, env={})
         self.assertFalse(rep["changed"])
         self.assertEqual(rep["action_taken"], "unchanged")
 
-        # Changing day/time updates via PATCH
-        upd = sched.reconcile_schedule(api, dict(p, schedule_when="weekly Sat 03:30"), check_mode=False)
+        # 5. Update with bundle=True and result mail via site mail relay settings
+        upd = timer.reconcile_timer(self._params(
+            enabled=True,
+            bundle=True,
+            email_to=["ops@corp.example.mil"],
+            smtp_host="smtp.corp.example.mil",
+            smtp_port=587,
+            email_from="aap-noreply@corp.example.mil",
+            email_security="starttls",
+        ), check_mode=False, env={})
         self.assertTrue(upd["changed"])
         self.assertEqual(upd["action_taken"], "updated")
-        self.assertIn("BYDAY=SA", upd["rrule"])
+        with open(upd["paths"]["runner"], encoding="utf-8") as fh:
+            r_txt2 = fh.read()
+        self.assertIn('if [ "$BACKUP_RC" -eq 0 ]; then', r_txt2)
+        self.assertIn("playbooks/aap_backup_bundle.yml", r_txt2)
+        self.assertIn("SA_AAPBK_MAIL_CFG", r_txt2)
+        self.assertIn("smtp.corp.example.mil", r_txt2)
+        self.assertIn("ops@corp.example.mil", r_txt2)
 
-        # Pre-check filters out self job ID
-        pc = sched.run_pre_check(api, self_job_id="100")
-        self.assertEqual(len(pc["running_jobs"]), 1)
-        self.assertEqual(pc["running_jobs"][0]["id"], 101)
+        # 6. Check mode preview of removal keeps files intact
+        rem_chk = timer.reconcile_timer(self._params(enabled=False), check_mode=True, env={})
+        self.assertTrue(rem_chk["changed"])
+        self.assertEqual(rem_chk["action_taken"], "would_remove")
+        self.assertTrue(os.path.exists(upd["paths"]["timer"]))
+
+        # 7. Remove (enabled=False) deletes units + runner and disables timer
+        rem = timer.reconcile_timer(self._params(enabled=False), check_mode=False, env={})
+        self.assertTrue(rem["changed"])
+        self.assertEqual(rem["action_taken"], "removed")
+        for p in upd["paths"].values():
+            self.assertFalse(os.path.exists(p), p)
+        with open(self.state_file, encoding="utf-8") as fh:
+            st = json.load(fh)
+        self.assertEqual(st["enabled"], [])
+        self.assertEqual(st["active"], [])
+
+        # 8. Idempotent second removal
+        rem2 = timer.reconcile_timer(self._params(enabled=False), check_mode=False, env={})
+        self.assertFalse(rem2["changed"])
+        self.assertEqual(rem2["action_taken"], "absent")
+
+    def test_linger_missing_stops_with_sa_aapbk_16_and_fix_line(self):
+        res = timer.reconcile_timer(self._params(enabled=True, loginctl_bin=self.loginctl_no), check_mode=False, env={})
+        self.assertTrue(res.get("failed"))
+        self.assertEqual(res.get("stop_code"), "SA-AAPBK-16")
+        self.assertIn("sudo loginctl enable-linger ansible", res["msg"])
+        self.assertIn("docs/AAP_BACKUP.md#sa-aapbk-16", res["msg"])
+        self.assertFalse(os.path.exists(self.unit_dir))
+
+    def test_never_runs_from_inside_aap_job(self):
+        for kwargs, env in (
+            (dict(enabled=True, awx_job_id="4321"), {}),
+            (dict(enabled=False, awx_job_id=""), {"AWX_JOB_ID": "9876"}),
+        ):
+            res = timer.reconcile_timer(self._params(**kwargs), check_mode=False, env=env)
+            self.assertTrue(res.get("failed"))
+            self.assertEqual(res.get("stop_code"), "SA-AAPBK-16")
+            self.assertIn("playbooks/aap_backup_timer.yml", res["msg"])
+            self.assertIn("cannot run from inside an AAP job", res["msg"])
+        self.assertFalse(os.path.exists(self.unit_dir))
+
+    def test_timer_email_requires_site_relay_settings(self):
+        res = timer.reconcile_timer(self._params(enabled=True, email_to=["ops@corp.example.mil"]), check_mode=False, env={})
+        self.assertTrue(res.get("failed"))
+        self.assertEqual(res.get("stop_code"), "SA-AAPBK-16")
+        self.assertIn("report_email_smtp_host", res["msg"])
+
+    def test_timer_playbook_end_to_end_on_off_and_guards(self):
+        me = getpass.getuser()
+        ev = os.path.join(self.tmp, "timer_vars.json")
+        base_vars = {
+            "target": "localhost",
+            "aap_backup_user": me,
+            "aap_backup_timer_unit_dir": self.unit_dir,
+            "aap_backup_timer_repo_dir": REPO,
+            "aap_backup_systemctl_bin": self.mock_systemctl,
+            "aap_backup_loginctl_bin": self.loginctl_yes,
+            "aap_installer_ansible_playbook_bin": AP,
+        }
+        with open(ev, "w", encoding="utf-8") as fh:
+            json.dump(base_vars, fh)
+        env = dict(os.environ, ANSIBLE_LOCAL_TEMP=os.path.join(self.tmp, "atmp"))
+        env.pop("AWX_JOB_ID", None)
+        env.pop("TOWER_JOB_ID", None)
+
+        def run_timer(extra):
+            cmd = [AP, "-i", "localhost,", "-c", "local", "-e", "@" + ev] + extra + [os.path.join(REPO, "playbooks", "aap_backup_timer.yml")]
+            return subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, universal_newlines=True, timeout=60)
+
+        # Enable via CLI playbook
+        r_on = run_timer(["-e", "aap_backup_timer_enabled=true"])
+        self.assertEqual(r_on.returncode, 0, r_on.stdout + "\n" + r_on.stderr)
+        self.assertTrue(os.path.isfile(os.path.join(self.unit_dir, "sa-aap-backup.timer")))
+        self.assertTrue(os.path.isfile(os.path.join(self.unit_dir, "sa-aap-backup.service")))
+
+        # Disable via CLI playbook
+        r_off = run_timer(["-e", "aap_backup_timer_enabled=false"])
+        self.assertEqual(r_off.returncode, 0, r_off.stdout + "\n" + r_off.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.unit_dir, "sa-aap-backup.timer")))
+
+        # Linger off stops with SA-AAPBK-16 + fix line
+        r_lin = run_timer(["-e", "aap_backup_timer_enabled=true", "-e", "aap_backup_loginctl_bin=" + self.loginctl_no])
+        self.assertNotEqual(r_lin.returncode, 0)
+        self.assertIn("SA-AAPBK-16", r_lin.stdout + r_lin.stderr)
+        self.assertIn("sudo loginctl enable-linger " + me, r_lin.stdout + r_lin.stderr)
+
+        # Inside an AAP job stops with SA-AAPBK-16
+        r_aap = run_timer(["-e", "aap_backup_timer_enabled=true", "-e", "awx_job_id=555"])
+        self.assertNotEqual(r_aap.returncode, 0)
+        self.assertIn("SA-AAPBK-16", r_aap.stdout + r_aap.stderr)
+        self.assertIn("cannot run from inside an AAP job", r_aap.stdout + r_aap.stderr)
 
 
 class EndToEndPlaybooks(unittest.TestCase):
@@ -2044,16 +2229,21 @@ sys.exit(2)
             self.assertNotIn(leaked, str(cm07.exception))
             self.assertNotIn(leaked, log_body)
 
-        # 3. Schedule stop (SA-AAPBK-16) matches 2-line format with file:line and log file
-        bad_sched = sched.reconcile_schedule(WeeklyBerlinSchedule.FakeApi(), {
-            "enabled": True, "schedule_when": "bad-token password=HiddenSchedPw", "schedule_timezone": "Europe/Berlin",
-        })
-        self.assertTrue(bad_sched.get("failed"))
-        _, cause16, log16 = self._assert_stop_format("SA-AAPBK-16", bad_sched["msg"])
-        self.assertRegex(cause16, r"ValueError: .+\(site_aap_backup_schedule\.py:\d+\)")
-        self.assertNotIn("HiddenSchedPw", bad_sched["msg"])
+        # 3. Timer stop (SA-AAPBK-16) matches 2-line format with file:line and log file
+        bad_timer = timer.reconcile_timer({
+            "enabled": True,
+            "on_calendar": "bad\npassword=HiddenTimerPw",
+            "timezone": "Europe/Berlin",
+            "backup_user": "ansible",
+            "backup_home": tmp,
+            "repo_dir": REPO,
+        }, env={})
+        self.assertTrue(bad_timer.get("failed"))
+        _, cause16, log16 = self._assert_stop_format("SA-AAPBK-16", bad_timer["msg"])
+        self.assertRegex(cause16, r"ValueError: .+\(site_aap_backup_timer\.py:\d+\)")
+        self.assertNotIn("HiddenTimerPw", bad_timer["msg"])
         with open(log16, encoding="utf-8") as fh:
-            self.assertNotIn("HiddenSchedPw", fh.read())
+            self.assertNotIn("HiddenTimerPw", fh.read())
 
         # 4. Every code 01..17 formatted cleanly by StopError and has anchored Troubleshooting entry in docs/AAP_BACKUP.md
         with open(os.path.join(REPO, "docs", "AAP_BACKUP.md"), encoding="utf-8") as fh:

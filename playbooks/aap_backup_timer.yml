@@ -1,0 +1,25 @@
+---
+# AAP - HOST-SIDE BACKUP TIMER (1.148.3; optional, OFF by default):
+# Installs or removes a systemd --user service + timer for the non-root AAP owner (ansible) on the AAP host.
+# Runs the same CLI backup (playbooks/aap_backup.yml) and optional air-gap bundle (playbooks/aap_backup_bundle.yml)
+# with the existing lock (.aap-backup.lock), finally-restart guard, retention, and optional result mail via the
+# site mail relay settings (report_email_smtp_*). Manual shell backups stay the default. docs/AAP_BACKUP.md
+#
+# Run ONLY from the shell on the AAP host as ansible (NEVER from inside an AAP job):
+#   Prerequisite: sudo loginctl enable-linger ansible
+#   Install:      ansible-playbook -i localhost, -c local -e target=localhost -e aap_backup_timer_enabled=true playbooks/aap_backup_timer.yml
+#   Remove:       ansible-playbook -i localhost, -c local -e target=localhost -e aap_backup_timer_enabled=false playbooks/aap_backup_timer.yml
+- name: Leave out the hosts of site_exclude_hosts (1.67.0)
+  ansible.builtin.import_playbook: site_exclude.yml
+
+- name: AAP - host-side backup timer (1.148.3)
+  hosts: "{{ target | default('localhost') }}{{ hostvars['localhost']['site_exclude_not'] | default('') }}"
+  gather_facts: false
+  become: false
+  vars:
+    ansible_pipelining: true
+  tasks:
+    - name: AAP backup timer
+      ansible.builtin.import_role:
+        name: aap_backup
+        tasks_from: timer.yml

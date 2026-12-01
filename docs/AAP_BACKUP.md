@@ -19,9 +19,26 @@ runbook PDF ([AAP_BACKUP_RESTORE_RUNBOOK.md](AAP_BACKUP_RESTORE_RUNBOOK.md), bui
   with `SA-AAPBK-03` and prints the exact shortfall so an administrator can extend the LV or NFS
   quota.
 
+## Manual shell backup and bundle (default)
+
+On a single-host containerized AAP 2.7 deployment, **manual CLI runs on the AAP host as `ansible`
+are the default**. Run the backup first, then build the air-gap carry-over bundle:
+
+```bash
+sudo -iu ansible
+cd ~/site-automation
+# 1. Verified backup (lock, preflight, installer backup, finally-restart guard, SHA-256 verification)
+ansible-playbook -i localhost, -c local -e target=localhost playbooks/aap_backup.yml
+# 2. Air-gap carry-over bundle (verifies backup manifest, packs installer + EEs + collections + restore PDF)
+ansible-playbook -i localhost, -c local -e target=localhost playbooks/aap_backup_bundle.yml
+```
+
+Optional unattended scheduling uses a host-side `systemd --user` timer (off by default — see
+[Step 5. Optional retention and host-side backup timer](#step-5-optional-retention-and-host-side-backup-timer)).
+
 ## Job templates
 
-Create all three templates automatically with **AAP - set up job templates** (Check first, then
+Create the three AAP templates automatically with **AAP - set up job templates** (Check first, then
 Run), or create them by hand using the Variables files in `aap/extra_vars/`:
 
 | Job template | Playbook | Credentials | Concurrent jobs | Purpose |
@@ -36,11 +53,10 @@ differs from `aap_backup_user` or when `aap_installer_become: true` is set. Set 
 STIG hardening where practical (see [AAP_BACKUP_RESTORE_RUNBOOK.md](AAP_BACKUP_RESTORE_RUNBOOK.md)
 for `fapolicyd` and rootless podman notes).
 
-**Normal single-host workflow:** run the backup via CLI directly on the AAP host as `ansible`
-(`ansible-playbook -i localhost, -c local -e target=localhost playbooks/aap_backup.yml`), then
-run the **AAP - bundle for air-gap** template (`target` var) or CLI (`playbooks/aap_backup_bundle.yml`)
-to assemble and verify the carry-over archive. (Using the **AAP - backup** job template in AAP runs
-preflight checks and prints the exact CLI + verify commands.)
+`playbooks/aap_backup_timer.yml` is intentionally **not** an AAP job template — it is shell-only on
+the AAP host as `ansible` and refuses to run from inside an AAP job (`SA-AAPBK-16`). Running **AAP -
+set up job templates** also deletes any legacy `"Weekly AAP backup"` schedule on **AAP - backup**
+and reports it.
 
 ## Step 1. List backup targets
 
@@ -192,10 +208,10 @@ to build one self-contained carry-over package for the classified side.
    the installer inventory and AAP backup). Verify on dispatch and on receipt before starting the
    manual restore in [AAP_BACKUP_RESTORE_RUNBOOK.md](AAP_BACKUP_RESTORE_RUNBOOK.md).
 
-## Step 5. Optional weekly schedule (Berlin) and simple retention
+## Step 5. Optional retention and host-side backup timer
 
-Both features are **off by default** and serve ongoing backup protection where NetApp snapshots
-are not available.
+Manual shell backups stay the default. Both retention and the host-side `systemd --user` timer are
+**off by default** and serve ongoing backup protection where NetApp snapshots are not available.
 
 - **Simple retention** (in `playbooks/group_vars/all.yml`):
   ```yaml
@@ -207,21 +223,44 @@ are not available.
   Retention runs only after a backup succeeds and passes SHA-256 verification. It never deletes the
   backup just created or the latest verified backup.
 
-- **Optional weekly schedule in Berlin time** (attach a **Red Hat Ansible Automation Platform**
-  credential with Admin on the organization to **AAP - backup**):
-  ```yaml
-  aap_backup_schedule_enabled: true
-  aap_backup_schedule_name: "Weekly AAP backup"
-  aap_backup_schedule_when: "weekly Sun 02:00"
-  aap_backup_schedule_timezone: "Europe/Berlin"
-  ```
-  Run **AAP - backup** in Check mode to preview the schedule (`DTSTART;TZID=Europe/Berlin:...`),
-  then Run to create or update it. Leave `aap_backup_schedule_enabled: false` to manage schedules
-  by hand. Note: on a single-host self-hosted AAP server, a scheduled **AAP - backup** job with the
-  default `aap_backup_self_hosted_mode: "refuse"` runs preflight and stops with `SA-AAPBK-17`; for
-  unattended single-host backups, either schedule the CLI command from a `systemd --user` timer /
-  cron job as `ansible`, run from a separate controller, or test opt-in
-  `aap_backup_self_hosted_mode: "detach"` in a maintenance window first.
+- **Optional host-side backup timer (`playbooks/aap_backup_timer.yml`, off by default):**
+  An in-AAP schedule on **AAP - backup** can never work on a self-hosted AAP host (the job stops
+  with `SA-AAPBK-17`). If you want scheduled backups, install the optional host-side `systemd --user`
+  service + timer for `ansible` from the shell on the AAP host (never from inside an AAP job).
+
+  1. Enable user lingering once on the AAP host (without linger, `playbooks/aap_backup_timer.yml`
+     stops cleanly with `SA-AAPBK-16` and prints this exact fix command):
+     ```bash
+     sudo loginctl enable-linger ansible
+     ```
+  2. Optionally set timer options in `playbooks/group_vars/all.yml` (defaults shown):
+     ```yaml
+     aap_backup_timer_enabled: false
+     aap_backup_timer_on_calendar: "Sun *-*-* 02:00:00"  # systemd OnCalendar (Europe/Berlin)
+     aap_backup_timer_bundle: false                      # true = also build air-gap bundle after a verified backup
+     aap_backup_timer_email_to: []                       # optional result mail via report_email_smtp_* relay settings
+     ```
+  3. Install (or remove with `false`) from the shell on the AAP host as `ansible`:
+     ```bash
+     sudo -iu ansible
+     cd ~/site-automation
+     # Install and enable the timer
+     ansible-playbook -i localhost, -c local -e target=localhost -e aap_backup_timer_enabled=true playbooks/aap_backup_timer.yml
+     # Check timer status
+     systemctl --user list-timers sa-aap-backup.timer
+     # Remove the timer
+     ansible-playbook -i localhost, -c local -e target=localhost -e aap_backup_timer_enabled=false playbooks/aap_backup_timer.yml
+     ```
+  The timer unit (`~/.config/systemd/user/sa-aap-backup.timer`) runs `sa-aap-backup.service` on
+  `OnCalendar=Sun *-*-* 02:00:00 Europe/Berlin`, invoking the exact same CLI backup
+  (`playbooks/aap_backup.yml`) with `.aap-backup.lock`, the `finally`-restart guard, and retention
+  (and `playbooks/aap_backup_bundle.yml` only after a verified backup when
+  `aap_backup_timer_bundle: true`). When `aap_backup_timer_email_to` is set, it mails the run result
+  through the site mail relay settings (`report_email_smtp_host`, `report_email_smtp_port`,
+  `report_email_from`, `report_email_security`, `report_email_ca_path`).
+
+  Upgrading from an earlier release that created a `"Weekly AAP backup"` schedule in AAP: run
+  **AAP - set up job templates** to delete that legacy schedule automatically and report it.
 
 ## Coded stops (`SA-AAPBK-nn`)
 
@@ -251,7 +290,7 @@ Cause: <redacted error or command + stderr tail> | Log: <full log path>
 | [`SA-AAPBK-13`](#sa-aapbk-13) | Bundle | Offline bundle installer (`bundle/` images), exact build parity, inventory, `group_vars`/`host_vars`, or extra file missing/mismatched. |
 | [`SA-AAPBK-14`](#sa-aapbk-14) | Bundle | Explicit custom EE image missing locally, `podman save` failed, or 0 EEs found when `aap_backup_ee_require_at_least_one: true`. |
 | [`SA-AAPBK-15`](#sa-aapbk-15) | Bundle | Bundle `SHA256SUMS`, `.tar`, or `.tar.sha256` read-back verification failed (or symlink rejected) before publishing. Partial `.tar*` unlinked, `bundles/` left clean, staging quarantined; do not transfer. |
-| [`SA-AAPBK-16`](#sa-aapbk-16) | Schedule | Invalid weekly schedule string/timezone or AAP API error while reconciling the optional weekly Berlin schedule. |
+| [`SA-AAPBK-16`](#sa-aapbk-16) | Host-side timer | `playbooks/aap_backup_timer.yml` launched from inside an AAP job, systemd user linger is off for `aap_backup_user`, invalid `OnCalendar`/timezone/mail relay setting, or `systemctl --user` failed. |
 | [`SA-AAPBK-17`](#sa-aapbk-17) | Self-hosted guard | Self-hosted in-AAP backup refused (default `aap_backup_self_hosted_mode: refuse`, or opt-in `detach` when `systemd-run --user` is unavailable). Runs preflight, prints exact CLI + verify/restart commands; never stops any AAP service. |
 
 ## Troubleshooting
@@ -365,10 +404,10 @@ Each coded stop prints a link directly to its entry below plus the redacted `Cau
 
 ### SA-AAPBK-16
 
-- **Meaning:** Reconciling the optional weekly Europe/Berlin schedule in AAP failed due to an invalid schedule setting or an AAP API error.
-- **Likely causes:** `aap_backup_schedule_when` is not `'weekly <Mon..Sun> HH:MM'`, invalid IANA timezone, missing Red Hat Ansible Automation Platform credential on **AAP - backup**, wrong organization/template name, or insufficient AAP API permissions.
-- **How to check:** Inspect `Cause:` and the `Log:` file, verify the AAP credential attached to **AAP - backup**, and confirm `aap_backup_schedule_organization` and `aap_backup_schedule_template` match AAP.
-- **Fix:** Fix `aap_backup_schedule_when` / `aap_backup_schedule_timezone`, attach an AAP credential with organization Admin rights (or run **AAP - set up job templates** first), or set `aap_backup_schedule_enabled: false` to manage schedules manually.
+- **Meaning:** Installing or managing the optional host-side `systemd --user` backup timer (`playbooks/aap_backup_timer.yml`) failed a safety guard, prerequisite check, or `systemctl --user` call.
+- **Likely causes:** `playbooks/aap_backup_timer.yml` was launched from inside an AAP job (`awx_job_id` / `AWX_JOB_ID` set), systemd user linger is off for `ansible` (`loginctl enable-linger ansible` not run), `aap_backup_timer_on_calendar` or `aap_backup_timer_timezone` is invalid, `aap_backup_timer_email_to` is set without `report_email_smtp_host` / `report_email_from`, or the user systemd bus (`XDG_RUNTIME_DIR`) is unavailable.
+- **How to check:** Inspect `Cause:` and the `Log:` file, then on `aap01.corp.example.mil` run `loginctl show-user ansible -p Linger --value`, `systemd-analyze calendar "Sun *-*-* 02:00:00 Europe/Berlin"`, and `systemctl --user status` as `ansible`.
+- **Fix:** Run `sudo loginctl enable-linger ansible` if linger is off, SSH directly to the AAP host as `ansible` and run `ansible-playbook -i localhost, -c local -e target=localhost -e aap_backup_timer_enabled=true playbooks/aap_backup_timer.yml` (never from inside an AAP job), fix `aap_backup_timer_on_calendar` / `report_email_smtp_*`, or disable the timer with `-e aap_backup_timer_enabled=false`.
 
 ### SA-AAPBK-17
 

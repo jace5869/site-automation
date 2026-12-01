@@ -221,43 +221,52 @@ class TestValuesAndActRetry(unittest.TestCase):
         self.assertIn("temporary_accounts = [] (the site has none)", ctask)
 
     def test_act_needs_value_when_already_set_retries_then_reports_clearly(self):
+        custom_vals = dict(SITE_VALUES, custom_policy_days=[45], custom_exempt_users=[])
         for_act = [
-            {"v": "V-900001", "sv": "SV-900001", "ak": "RHEL_9_STIG|V2R10|V-900001", "title": "Patch", "check_text": T_ASK_ONLY},
-            {"v": "V-900002", "sv": "SV-900002", "ak": "RHEL_9_STIG|V2R10|V-900002", "title": "Temp", "check_text": T_ASK_ONLY},
+            {"v": "V-900001", "sv": "SV-900001", "ak": "RHEL_9_STIG|V2R10|V-900001", "title": "Policy", "check_text": T_ASK_ONLY},
+            {"v": "V-900002", "sv": "SV-900002", "ak": "RHEL_9_STIG|V2R10|V-900002", "title": "Exempt", "check_text": T_ASK_ONLY},
             {"v": "V-900003", "sv": "SV-900003", "ak": "RHEL_9_STIG|V2R10|V-900003", "title": "Unset", "check_text": T_ASK_ONLY},
+            {"v": "V-900004", "sv": "SV-900004", "ak": "RHEL_9_STIG|V2R10|V-900004", "title": "PatVal", "check_text": T_ASK_ONLY},
         ]
         act_pass1 = {
-            "RHEL_9_STIG|V2R10|V-900001": {"code": "", "needs": ["max_patch_age_days", "max age"], "uses": {}, "why": ""},
-            "RHEL_9_STIG|V2R10|V-900002": {"code": "", "needs": ["temporary_accounts", "temp list"], "uses": {}, "why": ""},
+            "RHEL_9_STIG|V2R10|V-900001": {"code": "", "needs": ["custom_policy_days", "policy days"], "uses": {}, "why": ""},
+            "RHEL_9_STIG|V2R10|V-900002": {"code": "", "needs": ["custom_exempt_users", "exempt list"], "uses": {}, "why": ""},
             "RHEL_9_STIG|V2R10|V-900003": {"code": "", "needs": ["unknown_site_key", "missing"], "uses": {}, "why": ""},
+            # Value with a fixed pattern does not need ACT retry (step 3 uses the pattern directly)
+            "RHEL_9_STIG|V2R10|V-900004": {"code": "", "needs": ["max_patch_age_days", "max age"], "uses": {}, "why": ""},
         }
-        retry = a.stig_answer_act_retry_list(for_act, act_pass1, SITE_VALUES)
+        retry = a.stig_answer_act_retry_list(for_act, act_pass1, custom_vals)
         self.assertEqual([r["v"] for r in retry], ["V-900001", "V-900002"])
-        self.assertEqual(retry[0]["retry_need"], "max_patch_age_days")
-        self.assertEqual(retry[1]["retry_need"], "temporary_accounts")
+        self.assertEqual(retry[0]["retry_need"], "custom_policy_days")
+        self.assertEqual(retry[1]["retry_need"], "custom_exempt_users")
 
-        retry_prompt = a.stig_answer_act_task(retry[0], SITE_VALUES, retry[0]["retry_need"])
-        self.assertIn("answer_keys_values.max_patch_age_days", retry_prompt)
-        self.assertIn("30", retry_prompt)
+        retry_prompt = a.stig_answer_act_task(retry[0], custom_vals, retry[0]["retry_need"])
+        self.assertIn("answer_keys_values.custom_policy_days", retry_prompt)
+        self.assertIn("45", retry_prompt)
         self.assertIn("Do NOT answer NEEDS-VALUE", retry_prompt)
 
         picks = [
-            dict(v="V-900001", sv="SV-900001", title="Patch", ok=True, expected="Not_Reviewed", check_text=T_ASK_ONLY),
-            dict(v="V-900002", sv="SV-900002", title="Temp", ok=True, expected="Not_Reviewed", check_text=T_ASK_ONLY),
+            dict(v="V-900001", sv="SV-900001", title="Policy", ok=True, expected="Not_Reviewed", check_text=T_ASK_ONLY),
+            dict(v="V-900002", sv="SV-900002", title="Exempt", ok=True, expected="Not_Reviewed", check_text=T_ASK_ONLY),
             dict(v="V-900003", sv="SV-900003", title="Unset", ok=True, expected="Not_Reviewed", check_text=T_ASK_ONLY),
+            dict(v="V-900004", sv="SV-900004", title="PatVal", ok=True, expected="Not_Reviewed", check_text=T_ASK_ONLY),
         ]
-        # Still NEEDS-VALUE after retry for V-900001, and no code (with retried_need) for V-900002
+        # Still NEEDS-VALUE after retry for V-900001, no code (with retried_need) for V-900002,
+        # and V-900004 has a value pattern so step 3 drafts it by pattern instead of "Not drafted".
         act_after = {
-            "V-900001": {"code": "", "needs": ["max_patch_age_days", "max age"], "retried_need": "max_patch_age_days", "uses": {}, "why": ""},
-            "V-900002": {"code": "", "needs": [], "retried_need": "temporary_accounts", "uses": {}, "why": "gave no ```powershell block"},
+            "V-900001": {"code": "", "needs": ["custom_policy_days", "policy days"], "retried_need": "custom_policy_days", "uses": {}, "why": ""},
+            "V-900002": {"code": "", "needs": [], "retried_need": "custom_exempt_users", "uses": {}, "why": "gave no ```powershell block"},
             "V-900003": {"code": "", "needs": ["unknown_site_key", "missing"], "uses": {}, "why": ""},
+            "V-900004": {"code": "", "needs": ["max_patch_age_days", "max age"], "uses": {}, "why": ""},
         }
-        d = a.stig_answer_drafts(picks, SITE_VALUES, True, act_after)
-        self.assertEqual(d["V-900001"]["why"], "Not drafted - answer_keys_values.max_patch_age_days is set (30) but ACT did not use it: write this one by hand.")
+        d = a.stig_answer_drafts(picks, custom_vals, True, act_after)
+        self.assertEqual(d["V-900001"]["why"], "Not drafted - answer_keys_values.custom_policy_days is set (45) but ACT did not use it: write this one by hand.")
         self.assertNotIn("Add to the template's Variables", d["V-900001"]["why"])
-        self.assertEqual(d["V-900002"]["why"], "Not drafted - answer_keys_values.temporary_accounts is set ([]) but ACT did not use it: write this one by hand.")
+        self.assertEqual(d["V-900002"]["why"], "Not drafted - answer_keys_values.custom_exempt_users is set ([]) but ACT did not use it: write this one by hand.")
         self.assertNotIn("Add to the template's Variables", d["V-900002"]["why"])
         self.assertIn("needs answer_keys_values.unknown_site_key", d["V-900003"]["why"])
+        self.assertEqual(d["V-900004"]["by"], "pattern")
+        self.assertEqual(d["V-900004"]["uses"], {"max_patch_age_days": "30"})
 
         # Playbook task file wires the retry pass
         with open(os.path.join(REPO, "roles", "check_stig", "tasks", "answer_keys_act.yml")) as f:
@@ -312,6 +321,70 @@ class TestFixedPatterns1483(unittest.TestCase):
         self.assertEqual(drafts["V-258155"]["uses"], {"min_audit_storage_gb": "10"})
         self.assertEqual(drafts["V-258047"]["uses"], {"temporary_accounts": "[] (site has none)"})
         self.assertEqual(drafts["V-257941"]["uses"], {"ntp_servers": "de.time.corp.example.mil, it.time.corp.example.mil"})
+
+    def test_addendum_act_garbage_needs_value_empty_still_drafts_by_pattern(self):
+        """1.148.3 addendum (12/01): ACT returning garbage, NEEDS-VALUE, or empty for V-257778, V-258155, V-258047
+        with values set MUST still draft all three by pattern (step 1 first, and step 3 fallback if step 1 misses)."""
+        # 1) Standard DISA check texts (plus SA-ask wording): step 1 drafts by pattern regardless of bad ACT answers
+        picks_std = [
+            dict(v="V-257778", sv="SV-257778", title="Patches", ok=True, expected="Not_Reviewed",
+                 check_text=T_PATCH_V257778 + "\nAsk the system administrator about patching cadence."),
+            dict(v="V-258155", sv="SV-258155", title="Audit space", ok=True, expected="Not_Reviewed",
+                 check_text=T_AUDIT_SPACE_V258155 + "\nAsk the system administrator to verify partition size."),
+            dict(v="V-258047", sv="SV-258047", title="Temp accts", ok=True, expected="Not_Reviewed",
+                 check_text=T_TEMP_ACCT_V258047),
+        ]
+        self.assertEqual(a.stig_answer_for_act(picks_std, SITE_VALUES), [])
+        bad_act_cases = [
+            # garbage (no powershell block / random text)
+            {
+                "V-257778": {"code": "", "needs": [], "why": "gave no ```powershell block"},
+                "V-258155": {"code": "", "needs": [], "why": "did not answer: garbage response"},
+                "V-258047": {"code": "", "needs": [], "why": "gave no ```powershell block"},
+            },
+            # NEEDS-VALUE even though site values are set
+            {
+                "V-257778": {"code": "", "needs": ["max_patch_age_days", "max age"], "why": ""},
+                "V-258155": {"code": "", "needs": ["min_audit_storage_gb", "audit gb"], "why": ""},
+                "V-258047": {"code": "", "needs": ["temporary_accounts", "temp accts"], "why": ""},
+            },
+            # empty / ACT failed completely
+            {},
+        ]
+        for bad_act in bad_act_cases:
+            drafts = a.stig_answer_drafts(picks_std, SITE_VALUES, act_on=True, act=bad_act)
+            for v, exp_key in (("V-257778", "max_patch_age_days"),
+                               ("V-258155", "min_audit_storage_gb"),
+                               ("V-258047", "temporary_accounts")):
+                self.assertEqual(drafts[v]["by"], "pattern", (v, bad_act, drafts[v]))
+                self.assertIn(exp_key, drafts[v]["uses"])
+                self.assertNotIn("why", drafts[v])
+
+        # 2) Non-matching check text (step 1 returns None -> goes to ACT -> step 3 fallback catches garbage/NEEDS-VALUE/empty)
+        picks_alt = [
+            dict(v="V-257778", sv="SV-257778", title="Patches", ok=True, expected="Not_Reviewed", check_text=T_ASK_ONLY),
+            dict(v="V-258155", sv="SV-258155", title="Audit space", ok=True, expected="Not_Reviewed", check_text=T_ASK_ONLY),
+            dict(v="V-258047", sv="SV-258047", title="Temp accts", ok=True, expected="Not_Reviewed", check_text=T_ASK_ONLY),
+        ]
+        for bad_act in bad_act_cases:
+            drafts = a.stig_answer_drafts(picks_alt, SITE_VALUES, act_on=True, act=bad_act)
+            for v, exp_key in (("V-257778", "max_patch_age_days"),
+                               ("V-258155", "min_audit_storage_gb"),
+                               ("V-258047", "temporary_accounts")):
+                self.assertEqual(drafts[v]["by"], "pattern", (v, bad_act, drafts[v]))
+                self.assertIn(exp_key, drafts[v]["uses"])
+                self.assertNotIn("why", drafts[v])
+
+        # 3) Mixed garbage / NEEDS-VALUE / empty in a single run
+        mixed_act = {
+            "V-257778": {"code": a.stig_answer_act_code("sorry I cannot help with that"), "needs": [], "why": "gave no ```powershell block"},
+            "V-258155": {"code": "", "needs": a.stig_answer_act_needs("NEEDS-VALUE min_audit_storage_gb - size in GB"), "why": ""},
+            "V-258047": {"code": "", "needs": [], "why": ""},
+        }
+        drafts_mix = a.stig_answer_drafts(picks_alt, SITE_VALUES, act_on=True, act=mixed_act)
+        self.assertEqual(drafts_mix["V-257778"]["by"], "pattern")
+        self.assertEqual(drafts_mix["V-258155"]["by"], "pattern")
+        self.assertEqual(drafts_mix["V-258047"]["by"], "pattern")
 
     def test_missing_values_ask_for_the_right_key(self):
         self.assertEqual(a.stig_answer_draft(T_PATCH_V257778, {})["needs"], "max_patch_age_days")
@@ -390,7 +463,7 @@ class TestFixedPatterns1483(unittest.TestCase):
             self.assertEqual(_eval_ps(code_test)["values"], [True])
 
             with open(cf, "w") as f:
-                f.write("server de.time.corp.example.mil iburst maxpoll 16\npool 2.rhel.pool.ntp.org iburst\n")
+                f.write("server de.time.corp.example.mil iburst maxpoll 16\npool rogue.ntp.example.org iburst\n")
             self.assertEqual(_eval_ps(code_test)["values"], [False])
 
             with open(cf, "w") as f:

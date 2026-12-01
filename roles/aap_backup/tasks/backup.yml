@@ -1,7 +1,8 @@
 ---
 # 1.142.0: AAP - backup (Phase 1): preflight with coded stops (SA-AAPBK-01..06), containerized AAP 2.7 installer
-# backup as non-root ansible (become only when needed), exact build/release + verified SHA-256 manifest, optional
-# simple retention and optional weekly Berlin schedule (both off by default). AAP only (no MariaDB).
+# backup as non-root ansible (become only when needed), exact build/release + verified SHA-256 manifest, and optional
+# simple retention (off by default). AAP only (no MariaDB). Scheduled runs use the optional host-side timer
+# (playbooks/aap_backup_timer.yml, 1.148.3).
 
 - name: AAP backup | resolve installation owner account
   ansible.builtin.import_tasks: account.yml
@@ -87,27 +88,6 @@
   ansible.builtin.debug:
     msg: "{{ _aapbk_retention.msg }}"
   when: aap_backup_retention_enabled | bool
-
-- name: AAP backup | reconcile optional weekly Berlin schedule in AAP (off by default)
-  site_aap_backup_schedule:
-    action: schedule
-    enabled: "{{ aap_backup_schedule_enabled }}"
-    schedule_name: "{{ aap_backup_schedule_name }}"
-    schedule_when: "{{ aap_backup_schedule_when }}"
-    schedule_timezone: "{{ aap_backup_schedule_timezone }}"
-    template_name: "{{ aap_backup_schedule_template }}"
-    organization: "{{ aap_backup_schedule_organization }}"
-    ca_path: "{{ aap_backup_ca_path }}"
-    timeout: "{{ aap_backup_api_timeout }}"
-  delegate_to: localhost
-  become: false
-  when: aap_backup_schedule_enabled | bool
-  register: _aapbk_schedule
-
-- name: AAP backup | show schedule summary
-  ansible.builtin.debug:
-    msg: "{{ _aapbk_schedule.msg }}"
-  when: aap_backup_schedule_enabled | bool
 
 - name: AAP backup | publish backup artifact for downstream jobs
   ansible.builtin.set_stats:

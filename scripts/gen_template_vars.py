@@ -96,7 +96,7 @@ TEMPLATES = {
 # aap_health_focus_inventories: [8]                # these inventories always reported (db and api)
 # aap_url: https://aap01.yoursite.mil              # when the gateway refuses https://localhost
 """),
-    "aap_backup.yml": ("AAP - backup", "Machine (with sudo); Red Hat Ansible Automation Platform (optional: weekly schedule and job check)", "", """\
+    "aap_backup.yml": ("AAP - backup", "Machine (with sudo); Red Hat Ansible Automation Platform (optional: pre-backup active-job check)", "", """\
 ## Serialized (Concurrent jobs off). Runs on the single AAP host (group aap_hosts, or target/Limit) as non-root ansible.
 ## Put aap_backup_path and aap_installer_dir in playbooks/group_vars/all.yml; on self-hosted AAP, default refuse runs
 ## preflight and prints the exact CLI command (SA-AAPBK-17) without stopping AAP. Run the printed CLI on the AAP host.
@@ -111,6 +111,12 @@ TEMPLATES = {
 ## Serialized (Concurrent jobs off). Runs on the AAP host (group aap_hosts, or target/Limit) as non-root ansible.
 ## Verifies a completed backup manifest and packages backup + inventory + SAME installer + custom EEs + collections + PDF.
 # target: aap01.corp.example.mil
+"""),
+    "aap_backup_timer.yml": ("AAP - host-side backup timer (shell-only, not a job template)", "none", "", """\
+## Not a job template: run ONLY from the shell on the AAP host as ansible (never runs from inside an AAP job; SA-AAPBK-16).
+## Prerequisite: sudo loginctl enable-linger ansible
+## Enable:  ansible-playbook -i localhost, -c local -e target=localhost -e aap_backup_timer_enabled=true playbooks/aap_backup_timer.yml
+## Disable: ansible-playbook -i localhost, -c local -e target=localhost -e aap_backup_timer_enabled=false playbooks/aap_backup_timer.yml
 """),
     "aap_workflow_gates.yml": ("AAP - add workflow gates", "Red Hat Ansible Automation Platform (Admin on the workflows)", "", """\
 ## Step 103: the gate into the workflows you built by hand (docs/WORKFLOWS_AND_SCHEDULES.md, "The gate"). Run it with

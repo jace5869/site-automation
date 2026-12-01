@@ -199,6 +199,9 @@
     templates: "{{ _at_catalog }}"
     retired_workflows:
       - "AAP - backup and bundle"
+    retired_schedules:
+      - template: "AAP - backup"
+        name: "Weekly AAP backup"
     organization: "{{ aap_templates_organization }}"
     project: "{{ aap_templates_project }}"           # every step checked here too, whatever aap_templates_only says
     planned: "{{ _at.results | selectattr('action', 'eq', 'create') | map(attribute='name') | list }}"

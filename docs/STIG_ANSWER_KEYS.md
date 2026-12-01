@@ -193,10 +193,13 @@ Quote a release (`'8.10'`): unquoted, YAML reads `8.10` as the number 8.1.
 
 Scalar number values may be written as `30` or `[30]` (a one-item list for a number value is treated as that number).
 An empty list (such as `temporary_accounts: []`) means "the site has none" and is passed to patterns and ACT as a set
-value, never as missing. If ACT answers `NEEDS-VALUE` for a key that is already set, the job retries once with that
-value named explicitly; if ACT still gives no code, the row says `Not drafted - answer_keys_values.<name> is set
-(<value>) but ACT did not use it: write this one by hand`. The report also lists any `answer_keys_values` key that no
-rule used (*set but not used by any rule*).
+value, never as missing. When the site gave the value(s) a rule needs, the draft does not depend on ACT: fixed patterns
+(including the value patterns above) always run first, ACT runs only when no pattern fits, and if ACT fails, refuses,
+or answers `NEEDS-VALUE` while a pattern exists for that value, the job falls back to the pattern instead of leaving
+the rule *Not drafted*. For a custom site value with no fixed pattern, if ACT answers `NEEDS-VALUE` for a key that is
+already set, the job retries once with that value named explicitly; if ACT still gives no code, the row says
+`Not drafted - answer_keys_values.<name> is set (<value>) but ACT did not use it: write this one by hand`. The report
+also lists any `answer_keys_values` key that no rule used (*set but not used by any rule*).
 
 ### The boot loader's superuser (1.79.10)
 

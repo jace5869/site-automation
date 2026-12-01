@@ -1,0 +1,54 @@
+---
+# 1.148.3: Optional host-side systemd --user backup timer (playbooks/aap_backup_timer.yml; OFF by default).
+# Shell-only on the AAP host as aap_backup_user (default ansible); NEVER runs from inside an AAP job.
+
+- name: AAP backup timer | resolve installation owner account
+  ansible.builtin.import_tasks: account.yml
+
+- name: AAP backup timer | install or remove systemd --user service and timer
+  site_aap_backup_timer:
+    enabled: "{{ aap_backup_timer_enabled }}"
+    on_calendar: "{{ aap_backup_timer_on_calendar }}"
+    timezone: "{{ aap_backup_timer_timezone }}"
+    bundle: "{{ aap_backup_timer_bundle }}"
+    email_to: "{{ aap_backup_timer_email_to }}"
+    unit_name: "{{ aap_backup_timer_unit_name }}"
+    backup_user: "{{ aap_backup_user }}"
+    backup_home: "{{ _aapbk_home }}"
+    repo_dir: "{{ aap_backup_timer_repo_dir | default('', true) or (playbook_dir | dirname) }}"
+    ansible_playbook_bin: "{{ aap_installer_ansible_playbook_bin }}"
+    systemctl_bin: "{{ aap_backup_systemctl_bin }}"
+    loginctl_bin: "{{ aap_backup_loginctl_bin }}"
+    systemd_analyze_bin: "{{ aap_backup_systemd_analyze_bin | default('systemd-analyze') }}"
+    unit_dir: "{{ aap_backup_timer_unit_dir | default('') }}"
+    runner_path: "{{ aap_backup_timer_runner_path | default('') }}"
+    awx_job_id: "{{ awx_job_id | default(tower_job_id | default('')) | string }}"
+    smtp_host: "{{ report_email_smtp_host | default('') }}"
+    smtp_port: "{{ report_email_smtp_port | default(25) | int }}"
+    email_from: "{{ report_email_from | default('') }}"
+    email_security: "{{ report_email_security | default('starttls') }}"
+    email_ca_path: "{{ report_email_ca_path | default('') }}"
+    email_subject_prefix: "{{ report_email_subject_prefix | default('[AAP]') }}"
+  become: "{{ _aapbk_need_become | bool }}"
+  become_user: "{{ aap_backup_user }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ _aapbk_uid }}"
+    DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/{{ _aapbk_uid }}/bus"
+  register: _aapbk_timer
+
+- name: AAP backup timer | show result summary
+  ansible.builtin.debug:
+    msg: >-
+      {{
+        [
+          _aapbk_timer.msg,
+          'Action: ' ~ (_aapbk_timer.action_taken | default('unknown')),
+          'Service unit: ' ~ ((_aapbk_timer.paths | default({})).service | default('')),
+          'Timer unit: ' ~ ((_aapbk_timer.paths | default({})).timer | default('')),
+        ]
+        + (['OnCalendar: ' ~ _aapbk_timer.on_calendar,
+            'Also build air-gap bundle: ' ~ ((_aapbk_timer.bundle | default(false)) | string),
+            'Result mail recipients: ' ~ ((_aapbk_timer.email_to | default([])) | join(', ') or '(none)'),
+            'Verify: systemctl --user list-timers ' ~ (_aapbk_timer.unit_name | default('sa-aap-backup')) ~ '.timer']
+           if (_aapbk_timer.enabled | default(false)) else [])
+      }}
