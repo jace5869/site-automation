@@ -1,7 +1,7 @@
 # ==================================================================================================
 # Variables for the job template "VMware - certificate renewal"
 #   playbook:    playbooks/vmware_cert_renew.yml
-#   credentials: VMware vCenter, ServiceNow API (Windows file share with SMB pending storage)
+#   credentials: VMware vCenter, ServiceNow API
 #
 # HOW TO USE: copy this file into the template's Variables box (YAML selected).
 #   - A setting starting with "# " is switched off. To use it, delete the "# " in front of its
@@ -15,7 +15,6 @@
 # ==================================================================================================
 ---
 servicenow_assignment_group: YOUR GROUP NAME   # who gets the incidents (exactly as in ServiceNow)
-## Set vmware_cert_pending_dir in inventory to the shared storage also used by VMware - certificate request.
 
 # ---- vmware_vm -----------------------------------------------------------------------------------
 ## Check vCenter's certificate. false only if the execution environment does not trust your CA yet.
@@ -80,35 +79,6 @@ servicenow_assignment_group: YOUR GROUP NAME   # who gets the incidents (exactly
 ## Without the ServiceNow API credential no CSR is made (nothing would record it: the next run would
 ## make another one). true = make them anyway, and print them in the job output.
 # vmware_cert_csr_without_servicenow: false
-
-## Directory (AAP path or SMB share \\server\share\folder) holding <host>/ subdirectories with
-## issued certs.
-# vmware_cert_install_dir: "{{ vmware_cert_request_dir | default('', true) }}"
-
-## false = never make a second CSR while a request or directory CSR is pending; true = replace the
-## pending key on the host (WARNING: replacing a pending CSR overwrites the host's waiting private
-## key and invalidates any earlier in-flight CSR).
-# vmware_cert_request_replace_pending: false
-
-## Directory or SMB share (\\fileserver.yourdomain.mil\share\folder, using the "Windows file share"
-## credential) to save <host>/<host>.csr + request.json ("" = off).
-# vmware_cert_request_dir: ""
-
-## Shared, fixed storage for pending CSR records and delivery receipts, including ServiceNow/email-
-## only jobs. empty = the request (or install) share
-# vmware_cert_pending_dir: "{{ vmware_cert_request_dir | default('', true) or vmware_cert_install_dir | default('', true) }}"
-
-## Other delivery directories used before the shared pending store was configured.
-# vmware_cert_pending_legacy_dirs: []
-
-## SMB authentication protocol: negotiate | kerberos | ntlm
-# vmware_cert_dir_auth: negotiate
-
-## true = require SMB 3 encryption
-# vmware_cert_dir_encrypt: false
-
-## SMB TCP port
-# vmware_cert_dir_port: 445
 
 # ---- servicenow ----------------------------------------------------------------------------------
 ## Findings at or above this severity get a ticket: critical | warning. A ticket already open stays

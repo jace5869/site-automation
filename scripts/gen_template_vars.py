@@ -767,14 +767,13 @@ portal_public_url: https://stigman.example.mil/portal/
 # use_act: false
 """),
     "vmware_cert_report.yml": ("VMware - certificate report", "VMware vCenter (SQL Server (certificate inventory): optional)", "", ""),
-    "vmware_cert_renew.yml": ("VMware - certificate renewal", "VMware vCenter, ServiceNow API (Windows file share with SMB pending storage)", "", """\
+    "vmware_cert_renew.yml": ("VMware - certificate renewal", "VMware vCenter, ServiceNow API", "", """\
 servicenow_assignment_group: YOUR GROUP NAME   # who gets the incidents (exactly as in ServiceNow)
-## Set vmware_cert_pending_dir in inventory to the shared storage also used by VMware - certificate request.
 """),
     "vmware_cert_request.yml": ("VMware - certificate request", "VMware vCenter (ServiceNow API with vmware_cert_request_servicenow; Windows file share with SMB pending storage or vmware_cert_request_dir)", "", """\
 ## Exact vCenter/ESXi host names to request a CSR for (survey):
 # vmware_cert_request_for: [esx01.example.mil]
-## Set vmware_cert_pending_dir in inventory to the shared storage also used by VMware - certificate renewal.
+## Pending CSR records go to vmware_cert_pending_dir (default: the request share); set it for ServiceNow/email-only runs.
 ## Maintenance mode before CSR (refuses with SA-VMCERT-05 if running VMs cannot move; never powers off VMs):
 # vmware_cert_request_maintenance: true
 # vmware_cert_maintenance_vsan_mode: ensureObjectAccessibility

@@ -630,7 +630,7 @@ vmware_cert_request_servicenow: true     # true = order the DoD PKI catalog item
 vmware_cert_request_email: []            # recipients to email the generated .csr file(s) and fingerprint summary via site_email ([] = off)
 # Directory or SMB share (\\fileserver.yourdomain.mil\share\folder, using the "Windows file share" credential) to save <host>/<host>.csr + request.json ("" = off).
 vmware_cert_request_dir: ""
-# Shared, fixed storage for pending CSR records and delivery receipts, including ServiceNow/email-only jobs.
+# VMware - certificate request: fixed storage for pending CSR records and delivery receipts (set it for ServiceNow/email-only runs).
 vmware_cert_pending_dir: "{{ vmware_cert_request_dir | default('', true) or vmware_cert_install_dir | default('', true) }}"   # empty = the request (or install) share
 # Other delivery directories used before the shared pending store was configured.
 vmware_cert_pending_legacy_dirs: []

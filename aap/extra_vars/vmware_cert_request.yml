@@ -16,7 +16,7 @@
 ---
 ## Exact vCenter/ESXi host names to request a CSR for (survey):
 # vmware_cert_request_for: [esx01.example.mil]
-## Set vmware_cert_pending_dir in inventory to the shared storage also used by VMware - certificate renewal.
+## Pending CSR records go to vmware_cert_pending_dir (default: the request share); set it for ServiceNow/email-only runs.
 ## Maintenance mode before CSR (refuses with SA-VMCERT-05 if running VMs cannot move; never powers off VMs):
 # vmware_cert_request_maintenance: true
 # vmware_cert_maintenance_vsan_mode: ensureObjectAccessibility
@@ -108,8 +108,8 @@
 ## request.
 # vmware_cert_request_exit_maintenance: false
 
-## Shared, fixed storage for pending CSR records and delivery receipts, including ServiceNow/email-
-## only jobs. empty = the request (or install) share
+## VMware - certificate request: fixed storage for pending CSR records and delivery receipts (set it
+## for ServiceNow/email-only runs). empty = the request (or install) share
 # vmware_cert_pending_dir: "{{ vmware_cert_request_dir | default('', true) or vmware_cert_install_dir | default('', true) }}"
 
 ## Other delivery directories used before the shared pending store was configured.

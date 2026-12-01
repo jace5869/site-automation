@@ -1698,7 +1698,7 @@ job_templates:
   - name: VMware - certificate renewal
     playbook: playbooks/vmware_cert_renew.yml
     credentials: [vmware, servicenow]
-    optional_credentials: [windows_share]
+    optional_credentials: []
     ask_limit: false
     ask_variables: false
     ask_inventory: false
