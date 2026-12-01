@@ -613,7 +613,7 @@ class Portal(unittest.TestCase):
         os.makedirs(os.path.join(cls.tmp, "reports"))
         cls.env = {"PORTAL_DATA": os.path.join(cls.tmp, "data"), "PORTAL_REPORTS": os.path.join(cls.tmp, "reports"),
                    "PORTAL_ACTIONS": os.path.join(cls.tmp, "actions.json"), "PORTAL_AAP_URL": "http://127.0.0.1:%d" % cls.aap.server_address[1],
-                   "PORTAL_AAP_TOKEN": "fake-token", "PORTAL_NETMAP": "1", "PORTAL_SWIS_URL": cls.fake.url, "PORTAL_SWIS_VERIFY": "0",
+                   "PORTAL_AAP_TOKEN": "fake-token", "PORTAL_NETMAP": "1", "PORTAL_WALL_NETWORK_VIEWS": "1", "PORTAL_SWIS_URL": cls.fake.url, "PORTAL_SWIS_VERIFY": "0",
                    "PORTAL_SWIS_LOGIN": json.dumps({"user": "svc_swis_ro", "password": PW}),
                    "PORTAL_NETMAP_OPTS": {"lat_property": "Lat", "lon_property": "Lon", "sites": SITES, "view": "flat"}}
         cls.cfg = sp.Config(cls.env)

@@ -238,6 +238,7 @@ def _start_proxy_with_report():
         }],
     }), encoding="utf-8")
 
+    h.cfg.wall_network_views = True
     inner_srv, inner_port = h.start()
 
     class Proxy(http.server.BaseHTTPRequestHandler):

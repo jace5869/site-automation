@@ -421,7 +421,7 @@ class Reader(unittest.TestCase):
     def test_http_auth_asset_hashes_and_304_without_a_listener(self):
         import io
         site = Site(self)
-        cfg = site.cfg(PORTAL_NETMAP="1", PORTAL_SWIS_URL="https://example.mil",
+        cfg = site.cfg(PORTAL_NETMAP="1", PORTAL_WALL_NETWORK_VIEWS="1", PORTAL_SWIS_URL="https://example.mil",
                        PORTAL_SWIS_LOGIN='{"user":"SITEA","password":"test-only"}')
         portal = sp.Portal(cfg, log=sp.Log(None))
         handler = sp.make_handler(cfg, portal, Path(FILES, "static"))
@@ -457,7 +457,7 @@ def service(test, credential):
     """Run the portal's real handler and assets. Only the unrelated SolarWinds polling is idle."""
     import shutil
     site = Site(test, index=False)
-    cfg = site.cfg(PORTAL_REPORT_DB=credential, PORTAL_NETMAP="1", PORTAL_SWIS_URL="https://example.mil",
+    cfg = site.cfg(PORTAL_REPORT_DB=credential, PORTAL_NETMAP="1", PORTAL_WALL_NETWORK_VIEWS="1", PORTAL_SWIS_URL="https://example.mil",
                    PORTAL_SWIS_LOGIN=json.dumps({"user": "SITEA", "password": "test-only"}))
     cfg.path = "/"  # the reverse proxy normally strips /portal before forwarding
     static = Path(site.tmp, "static")

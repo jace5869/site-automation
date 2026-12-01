@@ -13,7 +13,7 @@
   var WALL_URL = ROOT.getAttribute("data-wall") || "/portal/wall";
 
   var S = {
-    data: null, etag: "", failMsg: "", loading: false, sentAt: 0, lastSig: "",
+    data: null, etag: "", failMsg: "", loading: false, sentAt: 0, clockOffset: null, lastSig: "",
     view: "wall", filter: "all", query: "", region: "all",
     cluster: false, wan: true, dimOk: false, board: false,
     tour: false, tourIdx: 0, tourTick: 0,
@@ -102,7 +102,12 @@
     if (sec < 3600) return Math.floor(sec / 60) + "m ago";
     return Math.floor(sec / 3600) + "h " + Math.floor((sec % 3600) / 60) + "m ago";
   }
-  function statusWord(st) { return st === "crit" ? "CRITICAL" : st === "warn" ? "WARNING" : st === "ok" ? "OK" : "NOT CURRENT"; }
+  function statusWord(st, lastDown) {
+    if (st === "crit") return "CRITICAL";
+    if (st === "warn") return "WARNING";
+    if (st === "ok") return "OK";
+    return lastDown ? "STALE (LAST DOWN)" : "NOT CURRENT";
+  }
   function statusRank(st) { return st === "crit" ? 0 : st === "warn" ? 1 : st === "stale" ? 2 : 3; }
 
   // 1.141.1: normalize coordinate source label to "settings", "SolarWinds", or "none"
@@ -125,14 +130,15 @@
   function mapNowMs(doc) {
     var wf = wallFresh();
     if (wf && typeof wf.responseNowMs === "function") {
-      return wf.responseNowMs(doc, Date.now(), S.sentAt);
+      return wf.responseNowMs(doc, Date.now(), S.sentAt, S.clockOffset);
     }
     var now = Date.now();
     if (doc && doc.now != null) {
       var docMs = Number(doc.now) * 1000;
       if (isFinite(docMs)) {
-        var fromSent = S.sentAt ? Math.max(0, now - S.sentAt) : 0;
-        return Math.max(now, docMs + fromSent);
+        if (S.clockOffset != null && isFinite(S.clockOffset)) return Math.max(docMs, now + S.clockOffset);
+        if (S.sentAt) return docMs + Math.max(0, now - S.sentAt);
+        return docMs;
       }
     }
     return now;
@@ -178,7 +184,8 @@
     var q = (S.query || "").trim().toLowerCase();
     return list.filter(function (s) {
       if (S.filter === "unplaced" && s.placed) return false;
-      if (S.filter !== "all" && S.filter !== "unplaced" && s.status !== S.filter) return false;
+      if (S.filter === "crit" && s.status !== "crit" && !(s.last_down > 0)) return false;
+      if (S.filter !== "all" && S.filter !== "unplaced" && S.filter !== "crit" && s.status !== S.filter) return false;
       if (q && ((s.name || "") + " " + (s.region || "") + " " + coordSourceKind(s) + " " + (s.coord_source || "") + " " + (s.unplaced_why || "")).toLowerCase().indexOf(q) < 0) return false;
       return true;
     });
@@ -202,6 +209,12 @@
       if (doc) {
         S.data = doc;
         S.sentAt = sentAt;
+        var wf = wallFresh();
+        var docMs = (wf && typeof wf.toMs === "function") ? wf.toMs(doc.now) : (doc.now != null ? Number(doc.now) * 1000 : null);
+        if (docMs != null && isFinite(docMs) && sentAt > 0) {
+          var recOffset = docMs - sentAt;
+          S.clockOffset = (S.clockOffset == null) ? recOffset : Math.max(S.clockOffset, recOffset);
+        }
         S.pollLeft = Math.max(15, Number(doc.poll) || 60);
         if (!S.fitted) { S.fitted = true; fitAllPlaced(); }
       }
@@ -247,12 +260,12 @@
 
   // Distinct Neon F callout box + anchor pin (color + shape + glyph + dashed grey for stale/unknown/0-node)
   function pinGroup(site, x, y, boxRect) {
-    var note = site.node_note || (site.up + " of " + site.nodes + " nodes up");
+    var note = site.node_note || (site.up + " of " + site.nodes + " nodes up" + (site.last_down ? (", " + site.last_down + " last down") : ""));
     var isStaleOrEmpty = site.status === "stale" || !site.nodes;
     var effSt = isStaleOrEmpty && site.status !== "crit" && site.status !== "warn" ? "stale" : site.status;
     var g = sv("g", {class: "sm-pin sm-callout st-" + effSt + (S.dimOk && effSt === "ok" ? " dim" : "") + (S.selected === site.id ? " is-sel" : ""),
       tabindex: "0", role: "button",
-      "aria-label": site.name + " " + statusWord(effSt) + ", " + note});
+      "aria-label": site.name + " " + statusWord(effSt, site.last_down) + ", " + note});
     g.appendChild(sv("title", {}, [site.name.toUpperCase() + " \u00b7 " + note]));
 
     if (boxRect) {
@@ -264,7 +277,7 @@
       if (isStaleOrEmpty && effSt === "stale") rectAttrs["stroke-dasharray"] = "3 2";
       g.appendChild(sv("rect", rectAttrs));
       var codeTxt = String(site.name || site.id || "").toUpperCase().slice(0, 6);
-      var statGlyph = effSt === "crit" ? ("\u2715" + (site.down || "!")) : effSt === "warn" ? ("\u25b2" + (site.warn || "!")) : effSt === "ok" ? "\u2713" : "?";
+      var statGlyph = effSt === "crit" ? ("\u2715" + (site.down || "!")) : effSt === "warn" ? ("\u25b2" + (site.warn || "!")) : effSt === "ok" ? "\u2713" : (site.last_down ? ("?!" + site.last_down) : "?");
       g.appendChild(sv("text", {x: (bx + 7).toFixed(1), y: (by + bh / 2 + 0.5).toFixed(1), class: "sm-callout-code"}, [codeTxt]));
       g.appendChild(sv("text", {x: (bx + bw - 7).toFixed(1), y: (by + bh / 2 + 0.5).toFixed(1), class: "sm-callout-st st-" + effSt}, [statGlyph]));
     }
@@ -549,7 +562,7 @@
         popItems.forEach(function (st) {
           var it = h("button", "sm-pop-item", [
             h("span", "", [st.name]),
-            h("span", "sm-badge " + st.status, [statusWord(st.status)])
+            h("span", "sm-badge " + st.status, [statusWord(st.status, st.last_down)])
           ], {type: "button"});
           it.addEventListener("click", function () { S.selected = st.id; S.drawer = {kind: "site", item: st}; S.clusterPop = null; render(); });
           pop.appendChild(it);
@@ -597,10 +610,10 @@
         var srcKind = coordSourceKind(s);
         var tr = h("tr", "", [
           h("td", "", [h("b", "", [s.name])]),
-          h("td", "", [h("span", "sm-badge " + s.status, [statusWord(s.status)])]),
+          h("td", "", [h("span", "sm-badge " + s.status, [statusWord(s.status, s.last_down)])]),
           h("td", "mono", [s.placed ? (s.lat.toFixed(3) + ", " + s.lon.toFixed(3)) : ("Unplaced — " + (s.unplaced_why || "no coords"))]),
           h("td", "", [h("span", "sm-src " + srcKind.toLowerCase(), [srcKind], {title: coordSourceDetail(s)})]),
-          h("td", "mono", [s.node_note || (s.up + "/" + s.nodes + (s.down ? " (" + s.down + " down)" : ""))]),
+          h("td", "mono", [s.node_note || (s.up + "/" + s.nodes + (s.down ? " (" + s.down + " down)" : "") + (s.last_down ? " (" + s.last_down + " last down)" : ""))]),
           h("td", "mono", [s.wan_util == null ? "Not read" : s.wan_util + "%"]),
           h("td", "mono", [s.rtt != null ? (s.rtt + " ms") : "—"]),
           h("td", "mono", [s.loss != null ? (s.loss + "%") : "—"]),
@@ -646,7 +659,7 @@
     xBtn.addEventListener("click", function () { S.drawer = null; renderDrawer(); });
     drw.appendChild(h("div", "sm-drw-h", [
       h("h3", "", [k === "site" ? it.name : ("WAN Link: " + it.a + " ↔ " + it.b)]),
-      h("span", "sm-badge " + (it.status || "stale"), [statusWord(it.status)]),
+      h("span", "sm-badge " + (it.status || "stale"), [statusWord(it.status, it.last_down)]),
       xBtn
     ]));
 
@@ -655,12 +668,12 @@
     var teams = "";
 
     if (k === "site") {
-      addKV("Status", statusWord(it.status));
+      addKV("Status", statusWord(it.status, it.last_down));
       addKV("Placement", it.placed ? (it.lat.toFixed(4) + "°, " + it.lon.toFixed(4) + "°") : ("Unplaced — " + (it.unplaced_why || "no coordinates")));
       // 1.141.1: explicit coordinate source (settings / SolarWinds / none) in site details
       addKV("Coordinate source", coordSourceDetail(it));
       addKV("Region", it.region || "—");
-      addKV("Nodes", it.node_note || (it.up + " up / " + it.down + " down / " + it.warn + " warn / " + it.stale + " stale (of " + it.nodes + ")"));
+      addKV("Nodes", it.node_note || (it.up + " up / " + it.down + " down" + (it.last_down ? " (+" + it.last_down + " last down)" : "") + " / " + it.warn + " warn / " + it.stale + " stale (of " + it.nodes + ")"));
       addKV("WAN", (it.wan_down ? (it.wan_down + " link down · ") : "") + "Max util " + (it.wan_util == null ? "not read" : it.wan_util + "%"));
       addKV("RTT / Loss", (it.rtt !== null ? (it.rtt + " ms") : "—") + " / " + (it.loss !== null ? (it.loss + "%") : "—"));
       drw.appendChild(kv);
@@ -690,13 +703,13 @@
         });
         drw.appendChild(ul);
       }
-      teams = "[SITE " + statusWord(it.status) + "] " + it.name + " · " + it.up + "/" + it.nodes + " up (" + it.down + " down)" +
+      teams = "[SITE " + statusWord(it.status, it.last_down) + "] " + it.name + " · " + it.up + "/" + it.nodes + " up (" + it.down + " down" + (it.last_down ? ", " + it.last_down + " last down" : "") + ")" +
         (it.placed ? (" · " + it.lat.toFixed(3) + ", " + it.lon.toFixed(3)) : " · unplaced") + "\nSite map: " + location.href;
     } else {
       addKV("Sites", it.a + " ↔ " + it.b);
       addKV("Reason", it.why || "Operational");
       drw.appendChild(kv);
-      teams = "[WAN " + statusWord(it.status) + "] " + it.a + " <-> " + it.b + " · " + (it.why || "OK");
+      teams = "[WAN " + statusWord(it.status, it.last_down) + "] " + it.a + " <-> " + it.b + " · " + (it.why || "OK");
     }
 
     var acts = h("div", "sm-drw-acts");
@@ -769,7 +782,7 @@
       doc.enclave ? h("span", "enc", [doc.enclave]) : null
     ]));
     var tallies = h("div", "sm-tallies");
-    [["all", "All " + (cnt.all || 0), ""], ["crit", "Crit " + (cnt.crit || 0), "crit"], ["warn", "Warn " + (cnt.warn || 0), "warn"],
+    [["all", "All " + (cnt.all || 0), ""], ["crit", "Crit " + (cnt.crit || 0) + (cnt.last_down ? " (+" + cnt.last_down + " last down)" : ""), "crit"], ["warn", "Warn " + (cnt.warn || 0), "warn"],
       ["stale", "Stale " + (cnt.stale || 0), "stale"], ["ok", "OK " + (cnt.ok || 0), "ok"], ["unplaced", "Unplaced " + (cnt.unplaced || 0), "warn"]].forEach(function (t) {
       var b = h("button", "sm-tp " + t[2], [t[1]], {type: "button", "aria-pressed": S.filter === t[0] ? "true" : "false"});
       b.addEventListener("click", function () { S.filter = t[0]; render(); });
@@ -792,14 +805,16 @@
     // 2. Status banner (never green when stale/unread/truncated; fresh confirmed crit/warn always wins)
     var isCut = ev.isCut;
     var bSt = ev.state;
+    var hasLastDown = (cnt.last_down || 0) > 0;
     var bTxt = S.failMsg ? S.failMsg + " — showing last known map"
-      : bSt === "crit" ? ((cnt.crit || 0) + " site" + (cnt.crit === 1 ? "" : "s") + " critical" + (isCut ? " · inventory incomplete" : ""))
-      : bSt === "warn" ? ((cnt.warn || 0) + " site" + (cnt.warn === 1 ? "" : "s") + " warning" + (isCut ? " · inventory incomplete" : ""))
+      : bSt === "crit" ? ((cnt.crit || 0) + " site" + (cnt.crit === 1 ? "" : "s") + " critical" + (hasLastDown ? (" · " + cnt.last_down + " last down") : "") + (isCut ? " · inventory incomplete" : ""))
+      : bSt === "warn" ? ((cnt.warn || 0) + " site" + (cnt.warn === 1 ? "" : "s") + " warning" + (hasLastDown ? (" · " + cnt.last_down + " last down") : "") + (isCut ? " · inventory incomplete" : ""))
       : bSt === "ok" ? ((cnt.placed || 0) + " placed sites current and OK")
+      : hasLastDown ? ("Not current — " + cnt.last_down + " site" + (cnt.last_down === 1 ? "" : "s") + " last known down (" + (feed.why || "poll expired; shown stale, never cleared") + ")")
       : isCut ? ("Incomplete — " + (feed.why || "SolarWinds inventory truncated (shown grey, never green)"))
       : ("Not current — " + (feed.why || "SolarWinds feed not read yet (shown grey, never green)"));
     ROOT.appendChild(h("div", "sm-ban " + bSt, [
-      h("span", "tag", [isCut && bSt === "stale" ? "INCOMPLETE" : statusWord(bSt)]),
+      h("span", "tag", [isCut && bSt === "stale" && !hasLastDown ? "INCOMPLETE" : statusWord(bSt, hasLastDown)]),
       h("b", "", [bTxt]),
       cnt.unplaced ? h("span", "sub", [cnt.unplaced + " unplaced site(s) kept in queue — never dropped"]) : null
     ]));
@@ -903,8 +918,8 @@
         function siteCard(s) {
           var srcKind = coordSourceKind(s);
           var it = h("button", "sm-item " + s.status + (S.selected === s.id ? " sel" : ""), [
-            h("div", "sm-item-t", [h("b", "", [s.name]), h("span", "sm-badge " + s.status, [statusWord(s.status)])]),
-            h("div", "sm-item-m", [(s.node_note || s.up + "/" + s.nodes + " up" + (s.down ? " · " + s.down + " down" : "")) +
+            h("div", "sm-item-t", [h("b", "", [s.name]), h("span", "sm-badge " + s.status, [statusWord(s.status, s.last_down)])]),
+            h("div", "sm-item-m", [(s.node_note || s.up + "/" + s.nodes + " up" + (s.down ? " · " + s.down + " down" : "") + (s.last_down ? " · " + s.last_down + " last down" : "")) +
               (s.rtt != null ? " · " + s.rtt + " ms" : "") + " · " + srcKind +
               (s.placed ? "" : " · " + (s.unplaced_why || "no coordinates"))])
           ], {type: "button"});
@@ -949,11 +964,11 @@
           var card = h("button", "sm-all-site " + (st.status || "stale") + (S.selected === st.id ? " sel" : ""), [
             h("div", "sm-all-top", [
               h("span", "sm-all-code", [String(st.name || st.id || "").toUpperCase()]),
-              h("span", "sm-badge " + (st.status || "stale"), [statusWord(st.status || "stale")])
+              h("span", "sm-badge " + (st.status || "stale"), [statusWord(st.status || "stale", st.last_down)])
             ]),
             hb,
             h("div", "sm-all-meta", [
-              st.nodes ? (upShown + "/" + st.nodes + " up" + (st.down ? (" \u00b7 " + st.down + " down") : st.warn ? (" \u00b7 " + st.warn + " warn") : "")) : "0 monitored nodes",
+              st.nodes ? (upShown + "/" + st.nodes + " up" + (st.down ? (" \u00b7 " + st.down + " down") : st.warn ? (" \u00b7 " + st.warn + " warn") : "") + (st.last_down ? (" \u00b7 " + st.last_down + " last down") : "")) : "0 monitored nodes",
               st.placed && st.lat != null && st.lon != null ? (" \u00b7 " + st.lat.toFixed(1) + ", " + st.lon.toFixed(1)) : " \u00b7 Unplaced (no coords)"
             ])
           ], {type: "button", "data-site-card": st.id});
@@ -981,7 +996,7 @@
       var wanBody = wanLinks.length ? h("div", "sm-wan-grid", wanLinks.map(function (lk) {
         var card = h("button", "sm-wan-item " + (lk.status || "stale"), [
           h("div", "sm-wan-pair", [String(lk.a || "").toUpperCase() + " \u2194 " + String(lk.b || "").toUpperCase()]),
-          h("span", "sm-badge " + (lk.status || "stale"), [statusWord(lk.status || "stale")]),
+          h("span", "sm-badge " + (lk.status || "stale"), [statusWord(lk.status || "stale", lk.last_down)]),
           h("div", "sm-wan-why", [lk.why || "Operational"])
         ], {type: "button"});
         card.addEventListener("click", function () { S.drawer = {kind: "link", item: lk}; render(); });

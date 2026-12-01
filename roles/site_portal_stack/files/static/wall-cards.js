@@ -1416,15 +1416,21 @@
       return n < 1e12 ? n * 1000 : n;
     }
 
-    function responseNowMs(doc, clientNowMs, sentAtMs) {
+    function responseNowMs(doc, clientNowMs, receiptAtMs, prevOffsetMs) {
       var now = toMs(clientNowMs);
       if (now == null) now = Date.now();
       var docMs = doc && doc.now != null ? toMs(doc.now) : null;
       if (docMs == null) return now;
-      var sentMs = toMs(sentAtMs);
-      var elapsedFromSent = sentMs != null ? Math.max(0, now - sentMs) : 0;
-      var elapsedFromDoc = Math.max(0, now - docMs);
-      return docMs + Math.max(elapsedFromSent, elapsedFromDoc);
+      var recMs = toMs(receiptAtMs);
+      if (recMs != null && recMs <= 0) recMs = null;
+      var offset = recMs != null ? (docMs - recMs) : null;
+      if (typeof prevOffsetMs === "number" && isFinite(prevOffsetMs)) {
+        offset = offset != null ? Math.max(prevOffsetMs, offset) : prevOffsetMs;
+      }
+      if (offset != null) {
+        return Math.max(docMs, now + offset);
+      }
+      return docMs;
     }
 
     function normStatus(st) {
@@ -1492,6 +1498,11 @@
       return st;
     }
 
+    function isExpiredDown(m, nowMs, opts) {
+      if (!m) return false;
+      return normStatus(m.status) === "down" && memberStatus(m, nowMs, opts) === "stale";
+    }
+
     function evaluateMembers(members, nowMs, opts) {
       opts = opts || {};
       var fvu = opts.feedValidUntil != null ? toMs(opts.feedValidUntil) : null;
@@ -1499,7 +1510,7 @@
       var incomplete = !!opts.incomplete;
       var list = Array.isArray(members) ? members : [];
       var extra = Array.isArray(opts.extraMembers) ? opts.extraMembers : [];
-      var counts = {down: 0, warn: 0, up: 0, stale: 0, unmgd: 0, gray: 0, total: 0};
+      var counts = {down: 0, last_down: 0, warn: 0, up: 0, stale: 0, unmgd: 0, gray: 0, total: 0};
       var rank = {down: 0, warn: 1, stale: 2, unmgd: 3, up: 4};
       var worst = null, worstRank = 99, worstMins = -1, worstName = "";
 
@@ -1507,9 +1518,11 @@
         for (var i = 0; i < list.length; i++) {
           var m = list[i];
           counts.total++;
+          var rawSt = normStatus(m && m.status);
           var est = memberStatus(m, nowMs, {boardStale: boardStale, incomplete: incomplete, feedValidUntil: fvu});
           if (est === "unmgd") { counts.unmgd++; counts.gray++; }
           else counts[est] = (counts[est] || 0) + 1;
+          if (est === "stale" && rawSt === "down") counts.last_down++;
           var r = rank[est] != null ? rank[est] : 9;
           var mins = Number(m && m.mins_ago) || 0;
           var nm = String((m && m.name) || "").toLowerCase();
@@ -1521,9 +1534,11 @@
           var em = extra[j];
           if (!Array.isArray(em)) continue;
           counts.total++;
+          var eraw = normStatus(em[0]);
           var eest = memberStatus({status: em[0], valid_until: em[1]}, nowMs, {boardStale: boardStale, incomplete: incomplete, feedValidUntil: fvu});
           if (eest === "unmgd") { counts.unmgd++; counts.gray++; }
           else counts[eest] = (counts[eest] || 0) + 1;
+          if (eest === "stale" && eraw === "down") counts.last_down++;
         }
       } else if (opts.fallbackCounts) {
         var fc = opts.fallbackCounts;
@@ -1537,8 +1552,10 @@
         counts.gray = unm;
         if (fbExp) {
           counts.stale = Math.max(0, tot - unm);
+          counts.last_down = Number(fc.down) || (fbSt === "down" ? Math.max(1, Number(fc.down) || 0) : 0);
         } else {
           counts.down = Number(fc.down) || 0;
+          counts.last_down = Number(fc.last_down) || 0;
           counts.warn = Number(fc.warn) || 0;
           counts.up = Number(fc.up) || 0;
           counts.stale = Number(fc.stale) || 0;
@@ -1566,6 +1583,7 @@
       return {
         status: status,
         counts: counts,
+        lastDown: counts.last_down > 0,
         worst: worst,
         incomplete: !!(boardStale || incomplete || counts.stale > 0 || counts.total === 0)
       };
@@ -1775,7 +1793,7 @@
           extraMembers: extra
         });
       }
-      var counts = {down: 0, warn: 0, up: 0, stale: 0, unmgd: 0, gray: 0, total: 0};
+      var counts = {down: 0, last_down: 0, warn: 0, up: 0, stale: 0, unmgd: 0, gray: 0, total: 0};
       var svcs = lg.services;
       for (var i = 0; i < svcs.length; i++) {
         var cs = svcs[i] && svcs[i].cells;
@@ -1786,6 +1804,7 @@
           if (!c) continue;
           var ev = evaluateLightsCell(c, nowMs, {boardStale: boardStale, incomplete: memInc, feedValidUntil: fvu});
           counts.down += ev.counts.down;
+          counts.last_down += (ev.counts.last_down || 0);
           counts.warn += ev.counts.warn;
           counts.stale += ev.counts.stale;
           counts.unmgd += ev.counts.unmgd;
@@ -1794,7 +1813,7 @@
       }
       counts.total = counts.down + counts.warn + counts.stale + counts.unmgd;
       var st = boardStale ? "stale" : counts.down > 0 ? "down" : counts.warn > 0 ? "warn" : (memInc || counts.stale > 0) ? "stale" : counts.unmgd > 0 ? "gray" : "stale";
-      return {status: st, counts: counts, worst: null, incomplete: !!(boardStale || memInc || counts.stale > 0)};
+      return {status: st, counts: counts, lastDown: counts.last_down > 0, worst: null, incomplete: !!(boardStale || memInc || counts.stale > 0)};
     }
 
     function evaluateSiteMap(doc, nowMs, opts) {
@@ -1846,11 +1865,13 @@
           fallbackHasValidUntil: Object.prototype.hasOwnProperty.call(s, "valid_until")
         }) : {status: "stale", counts: {down: 0, warn: 0, up: 0, stale: 0, unmgd: 0, gray: 0, total: 0}};
         var c = evSite.counts;
+        var ld = c.last_down || 0;
         var sst = evSite.status === "down" ? "crit"
           : evSite.status === "warn" ? "warn"
           : (evSite.status === "up" && !c.unmgd) ? "ok"
           : "stale";
         if (s.status === sst && (Number(s.up) || 0) === c.up && (Number(s.down) || 0) === c.down &&
+            (Number(s.last_down) || 0) === ld &&
             (Number(s.warn) || 0) === c.warn && (Number(s.stale) || 0) === c.stale &&
             (Number(s.unmanaged) || 0) === c.unmgd) {
           return s;
@@ -1860,6 +1881,7 @@
         cp.status = sst;
         cp.up = c.up;
         cp.down = c.down;
+        cp.last_down = ld;
         cp.warn = c.warn;
         cp.stale = c.stale;
         cp.unmanaged = c.unmgd;
@@ -1867,13 +1889,17 @@
       };
 
       var rawSites = (doc && Array.isArray(doc.sites)) ? doc.sites : [];
-      var counts = {all: rawSites.length, placed: 0, unplaced: 0, crit: 0, warn: 0, stale: 0, ok: 0};
+      var counts = {all: rawSites.length, placed: 0, unplaced: 0, crit: 0, last_down: 0, last_down_nodes: 0, warn: 0, stale: 0, ok: 0};
       var siteById = Object.create(null);
       var sites = rawSites.map(function (s) {
         var out = mapSite(s);
         if (out && out.placed) counts.placed++;
         else counts.unplaced++;
         counts[out.status] = (counts[out.status] || 0) + 1;
+        if (out && out.last_down > 0) {
+          counts.last_down_nodes += out.last_down;
+          if (out.status === "stale") counts.last_down++;
+        }
         if (out && out.id != null) siteById[String(out.id)] = out;
         return out;
       });
@@ -1889,6 +1915,7 @@
       var seenLinkIds = Object.create(null);
       var links = rawLinks.map(function (lk, idx) {
         var hasVu = !!(lk && (Object.prototype.hasOwnProperty.call(lk, "valid_until") || Object.prototype.hasOwnProperty.call(lk, "until")));
+        var rawLinkSt = normStatus(lk && lk.status);
         var lest = memberStatus(lk, nowMs, {boardStale: feedExpired, incomplete: feedIncomplete, feedValidUntil: fvu});
         var lst = lest === "down" ? "crit" : lest === "warn" ? "warn" : lest === "up" ? "ok" : "stale";
         if (!hasVu && lst === "ok" && lk) {
@@ -1896,16 +1923,18 @@
           var sb = lk.b != null ? siteById[String(lk.b)] : null;
           if ((sa && sa.status === "stale") || (sb && sb.status === "stale")) lst = "stale";
         }
+        var linkLastDown = (lst === "stale" && rawLinkSt === "down");
         var origId = lk && lk.id != null ? String(lk.id) : "";
         var pairBase = (lk && lk.a != null ? String(lk.a) : "") + "--" + (lk && lk.b != null ? String(lk.b) : "");
         var uid = (origId && idCounts[origId] === 1 && !seenLinkIds[origId]) ? origId : (pairBase + "#" + (idx + 1));
         while (seenLinkIds[uid]) uid = uid + "_" + (idx + 1);
         seenLinkIds[uid] = true;
-        if (lk && lk.status === lst && origId === uid) return lk;
+        if (lk && lk.status === lst && !!lk.last_down === linkLastDown && origId === uid) return lk;
         var cp = {};
         if (lk) Object.keys(lk).forEach(function (k) { cp[k] = lk[k]; });
         cp.id = uid;
         cp.status = lst;
+        cp.last_down = linkLastDown;
         return cp;
       });
 
@@ -1924,15 +1953,15 @@
       else if (feedExpired && !feedOut.why) feedOut.why = "SolarWinds feed expired";
 
       var siteSig = sites.map(function (s) {
-        return (s.id || "") + ":" + s.status + ":" + (s.up || 0) + "," + (s.down || 0) + "," + (s.warn || 0) + "," + (s.stale || 0);
+        return (s.id || "") + ":" + s.status + ":" + (s.up || 0) + "," + (s.down || 0) + "," + (s.last_down || 0) + "," + (s.warn || 0) + "," + (s.stale || 0);
       }).join(";");
       var allSig = allSites.map(function (s) {
-        return (s.id || "") + ":" + s.status + ":" + (s.up || 0) + "," + (s.stale || 0);
+        return (s.id || "") + ":" + s.status + ":" + (s.up || 0) + "," + (s.down || 0) + "," + (s.last_down || 0) + "," + (s.stale || 0);
       }).join(";");
       var linkSig = links.map(function (lk) {
-        return (lk.id || "") + ":" + lk.status;
+        return (lk.id || "") + ":" + lk.status + (lk.last_down ? ":ld" : "");
       }).join(";");
-      var sig = [effFresh, state, isCut ? 1 : 0, counts.crit, counts.warn, counts.stale, counts.ok, siteSig, allSig, linkSig].join("|");
+      var sig = [effFresh, state, isCut ? 1 : 0, counts.crit, counts.last_down, counts.warn, counts.stale, counts.ok, siteSig, allSig, linkSig].join("|");
       return {
         state: state,
         feed: feedOut,
@@ -1964,11 +1993,11 @@
           var c = cs[ks[j]];
           if (!c) continue;
           var ev = evaluateLightsCell(c, nowMs, {boardStale: false, incomplete: memInc, feedValidUntil: fvu});
-          parts.push(ev.status + ":" + ev.counts.down + "," + ev.counts.warn + "," + ev.counts.up + "," + ev.counts.stale);
+          parts.push(ev.status + ":" + ev.counts.down + "," + (ev.counts.last_down || 0) + "," + ev.counts.warn + "," + ev.counts.up + "," + ev.counts.stale);
         }
       }
       var nuEv = evaluateLightsNotUp(lg, nowMs, {boardStale: false, incomplete: memInc, feedValidUntil: fvu});
-      parts.push("NU:" + nuEv.counts.down + "," + nuEv.counts.warn + "," + nuEv.counts.stale);
+      parts.push("NU:" + nuEv.counts.down + "," + (nuEv.counts.last_down || 0) + "," + nuEv.counts.warn + "," + nuEv.counts.stale);
       var netSum = lg.network_summary;
       if (netSum) {
         var nev = evaluateMembers(netSum.nodes || [], nowMs, {
@@ -2015,6 +2044,7 @@
       isBoardStale: isBoardStale,
       isMembershipIncomplete: isMembershipIncomplete,
       memberStatus: memberStatus,
+      isExpiredDown: isExpiredDown,
       evaluateMembers: evaluateMembers,
       evaluateLightsCell: evaluateLightsCell,
       evaluateLightsNotUp: evaluateLightsNotUp,

@@ -7657,7 +7657,10 @@ class WallLive(object):
         if self.nal is not None:
             self.nal.viewed()
         if getattr(self, "health", None) is not None and getattr(self.cfg, "wall_health", False):
-            self.health.viewed(swis=self.cfg.wall_network_views)
+            try:
+                self.health.viewed(swis=self.cfg.wall_network_views)
+            except TypeError:
+                self.health.viewed()
 
     def follow(self):
         """with a collector: the model every read, whether or not anyone looks (the NetApp run too, as a viewer would)"""
@@ -8335,7 +8338,10 @@ def make_handler(cfg, portal, static_dir, wall=None):
                     return self._send(404, {"error": "Network & AD health wall is off here (portal_wall_health: false)."})
                 q = urllib.parse.parse_qs(u.query)
                 force = (q.get("poll") or [""])[-1] == "now" and portal.poll_ok(cn)
-                health_board.viewed(force=force, swis=cfg.wall_network_views)
+                try:
+                    health_board.viewed(force=force, swis=cfg.wall_network_views)
+                except TypeError:
+                    health_board.viewed(force=force)
                 code, body, etag = health_board.answer_health((self.headers.get("If-None-Match") or "").strip())
                 return self._send(code, body if code == 200 else b"", "application/json", [("ETag", etag)] if etag else None)
             # 1.138.0: Site map (offline coastline, SolarWinds WorldMapPoint lat/lon)

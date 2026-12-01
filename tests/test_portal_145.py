@@ -326,6 +326,7 @@ class ChromeE2E145(unittest.TestCase):
         ], "index.html", "SITEA Reports", None, "2026-11-29 06:00 UTC", js=js_text, portal="/portal/", portal_look="metro-atlas")
         (rep_dir / "index.html").write_text(board_html, encoding="utf-8")
 
+        h.cfg.wall_network_views = True
         inner_srv, inner_port = h.start()
         self.addCleanup(inner_srv.shutdown)
         self.addCleanup(inner_srv.server_close)

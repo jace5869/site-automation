@@ -1520,14 +1520,17 @@ def build_sitemap(swis_snap, swis_meta, opts, tracker, now, enclave="", title=""
             site_nodes[code].append(node)
             node_site[node["id"]] = code
 
-    # Topology identifies WAN interfaces for status only. The settings define which lines appear.
+    # Topology identifies WAN interfaces and WAN router endpoints for status/validity regardless of vendor/model.
     wan_interfaces = {}
+    wan_nodes = set()
     for conn in snap.get("connections") or []:
         if len(conn) < 4:
             continue
         a, ia, b, ib = conn[:4]
         sa, sb = node_site.get(a), node_site.get(b)
         if sa and sb and sa != sb:
+            wan_nodes.add(a)
+            wan_nodes.add(b)
             if ia is not None:
                 wan_interfaces[ia] = sa
             if ib is not None:
@@ -1542,6 +1545,8 @@ def build_sitemap(swis_snap, swis_meta, opts, tracker, now, enclave="", title=""
         code = wan_interfaces.get(iface.get("id"))
         if code not in coords or feed_expired:
             continue
+        if iface.get("node_id") is not None:
+            wan_nodes.add(iface.get("node_id"))
         util = max((v for v in (iface.get("in_util"), iface.get("out_util")) if v is not None and v >= 0), default=None)
         if util is not None:
             site_wan_util[code] = max(site_wan_util.get(code, 0), util)
@@ -1573,7 +1578,10 @@ def build_sitemap(swis_snap, swis_meta, opts, tracker, now, enclave="", title=""
         lat, lon = entry["coord"]
         ev_s = _eval_sitemap_site(snodes, now, poll_stale_s, feed_expired, feed_incomplete, sw_asof, o)
         for n, st, vu, eff in ev_s["eff_nodes"]:
-            if not feed_expired and any(wall_model.matches(n.get(field) or "", network_match) for field in ("model", "vendor")):
+            if not feed_expired and (
+                n.get("id") in wan_nodes
+                or any(wall_model.matches(n.get(field) or "", network_match) for field in ("model", "vendor"))
+            ):
                 if eff == "down":
                     endpoint_samples[sname].append(("crit", "%s network device down" % n["name"], min(vu, feed_hard_until) if (vu is not None and feed_hard_until is not None) else (vu or feed_hard_until)))
                 elif eff == "warn":

@@ -1756,7 +1756,7 @@
     var cnt = ev.counts;
     var fvu = lg && lg.feed ? lg.feed.valid_until : null;
     var titleTxt = svc.name + " @ " + st.code;
-    var subTxt = (cnt.total || nodes.length) + " nodes · " + (cnt.down || 0) + " down, " + (cnt.warn || 0) + " warn, " +
+    var subTxt = (cnt.total || nodes.length) + " nodes · " + (cnt.down || 0) + " down" + (cnt.last_down ? " (+" + cnt.last_down + " last down)" : "") + ", " + (cnt.warn || 0) + " warn, " +
       (cellStale ? "0" : (cnt.up || 0)) + " up" + (cnt.stale ? ", " + cnt.stale + " not current" : "") +
       (cnt.gray ? ", " + cnt.gray + " unmanaged" : "") +
       (cellStale ? " · NOT CURRENT (grey = last known)" : "");
@@ -1803,12 +1803,14 @@
 
     var rowsEl = h("div", "lmx-modal-list", nodes.map(function (n) {
       var nst = nodeEff(n);
+      var nLastDown = nst === "stale" && wf && wf.normStatus(n && n.status) === "down";
+      var nstLbl = nLastDown ? "STALE (LAST DOWN)" : nst.toUpperCase();
       var ageTxt = n.mins_ago != null ? (n.mins_ago < 60 ? Math.round(n.mins_ago) + "m ago" : Math.floor(n.mins_ago / 60) + "h ago") : "";
       return h("div", "lmx-ml-row", [
         h("span", "lmx-dot st-" + nst),
         h("span", "lmx-ml-name", [n.name]),
         h("span", "lmx-ml-ip", [n.ip || "—"]),
-        h("span", "lmx-ml-st", [nst.toUpperCase() + (ageTxt ? " · " + ageTxt : "")]),
+        h("span", "lmx-ml-st", [nstLbl + (ageTxt ? " · " + ageTxt : "")]),
         h("span", "lmx-ml-why", [n.why || "—"])
       ]);
     }));
@@ -2056,14 +2058,15 @@
     };
     var items = allNotUp.filter(function (n) {
       var eff = nuEff(n);
-      if (LMX.nuFilter === "down") return eff === "down";
+      if (LMX.nuFilter === "down") return eff === "down" || (eff === "stale" && wf && wf.normStatus(n && n.status) === "down");
       if (LMX.nuFilter === "warn") return eff === "warn";
       return true;
     });
     var nuEv = (wf && typeof wf.evaluateLightsNotUp === "function")
       ? wf.evaluateLightsNotUp(lg, NOW(), {boardStale: boardStale, incomplete: memIncomplete, feedValidUntil: fvu})
-      : {counts: {down: 0, warn: 0, stale: Math.max(allNotUp.length, lg.not_up_total || 0), unmgd: 0, total: Math.max(allNotUp.length, lg.not_up_total || 0)}};
+      : {counts: {down: 0, last_down: 0, warn: 0, stale: Math.max(allNotUp.length, lg.not_up_total || 0), unmgd: 0, total: Math.max(allNotUp.length, lg.not_up_total || 0)}};
     var dCnt = nuEv.counts.down || 0;
+    var ldCnt = nuEv.counts.last_down || 0;
     var wCnt = nuEv.counts.warn || 0;
     var sCnt = nuEv.counts.stale || 0;
 
@@ -2110,7 +2113,8 @@
     var rows = items.map(function (item) {
       var eff = nuEff(item);
       var stCls = eff === "unmgd" ? "gray" : eff;
-      var stLbl = eff === "down" ? "DOWN" : eff === "warn" ? "WARN" : eff === "unmgd" ? "UNMGD" : "STALE";
+      var isLastDown = eff === "stale" && wf && wf.normStatus(item && item.status) === "down";
+      var stLbl = eff === "down" ? "DOWN" : eff === "warn" ? "WARN" : eff === "unmgd" ? "UNMGD" : isLastDown ? "STALE (LAST DOWN)" : "STALE";
       var priNum = item.pri == null ? 3 : item.pri;
       var priLbl = priNum === 0 ? "UNK" : "P" + priNum;
       var priCls = priNum === 0 ? "pu" : "p" + priNum;
@@ -2164,7 +2168,7 @@
     }
 
     var totalNotUp = Math.max(lg.not_up_total || 0, nuEv.counts.total || 0, allNotUp.length);
-    var subText = totalNotUp + " nodes (" + dCnt + " down, " + wCnt + " warn" + (sCnt ? ", " + sCnt + " not current" : "") + ") · Full width below Lights dashboard · Sorted worst first";
+    var subText = totalNotUp + " nodes (" + dCnt + " down, " + wCnt + " warn" + (sCnt ? ", " + sCnt + " not current" : "") + ")" + (ldCnt ? " · " + ldCnt + " last down" : "") + " · Full width below Lights dashboard · Sorted worst first";
     return h("section", "lmx-notup-card" + (notCurrent ? " is-stale" : ""), [
       h("div", "lmx-notup-hd", [
         h("div", "lmx-notup-tg", [

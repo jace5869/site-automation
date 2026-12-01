@@ -34,32 +34,32 @@ class ServiceSiteRuleTests(unittest.TestCase):
     """Unit tests for 1.148.0 service-name, site-order, VM/infra, and stale/down precedence rules."""
 
     def test_new_names_resolve_service_type_and_site(self):
-        r1 = wall_model.resolve_node_service_site("ntde02ansbcmv01.example.test")
-        self.assertEqual(r1["site"], "de02")
+        r1 = wall_model.resolve_node_service_site("ntxa01ansbcmv01.example.test")
+        self.assertEqual(r1["site"], "xa01")
         self.assertEqual(r1["service_part"], "ansb")
         self.assertEqual(r1["type_part"], "cmv")
         self.assertEqual(r1["services"][0]["name"], "Ansible")
         self.assertEqual(r1["services"][0]["source_kind"], "name")
 
-        r2 = wall_model.resolve_node_service_site("npms01dbsedbv01")
-        self.assertEqual(r2["site"], "ms01")
+        r2 = wall_model.resolve_node_service_site("npxb02dbsedbv01")
+        self.assertEqual(r2["site"], "xb02")
         self.assertEqual(r2["service_part"], "dbse")
         self.assertEqual(r2["type_part"], "dbv")
         self.assertEqual(r2["services"][0]["name"], "Database")
 
     def test_longest_key_match_and_unassigned(self):
         custom = {"ac": {"name": "AC Short", "pri": 3}, "acas": {"name": "ACAS", "pri": 1}}
-        r_hit = wall_model.resolve_node_service_site("ntde02acascmv01", service_names=custom)
+        r_hit = wall_model.resolve_node_service_site("ntxa01acascmv01", service_names=custom)
         self.assertEqual(r_hit["services"][0]["name"], "ACAS")
         self.assertEqual(r_hit["services"][0]["pri"], 1)
 
-        r_miss = wall_model.resolve_node_service_site("ntde02foobcmv01")
+        r_miss = wall_model.resolve_node_service_site("ntxa01foobcmv01")
         self.assertEqual(r_miss["services"][0]["name"], "Unassigned (foob)")
         self.assertEqual(r_miss["services"][0]["source_kind"], "unassigned")
 
     def test_old_a_name_uses_sw_group_with_tag(self):
-        r = wall_model.resolve_node_service_site("nade02cmv07", groups=("svc_Directory", "loc_Ignore"))
-        self.assertEqual(r["site"], "de02")
+        r = wall_model.resolve_node_service_site("naxa01cmv07", groups=("svc_Directory", "loc_Ignore"))
+        self.assertEqual(r["site"], "xa01")
         self.assertEqual(r["naming"], "old")
         self.assertEqual(r["services"][0]["name"], "Directory")
         self.assertEqual(r["services"][0]["source_kind"], "sw_group")
@@ -141,9 +141,9 @@ class ServiceSiteRuleTests(unittest.TestCase):
         self.assertTrue(by_name["npde02acascmv01"]["is_vm"])
         # Confirmed down wins over stale/up; stale poll is never green ("up")
         lights = wall_model.build_lights_grid({}, fleet, {}, {}, now)
-        acas_row = next(r for r in lights["services"] if r["name"] == "ACAS")
-        self.assertEqual(acas_row["cells"]["de02"]["status"], "down")
-        self.assertEqual(acas_row["cells"]["de02"]["counts"]["down"], 1)
+        ac_row = next(r for r in lights["services"] if r["name"] == "ACAS")
+        self.assertEqual(ac_row["cells"]["de02"]["status"], "down")
+        self.assertEqual(ac_row["cells"]["de02"]["counts"]["down"], 1)
         db_row = next(r for r in lights["services"] if r["name"] == "Database")
         self.assertEqual(db_row["cells"]["de02"]["status"], "stale")
         self.assertNotEqual(db_row["cells"]["de02"]["status"], "up")

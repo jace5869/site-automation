@@ -6,8 +6,8 @@
 - **Service & site resolution engine (`wall_model.py`, `wall_health.py`):**
   - Added single authoritative resolver `resolve_node_service_site()` and `order_sites()`:
     - Site codes resolve from hostname chars 3–6 lowercased (domain stripped) via `site_code_of()`, ordered strictly by `portal_wall_site_order` (default `["de02", "it03", "dj", "us"]`, exact codes or prefixes, remaining A–Z, `??` last).
-    - New hostnames (`char 2` in `p`, `t`, `d`) split post-site letters into `<service> + <3-letter type>` (e.g., `ntde02ansbcmv01` -> `ansb`/`cmv`, `npms01dbsedbv01` -> `dbse`/`dbv`) and match longest key in `portal_wall_service_names` (defaults: `adir`, `dbse`, `dbv`, `acas`, `iav`, `nmv`, `ansb`).
-    - Old hostnames (`char 2` = `a`, e.g. `nade02cmv07`) resolve via SolarWinds `svc_*` groups and show tagged **`from SolarWinds group`**. Unmatched non-network nodes resolve as **`Unassigned (<letters>)`**.
+    - New hostnames (`char 2` in `p`, `t`, `d`) split post-site letters into `<service> + <3-letter type>` (e.g., `ntxa01ansbcmv01` -> `ansb`/`cmv`, `npxb02dbsedbv01` -> `dbse`/`dbv`) and match longest key in `portal_wall_service_names` (defaults: `adir`, `dbse`, `dbv`, `acas`, `iav`, `nmv`, `ansb`).
+    - Old hostnames (`char 2` = `a`, e.g. `naxa01cmv07`) resolve via SolarWinds `svc_*` groups and show tagged **`from SolarWinds group`**. Unmatched non-network nodes resolve as **`Unassigned (<letters>)`**.
     - Enforces safety invariants: ESXi, vCenter, and Photon nodes are never classified as VMs; stale, unknown, or truncated data is never green; confirmed-down always wins.
 - **Redesigned portal pages (`wall-page.js/css`, `wall-services.js/css`, `wall-fleet.js/css`, `site-map.js/css`, `site_portal.py`):**
   - **Lights:** Worst-first Services × Sites matrix with numbered cells, clickable row/cell navigation to Service Detail, Active Directory Health panel, greyed **Coming later** Network panel when `portal_wall_network_views: false`, full-width Not-Up list, and zero-scroll responsive cards at 800 px in light and dark across all looks.

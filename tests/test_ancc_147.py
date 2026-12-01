@@ -3174,6 +3174,211 @@ class Ancc147UnitTests(unittest.TestCase):
                              capture_output=True, text=True, timeout=20)
         self.assertEqual(res.returncode, 0, res.stderr)
 
+    def test_g6_1_wan_router_blank_vendor_model_limits_link_validity(self):
+        """Gate case: topology-confirmed WAN router with blank vendor/model expiring at +50s
+        must cap link valid_until at +50s (min of endpoint validities), never +165s."""
+        import wall_health as wh
+        swis_snap = {
+            "read_at": NOW - 15,
+            "nodes": [
+                {"id": 1, "name": "npxa01rtr01", "ip": "192.0.2.1", "status_code": 1, "status_text": "Up",
+                 "unmanaged": False, "last_sync": NOW - 850, "resp": 5, "loss": 0, "vendor": "", "model": ""},
+                {"id": 2, "name": "npxb01rtr01", "ip": "192.0.2.2", "status_code": 1, "status_text": "Up",
+                 "unmanaged": False, "last_sync": NOW - 15, "resp": 5, "loss": 0, "vendor": "", "model": ""},
+            ],
+            "connections": [[1, 101, 2, 201]],
+            "interfaces": [
+                {"id": 101, "node_id": 1, "oper_status": 1, "status": 1, "in_util": 10, "out_util": 10},
+                {"id": 201, "node_id": 2, "oper_status": 1, "status": 1, "in_util": 10, "out_util": 10},
+            ],
+            "volumes": [], "volumes_read": False, "interfaces_read": True,
+            "groups": {}, "not_read": {}, "cut": False,
+        }
+        sm = wh.build_sitemap(
+            swis_snap, {"state": "ok", "asof": NOW - 15, "why": ""},
+            wh.health_opts({}), wh.HealthTracker(), NOW,
+            site_map_coords={"xa01": [38.9, -77.0], "xb01": [40.7, -74.0]},
+            site_map_links=[["xa01", "xb01"]],
+        )
+        self.assertEqual(sm["links"][0]["status"], "ok")
+        self.assertEqual(sm["links"][0]["valid_until"], float(NOW + 50))
+
+        # At NOW + 50, link must already be stale even though feed_ok_until is NOW + 165
+        sm_exp = wh.build_sitemap(
+            swis_snap, {"state": "ok", "asof": NOW - 15, "why": ""},
+            wh.health_opts({}), wh.HealthTracker(), NOW + 50,
+            site_map_coords={"xa01": [38.9, -77.0], "xb01": [40.7, -74.0]},
+            site_map_links=[["xa01", "xb01"]],
+        )
+        self.assertEqual(sm_exp["links"][0]["status"], "stale")
+        self.assertIsNone(sm_exp["links"][0]["valid_until"])
+
+        # Blank vendor/model topology-confirmed WAN router Down must mark link crit
+        swis_down = json.loads(json.dumps(swis_snap))
+        swis_down["nodes"][0]["status_code"] = 2
+        swis_down["nodes"][0]["status_text"] = "Down"
+        sm_down = wh.build_sitemap(
+            swis_down, {"state": "ok", "asof": NOW - 15, "why": ""},
+            wh.health_opts({}), wh.HealthTracker(), NOW,
+            site_map_coords={"xa01": [38.9, -77.0], "xb01": [40.7, -74.0]},
+            site_map_links=[["xa01", "xb01"]],
+        )
+        self.assertEqual(sm_down["links"][0]["status"], "crit")
+
+        if shutil.which("node"):
+            self._run_sitemap_vm(json.dumps(sm), r"""
+              await deliver(smDoc);
+              const links0 = root.findAll(e => e.className.split(/\s+/).includes("sm-link"));
+              assert.strictEqual(links0.length, 1);
+              assert(links0[0].className.split(/\s+/).includes("ok"), "Expected OK WAN link initially");
+              // Advance +55s: blank-vendor router expired at +50s while feed is fresh until +165s
+              clock.ms += 55 * 1000;
+              tick(1);
+              const links1 = root.findAll(e => e.className.split(/\s+/).includes("sm-link"));
+              assert(!links1[0].className.split(/\s+/).includes("ok"), "Blank-vendor WAN link stayed green past +50s: " + links1[0].className);
+              assert(links1[0].className.split(/\s+/).includes("stale"), "Expected stale WAN link past +50s: " + links1[0].className);
+            """, view="wall")
+
+    def test_g6_2_fast_browser_clock_keeps_down_and_expiry_preserves_last_down(self):
+        """Gate case: browser clock 60s fast must not expire a confirmed Down node with 50s validity left;
+        and when a confirmed Down genuinely expires, it shows as stale-with-last-down, never silently 0 down."""
+        if not shutil.which("node"):
+            self.skipTest("no node")
+        import wall_health as wh
+        swis_snap = {
+            "read_at": NOW - 15,
+            "nodes": [
+                {"id": 1, "name": "npxa01rtr01", "ip": "192.0.2.1", "status_code": 2, "status_text": "Down",
+                 "unmanaged": False, "last_sync": NOW - 850, "resp": -1, "loss": 100},
+            ],
+            "connections": [], "volumes": [], "volumes_read": False, "interfaces": [], "interfaces_read": False,
+            "groups": {}, "not_read": {}, "cut": False,
+        }
+        sm = wh.build_sitemap(
+            swis_snap, {"state": "ok", "asof": NOW - 15, "why": ""},
+            wh.health_opts({}), wh.HealthTracker(), NOW,
+            site_map_coords={"xa01": [38.9, -77.0]},
+        )
+        self.assertEqual(sm["state"], "crit")
+        self.assertEqual(sm["counts"]["crit"], 1)
+        self.assertEqual(sm["sites"][0]["down"], 1)
+        self.assertEqual(sm["sites"][0]["valid_until"], float(NOW + 50))
+
+        # Run site-map.js with browser clock starting 60s FAST (NOW + 60s)
+        js_harness = r"""
+        const fs = require("fs"), vm = require("vm"), assert = require("assert");
+        const [dir, smJson] = process.argv.slice(1);
+        const smDoc = JSON.parse(smJson);
+        class Element {
+          constructor(tag) {
+            this.tag = tag || "div"; this.className = ""; this.attrs = {}; this.children = [];
+            this.style = {}; this._listeners = {}; this._cls = new Set();
+            this.classList = {
+              add: (...cs) => cs.forEach(c => { this._cls.add(c); this._sync(); }),
+              remove: (...cs) => cs.forEach(c => { this._cls.delete(c); this._sync(); }),
+              toggle: (c, f) => { const on = f !== undefined ? !!f : !this._cls.has(c); if (on) this._cls.add(c); else this._cls.delete(c); this._sync(); },
+              contains: (c) => this._cls.has(c) || this.className.split(/\s+/).includes(c),
+            };
+          }
+          _sync() { this.className = Array.from(new Set((this.className ? this.className.split(/\s+/) : []).concat(Array.from(this._cls)).filter(Boolean))).join(" "); }
+          setAttribute(k, v) { this.attrs[k] = String(v); if (k === "class") { this.className = String(v); this._cls = new Set(String(v).split(/\s+/).filter(Boolean)); } }
+          getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; }
+          get firstChild() { return this.children[0]; }
+          appendChild(c) { this.children.push(c); return c; }
+          removeChild(c) { const i = this.children.indexOf(c); if (i >= 0) this.children.splice(i, 1); }
+          addEventListener(ev, fn) { (this._listeners[ev] = this._listeners[ev] || []).push(fn); }
+          click() { (this._listeners.click || []).forEach(fn => fn({stopPropagation(){}, preventDefault(){}, target: this})); }
+          findAll(pred, acc = []) {
+            if (pred(this)) acc.push(this);
+            for (const c of this.children) if (c && typeof c === "object") c.findAll(pred, acc);
+            return acc;
+          }
+          querySelector(sel) {
+            const cls = sel.startsWith(".") ? sel.slice(1) : null;
+            return this.findAll(e => cls ? e.className.split(/\s+/).includes(cls) : e.tag === sel)[0] || null;
+          }
+          get textContent() { return this.children.map(c => (c && typeof c === "object") ? c.textContent : String(c)).join(" "); }
+        }
+        const root = new Element("div");
+        root.setAttribute("id", "site-map");
+        root.setAttribute("data-src", "/portal/api/sitemap");
+        const body = new Element("body");
+        body.appendChild(root);
+        const byId = (id) => body.findAll(e => e.getAttribute("id") === id)[0] || null;
+        // Browser clock is 60s FAST relative to server smDoc.now
+        const clock = {ms: (smDoc.now + 60) * 1000};
+        const RealDate = Date;
+        function FakeDate(...a) { return a.length ? new RealDate(...a) : new RealDate(clock.ms); }
+        FakeDate.now = () => clock.ms;
+        FakeDate.UTC = RealDate.UTC; FakeDate.parse = RealDate.parse; FakeDate.prototype = RealDate.prototype;
+        const timers = [];
+        const requests = [];
+        const env = {
+          Date: FakeDate, clock, smDoc, root, body, byId, timers, requests,
+          window: {addEventListener(){}, WALL_LAND: []},
+          document: {
+            documentElement: new Element("html"), body,
+            getElementById: byId,
+            createElement: (t) => new Element(t), createElementNS: (ns, t) => new Element(t),
+            createTextNode: (t) => String(t), addEventListener(){}
+          },
+          location: {search: "?view=list", href: "https://portal.example.mil/portal/sitemap"},
+          URLSearchParams,
+          fetch: () => new Promise((ok, fail) => requests.push({ok, fail})),
+          setInterval: (fn) => { timers.push(fn); return fn; },
+          clearInterval() {},
+          assert
+        };
+        env.globalThis = env;
+        env.window.document = env.document;
+        vm.createContext(env);
+        vm.runInContext(fs.readFileSync(dir + "/wall-cards.js", "utf8"), env);
+        vm.runInContext(fs.readFileSync(dir + "/site-map.js", "utf8"), env);
+        const flush = () => new Promise(r => setImmediate(r));
+        const tick = (n) => { while (n--) timers.forEach(fn => fn()); };
+        (async () => {
+          // 1) Direct unit check on SAWallFresh.responseNowMs with 60s fast browser clock
+          const wf = env.window.SAWallFresh;
+          const t0 = wf.responseNowMs(smDoc, (smDoc.now + 60) * 1000, (smDoc.now + 60) * 1000);
+          assert.strictEqual(t0, smDoc.now * 1000, "responseNowMs must use server-time offset, not raw Date.now(): got " + t0);
+
+          // 2) Deliver response while browser clock is 60s fast: confirmed Down (50s left) must stay CRITICAL / Crit 1 / 1 down
+          requests.shift().ok({status: 200, ok: true, headers: {get: () => ""}, json: async () => smDoc});
+          await flush();
+          assert(root.textContent.includes("Crit 1"), "Fast browser clock hid confirmed Down (expected Crit 1): " + root.textContent);
+          assert(root.textContent.includes("1 site critical"), "Expected 1 site critical banner: " + root.textContent);
+          assert(root.textContent.includes("1 down"), "Expected 1 down in table: " + root.textContent);
+
+          // 3) Advance 40s (still 10s of server validity left): must STILL be confirmed Down
+          clock.ms += 40 * 1000;
+          tick(1);
+          assert(root.textContent.includes("Crit 1"), "Confirmed Down disappeared 10s before true server expiry: " + root.textContent);
+
+          // 4) Advance another 15s (server time = NOW+55 > NOW+50): Down expires -> must show stale-with-last-down, NEVER silently 0 down
+          clock.ms += 15 * 1000;
+          tick(1);
+          const evExp = wf.evaluateSiteMap(smDoc, (smDoc.now + 55) * 1000);
+          assert.strictEqual(evExp.sites[0].status, "stale", "Expired Down site must show stale status");
+          assert.strictEqual(evExp.sites[0].last_down, 1, "Expired Down site must preserve last_down=1");
+          assert.strictEqual(evExp.counts.last_down, 1, "Expired Down counts must preserve last_down=1");
+          assert(root.textContent.includes("STALE (LAST DOWN)"), "Expired Down must show STALE (LAST DOWN): " + root.textContent);
+          assert(root.textContent.includes("+1 last down"), "Expired Down must stay visible in down tally (+1 last down): " + root.textContent);
+          assert(root.textContent.includes("1 last down"), "Expired Down must show 1 last down in node counts: " + root.textContent);
+          assert(root.textContent.includes("1 site last known down"), "Expired Down banner must report last known down: " + root.textContent);
+
+          // Open drawer and confirm last_down is preserved there too
+          const rows = root.findAll(e => e.tag === "tr" && e.textContent.includes("xa01"));
+          assert(rows.length >= 1, "Expected xa01 row");
+          rows[0].click();
+          const back = byId("sm-back");
+          assert(back && back.textContent.includes("STALE (LAST DOWN)"), "Drawer must show STALE (LAST DOWN): " + (back && back.textContent));
+          assert(back && back.textContent.includes("+1 last down"), "Drawer node counts must preserve +1 last down: " + (back && back.textContent));
+        })().catch(e => { console.error(e); process.exit(1); });
+        """
+        res = subprocess.run(["node", "-e", js_harness, os.path.join(FILES, "static"), json.dumps(sm)],
+                             capture_output=True, text=True, timeout=20)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
 
 class Ancc147HttpTests(unittest.TestCase):
     def setUp(self):
