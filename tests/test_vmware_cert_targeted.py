@@ -674,6 +674,7 @@ class InstallTlsAndEmailTests(unittest.TestCase):
             item = {
                 "key": "vc01|esxi|esx01.example.mil", "vcenter": "vc01.example.mil", "kind": "esxi", "name": "esx01.example.mil",
                 "expected_pubkey_sha256": vverify.spki_sha256(pki["csr"]), "expected_sans": ["esx01.example.mil", "192.0.2.10"],
+                "maintenance": "entered",
                 "cert": vverify.describe_cert(pki["leaf"]),
                 "chain": [vverify.describe_cert(pki["inter"]), vverify.describe_cert(pki["root"])],
             }
@@ -702,6 +703,7 @@ class InstallTlsAndEmailTests(unittest.TestCase):
             item = {
                 "key": "vc01|esxi|esx01.example.mil", "vcenter": "vc01.example.mil", "kind": "esxi", "name": "esx01.example.mil",
                 "expected_pubkey_sha256": vverify.spki_sha256(pki["csr"]),
+                "maintenance": "entered",
                 "cert": vverify.describe_cert(pki["leaf"]),
                 "chain": [vverify.describe_cert(pki["inter"]), vverify.describe_cert(pki["root"])],
             }

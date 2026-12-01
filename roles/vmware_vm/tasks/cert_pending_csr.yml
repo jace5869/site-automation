@@ -1,10 +1,4 @@
 ---
-- name: VMware certs | persist the reservation before generating a private key and CSR
-  ansible.builtin.include_tasks: cert_pending_update.yml
-  vars:
-    _vcp_action: begin
-    _vcp_records: "{{ _vcert_todo_ready }}"
-
 - name: "VMware certs | make the CSRs on the host/vCenter{{ ' - DRY RUN, none is made' if ansible_check_mode else '' }}"
   site_vmware_certs:
     action: csr

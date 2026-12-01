@@ -83,8 +83,8 @@ def host_healthy_for_exit(host, timeout, sleep, clock):
                 why = "powerState is %s" % power
             elif health != "green":
                 why = "overallStatus is %s" % health
-            elif getattr(rt, "inQuarantineMode", None) is not False:
-                why = "quarantine status is active or unknown"
+            elif getattr(rt, "inQuarantineMode", None) not in (None, False):
+                why = "host is quarantined"
             else:
                 return True, ""
         except Exception as e:  # noqa: BLE001

@@ -26,6 +26,17 @@ class PendingRequestsTests(unittest.TestCase):
         self.folder = vdir.LocalFolder(self.temp.name)
         self.csr = _make_pki()["csr_pem"]
 
+    def test_e_pending_record_is_written_before_maintenance_entry(self):
+        tasks = yaml.safe_load((TASKS / "cert_request.yml").read_text())
+        block = next(t["block"] for t in tasks if "reserve pending requests and deliver" in t["name"])
+        begin = next(i for i, t in enumerate(block) if t.get("vars", {}).get("_vcp_action") == "begin")
+        enter = next(i for i, t in enumerate(block) if t.get("site_vmware_certs", {}).get("action") == "maintenance_enter")
+        self.assertLess(begin, enter)
+        self.assertEqual(block[begin]["ansible.builtin.include_tasks"], "cert_pending_update.yml")
+        self.assertEqual(block[begin]["vars"]["_vcp_records"], "{{ _vcert_todo }}")
+        csr_tasks = yaml.safe_load((TASKS / "cert_pending_csr.yml").read_text())
+        self.assertFalse(any(t.get("vars", {}).get("_vcp_action") == "begin" for t in csr_tasks))
+
     def test_01_exclusive_ledger_survives_email_only_or_output_switch(self):
         first, = vdir.reserve_requests(self.folder, [TARGET])
         self.assertTrue(first["generate"])
@@ -170,7 +181,7 @@ class InstallGateTests(unittest.TestCase):
 
     def setUp(self):
         self.h = _Host(maint=True)
-        self.item = dict(TARGET, cert=vverify.describe_cert(self.pki["leaf"]),
+        self.item = dict(TARGET, maintenance="entered", cert=vverify.describe_cert(self.pki["leaf"]),
                          chain=[vverify.describe_cert(self.pki[n]) for n in ("inter", "root")],
                          directory_source=True)
         self.auth = Mock(return_value=[True])
@@ -178,6 +189,61 @@ class InstallGateTests(unittest.TestCase):
                           sessionManager=NS(currentSession=NS(key="test-session")))
         self.facts = NS(hosts={HOST: self.h}, name=VCENTER, error="", mode="custom", roots={}, roots_error="",
                         timeout=5, validate_certs=True, si=NS(RetrieveContent=lambda: self.content))
+
+    def test_a_completed_install_leaves_operator_maintenance_in_place(self):
+        self.h.config.certificate = self.pki["leaf_pem"].encode("ascii")
+        item = dict(self.item, maintenance="exited")
+        for record in (item, {k: v for k, v in item.items() if k != "maintenance"}):
+            tls = Mock(return_value=self.pki["leaf_der"])
+            plan = vci.plan_one(record, self.facts, True, 5, tls=tls, bundle_cas=[self.pki["root"]], exit_maintenance=True)
+            self.assertEqual(plan["status"], "installed already", plan)
+            self.auth.assert_not_called()
+            tls.assert_called_once()
+            out = vci.install_esxi(dict(plan, status="ready"), self.facts, 1, False, exit_maintenance=True, tls=tls)
+            self.assertEqual(out["status"], "installed", out)
+            self.assertEqual(self.h.exit_calls, [])
+            self.assertTrue(self.h.runtime.inMaintenanceMode)
+
+    def test_b_directory_install_with_trust_disabled_does_not_publish_chain(self):
+        self.h.configManager.certificateManager.InstallServerCertificate = Mock(
+            side_effect=lambda cert: setattr(self.h.config, "certificate", cert.encode("ascii")))
+        plan = vci.plan_one(self.item, self.facts, False, 5, bundle_cas=[self.pki["root"]])
+        self.assertEqual(plan["status"], "ready", plan)
+        with patch.object(vci, "Api") as api:
+            out = vci.install_esxi(plan, self.facts, 1, False, tls=lambda *args: b"old certificate")
+        self.assertEqual(out["status"], "installed", out)
+        self.assertFalse(plan["add_chain"])
+        api.assert_not_called()
+
+    def test_c_new_expiry_without_fingerprint_resumes_after_matching_tls(self):
+        self.h.config.certificate = None
+        cm = self.h.configManager.certificateManager
+        cm.certificateInfo = NS(notAfter=self.pki["leaf"].not_valid_after_utc, issuer="", subject="")
+        cm.InstallServerCertificate = Mock()
+        item = dict(self.item, old={"expires": "2020-01-01"})
+        tls = Mock(return_value=self.pki["leaf_der"])
+        plan = vci.plan_one(item, self.facts, True, 5, tls=tls, bundle_cas=[self.pki["root"]], exit_maintenance=True)
+        self.assertEqual(plan["status"], "ready", plan)
+        self.assertTrue(plan["resume"])
+        tls.assert_called_once()
+        out = vci.install_esxi(plan, self.facts, 1, False, exit_maintenance=True, tls=tls)
+        self.assertEqual((out["status"], out["maintenance"]), ("installed", "exited"), out)
+        self.assertTrue(any(v.startswith("TLS port") for v in out["verified"]))
+        cm.InstallServerCertificate.assert_not_called()
+
+    def test_d_optional_quarantine_field_allows_both_exit_paths(self):
+        self.h.config.certificate = self.pki["leaf_pem"].encode("ascii")
+        for missing in (True, False):
+            self.h.runtime.inQuarantineMode = None
+            if missing:
+                del self.h.runtime.inQuarantineMode
+            self.h.runtime.inMaintenanceMode = True
+            self.assertEqual(vcert.exit_maintenance_one(self.h, timeout=0)["status"], "exited")
+            self.h.runtime.inMaintenanceMode = True
+            tls = Mock(return_value=self.pki["leaf_der"])
+            out = vci.install_esxi(self.item, self.facts, 1, False, exit_maintenance=True,
+                                   maintenance_timeout=0, tls=tls)
+            self.assertEqual((out["status"], out["maintenance"]), ("installed", "exited"), out)
 
     def test_04_installed_retry_checks_tls_and_exits_without_reinstall(self):
         self.h.config.certificate = self.pki["leaf_pem"].encode("ascii")

@@ -187,6 +187,12 @@
       ansible.builtin.set_fact:
         _vcert_todo: "{{ _vcp_reserved.rows | default([]) | selectattr('generate', 'defined') | selectattr('generate') | list }}"
 
+    - name: VMware certs | request | persist the reservation before entering maintenance
+      ansible.builtin.include_tasks: cert_pending_update.yml
+      vars:
+        _vcp_action: begin
+        _vcp_records: "{{ _vcert_todo }}"
+
     - name: "VMware certs | request | enter maintenance mode on ESXi hosts{{ ' - DRY RUN' if ansible_check_mode else '' }}"
       site_vmware_certs:
         action: maintenance_enter

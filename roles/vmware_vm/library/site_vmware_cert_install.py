@@ -30,7 +30,8 @@ options:
     description: >-
       The certificates - key, vcenter, kind (vcenter or esxi), name, old ({expires, sha256} of the certificate in use when
       it was read), cert ({pem, sha256, serial, subject, issuer, not_after}), chain ([{pem, sha256, subject, self_signed}]
-      from the issuer up), and anything else (ritm ...), kept as it is.
+      from the issuer up), and anything else (ritm ...), kept as it is. A host's maintenance status is entered
+      only if this job recorded entering maintenance for it.
     type: list
     elements: dict
     default: []
@@ -441,6 +442,7 @@ def plan_one(
             return dict(r, status="failed", code="SA-VMCERT-04", reason="%s has no host %s (any more)" % (vc, it.get("name")))
         st = host_state(h)
         resume = shows_new(st, cert)
+        will_exit = st["in_maintenance"] and exit_maintenance and it.get("maintenance") == "entered"
         if st["connection"] not in ("connected", "disconnected", "notResponding"):
             return dict(r, status="not connected", code="SA-VMCERT-04",
                         reason="the host is %s in %s" % (st["connection"], vc))
@@ -451,7 +453,7 @@ def plan_one(
                                 min_days, fewer_names, verify_name)
         if isinstance(ver, tuple):
             return dict(r, status="held", code=ver[0], reason=ver[1])
-        if st.get("in_maintenance") and exit_maintenance:
+        if will_exit:
             try:
                 granted = maintenance_privilege(f.si.RetrieveContent(), h)
             except Exception:  # noqa: BLE001
@@ -459,14 +461,17 @@ def plan_one(
             if not granted:
                 code = "SA-VMCERT-22"
                 return dict(r, status="held", code=code, reason=coded_error(code, "cannot verify maintenance exit privilege"))
-        if resume:
-            if not (st.get("in_maintenance") and exit_maintenance):
-                endpoint, port = _resolve_host_tls(r["name"], host_port_num, host_tls_map)
-                try:
-                    if der_sha256(tls(endpoint, port, timeout)) == new:
-                        return dict(r, status="installed already", reason="vCenter and served TLS match the approved fingerprint")
-                except Exception:  # noqa: BLE001
-                    pass
+        tls_matches = False
+        expiry_matches_without_sha = bool(st["not_after"]) and st["not_after"] == cert.get("not_after") and not st["sha256"]
+        if (resume and not will_exit) or expiry_matches_without_sha:
+            endpoint, port = _resolve_host_tls(r["name"], host_port_num, host_tls_map)
+            try:
+                tls_matches = der_sha256(tls(endpoint, port, timeout)) == new
+            except Exception:  # noqa: BLE001
+                pass
+        if tls_matches and not will_exit:
+            return dict(r, status="installed already", reason="vCenter and served TLS confirm the approved certificate")
+        if resume or tls_matches:
             r["resume"] = True
         else:
             old = it.get("old") or {}
@@ -479,6 +484,7 @@ def plan_one(
                 return dict(r, status="held", code="SA-VMCERT-16", reason="%s's vpxd.certmgmt.mode must be custom" % vc)
             if trust_check or it.get("directory_source"):
                 r["chain"] = ver["chain"]
+            if trust_check:
                 if f.roots is None:
                     return dict(r, status="held", code="SA-VMCERT-15",
                                 reason="%s's trusted roots could not be read (%s)" % (vc, f.roots_error))
@@ -490,11 +496,11 @@ def plan_one(
         if tls_verify or resume or exit_maintenance:
             r["steps"].append("re-read the ESXi host's served TLS certificate on port %d and confirm its SHA-256 fingerprint" % int(host_port_num or 443))
         if st.get("in_maintenance"):
-            if exit_maintenance:
+            if will_exit:
                 r["steps"].append("exit maintenance mode once connected and healthy")
                 r["notes"].append("the host is in maintenance mode and will exit after verification")
             else:
-                r["notes"].append("the host stays in maintenance mode (vmware_cert_install_exit_maintenance: false)")
+                r["notes"].append("the host stays in maintenance mode")
         else:
             r["notes"].append("the host stays in use: no maintenance mode, its VMs keep running")
         return r
@@ -688,7 +694,8 @@ def install_esxi(
             sleep(min(POLL, max(1, int(tls_deadline - clock()))))
         out["verified"].append("TLS port %d (sha256 %s)" % (tls_port, new_sha))
 
-    if exit_maintenance and bool(getattr(getattr(h, "runtime", None), "inMaintenanceMode", False)):
+    if (exit_maintenance and r.get("maintenance") == "entered"
+            and bool(getattr(getattr(h, "runtime", None), "inMaintenanceMode", False))):
         healthy, why = host_healthy_for_exit(h, maintenance_timeout, sleep, clock)
         if not healthy:
             return dict(
