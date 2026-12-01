@@ -5100,26 +5100,6 @@ workflows:
           description: 'Open the check job: its READY lines say what each one changes - vCenter''s own may restart its services.'
         success: [install]
       - {id: install, template: VMware - certificate install - approved}
-  - name: AAP - backup and bundle
-    playbooks:
-      - playbooks/aap_backup.yml
-      - playbooks/aap_backup_bundle.yml
-    area: Admin
-    description:
-      does: Runs AAP - backup on the AAP host and, on success, packages the verified backup, installer, custom EEs, collections
-        and PDF into one air-gap bundle.
-      targets: The AAP host (group aap_hosts) over SSH as ansible (sudo where needed; Machine credential); optional AAP API
-        credential.
-      produces: Verified dated AAP backup plus one verified air-gap bundle archive (.tar, .tar.sha256, BUNDLE-INDEX.txt, SHA256SUMS,
-        and manifest).
-      supports: Run constraint=Changes target hosts (writes backup and bundle under aap_backup_path); serialized; Check =
-        dry run
-    prompts: {limit: true}
-    nodes:
-      - id: backup
-        template: AAP - backup
-        success: [bundle]
-      - {id: bundle, template: AAP - bundle for air-gap}
 vendored:
   - name: ACT - apply approved (vendored)
     playbook: vendor/act/ansible/playbooks/act_apply_approved.yml

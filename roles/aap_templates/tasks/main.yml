@@ -197,6 +197,8 @@
   site_aap_template_workflows:
     workflows: "{{ _at_workflows }}"
     templates: "{{ _at_catalog }}"
+    retired_workflows:
+      - "AAP - backup and bundle"
     organization: "{{ aap_templates_organization }}"
     project: "{{ aap_templates_project }}"           # every step checked here too, whatever aap_templates_only says
     planned: "{{ _at.results | selectattr('action', 'eq', 'create') | map(attribute='name') | list }}"
@@ -239,6 +241,7 @@
     msg: >-
       {%- set out = [] -%}
       {%- set verb = {'create': ('WOULD CREATE' if ansible_check_mode else 'created'), 'update': ('WOULD UPDATE' if ansible_check_mode else 'updated'),
+                      'delete': ('WOULD DELETE' if ansible_check_mode else 'deleted'),
                       'unchanged': 'already right', 'hand-edited': 'CHANGED BY HAND', 'not ours': 'NOT MADE BY THIS JOB',
                       'skipped': 'SKIPPED', 'label': 'label', 'old': 'OLD', 'kept': 'KEEP', 'failed': 'FAILED',
                       'attention': 'TO DO BY HAND', 'left': 'left to another job', 'other name': 'same steps, other name',

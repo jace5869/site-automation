@@ -36,10 +36,11 @@ differs from `aap_backup_user` or when `aap_installer_become: true` is set. Set 
 STIG hardening where practical (see [AAP_BACKUP_RESTORE_RUNBOOK.md](AAP_BACKUP_RESTORE_RUNBOOK.md)
 for `fapolicyd` and rootless podman notes).
 
-**Normal single-host workflow:** use the **AAP - backup** job to run preflight checks and print the
-exact command, run the printed CLI directly on the AAP host as `ansible` to take the backup safely
-without cutting off your own AAP job, and then run the **AAP - bundle for air-gap** job in AAP to
-assemble and verify the carry-over archive.
+**Normal single-host workflow:** run the backup via CLI directly on the AAP host as `ansible`
+(`ansible-playbook -i localhost, -c local -e target=localhost playbooks/aap_backup.yml`), then
+run the **AAP - bundle for air-gap** template (`target` var) or CLI (`playbooks/aap_backup_bundle.yml`)
+to assemble and verify the carry-over archive. (Using the **AAP - backup** job template in AAP runs
+preflight checks and prints the exact CLI + verify commands.)
 
 ## Step 1. List backup targets
 
@@ -152,9 +153,10 @@ SSHing to the host, you can opt in by setting `aap_backup_self_hosted_mode: "det
 
 ## Step 4. Assemble the air-gap bundle
 
-After **AAP - backup** succeeds, run **AAP - bundle for air-gap**
-(`playbooks/aap_backup_bundle.yml`) to build one self-contained carry-over package for the
-classified side.
+After backup succeeds via CLI on the AAP host (`playbooks/aap_backup.yml`), run the
+**AAP - bundle for air-gap** template (`target` var, e.g. the AAP host) or CLI
+(`ansible-playbook -i localhost, -c local -e target=localhost playbooks/aap_backup_bundle.yml`)
+to build one self-contained carry-over package for the classified side.
 
 1. Launch with Job type **Check** first to confirm the backup verifies cleanly and review which
    installer package, custom EE images, collections, and estimated space will be used.
@@ -374,22 +376,6 @@ Each coded stop prints a link directly to its entry below plus the redacted `Cau
 - **Likely causes:** Normal single-host protection — running `ansible.containerized_installer.backup` synchronously from a job on the same AAP host would stop controller/receptor and kill its own job. In opt-in `detach` mode, `loginctl enable-linger ansible` or the user D-Bus session is missing.
 - **How to check:** Confirm `Preflight passed` and `AAP state: untouched` in `Cause:`. If using opt-in `detach`, run `loginctl show-user ansible -p Linger` and `systemd-run --user true` as `ansible`.
 - **Fix:** For normal single-host backups, SSH to the AAP host as `ansible` and run the exact CLI command printed in `Cause:` (`ansible-playbook -i localhost, -c local -e target=localhost playbooks/aap_backup.yml`), then verify services with the printed `systemctl --user` / `podman ps` commands. To test opt-in `detach`, enable linger (`sudo loginctl enable-linger ansible`) and validate in a maintenance window.
-
-## Workflow: AAP - backup and bundle
-
-Run **`AAP - backup and bundle`** when you want one workflow to run **AAP - backup** first and,
-on success, immediately package the verified carry-over archive via **AAP - bundle for air-gap**:
-
-```workflow
-[AAP - backup]  aap_backup_path
-   |  Run on success
-   v
-[AAP - bundle for air-gap]
-```
-
-On a single-host containerized AAP where `aap_backup_self_hosted_mode` defaults to `"refuse"`,
-use the workflow from an external/secondary controller or execution environment, or run the printed
-CLI command on the AAP host first and then run **AAP - bundle for air-gap** directly.
 
 ## Settings reference
 

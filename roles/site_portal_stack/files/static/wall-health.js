@@ -13,7 +13,9 @@
     pollLeft: 60, flipIdx: 0, timer: null, stage: null, api: null,
     src: "/portal/api/wall/health", loading: false, failMsg: "", drawer: null,
     receivedAt: 0, lastSig: "",
-    sel: Object.create(null), lastSelKey: ""
+    sel: Object.create(null), lastSelKey: "",
+    adRegion: "all", adShowLag: true, adIssuesOnly: false, adSelCell: null,
+    adOpenPairs: Object.create(null)
   };
 
   function h(tag, cls, kids, attrs) {
@@ -196,7 +198,462 @@
     return s;
   }
 
-  function trendChart(doc) {
+  var AD_MAP_W = 890, AD_MAP_H = 300, AD_MAX_LAT = 82;
+  function fmtAdLag(m) {
+    if (m === null || m === undefined || isNaN(m)) return "—";
+    if (m >= 60) return (m / 60).toFixed(1) + "h";
+    return Math.round(m) + "m";
+  }
+  function adSevIcon(st) {
+    return st === "crit" ? "×" : st === "warn" ? "!" : st === "ok" ? "✓" : "?";
+  }
+  function effAdSt(st, adStale) {
+    if (adStale) return (st === "ok" || !st) ? "stale" : st;
+    return st || "stale";
+  }
+  function adRegionOf(lat, lon) {
+    if (lon <= -25) return "conus";
+    if (lat >= 34 && lon > -25 && lon <= 50) return "europe";
+    if (lon > 50 && lat >= 10) return "pacific";
+    return "afr";
+  }
+  function adLatY(lat) {
+    var cl = Math.max(-AD_MAX_LAT, Math.min(AD_MAX_LAT, lat)) * Math.PI / 180;
+    return (1 - Math.log(Math.tan(cl) + 1 / Math.cos(cl)) / Math.PI) / 2;
+  }
+  function adLonX(lon) { return (lon + 180) / 360; }
+  function fitAdProj(pts) {
+    if (!pts.length) pts = [{lat: 20, lon: -120}, {lat: 55, lon: 140}];
+    var lats = pts.map(function (p) { return p.lat; }), lons = pts.map(function (p) { return p.lon; });
+    var minLat = Math.min.apply(null, lats), maxLat = Math.max.apply(null, lats);
+    var minLon = Math.min.apply(null, lons), maxLon = Math.max.apply(null, lons);
+    var padLat = Math.max(8, (maxLat - minLat) * 0.30);
+    var padLon = Math.max(14, (maxLon - minLon) * 0.25);
+    var la1 = Math.max(-AD_MAX_LAT, minLat - padLat), la2 = Math.min(AD_MAX_LAT, maxLat + padLat);
+    var lo1 = Math.max(-180, minLon - padLon), lo2 = Math.min(180, maxLon + padLon);
+    var cx = (lo1 + lo2) / 2;
+    var cy = (adLatY(la1) + adLatY(la2)) / 2;
+    var spanX = Math.max(0.04, (lo2 - lo1) / 360);
+    var spanY = Math.max(0.04, Math.abs(adLatY(la1) - adLatY(la2)));
+    var base = Math.min(AD_MAP_W, AD_MAP_H * 1.9);
+    var zoom = Math.max(0.95, Math.min(9.0, Math.min((AD_MAP_W * 0.84) / (spanX * base), (AD_MAP_H * 0.78) / (spanY * base))));
+    return {cx: cx, cy: cy, sc: base * zoom};
+  }
+  function toAdScreen(proj, lat, lon) {
+    var wx = adLonX(lon), wy = adLatY(lat), cx = adLonX(proj.cx);
+    var dx = wx - cx;
+    if (dx > 0.5) dx -= 1;
+    if (dx < -0.5) dx += 1;
+    return [AD_MAP_W / 2 + dx * proj.sc, AD_MAP_H / 2 + (wy - proj.cy) * proj.sc];
+  }
+  function defaultAdCell(ad) {
+    var sp = (ad && ad.site_pairs) || {};
+    var keys = Object.keys(sp);
+    if (!keys.length) return null;
+    var rank = {crit: 3, warn: 2, unknown: 1, stale: 1, ok: 0};
+    keys.sort(function (a, b) {
+      var pa = sp[a], pb = sp[b];
+      return ((rank[pb.status] || 0) - (rank[pa.status] || 0)) || ((pb.max_lag_min || -1) - (pa.max_lag_min || -1));
+    });
+    return keys[0];
+  }
+  function pickSiteCell(ad, siteCode) {
+    var sp = (ad && ad.site_pairs) || {};
+    var keys = Object.keys(sp);
+    return keys.filter(function (k) {
+      return (k.indexOf(siteCode + ">") === 0 || k.indexOf(">" + siteCode) > 0) && sp[k].status !== "ok";
+    })[0] || keys.filter(function (k) {
+      return k.indexOf(siteCode + ">") === 0 || k.indexOf(">" + siteCode) > 0;
+    })[0] || null;
+  }
+
+  function buildAdMapCard(doc, ad, adStale) {
+    var sites = ad.sites || [];
+    var placed = sites.filter(function (s) { return s.placed && s.lat !== null && s.lon !== null; });
+    var unplaced = sites.filter(function (s) { return !s.placed || s.lat === null || s.lon === null; });
+    var corridors = ad.corridors || [];
+    var mappedLinks = corridors.filter(function (c) { return c.both_placed; });
+    var regCounts = {conus: 0, europe: 0, pacific: 0, afr: 0};
+    placed.forEach(function (s) { regCounts[adRegionOf(s.lat, s.lon)]++; });
+    var regOpts = [["all", "All World"]];
+    [["conus", "CONUS"], ["europe", "Europe"], ["pacific", "Pacific"], ["afr", "Africa/ME"]].forEach(function (r) {
+      if (regCounts[r[0]]) regOpts.push(r);
+    });
+    if (!regOpts.some(function (r) { return r[0] === ST.adRegion; })) ST.adRegion = "all";
+
+    var regSeg = h("div", "wh-seg", [], {role: "group", "aria-label": "Map region"});
+    regOpts.forEach(function (r) {
+      var rb = h("button", "", [r[1]], {type: "button", "aria-pressed": ST.adRegion === r[0] ? "true" : "false"});
+      rb.addEventListener("click", function () { ST.adRegion = r[0]; draw(); });
+      regSeg.appendChild(rb);
+    });
+
+    var lagCb = h("input", "", [], {type: "checkbox", "aria-label": "Show lag labels"});
+    lagCb.checked = !!ST.adShowLag;
+    lagCb.addEventListener("change", function () { ST.adShowLag = !!lagCb.checked; draw(); });
+    var issCb = h("input", "", [], {type: "checkbox", "aria-label": "Show replication issues only"});
+    issCb.checked = !!ST.adIssuesOnly;
+    issCb.addEventListener("change", function () { ST.adIssuesOnly = !!issCb.checked; draw(); });
+
+    var card = h("section", "wh-card ad-map-card");
+    card.appendChild(h("div", "wh-ch", [
+      h("h2", "", ["AD site & replication map"]),
+      h("span", "cnt", [placed.length + " mapped sites · " + mappedLinks.length + " links · " + unplaced.length + " unplaced"]),
+      h("div", "r", [
+        regSeg,
+        h("label", "ad-chk", [lagCb, h("span", "", ["Lag labels"])]),
+        h("label", "ad-chk", [issCb, h("span", "", ["Issues only"])])
+      ])
+    ]));
+
+    var frame = h("div", "ad-map-frame");
+    var svg = sv("svg", {class: "ad-map-svg", viewBox: "0 0 " + AD_MAP_W + " " + AD_MAP_H, role: "img", "aria-label": "AD Site and Replication Topology Map"});
+    var regPts = ST.adRegion === "all" ? placed : placed.filter(function (s) { return adRegionOf(s.lat, s.lon) === ST.adRegion; });
+    var proj = fitAdProj(regPts.length ? regPts : placed);
+
+    var gratG = sv("g", {class: "ad-grat-layer"});
+    for (var lon = -150; lon <= 150; lon += 30) {
+      var gp1 = toAdScreen(proj, AD_MAX_LAT, lon), gp2 = toAdScreen(proj, -AD_MAX_LAT, lon);
+      if (gp1[0] >= -20 && gp1[0] <= AD_MAP_W + 20) {
+        gratG.appendChild(sv("line", {class: "ad-grat", x1: gp1[0].toFixed(1), y1: 0, x2: gp2[0].toFixed(1), y2: AD_MAP_H}));
+      }
+    }
+    for (var lat = -60; lat <= 75; lat += 15) {
+      var gp = toAdScreen(proj, lat, 0);
+      if (gp[1] >= -10 && gp[1] <= AD_MAP_H + 10) {
+        gratG.appendChild(sv("line", {class: "ad-grat", x1: 0, y1: gp[1].toFixed(1), x2: AD_MAP_W, y2: gp[1].toFixed(1)}));
+      }
+    }
+    svg.appendChild(gratG);
+
+    var land = (typeof window !== "undefined" && window.WALL_LAND) || [];
+    var dParts = [];
+    for (var i = 0; i < land.length; i++) {
+      var ring = land[i];
+      if (!ring || ring.length < 4) continue;
+      var seg = "", prevX = null;
+      for (var j = 0; j < ring.length; j += 2) {
+        var pt = toAdScreen(proj, ring[j + 1], ring[j]);
+        var cmd = (j === 0 || (prevX !== null && Math.abs(pt[0] - prevX) > AD_MAP_W * 0.45)) ? "M" : "L";
+        seg += cmd + pt[0].toFixed(1) + "," + pt[1].toFixed(1);
+        prevX = pt[0];
+      }
+      dParts.push(seg + "Z");
+    }
+    if (dParts.length) svg.appendChild(sv("path", {class: "ad-land", d: dParts.join(" ")}));
+
+    var byCode = {};
+    placed.forEach(function (s) {
+      var xy = toAdScreen(proj, s.lat, s.lon);
+      byCode[s.code] = Object.assign({}, s, {x: xy[0], y: xy[1]});
+    });
+
+    var linksG = sv("g");
+    var lagsG = sv("g");
+    var pinsG = sv("g");
+    var drawOrder = {ok: 0, unknown: 1, stale: 1, warn: 2, crit: 3};
+    var visibleCor = mappedLinks.filter(function (c) {
+      return byCode[c.a] && byCode[c.b] && (!ST.adIssuesOnly || effAdSt(c.status, adStale) !== "ok");
+    }).slice().sort(function (a, b) {
+      return (drawOrder[effAdSt(a.status, adStale)] || 0) - (drawOrder[effAdSt(b.status, adStale)] || 0);
+    });
+
+    visibleCor.forEach(function (c, idx) {
+      var sa = byCode[c.a], sb = byCode[c.b];
+      var st = effAdSt(c.status, adStale);
+      var dx = sb.x - sa.x, dy = sb.y - sa.y, dist = Math.hypot(dx, dy) || 1;
+      var bend = (idx % 2 === 0 ? -1 : 1) * Math.min(34, Math.max(12, dist * 0.14));
+      var mx = (sa.x + sb.x) / 2 - (dy / dist) * bend;
+      var my = (sa.y + sb.y) / 2 + (dx / dist) * bend;
+      var qx = 0.25 * sa.x + 0.5 * mx + 0.25 * sb.x;
+      var qy = 0.25 * sa.y + 0.5 * my + 0.25 * sb.y;
+      var isHi = ST.adSelCell && (ST.adSelCell === (c.a + ">" + c.b) || ST.adSelCell === (c.b + ">" + c.a));
+      var dStr = "M" + sa.x.toFixed(1) + "," + sa.y.toFixed(1) + " Q" + mx.toFixed(1) + "," + my.toFixed(1) + " " + sb.x.toFixed(1) + "," + sb.y.toFixed(1);
+      var pathEl = sv("path", {class: "ad-rlink st-" + st + (isHi ? " hi" : ""), d: dStr});
+      pathEl.appendChild(sv("title", {}, [c.a.toUpperCase() + " ↔ " + c.b.toUpperCase() + " · " + sevWord(st) + " · max lag " + fmtAdLag(c.max_lag_min) + (c.failures ? " · " + c.failures + " fails" : "")]));
+      var hitEl = sv("path", {class: "ad-rlink-hit", d: dStr});
+      var onPickCor = (function (ca, cb) {
+        return function () {
+          var sp = ad.site_pairs || {};
+          ST.adSelCell = sp[ca + ">" + cb] ? (ca + ">" + cb) : (sp[cb + ">" + ca] ? (cb + ">" + ca) : ST.adSelCell);
+          draw();
+        };
+      })(c.a, c.b);
+      pathEl.addEventListener("click", onPickCor);
+      hitEl.addEventListener("click", onPickCor);
+      linksG.appendChild(pathEl);
+      linksG.appendChild(hitEl);
+
+      if (ST.adShowLag && (st !== "ok" || ST.adRegion !== "all" || (placed.length <= 8 && dist > 80))) {
+        var txt = fmtAdLag(c.max_lag_min) + (st === "crit" ? " ×" : st === "warn" ? " !" : "");
+        var pw = Math.max(28, txt.length * 5.8 + 8);
+        var pg = sv("g", {class: "ad-lag-pill st-" + st, transform: "translate(" + qx.toFixed(1) + "," + qy.toFixed(1) + ")"});
+        pg.appendChild(sv("rect", {x: (-pw / 2).toFixed(1), y: -7.5, width: pw.toFixed(1), height: 15}));
+        pg.appendChild(sv("text", {x: 0, y: 0.5}, [txt]));
+        pg.addEventListener("click", onPickCor);
+        lagsG.appendChild(pg);
+      }
+    });
+
+    var placedBoxes = [];
+    var offsets = [[14, -22], [14, 8], [-82, -22], [-82, 8], [14, -44], [-82, -44], [14, 28], [-82, 28], [42, -22], [-110, -22]];
+    placed.forEach(function (s) {
+      var ps = byCode[s.code];
+      var st = effAdSt(s.worst, adStale);
+      var lbl = s.code.toUpperCase() + " · " + s.dc_count + "DC " + adSevIcon(st);
+      var bw = Math.max(66, lbl.length * 5.9 + 12), bh = 19;
+      var chosen = null;
+      for (var oi = 0; oi < offsets.length; oi++) {
+        var bx = Math.max(6, Math.min(AD_MAP_W - bw - 6, ps.x + offsets[oi][0]));
+        var by = Math.max(6, Math.min(AD_MAP_H - bh - 6, ps.y + offsets[oi][1]));
+        var cand = {l: bx, r: bx + bw, t: by, b: by + bh};
+        if (!placedBoxes.some(function (b) { return cand.l < b.r + 3 && b.l < cand.r + 3 && cand.t < b.b + 3 && b.t < cand.b + 3; })) {
+          chosen = cand;
+          break;
+        }
+      }
+      if (!chosen) {
+        var fx = Math.max(6, Math.min(AD_MAP_W - bw - 6, ps.x + 12));
+        var fy = Math.max(6, Math.min(AD_MAP_H - bh - 6, ps.y - 22));
+        chosen = {l: fx, r: fx + bw, t: fy, b: fy + bh};
+      }
+      placedBoxes.push(chosen);
+      var rx = chosen.l - ps.x, ry = chosen.t - ps.y;
+      var ax = chosen.l > ps.x ? rx : chosen.r < ps.x ? (chosen.r - ps.x) : (rx + bw / 2);
+      var ay = chosen.t > ps.y ? ry : chosen.b < ps.y ? (chosen.b - ps.y) : (ry + bh / 2);
+      var isSel = ST.adSelCell && (ST.adSelCell.indexOf(s.code + ">") === 0 || ST.adSelCell.slice(-(s.code.length + 1)) === (">" + s.code));
+
+      var cg = sv("g", {
+        class: "ad-callout st-" + st + (isSel ? " sel" : ""),
+        transform: "translate(" + ps.x.toFixed(1) + "," + ps.y.toFixed(1) + ")",
+        role: "button", tabindex: "0",
+        "aria-label": s.code.toUpperCase() + " " + s.dc_count + " DCs " + sevWord(st)
+      });
+      cg.appendChild(sv("line", {x1: 0, y1: 0, x2: ax.toFixed(1), y2: ay.toFixed(1)}));
+      cg.appendChild(sv("circle", {cx: 0, cy: 0, r: isSel ? 5.2 : 4.2}));
+      cg.appendChild(sv("rect", {x: rx.toFixed(1), y: ry.toFixed(1), width: bw.toFixed(1), height: bh, rx: 4, ry: 4}));
+      cg.appendChild(sv("text", {x: (rx + 6).toFixed(1), y: (ry + bh / 2 + 0.5).toFixed(1)}, [lbl]));
+      cg.appendChild(sv("title", {}, [s.code.toUpperCase() + " · " + s.read_count + "/" + s.dc_count + " DCs read · worst " + sevWord(st) + " · max lag " + fmtAdLag(s.max_lag_min)]));
+      cg.addEventListener("click", (function (sc) {
+        return function () {
+          var match = pickSiteCell(ad, sc);
+          if (match) { ST.adSelCell = match; draw(); }
+        };
+      })(s.code));
+      pinsG.appendChild(cg);
+    });
+
+    svg.appendChild(linksG);
+    svg.appendChild(lagsG);
+    svg.appendChild(pinsG);
+    frame.appendChild(svg);
+
+    var selAgg = ST.adSelCell && ad.site_pairs ? ad.site_pairs[ST.adSelCell] : null;
+    var footTxt = selAgg
+      ? (selAgg.src_site.toUpperCase() + " → " + selAgg.dst_site.toUpperCase() + " · " + fmtAdLag(selAgg.max_lag_min) + " max · " + selAgg.pair_count + " DC pair(s)")
+      : "Click any site callout or replication link to inspect DC pairs below.";
+    frame.appendChild(h("div", "ad-map-foot", [
+      h("div", "ad-leg", [
+        h("span", "ad-leg-item", [h("i", "ad-leg-dot l-crit"), "Critical / Error"]),
+        h("span", "ad-leg-item", [h("i", "ad-leg-dot l-warn"), "Warning (lag)"]),
+        h("span", "ad-leg-item", [h("i", "ad-leg-dot l-ok"), "OK"]),
+        h("span", "ad-leg-item", [h("i", "ad-leg-dot l-unk"), "Not read / Stale"])
+      ]),
+      h("span", "ad-map-sel", [footTxt])
+    ]));
+    card.appendChild(frame);
+
+    var uStrip = h("div", "ad-unplaced-strip");
+    if (!unplaced.length) {
+      uStrip.appendChild(h("span", "", ["All " + placed.length + " AD sites plotted with coordinates."]));
+    } else {
+      uStrip.appendChild(h("span", "", ["Unplaced sites (no map coords):"]));
+      unplaced.forEach(function (s) {
+        var st = effAdSt(s.worst, adStale);
+        var chip = h("button", "ad-site-chip " + st, [
+          s.code.toUpperCase() + " · " + s.read_count + "/" + s.dc_count + " DC · " + adSevIcon(st) + " " + (st === "unknown" || st === "stale" ? "unread" : fmtAdLag(s.max_lag_min))
+        ], {type: "button"});
+        chip.addEventListener("click", (function (sc) {
+          return function () {
+            var match = pickSiteCell(ad, sc);
+            if (match) { ST.adSelCell = match; draw(); }
+          };
+        })(s.code));
+        uStrip.appendChild(chip);
+      });
+    }
+    card.appendChild(uStrip);
+    return card;
+  }
+
+  function buildAdReplCard(doc, ad, adStale) {
+    var card = h("section", "wh-card ad-repl-card");
+    var sites = ad.sites || [];
+    var dcs = ad.dcs || [];
+    var pairs = ad.pairs || [];
+    var okCnt = pairs.filter(function (p) { return effAdSt(p.status, adStale) === "ok"; }).length;
+    card.appendChild(h("div", "wh-ch", [
+      h("h2", "", ["AD replication — grouped by site"]),
+      h("span", "cnt", [ad.read ? (sites.length + " sites · " + dcs.length + " DCs · " + okCnt + "/" + pairs.length + " pairs OK") : "Not read"]),
+      doc.links && doc.links.ad ? h("a", "wh-btn r", ["Full AD page"], {href: doc.links.ad}) : null
+    ]));
+    if (!ad.read || !dcs.length) {
+      var adFeed = (doc.feeds || []).filter(function (f) { return f.id === "adjob"; })[0];
+      card.appendChild(h("div", "wh-empty", ["AD replication not read: " + ((adFeed && adFeed.why) || "attach Report database credential and run AD health job.")]));
+      return card;
+    }
+
+    // 1. Failing / Late / Unknown pairs pinned first
+    var badPairs = pairs.filter(function (p) { return p.status !== "ok"; });
+    if (badPairs.length) {
+      var strip = h("div", "ad-triage-strip");
+      badPairs.forEach(function (p) {
+        var st = effAdSt(p.status, adStale);
+        var bTxt = st === "crit" ? ((p.failures || 0) + "f") : st === "warn" ? "LATE" : "UNREAD";
+        var item = h("button", "ad-triage-item " + st, [
+          h("span", "ad-sev-b " + st, [adSevIcon(st) + " " + bTxt]),
+          h("div", "ad-triage-main", [
+            h("div", "ad-triage-pair", [(p.src_site || "").toUpperCase() + ":" + (p.src_short || p.src) + " → " + (p.dst_site || "").toUpperCase() + ":" + (p.dst_short || p.dst)], {title: p.src + " → " + p.dst}),
+            h("div", "ad-triage-err", [p.error || "Replication alert"])
+          ]),
+          h("div", "ad-triage-val", [fmtAdLag(p.lag_min)])
+        ], {type: "button"});
+        item.addEventListener("click", (function (cellKey) {
+          return function () { ST.adSelCell = cellKey; draw(); };
+        })((p.src_site || "") + ">" + (p.dst_site || "")));
+        strip.appendChild(item);
+      });
+      card.appendChild(strip);
+    }
+
+    // 2. Site x Site fixed-layout matrix + Codex A DC-pair inspector
+    var sp = ad.site_pairs || {};
+    if (!ST.adSelCell || !sp[ST.adSelCell]) ST.adSelCell = defaultAdCell(ad);
+    var dense = sites.length > 8;
+    var tbl = h("table", "ad-mx-tbl" + (dense ? " dense" : ""), [], {"aria-label": "Site by site AD replication matrix"});
+    var thr = h("tr", "", [h("th", "corner", ["Src↓ Dst→"])]);
+    sites.forEach(function (s) {
+      thr.appendChild(h("th", "", [s.code.toUpperCase()], {title: s.code.toUpperCase() + " (" + s.dc_count + " DCs)"}));
+    });
+    tbl.appendChild(h("thead", "", [thr]));
+    var tb = h("tbody");
+    sites.forEach(function (sr) {
+      var tr = h("tr", "", [h("th", "rh", [sr.code.toUpperCase()], {title: sr.code.toUpperCase()})]);
+      sites.forEach(function (ds) {
+        var k = sr.code + ">" + ds.code;
+        var agg = sp[k];
+        var isIntra = sr.code === ds.code;
+        var td = h("td");
+        if (!agg) {
+          var unreadSite = adStale || ds.repl_read_count < ds.dc_count;
+          td.appendChild(h("span", "ad-mcell empty", [isIntra ? "—" : (unreadSite ? "?" : "·")], {
+            title: unreadSite ? "Replication read unavailable" : "Not replication partners"
+          }));
+        } else {
+          var st = effAdSt(agg.status, adStale);
+          var lagTxt = fmtAdLag(agg.max_lag_min);
+          var lbl = (st === "unknown" || st === "stale") ? "?"
+            : st === "crit" ? (dense ? ((agg.failures || 0) + "f") : ("×" + lagTxt))
+            : st === "warn" ? (dense ? lagTxt : ("!" + lagTxt))
+            : (dense ? lagTxt : ("✓" + lagTxt));
+          var isSel = ST.adSelCell === k;
+          var btn = h("button", "ad-mcell " + st + (isIntra ? " intra" : "") + (isSel ? " sel" : ""), [lbl], {
+            type: "button", "aria-pressed": isSel ? "true" : "false",
+            title: sr.code.toUpperCase() + " → " + ds.code.toUpperCase() + " · " + agg.pair_count + " DC pair(s) · " + sevWord(st) + " · max lag " + lagTxt
+          });
+          btn.addEventListener("click", (function (cellKey) {
+            return function () { ST.adSelCell = cellKey; draw(); };
+          })(k));
+          td.appendChild(btn);
+        }
+        tr.appendChild(td);
+      });
+      tb.appendChild(tr);
+    });
+    tbl.appendChild(tb);
+
+    var insp = h("aside", "ad-insp", [], {"aria-label": "Selected site pair DC drill-down"});
+    var agg = ST.adSelCell ? sp[ST.adSelCell] : null;
+    if (!agg) {
+      insp.appendChild(h("div", "wh-empty", ["Select any site cell or map link to inspect individual DC replication pairs."]));
+    } else {
+      var ast = effAdSt(agg.status, adStale);
+      var routeLabel = agg.src_site === agg.dst_site
+        ? (agg.src_site.toUpperCase() + " INTRA-SITE")
+        : (agg.src_site.toUpperCase() + " → " + agg.dst_site.toUpperCase());
+      var stCounts = {};
+      (agg.pairs || []).forEach(function (p) {
+        var pst = effAdSt(p.status, adStale);
+        stCounts[pst] = (stCounts[pst] || 0) + 1;
+      });
+      var sumTxt = Object.keys(stCounts).map(function (k) { return stCounts[k] + " " + sevWord(k).toLowerCase(); }).join(" · ");
+      insp.appendChild(h("div", "ad-route-hero " + ast, [
+        h("span", "ad-sev-b " + ast, [adSevIcon(ast) + " " + sevWord(ast)]),
+        h("span", "ad-route-big", [routeLabel]),
+        h("div", "ad-facts", [
+          h("span", "", [h("strong", "", [fmtAdLag(agg.max_lag_min)]), " " + (adStale ? "last-known max" : "max lag")]),
+          h("span", "", [agg.pair_count + " DC pair" + (agg.pair_count === 1 ? "" : "s")]),
+          sumTxt ? h("span", "", [sumTxt]) : null
+        ])
+      ]));
+      var revKey = agg.dst_site + ">" + agg.src_site;
+      if (agg.src_site !== agg.dst_site && sp[revKey]) {
+        var revBtn = h("button", "wh-btn ad-rev-btn", ["Reverse direction ↔"], {type: "button"});
+        revBtn.addEventListener("click", function () { ST.adSelCell = revKey; draw(); });
+        insp.appendChild(revBtn);
+      }
+      insp.appendChild(h("div", "ad-list-top", [h("span", "", ["Source → destination"]), h("span", "", ["Lag / status"])]));
+      var pList = h("div", "ad-pair-list");
+      (agg.pairs || []).forEach(function (p, idx) {
+        var pst = effAdSt(p.status, adStale);
+        var pk = (p.src || "") + ">" + (p.dst || "");
+        var isOpen = Object.prototype.hasOwnProperty.call(ST.adOpenPairs, pk)
+          ? !!ST.adOpenPairs[pk]
+          : (pst !== "ok" || idx === 0);
+        var det = h("details", "ad-pair " + pst, [], isOpen ? {open: ""} : {});
+        det.addEventListener("toggle", function () { ST.adOpenPairs[pk] = det.open; });
+        var epTxt = (p.src_site || "").toUpperCase() + " " + (p.src_short || p.src) + " → " + (p.dst_site || "").toUpperCase() + " " + (p.dst_short || p.dst);
+        var badgeTxt = pst === "crit" && p.failures ? (p.failures + "f · " + fmtAdLag(p.lag_min)) : fmtAdLag(p.lag_min);
+        det.appendChild(h("summary", "", [
+          h("span", "ad-endpoints", [epTxt], {title: (p.src || "") + " → " + (p.dst || "")}),
+          h("span", "ad-pair-meta " + pst, [
+            h("span", "ad-sev-b " + pst, [adSevIcon(pst) + " " + badgeTxt])
+          ])
+        ]));
+        det.appendChild(h("div", "ad-fullhost", [
+          h("span", "", ["Source: " + (p.src || "—")]),
+          h("span", "", ["Destination: " + (p.dst || "—")])
+        ]));
+        var partsBox = h("div", "ad-partitions");
+        (p.partitions || []).forEach(function (pt) {
+          var ptSt = effAdSt(pt.st || pt.status, adStale);
+          partsBox.appendChild(h("div", "ad-partition " + ptSt, [
+            h("strong", "", [pt.nc || "Partition"]),
+            h("span", "ad-part-lag", [fmtAdLag(pt.lag_min !== undefined ? pt.lag_min : pt.lag) + (pt.failures ? (" · " + pt.failures + " failures") : "")])
+          ]));
+        });
+        if (p.error) {
+          partsBox.appendChild(h("div", "ad-part-err", [p.error]));
+        }
+        det.appendChild(partsBox);
+        var cmdText = "repadmin /showrepl " + (p.dst || "") + " /verbose";
+        var cmdMsg = h("span", "ad-cmd-msg");
+        var cmdCopy = h("button", "wh-btn", ["Copy"], {type: "button"});
+        cmdCopy.addEventListener("click", function () { copyText(cmdText, cmdMsg); });
+        var drwBtn = h("button", "wh-btn", ["Drawer"], {type: "button"});
+        drwBtn.addEventListener("click", (function (pp) { return function () { openDrawer("pair", pp); }; })(p));
+        det.appendChild(h("pre", "ad-cmd", [cmdText]));
+        det.appendChild(h("div", "ad-pair-acts", [cmdCopy, drwBtn, cmdMsg]));
+        pList.appendChild(det);
+      });
+      insp.appendChild(pList);
+    }
+
+    card.appendChild(h("div", "ad-mx-split", [h("div", "ad-mx-box", [tbl]), insp]));
+    return card;
+  }
+
+  function trendChart(doc, isStale) {
     var metrics = {
       rtt: {label: "WAN RTT", key: "rtt", unit: "ms", lim: (doc.limits && doc.limits.wan_rtt) || [80, 150]},
       loss: {label: "WAN Loss", key: "loss", unit: "%", lim: (doc.limits && doc.limits.wan_loss) || [1, 3]},
@@ -205,6 +662,9 @@
     };
     var cfg = metrics[ST.trend] || metrics.rtt;
     var rows = (doc.trends || []).map(function (p) { return {t: p.t, v: p[cfg.key]}; }).filter(function (p) { return typeof p.v === "number" && isFinite(p.v); });
+    if (!rows.length && ST.trend === "ad" && doc.ad && doc.ad.read && doc.ad.max_lag_min !== null && doc.ad.max_lag_min !== undefined) {
+      rows = [{t: doc.now || (Date.now() / 1000), v: doc.ad.max_lag_min}];
+    }
     var box = h("div", "wh-chart-box");
     var tip = h("div", "wh-tip");
     if (!rows.length) {
@@ -226,19 +686,22 @@
     // Threshold dashed lines
     s.appendChild(sv("line", {x1: pl, y1: yCrit, x2: W - pr, y2: yCrit, stroke: "var(--critical)", "stroke-dasharray": "4 3", "stroke-width": 1}));
     s.appendChild(sv("line", {x1: pl, y1: yWarn, x2: W - pr, y2: yWarn, stroke: "var(--warning)", "stroke-dasharray": "4 3", "stroke-width": 1}));
-    s.appendChild(sv("text", {x: pl - 4, y: yCrit + 3, "text-anchor": "end", fill: "var(--critical)", "font-size": 9.5, "font-family": "var(--mono)"}, [String(Math.round(cfg.lim[1]))]));
-    s.appendChild(sv("text", {x: pl - 4, y: yWarn + 3, "text-anchor": "end", fill: "var(--warning)", "font-size": 9.5, "font-family": "var(--mono)"}, [String(Math.round(cfg.lim[0]))]));
+    s.appendChild(sv("text", {x: pl - 4, y: yCrit + 3, "text-anchor": "end", fill: "var(--critical)", "font-size": 9.5, "font-family": "var(--mono)"}, [ST.trend === "ad" ? (Math.round(cfg.lim[1] / 60) + "h") : String(Math.round(cfg.lim[1]))]));
+    s.appendChild(sv("text", {x: pl - 4, y: yWarn + 3, "text-anchor": "end", fill: "var(--warning)", "font-size": 9.5, "font-family": "var(--mono)"}, [ST.trend === "ad" ? (Math.round(cfg.lim[0] / 60) + "h") : String(Math.round(cfg.lim[0]))]));
     s.appendChild(sv("line", {x1: pl, y1: pt + ch, x2: W - pr, y2: pt + ch, stroke: "var(--edge)", "stroke-width": 1}));
 
+    var lineCol = isStale ? "var(--unknown)" : "var(--accent)";
     var pathD = rows.map(function (r, i) { return (i === 0 ? "M" : "L") + xOf(i).toFixed(1) + " " + yOf(r.v).toFixed(1); }).join(" ");
-    s.appendChild(sv("path", {d: pathD, fill: "none", stroke: "var(--accent)", "stroke-width": 2, "stroke-linejoin": "round"}));
+    var lineAttrs = {d: pathD, fill: "none", stroke: lineCol, "stroke-width": 2, "stroke-linejoin": "round"};
+    if (isStale) lineAttrs["stroke-dasharray"] = "4 3";
+    s.appendChild(sv("path", lineAttrs));
 
     rows.forEach(function (r, i) {
       var cx = xOf(i), cy = yOf(r.v);
-      var col = r.v >= cfg.lim[1] ? "var(--critical)" : r.v >= cfg.lim[0] ? "var(--warning)" : "var(--accent)";
+      var col = isStale ? "var(--unknown)" : (r.v >= cfg.lim[1] ? "var(--critical)" : r.v >= cfg.lim[0] ? "var(--warning)" : "var(--accent)");
       var dot = sv("circle", {cx: cx.toFixed(1), cy: cy.toFixed(1), r: rows.length < 20 ? 3.2 : 2.2, fill: col});
       dot.addEventListener("mouseenter", function () {
-        tip.textContent = fmtTime(r.t) + " · " + r.v + " " + cfg.unit + " (warn " + cfg.lim[0] + " / crit " + cfg.lim[1] + ")";
+        tip.textContent = fmtTime(r.t) + " · " + r.v + " " + cfg.unit + " (warn " + cfg.lim[0] + " / crit " + cfg.lim[1] + ")" + (isStale ? " · STALE" : "");
         tip.classList.add("on");
         tip.style.left = Math.min(72, Math.max(4, (cx / W) * 100)) + "%";
         tip.style.top = Math.max(0, (cy / H) * 100 - 18) + "%";
@@ -604,27 +1067,84 @@
       ]));
     }
 
+    var ad = doc.ad || {};
+    var adFeed = viewFeeds.filter(function (f) { return f.id === "adjob"; })[0] || null;
+    var adFeedFresh = adFeed ? (ffById[adFeed.id] || adFeed.fresh || "not_read") : "not_read";
+    var adStale = !coreFreshOk || !adFeed || adFeedFresh !== "ok";
+
     // 3. Domain-scoped KPI tiles (never mixing Network and AD in one card set)
-    var kpiList = (doc.kpis || []).filter(function (kp) {
-      if (kp.id === "conds") return true;
-      return isAd ? kp.id === "ad" : (kp.id === "nodes" || kp.id === "capacity");
-    }).map(function (kp) {
-      if (kp.id === "conds") {
-        return Object.assign({}, kp, {
-          label: isAd ? "Active AD conditions" : "Active network conditions",
-          value: coreFreshOk || curConds.length ? String(curConds.length) : "Not read",
-          sub: coreFreshOk || curConds.length ? (viewCrit + " crit · " + viewWarn + " warn" + (viewCut ? " · inventory truncated" : "")) : "No current feed",
-          state: viewCrit ? "crit" : viewWarn ? "warn" : (coreWholeOk ? "ok" : "stale")
-        });
-      }
-      if (!coreFreshOk && kp.state === "ok") {
-        return Object.assign({}, kp, {state: "stale"});
-      }
-      if (viewCut && kp.id === "nodes" && kp.state === "ok") {
-        return Object.assign({}, kp, {state: "stale"});
-      }
-      return kp;
-    });
+    var kpiList;
+    if (isAd) {
+      var adDcs = ad.dcs || [];
+      var adPairs = ad.pairs || [];
+      var readDcs = adDcs.filter(function (d) { return !!d.read; }).length;
+      var unkDcs = adDcs.filter(function (d) { return !d.read || !d.repl_read; }).length;
+      var okPairs = adPairs.filter(function (p) { return p.status === "ok"; }).length;
+      var totalPairs = adPairs.length || ad.total_pairs || 0;
+      var limH = (doc.limits && doc.limits.ad_repl_hours) || [6, 24];
+      var maxLag = ad.max_lag_min;
+      var condKpi = (doc.kpis || []).filter(function (k) { return k.id === "conds"; })[0] || {};
+      var adKpi = (doc.kpis || []).filter(function (k) { return k.id === "ad"; })[0] || {};
+      var lagSpark = (doc.trends || []).map(function (t) { return t.ad_lag_min; }).filter(function (v) { return typeof v === "number" && isFinite(v); });
+      var condSt = adStale ? (viewCrit ? "crit" : viewWarn ? "warn" : "stale") : (viewCrit ? "crit" : viewWarn ? "warn" : unkDcs ? "stale" : "ok");
+      var replSt = adStale ? "stale"
+        : adPairs.some(function (p) { return p.status === "crit"; }) ? "crit"
+        : adPairs.some(function (p) { return p.status === "warn"; }) ? "warn"
+        : (unkDcs || !adDcs.length || adPairs.some(function (p) { return p.status === "unknown" || p.status === "stale"; })) ? "stale"
+        : "ok";
+      var dcSt = adStale ? "stale" : (!adDcs.length || readDcs < adDcs.length) ? "stale" : "ok";
+      var lagSt = adStale ? "stale"
+        : (maxLag === null || maxLag === undefined) ? "stale"
+        : maxLag >= limH[1] * 60 ? "crit"
+        : maxLag >= limH[0] * 60 ? "warn"
+        : "ok";
+      kpiList = [
+        {
+          id: "conds", label: "Active AD conditions", state: condSt,
+          value: (coreFreshOk || curConds.length) ? String(curConds.length) : "Not read",
+          sub: (coreFreshOk || curConds.length) ? (viewCrit + " crit · " + viewWarn + " warn" + (unkDcs ? " · " + unkDcs + " unread" : "")) : "No current feed",
+          spark: condKpi.spark || []
+        },
+        {
+          id: "ad", label: "AD replication", state: replSt,
+          value: adDcs.length ? (adStale ? (okPairs + "/" + totalPairs + "?") : (okPairs + "/" + totalPairs)) : "Not read",
+          sub: adDcs.length ? (adDcs.length + " DCs · " + (ad.sites || []).length + " sites (" + readDcs + "/" + adDcs.length + " read)") : "AD report not read",
+          spark: adKpi.spark || []
+        },
+        {
+          id: "dcs", label: "DCs read", state: dcSt,
+          value: adDcs.length ? (readDcs + "/" + adDcs.length) : "Not read",
+          sub: !adDcs.length ? "No AD report" : readDcs === adDcs.length ? "Every DC answered" : ((adDcs.length - readDcs) + " DC unread (grey)"),
+          spark: []
+        },
+        {
+          id: "lag", label: "Max replication lag", state: lagSt,
+          value: adStale ? "Stale" : fmtAdLag(maxLag),
+          sub: "Limits: warn " + limH[0] + "h · crit " + limH[1] + "h",
+          spark: lagSpark
+        }
+      ];
+    } else {
+      kpiList = (doc.kpis || []).filter(function (kp) {
+        return kp.id === "conds" || kp.id === "nodes" || kp.id === "capacity";
+      }).map(function (kp) {
+        if (kp.id === "conds") {
+          return Object.assign({}, kp, {
+            label: "Active network conditions",
+            value: coreFreshOk || curConds.length ? String(curConds.length) : "Not read",
+            sub: coreFreshOk || curConds.length ? (viewCrit + " crit · " + viewWarn + " warn" + (viewCut ? " · inventory truncated" : "")) : "No current feed",
+            state: viewCrit ? "crit" : viewWarn ? "warn" : (coreWholeOk ? "ok" : "stale")
+          });
+        }
+        if (!coreFreshOk && kp.state === "ok") {
+          return Object.assign({}, kp, {state: "stale"});
+        }
+        if (viewCut && kp.id === "nodes" && kp.state === "ok") {
+          return Object.assign({}, kp, {state: "stale"});
+        }
+        return kp;
+      });
+    }
     var kpis = h("div", "wh-kpis k" + kpiList.length);
     var skin = document.documentElement.getAttribute("data-skin") || "";
     kpiList.forEach(function (kp, idx) {
@@ -665,6 +1185,11 @@
       dw.firstChild.style.width = (ST.spotTick * 10) + "%";
       spot.appendChild(dw);
       wrap.appendChild(spot);
+    }
+
+    if (isAd) {
+      wrap.appendChild(buildAdMapCard(doc, ad, adStale));
+      wrap.appendChild(buildAdReplCard(doc, ad, adStale));
     }
 
     // 5. Main 2-column grid
@@ -799,56 +1324,10 @@
       trSeg.appendChild(b);
     });
     trCard.appendChild(h("div", "wh-ch", [h("h2", "", ["4h trends with limits"]), h("div", "r", [trSeg])]));
-    trCard.appendChild(trendChart(doc));
+    trCard.appendChild(trendChart(doc, isAd ? adStale : !coreFreshOk));
     right.appendChild(trCard);
 
-    if (isAd) {
-      // Right 2 (AD view only): AD replication matrix
-      var adCard = h("section", "wh-card");
-      var ad = doc.ad || {};
-      adCard.appendChild(h("div", "wh-ch", [
-        h("h2", "", ["AD replication matrix"]),
-        h("span", "cnt", [ad.read ? ((ad.dcs || []).length + " DCs · " + (ad.ok_pairs || 0) + "/" + (ad.total_pairs || 0) + " pairs OK") : "Not read"]),
-        doc.links && doc.links.ad ? h("a", "wh-btn r", ["Full AD page"], {href: doc.links.ad}) : null
-      ]));
-      if (!ad.read || !(ad.dcs || []).length) {
-        var adFeed = (doc.feeds || []).filter(function (f) { return f.id === "adjob"; })[0];
-        adCard.appendChild(h("div", "wh-empty", ["AD replication not read: " + ((adFeed && adFeed.why) || "attach Report database credential and run AD health job.")]));
-      } else {
-        var dcs = (ad.dcs || []).slice(0, 10);
-        var pmap = {};
-        (ad.pairs || []).forEach(function (p) { pmap[p.src.toLowerCase() + ">" + p.dst.toLowerCase()] = p; });
-        var mx = h("table", "wh-mx");
-        var thr = h("tr", "", [h("th", "", ["Src ↓ / Dst →"])]);
-        dcs.forEach(function (d) { thr.appendChild(h("th", "", [d.name.split(".")[0]], {title: d.name + (d.site ? " (" + d.site + ")" : "")})); });
-        mx.appendChild(h("thead", "", [thr]));
-        var tb = h("tbody");
-        dcs.forEach(function (sr) {
-          var tr = h("tr", "", [h("th", "rh", [sr.name.split(".")[0]], {title: sr.name})]);
-          dcs.forEach(function (ds) {
-            var td = h("td");
-            if (sr.id === ds.id) {
-              td.appendChild(h("span", "wh-mc self", ["—"]));
-            } else {
-              var pair = pmap[sr.id + ">" + ds.id];
-              if (!pair) {
-                td.appendChild(h("span", "wh-mc " + (ds.repl_read ? "self" : "stale"), [ds.repl_read ? "·" : "?"], {title: ds.repl_read ? "Not replication partners" : "Destination replication not read"}));
-              } else {
-                var lbl = pair.status === "stale" ? "?" : pair.lag_min !== null ? (Math.round(pair.lag_min) + "m") : (pair.failures + "f");
-                var btn = h("button", "wh-mc " + pair.status, [lbl], {type: "button", title: pair.src + " → " + pair.dst + ": " + sevWord(pair.status)});
-                btn.addEventListener("click", (function (pp) { return function () { openDrawer("pair", pp); }; })(pair));
-                td.appendChild(btn);
-              }
-            }
-            tr.appendChild(td);
-          });
-          tb.appendChild(tr);
-        });
-        mx.appendChild(tb);
-        adCard.appendChild(h("div", "wh-mx-wrap", [mx]));
-      }
-      right.appendChild(adCard);
-    } else {
+    if (!isAd) {
       // Right 2 (Network view only): Monitored estate node squares
       var estCard = h("section", "wh-card");
       var est = doc.estate || [];

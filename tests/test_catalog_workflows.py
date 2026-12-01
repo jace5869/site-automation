@@ -85,9 +85,9 @@ class Catalog(unittest.TestCase):
             else:
                 self.assertIn(w["name"], REPLACED, "%s: no nodes, not the portal's, not replaced - say why" % w["name"])
                 left.append(w["name"])
-        self.assertEqual(len(WFS), 54)
-        self.assertEqual(len(built), 42)
-        self.assertIn("AAP - backup and bundle", built)
+        self.assertEqual(len(WFS), 53)
+        self.assertEqual(len(built), 41)
+        self.assertNotIn("AAP - backup and bundle", built)
         self.assertEqual(deferred, ["VM - deploy from ServiceNow ticket (workflow)"])
         self.assertEqual(sorted(REPLACED & set(left)), ["STIG Manager updated, with an approval",
                                                          "STIG Manager updated, with an approval (Windows)"])
@@ -450,6 +450,30 @@ class Builder(unittest.TestCase):
         nodes = [{"id": "pre", "template": "Health check", "success": ["run"]}, {"id": "dry", "template": "Patch hosts", "job_type": "check"},
                  {"id": "run", "template": "Patch hosts", "job_type": "run"}]
         self.assertIn("'Health check'; on success -> 'Patch hosts' as Run", SW.node_texts(nodes))
+
+    def test_retired_workflow_deleted_when_present(self):
+        """Setup deletes retired workflow 'AAP - backup and bundle' by exact name and reports it."""
+        for check_mode in (True, False):
+            w, api = self.wf(check=check_mode)
+            w.p.update({"organization": "Org", "project": "Proj", "templates": [], "planned": [], "uses": {},
+                        "labels": [], "only": [], "workflows": [], "retired_workflows": ["AAP - backup and bundle"],
+                        "known": {"AAP - backup and bundle": "abc"}})
+            w.out = dict(w.p["known"])
+            api.call.side_effect = lambda m, path, b=None: (
+                (200, {"results": [{"id": 1, "name": "Org"}]}) if path.startswith("organizations/")
+                else (200, {"results": [{"id": 2, "name": "Proj", "organization": 1}]}) if path.startswith("projects/")
+                else (200, {"results": [{"id": 77, "name": "AAP - backup and bundle", "organization": 1}]}) if "AAP%20-%20backup%20and%20bundle" in path
+                else (204, {}) if m == "DELETE"
+                else (200, {"results": []})
+            )
+            w.run()
+            self.assertEqual([(r["name"], r["action"]) for r in w.results], [("AAP - backup and bundle", "delete")])
+            deletes = [c for c in api.call.call_args_list if c.args[0] == "DELETE"]
+            if check_mode:
+                self.assertEqual(deletes, [])
+            else:
+                self.assertEqual([(c.args[0], c.args[1]) for c in deletes], [("DELETE", "workflow_job_templates/77/")])
+                self.assertNotIn("AAP - backup and bundle", w.out)
 
 
 class Review(unittest.TestCase):

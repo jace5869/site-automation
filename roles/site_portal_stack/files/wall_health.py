@@ -61,8 +61,29 @@ MAX_CONDITIONS = 500
 MAX_SUPPRESSED = 200
 
 NETWORK_MATCH = ["*Cisco*", "*Juniper*", "*Palo Alto*", "*F5*", "*Riverbed*"]
-SEV_RANK = {"crit": 3, "warn": 2, "stale": 1, "ok": 0}
+SEV_RANK = {"crit": 3, "warn": 2, "stale": 1, "unknown": 1, "ok": 0}
 BUCKET_ORDER = ("down", "full", "err")
+
+_DC_SHORT_RE = re.compile(r"^ad(?:ir)?(?=dc)", re.I)
+
+
+def ad_site_code(name, raw_site=""):
+    """Derive 4-char site code from hostname chars 3-6 via wall_model.site_code_of, else raw_site."""
+    code = wall_model.site_code_of(name)
+    if code:
+        return code
+    s = str(raw_site or "").strip().lower()
+    return s or "??"
+
+
+def ad_dc_short(name):
+    """Short DC label: strip domain and site prefix (leaving e.g. dcv01 / dc01) when site_code_of matches."""
+    host = str(name or "").split(".", 1)[0]
+    if wall_model.site_code_of(name):
+        tail = host[6:]
+        tail = _DC_SHORT_RE.sub("", tail)
+        return tail or host
+    return host
 
 
 def _num(v):
@@ -671,35 +692,51 @@ def _assign_sites(nodes, connections, netmap_opts):
     return node_site, no_site
 
 
-def _ad_matrix(ad_run, o, ad_fresh, now):
-    """Build DC-to-DC replication matrix and summary stats from an AdDb.read_wall snapshot."""
+def _ad_matrix(ad_run, o, ad_fresh, now, site_map_coords=None):
+    """Build site-grouped AD replication model, corridors, coordinates, and DC pairs from AdDb.read_wall."""
+    site_order = o.get("site_order") if isinstance(o.get("site_order"), list) else list(wall_model.DEFAULT_SITE_ORDER)
     if not ad_run or not isinstance(ad_run, dict):
-        return {"read": False, "dcs": [], "pairs": [], "max_lag_min": None, "failing": 0, "ok_pairs": 0, "total_pairs": 0}
+        return {
+            "read": False, "dcs": [], "pairs": [], "sites": [], "site_pairs": {},
+            "corridors": [], "site_order": site_order, "domain": "", "read_at": "",
+            "dcs_read": 0, "max_lag_min": None, "failing": 0, "ok_pairs": 0, "total_pairs": 0,
+        }
     dcs = [d for d in (ad_run.get("dcs") or []) if isinstance(d, dict) and d.get("dc")]
     links = [l for l in (ad_run.get("links") or []) if isinstance(l, dict) and l.get("frm") and l.get("to")]
     run_ts = parse_ts(ad_run.get("read_at")) or now
     warn_h = float(o["ad_repl_warn_hours"])
     crit_h = float(o["ad_repl_crit_hours"])
     stale_feed = ad_fresh in ("stale", "not_read")
+    parsed_coords, _coord_warns = parse_site_map_coords(site_map_coords)
 
     dc_rows = []
     dc_by = {}
-    for d in sorted(dcs, key=lambda x: (str(x.get("site") or "").lower(), str(x.get("dc") or "").lower())):
+    site_dcs = collections.defaultdict(list)
+    for d in dcs:
         name = str(d["dc"])
         key = name.lower()
+        sc = ad_site_code(name, d.get("site"))
+        short = ad_dc_short(name)
         read_ok = bool(d.get("read"))
         repl_read = bool(d.get("repl_read"))
+        dc_st = "stale" if stale_feed else ("crit" if not read_ok else ("unknown" if not repl_read else "ok"))
         row = {
             "id": key,
             "name": name,
-            "site": str(d.get("site") or ""),
+            "short": short,
+            "site": sc,
             "read": read_ok,
             "repl_read": repl_read,
-            "status": "stale" if stale_feed else ("crit" if not read_ok else ("warn" if not repl_read else "ok")),
+            "status": dc_st,
             "worst": str(d.get("worst") or ""),
         }
         dc_rows.append(row)
         dc_by[key] = row
+        site_dcs[sc].append(row)
+
+    ordered_sites = wall_model.order_sites(list(site_dcs.keys()), site_order)
+    site_rank = {c: idx for idx, c in enumerate(ordered_sites)}
+    dc_rows.sort(key=lambda r: (site_rank.get(r["site"], 9999), r["name"].lower()))
 
     # Group links by (src_lower, dst_lower)
     pair_map = collections.defaultdict(list)
@@ -712,14 +749,22 @@ def _ad_matrix(ad_run, o, ad_fresh, now):
         lag_min = round(max(0.0, (run_ts - ls_ts) / 60.0), 1) if ls_ts is not None else None
         fails = int(lk.get("failures") or 0)
         err = str(lk.get("error") or "")
+        dst_dc = dc_by.get(dst)
+        src_dc = dc_by.get(src)
+        dst_unread = bool(dst_dc and (not dst_dc["read"] or not dst_dc["repl_read"]))
+        src_unread = bool(src_dc and not src_dc["read"])
         if stale_feed:
             pst = "stale"
+        elif (dst_unread or src_unread) and fails == 0 and lag_min is None:
+            pst = "unknown"
         elif lag_min is None:
-            pst = "crit" if fails > 0 else "warn"
+            pst = "crit" if fails > 0 else "unknown"
         elif (lag_min / 60.0) >= crit_h:
             pst = "crit"
         elif fails > 0 or (lag_min / 60.0) >= warn_h:
             pst = "warn"
+        elif dst_unread:
+            pst = "unknown"
         else:
             pst = "ok"
         pair_map[(src, dst)].append({
@@ -730,6 +775,11 @@ def _ad_matrix(ad_run, o, ad_fresh, now):
             "last_success": str(lk.get("last_success") or ""),
             "status": pst,
         })
+
+    def _pair_sort_key(p):
+        st_rank = {"crit": 0, "warn": 1, "stale": 2, "unknown": 3, "ok": 4}.get(p["status"], 9)
+        lag_v = -(p["lag_min"] if p["lag_min"] is not None else -1.0)
+        return (st_rank, -int(p["failures"] or 0), lag_v, p["src"].lower(), p["dst"].lower())
 
     pairs = []
     max_lag = None
@@ -748,16 +798,108 @@ def _ad_matrix(ad_run, o, ad_fresh, now):
             failing += 1
         elif st == "ok":
             ok_pairs += 1
+        src_info = dc_by.get(src) or {}
+        dst_info = dc_by.get(dst) or {}
+        src_name = src_info.get("name", src)
+        dst_name = dst_info.get("name", dst)
         pairs.append({
-            "src": (dc_by.get(src) or {}).get("name", src),
-            "dst": (dc_by.get(dst) or {}).get("name", dst),
-            "src_site": (dc_by.get(src) or {}).get("site", ""),
-            "dst_site": (dc_by.get(dst) or {}).get("site", ""),
+            "src": src_name,
+            "dst": dst_name,
+            "src_short": src_info.get("short") or ad_dc_short(src_name),
+            "dst_short": dst_info.get("short") or ad_dc_short(dst_name),
+            "src_site": src_info.get("site") or ad_site_code(src_name),
+            "dst_site": dst_info.get("site") or ad_site_code(dst_name),
             "status": st,
             "lag_min": lag_max,
             "failures": fails_max,
             "error": worst_p["error"],
             "partitions": parts[:8],
+        })
+    pairs.sort(key=_pair_sort_key)
+
+    # Aggregate directional site_pairs and unordered inter-site corridors
+    site_pair_groups = collections.defaultdict(list)
+    for p in pairs:
+        site_pair_groups[(p["src_site"], p["dst_site"])].append(p)
+
+    site_pairs = {}
+    corridor_groups = collections.defaultdict(list)
+    for (ss, ds), plist in site_pair_groups.items():
+        plist.sort(key=_pair_sort_key)
+        key = "%s>%s" % (ss, ds)
+        lags = [p["lag_min"] for p in plist if p["lag_min"] is not None]
+        agg_st = plist[0]["status"]
+        site_pairs[key] = {
+            "key": key,
+            "src_site": ss,
+            "dst_site": ds,
+            "status": agg_st,
+            "max_lag_min": max(lags) if lags else None,
+            "failures": max((int(p["failures"] or 0) for p in plist), default=0),
+            "pair_count": len(plist),
+            "pairs": plist,
+        }
+        if ss != ds:
+            a, b = sorted((ss, ds), key=lambda c: (site_rank.get(c, 9999), c))
+            corridor_groups[(a, b)].extend(plist)
+
+    # Site summaries with coordinates from portal_site_map_coords and shared freshness semantics
+    sites = []
+    site_placed = {}
+    for sc in ordered_sites:
+        members = site_dcs.get(sc) or []
+        members.sort(key=lambda d: d["name"].lower())
+        read_cnt = sum(1 for d in members if d["read"])
+        repl_cnt = sum(1 for d in members if d["repl_read"])
+        rel_pairs = [p for p in pairs if p["dst_site"] == sc or p["src_site"] == sc]
+        lags = [p["lag_min"] for p in rel_pairs if p["lag_min"] is not None]
+        mem_eval = wall_model.evaluate_members(
+            [{"name": d["name"], "status": "down" if not d["read"] else ("stale" if not d["repl_read"] else "up")} for d in members],
+            now,
+            board_stale=stale_feed,
+            incomplete=stale_feed or (repl_cnt < len(members)),
+        )
+        pair_statuses = [p["status"] for p in rel_pairs]
+        if stale_feed:
+            worst_st = "stale"
+        elif "crit" in pair_statuses or mem_eval["counts"]["down"] > 0:
+            worst_st = "crit"
+        elif "warn" in pair_statuses or mem_eval["counts"]["warn"] > 0:
+            worst_st = "warn"
+        elif mem_eval["counts"]["stale"] > 0 or "unknown" in pair_statuses or "stale" in pair_statuses or mem_eval["status"] != "up":
+            worst_st = "unknown"
+        else:
+            worst_st = "ok"
+        coord_entry = parsed_coords.get(sc.casefold())
+        placed = bool(coord_entry)
+        lat, lon = coord_entry["coord"] if coord_entry else (None, None)
+        site_placed[sc] = placed
+        sites.append({
+            "code": sc,
+            "label": sc.upper(),
+            "dc_count": len(members),
+            "read_count": read_cnt,
+            "repl_read_count": repl_cnt,
+            "dcs": [d["name"] for d in members],
+            "worst": worst_st,
+            "max_lag_min": max(lags) if lags else None,
+            "placed": placed,
+            "lat": lat,
+            "lon": lon,
+        })
+
+    corridors = []
+    for (a, b), plist in sorted(corridor_groups.items(), key=lambda kv: (site_rank.get(kv[0][0], 9999), site_rank.get(kv[0][1], 9999))):
+        plist.sort(key=_pair_sort_key)
+        lags = [p["lag_min"] for p in plist if p["lag_min"] is not None]
+        corridors.append({
+            "a": a,
+            "b": b,
+            "status": plist[0]["status"],
+            "max_lag_min": max(lags) if lags else None,
+            "failures": max((int(p["failures"] or 0) for p in plist), default=0),
+            "pair_count": len(plist),
+            "both_placed": bool(site_placed.get(a) and site_placed.get(b)),
         })
 
     return {
@@ -765,6 +907,13 @@ def _ad_matrix(ad_run, o, ad_fresh, now):
         "read": any(d["repl_read"] for d in dc_rows),
         "dcs": dc_rows,
         "pairs": pairs,
+        "sites": sites,
+        "site_pairs": site_pairs,
+        "corridors": corridors,
+        "site_order": site_order,
+        "domain": str(ad_run.get("domain") or ""),
+        "read_at": str(ad_run.get("read_at") or ""),
+        "dcs_read": sum(1 for d in dc_rows if d["read"]),
         "max_lag_min": max_lag,
         "failing": failing,
         "ok_pairs": ok_pairs,
@@ -792,7 +941,8 @@ def _if_err_rate(ifc):
 
 
 def build_health_model(swis_snap, swis_meta, ad_run, ad_meta, opts, tracker, now,
-                       netmap_opts=None, enclave="", title="", full_links=None):
+                       netmap_opts=None, enclave="", title="", full_links=None,
+                       site_map_coords=None):
     """1.138.0: Build the Network & AD health wall model from live SolarWinds + AD report DB snapshots.
     Strict rules:
     - Only important conditions on the wall (buckets: down, full, err).
@@ -1127,7 +1277,7 @@ def build_health_model(swis_snap, swis_meta, ad_run, ad_meta, opts, tracker, now
                 ok_ids.add(cid_r)
 
     # Evaluate AD Health from report DB run (reusing old-wallad.diff rules)
-    ad_mx = _ad_matrix(ad_run, o, ad_fresh, now)
+    ad_mx = _ad_matrix(ad_run, o, ad_fresh, now, site_map_coords=site_map_coords)
     ad_current = ad_fresh == "ok" and ad_state == "ok"
     ad_read_ts = ad_asof or now
     if ad_run and isinstance(ad_run, dict) and ad_fresh in ("ok", "late"):
@@ -1253,7 +1403,10 @@ def build_health_model(swis_snap, swis_meta, ad_run, ad_meta, opts, tracker, now
         overall = "crit"
     elif warn_cnt:
         overall = "warn"
-    elif not any_fresh or any_stale or not ad_mx["read"] or sw_cut or sw_cached or nodes_ev["status"] != "up":
+    elif (not any_fresh or any_stale or not ad_mx["read"]
+          or ad_mx.get("dcs_read", len(ad_mx["dcs"])) < len(ad_mx["dcs"])
+          or any(p["status"] in ("stale", "unknown") for p in ad_mx["pairs"])
+          or sw_cut or sw_cached or nodes_ev["status"] != "up"):
         overall = "stale"
     else:
         overall = "ok"
@@ -1298,7 +1451,10 @@ def build_health_model(swis_snap, swis_meta, ad_run, ad_meta, opts, tracker, now
             "sub": (("max lag %.0f m · %d failing" % (ad_mx["max_lag_min"], ad_mx["failing"])) if ad_mx["max_lag_min"] is not None else ("%d DCs read" % len(ad_mx["dcs"]))) if (ad_mx["read"] and ad_fresh in ("ok", "late")) else (feeds[1]["why"] or "AD replication not read"),
             "state": "stale" if (not ad_mx["read"] or ad_fresh in ("stale", "not_read")) else (
                 "crit" if any(p["status"] == "crit" for p in ad_mx["pairs"]) else
-                "warn" if ad_mx["failing"] else ("stale" if not ad_mx["dcs"] else "ok")),
+                "warn" if ad_mx["failing"] else (
+                    "stale" if (not ad_mx["dcs"] or ad_mx.get("dcs_read", len(ad_mx["dcs"])) < len(ad_mx["dcs"])
+                                or any(p["status"] in ("stale", "unknown") for p in ad_mx["pairs"])) else "ok"
+                )),
             "spark": [p.get("ad_lag_min") for p in tracker.trends],
         },
         {
@@ -1937,6 +2093,7 @@ class HealthBoard(object):
                 enclave=getattr(self.cfg, "wall_enclave", ""),
                 title=getattr(self.cfg, "wall_title", "Ops center"),
                 full_links=links,
+                site_map_coords=getattr(self.cfg, "site_map_coords", None),
             )
 
     def sitemap_model(self, now=None):

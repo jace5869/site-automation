@@ -491,8 +491,9 @@ class DocsAndDeliverables(unittest.TestCase):
     def test_workflow_restore_runbook_and_1page_checklist_pdf(self):
         cat = yaml.safe_load(open(os.path.join(REPO, "aap", "job_templates.yml"), encoding="utf-8"))
         wf_names = {w["name"]: w for w in cat["workflows"]}
-        self.assertIn("AAP - backup and bundle", wf_names)
+        self.assertNotIn("AAP - backup and bundle", wf_names)
         tpl_names = {t["name"] for t in cat["job_templates"]}
+        self.assertIn("AAP - bundle for air-gap", tpl_names)
         self.assertIn("Site portal - check", tpl_names)
         self.assertIn("Site - readiness check", tpl_names)
 

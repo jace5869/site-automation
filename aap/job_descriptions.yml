@@ -1690,14 +1690,3 @@ workflows:
     targets: "vCenter and its ESXi hosts, from the AAP side; their ServiceNow requests (read)."
     produces: "Check output (READY lines), the approval, install results, a work note on each request."
     supports: "Run constraint=Writes vCenter/ESXi certs and trusted roots after an approval (vCenter may restart); writes ServiceNow notes."
-  - name: "AAP - backup and bundle"
-    source: "docs/AAP_BACKUP.md Workflow: AAP - backup and bundle"
-    playbooks: [playbooks/aap_backup.yml, playbooks/aap_backup_bundle.yml]
-    prompts: {limit: true}
-    nodes:
-      - {id: backup, template: "AAP - backup", success: [bundle]}
-      - {id: bundle, template: "AAP - bundle for air-gap"}
-    does: "Runs AAP - backup on the AAP host and, on success, packages the verified backup, installer, custom EEs, collections and PDF into one air-gap bundle."
-    targets: "The AAP host (group aap_hosts) over SSH as ansible (sudo where needed; Machine credential); optional AAP API credential."
-    produces: "Verified dated AAP backup plus one verified air-gap bundle archive (.tar, .tar.sha256, BUNDLE-INDEX.txt, SHA256SUMS, and manifest)."
-    supports: "Run constraint=Changes target hosts (writes backup and bundle under aap_backup_path); serialized; Check = dry run"

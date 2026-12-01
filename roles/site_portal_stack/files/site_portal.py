@@ -6993,8 +6993,12 @@ class AdLive(ReportIndex):
         """One read of the database (the model of the page's own template when the page names one)."""
         m = self.db.read(template_id=self.cfg.ad_template or None)
         if m.get("run"):
-            m["replication"] = ad_replication.shape(m["dcs"], m.pop("partitions"), AdDb._dt(m["run"]["read_at"]),
-                                                    self.cfg.netmap_opts, self.cfg.tz or datetime.timezone.utc)
+            m["replication"] = ad_replication.shape(
+                m["dcs"], m.pop("partitions"), AdDb._dt(m["run"]["read_at"]),
+                self.cfg.netmap_opts, self.cfg.tz or datetime.timezone.utc,
+                site_map_coords=getattr(self.cfg, "site_map_coords", None),
+                site_order=(getattr(self.cfg, "wall_opts", None) or {}).get("site_order"),
+            )
         with self.lock:
             was, self.dbm, self.db_at, self.db_stale, self.db_fails, self.db_missing = self.db_stale, m, time.time(), "", 0, False
         self.first_db_read.set()
@@ -7166,7 +7170,10 @@ class AdLive(ReportIndex):
             r["next"] = shown(self.cfg, sched.get("next")) if sched.get("next") else ""
         replication = m.get("replication")
         return {"run": r, "matrix_html": ad_replication.matrix_html(replication, r["old"] or db_stale) if replication else "",
-                "map": replication["map"] if replication else None, "times": [shown(self.cfg, t) for t in m.get("times") or []],
+                "map": replication["map"] if replication else None,
+                "site_model": replication.get("site_model") if replication else None,
+                "enclave": getattr(self.cfg, "wall_enclave", ""),
+                "times": [shown(self.cfg, t) for t in m.get("times") or []],
                 "dcs": [dict(d, since_shown=shown(self.cfg, d.get("since")) if d.get("since") else "") for d in m.get("dcs") or []],
                 "links": [dict(x, last_success_shown=shown(self.cfg, x.get("last_success")) if x.get("last_success") else "") for x in m.get("links") or []],
                 "hist": [dict(h, at_shown=shown(self.cfg, h.get("at"))) for h in m.get("hist") or []], "worst7": m.get("worst7")}
@@ -7202,7 +7209,7 @@ def ad_page(cfg, cn, statics, initial=""):
             % (cfg.path, 1 if getattr(cfg, "netapp", False) and getattr(cfg, "netapp_tab", False) else 0,
                1 if getattr(cfg, "operations", True) else 0, 1 if getattr(cfg, "ad", False) else 0, cfg.path, initial))
     body += "".join('<script src="%sstatic/%s?v=%s"></script>' % (cfg.path, n, statics.get(n, ""))
-                    for n in ("world-land.js", "maplabel.js", "admap.js", "ad-page.js"))
+                    for n in ("wall-land.js", "wall-cards.js", "world-land.js", "maplabel.js", "admap.js", "ad-page.js"))
     head = "".join('<link rel="stylesheet" href="%sstatic/%s?v=%s">' % (cfg.path, n, statics.get(n, ""))
                    for n in ("ops-common.css", "admap.css", "ad-page.css"))
     return shell(cfg, "Active Directory", body, cn, page="ad", head=head)

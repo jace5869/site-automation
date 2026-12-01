@@ -670,7 +670,8 @@
     var rs = rowSelState(nodes);
     var counts = svcLiveCounts(svc, boardStale);
     var hasProblems = (counts.down || 0) > 0 || (counts.warn || 0) > 0;
-    var row = el("section", "svc-row" + (isNetwork ? " is-net" : "") + (hasProblems ? " has-prob" : ""));
+    var hasDown = (counts.down || 0) > 0;
+    var row = el("section", "svc-row" + (isNetwork ? " is-net" : "") + (hasProblems ? " has-prob" : "") + (hasDown ? " has-down" : ""));
     row.setAttribute("data-svc-id", svc.id);
 
     var chk = el("input", "svc-row-chk");
@@ -682,8 +683,9 @@
       toggleRowSelection(nodes, chk.checked);
     });
 
-    var left = [chk];
+    var left = [];
     if (isNetwork) {
+      left.push(chk);
       var tog = el("button", "svc-net-toggle", (ST.netExpanded ? "▾ " : "▸ ") + svc.name + " (" + svc.counts.total + ")");
       tog.type = "button";
       tog.setAttribute("aria-expanded", ST.netExpanded ? "true" : "false");
@@ -693,14 +695,14 @@
       });
       left.push(tog);
     } else {
+      var priNum = svc.pri === 1 ? 1 : svc.pri === 2 ? 2 : 3;
+      left.push(el("span", "svc-mini-pri svc-pri pri-" + priNum + " p" + priNum, "P" + priNum));
+      left.push(chk);
       var titleBtn = el("button", "svc-row-title", svc.name);
       titleBtn.type = "button";
       titleBtn.title = "Open " + svc.name + " service page (" + svc.counts.total + " servers)";
       titleBtn.addEventListener("click", function () { ST.focusService = svc.id; ST.focusSite = ""; ST.detailFilter = "all"; renderBoard(); });
       left.push(titleBtn);
-      if (svc.pri === 1 || svc.pri === 2 || svc.pri === 3) {
-        left.push(el("span", "svc-pri pri-" + svc.pri, "PRI " + svc.pri));
-      }
     }
     if (svc.source) left.push(el("span", "svc-row-src", svc.source));
 
@@ -1159,16 +1161,29 @@
     selToggle.setAttribute("aria-pressed", ST.selectMode ? "true" : "false");
     selToggle.addEventListener("click", function () { ST.selectMode = !ST.selectMode; renderBoard(); });
 
+    var priCounts = {1: 0, 2: 0, 3: 0};
+    for (var pi = 0; pi < services.length; pi++) {
+      var pNum = services[pi].pri === 1 ? 1 : services[pi].pri === 2 ? 2 : 3;
+      priCounts[pNum]++;
+    }
+    var priLegend = el("div", "pri-legend", [
+      el("span", "pri-leg-item", [el("span", "pri-dot p1"), "P1 Critical (" + priCounts[1] + ")"]),
+      el("span", "pri-leg-item", [el("span", "pri-dot p2"), "P2 Core (" + priCounts[2] + ")"]),
+      el("span", "pri-leg-item", [el("span", "pri-dot p3"), "P3 Standard (" + priCounts[3] + ")"])
+    ]);
+    priLegend.setAttribute("aria-label", "Priority tiers");
+
     var hd = el("div", "svc-hd", [
       el("div", "svc-hd-left", [
         el("div", "svc-hd-title-row", [
           el("h2", "svc-title", (d.enclave ? d.enclave + " · " : "") + "Services"),
-          el("span", "svc-sub-meta", services.length + " services · " + ((d.summary && d.summary.total) || 0) + " servers" + (netCnt ? " · " + netCnt + " network (collapsed)" : ""))
+          el("span", "svc-sub-meta", services.length + " services · " + ((d.summary && d.summary.total) || 0) + " servers" + (netCnt ? " · " + netCnt + " network (collapsed)" : "") + " · ordered by priority")
         ]),
         el("div", "svc-scope-note",
           sr.note || ("Mapped from " + (sr.service_from || "group:svc_*") + " & " + (sr.site_from || "group:loc_*") +
             ". Ignored: os_*. Hidden: MAPS-*. Click a tile for details; tick or Ctrl/Shift-click across services to share.")
-        )
+        ),
+        priLegend
       ]),
       el("div", "svc-hd-right", [
         countPillsEl(boardLiveSummary(d, services, boardStale), boardStale),
@@ -1263,14 +1278,20 @@
     var hasIncomplete = Array.isArray(d.incomplete) && d.incomplete.length > 0;
     var notCurrent = boardStale || hasStaleNodes || hasIncomplete;
     var shownRows = 0;
-    var listWrap = el("div", "svc-rows");
+    var bands = [
+      {pri: 1, tag: "PRI 1", title: "Mission Critical", spine: "PRI 1 · CRITICAL", label: "Priority 1 · Mission Critical", list: []},
+      {pri: 2, tag: "PRI 2", title: "Core Operations", spine: "PRI 2 · CORE", label: "Priority 2 · Core Operations", list: []},
+      {pri: 3, tag: "PRI 3", title: "Standard Support", spine: "PRI 3 · STD", label: "Priority 3 · Standard Support", list: []}
+    ];
     for (var i = 0; i < services.length; i++) {
       var svc = services[i];
       var lc = liveCounts[i];
       if (ST.filter === "problems" && !(lc.down || lc.warn || lc.stale)) continue;
       shownRows++;
-      listWrap.appendChild(buildServiceRow(svc, boardStale, false));
+      var pn = svc.pri === 1 ? 0 : svc.pri === 2 ? 1 : 2;
+      bands[pn].list.push(svc);
     }
+    var listWrap = el("div", "vb-bands svc-bands");
     if (shownRows === 0) {
       var emptyMsg = ST.filter === "problems"
         ? (notCurrent
@@ -1278,6 +1299,30 @@
             : (services.length ? "All monitored services are healthy." : "No services reported yet."))
         : "No services reported yet.";
       listWrap.appendChild(el("div", "svc-empty-row" + (notCurrent ? " is-stale" : ""), emptyMsg));
+    } else {
+      for (var bi = 0; bi < bands.length; bi++) {
+        var bnd = bands[bi];
+        if (!bnd.list.length) continue;
+        var bandSec = el("section", "vb-band svc-band pri-" + bnd.pri);
+        bandSec.setAttribute("aria-label", bnd.label);
+        var bandHd = el("header", "vb-band-hd", [
+          el("div", "vb-band-left", [
+            el("span", "vb-band-tag", bnd.tag),
+            el("span", "vb-band-title", bnd.title),
+            el("span", "vb-band-sub", bnd.list.length + " service" + (bnd.list.length === 1 ? "" : "s"))
+          ]),
+          countPillsEl(boardLiveSummary(d, bnd.list, boardStale), boardStale)
+        ]);
+        var bandRows = el("div", "vb-rows svc-rows");
+        for (var si = 0; si < bnd.list.length; si++) {
+          bandRows.appendChild(buildServiceRow(bnd.list[si], boardStale, false));
+        }
+        var spine = el("div", "vb-spine", bnd.spine);
+        spine.setAttribute("aria-hidden", "true");
+        bandSec.appendChild(bandHd);
+        bandSec.appendChild(el("div", "vb-band-body", [spine, bandRows]));
+        listWrap.appendChild(bandSec);
+      }
     }
     ST.root.appendChild(listWrap);
 

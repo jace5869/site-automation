@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.148.2 — 2026-12-01
+- **AD replication map & Site × Site drill-down (`/portal/ad`, ANCC AD wall view — `wall_health.py`, `ad_replication.py`, `site_portal.py`, `wall-health.js/css`, `ad-page.js/css`):**
+  - Replaced the wide side-scrolling SRC × DST DC matrix with a full-width offline AD Site & Replication Map by 4-char site code (`site_code_of` / `order_sites`, coordinates from `portal_site_map_coords`) with replication corridors coloured by worst DC pair + lag pills, unplaced site chips, failing/late/unknown DC pairs pinned first, active AD conditions, and 4h lag trends.
+  - Added a compact fixed-layout Site × Site grid (`<details>` inline DC-pair drill-down panel showing link age, latency, error, last success/failure, and DC condition), and enforced shared freshness rules (`SAWallFresh` / `wall_model.evaluate_members`: stale/unknown data is never green).
+- **ANCC Services priority bands (`wall-services.js`, `wall-services.css`):**
+  - Grouped services into **PRI 1** (`Mission Critical`), **PRI 2** (`Core Operations`), and **PRI 3** (`Standard Support`) bands with left vertical spine, deduplicated band totals, priority legend strip, and prominent left-aligned `P1` / `P2` / `P3` badges on every service row.
+- **Removed workflow `AAP - backup and bundle` (`aap/job_descriptions.yml`, `aap/job_templates.yml`, `docs/AAP_BACKUP.md`, `roles/aap_templates`):**
+  - Removed the `AAP - backup and bundle` workflow from the catalog and documentation (backups run via CLI on the AAP host; air-gap bundles run via template **`AAP - bundle for air-gap`** with `target` or CLI).
+  - Updated `roles/aap_templates/library/site_aap_template_workflows.py` and `roles/aap_templates/tasks/main.yml` to delete and report any pre-existing `AAP - backup and bundle` workflow in the organization.
+- **Site-wide no-side-scroll gate & responsive fixes (`tests/test_no_side_scroll.py`, `wall-fleet.css`, `wall-page.css`):**
+  - Added headless Chrome gate verifying zero horizontal overflow or clipping across every portal page and ANCC wall view (`light` + `dark`, `1280` + `800`) against `field_148`, and fixed responsive wrapping on `.fl-site-tag`, `.sK .now`, and `.sL .av` / `.sL .sus`.
+- **To set up:** Re-run **Site portal - deploy** to deploy updated portal/wall assets and **AAP templates - configure** to delete any existing `AAP - backup and bundle` workflow.
+
 ## 1.148.1 — 2026-12-01
 - **Hotfix — default ANCC service prefix tokens (`roles/site_portal_stack/files/wall_model.py`, `roles/site_portal_stack/defaults/main.yml`, `docs/SITE_PORTAL.md`, `playbooks/group_vars/all.yml`):** Narrowed shipped `DEFAULT_SERVICE_NAMES` / `portal_wall_service_names` to only the 7 confirmed tokens (`adir` -> `Active Directory` pri 1, `dbse` / `dbv` -> `Database` pri 1, `acas` / `iav` -> `ACAS` pri 2, `nmv` -> `Network Management` pri 2, `ansb` -> `Ansible` pri 2), removing the 13 extra sample tokens (`dc`, `sql`, `web`, `app`, `fs`, `bkp`, `mail`, `log`, `prt`, `av`, `wsus`, `sccm`, `ca`) from shipped defaults while keeping them in the field test fixture's own config (`tests/fixtures/field_148/portal_config.json`) and adding unit coverage in `tests/test_field_148.py`.
 - **To set up:** Existing deployments inherit the narrowed defaults on the next **Site portal - deploy**; add any site-specific prefix tokens in `portal_wall_service_names` in `playbooks/group_vars/all.yml`.

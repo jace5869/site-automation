@@ -391,6 +391,21 @@ class Workflows(Sync):
         if oid is not None and last.get("action") not in ("skipped", "hand-edited", "not ours"):
             self.label(oid, w["name"], bool(w.get("portal")))
 
+    def retire(self):
+        """Delete retired workflow job templates by exact name in the organization if present."""
+        for rname in self.p.get("retired_workflows") or []:
+            if not self.wanted(rname):
+                continue
+            rows = [r for r in self.by_name("workflow_job_templates", rname) if r.get("organization") == self.org_id]
+            for row in rows:
+                oid = int(row["id"])
+                if self.check:
+                    self.note("workflow", rname, "delete", why="retired workflow (would delete id %d)" % oid)
+                else:
+                    self.write("DELETE", "workflow_job_templates/%d/" % oid)
+                    self.out.pop(rname, None)
+                    self.note("workflow", rname, "delete", why="deleted retired workflow (id %d)" % oid)
+
     def run(self):
         orgs = self.by_name("organizations", self.p["organization"])
         if len(orgs) != 1:
@@ -422,12 +437,14 @@ class Workflows(Sync):
         # 1.92.0: a step template that carries the portal's label is said (never removed): the portal shows the workflow
         if self.p["labels"]:
             self.step_labels(self.p["labels"][0], self.p.get("alone_label") or "portal-alone")
+        self.retire()
 
 
 def main():
     module = AnsibleModule(
         argument_spec=dict(workflows=dict(type="list", elements="dict", required=True), templates=dict(type="list", elements="dict", default=[]),
                            organization=dict(type="str", required=True), planned=dict(type="list", elements="str", default=[]),
+                           retired_workflows=dict(type="list", elements="str", default=["AAP - backup and bundle"]),
                            fixing=dict(type="raw", default={}), survey_adds=dict(type="dict", default={}),
                            renamed_workflows=dict(type="dict", default={}),
                            uses=dict(type="dict", default={}), renamed=dict(type="list", elements="str", default=[]),
@@ -448,7 +465,7 @@ def main():
         s.run()
     except RuntimeError as ex:
         s.problems.append(str(ex))
-    changed = not module.check_mode and (s.wrote_survey or any(r["action"] in ("create", "update", "label") for r in s.results))
+    changed = not module.check_mode and (s.wrote_survey or any(r["action"] in ("create", "update", "label", "delete") for r in s.results))
     module.exit_json(changed=changed, results=s.results, problems=s.problems, fingerprints=s.out, org_id=getattr(s, "org_id", None))
 
 

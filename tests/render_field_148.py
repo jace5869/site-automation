@@ -89,7 +89,7 @@ VIEWS = [
         "id": "ad",
         "label": "AD health",
         "path": "/portal/wall?view=ad&freeze=1",
-        "wait_js": "!!(document.querySelector('.wh-mx tbody tr, .wh-kpi'))",
+        "wait_js": "!!(document.querySelector('.ad-mx-tbl tbody tr, .wh-kpi'))",
         "expect_data": True,
     },
     {
@@ -744,8 +744,8 @@ MEASURE_JS = r"""((viewId, vpW, infraNames) => {
     primaryDrawn = counts.panels + counts.gauges + counts.counters;
   } else if (viewId === 'ad') {
     counts.kpis = visCount('.wh-kpi');
-    counts.matrix_rows = visCount('.wh-mx tbody tr');
-    counts.matrix_cells = visCount('.wh-mx td .wh-mc');
+    counts.matrix_rows = visCount('.ad-mx-tbl tbody tr');
+    counts.matrix_cells = visCount('.ad-mx-tbl td .ad-mcell');
     counts.feeds = visCount('.wh-feed');
     primaryDrawn = counts.matrix_rows + counts.kpis;
   } else if (viewId === 'sitemap') {
