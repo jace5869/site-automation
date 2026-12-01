@@ -461,9 +461,10 @@ function hostPickers() {
         li.setAttribute("role", "option"); li.setAttribute("aria-selected", picked.has(r.name) ? "true" : "false");
         if (!fits(r)) { li.setAttribute("aria-disabled", "true"); li.title = why(r); }
         const mark = el("span", "pk-box"); mark.setAttribute("aria-hidden", "true"); mark.textContent = picked.has(r.name) ? "✓" : "";
+        const step = r.step ? " · " + r.step : "";
         const kind = r.ambiguous ? r.kind + " · also a " + (r.kind === "group" ? "host's" : "group's") + " name - cannot be picked"
-          : r.kind !== "group" ? "host"
-          : "group · " + r.count + " host" + (r.count === 1 ? "" : "s") + " · " + (fits(r) ? "fits" : "too big: at most " + cap + " (" + setting + ")");
+          : r.kind !== "group" ? "host" + step
+          : "group · " + r.count + " host" + (r.count === 1 ? "" : "s") + step + " · " + (fits(r) ? "fits" : "too big: at most " + cap + " (" + setting + ")");
         li.append(mark, el("span", "pk-name", r.name), el("span", "pk-kind", kind));
         li.addEventListener("mousedown", (ev) => { ev.preventDefault(); on = i; toggle(r); });
         list.append(li);

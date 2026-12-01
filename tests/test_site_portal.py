@@ -2163,13 +2163,10 @@ class Found(unittest.TestCase):
             self.portal.refresh(force=True)
 
     def test_83_a_workflow_limit_is_refused_naming_the_step(self):
-        fake_aap.STATE["inventories"].append({"id": 52, "name": "Other", "hosts": [], "groups": {}})
         ok = fake_aap.add_template("job_templates", "Plain step", [], None, limit=True, inventory=3)
-        other = fake_aap.add_template("job_templates", "Own inventory step", [], None, limit=True, inventory=52)
         nolim = fake_aap.add_template("job_templates", "No limit step", [], None, limit=False, inventory=3)
         sliced = fake_aap.add_template("job_templates", "Sliced step", [], None, limit=True, inventory=3, slices=3)
         cases = {
-            "WF two inventories": [self._node(1, ok, "Plain step"), self._node(2, other, "Own inventory step")],
             "WF nested": [self._node(1, ok, "Plain step"), self._node(2, 77, "Inner flow", "workflow_job")],
             "WF no limit": [self._node(1, nolim, "No limit step")],
             "WF sliced": [self._node(1, sliced, "Sliced step")],
@@ -2181,14 +2178,110 @@ class Found(unittest.TestCase):
         try:
             self.portal.refresh(force=True)
             why = dict(self.portal.found["skipped"])
-            for name, word in (("WF two inventories", "step 'Plain step' uses inventory 3 and step 'Own inventory step' uses inventory 52"),
-                               ("WF nested", "step 'Inner flow' is a nested workflow"), ("WF no limit", "step 'No limit step' does not take a Limit at launch"),
-                               ("WF sliced", "step 'Sliced step' is a sliced job"), ("WF node limit", "step 'Plain step' has a Limit of its own"),
+            for name, word in (("WF nested", "step 'Inner flow' is a nested workflow"),
+                               ("WF no limit", "step 'No limit step' does not take a Limit at launch"),
+                               ("WF sliced", "step 'Sliced step' is a sliced job"),
+                               ("WF node limit", "step 'Plain step' has a Limit of its own"),
                                ("WF project sync", "step 'Sync it' is a project_update step")):
                 self.assertIn(word, why[name], name)
                 self.assertEqual(self.nm(name), "gone", name)
         finally:
-            self._clean(["Plain step", "Own inventory step", "No limit step", "Sliced step"] + list(cases))
+            self._clean(["Plain step", "No limit step", "Sliced step"] + list(cases))
+            self.portal.refresh(force=True)
+
+    def test_83b_two_inventory_stig_workflows_accepted_picked_and_checked(self):
+        """1.148.4: STIG - full scan and upload / STIG - drift scan and upload run a Windows check on one inventory and a Linux
+        check on another. Discovery accepts both; the host picker searches both and labels each host by its OS step; Limit
+        validation accepts hosts in either inventory and refuses hosts in neither."""
+        fake_aap.STATE["inventories"].append({"id": 11, "name": "Windows servers", "hosts": ["win01.example.mil", "win02.example.mil"],
+                                              "groups": {"win_all": ["win01.example.mil", "win02.example.mil"]}})
+        fake_aap.STATE["inventories"].append({"id": 13, "name": "Linux servers", "hosts": ["rhel01.example.mil"],
+                                              "groups": {"linux_all": ["rhel01.example.mil"]}})
+        fw = fake_aap.add_template("job_templates", "STIG - full scan - Windows check", [], None, limit=True, inventory=11)
+        fl = fake_aap.add_template("job_templates", "STIG - full scan - Linux check", [], None, limit=True, inventory=13)
+        dw = fake_aap.add_template("job_templates", "STIG - drift scan - Windows check", [], None, limit=True, inventory=11)
+        dl = fake_aap.add_template("job_templates", "STIG - drift scan - Linux check", [], None, limit=True, inventory=13)
+        gate = fake_aap.add_template("job_templates", "Workflow gate - has a plan", [], None, limit=False, inventory=13)
+        fake_aap.STATE["templates"]["job_templates"][-1]["playbook"] = "playbooks/workflow_gate.yml"
+        upd = fake_aap.add_template("job_templates", "STIG Manager - update", [], None, limit=False, inventory=13)
+        fake_aap.STATE["templates"]["job_templates"][-1]["playbook"] = "playbooks/stigman_update.yml"
+        fake_aap.add_template("workflow_job_templates", "STIG - full scan and upload", ["portal"], None, limit=True, inventory=None,
+                              nodes=[self._node(1, fl, "STIG - full scan - Linux check"), self._node(2, fw, "STIG - full scan - Windows check"),
+                                     self._node(3, gate, "Workflow gate - has a plan"), self._node(4, gate, "Workflow gate - has a plan"),
+                                     self._node(5, 0, "Approve", "workflow_approval"), self._node(6, upd, "STIG Manager - update")])
+        fake_aap.add_template("workflow_job_templates", "STIG - drift scan and upload", ["portal"], None, limit=True, inventory=None,
+                              nodes=[self._node(1, dl, "STIG - drift scan - Linux check"), self._node(2, dw, "STIG - drift scan - Windows check"),
+                                     self._node(3, gate, "Workflow gate - has a plan"), self._node(4, gate, "Workflow gate - has a plan"),
+                                     self._node(5, 0, "Approve", "workflow_approval"), self._node(6, upd, "STIG Manager - update")])
+        added = ["STIG - full scan - Windows check", "STIG - full scan - Linux check", "STIG - drift scan - Windows check",
+                 "STIG - drift scan - Linux check", "Workflow gate - has a plan", "STIG Manager - update",
+                 "STIG - full scan and upload", "STIG - drift scan and upload"]
+        try:
+            self.portal.refresh(force=True)
+            by = dict((x["aap"]["name"], x) for x in self.portal.actions.values() if x.get("discovered"))
+            for wname in ("STIG - full scan and upload", "STIG - drift scan and upload"):
+                self.assertIn(wname, by, self.portal.found.get("skipped"))
+                a = by[wname]
+                self.assertEqual(a["limit_invs"], [11, 13])
+                self.assertEqual(a["limit_inv_steps"], {11: "Windows check", 13: "Linux check"})
+                self.assertEqual(a["limit_inv_name"], "Windows servers, Linux servers")
+
+            a = by["STIG - full scan and upload"]
+            nm = a["name"]
+            # Warm both listings so inventory_items_multi returns items synchronously
+            self.portal.aap.inventory_listing(force=True, iid=11)
+            self.portal.aap.inventory_listing(force=True, iid=13)
+
+            # Host picker searches both inventories and labels each host/group with its OS step
+            got = self.portal.aap.inventory_items_multi("", 50, iids=a["limit_invs"], step_labels=a["limit_inv_steps"])
+            items = {it["name"]: it for it in got["items"]}
+            self.assertEqual(items["win01.example.mil"]["step"], "Windows check")
+            self.assertEqual(items["rhel01.example.mil"]["step"], "Linux check")
+            self.assertEqual(items["win_all"]["step"], "Windows check")
+            self.assertEqual(items["linux_all"]["step"], "Linux check")
+
+            # No-JS picker HTML also shows the step label and sets data-inv="11,13" and data-action
+            page = sp.action_page(self.cfg, self.portal, self.cn, nm, {})
+            self.assertIn('data-inv="11,13"', page)
+            self.assertIn('data-action="%s"' % nm, page)
+            self.assertIn("win01.example.mil - Windows check", page)
+            self.assertIn("rhel01.example.mil - Linux check", page)
+
+            # /api/inventory serves the merged, step-labelled picker list for this workflow
+            srv = sp.ThreadingHTTPServer(("127.0.0.1", 0), sp.make_handler(self.cfg, self.portal, os.path.join(os.path.dirname(sp.__file__), "static")))
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            try:
+                req = urllib.request.Request("http://127.0.0.1:%d/api/inventory?q=&inv=11,13&action=%s" % (srv.server_address[1], nm),
+                                             headers={"X-SSL-Client-Verify": "SUCCESS", "X-SSL-Client-S-DN": JDOE})
+                with urllib.request.urlopen(req, timeout=5) as resp:
+                    self.assertEqual(resp.status, 200)
+                    api_items = {it["name"]: it for it in json.loads(resp.read().decode())["items"]}
+                self.assertEqual(api_items["win01.example.mil"]["step"], "Windows check")
+                self.assertEqual(api_items["rhel01.example.mil"]["step"], "Linux check")
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
+            # Limit validation: host only in Windows inventory is accepted
+            vals, probs = self.portal.check(nm, {"portal_limit": ["win01.example.mil"]})
+            self.assertEqual(probs, {}, probs)
+            self.assertEqual(vals["portal_limit"], ["win01.example.mil"])
+            code, out = self.portal.launch(self.cn, "192.0.2.5", nm, {"portal_limit": ["win01.example.mil"]}, a["sig"])
+            self.assertEqual(code, 201, out)
+
+            # Limit validation: mix of Linux host and Windows group is accepted and expanded
+            code, out = self.portal.launch(self.cn, "192.0.2.5", nm, {"portal_limit": ["rhel01.example.mil", "win_all"]}, a["sig"])
+            self.assertEqual(code, 201, out)
+
+            # Limit validation: host in neither inventory is refused (both check and launch)
+            _v, probs = self.portal.check(nm, {"portal_limit": ["ghost.example.mil"]})
+            self.assertIn("portal_limit", probs)
+            code, out = self.portal.launch(self.cn, "192.0.2.5", nm, {"portal_limit": ["ghost.example.mil"]}, a["sig"])
+            self.assertEqual(code, 400, out)
+        finally:
+            fake_aap.STATE["inventories"] = [i for i in fake_aap.STATE["inventories"] if i["id"] not in (11, 13)]
+            self._clean(added)
             self.portal.refresh(force=True)
 
     def test_84_a_workflow_that_changed_its_inventory_is_refused_at_launch(self):
