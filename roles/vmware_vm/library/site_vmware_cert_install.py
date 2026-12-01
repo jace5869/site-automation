@@ -442,7 +442,9 @@ def plan_one(
             return dict(r, status="failed", code="SA-VMCERT-04", reason="%s has no host %s (any more)" % (vc, it.get("name")))
         st = host_state(h)
         resume = shows_new(st, cert)
-        will_exit = st["in_maintenance"] and exit_maintenance and it.get("maintenance") == "entered"
+        # a fresh install may exit (vmware_cert_install_exit_maintenance); a finished one only when the request entered it
+        will_exit = st["in_maintenance"] and exit_maintenance and (it.get("maintenance") == "entered" or not resume)
+        r["exit_maintenance"] = bool(will_exit)
         if st["connection"] not in ("connected", "disconnected", "notResponding"):
             return dict(r, status="not connected", code="SA-VMCERT-04",
                         reason="the host is %s in %s" % (st["connection"], vc))
@@ -694,7 +696,7 @@ def install_esxi(
             sleep(min(POLL, max(1, int(tls_deadline - clock()))))
         out["verified"].append("TLS port %d (sha256 %s)" % (tls_port, new_sha))
 
-    if (exit_maintenance and r.get("maintenance") == "entered"
+    if (exit_maintenance and (r.get("exit_maintenance") or r.get("maintenance") == "entered")
             and bool(getattr(getattr(h, "runtime", None), "inMaintenanceMode", False))):
         healthy, why = host_healthy_for_exit(h, maintenance_timeout, sleep, clock)
         if not healthy:

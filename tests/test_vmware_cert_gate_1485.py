@@ -231,6 +231,18 @@ class InstallGateTests(unittest.TestCase):
         self.assertTrue(any(v.startswith("TLS port") for v in out["verified"]))
         cm.InstallServerCertificate.assert_not_called()
 
+    def test_a2_fresh_install_from_the_workflow_still_exits_maintenance(self):
+        """re-gate 2: workflow items carry no maintenance field; a fresh install with exit on must still leave maintenance"""
+        record = {k: v for k, v in self.item.items() if k != "maintenance"}
+        plan = vci.plan_one(record, self.facts, True, 5, bundle_cas=[self.pki["root"]], exit_maintenance=True)
+        self.assertFalse(plan.get("resume"), plan)
+        self.assertTrue(plan["exit_maintenance"], plan)
+        self.h.configManager.certificateManager.InstallServerCertificate = Mock(
+            side_effect=lambda cert: setattr(self.h.config, "certificate", cert.encode("ascii")))
+        out = vci.install_esxi(dict(plan, status="ready"), self.facts, 1, False, exit_maintenance=True,
+                               maintenance_timeout=0, tls=Mock(return_value=self.pki["leaf_der"]))
+        self.assertEqual((out["status"], out["maintenance"]), ("installed", "exited"), out)
+
     def test_d_optional_quarantine_field_allows_both_exit_paths(self):
         self.h.config.certificate = self.pki["leaf_pem"].encode("ascii")
         for missing in (True, False):
