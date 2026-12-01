@@ -2041,6 +2041,56 @@ class CodexGate1482Tests(unittest.TestCase):
         self.assertNotIn("?", r_fail["critTexts"], r_fail)
         self.assertTrue(any("Last failing" in t for t in r_fail["critTitles"]), r_fail)
 
+    @unittest.skipUnless(_browser(), "no google-chrome or chromium")
+    def test_failing_pair_without_last_success_makes_max_lag_critical(self):
+        """ad_replication.py:327 / ad-page.js:352 — a failing pair with no last success must make Max replication lag CRITICAL ('never replicated / failing'), never OK."""
+        import datetime
+        import ad_replication as ar
+        at = datetime.datetime(2026, 11, 22, 12, 0)
+        dcs = [
+            {"dc_id": "npde02ad01", "dc": "npde02ad01", "site": "DE02", "read": True, "repl_read": True, "now": "ok", "worst": ""},
+            {"dc_id": "npit03ad01", "dc": "npit03ad01", "site": "IT03", "read": True, "repl_read": True, "now": "critical", "worst": "replication failed"},
+        ]
+        links = [
+            {"src_id": "npde02ad01", "dst_id": "npit03ad01", "frm": "npde02ad01", "to": "npit03ad01",
+             "nc": "Domain", "nc_dn": "DC=ad,DC=example,DC=mil", "now": "ok",
+             "last_success": "2026-11-22 11:55:00", "last_failure": "", "failures": 0, "error": ""},
+            {"src_id": "npit03ad01", "dst_id": "npde02ad01", "frm": "npit03ad01", "to": "npde02ad01",
+             "nc": "Domain", "nc_dn": "DC=ad,DC=example,DC=mil", "now": "critical",
+             "last_success": "", "last_failure": "2026-11-22 11:58:00", "failures": 4, "error": "8524"},
+        ]
+        shaped = ar.shape(dcs, links, at, {}, datetime.timezone.utc,
+                          site_map_coords={"de02": [50.1, 8.6], "it03": [41.9, 12.5]}, site_order=["de02", "it03"])
+        sm = shaped["site_model"]
+        self.assertTrue(sm["max_lag_failing"], sm)
+        self.assertIsNone(sm["max_lag_min"], sm)
+        answer = {
+            "db": {"on": True, "age": 0, "stale": "", "refreshing": False, "missing": False,
+                   "model": {"run": {"run_id": 1, "as_of": "2026-11-22 12:00 UTC", "age_min": 1, "old": False,
+                                     "status": "critical", "domain": "ad.example.mil", "dcs": 2, "dcs_read": 2,
+                                     "repl_dcs": 2, "repl_read": 2, "coverage": "Replication read in full on all 2 DCs",
+                                     "why": ""},
+                             "dcs": [dict(d, trend=["ok"], since_shown="12:00", runs_since=1, longer=False, problem_texts=[]) for d in dcs],
+                             "links": links, "hist": [], "times": ["12:00"],
+                             "site_model": sm, "map": shaped["map"]}},
+            "sw": {"on": False, "why": "off"}, "old_after": 90, "poll": 60,
+        }
+        js = """
+          const kpis = [...document.querySelectorAll('.adp-kpi')].map(el => ({
+            k: (el.querySelector('.adp-kpi-k') || {}).textContent || '',
+            st: (el.querySelector('.adp-kpi-st') || {}).textContent || '',
+            v: (el.querySelector('.adp-kpi-val') || {}).textContent || '',
+            cls: el.className
+          }));
+          r.lagKpi = kpis.find(x => x.k === 'Max replication lag') || null;
+        """
+        r = Browser1012.page(self, [answer], js)
+        self.assertIsNotNone(r["lagKpi"], r)
+        self.assertIn("crit", r["lagKpi"]["cls"], r)
+        self.assertNotIn(" ok", " " + r["lagKpi"]["cls"] + " ", r)
+        self.assertEqual(r["lagKpi"]["st"], "CRITICAL", r)
+        self.assertEqual(r["lagKpi"]["v"], "never replicated / failing", r)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

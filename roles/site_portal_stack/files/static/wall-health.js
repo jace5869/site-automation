@@ -858,9 +858,30 @@
     var shareStatusLabel = sevWord(shareSev);
 
     if (k === "cond") {
-      var condStale = !!ST.failMsg || !ST.data || !evDrw || !evDrw.coreFreshOk;
+      var condStale = !!ST.failMsg || !ST.data || !evDrw || !evDrw.coreFreshOk || (it.domain === "ad" && pairStaleDrw);
+      var condsArr = Array.isArray(doc.conds) ? doc.conds : [];
+      var condsCut = !!(doc.conds_cut || (doc.counts && typeof doc.counts.open_total === "number" && doc.counts.open_total > condsArr.length));
+      var adObj = doc.ad || {};
+      var adDcsDrw = Array.isArray(adObj.dcs) ? adObj.dcs : [];
+      var adReadComplete = !!adObj.read && adDcsDrw.length > 0 && adDcsDrw.every(function (d) { return !!d.read && !!d.repl_read; });
+      var condConfirmedCleared = false;
+      if (resolved.missing && !condStale) {
+        var tl = Array.isArray(doc.timeline) ? doc.timeline : [];
+        var pidC = it.id != null ? String(it.id) : "";
+        for (var ti = 0; ti < tl.length; ti++) {
+          if (tl[ti] && tl[ti].end != null && pidC && String(tl[ti].id || "") === pidC) {
+            condConfirmedCleared = true;
+            break;
+          }
+        }
+      }
       var condSevTxt = it.last_known || condStale ? "LAST KNOWN (stale feed)"
-        : resolved.missing ? "CLEARED (no longer active)"
+        : resolved.missing ? (
+            condConfirmedCleared ? "CLEARED (no longer active)"
+            : (condsCut || (it.domain !== "ad" && !!doc.cut)) ? "NOT CURRENT (response limit)"
+            : (it.domain === "ad" && !adReadComplete) ? "NOT CURRENT (incomplete read)"
+            : "CLEARED (no longer active)"
+          )
         : sevWord(it.sev);
       addKV("Severity", condSevTxt);
       addKV("Bucket", bucketTitle(it.bucket));
@@ -1206,7 +1227,11 @@
       var okPairs = adPairs.filter(function (p) { return p.status === "ok"; }).length;
       var totalPairs = adPairs.length || ad.total_pairs || 0;
       var limH = (doc.limits && doc.limits.ad_repl_hours) || [6, 24];
-      var maxLag = ad.max_lag_min;
+      var maxLagFailing = !!ad.max_lag_failing || adPairs.some(function (p) {
+        return (p.lag_min == null && Number(p.failures || 0) > 0)
+          || (p.partitions || []).some(function (pt) { return pt.lag_min == null && Number(pt.failures || 0) > 0; });
+      });
+      var maxLag = maxLagFailing ? null : ad.max_lag_min;
       var condKpi = (doc.kpis || []).filter(function (k) { return k.id === "conds"; })[0] || {};
       var adKpi = (doc.kpis || []).filter(function (k) { return k.id === "ad"; })[0] || {};
       var lagSpark = (doc.trends || []).map(function (t) { return t.ad_lag_min; }).filter(function (v) { return typeof v === "number" && isFinite(v); });
@@ -1218,7 +1243,8 @@
         : "ok";
       var dcSt = adStale ? "stale" : (!adDcs.length || readDcs < adDcs.length) ? "stale" : "ok";
       var adIncomplete = !ad.read || unkDcs > 0 || !adDcs.length;
-      var rawLagSt = (maxLag === null || maxLag === undefined) ? "stale"
+      var rawLagSt = maxLagFailing ? "down"
+        : (maxLag === null || maxLag === undefined) ? "stale"
         : maxLag >= limH[1] * 60 ? "down"
         : maxLag >= limH[0] * 60 ? "warn"
         : "up";
@@ -1250,7 +1276,7 @@
         },
         {
           id: "lag", label: "Max replication lag", state: lagSt,
-          value: adStale ? "Stale" : fmtAdLag(maxLag),
+          value: adStale ? "Stale" : maxLagFailing ? "never replicated / failing" : fmtAdLag(maxLag),
           sub: "Limits: warn " + limH[0] + "h · crit " + limH[1] + "h",
           spark: lagSpark
         }
