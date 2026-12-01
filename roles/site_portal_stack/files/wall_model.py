@@ -2316,6 +2316,12 @@ def classify_fleet_nodes(fleet, o, now):
         polled = r[15] if len(r) > 15 else None
         verdict = str(r[18] or "unk")
         until = r[19] if len(r) > 19 else None
+        since_exact = bool(r[7]) if len(r) > 7 else False
+        nmeta = (fleet.get("node_meta") or {}).get(nid) or {}
+        unmanaged_flag = bool(nmeta.get("unmanaged")) or (code == "m")
+        unmanage_from = nmeta.get("unmanage_from")
+        unmanage_until = nmeta.get("unmanage_until")
+        down_since_src = str(nmeta.get("down_since_src") or "")
 
         gidxs = [r[0]] + list(r[14] or () if len(r) > 14 else ())
         c_groups = [
@@ -2356,10 +2362,10 @@ def classify_fleet_nodes(fleet, o, now):
         sites = resolved["sites"]
         is_network = has_net_group or (not svc_meta_list and is_net_model)
 
-        managed = code not in ("m", "p")
-        raw_status = ("down" if code == "d" else "warn" if code == "w" else "unmgd" if code in ("m", "p")
+        managed = (not unmanaged_flag) and code not in ("m", "p")
+        raw_status = ("down" if code == "d" else "warn" if code == "w" else "unmgd" if (unmanaged_flag or code in ("m", "p"))
                       else "up" if code == "u" else "stale")
-        base_st = "unmgd" if code in ("m", "p") else (verdict if ("o" not in flags and verdict in ("down", "warn", "up")) else "stale")
+        base_st = "unmgd" if (unmanaged_flag or code in ("m", "p")) else (verdict if ("o" not in flags and verdict in ("down", "warn", "up")) else "stale")
         # Truncated/expired group membership suppresses green ('up') via incomplete rollups,
         # while a fresh confirmed down/warn node poll still wins until its own / node-feed deadline.
         node_until = None if (mem_stale and base_st == "up") else until
@@ -2376,7 +2382,12 @@ def classify_fleet_nodes(fleet, o, now):
             "status": status,
             "raw_status": raw_status,
             "managed": managed,
+            "unmanaged": bool(unmanaged_flag or code == "m"),
+            "unmanage_from": unmanage_from,
+            "unmanage_until": unmanage_until,
             "since": since or None,
+            "since_exact": since_exact,
+            "down_since_src": down_since_src,
             "mins_ago": mins_ago,
             "rt": rt,
             "loss": loss,
@@ -2461,7 +2472,12 @@ def build_services_board(fleet, opts, now, enclave="", title="", zone="UTC"):
             "status": n["status"],
             "raw_status": n["raw_status"],
             "managed": n["managed"],
+            "unmanaged": bool(n.get("unmanaged")),
+            "unmanage_from": n.get("unmanage_from"),
+            "unmanage_until": n.get("unmanage_until"),
             "since": n["since"],
+            "since_exact": bool(n.get("since_exact")),
+            "down_since_src": n.get("down_since_src") or "",
             "mins_ago": n["mins_ago"],
             "rt": n["rt"],
             "loss": n["loss"],
@@ -2710,7 +2726,11 @@ def build_lights_grid(result, fleet, health, o, now):
                         "ip": w["ip"],
                         "status": w["status"],
                         "raw_status": w["raw_status"],
+                        "unmanaged": bool(w.get("unmanaged")),
+                        "unmanage_from": w.get("unmanage_from"),
+                        "unmanage_until": w.get("unmanage_until"),
                         "since": w["since"],
+                        "since_exact": bool(w.get("since_exact")),
                         "mins_ago": w["mins_ago"],
                         "why": w["why"],
                     },
@@ -2723,10 +2743,14 @@ def build_lights_grid(result, fleet, health, o, now):
                             "status": x["status"],
                             "raw_status": x["raw_status"],
                             "managed": x["managed"],
+                            "unmanaged": bool(x.get("unmanaged")),
+                            "unmanage_from": x.get("unmanage_from"),
+                            "unmanage_until": x.get("unmanage_until"),
                             "is_vm": bool(x.get("is_vm")),
                             "is_infra": bool(x.get("is_infra")),
                             "source_tag": next((m.get("source_tag") or "" for m in (x.get("service_meta") or ()) if m.get("name") == s["name"]), ""),
                             "since": x["since"],
+                            "since_exact": bool(x.get("since_exact")),
                             "mins_ago": x["mins_ago"],
                             "why": x["why"],
                             "valid_until": x.get("until"),
@@ -2802,8 +2826,12 @@ def build_lights_grid(result, fleet, health, o, now):
                         "site": sc,
                         "status": x["status"],
                         "raw_status": x["raw_status"],
+                        "unmanaged": bool(x.get("unmanaged")),
+                        "unmanage_from": x.get("unmanage_from"),
+                        "unmanage_until": x.get("unmanage_until"),
                         "mins_ago": x["mins_ago"],
                         "since": x["since"],
+                        "since_exact": bool(x.get("since_exact")),
                         "why": x["why"],
                         "valid_until": x.get("until"),
                     })
@@ -2841,6 +2869,11 @@ def build_lights_grid(result, fleet, health, o, now):
                     "name": x["name"],
                     "ip": x["ip"],
                     "status": x["status"],
+                    "unmanaged": bool(x.get("unmanaged")),
+                    "unmanage_from": x.get("unmanage_from"),
+                    "unmanage_until": x.get("unmanage_until"),
+                    "since": x["since"],
+                    "since_exact": bool(x.get("since_exact")),
                     "why": x["why"],
                     "mins_ago": x["mins_ago"],
                     "valid_until": x.get("until"),
@@ -2851,6 +2884,11 @@ def build_lights_grid(result, fleet, health, o, now):
                 "name": net_w["name"],
                 "ip": net_w["ip"],
                 "status": net_w["status"],
+                "unmanaged": bool(net_w.get("unmanaged")),
+                "unmanage_from": net_w.get("unmanage_from"),
+                "unmanage_until": net_w.get("unmanage_until"),
+                "since": net_w["since"],
+                "since_exact": bool(net_w.get("since_exact")),
                 "why": net_w["why"],
                 "mins_ago": net_w["mins_ago"],
             } if net_w else None,

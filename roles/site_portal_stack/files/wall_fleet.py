@@ -46,7 +46,12 @@ DEFAULTS = {"seconds": 60, "group_by": "groups", "groups": [], "vm_match": ["*VM
             "service_from": "group:svc_*", "site_from": "group:loc_*"}
 NODE_COLS = ["N.NodeID", "N.Caption", "N.DNS", "N.IPAddress", "N.Status", "N.StatusDescription", "N.Vendor", "N.MachineType",
              "N.ResponseTime", "N.PercentLoss", "N.UnManaged"]
-OPTIONAL = [("N.LastSync", "LastSync", "the last poll time (LastSync)")]
+OPTIONAL = [
+    ("N.LastSync", "LastSync", "the last poll time (LastSync)"),
+    ("N.UnManageFrom", "UnManageFrom", "the unmanage start time (UnManageFrom)"),
+    ("N.UnManageUntil", "UnManageUntil", "the unmanage end time (UnManageUntil)"),
+    ("N.LastSystemUpTimePollUtc", "LastSystemUpTimePollUtc", "the last system uptime poll (LastSystemUpTimePollUtc)"),
+]
 MAX_TEXT = 80
 # one row per node in the answer (/api/wall/fleet "nodes"; static/wall-fleet.js reads them by these places)
 ROW = ["group", "name", "ip", "code", "response_ms", "loss_pct", "since", "since_exact", "why", "vcenter_vm", "host", "vcenter", "flags",
@@ -141,6 +146,14 @@ def epoch(v):
         z = z[1:].replace(":", "")
         sec -= sign * (int(z[:2]) * 3600 + int(z[2:]) * 60)
     return float(sec)
+
+
+def _valid_sw_ts(v):
+    """Parse a SWIS UTC timestamp -> int epoch seconds, or None for missing / SolarWinds sentinel dates (<1971 or >=9999)."""
+    sec = epoch(v)
+    if sec is None or sec < 31536000 or sec >= 253370764800:
+        return None
+    return round(sec)
 
 # ---- the reads ------------------------------------------------------------------------------------------------------------
 def _cap_rows(rows, cap):
@@ -722,12 +735,16 @@ def model(snap, view, o, now, since=None, late=LATE_S):
             if site_val and not by_id[nid].get("site_cp"):
                 by_id[nid]["site_cp"] = site_val
             continue
+        um_from = _valid_sw_ts(r.get("UnManageFrom")) if unmanaged else None
+        um_until = _valid_sw_ts(r.get("UnManageUntil")) if unmanaged else None
+        last_up_poll = _valid_sw_ts(r.get("LastSystemUpTimePollUtc"))
         by_id[nid] = {"id": nid, "name": _txt(r.get("Caption") or r.get("DNS"), None),
                       "at": _num(r.get("_read_at", at)), "dns": _txt(r.get("DNS"), None), "ip": _txt(r.get("IPAddress"), None), "c": UNKNOWN if r.get("_duplicate") else c, "rt": rt, "loss": loss,
                       "desc": desc[:MAX_TEXT], "vendor": _txt(r.get("Vendor"), 60), "model": _txt(r.get("MachineType"), 60),
                       "os": _txt(r.get("OS") or r.get("OperatingSystem"), 60),
                       "polled": epoch(r.get("LastSync")) if lastsync else None, "cp": {_txt(r.get("cp_group"), None)} if prop else set(),
-                      "svc_cp": svc_val, "site_cp": site_val}
+                      "svc_cp": svc_val, "site_cp": site_val,
+                      "unmanaged": unmanaged, "um_from": um_from, "um_until": um_until, "last_up_poll": last_up_poll}
         by_id[nid]["cp"].update(r.get("_claimed_groups", ()))
     nodes = list(by_id.values())
     if odd:
@@ -955,11 +972,38 @@ def model(snap, view, o, now, since=None, late=LATE_S):
     out["cmp"]["vc_only"] = vc_count if sw_whole else None        # None: SolarWinds not whole and current - not counted
     built.extend(vco)
     # ---- since: when each left its last code (the tracker, each source by its own read's time), only for what is not up
+    # Fallback for DOWN when tracker has no exact transition: Orion.Nodes.LastSystemUpTimePollUtc (single-query SWIS column).
     sn = (since.update(codes, at, whole=sw_whole, gaps={"sw": sw_stale}) if since is not None and at else {})
+    node_meta = {}
     for row in built:
-        s = sn.get("sw:" + row[13])
-        if s and row[3] in (DOWN, WARN, UNKNOWN, UNMANAGED):
+        nid = row[13]
+        node_rec = by_id.get(nid)
+        s = sn.get("sw:" + nid)
+        src_lbl = ""
+        if row[3] == DOWN:
+            lup = node_rec.get("last_up_poll") if node_rec else None
+            if s and s[1]:
+                row[6], row[7], src_lbl = round(s[0]), 1, "tracker"
+            elif lup is not None and lup <= now and (not s or lup <= s[0]):
+                row[6], row[7], src_lbl = lup, 1, "LastSystemUpTimePollUtc"
+            elif s:
+                row[6], row[7], src_lbl = round(s[0]), 0, "tracker_first_seen"
+        elif s and row[3] in (WARN, UNKNOWN, UNMANAGED):
             row[6], row[7] = round(s[0]), 1 if s[1] else 0
+        if node_rec and (node_rec.get("unmanaged") or src_lbl):
+            m_entry = {}
+            if node_rec.get("unmanaged"):
+                m_entry["unmanaged"] = 1
+                if node_rec.get("um_from") is not None:
+                    m_entry["unmanage_from"] = node_rec["um_from"]
+                if node_rec.get("um_until") is not None:
+                    m_entry["unmanage_until"] = node_rec["um_until"]
+            if src_lbl:
+                m_entry["down_since_src"] = src_lbl
+            if m_entry:
+                node_meta[nid] = m_entry
+    if node_meta:
+        out["node_meta"] = node_meta
     built.sort(key=lambda r: (r[0], r[1].casefold()))
     out["groups"], out["nodes"] = groups, built
     cnt = dict((k, 0) for k in (UP, WARN, DOWN, OFF, UNMANAGED, UNKNOWN))
@@ -1089,9 +1133,12 @@ def conds(fm, now):
                 continue
             names = ", ".join(r[1] for r in bad[:3]) + (" +%d more" % (len(bad) - 3) if len(bad) > 3 else "")
             starts = [r[6] for r in bad if r[6]]
+            node_details = [{"name": r[1], "ip": r[2], "status": "down" if state == "down" else "warn",
+                             "since": r[6] or None, "exact": bool(r[7])} for r in bad[:10]]
             cs.append({"id": cid, "kind": kind, "sev": sev, "t": "%s: %d node%s %s - %s" % (g[0], len(bad), "" if len(bad) == 1 else "s", word, names),
                        "obj": " · ".join("%s %s%s" % (r[1], r[2] or "no IP", (" - " + r[8]) if r[8] else "") for r in bad[:2]) + (" · SolarWinds group" if g[1] == "g" else ""),
-                       "feed": "sw:fleet", "group": g[0], "n": len(bad), "start": min(starts) if starts else None})
+                       "feed": "sw:fleet", "group": g[0], "n": len(bad), "start": min(starts) if starts else None,
+                       "nodes": node_details})
     return cs, ok
 
 

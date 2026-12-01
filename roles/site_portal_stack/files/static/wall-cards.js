@@ -295,8 +295,12 @@
     var hosts = (raw.hosts || []).map(function (h0) {
       var hFresh = unreach ? "stale" : liveFeedFresh(W, h0.feed, now);
       var hStale = !!(h0.stale || hFresh === "stale");
-      var sinceTxt = h0.since != null ? fmtHm(h0.since, tz) : "";
-      var downFor = h0.since != null ? fmtDur(Math.max(0, now - h0.since)) : "not read";
+      var sh = typeof window !== "undefined" ? window.SAWallShare : null;
+      var downtime = (sh && typeof sh.nodeDowntime === "function")
+        ? sh.nodeDowntime({status: "down", since: h0.since, exact: h0.since != null}, now)
+        : "";
+      var sinceTxt = h0.since != null ? (sh && sh.fmtBerlinTime ? sh.fmtBerlinTime(h0.since) : fmtHm(h0.since, tz)) : "";
+      var downFor = h0.since != null ? (sh && sh.fmtCompactDur ? sh.fmtCompactDur(Math.max(0, now - h0.since)) : fmtDur(Math.max(0, now - h0.since))) : "not read";
       var vms = (h0.vms || []).map(function (v0) {
         var sev = v0.sev || "stale";
         var pSev = v0.power_sev || sev;
@@ -321,7 +325,7 @@
       };
       return {
         name: h0.name || "", vc: h0.vc || "", cluster: h0.cluster || "", ip: h0.ip || "",
-        conn: h0.conn || "", since: h0.since, sinceTxt: sinceTxt, downFor: downFor,
+        conn: h0.conn || "", since: h0.since, sinceTxt: sinceTxt, downFor: downFor, downtime: downtime,
         feed: h0.feed || "", stale: hStale, maint_unknown: !!h0.maint_unknown,
         note: h0.note || "Unexpected outage (not in maintenance, not a planned reboot)",
         sev: hStale ? "stale" : (hc.not_restarted || hc.not_read || hc.total === 0 ? "crit" : "warn"),
@@ -398,8 +402,8 @@
       var meta = [host.ip, host.cluster].filter(Boolean).join(" \u00b7 ");
       var hc = host.counts;
       var tag = host.stale ? "[HOST DOWN - NOT CURRENT] " : "[HOST DOWN] ";
-      lines.push(tag + host.name + (meta ? " (" + meta + ")" : "") + " \u2014 down " + host.downFor +
-        (host.sinceTxt ? " since " + host.sinceTxt : "") + " \u00b7 " + hc.total + " VM" + (hc.total === 1 ? "" : "s") +
+      var downPart = host.downtime || ("down " + host.downFor + (host.sinceTxt ? " since " + host.sinceTxt : ""));
+      lines.push(tag + host.name + (meta ? " (" + meta + ")" : "") + " \u2014 " + downPart + " \u00b7 " + hc.total + " VM" + (hc.total === 1 ? "" : "s") +
         " affected (" + hc.not_restarted + " not restarted, " + hc.restarted + " HA restarted" +
         (hc.not_read ? ", " + hc.not_read + " not read" : "") + ")");
       lines.push("VM | Service | Powered state | HA restarted elsewhere?");
@@ -451,7 +455,9 @@
       out.push('<div style="margin:8px 0 3px;padding:6px 8px;border-left:3px solid ' + bCol + ';background:#f8fafc;font-size:12px">');
       out.push('<span style="color:' + bCol + ';font-weight:700">' + (host.stale ? "[HOST DOWN - NOT CURRENT]" : "[HOST DOWN]") + "</span> ");
       out.push("<b>" + esc(host.name) + "</b>" + (meta ? " &middot; " + esc(meta) : ""));
-      out.push(" &middot; down <span style=\"color:" + bCol + ";font-weight:700\">" + esc(host.downFor) + "</span>" + (host.sinceTxt ? " (since " + esc(host.sinceTxt) + ")" : ""));
+      out.push(" &middot; " + (host.downtime
+        ? '<span style="color:' + bCol + ';font-weight:700">' + esc(host.downtime) + "</span>"
+        : ('down <span style="color:' + bCol + ';font-weight:700">' + esc(host.downFor) + "</span>" + (host.sinceTxt ? " (since " + esc(host.sinceTxt) + ")" : ""))));
       out.push(" &middot; " + hc.total + " VMs: <b>" + hc.not_restarted + " not restarted</b>, " + hc.restarted + " HA restarted" + (hc.not_read ? ", " + hc.not_read + " not read" : "") + "</div>");
       out.push('<table style="border-collapse:collapse;width:100%;font-size:12px;margin-bottom:8px"><thead><tr style="border-bottom:1px solid #cbd5e1;text-align:left">');
       out.push('<th style="padding:4px 6px">VM</th><th style="padding:4px 6px">Service</th><th style="padding:4px 6px">Powered state</th><th style="padding:4px 6px">HA restarted elsewhere?</th></tr></thead><tbody>');

@@ -1057,10 +1057,14 @@
           return {sev: condStale(c) ? "unknown" : (c.sev === "crit" ? "critical" : "warning"), sevLabel: wordWd(condStale(c) ? "stale" : c.sev),
             title: c.t, evidence: "", whatToDo: "Check vSphere Client of " + x.vc + " > host " + x.n + " > Summary / Monitor"};
         });
-        if (!fs.length && sev !== "ok") fs.push({sev: sev, sevLabel: wordWd(st), title: "Host " + wordWd(st) + " (CPU " + pct(x.cpu) + "%, Mem " + pct(x.mem) + "%)",
+        var sh = typeof window !== "undefined" ? window.SAWallShare : null;
+        var hostDt = (st === "crit" && sh && typeof sh.nodeDowntime === "function")
+          ? sh.nodeDowntime({status: "down", since: x.since || (fs[0] && fs[0].since) || null, exact: !!(x.since || (fs[0] && fs[0].since))}, NOW())
+          : "";
+        if (!fs.length && sev !== "ok") fs.push({sev: sev, sevLabel: wordWd(st), title: "Host " + wordWd(st) + (hostDt ? " — " + hostDt : "") + " (CPU " + pct(x.cpu) + "%, Mem " + pct(x.mem) + "%)",
           evidence: "", whatToDo: "Check vSphere Client of " + x.vc + " > host " + x.n});
-        return {host: x.n, ip: "", sev: sev, statusLabel: wordWd(st), worst: fs[0] ? fs[0].title : ("CPU " + pct(x.cpu) + "%, Mem " + pct(x.mem) + "%"),
-          summary: "CPU " + pct(x.cpu) + "%, Mem " + pct(x.mem) + "%, " + x.nvms + " VMs", findings: fs, totalFindings: fs.length, cappedCount: 0};
+        return {host: x.n, ip: "", sev: sev, statusLabel: wordWd(st), downtime: hostDt, worst: fs[0] ? fs[0].title : ("CPU " + pct(x.cpu) + "%, Mem " + pct(x.mem) + "%"),
+          summary: (hostDt ? hostDt + " · " : "") + "CPU " + pct(x.cpu) + "%, Mem " + pct(x.mem) + "%, " + x.nvms + " VMs", findings: fs, totalFindings: fs.length, cappedCount: 0};
       };
       var hostCtx = {site: (W && W.enclave) || "", report: "ESXi hosts · " + cl.n, dateTime: hms(NOW()) + " " + zoneName(), url: typeof location !== "undefined" ? location.href : ""};
       var hostSel = Object.create(null), hostRows = [], lastHostRow = null;
@@ -1654,8 +1658,13 @@
     var f = feed(condFeed(c)), stale = !cleared && condStale(c);
     // a last-known or cleared condition: its own last observation, never the feed's newer read that did not see it
     var seen = (c.last_known || cleared) && c.seen ? c.seen : null;
+    var sh = typeof window !== "undefined" ? window.SAWallShare : null;
+    var singleDt = (!cleared && c.kind === "host" && sh && typeof sh.nodeDowntime === "function")
+      ? sh.nodeDowntime({status: "down", since: c.start || null, exact: !!c.start}, NOW())
+      : "";
     return {sev: cleared ? "cleared" : stale ? "stale" : c.sev, area: aShort(c.area), title: c.t, obj: c.obj || "", since: c.start ? when(c.start) : "",
             until: cleared ? when(c.end) : "", age: c.start ? dur((cleared ? c.end : NOW()) - c.start) : "",
+            now: NOW(), nodes: Array.isArray(c.nodes) ? c.nodes : null, nodeDowntime: singleDt,
             lastSeen: c.last_known && seen ? when(seen) + " (" + ago(ageS(seen)) + ")" : "", strict: c.kind === "sm",
             site: [W.title, W.enclave, c.site].filter(Boolean).join(" · "),
             v: c.v != null ? c.v : c.kind === "sm" && c.lag_h != null ? c.lag_h : null, unit: c.kind === "sm" ? " h" : "%",
@@ -1781,21 +1790,41 @@
       if (wf) return wf.memberStatus(n, NOW(), {boardStale: boardStale, incomplete: memInc, feedValidUntil: fvu, anchor: ANCHOR});
       return (n && n.status === "unmgd") ? "unmgd" : "stale";
     };
+    var nodeDtOf = function (n, nst) {
+      var sh = typeof window !== "undefined" ? window.SAWallShare : null;
+      if (!sh || typeof sh.nodeDowntime !== "function" || !n) return "";
+      var isUnmgd = nst === "unmgd" || n.unmanaged === true;
+      var isDown = !isUnmgd && (nst === "down" || (nst === "stale" && n.raw_status === "down"));
+      if (!isDown && !isUnmgd) return "";
+      return sh.nodeDowntime({
+        status: isUnmgd ? "unmgd" : "down",
+        unmanaged: isUnmgd,
+        since: n.since,
+        since_exact: n.since_exact,
+        unmanage_from: n.unmanage_from,
+        unmanage_until: n.unmanage_until
+      }, NOW());
+    };
     shareBtn.addEventListener("click", function () {
       var plainLines = [titleTxt + " (" + subTxt + ")"];
       nodes.forEach(function (n) {
         var nst = nodeEff(n);
-        plainLines.push("- " + String(nst || "").toUpperCase() + " · " + n.name + (n.ip ? " · " + n.ip : "") + (n.why ? " · " + n.why : ""));
+        var dt = nodeDtOf(n, nst);
+        plainLines.push("- " + String(nst || "").toUpperCase() + " · " + n.name + (n.ip ? " · " + n.ip : "") + (dt ? " · " + dt : "") + (n.why && n.why !== dt ? " · " + n.why : ""));
       });
       if (cell.more) plainLines.push("... and " + cell.more + " more");
       var escH = function (v) { return String(v == null ? "" : v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); };
       var htmlRows = nodes.slice(0, 40).map(function (n) {
         var nst = nodeEff(n);
-        return "<tr><td><b>" + escH(String(nst || "").toUpperCase()) + "</b></td><td>" + escH(n.name) + "</td><td>" + escH(n.ip || "") + "</td><td>" + escH(n.why || "") + "</td></tr>";
+        var dt = nodeDtOf(n, nst);
+        var det = dt ? (n.why && n.why !== dt ? dt + " · " + n.why : dt) : (n.why || "");
+        return "<tr><td><b>" + escH(String(nst || "").toUpperCase()) + "</b></td><td>" + escH(n.name) + "</td><td>" + escH(n.ip || "") + "</td><td>" + escH(det) + "</td></tr>";
       }).join("");
       var html = "<p><strong>" + escH(titleTxt) + "</strong> — " + escH(subTxt) + "</p><table><tbody>" + htmlRows + "</tbody></table>";
       var cv = drawMatrixCellCanvas(titleTxt, subTxt, nodes.map(function (n) {
-        return {name: n.name, ip: n.ip, status: nodeEff(n), why: n.why};
+        var nst = nodeEff(n);
+        var dt = nodeDtOf(n, nst);
+        return {name: n.name, ip: n.ip, status: nst, why: dt || n.why};
       }), cst);
       if (cp && typeof cp.shareToTeams === "function") {
         cp.shareToTeams({
@@ -1817,7 +1846,8 @@
       var nst = nodeEff(n);
       var nLastDown = nst === "stale" && wf && wf.normStatus(n && n.status) === "down";
       var nstLbl = nLastDown ? "STALE (LAST DOWN)" : nst.toUpperCase();
-      var ageTxt = n.mins_ago != null ? (n.mins_ago < 60 ? Math.round(n.mins_ago) + "m ago" : Math.floor(n.mins_ago / 60) + "h ago") : "";
+      var dt = nodeDtOf(n, nst);
+      var ageTxt = dt || (n.mins_ago != null ? (n.mins_ago < 60 ? Math.round(n.mins_ago) + "m ago" : Math.floor(n.mins_ago / 60) + "h ago") : "");
       return h("div", "lmx-ml-row", [
         h("span", "lmx-dot st-" + nst),
         h("span", "lmx-ml-name", [n.name]),
@@ -2086,6 +2116,21 @@
     var cp = window.SAPortalCopy;
     var fbBar = cp && cp.createFeedbackBar ? cp.createFeedbackBar() : h("div", "copy-fb");
     var shareBtn = h("button", "shareon share-teams lmx-nu-share", ["Share down to Teams"], {type: "button", id: "shareNotUpBtn"});
+    var nuDtOf = function (n, eff) {
+      var sh = typeof window !== "undefined" ? window.SAWallShare : null;
+      if (!sh || typeof sh.nodeDowntime !== "function" || !n) return "";
+      var isUnmgd = eff === "unmgd" || n.unmanaged === true;
+      var isDown = !isUnmgd && (eff === "down" || (eff === "stale" && n.raw_status === "down"));
+      if (!isDown && !isUnmgd) return "";
+      return sh.nodeDowntime({
+        status: isUnmgd ? "unmgd" : "down",
+        unmanaged: isUnmgd,
+        since: n.since,
+        since_exact: n.since_exact,
+        unmanage_from: n.unmanage_from,
+        unmanage_until: n.unmanage_until
+      }, NOW());
+    };
     shareBtn.addEventListener("click", function () {
       var list = items.length ? items : allNotUp;
       var titleTxt = "Lights: Not up — worst first (" + list.length + ")";
@@ -2093,16 +2138,21 @@
       var plain = [titleTxt + " · " + subTxt];
       list.slice(0, 60).forEach(function (n) {
         var eff = nuEff(n);
-        plain.push("- " + eff.toUpperCase() + " | P" + (n.pri || "?") + " | " + n.name + (n.ip ? " (" + n.ip + ")" : "") + " | " + n.svcName + " @ " + n.site + " | " + fmtMinsShort(n.mins_ago) + (n.why ? " | " + n.why : ""));
+        var dt = nuDtOf(n, eff);
+        plain.push("- " + eff.toUpperCase() + " | P" + (n.pri || "?") + " | " + n.name + (n.ip ? " (" + n.ip + ")" : "") + " | " + n.svcName + " @ " + n.site + " | " + (dt || fmtMinsShort(n.mins_ago)) + (n.why && n.why !== dt ? " | " + n.why : ""));
       });
       var escH = function (v) { return String(v == null ? "" : v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); };
       var html = "<p><strong>" + escH(titleTxt) + "</strong> — " + escH(subTxt) + "</p><table><tbody>" +
         list.slice(0, 40).map(function (n) {
           var eff = nuEff(n);
-          return "<tr><td><b>" + escH(eff.toUpperCase()) + "</b></td><td>" + escH(n.name) + "</td><td>" + escH(n.svcName) + " @ " + escH(n.site) + "</td><td>" + escH(n.why || "") + "</td></tr>";
+          var dt = nuDtOf(n, eff);
+          var det = dt ? (n.why && n.why !== dt ? dt + " · " + n.why : dt) : (n.why || "");
+          return "<tr><td><b>" + escH(eff.toUpperCase()) + "</b></td><td>" + escH(n.name) + "</td><td>" + escH(n.svcName) + " @ " + escH(n.site) + "</td><td>" + escH(det) + "</td></tr>";
         }).join("") + "</tbody></table>";
       var cv = drawMatrixCellCanvas(titleTxt, subTxt, list.map(function (n) {
-        return {name: n.name, ip: n.ip, status: nuEff(n), why: n.svcName + " @ " + n.site + (n.why ? " · " + n.why : "")};
+        var eff = nuEff(n);
+        var dt = nuDtOf(n, eff);
+        return {name: n.name, ip: n.ip, status: eff, why: n.svcName + " @ " + n.site + (dt ? " · " + dt : (n.why ? " · " + n.why : ""))};
       }), boardStale ? "stale" : (dCnt ? "down" : wCnt ? "warn" : "stale"));
       if (cp && typeof cp.shareToTeams === "function") {
         cp.shareToTeams({
@@ -2141,7 +2191,7 @@
         h("span", "lmx-nu-svc", [item.svcName]),
         h("span", "lmx-nu-site", [item.site]),
         h("span", "lmx-nu-age", [fmtMinsShort(item.mins_ago)]),
-        h("span", "lmx-nu-why", [item.why || "—"]),
+        h("span", "lmx-nu-why", [nuDtOf(item, eff) || item.why || "—"]),
         h("span", "lmx-nu-go", ["Inspect ›"])
       ], {type: "button", "data-nu-cell": item.svcId + ":" + item.site});
       row.addEventListener("click", function () {

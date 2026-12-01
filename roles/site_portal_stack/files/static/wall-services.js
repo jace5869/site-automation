@@ -210,7 +210,28 @@
     return evalNodes(nodes, boardStale).counts;
   }
 
-  function buildSharePlain(title, subtitle, nodes, boardStale) {
+  function nodeDowntimeTxt(n, boardStale, nowOverride) {
+    if (!n) return "";
+    var est = nodeEffStatus(n, boardStale);
+    var isUnmgd = est === "unmgd" || n.unmanaged === true;
+    var isDown = !isUnmgd && (est === "down" || (est === "stale" && n.raw_status === "down"));
+    if (!isDown && !isUnmgd) return "";
+    var sh = typeof window !== "undefined" ? window.SAWallShare : null;
+    if (sh && typeof sh.nodeDowntime === "function") {
+      var nowVal = nowOverride != null ? nowOverride : (ST.data && ST.data.now != null ? ST.data.now : Date.now());
+      return sh.nodeDowntime({
+        status: isUnmgd ? "unmgd" : "down",
+        unmanaged: isUnmgd,
+        since: n.since,
+        since_exact: n.since_exact,
+        unmanage_from: n.unmanage_from,
+        unmanage_until: n.unmanage_until
+      }, nowVal);
+    }
+    return isDown ? "down (start time not known)" : "unmanaged (no end set)";
+  }
+
+  function buildSharePlain(title, subtitle, nodes, boardStale, nowOverride) {
     var c = summarizeNodes(nodes, boardStale);
     var head = title + " (" + c.total + " node" + (c.total === 1 ? "" : "s") +
       " — " + c.down + " down, " + c.warn + " warn, " + c.up + " up" +
@@ -223,14 +244,15 @@
     for (var i = 0; i < limit; i++) {
       var n = nodes[i];
       var est = nodeEffStatus(n, boardStale);
-      var dur = fmtDur(n.mins_ago);
+      var dt = nodeDowntimeTxt(n, boardStale, nowOverride);
+      var dur = dt ? "" : fmtDur(n.mins_ago);
       var parts = [
         est.toUpperCase(),
         n.name,
         n.site || "??",
         n.svcName || "",
         n.ip || "",
-        dur ? ("since " + dur) : "",
+        dt || (dur ? ("since " + dur) : ""),
         n.why || ""
       ].filter(Boolean);
       lines.push("- " + parts.join(" · "));
@@ -239,7 +261,7 @@
     return lines.join("\n");
   }
 
-  function buildShareHtml(title, subtitle, nodes, boardStale) {
+  function buildShareHtml(title, subtitle, nodes, boardStale, nowOverride) {
     var c = summarizeNodes(nodes, boardStale);
     var rows = [];
     var limit = Math.min(nodes.length, 45);
@@ -247,6 +269,8 @@
       var n = nodes[i];
       var est = nodeEffStatus(n, boardStale);
       var fg = est === "down" ? "#dc2626" : (est === "warn" ? "#b45309" : (est === "up" ? "#15803d" : "#475569"));
+      var dt = nodeDowntimeTxt(n, boardStale, nowOverride);
+      var detail = dt ? (n.why && n.why !== dt ? (dt + " · " + n.why) : dt) : (n.why || fmtDur(n.mins_ago) || "-");
       rows.push(
         "<tr>" +
         "<td style='padding:4px 8px;border-bottom:1px solid #e2e8f0;font-weight:700;color:" + fg + "'>" + htmlEsc(est.toUpperCase()) + "</td>" +
@@ -254,7 +278,7 @@
         "<td style='padding:4px 8px;border-bottom:1px solid #e2e8f0'>" + htmlEsc(n.site || "??") + "</td>" +
         "<td style='padding:4px 8px;border-bottom:1px solid #e2e8f0'>" + htmlEsc(n.svcName || "") + "</td>" +
         "<td style='padding:4px 8px;border-bottom:1px solid #e2e8f0'>" + htmlEsc(n.ip || "") + "</td>" +
-        "<td style='padding:4px 8px;border-bottom:1px solid #e2e8f0'>" + htmlEsc(n.why || fmtDur(n.mins_ago) || "-") + "</td>" +
+        "<td style='padding:4px 8px;border-bottom:1px solid #e2e8f0'>" + htmlEsc(detail) + "</td>" +
         "</tr>"
       );
     }
@@ -330,9 +354,10 @@
       ctx.fillText(String(n.svcName || "").slice(0, 18), 335, y + 16);
       ctx.fillText(String(n.ip || "").slice(0, 16), 475, y + 16);
 
-      var note = n.why || (fmtDur(n.mins_ago) ? ("since " + fmtDur(n.mins_ago)) : statusLabel(est, boardStale));
+      var dt = nodeDowntimeTxt(n, boardStale);
+      var note = dt || n.why || (fmtDur(n.mins_ago) ? ("since " + fmtDur(n.mins_ago)) : statusLabel(est, boardStale));
       ctx.fillStyle = est === "down" ? "#fca5a5" : (est === "warn" ? "#fde047" : "#cbd5e1");
-      ctx.fillText(String(note).slice(0, 22), 600, y + 16);
+      ctx.fillText(String(note).slice(0, 26), 590, y + 16);
     }
 
     if (nodes.length > shown) {
@@ -395,7 +420,8 @@
     if (!ST.tipEl || !node || !anchorEl) return;
     clear(ST.tipEl);
     var est = nodeEffStatus(node, boardStale);
-    var dur = fmtDur(node.mins_ago);
+    var dt = nodeDowntimeTxt(node, boardStale);
+    var dur = dt ? "" : fmtDur(node.mins_ago);
     ST.tipEl.appendChild(el("div", "svc-tip-hd", [
       el("span", "svc-tip-dot st-" + est),
       el("strong", "", node.name || ""),
@@ -405,7 +431,8 @@
       (node.svcName || "Service Unknown") + " · Site " + (node.site || "??") +
       (node.ip ? " · " + node.ip : "")
     ));
-    if (node.why) ST.tipEl.appendChild(el("div", "svc-tip-why", node.why));
+    if (dt) ST.tipEl.appendChild(el("div", "svc-tip-why", dt));
+    if (node.why && node.why !== dt) ST.tipEl.appendChild(el("div", "svc-tip-why", node.why));
     ST.tipEl.classList.add("on");
     var r = anchorEl.getBoundingClientRect();
     var tw = 270;
@@ -478,8 +505,9 @@
       renderBoard();
     });
 
+    var dt = nodeDowntimeTxt(node, boardStale);
     var kv = el("dl", "svc-kv", [
-      el("dt", "", "Status"), el("dd", "st-txt-" + est, statusLabel(est, boardStale).toUpperCase() + (fmtDur(node.mins_ago) ? " · since " + fmtDur(node.mins_ago) : "")),
+      el("dt", "", "Status"), el("dd", "st-txt-" + est, dt || (statusLabel(est, boardStale).toUpperCase() + (fmtDur(node.mins_ago) ? " · since " + fmtDur(node.mins_ago) : ""))),
       el("dt", "", "Service"), el("dd", "", node.svcName || "Service Unknown"),
       el("dt", "", "Site"), el("dd", "", node.site || "??"),
       el("dt", "", "IP"), el("dd", "", node.ip || "—"),
@@ -540,12 +568,13 @@
     for (var i = 0; i < nodes.length; i++) {
       var n = nodes[i];
       var est = nodeEffStatus(n, boardStale);
+      var dt = nodeDowntimeTxt(n, boardStale);
       list.appendChild(el("div", "svc-ml-row", [
         el("span", "svc-tip-dot st-" + est),
         el("span", "svc-ml-name", n.name),
         el("span", "svc-ml-site", n.site || "??"),
         el("span", "svc-ml-ip", n.ip || ""),
-        el("span", "svc-ml-why", n.why || statusLabel(est, boardStale))
+        el("span", "svc-ml-why", dt || n.why || statusLabel(est, boardStale))
       ]));
     }
 
@@ -1423,6 +1452,8 @@
     render: render,
     leave: leave,
     focus: function (svcId) { ST.focusService = String(svcId || ""); if (ST.root && !ST.destroyed) renderBoard(); },
-    _buildPictureCanvas: buildPictureCanvas
+    _buildPictureCanvas: buildPictureCanvas,
+    _buildSharePlain: buildSharePlain,
+    _buildShareHtml: buildShareHtml
   };
 })();

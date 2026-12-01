@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.148.4 — 2026-12-01
+- **ANCC "Share to Teams" downtime & unmanaged duration (`wall_fleet.py`, `wall_health.py`, `wall_model.py`, `wall-share.js`, `wall-services.js`, `wall-fleet.js`, `wall-health.js`, `wall-cards.js`, `site-map.js`, `wall-page.js`, `portal.js`):**
+  - Extended SolarWinds SWIS `Orion.Nodes` optional columns in `wall_fleet.py` and `wall_health.py` to read `N.UnManageFrom`, `N.UnManageUntil`, and `N.LastSystemUpTimePollUtc` (alongside `N.UnManaged`), propagating `since_exact`, `down_since_src`, `unmanaged`, `unmanage_from`, and `unmanage_until` through `wall_model.py` (`build_services_board`, `build_lights_matrix`) and `wall_health.py` (health conditions & Site map issues).
+  - Downtime start resolution uses the `Since` transition tracker when exact (`down_since_src="tracker"`), falls back to `Orion.Nodes.LastSystemUpTimePollUtc` when missing or first-seen (`down_since_src="LastSystemUpTimePollUtc"`), and never invents a timestamp when neither is known. SolarWinds sentinel dates (`<1971` or `>=9999`) are treated as unset.
+  - Added shared Berlin-time formatter (`SAWallShare.nodeDowntime`, `fmtCompactDur`, `fmtBerlinTime`) used by every Share to Teams path and wall node tile tooltip/drawer:
+    - `DOWN`: `down 3h 12m (since 01 Dec 05:10 CET)` or `down (start time not known)`.
+    - `UNMANAGED`: `unmanaged 2d 4h (since 29 Nov 09:00 CET, until 03 Dec 09:00 CET)`, `(since ..., no end set)`, or `(..., unmanage window ended <when>)` when `UnManageUntil` is past.
+    - Up/other nodes remain unchanged.
+  - Updated `tests/fixtures/field_148` with unmanaged nodes covering active windows, no-end-set, and ended windows plus down nodes with/without `LastSystemUpTimePollUtc`, and added unit and per-share-path tests in `tests/test_field_148.py`.
+- **To set up:** Re-run **Site portal - deploy** to deploy the updated collector and wall assets (no new variables required).
+
 ## 1.148.2 — 2026-12-01
 - **AD replication map & Site × Site drill-down (`/portal/ad`, ANCC AD wall view — `wall_health.py`, `ad_replication.py`, `site_portal.py`, `wall-health.js/css`, `ad-page.js/css`):**
   - Replaced the wide side-scrolling SRC × DST DC matrix with a full-width offline AD Site & Replication Map by 4-char site code (`site_code_of` / `order_sites`, coordinates from `portal_site_map_coords`) with replication corridors coloured by worst DC pair + lag pills, unplaced site chips, failing/late/unknown DC pairs pinned first, active AD conditions, and 4h lag trends.

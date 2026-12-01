@@ -1916,11 +1916,25 @@ function keyboard() {
     formatOneServer(server, ctx) {
       ctx = ctx || {};
       const sev = normSev(server.sev), stWord = (server.statusLabel || SEV_LABEL[sev] || sev).toUpperCase();
+      const sh = typeof window !== "undefined" ? window.SAWallShare : null;
+      const serverDt = String(server.downtime || "").trim() || (
+        sh && typeof sh.nodeDowntime === "function" && (server.unmanaged || server.unmanage_from != null || server.unmanage_until != null || (server.since != null && (sev === "critical" || stWord === "DOWN")))
+          ? sh.nodeDowntime({
+              status: server.unmanaged ? "unmgd" : (stWord === "DOWN" || sev === "critical" ? "down" : ""),
+              unmanaged: !!server.unmanaged,
+              since: server.since,
+              since_exact: server.since_exact !== undefined ? server.since_exact : server.exact,
+              unmanage_from: server.unmanage_from,
+              unmanage_until: server.unmanage_until
+            }, ctx.now)
+          : ""
+      );
       const titlePart = [ctx.site, ctx.report].filter(Boolean).join(" ");
       const headMeta = [titlePart, ctx.dateTime].filter(Boolean).join(" \u00b7 ");
       const hostBit = server.host + (server.ip ? " (" + server.ip + ")" : "");
-      const plain = ["[" + stWord + "] " + hostBit + (headMeta ? " \u00b7 " + headMeta : "")];
-      const html = ["<p><strong>[" + escHtml(stWord) + "] " + escHtml(server.host) + "</strong>" + (server.ip ? " (" + escHtml(server.ip) + ")" : "") + (headMeta ? " &middot; " + escHtml(headMeta) : "") + "</p>"];
+      const dtHead = serverDt && !(server.findings || []).some(f => String(f.title || f.summary || "").includes(serverDt)) ? " \u2014 " + serverDt : "";
+      const plain = ["[" + stWord + "] " + hostBit + dtHead + (headMeta ? " \u00b7 " + headMeta : "")];
+      const html = ["<p><strong>[" + escHtml(stWord) + "] " + escHtml(server.host) + "</strong>" + (server.ip ? " (" + escHtml(server.ip) + ")" : "") + (dtHead ? " &mdash; " + escHtml(serverDt) : "") + (headMeta ? " &middot; " + escHtml(headMeta) : "") + "</p>"];
       const findings = sortFindings(server.findings || []);
       if (findings.length) {
         const lis = [];
@@ -1978,8 +1992,22 @@ function keyboard() {
         const lis = [];
         for (const s of shown) {
           const w = serverWorstLine(s);
-          plain.push("\u2022 " + s.host + " - " + w.worst + w.suffix);
-          lis.push("<li><strong>" + escHtml(s.host) + "</strong> - " + escHtml(w.worst) + (w.suffix ? " " + escHtml(w.suffix) : "") + "</li>");
+          const sh = typeof window !== "undefined" ? window.SAWallShare : null;
+          const sDt = String(s.downtime || "").trim() || (
+            sh && typeof sh.nodeDowntime === "function" && (s.unmanaged || s.unmanage_from != null || s.unmanage_until != null || (s.since != null && (normSev(s.sev) === "critical" || String(s.statusLabel || "").toUpperCase() === "DOWN")))
+              ? sh.nodeDowntime({
+                  status: s.unmanaged ? "unmgd" : "down",
+                  unmanaged: !!s.unmanaged,
+                  since: s.since,
+                  since_exact: s.since_exact !== undefined ? s.since_exact : s.exact,
+                  unmanage_from: s.unmanage_from,
+                  unmanage_until: s.unmanage_until
+                }, ctx.now)
+              : ""
+          );
+          const worstTxt = (sDt && !String(w.worst || "").includes(sDt)) ? (w.worst ? w.worst + " (" + sDt + ")" : sDt) : w.worst;
+          plain.push("\u2022 " + s.host + " - " + worstTxt + w.suffix);
+          lis.push("<li><strong>" + escHtml(s.host) + "</strong> - " + escHtml(worstTxt) + (w.suffix ? " " + escHtml(w.suffix) : "") + "</li>");
         }
         if (cap && list.length > cap) {
           const extra = list.length - cap;

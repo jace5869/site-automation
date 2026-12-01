@@ -123,6 +123,11 @@
                host: hosts[r[10]] || "", vc: vcs[r[11]] ? String(vcs[r[11]][0]) : "", flags: String(r[12] || ""), key: String(r[13]), also: arr(r[14]),
                polled: typeof r[15] === "number" ? r[15] : null, said: String(r[16] || ""), model: models[r[17]] || "", vci: typeof r[11] === "number" ? r[11] : -1};
       n.verdict = r[18] || "unk"; n.until = r[19];
+      var nmeta = (a.node_meta && a.node_meta[n.key]) || null;
+      n.unmanaged = !!(nmeta && nmeta.unmanaged) || n.c === "m";
+      n.unmanage_from = (nmeta && typeof nmeta.unmanage_from === "number") ? nmeta.unmanage_from : null;
+      n.unmanage_until = (nmeta && typeof nmeta.unmanage_until === "number") ? nmeta.unmanage_until : null;
+      n.down_since_src = (nmeta && nmeta.down_since_src) ? String(nmeta.down_since_src) : "";
       n.vcAt = (vcs[n.vci] || [])[1];
       n.vconly = n.flags.indexOf("v") >= 0;
       n.vmExcluded = isVmExcluded(n, vmExRe);
@@ -325,8 +330,29 @@
     return serviceDisplay(raw, svcRule).label || raw;
   }
   function hm(ms) { return A.hm(ms); }
+  function nodeDowntimeTxt(n) {
+    var sh = typeof window !== "undefined" ? window.SAWallShare : null;
+    if (!sh || typeof sh.nodeDowntime !== "function" || !n) return "";
+    var s = shown(n);
+    var isUnmgd = !!(n.unmanaged || n.c === "m");
+    var isDown = !isUnmgd && (s === "down" || s === "lastdown");
+    if (!isDown && !isUnmgd) return "";
+    return sh.nodeDowntime({
+      status: isUnmgd ? "unmgd" : "down",
+      unmanaged: isUnmgd,
+      since: n.since || null,
+      exact: n.exact,
+      unmanage_from: n.unmanage_from,
+      unmanage_until: n.unmanage_until
+    }, NOW());
+  }
   function phrase(n) {
     var s = shown(n), d = n.since ? A.dur(NOW() - n.since) : "";
+    var dt = nodeDowntimeTxt(n);
+    if (dt) {
+      if (s === "lastdown") return dt + (n.vconly ? "" : " · " + pollText(n));
+      return dt;
+    }
     var since = n.since ? " (since " + hm(n.since) + (n.exact ? "" : " or earlier") + ")" : " (since not known yet)";
     if (s === "info") return "vCenter inventory only";
     if (s === "unk") return "unknown - no current data";
@@ -354,16 +380,32 @@
   }
   function share(n) {
     var s = shown(n);
-    var word = statusWord(n, s);
-    if (!n.vconly && (s === "lastdown" || s === "lastwarn")) word = (s === "lastdown" ? "DOWN" : "WARN") + " - last known, " + pollText(n);
-    var sinceLocal = n.since ? ((A && A.when ? A.when(n.since) : hm(n.since)) + (n.exact ? "" : " or earlier"))
-      : (s === "up" || s === "off" || s === "info" ? "\u2014" : "not known");
-    var durText = n.since ? (A.dur(Math.max(0, NOW() - n.since)) + (n.exact ? "" : "+")) : "\u2014";
+    var word = n.unmanaged ? "UNMANAGED" : statusWord(n, s);
+    if (!n.vconly && !n.unmanaged && (s === "lastdown" || s === "lastwarn")) word = (s === "lastdown" ? "DOWN" : "WARN") + " - last known, " + pollText(n);
+    var sh = typeof window !== "undefined" ? window.SAWallShare : null;
+    var dt = nodeDowntimeTxt(n);
+    var sinceLocal, durText;
+    if (dt && sh) {
+      if (n.unmanaged) {
+        var fm = sh.toEpochMs(n.unmanage_from);
+        var um = sh.toEpochMs(n.unmanage_until);
+        sinceLocal = fm ? sh.fmtBerlinTime(fm) : "not known";
+        durText = dt;
+      } else {
+        sinceLocal = (n.since && n.exact) ? sh.fmtBerlinTime(n.since) : "start time not known";
+        durText = (n.since && n.exact) ? sh.fmtCompactDur(Math.max(0, (NOW() - n.since) / 1000)) : "start time not known";
+      }
+    } else {
+      sinceLocal = n.since ? ((A && A.when ? A.when(n.since) : hm(n.since)) + (n.exact ? "" : " or earlier"))
+        : (s === "up" || s === "off" || s === "info" ? "\u2014" : "not known");
+      durText = n.since ? (A.dur(Math.max(0, NOW() - n.since)) + (n.exact ? "" : "+")) : "\u2014";
+    }
     var serverStr = (n.ip && n.host) ? (n.ip + " / " + n.host) : (n.ip || n.host || "no IP");
     return {st: word, sev: sevOf(s), name: n.name, svc: svcOf(n), ip: n.ip, host: n.host || "", server: serverStr,
             since: n.since || 0, exact: !!n.exact, downSince: sinceLocal, downFor: durText,
             downSec: n.since ? Math.max(0, Math.round((NOW() - n.since) / 1000)) : null,
-            phrase: phrase(n), loss: n.loss, vc: vmText(n),
+            unmanaged: !!n.unmanaged, unmanage_from: n.unmanage_from, unmanage_until: n.unmanage_until,
+            downtime: dt, phrase: phrase(n), loss: n.loss, vc: vmText(n),
             said: sevOf(s) === "stale" ? phrase(n) : n.why, up: s === "up" || s === "off"};
   }
   function ctx(L, kind) {
@@ -1562,12 +1604,12 @@
   }
   function cardDetails(n, s) {
     var g = F.groups[n.g] || {}, also = (n.also || []).map(function (i) { return (F.groups[i] || {}).name; }).filter(Boolean);
-    var fr = fresh(n), sr = srcOf(n);
+    var fr = fresh(n), sr = srcOf(n), dt = nodeDowntimeTxt(n);
     return [
       ["Service", (g.kind === "n" ? "no group (Workloads)" : g.name || "-") + (also.length ? " · also in " + also.join(", ") : "")],
       ["IP", n.ip || "none known", "mono"],
-      ["Status", statusWord(n, s).toLowerCase() + (n.why && (n.c !== "p" || s === "off") ? " · " + n.why : ""), sevOf(s)],
-      n.vconly ? null : ["Since", n.since ? hm(n.since) + (n.exact ? "" : " or earlier") + " (" + A.dur(NOW() - n.since) + (n.exact ? "" : "+") + ")" : n.c === "u" ? "-" : "not known yet (seen at the first read)"],
+      ["Status", (n.unmanaged ? "unmanaged" : statusWord(n, s).toLowerCase()) + (n.why && (n.c !== "p" || s === "off") ? " · " + n.why : ""), sevOf(s)],
+      n.vconly ? null : ["Since", dt || (n.since ? hm(n.since) + (n.exact ? "" : " or earlier") + " (" + A.dur(NOW() - n.since) + (n.exact ? "" : "+") + ")" : n.c === "u" ? "-" : "not known yet (seen at the first read)")],
       n.vconly ? null : ["Response / loss", (n.c === "d" ? "no reply" : n.rt != null ? n.rt + " ms" : "-") + " · " + (n.loss != null ? n.loss + "% loss" : "loss not read"), "mono"],
       n.vm ? ["vCenter says:", vmText(n)] : null,
       n.vconly ? null : ["SolarWinds says", (sevOf(s) !== "stale" && n.said || "-") + (n.model ? " · " + n.model : "") + (n.polled != null ? " · polled " + A.hms(n.polled * 1000) : "")],

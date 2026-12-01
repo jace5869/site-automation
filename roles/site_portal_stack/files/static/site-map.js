@@ -691,19 +691,43 @@
         rsvg.appendChild(sv("path", {d: d, fill: "none", stroke: "var(--accent)", "stroke-width": 2}));
         drw.appendChild(h("div", "", [h("b", "", ["WAN RTT trend (warn " + rlim[0] + " / crit " + rlim[1] + " ms)"]), rsvg]));
       }
+      var issueDowntime = function (iss) {
+        var sh = typeof window !== "undefined" ? window.SAWallShare : null;
+        if (!sh || typeof sh.nodeDowntime !== "function" || !iss) return "";
+        var st = String(iss.status || (iss.sev === "crit" ? "down" : iss.sev === "off" ? "unmgd" : "")).toLowerCase();
+        var isUnmgd = !!(iss.unmanaged === true || st === "unmgd" || st === "unmanaged");
+        var isDown = !isUnmgd && (st === "down" || iss.sev === "crit");
+        if (!isDown && !isUnmgd) return "";
+        return sh.nodeDowntime({
+          status: isUnmgd ? "unmgd" : "down",
+          unmanaged: isUnmgd,
+          since: iss.since,
+          since_exact: iss.since_exact,
+          unmanage_from: iss.unmanage_from,
+          unmanage_until: iss.unmanage_until
+        }, doc && doc.now);
+      };
+      var issueLines = [];
       if (it.issues && it.issues.length) {
         drw.appendChild(h("b", "", ["Active site issues (" + it.issues.length + ")"]));
         var ul = h("div", "sm-slist");
         it.issues.forEach(function (iss) {
+          var dt = issueDowntime(iss);
+          var detail = [iss.ip || "", dt, iss.why || ""].filter(Boolean).join(" · ");
           ul.appendChild(h("div", "sm-item " + iss.sev, [
-            h("div", "sm-item-t", [h("b", "", [iss.obj]), h("span", "sm-badge " + iss.sev, [iss.sev.toUpperCase()])]),
-            h("div", "sm-item-m", [(iss.ip ? iss.ip + " · " : "") + iss.why])
+            h("div", "sm-item-t", [h("b", "", [iss.obj]), h("span", "sm-badge " + iss.sev, [iss.unmanaged ? "UNMANAGED" : iss.sev.toUpperCase()])]),
+            h("div", "sm-item-m", [detail])
           ]));
+          if (dt) {
+            issueLines.push("- " + iss.obj + (iss.ip ? " (" + iss.ip + ")" : "") + ": " + dt);
+          }
         });
         drw.appendChild(ul);
       }
       teams = "[SITE " + statusWord(it.status, it.last_down) + "] " + it.name + " · " + it.up + "/" + it.nodes + " up (" + it.down + " down" + (it.last_down ? ", " + it.last_down + " last down" : "") + ")" +
-        (it.placed ? (" · " + it.lat.toFixed(3) + ", " + it.lon.toFixed(3)) : " · unplaced") + "\nSite map: " + location.href;
+        (it.placed ? (" · " + it.lat.toFixed(3) + ", " + it.lon.toFixed(3)) : " · unplaced") +
+        (issueLines.length ? ("\n" + issueLines.join("\n")) : "") +
+        "\nSite map: " + location.href;
     } else {
       addKV("Sites", it.a + " ↔ " + it.b);
       addKV("Reason", it.why || "Operational");
@@ -729,7 +753,10 @@
             host: it.name, ip: "", sev: it.status, statusLabel: statusWord(it.status),
             worst: it.up + "/" + it.nodes + " up (" + it.down + " down)",
             summary: it.up + "/" + it.nodes + " up (" + it.down + " down)" + (it.placed ? " · " + it.lat.toFixed(3) + ", " + it.lon.toFixed(3) : ""),
-            findings: (it.issues || []).map(function (iss) { return {sev: iss.sev, title: iss.obj, evidence: iss.why || "", whatToDo: "Inspect site on Site map"}; }),
+            findings: (it.issues || []).map(function (iss) {
+              var dt = issueDowntime(iss);
+              return {sev: iss.sev, title: iss.obj + (dt ? " — " + dt : ""), evidence: iss.why || "", whatToDo: "Inspect site on Site map"};
+            }),
             totalFindings: (it.issues || []).length, cappedCount: 0
           } : {
             host: it.a + " <-> " + it.b, ip: "", sev: it.status, statusLabel: statusWord(it.status),

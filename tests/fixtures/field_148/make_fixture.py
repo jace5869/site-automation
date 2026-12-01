@@ -377,18 +377,32 @@ def build_fixture():
             ])
             os_grp = rng.choice(["os_RHEL_8", "os_RHEL_9", "os_Windows_Server_2019", "os_Windows_Server_2022"])
 
+        unman_from = unman_until = last_up_poll = None
         if st == "up":
             st_code, st_desc, unman = 1, "Node status is Up.", False
             rt, loss = rng.randint(2, 42), 0
         elif st == "down":
             st_code, st_desc, unman = 2, "Node status is Down.", False
             rt, loss = -1, 100
+            if idx % 5 != 0:
+                down_age_s = 11520 if (idx % 3 == 0) else (900 + ((idx * 1733) % 85500))
+                last_up_poll = _iso(BASE_NOW - down_age_s)
         elif st == "warn":
             st_code, st_desc, unman = 3, "Node status is Warning.", False
             rt, loss = rng.randint(115, 255), rng.randint(10, 35)
         elif st == "unmanaged":
             st_code, st_desc, unman = 9, "Node is Unmanaged.", True
             rt, loss = -1, 0
+            um_case = idx % 3
+            if um_case == 0:
+                unman_from = _iso(BASE_NOW - (2 * 86400 + 4 * 3600))
+                unman_until = _iso(BASE_NOW + 2 * 86400)
+            elif um_case == 1:
+                unman_from = _iso(BASE_NOW - (6 * 3600 + 25 * 60))
+                unman_until = None
+            else:
+                unman_from = _iso(BASE_NOW - 3 * 86400)
+                unman_until = _iso(BASE_NOW - 4 * 3600)
         else:
             st_code, st_desc, unman = 0, "Node status is Unknown.", False
             rt, loss = -1, 0
@@ -415,6 +429,9 @@ def build_fixture():
             "ResponseTime": rt,
             "PercentLoss": loss,
             "UnManaged": unman,
+            "UnManageFrom": unman_from,
+            "UnManageUntil": unman_until,
+            "LastSystemUpTimePollUtc": last_up_poll,
             "LastSync": _iso(BASE_NOW - last_sync_age),
             "LastSyncAgeS": last_sync_age,
             "WmLat": wm_lat,

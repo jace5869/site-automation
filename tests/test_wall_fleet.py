@@ -535,11 +535,11 @@ class Payload(unittest.TestCase):
         fx = fd.fixture()
         now = time.time()
         fm = wf.model(fd.FakeReader(fx).snapshot(), fd.view(now, fx), OPTS, now, since=wf.Since())
-        self.assertEqual(len(fm["row"]), 20)
+        self.assertEqual(len(fm["row"]), len(wf.ROW))
         codes = set(r[3] for r in fm["nodes"])
         self.assertTrue(codes <= set("uwdpmx"), codes)
         for r in fm["nodes"]:
-            self.assertEqual(len(r), 20)
+            self.assertEqual(len(r), len(wf.ROW))
             self.assertIn(r[9], list(wf.VMW) + [""])
             self.assertTrue(-1 <= r[10] < len(fm["hosts"]))
             if r[3] == "u":

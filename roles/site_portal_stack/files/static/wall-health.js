@@ -755,19 +755,37 @@
     function addKV(label, val) { kv.appendChild(h("dt", "", [label])); kv.appendChild(h("dd", "", [String(val)])); }
     var teamsText = "";
 
+    function nodeDowntimeOf(item, nowTs) {
+      var sh = typeof window !== "undefined" ? window.SAWallShare : null;
+      if (!sh || typeof sh.nodeDowntime !== "function" || !item) return "";
+      var st = String(item.status || (item.bucket === "down" ? "down" : "")).toLowerCase();
+      var isUnmgd = !!(item.unmanaged === true || st === "unmanaged" || st === "unmgd");
+      var isDown = !isUnmgd && (st === "down" || item.bucket === "down");
+      if (!isDown && !isUnmgd) return "";
+      return sh.nodeDowntime({
+        status: isUnmgd ? "unmgd" : "down",
+        unmanaged: isUnmgd,
+        since: item.since != null ? item.since : item.start,
+        since_exact: item.since_exact !== undefined ? item.since_exact : (item.since != null),
+        unmanage_from: item.unmanage_from,
+        unmanage_until: item.unmanage_until
+      }, nowTs != null ? nowTs : (doc && doc.now));
+    }
+
     if (k === "cond") {
+      var condDt = nodeDowntimeOf(it, doc && doc.now);
       addKV("Severity", it.last_known ? "LAST KNOWN (stale feed)" : sevWord(it.sev));
       addKV("Bucket", bucketTitle(it.bucket));
       addKV("Domain", it.domain === "ad" ? "Active Directory" : "Network / SolarWinds");
       addKV("Site", it.site || "—");
       addKV("Value", it.val_text || (it.val !== null && it.val !== undefined ? (it.val + " " + (it.unit || "")) : "—"));
       addKV("Limits", "Warn " + it.warn + " / Crit " + it.crit + " " + (it.unit || ""));
-      addKV("Open for", fmtDur(it.start, doc.now) + " (since " + fmtTime(it.start) + ")");
+      addKV("Open for", condDt || (fmtDur(it.start, doc.now) + " (since " + fmtTime(it.start) + ")"));
       addKV("Detail", it.detail || "—");
       addKV("Where to check", it.check || "—");
       drw.appendChild(kv);
-      teamsText = "[" + sevWord(it.sev) + "] " + it.obj + " — " + it.title + "\nSite: " + (it.site || "—") +
-        " | Value: " + (it.val_text || it.val) + " | Open: " + fmtDur(it.start, doc.now) +
+      teamsText = "[" + sevWord(it.sev) + "] " + it.obj + " — " + it.title + (condDt ? " · " + condDt : "") + "\nSite: " + (it.site || "—") +
+        " | Value: " + (it.val_text || it.val) + " | Open: " + (condDt || fmtDur(it.start, doc.now)) +
         "\nCheck: " + (it.check || "Ops wall") + "\nWall: " + location.href;
     } else if (k === "pair") {
       addKV("Status", sevWord(it.status));
@@ -796,13 +814,14 @@
       addKV("Reason", it.why || "Reading normally");
       drw.appendChild(kv);
     } else if (k === "node") {
-      addKV("Status", String(it.status || "stale").toUpperCase());
+      var nodeDt = nodeDowntimeOf(it, doc && doc.now);
+      addKV("Status", String(it.status || "stale").toUpperCase() + (nodeDt ? " · " + nodeDt : ""));
       addKV("IP", it.ip || "—");
       addKV("Site", it.site || "—");
       addKV("RTT / Loss", (it.rtt !== null && it.rtt !== undefined ? it.rtt + " ms" : "—") + " / " + (it.loss !== null && it.loss !== undefined ? it.loss + "%" : "—"));
       addKV("SolarWinds", it.why || "—");
       drw.appendChild(kv);
-      teamsText = "[NODE " + String(it.status || "stale").toUpperCase() + "] " + it.name + " (" + (it.ip || "no IP") + ") · Site: " + (it.site || "—");
+      teamsText = "[NODE " + String(it.status || "stale").toUpperCase() + "] " + it.name + " (" + (it.ip || "no IP") + ") · Site: " + (it.site || "—") + (nodeDt ? " · " + nodeDt : "");
     } else if (k === "sup") {
       var list = doc.suppressed || [];
       if (!list.length) {
@@ -871,13 +890,26 @@
     var c = window.SAPortalCopy || (window.SAWallFleet && window.SAWallFleet.copy);
     return c && typeof c.createSplitControl === "function" ? c : null;
   }
-  function condToServer(c) {
+  function condToServer(c, nowTs) {
     var sev = c.last_known ? "unknown" : (c.sev === "crit" ? "critical" : c.sev === "warn" ? "warning" : (c.sev || "unknown"));
     var stLab = c.last_known ? "Not reached" : sevWord(c.sev);
-    var ttl = (c.title || "Condition") + (c.val_text ? " (" + c.val_text + ")" : "");
+    var sh = typeof window !== "undefined" ? window.SAWallShare : null;
+    var dt = "";
+    if (sh && typeof sh.nodeDowntime === "function" && (c.bucket === "down" || c.unmanaged)) {
+      dt = sh.nodeDowntime({
+        status: c.unmanaged ? "unmgd" : "down",
+        unmanaged: !!c.unmanaged,
+        since: c.since != null ? c.since : c.start,
+        since_exact: c.since_exact !== undefined ? c.since_exact : (c.since != null),
+        unmanage_from: c.unmanage_from,
+        unmanage_until: c.unmanage_until
+      }, nowTs != null ? nowTs : (ST.doc && ST.doc.now));
+    }
+    var ttl = (c.title || "Condition") + (c.val_text ? " (" + c.val_text + ")" : "") + (dt ? " · " + dt : "");
     var fix = c.check ? ("Check " + c.check) : "Inspect on Network & AD health wall";
     return {
-      host: c.obj || "Host", ip: "", sev: sev, statusLabel: stLab, worst: ttl, summary: ttl,
+      host: c.obj || "Host", ip: c.ip || "", sev: sev, statusLabel: stLab, worst: ttl, summary: ttl,
+      downtime: dt,
       findings: [{sev: sev, sevLabel: stLab, title: ttl, evidence: c.detail || "", whatToDo: fix}],
       totalFindings: 1, cappedCount: 0
     };
@@ -1444,6 +1476,7 @@
         unit: st === "stale" ? "not current" : "conditions",
         note: sevWordFn ? sevWordFn(st) : st
       };
-    }
+    },
+    _condToServer: condToServer
   };
 })();

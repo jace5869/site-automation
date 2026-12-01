@@ -351,7 +351,12 @@ class SwisHealthReader(object):
             "N.Vendor", "N.MachineType", "N.Location", "N.ResponseTime", "N.PercentLoss",
             "N.UnManaged", "N.LastSync",
         ]
-        extra = [("N.CustomProperties.%s AS cp_%s" % (p, p), "custom property %s" % p) for p in props]
+        opt_node_cols = [
+            ("N.UnManageFrom", "UnManageFrom"),
+            ("N.UnManageUntil", "UnManageUntil"),
+            ("N.LastSystemUpTimePollUtc", "LastSystemUpTimePollUtc"),
+        ]
+        extra = opt_node_cols + [("N.CustomProperties.%s AS cp_%s" % (p, p), "custom property %s" % p) for p in props]
 
         base = "SELECT %s FROM Orion.Nodes N"
         try:
@@ -368,8 +373,15 @@ class SwisHealthReader(object):
                     not_read[x[1]] = str(e2)[:180]
             rows, cut = cl.paged(base % ", ".join(cols + [x[0] for x in good]), "N.NodeID", None, page, cap)
 
+        def _valid_ts(v):
+            ts = parse_ts(v)
+            if ts is None or ts < 31536000 or ts >= 253370764800:
+                return None
+            return round(ts)
+
         nodes = []
         for r in rows:
+            um = bool(r.get("UnManaged"))
             nodes.append({
                 "id": r.get("NodeID"),
                 "name": str(r.get("Caption") or r.get("DNS") or r.get("IPAddress") or r.get("NodeID") or ""),
@@ -382,7 +394,10 @@ class SwisHealthReader(object):
                 "location": str(r.get("Location") or ""),
                 "resp": _num(r.get("ResponseTime")),
                 "loss": _num(r.get("PercentLoss")),
-                "unmanaged": bool(r.get("UnManaged")),
+                "unmanaged": um,
+                "unmanage_from": _valid_ts(r.get("UnManageFrom")) if um else None,
+                "unmanage_until": _valid_ts(r.get("UnManageUntil")) if um else None,
+                "last_uptime_poll": _valid_ts(r.get("LastSystemUpTimePollUtc")),
                 "last_sync": parse_ts(r.get("LastSync")),
                 "props": {p: r.get("cp_" + p) for p in props if "cp_" + p in r},
             })
@@ -1061,7 +1076,12 @@ def build_health_model(swis_snap, swis_meta, ad_run, ad_meta, opts, tracker, now
                 if eff == "up" and sw_current:
                     ok_ids.add(cid)
                 elif eff == "unmanaged":
-                    suppressed.append({"domain": "net", "obj": n["name"], "why": "unmanaged in SolarWinds"})
+                    suppressed.append({
+                        "domain": "net", "obj": n["name"], "why": "unmanaged in SolarWinds",
+                        "unmanaged": True,
+                        "unmanage_from": n.get("unmanage_from"),
+                        "unmanage_until": n.get("unmanage_until"),
+                    })
                 continue
             # Check dependent child suppression (only 1 neighbor and that neighbor is also down)
             nbrs = adj.get(nid)
@@ -1076,6 +1096,8 @@ def build_health_model(swis_snap, swis_meta, ad_run, ad_meta, opts, tracker, now
                                    "why": "down %d of %d polls (waiting for confirmation)" % (streak, o["down_polls"])})
                 continue
             sname = node_site.get(nid) or no_site
+            lup = n.get("last_uptime_poll")
+            down_since = lup if (lup is not None and lup <= now) else first_ts
             active_conds.append({
                 "id": cid, "domain": "net", "bucket": "down", "sev": "crit",
                 "obj": n["name"], "site": sname, "ip": n.get("ip") or "",
@@ -1083,7 +1105,8 @@ def build_health_model(swis_snap, swis_meta, ad_run, ad_meta, opts, tracker, now
                 "detail": n.get("status_text") or "SolarWinds status Down",
                 "val": 100.0, "unit": "% loss", "warn": o["wan_loss_warn"], "crit": o["wan_loss_crit"],
                 "val_text": "DOWN (%d polls)" % streak,
-                "start": first_ts or sw_read_ts, "feed": "swis",
+                "start": down_since or sw_read_ts, "since": down_since, "since_exact": bool(down_since),
+                "feed": "swis",
                 "check": "SolarWinds › Node Details › %s (%s)" % (n["name"], n.get("ip") or "no IP"),
             })
 
@@ -1592,9 +1615,23 @@ def _eval_sitemap_site(snodes, now, poll_stale_s, feed_expired, feed_incomplete,
         eff = wall_model.member_effective_status(m, now, board_stale=feed_expired)
         eff_by_idx.append((n, st, vu, eff))
         if eff == "down":
-            issues.append({"sev": "crit", "obj": n["name"], "ip": n.get("ip") or "", "why": n.get("status_text") or "Down"})
+            lup = n.get("last_uptime_poll")
+            ds = lup if (lup is not None and lup <= now) else n.get("since")
+            issues.append({
+                "sev": "crit", "status": "down", "obj": n["name"], "ip": n.get("ip") or "",
+                "why": n.get("status_text") or "Down",
+                "since": ds, "since_exact": bool(ds),
+            })
         elif eff == "warn":
-            issues.append({"sev": "warn", "obj": n["name"], "ip": n.get("ip") or "", "why": n.get("status_text") or "Warning"})
+            issues.append({"sev": "warn", "status": "warn", "obj": n["name"], "ip": n.get("ip") or "", "why": n.get("status_text") or "Warning"})
+        elif eff == "unmgd":
+            issues.append({
+                "sev": "off", "status": "unmgd", "obj": n["name"], "ip": n.get("ip") or "",
+                "why": "Unmanaged in SolarWinds",
+                "unmanaged": True,
+                "unmanage_from": n.get("unmanage_from"),
+                "unmanage_until": n.get("unmanage_until"),
+            })
         if n.get("resp") is not None and n["resp"] >= 0 and eff != "down":
             rtts.append(n["resp"])
         if n.get("loss") is not None and n["loss"] >= 0:

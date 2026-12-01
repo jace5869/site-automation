@@ -12,6 +12,92 @@
     return String(t == null ? "" : t).replace(/[&<>"']/g, function (ch) { return {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[ch]; });
   }
   function n1(v) { return (Math.round(v * 10) / 10).toString(); }
+  // 1.148.4: Berlin-time downtime / unmanage duration formatter shared by every Share to Teams path & wall tooltip/drawer.
+  function toEpochMs(v) {
+    if (v == null || v === "" || v === false) return null;
+    if (typeof v === "number") {
+      if (!Number.isFinite(v) || v <= 0) return null;
+      var ms = v < 1e11 ? v * 1000 : v;
+      if (ms < 31536000000 || ms >= 253370764800000) return null; // ignore SolarWinds sentinel dates (<1971 or >=9999)
+      return ms;
+    }
+    var s = String(v).trim();
+    if (!s) return null;
+    if (/^\d+(?:\.\d+)?$/.test(s)) return toEpochMs(Number(s));
+    var parsed = Date.parse(s);
+    if (!Number.isFinite(parsed)) return null;
+    return toEpochMs(parsed);
+  }
+  function fmtCompactDur(sec) {
+    if (typeof sec !== "number" || !Number.isFinite(sec) || sec < 0) return "";
+    var m = Math.max(0, Math.floor(sec / 60));
+    if (m < 60) return m + "m";
+    if (m < 1440) {
+      var h = Math.floor(m / 60), rm = m % 60;
+      return rm ? (h + "h " + rm + "m") : (h + "h");
+    }
+    var d = Math.floor(m / 1440), rh = Math.floor((m % 1440) / 60);
+    return rh ? (d + "d " + rh + "h") : (d + "d");
+  }
+  function fmtBerlinTime(ts) {
+    var ms = toEpochMs(ts);
+    if (ms == null) return "";
+    try {
+      var parts = new Intl.DateTimeFormat("en-GB", {
+        timeZone: "Europe/Berlin",
+        day: "2-digit", month: "short",
+        hour: "2-digit", minute: "2-digit",
+        hour12: false, timeZoneName: "short"
+      }).formatToParts(new Date(ms));
+      var map = {};
+      for (var i = 0; i < parts.length; i++) map[parts[i].type] = parts[i].value;
+      var hh = map.hour === "24" ? "00" : (map.hour || "00");
+      var mm = map.minute || "00";
+      var tz = map.timeZoneName || "CET";
+      if (tz === "GMT+1" || tz === "UTC+1") tz = "CET";
+      else if (tz === "GMT+2" || tz === "UTC+2") tz = "CEST";
+      return (map.day || "") + " " + (map.month || "") + " " + hh + ":" + mm + " " + tz;
+    } catch (e) {
+      return "";
+    }
+  }
+  function nodeDowntime(node, nowTs) {
+    if (!node || typeof node !== "object") return "";
+    var nowMs = toEpochMs(nowTs);
+    if (nowMs == null) nowMs = Date.now();
+    var rawSt = String(node.status || node.effStatus || node.state || node.c || node.st || "").trim().toLowerCase();
+    var isUnmgd = !!(node.unmanaged === true || node.unmanaged === 1 || rawSt === "unmgd" || rawSt === "unmanaged" || rawSt === "m");
+    var isDown = !isUnmgd && (rawSt === "down" || rawSt === "lastdown" || rawSt === "d" || rawSt === "last known down" || (rawSt === "crit" && node.isDown !== false));
+    if (isUnmgd) {
+      var fromMs = toEpochMs(node.unmanage_from != null ? node.unmanage_from : (node.unmanageFrom != null ? node.unmanageFrom : node.UnManageFrom));
+      var untilMs = toEpochMs(node.unmanage_until != null ? node.unmanage_until : (node.unmanageUntil != null ? node.unmanageUntil : node.UnManageUntil));
+      var hasFrom = fromMs != null && fromMs <= nowMs + 60000;
+      var dur = hasFrom ? fmtCompactDur(Math.max(0, (nowMs - fromMs) / 1000)) : "";
+      var sinceStr = hasFrom ? fmtBerlinTime(fromMs) : "";
+      if (untilMs != null && untilMs < nowMs) {
+        var endedStr = fmtBerlinTime(untilMs);
+        if (hasFrom) return "unmanaged " + dur + " (since " + sinceStr + ", unmanage window ended " + endedStr + ")";
+        return "unmanaged (unmanage window ended " + endedStr + ")";
+      }
+      if (untilMs != null) {
+        var untilStr = fmtBerlinTime(untilMs);
+        if (hasFrom) return "unmanaged " + dur + " (since " + sinceStr + ", until " + untilStr + ")";
+        return "unmanaged (until " + untilStr + ")";
+      }
+      if (hasFrom) return "unmanaged " + dur + " (since " + sinceStr + ", no end set)";
+      return "unmanaged (no end set)";
+    }
+    if (isDown) {
+      var explicitInexact = (node.exact === false || node.exact === 0 || node.since_exact === false || node.since_exact === 0);
+      var sinceMs = explicitInexact ? null : toEpochMs(node.since != null ? node.since : node.downSinceTs);
+      if (sinceMs != null && sinceMs <= nowMs + 60000) {
+        var dDur = fmtCompactDur(Math.max(0, (nowMs - sinceMs) / 1000));
+        return "down " + dDur + " (since " + fmtBerlinTime(sinceMs) + ")";
+      }
+      return "down (start time not known)";
+    }
+    return "";
+  }
   function words(a) {
     if (a.v == null || a.warn == null) return "";
     var u = a.unit === "%" ? "%" : a.unit, d = function (x) { x = Math.round(Math.abs(x) * 10) / 10; return x + (a.unit === "%" ? (x === 1 ? " pt" : " pts") : a.unit); };
@@ -23,17 +109,32 @@
   }
   function lines(a) {
     var s = SEV[a.sev] || SEV.stale;
-    return [
+    var nodeLines = [];
+    if (Array.isArray(a.nodes) && a.nodes.length) {
+      for (var i = 0; i < a.nodes.length; i++) {
+        var n = a.nodes[i];
+        var dt = nodeDowntime(n, a.now);
+        if (dt) {
+          nodeLines.push(["- " + (n.name || n.obj || "node") + (n.ip ? " (" + n.ip + ")" : "") + ": " + dt, false]);
+        }
+      }
+    }
+    var out = [
       ["[" + s.w + "] " + a.area + " - " + a.title, true],
       [(a.sev === "cleared" ? "Was open " + a.since + " to " + a.until + (a.age ? " (" + a.age + ")" : "") + " - cleared, not open now"
         : "Since " + a.since + (a.age ? " (" + a.age + ")" : "")) + (a.site ? " · " + a.site : ""), false],
       a.obj ? ["What: " + a.obj, false] : null,
+      a.nodeDowntime ? ["Downtime: " + a.nodeDowntime, false] : null
+    ];
+    for (var j = 0; j < nodeLines.length; j++) out.push(nodeLines[j]);
+    out.push(
       words(a) ? ["Value: " + words(a), false] : null,
       a.sev === "stale" ? [a.lastSeen ? "Last known: last seen " + a.lastSeen + "; not in the latest read and not seen OK since - recovery not observed"
         : "Not current: its source is late or failing - this is the last known state", false] : null,
       ["Source: " + a.src + " · as of " + a.asof + (a.asofAge ? " (" + a.asofAge + ")" : ""), false],
       ["Check: " + a.check, false]
-    ].filter(Boolean);
+    );
+    return out.filter(Boolean);
   }
   function text(a) { return lines(a).map(function (l) { return l[0]; }).join("\n") + "\nWall: " + a.link; }
   function html(a) {
@@ -314,5 +415,8 @@
     shareBtn.focus();
     return panel;
   }
-  window.SAWallShare = {open: open, text: text, html: html, esc: esc, words: words};
+  window.SAWallShare = {
+    open: open, text: text, html: html, esc: esc, words: words,
+    toEpochMs: toEpochMs, fmtCompactDur: fmtCompactDur, fmtBerlinTime: fmtBerlinTime, nodeDowntime: nodeDowntime
+  };
 })();

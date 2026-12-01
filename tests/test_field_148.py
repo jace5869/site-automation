@@ -378,5 +378,368 @@ class Field148AcceptanceGates(unittest.TestCase):
         )
 
 
+class TestShareDowntime1484(unittest.TestCase):
+    """1.148.4: ANCC Share to Teams downtime/unmanage duration (Berlin time) across collector & all share paths."""
+
+    STATIC_DIR = os.path.join(ROOT, "roles", "site_portal_stack", "files", "static")
+
+    def _run_node(self, script):
+        import subprocess
+        res = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=30)
+        if res.returncode != 0:
+            self.fail("Node test failed (rc=%d):\nSTDOUT:\n%s\nSTDERR:\n%s" % (res.returncode, res.stdout, res.stderr))
+        return res.stdout
+
+    def test_collector_reads_unmanage_and_last_uptime_poll_with_fallback(self):
+        import site_swis
+
+        class StubClient:
+            def __init__(self, refuse=()):
+                self.refuse = set(refuse)
+                self.queries = []
+
+            def query(self, swql, params=None):
+                self.queries.append(swql)
+                for col in self.refuse:
+                    if col in swql:
+                        raise site_swis.SwisError("Column %s not found" % col, "query")
+                return [
+                    {
+                        "NodeID": 1, "Caption": "npde02app01", "DNS": "npde02app01.example.test",
+                        "IPAddress": "192.0.2.10", "Status": 2, "StatusDescription": "Node status is Down.",
+                        "Vendor": "Linux", "MachineType": "Linux", "ResponseTime": -1, "PercentLoss": 100,
+                        "UnManaged": False, "LastSync": "2026-12-01T07:21:00Z",
+                        "LastSystemUpTimePollUtc": "2026-12-01T04:10:00Z",
+                    },
+                    {
+                        "NodeID": 2, "Caption": "npde02app02", "DNS": "npde02app02.example.test",
+                        "IPAddress": "192.0.2.11", "Status": 9, "StatusDescription": "Node is Unmanaged.",
+                        "Vendor": "Linux", "MachineType": "Linux", "ResponseTime": -1, "PercentLoss": 0,
+                        "UnManaged": True, "LastSync": "2026-12-01T07:21:00Z",
+                        "UnManageFrom": "2026-11-29T08:00:00Z", "UnManageUntil": "2026-12-03T08:00:00Z",
+                    },
+                ]
+
+        opts, _ = wall_fleet.opts_of({})
+        c_ok = StubClient()
+        rows, cut, notes = wall_fleet.read_nodes(c_ok, opts)
+        self.assertFalse(cut)
+        self.assertEqual(len(rows), 2)
+        for col in ("N.UnManaged", "N.UnManageFrom", "N.UnManageUntil", "N.LastSystemUpTimePollUtc"):
+            self.assertIn(col, c_ok.queries[0])
+
+        # Refused optional column falls back cleanly without breaking the read
+        c_ref = StubClient(refuse=("UnManageUntil",))
+        refused = set()
+        rows2, _, notes2 = wall_fleet.read_nodes(c_ref, opts, refused=refused)
+        self.assertEqual(len(rows2), 2)
+        self.assertIn("UnManageUntil", refused)
+        self.assertTrue(any("UnManageUntil" in n for n in notes2))
+
+    def test_fleet_model_downtime_sources_and_unmanage_sentinels(self):
+        # 2026-12-01T07:22:00Z = 01 Dec 08:22 CET
+        now = wall_fleet.epoch("2026-12-01T07:22:00Z")
+        sync = "2026-12-01T07:21:30Z"
+        opts, _ = wall_fleet.opts_of({})
+        since_tracker = wall_fleet.Since()
+
+        # First poll: node 1 is UP, node 2 is already DOWN with LastSystemUpTimePollUtc, node 3 is DOWN with no start,
+        # node 4 is UNMANAGED with sentinel 9999 end, node 5 is UNMANAGED with active window.
+        rows1 = [
+            {"NodeID": 1, "Caption": "n1", "IPAddress": "192.0.2.1", "Status": 1, "StatusDescription": "Node status is Up.", "ResponseTime": 2, "PercentLoss": 0, "UnManaged": False, "LastSync": sync, "_read_at": now - 120},
+            {"NodeID": 2, "Caption": "n2", "IPAddress": "192.0.2.2", "Status": 2, "StatusDescription": "Node status is Down.", "ResponseTime": -1, "PercentLoss": 100, "UnManaged": False, "LastSync": sync, "LastSystemUpTimePollUtc": "2026-12-01T04:10:00Z", "_read_at": now - 120},
+            {"NodeID": 3, "Caption": "n3", "IPAddress": "192.0.2.3", "Status": 2, "StatusDescription": "Node status is Down.", "ResponseTime": -1, "PercentLoss": 100, "UnManaged": False, "LastSync": sync, "LastSystemUpTimePollUtc": None, "_read_at": now - 120},
+            {"NodeID": 4, "Caption": "n4", "IPAddress": "192.0.2.4", "Status": 9, "StatusDescription": "Node is Unmanaged.", "ResponseTime": -1, "PercentLoss": 0, "UnManaged": True, "LastSync": sync, "UnManageFrom": "2026-11-29T08:00:00Z", "UnManageUntil": "9999-12-31T23:59:59Z", "_read_at": now - 120},
+            {"NodeID": 5, "Caption": "n5", "IPAddress": "192.0.2.5", "Status": 9, "StatusDescription": "Node is Unmanaged.", "ResponseTime": -1, "PercentLoss": 0, "UnManaged": True, "LastSync": sync, "UnManageFrom": "2026-11-29T08:00:00Z", "UnManageUntil": "2026-12-03T08:00:00Z", "_read_at": now - 120},
+        ]
+        snap1 = {"state": "ok", "at": now - 120, "nodes": rows1, "groups": {"list": [], "members": {}, "cut": False}, "groups_at": now - 120}
+        wall_fleet.model(snap1, None, opts, now - 120, since=since_tracker)
+
+        # Second poll: node 1 transitions UP -> DOWN (tracker observes exact transition)
+        rows2 = [dict(r, _read_at=now - 10) for r in rows1]
+        rows2[0] = dict(rows2[0], Status=2, StatusDescription="Node status is Down.", ResponseTime=-1, PercentLoss=100)
+        snap2 = {"state": "ok", "at": now - 10, "nodes": rows2, "groups": {"list": [], "members": {}, "cut": False}, "groups_at": now - 10}
+        fm = wall_fleet.model(snap2, None, opts, now, since=since_tracker)
+        by_name = {r[1]: r for r in fm["nodes"]}
+        nmeta = fm.get("node_meta") or {}
+
+        # n1: exact transition from Since tracker
+        self.assertEqual(by_name["n1"][7], 1)
+        self.assertEqual(nmeta[by_name["n1"][13]]["down_since_src"], "tracker")
+        # n2: fallback to LastSystemUpTimePollUtc
+        self.assertEqual(by_name["n2"][6], round(wall_fleet.epoch("2026-12-01T04:10:00Z")))
+        self.assertEqual(by_name["n2"][7], 1)
+        self.assertEqual(nmeta[by_name["n2"][13]]["down_since_src"], "LastSystemUpTimePollUtc")
+        # n3: unknown start (not exact, no LastSystemUpTimePollUtc)
+        self.assertEqual(by_name["n3"][7], 0)
+        # n4: unmanaged with 9999 sentinel -> unmanage_until is None
+        m4 = nmeta[by_name["n4"][13]]
+        self.assertEqual(m4["unmanaged"], 1)
+        self.assertEqual(m4["unmanage_from"], round(wall_fleet.epoch("2026-11-29T08:00:00Z")))
+        self.assertIsNone(m4.get("unmanage_until"))
+        # n5: unmanaged with active window
+        m5 = nmeta[by_name["n5"][13]]
+        self.assertEqual(m5["unmanaged"], 1)
+        self.assertEqual(m5["unmanage_until"], round(wall_fleet.epoch("2026-12-03T08:00:00Z")))
+
+    def test_field_148_fixture_has_unmanaged_windows_and_propagates_to_services(self):
+        fx = harness.load_fixture()
+        sw_nodes = fx["solarwinds"]["nodes"]
+        um = [n for n in sw_nodes if n.get("UnManaged")]
+        self.assertGreaterEqual(len(um), 10)
+        with_end = [n for n in um if n.get("UnManageFrom") and n.get("UnManageUntil")]
+        no_end = [n for n in um if n.get("UnManageFrom") and not n.get("UnManageUntil")]
+        self.assertGreater(len(with_end), 0)
+        self.assertGreater(len(no_end), 0)
+
+        now = float(fx["solarwinds"].get("base_now") or fx.get("base_now") or 1796083200)
+        opts, _ = wall_fleet.opts_of({})
+        snap = {
+            "state": "ok", "at": now - 15, "nodes": [dict(n, _read_at=now - 15) for n in sw_nodes],
+            "groups": {"list": [[c["ContainerID"], c["Name"], c["Status"]] for c in fx["solarwinds"]["containers"]],
+                       "members": fx["solarwinds"].get("members") or {}, "cut": False},
+            "groups_at": now - 15,
+        }
+        fm = wall_fleet.model(snap, None, opts, now)
+        svc = wall_model.build_services_board(fm, {}, now)
+        all_svc_nodes = [n for s in svc["services"] for n in s["nodes"]]
+        um_svc = [n for n in all_svc_nodes if n.get("unmanaged")]
+        self.assertGreater(len(um_svc), 0)
+        self.assertTrue(any(n.get("unmanage_from") and n.get("unmanage_until") and n["unmanage_until"] > now for n in um_svc))
+        self.assertTrue(any(n.get("unmanage_from") and n.get("unmanage_until") is None for n in um_svc))
+        self.assertTrue(any(n.get("unmanage_from") and n.get("unmanage_until") and n["unmanage_until"] < now for n in um_svc))
+
+    def test_js_duration_formatting_and_all_share_paths(self):
+        import json
+        static_dir = str(self.STATIC_DIR)
+        script = r"""
+const fs = require("fs");
+const path = require("path");
+const vm = require("vm");
+const assert = require("assert");
+
+const STATIC = %s;
+function makeEl(tag) {
+  const el = {
+    tagName: String(tag || "div").toUpperCase(),
+    className: "",
+    attrs: {},
+    style: {},
+    children: [],
+    textContent: "",
+    listeners: {},
+    classList: {
+      _s: new Set(),
+      add(...xs) { xs.forEach(x => this._s.add(x)); },
+      remove(...xs) { xs.forEach(x => this._s.delete(x)); },
+      toggle(x, f) { if (f === undefined ? !this._s.has(x) : f) this._s.add(x); else this._s.delete(x); },
+      contains(x) { return this._s.has(x); }
+    },
+    setAttribute(k, v) { this.attrs[k] = String(v); },
+    getAttribute(k) { return this.attrs[k]; },
+    appendChild(c) { if (c) { this.children.push(c); c.parentNode = this; } return c; },
+    removeChild(c) { const i = this.children.indexOf(c); if (i >= 0) this.children.splice(i, 1); return c; },
+    insertBefore(c, ref) { this.children.push(c); return c; },
+    addEventListener(ev, fn) { (this.listeners[ev] = this.listeners[ev] || []).push(fn); },
+    querySelector() { return null; },
+    querySelectorAll() { return []; },
+    getBoundingClientRect() { return {left: 0, top: 0, width: 100, height: 24, bottom: 24}; },
+    focus() {},
+    scrollIntoView() {},
+    getContext() {
+      return {
+        fillStyle: "", strokeStyle: "", font: "", textAlign: "", textBaseline: "", lineWidth: 1,
+        scale() {}, fillRect() {}, fillText() {}, strokeRect() {}, beginPath() {}, moveTo() {}, lineTo() {}, stroke() {},
+        setLineDash() {}, createLinearGradient() { return {addColorStop() {}}; },
+        measureText(t) { return {width: String(t || "").length * 7}; }
+      };
+    },
+    toDataURL() { return "data:image/png;base64,AA=="; }
+  };
+  return el;
+}
+
+const sandbox = {
+  console, Date, Math, Number, String, Array, Object, Boolean, RegExp, JSON, Promise, Set, Map, Intl, Error, TypeError,
+  encodeURIComponent, decodeURIComponent, isNaN, isFinite, parseInt, parseFloat,
+  setTimeout: () => 0, clearTimeout: () => {}, setInterval: () => 0, clearInterval: () => {},
+  requestAnimationFrame: (fn) => fn(),
+  addEventListener: () => {},
+  removeEventListener: () => {},
+  localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+  sessionStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+  matchMedia: () => ({ matches: false, addEventListener: () => {} }),
+  performance: { now: () => 1000 },
+  location: { origin: "https://portal.example.test", href: "https://portal.example.test/portal/wall", search: "", pathname: "/portal/wall" },
+  navigator: { clipboard: { writeText: () => Promise.resolve() } },
+  document: {
+    createElement: (t) => makeEl(t),
+    createElementNS: (_ns, t) => makeEl(t),
+    createTextNode: (t) => ({ nodeType: 3, textContent: String(t) }),
+    body: makeEl("body"),
+    documentElement: makeEl("html"),
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    getElementById: () => null,
+    addEventListener: () => {}
+  }
+};
+sandbox.window = sandbox;
+sandbox.globalThis = sandbox;
+vm.createContext(sandbox);
+
+function loadJs(name) {
+  const code = fs.readFileSync(path.join(STATIC, name), "utf8");
+  vm.runInContext(code, sandbox, { filename: name });
+}
+
+// 1. Load wall-share.js and unit-test duration formatting + every case
+loadJs("wall-share.js");
+const SH = sandbox.SAWallShare;
+
+assert.strictEqual(SH.fmtCompactDur(0), "0m");
+assert.strictEqual(SH.fmtCompactDur(45 * 60), "45m");
+assert.strictEqual(SH.fmtCompactDur(3 * 3600 + 12 * 60), "3h 12m");
+assert.strictEqual(SH.fmtCompactDur(2 * 3600), "2h");
+assert.strictEqual(SH.fmtCompactDur(2 * 86400 + 4 * 3600), "2d 4h");
+assert.strictEqual(SH.fmtCompactDur(3 * 86400), "3d");
+
+// Berlin winter (CET) and summer (CEST)
+assert.strictEqual(SH.fmtBerlinTime(Date.parse("2026-12-01T04:10:00Z") / 1000), "01 Dec 05:10 CET");
+assert.strictEqual(SH.fmtBerlinTime(Date.parse("2026-07-15T10:30:00Z") / 1000), "15 Jul 12:30 CEST");
+
+const NOW_MS = Date.parse("2026-12-01T07:22:00Z"); // 01 Dec 08:22 CET
+const NOW_S = NOW_MS / 1000;
+
+// DOWN known start: 01 Dec 05:10 CET -> 3h 12m
+const downKnown = { name: "npde02acas01", ip: "192.0.2.10", status: "down", since: Date.parse("2026-12-01T04:10:00Z") / 1000, since_exact: true };
+assert.strictEqual(SH.nodeDowntime(downKnown, NOW_S), "down 3h 12m (since 01 Dec 05:10 CET)");
+
+// DOWN unknown start (missing since or exact=false)
+const downUnknown = { name: "npde02acas02", ip: "192.0.2.11", status: "down", since: null, since_exact: false };
+assert.strictEqual(SH.nodeDowntime(downUnknown, NOW_S), "down (start time not known)");
+assert.strictEqual(SH.nodeDowntime({ status: "down", since: NOW_S - 600, exact: false }, NOW_S), "down (start time not known)");
+
+// UNMANAGED with end (2d 4h, since 29 Nov 09:00 CET, until 03 Dec 09:00 CET)
+const NOW_UM = Date.parse("2026-12-01T12:00:00Z") / 1000; // 01 Dec 13:00 CET
+const umWithEnd = {
+  name: "npde02db01", ip: "192.0.2.20", status: "unmgd", unmanaged: true,
+  unmanage_from: Date.parse("2026-11-29T08:00:00Z") / 1000,
+  unmanage_until: Date.parse("2026-12-03T08:00:00Z") / 1000
+};
+assert.strictEqual(SH.nodeDowntime(umWithEnd, NOW_UM), "unmanaged 2d 4h (since 29 Nov 09:00 CET, until 03 Dec 09:00 CET)");
+
+// UNMANAGED without end (null or 9999 sentinel)
+const umNoEnd = {
+  name: "npde02db02", ip: "192.0.2.21", status: "unmgd", unmanaged: true,
+  unmanage_from: Date.parse("2026-11-29T08:00:00Z") / 1000,
+  unmanage_until: null
+};
+assert.strictEqual(SH.nodeDowntime(umNoEnd, NOW_UM), "unmanaged 2d 4h (since 29 Nov 09:00 CET, no end set)");
+assert.strictEqual(SH.nodeDowntime(Object.assign({}, umNoEnd, { unmanage_until: "9999-12-31T23:59:59Z" }), NOW_UM), "unmanaged 2d 4h (since 29 Nov 09:00 CET, no end set)");
+
+// UNMANAGED ended window (UnManageUntil in the past)
+const umEnded = {
+  name: "npde02db03", ip: "192.0.2.22", status: "unmgd", unmanaged: true,
+  unmanage_from: Date.parse("2026-11-29T08:00:00Z") / 1000,
+  unmanage_until: Date.parse("2026-11-30T08:00:00Z") / 1000
+};
+assert.strictEqual(SH.nodeDowntime(umEnded, NOW_UM), "unmanaged 2d 4h (since 29 Nov 09:00 CET, unmanage window ended 30 Nov 09:00 CET)");
+
+// UP / WARN unchanged
+assert.strictEqual(SH.nodeDowntime({ status: "up" }, NOW_S), "");
+assert.strictEqual(SH.nodeDowntime({ status: "warn", since: NOW_S - 600, exact: true }, NOW_S), "");
+
+// Path 1: wall-share.js (SAWallShare.text)
+const shareCondTxt = SH.text({
+  sev: "crit", area: "Monitor", title: "ACAS: 2 nodes down", since: "05:10", age: "3h 12m",
+  now: NOW_S, nodes: [downKnown, downUnknown],
+  src: "SolarWinds", asof: "08:22", check: "SolarWinds", link: "https://portal.example.test/portal/wall"
+});
+assert(shareCondTxt.includes("npde02acas01 (192.0.2.10): down 3h 12m (since 01 Dec 05:10 CET)"), shareCondTxt);
+assert(shareCondTxt.includes("npde02acas02 (192.0.2.11): down (start time not known)"), shareCondTxt);
+
+// Path 2: wall-services.js (load wall-cards.js first for SAWallFresh, matching site_portal.py load order)
+loadJs("wall-cards.js");
+loadJs("wall-services.js");
+const FUT_VU = Math.floor(Date.now() / 1000) + 3600;
+const svcPlain = sandbox.SAWallServices._buildSharePlain(
+  "ACAS (4)", "ANCC Services",
+  [
+    Object.assign({}, downKnown, { site: "de02", svcName: "ACAS", raw_status: "down", valid_until: FUT_VU }),
+    Object.assign({}, downUnknown, { site: "de02", svcName: "ACAS", raw_status: "down", valid_until: FUT_VU }),
+    Object.assign({}, umWithEnd, { site: "de02", svcName: "ACAS", raw_status: "unmgd", valid_until: FUT_VU }),
+    { name: "npde02acas09", ip: "192.0.2.99", site: "de02", svcName: "ACAS", status: "up", raw_status: "up", valid_until: FUT_VU, why: "" }
+  ],
+  false, NOW_S
+);
+assert(svcPlain.includes("down 3h 12m (since 01 Dec 05:10 CET)"), svcPlain);
+assert(svcPlain.includes("down (start time not known)"), svcPlain);
+assert(svcPlain.includes("unmanaged 1d 23h (since 29 Nov 09:00 CET, until 03 Dec 09:00 CET)"), svcPlain);
+assert(!svcPlain.split("\n").find(l => l.includes("npde02acas09")).includes("down"), svcPlain);
+
+// Path 3: wall-fleet.js
+loadJs("wall-fleet.js");
+const fleetTxt = sandbox.SAWallFleet.nodes.text([
+  { st: "DOWN", sev: "crit", name: "npde02acas01", svc: "ACAS", ip: "192.0.2.10",
+    phrase: SH.nodeDowntime(downKnown, NOW_S), since: downKnown.since * 1000, exact: true }
+], { src: "SolarWinds", asof: "08:22", link: "https://portal.example.test/portal/wall?area=monitor" });
+assert(fleetTxt.includes("down 3h 12m (since 01 Dec 05:10 CET)"), fleetTxt);
+
+// Path 4: wall-cards.js (ESXi outage card)
+const esxiModel = sandbox.SAWallCards.esxi.build({
+  now: NOW_S, zone: "Europe/Berlin", enclave: "SITEA",
+  feeds: { "vc:vc01": { state: "ok", asof: NOW_S - 10 } },
+  cards: { esxi: { configured: true, fresh: "ok", hosts: [
+    { name: "sitea-esx01", vc: "vc01", cluster: "CL1", ip: "192.0.2.5", since: Date.parse("2026-12-01T04:10:00Z") / 1000, feed: "vc:vc01", vms: [] },
+    { name: "sitea-esx02", vc: "vc01", cluster: "CL1", ip: "192.0.2.6", since: null, feed: "vc:vc01", vms: [] }
+  ] } }
+}, { now: NOW_S });
+const esxiTxt = sandbox.SAWallCards.esxi.text(esxiModel);
+assert(esxiTxt.includes("down 3h 12m (since 01 Dec 05:10 CET)"), esxiTxt);
+assert(esxiTxt.includes("down (start time not known)"), esxiTxt);
+
+// Path 5: portal.js (SAPortalCopy.formatOneServer & formatAllShown)
+loadJs("portal.js");
+const pOneDown = sandbox.SAPortalCopy.formatOneServer(
+  { host: "npde02acas01", ip: "192.0.2.10", sev: "critical", statusLabel: "DOWN", since: downKnown.since, since_exact: true, findings: [] },
+  { site: "SITEA", report: "Ops monitor", now: NOW_S }
+);
+assert(pOneDown.plain.includes("down 3h 12m (since 01 Dec 05:10 CET)"), pOneDown.plain);
+const pOneUm = sandbox.SAPortalCopy.formatOneServer(
+  { host: "npde02db01", ip: "192.0.2.20", sev: "unknown", statusLabel: "UNMANAGED", unmanaged: true, unmanage_from: umWithEnd.unmanage_from, unmanage_until: umWithEnd.unmanage_until, findings: [] },
+  { site: "SITEA", report: "Ops monitor", now: NOW_UM }
+);
+assert(pOneUm.plain.includes("unmanaged 2d 4h (since 29 Nov 09:00 CET, until 03 Dec 09:00 CET)"), pOneUm.plain);
+const pAll = sandbox.SAPortalCopy.formatAllShown(
+  [
+    { host: "npde02acas01", sev: "critical", statusLabel: "DOWN", worst: "Node unreachable", since: downKnown.since, since_exact: true },
+    { host: "npde02ok01", sev: "ok", statusLabel: "UP", worst: "OK" }
+  ],
+  { site: "SITEA", report: "Ops monitor", now: NOW_S }
+);
+assert(pAll.plain.includes("down 3h 12m (since 01 Dec 05:10 CET)"), pAll.plain);
+
+// Path 6: wall-health.js (condToServer -> SAPortalCopy.formatOneServer)
+loadJs("wall-health.js");
+const healthSrv = sandbox.SAWallHealth._condToServer({
+  domain: "net", bucket: "down", sev: "crit", obj: "npde02rtr01", ip: "192.0.2.30",
+  title: "Node unreachable", val_text: "DOWN (3 polls)",
+  since: downKnown.since, since_exact: true, detail: "Node status is Down."
+}, NOW_S);
+const healthPlain = sandbox.SAPortalCopy.formatOneServer(healthSrv, { site: "SITEA", report: "Network & AD health", now: NOW_S }).plain;
+assert(healthPlain.includes("down 3h 12m (since 01 Dec 05:10 CET)"), healthPlain);
+
+// Paths 7 & 8: site-map.js & wall-page.js share-text wiring verified via live nodeDowntime + source check
+for (const fname of ["site-map.js", "wall-page.js"]) {
+  const src = fs.readFileSync(path.join(STATIC, fname), "utf8");
+  assert(src.includes("nodeDowntime"), fname + " missing nodeDowntime integration");
+}
+console.log("ALL_SHARE_PATHS_OK");
+""" % json.dumps(static_dir)
+        out = self._run_node(script)
+        self.assertIn("ALL_SHARE_PATHS_OK", out)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
