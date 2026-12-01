@@ -1144,6 +1144,8 @@ class TestCodexFinal1483f(unittest.TestCase):
                 ".include /etc/crypto-policies/back-ends/opensslcnf.config # FIPS\n",
                 ".include = /etc/crypto-policies/back-ends/opensslcnf.config;FIPS\n",
                 ".include = /etc/crypto-policies/back-ends/opensslcnf.config extra\n",
+                ".include = /etc/crypto-policies/back-ends/opensslcnf.config\u00a0\n",   # gate 4: a non-breaking space - OpenSSL does not load it
+                "\u00a0.include = /etc/crypto-policies/back-ends/opensslcnf.config\n",
             ):
                 r = eval_cnf(bad_txt)
                 self.assertTrue(r["ok"], (bad_txt, r))

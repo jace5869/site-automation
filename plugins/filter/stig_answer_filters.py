@@ -1123,7 +1123,7 @@ def _build_openssl_crypto_policy(c):
         "    Write-Verbose 'read: /etc/pki/tls/openssl.cnf could not be read'",
         "    return $false",
         "}",
-        "$l = @($raw | Where-Object { ([string]$_) -cmatch '^\\s*\\.include(?:\\s*=\\s*|\\s+)/etc/crypto-policies/back-ends/opensslcnf\\.config\\s*$' })",
+        "$l = @($raw | Where-Object { ([string]$_) -cmatch '^[ \\t]*\\.include(?:[ \\t]*=[ \\t]*|[ \\t]+)/etc/crypto-policies/back-ends/opensslcnf\\.config[ \\t]*$' })",
         "Write-Verbose ('read: ' + $(if ($l.Count) { (@($l | ForEach-Object { ([string]$_).Trim() }) -join ' | ') } else { 'no uncommented .include for /etc/crypto-policies/back-ends/opensslcnf.config in /etc/pki/tls/openssl.cnf' }))",
         "return ($l.Count -ge 1)",
     ])
