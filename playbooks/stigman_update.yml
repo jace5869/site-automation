@@ -14,10 +14,16 @@
 # with the scope stig-manager:collection and a grant that lets it write reviews. docs/STIG_DRIFT.md, "Updating STIG
 # Manager, with an approval"; docs/WORKFLOWS_AND_SCHEDULES.md, 37.
 - name: STIG Manager - update
-  hosts: localhost
+  # 1.148.2 (SA-LIMIT): a workflow Limit (the portal's recheck host) used to filter out localhost and the play
+  # skipped ("no hosts matched") while the job showed Success. Now it runs once, locally, whatever the Limit.
+  hosts: all:localhost
+  run_once: true
   connection: local
   gather_facts: false
   vars:
+    ansible_connection: local
+    ansible_become: false
+    ansible_shell_type: sh
     ansible_python_interpreter: "{{ ansible_playbook_python }}"
   tasks:
     - name: Write the approved reviews
@@ -27,10 +33,16 @@
 # 1.67.0: launched by the site portal (workflows 46, 47 and 48: finding_id and portal_requested_by reach this step):
 # the approved reviews (and the new asset) are written - the portal's job page says fixed
 - name: Site portal - written to STIG Manager
-  hosts: localhost
+  # 1.148.2 (SA-LIMIT): a workflow Limit (the portal's recheck host) used to filter out localhost and the play
+  # skipped ("no hosts matched") while the job showed Success. Now it runs once, locally, whatever the Limit.
+  hosts: all:localhost
+  run_once: true
   connection: local
   gather_facts: false
   vars:
+    ansible_connection: local
+    ansible_become: false
+    ansible_shell_type: sh
     ansible_python_interpreter: "{{ ansible_playbook_python }}"
   tasks:
     - name: Site portal | the portal's job page

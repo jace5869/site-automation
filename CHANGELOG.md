@@ -17,6 +17,8 @@
 - **To set up:** Set `answer_keys_values` in `playbooks/group_vars/all.yml` or job template Variables and re-run **STIG answer keys**. Re-run **AAP - set up job templates** to remove any legacy `"Weekly AAP backup"` schedule on **AAP - backup**. Manual shell backup + bundle remains the default; to enable the optional host-side timer on the AAP host as `ansible`, run `sudo loginctl enable-linger ansible` then `ansible-playbook -i localhost, -c local -e target=localhost -e aap_backup_timer_enabled=true playbooks/aap_backup_timer.yml` (`false` removes it).
 
 ## 1.148.2 — 2026-12-01
+
+- STIG Manager update (workflow step after the recheck approval) no longer skips with "no hosts matched" when the portal launches the recheck with a Limit; it runs once on the AAP side whatever the Limit.
 - **AD replication map & Site × Site drill-down (`/portal/ad`, ANCC AD wall view — `wall_health.py`, `ad_replication.py`, `site_portal.py`, `wall-health.js/css`, `ad-page.js/css`):**
   - Replaced the wide side-scrolling SRC × DST DC matrix with a full-width offline AD Site & Replication Map by 4-char site code (`site_code_of` / `order_sites`, coordinates from `portal_site_map_coords`) with replication corridors coloured by worst DC pair + lag pills, unplaced site chips, failing/late/unknown DC pairs pinned first, active AD conditions, and 4h lag trends.
   - Added a compact fixed-layout Site × Site grid (`<details>` inline DC-pair drill-down panel showing link age, latency, error, last success/failure, and DC condition), and enforced shared freshness rules (`SAWallFresh` / `wall_model.evaluate_members`: stale/unknown data is never green).
@@ -28,6 +30,7 @@
 - **Site-wide no-side-scroll gate & responsive fixes (`tests/test_no_side_scroll.py`, `wall-fleet.css`, `wall-page.css`):**
   - Added headless Chrome gate verifying zero horizontal overflow or clipping across every portal page and ANCC wall view (`light` + `dark`, `1280` + `800`) against `field_148`, and fixed responsive wrapping on `.fl-site-tag`, `.sK .now`, and `.sL .av` / `.sL .sus`.
 - **To set up:** Re-run **Site portal - deploy** to deploy updated portal/wall assets and **AAP templates - configure** to delete any existing `AAP - backup and bundle` workflow.
+- **Known issues:** A partial AD poll may show a previously critical replication pair as NOT CURRENT until the next complete poll.
 
 ## 1.148.1 — 2026-12-01
 - **Hotfix — default ANCC service prefix tokens (`roles/site_portal_stack/files/wall_model.py`, `roles/site_portal_stack/defaults/main.yml`, `docs/SITE_PORTAL.md`, `playbooks/group_vars/all.yml`):** Narrowed shipped `DEFAULT_SERVICE_NAMES` / `portal_wall_service_names` to only the 7 confirmed tokens (`adir` -> `Active Directory` pri 1, `dbse` / `dbv` -> `Database` pri 1, `acas` / `iav` -> `ACAS` pri 2, `nmv` -> `Network Management` pri 2, `ansb` -> `Ansible` pri 2), removing the 13 extra sample tokens (`dc`, `sql`, `web`, `app`, `fs`, `bkp`, `mail`, `log`, `prt`, `av`, `wsus`, `sccm`, `ca`) from shipped defaults while keeping them in the field test fixture's own config (`tests/fixtures/field_148/portal_config.json`) and adding unit coverage in `tests/test_field_148.py`.

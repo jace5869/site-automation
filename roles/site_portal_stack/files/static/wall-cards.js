@@ -1507,10 +1507,13 @@
       var effNow = effectiveNowMs(nowMs, opts);
       var st = "ok";
       if (asofMs != null) {
-        var lateS = Number(feed.late) > 0 ? Number(feed.late) : (Number(opts.late) > 0 ? Number(opts.late) : 180);
         var staleS = Number(feed.stale_s) > 0 ? Number(feed.stale_s)
           : (typeof feed.stale === "number" && feed.stale > 0 ? Number(feed.stale)
             : (Number(opts.stale) > 0 ? Number(opts.stale) : 600));
+        var hasCustomStale = Number(feed.stale_s) > 0 || (typeof feed.stale === "number" && feed.stale > 0) || Number(opts.stale) > 0;
+        var lateS = Number(feed.late) > 0 ? Number(feed.late)
+          : (Number(opts.late) > 0 ? Number(opts.late)
+            : (hasCustomStale ? staleS : 180));
         var ageS = Math.max(0, (effNow - asofMs) / 1000);
         st = ageS >= staleS ? "stale" : ageS >= lateS ? "late" : "ok";
       }
@@ -1803,7 +1806,10 @@
       var adFeed = allFeeds.find(function (f) { return f.id === "adjob"; });
       var adStaleOnly = !isAd && adFeed && feedFreshById[adFeed.id] !== "ok";
       var viewServerStale = !isAd && doc && doc.state === "stale" && !adStaleOnly && !viewCrit && !viewWarn;
-      var coreWholeOk = coreFreshOk && !viewCut && !viewCached && !nodesStale && !viewServerStale;
+      var adDoc = isAd && doc && doc.ad ? doc.ad : null;
+      var adDcs = adDoc && Array.isArray(adDoc.dcs) ? adDoc.dcs : null;
+      var adUnread = !!(adDoc && (adDoc.read === false || (adDcs && adDcs.some(function (d) { return !d || !d.read || !d.repl_read; }))));
+      var coreWholeOk = coreFreshOk && !viewCut && !viewCached && !nodesStale && !viewServerStale && !adUnread;
 
       var banState = failMsg ? "stale"
         : viewCrit ? "crit"
