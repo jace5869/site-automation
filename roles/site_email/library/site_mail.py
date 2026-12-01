@@ -71,7 +71,7 @@ IMAGE_TYPES = {'.png': 'png', '.jpg': 'jpeg', '.jpeg': 'jpeg', '.gif': 'gif'}
 FILE_TYPES = {'.xlsx': ('application', 'vnd.openxmlformats-officedocument.spreadsheetml.sheet'),
               '.docx': ('application', 'vnd.openxmlformats-officedocument.wordprocessingml.document'), '.csv': ('text', 'csv'),
               '.pdf': ('application', 'pdf'), '.json': ('application', 'json'), '.txt': ('text', 'plain'),
-              '.zip': ('application', 'zip')}
+              '.csr': ('text', 'plain'), '.zip': ('application', 'zip')}
 
 
 def main():

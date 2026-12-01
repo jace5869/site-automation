@@ -2598,8 +2598,8 @@ print("%s | %s" % (i.issuer, i.notAfter.strftime("%Y-%m-%d %H:%M")))
 Disconnect(si)
 EOPY
 }
-csearch='{"vmware_cert_only": "DC0_H0", "vmware_cert_install_trust_check": false, "vmware_cert_install_search": true}'
-cinst='{"vmware_cert_install_trust_check": false}'
+csearch='{"vmware_cert_only": "DC0_H0", "vmware_cert_install_trust_check": false, "vmware_cert_install_search": true, "vmware_cert_install_tls_verify": false}'
+cinst='{"vmware_cert_install_trust_check": false, "vmware_cert_install_tls_verify": false}'
 run "certificate install, check: no request named and the search off (the default) - refused, nothing read" fail \
     vmware_cert_install_check.yml -- "Which request? Give its number - vmware_cert_install_ritm"
 run "...a request number that is not one: refused" fail vmware_cert_install_check.yml -e vmware_cert_install_ritm=12345 \
@@ -2642,7 +2642,7 @@ ca = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(
       .add_extension(x509.KeyUsage(False, False, False, False, False, True, True, False, False), True).sign(cakey, hashes.SHA256()))
 # the names of the certificate in use (vcsim's: example.com, 127.0.0.1, ::1) - fewer would be held for a person
 import ipaddress
-sans = x509.SubjectAlternativeName([x509.DNSName("example.com"), x509.IPAddress(ipaddress.ip_address("127.0.0.1")),
+sans = x509.SubjectAlternativeName([x509.DNSName("DC0_H0"), x509.DNSName("example.com"), x509.IPAddress(ipaddress.ip_address("127.0.0.1")),
                                     x509.IPAddress(ipaddress.ip_address("::1"))])
 leaf = (x509.CertificateBuilder().subject_name(csr.subject).issuer_name(name).public_key(csr.public_key()).serial_number(0x5A17)
         .not_valid_before(now).not_valid_after(now + datetime.timedelta(days=397)).add_extension(sans, False)
@@ -2712,7 +2712,7 @@ run "...the check, the request named again: INSTALLED ALREADY, nothing handed on
 run "...the search: the host's certificate is the new one - nothing waits" ok vmware_cert_install_check.yml -e "$csearch" \
     -- "No certificate of vCenter and its hosts waits for its install: 1 read"
 # VMware - certificate request (on demand): a CSR and an order for the hosts named, now
-creq='{"cert_renew_catalog_item": "DoD PKI Certificate Request", "cert_renew_catalog_variables": {"requested_for": "jdoe", "contact_method": "email"}}'
+creq='{"cert_renew_catalog_item": "DoD PKI Certificate Request", "cert_renew_catalog_variables": {"requested_for": "jdoe", "contact_method": "email"}, "vmware_cert_request_maintenance": false}'
 run "certificate request: no name - refused, nothing read or sent" fail vmware_cert_request.yml -e "$creq" -- "Name the vCenter or ESXi host(s)"
 run "...a wildcard - refused (each name gets a CSR and a request)" fail vmware_cert_request.yml -e "$creq" -e '{"vmware_cert_request_for": ["DC0_C0_*"]}' \
     -- "takes exact names, no * or ? (DC0_C0_*)"
@@ -2725,6 +2725,235 @@ run "...a host and a name no vCenter has: the host's CSR made and ordered (its e
     -- "ORDERED RITM" "| DC0_C0_H1 | DC0_C0_H1-" "nohost.example.mil: not read"
 run "...again: on order already - no second CSR (it would replace the waiting key), its request said" ok vmware_cert_request.yml -e "$creq" \
     -e '{"vmware_cert_request_for": "DC0_C0_H1"}' -- "ORDERED ALREADY" "| DC0_C0_H1 |" "launch the workflow VMware - certificate install with that number"
+
+# ---- Targeted ESXi request -> maintenance mode -> directory + email + SN -> directory install -> TLS verify -> exit maintenance (1.148.5) ----
+# 1. Host with running VMs (DC0_H0) and no DRS refuses maintenance mode with SA-VMCERT-05 and never powers anything off
+run "targeted request: host with running VMs refuses maintenance mode (SA-VMCERT-05), VMs stay on" fail vmware_cert_request.yml \
+    -e "$creq" -e '{"vmware_cert_request_maintenance": true, "vmware_cert_request_replace_pending": true, "vmware_cert_request_for": ["DC0_H0"]}' -- "SA-VMCERT-05"
+check "  ...DC0_H0_VM0 still poweredOn" DC0_H0_VM0 "v['power']" poweredOn
+
+# 2. Reconnect DC0_C0_H2 if disconnected and pick an empty connected host in vcsim for live maintenance enter/exit + directory + email + TLS verification
+empty_host="$(VMWARE_PORT=$port "$py" - <<'EOPY'
+import os, ssl, time
+from pyVim.connect import SmartConnect, Disconnect
+from pyVmomi import vim
+si = SmartConnect(host="127.0.0.1", port=int(os.environ["VMWARE_PORT"]), user="user", pwd="pass", sslContext=ssl._create_unverified_context())
+c = si.RetrieveContent()
+hosts = c.viewManager.CreateContainerView(c.rootFolder, [vim.HostSystem], True).view
+for h in hosts:
+    if h.name == "DC0_C0_H2" and str(h.runtime.connectionState) != "connected":
+        t = h.ReconnectHost_Task()
+        for _ in range(50):
+            if t.info.state in ("success", "error"):
+                break
+            time.sleep(0.05)
+picked = ""
+for h in sorted(hosts, key=lambda x: x.name):
+    if str(h.runtime.connectionState) != "connected":
+        continue
+    running = [v for v in (h.vm or []) if str(v.runtime.powerState) == "poweredOn"]
+    if not running:
+        picked = h.name
+        break
+print(picked)
+Disconnect(si)
+EOPY
+)"
+if [ -n "$empty_host" ]; then
+    hostmaint() {
+        VMWARE_PORT=$port "$py" - "$1" <<'EOPY'
+import os, ssl, sys
+from pyVim.connect import SmartConnect, Disconnect
+from pyVmomi import vim
+si = SmartConnect(host="127.0.0.1", port=int(os.environ["VMWARE_PORT"]), user="user", pwd="pass", sslContext=ssl._create_unverified_context())
+c = si.RetrieveContent()
+h = [x for x in c.viewManager.CreateContainerView(c.rootFolder, [vim.HostSystem], True).view if x.name == sys.argv[1]][0]
+print(bool(h.runtime.inMaintenanceMode))
+Disconnect(si)
+EOPY
+    }
+    smtp_port=$((port + 48))
+    "$py" - "$smtp_port" "$work/smtp_csr.eml" <<'EOPY' >/dev/null 2>&1 &
+import socket, sys
+port, out_path = int(sys.argv[1]), sys.argv[2]
+srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+srv.bind(("127.0.0.1", port))
+srv.listen(5)
+while True:
+    c, _ = srv.accept()
+    with c:
+        c.sendall(b"220 mock.example.mil ESMTP\r\n")
+        f = c.makefile("rwb", buffering=0)
+        in_data, buf = False, []
+        for raw in f:
+            if in_data:
+                if raw == b".\r\n":
+                    with open(out_path, "wb") as fh:
+                        fh.write(b"".join(buf))
+                    in_data = False
+                    c.sendall(b"250 OK\r\n")
+                else:
+                    buf.append(raw[1:] if raw.startswith(b"..") else raw)
+                continue
+            cmd = raw.decode("ascii", "replace").strip().upper()
+            if cmd.startswith(("EHLO", "HELO")):
+                c.sendall(b"250-mock\r\n250 OK\r\n")
+            elif cmd.startswith(("MAIL FROM:", "RCPT TO:")):
+                c.sendall(b"250 OK\r\n")
+            elif cmd == "DATA":
+                in_data, buf = True, []
+                c.sendall(b"354 End with .\r\n")
+            elif cmd == "QUIT":
+                c.sendall(b"221 Bye\r\n")
+                break
+EOPY
+    t_smtp_pid=$!
+    for _ in $(seq 1 50); do (exec 3<>"/dev/tcp/127.0.0.1/$smtp_port") 2>/dev/null && break; sleep 0.1; done
+
+    t_dir="$work/cert-dir"
+    treq="{\"cert_renew_catalog_item\": \"DoD PKI Certificate Request\", \"cert_renew_catalog_variables\": {\"requested_for\": \"jdoe\", \"contact_method\": \"email\"},
+           \"vmware_cert_request_for\": [\"$empty_host\"], \"vmware_cert_request_maintenance\": true, \"vmware_cert_request_exit_maintenance\": false,
+           \"vmware_cert_request_servicenow\": true, \"vmware_cert_request_dir\": \"$t_dir\",
+           \"vmware_cert_request_email\": [\"pki@example.mil\"],
+           \"report_email_smtp_host\": \"127.0.0.1\", \"report_email_smtp_port\": $smtp_port,
+           \"report_email_security\": \"none\", \"report_email_from\": \"aap-noreply@example.mil\"}"
+
+    run "targeted request ($empty_host), dry run: forced + maintenance + dir + email + SN, nothing changed" ok \
+        vmware_cert_request.yml --check -e "$treq" -- "forced -" "would enter maintenance mode" "$empty_host"
+    [ "$(hostmaint "$empty_host")" = "False" ] && [ ! -d "$t_dir/$empty_host" ] && [ ! -f "$work/smtp_csr.eml" ] \
+        && echo "ok   -   ...dry run left host out of maintenance, no files, no email" || { echo "FAIL -   ...dry run changed state"; fails=$((fails + 1)); }
+
+    run "targeted request ($empty_host), live: enters maintenance, makes CSR, orders SN, writes dir, sends email" ok \
+        vmware_cert_request.yml -e "$treq" -- "ORDERED RITM" "entered maintenance mode" "forced -"
+    [ "$(hostmaint "$empty_host")" = "True" ] && [ -f "$t_dir/$empty_host/$empty_host.csr" ] && [ -f "$t_dir/$empty_host/request.json" ] && [ -f "$work/smtp_csr.eml" ] \
+        && echo "ok   -   ...host in maintenance mode, <host>.csr + request.json written, CSR email delivered" \
+        || { echo "FAIL -   ...targeted outputs missing"; fails=$((fails + 1)); }
+
+    "$py" - "$t_dir/$empty_host/request.json" "$work/smtp_csr.eml" "$empty_host" <<'EOPY' \
+        && echo "ok   -   ...request.json fields and email .csr attachment verified" \
+        || { echo "FAIL -   ...request.json or email attachment check"; fails=$((fails + 1)); }
+import email, json, sys
+req = json.load(open(sys.argv[1]))
+assert req["host"] == sys.argv[3] and req["ritm"].startswith("RITM") and len(req["csr_sha256"]) == 64 and len(req["public_key_sha256"]) == 64, req
+msg = email.message_from_bytes(open(sys.argv[2], "rb").read())
+assert (sys.argv[3] + ".csr") in [p.get_filename() for p in msg.walk() if p.get_filename()]
+EOPY
+
+    # Pending guard in directory-only mode, then replace_pending
+    run "targeted request ($empty_host), directory-only pending guard blocks second CSR (SA-VMCERT-19)" ok \
+        vmware_cert_request.yml -e "{\"vmware_cert_request_for\": [\"$empty_host\"], \"vmware_cert_request_servicenow\": false, \"vmware_cert_request_dir\": \"$t_dir\"}" \
+        -- "already"
+    old_pk="$("$py" -c "import json,sys; print(json.load(open(sys.argv[1]))['public_key_sha256'])" "$t_dir/$empty_host/request.json")"
+    run "targeted request ($empty_host), vmware_cert_request_replace_pending: true issues new CSR" ok \
+        vmware_cert_request.yml -e "{\"vmware_cert_request_for\": [\"$empty_host\"], \"vmware_cert_request_servicenow\": false, \"vmware_cert_request_dir\": \"$t_dir\", \"vmware_cert_request_replace_pending\": true}" \
+        -- "already in" "forced -"
+    new_pk="$("$py" -c "import json,sys; print(json.load(open(sys.argv[1]))['public_key_sha256'])" "$t_dir/$empty_host/request.json")"
+    [ -n "$new_pk" ] && [ "$new_pk" != "$old_pk" ] \
+        && echo "ok   -   ...replace_pending replaced pending key ($old_pk -> $new_pk)" \
+        || { echo "FAIL -   ...replace_pending did not change key"; fails=$((fails + 1)); }
+
+    # Directory install check negative cases (no ServiceNow credential needed) + valid cert + TLS handshake server
+    unset SN_HOST SN_USERNAME SN_PASSWORD
+    certmode custom
+    # Prepare negative and valid certs in $t_dir/$empty_host
+    "$py" - "$t_dir/$empty_host" "$empty_host" "$work" <<'EOPY'
+import datetime, ipaddress, os, sys
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.hazmat.primitives.serialization import pkcs7
+from cryptography.x509.oid import NameOID
+hdir, host, work = sys.argv[1], sys.argv[2], sys.argv[3]
+csr = x509.load_pem_x509_csr(open(os.path.join(hdir, host + ".csr"), "rb").read())
+now = datetime.datetime.now(datetime.timezone.utc)
+cakey = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+cname = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "DoD Test Root")])
+ca = (x509.CertificateBuilder().subject_name(cname).issuer_name(cname).public_key(cakey.public_key()).serial_number(11)
+      .not_valid_before(now - datetime.timedelta(days=1)).not_valid_after(now + datetime.timedelta(days=900))
+      .add_extension(x509.BasicConstraints(ca=True, path_length=None), True)
+      .add_extension(x509.KeyUsage(False, False, False, False, False, True, True, False, False), True).sign(cakey, hashes.SHA256()))
+with open(os.path.join(work, "dir-bundle.p7b"), "wb") as f:
+    f.write(pkcs7.serialize_certificates([ca], serialization.Encoding.DER))
+# 1) wrong key
+rk = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+wrong_key = (x509.CertificateBuilder().subject_name(csr.subject).issuer_name(cname).public_key(rk.public_key()).serial_number(0xBAD1)
+             .not_valid_before(now).not_valid_after(now + datetime.timedelta(days=365))
+             .add_extension(x509.SubjectAlternativeName([x509.DNSName(host)]), False).sign(cakey, hashes.SHA256()))
+open(os.path.join(hdir, "wrong_key.cer"), "wb").write(wrong_key.public_bytes(serialization.Encoding.DER))
+# 2) wrong SAN
+wrong_san = (x509.CertificateBuilder().subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "other.example.mil")])).issuer_name(cname)
+             .public_key(csr.public_key()).serial_number(0xBAD2).not_valid_before(now).not_valid_after(now + datetime.timedelta(days=365))
+             .add_extension(x509.SubjectAlternativeName([x509.DNSName("other.example.mil")]), False).sign(cakey, hashes.SHA256()))
+open(os.path.join(hdir, "wrong_san.crt"), "wb").write(wrong_san.public_bytes(serialization.Encoding.PEM))
+# 3) expired cert
+expired = (x509.CertificateBuilder().subject_name(csr.subject).issuer_name(cname).public_key(csr.public_key()).serial_number(0xBAD3)
+           .not_valid_before(now - datetime.timedelta(days=400)).not_valid_after(now - datetime.timedelta(days=1))
+           .add_extension(x509.SubjectAlternativeName([x509.DNSName(host)]), False).sign(cakey, hashes.SHA256()))
+open(os.path.join(hdir, "expired.crt"), "wb").write(expired.public_bytes(serialization.Encoding.PEM))
+# 4) untrusted root
+rk2 = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+cname2 = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Rogue Untrusted CA")])
+rogue_ca = (x509.CertificateBuilder().subject_name(cname2).issuer_name(cname2).public_key(rk2.public_key()).serial_number(99)
+            .not_valid_before(now - datetime.timedelta(days=1)).not_valid_after(now + datetime.timedelta(days=900))
+            .add_extension(x509.BasicConstraints(ca=True, path_length=None), True)
+            .add_extension(x509.KeyUsage(False, False, False, False, False, True, True, False, False), True).sign(rk2, hashes.SHA256()))
+untrusted = (x509.CertificateBuilder().subject_name(csr.subject).issuer_name(cname2).public_key(csr.public_key()).serial_number(0xBAD4)
+             .not_valid_before(now - datetime.timedelta(days=1)).not_valid_after(now + datetime.timedelta(days=365))
+             .add_extension(x509.SubjectAlternativeName([x509.DNSName(host)]), False).sign(rk2, hashes.SHA256()))
+open(os.path.join(work, "untrusted.p7b"), "wb").write(pkcs7.serialize_certificates([untrusted, rogue_ca], serialization.Encoding.DER))
+# 5) valid cert (save aside, place after negative checks)
+sans = x509.SubjectAlternativeName([x509.DNSName(host), x509.DNSName("example.com"),
+                                    x509.IPAddress(ipaddress.ip_address("127.0.0.1")), x509.IPAddress(ipaddress.ip_address("::1"))])
+valid = (x509.CertificateBuilder().subject_name(csr.subject).issuer_name(cname).public_key(csr.public_key()).serial_number(0x600D)
+         .not_valid_before(now - datetime.timedelta(days=1)).not_valid_after(now + datetime.timedelta(days=365))
+         .add_extension(sans, False).sign(cakey, hashes.SHA256()))
+open(os.path.join(work, "valid-dir.p7b"), "wb").write(pkcs7.serialize_certificates([valid, ca], serialization.Encoding.DER))
+EOPY
+        dcheck="{\"vmware_cert_install_source\": \"directory\", \"vmware_cert_install_dir\": \"$t_dir\",
+                 \"vmware_cert_install_for\": [\"$empty_host\"], \"vmware_cert_install_trust_check\": false,
+                 \"cert_install_ca_bundle\": \"$work/dir-bundle.p7b\"}"
+        dcheck_trust="{\"vmware_cert_install_source\": \"directory\", \"vmware_cert_install_dir\": \"$t_dir\",
+                       \"vmware_cert_install_for\": [\"$empty_host\"], \"vmware_cert_install_trust_check\": true,
+                       \"cert_install_ca_bundle\": \"$work/dir-bundle.p7b\"}"
+        # Test wrong_key, wrong_san, expired, untrusted root
+        mv "$t_dir/$empty_host/wrong_san.crt" "$work/wrong_san.crt"
+        mv "$t_dir/$empty_host/expired.crt" "$work/expired.crt"
+        run "directory install check: wrong key held (SA-VMCERT-12)" ok vmware_cert_install_check.yml -e "$dcheck" -- "HELD | $empty_host" "SA-VMCERT-12"
+        rm -f "$t_dir/$empty_host/wrong_key.cer"
+        mv "$work/wrong_san.crt" "$t_dir/$empty_host/wrong_san.crt"
+        run "directory install check: wrong SAN held (SA-VMCERT-13)" ok vmware_cert_install_check.yml -e "$dcheck" -- "HELD | $empty_host" "SA-VMCERT-13"
+        rm -f "$t_dir/$empty_host/wrong_san.crt"
+        mv "$work/expired.crt" "$t_dir/$empty_host/expired.crt"
+        run "directory install check: expired cert held (SA-VMCERT-14)" ok vmware_cert_install_check.yml -e "$dcheck" -- "HELD | $empty_host" "SA-VMCERT-14"
+        rm -f "$t_dir/$empty_host/expired.crt"
+        cp "$work/untrusted.p7b" "$t_dir/$empty_host/untrusted.p7b"
+        run "directory install check: untrusted root held (SA-VMCERT-15)" ok vmware_cert_install_check.yml -e "$dcheck_trust" -- "HELD | $empty_host" "SA-VMCERT-15"
+        rm -f "$t_dir/$empty_host/untrusted.p7b"
+
+        # Place valid .p7b -> READY & NEEDS APPROVAL (trust_check false since vcsim lacks /api trusted-root-chains, bundle still verified!)
+        cp "$work/valid-dir.p7b" "$t_dir/$empty_host/$empty_host.p7b"
+        run "directory install check: valid .p7b ready -> NEEDS APPROVAL" fail vmware_cert_install_check.yml -e "$dcheck" -e awx_workflow_job_id=195 \
+            -- "READY | $empty_host" "re-read the ESXi host's served TLS certificate" "exit maintenance mode once connected and healthy" "NEEDS APPROVAL"
+        vstats > "$work/dirplan.json"
+
+        # In vcsim, GenerateCertificateSigningRequest generates an internal key whose private key never leaves vcsim,
+        # so we test check-mode and live install + exit maintenance mode on vcsim here (with tls_verify=false since vcsim has no ESXi port 443),
+        # while test_vmware_cert_targeted.py proves the real SSLContext TLS handshake SHA-256 verification end-to-end.
+        run "directory approved install, dry run: WOULD INSTALL, host stays in maintenance" ok vmware_cert_install_approved.yml --check \
+            -e "@$work/dirplan.json" -e "$dcheck" -e vmware_cert_install_tls_verify=false -e awx_workflow_job_id=195 -- "WOULD INSTALL | $empty_host"
+        [ "$(hostmaint "$empty_host")" = "True" ] && echo "ok   -   ...dry run kept host in maintenance mode" || { echo "FAIL -   ...dry run exited maintenance"; fails=$((fails + 1)); }
+
+        run "directory approved install, live: installs cert and exits maintenance mode" ok vmware_cert_install_approved.yml \
+            -e "@$work/dirplan.json" -e "$dcheck" -e vmware_cert_install_tls_verify=false -e awx_workflow_job_id=195 \
+            -- "INSTALLED | $empty_host" "installed on the host" "exited maintenance mode"
+        [ "$(hostmaint "$empty_host")" = "False" ] && echo "ok   -   ...host exited maintenance mode cleanly" || { echo "FAIL -   ...host still in maintenance"; fails=$((fails + 1)); }
+    kill "$t_smtp_pid" 2>/dev/null || true
+else
+    echo "FAIL - could not find an empty connected host in vcsim for targeted maintenance test"
+    fails=$((fails + 1))
+fi
+
 certmode vmca
 unset SN_HOST SN_USERNAME SN_PASSWORD
 kill "$csn_pid" "$csn_pid2" "$csn_pid3" 2>/dev/null

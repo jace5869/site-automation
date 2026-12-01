@@ -770,18 +770,25 @@ portal_public_url: https://stigman.example.mil/portal/
     "vmware_cert_renew.yml": ("VMware - certificate renewal", "VMware vCenter, ServiceNow API", "", """\
 servicenow_assignment_group: YOUR GROUP NAME   # who gets the incidents (exactly as in ServiceNow)
 """),
-    "vmware_cert_request.yml": ("VMware - certificate request", "VMware vCenter, ServiceNow API", "", """\
-## The vCenters and ESXi hosts to order a certificate for, by their exact names (the survey asks them):
+    "vmware_cert_request.yml": ("VMware - certificate request", "VMware vCenter (ServiceNow API with vmware_cert_request_servicenow; Windows file share with an SMB vmware_cert_request_dir)", "", """\
+## Exact vCenter/ESXi host names to request a CSR for (survey):
 # vmware_cert_request_for: [esx01.yoursite.mil]
+## Maintenance mode before CSR (refuses with SA-VMCERT-05 if running VMs cannot move; never powers off VMs):
+# vmware_cert_request_maintenance: true
+# vmware_cert_maintenance_vsan_mode: ensureObjectAccessibility
+## Outputs (enable at least one): ServiceNow catalog, email recipients, and/or directory/SMB share:
+# vmware_cert_request_servicenow: true
+# vmware_cert_request_email: []
+# vmware_cert_request_dir: ""
 """),
-    "vmware_cert_install_check.yml": ("VMware - certificate install - check", "VMware vCenter, ServiceNow API", "", """\
+    "vmware_cert_install_check.yml": ("VMware - certificate install - check", "VMware vCenter (ServiceNow API with vmware_cert_install_source servicenow; Windows file share with an SMB vmware_cert_install_dir)", "", """\
 ## The workflow: this job --Run on fail--> Approval --Run on success--> VMware - certificate install - approved
-## (docs/VMWARE.md, "Installing the issued certificates"). It reads only; it fails on purpose when one is ready.
-## The request comes from the workflow's survey (vmware_cert_install_ritm: RITM0012345).
+## (docs/VMWARE.md, "Installing the issued certificates"). Reads only; fails on purpose when ready.
+## Source from the workflow survey: servicenow (vmware_cert_install_ritm) or directory (vmware_cert_install_dir + vmware_cert_install_for).
 """),
-    "vmware_cert_install_approved.yml": ("VMware - certificate install - approved", "VMware vCenter, ServiceNow API (for the work notes)", "", """\
+    "vmware_cert_install_approved.yml": ("VMware - certificate install - approved", "VMware vCenter (ServiceNow API for work notes)", "", """\
 ## Only in the workflow, after the approval: the check job hands it vmware_cert_install_plan. Do not tick
-## "Prompt on launch" for Variables on this template.
+## "Prompt on launch" for Variables on this template. Verifies TLS handshake and exits maintenance mode when healthy.
 """),
     "pki_bundle_check.yml": ("PKI - DoD bundle check", "none (the email goes through the relay in all.yml)", "", """\
 ## Weekly: the DoD PKI's CA bundle downloaded, checked and compared with yours (cert_install_ca_bundle, in all.yml);

@@ -1,0 +1,755 @@
+#!/usr/bin/env python3
+"""Unit and mock integration tests for targeted VMware/ESXi certificate request & install (1.148.5):
+- SA-VMCERT-01..19 coded errors
+- maintenance mode enter (vSAN-aware, DRS/capacity/standalone refusals, vCLS/powered-off ignored, never powers off VMs)
+- maintenance mode exit (healthy only; refuses red/disconnected/quarantine)
+- directory & SMB share layout (<host>/<host>.csr + request.json, check_pending, path safety, mocked smbclient)
+- issued cert parsing (.cer/.crt/.pem/.p7b/.zip, DER & PEM) and verification (key match, SAN/CN, expiry, DoD CA chain)
+- post-install real TLS handshake verification & email CSR relay via in-process mock SMTP
+- playbook CLI guards & output toggles (ServiceNow, email, directory)
+"""
+import base64
+import datetime
+import email
+import hashlib
+import importlib.util
+import ipaddress
+import json
+import os
+import shutil
+import socket
+import ssl
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+import zipfile
+from types import SimpleNamespace as NS
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(REPO, "roles", "vmware_vm", "library"))
+sys.path.insert(0, os.path.join(REPO, "roles", "site_email", "library"))
+
+def _load_mod(modname, path):
+    spec = importlib.util.spec_from_file_location(modname, path)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[modname] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+site_vcenters = _load_mod("ansible.module_utils.site_vcenters", os.path.join(REPO, "roles", "vmware_vm", "module_utils", "site_vcenters.py"))
+vverify = _load_mod("ansible.module_utils.site_vmware_cert_verify", os.path.join(REPO, "plugins", "module_utils", "site_vmware_cert_verify.py"))
+
+import site_vmware_certs as vcert  # noqa: E402
+import site_vmware_cert_dir as vdir  # noqa: E402
+import site_vmware_cert_install as vci  # noqa: E402
+import site_mail  # noqa: E402
+
+from cryptography import x509  # noqa: E402
+from cryptography.hazmat.primitives import hashes, serialization  # noqa: E402
+from cryptography.hazmat.primitives.asymmetric import rsa  # noqa: E402
+from cryptography.hazmat.primitives.serialization import pkcs7  # noqa: E402
+from cryptography.x509.oid import NameOID  # noqa: E402
+
+
+def _make_pki(host="esx01.example.mil", sans=("esx01.example.mil", "192.0.2.10"), days=365, expired=False, int_expired=False):
+    now = datetime.datetime.now(datetime.timezone.utc).replace(second=0, microsecond=0)
+    root_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    root_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "DoD Root CA Test")])
+    root = (
+        x509.CertificateBuilder()
+        .subject_name(root_name).issuer_name(root_name).public_key(root_key.public_key()).serial_number(100)
+        .not_valid_before(now - datetime.timedelta(days=10))
+        .not_valid_after(now + datetime.timedelta(days=1800))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), True)
+        .add_extension(x509.KeyUsage(False, False, False, False, False, True, True, False, False), True)
+        .sign(root_key, hashes.SHA256())
+    )
+    int_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    int_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "DoD ID CA-70 Test")])
+    int_nb = now - datetime.timedelta(days=20)
+    int_na = (now - datetime.timedelta(days=1)) if int_expired else (now + datetime.timedelta(days=900))
+    inter = (
+        x509.CertificateBuilder()
+        .subject_name(int_name).issuer_name(root_name).public_key(int_key.public_key()).serial_number(200)
+        .not_valid_before(int_nb).not_valid_after(int_na)
+        .add_extension(x509.BasicConstraints(ca=True, path_length=0), True)
+        .add_extension(x509.KeyUsage(False, False, False, False, False, True, True, False, False), True)
+        .sign(root_key, hashes.SHA256())
+    )
+    leaf_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    subj = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, host), x509.NameAttribute(NameOID.ORGANIZATION_NAME, "Example")])
+    san_items = []
+    for s in sans:
+        try:
+            san_items.append(x509.IPAddress(ipaddress.ip_address(s)))
+        except ValueError:
+            san_items.append(x509.DNSName(s))
+    csr_builder = x509.CertificateSigningRequestBuilder().subject_name(subj)
+    if san_items:
+        csr_builder = csr_builder.add_extension(x509.SubjectAlternativeName(san_items), False)
+    csr = csr_builder.sign(leaf_key, hashes.SHA256())
+
+    leaf_nb = now - datetime.timedelta(days=10)
+    leaf_na = (now - datetime.timedelta(days=1)) if expired else (now + datetime.timedelta(days=days))
+    cert_builder = (
+        x509.CertificateBuilder()
+        .subject_name(subj).issuer_name(int_name).public_key(leaf_key.public_key()).serial_number(0x4242)
+        .not_valid_before(leaf_nb).not_valid_after(leaf_na)
+    )
+    if san_items:
+        cert_builder = cert_builder.add_extension(x509.SubjectAlternativeName(san_items), False)
+    leaf = cert_builder.sign(int_key, hashes.SHA256())
+    return {
+        "root": root, "inter": inter, "leaf": leaf,
+        "root_key": root_key, "int_key": int_key, "leaf_key": leaf_key, "csr": csr,
+        "csr_pem": csr.public_bytes(serialization.Encoding.PEM).decode("ascii"),
+        "leaf_pem": leaf.public_bytes(serialization.Encoding.PEM).decode("ascii"),
+        "leaf_der": leaf.public_bytes(serialization.Encoding.DER),
+        "int_pem": inter.public_bytes(serialization.Encoding.PEM).decode("ascii"),
+        "root_pem": root.public_bytes(serialization.Encoding.PEM).decode("ascii"),
+    }
+
+
+def _vm(name="app01", power="poweredOn", template=False, mem_mb=4096, ext_key=""):
+    managed = NS(extensionKey=ext_key) if ext_key else None
+    return NS(
+        name=name,
+        runtime=NS(powerState=power),
+        config=NS(template=template, managedBy=managed, hardware=NS(memoryMB=mem_mb)),
+        summary=NS(quickStats=NS(hostMemoryUsage=mem_mb)),
+    )
+
+
+class _Task(object):
+    def __init__(self, state="success", err=None, on_poll=None):
+        self.info = NS(state=state, error=err)
+        self.cancelled = False
+        self.on_poll = on_poll
+
+    def CancelTask(self):
+        self.cancelled = True
+
+
+class _Host(object):
+    def __init__(self, name="esx01.example.mil", conn="connected", maint=False, vms=None,
+                 parent=None, vsan_host=False, power="poweredOn", overall="green", quarantine=False, mem_gb=64, used_mb=8192):
+        self.name = name
+        self.runtime = NS(connectionState=conn, inMaintenanceMode=maint, powerState=power, inQuarantineMode=quarantine)
+        self.overallStatus = overall
+        self.vm = list(vms or [])
+        self.parent = parent
+        self.summary = NS(hardware=NS(memorySize=mem_gb * 1024 * 1024 * 1024), quickStats=NS(overallMemoryUsage=used_mb))
+        self.configManager = NS(
+            vsanSystem=NS(config=NS(enabled=vsan_host)),
+            certificateManager=NS(certificateInfo=NS(notAfter=None, issuer="", subject="", status="good")),
+        )
+        self.config = NS(vsanHostConfig=NS(enabled=vsan_host), certificate=None)
+        self.enter_calls = []
+        self.exit_calls = []
+        self.powered_off = []
+        self._enter_result = "success"
+        self._exit_result = "success"
+        self._enter_err = None
+        self._exit_err = None
+
+    def EnterMaintenanceMode_Task(self, **kw):
+        self.enter_calls.append(kw)
+        if self._enter_result == "success":
+            self.runtime.inMaintenanceMode = True
+            return _Task("success")
+        if self._enter_result == "running":
+            return _Task("running")
+        return _Task("error", err=self._enter_err or RuntimeError("enter failed"))
+
+    def ExitMaintenanceMode_Task(self, **kw):
+        self.exit_calls.append(kw)
+        if self._exit_result == "success":
+            self.runtime.inMaintenanceMode = False
+            return _Task("success")
+        if self._exit_result == "running":
+            return _Task("running")
+        return _Task("error", err=self._exit_err or RuntimeError("exit failed"))
+
+
+class MaintenanceModeTests(unittest.TestCase):
+    def test_enter_refuses_running_vms_never_powers_off(self):
+        # 1. Standalone host with running VM -> SA-VMCERT-05
+        standalone = NS(name="esx01.example.mil", configurationEx=NS())
+        h = _Host(parent=standalone, vms=[_vm("vm1")])
+        res = vcert.enter_maintenance_one(h, check_mode=False)
+        self.assertEqual((res["status"], res["code"]), ("failed", "SA-VMCERT-05"))
+        self.assertEqual(h.enter_calls, [])
+        self.assertEqual(h.powered_off, [])
+
+        # 2. Cluster with DRS disabled or partiallyAutomated -> SA-VMCERT-05
+        for enabled, mode in ((False, "fullyAutomated"), (True, "manual"), (True, "partiallyAutomated")):
+            cl = NS(name="CL1", configurationEx=NS(drsConfig=NS(enabled=enabled, defaultVmBehavior=mode)), host=[])
+            h1 = _Host(name="esx01", parent=cl, vms=[_vm("vm1")])
+            h2 = _Host(name="esx02", parent=cl)
+            cl.host = [h1, h2]
+            res = vcert.enter_maintenance_one(h1, check_mode=False)
+            self.assertEqual((res["status"], res["code"]), ("failed", "SA-VMCERT-05"))
+            self.assertEqual(h1.enter_calls, [])
+
+        # 3. Cluster with fullyAutomated DRS but no other available host -> SA-VMCERT-05
+        cl = NS(name="CL1", configurationEx=NS(drsConfig=NS(enabled=True, defaultVmBehavior="fullyAutomated")), host=[])
+        h1 = _Host(name="esx01", parent=cl, vms=[_vm("vm1")])
+        h2 = _Host(name="esx02", parent=cl, maint=True)
+        cl.host = [h1, h2]
+        res = vcert.enter_maintenance_one(h1, check_mode=False)
+        self.assertEqual((res["status"], res["code"]), ("failed", "SA-VMCERT-05"))
+
+        # 4. Cluster with insufficient free memory on peer -> SA-VMCERT-05
+        cl = NS(name="CL1", configurationEx=NS(drsConfig=NS(enabled=True, defaultVmBehavior="fullyAutomated")), host=[])
+        h1 = _Host(name="esx01", parent=cl, vms=[_vm("vm1", mem_mb=32768)], mem_gb=64, used_mb=32768)
+        h2 = _Host(name="esx02", parent=cl, mem_gb=32, used_mb=24576)  # only 8192 MB free
+        cl.host = [h1, h2]
+        res = vcert.enter_maintenance_one(h1, check_mode=False)
+        self.assertEqual((res["status"], res["code"]), ("failed", "SA-VMCERT-05"))
+
+    def test_enter_vsan_and_vcls_and_check_mode_and_timeout(self):
+        # Ignores powered-off VMs and vCLS agent VMs, passes vSAN mode when vSAN enabled
+        cl = NS(
+            name="CL-VSAN",
+            configurationEx=NS(
+                drsConfig=NS(enabled=True, defaultVmBehavior="fullyAutomated"),
+                vsanConfigInfo=NS(enabled=True),
+            ),
+            host=[],
+        )
+        h1 = _Host(name="esx01", parent=cl, vms=[_vm("vCLS-1", ext_key="com.vmware.vcls"), _vm("off1", power="poweredOff")])
+        h2 = _Host(name="esx02", parent=cl)
+        cl.host = [h1, h2]
+
+        dry = vcert.enter_maintenance_one(h1, vsan_mode="ensureObjectAccessibility", timeout=1800, check_mode=True)
+        self.assertEqual((dry["status"], dry["vsan_enabled"]), ("would enter", True))
+        self.assertEqual(h1.enter_calls, [])
+
+        ok = vcert.enter_maintenance_one(h1, vsan_mode="ensureObjectAccessibility", timeout=1800, check_mode=False)
+        self.assertEqual((ok["status"], ok["changed"], ok["vsan_enabled"]), ("entered", True, True))
+        self.assertTrue(h1.runtime.inMaintenanceMode)
+        self.assertIn("maintenanceSpec", h1.enter_calls[0])
+        self.assertEqual(h1.enter_calls[0]["maintenanceSpec"].vsanMode.objectAction, "ensureObjectAccessibility")
+        self.assertFalse(h1.enter_calls[0]["evacuatePoweredOffVms"])
+
+        # Already in maintenance mode
+        again = vcert.enter_maintenance_one(h1)
+        self.assertEqual((again["status"], again["changed"]), ("already in", False))
+
+        # Timeout -> SA-VMCERT-06
+        h3 = _Host(name="esx03", parent=cl)
+        h3._enter_result = "running"
+        t = [0]
+        res = vcert.enter_maintenance_one(h3, timeout=10, sleep=lambda s: t.__setitem__(0, t[0] + s), clock=lambda: t[0])
+        self.assertEqual((res["status"], res["code"]), ("failed", "SA-VMCERT-06"))
+
+    def test_exit_maintenance_only_when_healthy(self):
+        for bad_kw in ({"conn": "disconnected"}, {"overall": "red"}, {"quarantine": True}, {"power": "poweredOff"}):
+            h = _Host(maint=True, **bad_kw)
+            res = vcert.exit_maintenance_one(h)
+            self.assertEqual((res["status"], res["code"]), ("failed", "SA-VMCERT-07"))
+            self.assertTrue(h.runtime.inMaintenanceMode)
+            self.assertEqual(h.exit_calls, [])
+
+        h_ok = _Host(maint=True)
+        dry = vcert.exit_maintenance_one(h_ok, check_mode=True)
+        self.assertEqual(dry["status"], "would exit")
+        self.assertTrue(h_ok.runtime.inMaintenanceMode)
+
+        res = vcert.exit_maintenance_one(h_ok, check_mode=False)
+        self.assertEqual((res["status"], res["changed"]), ("exited", True))
+        self.assertFalse(h_ok.runtime.inMaintenanceMode)
+
+        not_in = vcert.exit_maintenance_one(h_ok)
+        self.assertEqual(not_in["status"], "not in maintenance")
+
+
+class DirectoryAndVerifyTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="sa-vmcert-test-")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_directory_layout_pending_and_path_traversal(self):
+        pki = _make_pki("esx01.example.mil")
+        folder = vdir.open_folder(self.tmp)
+        try:
+            # Check mode writes nothing
+            dry = vdir.write_requests(
+                folder,
+                [{"host": "esx01.example.mil", "vcenter": "vc01.example.mil", "csr": pki["csr_pem"],
+                  "old_expires": "2027-01-01", "old_sha256": "aa" * 32}],
+                check_mode=True,
+            )
+            self.assertEqual(dry[0]["status"], "would write")
+            self.assertFalse(os.path.exists(os.path.join(self.tmp, "esx01.example.mil")))
+
+            # Live write creates <host>/<host>.csr + request.json
+            res = vdir.write_requests(
+                folder,
+                [{"host": "esx01.example.mil", "vcenter": "vc01.example.mil", "kind": "esxi", "csr": pki["csr_pem"],
+                  "old_expires": "2027-01-01", "old_sha256": "aa" * 32, "ritm": "RITM0012345", "aap_job_id": "42"}],
+                check_mode=False,
+            )
+            self.assertEqual(res[0]["status"], "written")
+            req_path = os.path.join(self.tmp, "esx01.example.mil", "request.json")
+            csr_path = os.path.join(self.tmp, "esx01.example.mil", "esx01.example.mil.csr")
+            self.assertTrue(os.path.isfile(req_path))
+            self.assertTrue(os.path.isfile(csr_path))
+            req = json.loads(open(req_path).read()) if False else None
+            with open(req_path) as rf:
+                req = json.load(rf)
+            self.assertEqual(req["host"], "esx01.example.mil")
+            self.assertEqual(req["vcenter"], "vc01.example.mil")
+            self.assertEqual(req["ritm"], "RITM0012345")
+            self.assertEqual(req["sans"], ["esx01.example.mil", "192.0.2.10"])
+            self.assertEqual(len(req["csr_sha256"]), 64)
+            self.assertEqual(len(req["public_key_sha256"]), 64)
+            self.assertTrue(req["date"].endswith("Z"))
+
+            # check_pending finds matching old cert, ignores replaced cert
+            pend, by_id = vdir.check_pending(folder, [{"host": "esx01.example.mil", "id": "id1", "old_sha256": "aa" * 32}])
+            self.assertIn("esx01.example.mil", pend)
+            self.assertIn("id1", by_id)
+            pend2, _ = vdir.check_pending(folder, [{"host": "esx01.example.mil", "id": "id1", "old_sha256": "bb" * 32}])
+            self.assertEqual(pend2, {})
+
+            # Path traversal refused
+            for bad in ("../evil", "a/b", r"a\b", "..", ""):
+                with self.assertRaises(vdir.DirFail) as ctx:
+                    vdir.validate_host_segment(bad)
+                self.assertEqual(ctx.exception.code, "SA-VMCERT-09")
+        finally:
+            folder.close()
+
+    def test_verify_decisions_and_file_formats(self):
+        pki = _make_pki("esx01.example.mil", sans=("esx01.example.mil", "192.0.2.10"))
+        bundle_cas = [pki["root"]]
+        folder = vdir.open_folder(self.tmp)
+        try:
+            vdir.write_requests(folder, [{"host": "esx01.example.mil", "vcenter": "vc01.example.mil", "csr": pki["csr_pem"]}])
+            hdir = os.path.join(self.tmp, "esx01.example.mil")
+
+            # 1. Missing issued cert -> SA-VMCERT-11
+            r0 = vdir.read_issued(folder, [{"host": "esx01.example.mil"}], ["cer", "crt", "pem", "p7b", "zip"], 1048576, bundle_cas)[0]
+            self.assertEqual((r0["status"], r0["code"]), ("waiting", "SA-VMCERT-11"))
+
+            # 2. Wrong key -> SA-VMCERT-12
+            wrong_pki = _make_pki("esx01.example.mil")
+            with open(os.path.join(hdir, "wrong.cer"), "wb") as f:
+                f.write(wrong_pki["leaf_der"])
+            r_key = vdir.read_issued(folder, [{"host": "esx01.example.mil"}], ["cer", "crt", "pem", "p7b"], 1048576, bundle_cas)[0]
+            self.assertEqual((r_key["status"], r_key["code"]), ("held", "SA-VMCERT-12"))
+            os.unlink(os.path.join(hdir, "wrong.cer"))
+
+            # 3. Valid DER .cer + separate PEM intermediate -> READY (no problems)
+            with open(os.path.join(hdir, "issued.cer"), "wb") as f:
+                f.write(pki["leaf_der"])
+            with open(os.path.join(hdir, "ca.pem"), "w") as f:
+                f.write(pki["int_pem"])
+            r_der = vdir.read_issued(folder, [{"host": "esx01.example.mil"}], ["cer", "crt", "pem", "p7b"], 1048576, bundle_cas)[0]
+            self.assertEqual((r_der["status"], r_der["problems"]), ("issued", []))
+            self.assertEqual(len(r_der["chain"]), 2)
+            self.assertTrue(r_der["chain"][1]["from_bundle"])
+            os.unlink(os.path.join(hdir, "issued.cer"))
+            os.unlink(os.path.join(hdir, "ca.pem"))
+
+            # 4. DER .p7b bundle (leaf + inter) -> READY
+            p7_der = pkcs7.serialize_certificates([pki["leaf"], pki["inter"]], serialization.Encoding.DER)
+            with open(os.path.join(hdir, "bundle.p7b"), "wb") as f:
+                f.write(p7_der)
+            r_p7b = vdir.read_issued(folder, [{"host": "esx01.example.mil"}], ["cer", "crt", "pem", "p7b"], 1048576, bundle_cas)[0]
+            self.assertEqual((r_p7b["status"], r_p7b["problems"]), ("issued", []))
+            os.unlink(os.path.join(hdir, "bundle.p7b"))
+
+            # 5. PEM .p7b -> READY
+            p7_pem = pkcs7.serialize_certificates([pki["leaf"], pki["inter"]], serialization.Encoding.PEM)
+            with open(os.path.join(hdir, "bundle_pem.p7b"), "wb") as f:
+                f.write(p7_pem)
+            r_p7p = vdir.read_issued(folder, [{"host": "esx01.example.mil"}], ["cer", "crt", "pem", "p7b"], 1048576, bundle_cas)[0]
+            self.assertEqual((r_p7p["status"], r_p7p["problems"]), ("issued", []))
+            os.unlink(os.path.join(hdir, "bundle_pem.p7b"))
+
+            # 6. Zip containing PEM cert + chain -> READY
+            with zipfile.ZipFile(os.path.join(hdir, "cert.zip"), "w") as z:
+                z.writestr("esx01.crt", pki["leaf_pem"] + pki["int_pem"])
+            r_zip = vdir.read_issued(folder, [{"host": "esx01.example.mil"}], ["cer", "crt", "pem", "p7b", "zip"], 1048576, bundle_cas)[0]
+            self.assertEqual((r_zip["status"], r_zip["problems"]), ("issued", []))
+        finally:
+            folder.close()
+
+        # Direct verify_cert_for_host failure modes:
+        # SAN mismatch -> SA-VMCERT-13
+        san_bad = vverify.verify_cert_for_host(pki["leaf"], "other.example.mil", extra_cas=[pki["inter"]], bundle_cas=bundle_cas)
+        self.assertFalse(san_bad["ok"])
+        self.assertEqual(san_bad["code"], "SA-VMCERT-13")
+
+        # Expired cert -> SA-VMCERT-14
+        exp_pki = _make_pki("esx01.example.mil", expired=True)
+        exp_res = vverify.verify_cert_for_host(exp_pki["leaf"], "esx01.example.mil", extra_cas=[exp_pki["inter"]], bundle_cas=[exp_pki["root"]])
+        self.assertEqual((exp_res["ok"], exp_res["code"]), (False, "SA-VMCERT-14"))
+
+        # Short validity (< min_days) -> SA-VMCERT-14
+        short_pki = _make_pki("esx01.example.mil", days=10)
+        short_res = vverify.verify_cert_for_host(short_pki["leaf"], "esx01.example.mil", extra_cas=[short_pki["inter"]], bundle_cas=[short_pki["root"]], min_days=30)
+        self.assertEqual((short_res["ok"], short_res["code"]), (False, "SA-VMCERT-14"))
+
+        # Chain fail: missing chain -> SA-VMCERT-15
+        miss_res = vverify.verify_cert_for_host(pki["leaf"], "esx01.example.mil", extra_cas=[], bundle_cas=bundle_cas)
+        self.assertEqual((miss_res["ok"], miss_res["code"]), (False, "SA-VMCERT-15"))
+
+        # Untrusted root -> SA-VMCERT-15
+        rogue = _make_pki("esx01.example.mil")
+        rogue_res = vverify.verify_cert_for_host(rogue["leaf"], "esx01.example.mil", extra_cas=[rogue["inter"], rogue["root"]], bundle_cas=bundle_cas)
+        self.assertEqual((rogue_res["ok"], rogue_res["code"]), (False, "SA-VMCERT-15"))
+
+        # Expired intermediate -> SA-VMCERT-15
+        int_exp = _make_pki("esx01.example.mil", int_expired=True)
+        ie_res = vverify.verify_cert_for_host(int_exp["leaf"], "esx01.example.mil", extra_cas=[int_exp["inter"]], bundle_cas=[int_exp["root"]])
+        self.assertEqual((ie_res["ok"], ie_res["code"]), (False, "SA-VMCERT-15"))
+
+    def test_smb_validation_and_mocked_smbclient(self):
+        # Invalid UNC / URL parts / embedded credentials -> SA-VMCERT-09
+        for bad in ("smb://fileserver.example.mil/share?q=1", "\\\\user@fileserver.example.mil\\share", "\\\\onlyserver", "\\\\fs\\sh\\bad*char"):
+            with self.assertRaises(vdir.DirFail) as ctx:
+                vdir.smb_path(bad)
+            self.assertEqual(ctx.exception.code, "SA-VMCERT-09")
+        self.assertEqual(vdir.smb_path("//fs.example.mil/pki/esxi"), ("fs.example.mil", "\\\\fs.example.mil\\pki\\esxi"))
+
+        # Mock smbclient module
+        store = {}
+        dirs = {"\\\\fs.example.mil\\pki\\esxi"}
+
+        class _File(object):
+            def __init__(self, path, mode):
+                self.path, self.mode, self.buf = path, mode, bytearray()
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                if "w" in self.mode or "x" in self.mode:
+                    store[self.path] = bytes(self.buf)
+
+            def write(self, b):
+                self.buf.extend(b)
+
+            def read(self):
+                if self.path not in store:
+                    raise FileNotFoundError(2, "No such file", self.path)
+                return store[self.path]
+
+        def _makedirs(p, exist_ok=True, **kw):
+            dirs.add(p)
+
+        def _replace(src, dst, **kw):
+            store[dst] = store.pop(src)
+
+        def _listdir(p, **kw):
+            prefix = p.rstrip("\\") + "\\"
+            names = set()
+            for k in list(store.keys()) + list(dirs):
+                if k.startswith(prefix):
+                    rest = k[len(prefix):]
+                    if rest:
+                        names.add(rest.split("\\", 1)[0])
+            return sorted(names)
+
+        fake_smb = NS(
+            register_session=lambda *a, **kw: None,
+            path=NS(isdir=lambda p, **kw: p in dirs),
+            makedirs=_makedirs,
+            open_file=lambda p, mode="rb", **kw: _File(p, mode),
+            replace=_replace,
+            remove=lambda p, **kw: store.pop(p, None),
+            listdir=_listdir,
+        )
+        old_smb = sys.modules.get("smbclient")
+        sys.modules["smbclient"] = fake_smb
+        os.environ["SMB_SHARE_USERNAME"] = "svc@EXAMPLE.MIL"
+        os.environ["SMB_SHARE_PASSWORD"] = "secret"
+        try:
+            pki = _make_pki("esx01.example.mil")
+            f = vdir.open_folder("\\\\fs.example.mil\\pki\\esxi")
+            try:
+                res = vdir.write_requests(f, [{"host": "esx01.example.mil", "vcenter": "vc01.example.mil", "csr": pki["csr_pem"]}])
+                self.assertEqual(res[0]["status"], "written")
+                self.assertIn("\\\\fs.example.mil\\pki\\esxi\\esx01.example.mil\\esx01.example.mil.csr", store)
+                self.assertIn("\\\\fs.example.mil\\pki\\esxi\\esx01.example.mil\\request.json", store)
+                pend, _ = vdir.check_pending(f, [{"host": "esx01.example.mil"}])
+                self.assertIn("esx01.example.mil", pend)
+            finally:
+                f.close()
+        finally:
+            os.environ.pop("SMB_SHARE_USERNAME", None)
+            os.environ.pop("SMB_SHARE_PASSWORD", None)
+            if old_smb is not None:
+                sys.modules["smbclient"] = old_smb
+            else:
+                sys.modules.pop("smbclient", None)
+
+
+class InstallTlsAndEmailTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="sa-vmcert-tls-")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _start_tls_server(self, cert_pem, key_obj):
+        cert_file = os.path.join(self.tmp, "srv.crt")
+        key_file = os.path.join(self.tmp, "srv.key")
+        with open(cert_file, "w") as f:
+            f.write(cert_pem)
+        with open(key_file, "wb") as f:
+            f.write(key_obj.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.TraditionalOpenSSL, serialization.NoEncryption()))
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(cert_file, key_file)
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(5)
+        port = srv.getsockname()[1]
+        stop = threading.Event()
+
+        def serve():
+            srv.settimeout(0.2)
+            while not stop.is_set():
+                try:
+                    conn, _ = srv.accept()
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+                try:
+                    with ctx.wrap_socket(conn, server_side=True) as tls:
+                        tls.recv(64)
+                except Exception:
+                    pass
+                finally:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+
+        t = threading.Thread(target=serve, daemon=True)
+        t.start()
+        return port, stop, srv
+
+    def test_real_tls_handshake_and_conditional_maintenance_exit(self):
+        pki = _make_pki("esx01.example.mil")
+        bad_pki = _make_pki("esx01.example.mil")
+        good_sha = hashlib.sha256(pki["leaf_der"]).hexdigest()
+
+        class FakeInstallHost(object):
+            def __init__(self, maint=True, overall="green"):
+                self.name = "esx01.example.mil"
+                self.runtime = NS(connectionState="connected", inMaintenanceMode=maint, powerState="poweredOn", inQuarantineMode=False)
+                self.overallStatus = overall
+                self.config = NS(certificate=None)
+                self.exit_called = False
+                self.cm = NS(
+                    certificateInfo=NS(notAfter=None, issuer="", subject=""),
+                    InstallServerCertificate=self._install,
+                    NotifyAffectedServices=lambda: None,
+                )
+                self.configManager = NS(certificateManager=self.cm)
+
+            def _install(self, cert):
+                self.config.certificate = cert.encode("ascii")
+                self.cm.certificateInfo = NS(notAfter=pki["leaf"].not_valid_after_utc.replace(tzinfo=None),
+                                            issuer="CN=DoD ID CA-70 Test", subject="CN=esx01.example.mil")
+
+            def ExitMaintenanceMode_Task(self, **kw):
+                self.exit_called = True
+                self.runtime.inMaintenanceMode = False
+                return _Task("success")
+
+        trusted = {
+            hashlib.sha256(pki["root"].public_bytes(serialization.Encoding.DER)).hexdigest(),
+            hashlib.sha256(pki["inter"].public_bytes(serialization.Encoding.DER)).hexdigest(),
+        }
+        # 1. Success: TLS matches + healthy -> exits maintenance mode
+        port_ok, stop_ok, srv_ok = self._start_tls_server(pki["leaf_pem"], pki["leaf_key"])
+        try:
+            h = FakeInstallHost(maint=True)
+            facts = NS(name="vc01.example.mil", error="", mode="custom", version="8.0.3", build="24322831",
+                       hosts={"esx01.example.mil": h}, roots=trusted,
+                       roots_error="", validate_certs=False, timeout=5)
+            item = {
+                "key": "vc01|esxi|esx01.example.mil", "vcenter": "vc01.example.mil", "kind": "esxi", "name": "esx01.example.mil",
+                "expected_pubkey_sha256": vverify.spki_sha256(pki["csr"]), "expected_sans": ["esx01.example.mil", "192.0.2.10"],
+                "cert": vverify.describe_cert(pki["leaf"]),
+                "chain": [vverify.describe_cert(pki["inter"]), vverify.describe_cert(pki["root"])],
+            }
+            p = vci.plan_one(item, facts, True, 5, verify_name=True, bundle_cas=[pki["root"]], tls_verify=True, host_port_num=port_ok, exit_maintenance=True)
+            self.assertEqual(p["status"], "ready", p)
+            out = vci.install_esxi(p, facts, 10, False, tls_verify=True, host_port_num=port_ok, exit_maintenance=True,
+                                   host_tls_map={"esx01.example.mil": "127.0.0.1:%d" % port_ok})
+            self.assertEqual(out["status"], "installed", out)
+            self.assertTrue(h.exit_called)
+            self.assertFalse(h.runtime.inMaintenanceMode)
+            self.assertIn("TLS port %d (sha256 %s)" % (port_ok, good_sha), out["verified"])
+        finally:
+            stop_ok.set()
+            srv_ok.close()
+
+        # 2. Failure: TLS serves wrong cert -> SA-VMCERT-17 and does NOT exit maintenance mode
+        port_bad, stop_bad, srv_bad = self._start_tls_server(bad_pki["leaf_pem"], bad_pki["leaf_key"])
+        try:
+            h = FakeInstallHost(maint=True)
+            facts = NS(name="vc01.example.mil", error="", mode="custom", version="8.0.3", build="24322831",
+                       hosts={"esx01.example.mil": h}, roots=trusted,
+                       roots_error="", validate_certs=False, timeout=5)
+            item = {
+                "key": "vc01|esxi|esx01.example.mil", "vcenter": "vc01.example.mil", "kind": "esxi", "name": "esx01.example.mil",
+                "expected_pubkey_sha256": vverify.spki_sha256(pki["csr"]),
+                "cert": vverify.describe_cert(pki["leaf"]),
+                "chain": [vverify.describe_cert(pki["inter"]), vverify.describe_cert(pki["root"])],
+            }
+            p = vci.plan_one(item, facts, True, 5, verify_name=True, bundle_cas=[pki["root"]], tls_verify=True, host_port_num=port_bad, exit_maintenance=True)
+            t = [0.0]
+            out = vci.install_esxi(p, facts, 2, False, tls_verify=True, host_port_num=port_bad, exit_maintenance=True,
+                                   sleep=lambda s: t.__setitem__(0, t[0] + s), clock=lambda: t[0],
+                                   host_tls_map={"esx01.example.mil": "127.0.0.1:%d" % port_bad})
+            self.assertEqual((out["status"], out["code"]), ("failed", "SA-VMCERT-17"))
+            self.assertFalse(h.exit_called)
+            self.assertTrue(h.runtime.inMaintenanceMode)
+        finally:
+            stop_bad.set()
+            srv_bad.close()
+
+    def test_email_csr_via_mock_smtp(self):
+        received = []
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(5)
+        port = srv.getsockname()[1]
+        stop = threading.Event()
+
+        def smtp_loop():
+            srv.settimeout(0.2)
+            while not stop.is_set():
+                try:
+                    c, _ = srv.accept()
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+                with c:
+                    c.sendall(b"220 mock.example.mil ESMTP\r\n")
+                    f = c.makefile("rwb", buffering=0)
+                    in_data, buf = False, []
+                    for raw in f:
+                        if in_data:
+                            if raw == b".\r\n":
+                                received.append(b"".join(buf))
+                                in_data = False
+                                c.sendall(b"250 OK\r\n")
+                            else:
+                                buf.append(raw[1:] if raw.startswith(b"..") else raw)
+                            continue
+                        cmd = raw.decode("ascii", "replace").strip().upper()
+                        if cmd.startswith(("EHLO", "HELO")):
+                            c.sendall(b"250-mock\r\n250 OK\r\n")
+                        elif cmd.startswith(("MAIL FROM:", "RCPT TO:")):
+                            c.sendall(b"250 OK\r\n")
+                        elif cmd == "DATA":
+                            in_data = True
+                            buf = []
+                            c.sendall(b"354 End with .\r\n")
+                        elif cmd == "QUIT":
+                            c.sendall(b"221 Bye\r\n")
+                            break
+
+        th = threading.Thread(target=smtp_loop, daemon=True)
+        th.start()
+        try:
+            pki = _make_pki("esx01.example.mil")
+            csr_file = os.path.join(self.tmp, "esx01.example.mil.csr")
+            with open(csr_file, "w") as fh:
+                fh.write(pki["csr_pem"])
+            args = {
+                "host": "127.0.0.1", "port": port, "security": "none",
+                "sender": "aap-noreply@example.mil", "to": ["pki@example.mil"], "cc": [],
+                "subject": "[AAP] VMware CSR request: 1 CSR(s)",
+                "body": "Host: esx01.example.mil\nSubject: CN=esx01.example.mil\nSANs: esx01.example.mil, 192.0.2.10\n",
+                "html": None, "images": [], "attachments": [{"path": csr_file, "filename": "esx01.example.mil.csr"}],
+                "ca_path": None, "timeout": 5,
+            }
+            proc = subprocess.run(
+                [sys.executable, os.path.join(REPO, "roles", "site_email", "library", "site_mail.py")],
+                input=json.dumps({"ANSIBLE_MODULE_ARGS": args}),
+                capture_output=True, text=True, check=True,
+            )
+            res = json.loads(proc.stdout)
+            self.assertTrue(res["changed"])
+            self.assertEqual(len(received), 1)
+            msg = email.message_from_bytes(received[0])
+            atts = [p.get_filename() for p in msg.walk() if p.get_filename()]
+            self.assertEqual(atts, ["esx01.example.mil.csr"])
+        finally:
+            stop.set()
+            srv.close()
+
+
+class PlaybookValidationTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="sa-vmcert-pb-")
+        self.inv = os.path.join(self.tmp, "inv.yml")
+        with open(self.inv, "w") as f:
+            f.write("all:\n  hosts:\n    localhost:\n      ansible_connection: local\n      ansible_python_interpreter: %s\n    otherhost:\n      ansible_connection: local\n" % sys.executable)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _run_pb(self, pb, extra, limit=None):
+        cmd = ["ansible-playbook", "-i", self.inv, os.path.join(REPO, "playbooks", pb), "-e", json.dumps(extra)]
+        if limit:
+            cmd += ["--limit", limit]
+        env = dict(os.environ, ANSIBLE_NOCOLOR="1", ANSIBLE_LOCALHOST_WARNING="False", ANSIBLE_DEPRECATION_WARNINGS="False")
+        env.pop("SN_HOST", None)
+        return subprocess.run(cmd, cwd=REPO, env=env, capture_output=True, text=True)
+
+    def test_request_and_install_coded_guards(self):
+        # SA-VMCERT-01 / SA-LIMIT-01
+        r0 = self._run_pb("vmware_cert_request.yml", {"vmware_cert_request_for": ["esx01.example.mil"]}, limit="otherhost")
+        self.assertNotEqual(r0.returncode, 0)
+        self.assertIn("SA-VMCERT-01", r0.stdout + r0.stderr)
+
+        # SA-VMCERT-02: all outputs off
+        r1 = self._run_pb("vmware_cert_request.yml", {
+            "vmware_cert_request_for": ["esx01.example.mil"],
+            "vmware_cert_request_servicenow": False,
+            "vmware_cert_request_email": [],
+            "vmware_cert_request_dir": "",
+        })
+        self.assertNotEqual(r1.returncode, 0)
+        self.assertIn("SA-VMCERT-02", r1.stdout + r1.stderr)
+
+        # SA-VMCERT-03: servicenow on, no SN_HOST
+        r2 = self._run_pb("vmware_cert_request.yml", {"vmware_cert_request_for": ["esx01.example.mil"], "vmware_cert_request_servicenow": True})
+        self.assertNotEqual(r2.returncode, 0)
+        self.assertIn("SA-VMCERT-03", r2.stdout + r2.stderr)
+
+        # SA-VMCERT-10: email on, no SMTP relay
+        r3 = self._run_pb("vmware_cert_request.yml", {
+            "vmware_cert_request_for": ["esx01.example.mil"],
+            "vmware_cert_request_servicenow": False,
+            "vmware_cert_request_email": ["pki@example.mil"],
+            "report_email_smtp_host": "",
+            "report_email_from": "",
+        })
+        self.assertNotEqual(r3.returncode, 0)
+        self.assertIn("SA-VMCERT-10", r3.stdout + r3.stderr)
+
+        # SA-VMCERT-18: invalid install source
+        r4 = self._run_pb("vmware_cert_install_check.yml", {"vmware_cert_install_source": "bogus"})
+        self.assertNotEqual(r4.returncode, 0)
+        self.assertIn("SA-VMCERT-18", r4.stdout + r4.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

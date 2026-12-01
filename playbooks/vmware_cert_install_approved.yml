@@ -14,6 +14,22 @@
 #
 # Credentials: "VMware vCenter" (administrator@vsphere.local or a member of CAAdmins: it replaces certificates and adds
 # trusted roots) and "ServiceNow API" (the work notes; without it, only the job says what it did).
+# Limit-proof (1.148.5, SA-LIMIT-01 / SA-VMCERT-01): fail loudly if a Limit excludes localhost.
+- name: Guard - no Limit excluding localhost (SA-LIMIT-01)
+  hosts: all:localhost
+  connection: local
+  become: false
+  gather_facts: false
+  run_once: true
+  vars:
+    ansible_connection: local
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+  tasks:
+    - name: Refuse a Limit that excludes localhost (SA-LIMIT-01)
+      ansible.builtin.fail:
+        msg: "SA-VMCERT-01 / SA-LIMIT-01: this job runs on the AAP side and ignores no Limit - clear the Limit and run again"
+      when: ansible_limit | default('', true) | length > 0 and 'localhost' not in ansible_play_hosts_all
+
 - name: VMware certificate install - the approved certificates
   hosts: localhost
   connection: local

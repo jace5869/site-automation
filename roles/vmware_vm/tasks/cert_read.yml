@@ -33,6 +33,7 @@
       {{ _vcert_read.certs | vmware_cert_plan({
            'warn_days': (_vcert_warn_in | default(vmware_cert_warn_days)) | int, 'crit_days': vmware_cert_crit_days | int, 'only': _vcert_only,
            'vmca_issuers': vmware_cert_vmca_issuers | default([], true), 'vmca_csr': vmware_cert_vmca_csr | bool,
+           'force': _vcert_force_in | default(false) | bool,
            'job': awx_job_id | default(''), 'time': now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ')}) }}
     _vcert_sn: "{{ lookup('ansible.builtin.env', 'SN_HOST') | trim | length > 0 }}"
     _vcert_only_list: "{{ _vcert_only }}"
@@ -47,6 +48,6 @@
   ansible.builtin.assert:
     that: _vcert.certs | length > 0 or _vcert_read.certs | length == 0
     fail_msg: >-
-      vmware_cert_only ({{ _vcert_only_list | join(', ') }}) matches none of the vCenters and hosts read:
-      {{ _vcert.left_out | join(', ') }}. Nothing was sent to ServiceNow.
+      SA-VMCERT-04: vmware_cert_only ({{ _vcert_only_list | join(', ') }}) matches none of the vCenters and hosts read:
+      {{ _vcert.left_out | join(', ') }}. Nothing was sent to ServiceNow. Fix: Verify the exact host name in vCenter, check vmware_vcenters, and ensure the host is connected.
     quiet: true

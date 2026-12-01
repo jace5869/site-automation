@@ -119,6 +119,7 @@ LAUNCH_DOCS = {
     "Windows - local group members": {"portal": True},
     "Windows certificate report": {"portal": True},
     "Windows STIG drift report": {"portal": True},
+    "VMware - certificate request": {"ask_job_type": True},
 }
 # 1.107.0: the survey questions "AAP - set up job templates" adds to a template when they are missing (never one changed
 # or taken off): the answers the catalog's workflows give its steps, as each guide names the question
@@ -170,6 +171,19 @@ SURVEYS = {
         {"question_name": "Which checks?", "variable": "health_checks", "type": "multiselect",
          "choices": ["daily", "weekly", "all", "disk", "services", "performance", "time", "network", "eventlog", "security", "audit",
                      "accounts", "certs", "patching"], "default": "daily", "required": False}],
+    "VMware - certificate request": [   # docs/VMWARE.md, Request a certificate now
+        {"question_name": "vCenter or ESXi host names (exact, comma or newline separated)", "variable": "vmware_cert_request_for",
+         "type": "textarea", "required": True},
+        {"question_name": "Enter maintenance mode before CSR (ESXi hosts)?", "variable": "vmware_cert_request_maintenance",
+         "type": "multiplechoice", "choices": ["true", "false"], "default": "true", "required": False},
+        {"question_name": "Order in ServiceNow catalog?", "variable": "vmware_cert_request_servicenow",
+         "type": "multiplechoice", "choices": ["true", "false"], "default": "true", "required": False},
+        {"question_name": "Email CSR to (comma-separated, optional)", "variable": "vmware_cert_request_email",
+         "type": "text", "required": False},
+        {"question_name": "Save CSR and request.json to directory or SMB share (optional)", "variable": "vmware_cert_request_dir",
+         "type": "text", "required": False},
+        {"question_name": "Replace existing pending CSR if one is open?", "variable": "vmware_cert_request_replace_pending",
+         "type": "multiplechoice", "choices": ["false", "true"], "default": "false", "required": False}],
 }
 # 1.83.0: the credential kind a template needs whatever its Variables file says - STIG Manager - update writes, so its
 # client is the writer (the same kind as portal_setup_credentials')

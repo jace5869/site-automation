@@ -76,6 +76,25 @@ try:
 except ImportError:
     HAS_PYVMOMI = False
 
+try:
+    from ansible.module_utils.site_vmware_cert_verify import (
+        HAS_CRYPTO,
+        coded_error,
+        load_ca_bundle,
+        verify_cert_for_host,
+        x509,
+    )
+except ImportError:
+    import sys
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "..", "plugins", "module_utils"))
+    from site_vmware_cert_verify import (  # type: ignore
+        HAS_CRYPTO,
+        coded_error,
+        load_ca_bundle,
+        verify_cert_for_host,
+        x509,
+    )
+
 TLS_PATH = "/vcenter/certificate-management/vcenter/tls"
 ROOTS_PATH = "/vcenter/certificate-management/vcenter/trusted-root-chains"
 MODE_KEY = "vpxd.certmgmt.mode"
@@ -279,8 +298,9 @@ def _same_dn(a, b):
 
 
 def host_state(h):
-    """What vCenter shows of a host's certificate: {connection, not_after, issuer, subject, sha256 ('' unknown)}."""
-    out = {"connection": str(h.runtime.connectionState), "not_after": "", "issuer": "", "subject": "", "sha256": ""}
+    """What vCenter shows of a host's certificate: {connection, not_after, issuer, subject, sha256 ('' unknown), in_maintenance}."""
+    out = {"connection": str(h.runtime.connectionState), "not_after": "", "issuer": "", "subject": "", "sha256": "",
+           "in_maintenance": bool(getattr(h.runtime, "inMaintenanceMode", False))}
     cm = h.configManager.certificateManager
     info = cm.certificateInfo if cm is not None else None
     if info is not None:
@@ -293,6 +313,22 @@ def host_state(h):
     except Exception:                           # noqa: BLE001
         pass
     return out
+
+
+def host_healthy_for_exit(h):
+    """True when host h is connected and healthy enough to exit maintenance mode."""
+    rt = getattr(h, "runtime", None)
+    conn = str(getattr(rt, "connectionState", "") or "")
+    if conn != "connected":
+        return False, "connectionState is %s" % (conn or "unknown")
+    pwr = str(getattr(rt, "powerState", "") or "")
+    if pwr in ("poweredOff", "standBy"):
+        return False, "powerState is %s" % pwr
+    if str(getattr(h, "overallStatus", "") or "") == "red":
+        return False, "overallStatus is red"
+    if bool(getattr(rt, "inQuarantineMode", False)):
+        return False, "host is in quarantine mode"
+    return True, ""
 
 
 def shows_new(st, cert):
@@ -350,70 +386,138 @@ class Facts(object):
             self.si = None
 
 
-def plan_one(it, f, trust_check, timeout, tls=tls_der):
-    """One item -> it with status, reason, steps, notes (and add_chain, restart). f: the Facts of its vCenter."""
+def _verify_item_cert(it, trust_check, bundle_cas, min_days, fewer_names, verify_name):
+    """Run pre-install certificate verification (key match, SAN/CN, expiry, chain) when requested or metadata present."""
+    if not HAS_CRYPTO:
+        return None
+    cert = it.get("cert") or {}
+    chain = [c for c in it.get("chain") or [] if c.get("pem")]
+    exp_pk = str(it.get("expected_pubkey_sha256") or "").strip().lower()
+    if not (verify_name or exp_pk or bundle_cas):
+        return None
+    try:
+        leaf_obj = x509.load_pem_x509_certificate(str(cert["pem"]).encode("utf-8"))
+        extra_cas = [x509.load_pem_x509_certificate(str(c["pem"]).encode("utf-8")) for c in chain]
+    except Exception as e:                      # noqa: BLE001
+        return "SA-VMCERT-11", coded_error("SA-VMCERT-11", "issued certificate PEM cannot be parsed (%s)" % e)
+    ver = verify_cert_for_host(
+        leaf_obj,
+        it.get("name", ""),
+        expected_pubkey_sha256=exp_pk,
+        expected_sans=it.get("expected_sans") or (),
+        extra_cas=extra_cas,
+        bundle_cas=bundle_cas or (),
+        trust_check=bool(trust_check and (bool(chain) or bool(bundle_cas))),
+        min_days=min_days,
+        fewer_names=fewer_names,
+        verify_name=verify_name,
+    )
+    if not ver["ok"]:
+        return ver["code"] or "SA-VMCERT-13", "; ".join(ver["problems"])
+    return None
+
+
+def plan_one(
+    it,
+    f,
+    trust_check,
+    timeout,
+    tls=tls_der,
+    verify_name=False,
+    bundle_cas=(),
+    min_days=30,
+    fewer_names=False,
+    tls_verify=False,
+    host_port_num=443,
+    exit_maintenance=False,
+):
+    """One item -> it with status, reason, code, steps, notes (and add_chain, restart). f: the Facts of its vCenter."""
     r = dict(it)
-    r.update(status="ready", reason="", steps=[], notes=[], add_chain=False, restart=False)
+    r.update(status="ready", code="", reason="", steps=[], notes=[], add_chain=False, restart=False)
     cert, chain = it.get("cert") or {}, [c for c in it.get("chain") or [] if c.get("pem")]
     new = str(cert.get("sha256", "")).lower()
     if not cert.get("pem") or not new:
-        return dict(r, status="failed", reason="no issued certificate to install")
+        return dict(r, status="failed", code="SA-VMCERT-11", reason="no issued certificate to install")
     if f.error:
-        return dict(r, status="failed", reason="vCenter %s could not be read: %s" % (f.name, f.error))
+        return dict(r, status="failed", code="SA-VMCERT-04", reason="vCenter %s could not be read: %s" % (f.name, f.error))
     vc = "vCenter %s" % f.name
     if it.get("kind") == "esxi":
         h = f.hosts.get(it.get("name"))
         if h is None:
-            return dict(r, status="failed", reason="%s has no host %s (any more)" % (vc, it.get("name")))
+            return dict(r, status="failed", code="SA-VMCERT-04", reason="%s has no host %s (any more)" % (vc, it.get("name")))
         st = host_state(h)
         if shows_new(st, cert):
             return dict(r, status="installed already", reason="the host has it already")
         if st["connection"] != "connected":
-            return dict(r, status="not connected", reason="the host is %s in %s - a later run" % (st["connection"], vc))
+            return dict(r, status="not connected", code="SA-VMCERT-04",
+                        reason="the host is %s in %s - a later run" % (st["connection"], vc))
+        v_err = _verify_item_cert(it, trust_check, bundle_cas, min_days, fewer_names, verify_name)
+        if v_err is not None:
+            return dict(r, status="held", code=v_err[0], reason=v_err[1])
         old = it.get("old") or {}
         if old.get("expires") and st["not_after"] and not st["not_after"].startswith(old["expires"]):
-            return dict(r, status="held", reason="the host's certificate changed since it was ordered (it expires %s, the ordered "
-                                                 "one replaces one expiring %s): look at it - its request is out of date" % (st["not_after"], old["expires"]))
+            return dict(r, status="held", code="SA-VMCERT-16",
+                        reason="the host's certificate changed since it was ordered (it expires %s, the ordered "
+                               "one replaces one expiring %s): look at it - its request is out of date" % (st["not_after"], old["expires"]))
         if f.mode != "custom":
-            return dict(r, status="held", reason="%s's vpxd.certmgmt.mode is %s, not custom: vCenter may put its own certificate "
-                                                 "back on the host. Set it to custom (vCenter > Configure > Settings > Advanced "
-                                                 "Settings - a person's change), and the next run plans it" % (vc, f.mode or "not set"))
+            return dict(r, status="held", code="SA-VMCERT-16",
+                        reason="%s's vpxd.certmgmt.mode is %s, not custom: vCenter may put its own certificate "
+                               "back on the host. Set it to custom (vCenter > Configure > Settings > Advanced "
+                               "Settings - a person's change), and the next run plans it" % (vc, f.mode or "not set"))
         if trust_check:
             if not chain:
-                return dict(r, status="held", reason="no CA chain came with the certificate on %s: vCenter must trust the issuer, or it "
-                                                     "refuses the host after the replacement - ask the PKI for the chain (.p7b) on the "
-                                                     "request, or keep a CA bundle that has its issuer (cert_install_ca_bundle; or "
-                                                     "vmware_cert_install_trust_check: false when %s trusts it)" % (it.get("ritm", "its request"), vc))
+                return dict(r, status="held", code="SA-VMCERT-15",
+                            reason="no CA chain came with the certificate on %s: vCenter must trust the issuer, or it "
+                                   "refuses the host after the replacement - ask the PKI for the chain (.p7b) on the "
+                                   "request, or keep a CA bundle that has its issuer (cert_install_ca_bundle; or "
+                                   "vmware_cert_install_trust_check: false when %s trusts it)" % (it.get("ritm") or "its request", vc))
             if f.roots is None:
-                return dict(r, status="held", reason="%s's trusted roots could not be read (%s): without them the job cannot tell whether "
-                                                     "vCenter trusts the issuer (vmware_cert_install_trust_check: false when you know it does)"
-                                                     % (vc, f.roots_error))
+                return dict(r, status="held", code="SA-VMCERT-15",
+                            reason="%s's trusted roots could not be read (%s): without them the job cannot tell whether "
+                                   "vCenter trusts the issuer (vmware_cert_install_trust_check: false when you know it does)"
+                                   % (vc, f.roots_error))
             missing = [c for c in chain if str(c.get("sha256", "")).lower() not in f.roots]
             if missing:
                 r["add_chain"] = True
                 r["steps"].append("add the CA chain to %s's trusted roots (%s)" % (vc, "; ".join(c.get("subject", "?") for c in missing)))
         r["steps"].append("install it on the host (InstallServerCertificate: the key the host made with its CSR) and tell the host's services")
         r["steps"].append("reconnect the host in %s if it shows disconnected; then %s must show the new certificate" % (vc, vc))
-        r["notes"].append("the host stays in use: no maintenance mode, its VMs keep running")
+        if tls_verify:
+            r["steps"].append("re-read the ESXi host's served TLS certificate on port %d and confirm its SHA-256 fingerprint" % int(host_port_num or 443))
+        if st.get("in_maintenance"):
+            if exit_maintenance:
+                r["steps"].append("exit maintenance mode once connected and healthy")
+                r["notes"].append("the host is in maintenance mode and will exit after verification")
+            else:
+                r["notes"].append("the host stays in maintenance mode (vmware_cert_install_exit_maintenance: false)")
+        else:
+            r["notes"].append("the host stays in use: no maintenance mode, its VMs keep running")
         return r
     if it.get("kind") == "vcenter":
         host, port = host_port(f.name)
         try:
             cur = der_sha256(tls(host, port, timeout))
         except Exception as e:                  # noqa: BLE001
-            return dict(r, status="failed", reason="%s's certificate could not be read on port %d: %s" % (vc, port, e))
+            return dict(r, status="failed", code="SA-VMCERT-17",
+                        reason="%s's certificate could not be read on port %d: %s" % (vc, port, e))
         if cur == new:
             return dict(r, status="installed already", reason="vCenter serves it already")
+        v_err = _verify_item_cert(it, trust_check, bundle_cas, min_days, fewer_names, verify_name)
+        if v_err is not None:
+            return dict(r, status="held", code=v_err[0], reason=v_err[1])
         old = it.get("old") or {}
         if old.get("expires") and old.get("current") and old["expires"] != old["current"]:
-            return dict(r, status="held", reason="%s's certificate changed since it was ordered (it expires %s; the ordered one replaces one "
-                                                 "expiring %s): look at it - its request is out of date" % (vc, old["current"], old["expires"]))
+            return dict(r, status="held", code="SA-VMCERT-16",
+                        reason="%s's certificate changed since it was ordered (it expires %s; the ordered one replaces one "
+                               "expiring %s): look at it - its request is out of date" % (vc, old["current"], old["expires"]))
         if old.get("sha256") and cur != str(old["sha256"]).lower():
-            return dict(r, status="held", reason="%s's certificate changed since it was ordered: look at it - its request is out of date" % vc)
+            return dict(r, status="held", code="SA-VMCERT-16",
+                        reason="%s's certificate changed since it was ordered: look at it - its request is out of date" % vc)
         if trust_check and not chain:
-            return dict(r, status="held", reason="no CA chain came with the certificate on %s: vCenter needs it with its certificate - ask "
-                                                 "the PKI for the chain (.p7b) on the request, or keep a CA bundle that has its issuer (cert_install_ca_bundle)"
-                                                 % it.get("ritm", "its request"))
+            return dict(r, status="held", code="SA-VMCERT-15",
+                        reason="no CA chain came with the certificate on %s: vCenter needs it with its certificate - ask "
+                               "the PKI for the chain (.p7b) on the request, or keep a CA bundle that has its issuer (cert_install_ca_bundle)"
+                               % (it.get("ritm") or "its request"))
         r["restart"] = version_tuple(f.version) < NO_RESTART
         r["steps"].append("replace %s's Machine SSL certificate (the key vCenter made with its CSR)%s" % (vc, " and add the CA chain" if chain else ""))
         r["steps"].append("then port %d must serve it" % port)
@@ -422,12 +526,40 @@ def plan_one(it, f, trust_check, timeout, tls=tls_der):
                           "vCenter %s: no restart (8.0 Update 2 and later)" % (f.version or "?"))
         r["notes"].append("VMware advises a snapshot of vCenter first (vCenters in linked mode: all of them, together) and vCenter HA off")
         return r
-    return dict(r, status="failed", reason="kind must be vcenter or esxi, not %s" % it.get("kind"))
+    return dict(r, status="failed", code="SA-VMCERT-18", reason="kind must be vcenter or esxi, not %s" % it.get("kind"))
 
 
-def install_esxi(r, f, host_wait, check):
+def _resolve_host_tls(name, default_port, host_tls_map):
+    if host_tls_map and name in host_tls_map:
+        entry = host_tls_map[name]
+        if isinstance(entry, dict):
+            return str(entry.get("host") or name), int(entry.get("port") or default_port or 443)
+        h, p = host_port(str(entry))
+        if ":" not in str(entry):
+            p = int(default_port or 443)
+        return h, p
+    h, p = host_port(name)
+    if ":" not in name:
+        p = int(default_port or 443)
+    return h, p
+
+
+def install_esxi(
+    r,
+    f,
+    host_wait,
+    check,
+    tls_verify=False,
+    host_port_num=443,
+    exit_maintenance=False,
+    maintenance_timeout=1800,
+    tls=tls_der,
+    sleep=time.sleep,
+    clock=time.time,
+    host_tls_map=None,
+):
     """Install one planned host certificate; r: plan_one's result (ready)."""
-    out = dict(r, done=[], verified=[])
+    out = dict(r, done=[], verified=[], code="")
     if check:
         return dict(out, status="would install")
     vc = "vCenter %s" % f.name
@@ -438,7 +570,7 @@ def install_esxi(r, f, host_wait, check):
             api.login(f.name)
             api.add_roots(f.name, [c["pem"] for c in r.get("chain") or [] if c.get("pem")])
         except Exception as e:                  # noqa: BLE001
-            return dict(out, status="failed", reason="%s - nothing was changed on the host" % e)
+            return dict(out, status="failed", code="SA-VMCERT-15", reason="%s - nothing was changed on the host" % e)
         finally:
             api.logout()
         out["done"].append("the CA chain added to %s's trusted roots" % vc)
@@ -448,15 +580,16 @@ def install_esxi(r, f, host_wait, check):
     try:
         cm.InstallServerCertificate(cert=r["cert"]["pem"])
     except Exception as e:                      # noqa: BLE001
-        return dict(out, status="failed", reason="the host refused the certificate (%s) - it keeps its old one. A key mismatch: a CSR "
-                                                 "was made on the host after this one (its key replaced): order again" % fault_text(e))
+        return dict(out, status="failed", code="SA-VMCERT-17",
+                    reason="the host refused the certificate (%s) - it keeps its old one. A key mismatch: a CSR "
+                           "was made on the host after this one (its key replaced): order again" % fault_text(e))
     out["done"].append("installed on the host")
     try:
         cm.NotifyAffectedServices()
         out["done"].append("the host's services told")
     except Exception as e:                      # noqa: BLE001
         out["done"].append("the host's services could not be told (%s): they take it after a restart of its management agents" % fault_text(e))
-    deadline, reconnected, st = time.time() + host_wait, False, {}
+    deadline, reconnected, st = clock() + host_wait, False, {}
     while True:
         try:
             st = host_state(h)
@@ -468,20 +601,97 @@ def install_esxi(r, f, host_wait, check):
             reconnected = True
             try:
                 task = h.ReconnectHost_Task()
-                while task.info.state in ("queued", "running") and time.time() < deadline:
-                    time.sleep(2)
+                while task.info.state in ("queued", "running") and clock() < deadline:
+                    sleep(2)
                 out["done"].append("reconnected in %s%s" % (vc, "" if task.info.state == "success" else
                                                             " - it says: %s" % fault_text(task.info.error)))
             except Exception as e:              # noqa: BLE001
                 out["done"].append("the reconnect failed: %s" % fault_text(e))
             continue                            # look again at once
-        if time.time() >= deadline:
-            return dict(out, status="failed", reason="installed, but after %d s %s shows the host %s with %s: look at the host in the vSphere "
-                                                     "Client (Configure > System > Certificate; Connection > Connect)" % (
-                                                         host_wait, vc, st.get("connection"), ("a certificate expiring " + st["not_after"])
-                                                         if st.get("not_after") else "no certificate"))
-        time.sleep(POLL)
+        if clock() >= deadline:
+            return dict(out, status="failed", code="SA-VMCERT-17",
+                        reason="installed, but after %d s %s shows the host %s with %s: look at the host in the vSphere "
+                               "Client (Configure > System > Certificate; Connection > Connect)" % (
+                                   host_wait, vc, st.get("connection"), ("a certificate expiring " + st["not_after"])
+                                   if st.get("not_after") else "no certificate"))
+        sleep(POLL)
     out["verified"].append("the host (%s shows it)" % vc)
+
+    if tls_verify:
+        new_sha = str(r["cert"].get("sha256", "")).lower()
+        tls_host, tls_port = _resolve_host_tls(r["name"], host_port_num, host_tls_map)
+        tls_deadline = max(clock() + min(30, max(5, int(host_wait))), deadline)
+        last_tls = ""
+        while True:
+            try:
+                got_sha = der_sha256(tls(tls_host, tls_port, f.timeout))
+                if got_sha == new_sha:
+                    break
+                last_tls = "served sha256 %s != expected %s" % (got_sha, new_sha)
+            except Exception as e:              # noqa: BLE001
+                last_tls = "TLS handshake failed (%s)" % e
+            if clock() >= tls_deadline:
+                return dict(
+                    out,
+                    status="failed",
+                    code="SA-VMCERT-17",
+                    reason=coded_error(
+                        "SA-VMCERT-17",
+                        "installed on %s, but TLS handshake verification on %s:%d failed: %s (host kept in current maintenance state)"
+                        % (r["name"], tls_host, tls_port, last_tls),
+                    ),
+                )
+            sleep(min(POLL, max(1, int(tls_deadline - clock()))))
+        out["verified"].append("TLS port %d (sha256 %s)" % (tls_port, new_sha))
+
+    if exit_maintenance and bool(getattr(getattr(h, "runtime", None), "inMaintenanceMode", False)):
+        healthy, why = host_healthy_for_exit(h)
+        if not healthy:
+            return dict(
+                out,
+                status="failed",
+                code="SA-VMCERT-07",
+                reason=coded_error(
+                    "SA-VMCERT-07",
+                    "certificate installed on %s, but refused to exit maintenance mode: %s" % (r["name"], why),
+                ),
+            )
+        try:
+            task = h.ExitMaintenanceMode_Task(timeout=int(maintenance_timeout))
+            m_deadline = clock() + max(1, int(maintenance_timeout))
+            while str(getattr(task.info, "state", "")) in ("queued", "running") and clock() < m_deadline:
+                sleep(2)
+            if str(getattr(task.info, "state", "")) == "error":
+                return dict(
+                    out,
+                    status="failed",
+                    code="SA-VMCERT-07",
+                    reason=coded_error("SA-VMCERT-07", "exit maintenance mode on %s failed: %s" % (r["name"], fault_text(task.info.error))),
+                )
+            if str(getattr(task.info, "state", "")) in ("queued", "running"):
+                return dict(
+                    out,
+                    status="failed",
+                    code="SA-VMCERT-07",
+                    reason=coded_error("SA-VMCERT-07", "exit maintenance mode on %s timed out after %d s" % (r["name"], int(maintenance_timeout))),
+                )
+            if bool(getattr(h.runtime, "inMaintenanceMode", False)):
+                return dict(
+                    out,
+                    status="failed",
+                    code="SA-VMCERT-07",
+                    reason=coded_error("SA-VMCERT-07", "host %s remained in maintenance mode after exit task" % r["name"]),
+                )
+            out["done"].append("exited maintenance mode")
+            out["maintenance"] = "exited"
+        except Exception as e:                  # noqa: BLE001
+            return dict(
+                out,
+                status="failed",
+                code="SA-VMCERT-07",
+                reason=coded_error("SA-VMCERT-07", "exit maintenance mode on %s failed: %s" % (r["name"], fault_text(e))),
+            )
+
     return dict(out, status="installed")
 
 
@@ -527,12 +737,44 @@ def run(module, p):
     for it in items:
         if it.get("vcenter") not in names:
             names.append(it.get("vcenter"))
+    bundle_cas = []
+    bpath = str(p.get("ca_bundle") or "").strip()
+    if bpath and HAS_CRYPTO:
+        try:
+            bundle_cas = load_ca_bundle(bpath)
+        except (IOError, OSError) as e:
+            module.fail_json(msg=coded_error("SA-VMCERT-15", "cert_install_ca_bundle %s cannot be read (%s)" % (bpath, e)))
+        if not bundle_cas:
+            module.fail_json(msg=coded_error("SA-VMCERT-15", "cert_install_ca_bundle %s holds no CA certificates" % bpath))
+    verify_name = bool(p.get("verify_name", False))
+    tls_verify = bool(p.get("tls_verify", False))
+    host_port_num = int(p.get("host_port", 443))
+    exit_maintenance = bool(p.get("exit_maintenance", False))
+    maintenance_timeout = int(p.get("maintenance_timeout", 1800))
+    min_days = int(p.get("min_days", 30))
+    fewer_names = bool(p.get("fewer_names", False))
+    host_tls_map = p.get("host_tls_map") or {}
     facts = {}
     try:
         for n in names:
             need = p["trust_check"] and any(i.get("kind") == "esxi" and i.get("vcenter") == n for i in items)
             facts[n] = Facts(n, p["validate_certs"], p["timeout"], need).read()
-        planned = [plan_one(it, facts[it.get("vcenter")], p["trust_check"], p["timeout"]) for it in items]
+        planned = [
+            plan_one(
+                it,
+                facts[it.get("vcenter")],
+                p["trust_check"],
+                p["timeout"],
+                verify_name=verify_name,
+                bundle_cas=bundle_cas,
+                min_days=min_days,
+                fewer_names=fewer_names,
+                tls_verify=tls_verify,
+                host_port_num=host_port_num,
+                exit_maintenance=exit_maintenance,
+            )
+            for it in items
+        ]
         if p["action"] == "plan":
             return {"changed": False, "plan": planned}
         done = []
@@ -554,7 +796,17 @@ def run(module, p):
                 if r.get("add_chain") and all(str(c.get("sha256", "")).lower() in have for c in r.get("chain") or []):
                     # an earlier host of this run (same CA) added the chain: it is not added twice
                     r = dict(r, add_chain=False, steps=[x for x in r["steps"] if not x.startswith("add the CA chain")])
-                res = install_esxi(r, f, p["host_wait"], module.check_mode)
+                res = install_esxi(
+                    r,
+                    f,
+                    p["host_wait"],
+                    module.check_mode,
+                    tls_verify=tls_verify,
+                    host_port_num=host_port_num,
+                    exit_maintenance=exit_maintenance,
+                    maintenance_timeout=maintenance_timeout,
+                    host_tls_map=host_tls_map,
+                )
                 chain_added = res.pop("chain_added", False)
                 if chain_added or (module.check_mode and r.get("add_chain")):    # a dry run: the chain once too
                     added.setdefault(it.get("vcenter"), set()).update(str(c.get("sha256", "")).lower() for c in r.get("chain") or [])
@@ -578,7 +830,16 @@ def main():
                            host_wait=dict(type="int", default=300),
                            vcenter_wait=dict(type="int", default=1800),
                            validate_certs=dict(type="bool", default=True),
-                           timeout=dict(type="int", default=30)),
+                           timeout=dict(type="int", default=30),
+                           tls_verify=dict(type="bool", default=True),
+                           host_port=dict(type="int", default=443),
+                           exit_maintenance=dict(type="bool", default=True),
+                           maintenance_timeout=dict(type="int", default=1800),
+                           verify_name=dict(type="bool", default=False),
+                           ca_bundle=dict(type="str", default=""),
+                           min_days=dict(type="int", default=30),
+                           fewer_names=dict(type="bool", default=False),
+                           host_tls_map=dict(type="dict", default={})),
         supports_check_mode=True,
     )
     if not HAS_PYVMOMI:

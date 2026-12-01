@@ -1715,8 +1715,8 @@ job_templates:
         email/website if set
   - name: VMware - certificate request
     playbook: playbooks/vmware_cert_request.yml
-    credentials: [vmware, servicenow]
-    optional_credentials: []
+    credentials: [vmware]
+    optional_credentials: [servicenow, windows_share]
     ask_limit: false
     ask_variables: false
     ask_inventory: false
@@ -1724,18 +1724,54 @@ job_templates:
     variables_file: aap/extra_vars/vmware_cert_request.yml
     area: Certificates
     skip_areas: [VMware, Certificates]
+    ask_job_type: true
+    survey:
+      - question_name: vCenter or ESXi host names (exact, comma or newline separated)
+        variable: vmware_cert_request_for
+        type: textarea
+        required: true
+      - question_name: Enter maintenance mode before CSR (ESXi hosts)?
+        variable: vmware_cert_request_maintenance
+        type: multiplechoice
+        choices:
+          - 'true'
+          - 'false'
+        default: 'true'
+        required: false
+      - question_name: Order in ServiceNow catalog?
+        variable: vmware_cert_request_servicenow
+        type: multiplechoice
+        choices:
+          - 'true'
+          - 'false'
+        default: 'true'
+        required: false
+      - question_name: Email CSR to (comma-separated, optional)
+        variable: vmware_cert_request_email
+        type: text
+        required: false
+      - question_name: Save CSR and request.json to directory or SMB share (optional)
+        variable: vmware_cert_request_dir
+        type: text
+        required: false
+      - question_name: Replace existing pending CSR if one is open?
+        variable: vmware_cert_request_replace_pending
+        type: multiplechoice
+        choices:
+          - 'false'
+          - 'true'
+        default: 'false'
+        required: false
     description:
-      does: 'On demand: makes a CSR on the vCenters or ESXi hosts named in vmware_cert_request_for and orders it from the
-        PKI''s catalog item now.'
-      targets: vCenter via its API from the AAP side (VMware vCenter credential); ServiceNow API; no Limit
-      produces: A ServiceNow catalog request (RITM) per certificate, printed in the job; the report email and website when
-        set
-      supports: Run constraint=Changes vCenter/ESXi only by making CSRs (new pending keys); writes ServiceNow catalog requests,
-        email/website if set
+      does: 'On demand: enters maintenance mode if enabled, makes a CSR on named ESXi/vCenter hosts, and orders/saves/emails
+        it.'
+      targets: vCenter via API from the AAP side (VMware vCenter; ServiceNow API / Windows file share optional); no Limit
+      produces: ServiceNow catalog RITM, <host>/<host>.csr + request.json in directory/SMB, and/or CSR email
+      supports: Run constraint=Enters maintenance mode and makes CSRs on hosts; writes ServiceNow, directory/SMB, email
   - name: VMware - certificate install - check
     playbook: playbooks/vmware_cert_install_check.yml
-    credentials: [vmware, servicenow]
-    optional_credentials: []
+    credentials: [vmware]
+    optional_credentials: [servicenow, windows_share]
     ask_limit: false
     ask_variables: false
     ask_inventory: false
@@ -1744,15 +1780,14 @@ job_templates:
     area: Certificates
     skip_areas: [VMware, Certificates]
     description:
-      does: 'Workflow 39 step 1: finds issued vCenter/ESXi certificates on their ServiceNow requests and plans each install;
-        fails on purpose for approval.'
-      targets: vCenter via its API from the AAP side (VMware vCenter credential); ServiceNow API; no Limit
-      produces: The install plan as job artifacts (vmware_cert_install_plan) for the approval and the approved install
-      supports: Run constraint=Reads only (no hosts); reads vCenter and ServiceNow only; writes nothing
+      does: 'Workflow 39 step 1: verifies issued vCenter/ESXi certs from ServiceNow or directory and plans install for approval.'
+      targets: vCenter via API from the AAP side (VMware vCenter; ServiceNow API / Windows file share optional); no Limit
+      produces: Install plan as job artifacts (vmware_cert_install_plan) with key, SAN, expiry, and chain checks
+      supports: Run constraint=Reads only (no hosts); reads vCenter and ServiceNow/directory only; writes nothing
   - name: VMware - certificate install - approved
     playbook: playbooks/vmware_cert_install_approved.yml
-    credentials: [vmware, servicenow]
-    optional_credentials: []
+    credentials: [vmware]
+    optional_credentials: [servicenow]
     ask_limit: false
     ask_variables: false
     ask_inventory: false
@@ -1761,12 +1796,11 @@ job_templates:
     area: Certificates
     skip_areas: [VMware, Certificates]
     description:
-      does: 'After the approval: installs the approved certificates on ESXi hosts, then vCenter''s Machine SSL; older vCenter
-        restarts its services (10-20 min).'
-      targets: vCenter and its ESXi hosts via the vCenter API from the AAP side (VMware vCenter credential); ServiceNow API
-      produces: Nothing but the job output, and a work note on each request
-      supports: Run constraint=Changes vCenter/ESXi (certificates, trusted roots), only with an approved plan; no rollback;
-        writes ServiceNow work notes
+      does: 'After approval: verifies cert again, installs on ESXi/vCenter, checks TLS handshake, and exits maintenance if
+        healthy.'
+      targets: vCenter and ESXi hosts via vCenter API from AAP side (VMware vCenter; ServiceNow API optional)
+      produces: Install and TLS verification output, maintenance mode exit, and ServiceNow work notes
+      supports: Run constraint=Changes vCenter/ESXi certs, trusted roots, maintenance mode; writes ServiceNow work notes
   - name: VMware - version report
     playbook: playbooks/vmware_version_report.yml
     credentials: [vmware]
@@ -5077,17 +5111,40 @@ workflows:
       - playbooks/vmware_cert_install_approved.yml
     area: Certificates
     description:
-      does: Finds issued certificates for vCenter and ESXi hosts on their ServiceNow requests and installs them once a person
-        approves.
-      targets: vCenter and its ESXi hosts, from the AAP side; their ServiceNow requests (read).
-      produces: Check output (READY lines), the approval, install results, a work note on each request.
-      supports: Run constraint=Writes vCenter/ESXi certs and trusted roots after an approval (vCenter may restart); writes
-        ServiceNow notes.
+      does: Verifies issued vCenter/ESXi certs from ServiceNow or directory, installs after approval, checks TLS, exits maintenance.
+      targets: vCenter and ESXi hosts from AAP side; ServiceNow or directory/SMB share.
+      produces: Check output (READY lines), approval, install + TLS check, maintenance exit, ServiceNow work notes.
+      supports: Run constraint=Writes vCenter/ESXi certs, trusted roots, maintenance mode after approval; writes ServiceNow
+        notes.
     survey:
-      - question_name: Request (RITM) with the issued certificate
+      - question_name: Certificate source (servicenow or directory)
+        variable: vmware_cert_install_source
+        type: multiplechoice
+        choices:
+          - servicenow
+          - directory
+        default: servicenow
+        required: false
+      - question_name: Request (RITM) with the issued certificate (for servicenow source)
         variable: vmware_cert_install_ritm
         type: text
-        required: true
+        required: false
+      - question_name: Target ESXi host or vCenter names (exact, for directory source)
+        variable: vmware_cert_install_for
+        type: textarea
+        required: false
+      - question_name: Directory or SMB share path (for directory source)
+        variable: vmware_cert_install_dir
+        type: text
+        required: false
+      - question_name: Exit maintenance mode after install?
+        variable: vmware_cert_install_exit_maintenance
+        type: multiplechoice
+        choices:
+          - 'true'
+          - 'false'
+        default: 'true'
+        required: false
     nodes:
       - id: check
         template: VMware - certificate install - check

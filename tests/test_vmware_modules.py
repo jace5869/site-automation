@@ -17,6 +17,11 @@ _spec = importlib.util.spec_from_file_location("ansible.module_utils.site_vcente
 site_vcenters = importlib.util.module_from_spec(_spec)
 sys.modules["ansible.module_utils.site_vcenters"] = site_vcenters
 _spec.loader.exec_module(site_vcenters)
+_vspec = importlib.util.spec_from_file_location("ansible.module_utils.site_vmware_cert_verify", os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "..", "plugins", "module_utils", "site_vmware_cert_verify.py"))
+site_vmware_cert_verify = importlib.util.module_from_spec(_vspec)
+sys.modules["ansible.module_utils.site_vmware_cert_verify"] = site_vmware_cert_verify
+_vspec.loader.exec_module(site_vmware_cert_verify)
 import site_vmware_snapshots as m  # noqa: E402
 import site_vmware_alarms as al  # noqa: E402
 import site_vmware_esxi_security as es  # noqa: E402

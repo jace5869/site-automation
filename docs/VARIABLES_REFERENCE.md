@@ -3088,10 +3088,29 @@ File: `roles/vmware_vm/defaults/main.yml`
 | `vmware_cert_vmca_issuers` | `[]` | Issuers taken as VMCA besides VMCA's own root (CN=CA with DC=..., or OU=VMware Engineering): any case, * and ? allowed, e.g. ['*O=vc01.yoursite.mil*']. |
 | `vmware_cert_csr_fields` | `{}` | vCenter's CSR: its subject and names are the current certificate's. vCenter's API wants an organization, organization unit, locality, state and country - one the certificate does not have goes empty. Set any of them here (the PKI sets the subject by its own rules anyway), e.g. vmware_cert_csr_fields: {organization: U.… (all of it: the role file) |
 | `vmware_cert_csr_without_servicenow` | `false` | Without the ServiceNow API credential no CSR is made (nothing would record it: the next run would make another one). true = make them anyway, and print them in the job output. |
+| `vmware_cert_install_source` | `servicenow` | Where the check reads issued certificates from: servicenow (its RITM) or directory (vmware_cert_install_dir/<host>/). |
+| `vmware_cert_install_dir` | `"{{ vmware_cert_request_dir \| default('', true) }}"` | Directory (AAP path or SMB share \\server\share\folder) holding <host>/ subdirectories with issued certs. |
+| `vmware_cert_install_for` | `[]` | Target vCenters/hosts for directory-based install (exact names; [] with vmware_cert_install_search: true discovers subdirectories). |
+| `vmware_cert_install_verify_name` | `true` | Verify the issued certificate's SANs/CN match the target host before installing (SA-VMCERT-13). |
+| `vmware_cert_install_tls_verify` | `true` | Re-read the ESXi host's served TLS certificate via handshake after install and verify its SHA-256 fingerprint (SA-VMCERT-17). |
+| `vmware_cert_install_host_port` | `443` | TLS port checked on ESXi hosts after install |
+| `vmware_cert_install_exit_maintenance` | `true` | Exit maintenance mode on ESXi hosts after install and TLS verification, only when connected and healthy (SA-VMCERT-07). |
 | `vmware_cert_install_trust_check` | `true` | The certificate the PKI put on the catalog request of a vCenter's or a host's CSR, installed where its key waits. A host's certificate: vCenter must trust its issuer, or it refuses the host after the replacement - the plan adds the CA chain (from the request) to vCenter's trusted roots when it is not there. false = do… (all of it: the role file) |
 | `vmware_cert_install_ritm` | (empty) | The request to install from: its number (RITM0012345) - the check reads that request alone, for the vCenter or host its CSR was made for (from the CSR's name), and hands it to the approval. The workflow's survey asks it. |
 | `vmware_cert_install_search` | `false` | true = without a request named, look up the request of every certificate of vCenter and its hosts (each by its CSR's name and expiry) - for a schedule on the workflow, once you trust it. false = a request must be named. |
 | `vmware_cert_request_for` | `[]` | VMware - certificate request (playbooks/vmware_cert_request.yml): the vCenters and ESXi hosts to order a certificate for now - exact names, no * or ? (each one gets a CSR and a request); required. e.g. [esx01.yoursite.mil] |
+| `vmware_cert_request_force` | `true` | true = request a CSR for named targets regardless of days remaining ("forced - N days left") |
+| `vmware_cert_request_replace_pending` | `false` | false = never make a second CSR while a request or directory CSR is pending; true = replace the pending key on the host (WARNING: replacing a pending CSR overwrites the host's waiting private key and invalidates any earlier in-flight CSR). |
+| `vmware_cert_request_maintenance` | `true` | Enter maintenance mode on target ESXi hosts before generating the CSR (never powers off VMs; refuses with SA-VMCERT-05 if running VMs cannot move). |
+| `vmware_cert_maintenance_vsan_mode` | `ensureObjectAccessibility` | vSAN evacuation mode: ensureObjectAccessibility \| evacuateAllData \| noAction |
+| `vmware_cert_maintenance_timeout` | `1800` | seconds to wait for entering/exiting maintenance mode |
+| `vmware_cert_request_exit_maintenance` | `false` | false = leave the host in maintenance mode for the subsequent install job; true = exit after CSR request. |
+| `vmware_cert_request_servicenow` | `true` | true = order the DoD PKI catalog item in ServiceNow and attach the CSR |
+| `vmware_cert_request_email` | `[]` | recipients to email the generated .csr file(s) and fingerprint summary via site_email ([] = off) |
+| `vmware_cert_request_dir` | (empty) | Directory or SMB share (\\fileserver.yourdomain.mil\share\folder, using the "Windows file share" credential) to save <host>/<host>.csr + request.json ("" = off). |
+| `vmware_cert_dir_auth` | `negotiate` | SMB authentication protocol: negotiate \| kerberos \| ntlm |
+| `vmware_cert_dir_encrypt` | `false` | true = require SMB 3 encryption |
+| `vmware_cert_dir_port` | `445` | SMB TCP port |
 | `vmware_cert_install_host_wait` | `300` | Seconds a host may take, after the install, until vCenter shows its new certificate (reconnected if vCenter lost it). |
 | `vmware_cert_install_vcenter_wait` | `1800` | Seconds vCenter may take to serve its new certificate on its port: before vCenter 8.0 Update 2 its services restart. |
 | `vmware_trust_esxi` | `true` | ---- VMware trust store report (playbooks/vmware_trust_report.yml) ---- vCenter's trusted roots and each ESXi host's trusted CAs; false = vCenter only (the ESXi hosts left out) |
