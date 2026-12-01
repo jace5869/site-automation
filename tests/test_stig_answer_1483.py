@@ -571,10 +571,10 @@ class TestFixedPatterns1483(unittest.TestCase):
             ])
             self.assertEqual(r["values"], [True], r)
 
-            # 5) Recent dnf5 space-delimited upgrade --security -y -> TRUE!
+            # 5) Recent dnf5 space-delimited upgrade --refresh -y -> TRUE!
             r = run_dnf([
                 "ID Command line                      Date and time       Action(s)     Altered",
-                "45 dnf upgrade --security -y         %s:00 E, I, U           42" % recent_s,
+                "45 dnf upgrade --refresh -y          %s:00 E, I, U           42" % recent_s,
                 "44 dnf -y install htop               %s:00 I                   1" % today_s,
             ])
             self.assertEqual(r["values"], [True], r)
@@ -773,26 +773,27 @@ class TestFixedPatterns1483(unittest.TestCase):
                         f.write(content)
                 return _eval_ps(d["code"].replace("'/etc/pki/tls/openssl.cnf'", "'%s'" % cnf))
 
-            # Both forms pass (with '=' and without '='), leading whitespace and inline comments allowed
+            # Both forms pass (with '=' and without '='), optional leading/trailing whitespace only
             for ok_txt in (
                 "[openssl_init]\n.include = /etc/crypto-policies/back-ends/opensslcnf.config\n",
                 "[openssl_init]\n.include /etc/crypto-policies/back-ends/opensslcnf.config\n",
                 "   .include = /etc/crypto-policies/back-ends/opensslcnf.config  \n",
                 "\t.include   /etc/crypto-policies/back-ends/opensslcnf.config\n",
                 ".include=/etc/crypto-policies/back-ends/opensslcnf.config\n",
-                ".include = /etc/crypto-policies/back-ends/opensslcnf.config # FIPS\n",
             ):
                 r = eval_cnf(ok_txt)
                 self.assertTrue(r["ok"], (ok_txt, r))
                 self.assertEqual(r["values"], [True], (ok_txt, r))
                 self.assertIn("read:", r["read"])
 
-            # Commented lines (# or ;) and path inside another word fail
+            # Commented lines (# or ;), trailing text/comments after path, and path inside another word fail
             for bad_txt in (
                 "# .include = /etc/crypto-policies/back-ends/opensslcnf.config\n",
                 "  # .include /etc/crypto-policies/back-ends/opensslcnf.config\n",
                 "; .include = /etc/crypto-policies/back-ends/opensslcnf.config\n",
                 "  ; .include /etc/crypto-policies/back-ends/opensslcnf.config\n",
+                ".include = /etc/crypto-policies/back-ends/opensslcnf.config ; FIPS\n",
+                ".include = /etc/crypto-policies/back-ends/opensslcnf.config # FIPS\n",
                 ".include = /etc/crypto-policies/back-ends/opensslcnf.config.bak\n",
                 ".include = /tmp/etc/crypto-policies/back-ends/opensslcnf.config\n",
                 ".include/etc/crypto-policies/back-ends/opensslcnf.config\n",
@@ -1117,6 +1118,118 @@ class TestCodexReGate1483e(unittest.TestCase):
         finally:
             host.capture = orig_capture
             host.subprocess.run = orig_run
+
+
+class TestCodexFinal1483f(unittest.TestCase):
+    """Regression tests for the two final false passes (must fail before fix, pass after)."""
+
+    @unittest.skipUnless(PWSH, "pwsh is not here")
+    def test_1_openssl_rejects_anything_after_path(self):
+        """OpenSSL .include accepts only optional leading whitespace, .include, optional '=' with optional
+        spaces, exact path, and optional trailing whitespace; anything after the path (e.g. '; FIPS', '# FIPS') = False."""
+        td = tempfile.mkdtemp(prefix="sa-1483f-ossl-")
+        try:
+            d = a.stig_answer_draft(T_OPENSSL_V288829, {}, rule_id="V-288829")
+            cnf = os.path.join(td, "openssl.cnf")
+
+            def eval_cnf(content):
+                with open(cnf, "w") as f:
+                    f.write(content)
+                return _eval_ps(d["code"].replace("'/etc/pki/tls/openssl.cnf'", "'%s'" % cnf))
+
+            for bad_txt in (
+                ".include = /etc/crypto-policies/back-ends/opensslcnf.config ; FIPS\n",
+                ".include = /etc/crypto-policies/back-ends/opensslcnf.config # FIPS\n",
+                ".include /etc/crypto-policies/back-ends/opensslcnf.config ; FIPS\n",
+                ".include /etc/crypto-policies/back-ends/opensslcnf.config # FIPS\n",
+                ".include = /etc/crypto-policies/back-ends/opensslcnf.config;FIPS\n",
+                ".include = /etc/crypto-policies/back-ends/opensslcnf.config extra\n",
+            ):
+                r = eval_cnf(bad_txt)
+                self.assertTrue(r["ok"], (bad_txt, r))
+                self.assertEqual(r["values"], [False], (bad_txt, r))
+
+            for ok_txt in (
+                ".include = /etc/crypto-policies/back-ends/opensslcnf.config\n",
+                "   .include = /etc/crypto-policies/back-ends/opensslcnf.config   \n",
+                ".include=/etc/crypto-policies/back-ends/opensslcnf.config\n",
+                ".include /etc/crypto-policies/back-ends/opensslcnf.config\n",
+                "\t.include   /etc/crypto-policies/back-ends/opensslcnf.config\t\n",
+            ):
+                r = eval_cnf(ok_txt)
+                self.assertTrue(r["ok"], (ok_txt, r))
+                self.assertEqual(r["values"], [True], (ok_txt, r))
+        finally:
+            shutil.rmtree(td, ignore_errors=True)
+
+    @unittest.skipUnless(PWSH, "pwsh is not here")
+    def test_2_patch_age_strict_allowlist_rejects_cacheonly_and_partial_options(self):
+        """Patch age counts only exact update/upgrade with options from (-y, --assumeyes, --refresh,
+        --best, --allowerasing, -q, --quiet); --cacheonly, -C, --security, --bugfix, --exclude, -x, etc. = False."""
+        td = tempfile.mkdtemp(prefix="sa-1483f-pa-")
+        try:
+            now = datetime.datetime.now()
+            today_s = (now - datetime.timedelta(hours=2)).strftime("%Y-%m-%d %H:%M")
+            recent_s = (now - datetime.timedelta(days=5)).strftime("%Y-%m-%d %H:%M")
+            stale_s = (now - datetime.timedelta(days=60)).strftime("%Y-%m-%d %H:%M")
+            d_pa = a.stig_answer_draft(T_PATCH_V257778, {"max_patch_age_days": [30]}, rule_id="V-257778")
+
+            def run_dnf(lines):
+                p = os.path.join(td, "fake-dnf")
+                with open(p, "w") as f:
+                    f.write("#!/bin/sh\ncat <<'EOF'\n" + "\n".join(lines) + "\nEOF\n")
+                os.chmod(p, 0o755)
+                return _eval_ps(d_pa["code"].replace("/usr/bin/dnf", p))
+
+            for bad_cmd in (
+                "upgrade --cacheonly",
+                "upgrade --cacheonly -y",
+                "upgrade -C",
+                "upgrade -C -y",
+                "upgrade -yC",
+                "update --security -y",
+                "upgrade --bugfix -y",
+                "upgrade --exclude=kernel*",
+                "upgrade -x kernel*",
+                "upgrade -v -y",
+                "upgrade --verbose -y",
+                "upgrade --nobest -y",
+                "upgrade --nodocs -y",
+                "upgrade -b -y",
+                "distro-sync -y",
+                "upgrade bash -y",
+                "upgrade -Y",
+            ):
+                r = run_dnf([
+                    "ID | Command line | Date and time | Action(s) | Altered",
+                    "-------------------------------------------------------------------------------",
+                    "75 | %s | %s | Upgrade | 12" % (bad_cmd, today_s),
+                    "69 | update -y | %s | Update | 18 EE" % stale_s,
+                ])
+                self.assertEqual(r["values"], [False], (bad_cmd, r))
+
+            for ok_cmd in (
+                "update",
+                "upgrade",
+                "update -y",
+                "upgrade --assumeyes --refresh --best --allowerasing --quiet",
+                "upgrade -y -q --refresh",
+            ):
+                r = run_dnf([
+                    "ID | Command line | Date and time | Action(s) | Altered",
+                    "-------------------------------------------------------------------------------",
+                    "75 | %s | %s | Upgrade | 12" % (ok_cmd, recent_s),
+                ])
+                self.assertEqual(r["values"], [True], (ok_cmd, r))
+
+            # dnf5 space-delimited with allowlisted options -> TRUE
+            r = run_dnf([
+                "ID Command line                      Date and time       Action(s)     Altered",
+                "45 dnf upgrade --refresh -y          %s:00 E, I, U           42" % recent_s,
+            ])
+            self.assertEqual(r["values"], [True], r)
+        finally:
+            shutil.rmtree(td, ignore_errors=True)
 
 
 if __name__ == "__main__":
