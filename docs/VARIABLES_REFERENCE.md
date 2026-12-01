@@ -2599,7 +2599,7 @@ File: `roles/stigman_health/defaults/main.yml`
 
 | Setting | Default | What it does |
 |---|---|---|
-| `stigman_health_api` | (empty) | The address people use, e.g. https://stigman.example.mil/api (the load balancer's, or the one name the nodes share); empty = the nodes only. |
+| `stigman_health_api` | `"{{ check_stig_stigman_api \| default('', true) }}"` | The address people use, e.g. https://stigman.example.mil/api (the load balancer's, or the one name the nodes share); falls back to check_stig_stigman_api when set (the STIG Manager the STIG jobs already use); empty = the nodes only. |
 | `stigman_health_nodes` | `[]` | Each node (an API server of STIG Manager) on its own: [{name: stig01, url: "https://stig01.example.mil/api"}]. [] = each host of the inventory group stigman_health_nodes_group, at stigman_health_node_url ({host} = its inventory name; a host's own stigman_health_node_url in host_vars wins). |
 | `stigman_health_nodes_group` | `stigman` | the inventory group of the nodes |
 | `stigman_health_node_url` | `"https://{host}/api"` | each node's API ({host} = its inventory name) |

@@ -13,6 +13,26 @@
 # Check (Job type): reads, writes nothing, and says what it would write. Its own "STIG Manager API" credential: a client
 # with the scope stig-manager:collection and a grant that lets it write reviews. docs/STIG_DRIFT.md, "Updating STIG
 # Manager, with an approval"; docs/WORKFLOWS_AND_SCHEDULES.md, 37.
+# Limit-proof (1.148.4, SA-LIMIT-01): fail loudly instead of silently printing "skipping: no hosts matched" on both
+# localhost plays if a template or workflow node passes a Limit that excludes localhost. Guard play chosen over
+# stand-in/delegate_to because this playbook has two sequential localhost plays sharing localhost facts (_su_plan) and
+# writes approved reviews to STIG Manager plus the site-portal 'written to STIG Manager' status; a stray Limit must be
+# cleared on the template or workflow node rather than silently ignored.
+- name: Guard - no Limit excluding localhost (SA-LIMIT-01)
+  hosts: all:localhost
+  connection: local
+  become: false
+  gather_facts: false
+  run_once: true
+  vars:
+    ansible_connection: local
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+  tasks:
+    - name: Refuse a Limit that excludes localhost (SA-LIMIT-01)
+      ansible.builtin.fail:
+        msg: "SA-LIMIT-01: this job runs on the AAP side and ignores no Limit - clear the Limit (template or workflow node) and run again"
+      when: ansible_limit | default('', true) | length > 0 and 'localhost' not in ansible_play_hosts_all
+
 - name: STIG Manager - update
   hosts: localhost
   connection: local

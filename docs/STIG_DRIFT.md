@@ -685,6 +685,7 @@ would plan them again - the update then finds them and leaves them.
 - In STIG Manager, give its service account a grant in each collection: **Restricted** with the assets it may write,
   or **Full**. **Manage** is needed for `accepted`, and to create assets (`check_stig_update_create_assets`).
 - In AAP, create a *STIG Manager API* credential with that client, and attach it to *STIG Manager - update* only.
+- Leave **Limit** empty and **Prompt on launch** for Limit **off** on *STIG Manager - update* (and on any hand-made template running `playbooks/stigman_update.yml`): if a Limit excluding `localhost` reaches the job, it stops immediately with **`SA-LIMIT-01`** instead of silently skipping both plays (see [SETUP_AAP.md](SETUP_AAP.md#if-something-goes-wrong)).
 
 Tested end to end against STIG Manager 1.6.17 with its demo Keycloak (`tests/stig/run_stigman_real_test.sh`; since
 0.72.0 also a new asset - not created when it is in another collection, created once, Full refused): a

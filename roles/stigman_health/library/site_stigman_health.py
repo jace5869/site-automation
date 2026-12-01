@@ -236,8 +236,8 @@ def main():
                                               ca_path=dict(type="str", default=""), timeout=dict(type="int", default=20)),
                            supports_check_mode=True)
     if not module.params["api"] and not module.params["nodes"]:
-        module.fail_json(msg="Nothing to check: set stigman_health_api (the address people use) or stigman_health_nodes (each node), "
-                             "or put the nodes in the inventory group stigman")
+        module.fail_json(msg="Nothing to check: set stigman_health_api (or check_stig_stigman_api, the address people use) "
+                             "or stigman_health_nodes (each node), or put the nodes in the inventory group stigman")
     kc, targets = run(module.params)
     module.exit_json(changed=False, keycloak=kc, targets=targets,
                      msg="; ".join("%s %s" % (t["name"], t["state"].get("currentState") or t["state"]["why"] or t["state"]["status"])

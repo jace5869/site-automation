@@ -3,17 +3,18 @@
 # Keycloak all up: currentState available), and Keycloak's realm (its OpenID configuration) - no login needed.
 - name: STIG Manager | the nodes
   ansible.builtin.include_tasks: nodes.yml
-  when: stigman_availability_nodes | bool or stigman_health_api | length == 0
+  when: stigman_availability_nodes | bool or stigman_health_api | default('', true) | length == 0
 
 - name: STIG Manager | the addresses to ask
   ansible.builtin.set_fact:
     _smh_probes: >-
+      {%- set _api = stigman_health_api | default('', true) -%}
       {%- set out = [] -%}
-      {%- if stigman_health_api | length > 0 -%}
-      {%-   set _ = out.append({'name': 'API', 'url': stigman_health_api | regex_replace('/+$', '') ~ '/op/state', 'group': 'service',
+      {%- if _api | length > 0 -%}
+      {%-   set _ = out.append({'name': 'API', 'url': _api | regex_replace('/+$', '') ~ '/op/state', 'group': 'service',
                                 'expect': [200], 'json_key': 'currentState', 'json_expect': ['available']}) -%}
       {%- endif -%}
-      {%- for n in _smh_nodes | default([]) if stigman_availability_nodes | bool or stigman_health_api | length == 0 -%}
+      {%- for n in _smh_nodes | default([]) if stigman_availability_nodes | bool or _api | length == 0 -%}
       {%-   set _ = out.append({'name': n.name, 'url': n.url | regex_replace('/+$', '') ~ '/op/state', 'group': 'node',
                                 'expect': [200], 'json_key': 'currentState', 'json_expect': ['available']}) -%}
       {%- endfor -%}

@@ -67,13 +67,15 @@ Keycloak connections, version, schema, answer times, login, memory), *The databa
 2. **The addresses** (in `all.yml`: both jobs read them):
 
    ```yaml
-   stigman_health_api: https://stigman.yoursite.mil/api        # the address people use
+   stigman_health_api: https://stigman.yoursite.mil/api        # the address people use (defaults to check_stig_stigman_api)
    stigman_health_node_url: "https://{host}/api"               # each node's own API ({host} = its inventory name)
    ```
 
-   A node whose API is on another port or name: `stigman_health_node_url` in its host_vars, or list them all with
+   If `check_stig_stigman_api` is already set in `all.yml` (for the STIG drift / recheck jobs), `stigman_health_api`
+   falls back to it automatically so **STIG Manager - availability** and **STIG Manager - health** work without a second
+   setting. A node whose API is on another port or name: `stigman_health_node_url` in its host_vars, or list them all with
    `stigman_health_nodes: [{name: stig01, url: "https://stig01.yoursite.mil:8443/api"}, ...]`. Only one address and
-   no load balancer? Leave `stigman_health_api` empty: the nodes are then the service.
+   no load balancer? Set `stigman_health_api: ""`: the nodes are then the service.
 
 3. **A Keycloak client** for the health check (or your `autostig` client): client credentials, a service account,
    the scopes `stig-manager:user:read stig-manager:collection:read`, and for the database numbers
@@ -102,7 +104,7 @@ login in well under a second.
 
 | Setting | Default | |
 |---|---|---|
-| `stigman_health_api` | (empty) | the address people use; empty = the nodes only |
+| `stigman_health_api` | `check_stig_stigman_api` (or empty) | the address people use; falls back to `check_stig_stigman_api`; empty = the nodes only |
 | `stigman_health_nodes` | `[]` | each node `{name, url}`; `[]` = the hosts of `stigman_health_nodes_group` at `stigman_health_node_url` |
 | `stigman_health_nodes_group` / `stigman_health_db_group` | `stigman` / `stigman_db` | the inventory groups |
 | `stigman_health_hosts` | `true` | `false` = the API only (no SSH, whatever the Limit) |

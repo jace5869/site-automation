@@ -12,6 +12,24 @@
 # organizations. No Limit. Leave "Concurrent jobs" off. Run it with Check first: it lists what it would copy.
 # docs/WEB_REPORTS.md, "The copy job".
 #   ansible-playbook playbooks/report_web_copy.yml --check
+# Limit-proof (1.148.4, SA-LIMIT-01): fail loudly instead of silently printing "skipping: no hosts matched" if a
+# template or schedule passes a Limit that excludes localhost. Guard play chosen over apply delegate_to: localhost
+# because site_email/tasks/copy.yml delegates Windows copy tasks internally to report_web_host.
+- name: Guard - no Limit excluding localhost (SA-LIMIT-01)
+  hosts: all:localhost
+  connection: local
+  become: false
+  gather_facts: false
+  run_once: true
+  vars:
+    ansible_connection: local
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+  tasks:
+    - name: Refuse a Limit that excludes localhost (SA-LIMIT-01)
+      ansible.builtin.fail:
+        msg: "SA-LIMIT-01: this job runs on the AAP side and ignores no Limit - clear the Limit (template or workflow node) and run again"
+      when: ansible_limit | default('', true) | length > 0 and 'localhost' not in ansible_play_hosts_all
+
 - name: Report website - copy the report jobs' pages onto the report website
   hosts: localhost
   connection: local

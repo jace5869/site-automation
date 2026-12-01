@@ -3642,7 +3642,7 @@ job_templates:
     playbook: playbooks/report_web_copy.yml
     credentials: [machine_windows, aap]
     optional_credentials: []
-    ask_limit: true
+    ask_limit: false
     ask_variables: false
     ask_inventory: false
     ee: windows
