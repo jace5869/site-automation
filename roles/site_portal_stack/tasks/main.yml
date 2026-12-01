@@ -498,8 +498,8 @@
       - portal_wall_down_polls | int >= 1 and portal_wall_down_polls | int <= 10
       # 1.141.1: Site map coordinate overrides mapping (individual entries are validated at runtime with valid_coord)
       - portal_site_map_coords is mapping
-      # 1.147.0: ANCC Services, Lights Matrix & Ops Monitor settings
-      - (portal_wall_view | default('lights') | string | lower | trim) in ['services', 'lights', 'opsboard', 'cockpit', 'monitor', 'network', 'ad', 'health', 'sitemap', 'netmap', 'vmware', 'capacity']
+      # 1.147.0 / 1.149.0: ANCC Ops board, Services & Ops Monitor settings (legacy 'lights' redirects to opsboard)
+      - (portal_wall_view | default('opsboard') | string | lower | trim) in ['opsboard', 'services', 'lights', 'cockpit', 'monitor', 'network', 'ad', 'health', 'sitemap', 'netmap', 'vmware', 'capacity']
       - (portal_wall_service_from | default('group:svc_*', true) | string | trim) is match('^(group:.+|property:[A-Za-z_][A-Za-z0-9_]{0,63})$')
       - (portal_wall_site_from | default('group:loc_*', true) | string | trim) is match('^(group:.+|property:[A-Za-z_][A-Za-z0-9_]{0,63})$')
       - portal_wall_service_priority is mapping
@@ -1322,7 +1322,7 @@
       PORTAL_WALL_TITLE: "{{ portal_wall_title | string | trim }}"
       PORTAL_WALL_PREVIEW: "{{ '1' if portal_wall_preview | bool else '0' }}"
       PORTAL_WALL_STYLE: "{{ portal_wall_style | default('cockpit') | string | lower | trim }}"    # 1.135.0
-      PORTAL_WALL_VIEW: "{{ portal_wall_view | default('lights') | string | lower | trim }}"        # 1.144.0
+      PORTAL_WALL_VIEW: "{{ portal_wall_view | default('opsboard') | string | lower | trim }}"      # 1.149.0
       PORTAL_WALL_COCKPIT_SECONDS: "{{ portal_wall_cockpit_seconds | default(20) | int | string }}"  # 1.144.0
       PORTAL_OPERATIONS: "{{ '1' if portal_operations | default(true) | bool else '0' }}"            # 1.144.0
       PORTAL_WALL_ENCLAVE: "{{ portal_wall_enclave | default('', true) | string | trim }}"

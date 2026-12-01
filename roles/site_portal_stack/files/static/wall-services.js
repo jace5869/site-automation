@@ -846,12 +846,12 @@
       ? window.SAPortalCopy.createFeedbackBar()
       : el("div", "copy-fb");
 
-    var backLights = el("button", "svc-btn", "\u2190 Lights");
-    backLights.type = "button";
-    backLights.addEventListener("click", function () {
+    var backOpsBoard = el("button", "svc-btn", "\u2190 Ops board");
+    backOpsBoard.type = "button";
+    backOpsBoard.addEventListener("click", function () {
       ST.focusService = "";
       ST.focusSite = "";
-      if (ST.api && typeof ST.api.openLights === "function") ST.api.openLights();
+      if (ST.api && typeof ST.api.openOpsBoard === "function") ST.api.openOpsBoard();
       else renderBoard();
     });
 
@@ -912,11 +912,29 @@
       if (!bySite[sc]) bySite[sc] = [];
       bySite[sc].push(n);
     });
+    function siteMatchesFocus(sc, focus) {
+      if (!focus) return true;
+      var f = String(focus).trim().toLowerCase();
+      var s = String(sc || "??").trim().toLowerCase();
+      if (s === f) return true;
+      if (f.length === 2 && f !== "??" && s !== "??" && s.slice(0, 2) === f) return true;
+      return false;
+    }
     var orderedSites = orderSiteCodes(Object.keys(bySite), d.site_order);
-    if (ST.focusSite && orderedSites.indexOf(ST.focusSite) < 0) {
-      var lc = ST.focusSite.toLowerCase();
-      var matchSc = orderedSites.find(function (sc) { return sc.toLowerCase() === lc; });
-      ST.focusSite = matchSc || "";
+    var focusIsArea = false;
+    if (ST.focusSite) {
+      if (orderedSites.indexOf(ST.focusSite) < 0) {
+        var lc = ST.focusSite.toLowerCase();
+        var matchSc = orderedSites.find(function (sc) { return sc.toLowerCase() === lc; });
+        if (matchSc) {
+          ST.focusSite = matchSc;
+        } else if (orderedSites.some(function (sc) { return siteMatchesFocus(sc, ST.focusSite); })) {
+          ST.focusSite = String(ST.focusSite).trim().toUpperCase();
+          focusIsArea = true;
+        } else {
+          ST.focusSite = "";
+        }
+      }
     }
 
     var leftTitle = [el("h2", "svc-title", svc.name)];
@@ -944,7 +962,7 @@
     ST.root.appendChild(el("div", "svc-hd svc-detail-hd", [
       el("div", "svcd-top-grid", [
         el("div", "svc-hd-left", [
-          el("div", "svc-detail-nav", [backLights, backAll, picker]),
+          el("div", "svc-detail-nav", [backOpsBoard, backAll, picker]),
           el("div", "svc-hd-title-row", leftTitle)
         ]),
         el("div", "svc-hd-right", [
@@ -997,13 +1015,21 @@
     allSitePill.type = "button";
     allSitePill.addEventListener("click", function () { ST.focusSite = ""; renderBoard(); });
     sitePills.push(allSitePill);
+    if (focusIsArea && ST.focusSite) {
+      var areaPill = el("button", "svcd-site-pill is-on", "Area: " + ST.focusSite + " \u00d7");
+      areaPill.type = "button";
+      areaPill.setAttribute("data-area-pill", ST.focusSite);
+      areaPill.title = "Clear area filter " + ST.focusSite;
+      areaPill.addEventListener("click", function () { ST.focusSite = ""; renderBoard(); });
+      sitePills.push(areaPill);
+    }
     orderedSites.forEach(function (sc) {
       var sn = bySite[sc];
       var siteEv = evalNodes(sn, boardStale);
       var cSite = siteEv.counts;
       var stCls = "st-" + (siteEv.status === "gray" ? "unmgd" : siteEv.status);
       var label = sc + " (" + (cSite.down ? cSite.down + "D/" : "") + cSite.total + ")";
-      var sp = el("button", "svcd-site-pill " + stCls + (ST.focusSite === sc ? " is-on" : ""), [
+      var sp = el("button", "svcd-site-pill " + stCls + (siteMatchesFocus(sc, ST.focusSite) && ST.focusSite ? " is-on" : ""), [
         el("span", "svcd-site-dot " + stCls),
         el("span", "svcd-site-code", sc),
         el("span", "svcd-site-cnt", String(cSite.down ? (cSite.down + "\u2715/" + cSite.total) : cSite.total))
@@ -1033,7 +1059,7 @@
     };
 
     var panes = el("div", "svcd-panes");
-    var visibleSites = ST.focusSite ? orderedSites.filter(function (sc) { return sc === ST.focusSite; }) : orderedSites;
+    var visibleSites = ST.focusSite ? orderedSites.filter(function (sc) { return siteMatchesFocus(sc, ST.focusSite); }) : orderedSites;
     var renderedAny = false;
     visibleSites.forEach(function (sc) {
       var sNodes = (bySite[sc] || []).filter(matchNode);
@@ -1439,8 +1465,9 @@
     }
     if (focusSite !== undefined) {
       ST.focusSite = String(focusSite || "");
-    } else if (api && api.qs && typeof api.qs.get === "function" && api.qs.get("site")) {
-      ST.focusSite = String(api.qs.get("site"));
+    } else if (api && api.qs && typeof api.qs.get === "function") {
+      var qsSite = api.qs.get("site") || (ST.focusService ? api.qs.get("area") : "");
+      if (qsSite) ST.focusSite = String(qsSite);
     }
     clear(stage);
 

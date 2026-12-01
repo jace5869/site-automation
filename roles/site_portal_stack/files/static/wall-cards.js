@@ -1642,7 +1642,7 @@
       };
     }
 
-    function evaluateLightsCell(cell, nowMs, opts) {
+    function evaluateMatrixCell(cell, nowMs, opts) {
       opts = opts || {};
       if (!cell) {
         return {status: "stale", counts: {down: 0, warn: 0, up: 0, stale: 0, unmgd: 0, gray: 0, total: 0}, worst: null, incomplete: true};
@@ -1663,7 +1663,7 @@
       });
     }
 
-    function evaluateLightsNetwork(cfg) {
+    function evaluateNetworkHealth(cfg) {
       cfg = cfg || {};
       var nowMs = cfg.nowMs;
       var unreach = !!cfg.unreach;
@@ -1834,47 +1834,6 @@
       };
     }
 
-    function evaluateLightsNotUp(lg, nowMs, opts) {
-      opts = opts || {};
-      var boardStale = !!opts.boardStale;
-      var fvu = opts.feedValidUntil != null ? opts.feedValidUntil : (lg && lg.feed ? lg.feed.valid_until : null);
-      var memInc = opts.incomplete != null ? !!opts.incomplete : isMembershipIncomplete(lg && lg.feed, nowMs, opts);
-      var list = (lg && Array.isArray(lg.not_up)) ? lg.not_up : [];
-      var extra = (lg && Array.isArray(lg.not_up_extra)) ? lg.not_up_extra : [];
-      var cappedWithoutExtra = !extra.length && lg && Number(lg.not_up_total) > list.length && Array.isArray(lg.services) && lg.services.length > 0;
-      if (!cappedWithoutExtra) {
-        return evaluateMembers(list, nowMs, {
-          boardStale: boardStale,
-          incomplete: memInc,
-          feedValidUntil: fvu,
-          anchor: opts.anchor,
-          monoNowMs: opts.monoNowMs,
-          extraMembers: extra
-        });
-      }
-      var counts = {down: 0, last_down: 0, warn: 0, up: 0, stale: 0, unmgd: 0, gray: 0, total: 0};
-      var svcs = lg.services;
-      for (var i = 0; i < svcs.length; i++) {
-        var cs = svcs[i] && svcs[i].cells;
-        if (!cs) continue;
-        var ks = Object.keys(cs);
-        for (var j = 0; j < ks.length; j++) {
-          var c = cs[ks[j]];
-          if (!c) continue;
-          var ev = evaluateLightsCell(c, nowMs, {boardStale: boardStale, incomplete: memInc, feedValidUntil: fvu, anchor: opts.anchor, monoNowMs: opts.monoNowMs});
-          counts.down += ev.counts.down;
-          counts.last_down += (ev.counts.last_down || 0);
-          counts.warn += ev.counts.warn;
-          counts.stale += ev.counts.stale;
-          counts.unmgd += ev.counts.unmgd;
-          counts.gray += ev.counts.gray;
-        }
-      }
-      counts.total = counts.down + counts.warn + counts.stale + counts.unmgd;
-      var st = boardStale ? "stale" : counts.down > 0 ? "down" : counts.warn > 0 ? "warn" : (memInc || counts.stale > 0) ? "stale" : counts.unmgd > 0 ? "gray" : "stale";
-      return {status: st, counts: counts, lastDown: counts.last_down > 0, worst: null, incomplete: !!(boardStale || memInc || counts.stale > 0)};
-    }
-
     function evaluateSiteMap(doc, nowMs, opts) {
       opts = opts || {};
       var failMsg = opts.failMsg || "";
@@ -2040,29 +1999,30 @@
       };
     }
 
-    function lightsSignature(lg, nowMs, opts) {
+    function opsBoardSignature(doc, nowMs, opts) {
       opts = opts || {};
-      if (!lg || lg.mode !== "matrix") return "";
-      var bs = isBoardStale(lg.feed, nowMs, opts);
+      if (!doc || !Array.isArray(doc.rows)) return "";
+      var bs = isBoardStale(doc.feed, nowMs, opts);
       if (bs) return "S";
-      var memInc = isMembershipIncomplete(lg.feed, nowMs, opts);
-      var fvu = lg.feed ? lg.feed.valid_until : null;
+      var memInc = isMembershipIncomplete(doc.feed, nowMs, opts);
+      var fvu = doc.feed ? doc.feed.valid_until : null;
       var parts = [memInc ? "I" : "O"];
-      var svcs = Array.isArray(lg.services) ? lg.services : [];
-      for (var i = 0; i < svcs.length; i++) {
-        var cs = svcs[i] && svcs[i].cells;
+      for (var i = 0; i < doc.rows.length; i++) {
+        var cs = doc.rows[i] && doc.rows[i].cells;
         if (!cs) continue;
         var ks = Object.keys(cs).sort();
         for (var j = 0; j < ks.length; j++) {
           var c = cs[ks[j]];
           if (!c) continue;
-          var ev = evaluateLightsCell(c, nowMs, {boardStale: false, incomplete: memInc, feedValidUntil: fvu, anchor: opts.anchor, monoNowMs: opts.monoNowMs});
+          var ev = evaluateMatrixCell(c, nowMs, {boardStale: false, incomplete: memInc, feedValidUntil: fvu, anchor: opts.anchor, monoNowMs: opts.monoNowMs});
           parts.push(ev.status + ":" + ev.counts.down + "," + (ev.counts.last_down || 0) + "," + ev.counts.warn + "," + ev.counts.up + "," + ev.counts.stale);
         }
       }
-      var nuEv = evaluateLightsNotUp(lg, nowMs, {boardStale: false, incomplete: memInc, feedValidUntil: fvu, anchor: opts.anchor, monoNowMs: opts.monoNowMs});
-      parts.push("NU:" + nuEv.counts.down + "," + (nuEv.counts.last_down || 0) + "," + nuEv.counts.warn + "," + nuEv.counts.stale);
-      var netSum = lg.network_summary;
+      if (Array.isArray(doc.nodes) && doc.nodes.length) {
+        var nevAll = evaluateMembers(doc.nodes, nowMs, {boardStale: false, incomplete: memInc, feedValidUntil: fvu, anchor: opts.anchor, monoNowMs: opts.monoNowMs});
+        parts.push("N:" + nevAll.counts.down + "," + (nevAll.counts.last_down || 0) + "," + nevAll.counts.warn + "," + nevAll.counts.up + "," + nevAll.counts.stale);
+      }
+      var netSum = doc.network_summary;
       if (netSum) {
         var nev = evaluateMembers(netSum.nodes || [], nowMs, {
           boardStale: false,
@@ -2116,12 +2076,11 @@
       memberStatus: memberStatus,
       isExpiredDown: isExpiredDown,
       evaluateMembers: evaluateMembers,
-      evaluateLightsCell: evaluateLightsCell,
-      evaluateLightsNotUp: evaluateLightsNotUp,
-      evaluateLightsNetwork: evaluateLightsNetwork,
+      evaluateMatrixCell: evaluateMatrixCell,
+      evaluateNetworkHealth: evaluateNetworkHealth,
       evaluateHealthBanner: evaluateHealthBanner,
       evaluateSiteMap: evaluateSiteMap,
-      lightsSignature: lightsSignature,
+      opsBoardSignature: opsBoardSignature,
       servicesSignature: servicesSignature
     };
   })();

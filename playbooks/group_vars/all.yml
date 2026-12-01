@@ -133,7 +133,7 @@
 # portal_nginx_include_dir: ""                      # host directory mounted inside existing nginx for site-portal.inc
 # portal_backup_dir: /var/backups/site-portal
 # 1.144.0 / 1.148.0 / 1.149.0: ANCC (ops center) & Operations portal views:
-# portal_wall_view: lights                          # services | lights | opsboard | cockpit | monitor | health | sitemap | netmap | vmware | capacity
+# portal_wall_view: opsboard                        # opsboard | services | cockpit | monitor | network | ad | sitemap | netmap | vmware | capacity (legacy "lights" redirects to opsboard)
 # portal_wall_cockpit_seconds: 20                   # Cockpit view auto-rotation seconds (5 to 300)
 # portal_ops_board_area: country                    # Ops board matrix columns: country (first 2 letters upper case) | site
 # portal_ops_board_owner_property: Owner            # SolarWinds node custom property for Owner on Ops board ("" hides)

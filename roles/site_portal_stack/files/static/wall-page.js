@@ -125,16 +125,15 @@
   function size(b) { b = +b || 0; return b >= Math.pow(1024, 4) ? (b / Math.pow(1024, 4)).toFixed(1) + " TB" : Math.round(b / Math.pow(1024, 3)) + " GB"; }
 
   // ---------------------------------------------------------------- the model, freshness, the one set of rules
-  var S = {area: "overview", style: "cockpit", site: "", view: "lights", focusService: "", focusSite: ""};
+  var S = {area: "overview", style: "cockpit", site: "", view: "opsboard", focusService: "", focusSite: "", lightsNotice: false};
   // 1.148.4: wall layouts (Lights, Cockpit, Map; Strata/Metro styles removed — wall follows portal Look & Light/Dark only)
   var STYLES = ["lights", "cockpit", "map"],
     STYLE_NAME = {lights: "Lights", cockpit: "Cockpit", map: "Map"},
     STYLE_CLASS = {lights: "sL", cockpit: "sK", map: "sM"};
   var K_STYLE = "opsWall.style", K_ANCC_VIEW = "sa.ancc.view";
   var ANCC_VIEWS = [
-    {id: "services", name: "Services"},
-    {id: "lights", name: "Lights"},
     {id: "opsboard", name: "Ops board"},
+    {id: "services", name: "Services"},
     {id: "cockpit", name: "Cockpit"},
     {id: "monitor", name: "Ops monitor"},
     {id: "network", name: "Network"},
@@ -144,7 +143,6 @@
     {id: "vmware", name: "VMware / ESXi"},
     {id: "capacity", name: "Capacity"}
   ];
-  var LMX = {filter: "all", nuFilter: "all"};
   var COCKPIT = {on: false, sec: 20, secCustom: false, idx: 0, paused: false, hoverPaused: false, manualPaused: false, elapsedMs: 0, err: null};
   var anccBar = null, cockpitBar = null, reportBtn = null;
   function sget(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
@@ -247,64 +245,8 @@
   // not current: its source old or failing - or a LAST KNOWN condition (no longer in the read, never seen OK: Codex verify 4)
   function condStale(c) { return UNREACH || !!c.last_known || !!(c.feed && feedFresh(c.feed) === "stale"); }
   function wallFresh() { return (typeof window !== "undefined" && window.SAWallFresh) || null; }
-  function toMs(ts) {
-    var wf = wallFresh();
-    if (wf) return wf.toMs(ts);
-    if (ts == null) return null;
-    var n = Number(ts);
-    if (!Number.isFinite(n)) return null;
-    return n < 1e12 ? n * 1000 : n;
-  }
-  function lightsFeedFresh(lg) {
-    var wf = wallFresh();
-    if (!wf) return "stale";
-    return wf.feedFreshness(lg && lg.feed, NOW(), {
-      unreach: UNREACH,
-      requireAsof: true,
-      late: LATE(),
-      stale: STALE(),
-      extraFresh: feed("sw:fleet") ? feedFresh("sw:fleet") : "",
-      anchor: ANCHOR
-    });
-  }
-  function lightsBoardStale(lg) {
-    return lightsFeedFresh(lg) !== "ok";
-  }
-  function lightsMemIncomplete(lg) {
-    var wf = wallFresh();
-    if (wf && typeof wf.isMembershipIncomplete === "function") return wf.isMembershipIncomplete(lg && lg.feed, NOW(), {anchor: ANCHOR});
-    return !!(lg && lg.feed && lg.feed.mem_stale);
-  }
-  function lightsCellEval(cell, boardStale, lg) {
-    var wf = wallFresh();
-    if (!wf) return {status: "stale", counts: {down: 0, warn: 0, up: 0, stale: 0, unmgd: 0, gray: 0, total: 0}, worst: null, incomplete: true};
-    var fvu = lg && lg.feed ? lg.feed.valid_until : null;
-    return wf.evaluateLightsCell(cell, NOW(), {
-      boardStale: !!boardStale,
-      incomplete: lightsMemIncomplete(lg),
-      feedValidUntil: fvu,
-      anchor: ANCHOR
-    });
-  }
-  function lightsCellStatus(cell, boardStale) {
-    return lightsCellEval(cell, boardStale, W && W.lights_grid).status;
-  }
-  function lightsSig() {
-    var lg = W && W.lights_grid;
-    if (!lg || lg.mode !== "matrix") return "";
-    var wf = wallFresh();
-    if (!wf) return "S";
-    return wf.lightsSignature(lg, NOW(), {
-      unreach: UNREACH,
-      requireAsof: true,
-      late: LATE(),
-      stale: STALE(),
-      extraFresh: feed("sw:fleet") ? feedFresh("sw:fleet") : "",
-      anchor: ANCHOR
-    });
-  }
   // the freshness of every feed (and the portal's): a change redraws the page, so nothing stays green past STALE
-  function freshSig() { return (UNREACH ? "U" : "") + (W && W.fleet ? areaState("monitor") : "") + "|L:" + lightsSig() + "|" + Object.keys((W && W.feeds) || {}).sort().map(function (k) { return k + "=" + feedFresh(k); }).join(","); }
+  function freshSig() { return (UNREACH ? "U" : "") + (W && W.fleet ? areaState("monitor") : "") + "|" + Object.keys((W && W.feeds) || {}).sort().map(function (k) { return k + "=" + feedFresh(k); }).join(","); }
   function openConds(area) { return W.conds.filter(function (c) { return c.end == null && (!area || c.area === area); }); }
   function areaCounts(id) { var n = {crit: 0, warn: 0}; openConds(id).forEach(function (c) { if (!condStale(c)) n[c.sev]++; }); return n; }
   function lastKnown(id) { var n = {crit: 0, warn: 0}; openConds(id).forEach(function (c) { n[c.sev]++; }); return n; }
@@ -464,7 +406,7 @@
     cockpitBar = h("div", "cockpit-bar", [
       h("span", "cockpit-badge", ["Cockpit · Auto"], {id: "cockpitBadge"}),
       h("div", "cockpit-prog", [h("div", "cockpit-prog-fill", null, {id: "cockpitProgFill"})]),
-      h("span", "cockpit-next", ["Next: Lights"], {id: "cockpitNext"}),
+      h("span", "cockpit-next", ["Next: Ops board"], {id: "cockpitNext"}),
       h("button", "btn sm", ["Pause"], {type: "button", id: "cockpitPause"}),
       h("select", "cockpit-sec", [5, 10, 15, 20, 30, 60, 120].map(function (sv) {
         return h("option", "", [sv + " s"], {value: String(sv)});
@@ -486,9 +428,8 @@
   }
   function cockpitSeq() {
     var seq = ["cockpit"];
-    if (servicesRenderer()) seq.push("services");
-    seq.push("lights");
     if (opsBoardRenderer()) seq.push("opsboard");
+    if (servicesRenderer()) seq.push("services");
     if (fleetRenderer()) seq.push("monitor");
     if (healthRenderer() && !NETWORK_DISABLED) seq.push("network");
     if (healthRenderer()) seq.push("ad");
@@ -497,9 +438,9 @@
   }
   function applyAnccSubView(id) {
     COCKPIT.err = null;
+    if (id === "lights") id = "opsboard";
     if (id === "services") { S.area = servicesRenderer() ? "services" : "overview"; if (!servicesRenderer()) COCKPIT.err = {code: "SA-ANCC-01", title: "Services view unavailable", cause: "portal_wall_monitor is off or SolarWinds feed not configured."}; }
     else if (id === "opsboard") { S.area = opsBoardRenderer() ? "opsboard" : "overview"; if (!opsBoardRenderer()) COCKPIT.err = {code: "SA-ANCC-01", title: "Ops board unavailable", cause: "portal_wall_monitor is off or SolarWinds feed not configured."}; }
-    else if (id === "lights") { S.style = "lights"; S.area = "overview"; }
     else if (id === "cockpit") { S.style = "cockpit"; S.area = "overview"; }
     else if (id === "monitor") { S.area = fleetRenderer() ? "monitor" : "overview"; if (!fleetRenderer()) COCKPIT.err = {code: "SA-ANCC-01", title: "Ops monitor unavailable", cause: "portal_wall_monitor is off or SolarWinds feed not configured."}; }
     else if (id === "network" || id === "health") { S.area = healthRenderer() ? "network" : "overview"; if (!healthRenderer()) COCKPIT.err = {code: "SA-ANCC-01", title: "Network view unavailable", cause: "portal_wall_health is off or SolarWinds feed not configured."}; }
@@ -508,6 +449,8 @@
     else if (id === "capacity") { S.style = "lights"; S.area = "storage"; }
   }
   function selectAnccView(id, fromUser) {
+    if (id === "lights") { S.lightsNotice = true; id = "opsboard"; }
+    else if (fromUser && id !== "opsboard") { S.lightsNotice = false; }
     if (networkDisabled(id)) return;
     if (id === "sitemap") {
       if (fromUser) sset(K_ANCC_VIEW, "sitemap");
@@ -523,8 +466,8 @@
       COCKPIT.err = {code: "SA-ANCC-02", title: "Network map off", cause: root.getAttribute("data-netmap-why") || "portal_netmap is false."};
       render(); return;
     }
-    if (id === "services" && fromUser && !S._fromLightsRow) { S.focusService = ""; S.focusSite = ""; }
-    S._fromLightsRow = false;
+    if (id === "services" && fromUser && !S._fromOpsBoard) { S.focusService = ""; S.focusSite = ""; }
+    S._fromOpsBoard = false;
     S.view = id;
     if (fromUser) sset(K_ANCC_VIEW, id);
     if (id === "cockpit") {
@@ -651,6 +594,9 @@
     else if (monArea()) window.SAWallFleet.render(API, stage);
     else if (healthArea()) window.SAWallHealth.render(API, stage, S.area === "ad" ? "ad" : "net");
     else RENDER[S.style](stage);
+    if (S.lightsNotice && !opsBoardArea()) {
+      stage.insertBefore(h("div", "ob-notice", ["Lights is now the Ops board"], {role: "status", "data-lights-notice": "1"}), stage.firstChild);
+    }
     if (UNREACH) stage.insertBefore(h("div", "unreach", [lamp("stale"), h("b", "", ["Portal not reachable"]),
       " since " + hms(UNREACH_SINCE) + " - every value below is the last known one and not current. The page keeps trying every " + ((W && W.poll) || 30) + " s."],
       {role: "alert"}), stage.firstChild);
@@ -1220,22 +1166,6 @@
     }
     card.classList.remove("wc-modal");
     if (kind === "ds") { openDs(key, again); return; }
-    if (kind === "lmx") {
-      var lg = W && W.lights_grid;
-      var sep = key.lastIndexOf(":");
-      var svcId = sep >= 0 ? key.slice(0, sep) : key;
-      var siteId = sep >= 0 ? key.slice(sep + 1) : "";
-      var svcs = (lg && Array.isArray(lg.services)) ? lg.services : [];
-      var sites = (lg && Array.isArray(lg.sites)) ? lg.sites : [];
-      var svcObj = svcs.find(function (x) { return x && x.id === svcId; }) || null;
-      var siteObj = sites.find(function (x) { return x && (x.id === siteId || x.code === siteId); }) || null;
-      var cellObj = svcObj && svcObj.cells && siteObj ? svcObj.cells[siteObj.id] : null;
-      if (svcObj && siteObj && cellObj) {
-        openMatrixCellModal(svcObj, siteObj, cellObj, lg, lastFocus, again);
-        return;
-      }
-      if (again) { closeDetail(); return; }
-    }
     var m = DET[kind] ? DET[kind](key) : null;
     clear(card);
     if (!m) { if (again) { closeDetail(); return; } m = {title: "Not on the wall any more", st: "off", rows: [["", "It cleared or left the read since this was drawn."]]}; }
@@ -1648,11 +1578,16 @@
   if (globalThis.SAWallFleet || globalThis.SAWallServices || globalThis.SAWallOpsBoard) Object.assign(API, {
     src: SRC, test: TEST, frozen: function () { return FREEZE; }, qs: QS, idleResume: IDLE_RESUME, styleName: function () { return STYLE_NAME[S.style]; },
     tileShape: root.getAttribute("data-tile-shape") || "square",
-    openLights: function () { S.focusService = ""; S.focusSite = ""; selectAnccView("lights", true); },
-    openServiceDetail: function (svcId, siteCode) {
+    networkDisabled: function () { return NETWORK_DISABLED; },
+    healthOn: function () { return root.getAttribute("data-health-on") !== "0"; },
+    lightsNotice: function () { return !!S.lightsNotice; },
+    dismissLightsNotice: function () { S.lightsNotice = false; },
+    openView: function (v) { selectAnccView(v, true); },
+    openOpsBoard: function () { S.focusService = ""; S.focusSite = ""; selectAnccView("opsboard", true); },
+    openServiceDetail: function (svcId, areaCode) {
       S.focusService = String(svcId || "");
-      S.focusSite = String(siteCode || "");
-      S._fromLightsRow = true;
+      S.focusSite = String(areaCode || "");
+      S._fromOpsBoard = true;
       selectAnccView("services", true);
     }
   });
@@ -1673,761 +1608,6 @@
     if (id === "vmware") { var hu = hostsUp(), v = W.vmware.vcenters; return [[hu[0] + " / " + hu[1], "hosts up", "ctr:hosts"], [v.filter(function (x) { return x.up; }).length + " / " + v.length, "vCenters up", "ctr:vc"]]; }
     return [];
   }
-  function drawMatrixCellCanvas(title, sub, nodes, effSt) {
-    var shown = nodes.slice(0, 24);
-    var width = 720, rowH = 25, topH = sub ? 82 : 64;
-    var height = topH + shown.length * rowH + (nodes.length > shown.length ? 26 : 12) + 10;
-    var cv = document.createElement("canvas");
-    cv.width = width;
-    cv.height = height;
-    var ctx = cv.getContext && cv.getContext("2d");
-    if (!ctx) return cv;
-    ctx.fillStyle = "#0f172a";
-    ctx.fillRect(0, 0, width, height);
-    ctx.fillStyle = effSt === "down" ? "#dc2626" : effSt === "warn" ? "#d97706" : (effSt === "up" ? "#16a34a" : "#64748b");
-    ctx.fillRect(0, 0, width, 6);
-    ctx.fillStyle = "#f8fafc";
-    ctx.font = "700 17px system-ui, sans-serif";
-    ctx.fillText(title, 18, 32);
-    ctx.fillStyle = "#cbd5e1";
-    ctx.font = "500 12.5px system-ui, sans-serif";
-    if (sub) ctx.fillText(sub.slice(0, 92), 18, 54);
-    for (var i = 0; i < shown.length; i++) {
-      var n = shown[i], y = topH + i * rowH;
-      ctx.fillStyle = i % 2 === 0 ? "#1e293b" : "#162032";
-      ctx.fillRect(14, y, width - 28, rowH - 2);
-      var st = n.status || "stale";
-      ctx.fillStyle = st === "down" ? "#ef4444" : st === "warn" ? "#eab308" : st === "up" ? "#22c55e" : "#64748b";
-      ctx.fillRect(22, y + 6, 8, 11);
-      ctx.fillStyle = "#f1f5f9";
-      ctx.font = "600 12px system-ui, sans-serif";
-      ctx.fillText(String(n.name || "").slice(0, 28), 38, y + 16);
-      ctx.fillStyle = "#94a3b8";
-      ctx.font = "400 12px system-ui, sans-serif";
-      ctx.fillText(String(n.ip || "").slice(0, 16), 270, y + 16);
-      ctx.fillText(String(n.why || n.status || "").slice(0, 34), 410, y + 16);
-    }
-    if (nodes.length > shown.length) {
-      ctx.fillStyle = "#94a3b8";
-      ctx.font = "italic 12px system-ui, sans-serif";
-      ctx.fillText("+ " + (nodes.length - shown.length) + " more nodes", 18, height - 14);
-    }
-    return cv;
-  }
-
-  function openMatrixCellModal(svc, st, cell, lg, triggerEl, again) {
-    if (!again) lastFocus = triggerEl || document.activeElement;
-    openRef = "lmx:" + svc.id + ":" + st.id;
-    clear(card);
-    card.classList.add("wc-modal");
-    var wf = wallFresh();
-    var boardStale = lightsBoardStale(lg);
-    var ev = lightsCellEval(cell, boardStale, lg);
-    var cst = ev.status;
-    var memInc = lightsMemIncomplete(lg);
-    var cellStale = boardStale || memInc || cst === "stale";
-    var nodes = Array.isArray(cell.nodes) ? cell.nodes : [];
-    var cnt = ev.counts;
-    var fvu = lg && lg.feed ? lg.feed.valid_until : null;
-    var titleTxt = svc.name + " @ " + st.code;
-    var subTxt = (cnt.total || nodes.length) + " nodes · " + (cnt.down || 0) + " down" + (cnt.last_down ? " (+" + cnt.last_down + " last down)" : "") + ", " + (cnt.warn || 0) + " warn, " +
-      (cellStale ? "0" : (cnt.up || 0)) + " up" + (cnt.stale ? ", " + cnt.stale + " not current" : "") +
-      (cnt.gray ? ", " + cnt.gray + " unmanaged" : "") +
-      (cellStale ? " · NOT CURRENT (grey = last known)" : "");
-
-    var cp = window.SAPortalCopy;
-    var fbBar = cp && cp.createFeedbackBar ? cp.createFeedbackBar() : h("div", "copy-fb");
-    var closeBtn = h("button", "x lmx-close", ["\u00d7 Close"], {type: "button", "aria-label": "Close", title: "Close (Esc)"});
-    var shareBtn = h("button", "shareon share-teams", ["Share to Teams"], {type: "button"});
-    var nodeEff = function (n) {
-      if (wf) return wf.memberStatus(n, NOW(), {boardStale: boardStale, incomplete: memInc, feedValidUntil: fvu, anchor: ANCHOR});
-      return (n && n.status === "unmgd") ? "unmgd" : "stale";
-    };
-    var nodeDtOf = function (n, nst) {
-      var sh = typeof window !== "undefined" ? window.SAWallShare : null;
-      if (!sh || typeof sh.nodeDowntime !== "function" || !n) return "";
-      var isUnmgd = nst === "unmgd" || n.unmanaged === true;
-      var isDown = !isUnmgd && (nst === "down" || (nst === "stale" && n.raw_status === "down"));
-      if (!isDown && !isUnmgd) return "";
-      return sh.nodeDowntime({
-        status: isUnmgd ? "unmgd" : "down",
-        unmanaged: isUnmgd,
-        since: n.since,
-        since_exact: n.since_exact,
-        down_since_src: n.down_since_src || "",
-        unmanage_from: n.unmanage_from,
-        unmanage_until: n.unmanage_until
-      }, NOW());
-    };
-    shareBtn.addEventListener("click", function () {
-      var plainLines = [titleTxt + " (" + subTxt + ")"];
-      nodes.forEach(function (n) {
-        var nst = nodeEff(n);
-        var dt = nodeDtOf(n, nst);
-        plainLines.push("- " + String(nst || "").toUpperCase() + " · " + n.name + (n.ip ? " · " + n.ip : "") + (dt ? " · " + dt : "") + (n.why && n.why !== dt ? " · " + n.why : ""));
-      });
-      if (cell.more) plainLines.push("... and " + cell.more + " more");
-      var escH = function (v) { return String(v == null ? "" : v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); };
-      var htmlRows = nodes.slice(0, 40).map(function (n) {
-        var nst = nodeEff(n);
-        var dt = nodeDtOf(n, nst);
-        var det = dt ? (n.why && n.why !== dt ? dt + " · " + n.why : dt) : (n.why || "");
-        return "<tr><td><b>" + escH(String(nst || "").toUpperCase()) + "</b></td><td>" + escH(n.name) + "</td><td>" + escH(n.ip || "") + "</td><td>" + escH(det) + "</td></tr>";
-      }).join("");
-      var html = "<p><strong>" + escH(titleTxt) + "</strong> — " + escH(subTxt) + "</p><table><tbody>" + htmlRows + "</tbody></table>";
-      var cv = drawMatrixCellCanvas(titleTxt, subTxt, nodes.map(function (n) {
-        var nst = nodeEff(n);
-        var dt = nodeDtOf(n, nst);
-        return {name: n.name, ip: n.ip, status: nst, why: dt || n.why};
-      }), cst);
-      if (cp && typeof cp.shareToTeams === "function") {
-        cp.shareToTeams({
-          plain: plainLines.join("\n"),
-          html: html,
-          canvas: cv,
-          width: cv.width,
-          alt: titleTxt,
-          filename: ("lights-" + svc.id + "-" + st.code).toLowerCase().replace(/[^a-z0-9-]+/g, "-") + ".png",
-          itemName: titleTxt,
-          button: shareBtn,
-          focusEl: shareBtn,
-          bar: fbBar
-        });
-      }
-    });
-
-    var rowsEl = h("div", "lmx-modal-list", nodes.map(function (n) {
-      var nst = nodeEff(n);
-      var nLastDown = nst === "stale" && wf && wf.normStatus(n && n.status) === "down";
-      var nstLbl = nLastDown ? "STALE (LAST DOWN)" : nst.toUpperCase();
-      var dt = nodeDtOf(n, nst);
-      var ageTxt = dt || (n.mins_ago != null ? (n.mins_ago < 60 ? Math.round(n.mins_ago) + "m ago" : Math.floor(n.mins_ago / 60) + "h ago") : "");
-      return h("div", "lmx-ml-row", [
-        h("span", "lmx-dot st-" + nst),
-        h("span", "lmx-ml-name", [n.name]),
-        h("span", "lmx-ml-ip", [n.ip || "—"]),
-        h("span", "lmx-ml-st", [nstLbl + (ageTxt ? " · " + ageTxt : "")]),
-        h("span", "lmx-ml-why", [n.why || "—"])
-      ]);
-    }));
-    if (cell.more > 0) {
-      rowsEl.appendChild(h("div", "lmx-ml-more", ["+" + cell.more + " more nodes in " + titleTxt]));
-    }
-
-    var detailBtn = h("button", "hbtn pri lmx-detail-btn", ["Service detail (" + st.code + ") \u2192"], {type: "button"});
-    detailBtn.addEventListener("click", function () {
-      closeDetail();
-      S.focusService = svc.id;
-      S.focusSite = st.code;
-      S._fromLightsRow = true;
-      selectAnccView("services", true);
-    });
-
-    var mBar = h("div", "lmx-mbar", null, {"aria-hidden": "true"});
-    var totM = Math.max(1, cnt.total || nodes.length || 1);
-    var addBarSeg = function (cls, nCnt) {
-      if (!nCnt) return;
-      var seg = h("span", "lmx-mbar-seg " + cls);
-      if (seg.style) seg.style.width = ((nCnt / totM) * 100).toFixed(2) + "%";
-      mBar.appendChild(seg);
-    };
-    addBarSeg("st-down", cnt.down || 0);
-    addBarSeg("st-warn", cnt.warn || 0);
-    addBarSeg("st-stale", (cnt.stale || 0) + (cellStale ? (cnt.up || 0) : 0));
-    if (!cellStale) addBarSeg("st-up", cnt.up || 0);
-    addBarSeg("st-gray", cnt.gray || 0);
-
-    add(card, [
-      h("div", "dh lmx-dhead", [
-        h("div", "lmx-dh-main", [
-          h("h2", "", [titleTxt], {id: "dTitle"}),
-          h("div", "lmx-modal-sub", [subTxt]),
-          mBar
-        ]),
-        h("div", "lmx-modal-acts", [detailBtn, shareBtn, closeBtn])
-      ]),
-      h("div", "dbody", [rowsEl, fbBar])
-    ]);
-    back.classList.add("on");
-    tip.classList.remove("on");
-    if (!again) closeBtn.focus();
-  }
-
-  function fmtMinsShort(m) {
-    m = Math.max(0, Math.round(Number(m) || 0));
-    if (m >= 60) return Math.floor(m / 60) + "h " + (m % 60) + "m";
-    return m + "m";
-  }
-
-  function lHealthSplitPanels(lg) {
-    var wf = wallFresh();
-    var hData = (W && W.health) || {};
-    var adp = hData.ad_panel || null;
-    var ads = hData.ad_summary || null;
-    var kpis = Array.isArray(hData.kpis) ? hData.kpis : [];
-    var kpiById = {};
-    kpis.forEach(function (k) { if (k && k.id) kpiById[k.id] = k; });
-    var swH = feed("sw:health");
-    var adF = feed("ad:db");
-    var netSum = (lg && lg.network_summary) || null;
-    var boardStale = lightsBoardStale(lg);
-    var memIncomplete = lightsMemIncomplete(lg);
-    var fvu = lg && lg.feed ? lg.feed.valid_until : null;
-    var netEv = wf ? wf.evaluateLightsNetwork({
-      nowMs: NOW(),
-      unreach: UNREACH,
-      swHealthFeed: swH,
-      healthFeedFresh: swH ? feedFresh("sw:health") : "stale",
-      healthData: hData,
-      networkSummary: netSum,
-      boardStale: boardStale,
-      incomplete: memIncomplete,
-      feedValidUntil: fvu,
-      anchor: ANCHOR
-    }) : {
-      st: "stale", badge: "NOT CURRENT", crit: 0, warn: 0,
-      fleetEval: {status: "stale", counts: {down: 0, warn: 0, up: 0, stale: 0, unmgd: 0, total: 0}, worst: null, incomplete: true},
-      hasFleetNet: false, fleetIncomplete: true, swHealthPolled: false, swHealthCached: false,
-      useHealthPanel: false, healthFresh: "stale", healthNodesStale: true, netCut: false, netFresh: "stale", netWorst: null, kNodes: null
-    };
-
-    var netSt = netEv.st;
-    var netBadge = netEv.badge;
-    var netCrit = netEv.crit;
-    var netWarn = netEv.warn;
-    var netCut = netEv.netCut;
-    var netFresh = netEv.netFresh;
-    var useHealthPanel = netEv.useHealthPanel;
-    var swHealthPolled = netEv.swHealthPolled;
-    var healthNodesStale = netEv.healthNodesStale;
-    var kNodes = netEv.kNodes;
-    var fCnt = netEv.fleetEval.counts;
-    var netChips = [];
-    if (useHealthPanel && netFresh === "ok" && kNodes && kNodes.value && kNodes.value !== "Not read") {
-      netChips.push(h("span", "lmx-hp-chip" + (netCrit ? " d" : netWarn ? " w" : (netCut || healthNodesStale) ? " s" : ""), ["Monitored nodes ", h("b", "", [String(kNodes.value)])]));
-    } else if (netEv.hasFleetNet && !boardStale && !UNREACH && fCnt.total > 0) {
-      netChips.push(h("span", "lmx-hp-chip" + (fCnt.down ? " d" : fCnt.warn ? " w" : fCnt.stale ? " s" : ""), ["Network gear ", h("b", "", [fCnt.up + "/" + fCnt.total])]));
-    }
-    if (netCrit > 0) netChips.push(h("span", "lmx-hp-chip d", ["Down ", h("b", "", [String(netCrit)])]));
-    if (netWarn > 0) netChips.push(h("span", "lmx-hp-chip w", ["Warnings ", h("b", "", [String(netWarn)])]));
-    if (swHealthPolled && !netEv.swHealthCached) {
-      netChips.push(h("span", "lmx-hp-chip" + ((netFresh !== "ok" || netCut || healthNodesStale) ? " s" : ""), ["SolarWinds ", h("b", "", [ago(ageS(swH.asof)).replace(" ago", "")])]));
-    } else {
-      netChips.push(h("span", "lmx-hp-chip s", ["SolarWinds ", h("b", "", [netEv.fleetReadyOk ? "fleet live" : "not current"])]));
-    }
-    var netWorst = netEv.netWorst;
-    var netFootTxt = netSt === "stale"
-      ? (UNREACH ? "Portal unreachable — network status held grey"
-        : netCut ? "SolarWinds inventory truncated — status incomplete (held grey)"
-        : netEv.swHealthCached ? "Cached network snapshot — waiting for first Health poll"
-        : (netEv.fleetIncomplete && fCnt.stale > 0) ? (fCnt.stale + " network device(s) not current")
-        : healthNodesStale ? "SolarWinds monitored node polls not current"
-        : ((swH && swH.why) || "SolarWinds network feed not current"))
-      : netWorst
-        ? ("Worst: " + netWorst.obj + (netWorst.ip ? " (" + netWorst.ip + ")" : "") + (netWorst.title ? " · " + netWorst.title : ""))
-        : "All monitored network devices and links healthy";
-
-    var adFresh = UNREACH ? "stale" : (adF ? feedFresh("ad:db") : "stale");
-    var adCrit = adp ? (adp.crit || 0) : 0;
-    var adWarn = adp ? (adp.warn || 0) : 0;
-    var adSt = (UNREACH || adFresh !== "ok")
-      ? ((adFresh === "late" && adCrit > 0) ? "down" : (adFresh === "late" && adWarn > 0) ? "warn" : "stale")
-      : (adCrit > 0 ? "down" : adWarn > 0 ? "warn" : "ok");
-    var adBadge = adSt === "stale" ? "NOT CURRENT"
-      : (adCrit > 0 && adWarn > 0) ? (adCrit + " DOWN · " + adWarn + " WARN")
-      : adCrit > 0 ? (adCrit + " DOWN")
-      : adWarn > 0 ? (adWarn + " WARN")
-      : "ALL HEALTHY";
-    var adChips = [];
-    if (adFresh === "ok" && ads && ads.read) {
-      adChips.push(h("span", "lmx-hp-chip" + (adCrit ? " d" : ""), ["Domain Controllers ", h("b", "", [String(ads.dcs || 0)])]));
-      adChips.push(h("span", "lmx-hp-chip" + (ads.failing ? " w" : ""), ["Replication ", h("b", "", [ads.ok_pairs + "/" + ads.total_pairs])]));
-      if (ads.max_lag_min != null) adChips.push(h("span", "lmx-hp-chip", ["Max lag ", h("b", "", [Math.round(ads.max_lag_min) + " m"])]));
-    } else if (adFresh === "ok" && kpiById.ad && kpiById.ad.value && kpiById.ad.value !== "Not read") {
-      adChips.push(h("span", "lmx-hp-chip", ["AD replication ", h("b", "", [String(kpiById.ad.value)])]));
-    }
-    if (adCrit > 0) adChips.push(h("span", "lmx-hp-chip d", ["Down ", h("b", "", [String(adCrit)])]));
-    if (adWarn > 0) adChips.push(h("span", "lmx-hp-chip w", ["Warnings ", h("b", "", [String(adWarn)])]));
-    if (adF && adF.asof != null) {
-      adChips.push(h("span", "lmx-hp-chip" + (adFresh !== "ok" ? " s" : ""), ["AD report DB ", h("b", "", [ago(ageS(adF.asof)).replace(" ago", "")])]));
-    } else {
-      adChips.push(h("span", "lmx-hp-chip s", ["AD report DB ", h("b", "", ["not read"])]));
-    }
-    var adWorst = adp && adp.worst ? adp.worst : null;
-    var adFootTxt = adSt === "stale"
-      ? (UNREACH ? "Portal unreachable — AD status held grey" : ((adF && adF.why) || "AD report database feed not current"))
-      : adWorst
-        ? ("Worst: " + adWorst.obj + (adWorst.ip ? " (" + adWorst.ip + ")" : "") + (adWorst.title ? " · " + adWorst.title : ""))
-        : "Domain Controllers, LDAPS, and replication healthy";
-
-    function makePanel(cfg) {
-      var disabled = networkDisabled(cfg.view);
-      var btn = h("button", "lmx-hp-cta", [disabled ? "Coming later" : cfg.btnText + " ", disabled ? null : h("span", "arr", ["\u2192"], {"aria-hidden": "true"})], {
-        type: "button",
-        id: cfg.btnId,
-        "data-open-report": cfg.view,
-        disabled: disabled
-      });
-      btn.addEventListener("click", function (ev) {
-        ev.stopPropagation();
-        selectAnccView(cfg.view, true);
-      });
-      var ico = s("svg", {viewBox: "0 0 16 16", fill: "none", stroke: "currentColor", "stroke-width": "1.6", "aria-hidden": "true"}, cfg.svgNodes);
-      var panel = h("div", "lmx-hp st-" + (disabled ? "stale hp-later" : cfg.st), [
-        h("div", "lmx-hp-top", [
-          h("div", "lmx-hp-tw", [
-            h("span", "lmx-hp-ico", [ico], {"aria-hidden": "true"}),
-            h("h2", "lmx-hp-title", [cfg.title]),
-            disabled ? h("span", "lmx-hp-badge stale", ["COMING LATER"]) : h("span", "lmx-hp-badge " + cfg.st, [cfg.badge])
-          ]),
-          btn
-        ]),
-        disabled ? null : h("div", "lmx-hp-metrics", cfg.chips),
-        h("div", "lmx-hp-foot", [
-          h("span", "lmx-hp-issue " + (disabled ? "stale" : cfg.st), [disabled ? NETWORK_DISABLED : cfg.foot]),
-          disabled ? null : h("span", "lmx-hp-cue", ["Click panel \u203a"])
-        ])
-      ], {
-        id: cfg.panelId,
-        role: "button",
-        tabindex: disabled ? null : "0",
-        "aria-disabled": disabled ? "true" : null,
-        "aria-label": disabled ? (cfg.title + " - Coming later") : (cfg.title + " panel — click to open " + cfg.reportLabel)
-      });
-      if (disabled) return panel;
-      panel.addEventListener("click", function () { selectAnccView(cfg.view, true); });
-      panel.addEventListener("keydown", function (ev) {
-        if (ev.key === "Enter" || ev.key === " ") {
-          ev.preventDefault();
-          selectAnccView(cfg.view, true);
-        }
-      });
-      return panel;
-    }
-
-    var netPanel = makePanel({
-      panelId: "panelNetwork",
-      btnId: "openNetReportBtn",
-      view: "network",
-      reportLabel: "Network report",
-      btnText: "Open Network report",
-      title: "Network Health",
-      st: netSt,
-      badge: netBadge,
-      chips: netChips,
-      foot: netFootTxt,
-      svgNodes: [
-        s("rect", {x: 2, y: 2, width: 4, height: 4, rx: 1}),
-        s("rect", {x: 10, y: 2, width: 4, height: 4, rx: 1}),
-        s("rect", {x: 6, y: 10, width: 4, height: 4, rx: 1}),
-        s("path", {d: "M4 6v2h8V6M8 8v2"})
-      ]
-    });
-    var adPanel = makePanel({
-      panelId: "panelAD",
-      btnId: "openAdReportBtn",
-      view: "ad",
-      reportLabel: "AD report",
-      btnText: "Open AD report",
-      title: "Active Directory Health",
-      st: adSt,
-      badge: adBadge,
-      chips: adChips,
-      foot: adFootTxt,
-      svgNodes: [
-        s("circle", {cx: 8, cy: 4.5, r: 2.2}),
-        s("path", {d: "M3.5 13c0-2.4 2-4 4.5-4s4.5 1.6 4.5 4"}),
-        s("path", {d: "M12.5 5.5l1.5 1.5-1.5 1.5"})
-      ]
-    });
-
-    return h("section", "lmx-health-split", [adPanel, netPanel], {"aria-label": "Active Directory and Network health panels"});
-  }
-
-  function lNotUpPanel(lg, svcsById, sitesByCode, boardStale, liveStats) {
-    var wf = wallFresh();
-    var fvu = lg && lg.feed ? lg.feed.valid_until : null;
-    var memIncomplete = lightsMemIncomplete(lg);
-    var allNotUp = Array.isArray(lg.not_up) ? lg.not_up : [];
-    var nuEff = function (n) {
-      if (wf) return wf.memberStatus(n, NOW(), {boardStale: boardStale, incomplete: memIncomplete, feedValidUntil: fvu, anchor: ANCHOR});
-      return (n && n.status === "unmgd") ? "unmgd" : "stale";
-    };
-    var items = allNotUp.filter(function (n) {
-      var eff = nuEff(n);
-      if (LMX.nuFilter === "down") return eff === "down" || (eff === "stale" && wf && wf.normStatus(n && n.status) === "down");
-      if (LMX.nuFilter === "warn") return eff === "warn";
-      return true;
-    });
-    var nuEv = (wf && typeof wf.evaluateLightsNotUp === "function")
-      ? wf.evaluateLightsNotUp(lg, NOW(), {boardStale: boardStale, incomplete: memIncomplete, feedValidUntil: fvu, anchor: ANCHOR})
-      : {counts: {down: 0, last_down: 0, warn: 0, stale: Math.max(allNotUp.length, lg.not_up_total || 0), unmgd: 0, total: Math.max(allNotUp.length, lg.not_up_total || 0)}};
-    var dCnt = nuEv.counts.down || 0;
-    var ldCnt = nuEv.counts.last_down || 0;
-    var wCnt = nuEv.counts.warn || 0;
-    var sCnt = nuEv.counts.stale || 0;
-
-    var cp = window.SAPortalCopy;
-    var fbBar = cp && cp.createFeedbackBar ? cp.createFeedbackBar() : h("div", "copy-fb");
-    var shareBtn = h("button", "shareon share-teams lmx-nu-share", ["Share down to Teams"], {type: "button", id: "shareNotUpBtn"});
-    var nuDtOf = function (n, eff) {
-      var sh = typeof window !== "undefined" ? window.SAWallShare : null;
-      if (!sh || typeof sh.nodeDowntime !== "function" || !n) return "";
-      var isUnmgd = eff === "unmgd" || n.unmanaged === true;
-      var isDown = !isUnmgd && (eff === "down" || (eff === "stale" && n.raw_status === "down"));
-      if (!isDown && !isUnmgd) return "";
-      return sh.nodeDowntime({
-        status: isUnmgd ? "unmgd" : "down",
-        unmanaged: isUnmgd,
-        since: n.since,
-        since_exact: n.since_exact,
-        down_since_src: n.down_since_src || "",
-        unmanage_from: n.unmanage_from,
-        unmanage_until: n.unmanage_until
-      }, NOW());
-    };
-    shareBtn.addEventListener("click", function () {
-      var list = items.length ? items : allNotUp;
-      var titleTxt = "Lights: Not up — worst first (" + list.length + ")";
-      var subTxt = (boardStale ? "NOT CURRENT (stale SolarWinds read)" : (dCnt + " down, " + wCnt + " warn" + (sCnt ? ", " + sCnt + " not current" : ""))) + " · " + (W.enclave || "");
-      var plain = [titleTxt + " · " + subTxt];
-      list.slice(0, 60).forEach(function (n) {
-        var eff = nuEff(n);
-        var dt = nuDtOf(n, eff);
-        plain.push("- " + eff.toUpperCase() + " | P" + (n.pri || "?") + " | " + n.name + (n.ip ? " (" + n.ip + ")" : "") + " | " + n.svcName + " @ " + n.site + " | " + (dt || fmtMinsShort(n.mins_ago)) + (n.why && n.why !== dt ? " | " + n.why : ""));
-      });
-      var escH = function (v) { return String(v == null ? "" : v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); };
-      var html = "<p><strong>" + escH(titleTxt) + "</strong> — " + escH(subTxt) + "</p><table><tbody>" +
-        list.slice(0, 40).map(function (n) {
-          var eff = nuEff(n);
-          var dt = nuDtOf(n, eff);
-          var det = dt ? (n.why && n.why !== dt ? dt + " · " + n.why : dt) : (n.why || "");
-          return "<tr><td><b>" + escH(eff.toUpperCase()) + "</b></td><td>" + escH(n.name) + "</td><td>" + escH(n.svcName) + " @ " + escH(n.site) + "</td><td>" + escH(det) + "</td></tr>";
-        }).join("") + "</tbody></table>";
-      var cv = drawMatrixCellCanvas(titleTxt, subTxt, list.map(function (n) {
-        var eff = nuEff(n);
-        var dt = nuDtOf(n, eff);
-        return {name: n.name, ip: n.ip, status: eff, why: n.svcName + " @ " + n.site + (dt ? " · " + dt : (n.why ? " · " + n.why : ""))};
-      }), boardStale ? "stale" : (dCnt ? "down" : wCnt ? "warn" : "stale"));
-      if (cp && typeof cp.shareToTeams === "function") {
-        cp.shareToTeams({
-          plain: plain.join("\n"), html: html, canvas: cv, width: cv.width, alt: titleTxt,
-          filename: "lights-not-up.png", itemName: titleTxt, button: shareBtn, focusEl: shareBtn, bar: fbBar
-        });
-      }
-    });
-
-    var nuFilters = [["all", "All"], ["down", "Down"], ["warn", "Warn"]];
-    var fltGrp = h("div", "lmx-filters", nuFilters.map(function (f) {
-      var b = h("button", "lmx-fbtn" + (LMX.nuFilter === f[0] ? " is-on" : ""), [f[1]], {
-        type: "button",
-        "data-nuflt": f[0],
-        "aria-pressed": String(LMX.nuFilter === f[0])
-      });
-      b.addEventListener("click", function () { LMX.nuFilter = f[0]; render(); });
-      return b;
-    }), {role: "group", "aria-label": "Not up filter"});
-
-    var rows = items.map(function (item) {
-      var eff = nuEff(item);
-      var stCls = eff === "unmgd" ? "gray" : eff;
-      var isLastDown = eff === "stale" && wf && wf.normStatus(item && item.status) === "down";
-      var stLbl = eff === "down" ? "DOWN" : eff === "warn" ? "WARN" : eff === "unmgd" ? "UNMGD" : isLastDown ? "STALE (LAST DOWN)" : "STALE";
-      var priNum = item.pri == null ? 3 : item.pri;
-      var priLbl = priNum === 0 ? "UNK" : "P" + priNum;
-      var priCls = priNum === 0 ? "pu" : "p" + priNum;
-      var row = h("button", "lmx-nu-row st-" + stCls, [
-        h("span", "lmx-nu-st " + stCls, [stLbl]),
-        h("span", "lmx-nu-pri " + priCls, [priLbl]),
-        h("span", "lmx-nu-node", [
-          h("b", "", [item.name]),
-          item.ip ? h("small", "", [item.ip]) : null
-        ]),
-        h("span", "lmx-nu-svc", [item.svcName]),
-        h("span", "lmx-nu-site", [item.site]),
-        h("span", "lmx-nu-age", [fmtMinsShort(item.mins_ago)]),
-        h("span", "lmx-nu-why", [nuDtOf(item, eff) || item.why || "—"]),
-        h("span", "lmx-nu-go", ["Inspect ›"])
-      ], {type: "button", "data-nu-cell": item.svcId + ":" + item.site});
-      row.addEventListener("click", function () {
-        var svcObj = svcsById[item.svcId];
-        var siteObj = sitesByCode[item.site];
-        var cellObj = svcObj && svcObj.cells ? svcObj.cells[item.site] : null;
-        if (svcObj && siteObj && cellObj) openMatrixCellModal(svcObj, siteObj, cellObj, lg, row);
-      });
-      return row;
-    });
-    var hasStaleCells = !!(liveStats && (liveStats.stale > 0 || liveStats.hasStaleNodes));
-    if (!liveStats && Array.isArray(lg.services)) {
-      var lgSites = Array.isArray(lg.sites) ? lg.sites : [];
-      for (var si = 0; si < lg.services.length && !hasStaleCells; si++) {
-        var cs = lg.services[si] && lg.services[si].cells;
-        if (!cs) continue;
-        for (var sj = 0; sj < lgSites.length; sj++) {
-          var cc = cs[lgSites[sj].id];
-          if (cc) {
-            var cev = lightsCellEval(cc, boardStale, lg);
-            if (cev.status === "stale" || cev.counts.stale > 0) { hasStaleCells = true; break; }
-          }
-        }
-      }
-    }
-    var hasIncomplete = Array.isArray(lg.incomplete) && lg.incomplete.length > 0;
-    var notCurrent = boardStale || memIncomplete || hasStaleCells || hasIncomplete || sCnt > 0;
-    if (!rows.length) {
-      var emptyMsg = (LMX.nuFilter === "down" && dCnt > 0)
-        ? (dCnt + " down node" + (dCnt === 1 ? "" : "s") + " outside the first " + allNotUp.length + " listed.")
-        : (LMX.nuFilter === "warn" && wCnt > 0)
-          ? (wCnt + " warning node" + (wCnt === 1 ? "" : "s") + " outside the first " + allNotUp.length + " listed.")
-          : notCurrent ? "Data not current — waiting for fresh SolarWinds read"
-            : (LMX.nuFilter !== "all" ? "No " + LMX.nuFilter + " nodes right now."
-              : (liveStats && liveStats.total === 0 ? "No monitored service nodes reported yet." : "All monitored service nodes are up."));
-      rows.push(h("div", "lmx-nu-empty" + (notCurrent ? " is-stale" : ""), [emptyMsg]));
-    }
-
-    var totalNotUp = Math.max(lg.not_up_total || 0, nuEv.counts.total || 0, allNotUp.length);
-    var subText = totalNotUp + " nodes (" + dCnt + " down, " + wCnt + " warn" + (sCnt ? ", " + sCnt + " not current" : "") + ")" + (ldCnt ? " · " + ldCnt + " last down" : "") + " · Full width below Lights dashboard · Sorted worst first";
-    return h("section", "lmx-notup-card" + (notCurrent ? " is-stale" : ""), [
-      h("div", "lmx-notup-hd", [
-        h("div", "lmx-notup-tg", [
-          h("h2", "", [h("span", "lmx-nu-dot" + (notCurrent ? " is-stale" : ""), null, {"aria-hidden": "true"}), "Not up — worst first"]),
-          h("span", "lmx-nu-sub", [subText])
-        ]),
-        h("div", "lmx-notup-acts", [fltGrp, shareBtn])
-      ]),
-      fbBar,
-      h("div", "lmx-notup-list", rows)
-    ], {"aria-label": "Not up worst first list"});
-  }
-
-  function lLightsMatrix(lg, out) {
-    var boardStale = lightsBoardStale(lg);
-    var memIncomplete = lightsMemIncomplete(lg);
-    var svcs = Array.isArray(lg.services) ? lg.services : [];
-    var sites = Array.isArray(lg.sites) ? lg.sites : [];
-    var stats = lg.stats || {};
-    var sr = lg.source_rules || {};
-
-    var liveStats = {down: 0, last_down: 0, warn: 0, up: 0, stale: 0, gray: 0, total: 0, hasStaleNodes: false};
-    var cellEvals = {};
-    var svcLive = {};
-    var siteLive = {};
-    sites.forEach(function (st) { siteLive[st.id] = {down: 0, last_down: 0, warn: 0, stale: 0, up: 0}; });
-    svcs.forEach(function (svc) {
-      cellEvals[svc.id] = {};
-      svcLive[svc.id] = {down: 0, last_down: 0, warn: 0, stale: 0, up: 0};
-      var cs = svc && svc.cells;
-      if (!cs) return;
-      sites.forEach(function (st) {
-        var c = cs[st.id];
-        if (!c) return;
-        var ev = lightsCellEval(c, boardStale, lg);
-        cellEvals[svc.id][st.id] = ev;
-        liveStats[ev.status] = (liveStats[ev.status] || 0) + 1;
-        if (ev.status === "stale" && ev.lastDown) liveStats.last_down++;
-        liveStats.total++;
-        if (ev.counts.stale > 0) liveStats.hasStaleNodes = true;
-        svcLive[svc.id].last_down += (ev.counts.last_down || 0);
-        siteLive[st.id].last_down += (ev.counts.last_down || 0);
-        if (!boardStale) {
-          svcLive[svc.id].down += ev.counts.down;
-          svcLive[svc.id].warn += ev.counts.warn;
-          svcLive[svc.id].stale += ev.counts.stale;
-          svcLive[svc.id].up += ev.counts.up;
-          siteLive[st.id].down += ev.counts.down;
-          siteLive[st.id].warn += ev.counts.warn;
-          siteLive[st.id].stale += ev.counts.stale;
-          siteLive[st.id].up += ev.counts.up;
-        }
-      });
-    });
-
-    if (boardStale || memIncomplete) {
-      var asofMs = lg.feed ? toMs(lg.feed.asof) : null;
-      var liveMins = asofMs != null ? Math.floor(Math.max(0, (NOW() - asofMs) / 60000)) : (lg.feed ? lg.feed.mins : null);
-      out.push(h("div", "lmx-warn is-stale", [
-        h("strong", "", ["NOT CURRENT · SolarWinds age " + (liveMins != null ? liveMins + "m" : "—")]),
-        " " + ((lg.feed && lg.feed.why) || "Data is stale; all green cells stay grey until refreshed.")
-      ]));
-    }
-    (lg.warnings || []).forEach(function (w) {
-      out.push(h("div", "lmx-warn", [
-        h("strong", "", [w.code + " · " + w.title + " — "]),
-        "Cause: " + w.cause + " See " + (w.doc || "docs/SITE_PORTAL.md")
-      ]));
-    });
-
-    // Separate Network Health and Active Directory Health panels above the Lights matrix
-    out.push(lHealthSplitPanels(lg));
-
-    var filters = [["all", "All (" + svcs.length + ")"], ["issues", "Issues only"], ["pri1", "PRI 1"], ["down", "Down only"]];
-    var bar = h("div", "lmx-bar", [
-      h("div", "lmx-summary", [
-        h("span", "lmx-chip st-down", [liveStats.down + " Down" + (liveStats.last_down ? " (+" + liveStats.last_down + " STALE (LAST DOWN))" : "")]),
-        h("span", "lmx-chip st-warn", [liveStats.warn + " Warn"]),
-        h("span", "lmx-chip " + ((boardStale || memIncomplete || liveStats.up === 0) ? "st-gray" : "st-up"), [liveStats.up + " Up"]),
-        (liveStats.stale || boardStale) ? h("span", "lmx-chip st-gray", [(boardStale ? (liveStats.total || stats.total || 0) : liveStats.stale) + " Not current"]) : null,
-        liveStats.gray ? h("span", "lmx-chip st-gray", [liveStats.gray + " Not monitored"]) : null,
-        h("span", "lmx-chip", [(stats.total_nodes || 0) + " nodes \u00b7 " + svcs.length + " services \u00d7 " + sites.length + " sites"])
-      ]),
-      h("div", "lmx-filters", filters.map(function (f) {
-        var b = h("button", "lmx-fbtn" + (LMX.filter === f[0] ? " is-on" : ""), [f[1]], {type: "button", "data-flt": f[0], "aria-pressed": String(LMX.filter === f[0])});
-        b.addEventListener("click", function () { LMX.filter = f[0]; render(); });
-        return b;
-      })),
-      h("div", "lmx-legend", [
-        h("span", "lmx-leg-it", [h("i", "lmx-leg-sw st-up", ["#"], {"aria-hidden": "true"}), "Up (count)"]),
-        h("span", "lmx-leg-it", [h("i", "lmx-leg-sw st-warn", ["\u25b2"], {"aria-hidden": "true"}), "Warn"]),
-        h("span", "lmx-leg-it", [h("i", "lmx-leg-sw st-down", ["\u2715"], {"aria-hidden": "true"}), "Down"]),
-        h("span", "lmx-leg-it", [h("i", "lmx-leg-sw st-stale", ["?"], {"aria-hidden": "true"}), "Stale"]),
-        h("span", "lmx-leg-it", [h("i", "lmx-leg-sw st-gray", ["\u2013"], {"aria-hidden": "true"}), "Unmanaged"]),
-        h("span", "lmx-leg-it", [h("i", "lmx-leg-sw st-empty", null, {"aria-hidden": "true"}), "None"])
-      ], {"aria-label": "Cell status legend"})
-    ]);
-
-    var svcsById = {};
-    svcs.forEach(function (svc) { svcsById[svc.id] = svc; });
-    var sitesByCode = {};
-    sites.forEach(function (st) { sitesByCode[st.code] = st; });
-
-    var theadCols = [
-      h("th", "lmx-th-pri", ["PRI"]),
-      h("th", "lmx-th-svc", ["Service"])
-    ].concat(sites.map(function (st) {
-      var sl = siteLive[st.id] || {down: 0, warn: 0};
-      var stCls = "lmx-th-site" + (st.code === "??" ? " is-nosite" : "") + (!boardStale && sl.down ? " has-down" : !boardStale && sl.warn ? " has-warn" : "");
-      return h("th", stCls, [
-        h("span", "lmx-site-code", [st.code]),
-        (sl.down || sl.warn) && !boardStale ? h("span", "lmx-site-cnt", [(sl.down ? sl.down + "D " : "") + (sl.warn ? sl.warn + "W" : "")]) : null
-      ], {title: st.label || st.code});
-    }));
-
-    var tbodyRows = [];
-    var stackedItems = [];
-    var filteredSvcs = svcs.filter(function (svc) {
-      var p = svc.pri == null ? 3 : svc.pri;
-      var slv = svcLive[svc.id] || {down: 0, warn: 0, stale: 0, up: 0};
-      if (LMX.filter === "pri1") return p === 1;
-      if (LMX.filter === "down") return (!boardStale && slv.down > 0) || slv.last_down > 0;
-      if (LMX.filter === "issues") return slv.down > 0 || slv.warn > 0 || slv.stale > 0 || boardStale || memIncomplete;
-      return true;
-    });
-
-    filteredSvcs.forEach(function (svc) {
-      var slv = svcLive[svc.id] || {down: 0, warn: 0, stale: 0, up: 0};
-      var priNum = svc.pri == null ? 3 : svc.pri;
-      var priCls = priNum === 0 ? "pu" : ("p" + priNum);
-      var priText = priNum === 0 ? "UN" : ("PRI " + priNum);
-      var rowDown = !boardStale && slv.down > 0;
-      var rowWarn = !boardStale && !rowDown && slv.warn > 0;
-      var rowStale = boardStale || memIncomplete || (!rowDown && !rowWarn && slv.stale > 0);
-      var svcBtn = h("button", "lmx-svc-btn", [
-        h("span", "lmx-svc-name", [svc.name]),
-        svc.has_sw_group && !svc.is_unassigned ? h("span", "lmx-sw-tag", ["SW"], {title: "Includes nodes from SolarWinds group"}) : null,
-        rowDown ? h("span", "lmx-svc-bad d", [slv.down + "\u2193"])
-          : (rowWarn ? h("span", "lmx-svc-bad w", [slv.warn + "\u25b2"])
-          : (rowStale ? h("span", "lmx-svc-bad s", ["?"]) : null))
-      ], {type: "button", title: "Open " + svc.name + " Service Detail" + (svc.src ? " (" + svc.src + ")" : "")});
-      svcBtn.addEventListener("click", function () {
-        S.focusService = svc.id;
-        S.focusSite = "";
-        S._fromLightsRow = true;
-        selectAnccView("services", true);
-      });
-
-      var tds = [
-        h("td", "lmx-td-pri " + priCls, [priText], {title: priNum === 0 ? "Unassigned service" : ("Priority " + priNum)}),
-        h("th", "lmx-svc-cell", [svcBtn], {scope: "row"})
-      ];
-
-      var activeCells = [];
-      sites.forEach(function (st) {
-        var cell = svc.cells && svc.cells[st.id];
-        if (!cell) {
-          tds.push(h("td", "lmx-td is-empty" + (st.code === "??" ? " is-nosite" : ""), [h("span", "lmx-empty", [""], {"aria-label": "No nodes"})]));
-          return;
-        }
-        var ev = (cellEvals[svc.id] && cellEvals[svc.id][st.id]) || lightsCellEval(cell, boardStale, lg);
-        var est = ev.status;
-        var cnt = ev.counts;
-        var txt = est === "down" ? (cnt.down + "\u2715")
-          : est === "warn" ? (cnt.warn + "!")
-          : est === "stale" ? "?"
-          : est === "gray" ? "\u2013"
-          : String(cnt.up || cnt.total || "");
-        var w = ev.worst || cell.worst || {};
-        var worstLine = w.name ? ("Worst: " + w.name + (w.why ? " (" + w.why + ")" : (w.mins_ago != null ? " (" + Math.round(w.mins_ago) + "m)" : ""))) : "";
-        var tipStr = svc.name + " \u00b7 " + st.code + "|" + (cnt.down || 0) + " down, " + (cnt.warn || 0) + " warn, " +
-          ((boardStale || est === "stale") ? 0 : (cnt.up || 0)) + " up of " + (cnt.total || 0) + (worstLine ? " \u00b7 " + worstLine : "");
-        var cbtn = h("button", "lmx-cell st-" + est, [h("span", "lmx-cell-val", [txt])], {
-          type: "button",
-          "data-tip": tipStr,
-          "aria-label": svc.name + " at " + st.code + ": " + est + ", " + (cnt.total || 0) + " nodes"
-        });
-        cbtn.addEventListener("click", function () { openMatrixCellModal(svc, st, cell, lg, cbtn); });
-        tds.push(h("td", "lmx-td" + (st.code === "??" ? " is-nosite" : ""), [cbtn]));
-        activeCells.push({st: st, cell: cell, eff: est, cnt: cnt, tip: tipStr, val: txt});
-      });
-
-      var trCls = "lmx-svc-row pri-" + priNum + (rowDown ? " row-down" : rowWarn ? " row-warn" : "");
-      tbodyRows.push(h("tr", trCls, tds));
-
-      // Responsive stacked card (<= 1020px) keeping worst-first row order & strict site_order pills
-      var stSvcBtn = h("button", "lmx-svc-btn is-stacked", [
-        h("span", "lmx-st-pri " + priCls, [priText]),
-        h("span", "lmx-svc-name", [svc.name])
-      ], {type: "button", title: "Open " + svc.name + " Service Detail"});
-      stSvcBtn.addEventListener("click", function () {
-        S.focusService = svc.id;
-        S.focusSite = "";
-        S._fromLightsRow = true;
-        selectAnccView("services", true);
-      });
-      var pills = activeCells.map(function (ac) {
-        var pb = h("button", "lmx-site-pill st-" + ac.eff, [ac.st.code + " " + ac.val], {
-          type: "button",
-          "data-tip": ac.tip
-        });
-        pb.addEventListener("click", function () { openMatrixCellModal(svc, ac.st, ac.cell, lg, pb); });
-        return pb;
-      });
-      stackedItems.push(h("div", "lmx-st-row" + (rowDown ? " row-down" : rowWarn ? " row-warn" : ""), [
-        h("div", "lmx-st-hd", [
-          stSvcBtn,
-          rowDown ? h("span", "lmx-svc-bad d", [slv.down + " down"]) : (rowWarn ? h("span", "lmx-svc-bad w", [slv.warn + " warn"]) : null)
-        ]),
-        h("div", "lmx-st-pills", pills)
-      ]));
-    });
-
-    if (!tbodyRows.length) {
-      tbodyRows.push(h("tr", "", [h("td", "lmx-empty-row", ["No services match the active filter."], {colSpan: String(Math.max(3, sites.length + 2))})]));
-      stackedItems.push(h("div", "lmx-empty-row", ["No services match the active filter."]));
-    }
-
-    var matrixCard = h("section", "lmx-card", [
-      h("div", "lmx-card-hd", [
-        h("h2", "", ["Lights Matrix \u00b7 Services \u00d7 Sites (Worst First)"]),
-        h("span", "lmx-card-cue", ["Click service or cell to inspect \u00b7 Ordered by portal_wall_site_order"])
-      ]),
-      h("div", "lmx-table-wrap", [
-        h("table", "lmx-table", [
-          h("thead", "", [h("tr", "", theadCols)]),
-          h("tbody", "", tbodyRows)
-        ])
-      ]),
-      h("div", "lmx-stacked", stackedItems),
-      h("div", "lmx-note", [
-        h("span", "", ["Services from portal_wall_service_names / SolarWinds group; priority via portal_wall_service_priority; sites via portal_wall_site_order. "]),
-        h("span", "", ["Click any service row or cell to open Service Detail. Grey = stale/unknown/unmanaged (never green)."])
-      ])
-    ]);
-    out.push(bar);
-    out.push(matrixCard);
-    out.push(lNotUpPanel(lg, svcsById, sitesByCode, boardStale, liveStats));
-    return out;
-  }
-
   function lOverview() {
     var out = [];
     var legDot = function (cls, ic) { return h("span", "ancc-leg-dot " + cls, [icon(ic)], {"aria-hidden": "true"}); };
@@ -2452,12 +1632,6 @@
     ]));
 
     var lg = W && W.lights_grid;
-    if (lg && lg.mode === "matrix") {
-      return lLightsMatrix(lg, out);
-    }
-    if (healthRenderer() && root.getAttribute("data-health-on") !== "0") {
-      out.push(lHealthSplitPanels(lg));
-    }
     var svcs = (lg && Array.isArray(lg.services) && lg.services.length) ? lg.services : [];
     var gSites = (lg && Array.isArray(lg.sites) && lg.sites.length) ? lg.sites : [{id: W.enclave || "SITEA", place: "Site", status: UNREACH ? "stale" : overallState()}];
     var svcLiveOk = function (sid) {
@@ -2565,12 +1739,10 @@
         h("span", "ancc-cr-age", [""])
       ]));
     }
-    var notUpFallback = h("section", "lmx-notup-card", [
-      h("div", "lmx-notup-hd", [
-        h("div", "lmx-notup-tg", [
-          h("h2", "", [h("span", "lmx-nu-dot" + (UNREACH || overallState() === "stale" ? " is-stale" : ""), null, {"aria-hidden": "true"}), "Not up — worst first"]),
-          h("span", "lmx-nu-sub", ["Full width below Lights dashboard · click any row to inspect"])
-        ])
+    var notUpFallback = h("section", "ancc-lights-rail", [
+      h("div", "ancc-lights-h", [
+        h("h2", "", ["Not up — worst first"]),
+        h("span", "", ["Click any row to inspect"])
       ]),
       h("div", "ancc-cond-list", condRows),
       items.length > 15 ? h("div", "lastk", ["+" + (items.length - 15) + " more, lower ranked"]) : null
@@ -2936,10 +2108,10 @@
 
   // ---------------------------------------------------------------- start: the URL, this viewer's choice, the answer
   (function () {
-    // Coexistence: explicit ?style= / ?area= keeps 1.135-1.143 tests exact; otherwise ?view= -> saved sa.ancc.view -> data-view (lights)
+    // Coexistence: explicit ?style= / ?area= keeps 1.135-1.143 tests exact; otherwise ?view= -> saved sa.ancc.view -> data-view (opsboard)
     var st = QS.get("style"), reqView = QS.get("view"), reqArea = QS.get("area");
     if (reqView === "ops-board") reqView = "opsboard";
-    var dflt = root.getAttribute("data-style"), dfltView = root.getAttribute("data-view") || "lights";
+    var dflt = root.getAttribute("data-style"), dfltView = root.getAttribute("data-view") || "opsboard";
     var fallbackStyle = STYLES.indexOf(dflt) >= 0 ? dflt : "cockpit";
     var savedStyle = sget(K_STYLE);
     if (st && STYLES.indexOf(st) < 0) {
@@ -2953,12 +2125,27 @@
     if (st && !reqView) {
       S.style = STYLES.indexOf(st) >= 0 ? st : fallbackStyle;
       S.area = canonicalArea(reqArea || "overview");
-      S.view = S.area === "monitor" ? "monitor" : (S.area === "health" || S.area === "network") ? "network" : S.area === "ad" ? "ad" : S.area === "vmware" ? "vmware" : S.area === "storage" ? "capacity" : (S.style === "cockpit" ? "cockpit" : "lights");
+      S.view = S.area === "monitor" ? "monitor" : (S.area === "health" || S.area === "network") ? "network" : S.area === "ad" ? "ad" : S.area === "vmware" ? "vmware" : S.area === "storage" ? "capacity" : (S.style === "cockpit" ? "cockpit" : "opsboard");
     } else {
-      var pick = reqView || (!reqArea ? (sget(K_ANCC_VIEW) || dfltView) : "");
+      var savedView = sget(K_ANCC_VIEW);
+      var pick = reqView || (!reqArea ? (savedView || dfltView) : "");
+      if (pick === "lights") {
+        S.lightsNotice = true;
+        pick = "opsboard";
+        if (savedView === "lights") sset(K_ANCC_VIEW, "opsboard");
+        if (reqView === "lights") {
+          try {
+            var u = new URL(location.href);
+            u.searchParams.set("view", "opsboard");
+            if (typeof history !== "undefined" && history && typeof history.replaceState === "function") {
+              history.replaceState(null, "", u.pathname + u.search + u.hash);
+            }
+          } catch (e) { /* non-browser or restricted history */ }
+        }
+      }
       if (networkDisabled(pick)) {
-        S.view = reqView ? pick : "lights";
-        S.style = "lights";
+        S.view = reqView ? pick : "opsboard";
+        applyAnccSubView(S.view);
       } else if (pick === "sitemap" || pick === "netmap") {
         var targetUrl = root.getAttribute(pick === "sitemap" ? "data-sitemap-url" : "data-netmap-url");
         if (targetUrl && !TEST) { location.replace(targetUrl); return; }
@@ -2969,21 +2156,28 @@
             ? {code: "SA-ANCC-01", title: "Site map off", cause: "portal_site_map is false."}
             : {code: "SA-ANCC-02", title: "Network map off", cause: root.getAttribute("data-netmap-why") || "portal_netmap is false."};
         } else {
-          S.view = dfltView;
-          if (dfltView === "cockpit") COCKPIT.on = true;
-          applyAnccSubView(dfltView);
+          var effDflt = dfltView === "lights" ? "opsboard" : dfltView;
+          if (dfltView === "lights") S.lightsNotice = true;
+          S.view = effDflt;
+          if (effDflt === "cockpit") COCKPIT.on = true;
+          applyAnccSubView(effDflt);
         }
       } else if (pick && (pick === "health" || ANCC_VIEWS.some(function (x) { return x.id === pick; }))) {
         S.view = pick === "health" ? "network" : pick;
         if (S.view === "cockpit") COCKPIT.on = true;
         applyAnccSubView(S.view);
+        if (!reqView && S.view === "opsboard" && !opsBoardRenderer()) {
+          COCKPIT.err = null;
+          S.style = STYLES.indexOf(savedStyle) >= 0 ? savedStyle : fallbackStyle;
+          S.area = canonicalArea(reqArea || "overview");
+        }
       } else {
         S.style = STYLES.indexOf(savedStyle) >= 0 ? savedStyle : fallbackStyle;
         S.area = canonicalArea(reqArea || "overview");
-        S.view = S.area === "monitor" ? "monitor" : (S.area === "health" || S.area === "network") ? "network" : S.area === "ad" ? "ad" : (S.style === "cockpit" ? "cockpit" : "lights");
+        S.view = S.area === "monitor" ? "monitor" : (S.area === "health" || S.area === "network") ? "network" : S.area === "ad" ? "ad" : (S.style === "cockpit" ? "cockpit" : "opsboard");
       }
     }
-    var reqSvc = QS.get("service"), reqSite = QS.get("site");
+    var reqSvc = QS.get("service"), reqSite = QS.get("site") || (S.view === "services" && reqSvc ? QS.get("area") : "");
     if (reqSvc) S.focusService = String(reqSvc);
     if (reqSite) S.focusSite = String(reqSite);
     var r = QS.get("rotate"); if (r === "styles" || r === "areas") { ROT.on = true; ROT.mode = r; }
@@ -3055,8 +2249,8 @@
     };
     var visible = function (e) { var r = e.getClientRects(); if (!r.length) return false; var st = getComputedStyle(e); return st.visibility !== "hidden" && st.display !== "none" && +st.opacity > 0; };
     window.__wallTest = {
-      set: function (a) { if (LOADED) closeDetail(); W = adapt(a); setZone(W.zone || "UTC"); if (!LOADED) { LOADED = true; frame(); } render(); flush(); },
-      view: function (st, area) { closeDetail(); S.style = st; S.area = area; S.site = ""; render(); flush(); },
+      set: function (a) { if (LOADED) closeDetail(); COCKPIT.err = null; W = adapt(a); setZone(W.zone || "UTC"); if (!LOADED) { LOADED = true; frame(); } render(); flush(); },
+      view: function (st, area) { closeDetail(); COCKPIT.err = null; S.style = st; S.area = area; S.site = ""; render(); flush(); },
       open: function (ref) { closeDetail(); openDetail(ref); flush(); },
       // every visible element of the wall, its computed colours (text, fill, stroke, background, border) against the OK colours
       greens: function () {

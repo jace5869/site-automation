@@ -51,10 +51,10 @@ DN = "CN=%s,OU=USA,OU=PKI,O=Example,C=US" % CN
 
 VIEWS = [
     {
-        "id": "lights",
-        "label": "Lights",
-        "path": "/portal/wall?view=lights&freeze=1",
-        "wait_js": "!!(document.querySelector('.lmx-table tbody tr, .lmx-st-row, .ancc-lights-grid'))",
+        "id": "opsboard",
+        "label": "Ops board",
+        "path": "/portal/wall?view=opsboard&freeze=1",
+        "wait_js": "document.querySelectorAll('table.ob-mx tbody tr.ob-mx-row').length > 0",
         "expect_data": True,
     },
     {
@@ -104,13 +104,6 @@ VIEWS = [
         "label": "VMware/ESXi",
         "path": "/portal/wall?view=vmware&freeze=1",
         "wait_js": "!!(document.querySelector('.av .card .cell, .av .card .gauge'))",
-        "expect_data": True,
-    },
-    {
-        "id": "opsboard",
-        "label": "Ops board",
-        "path": "/portal/wall?view=opsboard&freeze=1",
-        "wait_js": "document.querySelectorAll('table.ob-mx tbody tr.ob-mx-row').length > 0",
         "expect_data": True,
     },
 ]
@@ -435,7 +428,7 @@ class FixtureCollector(object):
         return {"sources": sources, "history": history}
 
 
-def start_field_portal(fixture_dir=FIXTURE_DIR, fail_alerts=False, fail_temps=False, wall_opts_override=None):
+def start_field_portal(fixture_dir=FIXTURE_DIR, fail_alerts=False, fail_temps=False, wall_opts_override=None, wall_view="opsboard"):
     """Start the real site_portal server against the field_148 fixture.
     Returns (base_url, stop_fn, fixture_dict)."""
     fx = load_fixture(fixture_dir)
@@ -465,7 +458,7 @@ def start_field_portal(fixture_dir=FIXTURE_DIR, fail_alerts=False, fail_temps=Fa
         "PORTAL_WALL": "1",
         "PORTAL_WALL_TITLE": pcfg.get("title") or "ANCC",
         "PORTAL_WALL_ENCLAVE": pcfg.get("enclave") or "ENCLAVE-N",
-        "PORTAL_WALL_VIEW": "lights",
+        "PORTAL_WALL_VIEW": wall_view,
         "PORTAL_WALL_TEST": "1",
         "PORTAL_WALL_PREVIEW": "0",
         "PORTAL_WALL_OPTS": json.dumps(wall_opts),
@@ -756,30 +749,21 @@ MEASURE_JS = r"""((viewId, vpW, infraNames) => {
   const siteOrderDom = [];
   const rowLabels = [];
   let primaryDrawn = 0;
-  if (viewId === 'lights') {
-    counts.matrix_rows = visCount('.lmx-table tbody tr');
-    counts.stacked_rows = visCount('.lmx-st-row');
-    counts.cells = visCount('.lmx-cell, .lmx-site-pill');
-    counts.not_up_rows = visCount('.lmx-nu-row');
-    counts.fallback_rows = visCount('.ancc-mx-row');
-    primaryDrawn = counts.matrix_rows + counts.stacked_rows + counts.fallback_rows;
-    const rowEls = Array.from(document.querySelectorAll('.lmx-table tbody tr .lmx-svc-name, .lmx-st-row .lmx-svc-name')).filter(isVis);
+  if (viewId === 'opsboard') {
+    counts.matrix_rows = visCount('table.ob-mx tbody tr.ob-mx-row');
+    counts.cells = visCount('table.ob-mx td.ob-cell[data-svc]');
+    counts.alert_rows = visCount('table.ob-al-tbl tbody tr.ob-al-row');
+    counts.temp_rows = visCount('table.ob-temp-tbl tbody tr');
+    primaryDrawn = counts.matrix_rows;
+    const rowEls = Array.from(document.querySelectorAll('table.ob-mx tbody tr.ob-mx-row td.ob-td-svc')).filter(isVis);
     for (const el of rowEls) {
       const t = (el.textContent || '').trim();
       if (t) rowLabels.push(t);
     }
-    const hdCodes = Array.from(document.querySelectorAll('.lmx-table thead th .lmx-site-code')).filter(isVis);
-    if (hdCodes.length) {
-      for (const el of hdCodes) {
-        const t = (el.textContent || '').trim().toLowerCase();
-        if (t && !siteOrderDom.includes(t)) siteOrderDom.push(t);
-      }
-    } else {
-      for (const el of document.querySelectorAll('.lmx-st-row .lmx-site-pill')) {
-        if (!isVis(el)) continue;
-        const t = (el.textContent || '').trim().toLowerCase().split(/\s+/)[0];
-        if (t && !siteOrderDom.includes(t)) siteOrderDom.push(t);
-      }
+    const hdAreas = Array.from(document.querySelectorAll('table.ob-mx thead th.ob-th-area')).filter(isVis);
+    for (const el of hdAreas) {
+      const t = (el.textContent || '').trim().toUpperCase();
+      if (t && !siteOrderDom.includes(t)) siteOrderDom.push(t);
     }
   } else if (viewId === 'monitor') {
     counts.swimlanes = visCount('.fl-dcard.fl-swim');
@@ -840,12 +824,6 @@ MEASURE_JS = r"""((viewId, vpW, infraNames) => {
     counts.gauges = visCount('.av .gauge');
     counts.counters = visCount('.av .big');
     primaryDrawn = counts.host_cells + counts.cards;
-  } else if (viewId === 'opsboard') {
-    counts.matrix_rows = visCount('table.ob-mx tbody tr.ob-mx-row');
-    counts.cells = visCount('table.ob-mx td.ob-cell[data-svc]');
-    counts.alert_rows = visCount('table.ob-al-tbl tbody tr.ob-al-row');
-    counts.temp_rows = visCount('table.ob-temp-tbl tbody tr');
-    primaryDrawn = counts.matrix_rows;
   }
 
   // 2. Horizontal scroll & elements wider than viewport
@@ -1149,7 +1127,7 @@ def run_harness(out_dir=DEFAULT_OUT, fixture_dir=FIXTURE_DIR, make_shots=True, s
                   list(pcfg.get("esxi_dns") or []) + list(pcfg.get("vcenter_dns") or [])
 
     shot_alias = {
-        "lights": "lights",
+        "opsboard": "ops-board",
         "monitor": "ops-monitor",
         "service_detail": "service-detail",
         "sitemap": "site-map",
@@ -1160,7 +1138,7 @@ def run_harness(out_dir=DEFAULT_OUT, fixture_dir=FIXTURE_DIR, make_shots=True, s
         api_vm_hits, _, _, svc_summary = check_api_infra_as_vm(base_url, fx)
 
         # Prime origin so we can set localStorage cleanly
-        cdp.go(base_url + "/portal/wall?view=lights&freeze=1")
+        cdp.go(base_url + "/portal/wall?view=opsboard&freeze=1")
 
         view_reports = []
         for view in VIEWS:

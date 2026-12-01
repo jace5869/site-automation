@@ -134,8 +134,9 @@
     var wf = wallFresh();
     if (!wf) return { status: "stale", counts: { down: 0, warn: 0, up: 0, stale: 0, unmgd: 0, gray: 0, total: 0 } };
     var fvu = doc && doc.feed ? doc.feed.valid_until : null;
-    return wf.evaluateLightsCell(cell, nowMs(), {
-      boardStale: !!(fi && fi.stale),
+    var fn = wf.evaluateMatrixCell || wf.evaluateLightsCell;
+    return fn(cell, nowMs(), {
+      boardStale: isUnreach() || !!(fi && fi.stale),
       incomplete: !!(fi && fi.memInc),
       feedValidUntil: fvu,
       anchor: ST.anchor
@@ -155,15 +156,8 @@
   function nodeUiState(node, doc, fi) {
     var wf = wallFresh();
     if (!wf || !node) return "stale";
-    if (isUnreach() || (fi && fi.stale)) {
-      if (node.unmanaged) return "unmgd";
-      var raw = String(node.raw_status || node.status || "").toLowerCase();
-      if (raw === "down") return "down";
-      if (raw === "warn") return "warn";
-      return "stale";
-    }
     var st = wf.memberStatus(node, nowMs(), {
-      boardStale: !!(fi && fi.stale),
+      boardStale: isUnreach() || !!(fi && fi.stale),
       incomplete: !!(fi && fi.memInc),
       feedValidUntil: doc && doc.feed ? doc.feed.valid_until : null,
       anchor: ST.anchor
@@ -171,11 +165,19 @@
     return st === "unmgd" ? "unmgd" : st;
   }
 
-  function stateLabel(st) {
+  function isNodeLastDown(node, est) {
+    if (est !== "stale" || !node) return false;
+    var wf = wallFresh();
+    var raw = wf ? wf.normStatus(node.raw_status || node.status) : String(node.raw_status || node.status || "").toLowerCase();
+    return raw === "down";
+  }
+
+  function stateLabel(st, lastDown) {
     if (st === "down") return "Down";
     if (st === "warn") return "Warning";
     if (st === "up") return "Up";
     if (st === "unmgd") return "Unmanaged";
+    if (lastDown) return "STALE (LAST DOWN)";
     return "Stale / Unknown";
   }
 
@@ -829,7 +831,7 @@
         var nd = shown[j];
         var dur = nodeDurText(nd);
         var stCell = el("td", "", [
-          el("span", "ob-pill " + stateClass(nd.status), [stateLabel(nd.status)]),
+          el("span", "ob-pill " + stateClass(nd.status), [stateLabel(nd.status, isNodeLastDown(nd, nd.status))]),
           dur ? el("div", "ob-node-dur", [dur]) : null
         ]);
         var tr = el("tr", "", [
@@ -852,9 +854,228 @@
     return panel;
   }
 
+  function buildLightsNotice() {
+    if (!ST.api || typeof ST.api.lightsNotice !== "function" || !ST.api.lightsNotice()) return null;
+    var dismissBtn = el("button", "ob-notice-x", ["\u00d7"], {
+      type: "button",
+      "aria-label": "Dismiss notice",
+      title: "Dismiss"
+    });
+    dismissBtn.addEventListener("click", function () {
+      if (ST.api && typeof ST.api.dismissLightsNotice === "function") ST.api.dismissLightsNotice();
+      renderAll();
+    });
+    return el("div", "ob-notice", [
+      el("span", "ob-notice-txt", ["Lights is now the Ops board"]),
+      dismissBtn
+    ], { role: "status", "data-lights-notice": "1" });
+  }
+
+  function computeSummaryCounts(doc, fi) {
+    var wf = wallFresh();
+    var nodes = Array.isArray(doc && doc.nodes) ? doc.nodes : [];
+    if (wf && nodes.length) {
+      var ev = wf.evaluateMembers(nodes, nowMs(), {
+        boardStale: isUnreach() || !!(fi && fi.stale),
+        incomplete: !!(fi && fi.memInc),
+        feedValidUntil: doc && doc.feed ? doc.feed.valid_until : null,
+        anchor: ST.anchor
+      });
+      var c = ev.counts;
+      return {
+        down: c.down || 0,
+        last_down: c.last_down || 0,
+        warn: c.warn || 0,
+        up: c.up || 0,
+        stale: c.stale || 0,
+        unmgd: c.unmgd || 0,
+        not_up: (c.down || 0) + (c.warn || 0) + (c.stale || 0) + (c.unmgd || 0),
+        total: c.total || 0
+      };
+    }
+    var s = (doc && doc.summary) || {};
+    var tot = s.total || 0;
+    if (isUnreach() || (fi && fi.stale)) {
+      return { down: 0, last_down: s.down || 0, warn: 0, up: 0, stale: tot, unmgd: 0, not_up: tot, total: tot };
+    }
+    return {
+      down: s.down || 0,
+      last_down: s.last_down || 0,
+      warn: s.warn || 0,
+      up: (fi && fi.memInc) ? 0 : (s.up || 0),
+      stale: (s.stale || 0) + ((fi && fi.memInc) ? (s.up || 0) : 0),
+      unmgd: s.unmgd || 0,
+      not_up: (s.down || 0) + (s.warn || 0) + (s.stale || 0) + ((fi && fi.memInc) ? (s.up || 0) : 0) + (s.unmgd || 0),
+      total: tot
+    };
+  }
+
+  function buildAdHeaderPanel() {
+    var api = ST.api || {};
+    var W = typeof api.W === "function" ? api.W() : null;
+    var hData = (W && W.health) || {};
+    var adp = hData.ad_panel || null;
+    var ads = hData.ad_summary || null;
+    var kpis = Array.isArray(hData.kpis) ? hData.kpis : [];
+    var kAd = null;
+    for (var i = 0; i < kpis.length; i++) {
+      if (kpis[i] && kpis[i].id === "ad") { kAd = kpis[i]; break; }
+    }
+    var adF = typeof api.feed === "function" ? api.feed("ad:db") : null;
+    var adFresh = isUnreach() ? "stale" : (adF && typeof api.feedFresh === "function" ? api.feedFresh("ad:db") : "stale");
+    var adCrit = adp ? (adp.crit || 0) : 0;
+    var adWarn = adp ? (adp.warn || 0) : 0;
+    var adSt = (isUnreach() || adFresh !== "ok")
+      ? ((adFresh === "late" && adCrit > 0) ? "down" : (adFresh === "late" && adWarn > 0) ? "warn" : "stale")
+      : (adCrit > 0 ? "down" : adWarn > 0 ? "warn" : "ok");
+    var adBadge = adSt === "stale" ? "NOT CURRENT"
+      : (adCrit > 0 && adWarn > 0) ? (adCrit + " DOWN \u00b7 " + adWarn + " WARN")
+      : adCrit > 0 ? (adCrit + " DOWN")
+      : adWarn > 0 ? (adWarn + " WARN")
+      : "ALL HEALTHY";
+    var metrics = [];
+    if (adFresh === "ok" && ads && ads.read) {
+      metrics.push(el("span", "ob-ad-chip" + (adCrit ? " is-down" : ""), ["DCs ", el("b", "", [String(ads.dcs || 0)])]));
+      metrics.push(el("span", "ob-ad-chip" + (ads.failing ? " is-warn" : ""), ["Repl ", el("b", "", [ads.ok_pairs + "/" + ads.total_pairs])]));
+      if (ads.max_lag_min != null) metrics.push(el("span", "ob-ad-chip", ["Lag ", el("b", "", [Math.round(ads.max_lag_min) + "m"])]));
+    } else if (adFresh === "ok" && kAd && kAd.value && kAd.value !== "Not read") {
+      metrics.push(el("span", "ob-ad-chip", ["Repl ", el("b", "", [String(kAd.value)])]));
+    }
+    if (adF && adF.asof != null && typeof api.ago === "function" && typeof api.ageS === "function") {
+      metrics.push(el("span", "ob-ad-chip" + (adFresh !== "ok" ? " is-stale" : ""), ["AD DB ", el("b", "", [api.ago(api.ageS(adF.asof)).replace(" ago", "")])]));
+    } else {
+      metrics.push(el("span", "ob-ad-chip is-stale", ["AD DB ", el("b", "", ["not read"])]));
+    }
+    var wallHref = (api.wallPath || "/portal/wall") + "?view=ad";
+    var adLink = el("a", "ob-hdr-ad st-" + adSt, [
+      el("span", "ob-ad-top", [
+        el("span", "ob-ad-title", ["AD Health"]),
+        el("span", "ob-ad-badge st-" + adSt, [adBadge]),
+        el("span", "ob-ad-go", ["Open AD \u2192"])
+      ]),
+      el("span", "ob-ad-metrics", metrics)
+    ], {
+      id: "ob-ad-panel",
+      href: wallHref,
+      "data-ob-open-ad": "1",
+      title: "Open Active Directory health view"
+    });
+    adLink.addEventListener("click", function (ev) {
+      ev.preventDefault();
+      if (typeof api.openView === "function") api.openView("ad");
+      else location.assign(wallHref);
+    });
+    return adLink;
+  }
+
+  function buildNetworkHeaderChip(doc, fi) {
+    var api = ST.api || {};
+    var netDisabled = typeof api.networkDisabled === "function" ? api.networkDisabled() : "";
+    if (netDisabled) {
+      return el("span", "ob-hdr-net is-later", [
+        el("span", "ob-net-name", ["Network"]),
+        el("span", "ob-net-badge", ["Coming later"])
+      ], {
+        id: "ob-net-chip",
+        "aria-disabled": "true",
+        "data-ob-net-later": "1",
+        title: netDisabled
+      });
+    }
+    var wf = wallFresh();
+    var W = typeof api.W === "function" ? api.W() : null;
+    var hData = (W && W.health) || {};
+    var swH = typeof api.feed === "function" ? api.feed("sw:health") : null;
+    var netEv = (wf && typeof wf.evaluateNetworkHealth === "function") ? wf.evaluateNetworkHealth({
+      nowMs: nowMs(),
+      unreach: isUnreach(),
+      swHealthFeed: swH,
+      healthFeedFresh: swH && typeof api.feedFresh === "function" ? api.feedFresh("sw:health") : "stale",
+      healthData: hData,
+      networkSummary: doc && doc.network_summary,
+      boardStale: !!(fi && fi.stale),
+      incomplete: !!(fi && fi.memInc),
+      feedValidUntil: doc && doc.feed ? doc.feed.valid_until : null,
+      anchor: ST.anchor
+    }) : { st: "stale", badge: "NOT CURRENT" };
+    var netHref = (api.wallPath || "/portal/wall") + "?view=network";
+    var netWorstObj = netEv.netWorst && netEv.netWorst.obj ? netEv.netWorst.obj : "";
+    var netLink = el("a", "ob-hdr-net st-" + netEv.st, [
+      el("span", "ob-net-name", ["Network"]),
+      el("span", "ob-net-badge st-" + netEv.st, [netEv.badge])
+    ], {
+      id: "ob-net-chip",
+      href: netHref,
+      "data-ob-open-net": "1",
+      title: netWorstObj ? ("Open Network health view \u2014 " + netWorstObj) : "Open Network health view"
+    });
+    netLink.addEventListener("click", function (ev) {
+      ev.preventDefault();
+      if (typeof api.openView === "function") api.openView("network");
+      else location.assign(netHref);
+    });
+    return netLink;
+  }
+
+  function buildOpsHeader(doc, fi) {
+    var cnt = computeSummaryCounts(doc, fi);
+    var downLabel = cnt.down + " Down" + (cnt.last_down ? " (+" + cnt.last_down + " last down)" : "");
+    var downChip = el("button", "ob-sum-chip " + ((cnt.down > 0 || cnt.last_down > 0) ? "st-down" : "st-muted") + (ST.statusFilter === "down" ? " is-on" : ""), [downLabel], {
+      type: "button",
+      "data-ob-sum": "down",
+      title: "Filter Ops board to Down nodes"
+    });
+    downChip.addEventListener("click", function () {
+      ST.statusFilter = ST.statusFilter === "down" ? "all" : "down";
+      renderAll();
+    });
+
+    var notUpParts = [];
+    if (cnt.down) notUpParts.push(cnt.down + " down");
+    if (cnt.warn) notUpParts.push(cnt.warn + " warn");
+    if (cnt.stale) notUpParts.push(cnt.stale + " stale");
+    if (cnt.unmgd) notUpParts.push(cnt.unmgd + " unmgd");
+    var notUpCls = cnt.down ? "st-down" : cnt.warn ? "st-warn" : cnt.not_up ? "st-stale" : (fi.stale || fi.memInc ? "st-stale" : "st-up");
+    var notUpChip = el("button", "ob-sum-chip " + notUpCls, [cnt.not_up + " Not up"], {
+      type: "button",
+      "data-ob-sum": "not-up",
+      title: notUpParts.length ? ("Not up breakdown: " + notUpParts.join(", ") + " — click to view nodes") : "All monitored nodes up"
+    });
+    notUpChip.addEventListener("click", function () {
+      ST.rightView = "nodes";
+      if (cnt.down > 0) ST.statusFilter = "down";
+      else if (cnt.warn > 0) ST.statusFilter = "warn";
+      else if (cnt.stale > 0) ST.statusFilter = "stale";
+      else ST.statusFilter = "all";
+      renderAll();
+    });
+
+    var countsBox = el("div", "ob-hdr-counts", [
+      downChip,
+      notUpChip,
+      cnt.warn > 0 ? el("span", "ob-sum-chip st-warn", [cnt.warn + " Warn"], { "data-ob-sum": "warn" }) : null,
+      (cnt.stale > 0 || fi.stale || fi.memInc) ? el("span", "ob-sum-chip st-stale", [cnt.stale + " Not current"], { "data-ob-sum": "stale" }) : null,
+      el("span", "ob-sum-chip st-meta", [cnt.total + " nodes"], { "data-ob-sum": "total" })
+    ]);
+
+    return el("div", "ob-hdr", [
+      countsBox,
+      buildAdHeaderPanel(),
+      buildNetworkHeaderChip(doc, fi)
+    ], { "aria-label": "Ops board summary and health" });
+  }
+
   function buildDrawer(doc, fi) {
     var sel = ST.selectedCell;
     if (!sel) return null;
+    // Re-resolve live cell from doc so freshness expiry updates an open drawer
+    var liveHit = findCellForAlertOrNode(sel.svcId, sel.svcName, sel.area);
+    var liveCell = liveHit ? liveHit.cell : null;
+    var liveEv = liveCell ? evalCell(liveCell, doc, fi) : null;
+    var effSt = liveEv ? cellUiState(liveEv) : sel.effSt;
+    var cnt = (liveEv && liveEv.counts) || sel.counts || {};
+    var nlist = liveCell && Array.isArray(liveCell.nodes) ? liveCell.nodes : (Array.isArray(sel.nodes) ? sel.nodes : []);
+
     var frag = document.createDocumentFragment();
     var backdrop = el("div", "ob-drawer-backdrop");
     backdrop.addEventListener("click", closeDrawer);
@@ -865,24 +1086,38 @@
       "aria-labelledby": "ob-drw-title"
     });
 
+    var openSvcBtn = el("button", "ob-drw-svc-btn", ["Open in Services \u2192"], {
+      type: "button",
+      id: "ob-drw-open-svc",
+      "data-ob-open-services": sel.svcId + ":" + sel.area
+    });
+    openSvcBtn.addEventListener("click", function () {
+      var svcId = sel.svcId;
+      var areaCode = sel.area;
+      closeDrawer();
+      if (ST.api && typeof ST.api.openServiceDetail === "function") {
+        ST.api.openServiceDetail(svcId, areaCode);
+      }
+    });
+
     var closeBtn = el("button", "ob-drw-close", ["Close"], { type: "button", id: "ob-drw-close" });
     closeBtn.addEventListener("click", closeDrawer);
 
     var hd = el("div", "ob-drw-hd", [
       el("div", "ob-drw-hd-text", [
-        el("h3", "", [sel.svcName + " · " + sel.area], { id: "ob-drw-title" }),
+        el("h3", "", [sel.svcName + " \u00b7 " + sel.area], { id: "ob-drw-title" }),
         el("p", "ob-drw-sub", [
-          "Priority " + (sel.pri <= 3 ? sel.pri : "Other") + " · " + stateLabel(sel.effSt) +
-          " · " + (sel.nodes ? sel.nodes.length : 0) + " node" + ((sel.nodes && sel.nodes.length === 1) ? "" : "s")
+          "Priority " + (sel.pri <= 3 ? sel.pri : "Other") + " \u00b7 " + stateLabel(effSt, !!(liveEv && liveEv.lastDown)) +
+          " \u00b7 " + (cnt.total || nlist.length) + " node" + ((cnt.total || nlist.length) === 1 ? "" : "s")
         ])
       ]),
-      closeBtn
+      el("div", "ob-drw-acts", [openSvcBtn, closeBtn])
     ]);
     drw.appendChild(hd);
 
-    var cnt = sel.counts || {};
     var pills = el("div", "ob-drw-pills", [
       cnt.down ? el("span", "ob-pill st-down", [cnt.down + " Down"]) : null,
+      cnt.last_down ? el("span", "ob-pill st-stale", [cnt.last_down + " Last down"]) : null,
       cnt.warn ? el("span", "ob-pill st-warn", [cnt.warn + " Warning"]) : null,
       cnt.stale ? el("span", "ob-pill st-stale", [cnt.stale + " Stale"]) : null,
       cnt.unmgd ? el("span", "ob-pill st-unmgd", [cnt.unmgd + " Unmanaged"]) : null,
@@ -891,10 +1126,10 @@
     drw.appendChild(pills);
 
     var body = el("div", "ob-drw-body");
-    var nlist = Array.isArray(sel.nodes) ? sel.nodes : [];
     for (var i = 0; i < nlist.length; i++) {
       var n = nlist[i];
       var est = nodeUiState(n, doc, fi);
+      var lastDn = isNodeLastDown(n, est);
       var dur = nodeDurText(Object.assign({}, n, { status: est }));
       var meta = el("div", "ob-drw-meta", [
         n.ip ? el("span", "", ["IP: ", el("b", "", [n.ip])]) : null,
@@ -906,7 +1141,7 @@
       var card = el("div", "ob-drw-node " + stateClass(est), [
         el("div", "ob-drw-node-top", [
           el("span", "ob-drw-host", [n.name || "Unknown"]),
-          el("span", "ob-pill " + stateClass(est), [stateLabel(est)])
+          el("span", "ob-pill " + stateClass(est), [stateLabel(est, lastDn)])
         ]),
         meta,
         dur ? el("div", "ob-drw-dur", [dur]) : null,
@@ -923,20 +1158,24 @@
   function renderAll() {
     if (ST.destroyed || !ST.stage || !ST.root) return;
     clear(ST.root);
+    var noticeEl = buildLightsNotice();
+    if (noticeEl) ST.root.appendChild(noticeEl);
     var doc = ST.doc;
     if (!doc) {
-      ST.root.appendChild(el("p", "note", ["Loading Ops board…"]));
+      ST.root.appendChild(el("p", "note", ["Loading Ops board\u2026"]));
       return;
     }
     var fi = feedFreshInfo(doc);
 
-    if (fi.stale) {
+    if (fi.stale || fi.memInc) {
       var why = (doc.feed && doc.feed.why) ? (" (" + doc.feed.why + ")") : "";
       ST.root.appendChild(el("div", "ob-banner is-stale", [
         el("b", "", ["Feed not current"]),
-        " — showing last known state; no service cell is shown green" + why + "."
+        " \u2014 showing last known state; no service cell is shown green" + why + "."
       ], { role: "status" }));
     }
+
+    ST.root.appendChild(buildOpsHeader(doc, fi));
 
     var grid = el("div", "ob-grid");
     grid.appendChild(buildMatrixPanel(doc, fi));
@@ -963,8 +1202,17 @@
   }
 
   function freshSig(doc) {
+    var wf = wallFresh();
+    var adSig = (ST.api && typeof ST.api.feedFresh === "function" && ST.api.feed && ST.api.feed("ad:db")) ? ST.api.feedFresh("ad:db") : "";
+    if (wf && typeof wf.opsBoardSignature === "function") {
+      return wf.opsBoardSignature(doc, nowMs(), {
+        unreach: isUnreach(),
+        requireAsof: true,
+        anchor: ST.anchor
+      }) + "|AD:" + adSig;
+    }
     var fi = feedFreshInfo(doc);
-    return fi.fresh + "|" + (fi.memInc ? "1" : "0") + "|" + (isUnreach() ? "U" : "");
+    return fi.fresh + "|" + (fi.memInc ? "1" : "0") + "|" + (isUnreach() ? "U" : "") + "|AD:" + adSig;
   }
 
   function fetchBoard() {
@@ -1045,7 +1293,7 @@
             ST.lastSig = sig;
             renderAll();
           }
-        }, 5000);
+        }, 2000);
       }
     } else {
       renderAll();

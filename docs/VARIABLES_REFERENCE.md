@@ -2365,11 +2365,11 @@ File: `roles/site_portal_stack/defaults/main.yml`
 | `portal_wall_title` | `"{{ outage_ops_center \| default('Ops center', true) }}"` | the tab's and the page's name: what your site calls its operations center |
 | `portal_wall_preview` | `true` | a thin banner on every wall style (kiosk too): "Preview - a light may show OK when data is missing or late. Check vCenter / NetApp before acting." - set false once the wall is trusted |
 | `portal_wall_style` | `cockpit` | 1.148.4: the wall's layout when ?style= is unset - lights \| cockpit (default) \| map. Follows portal_look and light/dark only. |
-| `portal_wall_view` | `lights` | 1.144.0 / 1.149.0: remembered default ANCC view (services \| lights \| opsboard \| cockpit \| monitor \| health \| sitemap \| netmap \| vmware \| capacity) |
+| `portal_wall_view` | `opsboard` | 1.149.0: remembered default ANCC view (opsboard \| services \| cockpit \| monitor \| network \| ad \| health \| sitemap \| netmap \| vmware \| capacity; legacy "lights" redirects to opsboard) |
 | `portal_wall_cockpit_seconds` | `20` | 1.144.0: Cockpit auto-rotation interval in seconds (5 to 300) |
-| `portal_wall_service_from` | `"group:svc_*"` | 1.147.0: SolarWinds source for ANCC Services & Lights rows ("group:<glob>" or "property:<name>"; unmatched -> Service Unknown) |
-| `portal_wall_site_from` | `"group:loc_*"` | 1.147.0: SolarWinds source for ANCC Lights site columns ("group:<glob>" or "property:<name>"; prefix dropped; unmatched -> ??) |
-| `portal_wall_service_priority` | `{}` | 1.147.0: mapping of service name (or raw group) to priority 1, 2, or 3 on ANCC Lights (default 3 when unset) |
+| `portal_wall_service_from` | `"group:svc_*"` | 1.147.0: SolarWinds source for ANCC Ops board & Services rows ("group:<glob>" or "property:<name>"; unmatched -> Service Unknown) |
+| `portal_wall_site_from` | `"group:loc_*"` | 1.147.0: SolarWinds source for ANCC Ops board & Services site codes ("group:<glob>" or "property:<name>"; prefix dropped; unmatched -> ??) |
+| `portal_wall_service_priority` | `{}` | 1.147.0: mapping of service name (or raw group) to priority 1, 2, or 3 on ANCC Ops board & Services (default 3 when unset) |
 | `portal_wall_service_names` | `adir: {name: "Active Directory", pri: 1} dbse: {name: "Database", pri: 1} dbv: {name: "Da…` | 1.148.0 / 1.148.1: hostname prefix token -> {name, pri} for new names (char 2 in p,t,d; longest match wins) |
 | `portal_wall_site_order` | `[de02, it03, dj, us]` | 1.148.0: display order for site codes (exact codes or prefixes; remaining sites A-Z) |
 | `portal_wall_tile_shape` | `square` | 1.147.0: default tile shape on ANCC Services view (square \| hex) |

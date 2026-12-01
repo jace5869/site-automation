@@ -762,9 +762,9 @@ class Config(object):
         if requested_wall_style and requested_wall_style not in WALL_STYLES:
             logging.getLogger(__name__).warning("portal_wall_style %r is unavailable. Using cockpit.", requested_wall_style)
         self.wall_style = requested_wall_style if requested_wall_style in WALL_STYLES else "cockpit"
-        # 1.144.0 / 1.147.0: ANCC remembered default view, Cockpit rotation seconds, and Operations dropdown tab
-        _wv = str(g("PORTAL_WALL_VIEW", "lights")).strip().lower()
-        self.wall_view = _wv if _wv in ("services", "lights", "opsboard", "cockpit", "monitor", "network", "ad", "health", "sitemap", "netmap", "vmware", "capacity") else "lights"
+        # 1.144.0 / 1.149.0: ANCC remembered default view (opsboard replaces lights; legacy "lights" redirects with notice)
+        _wv = str(g("PORTAL_WALL_VIEW", "opsboard")).strip().lower()
+        self.wall_view = _wv if _wv in ("opsboard", "services", "lights", "cockpit", "monitor", "network", "ad", "health", "sitemap", "netmap", "vmware", "capacity") else "opsboard"
         try:
             _cs = int(g("PORTAL_WALL_COCKPIT_SECONDS", "20"))
         except (TypeError, ValueError):
@@ -4886,7 +4886,7 @@ def _ancc_nav(cfg, page):
     cur_any = page in ("wall", "sitemap", "netmap")
     items = []
     if has_wall:
-        for vid, lbl in (("services", "Services"), ("lights", "Lights"), ("opsboard", "Ops board"), ("cockpit", "Cockpit"), ("monitor", "Ops monitor"),
+        for vid, lbl in (("opsboard", "Ops board"), ("services", "Services"), ("cockpit", "Cockpit"), ("monitor", "Ops monitor"),
                          ("network", "Network"), ("ad", "Active Directory")):
             if vid == "network" and network_cue:
                 items.append('<span role="menuitem" aria-disabled="true">Network · %s</span>' % network_cue)
@@ -7864,7 +7864,7 @@ def wall_page(cfg, cn, statics, token=""):
             '<script src="%sstatic/wall-cards.js?v=%s" defer></script>'
             '%s%s%s%s<script src="%sstatic/wall-page.js?v=%s" defer></script>'
             % (cfg.path, cfg.path, esc(cfg.wall_title), esc(cfg.wall_enclave), esc(getattr(cfg, "wall_style", "cockpit")),
-               esc(getattr(cfg, "wall_view", "lights")), int(getattr(cfg, "wall_cockpit_seconds", 20)),
+               esc(getattr(cfg, "wall_view", "opsboard")), int(getattr(cfg, "wall_cockpit_seconds", 20)),
                esc((getattr(cfg, "wall_opts", {}) or {}).get("tile_shape", "square")),
                esc((cfg.path + "sitemap") if getattr(cfg, "site_map", False) else ""),
                esc((cfg.path + "netmap") if (cfg.netmap and not cfg.netmap_why) else ""),

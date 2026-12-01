@@ -201,7 +201,7 @@ def start_full_portal():
         "PORTAL_WALL": "1",
         "PORTAL_WALL_TITLE": pcfg.get("title") or "ANCC",
         "PORTAL_WALL_ENCLAVE": pcfg.get("enclave") or "ENCLAVE-N",
-        "PORTAL_WALL_VIEW": "lights",
+        "PORTAL_WALL_VIEW": "opsboard",
         "PORTAL_WALL_TEST": "1",
         "PORTAL_WALL_PREVIEW": "0",
         "PORTAL_WALL_OPTS": json.dumps(pcfg.get("wall_opts") or {}),
@@ -324,7 +324,7 @@ PAGES = [
     ("portal_access", "/portal/access", "!!(document.querySelector('#my-access, main'))"),
     ("portal_admin", "/portal/admin", "!!(document.querySelector('main'))"),
     ("portal_feedback", "/portal/wall/feedback", "!!(document.querySelector('.fbtab'))"),
-    ("wall_lights", "/portal/wall?view=lights&freeze=1", "!!(document.querySelector('.lmx-table tbody tr, .lmx-st-row, .ancc-lights-grid'))"),
+    ("wall_lights_redirect", "/portal/wall?view=lights&freeze=1", "!!(document.querySelector('[data-lights-notice]') && document.querySelectorAll('table.ob-mx tbody tr.ob-mx-row').length > 0)"),
     ("wall_monitor", "/portal/wall?view=monitor&freeze=1", "!!(document.querySelector('.fl-dcard, .fl-fold-row, .fl-empty'))"),
     ("wall_services", "/portal/wall?view=services&freeze=1", "document.querySelectorAll('.svc-row').length > 0"),
     ("wall_service_detail", "/portal/wall?view=services&service=database&freeze=1", "!!(document.querySelector('.svc-detail-hd') && document.querySelector('.svc-dt-tbl'))"),
@@ -441,15 +441,6 @@ CHECK_JS = r"""((vpW) => {
 
 
 DRAWERS = [
-    (
-        "lights_cell_drawer",
-        "/portal/wall?view=lights&freeze=1",
-        "!!(document.querySelector('.lmx-cell, .lmx-st-pills button'))",
-        "(() => { const el = Array.from(document.querySelectorAll('.lmx-cell, .lmx-st-pills button')).find(e => e.getBoundingClientRect().width > 0); if (el) el.click(); return !!el; })()",
-        "!!(document.querySelector('#dsBack.on #dsCard'))",
-        "#dsBack.on #dsCard",
-        "#dsBack.on #dsCard .x",
-    ),
     (
         "services_modal",
         "/portal/wall?view=services&freeze=1",

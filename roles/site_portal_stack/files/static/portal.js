@@ -2493,9 +2493,8 @@ function anccSubbarMount() {
   const networkCue = host.getAttribute("data-network-disabled") || "";
   const views = [];
   if (wallUrl) {
-    views.push(["services", "Services", wallUrl + "?view=services"]);
-    views.push(["lights", "Lights", wallUrl + "?view=lights"]);
     views.push(["opsboard", "Ops board", wallUrl + "?view=opsboard"]);
+    views.push(["services", "Services", wallUrl + "?view=services"]);
     views.push(["cockpit", "Cockpit", wallUrl + "?view=cockpit"]);
     views.push(["monitor", "Ops monitor", wallUrl + "?view=monitor"]);
     views.push(["network", "Network", networkCue ? "" : wallUrl + "?view=network"]);

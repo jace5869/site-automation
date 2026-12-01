@@ -186,20 +186,20 @@ class ServiceSiteRuleTests(unittest.TestCase):
         self.assertTrue(by_name["npde02vcenter01"]["is_infra"])
         self.assertTrue(by_name["npde02acascmv01"]["is_vm"])
         # Confirmed down wins over stale/up; stale poll is never green ("up")
-        lights = wall_model.build_lights_grid({}, fleet, {}, {}, now)
-        ac_row = next(r for r in lights["services"] if r["name"] == "ACAS")
-        self.assertEqual(ac_row["cells"]["de02"]["status"], "down")
-        self.assertEqual(ac_row["cells"]["de02"]["counts"]["down"], 1)
-        db_row = next(r for r in lights["services"] if r["name"] == "Database")
-        self.assertEqual(db_row["cells"]["de02"]["status"], "stale")
-        self.assertNotEqual(db_row["cells"]["de02"]["status"], "up")
+        ob = wall_model.build_ops_board(fleet, {"ops_board_area": "site"}, now)
+        ac_row = next(r for r in ob["rows"] if r["name"] == "ACAS")
+        self.assertEqual(ac_row["cells"]["DE02"]["status"], "down")
+        self.assertEqual(ac_row["cells"]["DE02"]["counts"]["down"], 1)
+        db_row = next(r for r in ob["rows"] if r["name"] == "Database")
+        self.assertEqual(db_row["cells"]["DE02"]["status"], "stale")
+        self.assertNotEqual(db_row["cells"]["DE02"]["status"], "up")
         # Stale/truncated feed is never green ("up")
         snap_stale = dict(snap, at=at_stale, groups_at=at_stale)
         fleet_stale = wall_fleet.model(snap_stale, view, fo, now)
-        lights_stale = wall_model.build_lights_grid({}, fleet_stale, {}, {}, now)
-        self.assertTrue(lights_stale["feed"]["stale"])
-        db_stale = next(r for r in lights_stale["services"] if r["name"] == "Database")
-        self.assertNotEqual(db_stale["cells"]["de02"]["status"], "up")
+        ob_stale = wall_model.build_ops_board(fleet_stale, {"ops_board_area": "site"}, now)
+        self.assertTrue(ob_stale["feed"]["stale"])
+        db_stale = next(r for r in ob_stale["rows"] if r["name"] == "Database")
+        self.assertNotEqual(db_stale["cells"]["DE02"]["status"], "up")
 
 
 
@@ -309,28 +309,31 @@ class Field148AcceptanceGates(unittest.TestCase):
         cfg_order = ((harness.load_fixture().get("portal_config") or {}).get("wall_opts") or {}).get("site_order") or list(wall_model.DEFAULT_SITE_ORDER)
         checked = 0
         for v in self.report["views"]:
-            if v["id"] not in ("lights", "service_detail", "sitemap"):
+            if v["id"] not in ("opsboard", "service_detail", "sitemap"):
                 continue
             for c in v["combos"]:
                 if c["w"] != 1280:
                     continue
                 dom_sites = c.get("site_order_dom") or []
                 self.assertTrue(dom_sites, "%s [%dx%d %s]: site_order_dom empty" % (v["id"], c["w"], c["h"], c["theme"]))
-                expected = wall_model.order_sites(dom_sites, cfg_order)
+                if v["id"] == "opsboard":
+                    expected = wall_model.order_areas(dom_sites, cfg_order, "country")
+                else:
+                    expected = wall_model.order_sites(dom_sites, cfg_order)
                 self.assertEqual(dom_sites, expected, "%s [%dx%d %s]: site order mismatch" % (v["id"], c["w"], c["h"], c["theme"]))
                 checked += 1
         self.assertGreaterEqual(checked, 6)
 
-    def test_gate_lights_row_labels_clean_and_unique(self):
+    def test_gate_opsboard_row_labels_clean_and_unique(self):
         checked = 0
         for v in self.report["views"]:
-            if v["id"] != "lights":
+            if v["id"] != "opsboard":
                 continue
             for c in v["combos"]:
                 labels = c.get("row_labels") or []
-                self.assertTrue(labels, "lights [%dx%d %s]: row_labels empty" % (c["w"], c["h"], c["theme"]))
+                self.assertTrue(labels, "opsboard [%dx%d %s]: row_labels empty" % (c["w"], c["h"], c["theme"]))
                 bad_tok = [lbl for lbl in labels if lbl != "Unassigned (no SolarWinds svc_ group)" and ("_" in lbl or "svc_" in lbl.lower())]
-                self.assertEqual(bad_tok, [], "lights [%dx%d %s]: raw _ or svc_ label: %r" % (c["w"], c["h"], c["theme"], bad_tok))
+                self.assertEqual(bad_tok, [], "opsboard [%dx%d %s]: raw _ or svc_ label: %r" % (c["w"], c["h"], c["theme"], bad_tok))
                 seen = {}
                 dups = []
                 for lbl in labels:
@@ -338,7 +341,7 @@ class Field148AcceptanceGates(unittest.TestCase):
                     if k in seen:
                         dups.append((seen[k], lbl))
                     seen[k] = lbl
-                self.assertEqual(dups, [], "lights [%dx%d %s]: duplicate display labels: %r" % (c["w"], c["h"], c["theme"], dups))
+                self.assertEqual(dups, [], "opsboard [%dx%d %s]: duplicate display labels: %r" % (c["w"], c["h"], c["theme"], dups))
                 checked += 1
         self.assertGreaterEqual(checked, 4)
 
@@ -364,7 +367,7 @@ class Field148AcceptanceGates(unittest.TestCase):
         bad = []
         checked = 0
         for v in self.report["views"]:
-            if v["id"] not in ("monitor", "lights", "service_detail"):
+            if v["id"] not in ("monitor", "opsboard", "service_detail"):
                 continue
             for c in v["combos"]:
                 checked += 1
@@ -771,7 +774,7 @@ class TestAddendum1484Part2(unittest.TestCase):
             self.assertNotIn("?", svc["source"])
             self.assertNotIn("?", svc["token"])
 
-    def test_services_and_lights_strict_priority_sort_unassigned_unknown_last(self):
+    def test_services_and_opsboard_strict_priority_sort_unassigned_unknown_last(self):
         now = 1796112000.0
         # Build nodes where Unassigned, Service Unknown, and P3 have DOWN nodes, while P1 and P2 are UP
         fleet = {
@@ -804,9 +807,9 @@ class TestAddendum1484Part2(unittest.TestCase):
         svc_names = [s["name"] for s in svc_doc["services"]]
         self.assertEqual(svc_names, ["Alpha P1", "Beta P2", "Zeta P3", "Unassigned (foob)", "Service Unknown"])
 
-        lg = wall_model.build_lights_grid({}, fleet, None, opts, now)
-        row_names = [r["name"] for r in lg["services"]]
-        self.assertEqual(row_names, ["Alpha P1", "Beta P2", "Zeta P3", "Unassigned (foob)"])
+        ob = wall_model.build_ops_board(fleet, opts, now)
+        row_names = [r["name"] for r in ob["rows"]]
+        self.assertEqual(row_names, ["Alpha P1", "Beta P2", "Zeta P3", "Unassigned (foob)", "Service Unknown"])
 
     def test_wall_header_no_view_seg_no_theme_btn_no_strata_metro(self):
         import site_portal as sp
@@ -937,17 +940,23 @@ class TestOpsBoardRenderGates1490(unittest.TestCase):
         cdp = harness.CdpClient(harness.find_browser(), width=1280, height=900)
         self.addCleanup(cdp.close)
 
-        # 1. Portal home ANCC menu has Ops board
+        # 1. Portal home ANCC menu has Ops board and NO Lights
         cdp.go(base + "/portal/")
         self.assertTrue(cdp.wait_js("!!document.querySelector('[data-nav-dd=\"ancc\"] [data-ancc-view=\"opsboard\"]')", timeout=10))
+        self.assertFalse(cdp.js("!!document.querySelector('[data-nav-dd=\"ancc\"] [data-ancc-view=\"lights\"]')"))
 
-        # 2. Ops board wall view loads, tab exists in wall tab bar, rows sorted P1->P2->P3->P4 then A-Z, areas ordered
+        # 2. Ops board wall view loads, tab exists in wall tab bar (NO Lights tab), header has AD panel + Network Coming later + down/not-up counts
         cdp.go(base + "/portal/wall?view=opsboard&freeze=1")
         self.assertTrue(cdp.wait_js("document.querySelectorAll('table.ob-mx tbody tr.ob-mx-row').length > 0", timeout=15))
         time.sleep(0.25)
 
         info = cdp.js("""(() => {
           const tab = document.querySelector('#anccBar [data-ancc-view="opsboard"]');
+          const lightsTab = document.querySelector('#anccBar [data-ancc-view="lights"]');
+          const adPanel = document.querySelector('#ob-ad-panel');
+          const netLater = document.querySelector('#ob-net-chip[data-ob-net-later="1"]');
+          const downChip = document.querySelector('[data-ob-sum="down"]');
+          const notUpChip = document.querySelector('[data-ob-sum="not-up"]');
           const rows = Array.from(document.querySelectorAll('table.ob-mx tbody tr.ob-mx-row')).map(tr => ({
             pri: Number(tr.getAttribute('data-pri')),
             svc: tr.getAttribute('data-svc') || ''
@@ -960,7 +969,14 @@ class TestOpsBoardRenderGates1490(unittest.TestCase):
           const priTexts = Array.from(document.querySelectorAll('.ob-pri-item')).map(e => e.textContent);
           return {
             hasTab: !!tab,
+            hasLightsTab: !!lightsTab,
             tabText: tab ? tab.textContent.trim() : '',
+            adText: adPanel ? adPanel.textContent.trim() : '',
+            adHref: adPanel ? (adPanel.getAttribute('href') || '') : '',
+            netLaterText: netLater ? netLater.textContent.trim() : '',
+            netLaterDisabled: netLater ? netLater.getAttribute('aria-disabled') : '',
+            downChipText: downChip ? downChip.textContent.trim() : '',
+            notUpChipText: notUpChip ? notUpChip.textContent.trim() : '',
             rows,
             areas,
             modeBtns,
@@ -971,7 +987,14 @@ class TestOpsBoardRenderGates1490(unittest.TestCase):
           };
         })()""")
         self.assertTrue(info["hasTab"])
+        self.assertFalse(info["hasLightsTab"])
         self.assertEqual(info["tabText"], "Ops board")
+        self.assertIn("AD Health", info["adText"])
+        self.assertIn("view=ad", info["adHref"])
+        self.assertIn("Coming later", info["netLaterText"])
+        self.assertEqual(info["netLaterDisabled"], "true")
+        self.assertIn("Down", info["downChipText"])
+        self.assertIn("Not up", info["notUpChipText"])
         self.assertEqual(info["modeBtns"], ["squares", "dots", "counts", "hexagons"])
         self.assertEqual(info["activeMode"], "squares")
         self.assertGreater(info["alertRows"], 0)
@@ -1008,29 +1031,95 @@ class TestOpsBoardRenderGates1490(unittest.TestCase):
         cdp.go(base + "/portal/wall?view=opsboard&freeze=1")
         self.assertTrue(cdp.wait_js("document.querySelector('table.ob-mx.mode-dots') !== null", timeout=10))
 
-        # 4. Click a down cell -> drawer opens with Close inside and downtime wording
-        clicked = cdp.js("""(() => {
+        # 4. Click a cell -> drawer opens with Close inside and "Open in Services" filtering Services to that service + area
+        cell_meta = cdp.js("""(() => {
           const c = document.querySelector('table.ob-mx td.ob-cell.st-down[data-svc]') || document.querySelector('table.ob-mx td.ob-cell[data-svc]');
-          if (!c) return false;
+          if (!c) return null;
+          const svc = c.getAttribute('data-svc');
+          const area = c.getAttribute('data-area');
           c.click();
-          return true;
+          return { svc, area };
         })()""")
-        self.assertTrue(clicked)
+        self.assertIsNotNone(cell_meta)
         self.assertTrue(cdp.wait_js("!!document.querySelector('.ob-drawer .ob-drw-close')", timeout=5))
         drw_ok = cdp.js("""(() => {
           const box = document.querySelector('.ob-drawer').getBoundingClientRect();
           const cls = document.querySelector('.ob-drawer .ob-drw-close').getBoundingClientRect();
+          const svcBtn = document.querySelector('#ob-drw-open-svc');
           return {
             inside: cls.left >= box.left - 1 && cls.right <= box.right + 1 && cls.top >= box.top - 1 && cls.bottom <= box.bottom + 1,
             closeText: document.querySelector('.ob-drawer .ob-drw-close').textContent.trim(),
+            svcBtnText: svcBtn ? svcBtn.textContent.trim() : '',
             nodes: document.querySelectorAll('.ob-drawer .ob-drw-node').length
           };
         })()""")
         self.assertTrue(drw_ok["inside"], drw_ok)
         self.assertEqual(drw_ok["closeText"], "Close")
+        self.assertIn("Open in Services", drw_ok["svcBtnText"])
         self.assertGreater(drw_ok["nodes"], 0)
-        cdp.js("document.querySelector('.ob-drawer .ob-drw-close').click()")
-        self.assertTrue(cdp.wait_js("!document.querySelector('.ob-drawer')", timeout=5))
+
+        # Click "Open in Services" -> opens Services filtered to that service + area
+        cdp.js("document.querySelector('#ob-drw-open-svc').click()")
+        self.assertTrue(cdp.wait_js("!!document.querySelector('.svc-detail-hd .svc-title') && document.querySelectorAll('.svcd-pane').length > 0", timeout=10))
+        svc_filtered = cdp.js("""(() => {
+          const title = (document.querySelector('.svc-detail-hd .svc-title') || {}).textContent || '';
+          const paneSites = Array.from(document.querySelectorAll('.svcd-pane-code')).map(e => e.textContent.trim().toUpperCase());
+          return { title: title.trim(), paneSites };
+        })()""")
+        self.assertEqual(svc_filtered["title"], cell_meta["svc"], svc_filtered)
+        area_u = cell_meta["area"].upper()
+        for ps in svc_filtered["paneSites"]:
+            if area_u == "??":
+                self.assertEqual(ps, "??", (area_u, svc_filtered))
+            else:
+                self.assertTrue(ps == area_u or ps.startswith(area_u), (area_u, svc_filtered))
+
+        # 5. Click AD Health panel on Ops board -> opens AD view
+        cdp.go(base + "/portal/wall?view=opsboard&freeze=1")
+        self.assertTrue(cdp.wait_js("!!document.querySelector('#ob-ad-panel')", timeout=10))
+        cdp.js("document.querySelector('#ob-ad-panel').click()")
+        self.assertTrue(cdp.wait_js("!!(document.querySelector('.wh-ttl h1') && document.querySelector('.wh-ttl h1').textContent.includes('Active Directory'))", timeout=10))
+
+        # 6. ?view=lights redirects to Ops board with one-line notice "Lights is now the Ops board"
+        cdp.go(base + "/portal/wall?view=lights&freeze=1")
+        self.assertTrue(cdp.wait_js("!!document.querySelector('[data-lights-notice]') && document.querySelectorAll('table.ob-mx tbody tr.ob-mx-row').length > 0", timeout=15))
+        n_txt = cdp.js("document.querySelector('[data-lights-notice]').textContent.trim()")
+        self.assertIn("Lights is now the Ops board", n_txt)
+
+        # 7. Saved localStorage sa.ancc.view="lights" redirects to Ops board with notice
+        cdp.js("localStorage.setItem('sa.ancc.view', 'lights')")
+        cdp.go(base + "/portal/wall?freeze=1")
+        self.assertTrue(cdp.wait_js("!!document.querySelector('[data-lights-notice]') && document.querySelectorAll('table.ob-mx tbody tr.ob-mx-row').length > 0", timeout=15))
+        n_txt2 = cdp.js("document.querySelector('[data-lights-notice]').textContent.trim()")
+        self.assertIn("Lights is now the Ops board", n_txt2)
+        self.assertEqual(cdp.js("localStorage.getItem('sa.ancc.view')"), "opsboard")
+
+    def test_ops_board_portal_wall_view_lights_redirect_and_site_mode(self):
+        base, stop, fx = harness.start_field_portal(wall_opts_override={"ops_board_area": "site"}, wall_view="lights")
+        self.addCleanup(stop)
+        cdp = harness.CdpClient(harness.find_browser(), width=1280, height=900)
+        self.addCleanup(cdp.close)
+
+        cdp.go(base + "/portal/wall?freeze=1")
+        self.assertTrue(cdp.wait_js("!!document.querySelector('[data-lights-notice]') && document.querySelectorAll('table.ob-mx tbody tr.ob-mx-row').length > 0", timeout=15))
+        time.sleep(0.25)
+        res = cdp.js("""(() => {
+          const notice = (document.querySelector('[data-lights-notice]') || {}).textContent || '';
+          const areas = Array.from(document.querySelectorAll('table.ob-mx thead th.ob-th-area')).map(th => th.textContent.trim());
+          return { notice: notice.trim(), areas, scrollW: document.documentElement.scrollWidth, innerW: window.innerWidth };
+        })()""")
+        self.assertIn("Lights is now the Ops board", res["notice"])
+        self.assertLessEqual(res["scrollW"], 1280)
+        cfg_order = ((fx.get("portal_config") or {}).get("wall_opts") or {}).get("site_order") or list(wall_model.DEFAULT_SITE_ORDER)
+        self.assertEqual(res["areas"], wall_model.order_areas(res["areas"], cfg_order, "site"))
+        # Site mode has per-site 4-char codes like DE02 / IT03
+        self.assertTrue(any(len(a) == 4 for a in res["areas"]), res["areas"])
+
+        # Also check 800px width in site mode has zero side scroll
+        cdp.set_viewport(800, 900)
+        time.sleep(0.2)
+        sw800 = cdp.js("document.documentElement.scrollWidth")
+        self.assertLessEqual(sw800, 800)
 
     def test_ops_board_swis_alert_failure_shows_not_read(self):
         base, stop, _fx = harness.start_field_portal(fail_alerts=True)

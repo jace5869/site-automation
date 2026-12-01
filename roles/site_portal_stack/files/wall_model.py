@@ -2445,7 +2445,7 @@ def classify_fleet_nodes(fleet, o, now):
 
 
 def _service_id_map(nodes):
-    """Assign deterministic, collision-free service IDs shared by Lights and Services."""
+    """Assign deterministic, collision-free service IDs shared by Ops board and Services."""
     labels_by_cf = {}
     for n in nodes:
         for lbl, _src, _raw_name in n.get("services") or ():
@@ -2634,322 +2634,8 @@ def build_services_board(fleet, opts, now, enclave="", title="", zone="UTC"):
 
 
 def build_lights_grid(result, fleet, health, o, now):
-    """1.144.0 / 1.147.0 / 1.148.0: Build Service x Site matrix (worst first, site_order respected) or area fallback."""
-    if isinstance(fleet, dict):
-        o_eff = opts_of(o)
-        if isinstance(o, dict) and "vm_exclude" in o and o["vm_exclude"] is not None:
-            o_eff["vm_exclude"] = o["vm_exclude"]
-        cl = classify_fleet_nodes(fleet, o_eff, now)
-        nodes = cl["nodes"]
-        pri_map = cl["pri_map"]
-        site_order = cl["site_order"]
-        board_stale = cl["feed"]["stale"]
-        feed_stale = bool(cl["feed"].get("feed_stale", board_stale and not cl["feed"].get("mem_stale")))
-        mem_stale = bool(cl["feed"].get("mem_stale"))
-        feed_valid_until = cl["feed"].get("valid_until")
-        mem_valid_until = cl["feed"].get("mem_valid_until")
-        rank_node = {"down": 0, "warn": 1, "stale": 2, "up": 3, "unmgd": 4}
-        svc_id_map = _service_id_map(nodes)
-
-        # Lights only shows real services and sites (never networking-only items)
-        svc_nodes = [n for n in nodes if n["services"] and not n["is_network"]]
-
-        site_set = set()
-        for n in svc_nodes:
-            for s in n["sites"]:
-                if s != "??":
-                    site_set.add(s)
-        sites_order = order_sites(site_set, site_order)
-        if any("??" in n["sites"] for n in svc_nodes):
-            sites_order.append("??")
-
-        svc_meta = collections.OrderedDict()
-        cell_nodes = collections.defaultdict(list)
-
-        def _ensure_svc(lbl, raw_name, src, pri=None, source_kind="", fixed_id=None):
-            cf = lbl.casefold()
-            if cf not in svc_meta:
-                sid = fixed_id if fixed_id else svc_id_map[cf]
-                svc_meta[cf] = {
-                    "id": sid,
-                    "name": lbl,
-                    "raw_name": raw_name,
-                    "src": src,
-                    "source_kind": source_kind,
-                    "pri": pri if pri is not None else service_priority_of(lbl, raw_name, pri_map),
-                }
-            return svc_meta[cf]
-
-        for n in svc_nodes:
-            metas = n.get("service_meta") or []
-            for idx_s, (lbl, src, raw_name) in enumerate(n["services"]):
-                m = metas[idx_s] if idx_s < len(metas) else {}
-                meta = _ensure_svc(lbl, raw_name, src, pri=m.get("pri"), source_kind=m.get("source_kind") or "")
-                for site_code in n["sites"]:
-                    cell_nodes[(meta["id"], site_code)].append(n)
-
-        band_rank = {1: 0, 2: 1, 3: 2, 0: 3}
-        site_stats = {sc: {"down": 0, "warn": 0} for sc in sites_order}
-        cell_stats = {"down": 0, "warn": 0, "up": 0, "gray": 0, "stale": 0, "total": 0}
-        rows = []
-        for s in svc_meta.values():
-            cells = {}
-            svc_down = svc_warn = svc_stale = svc_up = svc_total = 0
-            sw_group_n = 0
-            for sc in sites_order:
-                nlist = cell_nodes.get((s["id"], sc))
-                if not nlist:
-                    cells[sc] = None
-                    continue
-                nlist_sorted = sorted(nlist, key=lambda x: (rank_node.get(x["status"], 9), -(x["mins_ago"] or 0), x["name"].casefold()))
-                ev = evaluate_members(
-                    nlist_sorted, now,
-                    board_stale=feed_stale,
-                    incomplete=mem_stale,
-                    feed_valid_until=feed_valid_until,
-                )
-                cst = ev["status"]
-                cnt = {
-                    "up": ev["counts"]["up"],
-                    "warn": ev["counts"]["warn"],
-                    "down": ev["counts"]["down"],
-                    "gray": ev["counts"]["gray"],
-                    "stale": ev["counts"]["stale"],
-                    "total": ev["counts"]["total"],
-                }
-                svc_total += cnt["total"]
-                sw_group_n += sum(
-                    1 for x in nlist_sorted
-                    if any(m.get("source_kind") == "sw_group" for m in (x.get("service_meta") or ()) if m.get("name") == s["name"])
-                )
-
-                cell_stats[cst] = cell_stats.get(cst, 0) + 1
-                cell_stats["total"] += 1
-                if not feed_stale:
-                    site_stats[sc]["down"] += cnt["down"]
-                    svc_down += cnt["down"]
-                    site_stats[sc]["warn"] += cnt["warn"]
-                    svc_warn += cnt["warn"]
-                if not board_stale:
-                    svc_stale += cnt["stale"]
-                    svc_up += cnt["up"]
-                else:
-                    svc_stale += cnt["total"]
-
-                w = ev["worst"] or nlist_sorted[0]
-                cell_valid_until = ev["valid_until"]
-                if cst == "up" and mem_valid_until is not None:
-                    cell_valid_until = min(cell_valid_until, mem_valid_until) if cell_valid_until is not None else mem_valid_until
-                cell_next_change = ev["next_change_at"]
-                if mem_valid_until is not None and mem_valid_until > float(now):
-                    cell_next_change = min(cell_next_change, mem_valid_until) if cell_next_change is not None else mem_valid_until
-                extra_members = [[x["status"], x.get("until")] for x in nlist_sorted[80:]] if len(nlist_sorted) > 80 else []
-                cell_obj = {
-                    "status": cst,
-                    "valid_until": cell_valid_until,
-                    "next_change_at": cell_next_change,
-                    "counts": cnt,
-                    "worst": {
-                        "name": w["name"],
-                        "ip": w["ip"],
-                        "status": w["status"],
-                        "raw_status": w["raw_status"],
-                        "unmanaged": bool(w.get("unmanaged")),
-                        "unmanage_from": w.get("unmanage_from"),
-                        "unmanage_until": w.get("unmanage_until"),
-                        "since": w["since"],
-                        "since_exact": bool(w.get("since_exact")),
-                        "mins_ago": w["mins_ago"],
-                        "why": w["why"],
-                    },
-                    "nodes": [
-                        {
-                            "name": x["name"],
-                            "ip": x["ip"],
-                            "site": sc,
-                            "svc": s["name"],
-                            "status": x["status"],
-                            "raw_status": x["raw_status"],
-                            "managed": x["managed"],
-                            "unmanaged": bool(x.get("unmanaged")),
-                            "unmanage_from": x.get("unmanage_from"),
-                            "unmanage_until": x.get("unmanage_until"),
-                            "is_vm": bool(x.get("is_vm")),
-                            "is_infra": bool(x.get("is_infra")),
-                            "source_tag": next((m.get("source_tag") or "" for m in (x.get("service_meta") or ()) if m.get("name") == s["name"]), ""),
-                            "since": x["since"],
-                            "since_exact": bool(x.get("since_exact")),
-                            "mins_ago": x["mins_ago"],
-                            "why": x["why"],
-                            "valid_until": x.get("until"),
-                        }
-                        for x in nlist_sorted[:80]
-                    ],
-                    "more": max(0, len(nlist_sorted) - 80),
-                }
-                if extra_members:
-                    cell_obj["extra_members"] = extra_members
-                cells[sc] = cell_obj
-            rows.append({
-                "id": s["id"],
-                "name": s["name"],
-                "raw_name": s["raw_name"],
-                "src": s["src"],
-                "source_kind": s["source_kind"],
-                "is_unassigned": s["source_kind"] == "unassigned" or s["name"].startswith("Unassigned ("),
-                "has_sw_group": sw_group_n > 0,
-                "pri": s["pri"],
-                "down": svc_down,
-                "warn": svc_warn,
-                "stale": svc_stale,
-                "up": svc_up,
-                "total": svc_total,
-                "cells": cells,
-            })
-
-        # Sort Lights rows strictly P1 -> P2 -> P3 -> Unassigned -> Service Unknown, then worst state, then name A-Z
-        def _row_pri_rank(r):
-            if r["id"] == "unknown" or r["name"] == "Service Unknown":
-                return 4
-            if r["is_unassigned"]:
-                return 3
-            return band_rank.get(r["pri"], 2)
-
-        rows.sort(key=lambda r: (
-            _row_pri_rank(r),
-            0 if r["down"] > 0 else (1 if r["warn"] > 0 else (2 if r["stale"] > 0 else 3)),
-            -r["down"],
-            -r["warn"],
-            -r["stale"],
-            r["name"].casefold(),
-        ))
-        row_order = {r["id"]: idx for idx, r in enumerate(rows)}
-        ordered_svcs = sorted(svc_meta.values(), key=lambda s: row_order.get(s["id"], 9999))
-
-        sites_out = [
-            {
-                "id": sc,
-                "code": sc,
-                "tier": "nosite" if sc == "??" else "site",
-                "label": "?? (No site)" if sc == "??" else (place_of(sc, o_eff) or sc),
-                "down": site_stats[sc]["down"],
-                "warn": site_stats[sc]["warn"],
-            }
-            for sc in sites_order
-        ]
-        down_nodes_n = sum(1 for n in svc_nodes if n["managed"] and (n["status"] == "down" or (board_stale and n["raw_status"] == "down")))
-        nu_rank = {"down": 0, "warn": 1, "stale": 2, "unmgd": 3}
-        pri_rank = {1: 0, 2: 1, 3: 2, 0: 3}
-        not_up = []
-        seen_nu = set()
-        for s in ordered_svcs:
-            for sc in sites_order:
-                nlist = cell_nodes.get((s["id"], sc)) or []
-                for x in nlist:
-                    if x["status"] == "up":
-                        continue
-                    dk = (x["nid"], s["id"], sc)
-                    if dk in seen_nu:
-                        continue
-                    seen_nu.add(dk)
-                    not_up.append({
-                        "name": x["name"],
-                        "ip": x["ip"],
-                        "svcId": s["id"],
-                        "svcName": s["name"],
-                        "pri": s["pri"],
-                        "site": sc,
-                        "status": x["status"],
-                        "raw_status": x["raw_status"],
-                        "unmanaged": bool(x.get("unmanaged")),
-                        "unmanage_from": x.get("unmanage_from"),
-                        "unmanage_until": x.get("unmanage_until"),
-                        "mins_ago": x["mins_ago"],
-                        "since": x["since"],
-                        "since_exact": bool(x.get("since_exact")),
-                        "down_since_src": x.get("down_since_src") or "",
-                        "why": x["why"],
-                        "valid_until": x.get("until"),
-                    })
-        not_up.sort(key=lambda item: (
-            nu_rank.get(item["status"], 9),
-            pri_rank.get(item["pri"], 9),
-            -(item["mins_ago"] or 0),
-            item["name"].casefold(),
-        ))
-        net_only = [n for n in nodes if n["is_network"]]
-        net_only_sorted = sorted(net_only, key=lambda x: (rank_node.get(x["status"], 9), -(x["mins_ago"] or 0), x["name"].casefold()))
-        net_ev = evaluate_members(
-            net_only_sorted, now,
-            board_stale=feed_stale,
-            incomplete=mem_stale,
-            feed_valid_until=feed_valid_until,
-        )
-        net_w = net_ev["worst"] if (net_ev["worst"] and net_ev["worst"]["status"] in ("down", "warn", "stale")) else None
-        net_extra = [[x["status"], x.get("until")] for x in net_only_sorted[80:]] if len(net_only_sorted) > 80 else []
-        net_valid_until = net_ev["valid_until"]
-        if net_ev["status"] == "up" and mem_valid_until is not None:
-            net_valid_until = min(net_valid_until, mem_valid_until) if net_valid_until is not None else mem_valid_until
-        net_summary = {
-            "status": net_ev["status"],
-            "total": net_ev["counts"]["total"],
-            "up": net_ev["counts"]["up"],
-            "down": net_ev["counts"]["down"],
-            "warn": net_ev["counts"]["warn"],
-            "unmgd": net_ev["counts"]["unmgd"],
-            "stale": net_ev["counts"]["stale"],
-            "valid_until": net_valid_until,
-            "next_change_at": net_ev["next_change_at"],
-            "nodes": [
-                {
-                    "name": x["name"],
-                    "ip": x["ip"],
-                    "status": x["status"],
-                    "unmanaged": bool(x.get("unmanaged")),
-                    "unmanage_from": x.get("unmanage_from"),
-                    "unmanage_until": x.get("unmanage_until"),
-                    "since": x["since"],
-                    "since_exact": bool(x.get("since_exact")),
-                    "why": x["why"],
-                    "mins_ago": x["mins_ago"],
-                    "valid_until": x.get("until"),
-                }
-                for x in net_only_sorted[:80]
-            ],
-            "worst": {
-                "name": net_w["name"],
-                "ip": net_w["ip"],
-                "status": net_w["status"],
-                "unmanaged": bool(net_w.get("unmanaged")),
-                "unmanage_from": net_w.get("unmanage_from"),
-                "unmanage_until": net_w.get("unmanage_until"),
-                "since": net_w["since"],
-                "since_exact": bool(net_w.get("since_exact")),
-                "why": net_w["why"],
-                "mins_ago": net_w["mins_ago"],
-            } if net_w else None,
-        }
-        if net_extra:
-            net_summary["extra_members"] = net_extra
-        not_up_extra = [[x["status"], x.get("valid_until")] for x in not_up[150:]] if len(not_up) > 150 else []
-        matrix_out = {
-            "mode": "matrix",
-            "services": rows,
-            "sites": sites_out,
-            "site_order": site_order,
-            "stats": dict(cell_stats, total_nodes=len(svc_nodes), down_nodes=down_nodes_n),
-            "not_up": not_up[:150],
-            "not_up_total": len(not_up),
-            "network_summary": net_summary,
-            "feed": cl["feed"],
-            "incomplete": cl["incomplete"],
-            "source_rules": cl["source_rules"],
-            "warnings": cl["warnings"],
-        }
-        if not_up_extra:
-            matrix_out["not_up_extra"] = not_up_extra
-        return matrix_out
-
+    """Legacy ?style=lights 5-area overview grid (ANCC Lights matrix replaced by build_ops_board in 1.149.0)."""
+    del fleet
     feeds = result.get("feeds") or {}
     conds = [c for c in (result.get("conds") or []) if isinstance(c, dict) and c.get("end") is None]
     areas_by = {a["id"]: a for a in (result.get("areas") or []) if isinstance(a, dict) and a.get("id")}
@@ -3137,6 +2823,7 @@ def build_ops_board(fleet, opts, now, enclave="", title="", zone="UTC"):
     feed_stale = bool(cl["feed"].get("feed_stale", board_stale and not cl["feed"].get("mem_stale")))
     mem_stale = bool(cl["feed"].get("mem_stale"))
     feed_valid_until = cl["feed"].get("valid_until")
+    mem_valid_until = cl["feed"].get("mem_valid_until")
     rank_node = {"down": 0, "warn": 1, "stale": 2, "up": 3, "unmgd": 4}
     node_props = (fleet or {}).get("node_props") or {}
 
@@ -3145,7 +2832,7 @@ def build_ops_board(fleet, opts, now, enclave="", title="", zone="UTC"):
         n["owner"] = str(np_entry.get("owner") or "") if owner_prop else ""
 
     svc_nodes = [n for n in nodes if not n["is_network"]]
-    svc_id_map = _service_id_map(svc_nodes)
+    svc_id_map = _service_id_map(nodes)
 
     area_set = set()
     for n in svc_nodes:
@@ -3270,10 +2957,16 @@ def build_ops_board(fleet, opts, now, enclave="", title="", zone="UTC"):
                 area_worst_rank[ac] = st_rank.get(cst, 9)
                 area_worst[ac] = cst
             extra_members = [[x["status"], x.get("until")] for x in nlist_sorted[80:]] if len(nlist_sorted) > 80 else []
+            cell_valid_until = ev["valid_until"]
+            if cst == "up" and mem_valid_until is not None:
+                cell_valid_until = min(cell_valid_until, mem_valid_until) if cell_valid_until is not None else mem_valid_until
+            cell_next_change = ev["next_change_at"]
+            if mem_valid_until is not None and mem_valid_until > float(now):
+                cell_next_change = min(cell_next_change, mem_valid_until) if cell_next_change is not None else mem_valid_until
             cell_obj = {
                 "status": cst,
-                "valid_until": ev["valid_until"],
-                "next_change_at": ev["next_change_at"],
+                "valid_until": cell_valid_until,
+                "next_change_at": cell_next_change,
                 "counts": cnt,
                 "nodes": [_node_summary(x, ac, s["name"], s["id"], s["pri"]) for x in nlist_sorted[:80]],
                 "more": max(0, len(nlist_sorted) - 80),
@@ -3412,6 +3105,59 @@ def build_ops_board(fleet, opts, now, enclave="", title="", zone="UTC"):
         nodes_out.append(_node_summary(n, n["areas"][0], svc_lbl, svc_id_n, svc_pri_n))
 
     areas_out = [{"code": ac, "worst": area_worst[ac]} for ac in areas_order]
+    svc_ev = evaluate_members(
+        svc_nodes, now,
+        board_stale=feed_stale,
+        incomplete=mem_stale,
+        feed_valid_until=feed_valid_until,
+    )
+    sc_tot = svc_ev["counts"]
+    summary_out = {
+        "total": sc_tot["total"],
+        "up": sc_tot["up"],
+        "warn": sc_tot["warn"],
+        "down": sc_tot["down"],
+        "stale": sc_tot["stale"],
+        "unmgd": sc_tot["unmgd"],
+        "not_up": sc_tot["down"] + sc_tot["warn"] + sc_tot["stale"] + sc_tot["unmgd"],
+        "last_down": sc_tot.get("last_down", 0),
+    }
+    net_only = sorted(
+        [n for n in nodes if n["is_network"]],
+        key=lambda x: (rank_node.get(x["status"], 9), -(x["mins_ago"] or 0), x["name"].casefold()),
+    )
+    net_ev = evaluate_members(
+        net_only, now,
+        board_stale=feed_stale,
+        incomplete=mem_stale,
+        feed_valid_until=feed_valid_until,
+    )
+    net_w = net_ev["worst"] if (net_ev["worst"] and net_ev["worst"]["status"] in ("down", "warn", "stale")) else None
+    net_valid_until = net_ev["valid_until"]
+    if net_ev["status"] == "up" and mem_valid_until is not None:
+        net_valid_until = min(net_valid_until, mem_valid_until) if net_valid_until is not None else mem_valid_until
+    net_summary = {
+        "status": net_ev["status"],
+        "total": net_ev["counts"]["total"],
+        "up": net_ev["counts"]["up"],
+        "down": net_ev["counts"]["down"],
+        "warn": net_ev["counts"]["warn"],
+        "unmgd": net_ev["counts"]["unmgd"],
+        "stale": net_ev["counts"]["stale"],
+        "valid_until": net_valid_until,
+        "next_change_at": net_ev["next_change_at"],
+        "nodes": [
+            {"name": x["name"], "ip": x["ip"], "status": x["status"], "unmanaged": bool(x.get("unmanaged")),
+             "why": x["why"], "mins_ago": x["mins_ago"], "valid_until": x.get("until")}
+            for x in net_only[:80]
+        ],
+        "worst": {
+            "name": net_w["name"], "ip": net_w["ip"], "status": net_w["status"],
+            "why": net_w["why"], "mins_ago": net_w["mins_ago"],
+        } if net_w else None,
+    }
+    if len(net_only) > 80:
+        net_summary["extra_members"] = [[x["status"], x.get("until")] for x in net_only[80:]]
     sw_asof = cl["feed"].get("asof")
     return {
         "v": 1,
@@ -3426,6 +3172,8 @@ def build_ops_board(fleet, opts, now, enclave="", title="", zone="UTC"):
         "feed": cl["feed"],
         "incomplete": cl["incomplete"],
         "warnings": cl["warnings"],
+        "summary": summary_out,
+        "network_summary": net_summary,
         "areas": areas_out,
         "rows": rows,
         "alerts": alerts_out,
