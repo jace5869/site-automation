@@ -6,8 +6,9 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-HOOKED = ("wall-page.js", "wall-styles.js", "portal-theme.js", "portal-looks.css",
-          "portal.css", "portal.js", "wall-page.css", "wall-styles.css",
+# 1.148.4: wall-styles.js/.css removed (no Strata/Metro, no View bar); the fixtures follow, and the service names of 1.148.4
+HOOKED = ("wall-page.js", "portal-theme.js", "portal-looks.css",
+          "portal.css", "portal.js", "wall-page.css",
           "wall-health.css", "wall-share.js", "wall-cards.js", "wall-health.js",
           "wall-services.js", "wall-services.css")
 

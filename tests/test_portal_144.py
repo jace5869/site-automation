@@ -754,7 +754,7 @@ class Browser144Tests(unittest.TestCase):
             "/portal/wall?view=health",
             "/portal/wall?view=vmware",
             "/portal/wall?view=capacity",
-            "/portal/wall?style=metro&freeze=1",
+            "/portal/wall?style=metro&freeze=1",                 # 1.148.4: an old Metro link opens the normal wall (Cockpit)
             "/portal/sitemap",
             "/portal/esxi",
             "/portal/netapp",
@@ -764,7 +764,7 @@ class Browser144Tests(unittest.TestCase):
             for p in pages:
                 out = self._dom(p, w=w, h=hh)
                 self.assertIn("Site portal", out, (p, w))
-                if "/portal/wall" in p and "style=metro" not in p:
+                if "/portal/wall" in p:
                     self.assertIn('id="report-down-btn"', out, (p, w))
                     self.assertIn("Report nodes down", out, (p, w))
 
@@ -785,7 +785,7 @@ class Browser144Tests(unittest.TestCase):
             await wait(1200);
             return ifr;
           }
-          // 1. Check ANCC lights + Cockpit + Metro + Report-down corner alignment at 1280x800
+          // 1. Check ANCC lights + Cockpit + an old Metro link + Report-down corner alignment at 1280x800
           const fLights = await openFrame("/portal/wall?view=lights", 1280, 800);
           const dLights = fLights.contentDocument;
           const bLights = dLights.getElementById("report-down-btn").getBoundingClientRect();
@@ -824,20 +824,15 @@ class Browser144Tests(unittest.TestCase):
           await wait(200);
           out.cockpitPaused = (dCock.getElementById("cockpitBadge") || {}).textContent.includes("Paused");
 
-          // Metro 1280 and 1920 viewport fill & overflow check
-          const fMetro1280 = await openFrame("/portal/wall?style=metro&freeze=1", 1280, 800);
-          const dM1 = fMetro1280.contentDocument;
-          const st1 = dM1.getElementById("stage").getBoundingClientRect();
-          const wx1 = dM1.querySelector(".wx-metro").getBoundingClientRect();
-          out.metro1280ScrollOk = dM1.documentElement.scrollWidth <= 1280 && dM1.documentElement.scrollHeight <= 800;
-          out.metro1280Fills = wx1.width >= st1.width - 4 && wx1.height >= st1.height - 4;
-
-          const fMetro1920 = await openFrame("/portal/wall?style=metro&freeze=1", 1920, 1080);
-          const dM2 = fMetro1920.contentDocument;
-          const st2 = dM2.getElementById("stage").getBoundingClientRect();
-          const wx2 = dM2.querySelector(".wx-metro").getBoundingClientRect();
-          out.metro1920ScrollOk = dM2.documentElement.scrollWidth <= 1920 && dM2.documentElement.scrollHeight <= 1080;
-          out.metro1920Fills = wx2.width >= st2.width - 4 && wx2.height >= st2.height - 4;
+          // 1.148.4: Strata/Metro removed - an old ?style=metro link opens Cockpit, no board of its own, no side scroll
+          const fOld1280 = await openFrame("/portal/wall?style=metro&freeze=1", 1280, 800);
+          const dO1 = fOld1280.contentDocument;
+          out.oldMetro1280ScrollOk = dO1.documentElement.scrollWidth <= 1280;
+          out.oldMetro1280Cockpit = dO1.documentElement.classList.contains("style-cockpit") && !dO1.querySelector(".wx-metro");
+          const fOld1920 = await openFrame("/portal/wall?style=metro&freeze=1", 1920, 1080);
+          const dO2 = fOld1920.contentDocument;
+          out.oldMetro1920ScrollOk = dO2.documentElement.scrollWidth <= 1920;
+          out.oldMetro1920Cockpit = dO2.documentElement.classList.contains("style-cockpit") && !dO2.querySelector(".wx-metro");
 
           // P2-5: remembered sitemap in sa.ancc.view redirects bare /portal/wall to /portal/sitemap
           localStorage.setItem("sa.ancc.view", "sitemap");
@@ -918,10 +913,10 @@ class Browser144Tests(unittest.TestCase):
         self.assertIn("Next:", res["cockpitNext"])
         self.assertTrue(res["sameCorner"], res)
         self.assertTrue(res["cockpitPaused"], res)
-        self.assertTrue(res["metro1280ScrollOk"], res)
-        self.assertTrue(res["metro1280Fills"], res)
-        self.assertTrue(res["metro1920ScrollOk"], res)
-        self.assertTrue(res["metro1920Fills"], res)
+        self.assertTrue(res["oldMetro1280ScrollOk"], res)
+        self.assertTrue(res["oldMetro1280Cockpit"], res)
+        self.assertTrue(res["oldMetro1920ScrollOk"], res)
+        self.assertTrue(res["oldMetro1920Cockpit"], res)
         self.assertTrue(res["sitemapRedirected"], res)
         self.assertTrue(res["badQuoteDdOk"], res)
         self.assertTrue(res["esxiScrollOk"], res)
