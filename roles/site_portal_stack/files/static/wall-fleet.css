@@ -69,6 +69,7 @@
 .fl-search{border:1px solid var(--wx-line);border-radius:8px;background:var(--wx-raised);color:var(--wx-ink);padding:6px 10px;font:500 14px/1.2 var(--wx-sans);min-width:200px;max-width:100%}
 .fl-insp-btn{font-size:14px!important;padding:6px 12px!important;cursor:pointer;white-space:nowrap}
 .fl-nt-kind.is-vm{font:700 12px/1 var(--wx-mono);padding:2px 5px;border-radius:4px;background:rgba(255,255,255,.22);border:1px solid rgba(255,255,255,.35);white-space:nowrap}
+.fl-nt-src.is-sw{font:600 10.5px/1 var(--wx-mono);padding:2px 5px;border-radius:4px;background:rgba(255,255,255,.16);border:1px solid rgba(255,255,255,.3);white-space:nowrap;opacity:.92}
 .fl-infra-card{border:1px solid var(--wx-line);border-radius:10px;padding:12px 14px;background:var(--wx-raised)}
 .fl-infra-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:8px}
 .fl-infra-item{border:1px solid var(--wx-line);border-left:4px solid var(--fl-grey);border-radius:8px;padding:8px 10px;background:var(--wx-panel);display:flex;flex-direction:column;gap:4px;min-width:0}
@@ -109,7 +110,7 @@
 .fl-site-tag.st-notcur{background:var(--unknown-bg);border:1.5px dashed var(--fl-grey);color:var(--wx-ink)}
 .fl-st-dot{width:8px;height:8px;border-radius:50%;background:currentColor;flex:none}
 .fl-tgrid{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
-.fl-ntile{appearance:none;display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border-radius:6px;border:1.5px solid var(--wx-line);background:var(--wx-panel);color:var(--wx-ink);font:700 14px/1.15 var(--wx-mono);cursor:pointer;max-width:100%}
+.fl-ntile{appearance:none;display:inline-flex;flex-wrap:wrap;align-items:center;gap:6px;padding:5px 10px;border-radius:6px;border:1.5px solid var(--wx-line);background:var(--wx-panel);color:var(--wx-ink);font:700 14px/1.15 var(--wx-mono);cursor:pointer;max-width:100%}
 .fl-ntile:hover{filter:brightness(1.06);border-color:var(--fl-accent)}
 .fl-ntile.is-sel{outline:2px solid var(--fl-accent);outline-offset:1px}
 .fl-nt-dot{width:9px;height:9px;border-radius:2px;flex:none}

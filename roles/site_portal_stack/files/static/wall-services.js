@@ -27,6 +27,7 @@
     nodeByKey: Object.create(null),
     tipEl: null,
     modalBack: null,
+    openModal: null,
     fbBar: null,
     destroyed: false
   };
@@ -289,7 +290,7 @@
     ctx.fillStyle = "#0f172a";
     ctx.fillRect(0, 0, width, height);
 
-    ctx.fillStyle = c.down > 0 ? "#dc2626" : (c.warn > 0 ? "#d97706" : (boardStale ? "#64748b" : "#16a34a"));
+    ctx.fillStyle = c.down > 0 ? "#dc2626" : (c.warn > 0 ? "#d97706" : ((boardStale || c.stale > 0 || isMemIncomplete(ST.data)) ? "#64748b" : "#16a34a"));
     ctx.fillRect(0, 0, width, 6);
 
     ctx.fillStyle = "#f8fafc";
@@ -430,10 +431,12 @@
   function closeModal() {
     if (ST.modalBack && ST.modalBack.parentNode) ST.modalBack.parentNode.removeChild(ST.modalBack);
     ST.modalBack = null;
+    ST.openModal = null;
   }
 
-  function openNodeModal(node, returnFocusEl) {
+  function openNodeModal(node, returnFocusEl, again) {
     closeModal();
+    ST.openModal = { kind: "node", key: node && node.key ? node.key : "" };
     var boardStale = isBoardStale(ST.data);
     var est = nodeEffStatus(node, boardStale);
     var back = el("div", "svc-modal-back");
@@ -495,11 +498,12 @@
     back.addEventListener("click", function (ev) { if (ev.target === back) closeModal(); });
     document.body.appendChild(back);
     ST.modalBack = back;
-    closeBtn.focus();
+    if (!again) closeBtn.focus();
   }
 
-  function openServiceModal(svc, returnFocusEl) {
+  function openServiceModal(svc, returnFocusEl, again) {
     closeModal();
+    ST.openModal = { kind: "service", id: svc && svc.id ? svc.id : "" };
     var boardStale = isBoardStale(ST.data);
     var liveSvcCounts = svcLiveCounts(svc, boardStale);
     var back = el("div", "svc-modal-back");
@@ -557,7 +561,7 @@
     back.addEventListener("click", function (ev) { if (ev.target === back) closeModal(); });
     document.body.appendChild(back);
     ST.modalBack = back;
-    closeBtn.focus();
+    if (!again) closeBtn.focus();
   }
 
   function handleTileActivate(ev, node, btn) {
@@ -990,6 +994,13 @@
         var srcBadge = n.source_kind === "sw_group"
           ? el("span", "svcd-src-tag is-sw", "from SolarWinds group")
           : (n.source_kind === "unassigned" ? el("span", "svcd-src-tag is-un", "Unassigned") : null);
+        if (srcBadge && n.source_kind === "sw_group") {
+          srcBadge.setAttribute("data-sw-group-tag", "1");
+          if (n.raw_group) {
+            srcBadge.setAttribute("data-raw-group", n.raw_group);
+            srcBadge.title = "from SolarWinds group: " + n.raw_group;
+          }
+        }
         var hostTxt = n.host ? ("ESXi: " + n.host) : (n.model || "\u2014");
         var tr = el("tr", "svc-dt-row st-" + est, [
           el("td", "", [el("span", "svc-pill st-" + est, statusLabel(est, boardStale).toUpperCase())]),
@@ -1061,6 +1072,25 @@
     var nn = net.nodes || [];
     for (var nj = 0; nj < nn.length; nj++) ST.nodeByKey[nn[nj].key] = nn[nj];
 
+    var syncOpenModal = function () {
+      if (!ST.modalBack || !ST.openModal) return;
+      if (ST.openModal.kind === "node") {
+        var curN = ST.nodeByKey[ST.openModal.key];
+        if (curN) openNodeModal(curN, null, true);
+        else closeModal();
+      } else if (ST.openModal.kind === "service") {
+        var curS = null;
+        if (net && net.id === ST.openModal.id) curS = net;
+        else {
+          for (var mi = 0; mi < services.length; mi++) {
+            if (services[mi] && services[mi].id === ST.openModal.id) { curS = services[mi]; break; }
+          }
+        }
+        if (curS) openServiceModal(curS, null, true);
+        else closeModal();
+      }
+    };
+
     if (ST.focusService) {
       var fKey = String(ST.focusService).toLowerCase();
       var focusMatch = null;
@@ -1080,6 +1110,7 @@
       }
       if (focusMatch) {
         renderServicePage(focusMatch, d, boardStale);
+        syncOpenModal();
         return;
       }
       ST.focusService = "";
@@ -1255,6 +1286,7 @@
       netWrap.appendChild(buildServiceRow(net, boardStale, true));
       ST.root.appendChild(netWrap);
     }
+    syncOpenModal();
   }
 
   function loadData() {

@@ -1739,7 +1739,7 @@ def normalize_member_status(status):
     return "stale"
 
 
-def member_effective_status(member, now, board_stale=False, feed_valid_until=None):
+def member_effective_status(member, now, board_stale=False, feed_valid_until=None, incomplete=False):
     """Evaluate a single member's live status at `now` from its own valid_until (and feed bounds)."""
     if not isinstance(member, dict):
         return "stale"
@@ -1758,6 +1758,8 @@ def member_effective_status(member, now, board_stale=False, feed_valid_until=Non
         return "stale"
     vu = _to_ts(raw_vu)
     if vu is not None and now_f >= vu:
+        return "stale"
+    if incomplete and st == "up":
         return "stale"
     return st
 
@@ -1781,7 +1783,7 @@ def evaluate_members(members, now, board_stale=False, incomplete=False, feed_val
 
     for m in members or ():
         counts["total"] += 1
-        est = member_effective_status(m, now_f, board_stale=eff_board_stale, feed_valid_until=fvu)
+        est = member_effective_status(m, now_f, board_stale=eff_board_stale, feed_valid_until=fvu, incomplete=incomplete)
         if est == "unmgd":
             counts["unmgd"] += 1
             counts["gray"] += 1
@@ -2485,6 +2487,7 @@ def build_services_board(fleet, opts, now, enclave="", title="", zone="UTC"):
             "naming": n.get("naming") or "legacy",
             "source_kind": m.get("source_kind") or "",
             "source_tag": m.get("source_tag") or "",
+            "raw_group": (m.get("raw_name") or "") if m.get("source_kind") == "sw_group" else "",
             "node_type": m.get("node_type") or "",
             "valid_until": n.get("until"),
         }

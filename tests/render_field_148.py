@@ -719,6 +719,7 @@ MEASURE_JS = r"""((viewId, vpW, infraNames) => {
     counts.down_cards = visCount('.fl-dcard');
     counts.fold_rows = visCount('.fl-fold-row');
     counts.tiles = visCount('.fl-ntile');
+    counts.sw_group_tile_tags = visCount('.fl-nt-src.is-sw[data-sw-group-tag]');
     primaryDrawn = counts.down_cards + counts.fold_rows;
   } else if (viewId === 'services') {
     counts.service_rows = visCount('.svc-row');
@@ -873,6 +874,24 @@ MEASURE_JS = r"""((viewId, vpW, infraNames) => {
     }
   }
 
+  // 5. Check visible text nodes starting with "svc_" outside the small "from SolarWinds group" tag on node tiles
+  const rawSvcTextNodes = [];
+  if (document.body) {
+    const tw = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    let tn;
+    while ((tn = tw.nextNode())) {
+      const txt = (tn.nodeValue || '').trim();
+      if (!txt || !/^svc_/i.test(txt)) continue;
+      const pe = tn.parentElement;
+      if (!pe || !isVis(pe)) continue;
+      const tag = (pe.tagName || '').toUpperCase();
+      if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT') continue;
+      if (pe.closest('[data-sw-group-tag], .fl-nt-src.is-sw, .svcd-src-tag.is-sw')) continue;
+      rawSvcTextNodes.push({sel: descEl(pe), text: txt.slice(0, 64)});
+      if (rawSvcTextNodes.length >= 25) break;
+    }
+  }
+
   return {
     counts,
     primary_drawn: primaryDrawn,
@@ -886,6 +905,7 @@ MEASURE_JS = r"""((viewId, vpW, infraNames) => {
     text_overflow_count: textOverflowTotal,
     text_overflow_samples: textOverflows,
     dom_infra_as_vm: domVmHits,
+    raw_svc_text_nodes: rawSvcTextNodes,
     skin: document.documentElement.getAttribute('data-skin') || '',
     theme: document.documentElement.getAttribute('data-theme') || '',
   };

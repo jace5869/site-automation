@@ -2672,6 +2672,508 @@ class Ancc147UnitTests(unittest.TestCase):
                              capture_output=True, text=True, timeout=20)
         self.assertEqual(res.returncode, 0, res.stderr)
 
+    def _run_sitemap_vm(self, sm_json, js_body, view="wall"):
+        """Run site-map.js + wall-cards.js in Node VM with clickable DOM, drawer, and timer support."""
+        js_harness = r"""
+        const fs = require("fs"), vm = require("vm"), assert = require("assert");
+        const [dir, smJson, viewMode] = process.argv.slice(1);
+        const smDoc = JSON.parse(smJson);
+        class Element {
+          constructor(tag) {
+            this.tag = tag || "div"; this._className = ""; this.attrs = {}; this.children = [];
+            this.style = {}; this._listeners = {};
+            this._cls = new Set();
+            this.classList = {
+              add: (...cs) => cs.forEach(c => { this._cls.add(c); this._className = Array.from(this._cls).join(" "); }),
+              remove: (...cs) => cs.forEach(c => { this._cls.delete(c); this._className = Array.from(this._cls).join(" "); }),
+              toggle: (c, f) => { const on = f !== undefined ? !!f : !this._cls.has(c); if (on) this._cls.add(c); else this._cls.delete(c); this._className = Array.from(this._cls).join(" "); },
+              contains: (c) => this._cls.has(c),
+            };
+          }
+          get className() { return this._className; }
+          set className(v) { this._className = String(v || ""); this._cls = new Set(this._className.split(/\s+/).filter(Boolean)); }
+          setAttribute(k, v) { this.attrs[k] = String(v); if (k === "class") this.className = v; }
+          getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; }
+          get firstChild() { return this.children[0]; }
+          appendChild(c) { this.children.push(c); return c; }
+          removeChild(c) { const i = this.children.indexOf(c); if (i >= 0) this.children.splice(i, 1); }
+          addEventListener(ev, fn) { (this._listeners[ev] = this._listeners[ev] || []).push(fn); }
+          click() { (this._listeners.click || []).forEach(fn => fn({stopPropagation(){}, preventDefault(){}, target: this})); }
+          findAll(pred, acc = []) {
+            if (pred(this)) acc.push(this);
+            for (const c of this.children) if (c && typeof c === "object") c.findAll(pred, acc);
+            return acc;
+          }
+          querySelector(sel) {
+            const cls = sel.startsWith(".") ? sel.slice(1) : null;
+            return this.findAll(e => cls ? e.className.split(/\s+/).includes(cls) : e.tag === sel)[0] || null;
+          }
+          get textContent() { return this.children.map(c => (c && typeof c === "object") ? c.textContent : String(c)).join(" "); }
+        }
+        const root = new Element("div");
+        root.setAttribute("id", "site-map");
+        root.setAttribute("data-src", "/portal/api/sitemap");
+        const body = new Element("body");
+        body.appendChild(root);
+        const byId = (id) => body.findAll(e => e.getAttribute("id") === id)[0] || null;
+        const clock = {ms: smDoc.now * 1000};
+        const RealDate = Date;
+        function FakeDate(...a) { return a.length ? new RealDate(...a) : new RealDate(clock.ms); }
+        FakeDate.now = () => clock.ms;
+        FakeDate.UTC = RealDate.UTC; FakeDate.parse = RealDate.parse; FakeDate.prototype = RealDate.prototype;
+        const timers = [];
+        const requests = [];
+        const env = {
+          Date: FakeDate, clock, smDoc, root, body, byId, timers, requests,
+          window: {addEventListener(){}, WALL_LAND: []},
+          document: {
+            documentElement: new Element("html"), body,
+            getElementById: byId,
+            createElement: (t) => new Element(t), createElementNS: (ns, t) => new Element(t),
+            createTextNode: (t) => String(t), addEventListener(){}
+          },
+          location: {search: "?view=" + viewMode, href: "https://portal.example.mil/portal/sitemap"},
+          URLSearchParams,
+          fetch: () => new Promise((ok, fail) => requests.push({ok, fail})),
+          setInterval: (fn) => { timers.push(fn); return fn; },
+          clearInterval() {},
+          assert
+        };
+        env.globalThis = env;
+        env.window.document = env.document;
+        vm.createContext(env);
+        vm.runInContext(fs.readFileSync(dir + "/wall-cards.js", "utf8"), env);
+        vm.runInContext(fs.readFileSync(dir + "/site-map.js", "utf8"), env);
+        const flush = () => new Promise(r => setImmediate(r));
+        const tick = (n) => { while (n--) timers.forEach(fn => fn()); };
+        const deliver = async (doc) => {
+          assert(requests.length > 0, "Expected in-flight fetch request");
+          requests.shift().ok({status: 200, ok: true, headers: {get: () => ""}, json: async () => doc});
+          await flush();
+        };
+        (async () => {
+        """ + js_body + r"""
+        })().catch(e => { console.error(e); process.exit(1); });
+        """
+        res = subprocess.run(["node", "-e", js_harness, os.path.join(FILES, "static"), sm_json, view],
+                             capture_output=True, text=True, timeout=20)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+    def test_g5_1_site_map_delayed_delivery_expires_from_server_now(self):
+        if not shutil.which("node"):
+            self.skipTest("no node")
+        import wall_health as wh
+        swis_snap = {
+            "read_at": NOW - 15,
+            "nodes": [
+                {"id": 1, "name": "npxa01rtr01", "ip": "192.0.2.1", "status_code": 1, "status_text": "Up",
+                 "unmanaged": False, "last_sync": NOW - 15, "resp": 5, "loss": 0},
+            ],
+            "connections": [], "volumes": [], "volumes_read": False, "interfaces": [], "interfaces_read": False,
+            "groups": {}, "not_read": {}, "cut": False,
+        }
+        sm = wh.build_sitemap(
+            swis_snap, {"state": "ok", "asof": NOW - 15, "why": ""},
+            wh.health_opts({}), wh.HealthTracker(), NOW,
+            site_map_coords={"xa01": [38.9, -77.0]},
+        )
+        self.assertEqual(sm["state"], "ok")
+        # 1) Response generated at NOW (before expiry) but delivered at NOW + 200s (after 180s late expiry)
+        self._run_sitemap_vm(json.dumps(sm), r"""
+          clock.ms += 200 * 1000;
+          await deliver(smDoc);
+          assert(!root.textContent.includes("current and OK"), "Delayed response showed 'current and OK': " + root.textContent);
+          assert(root.textContent.includes("Not current"), "Expected Not current banner on delayed response: " + root.textContent);
+          assert(root.textContent.includes("OK 0") && root.textContent.includes("Stale 1"), "Expected OK 0 / Stale 1: " + root.textContent);
+          // 2) Even if a subsequent poll starts AFTER expiry and receives a pre-generated doc from NOW, elapsed time counts from doc.now
+          tick(60);
+          await deliver(smDoc);
+          assert(!root.textContent.includes("current and OK"), "Pre-generated doc delivered after expiry showed 'current and OK': " + root.textContent);
+          assert(root.textContent.includes("OK 0") && root.textContent.includes("Stale 1"), "Expected OK 0 / Stale 1 after late delivery");
+        """, view="list")
+
+    def test_g5_2_site_map_wan_link_expires_when_endpoint_poll_expires(self):
+        if not shutil.which("node"):
+            self.skipTest("no node")
+        import wall_health as wh
+        # Feed is fresh (asof NOW-15, late=180 => valid until NOW+165).
+        # xa01 has a WAN interface (ok until NOW+165) AND a Cisco router whose poll expires in 50s (NOW-850 + 900 = NOW+50).
+        swis_snap = {
+            "read_at": NOW - 15,
+            "nodes": [
+                {"id": 1, "name": "npxa01rtr01", "ip": "192.0.2.1", "status_code": 1, "status_text": "Up",
+                 "unmanaged": False, "last_sync": NOW - 850, "resp": 5, "loss": 0, "vendor": "Cisco", "model": "Cisco ISR"},
+                {"id": 2, "name": "npxb01rtr01", "ip": "192.0.2.2", "status_code": 1, "status_text": "Up",
+                 "unmanaged": False, "last_sync": NOW - 15, "resp": 5, "loss": 0, "vendor": "Cisco", "model": "Cisco ISR"},
+            ],
+            "connections": [[1, 101, 2, 201]],
+            "interfaces": [
+                {"id": 101, "node_id": 1, "oper_status": 1, "status": 1, "in_util": 10, "out_util": 10},
+                {"id": 201, "node_id": 2, "oper_status": 1, "status": 1, "in_util": 10, "out_util": 10},
+            ],
+            "volumes": [], "volumes_read": False, "interfaces_read": True,
+            "groups": {}, "not_read": {}, "cut": False,
+        }
+        sm = wh.build_sitemap(
+            swis_snap, {"state": "ok", "asof": NOW - 15, "why": ""},
+            wh.health_opts({}), wh.HealthTracker(), NOW,
+            site_map_coords={"xa01": [38.9, -77.0], "xb01": [40.7, -74.0]},
+            site_map_links=[["xa01", "xb01"]],
+        )
+        self.assertEqual(sm["links"][0]["status"], "ok")
+        self.assertEqual(sm["links"][0]["valid_until"], float(NOW + 50))
+        self._run_sitemap_vm(json.dumps(sm), r"""
+          await deliver(smDoc);
+          const links0 = root.findAll(e => e.className.split(/\s+/).includes("sm-link"));
+          assert.strictEqual(links0.length, 1);
+          assert(links0[0].className.split(/\s+/).includes("ok"), "Expected OK WAN link initially: " + links0[0].className);
+          // Advance 60s: router poll expired (NOW+50), while feed is STILL fresh (valid until NOW+165)
+          clock.ms += 60 * 1000;
+          tick(1);
+          const links1 = root.findAll(e => e.className.split(/\s+/).includes("sm-link"));
+          assert.strictEqual(links1.length, 1);
+          assert(!links1[0].className.split(/\s+/).includes("ok"), "WAN link stayed green after endpoint poll expired: " + links1[0].className);
+          assert(links1[0].className.split(/\s+/).includes("stale"), "Expected stale WAN link after endpoint poll expired: " + links1[0].className);
+          const wanCards = root.findAll(e => e.className.split(/\s+/).includes("sm-wan-item"));
+          assert(wanCards.length === 1 && !wanCards[0].className.split(/\s+/).includes("ok"), "WAN card stayed green: " + (wanCards[0] && wanCards[0].className));
+        """, view="wall")
+
+    def test_g5_3_site_map_lone_up_node_drawer_counts_recompute_on_expiry(self):
+        if not shutil.which("node"):
+            self.skipTest("no node")
+        import wall_health as wh
+        swis_snap = {
+            "read_at": NOW - 15,
+            "nodes": [
+                {"id": 1, "name": "npxa01rtr01", "ip": "192.0.2.1", "status_code": 1, "status_text": "Up",
+                 "unmanaged": False, "last_sync": NOW - 850, "resp": 5, "loss": 0},
+            ],
+            "connections": [], "volumes": [], "volumes_read": False, "interfaces": [], "interfaces_read": False,
+            "groups": {}, "not_read": {}, "cut": False,
+        }
+        sm = wh.build_sitemap(
+            swis_snap, {"state": "ok", "asof": NOW - 15, "why": ""},
+            wh.health_opts({}), wh.HealthTracker(), NOW,
+            site_map_coords={"xa01": [38.9, -77.0]},
+        )
+        # Test BOTH with extra_members and without extra_members (fallbackCounts path)
+        for strip_extra in (False, True):
+            doc_use = json.loads(json.dumps(sm))
+            if strip_extra:
+                for s in doc_use["sites"] + doc_use["all_sites"]:
+                    s.pop("extra_members", None)
+            self._run_sitemap_vm(json.dumps(doc_use), r"""
+              await deliver(smDoc);
+              const rows = root.findAll(e => e.tag === "tr" && e.textContent.includes("xa01"));
+              assert(rows.length >= 1, "Expected xa01 row");
+              rows[0].click();
+              const back0 = byId("sm-back");
+              assert(back0 && back0.textContent.includes("1 up / 0 down / 0 warn / 0 stale (of 1)"), "Initial drawer mismatch: " + (back0 && back0.textContent));
+              // Advance past lone node's poll expiry (NOW+50) while feed is still fresh (NOW+165)
+              clock.ms += 60 * 1000;
+              tick(1);
+              const back1 = byId("sm-back");
+              assert(back1, "Drawer disappeared unexpectedly");
+              assert(!back1.textContent.includes("1 up"), "Expired lone Up node drawer still reported '1 up': " + back1.textContent);
+              assert(back1.textContent.includes("0 up / 0 down / 0 warn / 1 stale (of 1)"), "Expected '0 up / 0 down / 0 warn / 1 stale (of 1)': " + back1.textContent);
+              assert(back1.textContent.includes("NOT CURRENT"), "Expected NOT CURRENT in drawer: " + back1.textContent);
+            """, view="list")
+
+    def test_g5_4_site_map_cluster_popover_expires_and_disappeared_site_drawer_clears(self):
+        if not shutil.which("node"):
+            self.skipTest("no node")
+        import wall_health as wh
+        swis_snap = {
+            "read_at": NOW - 15,
+            "nodes": [
+                {"id": 1, "name": "npxa01rtr01", "ip": "192.0.2.1", "status_code": 1, "status_text": "Up",
+                 "unmanaged": False, "last_sync": NOW - 850, "resp": 5, "loss": 0},
+                {"id": 2, "name": "npxb01rtr01", "ip": "192.0.2.2", "status_code": 1, "status_text": "Up",
+                 "unmanaged": False, "last_sync": NOW - 850, "resp": 5, "loss": 0},
+            ],
+            "connections": [], "volumes": [], "volumes_read": False, "interfaces": [], "interfaces_read": False,
+            "groups": {}, "not_read": {}, "cut": False,
+        }
+        # Same coordinates so both sites cluster together when Cluster nearby is checked
+        sm = wh.build_sitemap(
+            swis_snap, {"state": "ok", "asof": NOW - 15, "why": ""},
+            wh.health_opts({}), wh.HealthTracker(), NOW,
+            site_map_coords={"xa01": [38.9, -77.0], "xb01": [38.91, -77.01]},
+        )
+        self._run_sitemap_vm(json.dumps(sm), r"""
+          await deliver(smDoc);
+          // Enable "Cluster nearby" checkbox
+          const cbs = root.findAll(e => e.tag === "input" && e.getAttribute("type") === "checkbox");
+          assert(cbs.length >= 1, "Expected Cluster nearby checkbox");
+          cbs[0].checked = true;
+          (cbs[0]._listeners.change || []).forEach(fn => fn());
+          const clPins = root.findAll(e => e.getAttribute("aria-label") && e.getAttribute("aria-label").includes("sites clustered"));
+          assert.strictEqual(clPins.length, 1, "Expected 1 cluster pin");
+          clPins[0].click();
+          const pop0 = root.querySelector(".sm-pop");
+          assert(pop0 && pop0.findAll(e => e.className.split(/\s+/).includes("sm-badge") && e.className.split(/\s+/).includes("ok")).length === 2,
+                 "Expected 2 OK badges in open cluster popover");
+
+          // Advance past expiry and tick: open cluster popover must lose green OK badges and show NOT CURRENT
+          clock.ms += 60 * 1000;
+          tick(1);
+          const pop1 = root.querySelector(".sm-pop");
+          assert(pop1, "Expected cluster popover to stay open with updated badges");
+          const okBadges = pop1.findAll(e => e.className.split(/\s+/).includes("sm-badge") && e.className.split(/\s+/).includes("ok"));
+          const staleBadges = pop1.findAll(e => e.className.split(/\s+/).includes("sm-badge") && e.className.split(/\s+/).includes("stale"));
+          assert.strictEqual(okBadges.length, 0, "Open cluster popover retained green OK badges past expiry: " + pop1.textContent);
+          assert.strictEqual(staleBadges.length, 2, "Expected 2 stale badges in open cluster popover: " + pop1.textContent);
+
+          // Now reset to fresh, open xa01 drawer (OK), then deliver a refresh where xa01 disappeared
+          clock.ms = smDoc.now * 1000;
+          tick(60);
+          await deliver(smDoc);
+          const xaCard = root.findAll(e => e.getAttribute("data-site-card") === "xa01")[0];
+          assert(xaCard, "Expected xa01 site card");
+          xaCard.click();
+          const drw0 = byId("sm-back");
+          assert(drw0 && drw0.classList.contains("on") && drw0.textContent.includes("OK"), "Expected open OK drawer for xa01");
+
+          const docWithoutXa = JSON.parse(JSON.stringify(smDoc));
+          docWithoutXa.sites = docWithoutXa.sites.filter(s => s.id !== "xa01");
+          docWithoutXa.all_sites = docWithoutXa.all_sites.filter(s => s.id !== "xa01");
+          tick(60);
+          await deliver(docWithoutXa);
+          const drw1 = byId("sm-back");
+          const drwOk = drw1 ? drw1.findAll(e => e.className.split(/\s+/).includes("sm-badge") && e.className.split(/\s+/).includes("ok")) : [];
+          assert.strictEqual(drwOk.length, 0, "Drawer whose site disappeared retained old OK badge: " + (drw1 && drw1.textContent));
+          assert(!drw1 || !drw1.classList.contains("on"), "Drawer whose site disappeared should close cleanly");
+        """, view="wall")
+
+    def test_g5_5_site_map_parallel_wan_links_unique_ids_select_second_link(self):
+        if not shutil.which("node"):
+            self.skipTest("no node")
+        import wall_health as wh
+        swis_snap = {
+            "read_at": NOW - 15,
+            "nodes": [
+                {"id": 1, "name": "npxa01rtr01", "ip": "192.0.2.1", "status_code": 1, "status_text": "Up",
+                 "unmanaged": False, "last_sync": NOW - 15, "resp": 5, "loss": 0, "vendor": "Cisco", "model": "Cisco ISR"},
+                {"id": 2, "name": "npxb01rtr01", "ip": "192.0.2.2", "status_code": 1, "status_text": "Up",
+                 "unmanaged": False, "last_sync": NOW - 15, "resp": 5, "loss": 0, "vendor": "Cisco", "model": "Cisco ISR"},
+            ],
+            "connections": [], "volumes": [], "volumes_read": False, "interfaces": [], "interfaces_read": False,
+            "groups": {}, "not_read": {}, "cut": False,
+        }
+        sm = wh.build_sitemap(
+            swis_snap, {"state": "ok", "asof": NOW - 15, "why": ""},
+            wh.health_opts({}), wh.HealthTracker(), NOW,
+            site_map_coords={"xa01": [38.9, -77.0], "xb01": [40.7, -74.0]},
+            site_map_links=[["xa01", "xb01"], ["xa01", "xb01"]],
+        )
+        self.assertEqual(len(sm["links"]), 2)
+        self.assertNotEqual(sm["links"][0]["id"], sm["links"][1]["id"], "Parallel WAN links must have unique IDs")
+        self.assertEqual(sm["links"][0]["id"], "xa01--xb01#1")
+        self.assertEqual(sm["links"][1]["id"], "xa01--xb01#2")
+
+        # Also prove SAWallFresh.evaluateSiteMap deduplicates colliding IDs from raw docs and selects link #2 accurately
+        sm_dup = json.loads(json.dumps(sm))
+        sm_dup["links"] = [
+            {"id": "xa01--xb01", "a": "xa01", "b": "xb01", "status": "ok", "why": "Primary router healthy", "valid_until": NOW + 165},
+            {"id": "xa01--xb01", "a": "xa01", "b": "xb01", "status": "crit", "why": "Secondary router DOWN", "valid_until": NOW + 585},
+        ]
+        self._run_sitemap_vm(json.dumps(sm_dup), r"""
+          await deliver(smDoc);
+          const paths = root.findAll(e => e.className.split(/\s+/).includes("sm-link"));
+          assert.strictEqual(paths.length, 2, "Expected 2 parallel WAN link paths");
+          paths[1].click();
+          const back = byId("sm-back");
+          assert(back && back.classList.contains("on"), "Expected link drawer open");
+          assert(back.textContent.includes("CRITICAL"), "Second link drawer must show CRITICAL: " + back.textContent);
+          assert(back.textContent.includes("Secondary router DOWN"), "Second link drawer must show second link's down router: " + back.textContent);
+          assert(!back.textContent.includes("Primary router healthy"), "Second link drawer displayed first link's healthy endpoints: " + back.textContent);
+        """, view="wall")
+
+    def test_g5_6_membership_expires_first_services_counts_and_lights_drawer_not_green(self):
+        if not shutil.which("node"):
+            self.skipTest("no node")
+        import datetime
+        import wall_fleet as wf
+        # 1) Python evaluate_members(incomplete=True) must never count Up members as up
+        py_ev = wm.evaluate_members(
+            [{"name": "n1", "status": "up", "valid_until": NOW + 300}],
+            NOW, board_stale=False, incomplete=True,
+        )
+        self.assertEqual(py_ev["status"], "stale")
+        self.assertEqual(py_ev["counts"]["up"], 0)
+        self.assertEqual(py_ev["counts"]["stale"], 1)
+
+        # 2) Build Services & Lights where group membership expires at NOW + 40 while node polls & feed stay fresh (NOW + 585)
+        sync = datetime.datetime.fromtimestamp(NOW - 15, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        snap = {
+            "state": "ok", "why": "", "at": NOW - 15,
+            "nodes": [
+                {"NodeID": 1, "Caption": "SITEA-APP01", "DNS": "SITEA-APP01.corp.example.mil", "IPAddress": "192.0.2.10",
+                 "Status": 1, "StatusDescription": "Node status is Up.", "Vendor": "Dell Inc.", "MachineType": "PowerEdge",
+                 "ResponseTime": 4, "PercentLoss": 0, "UnManaged": False, "LastSync": sync, "cp_group": "", "_read_at": NOW - 15},
+            ],
+            "cut": False, "notes": [],
+            "groups": {"list": [[10, "svc_App", 1], [11, "loc_SITEA", 1]], "members": {"1": [10, 11]}, "cut": False},
+            "groups_at": NOW - 15, "groups_why": "",
+        }
+        opts = wf.opts_of({"group_by": "groups", "service_from": "group:svc_*", "site_from": "group:loc_*"})[0]
+        fm = wf.model(snap, None, opts, NOW)
+        svc_doc = wm.build_services_board(fm, {"service_from": "group:svc_*", "site_from": "group:loc_*"}, NOW)
+        lg_doc = wm.build_lights_grid({}, fm, None, {"service_from": "group:svc_*", "site_from": "group:loc_*"}, NOW)
+        # Set mem_valid_until to NOW + 40 (expires BEFORE feed.valid_until and node valid_until!)
+        svc_doc["feed"]["mem_valid_until"] = NOW + 40
+        lg_doc["feed"]["mem_valid_until"] = NOW + 40
+
+        js_test = r"""
+        const fs = require("fs"), vm = require("vm"), assert = require("assert");
+        const [dir, svcJson, lgJson] = process.argv.slice(1);
+        const svcDoc = JSON.parse(svcJson);
+        const lgDoc = JSON.parse(lgJson);
+        const clock = {ms: 1764500000 * 1000};
+        const RealDate = Date;
+        function FakeDate(...a) { return a.length ? new RealDate(...a) : new RealDate(clock.ms); }
+        FakeDate.now = () => clock.ms;
+        FakeDate.UTC = RealDate.UTC; FakeDate.parse = RealDate.parse; FakeDate.prototype = RealDate.prototype;
+
+        class Element {
+          constructor(tag) {
+            this.tag = tag || "div"; this.className = ""; this.attrs = {}; this.children = [];
+            this.style = {}; this._listeners = {}; this._cls = new Set();
+            this.classList = {
+              add: (...cs) => cs.forEach(c => { this._cls.add(c); this._sync(); }),
+              remove: (...cs) => cs.forEach(c => { this._cls.delete(c); this._sync(); }),
+              toggle: (c, f) => { const on = f !== undefined ? !!f : !this._cls.has(c); if (on) this._cls.add(c); else this._cls.delete(c); this._sync(); },
+              contains: (c) => this._cls.has(c) || this.className.split(/\s+/).includes(c),
+            };
+          }
+          _sync() { this.className = Array.from(new Set((this.className ? this.className.split(/\s+/) : []).concat(Array.from(this._cls)).filter(Boolean))).join(" "); }
+          setAttribute(k, v) { this.attrs[k] = String(v); if (k === "class") { this.className = String(v); this._cls = new Set(String(v).split(/\s+/).filter(Boolean)); } }
+          getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; }
+          get firstChild() { return this.children[0]; }
+          appendChild(c) { this.children.push(c); return c; }
+          insertBefore(c, r) { const i = this.children.indexOf(r); if (i >= 0) this.children.splice(i, 0, c); else this.children.unshift(c); return c; }
+          removeChild(c) { const i = this.children.indexOf(c); if (i >= 0) this.children.splice(i, 1); }
+          addEventListener(ev, fn) { (this._listeners[ev] = this._listeners[ev] || []).push(fn); }
+          focus() {}
+          findAll(pred, acc = []) {
+            if (pred(this)) acc.push(this);
+            for (const c of this.children) if (c && typeof c === "object") c.findAll(pred, acc);
+            return acc;
+          }
+          querySelector(sel) {
+            if (sel.startsWith(".")) { const k = sel.slice(1); return this.findAll(e => e.className.split(/\s+/).includes(k))[0] || null; }
+            if (sel.startsWith("#")) { const k = sel.slice(1); return this.findAll(e => e.getAttribute("id") === k)[0] || null; }
+            return this.findAll(e => e.tag === sel)[0] || null;
+          }
+          querySelectorAll(sel) {
+            if (sel.startsWith(".")) { const k = sel.slice(1); return this.findAll(e => e.className.split(/\s+/).includes(k)); }
+            return [];
+          }
+          get textContent() { return this.children.map(c => (c && typeof c === "object") ? c.textContent : String(c)).join(" "); }
+        }
+
+        // A) Verify SAWallFresh.evaluateMembers & wall-services.js counts when mem_valid_until expires first
+        const svcRoot = new Element("div");
+        const svcBody = new Element("body");
+        svcBody.appendChild(svcRoot);
+        const svcTimers = [];
+        const svcEnv = {
+          Date: FakeDate, clock,
+          window: {location: {search: "?view=services", href: "https://portal.example.mil/portal/wall?view=services"},
+                   innerWidth: 1280, innerHeight: 800, addEventListener(){}},
+          document: {documentElement: new Element("html"), body: svcBody,
+                     createElement: (t) => new Element(t), createElementNS: (ns, t) => new Element(t),
+                     createTextNode: (t) => String(t), addEventListener(){}},
+          localStorage: {getItem: () => null, setItem(){}},
+          fetch: () => Promise.resolve({status: 200, json: async () => svcDoc}),
+          setInterval: (fn) => { svcTimers.push(fn); return fn; },
+          clearInterval() {},
+          assert
+        };
+        svcEnv.globalThis = svcEnv;
+        svcEnv.window.document = svcEnv.document;
+        vm.createContext(svcEnv);
+        vm.runInContext(fs.readFileSync(dir + "/wall-cards.js", "utf8"), svcEnv);
+        vm.runInContext(fs.readFileSync(dir + "/wall-services.js", "utf8"), svcEnv);
+        (async () => {
+          const flush = () => new Promise(r => setImmediate(r));
+          svcEnv.window.SAWallServices.render({src: "/api/wall", NOW: () => clock.ms, unreach: () => false, frozen: () => false, qs: new URLSearchParams()}, svcRoot);
+          await flush(); await flush();
+          const upPills0 = svcRoot.findAll(e => e.className.split(/\s+/).includes("svc-cnt") && e.className.split(/\s+/).includes("is-up"));
+          assert(upPills0.length >= 1, "Expected initial green up pill in Services");
+
+          // Advance past mem_valid_until (NOW+40) while feed & node poll remain fresh
+          clock.ms += 50 * 1000;
+          svcTimers.forEach(fn => fn());
+          const upPills1 = svcRoot.findAll(e => e.className.split(/\s+/).includes("svc-cnt") && e.className.split(/\s+/).includes("is-up"));
+          const stalePills1 = svcRoot.findAll(e => e.className.split(/\s+/).includes("svc-cnt") && e.className.split(/\s+/).includes("is-stale"));
+          assert.strictEqual(upPills1.length, 0, "Services counts still showed green Up after membership expired: " + svcRoot.textContent);
+          assert(stalePills1.length >= 1, "Services counts must show not current after membership expired: " + svcRoot.textContent);
+
+          // B) Verify Lights open drawer rows flip from green Up to grey Stale on freshness tick when membership expires first
+          clock.ms = 1764500000 * 1000;
+          const wallRoot = new Element("div");
+          wallRoot.setAttribute("id", "wall");
+          wallRoot.setAttribute("data-src", "/api/wall");
+          wallRoot.setAttribute("data-test", "1");
+          wallRoot.setAttribute("data-view", "lights");
+          const wallBody = new Element("body");
+          wallBody.appendChild(wallRoot);
+          const wallEnv = {
+            Date: FakeDate, clock, lgDoc,
+            window: {location: {search: "?view=lights", origin: "https://portal.example.mil", href: "https://portal.example.mil/portal/wall?view=lights"},
+                     scrollY: 0, scrollTo(){}, innerWidth: 1280, innerHeight: 800, addEventListener(){}, requestAnimationFrame(){}},
+            document: {documentElement: new Element("html"), body: wallBody,
+                       getElementById: (id) => id === "wall" ? wallRoot : null,
+                       createElement: (t) => new Element(t), createElementNS: (ns, t) => new Element(t),
+                       createTextNode: (t) => String(t), querySelector: () => null, querySelectorAll: () => [], addEventListener(){}},
+            location: {search: "?view=lights", origin: "https://portal.example.mil", href: "https://portal.example.mil/portal/wall?view=lights", replace(){}},
+            URLSearchParams, Intl, localStorage: {getItem: () => null, setItem(){}},
+            fetch: () => new Promise(() => {}), setInterval(){}, setTimeout(){}, clearTimeout(){},
+            performance: {now: () => 0}, assert
+          };
+          wallEnv.globalThis = wallEnv;
+          wallEnv.window.document = wallEnv.document;
+          vm.createContext(wallEnv);
+          vm.runInContext(fs.readFileSync(dir + "/wall-cards.js", "utf8"), wallEnv);
+          const wpCode = fs.readFileSync(dir + "/wall-page.js", "utf8");
+          const hook = `
+            W = adapt({
+              now: 1764500000, seconds: 60, late: 180, stale: 600, zone: "UTC",
+              kinds: {}, areas: [], conds: [],
+              feeds: {"sw:fleet": {name: "SolarWinds", state: "ok", asof: 1764499985, late: 180, stale: 600}},
+              lights_grid: lgDoc,
+              vmware: {hosts: [], clusters: [], datastores: [], vcenters: [], hot: [], building: [], excluded: []},
+              storage: {nodes: [0, 0], smRel: 0, ran: {}, excluded: []}
+            });
+            back = h("div");
+            card = h("div");
+            tip = h("div");
+            const svc0 = W.lights_grid.services[0];
+            const st0 = W.lights_grid.sites[0];
+            const cell0 = svc0.cells[st0.id];
+            const sig0 = freshSig();
+            openMatrixCellModal(svc0, st0, cell0, W.lights_grid);
+            assert(JSON.stringify(card).includes("lmx-dot st-up"), "Expected green row dot initially");
+            assert(card.textContent.includes("UP"), "Expected UP label initially");
+
+            // Advance past mem_valid_until (NOW+40) while feed & node poll remain fresh
+            clock.ms += 50 * 1000;
+            const sig1 = freshSig();
+            assert.notStrictEqual(sig1, sig0, "freshSig must change when group membership expires");
+            openDetail(openRef, true);
+            const cardJson = JSON.stringify(card);
+            assert(!cardJson.includes("lmx-dot st-up"), "Lights drawer row kept green st-up after membership expired: " + cardJson);
+            assert(cardJson.includes("lmx-dot st-stale"), "Lights drawer row must turn st-stale after membership expired: " + cardJson);
+            assert(card.textContent.includes("0 up, 1 not current"), "Lights drawer summary must show 0 up, 1 not current: " + card.textContent);
+          })();`;
+          vm.runInContext(wpCode.replace(/\}\)\(\);\s*$/, () => hook), wallEnv);
+        })().catch(e => { console.error(e); process.exit(1); });
+        """
+        res = subprocess.run(["node", "-e", js_test, os.path.join(FILES, "static"), json.dumps(svc_doc), json.dumps(lg_doc)],
+                             capture_output=True, text=True, timeout=20)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
 
 class Ancc147HttpTests(unittest.TestCase):
     def setUp(self):
@@ -2902,6 +3404,8 @@ class Ancc147BrowserTests(unittest.TestCase):
           out.monSiteTags = dM.querySelectorAll(".fl-site-tag").length;
           out.monTileSiteTags = dM.querySelectorAll(".fl-nt-site").length;
           out.monSvcCodes = Array.from(dM.querySelectorAll(".fl-svc-code")).map(x => x.textContent.trim());
+          out.monSvcHeaders = Array.from(dM.querySelectorAll(".fl-dcard-ttl b, .fl-fold-name")).map(x => x.textContent.trim());
+          out.monTileSwGroups = Array.from(dM.querySelectorAll(".fl-nt-src.is-sw[data-sw-group-tag]")).map(x => x.getAttribute("data-raw-group") || "");
           const siteTagBtn = dM.querySelector(".fl-dcard .fl-site-tag");
           const tilesBefore = dM.querySelectorAll(".fl-dcard .fl-ntile").length;
           if (siteTagBtn) { siteTagBtn.click(); await wait(80); }
@@ -3020,7 +3524,9 @@ class Ancc147BrowserTests(unittest.TestCase):
         self.assertGreaterEqual(res["monHealthBars"], 3, res)
         self.assertGreaterEqual(res["monSiteTags"], 4, res)
         self.assertGreaterEqual(res["monTileSiteTags"], 2, res)
-        self.assertIn("svc_Directory", res["monSvcCodes"], res)
+        self.assertIn("Directory", res["monSvcHeaders"], res)
+        self.assertEqual([c for c in res["monSvcCodes"] if c.lower().startswith("svc_")], [], res)
+        self.assertIn("svc_Directory", res["monTileSwGroups"], res)
         self.assertTrue(res["monSiteFilterWorks"], res)
         self.assertGreaterEqual(res["monBodyPx"], 14, res)
         self.assertGreaterEqual(res["monSiteTagPx"], 14, res)

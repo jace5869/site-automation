@@ -1229,6 +1229,22 @@
     }
     card.classList.remove("wc-modal");
     if (kind === "ds") { openDs(key, again); return; }
+    if (kind === "lmx") {
+      var lg = W && W.lights_grid;
+      var sep = key.lastIndexOf(":");
+      var svcId = sep >= 0 ? key.slice(0, sep) : key;
+      var siteId = sep >= 0 ? key.slice(sep + 1) : "";
+      var svcs = (lg && Array.isArray(lg.services)) ? lg.services : [];
+      var sites = (lg && Array.isArray(lg.sites)) ? lg.sites : [];
+      var svcObj = svcs.find(function (x) { return x && x.id === svcId; }) || null;
+      var siteObj = sites.find(function (x) { return x && (x.id === siteId || x.code === siteId); }) || null;
+      var cellObj = svcObj && svcObj.cells && siteObj ? svcObj.cells[siteObj.id] : null;
+      if (svcObj && siteObj && cellObj) {
+        openMatrixCellModal(svcObj, siteObj, cellObj, lg, lastFocus, again);
+        return;
+      }
+      if (again) { closeDetail(); return; }
+    }
     var m = DET[kind] ? DET[kind](key) : null;
     clear(card);
     if (!m) { if (again) { closeDetail(); return; } m = {title: "Not on the wall any more", st: "off", rows: [["", "It cleared or left the read since this was drawn."]]}; }
@@ -1725,8 +1741,8 @@
     return cv;
   }
 
-  function openMatrixCellModal(svc, st, cell, lg, triggerEl) {
-    lastFocus = triggerEl || document.activeElement;
+  function openMatrixCellModal(svc, st, cell, lg, triggerEl, again) {
+    if (!again) lastFocus = triggerEl || document.activeElement;
     openRef = "lmx:" + svc.id + ":" + st.id;
     clear(card);
     card.classList.add("wc-modal");
@@ -1836,7 +1852,7 @@
     ]);
     back.classList.add("on");
     tip.classList.remove("on");
-    closeBtn.focus();
+    if (!again) closeBtn.focus();
   }
 
   function fmtMinsShort(m) {

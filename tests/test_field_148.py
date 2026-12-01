@@ -314,6 +314,25 @@ class Field148AcceptanceGates(unittest.TestCase):
                 checked += 1
         self.assertGreaterEqual(checked, 4)
 
+    def test_gate_no_raw_svc_prefix_outside_sw_group_tag(self):
+        bad = []
+        checked = 0
+        for v in self.report["views"]:
+            if v["id"] not in ("monitor", "lights", "service_detail"):
+                continue
+            for c in v["combos"]:
+                checked += 1
+                for hit in c.get("raw_svc_text_nodes") or []:
+                    bad.append(
+                        "%s [%dx%d %s]: %s -> %r"
+                        % (v["id"], c["w"], c["h"], c["theme"], hit.get("sel"), hit.get("text"))
+                    )
+        self.assertGreaterEqual(checked, 12)
+        self.assertEqual(
+            bad, [],
+            "Visible text node starting with 'svc_' outside 'from SolarWinds group' tag:\n  " + "\n  ".join(bad),
+        )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

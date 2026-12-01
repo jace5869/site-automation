@@ -1372,7 +1372,7 @@ def _region_of(lat, lon):
     return "Other"
 
 
-def _sitemap_links(raw, coords, endpoint_states, warnings):
+def _sitemap_links(raw, coords, endpoint_states, warnings, now=None, feed_expired=False, feed_incomplete=False):
     if isinstance(raw, str):
         try:
             raw = json.loads(raw)
@@ -1386,6 +1386,7 @@ def _sitemap_links(raw, coords, endpoint_states, warnings):
         return []
 
     links = []
+    now_f = float(now) if now is not None else time.time()
     for index, pair in enumerate(raw, 1):
         if not isinstance(pair, (list, tuple)) or len(pair) != 2 or not all(isinstance(v, str) for v in pair):
             warnings.append("portal_site_map_links pair %d skipped: expected [code, code]." % index)
@@ -1397,13 +1398,26 @@ def _sitemap_links(raw, coords, endpoint_states, warnings):
                             % (index, ", ".join(missing)))
             continue
         ea, eb = endpoint_states[a], endpoint_states[b]
-        status, why = max(((ea[0], ea[1]), (eb[0], eb[1])), key=lambda state: SEV_RANK[state[0]])
         vua, vub = (ea[2] if len(ea) > 2 else None), (eb[2] if len(eb) > 2 else None)
-        if status == "stale" or vua is None or vub is None:
-            link_vu = None
-        else:
-            link_vu = min(vua, vub)
-        links.append({"id": "%s--%s" % (a, b), "a": a, "b": b, "status": status, "why": why, "valid_until": link_vu})
+        ep_members = [
+            {"name": a, "status": ea[0], "why": ea[1], "valid_until": vua},
+            {"name": b, "status": eb[0], "why": eb[1], "valid_until": vub},
+        ]
+        lk_ev = wall_model.evaluate_members(
+            ep_members, now_f, board_stale=feed_expired, incomplete=feed_incomplete
+        )
+        status = {"down": "crit", "warn": "warn", "up": "ok"}.get(lk_ev["status"], "stale")
+        worst_ep = lk_ev.get("worst") or {}
+        why = str(worst_ep.get("why") or "")
+        link_vu = lk_ev.get("valid_until") if status != "stale" else None
+        links.append({
+            "id": "%s--%s#%d" % (a, b, index),
+            "a": a,
+            "b": b,
+            "status": status,
+            "why": why,
+            "valid_until": link_vu,
+        })
     return links
 
 
@@ -1467,6 +1481,7 @@ def _eval_sitemap_site(snodes, now, poll_stale_s, feed_expired, feed_incomplete,
         "up": up, "down": down, "warn": warn, "stale": unk, "unmanaged": unman,
         "rtt": max_rtt, "loss": max_loss, "issues": issues,
         "eff_nodes": eff_by_idx,
+        "extra_members": [[m["status"], m["valid_until"]] for m in site_members],
     }
 
 
@@ -1573,8 +1588,22 @@ def build_sitemap(swis_snap, swis_meta, opts, tracker, now, enclave="", title=""
         max_rtt, max_loss, issues = ev_s["rtt"], ev_s["loss"], ev_s["issues"]
         site_valid_until = ev_s["valid_until"]
 
-        endpoint_states[sname] = max(endpoint_samples[sname], key=lambda state: SEV_RANK[state[0]],
-                                    default=("stale", "%s WAN and network device status unknown" % sname, None))
+        if endpoint_samples[sname]:
+            ep_members = [
+                {"name": (why or sname), "status": est_s, "why": why, "valid_until": evu}
+                for est_s, why, evu in endpoint_samples[sname]
+            ]
+            ep_ev = wall_model.evaluate_members(
+                ep_members, now, board_stale=feed_expired, incomplete=feed_incomplete
+            )
+            ep_st = {"down": "crit", "warn": "warn", "up": "ok"}.get(ep_ev["status"], "stale")
+            ep_why = str((ep_ev.get("worst") or {}).get("why") or "")
+            if ep_st == "stale" and not ep_why:
+                ep_why = "%s WAN and network device status unknown" % sname
+            ep_vu = ep_ev.get("valid_until") if ep_st != "stale" else None
+            endpoint_states[sname] = (ep_st, ep_why, ep_vu)
+        else:
+            endpoint_states[sname] = ("stale", "%s WAN and network device status unknown" % sname, None)
         reg = _region_of(lat, lon)
         region_pts[reg].append((lat, lon))
 
@@ -1592,6 +1621,7 @@ def build_sitemap(swis_snap, swis_meta, opts, tracker, now, enclave="", title=""
             "node_note": "" if snodes else "no nodes with this code",
             "status": sst,
             "valid_until": site_valid_until,
+            "extra_members": ev_s["extra_members"],
             "nodes": len(snodes),
             "up": up, "down": down, "warn": warn, "stale": unk, "unmanaged": unman,
             "wan_util": round(site_wan_util[sname], 1) if sname in site_wan_util else None,
@@ -1605,7 +1635,8 @@ def build_sitemap(swis_snap, swis_meta, opts, tracker, now, enclave="", title=""
     site_order = o.get("site_order") if isinstance(o.get("site_order"), list) else list(wall_model.DEFAULT_SITE_ORDER)
     order_rank = {code: idx for idx, code in enumerate(wall_model.order_sites([s["id"] for s in sites], site_order))}
     sites.sort(key=lambda s: (-SEV_RANK.get(s["status"], 0), -s["down"], -s["warn"], order_rank.get(s["id"], 9999), s["name"].lower()))
-    links = _sitemap_links(site_map_links, coords, endpoint_states, all_warnings)
+    links = _sitemap_links(site_map_links, coords, endpoint_states, all_warnings,
+                           now=now, feed_expired=feed_expired, feed_incomplete=feed_incomplete)
 
     # All Sites summary grid in strict portal_wall_site_order (plotted + discovered from SolarWinds nodes)
     placed_by_id = {s["id"]: s for s in sites}
@@ -1630,6 +1661,7 @@ def build_sitemap(swis_snap, swis_meta, opts, tracker, now, enclave="", title=""
             "node_note": "",
             "status": ev_u["status"],
             "valid_until": ev_u["valid_until"],
+            "extra_members": ev_u["extra_members"],
             "nodes": len(snodes),
             "up": ev_u["up"], "down": ev_u["down"], "warn": ev_u["warn"], "stale": ev_u["stale"], "unmanaged": ev_u["unmanaged"],
             "wan_util": round(site_wan_util[sc], 1) if sc in site_wan_util else None,

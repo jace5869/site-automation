@@ -1416,6 +1416,17 @@
       return n < 1e12 ? n * 1000 : n;
     }
 
+    function responseNowMs(doc, clientNowMs, sentAtMs) {
+      var now = toMs(clientNowMs);
+      if (now == null) now = Date.now();
+      var docMs = doc && doc.now != null ? toMs(doc.now) : null;
+      if (docMs == null) return now;
+      var sentMs = toMs(sentAtMs);
+      var elapsedFromSent = sentMs != null ? Math.max(0, now - sentMs) : 0;
+      var elapsedFromDoc = Math.max(0, now - docMs);
+      return docMs + Math.max(elapsedFromSent, elapsedFromDoc);
+    }
+
     function normStatus(st) {
       var s = String(st == null ? "" : st).trim().toLowerCase();
       if (s === "down" || s === "crit" || s === "critical") return "down";
@@ -1496,7 +1507,7 @@
         for (var i = 0; i < list.length; i++) {
           var m = list[i];
           counts.total++;
-          var est = memberStatus(m, nowMs, {boardStale: boardStale, feedValidUntil: fvu});
+          var est = memberStatus(m, nowMs, {boardStale: boardStale, incomplete: incomplete, feedValidUntil: fvu});
           if (est === "unmgd") { counts.unmgd++; counts.gray++; }
           else counts[est] = (counts[est] || 0) + 1;
           var r = rank[est] != null ? rank[est] : 9;
@@ -1510,7 +1521,7 @@
           var em = extra[j];
           if (!Array.isArray(em)) continue;
           counts.total++;
-          var eest = memberStatus({status: em[0], valid_until: em[1]}, nowMs, {boardStale: boardStale, feedValidUntil: fvu});
+          var eest = memberStatus({status: em[0], valid_until: em[1]}, nowMs, {boardStale: boardStale, incomplete: incomplete, feedValidUntil: fvu});
           if (eest === "unmgd") { counts.unmgd++; counts.gray++; }
           else counts[eest] = (counts[eest] || 0) + 1;
         }
@@ -1534,6 +1545,10 @@
           if (tot === 0 && fbSt !== "unmgd" && fbSt !== "stale") {
             counts[fbSt] = 1;
             counts.total = 1;
+          }
+          if (incomplete && counts.up > 0) {
+            counts.stale += counts.up;
+            counts.up = 0;
           }
         }
         worst = opts.fallbackWorst || null;
@@ -1809,49 +1824,87 @@
       }
 
       var mapSite = function (s) {
-        var est = memberStatus(s, nowMs, {boardStale: feedExpired, incomplete: feedIncomplete});
-        var sst = est === "down" ? "crit" : est === "warn" ? "warn" : est === "up" ? "ok" : "stale";
-        var needsCopy = !s || s.status !== sst || ((feedExpired || (feedIncomplete && sst === "stale")) && (s.up || 0) > 0);
-        if (!needsCopy) return s;
-        var cp = {};
-        if (s) Object.keys(s).forEach(function (k) { cp[k] = s[k]; });
-        cp.status = sst;
-        if (feedExpired || (feedIncomplete && sst === "stale")) {
-          var prevUp = Number(cp.up) || 0;
-          if (prevUp > 0) {
-            cp.up = 0;
-            cp.stale = (Number(cp.stale) || 0) + prevUp;
-          }
+        if (!s) {
+          return {status: "stale", nodes: 0, up: 0, down: 0, warn: 0, stale: 0, unmanaged: 0};
         }
+        var hasNodes = (Number(s.nodes) || 0) > 0 || (Array.isArray(s.extra_members) && s.extra_members.length > 0);
+        var evSite = hasNodes ? evaluateMembers([], nowMs, {
+          boardStale: feedExpired,
+          incomplete: feedIncomplete,
+          feedValidUntil: fvu,
+          extraMembers: Array.isArray(s.extra_members) && s.extra_members.length ? s.extra_members : null,
+          fallbackCounts: {
+            total: Number(s.nodes) || 0,
+            down: Number(s.down) || 0,
+            warn: Number(s.warn) || 0,
+            up: Number(s.up) || 0,
+            stale: Number(s.stale) || 0,
+            unmgd: Number(s.unmanaged) || 0
+          },
+          fallbackStatus: s.status,
+          fallbackValidUntil: s.valid_until,
+          fallbackHasValidUntil: Object.prototype.hasOwnProperty.call(s, "valid_until")
+        }) : {status: "stale", counts: {down: 0, warn: 0, up: 0, stale: 0, unmgd: 0, gray: 0, total: 0}};
+        var c = evSite.counts;
+        var sst = evSite.status === "down" ? "crit"
+          : evSite.status === "warn" ? "warn"
+          : (evSite.status === "up" && !c.unmgd) ? "ok"
+          : "stale";
+        if (s.status === sst && (Number(s.up) || 0) === c.up && (Number(s.down) || 0) === c.down &&
+            (Number(s.warn) || 0) === c.warn && (Number(s.stale) || 0) === c.stale &&
+            (Number(s.unmanaged) || 0) === c.unmgd) {
+          return s;
+        }
+        var cp = {};
+        Object.keys(s).forEach(function (k) { cp[k] = s[k]; });
+        cp.status = sst;
+        cp.up = c.up;
+        cp.down = c.down;
+        cp.warn = c.warn;
+        cp.stale = c.stale;
+        cp.unmanaged = c.unmgd;
         return cp;
       };
 
       var rawSites = (doc && Array.isArray(doc.sites)) ? doc.sites : [];
       var counts = {all: rawSites.length, placed: 0, unplaced: 0, crit: 0, warn: 0, stale: 0, ok: 0};
+      var siteById = Object.create(null);
       var sites = rawSites.map(function (s) {
         var out = mapSite(s);
         if (out && out.placed) counts.placed++;
         else counts.unplaced++;
         counts[out.status] = (counts[out.status] || 0) + 1;
+        if (out && out.id != null) siteById[String(out.id)] = out;
         return out;
       });
       var rawAll = (doc && Array.isArray(doc.all_sites) && doc.all_sites.length) ? doc.all_sites : rawSites;
       var allSites = rawAll.map(mapSite);
 
       var rawLinks = (doc && Array.isArray(doc.links)) ? doc.links : [];
-      var links = rawLinks.map(function (lk) {
-        var lst;
-        if (lk && Object.prototype.hasOwnProperty.call(lk, "valid_until")) {
-          var lest = memberStatus(lk, nowMs, {boardStale: feedExpired, incomplete: feedIncomplete});
-          lst = lest === "down" ? "crit" : lest === "warn" ? "warn" : lest === "up" ? "ok" : "stale";
-        } else {
-          lst = feedExpired ? "stale"
-            : (feedIncomplete && lk && lk.status === "ok") ? "stale"
-            : ((lk && lk.status) || "stale");
+      var idCounts = Object.create(null);
+      for (var li = 0; li < rawLinks.length; li++) {
+        var rawId = rawLinks[li] && rawLinks[li].id != null ? String(rawLinks[li].id) : "";
+        if (rawId) idCounts[rawId] = (idCounts[rawId] || 0) + 1;
+      }
+      var seenLinkIds = Object.create(null);
+      var links = rawLinks.map(function (lk, idx) {
+        var hasVu = !!(lk && (Object.prototype.hasOwnProperty.call(lk, "valid_until") || Object.prototype.hasOwnProperty.call(lk, "until")));
+        var lest = memberStatus(lk, nowMs, {boardStale: feedExpired, incomplete: feedIncomplete, feedValidUntil: fvu});
+        var lst = lest === "down" ? "crit" : lest === "warn" ? "warn" : lest === "up" ? "ok" : "stale";
+        if (!hasVu && lst === "ok" && lk) {
+          var sa = lk.a != null ? siteById[String(lk.a)] : null;
+          var sb = lk.b != null ? siteById[String(lk.b)] : null;
+          if ((sa && sa.status === "stale") || (sb && sb.status === "stale")) lst = "stale";
         }
-        if (lk && lk.status === lst) return lk;
+        var origId = lk && lk.id != null ? String(lk.id) : "";
+        var pairBase = (lk && lk.a != null ? String(lk.a) : "") + "--" + (lk && lk.b != null ? String(lk.b) : "");
+        var uid = (origId && idCounts[origId] === 1 && !seenLinkIds[origId]) ? origId : (pairBase + "#" + (idx + 1));
+        while (seenLinkIds[uid]) uid = uid + "_" + (idx + 1);
+        seenLinkIds[uid] = true;
+        if (lk && lk.status === lst && origId === uid) return lk;
         var cp = {};
         if (lk) Object.keys(lk).forEach(function (k) { cp[k] = lk[k]; });
+        cp.id = uid;
         cp.status = lst;
         return cp;
       });
@@ -1870,7 +1923,16 @@
       if (failMsg) feedOut.why = failMsg;
       else if (feedExpired && !feedOut.why) feedOut.why = "SolarWinds feed expired";
 
-      var sig = [effFresh, state, isCut ? 1 : 0, counts.crit, counts.warn, counts.stale, counts.ok].join("|");
+      var siteSig = sites.map(function (s) {
+        return (s.id || "") + ":" + s.status + ":" + (s.up || 0) + "," + (s.down || 0) + "," + (s.warn || 0) + "," + (s.stale || 0);
+      }).join(";");
+      var allSig = allSites.map(function (s) {
+        return (s.id || "") + ":" + s.status + ":" + (s.up || 0) + "," + (s.stale || 0);
+      }).join(";");
+      var linkSig = links.map(function (lk) {
+        return (lk.id || "") + ":" + lk.status;
+      }).join(";");
+      var sig = [effFresh, state, isCut ? 1 : 0, counts.crit, counts.warn, counts.stale, counts.ok, siteSig, allSig, linkSig].join("|");
       return {
         state: state,
         feed: feedOut,
@@ -1947,6 +2009,7 @@
 
     return {
       toMs: toMs,
+      responseNowMs: responseNowMs,
       normStatus: normStatus,
       feedFreshness: feedFreshness,
       isBoardStale: isBoardStale,

@@ -192,6 +192,7 @@
           if (nodeObj) {
             nodeObj._isVm = !!sn.is_vm;
             nodeObj._isInfra = !!sn.is_infra;
+            if (!nodeObj._resolvedSvc && svc.name) nodeObj._resolvedSvc = svc.name;
             if (sn.is_infra) {
               nodeObj.vmExcluded = true;
               nodeObj.vm = "";
@@ -310,16 +311,18 @@
             up: usable ? v.up : 0, down: usable ? v.down : 0, warn: usable ? v.warn : 0, n: v.total || 0};
   }
   function svcOf(n) {
+    if (n && n._resolvedSvc) return n._resolvedSvc;
     var g = F.groups[n.g];
     if (!g) return "";
     if (g.kind === "n") return "no group";
     var svcRule = ruleGlob(F.serviceFrom || "group:svc_*", "group:svc_*");
     var isSvc = function (nm) { return svcRule.kind === "group" && svcRule.re ? svcRule.re.test(String(nm || "").trim()) : /^svc_/i.test(String(nm || "").trim()); };
+    var raw = g.name;
     if (F.group_by === "groups" && !isSvc(g.name)) {
       var alt = (n.also || []).map(function (i) { return F.groups[i]; }).find(function (ag) { return ag && ag.name && isSvc(ag.name); });
-      if (alt) return alt.name;
+      if (alt) raw = alt.name;
     }
-    return g.name;
+    return serviceDisplay(raw, svcRule).label || raw;
   }
   function hm(ms) { return A.hm(ms); }
   function phrase(n) {
@@ -626,7 +629,7 @@
     });
     return shareBtn;
   }
-  function makeTileGrid(nodes) {
+  function makeTileGrid(nodes, g) {
     var grid = h("div", "fl-tgrid");
     var ordered = (nodes || []).slice().sort(nodeOrder);
     ordered.forEach(function (n) {
@@ -635,10 +638,18 @@
       var sym = st === "down" || st === "lastdown" ? "\u2715 " : st === "warn" || st === "lastwarn" ? "! " : st === "unk" ? "? " : st === "off" ? "\u2013 " : "";
       var siteCode = n.sites && n.sites.length ? n.sites[0] : "";
       var isVm = (n._isVm === true) || (n._isVm === undefined && !!n.vm && !n.vmExcluded && !n._isInfra);
-      var tipTxt = n.name + (siteCode ? " (" + siteCode + ")" : "") + (n.ip ? " \u00b7 " + n.ip : "") + (isVm ? " \u00b7 VM" : "") + " \u00b7 " + phrase(n);
+      var swGrp = (g && g.swGroupByKey && g.swGroupByKey[n.key]) || "";
+      var tipTxt = n.name + (siteCode ? " (" + siteCode + ")" : "") + (n.ip ? " \u00b7 " + n.ip : "") + (isVm ? " \u00b7 VM" : "") + (swGrp ? " \u00b7 from SolarWinds group: " + swGrp : "") + " \u00b7 " + phrase(n);
       var kids = [h("span", "fl-nt-dot", null), h("span", "fl-nt-nm", [(sym ? sym : "") + n.name])];
       if (siteCode) kids.push(h("span", "fl-nt-site", [siteCode]));
       if (isVm) kids.push(h("span", "fl-nt-kind is-vm", ["VM"]));
+      if (swGrp) {
+        kids.push(h("span", "fl-nt-src is-sw", ["from SolarWinds group"], {
+          "data-sw-group-tag": "1",
+          "data-raw-group": swGrp,
+          title: "from SolarWinds group: " + swGrp
+        }));
+      }
       var tb = h("button", cls, kids, {
         type: "button",
         "data-k": n.key,
@@ -743,14 +754,18 @@
   function serviceDisplay(name, svcRule, gObj) {
     if (gObj && gObj.label) {
       var sk = gObj.source_kind || "";
-      var codeTxt = sk === "sw_group" ? (gObj.raw_name || gObj.name) : (sk === "name" ? ("prefix: " + (gObj.raw_name || "")) : sk === "unassigned" ? "Unassigned" : "");
+      var codeTxt = sk === "name" ? ("prefix: " + (gObj.raw_name || "")) : sk === "unassigned" ? "Unassigned" : "";
       return {label: gObj.label, code: codeTxt};
     }
     var s = String(name || "").trim();
     if (isGuidGroup(s)) return {label: shortGroupName(s), code: ""};
     if (svcRule && svcRule.kind === "group" && svcRule.re && svcRule.re.test(s)) {
       var trimmed = stripRulePrefix(s, svcRule).replace(/_/g, " ");
-      return {label: trimmed || s, code: s !== trimmed ? s : ""};
+      return {label: trimmed || s, code: ""};
+    }
+    if (/^svc_/i.test(s)) {
+      var clean = s.replace(/^svc_/i, "").replace(/_/g, " ").trim();
+      return {label: clean || s, code: ""};
     }
     return {label: s, code: ""};
   }
@@ -797,7 +812,7 @@
       siteRow.className = "fl-site-tags-row fl-fold-sites";
       wrap.appendChild(siteRow);
     }
-    if (exp) wrap.appendChild(h("div", "fl-fold-body", [makeTileGrid(filterBySite(g, members))]));
+    if (exp) wrap.appendChild(h("div", "fl-fold-body", [makeTileGrid(filterBySite(g, members), g)]));
     return wrap;
   }
   // the full-width board: grouped by svc_* service sections with clickable site tags, 0-down groups folded, outages never hidden
@@ -876,9 +891,15 @@
     F.resolvedServices.forEach(function (svc, idx) {
       if (svc.id === "unknown" && !(svc.nodes && svc.nodes.length)) return;
       var members = [];
+      var swGroupByKey = Object.create(null);
       (svc.nodes || []).forEach(function (sn) {
         var real = F.by[sn.nid];
-        if (real) members.push(real);
+        if (real) {
+          members.push(real);
+          if (sn.source_kind === "sw_group") {
+            swGroupByKey[real.key] = sn.raw_group || svc.raw_name || "SolarWinds group";
+          }
+        }
       });
       if (!members.length) return;
       var items = members.map(function (n) {
@@ -890,7 +911,7 @@
       var state = ev.status === "empty" || ev.status === "unmgd" ? "off" : ev.status;
       var vu = ev.valid_until != null ? ev.valid_until : F.coverageUntil;
       var label = svc.name || "";
-      var keyName = (svc.source_kind === "sw_group" && svc.raw_name) ? svc.raw_name : (svc.id || svc.name);
+      var keyName = svc.id || svc.name;
       out.push({
         i: idx,
         id: svc.id,
@@ -898,6 +919,7 @@
         label: label,
         raw_name: svc.raw_name || "",
         source_kind: svc.source_kind || "",
+        swGroupByKey: swGroupByKey,
         kind: "s",
         verdict: {
           state: state,
@@ -1110,7 +1132,7 @@
           renderSiteTagsRow(g, false),
           h("div", "fl-dcard-acts", [inspBtn, spotBtn, makeGroupShareBtn(g, members)])
         ].filter(Boolean));
-        var lane = h("div", "fl-swim-lane", [makeTileGrid(filterBySite(g, members))]);
+        var lane = h("div", "fl-swim-lane", [makeTileGrid(filterBySite(g, members), g)]);
         var card = h("article", "fl-dcard fl-swim " + cardSt + (SPOT.g === g.i ? " on" : ""), [rail, lane]);
         dgrid.appendChild(card);
       });
@@ -1362,7 +1384,8 @@
     var idx = order.map(function (g) { return g.i; }).indexOf(SPOT.g);
     if (idx < 0) { idx = 0; SPOT.g = order[0].i; }
     var g = order[idx];
-    P.sph.textContent = "Spotlight · " + g.name;
+    var spDisp = serviceDisplay(g.name, ruleGlob(F.serviceFrom || "group:svc_*", "group:svc_*"), g);
+    P.sph.textContent = "Spotlight · " + (g.label || spDisp.label || g.name);
     spotCue(idx, order.length);
     clear(P.chips);
     var ns = (g.members || g.nodes).slice().sort(function (a, b) { return RANK[shown(a)] - RANK[shown(b)] || (a.name < b.name ? -1 : 1); });

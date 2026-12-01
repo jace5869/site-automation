@@ -13,7 +13,7 @@
   var WALL_URL = ROOT.getAttribute("data-wall") || "/portal/wall";
 
   var S = {
-    data: null, etag: "", failMsg: "", loading: false, receivedAt: 0, lastSig: "",
+    data: null, etag: "", failMsg: "", loading: false, sentAt: 0, lastSig: "",
     view: "wall", filter: "all", query: "", region: "all",
     cluster: false, wan: true, dimOk: false, board: false,
     tour: false, tourIdx: 0, tourTick: 0,
@@ -123,11 +123,19 @@
 
   function wallFresh() { return (typeof window !== "undefined" && window.SAWallFresh) || null; }
   function mapNowMs(doc) {
-    if (doc && doc.now != null) {
-      var elapsed = S.receivedAt ? Math.max(0, Date.now() - S.receivedAt) : 0;
-      return Number(doc.now) * 1000 + elapsed;
+    var wf = wallFresh();
+    if (wf && typeof wf.responseNowMs === "function") {
+      return wf.responseNowMs(doc, Date.now(), S.sentAt);
     }
-    return Date.now();
+    var now = Date.now();
+    if (doc && doc.now != null) {
+      var docMs = Number(doc.now) * 1000;
+      if (isFinite(docMs)) {
+        var fromSent = S.sentAt ? Math.max(0, now - S.sentAt) : 0;
+        return Math.max(now, docMs + fromSent);
+      }
+    }
+    return now;
   }
   function evalMap(doc) {
     var wf = wallFresh();
@@ -179,6 +187,7 @@
   function fetchMap(force) {
     if (S.loading) return;
     S.loading = true;
+    var sentAt = Date.now();
     var url = SRC + (force ? "?poll=now" : "");
     var hd = {Accept: "application/json"};
     if (S.etag && !force) hd["If-None-Match"] = S.etag;
@@ -192,7 +201,7 @@
       S.failMsg = "";
       if (doc) {
         S.data = doc;
-        S.receivedAt = Date.now();
+        S.sentAt = sentAt;
         S.pollLeft = Math.max(15, Number(doc.poll) || 60);
         if (!S.fitted) { S.fitted = true; fitAllPlaced(); }
       }
@@ -330,7 +339,7 @@
     return g;
   }
 
-  function buildMapCanvas(sites, links) {
+  function buildMapCanvas(sites, links, allEvaluatedSites) {
     var wrap = h("div", "sm-mapwrap" + (DRAG.on ? " drag" : ""));
     var svg = sv("svg", {class: "sm-svg", viewBox: "0 0 " + MAP_W + " " + MAP_H, role: "img", "aria-label": "Site map"});
 
@@ -509,29 +518,44 @@
       fill: "none", stroke: "var(--accent)", "stroke-width": 1.3}));
     wrap.appendChild(h("div", "sm-mini", [msvg]));
 
-    // Cluster popover
+    // Cluster popover (always resolve against freshly evaluated sites; drop disappeared sites)
     if (S.clusterPop) {
-      var pop = h("div", "sm-pop on");
-      pop.style.left = S.clusterPop.x + "px";
-      pop.style.top = S.clusterPop.y + "px";
-      var zBtn = h("button", "sm-btn", ["Zoom in"], {type: "button"});
-      zBtn.addEventListener("click", function () {
-        var its = S.clusterPop.items;
-        var lats = its.map(function (x) { return x.lat; }), lons = its.map(function (x) { return x.lon; });
-        fitBounds(Math.min.apply(null, lats), Math.min.apply(null, lons), Math.max.apply(null, lats), Math.max.apply(null, lons));
-        S.zoom = Math.min(20, Math.max(S.zoom, 4));
-        S.clusterPop = null; render();
+      var evalById = Object.create(null);
+      (allEvaluatedSites || sites || []).forEach(function (es) {
+        if (es && es.id != null) evalById[String(es.id)] = es;
       });
-      pop.appendChild(h("div", "sm-pop-h", [h("span", "", [S.clusterPop.items.length + " clustered sites"]), zBtn]));
-      S.clusterPop.items.forEach(function (st) {
-        var it = h("button", "sm-pop-item", [
-          h("span", "", [st.name]),
-          h("span", "sm-badge " + st.status, [statusWord(st.status)])
-        ], {type: "button"});
-        it.addEventListener("click", function () { S.selected = st.id; S.drawer = {kind: "site", item: st}; S.clusterPop = null; render(); });
-        pop.appendChild(it);
+      var popItems = [];
+      (S.clusterPop.items || []).forEach(function (oldSt) {
+        if (!oldSt || oldSt.id == null) return;
+        var cur = evalById[String(oldSt.id)];
+        if (cur) popItems.push(cur);
       });
-      wrap.appendChild(pop);
+      if (!popItems.length) {
+        S.clusterPop = null;
+      } else {
+        S.clusterPop.items = popItems;
+        var pop = h("div", "sm-pop on");
+        pop.style.left = S.clusterPop.x + "px";
+        pop.style.top = S.clusterPop.y + "px";
+        var zBtn = h("button", "sm-btn", ["Zoom in"], {type: "button"});
+        zBtn.addEventListener("click", function () {
+          var its = popItems;
+          var lats = its.map(function (x) { return x.lat; }), lons = its.map(function (x) { return x.lon; });
+          fitBounds(Math.min.apply(null, lats), Math.min.apply(null, lons), Math.max.apply(null, lats), Math.max.apply(null, lons));
+          S.zoom = Math.min(20, Math.max(S.zoom, 4));
+          S.clusterPop = null; render();
+        });
+        pop.appendChild(h("div", "sm-pop-h", [h("span", "", [popItems.length + " clustered sites"]), zBtn]));
+        popItems.forEach(function (st) {
+          var it = h("button", "sm-pop-item", [
+            h("span", "", [st.name]),
+            h("span", "sm-badge " + st.status, [statusWord(st.status)])
+          ], {type: "button"});
+          it.addEventListener("click", function () { S.selected = st.id; S.drawer = {kind: "site", item: st}; S.clusterPop = null; render(); });
+          pop.appendChild(it);
+        });
+        wrap.appendChild(pop);
+      }
     }
     return wrap;
   }
@@ -601,12 +625,22 @@
     back.classList.add("on");
     var k = S.drawer.kind, it = S.drawer.item, doc = S.data || {};
     var curEv = ev || (S.data ? evalMap(S.data) : null);
+    var found = false;
     if (curEv && it && it.id != null) {
-      var pool = k === "site" ? curEv.sites : curEv.links;
+      var pool = k === "site"
+        ? (curEv.sites || []).concat(curEv.allSites || [])
+        : (curEv.links || []);
       for (var pi = 0; pi < pool.length; pi++) {
-        if (pool[pi] && pool[pi].id === it.id) { it = pool[pi]; break; }
+        if (pool[pi] && pool[pi].id === it.id) { it = pool[pi]; found = true; break; }
       }
     }
+    if (!found) {
+      if (k === "site" && it && S.selected === it.id) S.selected = null;
+      S.drawer = null;
+      back.classList.remove("on");
+      return;
+    }
+    S.drawer.item = it;
     var drw = h("div", "sm-drw");
     var xBtn = h("button", "sm-drw-x", ["×"], {type: "button", "aria-label": "Close drawer"});
     xBtn.addEventListener("click", function () { S.drawer = null; renderDrawer(); });
@@ -838,7 +872,7 @@
       stage.appendChild(buildFallbackTable(sites));
     } else {
       var mapLinks = ev.links || [];
-      var mapBox = buildMapCanvas(sites, mapLinks);
+      var mapBox = buildMapCanvas(sites, mapLinks, (ev.sites || []).concat(ev.allSites || []));
       if (S.view === "wall") {
         var placedCnt = sites.filter(function (s) { return s.placed && s.lat !== null && s.lon !== null; }).length;
         var allPool = orderSiteObjects(ev.allSites && ev.allSites.length ? ev.allSites : ev.sites, doc.site_order);
