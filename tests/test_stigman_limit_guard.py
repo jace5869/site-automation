@@ -79,6 +79,10 @@ def is_sa_limit_guard(play):
 
 def is_stand_in_delegate(play):
     hosts = str(play.get("hosts", ""))
+    # 1.148.2 stand-in on a local connection (stigman_update.yml): nothing runs on the stand-in host itself
+    if "ansible_limit" in hosts and "inventory_hostnames" in hosts and play.get("connection") == "local" \
+            and (play.get("vars") or {}).get("ansible_connection") == "local":
+        return True
     if "ansible_limit" not in hosts or play.get("run_once") is not True:
         return False
     for t in play.get("tasks") or []:
@@ -107,29 +111,15 @@ class PlaybookLimitGuard(unittest.TestCase):
     def tearDownClass(cls):
         cls.tmp.cleanup()
 
-    def test_stigman_update_limit_fails_with_sa_limit_01(self):
-        """Running stigman_update.yml with --limit somehost (check mode, fake vars) fails with SA-LIMIT-01, never 'no hosts matched'."""
-        fake_vars = json.dumps({
-            "stigman_update_api": "https://stigman.example.mil/api",
-            "stigman_update_plan": [{"collectionId": "1", "assetId": "2", "ruleId": "SV-1", "result": "pass"}],
-            "portal_requested_by": "tester",
-            "finding_id": "stig:somehost:SV-1",
-        })
-        res = run_ap(
-            "playbooks/stigman_update.yml",
-            self.inv,
-            "--check",
-            "--limit",
-            "somehost",
-            "-e",
-            fake_vars,
-        )
+    def test_stigman_update_limit_uses_stand_in(self):
+        """A Limit without localhost (the portal's recheck host) still runs both plays on a stand-in host, never 'no hosts matched'."""
+        res = run_ap("playbooks/stigman_update.yml", self.inv, "--list-hosts", "--limit", "somehost")
         out = res.stdout + res.stderr
-        self.assertNotEqual(res.returncode, 0, out)
-        self.assertIn("SA-LIMIT-01", out)
-        self.assertIn(SA_LIMIT_MSG, out)
-        self.assertNotIn("no hosts matched", out)
-        self.assertNotIn("UNREACHABLE", out)
+        self.assertEqual(res.returncode, 0, out)
+        self.assertIn("STIG Manager - update", out)
+        self.assertIn("Site portal - written to STIG Manager", out)
+        self.assertNotIn("hosts (0)", out)
+        self.assertNotIn("SA-LIMIT-01", out)
 
     def test_stigman_update_without_limit_matches_both_plays(self):
         """Without a Limit (or with localhost included), both STIG Manager - update and Site portal plays target localhost."""
@@ -242,12 +232,12 @@ class CatalogCoverage(unittest.TestCase):
             with open(path, encoding="utf-8") as fh:
                 self.assertIn("Limit-proof", fh.read(), "%s must justify its Limit-proof approach in a comment" % pb)
 
-        # stigman_update.yml: guard precedes both STIG Manager - update and Site portal - written to STIG Manager
+        # stigman_update.yml: stand-in hosts pattern, NO guard (the portal workflow passes a Limit)
         su_plays = plays_of(os.path.join(REPO, "playbooks", "stigman_update.yml"))
-        self.assertEqual(len(su_plays), 3)
-        self.assertTrue(is_sa_limit_guard(su_plays[0]))
-        self.assertEqual(su_plays[1]["name"], "STIG Manager - update")
-        self.assertEqual(su_plays[2]["name"], "Site portal - written to STIG Manager")
+        self.assertEqual(len(su_plays), 2)
+        self.assertFalse(any(is_sa_limit_guard(p) for p in su_plays))
+        self.assertEqual(su_plays[0]["name"], "STIG Manager - update")
+        self.assertEqual(su_plays[1]["name"], "Site portal - written to STIG Manager")
 
 
 class AapTemplatesLimitCleanup(unittest.TestCase):
