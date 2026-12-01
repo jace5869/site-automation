@@ -25,6 +25,7 @@
     _vcr_dir: "{{ vmware_cert_request_dir | default('', true) | string | trim }}"
     _vcr_sn_err: ""
     _vcr_dir_err: ""
+    _vcr_email_errors: []
     _vcr_maint_records: []
     _vcr_maint_by_host: {}
     _vcr_maint_failed: []
@@ -116,24 +117,31 @@
     auth: "{{ vmware_cert_dir_auth }}"
     encrypt: "{{ vmware_cert_dir_encrypt | bool }}"
     port: "{{ vmware_cert_dir_port | int }}"
-    items: >-
-      {%- set out = [] -%}
-      {%- for h in _vcr_for -%}{%- set _ = out.append({'host': h}) -%}{%- endfor -%}
-      {{ out }}
   when: _vcr_dir | length > 0
 
 - name: VMware certs | request | read current certificates of target hosts
   ansible.builtin.include_tasks: cert_read.yml
   vars:
     _vcert_only_in: "{{ _vcr_for }}"
+    _vcert_exact_in: true
     _vcert_warn_in: "{{ 36500 if _vcr_force else (vmware_cert_warn_days | int) }}"
     _vcert_force_in: "{{ _vcr_force }}"
     vmware_cert_vmca_csr: true
 
-- name: VMware certs | request | check for pending requests in ServiceNow
+- name: VMware certs | request | preflight each resolved host folder
+  site_vmware_cert_dir:
+    action: check_access
+    dest: "{{ _vcr_dir }}"
+    auth: "{{ vmware_cert_dir_auth }}"
+    encrypt: "{{ vmware_cert_dir_encrypt | bool }}"
+    port: "{{ vmware_cert_dir_port | int }}"
+    items: "{{ _vcert.due | selectattr('renew', 'equalto', 'csr') | list }}"
+  when: _vcr_dir | length > 0
+
+- name: VMware certs | request | check for legacy incident requests in ServiceNow
   ansible.builtin.include_role:
     name: servicenow
-    tasks_from: cert_on_order.yml
+    tasks_from: cert_on_ticket.yml
   vars:
     _csr_check_in: >-
       {%- set out = [] -%}
@@ -142,237 +150,204 @@
                                 'prefix': c.name ~ ('-machine-ssl' if c.kind == 'vcenter' else '') ~ '-', 'csr': c.renew == 'csr'}) -%}
       {%- endfor -%}
       {{ out }}
-  when: _vcr_sn_on and _vcert_sn and (_vcert.due | length > 0)
+  when: _vcert_sn and (_vcert.due | length > 0)
 
-- name: VMware certs | request | check for pending CSRs in directory
-  site_vmware_cert_dir:
-    action: check_pending
-    dest: "{{ _vcr_dir }}"
-    auth: "{{ vmware_cert_dir_auth }}"
-    encrypt: "{{ vmware_cert_dir_encrypt | bool }}"
-    port: "{{ vmware_cert_dir_port | int }}"
-    items: >-
+- name: VMware certs | request | retain legacy incident CSR references
+  ansible.builtin.set_fact:
+    _vcr_incident_pending: "{{ cert_csr_on_ticket | default({}) }}"
+
+- name: VMware certs | request | check for legacy catalog requests in ServiceNow
+  ansible.builtin.include_role:
+    name: servicenow
+    tasks_from: cert_on_order.yml
+  vars:
+    _coo_read_csr: true
+    _csr_check_in: >-
       {%- set out = [] -%}
-      {%- for c in _vcert.due if c.renew == 'csr' -%}
-      {%-   set _ = out.append({'host': c.name, 'id': c.id, 'old_expires': c.expires | default(''), 'old_sha256': c.sha256 | default('')}) -%}
+      {%- for c in _vcert.due -%}
+      {%-   set _ = out.append({'id': c.id, 'host': c.name, 'check': 'vmware_certs', 'expires': c.not_after | default(''),
+                                'prefix': c.name ~ ('-machine-ssl' if c.kind == 'vcenter' else '') ~ '-', 'csr': c.renew == 'csr'}) -%}
       {%- endfor -%}
       {{ out }}
-  register: _vcr_dir_pending
-  check_mode: false
-  when: (_vcr_dir | length > 0) and (_vcert.due | length > 0)
+  when: _vcert_sn and (_vcert.due | length > 0)
 
-- name: VMware certs | request | determine certificates needing a new CSR
+- name: VMware certs | request | combine both ServiceNow pending checks
   ansible.builtin.set_fact:
-    _vcert_todo: >-
-      {%- set sn_keys = (cert_csr_on_ticket | default({})).keys() | list -%}
-      {%- set dir_keys = ((_vcr_dir_pending.pending_by_id | default({})).keys() | list) if _vcr_dir_pending is defined and not _vcr_dir_pending is skipped else [] -%}
-      {%- set out = [] -%}
-      {%- for c in _vcert.due if c.renew == 'csr' -%}
-      {%-   if _vcr_replace_pending or (c.id not in sn_keys and c.id not in dir_keys) -%}
-      {%-     set _ = out.append({'vcenter': c.vcenter, 'kind': c.kind, 'name': c.name, 'id': c.id,
-                                  'expires': c.expires | default(''), 'sha256': c.sha256 | default('')}) -%}
-      {%-   endif -%}
-      {%- endfor -%}
-      {{ out }}
+    cert_csr_on_ticket: "{{ _vcr_incident_pending | combine(cert_csr_on_ticket | default({})) }}"
 
-- name: "VMware certs | request | enter maintenance mode on ESXi hosts{{ ' - DRY RUN' if ansible_check_mode else '' }}"
-  site_vmware_certs:
-    action: maintenance_enter
-    vcenters: []
-    items: "{{ _vcert_todo | selectattr('kind', 'equalto', 'esxi') | list }}"
-    vsan_mode: "{{ vmware_cert_maintenance_vsan_mode }}"
-    maintenance_timeout: "{{ vmware_cert_maintenance_timeout | int }}"
-    validate_certs: "{{ vmware_validate_certs | bool }}"
-  register: _vcr_maint_enter
-  when: _vcr_maint_on and (vmware_cert_make_csr | bool) and (_vcert_todo | selectattr('kind', 'equalto', 'esxi') | list | length > 0)
-
-- name: VMware certs | request | record maintenance outcomes and filter ready targets
-  ansible.builtin.set_fact:
-    _vcr_maint_records: "{{ _vcr_maint_enter.maintenance | default([]) if _vcr_maint_enter is defined and not _vcr_maint_enter is skipped else [] }}"
-    _vcr_maint_by_host: >-
-      {%- set out = {} -%}
-      {%- for m in (_vcr_maint_enter.maintenance | default([]) if _vcr_maint_enter is defined and not _vcr_maint_enter is skipped else []) -%}
-      {%-   set _ = out.update({m.name: m}) -%}
-      {%- endfor -%}
-      {{ out | to_json | from_json }}
-    _vcr_maint_failed: >-
-      {{ (_vcr_maint_enter.maintenance | default([]) if _vcr_maint_enter is defined and not _vcr_maint_enter is skipped else [])
-         | selectattr('status', 'equalto', 'failed') | list }}
-    _vcert_todo_ready: >-
-      {%- set bad = ((_vcr_maint_enter.maintenance | default([]) if _vcr_maint_enter is defined and not _vcr_maint_enter is skipped else [])
-                     | selectattr('status', 'equalto', 'failed') | map(attribute='name') | list) -%}
-      {{ _vcert_todo | rejectattr('name', 'in', bad) | list if (vmware_cert_make_csr | bool) else [] }}
-
-- name: "VMware certs | request | make the CSRs on the host/vCenter{{ ' - DRY RUN, none is made' if ansible_check_mode else '' }}"
-  site_vmware_certs:
-    action: csr
-    vcenters: []
-    items: "{{ _vcert_todo_ready }}"
-    fields: "{{ vmware_cert_csr_fields | default({}, true) }}"
-    validate_certs: "{{ vmware_validate_certs | bool }}"
-  register: _vcert_made
-  when: _vcert_todo_ready | length > 0
-
-- name: VMware certs | request | build CSR result summary
-  ansible.builtin.set_fact:
-    _vcert_result: >-
-      {{ _vcert.due | vmware_cert_csr_result(_vcert_made.made | default([]), {
-           'on_ticket': cert_csr_on_ticket | default({}),
-           'dir_pending': _vcr_dir_pending.pending_by_id | default({}) if _vcr_dir_pending is defined and not _vcr_dir_pending is skipped else {},
-           'replace_pending': _vcr_replace_pending,
-           'has_output': (_vcr_dir | length > 0) or (_vcr_email_to | length > 0),
-           'maintenance': _vcr_maint_by_host,
-           'make_csr': vmware_cert_make_csr | bool,
-           'connected': _vcert_sn,
-           'without_servicenow': vmware_cert_csr_without_servicenow | bool,
-           'check_mode': ansible_check_mode,
-           'ext': cert_renew_attach_ext | default('csr', true),
-           'content_type': cert_renew_attach_type | default('text/plain', true),
-           'retry_txt': cert_renew_attach_retry_txt | default(true) | bool}) }}
-
-- name: VMware certs | request | output 1 - order in ServiceNow catalog
-  when: _vcr_sn_on and (_vcert.due | length > 0)
+- name: VMware certs | request | reserve pending requests and deliver CSRs
   block:
-    - name: VMware certs | request | order each CSR from the PKI catalog item
-      ansible.builtin.include_role:
-        name: servicenow
-        tasks_from: cert_csr.yml
+    - name: VMware certs | request | acquire shared pending records
+      ansible.builtin.include_tasks: cert_pending.yml
       vars:
-        _csr_results_in: "{{ [_vcert_result] }}"
-        cert_renew_servicenow: catalog
+        _vcp_due: "{{ _vcert.due | selectattr('renew', 'equalto', 'csr') | list if vmware_cert_make_csr | bool else [] }}"
+        _vcp_replace: "{{ _vcr_replace_pending }}"
 
-    - name: VMware certs | request | record ServiceNow RITMs
+    - name: VMware certs | request | determine certificates needing a new CSR
       ansible.builtin.set_fact:
-        _vcr_ritms: >-
+        _vcert_todo: "{{ _vcp_reserved.rows | default([]) | selectattr('generate', 'defined') | selectattr('generate') | list }}"
+
+    - name: "VMware certs | request | enter maintenance mode on ESXi hosts{{ ' - DRY RUN' if ansible_check_mode else '' }}"
+      site_vmware_certs:
+        action: maintenance_enter
+        vcenters: []
+        items: "{{ _vcert_todo | selectattr('kind', 'equalto', 'esxi') | list }}"
+        vsan_mode: "{{ vmware_cert_maintenance_vsan_mode }}"
+        maintenance_timeout: "{{ vmware_cert_maintenance_timeout | int }}"
+        validate_certs: "{{ vmware_validate_certs | bool }}"
+      register: _vcr_maint_enter
+      when: _vcr_maint_on and (vmware_cert_make_csr | bool) and (_vcert_todo | selectattr('kind', 'equalto', 'esxi') | list | length > 0)
+
+    - name: VMware certs | request | record maintenance outcomes and filter ready targets
+      ansible.builtin.set_fact:
+        _vcr_maint_records: "{{ _vcr_maint_enter.maintenance | default([]) if _vcr_maint_enter is defined and not _vcr_maint_enter is skipped else [] }}"
+        _vcr_maint_by_host: >-
           {%- set out = {} -%}
-          {%- for d in _co_done | default([]) if d.number is defined and d.number -%}
-          {%-   set _ = out.update({d.host: d.number}) -%}
-          {%- endfor -%}
-          {%- for cid, num in (cert_csr_tickets | default({})).items() -%}
-          {%-   for c in _vcert.due if c.id == cid and c.name not in out -%}
-          {%-     set _ = out.update({c.name: num}) -%}
-          {%-   endfor -%}
+          {%- for m in (_vcr_maint_enter.maintenance | default([]) if _vcr_maint_enter is defined and not _vcr_maint_enter is skipped else []) -%}
+          {%-   set _ = out.update({m.name: m}) -%}
           {%- endfor -%}
           {{ out | to_json | from_json }}
-        _vcr_outputs_log: >-
-          {{ _vcr_outputs_log + [{'output': 'ServiceNow catalog', 'target': _vcr_ritms.values() | list | join(', ') or '-',
-                                  'status': 'would order' if ansible_check_mode else 'ok', 'detail': 'catalog order processed'}] }}
-  rescue:
-    - name: VMware certs | request | record ServiceNow output failure (directory/email outputs still save the CSR)
+        _vcr_maint_failed: >-
+          {{ (_vcr_maint_enter.maintenance | default([]) if _vcr_maint_enter is defined and not _vcr_maint_enter is skipped else [])
+             | selectattr('status', 'equalto', 'failed') | list }}
+        _vcert_todo_ready: >-
+          {%- set bad = ((_vcr_maint_enter.maintenance | default([]) if _vcr_maint_enter is defined and not _vcr_maint_enter is skipped else [])
+                         | selectattr('status', 'equalto', 'failed') | map(attribute='name') | list) -%}
+          {{ _vcert_todo | rejectattr('name', 'in', bad) | list if (vmware_cert_make_csr | bool) else [] }}
+
+    - name: VMware certs | request | generate and persist new CSRs
+      ansible.builtin.include_tasks: cert_pending_csr.yml
+
+    - name: VMware certs | request | build CSR result summary
       ansible.builtin.set_fact:
-        _vcr_sn_err: "{{ ansible_failed_result.msg | default('ServiceNow catalog order failed') }}"
-        _vcr_outputs_log: "{{ _vcr_outputs_log + [{'output': 'ServiceNow catalog', 'target': '-', 'status': 'failed', 'detail': ansible_failed_result.msg | default('failed')}] }}"
+        _vcert_result: >-
+          {{ _vcert.due | vmware_cert_csr_result(_vcert_made.made | default([]), {
+               'on_ticket': cert_csr_on_ticket | default({}),
+               'reserved_pending': _vcp_reserved.rows | default([]) | vmware_cert_pending_by_id,
+               'replace_pending': _vcr_replace_pending,
+               'has_output': (_vcr_dir | length > 0) or (_vcr_email_to | length > 0),
+               'maintenance': _vcr_maint_by_host,
+               'make_csr': vmware_cert_make_csr | bool,
+               'connected': _vcert_sn,
+               'without_servicenow': vmware_cert_csr_without_servicenow | bool,
+               'check_mode': ansible_check_mode,
+               'ext': cert_renew_attach_ext | default('csr', true),
+               'content_type': cert_renew_attach_type | default('text/plain', true),
+               'retry_txt': cert_renew_attach_retry_txt | default(true) | bool}) }}
 
-- name: VMware certs | request | output 2 - write CSR and request.json to directory
-  when: _vcr_dir | length > 0
-  block:
-    - name: "VMware certs | request | write <host>/<host>.csr and request.json{{ ' - DRY RUN' if ansible_check_mode else '' }}"
-      site_vmware_cert_dir:
-        action: write
-        dest: "{{ _vcr_dir }}"
-        auth: "{{ vmware_cert_dir_auth }}"
-        encrypt: "{{ vmware_cert_dir_encrypt | bool }}"
-        port: "{{ vmware_cert_dir_port | int }}"
-        items: >-
-          {%- set out = [] -%}
-          {%- for c in _vcert_result.certs if c.status in ['made', 'would make'] -%}
-          {%-   set _ = out.append({'host': c.host, 'vcenter': c.vcenter | default(''), 'kind': c.kind | default('esxi'),
-                                    'csr': c.csr | default(''), 'subject': c.csr_subject | default(c.subject | default('')),
-                                    'sans': c.sans | default([]), 'key': c.csr_key | default(''),
-                                    'old_expires': c.old_expires | default(''), 'old_sha256': c.old_sha256 | default(''),
-                                    'ritm': _vcr_ritms[c.host] | default(''), 'aap_job_id': awx_job_id | default('')}) -%}
-          {%- endfor -%}
-          {{ out }}
-      register: _vcr_dir_res
+    - name: VMware certs | request | output 1 - order in ServiceNow catalog
+      when: _vcr_sn_on and (_vcert.due | length > 0)
+      block:
+        - name: VMware certs | request | order each CSR from the PKI catalog item
+          ansible.builtin.include_role:
+            name: servicenow
+            tasks_from: cert_csr.yml
+          vars:
+            _csr_results_in: "{{ [_vcert_result] }}"
+            cert_renew_servicenow: catalog
 
-    - name: VMware certs | request | record directory write results
-      ansible.builtin.set_fact:
-        _vcr_dir_map: >-
-          {%- set out = {} -%}
-          {%- for w in _vcr_dir_res.written | default([]) -%}
-          {%-   set _ = out.update({w.host: w.dir}) -%}
-          {%- endfor -%}
-          {{ out | to_json | from_json }}
-        _vcr_outputs_log: >-
-          {{ _vcr_outputs_log + [{'output': 'Directory', 'target': _vcr_dir_res.dest | default(_vcr_dir),
-                                  'status': 'would write' if ansible_check_mode else 'written',
-                                  'detail': (_vcr_dir_res.written | default([]) | length | string) ~ ' host(s)'}] }}
-  rescue:
-    - name: VMware certs | request | record directory failure
-      ansible.builtin.set_fact:
-        _vcr_dir_err: "{{ ansible_failed_result.msg | default('Directory write failed') }}"
-        _vcr_outputs_log: "{{ _vcr_outputs_log + [{'output': 'Directory', 'target': _vcr_dir, 'status': 'failed', 'detail': ansible_failed_result.msg | default('failed')}] }}"
+        - name: VMware certs | request | record ServiceNow RITMs
+          ansible.builtin.set_fact:
+            _vcr_ritms: >-
+              {%- set out = {} -%}
+              {%- for d in _co_done | default([]) if d.number is defined and d.number -%}
+              {%-   set _ = out.update({d.host: d.number}) -%}
+              {%- endfor -%}
+              {%- for cid, num in (cert_csr_tickets | default({})).items() -%}
+              {%-   for c in _vcert.due if c.id == cid and c.name not in out -%}
+              {%-     set _ = out.update({c.name: num}) -%}
+              {%-   endfor -%}
+              {%- endfor -%}
+              {{ out | to_json | from_json }}
+            _vcr_outputs_log: >-
+              {{ _vcr_outputs_log + [{'output': 'ServiceNow catalog', 'target': _vcr_ritms.values() | list | join(', ') or '-',
+                                      'status': 'would order' if ansible_check_mode else 'ok', 'detail': 'catalog order processed'}] }}
+      rescue:
+        - name: VMware certs | request | record ServiceNow output failure (directory/email outputs still save the CSR)
+          ansible.builtin.set_fact:
+            _vcr_sn_err: "{{ ansible_failed_result.msg | default('ServiceNow catalog order failed') }}"
+            _vcr_outputs_log: "{{ _vcr_outputs_log + [{'output': 'ServiceNow catalog', 'target': '-', 'status': 'failed', 'detail': ansible_failed_result.msg | default('failed')}] }}"
 
-- name: VMware certs | request | output 3 - email CSR and summary via site_email
-  when: _vcr_email_to | length > 0 and (_vcert_result.certs | selectattr('status', 'in', ['made', 'would make']) | list | length > 0)
-  block:
-    - name: VMware certs | request | create temporary folder for email CSR attachments
-      ansible.builtin.tempfile:
-        state: directory
-        prefix: sa-vmcert-csr-
-      register: _vcr_tmp
-      check_mode: false
-      when: not ansible_check_mode
+    - name: VMware certs | request | output 2 - write CSR and request.json to directory
+      when: _vcr_dir | length > 0
+      vars:
+        _vcr_dir_certs: "{{ _vcert_result.certs | selectattr('status', 'in', ['made', 'would make']) | list }}"
+      block:
+        - name: "VMware certs | request | write <host>/<host>.csr and request.json{{ ' - DRY RUN' if ansible_check_mode else '' }}"
+          site_vmware_cert_dir:
+            action: write
+            replace: "{{ _vcr_replace_pending }}"
+            dest: "{{ _vcr_dir }}"
+            auth: "{{ vmware_cert_dir_auth }}"
+            encrypt: "{{ vmware_cert_dir_encrypt | bool }}"
+            port: "{{ vmware_cert_dir_port | int }}"
+            items: >-
+              {%- set out = [] -%}
+              {%- for c in _vcr_dir_certs -%}
+              {%-   set _ = out.append({'host': c.host, 'vcenter': c.vcenter | default(''), 'kind': c.kind | default('esxi'),
+                                        'csr': c.csr | default(''), 'subject': c.csr_subject | default(c.subject | default('')),
+                                        'sans': c.sans | default([]), 'key': c.csr_key | default(''),
+                                        'old_expires': c.old_expires | default(''), 'old_sha256': c.old_sha256 | default(''),
+                                        'public_key_sha256': c.old_public_key_sha256 | default(''),
+                                        'ritm': _vcr_ritms[c.host] | default(''), 'aap_job_id': awx_job_id | default('')}) -%}
+              {%- endfor -%}
+              {{ out }}
+          register: _vcr_dir_res
 
-    - name: VMware certs | request | stage .csr attachments
-      ansible.builtin.copy:
-        content: "{{ item.csr }}"
-        dest: "{{ _vcr_tmp.path }}/{{ item.host }}.csr"
-        mode: "0600"
-      loop: "{{ _vcert_result.certs | selectattr('status', 'equalto', 'made') | list }}"
+        - name: VMware certs | request | record directory write results
+          ansible.builtin.set_fact:
+            _vcr_dir_map: >-
+              {%- set out = {} -%}
+              {%- for w in _vcr_dir_res.written | default([]) -%}
+              {%-   set _ = out.update({w.host: w.dir}) -%}
+              {%- endfor -%}
+              {{ out | to_json | from_json }}
+            _vcr_outputs_log: >-
+              {{ _vcr_outputs_log + [{'output': 'Directory', 'target': _vcr_dir_res.dest | default(_vcr_dir),
+                                      'status': 'would write' if ansible_check_mode else 'checked',
+                                      'detail': (_vcr_dir_res.written | default([]) | length | string) ~ ' host(s)'}] }}
+      rescue:
+        - name: VMware certs | request | record directory failure
+          ansible.builtin.set_fact:
+            _vcr_dir_err: "{{ ansible_failed_result.msg | default('Directory write failed') }}"
+            _vcr_outputs_log: "{{ _vcr_outputs_log + [{'output': 'Directory', 'target': _vcr_dir, 'status': 'failed', 'detail': ansible_failed_result.msg | default('failed')}] }}"
+
+    - name: VMware certs | request | deliver each email recipient's remaining CSRs
+      ansible.builtin.include_tasks: cert_request_email.yml
+      loop: "{{ _vcert_result.certs | vmware_cert_email_deliveries(_vcr_email_to) }}"
       loop_control:
-        label: "{{ item.host }}.csr"
-      when: not ansible_check_mode
+        loop_var: _vcr_email_group
+        label: "{{ _vcr_email_group.recipients | join(', ') }}"
 
-    - name: VMware certs | request | send CSR email via site_email
-      ansible.builtin.include_role:
-        name: site_email
-      vars:
-        _report: >-
-          {{ _vcert_result | vmware_cert_csr_email_doc({
-               'check_mode': ansible_check_mode, 'force': _vcr_force,
-               'maintenance': _vcr_maint_records, 'ritms': _vcr_ritms, 'dir_map': _vcr_dir_map}) }}
-        _report_to_only: "{{ _vcr_email_to }}"
-        _report_web_skip: true
-        _report_email_skip: false
-        _report_attachments: >-
-          {%- set out = [] -%}
-          {%- if not ansible_check_mode and _vcr_tmp.path is defined -%}
-          {%-   for item in _vcert_result.certs | selectattr('status', 'equalto', 'made') -%}
-          {%-     set _ = out.append({'path': _vcr_tmp.path ~ '/' ~ item.host ~ '.csr', 'filename': item.host ~ '.csr'}) -%}
-          {%-   endfor -%}
-          {%- endif -%}
-          {{ out }}
-
-    - name: VMware certs | request | record email output status
-      ansible.builtin.set_fact:
-        _vcr_outputs_log: >-
-          {{ _vcr_outputs_log + [{'output': 'Email', 'target': _vcr_email_to | join(', '),
-                                  'status': 'would email' if ansible_check_mode else 'sent',
-                                  'detail': (_vcert_result.certs | selectattr('status', 'in', ['made', 'would make']) | list | length | string) ~ ' CSR(s)'}] }}
   always:
-    - name: VMware certs | request | clean up temporary CSR attachment folder
-      ansible.builtin.file:
-        path: "{{ _vcr_tmp.path }}"
-        state: absent
-      check_mode: false
-      when: _vcr_tmp is defined and _vcr_tmp.path is defined
+    - name: VMware certs | request | finish maintenance and release request locks
+      block:
+        - name: VMware certs | request | exit maintenance mode if requested (vmware_cert_request_exit_maintenance)
+          site_vmware_certs:
+            action: maintenance_exit
+            vcenters: []
+            items: "{{ _vcr_exit_items }}"
+            maintenance_timeout: "{{ vmware_cert_maintenance_timeout | int }}"
+            validate_certs: "{{ vmware_validate_certs | bool }}"
+          register: _vcr_maint_exit
+          vars:
+            _vcr_exit_items: >-
+              {{ _vcr_maint_enter.maintenance | default([])
+                 | selectattr('status', 'equalto', 'would enter' if ansible_check_mode else 'entered') | list }}
+          when: _vcr_maint_on and _vcr_exit_maint and _vcr_exit_items | length > 0
 
-- name: VMware certs | request | exit maintenance mode if requested (vmware_cert_request_exit_maintenance)
-  site_vmware_certs:
-    action: maintenance_exit
-    vcenters: []
-    items: "{{ _vcert_todo_ready | selectattr('kind', 'equalto', 'esxi') | list }}"
-    maintenance_timeout: "{{ vmware_cert_maintenance_timeout | int }}"
-    validate_certs: "{{ vmware_validate_certs | bool }}"
-  register: _vcr_maint_exit
-  when: _vcr_maint_on and _vcr_exit_maint and (_vcert_todo_ready | selectattr('kind', 'equalto', 'esxi') | list | length > 0)
+        - name: VMware certs | request | record maintenance exit outcomes
+          ansible.builtin.set_fact:
+            _vcr_maint_records: "{{ _vcr_maint_records + (_vcr_maint_exit.maintenance | default([])) }}"
+            _vcr_maint_exit_failed: "{{ (_vcr_maint_exit.maintenance | default([])) | selectattr('status', 'equalto', 'failed') | list }}"
+          when: _vcr_maint_exit is defined and not _vcr_maint_exit is skipped
 
-- name: VMware certs | request | record maintenance exit outcomes
-  ansible.builtin.set_fact:
-    _vcr_maint_records: "{{ _vcr_maint_records + (_vcr_maint_exit.maintenance | default([])) }}"
-    _vcr_maint_exit_failed: "{{ (_vcr_maint_exit.maintenance | default([])) | selectattr('status', 'equalto', 'failed') | list }}"
-  when: _vcr_maint_exit is defined and not _vcr_maint_exit is skipped
+      always:
+        - name: VMware certs | request | release pending request locks
+          ansible.builtin.include_tasks: cert_pending_update.yml
+          vars:
+            _vcp_action: release
+            _vcp_records: "{{ _vcp_reserved.rows | default([]) | selectattr('locked', 'defined') | selectattr('locked') | list }}"
 
 - name: VMware certs | request | the report
   ansible.builtin.include_tasks: cert_out.yml
@@ -415,10 +390,10 @@
     _csr_fail: "{{ (_vcert_made.made | default([])) | selectattr('error') | list if _vcert_made is defined and not _vcert_made is skipped else [] }}"
   when: _csr_fail | length > 0
 
-- name: VMware certs | request | fail if ServiceNow or directory output failed
+- name: VMware certs | request | fail if any delivery output failed
   ansible.builtin.fail:
-    msg: "{{ [_vcr_sn_err, _vcr_dir_err] | select | join(' || ') }}"
-  when: (_vcr_sn_err | length > 0) or (_vcr_dir_err | length > 0)
+    msg: "{{ ([_vcr_sn_err, _vcr_dir_err] + _vcr_email_errors) | select | join(' || ') }}"
+  when: _vcr_sn_err or _vcr_dir_err or _vcr_email_errors | length > 0
 
 - name: VMware certs | request | next
   ansible.builtin.debug:

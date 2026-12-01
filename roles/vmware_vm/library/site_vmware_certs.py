@@ -68,11 +68,11 @@ from ansible.module_utils.six.moves.urllib import error as urlerror
 from ansible.module_utils.six.moves.urllib import request as urlrequest
 
 try:
-    from ansible.module_utils.site_vmware_cert_verify import coded_error, csr_meta
+    from ansible.module_utils.site_vmware_cert_verify import coded_error, csr_meta, host_healthy_for_exit, maintenance_privilege, spki_sha256
 except ImportError:
     import sys
     sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "..", "plugins", "module_utils"))
-    from site_vmware_cert_verify import coded_error, csr_meta  # type: ignore
+    from site_vmware_cert_verify import coded_error, csr_meta, host_healthy_for_exit, maintenance_privilege, spki_sha256  # type: ignore
 
 try:
     from pyVmomi import vim, vmodl
@@ -195,7 +195,7 @@ def cert_record(der, now=None):
         sans = []
     subject, issuer = c.subject.rfc4514_string(), c.issuer.rfc4514_string()
     return {"subject": subject, "issuer": issuer, "sans": sans, "not_after": na.strftime("%Y-%m-%d %H:%M UTC"),
-            "expires": na.strftime("%Y-%m-%d"), "days": days_left(na, now), "self_signed": c.subject == c.issuer,
+            "expires": na.strftime("%Y-%m-%d"), "public_key_sha256": spki_sha256(c), "days": days_left(na, now), "self_signed": c.subject == c.issuer,
             "parts": [[PART.get(a.oid.dotted_string, a.oid.dotted_string), a.value] for a in c.subject], **cert_meta(c)}
 
 
@@ -387,7 +387,7 @@ def _pem_meta(pem):
         c = x509.load_pem_x509_certificate(bytes(pem))
     except Exception:                           # noqa: BLE001
         return {}
-    m = cert_meta(c)
+    m = dict(cert_meta(c), public_key_sha256=spki_sha256(c))
     try:
         ext = c.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
         m["sans"] = [str(n) for n in ext.get_values_for_type(x509.DNSName)] + [str(n) for n in ext.get_values_for_type(x509.IPAddress)]
@@ -420,7 +420,7 @@ def _read(content, name, esxi, timeout, certs, not_checked):
         try:
             state = str(h.runtime.connectionState)
             if state != "connected":
-                not_checked.append({"vcenter": name, "kind": "esxi", "name": h.name, "why": "not connected (%s)" % state})
+                not_checked.append({"vcenter": name, "kind": "esxi", "name": h.name, "why": "not connected (%s)" % state, "connection": state})
                 continue
             cm = h.configManager.certificateManager
             info = cm.certificateInfo if cm is not None else None
@@ -453,6 +453,8 @@ def _host(content, name):
         view.Destroy()
     if not found:
         raise RuntimeError("vCenter has no host %s (any more)" % name)
+    if len(found) != 1:
+        raise RuntimeError(coded_error("SA-VMCERT-20", "multiple hosts named %s in vCenter" % name))
     return found[0]
 
 
@@ -685,22 +687,6 @@ def enter_maintenance_one(h, vsan_mode="ensureObjectAccessibility", timeout=1800
     }
 
 
-def host_healthy_for_exit(h):
-    """True when host h is connected and healthy enough to exit maintenance mode."""
-    rt = getattr(h, "runtime", None)
-    conn = str(getattr(rt, "connectionState", "") or "")
-    if conn != "connected":
-        return False, "connectionState is %s" % (conn or "unknown")
-    pwr = str(getattr(rt, "powerState", "") or "")
-    if pwr in ("poweredOff", "standBy"):
-        return False, "powerState is %s" % pwr
-    if str(getattr(h, "overallStatus", "") or "") == "red":
-        return False, "overallStatus is red"
-    if bool(getattr(rt, "inQuarantineMode", False)):
-        return False, "host is in quarantine mode"
-    return True, ""
-
-
 def exit_maintenance_one(h, timeout=1800, check_mode=False, sleep=time.sleep, clock=time.time):
     """Exit maintenance mode on one ESXi host only when connected and healthy."""
     if not bool(getattr(getattr(h, "runtime", None), "inMaintenanceMode", False)):
@@ -708,7 +694,7 @@ def exit_maintenance_one(h, timeout=1800, check_mode=False, sleep=time.sleep, cl
             "name": h.name, "status": "not in maintenance", "changed": False, "code": "",
             "detail": "host is not in maintenance mode",
         }
-    ok, why = host_healthy_for_exit(h)
+    ok, why = host_healthy_for_exit(h, 0 if check_mode else timeout, sleep, clock)
     if not ok:
         return {
             "name": h.name, "status": "failed", "changed": False, "code": "SA-VMCERT-07",
@@ -758,6 +744,17 @@ def run_maintenance(module, action, items, vsan_mode, timeout, validate_certs, c
             for it in vc_items:
                 try:
                     h = _host(content, it.get("name", ""))
+                    entering = action == "maintenance_enter"
+                    if bool(h.runtime.inMaintenanceMode) != entering:
+                        try:
+                            granted = maintenance_privilege(content, h)
+                        except Exception:  # noqa: BLE001
+                            granted = False
+                        if not granted:
+                            code = "SA-VMCERT-22"
+                            out.append(dict(vcenter=vc_name, name=h.name, status="failed", changed=False, code=code,
+                                            detail=coded_error(code, "maintenance privilege could not be verified on %s" % h.name)))
+                            continue
                     if action == "maintenance_enter":
                         res = enter_maintenance_one(h, vsan_mode=vsan_mode, timeout=timeout, check_mode=module.check_mode)
                     else:

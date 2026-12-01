@@ -123,11 +123,13 @@
   ansible.builtin.include_tasks: cert_read.yml
   vars:
     _vcert_only_in: ["{{ _vci_target[0].name }}"]
+    _vcert_exact_in: true
+    _vcert_resume_in: true
   when: _vci_source == 'servicenow' and _vci_ritm | length > 0
 
 - name: VMware certs | install | the request's vCenter or host was read
   ansible.builtin.assert:
-    that: _vcert.certs | selectattr('name', 'equalto', _vci_target[0].name) | selectattr('kind', 'equalto', _vci_target[0].kind) | list | length > 0
+    that: _vcert.certs | selectattr('kind', 'equalto', _vci_target[0].kind) | list | length > 0
     fail_msg: >-
       {{ _vci_ritm }} is for {{ 'vCenter' if _vci_target[0].kind == 'vcenter' else 'the ESXi host' }} {{ _vci_target[0].name }}, whose
       certificate none of the job's vCenters gave: {{ (_vcert_read.not_checked | selectattr('name', 'equalto', _vci_target[0].name)
@@ -142,10 +144,10 @@
   vars:
     _ci_pending_in: >-
       {%- set out = [] -%}
-      {%- for c in _vcert.certs if not _vci_ritm or (c.name == _vci_target[0].name and c.kind == _vci_target[0].kind) -%}
+      {%- for c in _vcert.certs if not _vci_ritm or c.kind == _vci_target[0].kind -%}
       {%-   set _ = out.append({'key': c.vcenter ~ '|' ~ c.kind ~ '|' ~ c.name, 'host': c.name,
                                 'stem': c.name ~ ('-machine-ssl' if c.kind == 'vcenter' else '') ~ '-',
-                                'expires': c.not_after, 'csr': '', 'csr_from_request': true, 'names': c.sans | default([]),
+                                'expires': c.not_after | default(''), 'csr': '', 'csr_from_request': true, 'names': c.sans | default([]),
                                 'ritm': _vci_ritm}) -%}
       {%- endfor -%}
       {{ out }}
@@ -170,7 +172,9 @@
 - name: VMware certs | install | read target certificates from vCenter (directory source)
   ansible.builtin.include_tasks: cert_read.yml
   vars:
-    _vcert_only_in: "{{ _vci_for if _vci_for | length > 0 else omit }}"
+    _vcert_only_in: "{{ _vci_for }}"
+    _vcert_exact_in: true
+    _vcert_resume_in: true
   when: _vci_source == 'directory'
 
 - name: VMware certs | install | read and verify issued certificate(s) from directory
@@ -183,7 +187,7 @@
     exts: "{{ cert_install_attachment_exts | default(['cer', 'crt', 'pem', 'der', 'p7b', 'p7c', 'p7', 'cert', 'zip', 'txt']) }}"
     max_bytes: "{{ cert_install_max_bytes | default(1048576) | int }}"
     ca_bundle: "{{ _vci_ca_bundle }}"
-    trust_check: "{{ vmware_cert_install_trust_check | bool }}"
+    trust_check: false
     min_days: "{{ cert_install_min_days | default(30) | int }}"
     fewer_names: "{{ cert_install_fewer_names | default(false) | bool }}"
     verify_name: "{{ vmware_cert_install_verify_name | bool }}"
@@ -198,7 +202,7 @@
       {{ out }}
   register: _vci_dir_found
   check_mode: false
-  when: _vci_source == 'directory'
+  when: _vci_source == 'directory' and _vcert.certs | length > 0
 
 # ---- Unified Planning ----
 - name: VMware certs | install | what installing each issued certificate would do (vCenter is read, nothing changes)
@@ -228,14 +232,14 @@
       {%- for r in _vci_found_list if r.status == 'issued' and not r.problems -%}
       {%-   set c = by[r.key] -%}
       {%-   set d = r.csr_file | default('') | regex_search('-exp([0-9]{4})([0-9]{2})([0-9]{2})[.]', '\\1', '\\2', '\\3') -%}
-      {%-   set old_exp = (d | join('-')) if d else (r.old_expires | default('') or c.expires) -%}
+      {%-   set old_exp = (d | join('-')) if d else (r.old_expires | default('') or c.expires | default('')) -%}
       {%-   set _ = out.append({'key': r.key, 'vcenter': c.vcenter, 'kind': c.kind, 'name': c.name, 'where': c.where,
-                                'subject': c.subject,
-                                'old': {'expires': old_exp, 'current': c.expires,
+                                'subject': c.subject | default(''),
+                                'old': {'expires': old_exp, 'current': c.expires | default(''),
                                         'sha256': r.old_sha256 | default('') or c.sha256 | default('')},
                                 'expected_pubkey_sha256': r.expected_pubkey_sha256 | default(''),
                                 'expected_sans': r.expected_sans | default(c.sans | default([])),
-                                'cert': r.cert, 'chain': r.chain, 'ritm': r.ritm | default(''),
+                                'cert': r.cert, 'chain': r.chain, 'directory_source': _vci_source == 'directory', 'ritm': r.ritm | default(''),
                                 'ritm_sys_id': r.ritm_sys_id | default(''),
                                 'source': r.source | default('')}) -%}
       {%- endfor -%}

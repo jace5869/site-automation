@@ -2810,6 +2810,8 @@ while True:
                     c.sendall(b"250-mock\r\n250 OK\r\n")
                 elif cmd.startswith(("MAIL FROM:", "RCPT TO:")):
                     c.sendall(b"250 OK\r\n")
+                elif cmd in ("RSET", "NOOP"):                                  # the probe resets after RCPT
+                    c.sendall(b"250 OK\r\n")
                 elif cmd == "DATA":
                     in_data, buf = True, []
                     c.sendall(b"354 End with .\r\n")

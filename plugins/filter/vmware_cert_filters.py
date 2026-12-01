@@ -62,14 +62,49 @@ def _named(issuer, patterns):
     return any(fnmatch.fnmatchcase(low, str(x).lower()) for x in patterns or [] if str(x).strip())
 
 
+def _short_name(name):
+    return name if re.match(r"^[0-9.]+$|:", name) else name.split(".")[0]
+
+
 def _only(name, patterns):
     """Named in patterns (any case, wildcards; the short name of a host name matches too)? None = no limit."""
     pats = [str(x).strip().lower() for x in patterns or [] if str(x).strip()]
     if not pats:
         return True
     n = str(name or "").lower()
-    short = n if re.match(r"^[0-9.]+$|:", n) else n.split(".")[0]
+    short = _short_name(n)
     return any(fnmatch.fnmatchcase(n, x) or fnmatch.fnmatchcase(short, x) for x in pats)
+
+
+def vmware_cert_targets(certs, targets, unread=(), allow_disconnected=False):
+    """Resolve each named target once across the entire inventory."""
+    from ansible.errors import AnsibleFilterError
+
+    inventory = list(certs)
+    if targets or allow_disconnected:
+        inventory.extend(unread)
+    if allow_disconnected and not targets:
+        inventory = [c for c in inventory if not c.get("why") or c.get("connection") in ("disconnected", "notResponding")]
+        targets = sorted({c["name"] for c in inventory})
+    selected = []
+    for target in targets or []:
+        name = str(target).lower()
+        matches = [c for c in inventory if name in (c["name"].lower(), _short_name(c["name"].lower()))]
+        if len(matches) > 1:
+            raise AnsibleFilterError(
+                "SA-VMCERT-20: Target %s matches %s. Fix: Use an unambiguous FQDN or narrow vmware_vcenters."
+                % (target, ", ".join(sorted("%s (%s)" % (c["name"], c["vcenter"]) for c in matches)))
+            )
+        if not matches or (matches[0].get("why") and (
+            not allow_disconnected or matches[0].get("connection") not in ("disconnected", "notResponding")
+        )):
+            raise AnsibleFilterError(
+                "SA-VMCERT-04: No certificate inventory match for %s. Fix: Verify the exact name and vCenter connectivity."
+                % target
+            )
+        if matches[0] not in selected:
+            selected.append(matches[0])
+    return selected if targets else certs
 
 
 def _cn(subject, name):
@@ -136,6 +171,56 @@ def vmware_cert_plan(certs, opts=None):
     return {"certs": out, "due": due, "health": health, "left_out": left}
 
 
+def vmware_cert_pending_inputs(items, directories, on_ticket, catalog_csrs=()):
+    """Combine legacy outputs without treating conflicting CSR evidence as safe to replay."""
+    catalog = {}
+    for response in catalog_csrs:
+        ref, csr = response.get("item") or {}, response.get("content") or ""
+        digest = hashlib.sha256(csr.encode("utf-8")).hexdigest()
+        if response.get("status") == 200 and re.search(
+            r"-%s(?:-exp[0-9]{8})?[.](?:csr|txt)$" % digest[:8], ref.get("file_name", "")
+        ):
+            catalog[ref["id"]] = dict(csr=csr, csr_sha256=digest, summary=ref["text"], ritm=ref["number"])
+    out = []
+    for it in items:
+        found = [d.get("pending_by_id", {}).get(it["id"]) for d in directories]
+        found = [d for d in found + [catalog.get(it["id"])] if d]
+        pending = found[0] if found else None
+        if pending and any(not d.get("csr_sha256") or d["csr_sha256"] != pending.get("csr_sha256") for d in found):
+            pending = {"summary": ", ".join(d["summary"] for d in found)}
+        if not pending and it["id"] in on_ticket:
+            pending = {"summary": on_ticket[it["id"]]}
+        out.append(dict(it, external_pending=pending))
+    return out
+
+
+def vmware_cert_delivery_records(rows, csrs, deliveries=()):
+    """Attach CSR content and output receipts to the corresponding locked records."""
+    by = {(c.get("vcenter"), c.get("kind"), c.get("host") or c.get("name")): c for c in csrs if c.get("csr")}
+    return [
+        dict(row, csr=by[key]["csr"], deliveries=list(deliveries))
+        for row in rows
+        for key in [(row["vcenter"], row["kind"], row["name"])]
+        if row.get("locked") and key in by
+    ]
+
+
+def vmware_cert_pending_by_id(rows):
+    return {r["id"]: dict(r["pending"], locked=r.get("locked", False)) for r in rows if r.get("pending")}
+
+
+def vmware_cert_email_deliveries(certs, recipients):
+    """Batch recipients that need the same CSR attachments."""
+    groups = {}
+    for recipient in recipients:
+        receipt = "email:" + recipient.lower()
+        selected = tuple(i for i, c in enumerate(certs)
+                         if c["status"] in ("made", "would make") and receipt not in c.get("delivered", ()))
+        if selected:
+            groups.setdefault(selected, []).append(recipient)
+    return [{"recipients": names, "certs": [certs[i] for i in selected]} for selected, names in groups.items()]
+
+
 def vmware_cert_csr_result(due, made, opts=None):
     """The due certificates as the certificate renewal's ServiceNow step reads them (roles/servicenow/tasks/
     cert_csr.yml, _csr_results_in: one result, check vmware_certs): status made (with the CSR), exists (its
@@ -148,6 +233,7 @@ def vmware_cert_csr_result(due, made, opts=None):
     on = o.get("on_ticket") or {}
     dir_p = o.get("dir_pending") or {}
     maint = o.get("maintenance") or {}
+    reserved_pending = o.get("reserved_pending") or {}
     replace_pending = bool(o.get("replace_pending"))
     out = []
     for c in due or []:
@@ -156,13 +242,20 @@ def vmware_cert_csr_result(due, made, opts=None):
         r = {"host": c.get("name", ""), "vcenter": c.get("vcenter", ""), "kind": kind,
              "subject": c.get("subject", ""), "issuer": c.get("issuer", ""), "expires": c.get("not_after", ""),
              "old_expires": c.get("expires", ""), "old_sha256": c.get("sha256", ""),
+             "old_public_key_sha256": c.get("public_key_sha256", ""),
              "days": c.get("days", 0), "wheres": [c.get("where", "")], "ids": [c.get("id", "")], "severity": c.get("severity", "warning"),
              "sans": c.get("sans") or [], "self_signed": bool(c.get("self_signed")), "key_note": KEY_NOTE.get(kind, ""),
              "install": VCENTER_INSTALL if kind == "vcenter" else ESXI_INSTALL, "file_name": "%s.%s" % (base, o.get("ext", "csr")),
              "status": "skipped", "reason": "", "code": ""}
         m = by.get("%s|%s|%s" % (c.get("vcenter"), kind, c.get("name")))
         hm = maint.get(c.get("name")) or {}
-        pending_dir = dir_p.get(c.get("id")) or dir_p.get(c.get("name"))
+        saved = reserved_pending.get(c.get("id")) or {}
+        pending_dir = saved or dir_p.get(c.get("id")) or dir_p.get(c.get("name"))
+        replay = bool(saved.get("csr") and (saved.get("locked") or o.get("check_mode")))
+        if replay:
+            m = {"csr": saved["csr"], "csr_subject": saved.get("subject"), "csr_names": saved.get("sans"),
+                 "csr_sha256": saved.get("csr_sha256"), "public_key_sha256": saved.get("public_key_sha256"),
+                 "csr_key": saved.get("key")}
         has_pending = (c.get("id") in on) or bool(pending_dir)
         if o.get("report_only"):
             r["reason"] = "the report only - VMware - certificate renewal opens its incident" + (
@@ -171,7 +264,7 @@ def vmware_cert_csr_result(due, made, opts=None):
             r["reason"] = "signed by vCenter's own CA (VMCA): renew it in %s" % VMCA_RENEW.get(kind, "vCenter")
         elif hm.get("status") == "failed":
             r.update(status="failed", reason=hm.get("detail") or "maintenance mode failed", code=hm.get("code") or "SA-VMCERT-06")
-        elif has_pending and not replace_pending:
+        elif (saved or (has_pending and not replace_pending)) and not replay:
             if c.get("id") in on:
                 m2 = re.search(r"attached: (.+)\)$", str(on[c["id"]]))
                 r.update(status="exists", code="SA-VMCERT-19",
@@ -188,14 +281,14 @@ def vmware_cert_csr_result(due, made, opts=None):
         elif not o.get("connected") and not o.get("without_servicenow") and not o.get("has_output"):
             r["reason"] = ("no ServiceNow API credential: the CSR is made only with its ticket, which keeps it - a second CSR replaces "
                            "the key of the first (vmware_cert_csr_without_servicenow: true makes it and prints it)")
-        elif m is None or o.get("check_mode"):
+        elif m is None or (o.get("check_mode") and not replay):
             r["status"] = "would make"
             if has_pending and replace_pending:
                 r["replaced_pending"] = True
         elif m.get("error"):
             r.update(status="failed", reason=m["error"], code=m.get("code") or "SA-VMCERT-08")
         else:
-            r.update(status="made", csr=m["csr"], csr_subject=m.get("csr_subject", ""), sans=m.get("csr_names") or [],
+            r.update(status="made", delivered=(saved.get("request") or {}).get("delivered", []), csr=m["csr"], csr_subject=m.get("csr_subject", ""), sans=m.get("csr_names") or [],
                      csr_sha256=m.get("csr_sha256", ""), public_key_sha256=m.get("public_key_sha256", ""),
                      csr_key=m.get("csr_key", ""), sans_same=kind == "vcenter",
                      file_name="%s-%s.%s" % (base, hashlib.sha256(m["csr"].encode("utf-8")).hexdigest()[:8], o.get("ext", "csr")))
@@ -357,5 +450,10 @@ def vmware_cert_csr_email_doc(result, opts=None):
 class FilterModule(object):
     def filters(self):
         return {"vmware_cert_vmca": vmware_cert_vmca, "vmware_cert_plan": vmware_cert_plan,
+            "vmware_cert_targets": vmware_cert_targets,
+            "vmware_cert_email_deliveries": vmware_cert_email_deliveries,
+            "vmware_cert_pending_inputs": vmware_cert_pending_inputs,
+            "vmware_cert_delivery_records": vmware_cert_delivery_records,
+            "vmware_cert_pending_by_id": vmware_cert_pending_by_id,
                 "vmware_cert_csr_result": vmware_cert_csr_result, "vmware_cert_report": vmware_cert_report,
                 "vmware_cert_csr_email_doc": vmware_cert_csr_email_doc}

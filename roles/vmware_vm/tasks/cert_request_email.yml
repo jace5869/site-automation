@@ -1,0 +1,75 @@
+---
+- name: VMware certs | request | output 3 - email CSR and summary via site_email
+  when: _vcr_email_group.certs | length > 0
+  block:
+    - name: VMware certs | request | create temporary folder for email CSR attachments
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: sa-vmcert-csr-
+      register: _vcr_tmp
+      check_mode: false
+      when: not ansible_check_mode
+
+    - name: VMware certs | request | stage .csr attachments
+      ansible.builtin.copy:
+        content: "{{ item.csr }}"
+        dest: "{{ _vcr_tmp.path }}/{{ item.host }}.csr"
+        mode: "0600"
+      loop: "{{ _vcr_email_group.certs }}"
+      loop_control:
+        label: "{{ item.host }}.csr"
+      when: not ansible_check_mode
+
+    - name: VMware certs | request | send CSR email via site_email
+      ansible.builtin.include_role:
+        name: site_email
+      vars:
+        _report: >-
+          {{ _vcert_result | vmware_cert_csr_email_doc({
+               'check_mode': ansible_check_mode, 'force': _vcr_force,
+               'maintenance': _vcr_maint_records, 'ritms': _vcr_ritms, 'dir_map': _vcr_dir_map}) }}
+        _report_to_only: "{{ _vcr_email_group.recipients }}"
+        _report_web_skip: true
+        _report_email_skip: false
+        _report_attachments: >-
+          {%- set out = [] -%}
+          {%- if not ansible_check_mode and _vcr_tmp.path is defined -%}
+          {%-   for item in _vcr_email_group.certs -%}
+          {%-     set _ = out.append({'path': _vcr_tmp.path ~ '/' ~ item.host ~ '.csr', 'filename': item.host ~ '.csr'}) -%}
+          {%-   endfor -%}
+          {%- endif -%}
+          {{ out }}
+
+    - name: VMware certs | request | record accepted mail recipients
+      ansible.builtin.include_tasks: cert_pending_update.yml
+      vars:
+        _vcp_action: delivered
+        _vcp_records: >-
+          {{ _vcp_reserved.rows | default([]) | vmware_cert_delivery_records(
+             _vcr_email_group.certs, _email_sent.recipients | default([]) | map('lower') | map('regex_replace', '^', 'email:') | list ) }}
+      when: not ansible_check_mode
+
+    - name: VMware certs | request | fail on mail recipients refused after preflight
+      ansible.builtin.assert:
+        that: _email_sent.refused | default([]) | length == 0
+        fail_msg: "SA-VMCERT-10: Relay refused {{ _email_sent.refused | default([]) | join(', ') }}. Fix: Verify the relay allows these recipients."
+      when: not ansible_check_mode
+
+    - name: VMware certs | request | record email output status
+      ansible.builtin.set_fact:
+        _vcr_outputs_log: >-
+          {{ _vcr_outputs_log + [{'output': 'Email', 'target': _vcr_email_group.recipients | join(', '),
+                                  'status': 'would email' if ansible_check_mode else 'sent',
+                                  'detail': (_vcr_email_group.certs | length | string) ~ ' CSR(s)'}] }}
+  rescue:
+    - name: VMware certs | request | record email delivery failure
+      ansible.builtin.set_fact:
+        _vcr_email_errors: >-
+          {{ _vcr_email_errors + ['SA-VMCERT-10: ' ~ (ansible_failed_result.msg | default('email delivery failed'))] }}
+  always:
+    - name: VMware certs | request | clean up temporary CSR attachment folder
+      ansible.builtin.file:
+        path: "{{ _vcr_tmp.path }}"
+        state: absent
+      check_mode: false
+      when: _vcr_tmp is defined and _vcr_tmp.path is defined

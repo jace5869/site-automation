@@ -3109,6 +3109,8 @@ File: `roles/vmware_vm/defaults/main.yml`
 | `vmware_cert_request_servicenow` | `true` | true = order the DoD PKI catalog item in ServiceNow and attach the CSR |
 | `vmware_cert_request_email` | `[]` | recipients to email the generated .csr file(s) and fingerprint summary via site_email ([] = off) |
 | `vmware_cert_request_dir` | (empty) | Directory or SMB share (\\fileserver.yourdomain.mil\share\folder, using the "Windows file share" credential) to save <host>/<host>.csr + request.json ("" = off). |
+| `vmware_cert_pending_dir` | `"{{ vmware_cert_request_dir \| default('', true) or vmware_cert_install_dir \| default('',…` | Shared, fixed storage for pending CSR records and delivery receipts, including ServiceNow/email-only jobs. empty = the request (or install) share |
+| `vmware_cert_pending_legacy_dirs` | `[]` | Other delivery directories used before the shared pending store was configured. |
 | `vmware_cert_dir_auth` | `negotiate` | SMB authentication protocol: negotiate \| kerberos \| ntlm |
 | `vmware_cert_dir_encrypt` | `false` | true = require SMB 3 encryption |
 | `vmware_cert_dir_port` | `445` | SMB TCP port |

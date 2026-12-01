@@ -1893,9 +1893,28 @@ workflow) - then only the approval is left to a person.
 4. **Selectable outputs (at least one must be enabled, else `SA-VMCERT-02`):**
    - **ServiceNow catalog (`vmware_cert_request_servicenow: true`, default):** orders the DoD PKI catalog item and attaches the CSR, printing `ORDERED RITM...` ([CERT_RENEWAL_CATALOG.md](CERT_RENEWAL_CATALOG.md)).
    - **Email (`vmware_cert_request_email: [...]`):** emails the `.csr` file(s) and a summary table (host, subject, SANs, key size, CSR SHA-256, public-key SHA-256, RITM, directory) via `site_email`.
-   - **Directory / SMB share (`vmware_cert_request_dir: ...`):** writes `<dir>/<host>/<host>.csr` and `<dir>/<host>/request.json` (`host`, `vcenter`, `kind`, `csr_file`, `csr_sha256`, `public_key_sha256`, `subject`, `key`, `sans`, `old_cert_expires`, `old_cert_sha256`, `date`, `ritm`, `aap_job_id`). Supports both a local/mounted path on the AAP execution node and a Windows file share UNC (`\\fileserver.yourdomain.mil\share\folder`) over SMB using the **Windows file share** credential (`SMB_SHARE_USERNAME` / `SMB_SHARE_PASSWORD`, no OS mount needed).
+   - **Directory / SMB share (`vmware_cert_request_dir: ...`):** writes `<dir>/<host>/<host>.csr` and `<dir>/<host>/request.json` (`host`, `vcenter`, `kind`, `csr_file`, `csr_sha256`, `public_key_sha256`, `subject`, `key`, `sans`, `old_cert_expires`, `old_cert_sha256`, `date`, `ritm`, `aap_job_id`). Supports a persistent filesystem mount on the AAP execution node and a Windows file share UNC (`\\fileserver.yourdomain.mil\share\folder`) over SMB using the **Windows file share** credential (`SMB_SHARE_USERNAME` / `SMB_SHARE_PASSWORD`, no OS mount needed).
 
 Check mode (`--check`) makes no CSR, changes no maintenance mode, and sends/writes nothing.
+
+### Upgrade the install workflow survey from 1.148.4
+
+In AAP, open **Templates → vCenter and ESXi certificate install, with an approval → Survey**. Keep the existing site questions. Edit the existing Text question with variable `vmware_cert_install_ritm`, clear **Required**, and clear any saved default RITM. Add any missing questions from this table, then save and enable the survey.
+
+| Question | Variable | Type | Choices or default |
+| --- | --- | --- | --- |
+| Certificate source | `vmware_cert_install_source` | Multiple Choice (single select) | `servicenow`, `directory`; default `servicenow` |
+| Exact target host names | `vmware_cert_install_for` | Textarea | Blank |
+| Certificate directory or SMB share | `vmware_cert_install_dir` | Text | Blank |
+| Exit maintenance mode after install? | `vmware_cert_install_exit_maintenance` | Multiple Choice (single select) | `true`, `false`; default `true` |
+
+### Shared pending requests and directory access
+
+Set `vmware_cert_pending_dir` at inventory level to one SMB folder or persistent mount used by both **VMware - certificate request** and **VMware - certificate renewal**. Use the same setting even for email-only or ServiceNow-only runs. Create the folder first on SMB and attach **Windows file share** to both jobs. For filesystem paths, expose the same persistent storage to every execution node. Job-local paths (including `/tmp` and `/runner`) and paths whose mount is missing are refused. Apply the same storage rules to the directory output and expose it to install jobs.
+
+List previous directory outputs in `vmware_cert_pending_legacy_dirs` during migration. Keep the ServiceNow credential attached when checking existing requests there. Reconcile requests sent by email before this shared record was configured before enabling CSR generation. The shared store holds CSRs and delivery receipts and records a reservation before VMware can generate a key. A job that terminates abruptly can leave a `lock` directory. Confirm the job has stopped and reconcile its pending CSR before removing the lock. A reservation without a verified CSR requires recovery or `vmware_cert_request_replace_pending: true`.
+
+Grant the vCenter credential `Host.Config.Maintenance` on each ESXi host whose maintenance state the job may change. The check verifies the privilege on the target host before entering or exiting maintenance.
 
 ### Step-by-step: Request -> PKI -> Install (both sources)
 
@@ -1921,9 +1940,9 @@ Check mode (`--check`) makes no CSR, changes no maintenance mode, and sends/writ
    - **Public key (`SA-VMCERT-12`):** certificate SPKI SHA-256 must match the CSR's `public_key_sha256`.
    - **SANs / CN (`SA-VMCERT-13`):** `vmware_cert_install_verify_name: true` verifies the host's name is in the certificate's SANs (or CN if no SANs) and no expected SANs were dropped (unless `cert_install_fewer_names: true`).
    - **Validity (`SA-VMCERT-14`):** not expired, not before valid-from, and at least `cert_install_min_days` remaining.
-   - **DoD CA chain (`SA-VMCERT-15`):** chain must be valid, non-expired, and anchored to `cert_install_ca_bundle` (when set) and trusted in vCenter (`vmware_cert_install_trust_check: true`).
+   - **DoD CA chain (`SA-VMCERT-15`):** chain must be valid, non-expired, and anchored to `cert_install_ca_bundle` or to trust already configured in vCenter. Directory-supplied CA certificates can complete the chain to one of these anchors.
 3. **What installing it would do**, read from vCenter:
-   - **An ESXi host:** must be connected, and **vCenter's `vpxd.certmgmt.mode` must be `custom`** (`SA-VMCERT-16`). When `vmware_cert_install_tls_verify: true`, plans the post-install TLS handshake check; when the host is in maintenance mode and `vmware_cert_install_exit_maintenance: true`, plans exiting maintenance mode after verification.
+   - **An ESXi host:** must be connected, and **vCenter's `vpxd.certmgmt.mode` must be `custom`** (`SA-VMCERT-16`). When `vmware_cert_install_tls_verify: true`, plans the post-install TLS handshake check; when the host is in maintenance mode and `vmware_cert_install_exit_maintenance: true`, plans exiting maintenance mode after verification. A retry with the exact installed fingerprint verifies TLS and completes any outstanding maintenance exit without replacing the certificate.
    - **vCenter's own (Machine SSL) certificate:** checks whether services restart (**before vCenter 8.0 Update 2 they do, about 10 to 20 minutes without vCenter**).
 4. **Ready ones go to the approval:** the job lists them and ends red - `NEEDS APPROVAL: ...` - so the workflow takes its *Run on fail* path. Nothing ready: it stays green.
 
@@ -1966,6 +1985,9 @@ It takes only the plan of **its own workflow's** check step (`vmware_cert_instal
 | `SA-VMCERT-17` | Install failed or served TLS SHA-256 mismatch | Check `hostd`/`rhttpproxy`, port 443 reachability, or raise `vmware_cert_install_host_wait` |
 | `SA-VMCERT-18` | Invalid install source or missing RITM/dir/host target | Set `vmware_cert_install_source` (`servicenow` or `directory`) and target inputs |
 | `SA-VMCERT-19` | Pending CSR/request already exists | Install the existing request/CSR or set `vmware_cert_request_replace_pending: true` |
+| `SA-VMCERT-20` | Target resolves to multiple inventory objects | Use an unambiguous FQDN or narrow `vmware_vcenters`. |
+| `SA-VMCERT-21` | Shared pending store missing or CSR path lacks a persistent mount | Configure `vmware_cert_pending_dir` and use SMB or expose the same persistent mount to the execution nodes. |
+| `SA-VMCERT-22` | Maintenance privilege missing or could not be verified | Grant `Host.Config.Maintenance` on the target ESXi host. |
 
 ### Set it up
 

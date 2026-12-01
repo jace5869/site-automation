@@ -53,7 +53,7 @@ from cryptography.hazmat.primitives.serialization import pkcs7  # noqa: E402
 from cryptography.x509.oid import NameOID  # noqa: E402
 
 
-def _make_pki(host="esx01.example.mil", sans=("esx01.example.mil", "192.0.2.10"), days=365, expired=False, int_expired=False):
+def _make_pki(host="esx01.example.mil", sans=("esx01.example.mil", "192.0.2.10"), days=365, expired=False, int_expired=False, leaf_future=False, int_future=False):
     now = datetime.datetime.now(datetime.timezone.utc).replace(second=0, microsecond=0)
     root_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     root_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "DoD Root CA Test")])
@@ -68,7 +68,7 @@ def _make_pki(host="esx01.example.mil", sans=("esx01.example.mil", "192.0.2.10")
     )
     int_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     int_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "DoD ID CA-70 Test")])
-    int_nb = now - datetime.timedelta(days=20)
+    int_nb = now + datetime.timedelta(minutes=15) if int_future else now - datetime.timedelta(days=20)
     int_na = (now - datetime.timedelta(days=1)) if int_expired else (now + datetime.timedelta(days=900))
     inter = (
         x509.CertificateBuilder()
@@ -91,7 +91,7 @@ def _make_pki(host="esx01.example.mil", sans=("esx01.example.mil", "192.0.2.10")
         csr_builder = csr_builder.add_extension(x509.SubjectAlternativeName(san_items), False)
     csr = csr_builder.sign(leaf_key, hashes.SHA256())
 
-    leaf_nb = now - datetime.timedelta(days=10)
+    leaf_nb = now + datetime.timedelta(minutes=15) if leaf_future else now - datetime.timedelta(days=10)
     leaf_na = (now - datetime.timedelta(days=1)) if expired else (now + datetime.timedelta(days=days))
     cert_builder = (
         x509.CertificateBuilder()
@@ -248,7 +248,7 @@ class MaintenanceModeTests(unittest.TestCase):
     def test_exit_maintenance_only_when_healthy(self):
         for bad_kw in ({"conn": "disconnected"}, {"overall": "red"}, {"quarantine": True}, {"power": "poweredOff"}):
             h = _Host(maint=True, **bad_kw)
-            res = vcert.exit_maintenance_one(h)
+            res = vcert.exit_maintenance_one(h, timeout=0)
             self.assertEqual((res["status"], res["code"]), ("failed", "SA-VMCERT-07"))
             self.assertTrue(h.runtime.inMaintenanceMode)
             self.assertEqual(h.exit_calls, [])
@@ -555,6 +555,10 @@ class DirectoryAndVerifyTests(unittest.TestCase):
             open_file=lambda p, mode="rb", **kw: _SmbF(p, mode),
             remove=lambda p, **kw: store.pop(p, None),
             listdir=lambda p, **kw: [],
+            mkdir=lambda p, **kw: dirs.add(p),
+            rmdir=lambda p, **kw: dirs.remove(p),
+            makedirs=lambda p, **kw: dirs.add(p),
+            replace=lambda src, dest, **kw: store.update({dest: store.pop(src)}),
         )
         old_smb = sys.modules.get("smbclient")
         sys.modules["smbclient"] = fake_smb
@@ -663,7 +667,10 @@ class InstallTlsAndEmailTests(unittest.TestCase):
             h = FakeInstallHost(maint=True)
             facts = NS(name="vc01.example.mil", error="", mode="custom", version="8.0.3", build="24322831",
                        hosts={"esx01.example.mil": h}, roots=trusted,
-                       roots_error="", validate_certs=False, timeout=5)
+                       roots_error="", validate_certs=False, timeout=5,
+                       si=NS(RetrieveContent=lambda: NS(
+                           sessionManager=NS(currentSession=NS(key="session")),
+                           authorizationManager=NS(HasPrivilegeOnEntity=lambda **kw: [True]))))
             item = {
                 "key": "vc01|esxi|esx01.example.mil", "vcenter": "vc01.example.mil", "kind": "esxi", "name": "esx01.example.mil",
                 "expected_pubkey_sha256": vverify.spki_sha256(pki["csr"]), "expected_sans": ["esx01.example.mil", "192.0.2.10"],
@@ -688,7 +695,10 @@ class InstallTlsAndEmailTests(unittest.TestCase):
             h = FakeInstallHost(maint=True)
             facts = NS(name="vc01.example.mil", error="", mode="custom", version="8.0.3", build="24322831",
                        hosts={"esx01.example.mil": h}, roots=trusted,
-                       roots_error="", validate_certs=False, timeout=5)
+                       roots_error="", validate_certs=False, timeout=5,
+                       si=NS(RetrieveContent=lambda: NS(
+                           sessionManager=NS(currentSession=NS(key="session")),
+                           authorizationManager=NS(HasPrivilegeOnEntity=lambda **kw: [True]))))
             item = {
                 "key": "vc01|esxi|esx01.example.mil", "vcenter": "vc01.example.mil", "kind": "esxi", "name": "esx01.example.mil",
                 "expected_pubkey_sha256": vverify.spki_sha256(pki["csr"]),
@@ -741,6 +751,8 @@ class InstallTlsAndEmailTests(unittest.TestCase):
                         if cmd.startswith(("EHLO", "HELO")):
                             c.sendall(b"250-mock\r\n250 OK\r\n")
                         elif cmd.startswith(("MAIL FROM:", "RCPT TO:")):
+                            c.sendall(b"250 OK\r\n")
+                        elif cmd in ("RSET", "NOOP"):                          # the probe resets after RCPT
                             c.sendall(b"250 OK\r\n")
                         elif cmd == "DATA":
                             in_data = True

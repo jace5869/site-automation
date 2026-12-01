@@ -16,9 +16,10 @@ description:
   - C(read_issued) - read <dest>/<host>/ for an issued certificate (.cer/.crt/.pem/.p7b/.zip), match its
     public key against request.json / <host>.csr, and verify SANs/CN, validity, and CA chain against ca_bundle.
 options:
-  action: {description: check_access, check_pending, write, or read_issued., type: str, choices: [check_access, check_pending, write, read_issued], required: true}
+  action: {description: Check and write outputs or manage pending request records., type: str, choices: [check_access, check_pending, write, read_issued, reserve, begin, save, delivered, release], required: true}
   dest: {description: Local folder path or SMB UNC (\\\\server\\share\\folder)., type: str, required: true}
   items: {description: Per-host items to check, write, or read., type: list, elements: dict, default: []}
+  replace: {description: Allow deliberate replacement of an existing pending CSR., type: bool, default: false}
   discover: {description: Discover host subdirectories under dest when items is empty (read_issued)., type: bool, default: false}
   auth: {description: SMB authentication protocol., type: str, choices: [negotiate, kerberos, ntlm], default: negotiate}
   encrypt: {description: Require SMB 3 encryption., type: bool, default: false}
@@ -51,6 +52,7 @@ try:
         certs_in,
         coded_error,
         csr_meta,
+        describe_cert,
         is_ca,
         load_ca_bundle,
         spki_sha256,
@@ -65,6 +67,7 @@ except ImportError:
         certs_in,
         coded_error,
         csr_meta,
+        describe_cert,
         is_ca,
         load_ca_bundle,
         spki_sha256,
@@ -264,25 +267,28 @@ class SmbFolder(object):
                 pass
             raise DirFail(*why_smb("writing %s" % p, e, self.auth, self.port, self.secret))
 
-    def check_access(self, check_mode=False):
-        """Verify share root exists and is readable (check_mode) or writable (live probe, immediately deleted)."""
-        if check_mode:
-            self.listdir("")
-            return
-        probe = "%s\\.sa-vmcert-probe-%s.tmp" % (self.root, uuid.uuid4().hex)
-        created = False
+    def mkdir(self, rel, parents=False):
         try:
-            with self.smb.open_file(probe, mode="xb", **self.kw) as f:
-                f.write(b"")
-            created = True
+            if parents:
+                self.smb.makedirs(self.path(rel), exist_ok=True, **self.kw)
+            else:
+                self.smb.mkdir(self.path(rel), **self.kw)
+            return True
         except Exception as e:
-            raise DirFail(*why_smb("testing write access in %s" % self.root, e, self.auth, self.port, self.secret))
-        finally:
-            if created:
-                try:
-                    self.smb.remove(probe, **self.kw)
-                except Exception:
-                    pass
+            if getattr(e, "errno", None) == errno.EEXIST:
+                return False
+            raise DirFail(*why_smb("creating %s" % self.path(rel), e, self.auth, self.port, self.secret))
+
+    def remove(self, rel, directory=False):
+        try:
+            remove = self.smb.rmdir if directory else self.smb.remove
+            remove(self.path(rel), **self.kw)
+        except Exception as e:
+            raise DirFail(*why_smb("removing %s" % self.path(rel), e, self.auth, self.port, self.secret))
+
+    def check_access(self, check_mode=False):
+        probe_folder(self, "", check_mode)
+
 
     def close(self):
         for conn in list(self.cache.values()):
@@ -310,8 +316,9 @@ class LocalFolder(object):
         rel_clean = str(rel or "").strip("/\\")
         if not rel_clean:
             return self.root
-        joined = os.path.abspath(os.path.join(self.root, rel_clean))
-        if joined != self.root and not joined.startswith(self.root + os.sep):
+        joined = os.path.realpath(os.path.join(self.root, rel_clean))
+        root = os.path.realpath(self.root)
+        if os.path.commonpath([joined, root]) != root:
             raise DirFail("SA-VMCERT-09", "path '%s' escapes directory '%s'" % (rel, self.root))
         return joined
 
@@ -344,8 +351,10 @@ class LocalFolder(object):
         data = body.encode("utf-8") if isinstance(body, str) else body
         try:
             os.makedirs(folder, exist_ok=True)
-            with open(tmp, "wb") as f:
+            with open(tmp, "xb") as f:
                 f.write(data)
+                f.flush()
+                os.fsync(f.fileno())
             os.replace(tmp, p)
         except OSError as e:
             try:
@@ -396,6 +405,25 @@ class LocalFolder(object):
             except OSError:
                 pass
 
+    def mkdir(self, rel, parents=False):
+        try:
+            if parents:
+                os.makedirs(self.path(rel), exist_ok=True)
+            else:
+                os.mkdir(self.path(rel))
+            return True
+        except FileExistsError:
+            return False
+        except OSError as e:
+            raise DirFail("SA-VMCERT-09", "cannot create '%s': %s" % (self.path(rel), e))
+
+    def remove(self, rel, directory=False):
+        try:
+            remove = os.rmdir if directory else os.unlink
+            remove(self.path(rel))
+        except OSError as e:
+            raise DirFail("SA-VMCERT-09", "cannot remove '%s': %s" % (self.path(rel), e))
+
     def close(self):
         pass
 
@@ -406,50 +434,225 @@ def open_folder(dest, auth="negotiate", encrypt=False, port=445, timeout=30, req
     return LocalFolder(dest, require_root=require_root)
 
 
+def require_persistent(folder, check_mounts=None):
+    """Only accept SMB or a real, persistent filesystem mounted into the execution environment."""
+    if not isinstance(folder, LocalFolder):
+        return
+    root = os.path.realpath(folder.root)
+    ephemeral = ("/tmp", "/var/tmp", "/runner", "/run", "/dev")
+    if check_mounts is None:
+        try:
+            with open("/proc/self/mountinfo", encoding="utf-8") as fh:
+                check_mounts = fh.readlines()
+        except OSError:
+            check_mounts = []
+    matches = []
+    for line in check_mounts:
+        mount, fs = line.split(" - ", 1)
+        fields = mount.split()
+        path = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), fields[4])
+        if os.path.commonpath([root, path]) == path:
+            matches.append((path, fs.split()[0], fields[3]))
+    local = any(os.path.commonpath([root, d]) == d for d in ephemeral)
+    if matches and not local:
+        path, fs, origin = max(matches, key=lambda match: len(match[0]))
+        if path != "/" and fs not in ("tmpfs", "ramfs", "overlay", "rootfs") and not any(
+            origin == d or origin.startswith(d + "/") for d in ephemeral
+        ):
+            return
+    raise DirFail("SA-VMCERT-21", "no persistent mount covers %s" % root)
+
+
+def probe_folder(folder, rel, check_mode=False):
+    """Exercise folder creation and the same temporary-file replacement as delivery."""
+    probe = "%s.sa-vmcert-probe-%s" % (rel + "/" if rel else "", uuid.uuid4().hex)
+    if check_mode:
+        folder.listdir(rel)
+        return
+    if not rel:
+        # Missing host folders will be created beneath the root.
+        if not folder.mkdir(probe):
+            raise DirFail("SA-VMCERT-09", "probe folder already exists: %s" % folder.path(probe))
+        folder.remove(probe, directory=True)
+    file_probe = probe + ".tmp"
+    folder.write(file_probe, b"")
+    try:
+        folder.write(file_probe, b"")
+    finally:
+        folder.remove(file_probe)
+
+
+def check_access(folder, items, check_mode=False):
+    for it in items:
+        host = validate_host_segment(it.get("host") or it.get("name"))
+        if folder.isdir(host):
+            if isinstance(folder, LocalFolder):
+                LocalFolder(folder.path(host)).check_access(check_mode=True)
+            probe_folder(folder, host, check_mode)
+        elif host in folder.listdir():
+            raise DirFail("SA-VMCERT-09", "%s is not a directory" % folder.path(host))
+    if isinstance(folder, LocalFolder):
+        folder.check_access(check_mode=True)
+        if not check_mode:
+            folder.mkdir("", parents=True)
+    probe_folder(folder, "", check_mode)
+
+
+def _request_doc(folder, base):
+    raw = folder.read(base + "/request.json")
+    if raw is None:
+        return None
+    try:
+        doc = json.loads(raw.decode("utf-8"))
+        if isinstance(doc, dict):
+            return doc
+    except (ValueError, UnicodeError):
+        pass
+    return {}
+
+
+def pending_entry(folder, base, it, embedded=False):
+    """A missing or inconsistent half of the record blocks replacement."""
+    host = validate_host_segment(it.get("host") or it.get("name"))
+    req = _request_doc(folder, base) if folder.isdir(base) else None
+    csr_file = "%s.csr" % host
+    csr_data = None
+    if not embedded:
+        candidates = [f for f in folder.listdir(base) if f.lower().endswith(".csr")]
+        preferred = (req or {}).get("csr_file", csr_file)
+        if preferred in candidates:
+            csr_file = preferred
+        elif len(candidates) == 1:
+            csr_file = candidates[0]
+        if len(candidates) > 1:
+            return {"summary": "%s (multiple CSRs)" % folder.path(base)}
+        if candidates or (req is not None and folder.isdir(base)):
+            csr_data = folder.read("%s/%s" % (base, csr_file))
+    if req is None and csr_data is None:
+        return None
+    req = req or {}
+    entry = {
+        "host": host, "csr_file": csr_file, "request": req, "ritm": req.get("ritm", ""),
+        "summary": "%s (%s)" % (folder.path(base), req.get("date") or "pending"),
+    }
+    try:
+        csr = req.get("csr", "") if embedded else (csr_data or b"").decode("ascii")
+        meta = csr_meta(csr)
+        # Old writers hashed their input before adding the final newline.
+        if req.get("csr_sha256") != meta["csr_sha256"]:
+            if not csr.endswith("\n"):
+                return entry
+            csr = csr[:-1]
+            meta = csr_meta(csr)
+            if req.get("csr_sha256") != meta["csr_sha256"]:
+                return entry
+        if req.get("public_key_sha256") != meta["public_key_sha256"]:
+            return entry
+    except (ValueError, TypeError, UnicodeError):
+        return entry
+    active = it.get("public_key_sha256")
+    old_sha = str(it.get("old_sha256") or "").lower()
+    req_old_sha = str(req.get("old_cert_sha256") or "").lower()
+    if active and active == meta["public_key_sha256"] and old_sha and req_old_sha and old_sha != req_old_sha:
+        return None
+    # Legacy callers without the installed SPKI can recognize a changed certificate.
+    if not embedded and not active and old_sha and req_old_sha and old_sha != req_old_sha and not it.get("kind"):
+        return None
+    entry.update(meta, csr=csr)
+    return entry
+
+
 def check_pending(folder, items):
-    """Inspect <dest>/<host>/request.json for each item to detect pending CSRs."""
+    """Read each delivery folder conservatively, including interrupted writes."""
     pending = {}
     pending_by_id = {}
-    for it in items or []:
+    for it in items:
         host = validate_host_segment(it.get("host") or it.get("name"))
-        raw = folder.read("%s/request.json" % host)
-        if not raw:
-            continue
-        try:
-            req = json.loads(raw.decode("utf-8"))
-        except (ValueError, UnicodeDecodeError):
-            continue
-        if not isinstance(req, dict) or not req.get("public_key_sha256"):
-            continue
-        old_sha = str(it.get("old_sha256") or "").lower()
-        req_old_sha = str(req.get("old_cert_sha256") or "").lower()
-        old_exp = str(it.get("old_expires") or "")
-        req_old_exp = str(req.get("old_cert_expires") or "")
-        if old_sha and req_old_sha and old_sha != req_old_sha:
-            continue
-        if old_exp and req_old_exp and old_exp != req_old_exp:
-            continue
-        csr_file = req.get("csr_file") or ("%s.csr" % host)
-        label = "directory %s (%s, CSR %s)" % (
-            folder.path(host), req.get("date") or "pending", csr_file
-        )
-        entry = {
-            "host": host,
-            "csr_file": csr_file,
-            "csr_sha256": req.get("csr_sha256", ""),
-            "public_key_sha256": req.get("public_key_sha256", ""),
-            "date": req.get("date", ""),
-            "ritm": req.get("ritm", ""),
-            "summary": label,
-            "request": req,
-        }
-        pending[host] = entry
-        if it.get("id"):
-            pending_by_id[it["id"]] = entry
+        entry = pending_entry(folder, host, it)
+        if entry is not None:
+            pending[host] = entry
+            if it.get("id"):
+                pending_by_id[it["id"]] = entry
     return pending, pending_by_id
 
 
-def write_requests(folder, items, check_mode=False, now=None):
+def ledger_path(it):
+    host = validate_host_segment(it.get("name")).lower()
+    kind = it.get("kind")
+    if kind not in ("esxi", "vcenter"):
+        raise DirFail("SA-VMCERT-09", "invalid pending request target type %s" % kind)
+    return ".sa-vmcert-pending/%s-%s" % (kind, host)
+
+
+def reserve_requests(folder, items, replace=False, check_mode=False):
+    """Acquire each host's exclusive lock before reading or reserving its pending record."""
+    rows = []
+    try:
+        for it in items:
+            base = ledger_path(it)
+            lock = base + "/lock"
+            if not check_mode:
+                folder.mkdir(base, parents=True)
+            if (folder.isdir(lock) if check_mode else not folder.mkdir(lock)):
+                rows.append(dict(it, pending={"summary": "%s (locked by a request job)" % folder.path(base)}))
+                continue
+            row = dict(it, locked=not check_mode)
+            rows.append(row)
+            pending = pending_entry(folder, base, it, embedded=True)
+            external = it.get("external_pending") or {}
+            if not replace and (pending or external):
+                row["pending"] = pending or external
+                # A legacy, verified directory CSR can be imported for retries.
+                if not pending and external.get("csr") and not check_mode:
+                    try:
+                        save_pending(folder, row, external["csr"])
+                    except (ValueError, TypeError):
+                        row["pending"] = {"summary": external["summary"]}
+                    else:
+                        row["pending"] = pending_entry(folder, base, it, embedded=True)
+                continue
+            row["generate"] = True
+        return rows
+    except Exception:
+        for row in rows:
+            if row.get("locked"):
+                folder.remove(ledger_path(row) + "/lock", directory=True)
+        raise
+
+
+def begin_requests(folder, items):
+    """Record the attempt before the VMware API can replace a key."""
+    for it in items:
+        if it.get("locked") and it.get("generate"):
+            save_pending(folder, it)
+
+
+def save_pending(folder, it, csr=""):
+    doc = {"old_cert_sha256": it.get("old_sha256"), "date": utcnow().strftime("%Y-%m-%dT%H:%M:%SZ"),
+           "vcenter": it["vcenter"], "csr": csr, "delivered": [],
+           "ritm": (it.get("external_pending") or {}).get("ritm", "") if not it.get("generate") else ""}
+    if csr:
+        doc.update(csr_meta(csr))
+    folder.write(ledger_path(it) + "/request.json", json.dumps(doc) + "\n")
+
+
+def update_requests(folder, items, action):
+    for it in items:
+        if not it.get("locked"):
+            continue
+        base = ledger_path(it)
+        if action == "release":
+            folder.remove(base + "/lock", directory=True)
+        elif action == "save":
+            save_pending(folder, it, it["csr"])
+        elif action == "delivered":
+            doc = _request_doc(folder, base)
+            if doc and doc.get("csr_sha256") == csr_meta(it["csr"])["csr_sha256"]:
+                doc["delivered"] = sorted(set(doc["delivered"]) | set(it["deliveries"]))
+                folder.write(base + "/request.json", json.dumps(doc) + "\n")
+
+
+def write_requests(folder, items, check_mode=False, now=None, replace=False):
     """Write <dest>/<host>/<host>.csr and <dest>/<host>/request.json."""
     now = now or utcnow()
     now_iso = now.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -490,6 +693,7 @@ def write_requests(folder, items, check_mode=False, now=None):
             continue
         if not csr_text.strip():
             continue
+        csr_text = csr_text if csr_text.endswith("\n") else csr_text + "\n"
         meta = csr_meta(csr_text)
         req_doc = {
             "host": host,
@@ -507,11 +711,32 @@ def write_requests(folder, items, check_mode=False, now=None):
             "ritm": it.get("ritm", ""),
             "aap_job_id": str(it.get("aap_job_id", "")),
         }
-        folder.write("%s/%s" % (host, csr_file), csr_text if csr_text.endswith("\n") else csr_text + "\n")
-        folder.write("%s/request.json" % host, json.dumps(req_doc, indent=2) + "\n")
+        status = "written"
+        existing = pending_entry(folder, host, it) or {}
+        saved = existing.get("request") or {}
+        current = existing.get("csr")
+        same_csr = current and current.rstrip("\n") == csr_text.rstrip("\n")
+        if same_csr:
+            if req_doc["ritm"] and not saved.get("ritm"):
+                saved["ritm"] = req_doc["ritm"]
+                folder.write("%s/request.json" % host, json.dumps(saved, indent=2) + "\n")
+            else:
+                status = "exists"
+            req_doc, csr_file = saved, existing["csr_file"]
+        else:
+            if existing and not replace:
+                raw = folder.read("%s/%s" % (host, csr_file))
+                repair = not current and (
+                    saved.get("csr_sha256") == meta["csr_sha256"]
+                    or (not saved and raw and raw.rstrip(b"\n") == csr_text.encode("utf-8").rstrip(b"\n"))
+                )
+                if not repair:
+                    raise DirFail("SA-VMCERT-19", "another pending or incomplete CSR exists in %s" % folder.path(host))
+            folder.write("%s/request.json" % host, json.dumps(req_doc, indent=2) + "\n")
+            folder.write("%s/%s" % (host, csr_file), csr_text)
         written.append({
             "host": host,
-            "status": "written",
+            "status": status,
             "dir": folder.path(host),
             "csr_file": csr_file,
             "request_file": "request.json",
@@ -741,6 +966,8 @@ def read_issued(
             problems=ver["problems"],
             code=ver["code"],
         )
+        if not trust_check:
+            rec["chain"] = [dict(describe_cert(c, now), from_bundle=False) for c in all_cas]
         if ver["problems"]:
             rec["reason"] = "; ".join(ver["problems"])
         out.append(rec)
@@ -750,8 +977,9 @@ def read_issued(
 def main():
     m = AnsibleModule(
         argument_spec=dict(
-            action=dict(type="str", choices=["check_access", "check_pending", "write", "read_issued"], required=True),
+            action=dict(type="str", choices=["check_access", "check_pending", "write", "read_issued", "reserve", "begin", "save", "delivered", "release"], required=True),
             dest=dict(type="str", required=True),
+            replace=dict(type="bool", default=False),
             items=dict(type="list", elements="dict", default=[]),
             discover=dict(type="bool", default=False),
             auth=dict(type="str", choices=["negotiate", "kerberos", "ntlm"], default="negotiate"),
@@ -783,20 +1011,32 @@ def main():
 
     folder = None
     try:
+        if not p["dest"].strip() and p["action"] != "read_issued":
+            raise DirFail("SA-VMCERT-21", "configure vmware_cert_pending_dir before requesting a CSR")
         req_root = p["action"] == "read_issued"
         folder = open_folder(
             p["dest"], auth=p["auth"], encrypt=p["encrypt"], port=p["port"], timeout=p["timeout"], require_root=req_root
         )
+        if p["action"] != "read_issued":
+            require_persistent(folder)
         if p["action"] == "check_access":
-            for it in p["items"] or []:
-                validate_host_segment(it.get("host") or it.get("name") if isinstance(it, dict) else it)
-            folder.check_access(check_mode=m.check_mode)
+            check_access(folder, p["items"], m.check_mode)
             m.exit_json(changed=False, dest=folder.root, msg="directory access verified (%s)" % folder.root)
+        elif p["action"] == "reserve":
+            rows = reserve_requests(folder, p["items"], p["replace"], m.check_mode)
+            m.exit_json(changed=any(r.get("locked") for r in rows), rows=rows)
+        elif p["action"] in ("begin", "save", "delivered", "release"):
+            if not m.check_mode:
+                if p["action"] == "begin":
+                    begin_requests(folder, p["items"])
+                else:
+                    update_requests(folder, p["items"], p["action"])
+            m.exit_json(changed=bool(p["items"]) and not m.check_mode)
         elif p["action"] == "check_pending":
             pending, by_id = check_pending(folder, p["items"])
             m.exit_json(changed=False, pending=pending, pending_by_id=by_id, dest=folder.root)
         elif p["action"] == "write":
-            res = write_requests(folder, p["items"], check_mode=m.check_mode)
+            res = write_requests(folder, p["items"], check_mode=m.check_mode, replace=p["replace"])
             changed = (not m.check_mode) and any(r["status"] == "written" for r in res)
             m.exit_json(changed=changed, written=res, dest=folder.root)
         else:

@@ -87,6 +87,24 @@ def _valid_addr(addr):
     return bool(sep and local and domain and not any(ch.isspace() for ch in parsed))
 
 
+def probe_envelope(smtp, sender, recipients):
+    """Check that the relay accepts the envelope without sending DATA."""
+    sender = parseaddr(sender)[1]
+    try:
+        code, reply = smtp.mail(sender)
+        if code != 250:
+            raise smtplib.SMTPSenderRefused(code, reply, sender)
+        refused = {}
+        for recipient in recipients:
+            code, reply = smtp.rcpt(recipient)
+            if code not in (250, 251):
+                refused[recipient] = (code, reply)
+        if refused:
+            raise smtplib.SMTPRecipientsRefused(refused)
+    finally:
+        smtp.rset()
+
+
 def main():
     module = AnsibleModule(
         argument_spec=dict(
@@ -185,6 +203,7 @@ def main():
             if user:
                 smtp.login(user, password)
             if p['probe']:
+                probe_envelope(smtp, p['sender'], recipients)
                 module.exit_json(changed=False, recipients=recipients,
                                  msg='mail relay %s (%s) reachable and ready' % (where, p['security']))
             refused = smtp.send_message(msg, from_addr=p['sender'], to_addrs=recipients)
@@ -194,7 +213,8 @@ def main():
     except smtplib.SMTPAuthenticationError as e:
         module.fail_json(msg='the mail relay %s refused the login (SMTP relay credential): %s' % (where, e.smtp_code))
     except smtplib.SMTPRecipientsRefused as e:
-        module.fail_json(msg='the mail relay %s refused every recipient: %s' % (where, ', '.join(e.recipients)))
+        module.fail_json(msg='the mail relay %s refused %s: %s' %
+                             (where, 'recipient(s)' if p['probe'] else 'every recipient', ', '.join(e.recipients)))
     except (smtplib.SMTPException, OSError) as e:
         module.fail_json(msg='could not %s through %s: %s' % ('reach the mail relay' if p['probe'] else 'send the email', where, e))
     accepted = [r for r in recipients if r not in refused]

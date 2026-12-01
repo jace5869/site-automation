@@ -1,7 +1,7 @@
 # Changelog
 
 ## 1.148.5 — 2026-12-01
-- **Targeted VMware / ESXi certificate request & install with vSAN-aware maintenance mode, selectable outputs/sources, pre-install verification, TLS handshake confirmation, and coded errors (`SA-VMCERT-01`..`SA-VMCERT-19`):**
+- **Targeted VMware / ESXi certificate request & install with vSAN-aware maintenance mode, selectable outputs/sources, pre-install verification, TLS handshake confirmation, and coded errors (`SA-VMCERT-01`..`SA-VMCERT-22`):**
   - **Shared verification & error utility (`plugins/module_utils/site_vmware_cert_verify.py`):** added `SA-VMCERT-01`..`SA-VMCERT-19` coded operational errors with one-line fixes and shared X.509/CSR/PKCS7 parsing (`certs_in`, `csr_meta`, `build_chain`, `verify_cert_for_host`).
   - **Request job (`playbooks/vmware_cert_request.yml`, `roles/vmware_vm/tasks/cert_request.yml`, `site_vmware_certs.py`, `site_vmware_cert_dir.py`, `plugins/filter/vmware_cert_filters.py`):**
     - Made expiry override explicit via `vmware_cert_request_force: true` (reports `forced - N days left`), while preventing duplicate CSRs on pending ServiceNow or directory requests unless `vmware_cert_request_replace_pending: true` (documenting the pending-key replacement risk).
@@ -10,7 +10,7 @@
   - **Install check & approved (`playbooks/vmware_cert_install_check.yml`, `vmware_cert_install_approved.yml`, `site_vmware_cert_install.py`):**
     - Added selectable `vmware_cert_install_source` (`servicenow` or `directory` reading `<dir>/<host>/` `.cer/.crt/.pem/.p7b/.zip`), pre-install verification of public-key match vs CSR (`SA-VMCERT-12`), host SAN/CN match (`SA-VMCERT-13`), validity/min days (`SA-VMCERT-14`), and DoD CA chain trust (`SA-VMCERT-15`), post-install ESXi TLS handshake SHA-256 verification (`vmware_cert_install_tls_verify: true`, `SA-VMCERT-17`), and conditional maintenance mode exit when connected and healthy (`vmware_cert_install_exit_maintenance: true`, `SA-VMCERT-07`).
     - Added `SA-LIMIT-01` localhost Limit guards to the three VMware request/install playbooks; updated `docs/VMWARE.md` (step-by-step both sources + `SA-VMCERT-xx` troubleshooting), `docs/CERT_RENEWAL_CATALOG.md`, `docs/WORKFLOWS_AND_SCHEDULES.md`, `aap/job_descriptions.yml`, `scripts/gen_template_vars.py`, `scripts/gen_job_catalog.py`, `docs/VARIABLES_REFERENCE.md`, and bumped `SA_VERSION` to `1.148.5`.
-- **To set up:** Re-run **AAP - set up job templates** to update the surveys and descriptions on **VMware - certificate request** and workflow **vCenter and ESXi certificate install, with an approval**; set `cert_install_ca_bundle` to your DoD PKI bundle and attach **Windows file share** if using an SMB `vmware_cert_request_dir` / `vmware_cert_install_dir`.
+- **To set up:** Re-run **AAP - set up job templates** and follow the [manual survey migration](docs/VMWARE.md#upgrade-the-install-workflow-survey-from-11484) for an existing 1.148.4 install workflow. Configure one shared `vmware_cert_pending_dir` for both CSR jobs, set `cert_install_ca_bundle` to your DoD PKI bundle, and attach **Windows file share** where the jobs use SMB.
 
 ## 1.148.4 — 2026-12-01
 - **ANCC "Share to Teams" downtime & unmanaged duration (`wall_fleet.py`, `wall_health.py`, `wall_model.py`, `wall-share.js`, `wall-services.js`, `wall-fleet.js`, `wall-health.js`, `wall-cards.js`, `site-map.js`, `wall-page.js`, `portal.js`):**

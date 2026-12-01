@@ -1,0 +1,306 @@
+#!/usr/bin/env python3
+"""Regressions for the VMware certificate request and install release gate."""
+import errno
+import hashlib
+import pathlib
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+import yaml
+
+from test_vmware_cert_targeted import REPO, NS, _Host, _Task, _load_mod, _make_pki, site_mail, vcert, vci, vdir, vverify
+
+ROOT = pathlib.Path(REPO)
+vf = _load_mod("vmware_cert_filters", ROOT / "plugins/filter/vmware_cert_filters.py")
+TASKS = ROOT / "roles/vmware_vm/tasks"
+HOST = "esx01.example.mil"
+VCENTER = "vc01.example.mil"
+TARGET = dict(name=HOST, host=HOST, kind="esxi", vcenter=VCENTER, id="esxi:esx01", old_sha256="ab" * 32)
+
+
+class PendingRequestsTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.folder = vdir.LocalFolder(self.temp.name)
+        self.csr = _make_pki()["csr_pem"]
+
+    def test_01_exclusive_ledger_survives_email_only_or_output_switch(self):
+        first, = vdir.reserve_requests(self.folder, [TARGET])
+        self.assertTrue(first["generate"])
+        same_host = dict(TARGET, id="scheduled", vcenter="192.0.2.10")
+        for replace in (False, True):
+            raced, = vdir.reserve_requests(self.folder, [same_host], replace=replace)
+            self.assertNotIn("generate", raced)
+        vdir.begin_requests(self.folder, [first])
+        vdir.update_requests(self.folder, [dict(first, csr=self.csr)], "save")
+        vdir.update_requests(self.folder, [first], "release")
+        second, = vdir.reserve_requests(self.folder, [same_host])
+        self.assertNotIn("generate", second)
+        self.assertEqual(second["pending"]["csr"], self.csr)
+        vdir.update_requests(self.folder, [second], "release")
+        forced, = vdir.reserve_requests(self.folder, [same_host], replace=True)
+        self.assertTrue(forced["generate"])
+        for task in ("cert_request.yml", "cert_renew.yml"):
+            self.assertIn("include_tasks: cert_pending.yml", (TASKS / task).read_text())
+        # smbprotocol raises its own OSError subclass for the losing SMB mkdir.
+        class SMBError(OSError):
+            errno = errno.EEXIST
+
+        smb = vdir.SmbFolder.__new__(vdir.SmbFolder)
+        smb.root, smb.kw = "//fileserver.example.mil/pki", {}
+        smb.smb = NS(mkdir=Mock(side_effect=SMBError()))
+        self.assertFalse(smb.mkdir("lock"))
+
+    def test_02_interrupted_and_malformed_records_block_generation(self):
+        original_write = self.folder.write
+
+        def fail_csr(path, data):
+            if path.endswith(".csr"):
+                raise vdir.DirFail("SA-VMCERT-09", "write failed")
+            original_write(path, data)
+
+        with patch.object(self.folder, "write", side_effect=fail_csr):
+            with self.assertRaises(vdir.DirFail):
+                vdir.write_requests(self.folder, [dict(TARGET, csr=self.csr)])
+        pending, _ = vdir.check_pending(self.folder, [TARGET])
+        self.assertIn(HOST, pending)
+        self.assertNotIn("csr", pending[HOST])
+        original_write(HOST + "/request.json", "{")
+        original_write(HOST + "/previous.csr", self.csr)
+        pending, _ = vdir.check_pending(self.folder, [TARGET])
+        self.assertIn(HOST, pending)
+        self.assertNotIn("csr", pending[HOST])
+        self.folder.remove(HOST + "/request.json")
+        self.assertIn(HOST, vdir.check_pending(self.folder, [TARGET])[0])
+
+    def test_03_ambiguous_short_name_includes_matches_and_unread_hosts(self):
+        east = dict(TARGET, name="esx01.east.example.mil")
+        west = dict(TARGET, name="esx01.west.example.mil", why="not connected", connection="disconnected")
+        with self.assertRaisesRegex(Exception, r"SA-VMCERT-20.*esx01.east.example.mil.*esx01.west.example.mil"):
+            vf.vmware_cert_targets([east], ["esx01"], [west])
+        self.assertEqual(vf.vmware_cert_targets([east], [east["name"]], [west]), [east])
+
+    def test_07_job_local_and_missing_mount_are_refused(self):
+        root = "1 0 0:1 / / rw - overlay overlay rw"
+        mounted = "2 1 0:2 /pki /shared rw - xfs /dev/disk rw"
+        ephemeral = "3 2 0:3 / /shared/job rw - tmpfs tmpfs rw"
+        for path, mounts in (("/tmp/pki", [root, mounted]), ("/shared/pki", [root]), ("/shared/job", [root, mounted, ephemeral])):
+            with self.assertRaises(vdir.DirFail) as caught:
+                vdir.require_persistent(vdir.LocalFolder(path), mounts)
+            self.assertEqual(caught.exception.code, "SA-VMCERT-21")
+        vdir.require_persistent(vdir.LocalFolder("/shared/pki"), [root, mounted])
+
+    def test_08_probe_checks_resolved_host_subfolder(self):
+        sub = pathlib.Path(self.temp.name) / HOST
+        sub.mkdir(mode=0o555)
+        with self.assertRaises(vdir.DirFail):
+            vdir.check_access(self.folder, [TARGET])
+        sub.chmod(0o755)
+        vdir.check_access(self.folder, [TARGET])
+        self.assertEqual(list(sub.iterdir()), [])
+        vdir.check_access(self.folder, [dict(TARGET, host="esx02.example.mil")])
+        self.assertFalse((sub.parent / "esx02.example.mil").exists())
+
+    def test_09_probe_rejects_envelope_and_resets_without_data(self):
+        for sender_code, receiver_code in ((550, 250), (250, 550), (250, 251)):
+            smtp = Mock()
+            smtp.mail.return_value = (sender_code, b"sender")
+            smtp.rcpt.return_value = (receiver_code, b"recipient")
+            if 550 in (sender_code, receiver_code):
+                with self.assertRaises(site_mail.smtplib.SMTPException):
+                    site_mail.probe_envelope(smtp, "PKI <pki@example.mil>", ["ops@example.mil"])
+            else:
+                site_mail.probe_envelope(smtp, "PKI <pki@example.mil>", ["ops@example.mil"])
+            smtp.mail.assert_called_once_with("pki@example.mil")
+            smtp.rset.assert_called_once_with()
+            smtp.data.assert_not_called()
+        tasks = yaml.safe_load((TASKS / "cert_request.yml").read_text())
+        delivery = next(t for t in tasks if "reserve pending requests and deliver" in t["name"])
+        self.assertTrue(any("cert_request_email.yml" == t.get("ansible.builtin.include_tasks") for t in delivery["block"]))
+        exit_task = delivery["always"][0]["block"][0]
+        self.assertEqual(exit_task["site_vmware_certs"]["action"], "maintenance_exit")
+        self.assertIn("'entered'", exit_task["vars"]["_vcr_exit_items"])
+
+    def test_10_partial_delivery_reuses_verified_csr_and_skips_completed_outputs(self):
+        first, = vdir.reserve_requests(self.folder, [TARGET])
+        vdir.begin_requests(self.folder, [first])
+        record = dict(first, csr=self.csr)
+        vdir.update_requests(self.folder, [record], "save")
+        vdir.update_requests(self.folder, [dict(record, deliveries=["email:ops@example.mil"])], "delivered")
+        vdir.update_requests(self.folder, [first], "release")
+        retry, = vdir.reserve_requests(self.folder, [TARGET])
+        result = vf.vmware_cert_csr_result(
+            [dict(TARGET, renew="csr")], [], {"connected": True, "reserved_pending": vf.vmware_cert_pending_by_id([retry])}
+        )
+        cert, = result["certs"]
+        self.assertEqual(cert["status"], "made")
+        self.assertEqual(cert["csr"], self.csr)
+        self.assertEqual(vdir.write_requests(self.folder, [dict(TARGET, csr=cert["csr"])])[0]["status"], "written")
+        self.assertEqual(vdir.write_requests(self.folder, [dict(TARGET, csr=cert["csr"])])[0]["status"], "exists")
+        group, = vf.vmware_cert_email_deliveries([cert], ["ops@example.mil", "pki@example.mil"])
+        self.assertEqual(group, {"recipients": ["pki@example.mil"], "certs": [cert]})
+        self.assertNotIn("generate", retry)
+        # Replacing a file's contents while leaving its original metadata must not replay it.
+        vdir.write_requests(self.folder, [dict(TARGET, csr=self.csr)])
+        self.folder.write(HOST + "/" + HOST + ".csr", _make_pki()["csr_pem"])
+        self.assertNotIn("csr", vdir.check_pending(self.folder, [TARGET])[0][HOST])
+        # A legacy catalog delivery can also restore a missing directory output.
+        second_target = dict(TARGET, id="esxi:esx02", host="esx02.example.mil", name="esx02.example.mil")
+        digest = hashlib.sha256(self.csr.encode("utf-8")).hexdigest()
+        ref = dict(id=second_target["id"], text="RITM0012345", number="RITM0012345",
+                   file_name="esx02.example.mil-%s-exp20271201.csr" % digest[:8])
+        response = dict(item=ref, status=200, content=self.csr)
+        restored, = vf.vmware_cert_pending_inputs([second_target], [], {second_target["id"]: ref["text"]}, [response])
+        row, = vdir.reserve_requests(self.folder, [restored])
+        self.assertNotIn("generate", row)
+        self.assertEqual(row["pending"]["csr"], self.csr)
+        self.assertEqual(row["pending"]["ritm"], "RITM0012345")
+        tampered, = vf.vmware_cert_pending_inputs(
+            [second_target], [], {second_target["id"]: ref["text"]}, [dict(response, content="wrong")]
+        )
+        self.assertNotIn("csr", tampered["external_pending"])
+
+
+class InstallGateTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.pki = _make_pki()
+
+    def setUp(self):
+        self.h = _Host(maint=True)
+        self.item = dict(TARGET, cert=vverify.describe_cert(self.pki["leaf"]),
+                         chain=[vverify.describe_cert(self.pki[n]) for n in ("inter", "root")],
+                         directory_source=True)
+        self.auth = Mock(return_value=[True])
+        self.content = NS(authorizationManager=NS(HasPrivilegeOnEntity=self.auth),
+                          sessionManager=NS(currentSession=NS(key="test-session")))
+        self.facts = NS(hosts={HOST: self.h}, name=VCENTER, error="", mode="custom", roots={}, roots_error="",
+                        timeout=5, validate_certs=True, si=NS(RetrieveContent=lambda: self.content))
+
+    def test_04_installed_retry_checks_tls_and_exits_without_reinstall(self):
+        self.h.config.certificate = self.pki["leaf_pem"].encode("ascii")
+        install = Mock()
+        self.h.configManager.certificateManager.InstallServerCertificate = install
+        r = vci.plan_one(self.item, self.facts, True, 5, bundle_cas=[self.pki["root"]], exit_maintenance=True)
+        self.assertEqual(r["status"], "ready", r)
+        self.assertTrue(r["resume"])
+        elapsed = [0]
+        bad = vci.install_esxi(
+            r, self.facts, 1, False, exit_maintenance=True, tls=lambda *args: b"old certificate",
+            clock=lambda: elapsed[0], sleep=lambda seconds: elapsed.__setitem__(0, elapsed[0] + seconds)
+        )
+        self.assertEqual(bad["code"], "SA-VMCERT-17")
+        self.assertEqual(self.h.exit_calls, [])
+        tls = Mock(return_value=self.pki["leaf_der"])
+        out = vci.install_esxi(r, self.facts, 1, False, exit_maintenance=True, tls=tls)
+        self.assertEqual(out["status"], "installed", out)
+        tls.assert_called_once()
+        install.assert_not_called()
+        self.assertEqual(len(self.h.exit_calls), 1)
+        self.assertFalse(vci.shows_new({"not_after": self.item["cert"]["not_after"], "issuer": self.item["cert"]["issuer"]},
+                                       self.item["cert"]))
+
+    def test_05_unknown_health_never_allows_exit(self):
+        for status in ("gray", "unknown", "yellow"):
+            self.h.overallStatus = status
+            result = vcert.exit_maintenance_one(self.h, timeout=0)
+            self.assertEqual(result["code"], "SA-VMCERT-07")
+            self.assertEqual(self.h.exit_calls, [])
+        t = [0]
+        self.h.overallStatus = "gray"
+
+        def healthy_after_sleep(seconds):
+            t[0] += seconds
+            self.h.overallStatus = "green"
+
+        self.assertEqual(vcert.exit_maintenance_one(self.h, 3, sleep=healthy_after_sleep, clock=lambda: t[0])["status"], "exited")
+
+    def test_06_directory_root_cannot_anchor_its_own_chain(self):
+        for trust_check in (True, False):
+            r = vci.plan_one(self.item, self.facts, trust_check, 5)
+            self.assertEqual((r["status"], r["code"]), ("held", "SA-VMCERT-15"))
+        root = vverify.describe_cert(self.pki["root"])
+        self.facts.roots = {root["sha256"]: root["pem"]}
+        r = vci.plan_one(self.item, self.facts, True, 5)
+        self.assertEqual(r["status"], "ready", r)
+        self.assertEqual([x["sha256"] for x in r["chain"]], [self.item["chain"][0]["sha256"], root["sha256"]])
+
+    def test_11_documented_survey_upgrade_matches_workflow_manifest(self):
+        workflow_name = "vCenter and ESXi certificate install, with an approval"
+        manifest = yaml.safe_load((ROOT / "aap/job_templates.yml").read_text())
+        workflow = next(w for w in manifest["workflows"] if w["name"] == workflow_name)
+        questions = {q["variable"]: q for q in workflow["survey"]}
+        docs = (ROOT / "docs/VMWARE.md").read_text().split("### Upgrade the install workflow survey from 1.148.4", 1)[1]
+        docs = docs.split("### Shared pending", 1)[0]
+        self.assertIn("clear **Required**", docs)
+        self.assertIn("Keep the existing site questions", docs)
+        for key in questions:
+            self.assertFalse(questions[key]["required"])
+            self.assertIn(key, docs)
+
+    def test_12_discovery_passes_an_empty_inventory_filter(self):
+        tasks = yaml.safe_load((TASKS / "cert_install_check.yml").read_text())
+        task = next(t for t in tasks if "read target certificates" in t["name"])
+        self.assertEqual(task["vars"]["_vcert_only_in"], "{{ _vci_for }}")
+        self.assertEqual(vf.vmware_cert_targets([TARGET], []), [TARGET])
+        self.assertEqual(vf.vmware_cert_plan([TARGET], {"only": []})["certs"][0]["name"], HOST)
+
+    def test_13_disconnected_host_reconnects_before_certificate_manager_access(self):
+        host = self.h
+        host.runtime.connectionState = "disconnected"
+
+        class DisconnectedHost:
+            name = HOST
+            runtime = host.runtime
+            config = NS(certificate=None)
+            reconnects = 0
+
+            @property
+            def configManager(self):
+                if self.runtime.connectionState != "connected":
+                    raise RuntimeError("unavailable certificate manager")
+                return host.configManager
+
+            def ReconnectHost_Task(self):
+                self.reconnects += 1
+                self.runtime.connectionState = "connected"
+                self.config.certificate = InstallGateTests.pki["leaf_pem"].encode("ascii")
+                return _Task("success")
+
+            def ExitMaintenanceMode_Task(self, **kw):
+                return host.ExitMaintenanceMode_Task(**kw)
+
+        h = DisconnectedHost()
+        self.facts.hosts[HOST] = h
+        self.assertEqual(vci.host_state(h)["connection"], "disconnected")
+        r = vci.plan_one(self.item, self.facts, True, 5, bundle_cas=[self.pki["root"]])
+        self.assertEqual(r["status"], "ready", r)
+        out = vci.install_esxi(r, self.facts, 1, False, tls=lambda *args: self.pki["leaf_der"])
+        self.assertEqual(out["status"], "installed", out)
+        self.assertEqual(h.reconnects, 1)
+
+    def test_14_future_leaf_and_ca_are_both_refused(self):
+        for pki, code in ((_make_pki(leaf_future=True), "SA-VMCERT-14"),
+                          (_make_pki(int_future=True), "SA-VMCERT-15")):
+            item = dict(self.item, cert=vverify.describe_cert(pki["leaf"]),
+                        chain=[vverify.describe_cert(pki[n]) for n in ("inter", "root")])
+            r = vci.plan_one(item, self.facts, True, 5, bundle_cas=[pki["root"]])
+            self.assertEqual((r["status"], r["code"]), ("held", code), r)
+
+    def test_15_check_mode_requires_maintenance_privilege(self):
+        self.auth.return_value = [False]
+        self.h.runtime.inMaintenanceMode = False
+        with patch.object(vcert, "connect", return_value=self.facts.si), patch.object(vcert, "_host", return_value=self.h), patch.object(vcert, "disconnect"):
+            row, = vcert.run_maintenance(NS(check_mode=True), "maintenance_enter", [TARGET], "noAction", 1, True, 1)
+        self.assertEqual(row["code"], "SA-VMCERT-22")
+        self.auth.assert_called_once_with(entity=self.h, sessionId="test-session", privId=["Host.Config.Maintenance"])
+        self.assertEqual(self.h.enter_calls, [])
+        self.h.runtime.inMaintenanceMode = True
+        plan = vci.plan_one(self.item, self.facts, True, 5, bundle_cas=[self.pki["root"]], exit_maintenance=True)
+        self.assertEqual(plan["code"], "SA-VMCERT-22")
+
+
+if __name__ == "__main__":
+    unittest.main()

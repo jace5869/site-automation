@@ -42,6 +42,9 @@ ERROR_CODES = {
     "SA-VMCERT-17": "Verify hostd/rhttpproxy on the ESXi host, check firewall to port 443, or raise vmware_cert_install_host_wait",
     "SA-VMCERT-18": "Set vmware_cert_install_source (servicenow or directory) and provide RITM or directory/host targets",
     "SA-VMCERT-19": "Use the existing pending request/CSR to install, or set vmware_cert_request_replace_pending: true to replace the pending key",
+    "SA-VMCERT-20": "Use an unambiguous FQDN or narrow vmware_vcenters",
+    "SA-VMCERT-21": "Use an SMB share or expose the same persistent mount to the request, renewal and install execution nodes",
+    "SA-VMCERT-22": "Grant Host.Config.Maintenance on the target ESXi host to the vCenter credential",
 }
 
 PEM_BLOCK = re.compile(
@@ -55,6 +58,41 @@ def coded_error(code, detail):
     fix = ERROR_CODES.get(code, "see docs/VMWARE.md")
     msg = str(detail or "").strip().rstrip(".")
     return "%s: %s. Fix: %s" % (code, msg, fix) if msg else "%s: %s" % (code, fix)
+
+
+def maintenance_privilege(content, host):
+    """Check the active vCenter session's maintenance privilege on the host."""
+    granted = content.authorizationManager.HasPrivilegeOnEntity(
+        entity=host, sessionId=content.sessionManager.currentSession.key, privId=["Host.Config.Maintenance"]
+    )
+    return list(granted) == [True]
+
+
+def host_healthy_for_exit(host, timeout, sleep, clock):
+    """Wait for affirmative vCenter health before returning a host to service."""
+    deadline = clock() + max(0, timeout)
+    while True:
+        try:
+            rt = host.runtime
+            conn = str(rt.connectionState)
+            power = str(rt.powerState)
+            health = str(host.overallStatus)
+            if conn != "connected":
+                why = "connectionState is %s" % conn
+            elif power != "poweredOn":
+                why = "powerState is %s" % power
+            elif health != "green":
+                why = "overallStatus is %s" % health
+            elif getattr(rt, "inQuarantineMode", None) is not False:
+                why = "quarantine status is active or unknown"
+            else:
+                return True, ""
+        except Exception as e:  # noqa: BLE001
+            why = "health could not be read (%s)" % e
+        remaining = deadline - clock()
+        if remaining <= 0:
+            return False, why
+        sleep(min(2, remaining))
 
 
 def utcnow():
@@ -330,61 +368,35 @@ def build_chain(leaf, extra_cas=(), bundle_cas=(), now=None):
     """Build and verify the CA chain from leaf up to a root.
     Returns (links: [(cert, from_bundle)], reaches_root, anchored_in_bundle, chain_err)."""
     now = now or utcnow()
-    out, cur, seen = [], leaf, set()
-    bundle_ders = set(c.public_bytes(Encoding.DER) for c in (bundle_cas or ()))
-    bundle_spkis = set(spki_der(c) for c in (bundle_cas or ()))
+    trusted = {c.public_bytes(Encoding.DER) for c in bundle_cas}
+    candidates = [(c, True) for c in bundle_cas] + [(c, False) for c in extra_cas]
 
-    if cur.subject == cur.issuer:
-        return [], False, False, "certificate is self-signed (%s), not issued by a CA" % cur.subject.rfc4514_string()
-
-    while cur.subject != cur.issuer:
-        nxt = next(
-            (c for c in (extra_cas or ()) if c.subject == cur.issuer and is_ca(c) and spki_der(c) not in seen and signed_by(cur, c)),
-            None,
-        )
-        from_bundle = False
-        if nxt is not None:
-            if _utc(nxt, "not_valid_after") <= now:
-                return out, False, False, "CA certificate '%s' in chain expired on %s" % (
-                    nxt.subject.rfc4514_string(), _utc(nxt, "not_valid_after").strftime("%Y-%m-%d %H:%M UTC")
-                )
-            if _utc(nxt, "not_valid_before") > now + datetime.timedelta(hours=1):
-                return out, False, False, "CA certificate '%s' in chain is not valid yet (from %s)" % (
-                    nxt.subject.rfc4514_string(), _utc(nxt, "not_valid_before").strftime("%Y-%m-%d %H:%M UTC")
-                )
-        else:
-            from_bundle = True
-            nxt = next(
-                (c for c in (bundle_cas or ()) if c.subject == cur.issuer and is_ca(c) and spki_der(c) not in seen
-                 and _utc(c, "not_valid_after") > now and signed_by(cur, c)),
-                None,
+    def walk(cur, seen):
+        if cur.subject == cur.issuer:
+            root_ok = signed_by(cur, cur)
+            anchored = root_ok and cur.public_bytes(Encoding.DER) in trusted
+            return [], root_ok, anchored, (
+                "" if anchored else "CA '%s' is not a trusted root" % cur.subject.rfc4514_string()
             )
-            if nxt is None:
-                expired_match = next(
-                    (c for c in (bundle_cas or ()) if c.subject == cur.issuer and is_ca(c) and signed_by(cur, c)),
-                    None,
-                )
-                if expired_match is not None:
-                    return out, False, False, "issuing CA '%s' in CA bundle expired on %s" % (
-                        expired_match.subject.rfc4514_string(),
-                        _utc(expired_match, "not_valid_after").strftime("%Y-%m-%d %H:%M UTC"),
-                    )
-                return out, False, False, "no valid issuing CA found for '%s' (issuer '%s')" % (
-                    cur.subject.rfc4514_string(), cur.issuer.rfc4514_string()
-                )
-        seen.add(spki_der(nxt))
-        out.append((nxt, from_bundle))
-        cur = nxt
+        best = ([], False, False, "no valid issuing CA found for '%s'" % cur.subject.rfc4514_string())
+        for ca, from_bundle in candidates:
+            der = ca.public_bytes(Encoding.DER)
+            if der in seen or ca.subject != cur.issuer or not is_ca(ca) or not signed_by(cur, ca):
+                continue
+            if not _utc(ca, "not_valid_before") <= now < _utc(ca, "not_valid_after"):
+                best = ([], False, False, "issuing CA '%s' is expired or not valid yet" % ca.subject.rfc4514_string())
+                continue
+            rest, root_ok, anchored, err = walk(ca, seen | {der})
+            path = ([(ca, from_bundle)] + rest, root_ok, anchored, err)
+            if anchored:
+                return path
+            if len(path[0]) > len(best[0]):
+                best = path
+        return best
 
-    if not signed_by(cur, cur):
-        return out, False, False, "root CA '%s' self-signature check failed" % cur.subject.rfc4514_string()
-
-    anchored = True
-    if bundle_cas:
-        anchored = (cur.public_bytes(Encoding.DER) in bundle_ders) or (spki_der(cur) in bundle_spkis)
-        if not anchored:
-            return out, True, False, "root CA '%s' is not in the trusted CA bundle (cert_install_ca_bundle)" % cur.subject.rfc4514_string()
-    return out, True, anchored, ""
+    if leaf.subject == leaf.issuer:
+        return [], False, False, "certificate is self-signed (%s), not issued by a CA" % leaf.subject.rfc4514_string()
+    return walk(leaf, set())
 
 
 def verify_cert_for_host(
@@ -454,7 +466,7 @@ def verify_cert_for_host(
 
     # 3. Validity window
     now_epoch = int((now - datetime.datetime(1970, 1, 1)).total_seconds())
-    if desc["not_before_epoch"] > now_epoch + 3600:
+    if desc["not_before_epoch"] > now_epoch:
         add_prob("SA-VMCERT-14", "certificate is not valid yet: valid from %s" % desc["not_before"])
     if desc["days"] < 0:
         add_prob("SA-VMCERT-14", "certificate expired on %s (%d days ago)" % (desc["not_after"], abs(desc["days"])))
