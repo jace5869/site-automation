@@ -1,6 +1,7 @@
 # Changelog
 
 ## 1.148.3 — 2026-12-01
+- **Portal site order default is now empty (A-Z):** `portal_wall_site_order` no longer ships a site-specific order; set your own order in group_vars/all.yml. Examples and tests use placeholder site codes only.
 - **STIG answer keys — sandbox no-data mounts (`roles/check_stig/library/site_stig_answer_host.py`):**
   - Made `/run/netns` inaccessible in the trial sandbox (`InaccessiblePaths=-/run/netns`) and exempted no-data kernel pseudo-filesystems (`nsfs`, `rpc_pipefs`, `nfsd`) in both `probe_mounts()` and `PROBE_PS1`, while continuing to refuse real writable host data mounts (`ext4`, `xfs`, `nfs`, `nfs4`, `tmpfs`, etc.).
 - **STIG answer keys — `answer_keys_values` handling, ACT retry, and unused-key reporting (`plugins/filter/stig_answer_filters.py`, `plugins/filter/stig_answer_cross_filters.py`, `roles/check_stig/tasks/answer_keys_act.yml`, `roles/check_stig/tasks/answer_keys_report.yml`):**
@@ -41,7 +42,7 @@
 ### ANCC Lights Matrix, Service Detail, Ops Monitor Swimlanes & Site Map Callouts (1.148.0)
 - **Service & site resolution engine (`wall_model.py`, `wall_health.py`):**
   - Added single authoritative resolver `resolve_node_service_site()` and `order_sites()`:
-    - Site codes resolve from hostname chars 3–6 lowercased (domain stripped) via `site_code_of()`, ordered strictly by `portal_wall_site_order` (default `["de02", "it03", "dj", "us"]`, exact codes or prefixes, remaining A–Z, `??` last).
+    - Site codes resolve from hostname chars 3–6 lowercased (domain stripped) via `site_code_of()`, ordered strictly by `portal_wall_site_order` (default `["xa01", "xb02", "xc", "xd"]`, exact codes or prefixes, remaining A–Z, `??` last).
     - New hostnames (`char 2` in `p`, `t`, `d`) split post-site letters into `<service> + <3-letter type>` (e.g., `ntxa01ansbcmv01` -> `ansb`/`cmv`, `npxb02dbsedbv01` -> `dbse`/`dbv`) and match longest key in `portal_wall_service_names` (defaults: `adir`, `dbse`, `dbv`, `acas`, `iav`, `nmv`, `ansb`).
     - Old hostnames (`char 2` = `a`, e.g. `naxa01cmv07`) resolve via SolarWinds `svc_*` groups and show tagged **`from SolarWinds group`**. Unmatched non-network nodes resolve as **`Unassigned (<letters>)`**.
     - Enforces safety invariants: ESXi, vCenter, and Photon nodes are never classified as VMs; stale, unknown, or truncated data is never green; confirmed-down always wins.

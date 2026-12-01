@@ -2131,7 +2131,7 @@ class ShareText(unittest.TestCase):
           // HTML table has all 5 headers, ordered rows, and Wall link last
           assert(html.includes("<b>SITEA \\u00b7 28 Nov 08:00 UTC \\u00b7 50 nodes down</b>"));
           for (const col of ["Node", "Server", "Service", "Down since", "Down for"]) assert(html.includes(">" + col + "</th>"));
-          assert(html.indexOf("SITEANODE01") < html.indexOf("SITEANODE02") && html.indexOf("SITEANODE02") < html.indexOf("SITEANODE50"));
+          assert(html.indexOf("SITEANODE01") < html.indexOf("SITEANODE22") && html.indexOf("SITEANODE22") < html.indexOf("SITEANODE50"));
           assert(html.includes("192.0.2.10 / sitea-esx01.corp.example.mil"));
           assert(html.includes('href="https://portal.corp.example.mil/portal/wall?area=monitor"'));
 

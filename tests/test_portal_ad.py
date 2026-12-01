@@ -1649,16 +1649,16 @@ class CodexGate1482Tests(unittest.TestCase):
         import ad_replication as ar
         at = datetime.datetime(2026, 11, 22, 12, 0)
         dcs = [
-            {"dc_id": "npde02ad01", "dc": "npde02ad01", "site": "DE02", "read": True, "repl_read": True, "now": "ok", "worst": ""},
-            {"dc_id": "npit03ad01", "dc": "npit03ad01", "site": "IT03", "read": True, "repl_read": True, "now": "ok", "worst": ""},
-            {"dc_id": "npit03ad02", "dc": "npit03ad02", "site": "IT03", "read": dc2_read, "repl_read": dc2_repl_read, "now": "unknown" if not dc2_read else "ok", "worst": "" if dc2_read else "not polled"},
+            {"dc_id": "npxa01ad01", "dc": "npxa01ad01", "site": "XA01", "read": True, "repl_read": True, "now": "ok", "worst": ""},
+            {"dc_id": "npxb02ad01", "dc": "npxb02ad01", "site": "XB02", "read": True, "repl_read": True, "now": "ok", "worst": ""},
+            {"dc_id": "npxb02ad02", "dc": "npxb02ad02", "site": "XB02", "read": dc2_read, "repl_read": dc2_repl_read, "now": "unknown" if not dc2_read else "ok", "worst": "" if dc2_read else "not polled"},
         ]
         ls = "2026-11-22 11:55:00"
         if links is None:
-            links = [{"src_id": "npde02ad01", "dst_id": "npit03ad01", "frm": "npde02ad01", "to": "npit03ad01",
+            links = [{"src_id": "npxa01ad01", "dst_id": "npxb02ad01", "frm": "npxa01ad01", "to": "npxb02ad01",
                       "nc": "Domain", "nc_dn": "DC=ad,DC=example,DC=mil", "now": "ok", "last_success": ls, "last_failure": "", "failures": 0, "error": ""}]
         return ar.shape(dcs, links, at, {}, datetime.timezone.utc,
-                        site_map_coords={"de02": [50.1, 8.6], "it03": [41.9, 12.5]}, site_order=["de02", "it03"])
+                        site_map_coords={"xa01": [50.1, 8.6], "xb02": [41.9, 12.5]}, site_order=["xa01", "xb02"])
 
     def test_p2_server_grid_never_renders_raw_ok_on_incomplete_destination(self):
         """ad_replication.py:385 — server-rendered grid uses model status, never raw OK when destination read is incomplete."""
@@ -1666,16 +1666,16 @@ class CodexGate1482Tests(unittest.TestCase):
         import ad_replication as ar
         at = datetime.datetime(2026, 11, 22, 12, 0)
         dcs = [
-            {"dc_id": "npde02ad01", "dc": "npde02ad01", "site": "DE02", "read": True, "repl_read": True, "now": "ok", "worst": ""},
-            {"dc_id": "npit03ad01", "dc": "npit03ad01", "site": "IT03", "read": True, "repl_read": False, "now": "ok", "worst": ""},
+            {"dc_id": "npxa01ad01", "dc": "npxa01ad01", "site": "XA01", "read": True, "repl_read": True, "now": "ok", "worst": ""},
+            {"dc_id": "npxb02ad01", "dc": "npxb02ad01", "site": "XB02", "read": True, "repl_read": False, "now": "ok", "worst": ""},
         ]
-        links = [{"src_id": "npde02ad01", "dst_id": "npit03ad01", "frm": "npde02ad01", "to": "npit03ad01",
+        links = [{"src_id": "npxa01ad01", "dst_id": "npxb02ad01", "frm": "npxa01ad01", "to": "npxb02ad01",
                   "nc": "Domain", "nc_dn": "DC=ad,DC=example,DC=mil", "now": "ok", "last_success": "2026-11-22 11:55:00",
                   "last_failure": "", "failures": 0, "error": ""}]
         shaped = ar.shape(dcs, links, at, {}, datetime.timezone.utc)
         self.assertEqual(shaped["ordered"][0]["st"], "ok")  # raw link verdict was ok
         self.assertEqual(shaped["site_model"]["pairs"][0]["status"], "unknown")
-        self.assertEqual(shaped["site_model"]["site_pairs"]["de02>it03"]["status"], "unknown")
+        self.assertEqual(shaped["site_model"]["site_pairs"]["xa01>xb02"]["status"], "unknown")
         grid_html = ar.grid(shaped["matrix"], False, site_model=shaped["site_model"])
         self.assertNotIn("s-ok", grid_html)
         self.assertIn("s-unknown", grid_html)
@@ -1688,16 +1688,16 @@ class CodexGate1482Tests(unittest.TestCase):
         import ad_replication as ar
         shaped = self._shape_two_sites(dc2_repl_read=False, dc2_read=True)
         self.assertEqual(shaped["site_model"]["pairs"][0]["status"], "ok")
-        self.assertEqual(shaped["site_model"]["site_pairs"]["de02>it03"]["status"], "unknown")
+        self.assertEqual(shaped["site_model"]["site_pairs"]["xa01>xb02"]["status"], "unknown")
         self.assertEqual(shaped["site_model"]["corridors"][0]["status"], "unknown")
         self.assertNotIn("s-ok", ar.grid(shaped["matrix"], False, site_model=shaped["site_model"]))
 
         # When the healthy DC instead has an observed failing link while the sibling DC is unread, failing (crit) wins.
-        fail_links = [{"src_id": "npde02ad01", "dst_id": "npit03ad01", "frm": "npde02ad01", "to": "npit03ad01",
+        fail_links = [{"src_id": "npxa01ad01", "dst_id": "npxb02ad01", "frm": "npxa01ad01", "to": "npxb02ad01",
                        "nc": "Domain", "nc_dn": "DC=ad,DC=example,DC=mil", "now": "critical", "last_success": "", "last_failure": "2026-11-22 11:55:00",
                        "failures": 4, "error": "8524"}]
         shaped_fail = self._shape_two_sites(dc2_repl_read=False, dc2_read=False, links=fail_links)
-        self.assertEqual(shaped_fail["site_model"]["site_pairs"]["de02>it03"]["status"], "crit")
+        self.assertEqual(shaped_fail["site_model"]["site_pairs"]["xa01>xb02"]["status"], "crit")
         self.assertEqual(shaped_fail["site_model"]["corridors"][0]["status"], "crit")
 
     @unittest.skipUnless(_browser(), "no google-chrome or chromium")
@@ -1738,10 +1738,10 @@ class CodexGate1482Tests(unittest.TestCase):
         now_iso = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
         ls = (now_dt - datetime.timedelta(minutes=5)).strftime("%Y-%m-%d %H:%M:%S")
         dcs = [
-            {"dc_id": "npde02ad01", "dc": "npde02ad01", "site": "DE02", "read": True, "repl_read": True, "now": "ok", "worst": ""},
-            {"dc_id": "npit03ad01", "dc": "npit03ad01", "site": "IT03", "read": True, "repl_read": True, "now": "ok", "worst": ""},
+            {"dc_id": "npxa01ad01", "dc": "npxa01ad01", "site": "XA01", "read": True, "repl_read": True, "now": "ok", "worst": ""},
+            {"dc_id": "npxb02ad01", "dc": "npxb02ad01", "site": "XB02", "read": True, "repl_read": True, "now": "ok", "worst": ""},
         ]
-        links = [{"src_id": "npde02ad01", "dst_id": "npit03ad01", "frm": "npde02ad01", "to": "npit03ad01",
+        links = [{"src_id": "npxa01ad01", "dst_id": "npxb02ad01", "frm": "npxa01ad01", "to": "npxb02ad01",
                   "nc": "Domain", "nc_dn": "DC=ad,DC=example,DC=mil", "now": "ok", "last_success": ls,
                   "last_failure": "", "failures": 0, "error": ""}]
         shaped = ar.shape(dcs, links, now_dt, {}, datetime.timezone.utc)
@@ -1812,18 +1812,18 @@ class CodexGate1482Tests(unittest.TestCase):
         import ad_replication as ar
         at = datetime.datetime(2026, 11, 22, 12, 0)
         dcs = [
-            {"dc_id": "npde02ad01", "dc": "npde02ad01", "site": "DE02", "read": True, "repl_read": True, "now": "ok", "worst": ""},
-            {"dc_id": "npit03ad01", "dc": "npit03ad01", "site": "IT03", "read": True, "repl_read": True, "now": "critical", "worst": "replication failed"},
+            {"dc_id": "npxa01ad01", "dc": "npxa01ad01", "site": "XA01", "read": True, "repl_read": True, "now": "ok", "worst": ""},
+            {"dc_id": "npxb02ad01", "dc": "npxb02ad01", "site": "XB02", "read": True, "repl_read": True, "now": "critical", "worst": "replication failed"},
         ]
-        # Forward de02 -> it03 is healthy (ok); reverse it03 -> de02 is failing (crit).
+        # Forward xa01 -> xb02 is healthy (ok); reverse xb02 -> xa01 is failing (crit).
         links = [
-            {"src_id": "npde02ad01", "dst_id": "npit03ad01", "frm": "npde02ad01", "to": "npit03ad01",
+            {"src_id": "npxa01ad01", "dst_id": "npxb02ad01", "frm": "npxa01ad01", "to": "npxb02ad01",
              "nc": "Domain", "nc_dn": "DC=ad,DC=example,DC=mil", "now": "ok", "last_success": "2026-11-22 11:55:00", "last_failure": "", "failures": 0, "error": ""},
-            {"src_id": "npit03ad01", "dst_id": "npde02ad01", "frm": "npit03ad01", "to": "npde02ad01",
+            {"src_id": "npxb02ad01", "dst_id": "npxa01ad01", "frm": "npxb02ad01", "to": "npxa01ad01",
              "nc": "Domain", "nc_dn": "DC=ad,DC=example,DC=mil", "now": "critical", "last_success": "", "last_failure": "2026-11-22 11:55:00", "failures": 4, "error": "8524"},
         ]
         shaped = ar.shape(dcs, links, at, {}, datetime.timezone.utc,
-                          site_map_coords={"de02": [50.1, 8.6], "it03": [41.9, 12.5]}, site_order=["de02", "it03"])
+                          site_map_coords={"xa01": [50.1, 8.6], "xb02": [41.9, 12.5]}, site_order=["xa01", "xb02"])
         answer = {
             "db": {"on": True, "age": 0, "stale": "", "refreshing": False, "missing": False,
                    "model": {"run": {"run_id": 1, "as_of": "2026-11-22 12:00 UTC", "age_min": 0, "old": False,
@@ -1835,7 +1835,7 @@ class CodexGate1482Tests(unittest.TestCase):
             "sw": {"on": False, "why": "off"}, "old_after": 90, "poll": 60,
         }
         js = """
-          // First select the healthy forward cell DE02 -> IT03
+          // First select the healthy forward cell XA01 -> XB02
           const okCell = document.querySelector('.adp-mx-tbl button.adp-mcell.ok');
           if (okCell) okCell.click();
           r.beforeRoute = (document.querySelector('.adp-insp .adp-route-big') || {}).textContent || '';
@@ -1846,8 +1846,8 @@ class CodexGate1482Tests(unittest.TestCase):
           r.afterHero = (document.querySelector('.adp-insp .adp-route-hero') || {}).className || '';
         """
         r = Browser1012.page(self, [answer], js)
-        self.assertEqual(r["beforeRoute"], "DE02 → IT03", r)
-        self.assertEqual(r["afterRoute"], "IT03 → DE02", r)
+        self.assertEqual(r["beforeRoute"], "XA01 → XB02", r)
+        self.assertEqual(r["afterRoute"], "XB02 → XA01", r)
         self.assertIn("crit", r["afterHero"], r)
 
     @unittest.skipUnless(_browser(), "no google-chrome or chromium")
@@ -1857,15 +1857,15 @@ class CodexGate1482Tests(unittest.TestCase):
         import ad_replication as ar
         at = datetime.datetime(2026, 11, 22, 12, 0)
         dcs = [
-            {"dc_id": "npde02ad01", "dc": "npde02ad01", "site": "DE02", "read": True, "repl_read": True, "now": "ok", "worst": ""},
-            {"dc_id": "npit03ad01", "dc": "npit03ad01", "site": "IT03", "read": True, "repl_read": True, "now": "ok", "worst": ""},
-            {"dc_id": "npit03ad02", "dc": "npit03ad02", "site": "IT03", "read": False, "repl_read": False, "now": "unknown", "worst": "not polled"},
+            {"dc_id": "npxa01ad01", "dc": "npxa01ad01", "site": "XA01", "read": True, "repl_read": True, "now": "ok", "worst": ""},
+            {"dc_id": "npxb02ad01", "dc": "npxb02ad01", "site": "XB02", "read": True, "repl_read": True, "now": "ok", "worst": ""},
+            {"dc_id": "npxb02ad02", "dc": "npxb02ad02", "site": "XB02", "read": False, "repl_read": False, "now": "unknown", "worst": "not polled"},
         ]
-        links = [{"src_id": "npde02ad01", "dst_id": "npit03ad01", "frm": "npde02ad01", "to": "npit03ad01",
+        links = [{"src_id": "npxa01ad01", "dst_id": "npxb02ad01", "frm": "npxa01ad01", "to": "npxb02ad01",
                   "nc": "Domain", "nc_dn": "DC=ad,DC=example,DC=mil", "now": "ok",
                   "last_success": "2026-11-22 11:55:00", "last_failure": "", "failures": 0, "error": ""}]
         shaped = ar.shape(dcs, links, at, {}, datetime.timezone.utc,
-                          site_map_coords={"de02": [50.1, 8.6], "it03": [41.9, 12.5]}, site_order=["de02", "it03"])
+                          site_map_coords={"xa01": [50.1, 8.6], "xb02": [41.9, 12.5]}, site_order=["xa01", "xb02"])
         self.assertEqual(shaped["site_model"]["max_lag_min"], 5.0)
         answer = {
             "db": {"on": True, "age": 0, "stale": "", "refreshing": False, "missing": False,
@@ -1948,13 +1948,13 @@ class CodexGate1482Tests(unittest.TestCase):
         three_min_iso = three_min_ago.strftime("%Y-%m-%dT%H:%M:%SZ")
         ls = (three_min_ago - datetime.timedelta(minutes=5)).strftime("%Y-%m-%d %H:%M:%S")
         dcs = [
-            {"dc_id": "npde02ad01", "dc": "npde02ad01", "site": "DE02", "read": True, "repl_read": True, "now": "ok", "worst": ""},
-            {"dc_id": "npit03ad01", "dc": "npit03ad01", "site": "IT03", "read": True, "repl_read": True, "now": "critical", "worst": "replication failed"},
+            {"dc_id": "npxa01ad01", "dc": "npxa01ad01", "site": "XA01", "read": True, "repl_read": True, "now": "ok", "worst": ""},
+            {"dc_id": "npxb02ad01", "dc": "npxb02ad01", "site": "XB02", "read": True, "repl_read": True, "now": "critical", "worst": "replication failed"},
         ]
         links = [
-            {"src_id": "npde02ad01", "dst_id": "npit03ad01", "frm": "npde02ad01", "to": "npit03ad01",
+            {"src_id": "npxa01ad01", "dst_id": "npxb02ad01", "frm": "npxa01ad01", "to": "npxb02ad01",
              "nc": "Domain", "nc_dn": "DC=ad,DC=example,DC=mil", "now": "ok", "last_success": ls, "last_failure": "", "failures": 0, "error": ""},
-            {"src_id": "npit03ad01", "dst_id": "npde02ad01", "frm": "npit03ad01", "to": "npde02ad01",
+            {"src_id": "npxb02ad01", "dst_id": "npxa01ad01", "frm": "npxb02ad01", "to": "npxa01ad01",
              "nc": "Domain", "nc_dn": "DC=ad,DC=example,DC=mil", "now": "critical", "last_success": "", "last_failure": ls, "failures": 4, "error": "8524"},
         ]
         shaped = ar.shape(dcs, links, three_min_ago, {}, datetime.timezone.utc)
@@ -2048,19 +2048,19 @@ class CodexGate1482Tests(unittest.TestCase):
         import ad_replication as ar
         at = datetime.datetime(2026, 11, 22, 12, 0)
         dcs = [
-            {"dc_id": "npde02ad01", "dc": "npde02ad01", "site": "DE02", "read": True, "repl_read": True, "now": "ok", "worst": ""},
-            {"dc_id": "npit03ad01", "dc": "npit03ad01", "site": "IT03", "read": True, "repl_read": True, "now": "critical", "worst": "replication failed"},
+            {"dc_id": "npxa01ad01", "dc": "npxa01ad01", "site": "XA01", "read": True, "repl_read": True, "now": "ok", "worst": ""},
+            {"dc_id": "npxb02ad01", "dc": "npxb02ad01", "site": "XB02", "read": True, "repl_read": True, "now": "critical", "worst": "replication failed"},
         ]
         links = [
-            {"src_id": "npde02ad01", "dst_id": "npit03ad01", "frm": "npde02ad01", "to": "npit03ad01",
+            {"src_id": "npxa01ad01", "dst_id": "npxb02ad01", "frm": "npxa01ad01", "to": "npxb02ad01",
              "nc": "Domain", "nc_dn": "DC=ad,DC=example,DC=mil", "now": "ok",
              "last_success": "2026-11-22 11:55:00", "last_failure": "", "failures": 0, "error": ""},
-            {"src_id": "npit03ad01", "dst_id": "npde02ad01", "frm": "npit03ad01", "to": "npde02ad01",
+            {"src_id": "npxb02ad01", "dst_id": "npxa01ad01", "frm": "npxb02ad01", "to": "npxa01ad01",
              "nc": "Domain", "nc_dn": "DC=ad,DC=example,DC=mil", "now": "critical",
              "last_success": "", "last_failure": "2026-11-22 11:58:00", "failures": 4, "error": "8524"},
         ]
         shaped = ar.shape(dcs, links, at, {}, datetime.timezone.utc,
-                          site_map_coords={"de02": [50.1, 8.6], "it03": [41.9, 12.5]}, site_order=["de02", "it03"])
+                          site_map_coords={"xa01": [50.1, 8.6], "xb02": [41.9, 12.5]}, site_order=["xa01", "xb02"])
         sm = shaped["site_model"]
         self.assertTrue(sm["max_lag_failing"], sm)
         self.assertIsNone(sm["max_lag_min"], sm)

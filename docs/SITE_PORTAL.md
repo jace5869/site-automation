@@ -1428,13 +1428,13 @@ Set the map coordinates and WAN pairs in `playbooks/group_vars/all.yml` or on th
 
 ```yaml
 portal_site_map_coords:
-  it03: [39.4, -93.2]
-  de02: {lat: 50.1, lon: 8.7}
+  xb02: [39.4, -93.2]
+  xa01: {lat: 50.1, lon: 8.7}
 portal_site_map_links:
-  - [it03, de02]
+  - [xb02, xa01]
 ```
 
-The site code is characters 3–6 of the short hostname, with two letters followed by two digits. For example, `NPIT03.corp.example.mil` matches `it03`. Matching is case-insensitive.
+The site code is characters 3–6 of the short hostname, with two letters followed by two digits. For example, `NPXB02.corp.example.mil` matches `xb02`. Matching is case-insensitive.
 
 Each valid coordinate entry gets a pin. Use `[lat, lon]`, `{lat: ..., lon: ...}`, or `{latitude: ..., longitude: ...}`. Latitude must be between −90 and 90 and longitude between −180 and 180. The map skips malformed values and `(0, 0)` and shows a warning. The worst matching node status determines the pin colour. A pin with no matching nodes is grey and shows **no nodes with this code**. A key with the wrong format still gets a pin when its coordinates are valid and produces a warning.
 
@@ -2517,7 +2517,7 @@ In 1.144.0, the portal top bar consolidates ops and infrastructure pages under t
 The Lights matrix, Service detail, Ops monitor swimlanes, and Site map resolve sites and services from hostnames and SolarWinds groups as follows:
 
 - **Site code (`site_code_of`):** Characters 3–6 of the short hostname (domain stripped, lowercased, matching two letters + two digits, e.g., `ntxa01ansbcmv01.corp.example.mil` -> `xa01`). Non-site-coded legacy hostnames fall back to `portal_wall_site_from` (`group:loc_*`), or `??`.
-- **Site column/card order (`portal_wall_site_order`):** Ordered list of exact site codes or prefixes (default `["de02", "it03", "dj", "us"]`); remaining sites follow A–Z with `??` last.
+- **Site column/card order (`portal_wall_site_order`):** Ordered list of exact site codes or prefixes (default `["xa01", "xb02", "xc", "xd"]`); remaining sites follow A–Z with `??` last.
 - **New hostnames (char 2 in `p`, `t`, `d`):** Letters after char 6 before digits split into `<service> + <3-letter type>` when longer than 3 characters (for example `ntxa01ansbcmv01` -> `ansb`/`cmv`, `npxb02dbsedbv01` -> `dbse`/`dbv`). The service name is the longest key in `portal_wall_service_names` that `<service>` starts with (`{name, pri}`), falling back to an exact match when a 4-letter token omits a type suffix.
   - Defaults in `portal_wall_service_names`: `adir` -> `Active Directory` (`pri: 1`), `dbse` -> `Database` (`pri: 1`), `dbv` -> `Database` (`pri: 1`), `acas` -> `ACAS` (`pri: 2`), `iav` -> `ACAS` (`pri: 2`), `nmv` -> `Network Management` (`pri: 2`), `ansb` -> `Ansible` (`pri: 2`).
 - **Old hostnames (char 2 = `a`, e.g. `naxa01cmv07`):** Service comes from the node's SolarWinds `svc_*` group (`portal_wall_service_from`) and is tagged **`from SolarWinds group`** in Service detail and Ops monitor.

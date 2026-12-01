@@ -63,7 +63,7 @@ DEFAULT_SERVICE_NAMES = {
     "nmv":  {"name": "Network Management", "pri": 2},
     "ansb": {"name": "Ansible", "pri": 2},
 }
-DEFAULT_SITE_ORDER = ["de02", "it03", "dj", "us"]
+DEFAULT_SITE_ORDER = []
 
 DEFAULTS = {"ds_warn": 85.0, "ds_crit": 95.0, "aggr_warn": 85.0, "aggr_crit": 97.0, "high_pct": 90.0, "high_minutes": 15,
             "exclude": {}, "ds_ignore": ["iso", "isos", "iso-*", "iso_*", "*-iso", "*_iso", "*-isos", "*content-library*"], "snapmirror_lag_warn_hours": 24.0, "snapmirror_lag_crit_hours": 72.0,

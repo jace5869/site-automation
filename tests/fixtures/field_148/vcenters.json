@@ -399,7 +399,7 @@
               "NPXM01DBV01",
               "npxm01sql04",
               "ndxm01ibe03.corp.example.mil",
-              "naxf06wsus01",
+              "naxf06wsus11",
               "naxd04sccm01",
               "ntxc03ib01",
               "NAXH08MAIL01",
@@ -1115,7 +1115,7 @@
               "naxn12dc01",
               "npxm01sql04",
               "naxm01ibe02",
-              "naxf06wsus01",
+              "naxf06wsus11",
               "ntxd04ib02.corp.example.mil",
               "ntxc03ib01",
               "npxe05mail01",
@@ -2404,8 +2404,8 @@
           },
           {
             "id": "vm-1046",
-            "name": "naxf06wsus01",
-            "guest": "naxf06wsus01.corp.example.mil",
+            "name": "naxf06wsus11",
+            "guest": "naxf06wsus11.corp.example.mil",
             "ip": [
               "198.18.1.89"
             ],

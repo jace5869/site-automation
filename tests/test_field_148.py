@@ -127,10 +127,10 @@ class ServiceSiteRuleTests(unittest.TestCase):
 
     def test_order_sites_prefixes_then_az(self):
         got = wall_model.order_sites(
-            ["us02", "de02", "it03", "dj01", "zz01", "aa01"],
-            ["de02", "it03", "dj", "us"],
+            ["xd02", "xa01", "xb02", "xc01", "zz01", "aa01"],
+            ["xa01", "xb02", "xc", "xd"],
         )
-        self.assertEqual(got, ["de02", "it03", "dj01", "us02", "aa01", "zz01"])
+        self.assertEqual(got, ["xa01", "xb02", "xc01", "xd02", "aa01", "zz01"])
 
     def test_esxi_vcenter_photon_never_vms_and_down_stale_rules(self):
         import datetime as _dt
@@ -144,11 +144,11 @@ class ServiceSiteRuleTests(unittest.TestCase):
             "at": at_curr,
             "groups_at": at_curr,
             "nodes": [
-                {"NodeID": 1, "Caption": "npde02esxi01", "DNS": "npde02esxi01.example.test", "IPAddress": "192.0.2.1", "Status": 1, "ResponseTime": 1, "PercentLoss": 0, "UnManaged": False, "StatusDescription": "Node status is Up.", "Vendor": "VMware", "MachineType": "VMware ESXi 8", "LastSync": sync_curr},
-                {"NodeID": 2, "Caption": "npde02vcenter01", "DNS": "npde02vcenter01.example.test", "IPAddress": "192.0.2.2", "Status": 1, "ResponseTime": 1, "PercentLoss": 0, "UnManaged": False, "StatusDescription": "Node status is Up.", "Vendor": "VMware", "MachineType": "VMware Photon OS", "LastSync": sync_curr},
-                {"NodeID": 3, "Caption": "npde02acascmv01", "DNS": "npde02acascmv01.example.test", "IPAddress": "192.0.2.3", "Status": 2, "ResponseTime": -1, "PercentLoss": 100, "UnManaged": False, "StatusDescription": "Node status is Down.", "Vendor": "Linux", "MachineType": "Linux", "LastSync": sync_curr},
-                {"NodeID": 4, "Caption": "npde02acascmv02", "DNS": "npde02acascmv02.example.test", "IPAddress": "192.0.2.4", "Status": 1, "ResponseTime": 1, "PercentLoss": 0, "UnManaged": False, "StatusDescription": "Node status is Up.", "Vendor": "Linux", "MachineType": "Linux", "LastSync": sync_old},
-                {"NodeID": 5, "Caption": "npde02dbsecmv01", "DNS": "npde02dbsecmv01.example.test", "IPAddress": "192.0.2.5", "Status": 1, "ResponseTime": 2, "PercentLoss": 0, "UnManaged": False, "StatusDescription": "Node status is Up.", "Vendor": "Linux", "MachineType": "Linux", "LastSync": sync_old},
+                {"NodeID": 1, "Caption": "npxa01esxi01", "DNS": "npxa01esxi01.example.test", "IPAddress": "192.0.2.1", "Status": 1, "ResponseTime": 1, "PercentLoss": 0, "UnManaged": False, "StatusDescription": "Node status is Up.", "Vendor": "VMware", "MachineType": "VMware ESXi 8", "LastSync": sync_curr},
+                {"NodeID": 2, "Caption": "npxa01vcenter01", "DNS": "npxa01vcenter01.example.test", "IPAddress": "192.0.2.2", "Status": 1, "ResponseTime": 1, "PercentLoss": 0, "UnManaged": False, "StatusDescription": "Node status is Up.", "Vendor": "VMware", "MachineType": "VMware Photon OS", "LastSync": sync_curr},
+                {"NodeID": 3, "Caption": "npxa01acascmv01", "DNS": "npxa01acascmv01.example.test", "IPAddress": "192.0.2.3", "Status": 2, "ResponseTime": -1, "PercentLoss": 100, "UnManaged": False, "StatusDescription": "Node status is Down.", "Vendor": "Linux", "MachineType": "Linux", "LastSync": sync_curr},
+                {"NodeID": 4, "Caption": "npxa01acascmv02", "DNS": "npxa01acascmv02.example.test", "IPAddress": "192.0.2.4", "Status": 1, "ResponseTime": 1, "PercentLoss": 0, "UnManaged": False, "StatusDescription": "Node status is Up.", "Vendor": "Linux", "MachineType": "Linux", "LastSync": sync_old},
+                {"NodeID": 5, "Caption": "npxa01dbsecmv01", "DNS": "npxa01dbsecmv01.example.test", "IPAddress": "192.0.2.5", "Status": 1, "ResponseTime": 2, "PercentLoss": 0, "UnManaged": False, "StatusDescription": "Node status is Up.", "Vendor": "Linux", "MachineType": "Linux", "LastSync": sync_old},
             ],
             "groups": {
                 "list": [(10, "svc_Infrastructure", 1)],
@@ -163,11 +163,11 @@ class ServiceSiteRuleTests(unittest.TestCase):
                     "state": "ok",
                     "at": now - 10,
                     "snap": {
-                        "hosts": [{"name": "npde02esxi01.example.test", "state": "connected"}],
+                        "hosts": [{"name": "npxa01esxi01.example.test", "state": "connected"}],
                         "vms": [
-                            {"name": "npde02esxi01", "guest": "npde02esxi01.example.test", "ip": ["192.0.2.1"], "host": "npde02esxi01.example.test", "power": "poweredOn"},
-                            {"name": "npde02vcenter01", "guest": "npde02vcenter01.example.test", "ip": ["192.0.2.2"], "host": "npde02esxi01.example.test", "power": "poweredOn"},
-                            {"name": "npde02acascmv01", "guest": "npde02acascmv01.example.test", "ip": ["192.0.2.3"], "host": "npde02esxi01.example.test", "power": "poweredOn"},
+                            {"name": "npxa01esxi01", "guest": "npxa01esxi01.example.test", "ip": ["192.0.2.1"], "host": "npxa01esxi01.example.test", "power": "poweredOn"},
+                            {"name": "npxa01vcenter01", "guest": "npxa01vcenter01.example.test", "ip": ["192.0.2.2"], "host": "npxa01esxi01.example.test", "power": "poweredOn"},
+                            {"name": "npxa01acascmv01", "guest": "npxa01acascmv01.example.test", "ip": ["192.0.2.3"], "host": "npxa01esxi01.example.test", "power": "poweredOn"},
                         ],
                     },
                 }
@@ -178,26 +178,26 @@ class ServiceSiteRuleTests(unittest.TestCase):
         fleet = wall_fleet.model(snap, view, fo, now)
         cl = wall_model.classify_fleet_nodes(fleet, {}, now)
         by_name = {n["name"]: n for n in cl["nodes"]}
-        self.assertFalse(by_name["npde02esxi01"]["is_vm"])
-        self.assertFalse(by_name["npde02vcenter01"]["is_vm"])
-        self.assertTrue(by_name["npde02esxi01"]["is_infra"])
-        self.assertTrue(by_name["npde02vcenter01"]["is_infra"])
-        self.assertTrue(by_name["npde02acascmv01"]["is_vm"])
+        self.assertFalse(by_name["npxa01esxi01"]["is_vm"])
+        self.assertFalse(by_name["npxa01vcenter01"]["is_vm"])
+        self.assertTrue(by_name["npxa01esxi01"]["is_infra"])
+        self.assertTrue(by_name["npxa01vcenter01"]["is_infra"])
+        self.assertTrue(by_name["npxa01acascmv01"]["is_vm"])
         # Confirmed down wins over stale/up; stale poll is never green ("up")
         lights = wall_model.build_lights_grid({}, fleet, {}, {}, now)
         ac_row = next(r for r in lights["services"] if r["name"] == "ACAS")
-        self.assertEqual(ac_row["cells"]["de02"]["status"], "down")
-        self.assertEqual(ac_row["cells"]["de02"]["counts"]["down"], 1)
+        self.assertEqual(ac_row["cells"]["xa01"]["status"], "down")
+        self.assertEqual(ac_row["cells"]["xa01"]["counts"]["down"], 1)
         db_row = next(r for r in lights["services"] if r["name"] == "Database")
-        self.assertEqual(db_row["cells"]["de02"]["status"], "stale")
-        self.assertNotEqual(db_row["cells"]["de02"]["status"], "up")
+        self.assertEqual(db_row["cells"]["xa01"]["status"], "stale")
+        self.assertNotEqual(db_row["cells"]["xa01"]["status"], "up")
         # Stale/truncated feed is never green ("up")
         snap_stale = dict(snap, at=at_stale, groups_at=at_stale)
         fleet_stale = wall_fleet.model(snap_stale, view, fo, now)
         lights_stale = wall_model.build_lights_grid({}, fleet_stale, {}, {}, now)
         self.assertTrue(lights_stale["feed"]["stale"])
         db_stale = next(r for r in lights_stale["services"] if r["name"] == "Database")
-        self.assertNotEqual(db_stale["cells"]["de02"]["status"], "up")
+        self.assertNotEqual(db_stale["cells"]["xa01"]["status"], "up")
 
 
 
