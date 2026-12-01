@@ -137,6 +137,9 @@
 # portal_wall_cockpit_seconds: 20                   # Cockpit view auto-rotation seconds (5 to 300)
 # portal_ops_board_area: country                    # Ops board matrix columns: country (first 2 letters upper case) | site
 # portal_ops_board_owner_property: Owner            # SolarWinds node custom property for Owner on Ops board ("" hides)
+# portal_wall_network_force: []                     # Node name globs always classified as Network equipment
+# portal_wall_network_never: []                     # Node name globs never classified as Network equipment
+# portal_wall_network_class: {}                     # Node name glob -> device class (Switch, Router, Firewall, Load balancer, Wireless, Power (UPS/PDU), Out-of-band / console, Network appliance, Other network)
 # portal_wall_site_order: [de02, it03, dj, us]      # Site column and card order (full codes or prefixes; rest A-Z)
 # portal_wall_service_names:                        # New hostname prefix token -> {name, pri}
 #   adir: {name: "Active Directory", pri: 1}

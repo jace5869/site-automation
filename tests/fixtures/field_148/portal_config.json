@@ -198,5 +198,11 @@
   "vcenter_dns": [
     "naxa01vc01.corp.example.mil",
     "npxb02vc01.corp.example.mil"
+  ],
+  "vm_as_switch": "naxh08sw99",
+  "ad_as_firewall": "naxm01fw99",
+  "maybe_network_nodes": [
+    "naxm01gw91",
+    "naxm01ap92"
   ]
 }

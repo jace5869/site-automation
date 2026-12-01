@@ -710,6 +710,17 @@
 ## Network device MachineType or Vendor globs for WAN link status.
 # portal_wall_network_match: ["*Cisco*", "*Juniper*", "*Palo Alto*", "*F5*", "*Riverbed*"]
 
+## 1.149.0: node name globs always classified as Network equipment (overrides negative evidence;
+## excluded from all services)
+# portal_wall_network_force: []
+
+## 1.149.0: node name globs never classified as Network equipment (stay in services)
+# portal_wall_network_never: []
+
+## 1.149.0: node name glob -> device class override (Switch, Router, Firewall, Load balancer,
+## Wireless, Power (UPS/PDU), Out-of-band / console, Network appliance, Other network)
+# portal_wall_network_class: {}
+
 ## 1.138.0: enable the Network & AD health area on /portal/wall (true | false)
 # portal_wall_health: true
 

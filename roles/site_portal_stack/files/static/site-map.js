@@ -673,6 +673,9 @@
       addKV("Coordinate source", coordSourceDetail(it));
       addKV("Region", it.region || "—");
       addKV("Nodes", it.node_note || (it.up + " up / " + it.down + " down" + (it.last_down ? " (+" + it.last_down + " last down)" : "") + " / " + it.warn + " warn / " + it.stale + " stale (of " + it.nodes + ")"));
+      if (typeof it.network_nodes === "number" && it.network_nodes > 0) {
+        addKV("Network equipment", it.network_nodes + " (" + (it.network_up || 0) + " up" + (it.network_down ? ", " + it.network_down + " down" : "") + (it.network_warn ? ", " + it.network_warn + " warn" : "") + ") · " + (it.service_nodes != null ? it.service_nodes : Math.max(0, (it.nodes || 0) - it.network_nodes)) + " service nodes");
+      }
       addKV("WAN", (it.wan_down ? (it.wan_down + " link down · ") : "") + "Max util " + (it.wan_util == null ? "not read" : it.wan_util + "%"));
       addKV("RTT / Loss", (it.rtt !== null ? (it.rtt + " ms") : "—") + " / " + (it.loss !== null ? (it.loss + "%") : "—"));
       drw.appendChild(kv);

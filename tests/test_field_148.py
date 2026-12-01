@@ -203,6 +203,215 @@ class ServiceSiteRuleTests(unittest.TestCase):
 
 
 
+class NetworkEquipmentClassifierTests(unittest.TestCase):
+    """1.149.0: Unit & per-view tests for single wall_model.classify_network_equipment()."""
+
+    def test_enterprise_oids_and_device_classes(self):
+        cases = [
+            ("naxa01sw01", "Cisco", "Catalyst 9300", "1.3.6.1.4.1.9.1.2494", "SNMP", "Switch"),
+            ("naxa01rtr01", "Juniper Networks", "MX480 Router", "1.3.6.1.4.1.2636.1.1.1.2.25", "SNMP", "Router"),
+            ("naxa01fw01", "Palo Alto Networks", "PA-5220", "1.3.6.1.4.1.25461.2.3.43", "SNMP", "Firewall"),
+            ("naxa01lb01", "F5 Networks", "BIG-IP 4200v", "1.3.6.1.4.1.3375.2.1.3.4.111", "SNMP", "Load balancer"),
+            ("naxa01wlc01", "Aruba Networks", "Aruba 7220", "1.3.6.1.4.1.14823.1.1.33", "SNMP", "Wireless"),
+            ("naxa01sw02", "HPE", "ProCurve 2930F", "1.3.6.1.4.1.11.2.3.7.11.181", "SNMP", "Switch"),
+            ("naxa01fw02", "Fortinet", "FortiGate 600E", "1.3.6.1.4.1.12356.101.1.6001", "SNMP", "Firewall"),
+            ("naxa01sw03", "Arista Networks", "DCS-7050SX", "1.3.6.1.4.1.30065.1.3011.7050", "SNMP", "Switch"),
+            ("naxa01wan01", "Riverbed", "SteelHead CX", "1.3.6.1.4.1.17163.1.1", "SNMP", "Network appliance"),
+            ("naxa01ups01", "APC", "Smart-UPS 3000", "1.3.6.1.4.1.318.1.3.27", "SNMP", "Power (UPS/PDU)"),
+            ("naxa01ups02", "Eaton", "9PX UPS", "1.3.6.1.4.1.534.1", "SNMP", "Power (UPS/PDU)"),
+            ("naxa01pdu01", "Raritan", "PX3 Rack PDU", "1.3.6.1.4.1.13742.6", "SNMP", "Power (UPS/PDU)"),
+            ("naxa01con01", "Raritan", "Dominion SX II Console", "1.3.6.1.4.1.13742.2", "SNMP", "Out-of-band / console"),
+            ("naxa01ibx01", "Infoblox", "Trinzic NIOS", "1.3.6.1.4.1.7779.1.1402", "SNMP", "Network appliance"),
+            ("naxa01tap01", "Gigamon", "GigaVUE-HC2", "1.3.6.1.4.1.26866.3.1", "SNMP", "Network appliance"),
+            ("naxa01ix01", "Ixia", "Vision ONE", "1.3.6.1.4.1.3054.1", "SNMP", "Network appliance"),
+        ]
+        for name, vendor, model, oid, sub, exp_cls in cases:
+            r = wall_model.classify_network_equipment({
+                "name": name, "vendor": vendor, "machine_type": model,
+                "sys_object_id": oid, "object_sub_type": sub,
+            })
+            self.assertTrue(r["is_network"], (name, r))
+            self.assertEqual(r["device_class"], exp_cls, (name, r))
+            self.assertTrue(r["summary"].startswith("classified as network equipment: "), r)
+            self.assertGreaterEqual(r["score"], wall_model.NET_SCORE_THRESHOLD, r)
+
+    def test_negative_evidence_vetoes_and_server_hardware(self):
+        ctx = wall_model.extract_network_context(
+            view={"sources": {"vc1": {"kind": "vcenter", "name": "vc01.example.test", "snap": {
+                "hosts": [{"name": "naxa01esx01.example.test", "ip": "192.0.2.10"}],
+                "vms": [{"name": "naxa01sw99", "guest": "naxa01sw99.example.test", "ip": ["192.0.2.11"]}],
+            }}}},
+            ad_run={"dcs": [{"dc": "naxa01dc01.example.test"}], "computers": ["naxb02fw99.example.test"]},
+        )
+        # 1. VM in vCenter named like a switch -> NEVER network
+        r_vm = wall_model.classify_network_equipment(
+            {"name": "naxa01sw99", "ip": "192.0.2.11", "vendor": "Cisco", "machine_type": "Catalyst 9300", "object_sub_type": "SNMP"},
+            context=ctx,
+        )
+        self.assertFalse(r_vm["is_network"], r_vm)
+        self.assertFalse(r_vm["maybe_network"], r_vm)
+        self.assertTrue(r_vm["vetoed"], r_vm)
+
+        # 2. ESXi host -> NEVER network
+        r_esx = wall_model.classify_network_equipment(
+            {"name": "naxa01esx01", "ip": "192.0.2.10", "vendor": "VMware", "machine_type": "VMware ESXi 8.0", "object_sub_type": "SNMP"},
+            context=ctx,
+        )
+        self.assertFalse(r_esx["is_network"], r_esx)
+        self.assertTrue(r_esx["vetoed"], r_esx)
+
+        # 3. AD computer named like a firewall -> NEVER network
+        r_ad = wall_model.classify_network_equipment(
+            {"name": "naxb02fw99", "vendor": "Generic", "machine_type": "Firewall Appliance", "object_sub_type": "SNMP"},
+            context=ctx,
+        )
+        self.assertFalse(r_ad["is_network"], r_ad)
+        self.assertFalse(r_ad["maybe_network"], r_ad)
+        self.assertTrue(r_ad["vetoed"], r_ad)
+
+        # 4. Windows/Linux server on Cisco UCS or HPE ProLiant -> NEVER network
+        r_ucs = wall_model.classify_network_equipment(
+            {"name": "naxa01app01", "vendor": "Cisco", "machine_type": "UCS C240 M6", "os": "Red Hat Enterprise Linux 9", "object_sub_type": "Agent", "groups": ["os_RHEL_9"]},
+            context=ctx,
+        )
+        self.assertFalse(r_ucs["is_network"], r_ucs)
+        self.assertTrue(r_ucs["vetoed"], r_ucs)
+
+        r_hpe = wall_model.classify_network_equipment(
+            {"name": "naxa01win01", "vendor": "Hewlett Packard Enterprise", "machine_type": "ProLiant DL380 Gen10", "os": "Windows Server 2022", "object_sub_type": "WMI"},
+            context=ctx,
+        )
+        self.assertFalse(r_hpe["is_network"], r_hpe)
+        self.assertTrue(r_hpe["vetoed"], r_hpe)
+
+    def test_maybe_network_interfaces_net_group_and_overrides(self):
+        # Low-score unsure node: name token + ICMP -> maybe_network=True, is_network=False
+        r_maybe = wall_model.classify_network_equipment(
+            {"name": "naxa01gw01", "vendor": "Unknown", "machine_type": "", "object_sub_type": "ICMP"},
+        )
+        self.assertFalse(r_maybe["is_network"], r_maybe)
+        self.assertTrue(r_maybe["maybe_network"], r_maybe)
+        self.assertTrue(r_maybe["reasons"], r_maybe)
+
+        # Adding 24 interfaces pushes it over threshold into is_network=True
+        r_if = wall_model.classify_network_equipment(
+            {"name": "naxa01gw01", "vendor": "Unknown", "machine_type": "", "object_sub_type": "SNMP", "interface_count": 24},
+        )
+        self.assertTrue(r_if["is_network"], r_if)
+        self.assertIn("24 interfaces", r_if["summary"])
+
+        # net_ group classifies generic node as network
+        r_grp = wall_model.classify_network_equipment(
+            {"name": "naxa01box01", "vendor": "", "machine_type": "", "groups": ["net_Core"]},
+        )
+        self.assertTrue(r_grp["is_network"], r_grp)
+        self.assertEqual(r_grp["device_class"], "Other network")
+
+        # Overrides: force (beats VM veto), never (beats Cisco OID), class override
+        ctx_vm = {"vc_vm_names": {"vfw01"}}
+        o_force = wall_model.opts_of({
+            "network_force": ["vfw*"],
+            "network_never": ["naxa01sw*"],
+            "network_class": {"vfw*": "Firewall", "naxa01box*": "Out-of-band / console"},
+        })
+        r_f = wall_model.classify_network_equipment(
+            {"name": "vfw01", "is_vm": True, "vendor": "VMware"}, context=ctx_vm, opts=o_force
+        )
+        self.assertTrue(r_f["is_network"], r_f)
+        self.assertEqual(r_f["device_class"], "Firewall")
+        self.assertEqual(r_f["override"], "force")
+        self.assertIn("portal_wall_network_force", r_f["summary"])
+
+        r_n = wall_model.classify_network_equipment(
+            {"name": "naxa01sw01", "vendor": "Cisco", "sys_object_id": "1.3.6.1.4.1.9.1.2494"}, opts=o_force
+        )
+        self.assertFalse(r_n["is_network"], r_n)
+        self.assertEqual(r_n["override"], "never")
+
+        r_c = wall_model.classify_network_equipment(
+            {"name": "naxa01box01", "groups": ["net_Core"]}, opts=o_force
+        )
+        self.assertTrue(r_c["is_network"], r_c)
+        self.assertEqual(r_c["device_class"], "Out-of-band / console")
+
+    def test_every_view_uses_single_classifier(self):
+        import datetime as _dt
+        import wall_health
+        now = 1_800_000_000
+        sync = _dt.datetime.fromtimestamp(now - 10, _dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        snap = {
+            "state": "ok", "at": now - 10, "groups_at": now - 10,
+            "nodes": [
+                {"NodeID": 1, "Caption": "naxa01sw01", "DNS": "naxa01sw01.example.test", "IPAddress": "192.0.2.1", "Status": 2, "ResponseTime": -1, "PercentLoss": 100, "UnManaged": False, "StatusDescription": "Node status is Down.", "Vendor": "Cisco", "MachineType": "Catalyst 9300", "SysObjectID": "1.3.6.1.4.1.9.1.2494", "ObjectSubType": "SNMP", "LastSync": sync},
+                {"NodeID": 2, "Caption": "naxa01fw01", "DNS": "naxa01fw01.example.test", "IPAddress": "192.0.2.2", "Status": 1, "ResponseTime": 5, "PercentLoss": 0, "UnManaged": False, "StatusDescription": "Node status is Up.", "Vendor": "Palo Alto Networks", "MachineType": "PA-5220", "SysObjectID": "1.3.6.1.4.1.25461.2.3.43", "ObjectSubType": "SNMP", "LastSync": sync},
+                {"NodeID": 3, "Caption": "naxa01sw99", "DNS": "naxa01sw99.example.test", "IPAddress": "192.0.2.3", "Status": 1, "ResponseTime": 3, "PercentLoss": 0, "UnManaged": False, "StatusDescription": "Node status is Up.", "Vendor": "VMware, Inc.", "MachineType": "VMware Virtual Platform", "ObjectSubType": "Agent", "LastSync": sync},
+                {"NodeID": 4, "Caption": "naxb02fw99", "DNS": "naxb02fw99.example.test", "IPAddress": "192.0.2.4", "Status": 1, "ResponseTime": 4, "PercentLoss": 0, "UnManaged": False, "StatusDescription": "Node status is Up.", "Vendor": "Generic", "MachineType": "Firewall Appliance", "ObjectSubType": "SNMP", "LastSync": sync},
+                {"NodeID": 5, "Caption": "naxa01gw91", "DNS": "naxa01gw91.example.test", "IPAddress": "192.0.2.5", "Status": 1, "ResponseTime": 4, "PercentLoss": 0, "UnManaged": False, "StatusDescription": "Node status is Up.", "Vendor": "Unknown", "MachineType": "", "ObjectSubType": "ICMP", "LastSync": sync},
+            ],
+            "groups": {
+                "list": [(10, "svc_Core_Apps", 2)],
+                "members": {"1": [10], "2": [10], "3": [10], "4": [10], "5": [10]},
+            },
+        }
+        view = {"sources": {"vc1": {"kind": "vcenter", "name": "vc01", "state": "ok", "at": now - 10, "snap": {
+            "hosts": [{"name": "naxa01esx01", "state": "connected"}],
+            "vms": [{"name": "naxa01sw99", "guest": "naxa01sw99.example.test", "ip": ["192.0.2.3"], "host": "naxa01esx01", "power": "poweredOn"}],
+        }}}, "history": {}}
+        ad_run = {"dcs": [], "computers": ["naxb02fw99.example.test"]}
+        ctx = wall_model.extract_network_context(view=view, ad_run=ad_run)
+        fo, _ = wall_fleet.opts_of({"group_by": "groups"})
+        fleet = wall_fleet.model(snap, view, fo, now)
+
+        # 1. Services view
+        svcs = wall_model.build_services_board(fleet, {}, now, context=ctx)
+        svc_node_names = {n["name"] for s in svcs["services"] for n in s["nodes"]}
+        net_node_names = {n["name"] for n in svcs["network"]["nodes"]}
+        self.assertEqual(net_node_names, {"naxa01sw01", "naxa01fw01"})
+        self.assertEqual(svc_node_names, {"naxa01sw99", "naxb02fw99", "naxa01gw91"})
+        self.assertEqual(svcs["network"]["classes"][0]["name"], "Switch")  # worst-first (Switch has down node)
+        self.assertEqual([m["name"] for m in svcs["maybe_network"]], ["naxa01gw91"])
+        sw_node = next(n for n in svcs["network"]["nodes"] if n["name"] == "naxa01sw01")
+        self.assertIn("classified as network equipment:", sw_node["network_summary"])
+
+        # 2. Ops board view
+        ob = wall_model.build_ops_board(fleet, {}, now, context=ctx)
+        ob_svc_names = {n["name"] for n in ob["nodes"]}
+        self.assertEqual(ob_svc_names, {"naxa01sw99", "naxb02fw99", "naxa01gw91"})
+        self.assertEqual({n["name"] for n in ob["network_equipment"]["nodes"]}, {"naxa01sw01", "naxa01fw01"})
+        self.assertEqual(ob["network_equipment"]["classes"][0]["name"], "Switch")
+        self.assertEqual([m["name"] for m in ob["maybe_network"]], ["naxa01gw91"])
+
+        # 3. Teams share (build_down_summary)
+        ds = wall_model.build_down_summary({}, fleet, None, now, o={}, context=ctx)
+        dn = next(n for n in ds["nodes"] if n["name"] == "naxa01sw01")
+        self.assertEqual(dn["svc"], "Network equipment")
+        self.assertEqual(dn["network_class"], "Switch")
+        self.assertIn("classified as network equipment:", dn["network_summary"])
+
+        # 4. Site map counts
+        sw_snap = {
+            "read_at": now - 10,
+            "nodes": [
+                {"id": 1, "name": "naxa01sw01", "ip": "192.0.2.1", "status_code": 2, "vendor": "Cisco", "model": "Catalyst 9300", "sys_object_id": "1.3.6.1.4.1.9.1.2494", "object_sub_type": "SNMP", "last_sync": now - 10},
+                {"id": 2, "name": "naxa01fw01", "ip": "192.0.2.2", "status_code": 1, "vendor": "Palo Alto Networks", "model": "PA-5220", "sys_object_id": "1.3.6.1.4.1.25461.2.3.43", "object_sub_type": "SNMP", "last_sync": now - 10},
+                {"id": 3, "name": "naxa01sw99", "ip": "192.0.2.3", "status_code": 1, "vendor": "VMware, Inc.", "model": "VMware Virtual Platform", "object_sub_type": "Agent", "last_sync": now - 10},
+                {"id": 4, "name": "naxb02fw99", "ip": "192.0.2.4", "status_code": 1, "vendor": "Generic", "model": "Firewall Appliance", "object_sub_type": "SNMP", "last_sync": now - 10},
+            ],
+            "interfaces": [], "connections": [], "groups": {},
+        }
+        sm = wall_health.build_sitemap(
+            sw_snap, {"state": "ok", "asof": now - 10}, {}, None, now,
+            site_map_coords={"xa01": [39.1, -77.2], "xb02": [38.8, -104.8]},
+            context=ctx,
+        )
+        by_site = {s["id"]: s for s in sm["sites"]}
+        self.assertEqual(by_site["xa01"]["network_nodes"], 2)
+        self.assertEqual(by_site["xa01"]["network_down"], 1)
+        self.assertEqual(by_site["xa01"]["service_nodes"], 1)
+        self.assertEqual(by_site["xb02"]["network_nodes"], 0)
+        self.assertEqual(by_site["xb02"]["service_nodes"], 1)
+
+
 class Field148FixtureTests(unittest.TestCase):
     """Verify the generated fixture matches the real-world field shape."""
 
@@ -1142,6 +1351,91 @@ class TestOpsBoardRenderGates1490(unittest.TestCase):
         for t in res:
             self.assertEqual(t["fakeRows"], 0, t)
             self.assertIn("not read", t["text"], t)
+
+    def test_network_equipment_across_services_opsboard_and_monitor(self):
+        import urllib.request
+        base, stop, fx = harness.start_field_portal()
+        self.addCleanup(stop)
+        pc = fx["portal_config"]
+        vm_sw = pc["vm_as_switch"]
+        ad_fw = pc["ad_as_firewall"]
+        maybe_list = pc["maybe_network_nodes"]
+
+        def _get_json(path):
+            req = urllib.request.Request(base + path, headers={"X-Remote-User": harness.DN})
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+
+        # 1. API invariants across Services, Ops board, Ops monitor, Site map
+        svcs = _get_json("/portal/api/wall/services")
+        ob = _get_json("/portal/api/wall/ops-board")
+        fl = _get_json("/portal/api/wall/fleet")
+        sm = _get_json("/portal/api/sitemap")
+
+        svc_names = {n["name"] for s in svcs["services"] for n in s["nodes"]}
+        net_names = {n["name"] for n in svcs["network"]["nodes"]}
+        self.assertEqual(len(net_names), 120)
+        self.assertFalse(svc_names & net_names, "Network equipment leaked into services!")
+        self.assertIn(vm_sw, svc_names)
+        self.assertNotIn(vm_sw, net_names)
+        vm_sw_node = next(n for s in svcs["services"] for n in s["nodes"] if n["name"] == vm_sw)
+        self.assertTrue(vm_sw_node["is_vm"], vm_sw_node)
+        self.assertIn(ad_fw, svc_names)
+        self.assertNotIn(ad_fw, net_names)
+        self.assertEqual({m["name"] for m in svcs["maybe_network"]}, set(maybe_list))
+        self.assertGreaterEqual(len(svcs["network"]["classes"]), 7)
+
+        # Ops board & Ops monitor agree with Services
+        self.assertEqual({n["name"] for n in ob["network_equipment"]["nodes"]}, net_names)
+        self.assertFalse({n["name"] for n in ob["nodes"]} & net_names)
+        self.assertEqual({n["name"] for n in fl["network_equipment"]["nodes"]}, net_names)
+        self.assertGreater(sum(s.get("network_nodes", 0) for s in sm["all_sites"]), 100)
+
+        # 2. Browser checks: collapsed by default, class chips, drawer reasons, Maybe network
+        cdp = harness.CdpClient(harness.find_browser(), width=1280, height=900)
+        self.addCleanup(cdp.close)
+
+        # Services view
+        cdp.go(base + "/portal/wall?view=services&freeze=1")
+        self.assertTrue(cdp.wait_js("!!document.querySelector('[data-net-group] .svc-net-toggle')", timeout=15))
+        s_init = cdp.js("""(() => ({
+          expanded: document.querySelector('.svc-net-toggle').getAttribute('aria-expanded'),
+          chips: document.querySelectorAll('.svc-net-chip').length,
+          maybe: !!document.querySelector('[data-maybe-network]')
+        }))()""")
+        self.assertEqual(s_init["expanded"], "false")
+        self.assertGreaterEqual(s_init["chips"], 7)
+        self.assertTrue(s_init["maybe"])
+        cdp.js("document.querySelector('.svc-net-toggle').click()")
+        self.assertTrue(cdp.wait_js("document.querySelectorAll('.svc-net-cls').length >= 7", timeout=5))
+        cdp.js("document.querySelector('.svc-net-cls .svc-tile').click()")
+        self.assertTrue(cdp.wait_js("!!document.querySelector('.svc-modal .svc-net-reason')", timeout=5))
+        s_reason = cdp.js("document.querySelector('.svc-modal .svc-net-reason').textContent")
+        self.assertIn("classified as network equipment:", s_reason)
+
+        # Ops board view
+        cdp.go(base + "/portal/wall?view=opsboard&freeze=1")
+        self.assertTrue(cdp.wait_js("!!document.querySelector('[data-ob-net-toggle]')", timeout=15))
+        ob_init = cdp.js("""(() => ({
+          expanded: document.querySelector('[data-ob-net-toggle]').getAttribute('aria-expanded'),
+          chips: document.querySelectorAll('[data-ob-net-class]').length,
+          maybe: !!document.querySelector('[data-maybe-network]')
+        }))()""")
+        self.assertEqual(ob_init["expanded"], "false")
+        self.assertGreaterEqual(ob_init["chips"], 7)
+        self.assertTrue(ob_init["maybe"])
+        cdp.js("document.querySelector('[data-ob-net-class]').click()")
+        self.assertTrue(cdp.wait_js("!!document.querySelector('.ob-drawer .ob-drw-net-cls')", timeout=5))
+        ob_reason = cdp.js("document.querySelector('.ob-drawer .ob-drw-net-cls').textContent")
+        self.assertIn("classified as network equipment:", ob_reason)
+
+        # Ops monitor view
+        cdp.go(base + "/portal/wall?view=monitor&freeze=1")
+        self.assertTrue(cdp.wait_js("!!document.querySelector('[data-fl-net-toggle]')", timeout=15))
+        fl_exp = cdp.js("document.querySelector('[data-fl-net-toggle]').getAttribute('aria-expanded')")
+        self.assertEqual(fl_exp, "false")
+        cdp.js("document.querySelector('[data-fl-net-toggle]').click()")
+        self.assertTrue(cdp.wait_js("document.querySelectorAll('.fl-net-cls-card').length >= 7", timeout=5))
 
 
 if __name__ == "__main__":

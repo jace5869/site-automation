@@ -208,6 +208,30 @@
 .svcd-src-tag.is-name{background:var(--accent-soft);border-color:var(--accent);color:var(--accent)}
 .svcd-src-tag.is-un{background:light-dark(#f1f5f9,#1e293b);border-style:dashed;color:var(--muted)}
 
+/* 1.149.0: Network equipment by-class breakdown + Maybe network (check) list */
+.svc-net-cls-chips{display:flex;flex-wrap:wrap;gap:5px;margin-top:6px;min-width:0}
+.svc-net-chip{appearance:none;border:1px solid var(--edge);border-radius:999px;background:var(--card-strong,var(--card));color:var(--ink);font:600 11px/1.2 var(--mono);padding:2px 8px;cursor:pointer;max-width:100%}
+.svc-net-chip:hover{border-color:var(--accent)}
+.svc-net-chip.st-down{background:var(--critical-bg);border-color:var(--critical-bd);color:var(--critical)}
+.svc-net-chip.st-warn{background:var(--warning-bg);border-color:var(--warning-bd);color:var(--warning)}
+.svc-net-chip.st-stale{background:var(--unknown-bg);border-color:var(--unknown-bd);color:var(--muted)}
+.svc-net-chip.st-up{background:var(--ok-bg);border-color:var(--ok-bd);color:var(--ok)}
+.svc-net-classes{display:flex;flex-direction:column;gap:8px;min-width:0}
+.svc-net-cls{border:1px solid var(--line,var(--edge));border-radius:8px;padding:7px 9px;background:var(--bg2,var(--bg));min-width:0}
+.svc-net-cls-hd{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;margin-bottom:6px}
+.svc-net-cls-nm{font:700 12.5px/1.2 var(--sans);color:var(--ink)}
+.svc-net-reason{overflow-wrap:anywhere;color:var(--ink)}
+.svc-maybe-wrap{margin-top:8px;padding:8px 11px;border:1px dashed var(--edge);border-radius:9px;background:var(--card);min-width:0}
+.svc-maybe-hd{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px}
+.svc-maybe-toggle{appearance:none;border:0;background:transparent;color:var(--ink);font:700 12.5px/1.2 var(--sans);cursor:pointer;padding:0;text-align:left}
+.svc-maybe-note{font-size:11.5px;color:var(--muted);min-width:0;overflow-wrap:anywhere}
+.svc-maybe-list{display:flex;flex-direction:column;gap:4px;margin-top:8px;padding-top:6px;border-top:1px solid var(--line,var(--edge))}
+.svc-maybe-item{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 8px;font-size:12px;padding:3px 0;min-width:0}
+.svc-maybe-nm{font:700 12px/1.2 var(--mono);color:var(--ink)}
+.svc-maybe-svc{font-size:11.5px;color:var(--muted)}
+.svc-maybe-cls{font:600 10.5px/1.2 var(--mono);padding:1px 6px;border-radius:4px;border:1px solid var(--edge);background:var(--bg2,var(--bg));color:var(--label)}
+.svc-maybe-why{font-size:11.5px;color:var(--label);overflow-wrap:anywhere;min-width:0}
+
 @media (max-width:900px){
   .area-services #stage{padding:10px 10px 20px}
   .svc-hd{padding:8px 10px}

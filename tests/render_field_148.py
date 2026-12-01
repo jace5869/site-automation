@@ -377,6 +377,7 @@ class FixtureAdDb(object):
             "read_at": _iso(read_ts),
             "domain": self.ad.get("domain") or "corp.example.mil",
             "dcs": list(self.ad.get("dcs") or []),
+            "computers": list(self.ad.get("computers") or []),
             "links": links,
         }
         return run, ""

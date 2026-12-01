@@ -355,6 +355,8 @@ class SwisHealthReader(object):
             ("N.UnManageFrom", "UnManageFrom"),
             ("N.UnManageUntil", "UnManageUntil"),
             ("N.LastSystemUpTimePollUtc", "LastSystemUpTimePollUtc"),
+            ("N.SysObjectID", "SysObjectID"),
+            ("N.ObjectSubType", "ObjectSubType"),
         ]
         extra = opt_node_cols + [("N.CustomProperties.%s AS cp_%s" % (p, p), "custom property %s" % p) for p in props]
 
@@ -391,6 +393,11 @@ class SwisHealthReader(object):
                 "status_text": str(r.get("StatusDescription") or ""),
                 "vendor": str(r.get("Vendor") or ""),
                 "model": str(r.get("MachineType") or ""),
+                "sys_object_id": str(r.get("SysObjectID") or ""),
+                "object_sub_type": str(r.get("ObjectSubType") or ""),
+                "node_type": str(r.get("NodeType") or ""),
+                "os": str(r.get("OS") or r.get("OperatingSystem") or ""),
+                "interface_count": r.get("InterfaceCount") if isinstance(r.get("InterfaceCount"), int) else None,
                 "location": str(r.get("Location") or ""),
                 "resp": _num(r.get("ResponseTime")),
                 "loss": _num(r.get("PercentLoss")),
@@ -1553,6 +1560,7 @@ def build_health_model(swis_snap, swis_meta, ad_run, ad_meta, opts, tracker, now
             "sustained_minutes": o["sustained_minutes"],
             "down_polls": o["down_polls"],
         },
+        "ad_computers": list(ad_run.get("computers") or []) if isinstance(ad_run, dict) else [],
         "links": dict(full_links or {}),
     }
 
@@ -1703,7 +1711,8 @@ def _eval_sitemap_site(snodes, now, poll_stale_s, feed_expired, feed_incomplete,
 
 
 def build_sitemap(swis_snap, swis_meta, opts, tracker, now, enclave="", title="",
-                  site_map_coords=None, coord_warnings=None, site_map_links=None, network_match=None):
+                  site_map_coords=None, coord_warnings=None, site_map_links=None, network_match=None,
+                  context=None, wall_opts=None):
     """Build the configured Site map with status from SolarWinds nodes and WAN interfaces."""
     o = health_opts(opts)
     now = float(now)
@@ -1723,12 +1732,43 @@ def build_sitemap(swis_snap, swis_meta, opts, tracker, now, enclave="", title=""
 
     if site_map_links is None and isinstance(opts, dict):
         site_map_links = opts.get("site_map_links")
+    custom_net_match = network_match if (network_match is not None and network_match != NETWORK_MATCH) else None
     if network_match is None:
         network_match = NETWORK_MATCH
 
     coords, warnings = parse_site_map_coords(site_map_coords)
     all_warnings = list(dict.fromkeys(list(coord_warnings or []) + warnings))
     snap = swis_snap or {}
+    net_opts = wall_model.opts_of(wall_opts if isinstance(wall_opts, dict) else (opts if isinstance(opts, dict) else {}))
+    net_ctx = wall_model._merge_network_context(wall_model.extract_network_context(swis_snap=snap), context)
+    groups_by_node = collections.defaultdict(list)
+    for gname, nids in (snap.get("groups") or {}).items():
+        if isinstance(nids, (list, tuple, set)):
+            for nid_g in nids:
+                groups_by_node[str(nid_g)].append(str(gname))
+
+    def _is_net_node(n):
+        nid_s = str(n.get("id") if n.get("id") is not None else "")
+        cls = wall_model.classify_network_equipment(
+            {
+                "nid": nid_s,
+                "name": n.get("name") or "",
+                "dns": n.get("dns") or "",
+                "ip": n.get("ip") or "",
+                "vendor": n.get("vendor") or "",
+                "machine_type": n.get("model") or "",
+                "sys_object_id": n.get("sys_object_id") or "",
+                "object_sub_type": n.get("object_sub_type") or "",
+                "node_type": n.get("node_type") or "",
+                "os": n.get("os") or "",
+                "groups": groups_by_node.get(nid_s) or (),
+                "interface_count": n.get("interface_count"),
+            },
+            context=net_ctx,
+            opts=net_opts,
+        )
+        return cls["is_network"]
+
     site_nodes = collections.defaultdict(list)
     node_site = {}
     for node in snap.get("nodes") or []:
@@ -1794,10 +1834,21 @@ def build_sitemap(swis_snap, swis_meta, opts, tracker, now, enclave="", title=""
         snodes = site_nodes[sname] if valid_code else []
         lat, lon = entry["coord"]
         ev_s = _eval_sitemap_site(snodes, now, poll_stale_s, feed_expired, feed_incomplete, sw_asof, o)
+        net_tot = net_up = net_dn = net_wn = 0
         for n, st, vu, eff in ev_s["eff_nodes"]:
+            n_is_net = _is_net_node(n)
+            if n_is_net:
+                net_tot += 1
+                if eff == "up":
+                    net_up += 1
+                elif eff == "down":
+                    net_dn += 1
+                elif eff == "warn":
+                    net_wn += 1
             if not feed_expired and (
                 n.get("id") in wan_nodes
-                or any(wall_model.matches(n.get(field) or "", network_match) for field in ("model", "vendor"))
+                or n_is_net
+                or (custom_net_match and any(wall_model.matches(n.get(field) or "", custom_net_match) for field in ("model", "vendor")))
             ):
                 if eff == "down":
                     endpoint_samples[sname].append(("crit", "%s network device down" % n["name"], min(vu, feed_hard_until) if (vu is not None and feed_hard_until is not None) else (vu or feed_hard_until)))
@@ -1848,6 +1899,11 @@ def build_sitemap(swis_snap, swis_meta, opts, tracker, now, enclave="", title=""
             "valid_until": site_valid_until,
             "extra_members": ev_s["extra_members"],
             "nodes": len(snodes),
+            "service_nodes": max(0, len(snodes) - net_tot),
+            "network_nodes": net_tot,
+            "network_up": net_up,
+            "network_down": net_dn,
+            "network_warn": net_wn,
             "up": up, "down": down, "warn": warn, "stale": unk, "unmanaged": unman,
             "wan_util": round(site_wan_util[sname], 1) if sname in site_wan_util else None,
             "wan_down": site_wan_down[sname],
@@ -1873,6 +1929,16 @@ def build_sitemap(swis_snap, swis_meta, opts, tracker, now, enclave="", title=""
             continue
         snodes = site_nodes.get(sc) or []
         ev_u = _eval_sitemap_site(snodes, now, poll_stale_s, feed_expired, feed_incomplete, sw_asof, o)
+        u_net_tot = u_net_up = u_net_dn = u_net_wn = 0
+        for n, _st, _vu, eff in ev_u["eff_nodes"]:
+            if _is_net_node(n):
+                u_net_tot += 1
+                if eff == "up":
+                    u_net_up += 1
+                elif eff == "down":
+                    u_net_dn += 1
+                elif eff == "warn":
+                    u_net_wn += 1
         all_sites.append({
             "id": sc,
             "name": sc,
@@ -1888,6 +1954,11 @@ def build_sitemap(swis_snap, swis_meta, opts, tracker, now, enclave="", title=""
             "valid_until": ev_u["valid_until"],
             "extra_members": ev_u["extra_members"],
             "nodes": len(snodes),
+            "service_nodes": max(0, len(snodes) - u_net_tot),
+            "network_nodes": u_net_tot,
+            "network_up": u_net_up,
+            "network_down": u_net_dn,
+            "network_warn": u_net_wn,
             "up": ev_u["up"], "down": ev_u["down"], "warn": ev_u["warn"], "stale": ev_u["stale"], "unmanaged": ev_u["unmanaged"],
             "wan_util": round(site_wan_util[sc], 1) if sc in site_wan_util else None,
             "wan_down": site_wan_down[sc],
@@ -1967,11 +2038,12 @@ class HealthBoard(object):
     """1.138.0: Background reader serving both /api/wall/health and /api/sitemap without double-polling SolarWinds.
     Runs while viewed (stops after IDLE_STOP), backs off on auth failure, never blocks the HTTP thread."""
 
-    def __init__(self, cfg, log, ad_db=None, reader=None, netlive=None):
+    def __init__(self, cfg, log, ad_db=None, reader=None, netlive=None, collector=None):
         self.cfg = cfg
         self.log = log
         self.ad_db = ad_db
         self.netlive = netlive
+        self.collector = collector
         self.opts = health_opts(getattr(cfg, "wall_health_opts", None) or getattr(cfg, "wall_opts", None))
         self.tracker = HealthTracker()
         self.lock = threading.Lock()
@@ -2161,6 +2233,8 @@ class HealthBoard(object):
         now = time.time() if now is None else float(now)
         with self.lock:
             snap, sw_meta = self._swis_fallback()
+            view = self.collector.view() if (getattr(self, "collector", None) is not None and hasattr(self.collector, "view")) else None
+            ctx = wall_model.extract_network_context(view=view, ad_run=self.ad_run, swis_snap=snap)
             return build_sitemap(
                 snap, sw_meta, self.opts, self.tracker, now,
                 enclave=getattr(self.cfg, "wall_enclave", ""),
@@ -2169,6 +2243,8 @@ class HealthBoard(object):
                 coord_warnings=getattr(self.cfg, "site_map_coords_warnings", None),
                 site_map_links=getattr(self.cfg, "site_map_links", None),
                 network_match=getattr(self.cfg, "wall_network_match", None),
+                context=ctx,
+                wall_opts=getattr(self.cfg, "wall_opts", None),
             )
 
     def answer_health(self, etag_in="", now=None):

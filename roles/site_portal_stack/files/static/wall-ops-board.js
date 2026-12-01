@@ -27,6 +27,8 @@
     ownerFilter: "",
     statusFilter: "all",
     nodeSearch: "",
+    netExpanded: false,
+    maybeExpanded: false,
     selectedCell: null,
     sortAlerts: {
       down: { col: "mins", dir: -1 },
@@ -1065,11 +1067,212 @@
     ], { "aria-label": "Ops board summary and health" });
   }
 
+  function openNetworkDrawer(titleLabel, nodes, counts, effSt) {
+    ST.selectedCell = {
+      isNetwork: true,
+      pri: 4,
+      svcId: "net",
+      svcName: titleLabel || "Network equipment",
+      area: "Network",
+      nodes: Array.isArray(nodes) ? nodes : [],
+      counts: counts || {},
+      effSt: effSt || "stale"
+    };
+    renderAll();
+    var closeBtn = document.getElementById("ob-drw-close");
+    if (closeBtn) closeBtn.focus();
+  }
+
+  function buildNetworkBand(doc, fi) {
+    var netEq = doc && doc.network_equipment;
+    var maybeList = Array.isArray(doc && doc.maybe_network)
+      ? doc.maybe_network
+      : (netEq && Array.isArray(netEq.maybe_network) ? netEq.maybe_network : []);
+    if (!netEq && !maybeList.length) return null;
+
+    var wrap = el("div", "ob-net-band-wrap", null, { "data-ob-network-band": "1" });
+    var allNodes = (netEq && Array.isArray(netEq.nodes)) ? netEq.nodes : [];
+    var classes = (netEq && Array.isArray(netEq.classes)) ? netEq.classes : [];
+    var wf = wallFresh();
+    var netEv = (wf && allNodes.length)
+      ? wf.evaluateMembers(allNodes, nowMs(), {
+          boardStale: isUnreach() || !!(fi && fi.stale),
+          incomplete: !!(fi && fi.memInc),
+          feedValidUntil: doc && doc.feed ? doc.feed.valid_until : null,
+          anchor: ST.anchor
+        })
+      : { status: (netEq && netEq.status) || "stale", counts: (netEq && netEq.counts) || { total: allNodes.length, up: 0, warn: 0, down: 0, stale: 0, unmgd: 0 } };
+    var nc = netEv.counts || {};
+    var bandSt = nc.down > 0 ? "down" : (nc.warn > 0 ? "warn" : (nc.stale > 0 || (fi && (fi.stale || fi.memInc)) ? "stale" : "up"));
+    var accentCls = bandSt === "down" ? "accent-crit" : (bandSt === "warn" ? "accent-warn" : "accent-info");
+
+    var panel = el("section", "ob-panel ob-net-band " + accentCls, null, {
+      "aria-label": "Network equipment",
+      "data-net-band": "1"
+    });
+    var tog = el("button", "ob-net-tog", [
+      (ST.netExpanded ? "▾ " : "▸ ") + "Network equipment (" + (nc.total || allNodes.length) + ")"
+    ], {
+      type: "button",
+      "aria-expanded": ST.netExpanded ? "true" : "false",
+      "data-ob-net-toggle": "1"
+    });
+    tog.addEventListener("click", function () {
+      ST.netExpanded = !ST.netExpanded;
+      renderAll();
+    });
+
+    var chips = el("div", "ob-net-chips", [
+      nc.down ? el("span", "ob-pill st-down", [nc.down + " Down"]) : null,
+      nc.warn ? el("span", "ob-pill st-warn", [nc.warn + " Warn"]) : null,
+      (nc.stale || (fi && (fi.stale || fi.memInc) && nc.up)) ? el("span", "ob-pill st-stale", [(nc.stale || 0) + " Stale"]) : null,
+      (nc.up && !(fi && (fi.stale || fi.memInc))) ? el("span", "ob-pill st-up", [nc.up + " Up"]) : null,
+      nc.unmgd ? el("span", "ob-pill st-unmgd", [nc.unmgd + " Unmgd"]) : null
+    ]);
+
+    panel.appendChild(el("div", "ob-panel-hd ob-net-band-hd", [
+      el("div", "ob-net-hd-l", [
+        tog,
+        el("span", "ob-mx-sub", ["Separate from services · by class · worst first"])
+      ]),
+      chips
+    ]));
+
+    if (classes.length) {
+      var clsRow = el("div", "ob-net-cls-bar");
+      for (var ci = 0; ci < classes.length; ci++) {
+        (function (clsObj) {
+          var cNodes = Array.isArray(clsObj.nodes) ? clsObj.nodes : [];
+          var cEv = (wf && cNodes.length)
+            ? wf.evaluateMembers(cNodes, nowMs(), {
+                boardStale: isUnreach() || !!(fi && fi.stale),
+                incomplete: !!(fi && fi.memInc),
+                feedValidUntil: doc && doc.feed ? doc.feed.valid_until : null,
+                anchor: ST.anchor
+              })
+            : { status: clsObj.status || "stale", counts: clsObj.counts || { total: cNodes.length } };
+          var cc = cEv.counts || {};
+          var cst = cc.down > 0 ? "down" : (cc.warn > 0 ? "warn" : (cc.stale > 0 || (fi && (fi.stale || fi.memInc)) ? "stale" : "up"));
+          var lbl = clsObj.name + " " + (cc.total || cNodes.length) +
+            (cc.down ? " (" + cc.down + "D)" : cc.warn ? " (" + cc.warn + "W)" : "");
+          var btn = el("button", "ob-net-cls-chip " + stateClass(cst), [lbl], {
+            type: "button",
+            "data-ob-net-class": clsObj.name,
+            title: clsObj.name + ": click to inspect devices and classification reasons"
+          });
+          btn.addEventListener("click", function () {
+            openNetworkDrawer("Network equipment · " + clsObj.name, cNodes, cc, cst);
+          });
+          clsRow.appendChild(btn);
+        })(classes[ci]);
+      }
+      panel.appendChild(clsRow);
+    }
+
+    if (ST.netExpanded) {
+      var body = el("div", "ob-net-body");
+      if (!classes.length) {
+        body.appendChild(el("div", "ob-net-empty", ["No network equipment classified."]));
+      } else {
+        for (var cj = 0; cj < classes.length; cj++) {
+          (function (clsObj) {
+            var cNodes = Array.isArray(clsObj.nodes) ? clsObj.nodes : [];
+            var cEv = (wf && cNodes.length)
+              ? wf.evaluateMembers(cNodes, nowMs(), {
+                  boardStale: isUnreach() || !!(fi && fi.stale),
+                  incomplete: !!(fi && fi.memInc),
+                  feedValidUntil: doc && doc.feed ? doc.feed.valid_until : null,
+                  anchor: ST.anchor
+                })
+              : { status: clsObj.status || "stale", counts: clsObj.counts || { total: cNodes.length } };
+            var cc = cEv.counts || {};
+            var sec = el("div", "ob-net-cls-sec");
+            sec.appendChild(el("div", "ob-net-cls-sec-hd", [
+              el("span", "ob-net-cls-sec-nm", [clsObj.name + " (" + (cc.total || cNodes.length) + ")"]),
+              el("div", "ob-net-chips", [
+                cc.down ? el("span", "ob-pill st-down", [cc.down + " Down"]) : null,
+                cc.warn ? el("span", "ob-pill st-warn", [cc.warn + " Warn"]) : null,
+                cc.stale ? el("span", "ob-pill st-stale", [cc.stale + " Stale"]) : null,
+                cc.up ? el("span", "ob-pill st-up", [cc.up + " Up"]) : null
+              ])
+            ]));
+            var grid = el("div", "ob-net-nodes");
+            var shown = cNodes.slice(0, 24);
+            for (var ni = 0; ni < shown.length; ni++) {
+              (function (nd) {
+                var est = nodeUiState(nd, doc, fi);
+                var nbtn = el("button", "ob-net-node " + stateClass(est), [
+                  el("span", "ob-net-dot " + stateClass(est)),
+                  el("span", "ob-net-nm", [nd.name || "Unknown"]),
+                  nd.site ? el("span", "ob-net-site", [nd.site]) : null
+                ], {
+                  type: "button",
+                  title: (nd.name || "") + " — " + (nd.network_summary || "classified as network equipment")
+                });
+                nbtn.addEventListener("click", function () {
+                  openNetworkDrawer("Network equipment · " + clsObj.name, [nd], { total: 1 }, est);
+                });
+                grid.appendChild(nbtn);
+              })(shown[ni]);
+            }
+            if (cNodes.length > shown.length) {
+              var moreBtn = el("button", "ob-net-more", ["+" + (cNodes.length - shown.length) + " more…"], { type: "button" });
+              moreBtn.addEventListener("click", function () {
+                var cst = cc.down > 0 ? "down" : (cc.warn > 0 ? "warn" : (cc.stale > 0 ? "stale" : "up"));
+                openNetworkDrawer("Network equipment · " + clsObj.name, cNodes, cc, cst);
+              });
+              grid.appendChild(moreBtn);
+            }
+            sec.appendChild(grid);
+            body.appendChild(sec);
+          })(classes[cj]);
+        }
+      }
+      panel.appendChild(body);
+    }
+    wrap.appendChild(panel);
+
+    if (maybeList.length) {
+      var mbTog = el("button", "ob-maybe-tog", [
+        (ST.maybeExpanded ? "▾ " : "▸ ") + "Maybe network (check) (" + maybeList.length + ")"
+      ], {
+        type: "button",
+        "aria-expanded": ST.maybeExpanded ? "true" : "false",
+        "data-ob-maybe-toggle": "1"
+      });
+      mbTog.addEventListener("click", function () {
+        ST.maybeExpanded = !ST.maybeExpanded;
+        renderAll();
+      });
+      var mbPanel = el("section", "ob-panel ob-maybe-band", [
+        el("div", "ob-panel-hd ob-maybe-hd", [
+          mbTog,
+          el("span", "ob-mx-sub", ["Low score — stayed in their service"])
+        ])
+      ], { "aria-label": "Maybe network check list", "data-maybe-network": "1" });
+      if (ST.maybeExpanded) {
+        var mList = el("div", "ob-maybe-list");
+        for (var mi = 0; mi < maybeList.length; mi++) {
+          var m = maybeList[mi];
+          mList.appendChild(el("div", "ob-maybe-row", [
+            el("span", "ob-maybe-nm", [m.name || ""]),
+            el("span", "ob-maybe-svc", ["in " + (m.svc || "Service Unknown")]),
+            m.device_class ? el("span", "ob-maybe-cls", [m.device_class]) : null,
+            el("span", "ob-maybe-why", [(Array.isArray(m.reasons) && m.reasons.length) ? m.reasons.join("; ") : (m.summary || "")])
+          ]));
+        }
+        mbPanel.appendChild(mList);
+      }
+      wrap.appendChild(mbPanel);
+    }
+    return wrap;
+  }
+
   function buildDrawer(doc, fi) {
     var sel = ST.selectedCell;
     if (!sel) return null;
     // Re-resolve live cell from doc so freshness expiry updates an open drawer
-    var liveHit = findCellForAlertOrNode(sel.svcId, sel.svcName, sel.area);
+    var liveHit = sel.isNetwork ? null : findCellForAlertOrNode(sel.svcId, sel.svcName, sel.area);
     var liveCell = liveHit ? liveHit.cell : null;
     var liveEv = liveCell ? evalCell(liveCell, doc, fi) : null;
     var effSt = liveEv ? cellUiState(liveEv) : sel.effSt;
@@ -1086,30 +1289,36 @@
       "aria-labelledby": "ob-drw-title"
     });
 
-    var openSvcBtn = el("button", "ob-drw-svc-btn", ["Open in Services \u2192"], {
-      type: "button",
-      id: "ob-drw-open-svc",
-      "data-ob-open-services": sel.svcId + ":" + sel.area
-    });
-    openSvcBtn.addEventListener("click", function () {
-      var svcId = sel.svcId;
-      var areaCode = sel.area;
-      closeDrawer();
-      if (ST.api && typeof ST.api.openServiceDetail === "function") {
-        ST.api.openServiceDetail(svcId, areaCode);
-      }
-    });
+    var openSvcBtn = null;
+    if (!sel.isNetwork) {
+      openSvcBtn = el("button", "ob-drw-svc-btn", ["Open in Services \u2192"], {
+        type: "button",
+        id: "ob-drw-open-svc",
+        "data-ob-open-services": sel.svcId + ":" + sel.area
+      });
+      openSvcBtn.addEventListener("click", function () {
+        var svcId = sel.svcId;
+        var areaCode = sel.area;
+        closeDrawer();
+        if (ST.api && typeof ST.api.openServiceDetail === "function") {
+          ST.api.openServiceDetail(svcId, areaCode);
+        }
+      });
+    }
 
     var closeBtn = el("button", "ob-drw-close", ["Close"], { type: "button", id: "ob-drw-close" });
     closeBtn.addEventListener("click", closeDrawer);
 
+    var drwTitle = sel.isNetwork ? sel.svcName : (sel.svcName + " \u00b7 " + sel.area);
+    var drwSub = sel.isNetwork
+      ? ("Network equipment \u00b7 " + stateLabel(effSt, !!(liveEv && liveEv.lastDown)) + " \u00b7 " + (cnt.total || nlist.length) + " device" + ((cnt.total || nlist.length) === 1 ? "" : "s"))
+      : ("Priority " + (sel.pri <= 3 ? sel.pri : "Other") + " \u00b7 " + stateLabel(effSt, !!(liveEv && liveEv.lastDown)) +
+         " \u00b7 " + (cnt.total || nlist.length) + " node" + ((cnt.total || nlist.length) === 1 ? "" : "s"));
+
     var hd = el("div", "ob-drw-hd", [
       el("div", "ob-drw-hd-text", [
-        el("h3", "", [sel.svcName + " \u00b7 " + sel.area], { id: "ob-drw-title" }),
-        el("p", "ob-drw-sub", [
-          "Priority " + (sel.pri <= 3 ? sel.pri : "Other") + " \u00b7 " + stateLabel(effSt, !!(liveEv && liveEv.lastDown)) +
-          " \u00b7 " + (cnt.total || nlist.length) + " node" + ((cnt.total || nlist.length) === 1 ? "" : "s")
-        ])
+        el("h3", "", [drwTitle], { id: "ob-drw-title" }),
+        el("p", "ob-drw-sub", [drwSub])
       ]),
       el("div", "ob-drw-acts", [openSvcBtn, closeBtn])
     ]);
@@ -1134,16 +1343,19 @@
       var meta = el("div", "ob-drw-meta", [
         n.ip ? el("span", "", ["IP: ", el("b", "", [n.ip])]) : null,
         n.site ? el("span", "", ["Site: ", el("b", "", [n.site])]) : null,
+        n.network_class ? el("span", "", ["Class: ", el("b", "", [n.network_class])]) : null,
         (doc.owner_property && n.owner) ? el("span", "", ["Owner: ", el("b", "", [n.owner])]) : null,
         (typeof n.rt === "number" && n.rt >= 0) ? el("span", "", ["RT: ", el("b", "", [Math.round(n.rt) + " ms"])]) : null,
         (typeof n.loss === "number" && n.loss > 0) ? el("span", "", ["Loss: ", el("b", "", [Math.round(n.loss) + "%"])]) : null
       ]);
+      var netSummary = n.network_summary || (n.is_network ? ("classified as network equipment" + (Array.isArray(n.network_reasons) && n.network_reasons.length ? ": " + n.network_reasons.join("; ") : "")) : "");
       var card = el("div", "ob-drw-node " + stateClass(est), [
         el("div", "ob-drw-node-top", [
           el("span", "ob-drw-host", [n.name || "Unknown"]),
           el("span", "ob-pill " + stateClass(est), [stateLabel(est, lastDn)])
         ]),
         meta,
+        netSummary ? el("div", "ob-drw-net-cls", [netSummary]) : null,
         dur ? el("div", "ob-drw-dur", [dur]) : null,
         n.why ? el("div", "ob-drw-why", [n.why]) : null
       ]);
@@ -1178,7 +1390,11 @@
     ST.root.appendChild(buildOpsHeader(doc, fi));
 
     var grid = el("div", "ob-grid");
-    grid.appendChild(buildMatrixPanel(doc, fi));
+    var leftCol = el("div", "ob-left");
+    leftCol.appendChild(buildMatrixPanel(doc, fi));
+    var netBand = buildNetworkBand(doc, fi);
+    if (netBand) leftCol.appendChild(netBand);
+    grid.appendChild(leftCol);
 
     var right = el("div", "ob-right");
     right.appendChild(buildControlsCard(doc, fi));

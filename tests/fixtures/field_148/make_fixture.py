@@ -326,6 +326,48 @@ def build_fixture():
     sw_vm_matched_set = set(vm_eligible[:560])
     sw_vm_not_in_vc_set = set(vm_eligible[560:590])
 
+    # Special 1.149.0 network-classifier field fixture test cases (keeping exact 967 total & status counts):
+    #  - vm_as_switch_idx: a matched vCenter VM whose name looks like a switch (must stay a VM, NOT network)
+    #  - ad_as_fw_idx: a non-VM node in AD computers whose name looks like a firewall (must stay in services, NOT network)
+    #  - maybe_net_idxs: 2 non-VM, non-AD nodes with weak network tokens & ICMP-only (stay in service + Maybe network list)
+    non_vm_non_special = [
+        i for i, sp in enumerate(raw_specs)
+        if sp["role"] not in ("ntw", "esx", "vc", "dc")
+        and i not in sw_vm_matched_set
+        and i not in sw_vm_not_in_vc_set
+        and statuses[i] == "up"
+    ]
+    vm_as_switch_idx = next(i for i in vm_eligible[:560] if raw_specs[i]["special"] == "" and statuses[i] == "up")
+    ad_as_fw_idx = non_vm_non_special[0]
+    maybe_net_idxs = set(non_vm_non_special[1:3])
+
+    # Diverse multi-vendor network equipment profiles covering all 9 device classes:
+    # (Vendor, MachineType, SysObjectID, ObjectSubType, OSGroup, InterfaceCount)
+    net_profiles = [
+        ("Cisco", "Catalyst 9300-48P", "1.3.6.1.4.1.9.1.2494", "SNMP", "os_Cisco_IOS_XE", 52),
+        ("Cisco", "ASR 1002-X Router", "1.3.6.1.4.1.9.1.1208", "SNMP", "os_Cisco_IOS_XE", 18),
+        ("Cisco", "ASA 5525-X Firewall", "1.3.6.1.4.1.9.1.1902", "SNMP", "os_Appliance_Linux", 10),
+        ("Cisco", "WLC 5520 Wireless Controller", "1.3.6.1.4.1.9.1.2170", "SNMP", "os_Appliance_Linux", 8),
+        ("Juniper Networks", "EX4300 Switch", "1.3.6.1.4.1.2636.1.1.1.2.63", "SNMP", "os_Juniper_Junos", 48),
+        ("Juniper Networks", "MX480 Router", "1.3.6.1.4.1.2636.1.1.1.2.25", "SNMP", "os_Juniper_Junos", 24),
+        ("Palo Alto Networks", "PA-5220 Firewall", "1.3.6.1.4.1.25461.2.3.43", "SNMP", "os_Appliance_Linux", 16),
+        ("F5 Networks", "BIG-IP 4200v Load Balancer", "1.3.6.1.4.1.3375.2.1.3.4.111", "SNMP", "os_Appliance_Linux", 12),
+        ("Aruba Networks", "Aruba 7220 Mobility Controller", "1.3.6.1.4.1.14823.1.1.33", "SNMP", "os_Appliance_Linux", 6),
+        ("Hewlett Packard Enterprise", "ProCurve 2930F Switch", "1.3.6.1.4.1.11.2.3.7.11.181", "SNMP", "os_Appliance_Linux", 28),
+        ("Fortinet", "FortiGate 600E Firewall", "1.3.6.1.4.1.12356.101.1.6001", "SNMP", "os_Appliance_Linux", 14),
+        ("Arista Networks", "DCS-7050SX Switch", "1.3.6.1.4.1.30065.1.3011.7050", "SNMP", "os_Appliance_Linux", 48),
+        ("Riverbed Technology", "SteelHead CX-3070", "1.3.6.1.4.1.17163.1.1", "SNMP", "os_Appliance_Linux", 6),
+        ("APC", "Smart-UPS RT 3000", "1.3.6.1.4.1.318.1.3.27", "SNMP", "os_Appliance_Linux", 2),
+        ("Eaton", "9PX 6000i UPS", "1.3.6.1.4.1.534.1", "SNMP", "os_Appliance_Linux", 2),
+        ("Raritan", "PX3-5466R Rack PDU", "1.3.6.1.4.1.13742.6", "SNMP", "os_Appliance_Linux", 2),
+        ("Opengear", "IM7248-2-DAC Console Server", "1.3.6.1.4.1.25049.1.72", "SNMP", "os_Appliance_Linux", 4),
+        ("Infoblox", "Trinzic TE-1425 NIOS", "1.3.6.1.4.1.7779.1.1402", "SNMP", "os_Appliance_Linux", 4),
+        ("Gigamon", "GigaVUE-HC2 Packet Broker", "1.3.6.1.4.1.26866.3.1", "SNMP", "os_Appliance_Linux", 24),
+        ("Generic", "Generic Network Device", "", "ICMP", "os_Appliance_Linux", 2),
+    ]
+    ntw_seen = 0
+    maybe_seen = 0
+
     # Sites with WorldMap points (4 sites not in portal_site_map_coords)
     worldmap_sites = {"xh08", "xj09", "xk10", "xl11"}
 
@@ -334,40 +376,71 @@ def build_fixture():
     for idx, sp in enumerate(raw_specs):
         nid = 1001 + idx
         short_lower = next_short(sp["env"], sp["site"], sp["role"])
+        special_tag = sp["special"]
+        if idx == vm_as_switch_idx:
+            short_lower = "na%ssw99" % sp["site"]
+            special_tag = "vm_as_switch"
+        elif idx == ad_as_fw_idx:
+            short_lower = "na%sfw99" % sp["site"]
+            special_tag = "ad_as_fw"
+        elif idx in maybe_net_idxs:
+            maybe_seen += 1
+            short_lower = "na%s%s9%d" % (sp["site"], "gw" if maybe_seen == 1 else "ap", maybe_seen)
+            special_tag = "maybe_net"
         dns = "%s.%s" % (short_lower, DOMAIN)
         ip = _ip_for(idx)
         st = statuses[idx]
+        sys_oid = ""
+        obj_sub = "WMI"
+        if_count = None
+        net_group_name = ""
 
         if sp["special"] == "vc_vcsa":
             caption = _format_caption(short_lower, rng, force_upper=False, force_fqdn=True)
             vendor, mtype = "VMware Inc.", "VMware vCenter Server Appliance"
             os_grp = "os_VMware_Photon"
+            sys_oid, obj_sub = "1.3.6.1.4.1.6876.4.3", "SNMP"
         elif sp["special"] == "vc_photon":
             caption = _format_caption(short_lower, rng, force_upper=False, force_fqdn=False)
             vendor, mtype = "VMware, Inc.", "VMware Photon OS"
             os_grp = "os_VMware_Photon"
+            sys_oid, obj_sub = "1.3.6.1.4.1.6876.4.3", "SNMP"
         elif sp["special"] == "esx":
             caption = _format_caption(short_lower, rng, force_upper=False, force_fqdn=True)
             vendor = "VMware Inc."
             mtype = "VMware ESXi 8.0" if (idx % 3 != 0) else "VMware ESX Server"
             os_grp = "os_VMware_ESXi"
+            sys_oid, obj_sub = "1.3.6.1.4.1.6876.4.1", "SNMP"
         elif sp["role"] == "ntw":
             caption = _format_caption(short_lower, rng)
-            pick = idx % 3
-            if pick == 0:
-                vendor, mtype, os_grp = "Cisco", "Catalyst 9300", "os_Cisco_IOS_XE"
-            elif pick == 1:
-                vendor, mtype, os_grp = "Juniper Networks", "EX4300 Switch", "os_Juniper_Junos"
-            else:
-                vendor, mtype, os_grp = "Arista Networks", "DCS-7050SX Router", "os_Appliance_Linux"
+            prof = net_profiles[ntw_seen % len(net_profiles)]
+            ntw_seen += 1
+            vendor, mtype, sys_oid, obj_sub, os_grp, if_count = prof
+            if not sys_oid:
+                net_group_name = "net_Other_Gear"
+            elif ntw_seen % 4 == 0:
+                net_group_name = "net_Core_Infrastructure"
+        elif idx == ad_as_fw_idx:
+            caption = short_lower
+            vendor, mtype = "Generic", "Firewall Security Host"
+            sys_oid, obj_sub, os_grp = "", "SNMP", ""
+        elif idx in maybe_net_idxs:
+            caption = short_lower
+            vendor, mtype = "Unknown", ""
+            sys_oid, obj_sub, os_grp = "", "ICMP", ""
         elif idx in sw_vm_matched_set or idx in sw_vm_not_in_vc_set:
-            caption = _format_caption(short_lower, rng)
+            caption = short_lower if idx == vm_as_switch_idx else _format_caption(short_lower, rng)
             vendor = "VMware, Inc." if (idx % 2 == 0) else "VMware Inc."
             mtype = rng.choice(["VMware Virtual Platform", "VMware7,1", "VMware Virtual Machine"])
             if sp["role"] in ("dc", "wsus", "sccm", "mail", "ca", "prt", "fs"):
                 os_grp = rng.choice(["os_Windows_Server_2019", "os_Windows_Server_2022", "os_Windows_Server_2025"])
+                sys_oid, obj_sub = "1.3.6.1.4.1.311.1.1.3.1.2", "WMI"
             else:
                 os_grp = rng.choice(["os_RHEL_8", "os_RHEL_9", "os_Windows_Server_2022"])
+                if "Windows" in os_grp:
+                    sys_oid, obj_sub = "1.3.6.1.4.1.311.1.1.3.1.2", "WMI"
+                else:
+                    sys_oid, obj_sub = "1.3.6.1.4.1.8072.3.2.10", "Agent"
         else:
             caption = _format_caption(short_lower, rng)
             vendor, mtype = rng.choice([
@@ -376,6 +449,10 @@ def build_fixture():
                 ("Cisco", "UCS C240 M6"),
             ])
             os_grp = rng.choice(["os_RHEL_8", "os_RHEL_9", "os_Windows_Server_2019", "os_Windows_Server_2022"])
+            if "Windows" in os_grp:
+                sys_oid, obj_sub = "1.3.6.1.4.1.311.1.1.3.1.2", "WMI"
+            else:
+                sys_oid, obj_sub = "1.3.6.1.4.1.8072.3.2.10", "Agent"
 
         unman_from = unman_until = last_up_poll = None
         if st == "up":
@@ -425,6 +502,9 @@ def build_fixture():
             "StatusDescription": st_desc,
             "Vendor": vendor,
             "MachineType": mtype,
+            "SysObjectID": sys_oid,
+            "ObjectSubType": obj_sub,
+            "InterfaceCount": if_count,
             "Location": loc_val,
             "ResponseTime": rt,
             "PercentLoss": loss,
@@ -455,9 +535,10 @@ def build_fixture():
             "ip": ip,
             "site": sp["site"],
             "role": sp["role"],
-            "special": sp["special"],
+            "special": special_tag,
             "status": st,
             "os_grp": os_grp,
+            "net_grp": net_group_name,
             "in_vc": idx in sw_vm_matched_set,
             "not_in_vc": idx in sw_vm_not_in_vc_set,
         })
@@ -492,6 +573,8 @@ def build_fixture():
         map_guids.append(gname)
         add_container(gname, 1)
     for name in ODD_GROUPS:
+        add_container(name, 1)
+    for name in ("net_Core_Infrastructure", "net_Other_Gear"):
         add_container(name, 1)
 
     members = []  # {"ContainerID": cid, "MemberPrimaryID": mid, "MemberEntityType": "Orion.Nodes"|"Orion.Groups"}
@@ -537,20 +620,29 @@ def build_fixture():
         m = non_ntw_meta[(i * 7 + 3) % len(non_ntw_meta)]
         add_member(sname, m["nid"])
 
-    # Assign svc_*, loc_*, os_*, MAPS-<GUID>, odd groups
+    # Assign svc_*, loc_*, os_*, net_*, MAPS-<GUID>, odd groups
     for m in node_meta:
         nid = m["nid"]
         # os_* group
-        add_member(m["os_grp"], nid)
+        if m["os_grp"]:
+            add_member(m["os_grp"], nid)
+        if m.get("net_grp"):
+            add_member(m["net_grp"], nid)
         # loc_* group (~95% of nodes, leaving ~48 without a loc_* group -> ?? column)
         if m["special"] or rng.random() < 0.95:
             add_member(SITE_TO_LOC[m["site"]], nid)
 
         # svc_* group
         if m["role"] == "ntw":
-            # ~30% of network nodes also belong to a svc_* group; ~70% stay network-only (Network equipment bucket)
+            # ~30% of network nodes also belong to a svc_* group (must STILL be excluded from services!)
             if rng.random() < 0.30:
                 add_member(rng.choice(["svc_Load_Balancers", "svc_Proxy_Ingress", "svc_DNS_Resolvers", "svc_Monitoring_Pollers"]), nid)
+        elif m["special"] == "ad_as_fw":
+            add_member("svc_Web_FrontEnd", nid)
+        elif m["special"] == "vm_as_switch":
+            add_member("svc_App_Tier_Alpha", nid)
+        elif m["special"] == "maybe_net":
+            add_member("svc_Monitoring_Pollers", nid)
         elif m["special"] in ("vc_vcsa", "vc_photon", "esx", "dc"):
             add_member(role_primary_svc[m["role"]], nid)
         else:
@@ -1115,6 +1207,11 @@ def build_fixture():
             },
         ],
     }
+    ad_computers = [m["dns"] for m in dc_meta]
+    ad_fw_meta = next(m for m in node_meta if m["special"] == "ad_as_fw")
+    ad_computers.append(ad_fw_meta["dns"])
+    vm_sw_meta = next(m for m in node_meta if m["special"] == "vm_as_switch")
+    maybe_meta = [m for m in node_meta if m["special"] == "maybe_net"]
     ad_doc = {
         "base_now": BASE_NOW,
         "seed": SEED,
@@ -1122,6 +1219,7 @@ def build_fixture():
         "read_at": _iso(ad_read_ts),
         "domain": DOMAIN,
         "dcs": ad_dcs,
+        "computers": ad_computers,
         "links": ad_links,
     }
     portal_config_doc = {
@@ -1183,6 +1281,9 @@ def build_fixture():
         "esxi_dns": [m["dns"] for m in esx_meta],
         "vcenter_nodes": [m["caption"] for m in vc_meta],
         "vcenter_dns": [m["dns"] for m in vc_meta],
+        "vm_as_switch": vm_sw_meta["caption"],
+        "ad_as_firewall": ad_fw_meta["caption"],
+        "maybe_network_nodes": [m["caption"] for m in maybe_meta],
     }
     manifest_doc = {
         "seed": SEED,

@@ -230,6 +230,37 @@
       "worst": ""
     }
   ],
+  "computers": [
+    "naxa01dc01.corp.example.mil",
+    "npxa01dc02.corp.example.mil",
+    "naxb02dc01.corp.example.mil",
+    "npxb02dc02.corp.example.mil",
+    "naxc03dc01.corp.example.mil",
+    "npxc03dc02.corp.example.mil",
+    "naxd04dc01.corp.example.mil",
+    "npxd04dc02.corp.example.mil",
+    "naxe05dc01.corp.example.mil",
+    "npxe05dc02.corp.example.mil",
+    "naxf06dc01.corp.example.mil",
+    "npxf06dc02.corp.example.mil",
+    "naxg07dc01.corp.example.mil",
+    "npxg07dc02.corp.example.mil",
+    "naxh08dc01.corp.example.mil",
+    "npxh08dc02.corp.example.mil",
+    "naxj09dc01.corp.example.mil",
+    "npxj09dc02.corp.example.mil",
+    "naxk10dc01.corp.example.mil",
+    "npxk10dc02.corp.example.mil",
+    "naxl11dc01.corp.example.mil",
+    "npxl11dc02.corp.example.mil",
+    "naxn12dc01.corp.example.mil",
+    "npxn12dc02.corp.example.mil",
+    "naxp13dc01.corp.example.mil",
+    "npxp13dc02.corp.example.mil",
+    "naxq14dc01.corp.example.mil",
+    "npxq14dc02.corp.example.mil",
+    "naxm01fw99.corp.example.mil"
+  ],
   "links": [
     {
       "frm": "npxa01dc02.corp.example.mil",
@@ -244,8 +275,8 @@
       "frm": "npxa01dc02.corp.example.mil",
       "to": "naxa01dc01.corp.example.mil",
       "nc": "Configuration",
-      "last_success": "2025-11-30T10:42:20Z",
-      "lag_min": 6.0,
+      "last_success": "2025-11-30T10:36:20Z",
+      "lag_min": 12.0,
       "failures": 0,
       "error": ""
     },
@@ -253,8 +284,8 @@
       "frm": "npxa01dc02.corp.example.mil",
       "to": "naxa01dc01.corp.example.mil",
       "nc": "Schema",
-      "last_success": "2025-11-30T10:46:20Z",
-      "lag_min": 2.0,
+      "last_success": "2025-11-30T10:40:20Z",
+      "lag_min": 8.0,
       "failures": 0,
       "error": ""
     },
@@ -262,8 +293,8 @@
       "frm": "naxb02dc01.corp.example.mil",
       "to": "naxa01dc01.corp.example.mil",
       "nc": "Domain",
-      "last_success": "2025-11-30T10:38:20Z",
-      "lag_min": 10.0,
+      "last_success": "2025-11-30T10:34:20Z",
+      "lag_min": 14.0,
       "failures": 0,
       "error": ""
     },
@@ -271,8 +302,8 @@
       "frm": "naxb02dc01.corp.example.mil",
       "to": "naxa01dc01.corp.example.mil",
       "nc": "Configuration",
-      "last_success": "2025-11-30T10:38:20Z",
-      "lag_min": 10.0,
+      "last_success": "2025-11-30T10:37:20Z",
+      "lag_min": 11.0,
       "failures": 0,
       "error": ""
     },
@@ -280,8 +311,8 @@
       "frm": "naxb02dc01.corp.example.mil",
       "to": "naxa01dc01.corp.example.mil",
       "nc": "Schema",
-      "last_success": "2025-11-30T10:39:20Z",
-      "lag_min": 9.0,
+      "last_success": "2025-11-30T10:43:20Z",
+      "lag_min": 5.0,
       "failures": 0,
       "error": ""
     },
@@ -289,15 +320,6 @@
       "frm": "naxa01dc01.corp.example.mil",
       "to": "npxa01dc02.corp.example.mil",
       "nc": "Domain",
-      "last_success": "2025-11-30T10:39:20Z",
-      "lag_min": 9.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "naxa01dc01.corp.example.mil",
-      "to": "npxa01dc02.corp.example.mil",
-      "nc": "Configuration",
       "last_success": "2025-11-30T10:46:20Z",
       "lag_min": 2.0,
       "failures": 0,
@@ -306,7 +328,34 @@
     {
       "frm": "naxa01dc01.corp.example.mil",
       "to": "npxa01dc02.corp.example.mil",
+      "nc": "Configuration",
+      "last_success": "2025-11-30T10:38:20Z",
+      "lag_min": 10.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "naxa01dc01.corp.example.mil",
+      "to": "npxa01dc02.corp.example.mil",
       "nc": "Schema",
+      "last_success": "2025-11-30T10:34:20Z",
+      "lag_min": 14.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "npxb02dc02.corp.example.mil",
+      "to": "npxa01dc02.corp.example.mil",
+      "nc": "Domain",
+      "last_success": "2025-11-30T10:38:20Z",
+      "lag_min": 10.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "npxb02dc02.corp.example.mil",
+      "to": "npxa01dc02.corp.example.mil",
+      "nc": "Configuration",
       "last_success": "2025-11-30T10:37:20Z",
       "lag_min": 11.0,
       "failures": 0,
@@ -315,25 +364,16 @@
     {
       "frm": "npxb02dc02.corp.example.mil",
       "to": "npxa01dc02.corp.example.mil",
-      "nc": "Domain",
-      "last_success": "2025-11-30T10:42:20Z",
-      "lag_min": 6.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "npxb02dc02.corp.example.mil",
-      "to": "npxa01dc02.corp.example.mil",
-      "nc": "Configuration",
-      "last_success": "2025-11-30T10:43:20Z",
-      "lag_min": 5.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "npxb02dc02.corp.example.mil",
-      "to": "npxa01dc02.corp.example.mil",
       "nc": "Schema",
+      "last_success": "2025-11-30T10:46:20Z",
+      "lag_min": 2.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "npxb02dc02.corp.example.mil",
+      "to": "naxb02dc01.corp.example.mil",
+      "nc": "Domain",
       "last_success": "2025-11-30T10:40:20Z",
       "lag_min": 8.0,
       "failures": 0,
@@ -342,6 +382,51 @@
     {
       "frm": "npxb02dc02.corp.example.mil",
       "to": "naxb02dc01.corp.example.mil",
+      "nc": "Configuration",
+      "last_success": "2025-11-30T10:41:20Z",
+      "lag_min": 7.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "npxb02dc02.corp.example.mil",
+      "to": "naxb02dc01.corp.example.mil",
+      "nc": "Schema",
+      "last_success": "2025-11-30T10:40:20Z",
+      "lag_min": 8.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "naxa01dc01.corp.example.mil",
+      "to": "naxb02dc01.corp.example.mil",
+      "nc": "Domain",
+      "last_success": "2025-11-30T10:40:20Z",
+      "lag_min": 8.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "naxa01dc01.corp.example.mil",
+      "to": "naxb02dc01.corp.example.mil",
+      "nc": "Configuration",
+      "last_success": "2025-11-30T10:42:20Z",
+      "lag_min": 6.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "naxa01dc01.corp.example.mil",
+      "to": "naxb02dc01.corp.example.mil",
+      "nc": "Schema",
+      "last_success": "2025-11-30T10:35:20Z",
+      "lag_min": 13.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "naxc03dc01.corp.example.mil",
+      "to": "naxb02dc01.corp.example.mil",
       "nc": "Domain",
       "last_success": "2025-11-30T10:43:20Z",
       "lag_min": 5.0,
@@ -349,74 +434,20 @@
       "error": ""
     },
     {
-      "frm": "npxb02dc02.corp.example.mil",
+      "frm": "naxc03dc01.corp.example.mil",
       "to": "naxb02dc01.corp.example.mil",
       "nc": "Configuration",
+      "last_success": "2025-11-30T10:44:20Z",
+      "lag_min": 4.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "naxc03dc01.corp.example.mil",
+      "to": "naxb02dc01.corp.example.mil",
+      "nc": "Schema",
       "last_success": "2025-11-30T10:39:20Z",
       "lag_min": 9.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "npxb02dc02.corp.example.mil",
-      "to": "naxb02dc01.corp.example.mil",
-      "nc": "Schema",
-      "last_success": "2025-11-30T10:45:20Z",
-      "lag_min": 3.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "naxa01dc01.corp.example.mil",
-      "to": "naxb02dc01.corp.example.mil",
-      "nc": "Domain",
-      "last_success": "2025-11-30T10:37:20Z",
-      "lag_min": 11.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "naxa01dc01.corp.example.mil",
-      "to": "naxb02dc01.corp.example.mil",
-      "nc": "Configuration",
-      "last_success": "2025-11-30T10:42:20Z",
-      "lag_min": 6.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "naxa01dc01.corp.example.mil",
-      "to": "naxb02dc01.corp.example.mil",
-      "nc": "Schema",
-      "last_success": "2025-11-30T10:42:20Z",
-      "lag_min": 6.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "naxc03dc01.corp.example.mil",
-      "to": "naxb02dc01.corp.example.mil",
-      "nc": "Domain",
-      "last_success": "2025-11-30T10:36:20Z",
-      "lag_min": 12.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "naxc03dc01.corp.example.mil",
-      "to": "naxb02dc01.corp.example.mil",
-      "nc": "Configuration",
-      "last_success": "2025-11-30T10:42:20Z",
-      "lag_min": 6.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "naxc03dc01.corp.example.mil",
-      "to": "naxb02dc01.corp.example.mil",
-      "nc": "Schema",
-      "last_success": "2025-11-30T10:45:20Z",
-      "lag_min": 3.0,
       "failures": 0,
       "error": ""
     },
@@ -424,8 +455,8 @@
       "frm": "naxb02dc01.corp.example.mil",
       "to": "npxb02dc02.corp.example.mil",
       "nc": "Domain",
-      "last_success": "2025-11-30T10:37:20Z",
-      "lag_min": 11.0,
+      "last_success": "2025-11-30T10:42:20Z",
+      "lag_min": 6.0,
       "failures": 0,
       "error": ""
     },
@@ -433,8 +464,8 @@
       "frm": "naxb02dc01.corp.example.mil",
       "to": "npxb02dc02.corp.example.mil",
       "nc": "Configuration",
-      "last_success": "2025-11-30T10:40:20Z",
-      "lag_min": 8.0,
+      "last_success": "2025-11-30T10:39:20Z",
+      "lag_min": 9.0,
       "failures": 0,
       "error": ""
     },
@@ -442,24 +473,6 @@
       "frm": "naxb02dc01.corp.example.mil",
       "to": "npxb02dc02.corp.example.mil",
       "nc": "Schema",
-      "last_success": "2025-11-30T10:36:20Z",
-      "lag_min": 12.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "npxa01dc02.corp.example.mil",
-      "to": "npxb02dc02.corp.example.mil",
-      "nc": "Domain",
-      "last_success": "2025-11-30T10:39:20Z",
-      "lag_min": 9.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "npxa01dc02.corp.example.mil",
-      "to": "npxb02dc02.corp.example.mil",
-      "nc": "Configuration",
       "last_success": "2025-11-30T10:40:20Z",
       "lag_min": 8.0,
       "failures": 0,
@@ -468,60 +481,24 @@
     {
       "frm": "npxa01dc02.corp.example.mil",
       "to": "npxb02dc02.corp.example.mil",
-      "nc": "Schema",
-      "last_success": "2025-11-30T10:34:20Z",
-      "lag_min": 14.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "npxc03dc02.corp.example.mil",
-      "to": "npxb02dc02.corp.example.mil",
       "nc": "Domain",
-      "last_success": "2025-11-30T10:39:20Z",
-      "lag_min": 9.0,
+      "last_success": "2025-11-30T10:44:20Z",
+      "lag_min": 4.0,
       "failures": 0,
       "error": ""
     },
     {
-      "frm": "npxc03dc02.corp.example.mil",
+      "frm": "npxa01dc02.corp.example.mil",
       "to": "npxb02dc02.corp.example.mil",
       "nc": "Configuration",
-      "last_success": "2025-11-30T10:34:20Z",
-      "lag_min": 14.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "npxc03dc02.corp.example.mil",
-      "to": "npxb02dc02.corp.example.mil",
-      "nc": "Schema",
-      "last_success": "2025-11-30T10:42:20Z",
-      "lag_min": 6.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "npxc03dc02.corp.example.mil",
-      "to": "naxc03dc01.corp.example.mil",
-      "nc": "Domain",
       "last_success": "2025-11-30T10:36:20Z",
       "lag_min": 12.0,
       "failures": 0,
       "error": ""
     },
     {
-      "frm": "npxc03dc02.corp.example.mil",
-      "to": "naxc03dc01.corp.example.mil",
-      "nc": "Configuration",
-      "last_success": "2025-11-30T10:43:20Z",
-      "lag_min": 5.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "npxc03dc02.corp.example.mil",
-      "to": "naxc03dc01.corp.example.mil",
+      "frm": "npxa01dc02.corp.example.mil",
+      "to": "npxb02dc02.corp.example.mil",
       "nc": "Schema",
       "last_success": "2025-11-30T10:46:20Z",
       "lag_min": 2.0,
@@ -529,6 +506,60 @@
       "error": ""
     },
     {
+      "frm": "npxc03dc02.corp.example.mil",
+      "to": "npxb02dc02.corp.example.mil",
+      "nc": "Domain",
+      "last_success": "2025-11-30T10:46:20Z",
+      "lag_min": 2.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "npxc03dc02.corp.example.mil",
+      "to": "npxb02dc02.corp.example.mil",
+      "nc": "Configuration",
+      "last_success": "2025-11-30T10:35:20Z",
+      "lag_min": 13.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "npxc03dc02.corp.example.mil",
+      "to": "npxb02dc02.corp.example.mil",
+      "nc": "Schema",
+      "last_success": "2025-11-30T10:34:20Z",
+      "lag_min": 14.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "npxc03dc02.corp.example.mil",
+      "to": "naxc03dc01.corp.example.mil",
+      "nc": "Domain",
+      "last_success": "2025-11-30T10:38:20Z",
+      "lag_min": 10.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "npxc03dc02.corp.example.mil",
+      "to": "naxc03dc01.corp.example.mil",
+      "nc": "Configuration",
+      "last_success": "2025-11-30T10:36:20Z",
+      "lag_min": 12.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "npxc03dc02.corp.example.mil",
+      "to": "naxc03dc01.corp.example.mil",
+      "nc": "Schema",
+      "last_success": "2025-11-30T10:41:20Z",
+      "lag_min": 7.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
       "frm": "naxa01dc01.corp.example.mil",
       "to": "naxc03dc01.corp.example.mil",
       "nc": "Domain",
@@ -550,8 +581,8 @@
       "frm": "naxa01dc01.corp.example.mil",
       "to": "naxc03dc01.corp.example.mil",
       "nc": "Schema",
-      "last_success": "2025-11-30T10:39:20Z",
-      "lag_min": 9.0,
+      "last_success": "2025-11-30T10:42:20Z",
+      "lag_min": 6.0,
       "failures": 0,
       "error": ""
     },
@@ -559,6 +590,15 @@
       "frm": "naxd04dc01.corp.example.mil",
       "to": "naxc03dc01.corp.example.mil",
       "nc": "Domain",
+      "last_success": "2025-11-30T10:38:20Z",
+      "lag_min": 10.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "naxd04dc01.corp.example.mil",
+      "to": "naxc03dc01.corp.example.mil",
+      "nc": "Configuration",
       "last_success": "2025-11-30T10:43:20Z",
       "lag_min": 5.0,
       "failures": 0,
@@ -567,18 +607,9 @@
     {
       "frm": "naxd04dc01.corp.example.mil",
       "to": "naxc03dc01.corp.example.mil",
-      "nc": "Configuration",
+      "nc": "Schema",
       "last_success": "2025-11-30T10:41:20Z",
       "lag_min": 7.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "naxd04dc01.corp.example.mil",
-      "to": "naxc03dc01.corp.example.mil",
-      "nc": "Schema",
-      "last_success": "2025-11-30T10:34:20Z",
-      "lag_min": 14.0,
       "failures": 0,
       "error": ""
     },
@@ -586,8 +617,8 @@
       "frm": "naxc03dc01.corp.example.mil",
       "to": "npxc03dc02.corp.example.mil",
       "nc": "Domain",
-      "last_success": "2025-11-30T10:46:20Z",
-      "lag_min": 2.0,
+      "last_success": "2025-11-30T10:41:20Z",
+      "lag_min": 7.0,
       "failures": 0,
       "error": ""
     },
@@ -595,8 +626,8 @@
       "frm": "naxc03dc01.corp.example.mil",
       "to": "npxc03dc02.corp.example.mil",
       "nc": "Configuration",
-      "last_success": "2025-11-30T10:40:20Z",
-      "lag_min": 8.0,
+      "last_success": "2025-11-30T10:39:20Z",
+      "lag_min": 9.0,
       "failures": 0,
       "error": ""
     },
@@ -604,8 +635,8 @@
       "frm": "naxc03dc01.corp.example.mil",
       "to": "npxc03dc02.corp.example.mil",
       "nc": "Schema",
-      "last_success": "2025-11-30T10:36:20Z",
-      "lag_min": 12.0,
+      "last_success": "2025-11-30T10:34:20Z",
+      "lag_min": 14.0,
       "failures": 0,
       "error": ""
     },
@@ -613,8 +644,8 @@
       "frm": "npxa01dc02.corp.example.mil",
       "to": "npxc03dc02.corp.example.mil",
       "nc": "Domain",
-      "last_success": "2025-11-30T10:42:20Z",
-      "lag_min": 6.0,
+      "last_success": "2025-11-30T10:39:20Z",
+      "lag_min": 9.0,
       "failures": 0,
       "error": ""
     },
@@ -622,8 +653,8 @@
       "frm": "npxa01dc02.corp.example.mil",
       "to": "npxc03dc02.corp.example.mil",
       "nc": "Configuration",
-      "last_success": "2025-11-30T10:42:20Z",
-      "lag_min": 6.0,
+      "last_success": "2025-11-30T10:41:20Z",
+      "lag_min": 7.0,
       "failures": 0,
       "error": ""
     },
@@ -631,6 +662,15 @@
       "frm": "npxa01dc02.corp.example.mil",
       "to": "npxc03dc02.corp.example.mil",
       "nc": "Schema",
+      "last_success": "2025-11-30T10:44:20Z",
+      "lag_min": 4.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "npxd04dc02.corp.example.mil",
+      "to": "npxc03dc02.corp.example.mil",
+      "nc": "Domain",
       "last_success": "2025-11-30T10:38:20Z",
       "lag_min": 10.0,
       "failures": 0,
@@ -639,34 +679,7 @@
     {
       "frm": "npxd04dc02.corp.example.mil",
       "to": "npxc03dc02.corp.example.mil",
-      "nc": "Domain",
-      "last_success": "2025-11-30T10:37:20Z",
-      "lag_min": 11.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "npxd04dc02.corp.example.mil",
-      "to": "npxc03dc02.corp.example.mil",
       "nc": "Configuration",
-      "last_success": "2025-11-30T10:36:20Z",
-      "lag_min": 12.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "npxd04dc02.corp.example.mil",
-      "to": "npxc03dc02.corp.example.mil",
-      "nc": "Schema",
-      "last_success": "2025-11-30T10:38:20Z",
-      "lag_min": 10.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "npxd04dc02.corp.example.mil",
-      "to": "naxd04dc01.corp.example.mil",
-      "nc": "Domain",
       "last_success": "2025-11-30T10:40:20Z",
       "lag_min": 8.0,
       "failures": 0,
@@ -674,10 +687,28 @@
     },
     {
       "frm": "npxd04dc02.corp.example.mil",
+      "to": "npxc03dc02.corp.example.mil",
+      "nc": "Schema",
+      "last_success": "2025-11-30T10:36:20Z",
+      "lag_min": 12.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "npxd04dc02.corp.example.mil",
+      "to": "naxd04dc01.corp.example.mil",
+      "nc": "Domain",
+      "last_success": "2025-11-30T10:46:20Z",
+      "lag_min": 2.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "npxd04dc02.corp.example.mil",
       "to": "naxd04dc01.corp.example.mil",
       "nc": "Configuration",
-      "last_success": "2025-11-30T10:35:20Z",
-      "lag_min": 13.0,
+      "last_success": "2025-11-30T10:42:20Z",
+      "lag_min": 6.0,
       "failures": 0,
       "error": ""
     },
@@ -685,6 +716,24 @@
       "frm": "npxd04dc02.corp.example.mil",
       "to": "naxd04dc01.corp.example.mil",
       "nc": "Schema",
+      "last_success": "2025-11-30T10:40:20Z",
+      "lag_min": 8.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "naxa01dc01.corp.example.mil",
+      "to": "naxd04dc01.corp.example.mil",
+      "nc": "Domain",
+      "last_success": "2025-11-30T10:34:20Z",
+      "lag_min": 14.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "naxa01dc01.corp.example.mil",
+      "to": "naxd04dc01.corp.example.mil",
+      "nc": "Configuration",
       "last_success": "2025-11-30T10:45:20Z",
       "lag_min": 3.0,
       "failures": 0,
@@ -693,54 +742,36 @@
     {
       "frm": "naxa01dc01.corp.example.mil",
       "to": "naxd04dc01.corp.example.mil",
+      "nc": "Schema",
+      "last_success": "2025-11-30T10:37:20Z",
+      "lag_min": 11.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "naxe05dc01.corp.example.mil",
+      "to": "naxd04dc01.corp.example.mil",
       "nc": "Domain",
+      "last_success": "2025-11-30T10:37:20Z",
+      "lag_min": 11.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "naxe05dc01.corp.example.mil",
+      "to": "naxd04dc01.corp.example.mil",
+      "nc": "Configuration",
+      "last_success": "2025-11-30T10:34:20Z",
+      "lag_min": 14.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "naxe05dc01.corp.example.mil",
+      "to": "naxd04dc01.corp.example.mil",
+      "nc": "Schema",
       "last_success": "2025-11-30T10:44:20Z",
       "lag_min": 4.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "naxa01dc01.corp.example.mil",
-      "to": "naxd04dc01.corp.example.mil",
-      "nc": "Configuration",
-      "last_success": "2025-11-30T10:41:20Z",
-      "lag_min": 7.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "naxa01dc01.corp.example.mil",
-      "to": "naxd04dc01.corp.example.mil",
-      "nc": "Schema",
-      "last_success": "2025-11-30T10:43:20Z",
-      "lag_min": 5.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "naxe05dc01.corp.example.mil",
-      "to": "naxd04dc01.corp.example.mil",
-      "nc": "Domain",
-      "last_success": "2025-11-30T10:40:20Z",
-      "lag_min": 8.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "naxe05dc01.corp.example.mil",
-      "to": "naxd04dc01.corp.example.mil",
-      "nc": "Configuration",
-      "last_success": "2025-11-30T10:38:20Z",
-      "lag_min": 10.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "naxe05dc01.corp.example.mil",
-      "to": "naxd04dc01.corp.example.mil",
-      "nc": "Schema",
-      "last_success": "2025-11-30T10:41:20Z",
-      "lag_min": 7.0,
       "failures": 0,
       "error": ""
     },
@@ -748,8 +779,8 @@
       "frm": "naxd04dc01.corp.example.mil",
       "to": "npxd04dc02.corp.example.mil",
       "nc": "Domain",
-      "last_success": "2025-11-30T10:41:20Z",
-      "lag_min": 7.0,
+      "last_success": "2025-11-30T10:34:20Z",
+      "lag_min": 14.0,
       "failures": 0,
       "error": ""
     },
@@ -757,8 +788,8 @@
       "frm": "naxd04dc01.corp.example.mil",
       "to": "npxd04dc02.corp.example.mil",
       "nc": "Configuration",
-      "last_success": "2025-11-30T10:35:20Z",
-      "lag_min": 13.0,
+      "last_success": "2025-11-30T10:37:20Z",
+      "lag_min": 11.0,
       "failures": 0,
       "error": ""
     },
@@ -766,8 +797,8 @@
       "frm": "naxd04dc01.corp.example.mil",
       "to": "npxd04dc02.corp.example.mil",
       "nc": "Schema",
-      "last_success": "2025-11-30T10:34:20Z",
-      "lag_min": 14.0,
+      "last_success": "2025-11-30T10:35:20Z",
+      "lag_min": 13.0,
       "failures": 0,
       "error": ""
     },
@@ -775,8 +806,8 @@
       "frm": "npxa01dc02.corp.example.mil",
       "to": "npxd04dc02.corp.example.mil",
       "nc": "Domain",
-      "last_success": "2025-11-30T10:39:20Z",
-      "lag_min": 9.0,
+      "last_success": "2025-11-30T10:38:20Z",
+      "lag_min": 10.0,
       "failures": 0,
       "error": ""
     },
@@ -784,87 +815,78 @@
       "frm": "npxa01dc02.corp.example.mil",
       "to": "npxd04dc02.corp.example.mil",
       "nc": "Configuration",
+      "last_success": "2025-11-30T10:46:20Z",
+      "lag_min": 2.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "npxa01dc02.corp.example.mil",
+      "to": "npxd04dc02.corp.example.mil",
+      "nc": "Schema",
+      "last_success": "2025-11-30T10:42:20Z",
+      "lag_min": 6.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "npxe05dc02.corp.example.mil",
+      "to": "npxd04dc02.corp.example.mil",
+      "nc": "Domain",
+      "last_success": "2025-11-30T10:46:20Z",
+      "lag_min": 2.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "npxe05dc02.corp.example.mil",
+      "to": "npxd04dc02.corp.example.mil",
+      "nc": "Configuration",
+      "last_success": "2025-11-30T10:42:20Z",
+      "lag_min": 6.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "npxe05dc02.corp.example.mil",
+      "to": "npxd04dc02.corp.example.mil",
+      "nc": "Schema",
+      "last_success": "2025-11-30T10:46:20Z",
+      "lag_min": 2.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "npxe05dc02.corp.example.mil",
+      "to": "naxe05dc01.corp.example.mil",
+      "nc": "Domain",
       "last_success": "2025-11-30T10:36:20Z",
       "lag_min": 12.0,
       "failures": 0,
       "error": ""
     },
     {
-      "frm": "npxa01dc02.corp.example.mil",
-      "to": "npxd04dc02.corp.example.mil",
-      "nc": "Schema",
-      "last_success": "2025-11-30T10:36:20Z",
-      "lag_min": 12.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "npxe05dc02.corp.example.mil",
-      "to": "npxd04dc02.corp.example.mil",
-      "nc": "Domain",
-      "last_success": "2025-11-30T10:37:20Z",
-      "lag_min": 11.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "npxe05dc02.corp.example.mil",
-      "to": "npxd04dc02.corp.example.mil",
-      "nc": "Configuration",
-      "last_success": "2025-11-30T10:37:20Z",
-      "lag_min": 11.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "npxe05dc02.corp.example.mil",
-      "to": "npxd04dc02.corp.example.mil",
-      "nc": "Schema",
-      "last_success": "2025-11-30T10:34:20Z",
-      "lag_min": 14.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "npxe05dc02.corp.example.mil",
-      "to": "naxe05dc01.corp.example.mil",
-      "nc": "Domain",
-      "last_success": "2025-11-30T10:34:20Z",
-      "lag_min": 14.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
       "frm": "npxe05dc02.corp.example.mil",
       "to": "naxe05dc01.corp.example.mil",
       "nc": "Configuration",
-      "last_success": "2025-11-30T10:41:20Z",
-      "lag_min": 7.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "npxe05dc02.corp.example.mil",
-      "to": "naxe05dc01.corp.example.mil",
-      "nc": "Schema",
       "last_success": "2025-11-30T10:45:20Z",
       "lag_min": 3.0,
       "failures": 0,
       "error": ""
     },
     {
-      "frm": "naxa01dc01.corp.example.mil",
+      "frm": "npxe05dc02.corp.example.mil",
       "to": "naxe05dc01.corp.example.mil",
-      "nc": "Domain",
-      "last_success": "2025-11-30T10:41:20Z",
-      "lag_min": 7.0,
+      "nc": "Schema",
+      "last_success": "2025-11-30T10:39:20Z",
+      "lag_min": 9.0,
       "failures": 0,
       "error": ""
     },
     {
       "frm": "naxa01dc01.corp.example.mil",
       "to": "naxe05dc01.corp.example.mil",
-      "nc": "Configuration",
+      "nc": "Domain",
       "last_success": "2025-11-30T10:44:20Z",
       "lag_min": 4.0,
       "failures": 0,
@@ -873,6 +895,15 @@
     {
       "frm": "naxa01dc01.corp.example.mil",
       "to": "naxe05dc01.corp.example.mil",
+      "nc": "Configuration",
+      "last_success": "2025-11-30T10:37:20Z",
+      "lag_min": 11.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "naxa01dc01.corp.example.mil",
+      "to": "naxe05dc01.corp.example.mil",
       "nc": "Schema",
       "last_success": "2025-11-30T10:37:20Z",
       "lag_min": 11.0,
@@ -883,8 +914,8 @@
       "frm": "naxf06dc01.corp.example.mil",
       "to": "naxe05dc01.corp.example.mil",
       "nc": "Domain",
-      "last_success": "2025-11-30T10:43:20Z",
-      "lag_min": 5.0,
+      "last_success": "2025-11-30T10:42:20Z",
+      "lag_min": 6.0,
       "failures": 0,
       "error": ""
     },
@@ -892,8 +923,8 @@
       "frm": "naxf06dc01.corp.example.mil",
       "to": "naxe05dc01.corp.example.mil",
       "nc": "Configuration",
-      "last_success": "2025-11-30T10:40:20Z",
-      "lag_min": 8.0,
+      "last_success": "2025-11-30T10:42:20Z",
+      "lag_min": 6.0,
       "failures": 0,
       "error": ""
     },
@@ -901,8 +932,8 @@
       "frm": "naxf06dc01.corp.example.mil",
       "to": "naxe05dc01.corp.example.mil",
       "nc": "Schema",
-      "last_success": "2025-11-30T10:43:20Z",
-      "lag_min": 5.0,
+      "last_success": "2025-11-30T10:46:20Z",
+      "lag_min": 2.0,
       "failures": 0,
       "error": ""
     },
@@ -910,15 +941,6 @@
       "frm": "naxe05dc01.corp.example.mil",
       "to": "npxe05dc02.corp.example.mil",
       "nc": "Domain",
-      "last_success": "2025-11-30T10:37:20Z",
-      "lag_min": 11.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "naxe05dc01.corp.example.mil",
-      "to": "npxe05dc02.corp.example.mil",
-      "nc": "Configuration",
       "last_success": "2025-11-30T10:38:20Z",
       "lag_min": 10.0,
       "failures": 0,
@@ -927,6 +949,42 @@
     {
       "frm": "naxe05dc01.corp.example.mil",
       "to": "npxe05dc02.corp.example.mil",
+      "nc": "Configuration",
+      "last_success": "2025-11-30T10:42:20Z",
+      "lag_min": 6.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "naxe05dc01.corp.example.mil",
+      "to": "npxe05dc02.corp.example.mil",
+      "nc": "Schema",
+      "last_success": "2025-11-30T10:40:20Z",
+      "lag_min": 8.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "npxa01dc02.corp.example.mil",
+      "to": "npxe05dc02.corp.example.mil",
+      "nc": "Domain",
+      "last_success": "2025-11-30T10:41:20Z",
+      "lag_min": 7.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "npxa01dc02.corp.example.mil",
+      "to": "npxe05dc02.corp.example.mil",
+      "nc": "Configuration",
+      "last_success": "2025-11-30T10:41:20Z",
+      "lag_min": 7.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "npxa01dc02.corp.example.mil",
+      "to": "npxe05dc02.corp.example.mil",
       "nc": "Schema",
       "last_success": "2025-11-30T10:36:20Z",
       "lag_min": 12.0,
@@ -934,92 +992,65 @@
       "error": ""
     },
     {
-      "frm": "npxa01dc02.corp.example.mil",
-      "to": "npxe05dc02.corp.example.mil",
-      "nc": "Domain",
-      "last_success": "2025-11-30T10:44:20Z",
-      "lag_min": 4.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "npxa01dc02.corp.example.mil",
-      "to": "npxe05dc02.corp.example.mil",
-      "nc": "Configuration",
-      "last_success": "2025-11-30T10:41:20Z",
-      "lag_min": 7.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "npxa01dc02.corp.example.mil",
-      "to": "npxe05dc02.corp.example.mil",
-      "nc": "Schema",
-      "last_success": "2025-11-30T10:41:20Z",
-      "lag_min": 7.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
       "frm": "npxf06dc02.corp.example.mil",
       "to": "npxe05dc02.corp.example.mil",
       "nc": "Domain",
-      "last_success": "2025-11-30T10:43:20Z",
-      "lag_min": 5.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "npxf06dc02.corp.example.mil",
-      "to": "npxe05dc02.corp.example.mil",
-      "nc": "Configuration",
-      "last_success": "2025-11-30T10:39:20Z",
-      "lag_min": 9.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "npxf06dc02.corp.example.mil",
-      "to": "npxe05dc02.corp.example.mil",
-      "nc": "Schema",
-      "last_success": "2025-11-30T10:39:20Z",
-      "lag_min": 9.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "npxf06dc02.corp.example.mil",
-      "to": "naxf06dc01.corp.example.mil",
-      "nc": "Domain",
-      "last_success": "2025-11-30T10:35:20Z",
-      "lag_min": 13.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "npxf06dc02.corp.example.mil",
-      "to": "naxf06dc01.corp.example.mil",
-      "nc": "Configuration",
-      "last_success": "2025-11-30T10:35:20Z",
-      "lag_min": 13.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "npxf06dc02.corp.example.mil",
-      "to": "naxf06dc01.corp.example.mil",
-      "nc": "Schema",
       "last_success": "2025-11-30T10:45:20Z",
       "lag_min": 3.0,
       "failures": 0,
       "error": ""
     },
     {
+      "frm": "npxf06dc02.corp.example.mil",
+      "to": "npxe05dc02.corp.example.mil",
+      "nc": "Configuration",
+      "last_success": "2025-11-30T10:40:20Z",
+      "lag_min": 8.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "npxf06dc02.corp.example.mil",
+      "to": "npxe05dc02.corp.example.mil",
+      "nc": "Schema",
+      "last_success": "2025-11-30T10:42:20Z",
+      "lag_min": 6.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "npxf06dc02.corp.example.mil",
+      "to": "naxf06dc01.corp.example.mil",
+      "nc": "Domain",
+      "last_success": "2025-11-30T10:37:20Z",
+      "lag_min": 11.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "npxf06dc02.corp.example.mil",
+      "to": "naxf06dc01.corp.example.mil",
+      "nc": "Configuration",
+      "last_success": "2025-11-30T10:42:20Z",
+      "lag_min": 6.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "npxf06dc02.corp.example.mil",
+      "to": "naxf06dc01.corp.example.mil",
+      "nc": "Schema",
+      "last_success": "2025-11-30T10:44:20Z",
+      "lag_min": 4.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
       "frm": "naxa01dc01.corp.example.mil",
       "to": "naxf06dc01.corp.example.mil",
       "nc": "Domain",
-      "last_success": "2025-11-30T10:39:20Z",
-      "lag_min": 9.0,
+      "last_success": "2025-11-30T10:44:20Z",
+      "lag_min": 4.0,
       "failures": 0,
       "error": ""
     },
@@ -1036,8 +1067,8 @@
       "frm": "naxa01dc01.corp.example.mil",
       "to": "naxf06dc01.corp.example.mil",
       "nc": "Schema",
-      "last_success": "2025-11-30T10:39:20Z",
-      "lag_min": 9.0,
+      "last_success": "2025-11-30T10:34:20Z",
+      "lag_min": 14.0,
       "failures": 0,
       "error": ""
     },
@@ -1045,8 +1076,8 @@
       "frm": "naxg07dc01.corp.example.mil",
       "to": "naxf06dc01.corp.example.mil",
       "nc": "Domain",
-      "last_success": "2025-11-30T10:44:20Z",
-      "lag_min": 4.0,
+      "last_success": "2025-11-30T10:37:20Z",
+      "lag_min": 11.0,
       "failures": 0,
       "error": ""
     },
@@ -1054,8 +1085,8 @@
       "frm": "naxg07dc01.corp.example.mil",
       "to": "naxf06dc01.corp.example.mil",
       "nc": "Configuration",
-      "last_success": "2025-11-30T10:43:20Z",
-      "lag_min": 5.0,
+      "last_success": "2025-11-30T10:37:20Z",
+      "lag_min": 11.0,
       "failures": 0,
       "error": ""
     },
@@ -1063,8 +1094,8 @@
       "frm": "naxg07dc01.corp.example.mil",
       "to": "naxf06dc01.corp.example.mil",
       "nc": "Schema",
-      "last_success": "2025-11-30T10:46:20Z",
-      "lag_min": 2.0,
+      "last_success": "2025-11-30T10:34:20Z",
+      "lag_min": 14.0,
       "failures": 0,
       "error": ""
     },
@@ -1072,8 +1103,8 @@
       "frm": "naxf06dc01.corp.example.mil",
       "to": "npxf06dc02.corp.example.mil",
       "nc": "Domain",
-      "last_success": "2025-11-30T10:42:20Z",
-      "lag_min": 6.0,
+      "last_success": "2025-11-30T10:44:20Z",
+      "lag_min": 4.0,
       "failures": 0,
       "error": ""
     },
@@ -1081,8 +1112,8 @@
       "frm": "naxf06dc01.corp.example.mil",
       "to": "npxf06dc02.corp.example.mil",
       "nc": "Configuration",
-      "last_success": "2025-11-30T10:37:20Z",
-      "lag_min": 11.0,
+      "last_success": "2025-11-30T10:35:20Z",
+      "lag_min": 13.0,
       "failures": 0,
       "error": ""
     },
@@ -1090,8 +1121,8 @@
       "frm": "naxf06dc01.corp.example.mil",
       "to": "npxf06dc02.corp.example.mil",
       "nc": "Schema",
-      "last_success": "2025-11-30T10:45:20Z",
-      "lag_min": 3.0,
+      "last_success": "2025-11-30T10:34:20Z",
+      "lag_min": 14.0,
       "failures": 0,
       "error": ""
     },
@@ -1099,71 +1130,71 @@
       "frm": "npxa01dc02.corp.example.mil",
       "to": "npxf06dc02.corp.example.mil",
       "nc": "Domain",
-      "last_success": "2025-11-30T10:45:20Z",
-      "lag_min": 3.0,
+      "last_success": "2025-11-30T10:37:20Z",
+      "lag_min": 11.0,
       "failures": 0,
       "error": ""
     },
     {
       "frm": "npxa01dc02.corp.example.mil",
       "to": "npxf06dc02.corp.example.mil",
-      "nc": "Configuration",
-      "last_success": "2025-11-30T10:39:20Z",
-      "lag_min": 9.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "npxa01dc02.corp.example.mil",
-      "to": "npxf06dc02.corp.example.mil",
-      "nc": "Schema",
-      "last_success": "2025-11-30T10:39:20Z",
-      "lag_min": 9.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "npxg07dc02.corp.example.mil",
-      "to": "npxf06dc02.corp.example.mil",
-      "nc": "Domain",
-      "last_success": "2025-11-30T10:40:20Z",
-      "lag_min": 8.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "npxg07dc02.corp.example.mil",
-      "to": "npxf06dc02.corp.example.mil",
-      "nc": "Configuration",
-      "last_success": "2025-11-30T10:44:20Z",
-      "lag_min": 4.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "npxg07dc02.corp.example.mil",
-      "to": "npxf06dc02.corp.example.mil",
-      "nc": "Schema",
-      "last_success": "2025-11-30T10:45:20Z",
-      "lag_min": 3.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "npxg07dc02.corp.example.mil",
-      "to": "naxg07dc01.corp.example.mil",
-      "nc": "Domain",
-      "last_success": "2025-11-30T10:44:20Z",
-      "lag_min": 4.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "npxg07dc02.corp.example.mil",
-      "to": "naxg07dc01.corp.example.mil",
       "nc": "Configuration",
       "last_success": "2025-11-30T10:38:20Z",
       "lag_min": 10.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "npxa01dc02.corp.example.mil",
+      "to": "npxf06dc02.corp.example.mil",
+      "nc": "Schema",
+      "last_success": "2025-11-30T10:37:20Z",
+      "lag_min": 11.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "npxg07dc02.corp.example.mil",
+      "to": "npxf06dc02.corp.example.mil",
+      "nc": "Domain",
+      "last_success": "2025-11-30T10:38:20Z",
+      "lag_min": 10.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "npxg07dc02.corp.example.mil",
+      "to": "npxf06dc02.corp.example.mil",
+      "nc": "Configuration",
+      "last_success": "2025-11-30T10:39:20Z",
+      "lag_min": 9.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "npxg07dc02.corp.example.mil",
+      "to": "npxf06dc02.corp.example.mil",
+      "nc": "Schema",
+      "last_success": "2025-11-30T10:46:20Z",
+      "lag_min": 2.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "npxg07dc02.corp.example.mil",
+      "to": "naxg07dc01.corp.example.mil",
+      "nc": "Domain",
+      "last_success": "2025-11-30T10:37:20Z",
+      "lag_min": 11.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "npxg07dc02.corp.example.mil",
+      "to": "naxg07dc01.corp.example.mil",
+      "nc": "Configuration",
+      "last_success": "2025-11-30T10:34:20Z",
+      "lag_min": 14.0,
       "failures": 0,
       "error": ""
     },
@@ -1189,8 +1220,8 @@
       "frm": "naxa01dc01.corp.example.mil",
       "to": "naxg07dc01.corp.example.mil",
       "nc": "Configuration",
-      "last_success": "2025-11-30T10:37:20Z",
-      "lag_min": 11.0,
+      "last_success": "2025-11-30T10:38:20Z",
+      "lag_min": 10.0,
       "failures": 0,
       "error": ""
     },
@@ -1198,8 +1229,8 @@
       "frm": "naxa01dc01.corp.example.mil",
       "to": "naxg07dc01.corp.example.mil",
       "nc": "Schema",
-      "last_success": "2025-11-30T10:36:20Z",
-      "lag_min": 12.0,
+      "last_success": "2025-11-30T10:44:20Z",
+      "lag_min": 4.0,
       "failures": 0,
       "error": ""
     },
@@ -1207,8 +1238,8 @@
       "frm": "naxh08dc01.corp.example.mil",
       "to": "naxg07dc01.corp.example.mil",
       "nc": "Domain",
-      "last_success": "2025-11-30T10:40:20Z",
-      "lag_min": 8.0,
+      "last_success": "2025-11-30T10:45:20Z",
+      "lag_min": 3.0,
       "failures": 0,
       "error": ""
     },
@@ -1225,8 +1256,8 @@
       "frm": "naxh08dc01.corp.example.mil",
       "to": "naxg07dc01.corp.example.mil",
       "nc": "Schema",
-      "last_success": "2025-11-30T10:40:20Z",
-      "lag_min": 8.0,
+      "last_success": "2025-11-30T10:34:20Z",
+      "lag_min": 14.0,
       "failures": 0,
       "error": ""
     },
@@ -1234,8 +1265,8 @@
       "frm": "naxg07dc01.corp.example.mil",
       "to": "npxg07dc02.corp.example.mil",
       "nc": "Domain",
-      "last_success": "2025-11-30T10:35:20Z",
-      "lag_min": 13.0,
+      "last_success": "2025-11-30T10:42:20Z",
+      "lag_min": 6.0,
       "failures": 0,
       "error": ""
     },
@@ -1243,8 +1274,8 @@
       "frm": "naxg07dc01.corp.example.mil",
       "to": "npxg07dc02.corp.example.mil",
       "nc": "Configuration",
-      "last_success": "2025-11-30T10:38:20Z",
-      "lag_min": 10.0,
+      "last_success": "2025-11-30T10:34:20Z",
+      "lag_min": 14.0,
       "failures": 0,
       "error": ""
     },
@@ -1252,122 +1283,14 @@
       "frm": "naxg07dc01.corp.example.mil",
       "to": "npxg07dc02.corp.example.mil",
       "nc": "Schema",
-      "last_success": "2025-11-30T10:39:20Z",
-      "lag_min": 9.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "npxa01dc02.corp.example.mil",
-      "to": "npxg07dc02.corp.example.mil",
-      "nc": "Domain",
-      "last_success": "2025-11-30T10:41:20Z",
-      "lag_min": 7.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "npxa01dc02.corp.example.mil",
-      "to": "npxg07dc02.corp.example.mil",
-      "nc": "Configuration",
-      "last_success": "2025-11-30T10:38:20Z",
-      "lag_min": 10.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "npxa01dc02.corp.example.mil",
-      "to": "npxg07dc02.corp.example.mil",
-      "nc": "Schema",
-      "last_success": "2025-11-30T10:37:20Z",
-      "lag_min": 11.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "npxh08dc02.corp.example.mil",
-      "to": "npxg07dc02.corp.example.mil",
-      "nc": "Domain",
-      "last_success": "2025-11-30T10:44:20Z",
-      "lag_min": 4.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "npxh08dc02.corp.example.mil",
-      "to": "npxg07dc02.corp.example.mil",
-      "nc": "Configuration",
-      "last_success": "2025-11-30T10:41:20Z",
-      "lag_min": 7.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "npxh08dc02.corp.example.mil",
-      "to": "npxg07dc02.corp.example.mil",
-      "nc": "Schema",
-      "last_success": "2025-11-30T10:37:20Z",
-      "lag_min": 11.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "npxh08dc02.corp.example.mil",
-      "to": "naxh08dc01.corp.example.mil",
-      "nc": "Domain",
-      "last_success": "2025-11-30T10:43:20Z",
-      "lag_min": 5.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "npxh08dc02.corp.example.mil",
-      "to": "naxh08dc01.corp.example.mil",
-      "nc": "Configuration",
-      "last_success": "2025-11-30T10:42:20Z",
-      "lag_min": 6.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "npxh08dc02.corp.example.mil",
-      "to": "naxh08dc01.corp.example.mil",
-      "nc": "Schema",
       "last_success": "2025-11-30T10:45:20Z",
       "lag_min": 3.0,
       "failures": 0,
       "error": ""
     },
     {
-      "frm": "naxa01dc01.corp.example.mil",
-      "to": "naxh08dc01.corp.example.mil",
-      "nc": "Domain",
-      "last_success": "2025-11-30T10:46:20Z",
-      "lag_min": 2.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "naxa01dc01.corp.example.mil",
-      "to": "naxh08dc01.corp.example.mil",
-      "nc": "Configuration",
-      "last_success": "2025-11-30T10:46:20Z",
-      "lag_min": 2.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "naxa01dc01.corp.example.mil",
-      "to": "naxh08dc01.corp.example.mil",
-      "nc": "Schema",
-      "last_success": "2025-11-30T10:44:20Z",
-      "lag_min": 4.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "naxj09dc01.corp.example.mil",
-      "to": "naxh08dc01.corp.example.mil",
+      "frm": "npxa01dc02.corp.example.mil",
+      "to": "npxg07dc02.corp.example.mil",
       "nc": "Domain",
       "last_success": "2025-11-30T10:36:20Z",
       "lag_min": 12.0,
@@ -1375,11 +1298,119 @@
       "error": ""
     },
     {
+      "frm": "npxa01dc02.corp.example.mil",
+      "to": "npxg07dc02.corp.example.mil",
+      "nc": "Configuration",
+      "last_success": "2025-11-30T10:35:20Z",
+      "lag_min": 13.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "npxa01dc02.corp.example.mil",
+      "to": "npxg07dc02.corp.example.mil",
+      "nc": "Schema",
+      "last_success": "2025-11-30T10:41:20Z",
+      "lag_min": 7.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "npxh08dc02.corp.example.mil",
+      "to": "npxg07dc02.corp.example.mil",
+      "nc": "Domain",
+      "last_success": "2025-11-30T10:45:20Z",
+      "lag_min": 3.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "npxh08dc02.corp.example.mil",
+      "to": "npxg07dc02.corp.example.mil",
+      "nc": "Configuration",
+      "last_success": "2025-11-30T10:40:20Z",
+      "lag_min": 8.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "npxh08dc02.corp.example.mil",
+      "to": "npxg07dc02.corp.example.mil",
+      "nc": "Schema",
+      "last_success": "2025-11-30T10:39:20Z",
+      "lag_min": 9.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "npxh08dc02.corp.example.mil",
+      "to": "naxh08dc01.corp.example.mil",
+      "nc": "Domain",
+      "last_success": "2025-11-30T10:39:20Z",
+      "lag_min": 9.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "npxh08dc02.corp.example.mil",
+      "to": "naxh08dc01.corp.example.mil",
+      "nc": "Configuration",
+      "last_success": "2025-11-30T10:41:20Z",
+      "lag_min": 7.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "npxh08dc02.corp.example.mil",
+      "to": "naxh08dc01.corp.example.mil",
+      "nc": "Schema",
+      "last_success": "2025-11-30T10:34:20Z",
+      "lag_min": 14.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "naxa01dc01.corp.example.mil",
+      "to": "naxh08dc01.corp.example.mil",
+      "nc": "Domain",
+      "last_success": "2025-11-30T10:42:20Z",
+      "lag_min": 6.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "naxa01dc01.corp.example.mil",
+      "to": "naxh08dc01.corp.example.mil",
+      "nc": "Configuration",
+      "last_success": "2025-11-30T10:40:20Z",
+      "lag_min": 8.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "naxa01dc01.corp.example.mil",
+      "to": "naxh08dc01.corp.example.mil",
+      "nc": "Schema",
+      "last_success": "2025-11-30T10:41:20Z",
+      "lag_min": 7.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "naxj09dc01.corp.example.mil",
+      "to": "naxh08dc01.corp.example.mil",
+      "nc": "Domain",
+      "last_success": "2025-11-30T10:42:20Z",
+      "lag_min": 6.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
       "frm": "naxj09dc01.corp.example.mil",
       "to": "naxh08dc01.corp.example.mil",
       "nc": "Configuration",
-      "last_success": "2025-11-30T10:34:20Z",
-      "lag_min": 14.0,
+      "last_success": "2025-11-30T10:40:20Z",
+      "lag_min": 8.0,
       "failures": 0,
       "error": ""
     },
@@ -1387,8 +1418,8 @@
       "frm": "naxj09dc01.corp.example.mil",
       "to": "naxh08dc01.corp.example.mil",
       "nc": "Schema",
-      "last_success": "2025-11-30T10:37:20Z",
-      "lag_min": 11.0,
+      "last_success": "2025-11-30T10:42:20Z",
+      "lag_min": 6.0,
       "failures": 0,
       "error": ""
     },
@@ -1396,8 +1427,8 @@
       "frm": "naxh08dc01.corp.example.mil",
       "to": "npxh08dc02.corp.example.mil",
       "nc": "Domain",
-      "last_success": "2025-11-30T10:43:20Z",
-      "lag_min": 5.0,
+      "last_success": "2025-11-30T10:46:20Z",
+      "lag_min": 2.0,
       "failures": 0,
       "error": ""
     },
@@ -1405,8 +1436,8 @@
       "frm": "naxh08dc01.corp.example.mil",
       "to": "npxh08dc02.corp.example.mil",
       "nc": "Configuration",
-      "last_success": "2025-11-30T10:45:20Z",
-      "lag_min": 3.0,
+      "last_success": "2025-11-30T10:38:20Z",
+      "lag_min": 10.0,
       "failures": 0,
       "error": ""
     },
@@ -1414,8 +1445,8 @@
       "frm": "naxh08dc01.corp.example.mil",
       "to": "npxh08dc02.corp.example.mil",
       "nc": "Schema",
-      "last_success": "2025-11-30T10:43:20Z",
-      "lag_min": 5.0,
+      "last_success": "2025-11-30T10:38:20Z",
+      "lag_min": 10.0,
       "failures": 0,
       "error": ""
     },
@@ -1423,8 +1454,8 @@
       "frm": "npxa01dc02.corp.example.mil",
       "to": "npxh08dc02.corp.example.mil",
       "nc": "Domain",
-      "last_success": "2025-11-30T10:42:20Z",
-      "lag_min": 6.0,
+      "last_success": "2025-11-30T10:39:20Z",
+      "lag_min": 9.0,
       "failures": 0,
       "error": ""
     },
@@ -1441,103 +1472,49 @@
       "frm": "npxa01dc02.corp.example.mil",
       "to": "npxh08dc02.corp.example.mil",
       "nc": "Schema",
-      "last_success": "2025-11-30T10:45:20Z",
-      "lag_min": 3.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "npxj09dc02.corp.example.mil",
-      "to": "npxh08dc02.corp.example.mil",
-      "nc": "Domain",
-      "last_success": "2025-11-30T10:44:20Z",
-      "lag_min": 4.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "npxj09dc02.corp.example.mil",
-      "to": "npxh08dc02.corp.example.mil",
-      "nc": "Configuration",
-      "last_success": "2025-11-30T10:36:20Z",
-      "lag_min": 12.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "npxj09dc02.corp.example.mil",
-      "to": "npxh08dc02.corp.example.mil",
-      "nc": "Schema",
-      "last_success": "2025-11-30T10:45:20Z",
-      "lag_min": 3.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "npxj09dc02.corp.example.mil",
-      "to": "naxj09dc01.corp.example.mil",
-      "nc": "Domain",
-      "last_success": "2025-11-30T10:35:20Z",
-      "lag_min": 13.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "npxj09dc02.corp.example.mil",
-      "to": "naxj09dc01.corp.example.mil",
-      "nc": "Configuration",
-      "last_success": "2025-11-30T10:45:20Z",
-      "lag_min": 3.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "npxj09dc02.corp.example.mil",
-      "to": "naxj09dc01.corp.example.mil",
-      "nc": "Schema",
-      "last_success": "2025-11-30T10:37:20Z",
-      "lag_min": 11.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "naxa01dc01.corp.example.mil",
-      "to": "naxj09dc01.corp.example.mil",
-      "nc": "Domain",
       "last_success": "2025-11-30T10:46:20Z",
       "lag_min": 2.0,
       "failures": 0,
       "error": ""
     },
     {
-      "frm": "naxa01dc01.corp.example.mil",
-      "to": "naxj09dc01.corp.example.mil",
+      "frm": "npxj09dc02.corp.example.mil",
+      "to": "npxh08dc02.corp.example.mil",
+      "nc": "Domain",
+      "last_success": "2025-11-30T10:37:20Z",
+      "lag_min": 11.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "npxj09dc02.corp.example.mil",
+      "to": "npxh08dc02.corp.example.mil",
       "nc": "Configuration",
-      "last_success": "2025-11-30T10:36:20Z",
-      "lag_min": 12.0,
+      "last_success": "2025-11-30T10:42:20Z",
+      "lag_min": 6.0,
       "failures": 0,
       "error": ""
     },
     {
-      "frm": "naxa01dc01.corp.example.mil",
-      "to": "naxj09dc01.corp.example.mil",
+      "frm": "npxj09dc02.corp.example.mil",
+      "to": "npxh08dc02.corp.example.mil",
       "nc": "Schema",
-      "last_success": "2025-11-30T10:35:20Z",
-      "lag_min": 13.0,
+      "last_success": "2025-11-30T10:43:20Z",
+      "lag_min": 5.0,
       "failures": 0,
       "error": ""
     },
     {
-      "frm": "naxk10dc01.corp.example.mil",
+      "frm": "npxj09dc02.corp.example.mil",
       "to": "naxj09dc01.corp.example.mil",
       "nc": "Domain",
-      "last_success": "2025-11-30T10:44:20Z",
-      "lag_min": 4.0,
+      "last_success": "2025-11-30T10:40:20Z",
+      "lag_min": 8.0,
       "failures": 0,
       "error": ""
     },
     {
-      "frm": "naxk10dc01.corp.example.mil",
+      "frm": "npxj09dc02.corp.example.mil",
       "to": "naxj09dc01.corp.example.mil",
       "nc": "Configuration",
       "last_success": "2025-11-30T10:43:20Z",
@@ -1546,17 +1523,17 @@
       "error": ""
     },
     {
-      "frm": "naxk10dc01.corp.example.mil",
+      "frm": "npxj09dc02.corp.example.mil",
       "to": "naxj09dc01.corp.example.mil",
       "nc": "Schema",
-      "last_success": "2025-11-30T10:46:20Z",
-      "lag_min": 2.0,
+      "last_success": "2025-11-30T10:39:20Z",
+      "lag_min": 9.0,
       "failures": 0,
       "error": ""
     },
     {
-      "frm": "naxj09dc01.corp.example.mil",
-      "to": "npxj09dc02.corp.example.mil",
+      "frm": "naxa01dc01.corp.example.mil",
+      "to": "naxj09dc01.corp.example.mil",
       "nc": "Domain",
       "last_success": "2025-11-30T10:45:20Z",
       "lag_min": 3.0,
@@ -1564,9 +1541,45 @@
       "error": ""
     },
     {
-      "frm": "naxj09dc01.corp.example.mil",
-      "to": "npxj09dc02.corp.example.mil",
+      "frm": "naxa01dc01.corp.example.mil",
+      "to": "naxj09dc01.corp.example.mil",
       "nc": "Configuration",
+      "last_success": "2025-11-30T10:37:20Z",
+      "lag_min": 11.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "naxa01dc01.corp.example.mil",
+      "to": "naxj09dc01.corp.example.mil",
+      "nc": "Schema",
+      "last_success": "2025-11-30T10:42:20Z",
+      "lag_min": 6.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "naxk10dc01.corp.example.mil",
+      "to": "naxj09dc01.corp.example.mil",
+      "nc": "Domain",
+      "last_success": "2025-11-30T10:42:20Z",
+      "lag_min": 6.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "naxk10dc01.corp.example.mil",
+      "to": "naxj09dc01.corp.example.mil",
+      "nc": "Configuration",
+      "last_success": "2025-11-30T10:36:20Z",
+      "lag_min": 12.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "naxk10dc01.corp.example.mil",
+      "to": "naxj09dc01.corp.example.mil",
+      "nc": "Schema",
       "last_success": "2025-11-30T10:42:20Z",
       "lag_min": 6.0,
       "failures": 0,
@@ -1575,123 +1588,6 @@
     {
       "frm": "naxj09dc01.corp.example.mil",
       "to": "npxj09dc02.corp.example.mil",
-      "nc": "Schema",
-      "last_success": "2025-11-30T10:40:20Z",
-      "lag_min": 8.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "npxa01dc02.corp.example.mil",
-      "to": "npxj09dc02.corp.example.mil",
-      "nc": "Domain",
-      "last_success": "2025-11-30T10:36:20Z",
-      "lag_min": 12.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "npxa01dc02.corp.example.mil",
-      "to": "npxj09dc02.corp.example.mil",
-      "nc": "Configuration",
-      "last_success": "2025-11-30T10:46:20Z",
-      "lag_min": 2.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "npxa01dc02.corp.example.mil",
-      "to": "npxj09dc02.corp.example.mil",
-      "nc": "Schema",
-      "last_success": "2025-11-30T10:35:20Z",
-      "lag_min": 13.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "npxk10dc02.corp.example.mil",
-      "to": "npxj09dc02.corp.example.mil",
-      "nc": "Domain",
-      "last_success": "2025-11-30T10:43:20Z",
-      "lag_min": 5.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "npxk10dc02.corp.example.mil",
-      "to": "npxj09dc02.corp.example.mil",
-      "nc": "Configuration",
-      "last_success": "2025-11-30T10:43:20Z",
-      "lag_min": 5.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "npxk10dc02.corp.example.mil",
-      "to": "npxj09dc02.corp.example.mil",
-      "nc": "Schema",
-      "last_success": "2025-11-30T10:37:20Z",
-      "lag_min": 11.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "npxk10dc02.corp.example.mil",
-      "to": "naxk10dc01.corp.example.mil",
-      "nc": "Domain",
-      "last_success": "2025-11-30T10:38:20Z",
-      "lag_min": 10.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "npxk10dc02.corp.example.mil",
-      "to": "naxk10dc01.corp.example.mil",
-      "nc": "Configuration",
-      "last_success": "2025-11-30T10:35:20Z",
-      "lag_min": 13.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "npxk10dc02.corp.example.mil",
-      "to": "naxk10dc01.corp.example.mil",
-      "nc": "Schema",
-      "last_success": "2025-11-30T10:34:20Z",
-      "lag_min": 14.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "naxa01dc01.corp.example.mil",
-      "to": "naxk10dc01.corp.example.mil",
-      "nc": "Domain",
-      "last_success": "2025-11-30T10:44:20Z",
-      "lag_min": 4.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "naxa01dc01.corp.example.mil",
-      "to": "naxk10dc01.corp.example.mil",
-      "nc": "Configuration",
-      "last_success": "2025-11-30T10:42:20Z",
-      "lag_min": 6.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "naxa01dc01.corp.example.mil",
-      "to": "naxk10dc01.corp.example.mil",
-      "nc": "Schema",
-      "last_success": "2025-11-30T10:39:20Z",
-      "lag_min": 9.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "naxl11dc01.corp.example.mil",
-      "to": "naxk10dc01.corp.example.mil",
       "nc": "Domain",
       "last_success": "2025-11-30T10:45:20Z",
       "lag_min": 3.0,
@@ -1699,7 +1595,88 @@
       "error": ""
     },
     {
-      "frm": "naxl11dc01.corp.example.mil",
+      "frm": "naxj09dc01.corp.example.mil",
+      "to": "npxj09dc02.corp.example.mil",
+      "nc": "Configuration",
+      "last_success": "2025-11-30T10:37:20Z",
+      "lag_min": 11.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "naxj09dc01.corp.example.mil",
+      "to": "npxj09dc02.corp.example.mil",
+      "nc": "Schema",
+      "last_success": "2025-11-30T10:40:20Z",
+      "lag_min": 8.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "npxa01dc02.corp.example.mil",
+      "to": "npxj09dc02.corp.example.mil",
+      "nc": "Domain",
+      "last_success": "2025-11-30T10:36:20Z",
+      "lag_min": 12.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "npxa01dc02.corp.example.mil",
+      "to": "npxj09dc02.corp.example.mil",
+      "nc": "Configuration",
+      "last_success": "2025-11-30T10:39:20Z",
+      "lag_min": 9.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "npxa01dc02.corp.example.mil",
+      "to": "npxj09dc02.corp.example.mil",
+      "nc": "Schema",
+      "last_success": "2025-11-30T10:40:20Z",
+      "lag_min": 8.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "npxk10dc02.corp.example.mil",
+      "to": "npxj09dc02.corp.example.mil",
+      "nc": "Domain",
+      "last_success": "2025-11-30T10:34:20Z",
+      "lag_min": 14.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "npxk10dc02.corp.example.mil",
+      "to": "npxj09dc02.corp.example.mil",
+      "nc": "Configuration",
+      "last_success": "2025-11-30T10:39:20Z",
+      "lag_min": 9.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "npxk10dc02.corp.example.mil",
+      "to": "npxj09dc02.corp.example.mil",
+      "nc": "Schema",
+      "last_success": "2025-11-30T10:34:20Z",
+      "lag_min": 14.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "npxk10dc02.corp.example.mil",
+      "to": "naxk10dc01.corp.example.mil",
+      "nc": "Domain",
+      "last_success": "2025-11-30T10:42:20Z",
+      "lag_min": 6.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "npxk10dc02.corp.example.mil",
       "to": "naxk10dc01.corp.example.mil",
       "nc": "Configuration",
       "last_success": "2025-11-30T10:36:20Z",
@@ -1708,7 +1685,34 @@
       "error": ""
     },
     {
-      "frm": "naxl11dc01.corp.example.mil",
+      "frm": "npxk10dc02.corp.example.mil",
+      "to": "naxk10dc01.corp.example.mil",
+      "nc": "Schema",
+      "last_success": "2025-11-30T10:43:20Z",
+      "lag_min": 5.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "naxa01dc01.corp.example.mil",
+      "to": "naxk10dc01.corp.example.mil",
+      "nc": "Domain",
+      "last_success": "2025-11-30T10:46:20Z",
+      "lag_min": 2.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "naxa01dc01.corp.example.mil",
+      "to": "naxk10dc01.corp.example.mil",
+      "nc": "Configuration",
+      "last_success": "2025-11-30T10:42:20Z",
+      "lag_min": 6.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "naxa01dc01.corp.example.mil",
       "to": "naxk10dc01.corp.example.mil",
       "nc": "Schema",
       "last_success": "2025-11-30T10:40:20Z",
@@ -1717,162 +1721,9 @@
       "error": ""
     },
     {
-      "frm": "naxk10dc01.corp.example.mil",
-      "to": "npxk10dc02.corp.example.mil",
+      "frm": "naxl11dc01.corp.example.mil",
+      "to": "naxk10dc01.corp.example.mil",
       "nc": "Domain",
-      "last_success": "2025-11-30T10:43:20Z",
-      "lag_min": 5.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "naxk10dc01.corp.example.mil",
-      "to": "npxk10dc02.corp.example.mil",
-      "nc": "Configuration",
-      "last_success": "2025-11-30T10:36:20Z",
-      "lag_min": 12.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "naxk10dc01.corp.example.mil",
-      "to": "npxk10dc02.corp.example.mil",
-      "nc": "Schema",
-      "last_success": "2025-11-30T10:40:20Z",
-      "lag_min": 8.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "npxa01dc02.corp.example.mil",
-      "to": "npxk10dc02.corp.example.mil",
-      "nc": "Domain",
-      "last_success": "2025-11-30T10:41:20Z",
-      "lag_min": 7.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "npxa01dc02.corp.example.mil",
-      "to": "npxk10dc02.corp.example.mil",
-      "nc": "Configuration",
-      "last_success": "2025-11-30T10:34:20Z",
-      "lag_min": 14.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "npxa01dc02.corp.example.mil",
-      "to": "npxk10dc02.corp.example.mil",
-      "nc": "Schema",
-      "last_success": "2025-11-30T10:46:20Z",
-      "lag_min": 2.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "npxl11dc02.corp.example.mil",
-      "to": "npxk10dc02.corp.example.mil",
-      "nc": "Domain",
-      "last_success": "2025-11-30T10:41:20Z",
-      "lag_min": 7.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "npxl11dc02.corp.example.mil",
-      "to": "npxk10dc02.corp.example.mil",
-      "nc": "Configuration",
-      "last_success": "2025-11-30T10:40:20Z",
-      "lag_min": 8.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "npxl11dc02.corp.example.mil",
-      "to": "npxk10dc02.corp.example.mil",
-      "nc": "Schema",
-      "last_success": "2025-11-30T10:38:20Z",
-      "lag_min": 10.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "npxl11dc02.corp.example.mil",
-      "to": "naxl11dc01.corp.example.mil",
-      "nc": "Domain",
-      "last_success": "2025-11-30T10:34:20Z",
-      "lag_min": 14.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "npxl11dc02.corp.example.mil",
-      "to": "naxl11dc01.corp.example.mil",
-      "nc": "Configuration",
-      "last_success": "2025-11-30T10:35:20Z",
-      "lag_min": 13.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "npxl11dc02.corp.example.mil",
-      "to": "naxl11dc01.corp.example.mil",
-      "nc": "Schema",
-      "last_success": "2025-11-30T10:36:20Z",
-      "lag_min": 12.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "naxa01dc01.corp.example.mil",
-      "to": "naxl11dc01.corp.example.mil",
-      "nc": "Domain",
-      "last_success": "2025-11-30T10:35:20Z",
-      "lag_min": 13.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "naxa01dc01.corp.example.mil",
-      "to": "naxl11dc01.corp.example.mil",
-      "nc": "Configuration",
-      "last_success": "2025-11-30T10:43:20Z",
-      "lag_min": 5.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "naxa01dc01.corp.example.mil",
-      "to": "naxl11dc01.corp.example.mil",
-      "nc": "Schema",
-      "last_success": "2025-11-30T10:39:20Z",
-      "lag_min": 9.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "naxn12dc01.corp.example.mil",
-      "to": "naxl11dc01.corp.example.mil",
-      "nc": "Domain",
-      "last_success": "2025-11-30T10:36:20Z",
-      "lag_min": 12.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "naxn12dc01.corp.example.mil",
-      "to": "naxl11dc01.corp.example.mil",
-      "nc": "Configuration",
-      "last_success": "2025-11-30T10:38:20Z",
-      "lag_min": 10.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "naxn12dc01.corp.example.mil",
-      "to": "naxl11dc01.corp.example.mil",
-      "nc": "Schema",
       "last_success": "2025-11-30T10:39:20Z",
       "lag_min": 9.0,
       "failures": 0,
@@ -1880,7 +1731,133 @@
     },
     {
       "frm": "naxl11dc01.corp.example.mil",
-      "to": "npxl11dc02.corp.example.mil",
+      "to": "naxk10dc01.corp.example.mil",
+      "nc": "Configuration",
+      "last_success": "2025-11-30T10:43:20Z",
+      "lag_min": 5.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "naxl11dc01.corp.example.mil",
+      "to": "naxk10dc01.corp.example.mil",
+      "nc": "Schema",
+      "last_success": "2025-11-30T10:41:20Z",
+      "lag_min": 7.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "naxk10dc01.corp.example.mil",
+      "to": "npxk10dc02.corp.example.mil",
+      "nc": "Domain",
+      "last_success": "2025-11-30T10:34:20Z",
+      "lag_min": 14.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "naxk10dc01.corp.example.mil",
+      "to": "npxk10dc02.corp.example.mil",
+      "nc": "Configuration",
+      "last_success": "2025-11-30T10:46:20Z",
+      "lag_min": 2.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "naxk10dc01.corp.example.mil",
+      "to": "npxk10dc02.corp.example.mil",
+      "nc": "Schema",
+      "last_success": "2025-11-30T10:40:20Z",
+      "lag_min": 8.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "npxa01dc02.corp.example.mil",
+      "to": "npxk10dc02.corp.example.mil",
+      "nc": "Domain",
+      "last_success": "2025-11-30T10:36:20Z",
+      "lag_min": 12.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "npxa01dc02.corp.example.mil",
+      "to": "npxk10dc02.corp.example.mil",
+      "nc": "Configuration",
+      "last_success": "2025-11-30T10:42:20Z",
+      "lag_min": 6.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "npxa01dc02.corp.example.mil",
+      "to": "npxk10dc02.corp.example.mil",
+      "nc": "Schema",
+      "last_success": "2025-11-30T10:42:20Z",
+      "lag_min": 6.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "npxl11dc02.corp.example.mil",
+      "to": "npxk10dc02.corp.example.mil",
+      "nc": "Domain",
+      "last_success": "2025-11-30T10:38:20Z",
+      "lag_min": 10.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "npxl11dc02.corp.example.mil",
+      "to": "npxk10dc02.corp.example.mil",
+      "nc": "Configuration",
+      "last_success": "2025-11-30T10:37:20Z",
+      "lag_min": 11.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "npxl11dc02.corp.example.mil",
+      "to": "npxk10dc02.corp.example.mil",
+      "nc": "Schema",
+      "last_success": "2025-11-30T10:36:20Z",
+      "lag_min": 12.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "npxl11dc02.corp.example.mil",
+      "to": "naxl11dc01.corp.example.mil",
+      "nc": "Domain",
+      "last_success": "2025-11-30T10:38:20Z",
+      "lag_min": 10.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "npxl11dc02.corp.example.mil",
+      "to": "naxl11dc01.corp.example.mil",
+      "nc": "Configuration",
+      "last_success": "2025-11-30T10:40:20Z",
+      "lag_min": 8.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "npxl11dc02.corp.example.mil",
+      "to": "naxl11dc01.corp.example.mil",
+      "nc": "Schema",
+      "last_success": "2025-11-30T10:35:20Z",
+      "lag_min": 13.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "naxa01dc01.corp.example.mil",
+      "to": "naxl11dc01.corp.example.mil",
       "nc": "Domain",
       "last_success": "2025-11-30T10:45:20Z",
       "lag_min": 3.0,
@@ -1888,8 +1865,35 @@
       "error": ""
     },
     {
-      "frm": "naxl11dc01.corp.example.mil",
-      "to": "npxl11dc02.corp.example.mil",
+      "frm": "naxa01dc01.corp.example.mil",
+      "to": "naxl11dc01.corp.example.mil",
+      "nc": "Configuration",
+      "last_success": "2025-11-30T10:44:20Z",
+      "lag_min": 4.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "naxa01dc01.corp.example.mil",
+      "to": "naxl11dc01.corp.example.mil",
+      "nc": "Schema",
+      "last_success": "2025-11-30T10:41:20Z",
+      "lag_min": 7.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "naxn12dc01.corp.example.mil",
+      "to": "naxl11dc01.corp.example.mil",
+      "nc": "Domain",
+      "last_success": "2025-11-30T10:43:20Z",
+      "lag_min": 5.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "naxn12dc01.corp.example.mil",
+      "to": "naxl11dc01.corp.example.mil",
       "nc": "Configuration",
       "last_success": "2025-11-30T10:40:20Z",
       "lag_min": 8.0,
@@ -1897,11 +1901,38 @@
       "error": ""
     },
     {
+      "frm": "naxn12dc01.corp.example.mil",
+      "to": "naxl11dc01.corp.example.mil",
+      "nc": "Schema",
+      "last_success": "2025-11-30T10:38:20Z",
+      "lag_min": 10.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "naxl11dc01.corp.example.mil",
+      "to": "npxl11dc02.corp.example.mil",
+      "nc": "Domain",
+      "last_success": "2025-11-30T10:41:20Z",
+      "lag_min": 7.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "naxl11dc01.corp.example.mil",
+      "to": "npxl11dc02.corp.example.mil",
+      "nc": "Configuration",
+      "last_success": "2025-11-30T10:41:20Z",
+      "lag_min": 7.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
       "frm": "naxl11dc01.corp.example.mil",
       "to": "npxl11dc02.corp.example.mil",
       "nc": "Schema",
-      "last_success": "2025-11-30T10:37:20Z",
-      "lag_min": 11.0,
+      "last_success": "2025-11-30T10:35:20Z",
+      "lag_min": 13.0,
       "failures": 0,
       "error": ""
     },
@@ -1909,8 +1940,8 @@
       "frm": "npxa01dc02.corp.example.mil",
       "to": "npxl11dc02.corp.example.mil",
       "nc": "Domain",
-      "last_success": "2025-11-30T10:38:20Z",
-      "lag_min": 10.0,
+      "last_success": "2025-11-30T10:34:20Z",
+      "lag_min": 14.0,
       "failures": 0,
       "error": ""
     },
@@ -1927,24 +1958,6 @@
       "frm": "npxa01dc02.corp.example.mil",
       "to": "npxl11dc02.corp.example.mil",
       "nc": "Schema",
-      "last_success": "2025-11-30T10:37:20Z",
-      "lag_min": 11.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "npxn12dc02.corp.example.mil",
-      "to": "npxl11dc02.corp.example.mil",
-      "nc": "Domain",
-      "last_success": "2025-11-30T10:43:20Z",
-      "lag_min": 5.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "npxn12dc02.corp.example.mil",
-      "to": "npxl11dc02.corp.example.mil",
-      "nc": "Configuration",
       "last_success": "2025-11-30T10:36:20Z",
       "lag_min": 12.0,
       "failures": 0,
@@ -1953,9 +1966,27 @@
     {
       "frm": "npxn12dc02.corp.example.mil",
       "to": "npxl11dc02.corp.example.mil",
+      "nc": "Domain",
+      "last_success": "2025-11-30T10:36:20Z",
+      "lag_min": 12.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "npxn12dc02.corp.example.mil",
+      "to": "npxl11dc02.corp.example.mil",
+      "nc": "Configuration",
+      "last_success": "2025-11-30T10:37:20Z",
+      "lag_min": 11.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "npxn12dc02.corp.example.mil",
+      "to": "npxl11dc02.corp.example.mil",
       "nc": "Schema",
-      "last_success": "2025-11-30T10:46:20Z",
-      "lag_min": 2.0,
+      "last_success": "2025-11-30T10:37:20Z",
+      "lag_min": 11.0,
       "failures": 0,
       "error": ""
     },
@@ -1972,8 +2003,8 @@
       "frm": "npxn12dc02.corp.example.mil",
       "to": "naxn12dc01.corp.example.mil",
       "nc": "Configuration",
-      "last_success": "2025-11-30T10:38:20Z",
-      "lag_min": 10.0,
+      "last_success": "2025-11-30T10:34:20Z",
+      "lag_min": 14.0,
       "failures": 0,
       "error": ""
     },
@@ -1981,122 +2012,14 @@
       "frm": "npxn12dc02.corp.example.mil",
       "to": "naxn12dc01.corp.example.mil",
       "nc": "Schema",
-      "last_success": "2025-11-30T10:39:20Z",
-      "lag_min": 9.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "naxa01dc01.corp.example.mil",
-      "to": "naxn12dc01.corp.example.mil",
-      "nc": "Domain",
-      "last_success": "2025-11-30T10:46:20Z",
-      "lag_min": 2.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "naxa01dc01.corp.example.mil",
-      "to": "naxn12dc01.corp.example.mil",
-      "nc": "Configuration",
-      "last_success": "2025-11-30T10:42:20Z",
-      "lag_min": 6.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "naxa01dc01.corp.example.mil",
-      "to": "naxn12dc01.corp.example.mil",
-      "nc": "Schema",
-      "last_success": "2025-11-30T10:42:20Z",
-      "lag_min": 6.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "naxp13dc01.corp.example.mil",
-      "to": "naxn12dc01.corp.example.mil",
-      "nc": "Domain",
       "last_success": "2025-11-30T10:41:20Z",
       "lag_min": 7.0,
       "failures": 0,
       "error": ""
     },
     {
-      "frm": "naxp13dc01.corp.example.mil",
+      "frm": "naxa01dc01.corp.example.mil",
       "to": "naxn12dc01.corp.example.mil",
-      "nc": "Configuration",
-      "last_success": "2025-11-30T10:42:20Z",
-      "lag_min": 6.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "naxp13dc01.corp.example.mil",
-      "to": "naxn12dc01.corp.example.mil",
-      "nc": "Schema",
-      "last_success": "2025-11-30T10:43:20Z",
-      "lag_min": 5.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "naxn12dc01.corp.example.mil",
-      "to": "npxn12dc02.corp.example.mil",
-      "nc": "Domain",
-      "last_success": "2025-11-30T10:39:20Z",
-      "lag_min": 9.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "naxn12dc01.corp.example.mil",
-      "to": "npxn12dc02.corp.example.mil",
-      "nc": "Configuration",
-      "last_success": "2025-11-30T10:39:20Z",
-      "lag_min": 9.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "naxn12dc01.corp.example.mil",
-      "to": "npxn12dc02.corp.example.mil",
-      "nc": "Schema",
-      "last_success": "2025-11-30T10:46:20Z",
-      "lag_min": 2.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "npxa01dc02.corp.example.mil",
-      "to": "npxn12dc02.corp.example.mil",
-      "nc": "Domain",
-      "last_success": "2025-11-30T10:46:20Z",
-      "lag_min": 2.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "npxa01dc02.corp.example.mil",
-      "to": "npxn12dc02.corp.example.mil",
-      "nc": "Configuration",
-      "last_success": "2025-11-30T10:39:20Z",
-      "lag_min": 9.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "npxa01dc02.corp.example.mil",
-      "to": "npxn12dc02.corp.example.mil",
-      "nc": "Schema",
-      "last_success": "2025-11-30T10:36:20Z",
-      "lag_min": 12.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "npxp13dc02.corp.example.mil",
-      "to": "npxn12dc02.corp.example.mil",
       "nc": "Domain",
       "last_success": "2025-11-30T10:45:20Z",
       "lag_min": 3.0,
@@ -2104,35 +2027,35 @@
       "error": ""
     },
     {
-      "frm": "npxp13dc02.corp.example.mil",
-      "to": "npxn12dc02.corp.example.mil",
+      "frm": "naxa01dc01.corp.example.mil",
+      "to": "naxn12dc01.corp.example.mil",
       "nc": "Configuration",
-      "last_success": "2025-11-30T10:43:20Z",
-      "lag_min": 5.0,
+      "last_success": "2025-11-30T10:41:20Z",
+      "lag_min": 7.0,
       "failures": 0,
       "error": ""
     },
     {
-      "frm": "npxp13dc02.corp.example.mil",
-      "to": "npxn12dc02.corp.example.mil",
+      "frm": "naxa01dc01.corp.example.mil",
+      "to": "naxn12dc01.corp.example.mil",
       "nc": "Schema",
-      "last_success": "2025-11-30T10:34:20Z",
-      "lag_min": 14.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "npxp13dc02.corp.example.mil",
-      "to": "naxp13dc01.corp.example.mil",
-      "nc": "Domain",
       "last_success": "2025-11-30T10:44:20Z",
       "lag_min": 4.0,
       "failures": 0,
       "error": ""
     },
     {
-      "frm": "npxp13dc02.corp.example.mil",
-      "to": "naxp13dc01.corp.example.mil",
+      "frm": "naxp13dc01.corp.example.mil",
+      "to": "naxn12dc01.corp.example.mil",
+      "nc": "Domain",
+      "last_success": "2025-11-30T10:37:20Z",
+      "lag_min": 11.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "naxp13dc01.corp.example.mil",
+      "to": "naxn12dc01.corp.example.mil",
       "nc": "Configuration",
       "last_success": "2025-11-30T10:43:20Z",
       "lag_min": 5.0,
@@ -2140,17 +2063,44 @@
       "error": ""
     },
     {
-      "frm": "npxp13dc02.corp.example.mil",
-      "to": "naxp13dc01.corp.example.mil",
+      "frm": "naxp13dc01.corp.example.mil",
+      "to": "naxn12dc01.corp.example.mil",
       "nc": "Schema",
+      "last_success": "2025-11-30T10:40:20Z",
+      "lag_min": 8.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "naxn12dc01.corp.example.mil",
+      "to": "npxn12dc02.corp.example.mil",
+      "nc": "Domain",
       "last_success": "2025-11-30T10:43:20Z",
       "lag_min": 5.0,
       "failures": 0,
       "error": ""
     },
     {
-      "frm": "naxa01dc01.corp.example.mil",
-      "to": "naxp13dc01.corp.example.mil",
+      "frm": "naxn12dc01.corp.example.mil",
+      "to": "npxn12dc02.corp.example.mil",
+      "nc": "Configuration",
+      "last_success": "2025-11-30T10:37:20Z",
+      "lag_min": 11.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "naxn12dc01.corp.example.mil",
+      "to": "npxn12dc02.corp.example.mil",
+      "nc": "Schema",
+      "last_success": "2025-11-30T10:38:20Z",
+      "lag_min": 10.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "npxa01dc02.corp.example.mil",
+      "to": "npxn12dc02.corp.example.mil",
       "nc": "Domain",
       "last_success": "2025-11-30T10:36:20Z",
       "lag_min": 12.0,
@@ -2158,89 +2108,8 @@
       "error": ""
     },
     {
-      "frm": "naxa01dc01.corp.example.mil",
-      "to": "naxp13dc01.corp.example.mil",
-      "nc": "Configuration",
-      "last_success": "2025-11-30T10:38:20Z",
-      "lag_min": 10.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "naxa01dc01.corp.example.mil",
-      "to": "naxp13dc01.corp.example.mil",
-      "nc": "Schema",
-      "last_success": "2025-11-30T10:44:20Z",
-      "lag_min": 4.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "naxq14dc01.corp.example.mil",
-      "to": "naxp13dc01.corp.example.mil",
-      "nc": "Domain",
-      "last_success": "2025-11-30T10:46:20Z",
-      "lag_min": 2.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "naxq14dc01.corp.example.mil",
-      "to": "naxp13dc01.corp.example.mil",
-      "nc": "Configuration",
-      "last_success": "2025-11-30T10:46:20Z",
-      "lag_min": 2.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "naxq14dc01.corp.example.mil",
-      "to": "naxp13dc01.corp.example.mil",
-      "nc": "Schema",
-      "last_success": "2025-11-30T10:43:20Z",
-      "lag_min": 5.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "naxp13dc01.corp.example.mil",
-      "to": "npxp13dc02.corp.example.mil",
-      "nc": "Domain",
-      "last_success": "2025-11-30T10:37:20Z",
-      "lag_min": 11.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "naxp13dc01.corp.example.mil",
-      "to": "npxp13dc02.corp.example.mil",
-      "nc": "Configuration",
-      "last_success": "2025-11-30T10:40:20Z",
-      "lag_min": 8.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "naxp13dc01.corp.example.mil",
-      "to": "npxp13dc02.corp.example.mil",
-      "nc": "Schema",
-      "last_success": "2025-11-30T10:35:20Z",
-      "lag_min": 13.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
       "frm": "npxa01dc02.corp.example.mil",
-      "to": "npxp13dc02.corp.example.mil",
-      "nc": "Domain",
-      "last_success": "2025-11-30T10:35:20Z",
-      "lag_min": 13.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "npxa01dc02.corp.example.mil",
-      "to": "npxp13dc02.corp.example.mil",
+      "to": "npxn12dc02.corp.example.mil",
       "nc": "Configuration",
       "last_success": "2025-11-30T10:44:20Z",
       "lag_min": 4.0,
@@ -2249,16 +2118,16 @@
     },
     {
       "frm": "npxa01dc02.corp.example.mil",
-      "to": "npxp13dc02.corp.example.mil",
+      "to": "npxn12dc02.corp.example.mil",
       "nc": "Schema",
-      "last_success": "2025-11-30T10:44:20Z",
-      "lag_min": 4.0,
+      "last_success": "2025-11-30T10:41:20Z",
+      "lag_min": 7.0,
       "failures": 0,
       "error": ""
     },
     {
-      "frm": "npxq14dc02.corp.example.mil",
-      "to": "npxp13dc02.corp.example.mil",
+      "frm": "npxp13dc02.corp.example.mil",
+      "to": "npxn12dc02.corp.example.mil",
       "nc": "Domain",
       "last_success": "2025-11-30T10:41:20Z",
       "lag_min": 7.0,
@@ -2266,8 +2135,8 @@
       "error": ""
     },
     {
-      "frm": "npxq14dc02.corp.example.mil",
-      "to": "npxp13dc02.corp.example.mil",
+      "frm": "npxp13dc02.corp.example.mil",
+      "to": "npxn12dc02.corp.example.mil",
       "nc": "Configuration",
       "last_success": "2025-11-30T10:43:20Z",
       "lag_min": 5.0,
@@ -2275,89 +2144,8 @@
       "error": ""
     },
     {
-      "frm": "npxq14dc02.corp.example.mil",
-      "to": "npxp13dc02.corp.example.mil",
-      "nc": "Schema",
-      "last_success": "2025-11-30T10:37:20Z",
-      "lag_min": 11.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "npxq14dc02.corp.example.mil",
-      "to": "naxq14dc01.corp.example.mil",
-      "nc": "Domain",
-      "last_success": "2025-11-30T10:34:20Z",
-      "lag_min": 14.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "npxq14dc02.corp.example.mil",
-      "to": "naxq14dc01.corp.example.mil",
-      "nc": "Configuration",
-      "last_success": "2025-11-30T10:38:20Z",
-      "lag_min": 10.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "npxq14dc02.corp.example.mil",
-      "to": "naxq14dc01.corp.example.mil",
-      "nc": "Schema",
-      "last_success": "2025-11-30T10:40:20Z",
-      "lag_min": 8.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "naxa01dc01.corp.example.mil",
-      "to": "naxq14dc01.corp.example.mil",
-      "nc": "Domain",
-      "last_success": "2025-11-30T10:38:20Z",
-      "lag_min": 10.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "naxa01dc01.corp.example.mil",
-      "to": "naxq14dc01.corp.example.mil",
-      "nc": "Configuration",
-      "last_success": "2025-11-30T10:44:20Z",
-      "lag_min": 4.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "naxa01dc01.corp.example.mil",
-      "to": "naxq14dc01.corp.example.mil",
-      "nc": "Schema",
-      "last_success": "2025-11-30T10:46:20Z",
-      "lag_min": 2.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "naxq14dc01.corp.example.mil",
-      "to": "npxq14dc02.corp.example.mil",
-      "nc": "Domain",
-      "last_success": "2025-11-30T10:38:20Z",
-      "lag_min": 10.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "naxq14dc01.corp.example.mil",
-      "to": "npxq14dc02.corp.example.mil",
-      "nc": "Configuration",
-      "last_success": "2025-11-30T10:46:20Z",
-      "lag_min": 2.0,
-      "failures": 0,
-      "error": ""
-    },
-    {
-      "frm": "naxq14dc01.corp.example.mil",
-      "to": "npxq14dc02.corp.example.mil",
+      "frm": "npxp13dc02.corp.example.mil",
+      "to": "npxn12dc02.corp.example.mil",
       "nc": "Schema",
       "last_success": "2025-11-30T10:39:20Z",
       "lag_min": 9.0,
@@ -2365,17 +2153,71 @@
       "error": ""
     },
     {
-      "frm": "npxa01dc02.corp.example.mil",
-      "to": "npxq14dc02.corp.example.mil",
+      "frm": "npxp13dc02.corp.example.mil",
+      "to": "naxp13dc01.corp.example.mil",
       "nc": "Domain",
+      "last_success": "2025-11-30T10:39:20Z",
+      "lag_min": 9.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "npxp13dc02.corp.example.mil",
+      "to": "naxp13dc01.corp.example.mil",
+      "nc": "Configuration",
+      "last_success": "2025-11-30T10:35:20Z",
+      "lag_min": 13.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "npxp13dc02.corp.example.mil",
+      "to": "naxp13dc01.corp.example.mil",
+      "nc": "Schema",
+      "last_success": "2025-11-30T10:35:20Z",
+      "lag_min": 13.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "naxa01dc01.corp.example.mil",
+      "to": "naxp13dc01.corp.example.mil",
+      "nc": "Domain",
+      "last_success": "2025-11-30T10:45:20Z",
+      "lag_min": 3.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "naxa01dc01.corp.example.mil",
+      "to": "naxp13dc01.corp.example.mil",
+      "nc": "Configuration",
+      "last_success": "2025-11-30T10:39:20Z",
+      "lag_min": 9.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "naxa01dc01.corp.example.mil",
+      "to": "naxp13dc01.corp.example.mil",
+      "nc": "Schema",
       "last_success": "2025-11-30T10:41:20Z",
       "lag_min": 7.0,
       "failures": 0,
       "error": ""
     },
     {
-      "frm": "npxa01dc02.corp.example.mil",
-      "to": "npxq14dc02.corp.example.mil",
+      "frm": "naxq14dc01.corp.example.mil",
+      "to": "naxp13dc01.corp.example.mil",
+      "nc": "Domain",
+      "last_success": "2025-11-30T10:39:20Z",
+      "lag_min": 9.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "naxq14dc01.corp.example.mil",
+      "to": "naxp13dc01.corp.example.mil",
       "nc": "Configuration",
       "last_success": "2025-11-30T10:44:20Z",
       "lag_min": 4.0,
@@ -2383,11 +2225,200 @@
       "error": ""
     },
     {
+      "frm": "naxq14dc01.corp.example.mil",
+      "to": "naxp13dc01.corp.example.mil",
+      "nc": "Schema",
+      "last_success": "2025-11-30T10:43:20Z",
+      "lag_min": 5.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "naxp13dc01.corp.example.mil",
+      "to": "npxp13dc02.corp.example.mil",
+      "nc": "Domain",
+      "last_success": "2025-11-30T10:46:20Z",
+      "lag_min": 2.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "naxp13dc01.corp.example.mil",
+      "to": "npxp13dc02.corp.example.mil",
+      "nc": "Configuration",
+      "last_success": "2025-11-30T10:42:20Z",
+      "lag_min": 6.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "naxp13dc01.corp.example.mil",
+      "to": "npxp13dc02.corp.example.mil",
+      "nc": "Schema",
+      "last_success": "2025-11-30T10:37:20Z",
+      "lag_min": 11.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "npxa01dc02.corp.example.mil",
+      "to": "npxp13dc02.corp.example.mil",
+      "nc": "Domain",
+      "last_success": "2025-11-30T10:45:20Z",
+      "lag_min": 3.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "npxa01dc02.corp.example.mil",
+      "to": "npxp13dc02.corp.example.mil",
+      "nc": "Configuration",
+      "last_success": "2025-11-30T10:45:20Z",
+      "lag_min": 3.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "npxa01dc02.corp.example.mil",
+      "to": "npxp13dc02.corp.example.mil",
+      "nc": "Schema",
+      "last_success": "2025-11-30T10:39:20Z",
+      "lag_min": 9.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "npxq14dc02.corp.example.mil",
+      "to": "npxp13dc02.corp.example.mil",
+      "nc": "Domain",
+      "last_success": "2025-11-30T10:39:20Z",
+      "lag_min": 9.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "npxq14dc02.corp.example.mil",
+      "to": "npxp13dc02.corp.example.mil",
+      "nc": "Configuration",
+      "last_success": "2025-11-30T10:40:20Z",
+      "lag_min": 8.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "npxq14dc02.corp.example.mil",
+      "to": "npxp13dc02.corp.example.mil",
+      "nc": "Schema",
+      "last_success": "2025-11-30T10:44:20Z",
+      "lag_min": 4.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "npxq14dc02.corp.example.mil",
+      "to": "naxq14dc01.corp.example.mil",
+      "nc": "Domain",
+      "last_success": "2025-11-30T10:45:20Z",
+      "lag_min": 3.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "npxq14dc02.corp.example.mil",
+      "to": "naxq14dc01.corp.example.mil",
+      "nc": "Configuration",
+      "last_success": "2025-11-30T10:44:20Z",
+      "lag_min": 4.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "npxq14dc02.corp.example.mil",
+      "to": "naxq14dc01.corp.example.mil",
+      "nc": "Schema",
+      "last_success": "2025-11-30T10:38:20Z",
+      "lag_min": 10.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "naxa01dc01.corp.example.mil",
+      "to": "naxq14dc01.corp.example.mil",
+      "nc": "Domain",
+      "last_success": "2025-11-30T10:46:20Z",
+      "lag_min": 2.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "naxa01dc01.corp.example.mil",
+      "to": "naxq14dc01.corp.example.mil",
+      "nc": "Configuration",
+      "last_success": "2025-11-30T10:44:20Z",
+      "lag_min": 4.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "naxa01dc01.corp.example.mil",
+      "to": "naxq14dc01.corp.example.mil",
+      "nc": "Schema",
+      "last_success": "2025-11-30T10:37:20Z",
+      "lag_min": 11.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "naxq14dc01.corp.example.mil",
+      "to": "npxq14dc02.corp.example.mil",
+      "nc": "Domain",
+      "last_success": "2025-11-30T10:36:20Z",
+      "lag_min": 12.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "naxq14dc01.corp.example.mil",
+      "to": "npxq14dc02.corp.example.mil",
+      "nc": "Configuration",
+      "last_success": "2025-11-30T10:40:20Z",
+      "lag_min": 8.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "naxq14dc01.corp.example.mil",
+      "to": "npxq14dc02.corp.example.mil",
+      "nc": "Schema",
+      "last_success": "2025-11-30T10:38:20Z",
+      "lag_min": 10.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "npxa01dc02.corp.example.mil",
+      "to": "npxq14dc02.corp.example.mil",
+      "nc": "Domain",
+      "last_success": "2025-11-30T10:40:20Z",
+      "lag_min": 8.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
+      "frm": "npxa01dc02.corp.example.mil",
+      "to": "npxq14dc02.corp.example.mil",
+      "nc": "Configuration",
+      "last_success": "2025-11-30T10:35:20Z",
+      "lag_min": 13.0,
+      "failures": 0,
+      "error": ""
+    },
+    {
       "frm": "npxa01dc02.corp.example.mil",
       "to": "npxq14dc02.corp.example.mil",
       "nc": "Schema",
-      "last_success": "2025-11-30T10:36:20Z",
-      "lag_min": 12.0,
+      "last_success": "2025-11-30T10:38:20Z",
+      "lag_min": 10.0,
       "failures": 0,
       "error": ""
     }

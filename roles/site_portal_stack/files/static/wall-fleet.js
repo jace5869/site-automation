@@ -15,7 +15,7 @@
   var LAY = {blocks: [], S: 10, k: 1};
   var ST_WORD = {d: "DOWN", w: "WARN", p: "OFF", m: "UNMANAGED", x: "UNKNOWN", u: "UP"};
   var KIND = {g: "SolarWinds group", c: "custom property", n: "in SolarWinds, no group", v: "vCenter inventory only"};
-  var DRAWER = {open: false, tab: "notup", selectMode: false, expanded: Object.create(null), otherOpen: false};
+  var DRAWER = {open: false, tab: "notup", selectMode: false, expanded: Object.create(null), otherOpen: false, netOpen: false, maybeOpen: false};
   var SITE_FLT = Object.create(null);
   var SVF = {query: "", issuesOnly: false};
   var GUID_RE = /^(?:(MAPS|GRP|AUTO)[-_])?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
@@ -207,6 +207,19 @@
         });
       });
     }
+    var networkEq = (a.network_equipment && typeof a.network_equipment === "object") ? a.network_equipment : null;
+    if (networkEq && Array.isArray(networkEq.nodes)) {
+      networkEq.nodes.forEach(function (nn) {
+        var nodeObj = by[nn.nid];
+        if (nodeObj) {
+          nodeObj._isNetwork = true;
+          nodeObj._networkClass = nn.network_class || "Other network";
+          nodeObj._networkSummary = nn.network_summary || "";
+          nodeObj._networkReasons = Array.isArray(nn.network_reasons) ? nn.network_reasons : [];
+          nodeObj._resolvedSvc = "Network equipment";
+        }
+      });
+    }
     var f = a.feed || {};
     var deadlines = nodes.map(function (n) { return n.until; }).concat(groups.map(function (g) { return g.verdict.valid_until; }))
       .filter(Number.isFinite).map(function (t) { return t * 1000; }).sort(function (a, b) { return a - b; });
@@ -214,7 +227,7 @@
     return {now: a.now, receipt: receipt, coverageUntil: (a.verdict || {}).valid_until, deadlines: deadlines, expired: 0, groups: groups, nodes: nodes, by: by, cmp: a.cmp || {}, counts: a.counts || {}, vcs: vcs, incomplete: arr(a.incomplete), notes: arr(a.notes),
             seconds: a.seconds || 60, feed: f, zone: a.zone || "UTC", title: a.title || "", enclave: a.enclave || "", group_by: a.group_by || "groups",
             groupsConfigured: !!a.groups_configured, serviceFrom: a.service_from || "group:svc_*", siteFrom: a.site_from || "group:loc_*", hasSites: hasSites,
-            siteOrder: arr(a.site_order), resolvedServices: resolvedServices, infraHosts: arr(a.infra_hosts),
+            siteOrder: arr(a.site_order), resolvedServices: resolvedServices, networkEquipment: networkEq, infraHosts: arr(a.infra_hosts),
             vmRule: (a.cmp || {}).vm_rule || "", vmExclude: (a.cmp || {}).vm_exclude || "", late: +a.late || 180, stale: +a.stale || 600};
   }
   async function load(first) {
@@ -1231,6 +1244,107 @@
       P.svc.appendChild(ogWrap);
     }
 
+    if (F.networkEquipment && ((Array.isArray(F.networkEquipment.nodes) && F.networkEquipment.nodes.length) || (Array.isArray(F.networkEquipment.maybe_network) && F.networkEquipment.maybe_network.length))) {
+      var ne = F.networkEquipment;
+      var netClasses = Array.isArray(ne.classes) ? ne.classes : [];
+      var netNodesAll = (Array.isArray(ne.nodes) ? ne.nodes : []).map(function (nn) { return F.by[nn.nid]; }).filter(Boolean);
+      var netFiltered = netNodesAll.filter(function (n) {
+        if (SVF.issuesOnly) {
+          var s = shown(n);
+          if (s !== "down" && s !== "warn" && s !== "lastdown" && s !== "lastwarn" && s !== "unk") return false;
+        }
+        if (!q) return true;
+        return ((n.name || "") + " " + (n.ip || "") + " " + (n._networkClass || "") + " " + (n.sites || []).join(" ")).toLowerCase().indexOf(q) >= 0;
+      });
+      var netItemsEval = netNodesAll.map(function (n) {
+        var s = shown(n);
+        return {status: s === "down" ? "down" : s === "warn" ? "warn" : s === "up" ? "up" : s === "off" ? "unmgd" : "stale", valid_until: n.until};
+      });
+      var netEv = evalFleetMembers(netItemsEval, {boardStale: isStale, incomplete: !!(F.incomplete && F.incomplete.length), feedValidUntil: F.coverageUntil});
+      var netDotCls = netEv.down > 0 ? "is-down" : (netEv.warn > 0 ? "is-warn" : (netEv.stale > 0 || isStale ? "is-stale" : "is-ok"));
+      var netTog = h("button", "fl-other-toggle fl-net-tog", [
+        (DRAWER.netOpen ? "▾ " : "▸ ") + "Network equipment (" + netNodesAll.length + ")"
+      ], {type: "button", "aria-expanded": DRAWER.netOpen ? "true" : "false", "data-fl-net-toggle": "1"});
+      netTog.addEventListener("click", function () {
+        DRAWER.netOpen = !DRAWER.netOpen;
+        services();
+      });
+      var netChips = [
+        netEv.down ? h("span", "fl-mc d", [netEv.down + " down"]) : null,
+        netEv.warn ? h("span", "fl-mc w", [netEv.warn + " warn"]) : null,
+        (netEv.stale || isStale) ? h("span", "fl-mc nc", [(netEv.stale || netNodesAll.length) + " not current"]) : null,
+        (!isStale && netEv.up) ? h("span", "fl-mc u", [netEv.up + " up"]) : null
+      ].filter(Boolean);
+      var netSecKids = [
+        h("div", "fl-sec-hdr fl-net-hdr", [
+          h("h4", "", [h("span", "fl-sec-dot " + netDotCls, null, {"aria-hidden": "true"}), netTog]),
+          h("div", "fl-net-hdr-r", netChips.concat([h("span", "fl-sec-cue", ["Separate from services · by class · worst first"])]))
+        ])
+      ];
+      if (netClasses.length) {
+        var cBar = h("div", "fl-net-cls-bar", netClasses.map(function (cg) {
+          var cMembers = (cg.nodes || []).map(function (nn) { return F.by[nn.nid]; }).filter(Boolean);
+          var cEv = evalFleetMembers(cMembers.map(function (n) {
+            var s = shown(n);
+            return {status: s === "down" ? "down" : s === "warn" ? "warn" : s === "up" ? "up" : s === "off" ? "unmgd" : "stale", valid_until: n.until};
+          }), {boardStale: isStale, incomplete: !!(F.incomplete && F.incomplete.length), feedValidUntil: F.coverageUntil});
+          var clsSt = cEv.down > 0 ? "d" : (cEv.warn > 0 ? "w" : (cEv.stale > 0 || isStale ? "nc" : "u"));
+          var btn = h("button", "fl-net-cls-chip " + clsSt, [cg.name + " " + cMembers.length + (cEv.down ? " (" + cEv.down + " down)" : "")], {type: "button"});
+          btn.addEventListener("click", function () { DRAWER.netOpen = true; services(); });
+          return btn;
+        }));
+        netSecKids.push(cBar);
+      }
+      if (DRAWER.netOpen) {
+        var clsWrap = h("div", "fl-net-classes");
+        netClasses.forEach(function (cg) {
+          var cMembers = (cg.nodes || []).map(function (nn) { return F.by[nn.nid]; }).filter(Boolean).filter(function (n) {
+            return netFiltered.indexOf(n) >= 0;
+          });
+          if (!cMembers.length) return;
+          var cEv = evalFleetMembers(cMembers.map(function (n) {
+            var s = shown(n);
+            return {status: s === "down" ? "down" : s === "warn" ? "warn" : s === "up" ? "up" : s === "off" ? "unmgd" : "stale", valid_until: n.until};
+          }), {boardStale: isStale, incomplete: !!(F.incomplete && F.incomplete.length), feedValidUntil: F.coverageUntil});
+          clsWrap.appendChild(h("div", "fl-net-cls-card", [
+            h("div", "fl-net-cls-hd", [
+              h("strong", "", [cg.name + " (" + cMembers.length + ")"]),
+              h("span", "fl-net-cls-cnts", [
+                cEv.down ? h("span", "fl-mc d", [cEv.down + " down"]) : null,
+                cEv.warn ? h("span", "fl-mc w", [cEv.warn + " warn"]) : null,
+                (!isStale && cEv.up) ? h("span", "fl-mc u", [cEv.up + " up"]) : null
+              ].filter(Boolean))
+            ]),
+            makeTileGrid(cMembers, {name: "net:" + cg.id, label: "Network equipment · " + cg.name})
+          ]));
+        });
+        if (!clsWrap.childNodes.length) {
+          clsWrap.appendChild(h("p", "wx-empty", ["No network devices match the active filter."]));
+        }
+        netSecKids.push(clsWrap);
+      }
+      var mbList = Array.isArray(ne.maybe_network) ? ne.maybe_network : [];
+      if (mbList.length) {
+        var mbTog = h("button", "fl-other-toggle", [
+          (DRAWER.maybeOpen ? "▾ " : "▸ ") + "Maybe network (check) (" + mbList.length + ")"
+        ], {type: "button", "aria-expanded": DRAWER.maybeOpen ? "true" : "false"});
+        mbTog.addEventListener("click", function () { DRAWER.maybeOpen = !DRAWER.maybeOpen; services(); });
+        var mbBox = h("div", "fl-maybe-wrap", [mbTog]);
+        if (DRAWER.maybeOpen) {
+          mbBox.appendChild(h("div", "fl-maybe-list", mbList.map(function (m) {
+            return h("div", "fl-maybe-row", [
+              h("strong", "mono", [m.name || ""]),
+              h("span", "mute", ["in " + (m.svc || "Service Unknown")]),
+              m.device_class ? h("span", "fl-svc-code", [m.device_class]) : null,
+              h("span", "", [(Array.isArray(m.reasons) && m.reasons.length) ? m.reasons.join("; ") : (m.summary || "")])
+            ].filter(Boolean));
+          })));
+        }
+        netSecKids.push(mbBox);
+      }
+      P.svc.appendChild(h("section", "fl-sec fl-net-sec", netSecKids, {"aria-label": "Network equipment", "data-fl-network-band": "1"}));
+    }
+
     if (Array.isArray(F.infraHosts) && F.infraHosts.length) {
       var Fw = typeof window !== "undefined" ? window.SAWallFresh : null;
       var nowMsI = NOW();
@@ -1631,7 +1745,10 @@
     var g = F.groups[n.g] || {}, also = (n.also || []).map(function (i) { return (F.groups[i] || {}).name; }).filter(Boolean);
     var fr = fresh(n), sr = srcOf(n), dt = nodeDowntimeTxt(n);
     return [
-      ["Service", (g.kind === "n" ? "no group (Workloads)" : g.name || "-") + (also.length ? " · also in " + also.join(", ") : "")],
+      n._isNetwork
+        ? ["Group", "Network equipment" + (n._networkClass ? " · " + n._networkClass : "")]
+        : ["Service", (g.kind === "n" ? "no group (Workloads)" : g.name || "-") + (also.length ? " · also in " + also.join(", ") : "")],
+      n._isNetwork ? ["Classification", n._networkSummary || ("classified as network equipment" + (n._networkReasons && n._networkReasons.length ? ": " + n._networkReasons.join("; ") : ""))] : null,
       ["IP", n.ip || "none known", "mono"],
       ["Status", (n.unmanaged ? "unmanaged" : statusWord(n, s).toLowerCase()) + (n.why && (n.c !== "p" || s === "off") ? " · " + n.why : ""), sevOf(s)],
       n.vconly ? null : ["Since", dt || (n.since ? hm(n.since) + (n.exact ? "" : " or earlier") + " (" + A.dur(NOW() - n.since) + (n.exact ? "" : "+") + ")" : n.c === "u" ? "-" : "not known yet (seen at the first read)")],

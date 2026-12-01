@@ -51,6 +51,8 @@ OPTIONAL = [
     ("N.UnManageFrom", "UnManageFrom", "the unmanage start time (UnManageFrom)"),
     ("N.UnManageUntil", "UnManageUntil", "the unmanage end time (UnManageUntil)"),
     ("N.LastSystemUpTimePollUtc", "LastSystemUpTimePollUtc", "the last system uptime poll (LastSystemUpTimePollUtc)"),
+    ("N.SysObjectID", "SysObjectID", "the SNMP SysObjectID (SysObjectID)"),
+    ("N.ObjectSubType", "ObjectSubType", "the polling method (ObjectSubType)"),
 ]
 MAX_TEXT = 80
 # one row per node in the answer (/api/wall/fleet "nodes"; static/wall-fleet.js reads them by these places)
@@ -999,6 +1001,10 @@ def model(snap, view, o, now, since=None, late=LATE_S):
         by_id[nid] = {"id": nid, "name": _txt(r.get("Caption") or r.get("DNS"), None),
                       "at": _num(r.get("_read_at", at)), "dns": _txt(r.get("DNS"), None), "ip": _txt(r.get("IPAddress"), None), "c": UNKNOWN if r.get("_duplicate") else c, "rt": rt, "loss": loss,
                       "desc": desc[:MAX_TEXT], "vendor": _txt(r.get("Vendor"), 60), "model": _txt(r.get("MachineType"), 60),
+                      "sys_object_id": _txt(r.get("SysObjectID"), 80),
+                      "object_sub_type": _txt(r.get("ObjectSubType"), 40),
+                      "node_type": _txt(r.get("NodeType"), 40),
+                      "if_count": r.get("InterfaceCount") if isinstance(r.get("InterfaceCount"), int) else (r.get("if_count") if isinstance(r.get("if_count"), int) else None),
                       "os": _txt(r.get("OS") or r.get("OperatingSystem"), 60),
                       "polled": epoch(r.get("LastSync")) if lastsync else None, "cp": {_txt(r.get("cp_group"), None)} if prop else set(),
                       "svc_cp": svc_val, "site_cp": site_val, "owner_cp": owner_val,
@@ -1233,6 +1239,19 @@ def model(snap, view, o, now, since=None, late=LATE_S):
     # Fallback for DOWN when tracker has no exact transition: Orion.Nodes.LastSystemUpTimePollUtc (single-query SWIS column).
     sn = (since.update(codes, at, whole=sw_whole, gaps={"sw": sw_stale}) if since is not None and at else {})
     node_meta = {}
+    cl_tab = []
+    cl_idx = {}
+
+    def _cl_i(val):
+        if not val:
+            return None
+        i = cl_idx.get(val)
+        if i is None:
+            i = len(cl_tab)
+            cl_idx[val] = i
+            cl_tab.append(val)
+        return i
+
     for row in built:
         nid = row[13]
         node_rec = by_id.get(nid)
@@ -1248,7 +1267,7 @@ def model(snap, view, o, now, since=None, late=LATE_S):
                 row[6], row[7], src_lbl = round(s[0]), 0, "tracker_first_seen"
         elif s and row[3] in (WARN, UNKNOWN, UNMANAGED):
             row[6], row[7] = round(s[0]), 1 if s[1] else 0
-        if node_rec and (node_rec.get("unmanaged") or src_lbl):
+        if node_rec:
             m_entry = {}
             if node_rec.get("unmanaged"):
                 m_entry["unmanaged"] = 1
@@ -1258,10 +1277,29 @@ def model(snap, view, o, now, since=None, late=LATE_S):
                     m_entry["unmanage_until"] = node_rec["um_until"]
             if src_lbl:
                 m_entry["down_since_src"] = src_lbl
+            for mk, rk in (("oid", "sys_object_id"), ("sub", "object_sub_type"), ("nt", "node_type"), ("os", "os")):
+                if node_rec.get(rk):
+                    m_entry[mk] = _cl_i(node_rec[rk])
+            dns_v = node_rec.get("dns") or ""
+            nm_v = node_rec.get("name") or ""
+            if dns_v and dns_v.split(".", 1)[0].lower() != nm_v.split(".", 1)[0].lower():
+                m_entry["dns"] = dns_v
+            if node_rec.get("if_count") is not None:
+                m_entry["if_count"] = node_rec["if_count"]
             if m_entry:
                 node_meta[nid] = m_entry
     if node_meta:
         out["node_meta"] = node_meta
+    if cl_tab:
+        out["cl_tab"] = cl_tab
+    esxi_names = set()
+    for _sk, _sv in ((view or {}).get("sources") or {}).items():
+        if isinstance(_sv, dict) and _sv.get("kind") == "vcenter":
+            for _h in ((_sv.get("snap") or {}).get("hosts") or ()):
+                if isinstance(_h, dict) and _h.get("name"):
+                    esxi_names.add(str(_h["name"]).strip())
+    if esxi_names:
+        out["esxi_names"] = sorted(esxi_names)
     built.sort(key=lambda r: (r[0], r[1].casefold()))
     out["groups"], out["nodes"] = groups, built
     cnt = dict((k, 0) for k in (UP, WARN, DOWN, OFF, UNMANAGED, UNKNOWN))

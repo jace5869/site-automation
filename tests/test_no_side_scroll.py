@@ -495,6 +495,15 @@ DRAWERS = [
         ".ob-drawer",
         ".ob-drawer .ob-drw-close",
     ),
+    (
+        "opsboard_network_drawer",
+        "/portal/wall?view=opsboard&freeze=1",
+        "document.querySelectorAll('[data-ob-net-class]').length > 0",
+        "(() => { const el = document.querySelector('[data-ob-net-class]'); if (el) el.click(); return !!el; })()",
+        "!!(document.querySelector('.ob-drawer .ob-drw-net-cls'))",
+        ".ob-drawer",
+        ".ob-drawer .ob-drw-close",
+    ),
 ]
 
 DRAWER_CHECK_JS = r"""((boxSel, closeSel, vpW, vpH) => {

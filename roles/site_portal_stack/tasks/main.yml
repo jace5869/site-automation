@@ -509,6 +509,9 @@
       - (portal_wall_tile_shape | default('square') | string | lower | trim) in ['square', 'hex']
       - (portal_ops_board_area | default('country') | string | lower | trim) in ['country', 'site']
       - (portal_ops_board_owner_property | default('Owner', true) | string | trim) == '' or (portal_ops_board_owner_property | default('Owner', true) | string | trim) is match('^[A-Za-z_][A-Za-z0-9_]{0,63}$')
+      - portal_wall_network_force is sequence and portal_wall_network_force is not string and portal_wall_network_force is not mapping
+      - portal_wall_network_never is sequence and portal_wall_network_never is not string and portal_wall_network_never is not mapping
+      - portal_wall_network_class is mapping
     fail_msg: >-
       The wall's settings (docs/SITE_PORTAL.md, "The ops-center wall"): portal_wall_title 1 to 40 characters; portal_wall_seconds 30 to 3600;
       portal_wall_auth_retry_minutes 5 to 1440; each warning under its critical, both 1 to 100; portal_wall_high_minutes 1 to 240; the lists
@@ -1361,6 +1364,9 @@
         tile_shape: "{{ portal_wall_tile_shape | default('square', true) | string | lower | trim }}"
         ops_board_area: "{{ portal_ops_board_area | default('country', true) | string | lower | trim }}"
         ops_board_owner_property: "{{ portal_ops_board_owner_property | default('Owner', true) | string | trim }}"
+        network_force: "{{ portal_wall_network_force | default([], true) }}"
+        network_never: "{{ portal_wall_network_never | default([], true) }}"
+        network_class: "{{ portal_wall_network_class | default({}, true) }}"
         site_places: "{{ portal_wall_site_places | default({}, true) }}"
         netmap_sites: "{{ netmap_sites | default({}, true) }}"     # 1.131.0: the Map's places when portal_wall_site_places has none
       # 1.138.0: Network & AD health wall area, offline Site map, and read-only My access

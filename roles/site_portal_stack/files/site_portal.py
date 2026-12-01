@@ -7661,6 +7661,8 @@ class WallLive(object):
                     self.collector = None
                 # the conditions' starts and the cleared ones follow the reads, not the viewers: worked out every read
                 threading.Thread(target=self.follow, name="wall-follow", daemon=True).start()
+        if self.health is not None and getattr(self.health, "collector", None) is None and self.collector is not None:
+            self.health.collector = self.collector
 
     def viewed(self):
         if self.nal is not None:
@@ -7944,6 +7946,52 @@ def make_handler(cfg, portal, static_dir, wall=None):
                                                ad_db=AdDb(cfg) if getattr(cfg, "report_db", None) else None, netlive=live)
     elif health_board is not None and health_board.netlive is None and live is not None:
         health_board.netlive = live
+    if health_board is not None and wall is not None and getattr(health_board, "collector", None) is None:
+        health_board.collector = getattr(wall, "collector", None)
+
+    def _wall_net_context(view=None):
+        if wall_model is None:
+            return None
+        v = view if view is not None else (wall.collector.view() if (wall and getattr(wall, "collector", None) is not None) else None)
+        ad_r = getattr(health_board, "ad_run", None) if health_board is not None else None
+        sw_s = getattr(health_board, "swis_snap", None) if health_board is not None else None
+        return wall_model.extract_network_context(view=v, ad_run=ad_r, swis_snap=sw_s)
+
+    def _picker_apply_network(res, os_filter=""):
+        if not isinstance(res, dict) or not res.get("items") or wall_model is None:
+            return res
+        fm = getattr(getattr(wall, "fleet", None), "cached", None) if wall is not None else None
+        if not isinstance(fm, dict):
+            return res
+        try:
+            cl = wall_model.classify_fleet_nodes(fm, getattr(cfg, "wall_opts", {}) or {}, time.time(), context=_wall_net_context())
+        except Exception:  # pylint: disable=broad-except
+            return res
+        net_by = {}
+        for cn in cl.get("nodes") or ():
+            if not cn.get("is_network"):
+                continue
+            info = {"network_class": cn.get("network_class") or "Other network", "network_summary": cn.get("network_summary") or ""}
+            for k in wall_model._norm_host_keys(cn.get("name")):
+                net_by[k] = info
+        if not net_by:
+            return res
+        new_items = []
+        removed = 0
+        for item in res["items"]:
+            if isinstance(item, dict) and item.get("kind") == "host":
+                hit = next((net_by[k] for k in wall_model._norm_host_keys(item.get("name")) if k in net_by), None)
+                if hit:
+                    if os_filter == "windows":
+                        removed += 1
+                        continue
+                    item = dict(item, network_equipment=True, network_class=hit["network_class"], network_summary=hit["network_summary"])
+            new_items.append(item)
+        out = dict(res, items=new_items)
+        if removed:
+            out["matches"] = max(0, int(out.get("matches") or 0) - removed)
+            out["hosts"] = max(0, int(out.get("hosts") or 0) - removed)
+        return out
     statics = {}                        # 1.85.0: the map's files, by a short hash of each (a browser that keeps a copy takes the new one)
     for n in (NETMAP_STATIC + AD_STATIC + NETAPP_STATIC + OPS_STATIC + WALL_STATIC + (FLEET_STATIC if cfg.wall_fleet else ())
               + (HEALTH_STATIC if getattr(cfg, "wall_health", False) else ())
@@ -8226,13 +8274,15 @@ def make_handler(cfg, portal, static_dir, wall=None):
                         if "vm_exclude" not in svc_opts and isinstance(getattr(cfg, "wall_fleet_opts", None), dict):
                             if "vm_exclude" in cfg.wall_fleet_opts:
                                 svc_opts["vm_exclude"] = cfg.wall_fleet_opts["vm_exclude"]
+                        view = wall.collector.view() if getattr(wall, "collector", None) is not None else None
+                        net_ctx = _wall_net_context(view)
                         svc_doc = wall_model.build_services_board(
                             fm, svc_opts, now_s,
                             enclave=getattr(cfg, "wall_enclave", ""),
                             title=getattr(cfg, "wall_title", "ANCC"),
                             zone=getattr(cfg, "tz_name", "") or "UTC",
+                            context=net_ctx,
                         )
-                        view = wall.collector.view() if getattr(wall, "collector", None) is not None else None
                         infra_by = {}
                         vc_late_s = float(getattr(wall_model, "LATE_S", 180))
                         sw_feed = fm.get("feed") or {}
@@ -8314,9 +8364,10 @@ def make_handler(cfg, portal, static_dir, wall=None):
                                 }
                         rk_i = {"crit": 0, "warn": 1, "stale": 2, "up": 3, "off": 4}
                         infra_list = sorted(infra_by.values(), key=lambda x: (rk_i.get(x["status"], 9), 0 if x["kind"] == "vcenter" else 1, x["name"].casefold()))
-                        extra = ',"site_order":%s,"resolved_services":%s,"infra_hosts":%s' % (
+                        extra = ',"site_order":%s,"resolved_services":%s,"network_equipment":%s,"infra_hosts":%s' % (
                             json.dumps(svc_doc.get("site_order") or [], separators=(",", ":")),
                             json.dumps({"services": svc_doc.get("services") or [], "summary": svc_doc.get("summary") or {}, "warnings": svc_doc.get("warnings") or []}, separators=(",", ":"), default=str),
+                            json.dumps(svc_doc.get("network") or {}, separators=(",", ":"), default=str),
                             json.dumps(infra_list, separators=(",", ":"), default=str),
                         )
                         if isinstance(body, str) and body.endswith("}"):
@@ -8341,6 +8392,7 @@ def make_handler(cfg, portal, static_dir, wall=None):
                     enclave=getattr(cfg, "wall_enclave", ""),
                     title=getattr(cfg, "wall_title", "ANCC"),
                     zone=getattr(cfg, "tz_name", "") or "UTC",
+                    context=_wall_net_context(view),
                 )
                 return self._send(200, doc, "application/json", cache="no-store")
             if path == "/api/wall/ops-board":
@@ -8362,6 +8414,7 @@ def make_handler(cfg, portal, static_dir, wall=None):
                     enclave=getattr(cfg, "wall_enclave", ""),
                     title=getattr(cfg, "wall_title", "ANCC"),
                     zone=getattr(cfg, "tz_name", "") or "UTC",
+                    context=_wall_net_context(view),
                 )
                 return self._send(200, doc, "application/json", cache="no-store")
             # 1.138.0: Network & AD health wall API
@@ -8579,13 +8632,13 @@ def make_handler(cfg, portal, static_dir, wall=None):
                     if why or not a.get("limit_inv") or str(a["limit_inv"]) != inv:
                         return self._send(409, {"error": why or "This job changed in AAP - open it again."})
                     more["os_"] = a["os"]
-                    return self._send(200, portal.aap.inventory_items(qs, PICK_SHOWN, iid=a["limit_inv"], **more))
+                    return self._send(200, _picker_apply_network(portal.aap.inventory_items(qs, PICK_SHOWN, iid=a["limit_inv"], **more), more["os_"]))
                 if inv:
                     ids = set(x.get("limit_inv") for x in portal.mine(cn) if x.get("limit_inv"))
                     if not re.match(r"^\d{1,9}$", inv) or int(inv) not in ids:
                         return self._send(404, {"error": "No action uses that inventory."})
-                    return self._send(200, portal.aap.inventory_items(qs, PICK_SHOWN, iid=int(inv), **more))
-                return self._send(200, portal.aap.inventory_items(qs, PICK_SHOWN, **more))
+                    return self._send(200, _picker_apply_network(portal.aap.inventory_items(qs, PICK_SHOWN, iid=int(inv), **more), more["os_"]))
+                return self._send(200, _picker_apply_network(portal.aap.inventory_items(qs, PICK_SHOWN, **more), more["os_"]))
             if path == "/api/hosts":                      # 1.75.3: the typeahead of the host field - hosts of portal_inventory that contain what was typed
                 qs = urllib.parse.parse_qs(u.query).get("q", [""])[-1]
                 return self._send(200, {"hosts": portal.aap.host_search(qs)})

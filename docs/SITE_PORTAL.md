@@ -2536,6 +2536,10 @@ The **Ops board** view (`?view=opsboard`, default ANCC view replacing Lights in 
 - **Settings:**
   - `portal_ops_board_area`: `country` (default: first 2 letters of the site code, upper case, e.g. `DE`, `IT`, `DJ`) or `site` (one column per site code); unmatched nodes fall in `??`, ordered by `portal_wall_site_order` prefix match then A–Z.
   - `portal_ops_board_owner_property`: SolarWinds node custom property shown as `Owner` on the Ops board (default `Owner`; empty string `""` hides the `Owner` column and filter).
+- **Network equipment classification (1.149.0):** A single shared classifier (`wall_model.classify_network_equipment`) used across **Services**, **Ops board**, **Ops monitor**, **Site map**, pickers, and **Share to Teams** scores weighted evidence from SolarWinds (`Vendor`, `MachineType`, optional `SysObjectID` enterprise number, optional `ObjectSubType`/`NodeType`, interface count, `net_` groups, hostname tokens) against hard negative evidence (vCenter VMs, ESXi hosts, AD computer objects, and Windows/Linux OS in SolarWinds — never network equipment unless forced). Classified devices are grouped into one **Network equipment** band (by device class: `Switch`, `Router`, `Firewall`, `Load balancer`, `Wireless`, `Power (UPS/PDU)`, `Out-of-band / console`, `Network appliance`, `Other network`, collapsed by default, count chips, worst-first) and never appear inside any service even if a `svc_` group or name token matches; drawers show `classified as network equipment: <reasons>`. Low-score nodes stay in their current service and are listed in a compact **Maybe network (check)** strip with reasons.
+  - `portal_wall_network_force`: `[]` — list of node name globs always classified as network equipment.
+  - `portal_wall_network_never`: `[]` — list of node name globs never classified as network equipment.
+  - `portal_wall_network_class`: `{}` — mapping of node name glob to device class (`Switch`, `Router`, `Firewall`, `Load balancer`, `Wireless`, `Power (UPS/PDU)`, `Out-of-band / console`, `Network appliance`, `Other network`).
 
 ### Coded ANCC & Operations errors
 

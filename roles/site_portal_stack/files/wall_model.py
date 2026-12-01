@@ -85,10 +85,79 @@ DEFAULTS = {"ds_warn": 85.0, "ds_crit": 95.0, "aggr_warn": 85.0, "aggr_crit": 97
             "service_from": "group:svc_*", "site_from": "group:loc_*",
             "service_priority": {}, "service_names": dict(DEFAULT_SERVICE_NAMES),
             "site_order": list(DEFAULT_SITE_ORDER), "tile_shape": "square",
-            # 1.149.0: ANCC Ops board settings
-            "ops_board_area": "country", "ops_board_owner_property": "Owner"}
+            # 1.149.0: ANCC Ops board settings & network equipment classifier overrides
+            "ops_board_area": "country", "ops_board_owner_property": "Owner",
+            "network_force": [], "network_never": [], "network_class": {}}
 
 DEFAULT_VM_EXCLUDE = ["*ESX*", "*ESXi*", "*vCenter*", "*VCSA*", "*vSphere*", "*Photon*", "*vCenter Server*"]
+
+NETWORK_CLASSES = (
+    "Switch",
+    "Router",
+    "Firewall",
+    "Load balancer",
+    "Wireless",
+    "Power (UPS/PDU)",
+    "Out-of-band / console",
+    "Network appliance",
+    "Other network",
+)
+_NETWORK_CLASS_ALIASES = {
+    "switch": "Switch", "switches": "Switch", "sw": "Switch",
+    "router": "Router", "routers": "Router", "rtr": "Router",
+    "firewall": "Firewall", "firewalls": "Firewall", "fw": "Firewall",
+    "load balancer": "Load balancer", "loadbalancer": "Load balancer", "load-balancer": "Load balancer", "lb": "Load balancer", "adc": "Load balancer",
+    "wireless": "Wireless", "wlan": "Wireless", "wifi": "Wireless", "wlc": "Wireless", "ap": "Wireless",
+    "power (ups/pdu)": "Power (UPS/PDU)", "power": "Power (UPS/PDU)", "ups": "Power (UPS/PDU)", "pdu": "Power (UPS/PDU)", "ups/pdu": "Power (UPS/PDU)",
+    "out-of-band / console": "Out-of-band / console", "out-of-band": "Out-of-band / console", "oob": "Out-of-band / console", "console": "Out-of-band / console", "kvm": "Out-of-band / console",
+    "network appliance": "Network appliance", "appliance": "Network appliance", "ipam": "Network appliance", "ddi": "Network appliance", "dns/dhcp/ipam": "Network appliance", "packet broker": "Network appliance",
+    "other network": "Other network", "other": "Other network",
+}
+NET_SCORE_THRESHOLD = 50
+NET_MAYBE_MIN = 20
+
+# IANA private enterprise numbers (1.3.6.1.4.1.<num>) -> (vendor_label, weight, default_class_hint)
+NET_ENTERPRISE_OIDS = {
+    9:     ("Cisco", 55, ""),
+    2636:  ("Juniper", 55, ""),
+    25461: ("Palo Alto", 55, "Firewall"),
+    3375:  ("F5", 55, "Load balancer"),
+    14823: ("Aruba", 55, "Wireless"),
+    47196: ("Aruba/HPE", 55, "Switch"),
+    25506: ("HPE/H3C", 55, "Switch"),
+    43:    ("HPE/3Com", 55, "Switch"),
+    11:    ("HPE", 25, ""),
+    12356: ("Fortinet", 55, "Firewall"),
+    30065: ("Arista", 55, "Switch"),
+    17163: ("Riverbed", 55, "Network appliance"),
+    318:   ("APC/Schneider", 55, "Power (UPS/PDU)"),
+    534:   ("Eaton", 55, "Power (UPS/PDU)"),
+    13742: ("Raritan", 55, "Power (UPS/PDU)"),
+    7779:  ("Infoblox", 55, "Network appliance"),
+    26866: ("Gigamon", 55, "Network appliance"),
+    3054:  ("Ixia", 55, "Network appliance"),
+    1588:  ("Brocade", 55, "Switch"),
+    1991:  ("Brocade/Foundry", 55, "Switch"),
+    25053: ("Ruckus", 55, "Wireless"),
+    2620:  ("Check Point", 55, "Firewall"),
+    5951:  ("Citrix NetScaler", 55, "Load balancer"),
+    22610: ("A10", 55, "Load balancer"),
+    25049: ("Opengear", 55, "Out-of-band / console"),
+    10418: ("Avocent", 55, "Out-of-band / console"),
+    332:   ("Digi", 55, "Out-of-band / console"),
+    1966:  ("Perle", 55, "Out-of-band / console"),
+    476:   ("Vertiv/Liebert", 55, "Power (UPS/PDU)"),
+    850:   ("Tripp Lite", 55, "Power (UPS/PDU)"),
+    1718:  ("Server Technology", 55, "Power (UPS/PDU)"),
+    21239: ("Geist/Vertiv", 55, "Power (UPS/PDU)"),
+    13315: ("BlueCat", 55, "Network appliance"),
+    1916:  ("Extreme Networks", 55, "Switch"),
+    6486:  ("Alcatel-Lucent", 55, "Switch"),
+    41112: ("Ubiquiti", 55, "Wireless"),
+    14988: ("MikroTik", 55, "Router"),
+    2011:  ("Huawei", 50, ""),
+    4526:  ("Netgear", 50, "Switch"),
+}
 
 _ANCC_IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}\Z")
 OS_GROUP_RE = re.compile(r"^os_", re.IGNORECASE)
@@ -199,6 +268,57 @@ def parse_site_order(raw):
             seen.add(s)
             out.append(s)
     return out
+
+
+def parse_network_globs(raw, opt_name="portal_wall_network_force"):
+    """Validate a list of node-name glob patterns -> ([globs], [SA-ANCC-04 warnings])."""
+    if raw is None or raw == []:
+        return [], []
+    if not isinstance(raw, (list, tuple)):
+        return [], [_coded_error("SA-ANCC-04", "%s must be a list of globs; ignored." % opt_name)]
+    out, seen, errs = [], set(), []
+    for item in raw:
+        if not isinstance(item, str):
+            errs.append(_coded_error("SA-ANCC-04", "%s entry %r must be a string; skipped." % (opt_name, item)))
+            continue
+        s = item.strip()
+        if s and s.casefold() not in seen:
+            seen.add(s.casefold())
+            out.append(s)
+    return out, errs
+
+
+def normalize_network_class(raw):
+    """Map a device class string (or common alias) to a canonical NETWORK_CLASSES label, or None."""
+    s = str(raw or "").strip()
+    if not s:
+        return None
+    low = re.sub(r"\s+", " ", s.lower())
+    if low in _NETWORK_CLASS_ALIASES:
+        return _NETWORK_CLASS_ALIASES[low]
+    for cls in NETWORK_CLASSES:
+        if cls.lower() == low:
+            return cls
+    return None
+
+
+def parse_network_class_map(raw):
+    """Validate portal_wall_network_class {glob: class} mapping -> ({glob: canonical_class}, [SA-ANCC-04 warnings])."""
+    if raw is None or raw == {}:
+        return {}, []
+    if not isinstance(raw, dict):
+        return {}, [_coded_error("SA-ANCC-04", "portal_wall_network_class must be a mapping; ignored.")]
+    out, errs = {}, []
+    for k, v in raw.items():
+        pat = str(k or "").strip()
+        if not pat:
+            continue
+        cls = normalize_network_class(v)
+        if not cls:
+            errs.append(_coded_error("SA-ANCC-04", "portal_wall_network_class[%r] has unknown class %r; using Other network." % (pat[:40], v)))
+            cls = "Other network"
+        out[pat] = cls
+    return out, errs
 
 
 def order_sites(codes, site_order=None):
@@ -314,6 +434,12 @@ def opts_of(o):
             else:
                 out["ops_board_owner_property"] = DEFAULTS["ops_board_owner_property"]
                 ancc_warns.append(_coded_error("SA-ANCC-03", "Invalid ops_board_owner_property %r; using Owner." % op_s[:40]))
+    out["network_force"], nf_errs = parse_network_globs((o or {}).get("network_force"), "portal_wall_network_force")
+    ancc_warns.extend(nf_errs)
+    out["network_never"], nn_errs = parse_network_globs((o or {}).get("network_never"), "portal_wall_network_never")
+    ancc_warns.extend(nn_errs)
+    out["network_class"], nc_errs = parse_network_class_map((o or {}).get("network_class"))
+    ancc_warns.extend(nc_errs)
     if ancc_warns:
         out["_ancc_warnings"] = ancc_warns
     return out
@@ -1705,8 +1831,16 @@ def build(view, nm, nm_asof, opts, tracker, now, enclave="", title="", nm_why=""
         # 1.138.0: project live Network & AD health area when enabled
         import wall_health
         wall_health.extend_wall(result, health)
+    ad_dcs_from_h = []
+    if isinstance(health, dict):
+        for dc in ((health.get("ad_matrix") or {}).get("dcs") or ()):
+            if isinstance(dc, dict):
+                ad_dcs_from_h.append(dc.get("name") or dc.get("dc") or "")
+        for c in (health.get("ad_computers") or ()):
+            ad_dcs_from_h.append(c)
+    down_ctx = extract_network_context(view=view, fleet=fleet, ad_computers=ad_dcs_from_h)
     result["lights_grid"] = build_lights_grid(result, fleet, health, o, now)
-    result["down_summary"] = build_down_summary(result, fleet, health, now, o)
+    result["down_summary"] = build_down_summary(result, fleet, health, now, o, context=down_ctx)
     return result
 
 
@@ -2218,7 +2352,586 @@ def resolve_node_service_site(
     }
 
 
-def classify_fleet_nodes(fleet, o, now):
+_SERVER_HW_RE = re.compile(
+    r"\b(ucs|proliant|poweredge|bladesystem|synergy|hyperflex|primergy|thinksystem|supermicro|"
+    r"esxi?|vsphere|vcenter|vcsa|photon|virtual\s+machine|virtual\s+platform|vmware7|"
+    r"netapp|ontap)\b",
+    re.IGNORECASE,
+)
+_NET_VENDOR_RE = re.compile(
+    r"\b(cisco|juniper|palo\s*alto|f5(?:\s+networks)?|aruba|fortinet|arista|riverbed|"
+    r"apc|schneider\s+electric|eaton|raritan|infoblox|gigamon|ixia|keysight|"
+    r"brocade|ruckus|check\s*point|netscaler|a10(?:\s+networks)?|"
+    r"opengear|avocent|digi(?:\s+international)?|perle|vertiv|liebert|tripp\s*lite|"
+    r"server\s+technology|geist|bluecat|extreme\s+networks|foundry|force10|"
+    r"mellanox|cumulus|sonicwall|watchguard|ubiquiti|mikrotik|cradlepoint|"
+    r"peplink|silver\s*peak|meraki|alcatel-lucent|netgear|huawei)\b",
+    re.IGNORECASE,
+)
+_NET_HPE_VENDOR_RE = re.compile(r"\b(hpe|hewlett[\s-]*packard|hp)\b", re.IGNORECASE)
+_NET_HPE_MODEL_RE = re.compile(r"\b(procurve|aruba|comware|flexfabric|officeconnect|switch|router|wireless|ap|wlc|cx\s*\d|2930|3810|5406|5412|6300|8320|8360)\b", re.IGNORECASE)
+_NET_MODEL_KW_RE = re.compile(
+    r"\b(catalyst|nexus|asr\s*\d|isr\s*\d|asa\b|firepower|ftd\b|wlc\b|aironet|"
+    r"ex\d{3,4}|qfx\d*|mx\d{2,4}|srx\d*|pa-\d+|panorama|big-?ip|fortigate|fortiswitch|fortiap|"
+    r"procurve|arubaos|comware|dcs-?7\d+|steelhead|smart-?ups|symmetra|rack\s+pdu|"
+    r"dominion|px[23]\b|nios\b|trinzic|gigavue|netoptics|switch|router|firewall|"
+    r"load\s*balancer|access\s*point|wireless\s*(?:lan\s*)?controller|console\s*server|"
+    r"terminal\s*server|packet\s*broker|network\s*tap|\bups\b|\bpdu\b)\b",
+    re.IGNORECASE,
+)
+_WIN_OS_RE = re.compile(r"\b(windows|microsoft|win20\d\d|win(?:server|srv))\b", re.IGNORECASE)
+_LINUX_OS_RE = re.compile(
+    r"\b(red\s*hat|rhel|centos|ubuntu|debian|suse|sles|oracle\s+linux|rocky\s*linux|almalinux|fedora|net-snmp)\b",
+    re.IGNORECASE,
+)
+_ESXI_VENDOR_MODEL_RE = re.compile(r"\b(vmware\s+esxi?|esxi\s*\d|vcenter|vcsa|vmware\s+photon|vsphere)\b", re.IGNORECASE)
+_SERVER_OS_GROUP_RE = re.compile(r"^os_(?:windows|rhel|centos|ubuntu|debian|sles|suse|linux|vmware)\b", re.IGNORECASE)
+_SYSOID_ENT_RE = re.compile(r"^(?:\.?1\.3\.6\.1\.4\.1|enterprises)\.(\d+)(?:\.|\Z)", re.IGNORECASE)
+
+# Name token -> (weight, class_hint)
+_NET_NAME_TOKENS = {
+    "sw": (25, "Switch"), "switch": (25, "Switch"), "asw": (25, "Switch"), "csw": (25, "Switch"),
+    "dsw": (25, "Switch"), "tor": (25, "Switch"), "nexus": (25, "Switch"), "cat": (20, "Switch"),
+    "catalyst": (25, "Switch"), "qfx": (25, "Switch"),
+    "rtr": (25, "Router"), "router": (25, "Router"), "gw": (20, "Router"), "wan": (20, "Router"),
+    "isr": (25, "Router"), "asr": (25, "Router"),
+    "fw": (25, "Firewall"), "fwl": (25, "Firewall"), "firewall": (25, "Firewall"), "asa": (25, "Firewall"),
+    "ftd": (25, "Firewall"), "fgt": (25, "Firewall"), "srx": (25, "Firewall"), "pan": (20, "Firewall"),
+    "ngfw": (25, "Firewall"), "vpn": (20, "Firewall"),
+    "lb": (25, "Load balancer"), "ltm": (25, "Load balancer"), "gtm": (25, "Load balancer"),
+    "f5": (25, "Load balancer"), "bigip": (25, "Load balancer"), "adc": (20, "Load balancer"),
+    "netscaler": (25, "Load balancer"),
+    "wlc": (25, "Wireless"), "ap": (20, "Wireless"), "wap": (25, "Wireless"), "wlan": (25, "Wireless"),
+    "wifi": (20, "Wireless"), "aruba": (25, "Wireless"),
+    "ups": (25, "Power (UPS/PDU)"), "pdu": (25, "Power (UPS/PDU)"), "rpdu": (25, "Power (UPS/PDU)"),
+    "ats": (20, "Power (UPS/PDU)"), "apc": (25, "Power (UPS/PDU)"),
+    "oob": (25, "Out-of-band / console"), "con": (20, "Out-of-band / console"),
+    "console": (25, "Out-of-band / console"), "ts": (20, "Out-of-band / console"),
+    "kvm": (20, "Out-of-band / console"), "opengear": (25, "Out-of-band / console"),
+    "avocent": (25, "Out-of-band / console"), "raritan": (25, "Power (UPS/PDU)"),
+    "ipam": (25, "Network appliance"), "ddi": (25, "Network appliance"), "ibx": (25, "Network appliance"),
+    "infoblox": (25, "Network appliance"), "bluecat": (25, "Network appliance"),
+    "gigamon": (25, "Network appliance"), "ixia": (25, "Network appliance"),
+    "npb": (25, "Network appliance"), "tap": (20, "Network appliance"),
+    "riverbed": (25, "Network appliance"), "wanopt": (25, "Network appliance"),
+    "steelhead": (25, "Network appliance"),
+    "ntw": (25, ""), "netdev": (25, ""), "core": (15, ""), "dist": (15, ""),
+}
+
+_CLASS_MODEL_RULES = (
+    ("Firewall", re.compile(r"\b(palo\s*alto|pa-\d+|panorama|fortinet|fortigate|fgt|check\s*point|sonicwall|watchguard|cisco\s+asa|\basa\b|firepower|ftd\b|srx\d*|firewall|ngfw)\b", re.IGNORECASE)),
+    ("Load balancer", re.compile(r"\b(f5|big-?ip|netscaler|citrix\s+adc|a10|load\s*balancer|ltm|gtm)\b", re.IGNORECASE)),
+    ("Wireless", re.compile(r"\b(wlc|aironet|wireless|access\s*point|meraki\s+mr|fortiap|ruckus|aruba\s*(?:ap|7\d{3}|mobility|controller)|ubiquiti|unifi\s+ap)\b", re.IGNORECASE)),
+    ("Out-of-band / console", re.compile(r"\b(opengear|avocent|digi\b|perle\b|dominion|console\s*server|terminal\s*server|out-of-band|\boob\b|\bkvm\b)\b", re.IGNORECASE)),
+    ("Power (UPS/PDU)", re.compile(r"\b(apc|schneider|eaton|smart-?ups|symmetra|rack\s*pdu|raritan\s*px|px[23]\b|vertiv|liebert|tripp\s*lite|server\s+technology|geist|\bups\b|\bpdu\b)\b", re.IGNORECASE)),
+    ("Network appliance", re.compile(r"\b(infoblox|nios|trinzic|bluecat|gigamon|gigavue|ixia|keysight|netoptics|packet\s*broker|network\s*tap|riverbed|steelhead|silver\s*peak|wanopt|ipam|ddi|clearpass|cisco\s+ise)\b", re.IGNORECASE)),
+    ("Router", re.compile(r"\b(router|asr\s*\d|isr\s*\d|csr\s*\d|ncs\s*\d|mx\d{2,4}|ptx\d*|acx\d*|mikrotik|vyos|wan\s+edge)\b", re.IGNORECASE)),
+    ("Switch", re.compile(r"\b(switch|catalyst|nexus|n[3579]k|c[239]\d{3}|ex\d{3,4}|qfx\d*|dcs-?7\d+|arista|procurve|arubaos-?cx|comware|flexfabric|fortiswitch|brocade|icx\d*|extreme|netgear)\b", re.IGNORECASE)),
+)
+
+
+def _norm_host_keys(val):
+    """Return lowercased full + short host keys (stripping trailing '$' for AD computer accounts)."""
+    s = str(val or "").strip().rstrip(".").rstrip("$").lower()
+    if not s:
+        return ()
+    short = s.split(".", 1)[0]
+    return (s, short) if short != s else (s,)
+
+
+def extract_network_context(view=None, ad_run=None, swis_snap=None, fleet=None, ad_computers=None):
+    """Build cross-source negative-evidence & interface-count context from existing wall/AD/SWIS reads."""
+    vc_vm_names = set()
+    vc_vm_ips = set()
+    esxi_names = set()
+    esxi_ips = set()
+    ad_set = set()
+    if_counts = {}
+
+    if isinstance(view, dict):
+        for sk, src in (view.get("sources") or {}).items():
+            if not isinstance(src, dict) or src.get("kind") != "vcenter":
+                continue
+            for raw_vc in (src.get("name"), sk[8:] if isinstance(sk, str) and sk.startswith("vcenter:") else ""):
+                hs = str(raw_vc or "").strip()
+                if hs:
+                    if hs.startswith("[") and "]" in hs:
+                        hs = hs[1:hs.index("]")]
+                    elif ":" in hs:
+                        hs = hs.split(":", 1)[0]
+                    esxi_names.update(_norm_host_keys(hs))
+            snap = src.get("snap") or {}
+            for h in snap.get("hosts") or ():
+                if not isinstance(h, dict):
+                    continue
+                esxi_names.update(_norm_host_keys(h.get("name")))
+                hip = str(h.get("ip") or "").strip()
+                if hip:
+                    esxi_ips.add(hip)
+            for v in snap.get("vms") or ():
+                if not isinstance(v, dict):
+                    continue
+                for nm in (v.get("name"), v.get("guest")):
+                    vc_vm_names.update(_norm_host_keys(nm))
+                raw_ips = v.get("ip")
+                if isinstance(raw_ips, str):
+                    raw_ips = [raw_ips]
+                for ip_s in (raw_ips or ()):
+                    ip_c = str(ip_s or "").strip()
+                    if ip_c:
+                        vc_vm_ips.add(ip_c)
+
+    if isinstance(ad_run, dict):
+        for d in ad_run.get("dcs") or ():
+            if isinstance(d, dict):
+                for k in ("dc", "dns_host", "name"):
+                    ad_set.update(_norm_host_keys(d.get(k)))
+            elif isinstance(d, str):
+                ad_set.update(_norm_host_keys(d))
+        for c in ad_run.get("computers") or ():
+            if isinstance(c, dict):
+                for k in ("name", "dns_host", "dNSHostName", "sAMAccountName", "cn", "host"):
+                    ad_set.update(_norm_host_keys(c.get(k)))
+            elif isinstance(c, str):
+                ad_set.update(_norm_host_keys(c))
+
+    for c in (ad_computers or ()):
+        if isinstance(c, dict):
+            for k in ("name", "dns_host", "dNSHostName", "sAMAccountName", "cn", "host"):
+                ad_set.update(_norm_host_keys(c.get(k)))
+        elif isinstance(c, str):
+            ad_set.update(_norm_host_keys(c))
+
+    if isinstance(swis_snap, dict):
+        if_ctr = collections.Counter()
+        for iface in swis_snap.get("interfaces") or ():
+            if isinstance(iface, dict):
+                nid = iface.get("node_id") if iface.get("node_id") is not None else iface.get("NodeID")
+                if nid is not None:
+                    if_ctr[str(nid)] += 1
+        for k, v in if_ctr.items():
+            if_counts[k] = max(if_counts.get(k, 0), v)
+        for n in swis_snap.get("nodes") or ():
+            if isinstance(n, dict):
+                nid = n.get("id") if n.get("id") is not None else n.get("NodeID")
+                ic = n.get("interface_count") if n.get("interface_count") is not None else n.get("InterfaceCount")
+                if nid is not None and isinstance(ic, (int, float)) and not isinstance(ic, bool) and ic > 0:
+                    if_counts[str(nid)] = max(if_counts.get(str(nid), 0), int(ic))
+
+    if isinstance(fleet, dict):
+        for nid, meta in (fleet.get("node_meta") or {}).items():
+            if isinstance(meta, dict):
+                ic = meta.get("if_count")
+                if isinstance(ic, (int, float)) and not isinstance(ic, bool) and ic > 0:
+                    if_counts[str(nid)] = max(if_counts.get(str(nid), 0), int(ic))
+        for k, target in (("vc_vm_names", vc_vm_names), ("esxi_names", esxi_names), ("ad_computers", ad_set)):
+            for item in fleet.get(k) or ():
+                target.update(_norm_host_keys(item))
+        for k, target in (("vc_vm_ips", vc_vm_ips), ("esxi_ips", esxi_ips)):
+            for item in fleet.get(k) or ():
+                s = str(item or "").strip()
+                if s:
+                    target.add(s)
+        for nid, cnt in (fleet.get("if_counts") or {}).items():
+            if isinstance(cnt, (int, float)) and not isinstance(cnt, bool) and cnt > 0:
+                if_counts[str(nid)] = max(if_counts.get(str(nid), 0), int(cnt))
+
+    return {
+        "vc_vm_names": vc_vm_names,
+        "vc_vm_ips": vc_vm_ips,
+        "esxi_names": esxi_names,
+        "esxi_ips": esxi_ips,
+        "ad_computers": ad_set,
+        "if_counts": if_counts,
+    }
+
+
+def _merge_network_context(base, extra):
+    if not extra:
+        return base
+    out = {
+        "vc_vm_names": set(base.get("vc_vm_names") or ()),
+        "vc_vm_ips": set(base.get("vc_vm_ips") or ()),
+        "esxi_names": set(base.get("esxi_names") or ()),
+        "esxi_ips": set(base.get("esxi_ips") or ()),
+        "ad_computers": set(base.get("ad_computers") or ()),
+        "if_counts": dict(base.get("if_counts") or {}),
+    }
+    for k in ("vc_vm_names", "vc_vm_ips", "esxi_names", "esxi_ips", "ad_computers"):
+        for item in extra.get(k) or ():
+            if k.endswith("_ips"):
+                s = str(item or "").strip()
+                if s:
+                    out[k].add(s)
+            else:
+                out[k].update(_norm_host_keys(item))
+    for nid, cnt in (extra.get("if_counts") or {}).items():
+        if isinstance(cnt, (int, float)) and not isinstance(cnt, bool) and cnt > 0:
+            out["if_counts"][str(nid)] = max(out["if_counts"].get(str(nid), 0), int(cnt))
+    return out
+
+
+def _extract_name_tokens(short_name):
+    """Extract normalized hostname tokens (delimiter-separated + ANCC site-coded role token)."""
+    s = str(short_name or "").strip().lower()
+    if not s:
+        return []
+    tokens = []
+    seen = set()
+
+    def _add(tok):
+        t = re.sub(r"\d+$", "", tok.strip().lower())
+        if t and t not in seen:
+            seen.add(t)
+            tokens.append(t)
+
+    for part in re.split(r"[-_.\s]+", s):
+        if part:
+            _add(part)
+    sc = site_code_of(s)
+    if sc and len(s) > 6:
+        m = re.match(r"([a-z]+)", s[6:])
+        if m:
+            _add(m.group(1))
+    return tokens
+
+
+def _match_glob_any(patterns, candidates):
+    for pat in patterns or ():
+        p_cf = str(pat or "").strip().casefold()
+        if not p_cf:
+            continue
+        for cand in candidates:
+            if cand and fnmatch.fnmatchcase(cand.casefold(), p_cf):
+                return pat
+    return ""
+
+
+def _resolve_device_class(node_name_cands, vendor, model, oid_hint, name_tokens, class_overrides):
+    """Determine canonical NETWORK_CLASSES label for a network device."""
+    for pat, cls in (class_overrides or {}).items():
+        if _match_glob_any([pat], node_name_cands):
+            norm = normalize_network_class(cls)
+            if norm:
+                return norm
+    vm_text = ("%s %s" % (vendor, model)).strip()
+    for cls, rx in _CLASS_MODEL_RULES:
+        if vm_text and rx.search(vm_text):
+            return cls
+    # Check Raritan Dominion vs PDU when vendor is Raritan
+    if oid_hint:
+        for tok in name_tokens:
+            if tok in _NET_NAME_TOKENS and _NET_NAME_TOKENS[tok][1]:
+                if oid_hint == "Power (UPS/PDU)" and _NET_NAME_TOKENS[tok][1] == "Out-of-band / console":
+                    return "Out-of-band / console"
+                if oid_hint == "Wireless" and _NET_NAME_TOKENS[tok][1] == "Switch":
+                    return "Switch"
+        return oid_hint
+    for tok in name_tokens:
+        if tok in _NET_NAME_TOKENS and _NET_NAME_TOKENS[tok][1]:
+            return _NET_NAME_TOKENS[tok][1]
+    return "Other network"
+
+
+def classify_network_equipment(node, context=None, opts=None):
+    """1.149.0: Single authoritative network equipment classifier shared by every view.
+
+    Weighs SolarWinds Vendor / MachineType / sysObjectID enterprise number, ObjectSubType / NodeType,
+    interface count, net_ groups, and hostname tokens against hard negative evidence (vCenter VM,
+    ESXi host, AD computer object, Windows/Linux OS in SolarWinds) and operator overrides
+    (portal_wall_network_force, portal_wall_network_never, portal_wall_network_class).
+    """
+    n = node if isinstance(node, dict) else {}
+    ctx = context if isinstance(context, dict) else {}
+    o = opts if isinstance(opts, dict) else {}
+
+    nid = str(n.get("nid") if n.get("nid") is not None else (n.get("id") if n.get("id") is not None else (n.get("NodeID") if n.get("NodeID") is not None else "")))
+    name = str(n.get("name") or n.get("Caption") or n.get("caption") or n.get("dns") or n.get("DNS") or "").strip()
+    dns = str(n.get("dns") or n.get("DNS") or "").strip()
+    ip_s = str(n.get("ip") or n.get("IPAddress") or "").strip()
+    short = name.split(".", 1)[0].lower() if name else ""
+    dns_short = dns.split(".", 1)[0].lower() if dns else ""
+    name_cands = [x for x in (name, short, dns, dns_short) if x]
+    host_keys = set(_norm_host_keys(name)) | set(_norm_host_keys(dns))
+
+    vendor = str(n.get("vendor") or n.get("Vendor") or "").strip()
+    model = str(n.get("machine_type") or n.get("MachineType") or n.get("model") or "").strip()
+    if not vendor and " · " in model:
+        v_part, m_part = model.split(" · ", 1)
+        vendor, model = v_part.strip(), m_part.strip()
+    sys_oid = str(n.get("sys_object_id") or n.get("SysObjectID") or "").strip()
+    obj_sub = str(n.get("object_sub_type") or n.get("ObjectSubType") or "").strip()
+    node_type = str(n.get("node_type") or n.get("NodeType") or "").strip()
+    os_str = str(n.get("os") or n.get("OS") or n.get("OperatingSystem") or n.get("os_name") or "").strip()
+    groups = [str(g).strip() for g in (n.get("groups") or ()) if str(g or "").strip()]
+    if_count = n.get("interface_count") if n.get("interface_count") is not None else (n.get("if_count") if n.get("if_count") is not None else n.get("InterfaceCount"))
+    if if_count is None and nid and isinstance(ctx.get("if_counts"), dict):
+        if_count = ctx["if_counts"].get(nid)
+    try:
+        if_count = int(if_count) if (if_count is not None and not isinstance(if_count, bool)) else None
+    except (TypeError, ValueError):
+        if_count = None
+
+    force_globs = o.get("network_force") if isinstance(o.get("network_force"), (list, tuple)) else ()
+    never_globs = o.get("network_never") if isinstance(o.get("network_never"), (list, tuple)) else ()
+    class_map = o.get("network_class") if isinstance(o.get("network_class"), dict) else {}
+
+    never_hit = _match_glob_any(never_globs, name_cands)
+    if never_hit:
+        reason = "excluded by portal_wall_network_never (%s)" % never_hit
+        return {
+            "is_network": False,
+            "maybe_network": False,
+            "score": -100,
+            "device_class": "",
+            "reasons": [reason],
+            "evidence": [{"kind": "override_never", "weight": -100, "reason": reason}],
+            "override": "never",
+            "vetoed": True,
+            "summary": "",
+        }
+
+    force_hit = _match_glob_any(force_globs, name_cands)
+
+    evidence = []
+    score = 0
+    oid_hint = ""
+    oid_strong = False
+    vendor_model_strong = False
+    is_server_hw = bool(_SERVER_HW_RE.search(model) or _SERVER_HW_RE.search(vendor))
+
+    # 1. sysObjectID enterprise number
+    ent = None
+    m_oid = _SYSOID_ENT_RE.match(sys_oid)
+    if m_oid:
+        ent = int(m_oid.group(1))
+        clean_oid = sys_oid.lstrip(".")
+        if ent == 11 and clean_oid.startswith("1.3.6.1.4.1.11.2.3.7.11"):
+            oid_strong = True
+            oid_hint = "Switch"
+            score += 55
+            evidence.append({"kind": "sysobjectid", "weight": 55, "reason": "sysObjectID enterprise 11 (HPE/Aruba switch)"})
+        elif ent in NET_ENTERPRISE_OIDS:
+            v_lbl, w, hint = NET_ENTERPRISE_OIDS[ent]
+            if ent == 11 and is_server_hw:
+                pass
+            elif ent == 9 and is_server_hw:
+                pass
+            else:
+                if w >= 50:
+                    oid_strong = True
+                if hint:
+                    oid_hint = hint
+                score += w
+                evidence.append({"kind": "sysobjectid", "weight": w, "reason": "sysObjectID enterprise %d (%s)" % (ent, v_lbl)})
+
+    # 2. SolarWinds Vendor / MachineType (skipping compute server hardware like Cisco UCS / HPE ProLiant)
+    vm_combined = ("%s %s" % (vendor, model)).strip()
+    if vm_combined and not is_server_hw:
+        v_hit = bool(_NET_VENDOR_RE.search(vendor) or _NET_VENDOR_RE.search(model))
+        hpe_hit = bool(_NET_HPE_VENDOR_RE.search(vendor) and _NET_HPE_MODEL_RE.search(model))
+        m_hit = bool(_NET_MODEL_KW_RE.search(model))
+        if v_hit or hpe_hit or m_hit:
+            vendor_model_strong = True
+            w = 15 if oid_strong else 50
+            lbl = (vendor + " · " + model).strip(" ·") if (vendor and model and model.lower() != vendor.lower()) else (model or vendor)
+            score += w
+            evidence.append({"kind": "vendor_model", "weight": w, "reason": "SolarWinds vendor/model (%s)" % lbl[:70]})
+
+    # 3. net_ SolarWinds group
+    net_grp = next((g for g in groups if NET_GROUP_RE.match(g)), "")
+    if net_grp:
+        score += 50
+        evidence.append({"kind": "net_group", "weight": 50, "reason": "SolarWinds group %s" % net_grp})
+
+    # 4. NodeType / ObjectSubType (SNMP/ICMP-only vs Agent/WMI)
+    poll_raw = obj_sub or node_type
+    poll_low = poll_raw.lower()
+    if poll_low:
+        if "snmp" in poll_low:
+            score += 15
+            evidence.append({"kind": "poll_type", "weight": 15, "reason": "SNMP polling (%s)" % poll_raw})
+        elif "icmp" in poll_low:
+            score += 10
+            evidence.append({"kind": "poll_type", "weight": 10, "reason": "ICMP-only polling (%s)" % poll_raw})
+        elif "wmi" in poll_low or "agent" in poll_low:
+            score -= 40
+            evidence.append({"kind": "poll_type", "weight": -40, "reason": "server polling (%s)" % poll_raw})
+
+    # 5. Interface count
+    if if_count is not None and if_count >= 4:
+        w = 30 if if_count >= 16 else (20 if if_count >= 8 else 10)
+        score += w
+        evidence.append({"kind": "interfaces", "weight": w, "reason": "%d interfaces" % if_count})
+
+    # 6. Name tokens
+    name_tokens = _extract_name_tokens(short or dns_short)
+    tok_score = 0
+    matched_toks = []
+    for tok in name_tokens:
+        if tok in _NET_NAME_TOKENS:
+            tw = _NET_NAME_TOKENS[tok][0]
+            add_w = min(tw, 35 - tok_score)
+            if add_w > 0:
+                tok_score += add_w
+                matched_toks.append(tok)
+    if matched_toks:
+        score += tok_score
+        evidence.append({"kind": "name_token", "weight": tok_score, "reason": "name token '%s'" % "/".join(matched_toks)})
+
+    # 7. NEGATIVE evidence (hard vetoes unless forced)
+    vetoed = False
+    vc_vm_names = ctx.get("vc_vm_names") or ()
+    vc_vm_ips = ctx.get("vc_vm_ips") or ()
+    esxi_names = ctx.get("esxi_names") or ()
+    esxi_ips = ctx.get("esxi_ips") or ()
+    ad_set = ctx.get("ad_computers") or ()
+
+    is_esxi = bool(
+        n.get("is_esxi") or n.get("is_esxi_host") or n.get("is_infra")
+        or (host_keys & set(esxi_names))
+        or (ip_s and ip_s in esxi_ips)
+        or _ESXI_VENDOR_MODEL_RE.search(vm_combined)
+        or ent == 6876
+    )
+    if is_esxi:
+        vetoed = True
+        score -= 100
+        evidence.append({"kind": "esxi_host", "weight": -100, "reason": "ESXi/vCenter host"})
+
+    is_vc_vm = (not is_esxi) and bool(
+        n.get("is_vm")
+        or (host_keys & set(vc_vm_names))
+        or (ip_s and ip_s in vc_vm_ips)
+    )
+    if is_vc_vm:
+        vetoed = True
+        score -= 100
+        evidence.append({"kind": "vcenter_vm", "weight": -100, "reason": "VM in vCenter"})
+
+    is_ad_comp = bool(n.get("is_ad_computer") or (host_keys & set(ad_set)))
+    if is_ad_comp:
+        vetoed = True
+        score -= 100
+        evidence.append({"kind": "ad_computer", "weight": -100, "reason": "computer object in AD"})
+
+    # Windows / Linux OS from SolarWinds
+    win_hit = bool(
+        _WIN_OS_RE.search(os_str)
+        or _WIN_OS_RE.search(vendor)
+        or _WIN_OS_RE.search(model)
+        or ent == 311
+    )
+    linux_hit = bool(
+        _LINUX_OS_RE.search(os_str)
+        or _LINUX_OS_RE.search(vendor)
+        or _LINUX_OS_RE.search(model)
+        or (os_str.lower() == "linux" and not (oid_strong or vendor_model_strong))
+        or (vendor.lower() == "linux" and not oid_strong)
+        or (model.lower() == "linux" and not oid_strong)
+        or (ent == 8072 and not vendor_model_strong)
+    )
+    os_grp_hit = next((g for g in groups if _SERVER_OS_GROUP_RE.match(g)), "")
+    if win_hit:
+        vetoed = True
+        score -= 100
+        evidence.append({"kind": "windows_os", "weight": -100, "reason": "Windows OS in SolarWinds"})
+    elif linux_hit:
+        vetoed = True
+        score -= 100
+        evidence.append({"kind": "linux_os", "weight": -100, "reason": "Linux OS in SolarWinds"})
+    elif os_grp_hit:
+        vetoed = True
+        score -= 100
+        evidence.append({"kind": "server_os_group", "weight": -100, "reason": "SolarWinds OS group %s" % os_grp_hit})
+
+    if force_hit:
+        f_reason = "forced by portal_wall_network_force (%s)" % force_hit
+        evidence.insert(0, {"kind": "override_force", "weight": 100, "reason": f_reason})
+        dev_cls = _resolve_device_class(name_cands, vendor, model, oid_hint, name_tokens, class_map)
+        pos_reasons = [e["reason"] for e in evidence if e["weight"] > 0]
+        return {
+            "is_network": True,
+            "maybe_network": False,
+            "score": max(100, score + 100),
+            "device_class": dev_cls,
+            "reasons": [e["reason"] for e in evidence],
+            "evidence": evidence,
+            "override": "force",
+            "vetoed": False,
+            "summary": "classified as network equipment: " + "; ".join(pos_reasons),
+        }
+
+    if vetoed:
+        return {
+            "is_network": False,
+            "maybe_network": False,
+            "score": score,
+            "device_class": "",
+            "reasons": [e["reason"] for e in evidence],
+            "evidence": evidence,
+            "override": "",
+            "vetoed": True,
+            "summary": "",
+        }
+
+    is_net = score >= NET_SCORE_THRESHOLD
+    maybe_net = (not is_net) and score >= NET_MAYBE_MIN
+    dev_cls = _resolve_device_class(name_cands, vendor, model, oid_hint, name_tokens, class_map) if (is_net or maybe_net) else ""
+    pos_reasons = [e["reason"] for e in evidence if e["weight"] > 0]
+    summary = (
+        ("classified as network equipment: " + "; ".join(pos_reasons)) if is_net
+        else (("maybe network equipment (score %d): " % score + "; ".join(pos_reasons)) if maybe_net else "")
+    )
+    return {
+        "is_network": is_net,
+        "maybe_network": maybe_net,
+        "score": score,
+        "device_class": dev_cls,
+        "reasons": [e["reason"] for e in evidence],
+        "evidence": evidence,
+        "override": "",
+        "vetoed": False,
+        "summary": summary,
+    }
+
+
+def _group_network_classes(net_nodes, now, feed_stale=False, mem_stale=False, feed_valid_until=None):
+    """Group network equipment nodes by NETWORK_CLASSES, sorted worst-first (class and nodes)."""
+    rank_node = {"down": 0, "warn": 1, "stale": 2, "up": 3, "unmgd": 4}
+    class_order = {c: i for i, c in enumerate(NETWORK_CLASSES)}
+    by_cls = collections.defaultdict(list)
+    for n in net_nodes:
+        cls = normalize_network_class(n.get("network_class")) or "Other network"
+        by_cls[cls].append(n)
+    classes = []
+    for cls, items in by_cls.items():
+        items.sort(key=lambda x: (rank_node.get(x.get("status"), 9), -(x.get("mins_ago") or 0), str(x.get("name") or "").casefold()))
+        ev = evaluate_members(
+            items, now,
+            board_stale=feed_stale,
+            incomplete=mem_stale,
+            feed_valid_until=feed_valid_until,
+        )
+        c = ev["counts"]
+        classes.append({
+            "id": _slug(cls, "other"),
+            "name": cls,
+            "status": ev["status"],
+            "counts": {"up": c["up"], "warn": c["warn"], "down": c["down"], "unmgd": c["unmgd"], "stale": c["stale"], "total": c["total"]},
+            "nodes": items,
+        })
+    classes.sort(key=lambda g: (
+        0 if g["counts"]["down"] > 0 else (1 if g["counts"]["warn"] > 0 else (2 if g["counts"]["stale"] > 0 else 3)),
+        -g["counts"]["down"],
+        -g["counts"]["warn"],
+        -g["counts"]["stale"],
+        class_order.get(g["name"], 99),
+    ))
+    return classes
+
+
+def classify_fleet_nodes(fleet, o, now, context=None):
     """1.147.0 / 1.148.0: Classify SolarWinds nodes using 1.148 hostname & group rules, os_* ignored, MAPS-<GUID> hidden."""
     o = opts_of(o) if not (isinstance(o, dict) and "service_priority" in o and "service_names" in o and "site_order" in o and "service_from" in o) else o
     svc_kind, svc_pat, svc_err = parse_source_rule(o.get("service_from"), DEFAULTS["service_from"])
@@ -2300,6 +3013,7 @@ def classify_fleet_nodes(fleet, o, now):
             raw_vm_ex = list(DEFAULT_VM_EXCLUDE)
     vm_exclude = [str(x).strip() for x in (raw_vm_ex or ()) if isinstance(x, str) and x.strip()]
 
+    net_ctx = _merge_network_context(extract_network_context(fleet=fleet), context)
     nodes_out = []
     for r in (fleet.get("nodes") or []):
         if not isinstance(r, (list, tuple)) or len(r) < 19:
@@ -2358,11 +3072,42 @@ def classify_fleet_nodes(fleet, o, now):
                           and isinstance(fgroups[gi], (list, tuple)) and len(fgroups[gi]) >= 2
                           and fgroups[gi][1] in ("g", "c") and fgroups[gi][0]]
 
-        # Source rules: os_* ignored, MAPS-<GUID> hidden
+        # Source rules: os_* ignored for services, MAPS-<GUID> hidden; raw_groups kept for classifier OS checks
         clean_groups = [g for g in raw_groups if g and not is_os_group(g) and not is_map_guid_group(g)]
 
-        has_net_group = any(NET_GROUP_RE.match(g) for g in clean_groups)
-        is_net_model = bool(NET_MODEL_RE.search(model_str))
+        is_vm_flag = (not vm_excluded) and bool(vm_desc)
+        cl_tab = fleet.get("cl_tab") or ()
+
+        def _cl_str(meta_d, key, alt_key):
+            v = meta_d.get(key)
+            if isinstance(v, int) and 0 <= v < len(cl_tab):
+                return str(cl_tab[v])
+            if isinstance(v, str) and v:
+                return v
+            av = meta_d.get(alt_key)
+            return str(av) if av else ""
+
+        node_for_cls = {
+            "nid": nid,
+            "name": name,
+            "dns": nmeta.get("dns") or "",
+            "ip": ip_s,
+            "vendor": nmeta.get("vendor") or "",
+            "machine_type": nmeta.get("machine_type") or "",
+            "model": model_str,
+            "sys_object_id": _cl_str(nmeta, "oid", "sys_object_id"),
+            "object_sub_type": _cl_str(nmeta, "sub", "object_sub_type"),
+            "node_type": _cl_str(nmeta, "nt", "node_type"),
+            "os": _cl_str(nmeta, "os", "os"),
+            "groups": raw_groups,
+            "if_count": nmeta.get("if_count"),
+            "is_vm": is_vm_flag,
+            "is_esxi": bool(vm_excluded),
+            "is_infra": bool(vm_excluded),
+        }
+        net_cls = classify_network_equipment(node_for_cls, context=net_ctx, opts=o)
+        is_network = bool(net_cls["is_network"])
+
         np_arg = (node_props.get(nid) or {}) if nid in node_props else (None if not node_props else {})
         resolved = resolve_node_service_site(
             name,
@@ -2372,14 +3117,18 @@ def classify_fleet_nodes(fleet, o, now):
             site_rule=(site_kind, site_pat),
             node_props=np_arg,
             pri_map=pri_map,
-            is_network=(has_net_group or is_net_model),
+            is_network=is_network,
             fleet_gb=fleet_gb,
             c_groups=c_groups,
         )
-        svc_meta_list = resolved["services"]
-        svcs = [(s["name"], s["source"], s["raw_name"]) for s in svc_meta_list]
+        # Network equipment NEVER appears inside any service, even if a svc_ group or name token would match.
+        if is_network:
+            svc_meta_list = []
+            svcs = []
+        else:
+            svc_meta_list = resolved["services"]
+            svcs = [(s["name"], s["source"], s["raw_name"]) for s in svc_meta_list]
         sites = resolved["sites"]
-        is_network = has_net_group or (not svc_meta_list and is_net_model)
 
         managed = (not unmanaged_flag) and code not in ("m", "p")
         raw_status = ("down" if code == "d" else "warn" if code == "w" else "unmgd" if (unmanaged_flag or code in ("m", "p"))
@@ -2412,7 +3161,7 @@ def classify_fleet_nodes(fleet, o, now):
             "loss": loss,
             "why": why,
             "vm": vm_desc,
-            "is_vm": (not vm_excluded) and bool(vm_desc),
+            "is_vm": is_vm_flag,
             "is_infra": bool(vm_excluded),
             "host": host_name,
             "model": model_str or "SolarWinds node",
@@ -2421,6 +3170,12 @@ def classify_fleet_nodes(fleet, o, now):
             "sites": sites,
             "naming": resolved["naming"],
             "is_network": is_network,
+            "maybe_network": bool(net_cls["maybe_network"]),
+            "network_class": net_cls["device_class"],
+            "network_score": net_cls["score"],
+            "network_reasons": list(net_cls["reasons"]),
+            "network_summary": net_cls["summary"],
+            "network_override": net_cls["override"],
             "polled": polled,
             "until": float(node_until) if node_until is not None else None,
         })
@@ -2466,12 +3221,12 @@ def _service_id_map(nodes):
     return id_map
 
 
-def build_services_board(fleet, opts, now, enclave="", title="", zone="UTC"):
-    """1.147.0 / 1.148.0: Build /api/wall/services JSON for ANCC Services & Service Detail views."""
+def build_services_board(fleet, opts, now, enclave="", title="", zone="UTC", context=None):
+    """1.147.0 / 1.148.0 / 1.149.0: Build /api/wall/services JSON for ANCC Services & Service Detail views."""
     o = opts_of(opts)
     if isinstance(opts, dict) and "vm_exclude" in opts and opts["vm_exclude"] is not None:
         o["vm_exclude"] = opts["vm_exclude"]
-    cl = classify_fleet_nodes(fleet, o, now)
+    cl = classify_fleet_nodes(fleet, o, now, context=context)
     nodes = cl["nodes"]
     pri_map = cl["pri_map"]
     site_order = cl["site_order"]
@@ -2480,7 +3235,7 @@ def build_services_board(fleet, opts, now, enclave="", title="", zone="UTC"):
 
     def _node_dict(n, svc_id, svc_name, meta=None):
         m = meta or {}
-        return {
+        d = {
             "key": svc_id + ":" + n["key"],
             "nid": n["nid"],
             "svcId": svc_id,
@@ -2512,7 +3267,12 @@ def build_services_board(fleet, opts, now, enclave="", title="", zone="UTC"):
             "raw_group": (m.get("raw_name") or "") if m.get("source_kind") == "sw_group" else "",
             "node_type": m.get("node_type") or "",
             "valid_until": n.get("until"),
+            "is_network": bool(n.get("is_network")),
+            "network_class": n.get("network_class") or "",
+            "network_reasons": list(n.get("network_reasons") or ()),
+            "network_summary": n.get("network_summary") or "",
         }
+        return d
 
     feed_stale = bool(cl["feed"].get("feed_stale", cl["feed"]["stale"] and not cl["feed"].get("mem_stale")))
     mem_stale = bool(cl["feed"].get("mem_stale"))
@@ -2529,6 +3289,7 @@ def build_services_board(fleet, opts, now, enclave="", title="", zone="UTC"):
 
     buckets = collections.OrderedDict()
     net_nodes = []
+    maybe_nodes = []
 
     def _get_bucket(lbl, src, raw_name, pri=None, source_kind="", fixed_id=None):
         cf = lbl.casefold()
@@ -2547,6 +3308,23 @@ def build_services_board(fleet, opts, now, enclave="", title="", zone="UTC"):
 
     srv_unique = []
     for n in nodes:
+        if n["is_network"]:
+            net_nodes.append(_node_dict(n, "net", "Network equipment"))
+            continue
+        if n.get("maybe_network"):
+            svc_lbl = n["services"][0][0] if n.get("services") else "Service Unknown"
+            maybe_nodes.append({
+                "nid": n["nid"],
+                "name": n["name"],
+                "ip": n["ip"],
+                "site": n["sites"][0] if n["sites"] else "??",
+                "status": n["status"],
+                "svc": svc_lbl,
+                "device_class": n.get("network_class") or "Other network",
+                "score": n.get("network_score") or 0,
+                "reasons": list(n.get("network_reasons") or ()),
+                "summary": n.get("network_summary") or "",
+            })
         if n["services"]:
             srv_unique.append(n)
             metas = n.get("service_meta") or []
@@ -2554,8 +3332,6 @@ def build_services_board(fleet, opts, now, enclave="", title="", zone="UTC"):
                 meta = metas[idx_s] if idx_s < len(metas) else {}
                 b = _get_bucket(lbl, src, raw_name, pri=meta.get("pri"), source_kind=meta.get("source_kind") or "")
                 b["nodes"].append(_node_dict(n, b["id"], b["name"], meta=meta))
-        elif n["is_network"]:
-            net_nodes.append(_node_dict(n, "net", "Network equipment"))
         else:
             srv_unique.append(n)
             b = _get_bucket("Service Unknown", "No matching group or property", "", pri=0, source_kind="unknown", fixed_id="unknown")
@@ -2604,6 +3380,13 @@ def build_services_board(fleet, opts, now, enclave="", title="", zone="UTC"):
     ))
 
     net_nodes.sort(key=lambda x: (rank_node.get(x["status"], 9), -(x["mins_ago"] or 0), x["name"].casefold()))
+    net_classes = _group_network_classes(
+        net_nodes, now,
+        feed_stale=feed_stale,
+        mem_stale=mem_stale,
+        feed_valid_until=cl["feed"].get("valid_until"),
+    )
+    maybe_nodes.sort(key=lambda x: (-(x.get("score") or 0), x["name"].casefold()))
     net_counts = _counts_of(net_nodes)
     summary_counts = _counts_of(srv_unique)
     down_count = sum(1 for n in nodes if n["managed"] and (n["status"] == "down" or (cl["feed"]["stale"] and n["raw_status"] == "down")))
@@ -2626,10 +3409,13 @@ def build_services_board(fleet, opts, now, enclave="", title="", zone="UTC"):
         "network": {
             "id": "net",
             "name": "Network equipment",
-            "source": "Network groups / devices (collapsed by default)",
+            "source": "Classified by SolarWinds, vCenter & AD (collapsed by default)",
             "counts": net_counts,
+            "classes": net_classes,
             "nodes": net_nodes,
+            "maybe_network": maybe_nodes,
         },
+        "maybe_network": maybe_nodes,
     }
 
 
@@ -2808,14 +3594,14 @@ def _fmt_zulu(ts, with_sec=False):
         return ""
 
 
-def build_ops_board(fleet, opts, now, enclave="", title="", zone="UTC"):
+def build_ops_board(fleet, opts, now, enclave="", title="", zone="UTC", context=None):
     """1.149.0: Build /api/wall/ops-board JSON for ANCC Ops board view."""
     o = opts_of(opts)
     if isinstance(opts, dict) and "vm_exclude" in opts and opts["vm_exclude"] is not None:
         o["vm_exclude"] = opts["vm_exclude"]
     area_mode = o["ops_board_area"]
     owner_prop = o["ops_board_owner_property"]
-    cl = classify_fleet_nodes(fleet if isinstance(fleet, dict) else {}, o, now)
+    cl = classify_fleet_nodes(fleet if isinstance(fleet, dict) else {}, o, now, context=context)
     nodes = cl["nodes"]
     pri_map = cl["pri_map"]
     site_order = cl["site_order"]
@@ -2920,6 +3706,10 @@ def build_ops_board(fleet, opts, now, enclave="", title="", zone="UTC"):
             "vm": x["vm"],
             "model": x["model"],
             "valid_until": x.get("until"),
+            "is_network": bool(x.get("is_network")),
+            "network_class": x.get("network_class") or "",
+            "network_reasons": list(x.get("network_reasons") or ()),
+            "network_summary": x.get("network_summary") or "",
         }
 
     area_worst = {ac: "blank" for ac in areas_order}
@@ -3036,8 +3826,11 @@ def build_ops_board(fleet, opts, now, enclave="", title="", zone="UTC"):
                 "id": a.get("id"),
                 "node": (mnode["name"] if mnode else ncap) or "Unknown node",
                 "nid": nid_a or (mnode["nid"] if mnode else ""),
-                "service": svc_lbl or ("Network" if (mnode and mnode.get("is_network")) else "Unassigned"),
-                "svcId": svc_id_a,
+                "service": svc_lbl or ("Network equipment" if (mnode and mnode.get("is_network")) else "Unassigned"),
+                "svcId": svc_id_a or ("net" if (mnode and mnode.get("is_network")) else ""),
+                "is_network": bool(mnode and mnode.get("is_network")),
+                "network_class": (mnode.get("network_class") or "") if mnode else "",
+                "network_summary": (mnode.get("network_summary") or "") if mnode else "",
                 "pri": svc_pri_a,
                 "area": area_a,
                 "message": str(a.get("message") or a.get("alert_name") or "Alert active"),
@@ -3136,6 +3929,40 @@ def build_ops_board(fleet, opts, now, enclave="", title="", zone="UTC"):
     net_valid_until = net_ev["valid_until"]
     if net_ev["status"] == "up" and mem_valid_until is not None:
         net_valid_until = min(net_valid_until, mem_valid_until) if net_valid_until is not None else mem_valid_until
+    net_node_summaries = [
+        _node_summary(
+            x,
+            area_code_of(x["sites"][0] if x.get("sites") else "??", area_mode),
+            "Network equipment",
+            "net",
+            4,
+        )
+        for x in net_only
+    ]
+    net_classes = _group_network_classes(
+        net_node_summaries, now,
+        feed_stale=feed_stale,
+        mem_stale=mem_stale,
+        feed_valid_until=feed_valid_until,
+    )
+    maybe_net_ob = []
+    for n in svc_nodes:
+        if n.get("maybe_network"):
+            svc_lbl = n["services"][0][0] if n.get("services") else "Service Unknown"
+            maybe_net_ob.append({
+                "nid": n["nid"],
+                "name": n["name"],
+                "ip": n["ip"],
+                "site": n["sites"][0] if n.get("sites") else "??",
+                "area": n["areas"][0] if n.get("areas") else "??",
+                "status": n["status"],
+                "svc": svc_lbl,
+                "device_class": n.get("network_class") or "Other network",
+                "score": n.get("network_score") or 0,
+                "reasons": list(n.get("network_reasons") or ()),
+                "summary": n.get("network_summary") or "",
+            })
+    maybe_net_ob.sort(key=lambda x: (-(x.get("score") or 0), x["name"].casefold()))
     net_summary = {
         "status": net_ev["status"],
         "total": net_ev["counts"]["total"],
@@ -3148,16 +3975,35 @@ def build_ops_board(fleet, opts, now, enclave="", title="", zone="UTC"):
         "next_change_at": net_ev["next_change_at"],
         "nodes": [
             {"name": x["name"], "ip": x["ip"], "status": x["status"], "unmanaged": bool(x.get("unmanaged")),
-             "why": x["why"], "mins_ago": x["mins_ago"], "valid_until": x.get("until")}
+             "why": x["why"], "mins_ago": x["mins_ago"], "valid_until": x.get("until"),
+             "network_class": x.get("network_class") or "", "network_summary": x.get("network_summary") or ""}
             for x in net_only[:80]
         ],
         "worst": {
             "name": net_w["name"], "ip": net_w["ip"], "status": net_w["status"],
             "why": net_w["why"], "mins_ago": net_w["mins_ago"],
         } if net_w else None,
+        "maybe_count": len(maybe_net_ob),
     }
     if len(net_only) > 80:
         net_summary["extra_members"] = [[x["status"], x.get("until")] for x in net_only[80:]]
+    net_equipment = {
+        "id": "net",
+        "name": "Network equipment",
+        "status": net_ev["status"],
+        "valid_until": net_valid_until,
+        "counts": {
+            "up": net_ev["counts"]["up"],
+            "warn": net_ev["counts"]["warn"],
+            "down": net_ev["counts"]["down"],
+            "stale": net_ev["counts"]["stale"],
+            "unmgd": net_ev["counts"]["unmgd"],
+            "total": net_ev["counts"]["total"],
+        },
+        "classes": net_classes,
+        "nodes": net_node_summaries,
+        "maybe_network": maybe_net_ob,
+    }
     sw_asof = cl["feed"].get("asof")
     return {
         "v": 1,
@@ -3174,6 +4020,8 @@ def build_ops_board(fleet, opts, now, enclave="", title="", zone="UTC"):
         "warnings": cl["warnings"],
         "summary": summary_out,
         "network_summary": net_summary,
+        "network_equipment": net_equipment,
+        "maybe_network": maybe_net_ob,
         "areas": areas_out,
         "rows": rows,
         "alerts": alerts_out,
@@ -3185,8 +4033,8 @@ def build_ops_board(fleet, opts, now, enclave="", title="", zone="UTC"):
     }
 
 
-def build_down_summary(result, fleet, health, now, o=None):
-    """1.144.0 / 1.147.0: Combine all currently down nodes + ESXi affected VMs for persistent ANCC 'Report nodes down (n)' button."""
+def build_down_summary(result, fleet, health, now, o=None, context=None):
+    """1.144.0 / 1.147.0 / 1.149.0: Combine all currently down nodes + ESXi affected VMs for persistent ANCC 'Report nodes down (n)' button."""
     esxi_hosts = ((result.get("cards") or {}).get("esxi") or {}).get("hosts") or []
     esxi_by_name = {}
     esxi_by_ip = {}
@@ -3215,7 +4063,7 @@ def build_down_summary(result, fleet, health, now, o=None):
     if isinstance(fleet, dict):
         cl_by_nid = {}
         try:
-            cl = classify_fleet_nodes(fleet, o or {}, now)
+            cl = classify_fleet_nodes(fleet, o or {}, now, context=context)
             for cn in cl["nodes"]:
                 cl_by_nid[cn["nid"]] = cn
         except Exception:  # pylint: disable=broad-except
@@ -3243,19 +4091,24 @@ def build_down_summary(result, fleet, health, now, o=None):
             gname = gnames[gi][0] if isinstance(gi, int) and 0 <= gi < len(gnames) and gnames[gi][1] in ("g", "c") else ""
             nid = str(r[13] if len(r) > 13 and r[13] is not None else r[1] or "")
             cnode = cl_by_nid.get(nid)
-            c_svc = cnode["services"][0][0] if (cnode and cnode["services"]) else ""
+            is_net_node = bool(cnode and cnode.get("is_network"))
+            c_svc = "Network equipment" if is_net_node else (cnode["services"][0][0] if (cnode and cnode["services"]) else "")
             c_site = cnode["sites"][0] if (cnode and cnode["sites"] and cnode["sites"][0] != "??") else ""
             vms = list(eh.get("vms") or []) if eh else []
-            nodes_out.append({
+            entry_d = {
                 "name": name, "ip": ip_s or eh_ip,
                 "svc": c_svc or gname or (eh.get("svc") if eh else "") or "",
                 "site": c_site or (eh.get("site") if eh else "") or "",
                 "since": r[6] or (eh.get("since") if eh else None),
-                "kind": "esxi" if eh else "node",
+                "kind": "esxi" if eh else ("network" if is_net_node else "node"),
                 "affected_vms": [{"name": v.get("name") or "", "power": v.get("power") or "",
                                   "ha_restarted": bool(v.get("ha_restarted")), "ha_host": v.get("ha_host") or ""}
                                  for v in vms],
-            })
+            }
+            if is_net_node and cnode:
+                entry_d["network_class"] = cnode.get("network_class") or ""
+                entry_d["network_summary"] = cnode.get("network_summary") or ""
+            nodes_out.append(entry_d)
     for h in esxi_hosts:
         name = str(h.get("name") or "")
         ip_s = str(h.get("ip") or "")

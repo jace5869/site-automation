@@ -2413,6 +2413,9 @@ File: `roles/site_portal_stack/defaults/main.yml`
 | `portal_wall_monitor_poll_stale_minutes` | `15` | a node SolarWinds itself last polled (LastSync) longer ago than this is not current: never green, never a recovery (5 to 1440) |
 | `portal_wall_network_views` | `false` | 1.138.0: Network & AD health wall area (?area=health + 1920 board), Site map (/portal/sitemap, SolarWinds WorldMapPoint lat/lon, offline bundled wall-land.js coastline), and read-only My access (/portal/access). Live from SolarWinds SWIS + AD report DB; missing or stale feeds always show grey 'not read' / 'Not current… (all of it: the role file) |
 | `portal_wall_network_match` | `["*Cisco*", "*Juniper*", "*Palo Alto*", "*F5*", "*Riverbed*"]` | Network device MachineType or Vendor globs for WAN link status. |
+| `portal_wall_network_force` | `[]` | 1.149.0: node name globs always classified as Network equipment (overrides negative evidence; excluded from all services) |
+| `portal_wall_network_never` | `[]` | 1.149.0: node name globs never classified as Network equipment (stay in services) |
+| `portal_wall_network_class` | `{}` | 1.149.0: node name glob -> device class override (Switch, Router, Firewall, Load balancer, Wireless, Power (UPS/PDU), Out-of-band / console, Network appliance, Other network) |
 | `portal_wall_health` | `true` | 1.138.0: enable the Network & AD health area on /portal/wall (true \| false) |
 | `portal_wall_health_seconds` | `60` | 1.138.0: how often SolarWinds SWIS is polled for Network & AD health and Site map (30 to 3600) |
 | `portal_wall_ad_repl_warn_hours` | `6` | 1.138.0: AD replication lag warning threshold in hours (0.1 to 720, below crit) |

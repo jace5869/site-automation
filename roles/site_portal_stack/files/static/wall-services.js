@@ -17,6 +17,7 @@
     filter: "all",
     selectMode: false,
     netExpanded: false,
+    maybeExpanded: false,
     focusService: "",
     focusSite: "",
     detailFilter: "all",
@@ -507,14 +508,21 @@
     });
 
     var dt = nodeDowntimeTxt(node, boardStale);
-    var kv = el("dl", "svc-kv", [
+    var kvItems = [
       el("dt", "", "Status"), el("dd", "st-txt-" + est, dt || (statusLabel(est, boardStale).toUpperCase() + (fmtDur(node.mins_ago) ? " · since " + fmtDur(node.mins_ago) : ""))),
-      el("dt", "", "Service"), el("dd", "", node.svcName || "Service Unknown"),
+      el("dt", "", node.is_network ? "Group" : "Service"), el("dd", "", node.is_network ? ("Network equipment" + (node.network_class ? " · " + node.network_class : "")) : (node.svcName || "Service Unknown"))
+    ];
+    if (node.is_network || node.network_summary) {
+      var clsTxt = node.network_summary || ("classified as network equipment" + (Array.isArray(node.network_reasons) && node.network_reasons.length ? ": " + node.network_reasons.join("; ") : ""));
+      kvItems.push(el("dt", "", "Classification"), el("dd", "svc-net-reason", clsTxt));
+    }
+    kvItems.push(
       el("dt", "", "Site"), el("dd", "", node.site || "??"),
       el("dt", "", "IP"), el("dd", "", node.ip || "—"),
       el("dt", "", "Response / loss"), el("dd", "", (node.rt != null ? node.rt + " ms" : "—") + (node.loss != null ? " · " + node.loss + "% loss" : "")),
       el("dt", "", "Detail"), el("dd", "", node.why || "—")
-    ]);
+    );
+    var kv = el("dl", "svc-kv", kvItems);
 
     card.appendChild(el("div", "svc-modal-hd", [
       el("h3", "", node.name || ""),
@@ -749,7 +757,7 @@
         button: shareRowBtn,
         bar: ST.fbBar,
         itemName: svc.name + " (" + svc.counts.total + ")",
-        filename: "service-" + svc.id
+        filename: (isNetwork ? "network-" : "service-") + svc.id
       });
     });
 
@@ -759,8 +767,46 @@
     ]);
     row.appendChild(hd);
 
-    if (!isNetwork || ST.netExpanded) {
+    var netClasses = isNetwork && Array.isArray(svc.classes) ? svc.classes : [];
+    if (isNetwork && netClasses.length) {
+      var clsChips = el("div", "svc-net-cls-chips");
+      for (var ci = 0; ci < netClasses.length; ci++) {
+        var cg = netClasses[ci];
+        var cc = evalNodes(cg.nodes || [], boardStale, cg.counts).counts;
+        var cSt = cc.down > 0 ? "st-down" : (cc.warn > 0 ? "st-warn" : (cc.stale > 0 ? "st-stale" : "st-up"));
+        var cLbl = cg.name + " " + cc.total + (cc.down ? " (" + cc.down + " down)" : cc.warn ? " (" + cc.warn + " warn)" : "");
+        var chipBtn = el("button", "svc-net-chip " + cSt, cLbl);
+        chipBtn.type = "button";
+        chipBtn.addEventListener("click", function () {
+          ST.netExpanded = true;
+          renderBoard();
+        });
+        clsChips.appendChild(chipBtn);
+      }
+      row.appendChild(clsChips);
+    }
+
+    if (!isNetwork) {
       row.appendChild(el("div", "svc-row-body", [renderTilesContainer(nodes, ST.shape, boardStale)]));
+    } else if (ST.netExpanded) {
+      if (netClasses.length) {
+        var clsWrap = el("div", "svc-net-classes");
+        for (var cj = 0; cj < netClasses.length; cj++) {
+          var gObj = netClasses[cj];
+          var gNodes = gObj.nodes || [];
+          var gCounts = evalNodes(gNodes, boardStale, gObj.counts).counts;
+          clsWrap.appendChild(el("div", "svc-net-cls", [
+            el("div", "svc-net-cls-hd", [
+              el("span", "svc-net-cls-nm", gObj.name + " (" + gCounts.total + ")"),
+              countPillsEl(gCounts, boardStale)
+            ]),
+            renderTilesContainer(gNodes, ST.shape, boardStale)
+          ]));
+        }
+        row.appendChild(el("div", "svc-row-body", [clsWrap]));
+      } else {
+        row.appendChild(el("div", "svc-row-body", [renderTilesContainer(nodes, ST.shape, boardStale)]));
+      }
     }
     return row;
   }
@@ -1409,7 +1455,39 @@
 
     if (net && ((net.nodes && net.nodes.length) || netCnt >= 0)) {
       var netWrap = el("div", "svc-net-wrap");
+      netWrap.setAttribute("data-net-group", "1");
       netWrap.appendChild(buildServiceRow(net, boardStale, true));
+      var maybeList = Array.isArray(d.maybe_network) ? d.maybe_network : (Array.isArray(net.maybe_network) ? net.maybe_network : []);
+      if (maybeList.length) {
+        var mbTog = el("button", "svc-maybe-toggle", (ST.maybeExpanded ? "▾ " : "▸ ") + "Maybe network (check) (" + maybeList.length + ")");
+        mbTog.type = "button";
+        mbTog.setAttribute("aria-expanded", ST.maybeExpanded ? "true" : "false");
+        mbTog.addEventListener("click", function () {
+          ST.maybeExpanded = !ST.maybeExpanded;
+          renderBoard();
+        });
+        var mbBox = el("section", "svc-maybe-wrap", [
+          el("div", "svc-maybe-hd", [
+            mbTog,
+            el("span", "svc-maybe-note", "Low-confidence network signals — kept in their current service; override via portal_wall_network_force / _never")
+          ])
+        ]);
+        mbBox.setAttribute("data-maybe-network", "1");
+        if (ST.maybeExpanded) {
+          var ul = el("div", "svc-maybe-list");
+          for (var mi = 0; mi < maybeList.length; mi++) {
+            var m = maybeList[mi];
+            ul.appendChild(el("div", "svc-maybe-item", [
+              el("span", "svc-maybe-nm", m.name || ""),
+              el("span", "svc-maybe-svc", "in " + (m.svc || "Service Unknown")),
+              m.device_class ? el("span", "svc-maybe-cls", m.device_class) : null,
+              el("span", "svc-maybe-why", (Array.isArray(m.reasons) && m.reasons.length) ? m.reasons.join("; ") : (m.summary || ""))
+            ]));
+          }
+          mbBox.appendChild(ul);
+        }
+        netWrap.appendChild(mbBox);
+      }
       ST.root.appendChild(netWrap);
     }
     syncOpenModal();
