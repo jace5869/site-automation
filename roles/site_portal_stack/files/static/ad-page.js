@@ -221,10 +221,14 @@
       c.both_placed = placedSet.has(c.a) && placedSet.has(c.b);
     });
     const allLags = pairs.map(p => p.lag_min).filter(v => v != null);
+    const maxLagFailing = pairs.some(p =>
+      (p.lag_min == null && Number(p.failures || 0) > 0)
+      || (p.partitions || []).some(pt => pt.lag_min == null && Number(pt.failures || 0) > 0)
+    );
     return {
       read: replRead(m.run), sites, site_pairs: sp, corridors: Object.values(corMap),
       dcs: dcs.map(d => ({id: d.dc.toLowerCase(), name: d.dc, short: dcShort(d.dc), site: siteOfDc[d.dc.toLowerCase()], read: d.read, repl_read: d.repl_read, worst: normSt(d.now)})),
-      pairs, max_lag_min: allLags.length ? Math.max(...allLags) : null, ok_pairs: pairs.filter(p => p.status === "ok").length, total_pairs: pairs.length
+      pairs, max_lag_min: maxLagFailing ? null : (allLags.length ? Math.max(...allLags) : null), max_lag_failing: maxLagFailing, ok_pairs: pairs.filter(p => p.status === "ok").length, total_pairs: pairs.length
     };
   }
 
@@ -316,7 +320,12 @@
     const readDcs = dcs.filter(d => d.read).length;
     const okPairs = pairs.filter(p => effSt(p.status, stale) === "ok").length;
     const totalPairs = pairs.length;
-    const maxLag = sm.max_lag_min;
+    const maxLagFailing = !!sm.max_lag_failing || pairs.some(p =>
+      (p.lag_min == null && Number(p.failures || 0) > 0)
+      || (p.partitions || []).some(pt => pt.lag_min == null && Number(pt.failures || 0) > 0)
+    );
+    const pairLags = pairs.map(p => p.lag_min).filter(v => v != null);
+    const maxLag = maxLagFailing ? null : (sm.max_lag_min != null ? sm.max_lag_min : (pairLags.length ? Math.max(...pairLags) : null));
     const noDcList = replOf(m.run) === 0 || m.run.coverage === "DC list not read - coverage unknown" || !dcs.length;
     const replIncomplete = noDcList || !replRead(m.run) || !replAll(m.run) || unreadN > 0 || !!m.run.why
       || pairs.some(p => p.status === "unknown" || p.status === "stale");
@@ -347,8 +356,13 @@
     const condSt = stale ? (critN ? "crit" : warnN ? "warn" : "stale") : banSt;
     const replEval = evalAdStatuses(pairSts.length ? pairSts : dcSts, stale, replIncomplete);
     const replSt = replEval === "unknown" ? "stale" : replEval;
-    const dcSt = stale || noDcList ? "stale" : (!dcs.length || readDcs < dcs.length) ? "stale" : "ok";
-    const lagSt = stale || noDcList ? "stale" : maxLag == null ? "stale" : maxLag >= 1440 ? "crit" : maxLag >= 360 ? "warn" : "ok";
+    const dcEval = evalAdStatuses(dcs.map(d => d.read ? "ok" : "unknown"), stale, noDcList || !dcs.length);
+    const dcSt = dcEval === "unknown" ? "stale" : dcEval;
+    const limW = (sm.limits && sm.limits.warn_min != null) ? Number(sm.limits.warn_min) : 360;
+    const limC = (sm.limits && sm.limits.crit_min != null) ? Number(sm.limits.crit_min) : 1440;
+    const rawLagSt = maxLagFailing ? "crit" : maxLag == null ? "unknown" : maxLag >= limC ? "crit" : maxLag >= limW ? "warn" : "ok";
+    const lagEval = evalAdStatuses([rawLagSt], stale, replIncomplete);
+    const lagSt = lagEval === "unknown" ? "stale" : lagEval;
     const replVal = (!replRead(m.run) && !pairs.some(p => p.status === "crit" || p.status === "warn")) ? "not read"
       : dcs.length ? (stale ? (okPairs + "/" + totalPairs + "?") : (okPairs + "/" + totalPairs)) : "not read";
     const replSub = !replRead(m.run) ? replWhy(m.run)
@@ -358,7 +372,7 @@
       {k: "Active AD conditions", st: condSt, v: (stale || noDcList) ? "Not read" : String(conds.length), sub: noDcList ? "DC list not read - coverage unknown" : (critN + " crit · " + warnN + " warn · " + unreadN + " unread")},
       {k: "AD replication", st: replSt, v: replVal, sub: replSub},
       {k: "DCs read", st: dcSt, v: noDcList ? "none" : (readDcs + "/" + dcs.length), sub: noDcList ? "DC list not read - coverage unknown" : readDcs === dcs.length ? "Every DC answered" : (dcs.length - readDcs) + " DC unread (grey)"},
-      {k: "Max replication lag", st: lagSt, v: stale ? "Stale" : fmtLag(maxLag), sub: "Limits: warn 6h · crit 24h"}
+      {k: "Max replication lag", st: lagSt, v: stale ? "Stale" : maxLagFailing ? "never replicated / failing" : fmtLag(maxLag), sub: "Limits: warn 6h · crit 24h"}
     ];
     const kpis = el("div", "adp-kpis", kpiDefs.map(t => el("div", "adp-kpi " + t.st, [
       el("div", "adp-kpi-top", [el("span", "adp-kpi-k", t.k), el("span", "adp-kpi-st", sevWord(t.st))]),
@@ -885,7 +899,7 @@
       ...vals.map((v, i) => sv("circle", {cx: xOf(i).toFixed(1), cy: yOf(v).toFixed(1), r: 2.8, fill: stale ? "var(--unknown)" : (v >= 1440 ? "var(--critical)" : v >= 360 ? "var(--warning)" : "var(--accent)")}))
     ]);
     const rightCard = el("div", "card adp-cond-card", [
-      el("div", "adp-subh", [el("h3", "", "Replication lag trend (Warn 6h / Crit 24h)"), el("span", "muted", stale ? "Stale" : fmtLag(sm.max_lag_min))]),
+      el("div", "adp-subh", [el("h3", "", "Replication lag trend (Warn 6h / Crit 24h)"), el("span", "muted", stale ? "Stale" : sm.max_lag_failing ? "never replicated / failing" : fmtLag(sm.max_lag_min))]),
       trSvg
     ]);
     return sec("Active AD conditions & lag", conds.length, null, [el("div", "adp-bottom-grid", [leftCard, rightCard])]);
@@ -1136,10 +1150,30 @@
     if (metaEl.getAttribute("data-ops-netapp") === "1") { const nt = el("a", "ops-subtab", "NetApp"); nt.href = base + "netapp"; tabs.append(nt); }
     if (metaEl.getAttribute("data-ops-esxi") === "1") { const es = el("a", "ops-subtab", "ESXi / VMware"); es.href = base + "esxi"; tabs.append(es); }
     const adt = el("a", "ops-subtab on", "Active Directory", {"aria-current": "page"}); adt.href = base + "ad"; tabs.append(adt);
-    const db = (a && a.db) || {}, run = db.model && db.model.run;
+    const db = (a && a.db) || {}, m = db.model, run = m && m.run, dcs = (m && m.dcs) || [];
     const noDc = !run || replOf(run) === 0 || run.coverage === "DC list not read - coverage unknown";
-    const fCls = (!db.on || db.stale || !run || noDc || run.why) ? "ops-fresh stale" : run.old ? "ops-fresh warn" : "ops-fresh ok";
-    const fTxt = (!db.on || !run || noDc || run.why) ? "Not read" : run.old ? "Old · " + run.age_min + " min" : "Live · current";
+    const wf = typeof window !== "undefined" && window.SAWallFresh;
+    const oldAfter = Number((a && a.old_after) || 90);
+    const staleS = oldAfter * 60 + 1;
+    const nowMs = Date.now();
+    const ageMin = run && run.age_min != null ? Number(run.age_min) : null;
+    const feedFresh = (wf && typeof wf.feedFreshness === "function")
+      ? wf.feedFreshness(
+          {
+            state: (!db.on || !run) ? "never" : (db.stale || run.old) ? "stale" : "ok",
+            asof: (ageMin != null && isFinite(ageMin)) ? (nowMs - ageMin * 60000) : null,
+            late: staleS,
+            stale: staleS
+          },
+          nowMs,
+          {unreach: !!(a && a.down), requireAsof: false, late: staleS, stale: staleS}
+        )
+      : ((!db.on || !run) ? "not_read" : ((a && a.down) || db.stale || run.old || (ageMin != null && ageMin > oldAfter)) ? "stale" : "ok");
+    const hasUnread = dcs.some(d => !d.read || !d.repl_read) || (run && !replAll(run));
+    const notRead = !db.on || !run || noDc || !!run.why;
+    const isStale = feedFresh === "stale" || feedFresh === "not_read" || staleJob(a);
+    const fCls = (notRead || isStale || hasUnread) ? "ops-fresh stale" : "ops-fresh ok";
+    const fTxt = notRead ? "Not read" : (isStale || hasUnread) ? "Not current" : "Live · current";
     return el("div", "ops-bar", [tabs, el("div", "ops-meta", el("span", fCls, fTxt))]);
   }
 
@@ -1205,12 +1239,21 @@
   function markStale(box) {
     if (!box) return;
     box.querySelectorAll(".adp-state").forEach(e => {
+      const isCrit = e.classList.contains("s-critical");
+      const isWarn = e.classList.contains("s-warning") || e.classList.contains("s-low");
+      if (isCrit || isWarn) {
+        e.title = isCrit ? "Last failing (stale)" : "Last warning (stale)";
+        if (e.parentNode && typeof e.parentNode.matches === "function" && e.parentNode.matches("a")) {
+          e.parentNode.setAttribute("aria-label", (isCrit ? "Last failing" : "Last warning") + ", stale");
+        }
+        return;
+      }
       e.textContent = "?"; e.className = "adp-state s-unknown"; e.title = "Stale";
       if (e.parentNode && typeof e.parentNode.matches === "function" && e.parentNode.matches("a")) {
         e.parentNode.setAttribute("aria-label", "Last recorded partitions, stale");
       }
     });
-    box.querySelectorAll(".adp-key .c-ok, .adp-key .c-low, .adp-key .c-warning, .adp-key .c-critical").forEach(e => {
+    box.querySelectorAll(".adp-key .c-ok").forEach(e => {
       e.className = "muted";
     });
   }
@@ -1222,17 +1265,19 @@
     const rawAt = stamp && stamp.dataset ? stamp.dataset.at : "";
     const atMs = rawAt ? Date.parse(rawAt) : NaN;
     const oldAfterMin = Number((stamp && stamp.dataset && stamp.dataset.oldAfter) || 90);
+    const staleS = oldAfterMin * 60;
     const wf = typeof window !== "undefined" && window.SAWallFresh;
     let isStale = !!forceStale;
     if (!isStale) {
       if (wf && typeof wf.feedFreshness === "function") {
-        isStale = wf.feedFreshness(
-          {state: "ok", asof: isFinite(atMs) ? atMs : null, stale: oldAfterMin * 60},
+        const fresh = wf.feedFreshness(
+          {state: "ok", asof: isFinite(atMs) ? atMs : null, late: staleS, stale: staleS},
           Date.now(),
-          {unreach: false, requireAsof: true}
-        ) !== "ok";
+          {unreach: false, requireAsof: true, late: staleS, stale: staleS}
+        );
+        isStale = fresh === "stale" || fresh === "not_read";
       } else {
-        isStale = !isFinite(atMs) || ((Date.now() - atMs) / 60000) > oldAfterMin;
+        isStale = !isFinite(atMs) || ((Date.now() - atMs) / 60000) >= oldAfterMin;
       }
     }
     if (!isStale) return;

@@ -456,7 +456,8 @@ def pipelines_of(line):
     # whether PKG is there - read as rpm -q PKG, which never reaches a repository (dnf itself may refresh them)
     if len(first) == 4 and first[0] in ("dnf", "yum") and first[1] == "list" and first[2] in ("installed", "--installed") and _m(RX_PKG, first[3]):
         alts = [[["rpm", "-q", first[3]]] + clean[1:]]
-    elif PROGRAMS.get(first[0], first[0]) in KNOWN and not (first[0].rsplit("/", 1)[-1] == "systemctl" and first[1:2] in (["status"], ["get-default"])):
+    elif PROGRAMS.get(first[0], first[0]) in KNOWN and not (
+            first[0].rsplit("/", 1)[-1] == "systemctl" and first[1:2] in (["status"], ["get-default"])):
         alts = [[_find_action(first) if first[0] in ("find", "/usr/bin/find") else first] + clean[1:]]
     else:
         src = _source(first, clean[1:])

@@ -26,7 +26,7 @@
     return /^[a-z]{2}[0-9]{2}$/i.test(sub) ? sub.toLowerCase() : "";
   }
   function orderSiteCodes(codes, orderList) {
-    var order = Array.isArray(orderList) && orderList.length ? orderList.map(function (x) { return String(x || "").toLowerCase(); }) : ["de02", "it03", "dj", "us"];
+    var order = Array.isArray(orderList) && orderList.length ? orderList.map(function (x) { return String(x || "").toLowerCase(); }) : ["xa01", "xb02", "xc", "xd"];
     var keyOf = function (c) {
       var low = String(c || "").trim().toLowerCase();
       if (!low || low === "??") return [2, 0, "??"];

@@ -208,6 +208,17 @@
     return st === "crit" ? "×" : st === "warn" ? "!" : st === "ok" ? "✓" : "?";
   }
   function effAdSt(st, adStale) {
+    var wf = wallFresh();
+    if (wf && typeof wf.evaluateMembers === "function") {
+      var raw = wf.normStatus(st);
+      var ev = wf.evaluateMembers([{name: "ad", status: raw}], Date.now(), {boardStale: !!adStale});
+      if (ev.status === "down") return "crit";
+      if (ev.status === "warn") return "warn";
+      if (ev.status === "up") return "ok";
+      if (adStale && ev.lastDown) return "crit";
+      if (adStale && raw === "warn") return "warn";
+      return "stale";
+    }
     if (adStale) return (st === "ok" || !st) ? "stale" : st;
     return st || "stale";
   }
@@ -874,6 +885,68 @@
     return rows;
   }
 
+  function resolveDrawerItem(k, prev, doc) {
+    if (!prev || !doc) return {item: prev, missing: false};
+    if (k === "pair") {
+      var src = String(prev.src || "").toLowerCase();
+      var dst = String(prev.dst || "").toLowerCase();
+      var ad = doc.ad || {};
+      var pairs = Array.isArray(ad.pairs) ? ad.pairs : [];
+      for (var i = 0; i < pairs.length; i++) {
+        var p = pairs[i];
+        if (p && String(p.src || "").toLowerCase() === src && String(p.dst || "").toLowerCase() === dst) {
+          return {item: p, missing: false};
+        }
+      }
+      var sp = ad.site_pairs || {};
+      var sks = Object.keys(sp);
+      for (var j = 0; j < sks.length; j++) {
+        var spPairs = (sp[sks[j]] && sp[sks[j]].pairs) || [];
+        for (var m = 0; m < spPairs.length; m++) {
+          var q = spPairs[m];
+          if (q && String(q.src || "").toLowerCase() === src && String(q.dst || "").toLowerCase() === dst) {
+            return {item: q, missing: false};
+          }
+        }
+      }
+      return {item: prev, missing: true};
+    }
+    if (k === "cond") {
+      var conds = Array.isArray(doc.conds) ? doc.conds : [];
+      var pid = prev.id != null ? String(prev.id) : "";
+      for (var ci = 0; ci < conds.length; ci++) {
+        var c = conds[ci];
+        if (!c) continue;
+        if (pid && c.id != null && String(c.id) === pid) return {item: c, missing: false};
+        if (!pid && c.domain === prev.domain && c.obj === prev.obj && c.title === prev.title) return {item: c, missing: false};
+      }
+      return {item: prev, missing: true};
+    }
+    if (k === "feed") {
+      var feeds = Array.isArray(doc.feeds) ? doc.feeds : [];
+      for (var fi = 0; fi < feeds.length; fi++) {
+        if (feeds[fi] && feeds[fi].id === prev.id) return {item: feeds[fi], missing: false};
+      }
+      return {item: prev, missing: true};
+    }
+    if (k === "node") {
+      var groups = (doc.estate && Array.isArray(doc.estate.groups)) ? doc.estate.groups : [];
+      var pId = prev.id != null ? String(prev.id) : "";
+      var pNm = String(prev.name || "").toLowerCase();
+      for (var gi = 0; gi < groups.length; gi++) {
+        var nodes = (groups[gi] && Array.isArray(groups[gi].nodes)) ? groups[gi].nodes : [];
+        for (var ni = 0; ni < nodes.length; ni++) {
+          var nd = nodes[ni];
+          if (!nd) continue;
+          if (pId && nd.id != null && String(nd.id) === pId) return {item: nd, missing: false};
+          if (pNm && String(nd.name || "").toLowerCase() === pNm) return {item: nd, missing: false};
+        }
+      }
+      return {item: prev, missing: true};
+    }
+    return {item: prev, missing: false};
+  }
+
   function openDrawer(kind, item, triggerEl) {
     ST.drawerFocus = triggerEl || (typeof document !== "undefined" ? document.activeElement : null);
     ST.drawer = {kind: kind, item: item};
@@ -900,7 +973,10 @@
     clear(back);
     if (!ST.drawer) { back.classList.remove("on"); return; }
     back.classList.add("on");
-    var k = ST.drawer.kind, it = ST.drawer.item, doc = ST.data || {};
+    var k = ST.drawer.kind, doc = ST.data || {};
+    var resolved = ST.data ? resolveDrawerItem(k, ST.drawer.item, doc) : {item: ST.drawer.item, missing: false};
+    var it = resolved.item || {};
+    if (ST.data && !resolved.missing && resolved.item) ST.drawer.item = resolved.item;
     var drw = h("div", "wh-drw", [], {"data-drawer-kind": k});
     var closeBtn = h("button", "wh-drw-x", ["×"], {type: "button", "aria-label": "Close drawer", title: "Close (Esc)"});
     closeBtn.addEventListener("click", closeDrawer);
@@ -943,8 +1019,23 @@
     }
 
     if (k === "cond") {
+      var condStale = !!ST.failMsg || !ST.data || !evDrw || !evDrw.coreFreshOk || (it.domain === "ad" && pairStaleDrw);
+      var condsArr = Array.isArray(doc.conds) ? doc.conds : [];
+      var condsCut = !!(doc.conds_cut || (doc.counts && typeof doc.counts.open_total === "number" && doc.counts.open_total > condsArr.length));
+      var adObj = doc.ad || {};
+      var adDcsDrw = Array.isArray(adObj.dcs) ? adObj.dcs : [];
+      var adReadComplete = !!adObj.read && adDcsDrw.length > 0 && adDcsDrw.every(function (d) { return !!d.read && !!d.repl_read; });
+      var condSevTxt = it.last_known || condStale ? "LAST KNOWN (stale feed)"
+        : resolved.missing ? (
+            (condsCut || (it.domain !== "ad" && !!doc.cut)) ? "NOT CURRENT (response limit)"
+            : (it.domain === "ad" && !adReadComplete) ? "NOT CURRENT (incomplete read)"
+            : "CLEARED (no longer active)"
+          )
+        : sevWord(it.sev);
+      addKV("Severity", condSevTxt);
+      shareStatusLabel = condSevTxt;
+      shareSev = it.last_known || condStale || resolved.missing ? "unknown" : it.sev;
       var condDt = nodeDowntimeOf(it, doc && doc.now);
-      addKV("Severity", it.last_known ? "LAST KNOWN (stale feed)" : sevWord(it.sev));
       addKV("Bucket", bucketTitle(it.bucket));
       addKV("Domain", it.domain === "ad" ? "Active Directory" : "Network / SolarWinds");
       addKV("Site", it.site || "—");
@@ -954,14 +1045,17 @@
       addKV("Detail", it.detail || "—");
       addKV("Where to check", it.check || "—");
       drw.appendChild(kv);
-      teamsText = "[" + sevWord(it.sev) + "] " + it.obj + " — " + it.title + (condDt ? " · " + condDt : "") + "\nSite: " + (it.site || "—") +
+      teamsText = "[" + condSevTxt + "] " + it.obj + " — " + it.title + (condDt ? " · " + condDt : "") + "\nSite: " + (it.site || "—") +
         " | Value: " + (it.val_text || it.val) + " | Open: " + (condDt || fmtDur(it.start, doc.now)) +
         "\nCheck: " + (it.check || "Ops wall") + "\nWall: " + location.href;
     } else if (k === "pair") {
-      var effPairSt = effAdSt(it.status, pairStaleDrw);
-      var pairStatusTxt = (pairStaleDrw && effPairSt !== "stale")
-        ? (sevWord(effPairSt) + " (last known — stale feed)")
-        : sevWord(effPairSt);
+      var pairMissing = !!(ST.data && resolved.missing);
+      var effPairSt = pairMissing ? "stale" : effAdSt(it.status, pairStaleDrw);
+      var pairStatusTxt = pairMissing
+        ? "NOT CURRENT (not in latest poll)"
+        : (pairStaleDrw && effPairSt !== "stale")
+          ? (sevWord(effPairSt) + " (last known — stale feed)")
+          : sevWord(effPairSt);
       shareSev = effPairSt;
       shareStatusLabel = pairStatusTxt;
       addKV("Status", pairStatusTxt);
@@ -974,7 +1068,7 @@
         var tbl = h("table", "wh-drw-tbl", [
           h("thead", "", [h("tr", "", [h("th", "", ["Partition"]), h("th", "", ["State"]), h("th", "", ["Lag"]), h("th", "", ["Fails"])])]),
           h("tbody", "", it.partitions.map(function (p) {
-            var ptSt = effAdSt(p.st || p.status, pairStaleDrw);
+            var ptSt = pairMissing ? "stale" : effAdSt(p.st || p.status, pairStaleDrw);
             return h("tr", "", [h("td", "", [p.nc]), h("td", "", [sevWord(ptSt)]),
               h("td", "", [p.lag_min !== null ? (p.lag_min + "m") : "—"]), h("td", "", [String(p.failures || 0)])]);
           }))
@@ -1020,14 +1114,22 @@
       addKV("Reason", it.why || "Reading normally");
       drw.appendChild(kv);
     } else if (k === "node") {
+      var nodeStale = !!ST.failMsg || !ST.data || resolved.missing || !!(evDrw && evDrw.nodesStale);
+      var wfN = wallFresh();
+      var nodeEff = (wfN && typeof wfN.memberStatus === "function")
+        ? wfN.memberStatus({status: it.status}, healthNowMs(doc), {boardStale: nodeStale})
+        : (nodeStale ? "stale" : String(it.status || "stale"));
+      var nodeStTxt = nodeEff === "stale" ? "NOT CURRENT" : String(nodeEff).toUpperCase();
+      shareSev = nodeEff;
+      shareStatusLabel = nodeStTxt;
       var nodeDt = nodeDowntimeOf(it, doc && doc.now);
-      addKV("Status", String(it.status || "stale").toUpperCase() + (nodeDt ? " · " + nodeDt : ""));
+      addKV("Status", nodeStTxt + (nodeDt ? " · " + nodeDt : ""));
       addKV("IP", it.ip || "—");
       addKV("Site", it.site || "—");
       addKV("RTT / Loss", (it.rtt !== null && it.rtt !== undefined ? it.rtt + " ms" : "—") + " / " + (it.loss !== null && it.loss !== undefined ? it.loss + "%" : "—"));
       addKV("SolarWinds", it.why || "—");
       drw.appendChild(kv);
-      teamsText = "[NODE " + String(it.status || "stale").toUpperCase() + "] " + it.name + " (" + (it.ip || "no IP") + ") · Site: " + (it.site || "—") + (nodeDt ? " · " + nodeDt : "");
+      teamsText = "[NODE " + nodeStTxt + "] " + it.name + " (" + (it.ip || "no IP") + ") · Site: " + (it.site || "—") + (nodeDt ? " · " + nodeDt : "");
     } else if (k === "sup") {
       var list = doc.suppressed || [];
       if (!list.length) {
@@ -1065,10 +1167,9 @@
           title: "Share picture card and text to Teams",
           onShare: function (btn, finish) {
             var cx = healthCopyCtx(doc);
-            var srvs = k === "cond" ? [condToServer(it)] : [{
+            var srvs = k === "cond" ? [condToServer(it, doc.now, shareStatusLabel, shareSev)] : [{
               host: it.name || it.dst || "Health check",
-              ip: it.ip || "", sev: k === "node" ? String(it.status || "unknown") : shareSev,
-              statusLabel: k === "pair" ? shareStatusLabel : sevWord(it.status || it.sev || "warning"),
+              ip: it.ip || "", sev: shareSev, statusLabel: shareStatusLabel,
               worst: teamsText.split("\n")[0], summary: teamsText, findings: [], totalFindings: 1, cappedCount: 0
             }];
             var fmt = pcDrw.formatAllShown(srvs, cx), pic = pcDrw.drawAllShownCard(srvs, cx);
@@ -1099,9 +1200,10 @@
     var c = window.SAPortalCopy || (window.SAWallFleet && window.SAWallFleet.copy);
     return c && typeof c.createSplitControl === "function" ? c : null;
   }
-  function condToServer(c, nowTs) {
-    var sev = c.last_known ? "unknown" : (c.sev === "crit" ? "critical" : c.sev === "warn" ? "warning" : (c.sev || "unknown"));
-    var stLab = c.last_known ? "Not reached" : sevWord(c.sev);
+  function condToServer(c, nowTs, statusLabel, effectiveSev) {
+    var st = effectiveSev || (c.last_known ? "unknown" : (c.sev || "unknown"));
+    var sev = st === "crit" ? "critical" : st === "warn" ? "warning" : st;
+    var stLab = statusLabel || (c.last_known ? "Not reached" : sevWord(c.sev));
     var sh = typeof window !== "undefined" ? window.SAWallShare : null;
     var dt = "";
     if (sh && typeof sh.nodeDowntime === "function" && (c.bucket === "down" || c.unmanaged)) {
@@ -1173,7 +1275,7 @@
       title: "Share " + (c.obj || "item") + " status and findings to Teams (picture card + text)",
       ariaLabel: "Share " + (c.obj || "item") + " to Teams",
       onShare: function (btn, finish) {
-        var srv = condToServer(c), cx = healthCopyCtx(doc);
+        var srv = condToServer(c, doc.now), cx = healthCopyCtx(doc);
         var fmt = pc.formatOneServer(srv, cx), pic = pc.drawOneServerCard(srv, cx);
         return (pc.shareToTeams || pc.copyBothRich)({
           plain: fmt.plain, html: fmt.html, canvas: pic.canvas, dataUrl: pic.dataUrl, width: 700,
@@ -1325,7 +1427,11 @@
       var okPairs = adPairs.filter(function (p) { return p.status === "ok"; }).length;
       var totalPairs = adPairs.length || ad.total_pairs || 0;
       var limH = (doc.limits && doc.limits.ad_repl_hours) || [6, 24];
-      var maxLag = ad.max_lag_min;
+      var maxLagFailing = !!ad.max_lag_failing || adPairs.some(function (p) {
+        return (p.lag_min == null && Number(p.failures || 0) > 0)
+          || (p.partitions || []).some(function (pt) { return pt.lag_min == null && Number(pt.failures || 0) > 0; });
+      });
+      var maxLag = maxLagFailing ? null : ad.max_lag_min;
       var condKpi = (doc.kpis || []).filter(function (k) { return k.id === "conds"; })[0] || {};
       var adKpi = (doc.kpis || []).filter(function (k) { return k.id === "ad"; })[0] || {};
       var lagSpark = (doc.trends || []).map(function (t) { return t.ad_lag_min; }).filter(function (v) { return typeof v === "number" && isFinite(v); });
@@ -1336,11 +1442,19 @@
         : (!ad.read || unkDcs || !adDcs.length || adPairs.some(function (p) { return p.status === "unknown" || p.status === "stale"; })) ? "stale"
         : "ok";
       var dcSt = adStale ? "stale" : (!adDcs.length || readDcs < adDcs.length) ? "stale" : "ok";
-      var lagSt = adStale ? "stale"
+      var adIncomplete = !ad.read || unkDcs > 0 || !adDcs.length;
+      var rawLagSt = maxLagFailing ? "down"
         : (maxLag === null || maxLag === undefined) ? "stale"
-        : maxLag >= limH[1] * 60 ? "crit"
+        : maxLag >= limH[1] * 60 ? "down"
         : maxLag >= limH[0] * 60 ? "warn"
-        : "ok";
+        : "up";
+      var wfAd = wallFresh();
+      var lagEv = (wfAd && typeof wfAd.evaluateMembers === "function")
+        ? wfAd.evaluateMembers([{name: "lag", status: rawLagSt}], nowMs, {boardStale: adStale, incomplete: adIncomplete})
+        : null;
+      var lagSt = lagEv
+        ? (lagEv.status === "down" ? "crit" : lagEv.status === "warn" ? "warn" : lagEv.status === "up" ? "ok" : "stale")
+        : (adStale || rawLagSt === "stale" ? "stale" : rawLagSt === "down" ? "crit" : rawLagSt === "warn" ? "warn" : adIncomplete ? "stale" : "ok");
       kpiList = [
         {
           id: "conds", label: "Active AD conditions", state: condSt,
@@ -1362,7 +1476,7 @@
         },
         {
           id: "lag", label: "Max replication lag", state: lagSt,
-          value: adStale ? "Stale" : fmtAdLag(maxLag),
+          value: adStale ? "Stale" : maxLagFailing ? "never replicated / failing" : fmtAdLag(maxLag),
           sub: "Limits: warn " + limH[0] + "h · crit " + limH[1] + "h",
           spark: lagSpark
         }
@@ -1506,7 +1620,7 @@
           var list = selectedConds();
           if (!list.length) list = shown;
           if (!list.length) { finish(); return Promise.resolve(); }
-          var srvs = list.map(condToServer), cx = healthCopyCtx(doc);
+          var srvs = list.map(function (c) { return condToServer(c, doc.now); }), cx = healthCopyCtx(doc);
           var fmt = pc.formatAllShown(srvs, cx), pic = pc.drawAllShownCard(srvs, cx);
           return (pc.shareToTeams || pc.copyBothRich)({
             plain: fmt.plain, html: fmt.html, canvas: pic.canvas, dataUrl: pic.dataUrl, width: 700,
