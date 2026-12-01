@@ -6,6 +6,7 @@ order - with the expiring certificate's date, so a run again finds the order it 
 from __future__ import absolute_import, division, print_function
 __metaclass__ = type
 
+import difflib
 import re
 
 # ServiceNow's question types (item_option_new.type)
@@ -123,18 +124,117 @@ def cert_catalog_check(variables, values, csr_var="", names_var=""):
     return {"csr_var": csr_var, "names_var": names_var, "answers": out, "lookups": lookups, "errors": errors, "warnings": warnings}
 
 
+REF_MATCH_FIELDS = ("name", "user_name", "id", "number")
+
+
+def _field_str(row, key):
+    v = (row or {}).get(key)
+    if isinstance(v, dict):
+        v = v.get("display_value") or v.get("value") or ""
+    return str(v or "").strip()
+
+
+def _ref_exact_matches(rows, value):
+    """Rows matching value (case-insensitive) on name, user_name, id, or number, deduplicated by sys_id."""
+    v = str(value or "").strip().lower()
+    if not v:
+        return []
+    out, seen = [], set()
+    for r in rows or []:
+        if not isinstance(r, dict):
+            continue
+        if any(_field_str(r, k).lower() == v for k in REF_MATCH_FIELDS):
+            sid = str(r.get("sys_id") or "")
+            key = sid or tuple((k, _field_str(r, k)) for k in REF_MATCH_FIELDS)
+            if key not in seen:
+                seen.add(key)
+                out.append(r)
+    return out
+
+
+def _ref_label(row):
+    """Display label for a suggested reference record: 'Name (ID)' when both exist and differ."""
+    name = _field_str(row, "name")
+    code = _field_str(row, "id") or _field_str(row, "number") or _field_str(row, "user_name")
+    if name and code and name.lower() != code.lower():
+        return "%s (%s)" % (name, code)
+    return name or code
+
+
+def _ref_suggestions(value, rows, limit=5):
+    """Close-name / close-id suggestions for an unmatched reference value, ranked best-first."""
+    val = str(value or "").strip()
+    v = val.lower()
+    if not v:
+        return []
+    v_tokens = set(t for t in re.findall(r"[a-z0-9]+", v) if len(t) >= 3)
+    scored, seen = [], set()
+    for r in rows or []:
+        if not isinstance(r, dict):
+            continue
+        label = _ref_label(r)
+        if not label or label.lower() in seen:
+            continue
+        best = 0.0
+        for k in REF_MATCH_FIELDS:
+            cand = _field_str(r, k)
+            if not cand:
+                continue
+            cl = cand.lower()
+            ratio = difflib.SequenceMatcher(None, v, cl).ratio()
+            score = ratio
+            if len(v) >= 2 and len(cl) >= 2 and (v in cl or cl in v):
+                score = max(score, 0.90 + 0.10 * ratio)
+            elif v_tokens:
+                c_tokens = set(t for t in re.findall(r"[a-z0-9]+", cl) if len(t) >= 3)
+                if v_tokens & c_tokens:
+                    score = max(score, 0.65 + 0.25 * ratio)
+            if score > best:
+                best = score
+        if best >= 0.50:
+            seen.add(label.lower())
+            scored.append((best, label))
+    scored.sort(key=lambda item: (-item[0], item[1].lower()))
+    return [label for _, label in scored[:limit]]
+
+
+def cert_catalog_unmatched(lookups, found_by_name):
+    """Lookups that have not yet found an exact match (and did not fail with an HTTP error), for fallback queries."""
+    out = []
+    by = dict(found_by_name or {})
+    for lk in lookups or []:
+        rec = by.get(lk.get("name")) or {}
+        if rec.get("status") not in (None, 200):
+            continue
+        if not _ref_exact_matches(rec.get("rows"), lk.get("value")):
+            out.append(lk)
+    return out
+
+
 def cert_catalog_resolve(check, found):
-    """The reference answers looked up by name (found: [{name, table, value, rows}]) -> the check, with each
-    one's sys_id in its values, or an error: no record, or several with that name."""
+    """The reference answers looked up by name, id, or number (found: [{name, table, value, rows, candidates?}]) ->
+    the check, with each one's sys_id in its values, or an error: HTTP error, no record (with close-name
+    suggestions when available), or several with that name/id."""
     check = dict(check or {})
     values, errors = dict(check.get("answers") or {}), list(check.get("errors") or [])
     for f in found or []:
-        v = str(f.get("value", "")).lower()
-        rows = [r for r in f.get("rows") or [] if v in (str(r.get("name", "")).lower(), str(r.get("user_name", "")).lower())]
+        status = f.get("status")
+        if status is not None and status != 200:
+            err = str(f.get("error") or "").strip()
+            errors.append("%s: could not look up %r in %s (HTTP %s%s) - give its sys_id instead" % (
+                f["name"], f.get("value"), f.get("table"), status, (": " + err) if err else ""))
+            continue
+        rows = _ref_exact_matches(f.get("rows"), f.get("value"))
         if len(rows) == 1:
             values[f["name"]] = rows[0].get("sys_id", "")
         elif not rows:
-            errors.append("%s: no record named %r in %s - give its sys_id instead" % (f["name"], f.get("value"), f.get("table")))
+            pool = list(f.get("candidates") or []) + list(f.get("rows") or [])
+            close = _ref_suggestions(f.get("value"), pool)
+            if close:
+                errors.append("%s: no record named %r in %s - did you mean %s? (or give its sys_id)" % (
+                    f["name"], f.get("value"), f.get("table"), ", ".join(close)))
+            else:
+                errors.append("%s: no record named %r in %s - give its sys_id instead" % (f["name"], f.get("value"), f.get("table")))
         else:
             errors.append("%s: %d records named %r in %s - give the sys_id of the right one (%s)" % (
                 f["name"], len(rows), f.get("value"), f.get("table"), ", ".join(r.get("sys_id", "") for r in rows)))
@@ -201,6 +301,7 @@ def cert_catalog_state(state):
 class FilterModule(object):
     def filters(self):
         return {"cert_catalog_questions": cert_catalog_questions, "cert_catalog_check": cert_catalog_check,
-                "cert_catalog_resolve": cert_catalog_resolve, "cert_catalog_name": cert_catalog_name,
+                "cert_catalog_resolve": cert_catalog_resolve, "cert_catalog_unmatched": cert_catalog_unmatched,
+                "cert_catalog_name": cert_catalog_name,
                 "cert_catalog_date": cert_catalog_date, "cert_catalog_query": cert_catalog_query,
                 "cert_catalog_vars": cert_catalog_vars, "cert_catalog_state": cert_catalog_state}

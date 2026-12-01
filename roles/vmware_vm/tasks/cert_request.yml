@@ -85,6 +85,43 @@
     quiet: true
   when: _vcr_email_to | length > 0
 
+- name: VMware certs | request | preflight ServiceNow catalog item and answers before any CSR or maintenance mode (SA-VMCERT-03)
+  ansible.builtin.include_role:
+    name: servicenow
+    tasks_from: catalog_check.yml
+  vars:
+    _cat_fail_prefix: "SA-VMCERT-03: ServiceNow catalog preflight failed: "
+  when: _vcr_sn_on
+
+- name: VMware certs | request | preflight email relay before any CSR or maintenance mode (SA-VMCERT-10)
+  when: _vcr_email_to | length > 0
+  block:
+    - name: VMware certs | request | verify mail relay connectivity and auth
+      ansible.builtin.include_role:
+        name: site_email
+        tasks_from: probe.yml
+      vars:
+        _email_probe_to: "{{ _vcr_email_to }}"
+  rescue:
+    - name: VMware certs | request | fail on email relay preflight (SA-VMCERT-10)
+      ansible.builtin.fail:
+        msg: >-
+          SA-VMCERT-10: Email output preflight failed before any CSR or maintenance mode change:
+          {{ ansible_failed_result.msg | default('mail relay check failed') }}. Nothing was changed.
+
+- name: VMware certs | request | preflight directory / SMB share access before any CSR or maintenance mode (SA-VMCERT-09)
+  site_vmware_cert_dir:
+    action: check_access
+    dest: "{{ _vcr_dir }}"
+    auth: "{{ vmware_cert_dir_auth }}"
+    encrypt: "{{ vmware_cert_dir_encrypt | bool }}"
+    port: "{{ vmware_cert_dir_port | int }}"
+    items: >-
+      {%- set out = [] -%}
+      {%- for h in _vcr_for -%}{%- set _ = out.append({'host': h}) -%}{%- endfor -%}
+      {{ out }}
+  when: _vcr_dir | length > 0
+
 - name: VMware certs | request | read current certificates of target hosts
   ansible.builtin.include_tasks: cert_read.yml
   vars:

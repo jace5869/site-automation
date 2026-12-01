@@ -44,7 +44,7 @@
     msg: >-
       {{ q.name ~ ' | ' ~ q.label ~ ' | ' ~ q.type_name ~ ' (' ~ q.type ~ ')'
          ~ ' | ' ~ ('MANDATORY' if q.mandatory else 'optional') ~ ' | '
-         ~ (('a ' ~ q.reference ~ ' record: its name or sys_id') if q.reference else
+         ~ (('a ' ~ q.reference ~ ' record: its name, id/number, or sys_id') if q.reference else
             (('choices: ' ~ (q.choices | selectattr('0') | map('join', ' = ') | join(', '))) if q.choices else
              ('the CSR goes here' if q.name == _cat.csr_var else ('nothing to fill in' if not q.answer else 'text'))))
          ~ ((' | default ' ~ q.default) if q.default else '') }}

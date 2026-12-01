@@ -491,6 +491,92 @@ class DirectoryAndVerifyTests(unittest.TestCase):
             else:
                 sys.modules.pop("smbclient", None)
 
+    def test_check_access_local_and_smb(self):
+        # Writable existing local dir -> ok, leaves no probe files
+        f = vdir.open_folder(self.tmp)
+        f.check_access(check_mode=False)
+        self.assertEqual(os.listdir(self.tmp), [])
+
+        # Missing leaf dir under writable parent -> ok, does NOT create the leaf dir
+        leaf = os.path.join(self.tmp, "sub", "new-leaf")
+        f2 = vdir.open_folder(leaf)
+        f2.check_access(check_mode=False)
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "sub")))
+
+        # Path pointing to a regular file -> SA-VMCERT-09
+        reg = os.path.join(self.tmp, "notadir")
+        with open(reg, "w") as fh:
+            fh.write("x")
+        with self.assertRaises(vdir.DirFail) as ctx:
+            vdir.open_folder(reg)
+        self.assertEqual(ctx.exception.code, "SA-VMCERT-09")
+        with self.assertRaises(vdir.DirFail) as ctx2:
+            vdir.open_folder(os.path.join(reg, "child")).check_access(check_mode=False)
+        self.assertEqual(ctx2.exception.code, "SA-VMCERT-09")
+
+        # Read-only local directory -> SA-VMCERT-09
+        ro = os.path.join(self.tmp, "readonly")
+        os.makedirs(ro)
+        os.chmod(ro, 0o555)
+        try:
+            with self.assertRaises(vdir.DirFail) as ctx3:
+                vdir.open_folder(ro).check_access(check_mode=True)
+            self.assertEqual(ctx3.exception.code, "SA-VMCERT-09")
+            with self.assertRaises(vdir.DirFail) as ctx4:
+                vdir.open_folder(ro).check_access(check_mode=False)
+            self.assertEqual(ctx4.exception.code, "SA-VMCERT-09")
+        finally:
+            os.chmod(ro, 0o755)
+
+        # Mocked SMB share: writable passes and cleans probe; read-only refuses with SA-VMCERT-09
+        store = {}
+        dirs = {"\\\\fs.example.mil\\pki\\esxi"}
+        deny_write = [False]
+
+        class _SmbF(object):
+            def __init__(self, p, mode):
+                if ("x" in mode or "w" in mode) and deny_write[0]:
+                    raise PermissionError("STATUS_ACCESS_DENIED (0xc0000022)")
+                self.p, self.mode, self.buf = p, mode, bytearray()
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                if "x" in self.mode or "w" in self.mode:
+                    store[self.p] = bytes(self.buf)
+
+            def write(self, b):
+                self.buf.extend(b)
+
+        fake_smb = NS(
+            register_session=lambda *a, **kw: None,
+            path=NS(isdir=lambda p, **kw: p in dirs),
+            open_file=lambda p, mode="rb", **kw: _SmbF(p, mode),
+            remove=lambda p, **kw: store.pop(p, None),
+            listdir=lambda p, **kw: [],
+        )
+        old_smb = sys.modules.get("smbclient")
+        sys.modules["smbclient"] = fake_smb
+        os.environ["SMB_SHARE_USERNAME"] = "svc@EXAMPLE.MIL"
+        os.environ["SMB_SHARE_PASSWORD"] = "secret"
+        try:
+            sf = vdir.open_folder("\\\\fs.example.mil\\pki\\esxi")
+            sf.check_access(check_mode=False)
+            self.assertEqual(store, {})
+            deny_write[0] = True
+            with self.assertRaises(vdir.DirFail) as sctx:
+                sf.check_access(check_mode=False)
+            self.assertEqual(sctx.exception.code, "SA-VMCERT-09")
+            sf.close()
+        finally:
+            os.environ.pop("SMB_SHARE_USERNAME", None)
+            os.environ.pop("SMB_SHARE_PASSWORD", None)
+            if old_smb is not None:
+                sys.modules["smbclient"] = old_smb
+            else:
+                sys.modules.pop("smbclient", None)
+
 
 class InstallTlsAndEmailTests(unittest.TestCase):
     def setUp(self):
@@ -690,9 +776,55 @@ class InstallTlsAndEmailTests(unittest.TestCase):
             msg = email.message_from_bytes(received[0])
             atts = [p.get_filename() for p in msg.walk() if p.get_filename()]
             self.assertEqual(atts, ["esx01.example.mil.csr"])
+
+            # probe: true verifies relay without sending any email
+            p_args = {
+                "host": "127.0.0.1", "port": port, "security": "none",
+                "sender": "aap-noreply@example.mil", "to": ["pki@example.mil"], "cc": [],
+                "ca_path": None, "timeout": 5, "probe": True,
+            }
+            p_proc = subprocess.run(
+                [sys.executable, os.path.join(REPO, "roles", "site_email", "library", "site_mail.py")],
+                input=json.dumps({"ANSIBLE_MODULE_ARGS": p_args}),
+                capture_output=True, text=True, check=True,
+            )
+            p_res = json.loads(p_proc.stdout)
+            self.assertFalse(p_res["changed"])
+            self.assertEqual(len(received), 1)  # no new email sent by probe
+
+            # probe with starttls against plain relay fails cleanly
+            p_tls = dict(p_args, security="starttls")
+            p_proc2 = subprocess.run(
+                [sys.executable, os.path.join(REPO, "roles", "site_email", "library", "site_mail.py")],
+                input=json.dumps({"ANSIBLE_MODULE_ARGS": p_tls}),
+                capture_output=True, text=True,
+            )
+            self.assertIn("does not offer STARTTLS", p_proc2.stdout)
+
+            # probe with invalid recipient address fails cleanly
+            p_bad = dict(p_args, to=["not-an-email"])
+            p_proc3 = subprocess.run(
+                [sys.executable, os.path.join(REPO, "roles", "site_email", "library", "site_mail.py")],
+                input=json.dumps({"ANSIBLE_MODULE_ARGS": p_bad}),
+                capture_output=True, text=True,
+            )
+            self.assertIn("invalid recipient address", p_proc3.stdout)
         finally:
             stop.set()
             srv.close()
+
+        # probe against closed port fails cleanly
+        p_closed = {
+            "host": "127.0.0.1", "port": port, "security": "none",
+            "sender": "aap-noreply@example.mil", "to": ["pki@example.mil"], "cc": [],
+            "ca_path": None, "timeout": 2, "probe": True,
+        }
+        p_proc4 = subprocess.run(
+            [sys.executable, os.path.join(REPO, "roles", "site_email", "library", "site_mail.py")],
+            input=json.dumps({"ANSIBLE_MODULE_ARGS": p_closed}),
+            capture_output=True, text=True,
+        )
+        self.assertIn("could not reach the mail relay", p_proc4.stdout)
 
 
 class PlaybookValidationTests(unittest.TestCase):
@@ -705,12 +837,15 @@ class PlaybookValidationTests(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def _run_pb(self, pb, extra, limit=None):
+    def _run_pb(self, pb, extra, limit=None, extra_env=None):
         cmd = ["ansible-playbook", "-i", self.inv, os.path.join(REPO, "playbooks", pb), "-e", json.dumps(extra)]
         if limit:
             cmd += ["--limit", limit]
         env = dict(os.environ, ANSIBLE_NOCOLOR="1", ANSIBLE_LOCALHOST_WARNING="False", ANSIBLE_DEPRECATION_WARNINGS="False")
         env.pop("SN_HOST", None)
+        env.pop("VMWARE_HOST", None)
+        if extra_env:
+            env.update(extra_env)
         return subprocess.run(cmd, cwd=REPO, env=env, capture_output=True, text=True)
 
     def test_request_and_install_coded_guards(self):
@@ -749,6 +884,91 @@ class PlaybookValidationTests(unittest.TestCase):
         r4 = self._run_pb("vmware_cert_install_check.yml", {"vmware_cert_install_source": "bogus"})
         self.assertNotEqual(r4.returncode, 0)
         self.assertIn("SA-VMCERT-18", r4.stdout + r4.stderr)
+
+    def test_preflight_outputs_fail_before_vcenter(self):
+        # 1. Directory preflight: regular file instead of directory -> SA-VMCERT-09 before vCenter read
+        bad_dir = os.path.join(self.tmp, "plainfile")
+        with open(bad_dir, "w") as fh:
+            fh.write("x")
+        r_dir = self._run_pb("vmware_cert_request.yml", {
+            "vmware_cert_request_for": ["esx01.example.mil"],
+            "vmware_cert_request_servicenow": False,
+            "vmware_cert_request_dir": bad_dir,
+        })
+        self.assertNotEqual(r_dir.returncode, 0)
+        self.assertIn("SA-VMCERT-09", r_dir.stdout + r_dir.stderr)
+        self.assertNotIn("read current certificates", r_dir.stdout)
+
+        # 2. Email relay preflight: unreachable SMTP port -> SA-VMCERT-10 before vCenter read
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        s.bind(("127.0.0.1", 0))
+        closed_port = s.getsockname()[1]
+        s.close()
+        r_mail = self._run_pb("vmware_cert_request.yml", {
+            "vmware_cert_request_for": ["esx01.example.mil"],
+            "vmware_cert_request_servicenow": False,
+            "vmware_cert_request_email": ["pki@example.mil"],
+            "report_email_smtp_host": "127.0.0.1",
+            "report_email_smtp_port": closed_port,
+            "report_email_security": "none",
+            "report_email_from": "aap-noreply@example.mil",
+        })
+        self.assertNotEqual(r_mail.returncode, 0)
+        self.assertIn("SA-VMCERT-10", r_mail.stdout + r_mail.stderr)
+        self.assertNotIn("read current certificates", r_mail.stdout)
+
+        # 3. ServiceNow catalog preflight: bad department suggests close name & fails before vCenter read;
+        #    department by id (DIV_OPS1) passes preflight and moves on to vCenter read.
+        s2 = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        s2.bind(("127.0.0.1", 0))
+        sn_port = s2.getsockname()[1]
+        s2.close()
+        sn_log = os.path.join(self.tmp, "sn.jsonl")
+        sn_env = dict(os.environ, SNMOCK_LOG=sn_log)
+        sn_proc = subprocess.Popen(
+            [sys.executable, os.path.join(REPO, "tests", "servicenow", "snmock.py"), str(sn_port)],
+            env=sn_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        try:
+            for _ in range(50):
+                try:
+                    with socket.create_connection(("127.0.0.1", sn_port), timeout=0.2):
+                        break
+                except OSError:
+                    import time
+                    time.sleep(0.1)
+            sn_creds = {"SN_HOST": "http://127.0.0.1:%d" % sn_port, "SN_USERNAME": "api", "SN_PASSWORD": "goodpw"}
+            r_bad = self._run_pb("vmware_cert_request.yml", {
+                "vmware_cert_request_for": ["esx01.example.mil"],
+                "cert_renew_catalog_item": "DoD PKI Certificate Request",
+                "cert_renew_catalog_variables": {
+                    "requested_for": "jdoe",
+                    "contact_method": "email",
+                    "department": "DIV_OPS",
+                },
+            }, extra_env=sn_creds)
+            self.assertNotEqual(r_bad.returncode, 0)
+            out_bad = r_bad.stdout + r_bad.stderr
+            self.assertIn("SA-VMCERT-03", out_bad)
+            self.assertIn("did you mean Cyber Operations Division (DIV_OPS1)", out_bad)
+            self.assertNotIn("read current certificates", out_bad)
+
+            # Now with exact cmn_department.id DIV_OPS1 -> preflight PASSES and proceeds to vCenter read
+            r_ok = self._run_pb("vmware_cert_request.yml", {
+                "vmware_cert_request_for": ["esx01.example.mil"],
+                "cert_renew_catalog_item": "DoD PKI Certificate Request",
+                "cert_renew_catalog_variables": {
+                    "requested_for": "jdoe",
+                    "contact_method": "email",
+                    "department": "DIV_OPS1",
+                },
+            }, extra_env=sn_creds)
+            out_ok = r_ok.stdout + r_ok.stderr
+            self.assertNotIn("ServiceNow catalog preflight failed", out_ok)
+            self.assertIn("read current certificates", out_ok)
+        finally:
+            sn_proc.terminate()
+            sn_proc.wait(timeout=5)
 
 
 if __name__ == "__main__":

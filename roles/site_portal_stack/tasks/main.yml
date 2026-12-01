@@ -1352,7 +1352,7 @@
         site_from: "{{ portal_wall_site_from | default('group:loc_*', true) | string | trim }}"
         service_priority: "{{ portal_wall_service_priority | default({}, true) }}"
         service_names: "{{ portal_wall_service_names | default({}, true) }}"
-        site_order: "{{ portal_wall_site_order | default(['de02', 'it03', 'dj', 'us'], true) }}"
+        site_order: "{{ portal_wall_site_order | default([], true) }}"
         tile_shape: "{{ portal_wall_tile_shape | default('square', true) | string | lower | trim }}"
         site_places: "{{ portal_wall_site_places | default({}, true) }}"
         netmap_sites: "{{ netmap_sites | default({}, true) }}"     # 1.131.0: the Map's places when portal_wall_site_places has none
@@ -1384,7 +1384,7 @@
         sustained_minutes: "{{ portal_wall_sustained_minutes | int }}"
         down_polls: "{{ portal_wall_down_polls | int }}"
         poll_stale_minutes: "{{ portal_wall_monitor_poll_stale_minutes | int }}"
-        site_order: "{{ portal_wall_site_order | default(['de02', 'it03', 'dj', 'us'], true) }}"
+        site_order: "{{ portal_wall_site_order | default([], true) }}"
         max_nodes: "{{ netmap_max_nodes | default(5000) | int }}"
         page: "{{ netmap_page_size | default(1000) | int }}"
       # the NetApp page (its runs from the report database; the tab only once there is one)

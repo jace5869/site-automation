@@ -277,7 +277,7 @@ portal_wall_service_names:                          # 1.148.0 / 1.148.1: hostnam
   iav:  {name: "ACAS", pri: 2}
   nmv:  {name: "Network Management", pri: 2}
   ansb: {name: "Ansible", pri: 2}
-portal_wall_site_order: [de02, it03, dj, us]        # 1.148.0: display order for site codes (exact codes or prefixes; remaining sites A-Z)
+portal_wall_site_order: []        # 1.148.0: display order for site codes (exact codes or prefixes; remaining sites A-Z)
 portal_wall_tile_shape: square                      # 1.147.0: default tile shape on ANCC Services view (square | hex)
 portal_operations: true                             # 1.144.0: enable the Operations dropdown tab (NetApp, ESXi / VMware, Active Directory)
 portal_wall_enclave: "{{ site_enclave | default('', true) }}"              # shown beside the title; one portal serves one enclave

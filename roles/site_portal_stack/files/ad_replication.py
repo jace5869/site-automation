@@ -21,7 +21,7 @@ except ImportError:  # pragma: no cover - isolated import test in test_portal_ad
 
 _SITE_CODE_RE = re.compile(r"[a-z]{2}[0-9]{2}", re.I | re.ASCII)
 _DC_SHORT_RE = re.compile(r"^ad(?:ir)?(?=dc)", re.I)
-_DEFAULT_SITE_ORDER = ["de02", "it03", "dj", "us"]
+_DEFAULT_SITE_ORDER = []
 
 
 def _site_code_of(name):

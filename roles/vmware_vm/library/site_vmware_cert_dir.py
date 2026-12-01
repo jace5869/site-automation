@@ -10,12 +10,13 @@ DOCUMENTATION = r'''
 module: site_vmware_cert_dir
 short_description: Manage VMware CSRs and issued certificates in a local folder or SMB share
 description:
+  - C(check_access) - verify directory or SMB share access and write permissions without leaving files behind.
   - C(check_pending) - check <dest>/<host>/request.json for pending CSRs (read-only).
   - C(write) - write <dest>/<host>/<host>.csr and <dest>/<host>/request.json (check mode verifies access only).
   - C(read_issued) - read <dest>/<host>/ for an issued certificate (.cer/.crt/.pem/.p7b/.zip), match its
     public key against request.json / <host>.csr, and verify SANs/CN, validity, and CA chain against ca_bundle.
 options:
-  action: {description: check_pending, write, or read_issued., type: str, choices: [check_pending, write, read_issued], required: true}
+  action: {description: check_access, check_pending, write, or read_issued., type: str, choices: [check_access, check_pending, write, read_issued], required: true}
   dest: {description: Local folder path or SMB UNC (\\\\server\\share\\folder)., type: str, required: true}
   items: {description: Per-host items to check, write, or read., type: list, elements: dict, default: []}
   discover: {description: Discover host subdirectories under dest when items is empty (read_issued)., type: bool, default: false}
@@ -38,6 +39,7 @@ import errno
 import json
 import os
 import re
+import stat
 import time
 import uuid
 
@@ -262,6 +264,26 @@ class SmbFolder(object):
                 pass
             raise DirFail(*why_smb("writing %s" % p, e, self.auth, self.port, self.secret))
 
+    def check_access(self, check_mode=False):
+        """Verify share root exists and is readable (check_mode) or writable (live probe, immediately deleted)."""
+        if check_mode:
+            self.listdir("")
+            return
+        probe = "%s\\.sa-vmcert-probe-%s.tmp" % (self.root, uuid.uuid4().hex)
+        created = False
+        try:
+            with self.smb.open_file(probe, mode="xb", **self.kw) as f:
+                f.write(b"")
+            created = True
+        except Exception as e:
+            raise DirFail(*why_smb("testing write access in %s" % self.root, e, self.auth, self.port, self.secret))
+        finally:
+            if created:
+                try:
+                    self.smb.remove(probe, **self.kw)
+                except Exception:
+                    pass
+
     def close(self):
         for conn in list(self.cache.values()):
             try:
@@ -332,6 +354,47 @@ class LocalFolder(object):
             except OSError:
                 pass
             raise DirFail("SA-VMCERT-09", "cannot write file '%s': %s" % (p, e))
+
+    def check_access(self, check_mode=False):
+        """Verify local path (or nearest existing ancestor) is a writable directory without creating missing folders."""
+        cur = self.root
+        while True:
+            if os.path.exists(cur):
+                if not os.path.isdir(cur):
+                    raise DirFail("SA-VMCERT-09", "path '%s' exists and is not a directory" % cur)
+                ancestor = cur
+                break
+            parent = os.path.dirname(cur)
+            if parent == cur:
+                raise DirFail("SA-VMCERT-09", "no existing parent directory for '%s'" % self.root)
+            cur = parent
+        try:
+            st = os.stat(ancestor)
+        except OSError as e:
+            raise DirFail("SA-VMCERT-09", "cannot stat directory '%s': %s" % (ancestor, e))
+        if (stat.S_IMODE(st.st_mode) & 0o222) == 0 or not os.access(ancestor, os.W_OK | os.X_OK):
+            raise DirFail("SA-VMCERT-09", "directory '%s' is not writable" % ancestor)
+        if check_mode:
+            return
+        probe = os.path.join(ancestor, ".sa-vmcert-probe-%s.tmp" % uuid.uuid4().hex)
+        fd = None
+        try:
+            fd = os.open(probe, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            os.close(fd)
+            fd = None
+        except OSError as e:
+            raise DirFail("SA-VMCERT-09", "cannot write in directory '%s': %s" % (ancestor, e))
+        finally:
+            if fd is not None:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+            try:
+                if os.path.exists(probe):
+                    os.unlink(probe)
+            except OSError:
+                pass
 
     def close(self):
         pass
@@ -687,7 +750,7 @@ def read_issued(
 def main():
     m = AnsibleModule(
         argument_spec=dict(
-            action=dict(type="str", choices=["check_pending", "write", "read_issued"], required=True),
+            action=dict(type="str", choices=["check_access", "check_pending", "write", "read_issued"], required=True),
             dest=dict(type="str", required=True),
             items=dict(type="list", elements="dict", default=[]),
             discover=dict(type="bool", default=False),
@@ -724,7 +787,12 @@ def main():
         folder = open_folder(
             p["dest"], auth=p["auth"], encrypt=p["encrypt"], port=p["port"], timeout=p["timeout"], require_root=req_root
         )
-        if p["action"] == "check_pending":
+        if p["action"] == "check_access":
+            for it in p["items"] or []:
+                validate_host_segment(it.get("host") or it.get("name") if isinstance(it, dict) else it)
+            folder.check_access(check_mode=m.check_mode)
+            m.exit_json(changed=False, dest=folder.root, msg="directory access verified (%s)" % folder.root)
+        elif p["action"] == "check_pending":
             pending, by_id = check_pending(folder, p["items"])
             m.exit_json(changed=False, pending=pending, pending_by_id=by_id, dest=folder.root)
         elif p["action"] == "write":

@@ -2539,6 +2539,12 @@ ccat='{"vmware_cert_warn_days": 30000, "vmware_cert_only": "DC0_H0", "cert_renew
 run "catalog, dry run: it would make the CSR and order it - no incident, nothing sent" ok vmware_cert_renew.yml --check -e "$ccat" \
     -- "DC0_H0 | DC0_H0.csr | would make the CSR, and order it"
 [ "$(sent_since csn3 0 POST /)$(sent_since csn3 0 PATCH /)" = 00 ] && echo "ok   -   ...nothing sent" || { echo "FAIL -   ...the dry run sent"; fails=$((fails + 1)); }
+n1=$(cn csn3)
+run "catalog, bad department: fails preflight with close-name suggestion BEFORE making any CSR" fail vmware_cert_renew.yml \
+    -e '{"vmware_cert_warn_days": 30000, "vmware_cert_only": "DC0_H0", "cert_renew_servicenow": "catalog", "cert_renew_catalog_item": "DoD PKI Certificate Request", "cert_renew_catalog_variables": {"requested_for": "jdoe", "contact_method": "email", "department": "DIV_OPS"}}' \
+    -- "did you mean Cyber Operations Division (DIV_OPS1)" "nothing was changed"
+! grep -q "make the CSRs" "$work/out.txt" && [ "$(sent_since csn3 "$n1" POST /)" = 0 ] \
+    && echo "ok   -   ...preflight stopped before CSR generation and sent nothing" || { echo "FAIL -   ...CSR step ran after bad catalog"; fails=$((fails + 1)); }
 run "catalog: the host makes the CSR, it is ordered - one request, the CSR in its question, no incident" ok vmware_cert_renew.yml -e "$ccat" \
     -- "ORDERED RITM" "| DC0_H0 | DC0_H0-" "the CSR is in the request (its question csr_file)"
 "$py" - "$work/csn3.jsonl" <<'EOPY' && echo "ok   -   ...one order; the CSR named for the host and the certificate's expiry; no incident" || { echo "FAIL -   ...the order"; fails=$((fails + 1)); }
@@ -2749,6 +2755,8 @@ for h in hosts:
             time.sleep(0.05)
 picked = ""
 for h in sorted(hosts, key=lambda x: x.name):
+    if h.name in ("DC0_C0_H1", "DC0_H0"):
+        continue
     if str(h.runtime.connectionState) != "connected":
         continue
     running = [v for v in (h.vm or []) if str(v.runtime.powerState) == "poweredOn"]
@@ -2812,7 +2820,45 @@ EOPY
     for _ in $(seq 1 50); do (exec 3<>"/dev/tcp/127.0.0.1/$smtp_port") 2>/dev/null && break; sleep 0.1; done
 
     t_dir="$work/cert-dir"
-    treq="{\"cert_renew_catalog_item\": \"DoD PKI Certificate Request\", \"cert_renew_catalog_variables\": {\"requested_for\": \"jdoe\", \"contact_method\": \"email\"},
+    # Preflight checks: bad SN catalog (with close-name suggestion), bad SMTP relay, and unwritable dir MUST fail
+    # BEFORE entering maintenance mode or making any CSR on $empty_host.
+    n1=$(cn csn3)
+    run "targeted request ($empty_host), bad catalog department: fails preflight before maintenance/CSR (SA-VMCERT-03)" fail \
+        vmware_cert_request.yml -e "{\"cert_renew_catalog_item\": \"DoD PKI Certificate Request\",
+               \"cert_renew_catalog_variables\": {\"requested_for\": \"jdoe\", \"contact_method\": \"email\", \"department\": \"DIV_OPS\"},
+               \"vmware_cert_request_for\": [\"$empty_host\"], \"vmware_cert_request_maintenance\": true,
+               \"vmware_cert_request_servicenow\": true, \"vmware_cert_request_dir\": \"$t_dir\",
+               \"vmware_cert_request_email\": [\"pki@example.mil\"],
+               \"report_email_smtp_host\": \"127.0.0.1\", \"report_email_smtp_port\": $smtp_port,
+               \"report_email_security\": \"none\", \"report_email_from\": \"aap-noreply@example.mil\"}" \
+        -- "SA-VMCERT-03" "did you mean Cyber Operations Division (DIV_OPS1)" "nothing was changed"
+    [ "$(hostmaint "$empty_host")" = "False" ] && ! grep -q "make the CSRs" "$work/out.txt" && [ ! -d "$t_dir" ] && [ ! -f "$work/smtp_csr.eml" ] && [ "$(sent_since csn3 "$n1" POST /)" = 0 ] \
+        && echo "ok   -   ...bad catalog left host out of maintenance, no CSR, no files, no email, no SN writes" \
+        || { echo "FAIL -   ...bad catalog changed state"; fails=$((fails + 1)); }
+
+    bad_smtp_port=$((port + 49))
+    run "targeted request ($empty_host), unreachable email relay: fails preflight before maintenance/CSR (SA-VMCERT-10)" fail \
+        vmware_cert_request.yml -e "{\"vmware_cert_request_for\": [\"$empty_host\"], \"vmware_cert_request_maintenance\": true,
+               \"vmware_cert_request_servicenow\": false, \"vmware_cert_request_email\": [\"pki@example.mil\"],
+               \"report_email_smtp_host\": \"127.0.0.1\", \"report_email_smtp_port\": $bad_smtp_port,
+               \"report_email_security\": \"none\", \"report_email_from\": \"aap-noreply@example.mil\"}" \
+        -- "SA-VMCERT-10" "Nothing was changed"
+    [ "$(hostmaint "$empty_host")" = "False" ] && ! grep -q "make the CSRs" "$work/out.txt" \
+        && echo "ok   -   ...bad email relay left host out of maintenance and made no CSR" \
+        || { echo "FAIL -   ...bad email relay changed state"; fails=$((fails + 1)); }
+
+    ro_dir="$work/cert-dir-ro"
+    mkdir -p "$ro_dir" && chmod 555 "$ro_dir"
+    run "targeted request ($empty_host), unwritable directory: fails preflight before maintenance/CSR (SA-VMCERT-09)" fail \
+        vmware_cert_request.yml -e "{\"vmware_cert_request_for\": [\"$empty_host\"], \"vmware_cert_request_maintenance\": true,
+               \"vmware_cert_request_servicenow\": false, \"vmware_cert_request_dir\": \"$ro_dir\"}" \
+        -- "SA-VMCERT-09"
+    chmod 755 "$ro_dir"
+    [ "$(hostmaint "$empty_host")" = "False" ] && ! grep -q "make the CSRs" "$work/out.txt" \
+        && echo "ok   -   ...unwritable directory left host out of maintenance and made no CSR" \
+        || { echo "FAIL -   ...unwritable directory changed state"; fails=$((fails + 1)); }
+
+    treq="{\"cert_renew_catalog_item\": \"DoD PKI Certificate Request\", \"cert_renew_catalog_variables\": {\"requested_for\": \"jdoe\", \"contact_method\": \"email\", \"department\": \"DIV_OPS1\"},
            \"vmware_cert_request_for\": [\"$empty_host\"], \"vmware_cert_request_maintenance\": true, \"vmware_cert_request_exit_maintenance\": false,
            \"vmware_cert_request_servicenow\": true, \"vmware_cert_request_dir\": \"$t_dir\",
            \"vmware_cert_request_email\": [\"pki@example.mil\"],
@@ -2830,14 +2876,16 @@ EOPY
         && echo "ok   -   ...host in maintenance mode, <host>.csr + request.json written, CSR email delivered" \
         || { echo "FAIL -   ...targeted outputs missing"; fails=$((fails + 1)); }
 
-    "$py" - "$t_dir/$empty_host/request.json" "$work/smtp_csr.eml" "$empty_host" <<'EOPY' \
-        && echo "ok   -   ...request.json fields and email .csr attachment verified" \
-        || { echo "FAIL -   ...request.json or email attachment check"; fails=$((fails + 1)); }
+    "$py" - "$t_dir/$empty_host/request.json" "$work/smtp_csr.eml" "$empty_host" "$work/csn3.jsonl" <<'EOPY' \
+        && echo "ok   -   ...request.json fields, department id->sys_id order answer, and email .csr attachment verified" \
+        || { echo "FAIL -   ...request.json, department order, or email attachment check"; fails=$((fails + 1)); }
 import email, json, sys
 req = json.load(open(sys.argv[1]))
 assert req["host"] == sys.argv[3] and req["ritm"].startswith("RITM") and len(req["csr_sha256"]) == 64 and len(req["public_key_sha256"]) == 64, req
 msg = email.message_from_bytes(open(sys.argv[2], "rb").read())
 assert (sys.argv[3] + ".csr") in [p.get_filename() for p in msg.walk() if p.get_filename()]
+orders = [json.loads(l)["body"]["variables"] for l in open(sys.argv[4]) if json.loads(l)["path"].endswith("/order_now")]
+assert orders and orders[-1].get("department") == "dept1" + "0" * 27, orders[-1] if orders else orders
 EOPY
 
     # Pending guard in directory-only mode, then replace_pending

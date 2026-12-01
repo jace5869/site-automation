@@ -65,6 +65,69 @@ class Check(unittest.TestCase):
                                         "rows": [{"sys_id": "1", "name": "b"}, {"sys_id": "2", "name": "B"}]}])
         self.assertIn("2 records named 'B' in cmn_location - give the sys_id of the right one (1, 2)", " ".join(r["errors"]))
 
+    def test_resolve_id_number_and_suggestions(self):
+        q_dept = Q + [{"name": "department", "label": "Department", "type": 8, "mandatory": False, "reference": "cmn_department"},
+                      {"name": "cost_center", "label": "Cost Center", "type": 8, "mandatory": False, "reference": "cmn_cost_center"}]
+        c = f.cert_catalog_check(q_dept, {"requested_for": "jdoe", "contact": "email",
+                                          "department": "div_ops1", "cost_center": "CC-420"}, "", "")
+        # Match by id (case-insensitive) and by number, deduplicating same sys_id if returned twice
+        r = f.cert_catalog_resolve(c, [
+            {"name": "requested_for", "table": "sys_user", "value": "jdoe",
+             "rows": [{"sys_id": "u2", "user_name": "jdoe", "name": "Jane Doe"}]},
+            {"name": "department", "table": "cmn_department", "value": "div_ops1",
+             "rows": [{"sys_id": "d1", "name": "Cyber Operations Division", "id": "DIV_OPS1"},
+                      {"sys_id": "d1", "name": "Cyber Operations Division", "id": "DIV_OPS1"}]},
+            {"name": "cost_center", "table": "cmn_cost_center", "value": "CC-420",
+             "rows": [{"sys_id": "cc1", "name": "Ops Center", "number": "CC-420"}]},
+        ])
+        self.assertEqual(r["errors"], [])
+        self.assertEqual(r["answers"]["department"], "d1")
+        self.assertEqual(r["answers"]["cost_center"], "cc1")
+
+        # Close-name suggestions on no match (typo, partial id, token match)
+        c2 = f.cert_catalog_check(q_dept, {"requested_for": "jdoe", "contact": "email",
+                                           "department": "DIV_OPS", "location": "Buidling 100"}, "", "")
+        r2 = f.cert_catalog_resolve(c2, [
+            {"name": "requested_for", "table": "sys_user", "value": "jdoe",
+             "rows": [{"sys_id": "u2", "user_name": "jdoe", "name": "Jane Doe"}]},
+            {"name": "department", "table": "cmn_department", "value": "DIV_OPS", "rows": [],
+             "candidates": [
+                 {"sys_id": "d1", "name": "Cyber Operations Division", "id": "DIV_OPS1"},
+                 {"sys_id": "d2", "name": "Network Services Division", "id": "DIV_NET2"},
+                 {"sys_id": "d3", "name": "Unrelated Finance", "id": "FIN_99"},
+             ]},
+            {"name": "location", "table": "cmn_location", "value": "Buidling 100", "rows": [],
+             "candidates": [{"sys_id": "l1", "name": "Building 100"}, {"sys_id": "l2", "name": "Warehouse Z"}]},
+        ])
+        e2 = " | ".join(r2["errors"])
+        self.assertIn("department: no record named 'DIV_OPS' in cmn_department - did you mean Cyber Operations Division (DIV_OPS1)", e2)
+        self.assertNotIn("Unrelated Finance", e2)
+        self.assertIn("location: no record named 'Buidling 100' in cmn_location - did you mean Building 100?", e2)
+        self.assertNotIn("Warehouse Z", e2)
+
+        # Unrelated candidates -> falls back to plain 'give its sys_id instead'
+        r3 = f.cert_catalog_resolve(c2, [
+            {"name": "location", "table": "cmn_location", "value": "ZZZZZ", "rows": [],
+             "candidates": [{"sys_id": "l1", "name": "Building 100"}]},
+        ])
+        self.assertIn("location: no record named 'ZZZZZ' in cmn_location - give its sys_id instead", r3["errors"])
+
+        # HTTP error reported clearly
+        r4 = f.cert_catalog_resolve(c2, [
+            {"name": "department", "table": "cmn_department", "value": "DIV_OPS1", "rows": [], "status": 403, "error": "ACL Exception"},
+        ])
+        self.assertIn("could not look up 'DIV_OPS1' in cmn_department (HTTP 403: ACL Exception)", " | ".join(r4["errors"]))
+
+        # cert_catalog_unmatched skips matched and HTTP-errored lookups
+        lookups = [{"name": "a", "table": "t", "value": "x"}, {"name": "b", "table": "t", "value": "DIV_OPS1"},
+                   {"name": "c", "table": "t", "value": "err"}]
+        unm = f.cert_catalog_unmatched(lookups, {
+            "a": {"status": 200, "rows": [{"sys_id": "1", "name": "X"}]},
+            "b": {"status": 200, "rows": []},
+            "c": {"status": 403, "rows": []},
+        })
+        self.assertEqual([u["name"] for u in unm], ["b"])
+
 
 class Names(unittest.TestCase):
     def test_name_and_query(self):

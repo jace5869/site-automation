@@ -603,7 +603,7 @@ class Snapshots(unittest.TestCase):
          {"vm": "app01", "moid": "vm-3", "id": 1, "name": "app_Keep", "description": "", "age_days": 5.0, "size_gb": 2.0},
          {"vm": "app02", "moid": "vm-4", "id": 3, "name": "x", "description": "", "age_days": 3.0, "size_gb": 2.0},
          {"vm": "DC01", "moid": "vm-5", "id": 1, "name": "pre", "description": "", "age_days": 20.0, "size_gb": 1.0},
-         {"vm": "files01", "moid": "vm-6", "id": 1, "name": "big", "description": "", "age_days": 30.0, "size_gb": 1500.0},
+         {"vm": "files11", "moid": "vm-6", "id": 1, "name": "big", "description": "", "age_days": 30.0, "size_gb": 1500.0},
          {"vm": "aapvm", "moid": "vm-7", "id": 1, "name": "s", "description": "", "age_days": 10.0, "size_gb": 1.0,
           "hostname": "aap01.example.mil", "ip": "192.0.2.5"},
          {"vm": "odd", "moid": "vm-8", "id": 1, "name": "s", "description": "", "age_days": 10.0, "size_gb": None}]
@@ -611,10 +611,10 @@ class Snapshots(unittest.TestCase):
 
     def test_split(self):
         r = f.vm_snapshot_split(self.S, 3, self.RX, ["dc*", "vcsa01"], ["aap01", "192.0.2.5"], 1024)
-        self.assertEqual([x["vm"] for x in r["all"]][:3], ["db01", "files01", "DC01"])
+        self.assertEqual([x["vm"] for x in r["all"]][:3], ["db01", "files11", "DC01"])
         self.assertEqual([(x["vm"], x["id"]) for x in r["old"]], [("web01", 1), ("app02", 3)])
         self.assertEqual({x["vm"]: x["reason"] for x in r["held"]}, {
-            "db01": "its name or description says keep", "files01": "bigger than 1.00 TB: delete it by hand, at a quiet time",
+            "db01": "its name or description says keep", "files11": "bigger than 1.00 TB: delete it by hand, at a quiet time",
             "DC01": "the VM is on the exclusion list", "aapvm": "the VM is the AAP server or a protected VM (vmware_protected_groups)", "odd": "its size could not be read",
             "app01": "its name or description says keep"})
         # without the size limit an unknown size does not hold a snapshot back
@@ -659,7 +659,7 @@ class Snapshots(unittest.TestCase):
     def test_plan(self):
         old = f.vm_snapshot_split(self.S, 3, self.RX, [], [], 1024)["old"]
         self.assertEqual(len(f.vm_snapshot_plan(old)["todo"]), 4)
-        # approved: web01#1 (still old), app01#1 (held: keep), gone#9; files01#1 approved but too big now
+        # approved: web01#1 (still old), app01#1 (held: keep), gone#9; files11#1 approved but too big now
         plan = f.vm_snapshot_plan(old, [{"moid": "vm-1", "id": "1"}, {"moid": "vm-3", "id": 1}, {"moid": "vm-9", "id": 9},
                                         {"moid": "vm-6", "id": 1}])
         self.assertEqual([(x["vm"], x["id"]) for x in plan["todo"]], [("web01", 1)])

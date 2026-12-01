@@ -36,6 +36,12 @@
       {{ out }}
   when: _net_sn and _net.due | selectattr('renew', 'equalto', 'cisco') | list | length > 0
 
+- name: Network certs | validate the ServiceNow catalog item and answers before making any CSR (cert_renew_servicenow catalog)
+  ansible.builtin.include_role:
+    name: servicenow
+    tasks_from: catalog_check.yml
+  when: _net_sn and cert_renew_servicenow | default('incident') == 'catalog' and (_net.due | selectattr('renew', 'equalto', 'cisco') | list | length > 0)
+
 - name: Network certs | the Cisco devices that get a CSR now (none in a dry run, or without the ServiceNow credential)
   ansible.builtin.set_fact:
     _net_cisco_todo: >-
