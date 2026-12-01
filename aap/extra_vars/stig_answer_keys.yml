@@ -213,11 +213,11 @@ check_stig_stigman_api: https://STIGMAN-SERVER/api
 # ---- win_check_stig ------------------------------------------------------------------------------
 ## ---- Evaluate-STIG on the server
 ## ------------------------------------------------------------------------------ its folder on the
-## server (or Evaluate-STIG.ps1), e.g. 'C:\Evaluate-STIG'; empty = found: a scheduled task that runs
-## Evaluate-STIG.ps1, else a folder named Evaluate-STIG* on the local drives
-## (win_check_stig_search_depth levels down) - the report says where. A script found is run as
-## SYSTEM only when SYSTEM and the Administrators alone own and can change its folder (or its
-## scheduled task runs as SYSTEM); found in several places, none is run - set this
+## server (or Evaluate-STIG.ps1), e.g. 'C:\Evaluate-STIG'; empty = found: the newest version across
+## scheduled tasks and folders named Evaluate-STIG* on the local drives (win_check_stig_search_depth
+## levels down) - other copies are listed in the report (never deleted). Before running as SYSTEM,
+## permissions on the chosen folder are checked and locked down when win_check_stig_evaluate_fix_acl
+## is true
 # win_check_stig_evaluate: ""
 
 ## -SelectSTIG: only these STIGs, by the short names your Evaluate-STIG lists (Evaluate-STIG.ps1

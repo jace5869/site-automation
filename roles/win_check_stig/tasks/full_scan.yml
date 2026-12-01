@@ -13,6 +13,7 @@
       environment:
         SITE_CHECK_CONFIG: >-
           {{ {'evaluate': win_check_stig_evaluate, 'read': win_check_stig_evaluate_read,
+              'fix_acl': win_check_stig_evaluate_fix_acl | bool, 'check_mode': ansible_check_mode | bool,
               'select': win_check_stig_evaluate_select, 'exclude': win_check_stig_evaluate_exclude,
               'args': win_check_stig_evaluate_args, 'output': win_check_stig_evaluate_output,
               'rejected': win_check_stig_evaluate_rejected | bool, 'run_as': win_check_stig_run_as,
@@ -21,9 +22,9 @@
               'search': win_check_stig_search, 'search_depth': win_check_stig_search_depth | int,
               'vulns': [], 'history': false, 'copy_to': 'auto'} | to_json }}
       register: _win_check_out
-      changed_when: false
+      changed_when: _win_check_out.stdout is defined and '"acl_fixed":true' in (_win_check_out.stdout | regex_replace('\s', ''))
       failed_when: false
-      check_mode: false             # Evaluate-STIG only reads; in a dry run (save: false) nothing is kept on the server
+      check_mode: false             # Evaluate-STIG only reads; in Check mode (check_mode: true, save: false) permissions and scans are not changed
 
     - name: Windows STIG full scan | no finding yet (the script's result adds its own)
       ansible.builtin.set_fact:
@@ -81,4 +82,9 @@
 
 - name: Windows STIG full scan | this server
   ansible.builtin.debug:
-    msg: "{{ inventory_hostname }}: {{ ('scanned in full - ' ~ (_fs_files | join(', '))) if _fs_files | default([]) else _fs_why }}"
+    msg: >-
+      {{ inventory_hostname }}: {{ ('scanned in full - ' ~ (_fs_files | join(', '))) if _fs_files | default([]) else _fs_why }}{{
+         (' | ACL: ' ~ (win_facts.stig.acl_fix.folder ~ ' (' ~ win_facts.stig.acl_fix.wrong ~ ') -> ' ~ win_facts.stig.acl_fix.changed))
+         if (win_facts.stig.acl_fix | default(none)) is mapping else '' }}{{
+         (' | ' ~ (win_facts.stig.older_copies | map(attribute='note') | join('; ')))
+         if (win_facts.stig.older_copies | default([])) else '' }}

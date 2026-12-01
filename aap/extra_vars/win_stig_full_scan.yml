@@ -21,8 +21,10 @@ check_stig_stigman_api: https://STIGMAN-SERVER/api
 ## On the workflow's check template (it sets these): the plan handed on, NEEDS APPROVAL
 # check_stig_update_workflow: true
 # check_stig_update_plan_var: stigman_update_plan_windows
-## Evaluate-STIG on the servers, as for the Windows STIG drift report (empty = found)
+## Evaluate-STIG on the servers, as for the Windows STIG drift report (empty = newest version found;
+## win_check_stig_evaluate_fix_acl: true locks down only the chosen Evaluate-STIG folder before running as SYSTEM)
 # win_check_stig_evaluate: 'C:\Evaluate-STIG'
+# win_check_stig_evaluate_fix_acl: true
 ## Where a new asset goes: a server's own collection (per group or host), else the first route that fits (all.yml)
 # check_stig_stigman_collection_routes: [{os: windows, collection: "<your collection>"}]
 
