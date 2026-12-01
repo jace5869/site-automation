@@ -61,14 +61,17 @@ CMD_WHAT = {"Get-Content": "reads a file", "Select-String": "searches text", "Te
             "ForEach-Object": "works on each item in memory", "Select-Object": "picks values in memory",
             "Measure-Object": "counts in memory", "Sort-Object": "sorts in memory", "Write-Verbose": "says what it read",
             "Join-Path": "joins a path in memory", "Split-Path": "splits a path in memory",
+            "Get-Date": "reads the date or parses a date string",
             "/usr/bin/stat": "reads a file's owner, group or mode (-c FORMAT PATH only)",
             "/usr/bin/find": "lists files (the listed tests only - never -exec, -ok, -delete or -fprint)",
             "/usr/sbin/sysctl": "reads a kernel setting (-n KEY only)", "/usr/bin/sysctl": "reads a kernel setting (-n KEY only)",
-            "/usr/bin/rpm": "asks whether a package is installed (-q PACKAGE only)",
+            "/usr/bin/rpm": "asks whether a package is installed or reads install times (-q / -qa --qf / --last only)",
             "/usr/bin/systemctl": "asks a service's state (is-enabled, is-active, show -p only)",
             "/usr/sbin/getenforce": "reads SELinux's mode", "/usr/sbin/sestatus": "reads SELinux's state",
             "/usr/bin/grep": "searches a file (listed flags only, never -f)", "/usr/bin/getent": "reads an account",
-            "/usr/bin/id": "reads an account", "/usr/sbin/auditctl": "lists the audit rules loaded (-l only)"}
+            "/usr/bin/id": "reads an account", "/usr/sbin/auditctl": "lists the audit rules loaded (-l only)",
+            "/usr/bin/df": "reads filesystem sizes (-P -B1 only)",
+            "/usr/bin/chage": "reads an account's aging and expiration (-l USER only)"}
 SM_WORD = {"fail": "Open", "pass": "Not a Finding", "notapplicable": "Not Applicable", "notchecked": "Not Reviewed",
            "informational": "Informational", "": "Not Reviewed"}
 ES_EXPECTED = {"fail": "Open", "notchecked": "Not_Reviewed"}
@@ -177,14 +180,49 @@ def _need(name, example, why):
 VALUES = {   # every site value a pattern can ask for (docs/STIG_ANSWER_KEYS.md, "Site values")
     "min_release": ("the RHEL release the site supports, at least - one, or one per major release", "['8.10', '9.4', '10.0']"),
     "world_writable_owners": ("the accounts approved to own world-writable directories", "[root, sys, bin, appuser]"),
+    "max_patch_age_days": ("maximum age in days since the newest installed package or security update", "30"),
+    "min_audit_storage_gb": ("minimum size in GB of the filesystem holding the audit log", "10"),
+    "temporary_accounts": ("the site's temporary accounts ([] if the site has none)", "[]"),
+    "ntp_servers": ("the site's authoritative NTP servers for chrony", "[ntp1.corp.example.mil, ntp2.corp.example.mil]"),
 }
 
 
 # 1.79.10: a site value no pattern asks for, used when given: more names the GRUB superuser may not have (_grub_superusers)
 OPTIONAL_VALUES = ("grub_superusers_not_allowed",)
+LIST_VALUES = ("world_writable_owners", "temporary_accounts", "ntp_servers", "documented_required_features") + OPTIONAL_VALUES
 
 
 _SECRET_KEY = re.compile(r"pass|secret|token|key|credential|auth|cert|private|api", re.I)
+
+
+def _is_number(x):
+    if isinstance(x, bool):
+        return False
+    if isinstance(x, (int, float)):
+        return True
+    return isinstance(x, str) and bool(re.match(r"^\s*\d+(?:\.\d+)?\s*$", x))
+
+
+def _value_is_set(vals, name):
+    """1.148.3: whether answer_keys_values.<name> is set (an empty list [] IS set: 'the site has none')."""
+    if not isinstance(vals, dict) or name not in vals:
+        return False
+    v = vals[name]
+    return isinstance(v, list) or bool(str(v).strip())
+
+
+def _fmt_value(v):
+    """Human/report display of a normalized value ([] stays '[]')."""
+    if isinstance(v, list):
+        return "[]" if not v else ", ".join(str(x) for x in v)
+    return str(v)
+
+
+def _fmt_prompt_value(v):
+    """1.148.3: how a value is shown to ACT ([] explicitly says 'the site has none', never blank)."""
+    if isinstance(v, list):
+        return "[] (the site has none)" if not v else ", ".join(str(x) for x in v)
+    return str(v)
 
 
 def _prompt_values(values):
@@ -193,13 +231,14 @@ def _prompt_values(values):
     for k, v in sorted(_redact.redact_all(stig_answer_values(values)).items()):
         if _SECRET_KEY.search(str(k)):
             continue
-        out[k] = ", ".join(str(x) for x in v) if isinstance(v, list) else str(v)
+        out[k] = _fmt_prompt_value(v)
     return out
 
 
 def stig_answer_values(values):
     """answer_keys_values -> a dict: from the template's Variables (a mapping) or a survey (a text: YAML or JSON, or
-    lines of name: value). A list value may be a text of names, comma or space between them."""
+    lines of name: value). A list value may be a text of names, comma or space between them. 1.148.3: a one-item list
+    for a number value ([30]) is unwrapped to that number; an empty list ([]) stays [] ('the site has none')."""
     if isinstance(values, str):
         txt = values.strip()
         try:
@@ -212,15 +251,23 @@ def stig_answer_values(values):
         values = v
     out = {}
     for k, v in (values or {}).items() if isinstance(values, dict) else []:
-        if re.fullmatch(r"approved_\w+_accounts", str(k)) and isinstance(v, str):
+        ks = str(k)
+        is_list_key = bool(re.fullmatch(r"approved_\w+_accounts", ks)) or ks in LIST_VALUES
+        if re.fullmatch(r"approved_\w+_accounts", ks) and isinstance(v, str):
             v = [x.strip() for x in re.split(r"[,;\r\n]+", v.strip("[] ")) if x.strip()]
-        elif (k in ("world_writable_owners",) + OPTIONAL_VALUES or k == "documented_required_features") and isinstance(v, str):
+        elif ks in LIST_VALUES and isinstance(v, str):
             v = [x for x in re.split(r"[\s,;]+", v.strip("[] ")) if x]
-        if k == "min_release" and isinstance(v, str) and re.search(r"[\s,;]", v.strip("[] ")):
+        elif not is_list_key and isinstance(v, list) and len(v) == 1 and _is_number(v[0]):
+            v = str(v[0]).strip()
+        elif not is_list_key and isinstance(v, str):
+            m = re.match(r"^\[\s*(\d+(?:\.\d+)?)\s*\]$", v.strip())
+            if m:
+                v = m.group(1)
+        if ks == "min_release" and isinstance(v, str) and re.search(r"[\s,;]", v.strip("[] ")):
             v = [x.strip("'\"") for x in re.split(r"[\s,;]+", v.strip("[] ")) if x]
-        if k == "min_release" and isinstance(v, (int, float)):
+        if ks == "min_release" and isinstance(v, (int, float)):
             v = str(v)
-        out[str(k)] = v if isinstance(v, list) else ("" if v is None else str(v))
+        out[ks] = [str(x) for x in v] if isinstance(v, list) else ("" if v is None else str(v))
     return out
 
 
@@ -238,7 +285,13 @@ def stig_answer_draft(text, values=None):
         if c not in cmds:
             cmds.append(c)
     low = text.lower()
-    if not cmds or re.search(r"\bask the (system administrator|sa|isso|issm)\b|\bhave the (sa|isso)\b", low):
+    if not cmds:
+        return None
+    vp = (_temporary_accounts(cmds, text, values) or _patch_age(cmds, text, values) or
+          _audit_storage(cmds, text, values) or _chrony_servers(cmds, text, values))
+    if vp:
+        return vp
+    if re.search(r"\bask the (system administrator|sa|isso|issm)\b|\bhave the (sa|isso)\b", low):
         return None                      # a person's answer decides it (ACT may draft it, or by hand)
     g = _grub_superusers(cmds, text, values) or _mount_option(cmds, text) or _sshd_setting(cmds, text)
     if g:
@@ -248,33 +301,40 @@ def stig_answer_draft(text, values=None):
     return _services(cmds, text)
 
 
+def _build_min_release(text, values, require_major=False):
+    """Build the vendor-supported RHEL release pattern from answer_keys_values.min_release."""
+    major = (re.search(r"\bRHEL (\d+)\b", text) or re.search(r"release (\d+)\.\d+", text))
+    major = major.group(1) if major else ""
+    mins = values.get("min_release") or []
+    mins = [str(x).strip() for x in (mins if isinstance(mins, list) else [mins]) if re.match(r"^\d+\.\d+$", str(x).strip())]
+    mr = next((x for x in mins if x.split(".")[0] == major), "") if major else (mins[0] if len(mins) == 1 else "")
+    if not mr:
+        if require_major:
+            return None
+        ex = "'%s.0'" % major if major else "'9.4'"
+        return _need("min_release", "answer_keys_values: {min_release: %s}" % (
+            ("[" + ", ".join("'%s'" % x for x in mins + [ex.strip("'")]) + "]") if mins else ex),
+            ("the RHEL %s release the site supports, at least" % major) if major else "the release the site supports, at least")
+    code = "\n".join([
+        "# DISA: cat /etc/redhat-release - supported? The site's minimum for RHEL %s: %s (answer_keys_values.min_release)" % (major or mr.split(".")[0], mr),
+        "$r = Get-Content -LiteralPath '/etc/redhat-release' -TotalCount 1 -ErrorAction Stop",
+        "Write-Verbose ('read: ' + $r)",
+        "$m = [regex]::Match([string]$r, 'release (\\d+)\\.(\\d+)')",
+        "if (-not $m.Success) { return $false }",
+        "$have = [version]($m.Groups[1].Value + '.' + $m.Groups[2].Value)",
+        "return ($have.Major -eq %s -and $have -ge [version]%s)" % (mr.split(".")[0], _q(mr))])
+    return _done(code, [["Get-Content", CMD_WHAT["Get-Content"]], ["[regex], [version]", "compare text and numbers in memory"]],
+                 ("/etc/redhat-release is RHEL %s, %s or later, the site's supported minimum" % (mr.split(".")[0], mr),
+                  "/etc/redhat-release is not RHEL %s %s or later, the site's supported minimum" % (mr.split(".")[0], mr)),
+                 "cat /etc/redhat-release", {"min_release": mr})
+
+
 def _one(c, text, low, values):
     """The patterns of a check text with ONE command."""
     # the release: supported by the vendor - the site's own minimum for the STIG's RHEL (answer_keys_values.min_release: one,
     # or one per major release - '9.4' or ['8.10', '9.4', '10.0']); a host of another major release is not that STIG's
     if c == "cat /etc/redhat-release" and re.search(r"not (vendor )?supported|vendor[- ]supported", low):
-        major = (re.search(r"\bRHEL (\d+)\b", text) or re.search(r"release (\d+)\.\d+", text))
-        major = major.group(1) if major else ""
-        mins = values.get("min_release") or []
-        mins = [str(x).strip() for x in (mins if isinstance(mins, list) else [mins]) if re.match(r"^\d+\.\d+$", str(x).strip())]
-        mr = next((x for x in mins if x.split(".")[0] == major), "") if major else (mins[0] if len(mins) == 1 else "")
-        if not mr:
-            ex = "'%s.0'" % major if major else "'9.4'"
-            return _need("min_release", "answer_keys_values: {min_release: %s}" % (
-                ("[" + ", ".join("'%s'" % x for x in mins + [ex.strip("'")]) + "]") if mins else ex),
-                ("the RHEL %s release the site supports, at least" % major) if major else "the release the site supports, at least")
-        code = "\n".join([
-            "# DISA: cat /etc/redhat-release - supported? The site's minimum for RHEL %s: %s (answer_keys_values.min_release)" % (major, mr),
-            "$r = Get-Content -LiteralPath '/etc/redhat-release' -TotalCount 1 -ErrorAction Stop",
-            "Write-Verbose ('read: ' + $r)",
-            "$m = [regex]::Match([string]$r, 'release (\\d+)\\.(\\d+)')",
-            "if (-not $m.Success) { return $false }",
-            "$have = [version]($m.Groups[1].Value + '.' + $m.Groups[2].Value)",
-            "return ($have.Major -eq %s -and $have -ge [version]%s)" % (mr.split(".")[0], _q(mr))])
-        return _done(code, [["Get-Content", CMD_WHAT["Get-Content"]], ["[regex], [version]", "compare text and numbers in memory"]],
-                     ("/etc/redhat-release is RHEL %s, %s or later, the site's supported minimum" % (mr.split(".")[0], mr),
-                      "/etc/redhat-release is not RHEL %s %s or later, the site's supported minimum" % (mr.split(".")[0], mr)),
-                     "cat /etc/redhat-release", {"min_release": mr})
+        return _build_min_release(text, values)
     # the audit rules loaded: every line DISA lists is there (auditctl -l, read)
     m = re.match(r"^auditctl -l\s*\|\s*grep\s+(?:-\w+\s+)*['\"]?([^'\"]+?)['\"]?$", c)
     if m:
@@ -705,12 +765,293 @@ def _find(c, text, values):
                  ("find lists nothing", "find lists something, or could not look everywhere"), c)
 
 
+def _build_patch_age(c, values):
+    raw = str(values.get("max_patch_age_days") or "").strip()
+    if not re.match(r"^\d+$", raw) or int(raw) < 1:
+        return _need("max_patch_age_days", "answer_keys_values: {max_patch_age_days: 30}",
+                     "maximum age in days since the newest installed package or security update")
+    days = int(raw)
+    code = "\n".join([
+        "# DISA: %s - newest installed package within %d days (answer_keys_values.max_patch_age_days)?" % (c, days),
+        "$o = @(& /usr/bin/rpm -qa --qf '%{INSTALLTIME}\\n' 2>$null)",
+        "$rc = $LASTEXITCODE",
+        "if ($rc -ne 0 -or $o.Count -eq 0) { Write-Verbose ('read: rpm -qa failed (' + $rc + ')'); return $false }",
+        "$newest = [int64]0",
+        "foreach ($x in $o) {",
+        "    $s = ([string]$x).Trim()",
+        "    if ($s -match '^\\d+$' -and [int64]$s -gt $newest) { $newest = [int64]$s }",
+        "}",
+        "if ($newest -le 0) { Write-Verbose 'read: no package install time'; return $false }",
+        "$now = [int64](([string](Get-Date -AsUTC -UFormat '%s') -split '\\.')[0])",
+        "$ageDays = [int](($now - $newest) / 86400)",
+        "Write-Verbose ('read: newest package install epoch ' + $newest + ', age ' + $ageDays + ' days (max %d)')" % days,
+        "return (($now - $newest) -le ([int64]%d * 86400))" % days,
+    ])
+    return _done(code, [["/usr/bin/rpm", CMD_WHAT["/usr/bin/rpm"]], ["Get-Date", CMD_WHAT["Get-Date"]]],
+                 ("the newest installed package is within %d days (rpm -qa)" % days,
+                  "no package was installed within the last %d days, or rpm -qa failed" % days),
+                 c, {"max_patch_age_days": str(days)})
+
+
+def _patch_age(cmds, text, values):
+    """1.148.3: V-257778 (security patches/updates installed within max_patch_age_days) via read-only rpm -qa --qf '%{INSTALLTIME}\\n'."""
+    if len(cmds) != 1:
+        return None
+    c = cmds[0]
+    if not re.match(r"^(?:(?:dnf|yum)\s+(?:history(?:\s+list)?|check-update\s+--security)(?:\s*\|\s*(?:more|less|head\b.*))?|rpm\s+-qa\s+--last(?:\s*\|\s*(?:more|less|head\b.*))?)$", c):
+        return None
+    if not re.search(r"security patches|patching policy|updates.*up to date|package security updates", text, re.I):
+        return None
+    return _build_patch_age(c, values)
+
+
+def _build_audit_storage(cmd_str, values):
+    raw = str(values.get("min_audit_storage_gb") or "").strip()
+    if not re.match(r"^\d+(?:\.\d+)?$", raw) or float(raw) <= 0:
+        return _need("min_audit_storage_gb", "answer_keys_values: {min_audit_storage_gb: 10}",
+                     "minimum size in GB of the filesystem holding the audit log")
+    need_bytes = int(round(float(raw) * 1073741824))
+    code = "\n".join([
+        "# DISA: grep log_file /etc/audit/auditd.conf ; df - audit filesystem >= %s GB (answer_keys_values.min_audit_storage_gb)?" % raw,
+        "$l = @(Get-Content -LiteralPath '/etc/audit/auditd.conf' -ErrorAction Stop | Where-Object { $_ -match '^\\s*log_file\\s*=\\s*(\\S+)' })",
+        "if ($l.Count -ne 1) { Write-Verbose 'read: log_file missing or repeated in /etc/audit/auditd.conf'; return $false }",
+        "$m = [regex]::Match([string]$l[0], '^\\s*log_file\\s*=\\s*(\\S+)')",
+        "if (-not $m.Success) { Write-Verbose 'read: could not read log_file'; return $false }",
+        "$dir = [string](Split-Path -Path $m.Groups[1].Value -Parent)",
+        "if ([string]::IsNullOrWhiteSpace($dir)) { Write-Verbose 'read: empty log_file directory'; return $false }",
+        "$df = @(& /usr/bin/df -P -B1 2>$null)",
+        "$rc = $LASTEXITCODE",
+        "if ($rc -ne 0 -or $df.Count -lt 2) { Write-Verbose ('read: df -P -B1 failed (' + $rc + ')'); return $false }",
+        "$bestMp = ''; $bestBytes = [int64]-1",
+        "foreach ($row in ($df | Select-Object -Skip 1)) {",
+        "    $dm = [regex]::Match([string]$row, '^\\S+\\s+(\\d+)\\s+\\d+\\s+\\d+\\s+\\S+\\s+(/.*)$')",
+        "    if (-not $dm.Success) { continue }",
+        "    $mp = [string]$dm.Groups[2].Value",
+        "    $mpClean = ([string]$mp).TrimEnd('/')",
+        "    if ($mp -ceq '/' -or $dir -ceq $mpClean -or ([string]$dir).StartsWith(([string]$mpClean) + '/')) {",
+        "        if ($mp.Length -gt $bestMp.Length) { $bestMp = $mp; $bestBytes = [int64]$dm.Groups[1].Value }",
+        "    }",
+        "}",
+        "Write-Verbose ('read: log_file dir ' + $dir + ' on ' + $bestMp + ' = ' + $bestBytes + ' bytes (need >= %d)')" % need_bytes,
+        "return ($bestBytes -ge [int64]%d)" % need_bytes,
+    ])
+    return _done(code, [["Get-Content", CMD_WHAT["Get-Content"]], ["Split-Path", CMD_WHAT["Split-Path"]],
+                        ["/usr/bin/df", CMD_WHAT["/usr/bin/df"]], ["Where-Object", CMD_WHAT["Where-Object"]],
+                        ["Select-Object", CMD_WHAT["Select-Object"]]],
+                 ("the filesystem holding audit log_file is at least %s GB (df -P -B1)" % raw,
+                  "the filesystem holding audit log_file is smaller than %s GB, or auditd.conf/df could not be read" % raw),
+                 cmd_str, {"min_audit_storage_gb": raw})
+
+
+def _audit_storage(cmds, text, values):
+    """1.148.3: V-258155 (filesystem holding audit log_file from /etc/audit/auditd.conf has >= min_audit_storage_gb GB)."""
+    has_log = any(re.match(r"^grep\s+(?:-\w+\s+)*['\"]?log_file['\"]?\s+/etc/audit/auditd\.conf$", c) for c in cmds)
+    has_df = any(re.match(r"^df\s+", c) for c in cmds)
+    only_known = all(re.match(r"^(?:grep\s+.*auditd\.conf|df\s+|du\s+)", c) for c in cmds)
+    if not (has_log and has_df and only_known):
+        return None
+    if not re.search(r"audit record storage capacity|storage capacity|audit record partition", text, re.I):
+        return None
+    return _build_audit_storage(" ; ".join(cmds), values)
+
+
+def _build_temporary_accounts(cmd_str, values):
+    if not _value_is_set(values, "temporary_accounts"):
+        return _need("temporary_accounts", "answer_keys_values: {temporary_accounts: []}",
+                     "the site's temporary accounts ([] if the site has none)")
+    accts = values["temporary_accounts"]
+    if not isinstance(accts, list):
+        accts = [x for x in re.split(r"[\s,;]+", str(accts).strip("[] ")) if x]
+    accts = [str(x).strip() for x in accts if str(x).strip()]
+    if not accts:
+        code = "\n".join([
+            "# DISA: %s - temporary accounts expire within 72 hours (answer_keys_values.temporary_accounts: site has none)" % cmd_str,
+            "Write-Verbose 'read: site has none (answer_keys_values.temporary_accounts is empty)'",
+            "return ($true)",
+        ])
+        return _done(code, [["Write-Verbose", CMD_WHAT["Write-Verbose"]]],
+                     ("site has none (answer_keys_values.temporary_accounts is empty)",
+                      "temporary accounts check failed"),
+                     cmd_str, {"temporary_accounts": "[] (site has none)"})
+    if any(not re.match(r"^[A-Za-z_][A-Za-z0-9._-]*$", u) for u in accts):
+        return None
+    lines = [
+        "# DISA: %s - each listed temporary account expires within 72 hours (answer_keys_values.temporary_accounts)?" % cmd_str,
+        "$now = [int64](([string](Get-Date -AsUTC -UFormat '%s') -split '\\.')[0])",
+        "$limit = $now + [int64]259200",
+        "$bad = @(); $seen = @()",
+    ]
+    for u in accts:
+        qu = _q(u)
+        lines += [
+            "$o = @(& /usr/bin/chage -l %s 2>&1)" % qu,
+            "$rc = $LASTEXITCODE",
+            "if ($rc -ne 0) {",
+            "    if (($o -join ' ') -match 'does not exist') { $seen += (%s + ': not on host') }" % qu,
+            "    else { $bad += (%s + ': chage failed (' + $rc + ')') }" % qu,
+            "} else {",
+            "    $el = @($o | Where-Object { ([string]$_) -match '^Account expires\\s*:\\s*(.+)$' })",
+            "    if ($el.Count -ne 1) { $bad += (%s + ': no Account expires line') }" % qu,
+            "    else {",
+            "        $em = [regex]::Match([string]$el[0], '^Account expires\\s*:\\s*(.+)$')",
+            "        $ev = ([string]$em.Groups[1].Value).Trim()",
+            "        if ($ev -eq 'never' -or [string]::IsNullOrWhiteSpace($ev)) { $bad += (%s + ': never expires') }" % qu,
+            "        else {",
+            "            try {",
+            "                $exp = [int64](([string](Get-Date -Date $ev -AsUTC -UFormat '%s') -split '\\.')[0])",
+            "                $seen += (%s + ': ' + $ev)" % qu,
+            "                if ($exp -gt $limit) { $bad += (%s + ': expires ' + $ev + ' (> 72h)') }" % qu,
+            "            } catch { $bad += (%s + ': unreadable date ' + $ev) }" % qu,
+            "        }",
+            "    }",
+            "}",
+        ]
+    lines += [
+        "Write-Verbose ('read: ' + $(if ($bad.Count) { 'failed: ' + ($bad -join ' | ') } else { ($seen -join ' | ') }))",
+        "return ($bad.Count -eq 0)",
+    ]
+    return _done("\n".join(lines), [["/usr/bin/chage", CMD_WHAT["/usr/bin/chage"]], ["Get-Date", CMD_WHAT["Get-Date"]],
+                                    ["Where-Object", CMD_WHAT["Where-Object"]]],
+                 ("every listed temporary account (%s) expires within 72 hours (chage -l)" % ", ".join(accts),
+                  "a listed temporary account has no expiration date, expires after 72 hours, or chage -l failed"),
+                 cmd_str, {"temporary_accounts": ", ".join(accts)})
+
+
+def _temporary_accounts(cmds, text, values):
+    """1.148.3: V-258047 (temporary accounts expire within 72h via chage -l; empty list = pass with 'site has none')."""
+    if len(cmds) != 1 or not re.match(r"^chage\s+-l\s+\S+$", cmds[0]):
+        return None
+    if not (re.search(r"temporary accounts?", text, re.I) and re.search(r"72\s*hours?", text, re.I)):
+        return None
+    return _build_temporary_accounts(cmds[0], values)
+
+
+def _build_chrony_servers(cmds, text, values):
+    srvs = values.get("ntp_servers") or []
+    if not isinstance(srvs, list):
+        srvs = [x for x in re.split(r"[\s,;]+", str(srvs).strip("[] ")) if x]
+    srvs = [str(x).strip() for x in srvs if str(x).strip()]
+    if not srvs:
+        return _need("ntp_servers", "answer_keys_values: {ntp_servers: [ntp1.corp.example.mil, ntp2.corp.example.mil]}",
+                     "the site's authoritative NTP servers for chrony")
+    if any(not re.match(r"^[A-Za-z0-9._:-]+$", s) for s in srvs):
+        return None
+    pm = re.search(r'"?maxpoll"?\s+(?:option\s+)?is\s+set\s+to\s+a\s+number\s+greater\s+than\s+(\d+)', text, re.I)
+    has_poll_cmd = any("maxpoll" in c.lower() for c in cmds)
+    maxpoll = int(pm.group(1)) if pm else (16 if has_poll_cmd else 0)
+    want_l = ", ".join(_q(s.lower()) for s in srvs)
+    cmd_str = " ; ".join(cmds) if cmds else "grep -i server /etc/chrony.conf"
+    lines = [
+        "# DISA: %s - chrony server lines are the site's NTP servers (answer_keys_values.ntp_servers)%s?" % (
+            cmd_str, (" with maxpoll <= %d" % maxpoll) if maxpoll else ""),
+        "$want = @(%s)" % want_l,
+        "$lines = @(Get-Content -LiteralPath '/etc/chrony.conf' -ErrorAction Stop)",
+        "if (Test-Path -Path '/etc/chrony.d/*.conf') { $lines += @(Get-Content -Path '/etc/chrony.d/*.conf' -ErrorAction Stop) }",
+        "$srvLines = @($lines | Where-Object { ([string]$_) -match '^\\s*(?:server|pool)\\s+(\\S+)' })",
+        "$servers = @()" + ("; $badPoll = @()" if maxpoll else ""),
+        "foreach ($ln in $srvLines) {",
+        "    $m = [regex]::Match([string]$ln, '^\\s*(?:server|pool)\\s+(\\S+)')",
+        "    if ($m.Success) { $servers += ([string]$m.Groups[1].Value).ToLower() }",
+    ]
+    if maxpoll:
+        lines += [
+            "    $pm = [regex]::Match([string]$ln, '\\bmaxpoll\\s+(\\d+)\\b')",
+            "    if (-not $pm.Success -or [int]$pm.Groups[1].Value -lt 1 -or [int]$pm.Groups[1].Value -gt %d) { $badPoll += ([string]$ln).Trim() }" % maxpoll,
+        ]
+    lines += [
+        "}",
+        "$bad = @($servers | Where-Object { $want -notcontains $_ })",
+        "Write-Verbose ('read: servers ' + $(if ($servers.Count) { $servers -join ', ' } else { 'none' }) + $(if ($bad.Count) { ' - not approved: ' + ($bad -join ', ') } else { '' })"
+        + (" + $(if ($badPoll.Count) { ' - bad maxpoll: ' + ($badPoll -join ' | ') } else { '' })" if maxpoll else "") + ")",
+        "return ($servers.Count -ge 1 -and $bad.Count -eq 0%s)" % (" -and $badPoll.Count -eq 0" if maxpoll else ""),
+    ]
+    reads = [["Get-Content", CMD_WHAT["Get-Content"]], ["Test-Path", CMD_WHAT["Test-Path"]],
+             ["Where-Object", CMD_WHAT["Where-Object"]], ["[regex]", "compare text in memory"]]
+    poll_txt = (" with maxpoll <= %d" % maxpoll) if maxpoll else ""
+    return _done("\n".join(lines), reads,
+                 ("chrony is configured only with the site's NTP servers (%s)%s" % (", ".join(srvs), poll_txt),
+                  "chrony has no server configured, uses an unapproved server%s, or /etc/chrony.conf could not be read" % (
+                      ", or maxpoll exceeds %d" % maxpoll if maxpoll else "")),
+                 cmd_str, {"ntp_servers": ", ".join(srvs)})
+
+
+def _chrony_servers(cmds, text, values):
+    """1.148.3: chrony authoritative NTP servers (configured server lines in /etc/chrony.conf are the site's ntp_servers,
+    plus maxpoll <= N when DISA's check text also checks maxpoll)."""
+    if not cmds or len(cmds) > 2:
+        return None
+    has_srv = any(re.match(r"^grep\s+(?:-\w+\s+)*['\"]?[^'\"]*server[^'\"]*['\"]?\s+/etc/chrony\.conf(?:\s+/etc/chrony\.d/\S+)?$", c, re.I) for c in cmds)
+    only_chrony = all(re.match(r"^grep\s+(?:-\w+\s+)*['\"]?[^'\"]*(?:server|maxpoll)[^'\"]*['\"]?\s+/etc/chrony\.conf(?:\s+/etc/chrony\.d/\S+)?$", c, re.I) for c in cmds)
+    if not (has_srv and only_chrony):
+        return None
+    if not re.search(r"authoritative.*time source|ntp server|chrony\.conf", text, re.I):
+        return None
+    return _build_chrony_servers(cmds, text, values)
+
+
+# 1.148.3 addendum (12/01): known Linux STIG rules backed by a fixed value pattern so ACT failing, refusing,
+# or answering NEEDS-VALUE/empty can never turn a rule with a pattern + value into "Not drafted".
+VALUE_RULE_KEYS = {
+    "V-257778": "max_patch_age_days", "V-230222": "max_patch_age_days",
+    "V-258155": "min_audit_storage_gb", "V-230392": "min_audit_storage_gb",
+    "V-258047": "temporary_accounts", "V-230322": "temporary_accounts",
+    "V-257941": "ntp_servers", "V-230484": "ntp_servers",
+}
+
+
+def _pattern_for_value(name, values, text=""):
+    """1.148.3 addendum: build a fixed pattern directly for a site value name when that value is set and a pattern exists.
+    Returns {kind: 'pattern', ...} or None (never returns 'needs')."""
+    vals = stig_answer_values(values)
+    if not name or not _value_is_set(vals, name):
+        return None
+    d = None
+    if name == "max_patch_age_days":
+        d = _build_patch_age("dnf history list", vals)
+    elif name == "min_audit_storage_gb":
+        d = _build_audit_storage("grep log_file /etc/audit/auditd.conf ; df -h /var/log/audit/", vals)
+    elif name == "temporary_accounts":
+        d = _build_temporary_accounts("chage -l <account>", vals)
+    elif name == "ntp_servers":
+        d = _build_chrony_servers(["grep -i server /etc/chrony.conf"], str(text or ""), vals)
+    elif name == "min_release":
+        d = _build_min_release(str(text or ""), vals, require_major=True)
+    return d if (d and d.get("kind") == "pattern") else None
+
+
+def _act_value_fallback(p, vals, act_entry, windows=False):
+    """1.148.3 addendum: step 3 fallback when ACT failed/refused/answered NEEDS-VALUE/empty and a value pattern exists."""
+    if windows:
+        return None
+    act_entry = act_entry or {}
+    text = str((p or {}).get("check_text") or "")
+    candidates = []
+    need = act_entry.get("needs") or []
+    if need and need[0]:
+        candidates.append(need[0])
+    if act_entry.get("retried_need"):
+        candidates.append(act_entry["retried_need"])
+    v_key = VALUE_RULE_KEYS.get((p or {}).get("v") or "")
+    if v_key:
+        candidates.append(v_key)
+    seen = set()
+    for name in candidates:
+        if name in seen:
+            continue
+        seen.add(name)
+        pat = _pattern_for_value(name, vals, text)
+        if pat:
+            return pat
+    return None
+
+
 # ---- ACT, for a rule no pattern fits ------------------------------------------------------------------------------------
-def _act_task_windows(rule, values):
+def _act_task_windows(rule, values, retry_need=None):
     """1.105.0: what ACT is asked for a Windows Server rule's ValidationCode - the same promises, the Windows read-only commands."""
     allowed = ", ".join(sorted(_win().ALLOWED))
-    vals = "; ".join("%s = %s" % (k, v) for k, v in sorted(_prompt_values(values).items())) or "none given"
-    return "\n".join([
+    pv = _prompt_values(values)
+    vals = "; ".join("%s = %s" % (k, v) for k, v in sorted(pv.items())) or "none given"
+    lines = [
         "Write an Evaluate-STIG answer file ValidationCode (Windows PowerShell 5.1 or PowerShell 7 on Windows Server, run as SYSTEM) for the STIG rule %s (%s): %s"
         % (rule.get("v"), rule.get("sv"), redact(str(rule.get("title") or ""), backstop=False)),
         "It must return $true when the server is as DISA's check text below wants (Not a Finding), else $false - one value, nothing else on the output.",
@@ -721,21 +1062,30 @@ def _act_task_windows(rule, values):
         "The registry through Get-ItemProperty -LiteralPath 'HKLM:\\...' -Name NAME -ErrorAction Stop (a value that does not exist is an error: false).",
         "The site's values (answer_keys_values): %s." % vals,
         "If the check needs a site decision (an approved list, a site minimum ...), use ONLY a value given above, never one of your own;",
+        "an empty list ('[] (the site has none)') IS a set site value meaning the site has none - never answer NEEDS-VALUE for any name listed above;",
         "with none given for it, answer only: NEEDS-VALUE <a short snake_case name> - <what it is> (no code).",
         "Put the code alone in one ```powershell block. Below it, one line: what it checks; then a line VALUES USED: the names (or none).",
         "",
         "DISA's check text:",
-        redact(str(rule.get("check_text") or ""), backstop=False) or "(none)"])
+        redact(str(rule.get("check_text") or ""), backstop=False) or "(none)"]
+    if retry_need:
+        nm = retry_need[0] if isinstance(retry_need, list) else str(retry_need)
+        if nm in pv:
+            lines.insert(1, "IMPORTANT: You previously answered NEEDS-VALUE %s, but answer_keys_values.%s IS ALREADY SET to: %s. "
+                            "Do NOT answer NEEDS-VALUE for %s; use that exact value and write the ```powershell ValidationCode now "
+                            "(and list %s in VALUES USED:)." % (nm, nm, pv[nm], nm, nm))
+    return "\n".join(lines)
 
 
-def stig_answer_act_task(rule, values=None):
+def stig_answer_act_task(rule, values=None, retry_need=None):
     """What ACT is asked (diagnose: it may look on the host, it changes nothing) for a rule's ValidationCode."""
     if (rule or {}).get("win"):
-        return _act_task_windows(rule, values)
+        return _act_task_windows(rule, values, retry_need)
     allowed = ", ".join(sorted(k for k in CMD_WHAT if not k.startswith("/"))) + "; by their full path only: " + \
         ", ".join(sorted(k for k in CMD_WHAT if k.startswith("/")))
-    vals = "; ".join("%s = %s" % (k, v) for k, v in sorted(_prompt_values(values).items())) or "none given"
-    return "\n".join([
+    pv = _prompt_values(values)
+    vals = "; ".join("%s = %s" % (k, v) for k, v in sorted(pv.items())) or "none given"
+    lines = [
         "Write an Evaluate-STIG answer file ValidationCode (PowerShell 7 on Linux, run as root) for the STIG rule %s (%s): %s"
         % (rule.get("v"), rule.get("sv"), redact(str(rule.get("title") or ""), backstop=False)),
         "It must return $true when the host is as DISA's check text below wants (Not a Finding), else $false - one value, nothing else on the output.",
@@ -744,18 +1094,43 @@ def stig_answer_act_task(rule, values=None):
         "no exit or throw, no assignment or ++ but to a plain variable ($x). Allowed commands: %s." % allowed,
         "A string method (Trim, ToLower, Split ...) only on a value that is a string for certain: a literal, \"$x\", [string]$x,",
         "$Matches[1] or $Matches['name'] after -match (never assign $Matches), or another string method's answer.",
-        "Program arguments: fixed quoted words, each separated by a space, nothing else: rpm -q PACKAGE (or -q --qf '%{VERSION}' PACKAGE);",
-        "sysctl -n KEY; stat -c 'FORMAT' PATH; systemctl is-enabled|is-active UNIT or show -p PROPERTY UNIT; auditctl -l; getenforce; sestatus;",
+        "Program arguments: fixed quoted words, each separated by a space, nothing else: rpm -q PACKAGE (or -q --qf '%{VERSION}' PACKAGE, -qa --last, -qa --qf '%{INSTALLTIME}\\n');",
+        "sysctl -n KEY; stat -c 'FORMAT' PATH; systemctl is-enabled|is-active UNIT or show -p PROPERTY UNIT; auditctl -l; getenforce; sestatus; df -P -B1; chage -l USER;",
         "grep with -i -r -h -E -q -s -n -l -c -v -w -x each alone, then 'PATTERN' (or -e 'PATTERN'), then /paths; find /path then only -xdev -type",
         "-perm -uid -gid -user -group -nouser -nogroup -name -iname -path -ipath -maxdepth -mindepth -fstype -prune -o -a -not '!' '(' ')' -print -printf.",
         "The site's values (answer_keys_values): %s." % vals,
         "If the check needs a site decision (an approved list, a site minimum ...), use ONLY a value given above, never one of your own;",
+        "an empty list ('[] (the site has none)') IS a set site value meaning the site has none - never answer NEEDS-VALUE for any name listed above;",
         "with none given for it, answer only: NEEDS-VALUE <a short snake_case name> - <what it is> (no code).",
         "Put the code alone in one ```powershell block. Below it, one line: what it checks; then a line VALUES USED: the names (or none).",
         "",
         "DISA's check text:",
         # 1.77.0i (Codex P1, as the cross-check's): the rule's text from STIG Manager, its secrets masked before ACT
-        redact(str(rule.get("check_text") or ""), backstop=False) or "(none)"])
+        redact(str(rule.get("check_text") or ""), backstop=False) or "(none)"]
+    if retry_need:
+        nm = retry_need[0] if isinstance(retry_need, list) else str(retry_need)
+        if nm in pv:
+            lines.insert(1, "IMPORTANT: You previously answered NEEDS-VALUE %s, but answer_keys_values.%s IS ALREADY SET to: %s. "
+                            "Do NOT answer NEEDS-VALUE for %s; use that exact value and write the ```powershell ValidationCode now "
+                            "(and list %s in VALUES USED:)." % (nm, nm, pv[nm], nm, nm))
+    return "\n".join(lines)
+
+
+def stig_answer_act_retry_list(for_act, act, values=None):
+    """1.148.3: rules where ACT answered NEEDS-VALUE for a name that IS already set in answer_keys_values ->
+    the subset to retry once with that value named explicitly (skipping values that already have a fixed pattern fallback)."""
+    vals = stig_answer_values(values)
+    act = act or {}
+    out = []
+    for r in for_act or []:
+        ak = r.get("ak") or r.get("v")
+        a = act.get(ak) or {}
+        need = a.get("needs") or []
+        if not a.get("code") and need and _value_is_set(vals, need[0]):
+            if not r.get("win") and _pattern_for_value(need[0], vals, r.get("check_text") or ""):
+                continue
+            out.append(dict(r, retry_need=need[0]))
+    return out
 
 
 def stig_answer_act_needs(summary):
@@ -769,7 +1144,7 @@ def stig_answer_act_uses(summary, values=None):
     vals = stig_answer_values(values)
     m = re.search(r"VALUES USED:\s*(.+)", str(summary or ""))
     names = [x for x in re.split(r"[\s,;]+", m.group(1)) if x] if m else []
-    return dict((n, ", ".join(vals[n]) if isinstance(vals[n], list) else vals[n]) for n in names if n in vals)
+    return dict((n, "[] (site has none)" if vals[n] == [] else (", ".join(vals[n]) if isinstance(vals[n], list) else vals[n])) for n in names if n in vals)
 
 
 def stig_answer_act_code(summary):
@@ -879,9 +1254,21 @@ def stig_answer_drafts(picks, values=None, act_on=True, act=None, windows=False)
             out[p["v"]] = {"why": "Not drafted - no fixed pattern fits and ACT is off (answer_keys_act false): write this one by hand."}
         else:
             a = act.get(p["v"]) or {}
-            code = str(a.get("code") or "")
+            code = str(a.get("code") or "").strip()
             need = a.get("needs")
-            if need:
+            vals = stig_answer_values(values)
+            set_need = (need[0] if (need and _value_is_set(vals, need[0]))
+                        else (a.get("retried_need") if (not code and a.get("retried_need") and _value_is_set(vals, a.get("retried_need"))) else ""))
+            act_failed = bool(need or not code or (windows and re.search(r"\b(secedit\.exe|Remove-Item)\b", code, re.I)))
+            fb = _act_value_fallback(p, vals, a, windows) if act_failed else None
+            if fb:
+                out[p["v"]] = {"by": "pattern", "code": fb["code"], "uses": fb["uses"], "true": ("NotAFinding", fb["true"]),
+                               "false": ("Open", fb["false"])}
+            elif set_need:
+                shown = "<redacted>" if _SECRET_KEY.search(str(set_need)) else redact(_fmt_value(vals[set_need]), backstop=False)
+                out[p["v"]] = {"why": "Not drafted - answer_keys_values.%s is set (%s) but ACT did not use it: write this one by hand." % (
+                    set_need, shown)}
+            elif need:
                 out[p["v"]] = {"why": "Not drafted - needs answer_keys_values.%s (%s): ACT never makes one up. Add to the "
                                       "template's Variables: answer_keys_values: {%s: <the site's value>}" % (need[0], need[1] or "a site value", need[0])}
             elif code and windows and re.search(r"\b(secedit\.exe|Remove-Item)\b", code, re.I):
@@ -954,8 +1341,23 @@ def stig_answer_rows(picks, drafts, host=None, key="DEFAULT", names=None, words=
     return rows
 
 
+def _unused_values(rows, values):
+    """1.148.3: answer_keys_values keys that were set but not used by any rule."""
+    vals = stig_answer_values(values)
+    if not vals:
+        return []
+    used = set(str(k) for r in rows or [] for k in (r.get("uses") or {}))
+    return sorted(k for k in vals if k not in used)
+
+
+def _unused_section(unused):
+    return {"title": "Unused answer_keys_values (%d)" % len(unused), "status": "info", "columns": ["Key", "Note"],
+            "kinds": ["wrap", "wrap"], "wrap": True,
+            "rows": [["answer_keys_values.%s" % k, "set but not used by any rule"] for k in unused]}
+
+
 # ---- the report ---------------------------------------------------------------------------------------------------------
-def stig_answer_report(rows, host, key, ev=None, act_on=True, bench="", rev="", names_from=None, trial_on=None, evidence="web"):
+def stig_answer_report(rows, host, key, ev=None, act_on=True, bench="", rev="", names_from=None, trial_on=None, evidence="web", values=None):
     """rows: [{v, sv, title, cat, sm, es, expected, by (pattern/ACT/''), block, uses, gate {ok, why, used}, trial {ok, valid,
     read, error, seconds}, check_text, why}] -> {report (the email), web, xlsx, lines}. evidence (answer_keys_evidence,
     1.77.0h): web - what the trial read on the web and in the workbook, at most 20 lines and 2000 characters; none - only
@@ -1086,11 +1488,14 @@ def stig_answer_report(rows, host, key, ev=None, act_on=True, bench="", rev="", 
              "rows": [["%s (%s)" % (r["v"], r["sv"]), "pattern" if r.get("by") == "pattern" else "ACT - read it before you use it",
                        "not tried" if r.get("untried") else "True" if (r.get("trial") or {}).get("valid") else "False", r["block"]] for r in ready]},
             {"name": "Not drafted", "columns": nd["columns"], "rows": nd_mail["rows"]}]   # 1.77.0h: it goes with the email
+    unused = _unused_values(rows, values)
+    extra_one = [_unused_section(unused)] if unused else []
     lines = [title] + ["%s %s%s: %s" % (r["v"], "ACT draft" if r.get("by") == "ACT" else "ready", " (not tried)" if r.get("untried") else "",
                                         r.get("title") or "") for r in ready] + \
-        ["%s NOT DRAFTED: %s" % (r["v"], r.get("why") or "") for r in nod]
-    return {"report": dict(base, sections=[ready_mail, nd_mail, how]), "web": dict(base, sections=[ready_web, nd, how]), "xlsx": xlsx,
-            "lines": lines}
+        ["%s NOT DRAFTED: %s" % (r["v"], r.get("why") or "") for r in nod] + \
+        ["UNUSED answer_keys_values.%s: set but not used by any rule" % k for k in unused]
+    return {"report": dict(base, sections=[ready_mail, nd_mail] + extra_one + [how]),
+            "web": dict(base, sections=[ready_web, nd] + extra_one + [how]), "xlsx": xlsx, "lines": lines}
 
 
 # ---- 1.76.0: many hosts, grouped by STIG; the automatic pick ----------------------------------------------------------
@@ -1548,7 +1953,7 @@ def _win_parts(rw, nd, hw, d, g):
 
 
 def stig_answer_report_multi(groups, key, act_on=True, failed=None, none=None, left_out=None, auto=None, answered=None, trial_on=None, evidence="web",
-                             site_files=None):
+                             site_files=None, values=None):
     """1.76.0: the report of many hosts, grouped by STIG. groups: [{label, bench, rev, hosts, rep, rows, ev, names_from,
     select}] (rows: stig_answer_rows of the group) -> {report (the email), web, xlsx, lines, files}. 1.79.4: files - one
     whole answer file per STIG (stig_answer_xml_files; site_files: stig_answer_file_stigs of the site's answer files)."""
@@ -1654,6 +2059,10 @@ def stig_answer_report_multi(groups, key, act_on=True, failed=None, none=None, l
                       "kinds": ["wrap", "num"], "wrap": True, "rows": [[k, n] for k, n in sorted(left_out.items())],
                       "text": "CAT I first, then by rule. To get the rest: answer_keys_cat (one CAT at a time), answer_keys_pick "
                               "(open or not_reviewed), a smaller Limit, or a higher answer_keys_max_rules."})
+    unused = _unused_values([r for g in groups or [] for r in (g.get("rows") or [])], values)
+    if unused:
+        extra.append(_unused_section(unused))
+        lines += ["UNUSED answer_keys_values.%s: set but not used by any rule" % k for k in unused]
     hosts_all = sum(len(g.get("hosts") or []) for g in groups or [])
     title = "STIG answer keys: %d ready to copy, %d not drafted - %d STIG%s, %d host%s" % (
         n_ready, n_nod + len(none), len(groups or []), "" if len(groups or []) == 1 else "s", hosts_all, "" if hosts_all == 1 else "s")
@@ -1885,6 +2294,7 @@ class FilterModule(object):
                 "stig_answer_drafts": stig_answer_drafts, "stig_answer_rows": stig_answer_rows,
                 "stig_answer_for_act": stig_answer_for_act, "stig_answer_codes": stig_answer_codes,
                 "stig_answer_values": stig_answer_values, "stig_answer_act_needs": stig_answer_act_needs,
+                "stig_answer_act_retry_list": stig_answer_act_retry_list,
                 "stig_answer_act_uses": stig_answer_act_uses, "stig_answer_auto": stig_answer_auto,
                 "stig_answer_merge": stig_answer_merge, "stig_answer_report_multi": stig_answer_report_multi,
                 "stig_answer_copy_all": stig_answer_copy_all, "stig_label": stig_label,

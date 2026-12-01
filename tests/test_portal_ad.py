@@ -1641,5 +1641,215 @@ class FableP2_11012(unittest.TestCase):
             self.assertTrue(r[0] <= 255 and all(n <= 191 for n in r[1:]), r)
 
 
+class CodexGate1482Tests(unittest.TestCase):
+    """1.148.2 Codex gate regression tests for AD replication freshness, coverage, and corridor drill-down."""
+
+    def _shape_two_sites(self, dc2_repl_read=False, dc2_read=True, links=None):
+        import datetime
+        import ad_replication as ar
+        at = datetime.datetime(2026, 11, 22, 12, 0)
+        dcs = [
+            {"dc_id": "npde02ad01", "dc": "npde02ad01", "site": "DE02", "read": True, "repl_read": True, "now": "ok", "worst": ""},
+            {"dc_id": "npit03ad01", "dc": "npit03ad01", "site": "IT03", "read": True, "repl_read": True, "now": "ok", "worst": ""},
+            {"dc_id": "npit03ad02", "dc": "npit03ad02", "site": "IT03", "read": dc2_read, "repl_read": dc2_repl_read, "now": "unknown" if not dc2_read else "ok", "worst": "" if dc2_read else "not polled"},
+        ]
+        ls = "2026-11-22 11:55:00"
+        if links is None:
+            links = [{"src_id": "npde02ad01", "dst_id": "npit03ad01", "frm": "npde02ad01", "to": "npit03ad01",
+                      "nc": "Domain", "nc_dn": "DC=ad,DC=example,DC=mil", "now": "ok", "last_success": ls, "last_failure": "", "failures": 0, "error": ""}]
+        return ar.shape(dcs, links, at, {}, datetime.timezone.utc,
+                        site_map_coords={"de02": [50.1, 8.6], "it03": [41.9, 12.5]}, site_order=["de02", "it03"])
+
+    def test_p2_server_grid_never_renders_raw_ok_on_incomplete_destination(self):
+        """ad_replication.py:385 — server-rendered grid uses model status, never raw OK when destination read is incomplete."""
+        import datetime
+        import ad_replication as ar
+        at = datetime.datetime(2026, 11, 22, 12, 0)
+        dcs = [
+            {"dc_id": "npde02ad01", "dc": "npde02ad01", "site": "DE02", "read": True, "repl_read": True, "now": "ok", "worst": ""},
+            {"dc_id": "npit03ad01", "dc": "npit03ad01", "site": "IT03", "read": True, "repl_read": False, "now": "ok", "worst": ""},
+        ]
+        links = [{"src_id": "npde02ad01", "dst_id": "npit03ad01", "frm": "npde02ad01", "to": "npit03ad01",
+                  "nc": "Domain", "nc_dn": "DC=ad,DC=example,DC=mil", "now": "ok", "last_success": "2026-11-22 11:55:00",
+                  "last_failure": "", "failures": 0, "error": ""}]
+        shaped = ar.shape(dcs, links, at, {}, datetime.timezone.utc)
+        self.assertEqual(shaped["ordered"][0]["st"], "ok")  # raw link verdict was ok
+        self.assertEqual(shaped["site_model"]["pairs"][0]["status"], "unknown")
+        self.assertEqual(shaped["site_model"]["site_pairs"]["de02>it03"]["status"], "unknown")
+        grid_html = ar.grid(shaped["matrix"], False, site_model=shaped["site_model"])
+        self.assertNotIn("s-ok", grid_html)
+        self.assertIn("s-unknown", grid_html)
+        self.assertIn(">?<", grid_html)
+        full_html = ar.matrix_html(shaped, False)
+        self.assertNotIn("s-ok", full_html)
+
+    def test_p2_one_healthy_and_one_unread_destination_never_green_site_pair(self):
+        """ad_replication.py:242 — one healthy DC + one unread DC with no rows yields unknown site-pair, never ok; failing pair still wins."""
+        import ad_replication as ar
+        shaped = self._shape_two_sites(dc2_repl_read=False, dc2_read=True)
+        self.assertEqual(shaped["site_model"]["pairs"][0]["status"], "ok")
+        self.assertEqual(shaped["site_model"]["site_pairs"]["de02>it03"]["status"], "unknown")
+        self.assertEqual(shaped["site_model"]["corridors"][0]["status"], "unknown")
+        self.assertNotIn("s-ok", ar.grid(shaped["matrix"], False, site_model=shaped["site_model"]))
+
+        # When the healthy DC instead has an observed failing link while the sibling DC is unread, failing (crit) wins.
+        fail_links = [{"src_id": "npde02ad01", "dst_id": "npit03ad01", "frm": "npde02ad01", "to": "npit03ad01",
+                       "nc": "Domain", "nc_dn": "DC=ad,DC=example,DC=mil", "now": "critical", "last_success": "", "last_failure": "2026-11-22 11:55:00",
+                       "failures": 4, "error": "8524"}]
+        shaped_fail = self._shape_two_sites(dc2_repl_read=False, dc2_read=False, links=fail_links)
+        self.assertEqual(shaped_fail["site_model"]["site_pairs"]["de02>it03"]["status"], "crit")
+        self.assertEqual(shaped_fail["site_model"]["corridors"][0]["status"], "crit")
+
+    @unittest.skipUnless(_browser(), "no google-chrome or chromium")
+    def test_p1_failed_dc_list_fresh_run_is_never_green_or_within_limits(self):
+        """ad-page.js:264 — fresh run with 0 DCs (DC list not read) stays grey/stale and never says 'within limits'."""
+        answer = {
+            "db": {"on": True, "age": 0, "stale": "", "refreshing": False, "missing": False,
+                   "model": {"run": {"run_id": 1, "as_of": "2026-11-22 12:00 UTC", "age_min": 0, "old": False,
+                                     "status": "unknown", "domain": "ad.example.mil", "dcs": 0, "dcs_read": 0,
+                                     "repl_dcs": 0, "repl_read": 0, "coverage": "DC list not read - coverage unknown",
+                                     "why": ""},
+                             "dcs": [], "links": [], "hist": [], "times": ["12:00"],
+                             "site_model": {"sites": [], "site_pairs": {}, "corridors": [], "pairs": []}}},
+            "sw": {"on": False, "why": "off"}, "old_after": 90, "poll": 60,
+        }
+        js = """
+          const ban = document.querySelector('.adp-banner');
+          r.banCls = ban ? ban.className : '';
+          r.banText = ban ? ban.textContent : '';
+          r.okKpis = document.querySelectorAll('.adp-kpi.ok').length;
+          r.opsOk = document.querySelectorAll('.ops-fresh.ok').length;
+        """
+        r = Browser1012.page(self, [answer], js)
+        self.assertNotIn(" ok", " " + r["banCls"] + " ")
+        self.assertIn("stale", r["banCls"])
+        self.assertNotIn("within limits", r["banText"].lower())
+        self.assertIn("DC list not read", r["banText"])
+        self.assertEqual(r["okKpis"], 0)
+        self.assertEqual(r["opsOk"], 0)
+
+    @unittest.skipUnless(_browser(), "no google-chrome or chromium")
+    def test_p2_initial_matrix_turns_stale_when_api_polling_fails_from_load(self):
+        """ad-page.js:940 — if /portal/api/ad fails from page load onward, initial server-rendered matrix never stays green."""
+        import datetime
+        import http.server
+        import ad_replication as ar
+        now_dt = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+        now_iso = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+        ls = (now_dt - datetime.timedelta(minutes=5)).strftime("%Y-%m-%d %H:%M:%S")
+        dcs = [
+            {"dc_id": "npde02ad01", "dc": "npde02ad01", "site": "DE02", "read": True, "repl_read": True, "now": "ok", "worst": ""},
+            {"dc_id": "npit03ad01", "dc": "npit03ad01", "site": "IT03", "read": True, "repl_read": True, "now": "ok", "worst": ""},
+        ]
+        links = [{"src_id": "npde02ad01", "dst_id": "npit03ad01", "frm": "npde02ad01", "to": "npit03ad01",
+                  "nc": "Domain", "nc_dn": "DC=ad,DC=example,DC=mil", "now": "ok", "last_success": ls,
+                  "last_failure": "", "failures": 0, "error": ""}]
+        shaped = ar.shape(dcs, links, now_dt, {}, datetime.timezone.utc)
+        initial = ('<section class="sec" id="ad-replication"><h2>Replication matrix'
+                   '<span class="adp-fresh" data-at="%s" data-old-after="90">AD job, 0 min ago</span></h2>%s</section>'
+                   % (now_iso, ar.matrix_html(shaped, False)))
+        self.assertIn("s-ok", initial)
+
+        work = tempfile.mkdtemp(prefix="sa-ad-initstale-")
+        self.addCleanup(lambda: shutil.rmtree(work, True))
+        static = os.path.join(work, "static")
+        os.mkdir(static)
+        copy_ad_static(static)
+        cfg = Site(self).cfg(PORTAL_AD="1")
+        html_page = sp.ad_page(cfg, "user", {}, initial=initial)
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+            def do_GET(self):
+                if self.path == "/portal/ad":
+                    body = html_page.replace("</body>", """<script>
+                      setTimeout(function(){
+                        var r = {
+                          okStates: document.querySelectorAll('#ad-replication .adp-state.s-ok').length,
+                          unkStates: document.querySelectorAll('#ad-replication .adp-state.s-unknown').length,
+                          fresh: (document.querySelector('#ad-replication .adp-fresh') || {}).textContent || '',
+                          off: (document.getElementById('ad-off') || {}).textContent || ''
+                        };
+                        var p = document.createElement('pre'); p.id = 'probe'; p.textContent = JSON.stringify(r); document.body.append(p);
+                      }, 400);
+                    </script></body>""").encode()
+                    self.send_response(200); self.send_header("Content-Type", "text/html; charset=utf-8"); self.end_headers(); self.wfile.write(body)
+                elif self.path.startswith("/portal/api/ad"):
+                    self.send_response(503); self.end_headers()
+                elif self.path.startswith("/portal/static/"):
+                    fn = self.path.split("?", 1)[0].split("/")[-1]
+                    p = os.path.join(static, fn)
+                    if os.path.isfile(p):
+                        ct = "text/css" if fn.endswith(".css") else "application/javascript"
+                        with open(p, "rb") as fh:
+                            data = fh.read()
+                        self.send_response(200); self.send_header("Content-Type", ct); self.end_headers(); self.wfile.write(data)
+                    else:
+                        self.send_response(404); self.end_headers()
+                else:
+                    self.send_response(404); self.end_headers()
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        t = threading.Thread(target=srv.serve_forever, daemon=True); t.start()
+        self.addCleanup(lambda: (srv.shutdown(), srv.server_close()))
+        out = subprocess.check_output(
+            [_browser(), "--headless=new", "--no-sandbox", "--disable-gpu", "--virtual-time-budget=2000", "--dump-dom",
+             "http://127.0.0.1:%d/portal/ad" % srv.server_address[1]],
+            stderr=subprocess.DEVNULL, text=True, timeout=30)
+        m = re.search(r'<pre id="probe">(.*?)</pre>', out, re.S)
+        self.assertIsNotNone(m, out[-400:])
+        r = json.loads(m.group(1).replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", '"'))
+        self.assertEqual(r["okStates"], 0, r)
+        self.assertGreater(r["unkStates"], 0, r)
+        self.assertTrue(r["fresh"].startswith("? AD job,"), r)
+        self.assertIn("did not answer", r["off"])
+
+    @unittest.skipUnless(_browser(), "no google-chrome or chromium")
+    def test_p2_clicking_red_bidirectional_corridor_opens_failing_reverse_direction(self):
+        """ad-page.js:389 — clicking a red bidirectional corridor opens the failing reverse direction, not the healthy forward direction."""
+        import datetime
+        import ad_replication as ar
+        at = datetime.datetime(2026, 11, 22, 12, 0)
+        dcs = [
+            {"dc_id": "npde02ad01", "dc": "npde02ad01", "site": "DE02", "read": True, "repl_read": True, "now": "ok", "worst": ""},
+            {"dc_id": "npit03ad01", "dc": "npit03ad01", "site": "IT03", "read": True, "repl_read": True, "now": "critical", "worst": "replication failed"},
+        ]
+        # Forward de02 -> it03 is healthy (ok); reverse it03 -> de02 is failing (crit).
+        links = [
+            {"src_id": "npde02ad01", "dst_id": "npit03ad01", "frm": "npde02ad01", "to": "npit03ad01",
+             "nc": "Domain", "nc_dn": "DC=ad,DC=example,DC=mil", "now": "ok", "last_success": "2026-11-22 11:55:00", "last_failure": "", "failures": 0, "error": ""},
+            {"src_id": "npit03ad01", "dst_id": "npde02ad01", "frm": "npit03ad01", "to": "npde02ad01",
+             "nc": "Domain", "nc_dn": "DC=ad,DC=example,DC=mil", "now": "critical", "last_success": "", "last_failure": "2026-11-22 11:55:00", "failures": 4, "error": "8524"},
+        ]
+        shaped = ar.shape(dcs, links, at, {}, datetime.timezone.utc,
+                          site_map_coords={"de02": [50.1, 8.6], "it03": [41.9, 12.5]}, site_order=["de02", "it03"])
+        answer = {
+            "db": {"on": True, "age": 0, "stale": "", "refreshing": False, "missing": False,
+                   "model": {"run": {"run_id": 1, "as_of": "2026-11-22 12:00 UTC", "age_min": 0, "old": False,
+                                     "status": "critical", "domain": "ad.example.mil", "dcs": 2, "dcs_read": 2,
+                                     "repl_dcs": 2, "repl_read": 2, "coverage": "", "why": ""},
+                             "dcs": [dict(d, trend=["ok"], since_shown="12:00", runs_since=1, longer=False, problem_texts=[]) for d in dcs],
+                             "links": links, "hist": [], "times": ["12:00"],
+                             "site_model": shaped["site_model"], "map": shaped["map"]}},
+            "sw": {"on": False, "why": "off"}, "old_after": 90, "poll": 60,
+        }
+        js = """
+          // First select the healthy forward cell DE02 -> IT03
+          const okCell = document.querySelector('.adp-mx-tbl button.adp-mcell.ok');
+          if (okCell) okCell.click();
+          r.beforeRoute = (document.querySelector('.adp-insp .adp-route-big') || {}).textContent || '';
+          // Now click the red corridor on the map
+          const cor = document.querySelector('.adp-map-svg path.adp-rlink.st-crit');
+          if (cor) cor.dispatchEvent(new MouseEvent('click', {bubbles: true}));
+          r.afterRoute = (document.querySelector('.adp-insp .adp-route-big') || {}).textContent || '';
+          r.afterHero = (document.querySelector('.adp-insp .adp-route-hero') || {}).className || '';
+        """
+        r = Browser1012.page(self, [answer], js)
+        self.assertEqual(r["beforeRoute"], "DE02 → IT03", r)
+        self.assertEqual(r["afterRoute"], "IT03 → DE02", r)
+        self.assertIn("crit", r["afterHero"], r)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

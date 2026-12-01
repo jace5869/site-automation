@@ -475,6 +475,37 @@ class Builder(unittest.TestCase):
                 self.assertEqual([(c.args[0], c.args[1]) for c in deletes], [("DELETE", "workflow_job_templates/77/")])
                 self.assertNotIn("AAP - backup and bundle", w.out)
 
+    def test_retired_schedule_deleted_when_present(self):
+        """Setup deletes retired schedule 'Weekly AAP backup' on 'AAP - backup' by exact name and reports it."""
+        for check_mode in (True, False):
+            w, api = self.wf(check=check_mode)
+            w.p.update({"organization": "Org", "project": "Proj", "templates": [], "planned": [], "uses": {},
+                        "labels": [], "only": [], "workflows": [], "retired_workflows": [],
+                        "retired_schedules": [{"template": "AAP - backup", "name": "Weekly AAP backup"}],
+                        "known": {}})
+            w.out = {}
+            api.call.side_effect = lambda m, path, b=None: (
+                (200, {"results": [{"id": 1, "name": "Org"}]}) if path.startswith("organizations/")
+                else (200, {"results": [{"id": 2, "name": "Proj", "organization": 1}]}) if path.startswith("projects/")
+                else (200, {"results": [{"id": 42, "name": "AAP - backup", "organization": 1}]}) if "AAP%20-%20backup" in path
+                else (200, {"results": [
+                    {"id": 91, "name": "Weekly AAP backup"},
+                    {"id": 92, "name": "Site custom schedule"},
+                ]}) if path.startswith("job_templates/42/schedules/")
+                else (204, {}) if m == "DELETE"
+                else (200, {"results": []})
+            )
+            w.run()
+            self.assertEqual([(r["kind"], r["name"], r["action"]) for r in w.results],
+                             [("schedule", "Weekly AAP backup", "delete")])
+            deletes = [c for c in api.call.call_args_list if c.args[0] == "DELETE"]
+            if check_mode:
+                self.assertEqual(deletes, [])
+                self.assertIn("would delete id 91", w.results[0]["why"])
+            else:
+                self.assertEqual([(c.args[0], c.args[1]) for c in deletes], [("DELETE", "schedules/91/")])
+                self.assertIn("deleted retired schedule", w.results[0]["why"])
+
 
 class Review(unittest.TestCase):
     """Neon's review of 1.107.0: the catalog's side."""

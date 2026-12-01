@@ -1,7 +1,7 @@
 # ==================================================================================================
 # Variables for the job template "AAP - backup"
 #   playbook:    playbooks/aap_backup.yml
-#   credentials: Machine (with sudo); Red Hat Ansible Automation Platform (optional: weekly schedule and job check)
+#   credentials: Machine (with sudo); Red Hat Ansible Automation Platform (optional: pre-backup active-job check)
 #
 # HOW TO USE: copy this file into the template's Variables box (YAML selected).
 #   - A setting starting with "# " is switched off. To use it, delete the "# " in front of its
@@ -132,32 +132,10 @@
 ## quarantine).
 # aap_backup_retention_quarantine_days: 14
 
-## ---- Weekly schedule in AAP (1.142.0, off by default) ---------------------------------------
-## Create or update an optional weekly backup schedule on the AAP - backup job template (off by
-## default; needs AAP credential when true).
-# aap_backup_schedule_enabled: false
-
-## Name of the weekly schedule created on aap_backup_schedule_template when
-## aap_backup_schedule_enabled is true.
-# aap_backup_schedule_name: "Weekly AAP backup"
-
-## Weekly run time in 24-hour format: "weekly <Mon..Sun> HH:MM" (defaults to Sunday 02:00 Berlin
-## time).
-# aap_backup_schedule_when: "weekly Sun 02:00"
-
-## IANA time zone for the optional weekly backup schedule (Berlin time by default).
-# aap_backup_schedule_timezone: "Europe/Berlin"
-
-## Name of the AAP job template to attach the optional weekly backup schedule to.
-# aap_backup_schedule_template: "AAP - backup"
-
-## AAP organization holding aap_backup_schedule_template.
-# aap_backup_schedule_organization: "Default"
-
 ## CA certificate bundle path for AAP API calls (empty = system trust store).
 # aap_backup_ca_path: ""
 
-## Seconds per AAP API request for pre-backup job lookup and optional schedule reconciliation.
+## Seconds per AAP API request for pre-backup active job lookup.
 # aap_backup_api_timeout: 30
 
 # ---- site_exclude --------------------------------------------------------------------------------

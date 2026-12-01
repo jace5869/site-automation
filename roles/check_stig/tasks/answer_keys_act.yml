@@ -47,3 +47,47 @@
       {%- endfor -%}
       {{ out | to_json | from_json }}
   when: _ak_for_act | default([]) | length > 0
+
+# 1.148.3: if ACT answered NEEDS-VALUE for a name that IS already set in answer_keys_values, retry once with that value
+# named explicitly; if still no code, stig_answer_drafts reports that the value is set but ACT did not use it.
+- name: Answer keys | rules where ACT asked for a value that is already set
+  ansible.builtin.set_fact:
+    _ak_act_retry: "{{ _ak_for_act | default([]) | stig_answer_act_retry_list(_ak_act | default({}), answer_keys_values) }}"
+  when: _ak_for_act | default([]) | length > 0 and not (_ea_off | default(false) | bool)
+
+- name: Answer keys | retry once with the set value named explicitly (evidence mode - ACT runs no command)
+  ansible.builtin.include_role:
+    name: site_act
+    tasks_from: evidence_many.yml
+  vars:
+    _em_questions: >-
+      {%- set out = [] -%}
+      {%- for r in _ak_act_retry | default([]) -%}
+      {%-   set _ = out.append({'key': 'rt' ~ loop.index0, 'items': [{'id': r.v}],
+                               'evidence': 'DISA check text of ' ~ r.v ~ ' (' ~ r.sv ~ '):' ~ _nl ~ (r.check_text | default('')),
+                               'task': r | stig_answer_act_task(answer_keys_values, r.retry_need)}) -%}
+      {%- endfor -%}
+      {{ out }}
+    _ea_names: ["{{ inventory_hostname }}"]
+    _em_tiers: "{{ answer_keys_act_tiers | default(true) }}"
+    _em_tier_form: code
+    _nl: "\n"
+  when: _ak_act_retry | default([]) | length > 0
+
+- name: Answer keys | merge retry drafts
+  ansible.builtin.set_fact:
+    _ak_act: >-
+      {%- set out = {} -%}
+      {%- for r in _ak_act_retry | default([]) -%}
+      {%-   set a = (_em_answers | default({})).get('rt' ~ loop.index0) or {'ran': false, 'raw': '', 'reason': ''} -%}
+      {%-   set raw = a.raw | default('') | string -%}
+      {%-   set needs = raw | stig_answer_act_needs -%}
+      {%-   set code = '' if needs else raw | stig_answer_act_code -%}
+      {%-   set _ = out.update({r.ak | default(r.v): {'code': code, 'needs': needs, 'retried_need': r.retry_need,
+                                                    'uses': raw | stig_answer_act_uses(answer_keys_values),
+                                                    'why': ('did not answer: ' ~ (a.reason | default('') | truncate(200)))
+                                                           if not a.ran | bool
+                                                           else 'gave no ```powershell block'}}) -%}
+      {%- endfor -%}
+      {{ (_ak_act | default({}) | combine(out)) | to_json | from_json }}
+  when: _ak_act_retry | default([]) | length > 0

@@ -392,11 +392,13 @@ console.log(root.textContent);
         self.assertIn('stale DSA, metadata cleanup', text)
         self.assertIn('not polled', text)
         self.assertIn('Site unknown', text)
-        self.assertIn('dc01 Down', text)
+        # 1.148.2 replaced the legacy 8-tile bar ("SolarWinds: down or warning", "DCs with a problem")
+        # with the 4-KPI executive layout + DC table; verify the NodeID-joined Down status and DC condition.
+        self.assertRegex(text, r'dc01[\s\S]*\?\s*·\s*Down\s+last known\s*·\s*15 min ago')
         self.assertNotIn('every DC up', text)
         self.assertIn('last known', text)
         self.assertIn('15 min ago', text)
-        self.assertRegex(text, r'DCs with a problem 1 dc01 critical')
+        self.assertRegex(text, r'dc01\s+DC critical AD health condition')
         self.assertRegex(text, r'unknown DSA\s+→\s+dc01')
         a, b, c = dc(), dc('DC03'), dc('DC05')
         c['repl']['not_granted'] = [NC]
@@ -437,7 +439,9 @@ class FableBrowser(unittest.TestCase):
             r = self.page([a], self.READ, look=look)
             row = next(d for d in r['dcs'] if d[0] == 'dc02')
             self.assertEqual(row[1:3], ['r-unknown', 'not polled'])
-            self.assertEqual(r['tv'][r['tiles'].index('DCs with a problem')], '1')  # DC01's missing health probes
+            # 1.148.2 replaced "DCs with a problem" tile with 4 KPIs ("Active AD conditions"):
+            # DC01's missing health probes is 1 crit; unpolled DC02 is 1 unread (grey, not a problem).
+            self.assertEqual(r['tnotes'][r['tiles'].index('Active AD conditions')], '1 crit · 0 warn · 1 unread')
 
     def test_2_coverage_reasons_and_failed_discovery(self):
         a, b, c = dc(), dc('DC03'), dc('DC05')

@@ -832,6 +832,21 @@ def _ad_matrix(ad_run, o, ad_fresh, now, site_map_coords=None):
         })
     pairs.sort(key=_pair_sort_key)
 
+    site_incomplete = {
+        sc: any((not d["read"] or not d["repl_read"]) for d in (site_dcs.get(sc) or ()))
+        for sc in ordered_sites
+    }
+
+    def _eval_ad_statuses(statuses, incomplete=False):
+        to_mem = {"crit": "down", "warn": "warn", "ok": "up"}
+        ev = wall_model.evaluate_members(
+            [{"name": str(i), "status": to_mem.get(st, "stale")} for i, st in enumerate(statuses or ())],
+            now,
+            board_stale=stale_feed,
+            incomplete=stale_feed or incomplete,
+        )
+        return {"down": "crit", "warn": "warn", "up": "ok"}.get(ev["status"], "stale" if stale_feed else "unknown")
+
     # Aggregate directional site_pairs and unordered inter-site corridors
     site_pair_groups = collections.defaultdict(list)
     for p in pairs:
@@ -843,7 +858,7 @@ def _ad_matrix(ad_run, o, ad_fresh, now, site_map_coords=None):
         plist.sort(key=_pair_sort_key)
         key = "%s>%s" % (ss, ds)
         lags = [p["lag_min"] for p in plist if p["lag_min"] is not None]
-        agg_st = plist[0]["status"]
+        agg_st = _eval_ad_statuses([p["status"] for p in plist], incomplete=site_incomplete.get(ds, False))
         site_pairs[key] = {
             "key": key,
             "src_site": ss,
@@ -907,10 +922,12 @@ def _ad_matrix(ad_run, o, ad_fresh, now, site_map_coords=None):
     for (a, b), plist in sorted(corridor_groups.items(), key=lambda kv: (site_rank.get(kv[0][0], 9999), site_rank.get(kv[0][1], 9999))):
         plist.sort(key=_pair_sort_key)
         lags = [p["lag_min"] for p in plist if p["lag_min"] is not None]
+        dir_sts = [site_pairs[k]["status"] for k in ("%s>%s" % (a, b), "%s>%s" % (b, a)) if k in site_pairs]
+        cor_st = _eval_ad_statuses(dir_sts or [p["status"] for p in plist], incomplete=bool(site_incomplete.get(a) or site_incomplete.get(b)))
         corridors.append({
             "a": a,
             "b": b,
-            "status": plist[0]["status"],
+            "status": cor_st,
             "max_lag_min": max(lags) if lags else None,
             "failures": max((int(p["failures"] or 0) for p in plist), default=0),
             "pair_count": len(plist),

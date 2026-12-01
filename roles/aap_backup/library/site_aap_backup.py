@@ -343,7 +343,7 @@ STOP_DEFAULTS = {
     "SA-AAPBK-13": "Matching offline bundle installer missing or mismatched - stage the exact-build AAP 2.7 bundle installer and retry",
     "SA-AAPBK-14": "Custom EE image export failed - verify local podman images or adjust aap_backup_ee_images",
     "SA-AAPBK-15": "Air-gap bundle verification or archive failed - do not transfer; inspect quarantine log and retry",
-    "SA-AAPBK-16": "Weekly backup schedule failed - fix schedule settings or AAP API credential and retry",
+    "SA-AAPBK-16": "Host-side backup timer failed - run from the AAP host shell as aap_backup_user with linger enabled and valid timer settings",
     "SA-AAPBK-17": "Self-hosted AAP backup refused - run the printed CLI directly on the AAP host as aap_backup_user",
 }
 

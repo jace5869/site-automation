@@ -230,7 +230,8 @@ class Values(unittest.TestCase):
         self.assertEqual(a.stig_answer_values("min_release: '9.4'\nworld_writable_owners: root, sys, bin, appuser"), want)
         self.assertEqual(a.stig_answer_values('{"min_release": "9.4", "world_writable_owners": ["root", "sys", "bin", "appuser"]}'), want)
         self.assertEqual(a.stig_answer_values(""), {})
-        self.assertEqual(sorted(a.VALUES), ["min_release", "world_writable_owners"])
+        self.assertEqual(sorted(a.VALUES), ["max_patch_age_days", "min_audit_storage_gb", "min_release",
+                                            "ntp_servers", "temporary_accounts", "world_writable_owners"])
         self.assertEqual(a.stig_answer_values("grub_superusers_not_allowed: grubadmin, bootadmin"),       # 1.79.10, optional
                          {"grub_superusers_not_allowed": ["grubadmin", "bootadmin"]})
 

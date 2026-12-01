@@ -392,7 +392,7 @@ class Workflows(Sync):
             self.label(oid, w["name"], bool(w.get("portal")))
 
     def retire(self):
-        """Delete retired workflow job templates by exact name in the organization if present."""
+        """Delete retired workflow job templates and retired schedules by exact name in the organization if present."""
         for rname in self.p.get("retired_workflows") or []:
             if not self.wanted(rname):
                 continue
@@ -405,6 +405,24 @@ class Workflows(Sync):
                     self.write("DELETE", "workflow_job_templates/%d/" % oid)
                     self.out.pop(rname, None)
                     self.note("workflow", rname, "delete", why="deleted retired workflow (id %d)" % oid)
+        for entry in self.p.get("retired_schedules") or []:
+            tname = (entry or {}).get("template") or ""
+            sname = (entry or {}).get("name") or ""
+            if not tname or not sname:
+                continue
+            if not (self.wanted(tname) or self.wanted(sname)):
+                continue
+            tpls = [r for r in self.by_name("job_templates", tname) if r.get("organization") == self.org_id]
+            for tpl in tpls:
+                tid = int(tpl["id"])
+                scheds = [s for s in self.all("job_templates/%d/schedules/" % tid) if s.get("name") == sname]
+                for row in scheds:
+                    sid = int(row["id"])
+                    if self.check:
+                        self.note("schedule", sname, "delete", why="retired schedule on %r (would delete id %d)" % (tname, sid))
+                    else:
+                        self.write("DELETE", "schedules/%d/" % sid)
+                        self.note("schedule", sname, "delete", why="deleted retired schedule on %r (id %d)" % (tname, sid))
 
     def run(self):
         orgs = self.by_name("organizations", self.p["organization"])
@@ -445,6 +463,7 @@ def main():
         argument_spec=dict(workflows=dict(type="list", elements="dict", required=True), templates=dict(type="list", elements="dict", default=[]),
                            organization=dict(type="str", required=True), planned=dict(type="list", elements="str", default=[]),
                            retired_workflows=dict(type="list", elements="str", default=["AAP - backup and bundle"]),
+                           retired_schedules=dict(type="list", elements="dict", default=[{"template": "AAP - backup", "name": "Weekly AAP backup"}]),
                            fixing=dict(type="raw", default={}), survey_adds=dict(type="dict", default={}),
                            renamed_workflows=dict(type="dict", default={}),
                            uses=dict(type="dict", default={}), renamed=dict(type="list", elements="str", default=[]),

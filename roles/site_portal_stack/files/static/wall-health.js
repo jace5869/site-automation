@@ -246,25 +246,37 @@
     if (dx < -0.5) dx += 1;
     return [AD_MAP_W / 2 + dx * proj.sc, AD_MAP_H / 2 + (wy - proj.cy) * proj.sc];
   }
-  function defaultAdCell(ad) {
+  function adCellCmp(sp, a, b, adStale) {
+    var rank = {crit: 3, warn: 2, unknown: 1, stale: 1, ok: 0};
+    var pa = sp[a], pb = sp[b];
+    var ea = effAdSt(pa && pa.status, adStale), eb = effAdSt(pb && pb.status, adStale);
+    return ((rank[eb] || 0) - (rank[ea] || 0))
+      || ((rank[pb && pb.status] || 0) - (rank[pa && pa.status] || 0))
+      || ((Number(pb && pb.failures) || 0) - (Number(pa && pa.failures) || 0))
+      || ((pb && pb.max_lag_min != null ? pb.max_lag_min : -1) - (pa && pa.max_lag_min != null ? pa.max_lag_min : -1));
+  }
+  function defaultAdCell(ad, adStale) {
     var sp = (ad && ad.site_pairs) || {};
     var keys = Object.keys(sp);
     if (!keys.length) return null;
-    var rank = {crit: 3, warn: 2, unknown: 1, stale: 1, ok: 0};
-    keys.sort(function (a, b) {
-      var pa = sp[a], pb = sp[b];
-      return ((rank[pb.status] || 0) - (rank[pa.status] || 0)) || ((pb.max_lag_min || -1) - (pa.max_lag_min || -1));
-    });
+    keys.sort(function (a, b) { return adCellCmp(sp, a, b, adStale); });
     return keys[0];
   }
-  function pickSiteCell(ad, siteCode) {
+  function pickSiteCell(ad, siteCode, adStale) {
     var sp = (ad && ad.site_pairs) || {};
-    var keys = Object.keys(sp);
-    return keys.filter(function (k) {
-      return (k.indexOf(siteCode + ">") === 0 || k.indexOf(">" + siteCode) > 0) && sp[k].status !== "ok";
-    })[0] || keys.filter(function (k) {
+    var keys = Object.keys(sp).filter(function (k) {
       return k.indexOf(siteCode + ">") === 0 || k.indexOf(">" + siteCode) > 0;
-    })[0] || null;
+    });
+    if (!keys.length) return null;
+    keys.sort(function (a, b) { return adCellCmp(sp, a, b, adStale); });
+    return keys[0];
+  }
+  function pickAdCorridorCell(ad, ca, cb, adStale) {
+    var sp = (ad && ad.site_pairs) || {};
+    var cands = [ca + ">" + cb, cb + ">" + ca].filter(function (k) { return !!sp[k]; });
+    if (!cands.length) return null;
+    cands.sort(function (a, b) { return adCellCmp(sp, a, b, adStale); });
+    return cands[0];
   }
 
   function buildAdMapCard(doc, ad, adStale) {
@@ -374,8 +386,8 @@
       var hitEl = sv("path", {class: "ad-rlink-hit", d: dStr});
       var onPickCor = (function (ca, cb) {
         return function () {
-          var sp = ad.site_pairs || {};
-          ST.adSelCell = sp[ca + ">" + cb] ? (ca + ">" + cb) : (sp[cb + ">" + ca] ? (cb + ">" + ca) : ST.adSelCell);
+          var chosen = pickAdCorridorCell(ad, ca, cb, adStale);
+          if (chosen) ST.adSelCell = chosen;
           draw();
         };
       })(c.a, c.b);
@@ -492,15 +504,23 @@
     var dcs = ad.dcs || [];
     var pairs = ad.pairs || [];
     var okCnt = pairs.filter(function (p) { return effAdSt(p.status, adStale) === "ok"; }).length;
+    var hasPartialObserved = !ad.read && pairs.length > 0;
     card.appendChild(h("div", "wh-ch", [
       h("h2", "", ["AD replication — grouped by site"]),
-      h("span", "cnt", [ad.read ? (sites.length + " sites · " + dcs.length + " DCs · " + okCnt + "/" + pairs.length + " pairs OK") : "Not read"]),
+      h("span", "cnt", [
+        ad.read ? (sites.length + " sites · " + dcs.length + " DCs · " + okCnt + "/" + pairs.length + " pairs OK")
+          : hasPartialObserved ? ("Partial read · " + sites.length + " sites · " + dcs.length + " DCs · " + pairs.length + " observed pair" + (pairs.length === 1 ? "" : "s"))
+          : "Not read"
+      ]),
       doc.links && doc.links.ad ? h("a", "wh-btn r", ["Full AD page"], {href: doc.links.ad}) : null
     ]));
-    if (!ad.read || !dcs.length) {
+    if ((!ad.read && !pairs.length) || (!dcs.length && !pairs.length)) {
       var adFeed = (doc.feeds || []).filter(function (f) { return f.id === "adjob"; })[0];
       card.appendChild(h("div", "wh-empty", ["AD replication not read: " + ((adFeed && adFeed.why) || "attach Report database credential and run AD health job.")]));
       return card;
+    }
+    if (hasPartialObserved) {
+      card.appendChild(h("div", "wh-empty", ["Replication read was partial on all DCs — observed pairs are shown below; unread cells stay grey and are never green."]));
     }
 
     // 1. Failing / Late / Unknown pairs pinned first
@@ -754,6 +774,12 @@
     var kv = h("dl", "wh-kv");
     function addKV(label, val) { kv.appendChild(h("dt", "", [label])); kv.appendChild(h("dd", "", [String(val)])); }
     var teamsText = "";
+    var evDrw = ST.data ? evalHealthDoc(doc) : null;
+    var adFeedDrw = ((doc && doc.feeds) || []).filter(function (f) { return f.id === "adjob"; })[0] || null;
+    var adFeedFreshDrw = (adFeedDrw && evDrw) ? (evDrw.feedFreshById[adFeedDrw.id] || adFeedDrw.fresh || "not_read") : "not_read";
+    var pairStaleDrw = !!ST.failMsg || !ST.data || !adFeedDrw || adFeedFreshDrw !== "ok";
+    var shareSev = String(it.status || it.sev || "stale");
+    var shareStatusLabel = sevWord(shareSev);
 
     function nodeDowntimeOf(item, nowTs) {
       var sh = typeof window !== "undefined" ? window.SAWallShare : null;
@@ -789,7 +815,13 @@
         " | Value: " + (it.val_text || it.val) + " | Open: " + (condDt || fmtDur(it.start, doc.now)) +
         "\nCheck: " + (it.check || "Ops wall") + "\nWall: " + location.href;
     } else if (k === "pair") {
-      addKV("Status", sevWord(it.status));
+      var effPairSt = effAdSt(it.status, pairStaleDrw);
+      var pairStatusTxt = (pairStaleDrw && effPairSt !== "stale")
+        ? (sevWord(effPairSt) + " (last known — stale feed)")
+        : sevWord(effPairSt);
+      shareSev = effPairSt;
+      shareStatusLabel = pairStatusTxt;
+      addKV("Status", pairStatusTxt);
       addKV("Sites", (it.src_site || "—") + " → " + (it.dst_site || "—"));
       addKV("Max lag", it.lag_min !== null && it.lag_min !== undefined ? (it.lag_min + " min") : "not read");
       addKV("Failures", String(it.failures || 0));
@@ -799,17 +831,19 @@
         var tbl = h("table", "wh-drw-tbl", [
           h("thead", "", [h("tr", "", [h("th", "", ["Partition"]), h("th", "", ["State"]), h("th", "", ["Lag"]), h("th", "", ["Fails"])])]),
           h("tbody", "", it.partitions.map(function (p) {
-            return h("tr", "", [h("td", "", [p.nc]), h("td", "", [sevWord(p.status)]),
+            var ptSt = effAdSt(p.st || p.status, pairStaleDrw);
+            return h("tr", "", [h("td", "", [p.nc]), h("td", "", [sevWord(ptSt)]),
               h("td", "", [p.lag_min !== null ? (p.lag_min + "m") : "—"]), h("td", "", [String(p.failures || 0)])]);
           }))
         ]);
         drw.appendChild(tbl);
       }
       drw.appendChild(h("pre", "wh-cmd", ["repadmin /showrepl " + it.dst + " /verbose"]));
-      teamsText = "[AD REPL " + sevWord(it.status) + "] " + it.src + " -> " + it.dst + " | Lag: " +
+      teamsText = "[AD REPL " + pairStatusTxt + "] " + it.src + " -> " + it.dst + " | Lag: " +
         (it.lag_min !== null ? it.lag_min + "m" : "not read") + " | Failures: " + (it.failures || 0);
     } else if (k === "feed") {
-      addKV("State", it.fresh === "ok" ? "CURRENT" : it.fresh === "late" ? "LATE" : "NOT CURRENT / NOT READ");
+      var liveFeedFresh = (evDrw && evDrw.feedFreshById && it.id && evDrw.feedFreshById[it.id]) || it.fresh || "not_read";
+      addKV("State", liveFeedFresh === "ok" ? "CURRENT" : liveFeedFresh === "late" ? "LATE" : "NOT CURRENT / NOT READ");
       addKV("Last read", it.asof ? (fmtTime(it.asof) + " (" + fmtAge(it.age_s) + ")") : "never");
       addKV("Late / Stale", Math.round((it.late || 180) / 60) + "m / " + Math.round((it.stale || 600) / 60) + "m");
       addKV("Reason", it.why || "Reading normally");
@@ -862,8 +896,8 @@
             var cx = healthCopyCtx(doc);
             var srvs = k === "cond" ? [condToServer(it)] : [{
               host: it.name || it.dst || "Health check",
-              ip: it.ip || "", sev: k === "node" ? String(it.status || "unknown") : String(it.status || "warning"),
-              statusLabel: sevWord(it.status || it.sev || "warning"),
+              ip: it.ip || "", sev: k === "node" ? String(it.status || "unknown") : shareSev,
+              statusLabel: k === "pair" ? shareStatusLabel : sevWord(it.status || it.sev || "warning"),
               worst: teamsText.split("\n")[0], summary: teamsText, findings: [], totalFindings: 1, cappedCount: 0
             }];
             var fmt = pcDrw.formatAllShown(srvs, cx), pic = pcDrw.drawAllShownCard(srvs, cx);
@@ -1010,6 +1044,7 @@
         h("b", "", [ST.failMsg || "Reading live Network & AD health feeds…"])
       ]));
       ST.stage.appendChild(wrap);
+      if (ST.drawer) renderDrawer();
       return;
     }
     var doc = ST.data;
@@ -1124,7 +1159,7 @@
       var replSt = adStale ? "stale"
         : adPairs.some(function (p) { return p.status === "crit"; }) ? "crit"
         : adPairs.some(function (p) { return p.status === "warn"; }) ? "warn"
-        : (unkDcs || !adDcs.length || adPairs.some(function (p) { return p.status === "unknown" || p.status === "stale"; })) ? "stale"
+        : (!ad.read || unkDcs || !adDcs.length || adPairs.some(function (p) { return p.status === "unknown" || p.status === "stale"; })) ? "stale"
         : "ok";
       var dcSt = adStale ? "stale" : (!adDcs.length || readDcs < adDcs.length) ? "stale" : "ok";
       var lagSt = adStale ? "stale"
@@ -1427,6 +1462,7 @@
     grid.appendChild(right);
     wrap.appendChild(grid);
     ST.stage.appendChild(wrap);
+    if (ST.drawer) renderDrawer();
   }
 
   document.addEventListener("keydown", function (ev) {

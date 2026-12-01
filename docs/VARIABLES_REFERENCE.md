@@ -17,7 +17,7 @@ to it. Repeat the entries you want to keep.
 
 File: `roles/aap_backup/defaults/main.yml`
 
-> AAP BACKUP (1.142.0; playbooks/aap_backup.yml, aap_backup_targets.yml, aap_backup_bundle.yml): Phase 1 backup, mount target scan, air-gap carry-over bundle, simple retention and optional weekly Berlin schedule for a single-host containerized AAP 2.7 deployment. Runs as the non-root ansible user (with become where needed). AAP platform only: MariaDB belongs to ServiceNow, and Site portal deploys separately on the STIG Manager host. docs/AAP_BACKUP.md
+> AAP BACKUP (1.142.0; playbooks/aap_backup.yml, aap_backup_targets.yml, aap_backup_bundle.yml, aap_backup_timer.yml): Phase 1 backup, mount target scan, air-gap carry-over bundle, simple retention and optional host-side systemd --user timer for a single-host containerized AAP 2.7 deployment. Runs as the non-root ansible user (with become where needed). AAP platform only: MariaDB belongs to ServiceNow, and Site portal deploys separately on the STIG Manager host. docs/AAP_BACKUP.md
 
 | Setting | Default | What it does |
 |---|---|---|
@@ -49,14 +49,15 @@ File: `roles/aap_backup/defaults/main.yml`
 | `aap_backup_retention_keep` | `4` | Minimum number of newest verified backups always kept when retention is enabled (never deletes the newest verified copy). |
 | `aap_backup_retention_keep_days` | `0` | Optional maximum age in days for verified backups when retention is enabled (0 = count-based only; aap_backup_retention_keep still protects newest copies). |
 | `aap_backup_retention_quarantine_days` | `14` | Days to keep quarantined failed staging directories when retention is enabled (0 = never delete quarantine). |
-| `aap_backup_schedule_enabled` | `false` | ---- Weekly schedule in AAP (1.142.0, off by default) --------------------------------------- Create or update an optional weekly backup schedule on the AAP - backup job template (off by default; needs AAP credential when true). |
-| `aap_backup_schedule_name` | `"Weekly AAP backup"` | Name of the weekly schedule created on aap_backup_schedule_template when aap_backup_schedule_enabled is true. |
-| `aap_backup_schedule_when` | `"weekly Sun 02:00"` | Weekly run time in 24-hour format: "weekly <Mon..Sun> HH:MM" (defaults to Sunday 02:00 Berlin time). |
-| `aap_backup_schedule_timezone` | `"Europe/Berlin"` | IANA time zone for the optional weekly backup schedule (Berlin time by default). |
-| `aap_backup_schedule_template` | `"AAP - backup"` | Name of the AAP job template to attach the optional weekly backup schedule to. |
-| `aap_backup_schedule_organization` | `"Default"` | AAP organization holding aap_backup_schedule_template. |
+| `aap_backup_timer_enabled` | `false` | ---- Optional host-side backup timer (1.148.3, playbooks/aap_backup_timer.yml, off by default) ---- Install or remove a host-side systemd --user service + timer for aap_backup_user (off by default; shell-only on the AAP host as ansible, never inside an AAP job). |
+| `aap_backup_timer_on_calendar` | `"Sun *-*-* 02:00:00"` | systemd OnCalendar schedule for the optional host-side backup timer (default Sunday 02:00 Europe/Berlin). |
+| `aap_backup_timer_timezone` | `"Europe/Berlin"` | IANA time zone appended to aap_backup_timer_on_calendar when no time zone is already present (Europe/Berlin by default). |
+| `aap_backup_timer_bundle` | `false` | Also build and verify the air-gap bundle (playbooks/aap_backup_bundle.yml) after a verified backup succeeds. |
+| `aap_backup_timer_email_to` | `[]` | Optional recipient email address(es) for timer run result mail via the site mail relay settings (report_email_smtp_*). |
+| `aap_backup_timer_unit_name` | `"sa-aap-backup"` | systemd --user unit base name installed under ~/.config/systemd/user/ (creates <name>.service and <name>.timer). |
+| `aap_backup_loginctl_bin` | `"loginctl"` | Path or command name for loginctl on the AAP host used to verify loginctl enable-linger <aap_backup_user>. |
 | `aap_backup_ca_path` | (empty) | CA certificate bundle path for AAP API calls (empty = system trust store). |
-| `aap_backup_api_timeout` | `30` | Seconds per AAP API request for pre-backup job lookup and optional schedule reconciliation. |
+| `aap_backup_api_timeout` | `30` | Seconds per AAP API request for pre-backup active job lookup. |
 | `aap_backup_bundle_id` | (empty) | ---- Air-gap bundle (1.142.0, playbooks/aap_backup_bundle.yml) ------------------------------ Completed backup ID to package into an air-gap bundle (empty = latest verified backup from backups/latest.json). |
 | `aap_backup_installer_bundle` | (empty) | Path to the exact-same-build offline AAP 2.7 containerized setup bundle tarball (with bundle/ images) on the AAP host (empty = search search_dirs or pack offline aap_installer_dir). |
 | `aap_backup_installer_bundle_search_dirs` | `[]` | Directories searched for the original AAP setup bundle .tar.gz when aap_backup_installer_bundle is empty (empty = ansible user's home). |

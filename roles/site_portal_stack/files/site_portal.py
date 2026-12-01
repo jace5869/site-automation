@@ -7193,8 +7193,8 @@ class AdLive(ReportIndex):
         age = int((time.time() - at) // 60) if isinstance(at, (int, float)) else None     # Neon #5: no time: stale, never a TypeError
         stale = bool(error) or age is None or age > self.cfg.ad_old_minutes
         return ('<section class="sec" id="ad-replication"><h2>Replication matrix'
-                '<span class="adp-fresh" data-at="%s">%sAD job, %s</span></h2><p class="muted">%s</p>%s</section>' %
-                (esc(run.get("read_at") or ""), "? " if stale else "", ("%d min ago" % age) if age is not None else "time not known",
+                '<span class="adp-fresh" data-at="%s" data-old-after="%d">%sAD job, %s</span></h2><p class="muted">%s</p>%s</section>' %
+                (esc(run.get("read_at") or ""), int(self.cfg.ad_old_minutes), "? " if stale else "", ("%d min ago" % age) if age is not None else "time not known",
                  esc(error or run.get("why") or run.get("coverage") or ""),
                  ad_replication.matrix_html(m["replication"], stale)))
 

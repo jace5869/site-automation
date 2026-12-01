@@ -1438,5 +1438,219 @@ document.getElementById('res').textContent=JSON.stringify(bad.slice(0,40));},120
         out = self.dom("style=cockpit&freeze=1&kiosk=1")
         self.assertIn('class="kiosk"', out)
 
+class CodexGate1482WallAdTests(unittest.TestCase):
+    """1.148.2 Codex gate regression tests for wall-health.js and wall_health.py AD replication views."""
+
+    def test_p2_wall_health_site_pair_with_unread_sibling_is_never_green(self):
+        """wall_health._ad_matrix: one healthy destination DC + one unread destination DC with no rows yields unknown, never ok."""
+        import wall_health as wh
+        now = 1_800_000_000.0
+        o = wh.health_opts({"site_order": ["de02", "it03"]})
+        ad_run = {
+            "domain": "ad.example.mil",
+            "read_at": "2027-01-15T08:00:00Z",
+            "dcs": [
+                {"dc": "npde02ad01", "site": "DE02", "read": True, "repl_read": True, "status": "ok", "worst": ""},
+                {"dc": "npit03ad01", "site": "IT03", "read": True, "repl_read": True, "status": "ok", "worst": ""},
+                {"dc": "npit03ad02", "site": "IT03", "read": True, "repl_read": False, "status": "ok", "worst": ""},
+            ],
+            "links": [
+                {"frm": "npde02ad01", "to": "npit03ad01", "nc": "Domain", "last_success": "2027-01-15T07:55:00Z", "failures": 0, "error": ""},
+            ],
+        }
+        mx = wh._ad_matrix(ad_run, o, "ok", now, site_map_coords={"de02": [50.1, 8.6], "it03": [41.9, 12.5]})
+        self.assertEqual(mx["site_pairs"]["de02>it03"]["status"], "unknown")
+        self.assertEqual(mx["corridors"][0]["status"], "unknown")
+
+    @unittest.skipUnless(shutil.which("node"), "node not installed")
+    def test_p2_partial_read_shows_failing_pair_and_stale_drawer_and_corridor_click(self):
+        """Covers wall-health.js:500 (partial reads still show failing pairs), :644 (stale pair drawer never shows OK), and :389 (red corridor opens failing direction)."""
+        js = r"""
+const fs = require('fs'), vm = require('vm');
+class Elem {
+  constructor(tag) {
+    this.tagName = String(tag).toUpperCase();
+    this.children = []; this.attrs = {}; this.listeners = {};
+    this.style = {}; this.className = ''; this.id = ''; this.checked = false; this.value = '';
+    this.parentNode = null;
+    this.classList = {
+      _set: () => new Set(String(this.className || '').split(/\s+/).filter(Boolean)),
+      add: (...cs) => { const s = this.classList._set(); cs.forEach(c => s.add(c)); this.className = [...s].join(' '); },
+      remove: (...cs) => { const s = this.classList._set(); cs.forEach(c => s.delete(c)); this.className = [...s].join(' '); },
+      toggle: (c, on) => { const s = this.classList._set(); if (on === undefined ? !s.has(c) : on) s.add(c); else s.delete(c); this.className = [...s].join(' '); },
+      contains: c => this.classList._set().has(c),
+    };
+  }
+  get firstChild() { return this.children[0] || null; }
+  appendChild(c) { if (c && typeof c === 'object') c.parentNode = this; this.children.push(c); return c; }
+  removeChild(c) { const i = this.children.indexOf(c); if (i >= 0) this.children.splice(i, 1); return c; }
+  setAttribute(k, v) { this.attrs[k] = String(v); if (k === 'class') this.className = String(v); if (k === 'id') this.id = String(v); }
+  getAttribute(k) { if (k === 'class') return this.className; if (k === 'id') return this.id; return this.attrs[k] || null; }
+  addEventListener(ev, fn) { (this.listeners[ev] = this.listeners[ev] || []).push(fn); }
+  click() { (this.listeners.click || []).forEach(fn => fn({target: this, stopPropagation() {}, preventDefault() {}})); }
+  contains(node) {
+    if (node === this) return true;
+    return this.children.some(c => c && typeof c === 'object' && typeof c.contains === 'function' && c.contains(node));
+  }
+  get textContent() {
+    return this.children.map(c => typeof c === 'string' ? c : (c && c.textContent != null ? c.textContent : '')).join('');
+  }
+  set textContent(v) { this.children = [String(v)]; }
+  findAll(pred, out = []) {
+    if (pred(this)) out.push(this);
+    for (const c of this.children) if (c && typeof c === 'object' && c.findAll) c.findAll(pred, out);
+    return out;
+  }
+  querySelectorAll(sel) {
+    const parts = sel.trim().split(/\s+/);
+    const matchOne = (el, s) => {
+      if (s.startsWith('#')) return el.id === s.slice(1);
+      const cls = s.split('.').filter(Boolean);
+      const hasTag = !s.startsWith('.');
+      if (hasTag) { const tag = cls.shift().toUpperCase(); if (el.tagName !== tag) return false; }
+      return cls.every(c => el.classList.contains(c));
+    };
+    const all = this.findAll(el => matchOne(el, parts[parts.length - 1]));
+    if (parts.length === 1) return all;
+    return all.filter(el => {
+      let cur = el.parentNode;
+      for (let i = parts.length - 2; i >= 0; i--) {
+        while (cur && !matchOne(cur, parts[i])) cur = cur.parentNode;
+        if (!cur) return false;
+        cur = cur.parentNode;
+      }
+      return true;
+    });
+  }
+  querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+}
+const body = new Elem('body');
+const stage = new Elem('div'); body.appendChild(stage);
+const docEl = new Elem('html');
+const document = {
+  body, documentElement: docEl,
+  createElement: t => new Elem(t),
+  createElementNS: (_, t) => new Elem(t),
+  createTextNode: s => String(s),
+  getElementById: id => body.findAll(e => e.id === id)[0] || null,
+  addEventListener() {}
+};
+let curNowMs = 1800000000000;
+let payload = null;
+const fetch = () => Promise.resolve({
+  status: 200, ok: true,
+  headers: {get: () => '"v1"'},
+  json: () => Promise.resolve(payload)
+});
+const window = {document, fetch, location: {href: 'http://test/portal/wall?area=ad', search: ''}, URLSearchParams};
+const ctx = {window, document, fetch, location: window.location, URLSearchParams, navigator: {}, setInterval: () => 1, clearInterval() {}, setTimeout: fn => { fn(); return 1; }, clearTimeout() {}, Date, Math, Object, Array, Number, String, Boolean, JSON, Promise, isFinite, isNaN};
+vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), ctx);
+vm.runInNewContext(fs.readFileSync(process.argv[2], 'utf8'), ctx);
+const api = {NOW: () => curNowMs, frozen: () => false};
+
+async function run() {
+  // Case 1 (wall-health.js:500): every DC repl_read is false (ad.read === false), yet failing pair exists!
+  payload = {
+    now: curNowMs / 1000, poll: 60, enclave: 'TEST',
+    feeds: [{id: 'adjob', name: 'AD Job', state: 'ok', fresh: 'ok', asof: curNowMs / 1000, age_s: 0, late: 300, stale: 600}],
+    conds: [], trends: [], timeline: [], limits: {ad_repl_hours: [6, 24]},
+    ad: {
+      read: false,
+      dcs: [
+        {id: 'npde02ad01', name: 'npde02ad01', short: 'ad01', site: 'de02', read: true, repl_read: false, status: 'unknown'},
+        {id: 'npit03ad01', name: 'npit03ad01', short: 'ad01', site: 'it03', read: true, repl_read: false, status: 'unknown'}
+      ],
+      sites: [
+        {code: 'de02', label: 'DE02', dc_count: 1, read_count: 1, repl_read_count: 0, worst: 'crit', placed: true, lat: 50.1, lon: 8.6},
+        {code: 'it03', label: 'IT03', dc_count: 1, read_count: 1, repl_read_count: 0, worst: 'crit', placed: true, lat: 41.9, lon: 12.5}
+      ],
+      pairs: [
+        {src: 'npit03ad01', dst: 'npde02ad01', src_short: 'ad01', dst_short: 'ad01', src_site: 'it03', dst_site: 'de02',
+         status: 'crit', lag_min: null, failures: 5, error: '8524', partitions: [{nc: 'Domain', status: 'crit', lag_min: null, failures: 5}]}
+      ],
+      site_pairs: {
+        'it03>de02': {key: 'it03>de02', src_site: 'it03', dst_site: 'de02', status: 'crit', max_lag_min: null, failures: 5, pair_count: 1,
+                      pairs: [{src: 'npit03ad01', dst: 'npde02ad01', src_short: 'ad01', dst_short: 'ad01', src_site: 'it03', dst_site: 'de02',
+                               status: 'crit', lag_min: null, failures: 5, error: '8524', partitions: [{nc: 'Domain', status: 'crit', lag_min: null, failures: 5}]}]}
+      },
+      corridors: [{a: 'de02', b: 'it03', status: 'crit', max_lag_min: null, failures: 5, pair_count: 1, both_placed: true}]
+    }
+  };
+  window.SAWallHealth.render(api, stage, 'ad');
+  await new Promise(r => setImmediate(r));
+  const c1Triage = stage.querySelectorAll('.ad-triage-item').length;
+  const c1Mx = stage.querySelectorAll('.ad-mx-tbl button.ad-mcell.crit').length;
+  const c1Text = stage.textContent;
+  window.SAWallHealth.leave();
+
+  // Case 2 (wall-health.js:644 & :389): cached OK pair ages stale -> drawer must say NOT CURRENT, never OK;
+  // AND red bidirectional corridor click opens failing reverse direction (it03>de02), not healthy forward (de02>it03).
+  curNowMs = 1800000000000;
+  const okPair = {src: 'npde02ad01', dst: 'npit03ad01', src_short: 'ad01', dst_short: 'ad01', src_site: 'de02', dst_site: 'it03',
+                  status: 'ok', lag_min: 10, failures: 0, error: '', partitions: [{nc: 'Domain', status: 'ok', lag_min: 10, failures: 0}]};
+  const badPair = {src: 'npit03ad01', dst: 'npde02ad01', src_short: 'ad01', dst_short: 'ad01', src_site: 'it03', dst_site: 'de02',
+                   status: 'crit', lag_min: 1500, failures: 4, error: '8524', partitions: [{nc: 'Domain', status: 'crit', lag_min: 1500, failures: 4}]};
+  payload = {
+    now: curNowMs / 1000, poll: 60, enclave: 'TEST',
+    feeds: [{id: 'adjob', name: 'AD Job', state: 'ok', fresh: 'ok', asof: curNowMs / 1000, age_s: 0, late: 300, stale: 600}],
+    conds: [], trends: [], timeline: [], limits: {ad_repl_hours: [6, 24]},
+    ad: {
+      read: true,
+      dcs: [
+        {id: 'npde02ad01', name: 'npde02ad01', short: 'ad01', site: 'de02', read: true, repl_read: true, status: 'ok'},
+        {id: 'npit03ad01', name: 'npit03ad01', short: 'ad01', site: 'it03', read: true, repl_read: true, status: 'ok'}
+      ],
+      sites: [
+        {code: 'de02', label: 'DE02', dc_count: 1, read_count: 1, repl_read_count: 1, worst: 'crit', placed: true, lat: 50.1, lon: 8.6},
+        {code: 'it03', label: 'IT03', dc_count: 1, read_count: 1, repl_read_count: 1, worst: 'crit', placed: true, lat: 41.9, lon: 12.5}
+      ],
+      pairs: [badPair, okPair],
+      site_pairs: {
+        'de02>it03': {key: 'de02>it03', src_site: 'de02', dst_site: 'it03', status: 'ok', max_lag_min: 10, failures: 0, pair_count: 1, pairs: [okPair]},
+        'it03>de02': {key: 'it03>de02', src_site: 'it03', dst_site: 'de02', status: 'crit', max_lag_min: 1500, failures: 4, pair_count: 1, pairs: [badPair]}
+      },
+      corridors: [{a: 'de02', b: 'it03', status: 'crit', max_lag_min: 1500, failures: 4, pair_count: 2, both_placed: true}]
+    }
+  };
+  window.SAWallHealth.render(api, stage, 'ad');
+  await new Promise(r => setImmediate(r));
+  // Click healthy forward cell de02>it03 first, then click red corridor -> must open IT03 -> DE02
+  const okCell = stage.querySelector('.ad-mx-tbl button.ad-mcell.ok');
+  okCell.click();
+  const beforeCor = stage.querySelector('.ad-route-big').textContent;
+  const cor = stage.querySelector('path.ad-rlink.st-crit');
+  cor.click();
+  const afterCor = stage.querySelector('.ad-route-big').textContent;
+
+  // Select healthy cell again and advance clock past stale threshold (600s -> 900s) before opening its drawer
+  stage.querySelector('.ad-mx-tbl button.ad-mcell.ok').click();
+  curNowMs += 900 * 1000;
+  // Open drawer on cached OK pair after it aged stale
+  const drwBtn = stage.findAll(e => e.tagName === 'BUTTON' && e.textContent === 'Drawer')[0];
+  drwBtn.click();
+  const back = document.getElementById('wh-back');
+  const dds = back.findAll(e => e.tagName === 'DD').map(e => e.textContent);
+  const tblCells = back.findAll(e => e.tagName === 'TD').map(e => e.textContent);
+
+  console.log(JSON.stringify({c1Triage, c1Mx, c1Has8524: c1Text.includes('8524'), c1HasNotReadBail: c1Text.includes('AD replication not read:'), beforeCor, afterCor, drwStatus: dds[0], partState: tblCells[1]}));
+}
+run();
+"""
+        out = subprocess.check_output(
+            ["node", "-e", js,
+             os.path.join(FILES, "static", "wall-cards.js"),
+             os.path.join(FILES, "static", "wall-health.js")],
+            text=True, timeout=30)
+        res = json.loads(out.strip())
+        self.assertGreaterEqual(res["c1Triage"], 1, res)
+        self.assertGreaterEqual(res["c1Mx"], 1, res)
+        self.assertTrue(res["c1Has8524"], res)
+        self.assertFalse(res["c1HasNotReadBail"], res)
+        self.assertEqual(res["beforeCor"], "DE02 → IT03", res)
+        self.assertEqual(res["afterCor"], "IT03 → DE02", res)
+        self.assertEqual(res["drwStatus"], "NOT CURRENT", res)
+        self.assertEqual(res["partState"], "NOT CURRENT", res)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

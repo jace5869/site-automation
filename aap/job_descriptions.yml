@@ -882,9 +882,9 @@ templates:
     supports: "Run constraint=Changes target hosts (only its report files on the AAP host; nothing restarted); writes the report email/website when set"
   "AAP - backup":
     does: "Preflights and wraps the AAP 2.7 containerized installer backup on the AAP host with coded stops (SA-AAPBK-nn) and a verified SHA-256 manifest."
-    targets: "The AAP host (group aap_hosts) over SSH as ansible (sudo where needed; Machine credential); optional AAP API credential for weekly schedule."
-    produces: "A verified dated backup, exact build/release manifest.json and SHA256SUMS under aap_backup_path; optional retention and weekly Berlin schedule."
-    supports: "Run constraint=Changes target hosts (writes backup and manifest under aap_backup_path; optional retention/AAP schedule); never extends LVM."
+    targets: "The AAP host (group aap_hosts) over SSH as ansible (sudo where needed; Machine credential); optional AAP API credential for pre-backup job check."
+    produces: "A verified dated backup, exact build/release manifest.json and SHA256SUMS under aap_backup_path; optional retention."
+    supports: "Run constraint=Changes target hosts (writes backup and manifest under aap_backup_path; optional retention); never extends LVM."
   "AAP - list backup targets":
     does: "Scans mounted filesystems on the AAP host, prints free space and marks mounts at or above the backup size estimate; never picks a destination."
     targets: "The AAP host (group aap_hosts) over SSH as ansible (sudo where needed; Machine credential); reads mount table and statvfs only."

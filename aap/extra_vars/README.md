@@ -16,6 +16,7 @@ the checks' common settings) apply to every job: set them once in `all.yml`.
 | AAP - backup | `playbooks/aap_backup.yml` | [aap_backup.yml](aap_backup.yml) |
 | AAP - bundle for air-gap | `playbooks/aap_backup_bundle.yml` | [aap_backup_bundle.yml](aap_backup_bundle.yml) |
 | AAP - health check | `playbooks/aap_health_check.yml` | [aap_health_check.yml](aap_health_check.yml) |
+| AAP - host-side backup timer (shell-only, not a job template) | `playbooks/aap_backup_timer.yml` | [aap_backup_timer.yml](aap_backup_timer.yml) |
 | AAP - incident document surveys | `playbooks/incident_docs_survey.yml` | [incident_docs_survey.yml](incident_docs_survey.yml) |
 | AAP - list backup targets | `playbooks/aap_backup_targets.yml` | [aap_backup_targets.yml](aap_backup_targets.yml) |
 | AAP - move templates to another inventory | `playbooks/aap_inventory_move.yml` | [aap_inventory_move.yml](aap_inventory_move.yml) |
