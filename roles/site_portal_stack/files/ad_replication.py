@@ -166,6 +166,24 @@ def _build_site_model(dcs, ordered, scale, site_map_coords=None, site_order=None
             return "stale"
         return "unknown"
 
+    def _eval_ad_status(statuses, incomplete=False, board_stale=False):
+        """Aggregate AD pair/DC statuses through shared wall_model.evaluate_members semantics."""
+        if _wm is not None:
+            to_mem = {"crit": "down", "warn": "warn", "ok": "up"}
+            members = [{"name": str(i), "status": to_mem.get(st, "stale")} for i, st in enumerate(statuses or ())]
+            ev = _wm.evaluate_members(members, 0.0, board_stale=board_stale, incomplete=incomplete)
+            return {"down": "crit", "warn": "warn", "up": "ok"}.get(ev["status"], "stale" if board_stale else "unknown")
+        if board_stale:
+            return "stale"
+        sts = list(statuses or ())
+        if "crit" in sts:
+            return "crit"
+        if "warn" in sts:
+            return "warn"
+        if incomplete or any(s not in ("ok",) for s in sts) or not sts:
+            return "unknown"
+        return "ok"
+
     st_order = {"crit": 0, "warn": 1, "stale": 2, "unknown": 3, "ok": 4}
     pairs = []
     for p in ordered:
@@ -225,6 +243,11 @@ def _build_site_model(dcs, ordered, scale, site_map_coords=None, site_order=None
         p["dst"].lower(),
     ))
 
+    site_incomplete = {
+        sc: any((not d["read"] or not d["repl_read"]) for d in (site_dcs.get(sc) or ()))
+        for sc in ordered_sites
+    }
+
     site_pair_groups = collections.defaultdict(list)
     for p in pairs:
         site_pair_groups[(p["src_site"], p["dst_site"])].append(p)
@@ -235,12 +258,15 @@ def _build_site_model(dcs, ordered, scale, site_map_coords=None, site_order=None
         plist.sort(key=lambda p: (st_order.get(p["status"], 9), -int(p["failures"] or 0), -(p["lag_min"] if p["lag_min"] is not None else -1.0)))
         key = "%s>%s" % (ss, ds)
         lags = [p["lag_min"] for p in plist if p["lag_min"] is not None]
+        dst_incomplete = site_incomplete.get(ds, False)
+        agg_st = _eval_ad_status([p["status"] for p in plist], incomplete=dst_incomplete)
+        agg_raw_st = plist[0]["raw_status"] if agg_st == plist[0]["status"] else {"crit": "critical", "warn": "warning", "ok": "ok"}.get(agg_st, "unknown")
         site_pairs[key] = {
             "key": key,
             "src_site": ss,
             "dst_site": ds,
-            "status": plist[0]["status"],
-            "raw_status": plist[0]["raw_status"],
+            "status": agg_st,
+            "raw_status": agg_raw_st,
             "max_lag_min": max(lags) if lags else None,
             "failures": max((int(p["failures"] or 0) for p in plist), default=0),
             "pair_count": len(plist),
@@ -261,15 +287,9 @@ def _build_site_model(dcs, ordered, scale, site_map_coords=None, site_order=None
         repl_cnt = sum(1 for d in members if d["repl_read"])
         rel_pairs = [p for p in pairs if p["dst_site"] == sc or p["src_site"] == sc]
         lags = [p["lag_min"] for p in rel_pairs if p["lag_min"] is not None]
+        dc_sts = ["crit" if not d["read"] else ("unknown" if not d["repl_read"] else "ok") for d in members]
         pair_sts = [p["status"] for p in rel_pairs]
-        if "crit" in pair_sts or any(not d["read"] for d in members):
-            worst_st = "crit"
-        elif "warn" in pair_sts:
-            worst_st = "warn"
-        elif repl_cnt < len(members) or "unknown" in pair_sts or "stale" in pair_sts or not members:
-            worst_st = "unknown"
-        else:
-            worst_st = "ok"
+        worst_st = _eval_ad_status(dc_sts + pair_sts, incomplete=(not members or repl_cnt < len(members)))
         coord_entry = parsed_coords.get(sc.casefold())
         placed = bool(coord_entry)
         lat, lon = coord_entry["coord"] if coord_entry else (None, None)
@@ -292,10 +312,12 @@ def _build_site_model(dcs, ordered, scale, site_map_coords=None, site_order=None
     for (a, b), plist in sorted(corridor_groups.items(), key=lambda kv: (site_rank.get(kv[0][0], 9999), site_rank.get(kv[0][1], 9999))):
         plist.sort(key=lambda p: (st_order.get(p["status"], 9), -int(p["failures"] or 0), -(p["lag_min"] if p["lag_min"] is not None else -1.0)))
         lags = [p["lag_min"] for p in plist if p["lag_min"] is not None]
+        dir_sts = [site_pairs[k]["status"] for k in ("%s>%s" % (a, b), "%s>%s" % (b, a)) if k in site_pairs]
+        cor_st = _eval_ad_status(dir_sts or [p["status"] for p in plist], incomplete=bool(site_incomplete.get(a) or site_incomplete.get(b)))
         corridors.append({
             "a": a,
             "b": b,
-            "status": plist[0]["status"],
+            "status": cor_st,
             "max_lag_min": max(lags) if lags else None,
             "failures": max((int(p["failures"] or 0) for p in plist), default=0),
             "pair_count": len(plist),
@@ -382,10 +404,18 @@ def grid(mx, stale, site_model=None):
                 else:
                     out.append('<td class="adp-none" title="Not replication partners">·</td>')
                 continue
-            raw_st = agg.get("raw_status") or "unknown"
-            txt = "—" if agg.get("max_lag_min") is None else _fmt_lag_short(agg["max_lag_min"])
-            value = state_value(raw_st, txt, stale)
-            label = "%s to %s, %s" % (sr["label"], ds["label"], "stale" if stale else report.WORD.get(raw_st, "Not read"))
+            agg_st = agg.get("status") or "unknown"
+            if agg_st == "ok":
+                disp_st = "ok"
+            elif agg_st == "crit":
+                disp_st = "critical"
+            elif agg_st == "warn":
+                disp_st = "low" if agg.get("raw_status") == "low" else "warning"
+            else:
+                disp_st = "unknown"
+            txt = "?" if disp_st == "unknown" else ("—" if agg.get("max_lag_min") is None else _fmt_lag_short(agg["max_lag_min"]))
+            value = state_value(disp_st, txt, stale)
+            label = "%s to %s, %s" % (sr["label"], ds["label"], "stale" if stale else report.WORD.get(disp_st, "Not read"))
             value = '<a href="#%s" aria-label="%s">%s</a>' % (agg["lead_panel_id"], escape(label), value)
             out.append("<td>%s</td>" % value)
         out.append("</tr>")
@@ -404,7 +434,7 @@ def verify(dst):
             ' <button type="button" class="adp-copy" hidden>Copy</button></p>' % escape(dst))
 
 
-def details(pair, tz, stale):
+def details(pair, tz, stale, incomplete=False):
     src, dst = pair["src_id"], pair["dst_id"]
     out = ['<aside class="card adp-panel" id="%s" tabindex="-1"><h3>%s → %s</h3>'
            '<a class="adp-close" href="#ad-replication" aria-label="Close link details">×</a>'
@@ -417,8 +447,9 @@ def details(pair, tz, stale):
         error = report._err(x["error"]) or x["error"] or "—"
         if error.isdecimal() and error != "0":
             error += " (description unavailable)"
+        x_st = "unknown" if (incomplete and x["st"] == "ok") else x["st"]
         out.append('<tr><th scope="row">%s</th><td>%s</td><td>%s</td><td>%s</td><td>%d</td><td>%s</td></tr>' %
-                   (escape(x.get("nc_dn") or x.get("nc") or "unknown partition"), state_value(x["st"], report.WORD.get(x["st"], "Not read"), stale),
+                   (escape(x.get("nc_dn") or x.get("nc") or "unknown partition"), state_value(x_st, report.WORD.get(x_st, "Not read"), stale),
                     escape(last), escape(failure), x["failures"], escape(error)))
     out.extend(["</tbody></table></div>", verify(dst), "</aside>"])
     return "".join(out)
@@ -444,14 +475,17 @@ def matrix_html(data, stale):
     out.append('<p class="muted">Site × site worst lag across DC pairs. Select a cell or link for DC pairs and partitions.</p></div>')
     out.append('<div class="tw adp-list-view"><table><thead><tr><th>Source → destination</th><th>Sites</th><th>State</th>'
                '<th>Last success</th><th>Failures in a row</th><th>Error</th></tr></thead><tbody>')
+    pair_model_st = {(p["src_id"], p["dst_id"]): p["status"] for p in (sm.get("pairs") or ())}
     for p in data["ordered"]:
         key = p["src_id"], p["dst_id"]
         sites = " → ".join(data["site_of"].get(k) or report.NO_SITE for k in key)
+        eff_st = "unknown" if (p["st"] == "ok" and pair_model_st.get(key) in ("unknown", "stale")) else p["st"]
         out.append('<tr><td><a href="#%s">%s → %s</a></td><td>%s</td><td>%s</td><td>%s</td><td>%d</td><td>%s</td></tr>' %
                    (panel_id(*key), escape(p["frm"]), escape(p["to"]), escape(sites),
-                    state_value(p["st"], report.WORD.get(p["st"], "Not read"), stale), escape(p.get("ls_local") or "Never"),
+                    state_value(eff_st, report.WORD.get(eff_st, "Not read"), stale), escape(p.get("ls_local") or "Never"),
                     p["failures"], escape(report._err(p["error"]) or "—")))
     out.append("</tbody></table></div>")
     for p in data["ordered"]:
-        out.append(details(p, data["tz"], stale))
+        key = p["src_id"], p["dst_id"]
+        out.append(details(p, data["tz"], stale, incomplete=(pair_model_st.get(key) in ("unknown", "stale"))))
     return "".join(out) + "</div>"
