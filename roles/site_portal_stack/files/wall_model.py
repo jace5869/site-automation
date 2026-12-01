@@ -84,7 +84,9 @@ DEFAULTS = {"ds_warn": 85.0, "ds_crit": 95.0, "aggr_warn": 85.0, "aggr_crit": 97
             # 1.147.0 / 1.148.0: ANCC Services & Lights Matrix source rules, service names, priorities, site order, and tile shape
             "service_from": "group:svc_*", "site_from": "group:loc_*",
             "service_priority": {}, "service_names": dict(DEFAULT_SERVICE_NAMES),
-            "site_order": list(DEFAULT_SITE_ORDER), "tile_shape": "square"}
+            "site_order": list(DEFAULT_SITE_ORDER), "tile_shape": "square",
+            # 1.149.0: ANCC Ops board settings
+            "ops_board_area": "country", "ops_board_owner_property": "Owner"}
 
 DEFAULT_VM_EXCLUDE = ["*ESX*", "*ESXi*", "*vCenter*", "*VCSA*", "*vSphere*", "*Photon*", "*vCenter Server*"]
 
@@ -297,6 +299,21 @@ def opts_of(o):
     out["site_order"] = parse_site_order((o or {}).get("site_order"))
     ts = str(out.get("tile_shape") or "square").strip().lower()
     out["tile_shape"] = ts if ts in ("square", "hex") else "square"
+    oba = str(out.get("ops_board_area") or "country").strip().lower()
+    out["ops_board_area"] = oba if oba in ("country", "site") else "country"
+    if o is not None and "ops_board_owner_property" in o:
+        raw_own = o.get("ops_board_owner_property")
+        if raw_own is None:
+            out["ops_board_owner_property"] = DEFAULTS["ops_board_owner_property"]
+        else:
+            op_s = str(raw_own).strip()
+            if not op_s:
+                out["ops_board_owner_property"] = ""
+            elif _ANCC_IDENT.match(op_s):
+                out["ops_board_owner_property"] = op_s
+            else:
+                out["ops_board_owner_property"] = DEFAULTS["ops_board_owner_property"]
+                ancc_warns.append(_coded_error("SA-ANCC-03", "Invalid ops_board_owner_property %r; using Owner." % op_s[:40]))
     if ancc_warns:
         out["_ancc_warnings"] = ancc_warns
     return out
@@ -3056,6 +3073,368 @@ def build_lights_grid(result, fleet, health, o, now):
         cstates = [r["cells"][sid]["state"] for r in rows if sid in r["cells"] and r["cells"][sid]["state"] != "off"]
         s["status"] = "crit" if "crit" in cstates else "warn" if "warn" in cstates else "stale" if ("stale" in cstates or not cstates) else "ok"
     return {"services": rows, "sites": sites}
+
+
+def area_code_of(site_code, area_mode="country"):
+    """Map a site code (e.g. de02, xa01) to Ops board area code ('DE'/'XA' in country mode, 'DE02' in site mode, or '??')."""
+    sc = str(site_code or "").strip()
+    if not sc or sc == "??":
+        return "??"
+    if str(area_mode or "country").strip().lower() == "site":
+        return sc.upper()
+    m = re.match(r"^([A-Za-z]{2})", sc)
+    return m.group(1).upper() if m else "??"
+
+
+def order_areas(areas, site_order=None, area_mode="country"):
+    """Sort Ops board area columns using portal_wall_site_order prefix match, then A-Z, then '??' last."""
+    order = list(DEFAULT_SITE_ORDER) if site_order is None else parse_site_order(site_order)
+    mode = str(area_mode or "country").strip().lower()
+
+    def _key(code):
+        sc = str(code or "").strip()
+        low = sc.lower()
+        if not low or low == "??":
+            return (2, 0, "??")
+        for idx, pref in enumerate(order):
+            if low == pref or low.startswith(pref) or (mode == "country" and len(low) == 2 and pref.startswith(low)):
+                return (0, idx, low)
+        return (1, 0, low)
+
+    seen = {}
+    for c in areas or ():
+        s = str(c or "").strip()
+        if not s:
+            continue
+        cf = s.casefold()
+        if cf not in seen:
+            seen[cf] = s
+    return sorted(seen.values(), key=_key)
+
+
+def _fmt_zulu(ts, with_sec=False):
+    if ts is None:
+        return ""
+    try:
+        dt = datetime.datetime.fromtimestamp(float(ts), datetime.timezone.utc)
+        return dt.strftime("%Y-%m-%d %H:%M:%SZ" if with_sec else "%Y-%m-%d %H:%MZ")
+    except (TypeError, ValueError, OSError, OverflowError):
+        return ""
+
+
+def build_ops_board(fleet, opts, now, enclave="", title="", zone="UTC"):
+    """1.149.0: Build /api/wall/ops-board JSON for ANCC Ops board view."""
+    o = opts_of(opts)
+    if isinstance(opts, dict) and "vm_exclude" in opts and opts["vm_exclude"] is not None:
+        o["vm_exclude"] = opts["vm_exclude"]
+    area_mode = o["ops_board_area"]
+    owner_prop = o["ops_board_owner_property"]
+    cl = classify_fleet_nodes(fleet if isinstance(fleet, dict) else {}, o, now)
+    nodes = cl["nodes"]
+    pri_map = cl["pri_map"]
+    site_order = cl["site_order"]
+    board_stale = cl["feed"]["stale"]
+    feed_stale = bool(cl["feed"].get("feed_stale", board_stale and not cl["feed"].get("mem_stale")))
+    mem_stale = bool(cl["feed"].get("mem_stale"))
+    feed_valid_until = cl["feed"].get("valid_until")
+    rank_node = {"down": 0, "warn": 1, "stale": 2, "up": 3, "unmgd": 4}
+    node_props = (fleet or {}).get("node_props") or {}
+
+    for n in nodes:
+        np_entry = node_props.get(n["nid"]) or {}
+        n["owner"] = str(np_entry.get("owner") or "") if owner_prop else ""
+
+    svc_nodes = [n for n in nodes if not n["is_network"]]
+    svc_id_map = _service_id_map(svc_nodes)
+
+    area_set = set()
+    for n in svc_nodes:
+        n_areas = []
+        seen_a = set()
+        for sc in (n.get("sites") or ["??"]):
+            ac = area_code_of(sc, area_mode)
+            if ac not in seen_a:
+                seen_a.add(ac)
+                n_areas.append(ac)
+            area_set.add(ac)
+        n["areas"] = n_areas or ["??"]
+    areas_order = order_areas(area_set, site_order, area_mode)
+
+    svc_meta = collections.OrderedDict()
+    cell_nodes = collections.defaultdict(list)
+    by_nid = {}
+    by_name_cf = {}
+
+    def _ensure_svc(lbl, raw_name, src, pri=None, source_kind="", fixed_id=None):
+        cf = lbl.casefold()
+        if cf not in svc_meta:
+            sid = fixed_id if fixed_id else svc_id_map[cf]
+            is_unass = source_kind == "unassigned" or lbl.startswith("Unassigned (")
+            is_unk = sid == "unknown" or lbl == "Service Unknown"
+            raw_pri = pri if pri is not None else service_priority_of(lbl, raw_name, pri_map)
+            eff_pri = 4 if (is_unass or is_unk or raw_pri not in (1, 2, 3)) else raw_pri
+            svc_meta[cf] = {
+                "id": sid,
+                "name": lbl,
+                "raw_name": raw_name,
+                "src": src,
+                "source_kind": source_kind,
+                "pri": eff_pri,
+                "is_unassigned": is_unass,
+                "is_unknown": is_unk,
+            }
+        return svc_meta[cf]
+
+    for n in nodes:
+        nid_s = str(n["nid"])
+        by_nid[nid_s] = n
+        nm_cf = str(n["name"] or "").strip().casefold()
+        if nm_cf:
+            by_name_cf[nm_cf] = n
+            by_name_cf.setdefault(nm_cf.split(".", 1)[0], n)
+
+    for n in svc_nodes:
+        metas = n.get("service_meta") or []
+        if n["services"]:
+            for idx_s, (lbl, src, raw_name) in enumerate(n["services"]):
+                m = metas[idx_s] if idx_s < len(metas) else {}
+                meta = _ensure_svc(lbl, raw_name, src, pri=m.get("pri"), source_kind=m.get("source_kind") or "")
+                for ac in n["areas"]:
+                    cell_nodes[(meta["id"], ac)].append(n)
+        else:
+            meta = _ensure_svc("Service Unknown", "", "No matching group or property", pri=4, source_kind="unknown", fixed_id="unknown")
+            for ac in n["areas"]:
+                cell_nodes[(meta["id"], ac)].append(n)
+
+    def _node_summary(x, area_code, svc_name, svc_id, svc_pri):
+        return {
+            "nid": x["nid"],
+            "name": x["name"],
+            "ip": x["ip"],
+            "site": x["sites"][0] if x.get("sites") else "??",
+            "area": area_code,
+            "svc": svc_name,
+            "svcId": svc_id,
+            "pri": svc_pri,
+            "owner": x.get("owner") or "",
+            "status": x["status"],
+            "raw_status": x["raw_status"],
+            "managed": x["managed"],
+            "unmanaged": bool(x.get("unmanaged")),
+            "unmanage_from": x.get("unmanage_from"),
+            "unmanage_until": x.get("unmanage_until"),
+            "since": x["since"],
+            "since_exact": bool(x.get("since_exact")),
+            "down_since_src": x.get("down_since_src") or "",
+            "mins_ago": x["mins_ago"],
+            "rt": x["rt"],
+            "loss": x["loss"],
+            "why": x["why"],
+            "vm": x["vm"],
+            "model": x["model"],
+            "valid_until": x.get("until"),
+        }
+
+    area_worst = {ac: "blank" for ac in areas_order}
+    area_worst_rank = {ac: 9 for ac in areas_order}
+    st_rank = {"down": 0, "warn": 1, "stale": 2, "gray": 3, "unmgd": 3, "up": 4, "blank": 9}
+    rows = []
+    for s in svc_meta.values():
+        cells = {}
+        svc_counts = {"up": 0, "warn": 0, "down": 0, "stale": 0, "unmgd": 0, "total": 0}
+        for ac in areas_order:
+            nlist = cell_nodes.get((s["id"], ac))
+            if not nlist:
+                cells[ac] = None
+                continue
+            nlist_sorted = sorted(nlist, key=lambda x: (rank_node.get(x["status"], 9), -(x["mins_ago"] or 0), x["name"].casefold()))
+            ev = evaluate_members(
+                nlist_sorted, now,
+                board_stale=feed_stale,
+                incomplete=mem_stale,
+                feed_valid_until=feed_valid_until,
+            )
+            cst = ev["status"]
+            cnt = {
+                "up": ev["counts"]["up"],
+                "warn": ev["counts"]["warn"],
+                "down": ev["counts"]["down"],
+                "gray": ev["counts"]["gray"],
+                "unmgd": ev["counts"]["unmgd"],
+                "stale": ev["counts"]["stale"],
+                "total": ev["counts"]["total"],
+            }
+            for k in ("up", "warn", "down", "stale", "unmgd", "total"):
+                svc_counts[k] += cnt[k]
+            if st_rank.get(cst, 9) < area_worst_rank[ac]:
+                area_worst_rank[ac] = st_rank.get(cst, 9)
+                area_worst[ac] = cst
+            extra_members = [[x["status"], x.get("until")] for x in nlist_sorted[80:]] if len(nlist_sorted) > 80 else []
+            cell_obj = {
+                "status": cst,
+                "valid_until": ev["valid_until"],
+                "next_change_at": ev["next_change_at"],
+                "counts": cnt,
+                "nodes": [_node_summary(x, ac, s["name"], s["id"], s["pri"]) for x in nlist_sorted[:80]],
+                "more": max(0, len(nlist_sorted) - 80),
+            }
+            if extra_members:
+                cell_obj["extra_members"] = extra_members
+            cells[ac] = cell_obj
+        worst_row = ("down" if svc_counts["down"] > 0 else ("warn" if svc_counts["warn"] > 0
+                     else ("stale" if svc_counts["stale"] > 0 else ("unmgd" if svc_counts["unmgd"] > 0 else "up"))))
+        rows.append({
+            "id": s["id"],
+            "name": s["name"],
+            "pri": s["pri"],
+            "is_unassigned": s["is_unassigned"],
+            "is_unknown": s["is_unknown"],
+            "worst": worst_row,
+            "counts": svc_counts,
+            "total": svc_counts["total"],
+            "cells": cells,
+        })
+
+    rows.sort(key=lambda r: (
+        r["pri"],
+        1 if r["is_unassigned"] else (2 if r["is_unknown"] else 0),
+        r["name"].casefold(),
+    ))
+
+    # Alerts (optional SWIS read)
+    raw_alerts = (fleet or {}).get("alerts") if isinstance(fleet, dict) else None
+    alerts_why = str((fleet or {}).get("alerts_why") or "") if isinstance(fleet, dict) else "SolarWinds feed not available"
+    if raw_alerts is None:
+        alerts_status = {"read": False, "why": alerts_why or "SolarWinds alerts not read"}
+        alerts_out = {"node_down": [], "other": [], "acknowledged": []}
+    else:
+        alerts_status = {"read": True, "why": ""}
+        a_down, a_other, a_ack = [], [], []
+        for a in raw_alerts:
+            if not isinstance(a, dict):
+                continue
+            nid_a = str(a.get("node_id") or "").strip()
+            ncap = str(a.get("node_caption") or a.get("entity_caption") or "").strip()
+            mnode = by_nid.get(nid_a) or by_name_cf.get(ncap.casefold()) or by_name_cf.get(ncap.casefold().split(".", 1)[0])
+            svc_lbl = ""
+            svc_id_a = ""
+            svc_pri_a = 4
+            area_a = "??"
+            owner_a = ""
+            node_st = ""
+            node_raw_st = ""
+            if mnode:
+                node_st = mnode.get("status") or ""
+                node_raw_st = mnode.get("raw_status") or ""
+                area_a = area_code_of(mnode["sites"][0] if mnode.get("sites") else "??", area_mode)
+                owner_a = mnode.get("owner") or ""
+                if mnode.get("services"):
+                    svc_lbl = mnode["services"][0][0]
+                    cf_l = svc_lbl.casefold()
+                    if cf_l in svc_meta:
+                        svc_id_a = svc_meta[cf_l]["id"]
+                        svc_pri_a = svc_meta[cf_l]["pri"]
+                elif not mnode.get("is_network"):
+                    svc_lbl = "Service Unknown"
+                    svc_id_a = "unknown"
+            trig_ts = _to_ts(a.get("triggered_at"))
+            mins_in_state = max(0, int((float(now) - trig_ts) // 60)) if trig_ts is not None else None
+            entry = {
+                "id": a.get("id"),
+                "node": (mnode["name"] if mnode else ncap) or "Unknown node",
+                "nid": nid_a or (mnode["nid"] if mnode else ""),
+                "service": svc_lbl or ("Network" if (mnode and mnode.get("is_network")) else "Unassigned"),
+                "svcId": svc_id_a,
+                "pri": svc_pri_a,
+                "area": area_a,
+                "message": str(a.get("message") or a.get("alert_name") or "Alert active"),
+                "triggered_at": trig_ts,
+                "triggered_zulu": _fmt_zulu(trig_ts) or str(a.get("triggered_raw") or ""),
+                "owner": owner_a if owner_prop else "",
+                "mins": mins_in_state,
+                "acknowledged": bool(a.get("acknowledged")),
+                "status": node_st or "unknown",
+                "entity_type": str(a.get("entity_type") or ""),
+            }
+            is_node_entity = str(a.get("entity_type") or "").strip().lower() == "orion.nodes"
+            is_down_node = (node_st == "down") or (node_raw_st == "down")
+            if entry["acknowledged"]:
+                a_ack.append(entry)
+            elif is_node_entity and is_down_node:
+                a_down.append(entry)
+            else:
+                a_other.append(entry)
+        for lst in (a_down, a_other, a_ack):
+            lst.sort(key=lambda x: (-(x["mins"] if x["mins"] is not None else -1), x["node"].casefold()))
+        alerts_out = {"node_down": a_down, "other": a_other, "acknowledged": a_ack}
+
+    # Device Temperatures (optional SWIS read)
+    raw_temps = (fleet or {}).get("temps") if isinstance(fleet, dict) else None
+    temps_why = str((fleet or {}).get("temps_why") or "") if isinstance(fleet, dict) else "SolarWinds feed not available"
+    if raw_temps is None:
+        temps_status = {"read": False, "why": temps_why or "SolarWinds temperatures not read"}
+        temps_out = []
+    else:
+        temps_status = {"read": True, "why": ""}
+        temps_out = []
+        for t in raw_temps:
+            if not isinstance(t, dict):
+                continue
+            nid_t = str(t.get("node_id") or "").strip()
+            mnode = by_nid.get(nid_t)
+            area_t = area_code_of(mnode["sites"][0] if (mnode and mnode.get("sites")) else "??", area_mode) if mnode else "??"
+            svc_t = mnode["services"][0][0] if (mnode and mnode.get("services")) else ""
+            temps_out.append({
+                "nid": nid_t,
+                "name": mnode["name"] if mnode else (str(t.get("name") or "") or ("Node " + nid_t)),
+                "service": svc_t,
+                "area": area_t,
+                "owner": (mnode.get("owner") or "") if (mnode and owner_prop) else "",
+                "min": t.get("min"),
+                "avg": t.get("avg"),
+                "max": t.get("max"),
+                "unit": str(t.get("unit") or "°C"),
+                "status": str(t.get("status") or "up"),
+                "sensor_count": int(t.get("sensor_count") or 1),
+            })
+        temps_out.sort(key=lambda x: (-(x["max"] if isinstance(x["max"], (int, float)) else -999), x["name"].casefold()))
+
+    # Flat node list for "View Nodes" + unique owner filter list
+    nodes_out = []
+    owners_set = set()
+    for n in sorted(svc_nodes, key=lambda x: (rank_node.get(x["status"], 9), -(x["mins_ago"] or 0), x["name"].casefold())):
+        own = n.get("owner") or ""
+        if owner_prop and own:
+            owners_set.add(own)
+        svc_lbl = n["services"][0][0] if n.get("services") else "Service Unknown"
+        svc_id_n = svc_meta[svc_lbl.casefold()]["id"] if svc_lbl.casefold() in svc_meta else "unknown"
+        svc_pri_n = svc_meta[svc_lbl.casefold()]["pri"] if svc_lbl.casefold() in svc_meta else 4
+        nodes_out.append(_node_summary(n, n["areas"][0], svc_lbl, svc_id_n, svc_pri_n))
+
+    areas_out = [{"code": ac, "worst": area_worst[ac]} for ac in areas_order]
+    sw_asof = cl["feed"].get("asof")
+    return {
+        "v": 1,
+        "now": now,
+        "zone": zone,
+        "title": title or "ANCC",
+        "enclave": enclave,
+        "updated_zulu": _fmt_zulu(sw_asof if sw_asof is not None else now, with_sec=True),
+        "area_mode": area_mode,
+        "owner_property": owner_prop,
+        "site_order": site_order,
+        "feed": cl["feed"],
+        "incomplete": cl["incomplete"],
+        "warnings": cl["warnings"],
+        "areas": areas_out,
+        "rows": rows,
+        "alerts": alerts_out,
+        "alerts_status": alerts_status,
+        "temperatures": temps_out,
+        "temperatures_status": temps_status,
+        "owners": sorted(owners_set, key=lambda s: s.casefold()) if owner_prop else [],
+        "nodes": nodes_out,
+    }
 
 
 def build_down_summary(result, fleet, health, now, o=None):

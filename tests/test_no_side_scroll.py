@@ -332,6 +332,10 @@ PAGES = [
     ("wall_ad", "/portal/wall?view=ad&freeze=1", "!!(document.querySelector('.ad-mx-tbl tbody tr, .wh-kpi'))"),
     ("wall_vmware", "/portal/wall?view=vmware&freeze=1", "!!(document.querySelector('.av .card .cell, .av .card .gauge'))"),
     ("wall_storage", "/portal/wall?view=storage&freeze=1", "!!(document.querySelector('#wall .wall-stage, main'))"),
+    ("wall_opsboard_squares", "/portal/wall?view=opsboard&cells=squares&freeze=1", "document.querySelectorAll('table.ob-mx.mode-squares tbody tr.ob-mx-row').length > 0"),
+    ("wall_opsboard_dots", "/portal/wall?view=opsboard&cells=dots&freeze=1", "document.querySelectorAll('table.ob-mx.mode-dots tbody tr.ob-mx-row').length > 0"),
+    ("wall_opsboard_counts", "/portal/wall?view=opsboard&cells=counts&freeze=1", "document.querySelectorAll('table.ob-mx.mode-counts tbody tr.ob-mx-row').length > 0"),
+    ("wall_opsboard_hexagons", "/portal/wall?view=opsboard&cells=hexagons&freeze=1", "document.querySelectorAll('table.ob-mx.mode-hexagons tbody tr.ob-mx-row').length > 0"),
 ]
 
 CHECK_JS = r"""((vpW) => {
@@ -490,6 +494,15 @@ DRAWERS = [
         "!!(document.querySelector('.sm-drw'))",
         ".sm-drw",
         ".sm-drw .sm-drw-x",
+    ),
+    (
+        "opsboard_cell_drawer",
+        "/portal/wall?view=opsboard&freeze=1",
+        "document.querySelectorAll('table.ob-mx td.ob-cell[data-svc]').length > 0",
+        "(() => { const el = Array.from(document.querySelectorAll('table.ob-mx td.ob-cell[data-svc]')).find(e => e.getBoundingClientRect().width > 0); if (el) el.click(); return !!el; })()",
+        "!!(document.querySelector('.ob-drawer'))",
+        ".ob-drawer",
+        ".ob-drawer .ob-drw-close",
     ),
 ]
 

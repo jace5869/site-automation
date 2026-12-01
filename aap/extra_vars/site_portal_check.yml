@@ -519,8 +519,8 @@
 ## portal_look and light/dark only.
 # portal_wall_style: cockpit
 
-## 1.144.0 / 1.147.0: remembered default ANCC view (services | lights | cockpit | monitor | health |
-## sitemap | netmap | vmware | capacity)
+## 1.144.0 / 1.149.0: remembered default ANCC view (services | lights | opsboard | cockpit | monitor
+## | health | sitemap | netmap | vmware | capacity)
 # portal_wall_view: lights
 
 ## 1.144.0: Cockpit auto-rotation interval in seconds (5 to 300)
@@ -554,6 +554,14 @@
 
 ## 1.147.0: default tile shape on ANCC Services view (square | hex)
 # portal_wall_tile_shape: square
+
+## 1.149.0: Ops board matrix area columns — country (default: first 2 letters of site code, upper
+## case, e.g. DE, IT, DJ) or site (one column per site code); ?? for nodes with no site code
+# portal_ops_board_area: country
+
+## 1.149.0: SolarWinds node custom property shown as Owner on ANCC Ops board (empty hides Owner
+## column and filter)
+# portal_ops_board_owner_property: Owner
 
 ## 1.144.0: enable the Operations dropdown tab (NetApp, ESXi / VMware, Active Directory)
 # portal_operations: true

@@ -43,7 +43,7 @@ IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}\Z")      # a custom property's
 DEFAULTS = {"seconds": 60, "group_by": "groups", "groups": [], "vm_match": ["*VMware*"],
             "vm_exclude": ["*ESX*", "*ESXi*", "*vCenter*", "*VCSA*", "*vSphere*", "*Photon*", "*vCenter Server*"],
             "max_nodes": 10000, "page": 1000, "poll_stale_minutes": 15,
-            "service_from": "group:svc_*", "site_from": "group:loc_*"}
+            "service_from": "group:svc_*", "site_from": "group:loc_*", "owner_property": "Owner"}
 NODE_COLS = ["N.NodeID", "N.Caption", "N.DNS", "N.IPAddress", "N.Status", "N.StatusDescription", "N.Vendor", "N.MachineType",
              "N.ResponseTime", "N.PercentLoss", "N.UnManaged"]
 OPTIONAL = [
@@ -95,6 +95,21 @@ def opts_of(o):
         else:
             out[key] = DEFAULTS[key]
             bad.append("portal_wall_%s needs group:<glob> or property:<name>; default used" % key)
+    raw_owner = o.get("owner_property", DEFAULTS["owner_property"])
+    if raw_owner is None:
+        out["owner_property"] = DEFAULTS["owner_property"]
+    elif isinstance(raw_owner, str):
+        op = raw_owner.strip()
+        if not op:
+            out["owner_property"] = ""
+        elif IDENT.match(op):
+            out["owner_property"] = op
+        else:
+            out["owner_property"] = DEFAULTS["owner_property"]
+            bad.append("portal_ops_board_owner_property needs an identifier or empty string; default used")
+    else:
+        out["owner_property"] = DEFAULTS["owner_property"]
+        bad.append("portal_ops_board_owner_property needs a string; default used")
     for key in ("swis_url", "ca"):
         value = o.get(key, "")
         if not isinstance(value, str):
@@ -302,6 +317,206 @@ def read_groups(client, o):
             "members": by, "cut": bool(gcut or mcut)}
 
 
+def _sw_bool(v):
+    if isinstance(v, bool):
+        return v
+    if isinstance(v, (int, float)):
+        return v != 0
+    return str(v or "").strip().lower() in ("true", "1", "yes")
+
+
+def read_alerts(client, o=None):
+    """Optional read-only SWQL read of Orion.AlertActive / AlertObjects / AlertConfigurations -> (list|None, why)."""
+    try:
+        act = client.query(
+            "SELECT TOP 500 AlertActiveID, AlertObjectID, TriggeredDateTime, TriggeredMessage, Acknowledged "
+            "FROM Orion.AlertActive ORDER BY TriggeredDateTime DESC"
+        )
+    except Exception as e:  # pylint: disable=broad-except
+        if getattr(e, "kind", "") == "auth":
+            raise
+        return None, "SolarWinds alerts not read: %s" % _txt(e, 180)
+    if not act:
+        return [], ""
+    act = [r for r in act if isinstance(r, dict) and r.get("AlertObjectID") is not None]
+    if not act:
+        return [], ""
+    obj_ids = sorted({int(r["AlertObjectID"]) for r in act if valid_id(r.get("AlertObjectID"))})
+    objs = {}
+    if obj_ids:
+        for i in range(0, len(obj_ids), 200):
+            batch = obj_ids[i:i + 200]
+            try:
+                rows = client.query(
+                    "SELECT AlertObjectID, AlertID, EntityType, EntityCaption, RelatedNodeId, RelatedNodeCaption "
+                    "FROM Orion.AlertObjects WHERE AlertObjectID IN @ids",
+                    {"ids": batch},
+                )
+            except Exception as e:  # pylint: disable=broad-except
+                if getattr(e, "kind", "") == "auth":
+                    raise
+                if getattr(e, "kind", "") == "query":
+                    try:
+                        rows = client.query(
+                            "SELECT AlertObjectID, AlertID, EntityType, EntityCaption, RelatedNodeID, RelatedNodeCaption "
+                            "FROM Orion.AlertObjects WHERE AlertObjectID IN @ids",
+                            {"ids": batch},
+                        )
+                    except Exception as e2:  # pylint: disable=broad-except
+                        if getattr(e2, "kind", "") == "auth":
+                            raise
+                        return None, "SolarWinds alerts not read: %s" % _txt(e2, 180)
+                else:
+                    return None, "SolarWinds alerts not read: %s" % _txt(e, 180)
+            for row in rows or ():
+                if isinstance(row, dict) and row.get("AlertObjectID") is not None:
+                    objs[str(row["AlertObjectID"])] = row
+    confs = {}
+    if objs:
+        aids = sorted({int(ob["AlertID"]) for ob in objs.values() if valid_id(ob.get("AlertID"))})
+        for i in range(0, len(aids), 200):
+            batch = aids[i:i + 200]
+            try:
+                crows = client.query(
+                    "SELECT AlertID, Name, Severity FROM Orion.AlertConfigurations WHERE AlertID IN @ids",
+                    {"ids": batch},
+                )
+                for cr in crows or ():
+                    if isinstance(cr, dict) and cr.get("AlertID") is not None:
+                        confs[str(cr["AlertID"])] = cr
+            except Exception as e:  # pylint: disable=broad-except
+                if getattr(e, "kind", "") == "auth":
+                    raise
+                break
+    out = []
+    for r in act:
+        oid = str(r.get("AlertObjectID") or "")
+        ob = objs.get(oid) or {}
+        aid = str(ob.get("AlertID") or "")
+        cf = confs.get(aid) or {}
+        rnid = ob.get("RelatedNodeId") if ob.get("RelatedNodeId") is not None else ob.get("RelatedNodeID")
+        out.append({
+            "id": r.get("AlertActiveID"),
+            "object_id": r.get("AlertObjectID"),
+            "alert_id": ob.get("AlertID"),
+            "alert_name": _txt(cf.get("Name"), 160),
+            "severity": cf.get("Severity"),
+            "entity_type": _txt(ob.get("EntityType"), 80),
+            "entity_caption": _txt(ob.get("EntityCaption"), 160),
+            "node_id": str(rnid) if valid_id(rnid) else "",
+            "node_caption": _txt(ob.get("RelatedNodeCaption") or ob.get("EntityCaption"), 160),
+            "message": _txt(r.get("TriggeredMessage") or cf.get("Name") or ob.get("EntityCaption"), 240),
+            "triggered_at": epoch(r.get("TriggeredDateTime")),
+            "triggered_raw": _txt(r.get("TriggeredDateTime"), 40),
+            "acknowledged": _sw_bool(r.get("Acknowledged")),
+        })
+    return out, ""
+
+
+def read_temperatures(client, o=None, now=None, history=None):
+    """Optional read-only SWQL read of Orion.HardwareHealth temperature sensors -> (list|None, why)."""
+    rows = None
+    last_err = None
+    for ent in ("Orion.HardwareHealth.HardwareItem", "Orion.HardwareHealth.HardwareItemBase"):
+        try:
+            rows = client.query(
+                "SELECT TOP 2000 NodeID, Name, Value, Unit, Status, HardwareCategoryName FROM %s "
+                "WHERE (IsDeleted = 0 OR IsDeleted IS NULL) AND (IsDisabled = 0 OR IsDisabled IS NULL) AND Value IS NOT NULL" % ent
+            )
+            break
+        except Exception as e:  # pylint: disable=broad-except
+            if getattr(e, "kind", "") == "auth":
+                raise
+            if getattr(e, "kind", "") == "query":
+                try:
+                    rows = client.query("SELECT TOP 2000 NodeID, Name, Value, Unit, Status FROM %s WHERE Value IS NOT NULL" % ent)
+                    break
+                except Exception as e2:  # pylint: disable=broad-except
+                    if getattr(e2, "kind", "") == "auth":
+                        raise
+                    last_err = e2
+            else:
+                return None, "SolarWinds temperatures not read: %s" % _txt(e, 180)
+    if rows is None:
+        return None, "SolarWinds temperatures not read: %s" % _txt(last_err or "entity unavailable", 180)
+
+    ts_now = float(now if now is not None else time.time())
+    cutoff = ts_now - 3600.0
+    temp_units = {"c", "°c", "degc", "celsius", "f", "°f", "degf", "fahrenheit"}
+    temp_words = ("temp", "thermal", "inlet", "exhaust", "ambient")
+
+    def _to_c(v, u_low):
+        fv = _num(v)
+        if fv is None:
+            return None
+        if u_low.startswith(("f", "°f")) or "fahrenheit" in u_low:
+            fv = (fv - 32.0) * 5.0 / 9.0
+        if fv < -60.0 or fv > 200.0:
+            return None
+        return fv
+
+    by_node = {}
+    for r in rows or ():
+        if not isinstance(r, dict) or not valid_id(r.get("NodeID")):
+            continue
+        cat = str(r.get("HardwareCategoryName") or "").strip().lower()
+        unit = str(r.get("Unit") or "").strip().lower()
+        sname = str(r.get("Name") or "").strip().lower()
+        is_temp = ("temp" in cat) or (unit in temp_units) or (not cat and any(w in sname for w in temp_words))
+        if not is_temp:
+            continue
+        val_c = _to_c(r.get("Value"), unit)
+        if val_c is None:
+            continue
+        nid = str(r["NodeID"])
+        ent_n = by_node.setdefault(nid, {"vals": [], "mins": [], "avgs": [], "maxs": [], "worst": "up", "sensors": 0})
+        ent_n["vals"].append(val_c)
+        ent_n["sensors"] += 1
+        vmin = _to_c(r.get("MinValue"), unit)
+        vavg = _to_c(r.get("AvgValue"), unit)
+        vmax = _to_c(r.get("MaxValue"), unit)
+        if vmin is not None:
+            ent_n["mins"].append(vmin)
+        if vavg is not None:
+            ent_n["avgs"].append(vavg)
+        if vmax is not None:
+            ent_n["maxs"].append(vmax)
+        st = sw_code(r.get("Status"))
+        if st == DOWN:
+            ent_n["worst"] = "down"
+        elif st == WARN and ent_n["worst"] != "down":
+            ent_n["worst"] = "warn"
+
+    if history is not None:
+        for nid_h in list(history.keys()):
+            kept_h = [(t, v) for (t, v) in history[nid_h] if t >= cutoff]
+            if kept_h:
+                history[nid_h] = kept_h
+            else:
+                del history[nid_h]
+        for nid, info in by_node.items():
+            lst = history.setdefault(nid, [])
+            for v in info["vals"]:
+                lst.append((ts_now, v))
+
+    out = []
+    for nid, info in by_node.items():
+        samples = [v for (_t, v) in history.get(nid, ())] if (history is not None and history.get(nid)) else info["vals"]
+        vmin = min(info["mins"]) if info["mins"] else min(samples)
+        vmax = max(info["maxs"]) if info["maxs"] else max(samples)
+        vavg = (sum(info["avgs"]) / len(info["avgs"])) if info["avgs"] else (sum(samples) / len(samples))
+        out.append({
+            "node_id": nid,
+            "min": round(vmin, 1),
+            "avg": round(vavg, 1),
+            "max": round(vmax, 1),
+            "unit": "°C",
+            "status": info["worst"],
+            "sensor_count": info["sensors"],
+        })
+    return out, ""
+
+
 class Reader(object):
     """SolarWinds for the Ops monitor, read by this server alone while someone looks (viewed()): one read every `seconds`, the
     groups every GROUPS_EVERY s. snapshot() -> what the model reads. A refused login: no read for auth_retry s (said)."""
@@ -313,9 +528,11 @@ class Reader(object):
         self.lock, self.wake = threading.Lock(), threading.Event()
         self.thread, self.seen = None, 0.0
         self.st = {"state": "never", "why": "", "at": None, "tried": None, "fail_since": None, "next_try": None,
-                   "nodes": None, "cut": False, "notes": [], "groups": None, "groups_at": None, "groups_tried": None, "groups_why": "", "reads": 0}
+                   "nodes": None, "cut": False, "notes": [], "groups": None, "groups_at": None, "groups_tried": None, "groups_why": "",
+                   "alerts": None, "alerts_why": "", "alerts_at": None, "temps": None, "temps_why": "", "temps_at": None, "reads": 0}
         self.fails = 0
         self.refused = set()                    # optional columns this Orion refused: not asked again (Site portal - deploy restarts it)
+        self._temp_hist = {}
 
     def viewed(self):
         now = self.clock()
@@ -379,6 +596,12 @@ class Reader(object):
             extra_props.append((svc_prop, "cp_service", "custom property %s" % svc_prop))
         if site_prop and site_prop != prop and site_prop != svc_prop:
             extra_props.append((site_prop, "cp_site", "custom property %s" % site_prop))
+        owner_prop_raw = o.get("owner_property", DEFAULTS["owner_property"])
+        owner_prop = str(owner_prop_raw).strip() if isinstance(owner_prop_raw, str) else ""
+        if owner_prop and not IDENT.match(owner_prop):
+            owner_prop = ""
+        if owner_prop and owner_prop not in (prop, svc_prop, site_prop):
+            extra_props.append((owner_prop, "cp_owner", "owner custom property %s" % owner_prop))
         need_groups = (not prop) or svc_from.lower().startswith("group:") or site_from.lower().startswith("group:")
         with self.lock:
             groups, gwhy, gat, gtried = self.st["groups"], self.st["groups_why"], self.st["groups_at"], self.st["groups_tried"]
@@ -395,11 +618,27 @@ class Reader(object):
         rows, cut, notes = (read_nodes(client, o, prop, self.refused, self.clock, extra_props=extra_props)
                             if extra_props else read_nodes(client, o, prop, self.refused, self.clock))
         done = self.clock()
+        try:
+            alerts, alerts_why = read_alerts(client, o)
+        except Exception as e:  # pylint: disable=broad-except
+            if getattr(e, "kind", "") == "auth":
+                raise
+            alerts, alerts_why = None, "SolarWinds alerts not read: %s" % _txt(e, 180)
+        alerts_at = self.clock() if alerts is not None else None
+        try:
+            temps, temps_why = read_temperatures(client, o, now=done, history=self._temp_hist)
+        except Exception as e:  # pylint: disable=broad-except
+            if getattr(e, "kind", "") == "auth":
+                raise
+            temps, temps_why = None, "SolarWinds temperatures not read: %s" % _txt(e, 180)
+        temps_at = self.clock() if temps is not None else None
         with self.lock:
             was = self.st["state"]
             self.fails = 0
             self.st.update(state="ok", why="", at=done, tried=now, fail_since=None, next_try=done + o["seconds"], nodes=rows, cut=bool(cut),
-                           notes=notes, groups=groups if need_groups else None, groups_at=gat, groups_tried=gtried, groups_why=gwhy, reads=self.st["reads"] + 1)
+                           notes=notes, groups=groups if need_groups else None, groups_at=gat, groups_tried=gtried, groups_why=gwhy,
+                           alerts=alerts, alerts_why=alerts_why, alerts_at=alerts_at,
+                           temps=temps, temps_why=temps_why, temps_at=temps_at, reads=self.st["reads"] + 1)
         if was in ("auth", "error"):
             self.log({"event": "wall", "source": "solarwinds-monitor", "state": "read again"})
         return self.snapshot()
@@ -706,6 +945,15 @@ def model(snap, view, o, now, since=None, late=LATE_S):
     site_from = str(o.get("site_from") or "group:loc_*").strip()
     svc_prop = svc_from.split(":", 1)[1].strip() if svc_from.lower().startswith("property:") else ""
     site_prop = site_from.split(":", 1)[1].strip() if site_from.lower().startswith("property:") else ""
+    owner_prop_raw = o.get("owner_property", DEFAULTS["owner_property"])
+    owner_prop = str(owner_prop_raw).strip() if isinstance(owner_prop_raw, str) else ""
+    if owner_prop and not IDENT.match(owner_prop):
+        owner_prop = ""
+    out["owner_property"] = owner_prop
+    out["alerts"] = snap.get("alerts")
+    out["alerts_why"] = str(snap.get("alerts_why") or "")
+    out["temps"] = snap.get("temps")
+    out["temps_why"] = str(snap.get("temps_why") or "")
     by_id, odd = {}, 0
     lastsync = not any("LastSync" in x for x in snap.get("notes") or [])     # this Orion gives a node's last poll
     for r in rows:
@@ -726,6 +974,14 @@ def model(snap, view, o, now, since=None, late=LATE_S):
         nid = str(r["NodeID"])
         svc_val = _txt(r.get("cp_service") if svc_prop and svc_prop != prop else r.get("cp_group"), 80) if svc_prop else ""
         site_val = _txt(r.get("cp_site") if site_prop and site_prop not in (prop, svc_prop) else (r.get("cp_service") if site_prop and site_prop == svc_prop else r.get("cp_group")), 80) if site_prop else ""
+        if owner_prop:
+            raw_own = (r.get("cp_group") if owner_prop == prop else
+                       (r.get("cp_service") if owner_prop == svc_prop else
+                        (r.get("cp_site") if owner_prop == site_prop else
+                         (r.get("cp_owner") if "cp_owner" in r else r.get(owner_prop)))))
+            owner_val = _txt(raw_own, 80)
+        else:
+            owner_val = ""
         if nid in by_id:
             by_id[nid].update(c=UNKNOWN, desc="")
             by_id[nid]["cp"].add(_txt(r.get("cp_group"), None))
@@ -734,6 +990,8 @@ def model(snap, view, o, now, since=None, late=LATE_S):
                 by_id[nid]["svc_cp"] = svc_val
             if site_val and not by_id[nid].get("site_cp"):
                 by_id[nid]["site_cp"] = site_val
+            if owner_val and not by_id[nid].get("owner_cp"):
+                by_id[nid]["owner_cp"] = owner_val
             continue
         um_from = _valid_sw_ts(r.get("UnManageFrom")) if unmanaged else None
         um_until = _valid_sw_ts(r.get("UnManageUntil")) if unmanaged else None
@@ -743,7 +1001,7 @@ def model(snap, view, o, now, since=None, late=LATE_S):
                       "desc": desc[:MAX_TEXT], "vendor": _txt(r.get("Vendor"), 60), "model": _txt(r.get("MachineType"), 60),
                       "os": _txt(r.get("OS") or r.get("OperatingSystem"), 60),
                       "polled": epoch(r.get("LastSync")) if lastsync else None, "cp": {_txt(r.get("cp_group"), None)} if prop else set(),
-                      "svc_cp": svc_val, "site_cp": site_val,
+                      "svc_cp": svc_val, "site_cp": site_val, "owner_cp": owner_val,
                       "unmanaged": unmanaged, "um_from": um_from, "um_until": um_until, "last_up_poll": last_up_poll}
         by_id[nid]["cp"].update(r.get("_claimed_groups", ()))
     nodes = list(by_id.values())
@@ -1047,7 +1305,7 @@ def model(snap, view, o, now, since=None, late=LATE_S):
     cnt[UNKNOWN] += len(missing)
     out["counts"] = cnt
     out["complete"] = not out["incomplete"]
-    if svc_prop or site_prop:
+    if svc_prop or site_prop or owner_prop:
         nprops = {}
         for n in nodes:
             entry = {}
@@ -1055,6 +1313,8 @@ def model(snap, view, o, now, since=None, late=LATE_S):
                 entry["service"] = n["svc_cp"]
             if n.get("site_cp"):
                 entry["site"] = n["site_cp"]
+            if owner_prop and n.get("owner_cp"):
+                entry["owner"] = n["owner_cp"]
             if entry:
                 nprops[n["id"]] = entry
         if nprops:
@@ -1273,7 +1533,8 @@ class Board:
         vcs = tuple(sorted((k, s.get("at"), s.get("fleet_read_at"), bool(s.get("aliases")), s.get("state")) for k, s in ((view or {}).get("sources") or {}).items()
                            if isinstance(s, dict) and s.get("kind") == "vcenter"))
         key = (snap.get("at"), snap.get("state"), snap.get("reads"), snap.get("why"),
-               snap.get("groups_why"), snap.get("groups_at"), snap.get("groups_tried"), vcs)
+               snap.get("groups_why"), snap.get("groups_at"), snap.get("groups_tried"),
+               snap.get("alerts_at"), snap.get("alerts_why"), snap.get("temps_at"), snap.get("temps_why"), vcs)
         expiry = (self.cached or {}).get("next_expiry")
         if key != self.key or self.cached is None or (expiry is not None and now >= expiry):
             self.cached = model(snap, view, self.cfg.wall_fleet_opts, now, since=self.since)

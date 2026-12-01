@@ -2501,7 +2501,7 @@ In 1.144.0, the portal top bar consolidates ops and infrastructure pages under t
 
 ### Settings (1.144.0)
 
-- `portal_wall_view`: default ANCC view (`services | lights | cockpit | monitor | health | sitemap | netmap | vmware | capacity`; default `lights`).
+- `portal_wall_view`: default ANCC view (`services | lights | opsboard | cockpit | monitor | health | sitemap | netmap | vmware | capacity`; default `lights`).
 - `portal_wall_cockpit_seconds`: Cockpit auto-rotation interval in seconds (`5` to `300`; default `20`).
 - `portal_operations`: enable the Operations dropdown tab and `/portal/esxi` page (`true | false`; default `true`).
 
@@ -2524,6 +2524,17 @@ The Lights matrix, Service detail, Ops monitor swimlanes, and Site map resolve s
 - **Unmatched nodes (non-network):** Grouped under **`Unassigned (<letters>)`** so missing prefix rules are visible without hiding nodes.
 - **Safety invariants:** ESXi, vCenter, and Photon appliances are never classified or drawn as VMs. Stale, unknown, or truncated feeds/polls are never green; confirmed-down always wins.
 - **Views:** Lights uses a worst-first matrix with numbered cells, clickable Service Detail drill-down (`?view=services&service=<slug>`), proportional health bars, AD Health, and a greyed **Coming later** Network panel when `portal_wall_network_views: false`. Ops monitor groups into horizontal service swimlanes plus a dedicated **ESXi & vCenter Infrastructure** console. Site map plots Natural Earth callout boxes with configured `portal_site_map_links`, an **All Sites** grid in strict `portal_wall_site_order`, and a **WAN Pair Matrix**.
+
+### ANCC Ops board (1.149.0)
+
+The **Ops board** view (`?view=opsboard`, in the wall tab bar and the portal **ANCC** menu) combines a compact `Service × Area` status matrix with live SolarWinds alert and hardware temperature tables:
+
+- **Cells switch (`Cells:`):** `Squares` (default) | `Dots` | `Counts` | `Hexagons` (the Services view hex tile shape), remembered per viewer in `localStorage` (`sa.ancc.opsboard.cells`).
+- **Matrix (`PRI | Service | Area...`):** Services resolve identically to Lights (`resolve_node_service_site` and `svc_` folding) and sort strictly by priority (**1 Critical**, **2 Mission Essential**, **3 Supporting**, then others) and A–Z. Cells aggregate through `evaluate_members` / `SAWallFresh` (green up, yellow warn, red down, grey stale/unknown/unmanaged, blank when empty; stale is never green). Clicking a cell opens a slide-over drawer with `Close` inside and 1.148.4 downtime/unmanaged duration wording.
+- **Right side:** `Updated` UTC timestamp, `View Alerts` / `View Nodes` toggle, `Owner` and `Status` filters, priority legend, sortable tables (**Node Down Alerts & Time in State**, **Other Alerts & Time in State**, **Acknowledged Alerts & Time in State**) read from `Orion.AlertActive` / `Orion.AlertObjects` / `Orion.AlertConfigurations`, and **Device Temperatures (last hour)** Min/Avg/Max read from `Orion.HardwareHealth`. Each optional SWIS read reports `Not read` with its reason on failure or `none` when empty — never fake data.
+- **Settings:**
+  - `portal_ops_board_area`: `country` (default: first 2 letters of the site code, upper case, e.g. `DE`, `IT`, `DJ`) or `site` (one column per site code); unmatched nodes fall in `??`, ordered by `portal_wall_site_order` prefix match then A–Z.
+  - `portal_ops_board_owner_property`: SolarWinds node custom property shown as `Owner` on the Ops board (default `Owner`; empty string `""` hides the `Owner` column and filter).
 
 ### Coded ANCC & Operations errors
 

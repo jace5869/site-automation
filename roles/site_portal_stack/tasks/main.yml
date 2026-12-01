@@ -499,7 +499,7 @@
       # 1.141.1: Site map coordinate overrides mapping (individual entries are validated at runtime with valid_coord)
       - portal_site_map_coords is mapping
       # 1.147.0: ANCC Services, Lights Matrix & Ops Monitor settings
-      - (portal_wall_view | default('lights') | string | lower | trim) in ['services', 'lights', 'cockpit', 'monitor', 'network', 'ad', 'health', 'sitemap', 'netmap', 'vmware', 'capacity']
+      - (portal_wall_view | default('lights') | string | lower | trim) in ['services', 'lights', 'opsboard', 'cockpit', 'monitor', 'network', 'ad', 'health', 'sitemap', 'netmap', 'vmware', 'capacity']
       - (portal_wall_service_from | default('group:svc_*', true) | string | trim) is match('^(group:.+|property:[A-Za-z_][A-Za-z0-9_]{0,63})$')
       - (portal_wall_site_from | default('group:loc_*', true) | string | trim) is match('^(group:.+|property:[A-Za-z_][A-Za-z0-9_]{0,63})$')
       - portal_wall_service_priority is mapping
@@ -507,11 +507,13 @@
       - portal_wall_service_names is mapping
       - portal_wall_site_order is sequence and portal_wall_site_order is not string and portal_wall_site_order is not mapping
       - (portal_wall_tile_shape | default('square') | string | lower | trim) in ['square', 'hex']
+      - (portal_ops_board_area | default('country') | string | lower | trim) in ['country', 'site']
+      - (portal_ops_board_owner_property | default('Owner', true) | string | trim) == '' or (portal_ops_board_owner_property | default('Owner', true) | string | trim) is match('^[A-Za-z_][A-Za-z0-9_]{0,63}$')
     fail_msg: >-
       The wall's settings (docs/SITE_PORTAL.md, "The ops-center wall"): portal_wall_title 1 to 40 characters; portal_wall_seconds 30 to 3600;
       portal_wall_auth_retry_minutes 5 to 1440; each warning under its critical, both 1 to 100; portal_wall_high_minutes 1 to 240; the lists
       as lists (no blank group names in portal_wall_feedback_groups / _readers) and portal_wall_site_places / portal_site_map_coords / portal_wall_service_priority as mappings (priority values 1, 2 or 3);
-      portal_wall_service_from / portal_wall_site_from as group:<glob> or property:<name>; portal_wall_tile_shape square or hex; portal_wall_vcenter: true needs the "VMware vCenter" credential on this deploy (or
+      portal_wall_service_from / portal_wall_site_from as group:<glob> or property:<name>; portal_wall_tile_shape square or hex; portal_ops_board_area country or site; portal_ops_board_owner_property empty or a custom property identifier; portal_wall_vcenter: true needs the "VMware vCenter" credential on this deploy (or
       portal_wall_vcenter_host / _username / _password), portal_wall_ontap: true the "NetApp ONTAP" one and ontap_clusters - nothing was changed.
     quiet: true
 
@@ -757,6 +759,8 @@
     - {src: static/wall-page.css, dest: static/wall-page.css}
     - {src: static/wall-services.js, dest: static/wall-services.js}      # 1.147.0: ANCC Services view
     - {src: static/wall-services.css, dest: static/wall-services.css}
+    - {src: static/wall-ops-board.js, dest: static/wall-ops-board.js}    # 1.149.0: ANCC Ops board view
+    - {src: static/wall-ops-board.css, dest: static/wall-ops-board.css}
     - {src: static/wall-land.js, dest: static/wall-land.js}
     - {src: static/wall-share.js, dest: static/wall-share.js}            # 1.135.0: Share to Teams
     - {src: static/wall-cards.js, dest: static/wall-cards.js}            # 1.141.0: ESXi outage & Capacity Teams share cards
@@ -1355,6 +1359,8 @@
         service_names: "{{ portal_wall_service_names | default({}, true) }}"
         site_order: "{{ portal_wall_site_order | default(['de02', 'it03', 'dj', 'us'], true) }}"
         tile_shape: "{{ portal_wall_tile_shape | default('square', true) | string | lower | trim }}"
+        ops_board_area: "{{ portal_ops_board_area | default('country', true) | string | lower | trim }}"
+        ops_board_owner_property: "{{ portal_ops_board_owner_property | default('Owner', true) | string | trim }}"
         site_places: "{{ portal_wall_site_places | default({}, true) }}"
         netmap_sites: "{{ netmap_sites | default({}, true) }}"     # 1.131.0: the Map's places when portal_wall_site_places has none
       # 1.138.0: Network & AD health wall area, offline Site map, and read-only My access

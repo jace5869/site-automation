@@ -134,6 +134,7 @@
   var ANCC_VIEWS = [
     {id: "services", name: "Services"},
     {id: "lights", name: "Lights"},
+    {id: "opsboard", name: "Ops board"},
     {id: "cockpit", name: "Cockpit"},
     {id: "monitor", name: "Ops monitor"},
     {id: "network", name: "Network"},
@@ -149,6 +150,7 @@
   function sget(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
   function sset(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* this page only */ } }
   function servicesRenderer() { return typeof window !== "undefined" && window.SAWallServices && typeof window.SAWallServices.render === "function"; }
+  function opsBoardRenderer() { return typeof window !== "undefined" && window.SAWallOpsBoard && typeof window.SAWallOpsBoard.render === "function"; }
   function fleetRenderer() { return typeof window !== "undefined" && window.SAWallFleet && typeof window.SAWallFleet.render === "function"; }
   function healthRenderer() { return typeof window !== "undefined" && window.SAWallHealth && typeof window.SAWallHealth.render === "function"; }
   function networkDisabled(id) {
@@ -486,6 +488,7 @@
     var seq = ["cockpit"];
     if (servicesRenderer()) seq.push("services");
     seq.push("lights");
+    if (opsBoardRenderer()) seq.push("opsboard");
     if (fleetRenderer()) seq.push("monitor");
     if (healthRenderer() && !NETWORK_DISABLED) seq.push("network");
     if (healthRenderer()) seq.push("ad");
@@ -495,6 +498,7 @@
   function applyAnccSubView(id) {
     COCKPIT.err = null;
     if (id === "services") { S.area = servicesRenderer() ? "services" : "overview"; if (!servicesRenderer()) COCKPIT.err = {code: "SA-ANCC-01", title: "Services view unavailable", cause: "portal_wall_monitor is off or SolarWinds feed not configured."}; }
+    else if (id === "opsboard") { S.area = opsBoardRenderer() ? "opsboard" : "overview"; if (!opsBoardRenderer()) COCKPIT.err = {code: "SA-ANCC-01", title: "Ops board unavailable", cause: "portal_wall_monitor is off or SolarWinds feed not configured."}; }
     else if (id === "lights") { S.style = "lights"; S.area = "overview"; }
     else if (id === "cockpit") { S.style = "cockpit"; S.area = "overview"; }
     else if (id === "monitor") { S.area = fleetRenderer() ? "monitor" : "overview"; if (!fleetRenderer()) COCKPIT.err = {code: "SA-ANCC-01", title: "Ops monitor unavailable", cause: "portal_wall_monitor is off or SolarWinds feed not configured."}; }
@@ -565,8 +569,8 @@
   }
 
   // ---------------------------------------------------------------- header state
-  function areaTitle(id) { return id === "overview" ? "Overview" : id === "watch" ? "What the wall watches" : id === "services" ? "Services" : id === "network" ? "Network" : id === "ad" ? "Active Directory" : areaOf(id).name; }
-  function areaLampState(id) { return id === "overview" ? overallState() : id === "watch" ? null : id === "services" ? (areaOn("monitor") ? areaState("monitor") : overallState()) : areaState(id); }
+  function areaTitle(id) { return id === "overview" ? "Overview" : id === "watch" ? "What the wall watches" : id === "services" ? "Services" : id === "opsboard" ? "Ops board" : id === "network" ? "Network" : id === "ad" ? "Active Directory" : areaOf(id).name; }
+  function areaLampState(id) { return id === "overview" ? overallState() : id === "watch" ? null : (id === "services" || id === "opsboard") ? (areaOn("monitor") ? areaState("monitor") : overallState()) : areaState(id); }
   function renderHeader() {
     $("#wTitle").textContent = W.title;
     $("#encLbl").textContent = W.enclave || "";
@@ -622,10 +626,12 @@
     de.classList.toggle("freeze", FREEZE);
     de.classList.toggle("fit", S.style === "map" && S.area !== "watch" && innerWidth >= 1600 && innerHeight >= 960);
     if (globalThis.SAWallServices) de.classList.toggle("area-services", S.area === "services");
+    if (globalThis.SAWallOpsBoard) de.classList.toggle("area-opsboard", S.area === "opsboard");
     if (globalThis.SAWallFleet) de.classList.toggle("area-monitor", S.area === "monitor");
     if (globalThis.SAWallHealth) de.classList.toggle("area-health", healthArea());
     // 1.138.0: release the shared stage before another area renders.
     if (!servicesArea() && window.SAWallServices && typeof window.SAWallServices.leave === "function") window.SAWallServices.leave();
+    if (!opsBoardArea() && window.SAWallOpsBoard && typeof window.SAWallOpsBoard.leave === "function") window.SAWallOpsBoard.leave();
     if (!healthArea() && window.SAWallHealth) window.SAWallHealth.leave();
     stage.style.height = "";
     stage.className = STYLE_CLASS[S.style];
@@ -641,6 +647,7 @@
         h("p", "", ["Cause: " + COCKPIT.err.cause + " See " + errDoc])
       ])]);
     } else if (servicesArea()) window.SAWallServices.render(API, stage, S.focusService || "", S.focusSite || "");
+    else if (opsBoardArea()) window.SAWallOpsBoard.render(API, stage);
     else if (monArea()) window.SAWallFleet.render(API, stage);
     else if (healthArea()) window.SAWallHealth.render(API, stage, S.area === "ad" ? "ad" : "net");
     else RENDER[S.style](stage);
@@ -652,17 +659,18 @@
     if (QS.get("check") === "1") setTimeout(function () {
       root.setAttribute("data-check", JSON.stringify({style: S.style, area: S.area, sw: document.documentElement.scrollWidth, iw: innerWidth})); }, 300);
   }
-  function canonicalArea(id) { return id === "fleet" && globalThis.SAWallFleet ? "monitor" : id; }
+  function canonicalArea(id) { return (id === "fleet" && globalThis.SAWallFleet) ? "monitor" : (id === "ops-board" ? "opsboard" : id); }
   function setArea(id) {
     id = canonicalArea(id);
     if (NETWORK_DISABLED && id === "health") id = "ad";
     if (networkDisabled(id)) return;
-    if (id !== "overview" && id !== "watch" && !(id === "services" && servicesRenderer()) && !((id === "network" || id === "ad") && healthRenderer()) && !areaOn(id)) id = "overview";
+    if (id !== "overview" && id !== "watch" && !(id === "services" && servicesRenderer()) && !(id === "opsboard" && opsBoardRenderer()) && !((id === "network" || id === "ad") && healthRenderer()) && !areaOn(id)) id = "overview";
     S.area = id; S.site = "";
-    if (id === "network" || id === "ad" || id === "services" || id === "monitor") S.view = id;
+    if (id === "network" || id === "ad" || id === "services" || id === "opsboard" || id === "monitor") S.view = id;
     closePops(); closeDetail(); render();
   }
   function servicesArea() { return S.area === "services" && servicesRenderer(); }
+  function opsBoardArea() { return S.area === "opsboard" && opsBoardRenderer(); }
   function monArea() { return S.area === "monitor" && fleetRenderer(); }   // only with the monitor on (its script loaded)
   function healthArea() { return !networkDisabled(S.area) && (S.area === "network" || S.area === "ad" || S.area === "health") && healthRenderer(); } // Network and AD are separate views
   function setStyle(st, user) { if (STYLES.indexOf(st) < 0) return; S.style = st; if (user) sset(K_STYLE, st); closePops(); render(); }
@@ -1637,7 +1645,7 @@
     wallPath: String(SRC || "").replace(/api\/wall$/, "wall"),
     share: function (id) { if (!BY[id]) return; openDetail("c:" + id); openShare(id); }
   };
-  if (globalThis.SAWallFleet || globalThis.SAWallServices) Object.assign(API, {
+  if (globalThis.SAWallFleet || globalThis.SAWallServices || globalThis.SAWallOpsBoard) Object.assign(API, {
     src: SRC, test: TEST, frozen: function () { return FREEZE; }, qs: QS, idleResume: IDLE_RESUME, styleName: function () { return STYLE_NAME[S.style]; },
     tileShape: root.getAttribute("data-tile-shape") || "square",
     openLights: function () { S.focusService = ""; S.focusSite = ""; selectAnccView("lights", true); },
@@ -2930,6 +2938,7 @@
   (function () {
     // Coexistence: explicit ?style= / ?area= keeps 1.135-1.143 tests exact; otherwise ?view= -> saved sa.ancc.view -> data-view (lights)
     var st = QS.get("style"), reqView = QS.get("view"), reqArea = QS.get("area");
+    if (reqView === "ops-board") reqView = "opsboard";
     var dflt = root.getAttribute("data-style"), dfltView = root.getAttribute("data-view") || "lights";
     var fallbackStyle = STYLES.indexOf(dflt) >= 0 ? dflt : "cockpit";
     var savedStyle = sget(K_STYLE);
@@ -3010,7 +3019,7 @@
         LOADED = true;
         frame();
         if (!COCKPIT.secCustom && W && typeof W.cockpit_seconds === "number") COCKPIT.sec = Math.max(5, Math.min(300, W.cockpit_seconds));
-        if (S.area !== "overview" && S.area !== "watch" && !servicesArea() && !healthArea() && !areaOn(S.area)) S.area = "overview";
+        if (S.area !== "overview" && S.area !== "watch" && !servicesArea() && !opsBoardArea() && !healthArea() && !areaOn(S.area)) S.area = "overview";
         if (QS.get("kiosk") === "1") setKiosk(true, false);
       }
       render();

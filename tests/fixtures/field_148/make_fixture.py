@@ -436,6 +436,15 @@ def build_fixture():
             "LastSyncAgeS": last_sync_age,
             "WmLat": wm_lat,
             "WmLon": wm_lon,
+            "Owner": (
+                "OPS-DBA" if sp["role"] in ("sql", "dbv")
+                else "OPS-AD" if sp["role"] == "dc"
+                else "OPS-VIRT" if sp["role"] in ("esx", "vc")
+                else "NET-AOR" if sp["role"] == "ntw"
+                else "SYS-WIN" if sp["role"] in ("mail", "fs", "wsus", "sccm", "prt")
+                else "SEC-OPS" if sp["role"] in ("av", "ca", "log")
+                else "SYS-LIN"
+            ),
         })
         node_meta.append({
             "nid": nid,
@@ -909,6 +918,147 @@ def build_fixture():
     }
     site_map_coords["xz99"] = [41.5000, -81.6900]  # matches nothing
 
+    # 8. 1.149.0 Ops board fixture data: SolarWinds alerts (Node Down, Other, Acknowledged) & HardwareHealth temperatures
+    down_nodes = [n for n in nodes if n["Status"] == 2]
+    warn_nodes = [n for n in nodes if n["Status"] == 3]
+    up_nodes = [n for n in nodes if n["Status"] == 1]
+
+    alert_configurations = [
+        {"AlertID": 501, "Name": "Node is down", "Severity": 2, "Enabled": True},
+        {"AlertID": 502, "Name": "High response time or packet loss", "Severity": 1, "Enabled": True},
+        {"AlertID": 503, "Name": "Volume space >= 95%", "Severity": 1, "Enabled": True},
+        {"AlertID": 504, "Name": "Hardware temperature warning", "Severity": 1, "Enabled": True},
+    ]
+    alert_objects = []
+    alerts = []
+    oid_seq = 8100
+    aid_seq = 9100
+
+    # 5 unacknowledged Node Down alerts on Orion.Nodes
+    down_msgs = [
+        "Node Down — primary ICMP poll failed (2 consecutive polls)",
+        "Node Down — heartbeat timeout on management interface",
+        "Node Down — host unreachable from primary poller",
+        "Node Down — agent connection lost",
+        "Node Down — site uplink unreachable",
+    ]
+    for i, dn in enumerate(down_nodes[:5]):
+        oid_seq += 1
+        aid_seq += 1
+        age_s = (19 + i * 23) * 60
+        alert_objects.append({
+            "AlertObjectID": oid_seq,
+            "AlertID": 501,
+            "EntityType": "Orion.Nodes",
+            "EntityCaption": dn["Caption"],
+            "RelatedNodeId": dn["NodeID"],
+            "RelatedNodeCaption": dn["Caption"],
+        })
+        alerts.append({
+            "AlertActiveID": aid_seq,
+            "AlertObjectID": oid_seq,
+            "TriggeredDateTime": _iso(BASE_NOW - age_s),
+            "TriggeredAgeS": age_s,
+            "TriggeredMessage": down_msgs[i % len(down_msgs)],
+            "Acknowledged": False,
+        })
+
+    # 4 unacknowledged Other alerts (warning nodes + volume alert)
+    for i, wn in enumerate(warn_nodes[:3]):
+        oid_seq += 1
+        aid_seq += 1
+        age_s = (14 + i * 17) * 60
+        alert_objects.append({
+            "AlertObjectID": oid_seq,
+            "AlertID": 502,
+            "EntityType": "Orion.Nodes",
+            "EntityCaption": wn["Caption"],
+            "RelatedNodeId": wn["NodeID"],
+            "RelatedNodeCaption": wn["Caption"],
+        })
+        alerts.append({
+            "AlertActiveID": aid_seq,
+            "AlertObjectID": oid_seq,
+            "TriggeredDateTime": _iso(BASE_NOW - age_s),
+            "TriggeredAgeS": age_s,
+            "TriggeredMessage": "Packet loss %d%% and response %d ms above threshold" % (wn["PercentLoss"], wn["ResponseTime"]),
+            "Acknowledged": False,
+        })
+    if volumes:
+        v0 = volumes[0]
+        vnode = next((n for n in nodes if n["NodeID"] == v0["NodeID"]), up_nodes[0])
+        oid_seq += 1
+        aid_seq += 1
+        alert_objects.append({
+            "AlertObjectID": oid_seq,
+            "AlertID": 503,
+            "EntityType": "Orion.Volumes",
+            "EntityCaption": "%s — %s" % (vnode["Caption"], v0["Caption"]),
+            "RelatedNodeId": vnode["NodeID"],
+            "RelatedNodeCaption": vnode["Caption"],
+        })
+        alerts.append({
+            "AlertActiveID": aid_seq,
+            "AlertObjectID": oid_seq,
+            "TriggeredDateTime": _iso(BASE_NOW - 48 * 60),
+            "TriggeredAgeS": 48 * 60,
+            "TriggeredMessage": "Volume %s at %.1f%% used" % (v0["Caption"], v0["VolumePercentUsed"]),
+            "Acknowledged": False,
+        })
+
+    # 3 Acknowledged alerts
+    ack_targets = down_nodes[5:7] + warn_nodes[3:4]
+    for i, an in enumerate(ack_targets):
+        oid_seq += 1
+        aid_seq += 1
+        age_s = (72 + i * 31) * 60
+        is_d = an["Status"] == 2
+        alert_objects.append({
+            "AlertObjectID": oid_seq,
+            "AlertID": 501 if is_d else 504,
+            "EntityType": "Orion.Nodes",
+            "EntityCaption": an["Caption"],
+            "RelatedNodeId": an["NodeID"],
+            "RelatedNodeCaption": an["Caption"],
+        })
+        alerts.append({
+            "AlertActiveID": aid_seq,
+            "AlertObjectID": oid_seq,
+            "TriggeredDateTime": _iso(BASE_NOW - age_s),
+            "TriggeredAgeS": age_s,
+            "TriggeredMessage": "Acknowledged: scheduled maintenance ticket open" if is_d else "Acknowledged: fan curve inspection scheduled",
+            "Acknowledged": True,
+        })
+
+    # 7 devices with HardwareHealth temperature sensors
+    temp_targets = up_nodes[:5] + warn_nodes[:1] + down_nodes[:1]
+    hardware_health = []
+    temp_profiles = [
+        (34.0, 38.5, 43.0, 1),
+        (41.2, 46.8, 52.4, 1),
+        (48.0, 54.5, 61.2, 3),
+        (29.5, 33.1, 37.0, 1),
+        (37.4, 42.0, 47.5, 1),
+        (56.0, 63.4, 71.8, 3),
+        (31.0, 35.2, 39.6, 1),
+    ]
+    hw_id = 3000
+    for i, tn in enumerate(temp_targets):
+        t_min, t_avg, t_max, t_st = temp_profiles[i % len(temp_profiles)]
+        for s_idx, (sname, val) in enumerate((("Inlet Ambient Temp", t_min), ("CPU Package Temp", t_avg), ("Exhaust Thermal", t_max))):
+            hw_id += 1
+            hardware_health.append({
+                "ID": hw_id,
+                "NodeID": tn["NodeID"],
+                "Name": sname,
+                "Value": val,
+                "Unit": "C",
+                "Status": t_st if s_idx == 2 else 1,
+                "HardwareCategoryName": "Temperature",
+                "IsDeleted": False,
+                "IsDisabled": False,
+            })
+
     solarwinds_doc = {
         "base_now": BASE_NOW,
         "seed": SEED,
@@ -919,6 +1069,10 @@ def build_fixture():
         "container_members": members,
         "volumes": volumes,
         "topology": topology,
+        "alert_configurations": alert_configurations,
+        "alert_objects": alert_objects,
+        "alerts": alerts,
+        "hardware_health": hardware_health,
     }
     vcenters_doc = {
         "base_now": BASE_NOW,
@@ -977,6 +1131,14 @@ def build_fixture():
         "title": "ANCC",
         "time_zone": "Europe/Berlin",
         "portal_site_map_coords": site_map_coords,
+        "portal_site_map_links": [
+            ["xa01", "xb02"],
+            ["xb02", "xc03"],
+            ["xc03", "xd04"],
+            ["xd04", "xe05"],
+            ["xe05", "xf06"],
+            ["xf06", "xg07"],
+        ],
         "wall_opts": {
             "service_from": "group:svc_*",
             "site_from": "group:loc_*",
@@ -987,8 +1149,35 @@ def build_fixture():
                 "Core_Messaging": 2,
                 "Web_FrontEnd": 2,
             },
+            "service_names": {
+                "adir": {"name": "Active Directory", "pri": 1},
+                "dc":   {"name": "Active Directory", "pri": 1},
+                "dbse": {"name": "Database", "pri": 1},
+                "dbv":  {"name": "Database", "pri": 1},
+                "sql":  {"name": "Database", "pri": 1},
+                "acas": {"name": "ACAS", "pri": 2},
+                "iav":  {"name": "ACAS", "pri": 2},
+                "nmv":  {"name": "Network Management", "pri": 2},
+                "ansb": {"name": "Ansible", "pri": 2},
+                "web":  {"name": "Web FrontEnd", "pri": 2},
+                "app":  {"name": "App Tier", "pri": 2},
+                "fs":   {"name": "File Shares", "pri": 2},
+                "bkp":  {"name": "Backup Archive", "pri": 2},
+                "mail": {"name": "Core Messaging", "pri": 2},
+                "log":  {"name": "SIEM Logging", "pri": 3},
+                "prt":  {"name": "Print Spooler", "pri": 3},
+                "av":   {"name": "Endpoint AV", "pri": 2},
+                "wsus": {"name": "Patch WSUS", "pri": 3},
+                "sccm": {"name": "Config SCCM", "pri": 3},
+                "ca":   {"name": "PKI CertAuthority", "pri": 2},
+                "esx":  {"name": "Virtualization Platform", "pri": 1},
+                "vc":   {"name": "Virtualization Platform", "pri": 1},
+            },
+            "site_order": ["de02", "it03", "dj", "us"],
             "tile_shape": "square",
             "cockpit_seconds": 20,
+            "ops_board_area": "country",
+            "ops_board_owner_property": "Owner",
         },
         "esxi_nodes": [m["caption"] for m in esx_meta],
         "esxi_dns": [m["dns"] for m in esx_meta],

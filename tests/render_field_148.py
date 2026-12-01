@@ -106,6 +106,13 @@ VIEWS = [
         "wait_js": "!!(document.querySelector('.av .card .cell, .av .card .gauge'))",
         "expect_data": True,
     },
+    {
+        "id": "opsboard",
+        "label": "Ops board",
+        "path": "/portal/wall?view=opsboard&freeze=1",
+        "wait_js": "document.querySelectorAll('table.ob-mx tbody tr.ob-mx-row').length > 0",
+        "expect_data": True,
+    },
 ]
 
 COMBOS = [
@@ -154,12 +161,18 @@ class FakeSwisClient(object):
         "Orion.TopologyConnections",
         "Orion.Container",
         "Orion.ContainerMembers",
+        "Orion.AlertActive",
+        "Orion.AlertObjects",
+        "Orion.AlertConfigurations",
+        "Orion.HardwareHealth.HardwareItem",
     ]
 
-    def __init__(self, sw_doc, now_fn=time.time):
+    def __init__(self, sw_doc, now_fn=time.time, fail_alerts=False, fail_temps=False):
         self.url = "https://swis.corp.example.mil:17774"
         self.sw = sw_doc
         self.now_fn = now_fn
+        self.fail_alerts = fail_alerts
+        self.fail_temps = fail_temps
         self.calls = 0
 
     def _fresh_nodes(self):
@@ -207,6 +220,46 @@ class FakeSwisClient(object):
             elif "n.nodeid >" in low and "last" in params:
                 last = int(params["last"])
                 rows = [r for r in rows if int(r["NodeID"]) > last]
+            cp_matches = re.findall(r"N\.CustomProperties\.([A-Za-z_][A-Za-z0-9_]*)\s+AS\s+([A-Za-z_][A-Za-z0-9_]*)", q)
+            if cp_matches:
+                for r in rows:
+                    for prop_name, alias in cp_matches:
+                        if prop_name in r:
+                            r[alias] = r[prop_name]
+            return self._apply_slice(rows, q)
+
+        if "from orion.alertactive" in low:
+            if self.fail_alerts:
+                raise site_swis.SwisError("Orion.AlertActive not read (simulated SWIS error)", "query")
+            now = self.now_fn()
+            rows = []
+            for a in self.sw.get("alerts") or []:
+                row = dict(a)
+                if row.get("TriggeredAgeS") is not None:
+                    row["TriggeredDateTime"] = _iso(now - float(row["TriggeredAgeS"]))
+                rows.append(row)
+            return self._apply_slice(rows, q)
+
+        if "from orion.alertobjects" in low:
+            if self.fail_alerts:
+                raise site_swis.SwisError("Orion.AlertObjects not read (simulated SWIS error)", "query")
+            rows = list(self.sw.get("alert_objects") or [])
+            ids = set(int(x) for x in (params.get("ids") or []))
+            if ids:
+                rows = [r for r in rows if int(r.get("AlertObjectID", -1)) in ids]
+            return self._apply_slice(rows, q)
+
+        if "from orion.alertconfigurations" in low:
+            rows = list(self.sw.get("alert_configurations") or [])
+            ids = set(int(x) for x in (params.get("ids") or []))
+            if ids:
+                rows = [r for r in rows if int(r.get("AlertID", -1)) in ids]
+            return self._apply_slice(rows, q)
+
+        if "from orion.hardwarehealth.hardwareitem" in low:
+            if self.fail_temps:
+                raise site_swis.SwisError("Orion.HardwareHealth.HardwareItem not read (simulated SWIS error)", "query")
+            rows = list(self.sw.get("hardware_health") or [])
             return self._apply_slice(rows, q)
 
         if "from orion.volumes" in low:
@@ -264,8 +317,12 @@ class FixtureFleetReader(object):
         now = self.now_fn()
         if self._snap is None:
             at = now - 20.0
-            rows, cut, notes = wall_fleet.read_nodes(self.client, self.opts, clock=lambda: at)
+            owner_prop = str(self.opts.get("owner_property", "Owner") or "").strip()
+            extra = [(owner_prop, "cp_owner", "owner custom property %s" % owner_prop)] if owner_prop else None
+            rows, cut, notes = wall_fleet.read_nodes(self.client, self.opts, clock=lambda: at, extra_props=extra)
             groups = wall_fleet.read_groups(self.client, self.opts)
+            alerts, alerts_why = wall_fleet.read_alerts(self.client, self.opts)
+            temps, temps_why = wall_fleet.read_temperatures(self.client, self.opts, now=at)
             self._snap = {
                 "state": "ok",
                 "why": "",
@@ -279,6 +336,12 @@ class FixtureFleetReader(object):
                 "groups": groups,
                 "groups_at": at,
                 "groups_why": "",
+                "alerts": alerts,
+                "alerts_why": alerts_why,
+                "alerts_at": at if alerts is not None else None,
+                "temps": temps,
+                "temps_why": temps_why,
+                "temps_at": at if temps is not None else None,
                 "reads": 1,
             }
         return self._snap
@@ -372,11 +435,14 @@ class FixtureCollector(object):
         return {"sources": sources, "history": history}
 
 
-def start_field_portal(fixture_dir=FIXTURE_DIR):
+def start_field_portal(fixture_dir=FIXTURE_DIR, fail_alerts=False, fail_temps=False, wall_opts_override=None):
     """Start the real site_portal server against the field_148 fixture.
     Returns (base_url, stop_fn, fixture_dict)."""
     fx = load_fixture(fixture_dir)
     pcfg = fx["portal_config"]
+    wall_opts = dict(pcfg.get("wall_opts") or {})
+    if isinstance(wall_opts_override, dict):
+        wall_opts.update(wall_opts_override)
     tmp = tempfile.mkdtemp(prefix="sa-field148-", dir=os.environ.get("TMPDIR"))
     data_dir = os.path.join(tmp, "data")
     rep_dir = os.path.join(tmp, "reports")
@@ -402,11 +468,12 @@ def start_field_portal(fixture_dir=FIXTURE_DIR):
         "PORTAL_WALL_VIEW": "lights",
         "PORTAL_WALL_TEST": "1",
         "PORTAL_WALL_PREVIEW": "0",
-        "PORTAL_WALL_OPTS": json.dumps(pcfg.get("wall_opts") or {}),
+        "PORTAL_WALL_OPTS": json.dumps(wall_opts),
         "PORTAL_WALL_MONITOR_OPTS": {
             "swis_url": "https://swis.corp.example.mil:17774",
-            "service_from": (pcfg.get("wall_opts") or {}).get("service_from", "group:svc_*"),
-            "site_from": (pcfg.get("wall_opts") or {}).get("site_from", "group:loc_*"),
+            "service_from": wall_opts.get("service_from", "group:svc_*"),
+            "site_from": wall_opts.get("site_from", "group:loc_*"),
+            "owner_property": wall_opts.get("ops_board_owner_property", "Owner"),
         },
         "PORTAL_SWIS_LOGIN": json.dumps({"user": "svc_swis_ro", "password": "x"}),
         "PORTAL_WALL_HEALTH": "1",
@@ -428,7 +495,7 @@ def start_field_portal(fixture_dir=FIXTURE_DIR):
     fixed_now = time.time()
     clock = lambda: time.time()
 
-    swis_client = FakeSwisClient(fx["solarwinds"], now_fn=clock)
+    swis_client = FakeSwisClient(fx["solarwinds"], now_fn=clock, fail_alerts=fail_alerts, fail_temps=fail_temps)
     fleet_reader = FixtureFleetReader(swis_client, cfg.wall_fleet_opts, now_fn=clock)
     collector = FixtureCollector(fx["vcenters"], now_fn=clock)
     health_reader = FixtureSwisHealthReader(swis_client, netmap_opts=getattr(cfg, "netmap_opts", None), opts=cfg.wall_health_opts)
@@ -773,6 +840,12 @@ MEASURE_JS = r"""((viewId, vpW, infraNames) => {
     counts.gauges = visCount('.av .gauge');
     counts.counters = visCount('.av .big');
     primaryDrawn = counts.host_cells + counts.cards;
+  } else if (viewId === 'opsboard') {
+    counts.matrix_rows = visCount('table.ob-mx tbody tr.ob-mx-row');
+    counts.cells = visCount('table.ob-mx td.ob-cell[data-svc]');
+    counts.alert_rows = visCount('table.ob-al-tbl tbody tr.ob-al-row');
+    counts.temp_rows = visCount('table.ob-temp-tbl tbody tr');
+    primaryDrawn = counts.matrix_rows;
   }
 
   // 2. Horizontal scroll & elements wider than viewport

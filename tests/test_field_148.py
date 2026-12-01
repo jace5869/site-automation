@@ -11,10 +11,12 @@ Usage:
     TMPDIR=$HOME/.cache/sa-test-tmp PATH=$HOME/.cache/sa-venv222/bin:$PATH \\
         python3 tests/test_field_148.py
 """
+import json
 import os
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -818,6 +820,239 @@ class TestAddendum1484Part2(unittest.TestCase):
         self.assertNotIn("SAWallStyles", wp_js)
         self.assertFalse(os.path.exists(os.path.join(ROOT, "roles", "site_portal_stack", "files", "static", "wall-styles.js")))
         self.assertFalse(os.path.exists(os.path.join(ROOT, "roles", "site_portal_stack", "files", "static", "wall-styles.css")))
+
+
+class TestOpsBoard1490(unittest.TestCase):
+    """1.149.0: Ops board model, priority sort, area order, alerts split, temperatures, and owner custom property."""
+
+    def test_area_code_and_order_areas(self):
+        self.assertEqual(wall_model.area_code_of("de02", "country"), "DE")
+        self.assertEqual(wall_model.area_code_of("it03", "country"), "IT")
+        self.assertEqual(wall_model.area_code_of("dj01", "country"), "DJ")
+        self.assertEqual(wall_model.area_code_of("??", "country"), "??")
+        self.assertEqual(wall_model.area_code_of("de02", "site"), "DE02")
+        self.assertEqual(wall_model.area_code_of("??", "site"), "??")
+
+        ordered = wall_model.order_areas(
+            ["US", "DE", "IT", "FR", "DJ", "??", "BE"],
+            site_order=["de02", "it03", "dj", "us"],
+            area_mode="country",
+        )
+        self.assertEqual(ordered, ["DE", "IT", "DJ", "US", "BE", "FR", "??"])
+
+        ordered_sites = wall_model.order_areas(
+            ["FR01", "DE02", "DE01", "IT03", "??", "BE01"],
+            site_order=["de02", "it03", "dj", "us"],
+            area_mode="site",
+        )
+        self.assertEqual(ordered_sites, ["DE02", "IT03", "BE01", "DE01", "FR01", "??"])
+
+    def test_build_ops_board_priority_sort_stale_safety_alerts_and_owner(self):
+        now = 1796112000.0
+        fleet = {
+            "now": now,
+            "feed": {"state": "ok", "asof": now - 10, "late": 180, "stale": 600},
+            "valid_until": now + 600,
+            "group_by": "groups",
+            "groups": [
+                {"name": "svc_Zeta_P3", "kind": "g", "i": 0},
+                {"name": "svc_Alpha_P2", "kind": "g", "i": 1},
+                {"name": "svc_Bravo_P1", "kind": "g", "i": 2},
+                {"name": "svc_Alpha_P1", "kind": "g", "i": 3},
+            ],
+            "nodes": [
+                [0, "zzde02ap01", "192.0.2.1", "d", -1, 100, now - 600, 1, "Down", "", -1, -1, "", "1", None, now - 10, "de02", -1, "down", now + 600],
+                [1, "zzit03ap02", "192.0.2.2", "w", 150, 10, now - 300, 1, "Warn", "", -1, -1, "", "2", None, now - 10, "it03", -1, "warn", now + 600],
+                [2, "zzfr01ap03", "192.0.2.3", "u", 5, 0, 0, 0, "Up", "", -1, -1, "", "3", None, now - 10, "fr01", -1, "up", now + 600],
+                [3, "zzbe01ap04", "192.0.2.4", "u", 5, 0, 0, 0, "Up", "", -1, -1, "", "4", None, now - 10, "be01", -1, "up", now + 600],
+                [-1, "legacybox01", "192.0.2.5", "u", 5, 0, 0, 0, "Up", "", -1, -1, "", "5", None, now - 10, "", -1, "up", now + 600],
+            ],
+            "all_groups": {
+                "names": ["svc_Zeta_P3", "svc_Alpha_P2", "svc_Bravo_P1", "svc_Alpha_P1"],
+                "by_node": {"1": [0], "2": [1], "3": [2], "4": [3]},
+            },
+            "node_props": {
+                "1": {"owner": "OPS-CORE"},
+                "2": {"owner": "SYS-WIN"},
+            },
+            "alerts": [
+                {"id": 1, "node_id": "1", "node_caption": "zzde02ap01", "entity_type": "Orion.Nodes", "message": "Node down", "triggered_at": now - 1200, "acknowledged": False},
+                {"id": 2, "node_id": "2", "node_caption": "zzit03ap02", "entity_type": "Orion.Nodes", "message": "Packet loss", "triggered_at": now - 900, "acknowledged": False},
+                {"id": 3, "node_id": "1", "node_caption": "zzde02ap01", "entity_type": "Orion.Nodes", "message": "Acked", "triggered_at": now - 1800, "acknowledged": True},
+            ],
+            "temps": [
+                {"node_id": "1", "min": 32.0, "avg": 38.0, "max": 44.0, "unit": "C", "status": "up", "sensor_count": 2},
+            ],
+        }
+        opts = {
+            "service_priority": {"Alpha P1": 1, "Bravo P1": 1, "Alpha P2": 2, "Zeta P3": 3},
+            "site_order": ["de02", "it03"],
+            "ops_board_area": "country",
+            "ops_board_owner_property": "Owner",
+        }
+        ob = wall_model.build_ops_board(fleet, opts, now)
+        self.assertEqual([a["code"] for a in ob["areas"]], ["DE", "IT", "BE", "FR", "??"])
+        self.assertEqual([r["name"] for r in ob["rows"]], ["Alpha P1", "Bravo P1", "Alpha P2", "Service Unknown", "Zeta P3"] if False else ["Alpha P1", "Bravo P1", "Alpha P2", "Zeta P3", "Service Unknown"])
+        self.assertEqual([r["pri"] for r in ob["rows"]], [1, 1, 2, 3, 4])
+        self.assertEqual(len(ob["alerts"]["node_down"]), 1)
+        self.assertEqual(len(ob["alerts"]["other"]), 1)
+        self.assertEqual(len(ob["alerts"]["acknowledged"]), 1)
+        self.assertEqual(ob["alerts"]["node_down"][0]["owner"], "OPS-CORE")
+        self.assertEqual(ob["owners"], ["OPS-CORE", "SYS-WIN"])
+        self.assertTrue(ob["alerts_status"]["read"])
+        self.assertTrue(ob["temperatures_status"]["read"])
+        self.assertEqual(len(ob["temperatures"]), 1)
+
+        # Empty owner_property hides owners
+        ob_no_own = wall_model.build_ops_board(fleet, dict(opts, ops_board_owner_property=""), now)
+        self.assertEqual(ob_no_own["owner_property"], "")
+        self.assertEqual(ob_no_own["owners"], [])
+        self.assertEqual(ob_no_own["alerts"]["node_down"][0]["owner"], "")
+
+        # Stale feed -> no green cell
+        stale_fleet = dict(fleet, feed={"state": "ok", "asof": now - 900, "late": 180, "stale": 600}, valid_until=now - 10)
+        ob_stale = wall_model.build_ops_board(stale_fleet, opts, now)
+        for r in ob_stale["rows"]:
+            for c in r["cells"].values():
+                if c is not None:
+                    self.assertNotEqual(c["status"], "up")
+
+        # Unread alerts & temps -> read=False with reason
+        unread_fleet = dict(fleet, alerts=None, alerts_why="SWIS alerts query failed", temps=None, temps_why="HardwareHealth absent")
+        ob_unread = wall_model.build_ops_board(unread_fleet, opts, now)
+        self.assertFalse(ob_unread["alerts_status"]["read"])
+        self.assertIn("SWIS alerts query failed", ob_unread["alerts_status"]["why"])
+        self.assertEqual(ob_unread["alerts"], {"node_down": [], "other": [], "acknowledged": []})
+        self.assertFalse(ob_unread["temperatures_status"]["read"])
+        self.assertEqual(ob_unread["temperatures"], [])
+
+
+@unittest.skipUnless(harness.find_browser(), "no headless Chrome/Chromium available")
+class TestOpsBoardRenderGates1490(unittest.TestCase):
+    """1.149.0: Headless Chrome render gates for ANCC Ops board."""
+
+    def test_ops_board_render_modes_sort_order_drawer_and_nav(self):
+        base, stop, fx = harness.start_field_portal()
+        self.addCleanup(stop)
+        cdp = harness.CdpClient(harness.find_browser(), width=1280, height=900)
+        self.addCleanup(cdp.close)
+
+        # 1. Portal home ANCC menu has Ops board
+        cdp.go(base + "/portal/")
+        self.assertTrue(cdp.wait_js("!!document.querySelector('[data-nav-dd=\"ancc\"] [data-ancc-view=\"opsboard\"]')", timeout=10))
+
+        # 2. Ops board wall view loads, tab exists in wall tab bar, rows sorted P1->P2->P3->P4 then A-Z, areas ordered
+        cdp.go(base + "/portal/wall?view=opsboard&freeze=1")
+        self.assertTrue(cdp.wait_js("document.querySelectorAll('table.ob-mx tbody tr.ob-mx-row').length > 0", timeout=15))
+        time.sleep(0.25)
+
+        info = cdp.js("""(() => {
+          const tab = document.querySelector('#anccBar [data-ancc-view="opsboard"]');
+          const rows = Array.from(document.querySelectorAll('table.ob-mx tbody tr.ob-mx-row')).map(tr => ({
+            pri: Number(tr.getAttribute('data-pri')),
+            svc: tr.getAttribute('data-svc') || ''
+          }));
+          const areas = Array.from(document.querySelectorAll('table.ob-mx thead th.ob-th-area')).map(th => th.textContent.trim());
+          const modeBtns = Array.from(document.querySelectorAll('[data-ob-cells]')).map(b => b.getAttribute('data-ob-cells'));
+          const activeMode = document.querySelector('table.ob-mx').getAttribute('data-cells-mode');
+          const alertRows = document.querySelectorAll('table.ob-al-tbl tbody tr.ob-al-row').length;
+          const tempRows = document.querySelectorAll('table.ob-temp-tbl tbody tr').length;
+          const priTexts = Array.from(document.querySelectorAll('.ob-pri-item')).map(e => e.textContent);
+          return {
+            hasTab: !!tab,
+            tabText: tab ? tab.textContent.trim() : '',
+            rows,
+            areas,
+            modeBtns,
+            activeMode,
+            alertRows,
+            tempRows,
+            priTexts
+          };
+        })()""")
+        self.assertTrue(info["hasTab"])
+        self.assertEqual(info["tabText"], "Ops board")
+        self.assertEqual(info["modeBtns"], ["squares", "dots", "counts", "hexagons"])
+        self.assertEqual(info["activeMode"], "squares")
+        self.assertGreater(info["alertRows"], 0)
+        self.assertGreater(info["tempRows"], 0)
+        self.assertEqual(len(info["priTexts"]), 3)
+
+        # Verify strict priority then A-Z sort
+        rows = info["rows"]
+        self.assertGreater(len(rows), 10)
+        for i in range(1, len(rows)):
+            prev_r, cur_r = rows[i - 1], rows[i]
+            self.assertLessEqual(prev_r["pri"], cur_r["pri"], (prev_r, cur_r))
+            if prev_r["pri"] == cur_r["pri"]:
+                p_u = 1 if prev_r["svc"].startswith("Unassigned (") else (2 if prev_r["svc"] == "Service Unknown" else 0)
+                c_u = 1 if cur_r["svc"].startswith("Unassigned (") else (2 if cur_r["svc"] == "Service Unknown" else 0)
+                self.assertLessEqual((p_u, prev_r["svc"].casefold()), (c_u, cur_r["svc"].casefold()), (prev_r, cur_r))
+
+        # Verify area column order matches order_areas
+        cfg_order = ((fx.get("portal_config") or {}).get("wall_opts") or {}).get("site_order") or list(wall_model.DEFAULT_SITE_ORDER)
+        expected_areas = wall_model.order_areas(info["areas"], cfg_order, "country")
+        self.assertEqual(info["areas"], expected_areas)
+        self.assertGreaterEqual(len(info["areas"]), 10)
+
+        # 3. Switch through all 4 Cells modes and check localStorage persistence
+        for mode, sel in (("dots", ".ob-dot"), ("counts", ".ob-cnt"), ("hexagons", "svg.ob-hex-svg polygon.ob-hex-poly"), ("squares", ".ob-mk")):
+            cdp.js("document.querySelector('[data-ob-cells=%s]').click()" % json.dumps(mode))
+            self.assertTrue(cdp.wait_js("document.querySelector('table.ob-mx.mode-%s %s') !== null" % (mode, sel), timeout=5), mode)
+            saved = cdp.js("localStorage.getItem('sa.ancc.opsboard.cells')")
+            self.assertEqual(saved, mode)
+
+        # Check persistence across reload (with Dots remembered)
+        cdp.js("document.querySelector('[data-ob-cells=\"dots\"]').click()")
+        time.sleep(0.1)
+        cdp.go(base + "/portal/wall?view=opsboard&freeze=1")
+        self.assertTrue(cdp.wait_js("document.querySelector('table.ob-mx.mode-dots') !== null", timeout=10))
+
+        # 4. Click a down cell -> drawer opens with Close inside and downtime wording
+        clicked = cdp.js("""(() => {
+          const c = document.querySelector('table.ob-mx td.ob-cell.st-down[data-svc]') || document.querySelector('table.ob-mx td.ob-cell[data-svc]');
+          if (!c) return false;
+          c.click();
+          return true;
+        })()""")
+        self.assertTrue(clicked)
+        self.assertTrue(cdp.wait_js("!!document.querySelector('.ob-drawer .ob-drw-close')", timeout=5))
+        drw_ok = cdp.js("""(() => {
+          const box = document.querySelector('.ob-drawer').getBoundingClientRect();
+          const cls = document.querySelector('.ob-drawer .ob-drw-close').getBoundingClientRect();
+          return {
+            inside: cls.left >= box.left - 1 && cls.right <= box.right + 1 && cls.top >= box.top - 1 && cls.bottom <= box.bottom + 1,
+            closeText: document.querySelector('.ob-drawer .ob-drw-close').textContent.trim(),
+            nodes: document.querySelectorAll('.ob-drawer .ob-drw-node').length
+          };
+        })()""")
+        self.assertTrue(drw_ok["inside"], drw_ok)
+        self.assertEqual(drw_ok["closeText"], "Close")
+        self.assertGreater(drw_ok["nodes"], 0)
+        cdp.js("document.querySelector('.ob-drawer .ob-drw-close').click()")
+        self.assertTrue(cdp.wait_js("!document.querySelector('.ob-drawer')", timeout=5))
+
+    def test_ops_board_swis_alert_failure_shows_not_read(self):
+        base, stop, _fx = harness.start_field_portal(fail_alerts=True)
+        self.addCleanup(stop)
+        cdp = harness.CdpClient(harness.find_browser(), width=1280, height=900)
+        self.addCleanup(cdp.close)
+
+        cdp.go(base + "/portal/wall?view=opsboard&freeze=1")
+        self.assertTrue(cdp.wait_js("document.querySelectorAll('table.ob-mx tbody tr.ob-mx-row').length > 0", timeout=15))
+        time.sleep(0.2)
+        res = cdp.js("""(() => {
+          const tables = Array.from(document.querySelectorAll('[data-ob-alert-table]'));
+          return tables.map(t => ({
+            key: t.getAttribute('data-ob-alert-table'),
+            fakeRows: t.querySelectorAll('tr.ob-al-row').length,
+            text: t.innerText.toLowerCase()
+          }));
+        })()""")
+        self.assertEqual(len(res), 3)
+        for t in res:
+            self.assertEqual(t["fakeRows"], 0, t)
+            self.assertIn("not read", t["text"], t)
 
 
 if __name__ == "__main__":
