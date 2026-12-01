@@ -352,13 +352,31 @@ class Templates(object):
         return not pats or any(fnmatch.fnmatchcase(e["name"].casefold(), x) for x in pats)
 
     def _no_limit(self, e):
-        """1.148.4: True when catalog entry e runs on the AAP side (ask_limit: false) and must never carry a Limit or
+        """1.148.4: True when catalog entry e runs only on the AAP side and must never carry a Limit or
         ask_limit_on_launch. Excludes made_by portal templates that are not workflow steps or NEVER_ALONE."""
         if e.get("ask_limit") is not False:
             return False
         if e.get("made_by") and e["name"] not in (self.p.get("needed") or []) and e.get("playbook") not in NEVER_ALONE:
             return False
-        return True
+        root = self.p.get("variables_dir")
+        if not root:
+            return False
+        import yaml
+
+        try:
+            with open(os.path.join(root, e["playbook"]), encoding="utf-8") as fh:
+                plays = yaml.safe_load(fh)
+        except (OSError, UnicodeError, yaml.YAMLError):
+            return False
+        stand_in = ("{{ 'localhost' if ansible_limit | default('', true) | length == 0 "
+                    "or 'localhost' in query('ansible.builtin.inventory_hostnames', ansible_limit) "
+                    "else query('ansible.builtin.inventory_hostnames', ansible_limit) | first | default('localhost') }}")
+        return isinstance(plays, list) and bool(plays) and all(
+            isinstance(play, dict) and (
+                " ".join(str(play.get("hosts", "")).split()) in ("localhost", stand_in)
+                or (play.get("hosts") == "all:localhost" and "SA-LIMIT-01" in str(play.get("name", "")))
+            ) for play in plays
+        )
 
     def matched(self, e):
         """aap_templates_match's words for this catalog entry - none for an area aap_templates_rename_skip_areas leaves out."""
@@ -577,7 +595,8 @@ class Templates(object):
             m = self.matched(e)
             diff, mdiff = {}, {}                  # mdiff: what aap_templates_match brings right without overwrite
             for k, v in fields.items():
-                if k == "ask_limit_on_launch" and name in limit_fix_patches and "ask_limit_on_launch" in limit_fix_patches[name]:
+                if k == "ask_limit_on_launch" and e.get("ask_limit") is False:
+                    # The controller-only cleanup owns this field, including during overwrite and prompt matching.
                     continue
                 have_v = (t.get(k) or "run") if k == "job_type" else t.get(k)
                 if have_v != v and (k != "inventory" or "inventory" in m):

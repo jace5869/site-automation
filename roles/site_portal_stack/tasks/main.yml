@@ -306,7 +306,7 @@
 - name: Settings | portal_wall_style is a known name
   ansible.builtin.assert:
     that:
-      - (portal_wall_style | default('cockpit') | string | lower | trim) in ['lights', 'cockpit', 'map']
+      - _portal_wall_style in ['lights', 'cockpit', 'map']
     fail_msg: "portal_wall_style must be lights, cockpit or map."
     quiet: true
 
@@ -1317,7 +1317,7 @@
       PORTAL_WALL: "{{ '1' if portal_wall | bool else '0' }}"
       PORTAL_WALL_TITLE: "{{ portal_wall_title | string | trim }}"
       PORTAL_WALL_PREVIEW: "{{ '1' if portal_wall_preview | bool else '0' }}"
-      PORTAL_WALL_STYLE: "{{ portal_wall_style | default('cockpit') | string | lower | trim }}"    # 1.135.0
+      PORTAL_WALL_STYLE: "{{ _portal_wall_style }}"                                              # 1.135.0
       PORTAL_WALL_VIEW: "{{ portal_wall_view | default('lights') | string | lower | trim }}"        # 1.144.0
       PORTAL_WALL_COCKPIT_SECONDS: "{{ portal_wall_cockpit_seconds | default(20) | int | string }}"  # 1.144.0
       PORTAL_OPERATIONS: "{{ '1' if portal_operations | default(true) | bool else '0' }}"            # 1.144.0

@@ -83,6 +83,18 @@
   check_mode: false
   when: portal_proxy_mode in ['auto', 'own_nginx'] or (portal_own_nginx | bool)
 
+- name: Before | normalize the wall style
+  ansible.builtin.set_fact:
+    _portal_wall_style_requested: "{{ _requested_wall_style }}"
+    _portal_wall_style: "{{ 'cockpit' if _requested_wall_style in ['metro', 'strata', 'relay'] else _requested_wall_style }}"
+  vars:
+    _requested_wall_style: "{{ portal_wall_style | default('cockpit') | string | lower | trim }}"
+
+- name: Before | warn when a wall style is unavailable
+  ansible.builtin.debug:
+    msg: "WARNING: portal_wall_style '{{ _portal_wall_style_requested }}' is unavailable. Using {{ _portal_wall_style }}."
+  when: _portal_wall_style_requested != _portal_wall_style
+
 - name: Before | check core settings syntax (SA-PORTAL-09)
   ansible.builtin.set_fact:
     _portal_c09_problems: >-
@@ -91,7 +103,7 @@
       {{ ([] if (portal_path is match('^/[A-Za-z0-9_-]+/$')) else ['portal_path must match ^/[A-Za-z0-9_-]+/$'])
          + ([] if (m_val in ['auto', 'always', 'off']) else ['portal_motion must be auto|always|off'])
          + ([] if (s_val in ['none', 'christmas', 'auto']) else ['portal_theme_season must be none|christmas|auto'])
-         + ([] if ((portal_wall_style | default('cockpit') | string | lower | trim) in ['lights', 'cockpit', 'map']) else ['portal_wall_style invalid'])
+         + ([] if (_portal_wall_style in ['lights', 'cockpit', 'map']) else ['portal_wall_style invalid'])
          + ([] if (portal_reports_dir is match('^/')) else ['portal_reports_dir must be absolute']) }}
 
 - name: Before | load actions for preflight check (SA-PORTAL-10)

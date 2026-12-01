@@ -291,6 +291,7 @@ class AapTemplatesLimitCleanup(unittest.TestCase):
             overwrite=False,
             create_alias=False,
             needed=["STIG Manager - update"],
+            variables_dir=REPO,
         )
         self.templates = []
         self.writes = []
