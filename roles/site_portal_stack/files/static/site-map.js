@@ -13,8 +13,8 @@
   var WALL_URL = ROOT.getAttribute("data-wall") || "/portal/wall";
 
   var S = {
-    data: null, etag: "", failMsg: "", loading: false,
-    view: "split", filter: "all", query: "", region: "all",
+    data: null, etag: "", failMsg: "", loading: false, receivedAt: 0, lastSig: "",
+    view: "wall", filter: "all", query: "", region: "all",
     cluster: false, wan: true, dimOk: false, board: false,
     tour: false, tourIdx: 0, tourTick: 0,
     zoom: 1.0, cx: 0.0, cy: 0.36, // Mercator normalized [0..1] x [0..1], cx in [-180..180] lon, cy in [0..1]
@@ -121,8 +121,52 @@
     return raw && raw.toLowerCase() !== kind.toLowerCase() ? (kind + " (" + raw + ")") : kind;
   }
 
-  function filteredSites() {
-    var list = (S.data && S.data.sites) || [];
+  function wallFresh() { return (typeof window !== "undefined" && window.SAWallFresh) || null; }
+  function mapNowMs(doc) {
+    if (doc && doc.now != null) {
+      var elapsed = S.receivedAt ? Math.max(0, Date.now() - S.receivedAt) : 0;
+      return Number(doc.now) * 1000 + elapsed;
+    }
+    return Date.now();
+  }
+  function evalMap(doc) {
+    var wf = wallFresh();
+    if (wf && typeof wf.evaluateSiteMap === "function") {
+      return wf.evaluateSiteMap(doc, mapNowMs(doc), {failMsg: S.failMsg});
+    }
+    var rawSites = (doc && Array.isArray(doc.sites)) ? doc.sites : [];
+    var rawLinks = (doc && Array.isArray(doc.links)) ? doc.links : [];
+    var rawFeed = (doc && doc.feed) ? doc.feed : {};
+    var isCut = !!(doc && (doc.cut || rawFeed.cut));
+    var sites = rawSites.map(function (s) {
+      var cp = {};
+      if (s) Object.keys(s).forEach(function (k) { cp[k] = s[k]; });
+      cp.status = "stale";
+      return cp;
+    });
+    var links = rawLinks.map(function (lk) {
+      var cp = {};
+      if (lk) Object.keys(lk).forEach(function (k) { cp[k] = lk[k]; });
+      cp.status = "stale";
+      return cp;
+    });
+    var placed = sites.filter(function (s) { return s.placed; }).length;
+    return {
+      state: "stale",
+      feed: S.failMsg ? {fresh: "stale", why: S.failMsg} : {fresh: "stale", why: rawFeed.why || "Freshness model unavailable"},
+      counts: {all: sites.length, placed: placed, unplaced: sites.length - placed, crit: 0, warn: 0, stale: sites.length, ok: 0},
+      sites: sites,
+      allSites: sites,
+      links: links,
+      isCut: isCut,
+      feedExpired: true,
+      feedIncomplete: true,
+      sig: "stale|" + sites.length + "|" + (S.failMsg ? 1 : 0)
+    };
+  }
+
+  function filteredSites(allSites) {
+    var list = Array.isArray(allSites) ? allSites : ((S.data && S.data.sites) || []);
     var q = (S.query || "").trim().toLowerCase();
     return list.filter(function (s) {
       if (S.filter === "unplaced" && s.placed) return false;
@@ -148,6 +192,7 @@
       S.failMsg = "";
       if (doc) {
         S.data = doc;
+        S.receivedAt = Date.now();
         S.pollLeft = Math.max(15, Number(doc.poll) || 60);
         if (!S.fitted) { S.fitted = true; fitAllPlaced(); }
       }
@@ -345,6 +390,7 @@
     }
 
     // 4. Neon F Site Callouts & Clusters with collision-avoiding placement
+    var calloutLayer = sv("g", {class: "sm-callout-layer"});
     var placed = sites.filter(function (s) { return s.placed && s.lat !== null && s.lon !== null; });
     var clusters = buildClusters(placed);
     var placedBoxes = [];
@@ -356,7 +402,7 @@
     ];
     clusters.forEach(function (cl) {
       if (cl.items.length > 1) {
-        svg.appendChild(clusterGroup(cl));
+        calloutLayer.appendChild(clusterGroup(cl));
       } else {
         var s = cl.items[0];
         var chosen = null;
@@ -373,9 +419,10 @@
           chosen = {l: fx, r: fx + cw, t: fy, b: fy + ch};
         }
         placedBoxes.push(chosen);
-        svg.appendChild(pinGroup(s, cl.x, cl.y, chosen));
+        calloutLayer.appendChild(pinGroup(s, cl.x, cl.y, chosen));
       }
     });
+    svg.appendChild(calloutLayer);
 
     // Interactions: drag pan, wheel zoom, cursor lat/lon
     svg.addEventListener("mousedown", function (ev) {
@@ -542,7 +589,7 @@
     return h("div", "sm-tbl-wrap", [h("table", "sm-tbl", [h("thead", "", [trH]), tb])]);
   }
 
-  function renderDrawer() {
+  function renderDrawer(ev) {
     var back = document.getElementById("sm-back");
     if (!back) {
       back = h("div", "sm-back", [], {id: "sm-back", role: "dialog", "aria-modal": "true"});
@@ -553,6 +600,13 @@
     if (!S.drawer) { back.classList.remove("on"); return; }
     back.classList.add("on");
     var k = S.drawer.kind, it = S.drawer.item, doc = S.data || {};
+    var curEv = ev || (S.data ? evalMap(S.data) : null);
+    if (curEv && it && it.id != null) {
+      var pool = k === "site" ? curEv.sites : curEv.links;
+      for (var pi = 0; pi < pool.length; pi++) {
+        if (pool[pi] && pool[pi].id === it.id) { it = pool[pi]; break; }
+      }
+    }
     var drw = h("div", "sm-drw");
     var xBtn = h("button", "sm-drw-x", ["×"], {type: "button", "aria-label": "Close drawer"});
     xBtn.addEventListener("click", function () { S.drawer = null; renderDrawer(); });
@@ -668,9 +722,11 @@
       return;
     }
     var doc = S.data;
-    var feed = S.failMsg ? {fresh: "stale", why: S.failMsg} : (doc.feed || {});
-    var cnt = doc.counts || {};
-    var sites = filteredSites();
+    var ev = evalMap(doc);
+    S.lastSig = ev.sig;
+    var feed = ev.feed;
+    var cnt = ev.counts;
+    var sites = filteredSites(ev.sites);
 
     // 1. HUD
     var hud = h("div", "sm-hud");
@@ -699,15 +755,17 @@
     hud.appendChild(hudR);
     ROOT.appendChild(hud);
 
-    // 2. Status banner (never green when stale/unread)
-    var bSt = S.failMsg ? "stale" : (doc.state || "stale");
+    // 2. Status banner (never green when stale/unread/truncated; fresh confirmed crit/warn always wins)
+    var isCut = ev.isCut;
+    var bSt = ev.state;
     var bTxt = S.failMsg ? S.failMsg + " — showing last known map"
-      : bSt === "crit" ? ((cnt.crit || 0) + " site" + (cnt.crit === 1 ? "" : "s") + " critical")
-      : bSt === "warn" ? ((cnt.warn || 0) + " site" + (cnt.warn === 1 ? "" : "s") + " warning")
+      : bSt === "crit" ? ((cnt.crit || 0) + " site" + (cnt.crit === 1 ? "" : "s") + " critical" + (isCut ? " · inventory incomplete" : ""))
+      : bSt === "warn" ? ((cnt.warn || 0) + " site" + (cnt.warn === 1 ? "" : "s") + " warning" + (isCut ? " · inventory incomplete" : ""))
       : bSt === "ok" ? ((cnt.placed || 0) + " placed sites current and OK")
+      : isCut ? ("Incomplete — " + (feed.why || "SolarWinds inventory truncated (shown grey, never green)"))
       : ("Not current — " + (feed.why || "SolarWinds feed not read yet (shown grey, never green)"));
     ROOT.appendChild(h("div", "sm-ban " + bSt, [
-      h("span", "tag", [statusWord(bSt)]),
+      h("span", "tag", [isCut && bSt === "stale" ? "INCOMPLETE" : statusWord(bSt)]),
       h("b", "", [bTxt]),
       cnt.unplaced ? h("span", "sub", [cnt.unplaced + " unplaced site(s) kept in queue — never dropped"]) : null
     ]));
@@ -729,7 +787,7 @@
     // 3. Toolbar
     var bar = h("div", "sm-bar");
     var vSeg = h("div", "sm-seg", [], {role: "group", "aria-label": "View mode"});
-    [["split", "Split"], ["wall", "Map focus"], ["list", "List (fallback)"]].forEach(function (v) {
+    [["wall", "Callout map"], ["split", "Split"], ["list", "List"]].forEach(function (v) {
       var b = h("button", "", [v[1]], {type: "button", "aria-pressed": S.view === v[0] ? "true" : "false"});
       b.addEventListener("click", function () { S.view = v[0]; render(); });
       vSeg.appendChild(b);
@@ -774,60 +832,86 @@
     bar.appendChild(barR);
     ROOT.appendChild(bar);
 
-    // 4. Main stage (Split / Map focus / List fallback)
+    // 4. Main stage (Callout map / Split / List)
     var stage = h("div", "sm-stage mode-" + S.view);
     if (S.view === "list") {
       stage.appendChild(buildFallbackTable(sites));
     } else {
-      stage.appendChild(buildMapCanvas(sites, doc.links || []));
-      // Side list (placed worst-first + unplaced queue)
-      var side = h("aside", "sm-side");
-      var qIn = h("input", "sm-q", [], {type: "search", placeholder: "Search sites or regions…", value: S.query, "aria-label": "Search sites"});
-      qIn.addEventListener("input", function () { S.query = qIn.value; render(); });
-      side.appendChild(h("div", "sm-side-h", [h("b", "", ["Sites · worst first (" + sites.length + ")"]), qIn]));
-      var slist = h("div", "sm-slist");
-      var placedS = sites.filter(function (s) { return s.placed; });
-      var unplS = sites.filter(function (s) { return !s.placed; });
-      function siteCard(s) {
-        var srcKind = coordSourceKind(s);
-        var it = h("button", "sm-item " + s.status + (S.selected === s.id ? " sel" : ""), [
-          h("div", "sm-item-t", [h("b", "", [s.name]), h("span", "sm-badge " + s.status, [statusWord(s.status)])]),
-          h("div", "sm-item-m", [(s.node_note || s.up + "/" + s.nodes + " up" + (s.down ? " · " + s.down + " down" : "")) +
-            (s.rtt != null ? " · " + s.rtt + " ms" : "") + " · " + srcKind +
-            (s.placed ? "" : " · " + (s.unplaced_why || "no coordinates"))])
-        ], {type: "button"});
-        it.addEventListener("click", function () {
-          S.selected = s.id; S.drawer = {kind: "site", item: s}; S.tour = false;
-          if (s.placed) { S.cx = s.lon; S.cy = latToY(s.lat); S.zoom = Math.max(S.zoom, 4); }
-          render();
-        });
-        return it;
+      var mapLinks = ev.links || [];
+      var mapBox = buildMapCanvas(sites, mapLinks);
+      if (S.view === "wall") {
+        var placedCnt = sites.filter(function (s) { return s.placed && s.lat !== null && s.lon !== null; }).length;
+        var allPool = orderSiteObjects(ev.allSites && ev.allSites.length ? ev.allSites : ev.sites, doc.site_order);
+        var unplacedCnt = Math.max(0, allPool.length - placedCnt);
+        var leg = h("div", "sm-map-legend", [
+          h("div", "sm-map-leg-items", [
+            h("span", "sm-leg-it", [h("i", "sm-leg-dot crit"), "Down"]),
+            h("span", "sm-leg-it", [h("i", "sm-leg-dot warn"), "Warning"]),
+            h("span", "sm-leg-it", [h("i", "sm-leg-dot stale"), "Unknown / Stale (never green)"]),
+            h("span", "sm-leg-it", [h("i", "sm-leg-dot empty"), "No nodes"]),
+            h("span", "sm-leg-it", [h("i", "sm-leg-dot ok"), "Up"])
+          ]),
+          h("span", "sm-map-leg-sum", [
+            placedCnt + " mapped pins \u00b7 " + mapLinks.length + " plotted WAN arcs" + (unplacedCnt ? (" \u00b7 " + unplacedCnt + " unplaced sites listed below") : "")
+          ])
+        ]);
+        stage.appendChild(h("div", "sm-map-card", [mapBox, leg]));
+      } else {
+        stage.appendChild(mapBox);
+        // Side list (placed worst-first + unplaced queue)
+        var side = h("aside", "sm-side");
+        var qIn = h("input", "sm-q", [], {type: "search", placeholder: "Search sites or regions…", value: S.query, "aria-label": "Search sites"});
+        qIn.addEventListener("input", function () { S.query = qIn.value; render(); });
+        side.appendChild(h("div", "sm-side-h", [h("b", "", ["Sites · worst first (" + sites.length + ")"]), qIn]));
+        var slist = h("div", "sm-slist");
+        var placedS = sites.filter(function (s) { return s.placed; });
+        var unplS = sites.filter(function (s) { return !s.placed; });
+        function siteCard(s) {
+          var srcKind = coordSourceKind(s);
+          var it = h("button", "sm-item " + s.status + (S.selected === s.id ? " sel" : ""), [
+            h("div", "sm-item-t", [h("b", "", [s.name]), h("span", "sm-badge " + s.status, [statusWord(s.status)])]),
+            h("div", "sm-item-m", [(s.node_note || s.up + "/" + s.nodes + " up" + (s.down ? " · " + s.down + " down" : "")) +
+              (s.rtt != null ? " · " + s.rtt + " ms" : "") + " · " + srcKind +
+              (s.placed ? "" : " · " + (s.unplaced_why || "no coordinates"))])
+          ], {type: "button"});
+          it.addEventListener("click", function () {
+            S.selected = s.id; S.drawer = {kind: "site", item: s}; S.tour = false;
+            if (s.placed) { S.cx = s.lon; S.cy = latToY(s.lat); S.zoom = Math.max(S.zoom, 4); }
+            render();
+          });
+          return it;
+        }
+        if (!placedS.length && !unplS.length) {
+          slist.appendChild(h("div", "sm-item stale", [h("div", "sm-item-m", ["No sites match the filter."])]));
+        }
+        placedS.forEach(function (s) { slist.appendChild(siteCard(s)); });
+        if (unplS.length) {
+          slist.appendChild(h("div", "sm-unpl-h", ["Unplaced sites (" + unplS.length + ") — never dropped"]));
+          unplS.forEach(function (s) { slist.appendChild(siteCard(s)); });
+        }
+        side.appendChild(slist);
+        stage.appendChild(side);
       }
-      if (!placedS.length && !unplS.length) {
-        slist.appendChild(h("div", "sm-item stale", [h("div", "sm-item-m", ["No sites match the filter."])]));
-      }
-      placedS.forEach(function (s) { slist.appendChild(siteCard(s)); });
-      if (unplS.length) {
-        slist.appendChild(h("div", "sm-unpl-h", ["Unplaced sites (" + unplS.length + ") — never dropped"]));
-        unplS.forEach(function (s) { slist.appendChild(siteCard(s)); });
-      }
-      side.appendChild(slist);
-      stage.appendChild(side);
     }
     ROOT.appendChild(stage);
 
     if (S.view !== "list") {
-      var allSites = orderSiteObjects(doc.all_sites && doc.all_sites.length ? doc.all_sites : doc.sites, doc.site_order);
+      var allSites = orderSiteObjects(ev.allSites && ev.allSites.length ? ev.allSites : ev.sites, doc.site_order);
+      var allCard = null;
       if (allSites.length) {
         var gridCards = allSites.map(function (st) {
           var tot = Math.max(1, st.nodes || 0);
           var hb = h("div", "sm-hbar", null, {"aria-hidden": "true"});
-          [["crit", st.down || 0], ["warn", st.warn || 0], ["stale", st.stale || 0], ["ok", st.up || 0], ["off", st.unmanaged || 0]].forEach(function (seg) {
+          var segs = (ev.feedExpired || ev.feedIncomplete || st.status === "stale")
+            ? [["crit", st.down || 0], ["warn", st.warn || 0], ["stale", (st.stale || 0) + (st.up || 0)], ["off", st.unmanaged || 0]]
+            : [["crit", st.down || 0], ["warn", st.warn || 0], ["stale", st.stale || 0], ["ok", st.up || 0], ["off", st.unmanaged || 0]];
+          segs.forEach(function (seg) {
             if (!seg[1] || !st.nodes) return;
             var sp = h("span", "sm-hseg " + seg[0]);
             if (sp.style) sp.style.width = ((seg[1] / tot) * 100).toFixed(2) + "%";
             hb.appendChild(sp);
           });
+          var upShown = (ev.feedExpired || st.status === "stale") ? 0 : (st.up || 0);
           var card = h("button", "sm-all-site " + (st.status || "stale") + (S.selected === st.id ? " sel" : ""), [
             h("div", "sm-all-top", [
               h("span", "sm-all-code", [String(st.name || st.id || "").toUpperCase()]),
@@ -835,8 +919,8 @@
             ]),
             hb,
             h("div", "sm-all-meta", [
-              st.nodes ? ((st.up || 0) + "/" + st.nodes + " up" + (st.down ? (" \u00b7 " + st.down + " down") : st.warn ? (" \u00b7 " + st.warn + " warn") : "")) : "0 monitored nodes",
-              !st.placed ? " \u00b7 no map pin" : ""
+              st.nodes ? (upShown + "/" + st.nodes + " up" + (st.down ? (" \u00b7 " + st.down + " down") : st.warn ? (" \u00b7 " + st.warn + " warn") : "")) : "0 monitored nodes",
+              st.placed && st.lat != null && st.lon != null ? (" \u00b7 " + st.lat.toFixed(1) + ", " + st.lon.toFixed(1)) : " \u00b7 Unplaced (no coords)"
             ])
           ], {type: "button", "data-site-card": st.id});
           card.addEventListener("click", function () {
@@ -849,16 +933,17 @@
           });
           return card;
         });
-        ROOT.appendChild(h("section", "sm-all-card", [
+        var ordTxt = Array.isArray(doc.site_order) && doc.site_order.length ? (doc.site_order.join(", ") + ", then A-Z") : "portal_wall_site_order";
+        allCard = h("section", "sm-all-card", [
           h("div", "sm-sec-hd", [
-            h("h2", "", ["All Sites (" + allSites.length + ")"]),
-            h("span", "sm-sec-sub", ["Ordered by portal_wall_site_order \u00b7 Grey = stale, unknown, or 0 nodes"])
+            h("h2", "", ["All Sites (Strict Site Order) \u00b7 " + allSites.length]),
+            h("span", "sm-sec-sub", [ordTxt])
           ]),
           h("div", "sm-all-grid", gridCards)
-        ], {"aria-label": "All sites summary grid"}));
+        ], {"aria-label": "All sites summary grid"});
       }
 
-      var wanLinks = Array.isArray(doc.links) ? doc.links : [];
+      var wanLinks = Array.isArray(ev.links) ? ev.links : [];
       var wanBody = wanLinks.length ? h("div", "sm-wan-grid", wanLinks.map(function (lk) {
         var card = h("button", "sm-wan-item " + (lk.status || "stale"), [
           h("div", "sm-wan-pair", [String(lk.a || "").toUpperCase() + " \u2194 " + String(lk.b || "").toUpperCase()]),
@@ -868,16 +953,23 @@
         card.addEventListener("click", function () { S.drawer = {kind: "link", item: lk}; render(); });
         return card;
       })) : h("p", "sm-sec-sub", ["No WAN links configured (set portal_site_map_links in group_vars/all.yml)."]);
-      ROOT.appendChild(h("section", "sm-wan-card", [
+      var wanCard = h("section", "sm-wan-card", [
         h("div", "sm-sec-hd", [
           h("h2", "", ["WAN Pair Matrix (" + wanLinks.length + ")"]),
           h("span", "sm-sec-sub", ["Configured links from portal_site_map_links only"])
         ]),
         wanBody
-      ], {"aria-label": "WAN pair matrix"}));
+      ], {"aria-label": "WAN pair matrix"});
+
+      if (S.view === "wall") {
+        ROOT.appendChild(h("div", "sm-bottom-grid", [allCard, wanCard].filter(Boolean)));
+      } else {
+        if (allCard) ROOT.appendChild(allCard);
+        ROOT.appendChild(wanCard);
+      }
     }
 
-    renderDrawer();
+    renderDrawer(ev);
   }
 
   window.addEventListener("mouseup", function () {
@@ -897,6 +989,10 @@
   if (qs.get("view") && ["split", "wall", "list"].indexOf(qs.get("view")) >= 0) S.view = qs.get("view");
 
   setInterval(function () {
+    if (S.data) {
+      var ev = evalMap(S.data);
+      if (ev.sig && ev.sig !== S.lastSig) render();
+    }
     S.pollLeft--;
     if (S.pollLeft <= 0) { S.pollLeft = Math.max(15, Number(S.data && S.data.poll) || 60); fetchMap(false); }
     if (S.tour && S.data) {

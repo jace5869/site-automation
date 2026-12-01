@@ -7883,6 +7883,7 @@ def sitemap_page(cfg, cn, statics, token=""):
             '<noscript><p class="note warn">Site map draws with a script: turn scripts on for this site.</p></noscript>'
             '<script src="%sstatic/wall-land.js?v=%s" defer></script>'
             '<script src="%sstatic/wall-share.js?v=%s" defer></script>'
+            '<script src="%sstatic/wall-cards.js?v=%s" defer></script>'
             '<script src="%sstatic/site-map.js?v=%s" defer></script>'
             % ((cfg.path + "wall") if getattr(cfg, "wall", False) else "", cfg.path,
                (cfg.path + "netmap") if (cfg.netmap and not cfg.netmap_why) else "",
@@ -7891,7 +7892,7 @@ def sitemap_page(cfg, cn, statics, token=""):
                1 if getattr(cfg, "wall_health", False) else 0,
                "" if cfg.wall_network_views else NETWORK_COMING_LATER,
                cfg.path, cfg.path, esc(getattr(cfg, "wall_enclave", "")),
-               cfg.path, v("wall-land.js"), cfg.path, v("wall-share.js"), cfg.path, v("site-map.js")))
+               cfg.path, v("wall-land.js"), cfg.path, v("wall-share.js"), cfg.path, v("wall-cards.js"), cfg.path, v("site-map.js")))
     return shell(cfg, "Site map", body, cn, token=token, page="sitemap",
                  head='<link rel="stylesheet" href="%sstatic/site-map.css?v=%s"><link rel="stylesheet" href="%sstatic/wall-page.css?v=%s">'
                  % (cfg.path, v("site-map.css"), cfg.path, v("wall-page.css")))
@@ -8219,30 +8220,41 @@ def make_handler(cfg, portal, static_dir, wall=None):
                         )
                         view = wall.collector.view() if getattr(wall, "collector", None) is not None else None
                         infra_by = {}
+                        vc_late_s = float(getattr(wall_model, "LATE_S", 180))
+                        sw_feed = fm.get("feed") or {}
+                        sw_asof = sw_feed.get("asof")
+                        sw_stale = sw_feed.get("state") != "ok" or not isinstance(sw_asof, (int, float)) or (now_s - float(sw_asof)) >= vc_late_s
+                        sw_vu = float(sw_asof) + vc_late_s if isinstance(sw_asof, (int, float)) else None
                         for src in ((view or {}).get("sources") or {}).values():
                             if not isinstance(src, dict) or src.get("kind") != "vcenter":
                                 continue
                             snap = src.get("snap") or {}
                             vc_name = src.get("name") or ""
-                            stale_vc = src.get("state") != "ok"
+                            src_at = src.get("at")
+                            stale_vc = src.get("state") != "ok" or not isinstance(src_at, (int, float)) or (now_s - float(src_at)) >= vc_late_s
+                            vc_vu = float(src_at) + vc_late_s if isinstance(src_at, (int, float)) else None
                             for h in snap.get("hosts") or ():
                                 hname = str(h.get("name") or "").strip()
                                 if not hname:
                                     continue
                                 sk = hname.split(".", 1)[0].lower()
-                                conn = h.get("conn")
+                                conn = h.get("state") or h.get("conn")
                                 st = "stale" if stale_vc else ("crit" if conn and conn != "connected" else ("warn" if h.get("maint") else "up"))
+                                nvms_v = h.get("nvms") if isinstance(h.get("nvms"), int) else (len(h.get("vms") or []) if isinstance(h.get("vms"), list) else None)
+                                cpu_v = h.get("cpu") if h.get("cpu") is not None else h.get("cpu_pct")
+                                mem_v = h.get("mem") if h.get("mem") is not None else h.get("mem_pct")
                                 infra_by[sk] = {
                                     "name": hname,
                                     "site": wall_model.site_code_of(hname) or "??",
                                     "kind": "esxi",
                                     "status": st,
+                                    "valid_until": vc_vu,
                                     "ip": "",
                                     "model": "ESXi Host",
                                     "vc": vc_name,
-                                    "nvms": h.get("nvms") if isinstance(h.get("nvms"), int) else None,
-                                    "cpu": h.get("cpu"),
-                                    "mem": h.get("mem"),
+                                    "nvms": nvms_v,
+                                    "cpu": cpu_v,
+                                    "mem": mem_v,
                                 }
                         models_tab = fm.get("models") or []
                         for row in fm.get("nodes") or ():
@@ -8257,7 +8269,12 @@ def make_handler(cfg, portal, static_dir, wall=None):
                             sk = nname.split(".", 1)[0].lower()
                             kind = "vcenter" if ("vcenter" in low or "vcsa" in low) else ("photon" if "photon" in low else "esxi")
                             verd = str(row[18] or "unk")
-                            st = "crit" if verd == "down" else ("warn" if verd == "warn" else ("up" if verd == "up" else ("off" if verd == "off" else "stale")))
+                            n_vu = row[19] if len(row) > 19 and isinstance(row[19], (int, float)) else sw_vu
+                            eff_verd = wall_model.member_effective_status(
+                                {"status": verd, "valid_until": n_vu}, now_s,
+                                board_stale=sw_stale, feed_valid_until=sw_vu,
+                            )
+                            st = "crit" if eff_verd == "down" else ("warn" if eff_verd == "warn" else ("up" if eff_verd == "up" else ("off" if eff_verd == "unmgd" else "stale")))
                             cur = infra_by.get(sk)
                             if cur:
                                 if not cur["ip"] and row[2]:
@@ -8266,12 +8283,14 @@ def make_handler(cfg, portal, static_dir, wall=None):
                                     cur["model"] = mstr
                                 if st == "crit":
                                     cur["status"] = "crit"
+                                    cur["valid_until"] = n_vu
                             else:
                                 infra_by[sk] = {
                                     "name": nname,
                                     "site": wall_model.site_code_of(nname) or "??",
                                     "kind": kind,
                                     "status": st,
+                                    "valid_until": n_vu,
                                     "ip": str(row[2] or ""),
                                     "model": mstr or kind.upper(),
                                     "vc": "",

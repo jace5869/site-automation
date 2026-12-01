@@ -535,7 +535,8 @@ def vcenter_vms(view, now, late=LATE_S, owners=None):
                 continue                        # a template, a vCLS agent: never a workload
             ips = v.get("ip")
             fields = {key: _txt(v[key], None) if isinstance(v.get(key), str) else None
-                      for key in ("name", "host", "power", "heartbeat", "tools", "tools_version", "guest", "id", "os", "guest_os")}
+                      for key in ("name", "host", "power", "heartbeat", "tools", "tools_version", "guest", "id",
+                                  "os", "guest_os", "guest_id")}
             if v.get("template") is not False and fields["power"] != "poweredOn":
                 continue                        # its template flag not read and not running: maybe a template - left out
             if _generic(fields["guest"]):
@@ -789,7 +790,45 @@ def model(snap, view, o, now, since=None, late=LATE_S):
     ex = o["vm_exclude"]
     vm_owners = Counter()
     vms, vcs = vcenter_vms(view, now, late, vm_owners)
-    vms = [v for v in vms if not _vm_glob(ex, v.get("name"), v.get("guest"), v.get("os"), v.get("guest_os"))]
+    vc_ident = set()
+    for sk, sv in ((view or {}).get("sources") or {}).items():
+        if not isinstance(sv, dict) or sv.get("kind") != "vcenter":
+            continue
+        for raw_host in (sv.get("name"), sk[8:] if isinstance(sk, str) and sk.startswith("vcenter:") else sk):
+            hs = str(raw_host or "").strip().rstrip(".").casefold()
+            if not hs:
+                continue
+            if hs.startswith("[") and "]" in hs:
+                hs = hs[1:hs.index("]")]
+            elif ":" in hs:
+                hs = hs.split(":", 1)[0]
+            fqdn_h = _full(hs)
+            if fqdn_h:
+                vc_ident.add(fqdn_h)
+
+    def _is_vc_appliance(v):
+        # Exact rules only: vm_exclude globs on name/guest/guest OS/guest_id, and exact vCenter FQDN match
+        # (never IP, never short-name prefix, never free-text annotation words).
+        if _vm_glob(ex, v.get("name"), v.get("guest"), v.get("os"), v.get("guest_os"), v.get("guest_id")):
+            return True
+        if vc_ident:
+            for cand in (v.get("name"), v.get("guest")):
+                fq = _full(cand)
+                if fq and fq in vc_ident:
+                    return True
+        return False
+
+    excluded_vms = []
+    kept_vms = []
+    for v in vms:
+        if _is_vc_appliance(v):
+            excluded_vms.append(v)
+        else:
+            kept_vms.append(v)
+    vms = kept_vms
+    excluded_vc_ident = set(vc_ident)
+    for v in excluded_vms:
+        excluded_vc_ident.update({_full(v["name"]), _full(v["guest"])} - {""})
     solar_owners = Counter()
     for n in nodes if vms else []:
         solar_owners.update(_identity(n["name"], n["dns"], n["ip"])[0])
@@ -802,13 +841,17 @@ def model(snap, view, o, now, since=None, late=LATE_S):
     if feed["state"] == "ok" and at is not None and now < at + sw_late:
         deadlines.append(at + sw_late)
     poll_stale = out["poll_stale"]
-    excluded_nodes = {ni for ni, n in enumerate(nodes) if _vm_glob(ex, n["vendor"], n["model"], n["name"], n["dns"], n.get("os"))}
+    excluded_nodes = {
+        ni for ni, n in enumerate(nodes)
+        if _vm_glob(ex, n["vendor"], n["model"], n["name"], n["dns"], n.get("os"))
+        or (excluded_vc_ident and (({_full(n["name"]), _full(n["dns"])} - {""}) & excluded_vc_ident))
+    }
     excluded_ident = set()
     for ni in excluded_nodes:
         n = nodes[ni]
-        excluded_ident.update({_full(n["name"]), _full(n["dns"]), _ip(n["ip"])} - {""})
+        excluded_ident.update({_full(n["name"]), _full(n["dns"])} - {""})
     if excluded_ident:
-        vms = [v for v in vms if not ((({_full(v["name"]), _full(v["guest"])} | set(map(_ip, v["ip"]))) - {""}) & excluded_ident)]
+        vms = [v for v in vms if not (({_full(v["name"]), _full(v["guest"])} - {""}) & excluded_ident)]
     vm_cand_idx = [ni for ni in range(len(nodes)) if ni not in excluded_nodes]
     raw_pairs, used_vm = match([nodes[ni] for ni in vm_cand_idx], vms) if (vms and vm_cand_idx) else ({}, set())
     pairs = {vm_cand_idx[k]: v for k, v in raw_pairs.items()}

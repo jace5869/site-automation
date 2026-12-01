@@ -829,9 +829,50 @@
     }
     return n;
   }
+  function evalFleetMembers(items, opts) {
+    var nowMs = NOW();
+    var Fw = typeof window !== "undefined" ? window.SAWallFresh : null;
+    if (Fw && Fw.evaluateMembers) {
+      return Fw.evaluateMembers(items, nowMs, opts);
+    }
+    var boardStale = !!(opts && opts.boardStale);
+    var incomplete = !!(opts && opts.incomplete);
+    var feedVu = opts && opts.feedValidUntil;
+    var down = 0, warn = 0, up = 0, unmgd = 0, stale = 0, vu = null;
+    var active = [];
+    (items || []).forEach(function (m) {
+      var st = String((m && m.status) || "stale").toLowerCase();
+      if (st === "unmgd" || st === "off") { unmgd++; return; }
+      var mvu = m && typeof m.valid_until === "number" ? m.valid_until : feedVu;
+      var exp = (mvu == null) || (nowMs >= mvu * 1000);
+      if (boardStale || exp || st === "stale" || st === "unk") st = "stale";
+      if (st === "down") down++;
+      else if (st === "warn") warn++;
+      else if (st === "up") up++;
+      else { st = "stale"; stale++; }
+      active.push({st: st, vu: mvu});
+    });
+    if (incomplete && up > 0 && down === 0 && warn === 0 && stale === 0) {
+      stale += up;
+      up = 0;
+      active.forEach(function (a) { if (a.st === "up") a.st = "stale"; });
+    }
+    var win = down > 0 ? "crit" : warn > 0 ? "warn" : stale > 0 ? "stale" : up > 0 ? "ok" : (unmgd > 0 ? "unmgd" : "empty");
+    if (win === "crit" || win === "warn" || win === "ok") {
+      var wSt = win === "crit" ? "down" : win === "warn" ? "warn" : "up";
+      var minVu = null;
+      active.forEach(function (a) {
+        if (a.st === wSt && typeof a.vu === "number" && (minVu == null || a.vu < minVu)) minVu = a.vu;
+      });
+      vu = minVu;
+    }
+    return {status: win, up: up, down: down, warn: warn, stale: stale, unmgd: unmgd, total: (items || []).length, valid_until: vu};
+  }
   function resolvedGroups() {
     if (!F || !Array.isArray(F.resolvedServices) || !F.resolvedServices.length) return null;
     var out = [];
+    var swBad = swFresh() !== "ok";
+    var inc = !!(F.incomplete && F.incomplete.length);
     F.resolvedServices.forEach(function (svc, idx) {
       if (svc.id === "unknown" && !(svc.nodes && svc.nodes.length)) return;
       var members = [];
@@ -840,12 +881,15 @@
         if (real) members.push(real);
       });
       if (!members.length) return;
-      var deadlines = members.map(function (n) { return n.until; }).filter(Number.isFinite);
-      var vu = deadlines.length ? Math.min.apply(null, deadlines) : F.coverageUntil;
-      var cnt = svc.counts || {};
-      var downN = cnt.down || 0, warnN = cnt.warn || 0, staleN = cnt.stale || 0, upN = cnt.up || 0;
-      var state = staleN > 0 ? "stale" : downN > 0 ? "crit" : warnN > 0 ? "warn" : upN > 0 ? "ok" : "off";
-      var label = svc.source_kind === "sw_group" ? (svc.name || "") : (svc.name || "");
+      var items = members.map(function (n) {
+        var s = shown(n);
+        var st = s === "down" ? "down" : s === "warn" ? "warn" : s === "up" ? "up" : s === "off" ? "unmgd" : "stale";
+        return {status: st, valid_until: n.until};
+      });
+      var ev = evalFleetMembers(items, {boardStale: swBad, incomplete: inc, feedValidUntil: F.coverageUntil});
+      var state = ev.status === "empty" || ev.status === "unmgd" ? "off" : ev.status;
+      var vu = ev.valid_until != null ? ev.valid_until : F.coverageUntil;
+      var label = svc.name || "";
       var keyName = (svc.source_kind === "sw_group" && svc.raw_name) ? svc.raw_name : (svc.id || svc.name);
       out.push({
         i: idx,
@@ -858,11 +902,11 @@
         verdict: {
           state: state,
           label: state,
-          up: upN,
-          down: downN,
-          warn: warnN,
-          unk: staleN,
-          off: cnt.unmgd || 0,
+          up: ev.up,
+          down: ev.down,
+          warn: ev.warn,
+          unk: ev.stale,
+          off: ev.unmgd,
           total: members.length,
           valid_until: vu
         },
@@ -1107,13 +1151,35 @@
     }
 
     if (Array.isArray(F.infraHosts) && F.infraHosts.length) {
-      var infraItems = F.infraHosts.filter(function (ih) {
+      var Fw = typeof window !== "undefined" ? window.SAWallFresh : null;
+      var nowMsI = NOW();
+      var swBadI = swFresh() !== "ok";
+      var vcByName = Object.create(null);
+      (F.vcs || []).forEach(function (v, idx) { vcByName[v[0]] = idx; });
+      var infraEval = F.infraHosts.map(function (ih) {
+        var rawSt = ih.status === "crit" ? "down" : (ih.status === "warn" ? "warn" : (ih.status === "up" ? "up" : (ih.status === "off" ? "unmgd" : "stale")));
+        var srcBad = ih.vc && (ih.vc in vcByName) ? vcFreshI(vcByName[ih.vc]) !== "ok" : (ih.kind === "esxi" ? !inventoriesCurrent() : swBadI);
+        var vu = typeof ih.valid_until === "number" ? ih.valid_until : (ih.vc ? null : F.coverageUntil);
+        var eff;
+        if (Fw && Fw.memberStatus) {
+          eff = Fw.memberStatus({status: rawSt, valid_until: vu}, nowMsI, {boardStale: srcBad, feedValidUntil: vu});
+        } else {
+          eff = (srcBad || vu == null || nowMsI >= vu * 1000) ? (rawSt === "unmgd" ? "unmgd" : "stale") : rawSt;
+        }
+        var dispSt = eff === "down" ? "crit" : (eff === "warn" ? "warn" : (eff === "up" ? "up" : (eff === "unmgd" ? "off" : "stale")));
+        return Object.assign({}, ih, {status: dispSt});
+      });
+      var infraItems = infraEval.filter(function (ih) {
         if (!SVF.issuesOnly || ih.status === "crit" || ih.status === "warn" || ih.status === "stale") {
           return !q || ((ih.name || "") + " " + (ih.site || "") + " " + (ih.kind || "") + " " + (ih.ip || "")).toLowerCase().indexOf(q) >= 0;
         }
         return false;
       });
       if (infraItems.length) {
+        var infHasDown = infraItems.some(function (ih) { return ih.status === "crit"; });
+        var infHasWarn = infraItems.some(function (ih) { return ih.status === "warn"; });
+        var infHasStale = infraItems.some(function (ih) { return ih.status === "stale"; });
+        var infDotCls = infHasDown ? "is-down" : infHasWarn ? "is-warn" : infHasStale ? "is-stale" : "is-ok";
         var infTiles = infraItems.map(function (ih) {
           var stCls = ih.status === "up" ? "up" : (ih.status === "crit" ? "down" : (ih.status === "warn" ? "warn" : "stale"));
           var kindLbl = ih.kind === "vcenter" ? "vCenter" : (ih.kind === "photon" ? "Photon" : "ESXi");
@@ -1133,7 +1199,7 @@
         });
         P.svc.appendChild(h("section", "fl-sec fl-infra-card", [
           h("div", "fl-sec-hdr", [
-            h("h4", "", [h("span", "fl-sec-dot is-ok", null, {"aria-hidden": "true"}), "ESXi & vCenter Infrastructure (" + infraItems.length + ")"]),
+            h("h4", "", [h("span", "fl-sec-dot " + infDotCls, null, {"aria-hidden": "true"}), "ESXi & vCenter Infrastructure (" + infraItems.length + ")"]),
             h("span", "fl-sec-cue", ["Hypervisors & appliances \u2014 never counted as VMs"])
           ]),
           h("div", "fl-infra-grid", infTiles)

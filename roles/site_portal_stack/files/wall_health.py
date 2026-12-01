@@ -240,6 +240,16 @@ def feed_freshness(state, asof, now, late, stale):
     return "ok", age
 
 
+def _node_valid_until(last_sync, status, poll_stale_s, expired=False):
+    """Per-node poll deadline from SolarWinds LastSync only: missing LastSync is never renewed on SWIS read."""
+    if expired or status == "unmanaged":
+        return None
+    ts = parse_ts(last_sync) if isinstance(last_sync, str) else wall_model._to_ts(last_sync)
+    if ts is None:
+        return None
+    return ts + float(poll_stale_s)
+
+
 def _node_status(code, unmanaged=False):
     """SolarWinds Orion.Nodes Status integer -> 'up'|'down'|'warn'|'unmanaged'|'unknown'."""
     if unmanaged:
@@ -359,6 +369,7 @@ class SwisHealthReader(object):
         # Optional: Orion.Volumes (Full bucket)
         volumes = []
         vol_read = False
+        vcut = False
         if "Orion.Volumes" in have:
             try:
                 vrows, vcut = cl.paged(
@@ -390,6 +401,7 @@ class SwisHealthReader(object):
             "Orion.TopologyData" if "Orion.TopologyData" in have else ""
         )
         topo_ok = False
+        tcut = False
         if topo_ent:
             try:
                 crows, tcut = cl.paged(
@@ -399,7 +411,9 @@ class SwisHealthReader(object):
                 connections = [[c.get("SrcNodeID"), c.get("SrcInterfaceID"), c.get("DestNodeID"), c.get("DestInterfaceID")] for c in crows]
                 topo_ok = not tcut
                 if tcut:
-                    not_read["topology"] = "topology links cut at %d rows" % len(crows)
+                    msg_t = "topology links cut at %d rows" % len(crows)
+                    not_read["topology"] = msg_t
+                    not_read["topology_cut"] = msg_t
             except site_swis.SwisError as err:
                 not_read["topology"] = "%s not read: %s" % (topo_ent, str(err)[:180])
         else:
@@ -408,6 +422,7 @@ class SwisHealthReader(object):
         # Optional: Orion.NPM.Interfaces (WAN utilization + sustained errors)
         interfaces = []
         if_read = False
+        icut = False
         if "Orion.NPM.Interfaces" in have:
             try:
                 # Read interfaces referenced by topology PLUS any with errors/discards or high utilization
@@ -481,11 +496,14 @@ class SwisHealthReader(object):
             "cut": bool(cut),
             "volumes": volumes,
             "volumes_read": vol_read,
+            "volumes_cut": bool(vcut),
             "interfaces": interfaces,
             "interfaces_read": if_read,
+            "interfaces_cut": bool(icut),
             "connections": connections,
             "topology": topo_ent,
             "topology_ok": topo_ok,
+            "topology_cut": bool(tcut),
             "groups": groups,
             "not_read": not_read,
         }
@@ -787,7 +805,8 @@ def build_health_model(swis_snap, swis_meta, ad_run, ad_meta, opts, tracker, now
     sw_state = sw_meta.get("state") or ("ok" if swis_snap else "never")
     sw_asof = sw_meta.get("asof") if sw_meta.get("asof") is not None else (swis_snap.get("read_at") if isinstance(swis_snap, dict) else None)
     sw_why = str(sw_meta.get("why") or "")
-    sw_fresh, sw_age = feed_freshness(sw_state, sw_asof, now, o["late"], o["stale"])
+    sw_cached = bool(sw_meta.get("cached") or sw_state == "cached" or (isinstance(swis_snap, dict) and swis_snap.get("cached")))
+    sw_fresh, sw_age = feed_freshness("cached" if sw_cached else sw_state, sw_asof, now, o["late"], o["stale"])
 
     ad_old_s = o["ad_old_minutes"] * 60
     ad_stale_s = max(ad_old_s * 2, ad_old_s + 1800)
@@ -796,33 +815,39 @@ def build_health_model(swis_snap, swis_meta, ad_run, ad_meta, opts, tracker, now
     ad_why = str(ad_m.get("why") or "")
     ad_fresh, ad_age = feed_freshness(ad_state, ad_asof, now, ad_old_s, ad_stale_s)
 
-    sw_cut = bool(isinstance(swis_snap, dict) and swis_snap.get("cut"))
     not_read = dict((swis_snap or {}).get("not_read") or {})
-    vol_state = "ok" if (sw_fresh == "ok" and isinstance(swis_snap, dict) and swis_snap.get("volumes_read")) else (
-        "late" if (sw_fresh == "late" and isinstance(swis_snap, dict) and swis_snap.get("volumes_read")) else "not_read")
-    if_state = "ok" if (sw_fresh == "ok" and isinstance(swis_snap, dict) and swis_snap.get("interfaces_read")) else (
-        "late" if (sw_fresh == "late" and isinstance(swis_snap, dict) and swis_snap.get("interfaces_read")) else "not_read")
+    trunc = wall_model.swis_truncations(swis_snap)
+    sw_cut = trunc["any"]
+    vol_cut = trunc["volumes"]
+    if_cut = trunc["interfaces"]
+    vol_read = bool(isinstance(swis_snap, dict) and swis_snap.get("volumes_read"))
+    if_read = bool(isinstance(swis_snap, dict) and swis_snap.get("interfaces_read"))
+    vol_state = ("ok" if (sw_fresh == "ok" and not vol_cut) else ("stale" if vol_cut else "late")) if (sw_fresh in ("ok", "late") and vol_read) else "not_read"
+    if_state = ("ok" if (sw_fresh == "ok" and not if_cut) else ("stale" if if_cut else "late")) if (sw_fresh in ("ok", "late") and if_read) else "not_read"
 
     feeds = [
-        {"id": "swis", "name": "SolarWinds SWIS", "state": sw_state, "fresh": sw_fresh, "asof": sw_asof,
-         "age_s": round(sw_age, 1) if sw_age is not None else None, "late": o["late"], "stale": o["stale"],
-         "cut": sw_cut,
-         "why": sw_why or ("SolarWinds inventory truncated at read limit (incomplete)" if sw_cut else "") or (not_read.get("volumes") if not swis_snap else "") or ("not configured (attach SolarWinds read-only credential)" if sw_state == "never" else "")},
+        dict({"id": "swis", "name": "SolarWinds SWIS", "state": sw_state, "fresh": sw_fresh, "asof": sw_asof,
+              "age_s": round(sw_age, 1) if sw_age is not None else None, "late": o["late"], "stale": o["stale"],
+              "cut": sw_cut,
+              "why": sw_why or trunc["why"] or (not_read.get("volumes") if not swis_snap else "") or ("not configured (attach SolarWinds read-only credential)" if sw_state == "never" else "")},
+             **({"cached": True} if sw_cached else {})),
         {"id": "adjob", "name": "AD Health Report DB", "state": ad_state, "fresh": ad_fresh, "asof": ad_asof,
          "age_s": round(ad_age, 1) if ad_age is not None else None, "late": ad_old_s, "stale": ad_stale_s,
          "why": ad_why or ("no AD report run in report database yet" if ad_state == "never" else "")},
-        {"id": "interfaces", "name": "NPM Interfaces", "optional": True,
-         "state": "ok" if (swis_snap and swis_snap.get("interfaces_read")) else "never",
-         "fresh": if_state, "asof": sw_asof if (swis_snap and swis_snap.get("interfaces_read")) else None,
-         "age_s": round(sw_age, 1) if (sw_age is not None and swis_snap and swis_snap.get("interfaces_read")) else None,
-         "late": o["late"], "stale": o["stale"],
-         "why": not_read.get("interfaces") or (sw_why if not swis_snap else "") or ("" if (swis_snap and swis_snap.get("interfaces_read")) else "SolarWinds interfaces not read")},
-        {"id": "volumes", "name": "Orion Volumes", "optional": True,
-         "state": "ok" if (swis_snap and swis_snap.get("volumes_read")) else "never",
-         "fresh": vol_state, "asof": sw_asof if (swis_snap and swis_snap.get("volumes_read")) else None,
-         "age_s": round(sw_age, 1) if (sw_age is not None and swis_snap and swis_snap.get("volumes_read")) else None,
-         "late": o["late"], "stale": o["stale"],
-         "why": not_read.get("volumes") or (sw_why if not swis_snap else "") or ("" if (swis_snap and swis_snap.get("volumes_read")) else "SolarWinds volumes not read")},
+        dict({"id": "interfaces", "name": "NPM Interfaces", "optional": True,
+              "state": "ok" if if_read else "never",
+              "fresh": if_state, "asof": sw_asof if if_read else None,
+              "age_s": round(sw_age, 1) if (sw_age is not None and if_read) else None,
+              "late": o["late"], "stale": o["stale"],
+              "why": not_read.get("interfaces") or not_read.get("interfaces_cut") or (sw_why if not swis_snap else "") or ("" if if_read else "SolarWinds interfaces not read")},
+             **({"cut": True} if if_cut else {})),
+        dict({"id": "volumes", "name": "Orion Volumes", "optional": True,
+              "state": "ok" if vol_read else "never",
+              "fresh": vol_state, "asof": sw_asof if vol_read else None,
+              "age_s": round(sw_age, 1) if (sw_age is not None and vol_read) else None,
+              "late": o["late"], "stale": o["stale"],
+              "why": not_read.get("volumes") or not_read.get("volumes_cut") or (sw_why if not swis_snap else "") or ("" if vol_read else "SolarWinds volumes not read")},
+             **({"cut": True} if vol_cut else {})),
     ]
 
     active_conds = []
@@ -843,35 +868,28 @@ def build_health_model(swis_snap, swis_meta, ad_run, ad_meta, opts, tracker, now
     # Pre-compute confirmed down nodes + parent/child dependency suppression via topology
     raw_down_ids = set()
     node_verdict = {}
-    up_cnt = down_cnt = warn_cnt = unk_cnt = unman_cnt = 0
-    sw_current = sw_fresh == "ok" and sw_state == "ok" and not (swis_snap or {}).get("cut")
+    node_members = {}
+    sw_board_stale = (sw_fresh in ("stale", "not_read")) or sw_cached
+    sw_current = sw_fresh == "ok" and sw_state == "ok" and not sw_cut and not sw_cached
     for n in nodes:
         nid = n["id"]
         st = _node_status(n.get("status_code"), n.get("unmanaged"))
-        ls = n.get("last_sync")
-        poll_old = (ls is not None and (now - ls) > poll_stale_s)
-        if sw_fresh in ("stale", "not_read"):
-            eff = "stale"
-        elif st == "unmanaged":
-            eff = "unmanaged"
-            unman_cnt += 1
-        elif poll_old and st == "up":
-            eff = "stale"
-            unk_cnt += 1
-        elif st == "down":
-            eff = "down"
-            down_cnt += 1
+        vu = _node_valid_until(n.get("last_sync"), st, poll_stale_s, expired=sw_board_stale)
+        m = {"name": n["name"], "status": "unmgd" if st == "unmanaged" else st, "valid_until": vu}
+        node_members[nid] = m
+        est = wall_model.member_effective_status(m, now, board_stale=sw_board_stale)
+        eff = "unmanaged" if est == "unmgd" else est
+        if eff == "down":
             raw_down_ids.add(nid)
-        elif st == "warn":
-            eff = "warn"
-            warn_cnt += 1
-        elif st == "up":
-            eff = "up"
-            up_cnt += 1
-        else:
-            eff = "stale"
-            unk_cnt += 1
         node_verdict[nid] = eff
+    nodes_ev = wall_model.evaluate_members(
+        list(node_members.values()), now, board_stale=sw_board_stale, incomplete=(sw_cut or sw_fresh != "ok")
+    )
+    up_cnt = nodes_ev["counts"]["up"]
+    down_cnt = nodes_ev["counts"]["down"]
+    node_warn_cnt = nodes_ev["counts"]["warn"]
+    unk_cnt = nodes_ev["counts"]["stale"]
+    unman_cnt = nodes_ev["counts"]["unmgd"]
 
     # Topology adjacency to identify leaf nodes whose ONLY topology neighbor is a down router/switch
     adj = collections.defaultdict(set)
@@ -1209,11 +1227,15 @@ def build_health_model(swis_snap, swis_meta, ad_run, ad_meta, opts, tracker, now
     estate = []
     for gname, members in estate_groups.items():
         members.sort(key=lambda m: (0 if m["status"] == "down" else 1 if m["status"] == "warn" else 2 if m["status"] == "stale" else 3, m["name"].lower()))
-        d_c = sum(1 for m in members if m["status"] == "down")
-        w_c = sum(1 for m in members if m["status"] == "warn")
-        s_c = sum(1 for m in members if m["status"] == "stale")
-        u_c = sum(1 for m in members if m["status"] == "up")
-        g_st = "stale" if sw_fresh in ("stale", "not_read") else ("crit" if d_c else "warn" if w_c else "stale" if (s_c and not u_c) else "ok")
+        g_ev = wall_model.evaluate_members(
+            [node_members[m["id"]] for m in members if m["id"] in node_members],
+            now, board_stale=sw_board_stale, incomplete=(sw_cut or sw_fresh != "ok"),
+        )
+        d_c = g_ev["counts"]["down"]
+        w_c = g_ev["counts"]["warn"]
+        s_c = g_ev["counts"]["stale"]
+        u_c = g_ev["counts"]["up"]
+        g_st = {"down": "crit", "warn": "warn", "up": "ok"}.get(g_ev["status"], "stale")
         estate.append({
             "name": gname, "status": g_st, "total": len(members),
             "up": u_c, "down": d_c, "warn": w_c, "stale": s_c,
@@ -1221,7 +1243,7 @@ def build_health_model(swis_snap, swis_meta, ad_run, ad_meta, opts, tracker, now
         })
     estate.sort(key=lambda g: (-SEV_RANK.get(g["status"], 0), -g["down"], -g["warn"], g["name"].lower()))
 
-    # Counts and overall verdict (NEVER green if core feeds are stale/unread!)
+    # Counts and overall verdict (NEVER green if core feeds are stale/unread/truncated/cached!)
     cur_conds = [c for c in open_list if not c.get("last_known")]
     crit_cnt = sum(1 for c in cur_conds if c.get("sev") == "crit")
     warn_cnt = sum(1 for c in cur_conds if c.get("sev") == "warn")
@@ -1231,7 +1253,7 @@ def build_health_model(swis_snap, swis_meta, ad_run, ad_meta, opts, tracker, now
         overall = "crit"
     elif warn_cnt:
         overall = "warn"
-    elif not any_fresh or any_stale or not ad_mx["read"] or (swis_snap and swis_snap.get("cut")):
+    elif not any_fresh or any_stale or not ad_mx["read"] or sw_cut or sw_cached or nodes_ev["status"] != "up":
         overall = "stale"
     else:
         overall = "ok"
@@ -1246,20 +1268,28 @@ def build_health_model(swis_snap, swis_meta, ad_run, ad_meta, opts, tracker, now
         "vol_pct": max_vol_pct,
     })
 
+    nodes_kpi_state = {"down": "crit", "warn": "warn", "up": "ok"}.get(nodes_ev["status"], "stale") if nodes else "stale"
+    cap_kpi_state = (
+        "stale" if (max_vol_pct is None or vol_state == "not_read" or sw_board_stale)
+        else ("crit" if max_vol_pct >= o["volume_crit"]
+              else "warn" if max_vol_pct >= o["volume_warn"]
+              else ("stale" if (vol_cut or vol_state != "ok") else "ok"))
+    )
+
     # 4 KPI tiles matching mockup (grey 'not read' when source missing/stale)
     kpis = [
         {
             "id": "conds", "label": "Active wall conditions",
             "value": ("%d" % len(cur_conds)) if any_fresh else "Not read",
             "sub": ("%d crit · %d warn · %d suppressed" % (crit_cnt, warn_cnt, len(suppressed))) if any_fresh else "No current feed",
-            "state": "crit" if crit_cnt else "warn" if warn_cnt else ("ok" if (any_fresh and not any_stale and not sw_cut) else "stale"),
+            "state": "crit" if crit_cnt else "warn" if warn_cnt else ("ok" if (any_fresh and not any_stale and not sw_cut and not sw_cached) else "stale"),
             "spark": [p.get("conds") for p in tracker.trends],
         },
         {
             "id": "nodes", "label": "Monitored nodes",
             "value": ("%d / %d" % (up_cnt, len(nodes))) if (sw_fresh in ("ok", "late") and nodes) else "Not read",
-            "sub": ("%d down · %d warn · %d unman" % (down_cnt, warn_cnt, unman_cnt)) if (sw_fresh in ("ok", "late") and nodes) else (feeds[0]["why"] or "SolarWinds not read"),
-            "state": "stale" if (sw_fresh in ("stale", "not_read") or sw_cut or not nodes) else ("crit" if down_cnt else "warn" if warn_cnt else ("stale" if unk_cnt else "ok")),
+            "sub": ("%d down · %d warn · %d unman" % (down_cnt, node_warn_cnt, unman_cnt)) if (sw_fresh in ("ok", "late") and nodes) else (feeds[0]["why"] or "SolarWinds not read"),
+            "state": nodes_kpi_state,
             "spark": [p.get("down") for p in tracker.trends],
         },
         {
@@ -1273,10 +1303,9 @@ def build_health_model(swis_snap, swis_meta, ad_run, ad_meta, opts, tracker, now
         },
         {
             "id": "capacity", "label": "Fullest volume",
-            "value": ("%.1f%%" % max_vol_pct) if (max_vol_pct is not None and vol_state in ("ok", "late")) else "Not read",
-            "sub": (max_vol_obj or "No volumes reported") if (max_vol_pct is not None and vol_state in ("ok", "late")) else (feeds[3]["why"] or "Orion.Volumes not read"),
-            "state": "stale" if (max_vol_pct is None or vol_state != "ok") else (
-                "crit" if max_vol_pct >= o["volume_crit"] else "warn" if max_vol_pct >= o["volume_warn"] else "ok"),
+            "value": ("%.1f%%" % max_vol_pct) if (max_vol_pct is not None and vol_state in ("ok", "late", "stale") and vol_read and not sw_board_stale) else "Not read",
+            "sub": (max_vol_obj or "No volumes reported") if (max_vol_pct is not None and vol_state in ("ok", "late", "stale") and vol_read and not sw_board_stale) else (feeds[3]["why"] or "Orion.Volumes not read"),
+            "state": cap_kpi_state,
             "spark": [p.get("vol_pct") for p in tracker.trends],
         },
     ]
@@ -1297,6 +1326,7 @@ def build_health_model(swis_snap, swis_meta, ad_run, ad_meta, opts, tracker, now
         "enclave": enclave,
         "state": overall,
         "cut": sw_cut,
+        "cached": sw_cached,
         "poll": o["seconds"],
         "feeds": feeds,
         "kpis": kpis,
@@ -1366,9 +1396,78 @@ def _sitemap_links(raw, coords, endpoint_states, warnings):
             warnings.append("portal_site_map_links pair %d skipped: %s has no plotted coordinates."
                             % (index, ", ".join(missing)))
             continue
-        status, why = max((endpoint_states[a], endpoint_states[b]), key=lambda state: SEV_RANK[state[0]])
-        links.append({"id": "%s--%s" % (a, b), "a": a, "b": b, "status": status, "why": why})
+        ea, eb = endpoint_states[a], endpoint_states[b]
+        status, why = max(((ea[0], ea[1]), (eb[0], eb[1])), key=lambda state: SEV_RANK[state[0]])
+        vua, vub = (ea[2] if len(ea) > 2 else None), (eb[2] if len(eb) > 2 else None)
+        if status == "stale" or vua is None or vub is None:
+            link_vu = None
+        else:
+            link_vu = min(vua, vub)
+        links.append({"id": "%s--%s" % (a, b), "a": a, "b": b, "status": status, "why": why, "valid_until": link_vu})
     return links
+
+
+def _eval_sitemap_site(snodes, now, poll_stale_s, feed_expired, feed_incomplete, sw_asof, o):
+    """Evaluate a site's nodes through the shared freshness model (wall_model.evaluate_members)."""
+    issues = []
+    rtts = []
+    losses = []
+    site_members = []
+    eff_by_idx = []
+    for n in snodes:
+        st = _node_status(n.get("status_code"), n.get("unmanaged"))
+        vu = _node_valid_until(n.get("last_sync"), st, poll_stale_s, expired=feed_expired)
+        m = {"name": n["name"], "status": "unmgd" if st == "unmanaged" else st, "valid_until": vu}
+        site_members.append(m)
+        eff = wall_model.member_effective_status(m, now, board_stale=feed_expired)
+        eff_by_idx.append((n, st, vu, eff))
+        if eff == "down":
+            issues.append({"sev": "crit", "obj": n["name"], "ip": n.get("ip") or "", "why": n.get("status_text") or "Down"})
+        elif eff == "warn":
+            issues.append({"sev": "warn", "obj": n["name"], "ip": n.get("ip") or "", "why": n.get("status_text") or "Warning"})
+        if n.get("resp") is not None and n["resp"] >= 0 and eff != "down":
+            rtts.append(n["resp"])
+        if n.get("loss") is not None and n["loss"] >= 0:
+            losses.append(n["loss"])
+
+    site_ev = wall_model.evaluate_members(site_members, now, board_stale=feed_expired, incomplete=feed_incomplete)
+    up = site_ev["counts"]["up"]
+    down = site_ev["counts"]["down"]
+    warn = site_ev["counts"]["warn"]
+    unk = site_ev["counts"]["stale"]
+    unman = site_ev["counts"]["unmgd"]
+
+    max_rtt = round(max(rtts), 1) if rtts else None
+    max_loss = round(max(losses), 1) if losses else None
+    if feed_expired:
+        sst = "stale"
+    elif site_ev["status"] == "down":
+        sst = "crit"
+    elif site_ev["status"] == "warn":
+        sst = "warn"
+    elif site_ev["status"] != "up" or unman:
+        sst = "stale"
+    else:
+        sst = "ok"
+
+    site_valid_until = site_ev["valid_until"]
+    if sst == "ok" and sw_asof is not None:
+        feed_ok_until = float(sw_asof) + float(o["late"])
+        site_valid_until = min(site_valid_until, feed_ok_until) if site_valid_until is not None else feed_ok_until
+    elif sst in ("crit", "warn") and sw_asof is not None:
+        feed_hard_until = float(sw_asof) + float(o["stale"])
+        site_valid_until = min(site_valid_until, feed_hard_until) if site_valid_until is not None else feed_hard_until
+    elif sst == "stale":
+        site_valid_until = None
+
+    issues.sort(key=lambda x: (-SEV_RANK.get(x["sev"], 0), x["obj"].lower()))
+    return {
+        "status": sst,
+        "valid_until": site_valid_until,
+        "up": up, "down": down, "warn": warn, "stale": unk, "unmanaged": unman,
+        "rtt": max_rtt, "loss": max_loss, "issues": issues,
+        "eff_nodes": eff_by_idx,
+    }
 
 
 def build_sitemap(swis_snap, swis_meta, opts, tracker, now, enclave="", title="",
@@ -1380,8 +1479,12 @@ def build_sitemap(swis_snap, swis_meta, opts, tracker, now, enclave="", title=""
     sw_state = meta.get("state") or ("ok" if swis_snap else "never")
     sw_asof = meta.get("asof") if meta.get("asof") is not None else (swis_snap.get("read_at") if isinstance(swis_snap, dict) else None)
     sw_why = str(meta.get("why") or "")
-    sw_fresh, sw_age = feed_freshness(sw_state, sw_asof, now, o["late"], o["stale"])
-    stale_feed = sw_fresh in ("stale", "not_read") or bool((swis_snap or {}).get("cut"))
+    sw_cached = bool(meta.get("cached") or sw_state == "cached" or (isinstance(swis_snap, dict) and swis_snap.get("cached")))
+    sw_fresh, sw_age = feed_freshness("cached" if sw_cached else sw_state, sw_asof, now, o["late"], o["stale"])
+    trunc = wall_model.swis_truncations(swis_snap)
+    sw_cut = trunc["any"]
+    feed_expired = sw_fresh in ("stale", "not_read") or sw_cached
+    feed_incomplete = feed_expired or (sw_fresh != "ok") or sw_cut
 
     if site_map_coords is None and isinstance(opts, dict) and "site_map_coords" in opts:
         site_map_coords = opts.get("site_map_coords")
@@ -1418,22 +1521,26 @@ def build_sitemap(swis_snap, swis_meta, opts, tracker, now, enclave="", title=""
     site_wan_down = collections.Counter()
     site_wan_util = {}
     endpoint_samples = collections.defaultdict(list)
+    feed_ok_until = (float(sw_asof) + float(o["late"])) if (not feed_expired and sw_asof is not None) else None
+    feed_hard_until = (float(sw_asof) + float(o["stale"])) if (not feed_expired and sw_asof is not None) else None
     for iface in snap.get("interfaces") or []:
         code = wan_interfaces.get(iface.get("id"))
-        if code not in coords or stale_feed:
+        if code not in coords or feed_expired:
             continue
         util = max((v for v in (iface.get("in_util"), iface.get("out_util")) if v is not None and v >= 0), default=None)
         if util is not None:
             site_wan_util[code] = max(site_wan_util.get(code, 0), util)
         if 2 in (iface.get("oper_status"), iface.get("status")):
             site_wan_down[code] += 1
-            endpoint_samples[code].append(("crit", "%s WAN interface down" % code))
+            endpoint_samples[code].append(("crit", "%s WAN interface down" % code, feed_hard_until))
         elif iface.get("status") == 3 or (util is not None and util >= o["wan_util_warn"]):
-            endpoint_samples[code].append(("warn", "%s WAN interface warning" % code))
+            endpoint_samples[code].append(("warn", "%s WAN interface warning" % code, feed_hard_until))
+        elif feed_incomplete:
+            endpoint_samples[code].append(("stale", trunc["why"] or "SolarWinds feed not current", None))
         elif 1 in (iface.get("oper_status"), iface.get("status")):
-            endpoint_samples[code].append(("ok", ""))
+            endpoint_samples[code].append(("ok", "", feed_ok_until))
         else:
-            endpoint_samples[code].append(("stale", "%s WAN interface status unknown" % code))
+            endpoint_samples[code].append(("stale", "%s WAN interface status unknown" % code, None))
 
     # Build one pin per valid coordinate entry.
     sites = []
@@ -1449,54 +1556,28 @@ def build_sitemap(swis_snap, swis_meta, opts, tracker, now, enclave="", title=""
             all_warnings.append("portal_site_map_coords key '%s' matches no node names: expected two letters and two digits." % label)
         snodes = site_nodes[sname] if valid_code else []
         lat, lon = entry["coord"]
-        up = down = warn = unk = unman = 0
-        issues = []
-        rtts = []
-        losses = []
-        for n in snodes:
-            st = _node_status(n.get("status_code"), n.get("unmanaged"))
-            ls = n.get("last_sync")
-            old_poll = (ls is not None and (now - ls) > poll_stale_s)
-            if st == "unmanaged":
-                unman += 1
-            elif st == "down":
-                down += 1
-                issues.append({"sev": "crit", "obj": n["name"], "ip": n.get("ip") or "", "why": n.get("status_text") or "Down"})
-            elif st == "warn":
-                warn += 1
-                issues.append({"sev": "warn", "obj": n["name"], "ip": n.get("ip") or "", "why": n.get("status_text") or "Warning"})
-            elif st == "up" and not old_poll:
-                up += 1
-            else:
-                unk += 1
-            if not stale_feed and any(wall_model.matches(n.get(field) or "", network_match) for field in ("model", "vendor")):
-                nst = {"down": "crit", "warn": "warn", "up": "ok" if not old_poll else "stale"}.get(st, "stale")
-                why = "" if nst == "ok" else "%s network device %s" % (n["name"], st if nst != "stale" else "status unknown")
-                endpoint_samples[sname].append((nst, why))
-            if n.get("resp") is not None and n["resp"] >= 0 and st != "down":
-                rtts.append(n["resp"])
-            if n.get("loss") is not None and n["loss"] >= 0:
-                losses.append(n["loss"])
+        ev_s = _eval_sitemap_site(snodes, now, poll_stale_s, feed_expired, feed_incomplete, sw_asof, o)
+        for n, st, vu, eff in ev_s["eff_nodes"]:
+            if not feed_expired and any(wall_model.matches(n.get(field) or "", network_match) for field in ("model", "vendor")):
+                if eff == "down":
+                    endpoint_samples[sname].append(("crit", "%s network device down" % n["name"], min(vu, feed_hard_until) if (vu is not None and feed_hard_until is not None) else (vu or feed_hard_until)))
+                elif eff == "warn":
+                    endpoint_samples[sname].append(("warn", "%s network device warn" % n["name"], min(vu, feed_hard_until) if (vu is not None and feed_hard_until is not None) else (vu or feed_hard_until)))
+                elif eff == "up" and not feed_incomplete:
+                    endpoint_samples[sname].append(("ok", "", min(vu, feed_ok_until) if (vu is not None and feed_ok_until is not None) else (vu or feed_ok_until)))
+                else:
+                    endpoint_samples[sname].append(("stale", "%s network device status unknown" % n["name"], None))
 
-        max_rtt = round(max(rtts), 1) if rtts else None
-        max_loss = round(max(losses), 1) if losses else None
-        if stale_feed:
-            sst = "stale"
-        elif down:
-            sst = "crit"
-        elif warn:
-            sst = "warn"
-        elif not up or unk or unman:
-            sst = "stale"
-        else:
-            sst = "ok"
+        sst = ev_s["status"]
+        up, down, warn, unk, unman = ev_s["up"], ev_s["down"], ev_s["warn"], ev_s["stale"], ev_s["unmanaged"]
+        max_rtt, max_loss, issues = ev_s["rtt"], ev_s["loss"], ev_s["issues"]
+        site_valid_until = ev_s["valid_until"]
 
         endpoint_states[sname] = max(endpoint_samples[sname], key=lambda state: SEV_RANK[state[0]],
-                                    default=("stale", "%s WAN and network device status unknown" % sname))
+                                    default=("stale", "%s WAN and network device status unknown" % sname, None))
         reg = _region_of(lat, lon)
         region_pts[reg].append((lat, lon))
 
-        issues.sort(key=lambda x: (-SEV_RANK.get(x["sev"], 0), x["obj"].lower()))
         rtt_hist = list(tracker.site_rtt.get(sname) or []) if tracker is not None else []
         sites.append({
             "id": sname,
@@ -1510,6 +1591,7 @@ def build_sitemap(swis_snap, swis_meta, opts, tracker, now, enclave="", title=""
             "unplaced_why": "",
             "node_note": "" if snodes else "no nodes with this code",
             "status": sst,
+            "valid_until": site_valid_until,
             "nodes": len(snodes),
             "up": up, "down": down, "warn": warn, "stale": unk, "unmanaged": unman,
             "wan_util": round(site_wan_util[sname], 1) if sname in site_wan_util else None,
@@ -1534,22 +1616,7 @@ def build_sitemap(swis_snap, swis_meta, opts, tracker, now, enclave="", title=""
             all_sites.append(placed_by_id[sc])
             continue
         snodes = site_nodes.get(sc) or []
-        up = down = warn = unk = unman = 0
-        for n in snodes:
-            st = _node_status(n.get("status_code"), n.get("unmanaged"))
-            ls = n.get("last_sync")
-            old_poll = (ls is not None and (now - ls) > poll_stale_s)
-            if st == "unmanaged":
-                unman += 1
-            elif st == "down":
-                down += 1
-            elif st == "warn":
-                warn += 1
-            elif st == "up" and not old_poll:
-                up += 1
-            else:
-                unk += 1
-        sst = "stale" if stale_feed else ("crit" if down else ("warn" if warn else ("ok" if (up and not unk and not unman) else "stale")))
+        ev_u = _eval_sitemap_site(snodes, now, poll_stale_s, feed_expired, feed_incomplete, sw_asof, o)
         all_sites.append({
             "id": sc,
             "name": sc,
@@ -1561,14 +1628,15 @@ def build_sitemap(swis_snap, swis_meta, opts, tracker, now, enclave="", title=""
             "coord_source_kind": "none",
             "unplaced_why": "no coordinates in portal_site_map_coords",
             "node_note": "",
-            "status": sst,
+            "status": ev_u["status"],
+            "valid_until": ev_u["valid_until"],
             "nodes": len(snodes),
-            "up": up, "down": down, "warn": warn, "stale": unk, "unmanaged": unman,
+            "up": ev_u["up"], "down": ev_u["down"], "warn": ev_u["warn"], "stale": ev_u["stale"], "unmanaged": ev_u["unmanaged"],
             "wan_util": round(site_wan_util[sc], 1) if sc in site_wan_util else None,
             "wan_down": site_wan_down[sc],
-            "rtt": None,
-            "loss": None,
-            "issues": [],
+            "rtt": ev_u["rtt"],
+            "loss": ev_u["loss"],
+            "issues": ev_u["issues"][:20],
             "rtt_hist": [],
         })
 
@@ -1593,13 +1661,13 @@ def build_sitemap(swis_snap, swis_meta, opts, tracker, now, enclave="", title=""
         "stale": sum(1 for s in sites if s["status"] == "stale"),
         "ok": sum(1 for s in sites if s["status"] == "ok"),
     }
-    if not sites or stale_feed:
+    if not sites or feed_expired:
         overall = "stale"
     elif counts["crit"]:
         overall = "crit"
     elif counts["warn"]:
         overall = "warn"
-    elif counts["stale"] == counts["all"]:
+    elif feed_incomplete or counts["stale"] > 0 or counts["ok"] == 0:
         overall = "stale"
     else:
         overall = "ok"
@@ -1610,12 +1678,15 @@ def build_sitemap(swis_snap, swis_meta, opts, tracker, now, enclave="", title=""
         "title": title or "Site map",
         "enclave": enclave,
         "state": overall,
+        "cut": sw_cut,
+        "cached": sw_cached,
         "poll": o["seconds"],
         "feed": {
             "id": "swis", "name": "SolarWinds SWIS", "state": sw_state, "fresh": sw_fresh,
             "asof": sw_asof, "age_s": round(sw_age, 1) if sw_age is not None else None,
-            "late": o["late"], "stale": o["stale"],
-            "why": sw_why or ("SolarWinds not configured (attach SolarWinds read-only credential)" if sw_state == "never" else ""),
+            "late": o["late"], "stale": o["stale"], "cut": sw_cut, "cached": sw_cached,
+            "valid_until": (float(sw_asof) + float(o["stale"])) if (not feed_expired and sw_asof is not None) else None,
+            "why": sw_why or trunc["why"] or ("SolarWinds not configured (attach SolarWinds read-only credential)" if sw_state == "never" else ""),
             "not_read": dict((swis_snap or {}).get("not_read") or {}),
         },
         "counts": counts,
@@ -1774,7 +1845,7 @@ class HealthBoard(object):
             self.wake.clear()
 
     def _swis_fallback(self):
-        """If NetLive already has a fresh raw SolarWinds snapshot and HealthBoard hasn't completed its first poll, reuse it."""
+        """If NetLive already has a cached raw SolarWinds snapshot and HealthBoard hasn't completed its first poll, reuse it as cached-only (never green)."""
         if self.swis_snap is not None or self.netlive is None or self.swis_meta["state"] != "never":
             return self.swis_snap, self.swis_meta
         with self.netlive.lock:
@@ -1788,6 +1859,7 @@ class HealthBoard(object):
                 "url": raw.get("url") or "",
                 "nodes": [dict(n, last_sync=None) for n in raw.get("nodes") or []],
                 "cut": bool(raw.get("cut")),
+                "cached": True,
                 "volumes": [], "volumes_read": False,
                 "interfaces": [{"id": i.get("InterfaceID"), "node_id": i.get("NodeID"),
                                 "name": str(i.get("Caption") or i.get("Name") or ""),
@@ -1801,7 +1873,8 @@ class HealthBoard(object):
                 "groups": {},
                 "not_read": {"volumes": "waiting for health collector read (Orion.Volumes)"},
             }
-            return snap, {"state": "ok", "asof": snap["read_at"], "why": ""}
+            return snap, {"state": "cached", "asof": snap["read_at"], "cached": True,
+                          "why": "cached network map snapshot — waiting for first Health poll"}
         return self.swis_snap, self.swis_meta
 
     def health_model(self, now=None):
@@ -1872,17 +1945,21 @@ def extend_wall(result, health_m):
     ad_live = ad.get("state") not in ("never", "off") or bool(ad.get("asof"))
 
     sw_cut = bool(health_m.get("cut") or sw.get("cut"))
+    sw_cached = bool(health_m.get("cached") or sw.get("cached") or sw.get("state") == "cached")
     if sw_live:
-        feeds["sw:health"] = {
+        sw_entry = {
             "name": sw.get("name") or "SolarWinds SWIS",
             "state": sw.get("state") or "never",
             "asof": sw.get("asof"),
-            "fresh": sw.get("fresh") or "stale",
+            "fresh": "stale" if sw_cached else (sw.get("fresh") or "stale"),
             "cut": sw_cut,
             "why": sw.get("why") or "",
             "late": sw.get("late"),
             "stale": sw.get("stale"),
         }
+        if sw_cached:
+            sw_entry["cached"] = True
+        feeds["sw:health"] = sw_entry
     if ad_live:
         feeds["ad:db"] = {
             "name": ad.get("name") or "AD Health Report DB",
@@ -2013,4 +2090,6 @@ def extend_wall(result, health_m):
         "net_panel": _panel_summary("net"),
         "ad_panel": _panel_summary("ad"),
     }
+    if sw_cached:
+        result["health"]["cached"] = True
     return result

@@ -65,6 +65,22 @@ class ServiceSiteRuleTests(unittest.TestCase):
         self.assertEqual(r["services"][0]["source_kind"], "sw_group")
         self.assertEqual(r["services"][0]["source_tag"], "from SolarWinds group")
 
+    def test_svc_groups_fold_by_longest_prefix_and_strip_underscores(self):
+        for g in ("svc_SQL_Transactional", "svc_SQL_Reporting", "svc_Enterprise_Database"):
+            r = wall_model.resolve_node_service_site("naxa01db01", groups=(g,))
+            self.assertEqual(r["services"][0]["name"], "Database", (g, r["services"]))
+        for g in ("svc_File_Shares_Core", "svc_File_Shares_Regional"):
+            r = wall_model.resolve_node_service_site("naxa01fs01", groups=(g,))
+            self.assertEqual(r["services"][0]["name"], "File Shares", (g, r["services"]))
+        for g in ("svc_App_Tier_Alpha", "svc_App_Tier_Gamma"):
+            r = wall_model.resolve_node_service_site("naxa01ap01", groups=(g,))
+            self.assertEqual(r["services"][0]["name"], "App Tier", (g, r["services"]))
+        r_ca = wall_model.resolve_node_service_site("naxa01ap02", groups=("svc_Cache_Cluster",))
+        self.assertEqual(r_ca["services"][0]["name"], "Cache Cluster")
+        self.assertNotIn("_", r_ca["services"][0]["name"])
+        r_log = wall_model.resolve_node_service_site("naxa01ap03", groups=("svc_Logistics_ERP",))
+        self.assertEqual(r_log["services"][0]["name"], "Logistics ERP")
+
     def test_order_sites_prefixes_then_az(self):
         got = wall_model.order_sites(
             ["us02", "de02", "it03", "dj01", "zz01", "aa01"],
@@ -244,7 +260,7 @@ class Field148AcceptanceGates(unittest.TestCase):
         self.assertGreater(sw_nodes, 0, "Expected old 'a' hostnames resolved from SolarWinds groups")
 
     def test_gate_site_order_respected(self):
-        cfg_order = ((harness.load_fixture().get("portal_config") or {}).get("wall_opts") or {}).get("site_order") or ["xb02", "xm", "xa01", "xc"]
+        cfg_order = ((harness.load_fixture().get("portal_config") or {}).get("wall_opts") or {}).get("site_order") or list(wall_model.DEFAULT_SITE_ORDER)
         checked = 0
         for v in self.report["views"]:
             if v["id"] not in ("lights", "service_detail", "sitemap"):
@@ -258,6 +274,45 @@ class Field148AcceptanceGates(unittest.TestCase):
                 self.assertEqual(dom_sites, expected, "%s [%dx%d %s]: site order mismatch" % (v["id"], c["w"], c["h"], c["theme"]))
                 checked += 1
         self.assertGreaterEqual(checked, 6)
+
+    def test_gate_lights_row_labels_clean_and_unique(self):
+        checked = 0
+        for v in self.report["views"]:
+            if v["id"] != "lights":
+                continue
+            for c in v["combos"]:
+                labels = c.get("row_labels") or []
+                self.assertTrue(labels, "lights [%dx%d %s]: row_labels empty" % (c["w"], c["h"], c["theme"]))
+                bad_tok = [lbl for lbl in labels if "_" in lbl or "svc_" in lbl.lower()]
+                self.assertEqual(bad_tok, [], "lights [%dx%d %s]: raw _ or svc_ label: %r" % (c["w"], c["h"], c["theme"], bad_tok))
+                seen = {}
+                dups = []
+                for lbl in labels:
+                    k = lbl.casefold()
+                    if k in seen:
+                        dups.append((seen[k], lbl))
+                    seen[k] = lbl
+                self.assertEqual(dups, [], "lights [%dx%d %s]: duplicate display labels: %r" % (c["w"], c["h"], c["theme"], dups))
+                checked += 1
+        self.assertGreaterEqual(checked, 4)
+
+    def test_gate_sitemap_callout_grid_and_wan_matrix(self):
+        checked = 0
+        for v in self.report["views"]:
+            if v["id"] != "sitemap":
+                continue
+            for c in v["combos"]:
+                cnt = c.get("counts") or {}
+                self.assertGreaterEqual(cnt.get("callout_layers") or 0, 1, "sitemap missing callout_layer: %r" % (cnt,))
+                self.assertGreaterEqual(cnt.get("callouts") or 0, 1, "sitemap missing callouts: %r" % (cnt,))
+                self.assertGreaterEqual(cnt.get("all_grids") or 0, 1, "sitemap missing all-sites grid: %r" % (cnt,))
+                self.assertGreaterEqual(cnt.get("all_sites") or 0, 1, "sitemap missing all-sites cards: %r" % (cnt,))
+                self.assertGreaterEqual(cnt.get("wan_cards") or 0, 1, "sitemap missing WAN matrix card: %r" % (cnt,))
+                self.assertGreaterEqual(cnt.get("wan_grids") or 0, 1, "sitemap missing WAN matrix grid: %r" % (cnt,))
+                self.assertGreaterEqual(cnt.get("wan_pairs") or 0, 1, "sitemap missing WAN matrix pairs: %r" % (cnt,))
+                self.assertEqual(cnt.get("split_side") or 0, 0, "sitemap still showing old split side list: %r" % (cnt,))
+                checked += 1
+        self.assertGreaterEqual(checked, 4)
 
 
 if __name__ == "__main__":

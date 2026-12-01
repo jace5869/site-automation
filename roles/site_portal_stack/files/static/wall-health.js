@@ -12,6 +12,7 @@
     spotIdx: 0, spotPaused: false, spotTick: 0,
     pollLeft: 60, flipIdx: 0, timer: null, stage: null, api: null,
     src: "/portal/api/wall/health", loading: false, failMsg: "", drawer: null,
+    receivedAt: 0, lastSig: "",
     sel: Object.create(null), lastSelKey: ""
   };
 
@@ -68,6 +69,44 @@
     }
   }
 
+  function wallFresh() { return (typeof window !== "undefined" && window.SAWallFresh) || null; }
+  function healthNowMs(doc) {
+    if (ST.api && typeof ST.api.NOW === "function") return ST.api.NOW();
+    if (doc && doc.now) {
+      var elapsed = ST.receivedAt ? Math.max(0, Date.now() - ST.receivedAt) : 0;
+      return doc.now * 1000 + elapsed;
+    }
+    return Date.now();
+  }
+  function healthFrozen() {
+    return !!(ST.api && typeof ST.api.frozen === "function" && ST.api.frozen());
+  }
+  function evalHealthDoc(doc) {
+    var wf = wallFresh();
+    var isAd = ST.viewMode === "ad";
+    if (!wf) {
+      var allF = (doc && doc.feeds) || [];
+      var vF = allF.filter(function (f) { return isAd ? f.id === "adjob" : f.id !== "adjob"; });
+      return {
+        banState: "stale", conds: [], curConds: [], viewCrit: 0, viewWarn: 0,
+        viewCut: false, viewCached: false, nodesStale: true, coreFreshOk: false, coreWholeOk: false,
+        viewFeeds: vF, coreFeeds: vF.filter(function (f) { return !f.optional; }), feedFreshById: {}
+      };
+    }
+    return wf.evaluateHealthBanner(doc, healthNowMs(doc), {
+      isAd: isAd,
+      failMsg: ST.failMsg,
+      frozen: healthFrozen()
+    });
+  }
+  function healthFreshSig(doc) {
+    if (!doc) return "";
+    var ev = evalHealthDoc(doc);
+    var parts = [ev.banState, ev.viewCrit, ev.viewWarn, ev.viewCut ? 1 : 0, ev.coreWholeOk ? 1 : 0];
+    (ev.viewFeeds || []).forEach(function (f) { parts.push(f.id + ":" + (ev.feedFreshById[f.id] || "not_read")); });
+    return parts.join("|");
+  }
+
   function fetchHealth(force) {
     if (ST.loading) return;
     // 1.138.0: exit invalidates this request, including across a quick re-entry.
@@ -89,6 +128,7 @@
       if (doc) {
         ST.etag = etag;
         ST.data = doc;
+        ST.receivedAt = Date.now();
         ST.pollLeft = Math.max(15, Number(doc.poll) || 60);
       }
       draw();
@@ -97,6 +137,7 @@
       ST.loading = false;
       ST.data = null;
       ST.etag = "";
+      ST.receivedAt = 0;
       ST.failMsg = "Health wall feed unreachable: " + (err && err.message ? err.message : "network error");
       draw();
     });
@@ -106,6 +147,10 @@
     if (ST.timer) return;
     ST.timer = setInterval(function () {
       if (!ST.stage || !document.body.contains(ST.stage)) return;
+      if (ST.data && !healthFrozen()) {
+        var sig = healthFreshSig(ST.data);
+        if (sig && sig !== ST.lastSig) { draw(); return; }
+      }
       if (!ST.paused) {
         ST.pollLeft--;
         if (ST.pollLeft <= 0) {
@@ -471,27 +516,27 @@
       return;
     }
     var doc = ST.data;
-    var now = doc.now || (Date.now() / 1000);
+    var nowMs = healthNowMs(doc);
+    var now = nowMs / 1000;
     var isAd = ST.viewMode === "ad";
     var viewTitle = isAd ? "Active Directory" : "Network";
     if (isAd && ST.trend !== "ad") ST.trend = "ad";
     if (!isAd && ST.trend === "ad") ST.trend = "rtt";
 
-    var allFeeds = doc.feeds || [];
-    var viewFeeds = allFeeds.filter(function (f) { return isAd ? f.id === "adjob" : f.id !== "adjob"; });
-    var coreFeeds = viewFeeds.filter(function (f) { return !f.optional; });
-    var optUnread = viewFeeds.filter(function (f) { return f.optional && f.fresh !== "ok" && f.why; });
+    var ev = evalHealthDoc(doc);
+    ST.lastSig = healthFreshSig(doc);
+    var viewFeeds = ev.viewFeeds;
+    var coreFeeds = ev.coreFeeds;
+    var ffById = ev.feedFreshById;
+    var optUnread = viewFeeds.filter(function (f) { return f.optional && (ffById[f.id] || f.fresh) !== "ok" && f.why; });
 
-    var conds = (doc.conds || []).filter(function (c) { return isAd ? c.domain === "ad" : c.domain !== "ad"; });
-    var curConds = conds.filter(function (c) { return !c.last_known; });
-    var viewCrit = curConds.filter(function (c) { return c.sev === "crit"; }).length;
-    var viewWarn = curConds.filter(function (c) { return c.sev === "warn"; }).length;
-    var coreFreshOk = coreFeeds.length > 0 && coreFeeds.every(function (f) { return f.fresh === "ok"; });
-    var viewCut = !isAd && (!!doc.cut || coreFeeds.some(function (f) { return !!f.cut; }));
-    var adFeed = allFeeds.find(function (f) { return f.id === "adjob"; });
-    var adStaleOnly = !isAd && adFeed && adFeed.fresh !== "ok";
-    var viewServerStale = !isAd && doc.state === "stale" && !adStaleOnly && !viewCrit && !viewWarn;
-    var coreWholeOk = coreFreshOk && !viewCut && !viewServerStale;
+    var conds = ev.conds;
+    var curConds = ev.curConds;
+    var viewCrit = ev.viewCrit;
+    var viewWarn = ev.viewWarn;
+    var coreFreshOk = ev.coreFreshOk;
+    var viewCut = ev.viewCut;
+    var coreWholeOk = ev.coreWholeOk;
 
     // 1. Control & freshness strip
     var ctrl = h("div", "wh-ctrl");
@@ -501,10 +546,11 @@
     ]));
     var feedsEl = h("div", "wh-feeds");
     viewFeeds.forEach(function (f) {
-      var fpCls = "wh-fp " + (f.fresh || "not_read") + (f.optional ? " optional" : "");
+      var fFresh = ffById[f.id] || f.fresh || "not_read";
+      var fpCls = "wh-fp " + fFresh + (f.optional ? " optional" : "");
       var fp = h("button", fpCls, [
         h("i"),
-        h("span", "", [f.name + ": " + (f.fresh === "ok" ? fmtAge(f.age_s) : f.fresh === "late" ? ("LATE · " + fmtAge(f.age_s)) : "not read")])
+        h("span", "", [f.name + ": " + (fFresh === "ok" ? fmtAge(f.age_s) : fFresh === "late" ? ("LATE · " + fmtAge(f.age_s)) : "not read")])
       ], {type: "button", title: (f.optional ? "(Optional info) " : "") + (f.why || f.name)});
       fp.addEventListener("click", function () { openDrawer("feed", f); });
       feedsEl.appendChild(fp);
@@ -530,19 +576,15 @@
     ctrl.appendChild(acts);
     wrap.appendChild(ctrl);
 
-    // 2. Status banner (never green when core feeds missing/stale/truncated; optional unread sources stay info/grey, never critical)
-    var banState = ST.failMsg ? "stale"
-      : viewCrit ? "crit"
-      : viewWarn ? "warn"
-      : coreWholeOk ? "ok"
-      : "stale";
+    // 2. Status banner (never green when core feeds missing/stale/truncated/cached; fresh confirmed down always wins)
+    var banState = ev.banState;
     var banHead = ST.failMsg ? ST.failMsg
       : banState === "crit" ? (viewCrit + " critical " + viewTitle.toLowerCase() + " condition" + (viewCrit === 1 ? "" : "s") + " active")
       : banState === "warn" ? (viewWarn + " warning " + viewTitle.toLowerCase() + " condition" + (viewWarn === 1 ? "" : "s") + " active")
       : banState === "ok" ? ("All live " + viewTitle + " feeds current — no wall conditions open")
       : viewCut ? ("Incomplete — " + viewTitle + " inventory was truncated (shown grey, never green)")
       : ("Not current — " + viewTitle + " feed is missing, unread, or stale (shown grey, never green)");
-    var banSub = coreFeeds.filter(function (f) { return (f.fresh !== "ok" || f.cut) && f.why; }).map(function (f) { return f.name + ": " + f.why; }).slice(0, 2).join(" · ");
+    var banSub = coreFeeds.filter(function (f) { return ((ffById[f.id] || f.fresh) !== "ok" || f.cut || f.cached) && f.why; }).map(function (f) { return f.name + ": " + f.why; }).slice(0, 2).join(" · ");
     var ban = h("div", "wh-ban " + banState, [
       h("span", "tag", [viewCut && banState === "stale" ? "INCOMPLETE" : sevWord(banState)]),
       h("b", "", [banHead]),
@@ -567,13 +609,21 @@
       if (kp.id === "conds") return true;
       return isAd ? kp.id === "ad" : (kp.id === "nodes" || kp.id === "capacity");
     }).map(function (kp) {
-      if (kp.id !== "conds") return kp;
-      return Object.assign({}, kp, {
-        label: isAd ? "Active AD conditions" : "Active network conditions",
-        value: coreFreshOk || curConds.length ? String(curConds.length) : "Not read",
-        sub: coreFreshOk || curConds.length ? (viewCrit + " crit · " + viewWarn + " warn" + (viewCut ? " · inventory truncated" : "")) : "No current feed",
-        state: viewCrit ? "crit" : viewWarn ? "warn" : (coreWholeOk ? "ok" : "stale")
-      });
+      if (kp.id === "conds") {
+        return Object.assign({}, kp, {
+          label: isAd ? "Active AD conditions" : "Active network conditions",
+          value: coreFreshOk || curConds.length ? String(curConds.length) : "Not read",
+          sub: coreFreshOk || curConds.length ? (viewCrit + " crit · " + viewWarn + " warn" + (viewCut ? " · inventory truncated" : "")) : "No current feed",
+          state: viewCrit ? "crit" : viewWarn ? "warn" : (coreWholeOk ? "ok" : "stale")
+        });
+      }
+      if (!coreFreshOk && kp.state === "ok") {
+        return Object.assign({}, kp, {state: "stale"});
+      }
+      if (viewCut && kp.id === "nodes" && kp.state === "ok") {
+        return Object.assign({}, kp, {state: "stale"});
+      }
+      return kp;
     });
     var kpis = h("div", "wh-kpis k" + kpiList.length);
     var skin = document.documentElement.getAttribute("data-skin") || "";

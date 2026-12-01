@@ -96,7 +96,7 @@ VIEWS = [
         "id": "sitemap",
         "label": "Site map",
         "path": "/portal/sitemap",
-        "wait_js": "document.querySelectorAll('.sm-item, .sm-tbl tbody tr').length > 0",
+        "wait_js": "document.querySelectorAll('.sm-all-site, .sm-item, .sm-tbl tbody tr').length > 0",
         "expect_data": True,
     },
     {
@@ -687,6 +687,7 @@ MEASURE_JS = r"""((viewId, vpW, infraNames) => {
   // 1. Per-view counts of drawn rows / tiles
   const counts = {};
   const siteOrderDom = [];
+  const rowLabels = [];
   let primaryDrawn = 0;
   if (viewId === 'lights') {
     counts.matrix_rows = visCount('.lmx-table tbody tr');
@@ -695,6 +696,11 @@ MEASURE_JS = r"""((viewId, vpW, infraNames) => {
     counts.not_up_rows = visCount('.lmx-nu-row');
     counts.fallback_rows = visCount('.ancc-mx-row');
     primaryDrawn = counts.matrix_rows + counts.stacked_rows + counts.fallback_rows;
+    const rowEls = Array.from(document.querySelectorAll('.lmx-table tbody tr .lmx-svc-name, .lmx-st-row .lmx-svc-name')).filter(isVis);
+    for (const el of rowEls) {
+      const t = (el.textContent || '').trim();
+      if (t) rowLabels.push(t);
+    }
     const hdCodes = Array.from(document.querySelectorAll('.lmx-table thead th .lmx-site-code')).filter(isVis);
     if (hdCodes.length) {
       for (const el of hdCodes) {
@@ -745,9 +751,14 @@ MEASURE_JS = r"""((viewId, vpW, infraNames) => {
     counts.site_items = visCount('.sm-item');
     counts.table_rows = visCount('.sm-tbl tbody tr');
     counts.map_pins = document.querySelectorAll('.sm-pin').length;
+    counts.callout_layers = document.querySelectorAll('.sm-callout-layer').length;
     counts.callouts = document.querySelectorAll('.sm-callout').length;
+    counts.all_grids = visCount('.sm-all-grid');
     counts.all_sites = visCount('.sm-all-site');
+    counts.wan_cards = visCount('.sm-wan-card');
+    counts.wan_grids = visCount('.sm-wan-grid');
     counts.wan_pairs = visCount('.sm-wan-item');
+    counts.split_side = visCount('.sm-side');
     counts.warnings = visCount('.sm-warn-list li');
     primaryDrawn = counts.site_items + counts.all_sites + counts.table_rows;
     for (const el of document.querySelectorAll('.sm-all-code')) {
@@ -866,6 +877,7 @@ MEASURE_JS = r"""((viewId, vpW, infraNames) => {
     counts,
     primary_drawn: primaryDrawn,
     site_order_dom: siteOrderDom,
+    row_labels: rowLabels,
     doc_scroll_w: docScrollW,
     client_w: clientW,
     viewport_w: vpW,

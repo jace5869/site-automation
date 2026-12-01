@@ -24,7 +24,9 @@ CUE = "Coming later - networking is being rebuilt"
 
 
 def node(nid, name, status=1, **fields):
-    return dict(id=nid, name=name, status_code=status, **fields)
+    d = dict(id=nid, name=name, status_code=status, last_sync=NOW - 10)
+    d.update(fields)
+    return d
 
 
 def sitemap(nodes=(), coords=None, links=(), **settings):

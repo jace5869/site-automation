@@ -80,7 +80,7 @@
       "esx":  {"name": "Virtualization Platform", "pri": 1},
       "vc":   {"name": "Virtualization Platform", "pri": 1}
     },
-    "site_order": ["xb02", "xm", "xa01", "xc"],
+    "site_order": ["de02", "it03", "dj", "us"],
     "tile_shape": "square",
     "cockpit_seconds": 20
   },
