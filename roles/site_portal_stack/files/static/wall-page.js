@@ -15,10 +15,19 @@
   var TEST = root.getAttribute("data-test") === "1";
   var FREEZE = TEST && QS.get("freeze") === "1";
   var MIN = 60000;
-  var W = null, SKEW = 0, BY = {}, ETAG = "", LOADED = false, requestSequence = 0;
+  var W = null, ANCHOR = null, BY = {}, ETAG = "", LOADED = false, requestSequence = 0;
   // the portal itself not answering (a restart, the network): after FAILS_MAX failed reads every source counts as not current
   var FAILS = 0, FAILS_MAX = 1, UNREACH = false, UNREACH_SINCE = 0, LASTF = "";
-  function NOW() { return FREEZE && W ? W.now * 1000 : Date.now() + SKEW; }
+  function monoNow() {
+    var wf = wallFresh();
+    if (wf && typeof wf.monoNowMs === "function") return wf.monoNowMs();
+    return (typeof performance !== "undefined" && performance && typeof performance.now === "function") ? performance.now() : Date.now();
+  }
+  function NOW() {
+    if (FREEZE && W) return W.now * 1000;
+    if (ANCHOR && typeof ANCHOR.nowMs === "function") return ANCHOR.nowMs();
+    return Date.now();
+  }
 
   // ---------------------------------------------------------------- DOM helpers (text only, never HTML)
   var NS = "http://www.w3.org/2000/svg";
@@ -253,7 +262,8 @@
       requireAsof: true,
       late: LATE(),
       stale: STALE(),
-      extraFresh: feed("sw:fleet") ? feedFresh("sw:fleet") : ""
+      extraFresh: feed("sw:fleet") ? feedFresh("sw:fleet") : "",
+      anchor: ANCHOR
     });
   }
   function lightsBoardStale(lg) {
@@ -261,7 +271,7 @@
   }
   function lightsMemIncomplete(lg) {
     var wf = wallFresh();
-    if (wf && typeof wf.isMembershipIncomplete === "function") return wf.isMembershipIncomplete(lg && lg.feed, NOW());
+    if (wf && typeof wf.isMembershipIncomplete === "function") return wf.isMembershipIncomplete(lg && lg.feed, NOW(), {anchor: ANCHOR});
     return !!(lg && lg.feed && lg.feed.mem_stale);
   }
   function lightsCellEval(cell, boardStale, lg) {
@@ -271,7 +281,8 @@
     return wf.evaluateLightsCell(cell, NOW(), {
       boardStale: !!boardStale,
       incomplete: lightsMemIncomplete(lg),
-      feedValidUntil: fvu
+      feedValidUntil: fvu,
+      anchor: ANCHOR
     });
   }
   function lightsCellStatus(cell, boardStale) {
@@ -287,7 +298,8 @@
       requireAsof: true,
       late: LATE(),
       stale: STALE(),
-      extraFresh: feed("sw:fleet") ? feedFresh("sw:fleet") : ""
+      extraFresh: feed("sw:fleet") ? feedFresh("sw:fleet") : "",
+      anchor: ANCHOR
     });
   }
   // the freshness of every feed (and the portal's): a change redraws the page, so nothing stays green past STALE
@@ -1766,7 +1778,7 @@
     var closeBtn = h("button", "x", ["Close"], {type: "button", "aria-label": "Close"});
     var shareBtn = h("button", "shareon share-teams", ["Share to Teams"], {type: "button"});
     var nodeEff = function (n) {
-      if (wf) return wf.memberStatus(n, NOW(), {boardStale: boardStale, incomplete: memInc, feedValidUntil: fvu});
+      if (wf) return wf.memberStatus(n, NOW(), {boardStale: boardStale, incomplete: memInc, feedValidUntil: fvu, anchor: ANCHOR});
       return (n && n.status === "unmgd") ? "unmgd" : "stale";
     };
     shareBtn.addEventListener("click", function () {
@@ -1886,7 +1898,8 @@
       networkSummary: netSum,
       boardStale: boardStale,
       incomplete: memIncomplete,
-      feedValidUntil: fvu
+      feedValidUntil: fvu,
+      anchor: ANCHOR
     }) : {
       st: "stale", badge: "NOT CURRENT", crit: 0, warn: 0,
       fleetEval: {status: "stale", counts: {down: 0, warn: 0, up: 0, stale: 0, unmgd: 0, total: 0}, worst: null, incomplete: true},
@@ -2053,7 +2066,7 @@
     var memIncomplete = lightsMemIncomplete(lg);
     var allNotUp = Array.isArray(lg.not_up) ? lg.not_up : [];
     var nuEff = function (n) {
-      if (wf) return wf.memberStatus(n, NOW(), {boardStale: boardStale, incomplete: memIncomplete, feedValidUntil: fvu});
+      if (wf) return wf.memberStatus(n, NOW(), {boardStale: boardStale, incomplete: memIncomplete, feedValidUntil: fvu, anchor: ANCHOR});
       return (n && n.status === "unmgd") ? "unmgd" : "stale";
     };
     var items = allNotUp.filter(function (n) {
@@ -2063,7 +2076,7 @@
       return true;
     });
     var nuEv = (wf && typeof wf.evaluateLightsNotUp === "function")
-      ? wf.evaluateLightsNotUp(lg, NOW(), {boardStale: boardStale, incomplete: memIncomplete, feedValidUntil: fvu})
+      ? wf.evaluateLightsNotUp(lg, NOW(), {boardStale: boardStale, incomplete: memIncomplete, feedValidUntil: fvu, anchor: ANCHOR})
       : {counts: {down: 0, last_down: 0, warn: 0, stale: Math.max(allNotUp.length, lg.not_up_total || 0), unmgd: 0, total: Math.max(allNotUp.length, lg.not_up_total || 0)}};
     var dCnt = nuEv.counts.down || 0;
     var ldCnt = nuEv.counts.last_down || 0;
@@ -2190,14 +2203,14 @@
     var stats = lg.stats || {};
     var sr = lg.source_rules || {};
 
-    var liveStats = {down: 0, warn: 0, up: 0, stale: 0, gray: 0, total: 0, hasStaleNodes: false};
+    var liveStats = {down: 0, last_down: 0, warn: 0, up: 0, stale: 0, gray: 0, total: 0, hasStaleNodes: false};
     var cellEvals = {};
     var svcLive = {};
     var siteLive = {};
-    sites.forEach(function (st) { siteLive[st.id] = {down: 0, warn: 0, stale: 0, up: 0}; });
+    sites.forEach(function (st) { siteLive[st.id] = {down: 0, last_down: 0, warn: 0, stale: 0, up: 0}; });
     svcs.forEach(function (svc) {
       cellEvals[svc.id] = {};
-      svcLive[svc.id] = {down: 0, warn: 0, stale: 0, up: 0};
+      svcLive[svc.id] = {down: 0, last_down: 0, warn: 0, stale: 0, up: 0};
       var cs = svc && svc.cells;
       if (!cs) return;
       sites.forEach(function (st) {
@@ -2206,8 +2219,11 @@
         var ev = lightsCellEval(c, boardStale, lg);
         cellEvals[svc.id][st.id] = ev;
         liveStats[ev.status] = (liveStats[ev.status] || 0) + 1;
+        if (ev.status === "stale" && ev.lastDown) liveStats.last_down++;
         liveStats.total++;
         if (ev.counts.stale > 0) liveStats.hasStaleNodes = true;
+        svcLive[svc.id].last_down += (ev.counts.last_down || 0);
+        siteLive[st.id].last_down += (ev.counts.last_down || 0);
         if (!boardStale) {
           svcLive[svc.id].down += ev.counts.down;
           svcLive[svc.id].warn += ev.counts.warn;
@@ -2242,7 +2258,7 @@
     var filters = [["all", "All (" + svcs.length + ")"], ["issues", "Issues only"], ["pri1", "PRI 1"], ["down", "Down only"]];
     var bar = h("div", "lmx-bar", [
       h("div", "lmx-summary", [
-        h("span", "lmx-chip st-down", [liveStats.down + " Down"]),
+        h("span", "lmx-chip st-down", [liveStats.down + " Down" + (liveStats.last_down ? " (+" + liveStats.last_down + " STALE (LAST DOWN))" : "")]),
         h("span", "lmx-chip st-warn", [liveStats.warn + " Warn"]),
         h("span", "lmx-chip " + ((boardStale || memIncomplete || liveStats.up === 0) ? "st-gray" : "st-up"), [liveStats.up + " Up"]),
         (liveStats.stale || boardStale) ? h("span", "lmx-chip st-gray", [(boardStale ? (liveStats.total || stats.total || 0) : liveStats.stale) + " Not current"]) : null,
@@ -2287,7 +2303,7 @@
       var p = svc.pri == null ? 3 : svc.pri;
       var slv = svcLive[svc.id] || {down: 0, warn: 0, stale: 0, up: 0};
       if (LMX.filter === "pri1") return p === 1;
-      if (LMX.filter === "down") return !boardStale && slv.down > 0;
+      if (LMX.filter === "down") return (!boardStale && slv.down > 0) || slv.last_down > 0;
       if (LMX.filter === "issues") return slv.down > 0 || slv.warn > 0 || slv.stale > 0 || boardStale || memIncomplete;
       return true;
     });
@@ -2969,7 +2985,7 @@
     var ev = +QS.get("every"); if (ev === 30 || ev === 60 || ev === 120) ROT.every = ev; ROT.left = ROT.every;
   })();
   function load(first) {
-    var request = ++requestSequence, sent = Date.now(), tag, hd = {Accept: "application/json"};
+    var request = ++requestSequence, sentMono = monoNow(), tag, hd = {Accept: "application/json"};
     if (ETAG && !first) hd["If-None-Match"] = ETAG;
     return fetch(SRC, {headers: hd, credentials: "same-origin", cache: "no-store"}).then(function (res) {
       if (res.status === 304) {
@@ -2985,7 +3001,12 @@
       if (UNREACH) { UNREACH = false; if (!a && W) { render(); return; } }
       if (!a) return;
       var keepScroll = window.scrollY;
-      if (a.now && !FREEZE) SKEW = a.now * 1000 - sent;
+      if (a.now != null && !FREEZE) {
+        var wf = wallFresh();
+        ANCHOR = (wf && typeof wf.monotonicAnchor === "function")
+          ? wf.monotonicAnchor(a, sentMono, ANCHOR)
+          : {sentMonoMs: sentMono, serverNowMs: a.now * 1000, nowMs: function () { return a.now * 1000 + Math.max(0, monoNow() - sentMono); }};
+      }
       W = adapt(a);
       ETAG = tag;
       setZone(W.zone || "UTC");

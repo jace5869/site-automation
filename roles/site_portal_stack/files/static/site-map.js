@@ -13,7 +13,7 @@
   var WALL_URL = ROOT.getAttribute("data-wall") || "/portal/wall";
 
   var S = {
-    data: null, etag: "", failMsg: "", loading: false, sentAt: 0, clockOffset: null, lastSig: "",
+    data: null, etag: "", failMsg: "", loading: false, anchor: null, lastSig: "",
     view: "wall", filter: "all", query: "", region: "all",
     cluster: false, wan: true, dimOk: false, board: false,
     tour: false, tourIdx: 0, tourTick: 0,
@@ -127,26 +127,21 @@
   }
 
   function wallFresh() { return (typeof window !== "undefined" && window.SAWallFresh) || null; }
-  function mapNowMs(doc) {
+  function monoNow() {
     var wf = wallFresh();
-    if (wf && typeof wf.responseNowMs === "function") {
-      return wf.responseNowMs(doc, Date.now(), S.sentAt, S.clockOffset);
-    }
-    var now = Date.now();
-    if (doc && doc.now != null) {
-      var docMs = Number(doc.now) * 1000;
-      if (isFinite(docMs)) {
-        if (S.clockOffset != null && isFinite(S.clockOffset)) return Math.max(docMs, now + S.clockOffset);
-        if (S.sentAt) return docMs + Math.max(0, now - S.sentAt);
-        return docMs;
-      }
-    }
-    return now;
+    if (wf && typeof wf.monoNowMs === "function") return wf.monoNowMs();
+    return (typeof performance !== "undefined" && performance && typeof performance.now === "function") ? performance.now() : Date.now();
+  }
+  function mapNowMs(doc) {
+    if (S.anchor && typeof S.anchor.nowMs === "function") return S.anchor.nowMs();
+    var wf = wallFresh();
+    var sMs = wf && typeof wf.serverNowMs === "function" ? wf.serverNowMs(doc) : (doc && doc.now != null ? Number(doc.now) * 1000 : null);
+    return (sMs != null && isFinite(sMs)) ? sMs : Date.now();
   }
   function evalMap(doc) {
     var wf = wallFresh();
     if (wf && typeof wf.evaluateSiteMap === "function") {
-      return wf.evaluateSiteMap(doc, mapNowMs(doc), {failMsg: S.failMsg});
+      return wf.evaluateSiteMap(doc, mapNowMs(doc), {failMsg: S.failMsg, anchor: S.anchor});
     }
     var rawSites = (doc && Array.isArray(doc.sites)) ? doc.sites : [];
     var rawLinks = (doc && Array.isArray(doc.links)) ? doc.links : [];
@@ -194,7 +189,7 @@
   function fetchMap(force) {
     if (S.loading) return;
     S.loading = true;
-    var sentAt = Date.now();
+    var sentMono = monoNow();
     var url = SRC + (force ? "?poll=now" : "");
     var hd = {Accept: "application/json"};
     if (S.etag && !force) hd["If-None-Match"] = S.etag;
@@ -208,12 +203,16 @@
       S.failMsg = "";
       if (doc) {
         S.data = doc;
-        S.sentAt = sentAt;
         var wf = wallFresh();
-        var docMs = (wf && typeof wf.toMs === "function") ? wf.toMs(doc.now) : (doc.now != null ? Number(doc.now) * 1000 : null);
-        if (docMs != null && isFinite(docMs) && sentAt > 0) {
-          var recOffset = docMs - sentAt;
-          S.clockOffset = (S.clockOffset == null) ? recOffset : Math.max(S.clockOffset, recOffset);
+        if (wf && typeof wf.monotonicAnchor === "function") {
+          S.anchor = wf.monotonicAnchor(doc, sentMono, S.anchor);
+        } else {
+          var sMs = doc.now != null ? Number(doc.now) * 1000 : null;
+          S.anchor = {
+            sentMonoMs: sentMono,
+            serverNowMs: isFinite(sMs) ? sMs : null,
+            nowMs: function () { return (sMs != null && isFinite(sMs)) ? sMs + Math.max(0, monoNow() - sentMono) : Date.now(); }
+          };
         }
         S.pollLeft = Math.max(15, Number(doc.poll) || 60);
         if (!S.fitted) { S.fitted = true; fitAllPlaced(); }

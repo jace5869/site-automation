@@ -413,7 +413,7 @@ class WallPage(unittest.TestCase):
         # Exercise the real adapter and renderer inside their closure. Leave fetch and timers idle.
         prefix = page_prefix("wall-page.js", "\n  load(true);")
         script = DOM + setup + "\nconst answer = " + json.dumps(answer) + ";\n" + prefix + """
-          SKEW = answer.now * 1000 - Date.now();
+          ANCHOR = {sentMonoMs: monoNow(), serverNowMs: answer.now * 1000, nowMs: function () { return this.serverNowMs + Math.max(0, monoNow() - this.sentMonoMs); }};
           function inspect() { W = adapt(answer);
         """ + probe + """
           }

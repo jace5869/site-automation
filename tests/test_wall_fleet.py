@@ -717,7 +717,7 @@ if (data.wall) {
   env.window.scrollTo = () => {};
   const partial = (name, end, setup) => vm.runInContext(fs.readFileSync(dir + "/" + name, "utf8").split(end)[0] + setup + "})();", env);
   partial("wall-page.js", "  function overallState", `
-    SKEW = data.now * 1000 - Date.now();
+    ANCHOR = {sentMonoMs: monoNow(), serverNowMs: data.now * 1000, nowMs: function () { return this.serverNowMs + Math.max(0, monoNow() - this.sentMonoMs); }};
     W = adapt(JSON.parse(JSON.stringify(data.wall)));
     api.areaOn = areaOn; api.areaList = areaList; api.areaState = areaState; api.areaCounts = areaCounts; window.freshSignature = freshSig;`);
   env.document.getElementById = () => null;
@@ -1170,7 +1170,7 @@ class Gate4(unittest.TestCase):
             const tSent = getClock() / 1000;
             setFetch(async () => { advance(200000); return {status: 200, ok: true, headers: {get: () => "v4"}, json: async () => mkWall(tSent, "ok", tSent + 180)}; });
             await load(false);
-            assert.equal(SKEW, 0);
+            assert.equal(ANCHOR.sentMonoMs, tSent * 1000);
             assert.equal(areaState("monitor"), "stale");
           })().catch(fail);
         })();`, env);

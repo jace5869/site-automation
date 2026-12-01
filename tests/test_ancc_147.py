@@ -797,6 +797,7 @@ class Ancc147UnitTests(unittest.TestCase):
                      querySelector: () => null, querySelectorAll: () => [], addEventListener(){}},
           location: {search: "?view=cockpit&freeze=1", origin: "https://portal.example.mil", href: "https://portal.example.mil/portal/wall?view=cockpit&freeze=1", replace(){}},
           URLSearchParams, Intl, localStorage: {getItem: () => null, setItem(){}},
+          matchMedia: () => ({matches: false}),
           fetch: () => new Promise(() => {}), setInterval(){}, setTimeout(){}, clearTimeout(){},
           performance: {now: () => 0}, assert
         };
@@ -1124,6 +1125,7 @@ class Ancc147UnitTests(unittest.TestCase):
                      querySelector: () => null, querySelectorAll: () => [], addEventListener(){}},
           location: {search: "?view=lights&freeze=1", origin: "https://portal.example.mil", href: "https://portal.example.mil/portal/wall?view=lights&freeze=1", replace(){}},
           URLSearchParams, Intl, localStorage: {getItem: () => null, setItem(){}},
+          matchMedia: () => ({matches: false}),
           fetch: () => new Promise(() => {}), setInterval(){}, setTimeout(){}, clearTimeout(){},
           performance: {now: () => 0}, assert
         };
@@ -1187,6 +1189,7 @@ class Ancc147UnitTests(unittest.TestCase):
                      querySelector: () => null, querySelectorAll: () => [], addEventListener(){}},
           location: {search: "?view=lights", origin: "https://portal.example.mil", href: "https://portal.example.mil/portal/wall?view=lights", replace(){}},
           URLSearchParams, Intl, localStorage: {getItem: () => null, setItem(){}},
+          matchMedia: () => ({matches: false}),
           fetch: () => new Promise(() => {}), setInterval(){}, setTimeout(){}, clearTimeout(){},
           performance: {now: () => 0}, assert
         };
@@ -1449,6 +1452,7 @@ class Ancc147UnitTests(unittest.TestCase):
                      querySelector: () => null, querySelectorAll: () => [], addEventListener(){}},
           location: {search: "?view=lights&freeze=1", origin: "https://portal.example.mil", href: "https://portal.example.mil/portal/wall?view=lights&freeze=1", replace(){}},
           URLSearchParams, Intl, localStorage: {getItem: () => null, setItem(){}},
+          matchMedia: () => ({matches: false}),
           fetch: () => new Promise(() => {}), setInterval(){}, setTimeout(){}, clearTimeout(){},
           performance: {now: () => 0}, assert
         };
@@ -1509,6 +1513,7 @@ class Ancc147UnitTests(unittest.TestCase):
                      querySelector: () => null, querySelectorAll: () => [], addEventListener(){}},
           location: {search: "?view=lights&freeze=1", origin: "https://portal.example.mil", href: "https://portal.example.mil/portal/wall?view=lights&freeze=1", replace(){}},
           URLSearchParams, Intl, localStorage: {getItem: () => null, setItem(){}},
+          matchMedia: () => ({matches: false}),
           fetch: () => new Promise(() => {}), setInterval(){}, setTimeout(){}, clearTimeout(){},
           performance: {now: () => 0}, assert
         };
@@ -1652,6 +1657,7 @@ class Ancc147UnitTests(unittest.TestCase):
                      querySelector: () => null, querySelectorAll: () => [], addEventListener(){}},
           location: {search: "?view=lights", origin: "https://portal.example.mil", href: "https://portal.example.mil/portal/wall?view=lights", replace(){}},
           URLSearchParams, Intl, localStorage: {getItem: () => null, setItem(){}},
+          matchMedia: () => ({matches: false}),
           fetch: () => new Promise(() => {}), setInterval(){}, setTimeout(){}, clearTimeout(){},
           performance: {now: () => 0}, assert
         };
@@ -1823,6 +1829,7 @@ class Ancc147UnitTests(unittest.TestCase):
                      querySelector: () => null, querySelectorAll: () => [], addEventListener(){}},
           location: {search: "?view=lights", origin: "https://portal.example.mil", href: "https://portal.example.mil/portal/wall?view=lights", replace(){}},
           URLSearchParams, Intl, localStorage: {getItem: () => null, setItem(){}},
+          matchMedia: () => ({matches: false}),
           fetch: () => new Promise(() => {}), setInterval(){}, setTimeout(){}, clearTimeout(){},
           performance: {now: () => 0}, assert
         };
@@ -2196,6 +2203,7 @@ class Ancc147UnitTests(unittest.TestCase):
                      querySelector: () => null, querySelectorAll: () => [], addEventListener(){}},
           location: {search: "?view=lights", origin: "https://portal.example.mil", href: "https://portal.example.mil/portal/wall?view=lights", replace(){}},
           URLSearchParams, Intl, localStorage: {getItem: () => null, setItem(){}},
+          matchMedia: () => ({matches: false}),
           fetch: () => new Promise(() => {}), setInterval(){}, setTimeout(){}, clearTimeout(){},
           performance: {now: () => 0}, assert
         };
@@ -2383,6 +2391,7 @@ class Ancc147UnitTests(unittest.TestCase):
                      querySelector: () => null, querySelectorAll: () => [], addEventListener(){}},
           location: {search: "?view=lights", origin: "https://portal.example.mil", href: "https://portal.example.mil/portal/wall?view=lights", replace(){}},
           URLSearchParams, Intl, localStorage: {getItem: () => null, setItem(){}},
+          matchMedia: () => ({matches: false}),
           fetch: () => new Promise(() => {}), setInterval(){}, setTimeout(){}, clearTimeout(){},
           performance: {now: () => 0}, assert
         };
@@ -2475,6 +2484,7 @@ class Ancc147UnitTests(unittest.TestCase):
                      querySelector: () => null, querySelectorAll: () => [], addEventListener(){}},
           location: {search: "?view=lights", origin: "https://portal.example.mil", href: "https://portal.example.mil/portal/wall?view=lights", replace(){}},
           URLSearchParams, Intl, localStorage: {getItem: () => null, setItem(){}},
+          matchMedia: () => ({matches: false}),
           fetch: () => new Promise(() => {}), setInterval(){}, setTimeout(){}, clearTimeout(){},
           performance: {now: () => 0}, assert
         };
@@ -2614,6 +2624,7 @@ class Ancc147UnitTests(unittest.TestCase):
           addEventListener() {}
           querySelector() { return null; }
           get textContent() { return this.children.map(c => (c && typeof c === "object") ? c.textContent : String(c)).join(" "); }
+          set textContent(v) { this.children = [String(v == null ? "" : v)]; }
         }
         const root = new Element("div");
         root.setAttribute("data-src", "/portal/api/sitemap");
@@ -2705,10 +2716,17 @@ class Ancc147UnitTests(unittest.TestCase):
             return acc;
           }
           querySelector(sel) {
+            if (sel.startsWith("#")) return this.findAll(e => e.getAttribute("id") === sel.slice(1))[0] || null;
             const cls = sel.startsWith(".") ? sel.slice(1) : null;
             return this.findAll(e => cls ? e.className.split(/\s+/).includes(cls) : e.tag === sel)[0] || null;
           }
+          querySelectorAll(sel) {
+            if (sel.startsWith("#")) return this.findAll(e => e.getAttribute("id") === sel.slice(1));
+            const cls = sel.startsWith(".") ? sel.slice(1) : null;
+            return this.findAll(e => cls ? e.className.split(/\s+/).includes(cls) : e.tag === sel);
+          }
           get textContent() { return this.children.map(c => (c && typeof c === "object") ? c.textContent : String(c)).join(" "); }
+          set textContent(v) { this.children = [String(v == null ? "" : v)]; }
         }
         const root = new Element("div");
         root.setAttribute("id", "site-map");
@@ -3070,6 +3088,7 @@ class Ancc147UnitTests(unittest.TestCase):
             return [];
           }
           get textContent() { return this.children.map(c => (c && typeof c === "object") ? c.textContent : String(c)).join(" "); }
+          set textContent(v) { this.children = [String(v == null ? "" : v)]; }
         }
 
         // A) Verify SAWallFresh.evaluateMembers & wall-services.js counts when mem_valid_until expires first
@@ -3129,6 +3148,7 @@ class Ancc147UnitTests(unittest.TestCase):
                        createTextNode: (t) => String(t), querySelector: () => null, querySelectorAll: () => [], addEventListener(){}},
             location: {search: "?view=lights", origin: "https://portal.example.mil", href: "https://portal.example.mil/portal/wall?view=lights", replace(){}},
             URLSearchParams, Intl, localStorage: {getItem: () => null, setItem(){}},
+          matchMedia: () => ({matches: false}),
             fetch: () => new Promise(() => {}), setInterval(){}, setTimeout(){}, clearTimeout(){},
             performance: {now: () => 0}, assert
           };
@@ -3294,10 +3314,17 @@ class Ancc147UnitTests(unittest.TestCase):
             return acc;
           }
           querySelector(sel) {
+            if (sel.startsWith("#")) return this.findAll(e => e.getAttribute("id") === sel.slice(1))[0] || null;
             const cls = sel.startsWith(".") ? sel.slice(1) : null;
             return this.findAll(e => cls ? e.className.split(/\s+/).includes(cls) : e.tag === sel)[0] || null;
           }
+          querySelectorAll(sel) {
+            if (sel.startsWith("#")) return this.findAll(e => e.getAttribute("id") === sel.slice(1));
+            const cls = sel.startsWith(".") ? sel.slice(1) : null;
+            return this.findAll(e => cls ? e.className.split(/\s+/).includes(cls) : e.tag === sel);
+          }
           get textContent() { return this.children.map(c => (c && typeof c === "object") ? c.textContent : String(c)).join(" "); }
+          set textContent(v) { this.children = [String(v == null ? "" : v)]; }
         }
         const root = new Element("div");
         root.setAttribute("id", "site-map");
@@ -3305,8 +3332,9 @@ class Ancc147UnitTests(unittest.TestCase):
         const body = new Element("body");
         body.appendChild(root);
         const byId = (id) => body.findAll(e => e.getAttribute("id") === id)[0] || null;
-        // Browser clock is 60s FAST relative to server smDoc.now
+        // Browser clock is 60s FAST relative to server smDoc.now; monotonic clock is independent
         const clock = {ms: (smDoc.now + 60) * 1000};
+        const perf = {ms: 1000};
         const RealDate = Date;
         function FakeDate(...a) { return a.length ? new RealDate(...a) : new RealDate(clock.ms); }
         FakeDate.now = () => clock.ms;
@@ -3314,7 +3342,8 @@ class Ancc147UnitTests(unittest.TestCase):
         const timers = [];
         const requests = [];
         const env = {
-          Date: FakeDate, clock, smDoc, root, body, byId, timers, requests,
+          Date: FakeDate, clock, perf, smDoc, root, body, byId, timers, requests,
+          performance: {now: () => perf.ms},
           window: {addEventListener(){}, WALL_LAND: []},
           document: {
             documentElement: new Element("html"), body,
@@ -3337,10 +3366,13 @@ class Ancc147UnitTests(unittest.TestCase):
         const flush = () => new Promise(r => setImmediate(r));
         const tick = (n) => { while (n--) timers.forEach(fn => fn()); };
         (async () => {
-          // 1) Direct unit check on SAWallFresh.responseNowMs with 60s fast browser clock
+          // 1) Direct unit check on monotonic SAWallFresh anchor (no wall-clock responseNowMs)
           const wf = env.window.SAWallFresh;
-          const t0 = wf.responseNowMs(smDoc, (smDoc.now + 60) * 1000, (smDoc.now + 60) * 1000);
-          assert.strictEqual(t0, smDoc.now * 1000, "responseNowMs must use server-time offset, not raw Date.now(): got " + t0);
+          assert.strictEqual(wf.responseNowMs, undefined, "responseNowMs must be replaced by monotonic design");
+          const anc = wf.monotonicAnchor(smDoc, perf.ms);
+          assert.strictEqual(anc.localDeadline(smDoc.sites[0].valid_until), perf.ms + 50 * 1000);
+          assert.strictEqual(anc.isExpired(smDoc.sites[0].valid_until, perf.ms + 49 * 1000), false);
+          assert.strictEqual(anc.isExpired(smDoc.sites[0].valid_until, perf.ms + 50 * 1000), true);
 
           // 2) Deliver response while browser clock is 60s fast: confirmed Down (50s left) must stay CRITICAL / Crit 1 / 1 down
           requests.shift().ok({status: 200, ok: true, headers: {get: () => ""}, json: async () => smDoc});
@@ -3351,11 +3383,13 @@ class Ancc147UnitTests(unittest.TestCase):
 
           // 3) Advance 40s (still 10s of server validity left): must STILL be confirmed Down
           clock.ms += 40 * 1000;
+          perf.ms += 40 * 1000;
           tick(1);
           assert(root.textContent.includes("Crit 1"), "Confirmed Down disappeared 10s before true server expiry: " + root.textContent);
 
           // 4) Advance another 15s (server time = NOW+55 > NOW+50): Down expires -> must show stale-with-last-down, NEVER silently 0 down
           clock.ms += 15 * 1000;
+          perf.ms += 15 * 1000;
           tick(1);
           const evExp = wf.evaluateSiteMap(smDoc, (smDoc.now + 55) * 1000);
           assert.strictEqual(evExp.sites[0].status, "stale", "Expired Down site must show stale status");
@@ -3373,6 +3407,351 @@ class Ancc147UnitTests(unittest.TestCase):
           const back = byId("sm-back");
           assert(back && back.textContent.includes("STALE (LAST DOWN)"), "Drawer must show STALE (LAST DOWN): " + (back && back.textContent));
           assert(back && back.textContent.includes("+1 last down"), "Drawer node counts must preserve +1 last down: " + (back && back.textContent));
+        })().catch(e => { console.error(e); process.exit(1); });
+        """
+        res = subprocess.run(["node", "-e", js_harness, os.path.join(FILES, "static"), json.dumps(sm)],
+                             capture_output=True, text=True, timeout=20)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+    def test_g7_1_delayed_request_keeps_expired_down_in_critical_tally(self):
+        """Regression (a): request delayed 60s before server timestamps it - a fresh Down with 50s left
+        is conservatively expired from send-time t0 and STILL stays in the critical tally as STALE (LAST DOWN)."""
+        if not shutil.which("node"):
+            self.skipTest("no node")
+        import wall_health as wh
+        srv_now = NOW + 60
+        swis_snap = {
+            "read_at": srv_now - 15,
+            "nodes": [
+                {"id": 1, "name": "npxa01rtr01", "ip": "192.0.2.1", "status_code": 2, "status_text": "Down",
+                 "unmanaged": False, "last_sync": srv_now - 850, "resp": -1, "loss": 100},
+            ],
+            "connections": [], "volumes": [], "volumes_read": False, "interfaces": [], "interfaces_read": False,
+            "groups": {}, "not_read": {}, "cut": False,
+        }
+        sm = wh.build_sitemap(
+            swis_snap, {"state": "ok", "asof": srv_now - 15, "why": ""},
+            wh.health_opts({}), wh.HealthTracker(), srv_now,
+            site_map_coords={"xa01": [38.9, -77.0]},
+        )
+        self.assertEqual(sm["state"], "crit")
+        self.assertEqual(sm["sites"][0]["down"], 1)
+        self.assertEqual(sm["sites"][0]["valid_until"], float(srv_now + 50))
+
+        js_harness = r"""
+        const fs = require("fs"), vm = require("vm"), assert = require("assert");
+        const [dir, smJson] = process.argv.slice(1);
+        const smDoc = JSON.parse(smJson);
+        class Element {
+          constructor(tag) {
+            this.tag = tag || "div"; this.className = ""; this.attrs = {}; this.children = [];
+            this.style = {}; this._listeners = {}; this._cls = new Set();
+            this.classList = {
+              add: (...cs) => cs.forEach(c => { this._cls.add(c); this._sync(); }),
+              remove: (...cs) => cs.forEach(c => { this._cls.delete(c); this._sync(); }),
+              toggle: (c, f) => { const on = f !== undefined ? !!f : !this._cls.has(c); if (on) this._cls.add(c); else this._cls.delete(c); this._sync(); },
+              contains: (c) => this._cls.has(c) || this.className.split(/\s+/).includes(c),
+            };
+          }
+          _sync() { this.className = Array.from(new Set((this.className ? this.className.split(/\s+/) : []).concat(Array.from(this._cls)).filter(Boolean))).join(" "); }
+          setAttribute(k, v) { this.attrs[k] = String(v); if (k === "class") { this.className = String(v); this._cls = new Set(String(v).split(/\s+/).filter(Boolean)); } }
+          getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; }
+          get firstChild() { return this.children[0]; }
+          appendChild(c) { this.children.push(c); return c; }
+          removeChild(c) { const i = this.children.indexOf(c); if (i >= 0) this.children.splice(i, 1); }
+          addEventListener(ev, fn) { (this._listeners[ev] = this._listeners[ev] || []).push(fn); }
+          click() { (this._listeners.click || []).forEach(fn => fn({stopPropagation(){}, preventDefault(){}, target: this})); }
+          findAll(pred, acc = []) {
+            if (pred(this)) acc.push(this);
+            for (const c of this.children) if (c && typeof c === "object") c.findAll(pred, acc);
+            return acc;
+          }
+          querySelector(sel) {
+            if (sel.startsWith("#")) return this.findAll(e => e.getAttribute("id") === sel.slice(1))[0] || null;
+            const cls = sel.startsWith(".") ? sel.slice(1) : null;
+            return this.findAll(e => cls ? e.className.split(/\s+/).includes(cls) : e.tag === sel)[0] || null;
+          }
+          querySelectorAll(sel) {
+            if (sel.startsWith("#")) return this.findAll(e => e.getAttribute("id") === sel.slice(1));
+            const cls = sel.startsWith(".") ? sel.slice(1) : null;
+            return this.findAll(e => cls ? e.className.split(/\s+/).includes(cls) : e.tag === sel);
+          }
+          get textContent() { return this.children.map(c => (c && typeof c === "object") ? c.textContent : String(c)).join(" "); }
+          set textContent(v) { this.children = [String(v == null ? "" : v)]; }
+        }
+        const root = new Element("div");
+        root.setAttribute("id", "site-map");
+        root.setAttribute("data-src", "/portal/api/sitemap");
+        const body = new Element("body");
+        body.appendChild(root);
+        const byId = (id) => body.findAll(e => e.getAttribute("id") === id)[0] || null;
+        const clock = {ms: (smDoc.now - 60) * 1000};
+        const perf = {ms: 1000};
+        const RealDate = Date;
+        function FakeDate(...a) { return a.length ? new RealDate(...a) : new RealDate(clock.ms); }
+        FakeDate.now = () => clock.ms;
+        FakeDate.UTC = RealDate.UTC; FakeDate.parse = RealDate.parse; FakeDate.prototype = RealDate.prototype;
+        const timers = [];
+        const requests = [];
+        const env = {
+          Date: FakeDate, clock, perf, smDoc, root, body, byId, timers, requests,
+          performance: {now: () => perf.ms},
+          window: {addEventListener(){}, WALL_LAND: []},
+          document: {
+            documentElement: new Element("html"), body,
+            getElementById: byId,
+            createElement: (t) => new Element(t), createElementNS: (ns, t) => new Element(t),
+            createTextNode: (t) => String(t), addEventListener(){}
+          },
+          location: {search: "?view=list", href: "https://portal.example.mil/portal/sitemap"},
+          URLSearchParams,
+          fetch: () => new Promise((ok, fail) => requests.push({ok, fail})),
+          setInterval: (fn) => { timers.push(fn); return fn; },
+          clearInterval() {},
+          assert
+        };
+        env.globalThis = env;
+        env.window.document = env.document;
+        vm.createContext(env);
+        vm.runInContext(fs.readFileSync(dir + "/wall-cards.js", "utf8"), env);
+        vm.runInContext(fs.readFileSync(dir + "/site-map.js", "utf8"), env);
+        const flush = () => new Promise(r => setImmediate(r));
+        const tick = (n) => { while (n--) timers.forEach(fn => fn()); };
+        (async () => {
+          // Request was sent at perf=1000; delay 60s before server timestamps and replies
+          perf.ms += 60 * 1000;
+          clock.ms += 60 * 1000;
+          requests.shift().ok({status: 200, ok: true, headers: {get: () => ""}, json: async () => smDoc});
+          await flush();
+          // Conservative send-time deadline (1000 + 50000 = 51000 <= 61000) expires the sample,
+          // AND the Down stays visible in the critical tally as STALE (LAST DOWN) (never removed silently)
+          assert(root.textContent.includes("STALE (LAST DOWN)"), "Delayed Down must show STALE (LAST DOWN): " + root.textContent);
+          assert(root.textContent.includes("+1 last down"), "Delayed Down must stay in critical tally (+1 last down): " + root.textContent);
+          assert(root.textContent.includes("1 site last known down"), "Delayed Down banner must report 1 site last known down: " + root.textContent);
+          // Clicking the Crit tally filter still shows the expired-down site
+          const critBtn = root.findAll(e => e.tag === "button" && e.textContent.includes("Crit") && e.textContent.includes("+1 last down"))[0];
+          assert(critBtn, "Expected Crit tally button with +1 last down");
+          critBtn.click();
+          const rows = root.findAll(e => e.tag === "tr" && e.textContent.includes("xa01"));
+          assert.strictEqual(rows.length, 1, "Crit filter must still include STALE (LAST DOWN) site xa01");
+          assert(rows[0].textContent.includes("STALE (LAST DOWN)"), "Filtered row must show STALE (LAST DOWN)");
+
+          // Subsequent non-delayed poll with fresh server timestamp must NOT be poisoned by prior delay: fresh Down with 50s left is Crit 1
+          tick(60);
+          assert(requests.length > 0, "Expected next poll fetch");
+          const smFresh = JSON.parse(JSON.stringify(smDoc));
+          smFresh.now = smDoc.now + 60;
+          smFresh.feed.asof = smFresh.now - 15;
+          smFresh.feed.valid_until = smFresh.now + 165;
+          smFresh.sites[0].valid_until = smFresh.now + 50;
+          if (Array.isArray(smFresh.sites[0].extra_members)) {
+            smFresh.sites[0].extra_members = smFresh.sites[0].extra_members.map(em => [em[0], smFresh.now + 50]);
+          }
+          requests.shift().ok({status: 200, ok: true, headers: {get: () => ""}, json: async () => smFresh});
+          await flush();
+          assert(root.textContent.includes("Crit 1"), "Subsequent non-delayed poll must show Crit 1: " + root.textContent);
+          assert(root.textContent.includes("1 site critical"), "Expected 1 site critical on fresh poll: " + root.textContent);
+        })().catch(e => { console.error(e); process.exit(1); });
+        """
+        res = subprocess.run(["node", "-e", js_harness, os.path.join(FILES, "static"), json.dumps(sm)],
+                             capture_output=True, text=True, timeout=20)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+    def test_g7_2_fast_browser_clock_corrects_up_turns_not_current_at_50s(self):
+        """Regression (b): browser clock starts 60s fast then corrects backward at +55s -
+        an Up sample expiring at +50s turns not-current at +50s and stays not-current at +55s."""
+        if not shutil.which("node"):
+            self.skipTest("no node")
+        import wall_health as wh
+        swis_snap = {
+            "read_at": NOW - 15,
+            "nodes": [
+                {"id": 1, "name": "npxa01rtr01", "ip": "192.0.2.1", "status_code": 1, "status_text": "Up",
+                 "unmanaged": False, "last_sync": NOW - 850, "resp": 2, "loss": 0},
+            ],
+            "connections": [], "volumes": [], "volumes_read": False, "interfaces": [], "interfaces_read": False,
+            "groups": {}, "not_read": {}, "cut": False,
+        }
+        sm = wh.build_sitemap(
+            swis_snap, {"state": "ok", "asof": NOW - 15, "why": ""},
+            wh.health_opts({}), wh.HealthTracker(), NOW,
+            site_map_coords={"xa01": [38.9, -77.0]},
+        )
+        self.assertEqual(sm["state"], "ok")
+        self.assertEqual(sm["sites"][0]["valid_until"], float(NOW + 50))
+
+        js_harness = r"""
+        const fs = require("fs"), vm = require("vm"), assert = require("assert");
+        const [dir, smJson] = process.argv.slice(1);
+        const smDoc = JSON.parse(smJson);
+        class Element {
+          constructor(tag) {
+            this.tag = tag || "div"; this.className = ""; this.attrs = {}; this.children = [];
+            this.style = {}; this._listeners = {}; this._cls = new Set();
+            this.classList = {
+              add: (...cs) => cs.forEach(c => { this._cls.add(c); this._sync(); }),
+              remove: (...cs) => cs.forEach(c => { this._cls.delete(c); this._sync(); }),
+              toggle: (c, f) => { const on = f !== undefined ? !!f : !this._cls.has(c); if (on) this._cls.add(c); else this._cls.delete(c); this._sync(); },
+              contains: (c) => this._cls.has(c) || this.className.split(/\s+/).includes(c),
+            };
+          }
+          _sync() { this.className = Array.from(new Set((this.className ? this.className.split(/\s+/) : []).concat(Array.from(this._cls)).filter(Boolean))).join(" "); }
+          setAttribute(k, v) { this.attrs[k] = String(v); if (k === "class") { this.className = String(v); this._cls = new Set(String(v).split(/\s+/).filter(Boolean)); } }
+          getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; }
+          get firstChild() { return this.children[0]; }
+          appendChild(c) { this.children.push(c); return c; }
+          removeChild(c) { const i = this.children.indexOf(c); if (i >= 0) this.children.splice(i, 1); }
+          addEventListener(ev, fn) { (this._listeners[ev] = this._listeners[ev] || []).push(fn); }
+          click() { (this._listeners.click || []).forEach(fn => fn({stopPropagation(){}, preventDefault(){}, target: this})); }
+          findAll(pred, acc = []) {
+            if (pred(this)) acc.push(this);
+            for (const c of this.children) if (c && typeof c === "object") c.findAll(pred, acc);
+            return acc;
+          }
+          querySelector(sel) {
+            if (sel.startsWith("#")) return this.findAll(e => e.getAttribute("id") === sel.slice(1))[0] || null;
+            const cls = sel.startsWith(".") ? sel.slice(1) : null;
+            return this.findAll(e => cls ? e.className.split(/\s+/).includes(cls) : e.tag === sel)[0] || null;
+          }
+          querySelectorAll(sel) {
+            if (sel.startsWith("#")) return this.findAll(e => e.getAttribute("id") === sel.slice(1));
+            const cls = sel.startsWith(".") ? sel.slice(1) : null;
+            return this.findAll(e => cls ? e.className.split(/\s+/).includes(cls) : e.tag === sel);
+          }
+          get textContent() { return this.children.map(c => (c && typeof c === "object") ? c.textContent : String(c)).join(" "); }
+          set textContent(v) { this.children = [String(v == null ? "" : v)]; }
+        }
+
+        // Part 1: site-map.js with browser clock starting 60s fast and correcting at +55s
+        const root = new Element("div");
+        root.setAttribute("id", "site-map");
+        root.setAttribute("data-src", "/portal/api/sitemap");
+        const body = new Element("body");
+        body.appendChild(root);
+        const byId = (id) => body.findAll(e => e.getAttribute("id") === id)[0] || null;
+        const clock = {ms: (smDoc.now + 60) * 1000};
+        const perf = {ms: 1000};
+        const RealDate = Date;
+        function FakeDate(...a) { return a.length ? new RealDate(...a) : new RealDate(clock.ms); }
+        FakeDate.now = () => clock.ms;
+        FakeDate.UTC = RealDate.UTC; FakeDate.parse = RealDate.parse; FakeDate.prototype = RealDate.prototype;
+        const timers = [];
+        const requests = [];
+        const env = {
+          Date: FakeDate, clock, perf, smDoc, root, body, byId, timers, requests,
+          performance: {now: () => perf.ms},
+          window: {addEventListener(){}, WALL_LAND: []},
+          document: {
+            documentElement: new Element("html"), body,
+            getElementById: byId,
+            createElement: (t) => new Element(t), createElementNS: (ns, t) => new Element(t),
+            createTextNode: (t) => String(t), addEventListener(){}
+          },
+          location: {search: "?view=list", href: "https://portal.example.mil/portal/sitemap"},
+          URLSearchParams,
+          fetch: () => new Promise((ok, fail) => requests.push({ok, fail})),
+          setInterval: (fn) => { timers.push(fn); return fn; },
+          clearInterval() {},
+          assert
+        };
+        env.globalThis = env;
+        env.window.document = env.document;
+        vm.createContext(env);
+        vm.runInContext(fs.readFileSync(dir + "/wall-cards.js", "utf8"), env);
+        vm.runInContext(fs.readFileSync(dir + "/site-map.js", "utf8"), env);
+        const flush = () => new Promise(r => setImmediate(r));
+        const tick = (n) => { while (n--) timers.forEach(fn => fn()); };
+
+        // Part 2: wall-page.js with same browser clock jump
+        const wRoot = new Element("div");
+        wRoot.setAttribute("id", "wall");
+        wRoot.setAttribute("data-src", "/api/wall");
+        wRoot.setAttribute("data-test", "1");
+        wRoot.setAttribute("data-view", "lights");
+        const wClock = {ms: (smDoc.now + 60) * 1000};
+        const wPerf = {ms: 2000};
+        function WFakeDate(...a) { return a.length ? new RealDate(...a) : new RealDate(wClock.ms); }
+        WFakeDate.now = () => wClock.ms;
+        WFakeDate.UTC = RealDate.UTC; WFakeDate.parse = RealDate.parse; WFakeDate.prototype = RealDate.prototype;
+        const wReqs = [];
+        const wTimers = [];
+        const wEnv = {
+          Date: WFakeDate, wClock, wPerf,
+          performance: {now: () => wPerf.ms},
+          window: {location: {search: "?view=lights", origin: "https://portal.example.mil", href: "https://portal.example.mil/portal/wall?view=lights"},
+                   scrollY: 0, scrollTo(){}, innerWidth: 1280, innerHeight: 800, addEventListener(){}, requestAnimationFrame(){}},
+          document: {documentElement: new Element("html"), body: new Element("body"),
+                     getElementById: (id) => id === "wall" ? wRoot : null,
+                     createElement: (t) => new Element(t), createElementNS: (ns, t) => new Element(t),
+                     createTextNode: (t) => String(t), querySelector: () => null, querySelectorAll: () => [], addEventListener(){}},
+          location: {search: "?view=lights", origin: "https://portal.example.mil", href: "https://portal.example.mil/portal/wall?view=lights", replace(){}},
+          URLSearchParams, Intl, localStorage: {getItem: () => null, setItem(){}},
+          matchMedia: () => ({matches: false}),
+          fetch: () => new Promise((ok, fail) => wReqs.push({ok, fail})),
+          setInterval: (fn) => { wTimers.push(fn); return fn; }, setTimeout(){}, clearTimeout(){},
+          assert
+        };
+        wEnv.globalThis = wEnv;
+        wEnv.window.document = wEnv.document;
+        vm.createContext(wEnv);
+        vm.runInContext(fs.readFileSync(dir + "/wall-cards.js", "utf8"), wEnv);
+        const wCode = fs.readFileSync(dir + "/wall-page.js", "utf8");
+        const wHook = `
+          window.__testWall = { getStatus: () => lightsCellStatus(W.lights_grid.services[0].cells.SITEA, lightsBoardStale(W.lights_grid)), render };
+        })();`;
+        vm.runInContext(wCode.replace(/\}\)\(\);\s*$/, () => wHook), wEnv);
+
+        (async () => {
+          // Deliver site-map response while browser clock is 60s fast
+          requests.shift().ok({status: 200, ok: true, headers: {get: () => ""}, json: async () => smDoc});
+          await flush();
+          assert(root.textContent.includes("OK 1"), "Expected OK 1 at t=0: " + root.textContent);
+
+          // Deliver wall-page response while browser clock is 60s fast
+          const wallDoc = {
+            now: smDoc.now, seconds: 60, late: 180, stale: 600, zone: "UTC",
+            kinds: {}, areas: [], conds: [],
+            feeds: {"sw:fleet": {name: "SolarWinds", state: "ok", asof: smDoc.now - 15, late: 180, stale: 600}},
+            lights_grid: {
+              mode: "matrix",
+              feed: {state: "ok", asof: smDoc.now - 15, stale: false, mins: 0, late: 180, stale_s: 600, valid_until: smDoc.now + 165},
+              sites: [{id: "SITEA", code: "SITEA", label: "SITEA", down: 0, warn: 0}],
+              services: [{id: "mail", name: "Mail", pri: 1, down: 0, warn: 0,
+                          cells: {SITEA: {status: "up", valid_until: smDoc.now + 50, counts: {up: 1, down: 0, warn: 0, total: 1}, nodes: []}}}],
+              stats: {up: 1, down: 0, warn: 0, stale: 0, gray: 0, total: 1, total_nodes: 1},
+              not_up: [], not_up_total: 0, warnings: []
+            },
+            vmware: {hosts: [], clusters: [], datastores: [], vcenters: [], hot: [], building: [], excluded: []},
+            storage: {nodes: [0, 0], smRel: 0, ran: {}, excluded: []}
+          };
+          wReqs.shift().ok({status: 200, ok: true, headers: {get: () => ""}, json: async () => wallDoc});
+          await flush();
+          assert.strictEqual(wEnv.window.__testWall.getStatus(), "up", "Wall Up cell must be up at t=0");
+
+          // +49s: still current (1s left)
+          clock.ms += 49 * 1000; perf.ms += 49 * 1000;
+          wClock.ms += 49 * 1000; wPerf.ms += 49 * 1000;
+          tick(1);
+          assert(root.textContent.includes("OK 1"), "Expected OK 1 at +49s: " + root.textContent);
+          assert.strictEqual(wEnv.window.__testWall.getStatus(), "up", "Wall Up cell must still be up at +49s");
+
+          // +50s: Up sample expires -> MUST turn NOT CURRENT at +50s
+          clock.ms += 1 * 1000; perf.ms += 1 * 1000;
+          wClock.ms += 1 * 1000; wPerf.ms += 1 * 1000;
+          tick(1);
+          assert(root.textContent.includes("NOT CURRENT"), "Up sample must turn NOT CURRENT at +50s: " + root.textContent);
+          assert(root.textContent.includes("OK 0"), "Up sample must drop to OK 0 at +50s: " + root.textContent);
+          assert.strictEqual(wEnv.window.__testWall.getStatus(), "stale", "Wall Up cell must turn stale at +50s");
+
+          // +55s: browser clock corrects backward by 60s (NTP step) -> MUST STAY NOT CURRENT (never turn green again)
+          perf.ms += 5 * 1000;
+          clock.ms = (smDoc.now + 55) * 1000;
+          wPerf.ms += 5 * 1000;
+          wClock.ms = (smDoc.now + 55) * 1000;
+          tick(1);
+          assert(root.textContent.includes("NOT CURRENT"), "Up sample must stay NOT CURRENT after clock correction at +55s: " + root.textContent);
+          assert(root.textContent.includes("OK 0"), "Up sample must stay OK 0 after clock correction at +55s: " + root.textContent);
+          assert.strictEqual(wEnv.window.__testWall.getStatus(), "stale", "Wall Up cell must stay stale after clock correction at +55s");
         })().catch(e => { console.error(e); process.exit(1); });
         """
         res = subprocess.run(["node", "-e", js_harness, os.path.join(FILES, "static"), json.dumps(sm)],
