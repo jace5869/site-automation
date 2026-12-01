@@ -436,8 +436,8 @@ job_templates:
         API read
       produces: The drift report by email and on the report website when set; checklists kept on each server; fails servers
         with drift
-      supports: 'Run constraint=Target hosts: changes only the permissions of the Evaluate-STIG folder when win_check_stig_evaluate_fix_acl
-        is true; keeps checklists'
+      supports: 'Run constraint=Target hosts: changes Evaluate-STIG folder permissions if win_check_stig_evaluate_fix_acl;
+        keeps checklists'
   - name: STIG recheck
     playbook: playbooks/stig_recheck.yml
     credentials: [machine, stigman_api]
@@ -477,8 +477,8 @@ job_templates:
         API read
       produces: The recheck report by email/website when set; a checklist on each server; in workflow 37 the plan stigman_update_plan
         for the approval
-      supports: 'Run constraint=Target hosts: changes only the permissions of the Evaluate-STIG folder when win_check_stig_evaluate_fix_acl
-        is true; keeps checklist'
+      supports: 'Run constraint=Target hosts: changes Evaluate-STIG folder permissions if win_check_stig_evaluate_fix_acl;
+        keeps checklist'
   - name: STIG - full scan - Linux check
     playbook: playbooks/stig_full_scan.yml
     credentials: [machine, stigman_api]
@@ -519,8 +519,8 @@ job_templates:
       targets: Windows servers of the Limit, over WinRM (Machine (Windows) credential); STIG Manager API read; Evaluate-STIG
         on the servers
       produces: The joined plan (Linux and Windows) in its report by email/website and in stigman_update_plan for the approval
-      supports: 'Run constraint=Target hosts: changes only the permissions of the Evaluate-STIG folder when win_check_stig_evaluate_fix_acl
-        is true; STIG Manager GET'
+      supports: 'Run constraint=Target hosts: changes Evaluate-STIG folder permissions if win_check_stig_evaluate_fix_acl;
+        STIG Manager GET'
   - name: STIG - drift scan - Linux check
     playbook: playbooks/stig_recheck.yml
     credentials: [machine, stigman_api]
@@ -565,8 +565,8 @@ job_templates:
       targets: Windows servers of the Limit, over WinRM (Machine (Windows) credential); STIG Manager API read
       produces: The recheck report (and the new assets' report) by email/website; the joined plan in stigman_update_plan for
         the approval
-      supports: 'Run constraint=Target hosts: changes only the permissions of the Evaluate-STIG folder when win_check_stig_evaluate_fix_acl
-        is true; STIG Manager GET'
+      supports: 'Run constraint=Target hosts: changes Evaluate-STIG folder permissions if win_check_stig_evaluate_fix_acl;
+        STIG Manager GET'
     replaces: [Windows STIG recheck - check]
   - name: STIG - answer file generator
     playbook: playbooks/stig_answer_keys.yml
@@ -791,8 +791,8 @@ job_templates:
         API read
       produces: Fixed, still there or not checked (portal_result); with a review to write, the plan stigman_update_plan for
         the approval (fails on purpose)
-      supports: 'Run constraint=Target hosts: changes only the permissions of the Evaluate-STIG folder when win_check_stig_evaluate_fix_acl
-        is true; STIG Manager GET'
+      supports: 'Run constraint=Target hosts: changes Evaluate-STIG folder permissions if win_check_stig_evaluate_fix_acl;
+        STIG Manager GET'
   - name: STIG - fix one rule
     playbook: playbooks/stig_fix_rule.yml
     credentials: [machine, act_model_key, stigman_api, aap]
@@ -3816,8 +3816,7 @@ workflows:
         what is fixed now.'
       targets: One Linux or Windows host (the Limit); each step passes over hosts of the other kind.
       produces: Recheck report (emailed, on the report website); the recheck checklist kept on the host.
-      supports: 'Run constraint=STIG Manager read only; Windows: changes only the permissions of the Evaluate-STIG folder
-        when win_check_stig_evaluate_fix_acl is true'
+      supports: 'Run constraint=STIG Manager read only; Windows: changes Evaluate-STIG folder permissions if win_check_stig_evaluate_fix_acl'
     made_by: AAP - set up portal actions
   - name: STIG - recheck and update STIG Manager
     playbooks:
@@ -3832,8 +3831,7 @@ workflows:
         written after approval.'
       targets: One Linux or Windows host (the Limit) for the recheck; the STIG Manager API for the update.
       produces: Recheck result on the portal's job page, the approval, and the update's report of the review written.
-      supports: 'Run constraint=Writes STIG Manager after approval; hosts: changes only the permissions of the Evaluate-STIG
-        folder when win_check_stig_evaluate_fix_acl is true'
+      supports: 'Run constraint=Writes STIG Manager after approval; hosts: changes Evaluate-STIG folder permissions if win_check_stig_evaluate_fix_acl'
     made_by: AAP - set up portal actions
   - name: STIG - fix one rule
     playbooks:
@@ -4680,8 +4678,7 @@ workflows:
       targets: Linux hosts (SSH) and Windows servers (WinRM) of the Limit; the STIG Manager API for the update.
       produces: Each check's report (emailed, on the report website), the approval, the update's report of the reviews written
         and assets made.
-      supports: 'Run constraint=Writes STIG Manager after approval; hosts: changes only the permissions of the Evaluate-STIG
-        folder when win_check_stig_evaluate_fix_acl is true'
+      supports: 'Run constraint=Writes STIG Manager after approval; hosts: changes Evaluate-STIG folder permissions if win_check_stig_evaluate_fix_acl'
     prompts: {limit: true}
     portal: true
     nodes:
@@ -4719,8 +4716,7 @@ workflows:
       targets: Linux hosts (SSH) and Windows servers (WinRM) of the Limit; the STIG Manager API for the update.
       produces: Each check's report (emailed, on the report website), the approval, the update's report of the reviews written
         and assets made.
-      supports: 'Run constraint=Writes STIG Manager after approval; hosts: changes only the permissions of the Evaluate-STIG
-        folder when win_check_stig_evaluate_fix_acl is true'
+      supports: 'Run constraint=Writes STIG Manager after approval; hosts: changes Evaluate-STIG folder permissions if win_check_stig_evaluate_fix_acl'
     prompts: {limit: true}
     portal: true
     nodes:
@@ -4771,8 +4767,7 @@ workflows:
         a person approves.
       targets: Windows servers (the Limit) for the recheck; the STIG Manager API for the update.
       produces: Recheck report (emailed, on the report website), the approval, the update's report of reviews written.
-      supports: 'Run constraint=Writes STIG Manager after approval; hosts: changes only the permissions of the Evaluate-STIG
-        folder when win_check_stig_evaluate_fix_acl is true'
+      supports: 'Run constraint=Writes STIG Manager after approval; hosts: changes Evaluate-STIG folder permissions if win_check_stig_evaluate_fix_acl'
   - name: STIG drift
     playbooks:
       - playbooks/stig_drift_report.yml

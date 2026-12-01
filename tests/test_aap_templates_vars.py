@@ -181,6 +181,24 @@ class WindowsInventory(unittest.TestCase):
         self.setup_templates(inventory_windows_organization="Other")
         self.assertEqual([r["inventory"] for r in self.templates], [6, 6, 4])
 
+    def test_limit_cleanup_requires_every_play_to_run_on_the_controller(self):
+        self.catalog[:] = [
+            dict(name=playbook, playbook="playbooks/%s.yml" % playbook, ask_limit=False)
+            for playbook in ("net_cert_renew", "aap_templates_setup", "workflow_gate", "report_web_copy")
+        ]
+        params = dict(variables_dir=REPO, overwrite=True)
+        self.setup_templates(**params)
+        for row in self.templates:
+            row.update(limit="SITEA,localhost", ask_limit_on_launch=True)
+        self.writes.clear()
+        rows = self.setup_templates(check=True, **params)
+        self.assertEqual(self.writes, [])
+        self.assertEqual([r["name"] for r in rows if "limit_change" in r],
+                         ["aap_templates_setup", "workflow_gate", "report_web_copy"])
+        self.setup_templates(**params)
+        self.assertEqual([(row["limit"], row["ask_limit_on_launch"]) for row in self.templates],
+                         [("SITEA,localhost", True), ("", False), ("", False), ("", False)])
+
     def test_portal_access_uses_the_windows_inventory_in_its_own_organization(self):
         user = {"id": 20, "username": "svc_portal"}
         self.rows.update({"users": [user], "inventories/5/access_list": [user], "inventories/6/access_list": []})

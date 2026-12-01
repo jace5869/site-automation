@@ -2564,7 +2564,18 @@ function anccSubbarMount() {
 
 window.SAOpenDownModal = function (wallData) {
   const ds = wallData && wallData.down_summary ? wallData.down_summary : {count: 0, vms_affected: 0, nodes: []};
-  const nodes = Array.isArray(ds.nodes) ? ds.nodes : [];
+  const _priRank = (n) => {
+    const sv = String((n && n.svc) || "");
+    if (sv === "Service Unknown") return 4;
+    if (sv.startsWith("Unassigned (")) return 3;
+    const p = n && n.pri;
+    return p === 1 ? 0 : p === 2 ? 1 : p === 3 ? 2 : p === 0 ? 3 : 2;
+  };
+  const nodes = (Array.isArray(ds.nodes) ? ds.nodes : []).slice().sort((a, b) => (
+    _priRank(a) - _priRank(b) ||
+    String((a && a.svc) || "").toLowerCase().localeCompare(String((b && b.svc) || "").toLowerCase()) ||
+    String((a && a.name) || "").toLowerCase().localeCompare(String((b && b.name) || "").toLowerCase())
+  ));
   if (!nodes.length) return;
   let ov = document.getElementById("sa-down-modal");
   if (!ov) {

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """1.135.0: the portal's looks (portal_look) and the wall's new styles (portal_wall_style: strata, relay, metro), the Actions page's
-Ops center section (/api/wall/summary) and Share to Teams. Placeholders only. Run with python3 tests/test_portal_looks.py."""
+Ops center section (/api/wall/summary) and Share to Teams. 1.148.4: Strata, Metro, the wall's View bar and the Actions page's Ops
+center section are removed; these tests check they stay gone. Placeholders only. Run with python3 tests/test_portal_looks.py."""
 import json
 import os
 import re
@@ -100,7 +101,8 @@ class Settings(unittest.TestCase):
 
     def test_portal_wall_style(self):
         self.assertEqual(self.cfg().wall_style, "cockpit")                                        # unchanged for current users
-        for v, want in (("strata", "strata"), ("RELAY", "cockpit"), ("metro", "metro"), ("map", "map"), ("lights", "lights"), ("tv", "cockpit"), ("", "cockpit")):
+        # 1.148.4: Strata and Metro removed (the user: the View tab is redundant) - an old setting falls back to cockpit
+        for v, want in (("strata", "cockpit"), ("RELAY", "cockpit"), ("metro", "cockpit"), ("map", "map"), ("lights", "lights"), ("tv", "cockpit"), ("", "cockpit")):
             self.assertEqual(self.cfg(PORTAL_WALL_STYLE=v).wall_style, want, v)
 
     def test_the_bar_has_the_look_picker(self):
@@ -129,21 +131,20 @@ class Settings(unittest.TestCase):
                     self.assertIn("static/%s?v=%s" % (name, sp.static_version(name)), page)
 
     def test_the_wall_page_carries_its_default_style_and_files(self):
-        cfg = self.cfg(PORTAL_WALL_STYLE="metro")
-        page = sp.wall_page(cfg, "DOE.JANE", {"wall-styles.js": "a" * 10, "wall-share.js": "b" * 10, "wall-styles.css": "c" * 10})
-        self.assertIn('data-style="metro"', page)
-        for n in ("wall-share.js", "wall-styles.js", "wall-page.js", "wall-styles.css"):
+        # 1.148.4: no wall-styles.js/.css (Strata, Metro and the View bar removed); the layout still comes from portal_wall_style
+        cfg = self.cfg(PORTAL_WALL_STYLE="map")
+        page = sp.wall_page(cfg, "DOE.JANE", {"wall-share.js": "b" * 10})
+        self.assertIn('data-style="map"', page)
+        for n in ("wall-share.js", "wall-page.js", "wall-page.css"):
             self.assertIn("static/" + n, page)
-        self.assertLess(page.index("wall-styles.js"), page.index("wall-page.js"))                 # the styles are there before the page draws
-        for n in ("wall-styles.js", "wall-styles.css", "wall-share.js"):
-            self.assertIn(n, sp.WALL_STATIC)
+        self.assertLess(page.index("wall-share.js"), page.index("wall-page.js"))                   # Share is there before the page draws
+        self.assertIn("wall-share.js", sp.WALL_STATIC)
+        for n in ("wall-styles.js", "wall-styles.css"):
+            self.assertNotIn(n, page)
+            self.assertNotIn(n, sp.WALL_STATIC)
 
-    def test_the_actions_page_section(self):
-        self.assertEqual(sp.ops_section(self.cfg(PORTAL_WALL="0")), "")
-        s = sp.ops_section(self.cfg(PORTAL_WALL_TITLE='Ops <b>wall</b>'))
-        self.assertIn('data-src="/portal/api/wall/summary"', s)
-        self.assertIn("Ops &lt;b&gt;wall&lt;/b&gt;", s)
-        self.assertIn(" hidden>", s)                                                               # nothing shown until its answer
+    # 1.148.4: test_the_actions_page_section retired - the Actions page's Ops center section (ops_section, portal-ops.js) was
+    # removed on purpose; tests/test_site_portal.py checks that it stays gone.
 
     def test_the_deploy_checks_both_settings(self):
         y = read(ROLE, "tasks", "main.yml")
@@ -158,8 +159,10 @@ class Settings(unittest.TestCase):
         self.assertIn('PORTAL_ACTIONS_OPS_CENTER: "{{ portal_actions_ops_center | default(\'line\') | string | lower | trim }}"', y)
         self.assertIn("\nportal_look: metro-atlas\n", d)
         self.assertIn("\nportal_wall_style: cockpit\n", d)
-        for n in ("wall-styles.js", "wall-styles.css", "wall-share.js", "portal-looks.css", "portal-looks.js"):
+        for n in ("wall-share.js", "portal-looks.css", "portal-looks.js"):
             self.assertIn("{src: static/%s, dest: static/%s}" % (n, n), y)
+        for n in ("wall-styles.js", "wall-styles.css"):                                            # 1.148.4: removed, not deployed
+            self.assertNotIn("static/" + n, y)
 
     def test_the_refusal_page_needs_only_what_a_refused_reader_may_fetch(self):
         """review r1 (Codex 16): the reader-refusal page links the base stylesheet only (the looks' is behind the reader check)"""
@@ -194,7 +197,7 @@ class LookFiles(unittest.TestCase):
                 self.assertIn(tok, block, (k, tok))
 
     def test_fonts_are_bundled_with_their_licence_and_nothing_is_fetched(self):
-        css = read(STATIC, "portal-looks.css") + read(STATIC, "wall-styles.css")
+        css = read(STATIC, "portal-looks.css")
         urls = re.findall(r'url\("([^"]+)"\)', css)
         self.assertTrue(urls)
         fams = set()
@@ -206,7 +209,7 @@ class LookFiles(unittest.TestCase):
         for f in fams:
             lic = read(STATIC, "fonts", f + "-OFL.txt")
             self.assertIn("SIL Open Font License", lic, f)
-        for n in ("portal-looks.css", "wall-styles.css", "portal-looks.js", "wall-styles.js", "wall-share.js"):
+        for n in ("portal-looks.css", "portal-looks.js", "wall-share.js", "wall-page.css"):
             self.assertNotRegex(read(STATIC, n), r"https?://(?!www\.w3\.org/2000/svg)", n)    # offline: no CDN, no outside file
 
     def test_the_font_route_takes_only_its_own_names(self):
@@ -215,7 +218,7 @@ class LookFiles(unittest.TestCase):
         self.assertTrue(sp.FONT_NAME.match("fonts/figtree-latin-400-normal.woff2"))
 
     def test_no_html_from_strings_and_no_inline_handlers(self):
-        for n in ("portal-looks.js", "wall-styles.js", "wall-share.js"):
+        for n in ("portal-looks.js", "wall-share.js"):
             js = read(STATIC, n)
             self.assertNotIn("innerHTML", js, n)
             self.assertNotIn("insertAdjacentHTML", js, n)
@@ -223,10 +226,12 @@ class LookFiles(unittest.TestCase):
             self.assertNotIn("eval(", js, n)
 
     def test_cues_say_what_things_do(self):
-        js = read(STATIC, "portal-ops.js") + read(STATIC, "wall-styles.js")
-        for cue in ("click an area for its wall", "tiles turn over every", "spotlight steps every", "Open on the wall",
-                    "Click: on stage", "problems first", "Tiles turn over every", "Share to Teams", "click a row for its detail card", "live · read "):
+        # 1.148.4: portal-ops.js and wall-styles.js removed; the wall's own cues remain
+        js = read(STATIC, "wall-page.js")
+        for cue in ("problems first", "Share to Teams"):
             self.assertIn(cue, js, cue)
+        for gone in ("Click: on stage", "Tiles turn over every", "click a row for its detail card"):       # Strata/Metro cues
+            self.assertNotIn(gone, js, gone)
         share = read(STATIC, "wall-share.js")
         self.assertIn("Share to Teams", share)
         for removed in ('"Copy text"', '"Copy picture"', '"Copy both"'):

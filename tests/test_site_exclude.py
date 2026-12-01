@@ -20,9 +20,9 @@ SUFFIX = "hostvars['localhost']['site_exclude_not'] | default('')"
 
 def aap_side(hosts):
     """A play on localhost, the stand-in (localhost or the Limit's first host, connection local) or localhost,...: the
-    AAP side - its hosts line never connects to a host of its own."""
+    AAP side - its hosts line never connects to a host of its own. all:localhost = the SA-LIMIT-01 guard (connection local)."""
     h = " ".join(str(hosts).split())
-    return h == "localhost" or "'localhost' if ansible_limit" in h or h.startswith("localhost,")
+    return h in ("localhost", "all:localhost") or "'localhost' if ansible_limit" in h or h.startswith("localhost,")
 
 
 class Matcher(unittest.TestCase):

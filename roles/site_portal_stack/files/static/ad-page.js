@@ -16,6 +16,7 @@
   const moves = () => document.documentElement.classList.contains("moves");
 
   let adRegion = "all", adShowLag = true, adIssuesOnly = false, adSelCell = null, condBucket = "all", condQuery = "";
+  let adDrawerSite = null, adDrawerTrigger = null, adLastCtx = null;
   const adOpenPairs = Object.create(null);
 
   function el(tag, cls, kids, attrs) {
@@ -220,10 +221,14 @@
       c.both_placed = placedSet.has(c.a) && placedSet.has(c.b);
     });
     const allLags = pairs.map(p => p.lag_min).filter(v => v != null);
+    const maxLagFailing = pairs.some(p =>
+      (p.lag_min == null && Number(p.failures || 0) > 0)
+      || (p.partitions || []).some(pt => pt.lag_min == null && Number(pt.failures || 0) > 0)
+    );
     return {
       read: replRead(m.run), sites, site_pairs: sp, corridors: Object.values(corMap),
       dcs: dcs.map(d => ({id: d.dc.toLowerCase(), name: d.dc, short: dcShort(d.dc), site: siteOfDc[d.dc.toLowerCase()], read: d.read, repl_read: d.repl_read, worst: normSt(d.now)})),
-      pairs, max_lag_min: allLags.length ? Math.max(...allLags) : null, ok_pairs: pairs.filter(p => p.status === "ok").length, total_pairs: pairs.length
+      pairs, max_lag_min: maxLagFailing ? null : (allLags.length ? Math.max(...allLags) : null), max_lag_failing: maxLagFailing, ok_pairs: pairs.filter(p => p.status === "ok").length, total_pairs: pairs.length
     };
   }
 
@@ -315,7 +320,12 @@
     const readDcs = dcs.filter(d => d.read).length;
     const okPairs = pairs.filter(p => effSt(p.status, stale) === "ok").length;
     const totalPairs = pairs.length;
-    const maxLag = sm.max_lag_min;
+    const maxLagFailing = !!sm.max_lag_failing || pairs.some(p =>
+      (p.lag_min == null && Number(p.failures || 0) > 0)
+      || (p.partitions || []).some(pt => pt.lag_min == null && Number(pt.failures || 0) > 0)
+    );
+    const pairLags = pairs.map(p => p.lag_min).filter(v => v != null);
+    const maxLag = maxLagFailing ? null : (sm.max_lag_min != null ? sm.max_lag_min : (pairLags.length ? Math.max(...pairLags) : null));
     const noDcList = replOf(m.run) === 0 || m.run.coverage === "DC list not read - coverage unknown" || !dcs.length;
     const replIncomplete = noDcList || !replRead(m.run) || !replAll(m.run) || unreadN > 0 || !!m.run.why
       || pairs.some(p => p.status === "unknown" || p.status === "stale");
@@ -346,8 +356,13 @@
     const condSt = stale ? (critN ? "crit" : warnN ? "warn" : "stale") : banSt;
     const replEval = evalAdStatuses(pairSts.length ? pairSts : dcSts, stale, replIncomplete);
     const replSt = replEval === "unknown" ? "stale" : replEval;
-    const dcSt = stale || noDcList ? "stale" : (!dcs.length || readDcs < dcs.length) ? "stale" : "ok";
-    const lagSt = stale || noDcList ? "stale" : maxLag == null ? "stale" : maxLag >= 1440 ? "crit" : maxLag >= 360 ? "warn" : "ok";
+    const dcEval = evalAdStatuses(dcs.map(d => d.read ? "ok" : "unknown"), stale, noDcList || !dcs.length);
+    const dcSt = dcEval === "unknown" ? "stale" : dcEval;
+    const limW = (sm.limits && sm.limits.warn_min != null) ? Number(sm.limits.warn_min) : 360;
+    const limC = (sm.limits && sm.limits.crit_min != null) ? Number(sm.limits.crit_min) : 1440;
+    const rawLagSt = maxLagFailing ? "crit" : maxLag == null ? "unknown" : maxLag >= limC ? "crit" : maxLag >= limW ? "warn" : "ok";
+    const lagEval = evalAdStatuses([rawLagSt], stale, replIncomplete);
+    const lagSt = lagEval === "unknown" ? "stale" : lagEval;
     const replVal = (!replRead(m.run) && !pairs.some(p => p.status === "crit" || p.status === "warn")) ? "not read"
       : dcs.length ? (stale ? (okPairs + "/" + totalPairs + "?") : (okPairs + "/" + totalPairs)) : "not read";
     const replSub = !replRead(m.run) ? replWhy(m.run)
@@ -357,7 +372,7 @@
       {k: "Active AD conditions", st: condSt, v: (stale || noDcList) ? "Not read" : String(conds.length), sub: noDcList ? "DC list not read - coverage unknown" : (critN + " crit · " + warnN + " warn · " + unreadN + " unread")},
       {k: "AD replication", st: replSt, v: replVal, sub: replSub},
       {k: "DCs read", st: dcSt, v: noDcList ? "none" : (readDcs + "/" + dcs.length), sub: noDcList ? "DC list not read - coverage unknown" : readDcs === dcs.length ? "Every DC answered" : (dcs.length - readDcs) + " DC unread (grey)"},
-      {k: "Max replication lag", st: lagSt, v: stale ? "Stale" : fmtLag(maxLag), sub: "Limits: warn 6h · crit 24h"}
+      {k: "Max replication lag", st: lagSt, v: stale ? "Stale" : maxLagFailing ? "never replicated / failing" : fmtLag(maxLag), sub: "Limits: warn 6h · crit 24h"}
     ];
     const kpis = el("div", "adp-kpis", kpiDefs.map(t => el("div", "adp-kpi " + t.st, [
       el("div", "adp-kpi-top", [el("span", "adp-kpi-k", t.k), el("span", "adp-kpi-st", sevWord(t.st))]),
@@ -366,6 +381,199 @@
     ])));
     const glanceSec = sec("At a glance", null, null, [ban, kpis]);
     return glanceSec;
+  }
+
+  // ---- Site DC Drawer (clickable map callouts/pins & site-by-site grid headers) -----------------------------------------------
+  function buildSiteDcRows(siteCode, m, sm, stale) {
+    const code = String(siteCode || "").toLowerCase();
+    const siteObj = (sm.sites || []).find(s => String(s.code || "").toLowerCase() === code) || {code, dcs: []};
+    const mDcs = Array.isArray(m && m.dcs) ? m.dcs : [];
+    const smDcs = Array.isArray(sm && sm.dcs) ? sm.dcs : [];
+    const pairs = Array.isArray(sm && sm.pairs) ? sm.pairs : [];
+    const byKey = Object.create(null);
+    const dcList = [];
+    const addDc = (name, info) => {
+      const k = String(name || "").toLowerCase();
+      if (!k || byKey[k]) return;
+      byKey[k] = info;
+      dcList.push(info);
+    };
+    const mByKey = Object.create(null);
+    mDcs.forEach(d => { if (d && d.dc) mByKey[String(d.dc).toLowerCase()] = d; });
+    smDcs.forEach(d => {
+      if (d && String(d.site || "").toLowerCase() === code) {
+        const md = mByKey[String(d.name || "").toLowerCase()] || {};
+        addDc(d.name, {
+          name: d.name,
+          short: d.short || String(d.name).split(".")[0],
+          read: d.read !== undefined ? !!d.read : !!md.read,
+          repl_read: d.repl_read !== undefined ? !!d.repl_read : !!md.repl_read,
+          status: md.now || d.status || d.worst || "unknown",
+        });
+      }
+    });
+    (siteObj.dcs || []).forEach(nm => {
+      const md = mByKey[String(nm || "").toLowerCase()] || {};
+      addDc(nm, {
+        name: nm,
+        short: String(nm).split(".")[0],
+        read: md.read !== undefined ? !!md.read : true,
+        repl_read: md.repl_read !== undefined ? !!md.repl_read : true,
+        status: md.now || "unknown",
+      });
+    });
+
+    const stRk = {crit: 0, warn: 1, stale: 2, unknown: 3, ok: 4};
+    const rows = dcList.map(d => {
+      const dk = String(d.name || "").toLowerCase();
+      const inbound = pairs.filter(p => String(p.dst || "").toLowerCase() === dk);
+      const outbound = pairs.filter(p => String(p.src || "").toLowerCase() === dk);
+      const rel = inbound.length ? inbound : outbound;
+      const allTouch = inbound.concat(outbound);
+      let maxLag = null, lastRepl = "", lastReplMs = -1;
+      const considerTs = ts => {
+        if (!ts) return;
+        const s = String(ts).trim();
+        if (!s) return;
+        const ms = Date.parse(s);
+        if (isFinite(ms)) {
+          if (ms > lastReplMs) { lastReplMs = ms; lastRepl = s; }
+        } else if (!lastRepl || s > lastRepl) {
+          lastRepl = s;
+        }
+      };
+      rel.forEach(p => {
+        if (typeof p.lag_min === "number" && isFinite(p.lag_min)) {
+          if (maxLag === null || p.lag_min > maxLag) maxLag = p.lag_min;
+        }
+        considerTs(p.last_success);
+        (p.partitions || []).forEach(pt => considerTs(pt.last_success));
+      });
+      const failSeen = Object.create(null);
+      const failList = [];
+      allTouch.forEach(p => {
+        const pst = effSt(p.status, stale);
+        if (pst !== "crit" && pst !== "warn" && !(p.failures > 0)) return;
+        const isIn = String(p.dst || "").toLowerCase() === dk;
+        const partner = isIn ? (p.src_short || p.src) : (p.dst_short || p.dst);
+        const dir = isIn ? "← " : "→ ";
+        const fk = dir + partner;
+        if (!failSeen[fk]) {
+          failSeen[fk] = 1;
+          const noteTxt = (p.failures > 0 ? (p.failures + "f") : fmtLag(p.lag_min)) + (p.error ? (" · " + p.error) : "");
+          failList.push(dir + partner + " (" + noteTxt + ")");
+        }
+      });
+      let dcSt;
+      if (stale) {
+        dcSt = "stale";
+      } else if (!d.read) {
+        dcSt = "crit";
+      } else {
+        const sts = [];
+        const rawNorm = d.status === "critical" ? "crit" : (d.status === "warning" || d.status === "low") ? "warn" : d.status;
+        if (rawNorm && rawNorm !== "ok") sts.push(effSt(rawNorm, false));
+        allTouch.forEach(p => sts.push(effSt(p.status, false)));
+        if (sts.includes("crit")) dcSt = "crit";
+        else if (sts.includes("warn")) dcSt = "warn";
+        else if (!d.repl_read || sts.includes("unknown") || sts.includes("stale")) dcSt = "unknown";
+        else dcSt = "ok";
+      }
+      const unread = !d.read || !d.repl_read || stale;
+      return {
+        name: d.name,
+        state: dcSt,
+        stateWord: !d.read ? "NOT REACHED" : (!d.repl_read && dcSt === "unknown" ? "REPL NOT READ" : sevWord(dcSt)),
+        lastRepl: lastRepl ? hhmm(lastRepl) : (unread ? "Not read" : "—"),
+        lag: maxLag !== null ? fmtLag(maxLag) : (unread ? "Not read" : "—"),
+        maxLag,
+        failing: failList.length ? failList.join("; ") : (unread ? "Not read" : "None"),
+        failCount: failList.length,
+        read: !!d.read,
+      };
+    });
+    rows.sort((a, b) => (
+      (stRk[a.state] ?? 9) - (stRk[b.state] ?? 9) ||
+      b.failCount - a.failCount ||
+      ((b.maxLag ?? -1) - (a.maxLag ?? -1)) ||
+      String(a.name || "").toLowerCase().localeCompare(String(b.name || "").toLowerCase())
+    ));
+    return {site: siteObj, rows};
+  }
+
+  function closeSiteDrawer() {
+    const prev = adDrawerTrigger;
+    adDrawerSite = null;
+    adDrawerTrigger = null;
+    const back = document.getElementById("adp-drw-back");
+    if (back) back.classList.remove("on");
+    if (prev && typeof prev.focus === "function" && prev.isConnected) {
+      try { prev.focus(); } catch (_) {}
+    }
+  }
+
+  function renderSiteDrawer(focusClose) {
+    let back = document.getElementById("adp-drw-back");
+    if (!back) {
+      back = el("div", "adp-drw-back", null, {id: "adp-drw-back"});
+      back.addEventListener("click", ev => { if (ev.target === back) closeSiteDrawer(); });
+      document.body.append(back);
+    }
+    back.replaceChildren();
+    if (!adDrawerSite || !adLastCtx) { back.classList.remove("on"); return; }
+    const {m, sm, stale} = adLastCtx;
+    const {site, rows} = buildSiteDcRows(adDrawerSite, m, sm, stale);
+    const siteSt = effSt(site.worst, stale);
+    const closeX = el("button", "adp-drw-x", "×", {type: "button", "aria-label": "Close drawer", title: "Close (Esc)"});
+    closeX.addEventListener("click", closeSiteDrawer);
+    const closeFoot = el("button", "btn sm adp-drw-close", "Close", {type: "button"});
+    closeFoot.addEventListener("click", closeSiteDrawer);
+    const drw = el("div", "adp-drw", null, {
+      role: "dialog", "aria-modal": "true", "aria-labelledby": "adp-drw-title", "data-site": site.code || adDrawerSite
+    });
+    drw.append(
+      el("div", "adp-drw-h", [
+        el("h3", "", "AD Site " + String(site.code || adDrawerSite).toUpperCase() + " · " + rows.length + " DC" + (rows.length === 1 ? "" : "s"), {id: "adp-drw-title"}),
+        closeX
+      ]),
+      el("dl", "adp-drw-kv", [
+        el("dt", "", "Site"), el("dd", "", String(site.code || adDrawerSite).toUpperCase()),
+        el("dt", "", "Status"), el("dd", "", stale ? (sevWord(siteSt) + " (not current)") : sevWord(siteSt)),
+        el("dt", "", "DCs read"), el("dd", "", (site.read_count != null ? site.read_count : rows.filter(r => r.read).length) + " / " + rows.length),
+        el("dt", "", "Max lag"), el("dd", "", site.max_lag_min != null ? fmtLag(site.max_lag_min) : (stale ? "Not read" : "—"))
+      ]),
+      rows.length
+        ? el("div", "adp-dc-list", rows.map(dc => el("article", "adp-dc-card st-" + dc.state, [
+            el("div", "adp-dc-top", [
+              el("strong", "adp-dc-nm", dc.name),
+              el("span", "adp-sev-b " + dc.state, sevIcon(dc.state) + " " + dc.stateWord)
+            ]),
+            el("dl", "adp-dc-kv", [
+              el("dt", "", "Last replication"), el("dd", "", dc.lastRepl),
+              el("dt", "", "Lag"), el("dd", "", dc.lag),
+              el("dt", "", "Failing partners"), el("dd", dc.failCount ? "is-bad" : "", dc.failing)
+            ])
+          ])))
+        : el("p", "muted", "No domain controllers recorded for this site."),
+      el("div", "adp-drw-acts", [closeFoot])
+    );
+    back.append(drw);
+    back.classList.add("on");
+    if (focusClose && typeof closeX.focus === "function") {
+      try { closeX.focus(); } catch (_) {}
+    }
+  }
+
+  function openSiteDrawer(siteCode, triggerEl) {
+    adDrawerTrigger = triggerEl || document.activeElement;
+    adDrawerSite = String(siteCode || "").toLowerCase();
+    renderSiteDrawer(true);
+  }
+
+  if (document.addEventListener) {
+    document.addEventListener("keydown", ev => {
+      if (ev.key === "Escape" && adDrawerSite) closeSiteDrawer();
+    });
   }
 
   // ---- Offline Mercator Map (WALL_LAND + portal_site_map_coords) --------------------------------------------------------------
@@ -479,14 +687,32 @@
       chosen.r = chosen.l + bw; chosen.b = chosen.t + bh; placedBoxes.push(chosen);
       const rx = chosen.l - ps.x, ry = chosen.t - ps.y, ax = chosen.l > ps.x ? rx : chosen.r < ps.x ? chosen.r - ps.x : rx + bw / 2, ay = chosen.t > ps.y ? ry : chosen.b < ps.y ? chosen.b - ps.y : ry + bh / 2;
       const isSel = adSelCell && (adSelCell.startsWith(s.code + ">") || adSelCell.endsWith(">" + s.code));
-      const cg = sv("g", {class: "adp-callout st-" + st + (isSel ? " sel" : ""), transform: "translate(" + ps.x.toFixed(1) + "," + ps.y.toFixed(1) + ")", role: "button", tabindex: "0"}, [
+      const cg = sv("g", {
+        class: "adp-callout st-" + st + (isSel ? " sel" : ""),
+        transform: "translate(" + ps.x.toFixed(1) + "," + ps.y.toFixed(1) + ")",
+        role: "button", tabindex: "0",
+        "data-site-callout": s.code,
+        "aria-label": "Inspect DCs in site " + s.code.toUpperCase() + " (" + s.dc_count + " DCs, " + sevWord(st) + ")"
+      }, [
         sv("line", {x1: 0, y1: 0, x2: ax.toFixed(1), y2: ay.toFixed(1)}),
         sv("circle", {cx: 0, cy: 0, r: isSel ? 5.2 : 4.2}),
         sv("rect", {x: rx.toFixed(1), y: ry.toFixed(1), width: bw.toFixed(1), height: bh, rx: 4, ry: 4}),
         sv("text", {x: (rx + 6).toFixed(1), y: (ry + bh / 2 + 0.5).toFixed(1)}, [lbl]),
-        sv("title", {}, [s.code.toUpperCase() + " · " + s.read_count + "/" + s.dc_count + " DCs read · " + sevWord(st)])
+        sv("title", {}, [s.code.toUpperCase() + " · " + s.read_count + "/" + s.dc_count + " DCs read · " + sevWord(st) + " · click to inspect DCs"])
       ]);
-      cg.addEventListener("click", () => { const mCell = pickSiteCell(sm, s.code); if (mCell) { adSelCell = mCell; refreshFn(); } });
+      const activateCallout = () => {
+        const mCell = pickSiteCell(sm, s.code);
+        if (mCell) adSelCell = mCell;
+        openSiteDrawer(s.code, cg);
+        refreshFn();
+      };
+      cg.addEventListener("click", activateCallout);
+      cg.addEventListener("keydown", ev => {
+        if (ev.key === "Enter" || ev.key === " ") {
+          ev.preventDefault();
+          activateCallout();
+        }
+      });
       pinsG.append(cg);
     });
     svg.append(linksG, lagsG, pinsG);
@@ -499,8 +725,8 @@
     ]));
     const uStrip = el("div", "adp-unplaced-strip", unplaced.length
       ? [el("span", "", "Unplaced sites (no map coords):"), ...unplaced.map(s => {
-          const st = effSt(s.worst, stale), chipB = el("button", "adp-site-chip " + st, s.code.toUpperCase() + " · " + s.read_count + "/" + s.dc_count + " DC · " + sevIcon(st) + " " + fmtLag(s.max_lag_min), {type: "button"});
-          chipB.addEventListener("click", () => { const mc = pickSiteCell(sm, s.code); if (mc) { adSelCell = mc; refreshFn(); } });
+          const st = effSt(s.worst, stale), chipB = el("button", "adp-site-chip " + st, s.code.toUpperCase() + " · " + s.read_count + "/" + s.dc_count + " DC · " + sevIcon(st) + " " + fmtLag(s.max_lag_min), {type: "button", "data-site-chip": s.code, "aria-label": "Inspect DCs in site " + s.code.toUpperCase()});
+          chipB.addEventListener("click", () => { const mc = pickSiteCell(sm, s.code); if (mc) adSelCell = mc; openSiteDrawer(s.code, chipB); refreshFn(); });
           return chipB;
         })]
       : [el("span", "", placed.length ? ("All " + placed.length + " AD sites plotted with coordinates.") : "No AD site coordinates configured in portal_site_map_coords.")]);
@@ -536,11 +762,26 @@
       })));
     }
 
+    const makeSiteHdrBtn = (s, isRow) => {
+      const b = el("button", "adp-mx-site-btn" + (isRow ? " is-row" : ""), s.code.toUpperCase(), {
+        type: "button",
+        "data-site-hdr": s.code,
+        title: s.code.toUpperCase() + " (" + s.dc_count + " DCs) — click to inspect DCs",
+        "aria-label": "Inspect DCs in site " + s.code.toUpperCase() + " (" + s.dc_count + " DCs)"
+      });
+      b.addEventListener("click", () => {
+        const mc = pickSiteCell(sm, s.code);
+        if (mc) adSelCell = mc;
+        openSiteDrawer(s.code, b);
+        refreshFn();
+      });
+      return b;
+    };
     const dense = sites.length > 8;
     const mxTbl = el("table", "adp-mx-tbl" + (dense ? " dense" : ""), null, {"aria-label": "Replication matrix"});
-    mxTbl.append(el("thead", "", el("tr", "", [el("th", "corner", "Src↓ Dst→"), ...sites.map(s => el("th", "", s.code.toUpperCase(), {title: s.code.toUpperCase() + " (" + s.dc_count + " DCs)"}))])));
+    mxTbl.append(el("thead", "", el("tr", "", [el("th", "corner", "Src↓ Dst→"), ...sites.map(s => el("th", "", makeSiteHdrBtn(s, false), {title: s.code.toUpperCase() + " (" + s.dc_count + " DCs) — click to inspect DCs"}))])));
     mxTbl.append(el("tbody", "", sites.map(sr => el("tr", "", [
-      el("th", "rh", sr.code.toUpperCase()),
+      el("th", "rh", makeSiteHdrBtn(sr, true), {title: sr.code.toUpperCase() + " (" + sr.dc_count + " DCs) — click to inspect DCs"}),
       ...sites.map(ds => {
         const k = sr.code + ">" + ds.code, agg = sp[k], isIntra = sr.code === ds.code;
         if (!agg) {
@@ -658,7 +899,7 @@
       ...vals.map((v, i) => sv("circle", {cx: xOf(i).toFixed(1), cy: yOf(v).toFixed(1), r: 2.8, fill: stale ? "var(--unknown)" : (v >= 1440 ? "var(--critical)" : v >= 360 ? "var(--warning)" : "var(--accent)")}))
     ]);
     const rightCard = el("div", "card adp-cond-card", [
-      el("div", "adp-subh", [el("h3", "", "Replication lag trend (Warn 6h / Crit 24h)"), el("span", "muted", stale ? "Stale" : fmtLag(sm.max_lag_min))]),
+      el("div", "adp-subh", [el("h3", "", "Replication lag trend (Warn 6h / Crit 24h)"), el("span", "muted", stale ? "Stale" : sm.max_lag_failing ? "never replicated / failing" : fmtLag(sm.max_lag_min))]),
       trSvg
     ]);
     return sec("Active AD conditions & lag", conds.length, null, [el("div", "adp-bottom-grid", [leftCard, rightCard])]);
@@ -909,10 +1150,30 @@
     if (metaEl.getAttribute("data-ops-netapp") === "1") { const nt = el("a", "ops-subtab", "NetApp"); nt.href = base + "netapp"; tabs.append(nt); }
     if (metaEl.getAttribute("data-ops-esxi") === "1") { const es = el("a", "ops-subtab", "ESXi / VMware"); es.href = base + "esxi"; tabs.append(es); }
     const adt = el("a", "ops-subtab on", "Active Directory", {"aria-current": "page"}); adt.href = base + "ad"; tabs.append(adt);
-    const db = (a && a.db) || {}, run = db.model && db.model.run;
+    const db = (a && a.db) || {}, m = db.model, run = m && m.run, dcs = (m && m.dcs) || [];
     const noDc = !run || replOf(run) === 0 || run.coverage === "DC list not read - coverage unknown";
-    const fCls = (!db.on || db.stale || !run || noDc || run.why) ? "ops-fresh stale" : run.old ? "ops-fresh warn" : "ops-fresh ok";
-    const fTxt = (!db.on || !run || noDc || run.why) ? "Not read" : run.old ? "Old · " + run.age_min + " min" : "Live · current";
+    const wf = typeof window !== "undefined" && window.SAWallFresh;
+    const oldAfter = Number((a && a.old_after) || 90);
+    const staleS = oldAfter * 60 + 1;
+    const nowMs = Date.now();
+    const ageMin = run && run.age_min != null ? Number(run.age_min) : null;
+    const feedFresh = (wf && typeof wf.feedFreshness === "function")
+      ? wf.feedFreshness(
+          {
+            state: (!db.on || !run) ? "never" : (db.stale || run.old) ? "stale" : "ok",
+            asof: (ageMin != null && isFinite(ageMin)) ? (nowMs - ageMin * 60000) : null,
+            late: staleS,
+            stale: staleS
+          },
+          nowMs,
+          {unreach: !!(a && a.down), requireAsof: false, late: staleS, stale: staleS}
+        )
+      : ((!db.on || !run) ? "not_read" : ((a && a.down) || db.stale || run.old || (ageMin != null && ageMin > oldAfter)) ? "stale" : "ok");
+    const hasUnread = dcs.some(d => !d.read || !d.repl_read) || (run && !replAll(run));
+    const notRead = !db.on || !run || noDc || !!run.why;
+    const isStale = feedFresh === "stale" || feedFresh === "not_read" || staleJob(a);
+    const fCls = (notRead || isStale || hasUnread) ? "ops-fresh stale" : "ops-fresh ok";
+    const fTxt = notRead ? "Not read" : (isStale || hasUnread) ? "Not current" : "Live · current";
     return el("div", "ops-bar", [tabs, el("div", "ops-meta", el("span", fCls, fTxt))]);
   }
 
@@ -937,6 +1198,7 @@
       else if (db.refreshing) parts.push(note("", "Reading the report database again: this is its answer of " + ago(db.age) + " (nobody had the page open)."));
       if (m.run.old) parts.push(note("warn", "The newest AD run is " + hrs(m.run.age_min) + " old (more than " + a.old_after + " min): the AD job has not run since. What follows is as of " + m.run.as_of + ", not now."));
       const stale = staleJob(a), sm = getSiteModel(a, m), refreshFn = () => draw(a);
+      adLastCtx = {a, m, sm, stale};
       const blocks = [
         bannerAndKpis(a, m, sm, stale, refreshFn),
         mapSection(a, sm, stale, refreshFn),
@@ -950,6 +1212,7 @@
     }
     if (a.down) parts.unshift(note("bad", "The portal did not answer (" + a.down + "): this is its answer of " + ago(a.since) + ", not now."));
     root.replaceChildren(...parts);
+    if (adDrawerSite) renderSiteDrawer(false);
     if (m && m.run && chart.redraw && document.querySelector(".adp-chart")) chart.redraw();
     said(a, m);
   }
@@ -976,12 +1239,21 @@
   function markStale(box) {
     if (!box) return;
     box.querySelectorAll(".adp-state").forEach(e => {
+      const isCrit = e.classList.contains("s-critical");
+      const isWarn = e.classList.contains("s-warning") || e.classList.contains("s-low");
+      if (isCrit || isWarn) {
+        e.title = isCrit ? "Last failing (stale)" : "Last warning (stale)";
+        if (e.parentNode && typeof e.parentNode.matches === "function" && e.parentNode.matches("a")) {
+          e.parentNode.setAttribute("aria-label", (isCrit ? "Last failing" : "Last warning") + ", stale");
+        }
+        return;
+      }
       e.textContent = "?"; e.className = "adp-state s-unknown"; e.title = "Stale";
       if (e.parentNode && typeof e.parentNode.matches === "function" && e.parentNode.matches("a")) {
         e.parentNode.setAttribute("aria-label", "Last recorded partitions, stale");
       }
     });
-    box.querySelectorAll(".adp-key .c-ok, .adp-key .c-low, .adp-key .c-warning, .adp-key .c-critical").forEach(e => {
+    box.querySelectorAll(".adp-key .c-ok").forEach(e => {
       e.className = "muted";
     });
   }
@@ -993,17 +1265,19 @@
     const rawAt = stamp && stamp.dataset ? stamp.dataset.at : "";
     const atMs = rawAt ? Date.parse(rawAt) : NaN;
     const oldAfterMin = Number((stamp && stamp.dataset && stamp.dataset.oldAfter) || 90);
+    const staleS = oldAfterMin * 60;
     const wf = typeof window !== "undefined" && window.SAWallFresh;
     let isStale = !!forceStale;
     if (!isStale) {
       if (wf && typeof wf.feedFreshness === "function") {
-        isStale = wf.feedFreshness(
-          {state: "ok", asof: isFinite(atMs) ? atMs : null, stale: oldAfterMin * 60},
+        const fresh = wf.feedFreshness(
+          {state: "ok", asof: isFinite(atMs) ? atMs : null, late: staleS, stale: staleS},
           Date.now(),
-          {unreach: false, requireAsof: true}
-        ) !== "ok";
+          {unreach: false, requireAsof: true, late: staleS, stale: staleS}
+        );
+        isStale = fresh === "stale" || fresh === "not_read";
       } else {
-        isStale = !isFinite(atMs) || ((Date.now() - atMs) / 60000) > oldAfterMin;
+        isStale = !isFinite(atMs) || ((Date.now() - atMs) / 60000) >= oldAfterMin;
       }
     }
     if (!isStale) return;

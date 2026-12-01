@@ -1794,9 +1794,14 @@
       var nstLbl = nLastDown ? "STALE (LAST DOWN)" : nst.toUpperCase();
       var dt = nodeDtOf(n, nst);
       var ageTxt = dt || (n.mins_ago != null ? (n.mins_ago < 60 ? Math.round(n.mins_ago) + "m ago" : Math.floor(n.mins_ago / 60) + "h ago") : "");
+      var srcBadge = (n.source_kind === "service_hosts" || n.source_tag === "from portal_wall_service_hosts")
+        ? h("span", "lmx-ml-src is-host", ["from portal_wall_service_hosts"], {title: n.service_host_glob ? ("from portal_wall_service_hosts: " + n.service_host_glob) : "from portal_wall_service_hosts"})
+        : (n.source_kind === "sw_group" || n.source_tag === "from SolarWinds group")
+          ? h("span", "lmx-ml-src is-sw", ["from SolarWinds group"], {"data-sw-group-tag": "1"})
+          : null;
       return h("div", "lmx-ml-row", [
         h("span", "lmx-dot st-" + nst),
-        h("span", "lmx-ml-name", [n.name]),
+        h("span", "lmx-ml-name", [n.name, srcBadge ? " " : null, srcBadge]),
         h("span", "lmx-ml-ip", [n.ip || "—"]),
         h("span", "lmx-ml-st", [nstLbl + (ageTxt ? " · " + ageTxt : "")]),
         h("span", "lmx-ml-why", [n.why || "—"])
@@ -2079,7 +2084,27 @@
       }, NOW());
     };
     shareBtn.addEventListener("click", function () {
-      var list = items.length ? items : allNotUp;
+      var nuStRank = {down: 0, warn: 1, stale: 2, unmgd: 3, up: 4};
+      var nuPriRank = function (n) {
+        if (!n) return 9;
+        var nm = String(n.svcName || "");
+        if (n.svcId === "unknown" || nm === "Service Unknown") return 4;
+        if (nm.indexOf("Unassigned (") === 0) return 3;
+        if (n.pri === 1) return 0;
+        if (n.pri === 2) return 1;
+        return 2;
+      };
+      var list = (items.length ? items : allNotUp).slice().sort(function (a, b) {
+        var pa = nuPriRank(a), pb = nuPriRank(b);
+        if (pa !== pb) return pa - pb;
+        var sa = nuStRank[nuEff(a)], sb = nuStRank[nuEff(b)];
+        if (sa === undefined) sa = 9;
+        if (sb === undefined) sb = 9;
+        if (sa !== sb) return sa - sb;
+        var svcCmp = String(a.svcName || "").toLowerCase().localeCompare(String(b.svcName || "").toLowerCase());
+        if (svcCmp !== 0) return svcCmp;
+        return String(a.name || "").toLowerCase().localeCompare(String(b.name || "").toLowerCase());
+      });
       var titleTxt = "Lights: Not up — worst first (" + list.length + ")";
       var subTxt = (boardStale ? "NOT CURRENT (stale SolarWinds read)" : (dCnt + " down, " + wCnt + " warn" + (sCnt ? ", " + sCnt + " not current" : ""))) + " · " + (W.enclave || "");
       var plain = [titleTxt + " · " + subTxt];
@@ -2303,6 +2328,26 @@
       if (LMX.filter === "down") return (!boardStale && slv.down > 0) || slv.last_down > 0;
       if (LMX.filter === "issues") return slv.down > 0 || slv.warn > 0 || slv.stale > 0 || boardStale || memIncomplete;
       return true;
+    }).sort(function (a, b) {
+      var priRankOf = function (s) {
+        if (!s) return 9;
+        if (s.id === "unknown" || s.name === "Service Unknown") return 4;
+        if (s.is_unassigned || s.source_kind === "unassigned" || String(s.name || "").indexOf("Unassigned (") === 0) return 3;
+        if (s.pri === 1) return 0;
+        if (s.pri === 2) return 1;
+        return 2;
+      };
+      var pa = priRankOf(a), pb = priRankOf(b);
+      if (pa !== pb) return pa - pb;
+      var la = svcLive[a.id] || {down: 0, warn: 0, stale: 0, up: 0};
+      var lb = svcLive[b.id] || {down: 0, warn: 0, stale: 0, up: 0};
+      var sa = (!boardStale && la.down > 0) ? 0 : (!boardStale && la.warn > 0) ? 1 : ((boardStale || memIncomplete || la.stale > 0) ? 2 : 3);
+      var sb = (!boardStale && lb.down > 0) ? 0 : (!boardStale && lb.warn > 0) ? 1 : ((boardStale || memIncomplete || lb.stale > 0) ? 2 : 3);
+      if (sa !== sb) return sa - sb;
+      if (lb.down !== la.down) return lb.down - la.down;
+      if (lb.warn !== la.warn) return lb.warn - la.warn;
+      if (lb.stale !== la.stale) return lb.stale - la.stale;
+      return String(a.name || "").toLowerCase().localeCompare(String(b.name || "").toLowerCase());
     });
 
     filteredSvcs.forEach(function (svc) {
@@ -2410,7 +2455,7 @@
       ]),
       h("div", "lmx-stacked", stackedItems),
       h("div", "lmx-note", [
-        h("span", "", ["Services from portal_wall_service_names / SolarWinds group; priority via portal_wall_service_priority; sites via portal_wall_site_order. "]),
+        h("span", "", ["Services from portal_wall_service_hosts / portal_wall_service_names / SolarWinds group; priority via portal_wall_service_priority; sites via portal_wall_site_order. "]),
         h("span", "", ["Click any service row or cell to open Service Detail. Grey = stale/unknown/unmanaged (never green)."])
       ])
     ]);

@@ -70,6 +70,7 @@
 .fl-insp-btn{font-size:14px!important;padding:6px 12px!important;cursor:pointer;white-space:nowrap}
 .fl-nt-kind.is-vm{font:700 12px/1 var(--wx-mono);padding:2px 5px;border-radius:4px;background:rgba(255,255,255,.22);border:1px solid rgba(255,255,255,.35);white-space:nowrap}
 .fl-nt-src.is-sw{font:600 10.5px/1 var(--wx-mono);padding:2px 5px;border-radius:4px;background:rgba(255,255,255,.16);border:1px solid rgba(255,255,255,.3);white-space:nowrap;opacity:.92}
+.fl-nt-src.is-host{font:600 10.5px/1 var(--wx-mono);padding:2px 5px;border-radius:4px;background:rgba(14,165,233,.22);border:1px solid rgba(56,189,248,.5);white-space:nowrap;opacity:.95}
 .fl-infra-card{border:1px solid var(--wx-line);border-radius:10px;padding:12px 14px;background:var(--wx-raised)}
 .fl-infra-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:8px}
 .fl-infra-item{border:1px solid var(--wx-line);border-left:4px solid var(--fl-grey);border-radius:8px;padding:8px 10px;background:var(--wx-panel);display:flex;flex-direction:column;gap:4px;min-width:0}
