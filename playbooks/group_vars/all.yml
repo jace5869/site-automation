@@ -140,10 +140,17 @@
 #   adir: {name: "Active Directory", pri: 1}
 #   dbse: {name: "Database", pri: 1}
 #   dbv:  {name: "Database", pri: 1}
+#   vmp:  {name: "Virtual Infrastructure", pri: 1}
+#   vcv:  {name: "Virtual Infrastructure", pri: 1}
+#   dsc:  {name: "NetApp", pri: 1}
 #   acas: {name: "ACAS", pri: 2}
 #   iav:  {name: "ACAS", pri: 2}
 #   nmv:  {name: "Network Management", pri: 2}
 #   ansb: {name: "Ansible", pri: 2}
+#   crfs: {name: "CRFS", pri: 3}
+# portal_wall_service_hosts:                        # Checked first (case-insensitive, most specific glob wins)
+#   "*xa01cmv07*": "STIG Manager"
+#   "*xa01db01*": {name: "Database", pri: 1}
 # portal_operations: true                           # enable Operations tab (NetApp, ESXi / VMware, Active Directory)
 # 1.143.0: Site - readiness check (playbooks/site_readiness_check.yml, docs/AIRGAP_READINESS.md):
 # readiness_ad_domain: corp.example.mil

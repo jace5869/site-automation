@@ -505,6 +505,7 @@
       - portal_wall_service_priority is mapping
       - portal_wall_service_priority.values() | map('string') | map('trim') | reject('in', ['1', '2', '3']) | list | length == 0
       - portal_wall_service_names is mapping
+      - portal_wall_service_hosts is mapping
       - portal_wall_site_order is sequence and portal_wall_site_order is not string and portal_wall_site_order is not mapping
       - (portal_wall_tile_shape | default('square') | string | lower | trim) in ['square', 'hex']
     fail_msg: >-
@@ -1352,6 +1353,7 @@
         site_from: "{{ portal_wall_site_from | default('group:loc_*', true) | string | trim }}"
         service_priority: "{{ portal_wall_service_priority | default({}, true) }}"
         service_names: "{{ portal_wall_service_names | default({}, true) }}"
+        service_hosts: "{{ portal_wall_service_hosts | default({}, true) }}"
         site_order: "{{ portal_wall_site_order | default(['de02', 'it03', 'dj', 'us'], true) }}"
         tile_shape: "{{ portal_wall_tile_shape | default('square', true) | string | lower | trim }}"
         site_places: "{{ portal_wall_site_places | default({}, true) }}"

@@ -205,6 +205,7 @@
 .svcd-kind.is-infra{background:light-dark(#fef3c7,#3b2906);border-color:light-dark(#fcd34d,#92400e);color:var(--warning,#b45309)}
 .svcd-kind.is-srv{background:var(--card-strong,var(--card));color:var(--muted)}
 .svcd-src-tag.is-sw{background:light-dark(#ede9fe,#2e1065);border-color:light-dark(#c4b5fd,#6d28d9);color:light-dark(#5b21b6,#ddd6fe)}
+.svcd-src-tag.is-host{background:light-dark(#e0f2fe,#0c4a6e);border-color:light-dark(#7dd3fc,#0284c7);color:light-dark(#0369a1,#bae6fd)}
 .svcd-src-tag.is-name{background:var(--accent-soft);border-color:var(--accent);color:var(--accent)}
 .svcd-src-tag.is-un{background:light-dark(#f1f5f9,#1e293b);border-style:dashed;color:var(--muted)}
 

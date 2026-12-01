@@ -817,6 +817,8 @@ def _ad_matrix(ad_run, o, ad_fresh, now, site_map_coords=None):
         dst_info = dc_by.get(dst) or {}
         src_name = src_info.get("name", src)
         dst_name = dst_info.get("name", dst)
+        ls_vals = [p["last_success"] for p in parts if p.get("last_success")]
+        last_ok = max(ls_vals) if ls_vals else ""
         pairs.append({
             "src": src_name,
             "dst": dst_name,
@@ -828,6 +830,7 @@ def _ad_matrix(ad_run, o, ad_fresh, now, site_map_coords=None):
             "lag_min": lag_max,
             "failures": fails_max,
             "error": worst_p["error"],
+            "last_success": last_ok,
             "partitions": parts[:8],
         })
     pairs.sort(key=_pair_sort_key)
