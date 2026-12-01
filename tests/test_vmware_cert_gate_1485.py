@@ -42,8 +42,8 @@ class PendingRequestsTests(unittest.TestCase):
         vdir.update_requests(self.folder, [second], "release")
         forced, = vdir.reserve_requests(self.folder, [same_host], replace=True)
         self.assertTrue(forced["generate"])
-        for task in ("cert_request.yml", "cert_renew.yml"):
-            self.assertIn("include_tasks: cert_pending.yml", (TASKS / task).read_text())
+        self.assertIn("include_tasks: cert_pending.yml", (TASKS / "cert_request.yml").read_text())
+        self.assertNotIn("cert_pending.yml", (TASKS / "cert_renew.yml").read_text())   # renewal keeps its 1.148.4 path
         # smbprotocol raises its own OSError subclass for the losing SMB mkdir.
         class SMBError(OSError):
             errno = errno.EEXIST

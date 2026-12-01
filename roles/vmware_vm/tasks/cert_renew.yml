@@ -25,10 +25,10 @@
     servicenow_fail_when_findings: false    # the CSRs come next; this job fails only when something did not work
   when: _vcert.health | length > 0 and cert_renew_servicenow | default('incident') != 'catalog'
 
-- name: VMware certs | check legacy incident records
+- name: VMware certs | each due certificate's incident (or catalog request), and the CSRs already on them
   ansible.builtin.include_role:
     name: servicenow
-    tasks_from: cert_on_ticket.yml
+    tasks_from: "{{ 'cert_on_order.yml' if cert_renew_servicenow | default('incident') == 'catalog' else 'cert_on_ticket.yml' }}"
   vars:
     _csr_check_in: >-
       {%- set out = [] -%}
@@ -38,31 +38,6 @@
       {%- endfor -%}
       {{ out }}
   when: _vcert_sn and _vcert.due | length > 0
-
-- name: VMware certs | remember legacy incident records
-  ansible.builtin.set_fact:
-    _vcp_incidents: "{{ cert_csr_on_ticket | default({}) }}"
-    _vcp_incident_tickets: "{{ cert_csr_tickets | default({}) }}"
-
-- name: VMware certs | check legacy catalog requests
-  ansible.builtin.include_role:
-    name: servicenow
-    tasks_from: cert_on_order.yml
-  vars:
-    _coo_read_csr: true
-    _csr_check_in: >-
-      {%- set out = [] -%}
-      {%- for c in _vcert.due -%}
-      {%-   set _ = out.append({'id': c.id, 'host': c.name, 'check': 'vmware_certs', 'expires': c.not_after | default(''),
-                               'prefix': c.name ~ ('-machine-ssl' if c.kind == 'vcenter' else '') ~ '-', 'csr': c.renew == 'csr'}) -%}
-      {%- endfor -%}
-      {{ out }}
-  when: _vcert_sn and _vcert.due | length > 0
-
-- name: VMware certs | combine both ServiceNow pending checks
-  ansible.builtin.set_fact:
-    cert_csr_on_ticket: "{{ _vcp_incidents | combine(cert_csr_on_ticket | default({})) }}"
-    cert_csr_tickets: "{{ _vcp_incident_tickets if cert_renew_servicenow | default('incident') != 'catalog' else cert_csr_tickets | default({}) }}"
 
 - name: VMware certs | validate the ServiceNow catalog item and answers before making any CSR (cert_renew_servicenow catalog)
   ansible.builtin.include_role:
@@ -70,51 +45,42 @@
     tasks_from: catalog_check.yml
   when: _vcert_sn and cert_renew_servicenow | default('incident') == 'catalog' and (_vcert.due | length > 0)
 
-- name: VMware certs | reserve and deliver scheduled renewal requests
-  block:
-    - name: VMware certs | acquire shared pending records
-      ansible.builtin.include_tasks: cert_pending.yml
-      vars:
-        _vcp_due: >-
-          {{ _vcert.due | selectattr('renew', 'equalto', 'csr') | list
-             if vmware_cert_make_csr | bool and (_vcert_sn or vmware_cert_csr_without_servicenow | bool) else [] }}
-        _vcp_replace: "{{ vmware_cert_request_replace_pending | bool }}"
+- name: "VMware certs | make the CSRs - the key is made and kept by vCenter or the host{{ ' - DRY RUN, none is made' if ansible_check_mode else '' }}"
+  site_vmware_certs:
+    action: csr
+    vcenters: []
+    items: >-
+      {%- set out = [] -%}
+      {%- for c in _vcert_todo -%}{%- set _ = out.append({'vcenter': c.vcenter, 'kind': c.kind, 'name': c.name}) -%}{%- endfor -%}
+      {{ out }}
+    fields: "{{ vmware_cert_csr_fields | default({}, true) }}"
+    validate_certs: "{{ vmware_validate_certs | bool }}"
+  register: _vcert_made
+  vars:
+    _vcert_todo: >-
+      {{ _vcert.due | selectattr('renew', 'equalto', 'csr') | rejectattr('id', 'in', (cert_csr_on_ticket | default({})).keys() | list) | list
+         if vmware_cert_make_csr | bool and (_vcert_sn or vmware_cert_csr_without_servicenow | bool) else [] }}
+  when: _vcert_todo | length > 0
 
-    - name: VMware certs | determine certificates needing a new CSR
-      ansible.builtin.set_fact:
-        _vcert_todo_ready: "{{ _vcp_reserved.rows | default([]) | selectattr('generate', 'defined') | selectattr('generate') | list }}"
+- name: VMware certs | each due certificate - its CSR, or why none
+  ansible.builtin.set_fact:
+    _vcert_result: >-
+      {{ _vcert.due | vmware_cert_csr_result(_vcert_made.made | default([]), {
+           'on_ticket': cert_csr_on_ticket | default({}), 'make_csr': vmware_cert_make_csr | bool, 'connected': _vcert_sn,
+           'without_servicenow': vmware_cert_csr_without_servicenow | bool, 'check_mode': ansible_check_mode,
+           'ext': cert_renew_attach_ext | default('csr', true), 'content_type': cert_renew_attach_type | default('text/plain', true),
+           'retry_txt': cert_renew_attach_retry_txt | default(true) | bool}) }}
 
-    - name: VMware certs | generate and persist new CSRs
-      ansible.builtin.include_tasks: cert_pending_csr.yml
+- name: VMware certs | the report
+  ansible.builtin.include_tasks: cert_out.yml
 
-    - name: VMware certs | each due certificate - its CSR, or why none
-      ansible.builtin.set_fact:
-        _vcert_result: >-
-          {{ _vcert.due | vmware_cert_csr_result(_vcert_made.made | default([]), {
-               'on_ticket': cert_csr_on_ticket | default({}),
-               'reserved_pending': _vcp_reserved.rows | default([]) | vmware_cert_pending_by_id,
-               'replace_pending': vmware_cert_request_replace_pending | bool, 'make_csr': vmware_cert_make_csr | bool, 'connected': _vcert_sn,
-               'without_servicenow': vmware_cert_csr_without_servicenow | bool, 'check_mode': ansible_check_mode,
-               'ext': cert_renew_attach_ext | default('csr', true), 'content_type': cert_renew_attach_type | default('text/plain', true),
-               'retry_txt': cert_renew_attach_retry_txt | default(true) | bool}) }}
-
-    - name: VMware certs | the report
-      ansible.builtin.include_tasks: cert_out.yml
-
-    - name: VMware certs | attach each CSR to its incident, with what to do next
-      ansible.builtin.include_role:
-        name: servicenow
-        tasks_from: cert_csr.yml
-      vars:
-        _csr_results_in: "{{ [_vcert_result] }}"
-      when: _vcert.due | length > 0
-
-  always:
-    - name: VMware certs | release pending request locks
-      ansible.builtin.include_tasks: cert_pending_update.yml
-      vars:
-        _vcp_action: release
-        _vcp_records: "{{ _vcp_reserved.rows | default([]) | selectattr('locked', 'defined') | selectattr('locked') | list }}"
+- name: VMware certs | attach each CSR to its incident, with what to do next
+  ansible.builtin.include_role:
+    name: servicenow
+    tasks_from: cert_csr.yml
+  vars:
+    _csr_results_in: "{{ [_vcert_result] }}"
+  when: _vcert.due | length > 0
 
 - name: VMware certs | every vCenter was read
   ansible.builtin.include_tasks: vcenters_read.yml
