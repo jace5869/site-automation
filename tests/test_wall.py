@@ -1662,6 +1662,186 @@ run();
         self.assertEqual(res["drwStatus"], "NOT CURRENT", res)
         self.assertEqual(res["partState"], "NOT CURRENT", res)
 
+    def test_open_drawer_rerenders_when_fresh_poll_reports_same_pair_failing_and_unread_lag_not_ok(self):
+        """wall-health.js:760,:799,:1431 — open drawer re-renders on fresh poll; unread DC + 5m lag never makes wall lag KPI or banner OK."""
+        js = r"""
+const fs = require('fs'), vm = require('vm');
+class Elem {
+  constructor(tag) {
+    this.tagName = String(tag).toUpperCase();
+    this.className = '';
+    this.id = '';
+    this.attrs = {};
+    this.children = [];
+    this.parentNode = null;
+    this.listeners = {};
+    this.style = {};
+    this.classList = {
+      _set: () => new Set(this.className.split(/\s+/).filter(Boolean)),
+      add: (...cs) => { const s = this.classList._set(); cs.forEach(c => s.add(c)); this.className = [...s].join(' '); },
+      remove: (...cs) => { const s = this.classList._set(); cs.forEach(c => s.delete(c)); this.className = [...s].join(' '); },
+      toggle: (c, on) => { const s = this.classList._set(); if (on === undefined ? !s.has(c) : on) s.add(c); else s.delete(c); this.className = [...s].join(' '); },
+      contains: c => this.classList._set().has(c),
+    };
+  }
+  get firstChild() { return this.children[0] || null; }
+  appendChild(c) { if (c && typeof c === 'object') c.parentNode = this; this.children.push(c); return c; }
+  removeChild(c) { const i = this.children.indexOf(c); if (i >= 0) this.children.splice(i, 1); return c; }
+  setAttribute(k, v) { this.attrs[k] = String(v); if (k === 'class') this.className = String(v); if (k === 'id') this.id = String(v); }
+  getAttribute(k) { if (k === 'class') return this.className; if (k === 'id') return this.id; return this.attrs[k] || null; }
+  addEventListener(ev, fn) { (this.listeners[ev] = this.listeners[ev] || []).push(fn); }
+  click() { (this.listeners.click || []).forEach(fn => fn({target: this, stopPropagation() {}, preventDefault() {}})); }
+  contains(node) {
+    if (node === this) return true;
+    return this.children.some(c => c && typeof c === 'object' && typeof c.contains === 'function' && c.contains(node));
+  }
+  get textContent() {
+    return this.children.map(c => typeof c === 'string' ? c : (c && c.textContent != null ? c.textContent : '')).join('');
+  }
+  set textContent(v) { this.children = [String(v)]; }
+  findAll(pred, out = []) {
+    if (pred(this)) out.push(this);
+    for (const c of this.children) if (c && typeof c === 'object' && c.findAll) c.findAll(pred, out);
+    return out;
+  }
+  querySelectorAll(sel) {
+    const parts = sel.trim().split(/\s+/);
+    const matchOne = (el, s) => {
+      if (s.startsWith('#')) return el.id === s.slice(1);
+      const cls = s.split('.').filter(Boolean);
+      const hasTag = !s.startsWith('.');
+      if (hasTag) { const tag = cls.shift().toUpperCase(); if (el.tagName !== tag) return false; }
+      return cls.every(c => el.classList.contains(c));
+    };
+    const all = this.findAll(el => matchOne(el, parts[parts.length - 1]));
+    if (parts.length === 1) return all;
+    return all.filter(el => {
+      let cur = el.parentNode;
+      for (let i = parts.length - 2; i >= 0; i--) {
+        while (cur && !matchOne(cur, parts[i])) cur = cur.parentNode;
+        if (!cur) return false;
+        cur = cur.parentNode;
+      }
+      return true;
+    });
+  }
+  querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+}
+const body = new Elem('body');
+const stage = new Elem('div'); body.appendChild(stage);
+const docEl = new Elem('html');
+const document = {
+  body, documentElement: docEl,
+  createElement: t => new Elem(t),
+  createElementNS: (_, t) => new Elem(t),
+  createTextNode: s => String(s),
+  getElementById: id => body.findAll(e => e.id === id)[0] || null,
+  addEventListener() {}
+};
+let curNowMs = 1800000000000;
+let pollSeq = 0;
+let payload = null;
+const fetch = () => {
+  pollSeq++;
+  return Promise.resolve({
+    status: 200, ok: true,
+    headers: {get: () => '"v' + pollSeq + '"'},
+    json: () => Promise.resolve(payload)
+  });
+};
+const window = {document, fetch, location: {href: 'http://test/portal/wall?area=ad', search: ''}, URLSearchParams};
+const ctx = {window, document, fetch, location: window.location, URLSearchParams, navigator: {}, setInterval: () => 1, clearInterval() {}, setTimeout: fn => { fn(); return 1; }, clearTimeout() {}, Date, Math, Object, Array, Number, String, Boolean, JSON, Promise, isFinite, isNaN};
+vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), ctx);
+vm.runInNewContext(fs.readFileSync(process.argv[2], 'utf8'), ctx);
+const api = {NOW: () => curNowMs, frozen: () => false};
+
+function makeDoc(nowMs, pair, extraDc) {
+  const dcs = [
+    {id: 'npde02ad01', name: 'npde02ad01', short: 'ad01', site: 'de02', read: true, repl_read: true, status: 'ok'},
+    {id: 'npit03ad01', name: 'npit03ad01', short: 'ad01', site: 'it03', read: true, repl_read: true, status: 'ok'}
+  ];
+  if (extraDc) dcs.push(extraDc);
+  return {
+    now: nowMs / 1000, poll: 60, enclave: 'TEST',
+    feeds: [{id: 'adjob', name: 'AD Job', state: 'ok', fresh: 'ok', asof: nowMs / 1000, age_s: 0, late: 300, stale: 600}],
+    conds: [], trends: [], timeline: [], limits: {ad_repl_hours: [6, 24]},
+    ad: {
+      read: true, max_lag_min: pair.lag_min,
+      dcs,
+      sites: [
+        {code: 'de02', label: 'DE02', dc_count: 1, read_count: 1, repl_read_count: 1, worst: pair.status, placed: true, lat: 50.1, lon: 8.6},
+        {code: 'it03', label: 'IT03', dc_count: extraDc ? 2 : 1, read_count: 1, repl_read_count: 1, worst: pair.status, placed: true, lat: 41.9, lon: 12.5}
+      ],
+      pairs: [pair],
+      site_pairs: {
+        'de02>it03': {key: 'de02>it03', src_site: 'de02', dst_site: 'it03', status: pair.status, max_lag_min: pair.lag_min, failures: pair.failures, pair_count: 1, pairs: [pair]}
+      },
+      corridors: [{a: 'de02', b: 'it03', status: pair.status, max_lag_min: pair.lag_min, failures: pair.failures, pair_count: 1, both_placed: true}]
+    }
+  };
+}
+
+async function run() {
+  // Poll 1: pair is OK; open drawer on it.
+  const okPair = {src: 'npde02ad01', dst: 'npit03ad01', src_short: 'ad01', dst_short: 'ad01', src_site: 'de02', dst_site: 'it03',
+                  status: 'ok', lag_min: 5, failures: 0, error: '', partitions: [{nc: 'Domain', status: 'ok', lag_min: 5, failures: 0}]};
+  payload = makeDoc(curNowMs, okPair, null);
+  window.SAWallHealth.render(api, stage, 'ad');
+  await new Promise(r => setImmediate(r));
+  const drwBtn = stage.findAll(e => e.tagName === 'BUTTON' && e.textContent === 'Drawer')[0];
+  drwBtn.click();
+  const back = document.getElementById('wh-back');
+  const beforeDDs = back.findAll(e => e.tagName === 'DD').map(e => e.textContent);
+  const beforePart = back.findAll(e => e.tagName === 'TD').map(e => e.textContent);
+
+  // Poll 2: fresh poll 30s later reports the SAME pair failing (crit, 4 failures, error 8524) while drawer stays open!
+  curNowMs += 30 * 1000;
+  const failPair = {src: 'npde02ad01', dst: 'npit03ad01', src_short: 'ad01', dst_short: 'ad01', src_site: 'de02', dst_site: 'it03',
+                    status: 'crit', lag_min: 1500, failures: 4, error: '8524', partitions: [{nc: 'Domain', status: 'crit', lag_min: 1500, failures: 4}]};
+  payload = makeDoc(curNowMs, failPair, null);
+  const pollBtn = stage.findAll(e => e.tagName === 'BUTTON' && e.textContent === 'Poll now')[0];
+  pollBtn.click();
+  await new Promise(r => setImmediate(r));
+  const afterDDs = back.findAll(e => e.tagName === 'DD').map(e => e.textContent);
+  const afterPart = back.findAll(e => e.tagName === 'TD').map(e => e.textContent);
+
+  // Poll 3: one DC unread + 5m lag -> wall AD banner & Max replication lag KPI must be stale (never ok).
+  curNowMs += 30 * 1000;
+  payload = makeDoc(curNowMs, okPair, {id: 'npit03ad02', name: 'npit03ad02', short: 'ad02', site: 'it03', read: false, repl_read: false, status: 'unknown'});
+  stage.findAll(e => e.tagName === 'BUTTON' && e.textContent === 'Poll now')[0].click();
+  await new Promise(r => setImmediate(r));
+  const ban = stage.querySelector('.wh-ban');
+  const lagTile = stage.querySelectorAll('.wh-kpi').find(el => el.textContent.includes('Max replication lag'));
+  window.SAWallHealth.leave();
+
+  console.log(JSON.stringify({
+    beforeStatus: beforeDDs[0], beforeFails: beforeDDs[3], beforePartState: beforePart[1],
+    afterStatus: afterDDs[0], afterLag: afterDDs[2], afterFails: afterDDs[3], afterErr: afterDDs[4], afterPartState: afterPart[1],
+    unreadBanCls: ban ? ban.className : '',
+    unreadLagCls: lagTile ? lagTile.className : ''
+  }));
+}
+run();
+"""
+        out = subprocess.check_output(
+            ["node", "-e", js,
+             os.path.join(FILES, "static", "wall-cards.js"),
+             os.path.join(FILES, "static", "wall-health.js")],
+            text=True, timeout=30)
+        res = json.loads(out.strip())
+        self.assertEqual(res["beforeStatus"], "OK", res)
+        self.assertEqual(res["beforeFails"], "0", res)
+        self.assertEqual(res["beforePartState"], "OK", res)
+        self.assertEqual(res["afterStatus"], "CRITICAL", res)
+        self.assertEqual(res["afterLag"], "1500 min", res)
+        self.assertEqual(res["afterFails"], "4", res)
+        self.assertEqual(res["afterErr"], "8524", res)
+        self.assertEqual(res["afterPartState"], "CRITICAL", res)
+        self.assertIn("stale", res["unreadBanCls"], res)
+        self.assertNotIn(" ok", " " + res["unreadBanCls"] + " ", res)
+        self.assertIn("stale", res["unreadLagCls"], res)
+        self.assertNotIn(" ok", " " + res["unreadLagCls"] + " ", res)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)

@@ -324,11 +324,13 @@ def _build_site_model(dcs, ordered, scale, site_map_coords=None, site_order=None
             "both_placed": bool(site_placed.get(a) and site_placed.get(b)),
         })
 
+    all_lags = [p["lag_min"] for p in pairs if p.get("lag_min") is not None]
     return {
         "sites": sites,
         "site_pairs": site_pairs,
         "corridors": corridors,
         "pairs": pairs,
+        "max_lag_min": max(all_lags) if all_lags else None,
         "site_order": _order_sites(ordered_sites, site_order),
         "limits": {
             "warn_min": round(float(scale.get("warn", 6.0)) * 60.0, 1),
