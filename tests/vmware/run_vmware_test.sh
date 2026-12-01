@@ -2790,31 +2790,34 @@ srv.bind(("127.0.0.1", port))
 srv.listen(5)
 while True:
     c, _ = srv.accept()
-    with c:
-        c.sendall(b"220 mock.example.mil ESMTP\r\n")
-        f = c.makefile("rwb", buffering=0)
-        in_data, buf = False, []
-        for raw in f:
-            if in_data:
-                if raw == b".\r\n":
-                    with open(out_path, "wb") as fh:
-                        fh.write(b"".join(buf))
-                    in_data = False
+    try:  # a readiness probe connects and closes at once: never let its reset kill the mock
+        with c:
+            c.sendall(b"220 mock.example.mil ESMTP\r\n")
+            f = c.makefile("rwb", buffering=0)
+            in_data, buf = False, []
+            for raw in f:
+                if in_data:
+                    if raw == b".\r\n":
+                        with open(out_path, "wb") as fh:
+                            fh.write(b"".join(buf))
+                        in_data = False
+                        c.sendall(b"250 OK\r\n")
+                    else:
+                        buf.append(raw[1:] if raw.startswith(b"..") else raw)
+                    continue
+                cmd = raw.decode("ascii", "replace").strip().upper()
+                if cmd.startswith(("EHLO", "HELO")):
+                    c.sendall(b"250-mock\r\n250 OK\r\n")
+                elif cmd.startswith(("MAIL FROM:", "RCPT TO:")):
                     c.sendall(b"250 OK\r\n")
-                else:
-                    buf.append(raw[1:] if raw.startswith(b"..") else raw)
-                continue
-            cmd = raw.decode("ascii", "replace").strip().upper()
-            if cmd.startswith(("EHLO", "HELO")):
-                c.sendall(b"250-mock\r\n250 OK\r\n")
-            elif cmd.startswith(("MAIL FROM:", "RCPT TO:")):
-                c.sendall(b"250 OK\r\n")
-            elif cmd == "DATA":
-                in_data, buf = True, []
-                c.sendall(b"354 End with .\r\n")
-            elif cmd == "QUIT":
-                c.sendall(b"221 Bye\r\n")
-                break
+                elif cmd == "DATA":
+                    in_data, buf = True, []
+                    c.sendall(b"354 End with .\r\n")
+                elif cmd == "QUIT":
+                    c.sendall(b"221 Bye\r\n")
+                    break
+    except OSError:
+        continue
 EOPY
     t_smtp_pid=$!
     for _ in $(seq 1 50); do (exec 3<>"/dev/tcp/127.0.0.1/$smtp_port") 2>/dev/null && break; sleep 0.1; done

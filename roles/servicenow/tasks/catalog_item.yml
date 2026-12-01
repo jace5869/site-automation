@@ -105,7 +105,7 @@
                                               'status': r.status | default(0),
                                               'error': '' if r.status | default(0) == 200 else err}}) -%}
       {%- endfor -%}
-      {{ out }}
+      {{ out | to_json | from_json }}
   when: _cat_chk.lookups | default([]) | length > 0
 
 - name: Catalog | references to try by id column

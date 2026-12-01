@@ -209,7 +209,7 @@ class WinStigScriptAndTasksContract(unittest.TestCase):
         self.assertIn("'fix_acl': false", self._read("roles/check_stig/tasks/answer_keys.yml"))
 
     def test_catalog_supports_lines_updated(self):
-        want = "changes only the permissions of the Evaluate-STIG folder when win_check_stig_evaluate_fix_acl is true"
+        want = "changes Evaluate-STIG folder permissions if win_check_stig_evaluate_fix_acl"
         descs = yaml.safe_load(self._read("aap/job_descriptions.yml"))
         for name in ("Windows STIG drift report", "Windows STIG recheck",
                      "STIG - full scan - Windows check", "STIG - drift scan - Windows check",

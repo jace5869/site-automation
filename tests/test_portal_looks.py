@@ -148,10 +148,10 @@ class Settings(unittest.TestCase):
 
     def test_the_deploy_checks_both_settings(self):
         y = read(ROLE, "tasks", "main.yml")
-        m = re.search(r"portal_wall_style \| default\('cockpit'\) \| string \| lower \| trim\) in \[(.*?)\]", y)
+        m = re.search(r"_portal_wall_style in \[(.*?)\]", y)                                # 1.148.4: normalized in check_before.yml
         self.assertEqual(tuple(re.findall(r"'([a-z]+)'", m.group(1))), sp.WALL_STYLES)
         self.assertIn('PORTAL_LOOK: "{{ portal_look', y)
-        self.assertIn('PORTAL_WALL_STYLE: "{{ portal_wall_style', y)
+        self.assertIn('PORTAL_WALL_STYLE: "{{ _portal_wall_style }}"', y)
         self.assertIn("src: static/fonts/", y)
         d = read(ROLE, "defaults", "main.yml")
         # 1.136.1: inventory overrides reach the service alongside the shared look.
