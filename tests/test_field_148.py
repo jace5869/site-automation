@@ -65,15 +65,59 @@ class ServiceSiteRuleTests(unittest.TestCase):
         self.assertEqual(r["services"][0]["source_kind"], "sw_group")
         self.assertEqual(r["services"][0]["source_tag"], "from SolarWinds group")
 
+    def test_shipped_default_service_names_exact_and_unknown_unassigned(self):
+        expected = {
+            "adir": {"name": "Active Directory", "pri": 1},
+            "dbse": {"name": "Database", "pri": 1},
+            "dbv":  {"name": "Database", "pri": 1},
+            "acas": {"name": "ACAS", "pri": 2},
+            "iav":  {"name": "ACAS", "pri": 2},
+            "nmv":  {"name": "Network Management", "pri": 2},
+            "ansb": {"name": "Ansible", "pri": 2},
+        }
+        self.assertEqual(wall_model.DEFAULT_SERVICE_NAMES, expected)
+        self.assertEqual(wall_model.opts_of({})["service_names"], expected)
+
+        defaults_yml = os.path.join(ROOT, "roles", "site_portal_stack", "defaults", "main.yml")
+        try:
+            import yaml
+            with open(defaults_yml, "r", encoding="utf-8") as fh:
+                role_defaults = yaml.safe_load(fh)
+            self.assertEqual(role_defaults.get("portal_wall_service_names"), expected)
+        except ImportError:
+            pass
+
+        r_iav = wall_model.resolve_node_service_site("ntxa01iavcmv01")
+        self.assertEqual(r_iav["services"][0]["name"], "ACAS")
+        self.assertEqual(r_iav["services"][0]["pri"], 2)
+
+        r_nmv = wall_model.resolve_node_service_site("ntxa01nmvcmv01")
+        self.assertEqual(r_nmv["services"][0]["name"], "Network Management")
+        self.assertEqual(r_nmv["services"][0]["pri"], 2)
+
+        r_unknown = wall_model.resolve_node_service_site("ntxa01sqlxcmv01")
+        self.assertEqual(r_unknown["services"][0]["name"], "Unassigned (sqlx)")
+        self.assertEqual(r_unknown["services"][0]["source_kind"], "unassigned")
+
+        for removed in ("dc", "sql", "web", "app", "fs", "bkp", "mail", "log", "prt", "av", "wsus", "sccm", "ca"):
+            self.assertNotIn(removed, wall_model.DEFAULT_SERVICE_NAMES)
+
     def test_svc_groups_fold_by_longest_prefix_and_strip_underscores(self):
-        for g in ("svc_SQL_Transactional", "svc_SQL_Reporting", "svc_Enterprise_Database"):
-            r = wall_model.resolve_node_service_site("naxa01db01", groups=(g,))
+        r_def = wall_model.resolve_node_service_site("naxa01db01", groups=("svc_Enterprise_Database",))
+        self.assertEqual(r_def["services"][0]["name"], "Database", r_def["services"])
+        custom = {
+            "sql": {"name": "Database", "pri": 1},
+            "fs":  {"name": "File Shares", "pri": 2},
+            "app": {"name": "App Tier", "pri": 2},
+        }
+        for g in ("svc_SQL_Transactional", "svc_SQL_Reporting"):
+            r = wall_model.resolve_node_service_site("naxa01db01", groups=(g,), service_names=custom)
             self.assertEqual(r["services"][0]["name"], "Database", (g, r["services"]))
         for g in ("svc_File_Shares_Core", "svc_File_Shares_Regional"):
-            r = wall_model.resolve_node_service_site("naxa01fs01", groups=(g,))
+            r = wall_model.resolve_node_service_site("naxa01fs01", groups=(g,), service_names=custom)
             self.assertEqual(r["services"][0]["name"], "File Shares", (g, r["services"]))
         for g in ("svc_App_Tier_Alpha", "svc_App_Tier_Gamma"):
-            r = wall_model.resolve_node_service_site("naxa01ap01", groups=(g,))
+            r = wall_model.resolve_node_service_site("naxa01ap01", groups=(g,), service_names=custom)
             self.assertEqual(r["services"][0]["name"], "App Tier", (g, r["services"]))
         r_ca = wall_model.resolve_node_service_site("naxa01ap02", groups=("svc_Cache_Cluster",))
         self.assertEqual(r_ca["services"][0]["name"], "Cache Cluster")

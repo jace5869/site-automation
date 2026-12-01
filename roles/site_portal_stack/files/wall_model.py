@@ -56,25 +56,12 @@ HW_ALARMS = ["Host hardware fan status", "Host hardware power status", "Host har
 
 DEFAULT_SERVICE_NAMES = {
     "adir": {"name": "Active Directory", "pri": 1},
-    "dc":   {"name": "Active Directory", "pri": 1},
     "dbse": {"name": "Database", "pri": 1},
     "dbv":  {"name": "Database", "pri": 1},
-    "sql":  {"name": "Database", "pri": 1},
     "acas": {"name": "ACAS", "pri": 2},
-    "iav":  {"name": "IAV", "pri": 2},
-    "nmv":  {"name": "NMV", "pri": 2},
+    "iav":  {"name": "ACAS", "pri": 2},
+    "nmv":  {"name": "Network Management", "pri": 2},
     "ansb": {"name": "Ansible", "pri": 2},
-    "web":  {"name": "Web FrontEnd", "pri": 2},
-    "app":  {"name": "App Tier", "pri": 2},
-    "fs":   {"name": "File Shares", "pri": 2},
-    "bkp":  {"name": "Backup Archive", "pri": 2},
-    "mail": {"name": "Core Messaging", "pri": 2},
-    "log":  {"name": "SIEM Logging", "pri": 3},
-    "prt":  {"name": "Print Spooler", "pri": 3},
-    "av":   {"name": "Endpoint AV", "pri": 2},
-    "wsus": {"name": "Patch WSUS", "pri": 3},
-    "sccm": {"name": "Config SCCM", "pri": 3},
-    "ca":   {"name": "PKI CertAuthority", "pri": 2},
 }
 DEFAULT_SITE_ORDER = ["de02", "it03", "dj", "us"]
 

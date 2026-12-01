@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.148.1 — 2026-12-01
+- **Hotfix — default ANCC service prefix tokens (`roles/site_portal_stack/files/wall_model.py`, `roles/site_portal_stack/defaults/main.yml`, `docs/SITE_PORTAL.md`, `playbooks/group_vars/all.yml`):** Narrowed shipped `DEFAULT_SERVICE_NAMES` / `portal_wall_service_names` to only the 7 confirmed tokens (`adir` -> `Active Directory` pri 1, `dbse` / `dbv` -> `Database` pri 1, `acas` / `iav` -> `ACAS` pri 2, `nmv` -> `Network Management` pri 2, `ansb` -> `Ansible` pri 2), removing the 13 extra sample tokens (`dc`, `sql`, `web`, `app`, `fs`, `bkp`, `mail`, `log`, `prt`, `av`, `wsus`, `sccm`, `ca`) from shipped defaults while keeping them in the field test fixture's own config (`tests/fixtures/field_148/portal_config.json`) and adding unit coverage in `tests/test_field_148.py`.
+- **To set up:** Existing deployments inherit the narrowed defaults on the next **Site portal - deploy**; add any site-specific prefix tokens in `portal_wall_service_names` in `playbooks/group_vars/all.yml`.
+
 ## 1.148.0 — 2026-11-30
 
 ### ANCC Lights Matrix, Service Detail, Ops Monitor Swimlanes & Site Map Callouts (1.148.0)
