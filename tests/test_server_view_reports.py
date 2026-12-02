@@ -13,6 +13,7 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(REPO, "plugins", "filter"))
 
 import ad_filters as adf
+import fapolicyd_filters as faf
 import finding_filters as ff
 import server_view_filters as svf
 import site_filters as sf
@@ -271,6 +272,74 @@ class DesignCheckAndSteps9To14Tests(unittest.TestCase):
         inv = svf.sw_inventory_server_view({"hosts": [{"host": host, "packages": 1}],
             "changes_by_host": {host: [{"change": "updated", "name": "sitea", "old_evr": "1", "new_evr": "2"}]}})
         self.assertIn("1 -> 2", inv["servers"][0]["findings"][0]["evidence"])
+
+    def test_fapolicyd_journal_groups_pipe_fragments_in_server_row_and_email(self):
+        lines = ['Cannot handle data "part%d.py %d %064x" from pipe' % (i, i * 7, i) for i in range(15)]
+        hv = {"_ff": {"state": "read", "active": "active", "journal": lines},
+              "_fr": {"state": "read", "active": "active"},
+              "_ff_apply": {"journal": lines[:3]}}
+        names = ["app01.corp.example.mil"]
+        sv = svf.fapolicyd_server_view([hv], names)
+        journal = next(s for s in sv["servers"][0]["subs"] if s["title"] == "Journal")
+        self.assertEqual(journal["count"], 1)
+        item, = journal["items"]
+        self.assertEqual(item["code"], 'Cannot handle data "..." from pipe x15')
+        self.assertEqual(item["samples"], lines[:2])
+        self.assertIn("may be missing from the trust database", item["why"])
+        self.assertEqual(item["fix_commands"], [
+            "dnf update fapolicyd", "fapolicyd-cli --update", "fapolicyd-cli --check-trustdb"])
+
+        report = faf.fapolicyd_all_report([hv], names)
+        html = _render("report_atlas.html.j2", dict(report, sections=[sv] + report["sections"]))
+        self.assertEqual(html.count("from pipe x15"), 1)
+        self.assertIn('<details class="srv-samples"><summary>Samples (2)</summary>', html)
+        self.assertNotIn("%064x" % 2, html)
+        self.assertNotIn("fapolicyd&#39;s journal</h2>", html)
+        email_sections = [s for s in report["sections"] if s.get("journal_items")]
+        self.assertEqual(len(email_sections), 1)
+        self.assertEqual(email_sections[0]["journal_items"], [item])
+        plain = sf.report_text(report)
+        self.assertEqual(plain.count(item["code"]), 1)
+        details = plain.split(item["code"] + "\n", 1)[1].split("\n\n", 1)[0]
+        self.assertEqual(details.count("  Sample: "), 2)
+        self.assertIn("fapolicyd-cli --check-trustdb", details)
+        self.assertTrue(all(len(line) <= 88 for line in details.splitlines()))
+        for template in ("report", "report_command", "report_portal", "report_glass"):
+            with self.subTest(template=template):
+                email = _render(template + ".html.j2", report, web=False)
+                self.assertEqual(email.count("from pipe x15"), 1)
+                self.assertIn("<code>fapolicyd-cli --check-trustdb</code>", email)
+                self.assertNotIn("%064x" % 2, email)
+
+    def test_fapolicyd_journal_caps_long_sample(self):
+        line = 'Cannot handle data "' + "x" * 500 + '" from pipe'
+        item, = faf.journal_items({"journal": [line]})
+        self.assertEqual(item["samples"], [line[:297] + "..."])
+
+    def test_fapolicyd_journal_counts_distinct_timestamped_occurrences(self):
+        entries = ['176454720%d.000123 app01 fapolicyd[1]: Cannot handle data "part.py" from pipe' % i
+                   for i in range(3)]
+        item, = faf.journal_items({"journal": entries[:2]}, {"journal": entries[1:]})
+        self.assertEqual(item["code"], 'Cannot handle data "..." from pipe x3')
+        self.assertEqual(item["samples"], entries[:2])
+
+    def test_fapolicyd_journal_keeps_unknown_pattern_and_reuses_db_fix(self):
+        unknown = ['Failed at /opt/sitea/path%d on entry %d hash %s for "worker %d"' % (i, i, hex_id, i)
+                   for i, hex_id in enumerate(("aBcD0123", "0xABCDEF09"))]
+        db_line = "db_max_size: 50 -> 200"
+        hv = {"_ff": {"state": "read", "active": "active",
+                      "fixes": [{"kind": "db", "line": db_line}],
+                      "journal": unknown + [unknown[0], "db_max_size needs to be increased"]}}
+        sv = svf.fapolicyd_server_view([hv], ["app01.corp.example.mil"])
+        journal = next(s for s in sv["servers"][0]["subs"] if s["title"] == "Journal")
+        self.assertEqual(journal["count"], 2)
+        other, db = journal["items"]
+        self.assertEqual(other["code"], 'Failed at ... on entry ... hash ... for "..." x3')
+        self.assertEqual(other["samples"], unknown)
+        self.assertNotIn("why", other)
+        self.assertNotIn("fix", other)
+        self.assertEqual(db["code"], "db_max_size needs to be increased x1")
+        self.assertEqual(db["fix"], db_line)
 
     def test_cert_read_empty_unknown_expiry_and_zero_days(self):
         hosts = svf.cert_host_rollup([{"host": "SITEA", "days": -99999}], {"read_hosts": ["SITEA", "sitea-empty"]})

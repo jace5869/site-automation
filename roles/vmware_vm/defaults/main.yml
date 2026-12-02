@@ -619,6 +619,9 @@ vmware_cert_install_search: false
 # VMware - certificate request (playbooks/vmware_cert_request.yml): the vCenters and ESXi hosts to order a certificate
 # for now - exact names, no * or ? (each one gets a CSR and a request); required. e.g. [esx01.yoursite.mil]
 vmware_cert_request_for: []
+# Required SAN types for every new VMware CSR (CN = the FQDN). IP uses the management interface's IPv4 and configured IPv6
+# addresses. [host] alone = the names the host gives, unchecked (as before 1.149.3).
+vmware_cert_request_san: [fqdn, short, ip]
 vmware_cert_request_force: true          # true = request a CSR for named targets regardless of days remaining ("forced - N days left")
 # false = never make a second CSR while a request or directory CSR is pending; true = replace the pending key on the host
 # (WARNING: replacing a pending CSR overwrites the host's waiting private key and invalidates any earlier in-flight CSR).

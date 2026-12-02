@@ -151,6 +151,16 @@ def _site_time():
     return _TIME_MOD[0]
 
 
+@lru_cache(maxsize=1)
+def _site_sw():
+    """Load plugins/module_utils/site_sw_inventory.py by path (Ansible loads filter plugins by path)."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "module_utils", "site_sw_inventory.py")
+    spec = importlib.util.spec_from_file_location("site_sw_inventory_for_server_view", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 @lru_cache(maxsize=None)
 def _report_filter(name):
     path = os.path.join(os.path.dirname(__file__), name + ".py")
@@ -1146,6 +1156,30 @@ def _stig_rule_text(rec, texts):
 _SM_WORDS = {"pass": "Not a Finding", "fail": "Open", "notapplicable": "Not Applicable", "notchecked": "Not Reviewed"}
 _RECHECK_NOT_WRITTEN = "Not written yet - written after approval in workflow 'STIG - recheck and update STIG Manager'."
 
+# Match the scanner's failure text in site_stig_scan.py.
+_EVALUATE_STIG_FIXES = (
+    ("evaluate-stig was not run: its answer files could not be read*",
+     "Open the job output step 'STIG | answer files - what was read' for the reason; "
+     "check check_stig_evaluate_answers (the share path with the server's full name/FQDN), "
+     "the share account user@REALM in capitals, and read rights on the folder."),
+    ("no folder * to read evaluate-stig's checklists from*",
+     "Point check_stig_evaluate_read to an existing checklist folder on the host."),
+    ("no evaluate-stig checklist *", "Put a .cklb or .ckl checklist in the check_stig_evaluate_read folder."),
+    ("check_stig_evaluate is not set*", "Set check_stig_evaluate to the Evaluate-STIG folder or script on the host."),
+    ("evaluate-stig is not at * (win_check_stig_evaluate)", "Point win_check_stig_evaluate to the installed Evaluate-STIG.ps1."),
+    ("evaluate-stig is not at *", "Point check_stig_evaluate to the installed Evaluate-STIG_Bash.sh or Evaluate-STIG.ps1."),
+    ("pwsh (powershell 7) is not installed*", "Install PowerShell 7 or set check_stig_pwsh to the installed pwsh path."),
+    ("this evaluate-stig has no * option for its answer files*",
+     "Set check_stig_evaluate_answers_arg to the answer-file option the script supports."),
+    ("evaluate-stig could not run only the picked rules: this evaluate-stig has no -selectvuln*",
+     "Use an Evaluate-STIG version that supports -SelectVuln."),
+    ("evaluate-stig could not run only the picked rules: with -selectvuln*",
+     "Check the job output for the -SelectVuln error and verify the selected rules and STIG."),
+    ("evaluate-stig took longer than *", "Check the scanner logs for a stall or raise check_stig_timeout for slow scans."),
+    ("evaluate-stig wrote no checklist *", "Check the Evaluate-STIG log for the exit or checklist schema error."),
+    ("no checklist of the rhel * stig*", "Check the checklist's benchmark and the check_stig_evaluate_select setting."),
+)
+
 
 def _recheck_sm_target(obj):
     if not isinstance(obj, dict):
@@ -1302,24 +1336,32 @@ def stig_recheck_server_view(results, missing=None, plan=None, protected=None, a
             if c.get("checklist_time") and h not in health:
                 health[h] = {"time": c.get("checklist_time"), "checks": ["stig"]}
             c_scanned = bool(c.get("scanned")) or bool(c.get("nothing")) or bool(c.get("new_import"))
-            c_fail_items = []
+            has_scan_fail_finding = False
 
             def _add_scan_fail(why_txt, fix_txt="", hint_txt="", meta_txt="not rechecked"):
-                w_clean = str(why_txt or "").strip() or "STIG Manager asset not read or Evaluate-STIG gave no result."
-                fk = (cl_name, w_clean.lower())
+                w_clean = str(why_txt or "").strip()
+                prefix = "the stig recheck did not run:"
+                if w_clean.lower().startswith(prefix):
+                    w_clean = w_clean[len(prefix):].strip()
+                w_clean = w_clean or "STIG Manager asset not read or Evaluate-STIG gave no result."
+                reason_key = w_clean.lower()
+                fk = (cl_name, reason_key)
                 if fk in seen_scan_fails:
                     return
                 seen_scan_fails.add(fk)
+                fix = str(fix_txt or "").strip() or next(
+                    (action for pattern, action in _EVALUATE_STIG_FIXES if fnmatch.fnmatchcase(reason_key, pattern)),
+                    default_unscanned_fix,
+                )
                 it = {
                     "severity": "unknown",
                     "chip": "Not rechecked",
                     "code": cl_name or "STIG scan",
                     "meta": meta_txt,
                     "why": w_clean,
-                    "fix": str(fix_txt or "").strip() or default_unscanned_fix,
+                    "fix": fix,
                     "hint": str(hint_txt or "").strip(),
                 }
-                c_fail_items.append(it)
                 scan_failure_items.append(it)
 
             for raw_f in c.get("findings") or []:
@@ -1327,6 +1369,7 @@ def stig_recheck_server_view(results, missing=None, plan=None, protected=None, a
                     continue
                 fid = str(raw_f.get("id") or "")
                 if fid in ("stig:stigman", "stig:not-scanned"):
+                    has_scan_fail_finding = True
                     _add_scan_fail(
                         raw_f.get("summary") or c.get("why"),
                         raw_f.get("fix"),
@@ -1340,7 +1383,7 @@ def stig_recheck_server_view(results, missing=None, plan=None, protected=None, a
                 w = str(c.get("why") or "").strip()
                 if w:
                     _add_scan_fail(w)
-                elif not c_fail_items:
+                elif not has_scan_fail_finding:
                     _add_scan_fail("")
 
             c_asset, c_col, c_cid = _recheck_sm_target(c)
@@ -1497,12 +1540,12 @@ def stig_recheck_server_view(results, missing=None, plan=None, protected=None, a
             cl_st = ("critical" if any(str(r.get("severity") or "").lower() in ("high", "critical")
                                        for r in (c.get("still_open") or [])) else
                      "warning" if (so_c or c.get("person") or c.get("held")) else
-                     "unknown" if (not c_scanned or c_fail_items) else
+                     "unknown" if (not c_scanned or has_scan_fail_finding) else
                      "info" if tw_c else "ok")
             cl_break.append({
                 "name": cl_name,
                 "status": cl_st,
-                "scanned": bool(c_scanned and not c_fail_items),
+                "scanned": bool(c_scanned and not has_scan_fail_finding),
                 "drift": so_c,
                 "new": tw_c,
                 "disagree": len(c.get("person") or []),
@@ -1604,12 +1647,9 @@ def stig_recheck_server_view(results, missing=None, plan=None, protected=None, a
             cands = ["unknown"] + retained_sevs
             host_status_override[h] = min(cands, key=lambda x: STATUS_ORDER.get(x, 4))
             host_fixes[h] = (why_u, fix_u, hint_u)
-            if len(scan_failure_items) > 1 or subs or retained_fs:
-                if scan_failure_items:
-                    subs.insert(0, {"title": "Not rechecked", "count": len(scan_failure_items), "items": scan_failure_items, "covers_unreached": True})
-                host_subs[h] = subs
-            else:
-                host_subs[h] = []
+            if scan_failure_items:
+                subs.insert(0, {"title": "Not rechecked", "count": len(scan_failure_items), "items": scan_failure_items, "covers_unreached": True})
+            host_subs[h] = subs
         elif n_so == 0 and n_tw == 0 and n_pn == 0 and n_pr == 0 and not (scan_failure_items or person_items or held_items or by_hand_items or create_items or retained_fs):
             host_summary[h] = "Clean — no findings · STIG Manager up to date"
             host_status_override[h] = "ok"
@@ -2126,14 +2166,7 @@ def fapolicyd_server_view(hostvars_list, names, opts=None):
             for k in (fr.get("kept") or []) if str(k).strip()
         ]
 
-        journal_lines = []
-        seen_jl = set()
-        for src in (ff, fr, ff_apply, fr_apply):
-            for jl in src.get("journal") or []:
-                sjl = str(jl).strip()[:300]
-                if sjl and sjl not in seen_jl:
-                    seen_jl.add(sjl)
-                    journal_lines.append(sjl)
+        journal_items = fa_mod.journal_items(ff, fr, ff_apply, fr_apply)
 
         subs = []
         if fs and (denials_mode or is_down or ff.get("problems") or (act and str(act.get("status") or "").lower() == "error")):
@@ -2159,12 +2192,8 @@ def fapolicyd_server_view(hostvars_list, names, opts=None):
             subs.append({"title": "For a person", "count": len(person_items), "items": person_items})
         if kept_items:
             subs.append({"title": "Kept: needed by Ansible", "count": len(kept_items), "items": kept_items})
-        if journal_lines:
-            subs.append({
-                "title": "Journal",
-                "count": len(journal_lines),
-                "items": [{"severity": "low", "chip": "Journal", "code": jl} for jl in journal_lines],
-            })
+        if journal_items:
+            subs.append({"title": "Journal", "count": len(journal_items), "items": journal_items})
         if act_old_lines:
             subs.append({
                 "title": "ACT old copies",
@@ -2206,7 +2235,7 @@ def fapolicyd_server_view(hostvars_list, names, opts=None):
             ov_st, ov_lbl = "critical", "Critical"
         elif n_chg or any(f.get("severity") in ("critical", "warning") for f in fs):
             ov_st, ov_lbl = "warning", "Needs review"
-        elif n_held or person_items or kept_items or act_old_lines or journal_lines or fs or permissive:
+        elif n_held or person_items or kept_items or act_old_lines or journal_items or fs or permissive:
             ov_st, ov_lbl = "low", "Notes only"
         else:
             ov_st, ov_lbl = "ok", "OK"
@@ -2226,8 +2255,8 @@ def fapolicyd_server_view(hostvars_list, names, opts=None):
             sum_bits.append("%d for a person" % len(person_items))
         if kept_items and not n_chg and not n_held:
             sum_bits.append("%d kept" % len(kept_items))
-        if journal_lines and not n_chg and not n_held:
-            sum_bits.append("%d journal" % len(journal_lines))
+        if journal_items and not n_chg and not n_held:
+            sum_bits.append("%d journal" % sum(item["count"] for item in journal_items))
         if act_old_lines:
             sum_bits.append("ACT old copy")
         if not sum_bits and fs:
@@ -2327,7 +2356,7 @@ def _list_only_section(title, servers_in, tiles, opts=None):
             s["fix"] = h_fix
             if h_hint and not s.get("hint"):
                 s["hint"] = h_hint
-        expandable = bool(s.get("missing") or s.get("status") == "unknown" or s.get("findings") or s.get("subs") or s.get("capped"))
+        expandable = bool(s.get("expandable") or s.get("missing") or s.get("status") == "unknown" or s.get("findings") or s.get("subs") or s.get("capped") or s.get("pkg_panel"))
         s["expandable"] = expandable
         s.setdefault("subs", [])
         s.setdefault("fix", "")
@@ -2406,8 +2435,13 @@ def sw_inventory_server_view(data, opts=None):
     first_seen = set(d.get("first_seen") or [])
     default_read_at = str(d.get("read_at") or "").strip()
     max_changes = int(o.get("max_changes") or 30)
+    sw_mod = _site_sw()
+    max_pkgs = int(o["max_packages"]) if "max_packages" in o and o["max_packages"] is not None else int(
+        d.get("web_max_packages", sw_mod.WEB_MAX_PACKAGES)
+    )
 
     servers = []
+    pkg_tsv_hosts = []
     total_pkgs = 0
     changed_hosts = 0
 
@@ -2417,7 +2451,9 @@ def sw_inventory_server_view(data, opts=None):
         name = str(h.get("host") or "").strip()
         if not name:
             continue
-        pkgs = int(h.get("packages") or 0)
+        raw_pkgs = h.get("packages")
+        pkg_list = h.get("package_list") if isinstance(h.get("package_list"), list) else (raw_pkgs if isinstance(raw_pkgs, list) else None)
+        pkgs = len(pkg_list) if pkg_list is not None else int(raw_pkgs or 0)
         total_pkgs += pkgs
         os_str = str(h.get("os") or "").strip()
         kern = str(h.get("kernel") or "").strip()
@@ -2428,6 +2464,60 @@ def sw_inventory_server_view(data, opts=None):
         is_chg = len(chgs) > 0
         if is_chg:
             changed_hosts += 1
+        # 1.149.4: per-host embedded package browser (Variant B: lazy TSV, capped at sw_inventory_web_max_packages)
+        pkg_panel = None
+        p_in = h.get("pkg_data") if isinstance(h.get("pkg_data"), dict) else None
+        if p_in is not None and (int(p_in.get("total_rows") or 0) > 0 or p_in.get("tsv")):
+            installed_n = int(p_in.get("installed") or pkgs)
+            removed_n = int(p_in.get("removed") or 0)
+            changed_n = int(p_in.get("changed") or 0)
+            total_rows_n = int(p_in.get("total_rows") or (installed_n + removed_n))
+            shown_n = int(p_in.get("shown") or total_rows_n)
+            capped_b = bool(p_in.get("capped"))
+            limit_n = int(p_in.get("limit") or max_pkgs)
+            csv_file = str(p_in.get("csv_file") or h.get("csv_file") or "").strip()
+            tsv_str = str(p_in.get("tsv") or "")
+            if max_pkgs > 0 and shown_n > max_pkgs and tsv_str:
+                lines_p = tsv_str.splitlines()[:max_pkgs]
+                tsv_str = "\n".join(lines_p)
+                shown_n = len(lines_p)
+                capped_b = total_rows_n > shown_n
+                limit_n = max_pkgs
+            pkg_tsv_hosts.append((name, tsv_str))
+            count_lbl = "{:,}".format(installed_n) + ((" · %d removed" % removed_n) if removed_n else "")
+            pkg_panel = {
+                "installed": installed_n,
+                "installed_fmt": "{:,}".format(installed_n),
+                "removed": removed_n,
+                "changed": changed_n,
+                "total_rows": total_rows_n,
+                "rows_fmt": "{:,}".format(total_rows_n),
+                "shown": shown_n,
+                "shown_fmt": "{:,}".format(shown_n),
+                "capped": capped_b,
+                "limit": limit_n,
+                "csv_file": csv_file,
+                "count_label": count_lbl,
+            }
+        elif pkg_list is not None and (len(pkg_list) > 0 or chgs):
+            pinfo = sw_mod.host_pkg_rows(pkg_list, chgs, max_pkgs)
+            if pinfo["total_rows"] > 0:
+                pkg_tsv_hosts.append((name, pinfo["rows"]))
+                count_lbl = "{:,}".format(pinfo["installed"]) + ((" · %d removed" % pinfo["removed"]) if pinfo["removed"] else "")
+                pkg_panel = {
+                    "installed": pinfo["installed"],
+                    "installed_fmt": "{:,}".format(pinfo["installed"]),
+                    "removed": pinfo["removed"],
+                    "changed": pinfo["changed"],
+                    "total_rows": pinfo["total_rows"],
+                    "rows_fmt": "{:,}".format(pinfo["total_rows"]),
+                    "shown": pinfo["shown"],
+                    "shown_fmt": "{:,}".format(pinfo["shown"]),
+                    "capped": pinfo["capped"],
+                    "limit": pinfo["limit"],
+                    "csv_file": str(h.get("csv_file") or "").strip(),
+                    "count_label": count_lbl,
+                }
         fs = []
         cap_list = []
         cap_n = 0
@@ -2479,7 +2569,7 @@ def sw_inventory_server_view(data, opts=None):
                 "title": "Repository note", "evidence": str(h["repo_note"]), "since": "", "fix": "", "hint": "", "buttons": [],
             })
 
-        servers.append({
+        srv_entry = {
             "host": name, "ip": "", "meta": meta, "status": "ok", "status_label": "Read",
             "missing": False, "unchecked": False, "changed": is_chg, "reason": "",
             "counts": {"critical": 0, "warning": 0, "low": 0, "info": len(fs), "total": len(fs)},
@@ -2487,7 +2577,11 @@ def sw_inventory_server_view(data, opts=None):
             "checklists": [], "checklist_breakdown": [], "host_buttons": [],
             "findings": fs, "capped": cap_list, "capped_total": cap_n,
             "capped_text": "; ".join(x["text"] for x in cap_list),
-        })
+        }
+        if pkg_panel is not None:
+            srv_entry["pkg_panel"] = pkg_panel
+            srv_entry["expandable"] = True
+        servers.append(srv_entry)
 
     for b in not_read:
         if not isinstance(b, dict):
@@ -2537,7 +2631,7 @@ def sw_inventory_server_view(data, opts=None):
     summary_text = "%d server%s: %s" % (n_tot, "" if n_tot == 1 else "s", ", ".join(parts))
     note = ("%d host%s left out on purpose (skipped)." % (n_skip, "" if n_skip == 1 else "s")) if n_skip else ""
 
-    return _list_only_section(
+    sec = _list_only_section(
         str(o.get("title") or "Servers"),
         servers,
         tiles,
@@ -2553,6 +2647,9 @@ def sw_inventory_server_view(data, opts=None):
             "counts": {"read": n_read, "not_read": n_bad, "changed": changed_hosts, "skipped": n_skip, "packages": total_pkgs},
         },
     )
+    if pkg_tsv_hosts:
+        sec["pkg_tsv"] = sw_mod.encode_pkg_tsv(pkg_tsv_hosts)
+    return sec
 
 
 def _swr_skipped(host, patterns):

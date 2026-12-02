@@ -74,13 +74,11 @@ import subprocess
 import sys
 
 from ansible.module_utils.basic import AnsibleModule
-from ansible.module_utils.site_fapolicyd import conf_values, perms_mode, rpm_reference  # noqa: F401
+from ansible.module_utils.site_fapolicyd import CAPACITY, DB_AUTO_FIX, DB_SAYS, JOURNAL_PREFIX, conf_values, perms_mode, rpm_reference  # noqa: F401
 
 MIB = 1024 * 1024
 ENTRY = 160            # bytes of trust data an RPM file adds (path, size, hash) - before LMDB's own overhead
 LMDB = 2.0             # LMDB's pages and tree: about twice the data
-DB_SAYS = re.compile(r"db_max_size needs to be increased|might want to increase db_max_size|trust DB full|failed to grow trust DB")
-CAPACITY = re.compile(r"Trust database at (\d+)% capacity - might want to increase")
 CANNOT_READ = re.compile(r"Cannot read (\S+) \((.*)\)")
 RELABEL = re.compile(r"Would relabel (\S+) from (\S+) to (\S+)")
 TROUBLE = re.compile(r"error|cannot|failed|denied|too small|increase|unable|refus", re.I)
@@ -238,15 +236,16 @@ class Reader(object):
         # the journal: what fapolicyd said in its last run (this boot's earlier runs said what a fix may have changed since)
         rc, inv, _ = run(["systemctl", "show", "-p", "InvocationID", "--value", "fapolicyd"], t)
         inv = inv.strip() if rc == 0 and re.match(r"^[0-9a-f]{32}$", inv.strip()) else ""
-        rc, jout, _ = run(["journalctl", "-b", "--no-pager", "-o", "cat", "-n", str(p["journal_lines"])]
+        rc, jout, _ = run(["journalctl", "-b", "--no-pager", "-o", "short-unix", "-n", str(p["journal_lines"])]
                           + (["_SYSTEMD_INVOCATION_ID=" + inv, "+", "INVOCATION_ID=" + inv] if inv else ["-u", "fapolicyd"]), t)
-        jlines = [x.strip() for x in jout.splitlines() if x.strip()] if rc == 0 else []
+        entries = [x.strip() for x in jout.splitlines() if x.strip()] if rc == 0 else []
+        jlines = [JOURNAL_PREFIX.sub("", x) for x in entries]
         cannot_read = {}
         for x in jlines:
             m = CANNOT_READ.search(x)
             if m:
                 cannot_read[m.group(1)] = m.group(2)
-        r["journal"] = [x for x in jlines if TROUBLE.search(x)][-15:]
+        r["journal"] = [entry for entry, msg in zip(entries, jlines) if TROUBLE.search(msg)][-15:]
 
         # the trust files against the package's own owner, group and mode
         rc, out, _ = run(["rpm", "-q", "--qf", "[%{FILEMODES:perms} %{FILEUSERNAME} %{FILEGROUPNAME} %{FILENAMES}\\n]", "fapolicyd"], t)
@@ -315,8 +314,8 @@ class Reader(object):
         if fx:
             r["fixes"].append(fx)
         elif current == "auto" and any("trust DB full" in x or "failed to grow" in x for x in says):
-            r["by_hand"].append("db_max_size is auto and fapolicyd says its database is full: %s - look at the disk under "
-                                "/var/lib/fapolicyd and the trust files' size" % says[-1])
+            r["by_hand"].append("db_max_size is auto and fapolicyd says its database is full: %s - %s"
+                                % (says[-1], DB_AUTO_FIX))
 
         # it starts at boot: a disabled fapolicyd is gone again after the next reboot
         if r["enabled"] == "disabled":

@@ -651,7 +651,7 @@ class ReportRulesCodexRegressions1460Test(unittest.TestCase):
             self.assertIn("ws02 (source computer): Access is denied", html)
 
     def test_1460_fapolicyd_collection_journal_makes_host_not_ok(self):
-        # 1.146.0 P2: _ff.journal (collection journal) makes a journal-only host non-OK and keeps all lines.
+        # A collection journal makes a journal-only host non-OK, with repeated entries folded into samples.
         jlines = ["fapolicyd[%d]: TrustDB warning item %d" % (1000 + i, i) for i in range(12)]
         hvs = [
             {
@@ -677,8 +677,11 @@ class ReportRulesCodexRegressions1460Test(unittest.TestCase):
             html = _render(tpl, doc, web=True)
             _check_web_rules(self, "fap_journal[%s]" % tpl, html, doc)
             plain = re.sub(r"<[^>]+>", "", html)
-            for jl in jlines:
+            self.assertIn("fapolicyd[...]: TrustDB warning item ... x12", plain)
+            for jl in jlines[:2]:
                 self.assertIn(jl, plain)
+            for jl in jlines[2:]:
+                self.assertNotIn(jl, plain)
 
     def test_1460_fapolicyd_workflow_off_excludes_held_from_approvable(self):
         # 1.146.0 P2: Workflow-off reports must exclude held host/rule pairs from Changes to approve.

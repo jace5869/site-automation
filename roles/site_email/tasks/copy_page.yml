@@ -6,6 +6,10 @@
 # a warning naming the job and why, kept in _copy_failed (copy.yml keeps those jobs for the next run, which tries them
 # again first) - the other pages are still written, and where the run got to still moves on.
 - name: Copy | job {{ _copy_item.job }} ({{ _copy_item.template }})
+  vars:
+    _report_web_no_log: >-
+      {{ (_copy_item.packed | report_page_unpack).data.report.sections | default([])
+         | selectattr('pkg_tsv', 'defined') | list | length > 0 }}
   block:
     - name: Copy | job {{ _copy_item.job }} ({{ _copy_item.template }}) - its page
       site_report_web:
@@ -69,6 +73,7 @@
         _page_logo_cid: "{{ 'site-report-logo' if _web_logo_cid | bool else '' }}"
         _page_logo_size: "{{ _web_logo_size | default([0, 0]) }}"
       register: _copy_out
+      no_log: "{{ _report_web_no_log | bool }}"
 
     - name: Copy | job {{ _copy_item.job }} - its page written on report_web_host
       when: _web_win | bool

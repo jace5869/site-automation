@@ -558,6 +558,8 @@ def read_requests(sn, p, item, out, live, found, from_request, want, now):
             ext = name.rpartition('.')[2].lower() if '.' in name else ''
             if (csr_named.match(name) if from_request else name.lower().startswith(stem)) or ext == 'csr' or ext not in exts:
                 continue
+            if re.fullmatch(r'(?:linux|windows|vmware(?:-[0-9]+)?)-csr-bundle-[0-9]{8}-[0-9]{4}\.zip', name, re.I):
+                continue  # a PKI upload archive contains requests only
             try:
                 size = int(a.get('size_bytes') or 0)
             except ValueError:

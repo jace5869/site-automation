@@ -31,6 +31,7 @@
       {%-   endfor -%}
       {%- endif -%}
       {{ out }}
+  no_log: "{{ _cert_request_enabled | default(false) }}"
 
 - name: Certificate renewal | the CSRs, and the tickets they belong to
   ansible.builtin.set_fact:
@@ -38,6 +39,7 @@
       {%- set out = [] -%}
       {%- for r in _csr_results -%}
       {%-   for c in r.certs if c.status in ['made', 'exists', 'would make'] -%}
+      {%-     set c = c | cert_request_csr if _cert_request_enabled | default(false) else c -%}
       {%-     set _ = out.append(c | combine({'host': r.host, 'inventory_host': r.inventory_host, 'content_type': r.content_type,
                                                'retry_txt': r.retry_txt | default(true), 'check': r.check | default('certs'),
                                                'cids': c.ids | map('site_correlation_id', c.host | default(r.host), r.check | default('certs'),
@@ -67,6 +69,12 @@
   ansible.builtin.debug:
     msg: No certificate expires within the warning days, or all of them were left out (see above).
   when: _csr_items | length == 0
+
+- name: Certificate renewal | report CSR files containing a private key outside catalog follow-up
+  ansible.builtin.debug:
+    msg: "INFO SA-CERTREQ-05: {{ item }} CSR file also holds a private key - not copied"
+  loop: "{{ _csr_items | selectattr('csr_has_private_key', 'defined') | selectattr('csr_has_private_key') | map(attribute='host') | unique | list }}"
+  when: _cert_request_enabled | default(false) and (not _sn_url or cert_renew_servicenow | default('incident') != 'catalog')
 
 - name: Certificate renewal | NOT CONNECTED - the CSRs to hand to the PKI (attach the ServiceNow API credential to put them on the tickets)
   ansible.builtin.debug:
@@ -384,4 +392,4 @@
 - name: Certificate renewal | fail when a CSR could not be made (the reason is above)
   ansible.builtin.fail:
     msg: "{{ _csr_not_made | select('match', '^FAILED') | list | join(' || ') }}"
-  when: _csr_not_made | select('match', '^FAILED') | list | length > 0
+  when: not (_csr_defer_failure | default(false)) and (_csr_not_made | select('match', '^FAILED') | list | length > 0)

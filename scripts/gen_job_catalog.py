@@ -149,6 +149,12 @@ CERT_PICK_EMPTY = "(no VMware certificate targets available; run VM - refresh th
 CERT_INSTALL_PICK = {"question_name": "Which vCenter or ESXi hosts (directory source)?",
                      "variable": "vmware_cert_install_for", "type": "multiselect",
                      "choices": [CERT_PICK_EMPTY], "required": False}
+CERT_REQUEST_SURVEY = [
+    {"question_name": "Assign the request to (team)", "variable": "cert_request_team",
+     "type": "multiselect", "choices": [], "required": False},
+    {"question_name": "Bundle the CSRs into one zip (for the PKI site's bulk upload)", "variable": "cert_request_zip",
+     "type": "multiplechoice", "choices": ["Yes", "No"], "default": "No", "required": False},
+]
 
 
 SURVEYS = {
@@ -211,7 +217,10 @@ SURVEYS = {
         {"question_name": "Replace existing pending CSR if one is open?", "variable": "vmware_cert_request_replace_pending",
          "type": "multiplechoice", "choices": ["false", "true"], "default": "false", "required": False}],
     "VMware - certificate install - check": [CERT_INSTALL_PICK],
+    "Certificate renewal - CSRs": CERT_REQUEST_SURVEY,
+    "Windows certificate renewal - CSRs": CERT_REQUEST_SURVEY,
 }
+SURVEYS["VMware - certificate request"] += CERT_REQUEST_SURVEY
 # 1.83.0: the credential kind a template needs whatever its Variables file says - STIG Manager - update writes, so its
 # client is the writer (the same kind as portal_setup_credentials')
 CREDS = {"STIG Manager - update": ["stigman_api_writer"],

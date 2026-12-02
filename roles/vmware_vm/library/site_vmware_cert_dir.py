@@ -13,12 +13,14 @@ description:
   - C(check_access) - verify directory or SMB share access and write permissions without leaving files behind.
   - C(check_pending) - check <dest>/<host>/request.json for pending CSRs (read-only).
   - C(write) - write <dest>/<host>/<host>.csr and <dest>/<host>/request.json (check mode verifies access only).
+  - C(stage_bundle) - stage a bulk ZIP in an existing local directory for email delivery.
   - C(read_issued) - read <dest>/<host>/ for an issued certificate (.cer/.crt/.pem/.p7b/.zip), match its
     public key against request.json / <host>.csr, and verify SANs/CN, validity, and CA chain against ca_bundle.
 options:
-  action: {description: Check and write outputs or manage pending request records., type: str, choices: [check_access, check_pending, write, read_issued, reserve, begin, save, delivered, release], required: true}
+  action: {description: Check and write outputs or manage pending request records., type: str, choices: [check_access, check_pending, write, stage_bundle, read_issued, reserve, begin, save, delivered, release], required: true}
   dest: {description: Local folder path or SMB UNC (\\\\server\\share\\folder)., type: str, required: true}
   items: {description: Per-host items to check, write, or read., type: list, elements: dict, default: []}
+  bundle: {description: Optional ZIP to write at the destination root with the individual CSRs., type: dict, default: {}}
   replace: {description: Allow deliberate replacement of an existing pending CSR., type: bool, default: false}
   discover: {description: Discover host subdirectories under dest when items is empty (read_issued)., type: bool, default: false}
   auth: {description: SMB authentication protocol., type: str, choices: [negotiate, kerberos, ntlm], default: negotiate}
@@ -35,6 +37,7 @@ options:
 author: site automation
 '''
 
+import base64
 import datetime
 import errno
 import json
@@ -647,6 +650,8 @@ def update_requests(folder, items, action):
             continue
         base = ledger_path(it)
         if action == "release":
+            if it.get("discard_pending") and folder.read(base + "/request.json") is not None:
+                folder.remove(base + "/request.json")
             folder.remove(base + "/lock", directory=True)
         elif action == "save":
             save_pending(folder, it, it["csr"])
@@ -979,10 +984,25 @@ def read_issued(
     return out
 
 
+_BUNDLE_WRITE_INFO = "INFO SA-CERTREQ-04: Could not save the CSR ZIP. Fix: check the destination path and write access."
+
+
+def write_bundle(folder, bundle):
+    name = bundle.get("filename", "")
+    try:
+        if not re.fullmatch(r"[a-zA-Z0-9_-]+-csr-bundle-[0-9]{8}-[0-9]{4}\.zip", name):
+            raise ValueError("invalid bundle filename")
+        folder.write(name, base64.b64decode(bundle["b64"], validate=True))
+    except (DirFail, OSError, ValueError, KeyError):
+        return ""
+    return folder.path(name)
+
+
 def main():
     m = AnsibleModule(
         argument_spec=dict(
-            action=dict(type="str", choices=["check_access", "check_pending", "write", "read_issued", "reserve", "begin", "save", "delivered", "release"], required=True),
+            action=dict(type="str", choices=["check_access", "check_pending", "write", "stage_bundle", "read_issued", "reserve", "begin", "save", "delivered", "release"], required=True),
+            bundle=dict(type="dict", default={}),
             dest=dict(type="str", required=True),
             replace=dict(type="bool", default=False),
             items=dict(type="list", elements="dict", default=[]),
@@ -1016,6 +1036,15 @@ def main():
 
     folder = None
     try:
+        if p["action"] == "stage_bundle":
+            path = ""
+            if not m.check_mode:
+                try:
+                    path = write_bundle(LocalFolder(p["dest"], require_root=True), p["bundle"])
+                except (DirFail, OSError):
+                    pass
+            m.exit_json(changed=bool(path), bundle_path=path,
+                        bundle_info=_BUNDLE_WRITE_INFO if not path and not m.check_mode else "")
         if not p["dest"].strip() and p["action"] != "read_issued":
             raise DirFail("SA-VMCERT-21", "configure vmware_cert_pending_dir before requesting a CSR")
         req_root = p["action"] == "read_issued"
@@ -1043,7 +1072,10 @@ def main():
         elif p["action"] == "write":
             res = write_requests(folder, p["items"], check_mode=m.check_mode, replace=p["replace"])
             changed = (not m.check_mode) and any(r["status"] == "written" for r in res)
-            m.exit_json(changed=changed, written=res, dest=folder.root)
+            save_bundle = bool(p["bundle"]) and not m.check_mode
+            bundle_path = write_bundle(folder, p["bundle"]) if save_bundle else ""
+            m.exit_json(changed=changed or bool(bundle_path), written=res, dest=folder.root, bundle_path=bundle_path,
+                        bundle_info=_BUNDLE_WRITE_INFO if save_bundle and not bundle_path else "")
         else:
             issued = read_issued(
                 folder,
@@ -1060,6 +1092,8 @@ def main():
             m.exit_json(changed=False, issued=issued, dest=folder.root)
     except DirFail as e:
         m.fail_json(msg=str(e), code=e.code)
+    except ValueError as e:
+        m.fail_json(msg=str(e))
     finally:
         if folder is not None:
             folder.close()

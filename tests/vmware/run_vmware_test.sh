@@ -91,7 +91,7 @@ run() {
     (cd "$repo" && VMWARE_HOST=127.0.0.1 VMWARE_PORT=${RUN_PORT:-$port} VMWARE_USER=user VMWARE_PASSWORD="$vc_pw" \
         ANSIBLE_COLLECTIONS_PATH="$cols" ANSIBLE_STDOUT_CALLBACK=default ANSIBLE_NOCOLOR=1 ANSIBLE_LOCALHOST_WARNING=False \
         ANSIBLE_DEPRECATION_WARNINGS=False ANSIBLE_SHOW_CUSTOM_STATS=True \
-        "$ap" -i "${INV:-$work/inv.yml}" "playbooks/$pb" -e vmware_validate_certs=false \
+        "$ap" -i "${INV:-$work/inv.yml}" "playbooks/$pb" -e vmware_validate_certs=false -e '{"vmware_cert_request_san": ["host"]}' \
         -e '{"awx_job_id": 4711, "awx_user_name": "operator1"}' "${args[@]}") > "$work/out.txt" 2>&1
     local rc=$?
     if { [ "$want" = ok ] && [ $rc -ne 0 ]; } || { [ "$want" = fail ] && [ $rc -eq 0 ]; }; then
@@ -2768,6 +2768,20 @@ for h in sorted(hosts, key=lambda x: x.name):
     if not running:
         picked = h.name
         break
+if not picked:
+    # no empty host left by the earlier steps: empty one (the simulator's VMs) instead of skipping the section
+    for h in sorted(hosts, key=lambda x: x.name):
+        if h.name in ("DC0_C0_H1", "DC0_H0") or str(h.runtime.connectionState) != "connected":
+            continue
+        for v in [v for v in (h.vm or []) if str(v.runtime.powerState) == "poweredOn"]:
+            t = v.PowerOffVM_Task()
+            for _ in range(100):
+                if t.info.state in ("success", "error"):
+                    break
+                time.sleep(0.05)
+        if not [v for v in (h.vm or []) if str(v.runtime.powerState) == "poweredOn"]:
+            picked = h.name
+            break
 print(picked)
 Disconnect(si)
 EOPY

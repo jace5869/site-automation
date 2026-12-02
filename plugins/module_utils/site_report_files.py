@@ -38,6 +38,8 @@ LINK_RE = re.compile(r'<a class="dl" href="site-report-file:([^"]*)" download>.*
 # 1.112.0: a head's file (the outage review's "Download AAR (Word)", report_head_file.html.j2): its label and the line beside it
 # kept - made into the run's link with the file's size, or a dashed "not here" with why
 HEAD_RE = re.compile(r'<a class="hf-a" href="site-report-file:([^"]*)" download>(.*?)</a><span class="hf-m">(.*?)</span>', re.S)
+# 1.149.4: per-host inline download link (e.g. "Download this host's CSV" inside a server row expander)
+PKG_LINK_RE = re.compile(r'<a class="pkg-dl" href="site-report-file:([^"]*)" download>(.*?)</a>', re.S)
 MB = 1024 * 1024
 
 
@@ -85,42 +87,44 @@ def prepare(items, max_mb, types=TYPES, packed_only=False):
     for it in items or []:
         if not isinstance(it, dict):
             continue
+        inline_only = bool(it.get('inline_only'))
+        extra_flag = {'inline_only': True} if inline_only else {}
         name = safe_file_name(it.get('filename') or it.get('path') or '')
         ext = os.path.splitext(name)[1].lower()
         shown = name or str(it.get('filename') or '?')[:80]
         if not name or ext not in allowed:
-            refused.append({'name': shown, 'why': 'its type (%s) is not one the website hosts (report_web_files_types)'
-                            % (ext or 'none')})
+            refused.append(dict({'name': shown, 'why': 'its type (%s) is not one the website hosts (report_web_files_types)'
+                                 % (ext or 'none')}, **extra_flag))
             continue
         root, own, n = name[:-len(ext)], name[-len(ext):], 2
         while name.lower() in seen:                      # two files of one name: the second -2 (any case: a Windows folder)
             tail = '-%d%s' % (n, own)                    # within the 100 characters, the suffix and the type kept
             name, n = root[:100 - len(tail)].rstrip('.-_') + tail, n + 1
         if packed_only and 'b64' not in it:
-            refused.append({'name': name, 'why': 'a kept report brings its files\' content, never a path - not hosted'})
+            refused.append(dict({'name': name, 'why': 'a kept report brings its files\' content, never a path - not hosted'}, **extra_flag))
             continue
         if 'b64' in it:
             try:
                 data = base64.b64decode(str(it['b64']), validate=True)
             except (ValueError, TypeError):
-                refused.append({'name': name, 'why': 'it could not be read back'})
+                refused.append(dict({'name': name, 'why': 'it could not be read back'}, **extra_flag))
                 continue
             size, src = len(data), {'data': data}
         else:
             path = str(it.get('path') or '')
             if not path or not os.path.isfile(path):
-                refused.append({'name': name, 'why': 'the job did not make it'})
+                refused.append(dict({'name': name, 'why': 'the job did not make it'}, **extra_flag))
                 continue
             size, src = os.path.getsize(path), {'path': path}
         if size > cap:
-            refused.append({'name': name, 'why': '%s, over report_web_files_max_mb (%d MB)' % (human(size), max_mb)})
+            refused.append(dict({'name': name, 'why': '%s, over report_web_files_max_mb (%d MB)' % (human(size), max_mb)}, **extra_flag))
             continue
         if total + size > cap:
-            refused.append({'name': name, 'why': 'the run\'s files together are over report_web_files_max_mb (%d MB)' % max_mb})
+            refused.append(dict({'name': name, 'why': 'the run\'s files together are over report_web_files_max_mb (%d MB)' % max_mb}, **extra_flag))
             continue
         seen.add(name.lower())
         total += size
-        ok.append(dict(src, name=name, size=size, ctype=CTYPES.get(ext, 'application/octet-stream'), desc=describe(it.get('desc'), ext)))
+        ok.append(dict(src, name=name, size=size, ctype=CTYPES.get(ext, 'application/octet-stream'), desc=describe(it.get('desc'), ext), **extra_flag))
     return ok, refused
 
 
@@ -161,7 +165,9 @@ def gone_html(folder, name, why):
 
 def block_html(files, refused, page, folder, web_look=True):
     """The page's Files line: each file a plain link that saves it (download, no script) with its size; the ones not
-    hosted with why. '' when the run hands over none."""
+    hosted with why. '' when the run hands over none. inline_only files are hosted beside the page and linked inline."""
+    files = [f for f in (files or []) if not f.get('inline_only')]
+    refused = [r for r in (refused or []) if not r.get('inline_only')]
     if not files and not refused:
         return ''
     e = htmllib.escape
@@ -221,7 +227,20 @@ def put_files(html, files, refused, page, folder, web_look=True):
                 off, e(name), e(why[name].rstrip('.')), note)
         return ('<span class="hf-a off">%s</span><span class="hf-m"><span class="hf-why">Not on the website (report_web_files is off): '
                 'attached to the email.</span>%s</span>' % (off, note))
-    return LINK_RE.sub(link, HEAD_RE.sub(head, html))
+    def pkg_link(m):
+        name, inner = safe_file_name(unquote(m.group(1))), m.group(2)
+        if name in have:
+            return _item(mark_id(folder, name), '<a class="pkg-dl" href="%s" download="%s">%s</a>' % (
+                _href(page, folder + '/' + name), e(name), inner))
+        if name in why:
+            return '<span class="pkg-dl off" title="%s">%s (not hosted)</span>' % (
+                e('%s is not on the website: %s' % (name, why[name])), inner)
+        return ''
+    def pkg_note(m):
+        state = "full list in the CSV" if safe_file_name(unquote(m.group(1))) in have else "this host's CSV is missing"
+        return m.group(2) + state
+    html = re.sub(r'<span data-pkg-csv="([^"]*)">(First \d+ shown - )full list in the CSV</span>', pkg_note, html)
+    return PKG_LINK_RE.sub(pkg_link, LINK_RE.sub(link, HEAD_RE.sub(head, html)))
 
 
 def strike(html, folder, names, why):

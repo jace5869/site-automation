@@ -69,6 +69,10 @@
 ## The workbook's Packages sheet at most this many rows (0 = all); the CSV has them all
 # sw_inventory_xlsx_max_rows: 20000
 
+## Installed packages embedded per host in the report website's server view (0 = all); above this
+## the first N are shown and the full list stays in the host's downloadable CSV
+# sw_inventory_web_max_packages: 5000
+
 ## The report's top changed packages
 # sw_inventory_report_top: 15
 

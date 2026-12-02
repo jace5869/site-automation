@@ -65,6 +65,7 @@
     max_pages: "{{ report_web_copy_max_pages | int }}"
     ca_path: "{{ report_history_aap_ca_path }}"
   register: _copy
+  no_log: true                           # the packed reports can carry package lists
   check_mode: false                      # read only
 
 - name: Copy | AAP could not be read
@@ -145,6 +146,7 @@
   loop_control:
     loop_var: _copy_item
     label: job {{ _copy_item.job }}
+  no_log: true                           # _copy_item includes the packed report
   when: not ansible_check_mode
 
 - name: Copy | written

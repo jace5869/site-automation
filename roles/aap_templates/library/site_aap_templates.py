@@ -2,8 +2,8 @@
 # -*- coding: utf-8 -*-
 """AAP - set up job templates (playbooks/aap_templates_setup.yml): the job templates of aap/job_templates.yml (the catalog,
 one per template of docs/JOB_TEMPLATES.md), made in AAP through its own API, or checked against it. A missing one is made;
-one that differs is listed field by field and brought right only with overwrite. Never deletes; never touches a
-template's schedules, survey or Variables after it is made, nor a credential of a type the catalog does not name. A
+one that differs is listed field by field and brought right only with overwrite. Adds catalog survey questions and
+refreshes certificate team choices from inventory. Never deletes a template or touches its schedules. A
 template running the same playbook under another name is listed, not made twice. Everything is read and checked first;
 in check mode nothing is written. Only a credential's id, name and type are read out. 1.79.19: match brings named
 fields right without overwrite (credentials only added); renamed reads a Check run's renames (site_aap_rename) as done;
@@ -16,6 +16,7 @@ module: site_aap_templates
 short_description: Make or check the site-automation job templates in AAP from the catalog (never deletes)
 options:
   catalog: {description: "aap/job_templates.yml's job_templates.", type: list, elements: dict, required: true}
+  cert_request_teams: {description: ServiceNow assignment groups offered on the certificate request surveys., type: list, elements: str, default: []}
   organization: {description: The organization (its name)., type: str, required: true}
   project: {description: The site-automation project (its name)., type: str, required: true}
   inventory: {description: "The inventory a template is made with (its name).", type: str, default: ''}
@@ -841,14 +842,16 @@ class Templates(object):
 
     def surveys(self, steps):
         """1.107.0: the survey questions the catalog's workflows give their steps (Health check's health_checks ...): the
-        missing ones added - never one changed or taken off - and the survey turned on. Check says which it would add."""
+        missing ones added and the survey turned on. Refresh the certificate team choices from this inventory."""
         made = set(st[1]["name"] for st in steps if st[0] == "create")
         self.survey_adds = {}
+        team_choices = list(dict.fromkeys(team.strip() for team in self.p.get("cert_request_teams", []) if team.strip()))
         for e in self.p["catalog"]:
             if not e.get("survey") or not self.wanted(e):
                 continue
             name = e["name"]
-            qs = [survey_question(q) for q in e["survey"]]
+            qs = [survey_question(dict(q, choices=team_choices) if q["variable"] == "cert_request_team" else q)
+                  for q in e["survey"] if q["variable"] != "cert_request_team" or team_choices]
             tid = self.tid.get(name)
             if tid is None:
                 if self.check and name in made:          # made in this run: it gets them all
@@ -875,15 +878,33 @@ class Templates(object):
                 if code != 200:
                     raise RuntimeError("the survey of %r could not be read (HTTP %d): %s" % (name, code, _why(code, have)))
                 have = dict(have or {})
-                got = [str(q.get("variable")) for q in have.get("spec") or []]
+                spec = list(have.get("spec") or [])
+                got = [str(q.get("variable")) for q in spec]
                 add = [q for q in qs if q["variable"] not in got]
+                refresh = False
+                remove_team = False
+                if "cert_request_team" in got and any(q["variable"] == "cert_request_team" for q in e["survey"]):
+                    idx = got.index("cert_request_team")
+                    team = spec[idx]
+                    old = team.get("choices") or []
+                    default = team.get("default") or ""
+                    selected = default.splitlines() if isinstance(default, str) else default
+                    keep = [choice for choice in selected if choice in team_choices]
+                    if not team_choices:
+                        spec = [q for q in spec if q.get("variable") != "cert_request_team"]
+                        got = [q for q in got if q != "cert_request_team"]
+                        remove_team = True
+                    elif (old.splitlines() if isinstance(old, str) else old) != team_choices or team.get("type") != "multiselect" or keep != selected:
+                        spec[idx] = dict(team, type="multiselect", choices="\n".join(team_choices) if isinstance(old, str) else team_choices,
+                                         default="\n".join(keep))
+                        refresh = True
                 code, row = self.api.call("GET", path)
                 enabled = bool((row or {}).get("survey_enabled")) if code == 200 else False
                 # 1.107.0 (review): a survey there that its owner switched off stays off without overwrite (said); a new one
                 # (none there before) is turned on with the questions it gets
                 turn_on = not enabled and (not have.get("spec") or self.p["overwrite"])
                 left_off = not enabled and not turn_on
-                if not add and (enabled or left_off):
+                if not add and not refresh and not remove_team and (enabled or left_off):
                     if left_off:
                         self.row_of(name)["survey"] = ("its survey is off: left off - the workflows that give its steps answers are "
                                                        "skipped until it is on (aap_templates_overwrite: true turns it on)")
@@ -892,14 +913,18 @@ class Templates(object):
                 words = ", ".join(q["variable"] for q in add)
                 tail = ("; would turn its survey on" if self.check else "; its survey turned on") if turn_on else (
                     "; its survey is off: left off (aap_templates_overwrite: true turns it on)" if left_off else "")
+                if refresh:
+                    tail += "; would refresh cert_request_team choices" if self.check else "; refreshed cert_request_team choices"
+                if remove_team:
+                    tail += "; would remove cert_request_team" if self.check else "; removed cert_request_team"
                 if self.check:                  # its questions as they will be: there (on) and added
                     if not left_off:
                         self.survey_adds[name] = got + [q["variable"] for q in add]
                     r["survey"] = ("would add survey question(s): %s" % words if add else "") + tail
                     continue
-                if add:
+                if add or refresh or remove_team:
                     self.write("POST", path + "survey_spec/", {"name": have.get("name") or "", "description": have.get("description") or "",
-                                                               "spec": list(have.get("spec") or []) + add})
+                                                               "spec": spec + add})
                 if turn_on:
                     self.write("PATCH", path, {"survey_enabled": True})
                 self.wrote = True
@@ -1011,6 +1036,7 @@ class Templates(object):
 def main():
     module = AnsibleModule(
         argument_spec=dict(catalog=dict(type="list", elements="dict", required=True), organization=dict(type="str", required=True),
+                           cert_request_teams=dict(type="list", elements="str", default=[]),
                            project=dict(type="str", required=True), inventory=dict(type="str", default=""), inventory_organization=dict(type="str", default=""),
                            inventory_windows=dict(type="str", default=""), inventory_windows_organization=dict(type="str", default=""),
                            portal_user=dict(type="str", default=""),

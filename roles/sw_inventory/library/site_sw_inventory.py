@@ -63,6 +63,8 @@ options:
     default: ''
   keep_days: {description: "The dated files kept, here and on the share (0 = all).", type: int, default: 90}
   xlsx_max_rows: {description: The workbook's Packages sheet at most (0 = all)., type: int, default: 20000}
+  web_max_packages: {description: "1.149.4: Installed packages embedded per host in the report website's server view (0 = all).", type: int, default: 5000}
+  web_server_view: {description: "Build the report website's server view and per-host CSVs.", type: bool, default: true}
   email_max_mb: {description: Each email attachment at most (MB)., type: float, default: 10}
   top: {description: The report's top changed packages., type: int, default: 15}
 author: site automation
@@ -72,6 +74,7 @@ RETURN = r'''
 # 1.135.1: the first call (no_log) returns only changed; everything below comes from the second call (result_from)
 report: {description: "The report (roles/site_email's _report).", type: dict}
 sheets_file: {description: "The workbook's sheets as JSON (roles/site_email's _report_xlsx); '' when it could not be made.", type: str}
+server_view_file: {description: "The server view's input as JSON, when requested and written.", type: str}
 attachments: {description: "[{path, filename, desc}] for the email (each within email_max_mb).", type: list}
 web_files: {description: "[{path, filename, desc}] for the report website (the CSV and the JSON, whatever their size).", type: list}
 outputs: {description: "[{name, state: ok|failed|skipped, where, error, fix, code}] - one share each with more than one
@@ -871,11 +874,50 @@ def finish(p, check, res, said, dest_said, now, outputs, ok, bad, want, file_out
             for k in ("where", "error", "fix", "why", "dest"):
                 x[k] = scrub(x.get(k, ""), secrets)
     res["not_read"], res["first_seen"] = bad, first
-    # 1.139.0: track hosts left out on purpose (skipped) and compact per-host details for sw_inventory_server_view
+    # 1.139.0 / 1.149.4: track hosts left out on purpose (skipped) and per-host details + capped package TSV for sw_inventory_server_view
     skipped_hosts = [str(h.get("host") or "") for h in (p.get("hosts") or []) if str(h.get("host") or "") and h.get("skipped")]
-    hosts_detail = [{"host": h["host"], "os": h.get("os", ""), "kernel": h.get("kernel", ""),
-                     "read_at": h.get("read_at", ""), "packages": len(h["packages"]),
-                     "repo_note": h.get("repo_note", "")} for h in ok]
+    web_server_view = p.get("web_server_view", True)
+    web_max = int(p.get("web_max_packages", sw.WEB_MAX_PACKAGES))
+    csv_names = sw.host_csv_names(ok, p["read_at"]) if web_server_view else {}
+    work = p["work_dir"]
+    host_web_files = []
+    hosts_detail = []
+    for h in ok if web_server_view else []:
+        hname = h["host"]
+        hchg = chg.get(hname) or []
+        pinfo = sw.host_pkg_rows(h["packages"], hchg, web_max)
+        csv_file = ""
+        if pinfo["total_rows"]:
+            fname = csv_names.get(hname, "")
+            if fname:
+                try:
+                    rel_csv = "host-csv/" + fname
+                    LocalFolder(work).write(rel_csv, sw.host_csv_text(h, hchg).encode("utf-8"))
+                    csv_file = fname
+                    host_web_files.append({
+                        "path": os.path.join(work, "host-csv", fname),
+                        "filename": fname,
+                        "desc": "CSV - installed packages on %s" % hname,
+                        "inline_only": True,
+                    })
+                except Fail:
+                    csv_file = ""
+        hosts_detail.append({
+            "host": hname, "os": h.get("os", ""), "kernel": h.get("kernel", ""),
+            "read_at": h.get("read_at", ""), "packages": len(h["packages"]),
+            "repo_note": h.get("repo_note", ""),
+            "pkg_data": {
+                "tsv": "\n".join(sw.encode_host_pkg_lines(pinfo["rows"])),
+                "installed": pinfo["installed"],
+                "removed": pinfo["removed"],
+                "changed": pinfo["changed"],
+                "total_rows": pinfo["total_rows"],
+                "shown": pinfo["shown"],
+                "capped": pinfo["capped"],
+                "limit": pinfo["limit"],
+                "csv_file": csv_file,
+            },
+        })
     view = {"hosts": [{"host": h["host"], "packages": len(h["packages"])} for h in ok], "not_read": bad,
             "outputs": res["outputs"], "changes_by_host": chg, "first_seen": first, "read_at": p["read_at"],
             "repo_notes": [h["host"] for h in ok if h["repo_note"]], "baseline": base_from, "state_damaged": damaged,
@@ -883,11 +925,16 @@ def finish(p, check, res, said, dest_said, now, outputs, ok, bad, want, file_out
             "shares": sorted([x for x in res["outputs"] if x.get("dest")], key=lambda x: [d["name"] for d in dests].index(x["name"]))
             if multi else []}
     res["report"] = sw.report_doc(view, {"top": p["top"]})
-    res["server_view_input"] = {"hosts": hosts_detail, "not_read": bad, "skipped": skipped_hosts,
-                                "changes_by_host": chg, "first_seen": first, "read_at": p["read_at"],
-                                "baseline": base_from, "state_damaged": damaged}
     notes = []
-    work = p["work_dir"]
+    if web_server_view:
+        server_view = {"hosts": hosts_detail, "not_read": bad, "skipped": skipped_hosts,
+                       "changes_by_host": chg, "first_seen": first, "read_at": p["read_at"],
+                       "baseline": base_from, "state_damaged": damaged, "web_max_packages": web_max}
+        try:
+            LocalFolder(work).write("server-view.json", json.dumps(scrub(server_view, secrets) if secrets else server_view).encode("utf-8"))
+            res["server_view_file"] = os.path.join(work, "server-view.json")
+        except Fail:
+            notes.append("The server view could not be written. The website report goes without it.")
     try:                                        # the workbook's sheets: written whole, or none (never a half file)
         sheets = sw.xlsx_sheets({"pkg_rows": list(sw.csv_rows(ok)), "changes_by_host": chg}, p["xlsx_max_rows"])
         LocalFolder(work).write("sheets.json", json.dumps(sheets).encode("utf-8"))
@@ -920,6 +967,7 @@ def finish(p, check, res, said, dest_said, now, outputs, ok, bad, want, file_out
         mail.append({"path": os.path.join(work, files[kind][0]["rel"]), "filename": files[kind][0]["rel"], "desc": desc,
                      "elsewhere": where_k})
     res["web_files"] = [dict((k, m[k]) for k in ("path", "filename", "desc")) for m in mail]
+    res["web_host_files"] = host_web_files
     if files["shield"]:
         zp = os.path.join(work, "sw-inventory-shield-%s.zip" % stamp[:8])
         try:
@@ -943,8 +991,6 @@ def finish(p, check, res, said, dest_said, now, outputs, ok, bad, want, file_out
     if secrets:                                 # the words only: every state, status and path left as it is
         res["lines"] = scrub(res["lines"], secrets)
         res["report"] = scrub_report(res["report"], secrets)
-        if res.get("server_view_input"):
-            res["server_view_input"] = scrub(res["server_view_input"], secrets)
     res["hosts_read"], res["hosts_not_read"] = len(ok), len(bad)
     res["packages"] = sum(len(h["packages"]) for h in ok)
     res["hosts_changed"] = len([h for h in chg if chg[h]])
@@ -971,7 +1017,10 @@ def main():
                                                     refused=dict(type="bool", default=False),
                                                     unresolved=dict(type="list", elements="str", default=[]))),
                            shares_error=dict(type="str", default=""),
-                           xlsx_max_rows=dict(type="int", default=20000), email_max_mb=dict(type="float", default=10),
+                           xlsx_max_rows=dict(type="int", default=20000),
+                           web_max_packages=dict(type="int", default=sw.WEB_MAX_PACKAGES),
+                           web_server_view=dict(type="bool", default=True),
+                           email_max_mb=dict(type="float", default=10),
                            top=dict(type="int", default=15)),
         supports_check_mode=True)
     if module.params["result_from"]:            # the second call: the first one's result, as this task's own

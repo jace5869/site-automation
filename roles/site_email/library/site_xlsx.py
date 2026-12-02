@@ -312,7 +312,7 @@ def main():
                                               path=dict(type="str", default=""),
                                               banner=dict(type="dict", default={})),
                            supports_check_mode=True)
-    p = module.params
+    p = dict(module.params)        # file contents must stay out of the logged module invocation
     if p["sheets_file"]:            # 1.132.0: the sheets from a file - large rows never in the task's arguments (job events)
         try:
             with open(p["sheets_file"]) as f:

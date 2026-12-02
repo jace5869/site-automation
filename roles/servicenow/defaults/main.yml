@@ -268,3 +268,10 @@ cert_install_ritm: ""
 # checked by its signature, none expired; a chain on the request comes first. Linux, Windows and VMware installs.
 # Empty = the chain only from the request. Keeping it current: the job "PKI - DoD bundle check" (docs/CERT_INSTALL.md).
 cert_install_ca_bundle: ""
+
+# Certificate request jobs (VMware, Linux and Windows). Inventory supplies the real group names.
+cert_request_teams: []
+# Map each ServiceNow assignment group to its host globs for multi-team orders.
+cert_request_team_hosts: {}
+# Include the PEM in a work note on new requested items carrying one CSR.
+cert_request_csr_in_work_note: true

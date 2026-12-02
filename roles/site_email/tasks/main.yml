@@ -137,6 +137,7 @@
     # set below when the website copy still failed (report_web_required: false); '' again for each report of a play
     _web_failed: ""
     _email_notice: ""
+  no_log: "{{ _report_web_no_log | default(false) | bool }}"
 
 - name: Email | the mail settings are complete
   ansible.builtin.assert:
@@ -411,13 +412,17 @@
         required: "{{ report_web_required | default(false) | bool }}"
         windows_host: "{{ report_web_host | default('') | trim if _web_win | bool or _web_copy | bool else '' }}"
         index_text: "{{ _web_win_read.index | default('', true) if _web_win | bool and not _email_dry else '' }}"
-        # 1.79.8: the files the report hands over (_report_files; else its attachments and the workbook), hosted beside the page
+        # 1.79.8 / 1.149.4: the files the report hands over (_report_files; else its attachments and the workbook), hosted beside the page;
+        # inline_only files (per-host CSVs) come after the workbook so they never crowd out the main run files under report_web_files_max_mb
         downloads: >-
           {{ (_report_files if _report_files is defined else
-              _report_attachments | default([]) + ([{'path': _email_xlsx.path, 'filename': _email_xlsx_name,
-                                                      'desc': _report_xlsx_desc | default('', true) if _report_xlsx | default([]) | length > 0
-                                                              or _report_xlsx_file | default('') | length > 0 else ''}]
-                                                    if _email_xlsx is succeeded and _email_xlsx.path | default('') else []))
+              (_report_attachments | default([]) | rejectattr('inline_only', 'defined') | list)
+              + (_report_attachments | default([]) | selectattr('inline_only', 'defined') | rejectattr('inline_only') | list)
+              + ([{'path': _email_xlsx.path, 'filename': _email_xlsx_name,
+                   'desc': _report_xlsx_desc | default('', true) if _report_xlsx | default([]) | length > 0
+                           or _report_xlsx_file | default('') | length > 0 else ''}]
+                 if _email_xlsx is succeeded and _email_xlsx.path | default('') else [])
+              + (_report_attachments | default([]) | selectattr('inline_only', 'defined') | selectattr('inline_only') | list))
              if report_web_files | default(true) | bool else [] }}
         files_max_mb: "{{ report_web_files_max_mb | default(20) | int }}"
         # 1.122.2: and the types a report hands over itself (_report_web_files_more: the Windows local groups job's .json, .yml, .ps1)
@@ -439,6 +444,7 @@
         _page_logo_size: "{{ _web_logo_size | default([0, 0]) }}"
         _page_runs: "{{ _web_runs | default([]) }}"
       register: _web_out
+      no_log: "{{ _report_web_no_log | default(false) | bool }}"
       when: _web_on | bool
 
     # report_web_required false: still not published after the retries - said here and at the top of the email; the job goes on
@@ -494,6 +500,7 @@
       ansible.builtin.set_stats:
         data:
           site_report_page: ["{{ _web_out.packed }}"]
+      no_log: "{{ _report_web_no_log | default(false) | bool }}"
       when: _web_copy | bool and not _email_dry and _web_out.packed | default('') | length > 0
 
     - name: Email | the report's address

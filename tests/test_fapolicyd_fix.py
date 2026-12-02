@@ -226,7 +226,7 @@ class ReportTest(unittest.TestCase):
         s = {x["title"]: x for x in r["sections"]}
         self.assertEqual(r["status"], "critical")
         self.assertIn("not fixed on 1 host(s)", r["title"])
-        self.assertEqual(s["fa03: fapolicyd's journal"]["lines"], ["db_max_size needs to be increased"])
+        self.assertEqual(s["fa03: fapolicyd's journal"]["rows"][0][0], "db_max_size needs to be increased x1")
 
 
 if __name__ == "__main__":
