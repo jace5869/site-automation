@@ -544,8 +544,21 @@ portal_public_url: https://stigman.example.mil/portal/
 ## column and filter)
 # portal_ops_board_owner_property: Owner
 
-## 1.144.0: enable the Operations dropdown tab (NetApp, ESXi / VMware, Active Directory)
+## 1.144.0: enable the Operations dropdown tab (ANCC Operations VI/NetApp, NetApp, ESXi / VMware,
+## Active Directory)
 # portal_operations: true
+
+## 1.151.0: AAP job template launched from ANCC Operations for SolarWinds unmanage / re-manage
+## (extra_vars: hosts, action, duration, reason, dry_run)
+# portal_ops_unmanage_template: "SolarWinds - unmanage / re-manage hosts"
+
+## 1.151.0: AAP job template launched from ANCC Operations for ESXi enter / exit maintenance mode
+## (extra_vars: hosts, action, duration, reason, dry_run)
+# portal_ops_maint_template: "VMware - host maintenance mode"
+
+## 1.151.0: hours after which an unmanaged host is flagged as a P2 governance warning on ANCC
+## Operations (1 to 720)
+# portal_ops_unmanage_flag_hours: 8
 
 ## shown beside the title; one portal serves one enclave
 # portal_wall_enclave: "{{ site_enclave | default('', true) }}"

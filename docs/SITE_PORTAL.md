@@ -2541,6 +2541,23 @@ The **Ops board** view (`?view=opsboard`, default ANCC view replacing Lights in 
   - `portal_wall_network_never`: `[]` — list of node name globs never classified as network equipment.
   - `portal_wall_network_class`: `{}` — mapping of node name glob to device class (`Switch`, `Router`, `Firewall`, `Load balancer`, `Wireless`, `Power (UPS/PDU)`, `Out-of-band / console`, `Network appliance`, `Other network`).
 
+### ANCC Operations — VI & NetApp (1.151.0)
+
+The redesigned **ANCC Operations** page (`/portal/ops`, alias `/portal/ancc-ops`, listed under both **ANCC → VI & NetApp Ops** and **Operations → ANCC Operations (VI & NetApp)**) unifies live vCenter/ESXi, NetApp ONTAP, and SolarWinds feeds into one operator and TV-wall dashboard with two browser-remembered layouts sharing the same live `/portal/api/ops` feed:
+
+- **Selectable layouts (`Split` / `Grid`, remembered in `localStorage` `sa.ancc.ops.layout` or `?layout=split|grid`):**
+  - **Split:** 6 Metro live tiles across the top (flipping on a staggered timer with progress bar and per-tile **Pin**), a stage rotation bar (`VI Hosts`, `NetApp & Lineage`, `Datastore "What Breaks"`, with countdown, **Pause**, **Pin Stage**, and hover-pause), a persistent left **Priority Alerts** rail (`P1` loud pulsing red → `P2` amber → `P3` muted collapsed), and a sticky bottom host action bar.
+  - **Grid:** Progressive top priority alert strip (`P1` → `P2` → `P3`), 4 wide Metro live tiles with per-tile **Pin** and manual next-face control, and a side-by-side **VI Fleet** + **NetApp → Datastore → What Breaks** inspector with an inline host action bar.
+- **Per-host gauges & sparklines (no cluster resource bars):** Each ESXi host under `vCenter → Cluster → Host` renders radial CPU, memory, and latency arc gauges with warn/crit limit marks and 24-hour CPU/memory sparklines from the wall collector history, alongside vCenter certificate days-left and service health badges, snapshot age/size warnings, SolarWinds unmanaged duration (`> portal_ops_unmanage_flag_hours` P2 flag), and grey planned maintenance badges (hosts in maintenance mode never raise P1/P2 alarms).
+- **Strict priority alerts & AD tag:** Alerts are grouped strictly as `P1` (down hosts, locked-up VM signs such as CPU stuck 100% / heartbeat lost / Tools stopped, critical host/vCenter alarms, critical datastore/aggregate/SnapMirror states — a newly arriving P1 jumps rotation to the alert view), `P2` (high host load, yellow alarms, vCenter cert/service warnings, stale snapshots, unmanaged > X h), and `P3` (muted collapsed watches and planned maintenance). Active Directory appears only as a compact **`AD IMPACT`** tag on alerts/hosts affecting a domain controller VM.
+- **Host selection & AAP job actions (Run role only):** Only users who pass existing portal run-role checks (`portal_runners` / `portal_run_groups` / template grants) see host checkboxes, click-to-select-all vCenter/cluster headers, and the action bar. Actions (`Unmanage` `1h`/`4h`/`8h`/`until` + reason, `Re-manage`, `Enter Maintenance` / `Exit Maintenance` with a confirmation dialog listing VMs to live-vMotion that explicitly never powers off VMs) call `POST /portal/api/ops/action` and launch the configured AAP job templates by name with `extra_vars: {hosts, action, duration, reason, dry_run: false}`, showing the live AAP job link and status:
+  - `portal_ops_unmanage_template`: default `"SolarWinds - unmanage / re-manage hosts"`.
+  - `portal_ops_maint_template`: default `"VMware - host maintenance mode"`.
+  - `portal_ops_unmanage_flag_hours`: default `8` (hours before an unmanaged host raises a P2 governance warning; `1`–`720`).
+- **Datastore / NetApp "What Breaks" & Share to Teams:** Clicking any datastore or NetApp volume traces `ONTAP cluster:volume → Datastore → VMs` (service, `P1`–`P3`, power state, host) and opens the existing **Share to Teams** (`SAWallShare`) picture + text incident card with affected VMs and Berlin-time downtime.
+- **Per-tile & per-alert feedback:** Every Metro tile and alert card offers **`Useful`**, **`Wrong`**, and **`Noisy`** buttons with an optional comment stored server-side in `PORTAL_DATA/ops-feedback.jsonl` (`0600`), visible only to portal admins at `/portal/ops/feedback` (HTML with rating/type filters, `/portal/ops/feedback.csv`, and `/portal/api/ops/feedback`).
+- **TV wall mode (`?tv=1` or TV Mode button):** Scales typography and host grid columns across `1920×1080`, `2560×1440`, and `3840×2160` (`clamp`/`vw` sizing, 3→4→5 host columns as width grows) while remaining side-scroll-free at `1280` and `800` px.
+
 ### Coded ANCC & Operations errors
 
 ### SA-ANCC-01
@@ -2566,6 +2583,10 @@ The **Ops board** view (`?view=opsboard`, default ANCC view replacing Lights in 
 ### SA-OPS-02
 **Cause:** No `NetApp ONTAP` credential or `portal_wall_ontap_clusters` is configured, or the live ONTAP poll failed.  
 **Fix:** Configure `portal_wall_ontap_clusters`, attach the **NetApp ONTAP** credential to **Site portal - deploy**, and check ONTAP API reachability.
+
+### SA-OPS-03
+**Cause:** The ANCC Operations model module (`ops_model.py`) is missing from the portal container files.  
+**Fix:** Re-run **Site portal - deploy** so `ops_model.py`, `static/ancc-ops.js`, and `static/ancc-ops.css` are copied into `portal_config_dir/app`.
 
 ## Taking it out
 

@@ -101,6 +101,10 @@ try:
 except ImportError:
     ops_match = None
 try:
+    import ops_model  # noqa: E402  1.151.0: ANCC Operations (VI & NetApp) model & per-tile/alert feedback store
+except ImportError:
+    ops_model = None
+try:
     import site_ad_groups  # noqa: E402  1.120.0: approvers and requesters from AD groups (the AD report's LDAP connection)
 except ImportError:                     # an older deploy's files: the named lists only
     site_ad_groups = None
@@ -771,6 +775,14 @@ class Config(object):
             _cs = 20
         self.wall_cockpit_seconds = max(5, min(300, _cs))
         self.operations = flag(g("PORTAL_OPERATIONS", "1"))
+        # 1.151.0: ANCC Operations (VI & NetApp) AAP action templates & unmanaged governance flag hours
+        self.ops_unmanage_template = str(g("PORTAL_OPS_UNMANAGE_TEMPLATE", "SolarWinds - unmanage / re-manage hosts")).strip() or "SolarWinds - unmanage / re-manage hosts"
+        self.ops_maint_template = str(g("PORTAL_OPS_MAINT_TEMPLATE", "VMware - host maintenance mode")).strip() or "VMware - host maintenance mode"
+        try:
+            _ufh = int(str(g("PORTAL_OPS_UNMANAGE_FLAG_HOURS", "8")).strip() or "8")
+        except (TypeError, ValueError):
+            _ufh = 8
+        self.ops_unmanage_flag_hours = max(1, min(720, _ufh))
         # 1.136.1: portal_actions_ops_center - line (default one-line strip) | off | full (full Ops center section)
         raw_ops = e.get("PORTAL_ACTIONS_OPS_CENTER")
         ops_mode = "off" if raw_ops is False else str(g("PORTAL_ACTIONS_OPS_CENTER", "line")).strip().lower()
@@ -4621,6 +4633,121 @@ class Portal(object):
         # The controller may have changed since the lookup. Keep tracking any job it actually started.
         return None, jid, ("%s ignored the placement variables." % setting if data.get("ignored_fields") else "")
 
+    def can_run_ops(self, cn, template_name=""):
+        """1.151.0: True when cn holds the portal Run role (portal_runners / portal_run_groups / template grant)."""
+        if not cn:
+            return False
+        with access_pinned(self.cfg):
+            saved = access_saved(self.cfg)
+            if saved is None:
+                return False
+            if template_name:
+                helpers = [a for a in self.actions.values() if a.get("aap") == {"type": "job", "name": template_name}]
+                helper = (next((a for a in helpers if isinstance(a.get("who"), list)), None)
+                          or next(iter(helpers), None)
+                          or {"title": template_name, "aap": {"type": "job", "name": template_name}})
+                return bool(template_allowed(self.cfg, cn, helper, "run"))
+            return bool(template_allowed(self.cfg, cn, {"title": "ANCC Operations", "aap": {"type": "job", "name": ""}}, "run"))
+
+    def launch_ops_action(self, cn, ip, body):
+        """1.151.0: Launch configured AAP job template for ANCC Operations host actions (unmanage/remanage/maint)."""
+        if ops_model is None:
+            return 503, {"error": "SA-OPS-03: Operations model unavailable. Cause: ops_model.py missing. See docs/SITE_PORTAL.md#sa-ops-03"}
+        cleaned, err = ops_model.validate_action_request(body, max_hosts=getattr(self.cfg, "action_max_hosts", 50))
+        if err:
+            self.log.add({"event": "ops_action_refused", "user": cn, "ip": ip, "why": err})
+            return 400, {"error": err}
+        action = cleaned["action"]
+        if action in ("unmanage", "remanage"):
+            setting_name = "portal_ops_unmanage_template"
+            name = self.cfg.ops_unmanage_template
+        else:
+            setting_name = "portal_ops_maint_template"
+            name = self.cfg.ops_maint_template
+        if not self.can_run_ops(cn, name):
+            self.log.add({"event": "ops_action_refused", "user": cn, "ip": ip, "action": action, "template": name, "why": "cannot run"})
+            return 403, {"error": run_refusal(self.cfg, cn)}
+        with self.lock:
+            t_now = time.time()
+            mine = [x for x in self.recent.get(cn, []) if t_now - x < 3600]
+            if len(mine) >= self.cfg.per_hour:
+                self.recent[cn] = mine
+                self.log.add({"event": "ops_action_refused", "user": cn, "ip": ip, "action": action, "why": "too many in an hour"})
+                return 429, {"error": "You started %d actions in the last hour (portal_launches_per_hour): wait a little." % len(mine)}
+            self.recent[cn] = mine + [t_now]
+        setting = "%s (%s)" % (setting_name, name)
+        code, data = self.aap.call("GET", "job_templates/?name=" + urllib.parse.quote(name, safe=""))
+        if code != 200:
+            self.give_back(cn, t_now)
+            msg = "%s: %s" % (setting, site_aap.error_text(data))
+            self.log.add({"event": "ops_action_failed", "user": cn, "ip": ip, "action": action, "template": name, "why": msg})
+            return 502, {"error": msg}
+        matches = [t for t in data.get("results", []) if t.get("name") == name]
+        if len(matches) != 1:
+            self.give_back(cn, t_now)
+            msg = "%s: AAP must have one visible job template with this name." % setting
+            self.log.add({"event": "ops_action_failed", "user": cn, "ip": ip, "action": action, "template": name, "why": msg})
+            return 502, {"error": msg}
+        template = matches[0]
+        key = "jt_%d" % template["id"]
+        path = "job_templates/%d/" % template["id"]
+        extra = {
+            "hosts": cleaned["hosts"],
+            "action": cleaned["action"],
+            "duration": cleaned["duration"],
+            "reason": cleaned["reason"],
+            "dry_run": False,
+        }
+        if template.get("ask_variables_on_launch") is False:
+            questions = set()
+            if template.get("survey_enabled"):
+                sc, survey = self.aap.call("GET", path + "survey_spec/")
+                if sc == 200:
+                    questions = {q.get("variable") for q in survey.get("spec", [])}
+            if not extra.keys() <= questions:
+                self.give_back(cn, t_now)
+                msg = "%s must accept extra_vars (hosts, action, duration, reason, dry_run) at launch." % setting
+                self.log.add({"event": "ops_action_failed", "user": cn, "ip": ip, "action": action, "template": name, "why": msg})
+                return 502, {"error": msg}
+        launch_body = {"extra_vars": extra}
+        helpers = [a for a in self.actions.values() if a.get("aap") == {"type": "job", "name": name}]
+        helper = (next((a for a in helpers if isinstance(a.get("who"), list)), None)
+                  or next(iter(helpers), None)
+                  or {"title": name, "aap": {"type": "job", "name": name}})
+        guard = self.launch_guard(cn, ip, helper, key, launch_body, body.get("confirmation") if isinstance(body.get("confirmation"), str) else None, live=True)
+        if guard:
+            self.give_back(cn, t_now)
+            return guard
+        code, ldata = self.aap.call("POST", path + "launch/", launch_body)
+        jid = ldata.get("job") or ldata.get("id") if isinstance(ldata, dict) else None
+        if code not in (200, 201, 202) or type(jid) is not int:
+            self.give_back(cn, t_now)
+            msg = "%s: check Execute for the portal account. %s" % (setting, site_aap.error_text(ldata))
+            self.log.add({"event": "ops_action_failed", "user": cn, "ip": ip, "action": action, "template": name, "why": msg})
+            return 502, {"error": msg}
+        status = str(ldata.get("status") or "pending")
+        warning = ("%s ignored extra_vars fields." % setting) if ldata.get("ignored_fields") else ""
+        aap_base = (self.cfg.aap_ui or self.cfg.aap_url or "").rstrip("/")
+        aap_job_url = ("%s/#/jobs/playbook/%d/output" % (aap_base, jid)) if aap_base else ""
+        self.log.add({
+            "event": "ops_action", "user": cn, "ip": ip, "action": action, "template": name,
+            "hosts": cleaned["hosts"], "duration": cleaned["duration"], "reason": cleaned["reason"],
+            "job_id": jid, "kind": "job", "title": name,
+        })
+        return 200, {
+            "ok": True,
+            "job": jid,
+            "status": status,
+            "template": name,
+            "action": action,
+            "hosts": cleaned["hosts"],
+            "duration": cleaned["duration"],
+            "reason": cleaned["reason"],
+            "job_url": "%sjobs/%d" % (self.cfg.path, jid),
+            "aap_url": aap_job_url,
+            "warning": warning,
+        }
+
     def _decision_approval(self, cn, ip, aid, decision):
         audit = {"event": "placement_refused" if decision == "placement" else "refused", "user": cn, "ip": ip, "approval": aid}
         if decision != "placement":
@@ -4901,6 +5028,8 @@ def _ancc_nav(cfg, page):
         items.append('<a href="%snetmap" role="menuitem" data-ancc-view="netmap"%s>Network map</a>'
                      % (cfg.path, ' aria-current="page"' if page == "netmap" else ""))
     if has_wall:
+        items.append('<a href="%sops" role="menuitem" data-ancc-view="ops"%s>VI &amp; NetApp Ops</a>'
+                     % (cfg.path, ' aria-current="page"' if page == "ops" else ""))
         for vid, lbl in (("vmware", "VMware / ESXi"), ("capacity", "Capacity")):
             items.append('<a href="%swall?view=%s" role="menuitem" data-ancc-view="%s">%s</a>' % (cfg.path, vid, vid, esc(lbl)))
     if has_wall:
@@ -4931,9 +5060,12 @@ def _ops_nav(cfg, page):
     show_esxi = bool(getattr(cfg, "wall", False) or getattr(cfg, "netapp", False) or page == "esxi")
     if not (show_netapp or show_ad or page == "esxi" or (show_esxi and getattr(cfg, "wall", False))):
         return ""
-    cur_any = page in ("netapp", "esxi", "ad")
+    cur_any = page in ("ops", "netapp", "esxi", "ad")
     items = []
     default_href = ""
+    if show_esxi or show_netapp:
+        items.append('<a href="%sops" role="menuitem" data-ops-view="ops"%s>ANCC Operations (VI &amp; NetApp)</a>'
+                     % (cfg.path, ' aria-current="page"' if page == "ops" else ""))
     if show_netapp:
         default_href = default_href or "netapp"
         items.append('<a href="%snetapp" role="menuitem" data-ops-view="netapp"%s>NetApp</a>'
@@ -4946,6 +5078,7 @@ def _ops_nav(cfg, page):
         default_href = default_href or "ad"
         items.append('<a href="%sad" role="menuitem" data-ops-view="ad"%s>Active Directory</a>'
                      % (cfg.path, ' aria-current="page"' if page == "ad" else ""))
+    default_href = default_href or "ops"
     if not items:
         return ""
     trig = '<a href="%s%s"%s>Operations</a>' % (cfg.path, default_href, ' data-parent-cur="1"' if cur_any else "")
@@ -7532,9 +7665,104 @@ def esxi_page(cfg, cn, statics, token=""):
                  % (cfg.path, v("ops-common.css"), cfg.path, v("esxi-page.css")))
 
 
+def ancc_ops_page(cfg, cn, statics, token=""):
+    """1.151.0: /portal/ops - Redesigned ANCC Operations page for VI (vCenter/ESXi) and NetApp.
+    Supports both user-approved layouts (Split & Grid), Metro live tiles, P1/P2/P3 alerts,
+    per-host gauges + 24h sparklines, host selection & AAP actions, Teams share, feedback, and TV mode."""
+    v = lambda n: statics.get(n, "")
+    body = (
+        '<div id="ancc-ops" class="ancc-ops-root" data-src="%sapi/ops" data-action-src="%sapi/ops/action" '
+        'data-feedback-src="%sapi/ops/feedback" data-feedback-list="%sops/feedback" data-jobs-base="%sjobs/" '
+        'data-jobs-api="%sapi/jobs/" data-base="%s" data-title="%s" data-enclave="%s"%s>'
+        '<p class="note" id="ops-wait">Reading live VI (vCenter/ESXi), NetApp, and SolarWinds feeds\u2026</p></div>'
+        '<noscript><p class="note warn">ANCC Operations draws with a script: turn scripts on for this site.</p></noscript>'
+        '<script src="%sstatic/wall-share.js?v=%s" defer></script>'
+        '<script src="%sstatic/ancc-ops.js?v=%s" defer></script>'
+        % (
+            cfg.path, cfg.path, cfg.path, cfg.path, cfg.path, cfg.path, cfg.path,
+            esc(getattr(cfg, "wall_title", "ANCC") or "ANCC"),
+            esc(getattr(cfg, "wall_enclave", "")),
+            ' data-test="1"' if getattr(cfg, "wall_test", False) else "",
+            cfg.path, v("wall-share.js"),
+            cfg.path, v("ancc-ops.js"),
+        )
+    )
+    return shell(
+        cfg, "ANCC Operations", body, cn, token=token, page="ops",
+        head='<link rel="stylesheet" href="%sstatic/ancc-ops.css?v=%s">' % (cfg.path, v("ancc-ops.css")),
+    )
+
+
+def ops_feedback_page(cfg, cn, ops_fb, rating="", item_type=""):
+    """1.151.0: /portal/ops/feedback - Admin-visible list of per-tile/alert feedback with rating & type filters and CSV."""
+    valid_r = ops_model.VALID_RATINGS if ops_model is not None else ("useful", "wrong", "noisy")
+    valid_t = ops_model.VALID_ITEM_TYPES if ops_model is not None else ("tile", "alert", "host", "datastore", "netapp", "page")
+    rating = rating if rating in valid_r else ""
+    item_type = item_type if item_type in valid_t else ""
+    rows = ops_fb.rows(rating=rating, item_type=item_type) if ops_fb else []
+    counts = ops_fb.counts() if ops_fb else {"useful": 0, "wrong": 0, "noisy": 0, "total": 0}
+    r_opts = "".join(
+        '<option value="%s"%s>%s</option>' % (k, " selected" if k == rating else "", esc(lbl))
+        for k, lbl in (("", "All ratings"), ("useful", "Useful"), ("wrong", "Wrong"), ("noisy", "Noisy"))
+    )
+    t_opts = "".join(
+        '<option value="%s"%s>%s</option>' % (k, " selected" if k == item_type else "", esc(lbl))
+        for k, lbl in (("", "All items"), ("tile", "Live tiles"), ("alert", "Alerts"), ("host", "Hosts"), ("datastore", "Datastores"), ("netapp", "NetApp"))
+    )
+    qs_parts = []
+    if rating:
+        qs_parts.append("rating=" + rating)
+    if item_type:
+        qs_parts.append("type=" + item_type)
+    qs = ("?" + "&".join(qs_parts)) if qs_parts else ""
+    trs = "".join(
+        '<tr><td class="mono">%s</td><td>%s</td><td>%s</td><td class="mono">%s</td>'
+        '<td><span class="chip %s">%s</span></td><td>%s</td><td class="fbt">%s</td></tr>'
+        % (
+            esc(in_zone(datetime.datetime.fromtimestamp(int(r.get("at") or 0), datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC"), cfg.tz)),
+            esc(r.get("user", "")),
+            esc(r.get("item_type", "")),
+            esc(r.get("item_title") or r.get("item_id", "")),
+            "s-ok" if r.get("rating") == "useful" else ("s-critical" if r.get("rating") == "wrong" else "s-warning"),
+            esc(str(r.get("rating", "")).capitalize()),
+            esc(r.get("layout", "")),
+            esc(r.get("comment", "") or "—"),
+        )
+        for r in rows
+    )
+    summary = (
+        '<div class="ops-fb-summary">'
+        '<span class="chip s-info">Total: %d</span> '
+        '<span class="chip s-ok">Useful: %d</span> '
+        '<span class="chip s-critical">Wrong: %d</span> '
+        '<span class="chip s-warning">Noisy: %d</span></div>'
+        % (counts["total"], counts["useful"], counts["wrong"], counts["noisy"])
+    )
+    body = (
+        '<div class="hero"><p class="crumb"><a href="%sops">ANCC Operations</a> · <a href="%sadmin">Admin</a></p>'
+        '<h1>Operations feedback</h1>'
+        '<p class="sub">%d %s shown, newest first. Stored on the portal server; visible to portal admins.</p></div>'
+        '%s'
+        '<form class="fbf" method="get" action="%sops/feedback">'
+        '<label>Rating <select name="rating">%s</select></label> '
+        '<label>Item <select name="type">%s</select></label> '
+        '<button class="btn" type="submit">Filter</button> '
+        '<a class="btn" href="%sops/feedback.csv%s">Download CSV</a></form>'
+        '<div class="tablewrap"><table class="fbtab"><thead><tr>'
+        '<th>When</th><th>Who</th><th>Type</th><th>Tile / Alert</th><th>Rating</th><th>Layout</th><th>Comment</th>'
+        '</tr></thead><tbody>%s</tbody></table></div>'
+        % (
+            cfg.path, cfg.path, len(rows), "entry" if len(rows) == 1 else "entries",
+            summary, cfg.path, r_opts, t_opts, cfg.path, qs,
+            trs or '<tr><td colspan="7">No operations feedback recorded yet.</td></tr>',
+        )
+    )
+    return shell(cfg, "Operations feedback", body, cn, page="ops-feedback")
+
+
 # ---- 1.130.0: the ops-center wall (/portal/wall): the live collector's reads + the NetApp page's run, one model, three styles --------
 WALL_STATIC = ("wall-page.js", "wall-page.css", "wall-land.js", "wall-share.js", "wall-cards.js")
-OPS_STATIC = ("ops-common.css", "esxi-page.js", "esxi-page.css")
+OPS_STATIC = ("ops-common.css", "esxi-page.js", "esxi-page.css", "ancc-ops.js", "ancc-ops.css")
 FLEET_STATIC = ("wall-fleet.js", "wall-fleet.css", "wall-services.js", "wall-services.css", "wall-ops-board.js", "wall-ops-board.css")
 HEALTH_STATIC = ("wall-health.js", "wall-health.css")           # 1.138.0: Network & AD health wall area
 SITEMAP_STATIC = ("site-map.js", "site-map.css")                # 1.138.0: Site map (SolarWinds lat/lon, offline wall-land.js)
@@ -7935,6 +8163,7 @@ def make_handler(cfg, portal, static_dir, wall=None):
         nal.tab_soon()
     wall = wall if cfg.wall else None
     feedback = WallFeedback(os.path.join(cfg.data, "wall-feedback.jsonl"))       # 1.130.0: the wall's feedback (the portal's own volume)
+    ops_feedback = ops_model.OpsFeedback(os.path.join(cfg.data, "ops-feedback.jsonl")) if ops_model is not None else None   # 1.151.0: per-tile/alert feedback
     if cfg.wall and wall is None:                                                         # 1.130.0: the ops-center wall (a test hands its own)
         wall = WallLive(cfg, portal.log, nal if nal is not None else (NetappLive(cfg, portal.log, portal) if cfg.report_db else None))
     if nal is not None:
@@ -8076,7 +8305,7 @@ def make_handler(cfg, portal, static_dir, wall=None):
             path = urllib.parse.urlsplit(self.path).path
             if path in ("/access", "/my-access", "/api/access") and getattr(cfg, "my_access", False):
                 return True                              # 1.138.0: any authenticated user may inspect their own access (read-only)
-            if path == "/admin":
+            if path in ("/admin", "/ops/feedback", "/ops/feedback.csv", "/api/ops/feedback"):
                 return cfg.admin_allowed(cn)
             if not cfg.template_member(cn):
                 return False
@@ -8467,6 +8696,85 @@ def make_handler(cfg, portal, static_dir, wall=None):
                     return self._send(404, message_page(cfg, "Operations off", "The Operations tab is off here (portal_operations: false).", cn), "text/html; charset=utf-8")
                 dst = "netapp" if (nal and getattr(cfg, "netapp_tab", False)) else "esxi" if (wall or nal) else "ad" if adl else "esxi"
                 return self._send(302, b"", "text/plain", [("Location", cfg.path + dst + (("?" + u.query) if u.query else ""))])
+            if path in ("/ops", "/ancc-ops", "/api/ops"):
+                if not getattr(cfg, "operations", True):
+                    msg = "ANCC Operations page is off here (portal_operations: false)."
+                    return self._send(404, {"error": msg}) if path == "/api/ops" else self._send(
+                        404, message_page(cfg, "Operations off", msg, cn), "text/html; charset=utf-8")
+                portal.refresh_soon()
+                if wall:
+                    wall.viewed()
+                    if getattr(wall, "fleet", None) is not None:
+                        wall.fleet.viewed()
+                if nal:
+                    nal.viewed()
+                    nal.tab_soon()
+                if path in ("/ops", "/ancc-ops"):
+                    return self._send(200, ancc_ops_page(cfg, cn, statics, portal.token(cn)), "text/html; charset=utf-8")
+                if ops_model is None:
+                    return self._send(503, {"error": "SA-OPS-03: Operations model unavailable. Cause: ops_model.py missing. See docs/SITE_PORTAL.md#sa-ops-03"})
+                view = wall.collector.view() if (wall and getattr(wall, "collector", None)) else None
+                wall_m = getattr(wall, "cached", None) if wall else None
+                wall_m = wall_m if isinstance(wall_m, dict) else None
+                fleet_snap = None
+                if wall and getattr(wall, "fleet", None) is not None:
+                    try:
+                        fleet_snap = wall.fleet.cached if isinstance(getattr(wall.fleet, "cached", None), dict) else None
+                        if fleet_snap is None and hasattr(wall.fleet, "snapshot"):
+                            fleet_snap = wall.fleet.snapshot()
+                    except Exception:  # pylint: disable=broad-except
+                        fleet_snap = None
+                nal_shown = None
+                if nal is not None:
+                    with nal.lock:
+                        nal.lock.wait_for(lambda: not nal.reading, timeout=1)
+                        m_na = nal.model
+                    if m_na and not m_na.get("empty"):
+                        nal_shown = nal.shown_model(m_na, cn, view=view)
+                ad_dcs = set()
+                if health_board is not None and isinstance(getattr(health_board, "ad_run", None), dict):
+                    for d_item in (health_board.ad_run.get("dcs") or ()):
+                        if isinstance(d_item, dict) and d_item.get("dc"):
+                            ad_dcs.add(str(d_item["dc"]))
+                ops_opts = dict(getattr(cfg, "wall_opts", None) or {})
+                ops_opts["unmanage_flag_hours"] = getattr(cfg, "ops_unmanage_flag_hours", 8)
+                can_run = portal.can_run_ops(cn)
+                is_admin = bool(cfg.admin_allowed(cn))
+                me_info = {
+                    "user": cn,
+                    "can_run": can_run,
+                    "is_admin": is_admin,
+                    "can_feedback": bool(getattr(cfg, "wall_feedback", True)),
+                    "templates": {
+                        "unmanage": getattr(cfg, "ops_unmanage_template", "SolarWinds - unmanage / re-manage hosts"),
+                        "maint": getattr(cfg, "ops_maint_template", "VMware - host maintenance mode"),
+                    },
+                }
+                doc = ops_model.build_ops_model(
+                    view, wall_m=wall_m, fleet_snap=fleet_snap, nal_shown=nal_shown, ad_dcs=ad_dcs,
+                    opts=ops_opts, now=time.time(), zone=getattr(cfg, "tz_name", "") or "UTC",
+                    enclave=getattr(cfg, "wall_enclave", ""), me=me_info,
+                )
+                return self._send(200, doc, "application/json", cache="no-store")
+            if path in ("/ops/feedback", "/ops/feedback.csv", "/api/ops/feedback"):
+                if not getattr(cfg, "operations", True) or ops_feedback is None:
+                    msg = "Operations feedback is off here."
+                    return self._send(404, {"error": msg}) if path == "/api/ops/feedback" else self._send(
+                        404, message_page(cfg, "Feedback off", msg, cn), "text/html; charset=utf-8")
+                if not cfg.admin_allowed(cn):
+                    portal.log.add({"event": "refused", "user": cn, "ip": self._ip(), "path": path, "why": "not portal admin"})
+                    msg = "Operations feedback is visible to portal admins only (portal_admins / portal_admin_groups)."
+                    return self._send(403, {"error": msg}) if path == "/api/ops/feedback" else self._send(
+                        403, message_page(cfg, "Admin only", msg, cn, kind="bad"), "text/html; charset=utf-8")
+                q = urllib.parse.parse_qs(u.query, max_num_fields=10)
+                rt = (q.get("rating") or [""])[-1].strip().lower()
+                it = (q.get("type") or [""])[-1].strip().lower()
+                if path == "/api/ops/feedback":
+                    return self._send(200, {"rows": ops_feedback.rows(rating=rt, item_type=it), "counts": ops_feedback.counts()}, "application/json", cache="no-store")
+                if path == "/ops/feedback.csv":
+                    return self._send(200, ops_feedback.csv(rating=rt, item_type=it).encode("utf-8"), "text/csv; charset=utf-8",
+                                      [("Content-Disposition", 'attachment; filename="ops-feedback.csv"')])
+                return self._send(200, ops_feedback_page(cfg, cn, ops_feedback, rating=rt, item_type=it), "text/html; charset=utf-8")
             if path in ("/esxi", "/api/operations/esxi"):
                 if not getattr(cfg, "operations", True):
                     msg = "Operations ESXi view is off here (portal_operations: false)."
@@ -8830,7 +9138,9 @@ def make_handler(cfg, portal, static_dir, wall=None):
             m_act = re.match(r"^/api/actions/([A-Za-z0-9_]{1,64})$", path)
             m_dec = re.match(r"^/api/approvals/(\d{1,12})/(approve|deny|placement)$", path)
             m_fb = path == "/api/wall/feedback"                 # 1.130.0: the wall's Feedback button
-            if not m_act and not m_dec and not m_fb:
+            m_ops_act = path == "/api/ops/action"               # 1.151.0: ANCC Operations host actions (AAP launch)
+            m_ops_fb = path == "/api/ops/feedback"              # 1.151.0: ANCC Operations per-tile/alert feedback
+            if not m_act and not m_dec and not m_fb and not m_ops_act and not m_ops_fb:
                 return self._send(404, {"error": "not found"})
             # CSRF: a page of this site sent it (same origin), with this person's token, as JSON
             if not self._same_origin() or not portal.token_ok(cn, self.headers.get("X-Portal-Token")) \
@@ -8857,6 +9167,26 @@ def make_handler(cfg, portal, static_dir, wall=None):
                 code, out = feedback.add(cn, body.get("area"), body.get("text"), body.get("ref"))
                 if code == 201:
                     portal.log.add({"event": "wall_feedback", "user": cn, "area": str(body.get("area"))[:20]})
+                return self._send(code, out)
+            if m_ops_fb:
+                if not getattr(cfg, "operations", True) or not getattr(cfg, "wall_feedback", True) or ops_feedback is None:
+                    return self._send(404, {"error": "Operations feedback is off here."})
+                code, out = ops_feedback.add(
+                    cn,
+                    body.get("item_id"),
+                    body.get("item_type"),
+                    body.get("rating"),
+                    body.get("comment", ""),
+                    body.get("item_title", ""),
+                    body.get("layout", "split"),
+                )
+                if code == 201:
+                    portal.log.add({"event": "ops_feedback", "user": cn, "item": str(body.get("item_id"))[:80], "rating": str(body.get("rating"))[:16]})
+                return self._send(code, out)
+            if m_ops_act:
+                if not getattr(cfg, "operations", True):
+                    return self._send(404, {"error": "ANCC Operations page is off here (portal_operations: false)."})
+                code, out = portal.launch_ops_action(cn, self._ip(), body)
                 return self._send(code, out)
             if m_act:
                 sent = body.get("vars", {})

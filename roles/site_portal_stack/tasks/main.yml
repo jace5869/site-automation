@@ -781,9 +781,12 @@
     - {src: static/my-access.css, dest: static/my-access.css}
     # 1.144.0: ANCC + Operations (ESXi / VMware backing match & shared Operations chrome)
     - {src: ops_match.py, dest: ops_match.py}
+    - {src: ops_model.py, dest: ops_model.py}                            # 1.151.0: ANCC Operations (VI & NetApp) model & feedback store
     - {src: static/ops-common.css, dest: static/ops-common.css}
     - {src: static/esxi-page.js, dest: static/esxi-page.js}
     - {src: static/esxi-page.css, dest: static/esxi-page.css}
+    - {src: static/ancc-ops.js, dest: static/ancc-ops.js}                # 1.151.0: ANCC Operations (Split & Grid layouts)
+    - {src: static/ancc-ops.css, dest: static/ancc-ops.css}
   loop_control:
     label: "{{ item.dest }}"
   register: _portal_app_files
@@ -1328,6 +1331,9 @@
       PORTAL_WALL_VIEW: "{{ portal_wall_view | default('opsboard') | string | lower | trim }}"      # 1.149.0
       PORTAL_WALL_COCKPIT_SECONDS: "{{ portal_wall_cockpit_seconds | default(20) | int | string }}"  # 1.144.0
       PORTAL_OPERATIONS: "{{ '1' if portal_operations | default(true) | bool else '0' }}"            # 1.144.0
+      PORTAL_OPS_UNMANAGE_TEMPLATE: "{{ portal_ops_unmanage_template | default('SolarWinds - unmanage / re-manage hosts', true) | string | trim }}"   # 1.151.0
+      PORTAL_OPS_MAINT_TEMPLATE: "{{ portal_ops_maint_template | default('VMware - host maintenance mode', true) | string | trim }}"                  # 1.151.0
+      PORTAL_OPS_UNMANAGE_FLAG_HOURS: "{{ portal_ops_unmanage_flag_hours | default(8) | int | string }}"                                              # 1.151.0
       PORTAL_WALL_ENCLAVE: "{{ portal_wall_enclave | default('', true) | string | trim }}"
       PORTAL_WALL_AUTH_RETRY_SECONDS: "{{ (portal_wall_auth_retry_minutes | int * 60) | string }}"
       PORTAL_WALL_FEEDBACK: "{{ '1' if portal_wall_feedback | bool else '0' }}"

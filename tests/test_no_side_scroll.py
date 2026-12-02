@@ -154,10 +154,13 @@ def start_full_portal():
     os.makedirs(data_dir, exist_ok=True)
     os.makedirs(rep_dir, exist_ok=True)
 
-    # Seed feedback file so /portal/wall/feedback renders populated rows
+    # Seed feedback files so /portal/wall/feedback and /portal/ops/feedback render populated rows
     fb_file = os.path.join(data_dir, "wall-feedback.jsonl")
     with open(fb_file, "w", encoding="utf-8") as fh:
         fh.write(json.dumps({"at": int(time.time()) - 300, "user": rf.CN, "area": "services", "ref": "Database", "text": "Layout check across 14 sites: check 800px wrapping cleanly."}) + "\n")
+    ops_fb_file = os.path.join(data_dir, "ops-feedback.jsonl")
+    with open(ops_fb_file, "w", encoding="utf-8") as fh:
+        fh.write(json.dumps({"id": "fb151001", "at": int(time.time()) - 180, "user": rf.CN, "item_id": "tile-p1", "item_type": "tile", "item_title": "P1 ALERTS", "rating": "useful", "comment": "Readable across the room.", "layout": "split"}) + "\n")
 
     # Seed reports dir for report link
     ad_rep_dir = os.path.join(rep_dir, "ad-health")
@@ -320,6 +323,9 @@ PAGES = [
     ("portal_ad", "/portal/ad", "!!(document.querySelector('#ad .adp-mx-tbl tbody tr'))"),
     ("portal_netapp", "/portal/netapp", "!!(document.querySelector('#netapp, main'))"),
     ("portal_esxi", "/portal/esxi", "!!(document.querySelector('#esxi, main'))"),
+    ("portal_ops_split", "/portal/ops?layout=split&freeze=1", "!!(document.querySelector('#ancc-ops .ops-cmdbar') && document.querySelectorAll('#ancc-ops .ops-tile').length >= 4)"),
+    ("portal_ops_grid", "/portal/ops?layout=grid&freeze=1", "!!(document.querySelector('#ancc-ops .ops-cmdbar') && document.querySelectorAll('#ancc-ops .ops-tile').length >= 4)"),
+    ("portal_ops_feedback", "/portal/ops/feedback", "!!(document.querySelector('.fbtab'))"),
     ("portal_sitemap", "/portal/sitemap", "document.querySelectorAll('.sm-all-site, .sm-item, .sm-tbl tbody tr').length > 0"),
     ("portal_access", "/portal/access", "!!(document.querySelector('#my-access, main'))"),
     ("portal_admin", "/portal/admin", "!!(document.querySelector('main'))"),
@@ -592,6 +598,50 @@ class SiteWideNoSideScroll(unittest.TestCase):
             lines = ["Site-wide no-side-scroll gate failed:"]
             for pid, path, theme, width, offs in failures:
                 lines.append("  %s (%s) [%s, %dpx]:" % (pid, path, theme, width))
+                for o in offs[:10]:
+                    lines.append("    - %-16s %-32s scroll=%s client=%s ovx=%s %r" % (
+                        o["kind"], o["sel"], o["scrollW"], o["clientW"], o["overflowX"], o["text"]
+                    ))
+            self.fail("\n".join(lines))
+
+    def test_no_side_scroll_ancc_ops_all_5_sizes(self):
+        """1.151.0: Cover /portal/ops (Split & Grid) at all 5 sizes: 800, 1280, 1920, 2560, 3840."""
+        browser = rf.find_browser()
+        if not browser:
+            self.skipTest("no headless Chrome found")
+        base, stop = start_full_portal()
+        self.addCleanup(stop)
+        cdp = rf.CdpClient(browser, width=1280, height=800)
+        self.addCleanup(cdp.close)
+
+        sizes = [
+            (800, 900, False),
+            (1280, 800, False),
+            (1920, 1080, True),
+            (2560, 1440, True),
+            (3840, 2160, True),
+        ]
+        failures = []
+        for layout in ("split", "grid"):
+            for width, height, tv in sizes:
+                path = "/portal/ops?layout=%s&freeze=1%s" % (layout, "&tv=1" if tv else "")
+                for theme in ("light", "dark"):
+                    cdp.set_viewport(width, height)
+                    cdp.call("Emulation.setEmulatedMedia", features=[{"name": "prefers-color-scheme", "value": theme}])
+                    cdp.go(base + path)
+                    cdp.js("try { localStorage.setItem('portal_theme', %s); document.documentElement.setAttribute('data-theme', %s); } catch(e){}" % (json.dumps(theme), json.dumps(theme)))
+                    ok = cdp.wait_js("!!(document.querySelector('#ancc-ops .ops-cmdbar') && document.querySelectorAll('#ancc-ops .ops-tile').length >= 4)", timeout=15)
+                    self.assertTrue(ok, "Timed out waiting for /portal/ops (%s, %s, %dx%d)" % (layout, theme, width, height))
+                    time.sleep(0.2)
+                    res = cdp.js("%s(%d)" % (CHECK_JS, width))
+                    self.assertIsInstance(res, dict, (layout, theme, width, res))
+                    offs = res.get("offenders") or []
+                    if offs:
+                        failures.append((layout, path, theme, width, height, offs))
+        if failures:
+            lines = ["ANCC Operations 5-size no-side-scroll gate failed:"]
+            for layout, path, theme, width, height, offs in failures:
+                lines.append("  ops-%s (%s) [%s, %dx%d]:" % (layout, path, theme, width, height))
                 for o in offs[:10]:
                     lines.append("    - %-16s %-32s scroll=%s client=%s ovx=%s %r" % (
                         o["kind"], o["sel"], o["scrollW"], o["clientW"], o["overflowX"], o["text"]
