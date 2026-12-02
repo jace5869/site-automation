@@ -1988,7 +1988,7 @@ It takes only the plan of **its own workflow's** check step (`vmware_cert_instal
 | `SA-VMCERT-06` | Entering maintenance mode failed or timed out | Check running VMs, vSAN health, or raise `vmware_cert_maintenance_timeout` |
 | `SA-VMCERT-07` | Exiting maintenance mode refused (host unhealthy/red/quarantine) | Inspect host in vCenter and exit maintenance mode manually once healthy |
 | `SA-VMCERT-08` | CSR generation failed on ESXi/vCenter | Verify vCenter privileges (`CertificateManagement` / `Host certificate`) and retry |
-| `SA-VMCERT-09` | Directory or SMB share error | Verify path/`\\server\share\folder`, **Windows file share** credential (`user@YOURDOMAIN.MIL`), `smbprotocol`, and Modify ACLs |
+| `SA-VMCERT-09` | Directory or SMB share error | Verify path/`\\server\share\folder`, **Windows file share** credential (`user@YOURDOMAIN.MIL`), `smbprotocol`, and Modify ACLs. If you see `digital envelope routines` / `unsupported` — FIPS blocked NTLM: use the server's FQDN in the path (not a short name) and user@REALM (capitals) in the Windows file share credential; keep auth negotiate |
 | `SA-VMCERT-10` | CSR email failed or SMTP settings missing | Set `report_email_smtp_host` and `report_email_from` (and SMTP relay credential if needed) in `all.yml` |
 | `SA-VMCERT-11` | Issued certificate not found/unreadable in `<dir>/<host>/` | Place the PKI `.cer`/`.crt`/`.pem`/`.p7b` in `<dir>/<host>/` and re-run check |
 | `SA-VMCERT-12` | Public key mismatch between issued cert and CSR | Ensure issued cert is for this host's pending CSR; re-request if key was overwritten |

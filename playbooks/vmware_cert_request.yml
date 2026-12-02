@@ -14,7 +14,7 @@
 #   ansible-playbook playbooks/vmware_cert_request.yml -e '{"vmware_cert_request_for": ["esx01.example.mil"]}' --check
 # Limit-proof (1.148.5, SA-LIMIT-01 / SA-VMCERT-01): fail loudly if a Limit excludes localhost.
 - name: Guard - no Limit excluding localhost (SA-LIMIT-01)
-  hosts: all:localhost
+  hosts: "{{ 'localhost' if ansible_limit | default('', true) | length == 0 else 'all:localhost' }}"
   connection: local
   become: false
   gather_facts: false

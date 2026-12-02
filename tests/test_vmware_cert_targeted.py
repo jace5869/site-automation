@@ -1081,6 +1081,51 @@ class PlaybookValidationTests(unittest.TestCase):
             sn_proc.terminate()
             sn_proc.wait(timeout=5)
 
+    def test_no_limit_recap_has_only_localhost_and_limit_fails(self):
+        """1.149.2: without a Limit, recap lists only localhost (no skipped inventory hosts); with a Limit excluding localhost, SA-VMCERT-01 / SA-LIMIT-01 fires."""
+        r_nolim = self._run_pb("vmware_cert_request.yml", {
+            "vmware_cert_request_for": ["esx01.example.mil"],
+            "vmware_cert_request_servicenow": False,
+            "vmware_cert_request_email": [],
+            "vmware_cert_request_dir": "",
+        })
+        recap = r_nolim.stdout.split("PLAY RECAP", 1)[-1]
+        self.assertIn("localhost", recap)
+        self.assertNotIn("otherhost", recap)
+
+        for pb in ("vmware_cert_request.yml", "vmware_cert_install_check.yml", "vmware_cert_install_approved.yml"):
+            r_lim = self._run_pb(pb, {}, limit="otherhost")
+            out = r_lim.stdout + r_lim.stderr
+            self.assertNotEqual(r_lim.returncode, 0, out)
+            self.assertIn("SA-VMCERT-01", out)
+            self.assertIn("SA-LIMIT-01", out)
+
+    def test_why_smb_fips_ntlm_hint_and_doc(self):
+        """1.149.2: FIPS NTLM MD4 ('digital envelope routines' / 'unsupported') gives the exact Kerberos/FQDN hint in module and docs/VMWARE.md."""
+        hint = (
+            "FIPS blocked NTLM: use the server's FQDN in the path (not a short name) "
+            "and user@REALM (capitals) in the Windows file share credential; keep auth negotiate"
+        )
+        for err in (
+            ValueError("[digital envelope routines] unsupported"),
+            ValueError("digital envelope routines: EVP_DigestInit_ex: unsupported"),
+            ValueError("unsupported"),
+            ValueError("unsupported hash type md4"),
+        ):
+            code, msg = vdir.why_smb("logging in to fs01", err, "negotiate", 445)
+            self.assertEqual(code, "SA-VMCERT-09")
+            self.assertIn(hint, msg, repr(err))
+
+        # Unrelated 'unsupported' error must not claim FIPS blocked NTLM
+        code2, msg2 = vdir.why_smb("logging in to fs01", ValueError("unsupported SMB dialect"), "negotiate", 445)
+        self.assertEqual(code2, "SA-VMCERT-09")
+        self.assertNotIn("FIPS blocked NTLM", msg2)
+
+        with open(os.path.join(REPO, "docs", "VMWARE.md"), encoding="utf-8") as fh:
+            doc = fh.read()
+        row = next(line for line in doc.splitlines() if line.startswith("| `SA-VMCERT-09`"))
+        self.assertIn(hint, row)
+
 
 if __name__ == "__main__":
     unittest.main()

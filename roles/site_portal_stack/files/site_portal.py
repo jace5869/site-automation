@@ -4399,7 +4399,7 @@ class Portal(object):
         r = rec or parent or {}
         view = {"id": jid, "type": kind, "name": u.get("name", ""), "status": u.get("status", ""), "failed": bool(u.get("failed")),
                 "started": u.get("started") or "", "finished": u.get("finished") or "", "elapsed": u.get("elapsed"),
-                "done": u.get("status") in DONE, "action": r.get("action", ""),
+                "done": u.get("status") in DONE, "action": r.get("action", ""), "template_key": r.get("template_key", ""),
                 "action_title": self.actions.get(r.get("action"), {}).get("title", r.get("action", "")), "requested_by": r.get("user", ""),
                 "requested_at": r.get("at", ""), "values": r.get("values", {}) if rec else {}, "limit": r.get("limit", "") if rec else "",
                 "via": via if parent else None, "aap_link": self.ui_link(kind, jid),
@@ -6378,6 +6378,91 @@ def job_output_html(cfg, job, url, raw_url, raw):
             '</div>%s</section>' % (' data-raw' if raw is not None else "", nav, body))
 
 
+def _answer_items(v):
+    """Return a list of display items when v is a list or a newline/comma-separated list, else None."""
+    if isinstance(v, (list, tuple)):
+        return [str(x).strip() for x in v if str(x).strip()]
+    if isinstance(v, str):
+        s = v.strip()
+        if not s:
+            return None
+        parts = []
+        for line in re.split(r"[\r\n]+", s):
+            line = line.strip()
+            words = [w.strip() for w in line.split(",") if w.strip()]
+            # a comma splits only a list of single words (host names, addresses) - never a command such as "vlan 10,20"
+            parts.extend(words if len(words) > 1 and not any(re.search(r"\s", w) for w in words) else [line] if line else [])
+        return parts if len(parts) > 1 else None
+    return None
+
+
+def _fold_attr(fold):
+    """data-output-fold keeps an opened 'Show all' open across the live pane refresh (portal.js)."""
+    return ' data-output-fold="ans-%s"' % esc(fold) if fold else ""
+
+
+def answer_value_html(v, fold=""):
+    """Format one job answer value: Yes/No pills for booleans, one item per line for lists, and a 'Show all' details past 200 chars."""
+    if v is None:
+        return '<span class="ans-empty">-</span>'
+    if isinstance(v, bool):
+        return '<span class="ans-pill %s">%s</span>' % ("ans-yes" if v else "ans-no", "Yes" if v else "No")
+    if isinstance(v, str):
+        s = v.strip()
+        if not s:
+            return '<span class="ans-empty">-</span>'
+        if s.lower() in ("true", "false"):
+            yes = s.lower() == "true"
+            return '<span class="ans-pill %s">%s</span>' % ("ans-yes" if yes else "ans-no", "Yes" if yes else "No")
+    items = _answer_items(v)
+    if isinstance(v, (list, tuple)) and not items:
+        return '<span class="ans-empty">-</span>'
+    if items is not None:
+        if len("\n".join(items)) <= 200:
+            return '<ul class="ans-list">%s</ul>' % "".join("<li>%s</li>" % esc(x) for x in items)
+        preview, total = [], 0
+        for item in items:
+            need = len(item) + (1 if preview else 0)
+            if preview and total + need > 200:
+                break
+            if not preview and len(item) > 200:
+                preview.append(item[:200] + "\u2026")
+                break
+            preview.append(item)
+            total += need
+        prev_html = '<span class="ans-preview ans-lines">%s</span>' % "".join('<span class="ans-item">%s</span>' % esc(x) for x in preview)
+        full_html = '<ul class="ans-list ans-full">%s</ul>' % "".join("<li>%s</li>" % esc(x) for x in items)
+        more_lbl = "Show all (%d items)" % len(items) if len(items) > 1 else "Show all"
+        return ('<details class="ans-more"%s><summary>%s<span class="ans-act ans-open">%s</span>'
+                '<span class="ans-act ans-close">Show less</span></summary>%s</details>' % (_fold_attr(fold), prev_html, esc(more_lbl), full_html))
+    s = json.dumps(v, sort_keys=True) if isinstance(v, dict) else str(v)
+    if len(s) > 200:
+        return ('<details class="ans-more"%s><summary><span class="ans-preview">%s\u2026</span>'
+                '<span class="ans-act ans-open">Show all</span><span class="ans-act ans-close">Show less</span></summary>'
+                '<div class="ans-full">%s</div></details>' % (_fold_attr(fold), esc(s[:200]), esc(s)))
+    return esc(s)
+
+
+def job_answers_html(portal, j):
+    """Render 'Answers - what the run was started with' with survey labels when known and safe wrapping for variable names."""
+    vals = j.get("values") or {}
+    if not vals:
+        return ""
+    actions = getattr(portal, "actions", None) or {}
+    avars = ((actions.get(j.get("template_key") or "") or {}).get("vars")
+             or (actions.get(j.get("action") or "") or {}).get("vars") or {})
+    rows = []
+    for k, v in vals.items():
+        label = str((avars.get(k) or {}).get("label") or "").strip()
+        var_html = esc(k).replace("_", "_<wbr>")
+        if label and label != k:
+            dt = '<dt><span class="ans-q">%s</span><code class="ans-var">%s</code></dt>' % (esc(label), var_html)
+        else:
+            dt = '<dt><code class="ans-var ans-only">%s</code></dt>' % var_html
+        rows.append("%s<dd>%s</dd>" % (dt, answer_value_html(v, k)))
+    return '<div><h3>Answers - what the run was started with</h3><dl>%s</dl></div>' % "".join(rows)
+
+
 def job_pane_html(cfg, portal, cn, jid, via=None, raw=False, scope="mine"):
     """The right pane of the Jobs page for one job - rendered here, so the page shows the latest snapshot without scripts, and the script swaps this
     same HTML in every 3 s while the job runs (data-done tells it to stop)."""
@@ -6482,9 +6567,7 @@ def job_pane_html(cfg, portal, cn, jid, via=None, raw=False, scope="mine"):
              '<div><div class="k">Started</div><div class="v">%s</div></div><div><div class="k">Ended</div><div class="v">%s</div></div>'
              '<div><div class="k">Duration</div><div class="v">%s</div></div><div class="wide"><div class="k">Requested by</div><div class="v mono">%s</div></div></div>'
              % (jid, jid, esc(when), esc(shown(cfg, j.get("finished")) or "-"), esc(dur_text(j.get("elapsed")) or "-"), esc(j.get("requested_by", ""))))
-    vals = j.get("values") or {}
-    answers = ('<div><h3>Answers - what the run was started with</h3><dl>%s</dl></div>' % "".join(
-        "<dt>%s</dt><dd>%s</dd>" % (esc(k), esc(vals[k] if len(str(vals[k])) <= 200 else str(vals[k])[:200] + "...")) for k in vals)) if vals else ""
+    answers = job_answers_html(portal, j)
     result = ""
     r = j.get("result")
     if r:
