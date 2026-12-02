@@ -408,7 +408,7 @@ templates:
   "VMware - certificate request":
     does: "On demand: enters maintenance mode if enabled, makes a CSR on named ESXi/vCenter hosts, and orders/saves/emails it."
     targets: "vCenter via API from the AAP side (VMware vCenter; ServiceNow API / Windows file share optional); no Limit"
-    produces: "ServiceNow catalog RITM, <host>/<host>.csr + request.json in directory/SMB, and/or CSR email"
+    produces: "A CSR per host: a ServiceNow catalog RITM, a host folder with HOSTNAME.csr and request.json on the share, and/or an email"
     supports: "Run constraint=Enters maintenance mode and makes CSRs on hosts; writes ServiceNow, directory/SMB, email"
   "VMware - certificate install - check":
     does: "Workflow 39 step 1: verifies issued vCenter/ESXi certs from ServiceNow or directory and plans install for approval."
@@ -456,7 +456,7 @@ templates:
     produces: "The result in the job and as job artifacts (vm_report); the report email and website when set"
     supports: "Run constraint=Changes VMs (powers them off); writes vCenter (power), email and website when set; Check = dry run"
   "VM - snapshot":
-    does: "Takes a disk-only snapshot (no memory) of the VMs in vm_names, named vm_snapshot_name or aap-<date>-<time>, recording the AAP job and user."
+    does: "Takes a disk-only snapshot (no memory) of the VMs in vm_names, named vm_snapshot_name or aap-DATE-TIME, recording the AAP job and user."
     targets: "VMs in vCenter via its API from the AAP side (VMware vCenter credential); no Limit"
     produces: "The result in the job and as job artifacts (vm_report); the report email and website when set"
     supports: "Run constraint=Changes VMs (adds a snapshot); writes vCenter, email and website when set; Check = dry run"
@@ -558,7 +558,7 @@ templates:
   "Site portal - check":
     does: "Runs strictly read-only Site portal Before (SA-PORTAL-01..29) and After (SA-PORTAL-40..48) checks on a working or new site; zero host changes."
     targets: "Linux hosts of site_portal (Machine ssh+sudo), AAP API, optional LDAP Bind Account, Report DB, vCenter, ONTAP, and SolarWinds."
-    produces: "Plain-text AAP job output (failures first, <=100 cols), controller .txt log, site_portal_check artifact, and HTML report if portal is running."
+    produces: "Plain-text AAP job output (failures first, 100 columns), controller .txt log, site_portal_check artifact, and HTML report if portal is running."
     supports: "Run constraint=Read-only on target hosts (changes nothing on host, skips SA-PORTAL-30..39); safe before deploy and after Way C paste"
   "VM - outage watch":
     does: "Every 5-15 minutes, checks for hosts not responding, datastores lost, HA failures, hung VMs; with vm_watch_review: true, an outage time line."
@@ -898,7 +898,7 @@ templates:
   "Site - readiness check":
     does: "Runs read-only air-gap readiness checks (SA-READY-01..10): images, collections, DNS, NTP, CA trust, certs, AD LDAPS 636, disk, offline traps."
     targets: "Target Linux hosts (Machine ssh) or controller (localhost); reads podman images, collections, DNS, chrony, /etc/pki, and AD."
-    produces: "Plain-text AAP job output (failures first, <=100 cols), controller .txt log, and site_readiness_check artifact."
+    produces: "Plain-text AAP job output (failures first, 100 columns), controller .txt log, and site_readiness_check artifact."
     supports: "Run constraint=Read-only on target hosts (writes nothing to targets; writes controller .txt log only)"
   "AAP - template variables audit":
     does: "Reads every job and workflow template's Variables and says which settings belong elsewhere: inventory, all.yml, enclave file, credential."

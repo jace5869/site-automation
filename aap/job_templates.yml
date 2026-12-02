@@ -1766,7 +1766,8 @@ job_templates:
       does: 'On demand: enters maintenance mode if enabled, makes a CSR on named ESXi/vCenter hosts, and orders/saves/emails
         it.'
       targets: vCenter via API from the AAP side (VMware vCenter; ServiceNow API / Windows file share optional); no Limit
-      produces: ServiceNow catalog RITM, <host>/<host>.csr + request.json in directory/SMB, and/or CSR email
+      produces: 'A CSR per host: a ServiceNow catalog RITM, a host folder with HOSTNAME.csr and request.json on the share,
+        and/or an email'
       supports: Run constraint=Enters maintenance mode and makes CSRs on hosts; writes ServiceNow, directory/SMB, email
   - name: VMware - certificate install - check
     playbook: playbooks/vmware_cert_install_check.yml
@@ -1953,7 +1954,7 @@ job_templates:
     variables_file: aap/extra_vars/vm_snapshot.yml
     area: VMware
     description:
-      does: Takes a disk-only snapshot (no memory) of the VMs in vm_names, named vm_snapshot_name or aap-<date>-<time>, recording
+      does: Takes a disk-only snapshot (no memory) of the VMs in vm_names, named vm_snapshot_name or aap-DATE-TIME, recording
         the AAP job and user.
       targets: VMs in vCenter via its API from the AAP side (VMware vCenter credential); no Limit
       produces: The result in the job and as job artifacts (vm_report); the report email and website when set
@@ -2315,8 +2316,8 @@ job_templates:
         or new site; zero host changes.
       targets: Linux hosts of site_portal (Machine ssh+sudo), AAP API, optional LDAP Bind Account, Report DB, vCenter, ONTAP,
         and SolarWinds.
-      produces: Plain-text AAP job output (failures first, <=100 cols), controller .txt log, site_portal_check artifact, and
-        HTML report if portal is running.
+      produces: Plain-text AAP job output (failures first, 100 columns), controller .txt log, site_portal_check artifact,
+        and HTML report if portal is running.
       supports: Run constraint=Read-only on target hosts (changes nothing on host, skips SA-PORTAL-30..39); safe before deploy
         and after Way C paste
   - name: VM - outage watch
@@ -3651,7 +3652,7 @@ job_templates:
         LDAPS 636, disk, offline traps.'
       targets: Target Linux hosts (Machine ssh) or controller (localhost); reads podman images, collections, DNS, chrony,
         /etc/pki, and AD.
-      produces: Plain-text AAP job output (failures first, <=100 cols), controller .txt log, and site_readiness_check artifact.
+      produces: Plain-text AAP job output (failures first, 100 columns), controller .txt log, and site_readiness_check artifact.
       supports: Run constraint=Read-only on target hosts (writes nothing to targets; writes controller .txt log only)
   - name: AAP - template variables audit
     playbook: playbooks/aap_template_audit.yml
