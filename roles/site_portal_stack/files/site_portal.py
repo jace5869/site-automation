@@ -9051,8 +9051,8 @@ def make_handler(cfg, portal, static_dir, wall=None):
                 return self._send(200, doc, "application/json", cache="no-store")
             if path in ("/wall", "/ancc") and wall:
                 query = urllib.parse.parse_qsl(u.query, keep_blank_values=True)
-                view = next((value for key, value in query if key == "view"), "")
-                area = next((value for key, value in query if key == "area"), "")
+                view = next((value for key, value in query if key == "view"), "").strip().lower()
+                area = next((value for key, value in query if key == "area"), "").strip().lower()
                 if view in RETIRED_ANCC_VIEWS or area in RETIRED_ANCC_VIEWS:
                     kept = [(key, value) for key, value in query if key not in ("view", "area", "service", "site", "monitor")]
                     target = cfg.path + "wall?" + urllib.parse.urlencode([("view", "opsboard")] + kept)

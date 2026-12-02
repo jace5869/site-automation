@@ -166,6 +166,12 @@ def portal(port=0, vc2_state="auth", netapp_minutes_old=11, opts=None, collector
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     inner = "http://127.0.0.1:%d" % srv.server_address[1]
 
+    class _NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None
+
+    _no_redir = urllib.request.build_opener(_NoRedirect)
+
     class Front(BaseHTTPRequestHandler):
         def log_message(self, *a):
             pass
@@ -175,12 +181,12 @@ def portal(port=0, vc2_state="auth", netapp_minutes_old=11, opts=None, collector
             req = urllib.request.Request(inner + path, headers={"X-SSL-Client-Verify": "SUCCESS", "X-SSL-Client-S-DN": DN,
                                                                 "If-None-Match": self.headers.get("If-None-Match", "")})
             try:
-                with urllib.request.urlopen(req, timeout=30) as f:
+                with _no_redir.open(req, timeout=30) as f:
                     code, body, hd = f.status, f.read(), f.headers
             except urllib.error.HTTPError as e:
                 code, body, hd = e.code, e.read(), e.headers
             self.send_response(code)
-            for k in ("Content-Type", "Content-Security-Policy", "ETag", "Cache-Control"):
+            for k in ("Content-Type", "Content-Security-Policy", "ETag", "Cache-Control", "Location"):
                 if hd.get(k):
                     self.send_header(k, hd[k])
             self.send_header("Content-Length", str(len(body)))

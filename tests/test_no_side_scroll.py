@@ -273,6 +273,12 @@ def start_full_portal():
         sp.AdDb._connect = orig_ad_connect
         raise
 
+    class _NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None
+
+    _no_redir = urllib.request.build_opener(_NoRedirect)
+
     class Front(BaseHTTPRequestHandler):
         def log_message(self, *a):
             pass
@@ -284,12 +290,12 @@ def start_full_portal():
                 hdrs["If-None-Match"] = self.headers["If-None-Match"]
             req = urllib.request.Request(inner + path, headers=hdrs)
             try:
-                with urllib.request.urlopen(req, timeout=30) as f:
+                with _no_redir.open(req, timeout=30) as f:
                     code, body, hd = f.status, f.read(), f.headers
             except urllib.error.HTTPError as e:
                 code, body, hd = e.code, e.read(), e.headers
             self.send_response(code)
-            for k in ("Content-Type", "Content-Security-Policy", "ETag", "Cache-Control"):
+            for k in ("Content-Type", "Content-Security-Policy", "ETag", "Cache-Control", "Location"):
                 if hd.get(k):
                     self.send_header(k, hd[k])
             self.send_header("Content-Length", str(len(body)))

@@ -42,7 +42,7 @@ a{color:var(--accent);text-underline-offset:2px}
 .banner{text-align:center;font:700 12px/1.6 var(--mono);letter-spacing:.08em;padding:1px 8px;overflow-wrap:anywhere}
 /* the bar: the portal, its pages, who, the colours switch. 1.112.3: clipped at its sides only - the map's toasts under it slide in
    from the right and never widen the page */
-.appbar{position:sticky;top:0;z-index:20;overflow-x:clip;background:var(--bar);border-bottom:1px solid var(--edge);-webkit-backdrop-filter:saturate(150%) blur(12px);backdrop-filter:saturate(150%) blur(12px)}
+.appbar{position:sticky;top:0;z-index:45;overflow-x:clip;background:var(--bar);border-bottom:1px solid var(--edge);-webkit-backdrop-filter:saturate(150%) blur(12px);backdrop-filter:saturate(150%) blur(12px)}
 .appbar-in{max-width:1600px;margin:0 auto;padding:0 clamp(16px,2.6vw,40px);min-height:60px;display:flex;flex-wrap:wrap;align-items:center;gap:0 16px}
 /* 1.112.3: a logo and a long portal name never wider than the window: the name wraps (portal_title) */
 .home{display:flex;align-items:center;gap:10px;flex:none;max-width:100%;text-decoration:none;color:var(--ink);font-size:13.5px;font-weight:700;overflow-wrap:anywhere}
