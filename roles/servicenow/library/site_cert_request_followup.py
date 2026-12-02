@@ -74,7 +74,7 @@ def followup(call, request, bundle, bundle_location, csr_in_note):
             notes.append("please assign to " + team)
 
     if bundle.get("ritm"):
-        notes.append("CSR bundle %s is on %s" % (bundle["filename"], bundle["ritm"]))
+        notes.append("CSR bundle %s was sent to %s (its work notes say where it is if ServiceNow refused it)" % (bundle["filename"], bundle["ritm"]))
     elif bundle:
         data = base64.b64decode(bundle["b64"])
         name = bundle["filename"]

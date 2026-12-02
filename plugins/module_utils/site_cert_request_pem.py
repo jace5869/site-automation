@@ -3,7 +3,7 @@ import re
 
 _CSR_PEM = re.compile(
     r"^-----BEGIN ((?:NEW )?CERTIFICATE REQUEST)-----[ \t]*\r?\n"
-    r"(?:[A-Za-z0-9+/=]+[ \t]*\r?\n)+-----END \1-----[ \t]*(?:\r?\n|$)",
+    r"(?:[ \t]*(?:[A-Za-z0-9+/=]+)?[ \t]*\r?\n)+-----END \1-----[ \t]*(?:\r?\n|$)",   # blank lines inside are allowed (OpenSSL reads them)
     re.MULTILINE,
 )
 _PRIVATE_KEY = re.compile(r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----")

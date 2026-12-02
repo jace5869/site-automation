@@ -585,7 +585,8 @@ class Renewer(object):
             if entry['status'] in ('made', 'exists'):
                 with open(base + '.csr') as fh:
                     csr_file = fh.read()
-                entry['csr'], has_key = split_csr_pem(csr_file)
+                pem, has_key = split_csr_pem(csr_file)
+                entry['csr'] = pem if (pem or has_key) else csr_file   # a file it cannot split stays as it was (it was attached as is before 1.149.3)
                 if has_key:
                     entry['csr_has_private_key'] = True
                 entry['csr_sha256'] = hashlib.sha256(csr_file.encode('utf-8')).hexdigest()

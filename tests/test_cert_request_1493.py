@@ -298,7 +298,7 @@ class CatalogRun(unittest.TestCase):
         bundle_name = "linux-csr-bundle-20261202-0830.zip"
         self.assertIn(("ritm-1", "CSR bundle %s: on the configured share." % bundle_name), notes)
         for ritm in ("ritm-2", "ritm-4"):
-            self.assertIn((ritm, "CSR bundle %s is on RITM01" % bundle_name), notes)
+            self.assertIn((ritm, "CSR bundle %s was sent to RITM01 (its work notes say where it is if ServiceNow refused it)" % bundle_name), notes)
         zips = [(url, body.encode("latin1")) for method, url, body in sent if method == "POST" and url.endswith(".zip")]
         self.assertEqual([url.split("table_sys_id=")[1].split("&")[0] for url, _ in zips], ["ritm-1", "ritm-3"])
         self.assertEqual(zips[0][1], zips[1][1])
