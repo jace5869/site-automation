@@ -11,9 +11,16 @@ import csv
 import difflib
 import fnmatch
 import hashlib
+import importlib.util
 import io
+import os
 import re
 import zipfile
+
+_pem_spec = importlib.util.spec_from_file_location(
+    "site_cert_request_pem", os.path.join(os.path.dirname(__file__), "../module_utils/site_cert_request_pem.py"))
+_pem = importlib.util.module_from_spec(_pem_spec)
+_pem_spec.loader.exec_module(_pem)
 
 # ServiceNow's question types (item_option_new.type)
 TYPES = {0: "variable set", 1: "yes/no", 2: "multi line text", 3: "multiple choice", 4: "numeric scale", 5: "select box",
@@ -304,25 +311,32 @@ def cert_catalog_state(state):
     return RITM_STATES.get(str(state), str(state))
 
 
-def cert_request_groups(items, teams, host_globs):
-    """Partition new CSRs by the first matching selected team, preserving selection order."""
+def cert_request_team(host, teams, host_globs):
+    """Choose the first matching selected team, falling back to the first selection."""
     if isinstance(teams, str):
         teams = teams.splitlines()
     teams = list(dict.fromkeys(team.strip() for team in teams or [] if team.strip()))
     if not teams:
-        return [{"team": "", "items": [item]} for item in items]
-    by_team = {team: [] for team in teams}
-    for item in items:
-        host = item["host"].casefold()
-        team = next((team for team in teams if any(fnmatch.fnmatchcase(host, glob.casefold())
-                     for glob in (host_globs or {}).get(team, []))), teams[0]) if len(teams) > 1 else teams[0]
-        by_team[team].append(item)
-    return [{"team": team, "items": rows} for team, rows in by_team.items() if rows]
+        return ""
+    host = host.casefold()
+    return next((team for team in teams if any(fnmatch.fnmatchcase(host, glob.casefold())
+                 for glob in (host_globs or {}).get(team, []))), teams[0])
+
+
+def cert_request_csr(item):
+    """Extract CSR PEM blocks and flag files that must be omitted from bundles and notes."""
+    data = item.get("csr", "")
+    if not data:
+        return item
+    pem, has_key = _pem.split_csr_pem(data)
+    has_key = bool(item.get("csr_has_private_key") or has_key)
+    return dict(item, csr=(pem if has_key else pem or data), csr_pem="" if has_key else pem,
+                csr_has_private_key=has_key)
 
 
 def cert_request_bundle(items, prefix, stamp):
     """Build a PKI bulk-upload archive. Multiple CSRs from one host get numbered names."""
-    items = [item for item in items if item.get("csr")]
+    items = [item for item in map(cert_request_csr, items) if item.get("csr_pem")]
     if len(items) < 2:
         return {}
     output, manifest = io.BytesIO(), io.StringIO()
@@ -339,7 +353,7 @@ def cert_request_bundle(items, prefix, stamp):
                 name = "%s-%d.csr" % (stem, suffix)
                 suffix += 1
             used.add(name.casefold())
-            data = item["csr"].encode("utf-8")
+            data = item["csr_pem"].encode("utf-8")
             subject = item.get("csr_subject") or item.get("subject") or ""
             cn = re.search(r'(?:^|[,/+])\s*CN\s*=\s*(?:"((?:""|[^"])*)"|((?:\\.|[^,/+\\])*))', subject, re.I)
             common_name = (cn.group(1) if cn.group(1) is not None else cn.group(2).strip()) if cn else ""
@@ -358,4 +372,5 @@ class FilterModule(object):
                 "cert_catalog_name": cert_catalog_name,
                 "cert_catalog_date": cert_catalog_date, "cert_catalog_query": cert_catalog_query,
                 "cert_catalog_vars": cert_catalog_vars, "cert_catalog_state": cert_catalog_state,
-                "cert_request_groups": cert_request_groups, "cert_request_bundle": cert_request_bundle}
+                "cert_request_team": cert_request_team, "cert_request_csr": cert_request_csr,
+                "cert_request_bundle": cert_request_bundle}

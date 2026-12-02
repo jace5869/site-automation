@@ -248,6 +248,25 @@
                'ext': cert_renew_attach_ext | default('csr', true),
                'content_type': cert_renew_attach_type | default('text/plain', true),
                'retry_txt': cert_renew_attach_retry_txt | default(true) | bool}) }}
+      no_log: true
+
+    - name: VMware certs | request | extract CSR PEM for delivery
+      ansible.builtin.set_fact:
+        _vcert_result: "{{ _vcert_result | combine({'certs': _vcert_result.certs | map('cert_request_csr') | list}) }}"
+      no_log: true
+
+    - name: VMware certs | request | report CSR files containing a private key
+      ansible.builtin.debug:
+        msg: "INFO SA-CERTREQ-05: {{ item }} CSR file also holds a private key - not copied"
+      loop: "{{ _vcert_result.certs | selectattr('csr_has_private_key', 'defined') | selectattr('csr_has_private_key') | map(attribute='host') | unique | list }}"
+
+    - name: VMware certs | request | build the bulk ZIP once for all outputs
+      ansible.builtin.set_fact:
+        _cert_request_bundle: >-
+          {{ (_vcert_result.certs | selectattr('status', 'equalto', 'made') | list
+              | cert_request_bundle(_cert_request_prefix, _cert_request_stamp))
+             if cert_request_zip | default(false) | bool and not ansible_check_mode else {} }}
+      no_log: true
 
     - name: VMware certs | request | output 1 - order in ServiceNow catalog
       when: _vcr_sn_on and (_vcert.due | length > 0)
@@ -294,9 +313,7 @@
             action: write
             replace: "{{ _vcr_replace_pending }}"
             dest: "{{ _vcr_dir }}"
-            bundle: >-
-              {{ (_vcr_dir_certs | cert_request_bundle(_cert_request_prefix, _cert_request_stamp))
-                 if cert_request_zip | default(false) | bool and not ansible_check_mode else {} }}
+            bundle: "{{ _cert_request_bundle }}"
             auth: "{{ vmware_cert_dir_auth }}"
             encrypt: "{{ vmware_cert_dir_encrypt | bool }}"
             port: "{{ vmware_cert_dir_port | int }}"
@@ -312,6 +329,11 @@
               {%- endfor -%}
               {{ out }}
           register: _vcr_dir_res
+
+        - name: VMware certs | request | report a refused ZIP write
+          ansible.builtin.debug:
+            msg: "{{ _vcr_dir_res.bundle_info }}"
+          when: _vcr_dir_res.bundle_info | default('') | length > 0
 
         - name: VMware certs | request | record directory write results
           ansible.builtin.set_fact:
@@ -346,9 +368,7 @@
       vars:
         _cert_request_bundle_location: >-
           {{ (('in the bulk ZIP at ' ~ _vcr_bundle_share) if _vcr_bundle_share else
-              ('in the CSR delivery email ZIP' if _vcr_bundle_emailed else ''))
-             if _cert_bundle_items | length == (_vcert_result.certs | selectattr('csr', 'defined') | selectattr('csr') | list | length)
-             else '' }}
+              ('in the CSR delivery email ZIP' if _vcr_bundle_emailed else '')) }}
       when: _co_requests | length > 0
 
   always:

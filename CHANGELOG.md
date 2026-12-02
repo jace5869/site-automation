@@ -1,7 +1,7 @@
 # Changelog
 
 ## 1.149.3
-- **Certificate requests:** VMware on-demand, Linux and Windows catalog jobs can route new CSRs to selected ServiceNow assignment groups. An optional PKI bulk ZIP includes a manifest and uses the existing delivery outputs. New RITMs with one CSR also receive its PEM in a work note by default.
+- **Certificate requests:** VMware on-demand, Linux and Windows catalog jobs create one ServiceNow request per CSR, and each request is assigned to its team when teams are selected. The optional PKI bulk ZIP includes a manifest and goes on the first new RITM for each team. By default, each new RITM also gets its CSR PEM in a work note.
 - **To set up:** Set `cert_request_teams` and `cert_request_team_hosts` in inventory and run **AAP - set up job templates**.
 
 ## 1.149.1 — 2026-12-02

@@ -1,4 +1,28 @@
 ---
+- name: Certificate request | prepare the bulk ZIP once
+  ansible.builtin.set_fact:
+    _cert_followup_bundle: >-
+      {{ _cert_request_bundle if _cert_request_bundle is defined else
+         (_co_requests | map(attribute='csr') | list | cert_request_bundle(_cert_request_prefix, _cert_bundle_stamp)) }}
+  vars:
+    _cert_bundle_stamp: "{{ _sn_now | regex_replace('[-:]', '') | regex_replace(' UTC$', '') | replace(' ', '-') }}"
+  no_log: true
+  when: not ansible_check_mode and cert_request_zip | default(false) | bool and _co_requests | length > 0
+
+- name: Certificate request | choose each RITM's assignment and the first RITM per team
+  ansible.builtin.set_fact:
+    _cert_followup_requests: >-
+      {%- set out = [] -%}
+      {%- set first = {} -%}
+      {%- for request in _co_requests -%}
+      {%-   set team = request.csr.host | cert_request_team(cert_request_team | default([]), cert_request_team_hosts) -%}
+      {%-   set _ = out.append(request | combine({'team': team, 'bundle_ritm': first[team] | default('')})) -%}
+      {%-   if team not in first -%}{%- set _ = first.update({team: request.number}) -%}{%- endif -%}
+      {%- endfor -%}
+      {{ out }}
+  no_log: true
+  when: not ansible_check_mode
+
 - name: Certificate request | update assignment, attach the ZIP and write CSR notes
   site_cert_request_followup:
     url: "{{ _sn_url }}"
@@ -8,27 +32,22 @@
     ca_path: "{{ servicenow_ca_path | default(omit, true) }}"
     timeout: "{{ servicenow_timeout }}"
     request: "{{ _cert_ritm }}"
-    bundle: "{{ _cert_bundle }}"
+    bundle: "{{ _cert_ritm_bundle }}"
     bundle_location: "{{ _cert_request_bundle_location | default('') }}"
     csr_in_note: "{{ cert_request_csr_in_work_note | bool }}"
   vars:
-    # Without a team selection, one existing per-CSR order carries the bulk ZIP.
-    # With teams, each ZIP is limited to the certificates on its RITM.
-    _cert_bundle_items: >-
-      {{ _cert_ritm['items'] if _cert_ritm.team else
-         (_co_requests | map(attribute='items') | flatten if _cert_ritm.id == _co_requests[0].id else []) }}
-    _cert_bundle: >-
-      {{ (_cert_bundle_items | cert_request_bundle(_cert_request_prefix, _cert_bundle_stamp))
-         if cert_request_zip | default(false) | bool else {} }}
-    _cert_bundle_stamp: "{{ _cert_request_stamp | default(_sn_now | regex_replace('[-:]', '') | regex_replace(' UTC$', '') | replace(' ', '-')) }}"
-  loop: "{{ _co_requests | default([]) }}"
+    _cert_bundle: "{{ _cert_followup_bundle | default({}) if cert_request_zip | default(false) | bool else {} }}"
+    _cert_ritm_bundle: >-
+      {{ _cert_bundle if not _cert_ritm.bundle_ritm else
+         ({'filename': _cert_bundle.filename, 'ritm': _cert_ritm.bundle_ritm} if _cert_bundle and _cert_ritm.team else {}) }}
+  loop: "{{ _cert_followup_requests | default([]) }}"
   loop_control:
     loop_var: _cert_ritm
     label: "{{ _cert_ritm.number }}"
   register: _cert_request_followup
   no_log: true
-  when: not ansible_check_mode and (_cert_ritm.team | length > 0 or _cert_bundle | length > 0 or
-        (cert_request_csr_in_work_note | bool and _cert_ritm['items'] | length == 1))
+  when: not ansible_check_mode and (_cert_ritm.team | length > 0 or _cert_ritm_bundle | length > 0 or
+        (cert_request_csr_in_work_note | bool and _cert_ritm.csr.csr_pem | default('') | length > 0))
 
 - name: Certificate request | ServiceNow follow-up information
   ansible.builtin.debug:

@@ -130,16 +130,14 @@ class Check(unittest.TestCase):
 
 
 class RequestTeams(unittest.TestCase):
-    def test_selected_teams_partition_hosts_with_first_match_and_fallback(self):
-        rows = [{"host": host} for host in ["LNX01", "esx01", "esx-lnx02", "win01"]]
+    def test_each_host_gets_the_first_matching_team_or_fallback(self):
+        hosts = ["LNX01", "esx01", "esx-lnx02", "win01"]
         globs = {"TEAM A": ["*lnx*"], "TEAM B": ["esx*"]}
-        groups = f.cert_request_groups(rows, "TEAM B\nTEAM A", globs)
-        self.assertEqual(groups, [{"team": "TEAM B", "items": rows[1:]},
-                                  {"team": "TEAM A", "items": rows[:1]}])
-        self.assertEqual(f.cert_request_groups(rows, ["TEAM A"], globs), [{"team": "TEAM A", "items": rows}])
-        self.assertEqual(f.cert_request_groups(rows, [], globs), [{"team": "", "items": [row]} for row in rows])
-        self.assertEqual(f.cert_request_groups(rows[:1], ["TEAM A", "TEAM B"], globs),
-                         [{"team": "TEAM A", "items": rows[:1]}])
+        self.assertEqual([f.cert_request_team(host, "TEAM B\nTEAM A", globs) for host in hosts],
+                         ["TEAM A", "TEAM B", "TEAM B", "TEAM B"])
+        self.assertEqual(f.cert_request_team("win01", ["TEAM A"], globs), "TEAM A")
+        self.assertEqual(f.cert_request_team("win01", [], globs), "")
+        self.assertEqual(f.cert_request_team("esx-lnx02", ["TEAM A", "TEAM B"], globs), "TEAM A")
 
 
 class Names(unittest.TestCase):

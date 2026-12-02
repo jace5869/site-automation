@@ -977,14 +977,17 @@ def read_issued(
     return out
 
 
+_BUNDLE_WRITE_INFO = "INFO SA-CERTREQ-04: Could not save the CSR ZIP. Fix: check the destination path and write access."
+
+
 def write_bundle(folder, bundle):
     name = bundle.get("filename", "")
     try:
         if not re.fullmatch(r"[a-zA-Z0-9_-]+-csr-bundle-[0-9]{8}-[0-9]{4}\.zip", name):
             raise ValueError("invalid bundle filename")
         folder.write(name, base64.b64decode(bundle["b64"], validate=True))
-    except (DirFail, OSError, ValueError, KeyError) as error:
-        raise ValueError("SA-CERTREQ-04: Could not save the CSR ZIP. Fix: check the destination path and write access.") from error
+    except (DirFail, OSError, ValueError, KeyError):
+        return ""
     return folder.path(name)
 
 
@@ -1027,8 +1030,14 @@ def main():
     folder = None
     try:
         if p["action"] == "stage_bundle":
-            path = write_bundle(LocalFolder(p["dest"], require_root=True), p["bundle"]) if not m.check_mode else ""
-            m.exit_json(changed=bool(path), bundle_path=path)
+            path = ""
+            if not m.check_mode:
+                try:
+                    path = write_bundle(LocalFolder(p["dest"], require_root=True), p["bundle"])
+                except (DirFail, OSError):
+                    pass
+            m.exit_json(changed=bool(path), bundle_path=path,
+                        bundle_info=_BUNDLE_WRITE_INFO if not path and not m.check_mode else "")
         if not p["dest"].strip() and p["action"] != "read_issued":
             raise DirFail("SA-VMCERT-21", "configure vmware_cert_pending_dir before requesting a CSR")
         req_root = p["action"] == "read_issued"
@@ -1056,8 +1065,10 @@ def main():
         elif p["action"] == "write":
             res = write_requests(folder, p["items"], check_mode=m.check_mode, replace=p["replace"])
             changed = (not m.check_mode) and any(r["status"] == "written" for r in res)
-            bundle_path = write_bundle(folder, p["bundle"]) if p["bundle"] and not m.check_mode else ""
-            m.exit_json(changed=changed or bool(bundle_path), written=res, dest=folder.root, bundle_path=bundle_path)
+            save_bundle = bool(p["bundle"]) and not m.check_mode
+            bundle_path = write_bundle(folder, p["bundle"]) if save_bundle else ""
+            m.exit_json(changed=changed or bool(bundle_path), written=res, dest=folder.root, bundle_path=bundle_path,
+                        bundle_info=_BUNDLE_WRITE_INFO if save_bundle and not bundle_path else "")
         else:
             issued = read_issued(
                 folder,

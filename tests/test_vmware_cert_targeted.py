@@ -16,6 +16,7 @@ import importlib.util
 import ipaddress
 import json
 import os
+from pathlib import Path
 import shutil
 import socket
 import ssl
@@ -28,9 +29,16 @@ import zipfile
 from types import SimpleNamespace as NS
 from unittest.mock import patch
 
+import yaml
+
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(REPO, "plugins", "filter"))
 sys.path.insert(0, os.path.join(REPO, "roles", "vmware_vm", "library"))
 sys.path.insert(0, os.path.join(REPO, "roles", "site_email", "library"))
+
+from cert_order_filters import cert_request_bundle  # noqa: E402
+
+PEM = "-----BEGIN CERTIFICATE REQUEST-----\nZHVtbXk=\n-----END CERTIFICATE REQUEST-----\n"
 
 def _load_mod(modname, path):
     spec = importlib.util.spec_from_file_location(modname, path)
@@ -275,10 +283,7 @@ class DirectoryAndVerifyTests(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def test_bulk_zip_is_written_at_the_share_root(self):
-        sys.path.insert(0, os.path.join(REPO, "plugins", "filter"))
-        from cert_order_filters import cert_request_bundle
-
-        rows = [{"host": host, "csr": "test CSR for " + host} for host in ("esx01", "esx02")]
+        rows = [{"host": host, "csr": PEM} for host in ("esx01", "esx02")]
         bundle = cert_request_bundle(rows, "vmware", "20261202-0830")
         folder = vdir.open_folder(self.tmp)
         try:
@@ -286,15 +291,12 @@ class DirectoryAndVerifyTests(unittest.TestCase):
             self.assertEqual(path, os.path.join(self.tmp, bundle["filename"]))
             with zipfile.ZipFile(path) as archive:
                 self.assertEqual(archive.namelist(), ["esx01.csr", "esx02.csr", "manifest.txt"])
-                self.assertEqual(archive.read("esx02.csr"), b"test CSR for esx02")
+                self.assertEqual(archive.read("esx02.csr"), PEM.encode())
         finally:
             folder.close()
 
     def test_stage_bulk_zip_for_email_uses_temporary_directory(self):
-        sys.path.insert(0, os.path.join(REPO, "plugins", "filter"))
-        from cert_order_filters import cert_request_bundle
-
-        rows = [{"host": host, "csr": "test CSR for " + host} for host in ("esx01", "esx02")]
+        rows = [{"host": host, "csr": PEM} for host in ("esx01", "esx02")]
         bundle = cert_request_bundle(rows, "vmware", "20261202-0830")
         module = NS(params={"action": "stage_bundle", "dest": self.tmp, "bundle": bundle, "ca_bundle": ""},
                     check_mode=False)
@@ -302,8 +304,34 @@ class DirectoryAndVerifyTests(unittest.TestCase):
             with patch.object(module, "exit_json", side_effect=SystemExit, create=True) as result:
                 with self.assertRaises(SystemExit):
                     vdir.main()
-                result.assert_called_once_with(changed=True, bundle_path=os.path.join(self.tmp, bundle["filename"]))
+                result.assert_called_once_with(changed=True, bundle_path=os.path.join(self.tmp, bundle["filename"]),
+                                               bundle_info="")
             check.assert_not_called()
+
+    def test_refused_zip_keeps_individual_csrs_and_reports_info(self):
+        rows = [{"host": host, "csr": _make_pki(host)["csr_pem"]} for host in ("esx01.example.mil", "esx02.example.mil")]
+        bundle = cert_request_bundle(rows, "vmware", "20261202-0830")
+        folder = vdir.open_folder(self.tmp)
+        write = folder.write
+
+        def refuse_zip(name, content):
+            if name.endswith(".zip"):
+                raise PermissionError("fixture ZIP refused")
+            return write(name, content)
+
+        module = NS(params={"action": "write", "dest": self.tmp, "bundle": bundle, "ca_bundle": "",
+                            "auth": "negotiate", "encrypt": False, "port": 445, "timeout": 30,
+                            "items": rows, "replace": False}, check_mode=False)
+        with patch.object(vdir, "AnsibleModule", return_value=module), patch.object(vdir, "open_folder", return_value=folder), \
+                patch.object(vdir, "require_persistent"), patch.object(folder, "write", side_effect=refuse_zip), \
+                patch.object(module, "exit_json", side_effect=SystemExit, create=True) as result:
+            with self.assertRaises(SystemExit):
+                vdir.main()
+        self.assertTrue(result.call_args.kwargs["changed"])
+        self.assertEqual(result.call_args.kwargs["bundle_path"], "")
+        self.assertIn("INFO SA-CERTREQ-04", result.call_args.kwargs["bundle_info"])
+        for row in rows:
+            self.assertEqual(Path(self.tmp, row["host"], row["host"] + ".csr").read_text(), row["csr"])
 
     def test_directory_layout_pending_and_path_traversal(self):
         pki = _make_pki("esx01.example.mil")
@@ -893,6 +921,43 @@ class PlaybookValidationTests(unittest.TestCase):
         if extra_env:
             env.update(extra_env)
         return subprocess.run(cmd, cwd=REPO, env=env, capture_output=True, text=True)
+
+    def test_mail_retries_once_with_only_individual_csrs_after_zip_refusal(self):
+        root = Path(self.tmp)
+        role = root / "roles/site_email/tasks"
+        role.mkdir(parents=True)
+        (role / "main.yml").write_text("""
+- ansible.builtin.set_fact:
+    attempts: "{{ attempts + [_report_attachments | map(attribute='filename') | list] }}"
+- ansible.builtin.fail:
+    msg: Relay refused the ZIP
+  when: _report_attachments | selectattr('filename', 'match', '.*[.]zip$') | list | length > 0
+- ansible.builtin.set_fact:
+    _email_sent: {recipients: ["pki@example.mil"], refused: []}
+""")
+        for name in ("cert_request_email.yml", "cert_pending_update.yml"):
+            (root / name).symlink_to(Path(REPO, "roles/vmware_vm/tasks", name))
+        rows = [{"host": host, "status": "made", "csr": PEM} for host in ("esx01", "esx02")]
+        bundle = cert_request_bundle(rows, "vmware", "20261202-0830")
+        play = root / "mail.yml"
+        play.write_text(yaml.safe_dump([{
+            "hosts": "localhost", "gather_facts": False,
+            "vars": {"attempts": [], "_cert_request_bundle": bundle, "_vcert_result": {"certs": rows},
+                     "_vcr_email_group": {"certs": rows, "recipients": ["pki@example.mil"]},
+                     "_vcr_email_errors": [], "_vcr_outputs_log": [], "_vcr_bundle_emailed": False,
+                     "_vcr_force": False, "_vcr_maint_records": [], "_vcr_ritms": {}, "_vcr_dir_map": {}},
+            "tasks": [{"ansible.builtin.include_tasks": "cert_request_email.yml"},
+                      {"ansible.builtin.assert": {"that": [
+                          "attempts == expected_attempts", "_vcr_email_errors == []", "not _vcr_bundle_emailed",
+                          "_vcr_outputs_log[0].status == 'sent'"]}}],
+        }]))
+        csrs = ["esx01.csr", "esx02.csr"]
+        proc = self._run_pb(str(play), {"expected_attempts": [csrs + [bundle["filename"]], csrs]}, extra_env={
+            "ANSIBLE_ROLES_PATH": str(root / "roles"), "ANSIBLE_LIBRARY": str(Path(REPO, "roles/vmware_vm/library")),
+            "ANSIBLE_LOCAL_TEMP": self.tmp, "ANSIBLE_REMOTE_TEMP": self.tmp,
+        })
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("INFO SA-CERTREQ-06", proc.stdout)
 
     def test_request_and_install_coded_guards(self):
         # SA-VMCERT-01 / SA-LIMIT-01

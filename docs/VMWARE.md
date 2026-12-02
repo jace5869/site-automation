@@ -1934,14 +1934,15 @@ Grant the vCenter credential `Host.Config.Maintenance` on each ESXi host whose m
 ### Assign by team or deliver a bulk ZIP
 
 To enable **Assign the request to (team)**, set `cert_request_teams` and `cert_request_team_hosts` in inventory
-and run **AAP - set up job templates**. One selected team gets all new CSRs on one ServiceNow request.
-Multiple teams get separate requests based on host globs, with unmatched hosts going to the first selected
-team. ServiceNow assignment is attempted on the RITM and its catalog tasks.
+and run **AAP - set up job templates**. Each CSR gets its own ServiceNow request, and each request is
+assigned to its team's group using the host globs. Unmatched hosts go to the first selected team. The job
+attempts assignment on the RITM and its catalog tasks.
 
 Use **Bundle the CSRs into one zip (for the PKI site's bulk upload)** when requesting multiple CSRs.
 The share or directory gets `<prefix>-csr-bundle-YYYYmmdd-HHMM.zip` at its root. The prefix is `vmware`
-for a CLI run and includes the job ID in AAP. Email gets a ZIP of the CSRs sent to those recipients. ServiceNow also gets a ZIP when possible. The individual CSR files still
-go to each enabled output. A RITM carrying one CSR gets its PEM in a work note by default. See
+for a CLI run and includes the job ID in AAP. ServiceNow gets the ZIP on each team's first RITM. Email
+recipients receiving all the individual CSRs also get the ZIP. If that email fails, the job retries once
+with the individual files. Each RITM gets its CSR PEM in a work note by default. See
 [certificate request setup and troubleshooting](CERT_RENEWAL_CATALOG.md#team-assignment-bulk-upload-and-csr-work-notes).
 
 ### The check (reads only)

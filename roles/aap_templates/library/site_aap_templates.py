@@ -882,14 +882,19 @@ class Templates(object):
                 got = [str(q.get("variable")) for q in spec]
                 add = [q for q in qs if q["variable"] not in got]
                 refresh = False
-                if team_choices and any(q["variable"] == "cert_request_team" for q in qs) and "cert_request_team" in got:
+                remove_team = False
+                if "cert_request_team" in got and any(q["variable"] == "cert_request_team" for q in e["survey"]):
                     idx = got.index("cert_request_team")
                     team = spec[idx]
                     old = team.get("choices") or []
                     default = team.get("default") or ""
                     selected = default.splitlines() if isinstance(default, str) else default
                     keep = [choice for choice in selected if choice in team_choices]
-                    if (old.splitlines() if isinstance(old, str) else old) != team_choices or team.get("type") != "multiselect" or keep != selected:
+                    if not team_choices:
+                        spec = [q for q in spec if q.get("variable") != "cert_request_team"]
+                        got = [q for q in got if q != "cert_request_team"]
+                        remove_team = True
+                    elif (old.splitlines() if isinstance(old, str) else old) != team_choices or team.get("type") != "multiselect" or keep != selected:
                         spec[idx] = dict(team, type="multiselect", choices="\n".join(team_choices) if isinstance(old, str) else team_choices,
                                          default="\n".join(keep))
                         refresh = True
@@ -899,7 +904,7 @@ class Templates(object):
                 # (none there before) is turned on with the questions it gets
                 turn_on = not enabled and (not have.get("spec") or self.p["overwrite"])
                 left_off = not enabled and not turn_on
-                if not add and not refresh and (enabled or left_off):
+                if not add and not refresh and not remove_team and (enabled or left_off):
                     if left_off:
                         self.row_of(name)["survey"] = ("its survey is off: left off - the workflows that give its steps answers are "
                                                        "skipped until it is on (aap_templates_overwrite: true turns it on)")
@@ -910,12 +915,14 @@ class Templates(object):
                     "; its survey is off: left off (aap_templates_overwrite: true turns it on)" if left_off else "")
                 if refresh:
                     tail += "; would refresh cert_request_team choices" if self.check else "; refreshed cert_request_team choices"
+                if remove_team:
+                    tail += "; would remove cert_request_team" if self.check else "; removed cert_request_team"
                 if self.check:                  # its questions as they will be: there (on) and added
                     if not left_off:
                         self.survey_adds[name] = got + [q["variable"] for q in add]
                     r["survey"] = ("would add survey question(s): %s" % words if add else "") + tail
                     continue
-                if add or refresh:
+                if add or refresh or remove_team:
                     self.write("POST", path + "survey_spec/", {"name": have.get("name") or "", "description": have.get("description") or "",
                                                                "spec": spec + add})
                 if turn_on:

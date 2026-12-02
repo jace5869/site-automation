@@ -73,7 +73,9 @@ def followup(call, request, bundle, bundle_location, csr_in_note):
             messages.append("INFO SA-CERTREQ-01: %s assignment to %s was incomplete. Fix: %s." % (number, team, fix))
             notes.append("please assign to " + team)
 
-    if bundle:
+    if bundle.get("ritm"):
+        notes.append("CSR bundle %s is on %s" % (bundle["filename"], bundle["ritm"]))
+    elif bundle:
         data = base64.b64decode(bundle["b64"])
         name = bundle["filename"]
         query = urlencode({"table_name": "sc_req_item", "table_sys_id": ritm, "file_name": name})
@@ -95,9 +97,9 @@ def followup(call, request, bundle, bundle_location, csr_in_note):
                             % (number, name, status, location))
             notes.append("CSR bundle %s: %s." % (name, location))
 
-    csrs = request["items"]
-    if csr_in_note and len(csrs) == 1:
-        notes.append("CSR for %s:\n%s" % (csrs[0]["host"], csrs[0]["csr"]))
+    csr = request["csr"]
+    if csr_in_note and csr.get("csr_pem"):
+        notes.append("CSR for %s:\n%s" % (csr["host"], csr["csr_pem"]))
     for note in notes:
         status, _ = call("PATCH", item, {"work_notes": note})
         if status in (200, 204):
