@@ -2768,6 +2768,20 @@ for h in sorted(hosts, key=lambda x: x.name):
     if not running:
         picked = h.name
         break
+if not picked:
+    # no empty host left by the earlier steps: empty one (the simulator's VMs) instead of skipping the section
+    for h in sorted(hosts, key=lambda x: x.name):
+        if h.name in ("DC0_C0_H1", "DC0_H0") or str(h.runtime.connectionState) != "connected":
+            continue
+        for v in [v for v in (h.vm or []) if str(v.runtime.powerState) == "poweredOn"]:
+            t = v.PowerOffVM_Task()
+            for _ in range(100):
+                if t.info.state in ("success", "error"):
+                    break
+                time.sleep(0.05)
+        if not [v for v in (h.vm or []) if str(v.runtime.powerState) == "poweredOn"]:
+            picked = h.name
+            break
 print(picked)
 Disconnect(si)
 EOPY
