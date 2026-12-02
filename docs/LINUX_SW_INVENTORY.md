@@ -158,7 +158,12 @@ run**). A CSV, JSON or zip bigger than `sw_inventory_email_max_mb` (10) is left 
 the share when the copy worked. The workbook always goes (its Packages sheet stops at `sw_inventory_xlsx_max_rows`). `sw_inventory_email: false`: no email; the website still has the CSV and the JSON.
 
 The website and the email are sent on their own: one failing never stops the other, and a page not written fails the
-job at its end like an export.
+job at its end like an export. On the report website (with `report_servers_view: true`), each read host row expands to
+show its **Installed packages** browser (filter box, **All** / **Changed** toggle, **Clear**, sortable **Package**,
+**Version-Release**, **Arch**, and **Installed** columns with changed packages first, and a **Download this host's CSV**
+link hosted beside the page). Package rows are embedded lazily as compact TSV up to `sw_inventory_web_max_packages`
+(default `5000` per host; above that the first `N` are shown and the full list is in the host's CSV). The email is
+unchanged.
 
 The report, results first, empty sections left off: **Hosts not read** (with why), **Outputs not written**,
 **File shares** (with more than one share: each with ok or failed), **Software changes (last night)** (added, removed, updated per host), **Top changed packages**, **Notes**.
@@ -179,6 +184,7 @@ The report, results first, empty sections left off: **Hosts not read** (with why
 | `sw_inventory_email` | `true` | Email the report with the files (`report_email_to`) |
 | `sw_inventory_email_max_mb` | `10` | The CSV, the JSON and the shield zip each at most (the workbook always goes) |
 | `sw_inventory_xlsx_max_rows` | `20000` | The workbook's Packages sheet at most (the CSV has all) |
+| `sw_inventory_web_max_packages` | `5000` | Installed packages embedded per host in the report website's server view (`0`: all; full list stays in the host's CSV) |
 | `sw_inventory_report_top` | `15` | The report's top changed packages |
 | `sw_inventory_read_timeout` | `120` | Seconds rpm may take on a host |
 | `sw_inventory_fail_on_output_error` | `true` | The job fails at its end when an export, the share, the website or the email failed |

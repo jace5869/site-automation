@@ -28,6 +28,8 @@ UTC = datetime.timezone.utc
 OUTPUTS = ("shield", "csv", "json")
 CSV_COLUMNS = ("host", "os", "kernel", "read_at", "name", "epoch", "version", "release", "arch", "vendor", "installed_at",
                "repo", "source_rpm")
+HOST_CSV_COLUMNS = CSV_COLUMNS + ("change", "old_version")
+WEB_MAX_PACKAGES = 5000
 
 
 # ---- reading -------------------------------------------------------------------------------------------------------
@@ -464,3 +466,238 @@ def xlsx_sheets(res, max_rows=20000):
             ch.append([h, c["name"], c["arch"], c["change"], c["old_evr"], c["new_evr"]])
     sheets.append({"name": "Changed since last run", "columns": ["Host", "Package", "Arch", "Change", "Old", "New"], "rows": ch})
     return sheets
+
+
+# ---- 1.149.4: website per-host package browser (compact TSV + per-host CSV) ----------------------------------------
+
+def _tsv_clean(v):
+    """Sanitize one TSV field: no tabs/newlines, and escape \\ < > so embedded <script type='text/plain'> is XSS-safe."""
+    s = str("" if v is None else v).replace("\r", " ").replace("\n", " ").replace("\t", " ")
+    if "\\" in s:
+        s = s.replace("\\", "\\\\")
+    if "<" in s:
+        s = s.replace("<", "\\x3c")
+    if ">" in s:
+        s = s.replace(">", "\\x3e")
+    return s
+
+
+def _pkg_evr(p):
+    """Package version-release string (epoch:version-release when epoch > 0); tolerates pre-formatted evr/version_release."""
+    if not isinstance(p, dict):
+        return ""
+    if p.get("evr") not in (None, ""):
+        return str(p["evr"])
+    if p.get("version_release") not in (None, ""):
+        return str(p["version_release"])
+    return evr(p)
+
+
+def _pkg_date(p):
+    """Install date YYYY-MM-DD from installed_at, installed, or installtime ('' when unknown)."""
+    if not isinstance(p, dict):
+        return ""
+    raw = str(p.get("installed_at") or p.get("installed") or "").strip()
+    if not raw and p.get("installtime") not in (None, ""):
+        raw = _iso(p.get("installtime"))
+    return raw[:10] if len(raw) >= 10 else raw
+
+
+def _norm_chg(c):
+    """Normalize a change entry -> (code: new|upd|rem|'', name, arch, old_evr, new_evr)."""
+    if not isinstance(c, dict):
+        return "", "", "", "", ""
+    act = str(c.get("change") or c.get("action") or "").strip().lower()
+    code = "new" if act in ("added", "installed", "add", "new") else (
+        "rem" if act in ("removed", "erased", "remove", "rem") else (
+            "upd" if act in ("updated", "changed", "update", "upd") else ""))
+    name = str(c.get("name") or c.get("package") or "").strip()
+    arch = str(c.get("arch") or "").strip()
+    old_v = str(c.get("old_evr") or c.get("before") or c.get("old") or "").strip()
+    new_v = str(c.get("new_evr") or c.get("after") or c.get("new") or c.get("version") or "").strip()
+    return code, name, arch, old_v, new_v
+
+
+def host_pkg_rows(packages, host_changes=None, max_packages=WEB_MAX_PACKAGES):
+    """Build changed-first package rows for one host's website table:
+    [[name, version_release, arch, installed_date, chg_code, old_evr], ...].
+    Order: new, updated, removed (each sorted by name/evr/arch), then unchanged in rpm package sort order.
+    max_packages <= 0 means no cap; when capped, changed packages stay at the top."""
+    pkgs = [unslim(p) if isinstance(p, (list, tuple)) else p for p in (packages or []) if isinstance(p, (dict, list, tuple))]
+    chg_list = list(host_changes or [])
+    # Index added/updated changes so each matching installed instance consumes at most one change record.
+    exact = {}     # (name, arch, new_evr) -> [(code, old_evr), ...]
+    by_nv = {}     # (name, new_evr) -> [(code, old_evr), ...] for hand-crafted changes without arch
+    rem_rows = []
+    for c in chg_list:
+        code, name, arch, old_v, new_v = _norm_chg(c)
+        if not code or not name:
+            continue
+        if code == "rem":
+            rem_rows.append([name, old_v, arch, "", "rem", ""])
+        elif arch:
+            exact.setdefault((name, arch, new_v), []).append((code, old_v))
+        else:
+            by_nv.setdefault((name, new_v), []).append((code, old_v))
+
+    new_rows, upd_rows, unchg_rows = [], [], []
+    for p in sort_packages(pkgs):
+        nm = str(p.get("name") or "")
+        vr = _pkg_evr(p)
+        ar = str(p.get("arch") or "")
+        dt = _pkg_date(p)
+        code, old_v = "", ""
+        q = exact.get((nm, ar, vr))
+        if q:
+            code, old_v = q.pop(0)
+        else:
+            q2 = by_nv.get((nm, vr))
+            if q2:
+                code, old_v = q2.pop(0)
+        row = [nm, vr, ar, dt, code, old_v if code == "upd" else ""]
+        if code == "new":
+            new_rows.append(row)
+        elif code == "upd":
+            upd_rows.append(row)
+        else:
+            unchg_rows.append(row)
+
+    key_fn = lambda r: (r[0].lower(), r[1].lower(), r[2].lower())
+    new_rows.sort(key=key_fn)
+    upd_rows.sort(key=key_fn)
+    rem_rows.sort(key=key_fn)
+    all_rows = new_rows + upd_rows + rem_rows + unchg_rows
+    limit = int(max_packages) if max_packages is not None else WEB_MAX_PACKAGES
+    capped = limit > 0 and len(all_rows) > limit
+    kept = all_rows[:limit] if capped else all_rows
+    return {
+        "rows": kept,
+        "installed": len(pkgs),
+        "removed": len(rem_rows),
+        "changed": len(new_rows) + len(upd_rows) + len(rem_rows),
+        "total_rows": len(all_rows),
+        "shown": len(kept),
+        "capped": capped,
+        "limit": limit if limit > 0 else 0,
+    }
+
+
+def encode_host_pkg_lines(rows):
+    """Compact TSV lines for one host (name\\tevr\\tarch\\tinstalled[\\tchg[\\told_evr]]; leading '#' escaped as \\x23)."""
+    out = []
+    for r in rows or []:
+        nm = _tsv_clean(r[0])
+        if nm.startswith("#"):
+            nm = "\\x23" + nm[1:]
+        parts = [nm, _tsv_clean(r[1]), _tsv_clean(r[2]), _tsv_clean(r[3])]
+        chg = str(r[4] or "") if len(r) > 4 else ""
+        old_v = str(r[5] or "") if len(r) > 5 else ""
+        if chg:
+            parts.append(_tsv_clean(chg))
+            if old_v:
+                parts.append(_tsv_clean(old_v))
+        out.append("\t".join(parts))
+    return out
+
+
+def encode_pkg_tsv(hosts_tsv):
+    """Assemble multi-host safe TSV block for <script type='text/plain' class='sw-pkg-data'>.
+    hosts_tsv: [(host, rows_or_preencoded_tsv_str), ...]."""
+    chunks = []
+    for host, data in hosts_tsv or []:
+        if not host:
+            continue
+        if isinstance(data, str):
+            body = data
+        else:
+            body = "\n".join(encode_host_pkg_lines(data))
+        chunks.append("#" + _tsv_clean(host) + ("\n" + body if body else ""))
+    return "\n".join(chunks)
+
+
+def _safe_web_name(name):
+    """Match plugins/module_utils/site_report_files.safe_file_name so site-report-file: links always resolve."""
+    base = str(name or "").replace("\\", "/").rsplit("/", 1)[-1]
+    s = re.sub(r"-+\.", ".", re.sub(r"-{2,}", "-", re.sub(r"[^A-Za-z0-9._-]+", "-", base))).strip(".-_")
+    if len(s) > 100:
+        dot = s.rfind(".")
+        root, ext = (s[:dot], s[dot:]) if dot > 0 else (s, "")
+        s = root[:100 - len(ext)].rstrip(".-_") + ext
+    return s
+
+
+def host_csv_names(hosts, read_at=""):
+    """Deterministic unique safe per-host CSV filenames: {host: '<short>-packages-YYYY-MM-DD.csv'}.
+    Uses full host name when two hosts share a short name (case-insensitive), and appends -2/-3 if needed."""
+    day = str(read_at or "")[:10]
+    if not re.match(r"^\d{4}-\d{2}-\d{2}$", day):
+        day = "latest"
+    names = [str(h["host"] if isinstance(h, dict) else h) for h in (hosts or [])]
+    short_counts = {}
+    for h in names:
+        sh = short_name(h).lower()
+        short_counts[sh] = short_counts.get(sh, 0) + 1
+    out, seen = {}, set()
+    for h in names:
+        stem = short_name(h) if short_counts.get(short_name(h).lower(), 0) == 1 else h
+        cand = _safe_web_name("%s-packages-%s.csv" % (stem, day)) or _safe_web_name("host-packages-%s.csv" % day)
+        root, ext, n = cand[:-4], ".csv", 2
+        while cand.lower() in seen:
+            tail = "-%d%s" % (n, ext)
+            cand, n = root[:100 - len(tail)].rstrip(".-_") + tail, n + 1
+        seen.add(cand.lower())
+        out[h] = cand
+    return out
+
+
+def host_csv_text(host_doc, host_changes=None):
+    """Full uncapped per-host CSV (HOST_CSV_COLUMNS) with changed packages first and Excel formula neutralization."""
+    h = host_doc if isinstance(host_doc, dict) else {}
+    host = str(h.get("host") or "")
+    os_s = str(h.get("os") or "")
+    kern = str(h.get("kernel") or "")
+    read_at = str(h.get("read_at") or "")
+    pkgs = [p for p in (h.get("packages") or []) if isinstance(p, dict)]
+    exact, by_nv, rem_rows = {}, {}, []
+    for c in (host_changes or []):
+        code, name, arch, old_v, new_v = _norm_chg(c)
+        if not code or not name:
+            continue
+        if code == "rem":
+            rem_rows.append([host, os_s, kern, read_at, name, "", old_v, "", arch, "", "", "", "", "removed", old_v])
+        elif arch:
+            exact.setdefault((name, arch, new_v), []).append((code, old_v))
+        else:
+            by_nv.setdefault((name, new_v), []).append((code, old_v))
+
+    chg_map = {"new": "added", "upd": "updated"}
+    added_r, updated_r, unchanged_r = [], [], []
+    for p in sort_packages(pkgs):
+        nm = str(p.get("name") or "")
+        vr = _pkg_evr(p)
+        ar = str(p.get("arch") or "")
+        code, old_v = "", ""
+        q = exact.get((nm, ar, vr))
+        if q:
+            code, old_v = q.pop(0)
+        else:
+            q2 = by_nv.get((nm, vr))
+            if q2:
+                code, old_v = q2.pop(0)
+        row = [host, os_s, kern, read_at, nm, "" if p.get("epoch") is None else str(p["epoch"]),
+               str(p.get("version") or ""), str(p.get("release") or ""), ar, str(p.get("vendor") or ""),
+               str(p.get("installed_at") or ""), str(p.get("repo") or ""), str(p.get("sourcerpm") or ""),
+               chg_map.get(code, "unchanged"), old_v if code == "upd" else ""]
+        if code == "new":
+            added_r.append(row)
+        elif code == "upd":
+            updated_r.append(row)
+        else:
+            unchanged_r.append(row)
+    rem_rows.sort(key=lambda r: (r[4].lower(), r[6].lower(), r[8].lower()))
+    buf = io.StringIO()
+    w = csv.writer(buf, lineterminator="\r\n")
+    w.writerow(HOST_CSV_COLUMNS)
+    for r in added_r + updated_r + rem_rows + unchanged_r:
+        w.writerow([_cell(x) for x in r])
+    return buf.getvalue()

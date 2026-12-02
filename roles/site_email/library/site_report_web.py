@@ -2446,6 +2446,8 @@ def keep(module, p, page, latest, index, urls, where, win, hosted=(), refused=()
     downloads, refused = [], list(refused)
     for f in hosted:
         more = downloads + [{'filename': f['name'], 'b64': base64.b64encode(rf.read_bytes(f)).decode('ascii'), 'desc': f.get('desc') or ''}]
+        if f.get('inline_only'):
+            more[-1]['inline_only'] = True
         t2, c2 = pack(dict(doc, downloads=more, downloads_refused=refused), limit) if text and not cut else ('', [1])
         if t2 and not c2:
             downloads = more

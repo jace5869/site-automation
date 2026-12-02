@@ -151,6 +151,16 @@ def _site_time():
     return _TIME_MOD[0]
 
 
+@lru_cache(maxsize=1)
+def _site_sw():
+    """Load plugins/module_utils/site_sw_inventory.py by path (Ansible loads filter plugins by path)."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "module_utils", "site_sw_inventory.py")
+    spec = importlib.util.spec_from_file_location("site_sw_inventory_for_server_view", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 @lru_cache(maxsize=None)
 def _report_filter(name):
     path = os.path.join(os.path.dirname(__file__), name + ".py")
@@ -2356,7 +2366,7 @@ def _list_only_section(title, servers_in, tiles, opts=None):
             s["fix"] = h_fix
             if h_hint and not s.get("hint"):
                 s["hint"] = h_hint
-        expandable = bool(s.get("missing") or s.get("status") == "unknown" or s.get("findings") or s.get("subs") or s.get("capped"))
+        expandable = bool(s.get("expandable") or s.get("missing") or s.get("status") == "unknown" or s.get("findings") or s.get("subs") or s.get("capped") or s.get("pkg_panel"))
         s["expandable"] = expandable
         s.setdefault("subs", [])
         s.setdefault("fix", "")
@@ -2435,8 +2445,13 @@ def sw_inventory_server_view(data, opts=None):
     first_seen = set(d.get("first_seen") or [])
     default_read_at = str(d.get("read_at") or "").strip()
     max_changes = int(o.get("max_changes") or 30)
+    sw_mod = _site_sw()
+    max_pkgs = int(o["max_packages"]) if "max_packages" in o and o["max_packages"] is not None else int(
+        d.get("web_max_packages", sw_mod.WEB_MAX_PACKAGES)
+    )
 
     servers = []
+    pkg_tsv_hosts = []
     total_pkgs = 0
     changed_hosts = 0
 
@@ -2446,7 +2461,9 @@ def sw_inventory_server_view(data, opts=None):
         name = str(h.get("host") or "").strip()
         if not name:
             continue
-        pkgs = int(h.get("packages") or 0)
+        raw_pkgs = h.get("packages")
+        pkg_list = h.get("package_list") if isinstance(h.get("package_list"), list) else (raw_pkgs if isinstance(raw_pkgs, list) else None)
+        pkgs = len(pkg_list) if pkg_list is not None else int(raw_pkgs or 0)
         total_pkgs += pkgs
         os_str = str(h.get("os") or "").strip()
         kern = str(h.get("kernel") or "").strip()
@@ -2457,6 +2474,60 @@ def sw_inventory_server_view(data, opts=None):
         is_chg = len(chgs) > 0
         if is_chg:
             changed_hosts += 1
+        # 1.149.4: per-host embedded package browser (Variant B: lazy TSV, capped at sw_inventory_web_max_packages)
+        pkg_panel = None
+        p_in = h.get("pkg_data") if isinstance(h.get("pkg_data"), dict) else None
+        if p_in is not None and (int(p_in.get("total_rows") or 0) > 0 or p_in.get("tsv")):
+            installed_n = int(p_in.get("installed") or pkgs)
+            removed_n = int(p_in.get("removed") or 0)
+            changed_n = int(p_in.get("changed") or 0)
+            total_rows_n = int(p_in.get("total_rows") or (installed_n + removed_n))
+            shown_n = int(p_in.get("shown") or total_rows_n)
+            capped_b = bool(p_in.get("capped"))
+            limit_n = int(p_in.get("limit") or max_pkgs)
+            csv_file = str(p_in.get("csv_file") or h.get("csv_file") or "").strip()
+            tsv_str = str(p_in.get("tsv") or "")
+            if max_pkgs > 0 and shown_n > max_pkgs and tsv_str:
+                lines_p = tsv_str.splitlines()[:max_pkgs]
+                tsv_str = "\n".join(lines_p)
+                shown_n = len(lines_p)
+                capped_b = total_rows_n > shown_n
+                limit_n = max_pkgs
+            pkg_tsv_hosts.append((name, tsv_str))
+            count_lbl = "{:,}".format(installed_n) + ((" · %d removed" % removed_n) if removed_n else "")
+            pkg_panel = {
+                "installed": installed_n,
+                "installed_fmt": "{:,}".format(installed_n),
+                "removed": removed_n,
+                "changed": changed_n,
+                "total_rows": total_rows_n,
+                "rows_fmt": "{:,}".format(total_rows_n),
+                "shown": shown_n,
+                "shown_fmt": "{:,}".format(shown_n),
+                "capped": capped_b,
+                "limit": limit_n,
+                "csv_file": csv_file,
+                "count_label": count_lbl,
+            }
+        elif pkg_list is not None and (len(pkg_list) > 0 or chgs):
+            pinfo = sw_mod.host_pkg_rows(pkg_list, chgs, max_pkgs)
+            if pinfo["total_rows"] > 0:
+                pkg_tsv_hosts.append((name, pinfo["rows"]))
+                count_lbl = "{:,}".format(pinfo["installed"]) + ((" · %d removed" % pinfo["removed"]) if pinfo["removed"] else "")
+                pkg_panel = {
+                    "installed": pinfo["installed"],
+                    "installed_fmt": "{:,}".format(pinfo["installed"]),
+                    "removed": pinfo["removed"],
+                    "changed": pinfo["changed"],
+                    "total_rows": pinfo["total_rows"],
+                    "rows_fmt": "{:,}".format(pinfo["total_rows"]),
+                    "shown": pinfo["shown"],
+                    "shown_fmt": "{:,}".format(pinfo["shown"]),
+                    "capped": pinfo["capped"],
+                    "limit": pinfo["limit"],
+                    "csv_file": str(h.get("csv_file") or "").strip(),
+                    "count_label": count_lbl,
+                }
         fs = []
         cap_list = []
         cap_n = 0
@@ -2508,7 +2579,7 @@ def sw_inventory_server_view(data, opts=None):
                 "title": "Repository note", "evidence": str(h["repo_note"]), "since": "", "fix": "", "hint": "", "buttons": [],
             })
 
-        servers.append({
+        srv_entry = {
             "host": name, "ip": "", "meta": meta, "status": "ok", "status_label": "Read",
             "missing": False, "unchecked": False, "changed": is_chg, "reason": "",
             "counts": {"critical": 0, "warning": 0, "low": 0, "info": len(fs), "total": len(fs)},
@@ -2516,7 +2587,11 @@ def sw_inventory_server_view(data, opts=None):
             "checklists": [], "checklist_breakdown": [], "host_buttons": [],
             "findings": fs, "capped": cap_list, "capped_total": cap_n,
             "capped_text": "; ".join(x["text"] for x in cap_list),
-        })
+        }
+        if pkg_panel is not None:
+            srv_entry["pkg_panel"] = pkg_panel
+            srv_entry["expandable"] = True
+        servers.append(srv_entry)
 
     for b in not_read:
         if not isinstance(b, dict):
@@ -2566,7 +2641,7 @@ def sw_inventory_server_view(data, opts=None):
     summary_text = "%d server%s: %s" % (n_tot, "" if n_tot == 1 else "s", ", ".join(parts))
     note = ("%d host%s left out on purpose (skipped)." % (n_skip, "" if n_skip == 1 else "s")) if n_skip else ""
 
-    return _list_only_section(
+    sec = _list_only_section(
         str(o.get("title") or "Servers"),
         servers,
         tiles,
@@ -2582,6 +2657,9 @@ def sw_inventory_server_view(data, opts=None):
             "counts": {"read": n_read, "not_read": n_bad, "changed": changed_hosts, "skipped": n_skip, "packages": total_pkgs},
         },
     )
+    if pkg_tsv_hosts:
+        sec["pkg_tsv"] = sw_mod.encode_pkg_tsv(pkg_tsv_hosts)
+    return sec
 
 
 def _swr_skipped(host, patterns):

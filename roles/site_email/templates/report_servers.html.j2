@@ -155,7 +155,7 @@
 {%- set tgd = tg.data | default({}) | safe_data %}
 {%- set rst = srv.status if srv.status in words else 'unknown' %}
 {%- set _subs = srv.subs | default([]) %}
-{%- set _exp = srv.expandable if srv.expandable is defined else (srv.missing or srv.unchecked | default(false) or srv.findings or _subs or srv.capped | default([])) %}
+{%- set _exp = srv.expandable if srv.expandable is defined else (srv.missing or srv.unchecked | default(false) or srv.findings or _subs or srv.capped | default([]) or srv.pkg_panel | default(false)) %}
 {%- set hide_nums = srv.missing or (srv.unchecked | default(false) and not srv.findings and not _subs) %}
 <tr class="r-{{ rst }}"{% for k in tgd if k != 'expandable' %} data-{{ k | e }}="{{ tgd[k] | e }}"{% endfor %} data-expandable="{{ '1' if _exp else '0' }}"{% if tg.id | default('') %} id="{{ tg.id | e }}"{% endif %}>
 <td class="k-x">{% if _exp %}<button class="xb" type="button" aria-expanded="false" aria-label="Open {{ srv.host | e }}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>{% endif %}</td>
@@ -163,7 +163,7 @@
 <td class="nw" data-l="Status" data-v="{{ srv.status_label | e }}">{{ chip(rst, srv.status_label) }}</td>
 {%- if _list_only %}
 <td class="k-mid srv-meta-col" data-l="{{ s.meta_col_label | default('Details') | e }}" data-v="{{ (srv.meta or '-') | e }}"><span class="cv">{{ (srv.meta or '-') | e }}</span></td>
-<td class="k-long srv-worst" data-l="{{ s.summary_col_label | default('Summary') | e }}" data-v="{{ srv.worst | e }}"><span class="cv">{% if srv.missing %}<span class="srv-nc">Not checked:</span> {% endif %}{{ keep(srv.findings[0].title if not _list_only and srv.findings else srv.worst) }}{% if srv.capped_total | default(0) > 0 %}<br><span class="cap-pill">and {{ srv.capped_total }} more not listed</span>{% endif %}</span></td>
+<td class="k-long srv-worst" data-l="{{ s.summary_col_label | default('Summary') | e }}" data-v="{{ srv.worst | e }}"><span class="cv">{% if srv.missing %}<span class="srv-nc">Not checked:</span> {% endif %}{{ keep(srv.findings[0].title if not _list_only and srv.findings else srv.worst) }}{% if srv.capped_total | default(0) > 0 %}<br><span class="cap-pill">and {{ srv.capped_total }} more not listed</span>{% endif %}{% if srv.pkg_panel | default(false) %}<br><button type="button" class="pkg-row-cue" data-cue-toggle data-label-closed="Show {{ srv.pkg_panel.installed_fmt | e }} package{{ '' if srv.pkg_panel.installed == 1 else 's' }}" data-label-open="Hide packages"><span class="cue-t">Show {{ srv.pkg_panel.installed_fmt | e }} package{{ '' if srv.pkg_panel.installed == 1 else 's' }}</span> <span class="chev" aria-hidden="true">&#9656;</span></button>{% endif %}</span></td>
 {%- elif _metric_cols %}
 {%- for mc in _metric_cols %}
 {%- set _mv = (srv.metrics | default({})).get(mc.key, 0) %}
@@ -247,6 +247,29 @@
 {%- if srv.capped | default([]) %}
 <p class="srv-capped" role="note">{{ icon('warning') }}<span>Findings truncated: {{ srv.capped_text | e }}.</span></p>
 {%- endif %}
+{%- if srv.pkg_panel | default(false) %}
+{%- set pp = srv.pkg_panel %}
+<section class="srv-sub pkg-panel" data-pkg-host="{{ srv.host | e }}" data-pkg-total="{{ pp.total_rows | int }}" data-pkg-installed="{{ pp.installed | int }}" data-pkg-capped="{{ '1' if pp.capped else '0' }}" data-pkg-limit="{{ pp.limit | int }}">
+<h4 class="srv-sub-h">Installed packages <span class="count">{{ pp.count_label | e }}</span></h4>
+{%- if pp.capped %}
+<p class="pkg-cap" role="note">{{ icon('warning') }}<span>First {{ pp.limit | int }} shown - full list in the CSV ({{ pp.installed_fmt | e }} installed).</span></p>
+{%- endif %}
+<div class="pkg-bar">
+<input class="filter pkg-q" type="search" placeholder="Filter {{ pp.installed_fmt | e }} package{{ '' if pp.installed == 1 else 's' }}..." aria-label="Filter packages on {{ srv.host | e }}">
+{%- if pp.changed | default(0) > 0 %}
+<div class="pkg-seg" role="group" aria-label="Change filter"><button type="button" class="pkg-btn" data-chg-mode="all" aria-pressed="true">All ({{ pp.rows_fmt | e }})</button><button type="button" class="pkg-btn" data-chg-mode="changed" aria-pressed="false">Changed ({{ pp.changed | int }})</button></div>
+{%- endif %}
+<button type="button" class="pkg-clear" hidden>Clear</button>
+<span class="pkg-count">Showing {{ pp.shown_fmt | e }} of {{ pp.rows_fmt | e }}</span>
+{%- if pp.csv_file | default('') %}
+<a class="pkg-dl" href="site-report-file:{{ pp.csv_file | urlencode }}" download><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v8M4.8 7l3.2 3.2L11.2 7M2.5 12.2v1.3h11v-1.3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Download this host's CSV</span></a>
+{%- endif %}
+</div>
+<div class="pkg-tbl-wrap"><div class="pkg-tbl-scroll"><table class="pkg-tbl"><thead><tr><th class="c-pkg" scope="col"><button type="button" data-sort="0">Package<span class="sort" aria-hidden="true">&#8597;</span></button></th><th class="c-ver" scope="col"><button type="button" data-sort="1">Version-Release<span class="sort" aria-hidden="true">&#8597;</span></button></th><th class="c-arch" scope="col"><button type="button" data-sort="2">Arch<span class="sort" aria-hidden="true">&#8597;</span></button></th><th class="c-dt" scope="col"><button type="button" data-sort="3">Installed<span class="sort" aria-hidden="true">&#8597;</span></button></th></tr></thead><tbody data-pkg-body></tbody></table></div></div>
+<noscript><p class="pkg-empty">Enable JavaScript to browse the package table, or use the CSV download link above.</p></noscript>
+<div class="pkg-foot"><span>Click any column header to sort &middot; default order: changed first</span><span class="mono">{{ srv.host | e }}</span></div>
+</section>
+{%- endif %}
 </div></details></td></tr><!--/defer-detail-->
 {%- endif %}
 {%- endfor %}
@@ -258,5 +281,8 @@
 <div class="none">No servers in this run.</div>
 {%- endif %}
 </div>
+{%- if s.pkg_tsv | default('') %}
+<script type="text/plain" class="sw-pkg-data">{{ s.pkg_tsv }}</script>
+{%- endif %}
 </details>
 {%- endif %}

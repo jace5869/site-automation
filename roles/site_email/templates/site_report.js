@@ -125,7 +125,7 @@
   }
   function bindNew(root){
     bindCopy(root);
-    all('.tw table',root).forEach(function(tb){bindTable(tb);tb._capApply()});
+    all('.tw table',root).forEach(function(tb){bindTable(tb);if(tb._capApply)tb._capApply()});
     if(typeof bindServerCopy==='function')bindServerCopy(root);
     if(typeof bindTip==='function')all('[data-tip]',root).forEach(bindTip);
     if(typeof bindSpark==='function')all('svg.spark[data-points]',root).forEach(bindSpark);
@@ -1548,7 +1548,7 @@
   function capAll(){all('.tw table').forEach(function(tb){if(tb._capApply)tb._capApply()})}
   var deferredIds=Object.create(null);
   function bindTable(tb){
-    if(tb._capApply)return;
+    if(tb._capApply||tb.classList.contains('pkg-tbl'))return;
     var body=tb.tBodies[0],rows=[],pending=body.querySelector(':scope > script.defer-main,:scope > script.defer-mini');
     function register(start){
       for(var i=start;i<body.rows.length;i++){
@@ -1592,7 +1592,9 @@
        now (the VM tables come sorted by VM), not all the same (empty cells aside), sorts it the other way, so the click
        always shows. The
        whole header cell is the target, not only its button */
-    tb.querySelectorAll('th button').forEach(function(btn){var th=btn.parentNode,i=th.cellIndex;   /* 1.68.0: a column may have no button */
+    var theadBtns=tb.tHead?all('th button',tb.tHead):[];
+    var theadCells=tb.tHead?all('th',tb.tHead):[];
+    theadBtns.forEach(function(btn){var th=btn.parentNode,i=th.cellIndex;   /* 1.68.0: a column may have no button */
       th.addEventListener('click',function(e){if(!btn.contains(e.target))btn.click()});
       btn.addEventListener('click',function(){
       if(tb._expand)tb._expand();
@@ -1602,7 +1604,7 @@
           now=[].filter.call(body.rows,function(r){return !r.classList.contains('pt-fold')}).map(function(r){return skey(cval(r.cells[i]))}),inc=true,diff=false;
       for(var j=1;j<now.length;j++){var c=scmp(now[j-1],now[j],true);if(c>0)inc=false;if(c<0&&now[j]!==null)diff=true}
       if(!s&&inc&&diff)asc=false;
-      tb.querySelectorAll('th').forEach(function(h){var a=h.querySelector('.sort');h.removeAttribute('aria-sort');if(a)a.textContent='\u2195'});
+      theadCells.forEach(function(h){var a=h.querySelector('.sort');h.removeAttribute('aria-sort');if(a)a.textContent='\u2195'});
       th.setAttribute('aria-sort',asc?'ascending':'descending');btn.querySelector('.sort').textContent=asc?'\u25b2':'\u25bc';
       order(asc).forEach(function(r){body.appendChild(r);if(r._x||r._detail)body.appendChild(r._x||r._detail)});capApply();if(tb._expand)fitRows(tb)})});
     var tools=tb.parentNode.previousElementSibling;
@@ -1624,6 +1626,7 @@
   all('.tw table').forEach(bindTable);
   capAll();
   bindServerCopy(document);
+  fit('grow');
   window.addEventListener('beforeprint',function(){printing=true;capAll()});
   window.addEventListener('afterprint',function(){printing=false;capAll()});
   /* 1.86.0: for report_pop.js (the team picker, the severity chips) - a row's flags applied, then the caps, the counts and the fit */
