@@ -11,8 +11,22 @@
 {%- if st.why | default('') %}<p class="cz-sy">{{ st.why | e }}</p>{% endif %}
 </div></li>
 {%- endmacro %}
-{%- if s.cause_overall | default([]) %}
-<div class="cz-ov">{% for x in s.cause_overall %}<p>{{ x | e }}</p>{% endfor %}</div>
+{%- if s.cause_overall | default([]) or (s.cause_overall_view is defined and s.cause_overall_view.steps | default([])) %}
+{%- set ov = s.cause_overall_view if (s.cause_overall_view is defined and s.cause_overall_view) else (s.cause_overall | default([]) | cause_overall_view(s)) %}
+{%- if ov.steps %}
+<div class="cz-ov">
+<div class="cz-ov-h">Start here</div>
+<ol class="cz-start">
+{%- for st in ov.steps %}
+{%- set _its = st['items'] | default([]) %}{%- set _hs = st['hosts'] | default([]) %}
+<li><span class="cz-sn" aria-hidden="true">{{ loop.index }}</span><div class="cz-ov-b"><span class="cz-ov-act">{{ st.action | e }}</span>{% if _its or _hs %}<span class="cz-ov-chips">{% for p in _its[:6] %}<span class="pp cz-item">{{ p | e }}</span>{% endfor %}{% if _its | length > 6 %}<span class="pp cz-item">+{{ _its | length - 6 }}</span>{% endif %}{% for h in _hs[:4] %}<span class="cz-host"{% if h.full != h.short %} title="{{ h.full | e }}"{% endif %}>{{ h.short | e }}</span>{% endfor %}{% if _hs | length > 4 %}<span class="cz-host">+{{ _hs | length - 4 }}</span>{% endif %}</span>{% endif %}</div></li>
+{%- endfor %}
+</ol>
+{%- if ov.full %}
+<details class="cz-full"><summary>ACT&#39;s full summary</summary><div class="cz-full-body">{% for ln in ov.full.splitlines() if ln | trim %}<p>{{ ln | e }}</p>{% endfor %}</div></details>
+{%- endif %}
+</div>
+{%- endif %}
 {%- endif %}
 {%- if s.cause_first is defined and s.cause_first %}
 {%- set f = s.cause_first %}

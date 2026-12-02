@@ -1,7 +1,7 @@
 # ==================================================================================================
 # Variables for the job template "VMware - certificate install - approved"
 #   playbook:    playbooks/vmware_cert_install_approved.yml
-#   credentials: VMware vCenter, ServiceNow API (for the work notes)
+#   credentials: VMware vCenter (ServiceNow API for work notes)
 #
 # HOW TO USE: copy this file into the template's Variables box (YAML selected).
 #   - A setting starting with "# " is switched off. To use it, delete the "# " in front of its
@@ -15,11 +15,25 @@
 # ==================================================================================================
 ---
 ## Only in the workflow, after the approval: the check job hands it vmware_cert_install_plan. Do not tick
-## "Prompt on launch" for Variables on this template.
+## "Prompt on launch" for Variables on this template. Verifies TLS handshake and exits maintenance mode when healthy.
 
 # ---- vmware_vm -----------------------------------------------------------------------------------
 ## Check vCenter's certificate. false only if the execution environment does not trust your CA yet.
 # vmware_validate_certs: true
+
+## Verify the issued certificate's SANs/CN match the target host before installing (SA-VMCERT-13).
+# vmware_cert_install_verify_name: true
+
+## Re-read the ESXi host's served TLS certificate via handshake after install and verify its SHA-256
+## fingerprint (SA-VMCERT-17).
+# vmware_cert_install_tls_verify: true
+
+## TLS port checked on ESXi hosts after install
+# vmware_cert_install_host_port: 443
+
+## Exit maintenance mode on ESXi hosts after install and TLS verification, only when connected and
+## healthy (SA-VMCERT-07).
+# vmware_cert_install_exit_maintenance: true
 
 ## The certificate the PKI put on the catalog request of a vCenter's or a host's CSR, installed
 ## where its key waits. A host's certificate: vCenter must trust its issuer, or it refuses the host
@@ -27,6 +41,9 @@
 ## when it is not there. false = do not read or add them (you know vCenter trusts the issuer, or its
 ## trusted roots cannot be read).
 # vmware_cert_install_trust_check: true
+
+## seconds to wait for entering/exiting maintenance mode
+# vmware_cert_maintenance_timeout: 1800
 
 ## Seconds a host may take, after the install, until vCenter shows its new certificate (reconnected
 ## if vCenter lost it).
@@ -48,3 +65,18 @@
 
 ## seconds for one API request
 # servicenow_timeout: 30
+
+## the issued certificate must be valid at least this many more days (else held for a person)
+# cert_install_min_days: 30
+
+## true = install a certificate that lacks names (subjectAltName) the old one had; false = held for
+## a person
+# cert_install_fewer_names: false
+
+## A CA bundle in YOUR repository that completes the chain when the PKI sends back only the .cer -
+## e.g. the DoD PKI's PKCS7 bundle from cyber.mil: files/dod_pki_bundle.p7b (playbooks/files/; the
+## .p7b, DER or PEM, a .pem, or the zip as downloaded). Only the CAs that signed the certificate are
+## taken from it - its issuing CA and that CA's root, each checked by its signature, none expired; a
+## chain on the request comes first. Linux, Windows and VMware installs. Empty = the chain only from
+## the request. Keeping it current: the job "PKI - DoD bundle check" (docs/CERT_INSTALL.md).
+# cert_install_ca_bundle: ""

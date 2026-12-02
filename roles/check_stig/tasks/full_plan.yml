@@ -95,8 +95,19 @@
         stigman_ckl_import_plan_before: "{{ _fp_first }}"
         stigman_ckl_import_title: "{{ _fp_title | default('STIG full scan') }}"
         stigman_ckl_import_sections_before: >-
-          {{ [{'title': 'Not scanned (' ~ _fp_not | length ~ ')', 'status': 'warning',
-               'lines': _fp_not | map('join', ' - ') | list}] if _fp_not else [] }}
+          {{ ([{'title': 'Not scanned (' ~ _fp_not | length ~ ')', 'status': 'warning',
+                'lines': _fp_not | map('join', ' - ') | list}] if _fp_not else [])
+             + (_fp_win_eval | stig_evaluate_sections) }}
+      vars:
+        _fp_win_eval: >-
+          {%- set out = [] -%}
+          {%- for h in _fp_hosts -%}
+          {%-   set wf = (hostvars[h].win_facts | default({})).stig | default({}) -%}
+          {%-   if wf.acl_fix | default(none) or wf.older_copies | default([]) -%}
+          {%-     set _ = out.append({'host': h, 'acl_fix': wf.acl_fix | default(none), 'older_copies': wf.older_copies | default([])}) -%}
+          {%-   endif -%}
+          {%- endfor -%}
+          {{ out }}
 
     # nothing scanned here, a plan so far (the drift scan's own) still waits: asked for, so it reaches the approval
     - name: STIG full scan | NEEDS APPROVAL (the plan so far)

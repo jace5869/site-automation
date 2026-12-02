@@ -1,0 +1,10 @@
+---
+- name: "VMware certs | pending request | {{ _vcp_action }}"
+  site_vmware_cert_dir:
+    action: "{{ _vcp_action }}"
+    dest: "{{ vmware_cert_pending_dir }}"
+    auth: "{{ vmware_cert_dir_auth }}"
+    encrypt: "{{ vmware_cert_dir_encrypt | bool }}"
+    port: "{{ vmware_cert_dir_port | int }}"
+    items: "{{ _vcp_records }}"
+  when: not ansible_check_mode and _vcp_records | length > 0

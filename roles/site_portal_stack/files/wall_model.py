@@ -58,10 +58,14 @@ DEFAULT_SERVICE_NAMES = {
     "adir": {"name": "Active Directory", "pri": 1},
     "dbse": {"name": "Database", "pri": 1},
     "dbv":  {"name": "Database", "pri": 1},
+    "vmp":  {"name": "Virtual Infrastructure", "pri": 1},
+    "vcv":  {"name": "Virtual Infrastructure", "pri": 1},
+    "dsc":  {"name": "NetApp", "pri": 1},
     "acas": {"name": "ACAS", "pri": 2},
     "iav":  {"name": "ACAS", "pri": 2},
     "nmv":  {"name": "Network Management", "pri": 2},
     "ansb": {"name": "Ansible", "pri": 2},
+    "crfs": {"name": "CRFS", "pri": 3},
 }
 DEFAULT_SITE_ORDER = []
 
@@ -83,7 +87,7 @@ DEFAULTS = {"ds_warn": 85.0, "ds_crit": 95.0, "aggr_warn": 85.0, "aggr_crit": 97
             "cockpit_seconds": 20,
             # 1.147.0 / 1.148.0: ANCC Services & Lights Matrix source rules, service names, priorities, site order, and tile shape
             "service_from": "group:svc_*", "site_from": "group:loc_*",
-            "service_priority": {}, "service_names": dict(DEFAULT_SERVICE_NAMES),
+            "service_priority": {}, "service_names": dict(DEFAULT_SERVICE_NAMES), "service_hosts": {},
             "site_order": list(DEFAULT_SITE_ORDER), "tile_shape": "square",
             # 1.149.0: ANCC Ops board settings & network equipment classifier overrides
             "ops_board_area": "country", "ops_board_owner_property": "Owner",
@@ -254,6 +258,101 @@ def parse_service_names(raw):
     return (out if out else base), errs
 
 
+def parse_service_hosts(raw):
+    """Validate portal_wall_service_hosts glob -> service name or {name, pri} mapping -> (dict, [SA-ANCC-04 errors])."""
+    if raw is None or raw == {}:
+        return {}, []
+    if not isinstance(raw, dict):
+        return {}, [_coded_error("SA-ANCC-04", "portal_wall_service_hosts must be a mapping; ignored.")]
+    out, errs = {}, []
+    for k, v in raw.items():
+        pat = str(k or "").strip()
+        if not pat:
+            continue
+        if isinstance(v, str):
+            nm = v.strip()
+            pv = None
+        elif isinstance(v, dict):
+            nm = str(v.get("name") or "").strip()
+            pv_raw = v.get("pri")
+            if pv_raw is None:
+                pv = None
+            elif isinstance(pv_raw, bool) or not (isinstance(pv_raw, int) or (isinstance(pv_raw, str) and pv_raw.strip() in ("1", "2", "3"))):
+                errs.append(_coded_error("SA-ANCC-04", "Service host glob %r has invalid priority %r (must be 1, 2, or 3); using PRI 3." % (pat[:40], pv_raw)))
+                pv = 3
+            else:
+                pv = int(pv_raw)
+                if pv not in (1, 2, 3):
+                    errs.append(_coded_error("SA-ANCC-04", "Service host glob %r priority %r out of range (must be 1, 2, or 3); using PRI 3." % (pat[:40], pv_raw)))
+                    pv = 3
+        else:
+            errs.append(_coded_error("SA-ANCC-04", "Service host glob %r entry must be a service name or {name, pri}; skipped." % pat[:40]))
+            continue
+        if not nm:
+            continue
+        out[pat] = {"name": nm, "pri": pv}
+    return out, errs
+
+
+def _glob_specificity(pat):
+    """Specificity rank for a glob pattern: exact match > more literal chars > more ?/[...] > fewer * > longer."""
+    s = str(pat or "")
+    literals = 0
+    constrained = 0
+    stars = 0
+    i = 0
+    n = len(s)
+    while i < n:
+        ch = s[i]
+        if ch == "*":
+            stars += 1
+            i += 1
+        elif ch == "?":
+            constrained += 1
+            i += 1
+        elif ch == "[":
+            j = i + 1
+            if j < n and s[j] in ("!", "^"):
+                j += 1
+            if j < n and s[j] == "]":
+                j += 1
+            end = s.find("]", j)
+            if end != -1:
+                constrained += 1
+                i = end + 1
+            else:
+                literals += 1
+                i += 1
+        else:
+            literals += 1
+            i += 1
+    exact = 1 if (stars == 0 and constrained == 0) else 0
+    return (exact, literals, constrained, -stars, len(s), s.casefold())
+
+
+def match_service_host(name, service_hosts):
+    """Case-insensitive glob match against full or short hostname; longest/most specific glob wins."""
+    if not isinstance(service_hosts, dict) or not service_hosts:
+        return None, None
+    raw = str(name or "").strip().casefold()
+    if not raw:
+        return None, None
+    short = raw.split(".", 1)[0]
+    cands = (raw, short) if short != raw else (raw,)
+    best = None
+    best_key = None
+    for pat, entry in service_hosts.items():
+        if not pat or not isinstance(entry, dict) or not entry.get("name"):
+            continue
+        pat_cf = str(pat).casefold()
+        if any(fnmatch.fnmatchcase(c, pat_cf) for c in cands):
+            spec = _glob_specificity(pat)
+            if best_key is None or spec > best_key:
+                best_key = spec
+                best = (pat, entry)
+    return best if best is not None else (None, None)
+
+
 def parse_site_order(raw):
     """Normalize portal_wall_site_order list of full codes or prefixes."""
     if raw is None:
@@ -350,6 +449,7 @@ def opts_of(o):
     """the settings with their defaults; a wrong value falls back to the default (the deploy checks them first)"""
     out = dict(DEFAULTS)
     out["service_names"] = {k: dict(v) for k, v in DEFAULT_SERVICE_NAMES.items()}
+    out["service_hosts"] = {}
     out["site_order"] = list(DEFAULT_SITE_ORDER)
     for k, v in (o or {}).items():
         if k not in DEFAULTS or v is None:
@@ -416,6 +516,9 @@ def opts_of(o):
     snames, sn_errs = parse_service_names((o or {}).get("service_names"))
     out["service_names"] = snames
     ancc_warns.extend(sn_errs)
+    shosts, sh_errs = parse_service_hosts((o or {}).get("service_hosts"))
+    out["service_hosts"] = shosts
+    ancc_warns.extend(sh_errs)
     out["site_order"] = parse_site_order((o or {}).get("site_order"))
     ts = str(out.get("tile_shape") or "square").strip().lower()
     out["tile_shape"] = ts if ts in ("square", "hex") else "square"
@@ -2154,6 +2257,20 @@ def _service_pri_override(lbl, token, pri_map, default_pri):
     return default_pri
 
 
+def _snames_pri_by_display(lbl, snames):
+    """Look up default priority from portal_wall_service_names by matching service display name."""
+    target = str(lbl or "").strip().casefold()
+    if not target or not isinstance(snames, dict):
+        return None
+    best = None
+    for entry in snames.values():
+        if isinstance(entry, dict) and str(entry.get("name") or "").strip().casefold() == target:
+            p = entry.get("pri")
+            if p in (1, 2, 3) and (best is None or p < best):
+                best = p
+    return best
+
+
 def resolve_node_service_site(
     name,
     groups=(),
@@ -2165,17 +2282,24 @@ def resolve_node_service_site(
     is_network=False,
     fleet_gb="groups",
     c_groups=(),
+    service_hosts=None,
+    is_infra=False,
 ):
-    """1.148.0: Single authoritative resolver for node site code, service name, priority, and source tag.
+    """1.148.0 / 1.148.4: Single authoritative resolver for node site code, service name, priority, and source tag.
 
     Rules:
       - Site code = chars 3-6 lowercased (domain stripped) via site_code_of(); falls back to
         site_rule (group:loc_* or property:*) only when the hostname has no 4-char site code
         (or site_rule is property:*), or '??' if unmatched.
+      - portal_wall_service_hosts (node-name glob -> service name or {name, pri}) is checked FIRST
+        (before name tokens and svc_ groups), case-insensitive, longest/most specific glob wins,
+        tagged 'from portal_wall_service_hosts'.
       - New names (char 2 in p, t, d with site_code_of): letters after char 6 before digits =
         service + 3-letter type (when >3 letters). Service name = longest key in
         portal_wall_service_names that the service part starts with (plus exact match on full
         letters when 4-letter roles omit a type suffix).
+      - ESXi hosts and vCenter nodes (is_infra=True) that are not overridden by service_hosts
+        land in 'Virtual Infrastructure' (pri 1), never as VMs or Unassigned.
       - Old names (char 2 == a with site_code_of): service from SolarWinds svc_* group, tagged
         'from SolarWinds group'.
       - Legacy hostnames without site_code_of: resolved via svc_rule (backward compatible).
@@ -2234,12 +2358,45 @@ def resolve_node_service_site(
     else:
         snames, _ = parse_service_names(service_names)
 
+    if isinstance(service_hosts, dict) and service_hosts:
+        if all(isinstance(v, dict) and "name" in v for v in service_hosts.values()):
+            shosts = service_hosts
+        else:
+            shosts, _ = parse_service_hosts(service_hosts)
+    else:
+        shosts = {}
+
     # 3. Service resolution
     services = []
     seen_svc = set()
-    naming = "legacy"
+    naming = "new" if (sc and char2 in ("p", "t", "d")) else ("old" if (sc and char2 == "a") else "legacy")
+    if naming == "new":
+        if len(letters) > 3:
+            svc_part, type_part = letters[:-3], letters[-3:]
+        else:
+            svc_part, type_part = letters, ""
 
-    if svc_kind == "property":
+    # 3a. portal_wall_service_hosts is ALWAYS checked FIRST (before name tokens, svc_ groups, and infra fallback)
+    matched_host_glob, matched_host_entry = match_service_host(raw_name, shosts)
+    if matched_host_glob is not None and matched_host_entry is not None:
+        lbl = matched_host_entry["name"]
+        explicit_pri = matched_host_entry.get("pri")
+        if explicit_pri in (1, 2, 3):
+            pri = _service_pri_override(lbl, matched_host_glob, pri_map, explicit_pri)
+        else:
+            snames_pri = _snames_pri_by_display(lbl, snames)
+            pri = _service_pri_override(lbl, matched_host_glob, pri_map, snames_pri if snames_pri in (1, 2, 3) else 3)
+        services.append({
+            "name": lbl,
+            "pri": pri,
+            "raw_name": matched_host_glob,
+            "source": "from portal_wall_service_hosts: %s" % matched_host_glob,
+            "source_kind": "service_hosts",
+            "source_tag": "from portal_wall_service_hosts",
+            "token": matched_host_glob,
+            "node_type": type_part,
+        })
+    elif svc_kind == "property":
         naming = "property"
         if isinstance(node_props, dict):
             pval = str(node_props.get("service") or "").strip()
@@ -2259,12 +2416,21 @@ def resolve_node_service_site(
                 "token": pval,
                 "node_type": "",
             })
+        elif is_infra:
+            lbl = "Virtual Infrastructure"
+            pri = _service_pri_override(lbl, "vmp", pri_map, 1)
+            services.append({
+                "name": lbl,
+                "pri": pri,
+                "raw_name": "infra",
+                "source": "ESXi / vCenter infrastructure",
+                "source_kind": "infra",
+                "source_tag": "ESXi / vCenter",
+                "token": "vmp",
+                "node_type": type_part,
+            })
     elif sc and char2 in ("p", "t", "d"):
         naming = "new"
-        if len(letters) > 3:
-            svc_part, type_part = letters[:-3], letters[-3:]
-        else:
-            svc_part, type_part = letters, ""
         snames_sorted = sorted(snames.keys(), key=lambda k: (-len(k), k))
         matched_key = next((k for k in snames_sorted if svc_part.startswith(k)), None)
         if matched_key is None and type_part and letters in snames:
@@ -2285,6 +2451,19 @@ def resolve_node_service_site(
                 "token": matched_key,
                 "node_type": type_part,
             })
+        elif is_infra:
+            lbl = "Virtual Infrastructure"
+            pri = _service_pri_override(lbl, "vmp", pri_map, 1)
+            services.append({
+                "name": lbl,
+                "pri": pri,
+                "raw_name": "infra",
+                "source": "ESXi / vCenter infrastructure",
+                "source_kind": "infra",
+                "source_tag": "ESXi / vCenter",
+                "token": "vmp",
+                "node_type": type_part,
+            })
         elif not is_network:
             tok = (svc_part if len(svc_part) >= 2 else letters) or ""
             lbl = ("Unassigned (%s)" % tok) if tok else "Unassigned (no service letters)"
@@ -2299,8 +2478,20 @@ def resolve_node_service_site(
                 "token": tok,
                 "node_type": type_part,
             })
+    elif is_infra:
+        lbl = "Virtual Infrastructure"
+        pri = _service_pri_override(lbl, "vmp", pri_map, 1)
+        services.append({
+            "name": lbl,
+            "pri": pri,
+            "raw_name": "infra",
+            "source": "ESXi / vCenter infrastructure",
+            "source_kind": "infra",
+            "source_tag": "ESXi / vCenter",
+            "token": "vmp",
+            "node_type": letters,
+        })
     else:
-        naming = "old" if (sc and char2 == "a") else "legacy"
         pat_cf = str(svc_pat or "svc_*").casefold()
         for g in clean_groups:
             if fnmatch.fnmatchcase(g.casefold(), pat_cf):
@@ -2932,15 +3123,21 @@ def _group_network_classes(net_nodes, now, feed_stale=False, mem_stale=False, fe
 
 
 def classify_fleet_nodes(fleet, o, now, context=None):
-    """1.147.0 / 1.148.0: Classify SolarWinds nodes using 1.148 hostname & group rules, os_* ignored, MAPS-<GUID> hidden."""
-    o = opts_of(o) if not (isinstance(o, dict) and "service_priority" in o and "service_names" in o and "site_order" in o and "service_from" in o) else o
+    """Classify SolarWinds nodes using hostname, service-host and group rules, plus network evidence."""
+    from wall_fleet import _is_vi_hostname
+    o = opts_of(o) if not (isinstance(o, dict) and "service_priority" in o and "service_names" in o and "service_hosts" in o and "site_order" in o and "service_from" in o) else o
     svc_kind, svc_pat, svc_err = parse_source_rule(o.get("service_from"), DEFAULTS["service_from"])
     site_kind, site_pat, site_err = parse_source_rule(o.get("site_from"), DEFAULTS["site_from"])
     pri_map, pri_errs = (o.get("service_priority"), []) if isinstance(o.get("service_priority"), dict) else parse_service_priority(o.get("service_priority"))
     snames_map, sn_errs = (o.get("service_names"), []) if isinstance(o.get("service_names"), dict) and o.get("service_names") else parse_service_names(o.get("service_names"))
+    raw_sh = o.get("service_hosts")
+    if isinstance(raw_sh, dict) and raw_sh and all(isinstance(v, dict) and "name" in v for v in raw_sh.values()):
+        shosts_map, sh_errs = raw_sh, []
+    else:
+        shosts_map, sh_errs = parse_service_hosts(raw_sh)
     site_order = parse_site_order(o.get("site_order"))
     warnings = list(o.get("_ancc_warnings") or [])
-    for err in [svc_err, site_err] + list(pri_errs) + list(sn_errs):
+    for err in [svc_err, site_err] + list(pri_errs) + list(sn_errs) + list(sh_errs):
         if err and err not in warnings:
             warnings.append(err)
 
@@ -3036,10 +3233,11 @@ def classify_fleet_nodes(fleet, o, now, context=None):
         vc_name = vcs_tab[vci][0] if 0 <= vci < len(vcs_tab) and isinstance(vcs_tab[vci], (list, tuple)) else ""
         model_idx = r[17] if len(r) > 17 and isinstance(r[17], int) else -1
         model_str = models_tab[model_idx] if 0 <= model_idx < len(models_tab) else ""
-        vm_excluded = bool(vm_exclude) and any(
+        nmeta = (fleet.get("node_meta") or {}).get(nid) or {}
+        vm_excluded = bool(nmeta.get("is_infra")) or _is_vi_hostname(name, nmeta.get("dns")) or (bool(vm_exclude) and any(
             fnmatch.fnmatchcase(v.casefold(), p.casefold())
             for p in vm_exclude for v in (name, model_str) if v
-        )
+        ))
         vm_desc = ""
         if vm_excluded:
             host_name = ""
@@ -3050,7 +3248,6 @@ def classify_fleet_nodes(fleet, o, now, context=None):
         verdict = str(r[18] or "unk")
         until = r[19] if len(r) > 19 else None
         since_exact = bool(r[7]) if len(r) > 7 else False
-        nmeta = (fleet.get("node_meta") or {}).get(nid) or {}
         unmanaged_flag = bool(nmeta.get("unmanaged")) or (code == "m")
         unmanage_from = nmeta.get("unmanage_from")
         unmanage_until = nmeta.get("unmanage_until")
@@ -3120,6 +3317,8 @@ def classify_fleet_nodes(fleet, o, now, context=None):
             is_network=is_network,
             fleet_gb=fleet_gb,
             c_groups=c_groups,
+            service_hosts=shosts_map,
+            is_infra=vm_excluded,
         )
         # Network equipment NEVER appears inside any service, even if a svc_ group or name token would match.
         if is_network:
@@ -3193,6 +3392,7 @@ def classify_fleet_nodes(fleet, o, now, context=None):
         "incomplete": incomplete_out,
         "pri_map": pri_map,
         "service_names": snames_map,
+        "service_hosts": shosts_map,
         "site_order": site_order,
         "source_rules": {"service_from": "%s:%s" % (svc_kind, svc_pat), "site_from": "%s:%s" % (site_kind, site_pat)},
         "warnings": warnings,
@@ -3233,13 +3433,16 @@ def build_services_board(fleet, opts, now, enclave="", title="", zone="UTC", con
     rank_node = {"down": 0, "warn": 1, "stale": 2, "up": 3, "unmgd": 4}
     svc_id_map = _service_id_map(nodes)
 
-    def _node_dict(n, svc_id, svc_name, meta=None):
+    def _node_dict(n, svc_id, svc_name, meta=None, svc_pri=None, svc_unassigned=False):
         m = meta or {}
-        d = {
+        eff_pri = svc_pri if svc_pri is not None else m.get("pri")
+        return {
             "key": svc_id + ":" + n["key"],
             "nid": n["nid"],
             "svcId": svc_id,
             "svcName": svc_name,
+            "pri": eff_pri if eff_pri is not None else (0 if (svc_id == "unknown" or svc_unassigned) else 3),
+            "is_unassigned": bool(svc_unassigned),
             "site": n["sites"][0] if n["sites"] else "??",
             "name": n["name"],
             "ip": n["ip"],
@@ -3265,6 +3468,7 @@ def build_services_board(fleet, opts, now, enclave="", title="", zone="UTC", con
             "source_kind": m.get("source_kind") or "",
             "source_tag": m.get("source_tag") or "",
             "raw_group": (m.get("raw_name") or "") if m.get("source_kind") == "sw_group" else "",
+            "service_host_glob": (m.get("raw_name") or "") if m.get("source_kind") == "service_hosts" else "",
             "node_type": m.get("node_type") or "",
             "valid_until": n.get("until"),
             "is_network": bool(n.get("is_network")),
@@ -3272,7 +3476,6 @@ def build_services_board(fleet, opts, now, enclave="", title="", zone="UTC", con
             "network_reasons": list(n.get("network_reasons") or ()),
             "network_summary": n.get("network_summary") or "",
         }
-        return d
 
     feed_stale = bool(cl["feed"].get("feed_stale", cl["feed"]["stale"] and not cl["feed"].get("mem_stale")))
     mem_stale = bool(cl["feed"].get("mem_stale"))
@@ -3304,6 +3507,10 @@ def build_services_board(fleet, opts, now, enclave="", title="", zone="UTC", con
                 "source_kind": source_kind,
                 "nodes": [],
             }
+        elif pri in (1, 2, 3) and buckets[cf]["id"] != "unknown" and buckets[cf]["source_kind"] != "unassigned":
+            cur_p = buckets[cf]["pri"]
+            if cur_p not in (1, 2, 3) or pri < cur_p:
+                buckets[cf]["pri"] = pri
         return buckets[cf]
 
     srv_unique = []
@@ -3331,19 +3538,26 @@ def build_services_board(fleet, opts, now, enclave="", title="", zone="UTC", con
             for idx_s, (lbl, src, raw_name) in enumerate(n["services"]):
                 meta = metas[idx_s] if idx_s < len(metas) else {}
                 b = _get_bucket(lbl, src, raw_name, pri=meta.get("pri"), source_kind=meta.get("source_kind") or "")
-                b["nodes"].append(_node_dict(n, b["id"], b["name"], meta=meta))
+                b["nodes"].append(_node_dict(
+                    n, b["id"], b["name"], meta=meta,
+                    svc_pri=b["pri"],
+                    svc_unassigned=(b["source_kind"] == "unassigned" or b["name"].startswith("Unassigned (")),
+                ))
         else:
             srv_unique.append(n)
             b = _get_bucket("Service Unknown", "No matching group or property", "", pri=0, source_kind="unknown", fixed_id="unknown")
-            b["nodes"].append(_node_dict(n, "unknown", "Service Unknown"))
+            b["nodes"].append(_node_dict(n, "unknown", "Service Unknown", svc_pri=0))
 
     services = []
     for b in buckets.values():
+        for nd in b["nodes"]:
+            nd["pri"] = b["pri"]
         b["nodes"].sort(key=lambda x: (rank_node.get(x["status"], 9), -(x["mins_ago"] or 0), x["name"].casefold()))
         c = _counts_of(b["nodes"])
         svc_sites = order_sites({x["site"] for x in b["nodes"]}, site_order)
         sw_grp_n = sum(1 for x in b["nodes"] if x.get("source_kind") == "sw_group")
         name_pref_n = sum(1 for x in b["nodes"] if x.get("source_kind") == "name")
+        host_glob_n = sum(1 for x in b["nodes"] if x.get("source_kind") == "service_hosts")
         unass_n = sum(1 for x in b["nodes"] if x.get("source_kind") == "unassigned")
         vm_n = sum(1 for x in b["nodes"] if x.get("is_vm"))
         services.append({
@@ -3357,6 +3571,7 @@ def build_services_board(fleet, opts, now, enclave="", title="", zone="UTC", con
             "sites": svc_sites,
             "sw_group_count": sw_grp_n,
             "name_prefix_count": name_pref_n,
+            "service_hosts_count": host_glob_n,
             "unassigned_count": unass_n,
             "vm_count": vm_n,
             "counts": c,
@@ -3680,6 +3895,7 @@ def build_ops_board(fleet, opts, now, enclave="", title="", zone="UTC", context=
                 cell_nodes[(meta["id"], ac)].append(n)
 
     def _node_summary(x, area_code, svc_name, svc_id, svc_pri):
+        meta = next((m for m in x["service_meta"] if m["name"].casefold() == svc_name.casefold()), {})
         return {
             "nid": x["nid"],
             "name": x["name"],
@@ -3689,6 +3905,9 @@ def build_ops_board(fleet, opts, now, enclave="", title="", zone="UTC", context=
             "svc": svc_name,
             "svcId": svc_id,
             "pri": svc_pri,
+            "source_kind": meta.get("source_kind") or "",
+            "source_tag": meta.get("source_tag") or "",
+            "service_host_glob": meta.get("raw_name") if meta.get("source_kind") == "service_hosts" else "",
             "owner": x.get("owner") or "",
             "status": x["status"],
             "raw_status": x["raw_status"],
@@ -4093,11 +4312,15 @@ def build_down_summary(result, fleet, health, now, o=None, context=None):
             cnode = cl_by_nid.get(nid)
             is_net_node = bool(cnode and cnode.get("is_network"))
             c_svc = "Network equipment" if is_net_node else (cnode["services"][0][0] if (cnode and cnode["services"]) else "")
+            c_pri = (cnode["service_meta"][0].get("pri") if (cnode and cnode.get("service_meta")) else None)
+            if c_pri is None:
+                c_pri = 1 if eh else 3
             c_site = cnode["sites"][0] if (cnode and cnode["sites"] and cnode["sites"][0] != "??") else ""
             vms = list(eh.get("vms") or []) if eh else []
             entry_d = {
                 "name": name, "ip": ip_s or eh_ip,
                 "svc": c_svc or gname or (eh.get("svc") if eh else "") or "",
+                "pri": c_pri,
                 "site": c_site or (eh.get("site") if eh else "") or "",
                 "since": r[6] or (eh.get("since") if eh else None),
                 "kind": "esxi" if eh else ("network" if is_net_node else "node"),
@@ -4117,7 +4340,8 @@ def build_down_summary(result, fleet, health, now, o=None, context=None):
         _mark_seen(name, ip_s)
         vms = list(h.get("vms") or [])
         nodes_out.append({
-            "name": name, "ip": ip_s, "svc": h.get("svc") or "ESXi",
+            "name": name, "ip": ip_s, "svc": h.get("svc") or "Virtual Infrastructure",
+            "pri": 1,
             "site": h.get("site") or "", "since": h.get("since"), "kind": "esxi",
             "affected_vms": [{"name": v.get("name") or "", "power": v.get("power") or "",
                               "ha_restarted": bool(v.get("ha_restarted")), "ha_host": v.get("ha_host") or ""}
@@ -4130,19 +4354,28 @@ def build_down_summary(result, fleet, health, now, o=None, context=None):
         kind = str(c.get("kind") or "")
         if cid.startswith("net:down:"):
             svc = "Network"
+            c_pri = 2
             name = str(c.get("obj") or cid).strip()
         elif cid.startswith("ad:dc:"):
             svc = "Active Directory"
+            c_pri = 1
             name = str(c.get("obj") or cid).strip()
         elif kind == "node" or cid.startswith("node:"):
-            svc = "Storage"
+            svc = "NetApp"
+            c_pri = 1
             name = str(c.get("obj_name") or c.get("cluster") or cid.split(":", 1)[-1]).strip()
         else:
             continue
         if name and not _is_seen(name):
             _mark_seen(name)
-            nodes_out.append({"name": name, "ip": "", "svc": svc, "site": c.get("site") or "",
+            nodes_out.append({"name": name, "ip": "", "svc": svc, "pri": c_pri, "site": c.get("site") or "",
                               "since": c.get("start"), "kind": "node", "affected_vms": []})
+    _ds_pri_rank = {1: 0, 2: 1, 3: 2, 0: 3}
+    nodes_out.sort(key=lambda item: (
+        _ds_pri_rank.get(item.get("pri"), 2),
+        str(item.get("svc") or "").casefold(),
+        str(item.get("name") or "").casefold(),
+    ))
     total_vms = sum(len(n["affected_vms"]) for n in nodes_out)
     return {"count": len(nodes_out), "vms_affected": total_vms, "nodes": nodes_out}
 

@@ -98,16 +98,54 @@
 {%- endfor -%}
 {%- if not count.value and s.grouped_items | default([]) -%}
 {%- set gsum = namespace(n=0) -%}
-{%- for g in s.grouped_items -%}{%- set gsum.n = gsum.n + ([1, g.hosts | default([]) | length] | max) -%}{%- endfor -%}
+{%- for g in s.grouped_items -%}{%- set gsum.n = gsum.n + ([1, (g.entries | default([]) | length) or (g.hosts | default([]) | length)] | max) -%}{%- endfor -%}
 {%- set count.value = gsum.n -%}
 {%- endif -%}
 {{ count.value or (r.teams.hosts | default({}) | length if has_servers and s.team_view | default(false) and r.teams is defined else (1 if (s.text | default('') or s.note | default('')) else 0)) }}
 {%- endmacro -%}
 {%- macro email_section_extra(s, border_col, head_bg, text_col, muted_col) -%}
+{%- if s.cause_overall | default([]) or (s.cause_overall_view is defined and s.cause_overall_view.steps | default([])) %}
+{%- set ov = s.cause_overall_view if (s.cause_overall_view is defined and s.cause_overall_view) else (s.cause_overall | default([]) | cause_overall_view(s)) %}
+{%- if ov.steps %}
+<div style="margin:6px 0 10px 0;">
+<div style="font-size:11px;font-weight:bold;letter-spacing:.06em;text-transform:uppercase;color:{{ muted_col }};margin-bottom:4px;">Start here</div>
+<ol style="margin:0;padding-left:20px;color:{{ text_col }};">
+{%- for st in ov.steps %}
+{%- set _its = st['items'] | default([]) %}{%- set _hs = st['hosts'] | default([]) %}
+<li style="margin:4px 0;line-height:1.45;">{{ st.action | e }}{% for p in _its[:6] %} <span style="display:inline-block;font-family:Consolas,monospace;font-size:11px;padding:1px 5px;border:1px solid {{ border_col }};border-radius:4px;background:{{ head_bg }};color:{{ text_col }};">{{ p | e }}</span>{% endfor %}{% if _its | length > 6 %} <span style="display:inline-block;font-family:Consolas,monospace;font-size:11px;padding:1px 5px;border:1px solid {{ border_col }};border-radius:4px;background:{{ head_bg }};color:{{ text_col }};">+{{ _its | length - 6 }}</span>{% endif %}{% for h in _hs[:4] %} <span{% if h.full != h.short %} title="{{ h.full | e }}"{% endif %} style="display:inline-block;font-family:Consolas,monospace;font-size:11px;padding:1px 5px;border:1px solid {{ border_col }};border-radius:4px;color:{{ muted_col }};">{{ h.short | e }}</span>{% endfor %}{% if _hs | length > 4 %} <span style="display:inline-block;font-family:Consolas,monospace;font-size:11px;padding:1px 5px;border:1px solid {{ border_col }};border-radius:4px;color:{{ muted_col }};">+{{ _hs | length - 4 }}</span>{% endif %}</li>
+{%- endfor %}
+</ol>
+{%- if ov.full %}
+<details style="margin:6px 0 0 0;font-size:12px;color:{{ muted_col }};"><summary style="cursor:pointer;font-weight:600;color:#0f6b4f;">ACT&#39;s full summary</summary><div style="padding:4px 0 4px 10px;border-left:2px solid {{ border_col }};margin-top:4px;color:{{ text_col }};">{% for ln in ov.full.splitlines() if ln | trim %}<p style="margin:0 0 4px 0;">{{ ln | e }}</p>{% endfor %}</div></details>
+{%- endif %}
+</div>
+{%- endif %}
+{%- endif %}
 {%- if s.text_more | default('') %}
 <details style="margin:4px 0 8px 0;font-size:13px;color:{{ muted_col }};"><summary style="cursor:pointer;font-weight:600;color:#0f6b4f;">&#9656; details</summary><div style="padding:4px 0 4px 10px;border-left:2px solid {{ border_col }};margin-top:4px;color:{{ text_col }};">{{ s.text_more | e }}</div></details>
 {%- endif %}
 {%- if s.grouped_items | default([]) %}
+{%- set _has_entries = s.grouped_items | selectattr('entries', 'defined') | selectattr('entries') | list | length > 0 %}
+{%- if _has_entries %}
+<table width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;border:1px solid {{ border_col }};font-size:13px;margin:6px 0 8px 0;">
+<tr><th align="left" style="background:{{ head_bg }};color:#111827;padding:6px 8px;border:1px solid {{ border_col }};font-weight:bold;">Rule</th><th align="left" style="background:{{ head_bg }};color:#111827;padding:6px 8px;border:1px solid {{ border_col }};font-weight:bold;">Host</th><th align="left" style="background:{{ head_bg }};color:#111827;padding:6px 8px;border:1px solid {{ border_col }};font-weight:bold;">Collection</th><th align="left" style="background:{{ head_bg }};color:#111827;padding:6px 8px;border:1px solid {{ border_col }};font-weight:bold;">Asset</th><th align="left" style="background:{{ head_bg }};color:#111827;padding:6px 8px;border:1px solid {{ border_col }};font-weight:bold;">STIG Manager now</th><th align="left" style="background:{{ head_bg }};color:#111827;padding:6px 8px;border:1px solid {{ border_col }};font-weight:bold;">Note</th></tr>
+{%- set _er = namespace(i=0) %}
+{%- for g in s.grouped_items %}
+{%- set _grule = ((g.code | default('')) or (g.title | default('')) or '') %}
+{%- for ge in g.entries | default([]) %}
+{%- set _er.i = _er.i + 1 %}
+<tr style="background:{{ '#ffffff' if _er.i is odd else '#f9fafb' }};">
+<td style="padding:5px 8px;border:1px solid {{ border_col }};vertical-align:top;font-family:Consolas,monospace;font-size:12px;">{{ _grule | e }}</td>
+<td style="padding:5px 8px;border:1px solid {{ border_col }};vertical-align:top;font-family:Consolas,monospace;font-size:12px;">{{ ge.host | default('') | e }}</td>
+<td{% if ge.collection_id | default('') %} title="collectionId: {{ ge.collection_id | e }}"{% endif %} style="padding:5px 8px;border:1px solid {{ border_col }};vertical-align:top;color:{{ text_col }};">{{ ge.collection | default('-') | e }}</td>
+<td style="padding:5px 8px;border:1px solid {{ border_col }};vertical-align:top;font-family:Consolas,monospace;font-size:12px;">{{ ge.asset | default('-') | e }}</td>
+<td style="padding:5px 8px;border:1px solid {{ border_col }};vertical-align:top;color:{{ text_col }};">{{ ge.sm | default('-') | e }}</td>
+<td style="padding:5px 8px;border:1px solid {{ border_col }};vertical-align:top;color:{{ muted_col }};">{{ [ge.action | default(''), ge.why | default('')] | select | join(' — ') | e }}</td>
+</tr>
+{%- endfor %}
+{%- endfor %}
+</table>
+{%- else %}
 <table width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;border:1px solid {{ border_col }};font-size:13px;margin:6px 0 8px 0;">
 <tr><th align="left" style="background:{{ head_bg }};color:#111827;padding:6px 8px;border:1px solid {{ border_col }};font-weight:bold;">Item</th><th align="left" style="background:{{ head_bg }};color:#111827;padding:6px 8px;border:1px solid {{ border_col }};font-weight:bold;">Details</th><th align="left" style="background:{{ head_bg }};color:#111827;padding:6px 8px;border:1px solid {{ border_col }};font-weight:bold;">Servers</th></tr>
 {%- for g in s.grouped_items %}
@@ -119,6 +157,7 @@
 </tr>
 {%- endfor %}
 </table>
+{%- endif %}
 {%- endif %}
 {%- if s.server_view | default(false) and s.servers | default([]) and not s.rows | default([]) %}
 <table width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;border:1px solid {{ border_col }};font-size:13px;margin:6px 0 8px 0;">

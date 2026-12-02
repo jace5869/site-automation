@@ -82,6 +82,8 @@
     msg: >-
       {{ (_stig_recheck_vulns | length) ~ ' rules Open or Not Reviewed in STIG Manager: ' ~ (_stig_recheck_vulns[:20] | join(', '))
          ~ (' and ' ~ (_stig_recheck_vulns | length - 20) ~ ' more' if _stig_recheck_vulns | length > 20 else '')
+         ~ ((' [' ~ _stig_recheck_sm.collection ~ ' (id ' ~ _stig_recheck_sm.collectionId ~ ') / ' ~ _stig_recheck_sm.asset ~ ']')
+            if _stig_recheck_sm.collection | default('') and _stig_recheck_sm.asset | default('') else '')
          if _stig_recheck_vulns and not _stig_recheck_new else
          ('no asset in STIG Manager - ' ~ _stig_recheck_sm.create.name ~ ' to create in ' ~ _stig_recheck_sm.create.collection
           ~ ' once approved, with ' ~ _stig_recheck_sm.create.benchmark ~ ' ' ~ _stig_recheck_sm.create.revision

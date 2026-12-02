@@ -239,12 +239,20 @@
 # ---- win_check_stig ------------------------------------------------------------------------------
 ## ---- Evaluate-STIG on the server
 ## ------------------------------------------------------------------------------ its folder on the
-## server (or Evaluate-STIG.ps1), e.g. 'C:\Evaluate-STIG'; empty = found: a scheduled task that runs
-## Evaluate-STIG.ps1, else a folder named Evaluate-STIG* on the local drives
-## (win_check_stig_search_depth levels down) - the report says where. A script found is run as
-## SYSTEM only when SYSTEM and the Administrators alone own and can change its folder (or its
-## scheduled task runs as SYSTEM); found in several places, none is run - set this
+## server (or Evaluate-STIG.ps1), e.g. 'C:\Evaluate-STIG'; empty = found: the newest version across
+## scheduled tasks and folders named Evaluate-STIG* on the local drives (win_check_stig_search_depth
+## levels down) - other copies are listed in the report (never deleted). Before running as SYSTEM,
+## permissions on the chosen folder are checked and locked down when win_check_stig_evaluate_fix_acl
+## is true
 # win_check_stig_evaluate: ""
+
+## before running, if the chosen Evaluate-STIG folder lets anyone other than SYSTEM or
+## Administrators write to or own it: set owner Administrators (S-1-5-32-544) and the ACL to SYSTEM
+## (S-1-5-18) Full, Administrators Full, Users (S-1-5-32-545) ReadAndExecute, inheritance off,
+## applied to the chosen folder and everything in it (never anything outside it), then re-verify; in
+## Check mode, reports "would fix the permissions of <folder>" without changing anything or running
+## as SYSTEM; false = old behaviour (refuse)
+# win_check_stig_evaluate_fix_acl: true
 
 ## read the checklists Evaluate-STIG already wrote instead of running it: auto = the folder its
 ## scheduled task writes to (-OutputPath), else its default

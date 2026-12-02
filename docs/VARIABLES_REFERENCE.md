@@ -2371,7 +2371,8 @@ File: `roles/site_portal_stack/defaults/main.yml`
 | `portal_wall_site_from` | `"group:loc_*"` | 1.147.0: SolarWinds source for ANCC Ops board & Services site codes ("group:<glob>" or "property:<name>"; prefix dropped; unmatched -> ??) |
 | `portal_wall_service_priority` | `{}` | 1.147.0: mapping of service name (or raw group) to priority 1, 2, or 3 on ANCC Ops board & Services (default 3 when unset) |
 | `portal_wall_service_names` | `adir: {name: "Active Directory", pri: 1} dbse: {name: "Database", pri: 1} dbv: {name: "Da…` | 1.148.0 / 1.148.1: hostname prefix token -> {name, pri} for new names (char 2 in p,t,d; longest match wins) |
-| `portal_wall_site_order` | `[xa01, xb02, xc, xd]` | 1.148.0: display order for site codes (exact codes or prefixes; remaining sites A-Z) |
+| `portal_wall_service_hosts` | `{}` | 1.148.4: node-name glob -> service name or {name, pri}; checked first (case-insensitive, most specific glob wins) |
+| `portal_wall_site_order` | `[]` | 1.148.0: display order for site codes (exact codes or prefixes; remaining sites A-Z) |
 | `portal_wall_tile_shape` | `square` | 1.147.0: default tile shape on ANCC Services view (square \| hex) |
 | `portal_ops_board_area` | `country` | 1.149.0: Ops board matrix area columns — country (default: first 2 letters of site code, upper case, e.g. DE, IT, DJ) or site (one column per site code); ?? for nodes with no site code |
 | `portal_ops_board_owner_property` | `Owner` | 1.149.0: SolarWinds node custom property shown as Owner on ANCC Ops board (empty hides Owner column and filter) |
@@ -2604,7 +2605,7 @@ File: `roles/stigman_health/defaults/main.yml`
 
 | Setting | Default | What it does |
 |---|---|---|
-| `stigman_health_api` | (empty) | The address people use, e.g. https://stigman.example.mil/api (the load balancer's, or the one name the nodes share); empty = the nodes only. |
+| `stigman_health_api` | `"{{ check_stig_stigman_api \| default('', true) }}"` | The address people use, e.g. https://stigman.example.mil/api (the load balancer's, or the one name the nodes share); falls back to check_stig_stigman_api when set (the STIG Manager the STIG jobs already use); empty = the nodes only. |
 | `stigman_health_nodes` | `[]` | Each node (an API server of STIG Manager) on its own: [{name: stig01, url: "https://stig01.example.mil/api"}]. [] = each host of the inventory group stigman_health_nodes_group, at stigman_health_node_url ({host} = its inventory name; a host's own stigman_health_node_url in host_vars wins). |
 | `stigman_health_nodes_group` | `stigman` | the inventory group of the nodes |
 | `stigman_health_node_url` | `"https://{host}/api"` | each node's API ({host} = its inventory name) |
@@ -3093,10 +3094,31 @@ File: `roles/vmware_vm/defaults/main.yml`
 | `vmware_cert_vmca_issuers` | `[]` | Issuers taken as VMCA besides VMCA's own root (CN=CA with DC=..., or OU=VMware Engineering): any case, * and ? allowed, e.g. ['*O=vc01.yoursite.mil*']. |
 | `vmware_cert_csr_fields` | `{}` | vCenter's CSR: its subject and names are the current certificate's. vCenter's API wants an organization, organization unit, locality, state and country - one the certificate does not have goes empty. Set any of them here (the PKI sets the subject by its own rules anyway), e.g. vmware_cert_csr_fields: {organization: U.… (all of it: the role file) |
 | `vmware_cert_csr_without_servicenow` | `false` | Without the ServiceNow API credential no CSR is made (nothing would record it: the next run would make another one). true = make them anyway, and print them in the job output. |
+| `vmware_cert_install_source` | `servicenow` | Where the check reads issued certificates from: servicenow (its RITM) or directory (vmware_cert_install_dir/<host>/). |
+| `vmware_cert_install_dir` | `"{{ vmware_cert_request_dir \| default('', true) }}"` | Directory (AAP path or SMB share \\server\share\folder) holding <host>/ subdirectories with issued certs. |
+| `vmware_cert_install_for` | `[]` | Target vCenters/hosts for directory-based install (exact names; [] with vmware_cert_install_search: true discovers subdirectories). |
+| `vmware_cert_install_verify_name` | `true` | Verify the issued certificate's SANs/CN match the target host before installing (SA-VMCERT-13). |
+| `vmware_cert_install_tls_verify` | `true` | Re-read the ESXi host's served TLS certificate via handshake after install and verify its SHA-256 fingerprint (SA-VMCERT-17). |
+| `vmware_cert_install_host_port` | `443` | TLS port checked on ESXi hosts after install |
+| `vmware_cert_install_exit_maintenance` | `true` | Exit maintenance mode on ESXi hosts after install and TLS verification, only when connected and healthy (SA-VMCERT-07). |
 | `vmware_cert_install_trust_check` | `true` | The certificate the PKI put on the catalog request of a vCenter's or a host's CSR, installed where its key waits. A host's certificate: vCenter must trust its issuer, or it refuses the host after the replacement - the plan adds the CA chain (from the request) to vCenter's trusted roots when it is not there. false = do… (all of it: the role file) |
 | `vmware_cert_install_ritm` | (empty) | The request to install from: its number (RITM0012345) - the check reads that request alone, for the vCenter or host its CSR was made for (from the CSR's name), and hands it to the approval. The workflow's survey asks it. |
 | `vmware_cert_install_search` | `false` | true = without a request named, look up the request of every certificate of vCenter and its hosts (each by its CSR's name and expiry) - for a schedule on the workflow, once you trust it. false = a request must be named. |
 | `vmware_cert_request_for` | `[]` | VMware - certificate request (playbooks/vmware_cert_request.yml): the vCenters and ESXi hosts to order a certificate for now - exact names, no * or ? (each one gets a CSR and a request); required. e.g. [esx01.yoursite.mil] |
+| `vmware_cert_request_force` | `true` | true = request a CSR for named targets regardless of days remaining ("forced - N days left") |
+| `vmware_cert_request_replace_pending` | `false` | false = never make a second CSR while a request or directory CSR is pending; true = replace the pending key on the host (WARNING: replacing a pending CSR overwrites the host's waiting private key and invalidates any earlier in-flight CSR). |
+| `vmware_cert_request_maintenance` | `true` | Enter maintenance mode on target ESXi hosts before generating the CSR (never powers off VMs; refuses with SA-VMCERT-05 if running VMs cannot move). |
+| `vmware_cert_maintenance_vsan_mode` | `ensureObjectAccessibility` | vSAN evacuation mode: ensureObjectAccessibility \| evacuateAllData \| noAction |
+| `vmware_cert_maintenance_timeout` | `1800` | seconds to wait for entering/exiting maintenance mode |
+| `vmware_cert_request_exit_maintenance` | `false` | false = leave the host in maintenance mode for the subsequent install job; true = exit after CSR request. |
+| `vmware_cert_request_servicenow` | `true` | true = order the DoD PKI catalog item in ServiceNow and attach the CSR |
+| `vmware_cert_request_email` | `[]` | recipients to email the generated .csr file(s) and fingerprint summary via site_email ([] = off) |
+| `vmware_cert_request_dir` | (empty) | Directory or SMB share (\\fileserver.yourdomain.mil\share\folder, using the "Windows file share" credential) to save <host>/<host>.csr + request.json ("" = off). |
+| `vmware_cert_pending_dir` | `"{{ vmware_cert_request_dir \| default('', true) or vmware_cert_install_dir \| default('',…` | VMware - certificate request: fixed storage for pending CSR records and delivery receipts (set it for ServiceNow/email-only runs). empty = the request (or install) share |
+| `vmware_cert_pending_legacy_dirs` | `[]` | Other delivery directories used before the shared pending store was configured. |
+| `vmware_cert_dir_auth` | `negotiate` | SMB authentication protocol: negotiate \| kerberos \| ntlm |
+| `vmware_cert_dir_encrypt` | `false` | true = require SMB 3 encryption |
+| `vmware_cert_dir_port` | `445` | SMB TCP port |
 | `vmware_cert_install_host_wait` | `300` | Seconds a host may take, after the install, until vCenter shows its new certificate (reconnected if vCenter lost it). |
 | `vmware_cert_install_vcenter_wait` | `1800` | Seconds vCenter may take to serve its new certificate on its port: before vCenter 8.0 Update 2 its services restart. |
 | `vmware_trust_esxi` | `true` | ---- VMware trust store report (playbooks/vmware_trust_report.yml) ---- vCenter's trusted roots and each ESXi host's trusted CAs; false = vCenter only (the ESXi hosts left out) |
@@ -3383,7 +3405,8 @@ File: `roles/win_check_stig/defaults/main.yml`
 
 | Setting | Default | What it does |
 |---|---|---|
-| `win_check_stig_evaluate` | (empty) | ---- Evaluate-STIG on the server ------------------------------------------------------------------------------ its folder on the server (or Evaluate-STIG.ps1), e.g. 'C:\Evaluate-STIG'; empty = found: a scheduled task that runs Evaluate-STIG.ps1, else a folder named Evaluate-STIG* on the local drives (win_check_stig_s… (all of it: the role file) |
+| `win_check_stig_evaluate` | (empty) | ---- Evaluate-STIG on the server ------------------------------------------------------------------------------ its folder on the server (or Evaluate-STIG.ps1), e.g. 'C:\Evaluate-STIG'; empty = found: the newest version across scheduled tasks and folders named Evaluate-STIG* on the local drives (win_check_stig_search_… (all of it: the role file) |
+| `win_check_stig_evaluate_fix_acl` | `true` | before running, if the chosen Evaluate-STIG folder lets anyone other than SYSTEM or Administrators write to or own it: set owner Administrators (S-1-5-32-544) and the ACL to SYSTEM (S-1-5-18) Full, Administrators Full, Users (S-1-5-32-545) ReadAndExecute, inheritance off, applied to the chosen folder and everything in… (all of it: the role file) |
 | `win_check_stig_evaluate_read` | (empty) | read the checklists Evaluate-STIG already wrote instead of running it: auto = the folder its scheduled task writes to (-OutputPath), else its default C:\Users\Public\Documents\STIG_Compliance; or a folder - this server's newest checklist of each STIG (not its Previous folders, not another server's); empty = run it |
 | `win_check_stig_evaluate_select` | `[]` | -SelectSTIG: only these STIGs, by the short names your Evaluate-STIG lists (Evaluate-STIG.ps1 -ListSupportedProducts), e.g. [WinServer2022, IIS10Server, IIS10Site]; [] = every STIG that applies to the server |
 | `win_check_stig_evaluate_exclude` | `[]` | -ExcludeSTIG: leave these out (short names, as above); [] = none |

@@ -229,6 +229,7 @@
 {%- set _cl = s.cell_links if s.cell_links is defined and s.cell_links.https_only | default(false) else none %}
 {%- set rs = (s.row_status[loop.index0] if s.row_status is defined and s.row_status | length > loop.index0 else '') | default('', true) %}
 {%- set cs = (s.cell_status[loop.index0] if s.cell_status is defined and s.cell_status | length > loop.index0 else []) | default([], true) %}
+{%- set cts = (s.cell_titles[ri] if s.cell_titles is defined and s.cell_titles | length > ri else []) | default([], true) %}
 {%- if rs in tint %}
 <tr bgcolor="{{ tint[rs] }}" style="background:{{ tint[rs] }};">
 {%- else %}
@@ -237,12 +238,13 @@
 {%- for cell in row %}
 {%- set clu = (_cl.urls[ri] if _cl and loop.index0 == _cl.column and _cl.urls | length > ri else '') | default('', true) | safe_link %}
 {%- set cst = cs[loop.index0] if cs | length > loop.index0 else '' %}
+{%- set ct = (cts[loop.index0] if cts | length > loop.index0 else '') | default('', true) %}
 {%- set text = ('' if cell is none else cell) | string %}
 {%- set lab = ('<span class="sa-lab" style="display:none;mso-hide:all;font-size:10px;font-weight:bold;letter-spacing:.5px;text-transform:uppercase;">' ~ (s.columns[loop.index0] if s.columns | length > loop.index0 else '') | e ~ '&nbsp;</span>') if k == 'S' else '' %}
 {%- if cst and cst in pal %}
-<td{{ ' class="sa-none"' if k == 'S' and not ('' if cell is none else cell) | string | trim else '' }} style="padding:{{ pad }};border-bottom:1px solid #eef3f1;vertical-align:top;">{{ lab }}<span style="display:inline-block;border-radius:999px;background:{{ pal[cst].bg }};border:1px solid {{ pal[cst].bd }};color:{{ pal[cst].fg }};font-weight:600;padding:1px 9px;">{% if clu %}<a href="{{ clu | e }}" style="color:inherit;" target="_blank" rel="noopener noreferrer">{% endif %}{{ text | report_cell_html if s.wrap | default(false) else (brk(text) if k == 'L' else text | e) }}{% if clu %}</a>{% endif %}</span></td>
+<td{{ ' class="sa-none"' if k == 'S' and not ('' if cell is none else cell) | string | trim else '' }}{% if ct %} title="{{ ct | e }}"{% endif %} style="padding:{{ pad }};border-bottom:1px solid #eef3f1;vertical-align:top;">{{ lab }}<span style="display:inline-block;border-radius:999px;background:{{ pal[cst].bg }};border:1px solid {{ pal[cst].bd }};color:{{ pal[cst].fg }};font-weight:600;padding:1px 9px;">{% if clu %}<a href="{{ clu | e }}" style="color:inherit;" target="_blank" rel="noopener noreferrer">{% endif %}{{ text | report_cell_html if s.wrap | default(false) else (brk(text) if k == 'L' else text | e) }}{% if clu %}</a>{% endif %}</span></td>
 {%- else %}
-<td{{ ' class="sa-none"' if k == 'S' and not ('' if cell is none else cell) | string | trim else '' }} style="padding:{{ pad }};border-bottom:1px solid #eef3f1;vertical-align:top;color:{{ ink }};">{{ lab }}{% if clu %}<a href="{{ clu | e }}" style="color:inherit;" target="_blank" rel="noopener noreferrer">{% endif %}{{ text | report_cell_html if s.wrap | default(false) else (brk(text) if k == 'L' else text | e) }}{% if clu %}</a>{% endif %}</td>
+<td{{ ' class="sa-none"' if k == 'S' and not ('' if cell is none else cell) | string | trim else '' }}{% if ct %} title="{{ ct | e }}"{% endif %} style="padding:{{ pad }};border-bottom:1px solid #eef3f1;vertical-align:top;color:{{ ink }};">{{ lab }}{% if clu %}<a href="{{ clu | e }}" style="color:inherit;" target="_blank" rel="noopener noreferrer">{% endif %}{{ text | report_cell_html if s.wrap | default(false) else (brk(text) if k == 'L' else text | e) }}{% if clu %}</a>{% endif %}</td>
 {%- endif %}
 {%- endfor %}
 </tr>
@@ -255,9 +257,10 @@
 {%- if s.kind | default('') == 'raw_events' %}</details>{% endif %}
 {#- 1.73.0: a STIG rule's check text and fix text, each rule once (folded; the email keeps the first part) #}
 {%- if s.rule_texts is defined %}{{ s | report_rule_texts_html(ink, muted, _page_runs is defined) }}{% endif %}
-{%- if s.lines | default([]) %}
+{%- set _slines = s.lines[s.cause_overall_skip | default(0):] if s.lines | default([]) else [] %}
+{%- if _slines %}
 <ul style="margin:8px 0 0 0;padding-left:20px;color:#33413c;">
-{%- for l in s.lines if l | trim %}
+{%- for l in _slines if l | trim %}
 {#- 1.30.0: an item under the one above ("  - ..." in the text email) is indented, no dash #}
 {%- set _sub = l[:1] == ' ' and l.lstrip()[:2] == '- ' %}
 <li style="margin:2px 0;{{ ' margin-left:18px;list-style-type:circle;' if _sub else '' }}">{{ (l.lstrip()[2:] if _sub else l) | e }}</li>

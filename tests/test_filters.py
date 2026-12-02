@@ -1859,6 +1859,47 @@ class VmwareCerts(unittest.TestCase):
                                                            "open an incident, and make a CSR on vCenter"])
         self.assertNotIn("CSRs made", [s["label"] for s in doc["summary"]])
 
+    def test_targeted_force_pending_outputs_and_email_doc(self):
+        p = vcf.vmware_cert_plan(self.certs(), {"warn_days": 30, "force": True, "vmca_csr": True})
+        self.assertEqual(len(p["due"]), 4)
+        self.assertTrue(all(c.get("forced") for c in p["due"]))
+        self.assertIn("Forced - %d days left" % p["due"][-1]["days"], p["due"][-1]["finding"]["note"])
+
+        dp = {"esx01.example.mil": {"summary": "directory /tmp/certs (pending)", "csr_file": "esx01.example.mil.csr"}}
+        r_hold = vcf.vmware_cert_csr_result(p["due"], [], {"dir_pending": dp, "has_output": True, "replace_pending": False})
+        esx01_hold = [c for c in r_hold["certs"] if c["host"] == "esx01.example.mil"][0]
+        self.assertEqual((esx01_hold["status"], esx01_hold["code"]), ("exists", "SA-VMCERT-19"))
+
+        r_rep = vcf.vmware_cert_csr_result(
+            p["due"],
+            [{"vcenter": "vc01.example.mil", "kind": "esxi", "name": "esx01.example.mil",
+              "csr": "-----BEGIN CERTIFICATE REQUEST-----\nMII=\n-----END CERTIFICATE REQUEST-----",
+              "csr_subject": "CN=esx01.example.mil", "csr_names": ["esx01.example.mil"],
+              "csr_sha256": "aa" * 32, "public_key_sha256": "bb" * 32, "csr_key": "RSA 2048-bit"}],
+            {"dir_pending": dp, "has_output": True, "replace_pending": True, "vmca_csr": True},
+        )
+        esx01_rep = [c for c in r_rep["certs"] if c["host"] == "esx01.example.mil"][0]
+        self.assertEqual(esx01_rep["status"], "made")
+        self.assertTrue(esx01_rep["replaced_pending"])
+        self.assertEqual(esx01_rep["public_key_sha256"], "bb" * 32)
+
+        doc = vcf.vmware_cert_report(
+            p, r_rep, [], None,
+            {"warn_days": 30, "force": True,
+             "maintenance": [{"name": "esx01.example.mil", "vcenter": "vc01.example.mil", "status": "entered", "detail": "entered maintenance mode"}],
+             "outputs": [{"output": "Directory", "target": "/tmp/certs", "status": "written", "detail": "1 host(s)"}]},
+        )
+        self.assertIn("Forced certificate request", doc["subtitle"])
+        self.assertTrue(any("forced -" in str(row[-1]) for row in doc["sections"][0]["rows"]))
+        titles = [s["title"] for s in doc["sections"]]
+        self.assertIn("Maintenance mode", titles)
+        self.assertIn("CSR outputs", titles)
+
+        edoc = vcf.vmware_cert_csr_email_doc(r_rep, {"force": True, "ritms": {"esx01.example.mil": "RITM0099"}, "dir_map": {"esx01.example.mil": "/tmp/certs/esx01.example.mil"}})
+        self.assertIn("VMware CSR request", edoc["title"])
+        cols = edoc["sections"][0]["columns"]
+        self.assertEqual(cols, ["Host", "Days left", "Subject", "SANs", "Key size", "CSR SHA-256", "Public-key SHA-256", "RITM", "Directory"])
+
 
 
 class EmailRecipients(unittest.TestCase):

@@ -16,6 +16,84 @@
 ---
 servicenow_assignment_group: YOUR GROUP NAME   # who gets a ticket this job opens (a certificate with no ticket yet)
 
+# ---- servicenow ----------------------------------------------------------------------------------
+## the table tickets are opened in (incident)
+# servicenow_table: incident
+
+## user name; empty = the API account
+# servicenow_caller: ""
+
+## e.g. Software
+# servicenow_category: ""
+
+## a new ticket's urgency, per finding severity (your instance's values)
+# servicenow_urgency: {critical: "1", warning: "2"}
+
+## a new ticket's impact, per finding severity
+# servicenow_impact: {critical: "2", warning: "3"}
+
+## set Configuration item = the host name (must exist in the CMDB)
+# servicenow_set_ci: true
+
+## More fields for every new ticket - for an instance that makes fields such as Location,
+## Subcategory or Channel mandatory: {column name: value}. Names and choice labels work, e.g.
+## servicenow_fields: {location: "Building 100", subcategory: "Operating System", contact_type:
+## "Self-service"} A field's column name: right-click its label on the form > Show - '<column
+## name>'.
+# servicenow_fields: {}
+
+## Every ticket from these playbooks carries a correlation ID starting with this, so the same
+## problem on the same host always updates the same ticket.
+# servicenow_correlation_prefix: site-health
+
+## check the instance's HTTPS certificate (see servicenow_ca_path)
+# servicenow_validate_certs: true
+
+## A CA bundle (PEM) for the instance's TLS certificate, when the execution environment does not
+## trust its CA (e.g. a DoD root CA): a path on the controller, such as a file you add to the
+## project: servicenow_ca_path: "{{ playbook_dir }}/files/ca/servicenow-ca.pem". Empty = the
+## execution environment's normal trust store. Prefer this over servicenow_validate_certs: false.
+# servicenow_ca_path: ""
+
+## seconds for one API request
+# servicenow_timeout: 30
+
+## How the CSRs the certificate renewals make (Linux, Windows, VMware, network devices) go to the
+## PKI. incident: each one is attached to its certificate's incident, with a work note saying what
+## to do next - a person submits it to the PKI. catalog: each one is ordered from your PKI's catalog
+## item (cert_renew_catalog_item) - one request per certificate, the CSR in the item's attachment
+## question; no incident. Set the item's questions below: the "ServiceNow - catalog test" job lists
+## them. docs/CERT_RENEWAL_CATALOG.md
+# cert_renew_servicenow: incident
+
+## The catalog item: its name exactly as the catalog shows it (e.g. "DoD PKI Certificate Request"),
+## or its sys_id.
+# cert_renew_catalog_item: ""
+
+## The item's questions - by their internal names, as the catalog test lists them - and the answers:
+## {name: answer}. A reference (Requested For, Location ...): the record's name, or its sys_id. A
+## choice: its value or its label. In an answer, {host}, {subject}, {names}, {expires}, {issuer} and
+## {where} become the certificate's. e.g. {requested_for: svc_aap_sn, preferred_contact: Email,
+## location: "Building 100"}
+# cert_renew_catalog_variables: {}
+
+## The attachment question that gets the CSR (its internal name). Empty = the item's only attachment
+## question.
+# cert_renew_catalog_csr_variable: ""
+
+## A question that gets the certificate's names (subjectAltName), e.g. a "List any additional SANs"
+## box. Empty = none.
+# cert_renew_catalog_names_variable: ""
+
+## A request closed in one of these states (a requested item's: 4 Closed Incomplete, 7 Closed
+## Skipped - rejected or cancelled) is ordered again on the next run. In any other state - open, in
+## progress, Closed Complete (the PKI issued it: install it) - the certificate is not ordered again.
+# cert_renew_catalog_reorder_states: ["4", "7"]
+
+## Where the CSR is uploaded before the order, for the attachment question (ServiceNow moves it to
+## the request).
+# cert_renew_catalog_upload_table: ZZ_YYsc_cart_item
+
 # ---- check_certs ---------------------------------------------------------------------------------
 ## a certificate expiring within this many days -> warning (and amber in the certificate report)
 # check_certs_warn_days: 30
@@ -208,84 +286,6 @@ servicenow_assignment_group: YOUR GROUP NAME   # who gets a ticket this job open
 
 ## a refused attachment is tried again as <name>.txt (text/plain); false: straight to the work note
 # cert_renew_attach_retry_txt: true
-
-# ---- servicenow ----------------------------------------------------------------------------------
-## the table tickets are opened in (incident)
-# servicenow_table: incident
-
-## user name; empty = the API account
-# servicenow_caller: ""
-
-## e.g. Software
-# servicenow_category: ""
-
-## a new ticket's urgency, per finding severity (your instance's values)
-# servicenow_urgency: {critical: "1", warning: "2"}
-
-## a new ticket's impact, per finding severity
-# servicenow_impact: {critical: "2", warning: "3"}
-
-## set Configuration item = the host name (must exist in the CMDB)
-# servicenow_set_ci: true
-
-## More fields for every new ticket - for an instance that makes fields such as Location,
-## Subcategory or Channel mandatory: {column name: value}. Names and choice labels work, e.g.
-## servicenow_fields: {location: "Building 100", subcategory: "Operating System", contact_type:
-## "Self-service"} A field's column name: right-click its label on the form > Show - '<column
-## name>'.
-# servicenow_fields: {}
-
-## Every ticket from these playbooks carries a correlation ID starting with this, so the same
-## problem on the same host always updates the same ticket.
-# servicenow_correlation_prefix: site-health
-
-## check the instance's HTTPS certificate (see servicenow_ca_path)
-# servicenow_validate_certs: true
-
-## A CA bundle (PEM) for the instance's TLS certificate, when the execution environment does not
-## trust its CA (e.g. a DoD root CA): a path on the controller, such as a file you add to the
-## project: servicenow_ca_path: "{{ playbook_dir }}/files/ca/servicenow-ca.pem". Empty = the
-## execution environment's normal trust store. Prefer this over servicenow_validate_certs: false.
-# servicenow_ca_path: ""
-
-## seconds for one API request
-# servicenow_timeout: 30
-
-## How the CSRs the certificate renewals make (Linux, Windows, VMware, network devices) go to the
-## PKI. incident: each one is attached to its certificate's incident, with a work note saying what
-## to do next - a person submits it to the PKI. catalog: each one is ordered from your PKI's catalog
-## item (cert_renew_catalog_item) - one request per certificate, the CSR in the item's attachment
-## question; no incident. Set the item's questions below: the "ServiceNow - catalog test" job lists
-## them. docs/CERT_RENEWAL_CATALOG.md
-# cert_renew_servicenow: incident
-
-## The catalog item: its name exactly as the catalog shows it (e.g. "DoD PKI Certificate Request"),
-## or its sys_id.
-# cert_renew_catalog_item: ""
-
-## The item's questions - by their internal names, as the catalog test lists them - and the answers:
-## {name: answer}. A reference (Requested For, Location ...): the record's name, or its sys_id. A
-## choice: its value or its label. In an answer, {host}, {subject}, {names}, {expires}, {issuer} and
-## {where} become the certificate's. e.g. {requested_for: svc_aap_sn, preferred_contact: Email,
-## location: "Building 100"}
-# cert_renew_catalog_variables: {}
-
-## The attachment question that gets the CSR (its internal name). Empty = the item's only attachment
-## question.
-# cert_renew_catalog_csr_variable: ""
-
-## A question that gets the certificate's names (subjectAltName), e.g. a "List any additional SANs"
-## box. Empty = none.
-# cert_renew_catalog_names_variable: ""
-
-## A request closed in one of these states (a requested item's: 4 Closed Incomplete, 7 Closed
-## Skipped - rejected or cancelled) is ordered again on the next run. In any other state - open, in
-## progress, Closed Complete (the PKI issued it: install it) - the certificate is not ordered again.
-# cert_renew_catalog_reorder_states: ["4", "7"]
-
-## Where the CSR is uploaded before the order, for the attachment question (ServiceNow moves it to
-## the request).
-# cert_renew_catalog_upload_table: ZZ_YYsc_cart_item
 
 # ---- site_exclude --------------------------------------------------------------------------------
 ## ---- Leave hosts out of every job (1.67.0; playbooks/site_exclude.yml, README "Leave hosts out of

@@ -39,6 +39,12 @@
       {{ out }}
   when: _vcert_sn and _vcert.due | length > 0
 
+- name: VMware certs | validate the ServiceNow catalog item and answers before making any CSR (cert_renew_servicenow catalog)
+  ansible.builtin.include_role:
+    name: servicenow
+    tasks_from: catalog_check.yml
+  when: _vcert_sn and cert_renew_servicenow | default('incident') == 'catalog' and (_vcert.due | length > 0)
+
 - name: "VMware certs | make the CSRs - the key is made and kept by vCenter or the host{{ ' - DRY RUN, none is made' if ansible_check_mode else '' }}"
   site_vmware_certs:
     action: csr

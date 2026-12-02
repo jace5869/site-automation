@@ -7,7 +7,9 @@
   ansible.builtin.set_fact:
     _stig_win_scans: >-
       {%- set w = win_facts.stig | default({}) -%}
-      {%- set common = {'evaluate': w.evaluate | default(''), 'found_by': w.found_by | default(''), 'platform': 'windows',
+      {%- set common = {'evaluate': w.evaluate | default(''), 'evaluate_version': w.evaluate_version | default(''),
+                        'found_by': w.found_by | default(''), 'platform': 'windows',
+                        'older_copies': w.older_copies | default([]), 'acl_fix': w.acl_fix | default(none),
                         'evaluate_exit': w.evaluate_exit | default(''), 'evaluate_failed': w.evaluate_failed | default([]),
                         'evaluate_log': w.evaluate_log | default(''), 'evaluate_rejected': w.evaluate_rejected | default([]),
                         'stderr': w.stderr | default('')} -%}

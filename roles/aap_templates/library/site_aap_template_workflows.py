@@ -211,6 +211,8 @@ class Workflows(Sync):
                                  ("prompt for Show changes", "ask_diff_mode_on_launch", "ask_diff_mode")):
             if everything or word in what:
                 t[field] = bool(e.get(key))
+        if everything or "Limit" in what:
+            t["limit"] = ""
         if everything or "Job type" in what:
             t["job_type"] = e.get("job_type") or "run"
         if e.get("diff_mode") and (everything or "Show changes" in what):

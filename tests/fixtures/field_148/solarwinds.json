@@ -2006,7 +2006,7 @@
     },
     {
       "NodeID": 1081,
-      "Caption": "npxq14wsus11",
+      "Caption": "NPXQ14wsus11.CORP.EXAMPLE.MIL",
       "DNS": "npxq14wsus11.corp.example.mil",
       "IPAddress": "198.18.1.91",
       "Status": 1,
@@ -2031,7 +2031,7 @@
     },
     {
       "NodeID": 1082,
-      "Caption": "npxd04wsxd02",
+      "Caption": "NPXD04WSXD02.CORP.EXAMPLE.MIL",
       "DNS": "npxd04wsxd02.corp.example.mil",
       "IPAddress": "198.18.1.92",
       "Status": 1,

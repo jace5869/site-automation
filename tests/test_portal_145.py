@@ -115,7 +115,7 @@ class LooksAndRelay145(unittest.TestCase):
         self.assertNotIn("relay", spf.SKINS)
         self.assertNotIn("relay", sp.SKIN_KEYS)
         self.assertNotIn("relay", sp.WALL_STYLES)
-        self.assertEqual(sp.WALL_STYLES, ("lights", "cockpit", "map", "strata", "metro"))
+        self.assertEqual(sp.WALL_STYLES, ("lights", "cockpit", "map"))                            # 1.148.4: Strata and Metro removed
 
         page = sp.shell(sp.Config({
             "PORTAL_DATA": "/tmp/sa-145-looks", "PORTAL_REPORTS": "/tmp", "PORTAL_ACTIONS": "/nonexistent",
@@ -170,18 +170,19 @@ class LooksAndRelay145(unittest.TestCase):
         subprocess.run(["node", "-e", script, str(PORTAL_STATIC / "portal-theme.js")], check=True)
 
     def test_wall_css_inherits_portal_look_and_has_no_relay(self):
-        for fname in ("wall-styles.css", "wall-page.css", "site-map.css", "wall-health.css", "wall-fleet.css"):
+        for fname in ("wall-page.css", "site-map.css", "wall-health.css", "wall-fleet.css"):
             txt = (PORTAL_STATIC / fname).read_text(encoding="utf-8")
             self.assertNotIn('data-skin="relay"', txt, fname)
-            self.assertNotIn("style-relay", txt, fname)
-        ws = (PORTAL_STATIC / "wall-styles.css").read_text(encoding="utf-8")
-        self.assertIn("--wx-bg:var(--bg", ws)
-        self.assertIn("--wx-panel:var(--card", ws)
-        self.assertIn("--wx-accent:var(--accent", ws)
-        self.assertNotIn("html.style-strata{--wx-bg", ws)
-        self.assertNotIn("html.style-metro{--wx-bg", ws)
+            for gone in ("style-relay", "style-strata", "style-metro"):
+                self.assertNotIn(gone, txt, fname)
+        # 1.148.4: the wall's own styles file and its View bar are gone; the wall takes the portal look's tokens directly
+        self.assertFalse((PORTAL_STATIC / "wall-styles.css").exists())
+        self.assertFalse((PORTAL_STATIC / "wall-styles.js").exists())
+        wcss = (PORTAL_STATIC / "wall-page.css").read_text(encoding="utf-8")
+        for tok in ("var(--bg)", "var(--card)", "var(--accent)"):
+            self.assertIn(tok, wcss)
         wjs = (PORTAL_STATIC / "wall-page.js").read_text(encoding="utf-8")
-        self.assertIn('seg("View"', wjs)
+        self.assertNotIn('seg("View"', wjs)
 
 
 class ReportWebLookAndCopy145(unittest.TestCase):
@@ -471,26 +472,23 @@ class ChromeE2E145(unittest.TestCase):
         self.assertEqual(ancc_dark["bg"], "rgb(16, 17, 20)")
         self.assertEqual(rep_dark["bg"], "rgb(16, 17, 20)")
 
-        # ANCC View choice stays separate from Look: switch view to metro while Look stays atlas
+        # 1.148.4: no View bar and no Strata/Metro: an old ?style=metro link opens Cockpit and keeps the viewer's Look
         cdp.go(base + "/portal/wall?style=lights")
         cdp.js("localStorage.setItem('site-portal-look', 'atlas'); localStorage.setItem('site-report-theme', 'light');")
-        cdp.go(base + "/portal/wall?style=lights")
-        cdp.wait_js("!!document.querySelector('[data-style=\"metro\"]')")
-        cdp.js("document.querySelector('[data-style=\"metro\"]').click()")
-        cdp.wait_js("!!document.querySelector('.wx-metro')")
-        view_state = cdp.js("""(() => {
-          const act = document.querySelector('[data-style].on, [data-style][aria-pressed="true"]');
-          return {
+        cdp.go(base + "/portal/wall?style=metro")
+        cdp.wait_js("document.documentElement.classList.contains('style-cockpit')")
+        view_state = cdp.js("""(() => ({
             skin: document.documentElement.getAttribute('data-skin'),
-            styleBtn: act ? act.getAttribute('data-style') : '',
+            styleButtons: document.querySelectorAll('[data-style]:not(#wall)').length,
             hasMetroBoard: !!document.querySelector('.wx-metro'),
-            accent: getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()
-          };
-        })()""")
+            accent: getComputedStyle(document.documentElement).getPropertyValue('--accent').trim(),
+            sideScroll: document.documentElement.scrollWidth > window.innerWidth
+        }))()""")
         self.assertEqual(view_state["skin"], "atlas")
-        self.assertEqual(view_state["styleBtn"], "metro")
-        self.assertTrue(view_state["hasMetroBoard"])
+        self.assertEqual(view_state["styleButtons"], 0, view_state)
+        self.assertFalse(view_state["hasMetroBoard"])
         self.assertEqual(view_state["accent"], "#6246a8")
+        self.assertFalse(view_state["sideScroll"], view_state)
 
         # 2. Share to Teams modal on all 4 Operations pages + granted Copy on Ops & ANCC
         for ops_path, title_part in (

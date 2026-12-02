@@ -20,8 +20,9 @@
 
 # ---- stigman_health ------------------------------------------------------------------------------
 ## The address people use, e.g. https://stigman.example.mil/api (the load balancer's, or the one
-## name the nodes share); empty = the nodes only.
-# stigman_health_api: ""
+## name the nodes share); falls back to check_stig_stigman_api when set (the STIG Manager the STIG
+## jobs already use); empty = the nodes only.
+# stigman_health_api: "{{ check_stig_stigman_api | default('', true) }}"
 
 ## Each node (an API server of STIG Manager) on its own: [{name: stig01, url:
 ## "https://stig01.example.mil/api"}]. [] = each host of the inventory group
@@ -118,6 +119,17 @@
 # check_certs_crit_days: 14
 
 # ---- check_stig ----------------------------------------------------------------------------------
+## ---- STIG Manager (read-only)
+## --------------------------------------------------------------------------------- The job logs in
+## as a Keycloak client with the client credentials grant - your autostig client, or another one -
+## from the "STIG Manager API" credential (STIGMAN_TOKEN_URL, STIGMAN_CLIENT_ID,
+## STIGMAN_CLIENT_SECRET), or from the check_stig_stigman_token_url / _client_id / _client_secret
+## settings (keep the secret in a vault). The client needs the scope stig-manager:collection:read
+## and a grant (Restricted is enough) in the collections to read. STIG Manager's API, e.g.
+## https://stigman.example.mil/api ; empty = not compared with STIG Manager (only with the host's
+## earlier scans)
+# check_stig_stigman_api: ""
+
 ## ---- Findings
 ## ------------------------------------------------------------------------------------------------
 ## the finding for a drifted or new fail, by the rule's CAT (high = CAT I)

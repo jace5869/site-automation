@@ -400,18 +400,27 @@ Windows, with Evaluate-STIG - there is no free SCAP content for Windows to run O
   Evaluate-STIG wants. It writes CKLB into a folder of the job's own (deleted after); **every STIG that
   applies** is scanned - Windows Server 2019, 2022 or 2025, Defender, Firewall, .NET, IIS, Edge, and so on -
   unless `win_check_stig_evaluate_select` names some (Evaluate-STIG's short names, `-SelectSTIG`).
-- **Where it is**: `win_check_stig_evaluate` (its folder, e.g. `C:\Evaluate-STIG`). Empty, the job finds
-  it: a scheduled task that runs `Evaluate-STIG.ps1` (its path, and where it writes), else a folder named
-  `Evaluate-STIG*` on the local drives, four levels down (`C:\Users\admin\Desktop\Evaluate-STIG` is four).
-  The report's **Every host** table and the job output say where it was found. Not found, the server is
-  listed as not scanned, with where it looked and what to set.
-- **A script the job found is run as SYSTEM only when nobody else can change it**: its folder, every file
-  in it and the folders above it owned by and writable only by SYSTEM, the Administrators or
-  TrustedInstaller (a scheduled task that runs as SYSTEM: its script is used as it is - only an
-  administrator can make such a task). Otherwise the server is not scanned and the report says who else
-  can change which file: make SYSTEM and the Administrators the folder's only owners and writers, or set
-  `win_check_stig_evaluate` to it (a folder you name is run as it is). Found in **more than one place**,
-  none is picked: set `win_check_stig_evaluate` to the one to run.
+- **Where it is (picks ONE copy)**: `win_check_stig_evaluate` (its folder, e.g. `C:\Evaluate-STIG`). Empty, the job
+  collects every copy it finds across scheduled tasks that run `Evaluate-STIG.ps1` and folders named `Evaluate-STIG*` on
+  the local drives (four levels down; `C:\Users\admin\Desktop\Evaluate-STIG` is four), reads each copy's version from
+  `Evaluate-STIG.ps1` or its module manifest, and picks the **newest version**. Other copies are **not** a reason to
+  refuse: they are listed in the report as *older copy at `<path>` (`<version>`) - not used; remove it* and are never
+  deleted. Not found, the server is listed as not scanned, with where it looked and what to set.
+- **Folder permissions before running as SYSTEM (`win_check_stig_evaluate_fix_acl`, default `true`)**: Evaluate-STIG is
+  run as SYSTEM only when nobody besides SYSTEM and Administrators owns or can write to the chosen folder and everything
+  in it (and no parent folder lets non-admins delete or replace it). When the chosen folder itself (or files in it) lets
+  another account write or own it — common when Evaluate-STIG is unpacked under `C:\ProgramData` or `C:\Admin` where
+  `BUILTIN\Users` inherits create/write rights — and `win_check_stig_evaluate_fix_acl: true`, the job locks down **only
+  the chosen Evaluate-STIG folder** (never anything outside it) using language-independent SIDs:
+  - Owner: `Administrators` (`S-1-5-32-544`) on the folder and everything in it
+  - ACL: `SYSTEM` (`S-1-5-18`) Full, `Administrators` (`S-1-5-32-544`) Full, `Users` (`S-1-5-32-545`) ReadAndExecute,
+    inheritance off, applied to the chosen folder and everything inside it
+  - Re-verifies permissions afterward; if the folder (or a parent folder above it) is still unsafe, it refuses as before.
+  - In **Check mode** (`--check`): reports *"would fix the permissions of `<folder>`"* along with the account and rights
+    that were wrong, changes nothing, and does **not** run Evaluate-STIG as SYSTEM.
+  - The report lists per server: the folder, what was wrong (which account and rights), and what was changed (and any
+    older copies found).
+  - Set `win_check_stig_evaluate_fix_acl: false` for the old behaviour (refuse without changing permissions).
 - **Or read what it already wrote**: `win_check_stig_evaluate_read: auto` reads the checklists your own
   Evaluate-STIG runs leave - the folder its scheduled task writes to (`-OutputPath`), else its default,
   `C:\Users\Public\Documents\STIG_Compliance` - or name a folder. Each STIG's newest checklist of this
@@ -450,13 +459,26 @@ when asked by name (`health_checks: [stig]`).
 
 | Setting | Default | |
 |---|---|---|
-| `win_check_stig_evaluate` | empty: found | Evaluate-STIG's folder on the server (or `Evaluate-STIG.ps1`) |
+| `win_check_stig_evaluate` | empty: newest found | Evaluate-STIG's folder on the server (or `Evaluate-STIG.ps1`); empty picks the newest version found and lists older copies |
+| `win_check_stig_evaluate_fix_acl` | `true` | lock down only the chosen Evaluate-STIG folder's owner/ACL (SIDs, inheritance off) before running as SYSTEM, then re-verify; Check mode reports only; `false` = refuse |
 | `win_check_stig_evaluate_read` | empty: run it | `auto`, or a folder: read the checklists it already wrote |
 | `win_check_stig_evaluate_select`, `_exclude`, `_args` | `[]` | `-SelectSTIG`, `-ExcludeSTIG` (short names), your own arguments (`-ScanType`, `-AnswerKey`) |
 | `win_check_stig_run_as` | `task` | `direct`: in the job's WinRM session, as its user |
 | `win_check_stig_timeout` | 3600 | seconds Evaluate-STIG may take (all STIGs: five to thirty minutes) |
 | `win_check_stig_search`, `_search_depth` | the local drives, 4 | where and how deep to look for it |
 | `win_check_stig_dir`, `win_check_stig_keep` | `C:\ProgramData\site-automation\stig`, 10 | where the scans are kept, and how many per checklist |
+
+### Troubleshooting: Windows Evaluate-STIG permissions and multiple copies
+
+- **"Evaluate-STIG was found, but it is not run as SYSTEM: others than SYSTEM and the Administrators can change it" (`BU (DCLCRPCR)`, `BU (LC)`, `BU (DC)`):**
+  - Default behaviour (`win_check_stig_evaluate_fix_acl: true`): the job fixes the chosen Evaluate-STIG folder's owner (`S-1-5-32-544`) and ACL (`S-1-5-18` Full, `S-1-5-32-544` Full, `S-1-5-32-545` ReadAndExecute, inheritance off) automatically and re-verifies before running. Run once in Check mode to preview (*"would fix the permissions of `<folder>`"*).
+  - If the server is still refused after fixing:
+    1. Check the **Evaluate-STIG folder permissions** table in the report for **What was wrong**.
+    2. If a **parent folder above** the chosen Evaluate-STIG folder allows non-admins to delete or rename subfolders (e.g., `C:\Shared: BU (...)`), the job refuses on purpose because it never touches anything outside the chosen Evaluate-STIG folder. Move Evaluate-STIG under a safe parent folder such as `C:\ProgramData\Evaluate-STIG` or tighten the parent folder by hand.
+    3. If the chosen folder (or an item inside it) is a symbolic link or junction, or a file inside it could not be updated, inspect it and remove links or fix the locked file.
+    4. If `win_check_stig_evaluate_fix_acl: false` is set, either set it back to `true` or tighten the folder by hand with `icacls`.
+- **"older copy at `<path>` (`<version>`) - not used; remove it":**
+  - The server has more than one Evaluate-STIG installation (for example `C:\Admin\Evaluate-STIG-Q3-2023` beside `C:\ProgramData\Evaluate-STIG`). The job automatically picked the newest version and never deletes older copies; remove the old folder on the server to keep a single copy.
 
 ## The STIG recheck
 
@@ -685,6 +707,7 @@ would plan them again - the update then finds them and leaves them.
 - In STIG Manager, give its service account a grant in each collection: **Restricted** with the assets it may write,
   or **Full**. **Manage** is needed for `accepted`, and to create assets (`check_stig_update_create_assets`).
 - In AAP, create a *STIG Manager API* credential with that client, and attach it to *STIG Manager - update* only.
+- Leave **Limit** empty and **Prompt on launch** for Limit **off** on *STIG Manager - update* (and on any hand-made template running `playbooks/stigman_update.yml`): if a Limit excluding `localhost` reaches the job, it stops immediately with **`SA-LIMIT-01`** instead of silently skipping both plays (see [SETUP_AAP.md](SETUP_AAP.md#if-something-goes-wrong)).
 
 Tested end to end against STIG Manager 1.6.17 with its demo Keycloak (`tests/stig/run_stigman_real_test.sh`; since
 0.72.0 also a new asset - not created when it is in another collection, created once, Full refused): a

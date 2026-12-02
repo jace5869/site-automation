@@ -370,12 +370,34 @@
     return cv;
   }
 
+  function nodePriRank(n) {
+    if (!n) return 9;
+    var sid = String(n.svcId || "");
+    var snm = String(n.svcName || "");
+    if (sid === "unknown" || snm === "Service Unknown") return 4;
+    if (n.is_unassigned || n.source_kind === "unassigned" || snm.indexOf("Unassigned (") === 0) return 3;
+    var p = n.pri;
+    if (p == null && ST.data && Array.isArray(ST.data.services)) {
+      for (var i = 0; i < ST.data.services.length; i++) {
+        var s = ST.data.services[i];
+        if (s && (s.id === sid || s.name === snm)) { p = s.pri; break; }
+      }
+    }
+    if (p === 1) return 0;
+    if (p === 2) return 1;
+    return 2;
+  }
+
   function shareNodesToTeams(opts) {
     var cp = window.SAPortalCopy;
     var sorted = (opts.nodes || []).slice().sort(function (a, b) {
+      var pa = nodePriRank(a), pb = nodePriRank(b);
+      if (pa !== pb) return pa - pb;
       var d = statusOrder(nodeEffStatus(a, opts.stale)) - statusOrder(nodeEffStatus(b, opts.stale));
       if (d !== 0) return d;
-      return String(a.name || "").localeCompare(String(b.name || ""));
+      var sv = String(a.svcName || "").toLowerCase().localeCompare(String(b.svcName || "").toLowerCase());
+      if (sv !== 0) return sv;
+      return String(a.name || "").toLowerCase().localeCompare(String(b.name || "").toLowerCase());
     });
     if (!sorted.length) return;
     var plain = buildSharePlain(opts.title, opts.subtitle, sorted, opts.stale);
@@ -508,9 +530,22 @@
     });
 
     var dt = nodeDowntimeTxt(node, boardStale);
+    var svcDdKids = [node.svcName || "Service Unknown"];
+    if (node.source_kind === "service_hosts" || node.source_tag === "from portal_wall_service_hosts") {
+      var hTag = el("span", "svcd-src-tag is-host", "from portal_wall_service_hosts");
+      if (node.service_host_glob) hTag.title = "from portal_wall_service_hosts: " + node.service_host_glob;
+      svcDdKids.push(" ", hTag);
+    } else if (node.source_kind === "sw_group") {
+      var swTag = el("span", "svcd-src-tag is-sw", "from SolarWinds group");
+      swTag.setAttribute("data-sw-group-tag", "1");
+      if (node.raw_group) swTag.title = "from SolarWinds group: " + node.raw_group;
+      svcDdKids.push(" ", swTag);
+    } else if (node.source_tag) {
+      svcDdKids.push(" ", el("span", "svcd-src-tag is-name", node.source_tag));
+    }
     var kvItems = [
       el("dt", "", "Status"), el("dd", "st-txt-" + est, dt || (statusLabel(est, boardStale).toUpperCase() + (fmtDur(node.mins_ago) ? " · since " + fmtDur(node.mins_ago) : ""))),
-      el("dt", "", node.is_network ? "Group" : "Service"), el("dd", "", node.is_network ? ("Network equipment" + (node.network_class ? " · " + node.network_class : "")) : (node.svcName || "Service Unknown"))
+      el("dt", "", node.is_network ? "Group" : "Service"), el("dd", "", node.is_network ? ("Network equipment" + (node.network_class ? " · " + node.network_class : "")) : svcDdKids)
     ];
     if (node.is_network || node.network_summary) {
       var clsTxt = node.network_summary || ("classified as network equipment" + (Array.isArray(node.network_reasons) && node.network_reasons.length ? ": " + node.network_reasons.join("; ") : ""));
@@ -946,10 +981,11 @@
       });
     });
 
-    var swN = 0, nameN = 0, unN = 0, vmN = 0, srvN = 0;
+    var swN = 0, nameN = 0, hostN = 0, unN = 0, vmN = 0, srvN = 0;
     var bySite = Object.create(null);
     nodes.forEach(function (n) {
-      if (n.source_kind === "sw_group") swN++;
+      if (n.source_kind === "service_hosts") hostN++;
+      else if (n.source_kind === "sw_group") swN++;
       else if (n.source_kind === "name") nameN++;
       else if (n.source_kind === "unassigned") unN++;
       if (n.is_vm) vmN++;
@@ -989,6 +1025,7 @@
     } else if (svc.is_unassigned) {
       leftTitle.push(el("span", "svc-pri", "UNASSIGNED"));
     }
+    if (hostN) leftTitle.push(el("span", "svcd-src-tag is-host", hostN + " from portal_wall_service_hosts"));
     if (nameN) leftTitle.push(el("span", "svcd-src-tag is-name", nameN + " name prefix"));
     if (swN) leftTitle.push(el("span", "svcd-src-tag is-sw", swN + " from SolarWinds group"));
     if (unN) leftTitle.push(el("span", "svcd-src-tag is-un", unN + " unassigned"));
@@ -1034,6 +1071,7 @@
       ["issues", "Issues & Stale"],
       ["vm", "VMs (" + vmN + ")"],
       ["srv", "Servers (" + srvN + ")"],
+      hostN ? ["host", "from portal_wall_service_hosts (" + hostN + ")"] : null,
       swN ? ["sw", "from SolarWinds group (" + swN + ")"] : null,
       nameN ? ["name", "Name prefix (" + nameN + ")"] : null
     ].filter(Boolean).map(function (f) {
@@ -1098,6 +1136,7 @@
       if (ST.detailFilter === "issues" && est !== "down" && est !== "warn" && est !== "stale") return false;
       if (ST.detailFilter === "vm" && !n.is_vm) return false;
       if (ST.detailFilter === "srv" && (n.is_vm || n.is_infra)) return false;
+      if (ST.detailFilter === "host" && n.source_kind !== "service_hosts") return false;
       if (ST.detailFilter === "sw" && n.source_kind !== "sw_group") return false;
       if (ST.detailFilter === "name" && n.source_kind !== "name") return false;
       if (q && ((n.name || "") + " " + (n.ip || "") + " " + (n.site || "") + " " + (n.host || "") + " " + (n.model || "")).toLowerCase().indexOf(q) < 0) return false;
@@ -1120,9 +1159,14 @@
         var kindPill = n.is_vm
           ? el("span", "svcd-kind is-vm", "VM")
           : (n.is_infra ? el("span", "svcd-kind is-infra", "INFRA") : el("span", "svcd-kind is-srv", "SRV"));
-        var srcBadge = n.source_kind === "sw_group"
-          ? el("span", "svcd-src-tag is-sw", "from SolarWinds group")
-          : (n.source_kind === "unassigned" ? el("span", "svcd-src-tag is-un", "Unassigned") : null);
+        var srcBadge = n.source_kind === "service_hosts"
+          ? el("span", "svcd-src-tag is-host", "from portal_wall_service_hosts")
+          : n.source_kind === "sw_group"
+            ? el("span", "svcd-src-tag is-sw", "from SolarWinds group")
+            : (n.source_kind === "unassigned" ? el("span", "svcd-src-tag is-un", "Unassigned") : null);
+        if (srcBadge && n.source_kind === "service_hosts" && n.service_host_glob) {
+          srcBadge.title = "from portal_wall_service_hosts: " + n.service_host_glob;
+        }
         if (srcBadge && n.source_kind === "sw_group") {
           srcBadge.setAttribute("data-sw-group-tag", "1");
           if (n.raw_group) {

@@ -142,6 +142,17 @@ stigman_health_api: https://stigman.yoursite.mil/api
 # check_mariadb_container_discover: auto
 
 # ---- check_stig ----------------------------------------------------------------------------------
+## ---- STIG Manager (read-only)
+## --------------------------------------------------------------------------------- The job logs in
+## as a Keycloak client with the client credentials grant - your autostig client, or another one -
+## from the "STIG Manager API" credential (STIGMAN_TOKEN_URL, STIGMAN_CLIENT_ID,
+## STIGMAN_CLIENT_SECRET), or from the check_stig_stigman_token_url / _client_id / _client_secret
+## settings (keep the secret in a vault). The client needs the scope stig-manager:collection:read
+## and a grant (Restricted is enough) in the collections to read. STIG Manager's API, e.g.
+## https://stigman.example.mil/api ; empty = not compared with STIG Manager (only with the host's
+## earlier scans)
+# check_stig_stigman_api: ""
+
 ## ---- Findings
 ## ------------------------------------------------------------------------------------------------
 ## the finding for a drifted or new fail, by the rule's CAT (high = CAT I)

@@ -1356,6 +1356,7 @@
         ]),
         meta,
         netSummary ? el("div", "ob-drw-net-cls", [netSummary]) : null,
+        n.source_tag ? el("div", "ob-drw-why", [n.source_tag], n.service_host_glob ? { title: n.service_host_glob } : null) : null,
         dur ? el("div", "ob-drw-dur", [dur]) : null,
         n.why ? el("div", "ob-drw-why", [n.why]) : null
       ]);

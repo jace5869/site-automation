@@ -589,6 +589,19 @@ vmware_cert_csr_without_servicenow: false
 
 # ---- VMware certificate install (playbooks/vmware_cert_install_check.yml -> approval -> vmware_cert_install_approved.yml) ----
 
+# Where the check reads issued certificates from: servicenow (its RITM) or directory (vmware_cert_install_dir/<host>/).
+vmware_cert_install_source: servicenow
+# Directory (AAP path or SMB share \\server\share\folder) holding <host>/ subdirectories with issued certs.
+vmware_cert_install_dir: "{{ vmware_cert_request_dir | default('', true) }}"
+# Target vCenters/hosts for directory-based install (exact names; [] with vmware_cert_install_search: true discovers subdirectories).
+vmware_cert_install_for: []
+# Verify the issued certificate's SANs/CN match the target host before installing (SA-VMCERT-13).
+vmware_cert_install_verify_name: true
+# Re-read the ESXi host's served TLS certificate via handshake after install and verify its SHA-256 fingerprint (SA-VMCERT-17).
+vmware_cert_install_tls_verify: true
+vmware_cert_install_host_port: 443       # TLS port checked on ESXi hosts after install
+# Exit maintenance mode on ESXi hosts after install and TLS verification, only when connected and healthy (SA-VMCERT-07).
+vmware_cert_install_exit_maintenance: true
 # The certificate the PKI put on the catalog request of a vCenter's or a host's CSR, installed where its key waits.
 # A host's certificate: vCenter must trust its issuer, or it refuses the host after the replacement - the plan adds
 # the CA chain (from the request) to vCenter's trusted roots when it is not there. false = do not read or add them
@@ -603,6 +616,27 @@ vmware_cert_install_search: false
 # VMware - certificate request (playbooks/vmware_cert_request.yml): the vCenters and ESXi hosts to order a certificate
 # for now - exact names, no * or ? (each one gets a CSR and a request); required. e.g. [esx01.yoursite.mil]
 vmware_cert_request_for: []
+vmware_cert_request_force: true          # true = request a CSR for named targets regardless of days remaining ("forced - N days left")
+# false = never make a second CSR while a request or directory CSR is pending; true = replace the pending key on the host
+# (WARNING: replacing a pending CSR overwrites the host's waiting private key and invalidates any earlier in-flight CSR).
+vmware_cert_request_replace_pending: false
+# Enter maintenance mode on target ESXi hosts before generating the CSR (never powers off VMs; refuses with SA-VMCERT-05 if running VMs cannot move).
+vmware_cert_request_maintenance: true
+vmware_cert_maintenance_vsan_mode: ensureObjectAccessibility   # vSAN evacuation mode: ensureObjectAccessibility | evacuateAllData | noAction
+vmware_cert_maintenance_timeout: 1800    # seconds to wait for entering/exiting maintenance mode
+# false = leave the host in maintenance mode for the subsequent install job; true = exit after CSR request.
+vmware_cert_request_exit_maintenance: false
+vmware_cert_request_servicenow: true     # true = order the DoD PKI catalog item in ServiceNow and attach the CSR
+vmware_cert_request_email: []            # recipients to email the generated .csr file(s) and fingerprint summary via site_email ([] = off)
+# Directory or SMB share (\\fileserver.yourdomain.mil\share\folder, using the "Windows file share" credential) to save <host>/<host>.csr + request.json ("" = off).
+vmware_cert_request_dir: ""
+# VMware - certificate request: fixed storage for pending CSR records and delivery receipts (set it for ServiceNow/email-only runs).
+vmware_cert_pending_dir: "{{ vmware_cert_request_dir | default('', true) or vmware_cert_install_dir | default('', true) }}"   # empty = the request (or install) share
+# Other delivery directories used before the shared pending store was configured.
+vmware_cert_pending_legacy_dirs: []
+vmware_cert_dir_auth: negotiate          # SMB authentication protocol: negotiate | kerberos | ntlm
+vmware_cert_dir_encrypt: false           # true = require SMB 3 encryption
+vmware_cert_dir_port: 445                # SMB TCP port
 # Seconds a host may take, after the install, until vCenter shows its new certificate (reconnected if vCenter lost it).
 vmware_cert_install_host_wait: 300
 # Seconds vCenter may take to serve its new certificate on its port: before vCenter 8.0 Update 2 its services restart.

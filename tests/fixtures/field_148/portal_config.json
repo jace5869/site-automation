@@ -167,8 +167,8 @@
     "site_order": [
       "xa01",
       "xb02",
-      "dj",
-      "us"
+      "xc01",
+      "xd01"
     ],
     "tile_shape": "square",
     "cockpit_seconds": 20,

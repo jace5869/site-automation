@@ -55,15 +55,24 @@ made:
 
 import base64
 import datetime
+import hashlib
 import json
 import os
 import socket
 import ssl
+import time
 
 from ansible.module_utils.basic import AnsibleModule
 from ansible.module_utils.site_vcenters import connect, disconnect, each_vcenter, host_port
 from ansible.module_utils.six.moves.urllib import error as urlerror
 from ansible.module_utils.six.moves.urllib import request as urlrequest
+
+try:
+    from ansible.module_utils.site_vmware_cert_verify import coded_error, csr_meta, host_healthy_for_exit, maintenance_privilege, spki_sha256
+except ImportError:
+    import sys
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "..", "plugins", "module_utils"))
+    from site_vmware_cert_verify import coded_error, csr_meta, host_healthy_for_exit, maintenance_privilege, spki_sha256  # type: ignore
 
 try:
     from pyVmomi import vim, vmodl
@@ -186,7 +195,7 @@ def cert_record(der, now=None):
         sans = []
     subject, issuer = c.subject.rfc4514_string(), c.issuer.rfc4514_string()
     return {"subject": subject, "issuer": issuer, "sans": sans, "not_after": na.strftime("%Y-%m-%d %H:%M UTC"),
-            "expires": na.strftime("%Y-%m-%d"), "days": days_left(na, now), "self_signed": c.subject == c.issuer,
+            "expires": na.strftime("%Y-%m-%d"), "public_key_sha256": spki_sha256(c), "days": days_left(na, now), "self_signed": c.subject == c.issuer,
             "parts": [[PART.get(a.oid.dotted_string, a.oid.dotted_string), a.value] for a in c.subject], **cert_meta(c)}
 
 
@@ -378,7 +387,7 @@ def _pem_meta(pem):
         c = x509.load_pem_x509_certificate(bytes(pem))
     except Exception:                           # noqa: BLE001
         return {}
-    m = cert_meta(c)
+    m = dict(cert_meta(c), public_key_sha256=spki_sha256(c))
     try:
         ext = c.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
         m["sans"] = [str(n) for n in ext.get_values_for_type(x509.DNSName)] + [str(n) for n in ext.get_values_for_type(x509.IPAddress)]
@@ -411,7 +420,7 @@ def _read(content, name, esxi, timeout, certs, not_checked):
         try:
             state = str(h.runtime.connectionState)
             if state != "connected":
-                not_checked.append({"vcenter": name, "kind": "esxi", "name": h.name, "why": "not connected (%s)" % state})
+                not_checked.append({"vcenter": name, "kind": "esxi", "name": h.name, "why": "not connected (%s)" % state, "connection": state})
                 continue
             cm = h.configManager.certificateManager
             info = cm.certificateInfo if cm is not None else None
@@ -424,7 +433,8 @@ def _read(content, name, esxi, timeout, certs, not_checked):
                           "subject": info.subject or "", "issuer": info.issuer or "", "sans": [],
                           "not_after": na.strftime("%Y-%m-%d %H:%M UTC"), "expires": na.strftime("%Y-%m-%d"),
                           "days": days_left(na, now), "self_signed": same_dn(info.subject, info.issuer),
-                          "status": str(info.status or ""), "product": ""})
+                          "status": str(info.status or ""), "product": "",
+                          "in_maintenance": bool(getattr(h.runtime, "inMaintenanceMode", False))})
             # the fingerprints, serial, key and names, from the certificate itself (the inventory)
             meta = _pem_meta(pems[h.name]) if h.name in pems else {}
             if meta:
@@ -443,6 +453,8 @@ def _host(content, name):
         view.Destroy()
     if not found:
         raise RuntimeError("vCenter has no host %s (any more)" % name)
+    if len(found) != 1:
+        raise RuntimeError(coded_error("SA-VMCERT-20", "multiple hosts named %s in vCenter" % name))
     return found[0]
 
 
@@ -450,7 +462,8 @@ def make_csrs(module, items, fields, validate_certs, timeout):
     out = []
     for it in items:
         r = {"vcenter": it.get("vcenter", ""), "kind": it.get("kind", ""), "name": it.get("name", ""),
-             "csr": "", "csr_subject": "", "csr_names": [], "error": ""}
+             "csr": "", "csr_subject": "", "csr_names": [], "csr_sha256": "", "public_key_sha256": "",
+             "csr_key": "", "error": "", "code": ""}
         out.append(r)
         if module.check_mode:
             continue
@@ -473,20 +486,310 @@ def make_csrs(module, items, fields, validate_certs, timeout):
                     disconnect(si)
             else:
                 raise RuntimeError("kind must be vcenter or esxi, not %s" % r["kind"])
-            r["csr_subject"], r["csr_names"] = csr_names(r["csr"])
+            meta = csr_meta(r["csr"])
+            r["csr_subject"] = meta["subject"]
+            r["csr_names"] = meta["sans"]
+            r["csr_sha256"] = meta["csr_sha256"]
+            r["public_key_sha256"] = meta["public_key_sha256"]
+            r["csr_key"] = meta["key"]
         except Exception as e:                  # noqa: BLE001
             r["csr"] = ""
+            r["code"] = "SA-VMCERT-08"
             r["error"] = fault_text(e) if not isinstance(e, RuntimeError) else str(e)
+    return out
+
+
+def _safe_attr(obj, *names, **kw):
+    """Safely traverse pyVmomi attributes, swallowing SOAP faults such as ManagedObjectNotFound."""
+    default = kw.get("default")
+    cur = obj
+    for n in names:
+        if cur is None:
+            return default
+        try:
+            cur = getattr(cur, n)
+        except Exception:                           # noqa: BLE001
+            return default
+    return default if cur is None else cur
+
+
+def is_vcls_vm(vm):
+    """True for vSphere Cluster Services (vCLS) agent VMs, which vCenter handles automatically."""
+    name = str(_safe_attr(vm, "name", default="") or "")
+    if name.startswith("vCLS-"):
+        return True
+    ext = str(_safe_attr(vm, "config", "managedBy", "extensionKey", default="") or "").lower()
+    return "vcls" in ext or "vlcm" in ext
+
+
+def host_running_vms(h):
+    """Powered-on, non-template, non-vCLS VMs currently running on ESXi host h."""
+    out = []
+    for v in getattr(h, "vm", None) or []:
+        if bool(getattr(getattr(v, "config", None), "template", False)):
+            continue
+        if str(getattr(getattr(v, "runtime", None), "powerState", "") or "") != "poweredOn":
+            continue
+        if is_vcls_vm(v):
+            continue
+        out.append(v)
+    return out
+
+
+def _vm_mem_mb(v):
+    qs = getattr(getattr(v, "summary", None), "quickStats", None)
+    used = int(getattr(qs, "hostMemoryUsage", 0) or 0)
+    if used > 0:
+        return used
+    return int(getattr(getattr(getattr(v, "config", None), "hardware", None), "memoryMB", 0) or 0)
+
+
+def check_evacuation_ready(h):
+    """Verify whether host h can safely enter maintenance mode without powering off any VM.
+    Returns (ok, code, reason_or_state)."""
+    rt = getattr(h, "runtime", None)
+    conn = str(getattr(rt, "connectionState", "") or "")
+    if conn != "connected":
+        return False, "SA-VMCERT-04", coded_error("SA-VMCERT-04", "host %s is %s in vCenter" % (h.name, conn or "unknown"))
+    if bool(getattr(rt, "inMaintenanceMode", False)):
+        return True, "", "already in"
+    running = host_running_vms(h)
+    if not running:
+        return True, "", ""
+    vm_names = ", ".join(str(getattr(v, "name", "?")) for v in running[:5])
+    if len(running) > 5:
+        vm_names += ", +%d more" % (len(running) - 5)
+    parent = getattr(h, "parent", None)
+    drs_cfg = getattr(getattr(parent, "configurationEx", None), "drsConfig", None)
+    if drs_cfg is None:
+        return False, "SA-VMCERT-05", coded_error(
+            "SA-VMCERT-05",
+            "host %s has %d running VM(s) (%s) and is not in a DRS cluster (never powers VMs off)" % (h.name, len(running), vm_names),
+        )
+    drs_on = bool(getattr(drs_cfg, "enabled", False))
+    drs_mode = str(getattr(drs_cfg, "defaultVmBehavior", "") or "")
+    if not drs_on or drs_mode != "fullyAutomated":
+        return False, "SA-VMCERT-05", coded_error(
+            "SA-VMCERT-05",
+            "host %s has %d running VM(s) (%s) and cluster DRS is %s (must be enabled + fullyAutomated)"
+            % (h.name, len(running), vm_names, drs_mode if drs_on else "disabled"),
+        )
+    others = [
+        oh for oh in (getattr(parent, "host", None) or [])
+        if getattr(oh, "name", "") != h.name
+        and str(getattr(getattr(oh, "runtime", None), "connectionState", "") or "") == "connected"
+        and not bool(getattr(getattr(oh, "runtime", None), "inMaintenanceMode", False))
+        and not bool(getattr(getattr(oh, "runtime", None), "inQuarantineMode", False))
+    ]
+    if not others:
+        return False, "SA-VMCERT-05", coded_error(
+            "SA-VMCERT-05",
+            "host %s has %d running VM(s) (%s) and no other healthy non-maintenance host in cluster %s"
+            % (h.name, len(running), vm_names, getattr(parent, "name", "?")),
+        )
+    needed_mb = sum(_vm_mem_mb(v) for v in running)
+    if needed_mb <= 0:
+        needed_mb = int(getattr(getattr(getattr(h, "summary", None), "quickStats", None), "overallMemoryUsage", 0) or 0)
+    total_other_hw = 0
+    free_other_mb = 0
+    for oh in others:
+        hw_bytes = int(getattr(getattr(getattr(oh, "summary", None), "hardware", None), "memorySize", 0) or 0)
+        if hw_bytes > 0:
+            total_other_hw += hw_bytes
+            used_mb = int(getattr(getattr(getattr(oh, "summary", None), "quickStats", None), "overallMemoryUsage", 0) or 0)
+            free_other_mb += max(0, (hw_bytes // (1024 * 1024)) - used_mb)
+    if total_other_hw > 0 and needed_mb > 0 and free_other_mb < needed_mb:
+        return False, "SA-VMCERT-05", coded_error(
+            "SA-VMCERT-05",
+            "host %s needs %d MB to evacuate %d running VM(s) (%s), but cluster peers only have %d MB free"
+            % (h.name, needed_mb, len(running), vm_names, free_other_mb),
+        )
+    return True, "", ""
+
+
+def vsan_maintenance_spec(h, vsan_mode):
+    """Build MaintenanceSpec with vSAN object evacuation mode when vSAN is enabled on the cluster/host."""
+    cluster_vsan = bool(_safe_attr(h, "parent", "configurationEx", "vsanConfigInfo", "enabled", default=False))
+    host_vsan = bool(_safe_attr(h, "configManager", "vsanSystem", "config", "enabled", default=False))
+    cfg_vsan = bool(_safe_attr(h, "config", "vsanHostConfig", "enabled", default=False))
+    if not (cluster_vsan or host_vsan or cfg_vsan):
+        return None
+    if HAS_PYVMOMI:
+        return vim.host.MaintenanceSpec(vsanMode=vim.vsan.host.DecommissionMode(objectAction=vsan_mode))
+    return {"vsanMode": {"objectAction": vsan_mode}}
+
+
+def _wait_task(task, timeout, sleep=time.sleep, clock=time.time):
+    deadline = clock() + max(1, int(timeout))
+    while str(getattr(task.info, "state", "")) in ("queued", "running"):
+        if clock() >= deadline:
+            try:
+                task.CancelTask()
+            except Exception:                   # noqa: BLE001
+                pass
+            return False, "timed out after %d s" % int(timeout)
+        sleep(2)
+    if str(getattr(task.info, "state", "")) == "error":
+        return False, fault_text(task.info.error)
+    return True, ""
+
+
+def enter_maintenance_one(h, vsan_mode="ensureObjectAccessibility", timeout=1800, check_mode=False, sleep=time.sleep, clock=time.time):
+    """Enter maintenance mode on one ESXi host (vSAN-aware, never powers off VMs)."""
+    running_cnt = len(host_running_vms(h))
+    ok, code, why = check_evacuation_ready(h)
+    if why == "already in":
+        return {
+            "name": h.name, "status": "already in", "changed": False, "code": "",
+            "detail": "already in maintenance mode", "vsan_enabled": False, "running_vms": running_cnt,
+        }
+    if not ok:
+        return {
+            "name": h.name, "status": "failed", "changed": False, "code": code,
+            "detail": why, "vsan_enabled": False, "running_vms": running_cnt,
+        }
+    spec = vsan_maintenance_spec(h, vsan_mode)
+    vsan_on = spec is not None
+    if check_mode:
+        return {
+            "name": h.name, "status": "would enter", "changed": False, "code": "",
+            "detail": "would enter maintenance mode%s" % (" (vSAN: %s)" % vsan_mode if vsan_on else ""),
+            "vsan_enabled": vsan_on, "running_vms": running_cnt,
+        }
+    try:
+        if spec is not None:
+            task = h.EnterMaintenanceMode_Task(timeout=int(timeout), evacuatePoweredOffVms=False, maintenanceSpec=spec)
+        else:
+            task = h.EnterMaintenanceMode_Task(timeout=int(timeout), evacuatePoweredOffVms=False)
+        done_ok, err = _wait_task(task, timeout, sleep=sleep, clock=clock)
+        if not done_ok:
+            return {
+                "name": h.name, "status": "failed", "changed": False, "code": "SA-VMCERT-06",
+                "detail": coded_error("SA-VMCERT-06", "enter maintenance mode on %s failed: %s" % (h.name, err)),
+                "vsan_enabled": vsan_on, "running_vms": running_cnt,
+            }
+    except Exception as e:                      # noqa: BLE001
+        return {
+            "name": h.name, "status": "failed", "changed": False, "code": "SA-VMCERT-06",
+            "detail": coded_error("SA-VMCERT-06", "enter maintenance mode on %s failed: %s" % (h.name, fault_text(e))),
+            "vsan_enabled": vsan_on, "running_vms": running_cnt,
+        }
+    if not bool(getattr(h.runtime, "inMaintenanceMode", False)):
+        return {
+            "name": h.name, "status": "failed", "changed": False, "code": "SA-VMCERT-06",
+            "detail": coded_error("SA-VMCERT-06", "host %s did not report inMaintenanceMode=true after task completed" % h.name),
+            "vsan_enabled": vsan_on, "running_vms": running_cnt,
+        }
+    return {
+        "name": h.name, "status": "entered", "changed": True, "code": "",
+        "detail": "entered maintenance mode%s" % (" (vSAN: %s)" % vsan_mode if vsan_on else ""),
+        "vsan_enabled": vsan_on, "running_vms": running_cnt,
+    }
+
+
+def exit_maintenance_one(h, timeout=1800, check_mode=False, sleep=time.sleep, clock=time.time):
+    """Exit maintenance mode on one ESXi host only when connected and healthy."""
+    if not bool(getattr(getattr(h, "runtime", None), "inMaintenanceMode", False)):
+        return {
+            "name": h.name, "status": "not in maintenance", "changed": False, "code": "",
+            "detail": "host is not in maintenance mode",
+        }
+    ok, why = host_healthy_for_exit(h, 0 if check_mode else timeout, sleep, clock)
+    if not ok:
+        return {
+            "name": h.name, "status": "failed", "changed": False, "code": "SA-VMCERT-07",
+            "detail": coded_error("SA-VMCERT-07", "refused to exit maintenance mode on %s: %s" % (h.name, why)),
+        }
+    if check_mode:
+        return {
+            "name": h.name, "status": "would exit", "changed": False, "code": "",
+            "detail": "would exit maintenance mode",
+        }
+    try:
+        task = h.ExitMaintenanceMode_Task(timeout=int(timeout))
+        done_ok, err = _wait_task(task, timeout, sleep=sleep, clock=clock)
+        if not done_ok:
+            return {
+                "name": h.name, "status": "failed", "changed": False, "code": "SA-VMCERT-07",
+                "detail": coded_error("SA-VMCERT-07", "exit maintenance mode on %s failed: %s" % (h.name, err)),
+            }
+    except Exception as e:                      # noqa: BLE001
+        return {
+            "name": h.name, "status": "failed", "changed": False, "code": "SA-VMCERT-07",
+            "detail": coded_error("SA-VMCERT-07", "exit maintenance mode on %s failed: %s" % (h.name, fault_text(e))),
+        }
+    if bool(getattr(h.runtime, "inMaintenanceMode", False)):
+        return {
+            "name": h.name, "status": "failed", "changed": False, "code": "SA-VMCERT-07",
+            "detail": coded_error("SA-VMCERT-07", "host %s remained inMaintenanceMode=true after exit task" % h.name),
+        }
+    return {
+        "name": h.name, "status": "exited", "changed": True, "code": "",
+        "detail": "exited maintenance mode",
+    }
+
+
+def run_maintenance(module, action, items, vsan_mode, timeout, validate_certs, conn_timeout):
+    out = []
+    by_vc = {}
+    for it in items:
+        if it.get("kind", "esxi") != "esxi":
+            continue
+        by_vc.setdefault(it.get("vcenter", ""), []).append(it)
+    for vc_name, vc_items in by_vc.items():
+        si = None
+        try:
+            si = connect(vc_name, validate_certs, conn_timeout)
+            content = si.RetrieveContent()
+            for it in vc_items:
+                try:
+                    h = _host(content, it.get("name", ""))
+                    entering = action == "maintenance_enter"
+                    if bool(h.runtime.inMaintenanceMode) != entering:
+                        try:
+                            granted = maintenance_privilege(content, h)
+                        except Exception:  # noqa: BLE001
+                            granted = False
+                        if not granted:
+                            code = "SA-VMCERT-22"
+                            out.append(dict(vcenter=vc_name, name=h.name, status="failed", changed=False, code=code,
+                                            detail=coded_error(code, "maintenance privilege could not be verified on %s" % h.name)))
+                            continue
+                    if action == "maintenance_enter":
+                        res = enter_maintenance_one(h, vsan_mode=vsan_mode, timeout=timeout, check_mode=module.check_mode)
+                    else:
+                        res = exit_maintenance_one(h, timeout=timeout, check_mode=module.check_mode)
+                    res["vcenter"] = vc_name
+                    out.append(res)
+                except Exception as e:          # noqa: BLE001
+                    code = "SA-VMCERT-04" if "no host" in str(e).lower() else ("SA-VMCERT-06" if action == "maintenance_enter" else "SA-VMCERT-07")
+                    out.append({
+                        "vcenter": vc_name, "name": it.get("name", ""), "status": "failed", "changed": False,
+                        "code": code, "detail": coded_error(code, str(e) if isinstance(e, RuntimeError) else fault_text(e)),
+                    })
+        except Exception as e:                  # noqa: BLE001
+            code = "SA-VMCERT-06" if action == "maintenance_enter" else "SA-VMCERT-07"
+            for it in vc_items:
+                out.append({
+                    "vcenter": vc_name, "name": it.get("name", ""), "status": "failed", "changed": False,
+                    "code": code, "detail": coded_error(code, str(e) if isinstance(e, RuntimeError) else fault_text(e)),
+                })
+        finally:
+            if si is not None:
+                disconnect(si)
     return out
 
 
 def main():
     module = AnsibleModule(
-        argument_spec=dict(action=dict(type="str", choices=["read", "csr"], default="read"),
+        argument_spec=dict(action=dict(type="str", choices=["read", "csr", "maintenance_enter", "maintenance_exit"], default="read"),
                            vcenters=dict(type="list", elements="str", default=[]),
                            esxi=dict(type="bool", default=True),
                            items=dict(type="list", elements="dict", default=[]),
                            fields=dict(type="dict", default={}),
+                           vsan_mode=dict(type="str", choices=["ensureObjectAccessibility", "evacuateAllData", "noAction"],
+                                          default="ensureObjectAccessibility"),
+                           maintenance_timeout=dict(type="int", default=1800),
                            validate_certs=dict(type="bool", default=True),
                            timeout=dict(type="int", default=30)),
         supports_check_mode=True,
@@ -500,6 +803,9 @@ def main():
     if p["action"] == "csr":
         made = make_csrs(module, p["items"], p["fields"], p["validate_certs"], p["timeout"])
         module.exit_json(changed=any(m["csr"] for m in made), made=made, check_mode=module.check_mode)
+    if p["action"] in ("maintenance_enter", "maintenance_exit"):
+        res = run_maintenance(module, p["action"], p["items"], p["vsan_mode"], p["maintenance_timeout"], p["validate_certs"], p["timeout"])
+        module.exit_json(changed=any(r.get("changed") for r in res), maintenance=res, check_mode=module.check_mode)
     certs, not_checked = [], []
     _, statuses = each_vcenter(module, lambda si, content, name: _read(content, name, p["esxi"], p["timeout"], certs, not_checked),
                                p["vcenters"], p["validate_certs"], "the certificates", timeout=p["timeout"])

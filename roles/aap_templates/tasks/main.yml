@@ -152,6 +152,9 @@
       {%-   if r.inventory_change | default('') -%}
       {%-     set _ = out.append('    ' ~ r.inventory_change) -%}
       {%-   endif -%}
+      {%-   if r.limit_change | default('') -%}
+      {%-     set _ = out.append('    ' ~ r.limit_change) -%}
+      {%-   endif -%}
       {%-   if r.also | default('') -%}
       {%-     set _ = out.append('    ' ~ r.also) -%}
       {%-   endif -%}
@@ -177,6 +180,11 @@
   when: not aap_templates_describe_only | bool and _at.stale_labels | default([]) | length > 0
   ansible.builtin.debug:
     msg: "{{ _at.stale_labels }}"
+
+- name: Job templates | templates not from the catalog running a no-Limit playbook - check Limit
+  when: not aap_templates_describe_only | bool and _at.non_catalog_templates | default([]) | length > 0
+  ansible.builtin.debug:
+    msg: "{{ _at.non_catalog_templates }}"
 
 - name: Job templates | in short
   when: not aap_templates_describe_only | bool

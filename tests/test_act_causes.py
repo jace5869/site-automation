@@ -254,5 +254,57 @@ class FromText(unittest.TestCase):
         self.assertEqual(sorted(c["hosts"][0] if len(c["hosts"]) == 1 else "+".join(c["hosts"]) for c in m["causes"]), ["db01+web01", "db01+web01"])
 
 
+class ParseOverall(unittest.TestCase):
+    def test_structured_overall_lines_parsed_and_capped(self):
+        raw = "\n".join([
+            "OVERALL: Repair Kerberos SPN and clock skew (items P1, P3, hosts win-dc01.corp.example.mil, win-dc02.corp.example.mil)",
+            "OVERALL: Clear full system volume before restarting IIS (items P4-P5, hosts win-web01.corp.example.mil)",
+            "OVERALL: Renew expired TLS certificate on listener (items P6, hosts win-app01.corp.example.mil)",
+            "OVERALL: Verify WinRM service startup on remaining nodes (items P7, hosts win-db01.corp.example.mil)",
+            "OVERALL: Extra fifth step that must not appear in Start here (items P8, hosts win-db02.corp.example.mil)",
+        ])
+        ov = ac.parse_overall(raw)
+        self.assertEqual(len(ov["steps"]), 4)
+        self.assertEqual(ov["steps"][0]["action"], "Repair Kerberos SPN and clock skew")
+        self.assertEqual(ov["steps"][0]["items"], ["P1", "P3"])
+        self.assertEqual(ov["steps"][0]["hosts"], [
+            {"short": "win-dc01", "full": "win-dc01.corp.example.mil"},
+            {"short": "win-dc02", "full": "win-dc02.corp.example.mil"},
+        ])
+        self.assertEqual(ov["steps"][1]["items"], ["P4", "P5"])
+        for st in ov["steps"]:
+            self.assertLessEqual(len(st["action"].split()), ac.MAX_OVERALL_WORDS)
+        self.assertIn("Extra fifth step", ov["full"])
+
+    def test_long_prose_split_into_short_steps_with_chips(self):
+        prose = (
+            "First, investigate the Kerberos authentication failures (P1, P2) on win-dc01.corp.example.mil and "
+            "win-dc02.corp.example.mil because repeated ticket rejections are blocking downstream Windows services "
+            "across SITEA and causing cascading timeouts for every dependent application pool. "
+            "Second, free disk space on the system drive of win-app01.corp.example.mil (P3) before restarting the "
+            "application service so log rotation can resume cleanly without dropping further event records. "
+            "Third, check the expired TLS binding on win-web01.corp.example.mil (P4) which is triggering schannel "
+            "handshake errors every minute. "
+            "Fourth, verify DNS forwarder reachability from win-db01.corp.example.mil (P5) toward 192.0.2.53. "
+            "Fifth, review low-priority informational startup messages on win-util01.corp.example.mil (P6) later."
+        )
+        ov = ac.parse_overall(prose)
+        self.assertEqual(len(ov["steps"]), 4)
+        self.assertEqual(ov["steps"][0]["items"], ["P1", "P2"])
+        self.assertEqual([h["short"] for h in ov["steps"][0]["hosts"]], ["win-dc01", "win-dc02"])
+        self.assertEqual(ov["steps"][0]["hosts"][0]["full"], "win-dc01.corp.example.mil")
+        for st in ov["steps"]:
+            self.assertLessEqual(len(st["action"].split()), ac.MAX_OVERALL_WORDS)
+            self.assertNotIn("corp.example.mil", st["action"])
+        self.assertIn("win-util01.corp.example.mil", ov["full"])
+
+    def test_parse_preserves_multiline_overall(self):
+        ans = {"overall": "OVERALL: Fix P1 (items P1, hosts app01)\nOVERALL: Fix P2 (items P2, hosts app02)",
+               "causes": [{"key": "k", "title": "T", "patterns": ["P1"], "confidence": 80, "steps": [{"do": "Fix"}]}]}
+        r = ac.parse(ans, IDS)
+        self.assertIn("\n", r["overall"])
+        self.assertEqual(len(ac.parse_overall(r["overall"])["steps"]), 2)
+
+
 if __name__ == "__main__":
     unittest.main()

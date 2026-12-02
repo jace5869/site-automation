@@ -644,8 +644,10 @@ check_stig_stigman_api: https://STIGMAN-SERVER/api
 ## On the workflow's check template (it sets these): the plan handed on, NEEDS APPROVAL
 # check_stig_update_workflow: true
 # check_stig_update_plan_var: stigman_update_plan_windows
-## Evaluate-STIG on the servers, as for the Windows STIG drift report (empty = found)
+## Evaluate-STIG on the servers, as for the Windows STIG drift report (empty = newest version found;
+## win_check_stig_evaluate_fix_acl: true locks down only the chosen Evaluate-STIG folder before running as SYSTEM)
 # win_check_stig_evaluate: 'C:\\Evaluate-STIG'
+# win_check_stig_evaluate_fix_acl: true
 ## Where a new asset goes: a server's own collection (per group or host), else the first route that fits (all.yml)
 # check_stig_stigman_collection_routes: [{os: windows, collection: "<your collection>"}]
 """),
@@ -768,18 +770,26 @@ portal_public_url: https://stigman.example.mil/portal/
     "vmware_cert_renew.yml": ("VMware - certificate renewal", "VMware vCenter, ServiceNow API", "", """\
 servicenow_assignment_group: YOUR GROUP NAME   # who gets the incidents (exactly as in ServiceNow)
 """),
-    "vmware_cert_request.yml": ("VMware - certificate request", "VMware vCenter, ServiceNow API", "", """\
-## The vCenters and ESXi hosts to order a certificate for, by their exact names (the survey asks them):
-# vmware_cert_request_for: [esx01.yoursite.mil]
+    "vmware_cert_request.yml": ("VMware - certificate request", "VMware vCenter (ServiceNow API with vmware_cert_request_servicenow; Windows file share with SMB pending storage or vmware_cert_request_dir)", "", """\
+## Exact vCenter/ESXi host names to request a CSR for (survey):
+# vmware_cert_request_for: [esx01.example.mil]
+## Pending CSR records go to vmware_cert_pending_dir (default: the request share); set it for ServiceNow/email-only runs.
+## Maintenance mode before CSR (refuses with SA-VMCERT-05 if running VMs cannot move; never powers off VMs):
+# vmware_cert_request_maintenance: true
+# vmware_cert_maintenance_vsan_mode: ensureObjectAccessibility
+## Outputs (enable at least one): ServiceNow catalog, email recipients, and/or directory/SMB share:
+# vmware_cert_request_servicenow: true
+# vmware_cert_request_email: []
+# vmware_cert_request_dir: ""
 """),
-    "vmware_cert_install_check.yml": ("VMware - certificate install - check", "VMware vCenter, ServiceNow API", "", """\
+    "vmware_cert_install_check.yml": ("VMware - certificate install - check", "VMware vCenter (ServiceNow API with vmware_cert_install_source servicenow; Windows file share with an SMB vmware_cert_install_dir)", "", """\
 ## The workflow: this job --Run on fail--> Approval --Run on success--> VMware - certificate install - approved
-## (docs/VMWARE.md, "Installing the issued certificates"). It reads only; it fails on purpose when one is ready.
-## The request comes from the workflow's survey (vmware_cert_install_ritm: RITM0012345).
+## (docs/VMWARE.md, "Installing the issued certificates"). Reads only; fails on purpose when ready.
+## Source from the workflow survey: servicenow (vmware_cert_install_ritm) or directory (vmware_cert_install_dir + vmware_cert_install_for).
 """),
-    "vmware_cert_install_approved.yml": ("VMware - certificate install - approved", "VMware vCenter, ServiceNow API (for the work notes)", "", """\
+    "vmware_cert_install_approved.yml": ("VMware - certificate install - approved", "VMware vCenter (ServiceNow API for work notes)", "", """\
 ## Only in the workflow, after the approval: the check job hands it vmware_cert_install_plan. Do not tick
-## "Prompt on launch" for Variables on this template.
+## "Prompt on launch" for Variables on this template. Verifies TLS handshake and exits maintenance mode when healthy.
 """),
     "pki_bundle_check.yml": ("PKI - DoD bundle check", "none (the email goes through the relay in all.yml)", "", """\
 ## Weekly: the DoD PKI's CA bundle downloaded, checked and compared with yours (cert_install_ca_bundle, in all.yml);
@@ -899,9 +909,11 @@ servicenow_assignment_group: YOUR GROUP NAME   # who gets a ticket this job open
     "win_health_check.yml": ("Windows health check", "Machine (Windows) (optional: Report database and SolarWinds (read-only) "
                              "for SolarWinds says)", WIN_CHECKS, ""),
     "win_stig_drift_report.yml": ("Windows STIG drift report", "Machine (Windows), STIG Manager API", "win_check_stig", """\
-## Evaluate-STIG on the servers: empty = found (a scheduled task that runs it, else a folder named Evaluate-STIG*
-## on the local drives - the report says where). Or read the checklists it already writes: auto
+## Evaluate-STIG on the servers: empty = newest version found across scheduled tasks and Evaluate-STIG* folders
+## on the local drives (older copies listed, never deleted). win_check_stig_evaluate_fix_acl: true locks down only
+## the chosen Evaluate-STIG folder before running as SYSTEM (false = refuse). Or read checklists already written: auto
 # win_check_stig_evaluate: 'C:\\Evaluate-STIG'
+# win_check_stig_evaluate_fix_acl: true
 # win_check_stig_evaluate_read: auto
 ## STIG Manager's API (empty: each checklist is compared only with the server's last scan) - the same settings and
 ## "STIG Manager API" credential as the Linux report
@@ -915,8 +927,10 @@ check_stig_stigman_api: https://STIGMAN-SERVER/api
 check_stig_stigman_api: https://STIGMAN-SERVER/api
 ## Each server's collection: set it per group or host in your inventory (empty: every collection the client reads)
 # check_stig_stigman_collection: Windows Servers
-## Evaluate-STIG on the servers, as for the Windows STIG drift report (empty = found)
+## Evaluate-STIG on the servers, as for the Windows STIG drift report (empty = newest version found;
+## win_check_stig_evaluate_fix_acl: true locks down only the chosen Evaluate-STIG folder before running as SYSTEM)
 # win_check_stig_evaluate: 'C:\\Evaluate-STIG'
+# win_check_stig_evaluate_fix_acl: true
 ## Only what STIG Manager has Open (default: Open and Not Reviewed)
 # check_stig_recheck: [open]
 ## Until Evaluate-STIG has STIG Manager's STIG revision: write the earlier revision's Not a Finding / Not Applicable

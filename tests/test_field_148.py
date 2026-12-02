@@ -72,10 +72,14 @@ class ServiceSiteRuleTests(unittest.TestCase):
             "adir": {"name": "Active Directory", "pri": 1},
             "dbse": {"name": "Database", "pri": 1},
             "dbv":  {"name": "Database", "pri": 1},
+            "vmp":  {"name": "Virtual Infrastructure", "pri": 1},
+            "vcv":  {"name": "Virtual Infrastructure", "pri": 1},
+            "dsc":  {"name": "NetApp", "pri": 1},
             "acas": {"name": "ACAS", "pri": 2},
             "iav":  {"name": "ACAS", "pri": 2},
             "nmv":  {"name": "Network Management", "pri": 2},
             "ansb": {"name": "Ansible", "pri": 2},
+            "crfs": {"name": "CRFS", "pri": 3},
         }
         self.assertEqual(wall_model.DEFAULT_SERVICE_NAMES, expected)
         self.assertEqual(wall_model.opts_of({})["service_names"], expected)
@@ -86,16 +90,25 @@ class ServiceSiteRuleTests(unittest.TestCase):
             with open(defaults_yml, "r", encoding="utf-8") as fh:
                 role_defaults = yaml.safe_load(fh)
             self.assertEqual(role_defaults.get("portal_wall_service_names"), expected)
+            self.assertEqual(role_defaults.get("portal_wall_service_hosts"), {})
         except ImportError:
             pass
 
-        r_iav = wall_model.resolve_node_service_site("ntxa01iavcmv01")
-        self.assertEqual(r_iav["services"][0]["name"], "ACAS")
-        self.assertEqual(r_iav["services"][0]["pri"], 2)
-
-        r_nmv = wall_model.resolve_node_service_site("ntxa01nmvcmv01")
-        self.assertEqual(r_nmv["services"][0]["name"], "Network Management")
-        self.assertEqual(r_nmv["services"][0]["pri"], 2)
+        for host, exp_name, exp_pri in (
+            ("ntxa01iavcmv01", "ACAS", 2),
+            ("ntxa01nmvcmv01", "Network Management", 2),
+            ("ntxa01vmp01", "Virtual Infrastructure", 1),
+            ("ntxa01vmpesx01", "Virtual Infrastructure", 1),
+            ("ntxa01vcv01", "Virtual Infrastructure", 1),
+            ("ntxa01vcvapp01", "Virtual Infrastructure", 1),
+            ("ntxa01dsc01", "NetApp", 1),
+            ("ntxa01crfs01", "CRFS", 3),
+            ("ntxa01crfscmv01", "CRFS", 3),
+        ):
+            r = wall_model.resolve_node_service_site(host)
+            self.assertEqual(r["services"][0]["name"], exp_name, (host, r))
+            self.assertEqual(r["services"][0]["pri"], exp_pri, (host, r))
+            self.assertNotEqual(r["services"][0]["name"], "VI")
 
         r_unknown = wall_model.resolve_node_service_site("ntxa01sqlxcmv01")
         self.assertEqual(r_unknown["services"][0]["name"], "Unassigned (sqlx)")
@@ -1436,6 +1449,552 @@ class TestOpsBoardRenderGates1490(unittest.TestCase):
         self.assertEqual(fl_exp, "false")
         cdp.js("document.querySelector('[data-fl-net-toggle]').click()")
         self.assertTrue(cdp.wait_js("document.querySelectorAll('.fl-net-cls-card').length >= 7", timeout=5))
+
+
+class TestFeedback1484i(unittest.TestCase):
+    """1.148.4 feedback: VI/NetApp/CRFS tokens, portal_wall_service_hosts, strict P1-P3 sorting per view, AD site DC drawers."""
+
+    STATIC_DIR = os.path.join(ROOT, "roles", "site_portal_stack", "files", "static")
+
+    def _run_node(self, script):
+        import subprocess
+        res = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=30)
+        if res.returncode != 0:
+            self.fail("Node test failed (rc=%d):\nSTDOUT:\n%s\nSTDERR:\n%s" % (res.returncode, res.stdout, res.stderr))
+        return res.stdout
+
+    def test_vmp_vcv_esxi_vcenter_land_in_virtual_infrastructure_never_vms(self):
+        import datetime as _dt
+        now = 1_800_000_000
+        sync = _dt.datetime.fromtimestamp(now - 15, _dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        snap = {
+            "state": "ok", "at": now - 10, "groups_at": now - 10,
+            "nodes": [
+                {"NodeID": 1, "Caption": "npxa01vmp01", "DNS": "npxa01vmp01.example.test", "IPAddress": "192.0.2.11", "Status": 1, "ResponseTime": 2, "PercentLoss": 0, "UnManaged": False, "StatusDescription": "Node status is Up.", "Vendor": "VMware", "MachineType": "VMware Virtual Platform", "LastSync": sync},
+                {"NodeID": 2, "Caption": "npxa01vcv01", "DNS": "npxa01vcv01.example.test", "IPAddress": "192.0.2.12", "Status": 1, "ResponseTime": 2, "PercentLoss": 0, "UnManaged": False, "StatusDescription": "Node status is Up.", "Vendor": "VMware", "MachineType": "VMware Virtual Platform", "LastSync": sync},
+                {"NodeID": 3, "Caption": "hv01.example.test", "DNS": "hv01.example.test", "IPAddress": "192.0.2.13", "Status": 1, "ResponseTime": 2, "PercentLoss": 0, "UnManaged": False, "StatusDescription": "Node status is Up.", "Vendor": "Dell Inc.", "MachineType": "PowerEdge", "LastSync": sync},
+                {"NodeID": 4, "Caption": "npxa01dsc01", "DNS": "npxa01dsc01.example.test", "IPAddress": "192.0.2.14", "Status": 1, "ResponseTime": 2, "PercentLoss": 0, "UnManaged": False, "StatusDescription": "Node status is Up.", "Vendor": "NetApp", "MachineType": "ONTAP", "LastSync": sync},
+                {"NodeID": 5, "Caption": "npxa01crfs01", "DNS": "npxa01crfs01.example.test", "IPAddress": "192.0.2.15", "Status": 1, "ResponseTime": 2, "PercentLoss": 0, "UnManaged": False, "StatusDescription": "Node status is Up.", "Vendor": "Linux", "MachineType": "VMware Virtual Platform", "LastSync": sync},
+            ],
+            "groups": {"list": [(10, "svc_Core", 1)], "members": {"3": [10]}},
+        }
+        view = {
+            "sources": {
+                "vcenter:npxa01vcv01.example.test": {
+                    "kind": "vcenter", "name": "npxa01vcv01.example.test", "state": "ok", "at": now - 10,
+                    "snap": {
+                        "hosts": [{"name": "hv01.example.test", "state": "connected"}],
+                        "vms": [
+                            {"id": "vm-vcv", "name": "npxa01vcv01", "guest": "npxa01vcv01.example.test", "ip": ["192.0.2.12"], "host": "hv01.example.test", "power": "poweredOn"},
+                            {"id": "vm-crfs", "name": "npxa01crfs01", "guest": "npxa01crfs01.example.test", "ip": ["192.0.2.15"], "host": "hv01.example.test", "power": "poweredOn"},
+                        ],
+                    },
+                }
+            },
+            "history": {},
+        }
+        fo, _ = wall_fleet.opts_of({"group_by": "groups"})
+        fleet = wall_fleet.model(snap, view, fo, now)
+        # vcv and vmp and hv01 (ESXi host) are NEVER matched as VMs or emitted as vCenter-only
+        self.assertEqual(fleet["cmp"]["matched"], 1)
+        self.assertEqual(fleet["cmp"]["not_in_vc"], 0)
+        self.assertEqual(fleet["cmp"]["vc_only"], 0)
+        board = wall_model.build_services_board(fleet, {}, now)
+        by_svc = {s["name"]: s for s in board["services"]}
+        self.assertIn("Virtual Infrastructure", by_svc)
+        self.assertEqual(by_svc["Virtual Infrastructure"]["pri"], 1)
+        vi_nodes = {n["name"]: n for n in by_svc["Virtual Infrastructure"]["nodes"]}
+        for nm in ("npxa01vmp01", "npxa01vcv01", "hv01.example.test"):
+            self.assertIn(nm, vi_nodes)
+            self.assertFalse(vi_nodes[nm]["is_vm"], nm)
+            self.assertTrue(vi_nodes[nm]["is_infra"], nm)
+            self.assertEqual(vi_nodes[nm]["vm"], "", nm)
+        self.assertIn("NetApp", by_svc)
+        self.assertEqual(by_svc["NetApp"]["pri"], 1)
+        self.assertIn("CRFS", by_svc)
+        self.assertEqual(by_svc["CRFS"]["pri"], 3)
+        self.assertTrue(by_svc["CRFS"]["nodes"][0]["is_vm"])
+
+    def test_service_hosts_first_case_insensitive_specificity_and_drawer_tags(self):
+        sh = {
+            "*xa01*": "Broad Catch",
+            "*XA01CMV07*": "STIG Manager",
+            "naxa01cmv07": {"name": "Exact STIG Manager", "pri": 2},
+            "*xa01ansb*": {"name": "Custom Override", "pri": 1},
+            "****a*": "Weak Stars",
+            "*ab*": {"name": "Specific AB", "pri": 2},
+        }
+        # Exact match beats wildcard glob (case-insensitive) and beats svc_ group
+        r_exact = wall_model.resolve_node_service_site("NAXA01CMV07.example.test", groups=("svc_Other",), service_hosts=sh)
+        self.assertEqual(r_exact["services"][0]["name"], "Exact STIG Manager")
+        self.assertEqual(r_exact["services"][0]["pri"], 2)
+        self.assertEqual(r_exact["services"][0]["source_kind"], "service_hosts")
+        self.assertEqual(r_exact["services"][0]["source_tag"], "from portal_wall_service_hosts")
+
+        # Longer/more specific wildcard beats broader wildcard (case-insensitive)
+        r_glob = wall_model.resolve_node_service_site("nbxa01cmv07", groups=("svc_Other",), service_hosts=sh)
+        self.assertEqual(r_glob["services"][0]["name"], "STIG Manager")
+        self.assertEqual(r_glob["services"][0]["pri"], 3)
+        self.assertEqual(r_glob["services"][0]["source_tag"], "from portal_wall_service_hosts")
+
+        # Checked FIRST: overrides new-style name token (ansb -> Ansible)
+        r_override = wall_model.resolve_node_service_site("ntxa01ansbcmv01", service_hosts=sh)
+        self.assertEqual(r_override["services"][0]["name"], "Custom Override")
+        self.assertEqual(r_override["services"][0]["pri"], 1)
+        self.assertEqual(r_override["services"][0]["source_tag"], "from portal_wall_service_hosts")
+
+        # Specificity: more literal chars beats many '*' wildcards
+        r_spec = wall_model.resolve_node_service_site("zzab01", service_hosts=sh)
+        self.assertEqual(r_spec["services"][0]["name"], "Specific AB")
+
+        # String form matching a known service name inherits its pri from DEFAULT_SERVICE_NAMES
+        r_inherit = wall_model.resolve_node_service_site("naxa01dc01", service_hosts={"*xa01dc01*": "Active Directory"})
+        self.assertEqual(r_inherit["services"][0]["name"], "Active Directory")
+        self.assertEqual(r_inherit["services"][0]["pri"], 1)
+        self.assertEqual(r_inherit["services"][0]["source_tag"], "from portal_wall_service_hosts")
+
+        # Verify drawer tag propagates into Services and the Ops board
+        now = 1_800_000_000.0
+        fleet = {
+            "now": now,
+            "feed": {"state": "ok", "asof": now - 10, "late": 180, "stale": 600},
+            "valid_until": now + 600,
+            "group_by": "groups",
+            "groups": [["svc_Other", "g", "u"]],
+            "nodes": [
+                [0, "naxa01cmv07", "192.0.2.7", "u", 5, 0, 0, 0, "Up", "", -1, -1, "", "7", [], now - 10, "", -1, "up", now + 600],
+            ],
+            "all_groups": {"names": ["svc_Other"], "by_node": {"7": [0]}},
+        }
+        opts = wall_model.opts_of({"service_hosts": {"*xa01cmv07*": "STIG Manager"}})
+        sb = wall_model.build_services_board(fleet, opts, now)
+        self.assertEqual(sb["services"][0]["name"], "STIG Manager")
+        self.assertEqual(sb["services"][0]["nodes"][0]["source_tag"], "from portal_wall_service_hosts")
+        self.assertEqual(sb["services"][0]["nodes"][0]["source_kind"], "service_hosts")
+        ob = wall_model.build_ops_board(fleet, dict(opts, ops_board_area="site"), now)
+        cell_node = ob["rows"][0]["cells"]["XA01"]["nodes"][0]
+        self.assertEqual(cell_node["source_tag"], "from portal_wall_service_hosts")
+        self.assertEqual(cell_node["source_kind"], "service_hosts")
+
+    def test_strict_p1_p2_p3_sorting_across_all_views_pickers_and_teams_share(self):
+        # Verify strict P1 -> P2 -> P3 across views. Within a priority, the Ops board
+        # uses name order, and Services, monitor, pickers and shares use worst state first.
+        # 1) Services (wall_model + wall-services.js)
+        # 2) Ops board rows (wall_model + wall-ops-board.js)
+        # 3) Ops monitor swimlanes (wall-fleet.js downGroups, foldGroups, spotOrder)
+        # 4) Service pickers (wall-services.js svcd-picker)
+        # 5) Teams share (wall-services.js shareNodesToTeams, wall-fleet.js sortShareRows, wall_model.build_down_summary)
+        now = 1_800_000_000.0
+        fleet = {
+            "now": now,
+            "feed": {"state": "ok", "asof": now - 10, "late": 180, "stale": 600},
+            "valid_until": now + 600,
+            "group_by": "groups",
+            "groups": [],
+            "nodes": [
+                # P3 DOWN (CRFS) - must sort AFTER P1 UP and P2 WARN/UP
+                [0, "npxa01crfs01", "192.0.2.31", "d", -1, 100, now - 600, 1, "Down", "", -1, -1, "", "31", [], now - 10, "", -1, "down", now + 600],
+                # P2 DOWN (Ansible) and P2 UP (ACAS) -> Ansible before ACAS, both after P1
+                [0, "npxa01ansbcmv01", "192.0.2.21", "d", -1, 100, now - 500, 1, "Down", "", -1, -1, "", "21", [], now - 10, "", -1, "down", now + 600],
+                [0, "npxa01acascmv01", "192.0.2.22", "u", 5, 0, 0, 0, "Up", "", -1, -1, "", "22", [], now - 10, "", -1, "up", now + 600],
+                # P1 UP (Active Directory), P1 WARN (Database), P1 DOWN (NetApp) -> NetApp, Database, Active Directory
+                [0, "npxa01adircmv01", "192.0.2.11", "u", 5, 0, 0, 0, "Up", "", -1, -1, "", "11", [], now - 10, "", -1, "up", now + 600],
+                [0, "npxa01dbsecmv01", "192.0.2.12", "w", 20, 5, now - 200, 1, "Warn", "", -1, -1, "", "12", [], now - 10, "", -1, "warn", now + 600],
+                [0, "npxa01dsc01", "192.0.2.13", "d", -1, 100, now - 100, 1, "Down", "", -1, -1, "", "13", [], now - 10, "", -1, "down", now + 600],
+                # P1 UP tie-break A-Z: Virtual Infrastructure after Active Directory
+                [0, "npxa01vmp01", "192.0.2.14", "u", 5, 0, 0, 0, "Up", "", -1, -1, "", "14", [], now - 10, "", -1, "up", now + 600],
+            ],
+            "all_groups": {"names": [], "by_node": {}},
+        }
+        expected_order = [
+            "NetApp",                  # P1 down
+            "Database",                # P1 warn
+            "Active Directory",        # P1 up (A before V)
+            "Virtual Infrastructure",  # P1 up
+            "Ansible",                 # P2 down
+            "ACAS",                    # P2 up
+            "CRFS",                    # P3 down
+        ]
+        sb = wall_model.build_services_board(fleet, {}, now)
+        self.assertEqual([s["name"] for s in sb["services"]], expected_order)
+
+        ob = wall_model.build_ops_board(fleet, {}, now)
+        self.assertEqual([r["name"] for r in ob["rows"]], [
+            "Active Directory", "Database", "NetApp", "Virtual Infrastructure",
+            "ACAS", "Ansible", "CRFS",
+        ])
+
+        ds = wall_model.build_down_summary({}, fleet, None, now, {})
+        self.assertEqual([n["svc"] for n in ds["nodes"]], ["NetApp", "Ansible", "CRFS"])
+
+        # JS verification across Services, Picker, Ops monitor swimlanes, and Teams share
+        import json as _json
+        js_code = r"""
+        const fs = require("fs"), vm = require("vm"), assert = require("assert");
+        const staticDir = %s;
+        const sbData = %s;
+        const expected = %s;
+        // Shuffle services to verify client-side sorting enforces P1->P2->P3->worst->name
+        const shuffled = Object.assign({}, sbData, {services: sbData.services.slice().reverse()});
+
+        function mkEl(tag, cls, kids, attrs) {
+          const obj = {
+            tagName: String(tag || "div").toUpperCase(), className: cls || "", style: {}, attrs: Object.assign({}, attrs || {}),
+            children: [], textContent: "", value: "", selected: false,
+            setAttribute(k, v) { this.attrs[k] = String(v); },
+            getAttribute(k) { return this.attrs[k] || null; },
+            appendChild(c) { if (c != null) this.children.push(c); return c; },
+            removeChild(c) { const i = this.children.indexOf(c); if (i >= 0) this.children.splice(i, 1); },
+            get firstChild() { return this.children[0] || null; },
+            classList: { add(){}, remove(){}, toggle(){}, contains(){ return false; } },
+            addEventListener(){}, querySelector(){ return null; }, querySelectorAll(){ return []; },
+            focus(){}
+          };
+          if (typeof kids === "string") obj.textContent = kids;
+          else if (Array.isArray(kids)) kids.forEach(c => { if (c != null) obj.children.push(c); });
+          return obj;
+        }
+        function collectText(node, clsMatch, out) {
+          if (!node || typeof node !== "object") return;
+          if (clsMatch && String(node.className || "").split(/\s+/).includes(clsMatch)) {
+            out.push(node.textContent || (node.children || []).filter(x => typeof x === "string").join(""));
+          }
+          (node.children || []).forEach(c => collectText(c, clsMatch, out));
+        }
+
+        // 1 & 4 & 5a: wall-services.js (Services board, Picker, Teams share, and portal_wall_service_hosts drawer tag)
+        let sharedPlain = "";
+        const docSvc = {
+          createElement(t) { return mkEl(t); },
+          createTextNode(s) { return String(s); },
+          body: mkEl("body"),
+          getElementById() { return null; },
+          addEventListener(){},
+        };
+        const freshStub = {
+          isBoardStale: () => false,
+          normStatus: (s) => String(s || "stale").toLowerCase(),
+          memberStatus: (n, nowMs, opts) => (opts && opts.boardStale ? "stale" : String((n && n.status) || "stale")),
+          evaluateMembers: (nodes, nowMs, opts) => {
+            const c = {up: 0, warn: 0, down: 0, stale: 0, unmgd: 0, gray: 0, total: (nodes || []).length};
+            (nodes || []).forEach(n => {
+              const st = opts && opts.boardStale ? "stale" : String((n && n.status) || "stale");
+              if (st === "down") c.down++; else if (st === "warn") c.warn++; else if (st === "up") c.up++; else if (st === "unmgd") { c.unmgd++; c.gray++; } else c.stale++;
+            });
+            return {status: c.down ? "down" : c.warn ? "warn" : c.stale ? "stale" : c.up ? "up" : "gray", counts: c};
+          },
+        };
+        const ctxSvc = {
+          window: {
+            SAPortalCopy: {
+              createFeedbackBar: () => mkEl("div"),
+              shareToTeams: (o) => { sharedPlain = o.plain || ""; },
+            },
+            SAWallShare: null,
+            SAWallFresh: freshStub,
+          },
+          document: docSvc, location: {origin: "https://portal.example.mil", href: "https://portal.example.mil/portal/wall?view=services"},
+          navigator: {}, performance: {now: () => 1000}, setTimeout, clearTimeout, setInterval(){}, clearInterval(){},
+          localStorage: {getItem(){ return null; }, setItem(){}},
+          console, Date, Math, Object, Array, String, Number, RegExp, JSON, Promise,
+          fetch: () => Promise.resolve({status: 200, json: () => Promise.resolve(shuffled)}),
+        };
+        ctxSvc.window.document = docSvc;
+        vm.createContext(ctxSvc);
+        const svcCode = fs.readFileSync(staticDir + "/wall-services.js", "utf8");
+        vm.runInContext(svcCode.replace(/\}\)\(\);\s*$/, () => `
+          ST.data = shuffled;
+          window._testSvc = {
+            sortServicesList,
+            shareNodesToTeams,
+            openNodeModal,
+            renderPicker(d) {
+              ST.root = mkEl("div"); ST.data = d; ST.focusService = d.services[0].id;
+              renderServicePage(d.services[0], d, false);
+              return ST.root;
+            }
+          };
+        })();`), Object.assign(ctxSvc, {shuffled, mkEl}));
+        // Services sort check
+        const sortedSvc = ctxSvc.window._testSvc.sortServicesList(shuffled.services, false).map(s => s.name);
+        assert.deepStrictEqual(sortedSvc, expected, "Services sort mismatch: " + JSON.stringify(sortedSvc));
+        // Drawer tag check for portal_wall_service_hosts in wall-services.js openNodeModal
+        ctxSvc.window._testSvc.openNodeModal({key: "sm:1", name: "naxa01cmv07", svcName: "STIG Manager", site: "xa01", status: "up", source_kind: "service_hosts", source_tag: "from portal_wall_service_hosts", service_host_glob: "*xa01cmv07*"}, null);
+        assert(JSON.stringify(docSvc.body).includes("from portal_wall_service_hosts"), "wall-services openNodeModal missing portal_wall_service_hosts tag");
+        // Picker option order check
+        const pickerRoot = ctxSvc.window._testSvc.renderPicker(shuffled);
+        const findSel = (n) => {
+          if (!n || typeof n !== "object") return null;
+          if (n.className === "svcd-picker") return n;
+          for (const c of (n.children || [])) { const r = findSel(c); if (r) return r; }
+          return null;
+        };
+        const pickerEl = findSel(pickerRoot);
+        assert(pickerEl, "svcd-picker not found");
+        const pickerOrder = pickerEl.children.map(o => String((o.children || []).join("") || o.textContent || "").replace(/\s*\(\d+\)$/, ""));
+        assert.deepStrictEqual(pickerOrder, expected, "Picker order mismatch: " + JSON.stringify(pickerOrder));
+        // Services Teams share sort check (P3 down + P2 down + P1 up/warn/down)
+        const allNodes = shuffled.services.reduce((a, s) => a.concat(s.nodes), []);
+        ctxSvc.window._testSvc.shareNodesToTeams({title: "Selected", subtitle: "Test", nodes: allNodes, stale: false});
+        const shareLines = sharedPlain.split("\n").filter(l => l.startsWith("- "));
+        const shareNames = shareLines.map(l => (l.match(/\b(npxa01[a-z0-9]+)\b/) || [])[1]);
+        assert.deepStrictEqual(shareNames, ["npxa01dsc01", "npxa01dbsecmv01", "npxa01adircmv01", "npxa01vmp01", "npxa01ansbcmv01", "npxa01acascmv01", "npxa01crfs01"], "Services Teams share order mismatch: " + JSON.stringify(shareNames));
+
+        // 3 & 5b: wall-fleet.js (Ops monitor swimlanes downGroups, foldGroups, spotOrder, sortShareRows)
+        const fleetData = {
+          now: sbData.now, boot: 1, seq: 1, seconds: 60, late: 180, stale: 600, group_by: "groups",
+          feed: {state: "ok", asof: sbData.now - 10, late: 180, stale: 600},
+          verdict: {valid_until: sbData.now + 600},
+          groups: [["Workloads (no group)", "n", ""]], hosts: [], models: [], vcs: [],
+          nodes: allNodes.map((n, idx) => [0, n.name, n.ip, n.status === "down" ? "d" : n.status === "warn" ? "w" : "u", 5, 0, n.since || 0, 1, n.why, "", -1, -1, "", n.nid, [], sbData.now - 10, "", -1, n.status, sbData.now + 600]),
+          resolved_services: shuffled,
+        };
+        const apiF = {
+          S: {area: "monitor"}, h: mkEl, add(e, kids) { (Array.isArray(kids) ? kids : [kids]).forEach(c => c && e.appendChild(c)); return e; },
+          NOW: () => sbData.now * 1000, W: () => ({}), feed: () => null, unreach: () => false,
+          dur: String, styleName: () => "", zoneName: () => "UTC", hm: String, hms: String, ago: String, word: (s, w) => w,
+          nowList: () => [], src: "/api/wall"
+        };
+        const ctxFl = {
+          window: {}, document: {getElementById: () => null}, location: {origin: "https://portal.example.mil"},
+          performance: {now: () => sbData.now * 1000}, setInterval(){}, setTimeout, clearTimeout, requestAnimationFrame(){},
+          console, Date, Math, Object, Array, String, Number, RegExp, JSON,
+        };
+        vm.createContext(ctxFl);
+        const flCode = fs.readFileSync(staticDir + "/wall-fleet.js", "utf8");
+        vm.runInContext(flCode.replace(/\}\)\(\);\s*$/, () => `
+          A = apiF; F = adapt(fleetData); P = {svc: mkEl("div"), ctxBar: mkEl("div"), ov: mkEl("div")};
+          services();
+          window._flOut = {
+            svcDom: P.svc,
+            spot: spotOrder().map(g => g.label || g.name),
+            shareRows: sortShareRows(F.nodes.map(share)).map(r => r.svc),
+          };
+        })();`), Object.assign(ctxFl, {apiF, fleetData, mkEl}));
+        // Spotlight order is strictly P1 -> P2 -> P3 -> worst -> name
+        assert.deepStrictEqual(Array.from(ctxFl.window._flOut.spot), expected, "Monitor spotOrder mismatch: " + JSON.stringify(ctxFl.window._flOut.spot));
+        // Monitor down swimlanes strictly P1 -> P2 -> P3
+        const downCards = [];
+        const foldRows = [];
+        function walkFl(n) {
+          if (!n || typeof n !== "object") return;
+          if (String(n.className || "").includes("fl-dcard-nm-row")) {
+            const b = (n.children || []).find(c => c && c.tagName === "B");
+            if (b) downCards.push((b.children || [])[0] || b.textContent);
+          }
+          if (String(n.className || "").includes("fl-fold-name")) {
+            foldRows.push((n.children || [])[0] || n.textContent);
+          }
+          (n.children || []).forEach(walkFl);
+        }
+        walkFl(ctxFl.window._flOut.svcDom);
+        assert.deepStrictEqual(downCards, ["NetApp", "Ansible", "CRFS"], "Monitor down swimlanes order mismatch: " + JSON.stringify(downCards));
+        assert.deepStrictEqual(foldRows, ["Database", "Active Directory", "Virtual Infrastructure", "ACAS"], "Monitor fold rows order mismatch: " + JSON.stringify(foldRows));
+        // Monitor Teams share rows strictly P1 -> P2 -> P3 -> worst -> name
+        assert.deepStrictEqual(Array.from(ctxFl.window._flOut.shareRows), expected, "Monitor Teams share order mismatch: " + JSON.stringify(ctxFl.window._flOut.shareRows));
+        console.log("ALL_SORT_OK");
+        """ % (_json.dumps(self.STATIC_DIR), _json.dumps(sb), _json.dumps(expected_order))
+        out = self._run_node(js_code)
+        self.assertIn("ALL_SORT_OK", out)
+
+    def test_ad_site_callouts_and_grid_headers_open_accessible_dc_drawer(self):
+        # Verify CSS visible cues (cursor + hover) in both ad-page.css and wall-health.css
+        for css_name, callout_cls, hdr_cls in (
+            ("ad-page.css", ".adp-callout", ".adp-mx-site-btn"),
+            ("wall-health.css", ".ad-callout", ".ad-mx-site-btn"),
+        ):
+            with open(os.path.join(self.STATIC_DIR, css_name), "r", encoding="utf-8") as fh:
+                css = fh.read()
+            self.assertIn(callout_cls + "{cursor:pointer}", css, css_name)
+            self.assertIn(callout_cls + ":hover", css, css_name)
+            self.assertIn(hdr_cls + "{", css, css_name)
+            self.assertIn("cursor:pointer", css, css_name)
+            self.assertIn(hdr_cls + ":hover", css, css_name)
+
+        # Verify wall-health.js click + keyboard on callout & grid header opens site DC drawer with name, state, last repl, lag, failing partners & Close inside
+        js_code = r"""
+        const fs = require("fs"), vm = require("vm"), assert = require("assert");
+        const staticDir = %s;
+        function mkNode(tag) {
+          const listeners = {};
+          const el = {
+            tagName: String(tag || "div").toUpperCase(),
+            className: "", attrs: {}, dataset: {}, style: {}, children: [], textContent: "", isConnected: true,
+            focused: false,
+            setAttribute(k, v) { this.attrs[k] = String(v); if (k === "class") this.className = String(v); if (k === "id") this.id = String(v); },
+            getAttribute(k) { return k === "class" ? this.className : (this.attrs[k] ?? null); },
+            appendChild(c) { if (c != null) { this.children.push(c); c.parentNode = this; } return c; },
+            append(...args) { args.forEach(c => this.appendChild(typeof c === "string" ? {textContent: c, children: []} : c)); },
+            removeChild(c) { const i = this.children.indexOf(c); if (i >= 0) this.children.splice(i, 1); },
+            replaceChildren(...args) { this.children = []; this.append(...args); },
+            get firstChild() { return this.children[0] || null; },
+            classList: {
+              set: new Set(),
+              add(c) { this.set.add(c); }, remove(c) { this.set.delete(c); },
+              contains(c) { return this.set.has(c); }, toggle(c, on) { if (on) this.set.add(c); else this.set.delete(c); }
+            },
+            addEventListener(ev, fn) { (listeners[ev] = listeners[ev] || []).push(fn); },
+            dispatch(ev, eObj) { (listeners[ev] || []).forEach(fn => fn(eObj || {target: el, preventDefault(){}})); },
+            focus() { this.focused = true; },
+            querySelectorAll() { return []; }, querySelector(sel) { return findAll(this, x => x.tagName === String(sel || "").toUpperCase())[0] || null; },
+          };
+          return el;
+        }
+        function allText(n) {
+          if (!n) return "";
+          if (typeof n === "string") return n;
+          return (n.textContent || "") + " " + (n.children || []).map(allText).join(" ");
+        }
+        function findAll(n, pred, out) {
+          out = out || [];
+          if (!n || typeof n !== "object") return out;
+          if (pred(n)) out.push(n);
+          (n.children || []).forEach(c => findAll(c, pred, out));
+          return out;
+        }
+        const docListeners = {};
+        const body = mkNode("body");
+        const doc = {
+          body, documentElement: mkNode("html"), activeElement: null,
+          createElement: mkNode, createElementNS: (_, t) => mkNode(t),
+          createTextNode: (s) => ({textContent: String(s), children: []}),
+          getElementById(id) { return findAll(body, x => x.id === id)[0] || null; },
+          addEventListener(ev, fn) { (docListeners[ev] = docListeners[ev] || []).push(fn); },
+          dispatchDoc(ev, eObj) { (docListeners[ev] || []).forEach(fn => fn(eObj)); },
+        };
+        const adDoc = {
+          now: 1800000000, zone: "UTC", enclave: "TEST",
+          feeds: [{id: "adjob", name: "AD health", state: "ok", fresh: "ok", asof: 1799999900, late: 5400, stale: 10800}],
+          kpis: [], conds: [], suppressed: [], sites: [], trends: [], links: {},
+          ad: {
+            read: true,
+            sites: [
+              {code: "xa01", label: "XA01", dc_count: 2, read_count: 2, repl_read_count: 2, dcs: ["dc01.corp.example.mil", "dc02.corp.example.mil"], worst: "crit", max_lag_min: 180, placed: true, lat: 50.1, lon: 8.7},
+              {code: "xb02", label: "XB02", dc_count: 1, read_count: 1, repl_read_count: 1, dcs: ["dc03.corp.example.mil"], worst: "ok", max_lag_min: 12, placed: true, lat: 41.9, lon: 12.5},
+            ],
+            dcs: [
+              {id: "dc01.corp.example.mil", name: "dc01.corp.example.mil", short: "dc01", site: "xa01", read: true, repl_read: true, status: "ok", worst: ""},
+              {id: "dc02.corp.example.mil", name: "dc02.corp.example.mil", short: "dc02", site: "xa01", read: true, repl_read: true, status: "crit", worst: "RPC unavailable"},
+              {id: "dc03.corp.example.mil", name: "dc03.corp.example.mil", short: "dc03", site: "xb02", read: true, repl_read: true, status: "ok", worst: ""},
+            ],
+            pairs: [
+              {src: "dc01.corp.example.mil", dst: "dc02.corp.example.mil", src_short: "dc01", dst_short: "dc02", src_site: "xa01", dst_site: "xa01", status: "crit", lag_min: 180, failures: 4, error: "RPC server unavailable", last_success: "2026-12-01T08:00:00Z", partitions: [{nc: "Domain", lag_min: 180, failures: 4, last_success: "2026-12-01T08:00:00Z", status: "crit"}]},
+              {src: "dc03.corp.example.mil", dst: "dc01.corp.example.mil", src_short: "dc03", dst_short: "dc01", src_site: "xb02", dst_site: "xa01", status: "ok", lag_min: 12, failures: 0, error: "", last_success: "2026-12-01T10:45:00Z", partitions: [{nc: "Domain", lag_min: 12, failures: 0, last_success: "2026-12-01T10:45:00Z", status: "ok"}]},
+            ],
+            site_pairs: {
+              "xa01>xa01": {key: "xa01>xa01", src_site: "xa01", dst_site: "xa01", status: "crit", max_lag_min: 180, failures: 4, pair_count: 1, pairs: []},
+              "xb02>xa01": {key: "xb02>xa01", src_site: "xb02", dst_site: "xa01", status: "ok", max_lag_min: 12, failures: 0, pair_count: 1, pairs: []},
+            },
+            corridors: [{a: "xa01", b: "xb02", status: "ok", max_lag_min: 12, failures: 0, pair_count: 1, both_placed: true}],
+          }
+        };
+        const ctx = {
+          window: {WALL_LAND: []}, document: doc, location: {origin: "https://portal.example.mil", search: "?view=ad", href: "https://portal.example.mil/portal/wall?view=ad"},
+          URLSearchParams, performance: {now: () => 1000}, setInterval(){ return 1; }, clearInterval(){}, setTimeout, clearTimeout,
+          fetch: () => Promise.resolve({ok: true, status: 200, headers: {get(){ return ""; }}, json: () => Promise.resolve(adDoc)}),
+          console, Date, Math, Object, Array, String, Number, RegExp, JSON,
+        };
+        vm.createContext(ctx);
+        const whCode = fs.readFileSync(staticDir + "/wall-health.js", "utf8");
+        vm.runInContext(whCode.replace(/\}\)\(\);\s*$/, () => `
+          ST.stage = mkNode("div"); ST.viewMode = "ad"; ST.data = adDoc; ST.adSelCell = "xa01>xa01";
+          draw();
+          window._whStage = ST.stage;
+          window._whState = ST;
+        })();`), Object.assign(ctx, {mkNode, adDoc}));
+
+        // 1) Clickable map callout + keyboard Enter opens drawer listing site DCs
+        const callouts = findAll(ctx.window._whStage, x => x.getAttribute && x.getAttribute("data-site-callout") === "xa01");
+        assert.strictEqual(callouts.length, 1, "expected xa01 map callout");
+        assert.strictEqual(callouts[0].getAttribute("role"), "button");
+        assert.strictEqual(callouts[0].getAttribute("tabindex"), "0");
+        callouts[0].dispatch("keydown", {key: "Enter", preventDefault(){}});
+        const back = doc.getElementById("wh-back");
+        assert(back && back.classList.contains("on"), "drawer should open on Enter");
+        const drwTxt = allText(back);
+        assert(drwTxt.includes("dc02.corp.example.mil"), "DC name missing: " + drwTxt);
+        assert(drwTxt.includes("dc01.corp.example.mil"), "DC2 name missing: " + drwTxt);
+        assert(drwTxt.includes("CRITICAL"), "DC state missing: " + drwTxt);
+        assert(drwTxt.includes("3.0h") || drwTxt.includes("180"), "DC lag missing: " + drwTxt);
+        assert(drwTxt.includes("dc01") && drwTxt.includes("4f"), "Failing partner missing: " + drwTxt);
+        assert(findAll(back, x => x.className === "wh-drw-x").length === 1, "Close X inside drawer missing");
+        // Escape closes drawer
+        doc.dispatchDoc("keydown", {key: "Escape"});
+        assert(!back.classList.contains("on"), "Escape should close drawer");
+
+        // 2) Site-by-site grid header button opens same drawer
+        const hdrBtns = findAll(ctx.window._whStage, x => x.getAttribute && x.getAttribute("data-site-hdr") === "xa01");
+        assert(hdrBtns.length >= 2, "expected both column and row site header buttons for xa01");
+        hdrBtns[0].dispatch("click");
+        assert(back.classList.contains("on"), "grid header click should open site drawer");
+        assert(allText(back).includes("dc02.corp.example.mil"), "grid header drawer missing DC");
+
+        // 3) Verify /portal/ad (ad-page.js) map callout (click + Enter) and grid header open .adp-drw with Close inside
+        const adBody = mkNode("body");
+        const adRoot = mkNode("div"); adRoot.id = "ad"; adRoot.setAttribute("data-src", "/portal/api/ad");
+        adBody.appendChild(adRoot);
+        const adDocListeners = {};
+        const adDocDom = {
+          body: adBody, documentElement: mkNode("html"), activeElement: null,
+          createElement: mkNode, createElementNS: (_, t) => mkNode(t),
+          createTextNode: (s) => ({textContent: String(s), children: []}),
+          getElementById(id) { return findAll(adBody, x => x.id === id)[0] || null; },
+          querySelector(sel) { return sel === ".adp-chart" ? null : null; },
+          addEventListener(ev, fn) { (adDocListeners[ev] = adDocListeners[ev] || []).push(fn); },
+          dispatchDoc(ev, eObj) { (adDocListeners[ev] || []).forEach(fn => fn(eObj)); },
+        };
+        const adPagePayload = {
+          old_after: 90, poll: 60, sw: {on: false, stale: ""},
+          db: {
+            on: true, age: 5, stale: "", missing: false, refreshing: false,
+            model: {
+              run: {as_of: "2026-12-01 11:00", age_min: 5, old: false, repl_read: true, repl_all: true},
+              dcs: [
+                {dc: "dc01.corp.example.mil", site: "xa01", read: true, repl_read: true, now: "ok", trend: []},
+                {dc: "dc02.corp.example.mil", site: "xa01", read: true, repl_read: true, now: "critical", trend: []},
+                {dc: "dc03.corp.example.mil", site: "xb02", read: true, repl_read: true, now: "ok", trend: []},
+              ],
+              links: [], hist: [], times: [],
+              site_model: {
+                sites: adDoc.ad.sites, dcs: adDoc.ad.dcs, pairs: adDoc.ad.pairs,
+                site_pairs: adDoc.ad.site_pairs, corridors: adDoc.ad.corridors,
+              },
+            },
+          },
+        };
+        const ctxAdp = {
+          window: {WALL_LAND: [], fetch: () => new Promise(() => {}), addEventListener(){}},
+          document: adDocDom, location: {origin: "https://portal.example.mil", href: "https://portal.example.mil/portal/ad"},
+          fetch: () => new Promise(() => {}),
+          setTimeout() { return 1; }, clearTimeout(){},
+          console, Date, Math, Object, Array, String, Number, RegExp, JSON, Promise, Set,
+        };
+        vm.createContext(ctxAdp);
+        vm.runInContext(fs.readFileSync(staticDir + "/ad-page.js", "utf8"), ctxAdp);
+        ctxAdp.window.adPage.draw(adPagePayload);
+        const adpCallouts = findAll(adRoot, x => x.getAttribute && x.getAttribute("data-site-callout") === "xa01");
+        assert.strictEqual(adpCallouts.length, 1, "expected xa01 callout on /portal/ad");
+        assert.strictEqual(adpCallouts[0].getAttribute("role"), "button");
+        assert.strictEqual(adpCallouts[0].getAttribute("tabindex"), "0");
+        adpCallouts[0].dispatch("keydown", {key: " ", preventDefault(){}});
+        const adpBack = adDocDom.getElementById("adp-drw-back");
+        assert(adpBack && adpBack.classList.contains("on"), "/portal/ad drawer should open on Space");
+        const adpTxt = allText(adpBack);
+        assert(adpTxt.includes("dc02.corp.example.mil"), "/portal/ad drawer missing DC2: " + adpTxt);
+        assert(adpTxt.includes("CRITICAL"), "/portal/ad drawer missing state: " + adpTxt);
+        assert(adpTxt.includes("3.0h"), "/portal/ad drawer missing lag: " + adpTxt);
+        assert(adpTxt.includes("dc01") && adpTxt.includes("4f"), "/portal/ad drawer missing failing partner: " + adpTxt);
+        assert(findAll(adpBack, x => x.className === "adp-drw-x").length === 1, "/portal/ad Close X inside drawer missing");
+        adDocDom.dispatchDoc("keydown", {key: "Escape"});
+        assert(!adpBack.classList.contains("on"), "/portal/ad Escape should close drawer");
+        const adpHdrs = findAll(adRoot, x => x.getAttribute && x.getAttribute("data-site-hdr") === "xa01");
+        assert(adpHdrs.length >= 2, "expected /portal/ad site-by-site grid header buttons");
+        adpHdrs[0].dispatch("click");
+        assert(adpBack.classList.contains("on"), "/portal/ad grid header click should open drawer");
+        console.log("AD_DRAWER_OK");
+        """ % (__import__("json").dumps(self.STATIC_DIR),)
+        out = self._run_node(js_code)
+        self.assertIn("AD_DRAWER_OK", out)
 
 
 if __name__ == "__main__":

@@ -6,13 +6,26 @@
 # workflow_gate_var names the check's artifact (the plan, handed on by set_stats): the gate node's extra data, or the
 # template's Variables. Runs on the controller, reads nothing but its own variables: no inventory host, no credential.
 # docs/WORKFLOWS_AND_SCHEDULES.md, "The gate".
+# Limit-proof (1.148.4): stand-in host + run_once + delegate_to: localhost chosen over SA-LIMIT-01 guard because this
+# single-play gate only inspects workflow artifact variables on the AAP side and touches no host or API; a workflow's
+# Limit must never skip the gate.
 - name: Workflow gate - has a plan
-  hosts: localhost
+  hosts: >-
+    {{ 'localhost' if ansible_limit | default('', true) | length == 0
+       or 'localhost' in query('ansible.builtin.inventory_hostnames', ansible_limit)
+       else query('ansible.builtin.inventory_hostnames', ansible_limit) | first | default('localhost') }}
   connection: local
+  become: false
   gather_facts: false
+  run_once: true
   vars:
+    ansible_connection: local
     ansible_python_interpreter: "{{ ansible_playbook_python }}"
   tasks:
     - name: The check's plan, or the end of the workflow
       ansible.builtin.include_role:
         name: workflow_gate
+        apply:
+          delegate_to: localhost
+          run_once: true
+          become: false

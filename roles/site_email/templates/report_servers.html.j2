@@ -233,7 +233,7 @@
 {%- if sub.kv | default([]) %}<div class="tdb-grid">{% for k in sub.kv %}<div><span>{{ k.label | e }}</span><b{% if k.mono | default(false) %} class="mono"{% endif %}>{{ k.value | e }}</b></div>{% endfor %}</div>{% endif %}
 {%- for it in sub.get('items', []) %}
 {%- set ist = it.severity if it.severity in words else 'info' %}
-<article class="srv-finding sf-{{ ist }}"><div class="srv-fhead">{{ chip(ist, it.chip | default(chipword[ist])) }}{% if it.code | default('') %}<code class="srv-rule">{{ breakable(it.code | default('')) }}</code>{% elif it.title | default('') %}<h3>{{ it.title | e }}</h3>{% endif %}{% if it.meta | default('') %}<span class="srv-fmeta">{{ it.meta | e }}</span>{% endif %}</div>
+<article class="srv-finding sf-{{ ist }}"><div class="srv-fhead">{{ chip(ist, it.chip | default(chipword[ist])) }}{% if it.code | default('') %}<code class="srv-rule">{{ breakable(it.code | default('')) }}</code>{% elif it.title | default('') %}<h3>{{ it.title | e }}</h3>{% endif %}{% if it.meta | default('') %}<span class="srv-fmeta"{% if it.meta_title | default('') %} title="{{ it.meta_title | e }}"{% endif %}>{{ it.meta | e }}</span>{% endif %}</div>
 {%- if it.why | default('') %}<p class="srv-ev"><b>{{ it.why_label | default('Why') | e }}:</b> {{ it.why | e }}</p>{% endif %}
 {%- if it.fix | default('') %}<p class="srv-fix"><b>{{ it.fix_label | default('What to do') | e }}:</b> {{ it.fix | e }}</p>{% endif %}
 {%- if it.hint | default('') %}<div class="srv-hint-lbl">Check command (read-only hint)</div><div class="code"><pre><code>{{ it.hint | e }}</code></pre><button class="copy" type="button" hidden>Copy</button></div>{% endif %}

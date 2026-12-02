@@ -1,5 +1,5 @@
 {
-  "etag": "\"b832a204e2df1793c3dd\"",
+  "etag": "\"ee27fa0fa19afbbe0dbd\"",
   "repeat": 304,
   "fleet": [
     404,
@@ -141,7 +141,7 @@
     "Wall: VMware off (portal_wall_vcenter: false), Storage off (ontap_clusters empty), Map places from netmap_sites: 0"
   ],
   "hashes": {
-    "wall-share.js": "9f84c3e44d06065142a931bceb1bedfe53531388ccc5ff09fb3c25acf926a86c",
+    "wall-share.js": "2d0502cf61612554b7dd88029bd971e02673347a0a47547d3232e02d15aaf577",
     "portal-looks.js": "876d10c715b1128dcced1e2722f466c9114f7267b5856ad92d4728bd3a141f1c"
   }
 }

@@ -198,6 +198,12 @@
             nodeObj._isVm = !!sn.is_vm;
             nodeObj._isInfra = !!sn.is_infra;
             if (!nodeObj._resolvedSvc && svc.name) nodeObj._resolvedSvc = svc.name;
+            if (nodeObj._svcPri == null && svc.pri != null) nodeObj._svcPri = svc.pri;
+            if (svc.is_unassigned || sn.source_kind === "unassigned" || String(svc.name || "").indexOf("Unassigned (") === 0) nodeObj._svcUnassigned = true;
+            if (svc.id === "unknown" || svc.name === "Service Unknown") nodeObj._svcUnknown = true;
+            if (!nodeObj._sourceKind && sn.source_kind) nodeObj._sourceKind = sn.source_kind;
+            if (!nodeObj._sourceTag && sn.source_tag) nodeObj._sourceTag = sn.source_tag;
+            if (!nodeObj._serviceHostGlob && sn.service_host_glob) nodeObj._serviceHostGlob = sn.service_host_glob;
             if (sn.is_infra) {
               nodeObj.vmExcluded = true;
               nodeObj.vm = "";
@@ -416,7 +422,9 @@
       durText = n.since ? (A.dur(Math.max(0, NOW() - n.since)) + (n.exact ? "" : "+")) : "\u2014";
     }
     var serverStr = (n.ip && n.host) ? (n.ip + " / " + n.host) : (n.ip || n.host || "no IP");
-    return {st: word, sev: sevOf(s), name: n.name, svc: svcOf(n), ip: n.ip, host: n.host || "", server: serverStr,
+    return {st: word, sev: sevOf(s), name: n.name, svc: svcOf(n), pri: n._svcPri,
+            is_unassigned: !!n._svcUnassigned, is_unknown: !!n._svcUnknown,
+            ip: n.ip, host: n.host || "", server: serverStr,
             since: n.since || 0, exact: !!n.exact, downSince: sinceLocal, downFor: durText,
             downSec: n.since ? Math.max(0, Math.round((NOW() - n.since) / 1000)) : null,
             unmanaged: !!n.unmanaged, unmanage_from: n.unmanage_from, unmanage_until: n.unmanage_until,
@@ -696,11 +704,16 @@
       var siteCode = n.sites && n.sites.length ? n.sites[0] : "";
       var isVm = (n._isVm === true) || (n._isVm === undefined && !!n.vm && !n.vmExcluded && !n._isInfra);
       var swGrp = (g && g.swGroupByKey && g.swGroupByKey[n.key]) || "";
-      var tipTxt = n.name + (siteCode ? " (" + siteCode + ")" : "") + (n.ip ? " \u00b7 " + n.ip : "") + (isVm ? " \u00b7 VM" : "") + (swGrp ? " \u00b7 from SolarWinds group: " + swGrp : "") + " \u00b7 " + phrase(n);
+      var hostGlob = (g && g.hostGlobByKey && g.hostGlobByKey[n.key]) || (n._sourceKind === "service_hosts" ? (n._serviceHostGlob || "portal_wall_service_hosts") : "");
+      var tipTxt = n.name + (siteCode ? " (" + siteCode + ")" : "") + (n.ip ? " \u00b7 " + n.ip : "") + (isVm ? " \u00b7 VM" : "") + (hostGlob ? " \u00b7 from portal_wall_service_hosts: " + hostGlob : (swGrp ? " \u00b7 from SolarWinds group: " + swGrp : "")) + " \u00b7 " + phrase(n);
       var kids = [h("span", "fl-nt-dot", null), h("span", "fl-nt-nm", [(sym ? sym : "") + n.name])];
       if (siteCode) kids.push(h("span", "fl-nt-site", [siteCode]));
       if (isVm) kids.push(h("span", "fl-nt-kind is-vm", ["VM"]));
-      if (swGrp) {
+      if (hostGlob) {
+        kids.push(h("span", "fl-nt-src is-host", ["from portal_wall_service_hosts"], {
+          title: "from portal_wall_service_hosts: " + hostGlob
+        }));
+      } else if (swGrp) {
         kids.push(h("span", "fl-nt-src is-sw", ["from SolarWinds group"], {
           "data-sw-group-tag": "1",
           "data-raw-group": swGrp,
@@ -949,12 +962,15 @@
       if (svc.id === "unknown" && !(svc.nodes && svc.nodes.length)) return;
       var members = [];
       var swGroupByKey = Object.create(null);
+      var hostGlobByKey = Object.create(null);
       (svc.nodes || []).forEach(function (sn) {
         var real = F.by[sn.nid];
         if (real) {
           members.push(real);
           if (sn.source_kind === "sw_group") {
             swGroupByKey[real.key] = sn.raw_group || svc.raw_name || "SolarWinds group";
+          } else if (sn.source_kind === "service_hosts") {
+            hostGlobByKey[real.key] = sn.service_host_glob || svc.raw_name || "portal_wall_service_hosts";
           }
         }
       });
@@ -980,6 +996,7 @@
         is_unassigned: !!(svc.is_unassigned || svc.source_kind === "unassigned" || label.indexOf("Unassigned (") === 0),
         is_unknown: svc.id === "unknown" || label === "Service Unknown",
         swGroupByKey: swGroupByKey,
+        hostGlobByKey: hostGlobByKey,
         kind: "s",
         verdict: {
           state: state,
@@ -1122,13 +1139,16 @@
       var sa = gState(a), sb = gState(b);
       var da = Math.max(sa.down, confirmedDownCount(a)), db = Math.max(sb.down, confirmedDownCount(b));
       var wa = Math.max(sa.warn, confirmedWarnCount(a)), wb = Math.max(sb.warn, confirmedWarnCount(b));
-      return db - da || wb - wa || (a.label || a.name).localeCompare(b.label || b.name);
+      var ua = notCurrentMemberCount(a), ub = notCurrentMemberCount(b);
+      return db - da || wb - wa || ub - ua || String(a.label || a.name || "").toLowerCase().localeCompare(String(b.label || b.name || "").toLowerCase());
     });
     foldGroups.sort(function (a, b) {
       var pa = svcPriRank(a), pb = svcPriRank(b);
       if (pa !== pb) return pa - pb;
       var sa = gState(a), sb = gState(b);
-      return (rk[sa.st] || 9) - (rk[sb.st] || 9) || sb.warn - sa.warn || (a.label || a.name).localeCompare(b.label || b.name);
+      var wa = Math.max(sa.warn, confirmedWarnCount(a)), wb = Math.max(sb.warn, confirmedWarnCount(b));
+      var ua = notCurrentMemberCount(a), ub = notCurrentMemberCount(b);
+      return (rk[sa.st] || 9) - (rk[sb.st] || 9) || wb - wa || ub - ua || String(a.label || a.name || "").toLowerCase().localeCompare(String(b.label || b.name || "").toLowerCase());
     });
     guidGroups.sort(function (a, b) {
       var sa = gState(a), sb = gState(b);
@@ -1557,7 +1577,7 @@
       return 2;
     };
     return allowed.filter(function (g) { return (g.members || g.nodes).length; }).map(function (g) { return {g: g, s: gState(g)}; })
-      .sort(function (a, b) { return priOf(a.g) - priOf(b.g) || rk[a.s.st] - rk[b.s.st] || b.s.down - a.s.down || b.s.warn - a.s.warn || (a.g.label || a.g.name).localeCompare(b.g.label || b.g.name); }).map(function (x) { return x.g; });
+      .sort(function (a, b) { return priOf(a.g) - priOf(b.g) || rk[a.s.st] - rk[b.s.st] || b.s.down - a.s.down || b.s.warn - a.s.warn || String(a.g.label || a.g.name || "").toLowerCase().localeCompare(String(b.g.label || b.g.name || "").toLowerCase()); }).map(function (x) { return x.g; });
   }
   function spotlight() {
     var order = spotOrder();
@@ -1744,10 +1764,12 @@
   function cardDetails(n, s) {
     var g = F.groups[n.g] || {}, also = (n.also || []).map(function (i) { return (F.groups[i] || {}).name; }).filter(Boolean);
     var fr = fresh(n), sr = srcOf(n), dt = nodeDowntimeTxt(n);
+    var svcDisp = n._resolvedSvc || (g.kind === "n" ? "no group (Workloads)" : g.name || "-");
+    var srcNote = n._sourceKind === "service_hosts" ? "from portal_wall_service_hosts" : (n._sourceTag || "");
     return [
       n._isNetwork
         ? ["Group", "Network equipment" + (n._networkClass ? " · " + n._networkClass : "")]
-        : ["Service", (g.kind === "n" ? "no group (Workloads)" : g.name || "-") + (also.length ? " · also in " + also.join(", ") : "")],
+        : ["Service", svcDisp + (srcNote ? " · " + srcNote : "") + (also.length ? " · also in " + also.join(", ") : "")],
       n._isNetwork ? ["Classification", n._networkSummary || ("classified as network equipment" + (n._networkReasons && n._networkReasons.length ? ": " + n._networkReasons.join("; ") : ""))] : null,
       ["IP", n.ip || "none known", "mono"],
       ["Status", (n.unmanaged ? "unmanaged" : statusWord(n, s).toLowerCase()) + (n.why && (n.c !== "p" || s === "off") ? " · " + n.why : ""), sevOf(s)],
@@ -2103,11 +2125,30 @@
     return hit ? sec : -1;
   }
   function sortShareRows(L) {
-    return (L || []).map(function (n, i) { return [n, i]; }).sort(function (a, b) {
+    var rows = L || [];
+    var hasPri = rows.some(function (n) { return n && (n.pri === 1 || n.pri === 2 || n.pri === 3 || n.pri === 0 || n.is_unassigned || n.is_unknown); });
+    var priRankOf = function (n) {
+      if (!n) return 9;
+      var sv = String(n.svc || "");
+      if (n.is_unknown || sv === "Service Unknown") return 4;
+      if (n.is_unassigned || sv.indexOf("Unassigned (") === 0) return 3;
+      if (n.pri === 1) return 0;
+      if (n.pri === 2) return 1;
+      return 2;
+    };
+    return rows.map(function (n, i) { return [n, i]; }).sort(function (a, b) {
       var na = a[0], nb = b[0];
+      if (hasPri) {
+        var pa = priRankOf(na), pb = priRankOf(nb);
+        if (pa !== pb) return pa - pb;
+      }
       var ra = S_RK[na.sev] !== undefined ? S_RK[na.sev] : 2;
       var rb = S_RK[nb.sev] !== undefined ? S_RK[nb.sev] : 2;
       if (ra !== rb) return ra - rb;
+      if (hasPri) {
+        var svCmp = String(na.svc || "").toLowerCase().localeCompare(String(nb.svc || "").toLowerCase());
+        if (svCmp !== 0) return svCmp;
+      }
       var sa = rowSinceMs(na), sb = rowSinceMs(nb);
       if (sa && sb && sa !== sb) return sa - sb;
       if (sa && !sb) return -1;

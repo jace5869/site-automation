@@ -52,6 +52,10 @@ A certificate that could not be ordered fails the job (the others are still orde
 `net_cert_cisco_csr`): it is in the report; make its CSR on the device and order it by hand. A VMCA-signed
 vCenter or host certificate: renew it in vCenter, as before.
 
+## On-demand VMware host requests (`VMware - certificate request`)
+
+`playbooks/vmware_cert_request.yml` (**VMware - certificate request**) uses this same catalog order path when `vmware_cert_request_servicenow: true` (default), and can also email the `.csr` (`vmware_cert_request_email`) or write `<host>/<host>.csr` + `request.json` to an AAP directory or SMB share (`vmware_cert_request_dir`). See [VMWARE.md](VMWARE.md#request-a-certificate-now).
+
 ## Before you start
 
 - **The item's sys_id.** Open the item on the portal: the address ends in
