@@ -21,6 +21,8 @@
     anchor: null,
     timer: null,
     tickTimer: null,
+    pollSeq: 0,
+    appliedPollSeq: 0,
     lastSig: "",
     cellsMode: "squares",
     rightView: "alerts",
@@ -727,7 +729,9 @@
         var r = sorted[i];
         var unit = r.unit || "°C";
         var maxV = typeof r.max === "number" ? r.max : null;
-        var tone = maxV != null && maxV >= 70 ? "tone-down" : (maxV != null && maxV >= 55 ? "tone-warn" : "tone-ok");
+        var tone = r.status === "down" || r.status === "critical" || r.status === "crit" ? "tone-down"
+          : r.status === "warn" ? "tone-warn"
+          : maxV >= 70 ? "tone-down" : maxV >= 55 ? "tone-warn" : "tone-ok";
         var pctW = maxV != null ? Math.max(8, Math.min(100, Math.round((maxV / 90) * 100))) : 0;
         var rangeBar = null;
         if (maxV != null) {
@@ -1434,6 +1438,7 @@
 
   function fetchBoard() {
     if (ST.destroyed || !ST.api) return Promise.resolve();
+    var pollSeq = ++ST.pollSeq;
     var base = String(ST.api.src || "/portal/api/wall").replace(/api\/wall$/, "api/wall/ops-board");
     var sentMono = (typeof performance !== "undefined" && performance && typeof performance.now === "function") ? performance.now() : Date.now();
     return fetch(base, { headers: { Accept: "application/json" }, credentials: "same-origin", cache: "no-store" })
@@ -1442,7 +1447,8 @@
         return res.json();
       })
       .then(function (doc) {
-        if (ST.destroyed) return;
+        if (ST.destroyed || pollSeq <= ST.appliedPollSeq) return;
+        ST.appliedPollSeq = pollSeq;
         ST.doc = doc;
         var wf = wallFresh();
         if (doc && doc.now != null && !isFrozen()) {
@@ -1454,7 +1460,7 @@
         renderAll();
       })
       .catch(function (err) {
-        if (ST.destroyed || !ST.root) return;
+        if (ST.destroyed || pollSeq <= ST.appliedPollSeq || !ST.root) return;
         if (!ST.doc) {
           clear(ST.root);
           ST.root.appendChild(el("div", "ancc-err", [
@@ -1473,8 +1479,9 @@
 
   function leave() {
     ST.destroyed = true;
-    if (ST.timer) { clearInterval(ST.timer); ST.timer = null; }
-    if (ST.tickTimer) { clearInterval(ST.tickTimer); ST.tickTimer = null; }
+    ST.appliedPollSeq = ST.pollSeq;
+    if (ST.timer !== null) { clearInterval(ST.timer); ST.timer = null; }
+    if (ST.tickTimer !== null) { clearInterval(ST.tickTimer); ST.tickTimer = null; }
     if (ST.escBound) {
       document.removeEventListener("keydown", onKeyDown);
       ST.escBound = false;
@@ -1501,7 +1508,7 @@
       }
       renderAll();
       fetchBoard();
-      if (!isFrozen()) {
+      if (!isFrozen() && ST.timer === null) {
         ST.timer = setInterval(fetchBoard, 30000);
         ST.tickTimer = setInterval(function () {
           if (!ST.doc) return;

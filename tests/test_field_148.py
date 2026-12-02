@@ -1050,6 +1050,43 @@ class TestAddendum1484Part2(unittest.TestCase):
 class TestOpsBoard1490(unittest.TestCase):
     """1.149.0: Ops board model, priority sort, area order, alerts split, temperatures, and owner custom property."""
 
+    def test_ops_board_uses_best_host_priority_in_either_order(self):
+        now = 1_800_000_000
+        nodes = [
+            [-1, "app%02d" % pri, "192.0.2.%d" % pri, "u", 5, 0, 0, 0, "Up", "",
+             -1, -1, "", str(pri), None, now, "xa01", -1, "up", now + 600]
+            for pri in (3, 1)
+        ]
+        opts = {"service_hosts": {"app03": {"name": "Apps", "pri": 3},
+                                  "app01": {"name": "Apps", "pri": 1}}}
+        for rows in (nodes, nodes[::-1]):
+            board = wall_model.build_ops_board({"nodes": rows}, opts, now)
+            self.assertEqual([(r["name"], r["pri"]) for r in board["rows"]], [("Apps", 1)])
+
+    def test_teams_down_report_excludes_ad_controller_from_network(self):
+        now = 1_800_000_000
+        sync = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - 10))
+        snap = {"state": "ok", "at": now - 10, "groups_at": now - 10,
+                "nodes": [{"NodeID": 1, "Caption": "server01", "IPAddress": "192.0.2.1",
+                           "Status": 2, "PercentLoss": 100, "ResponseTime": -1,
+                           "StatusDescription": "Node status is Down.", "LastSync": sync}],
+                "groups": {"list": [(1, "net_switch", 2)], "members": {"1": [1]}}}
+        fleet = wall_fleet.model(snap, None, wall_fleet.opts_of({})[0], now)
+        health = {"ad": {"dcs": [{"name": "server01.example.test"}]}}
+        result = wall_model.build({}, None, None, {}, None, now, fleet=fleet, health=health)
+        down = next(n for n in result["down_summary"]["nodes"] if n["name"] == "server01")
+        self.assertNotEqual(down["svc"], "Network equipment")
+
+    def test_sitemap_counts_down_node_classified_by_group(self):
+        import wall_health
+        now = 1_800_000_000
+        snap = {"read_at": now, "groups": {42: ["net_switch"]},
+                "nodes": [{"id": 42, "name": "naxa01ap01", "status_code": 2, "last_sync": now}]}
+        model = wall_health.build_sitemap(snap, None, {}, None, now,
+                                          site_map_coords={"xa01": [39.1, -77.2]})
+        site = next(s for s in model["sites"] if s["id"] == "xa01")
+        self.assertEqual(site["network_down"], 1)
+
     def test_area_code_and_order_areas(self):
         self.assertEqual(wall_model.area_code_of("xa01", "country"), "XA")
         self.assertEqual(wall_model.area_code_of("xb02", "country"), "XB")
@@ -1150,6 +1187,79 @@ class TestOpsBoard1490(unittest.TestCase):
         self.assertEqual(ob_unread["alerts"], {"node_down": [], "other": [], "acknowledged": []})
         self.assertFalse(ob_unread["temperatures_status"]["read"])
         self.assertEqual(ob_unread["temperatures"], [])
+
+
+@unittest.skipUnless(shutil.which("node"), "no node")
+class TestOpsBoardClient1490(unittest.TestCase):
+    def run_board_js(self, scenario):
+        import subprocess
+        script = r"""
+const assert = require("node:assert/strict");
+const vm = require("node:vm");
+const src = require("node:fs").readFileSync(process.argv[1], "utf8");
+function makeNode() {
+  return {
+    children: [], style: {}, setAttribute() {}, addEventListener() {},
+    get firstChild() { return this.children[0]; },
+    appendChild(child) { this.children.push(child); child.parentNode = this; },
+    removeChild(child) { this.children.splice(this.children.indexOf(child), 1); child.parentNode = null; }
+  };
+}
+const document = { createElement: makeNode, createTextNode: String, addEventListener() {}, removeEventListener() {} };
+vm.runInNewContext(src.replace(/\}\)\(\);\s*$/, () => process.argv[2] + "\n})();"), {
+  window: {}, assert, document, makeNode, console, process
+});
+"""
+        path = os.path.join(FILES, "static", "wall-ops-board.js")
+        result = subprocess.run(["node", "-e", script, path, scenario], capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_main_wall_refresh_keeps_existing_poll_timers(self):
+        self.run_board_js("""
+          const timers = new Map();
+          let nextTimer = 0;
+          globalThis.setInterval = (fn, delay) => (timers.set(++nextTimer, delay), nextTimer);
+          globalThis.clearInterval = id => timers.delete(id);
+          globalThis.fetch = () => new Promise(() => {});
+          const stage = makeNode(), board = window.SAWallOpsBoard;
+          board.render({}, stage);
+          const initial = [...timers];
+          assert.deepEqual(initial.map(([, delay]) => delay), [30000, 2000]);
+          stage.removeChild(stage.firstChild); // wall-page clears the shared stage before refreshing
+          board.render({}, stage);
+          assert.deepEqual([...timers], initial);
+          board.leave();
+          assert.equal(timers.size, 0);
+        """)
+
+    def test_older_poll_cannot_overwrite_newer_down_response(self):
+        self.run_board_js("""
+          const pending = [];
+          globalThis.fetch = () => new Promise(resolve => pending.push(resolve));
+          ST.api = {};
+          const older = fetchBoard(), newer = fetchBoard();
+          const response = status => ({ok: true, json: () => ({status})});
+          pending[1](response("down"));
+          newer.then(() => {
+            assert.equal(ST.doc.status, "down");
+            pending[0](response("up"));
+            return older;
+          }).then(() => assert.equal(ST.doc.status, "down"))
+            .catch(error => { console.error(error); process.exitCode = 1; });
+        """)
+
+    def test_temperature_bar_uses_reported_sensor_severity(self):
+        self.run_board_js("""
+          const panel = buildTempsTable({
+            temperatures_status: {read: true},
+            temperatures: [{name: "critical", max: 48, status: "down"},
+                           {name: "warning", max: 42, status: "warn"},
+                           {name: "ok", max: 36, status: "up"}]
+          });
+          const tbody = panel.children[1].children[1];
+          const bars = Array.from(tbody.children, row => row.children[3].children[1].firstChild.className);
+          assert.deepEqual(bars, ["ob-t-bar tone-down", "ob-t-bar tone-warn", "ob-t-bar tone-ok"]);
+        """)
 
 
 @unittest.skipUnless(harness.find_browser(), "no headless Chrome/Chromium available")

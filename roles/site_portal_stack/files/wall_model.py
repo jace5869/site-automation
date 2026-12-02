@@ -1936,7 +1936,7 @@ def build(view, nm, nm_asof, opts, tracker, now, enclave="", title="", nm_why=""
         wall_health.extend_wall(result, health)
     ad_dcs_from_h = []
     if isinstance(health, dict):
-        for dc in ((health.get("ad_matrix") or {}).get("dcs") or ()):
+        for dc in ((health.get("ad") or {}).get("dcs") or ()):
             if isinstance(dc, dict):
                 ad_dcs_from_h.append(dc.get("name") or dc.get("dc") or "")
         for c in (health.get("ad_computers") or ()):
@@ -3855,12 +3855,12 @@ def build_ops_board(fleet, opts, now, enclave="", title="", zone="UTC", context=
 
     def _ensure_svc(lbl, raw_name, src, pri=None, source_kind="", fixed_id=None):
         cf = lbl.casefold()
+        sid = fixed_id if fixed_id else svc_id_map[cf]
+        is_unass = source_kind == "unassigned" or lbl.startswith("Unassigned (")
+        is_unk = sid == "unknown" or lbl == "Service Unknown"
+        raw_pri = pri if pri is not None else service_priority_of(lbl, raw_name, pri_map)
+        eff_pri = 4 if (is_unass or is_unk or raw_pri not in (1, 2, 3)) else raw_pri
         if cf not in svc_meta:
-            sid = fixed_id if fixed_id else svc_id_map[cf]
-            is_unass = source_kind == "unassigned" or lbl.startswith("Unassigned (")
-            is_unk = sid == "unknown" or lbl == "Service Unknown"
-            raw_pri = pri if pri is not None else service_priority_of(lbl, raw_name, pri_map)
-            eff_pri = 4 if (is_unass or is_unk or raw_pri not in (1, 2, 3)) else raw_pri
             svc_meta[cf] = {
                 "id": sid,
                 "name": lbl,
@@ -3871,6 +3871,8 @@ def build_ops_board(fleet, opts, now, enclave="", title="", zone="UTC", context=
                 "is_unassigned": is_unass,
                 "is_unknown": is_unk,
             }
+        else:
+            svc_meta[cf]["pri"] = min(svc_meta[cf]["pri"], eff_pri)
         return svc_meta[cf]
 
     for n in nodes:

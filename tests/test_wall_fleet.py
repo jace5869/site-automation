@@ -695,6 +695,7 @@ const api = {S: {area: "overview"}, h: el, NOW: () => clock, W: () => ({}), feed
 Object.assign(data, {boot:1, seq:1});
 const env = {window: {}, document: {getElementById: () => null}, location: {origin: "https://portal.example.mil"},
   Blob, AbortController, setTimeout, clearTimeout, setInterval(){}, requestAnimationFrame(){}, assert, api, data, el,
+  loadWallCards() { script("wall-cards.js", ""); },
   atob, btoa, Uint8Array, ArrayBuffer,
   loadPortal() { vm.runInContext("(function(){" + fs.readFileSync(dir + "/portal.js", "utf8") + "\n})();", env); },
   performance: {now: () => clock}, shiftDate(s) {dateOffset += s*1000;}, advance(s) { clock += s * 1000; }, Date: class extends Date { static now() { return clock + dateOffset; } }};
@@ -747,6 +748,42 @@ class Gate(unittest.TestCase):
         result = subprocess.run(["node", "-e", GATE_JS, os.path.join(FILES, "static"), json.dumps(fm), scenario],
                                 capture_output=True, text=True, timeout=20)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_network_equipment_header_renders_down_count(self):
+        rows = [sw_row(1, "SWITCH01", status=2, vendor="Cisco", model="Catalyst 9300")]
+        fm = wf.model(snap(rows, self.groups, self.now), None, OPTS, self.now)
+        fm["network_equipment"] = {"nodes": [{"nid": "1"}], "classes": []}
+        self.js(fm, """
+          loadWallCards();
+          SVF.query = "unmatched service filter";
+          services();
+          const header = P.svc.querySelectorAll("div").find(e => e.cls === "fl-sec-hdr fl-net-hdr");
+          const rendered = JSON.stringify(header);
+          assert(rendered.includes("fl-sec-dot is-down"), rendered);
+          assert(rendered.includes("1 down"), rendered);
+        """)
+
+    def test_optional_section_403_keeps_successful_node_poll(self):
+        for section, entity, other in (("alerts", "Orion.AlertActive", "temps"),
+                                       ("temps", "Orion.HardwareHealth", "alerts")):
+            with self.subTest(section=section):
+                class RestrictedClient(FakeClient):
+                    def query(client, swql, *args, **kwargs):
+                        if entity in swql:
+                            raise wf.site_swis.SwisError("SolarWinds refused this read (HTTP 403)", "auth")
+                        if "Orion.AlertActive" in swql or "Orion.HardwareHealth" in swql:
+                            return []
+                        return super().query(swql, *args, **kwargs)
+
+                rows = [sw_row(1, "APP", status=2)]
+                reader = wf.Reader(lambda: RestrictedClient(rows), OPTS, clock=lambda: self.now)
+                state = reader.read_once()
+                self.assertEqual(state["state"], "ok")
+                self.assertEqual([n["Status"] for n in state["nodes"]], [2])
+                self.assertEqual(state["next_try"], self.now + OPTS["seconds"])
+                self.assertIsNone(state[section])
+                self.assertIn("HTTP 403", state[section + "_why"])
+                self.assertEqual(state[other], [])
 
     def live(self, sn):
         from types import SimpleNamespace

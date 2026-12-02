@@ -1281,7 +1281,8 @@
         return {status: s === "down" ? "down" : s === "warn" ? "warn" : s === "up" ? "up" : s === "off" ? "unmgd" : "stale", valid_until: n.until};
       });
       var netEv = evalFleetMembers(netItemsEval, {boardStale: isStale, incomplete: !!(F.incomplete && F.incomplete.length), feedValidUntil: F.coverageUntil});
-      var netDotCls = netEv.down > 0 ? "is-down" : (netEv.warn > 0 ? "is-warn" : (netEv.stale > 0 || isStale ? "is-stale" : "is-ok"));
+      var netCounts = netEv.counts || netEv;
+      var netDotCls = netCounts.down > 0 ? "is-down" : (netCounts.warn > 0 ? "is-warn" : (netCounts.stale > 0 || isStale ? "is-stale" : "is-ok"));
       var netTog = h("button", "fl-other-toggle fl-net-tog", [
         (DRAWER.netOpen ? "▾ " : "▸ ") + "Network equipment (" + netNodesAll.length + ")"
       ], {type: "button", "aria-expanded": DRAWER.netOpen ? "true" : "false", "data-fl-net-toggle": "1"});
@@ -1290,10 +1291,10 @@
         services();
       });
       var netChips = [
-        netEv.down ? h("span", "fl-mc d", [netEv.down + " down"]) : null,
-        netEv.warn ? h("span", "fl-mc w", [netEv.warn + " warn"]) : null,
-        (netEv.stale || isStale) ? h("span", "fl-mc nc", [(netEv.stale || netNodesAll.length) + " not current"]) : null,
-        (!isStale && netEv.up) ? h("span", "fl-mc u", [netEv.up + " up"]) : null
+        netCounts.down ? h("span", "fl-mc d", [netCounts.down + " down"]) : null,
+        netCounts.warn ? h("span", "fl-mc w", [netCounts.warn + " warn"]) : null,
+        (netCounts.stale || isStale) ? h("span", "fl-mc nc", [(netCounts.stale || netNodesAll.length) + " not current"]) : null,
+        (!isStale && netCounts.up) ? h("span", "fl-mc u", [netCounts.up + " up"]) : null
       ].filter(Boolean);
       var netSecKids = [
         h("div", "fl-sec-hdr fl-net-hdr", [

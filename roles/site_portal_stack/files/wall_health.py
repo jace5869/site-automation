@@ -1752,11 +1752,8 @@ def build_sitemap(swis_snap, swis_meta, opts, tracker, now, enclave="", title=""
     snap = swis_snap or {}
     net_opts = wall_model.opts_of(wall_opts if isinstance(wall_opts, dict) else (opts if isinstance(opts, dict) else {}))
     net_ctx = wall_model._merge_network_context(wall_model.extract_network_context(swis_snap=snap), context)
-    groups_by_node = collections.defaultdict(list)
-    for gname, nids in (snap.get("groups") or {}).items():
-        if isinstance(nids, (list, tuple, set)):
-            for nid_g in nids:
-                groups_by_node[str(nid_g)].append(str(gname))
+    groups_by_node = {str(nid): groups for nid, groups in (snap.get("groups") or {}).items()
+                      if isinstance(groups, (list, tuple, set))}
 
     def _is_net_node(n):
         nid_s = str(n.get("id") if n.get("id") is not None else "")

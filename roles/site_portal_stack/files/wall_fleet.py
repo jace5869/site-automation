@@ -620,17 +620,18 @@ class Reader(object):
         rows, cut, notes = (read_nodes(client, o, prop, self.refused, self.clock, extra_props=extra_props)
                             if extra_props else read_nodes(client, o, prop, self.refused, self.clock))
         done = self.clock()
+        # A forbidden optional query can follow a successful node read.
         try:
             alerts, alerts_why = read_alerts(client, o)
         except Exception as e:  # pylint: disable=broad-except
-            if getattr(e, "kind", "") == "auth":
+            if getattr(e, "kind", "") == "auth" and "(HTTP 403)" not in str(e):
                 raise
             alerts, alerts_why = None, "SolarWinds alerts not read: %s" % _txt(e, 180)
         alerts_at = self.clock() if alerts is not None else None
         try:
             temps, temps_why = read_temperatures(client, o, now=done, history=self._temp_hist)
         except Exception as e:  # pylint: disable=broad-except
-            if getattr(e, "kind", "") == "auth":
+            if getattr(e, "kind", "") == "auth" and "(HTTP 403)" not in str(e):
                 raise
             temps, temps_why = None, "SolarWinds temperatures not read: %s" % _txt(e, 180)
         temps_at = self.clock() if temps is not None else None
