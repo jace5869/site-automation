@@ -97,11 +97,7 @@ TECH_EXPORT_COLUMNS = (
     "Transition Note",
 )
 
-MUTABLE_ITEM_FIELDS = (
-    "pillar",
-    "capability",
-    "operational_activity",
-    "expected_outcome",
+EDITABLE_ITEM_FIELDS = (
     "technology",
     "documentation",
     "status",
@@ -113,6 +109,10 @@ MUTABLE_ITEM_FIELDS = (
     "owner_comment",
     "components",
 )
+IMPORT_ITEM_FIELDS = ("code", "pillar", "capability", "operational_activity", "expected_outcome") + EDITABLE_ITEM_FIELDS
+VALIDATION_SENSITIVE_FIELDS = {"status", "target_date", "technology", "documentation", "supporting_evidence"}
+# Existing databases store 0 or 1. A reset preserves the approver's sign-off metadata.
+NEEDS_REVALIDATION = 2
 
 IMPORT_IGNORED_COLS = {
     "validated",
@@ -129,7 +129,10 @@ IMPORT_IGNORED_COLS = {
 
 MAX_IMPORT_BYTES = 10 * 1024 * 1024        # 10 MB uploaded file limit
 MAX_XLSX_UNCOMPRESSED = 32 * 1024 * 1024   # 32 MB zip-bomb guard
+MAX_XLSX_MEMBER = 16 * 1024 * 1024
 MAX_XLSX_ENTRIES = 120
+MAX_XLSX_COLUMNS = 64
+MAX_XLSX_ROWS = 5000
 MAX_NOTE_LEN = 4000
 MAX_FIELD_LEN = 8000
 
@@ -415,8 +418,10 @@ def _col_letters_to_idx(ref):
     if not m:
         return 0
     idx = 0
-    for ch in m.group(1).upper():
-        idx = idx * 26 + (ord(ch) - ord("A") + 1)
+    for ch in m.group(1):
+        idx = idx * 26 + (ord(ch.upper()) - ord("A") + 1)
+        if idx > MAX_XLSX_COLUMNS:
+            return MAX_XLSX_COLUMNS
     return idx - 1
 
 
@@ -450,7 +455,7 @@ def _xml_safe(s):
 
 def _xml_esc(s):
     s = _xml_safe(s)
-    return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
+    return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;").replace("\r", "&#13;")
 
 
 def _is_date_numfmt(fmt_id, custom_fmts):
@@ -461,6 +466,23 @@ def _is_date_numfmt(fmt_id, custom_fmts):
         return False
     cleaned = re.sub(r'"[^"]*"', "", code).lower()
     return any(ch in cleaned for ch in ("y", "d")) and ("m" in cleaned)
+
+
+class _WorkbookXmlBuilder(ET.TreeBuilder):
+    def __init__(self, is_sheet):
+        super().__init__()
+        self.is_sheet = is_sheet
+        self.row_count = 0
+
+    def start(self, tag, attrs):
+        if self.is_sheet and (tag == "row" or tag.endswith("}row")):
+            self.row_count += 1
+            if self.row_count > MAX_XLSX_ROWS:
+                raise ValueError("Worksheet exceeds the %d row limit." % MAX_XLSX_ROWS)
+        return super().start(tag, attrs)
+
+    def doctype(self, name, pubid, system):
+        raise ValueError("Workbook XML cannot contain a document type declaration.")
 
 
 def read_xlsx(raw_bytes):
@@ -480,13 +502,30 @@ def read_xlsx(raw_bytes):
         if total_uncomp > MAX_XLSX_UNCOMPRESSED:
             raise ValueError("Workbook uncompressed size exceeds safety limit.")
         names = set(zf.namelist())
+        if len(names) != len(infos):
+            raise ValueError("Workbook contains duplicate archive members.")
+        if any(info.file_size > MAX_XLSX_MEMBER for info in infos):
+            raise ValueError("Workbook member exceeds the uncompressed size safety limit.")
+
+        bytes_read = 0
+
+        def read_xml(name, is_sheet=False):
+            nonlocal bytes_read
+            limit = min(MAX_XLSX_MEMBER, MAX_XLSX_UNCOMPRESSED - bytes_read)
+            with zf.open(name) as member:
+                data = member.read(limit + 1)
+            if len(data) > limit:
+                raise ValueError("Workbook uncompressed size exceeds safety limit.")
+            bytes_read += len(data)
+            return ET.fromstring(data, parser=ET.XMLParser(target=_WorkbookXmlBuilder(is_sheet)))
+
         if "xl/workbook.xml" not in names:
             raise ValueError("Invalid .xlsx workbook: missing xl/workbook.xml.")
 
         # Shared strings
         shared = []
         if "xl/sharedStrings.xml" in names:
-            root = ET.fromstring(zf.read("xl/sharedStrings.xml"))
+            root = read_xml("xl/sharedStrings.xml")
             for si in root.iter():
                 if si.tag.endswith("}si") or si.tag == "si":
                     chunks = []
@@ -499,7 +538,7 @@ def read_xlsx(raw_bytes):
         date_xf_indices = set()
         if "xl/styles.xml" in names:
             try:
-                sroot = ET.fromstring(zf.read("xl/styles.xml"))
+                sroot = read_xml("xl/styles.xml")
                 custom_fmts = {}
                 for nf in sroot.iter():
                     if nf.tag.endswith("}numFmt") or nf.tag == "numFmt":
@@ -521,7 +560,7 @@ def read_xlsx(raw_bytes):
         # Workbook relationships
         rels = {}
         if "xl/_rels/workbook.xml.rels" in names:
-            rroot = ET.fromstring(zf.read("xl/_rels/workbook.xml.rels"))
+            rroot = read_xml("xl/_rels/workbook.xml.rels")
             for rel in rroot:
                 rid = rel.attrib.get("Id")
                 target = rel.attrib.get("Target", "")
@@ -534,8 +573,9 @@ def read_xlsx(raw_bytes):
                         rels[rid] = "xl/" + target.lstrip("./")
 
         # Sheet list
-        wb_root = ET.fromstring(zf.read("xl/workbook.xml"))
+        wb_root = read_xml("xl/workbook.xml")
         sheet_defs = []
+        sheet_members = set()
         for el in wb_root.iter():
             if el.tag.endswith("}sheet") or el.tag == "sheet":
                 sname = el.attrib.get("name", "")
@@ -546,11 +586,14 @@ def read_xlsx(raw_bytes):
                         break
                 target = rels.get(rid, "")
                 if sname and target and target in names:
+                    if target in sheet_members:
+                        raise ValueError("Workbook contains a duplicate sheet member.")
+                    sheet_members.add(target)
                     sheet_defs.append((sname, target))
 
         out = []
         for sname, spath in sheet_defs:
-            sroot = ET.fromstring(zf.read(spath))
+            sroot = read_xml(spath, is_sheet=True)
             rows = []
             for row_el in sroot.iter():
                 if not (row_el.tag.endswith("}row") or row_el.tag == "row"):
@@ -564,6 +607,8 @@ def read_xlsx(raw_bytes):
                     ref = c_el.attrib.get("r", "")
                     col = _col_letters_to_idx(ref) if ref else seq_col
                     seq_col = col + 1
+                    if col >= MAX_XLSX_COLUMNS:
+                        continue
                     if col > max_col:
                         max_col = col
                     ctype = c_el.attrib.get("t", "")
@@ -630,6 +675,11 @@ def _sanitize_sheet_name(name, used):
     return cleaned
 
 
+def escape_spreadsheet_cell(value):
+    text = "" if value is None else str(value)
+    return "'" + text if text.startswith(("=", "+", "-", "@", "\t", "\r")) else text
+
+
 def write_xlsx(sheets):
     """Write [(sheet_name, headers, rows_of_values), ...] to a valid OOXML .xlsx byte string."""
     shared_index = {}
@@ -659,9 +709,10 @@ def write_xlsx(sheets):
             cell_chunks = []
             for c_idx, val in enumerate(row):
                 col_ref = _idx_to_col_letters(c_idx) + str(r_idx)
-                sval = "" if val is None else str(val)
+                sval = escape_spreadsheet_cell(val)
                 if c_idx < len(widths):
-                    widths[c_idx] = max(widths[c_idx], min(54, len(sval.splitlines()[0] if sval else "") + 3))
+                    first_line = sval.partition("\n")[0]
+                    widths[c_idx] = max(widths[c_idx], min(54, len(first_line) + 3))
                 style_attr = ' s="1"' if r_idx == 1 else ""
                 if sval == "":
                     if r_idx == 1:
@@ -779,9 +830,9 @@ def write_xlsx(sheets):
 def write_csv(headers, rows):
     buf = io.StringIO()
     w = csv.writer(buf)
-    w.writerow(headers)
+    w.writerow([escape_spreadsheet_cell(v) for v in headers])
     for row in rows:
-        w.writerow(["" if v is None else str(v) for v in row])
+        w.writerow([escape_spreadsheet_cell(v) for v in row])
     return buf.getvalue().encode("utf-8")
 
 
@@ -951,8 +1002,10 @@ def _explain_db_err(exc):
 def _row_to_item(r):
     comps = normalize_components(r[20])
     status = r[9] or ""
-    validated = bool(r[13]) and bool(status)
+    validated = r[13] == 1 and bool(status)
     val_state = "Unpopulated" if not status else ("Validated" if validated else "Needs validation")
+    if r[13] == NEEDS_REVALIDATION:
+        val_state = "Needs re-validation"
     return {
         "id": int(r[0]),
         "code": r[1] or ("ZT-%03d" % int(r[0])),
@@ -1005,6 +1058,10 @@ def _item_export_row(it):
     ]
 
 
+def owner_label(owner, org):
+    return owner + (" · " + org if org else "")
+
+
 def filter_items(items, filters):
     """Apply the same filter semantics server-side (for filtered export) as client-side."""
     pillar = (filters.get("pillar") or "").strip()
@@ -1012,7 +1069,7 @@ def filter_items(items, filters):
     level = (filters.get("level") or "").strip()
     validation = (filters.get("validation") or "").strip().lower()
     tech = (filters.get("tech") or "").strip().casefold()
-    owner = (filters.get("owner") or "").strip().casefold()
+    owner = (filters.get("owner") or "").lower()
     component = (filters.get("component") or "").strip().casefold()
     q = (filters.get("q") or "").strip().casefold()
 
@@ -1043,8 +1100,8 @@ def filter_items(items, filters):
             if tech not in tools and tech not in it["technology"].casefold():
                 continue
         if owner:
-            own_full = (it["service_owner"] + " " + it["service_org"]).casefold()
-            if owner != it["service_owner"].casefold() and owner != it["service_org"].casefold() and owner not in own_full:
+            own_full = owner_label(it["service_owner"], it["service_org"]).lower()
+            if owner != it["service_owner"].lower() and owner != it["service_org"].lower() and owner not in own_full:
                 continue
         if component:
             comps = [c.casefold() for c in (it.get("components") or [])]
@@ -1148,9 +1205,14 @@ class ZtaStore(object):
         return conn, is_sqlite, mark
 
     @staticmethod
-    def _close(conn, is_sqlite):
+    def _close(conn, is_sqlite, rollback=False):
         if conn is None:
             return
+        if rollback:
+            try:
+                conn.rollback()
+            except Exception:  # pylint: disable=broad-except
+                pass
         # Persistent in-memory SQLite connections in tests have close() as a no-op; calling close() is always safe.
         try:
             conn.close()
@@ -1207,21 +1269,27 @@ class ZtaStore(object):
             mark,
         )
 
-    def _fetch_all_items_unlocked(self, cur, mark):
-        self._exec(cur, "SELECT " + _ITEM_SELECT_COLS + " FROM zta_items ORDER BY id ASC", (), mark)
-        return [_row_to_item(r) for r in cur.fetchall()]
+    def _fetch_item_rows(self, cur, mark, row_lock=""):
+        self._exec(cur, "SELECT " + _ITEM_SELECT_COLS + " FROM zta_items ORDER BY id ASC" + row_lock, (), mark)
+        return cur.fetchall()
 
-    def _fetch_all_tech_unlocked(self, cur, mark):
+    def _fetch_all_items_unlocked(self, cur, mark):
+        return [_row_to_item(row) for row in self._fetch_item_rows(cur, mark)]
+
+    def _fetch_tech_rows(self, cur, mark, row_lock=""):
         self._exec(
             cur,
             "SELECT id, technology, service_owner, org, pillars_to_validate, transition_note, updated_at "
-            "FROM zta_technology_owners ORDER BY technology ASC",
+            "FROM zta_technology_owners ORDER BY technology ASC" + row_lock,
             (),
             mark,
         )
-        out = []
-        for r in cur.fetchall():
-            out.append({
+        return cur.fetchall()
+
+    @staticmethod
+    def _tech_rows_to_dicts(rows):
+        return [
+            {
                 "id": int(r[0]),
                 "technology": r[1] or "",
                 "service_owner": r[2] or "",
@@ -1229,8 +1297,12 @@ class ZtaStore(object):
                 "pillars_to_validate": normalize_pillar_list(r[4]),
                 "transition_note": r[5] or "",
                 "updated_at": r[6] or "",
-            })
-        return out
+            }
+            for r in rows
+        ]
+
+    def _fetch_all_tech_unlocked(self, cur, mark):
+        return self._tech_rows_to_dicts(self._fetch_tech_rows(cur, mark))
 
     def _enrich_tech(self, tech_rows, items):
         by_tool = {}
@@ -1264,7 +1336,7 @@ class ZtaStore(object):
         return out
 
     def snapshot(self, user_cn="", can_edit=False, can_validate=False):
-        """Full payload for the Zero Trust SPA (items, dashboard KPIs, tech owners, recent audit, facets)."""
+        """Full payload for the Zero Trust SPA (items, dashboard KPIs, tech owners, audit count, facets)."""
         with self._lock:
             self._ready()
             conn, is_sqlite, mark = self._open()
@@ -1273,28 +1345,10 @@ class ZtaStore(object):
                 items = self._fetch_all_items_unlocked(cur, mark)
                 tech_raw = self._fetch_all_tech_unlocked(cur, mark)
                 tech = self._enrich_tech(tech_raw, items)
-                self._exec(
-                    cur,
-                    "SELECT id, created_at, user_cn, item_id, item_code, pillar, field_name, old_value, new_value, action "
-                    "FROM zta_audit_log ORDER BY id DESC LIMIT 500",
-                    (),
-                    mark,
-                )
-                audit = [
-                    {
-                        "id": int(r[0]),
-                        "created_at": r[1] or "",
-                        "user_cn": r[2] or "",
-                        "item_id": int(r[3]) if r[3] is not None else None,
-                        "item_code": r[4] or "",
-                        "pillar": r[5] or "",
-                        "field_name": r[6] or "",
-                        "old_value": r[7] or "",
-                        "new_value": r[8] or "",
-                        "action": r[9] or "",
-                    }
-                    for r in cur.fetchall()
-                ]
+                self._exec(cur, "SELECT COUNT(*) FROM zta_audit_log", (), mark)
+                audit_count = cur.fetchone()[0]
+                self._exec(cur, "SELECT DISTINCT user_cn FROM zta_audit_log WHERE user_cn != '' ORDER BY user_cn", (), mark)
+                audit_users = [row[0] for row in cur.fetchall()]
                 self._exec(cur, "SELECT item_id, COUNT(*) FROM zta_item_notes GROUP BY item_id", (), mark)
                 note_counts = {int(r[0]): int(r[1]) for r in cur.fetchall()}
                 for it in items:
@@ -1303,14 +1357,13 @@ class ZtaStore(object):
                 self._close(conn, is_sqlite)
 
         owners = sorted({
-            (it["service_owner"] + (" · " + it["service_org"] if it["service_org"] else "")).strip()
+            owner_label(it["service_owner"], it["service_org"])
             for it in items if it["service_owner"]
         })
         orgs = sorted({it["service_org"] for it in items if it["service_org"]} | {t["org"] for t in tech if t["org"]})
         tool_names = sorted({t["technology"] for t in tech if t["technology"]} | {
             tok for it in items for tok in split_tools(it["technology"])
         })
-        audit_users = sorted({a["user_cn"] for a in audit if a["user_cn"]})
 
         return {
             "version": VERSION,
@@ -1326,7 +1379,7 @@ class ZtaStore(object):
             "dashboard": compute_dashboard(items, tech),
             "items": items,
             "technologies": tech,
-            "audit": audit,
+            "audit_count": audit_count,
             "facets": {
                 "owners": owners,
                 "orgs": orgs,
@@ -1383,123 +1436,95 @@ class ZtaStore(object):
             finally:
                 self._close(conn, is_sqlite)
 
+    @staticmethod
+    def _begin_write(cur, is_sqlite, range_lock=False):
+        if is_sqlite:
+            cur.execute("BEGIN IMMEDIATE")
+            return ""
+        if range_lock:
+            cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        cur.execute("START TRANSACTION")
+        return " FOR UPDATE"
+
+    def _update_fields(self, cur, mark, table, row_id, fields, **metadata):
+        values = {**fields, **metadata}
+        assignments = ", ".join(field + "=%s" for field in values)
+        args = [json.dumps(v) if isinstance(v, list) else v for v in values.values()]
+        self._exec(cur, "UPDATE " + table + " SET " + assignments + " WHERE id=%s", (*args, row_id), mark)
+
     def update_item(self, item_id, patch, user_cn):
         if not isinstance(patch, dict):
             return 400, {"error": "Expected a JSON object."}
+        changes = patch.get("changes")
+        original = patch.get("original")
+        if (patch.keys() != {"changes", "original"} or not isinstance(changes, dict) or not isinstance(original, dict)
+                or changes.keys() != original.keys() or not changes.keys() <= set(EDITABLE_ITEM_FIELDS)):
+            return 400, {"error": "Provide changed editable fields and their original values."}
+
+        item_id = int(item_id)
         with self._lock:
             self._ready()
             conn, is_sqlite, mark = self._open()
             try:
                 cur = conn.cursor()
-                self._exec(cur, "SELECT " + _ITEM_SELECT_COLS + " FROM zta_items WHERE id = %s", (int(item_id),), mark)
+                row_lock = self._begin_write(cur, is_sqlite)
+                cols = ("code", "pillar", "updated_by", "updated_at") + EDITABLE_ITEM_FIELDS
+                self._exec(cur, "SELECT " + ", ".join(cols) + " FROM zta_items WHERE id=%s" + row_lock, (item_id,), mark)
                 row = cur.fetchone()
                 if not row:
                     return 404, {"error": "Outcome not found."}
-                cur_item = _row_to_item(row)
-                updated = dict(cur_item)
+                item = dict(zip(cols, row))
+                item["components"] = normalize_components(item["components"])
 
-                if "pillar" in patch:
-                    p = normalize_pillar(patch["pillar"])
-                    if not p:
-                        return 400, {"error": "Invalid pillar '%s'." % clean_str(patch["pillar"], 80)}
-                    updated["pillar"] = p
-                if "status" in patch or "target_date" in patch:
-                    raw_st = patch["status"] if "status" in patch else cur_item["status"]
-                    raw_td = patch["target_date"] if "target_date" in patch else cur_item["target_date"]
-                    st, td, err = normalize_status(raw_st, raw_td)
-                    if err:
-                        return 400, {"error": err}
-                    updated["status"] = st
-                    updated["target_date"] = td
-                if "target_level" in patch:
-                    lv, err = normalize_target_level(patch["target_level"])
-                    if err:
-                        return 400, {"error": err}
-                    updated["target_level"] = lv
-                if "components" in patch:
-                    updated["components"] = normalize_components(patch["components"])
-                for f in ("capability", "operational_activity", "expected_outcome", "technology",
-                          "documentation", "supporting_evidence", "service_owner", "service_org", "owner_comment"):
-                    if f in patch:
-                        updated[f] = clean_str(patch[f], MAX_FIELD_LEN)
-                if not updated["operational_activity"] or not updated["expected_outcome"]:
-                    return 400, {"error": "Operational activity and expected outcome are required."}
-
-                new_mk = match_key_for(updated["operational_activity"], updated["expected_outcome"])
-                if new_mk != cur_item["match_key"]:
-                    self._exec(cur, "SELECT id FROM zta_items WHERE match_key = %s AND id != %s", (new_mk, int(item_id)), mark)
-                    if cur.fetchone() is not None:
-                        return 409, {"error": "Another outcome already has this operational activity and expected outcome."}
-                    updated["match_key"] = new_mk
-
-                changes = []
-                for f in MUTABLE_ITEM_FIELDS:
-                    old_v = cur_item[f]
-                    new_v = updated[f]
-                    if f == "components":
-                        old_s = ", ".join(old_v)
-                        new_s = ", ".join(new_v)
+                updates = {}
+                for field, value in changes.items():
+                    if original[field] != item[field]:
+                        self._exec(cur, "SELECT user_cn, created_at FROM zta_audit_log "
+                                   "WHERE item_id=%s AND field_name=%s ORDER BY id DESC LIMIT 1", (item_id, field), mark)
+                        who, when = cur.fetchone() or (item["updated_by"], item["updated_at"])
+                        return 409, {"error": "%s changed by %s at %s - reload" % (field, who, when)}
+                    if field == "status":
+                        value, _parsed_date, err = normalize_status(value)
+                        if err:
+                            return 400, {"error": err}
+                    elif field == "target_level":
+                        value, err = normalize_target_level(value)
+                        if err:
+                            return 400, {"error": err}
+                    elif field == "components":
+                        value = normalize_components(value)
                     else:
-                        old_s = str(old_v or "")
-                        new_s = str(new_v or "")
-                    if old_s != new_s:
-                        changes.append((f, old_s, new_s))
+                        limit = {"target_date": 64, "service_owner": 255, "service_org": 128}.get(field, MAX_FIELD_LEN)
+                        value = clean_str(value, limit)
+                    if value != item[field]:
+                        updates[field] = value
 
-                if not changes:
-                    return 200, {"item": cur_item, "changed": 0}
-
+                if not updates:
+                    return 200, {"changed": 0}
                 now = utc_now()
-                # If status cleared to blank, validation is also revoked cleanly? Keep validation fields untouched unless cleared?
-                # Note: validated_pct requires populated AND validated; if status becomes blank while validated, revoke validation with audit row.
-                revoked_due_to_blank = False
-                new_validated = 1 if cur_item["validated"] else 0
-                new_val_by = cur_item["validated_by"]
-                new_val_at = cur_item["validated_at"]
-                new_val_note = cur_item["validation_note"]
-                if not updated["status"] and cur_item["validated"]:
-                    revoked_due_to_blank = True
-                    new_validated = 0
-                    new_val_by = ""
-                    new_val_at = ""
-                    new_val_note = ""
-
-                self._exec(
-                    cur,
-                    "UPDATE zta_items SET match_key=%s, pillar=%s, capability=%s, operational_activity=%s, "
-                    "expected_outcome=%s, technology=%s, documentation=%s, status=%s, target_date=%s, "
-                    "supporting_evidence=%s, target_level=%s, validated=%s, validated_by=%s, validated_at=%s, "
-                    "validation_note=%s, service_owner=%s, service_org=%s, owner_comment=%s, components=%s, "
-                    "updated_at=%s, updated_by=%s WHERE id=%s",
-                    (
-                        updated["match_key"], updated["pillar"], updated["capability"],
-                        updated["operational_activity"], updated["expected_outcome"], updated["technology"],
-                        updated["documentation"], updated["status"], updated["target_date"],
-                        updated["supporting_evidence"], updated["target_level"],
-                        new_validated, new_val_by, new_val_at, new_val_note,
-                        updated["service_owner"], updated["service_org"], updated["owner_comment"],
-                        json.dumps(updated["components"]), now, clean_str(user_cn, 255), int(item_id),
-                    ),
-                    mark,
-                )
-                for field_name, old_s, new_s in changes:
-                    self._insert_audit(cur, mark, user_cn, int(item_id), cur_item["code"], updated["pillar"],
-                                       field_name, old_s, new_s, "Edit", when=now)
-                if revoked_due_to_blank:
-                    self._insert_audit(cur, mark, user_cn, int(item_id), cur_item["code"], updated["pillar"],
-                                       "validation", "Validated by %s" % cur_item["validated_by"],
-                                       "Unpopulated (status cleared)", "Validation revoked", when=now)
+                actor = clean_str(user_cn, 255)
+                self._update_fields(cur, mark, "zta_items", item_id, updates, updated_at=now, updated_by=actor)
+                for field, value in updates.items():
+                    old_value = item[field]
+                    if field == "components":
+                        old_value, value = ", ".join(old_value), ", ".join(value)
+                    self._insert_audit(cur, mark, actor, item_id, item["code"], item["pillar"],
+                                       field, old_value, value, "Edit", when=now)
+                if VALIDATION_SENSITIVE_FIELDS.intersection(updates):
+                    # Copy the original validator directly into the audit log under the item lock.
+                    self._exec(cur, "INSERT INTO zta_audit_log "
+                               "(created_at, user_cn, item_id, item_code, pillar, field_name, old_value, new_value, action) "
+                               "SELECT %s, %s, id, code, pillar, 'validation', validated_by, "
+                               "'Needs re-validation', 'Validation reset by edit' FROM zta_items WHERE id=%s AND validated=1",
+                               (now, actor, item_id), mark)
+                    self._exec(cur, "UPDATE zta_items SET validated=%s WHERE id=%s AND validated=1",
+                               (NEEDS_REVALIDATION, item_id), mark)
                 conn.commit()
-                self._exec(cur, "SELECT " + _ITEM_SELECT_COLS + " FROM zta_items WHERE id = %s", (int(item_id),), mark)
-                saved = _row_to_item(cur.fetchone())
-                return 200, {"item": saved, "changed": len(changes)}
+                return 200, {"changed": len(updates)}
             except Exception as exc:  # pylint: disable=broad-except
-                try:
-                    conn.rollback()
-                except Exception:  # pylint: disable=broad-except
-                    pass
                 return 500, {"error": _explain_db_err(exc)}
             finally:
-                self._close(conn, is_sqlite)
+                self._close(conn, is_sqlite, rollback=True)
 
     def add_note(self, item_id, text, user_cn):
         note_text = clean_str(text, MAX_NOTE_LEN)
@@ -1524,7 +1549,7 @@ class ZtaStore(object):
                 )
                 note_id = int(cur.lastrowid or 0)
                 self._insert_audit(cur, mark, user_cn, int(item_id), item["code"], item["pillar"],
-                                   "note", "", note_text[:500], "Note", when=now)
+                                   "note", "", note_text, "Note", when=now)
                 conn.commit()
                 return 201, {
                     "note": {"id": note_id, "item_id": int(item_id), "created_at": now, "user_cn": user_cn, "note_text": note_text}
@@ -1545,7 +1570,8 @@ class ZtaStore(object):
             conn, is_sqlite, mark = self._open()
             try:
                 cur = conn.cursor()
-                self._exec(cur, "SELECT " + _ITEM_SELECT_COLS + " FROM zta_items WHERE id = %s", (int(item_id),), mark)
+                row_lock = self._begin_write(cur, is_sqlite)
+                self._exec(cur, "SELECT " + _ITEM_SELECT_COLS + " FROM zta_items WHERE id = %s" + row_lock, (int(item_id),), mark)
                 row = cur.fetchone()
                 if not row:
                     return 404, {"error": "Outcome not found."}
@@ -1553,7 +1579,7 @@ class ZtaStore(object):
                 if not item["status"]:
                     return 400, {"error": "Set an implementation status before marking this outcome as validated."}
                 now = utc_now()
-                old_desc = ("Validated by %s" % item["validated_by"]) if item["validated"] else "Needs validation"
+                old_desc = "Validated by %s" % item["validated_by"] if item["validated"] else item["validation_state"]
                 new_desc = "Validated" + ((" — " + val_note) if val_note else "")
                 self._exec(
                     cur,
@@ -1563,17 +1589,14 @@ class ZtaStore(object):
                 )
                 self._insert_audit(cur, mark, user_cn, int(item_id), item["code"], item["pillar"],
                                    "validation", old_desc, new_desc, "Validated", when=now)
-                conn.commit()
                 self._exec(cur, "SELECT " + _ITEM_SELECT_COLS + " FROM zta_items WHERE id = %s", (int(item_id),), mark)
-                return 200, {"item": _row_to_item(cur.fetchone())}
+                saved = _row_to_item(cur.fetchone())
+                conn.commit()
+                return 200, {"item": saved}
             except Exception as exc:  # pylint: disable=broad-except
-                try:
-                    conn.rollback()
-                except Exception:  # pylint: disable=broad-except
-                    pass
                 return 500, {"error": _explain_db_err(exc)}
             finally:
-                self._close(conn, is_sqlite)
+                self._close(conn, is_sqlite, rollback=True)
 
     def revoke_validation(self, item_id, reason, user_cn):
         why = clean_str(reason, 1000)
@@ -1582,12 +1605,13 @@ class ZtaStore(object):
             conn, is_sqlite, mark = self._open()
             try:
                 cur = conn.cursor()
-                self._exec(cur, "SELECT " + _ITEM_SELECT_COLS + " FROM zta_items WHERE id = %s", (int(item_id),), mark)
+                row_lock = self._begin_write(cur, is_sqlite)
+                self._exec(cur, "SELECT " + _ITEM_SELECT_COLS + " FROM zta_items WHERE id = %s" + row_lock, (int(item_id),), mark)
                 row = cur.fetchone()
                 if not row:
                     return 404, {"error": "Outcome not found."}
                 item = _row_to_item(row)
-                if not item["validated"]:
+                if row[13] != 1:
                     return 400, {"error": "This outcome is not currently validated."}
                 now = utc_now()
                 old_desc = "Validated by %s" % (item["validated_by"] or "unknown")
@@ -1600,17 +1624,14 @@ class ZtaStore(object):
                 )
                 self._insert_audit(cur, mark, user_cn, int(item_id), item["code"], item["pillar"],
                                    "validation", old_desc, new_desc, "Validation revoked", when=now)
-                conn.commit()
                 self._exec(cur, "SELECT " + _ITEM_SELECT_COLS + " FROM zta_items WHERE id = %s", (int(item_id),), mark)
-                return 200, {"item": _row_to_item(cur.fetchone())}
+                saved = _row_to_item(cur.fetchone())
+                conn.commit()
+                return 200, {"item": saved}
             except Exception as exc:  # pylint: disable=broad-except
-                try:
-                    conn.rollback()
-                except Exception:  # pylint: disable=broad-except
-                    pass
                 return 500, {"error": _explain_db_err(exc)}
             finally:
-                self._close(conn, is_sqlite)
+                self._close(conn, is_sqlite, rollback=True)
 
     def list_audit(self, filters=None):
         f = filters or {}
@@ -1624,6 +1645,11 @@ class ZtaStore(object):
             limit = max(1, min(1000, int(f.get("limit") or 500)))
         except (TypeError, ValueError):
             limit = 500
+
+        try:
+            page = max(1, int(f.get("page") or 1))
+        except (TypeError, ValueError):
+            page = 1
 
         with self._lock:
             self._ready()
@@ -1653,11 +1679,13 @@ class ZtaStore(object):
                     "SELECT id, created_at, user_cn, item_id, item_code, pillar, field_name, old_value, new_value, action "
                     "FROM zta_audit_log"
                 )
-                if where:
-                    sql += " WHERE " + " AND ".join(where)
-                sql += " ORDER BY id DESC LIMIT %d" % limit
-                self._exec(cur, sql, args, mark)
-                return [
+                predicate = " WHERE " + " AND ".join(where) if where else ""
+                self._exec(cur, "SELECT COUNT(*) FROM zta_audit_log" + predicate, args, mark)
+                total = cur.fetchone()[0]
+                page = min(page, max(1, (total + limit - 1) // limit))
+                sql += predicate + " ORDER BY id DESC LIMIT %s OFFSET %s"
+                self._exec(cur, sql, [*args, limit, (page - 1) * limit], mark)
+                rows = [
                     {
                         "id": int(r[0]),
                         "created_at": r[1] or "",
@@ -1672,6 +1700,7 @@ class ZtaStore(object):
                     }
                     for r in cur.fetchall()
                 ]
+                return {"audit": rows, "total": total, "page": page}
             finally:
                 self._close(conn, is_sqlite)
 
@@ -1682,13 +1711,11 @@ class ZtaStore(object):
     def _parse_upload(self, raw_bytes, filename):
         fname = clean_str(filename, 200)
         low = fname.lower()
-        if low.endswith(".xlsx"):
-            return "xlsx", read_xlsx(raw_bytes)
-        if low.endswith(".csv"):
-            return "csv", read_csv_bytes(raw_bytes)
-        # Fallback sniff by magic bytes
-        if raw_bytes[:2] == b"PK":
-            return "xlsx", read_xlsx(raw_bytes)
+        if low.endswith(".xlsx") or (not low.endswith(".csv") and raw_bytes[:2] == b"PK"):
+            try:
+                return "xlsx", read_xlsx(raw_bytes)
+            except (ET.ParseError, zipfile.BadZipFile, RuntimeError, NotImplementedError) as exc:
+                raise ValueError("Invalid .xlsx workbook.") from exc
         return "csv", read_csv_bytes(raw_bytes)
 
     def _analyze_import(self, raw_bytes, filename, existing_items, existing_tech):
@@ -1730,15 +1757,20 @@ class ZtaStore(object):
                 new_c = chg_c = unc_c = err_c = 0
                 errs = []
                 for r_no, r in enumerate(rows[1:], start=2):
-                    rec = {"technology": "", "service_owner": "", "org": "", "pillars_to_validate": [], "transition_note": ""}
+                    rec = {}
                     for idx, field in col_map.items():
                         val = r[idx] if idx < len(r) else ""
                         if field == "pillars_to_validate":
                             rec[field] = normalize_pillar_list(val)
                         else:
-                            rec[field] = clean_str(val, MAX_FIELD_LEN)
-                    rec["service_owner"], rec["org"] = split_owner_org(rec["service_owner"], rec["org"])
-                    if not rec["technology"]:
+                            limit = {"technology": 255, "service_owner": 255, "org": 128}.get(field, MAX_FIELD_LEN)
+                            rec[field] = clean_str(val, limit)
+                    if "service_owner" in rec:
+                        owner, org = split_owner_org(rec["service_owner"], rec.get("org", ""))
+                        rec["service_owner"] = owner
+                        if "org" in rec:
+                            rec["org"] = org
+                    if not rec.get("technology"):
                         err_c += 1
                         errs.append({"row": r_no, "error": "Missing technology name"})
                         continue
@@ -1747,19 +1779,14 @@ class ZtaStore(object):
                     if prev is None:
                         if tk not in parsed_tech:
                             new_c += 1
-                        parsed_tech[tk] = rec
+                        parsed_tech.setdefault(tk, {}).update(rec)
                     else:
-                        same = (
-                            prev["service_owner"] == rec["service_owner"]
-                            and prev["org"] == rec["org"]
-                            and prev["pillars_to_validate"] == rec["pillars_to_validate"]
-                            and prev["transition_note"] == rec["transition_note"]
-                        )
-                        if same:
-                            unc_c += 1
-                        else:
+                        changes = {f: value for f, value in rec.items() if f != "technology" and value != prev[f]}
+                        if changes:
                             chg_c += 1
-                            parsed_tech[tk] = rec
+                            parsed_tech.setdefault(tk, {}).update(changes)
+                        else:
+                            unc_c += 1
                 total_errors += err_c
                 sheet_reports.append({
                     "name": sname, "kind": "technology_owners", "total_rows": max(0, len(rows) - 1),
@@ -1817,7 +1844,11 @@ class ZtaStore(object):
                     errs.append({"row": r_no, "error": "Both Operational Activity and Expected Outcome are required"})
                     continue
 
+                mk = match_key_for(op_act, exp_out)
+                prev = existing_by_key.get(mk)
                 pillar = normalize_pillar(raw.get("pillar", "")) or sheet_pillar
+                if prev is not None and "pillar" not in raw:
+                    pillar = prev["pillar"]
                 if not pillar:
                     err_c += 1
                     errs.append({"row": r_no, "error": "Unknown or missing pillar '%s'" % clean_str(raw.get("pillar", ""), 64)})
@@ -1838,13 +1869,13 @@ class ZtaStore(object):
                     continue
 
                 comps = normalize_components(raw.get("components", ""))
+                checked = {}
                 for c_idx, cname in comp_cols.items():
                     cell_v = clean_str(r[c_idx] if c_idx < len(r) else "", 16).lower()
-                    if cell_v in ("x", "1", "yes", "true", "y", "✓") and cname not in comps:
-                        comps.append(cname)
+                    checked[cname] = cell_v in ("x", "1", "yes", "true", "y", "✓")
+                comps.extend(c for c, selected in checked.items() if selected and c not in comps)
 
                 owner, org = split_owner_org(raw.get("service_owner", ""), raw.get("service_org", ""))
-                mk = match_key_for(op_act, exp_out)
                 if mk in seen_in_sheet:
                     continue
                 seen_in_sheet.add(mk)
@@ -1868,28 +1899,41 @@ class ZtaStore(object):
                     "components": comps,
                 }
 
-                prev = existing_by_key.get(mk)
+                present = set(raw)
+                earlier = parsed_items[mk][1] if mk in parsed_items else prev
+                if checked and "components" not in raw:
+                    # Each checkbox column controls its own tag, including across partial sheets.
+                    original = prev["components"] if prev is not None else []
+                    flags = {c: selected for c, selected in checked.items() if prev is None or selected != (c in original)}
+                    base = earlier["components"] if earlier is not None else []
+                    rec["components"] = [c for c in base if flags.get(c, True)]
+                    rec["components"].extend(c for c, selected in flags.items() if selected and c not in base)
+                    if flags:
+                        present.add("components")
                 if prev is None:
                     new_c += 1
+                    if earlier is not None:
+                        rec = {**earlier, **{f: rec[f] for f in present}}
                     parsed_items[mk] = ("new", rec, [])
                 else:
-                    diffs = []
-                    for f in MUTABLE_ITEM_FIELDS:
-                        if f == "components":
-                            ov = ", ".join(prev["components"])
-                            nv = ", ".join(rec["components"])
-                        else:
-                            ov = str(prev[f] or "")
-                            nv = str(rec[f] or "")
-                        if ov != nv:
-                            diffs.append((f, ov, nv))
-                    if diffs:
+                    changed_fields = {
+                        f: rec[f] for f in IMPORT_ITEM_FIELDS if f in present and prev[f] != rec[f]
+                    }
+                    if changed_fields:
                         chg_c += 1
-                        parsed_items[mk] = ("changed", rec, diffs)
+                        merged = {**earlier, **changed_fields}
+                        diffs = []
+                        for f in IMPORT_ITEM_FIELDS:
+                            if prev[f] == merged[f]:
+                                continue
+                            old, new = prev[f], merged[f]
+                            if f == "components":
+                                old, new = ", ".join(old), ", ".join(new)
+                            diffs.append((f, old, new))
+                        parsed_items[mk] = ("changed", merged, diffs)
                     else:
                         unc_c += 1
-                        if mk not in parsed_items:
-                            parsed_items[mk] = ("unchanged", rec, [])
+                        parsed_items.setdefault(mk, ("unchanged", prev, []))
 
             total_errors += err_c
             sheet_reports.append({
@@ -1939,32 +1983,58 @@ class ZtaStore(object):
             "_parsed_tech": parsed_tech,
         }
 
+    def _import_state(self, cur, mark, raw_bytes, filename, row_lock=""):
+        item_rows = self._fetch_item_rows(cur, mark, row_lock)
+        tech_rows = self._fetch_tech_rows(cur, mark, row_lock)
+        file_hash = hashlib.sha256(raw_bytes).hexdigest()
+        digest = hashlib.sha256()
+        for value in (file_hash, clean_str(filename, 200), *item_rows, *tech_rows):
+            digest.update(json.dumps(value, separators=(",", ":")).encode("utf-8") + b"\n")
+        return [_row_to_item(row) for row in item_rows], self._tech_rows_to_dicts(tech_rows), digest.hexdigest()
+
     def preview_import(self, raw_bytes, filename):
         with self._lock:
             self._ready()
             conn, is_sqlite, mark = self._open()
             try:
                 cur = conn.cursor()
-                items = self._fetch_all_items_unlocked(cur, mark)
-                tech = self._fetch_all_tech_unlocked(cur, mark)
+                if is_sqlite:
+                    cur.execute("BEGIN")
+                else:
+                    cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+                    cur.execute("START TRANSACTION READ ONLY")
+                items, tech, revision = self._import_state(cur, mark, raw_bytes, filename)
             finally:
-                self._close(conn, is_sqlite)
+                self._close(conn, is_sqlite, rollback=True)
         try:
             res = self._analyze_import(raw_bytes, filename, items, tech)
         except ValueError as exc:
             return 400, {"error": str(exc)}
         res.pop("_parsed_items", None)
         res.pop("_parsed_tech", None)
+        res["revision"] = revision
         return 200, res
 
-    def apply_import(self, raw_bytes, filename, user_cn, skip_invalid=False):
+    def apply_import(self, raw_bytes, filename, user_cn, revision=None, skip_invalid=False):
+        # Concurrent inserts can deadlock on an empty InnoDB range. Retry the revision check
+        # under fresh locks so the losing importer sees the winning transaction's changes.
+        for attempt in range(3):
+            try:
+                return self._apply_import(raw_bytes, filename, user_cn, revision, skip_invalid)
+            except Exception as exc:  # pylint: disable=broad-except
+                if not exc.args or exc.args[0] != 1213 or attempt == 2:
+                    return 500, {"error": _explain_db_err(exc)}
+
+    def _apply_import(self, raw_bytes, filename, user_cn, revision, skip_invalid):
         with self._lock:
             self._ready()
             conn, is_sqlite, mark = self._open()
             try:
                 cur = conn.cursor()
-                items = self._fetch_all_items_unlocked(cur, mark)
-                tech = self._fetch_all_tech_unlocked(cur, mark)
+                row_lock = self._begin_write(cur, is_sqlite, range_lock=True)
+                items, tech, current_revision = self._import_state(cur, mark, raw_bytes, filename, row_lock)
+                if revision != current_revision:
+                    return 409, {"error": "data changed since preview - preview again"}
                 try:
                     plan = self._analyze_import(raw_bytes, filename, items, tech)
                 except ValueError as exc:
@@ -2022,21 +2092,9 @@ class ZtaStore(object):
                         inserted += 1
                     elif kind == "changed":
                         prev = existing_by_key[mk]
-                        # NEVER alter validation fields (validated, validated_by, validated_at, validation_note) or notes!
-                        self._exec(
-                            cur,
-                            "UPDATE zta_items SET pillar=%s, capability=%s, operational_activity=%s, expected_outcome=%s, "
-                            "technology=%s, documentation=%s, status=%s, target_date=%s, supporting_evidence=%s, "
-                            "target_level=%s, service_owner=%s, service_org=%s, owner_comment=%s, components=%s, "
-                            "updated_at=%s, updated_by=%s WHERE id=%s",
-                            (
-                                rec["pillar"], rec["capability"], rec["operational_activity"], rec["expected_outcome"],
-                                rec["technology"], rec["documentation"], rec["status"], rec["target_date"],
-                                rec["supporting_evidence"], rec["target_level"], rec["service_owner"], rec["service_org"],
-                                rec["owner_comment"], json.dumps(rec["components"]), now, clean_str(user_cn, 255), prev["id"],
-                            ),
-                            mark,
-                        )
+                        changes = {field: rec[field] for field, _, _ in diffs}
+                        self._update_fields(cur, mark, "zta_items", prev["id"], changes,
+                                            updated_at=now, updated_by=clean_str(user_cn, 255))
                         for f, ov, nv in diffs:
                             self._insert_audit(
                                 cur, mark, user_cn, prev["id"], prev["code"], rec["pillar"],
@@ -2054,24 +2112,26 @@ class ZtaStore(object):
                             "INSERT INTO zta_technology_owners (technology, service_owner, org, pillars_to_validate, transition_note, updated_at) "
                             "VALUES (%s, %s, %s, %s, %s, %s)",
                             (
-                                rec["technology"], rec["service_owner"], rec["org"],
-                                json.dumps(rec["pillars_to_validate"]), rec["transition_note"], now,
+                                rec["technology"], rec.get("service_owner", ""), rec.get("org", ""),
+                                json.dumps(rec.get("pillars_to_validate", [])), rec.get("transition_note", ""), now,
                             ),
                             mark,
                         )
                         tech_ins += 1
                     else:
-                        self._exec(
-                            cur,
-                            "UPDATE zta_technology_owners SET service_owner=%s, org=%s, pillars_to_validate=%s, "
-                            "transition_note=%s, updated_at=%s WHERE id=%s",
-                            (
-                                rec["service_owner"], rec["org"], json.dumps(rec["pillars_to_validate"]),
-                                rec["transition_note"], now, prev_t["id"],
-                            ),
-                            mark,
-                        )
+                        self._update_fields(cur, mark, "zta_technology_owners", prev_t["id"], rec, updated_at=now)
                         tech_upd += 1
+                    old = prev_t or {}
+                    tool = old.get("technology") or rec["technology"]
+                    old_owner = owner_label(old.get("service_owner", ""), old.get("org", ""))
+                    new_owner = owner_label(rec.get("service_owner", old.get("service_owner", "")),
+                                            rec.get("org", old.get("org", "")))
+                    if new_owner != old_owner:
+                        # Both sides retain the full tool identity when the audit's short code would truncate it.
+                        if len(tool) > 32:
+                            old_owner, new_owner = (tool + ": " + (owner or "—") for owner in (old_owner, new_owner))
+                        self._insert_audit(cur, mark, user_cn, None, tool, "", "technology_owner",
+                                           old_owner, new_owner, "Import", when=now)
 
                 summary_txt = "%s: +%d new, ~%d changed, %d unchanged, %d tech" % (
                     plan["filename"], inserted, updated, unchanged, tech_ins + tech_upd,
@@ -2088,14 +2148,8 @@ class ZtaStore(object):
                     "tech_changed": tech_upd,
                     "errors": plan["summary"]["errors"],
                 }
-            except Exception as exc:  # pylint: disable=broad-except
-                try:
-                    conn.rollback()
-                except Exception:  # pylint: disable=broad-except
-                    pass
-                return 500, {"error": _explain_db_err(exc)}
             finally:
-                self._close(conn, is_sqlite)
+                self._close(conn, is_sqlite, rollback=True)
 
     # -----------------------------------------------------------------------
     # Export (.xlsx full workbook or filtered .xlsx / .csv)

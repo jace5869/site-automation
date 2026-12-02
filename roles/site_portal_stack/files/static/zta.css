@@ -1132,6 +1132,7 @@ button.zta-kpi:hover {
   background: var(--card-strong);
   border-color: var(--edge);
   font-size: 11.5px;
+  white-space: normal;
 }
 
 .zta-val-plain {

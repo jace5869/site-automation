@@ -9120,10 +9120,9 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None):
                     return self._send(200, detail, "application/json", cache="no-store")
                 if path == "/api/zta/audit":
                     q = urllib.parse.parse_qs(u.query)
-                    f = {k: (q.get(k) or [""])[-1] for k in ("user", "pillar", "action", "from", "to", "item_id", "limit")}
+                    f = {k: (q.get(k) or [""])[-1] for k in ("user", "pillar", "action", "from", "to", "item_id", "limit", "page")}
                     try:
-                        rows = zta.list_audit(f)
-                        return self._send(200, {"audit": rows}, "application/json", cache="no-store")
+                        return self._send(200, zta.list_audit(f), "application/json", cache="no-store")
                     except Exception as exc:  # pylint: disable=broad-except
                         return self._send(503, {"error": str(exc)[:300]})
                 if path == "/api/zta/export":
@@ -9674,7 +9673,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None):
                 if m_zta_imp.group(1) == "preview":
                     code, out = zta.preview_import(raw_file, fname)
                     return self._send(code, out)
-                code, out = zta.apply_import(raw_file, fname, cn, skip_invalid=bool(body.get("skip_invalid")))
+                code, out = zta.apply_import(raw_file, fname, cn, revision=body.get("revision"),
+                                             skip_invalid=bool(body.get("skip_invalid")))
                 if code == 200:
                     portal.log.add({"event": "zta_import", "user": cn, "file": fname[:80], "new": out.get("new", 0), "changed": out.get("changed", 0)})
                 return self._send(code, out)

@@ -41,7 +41,7 @@
     audit: { user: "", pillar: "", action: "", from: "", to: "", page: 1, pageSize: 25 },
     tech: { q: "", owner: "", pillar: "", page: 1, pageSize: 25 },
     drawer: { open: false, itemId: null, detail: null, loading: false, tab: "details", msg: "", msgErr: false, revoking: false },
-    importModal: { open: false, file: null, b64: "", filename: "", preview: null, loading: false, error: "", skipInvalid: false },
+    importModal: { open: false, b64: "", filename: "", preview: null, loading: false, applying: false, error: "" },
     menuOpen: false
   };
 
@@ -154,6 +154,7 @@
     STATE.audit.action = sp.get("a_action") || "";
     STATE.audit.from = sp.get("a_from") || "";
     STATE.audit.to = sp.get("a_to") || "";
+    STATE.audit.page = 1;
 
     STATE.tech.q = sp.get("t_q") || "";
     STATE.tech.owner = sp.get("t_owner") || "";
@@ -247,9 +248,39 @@
     });
   }
 
+  var auditRequest = null;
+  var importRequestId = 0;
+
+  function loadAuditPage() {
+    var params = new URLSearchParams();
+    ["user", "pillar", "action", "from", "to", "page"].forEach(function (key) {
+      if (STATE.audit[key]) params.set(key, STATE.audit[key]);
+    });
+    params.set("limit", STATE.audit.pageSize);
+    if (auditRequest && auditRequest.query === params.toString()) return auditRequest;
+    var request = { query: params.toString(), loading: true };
+    auditRequest = request;
+    apiGet("api/zta/audit?" + request.query).then(function (result) {
+      if (auditRequest !== request) return;
+      request.result = result;
+      request.loading = false;
+      STATE.audit.page = result.page;
+      params.set("page", result.page);
+      request.query = params.toString();
+      if (STATE.tab === "audit") render();
+    }).catch(function (err) {
+      if (auditRequest !== request) return;
+      request.error = err.message || "Could not load audit events.";
+      request.loading = false;
+      if (STATE.tab === "audit") render();
+    });
+    return request;
+  }
+
   function loadSnapshot() {
     return apiGet("api/zta").then(function (doc) {
       STATE.data = doc;
+      auditRequest = null;
       STATE.error = "";
       render();
       if (STATE.drawer.open && STATE.drawer.itemId) {
@@ -266,6 +297,7 @@
     STATE.drawer.itemId = itemId;
     STATE.drawer.tab = tab || "details";
     STATE.drawer.loading = true;
+    STATE.drawer.detail = null;
     STATE.drawer.msg = "";
     STATE.drawer.msgErr = false;
     STATE.drawer.revoking = false;
@@ -407,6 +439,7 @@
   }
 
   function validationBadge(it) {
+    if (it.validation_state === "Needs re-validation") return h("span", "zta-val-plain", it.validation_state);
     if (!it.status) return h("span", "zta-val-plain unpop", "Unpopulated");
     if (it.validated) {
       var p = h("span", "zta-pill val-ok");
@@ -436,7 +469,7 @@
     var defs = [
       { key: "overview", label: "Overview", icon: "overview", cnt: null },
       { key: "review", label: "Pillar review", icon: "review", cnt: data.items.length },
-      { key: "audit", label: "Audit log", icon: "audit", cnt: data.audit.length },
+      { key: "audit", label: "Audit log", icon: "audit", cnt: data.audit_count },
       { key: "tech", label: "Technology & owners", icon: "tech", cnt: data.technologies.length }
     ];
     defs.forEach(function (d) {
@@ -499,7 +532,7 @@
     if (!data.roles.can_edit) impBtn.title = "Requires Portal User role";
     impBtn.addEventListener("click", function () {
       STATE.menuOpen = false;
-      STATE.importModal = { open: true, file: null, b64: "", filename: "", preview: null, loading: false, error: "", skipInvalid: false };
+      STATE.importModal = { open: true, b64: "", filename: "", preview: null, loading: false, applying: false, error: "" };
       render();
     });
     menu.appendChild(impBtn);
@@ -1043,6 +1076,7 @@
       { value: "Note", label: "Note" },
       { value: "Validated", label: "Validated" },
       { value: "Validation revoked", label: "Validation revoked" },
+      { value: "Validation reset by edit", label: "Validation reset by edit" },
       { value: "Import", label: "Import" }
     ];
     facets.appendChild(buildSelect("zta-a-act", "Action", actOpts, STATE.audit.action, function (v) { STATE.audit.action = v; STATE.audit.page = 1; writeUrlState(false); render(); }));
@@ -1073,24 +1107,22 @@
     pad.appendChild(clrRow);
     card.appendChild(pad);
 
-    var filtered = (data.audit || []).filter(function (ev) {
-      if (STATE.audit.user && ev.user_cn !== STATE.audit.user) return false;
-      if (STATE.audit.pillar && ev.pillar !== STATE.audit.pillar) return false;
-      if (STATE.audit.action && ev.action !== STATE.audit.action) return false;
-      if (STATE.audit.from && (ev.created_at || "") < STATE.audit.from + "T00:00:00Z") return false;
-      if (STATE.audit.to && (ev.created_at || "") > STATE.audit.to + "T23:59:59Z") return false;
-      return true;
-    });
-
+    var request = loadAuditPage();
+    if (request.loading || request.error) {
+      card.appendChild(h("p", request.error ? "zta-alert err" : "zta-alert", request.error || "Loading audit events…"));
+      frag.appendChild(card);
+      return frag;
+    }
+    var result = request.result;
+    var slice = result.audit;
+    var total = result.total;
     var sum = h("div", "zta-summary-bar");
-    sum.appendChild(h("b", "", filtered.length + " events"));
+    sum.appendChild(h("b", "", total + " events"));
     sum.appendChild(h("span", "zta-sub", "Newest first \u00B7 UTC \u00B7 Append-only"));
     card.appendChild(sum);
 
-    var totalPages = Math.max(1, Math.ceil(filtered.length / STATE.audit.pageSize));
-    if (STATE.audit.page > totalPages) STATE.audit.page = totalPages;
-    var start = (STATE.audit.page - 1) * STATE.audit.pageSize;
-    var slice = filtered.slice(start, start + STATE.audit.pageSize);
+    var totalPages = Math.max(1, Math.ceil(total / STATE.audit.pageSize));
+    var start = (result.page - 1) * STATE.audit.pageSize;
 
     var tbl = h("table", "zta-tbl audit");
     var thead = h("thead");
@@ -1127,7 +1159,7 @@
           lb.addEventListener("click", function () { openDrawer(ev.item_id, "history"); });
           tdI.appendChild(lb);
         } else {
-          tdI.appendChild(h("span", "mono", "Workbook"));
+          tdI.appendChild(h("span", "mono", ev.item_code || "Workbook"));
         }
         if (ev.pillar) tdI.appendChild(h("span", "zta-sub", ev.pillar));
         tr.appendChild(tdI);
@@ -1158,7 +1190,7 @@
     card.appendChild(tbl);
 
     var pager = h("div", "zta-pager");
-    pager.appendChild(h("span", "", filtered.length ? ((start + 1) + "\u2013" + Math.min(filtered.length, start + slice.length) + " of " + filtered.length + " events") : "0 events"));
+    pager.appendChild(h("span", "", total ? ((start + 1) + "\u2013" + (start + slice.length) + " of " + total + " events") : "0 events"));
     var pb = h("div", "zta-pager-btns");
     var prev = h("button", "zta-btn sm", "\u2039 Previous", { type: "button" });
     prev.disabled = STATE.audit.page <= 1;
@@ -1202,7 +1234,7 @@
     var techOwners = [];
     var seenO = {};
     (data.technologies || []).forEach(function (t) {
-      var k = t.service_owner + (t.org ? " · " + t.org : "");
+      var k = t.service_owner + (t["org"] ? " · " + t["org"] : "");
       if (k && !seenO[k]) { seenO[k] = true; techOwners.push(k); }
     });
     techOwners.sort();
@@ -1240,7 +1272,7 @@
     var all = data.technologies || [];
     var matched = all.filter(function (t) {
       if (STATE.tech.owner) {
-        var o = t.service_owner + (t.org ? " · " + t.org : "");
+        var o = t.service_owner + (t["org"] ? " · " + t["org"] : "");
         if (o !== STATE.tech.owner) return false;
       }
       if (STATE.tech.pillar) {
@@ -1248,7 +1280,7 @@
         if (plist.indexOf(STATE.tech.pillar) < 0) return false;
       }
       if (q) {
-        var hay = [t.technology, t.service_owner, t.org, t.transition_note].join(" ").toLowerCase();
+        var hay = [t.technology, t.service_owner, t["org"], t.transition_note].join(" ").toLowerCase();
         if (hay.indexOf(q) < 0) return false;
       }
       return true;
@@ -1301,7 +1333,7 @@
 
         var tdO = h("td", "c-own");
         tdO.appendChild(h("div", "", t.service_owner || "\u2014"));
-        if (t.org) tdO.appendChild(h("span", "zta-sub", t.org));
+        if (t["org"]) tdO.appendChild(h("span", "zta-sub", t["org"]));
         tr.appendChild(tdO);
 
         var tdP = h("td", "c-pil");
@@ -1451,9 +1483,10 @@
         vtText.appendChild(h("span", "", fmtUtc(item.validated_at) + (item.validation_note ? " \u00B7 " + item.validation_note : "")));
       } else {
         vtText.appendChild(h("b", "", "Validation"));
-        vtText.appendChild(h("span", "", item.status
-          ? ("Needs validation \u00B7 Record evidence review as " + data.user)
-          : "Unpopulated \u00B7 Set an implementation status before validating"));
+        vtText.appendChild(h("span", "", item.validation_state === "Needs re-validation"
+          ? item.validation_state
+          : (item.status ? "Needs validation \u00B7 Record evidence review as " + data.user
+            : "Unpopulated \u00B7 Set an implementation status before validating")));
       }
       vtitle.appendChild(vtText);
       vh.appendChild(vtitle);
@@ -1509,7 +1542,7 @@
       var canEdit = !!data.roles.can_edit;
       var formInputs = {};
 
-      function addText(key, label, val, multi) {
+      function addText(key, label, val, multi, readOnly) {
         var f = h("div", "zta-field");
         var id = "zta-f-" + key;
         f.appendChild(h("label", "", label, { for: id }));
@@ -1518,14 +1551,15 @@
           : h("input", "zta-input", "", { id: id, type: "text" });
         inp.value = val || "";
         inp.disabled = !canEdit;
-        formInputs[key] = inp;
+        inp.readOnly = !!readOnly;
+        if (!readOnly) formInputs[key] = inp;
         f.appendChild(inp);
         return f;
       }
 
-      form.appendChild(addText("capability", "Capability", item.capability, false));
-      form.appendChild(addText("operational_activity", "Operational activity", item.operational_activity, false));
-      form.appendChild(addText("expected_outcome", "Expected outcome", item.expected_outcome, true));
+      form.appendChild(addText("capability", "Capability", item.capability, false, true));
+      form.appendChild(addText("operational_activity", "Operational activity", item.operational_activity, false, true));
+      form.appendChild(addText("expected_outcome", "Expected outcome", item.expected_outcome, true, true));
       form.appendChild(addText("technology", "Technology (comma-separated)", item.technology, false));
       form.appendChild(addText("documentation", "Documentation", item.documentation, true));
 
@@ -1646,12 +1680,24 @@
       cols.appendChild(nCard);
       body.appendChild(cols);
 
-      // Attach save handler ref onto drw
+      var loadedInputs = {};
+      Object.keys(formInputs).forEach(function (key) { loadedInputs[key] = formInputs[key].value; });
+      var loadedComponents = item.components || [];
+      var checkboxValues = compChecks.map(function (c) { return c.value; });
       drw._collectPatch = function () {
-        var patch = {};
-        Object.keys(formInputs).forEach(function (k) { patch[k] = formInputs[k].value; });
-        patch.components = compChecks.filter(function (c) { return c.checked; }).map(function (c) { return c.value; });
-        return patch;
+        var changes = {};
+        var original = {};
+        Object.keys(formInputs).forEach(function (key) {
+          if (formInputs[key].value === loadedInputs[key]) return;
+          changes[key] = formInputs[key].value;
+          original[key] = item[key];
+        });
+        if (compChecks.some(function (c) { return c.checked !== (loadedComponents.indexOf(c.value) >= 0); })) {
+          var selected = compChecks.filter(function (c) { return c.checked; }).map(function (c) { return c.value; });
+          changes.components = loadedComponents.filter(function (c) { return checkboxValues.indexOf(c) < 0; }).concat(selected);
+          original.components = loadedComponents;
+        }
+        return { changes: changes, original: original };
       };
     }
 
@@ -1667,15 +1713,22 @@
     var cBtn = h("button", "zta-btn", "Close", { type: "button" });
     cBtn.addEventListener("click", closeDrawer);
     rightF.appendChild(cBtn);
-    if (item && STATE.drawer.tab === "details" && data.roles.can_edit) {
+    if (item && STATE.drawer.tab === "details" && data.roles.can_edit && !STATE.drawer.loading) {
       var sBtn = h("button", "zta-btn pri", "Save changes", { type: "button" });
       sBtn.addEventListener("click", function () {
-        var patch = drw._collectPatch ? drw._collectPatch() : {};
+        var patch = drw._collectPatch();
+        if (!Object.keys(patch.changes).length) {
+          showToast("No changes to save.");
+          return;
+        }
+        sBtn.disabled = true;
         apiPost("api/zta/items/" + item.id, patch).then(function (res) {
           showToast(res.changed ? ("Saved " + res.changed + " change(s) to " + item.code + ".") : "No changes to save.");
           return loadSnapshot().then(function () { openDrawer(item.id, "details", true); });
         }).catch(function (err) {
-          STATE.drawer.msg = err.message; STATE.drawer.msgErr = true; renderDrawer(data);
+          sBtn.disabled = false;
+          leftF.textContent = err.message;
+          leftF.className = "zta-drw-msg err";
         });
       });
       rightF.appendChild(sBtn);
@@ -1717,32 +1770,48 @@
     var ff = h("div", "zta-field");
     ff.appendChild(h("label", "", "Choose .xlsx or .csv file", { for: "zta-imp-file" }));
     var finp = h("input", "zta-input", "", { id: "zta-imp-file", type: "file", accept: ".xlsx,.csv" });
+    var modal = STATE.importModal;
+    finp.disabled = !!modal.applying;
     finp.addEventListener("change", function () {
       var file = finp.files && finp.files[0];
       if (!file) return;
-      STATE.importModal.filename = file.name;
-      STATE.importModal.loading = true;
-      STATE.importModal.error = "";
-      STATE.importModal.preview = null;
+      var requestId = ++importRequestId;
+      function isCurrent() {
+        return STATE.importModal === modal && modal.open && requestId === importRequestId;
+      }
+      function previewError(err) {
+        if (!isCurrent()) return;
+        modal.error = err.message || "Preview failed.";
+        modal.loading = false;
+        renderImportModal();
+      }
+      modal.filename = file.name;
+      modal.b64 = "";
+      modal.loading = true;
+      modal.error = "";
+      modal.preview = null;
       renderImportModal();
+      if (file.size > 10 * 1024 * 1024) {
+        previewError(new Error("File exceeds 10 MB size limit."));
+        return;
+      }
       var rd = new FileReader();
+      rd.onerror = function () { previewError(rd.error); };
       rd.onload = function () {
+        if (!isCurrent()) return;
         var bytes = new Uint8Array(rd.result);
         var chunks = [];
         for (var i = 0; i < bytes.length; i += 8192) {
           chunks.push(String.fromCharCode.apply(null, bytes.subarray(i, i + 8192)));
         }
         var b64 = btoa(chunks.join(""));
-        STATE.importModal.b64 = b64;
         apiPost("api/zta/import/preview", { filename: file.name, content_b64: b64 }).then(function (prev) {
-          STATE.importModal.preview = prev;
-          STATE.importModal.loading = false;
+          if (!isCurrent()) return;
+          modal.b64 = b64;
+          modal.preview = prev;
+          modal.loading = false;
           renderImportModal();
-        }).catch(function (err) {
-          STATE.importModal.error = err.message || "Preview failed.";
-          STATE.importModal.loading = false;
-          renderImportModal();
-        });
+        }).catch(previewError);
       };
       rd.readAsArrayBuffer(file);
     });
@@ -1806,18 +1875,19 @@
     cancelBtn.addEventListener("click", function () { STATE.importModal.open = false; renderImportModal(); });
     mf.appendChild(cancelBtn);
     var applyBtn = h("button", "zta-btn pri", "Apply import", { type: "button" });
-    applyBtn.disabled = !(prev && prev.can_apply && !STATE.importModal.loading);
+    applyBtn.disabled = !(prev && prev.revision && prev.can_apply && !modal.loading && !modal.applying);
     applyBtn.addEventListener("click", function () {
-      STATE.importModal.loading = true;
+      modal.applying = true;
       renderImportModal();
-      apiPost("api/zta/import/apply", { filename: STATE.importModal.filename, content_b64: STATE.importModal.b64 }).then(function (res) {
-        STATE.importModal.open = false;
-        STATE.importModal.loading = false;
+      apiPost("api/zta/import/apply", { filename: modal.filename, content_b64: modal.b64, revision: prev.revision }).then(function (res) {
+        modal.open = false;
+        modal.applying = false;
         showToast("Imported " + res.filename + ": +" + res.new + " new, ~" + res.changed + " changed, " + res.unchanged + " unchanged.");
         loadSnapshot();
       }).catch(function (err) {
-        STATE.importModal.error = err.message || "Apply failed.";
-        STATE.importModal.loading = false;
+        modal.error = err.message || "Apply failed.";
+        modal.preview = null;
+        modal.applying = false;
         renderImportModal();
       });
     });

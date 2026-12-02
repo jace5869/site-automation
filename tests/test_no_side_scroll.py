@@ -270,7 +270,11 @@ def start_full_portal():
     zta_fx = os.path.join(HERE, "fixtures", "zta_sample.xlsx")
     if os.path.isfile(zta_fx):
         with open(zta_fx, "rb") as _zf:
-            zta_store.apply_import(_zf.read(), "zta_sample.xlsx", rf.CN)
+            zta_raw = _zf.read()
+        code, preview = zta_store.preview_import(zta_raw, "zta_sample.xlsx")
+        assert code == 200, preview
+        code, applied = zta_store.apply_import(zta_raw, "zta_sample.xlsx", rf.CN, revision=preview["revision"])
+        assert code == 200, applied
         snap_z = zta_store.snapshot(rf.CN, True, True)
         for idx_z, it_z in enumerate(snap_z["items"]):
             if it_z["status"] and idx_z % 3 != 0:
