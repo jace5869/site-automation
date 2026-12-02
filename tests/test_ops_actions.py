@@ -110,7 +110,7 @@ class SolarWinds(unittest.TestCase):
         self.assertEqual(self.act(action="remanage")["code"], "SA-SWNODE-06")
 
     def test_remanage_verified_by_unmanaged_even_when_orion_keeps_the_old_end(self):
-        # review 1.151.0: Orion may keep UnManageFrom / Until after a Remanage - UnManaged false is the proof
+        # review 1.150.0: Orion may keep UnManageFrom / Until after a Remanage - UnManaged false is the proof
         self.c.nodes[0].update(UnManaged=True, UnManageFrom="2026-01-01T09:00:00Z", UnManageUntil="2026-01-01T18:00:00Z")
 
         def remanage(verb, args):
@@ -121,7 +121,7 @@ class SolarWinds(unittest.TestCase):
         self.assertEqual((row["result"], row["code"]), ("done", ""), row)
 
     def test_a_naive_end_is_read_in_the_site_zone(self):
-        # review 1.151.0: 14:30 without a zone at UTC+1 is 13:30Z - before a 4 h window from 10:00Z ends (14:00Z)
+        # review 1.150.0: 14:30 without a zone at UTC+1 is 13:30Z - before a 4 h window from 10:00Z ends (14:00Z)
         self.c.nodes[0].update(UnManaged=True, UnManageFrom="2026-01-01T10:30:00", UnManageUntil="2026-01-01T14:30:00")
         row = self.act(duration="4h", tz=datetime.timezone(datetime.timedelta(hours=1)))
         self.assertEqual(row["result"], "done", row)
@@ -243,7 +243,7 @@ class VMware(unittest.TestCase):
         self.assertEqual(self.act(["esx01"])[0]["code"], "SA-HOSTMM-05")
 
     def test_an_unknown_name_stops_every_enter(self):
-        # review 1.151.0: a typo later in the list must not leave the hosts before it in maintenance mode
+        # review 1.150.0: a typo later in the list must not leave the hosts before it in maintenance mode
         h = self.cluster.host[0]
         h.EnterMaintenanceMode_Task = Mock(side_effect=AssertionError("entered"))
         rows = self.act(["esx01", "esx0x"])

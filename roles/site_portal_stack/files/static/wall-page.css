@@ -1018,17 +1018,6 @@ body.kiosk .ancc-bar{display:none}
 .ancc-cond-row.s-crit .ancc-cr-age{color:var(--critical)}
 .ancc-cond-row.s-warn .ancc-cr-age{color:var(--warning)}
 /* Cockpit rotation bar */
-.cockpit-bar{display:flex;align-items:center;gap:12px;padding:7px 16px;background:var(--card);border-bottom:1px solid var(--edge);flex-wrap:wrap;max-width:100%}
-.cockpit-bar[hidden]{display:none}
-.cockpit-badge{font:700 11px/1.2 var(--mono);text-transform:uppercase;letter-spacing:.07em;padding:3px 8px;border-radius:6px;background:var(--accent-soft);color:var(--accent)}
-.cockpit-badge.paused{background:var(--warning-bg);color:var(--warning)}
-.cockpit-prog{flex:1 1 160px;height:7px;background:var(--track);border-radius:999px;overflow:hidden;min-width:100px}
-.cockpit-prog-fill{height:100%;width:0;background:var(--accent);transition:width .2s linear}
-.cockpit-next{font:600 12px/1.2 var(--mono);color:var(--ink);white-space:nowrap}
-.cockpit-sec{border:1px solid var(--edge);background:var(--card-strong);color:var(--ink);border-radius:6px;padding:3px 8px;font:600 12px var(--mono)}
-.cockpit-picks{display:flex;gap:4px;flex-wrap:wrap}
-.cockpit-picks button{padding:3px 8px;border:1px solid var(--edge);border-radius:6px;background:var(--card-strong);color:var(--muted);font:600 11.5px var(--sans);cursor:pointer}
-.cockpit-picks button.on{color:var(--ink);border-color:var(--accent);background:var(--accent-soft)}
 .ancc-err{margin:16px;padding:16px 20px;background:var(--unknown-bg);border:1px solid var(--edge);border-left:4px solid var(--l-stale);border-radius:10px;color:var(--ink)}
 .ancc-err h2{margin:0 0 6px;font:700 15px var(--mono);color:var(--muted)}
 .ancc-err p{margin:4px 0;font-size:13.5px}

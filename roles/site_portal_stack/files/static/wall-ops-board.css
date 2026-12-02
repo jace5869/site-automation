@@ -766,19 +766,6 @@ table.ob-temp-tbl th:nth-child(4) { width: 18%; }
   gap: 6px;
   flex: none;
 }
-.ob-drw-svc-btn {
-  flex: none;
-  border: 1px solid var(--accent);
-  background: var(--accent);
-  color: var(--accent-ink);
-  border-radius: var(--r);
-  padding: 4px 9px;
-  font-size: 11px;
-  font-weight: 700;
-  cursor: pointer;
-  white-space: nowrap;
-}
-.ob-drw-svc-btn:hover { opacity: 0.9; }
 .ob-drw-close {
   flex: none;
   border: 1px solid var(--edge);

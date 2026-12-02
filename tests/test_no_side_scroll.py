@@ -331,10 +331,9 @@ PAGES = [
     ("portal_admin", "/portal/admin", "!!(document.querySelector('main'))"),
     ("portal_feedback", "/portal/wall/feedback", "!!(document.querySelector('.fbtab'))"),
     ("wall_lights_redirect", "/portal/wall?view=lights&freeze=1", "!!(document.querySelector('[data-lights-notice]') && document.querySelectorAll('table.ob-mx tbody tr.ob-mx-row').length > 0)"),
-    ("wall_monitor", "/portal/wall?view=monitor&freeze=1", "!!(document.querySelector('.fl-dcard, .fl-fold-row, .fl-empty'))"),
-    ("wall_services", "/portal/wall?view=services&freeze=1", "document.querySelectorAll('.svc-row').length > 0"),
-    ("wall_service_detail", "/portal/wall?view=services&service=database&freeze=1", "!!(document.querySelector('.svc-detail-hd') && document.querySelector('.svc-dt-tbl'))"),
-    ("wall_cockpit", "/portal/wall?view=cockpit&freeze=1", "!!(document.querySelector('.kmain .panel, .kmain .gauge, .kmain .ctr'))"),
+    ("wall_services_redirect", "/portal/wall?view=services&freeze=1", "location.search.includes('view=opsboard') && !!document.querySelector('table.ob-mx')"),
+    ("wall_cockpit_redirect", "/portal/wall?view=cockpit&freeze=1", "location.search.includes('view=opsboard') && !!document.querySelector('table.ob-mx')"),
+    ("wall_monitor_redirect", "/portal/wall?view=monitor&freeze=1", "location.search.includes('view=opsboard') && !!document.querySelector('table.ob-mx')"),
     ("wall_ad", "/portal/wall?view=ad&freeze=1", "!!(document.querySelector('.ad-mx-tbl tbody tr, .wh-kpi'))"),
     ("wall_vmware", "/portal/wall?view=vmware&freeze=1", "!!(document.querySelector('.av .card .cell, .av .card .gauge'))"),
     ("wall_storage", "/portal/wall?view=storage&freeze=1", "!!(document.querySelector('#wall .wall-stage, main'))"),
@@ -447,33 +446,6 @@ CHECK_JS = r"""((vpW) => {
 
 
 DRAWERS = [
-    (
-        "services_modal",
-        "/portal/wall?view=services&freeze=1",
-        "document.querySelectorAll('.svc-tile').length > 0",
-        "(() => { const el = Array.from(document.querySelectorAll('.svc-tile')).find(e => e.getBoundingClientRect().width > 0); if (el) el.click(); return !!el; })()",
-        "!!(document.querySelector('.svc-modal-back .svc-modal'))",
-        ".svc-modal-back .svc-modal",
-        "CLOSE_BTN",
-    ),
-    (
-        "ops_panels_drawer",
-        "/portal/wall?view=monitor&freeze=1",
-        "!!(document.querySelector('[data-open-drawer]'))",
-        "(() => { const el = Array.from(document.querySelectorAll('[data-open-drawer]')).find(e => e.getBoundingClientRect().width > 0); if (el) el.click(); return !!el; })()",
-        "!!(document.querySelector('.fl-drawer.on'))",
-        ".fl-drawer.on",
-        ".fl-drawer.on .fl-dclose",
-    ),
-    (
-        "ops_node_card",
-        "/portal/wall?view=monitor&freeze=1",
-        "!!(document.querySelector('.fl-swim-lane [data-k], [data-k][role=\"button\"]'))",
-        "(() => { const el = Array.from(document.querySelectorAll('.fl-swim-lane [data-k], [data-k][role=\"button\"]')).find(e => e.getBoundingClientRect().width > 0); if (el) el.click(); return !!el; })()",
-        "!!(document.querySelector('.fl-card'))",
-        ".fl-card",
-        ".fl-card .x",
-    ),
     (
         "ad_pair_drawer",
         "/portal/wall?view=ad&freeze=1",
@@ -623,7 +595,7 @@ class SiteWideNoSideScroll(unittest.TestCase):
             self.fail("\n".join(lines))
 
     def test_no_side_scroll_ancc_ops_all_5_sizes(self):
-        """1.151.0: Cover /portal/ops (Split & Grid) at all 5 sizes: 800, 1280, 1920, 2560, 3840."""
+        """1.150.0: Cover /portal/ops (Split & Grid) at all 5 sizes: 800, 1280, 1920, 2560, 3840."""
         browser = rf.find_browser()
         if not browser:
             self.skipTest("no headless Chrome found")

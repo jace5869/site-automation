@@ -96,7 +96,7 @@ except ImportError:
     PART = {}
 
 try:
-    from ansible.module_utils.site_vmware_maint import (  # noqa: F401 - the maintenance helpers, shared since 1.151.0
+    from ansible.module_utils.site_vmware_maint import (  # noqa: F401 - the maintenance helpers, shared since 1.150.0
         _safe_attr, _vm_mem_mb, _wait_task, check_evacuation_ready, enter_maintenance_one, exit_maintenance_one, fault_text,
         host_running_vms, is_vcls_vm, vsan_maintenance_spec)
 except ImportError:                                      # the tests: the role's module_utils by path
@@ -415,17 +415,18 @@ def _read(content, name, esxi, timeout, certs, not_checked):
     now = datetime.datetime.now(datetime.timezone.utc)
     pems = _host_pems(content, hosts)
     for h in sorted(hosts, key=lambda x: x.name):
+        cluster = ""
         try:
+            cluster, dc = _place(h)
             state = str(h.runtime.connectionState)
             if state != "connected":
-                not_checked.append({"vcenter": name, "kind": "esxi", "name": h.name, "why": "not connected (%s)" % state, "connection": state})
+                not_checked.append({"vcenter": name, "kind": "esxi", "name": h.name, "cluster": cluster, "why": "not connected (%s)" % state, "connection": state})
                 continue
             cm = h.configManager.certificateManager
             info = cm.certificateInfo if cm is not None else None
             if info is None or info.notAfter is None:
-                not_checked.append({"vcenter": name, "kind": "esxi", "name": h.name, "why": "the host reports no certificate"})
+                not_checked.append({"vcenter": name, "kind": "esxi", "name": h.name, "cluster": cluster, "why": "the host reports no certificate"})
                 continue
-            cluster, dc = _place(h)
             na = utc(info.notAfter)
             certs.append({"vcenter": name, "kind": "esxi", "name": h.name, "cluster": cluster, "datacenter": dc,
                           "subject": info.subject or "", "issuer": info.issuer or "", "sans": [],
@@ -439,7 +440,7 @@ def _read(content, name, esxi, timeout, certs, not_checked):
                 certs[-1].update(dict((k, v) for k, v in meta.items() if k != "sans" or not certs[-1]["sans"]))
         except Exception as e:                  # noqa: BLE001
             not_checked.append({"vcenter": name, "kind": "esxi", "name": getattr(h, "name", "?"),
-                                "why": "its certificate could not be read: %s" % fault_text(e)})
+                                "cluster": cluster, "why": "its certificate could not be read: %s" % fault_text(e)})
     return None
 
 

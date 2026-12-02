@@ -519,23 +519,23 @@
 ## portal_look and light/dark only.
 # portal_wall_style: cockpit
 
-## 1.149.0: remembered default ANCC view (opsboard | services | cockpit | monitor | network | ad |
-## health | sitemap | netmap | vmware | capacity; legacy "lights" redirects to opsboard)
+## remembered default ANCC view (opsboard | network | ad | health | sitemap | netmap | vmware |
+## capacity)
 # portal_wall_view: opsboard
 
-## 1.144.0: Cockpit auto-rotation interval in seconds (5 to 300)
+## compatibility setting for the retired Cockpit view
 # portal_wall_cockpit_seconds: 20
 
-## 1.147.0: SolarWinds source for ANCC Ops board & Services rows ("group:<glob>" or
-## "property:<name>"; unmatched -> Service Unknown)
+## 1.147.0: SolarWinds source for ANCC Ops board rows ("group:<glob>" or "property:<name>";
+## unmatched -> Service Unknown)
 # portal_wall_service_from: "group:svc_*"
 
-## 1.147.0: SolarWinds source for ANCC Ops board & Services site codes ("group:<glob>" or
-## "property:<name>"; prefix dropped; unmatched -> ??)
+## 1.147.0: SolarWinds source for ANCC Ops board site codes ("group:<glob>" or "property:<name>";
+## prefix dropped; unmatched -> ??)
 # portal_wall_site_from: "group:loc_*"
 
-## 1.147.0: mapping of service name (or raw group) to priority 1, 2, or 3 on ANCC Ops board &
-## Services (default 3 when unset)
+## 1.147.0: mapping of service name (or raw group) to priority 1, 2, or 3 on ANCC Ops board (default
+## 3 when unset)
 # portal_wall_service_priority: {}
 
 ## 1.148.0 / 1.148.1: hostname prefix token -> {name, pri} for new names (char 2 in p,t,d; longest
@@ -560,7 +560,7 @@
 ## 1.148.0: display order for site codes (exact codes or prefixes; remaining sites A-Z)
 # portal_wall_site_order: []
 
-## 1.147.0: default tile shape on ANCC Services view (square | hex)
+## compatibility setting for legacy Services model clients (square | hex)
 # portal_wall_tile_shape: square
 
 ## 1.149.0: Ops board matrix area columns — country (default: first 2 letters of site code, upper
@@ -575,15 +575,15 @@
 ## Active Directory)
 # portal_operations: true
 
-## 1.151.0: AAP job template launched from ANCC Operations for SolarWinds unmanage / re-manage
+## 1.150.0: AAP job template launched from ANCC Operations for SolarWinds unmanage / re-manage
 ## (extra_vars: hosts, action, duration, reason, dry_run)
 # portal_ops_unmanage_template: "SolarWinds - unmanage / re-manage hosts"
 
-## 1.151.0: AAP job template launched from ANCC Operations for ESXi enter / exit maintenance mode
+## 1.150.0: AAP job template launched from ANCC Operations for ESXi enter / exit maintenance mode
 ## (extra_vars: hosts, action, duration, reason, dry_run)
 # portal_ops_maint_template: "VMware - host maintenance mode"
 
-## 1.151.0: hours after which an unmanaged host is flagged as a P2 governance warning on ANCC
+## 1.150.0: hours after which an unmanaged host is flagged as a P2 governance warning on ANCC
 ## Operations (1 to 720)
 # portal_ops_unmanage_flag_hours: 8
 
@@ -683,14 +683,8 @@
 ## sites as a list
 # portal_wall_site_places: {}
 
-## 1.136.0: Ops monitor (on by default since 1.140.0, false to hide the Ops monitor area;
-## docs/SITE_PORTAL.md, "Ops monitor") - a wall area (?area=monitor, in every style, in the
-## rotation) with every node SolarWinds watches as one square, up or down, grouped by service, and a
-## dated vCenter note for a matching VM. SolarWinds supplies the status. Click a node for its card
-## (Copy text / picture for Teams), tick several and "Share selected to Teams". Read by the portal
-## itself with the network map's "SolarWinds (read-only)" login (SWQL SELECTs only: Orion.Nodes,
-## Orion.Container, Orion.ContainerMembers) while the wall is open. on by default since 1.140.0,
-## false to hide the Ops monitor area
+## SolarWinds wall feed used by the Ops board and the down-node report (read-only). set false to
+## disable the SolarWinds wall feed and Ops board
 # portal_wall_monitor: true
 
 ## SolarWinds is read every this many seconds while the wall is open (60 to 3600); LATE / STALE
@@ -710,8 +704,7 @@
 # portal_wall_monitor_vm_match: ["*VMware*"]
 
 ## a SolarWinds node whose Vendor, MachineType, OS, or name matches (globs, any case) is excluded
-## from VM matching and VM display in Ops monitor and Services (excludes ESXi hosts and vCenter
-## appliances)
+## from VM matching (excludes ESXi hosts and vCenter appliances)
 # portal_wall_monitor_vm_exclude: ["*ESX*", "*ESXi*", "*vCenter*", "*VCSA*", "*vSphere*", "*Photon*", "*vCenter Server*"]
 
 ## at most this many nodes read (100 to 50000); more: the area says it was cut and is never shown OK

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""1.136.0: the wall's Ops monitor area (roles/site_portal_stack/files/wall_fleet.py, static/wall-fleet.js): the grouping (SolarWinds groups, a custom property, the configured list), the informational vCenter inventory
+"""1.136.0: the wall's Ops monitor feed (roles/site_portal_stack/files/wall_fleet.py): the grouping (SolarWinds groups, a custom property, the configured list), the informational vCenter inventory
 (unique identities, dated notes and unmatched VMs), stale never green, the since-tracker, 3,000 nodes, the payload,
 the reader (SWQL SELECTs only, a refused login, a column Orion has not) against the fake SWIS, the share text and HTML (escaped),
 and the page in each style (headless Chrome). Test data only (tests/wall/fleet_demo.py)."""
@@ -675,93 +675,12 @@ class LiveSwql(unittest.TestCase):
 
 # Run the production board in a VM with an in-memory DOM and a controllable wall clock.
 # Attach the scenario inside the closure so the shipped board needs no test-only API.
-GATE_JS = r"""
-const fs = require("fs"), vm = require("vm"), assert = require("assert");
-const [dir, input, scenario] = process.argv.slice(1);
-const data = JSON.parse(input);
-let clock = data.now * 1000, dateOffset = 0;
-function el(tag, cls, children) {
-  return {tag, cls, attrs: arguments[3], insertBefore(x, before) {this.children.splice(this.children.indexOf(before), 0, x);}, focus() { env.document.activeElement = this; },
-    querySelectorAll(tag) { return this.children.filter(x => x && x.querySelectorAll)
-      .flatMap(x => (x.tag === tag ? [x] : []).concat(x.querySelectorAll(tag))); },
-    children: (children || []).filter(x => x != null),
-    get firstChild() { return this.children[0]; }, get lastChild() { return this.children.at(-1); },
-    appendChild(x) { this.children.push(x); }, removeChild() { this.children.shift(); },
-    classList: {add(){}, remove(){}, toggle(){}}, listeners: {}, addEventListener(type, fn) {this.listeners[type] = fn;}};
-}
-const api = {S: {area: "overview"}, h: el, NOW: () => clock, W: () => ({}), feed: () => null, unreach: () => false,
-  dur: String, styleName: () => "", zoneName: () => "UTC", hm: String, hms: String, ago: String, word: (s, w) => w,
-  nowList: () => [], src: "/api/wall"};
-Object.assign(data, {boot:1, seq:1});
-const env = {window: {}, document: {getElementById: () => null}, location: {origin: "https://portal.example.mil"},
-  Blob, AbortController, setTimeout, clearTimeout, setInterval(){}, requestAnimationFrame(){}, assert, api, data, el,
-  loadWallCards() { script("wall-cards.js", ""); },
-  atob, btoa, Uint8Array, ArrayBuffer,
-  loadPortal() { vm.runInContext("(function(){" + fs.readFileSync(dir + "/portal.js", "utf8") + "\n})();", env); },
-  performance: {now: () => clock}, shiftDate(s) {dateOffset += s*1000;}, advance(s) { clock += s * 1000; }, Date: class extends Date { static now() { return clock + dateOffset; } }};
-vm.createContext(env);
-function script(name, setup) {
-  const code = fs.readFileSync(dir + "/" + name, "utf8");
-  vm.runInContext(code.replace(/\}\)\(\);\s*$/, () => setup + "\n})();"), env);
-}
-env.fakePanel = (rows, ctx) => {
-  env.panel = {rows, ctx, text: env.window.SAWallFleet.nodes.text(rows, ctx)};
-  const panel = el("div", "", [el("button"), el("button")]);
-  panel.__focus = panel.firstChild;
-  return panel;
-};
-if (data.wall) {
-  env.window.SAWallFleet = data.missingRenderer ? undefined : {render() {}};
-  env.URLSearchParams = URLSearchParams;
-  env.window.fetch = () => {};
-  env.document.getElementById = () => ({getAttribute() {}, setAttribute() {}, querySelector() {return null;}});
-  env.window.scrollTo = () => {};
-  const partial = (name, end, setup) => vm.runInContext(fs.readFileSync(dir + "/" + name, "utf8").split(end)[0] + setup + "})();", env);
-  partial("wall-page.js", "  function overallState", `
-    ANCHOR = {sentMonoMs: monoNow(), serverNowMs: data.now * 1000, nowMs: function () { return this.serverNowMs + Math.max(0, monoNow() - this.sentMonoMs); }};
-    W = adapt(JSON.parse(JSON.stringify(data.wall)));
-    api.areaOn = areaOn; api.areaList = areaList; api.areaState = areaState; api.areaCounts = areaCounts; window.freshSignature = freshSig;`);
-  env.document.getElementById = () => null;
-}
-env.window.tile = () => env.window.SAWallFleet.tile(api, (st, w) => el("span", "word " + st, [w]));
-env.window.stage = st => { const box = el("div", "", []); env.window.SAWallFleet.groupChart(api, {id: 'monitor', st, name: 'Ops monitor'}, box); return box; };
-script("wall-fleet.js", `
-  const realPanel = nodesPanel; nodesPanel = fakePanel;
-  A = api; F = adapt(data); B = {};
-  P = {ov: el(), svc: el(), logo: el(), small: el(), site: el(), clock: el("", "", [{}, {}])};
-  // The surrounding board panels do not participate in the dialog's lifecycle.
-  srcs = pills = banner = notUp = compare = spotlight = footer = () => {};
-  const card = () => JSON.stringify(P.ov.children);
-  ` + scenario);
-"""
-
-
 class Gate(unittest.TestCase):
     def setUp(self):
         self.now = int(time.time())
         self.groups = {"list": [[1, "Service", 1]], "members": {"1": [1], "2": [1]}}
         self.rows = [sw_row(1, "APP"), sw_row(2, "DB")]
 
-    def js(self, fm, scenario):
-        if not shutil.which("node"):
-            self.skipTest("no node")
-        result = subprocess.run(["node", "-e", GATE_JS, os.path.join(FILES, "static"), json.dumps(fm), scenario],
-                                capture_output=True, text=True, timeout=20)
-        self.assertEqual(result.returncode, 0, result.stderr)
-
-    def test_network_equipment_header_renders_down_count(self):
-        rows = [sw_row(1, "SWITCH01", status=2, vendor="Cisco", model="Catalyst 9300")]
-        fm = wf.model(snap(rows, self.groups, self.now), None, OPTS, self.now)
-        fm["network_equipment"] = {"nodes": [{"nid": "1"}], "classes": []}
-        self.js(fm, """
-          loadWallCards();
-          SVF.query = "unmatched service filter";
-          services();
-          const header = P.svc.querySelectorAll("div").find(e => e.cls === "fl-sec-hdr fl-net-hdr");
-          const rendered = JSON.stringify(header);
-          assert(rendered.includes("fl-sec-dot is-down"), rendered);
-          assert(rendered.includes("1 down"), rendered);
-        """)
 
     def test_optional_section_403_keeps_successful_node_poll(self):
         for section, entity, other in (("alerts", "Orion.AlertActive", "temps"),
@@ -797,11 +716,6 @@ class Gate(unittest.TestCase):
         obj.fleet.since = obj.fleet.key = obj.fleet.cached = None
         return obj
 
-    def test_gate_1_missing_group_member(self):
-        fm = wf.model(snap(self.rows[:1], self.groups, self.now), None, OPTS, self.now)
-        self.assertIn("1 group members not in the node read", fm["incomplete"])
-        self.assertFalse(wf.conds(fm, self.now)[1])
-        self.js(fm, 'const c = gState(F.groups[0]); assert.equal(c.n, 2); assert.equal(c.st, "stale");')
 
     def test_gate_2_unreadable_lastsync(self):
         for status in (1, 2, 3):
@@ -813,58 +727,6 @@ class Gate(unittest.TestCase):
                 self.assertEqual(fm["counts"]["u"], 0)
                 self.assertFalse(wf.conds(fm, self.now)[1])
 
-    def test_gate_3_poll_deadline_on_wall_clock(self):
-        poll = self.now - 890
-        row = dict(self.rows[0], LastSync=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(poll)))
-        sn = snap([row], now=self.now, age=0)
-        live = self.live(sn)
-        fm = live.fleet.model(None, self.now)
-        self.assertEqual((fm["nodes"][0][15], fm["row"][15], fm["poll_stale"]), (poll, "polled_at", 900))
-        self.js(fm, 'assert.equal(shown(F.nodes[0]), "up"); advance(11); assert.equal(shown(F.nodes[0]), "unk");')
-        self.assertFalse(live.fleet.model(None, self.now + 30)["complete"])
-        for offset in (120, 121):
-            row["LastSync"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self.now + offset))
-            fm = wf.model(sn, None, OPTS, self.now)
-            self.assertEqual("o" in fm["nodes"][0][12], offset > 120)
-        row["LastSync"] = time.strftime("%Y-%m-%dT%H:%M:%S.500Z", time.gmtime(self.now + 120))
-        self.assertFalse(wf.model(sn, None, OPTS, self.now)["complete"])
-
-    def test_gate_5_refresh_open_card_and_bulk(self):
-        fm = wf.model(snap(self.rows, self.groups, self.now), None, OPTS, self.now)
-        self.js(fm, """
-          openCard([F.by["1"]]); assert.equal(panel.rows[0].sev, "ok");
-          data.feed.state = "error"; data.nodes.forEach(r => {r[18] = "unk"; r[19] = null;}); F = adapt(data); refresh();
-          assert.equal(panel.rows[0].sev, "stale"); assert(panel.ctx.stale);
-          assert(panel.text.startsWith("[UNKNOWN]")); assert(card().includes("tag stale"));
-          openCard(F.nodes, "bulk");
-          data.nodes.shift(); data.nodes[0][3] = "w"; data.nodes[0][18] = "warn"; data.nodes[0][19] = data.now + 30; data.feed.state = "ok"; F = adapt(data); refresh();
-          assert.equal(OV.kind, "bulk"); assert.equal(panel.rows.length, 1);
-          assert.equal(panel.rows[0].name, "DB"); assert.equal(panel.rows[0].sev, "warn");
-          data.nodes = []; F = adapt(data); refresh(); assert.equal(OV, null); assert.equal(card(), "[]");
-        """)
-
-    def test_gate_6_status_words_and_unmonitored_service(self):
-        for sn in (snap(self.rows, self.groups, self.now, state="error"), snap(self.rows, self.groups, self.now, cut=True)):
-            fm = wf.model(sn, None, OPTS, self.now)
-            area, _ = StaleNeverGreen().area(fm, self.now)
-            self.assertEqual((area["state"], area["label"]), ("stale", "not current"))
-            self.js(fm, """
-              openCard([F.nodes[0]]); assert(panel.text.startsWith("[UNKNOWN]")); assert(panel.ctx.stale);
-              assert(card().includes('"tag stale","children":["UNKNOWN"]'));
-              assert(card().includes('"cls":"stale","children":["unknown'));
-            """)
-        rows = [dict(r, UnManaged=True) for r in self.rows]
-        fm = wf.model(snap(rows, self.groups, self.now), view([vm("DB", power="poweredOff")], self.now), OPTS, self.now)
-        self.assertFalse(wf.conds(fm, self.now)[1])
-        only_off = wf.model(snap(rows[1:], now=self.now), view([vm("DB", power="poweredOff")], self.now), OPTS, self.now)
-        self.assertFalse(wf.conds(only_off, self.now)[1])
-        self.assertEqual(StaleNeverGreen().area(fm, self.now)[0]["state"], "stale")
-        self.js(fm, """
-          services(); assert.equal(gState(F.groups[0]).st, "stale");
-          assert(JSON.stringify(P.svc).includes("not current"));
-          assert(JSON.stringify(window.stage("ok")).includes("No service group with a node down or warning."));
-          assert(JSON.stringify(window.stage("stale")).includes("No current data."));
-        """)
 
     def test_gate_7_group_read_invalidates_cache(self):
         sn = snap(self.rows, self.groups, self.now)
@@ -904,7 +766,6 @@ class Gate(unittest.TestCase):
 class Gate2(unittest.TestCase):
     setUp = Gate.setUp
     live = Gate.live
-    js = Gate.js
 
     def test_gate2_2_impossible_clock(self):
         for stamp in ("2025-02-29T10:00:00", "2024-04-31T10:00:00", "2024-12-00T10:00:00",
@@ -928,7 +789,6 @@ class Gate2(unittest.TestCase):
             self.assertIs(expired, live.fleet.model(None, now + 31))
 
 
-
     def test_gate2_a_crowded_alias(self):
         rows = [sw_row(1, "hot.corp.example.mil", dns="db.prod.corp.example.mil")]
         name = "db.test.corp.example.mil"
@@ -950,26 +810,9 @@ class Gate2(unittest.TestCase):
         fm = wf.model(snap(self.rows, now=self.now), view([vm("EXTRA")], self.now), dict(OPTS, max_nodes=2), self.now)
         self.assertEqual((len(fm["nodes"]), fm["cmp"]["vc_only"], fm["complete"]), (2, 1, True))
 
-    def test_gate2_c_card_refresh_and_focus(self):
-        fm = wf.model(snap(self.rows + [sw_row(3, "OTHER")], now=self.now), None, OPTS, self.now)
-        self.js(fm, """
-          for (const kind of ["bulk", "card"]) {
-            openCard(kind === "bulk" ? [F.by["1"], F.by["2"]] : [F.by["1"]], kind);
-            const initial = panel, button = P.ov.querySelectorAll("button")[2];
-            button.focus();
-            data.nodes[2][3] = "w"; F = adapt(data); refresh();
-            assert.strictEqual(panel, initial); assert.strictEqual(document.activeElement, button);
-            data.nodes[0][8] += " changed"; F = adapt(data); refresh();
-            assert.notStrictEqual(panel, initial);
-            assert.strictEqual(document.activeElement, P.ov.querySelectorAll("button")[2]);
-          }
-        """)
-
-
 
 class Gate3(unittest.TestCase):
     setUp = Gate.setUp
-    js = Gate.js
     live = Gate.live
 
     def model(self, vc=None):
@@ -978,86 +821,6 @@ class Gate3(unittest.TestCase):
     def expiring(self):
         self.rows[0]["LastSync"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self.now - 895))
 
-    def test_gate3_1_overview_poll_deadline(self):
-        self.expiring()
-        fm = self.model()
-        _, fm["wall"] = StaleNeverGreen().area(fm, self.now)
-        self.js(fm, """
-          api.W = () => data.wall;
-          assert.equal(window.tile().big, "2/2");
-          const before = window.freshSignature(); advance(6);
-          assert.notEqual(before, window.freshSignature());
-          const tile = window.tile();
-          assert.deepEqual([tile.st, tile.big, tile.unit], ["stale", "–", "no current data"]);
-          assert(!JSON.stringify(window.stage(tile.st)).includes("No service group with a node down or warning."));
-        """)
-
-
-    def test_gate3_3_open_comparison_refresh(self):
-        fm = self.model(view([vm("EXTRA")], self.now))
-        fm["next"] = self.model(view([vm("EXTRA", hb="red")], self.now))
-        self.js(fm, """
-          B = el(); P.cv = el(); document.addEventListener = () => {}; wire();
-          const cmp = {getAttribute: () => "v"};
-          B.listeners.click({target: {closest: q => q === "[data-cmp]" ? cmp : null}});
-
-          assert(card().includes('"INFO"')); F = adapt(data.next); refresh();
-          assert(card().includes('"INFO"')); assert(!card().includes('"UP"'));
-          P.more = {closest: () => null}; B.listeners.click({target: P.more});
-          F = adapt(data); refresh();
-          assert(!card().includes("EXTRA"));
-        """)
-
-    def test_gate3_4_interrupted_body_and_retry(self):
-        from threading import Lock
-        live = self.live(snap(self.rows, self.groups, self.now))
-        live.cfg.tz_name, live.cfg.wall_title, live.cfg.wall_enclave = "UTC", "", ""
-        live.collector, live.lock = None, Lock()
-        from site_portal import make_handler
-        from types import SimpleNamespace
-        from test_netapp_live import cfg_for
-        with tempfile.TemporaryDirectory() as tmp:
-            cfg = cfg_for(tmp, PORTAL_NETAPP="0", PORTAL_AD="0")
-            live.viewed = lambda: None
-            handler = make_handler(cfg, SimpleNamespace(log=None), tmp, live)
-            request = handler.__new__(handler)
-            request.path, request.headers = "/api/wall/fleet", {"If-None-Match": "*"}
-            request._who = lambda api: "viewer"
-            request._send = lambda code, body, ctype, headers=None: (code, body, headers)
-            for _ in range(2):
-                code, body, headers = request.do_GET()
-                self.assertEqual((code, headers), (200, None))
-                self.assertEqual(len(json.loads(body)["nodes"]), 2)
-        self.js(self.model(), """
-          (async () => {
-            let response, headers;
-            globalThis.fetch = async (_, opts) => { headers = opts.headers; return response; };
-            response = {status:200, ok:true, headers:{get:()=>"v2"}, json:async()=>{throw Error("short body");}};
-            await load(false); assert.equal(shown(F.nodes[0]), "unk");
-            response = {status:304}; await load(false);
-            assert(!("If-None-Match" in headers)); assert.equal(shown(F.nodes[0]), "unk");
-            data.nodes[0][3] = "d"; data.nodes[0][18] = "down";
-            response = {status:200, ok:true, json:async()=>data}; await load(false);
-            assert.equal(shown(F.nodes[0]), "down");
-          })();
-        """)
-
-    def test_gate3_5_vm_evidence_dated_in_share(self):
-        self.rows[0]["Status"] = 2
-        fm = self.model(view([vm("app.corp.example.mil")], self.now, age=181))
-        self.js(fm, """
-          openCard([F.by["1"]]); assert.equal(shown(F.by["1"]), "down");
-          assert(card().includes("(LATE)")); assert(panel.text.includes("as of " + hm((data.now-181)*1000) + " (LATE)"));
-          assert(window.SAWallFleet.nodes.html(panel.rows, panel.ctx).includes("(LATE)"));
-          const painted = [];
-          document.createElement = () => ({getContext: () => ({
-            scale(){}, fillRect(){}, fillText(t){painted.push(t);}, measureText(t){return {width:t.length*7};}
-          })});
-          window.SAWallFleet.nodes.picture(panel.rows, panel.ctx);
-          assert(painted.some(t => t.includes("heartbeat OK") && t.includes("(LATE)")));
-          advance(600); refresh();
-          assert(panel.rows[0].vc.includes("(NOT CURRENT)"));
-        """)
 
     def test_gate3_6_slow_second_node_page(self):
         clock = [self.now]
@@ -1090,13 +853,6 @@ class Gate3(unittest.TestCase):
                 self.assertEqual(by_name(fm)["APP"][18:], ["unk", None])
                 self.assertEqual(fm["verdict"]["state"], "stale")
 
-    def test_gate3_9_service_tooltip_uses_members(self):
-        self.rows[0]["Status"] = 2
-        self.js(self.model(), """
-          services(); assert.equal(gState(F.groups[0]).st, "crit");
-          assert(!P.svc.children[0].attrs.title.includes("SolarWinds says"));
-          assert(JSON.stringify(P.svc).includes("1 down"));
-        """)
 
     def test_gate3_10_monitor_only_ad_reader_off(self):
         from test_netapp_live import cfg_for
@@ -1107,51 +863,15 @@ class Gate3(unittest.TestCase):
             self.assertEqual(cfg.wall_fleet_why, "")
             self.assertEqual(cfg.swis_url, "")
 
-    def test_gate3_p2_2_last_known_poll_in_share(self):
-        for poll in (self.now - 86400, None):
-            self.rows[0].update(Status=2, LastSync=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(poll)) if poll else None)
-            self.js(self.model(), """
-              const n = F.by["1"]; openCard([n]);
-              assert.equal(panel.rows[0].sev, "stale");
-              const expected = n.polled ? "SolarWinds last polled " + hm(n.polled*1000) : "SolarWinds last poll unknown";
-              assert(panel.text.startsWith("[" + ST_WORD[n.c] + " - last known, " + expected + "]"));
-              assert(phrase(n).includes(expected));
-            """)
-
-    def test_gate3_p2_7_timeout_releases_busy(self):
-        self.js(self.model(), """
-          (async () => {
-            let timeout, calls=0, ms;
-            globalThis.setTimeout = (fn, delay) => { timeout=fn; ms=delay; };
-            globalThis.fetch = (_, opts) => new Promise((_, reject) => {
-              calls++; opts.signal.addEventListener("abort", () => reject(Error("timed out")));
-            });
-            const first = load(false); assert(BUSY); assert.equal(ms, 60000);
-            timeout(); await first; assert(!BUSY); assert(FAIL); assert.equal(shown(F.nodes[0]), "unk");
-            const second = load(false); assert.equal(calls, 2); timeout(); await second;
-          })();
-        """)
-
 
 class Gate4(unittest.TestCase):
     setUp = Gate.setUp
-    js = Gate.js
     model = Gate3.model
 
     def delivered(self):
         fm = self.model()
         _, fm["wall"] = StaleNeverGreen().area(fm, self.now)
         return fm
-
-    def test_gate4_1_board_obeys_wall_feed_failure(self):
-        self.js(self.model(), """
-          api.feed = () => ({state:"auth"}); api.feedFresh = () => "stale";
-          assert.equal(shown(F.nodes[0]), "unk");
-          assert.equal(gState(F.groups[0]).st, "stale");
-          openCard([F.nodes[0]]); assert(panel.text.startsWith("[UNKNOWN]"));
-        """)
-
-
 
 
     @unittest.skipUnless(shutil.which("node"), "no node")
@@ -1215,39 +935,6 @@ class Gate4(unittest.TestCase):
         """
         subprocess.run(["node", "-e", wall_js, os.path.join(FILES, "static", "wall-page.js")], check=True)
 
-    def test_gate4_5_copy_and_save_recompute_at_click(self):
-        Gate3.expiring(self)
-        self.js(self.model(), """
-          (async () => {
-            nodesPanel = realPanel;
-            const painted = [], saved = [], copies = [];
-            document.createTextNode = t => t; document.body = el();
-            document.addEventListener = () => {}; document.querySelector = () => null; document.querySelectorAll = () => [];
-            window.addEventListener = () => {};
-            document.createElement = tag => Object.assign(el(tag), {
-              setAttribute(){},
-              append(...xs) { xs.forEach(x => { if (x != null) this.children.push(x); }); },
-              classList: {add(){}, remove(){}, toggle(){}, contains(){ return false; }},
-              getContext:()=>({scale(){}, fillRect(){}, fillText(t){painted.push(t);},
-                measureText(t){return {width:t.length*6};}}),
-              toBlob: cb => cb(new Blob([painted.join(" ")])), toDataURL:()=>painted.join(" "),
-              click(){saved.push(this.href);}
-            });
-            window.ClipboardItem = globalThis.ClipboardItem = class { constructor(parts){this.parts=parts;} };
-            window.isSecureContext = true;
-            globalThis.navigator = {clipboard:{write:async items => copies.push(items[0].parts)}};
-            loadPortal();
-            openCard([F.nodes[0]]);
-            const buttons = P.ov.querySelectorAll("button");
-            const shareBtn = buttons.find(b => b.className && b.className.includes("share-teams"));
-            assert(painted.includes("UP")); painted.length = 0; advance(6);
-            shareBtn.listeners.click({ preventDefault() {}, stopPropagation() {} });
-            await new Promise(r => setTimeout(r, 0));
-            assert((await (await copies[0]["text/plain"]).text()).startsWith("[UNKNOWN]"));
-            assert((await (await copies[0]["text/html"]).text()).includes("[UNKNOWN]"));
-            assert((await (await copies[0]["image/png"]).text()).includes("UNKNOWN"));
-          })();
-        """)
 
     def test_gate4_6_down_and_conditions_ignore_vcenter(self):
         self.rows[0]["Status"] = 2
@@ -1260,13 +947,6 @@ class Gate4(unittest.TestCase):
             self.assertEqual(wf.conds(fm, self.now), wf.conds(base, self.now))
             self.assertNotIn("vCenter", str(wf.conds(fm, self.now)))
 
-    def test_gate4_7_unknown_status_suppresses_up_text(self):
-        self.rows[0].update(Status=True, StatusDescription="Node status is Up.")
-        self.js(self.model(), """
-          const fields = cardDetails(F.by["1"], shown(F.by["1"])).filter(Boolean);
-          assert(fields.some(([k,v]) => k === "SolarWinds says" && !v.includes("Node status is Up.")));
-          assert(!fields.find(([k]) => k === "Status")[1].includes("Up"));
-        """)
 
     def test_gate4_8_future_poll_stays_unknown(self):
         row = dict(self.rows[0], LastSync=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self.now + 181)))
@@ -1349,78 +1029,6 @@ class Gate4(unittest.TestCase):
         fm = wf.model(snap(self.rows, self.groups, clock[0], age=0), v, OPTS, clock[0])
         self.assertEqual((by_name(fm)["DB"][18], fm["cmp"]["vc_read"]), ("down", False))
 
-    def test_current_unique_override_and_expiry(self):
-        self.rows[1].update(Status=2, IPAddress="192.0.2.11")
-        guest = vm("db.corp.example.mil", power="poweredOff")
-        vc = view([guest], self.now)
-        other = view([], self.now, age=179, name="vc02.corp.example.mil")["sources"]
-        vc["sources"].update(other)
-        fm = self.model(vc)
-        db = by_name(fm)["DB"]
-        self.assertEqual(db[18:], ["off", self.now + 1])
-        self.assertRegex(db[8], r"^Powered off \(vCenter, as of \d\d:\d\d\)$")
-        self.assertEqual((fm["verdict"]["state"], fm["verdict"]["valid_until"]), ("ok", self.now + 1))
-        self.js(fm, """
-            const n = F.by["2"]; assert.equal(shown(n), "off"); assert(share(n).phrase.startsWith("Powered off (vCenter, as of "));
-            api.feed = k => k.startsWith("vc:") ? {} : null; api.feedFresh = () => "stale";
-            assert.equal(shown(n), "unk"); assert.equal(gState(F.groups[n.g]).st, "stale");
-            api.feed = () => null;
-            advance(1); assert.equal(shown(n), "unk"); assert.equal(share(n).st, "UNKNOWN");
-        """)
-        for bad in (dict(at=None), dict(at=self.now-180), dict(state="error"), dict(snap={}),
-                    dict(snap={"vms": [guest]})):
-            other_row = next(iter(other.values()))
-            backup = dict(other_row)
-            other_row.update(bad)
-            self.assertEqual(by_name(self.model(vc))["DB"][18], "down", bad)
-            other_row.update(backup)
-        self.rows[0]["_read_at"] = self.now - 240
-        self.assertEqual(by_name(self.model(vc))["DB"][18], "down")
-        del self.rows[0]["_read_at"]
-        other_row["aliases"] = ["vc03.corp.example.mil"]
-        self.assertEqual(by_name(self.model(vc))["DB"][18], "down")
-        del other_row["aliases"]
-        other_row["vcenter_omitted"] = True
-        self.assertEqual(by_name(self.model(vc))["DB"][18], "down")
-        del other_row["vcenter_omitted"]
-        guest["_read_at"] = self.now - 240
-        self.assertEqual(by_name(self.model(vc))["DB"][18], "down")
-        del guest["_read_at"]
-        self.rows[0]["IPAddress"] = "192.0.2.11"
-        self.assertEqual(by_name(self.model(vc))["DB"][18], "down")
-        self.rows[0]["IPAddress"] = "192.0.2.10"
-        for name, ip, verdict in (("DB", "", "down"), ("DB", "192.0.2.11", "off"),
-                                  ("other.corp.example.mil", "192.0.2.11", "down"),
-                                  ("db.corp.example.mil", "192.0.2.99", "down")):
-            inventory = view([vm(name, ip=ip, power="poweredOff")], self.now)
-            self.assertEqual(by_name(self.model(inventory))["DB"][18], verdict)
-
-    def test_gate4_13_vcenter_inventory_only(self):
-        fm = self.model(view([vm("extra", hb="green", tools="guestToolsNotRunning")], self.now))
-        self.assertEqual(fm["verdict"]["total"], 2)
-        self.js(fm, """
-          const n = F.nodes.find(n => n.vconly);
-          assert.equal(shown(n), "info"); assert.equal(share(n).st, "INFO");
-          assert.equal(gState(F.groups[n.g]).st, "info"); assert.equal(counts().up, 2);
-          assert(coverageCurrent()); advance(180); assert(!coverageCurrent());
-        """)
-
-    def test_gate4_14_unique_exact_match_only(self):
-        for guests, note in (([vm("APP")], ""), ([vm("other", guest="APP.CORP.EXAMPLE.MIL.")], "1"),
-                             ([vm("other", ip="192.0.2.10")], "1"),
-                             ([vm("app.corp.example.mil"), vm("other", ip="192.0.2.10")], "")):
-            self.rows[1]["IPAddress"] = "192.0.2.11"
-            fm = self.model(view(guests, self.now))
-            self.assertEqual(by_name(fm)["APP"][9], note)
-        self.js(self.model(view([vm("app.corp.example.mil")], self.now)), """
-          openCard([F.by["1"]]);
-          const note = "vCenter says: powered on · heartbeat OK, as of " + hm((data.now-20)*1000);
-          assert(panel.text.includes(note)); assert(window.SAWallFleet.nodes.html(panel.rows,panel.ctx).includes(note));
-          openCard([F.by["2"]]); assert(!panel.text.includes("vCenter says:")); assert(!card().includes("vCenter says:"));
-        """)
-        vc = view([vm("app.corp.example.mil")], self.now)
-        vc["sources"]["vcenter:b"] = dict(kind="vcenter", state="never", at=None)
-        self.assertEqual(by_name(self.model(vc))["APP"][9], "")
 
     def test_gate4_15_non_unicast_ips_never_match(self):
         self.rows[0]["Status"] = 2
@@ -1478,23 +1086,9 @@ class Gate4(unittest.TestCase):
 
 class Gate5(unittest.TestCase):
     setUp = Gate.setUp
-    js = Gate.js
     model = Gate3.model
     delivered = Gate4.delivered
     role = Path(FILES).parent
-
-
-
-
-    def test_gate5_5_hit_current_row(self):
-        self.js(self.model(), """
-          const old = F.groups[0];
-          LAY.blocks = [{g:old,name:old.name,kind:old.kind,keys:old.nodes.map(n=>n.key),x:0,y:0,top:10,w:100,rows:1,per:10}];
-          P.cv = {clientWidth:100,getBoundingClientRect:()=>({left:0,top:0,width:100})};
-          data.nodes[0][18] = "down"; F = adapt(data);
-          const latest = hit({clientX:1,clientY:12}).n;
-          assert.strictEqual(latest,F.by[old.nodes[0].key]); assert.equal(shown(latest),"down");
-        """)
 
 
     def test_gate5_7_membership_cursor(self):
@@ -1512,14 +1106,6 @@ class Gate5(unittest.TestCase):
         self.assertIn("ContainerID > @container OR (ContainerID = @container AND MemberPrimaryID > @member)", client.q[-1][0])
         self.assertTrue(client.q[-1][0].endswith("ORDER BY ContainerID, MemberPrimaryID"))
 
-    def test_gate5_11_contradictory_status(self):
-        self.rows[0].update(Status=2, PercentLoss=0, StatusDescription="Node status is Up.")
-        self.js(self.model(), """
-          const n = F.by["1"], fields = cardDetails(n, shown(n));
-          assert(!JSON.stringify(fields).includes("Node status is Up."));
-          assert(fields.some(r=>r && r[0]==="SolarWinds says"));
-          openCard([n]); assert(!panel.text.includes("Node status is Up."));
-        """)
 
     def test_gate5_12_conflicting_node_id(self):
         self.rows = [sw_row(1,"A-down",2),sw_row(1,"Z-up")]
@@ -1527,15 +1113,6 @@ class Gate5(unittest.TestCase):
         self.assertEqual([r[18] for r in fm["nodes"] if r[13]=="1"], ["unk"])
         self.assertFalse(fm["complete"])
 
-    def test_gate5_13_invalid_deadlines(self):
-        self.js(self.delivered(), """
-          for (const bad of ["invalid","Infinity",null]) {
-            data.wall.fleet.valid_until = bad;
-            data.nodes[0][19] = data.groups[0][3].valid_until = bad;
-            F = adapt(data);
-            assert.deepEqual([shown(F.nodes[0]),gState(F.groups[0]).st], ["unk","stale"]);
-          }
-        """)
 
     def test_gate5_14_setting_types(self):
         from test_netapp_live import cfg_for
@@ -1563,22 +1140,6 @@ class Gate5(unittest.TestCase):
                 history = wf.Since(path)
                 self.assertEqual((history.d,history.last),({},{}))
 
-    def test_gate5_16_surrogate_response_bytes(self):
-        from site_portal import WallLive
-        from test_netapp_live import cfg_for
-        self.groups["list"][0][1] = "DB\ud800"
-        self.rows[0].update(Caption="WEB\ud800", Status=2)
-        fm = self.model()
-        overview = wm.build(None, None, None, {}, wm.Tracker(), self.now, fleet=fm)
-        for model in (fm, overview):
-            self.assertIn("DB\ufffd".encode(), json.dumps(model, ensure_ascii=False).encode("utf-8"))
-        with tempfile.TemporaryDirectory() as tmp:
-            cfg = cfg_for(tmp, PORTAL_WALL_MONITOR_OPTS={})
-            live = WallLive(cfg, None, fleet=Gate.live(self, snap(self.rows, self.groups, self.now)).fleet.reader)
-            for body in (live.answer()[1], live.fleet.answer(live.collector)[1]):
-                self.assertIn("DB\ufffd", str(json.loads(body)))
-                body.encode("utf-8")
-        self.js(self.model(), r'assert.equal(encoded("DB\ud800"), "DB%EF%BF%BD");')
 
     def test_gate5_18_solarwinds_ca_is_private(self):
         import yaml
@@ -1611,7 +1172,6 @@ class Gate5(unittest.TestCase):
 
 class MonitorIsolationFixes(unittest.TestCase):
     setUp = Gate.setUp
-    js = Gate.js
 
     def test_duplicate_on_page_boundary(self):
         rows = [sw_row(i, str(i)) for i in range(1, 1001)]
@@ -1695,40 +1255,9 @@ class MonitorIsolationFixes(unittest.TestCase):
                 code, body = board.answer(None)
                 self.assertEqual((code, json.loads(body)["boot"], json.loads(body)["seq"]), (404, board.boot, 1))
 
-    def test_ordered_board_after_restart(self):
-        fm = wf.model(snap(self.rows, self.groups, self.now), None, OPTS, self.now)
-        self.js(fm, """
-          (async () => {
-            async function reply(boot, seq, status=200) {
-              globalThis.fetch = async () => ({ok:status===200,status,json:async()=>({...data,boot,seq,title:boot+"/"+seq})});
-              await load(false);
-            }
-            await reply(9, 12); await reply(9, 11); assert.equal(F.title, "9/12");
-            await reply(10, 1); assert.equal(F.title, "10/1");
-            await reply(9, 20, 503); assert.equal(FAIL, "");
-            await reply(10, 3, 503); assert(FAIL);
-            await reply(10, 2); assert(FAIL);
-            await reply(10, 4); assert.equal(FAIL, ""); assert.equal(F.title, "10/4");
-          })();
-        """)
 
-
-NODE_JS = r"""
-const fs = require("fs"), vm = require("vm");
-const doc = {createElement: () => ({getContext: () => null, style: {}}), fonts: null};
-const ctx = {setInterval(){}, window: {}, document: doc, navigator: {}, console: console};
-vm.createContext(ctx);
-vm.runInContext(fs.readFileSync(process.argv[2], "utf8"), ctx);
-const N = ctx.window.SAWallFleet.nodes;
-const L = JSON.parse(process.argv[3]), c = JSON.parse(process.argv[4]);
-process.stdout.write(JSON.stringify({text: N.text(L, c), html: N.html(L, c), line: L.map(N.line)}));
-"""
-
-
-@unittest.skipUnless(shutil.which("node"), "no node")
 class Gate7(unittest.TestCase):
     setUp = Gate.setUp
-    js = Gate.js
     model = Gate3.model
     delivered = Gate4.delivered
 
@@ -1777,26 +1306,6 @@ class Gate7(unittest.TestCase):
         self.assertEqual([(g[0], g[3]["state"], g[3]["total"]) for g in fm["groups"]],
                          [("App", "stale", 1), (wf.NO_GROUP, "stale", 2)])
         self.assertFalse(wf.conds(fm, self.now)[1])
-
-    def test_keyboard_before_fleet_response(self):
-        self.js(self.model(), """
-          F = null; api.S.area = "monitor"; B = el(); B.isConnected = true; P.cv = el();
-          document.addEventListener = (type, fn) => {document[type] = fn;};
-          wire();
-          for (const key of ["ArrowRight", "ArrowLeft", "Enter", " "]) {
-            const e = {key, target: {matches: () => true, closest: () => null},
-                       preventDefault: () => assert.fail("handled key before first response")};
-            document.keydown(e); B.listeners.keydown(e);
-          }
-        """)
-
-    def test_missing_fleet_renderer_disables_monitor(self):
-        fm = self.delivered()
-        fm["missingRenderer"] = True
-        self.js(fm, """
-          assert(!api.areaOn("monitor"));
-          assert(!api.areaList().some(a => a.id === "monitor" && a.on));
-        """)
 
 
 class MonitorAllowList(unittest.TestCase):
@@ -1860,7 +1369,6 @@ class MonitorAllowList(unittest.TestCase):
 @unittest.skipUnless(shutil.which("node"), "no node")
 class Gate8(unittest.TestCase):
     setUp = Gate.setUp
-    js = Gate.js
     model = Gate3.model
 
     def test_up_description_requires_a_whole_up_word(self):
@@ -1886,325 +1394,6 @@ class Gate8(unittest.TestCase):
         fm = self.model()
         self.assertEqual(fm["groups"][0][3]["state"], "crit")
         self.assertFalse(wf.conds(fm, self.now)[1])
-
-    def test_load_without_abort_controller(self):
-        self.js(self.model(), """
-          (async () => {
-            delete globalThis.AbortController;
-            let calls = 0;
-            globalThis.fetch = (url, opts) => {
-              calls++;
-              assert(!("signal" in opts));
-              if (calls === 1) throw Error("offline");
-              return Promise.resolve({status:200, json:async () => data});
-            };
-            await load(false); assert(!BUSY); assert.equal(FAIL, "offline");
-            await load(false); assert(!BUSY); assert.equal(FAIL, ""); assert.equal(calls, 2);
-          })();
-        """)
-
-    def test_null_canvas_lists_node_and_opens_text_card(self):
-        self.rows = self.rows[:1]
-        self.groups["members"].pop("2")
-        self.js(self.model(), """
-          nodesPanel = realPanel;
-          document.createTextNode = t => t;
-          document.createElement = tag => Object.assign(el(tag), {setAttribute(){}, getContext:() => null});
-          P.cv = document.createElement("canvas"); P.cv.style = {};
-          P.gcue = el(); P.gw = Object.assign(el("div", "", [P.cv]), {isConnected:true, clientWidth:600, clientHeight:400});
-          drawGrid();
-          const nodeRow = P.gw.querySelectorAll("div").find(e => e.attrs && e.attrs["data-k"] === F.nodes[0].key);
-          assert(nodeRow && JSON.stringify(nodeRow.children).includes("APP"));
-          openCard([F.by[nodeRow.attrs["data-k"]]]);
-          assert(card().includes("APP") && card().includes("Share to Teams"));
-          assert(!P.ov.querySelectorAll("img").length);
-        """)
-
-
-class ShareText(unittest.TestCase):
-    def run_js(self, L, c):
-        d = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, d, True)
-        js = os.path.join(d, "t.js")
-        with open(js, "w") as fh:
-            fh.write(NODE_JS)
-        out = subprocess.run(["node", js, os.path.join(FILES, "static", "wall-fleet.js"), json.dumps(L), json.dumps(c)],
-                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, timeout=60)
-        self.assertEqual(out.returncode, 0, out.stderr)
-        return json.loads(out.stdout)
-
-    def test_the_lines_the_user_asked_for(self):
-        L = [{"st": "DOWN", "sev": "crit", "name": "SITEADIRDCV01", "svc": "Active Directory", "ip": "192.0.2.12",
-              "host": "sitea-esx01.corp.example.mil", "phrase": "down 21 min (since 05:21)", "downSince": "05:21", "downFor": "21 min", "downSec": 1260},
-             {"st": "WARN", "sev": "warn", "name": "SITEACERTV02", "svc": "Certificate Services", "ip": "",
-              "phrase": "packet loss 8% (12 min, since 05:30)", "downSince": "05:30", "downFor": "12 min", "downSec": 720}]
-        c = {"site": "SITEA", "stamp": "05:42", "day": "26 Nov", "zone": "Berlin", "src": "SolarWinds every 60 s", "link": "https://portal.example.mil/portal/wall?area=monitor", "stale": ""}
-        o = self.run_js(L, c)
-        self.assertEqual(o["line"][0], "SITEADIRDCV01 | 192.0.2.12 / sitea-esx01.corp.example.mil | Active Directory | 05:21 | 21 min")
-        self.assertEqual(o["line"][1], "SITEACERTV02 | no IP | Certificate Services | 05:30 | 12 min")
-        self.assertTrue(o["text"].startswith("SITEA \u00b7 26 Nov 05:42 Berlin \u00b7 1 node down, 1 warning\n\nNode | Server | Service | Down since | Down for\nSITEADIRDCV01 | 192.0.2.12 / sitea-esx01.corp.example.mil | Active Directory | 05:21 | 21 min"))
-        self.assertTrue(o["text"].endswith("\nWall: https://portal.example.mil/portal/wall?area=monitor"))
-        self.assertIn("<th>Node</th>", o["html"].replace(' style="text-align:left;padding:4px 10px 4px 0;border-bottom:1px solid #8b95a3;font-weight:700"', ""))
-
-    def test_everything_escaped(self):
-        bad = '<img src=x onerror="alert(1)">&\'"'
-        L = [{"st": "DOWN", "sev": "crit", "name": bad, "svc": bad, "ip": bad, "phrase": bad}]
-        c = {"site": bad, "stamp": "05:42", "day": "", "zone": "", "src": bad, "link": 'javascript:"><script>x()</script>', "stale": bad}
-        o = self.run_js(L, c)
-        h = o["html"]
-        self.assertNotIn("<img", h)
-        self.assertNotIn("<script", h)
-        self.assertNotIn('onerror="', h)
-        self.assertIn("&lt;img src=x onerror=&quot;alert(1)&quot;&gt;&amp;&#39;&quot;", h)
-        self.assertIn('<a href="#">', h)                                     # http(s) links only (the page makes it from location.origin)
-        many = [dict(L[0], name="N%03d" % i, ip="192.0.2.%d" % ((i % 200) + 1), svc="Databases", downSince="05:00", downFor="42 min", downSec=2520) for i in range(250)]
-        o = self.run_js(many, dict(c, site="S"))
-        self.assertTrue(o["text"].startswith("S \u00b7 05:42 \u00b7 250 nodes down\n\nNode | Server | Service | Down since | Down for\n"))
-        self.assertEqual(o["text"].count(" | Databases | 05:00 | 42 min"), 200)
-        self.assertIn("+50 more on the wall", o["text"])
-        self.assertNotIn("<script", o["html"])
-        self.assertIn('<a href="#">', o["html"])
-
-    def test_50_down_nodes_report_card_ordering_columns_none_ticked_and_picture(self):
-        """1.140.0: 50 down nodes (scrambled order), full report card header, all 5 columns,
-        longest down first, wall link last, none-ticked Share/Copy behaviour, and compact 50-row picture (+10 more > 40)."""
-        driver = r"""
-        const fs = require("fs"), vm = require("vm"), assert = require("assert");
-        const fleetSrc = fs.readFileSync(process.argv[1], "utf8");
-        const portalSrc = fs.readFileSync(process.argv[2], "utf8");
-        const painted = [];
-        const canvases = [];
-        const fakeCanvas = () => {
-          const texts = [];
-          const cv = {
-            width: 0, height: 0, style: {},
-            getContext: () => ({
-              scale() {}, fillRect() {}, strokeRect() {}, beginPath() {}, arc() {}, stroke() {}, fill() {}, setLineDash() {},
-              fillText(t) { texts.push(String(t)); },
-              measureText(t) { return { width: String(t).length * 7 }; },
-            }),
-            toDataURL() { canvases.push({ w: cv.width, h: cv.height, texts: texts.slice() }); return "data:image/png;base64,AA=="; },
-          };
-          painted.push(texts);
-          return cv;
-        };
-        function mkNode(tag) {
-          const n = {
-            tagName: String(tag || "div").toUpperCase(), className: "", children: [], style: {}, attrs: {}, listeners: {},
-            hidden: false, disabled: false, textContent: "",
-            classList: {
-              _s: new Set(),
-              add(...ks) { ks.forEach(k => this._s.add(k)); },
-              remove(...ks) { ks.forEach(k => this._s.delete(k)); },
-              contains(k) { return this._s.has(k); },
-              toggle(k, f) { if (f === undefined ? this._s.has(k) : !f) this._s.delete(k); else this._s.add(k); },
-            },
-            get firstChild() { return this.children[0] || null; },
-            get lastChild() { return this.children[this.children.length - 1] || null; },
-            setAttribute(k, v) { this.attrs[k] = String(v); },
-            getAttribute(k) { return this.attrs[k] || null; },
-            appendChild(c) { this.children.push(c); return c; },
-            append(...xs) { xs.forEach(x => { if (typeof x === "string") this.textContent += x; else if (x) this.children.push(x); }); },
-            removeChild(c) { const i = this.children.indexOf(c); if (i >= 0) this.children.splice(i, 1); },
-            addEventListener(ev, fn) { (this.listeners[ev] = this.listeners[ev] || []).push(fn); },
-            querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
-            querySelectorAll(sel) {
-              const out = [], cls = sel.startsWith(".") ? sel.slice(1) : "";
-              const walk = x => {
-                for (const c of (x.children || [])) {
-                  if (cls && String(c.className || "").split(/\s+/).includes(cls)) out.push(c);
-                  walk(c);
-                }
-              };
-              walk(this);
-              return out;
-            },
-            closest() { return null; },
-            focus() {},
-          };
-          return n;
-        }
-        const doc = {
-          hidden: false,
-          documentElement: { classList: { add() {}, toggle() {} } },
-          body: { dataset: {}, appendChild() {}, removeChild() {} },
-          createElement: tag => (tag === "canvas" ? fakeCanvas() : mkNode(tag)),
-          createTextNode: t => ({ nodeType: 3, textContent: String(t) }),
-          querySelector: () => null,
-          querySelectorAll: () => [],
-          getElementById: () => null,
-          addEventListener() {},
-          fonts: null,
-        };
-        const nowSec = 1795852800; // 2026-11-28 08:00:00 UTC
-        const win = { document: doc, isSecureContext: true, addEventListener() {}, removeEventListener() {}, setInterval() { return 0; } };
-        const ctx = {
-          window: win, document: doc, navigator: {}, location: { origin: "https://portal.corp.example.mil", href: "https://portal.corp.example.mil/portal/wall?area=monitor" },
-          setInterval() { return 0; }, setTimeout() { return 0; }, clearTimeout() {}, requestAnimationFrame() {},
-          performance: { now: () => 0 }, Blob, Promise, Uint8Array, Intl, Date, console, assert,
-        };
-        ctx.globalThis = ctx;
-        vm.createContext(ctx);
-        vm.runInContext(portalSrc, ctx);
-
-        // Build 50 down nodes with scrambled down-since times (from 5 min ago to 50*17=850 min ago) across services & ESXi hosts
-        const svcs = ["Active Directory", "Databases", "ServiceNow MID", "Certificate Services", "Network access", "Storage"];
-        const hosts = ["sitea-esx01.corp.example.mil", "sitea-esx02.corp.example.mil", "sitea-esx03.corp.example.mil", ""];
-        const groups = svcs.map((name, i) => [name, "g", "d", { state: "crit", label: "down", total: 10, up: 0, down: 10, warn: 0, valid_until: nowSec + 600 }]);
-        const rawNodes = [];
-        // Intentional non-monotonic order: rank 0..49 scrambled via (i * 19 + 7) % 50
-        for (let i = 0; i < 50; i++) {
-          const rank = (i * 19 + 7) % 50; // 0 = longest down (850 min), 49 = shortest down (17 min)
-          const downMin = (50 - rank) * 17; // rank 0 -> 850 min (14 h 10 min); rank 49 -> 17 min
-          const sinceSec = nowSec - downMin * 60;
-          const gi = rank % svcs.length;
-          const hi = rank % hosts.length;
-          const name = "SITEANODE" + String(rank + 1).padStart(2, "0"); // SITEANODE01 = longest down, SITEANODE50 = shortest
-          const ip = "192.0.2." + (10 + rank);
-          rawNodes.push([gi, name, ip, "d", null, 100, sinceSec, 1, "No reply", "", hi < 3 ? hi : -1, -1, "", String(1000 + rank), [], nowSec - 20, "Node status is Down.", -1, "down", nowSec + 600]);
-        }
-        const fleetAnswer = {
-          now: nowSec, boot: 1, seq: 1, seconds: 60, zone: "UTC", title: "Ops center", enclave: "SITEA",
-          group_by: "groups", late: 180, stale: 600,
-          feed: { state: "ok", asof: nowSec - 15, why: "" },
-          verdict: { state: "crit", label: "down", total: 50, up: 0, down: 50, warn: 0, valid_until: nowSec + 600 },
-          groups, hosts: hosts.slice(0, 3), models: [], vcs: [], vmw: {},
-          nodes: rawNodes, cmp: {}, counts: { d: 50, w: 0, u: 0, p: 0, m: 0, x: 0 }, incomplete: [], notes: [],
-        };
-        const api = {
-          h(t, c, kids, at) {
-            const e = mkNode(t); e.className = c || "";
-            if (at) for (const k in at) if (at[k] != null && at[k] !== false) e.setAttribute(k, at[k]);
-            (kids || []).forEach(k => { if (typeof k === "string") e.textContent += k; else if (k) e.appendChild(k); });
-            return e;
-          },
-          add(e, ks) { (ks || []).forEach(k => { if (k) e.appendChild(k); }); return e; },
-          W: () => ({ enclave: "SITEA", title: "Ops center", late: 180, stale: 600, feeds: {} }),
-          S: { area: "monitor" },
-          NOW: () => nowSec * 1000,
-          frozen: () => true,
-          feed: k => (k === "sw:fleet" ? { state: "ok" } : null),
-          feedFresh: () => "ok",
-          unreach: () => false,
-          hm: ms => new Date(ms).toISOString().slice(11, 16),
-          hms: ms => new Date(ms).toISOString().slice(11, 19),
-          when: ms => new Date(ms).toISOString().slice(11, 16),
-          dur: ms => {
-            const m = Math.max(0, Math.round(ms / 60000));
-            return m < 60 ? m + " min" : Math.floor(m / 60) + " h" + (m % 60 ? " " + (m % 60) + " min" : "");
-          },
-          ago: s => Math.round(s) + " s ago",
-          zoneName: () => "UTC",
-          styleName: () => "Strata",
-          word: (s, t) => mkNode("span"),
-          ROT: { on: false },
-          src: "/portal/api/wall",
-          qs: new URLSearchParams(""),
-          test: false,
-        };
-        ctx.api = api;
-        ctx.fleetAnswer = fleetAnswer;
-        ctx.canvases = canvases;
-        let captured = null;
-        vm.runInContext(fleetSrc.replace(/\}\)\(\);\s*$/, () => `
-          A = api; F = adapt(fleetAnswer);
-          build();
-          notUp();
-          // 1. Unified 'Share to Teams' control shows count 50; ticking 3 updates count to 3; Clear restores 50.
-          assert.strictEqual(P.copyAll.querySelector(".t").textContent, "Share to Teams");
-          assert.strictEqual(P.copyAll.querySelector(".cnt").textContent, "50");
-          assert.strictEqual(P.selc.textContent, "0 selected");
-          assert.strictEqual(P.clr.hidden, true);
-          SEL["1000"] = 1; SEL["1005"] = 1; SEL["1010"] = 1; notUp();
-          assert.strictEqual(P.copyAll.querySelector(".t").textContent, "Share to Teams");
-          assert.strictEqual(P.copyAll.querySelector(".cnt").textContent, "3");
-          assert.strictEqual(P.selc.textContent, "3 selected");
-          assert.strictEqual(P.clr.hidden, false);
-          SEL = Object.create(null); notUp();
-          assert.strictEqual(P.copyAll.querySelector(".t").textContent, "Share to Teams");
-          assert.strictEqual(P.copyAll.querySelector(".cnt").textContent, "50");
-
-          // 2. None-ticked openCard bulk shares ALL 50 down nodes, longest down first!
-          const origOpen = openCard;
-          let bulkRows = null, bulkCtx = null;
-          openCard = (L, kind) => {
-            L = L.slice().sort(nodeOrder);
-            bulkRows = L.map(share);
-            bulkCtx = ctx(L, kind);
-          };
-          const initL = notUpList();
-          openCard(initL, "bulk");
-          assert.strictEqual(bulkRows.length, 50, "None ticked must share all 50 down nodes");
-          assert.strictEqual(bulkRows[0].name, "SITEANODE01", "Longest down must be first");
-          assert.strictEqual(bulkRows[49].name, "SITEANODE50", "Shortest down must be last");
-          for (let i = 1; i < bulkRows.length; i++) {
-            assert(bulkRows[i - 1].since <= bulkRows[i].since, "Must be strictly sorted longest down first at " + i);
-          }
-
-          // 3. Select all down -> selected() also strictly longest down first!
-          B.listeners.click[0]({ target: P.selall });
-          const selList = selected();
-          assert.strictEqual(selList.length, 50);
-          assert.strictEqual(selList[0].name, "SITEANODE01");
-          assert.strictEqual(selList[49].name, "SITEANODE50");
-
-          // 4. Full report card text, HTML, and picture (both 50 rows and 40 rows)
-          const N = window.SAWallFleet.nodes;
-          // Deliberately pass scrambled rows to verify nodes.text/html/picture also enforce longest down first!
-          const scrambled = bulkRows.slice().reverse();
-          const txt = N.text(scrambled, bulkCtx);
-          const html = N.html(scrambled, bulkCtx);
-          const lines = txt.split("\\n");
-          assert.strictEqual(lines[0], "SITEA \\u00b7 28 Nov 08:00 UTC \\u00b7 50 nodes down", "Header mismatch: " + lines[0]);
-          assert.strictEqual(lines[2], "Node | Server | Service | Down since | Down for");
-          // First data row is SITEANODE01 (longest down: 14 h 10 min, since 17:50, IP / host)
-          assert.strictEqual(lines[3], "SITEANODE01 | 192.0.2.10 / sitea-esx01.corp.example.mil | Active Directory | 17:50 | 14 h 10 min", "Row 1 mismatch: " + lines[3]);
-          // 4th node (rank 3) has no ESXi host -> Server is IP only
-          assert.strictEqual(lines[6], "SITEANODE04 | 192.0.2.13 | Certificate Services | 18:41 | 13 h 19 min", "Row 4 mismatch: " + lines[6]);
-          // 50th node (shortest down: 17 min)
-          assert.strictEqual(lines[52], "SITEANODE50 | 192.0.2.59 / sitea-esx02.corp.example.mil | Databases | 07:43 | 17 min", "Row 50 mismatch: " + lines[52]);
-          // Wall link MUST be last
-          assert.strictEqual(lines[lines.length - 1], "Wall: https://portal.corp.example.mil/portal/wall?area=monitor");
-
-          // HTML table has all 5 headers, ordered rows, and Wall link last
-          assert(html.includes("<b>SITEA \\u00b7 28 Nov 08:00 UTC \\u00b7 50 nodes down</b>"));
-          for (const col of ["Node", "Server", "Service", "Down since", "Down for"]) assert(html.includes(">" + col + "</th>"));
-          assert(html.indexOf("SITEANODE01") < html.indexOf("SITEANODE22") && html.indexOf("SITEANODE22") < html.indexOf("SITEANODE50"));
-          assert(html.includes("192.0.2.10 / sitea-esx01.corp.example.mil"));
-          assert(html.includes('href="https://portal.corp.example.mil/portal/wall?area=monitor"'));
-
-          // Picture for 50 down nodes: compact rows, 40 shown, '+10 more' banner, wall link in footer, bounded height
-          canvases.length = 0;
-          const cv50 = N.picture(scrambled, bulkCtx);
-          cv50.toDataURL();
-          const p50 = canvases[0];
-          assert.strictEqual(p50.w, 1120 * 2, "Picture logical width should be 1120");
-          assert(p50.h / 2 <= 1300, "50-node picture logical height must stay compact & readable, got " + (p50.h / 2));
-          const p50Text = p50.texts.join("\\n");
-          assert(p50Text.includes("SITEA \\u00b7 28 Nov 08:00 UTC \\u00b7 50 nodes down"));
-          for (const ch of ["NODE", "SERVER (IP / HOST)", "SERVICE", "DOWN SINCE", "DOWN FOR"]) assert(p50Text.includes(ch), "Missing picture column " + ch);
-          assert(p50Text.includes("SITEANODE01"), "Longest down must be drawn");
-          assert(p50Text.includes("SITEANODE40"), "40th longest down must be drawn");
-          assert(!p50Text.includes("SITEANODE41"), "41st node must be behind +10 more");
-          assert(p50Text.includes("+10 more"), "Must show +10 more for 50 rows");
-          assert(p50Text.includes("Wall: https://portal.corp.example.mil/portal/wall?area=monitor"), "Picture must end with Wall link");
-          assert(p50Text.indexOf("SITEANODE01") < p50Text.indexOf("SITEANODE40"), "Picture must draw longest down first");
-
-          // Picture for 40 down nodes: NO '+n more' text!
-          canvases.length = 0;
-          const cv40 = N.picture(bulkRows.slice(0, 40), bulkCtx);
-          cv40.toDataURL();
-          const p40Text = canvases[0].texts.join("\\n");
-          assert(!p40Text.includes("+0 more") && !p40Text.includes("more on the wall"), "40 rows must NOT show +n more");
-          assert(p40Text.includes("SITEANODE40"));
-        })();`), ctx);
-        """
-        subprocess.run(
-            ["node", "-e", driver,
-             os.path.join(FILES, "static", "wall-fleet.js"),
-             os.path.join(FILES, "static", "portal.js")],
-            check=True,
-        )
 
 
 class Deploy(unittest.TestCase):
@@ -2238,77 +1427,6 @@ class Deploy(unittest.TestCase):
         self.assertTrue(cfg.wall_fleet_notes)
         cfg = T.cfg_for(d, PORTAL_WALL_MONITOR_OPTS={}, PORTAL_WALL="0")
         self.assertFalse(cfg.wall_fleet)
-
-
-def browser():
-    for b in ("google-chrome", "chromium", "chromium-browser"):
-        if shutil.which(b):
-            return shutil.which(b)
-    return None
-
-
-@unittest.skipUnless(browser(), "no google-chrome or chromium")
-class Page(unittest.TestCase):
-    """the real page from a local portal with the fleet demo (tests/wall/demo.py + fleet_demo.py)"""
-
-    @classmethod
-    def setUpClass(cls):
-        import demo
-        cls.fx = fd.fixture()
-        cls.url, cls.stop = demo.portal(vc2_state="ok", fleet=fd.FakeReader(cls.fx), collector=demo.FakeCollector(lambda: fd.view(fx=cls.fx)))
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.stop()
-
-    def dom(self, query, width=1920, height=1080, url=None):
-        args = [browser(), "--headless=new", "--no-sandbox", "--disable-gpu", "--hide-scrollbars", "--window-size=%d,%d" % (width, height),
-                "--virtual-time-budget=8000", "--dump-dom", (url or self.url) + "wall?" + query]
-        return subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, universal_newlines=True, timeout=180).stdout
-
-    def test_every_style_draws_the_area(self):
-        for st in ("cockpit", "lights", "map"):
-            out = self.dom("area=monitor&style=%s&freeze=1" % st)
-            self.assertIn('data-ready="1"', out, st)
-            self.assertIn('class="wx wx-fleet"', out, st)
-            self.assertIn("4 down", out, st)
-            self.assertIn("9 off", out, st)
-            self.assertIn("SITEADIRDCV01", out, st)                     # the Not up list
-            self.assertIn("VMs in vCenter, not monitored in SolarWinds", out, st)
-            self.assertRegex(out, r"group \d+ of \d+ · problems first", st)    # the Spotlight's cue
-            self.assertNotIn("<img src=\"x\"", out, st)                  # the markup in a caption stays text
-        out = self.dom("style=cockpit&freeze=1")
-        self.assertIn("Ops monitor", out)                      # its tile in the overview
-        self.assertIn("Network", out)
-
-    def test_legacy_area_url_opens_monitor(self):
-        out = self.dom("area=fleet&style=cockpit&freeze=1")
-        self.assertIn('aria-label="Ops monitor"', out)
-
-    def test_card_and_bulk(self):
-        out = self.dom("area=monitor&style=cockpit&monitor=one&freeze=1")
-        self.assertIn('class="fl-ov on"', out)
-        self.assertIn("Share to Teams", out)
-        self.assertNotIn("Copy picture", out)
-        self.assertNotIn("Copy both", out)
-        self.assertIn("Add to selection", out)
-        out = self.dom("area=monitor&style=lights&monitor=bulk&freeze=1")
-        self.assertIn("Share 4 nodes to Teams", out)
-        self.assertIn("4 selected", out)
-        self.assertIn("Wall: " + self.url + "wall?area=monitor", out)
-
-    def test_stale_solarwinds_is_never_green(self):
-        import demo
-        url, stop = demo.portal(vc2_state="ok", fleet=fd.FakeReader(self.fx, age_s=900), collector=demo.FakeCollector(lambda: fd.view(fx=self.fx, vc_age=900)))
-        self.addCleanup(stop)
-        for st in ("lights", "cockpit", "map"):
-            out = self.dom("area=monitor&style=%s&freeze=1" % st, url=url)
-            self.assertIn('data-ready="1"', out, st)
-            board = out[out.index('class="wx wx-fleet"'):]
-            self.assertNotIn('class="word ok"', board, st)               # no green word on the board: SolarWinds 15 min old
-            self.assertIn("NOT CURRENT", board, st)
-            self.assertIn("0 up", board, st)
-            self.assertIn("no current data", board, st)
 
 
 if __name__ == "__main__":

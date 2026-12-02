@@ -9,10 +9,7 @@
 #   6. Delivers CSR to selected outputs: ServiceNow catalog (RITM), directory/SMB (<host>/<host>.csr + request.json), email (.csr + summary).
 - name: VMware certs | request | normalize targets and output settings
   ansible.builtin.set_fact:
-    _vcr_for: >-
-      {{ ((vmware_cert_request_for | replace(',', ' ') | replace(';', ' ')).split()
-          if vmware_cert_request_for is string
-          else vmware_cert_request_for | default([], true)) | map('string') | map('trim') | select | unique | list }}
+    _vcr_for: "{{ vmware_cert_request_for | vmware_cert_target_inputs }}"
     _vcr_force: "{{ vmware_cert_request_force | default(true) | bool }}"
     _vcr_replace_pending: "{{ vmware_cert_request_replace_pending | default(false) | bool }}"
     _vcr_maint_on: "{{ vmware_cert_request_maintenance | default(true) | bool }}"
@@ -36,14 +33,10 @@
 
 - name: VMware certs | request | named exactly - one or a few, never all (SA-VMCERT-01)
   ansible.builtin.assert:
-    that:
-      - _vcr_for | length > 0
-      - _vcr_for | select('search', '[*?\[]') | list | length == 0
+    that: _vcr_for | length > 0
     fail_msg: >-
-      {{ 'SA-VMCERT-01: Name the vCenter or ESXi host(s) to request a certificate for: vmware_cert_request_for: [esx01.yoursite.mil] '
-         '(the survey asks it).' if _vcr_for | length == 0 else
-         'SA-VMCERT-01: vmware_cert_request_for takes exact names, no * or ? (' ~ (_vcr_for | select('search', '[*?\[]') | join(', '))
-         ~ '): each one gets a CSR and a request.' }} Fix: Set vmware_cert_request_for to exact host names without wildcards. Nothing was read or sent.
+      SA-VMCERT-01: Pick the vCenter or ESXi hosts in the survey or set vmware_cert_request_for
+      to exact host names (for example esx01.example.mil). Nothing was read or sent.
     quiet: true
 
 - name: VMware certs | request | at least one output is enabled (SA-VMCERT-02)
@@ -367,22 +360,6 @@
   ansible.builtin.include_tasks: vcenters_read.yml
   vars:
     _vm_vcenters: "{{ _vcert_read.vcenters }}"
-
-- name: VMware certs | request | every name was read (SA-VMCERT-04)
-  ansible.builtin.assert:
-    that: _vcr_missing | length == 0
-    fail_msg: >-
-      SA-VMCERT-04: {{ _vcr_missing | join(', ') }}: not read - none of the job's vCenters has it by that name (the name as vCenter shows
-      it; another vCenter: vmware_vcenters), or it is not connected. Fix: Verify the exact host name in vCenter, check vmware_vcenters, and ensure the host is connected.
-    quiet: true
-  vars:
-    _vcr_missing: >-
-      {%- set got = _vcert.certs | map(attribute='name') | map('lower') | list -%}
-      {%- set out = [] -%}
-      {%- for n in _vcr_for if n | lower not in got and n | lower not in (got | map('regex_replace', '[.].*$', '') | list) -%}
-      {%-   set _ = out.append(n) -%}
-      {%- endfor -%}
-      {{ out }}
 
 - name: VMware certs | request | fail if maintenance enter/exit failed (SA-VMCERT-05 / SA-VMCERT-06 / SA-VMCERT-07)
   ansible.builtin.fail:

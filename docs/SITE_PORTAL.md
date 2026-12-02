@@ -1246,125 +1246,40 @@ In Teams: click the chat box, then Ctrl+V. The clipboard needs the portal's HTTP
 Shared from a condition that has cleared, the text and picture say *CLEARED* and when it was open; shared from one that is
 no longer in the latest read, they say when it was last seen.
 
-Since 1.140.0, every portal server list (Ops monitor *Not up* and full list modal, Network & AD health wall, Active Directory domain controller status table, and VMware cluster ESXi hosts) also includes per-row checkboxes (**Space** to toggle, **Shift+click** for a range), a live **`n selected`** count, **Clear**, visible keyboard/click cues, a per-row **`Share to Teams`** control, and a toolbar **`Share to Teams`** control with count pill (sharing ticked rows when selected, or all shown rows when nothing is ticked) as rich HTML + plain text and a ~700 px PNG Teams picture card.
+Since 1.140.0, every portal server list (Network & AD health wall, Active Directory domain controller status table, and VMware cluster ESXi hosts) also includes per-row checkboxes (**Space** to toggle, **Shift+click** for a range), a live **`n selected`** count, **Clear**, visible keyboard/click cues, a per-row **`Share to Teams`** control, and a toolbar **`Share to Teams`** control with count pill (sharing ticked rows when selected, or all shown rows when nothing is ticked) as rich HTML + plain text and a ~700 px PNG Teams picture card.
 
 Since 1.141.0, the ops wall adds two report-card Teams shares using the same dark card style and unified **`Share to Teams`** control:
 
 - **ESXi host unexpected outage card** (on the VMware area and `?open=card:esxi`): lists down ESXi hosts from the live vCenter collector, automatically excluding maintenance mode, quarantine, standby, recent vCenter reboot/shutdown/maintenance tasks (within `portal_wall_planned_reboot_minutes`), and host globs in `portal_wall_planned_reboot`. Each down host nests its affected VMs (**VM | Service | Powered state | HA restarted elsewhere?**), ordered worst first with total and per-host counts, and `Wall: <url>` last. Missing or stale vCenter fields stay grey **not read**, never green.
 - **Capacity card** (on the Storage area and `?open=card:capacity`): lists full VMware datastores (`DS`, using `portal_wall_datastore_warn` / `_crit`) and NetApp ONTAP volumes (`VOL`, using `portal_wall_volume_warn` / `_crit`) from live vCenter and ONTAP reads — **Name | Where | Used %** (with configured warning/critical limit ticks drawn on each bar) **| Free | Days to full** (computed from persisted live capacity trend samples over `portal_wall_capacity_trend_days`, or *no trend*). Ordered fullest first with header `<site> · <time> · n over critical, n over warning`, link last, readable with 40 rows at 2× HiDPI PNG, and grey **not read** whenever a source or field is missing or stale.
 
-### Ops monitor (1.136.0)
+### SolarWinds wall feed
 
-**On by default since 1.140.0.** Run **Site portal - deploy** with the **SolarWinds (read-only)** credential attached (the same credential the live Network map uses). Set `portal_wall_monitor: false` to hide the Ops monitor area and deploy without the monitor files or SolarWinds requirement.
-
-A wall area (`?area=monitor`, in the area menu and in *rotate areas*) with **every node SolarWinds watches as one square**,
-up or down, grouped by service, and what vCenter says of the same VM. The board fills the screen in kiosk mode (720p to 4K). The earlier link `?area=fleet` also opens Ops monitor.
-
-- **Services** - one tile per SolarWinds group (or per value of a node custom property, below): the server shows the group verdict
-  (*1 down*, *1 warn*, *all up*, *no monitored nodes*, or *not current*) and the true member count. Click a tile: that group in the Spotlight.
-- **Every node, by service group** - one square a node: green up, amber with a dark centre warning (packet loss or slow
-  answers), red with a ring and its name down, a hollow grey square unmanaged in SolarWinds, grey
-  no current data. Nodes in no group are under **Workloads (no group)**; VMs vCenter has and SolarWinds does not watch are
-  under **vCenter only**, always grey and labelled as information.
-  The squares shrink to fit (3,000 nodes fit at 1080p). Hover for the name, click for the node's card, **Ctrl** or
-  **Shift + click** to select several, click a group's name for the Spotlight.
-- **Not up · worst first** - down then warning, the longest first, each with its service, IP, why and since when; tick the
-  boxes, or **Select all down**, then **`Share to Teams`**. *+N more · open the full list* lists them all.
-- **SolarWinds vs vCenter** lists VMs seen only in vCenter and SolarWinds VMs without an inventory match
-  (identified by Vendor or MachineType using `portal_wall_monitor_vm_match`, excluding hosts and appliances matching `portal_wall_monitor_vm_exclude`). Click a count to see its list.
-- **Spotlight** - one group at a time, problems first, every 20 s (a bar fills, *next in 14 s*; ◀ ▶ or the arrow keys step
-  and pause it for 60 s; it holds while a card is open).
-
-**The node card** (a square, a row or a Spotlight chip): service (and the other groups it is in), IP, status and why, since
-when and how long, response time and loss, a dated vCenter note when matched, what SolarWinds says and when it last polled, the
-source and its age, where to check - and **Copy text**, **Copy picture**, **Copy both**, **Save picture** (as Share to Teams
-below) and **Add to selection**. **Share selected** builds a full down-nodes report card (1.140.0) in both text (plain + HTML table) and picture — longest down first, compact table rows (`+n more` only beyond 40 rows), wall link last — for example:
-
-```
-SITEA · 28 Nov 05:42 UTC · 2 nodes down
-
-Node | Server | Service | Down since | Down for
-SITEADIRDCV01 | 192.0.2.12 / sitea-esx01.corp.example.mil | Active Directory | 05:21 | 21 min
-SITEASQLV05 | 192.0.2.82 / sitea-esx02.corp.example.mil | Databases | 05:36 | 6 min
-
-Wall: https://<portal>/portal/wall?area=monitor
-```
-
-with the same as a table (HTML) and a picture of at most 40 lines (*+N more*). A node first seen down when the portal
-started reading says *down 21+ min (since 05:21 or earlier)*; after that the time is the read that first saw it down (kept
-on the portal's data volume through a restart).
-
-**The rules:**
-
-- The server computes one verdict per node. SolarWinds Status must be an integer. Unrecognized codes, strings,
-  fractions, booleans and missing values give an unknown verdict. Each page of nodes carries its own arrival time.
-- A current SolarWinds-down node can show **Powered off (vCenter, as of HH:MM)** when every vCenter inventory
-  is current and a unique exact FQDN or unicast IP identifies one powered-off VM. Conflicting or duplicate names
-  and addresses block the override. The time shown in the verdict is UTC. It expires at the earliest contributing source deadline.
-  An unmanaged node counts as off. A verdict expires at page arrival plus LATE or LastSync plus
-  `portal_wall_monitor_poll_stale_minutes` (default 15 minutes), whichever comes first. A missing LastSync or one
-  more than 120 seconds after page arrival is unusable for that read. A failed SolarWinds feed greys the board.
-- A unique exact FQDN match between caption or DNS and VM name or guest host name, or a unique matching unicast IP,
-  adds **vCenter says: &lt;state&gt;, as of HH:MM** to the card and Teams output. Matching ignores case and trailing dots.
-  Unspecified, loopback, link-local and multicast addresses cannot identify a VM. Ambiguous identities have no note.
-  The note adds **(LATE)** or **(NOT CURRENT)** as its inventory ages. Templates and vCLS VMs are excluded.
-- Each service uses the earliest member deadline and counts every listed member, including missing members beyond
-  the display limit. Any unknown member makes the service stale. All up or off with at least one up is OK.
-  Group membership expires 15 minutes plus two monitor read intervals after it was read. Expired membership makes
-  the services stale and blocks recovery. A service containing only powered-off VMs shows *powered off*. The area applies the same rule to SolarWinds nodes only. The wall overview,
-  dialogs and node shares age the server verdict on their own clocks between refreshes.
-- A missing group member counts as unknown in each of its services and prevents recovery. An unknown status, a row without
-  a NodeID, or a monitored node without a reliable poll time also makes the read incomplete.
-- **Grey is no current data, never green:** SolarWinds older than LATE (3 min) or not answering greys every SolarWinds
-  square (a node last seen down keeps a dashed red outline and is listed as *last known*); a read cut at
-  `portal_wall_monitor_max_nodes`, or groups not read (or cut), is not whole and the area is never shown OK. The vCenter-only
-  squares are always informational; *vCenter only* and *not found in vCenter* are counted only from a whole, current read of
-  the side searched (else "not counted", said).
-- **What lights the wall:** one condition per group with a node down (critical) and one with a node warning - never one
-  per node; a node in two groups counts in both. A group's condition clears only when the group verdict is current and OK. They show in the other areas' Now lists, banners and the Overview like any wall condition. The vCenter-only
-  group lights nothing here (the VMware area has those VMs).
+Attach **SolarWinds (read-only)** to **Site portal - deploy** to populate the Ops board. Since 1.150.0,
+legacy Services, Cockpit, and Ops monitor links redirect to the Ops board. This includes `?view=services`,
+`?view=cockpit`, `?view=monitor`, `?area=monitor`, and `?area=fleet`. The portal also maps saved defaults
+for the retired views to the Ops board.
 
 **Where it comes from:** SolarWinds, read by the portal itself with the network map's "SolarWinds (read-only)" login,
 SWQL SELECTs only (`Orion.Nodes`: NodeID, Caption, DNS, IPAddress, Status, StatusDescription, Vendor, MachineType,
 ResponseTime, PercentLoss, UnManaged, LastSync; `Orion.Container` and `Orion.ContainerMembers` for the groups, every
 15 min), every `portal_wall_monitor_seconds` while the wall is open, in a thread of its own (a refused
 SolarWinds login never stops a vCenter login, and waits `portal_wall_auth_retry_minutes` before the next try). vCenter: the
-wall's own collector (only with the monitor on does it read each VM's `guest.ipAddress` and `guest.hostName`). The page reads
-`/portal/api/wall/fleet` every 30 s.
+wall collector reads each VM's `guest.ipAddress` and `guest.hostName` while the SolarWinds feed is enabled.
 
 | Setting | Default | What it does |
 |---|---|---|
-| `portal_wall_monitor` | `true` | On by default since 1.140.0; set `false` to hide the Ops monitor area. |
+| `portal_wall_monitor` | `true` | On by default. Set `false` to disable the SolarWinds wall feed and Ops board. |
 | `portal_wall_monitor_seconds` | `60` | how often SolarWinds is read (60 to 3600); LATE / STALE stretch with it |
 | `portal_wall_monitor_group_by` | `groups` | SolarWinds' groups (a node in each group it is a direct member of), or `custom:<property>` - a node custom property such as `custom:ServiceGroup` |
 | `portal_wall_monitor_groups` | `[]` | only these groups, in this order (any case); the rest under *Workloads (no group)* |
 | `portal_wall_monitor_vm_match` | `["*VMware*"]` | Vendor / MachineType globs that make a node a VM (for *not found in vCenter*) |
-| `portal_wall_monitor_vm_exclude` | `["*ESX*", "*ESXi*", "*vCenter*", "*VCSA*", "*vSphere*", "*Photon*", "*vCenter Server*"]` | Vendor, MachineType, OS, or node name globs (any case) excluded from VM matching and VM display in Ops monitor and Services (ignores ESXi hosts and vCenter appliances) |
+| `portal_wall_monitor_vm_exclude` | `["*ESX*", "*ESXi*", "*vCenter*", "*VCSA*", "*vSphere*", "*Photon*", "*vCenter Server*"]` | Vendor, MachineType, OS, or node name globs (any case) excluded from VM matching and Services (ignores ESXi hosts and vCenter appliances) |
 | `portal_wall_monitor_max_nodes` | `10000` | at most this many nodes read (100 to 50000) |
 | `portal_wall_monitor_poll_stale_minutes` | `15` | a node SolarWinds itself last polled (`LastSync`) longer ago is not current: grey, never green, never a recovery |
 
 The deploy summary's *Wall:* line ends with *Ops monitor on (by groups)* with default grouping, and omits it when `portal_wall_monitor: false`.
 The monitor's CA goes to its reader only. The shared trust bundle stays the same.
-
-#### Known limits until 1.136.1
-
-- Membership may lag a group change by 15 minutes plus two read intervals. A service can stay green after a down node joins it.
-- A slow node read gives an early observation extra time before it expires.
-- Slow reads label nodes and VM heartbeats with the read's end time. The observation may be older.
-- A large Teams preview can redraw when unrelated polls expire.
-- Refreshing a list can move keyboard focus off its controls.
-- A node card can show the last page's time for a node read on an earlier page.
-- After a board request fails, Overview can stay grey until someone reopens the board.
-- The Actions page and its Atlas map have no monitor tile. The wall shows an all-unmanaged group as *no monitored nodes*.
-- A shared group condition can still say critical after a member's poll expires.
-- A VM match can look unique while another vCenter is offline.
-- A container count exactly at the limit can mark a complete read as cut.
-- An expired comparison can leave a vCenter-only square on the canvas that still opens its card.
-- The board and Overview poll separately. A newer critical Overview response no longer makes the board stale by its sequence alone.
-- *What the wall watches* can label a SolarWinds monitor condition as vCenter.
-- The board accepts a new boot number after a restart. If its counter file is unavailable it uses the clock, so a clock reset can delay updates to an open board.
-- A cleared group share can still show recovery when the board has already seen the outage reopen.
-- On some systems the board's clock pauses during sleep. Its rows can look current until the next read.
 
 ### Network & AD health and Site map (1.138.0)
 
@@ -1580,7 +1495,7 @@ condition needs the full window again).
   Matching objects are removed before evaluating conditions and picking the fullest or busiest object.
   The corresponding detail cards list them as **excluded by portal_wall_exclude**.
 - **Reading the display.** **Why grey** on tiles and gauges names the source and gives its collector error, read age or
-  missing field. The Cockpit Now strip groups open conditions by kind, shows up to three names and the remaining count,
+  missing field. The Now strip groups open conditions by kind, shows up to three names and the remaining count,
   and opens the full group on click.
 
 ### Thresholds to confirm with each team
@@ -2470,56 +2385,54 @@ redacted `Cause:` line and `FULL LOG:` path.
 
 In 1.144.0, the portal top bar consolidates ops and infrastructure pages under two remembered dropdown tabs (alongside `Actions`, `Jobs`, `Reports`, `Approvals`, `My access`, and `Admin`):
 
-1. **ANCC (`portal_wall_title`)**: remembers your last view (`sa.ancc.view` or `portal_wall_view`, default `opsboard`) across the ANCC views: **Ops board** (overview by service and area with alerts, temperatures, AD health, and down/not-up counts; replaces the former Lights view), **Services** (node-level view with every node as a tile per service), **Cockpit** (auto-rotates through active views with progress bar, next-view label, pause on click/hover, manual pick, and `portal_wall_cockpit_seconds` interval 5–300 s, default `20`), **Ops monitor**, **Active Directory** (and **Network** when enabled), **Site map**, **Network map**, **VMware / ESXi**, and **Capacity**. Old `/portal/wall`, `/portal/wall/map`, `/portal/sitemap`, `/portal/netmap`, `/portal/netapp`, `/portal/ad`, `?view=lights` (redirects to Ops board with a one-line notice `"Lights is now the Ops board"`), and `/portal/ancc` / `/portal/operations` redirects all work cleanly. Every ANCC view shows a persistent red **`Report nodes down (n)`** button in the top-right corner when `>= 1` node is down, opening the combined 1.140.0 down-nodes + ESXi affected VMs Teams card with one click.
+1. **ANCC (`portal_wall_title`)** remembers your last view across **Ops board**, **Network**, **Active Directory**, **Site map**, **Network map**, **VMware / ESXi**, and **Capacity**. **VI & NetApp Ops** opens the Operations dashboard at `/portal/ops`. The **Report nodes down** button opens the live down-node list.
 2. **Operations (`portal_operations: true`)**: remembers your last Operations page across **NetApp** (`/portal/netapp`, adding a `Used by` datastore + protocol column and row checkboxes / toolbar **`Share to Teams`**), **ESXi / VMware** (`/portal/esxi`, report-by-server hosts -> `▸ N datastores` -> `▸ N VMs` with `Backed by` and **`Expand…`** for matched backing volumes/LUNs), and **Active Directory** (`/portal/ad`). Every Operations page and Network & AD health uses the unified **`Share to Teams`** control (picture card + text together) with automatic **Save picture** / **Select text** copy fallbacks when clipboard access is denied, missing `ClipboardItem`, or over plain HTTP.
    - **Matching rules:** NFS matches datastore `remoteHost` / `remoteHostNames` + `remotePath` against ONTAP SVM data LIF IP + volume `nas.path`; VMFS matches extent `naa.600a0980...` against ONTAP LUN `serial_number`; unmatched datastores stay grey **`not matched`** with a short reason.
    - **Expand…** on both NetApp and ESXi opens `NetApp - expand a volume` (`playbooks/ontap_volume_expand.yml`) with `choice` and **Job type Check** preselected (greyed with reason when unmatched, aggregate exceeds `portal_wall_aggr_crit`, or user lacks run/approve role). Missing or stale feeds always render grey **`not read`**, never green.
 
 ### Settings (1.144.0)
 
-- `portal_wall_view`: default ANCC view (`opsboard | services | cockpit | monitor | network | ad | health | sitemap | netmap | vmware | capacity`; default `opsboard`; legacy `lights` redirects to `opsboard` with a one-line notice).
-- `portal_wall_cockpit_seconds`: Cockpit auto-rotation interval in seconds (`5` to `300`; default `20`).
+- `portal_wall_view` defaults to `opsboard`. Other supported values are `network`, `ad`, `health`, `sitemap`, `netmap`, `vmware`, and `capacity`. Legacy Lights retains its redirect notice.
 - `portal_operations`: enable the Operations dropdown tab and `/portal/esxi` page (`true | false`; default `true`).
 
 ### Settings (1.147.0)
 
-- `portal_wall_service_from`: how nodes map into ANCC Ops board and Services rows (`"group:<glob>"` or `"property:<name>"`; default `"group:svc_*"`). Matching group prefixes are stripped for display labels, `os_*` OS groups are ignored, `MAPS-<GUID>` map groups are hidden, and nodes without a match appear under **Service Unknown** (or collapsed under **Network equipment** on Services when identified as network devices).
-- `portal_wall_site_from`: how nodes map into ANCC Ops board and Services site codes (`"group:<glob>"` or `"property:<name>"`; default `"group:loc_*"`). Matching prefixes are stripped for column labels and unmatched nodes appear in the trailing **`??`** column.
-- `portal_wall_service_priority`: mapping of service name or raw group/property value to priority tier `1`, `2`, or `3` (default `3` when unset). Groups Ops board and Services rows into **PRI 1**, **PRI 2**, **PRI 3**, and unassigned/unknown tiers.
-- `portal_wall_tile_shape`: default tile geometry on the Services view (`square | hex`; default `square`).
+- `portal_wall_service_from`: how nodes map into ANCC Ops board rows (`"group:<glob>"` or `"property:<name>"`; default `"group:svc_*"`). Matching group prefixes are stripped for display labels, `os_*` OS groups are ignored, `MAPS-<GUID>` map groups are hidden, and nodes without a match appear under **Service Unknown**. The Ops board groups classified network devices under **Network equipment**.
+- `portal_wall_site_from`: how nodes map into ANCC Ops board site codes (`"group:<glob>"` or `"property:<name>"`; default `"group:loc_*"`). Matching prefixes are stripped for column labels and unmatched nodes appear in the trailing **`??`** column.
+- `portal_wall_service_priority`: mapping of service name or raw group/property value to priority tier `1`, `2`, or `3` (default `3` when unset). Groups Ops board rows into **PRI 1**, **PRI 2**, **PRI 3**, and unassigned/unknown tiers.
 
 ### Settings & Service Rules (1.148.0)
 
-The Ops board matrix, Services / Service detail, Ops monitor swimlanes, and Site map resolve sites and services from hostnames and SolarWinds groups as follows:
+The Ops board matrix and Site map resolve sites and services from hostnames and SolarWinds groups as follows:
 
 - **Site code (`site_code_of`):** Characters 3–6 of the short hostname (domain stripped, lowercased, matching two letters + two digits, e.g., `ntxa01ansbcmv01.corp.example.mil` -> `xa01`). Non-site-coded legacy hostnames fall back to `portal_wall_site_from` (`group:loc_*`), or `??`.
 - **Site column/card order (`portal_wall_site_order`):** Ordered list of exact site codes or prefixes (default `[]`); remaining sites follow A–Z with `??` last.
 - **Explicit host globs (`portal_wall_service_hosts`, 1.148.4):** Checked **first** (before hostname tokens and `svc_*` groups), case-insensitive, longest/most specific glob wins. Maps a node-name glob to a service name string or `{name, pri}` (for example `"*xa01cmv07*": "STIG Manager"` or `"*xa01db01*": {name: "Database", pri: 1}` for old-style names with no service letters). Matched nodes are tagged **`from portal_wall_service_hosts`** in drawers and detail views.
 - **New hostnames (char 2 in `p`, `t`, `d`):** Letters after char 6 before digits split into `<service> + <3-letter type>` when longer than 3 characters (for example `ntxa01ansbcmv01` -> `ansb`/`cmv`, `npxb02dbsedbv01` -> `dbse`/`dbv`). The service name is the longest key in `portal_wall_service_names` that `<service>` starts with (`{name, pri}`), falling back to an exact match when a 4-letter token omits a type suffix.
   - Defaults in `portal_wall_service_names`: `adir` -> `Active Directory` (`pri: 1`), `dbse` -> `Database` (`pri: 1`), `dbv` -> `Database` (`pri: 1`), `vmp` -> `Virtual Infrastructure` (`pri: 1`), `vcv` -> `Virtual Infrastructure` (`pri: 1`), `dsc` -> `NetApp` (`pri: 1`), `acas` -> `ACAS` (`pri: 2`), `iav` -> `ACAS` (`pri: 2`), `nmv` -> `Network Management` (`pri: 2`), `ansb` -> `Ansible` (`pri: 2`), `crfs` -> `CRFS` (`pri: 3`).
-- **Old hostnames (char 2 = `a`, e.g. `naxa01cmv07`):** Unless matched by `portal_wall_service_hosts`, service comes from the node's SolarWinds `svc_*` group (`portal_wall_service_from`) and is tagged **`from SolarWinds group`** in Service detail, drawers, and Ops monitor.
+- **Old hostnames (char 2 = `a`, e.g. `naxa01cmv07`):** Unless matched by `portal_wall_service_hosts`, service comes from the node's SolarWinds `svc_*` group (`portal_wall_service_from`) and is tagged **`from SolarWinds group`** in the node details.
 - **Unmatched nodes (non-network):** Grouped under **`Unassigned (<letters>)`** so missing prefix rules are visible without hiding nodes.
-- **Priority sorting:** Service lists group P1, P2, then P3. Within a priority, the Ops board sorts A–Z, and Services, Ops monitor, service pickers, and Teams share sort by worst state, then name.
+- **Priority sorting:** Service lists group P1, P2, then P3. Within a priority, the Ops board sorts A–Z.
 - **Safety invariants:** ESXi hosts, vCenter appliances (`vcv`), and `vmp` hypervisors land in **Virtual Infrastructure** (P1) and are never classified or drawn as VMs. Stale, unknown, or truncated feeds/polls are never green; confirmed-down always wins.
-- **Views:** **Ops board** is the overview by service and area (country or per-site via `portal_ops_board_area`) with live SolarWinds alert tables, device temperatures, Active Directory health (linking to the AD view), the greyed Network **Coming later** chip when `portal_wall_network_views: false`, and down/not-up counts (replacing the former Lights view; `?view=lights`, saved `"lights"`, and `portal_wall_view: lights` redirect here with the notice `"Lights is now the Ops board"`). **Services** stays the node-level view showing every node as a tile per service, and clicking **Open in Services** in any Ops board cell drawer opens Services filtered to that service and area. **Ops monitor** groups services into horizontal swimlanes and has an **ESXi & vCenter Infrastructure** console. In **Active Directory** (`/portal/ad` and `?view=ad`), map sites and site-by-site grid headers open an accessible DC drawer showing each DC’s name, state, last replication, lag, and failing partners. **Site map** has Natural Earth callouts with configured `portal_site_map_links`, an ordered **All Sites** grid, and a **WAN Pair Matrix**.
+- **Active Directory** map sites and site-by-site grid headers open a drawer with each DC’s name, state, last replication, lag, and failing partners. **Site map** has Natural Earth callouts, an ordered **All Sites** grid, and a **WAN Pair Matrix**.
 
 ### ANCC Ops board (1.149.0)
 
 The **Ops board** view (`?view=opsboard`, default ANCC view replacing Lights in the wall tab bar and portal **ANCC** menu) combines a compact `Service × Area` status matrix with header health/count summaries and live SolarWinds alert and hardware temperature tables:
 
 - **Header:** Live **Down** / **Not up** node counts (evaluated via `SAWallFresh`), an **AD Health** panel linking directly to the Active Directory view, and a greyed **Network · Coming later** chip when `portal_wall_network_views: false` (or live Network status when enabled).
-- **Cells switch (`Cells:`):** `Squares` (default) | `Dots` | `Counts` | `Hexagons` (the Services view hex tile shape), remembered per viewer in `localStorage` (`sa.ancc.opsboard.cells`).
-- **Matrix (`PRI | Service | Area...`):** Services resolve via `resolve_node_service_site` and `svc_` folding and sort strictly by priority (**1 Critical**, **2 Mission Essential**, **3 Supporting**, then others) and A–Z. Cells aggregate through `evaluate_members` / `SAWallFresh` (green up, yellow warn, red down, grey stale/unknown/unmanaged, blank when empty; stale is never green). Clicking a cell opens a slide-over drawer with `Close` inside, 1.148.4 downtime/unmanaged duration wording, and an **Open in Services** button that opens Services filtered to that service and area.
+- **Cells switch (`Cells:`):** `Squares` (default) | `Dots` | `Counts` | `Hexagons`, remembered per viewer in `localStorage` (`sa.ancc.opsboard.cells`).
+- **Matrix (`PRI | Service | Area...`):** Services resolve via `resolve_node_service_site` and `svc_` folding and sort strictly by priority (**1 Critical**, **2 Mission Essential**, **3 Supporting**, then others) and A–Z. Cells aggregate through `evaluate_members` / `SAWallFresh` (green up, yellow warn, red down, grey stale/unknown/unmanaged, blank when empty; stale is never green). Click a cell to open its node drawer with downtime and unmanaged durations.
 - **Right side:** `Updated` UTC timestamp, `View Alerts` / `View Nodes` toggle, `Owner` and `Status` filters, priority legend, sortable tables (**Node Down Alerts & Time in State**, **Other Alerts & Time in State**, **Acknowledged Alerts & Time in State**) read from `Orion.AlertActive` / `Orion.AlertObjects` / `Orion.AlertConfigurations`, and **Device Temperatures (last hour)** Min/Avg/Max read from `Orion.HardwareHealth`. Each optional SWIS read reports `Not read` with its reason on failure or `none` when empty — never fake data.
 - **Settings:**
   - `portal_ops_board_area`: `country` (default: first 2 letters of the site code, upper case, e.g. `XA`, `XB`, `XC`) or `site` (one column per site code); unmatched nodes fall in `??`, ordered by `portal_wall_site_order` prefix match then A–Z.
   - `portal_ops_board_owner_property`: SolarWinds node custom property shown as `Owner` on the Ops board (default `Owner`; empty string `""` hides the `Owner` column and filter).
-- **Network equipment classification (1.149.0):** A single shared classifier (`wall_model.classify_network_equipment`) used across **Services**, **Ops board**, **Ops monitor**, **Site map**, pickers, and **Share to Teams** scores weighted evidence from SolarWinds (`Vendor`, `MachineType`, optional `SysObjectID` enterprise number, optional `ObjectSubType`/`NodeType`, interface count, `net_` groups, hostname tokens) against hard negative evidence (vCenter VMs, ESXi hosts, AD computer objects, and Windows/Linux OS in SolarWinds — never network equipment unless forced). Classified devices are grouped into one **Network equipment** band (by device class: `Switch`, `Router`, `Firewall`, `Load balancer`, `Wireless`, `Power (UPS/PDU)`, `Out-of-band / console`, `Network appliance`, `Other network`, collapsed by default, count chips, worst-first) and never appear inside any service even if a `svc_` group or name token matches; drawers show `classified as network equipment: <reasons>`. Low-score nodes stay in their current service and are listed in a compact **Maybe network (check)** strip with reasons.
+- **Network equipment classification (1.149.0):** A single shared classifier (`wall_model.classify_network_equipment`) used across **Ops board**, **Site map**, and **Share to Teams** scores weighted evidence from SolarWinds (`Vendor`, `MachineType`, optional `SysObjectID` enterprise number, optional `ObjectSubType`/`NodeType`, interface count, `net_` groups, hostname tokens) against hard negative evidence (vCenter VMs, ESXi hosts, AD computer objects, and Windows/Linux OS in SolarWinds — never network equipment unless forced). Classified devices are grouped into one **Network equipment** band (by device class: `Switch`, `Router`, `Firewall`, `Load balancer`, `Wireless`, `Power (UPS/PDU)`, `Out-of-band / console`, `Network appliance`, `Other network`, collapsed by default, count chips, worst-first) and never appear inside any service even if a `svc_` group or name token matches; drawers show `classified as network equipment: <reasons>`. Low-score nodes stay in their current service and are listed in a compact **Maybe network (check)** strip with reasons.
   - `portal_wall_network_force`: `[]` — list of node name globs always classified as network equipment.
   - `portal_wall_network_never`: `[]` — list of node name globs never classified as network equipment.
   - `portal_wall_network_class`: `{}` — mapping of node name glob to device class (`Switch`, `Router`, `Firewall`, `Load balancer`, `Wireless`, `Power (UPS/PDU)`, `Out-of-band / console`, `Network appliance`, `Other network`).
 
-### ANCC Operations — VI & NetApp (1.151.0)
+### ANCC Operations — VI & NetApp (1.150.0)
 
 The redesigned **ANCC Operations** page (`/portal/ops`, alias `/portal/ancc-ops`, listed under both **ANCC → VI & NetApp Ops** and **Operations → ANCC Operations (VI & NetApp)**) unifies live vCenter/ESXi, NetApp ONTAP, and SolarWinds feeds into one operator and TV-wall dashboard with two browser-remembered layouts sharing the same live `/portal/api/ops` feed:
 

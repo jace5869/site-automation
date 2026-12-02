@@ -760,8 +760,6 @@ class Browser144Tests(unittest.TestCase):
     def test_all_ancc_and_ops_views_fit_1280_and_1920_and_show_report_down_button(self):
         pages = [
             "/portal/wall?view=lights",
-            "/portal/wall?view=cockpit",
-            "/portal/wall?view=monitor",
             "/portal/wall?view=health",
             "/portal/wall?view=vmware",
             "/portal/wall?view=capacity",
@@ -779,7 +777,7 @@ class Browser144Tests(unittest.TestCase):
                     self.assertIn('id="report-down-btn"', out, (p, w))
                     self.assertIn("Report nodes down", out, (p, w))
 
-    def test_interactive_bar_cockpit_report_down_and_esxi_expand(self):
+    def test_interactive_bar_report_down_and_esxi_expand(self):
         # Write a local driver page served on a helper file that iframes portal pages same-origin?
         # Even simpler: verify actual computed scrollWidth, Report nodes down bounding box, Cockpit progress/pause, ESXi disclosures via an HTML test harness on Proxy!
         # Wait: Portal sends CSP script-src 'self', so same-origin test driver HTML uses an external script or standalone check:
@@ -821,17 +819,6 @@ class Browser144Tests(unittest.TestCase):
           const ddBtn = dLights.querySelector('[data-nav-dd="ancc"] .nav-dd-btn');
           ddBtn.click();
           out.ddOpen = !dLights.querySelector('[data-nav-dd="ancc"] .nav-dd-menu').hidden;
-
-          // Cockpit progress & pause on click & manual pick
-          const fCockpit = await openFrame("/portal/wall?view=cockpit", 1280, 800);
-          const dCock = fCockpit.contentDocument;
-          out.cockpitScrollOk = dCock.documentElement.scrollWidth <= 1280;
-          out.cockpitNext = (dCock.getElementById("cockpitNext") || {}).textContent;
-          const bCock = dCock.getElementById("report-down-btn").getBoundingClientRect();
-          out.sameCorner = Math.abs(bLights.right - bCock.right) <= 4 && Math.abs(bLights.top - bCock.top) <= 40;
-          dCock.querySelector('[data-cockpit-pick="capacity"]').click();
-          await wait(200);
-          out.cockpitPaused = (dCock.getElementById("cockpitBadge") || {}).textContent.includes("Paused");
 
           // 1.148.4: Strata/Metro removed - an old ?style=metro link opens Cockpit, no board of its own, no side scroll
           const fOld1280 = await openFrame("/portal/wall?style=metro&freeze=1", 1280, 800);
@@ -918,10 +905,6 @@ class Browser144Tests(unittest.TestCase):
         self.assertTrue(res["downModalOpen"], res)
         self.assertTrue(res["downModalVMs"], res)
         self.assertTrue(res["ddOpen"], res)
-        self.assertTrue(res["cockpitScrollOk"], res)
-        self.assertIn("Next:", res["cockpitNext"])
-        self.assertTrue(res["sameCorner"], res)
-        self.assertTrue(res["cockpitPaused"], res)
         self.assertTrue(res["oldMetro1280ScrollOk"], res)
         self.assertTrue(res["oldMetro1280Cockpit"], res)
         self.assertTrue(res["oldMetro1920ScrollOk"], res)

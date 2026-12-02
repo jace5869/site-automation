@@ -101,7 +101,7 @@ try:
 except ImportError:
     ops_match = None
 try:
-    import ops_model  # noqa: E402  1.151.0: ANCC Operations (VI & NetApp) model & per-tile/alert feedback store
+    import ops_model  # noqa: E402  1.150.0: ANCC Operations (VI & NetApp) model & per-tile/alert feedback store
 except ImportError:
     ops_model = None
 try:
@@ -153,6 +153,7 @@ CONTOUR_SVG = (
 )
 # 1.148.4: wall layouts (static/wall-page.js draws lights, cockpit, map; follows portal look/light/dark only)
 WALL_STYLES = ("lights", "cockpit", "map")
+RETIRED_ANCC_VIEWS = {"services", "cockpit", "monitor", "fleet"}
 PAGE_CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; "
             "frame-ancestors 'none'; form-action 'self'; base-uri 'none'; object-src 'none'")
 # the report pages: their own script file (site-report.js), and their <style> blocks
@@ -793,14 +794,14 @@ class Config(object):
         self.wall_style = requested_wall_style if requested_wall_style in WALL_STYLES else "cockpit"
         # 1.144.0 / 1.149.0: ANCC remembered default view (opsboard replaces lights; legacy "lights" redirects with notice)
         _wv = str(g("PORTAL_WALL_VIEW", "opsboard")).strip().lower()
-        self.wall_view = _wv if _wv in ("opsboard", "services", "lights", "cockpit", "monitor", "network", "ad", "health", "sitemap", "netmap", "vmware", "capacity") else "opsboard"
+        self.wall_view = _wv if _wv in ("opsboard", "lights", "network", "ad", "health", "sitemap", "netmap", "vmware", "capacity") else "opsboard"
         try:
             _cs = int(g("PORTAL_WALL_COCKPIT_SECONDS", "20"))
         except (TypeError, ValueError):
             _cs = 20
         self.wall_cockpit_seconds = max(5, min(300, _cs))
         self.operations = flag(g("PORTAL_OPERATIONS", "1"))
-        # 1.151.0: ANCC Operations (VI & NetApp) AAP action templates & unmanaged governance flag hours
+        # 1.150.0: ANCC Operations (VI & NetApp) AAP action templates & unmanaged governance flag hours
         self.ops_unmanage_template = str(g("PORTAL_OPS_UNMANAGE_TEMPLATE", "SolarWinds - unmanage / re-manage hosts")).strip() or "SolarWinds - unmanage / re-manage hosts"
         self.ops_maint_template = str(g("PORTAL_OPS_MAINT_TEMPLATE", "VMware - host maintenance mode")).strip() or "VMware - host maintenance mode"
         try:
@@ -4916,7 +4917,7 @@ class Portal(object):
         return None, jid, ("%s ignored the placement variables." % setting if data.get("ignored_fields") else "")
 
     def can_run_ops(self, cn, template_name=""):
-        """1.151.0: True when cn holds the portal Run role (portal_runners / portal_run_groups / template grant)."""
+        """1.150.0: True when cn holds the portal Run role (portal_runners / portal_run_groups / template grant)."""
         if not cn:
             return False
         with access_pinned(self.cfg):
@@ -4932,7 +4933,7 @@ class Portal(object):
             return bool(template_allowed(self.cfg, cn, {"title": "ANCC Operations", "aap": {"type": "job", "name": ""}}, "run"))
 
     def launch_ops_action(self, cn, ip, body):
-        """1.151.0: Launch configured AAP job template for ANCC Operations host actions (unmanage/remanage/maint)."""
+        """1.150.0: Launch configured AAP job template for ANCC Operations host actions (unmanage/remanage/maint)."""
         if ops_model is None:
             return 503, {"error": "SA-OPS-03: Operations model unavailable. Cause: ops_model.py missing. See docs/SITE_PORTAL.md#sa-ops-03"}
         cleaned, err = ops_model.validate_action_request(body, max_hosts=getattr(self.cfg, "action_max_hosts", 50))
@@ -5295,7 +5296,7 @@ def _ancc_nav(cfg, page):
     cur_any = page in ("wall", "sitemap", "netmap")
     items = []
     if has_wall:
-        for vid, lbl in (("opsboard", "Ops board"), ("services", "Services"), ("cockpit", "Cockpit"), ("monitor", "Ops monitor"),
+        for vid, lbl in (("opsboard", "Ops board"),
                          ("network", "Network"), ("ad", "Active Directory")):
             if vid == "network" and network_cue:
                 items.append('<span role="menuitem" aria-disabled="true">Network · %s</span>' % network_cue)
@@ -8033,7 +8034,7 @@ def esxi_page(cfg, cn, statics, token=""):
 
 
 def ancc_ops_page(cfg, cn, statics, token=""):
-    """1.151.0: /portal/ops - Redesigned ANCC Operations page for VI (vCenter/ESXi) and NetApp.
+    """1.150.0: /portal/ops - Redesigned ANCC Operations page for VI (vCenter/ESXi) and NetApp.
     Supports both user-approved layouts (Split & Grid), Metro live tiles, P1/P2/P3 alerts,
     per-host gauges + 24h sparklines, host selection & AAP actions, Teams share, feedback, and TV mode."""
     v = lambda n: statics.get(n, "")
@@ -8061,7 +8062,7 @@ def ancc_ops_page(cfg, cn, statics, token=""):
 
 
 def ops_feedback_page(cfg, cn, ops_fb, rating="", item_type=""):
-    """1.151.0: /portal/ops/feedback - Admin-visible list of per-tile/alert feedback with rating & type filters and CSV."""
+    """1.150.0: /portal/ops/feedback - Admin-visible list of per-tile/alert feedback with rating & type filters and CSV."""
     valid_r = ops_model.VALID_RATINGS if ops_model is not None else ("useful", "wrong", "noisy")
     valid_t = ops_model.VALID_ITEM_TYPES if ops_model is not None else ("tile", "alert", "host", "datastore", "netapp", "page")
     rating = rating if rating in valid_r else ""
@@ -8130,7 +8131,7 @@ def ops_feedback_page(cfg, cn, ops_fb, rating="", item_type=""):
 # ---- 1.130.0: the ops-center wall (/portal/wall): the live collector's reads + the NetApp page's run, one model, three styles --------
 WALL_STATIC = ("wall-page.js", "wall-page.css", "wall-land.js", "wall-share.js", "wall-cards.js")
 OPS_STATIC = ("ops-common.css", "esxi-page.js", "esxi-page.css", "ancc-ops.js", "ancc-ops.css")
-FLEET_STATIC = ("wall-fleet.js", "wall-fleet.css", "wall-services.js", "wall-services.css", "wall-ops-board.js", "wall-ops-board.css")
+FLEET_STATIC = ("wall-ops-board.js", "wall-ops-board.css")
 HEALTH_STATIC = ("wall-health.js", "wall-health.css")           # 1.138.0: Network & AD health wall area
 SITEMAP_STATIC = ("site-map.js", "site-map.css")                # 1.138.0: Site map (SolarWinds lat/lon, offline wall-land.js)
 ACCESS_STATIC = ("my-access.js", "my-access.css")               # 1.138.0: read-only My access page
@@ -8459,7 +8460,7 @@ def wall_page(cfg, cn, statics, token=""):
             '<noscript><p class="note warn">The wall draws with a script: turn scripts on for this site.</p></noscript>'
             '<script src="%sstatic/wall-land.js?v=%s" defer></script><script src="%sstatic/wall-share.js?v=%s" defer></script>'
             '<script src="%sstatic/wall-cards.js?v=%s" defer></script>'
-            '%s%s%s%s<script src="%sstatic/wall-page.js?v=%s" defer></script>'
+            '%s%s<script src="%sstatic/wall-page.js?v=%s" defer></script>'
             % (cfg.path, cfg.path, esc(cfg.wall_title), esc(cfg.wall_enclave), esc(getattr(cfg, "wall_style", "cockpit")),
                esc(getattr(cfg, "wall_view", "opsboard")), int(getattr(cfg, "wall_cockpit_seconds", 20)),
                esc((getattr(cfg, "wall_opts", {}) or {}).get("tile_shape", "square")),
@@ -8471,16 +8472,12 @@ def wall_page(cfg, cn, statics, token=""):
                (' data-logo="%sstatic/logo?v=%d"' % (cfg.path, cfg.logo_v)) if getattr(cfg, "logo", "") else "",
                ' data-test="1"' if getattr(cfg, "wall_test", False) else "",
                cfg.path, v("wall-land.js"), cfg.path, v("wall-share.js"), cfg.path, v("wall-cards.js"),
-               ('<script src="%sstatic/wall-fleet.js?v=%s" defer></script>' % (cfg.path, v("wall-fleet.js"))) if cfg.wall_fleet else "",
-               ('<script src="%sstatic/wall-services.js?v=%s" defer></script>' % (cfg.path, v("wall-services.js"))) if cfg.wall_fleet else "",
                ('<script src="%sstatic/wall-ops-board.js?v=%s" defer></script>' % (cfg.path, v("wall-ops-board.js"))) if cfg.wall_fleet else "",
                ('<script src="%sstatic/wall-health.js?v=%s" defer></script>' % (cfg.path, v("wall-health.js"))) if health_on else "",
                cfg.path, v("wall-page.js")))
     return shell(cfg, cfg.wall_title, body, cn, token=token, page="wall",
                  head='<link rel="stylesheet" href="%sstatic/wall-page.css?v=%s">'
                  % (cfg.path, v("wall-page.css")) +
-                 (('<link rel="stylesheet" href="%sstatic/wall-fleet.css?v=%s">' % (cfg.path, v("wall-fleet.css"))) if cfg.wall_fleet else "") +
-                 (('<link rel="stylesheet" href="%sstatic/wall-services.css?v=%s">' % (cfg.path, v("wall-services.css"))) if cfg.wall_fleet else "") +
                  (('<link rel="stylesheet" href="%sstatic/wall-ops-board.css?v=%s">' % (cfg.path, v("wall-ops-board.css"))) if cfg.wall_fleet else "") +
                  (('<link rel="stylesheet" href="%sstatic/wall-health.css?v=%s">' % (cfg.path, v("wall-health.css"))) if health_on else ""))
 
@@ -8530,7 +8527,7 @@ def make_handler(cfg, portal, static_dir, wall=None):
         nal.tab_soon()
     wall = wall if cfg.wall else None
     feedback = WallFeedback(os.path.join(cfg.data, "wall-feedback.jsonl"))       # 1.130.0: the wall's feedback (the portal's own volume)
-    ops_feedback = ops_model.OpsFeedback(os.path.join(cfg.data, "ops-feedback.jsonl")) if ops_model is not None else None   # 1.151.0: per-tile/alert feedback
+    ops_feedback = ops_model.OpsFeedback(os.path.join(cfg.data, "ops-feedback.jsonl")) if ops_model is not None else None   # 1.150.0: per-tile/alert feedback
     if cfg.wall and wall is None:                                                         # 1.130.0: the ops-center wall (a test hands its own)
         wall = WallLive(cfg, portal.log, nal if nal is not None else (NetappLive(cfg, portal.log, portal) if cfg.report_db else None))
     if nal is not None:
@@ -9052,6 +9049,14 @@ def make_handler(cfg, portal, static_dir, wall=None):
                         wall_fb_fn=wall_may_feedback, wall_fb_read_fn=wall_may_read_feedback,
                     )
                 return self._send(200, doc, "application/json", cache="no-store")
+            if path in ("/wall", "/ancc") and wall:
+                query = urllib.parse.parse_qsl(u.query, keep_blank_values=True)
+                view = next((value for key, value in query if key == "view"), "")
+                area = next((value for key, value in query if key == "area"), "")
+                if view in RETIRED_ANCC_VIEWS or area in RETIRED_ANCC_VIEWS:
+                    kept = [(key, value) for key, value in query if key not in ("view", "area", "service", "site", "monitor")]
+                    target = cfg.path + "wall?" + urllib.parse.urlencode([("view", "opsboard")] + kept)
+                    return self._send(302, b"", "text/plain", [("Location", target)])
             # 1.144.0: ANCC alias (/portal/ancc -> /portal/wall), Operations alias (/portal/operations), and ESXi / VMware Operations
             if path == "/ancc":
                 if not wall and not getattr(cfg, "site_map", False) and not (cfg.netmap and not cfg.netmap_why):
@@ -9511,8 +9516,8 @@ def make_handler(cfg, portal, static_dir, wall=None):
             m_act = re.match(r"^/api/actions/([A-Za-z0-9_]{1,64})$", path)
             m_dec = re.match(r"^/api/approvals/(\d{1,12})/(approve|deny|placement)$", path)
             m_fb = path == "/api/wall/feedback"                 # 1.130.0: the wall's Feedback button
-            m_ops_act = path == "/api/ops/action"               # 1.151.0: ANCC Operations host actions (AAP launch)
-            m_ops_fb = path == "/api/ops/feedback"              # 1.151.0: ANCC Operations per-tile/alert feedback
+            m_ops_act = path == "/api/ops/action"               # 1.150.0: ANCC Operations host actions (AAP launch)
+            m_ops_fb = path == "/api/ops/feedback"              # 1.150.0: ANCC Operations per-tile/alert feedback
             if not m_act and not m_dec and not m_fb and not m_ops_act and not m_ops_fb:
                 return self._send(404, {"error": "not found"})
             # CSRF: a page of this site sent it (same origin), with this person's token, as JSON

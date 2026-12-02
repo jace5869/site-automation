@@ -16,6 +16,8 @@
 ---
 vm_pick_snapshot_templates: ["VM - delete picked snapshots (workflow)"]   # whose survey lists the snapshots to delete
 vm_pick_reboot_templates: ["VM - restart picked VMs (workflow)"]          # whose survey lists the VMs to restart
+# vm_pick_cert_request_templates: ["VMware - certificate request"]
+# vm_pick_cert_install_templates: ["VMware - certificate install - check", "vCenter and ESXi certificate install, with an approval"]
 
 # ---- vmware_vm -----------------------------------------------------------------------------------
 ## only needed when the same VM name exists in two datacenters
@@ -142,6 +144,18 @@ vm_pick_reboot_templates: ["VM - restart picked VMs (workflow)"]          # whos
 
 ## a CA file for AAP's own HTTPS certificate ("" = what the execution environment trusts)
 # vm_pick_aap_ca_path: ""
+
+## the ESXi hosts' certificates too; false = vCenter's only
+# vmware_cert_esxi: true
+
+## Target vCenters/hosts for directory-based install (exact names; [] with
+## vmware_cert_install_search: true discovers subdirectories).
+# vmware_cert_install_for: []
+
+## VMware - certificate request (playbooks/vmware_cert_request.yml): the vCenters and ESXi hosts to
+## order a certificate for now - exact names, no * or ? (each one gets a CSR and a request);
+## required. e.g. [esx01.yoursite.mil]
+# vmware_cert_request_for: []
 
 # ---- site_portal_stack ---------------------------------------------------------------------------
 ## the portal's path on the proxy

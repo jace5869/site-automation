@@ -2365,21 +2365,21 @@ File: `roles/site_portal_stack/defaults/main.yml`
 | `portal_wall_title` | `"{{ outage_ops_center \| default('Ops center', true) }}"` | the tab's and the page's name: what your site calls its operations center |
 | `portal_wall_preview` | `true` | a thin banner on every wall style (kiosk too): "Preview - a light may show OK when data is missing or late. Check vCenter / NetApp before acting." - set false once the wall is trusted |
 | `portal_wall_style` | `cockpit` | 1.148.4: the wall's layout when ?style= is unset - lights \| cockpit (default) \| map. Follows portal_look and light/dark only. |
-| `portal_wall_view` | `opsboard` | 1.149.0: remembered default ANCC view (opsboard \| services \| cockpit \| monitor \| network \| ad \| health \| sitemap \| netmap \| vmware \| capacity; legacy "lights" redirects to opsboard) |
-| `portal_wall_cockpit_seconds` | `20` | 1.144.0: Cockpit auto-rotation interval in seconds (5 to 300) |
-| `portal_wall_service_from` | `"group:svc_*"` | 1.147.0: SolarWinds source for ANCC Ops board & Services rows ("group:<glob>" or "property:<name>"; unmatched -> Service Unknown) |
-| `portal_wall_site_from` | `"group:loc_*"` | 1.147.0: SolarWinds source for ANCC Ops board & Services site codes ("group:<glob>" or "property:<name>"; prefix dropped; unmatched -> ??) |
-| `portal_wall_service_priority` | `{}` | 1.147.0: mapping of service name (or raw group) to priority 1, 2, or 3 on ANCC Ops board & Services (default 3 when unset) |
+| `portal_wall_view` | `opsboard` | remembered default ANCC view (opsboard \| network \| ad \| health \| sitemap \| netmap \| vmware \| capacity) |
+| `portal_wall_cockpit_seconds` | `20` | compatibility setting for the retired Cockpit view |
+| `portal_wall_service_from` | `"group:svc_*"` | 1.147.0: SolarWinds source for ANCC Ops board rows ("group:<glob>" or "property:<name>"; unmatched -> Service Unknown) |
+| `portal_wall_site_from` | `"group:loc_*"` | 1.147.0: SolarWinds source for ANCC Ops board site codes ("group:<glob>" or "property:<name>"; prefix dropped; unmatched -> ??) |
+| `portal_wall_service_priority` | `{}` | 1.147.0: mapping of service name (or raw group) to priority 1, 2, or 3 on ANCC Ops board (default 3 when unset) |
 | `portal_wall_service_names` | `adir: {name: "Active Directory", pri: 1} dbse: {name: "Database", pri: 1} dbv: {name: "Da…` | 1.148.0 / 1.148.1: hostname prefix token -> {name, pri} for new names (char 2 in p,t,d; longest match wins) |
 | `portal_wall_service_hosts` | `{}` | 1.148.4: node-name glob -> service name or {name, pri}; checked first (case-insensitive, most specific glob wins) |
 | `portal_wall_site_order` | `[]` | 1.148.0: display order for site codes (exact codes or prefixes; remaining sites A-Z) |
-| `portal_wall_tile_shape` | `square` | 1.147.0: default tile shape on ANCC Services view (square \| hex) |
+| `portal_wall_tile_shape` | `square` | compatibility setting for legacy Services model clients (square \| hex) |
 | `portal_ops_board_area` | `country` | 1.149.0: Ops board matrix area columns — country (default: first 2 letters of site code, upper case, e.g. DE, IT, DJ) or site (one column per site code); ?? for nodes with no site code |
 | `portal_ops_board_owner_property` | `Owner` | 1.149.0: SolarWinds node custom property shown as Owner on ANCC Ops board (empty hides Owner column and filter) |
 | `portal_operations` | `true` | 1.144.0: enable the Operations dropdown tab (ANCC Operations VI/NetApp, NetApp, ESXi / VMware, Active Directory) |
-| `portal_ops_unmanage_template` | `"SolarWinds - unmanage / re-manage hosts"` | 1.151.0: AAP job template launched from ANCC Operations for SolarWinds unmanage / re-manage (extra_vars: hosts, action, duration, reason, dry_run) |
-| `portal_ops_maint_template` | `"VMware - host maintenance mode"` | 1.151.0: AAP job template launched from ANCC Operations for ESXi enter / exit maintenance mode (extra_vars: hosts, action, duration, reason, dry_run) |
-| `portal_ops_unmanage_flag_hours` | `8` | 1.151.0: hours after which an unmanaged host is flagged as a P2 governance warning on ANCC Operations (1 to 720) |
+| `portal_ops_unmanage_template` | `"SolarWinds - unmanage / re-manage hosts"` | 1.150.0: AAP job template launched from ANCC Operations for SolarWinds unmanage / re-manage (extra_vars: hosts, action, duration, reason, dry_run) |
+| `portal_ops_maint_template` | `"VMware - host maintenance mode"` | 1.150.0: AAP job template launched from ANCC Operations for ESXi enter / exit maintenance mode (extra_vars: hosts, action, duration, reason, dry_run) |
+| `portal_ops_unmanage_flag_hours` | `8` | 1.150.0: hours after which an unmanaged host is flagged as a P2 governance warning on ANCC Operations (1 to 720) |
 | `portal_wall_enclave` | `"{{ site_enclave \| default('', true) }}"` | shown beside the title; one portal serves one enclave |
 | `portal_wall_seconds` | `60` | the collector reads vCenter (and ONTAP) every this many seconds (30 to 3600), whether or not anyone looks |
 | `portal_wall_auth_retry_minutes` | `15` | kept for the settings check (5 to 1440); 1.130.0: any unclear or refused login answer STOPS every wall login until the next Site portal - deploy |
@@ -2407,12 +2407,12 @@ File: `roles/site_portal_stack/defaults/main.yml`
 | `portal_wall_vm_heartbeat` | `true` | previously running Tools stop or heartbeat turns red on a powered-on workload VM |
 | `portal_wall_site_pattern` | `"{{ netmap_site_pattern \| default('', true) }}"` | the site of a cluster / host / datastore: the regex's first group on its name; default the network map's netmap_site_pattern, "" = a 4-letter, 2-digit prefix (SITA01) |
 | `portal_wall_site_places` | `{}` | the Map style's dots: {SITA01: DE} (a country code) or {SITA01: [10.4, 51.2]} (longitude, latitude); a site not here: netmap_sites ({lat, lon} by name or pattern, any case); none = the sites as a list |
-| `portal_wall_monitor` | `true` | 1.136.0: Ops monitor (on by default since 1.140.0, false to hide the Ops monitor area; docs/SITE_PORTAL.md, "Ops monitor") - a wall area (?area=monitor, in every style, in the rotation) with every node SolarWinds watches as one square, up or down, grouped by service, and a dated vCenter note for a matching VM. SolarWi… (all of it: the role file) |
+| `portal_wall_monitor` | `true` | SolarWinds wall feed used by the Ops board and the down-node report (read-only). set false to disable the SolarWinds wall feed and Ops board |
 | `portal_wall_monitor_seconds` | `60` | SolarWinds is read every this many seconds while the wall is open (60 to 3600); LATE / STALE stretch with it |
 | `portal_wall_monitor_group_by` | `groups` | groups (SolarWinds' groups, a node in each group it is a direct member of) \| custom:<a node custom property, e.g. custom:ServiceGroup> |
 | `portal_wall_monitor_groups` | `[]` | only these groups, in this order (names, any case; [] = every group with a node in it, A to Z); the rest under "Workloads (no group)" |
 | `portal_wall_monitor_vm_match` | `["*VMware*"]` | a SolarWinds node whose Vendor or MachineType matches (globs, any case) is a VM: counted "not found in vCenter" when vCenter has none of its name |
-| `portal_wall_monitor_vm_exclude` | `["*ESX*", "*ESXi*", "*vCenter*", "*VCSA*", "*vSphere*", "*Photon*", "*vCenter Server*"]` | a SolarWinds node whose Vendor, MachineType, OS, or name matches (globs, any case) is excluded from VM matching and VM display in Ops monitor and Services (excludes ESXi hosts and vCenter appliances) |
+| `portal_wall_monitor_vm_exclude` | `["*ESX*", "*ESXi*", "*vCenter*", "*VCSA*", "*vSphere*", "*Photon*", "*vCenter Server*"]` | a SolarWinds node whose Vendor, MachineType, OS, or name matches (globs, any case) is excluded from VM matching (excludes ESXi hosts and vCenter appliances) |
 | `portal_wall_monitor_max_nodes` | `10000` | at most this many nodes read (100 to 50000); more: the area says it was cut and is never shown OK |
 | `portal_wall_monitor_poll_stale_minutes` | `15` | a node SolarWinds itself last polled (LastSync) longer ago than this is not current: never green, never a recovery (5 to 1440) |
 | `portal_wall_network_views` | `false` | 1.138.0: Network & AD health wall area (?area=health + 1920 board), Site map (/portal/sitemap, SolarWinds WorldMapPoint lat/lon, offline bundled wall-land.js coastline), and read-only My access (/portal/access). Live from SolarWinds SWIS + AD report DB; missing or stale feeds always show grey 'not read' / 'Not current… (all of it: the role file) |
@@ -2958,6 +2958,8 @@ File: `roles/vmware_vm/defaults/main.yml`
 | `vm_pick_snapshot_question` | `vm_snapshot_picks` | the question's Answer variable name |
 | `vm_pick_reboot_templates` | `[]` | e.g. ["VM - restart picked VMs (workflow)"] |
 | `vm_pick_reboot_question` | `vm_reboot_picks` | the question's Answer variable name |
+| `vm_pick_cert_request_templates` | `[]` | Refresh certificate choices in the named templates. Set either list on VM - refresh the pick lists to opt in. |
+| `vm_pick_cert_install_templates` | `[]` |  |
 | `vm_pick_max_choices` | `200` | a list never has more choices than this (the rest is counted in the job's output) |
 | `vm_pick_snapshot_min_age_days` | `0` | The snapshots offered: at least this many days old (0 = any age) - those the snapshot cleanup could delete, and (vm_pick_snapshot_offer_held) the ones it holds back, each saying why. |
 | `vm_pick_snapshot_offer_held` | `true` | true = the held snapshots are offered too - a name that says keep, the excluded VMs, datacenters and clusters, the hosts of vmware_protected_groups (a database server, say), bigger than vm_snapshot_cleanup_max_size_gb or size unknown; the holds are for the automatic cleanup, a person picking chooses. Each such choice… (all of it: the role file) |

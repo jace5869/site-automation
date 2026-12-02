@@ -1882,6 +1882,27 @@ certificates due by itself (`VMware - certificate renewal` with `cert_renew_serv
 up the request of every certificate without being told (`vmware_cert_install_search: true`, a schedule on the
 workflow) - then only the approval is left to a person.
 
+### Certificate target pick lists
+
+1. Run **AAP - set up job templates** to add the VMware certificate surveys and install workflow.
+2. On **VM - refresh the pick lists**, attach **VMware vCenter** and **Red Hat Ansible Automation Platform**. The AAP account needs the **Admin** role on the survey targets. Give the refresh job the same vCenter scope as the certificate jobs.
+3. Add these Variables and run the refresh. You can schedule the same job for periodic updates.
+
+   ```yaml
+   vm_pick_cert_request_templates: ["VMware - certificate request"]
+   vm_pick_cert_install_templates: ["VMware - certificate install - check", "vCenter and ESXi certificate install, with an approval"]
+   ```
+
+The refresh upgrades the old text questions and fills the multi-select list from vCenter. Entries read
+`vc01.corp.example.mil / Cluster A / esx01.corp.example.mil (expires 2027-01-31)` and omit expiry when unknown.
+An empty list shows a message to run the refresh. The jobs resolve each pick against live inventory.
+Existing callers can still pass exact host names as a YAML list or a delimited string in
+`vmware_cert_request_for` and `vmware_cert_install_for`.
+
+For directory installs, pick the targets on the workflow survey. The check verifies them and passes
+the plan to approval. The approved step takes its targets from that plan. For ServiceNow installs,
+give the RITM and leave the directory host picker empty.
+
 ### Request a certificate now
 
 For on-demand host maintenance and node windows, see [Operations actions](OPS_ACTIONS.md).
@@ -1906,7 +1927,8 @@ In AAP, open **Templates → vCenter and ESXi certificate install, with an appro
 | Question | Variable | Type | Choices or default |
 | --- | --- | --- | --- |
 | Certificate source | `vmware_cert_install_source` | Multiple Choice (single select) | `servicenow`, `directory`; default `servicenow` |
-| Exact target host names | `vmware_cert_install_for` | Textarea | Blank |
+| Request number | `vmware_cert_install_ritm` | Text | Blank |
+| vCenter or ESXi hosts for directory install | `vmware_cert_install_for` | Multiple Choice (multi-select) | Choices from the refresh job |
 | Certificate directory or SMB share | `vmware_cert_install_dir` | Text | Blank |
 | Exit maintenance mode after install? | `vmware_cert_install_exit_maintenance` | Multiple Choice (single select) | `true`, `false`; default `true` |
 

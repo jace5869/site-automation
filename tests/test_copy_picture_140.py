@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """1.140.0 tests for report pages' 'Copy both' (text + embedded PNG picture in HTML clipboard,
-4 states: copying, copied, text only + why, copy failed + why), wall-fleet.js helper reuse,
+4 states: copying, copied, text only + why, copy failed + why), portal.js helper reuse,
 double-run safety on saved pages, and email templates left unchanged."""
 import os
 import subprocess
@@ -92,7 +92,6 @@ class CopyPictureTemplates(unittest.TestCase):
         for forbidden in ("{{", "{%", "{#", "</script", ".innerHTML"):
             self.assertNotIn(forbidden, src)
         subprocess.run(["node", "--check", path], check=True)
-        subprocess.run(["node", "--check", os.path.join(PORTAL_STATIC, "wall-fleet.js")], check=True)
 
 
 class CopyPictureBehavior(unittest.TestCase):
@@ -103,8 +102,7 @@ class CopyPictureBehavior(unittest.TestCase):
         const assert = require("assert");
 
         const reportSrc = fs.readFileSync(process.argv[1], "utf8");
-        const wallSrc = fs.readFileSync(process.argv[2], "utf8");
-        const portalSrc = fs.readFileSync(process.argv[3], "utf8");
+        const portalSrc = fs.readFileSync(process.argv[2], "utf8");
         const FAKE_PNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aU9sAAAAASUVORK5CYII=";
 
         class Node {
@@ -577,16 +575,14 @@ class CopyPictureBehavior(unittest.TestCase):
                 Blob, Promise, console, atob, btoa, Uint8Array, ArrayBuffer, URLSearchParams,
               };
               vm.runInNewContext(portalSrc, wallCtx);
-              vm.runInNewContext(wallSrc, wallCtx);
               return { wallWin, doc, bodyRoot };
             };
 
             // (8a) Same shared helper object + site_report.js delegation
             {
               const { wallWin } = makeWallEnv();
-              const helper = wallWin.SAWallFleet && wallWin.SAWallFleet.copy;
-              assert(helper, "wall-fleet.js must export window.SAWallFleet.copy");
-              assert.strictEqual(helper, wallWin.SAPortalCopy, "SAWallFleet.copy must be window.SAPortalCopy (one shared helper, not a copy)");
+              const helper = wallWin.SAPortalCopy;
+              assert(helper, "portal.js must export window.SAPortalCopy");
               for (const fn of ["canRichHtml", "isBlocked", "isUnsupported", "pngDataUrl", "embedPictureHtml", "copyTextFallback", "shareToTeams", "copyBothRich"]) {
                 assert.strictEqual(typeof helper[fn], "function", "missing helper " + fn);
               }
@@ -607,50 +603,6 @@ class CopyPictureBehavior(unittest.TestCase):
               assert.strictEqual(env.lbl.textContent, "Copied");
             }
 
-            // (8b) wall-fleet nodesPanel Share to Teams: pngPromise inside click, Copied ONLY after write resolves, <img> embedded even with dataUrl:""
-            {
-              let resolveWrite, capturedParts = null;
-              const { wallWin, bodyRoot } = makeWallEnv({
-                clipboard: {
-                  write: items => {
-                    capturedParts = items[0].parts;
-                    return new Promise(res => { resolveWrite = res; });
-                  }
-                }
-              });
-              const rows = [{ st: "DOWN", sev: "crit", name: "app01", svc: "App", ip: "192.0.2.10", host: "esx01", downSince: "05:21", downFor: "20 min" }];
-              const ctx = { site: "SITEA", stamp: "05:41", day: "29 Nov", zone: "CET", src: "SolarWinds", link: "https://portal.corp.example.mil/portal/wall", stale: "" };
-              const panel = wallWin.SAWallFleet.nodes.panel(rows, ctx, [], () => [rows, ctx]);
-              bodyRoot.appendChild(panel);
-              const btn = panel.querySelector(".share-teams");
-              const lbl = btn.querySelector(".t");
-              const say = panel.querySelector(".shd");
-              assert(btn && lbl && say, "nodesPanel must have Share to Teams button and status line");
-              btn.dispatch("click");
-              assert(capturedParts && capturedParts["image/png"] && typeof capturedParts["image/png"].then === "function",
-                "wall-fleet Share to Teams must pass pngPromise synchronously inside click");
-              assert.strictEqual(lbl.textContent, "Copying\u2026", "Must NOT say Copied before write resolves");
-              const htmlBlob = await capturedParts["text/html"];
-              const htmlTxt = await htmlBlob.text();
-              assert(htmlTxt.includes("<img "), "text/html must embed <img> resolved from pngPromise");
-              resolveWrite();
-              await new Promise(r => setImmediate(r));
-              await new Promise(r => setImmediate(r));
-              assert.strictEqual(lbl.textContent, "Copied", "Must report Copied only after write resolves");
-              assert(say.textContent.includes("Copied picture card and text"), say.textContent);
-              // portal.js shareToTeams must keep Save picture and Select text available after a successful Teams write
-              const okFb = panel.querySelector(".copy-fb");
-              assert(okFb, "portal.js success must keep Save picture / Select text recovery bar");
-              const okBtns = okFb.querySelectorAll("button").map(b => b.textContent);
-              assert(okBtns.includes("Save picture"), "portal.js success must keep Save picture: " + JSON.stringify(okBtns));
-              assert(okBtns.includes("Select text"), "portal.js success must keep Select text: " + JSON.stringify(okBtns));
-              const okTa = okFb.querySelector(".copy-fb-text");
-              assert(okTa && okTa.hidden === true);
-              okFb.querySelectorAll("button").find(b => b.textContent === "Select text").dispatch("click");
-              assert.strictEqual(okTa.hidden, false);
-              assert(okTa.value.includes("app01"), "Select text must expose the plain text");
-            }
-
             // (8c) null blob on toBlob failure + failing toDataURL -> rejects (Copy failed, NOT Copied)
             {
               const { wallWin, bodyRoot } = makeWallEnv({
@@ -662,10 +614,10 @@ class CopyPictureBehavior(unittest.TestCase):
               });
               const btn = new Node("button", { class: "share-teams" });
               const lbl = new Node("span", { class: "t" }); lbl.textContent = "Share to Teams"; btn.appendChild(lbl);
-              const bar = wallWin.SAWallFleet.copy.createFeedbackBar();
+              const bar = wallWin.SAPortalCopy.createFeedbackBar();
               bodyRoot.appendChild(btn); bodyRoot.appendChild(bar);
               const fakeCv = { toBlob: cb => cb(null), toDataURL: () => { throw new Error("tainted"); } };
-              await wallWin.SAWallFleet.copy.shareToTeams({
+              await wallWin.SAPortalCopy.shareToTeams({
                 plain: "down node", html: "<p>down node</p>", dataUrl: "", canvas: fakeCv,
                 button: btn, focusEl: btn, bar
               });
@@ -683,13 +635,13 @@ class CopyPictureBehavior(unittest.TestCase):
               });
               const btn = new Node("button", { class: "share-teams" });
               const lbl = new Node("span", { class: "t" }); lbl.textContent = "Share to Teams"; btn.appendChild(lbl);
-              const bar = wallWin.SAWallFleet.copy.createFeedbackBar();
+              const bar = wallWin.SAPortalCopy.createFeedbackBar();
               bodyRoot.appendChild(btn); bodyRoot.appendChild(bar);
               const fakeCv = {
                 toBlob: cb => cb(new Blob([Buffer.from(FAKE_PNG.slice(22), "base64")], { type: "image/png" })),
                 toDataURL: () => FAKE_PNG
               };
-              await wallWin.SAWallFleet.copy.shareToTeams({
+              await wallWin.SAPortalCopy.shareToTeams({
                 plain: "down node", html: "<p>down node</p>", dataUrl: "", canvas: fakeCv,
                 button: btn, focusEl: btn, bar
               });
@@ -705,7 +657,7 @@ class CopyPictureBehavior(unittest.TestCase):
         """
         subprocess.run(
             ["node", "-e", js_driver, os.path.join(TEMPLATES, "site_report.js"),
-             os.path.join(PORTAL_STATIC, "wall-fleet.js"), os.path.join(PORTAL_STATIC, "portal.js")],
+             os.path.join(PORTAL_STATIC, "portal.js")],
             check=True,
         )
 

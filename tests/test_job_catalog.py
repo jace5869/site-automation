@@ -23,6 +23,22 @@ class Catalog(unittest.TestCase):
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         self.assertEqual(r.returncode, 0, r.stdout.decode())
 
+    def test_certificate_target_surveys(self):
+        import yaml
+        with open(os.path.join(ROOT, "aap", "job_templates.yml")) as f:
+            doc = yaml.safe_load(f)
+        entries = {entry["name"]: entry for entry in doc["job_templates"] + doc["workflows"]}
+        for name, variable, required in (
+            ("VMware - certificate request", "vmware_cert_request_for", True),
+            ("VMware - certificate install - check", "vmware_cert_install_for", False),
+            ("vCenter and ESXi certificate install, with an approval", "vmware_cert_install_for", False),
+        ):
+            question = next(q for q in entries[name]["survey"] if q["variable"] == variable)
+            self.assertEqual((question["type"], question["required"], question["choices"]),
+                             ("multiselect", required, [g.CERT_PICK_EMPTY]))
+        approved = entries["VMware - certificate install - approved"]
+        self.assertFalse(approved.get("survey"))
+
     def test_the_same_templates_as_the_docs(self):
         docs = [(n, "playbooks/" + p) for n, p, _, _ in g.doc_rows()]
         cat = [(e["name"], e["playbook"]) for e in self.catalog()]

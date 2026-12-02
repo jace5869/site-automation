@@ -1,4 +1,4 @@
-"""1.151.0: ANCC Operations (VI + NetApp) model and per-tile/alert feedback store.
+"""1.150.0: ANCC Operations (VI + NetApp) model and per-tile/alert feedback store.
 
 Reads real live feeds from wall_live Collector (vCenters, clusters, hosts, datastores,
 VMs, ONTAP aggregates/volumes/LUNs/SnapMirror), SolarWinds fleet snapshot (host status,

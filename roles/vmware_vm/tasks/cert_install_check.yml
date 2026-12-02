@@ -12,8 +12,7 @@
     _vci_for: >-
       {%- set raw = vmware_cert_install_for if (vmware_cert_install_for | default([], true) | length > 0)
                     else vmware_cert_only | default([], true) -%}
-      {{ ((raw | replace(',', ' ') | replace(';', ' ')).split() if raw is string else raw | default([], true))
-         | map('string') | map('trim') | select | unique | list }}
+      {{ raw | vmware_cert_target_inputs }}
     _vci_ca_bundle: >-
       {%- set f = cert_install_ca_bundle | default('') | string | trim -%}
       {{ '' if not f else (f if f.startswith('/') else playbook_dir ~ '/' ~ (f[10:] if f.startswith('playbooks/') else f)) }}
@@ -159,13 +158,11 @@
     that:
       - _vci_dir | length > 0
       - (_vci_for | length > 0) or (vmware_cert_install_search | bool)
-      - _vci_for | select('search', '[*?\[]') | list | length == 0
     fail_msg: >-
       {{ 'SA-VMCERT-18: vmware_cert_install_source is directory, but vmware_cert_install_dir is empty. Fix: Set vmware_cert_install_dir.'
          if _vci_dir | length == 0 else
-         ('SA-VMCERT-18: Name the target host(s) in vmware_cert_install_for (or enable vmware_cert_install_search: true).'
-          if (_vci_for | length == 0 and not (vmware_cert_install_search | bool)) else
-          'SA-VMCERT-01: vmware_cert_install_for takes exact host names, no wildcards.') }} Nothing was read.
+         'SA-VMCERT-18: Pick the directory targets or set vmware_cert_install_for (or enable vmware_cert_install_search: true).' }}
+      Nothing was read.
     quiet: true
   when: _vci_source == 'directory'
 

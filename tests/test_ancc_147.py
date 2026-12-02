@@ -718,9 +718,8 @@ class Ancc147UnitTests(unittest.TestCase):
         self.assertEqual(ob_bad["summary"]["warn"], 0)
 
     def test_codex4_ops_prefix_filter_never_hides_outage(self):
-        if not shutil.which("node"):
-            self.skipTest("no node")
         import wall_fleet as wf
+        import wall_model as wm
         snap = {
             "state": "ok", "why": "", "at": NOW - 15,
             "nodes": [
@@ -741,33 +740,9 @@ class Ancc147UnitTests(unittest.TestCase):
         for configured_groups in (["svc_Mail", "Database"], []):
             opts = wf.opts_of({"groups": configured_groups})[0]
             fm = wf.model(snap, None, opts, NOW)
-            js_test = r"""
-            const fs = require("fs"), vm = require("vm"), assert = require("assert");
-            const [dir, input] = process.argv.slice(1);
-            const data = Object.assign(JSON.parse(input), {boot: 1, seq: 1});
-            let clock = data.now * 1000;
-            function el(tag, cls, children, attrs) {
-              return {tag, cls, attrs, children: (children || []).filter(x => x != null),
-                get firstChild() { return this.children[0]; }, get lastChild() { return this.children.at(-1); },
-                appendChild(x) { this.children.push(x); }, removeChild() { this.children.shift(); },
-                classList: {add(){}, remove(){}, toggle(){}}, addEventListener(){}};
-            }
-            const api = {S: {area: "monitor"}, h: el, add(e, kids) { (Array.isArray(kids) ? kids : [kids]).forEach(c => c && e.appendChild(c)); return e; }, NOW: () => clock, W: () => ({}), feed: () => null, unreach: () => false,
-              dur: String, styleName: () => "", zoneName: () => "UTC", hm: String, hms: String, ago: String, word: (s, w) => w,
-              nowList: () => [], src: "/api/wall"};
-            const env = {window: {}, document: {getElementById: () => null}, location: {origin: "https://portal.example.mil"},
-              performance: {now: () => clock}, assert, api, data, el, setInterval(){}, setTimeout, clearTimeout, requestAnimationFrame(){}};
-            vm.createContext(env);
-            const code = fs.readFileSync(dir + "/wall-fleet.js", "utf8");
-            vm.runInContext(code.replace(/\}\)\(\);\s*$/, () => "A = api; F = adapt(data); P = {svc: el(), ctxBar: el(), ov: el()}; services(); window._svc = P.svc;\n})();"), env);
-            const txt = JSON.stringify(env.window._svc);
-            assert(txt.includes("Database"), "Database outage missing: " + txt);
-            assert(txt.includes("Mail"), "svc_Mail missing: " + txt);
-            assert(txt.includes("1 down"), "1 down missing: " + txt);
-            """
-            res = subprocess.run(["node", "-e", js_test, os.path.join(FILES, "static"), json.dumps(fm)],
-                                 capture_output=True, text=True, timeout=20)
-            self.assertEqual(res.returncode, 0, f"configured={configured_groups}: {res.stderr}")
+            board = wm.build_ops_board(fm, wm.opts_of({}), NOW)
+            self.assertEqual(board["summary"]["down"], 1)
+            self.assertIn("SITEA-DB01", [row["name"] for row in board["nodes"]])
 
     def test_fix_a_cockpit_missing_kind_renders_generic_group(self):
         if not shutil.which("node"):
@@ -782,14 +757,14 @@ class Ancc147UnitTests(unittest.TestCase):
             setAttribute(k, v) { this.attrs[k] = v; }, getAttribute(k) { return this.attrs[k] || null; },
             addEventListener(){}, querySelector(){ return null; }, querySelectorAll(){ return []; }};
         }
-        const root = el("div", "", [], {"data-src": "/api/wall", "data-test": "1", "data-view": "cockpit"});
+        const root = el("div", "", [], {"data-src": "/api/wall", "data-test": "1", "data-style": "cockpit"});
         const env = {
-          window: {location: {search: "?view=cockpit&freeze=1", origin: "https://portal.example.mil", href: "https://portal.example.mil/portal/wall?view=cockpit&freeze=1"},
+          window: {location: {search: "?style=cockpit&freeze=1", origin: "https://portal.example.mil", href: "https://portal.example.mil/portal/wall?style=cockpit&freeze=1"},
                    scrollY: 0, scrollTo(){}, innerWidth: 1280, innerHeight: 800, addEventListener(){}, requestAnimationFrame(){}},
           document: {documentElement: el("html"), body: el("body"), getElementById: (id) => id === "wall" ? root : null,
                      createElement: (t) => el(t), createElementNS: (ns, t) => el(t), createTextNode: (t) => t,
                      querySelector: () => null, querySelectorAll: () => [], addEventListener(){}},
-          location: {search: "?view=cockpit&freeze=1", origin: "https://portal.example.mil", href: "https://portal.example.mil/portal/wall?view=cockpit&freeze=1", replace(){}},
+          location: {search: "?style=cockpit&freeze=1", origin: "https://portal.example.mil", href: "https://portal.example.mil/portal/wall?style=cockpit&freeze=1", replace(){}},
           URLSearchParams, Intl, localStorage: {getItem: () => null, setItem(){}},
           matchMedia: () => ({matches: false}),
           fetch: () => new Promise(() => {}), setInterval(){}, setTimeout(){}, clearTimeout(){},
@@ -897,103 +872,6 @@ class Ancc147UnitTests(unittest.TestCase):
         self.assertEqual(svc_nodes["SITEA-VC03"]["vm"], "")
         self.assertTrue(svc_nodes["SITEA-APP09"]["vm"])
 
-    def test_fix_c1_healthy_svc_never_hides_down_net_switch(self):
-        if not shutil.which("node"):
-            self.skipTest("no node")
-        import wall_fleet as wf
-        sync = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(NOW - 20))
-        snap = {
-            "state": "ok", "why": "", "at": NOW - 15,
-            "nodes": [
-                {"NodeID": 1, "Caption": "SITEA-EX01", "DNS": "sitea-ex01.corp.example.mil", "IPAddress": "192.0.2.10",
-                 "Status": 1, "StatusDescription": "Node status is Up.", "Vendor": "Dell Inc.", "MachineType": "PowerEdge",
-                 "ResponseTime": 4, "PercentLoss": 0, "UnManaged": False, "LastSync": sync, "_read_at": NOW - 15},
-                {"NodeID": 2, "Caption": "SITEA-SW01", "DNS": "sitea-sw01.corp.example.mil", "IPAddress": "192.0.2.50",
-                 "Status": 2, "StatusDescription": "Node status is Down.", "Vendor": "Cisco", "MachineType": "Catalyst 9300",
-                 "ResponseTime": -1, "PercentLoss": 100, "UnManaged": False, "LastSync": sync, "_read_at": NOW - 15},
-            ],
-            "cut": False, "notes": [],
-            "groups": {"list": [[10, "svc_Mail", 1], [11, "net_Switches", 2], [12, "loc_SITEA", 2]],
-                       "members": {"1": [10, 12], "2": [11, 12]}, "cut": False},
-            "groups_at": NOW - 15, "groups_why": "",
-        }
-        fm = wf.model(snap, None, wf.opts_of({})[0], NOW)
-        js_test = r"""
-        const fs = require("fs"), vm = require("vm"), assert = require("assert");
-        const [dir, input] = process.argv.slice(1);
-        const data = Object.assign(JSON.parse(input), {boot: 1, seq: 1});
-        let clock = data.now * 1000;
-        function el(tag, cls, children, attrs) {
-          return {tag, cls, attrs, children: (children || []).filter(x => x != null),
-            get firstChild() { return this.children[0]; }, get lastChild() { return this.children.at(-1); },
-            appendChild(x) { this.children.push(x); }, removeChild() { this.children.shift(); },
-            classList: {add(){}, remove(){}, toggle(){}}, addEventListener(){}};
-        }
-        const api = {S: {area: "monitor"}, h: el, add(e, kids) { (Array.isArray(kids) ? kids : [kids]).forEach(c => c && e.appendChild(c)); return e; }, NOW: () => clock, W: () => ({}), feed: () => null, unreach: () => false,
-          dur: String, styleName: () => "", zoneName: () => "UTC", hm: String, hms: String, ago: String, word: (s, w) => w,
-          nowList: () => [], src: "/api/wall"};
-        const env = {window: {}, document: {getElementById: () => null}, location: {origin: "https://portal.example.mil"},
-          performance: {now: () => clock}, assert, api, data, el, setInterval(){}, setTimeout, clearTimeout, requestAnimationFrame(){}};
-        vm.createContext(env);
-        const code = fs.readFileSync(dir + "/wall-fleet.js", "utf8");
-        vm.runInContext(code.replace(/\}\)\(\);\s*$/, () => "A = api; F = adapt(data); P = {svc: el(), ctxBar: el(), ov: el()}; services(); window._svc = P.svc;\n})();"), env);
-        const txt = JSON.stringify(env.window._svc);
-        assert(txt.includes("net_Switches"), "net_Switches down group hidden: " + txt);
-        assert(txt.includes("SITEA-SW01"), "down switch missing: " + txt);
-        assert(txt.includes("Services with Managed Down (1)"), "expected 1 down group: " + txt);
-        """
-        res = subprocess.run(["node", "-e", js_test, os.path.join(FILES, "static"), json.dumps(fm)],
-                             capture_output=True, text=True, timeout=20)
-        self.assertEqual(res.returncode, 0, res.stderr)
-
-    def test_fix_c2_unknown_member_never_folds_confirmed_down_group(self):
-        if not shutil.which("node"):
-            self.skipTest("no node")
-        import wall_fleet as wf
-        sync = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(NOW - 20))
-        snap = {
-            "state": "ok", "why": "", "at": NOW - 15,
-            "nodes": [
-                {"NodeID": 1, "Caption": "SITEA-DB01", "DNS": "sitea-db01.corp.example.mil", "IPAddress": "192.0.2.11",
-                 "Status": 2, "StatusDescription": "Node status is Down.", "Vendor": "Dell Inc.", "MachineType": "PowerEdge",
-                 "ResponseTime": -1, "PercentLoss": 100, "UnManaged": False, "LastSync": sync, "_read_at": NOW - 15},
-                {"NodeID": 2, "Caption": "SITEA-DB02", "DNS": "sitea-db02.corp.example.mil", "IPAddress": "192.0.2.12",
-                 "Status": 0, "StatusDescription": "Node status is Unknown.", "Vendor": "Dell Inc.", "MachineType": "PowerEdge",
-                 "ResponseTime": -1, "PercentLoss": 0, "UnManaged": False, "LastSync": sync, "_read_at": NOW - 15},
-            ],
-            "cut": False, "notes": [],
-            "groups": {"list": [[10, "svc_Database", 2]], "members": {"1": [10], "2": [10]}, "cut": False},
-            "groups_at": NOW - 15, "groups_why": "",
-        }
-        fm = wf.model(snap, None, wf.opts_of({})[0], NOW)
-        js_test = r"""
-        const fs = require("fs"), vm = require("vm"), assert = require("assert");
-        const [dir, input] = process.argv.slice(1);
-        const data = Object.assign(JSON.parse(input), {boot: 1, seq: 1});
-        let clock = data.now * 1000;
-        function el(tag, cls, children, attrs) {
-          return {tag, cls, attrs, children: (children || []).filter(x => x != null),
-            get firstChild() { return this.children[0]; }, get lastChild() { return this.children.at(-1); },
-            appendChild(x) { this.children.push(x); }, removeChild() { this.children.shift(); },
-            classList: {add(){}, remove(){}, toggle(){}}, addEventListener(){}};
-        }
-        const api = {S: {area: "monitor"}, h: el, add(e, kids) { (Array.isArray(kids) ? kids : [kids]).forEach(c => c && e.appendChild(c)); return e; }, NOW: () => clock, W: () => ({}), feed: () => null, unreach: () => false,
-          dur: String, styleName: () => "", zoneName: () => "UTC", hm: String, hms: String, ago: String, word: (s, w) => w,
-          nowList: () => [], src: "/api/wall"};
-        const env = {window: {}, document: {getElementById: () => null}, location: {origin: "https://portal.example.mil"},
-          performance: {now: () => clock}, assert, api, data, el, setInterval(){}, setTimeout, clearTimeout, requestAnimationFrame(){}};
-        vm.createContext(env);
-        const code = fs.readFileSync(dir + "/wall-fleet.js", "utf8");
-        vm.runInContext(code.replace(/\}\)\(\);\s*$/, () => "A = api; F = adapt(data); P = {svc: el(), ctxBar: el(), ov: el()}; services(); window._svc = P.svc;\n})();"), env);
-        const txt = JSON.stringify(env.window._svc);
-        assert(txt.includes("Services with Managed Down (1)"), "confirmed-down group was folded: " + txt);
-        assert(!txt.includes("0 Managed Down"), "should not appear under 0 Managed Down: " + txt);
-        assert(txt.includes("1 down"), "down chip missing: " + txt);
-        assert(txt.includes("1 not current"), "not current chip missing: " + txt);
-        """
-        res = subprocess.run(["node", "-e", js_test, os.path.join(FILES, "static"), json.dumps(fm)],
-                             capture_output=True, text=True, timeout=20)
-        self.assertEqual(res.returncode, 0, res.stderr)
 
     def test_fix_c3_custom_ops_grouping_truncated_memberships_not_green_in_opsboard(self):
         import wall_fleet as wf
@@ -1204,67 +1082,6 @@ class Ancc147UnitTests(unittest.TestCase):
                              capture_output=True, text=True, timeout=20)
         self.assertEqual(res.returncode, 0, res.stderr)
 
-    def test_fix_c8_services_issues_only_never_reports_healthy_when_all_polls_stale(self):
-        if not shutil.which("node"):
-            self.skipTest("no node")
-        js_test = r"""
-        const fs = require("fs"), vm = require("vm"), assert = require("assert");
-        const dir = process.argv[1];
-        function el(tag, cls, children, attrs) {
-          return {tag, className: cls || "", attrs: attrs || {}, children: (children || []).filter(x => x != null),
-            style: {}, classList: {add(){}, remove(){}, toggle(){}},
-            appendChild(x) { this.children.push(x); }, removeChild() {},
-            setAttribute(k, v) { this.attrs[k] = v; }, getAttribute(k) { return this.attrs[k] || ""; },
-            addEventListener(){}};
-        }
-        const root = el("div");
-        const env = {
-          window: {}, document: {documentElement: el("html"), body: el("body"),
-            createElement: (t) => el(t), createElementNS: (ns, t) => el(t), createTextNode: (t) => t,
-            getElementById: () => null, querySelector: () => null, addEventListener(){}},
-          location: {origin: "https://portal.example.mil", href: "https://portal.example.mil/portal/wall?view=services"},
-          localStorage: {getItem: () => null, setItem(){}},
-          fetch: () => new Promise(() => {}), setInterval(){}, clearInterval(){}, setTimeout(){}, clearTimeout(){}, assert
-        };
-        vm.createContext(env);
-        vm.runInContext(fs.readFileSync(dir + "/wall-cards.js", "utf8"), env);
-        const code = fs.readFileSync(dir + "/wall-services.js", "utf8");
-        const hook = `
-          ST.root = root;
-          ST.api = {src: "/api/wall"};
-          ST.filter = "problems";
-          ST.data = {
-            enclave: "SITEA",
-            feed: {state: "ok", stale: false, mins: 0, why: ""},
-            incomplete: ["2 nodes without a current SolarWinds poll"],
-            summary: {up: 0, warn: 0, down: 0, unmgd: 0, stale: 2, total: 2},
-            services: [
-              {id: "dir", name: "Directory", pri: 1, counts: {up: 0, warn: 0, down: 0, unmgd: 0, stale: 2, total: 2},
-               nodes: [
-                 {key: "dir:1", nid: "1", svcId: "dir", svcName: "Directory", site: "SITEA", name: "SITEA-DC01", ip: "192.0.2.10", status: "stale", raw_status: "up", managed: true, why: "SolarWinds last polled it 30 min ago", vm: "", model: "Dell"},
-                 {key: "dir:2", nid: "2", svcId: "dir", svcName: "Directory", site: "SITEA", name: "SITEA-DC02", ip: "192.0.2.11", status: "stale", raw_status: "up", managed: true, why: "SolarWinds last polled it 30 min ago", vm: "", model: "Dell"}
-               ]}
-            ],
-            network: {id: "net", name: "Network equipment", counts: {total: 0}, nodes: []}
-          };
-          renderBoard();
-          const t1 = JSON.stringify(root);
-          assert(!t1.includes("All monitored services are healthy"), "Reported healthy when polls are stale: " + t1);
-          assert(t1.includes("Directory"), "Expected stale service row in Issues only: " + t1);
-
-          // Also check empty services with boardStale=true never says healthy
-          ST.data.feed.stale = true;
-          ST.data.services = [];
-          renderBoard();
-          const t2 = JSON.stringify(root);
-          assert(!t2.includes("All monitored services are healthy"), "Reported healthy when boardStale: " + t2);
-          assert(t2.includes("Data not current"), "Expected Data not current message: " + t2);
-        })();`;
-        vm.runInContext(code.replace(/\}\)\(\);\s*$/, () => hook), Object.assign(env, {root}));
-        """
-        res = subprocess.run(["node", "-e", js_test, os.path.join(FILES, "static")],
-                             capture_output=True, text=True, timeout=20)
-        self.assertEqual(res.returncode, 0, res.stderr)
 
     def test_p2_1_photon_appliance_without_guest_os_not_vcenter_only_vm(self):
         import wall_fleet as wf
@@ -1339,58 +1156,6 @@ class Ancc147UnitTests(unittest.TestCase):
         self.assertEqual(fm_self["cmp"]["vc_only"], 0)
         self.assertNotIn("mgmt01", [r[1] for r in fm_self["nodes"]])
 
-    def test_p2_2_services_click_net_opens_net_not_down_net2(self):
-        if not shutil.which("node"):
-            self.skipTest("no node")
-        js_test = r"""
-        const fs = require("fs"), vm = require("vm"), assert = require("assert");
-        const dir = process.argv[1];
-        function el(tag, cls, children, attrs) {
-          return {tag, className: cls || "", attrs: attrs || {}, children: (children || []).filter(x => x != null),
-            style: {}, classList: {add(){}, remove(){}, toggle(){}},
-            appendChild(x) { this.children.push(x); }, removeChild() {},
-            setAttribute(k, v) { this.attrs[k] = v; }, getAttribute(k) { return this.attrs[k] || ""; },
-            addEventListener(){}};
-        }
-        const root = el("div");
-        const env = {
-          window: {}, document: {documentElement: el("html"), body: el("body"),
-            createElement: (t) => el(t), createElementNS: (ns, t) => el(t), createTextNode: (t) => t,
-            getElementById: () => null, querySelector: () => null, addEventListener(){}},
-          location: {origin: "https://portal.example.mil", href: "https://portal.example.mil/portal/wall?view=services"},
-          localStorage: {getItem: () => null, setItem(){}},
-          fetch: () => new Promise(() => {}), setInterval(){}, clearInterval(){}, setTimeout(){}, clearTimeout(){}, assert
-        };
-        vm.createContext(env);
-        vm.runInContext(fs.readFileSync(dir + "/wall-cards.js", "utf8"), env);
-        const code = fs.readFileSync(dir + "/wall-services.js", "utf8");
-        const hook = `
-          ST.root = root;
-          ST.api = {src: "/api/wall"};
-          ST.data = {
-            enclave: "SITEA",
-            feed: {state: "ok", stale: false, mins: 0, why: ""},
-            summary: {up: 1, warn: 0, down: 1, unmgd: 0, stale: 0, total: 2},
-            services: [
-              // Down Net-2 sorts BEFORE healthy NET; NET's unique id is "net-2" (because "net" is reserved)
-              {id: "net-2-2", name: "Net-2", pri: 2, counts: {up: 0, warn: 0, down: 1, unmgd: 0, stale: 0, total: 1},
-               nodes: [{key: "net-2-2:1", nid: "1", svcId: "net-2-2", svcName: "Net-2", site: "SITEA", name: "SITEA-NET2-BAD", ip: "192.0.2.82", status: "down", raw_status: "down", managed: true, why: "Down", vm: "", model: "Dell"}]},
-              {id: "net-2", name: "NET", pri: 2, counts: {up: 1, warn: 0, down: 0, unmgd: 0, stale: 0, total: 1},
-               nodes: [{key: "net-2:2", nid: "2", svcId: "net-2", svcName: "NET", site: "SITEA", name: "SITEA-NET-OK", ip: "192.0.2.81", status: "up", raw_status: "up", managed: true, why: "Up", vm: "", model: "Dell"}]}
-            ],
-            network: {id: "net", name: "Network equipment", counts: {total: 0}, nodes: []}
-          };
-          ST.focusService = "net-2";
-          renderBoard();
-          const txt = JSON.stringify(root);
-          assert(txt.includes("SITEA-NET-OK"), "Clicking NET (id net-2) did not open NET: " + txt);
-          assert(!txt.includes("SITEA-NET2-BAD"), "Clicking NET (id net-2) wrongly opened Net-2: " + txt);
-        })();`;
-        vm.runInContext(code.replace(/\}\)\(\);\s*$/, () => hook), Object.assign(env, {root}));
-        """
-        res = subprocess.run(["node", "-e", js_test, os.path.join(FILES, "static")],
-                             capture_output=True, text=True, timeout=20)
-        self.assertEqual(res.returncode, 0, res.stderr)
 
     def test_p2_3_cached_netlive_health_asof_does_not_override_fleet_down_switch(self):
         if not shutil.which("node"):
@@ -1595,72 +1360,6 @@ class Ancc147UnitTests(unittest.TestCase):
                              capture_output=True, text=True, timeout=20)
         self.assertEqual(res.returncode, 0, res.stderr)
 
-    def test_p2_8_services_issues_only_expires_past_node_deadlines_on_hung_refresh(self):
-        if not shutil.which("node"):
-            self.skipTest("no node")
-        js_test = r"""
-        const fs = require("fs"), vm = require("vm"), assert = require("assert");
-        const dir = process.argv[1];
-        function el(tag, cls, children, attrs) {
-          return {tag, className: cls || "", attrs: attrs || {}, children: (children || []).filter(x => x != null),
-            style: {}, classList: {add(){}, remove(){}, toggle(){}},
-            get firstChild() { return this.children[0] || null; },
-            appendChild(x) { this.children.push(x); },
-            removeChild(x) { const i = this.children.indexOf(x); if (i >= 0) this.children.splice(i, 1); },
-            setAttribute(k, v) { this.attrs[k] = v; }, getAttribute(k) { return this.attrs[k] || ""; },
-            addEventListener(){}};
-        }
-        const root = el("div");
-        const clock = {ms: 1764500000 * 1000};
-        const RealDate = Date;
-        function FakeDate(...a) { return a.length ? new RealDate(...a) : new RealDate(clock.ms); }
-        FakeDate.now = () => clock.ms;
-        FakeDate.UTC = RealDate.UTC; FakeDate.parse = RealDate.parse; FakeDate.prototype = RealDate.prototype;
-        const env = {
-          Date: FakeDate, clock,
-          window: {}, document: {documentElement: el("html"), body: el("body"),
-            createElement: (t) => el(t), createElementNS: (ns, t) => el(t), createTextNode: (t) => t,
-            getElementById: () => null, querySelector: () => null, addEventListener(){}},
-          location: {origin: "https://portal.example.mil", href: "https://portal.example.mil/portal/wall?view=services"},
-          localStorage: {getItem: () => null, setItem(){}},
-          fetch: () => new Promise(() => {}), setInterval(){}, clearInterval(){}, setTimeout(){}, clearTimeout(){}, assert
-        };
-        vm.createContext(env);
-        vm.runInContext(fs.readFileSync(dir + "/wall-cards.js", "utf8"), env);
-        const code = fs.readFileSync(dir + "/wall-services.js", "utf8");
-        const hook = `
-          ST.root = root;
-          ST.api = {src: "/api/wall", NOW: () => clock.ms};
-          ST.filter = "problems";
-          ST.data = {
-            enclave: "SITEA",
-            feed: {state: "ok", stale: false, asof: 1764499980, late: 180, stale_s: 600, valid_until: 1764500160, mins: 0, why: ""},
-            incomplete: [],
-            summary: {up: 1, warn: 0, down: 0, unmgd: 0, stale: 0, total: 1},
-            services: [
-              {id: "mail", name: "Mail", pri: 1, counts: {up: 1, warn: 0, down: 0, unmgd: 0, stale: 0, total: 1},
-               nodes: [
-                 {key: "mail:1", nid: "1", svcId: "mail", svcName: "Mail", site: "SITEA", name: "SITEA-EX01", ip: "192.0.2.10", status: "up", raw_status: "up", managed: true, why: "Up", vm: "", model: "Dell", valid_until: 1764500050}
-               ]}
-            ],
-            network: {id: "net", name: "Network equipment", counts: {total: 0}, nodes: []}
-          };
-          renderBoard();
-          const t0 = JSON.stringify(root);
-          assert(t0.includes("All monitored services are healthy"), "Expected healthy before deadline: " + t0);
-
-          // Advance past every node's deadline while refreshes are hung
-          clock.ms = 1764500060 * 1000;
-          renderBoard();
-          const t1 = JSON.stringify(root);
-          assert(!t1.includes("All monitored services are healthy"), "Issues only still reported healthy past node deadline: " + t1);
-          assert(t1.includes("Mail"), "Expected expired service row in Issues only: " + t1);
-        })();`;
-        vm.runInContext(code.replace(/\}\)\(\);\s*$/, () => hook), Object.assign(env, {root}));
-        """
-        res = subprocess.run(["node", "-e", js_test, os.path.join(FILES, "static")],
-                             capture_output=True, text=True, timeout=20)
-        self.assertEqual(res.returncode, 0, res.stderr)
 
     def test_r3_1_cached_netlive_never_turns_lights_all_healthy_on_fleet_switch_expiry(self):
         if not shutil.which("node"):
@@ -1849,82 +1548,6 @@ class Ancc147UnitTests(unittest.TestCase):
         self.assertEqual(nodes_kpi["state"], "crit", "Volume truncation greyed nodes KPI despite fresh down switch")
         self.assertEqual(cap_kpi["state"], "stale", "Truncated volumes KPI must not be green")
 
-    def test_r3_4_hung_refresh_network_only_switch_expires_via_services_timer(self):
-        if not shutil.which("node"):
-            self.skipTest("no node")
-        js_test = r"""
-        const fs = require("fs"), vm = require("vm"), assert = require("assert");
-        const dir = process.argv[1];
-        function el(tag, cls, children, attrs) {
-          return {tag, className: cls || "", attrs: attrs || {}, children: (children || []).filter(x => x != null),
-            style: {}, classList: {add(){}, remove(){}, toggle(){}},
-            get firstChild() { return this.children[0] || null; },
-            appendChild(x) { this.children.push(x); },
-            removeChild(x) { const i = this.children.indexOf(x); if (i >= 0) this.children.splice(i, 1); },
-            setAttribute(k, v) { this.attrs[k] = v; }, getAttribute(k) { return this.attrs[k] || ""; },
-            addEventListener(){}};
-        }
-        const stage = el("div");
-        const clock = {ms: 1764500000 * 1000};
-        const RealDate = Date;
-        function FakeDate(...a) { return a.length ? new RealDate(...a) : new RealDate(clock.ms); }
-        FakeDate.now = () => clock.ms;
-        FakeDate.UTC = RealDate.UTC; FakeDate.parse = RealDate.parse; FakeDate.prototype = RealDate.prototype;
-        const intervals = [];
-        const env = {
-          Date: FakeDate, clock,
-          window: {}, document: {documentElement: el("html"), body: el("body"),
-            createElement: (t) => el(t), createElementNS: (ns, t) => el(t), createTextNode: (t) => t,
-            getElementById: () => null, querySelector: () => null, addEventListener(){}},
-          location: {origin: "https://portal.example.mil", href: "https://portal.example.mil/portal/wall?view=services"},
-          localStorage: {getItem: () => null, setItem(){}},
-          fetch: () => new Promise(() => {}),
-          setInterval(fn, ms) { intervals.push({fn, ms}); return intervals.length; },
-          clearInterval(){}, setTimeout(){}, clearTimeout(){}, assert
-        };
-        vm.createContext(env);
-        vm.runInContext(fs.readFileSync(dir + "/wall-cards.js", "utf8"), env);
-        const code = fs.readFileSync(dir + "/wall-services.js", "utf8");
-        const hook = `
-          ST.netExpanded = true;
-          render({src: "/api/wall", NOW: () => clock.ms}, stage);
-          ST.data = {
-            enclave: "SITEA",
-            feed: {state: "ok", stale: false, asof: 1764499980, late: 180, stale_s: 600, valid_until: 1764500160, mins: 0, why: ""},
-            incomplete: [],
-            summary: {up: 1, warn: 0, down: 0, unmgd: 0, stale: 0, total: 1},
-            services: [
-              {id: "mail", name: "Mail", pri: 1, counts: {up: 1, warn: 0, down: 0, unmgd: 0, stale: 0, total: 1},
-               nodes: [
-                 {key: "mail:1", nid: "1", svcId: "mail", svcName: "Mail", site: "SITEA", name: "SITEA-EX01", ip: "192.0.2.10", status: "up", raw_status: "up", managed: true, why: "Up", vm: "", model: "Dell", valid_until: 1764500150}
-               ]}
-            ],
-            network: {
-              id: "net", name: "Network equipment",
-              counts: {up: 1, warn: 0, down: 0, unmgd: 0, stale: 0, total: 1},
-              nodes: [
-                {key: "net:9", nid: "9", svcId: "net", svcName: "Network equipment", site: "SITEA", name: "SITEA-SW01", ip: "192.0.2.50", status: "up", raw_status: "up", managed: true, why: "Up", vm: "", model: "Catalyst", valid_until: 1764500040}
-              ]
-            }
-          };
-          renderBoard();
-          const t0 = JSON.stringify(ST.root);
-          assert(t0.includes("SITEA-SW01") && t0.includes('data-key":"net:9","data-status":"up"') || t0.includes('"data-key":"net:9","data-status":"up"'), "Expected green switch before deadline: " + t0);
-
-          // Advance past network-only switch deadline while service member & feed remain valid and refresh hangs
-          clock.ms = 1764500050 * 1000;
-          const tick = intervals.find(x => x.ms === 2000);
-          assert(tick, "Expected 2s freshness tickTimer");
-          tick.fn();
-          const t1 = JSON.stringify(ST.root);
-          assert(!t1.includes('"data-key":"net:9","data-status":"up"'), "Network-only switch stayed green past deadline during hung refresh: " + t1);
-          assert(t1.includes('"data-key":"net:9","data-status":"stale"'), "Expected network-only switch to turn stale on timer tick: " + t1);
-        })();`;
-        vm.runInContext(code.replace(/\}\)\(\);\s*$/, () => hook), Object.assign(env, {stage, intervals}));
-        """
-        res = subprocess.run(["node", "-e", js_test, os.path.join(FILES, "static")],
-                             capture_output=True, text=True, timeout=20)
-        self.assertEqual(res.returncode, 0, res.stderr)
 
     def test_r3_5_monitored_photon_appliance_via_vcenter_guest_os_not_in_not_in_vc(self):
         import wall_fleet as wf
@@ -2845,7 +2468,7 @@ class Ancc147UnitTests(unittest.TestCase):
           assert(!back.textContent.includes("Primary router healthy"), "Second link drawer displayed first link's healthy endpoints: " + back.textContent);
         """, view="wall")
 
-    def test_g5_6_membership_expires_first_services_counts_and_lights_drawer_not_green(self):
+    def test_g5_6_membership_expires_first_ops_board_drawer_not_green(self):
         if not shutil.which("node"):
             self.skipTest("no node")
         import datetime
@@ -2874,16 +2497,13 @@ class Ancc147UnitTests(unittest.TestCase):
         }
         opts = wf.opts_of({"group_by": "groups", "service_from": "group:svc_*", "site_from": "group:loc_*"})[0]
         fm = wf.model(snap, None, opts, NOW)
-        svc_doc = wm.build_services_board(fm, {"service_from": "group:svc_*", "site_from": "group:loc_*"}, NOW)
         ob_doc = wm.build_ops_board(fm, {"service_from": "group:svc_*", "site_from": "group:loc_*"}, NOW)
         # Set mem_valid_until to NOW + 40 (expires BEFORE feed.valid_until and node valid_until!)
-        svc_doc["feed"]["mem_valid_until"] = NOW + 40
         ob_doc["feed"]["mem_valid_until"] = NOW + 40
 
         js_test = r"""
         const fs = require("fs"), vm = require("vm"), assert = require("assert");
-        const [dir, svcJson, obJson] = process.argv.slice(1);
-        const svcDoc = JSON.parse(svcJson);
+        const [dir, obJson] = process.argv.slice(1);
         const obDoc = JSON.parse(obJson);
         const clock = {ms: 1764500000 * 1000};
         const RealDate = Date;
@@ -2935,46 +2555,8 @@ class Ancc147UnitTests(unittest.TestCase):
           set textContent(v) { this.children = [String(v == null ? "" : v)]; }
         }
 
-        // A) Verify SAWallFresh.evaluateMembers & wall-services.js counts when mem_valid_until expires first
-        const svcRoot = new Element("div");
-        const svcBody = new Element("body");
-        svcBody.appendChild(svcRoot);
-        const svcTimers = [];
-        const svcEnv = {
-          Date: FakeDate, clock,
-          window: {location: {search: "?view=services", href: "https://portal.example.mil/portal/wall?view=services"},
-                   innerWidth: 1280, innerHeight: 800, addEventListener(){}},
-          document: {documentElement: new Element("html"), body: svcBody,
-                     createElement: (t) => new Element(t), createElementNS: (ns, t) => new Element(t),
-                     createDocumentFragment: () => new Element("#fragment"),
-                     createTextNode: (t) => String(t), addEventListener(){}, removeEventListener(){}},
-          localStorage: {getItem: () => null, setItem(){}},
-          fetch: () => Promise.resolve({status: 200, ok: true, json: async () => svcDoc}),
-          setInterval: (fn) => { svcTimers.push(fn); return fn; },
-          clearInterval() {},
-          assert
-        };
-        svcEnv.globalThis = svcEnv;
-        svcEnv.window.document = svcEnv.document;
-        vm.createContext(svcEnv);
-        vm.runInContext(fs.readFileSync(dir + "/wall-cards.js", "utf8"), svcEnv);
-        vm.runInContext(fs.readFileSync(dir + "/wall-services.js", "utf8"), svcEnv);
         (async () => {
           const flush = () => new Promise(r => setImmediate(r));
-          svcEnv.window.SAWallServices.render({src: "/api/wall", NOW: () => clock.ms, unreach: () => false, frozen: () => false, qs: new URLSearchParams()}, svcRoot);
-          await flush(); await flush();
-          const upPills0 = svcRoot.findAll(e => e.className.split(/\s+/).includes("svc-cnt") && e.className.split(/\s+/).includes("is-up"));
-          assert(upPills0.length >= 1, "Expected initial green up pill in Services");
-
-          // Advance past mem_valid_until (NOW+40) while feed & node poll remain fresh
-          clock.ms += 50 * 1000;
-          svcTimers.forEach(fn => fn());
-          const upPills1 = svcRoot.findAll(e => e.className.split(/\s+/).includes("svc-cnt") && e.className.split(/\s+/).includes("is-up"));
-          const stalePills1 = svcRoot.findAll(e => e.className.split(/\s+/).includes("svc-cnt") && e.className.split(/\s+/).includes("is-stale"));
-          assert.strictEqual(upPills1.length, 0, "Services counts still showed green Up after membership expired: " + svcRoot.textContent);
-          assert(stalePills1.length >= 1, "Services counts must show not current after membership expired: " + svcRoot.textContent);
-
-          // B) Verify Ops board open drawer rows flip from green Up to grey Stale on freshness tick when membership expires first
           clock.ms = 1764500000 * 1000;
           const obStage = new Element("div");
           const obBody = new Element("body");
@@ -3027,7 +2609,7 @@ class Ancc147UnitTests(unittest.TestCase):
           assert(drw1.textContent.includes("1 Stale"), "Ops board drawer summary must show 1 Stale: " + drw1.textContent);
         })().catch(e => { console.error(e); process.exit(1); });
         """
-        res = subprocess.run(["node", "-e", js_test, os.path.join(FILES, "static"), json.dumps(svc_doc), json.dumps(ob_doc)],
+        res = subprocess.run(["node", "-e", js_test, os.path.join(FILES, "static"), json.dumps(ob_doc)],
                              capture_output=True, text=True, timeout=20)
         self.assertEqual(res.returncode, 0, res.stderr)
 
@@ -3630,9 +3212,9 @@ class Ancc147HttpTests(unittest.TestCase):
         self.assertEqual(doc["network"]["counts"]["total"], 1)
 
         code_html, html = self._get("wall?view=services")
-        self.assertEqual(code_html, 200)
-        self.assertIn("wall-services.js", html)
-        self.assertIn('data-tile-shape="square"', html)
+        self.assertEqual(code_html, 200)  # urllib follows the redirect
+        self.assertIn("wall-ops-board.js", html)
+        self.assertNotIn("wall-services.js", html)
 
         # Disabled monitor returns SA-ANCC-01
         url2, stop2 = demo.portal(fleet=None)
@@ -3704,260 +3286,6 @@ class Ancc147BrowserTests(unittest.TestCase):
         cls.stop_portal()
         shutil.rmtree(cls.drv_dir, True)
 
-    def test_services_lights_and_opsmonitor_e2e(self):
-        driver_code = r"""
-        window.addEventListener("load", async () => {
-          const out = {};
-          const wait = (ms) => new Promise(r => setTimeout(r, ms));
-          async function openFrame(path, w, h, waitSel) {
-            const ifr = document.createElement("iframe");
-            ifr.width = w; ifr.height = h; ifr.style.border = "0";
-            ifr.src = path;
-            document.body.appendChild(ifr);
-            await new Promise(res => { ifr.onload = res; });
-            const t0 = Date.now();
-            while (Date.now() - t0 < 8000) {
-              const doc = ifr.contentDocument;
-              if (doc && (!waitSel || doc.querySelector(waitSel))) break;
-              await wait(60);
-            }
-            await wait(120);
-            return ifr;
-          }
-          try {
-
-          // 1. SERVICES VIEW
-          const fSvc = await openFrame("/portal/wall?view=services&freeze=1", 1280, 800, ".svc-row");
-          const dS = fSvc.contentDocument;
-          out.svc1280Fit = dS.documentElement.scrollWidth <= 1280;
-          const rows = Array.from(dS.querySelectorAll(".svc-row:not(.is-net)"));
-          out.svcFirstIsDir = rows[0] && rows[0].getAttribute("data-svc-id") === "directory";
-          out.svcShareBtnText = rows[0] && rows[0].querySelector(".svc-share-row").textContent.trim();
-          const netRow = dS.querySelector(".svc-row.is-net");
-          out.netCollapsed = !!netRow && netRow.querySelector(".svc-net-toggle").getAttribute("aria-expanded") === "false";
-          out.netShareText = netRow && netRow.querySelector(".svc-share-row").textContent.trim();
-
-          rows[0].querySelector(".svc-row-chk").click();
-          await wait(80);
-          const rowsAfter = Array.from(dS.querySelectorAll(".svc-row:not(.is-net)"));
-          const msgTile = rowsAfter[1].querySelector(".svc-tile");
-          msgTile.dispatchEvent(new MouseEvent("click", {bubbles: true, ctrlKey: true}));
-          await wait(80);
-          out.selBarText = (dS.querySelector(".svc-selcount") || {}).textContent;
-          out.hasShareSelBtn = (dS.body.textContent || "").includes("Share selected to Teams");
-          const hexBtn = Array.from(dS.querySelectorAll(".svc-seg-btn")).find(b => b.textContent === "Hexagons");
-          if (hexBtn) { hexBtn.click(); await wait(80); }
-          out.hexTiles = dS.querySelectorAll(".svc-tile.shape-hex").length;
-          const rptSvc = dS.getElementById("report-down-btn");
-          out.svcReportBtn = rptSvc && !rptSvc.hidden && rptSvc.textContent.trim();
-          if (rptSvc) { rptSvc.click(); await wait(120); }
-          out.svcReportModal = !!dS.getElementById("sa-down-modal") && !dS.getElementById("sa-down-modal").hidden;
-
-          const fSvc800 = await openFrame("/portal/wall?view=services&freeze=1", 800, 600, ".svc-row");
-          fSvc800.contentDocument.documentElement.setAttribute("data-theme", "dark");
-          await wait(120);
-          out.svc800Fit = fSvc800.contentDocument.documentElement.scrollWidth <= 800;
-
-          // 2. OPS BOARD (replaces Lights: ?view=lights redirects with notice, AD & Network header controls, drawer -> Open in Services, zero X-scroll at 1280/800)
-          const fOb = await openFrame("/portal/wall?view=lights&freeze=1", 1280, 800, ".ob-table");
-          const dL = fOb.contentDocument;
-          out.ob1280Fit = dL.documentElement.scrollWidth <= 1280;
-          out.obNoticeText = (dL.querySelector("[data-lights-notice]") || {}).textContent || "";
-          out.obHasLightsTab = !!dL.querySelector('#anccBar [data-ancc-view="lights"]');
-          out.obRows = Array.from(dL.querySelectorAll(".ob-td-svc")).map(x => x.textContent.trim());
-          out.obHasOnTheWall = (dL.body.textContent || "").includes("On the wall now");
-          out.obHasNoSite = (dL.body.textContent || "").includes("??");
-          const pAd = dL.getElementById("ob-ad-panel");
-          const pNet = dL.getElementById("ob-net-chip");
-          out.obHasHeaderPanels = !!(pAd && pNet && dL.querySelector('[data-ob-sum="down"]') && dL.querySelector('[data-ob-sum="not-up"]'));
-          const cellBtn = dL.querySelector(".ob-cell.st-down");
-          out.obHasDownCell = !!cellBtn;
-          if (cellBtn) { cellBtn.click(); await wait(120); }
-          out.obDrawerOpens = !!dL.querySelector(".ob-drawer");
-          out.obDrawerHasOpenSvc = !!dL.getElementById("ob-drw-open-svc");
-          const closeBtn = dL.getElementById("ob-drw-close");
-          if (closeBtn) { closeBtn.click(); await wait(80); }
-          // Clicking AD panel opens AD view (and Network opens Network when enabled)
-          if (pAd) { pAd.click(); await wait(200); }
-          out.obAdBtnOpensAd = !!(dL.querySelector(".wh-ttl h1") && dL.querySelector(".wh-ttl h1").textContent.includes("Active Directory"));
-          const obBarBtn = dL.querySelector('#anccBar [data-ancc-view="opsboard"]');
-          if (obBarBtn) { obBarBtn.click(); await wait(200); }
-          const pNet2 = dL.getElementById("ob-net-chip");
-          if (pNet2) { pNet2.click(); await wait(200); }
-          out.obNetBtnOpensNet = !!(dL.querySelector(".wh-ttl h1") && dL.querySelector(".wh-ttl h1").textContent.includes("Network"));
-          if (obBarBtn) { obBarBtn.click(); await wait(200); }
-          // Clicking a cell -> Open in Services opens Services filtered to that service + area
-          const cellBtn2 = dL.querySelector(".ob-cell.st-down") || dL.querySelector(".ob-cell");
-          if (cellBtn2) { cellBtn2.click(); await wait(120); }
-          const openSvcBtn = dL.getElementById("ob-drw-open-svc");
-          if (openSvcBtn) { openSvcBtn.click(); await wait(350); }
-          out.svcDetailPageOpen = !!dL.querySelector(".svc-detail-hd") && !!dL.querySelector(".svc-dt-tbl");
-          const fOb800 = await openFrame("/portal/wall?view=opsboard&freeze=1", 800, 600, ".ob-table");
-          fOb800.contentDocument.documentElement.setAttribute("data-theme", "dark");
-          await wait(120);
-          out.ob800Fit = fOb800.contentDocument.documentElement.scrollWidth <= 800;
-
-          // 2b. NETWORK & AD ARE TWO SEPARATE VIEWS + ITEM 7 SHARE TO TEAMS MULTI-SELECT TEXT
-          const anccBtns = Array.from(dS.querySelectorAll(".ancc-vbtn")).map(b => b.getAttribute("data-ancc-view"));
-          out.anccHasNet = anccBtns.includes("network");
-          out.anccHasAd = anccBtns.includes("ad");
-          out.anccHasCombinedHealth = anccBtns.includes("health");
-          const pc = fSvc.contentWindow.SAPortalCopy;
-          const shareMulti = pc.formatAllShown([
-            {host: "vol_crit1 [DS-CRIT1]", sev: "critical", worst: "97.2% · 12 GB free", findings: [{sev: "critical", title: "vol_crit1 (97.2% used)"}]},
-            {host: "vol_warn1 [DS-WARN1]", sev: "warning", worst: "89.1% · 45 GB free", findings: [{sev: "warning", title: "vol_warn1 (89.1% used)"}]},
-            {host: "vol_warn2 [DS-WARN2]", sev: "warning", worst: "86.4% · 60 GB free", findings: [{sev: "warning", title: "vol_warn2 (86.4% used)"}]},
-            {host: "vol_ok1 [DS-OK1]", sev: "ok", worst: "40.0% · 500 GB free", findings: []},
-            {host: "vol_ok2 [DS-OK2]", sev: "ok", worst: "35.0% · 600 GB free", findings: []},
-            {host: "vol_ok3 [DS-OK3]", sev: "ok", worst: "20.0% · 800 GB free", findings: []}
-          ], {site: "SITEA", report: "NetApp storage operations", itemWord: "volume"});
-          out.sharePlain = shareMulti.plain;
-
-          // 3. OPS MONITOR (svc_* services with site tags inside; no loc_* / net_* / os_* / org / MAPS-GUID cards)
-          const fMon = await openFrame("/portal/wall?view=monitor&freeze=1", 1280, 800, ".fl-dcard");
-          const dM = fMon.contentDocument;
-          out.mon1280Fit = dM.documentElement.scrollWidth <= 1280;
-          out.monDownCards = dM.querySelectorAll(".fl-dcard").length;
-          out.monFoldRows = dM.querySelectorAll(".fl-fold-row").length;
-          out.monHealthBars = dM.querySelectorAll(".fl-hbar").length;
-          out.monSiteTags = dM.querySelectorAll(".fl-site-tag").length;
-          out.monTileSiteTags = dM.querySelectorAll(".fl-nt-site").length;
-          out.monSvcCodes = Array.from(dM.querySelectorAll(".fl-svc-code")).map(x => x.textContent.trim());
-          out.monSvcHeaders = Array.from(dM.querySelectorAll(".fl-dcard-ttl b, .fl-fold-name")).map(x => x.textContent.trim());
-          out.monTileSwGroups = Array.from(dM.querySelectorAll(".fl-nt-src.is-sw[data-sw-group-tag]")).map(x => x.getAttribute("data-raw-group") || "");
-          const siteTagBtn = dM.querySelector(".fl-dcard .fl-site-tag");
-          const tilesBefore = dM.querySelectorAll(".fl-dcard .fl-ntile").length;
-          if (siteTagBtn) { siteTagBtn.click(); await wait(80); }
-          const tilesAfter = dM.querySelectorAll(".fl-dcard .fl-ntile").length;
-          out.monSiteFilterWorks = tilesBefore > 0 && tilesAfter <= tilesBefore && !!dM.querySelector(".fl-site-tag.is-active");
-          if (dM.querySelector(".fl-site-tag.is-active")) { dM.querySelector(".fl-site-tag.is-active").click(); await wait(80); }
-          const csM = (sel) => { const el = dM.querySelector(sel); return el ? parseFloat(dM.defaultView.getComputedStyle(el).fontSize) : 0; };
-          out.monBodyPx = csM(".fl-ntile");
-          out.monSiteTagPx = csM(".fl-site-tag");
-          out.monCtxPx = csM(".fl-ctx-note");
-          out.monGroupPx = csM(".fl-dcard-ttl b");
-          out.monFoldNamePx = csM(".fl-fold-name");
-          out.monFoldCntPx = csM(".fl-fold-cnt");
-          out.monWordPx = csM(".fl-fold-word");
-          out.monPillPx = csM(".fl-pills .pill");
-          const hbEl = dM.querySelector(".fl-hbar");
-          out.monHbarPx = hbEl ? hbEl.getBoundingClientRect().height : 0;
-          const dCards = Array.from(dM.querySelectorAll(".fl-dcard"));
-          out.monDownOnePerRow = dCards.length < 2 || dCards[1].getBoundingClientRect().top >= dCards[0].getBoundingClientRect().bottom - 1;
-          const firstFold = dM.querySelector(".fl-fold-row");
-          if (firstFold) { firstFold.click(); await wait(80); }
-          out.monFoldExpanded = dM.querySelectorAll(".fl-fold-body").length;
-          const monText = dM.body.textContent || "";
-          out.monHasNetGroup = monText.includes("net_Switches");
-          out.monHasOsGroup = monText.includes("os_Linux");
-          out.monHasLocGroup = monText.includes("loc_SITEA") || monText.includes("loc_SITEB");
-          const panelsBtn = dM.querySelector(".fl-panels-btn");
-          out.monPanelsBtn = !!(panelsBtn && panelsBtn.textContent.includes("Panels"));
-          if (panelsBtn) { panelsBtn.click(); await wait(120); }
-          out.monDrawerOpen = !!dM.querySelector(".fl-drawer.on");
-          const fMon800 = await openFrame("/portal/wall?view=monitor&freeze=1", 800, 600, ".fl-dcard");
-          fMon800.contentDocument.documentElement.setAttribute("data-theme", "dark");
-          await wait(120);
-          out.mon800Fit = fMon800.contentDocument.documentElement.scrollWidth <= 800;
-
-          document.getElementById("res").textContent = "OK147:" + JSON.stringify(out);
-          } catch (err) {
-            document.getElementById("res").textContent = "ERR147:" + String(err && err.stack || err) + " :: " + JSON.stringify(out);
-          }
-        });
-        """
-        with open(os.path.join(self.drv_dir, "drv.js"), "w", encoding="utf-8") as fh:
-            fh.write(driver_code)
-        with open(os.path.join(self.drv_dir, "drv.html"), "w", encoding="utf-8") as fh:
-            fh.write('<!doctype html><html><body><pre id="res"></pre><script src="/__drv/drv.js"></script></body></html>')
-
-        prof_dir = os.path.join(self.drv_dir, "chrome-prof")
-        os.makedirs(prof_dir, exist_ok=True)
-        args = [
-            _find_browser(),
-            "--no-sandbox",
-            "--disable-gpu",
-            "--disable-dev-shm-usage",
-            "--user-data-dir=" + prof_dir,
-            "--hide-scrollbars",
-            "--window-size=1600,1000",
-            "--virtual-time-budget=30000",
-            "--dump-dom",
-            f"http://127.0.0.1:{self.port}/__drv/drv.html",
-        ]
-        if not _find_browser().endswith("chrome-headless-shell"):
-            args.insert(1, "--headless=new")
-        dom = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=90).stdout
-        m = re.search(r"OK147:(\{.*?\})", dom)
-        self.assertIsNotNone(m, dom[-600:])
-        res = json.loads(m.group(1))
-        self.assertTrue(res["svc1280Fit"], res)
-        self.assertTrue(res["svc800Fit"], res)
-        self.assertTrue(res["svcFirstIsDir"], res)
-        self.assertEqual(res["svcShareBtnText"], "Share service (3)", res)
-        self.assertTrue(res["netCollapsed"], res)
-        self.assertEqual(res["netShareText"], "Share service (1)", res)
-        self.assertIn("4 selected", res["selBarText"], res)
-        self.assertTrue(res["hasShareSelBtn"], res)
-        self.assertGreater(res["hexTiles"], 0, res)
-        self.assertRegex(res["svcReportBtn"], r"^Report nodes down \([1-9]\d*\)", res)
-        self.assertTrue(res["svcReportModal"], res)
-
-        self.assertTrue(res["ob1280Fit"], res)
-        self.assertTrue(res["ob800Fit"], res)
-        self.assertIn("Lights is now the Ops board", res["obNoticeText"], res)
-        self.assertFalse(res["obHasLightsTab"], res)
-        self.assertEqual(res["obRows"][0], "Directory", res)
-        self.assertEqual(res["obRows"][1], "Messaging", res)
-        self.assertFalse(res["obHasOnTheWall"], res)
-        self.assertTrue(res["obHasNoSite"], res)
-        self.assertTrue(res["obHasHeaderPanels"], res)
-        self.assertTrue(res["obHasDownCell"], res)
-        self.assertTrue(res["obDrawerOpens"], res)
-        self.assertTrue(res["obDrawerHasOpenSvc"], res)
-        self.assertTrue(res["obAdBtnOpensAd"], res)
-        self.assertTrue(res["obNetBtnOpensNet"], res)
-        self.assertTrue(res["svcDetailPageOpen"], res)
-
-        self.assertTrue(res["anccHasNet"], res)
-        self.assertTrue(res["anccHasAd"], res)
-        self.assertFalse(res["anccHasCombinedHealth"], res)
-        sp = res["sharePlain"]
-        self.assertIn("vol_crit1", sp)
-        self.assertIn("vol_warn1", sp)
-        self.assertIn("vol_warn2", sp)
-        self.assertIn("3 volumes OK", sp)
-        self.assertNotIn("vol_ok1", sp)
-        self.assertNotIn("vol_ok2", sp)
-        self.assertNotIn("vol_ok3", sp)
-
-        self.assertTrue(res["mon1280Fit"], res)
-        self.assertTrue(res["mon800Fit"], res)
-        self.assertGreaterEqual(res["monDownCards"], 1, res)
-        self.assertGreaterEqual(res["monFoldRows"], 3, res)
-        self.assertGreaterEqual(res["monHealthBars"], 3, res)
-        self.assertGreaterEqual(res["monSiteTags"], 4, res)
-        self.assertGreaterEqual(res["monTileSiteTags"], 2, res)
-        self.assertIn("Directory", res["monSvcHeaders"], res)
-        self.assertEqual([c for c in res["monSvcCodes"] if c.lower().startswith("svc_")], [], res)
-        self.assertIn("svc_Directory", res["monTileSwGroups"], res)
-        self.assertTrue(res["monSiteFilterWorks"], res)
-        self.assertGreaterEqual(res["monBodyPx"], 14, res)
-        self.assertGreaterEqual(res["monSiteTagPx"], 14, res)
-        self.assertGreaterEqual(res["monCtxPx"], 14, res)
-        self.assertGreaterEqual(res["monGroupPx"], 16, res)
-        self.assertGreaterEqual(res["monFoldNamePx"], 16, res)
-        self.assertGreaterEqual(res["monFoldCntPx"], 16, res)
-        self.assertGreaterEqual(res["monWordPx"], 14, res)
-        self.assertGreaterEqual(res["monPillPx"], 16, res)
-        self.assertGreaterEqual(res["monHbarPx"], 10, res)
-        self.assertTrue(res["monDownOnePerRow"], res)
-        self.assertEqual(res["monFoldExpanded"], 1, res)
-        self.assertFalse(res["monHasNetGroup"], res)
-        self.assertFalse(res["monHasOsGroup"], res)
-        self.assertFalse(res["monHasLocGroup"], res)
-        self.assertTrue(res["monPanelsBtn"], res)
-        self.assertTrue(res["monDrawerOpen"], res)
 
     def test_codex5_lights_ad_row_targets_ad_not_health(self):
         now_t = int(time.time())

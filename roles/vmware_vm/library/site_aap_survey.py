@@ -19,11 +19,11 @@ description:
     questions, and the question's own text and settings, are kept. A default that is no longer one of
     the choices is dropped.
   - The question must be Multiple choice (single select) or Multiple choice (multiple select);
-    multiselect=true makes a single-select one multiple select. Anything else is refused.
-  - No choices at all - AAP needs at least one - writes empty_choice instead, which the pick jobs ignore.
+    multiselect=true makes a single-select one multiple select. replace_text=true migrates an existing text or textarea question.
+  - No choices at all - AAP needs at least one - writes empty_choice instead.
   - A survey that has no question of that variable (another job added a survey first) gets it added, when the target
     gives add_question (the question's text): Multiple choice (multiple select; single select with multiselect=false,
-    1.123.0), required, after the survey's own questions, which are left as they are. A template with no survey at all is
+    1.123.0), required by default, after the survey's own questions, which are left as they are. A template with no survey at all is
     still refused.
   - In check mode it only reads, and says what it would change.
   - AAP's address and login come from the environment, as the "Red Hat Ansible Automation Platform"
@@ -33,9 +33,10 @@ description:
 options:
   targets:
     description: "[{template: name or ID, kind: job, workflow or empty (either - a name both kinds have is refused),
-      question: the variable name, choices: [text], multiselect: true, note: text, empty_choice: text, add_question: text}].
+      question: the variable name, choices: [text], multiselect: true, note: text, empty_choice: text, add_question: text, replace_text: false, required: true}].
       note goes at the end of the question's description, in brackets, replacing the note an earlier run put there.
-      add_question: the text of the question to add when the survey has none of that variable (empty = refused)."
+      add_question: the question label when adding an absent question or migrating a text question.
+      required controls whether an added or migrated question must be answered."
     type: list
     elements: dict
     required: true
@@ -81,7 +82,7 @@ def _like(value, items):
     return "\n".join(items) if isinstance(value, str) else list(items)
 
 
-def set_choices(spec, question, choices, multiselect=True, note="", empty_choice="", add_question=""):
+def set_choices(spec, question, choices, multiselect=True, note="", empty_choice="", add_question="", replace_text=False, required=True):
     """The survey with the question's choices replaced. Pure: no AAP, so it can be tested on its own.
     add_question: the question's text - a survey without the question gets it, after its own questions (they are kept
     as they are): Multiple choice (multiple select; 1.123.0: single select when multiselect is false), required; '' = refused,
@@ -92,7 +93,7 @@ def set_choices(spec, question, choices, multiselect=True, note="", empty_choice
     q = next((x for x in qs if isinstance(x, dict) and x.get("variable") == question), None)
     added = []
     if q is None and str(add_question or "").strip() and isinstance(spec.get("spec"), list):
-        q = {"question_name": " ".join(str(add_question).split()), "question_description": "", "required": True,
+        q = {"question_name": " ".join(str(add_question).split()), "question_description": "", "required": required,
              "type": "multiselect" if multiselect else "multiplechoice", "variable": question, "choices": [], "default": "", "min": None, "max": None,
              "new_question": True}
         spec["spec"].append(q)
@@ -101,7 +102,8 @@ def set_choices(spec, question, choices, multiselect=True, note="", empty_choice
         have = ", ".join(str(x.get("variable")) for x in qs if isinstance(x, dict)) or "none"
         return spec, "its survey has no question whose variable is %s (its questions: %s): add it (Survey > Add question)" % (question, have), []
     kind = str(q.get("type") or "")
-    if kind not in CHOICE_TYPES:
+    migrate_text = replace_text and kind in ("text", "textarea")
+    if kind not in CHOICE_TYPES and not migrate_text:
         return spec, ("the question %s is a %s question: make it Multiple choice (multiple select), the job writes its choices"
                       % (question, kind or "?")), []
     out, seen = [], set()
@@ -117,7 +119,12 @@ def set_choices(spec, question, choices, multiselect=True, note="", empty_choice
             spec["spec"].pop()
         return spec, "nothing to offer, and no empty_choice: AAP needs at least one choice", []
     changes = list(added)
-    if multiselect and kind == "multiplechoice":
+    if migrate_text:
+        q.update(type="multiselect" if multiselect else "multiplechoice",
+                 question_name=add_question or q["question_name"], required=required,
+                 choices=[], default="", min=None, max=None)
+        changes.append("replaced text input with a pick list")
+    elif multiselect and kind == "multiplechoice":
         q["type"] = "multiselect"
         changes.append("made multiple select")
     elif multiselect is False and kind == "multiselect":           # 1.123.0: one pick per run (NetApp - expand a volume)
@@ -200,7 +207,8 @@ def one(api, t, check_mode):
         r["error"] = "it has no survey: add one (the template > Survey) with the question %s, Multiple choice (multiple select)" % r["question"]
         return r
     new, why, changes = set_choices(spec, r["question"], t.get("choices") or [], t.get("multiselect", True) is not False,
-                                    t.get("note") or "", t.get("empty_choice") or "", t.get("add_question") or "")
+                                    t.get("note") or "", t.get("empty_choice") or "", t.get("add_question") or "",
+                                    replace_text=t.get("replace_text") is True, required=t.get("required", True))
     if why:
         r["error"] = why
         return r

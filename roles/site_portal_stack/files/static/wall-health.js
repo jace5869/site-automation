@@ -1197,7 +1197,7 @@
 
   // 1.140.0: shared Copy controls (per server/condition row + Copy all shown) reusing window.SAPortalCopy
   function portalCopy() {
-    var c = window.SAPortalCopy || (window.SAWallFleet && window.SAWallFleet.copy);
+    var c = window.SAPortalCopy;
     return c && typeof c.createSplitControl === "function" ? c : null;
   }
   function condToServer(c, nowTs, statusLabel, effectiveSev) {

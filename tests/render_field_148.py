@@ -58,34 +58,6 @@ VIEWS = [
         "expect_data": True,
     },
     {
-        "id": "monitor",
-        "label": "Ops monitor",
-        "path": "/portal/wall?view=monitor&freeze=1",
-        "wait_js": "!!(document.querySelector('.fl-dcard, .fl-fold-row, .fl-empty'))",
-        "expect_data": True,
-    },
-    {
-        "id": "services",
-        "label": "Services",
-        "path": "/portal/wall?view=services&freeze=1",
-        "wait_js": "document.querySelectorAll('.svc-row').length > 0",
-        "expect_data": True,
-    },
-    {
-        "id": "service_detail",
-        "label": "Service detail",
-        "path": "/portal/wall?view=services&service=database&freeze=1",
-        "wait_js": "!!(document.querySelector('.svc-detail-hd') && document.querySelector('.svc-dt-tbl'))",
-        "expect_data": True,
-    },
-    {
-        "id": "cockpit",
-        "label": "Cockpit",
-        "path": "/portal/wall?view=cockpit&freeze=1",
-        "wait_js": "!!(document.querySelector('.kmain .panel, .kmain .gauge, .kmain .ctr'))",
-        "expect_data": True,
-    },
-    {
         "id": "ad",
         "label": "AD health",
         "path": "/portal/wall?view=ad&freeze=1",
@@ -727,7 +699,7 @@ class CdpClient(object):
         shutil.rmtree(self.prof, ignore_errors=True)
 
 
-MEASURE_JS = r"""((viewId, vpW, infraNames) => {
+MEASURE_JS = r"""((viewId, vpW) => {
   const isVis = (el) => {
     if (!el) return false;
     const cs = getComputedStyle(el);
@@ -766,34 +738,6 @@ MEASURE_JS = r"""((viewId, vpW, infraNames) => {
       const t = (el.textContent || '').trim().toUpperCase();
       if (t && !siteOrderDom.includes(t)) siteOrderDom.push(t);
     }
-  } else if (viewId === 'monitor') {
-    counts.swimlanes = visCount('.fl-dcard.fl-swim');
-    counts.down_cards = visCount('.fl-dcard');
-    counts.fold_rows = visCount('.fl-fold-row');
-    counts.tiles = visCount('.fl-ntile');
-    counts.sw_group_tile_tags = visCount('.fl-nt-src.is-sw[data-sw-group-tag]');
-    primaryDrawn = counts.down_cards + counts.fold_rows;
-  } else if (viewId === 'services') {
-    counts.service_rows = visCount('.svc-row');
-    counts.tiles = visCount('.svc-tile');
-    primaryDrawn = counts.service_rows;
-  } else if (viewId === 'service_detail') {
-    counts.health_bars = visCount('.svcd-hbar, .svcd-shbar');
-    counts.site_pills = visCount('.svcd-site-pill');
-    counts.panes = visCount('.svcd-pane');
-    counts.rows = visCount('.svc-dt-row');
-    primaryDrawn = counts.panes + counts.rows;
-    for (const el of document.querySelectorAll('.svcd-pane-code')) {
-      if (!isVis(el)) continue;
-      const t = (el.textContent || '').trim().toLowerCase();
-      if (t && !siteOrderDom.includes(t)) siteOrderDom.push(t);
-    }
-  } else if (viewId === 'cockpit') {
-    counts.panels = visCount('.kmain .panel');
-    counts.gauges = visCount('.kmain .gauge');
-    counts.counters = visCount('.kmain .ctr');
-    counts.now_items = visCount('.now .item, .kmain .row');
-    primaryDrawn = counts.panels + counts.gauges + counts.counters;
   } else if (viewId === 'ad') {
     counts.kpis = visCount('.wh-kpi');
     counts.matrix_rows = visCount('.ad-mx-tbl tbody tr');
@@ -889,43 +833,6 @@ MEASURE_JS = r"""((viewId, vpW, infraNames) => {
     }
   }
 
-  // 4. Check DOM for ESXi / vCenter nodes drawn as VM tiles across Services, Service Detail, and Ops Monitor
-  const infraSet = new Set((infraNames || []).map(x => String(x).toLowerCase()));
-  const infraShort = new Set((infraNames || []).map(x => String(x).toLowerCase().split('.')[0]));
-  const domVmHits = [];
-  if (viewId === 'services') {
-    for (const tile of document.querySelectorAll('.svc-tile')) {
-      const hasVmGlyph = !!tile.querySelector('circle.tile-glyph');
-      if (!hasVmGlyph) continue;
-      const lbl = (tile.getAttribute('aria-label') || tile.getAttribute('title') || tile.textContent || '').toLowerCase();
-      for (const sn of infraShort) {
-        if (sn && lbl.includes(sn)) {
-          domVmHits.push({view: 'services', node: sn, label: lbl.slice(0, 80)});
-        }
-      }
-    }
-  } else if (viewId === 'service_detail') {
-    for (const row of document.querySelectorAll('.svc-dt-row')) {
-      if (!row.querySelector('.svcd-kind.is-vm')) continue;
-      const nmEl = row.querySelector('.svcd-node-nm');
-      const lbl = ((nmEl ? nmEl.textContent : row.textContent) || '').trim().toLowerCase();
-      for (const sn of infraShort) {
-        if (sn && (lbl === sn || lbl.startsWith(sn + '.'))) {
-          domVmHits.push({view: 'service_detail', node: sn, label: lbl.slice(0, 80)});
-        }
-      }
-    }
-  } else if (viewId === 'monitor') {
-    for (const tile of document.querySelectorAll('.fl-ntile')) {
-      if (!tile.querySelector('.fl-nt-kind.is-vm')) continue;
-      const nmEl = tile.querySelector('.fl-nt-nm');
-      const lbl = ((nmEl ? nmEl.textContent : tile.textContent) || '').trim().toLowerCase();
-      for (const sn of infraShort) {
-        if (sn && lbl.includes(sn)) domVmHits.push({view: 'monitor', node: sn, label: lbl.slice(0, 80)});
-      }
-    }
-  }
-
   // 5. Check visible text nodes starting with "svc_" outside the small "from SolarWinds group" tag on node tiles
   const rawSvcTextNodes = [];
   if (document.body) {
@@ -956,7 +863,6 @@ MEASURE_JS = r"""((viewId, vpW, infraNames) => {
     wider_elements: wider,
     text_overflow_count: textOverflowTotal,
     text_overflow_samples: textOverflows,
-    dom_infra_as_vm: domVmHits,
     raw_svc_text_nodes: rawSvcTextNodes,
     skin: document.documentElement.getAttribute('data-skin') || '',
     theme: document.documentElement.getAttribute('data-theme') || '',
@@ -1105,8 +1011,6 @@ def format_shape_txt(report):
                     lines.append("      overflow: %s (%d > %d) %r" % (ov["sel"], ov["scrollW"], ov["clientW"], ov["text"]))
             for err in c["console_errors"]:
                 lines.append("      JS ERROR: %s" % err)
-            for dh in c.get("dom_infra_as_vm") or []:
-                lines.append("      DOM ESXi/vCenter AS VM: %s" % json.dumps(dh))
         lines.append("")
     return "\n".join(lines)
 
@@ -1123,14 +1027,8 @@ def run_harness(out_dir=DEFAULT_OUT, fixture_dir=FIXTURE_DIR, make_shots=True, s
             os.makedirs(shots_dir, exist_ok=True)
 
     base_url, stop, fx = start_field_portal(fixture_dir)
-    pcfg = fx["portal_config"]
-    infra_names = list(pcfg.get("esxi_nodes") or []) + list(pcfg.get("vcenter_nodes") or []) + \
-                  list(pcfg.get("esxi_dns") or []) + list(pcfg.get("vcenter_dns") or [])
-
     shot_alias = {
         "opsboard": "ops-board",
-        "monitor": "ops-monitor",
-        "service_detail": "service-detail",
         "sitemap": "site-map",
     }
 
@@ -1164,12 +1062,12 @@ def run_harness(out_dir=DEFAULT_OUT, fixture_dir=FIXTURE_DIR, make_shots=True, s
                 cdp.js("document.documentElement.setAttribute('data-theme', %s);" % json.dumps(theme))
                 time.sleep(0.15)
 
-                meas = cdp.js("(%s)(%s, %d, %s)" % (
-                    MEASURE_JS, json.dumps(vid), w, json.dumps(infra_names)
+                meas = cdp.js("(%s)(%s, %d)" % (
+                    MEASURE_JS, json.dumps(vid), w
                 )) or {
                     "counts": {}, "primary_drawn": 0, "site_order_dom": [], "doc_scroll_w": 0, "client_w": w,
                     "viewport_w": w, "hscroll": False, "wider_elements": [],
-                    "text_overflow_count": 0, "text_overflow_samples": [], "dom_infra_as_vm": [],
+                    "text_overflow_count": 0, "text_overflow_samples": [],
                 }
                 meas["w"] = w
                 meas["h"] = h

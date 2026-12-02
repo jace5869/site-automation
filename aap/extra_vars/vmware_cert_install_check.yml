@@ -17,6 +17,8 @@
 ## The workflow: this job --Run on fail--> Approval --Run on success--> VMware - certificate install - approved
 ## (docs/VMWARE.md, "Installing the issued certificates"). Reads only; fails on purpose when ready.
 ## Source from the workflow survey: servicenow (vmware_cert_install_ritm) or directory (vmware_cert_install_dir + vmware_cert_install_for).
+## Run VM - refresh the pick lists for certificate choices. Exact names in Variables still work.
+# vmware_cert_install_for: [esx01.example.mil]
 
 # ---- vmware_vm -----------------------------------------------------------------------------------
 ## Check vCenter's certificate. false only if the execution environment does not trust your CA yet.
@@ -67,10 +69,6 @@
 ## Directory (AAP path or SMB share \\server\share\folder) holding <host>/ subdirectories with
 ## issued certs.
 # vmware_cert_install_dir: "{{ vmware_cert_request_dir | default('', true) }}"
-
-## Target vCenters/hosts for directory-based install (exact names; [] with
-## vmware_cert_install_search: true discovers subdirectories).
-# vmware_cert_install_for: []
 
 ## Verify the issued certificate's SANs/CN match the target host before installing (SA-VMCERT-13).
 # vmware_cert_install_verify_name: true

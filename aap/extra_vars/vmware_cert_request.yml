@@ -15,6 +15,7 @@
 # ==================================================================================================
 ---
 ## Exact vCenter/ESXi host names to request a CSR for (survey):
+## Run VM - refresh the pick lists for certificate choices. Exact names in Variables still work.
 # vmware_cert_request_for: [esx01.example.mil]
 ## Pending CSR records go to vmware_cert_pending_dir (default: the request share); set it for ServiceNow/email-only runs.
 ## Maintenance mode before CSR (refuses with SA-VMCERT-05 if running VMs cannot move; never powers off VMs):

@@ -145,6 +145,12 @@ def host_action_survey(prefix, actions, durations=()):
     ]
 
 
+CERT_PICK_EMPTY = "(no VMware certificate targets available; run VM - refresh the pick lists)"
+CERT_INSTALL_PICK = {"question_name": "Which vCenter or ESXi hosts (directory source)?",
+                     "variable": "vmware_cert_install_for", "type": "multiselect",
+                     "choices": [CERT_PICK_EMPTY], "required": False}
+
+
 SURVEYS = {
     "SolarWinds - unmanage / re-manage hosts": host_action_survey("sw_node", ("unmanage", "remanage"),
                                                                   ("1h", "4h", "8h", "until_remanage")),
@@ -192,8 +198,8 @@ SURVEYS = {
          "choices": ["daily", "weekly", "all", "disk", "services", "performance", "time", "network", "eventlog", "security", "audit",
                      "accounts", "certs", "patching"], "default": "daily", "required": False}],
     "VMware - certificate request": [   # docs/VMWARE.md, Request a certificate now
-        {"question_name": "vCenter or ESXi host names (exact, comma or newline separated)", "variable": "vmware_cert_request_for",
-         "type": "textarea", "required": True},
+        {"question_name": "Which vCenter or ESXi hosts need a certificate?", "variable": "vmware_cert_request_for",
+         "type": "multiselect", "choices": [CERT_PICK_EMPTY], "required": True},
         {"question_name": "Enter maintenance mode before CSR (ESXi hosts)?", "variable": "vmware_cert_request_maintenance",
          "type": "multiplechoice", "choices": ["true", "false"], "default": "true", "required": False},
         {"question_name": "Order in ServiceNow catalog?", "variable": "vmware_cert_request_servicenow",
@@ -204,6 +210,7 @@ SURVEYS = {
          "type": "text", "required": False},
         {"question_name": "Replace existing pending CSR if one is open?", "variable": "vmware_cert_request_replace_pending",
          "type": "multiplechoice", "choices": ["false", "true"], "default": "false", "required": False}],
+    "VMware - certificate install - check": [CERT_INSTALL_PICK],
 }
 # 1.83.0: the credential kind a template needs whatever its Variables file says - STIG Manager - update writes, so its
 # client is the writer (the same kind as portal_setup_credentials')

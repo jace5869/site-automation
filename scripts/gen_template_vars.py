@@ -786,6 +786,7 @@ servicenow_assignment_group: YOUR GROUP NAME   # who gets the incidents (exactly
 """),
     "vmware_cert_request.yml": ("VMware - certificate request", "VMware vCenter (ServiceNow API with vmware_cert_request_servicenow; Windows file share with SMB pending storage or vmware_cert_request_dir)", "", """\
 ## Exact vCenter/ESXi host names to request a CSR for (survey):
+## Run VM - refresh the pick lists for certificate choices. Exact names in Variables still work.
 # vmware_cert_request_for: [esx01.example.mil]
 ## Pending CSR records go to vmware_cert_pending_dir (default: the request share); set it for ServiceNow/email-only runs.
 ## Maintenance mode before CSR (refuses with SA-VMCERT-05 if running VMs cannot move; never powers off VMs):
@@ -800,6 +801,8 @@ servicenow_assignment_group: YOUR GROUP NAME   # who gets the incidents (exactly
 ## The workflow: this job --Run on fail--> Approval --Run on success--> VMware - certificate install - approved
 ## (docs/VMWARE.md, "Installing the issued certificates"). Reads only; fails on purpose when ready.
 ## Source from the workflow survey: servicenow (vmware_cert_install_ritm) or directory (vmware_cert_install_dir + vmware_cert_install_for).
+## Run VM - refresh the pick lists for certificate choices. Exact names in Variables still work.
+# vmware_cert_install_for: [esx01.example.mil]
 """),
     "vmware_cert_install_approved.yml": ("VMware - certificate install - approved", "VMware vCenter (ServiceNow API for work notes)", "", """\
 ## Only in the workflow, after the approval: the check job hands it vmware_cert_install_plan. Do not tick
@@ -896,6 +899,8 @@ vm_deploy_assignment_group: YOUR GROUP NAME       # REQUIRED: only this group's 
     "vm_pick_refresh.yml": ("VM - refresh the pick lists", "VMware vCenter, Red Hat Ansible Automation Platform", "", """\
 vm_pick_snapshot_templates: ["VM - delete picked snapshots (workflow)"]   # whose survey lists the snapshots to delete
 vm_pick_reboot_templates: ["VM - restart picked VMs (workflow)"]          # whose survey lists the VMs to restart
+# vm_pick_cert_request_templates: ["VMware - certificate request"]
+# vm_pick_cert_install_templates: ["VMware - certificate install - check", "vCenter and ESXi certificate install, with an approval"]
 """),
     "vm_reboot.yml": ("VM - restart", "VMware vCenter", "", ""),
     "vm_reboot_picked.yml": ("VM - restart picked VMs", "VMware vCenter", "", ""),
@@ -1030,6 +1035,8 @@ ONLY = {"vm_snapshot_cleanup_email_only_if_deleted": ("vm_snapshot_cleanup.yml",
         # the pick lists: the refresh names the answers' variables (its questions), the pick jobs read them
         "vm_snapshot_picks": ("vm_snapshot_delete_picked.yml",), "vm_reboot_picks": ("vm_reboot_picked.yml",),
         "vm_pick_max_choices": ("vm_pick_refresh.yml",),
+        "vm_pick_cert_request_templates": ("vm_pick_refresh.yml",),
+        "vm_pick_cert_install_templates": ("vm_pick_refresh.yml",),
         "vmware_trust_esxi": ("vmware_trust_report.yml",),
         "cert_report_discover": ("cert_report.yml", "cert_renew_csr.yml"),
         # a job variable in a shared role's file: the lines to fill in of the templates that read it have it

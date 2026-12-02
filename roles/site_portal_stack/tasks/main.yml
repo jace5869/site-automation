@@ -397,7 +397,7 @@
       {{ (portal_netmap | string | lower in ['true', 'yes', 'on', '1'])
          or (portal_netmap | string | lower == 'auto' and portal_solarwinds_username | length > 0 and portal_solarwinds_password | length > 0) }}
 
-- name: Settings | the wall's Ops monitor area (portal_wall_monitor)
+- name: Settings | the SolarWinds wall feed (portal_wall_monitor)
   ansible.builtin.set_fact:
     _portal_wall_monitor: "{{ portal_wall | bool and (portal_wall_monitor | default(false) | string | lower) in ['true', 'yes', 'on', '1'] }}"
 
@@ -498,7 +498,7 @@
       - portal_wall_down_polls | int >= 1 and portal_wall_down_polls | int <= 10
       # 1.141.1: Site map coordinate overrides mapping (individual entries are validated at runtime with valid_coord)
       - portal_site_map_coords is mapping
-      # 1.147.0 / 1.149.0: ANCC Ops board, Services & Ops Monitor settings (legacy 'lights' redirects to opsboard)
+      # Accept legacy ANCC view settings on upgrade. The portal sends retired views to the Ops board.
       - (portal_wall_view | default('opsboard') | string | lower | trim) in ['opsboard', 'services', 'lights', 'cockpit', 'monitor', 'network', 'ad', 'health', 'sitemap', 'netmap', 'vmware', 'capacity']
       - (portal_wall_service_from | default('group:svc_*', true) | string | trim) is match('^(group:.+|property:[A-Za-z_][A-Za-z0-9_]{0,63})$')
       - (portal_wall_site_from | default('group:loc_*', true) | string | trim) is match('^(group:.+|property:[A-Za-z_][A-Za-z0-9_]{0,63})$')
@@ -683,15 +683,20 @@
     label: "{{ item.path }}"
   register: _portal_dirs
 
-- name: Settings | prepare the Ops monitor
+- name: Settings | prepare the SolarWinds wall feed
   ansible.builtin.include_tasks: wall_monitor.yml
   when: _portal_wall_monitor | bool
 
-- name: Files | remove disabled monitor files
+- name: Files | remove retired ANCC view assets
   ansible.builtin.file:
-    path: "{{ portal_config_dir }}/app/{{ item }}"
+    path: "{{ portal_config_dir }}/app/static/{{ item }}"
     state: absent
-  loop: [wall_fleet.py, static/wall-fleet.js, static/wall-fleet.css]
+  loop: [wall-fleet.js, wall-fleet.css, wall-services.js, wall-services.css]
+
+- name: Files | remove the disabled SolarWinds wall reader
+  ansible.builtin.file:
+    path: "{{ portal_config_dir }}/app/wall_fleet.py"
+    state: absent
   when: not (_portal_wall_monitor | bool)
 
 - name: Files | the service, its pages, the actions' rules, AAP's client
@@ -703,8 +708,6 @@
   vars:
     _monitor_files:
       - {src: wall_fleet.py, dest: wall_fleet.py}
-      - {src: static/wall-fleet.js, dest: static/wall-fleet.js}
-      - {src: static/wall-fleet.css, dest: static/wall-fleet.css}
     _base_files:
     - {src: portal_access.py, dest: portal_access.py}
     - {src: portal_admin.py, dest: portal_admin.py}
@@ -761,8 +764,6 @@
     - {src: wall_live.py, dest: wall_live.py}
     - {src: static/wall-page.js, dest: static/wall-page.js}
     - {src: static/wall-page.css, dest: static/wall-page.css}
-    - {src: static/wall-services.js, dest: static/wall-services.js}      # 1.147.0: ANCC Services view
-    - {src: static/wall-services.css, dest: static/wall-services.css}
     - {src: static/wall-ops-board.js, dest: static/wall-ops-board.js}    # 1.149.0: ANCC Ops board view
     - {src: static/wall-ops-board.css, dest: static/wall-ops-board.css}
     - {src: static/wall-land.js, dest: static/wall-land.js}
@@ -781,11 +782,11 @@
     - {src: static/my-access.css, dest: static/my-access.css}
     # 1.144.0: ANCC + Operations (ESXi / VMware backing match & shared Operations chrome)
     - {src: ops_match.py, dest: ops_match.py}
-    - {src: ops_model.py, dest: ops_model.py}                            # 1.151.0: ANCC Operations (VI & NetApp) model & feedback store
+    - {src: ops_model.py, dest: ops_model.py}                            # 1.150.0: ANCC Operations (VI & NetApp) model & feedback store
     - {src: static/ops-common.css, dest: static/ops-common.css}
     - {src: static/esxi-page.js, dest: static/esxi-page.js}
     - {src: static/esxi-page.css, dest: static/esxi-page.css}
-    - {src: static/ancc-ops.js, dest: static/ancc-ops.js}                # 1.151.0: ANCC Operations (Split & Grid layouts)
+    - {src: static/ancc-ops.js, dest: static/ancc-ops.js}                # 1.150.0: ANCC Operations (Split & Grid layouts)
     - {src: static/ancc-ops.css, dest: static/ancc-ops.css}
   loop_control:
     label: "{{ item.dest }}"
@@ -1331,9 +1332,9 @@
       PORTAL_WALL_VIEW: "{{ portal_wall_view | default('opsboard') | string | lower | trim }}"      # 1.149.0
       PORTAL_WALL_COCKPIT_SECONDS: "{{ portal_wall_cockpit_seconds | default(20) | int | string }}"  # 1.144.0
       PORTAL_OPERATIONS: "{{ '1' if portal_operations | default(true) | bool else '0' }}"            # 1.144.0
-      PORTAL_OPS_UNMANAGE_TEMPLATE: "{{ portal_ops_unmanage_template | default('SolarWinds - unmanage / re-manage hosts', true) | string | trim }}"   # 1.151.0
-      PORTAL_OPS_MAINT_TEMPLATE: "{{ portal_ops_maint_template | default('VMware - host maintenance mode', true) | string | trim }}"                  # 1.151.0
-      PORTAL_OPS_UNMANAGE_FLAG_HOURS: "{{ portal_ops_unmanage_flag_hours | default(8) | int | string }}"                                              # 1.151.0
+      PORTAL_OPS_UNMANAGE_TEMPLATE: "{{ portal_ops_unmanage_template | default('SolarWinds - unmanage / re-manage hosts', true) | string | trim }}"   # 1.150.0
+      PORTAL_OPS_MAINT_TEMPLATE: "{{ portal_ops_maint_template | default('VMware - host maintenance mode', true) | string | trim }}"                  # 1.150.0
+      PORTAL_OPS_UNMANAGE_FLAG_HOURS: "{{ portal_ops_unmanage_flag_hours | default(8) | int | string }}"                                              # 1.150.0
       PORTAL_WALL_ENCLAVE: "{{ portal_wall_enclave | default('', true) | string | trim }}"
       PORTAL_WALL_AUTH_RETRY_SECONDS: "{{ (portal_wall_auth_retry_minutes | int * 60) | string }}"
       PORTAL_WALL_FEEDBACK: "{{ '1' if portal_wall_feedback | bool else '0' }}"

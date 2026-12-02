@@ -5779,6 +5779,41 @@ class ActionsNoAnccBanner11484(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
 
+class RetiredAnccViews(unittest.TestCase):
+    def test_legacy_views_redirect_to_ops_board(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = sp.Config({"PORTAL_DATA": tmp, "PORTAL_WALL": "true", "PORTAL_PATH": "/portal/",
+                             "PORTAL_AD": "false", "PORTAL_NETAPP": "false"})
+            handler = sp.make_handler(cfg, object(), os.path.join(FILES, "static"), wall=object())
+            for path, target in (
+                ("/wall?view=services&service=database&site=SITEA&freeze=1", "/portal/wall?view=opsboard&freeze=1"),
+                ("/wall?view=cockpit", "/portal/wall?view=opsboard"),
+                ("/wall?view=monitor", "/portal/wall?view=opsboard"),
+                ("/wall?area=monitor&monitor=bulk&style=map", "/portal/wall?view=opsboard&style=map"),
+                ("/wall?area=fleet", "/portal/wall?view=opsboard"),
+                ("/ancc?view=services", "/portal/wall?view=opsboard"),
+            ):
+                with self.subTest(path=path):
+                    request = handler.__new__(handler)
+                    request.path = path
+                    request._who = lambda api: JDOE
+                    request._send = lambda code, body, ctype, headers: (code, dict(headers)["Location"])
+                    self.assertEqual(request.do_GET(), (302, target))
+
+    def test_nav_and_wall_page_offer_only_current_views(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for retired in ("services", "cockpit", "monitor"):
+                cfg = sp.Config({"PORTAL_DATA": tmp, "PORTAL_WALL": "true", "PORTAL_WALL_VIEW": retired})
+                cfg.wall_fleet = True
+                self.assertEqual(cfg.wall_view, "opsboard")
+                html = sp.wall_page(cfg, "", {})
+                self.assertIn('data-ancc-view="opsboard"', html)
+                self.assertIn("wall-ops-board.js", html)
+                self.assertNotIn('data-ancc-view="%s"' % retired, html)
+                self.assertNotIn("wall-services.js", html)
+                self.assertNotIn("wall-fleet.js", html)
+
+
 class JobAnswersFormatting11492(unittest.TestCase):
     """1.149.2: Job page Answers section - survey labels via template_key, wrapped var names, Yes/No pills, lists, Show all >200 chars."""
 

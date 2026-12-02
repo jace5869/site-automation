@@ -746,8 +746,7 @@ class CopyPerServerTests(unittest.TestCase):
         const assert = require("assert");
 
         const portalSrc = fs.readFileSync(process.argv[1], "utf8");
-        const wallFleetSrc = fs.readFileSync(process.argv[2], "utf8");
-        const servers = JSON.parse(process.argv[3]);
+        const servers = JSON.parse(process.argv[2]);
         const FAKE_PNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aU9sAAAAASUVORK5CYII=";
 
         const canvasCalls = [];
@@ -783,9 +782,6 @@ class CopyPerServerTests(unittest.TestCase):
         const pc = win.SAPortalCopy;
         assert(pc, "portal.js must export window.SAPortalCopy");
 
-        // Wall-fleet reuses window.SAPortalCopy when loaded in portal shell.
-        vm.runInNewContext(wallFleetSrc, ctx);
-        assert.strictEqual(win.SAWallFleet.copy, pc, "wall-fleet.js must reuse window.SAPortalCopy");
 
         // Verify 50-server formatting & bounded picture in portal helper
         const copyCtx = { site: "SITEA", report: "Ops monitor", dateTime: "2026-11-28 08:00 UTC", url: "https://portal.corp.example.mil/portal/wall?area=monitor" };
@@ -876,13 +872,12 @@ class CopyPerServerTests(unittest.TestCase):
         subprocess.run(
             ["node", "-e", driver,
              os.path.join(PORTAL_STATIC, "portal.js"),
-             os.path.join(PORTAL_STATIC, "wall-fleet.js"),
              json.dumps(fixture)],
             check=True,
         )
 
     def test_portal_server_list_files_wire_copy_and_preserve_raw_command_copy(self):
-        for fname in ("wall-fleet.js", "wall-health.js", "ad-page.js", "wall-page.js"):
+        for fname in ("wall-health.js", "ad-page.js", "wall-page.js"):
             with open(os.path.join(PORTAL_STATIC, fname), encoding="utf-8") as fh:
                 src = fh.read()
             self.assertTrue("Share to Teams" in src or "createShareControl" in src, fname)

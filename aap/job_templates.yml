@@ -1726,9 +1726,11 @@ job_templates:
     skip_areas: [VMware, Certificates]
     ask_job_type: true
     survey:
-      - question_name: vCenter or ESXi host names (exact, comma or newline separated)
+      - question_name: Which vCenter or ESXi hosts need a certificate?
         variable: vmware_cert_request_for
-        type: textarea
+        type: multiselect
+        choices:
+          - (no VMware certificate targets available; run VM - refresh the pick lists)
         required: true
       - question_name: Enter maintenance mode before CSR (ESXi hosts)?
         variable: vmware_cert_request_maintenance
@@ -1780,6 +1782,13 @@ job_templates:
     variables_file: aap/extra_vars/vmware_cert_install_check.yml
     area: Certificates
     skip_areas: [VMware, Certificates]
+    survey:
+      - question_name: Which vCenter or ESXi hosts (directory source)?
+        variable: vmware_cert_install_for
+        type: multiselect
+        choices:
+          - (no VMware certificate targets available; run VM - refresh the pick lists)
+        required: false
     description:
       does: 'Workflow 39 step 1: verifies issued vCenter/ESXi certs from ServiceNow or directory and plans install for approval.'
       targets: vCenter via API from the AAP side (VMware vCenter; ServiceNow API / Windows file share optional); no Limit
@@ -2144,12 +2153,11 @@ job_templates:
     variables_file: aap/extra_vars/vm_pick_refresh.yml
     area: VMware
     description:
-      does: Writes the snapshots that may be deleted and the VMs that may be restarted as survey choices of the pick-list
-        templates; run on a schedule.
+      does: Writes snapshots, restartable VMs and VMware certificate targets as survey choices of the configured templates;
+        run on a schedule.
       targets: vCenter via its API (read only) and AAP's API (Red Hat Ansible Automation Platform credential); runs on the
         AAP side, no Limit.
-      produces: Updated survey choices on the templates of vm_pick_snapshot_templates / vm_pick_reboot_templates; artifact
-        vm_pick_lists; a report.
+      produces: Updated survey choices on the named pick-list templates; artifact vm_pick_lists; a report.
       supports: Run constraint=Reads only (no hosts); writes AAP (those templates' surveys), the report email and website
         when set; Check = dry run
   - name: VM - delete picked snapshots
@@ -5230,9 +5238,11 @@ workflows:
         variable: vmware_cert_install_ritm
         type: text
         required: false
-      - question_name: Target ESXi host or vCenter names (exact, for directory source)
+      - question_name: Which vCenter or ESXi hosts (directory source)?
         variable: vmware_cert_install_for
-        type: textarea
+        type: multiselect
+        choices:
+          - (no VMware certificate targets available; run VM - refresh the pick lists)
         required: false
       - question_name: Directory or SMB share path (for directory source)
         variable: vmware_cert_install_dir

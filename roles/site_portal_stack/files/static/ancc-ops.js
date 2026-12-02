@@ -1,4 +1,4 @@
-/* 1.151.0: ANCC Operations (VI & NetApp) — Split (neon-A) & Grid (neon-C) layouts.
+/* 1.150.0: ANCC Operations (VI & NetApp) — Split (neon-A) & Grid (neon-C) layouts.
    Strict CSP: DOM APIs only (no innerHTML, no eval, no inline style attributes). */
 (function () {
   "use strict";

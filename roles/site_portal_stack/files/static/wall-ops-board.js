@@ -1293,23 +1293,6 @@
       "aria-labelledby": "ob-drw-title"
     });
 
-    var openSvcBtn = null;
-    if (!sel.isNetwork) {
-      openSvcBtn = el("button", "ob-drw-svc-btn", ["Open in Services \u2192"], {
-        type: "button",
-        id: "ob-drw-open-svc",
-        "data-ob-open-services": sel.svcId + ":" + sel.area
-      });
-      openSvcBtn.addEventListener("click", function () {
-        var svcId = sel.svcId;
-        var areaCode = sel.area;
-        closeDrawer();
-        if (ST.api && typeof ST.api.openServiceDetail === "function") {
-          ST.api.openServiceDetail(svcId, areaCode);
-        }
-      });
-    }
-
     var closeBtn = el("button", "ob-drw-close", ["Close"], { type: "button", id: "ob-drw-close" });
     closeBtn.addEventListener("click", closeDrawer);
 
@@ -1324,7 +1307,7 @@
         el("h3", "", [drwTitle], { id: "ob-drw-title" }),
         el("p", "ob-drw-sub", [drwSub])
       ]),
-      el("div", "ob-drw-acts", [openSvcBtn, closeBtn])
+      el("div", "ob-drw-acts", [closeBtn])
     ]);
     drw.appendChild(hd);
 

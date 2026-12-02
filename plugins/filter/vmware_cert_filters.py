@@ -76,6 +76,46 @@ def _only(name, patterns):
     return any(fnmatch.fnmatchcase(n, x) or fnmatch.fnmatchcase(short, x) for x in pats)
 
 
+CERT_PICK_EMPTY = "(no VMware certificate targets available; run VM - refresh the pick lists)"
+_CERT_PICK = re.compile(r"^([^/]+) / (.+) / ([^/ ]+)(?: \(expires [0-9-]+\))?$")
+
+
+def vmware_cert_target_inputs(value):
+    """Keep AAP choice labels whole and accept the existing typed names and lists."""
+    if isinstance(value, str):
+        value = [item for line in value.splitlines()
+                 for item in ([line] if " / " in line or line.strip() == CERT_PICK_EMPTY
+                              else re.split(r"[,;\s]+", line))]
+    targets = list(dict.fromkeys(str(item).strip() for item in value or [] if str(item).strip()))
+    from ansible.errors import AnsibleFilterError
+
+    if CERT_PICK_EMPTY in targets:
+        raise AnsibleFilterError("SA-VMCERT-01: " + CERT_PICK_EMPTY[1:-1] + ".")
+    for target in targets:
+        pick = _CERT_PICK.fullmatch(target)
+        name = pick.group(3) if pick else target
+        if any(char in name for char in "*?["):
+            raise AnsibleFilterError("SA-VMCERT-01: Use exact host names without wildcards (%s)." % name)
+    return targets
+
+
+def vmware_cert_pick_choices(certs, unread=(), limit=200):
+    """Inventory labels with an optional expiry date. Include known hosts without expiry."""
+    choices = {}
+    for c in [*unread, *certs]:
+        vc, host = c["vcenter"], c["name"]
+        if not host or host == "?":
+            continue
+        place = c.get("cluster") or ("vCenter" if c.get("kind") == "vcenter" else "Standalone")
+        label = " / ".join(" ".join(part.split()) for part in (vc, place, host))
+        if c.get("expires"):
+            label += " (expires %s)" % c["expires"]
+        choices[vc, c["kind"], host] = label
+    ordered = sorted(set(choices.values()), key=lambda label: (label.casefold(), label))
+    limit = max(1, int(limit))
+    return {"choices": ordered[:limit], "more": max(0, len(ordered) - limit)}
+
+
 def vmware_cert_targets(certs, targets, unread=(), allow_disconnected=False):
     """Resolve each named target once across the entire inventory."""
     from ansible.errors import AnsibleFilterError
@@ -89,7 +129,15 @@ def vmware_cert_targets(certs, targets, unread=(), allow_disconnected=False):
     selected = []
     for target in targets or []:
         name = str(target).lower()
-        matches = [c for c in inventory if name in (c["name"].lower(), _short_name(c["name"].lower()))]
+        pick = _CERT_PICK.fullmatch(name)
+        if pick:
+            vc, _, host = pick.groups()
+            # Pending certificate records and directories are keyed by host name.
+            matches = [c for c in inventory if c["name"].lower() == host]
+            if len(matches) == 1 and matches[0]["vcenter"].lower() != vc:
+                matches = []
+        else:
+            matches = [c for c in inventory if name in (c["name"].lower(), _short_name(c["name"].lower()))]
         if len(matches) > 1:
             raise AnsibleFilterError(
                 "SA-VMCERT-20: Target %s matches %s. Fix: Use an unambiguous FQDN or narrow vmware_vcenters."
@@ -451,6 +499,8 @@ class FilterModule(object):
     def filters(self):
         return {"vmware_cert_vmca": vmware_cert_vmca, "vmware_cert_plan": vmware_cert_plan,
             "vmware_cert_targets": vmware_cert_targets,
+            "vmware_cert_target_inputs": vmware_cert_target_inputs,
+            "vmware_cert_pick_choices": vmware_cert_pick_choices,
             "vmware_cert_email_deliveries": vmware_cert_email_deliveries,
             "vmware_cert_pending_inputs": vmware_cert_pending_inputs,
             "vmware_cert_delivery_records": vmware_cert_delivery_records,

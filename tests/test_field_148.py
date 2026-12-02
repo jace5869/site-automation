@@ -215,7 +215,6 @@ class ServiceSiteRuleTests(unittest.TestCase):
         self.assertNotEqual(db_stale["cells"]["XA01"]["status"], "up")
 
 
-
 class NetworkEquipmentClassifierTests(unittest.TestCase):
     """1.149.0: Unit & per-view tests for single wall_model.classify_network_equipment()."""
 
@@ -464,7 +463,7 @@ class Field148FixtureTests(unittest.TestCase):
 
 @unittest.skipUnless(harness.find_browser(), "no headless Chrome/Chromium available")
 class Field148AcceptanceGates(unittest.TestCase):
-    """Headless browser acceptance gates across all 7 views at 1280x800 and 800x600."""
+    """Headless browser acceptance gates for the current views at 1280x800 and 800x600."""
 
     @classmethod
     def setUpClass(cls):
@@ -494,14 +493,10 @@ class Field148AcceptanceGates(unittest.TestCase):
                     bad.append("%s [%dx%d %s]: %s" % (v["id"], c["w"], c["h"], c["theme"], err))
         self.assertEqual(bad, [], "JS console errors detected:\n  " + "\n  ".join(bad))
 
-    def test_gate_no_esxi_or_vcenter_drawn_as_vm(self):
+    def test_gate_no_esxi_or_vcenter_classified_as_vm(self):
         bad = []
         for h in self.report.get("api_infra_as_vm") or []:
             bad.append("API %s: %s (%s) model=%r" % (h["api"], h["name"], h["kind"], h.get("model")))
-        for v in self.report["views"]:
-            for c in v["combos"]:
-                for dh in c.get("dom_infra_as_vm") or []:
-                    bad.append("DOM %s [%dx%d %s]: %s" % (v["id"], c["w"], c["h"], c["theme"], dh))
         self.assertEqual(bad, [], "ESXi/vCenter node drawn or classified as a VM:\n  " + "\n  ".join(bad))
 
     def test_gate_no_view_renders_zero_rows(self):
@@ -531,7 +526,7 @@ class Field148AcceptanceGates(unittest.TestCase):
         cfg_order = ((harness.load_fixture().get("portal_config") or {}).get("wall_opts") or {}).get("site_order") or list(wall_model.DEFAULT_SITE_ORDER)
         checked = 0
         for v in self.report["views"]:
-            if v["id"] not in ("opsboard", "service_detail", "sitemap"):
+            if v["id"] not in ("opsboard", "sitemap"):
                 continue
             for c in v["combos"]:
                 if c["w"] != 1280:
@@ -544,7 +539,7 @@ class Field148AcceptanceGates(unittest.TestCase):
                     expected = wall_model.order_sites(dom_sites, cfg_order)
                 self.assertEqual(dom_sites, expected, "%s [%dx%d %s]: site order mismatch" % (v["id"], c["w"], c["h"], c["theme"]))
                 checked += 1
-        self.assertGreaterEqual(checked, 6)
+        self.assertGreaterEqual(checked, 4)
 
     def test_gate_opsboard_row_labels_clean_and_unique(self):
         checked = 0
@@ -589,7 +584,7 @@ class Field148AcceptanceGates(unittest.TestCase):
         bad = []
         checked = 0
         for v in self.report["views"]:
-            if v["id"] not in ("monitor", "opsboard", "service_detail"):
+            if v["id"] != "opsboard":
                 continue
             for c in v["combos"]:
                 checked += 1
@@ -598,7 +593,7 @@ class Field148AcceptanceGates(unittest.TestCase):
                         "%s [%dx%d %s]: %s -> %r"
                         % (v["id"], c["w"], c["h"], c["theme"], hit.get("sel"), hit.get("text"))
                     )
-        self.assertGreaterEqual(checked, 12)
+        self.assertGreaterEqual(checked, 4)
         self.assertEqual(
             bad, [],
             "Visible text node starting with 'svc_' outside 'from SolarWinds group' tag:\n  " + "\n  ".join(bad),
@@ -886,34 +881,8 @@ const shareCondTxt = SH.text({
 assert(shareCondTxt.includes("npxa01acas01 (192.0.2.10): down 3h 12m (since 01 Dec 05:10 CET)"), shareCondTxt);
 assert(shareCondTxt.includes("npxa01acas02 (192.0.2.11): down (start time not known)"), shareCondTxt);
 
-// Path 2: wall-services.js (load wall-cards.js first for SAWallFresh, matching site_portal.py load order)
+// Wall cards: ESXi outage
 loadJs("wall-cards.js");
-loadJs("wall-services.js");
-const FUT_VU = Math.floor(Date.now() / 1000) + 3600;
-const svcPlain = sandbox.SAWallServices._buildSharePlain(
-  "ACAS (4)", "ANCC Services",
-  [
-    Object.assign({}, downKnown, { site: "xa01", svcName: "ACAS", raw_status: "down", valid_until: FUT_VU }),
-    Object.assign({}, downUnknown, { site: "xa01", svcName: "ACAS", raw_status: "down", valid_until: FUT_VU }),
-    Object.assign({}, umWithEnd, { site: "xa01", svcName: "ACAS", raw_status: "unmgd", valid_until: FUT_VU }),
-    { name: "npxa01acas09", ip: "192.0.2.99", site: "xa01", svcName: "ACAS", status: "up", raw_status: "up", valid_until: FUT_VU, why: "" }
-  ],
-  false, NOW_S
-);
-assert(svcPlain.includes("down 3h 12m (since 01 Dec 05:10 CET)"), svcPlain);
-assert(svcPlain.includes("down (start time not known)"), svcPlain);
-assert(svcPlain.includes("unmanaged 1d 23h (since 29 Nov 09:00 CET, until 03 Dec 09:00 CET)"), svcPlain);
-assert(!svcPlain.split("\n").find(l => l.includes("npxa01acas09")).includes("down"), svcPlain);
-
-// Path 3: wall-fleet.js
-loadJs("wall-fleet.js");
-const fleetTxt = sandbox.SAWallFleet.nodes.text([
-  { st: "DOWN", sev: "crit", name: "npxa01acas01", svc: "ACAS", ip: "192.0.2.10",
-    phrase: SH.nodeDowntime(downKnown, NOW_S), since: downKnown.since * 1000, exact: true }
-], { src: "SolarWinds", asof: "08:22", link: "https://portal.example.test/portal/wall?area=monitor" });
-assert(fleetTxt.includes("down 3h 12m (since 01 Dec 05:10 CET)"), fleetTxt);
-
-// Path 4: wall-cards.js (ESXi outage card)
 const esxiModel = sandbox.SAWallCards.esxi.build({
   now: NOW_S, zone: "Europe/Berlin", enclave: "SITEA",
   feeds: { "vc:vc01": { state: "ok", asof: NOW_S - 10 } },
@@ -1363,7 +1332,7 @@ class TestOpsBoardRenderGates1490(unittest.TestCase):
         cdp.go(base + "/portal/wall?view=opsboard&freeze=1")
         self.assertTrue(cdp.wait_js("document.querySelector('table.ob-mx.mode-dots') !== null", timeout=10))
 
-        # 4. Click a cell -> drawer opens with Close inside and "Open in Services" filtering Services to that service + area
+        # 4. Click a cell and check that its drawer shows nodes and keeps Close in view
         cell_meta = cdp.js("""(() => {
           const c = document.querySelector('table.ob-mx td.ob-cell.st-down[data-svc]') || document.querySelector('table.ob-mx td.ob-cell[data-svc]');
           if (!c) return null;
@@ -1381,30 +1350,12 @@ class TestOpsBoardRenderGates1490(unittest.TestCase):
           return {
             inside: cls.left >= box.left - 1 && cls.right <= box.right + 1 && cls.top >= box.top - 1 && cls.bottom <= box.bottom + 1,
             closeText: document.querySelector('.ob-drawer .ob-drw-close').textContent.trim(),
-            svcBtnText: svcBtn ? svcBtn.textContent.trim() : '',
             nodes: document.querySelectorAll('.ob-drawer .ob-drw-node').length
           };
         })()""")
         self.assertTrue(drw_ok["inside"], drw_ok)
         self.assertEqual(drw_ok["closeText"], "Close")
-        self.assertIn("Open in Services", drw_ok["svcBtnText"])
         self.assertGreater(drw_ok["nodes"], 0)
-
-        # Click "Open in Services" -> opens Services filtered to that service + area
-        cdp.js("document.querySelector('#ob-drw-open-svc').click()")
-        self.assertTrue(cdp.wait_js("!!document.querySelector('.svc-detail-hd .svc-title') && document.querySelectorAll('.svcd-pane').length > 0", timeout=10))
-        svc_filtered = cdp.js("""(() => {
-          const title = (document.querySelector('.svc-detail-hd .svc-title') || {}).textContent || '';
-          const paneSites = Array.from(document.querySelectorAll('.svcd-pane-code')).map(e => e.textContent.trim().toUpperCase());
-          return { title: title.trim(), paneSites };
-        })()""")
-        self.assertEqual(svc_filtered["title"], cell_meta["svc"], svc_filtered)
-        area_u = cell_meta["area"].upper()
-        for ps in svc_filtered["paneSites"]:
-            if area_u == "??":
-                self.assertEqual(ps, "??", (area_u, svc_filtered))
-            else:
-                self.assertTrue(ps == area_u or ps.startswith(area_u), (area_u, svc_filtered))
 
         # 5. Click AD Health panel on Ops board -> opens AD view
         cdp.go(base + "/portal/wall?view=opsboard&freeze=1")
@@ -1518,24 +1469,6 @@ class TestOpsBoardRenderGates1490(unittest.TestCase):
         cdp = harness.CdpClient(harness.find_browser(), width=1280, height=900)
         self.addCleanup(cdp.close)
 
-        # Services view
-        cdp.go(base + "/portal/wall?view=services&freeze=1")
-        self.assertTrue(cdp.wait_js("!!document.querySelector('[data-net-group] .svc-net-toggle')", timeout=15))
-        s_init = cdp.js("""(() => ({
-          expanded: document.querySelector('.svc-net-toggle').getAttribute('aria-expanded'),
-          chips: document.querySelectorAll('.svc-net-chip').length,
-          maybe: !!document.querySelector('[data-maybe-network]')
-        }))()""")
-        self.assertEqual(s_init["expanded"], "false")
-        self.assertGreaterEqual(s_init["chips"], 7)
-        self.assertTrue(s_init["maybe"])
-        cdp.js("document.querySelector('.svc-net-toggle').click()")
-        self.assertTrue(cdp.wait_js("document.querySelectorAll('.svc-net-cls').length >= 7", timeout=5))
-        cdp.js("document.querySelector('.svc-net-cls .svc-tile').click()")
-        self.assertTrue(cdp.wait_js("!!document.querySelector('.svc-modal .svc-net-reason')", timeout=5))
-        s_reason = cdp.js("document.querySelector('.svc-modal .svc-net-reason').textContent")
-        self.assertIn("classified as network equipment:", s_reason)
-
         # Ops board view
         cdp.go(base + "/portal/wall?view=opsboard&freeze=1")
         self.assertTrue(cdp.wait_js("!!document.querySelector('[data-ob-net-toggle]')", timeout=15))
@@ -1551,15 +1484,6 @@ class TestOpsBoardRenderGates1490(unittest.TestCase):
         self.assertTrue(cdp.wait_js("!!document.querySelector('.ob-drawer .ob-drw-net-cls')", timeout=5))
         ob_reason = cdp.js("document.querySelector('.ob-drawer .ob-drw-net-cls').textContent")
         self.assertIn("classified as network equipment:", ob_reason)
-
-        # Ops monitor view
-        cdp.go(base + "/portal/wall?view=monitor&freeze=1")
-        self.assertTrue(cdp.wait_js("!!document.querySelector('[data-fl-net-toggle]')", timeout=15))
-        fl_exp = cdp.js("document.querySelector('[data-fl-net-toggle]').getAttribute('aria-expanded')")
-        self.assertEqual(fl_exp, "false")
-        cdp.js("document.querySelector('[data-fl-net-toggle]').click()")
-        self.assertTrue(cdp.wait_js("document.querySelectorAll('.fl-net-cls-card').length >= 7", timeout=5))
-
 
 class TestFeedback1484i(unittest.TestCase):
     """1.148.4 feedback: VI/NetApp/CRFS tokens, portal_wall_service_hosts, strict P1-P3 sorting per view, AD site DC drawers."""
@@ -1686,226 +1610,6 @@ class TestFeedback1484i(unittest.TestCase):
         self.assertEqual(cell_node["source_tag"], "from portal_wall_service_hosts")
         self.assertEqual(cell_node["source_kind"], "service_hosts")
 
-    def test_strict_p1_p2_p3_sorting_across_all_views_pickers_and_teams_share(self):
-        # Verify strict P1 -> P2 -> P3 across views. Within a priority, the Ops board
-        # uses name order, and Services, monitor, pickers and shares use worst state first.
-        # 1) Services (wall_model + wall-services.js)
-        # 2) Ops board rows (wall_model + wall-ops-board.js)
-        # 3) Ops monitor swimlanes (wall-fleet.js downGroups, foldGroups, spotOrder)
-        # 4) Service pickers (wall-services.js svcd-picker)
-        # 5) Teams share (wall-services.js shareNodesToTeams, wall-fleet.js sortShareRows, wall_model.build_down_summary)
-        now = 1_800_000_000.0
-        fleet = {
-            "now": now,
-            "feed": {"state": "ok", "asof": now - 10, "late": 180, "stale": 600},
-            "valid_until": now + 600,
-            "group_by": "groups",
-            "groups": [],
-            "nodes": [
-                # P3 DOWN (CRFS) - must sort AFTER P1 UP and P2 WARN/UP
-                [0, "npxa01crfs01", "192.0.2.31", "d", -1, 100, now - 600, 1, "Down", "", -1, -1, "", "31", [], now - 10, "", -1, "down", now + 600],
-                # P2 DOWN (Ansible) and P2 UP (ACAS) -> Ansible before ACAS, both after P1
-                [0, "npxa01ansbcmv01", "192.0.2.21", "d", -1, 100, now - 500, 1, "Down", "", -1, -1, "", "21", [], now - 10, "", -1, "down", now + 600],
-                [0, "npxa01acascmv01", "192.0.2.22", "u", 5, 0, 0, 0, "Up", "", -1, -1, "", "22", [], now - 10, "", -1, "up", now + 600],
-                # P1 UP (Active Directory), P1 WARN (Database), P1 DOWN (NetApp) -> NetApp, Database, Active Directory
-                [0, "npxa01adircmv01", "192.0.2.11", "u", 5, 0, 0, 0, "Up", "", -1, -1, "", "11", [], now - 10, "", -1, "up", now + 600],
-                [0, "npxa01dbsecmv01", "192.0.2.12", "w", 20, 5, now - 200, 1, "Warn", "", -1, -1, "", "12", [], now - 10, "", -1, "warn", now + 600],
-                [0, "npxa01dsc01", "192.0.2.13", "d", -1, 100, now - 100, 1, "Down", "", -1, -1, "", "13", [], now - 10, "", -1, "down", now + 600],
-                # P1 UP tie-break A-Z: Virtual Infrastructure after Active Directory
-                [0, "npxa01vmp01", "192.0.2.14", "u", 5, 0, 0, 0, "Up", "", -1, -1, "", "14", [], now - 10, "", -1, "up", now + 600],
-            ],
-            "all_groups": {"names": [], "by_node": {}},
-        }
-        expected_order = [
-            "NetApp",                  # P1 down
-            "Database",                # P1 warn
-            "Active Directory",        # P1 up (A before V)
-            "Virtual Infrastructure",  # P1 up
-            "Ansible",                 # P2 down
-            "ACAS",                    # P2 up
-            "CRFS",                    # P3 down
-        ]
-        sb = wall_model.build_services_board(fleet, {}, now)
-        self.assertEqual([s["name"] for s in sb["services"]], expected_order)
-
-        ob = wall_model.build_ops_board(fleet, {}, now)
-        self.assertEqual([r["name"] for r in ob["rows"]], [
-            "Active Directory", "Database", "NetApp", "Virtual Infrastructure",
-            "ACAS", "Ansible", "CRFS",
-        ])
-
-        ds = wall_model.build_down_summary({}, fleet, None, now, {})
-        self.assertEqual([n["svc"] for n in ds["nodes"]], ["NetApp", "Ansible", "CRFS"])
-
-        # JS verification across Services, Picker, Ops monitor swimlanes, and Teams share
-        import json as _json
-        js_code = r"""
-        const fs = require("fs"), vm = require("vm"), assert = require("assert");
-        const staticDir = %s;
-        const sbData = %s;
-        const expected = %s;
-        // Shuffle services to verify client-side sorting enforces P1->P2->P3->worst->name
-        const shuffled = Object.assign({}, sbData, {services: sbData.services.slice().reverse()});
-
-        function mkEl(tag, cls, kids, attrs) {
-          const obj = {
-            tagName: String(tag || "div").toUpperCase(), className: cls || "", style: {}, attrs: Object.assign({}, attrs || {}),
-            children: [], textContent: "", value: "", selected: false,
-            setAttribute(k, v) { this.attrs[k] = String(v); },
-            getAttribute(k) { return this.attrs[k] || null; },
-            appendChild(c) { if (c != null) this.children.push(c); return c; },
-            removeChild(c) { const i = this.children.indexOf(c); if (i >= 0) this.children.splice(i, 1); },
-            get firstChild() { return this.children[0] || null; },
-            classList: { add(){}, remove(){}, toggle(){}, contains(){ return false; } },
-            addEventListener(){}, querySelector(){ return null; }, querySelectorAll(){ return []; },
-            focus(){}
-          };
-          if (typeof kids === "string") obj.textContent = kids;
-          else if (Array.isArray(kids)) kids.forEach(c => { if (c != null) obj.children.push(c); });
-          return obj;
-        }
-        function collectText(node, clsMatch, out) {
-          if (!node || typeof node !== "object") return;
-          if (clsMatch && String(node.className || "").split(/\s+/).includes(clsMatch)) {
-            out.push(node.textContent || (node.children || []).filter(x => typeof x === "string").join(""));
-          }
-          (node.children || []).forEach(c => collectText(c, clsMatch, out));
-        }
-
-        // 1 & 4 & 5a: wall-services.js (Services board, Picker, Teams share, and portal_wall_service_hosts drawer tag)
-        let sharedPlain = "";
-        const docSvc = {
-          createElement(t) { return mkEl(t); },
-          createTextNode(s) { return String(s); },
-          body: mkEl("body"),
-          getElementById() { return null; },
-          addEventListener(){},
-        };
-        const freshStub = {
-          isBoardStale: () => false,
-          normStatus: (s) => String(s || "stale").toLowerCase(),
-          memberStatus: (n, nowMs, opts) => (opts && opts.boardStale ? "stale" : String((n && n.status) || "stale")),
-          evaluateMembers: (nodes, nowMs, opts) => {
-            const c = {up: 0, warn: 0, down: 0, stale: 0, unmgd: 0, gray: 0, total: (nodes || []).length};
-            (nodes || []).forEach(n => {
-              const st = opts && opts.boardStale ? "stale" : String((n && n.status) || "stale");
-              if (st === "down") c.down++; else if (st === "warn") c.warn++; else if (st === "up") c.up++; else if (st === "unmgd") { c.unmgd++; c.gray++; } else c.stale++;
-            });
-            return {status: c.down ? "down" : c.warn ? "warn" : c.stale ? "stale" : c.up ? "up" : "gray", counts: c};
-          },
-        };
-        const ctxSvc = {
-          window: {
-            SAPortalCopy: {
-              createFeedbackBar: () => mkEl("div"),
-              shareToTeams: (o) => { sharedPlain = o.plain || ""; },
-            },
-            SAWallShare: null,
-            SAWallFresh: freshStub,
-          },
-          document: docSvc, location: {origin: "https://portal.example.mil", href: "https://portal.example.mil/portal/wall?view=services"},
-          navigator: {}, performance: {now: () => 1000}, setTimeout, clearTimeout, setInterval(){}, clearInterval(){},
-          localStorage: {getItem(){ return null; }, setItem(){}},
-          console, Date, Math, Object, Array, String, Number, RegExp, JSON, Promise,
-          fetch: () => Promise.resolve({status: 200, json: () => Promise.resolve(shuffled)}),
-        };
-        ctxSvc.window.document = docSvc;
-        vm.createContext(ctxSvc);
-        const svcCode = fs.readFileSync(staticDir + "/wall-services.js", "utf8");
-        vm.runInContext(svcCode.replace(/\}\)\(\);\s*$/, () => `
-          ST.data = shuffled;
-          window._testSvc = {
-            sortServicesList,
-            shareNodesToTeams,
-            openNodeModal,
-            renderPicker(d) {
-              ST.root = mkEl("div"); ST.data = d; ST.focusService = d.services[0].id;
-              renderServicePage(d.services[0], d, false);
-              return ST.root;
-            }
-          };
-        })();`), Object.assign(ctxSvc, {shuffled, mkEl}));
-        // Services sort check
-        const sortedSvc = ctxSvc.window._testSvc.sortServicesList(shuffled.services, false).map(s => s.name);
-        assert.deepStrictEqual(sortedSvc, expected, "Services sort mismatch: " + JSON.stringify(sortedSvc));
-        // Drawer tag check for portal_wall_service_hosts in wall-services.js openNodeModal
-        ctxSvc.window._testSvc.openNodeModal({key: "sm:1", name: "naxa01cmv07", svcName: "STIG Manager", site: "xa01", status: "up", source_kind: "service_hosts", source_tag: "from portal_wall_service_hosts", service_host_glob: "*xa01cmv07*"}, null);
-        assert(JSON.stringify(docSvc.body).includes("from portal_wall_service_hosts"), "wall-services openNodeModal missing portal_wall_service_hosts tag");
-        // Picker option order check
-        const pickerRoot = ctxSvc.window._testSvc.renderPicker(shuffled);
-        const findSel = (n) => {
-          if (!n || typeof n !== "object") return null;
-          if (n.className === "svcd-picker") return n;
-          for (const c of (n.children || [])) { const r = findSel(c); if (r) return r; }
-          return null;
-        };
-        const pickerEl = findSel(pickerRoot);
-        assert(pickerEl, "svcd-picker not found");
-        const pickerOrder = pickerEl.children.map(o => String((o.children || []).join("") || o.textContent || "").replace(/\s*\(\d+\)$/, ""));
-        assert.deepStrictEqual(pickerOrder, expected, "Picker order mismatch: " + JSON.stringify(pickerOrder));
-        // Services Teams share sort check (P3 down + P2 down + P1 up/warn/down)
-        const allNodes = shuffled.services.reduce((a, s) => a.concat(s.nodes), []);
-        ctxSvc.window._testSvc.shareNodesToTeams({title: "Selected", subtitle: "Test", nodes: allNodes, stale: false});
-        const shareLines = sharedPlain.split("\n").filter(l => l.startsWith("- "));
-        const shareNames = shareLines.map(l => (l.match(/\b(npxa01[a-z0-9]+)\b/) || [])[1]);
-        assert.deepStrictEqual(shareNames, ["npxa01dsc01", "npxa01dbsecmv01", "npxa01adircmv01", "npxa01vmp01", "npxa01ansbcmv01", "npxa01acascmv01", "npxa01crfs01"], "Services Teams share order mismatch: " + JSON.stringify(shareNames));
-
-        // 3 & 5b: wall-fleet.js (Ops monitor swimlanes downGroups, foldGroups, spotOrder, sortShareRows)
-        const fleetData = {
-          now: sbData.now, boot: 1, seq: 1, seconds: 60, late: 180, stale: 600, group_by: "groups",
-          feed: {state: "ok", asof: sbData.now - 10, late: 180, stale: 600},
-          verdict: {valid_until: sbData.now + 600},
-          groups: [["Workloads (no group)", "n", ""]], hosts: [], models: [], vcs: [],
-          nodes: allNodes.map((n, idx) => [0, n.name, n.ip, n.status === "down" ? "d" : n.status === "warn" ? "w" : "u", 5, 0, n.since || 0, 1, n.why, "", -1, -1, "", n.nid, [], sbData.now - 10, "", -1, n.status, sbData.now + 600]),
-          resolved_services: shuffled,
-        };
-        const apiF = {
-          S: {area: "monitor"}, h: mkEl, add(e, kids) { (Array.isArray(kids) ? kids : [kids]).forEach(c => c && e.appendChild(c)); return e; },
-          NOW: () => sbData.now * 1000, W: () => ({}), feed: () => null, unreach: () => false,
-          dur: String, styleName: () => "", zoneName: () => "UTC", hm: String, hms: String, ago: String, word: (s, w) => w,
-          nowList: () => [], src: "/api/wall"
-        };
-        const ctxFl = {
-          window: {}, document: {getElementById: () => null}, location: {origin: "https://portal.example.mil"},
-          performance: {now: () => sbData.now * 1000}, setInterval(){}, setTimeout, clearTimeout, requestAnimationFrame(){},
-          console, Date, Math, Object, Array, String, Number, RegExp, JSON,
-        };
-        vm.createContext(ctxFl);
-        const flCode = fs.readFileSync(staticDir + "/wall-fleet.js", "utf8");
-        vm.runInContext(flCode.replace(/\}\)\(\);\s*$/, () => `
-          A = apiF; F = adapt(fleetData); P = {svc: mkEl("div"), ctxBar: mkEl("div"), ov: mkEl("div")};
-          services();
-          window._flOut = {
-            svcDom: P.svc,
-            spot: spotOrder().map(g => g.label || g.name),
-            shareRows: sortShareRows(F.nodes.map(share)).map(r => r.svc),
-          };
-        })();`), Object.assign(ctxFl, {apiF, fleetData, mkEl}));
-        // Spotlight order is strictly P1 -> P2 -> P3 -> worst -> name
-        assert.deepStrictEqual(Array.from(ctxFl.window._flOut.spot), expected, "Monitor spotOrder mismatch: " + JSON.stringify(ctxFl.window._flOut.spot));
-        // Monitor down swimlanes strictly P1 -> P2 -> P3
-        const downCards = [];
-        const foldRows = [];
-        function walkFl(n) {
-          if (!n || typeof n !== "object") return;
-          if (String(n.className || "").includes("fl-dcard-nm-row")) {
-            const b = (n.children || []).find(c => c && c.tagName === "B");
-            if (b) downCards.push((b.children || [])[0] || b.textContent);
-          }
-          if (String(n.className || "").includes("fl-fold-name")) {
-            foldRows.push((n.children || [])[0] || n.textContent);
-          }
-          (n.children || []).forEach(walkFl);
-        }
-        walkFl(ctxFl.window._flOut.svcDom);
-        assert.deepStrictEqual(downCards, ["NetApp", "Ansible", "CRFS"], "Monitor down swimlanes order mismatch: " + JSON.stringify(downCards));
-        assert.deepStrictEqual(foldRows, ["Database", "Active Directory", "Virtual Infrastructure", "ACAS"], "Monitor fold rows order mismatch: " + JSON.stringify(foldRows));
-        // Monitor Teams share rows strictly P1 -> P2 -> P3 -> worst -> name
-        assert.deepStrictEqual(Array.from(ctxFl.window._flOut.shareRows), expected, "Monitor Teams share order mismatch: " + JSON.stringify(ctxFl.window._flOut.shareRows));
-        console.log("ALL_SORT_OK");
-        """ % (_json.dumps(self.STATIC_DIR), _json.dumps(sb), _json.dumps(expected_order))
-        out = self._run_node(js_code)
-        self.assertIn("ALL_SORT_OK", out)
 
     def test_ad_site_callouts_and_grid_headers_open_accessible_dc_drawer(self):
         # Verify CSS visible cues (cursor + hover) in both ad-page.css and wall-health.css

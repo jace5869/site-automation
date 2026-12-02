@@ -3,7 +3,7 @@
 (1) Field clipboard bug proof (await before write + focus shift leaves previous clipboard)
     and synchronous Promise-valued ClipboardItem fix with real clipboard readback;
 (2) Unified 'Share to Teams' control across report sections, report server rows & bulk bar,
-    Operations pages (AD, NetApp, ESXi, Health), ANCC monitor/cockpit/site-map, with
+    Operations pages (AD, NetApp, ESXi, Health), ANCC wall/site-map, with
     command blocks preserving plain 'Copy';
 (3) Doc/error-code/admin-access/removed-looks verification (task1/2/3).
 """
@@ -535,7 +535,6 @@ class FieldBugAndUnifiedShareChromeTests(unittest.TestCase):
             "/portal/netapp",
             "/portal/esxi",
             "/portal/wall?area=health",
-            "/portal/wall?area=monitor",
             "/portal/wall?style=cockpit",
         ):
             cdp.go(base + path)
@@ -623,7 +622,7 @@ class FieldBugAndUnifiedShareChromeTests(unittest.TestCase):
         cdp.wait_js("!document.querySelector('.dsc .share')")
         self.assertEqual(cdp.js("window.__saJsErrors"), [])
 
-        # (2) ANCC card: Report nodes down modal (wall-fleet.js nodesPanel -> actions) + Ops monitor card
+        # (2) ANCC card: Report nodes down modal
         cdp.go(base + "/portal/wall?style=cockpit")
         cdp.wait_js("!!document.getElementById('report-down-btn')")
         _cdp_click(cdp, "#report-down-btn")
@@ -684,11 +683,11 @@ class DocAndErrorCodeConsistencyTests(unittest.TestCase):
         sp_src = (ROOT / "roles" / "site_portal_stack" / "files" / "site_portal.py").read_text(encoding="utf-8")
         kit_src = (ROOT / "scripts" / "airgap-kit-load.sh").read_text(encoding="utf-8")
 
-        for code in ("SA-ANCC-01", "SA-ANCC-02", "SA-OPS-01", "SA-OPS-02"):
+        for code in ("SA-ANCC-01", "SA-ANCC-02", "SA-OPS-01", "SA-OPS-02", "SA-OPS-03"):
             self.assertIn("### " + code, doc)
-        for dead in ("SA-OPS-03", "SA-OPS-04"):
-            self.assertNotIn(dead, ops_match.ERRORS)
-            self.assertNotIn(dead, doc)
+        self.assertIn("See docs/SITE_PORTAL.md#sa-ops-03", sp_src)
+        self.assertNotIn("SA-OPS-04", ops_match.ERRORS)
+        self.assertNotIn("SA-OPS-04", doc)
         self.assertIn("### SA-KIT-04", airgap_doc)
         self.assertIn("SA-KIT-04", kit_src)
         self.assertIn("See docs/SITE_PORTAL.md#", ops_src)

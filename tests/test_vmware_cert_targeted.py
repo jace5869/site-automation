@@ -173,6 +173,76 @@ class _Host(object):
         return _Task("error", err=self._exit_err or RuntimeError("exit failed"))
 
 
+class CertificatePickLists(unittest.TestCase):
+    def setUp(self):
+        self.filters = _load_mod("vmware_cert_filters", os.path.join(REPO, "plugins", "filter", "vmware_cert_filters.py"))
+        self.host = {"vcenter": "vc01", "cluster": "Cluster A", "name": "esx01.example.mil",
+                     "kind": "esxi", "expires": "2027-01-31"}
+        self.offline = {"vcenter": "vc02", "cluster": "Cluster B", "name": "esx02.example.mil",
+                        "kind": "esxi", "why": "not connected", "connection": "disconnected"}
+
+    def test_inventory_labels_expiry_cap_and_empty(self):
+        choices = self.filters.vmware_cert_pick_choices([self.host], [self.offline])
+        self.assertEqual(choices, {"choices": ["vc01 / Cluster A / esx01.example.mil (expires 2027-01-31)",
+                                               "vc02 / Cluster B / esx02.example.mil"], "more": 0})
+        self.assertEqual(self.filters.vmware_cert_pick_choices([self.host], [self.offline], 1),
+                         {"choices": choices["choices"][:1], "more": 1})
+        self.assertEqual(self.filters.vmware_cert_pick_choices([]), {"choices": [], "more": 0})
+
+    def test_labels_and_typed_values_resolve_live(self):
+        f = self.filters
+        selection = f.vmware_cert_pick_choices([self.host])["choices"]
+        duplicate = dict(self.host, vcenter="vc02")
+        self.assertEqual(f.vmware_cert_targets([self.host], f.vmware_cert_target_inputs(selection)), [self.host])
+        with self.assertRaisesRegex(Exception, "SA-VMCERT-20"):
+            f.vmware_cert_targets([duplicate, self.host], selection)
+        self.assertEqual(f.vmware_cert_target_inputs("vc01 / Cluster [A] / esx01.example.mil"),
+                         ["vc01 / Cluster [A] / esx01.example.mil"])
+        with self.assertRaisesRegex(Exception, "without wildcards"):
+            f.vmware_cert_target_inputs("esx*")
+        self.assertEqual(f.vmware_cert_target_inputs(selection[0] + "\nesx02; esx03, esx04"),
+                         selection + ["esx02", "esx03", "esx04"])
+        self.assertEqual(f.vmware_cert_targets([self.host], ["esx01"]), [self.host])
+        self.assertEqual(f.vmware_cert_targets([], ["vc02 / Cluster B / esx02.example.mil"], [self.offline], True),
+                         [self.offline])
+        with self.assertRaisesRegex(Exception, "SA-VMCERT-04"):
+            f.vmware_cert_targets([duplicate], selection)
+        with self.assertRaisesRegex(Exception, "no VMware certificate targets available"):
+            f.vmware_cert_target_inputs(f.CERT_PICK_EMPTY)
+    def test_refresh_renders_request_check_and_workflow_targets(self):
+        import yaml
+        from ansible.parsing.dataloader import DataLoader
+        from ansible.template import Templar
+        try:
+            from ansible.template import trust_as_template
+        except ImportError:
+            trust_as_template = str
+
+        with open(os.path.join(REPO, "roles/vmware_vm/tasks/pick_refresh.yml")) as f:
+            tasks = yaml.safe_load(f)
+        names = next(t["ansible.builtin.set_fact"]["_vm_pr_targets"] for t in tasks
+                     if "_vm_pr_targets" in t.get("ansible.builtin.set_fact", {}))
+        spec = next(t["site_aap_survey"]["targets"] for t in tasks if "site_aap_survey" in t)
+        variables = dict(vm_pick_snapshot_templates=[], vm_pick_snapshot_question="vm_snapshot_picks",
+                         vm_pick_reboot_templates=[], vm_pick_reboot_question="vm_reboot_picks",
+                         vm_pick_cert_request_templates=["VMware - certificate request"],
+                         vm_pick_cert_install_templates=["VMware - certificate install - check",
+                                                         {"template": "Certificate install workflow", "kind": "workflow"}],
+                         _vm_pr_when="2026-12-02 12:00")
+        templar = Templar(loader=DataLoader(), variables=variables)
+        variables["_vm_pr_targets"] = templar.template(trust_as_template(names))
+        for certs in ([], [self.host]):
+            variables["_vm_pr_certs"] = self.filters.vmware_cert_pick_choices(certs)
+            surveys = Templar(loader=DataLoader(), variables=variables).template(trust_as_template(spec))
+            self.assertEqual([(t["question"], t["kind"], t["required"]) for t in surveys], [
+                ("vmware_cert_request_for", "", True), ("vmware_cert_install_for", "", False),
+                ("vmware_cert_install_for", "workflow", False)])
+            for survey in surveys:
+                self.assertEqual(survey["choices"], variables["_vm_pr_certs"]["choices"])
+                self.assertEqual(survey["empty_choice"], self.filters.CERT_PICK_EMPTY)
+                self.assertTrue(survey["multiselect"] and survey["replace_text"])
+
+
 class MaintenanceModeTests(unittest.TestCase):
     def test_enter_refuses_running_vms_never_powers_off(self):
         # 1. Standalone host with running VM -> SA-VMCERT-05

@@ -66,6 +66,20 @@ class SetChoices(unittest.TestCase):
         new, _, _ = m.set_choices({"spec": [q()]}, "vm_snapshot_picks", ["a"])           # no choices yet: a list
         self.assertEqual(new["spec"][0]["choices"], ["a"])
 
+    def test_migrates_certificate_text_question_only_when_requested(self):
+        spec = {"spec": [q("vmware_cert_install_for", "textarea", default="esx01.example.mil"), q("keep")]}
+        choice = "vc01 / Cluster A / esx01.example.mil (expires 2027-01-31)"
+        result, error, changes = m.set_choices(spec, "vmware_cert_install_for", [choice],
+                                               add_question="Which hosts?", replace_text=True, required=False)
+        self.assertFalse(error)
+        question, other = result["spec"]
+        self.assertEqual((question["type"], question["choices"], question["default"], question["required"]),
+                         ("multiselect", [choice], "", False))
+        self.assertEqual(other, spec["spec"][1])
+        self.assertEqual(spec["spec"][0]["type"], "textarea")
+        self.assertIn("replaced text input with a pick list", changes)
+        self.assertEqual(m.set_choices(result, "vmware_cert_install_for", [choice], replace_text=True)[2], [])
+
     def test_refused(self):
         spec = {"spec": [q(kind="textarea"), q("other")]}
         self.assertIn("the question vm_snapshot_picks is a textarea question: make it Multiple choice (multiple select)",

@@ -17,7 +17,7 @@ BASE = "Wall: VMware on, Storage on, Map places from netmap_sites: 0"
 class Deploy(unittest.TestCase):
     def run_cases(self, invalid=False):
         tasks = {t["name"]: t for t in yaml.safe_load((ROLE / "tasks/main.yml").read_text())}
-        switch = tasks["Settings | the wall's Ops monitor area (portal_wall_monitor)"]
+        switch = tasks["Settings | the SolarWinds wall feed (portal_wall_monitor)"]
         settings = tasks["Config | the service's settings"]["ansible.builtin.copy"]["content"]
         summary = tasks["Verify | summary"]["vars"]["_wall_line"]
         with tempfile.TemporaryDirectory() as tmp:
@@ -70,7 +70,7 @@ class Deploy(unittest.TestCase):
     def check_disabled_monitor_ca(self, map_ca):
         tasks = yaml.safe_load((ROLE / "tasks/main.yml").read_text())
         names = [task["name"] for task in tasks]
-        steps = tasks[names.index("Settings | prepare the Ops monitor"):
+        steps = tasks[names.index("Settings | prepare the SolarWinds wall feed"):
                       names.index("Files | the service, its pages, the actions' rules, AAP's client")]
         from ansible.parsing.dataloader import DataLoader
         from ansible.template import Templar, trust_as_template
@@ -81,7 +81,7 @@ class Deploy(unittest.TestCase):
         for task in steps:
             for item in task.get("loop", [None]):
                 templar = Templar(loader=DataLoader(), variables=dict(values, item=item))
-                if templar.evaluate_conditional(trust_as_template(task["when"])):
+                if templar.evaluate_conditional(trust_as_template(task.get("when", "true"))):
                     file = task["ansible.builtin.file"]
                     path = templar.template(trust_as_template(file["path"]))
                     self.assertNotEqual(path, ca, task["name"])

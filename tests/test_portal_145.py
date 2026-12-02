@@ -170,7 +170,7 @@ class LooksAndRelay145(unittest.TestCase):
         subprocess.run(["node", "-e", script, str(PORTAL_STATIC / "portal-theme.js")], check=True)
 
     def test_wall_css_inherits_portal_look_and_has_no_relay(self):
-        for fname in ("wall-page.css", "site-map.css", "wall-health.css", "wall-fleet.css"):
+        for fname in ("wall-page.css", "site-map.css", "wall-health.css"):
             txt = (PORTAL_STATIC / fname).read_text(encoding="utf-8")
             self.assertNotIn('data-skin="relay"', txt, fname)
             for gone in ("style-relay", "style-strata", "style-metro"):

@@ -77,7 +77,6 @@
     tickets: [P("M3 8a2 2 0 002-2h14a2 2 0 002 2v2a2 2 0 000 4v2a2 2 0 00-2 2H5a2 2 0 00-2-2v-2a2 2 0 000-4z"), P("M9.5 6v12", {"stroke-dasharray": "2 2"})],
     list: [P("M4 6h16M4 12h16M4 18h10")]
   };
-  if (globalThis.SAWallFleet) AREA_IC.monitor = globalThis.SAWallFleet.icon;
   if (globalThis.SAWallHealth) AREA_IC.health = [P(globalThis.SAWallHealth.icon)];
   function icon(list, vb, cls) {
     var e = s("svg", {viewBox: vb || "0 0 24 24", "aria-hidden": "true", "class": cls || null});
@@ -125,17 +124,15 @@
   function size(b) { b = +b || 0; return b >= Math.pow(1024, 4) ? (b / Math.pow(1024, 4)).toFixed(1) + " TB" : Math.round(b / Math.pow(1024, 3)) + " GB"; }
 
   // ---------------------------------------------------------------- the model, freshness, the one set of rules
-  var S = {area: "overview", style: "cockpit", site: "", view: "opsboard", focusService: "", focusSite: "", lightsNotice: false};
+  var S = {area: "overview", style: "cockpit", site: "", view: "opsboard", lightsNotice: false};
   // 1.148.4: wall layouts (Lights, Cockpit, Map; Strata/Metro styles removed — wall follows portal Look & Light/Dark only)
   var STYLES = ["lights", "cockpit", "map"],
     STYLE_NAME = {lights: "Lights", cockpit: "Cockpit", map: "Map"},
     STYLE_CLASS = {lights: "sL", cockpit: "sK", map: "sM"};
+  var RETIRED_VIEWS = ["services", "cockpit", "monitor", "fleet"];
   var K_STYLE = "opsWall.style", K_ANCC_VIEW = "sa.ancc.view";
   var ANCC_VIEWS = [
     {id: "opsboard", name: "Ops board"},
-    {id: "services", name: "Services"},
-    {id: "cockpit", name: "Cockpit"},
-    {id: "monitor", name: "Ops monitor"},
     {id: "network", name: "Network"},
     {id: "ad", name: "Active Directory"},
     {id: "sitemap", name: "Site map"},
@@ -143,13 +140,10 @@
     {id: "vmware", name: "VMware / ESXi"},
     {id: "capacity", name: "Capacity"}
   ];
-  var COCKPIT = {on: false, sec: 20, secCustom: false, idx: 0, paused: false, hoverPaused: false, manualPaused: false, elapsedMs: 0, err: null};
-  var anccBar = null, cockpitBar = null, reportBtn = null;
+  var anccBar = null, reportBtn = null, viewError = null;
   function sget(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
   function sset(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* this page only */ } }
-  function servicesRenderer() { return typeof window !== "undefined" && window.SAWallServices && typeof window.SAWallServices.render === "function"; }
   function opsBoardRenderer() { return typeof window !== "undefined" && window.SAWallOpsBoard && typeof window.SAWallOpsBoard.render === "function"; }
-  function fleetRenderer() { return typeof window !== "undefined" && window.SAWallFleet && typeof window.SAWallFleet.render === "function"; }
   function healthRenderer() { return typeof window !== "undefined" && window.SAWallHealth && typeof window.SAWallHealth.render === "function"; }
   function networkDisabled(id) {
     return !!NETWORK_DISABLED && (id === "network" || id === "health" || id === "netmap");
@@ -162,7 +156,7 @@
     a.conds = arr(a.conds).filter(function (c) { return c && typeof c === "object"; });
     a.feeds = a.feeds && typeof a.feeds === "object" && !Array.isArray(a.feeds) ? a.feeds : {};
     a.areas = arr(a.areas).filter(function (x) {
-      return x && typeof x === "object" && (x.id !== "monitor" || fleetRenderer()) && (x.id !== "health" || healthRenderer());
+      return x && typeof x === "object" && (x.id !== "health" || healthRenderer());
     });
     a.conds.forEach(function (c) { c.start = c.start * 1000; c.end = c.end == null ? null : c.end * 1000; c.seen = c.seen == null ? null : c.seen * 1000; });
     Object.keys(a.feeds).forEach(function (k) {
@@ -255,7 +249,7 @@
     if (!areaOn(id)) return "off";
     if (id === "monitor") {
       var f = W.fleet;
-      return !UNREACH && !(window.SAWallFleet && window.SAWallFleet.failed()) && f &&
+      return !UNREACH && f &&
         feedFresh("sw:fleet") === "ok" &&
         Number.isFinite(f.valid_until) && NOW() < f.valid_until * 1000 ? f.state : "stale";
     }
@@ -403,48 +397,19 @@
         (reportBtn = h("button", "ancc-down-btn", ["Report nodes down (0)"], {type: "button", id: "report-down-btn", hidden: true}))
       ])
     ], {id: "anccBar", role: "region", "aria-label": "ANCC views"});
-    cockpitBar = h("div", "cockpit-bar", [
-      h("span", "cockpit-badge", ["Cockpit · Auto"], {id: "cockpitBadge"}),
-      h("div", "cockpit-prog", [h("div", "cockpit-prog-fill", null, {id: "cockpitProgFill"})]),
-      h("span", "cockpit-next", ["Next: Ops board"], {id: "cockpitNext"}),
-      h("button", "btn sm", ["Pause"], {type: "button", id: "cockpitPause"}),
-      h("select", "cockpit-sec", [5, 10, 15, 20, 30, 60, 120].map(function (sv) {
-        return h("option", "", [sv + " s"], {value: String(sv)});
-      }), {id: "cockpitSec", "aria-label": "Cockpit rotation seconds"}),
-      h("div", "cockpit-picks", ANCC_VIEWS.filter(function (v) { return v.id !== "cockpit" && v.id !== "sitemap" && v.id !== "netmap"; }).map(function (v) {
-        return h("button", "", [v.name], {type: "button", "data-cockpit-pick": v.id, disabled: networkDisabled(v.id)});
-      }), {id: "cockpitPicks"})
-    ], {id: "cockpitBar", hidden: true});
     tip = h("div", "", null, {id: "tip", role: "tooltip"});
     card = h("div", "dsc", null, {role: "dialog", "aria-modal": "true", id: "dsCard", "aria-labelledby": "dTitle"});
     back = h("div", "", [card], {id: "dsBack", role: "presentation"});
-    add(root, [hdr, anccBar, cockpitBar, stage, tip, back]);
+    add(root, [hdr, anccBar, stage, tip, back]);
     wire();
   }
 
-  function anccViewName(id) {
-    for (var i = 0; i < ANCC_VIEWS.length; i++) if (ANCC_VIEWS[i].id === id) return ANCC_VIEWS[i].name;
-    return id;
-  }
-  function cockpitSeq() {
-    var seq = ["cockpit"];
-    if (opsBoardRenderer()) seq.push("opsboard");
-    if (servicesRenderer()) seq.push("services");
-    if (fleetRenderer()) seq.push("monitor");
-    if (healthRenderer() && !NETWORK_DISABLED) seq.push("network");
-    if (healthRenderer()) seq.push("ad");
-    seq.push("vmware", "capacity");
-    return seq;
-  }
   function applyAnccSubView(id) {
-    COCKPIT.err = null;
+    viewError = null;
     if (id === "lights") id = "opsboard";
-    if (id === "services") { S.area = servicesRenderer() ? "services" : "overview"; if (!servicesRenderer()) COCKPIT.err = {code: "SA-ANCC-01", title: "Services view unavailable", cause: "portal_wall_monitor is off or SolarWinds feed not configured."}; }
-    else if (id === "opsboard") { S.area = opsBoardRenderer() ? "opsboard" : "overview"; if (!opsBoardRenderer()) COCKPIT.err = {code: "SA-ANCC-01", title: "Ops board unavailable", cause: "portal_wall_monitor is off or SolarWinds feed not configured."}; }
-    else if (id === "cockpit") { S.style = "cockpit"; S.area = "overview"; }
-    else if (id === "monitor") { S.area = fleetRenderer() ? "monitor" : "overview"; if (!fleetRenderer()) COCKPIT.err = {code: "SA-ANCC-01", title: "Ops monitor unavailable", cause: "portal_wall_monitor is off or SolarWinds feed not configured."}; }
-    else if (id === "network" || id === "health") { S.area = healthRenderer() ? "network" : "overview"; if (!healthRenderer()) COCKPIT.err = {code: "SA-ANCC-01", title: "Network view unavailable", cause: "portal_wall_health is off or SolarWinds feed not configured."}; }
-    else if (id === "ad") { S.area = healthRenderer() ? "ad" : "overview"; if (!healthRenderer()) COCKPIT.err = {code: "SA-ANCC-01", title: "Active Directory view unavailable", cause: "portal_wall_health is off or AD report DB feed not configured."}; }
+    if (id === "opsboard") { S.area = opsBoardRenderer() ? "opsboard" : "overview"; if (!opsBoardRenderer()) viewError = {code: "SA-ANCC-01", title: "Ops board unavailable", cause: "portal_wall_monitor is off or SolarWinds feed not configured."}; }
+    else if (id === "network" || id === "health") { S.area = healthRenderer() ? "network" : "overview"; if (!healthRenderer()) viewError = {code: "SA-ANCC-01", title: "Network view unavailable", cause: "portal_wall_health is off or SolarWinds feed not configured."}; }
+    else if (id === "ad") { S.area = healthRenderer() ? "ad" : "overview"; if (!healthRenderer()) viewError = {code: "SA-ANCC-01", title: "Active Directory view unavailable", cause: "portal_wall_health is off or AD report DB feed not configured."}; }
     else if (id === "vmware") { S.style = "lights"; S.area = "vmware"; }
     else if (id === "capacity") { S.style = "lights"; S.area = "storage"; }
   }
@@ -456,64 +421,23 @@
       if (fromUser) sset(K_ANCC_VIEW, "sitemap");
       var smu = root.getAttribute("data-sitemap-url");
       if (smu) { location.assign(smu); return; }
-      S.view = "sitemap"; COCKPIT.on = false; COCKPIT.err = {code: "SA-ANCC-01", title: "Site map off", cause: "portal_site_map is false."}; render(); return;
+      S.view = "sitemap"; viewError = {code: "SA-ANCC-01", title: "Site map off", cause: "portal_site_map is false."}; render(); return;
     }
     if (id === "netmap") {
       if (fromUser) sset(K_ANCC_VIEW, "netmap");
       var nmu = root.getAttribute("data-netmap-url");
       if (nmu) { location.assign(nmu); return; }
-      S.view = "netmap"; COCKPIT.on = false;
-      COCKPIT.err = {code: "SA-ANCC-02", title: "Network map off", cause: root.getAttribute("data-netmap-why") || "portal_netmap is false."};
+      viewError = {code: "SA-ANCC-02", title: "Network map off", cause: root.getAttribute("data-netmap-why") || "portal_netmap is false."};
       render(); return;
     }
-    if (id === "services" && fromUser && !S._fromOpsBoard) { S.focusService = ""; S.focusSite = ""; }
-    S._fromOpsBoard = false;
     S.view = id;
     if (fromUser) sset(K_ANCC_VIEW, id);
-    if (id === "cockpit") {
-      COCKPIT.on = true;
-      COCKPIT.idx = 0;
-      COCKPIT.elapsedMs = 0;
-      COCKPIT.paused = false;
-      COCKPIT.manualPaused = false;
-      applyAnccSubView("cockpit");
-    } else {
-      COCKPIT.on = false;
-      applyAnccSubView(id);
-    }
+    applyAnccSubView(id);
     closePops(); closeDetail(); render();
   }
-  function updateCockpitUi() {
-    if (!cockpitBar) return;
-    var show = COCKPIT.on && S.view === "cockpit" && !QS.get("style");
-    if (show) cockpitBar.removeAttribute("hidden"); else { cockpitBar.setAttribute("hidden", ""); return; }
-    var seq = cockpitSeq();
-    var curId = seq[COCKPIT.idx % seq.length];
-    var nxtId = seq[(COCKPIT.idx + 1) % seq.length];
-    var badge = $("#cockpitBadge"), nxt = $("#cockpitNext"), fill = $("#cockpitProgFill"), pbtn = $("#cockpitPause"), sel = $("#cockpitSec");
-    if (badge) {
-      badge.textContent = COCKPIT.paused ? "Cockpit · Paused" : "Cockpit · Auto (" + anccViewName(curId) + ")";
-      badge.className = "cockpit-badge" + (COCKPIT.paused ? " paused" : "");
-    }
-    if (nxt) nxt.textContent = "Next: " + anccViewName(nxtId);
-    var total = Math.max(5, COCKPIT.sec) * 1000;
-    var pctFill = Math.max(0, Math.min(100, (COCKPIT.elapsedMs / total) * 100));
-    if (fill) fill.style.width = pctFill.toFixed(1) + "%";
-    if (pbtn) pbtn.textContent = COCKPIT.paused ? "Resume" : "Pause";
-    if (sel && sel.value !== String(COCKPIT.sec)) {
-      var hasOpt = false;
-      [].forEach.call(sel.options, function (o) { if (o.value === String(COCKPIT.sec)) hasOpt = true; });
-      if (!hasOpt) sel.appendChild(h("option", "", [COCKPIT.sec + " s"], {value: String(COCKPIT.sec)}));
-      sel.value = String(COCKPIT.sec);
-    }
-    root.querySelectorAll("[data-cockpit-pick]").forEach(function (b) {
-      b.classList.toggle("on", b.getAttribute("data-cockpit-pick") === curId);
-    });
-  }
-
   // ---------------------------------------------------------------- header state
-  function areaTitle(id) { return id === "overview" ? "Overview" : id === "watch" ? "What the wall watches" : id === "services" ? "Services" : id === "opsboard" ? "Ops board" : id === "network" ? "Network" : id === "ad" ? "Active Directory" : areaOf(id).name; }
-  function areaLampState(id) { return id === "overview" ? overallState() : id === "watch" ? null : (id === "services" || id === "opsboard") ? (areaOn("monitor") ? areaState("monitor") : overallState()) : areaState(id); }
+  function areaTitle(id) { return id === "overview" ? "Overview" : id === "watch" ? "What the wall watches" : id === "opsboard" ? "Ops board" : id === "network" ? "Network" : id === "ad" ? "Active Directory" : areaOf(id).name; }
+  function areaLampState(id) { return id === "overview" ? overallState() : id === "watch" ? null : id === "opsboard" ? (areaOn("monitor") ? areaState("monitor") : overallState()) : areaState(id); }
   function renderHeader() {
     $("#wTitle").textContent = W.title;
     $("#encLbl").textContent = W.enclave || "";
@@ -527,12 +451,12 @@
     };
     m.appendChild(row("overview", "Overview", overallState(), ""));
     W.areas.forEach(function (a) {
-      if (!a.built) return;
+      if (!a.built || a.id === "monitor") return;
       var st = areaState(a.id), n = areaCounts(a.id), x = st === "stale" ? "data " + (areaAsof(a.id) ? ago(ageS(areaAsof(a.id))).replace(" ago", " old") : "never read") : (n.crit + n.warn ? String(n.crit + n.warn) : "");
       m.appendChild(row(a.id, a.name + (a.sub ? " (" + a.sub + ")" : ""), st, x));
     });
     m.appendChild(h("hr"));
-    W.areas.forEach(function (a) { if (!a.built) m.appendChild(h("a", "off", [lamp("off"), h("span", "", [a.name]), h("span", "w off", ["not on the wall yet"])], {role: "menuitem", "aria-disabled": "true"})); });
+    W.areas.forEach(function (a) { if (!a.built && a.id !== "monitor") m.appendChild(h("a", "off", [lamp("off"), h("span", "", [a.name]), h("span", "w off", ["not on the wall yet"])], {role: "menuitem", "aria-disabled": "true"})); });
     m.appendChild(h("hr"));
     m.appendChild(h("a", S.area === "watch" ? "cur" : "", [h("span"), h("span", "", ["What the wall watches"]), h("span", "w off", ["setup"])], {role: "menuitem", tabindex: "0", "data-area": "watch"}));
     $("#karea").textContent = areaTitle(S.area) + " · " + STYLE_NAME[S.style];
@@ -553,7 +477,6 @@
       reportBtn.classList.toggle("is-stale", !!ds.stale);
       if (dn > 0) reportBtn.removeAttribute("hidden"); else reportBtn.setAttribute("hidden", "");
     }
-    updateCockpitUi();
   }
   function tickClock() { var c = clear($("#clock")); add(c, [hms(NOW()), h("small", "", [zoneName() + " · refresh every " + ((W && W.poll) || 30) + " s"])]); }
 
@@ -561,19 +484,15 @@
   var RENDER = {};
   function render() {
     if (!W) return;
-    if (S.area === "monitor" && !fleetRenderer()) S.area = "overview";
     if ((S.area === "health" || S.area === "network" || S.area === "ad") && !healthRenderer()) S.area = "overview";
     var de = document.documentElement;
     STYLES.forEach(function (st) { de.classList.remove("style-" + st); });
     de.classList.add("style-" + S.style);
     de.classList.toggle("freeze", FREEZE);
     de.classList.toggle("fit", S.style === "map" && S.area !== "watch" && innerWidth >= 1600 && innerHeight >= 960);
-    if (globalThis.SAWallServices) de.classList.toggle("area-services", S.area === "services");
     if (globalThis.SAWallOpsBoard) de.classList.toggle("area-opsboard", S.area === "opsboard");
-    if (globalThis.SAWallFleet) de.classList.toggle("area-monitor", S.area === "monitor");
     if (globalThis.SAWallHealth) de.classList.toggle("area-health", healthArea());
     // 1.138.0: release the shared stage before another area renders.
-    if (!servicesArea() && window.SAWallServices && typeof window.SAWallServices.leave === "function") window.SAWallServices.leave();
     if (!opsBoardArea() && window.SAWallOpsBoard && typeof window.SAWallOpsBoard.leave === "function") window.SAWallOpsBoard.leave();
     if (!healthArea() && window.SAWallHealth) window.SAWallHealth.leave();
     stage.style.height = "";
@@ -583,15 +502,13 @@
     renderHeader();
     if (networkDisabled(S.view)) {
       add(stage, [h("p", "ancc-err", [NETWORK_DISABLED])]);
-    } else if (COCKPIT.err) {
-      var errDoc = COCKPIT.err.doc || ("docs/SITE_PORTAL.md#" + String(COCKPIT.err.code || "SA-ANCC-01").toLowerCase());
+    } else if (viewError) {
+      var errDoc = viewError.doc || ("docs/SITE_PORTAL.md#" + String(viewError.code || "SA-ANCC-01").toLowerCase());
       add(stage, [h("div", "ancc-err", [
-        h("h2", "", [COCKPIT.err.code + " · " + COCKPIT.err.title]),
-        h("p", "", ["Cause: " + COCKPIT.err.cause + " See " + errDoc])
+        h("h2", "", [viewError.code + " · " + viewError.title]),
+        h("p", "", ["Cause: " + viewError.cause + " See " + errDoc])
       ])]);
-    } else if (servicesArea()) window.SAWallServices.render(API, stage, S.focusService || "", S.focusSite || "");
-    else if (opsBoardArea()) window.SAWallOpsBoard.render(API, stage);
-    else if (monArea()) window.SAWallFleet.render(API, stage);
+    } else if (opsBoardArea()) window.SAWallOpsBoard.render(API, stage);
     else if (healthArea()) window.SAWallHealth.render(API, stage, S.area === "ad" ? "ad" : "net");
     else RENDER[S.style](stage);
     if (S.lightsNotice && !opsBoardArea()) {
@@ -605,19 +522,17 @@
     if (QS.get("check") === "1") setTimeout(function () {
       root.setAttribute("data-check", JSON.stringify({style: S.style, area: S.area, sw: document.documentElement.scrollWidth, iw: innerWidth})); }, 300);
   }
-  function canonicalArea(id) { return (id === "fleet" && globalThis.SAWallFleet) ? "monitor" : (id === "ops-board" ? "opsboard" : id); }
+  function canonicalArea(id) { return id === "ops-board" || RETIRED_VIEWS.indexOf(id) >= 0 ? "opsboard" : id; }
   function setArea(id) {
     id = canonicalArea(id);
     if (NETWORK_DISABLED && id === "health") id = "ad";
     if (networkDisabled(id)) return;
-    if (id !== "overview" && id !== "watch" && !(id === "services" && servicesRenderer()) && !(id === "opsboard" && opsBoardRenderer()) && !((id === "network" || id === "ad") && healthRenderer()) && !areaOn(id)) id = "overview";
+    if (id !== "overview" && id !== "watch" && !(id === "opsboard" && opsBoardRenderer()) && !((id === "network" || id === "ad") && healthRenderer()) && !areaOn(id)) id = "overview";
     S.area = id; S.site = "";
-    if (id === "network" || id === "ad" || id === "services" || id === "opsboard" || id === "monitor") S.view = id;
+    if (id === "network" || id === "ad" || id === "opsboard") S.view = id;
     closePops(); closeDetail(); render();
   }
-  function servicesArea() { return S.area === "services" && servicesRenderer(); }
   function opsBoardArea() { return S.area === "opsboard" && opsBoardRenderer(); }
-  function monArea() { return S.area === "monitor" && fleetRenderer(); }   // only with the monitor on (its script loaded)
   function healthArea() { return !networkDisabled(S.area) && (S.area === "network" || S.area === "ad" || S.area === "health") && healthRenderer(); } // Network and AD are separate views
   function setStyle(st, user) { if (STYLES.indexOf(st) < 0) return; S.style = st; if (user) sset(K_STYLE, st); closePops(); render(); }
   function closePops() { ["#ddArea", "#ddRot"].forEach(function (sel) { var d = $(sel); if (d) { d.classList.remove("open"); d.querySelector("button").setAttribute("aria-expanded", "false"); } }); }
@@ -637,12 +552,12 @@
     else if (ROT.resumeAt) { cd.textContent = "paused - resumes in " + Math.max(0, Math.ceil((ROT.resumeAt - Date.now()) / 1000)) + " s"; cd.className = "rcd paused"; }
     else { cd.textContent = "next in " + ROT.left + " s"; cd.className = "rcd on"; }
     $("#rotNote").textContent = (ROT.mode === "styles" ? "Styles: " + STYLES.map(function (x) { return STYLE_NAME[x]; }).join(", ") + " on the same area (" + areaTitle(S.area) + "). " :
-      "Areas: " + ["Overview"].concat(areaList().filter(function (a) { return a.on; }).map(function (a) { return a.short || a.name; })).join(", ") + " in " + STYLE_NAME[S.style] + ". ") +
+      "Areas: " + ["Overview"].concat(areaList().filter(function (a) { return a.on && a.id !== "monitor"; }).map(function (a) { return a.short || a.name; })).join(", ") + " in " + STYLE_NAME[S.style] + ". ") +
       "Clicks, keys, scrolling or touch pause rotation. In kiosk mode only keys pause it. Rotation resumes after " + IDLE_RESUME + " s.";
   }
   function rotStep() {
     if (ROT.mode === "styles") setStyle(STYLES[(STYLES.indexOf(S.style) + 1) % STYLES.length], false);
-    else { var seq = ["overview"].concat(areaList().filter(function (a) { return a.on; }).map(function (a) { return a.id; })), i = seq.indexOf(S.area); setArea(seq[(i + 1) % seq.length]); }
+    else { var seq = ["overview"].concat(areaList().filter(function (a) { return a.on && a.id !== "monitor"; }).map(function (a) { return a.id; })), i = seq.indexOf(S.area); setArea(seq[(i + 1) % seq.length]); }
   }
   function rotateShortcut(e) {
     return (e.key === "r" || e.key === "R") && !(e.target.closest && e.target.closest("select,input,textarea"));
@@ -683,47 +598,7 @@
         if (W && window.SAOpenDownModal) window.SAOpenDownModal(W);
       });
     }
-    if (cockpitBar) {
-      var pbtn = $("#cockpitPause"), ssel = $("#cockpitSec"), pks = $("#cockpitPicks");
-      if (pbtn) pbtn.addEventListener("click", function () {
-        COCKPIT.paused = !COCKPIT.paused;
-        COCKPIT.manualPaused = COCKPIT.paused;
-        COCKPIT.hoverPaused = false;
-        updateCockpitUi();
-      });
-      if (ssel) ssel.addEventListener("change", function () {
-        COCKPIT.sec = Math.max(5, Math.min(300, +this.value || 20));
-        COCKPIT.secCustom = true;
-        COCKPIT.elapsedMs = 0;
-        updateCockpitUi();
-      });
-      if (pks) pks.addEventListener("click", function (e) {
-        var b = e.target.closest("[data-cockpit-pick]");
-        if (!b) return;
-        var pid = b.getAttribute("data-cockpit-pick"), seq = cockpitSeq();
-        var ni = seq.indexOf(pid);
-        COCKPIT.idx = ni >= 0 ? ni : 0;
-        COCKPIT.elapsedMs = 0;
-        COCKPIT.paused = true;
-        COCKPIT.manualPaused = true;
-        applyAnccSubView(pid);
-        render();
-      });
-    }
-    stage.addEventListener("mouseenter", function () {
-      if (COCKPIT.on && S.view === "cockpit" && !COCKPIT.paused) {
-        COCKPIT.paused = true; COCKPIT.hoverPaused = true; updateCockpitUi();
-      }
-    });
-    stage.addEventListener("mouseleave", function () {
-      if (COCKPIT.on && S.view === "cockpit" && COCKPIT.hoverPaused && !COCKPIT.manualPaused) {
-        COCKPIT.paused = false; COCKPIT.hoverPaused = false; updateCockpitUi();
-      }
-    });
     stage.addEventListener("click", function (e) {
-      if (COCKPIT.on && S.view === "cockpit") {
-        COCKPIT.paused = true; COCKPIT.manualPaused = true; updateCockpitUi();
-      }
       var d = e.target.closest("[data-d]");
       if (d && stage.contains(d)) { e.preventDefault(); openDetail(d.getAttribute("data-d")); return; }
       var g = e.target.closest("[data-goto]");
@@ -763,7 +638,7 @@
       tip.classList.remove("on");
     });
     var rt;
-    window.addEventListener("resize", function () { clearTimeout(rt); rt = setTimeout(function () { if (S.style === "map" && !monArea() && !servicesArea()) render(); }, 150); });
+    window.addEventListener("resize", function () { clearTimeout(rt); rt = setTimeout(function () { if (S.style === "map") render(); }, 150); });
   }
   function showTip(lines, x, y) {
     clear(tip);
@@ -902,7 +777,7 @@
     if (c.kind === "aggrfull" || c.kind === "aggrwarn") return "ONTAP System Manager of " + (c.cluster || "the cluster") + " › Storage › Tiers › " + c.aggr;
     if (c.kind === "sm") return "ONTAP System Manager of " + (c.cluster || "the destination cluster") + " › Protection › Relationships";
     if (c.kind === "node") return "ONTAP System Manager of " + (c.cluster || "the cluster") + " › Cluster › Overview (nodes, takeover)";
-    if (c.kind === "fleetdown" || c.kind === "fleetwarn") return "SolarWinds › My Dashboards › Groups › " + (c.group || "the group") + " (each node's Node Details); the wall's Ops monitor area";
+    if (c.kind === "fleetdown" || c.kind === "fleetwarn") return "SolarWinds › My Dashboards › Groups › " + (c.group || "the group") + " (each node's Node Details); the Ops board";
     return "-";
   }
   function hostBy(vc, n) { var r = null; W.vmware.hosts.forEach(function (x) { if (x.n === n && (!vc || x.vc === vc)) r = x; }); return r; }
@@ -1575,21 +1450,14 @@
     wallPath: String(SRC || "").replace(/api\/wall$/, "wall"),
     share: function (id) { if (!BY[id]) return; openDetail("c:" + id); openShare(id); }
   };
-  if (globalThis.SAWallFleet || globalThis.SAWallServices || globalThis.SAWallOpsBoard) Object.assign(API, {
+  if (globalThis.SAWallOpsBoard) Object.assign(API, {
     src: SRC, test: TEST, frozen: function () { return FREEZE; }, qs: QS, idleResume: IDLE_RESUME, styleName: function () { return STYLE_NAME[S.style]; },
     tileShape: root.getAttribute("data-tile-shape") || "square",
     networkDisabled: function () { return NETWORK_DISABLED; },
     healthOn: function () { return root.getAttribute("data-health-on") !== "0"; },
     lightsNotice: function () { return !!S.lightsNotice; },
     dismissLightsNotice: function () { S.lightsNotice = false; },
-    openView: function (v) { selectAnccView(v, true); },
-    openOpsBoard: function () { S.focusService = ""; S.focusSite = ""; selectAnccView("opsboard", true); },
-    openServiceDetail: function (svcId, areaCode) {
-      S.focusService = String(svcId || "");
-      S.focusSite = String(areaCode || "");
-      S._fromOpsBoard = true;
-      selectAnccView("services", true);
-    }
+    openView: function (v) { selectAnccView(v, true); }
   });
 
   // ================================================================ LIGHTS: one big status light per area
@@ -2120,15 +1988,17 @@
       console.warn("Wall view %s is unavailable. Using %s.", savedStyle, fallbackStyle);
       try { localStorage.removeItem(K_STYLE); } catch (e) {}
     }
-    var csec = +root.getAttribute("data-cockpit-seconds");
-    if (csec >= 5 && csec <= 300) COCKPIT.sec = csec;
     if (st && !reqView) {
       S.style = STYLES.indexOf(st) >= 0 ? st : fallbackStyle;
       S.area = canonicalArea(reqArea || "overview");
-      S.view = S.area === "monitor" ? "monitor" : (S.area === "health" || S.area === "network") ? "network" : S.area === "ad" ? "ad" : S.area === "vmware" ? "vmware" : S.area === "storage" ? "capacity" : (S.style === "cockpit" ? "cockpit" : "opsboard");
+      S.view = (S.area === "health" || S.area === "network") ? "network" : S.area === "ad" ? "ad" : S.area === "vmware" ? "vmware" : S.area === "storage" ? "capacity" : "opsboard";
     } else {
       var savedView = sget(K_ANCC_VIEW);
       var pick = reqView || (!reqArea ? (savedView || dfltView) : "");
+      if (RETIRED_VIEWS.indexOf(pick) >= 0) {
+        pick = "opsboard";
+        if (!reqView) sset(K_ANCC_VIEW, pick);
+      }
       if (pick === "lights") {
         S.lightsNotice = true;
         pick = "opsboard";
@@ -2151,35 +2021,29 @@
         if (targetUrl && !TEST) { location.replace(targetUrl); return; }
         if (reqView) {
           S.view = pick;
-          COCKPIT.on = false;
-          COCKPIT.err = pick === "sitemap"
+          viewError = pick === "sitemap"
             ? {code: "SA-ANCC-01", title: "Site map off", cause: "portal_site_map is false."}
             : {code: "SA-ANCC-02", title: "Network map off", cause: root.getAttribute("data-netmap-why") || "portal_netmap is false."};
         } else {
           var effDflt = dfltView === "lights" ? "opsboard" : dfltView;
           if (dfltView === "lights") S.lightsNotice = true;
           S.view = effDflt;
-          if (effDflt === "cockpit") COCKPIT.on = true;
           applyAnccSubView(effDflt);
         }
       } else if (pick && (pick === "health" || ANCC_VIEWS.some(function (x) { return x.id === pick; }))) {
         S.view = pick === "health" ? "network" : pick;
-        if (S.view === "cockpit") COCKPIT.on = true;
         applyAnccSubView(S.view);
         if (!reqView && S.view === "opsboard" && !opsBoardRenderer()) {
-          COCKPIT.err = null;
+          viewError = null;
           S.style = STYLES.indexOf(savedStyle) >= 0 ? savedStyle : fallbackStyle;
           S.area = canonicalArea(reqArea || "overview");
         }
       } else {
         S.style = STYLES.indexOf(savedStyle) >= 0 ? savedStyle : fallbackStyle;
         S.area = canonicalArea(reqArea || "overview");
-        S.view = S.area === "monitor" ? "monitor" : (S.area === "health" || S.area === "network") ? "network" : S.area === "ad" ? "ad" : (S.style === "cockpit" ? "cockpit" : "opsboard");
+        S.view = (S.area === "health" || S.area === "network") ? "network" : S.area === "ad" ? "ad" : "opsboard";
       }
     }
-    var reqSvc = QS.get("service"), reqSite = QS.get("site") || (S.view === "services" && reqSvc ? QS.get("area") : "");
-    if (reqSvc) S.focusService = String(reqSvc);
-    if (reqSite) S.focusSite = String(reqSite);
     var r = QS.get("rotate"); if (r === "styles" || r === "areas") { ROT.on = true; ROT.mode = r; }
     var ev = +QS.get("every"); if (ev === 30 || ev === 60 || ev === 120) ROT.every = ev; ROT.left = ROT.every;
   })();
@@ -2212,8 +2076,7 @@
       if (!LOADED) {
         LOADED = true;
         frame();
-        if (!COCKPIT.secCustom && W && typeof W.cockpit_seconds === "number") COCKPIT.sec = Math.max(5, Math.min(300, W.cockpit_seconds));
-        if (S.area !== "overview" && S.area !== "watch" && !servicesArea() && !opsBoardArea() && !healthArea() && !areaOn(S.area)) S.area = "overview";
+        if (S.area !== "overview" && S.area !== "watch" && !opsBoardArea() && !healthArea() && !areaOn(S.area)) S.area = "overview";
         if (QS.get("kiosk") === "1") setKiosk(true, false);
       }
       render();
@@ -2249,8 +2112,8 @@
     };
     var visible = function (e) { var r = e.getClientRects(); if (!r.length) return false; var st = getComputedStyle(e); return st.visibility !== "hidden" && st.display !== "none" && +st.opacity > 0; };
     window.__wallTest = {
-      set: function (a) { if (LOADED) closeDetail(); COCKPIT.err = null; W = adapt(a); setZone(W.zone || "UTC"); if (!LOADED) { LOADED = true; frame(); } render(); flush(); },
-      view: function (st, area) { closeDetail(); COCKPIT.err = null; S.style = st; S.area = area; S.site = ""; render(); flush(); },
+      set: function (a) { if (LOADED) closeDetail(); viewError = null; W = adapt(a); setZone(W.zone || "UTC"); if (!LOADED) { LOADED = true; frame(); } render(); flush(); },
+      view: function (st, area) { closeDetail(); viewError = null; S.style = st; S.area = area; S.site = ""; render(); flush(); },
       open: function (ref) { closeDetail(); openDetail(ref); flush(); },
       // every visible element of the wall, its computed colours (text, fill, stroke, background, border) against the OK colours
       greens: function () {
@@ -2278,20 +2141,6 @@
   }
   load(true);
   if (!FREEZE) {
-    setInterval(function () {
-      if (!W || !COCKPIT.on || S.view !== "cockpit" || COCKPIT.paused || QS.get("style")) return;
-      COCKPIT.elapsedMs += 250;
-      var limitMs = Math.max(5, COCKPIT.sec) * 1000;
-      if (COCKPIT.elapsedMs >= limitMs) {
-        COCKPIT.elapsedMs = 0;
-        var seq = cockpitSeq();
-        COCKPIT.idx = (COCKPIT.idx + 1) % seq.length;
-        applyAnccSubView(seq[COCKPIT.idx]);
-        render();
-        return;
-      }
-      updateCockpitUi();
-    }, 250);
     var PULL = TEST && QS.get("pull") ? Math.max(2, +QS.get("pull") || 2) : 0;      // ?pull=N: a shorter read interval (the tests)
     var pullIn = PULL || 30;
     var firstIn = PULL || 30;

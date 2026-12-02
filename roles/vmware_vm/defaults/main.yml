@@ -231,6 +231,9 @@ vm_pick_snapshot_templates: []           # e.g. ["VM - delete picked snapshots (
 vm_pick_snapshot_question: vm_snapshot_picks   # the question's Answer variable name
 vm_pick_reboot_templates: []             # e.g. ["VM - restart picked VMs (workflow)"]
 vm_pick_reboot_question: vm_reboot_picks       # the question's Answer variable name
+# Refresh certificate choices in the named templates. Set either list on VM - refresh the pick lists to opt in.
+vm_pick_cert_request_templates: []
+vm_pick_cert_install_templates: []
 vm_pick_max_choices: 200                 # a list never has more choices than this (the rest is counted in the job's output)
 # The snapshots offered: at least this many days old (0 = any age) - those the snapshot cleanup could delete,
 # and (vm_pick_snapshot_offer_held) the ones it holds back, each saying why.

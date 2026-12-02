@@ -521,9 +521,9 @@ templates:
     produces: "A report of what it deleted or would delete: job output, the email (report_email_to) and the report website page."
     supports: "Run constraint=Changes target hosts (deletes snapshots: approval or vm_snapshot_cleanup_confirm); writes vCenter, email, website; Check = dry run"
   "VM - refresh the pick lists":
-    does: "Writes the snapshots that may be deleted and the VMs that may be restarted as survey choices of the pick-list templates; run on a schedule."
+    does: "Writes snapshots, restartable VMs and VMware certificate targets as survey choices of the configured templates; run on a schedule."
     targets: "vCenter via its API (read only) and AAP's API (Red Hat Ansible Automation Platform credential); runs on the AAP side, no Limit."
-    produces: "Updated survey choices on the templates of vm_pick_snapshot_templates / vm_pick_reboot_templates; artifact vm_pick_lists; a report."
+    produces: "Updated survey choices on the named pick-list templates; artifact vm_pick_lists; a report."
     supports: "Run constraint=Reads only (no hosts); writes AAP (those templates' surveys), the report email and website when set; Check = dry run"
   "VM - delete picked snapshots":
     does: "Deletes the snapshots picked in its survey, each checked again live; alone it only plans unless vm_pick_confirm: true; workflow 26."
@@ -1688,8 +1688,8 @@ workflows:
          type: multiplechoice, choices: [servicenow, directory], default: servicenow, required: false}
       - {question_name: "Request (RITM) with the issued certificate (for servicenow source)", variable: vmware_cert_install_ritm,
          type: text, required: false}
-      - {question_name: "Target ESXi host or vCenter names (exact, for directory source)", variable: vmware_cert_install_for,
-         type: textarea, required: false}
+      - {question_name: "Which vCenter or ESXi hosts (directory source)?", variable: vmware_cert_install_for,
+         type: multiselect, choices: ["(no VMware certificate targets available; run VM - refresh the pick lists)"], required: false}
       - {question_name: "Directory or SMB share path (for directory source)", variable: vmware_cert_install_dir,
          type: text, required: false}
       - {question_name: "Exit maintenance mode after install?", variable: vmware_cert_install_exit_maintenance,
