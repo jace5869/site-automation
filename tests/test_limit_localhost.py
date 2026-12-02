@@ -57,8 +57,9 @@ def plays_of(path):
 
 
 def is_sa_limit_guard(play):
-    """A pure-localhost playbook's SA-LIMIT-01 guard first play (hosts: all:localhost, run_once, fails with SA-LIMIT-01)."""
-    if hosts_of(play) != "all:localhost" or play.get("run_once") is not True:
+    """A pure-localhost playbook's SA-LIMIT-01 guard first play (hosts: all:localhost or conditional on ansible_limit, run_once, fails with SA-LIMIT-01)."""
+    h = hosts_of(play)
+    if (h != "all:localhost" and not ("ansible_limit" in h and "localhost" in h)) or play.get("run_once") is not True:
         return False
     for t in tasks_of(play):
         fail = t.get("ansible.builtin.fail") or t.get("fail") or {}

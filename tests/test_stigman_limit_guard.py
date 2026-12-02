@@ -66,7 +66,8 @@ def plays_of(path):
 
 
 def is_sa_limit_guard(play):
-    if str(play.get("hosts", "")).strip() != "all:localhost":
+    h = str(play.get("hosts", "")).strip()
+    if h != "all:localhost" and not ("ansible_limit" in h and "localhost" in h):
         return False
     if play.get("gather_facts") is not False or play.get("run_once") is not True:
         return False
@@ -146,6 +147,33 @@ class PlaybookLimitGuard(unittest.TestCase):
         self.assertIn("on to the approval", out)
         self.assertNotIn("no hosts matched", out)
         self.assertNotIn("UNREACHABLE", out)
+
+    def test_vmware_cert_guards_only_localhost_without_limit_and_refuse_limit(self):
+        """1.149.2: VMware cert SA-LIMIT-01 guard plays target only localhost when no Limit is set,
+        and still fail with SA-VMCERT-01 / SA-LIMIT-01 when a Limit excludes localhost."""
+        for pb in (
+            "playbooks/vmware_cert_request.yml",
+            "playbooks/vmware_cert_install_check.yml",
+            "playbooks/vmware_cert_install_approved.yml",
+        ):
+            with self.subTest(playbook=pb):
+                listed = run_ap(pb, self.inv, "--list-hosts")
+                out_l = listed.stdout + listed.stderr
+                self.assertEqual(listed.returncode, 0, out_l)
+                self.assertIn("localhost", out_l)
+                self.assertNotIn("somehost", out_l)
+
+                bad = run_ap(pb, self.inv, "--limit", "somehost")
+                out_b = bad.stdout + bad.stderr
+                self.assertNotEqual(bad.returncode, 0, out_b)
+                self.assertIn("SA-VMCERT-01", out_b)
+                self.assertIn("SA-LIMIT-01", out_b)
+                self.assertNotIn("no hosts matched", out_b)
+
+                inc = run_ap(pb, self.inv, "--list-hosts", "--limit", "somehost,localhost")
+                out_i = inc.stdout + inc.stderr
+                self.assertEqual(inc.returncode, 0, out_i)
+                self.assertNotIn("Could not match supplied host pattern", out_i)
 
     def test_servicenow_tickets_survives_limit(self):
         fake = json.dumps({

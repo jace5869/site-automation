@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.149.2 — 2026-12-02
+- **Portal job page — "Answers - what the run was started with":** uses each action's survey question label (via `template_key` / `action`) with the variable name small and muted underneath and underscore-aware wrapping (`overflow-wrap: anywhere` in a `minmax(140px, 34%)` label column, zero horizontal scroll at 800px, light and dark); renders `true`/`false` as Yes/No pills, lists and newline/comma lists one item per line, and values over 200 characters behind a `Show all` `<details>` toggle.
+- **VMware certificate playbooks (`vmware_cert_request.yml`, `vmware_cert_install_check.yml`, `vmware_cert_install_approved.yml`):** scoped the `SA-LIMIT-01` guard play's `hosts` to `localhost` when no Limit is set (and `all:localhost` intersected with the Limit when set) so normal runs no longer list every inventory host as skipped in the play recap, while any Limit excluding `localhost` still fails with `SA-VMCERT-01 / SA-LIMIT-01` (verified on ansible-core 2.16 and 2.22).
+- **VMware SMB FIPS hint (`site_vmware_cert_dir.py`, `docs/VMWARE.md`):** `why_smb()` and `SA-VMCERT-09` troubleshooting now report `"FIPS blocked NTLM: use the server's FQDN in the path (not a short name) and user@REALM (capitals) in the Windows file share credential; keep auth negotiate"` on `digital envelope routines` / `unsupported` errors.
+- **To set up:** Site portal deploy.
+
 ## 1.149.1 — 2026-12-02
 - **Disk check says why it could not run:** when `df` never ran on a host (sudo password, no `/bin/bash`, no Python, not Linux), `roles/check_disk` now fails with "df could not run on this host: <reason>" instead of "'dict object' has no attribute 'stdout_lines'". Test: `tests/test_check_disk_no_df_1491.py` (the services check was already guarded; covered too).
 - **Portal AD groups:** a card whose AD account is a member of a configured group is now counted and shown as a member. Fixed: group names written as `DOMAIN\name` or a DN on the Access page, the wall readers / templates rows, DN escaping (`\,` vs `\2C`), and objectGUID read in schema-less LDAP. One account per card, DN and objectGUID still both required.

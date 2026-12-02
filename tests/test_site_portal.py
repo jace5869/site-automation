@@ -5779,5 +5779,78 @@ class ActionsNoAnccBanner11484(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
 
+class JobAnswersFormatting11492(unittest.TestCase):
+    """1.149.2: Job page Answers section - survey labels via template_key, wrapped var names, Yes/No pills, lists, Show all >200 chars."""
+
+    def test_job_answers_labels_pills_lists_and_show_all(self):
+        class P(object):
+            actions = {
+                "jt_42": {
+                    "name": "jt_42",
+                    "title": "VMware - certificate request",
+                    "vars": {
+                        "vmware_cert_request_for": {"label": "vCenter or ESXi host names (exact, comma or newline separated)"},
+                        "vmware_cert_request_maintenance": {"label": "Enter maintenance mode before CSR (ESXi hosts)?"},
+                        "vmware_cert_request_replace_pending": {"label": "Replace existing pending CSR if one is open?"},
+                        "vmware_cert_request_email": {"label": "Email CSR to (comma-separated, optional)"},
+                    },
+                }
+            }
+
+            def job_progress(self, jid, view):
+                return {"done": True, "status": "successful", "now": "", "hosts_line": "1 of 1 hosts done",
+                        "hosts": [{"host": "localhost", "state": "done"}], "steps": [], "lines": []}
+
+            def job(self, jid, via=None, cn=None):
+                return 200, {
+                    "id": jid, "status": "successful", "type": "job", "name": "VMware - certificate request",
+                    "action": "", "template_key": "jt_42", "action_title": "VMware - certificate request",
+                    "requested_by": "DOE.JANE.Q.1234567890", "started": "2026-12-02T06:40:00Z",
+                    "finished": "2026-12-02T06:41:00Z", "elapsed": 60, "done": True,
+                    "values": {
+                        "vmware_cert_request_for": "esx01.corp.example.mil, esx02.corp.example.mil\nvc01.corp.example.mil",
+                        "vmware_cert_request_maintenance": "true",
+                        "vmware_cert_request_replace_pending": False,
+                        "vmware_cert_request_email": ["pki@corp.example.mil", "ops@corp.example.mil"],
+                        "vmware_cert_request_unlabeled_long_var": "x" * 240,
+                        "long_hosts_list": ["esx%02d.corp.example.mil" % i for i in range(1, 12)],
+                    },
+                }
+
+        tmp = tempfile.mkdtemp(prefix="sa-ans-1492-")
+        try:
+            act_file = os.path.join(tmp, "actions.json")
+            with open(act_file, "w", encoding="utf-8") as fh:
+                fh.write("{}\n")
+            cfg = sp.Config({
+                "PORTAL_DATA": tmp, "PORTAL_REPORTS": tmp, "PORTAL_ACTIONS": act_file,
+                "PORTAL_AAP_URL": "http://127.0.0.1:9", "PORTAL_AAP_TOKEN": "x",
+            })
+            h = sp.job_pane_html(cfg, P(), "DOE.JANE.Q.1234567890", 7492)
+            # Survey labels reached via template_key + muted variable name with <wbr> after _
+            self.assertIn('<span class="ans-q">Replace existing pending CSR if one is open?</span>', h)
+            self.assertIn('<code class="ans-var">vmware_<wbr>cert_<wbr>request_<wbr>replace_<wbr>pending</code>', h)
+            # Fallback unlabeled variable wraps at _
+            self.assertIn('<code class="ans-var ans-only">vmware_<wbr>cert_<wbr>request_<wbr>unlabeled_<wbr>long_<wbr>var</code>', h)
+            # Yes / No pills for string 'true' and bool False
+            self.assertIn('<span class="ans-pill ans-yes">Yes</span>', h)
+            self.assertIn('<span class="ans-pill ans-no">No</span>', h)
+            # Lists and newline/comma lists render one item per line
+            self.assertIn('<ul class="ans-list"><li>esx01.corp.example.mil</li><li>esx02.corp.example.mil</li><li>vc01.corp.example.mil</li></ul>', h)
+            self.assertIn('<ul class="ans-list"><li>pki@corp.example.mil</li><li>ops@corp.example.mil</li></ul>', h)
+            # >200 char scalar and >200 char list use <details class="ans-more"> with Show all
+            self.assertIn('<details class="ans-more">', h)
+            self.assertIn("Show all", h)
+            self.assertIn("Show all (11 items)", h)
+            self.assertIn("x" * 240, h)
+            # CSS checks
+            with open(os.path.join(FILES, "static", "portal.css"), encoding="utf-8") as fh:
+                css = fh.read()
+            self.assertIn("grid-template-columns:minmax(140px,34%) minmax(0,1fr)", css)
+            self.assertIn("overflow-wrap:anywhere", css)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

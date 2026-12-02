@@ -168,7 +168,12 @@ def why_smb(what, e, auth, port, secret=""):
         return "SA-VMCERT-09", "%s (account lacks Modify permission on share/NTFS)" % line
     if "bad_network_name" in low or "0xc00000cc" in low:
         return "SA-VMCERT-09", "%s (share name does not exist on server)" % line
-    if "default realm" in low or "server not found in kerberos database" in low or "invalid token" in low or "md4" in low or "unsupported hash" in low:
+    if "digital envelope routines" in low or "md4" in low or "unsupported hash" in low or low.strip() == "unsupported":
+        return "SA-VMCERT-09", (
+            "%s (FIPS blocked NTLM: use the server's FQDN in the path (not a short name) "
+            "and user@REALM (capitals) in the Windows file share credential; keep auth negotiate)"
+        ) % line
+    if "default realm" in low or "server not found in kerberos database" in low or "invalid token" in low:
         return "SA-VMCERT-09", "%s (use user@YOURDOMAIN.MIL, FQDN server name, and auth=negotiate)" % line
     if "failed to connect" in low or "timed out" in low or "refused" in low or "name or service" in low:
         return "SA-VMCERT-09", "%s (check TCP %d firewall and server name)" % (line, port)
