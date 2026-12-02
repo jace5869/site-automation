@@ -2644,7 +2644,7 @@ def report_tidy(report, notes=True, raw_keys=False, rules=None):
                     srv["fix"] = fx
                     if hn and not srv.get("hint"):
                         srv["hint"] = hn
-                exp = bool(srv.get("missing") or srv.get("unchecked") or srv.get("findings") or srv.get("subs") or srv.get("capped"))
+                exp = bool(srv.get("missing") or srv.get("unchecked") or srv.get("findings") or srv.get("subs") or srv.get("capped") or srv.get("pkg_panel"))
                 if srv.get("status") == "ok" and not exp:
                     exp = False
                 srv["expandable"] = exp

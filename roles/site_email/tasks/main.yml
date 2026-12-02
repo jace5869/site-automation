@@ -411,13 +411,17 @@
         required: "{{ report_web_required | default(false) | bool }}"
         windows_host: "{{ report_web_host | default('') | trim if _web_win | bool or _web_copy | bool else '' }}"
         index_text: "{{ _web_win_read.index | default('', true) if _web_win | bool and not _email_dry else '' }}"
-        # 1.79.8: the files the report hands over (_report_files; else its attachments and the workbook), hosted beside the page
+        # 1.79.8 / 1.149.4: the files the report hands over (_report_files; else its attachments and the workbook), hosted beside the page;
+        # inline_only files (per-host CSVs) come after the workbook so they never crowd out the main run files under report_web_files_max_mb
         downloads: >-
           {{ (_report_files if _report_files is defined else
-              _report_attachments | default([]) + ([{'path': _email_xlsx.path, 'filename': _email_xlsx_name,
-                                                      'desc': _report_xlsx_desc | default('', true) if _report_xlsx | default([]) | length > 0
-                                                              or _report_xlsx_file | default('') | length > 0 else ''}]
-                                                    if _email_xlsx is succeeded and _email_xlsx.path | default('') else []))
+              (_report_attachments | default([]) | rejectattr('inline_only', 'defined') | list)
+              + (_report_attachments | default([]) | selectattr('inline_only', 'defined') | rejectattr('inline_only') | list)
+              + ([{'path': _email_xlsx.path, 'filename': _email_xlsx_name,
+                   'desc': _report_xlsx_desc | default('', true) if _report_xlsx | default([]) | length > 0
+                           or _report_xlsx_file | default('') | length > 0 else ''}]
+                 if _email_xlsx is succeeded and _email_xlsx.path | default('') else [])
+              + (_report_attachments | default([]) | selectattr('inline_only', 'defined') | selectattr('inline_only') | list))
              if report_web_files | default(true) | bool else [] }}
         files_max_mb: "{{ report_web_files_max_mb | default(20) | int }}"
         # 1.122.2: and the types a report hands over itself (_report_web_files_more: the Windows local groups job's .json, .yml, .ps1)

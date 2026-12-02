@@ -2693,6 +2693,7 @@ File: `roles/sw_inventory/defaults/main.yml`
 | `sw_inventory_email` | `true` | The email (report_email_to): the report with the CSV, the JSON and a zip of the shield files attached. false = no email from this job (the report website page stays) |
 | `sw_inventory_email_max_mb` | `10` | The CSV, the JSON and the shield zip each at most (MB): one bigger is left off and the email says where it is. The workbook always goes (its Packages sheet stops at sw_inventory_xlsx_max_rows) |
 | `sw_inventory_xlsx_max_rows` | `20000` | The workbook's Packages sheet at most this many rows (0 = all); the CSV has them all |
+| `sw_inventory_web_max_packages` | `5000` | Installed packages embedded per host in the report website's server view (0 = all); above this the first N are shown and the full list stays in the host's downloadable CSV |
 | `sw_inventory_report_top` | `15` | The report's top changed packages |
 | `sw_inventory_read_timeout` | `120` | Seconds rpm may take on a host |
 | `sw_inventory_fail_on_output_error` | `true` | true = the job fails at its end when an export, the share copy, the website or the email failed (after the rest) |
