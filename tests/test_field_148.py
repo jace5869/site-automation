@@ -129,10 +129,10 @@ class ServiceSiteRuleTests(unittest.TestCase):
 
     def test_order_sites_prefixes_then_az(self):
         got = wall_model.order_sites(
-            ["us02", "de02", "it03", "dj01", "zz01", "aa01"],
-            ["de02", "it03", "dj", "us"],
+            ["xd02", "xa01", "xb02", "xc01", "zz01", "aa01"],
+            ["xa01", "xb02", "xc", "xd"],
         )
-        self.assertEqual(got, ["de02", "it03", "dj01", "us02", "aa01", "zz01"])
+        self.assertEqual(got, ["xa01", "xb02", "xc01", "xd02", "aa01", "zz01"])
 
     def test_esxi_vcenter_photon_never_vms_and_down_stale_rules(self):
         import datetime as _dt
@@ -146,11 +146,11 @@ class ServiceSiteRuleTests(unittest.TestCase):
             "at": at_curr,
             "groups_at": at_curr,
             "nodes": [
-                {"NodeID": 1, "Caption": "npde02esxi01", "DNS": "npde02esxi01.example.test", "IPAddress": "192.0.2.1", "Status": 1, "ResponseTime": 1, "PercentLoss": 0, "UnManaged": False, "StatusDescription": "Node status is Up.", "Vendor": "VMware", "MachineType": "VMware ESXi 8", "LastSync": sync_curr},
-                {"NodeID": 2, "Caption": "npde02vcenter01", "DNS": "npde02vcenter01.example.test", "IPAddress": "192.0.2.2", "Status": 1, "ResponseTime": 1, "PercentLoss": 0, "UnManaged": False, "StatusDescription": "Node status is Up.", "Vendor": "VMware", "MachineType": "VMware Photon OS", "LastSync": sync_curr},
-                {"NodeID": 3, "Caption": "npde02acascmv01", "DNS": "npde02acascmv01.example.test", "IPAddress": "192.0.2.3", "Status": 2, "ResponseTime": -1, "PercentLoss": 100, "UnManaged": False, "StatusDescription": "Node status is Down.", "Vendor": "Linux", "MachineType": "Linux", "LastSync": sync_curr},
-                {"NodeID": 4, "Caption": "npde02acascmv02", "DNS": "npde02acascmv02.example.test", "IPAddress": "192.0.2.4", "Status": 1, "ResponseTime": 1, "PercentLoss": 0, "UnManaged": False, "StatusDescription": "Node status is Up.", "Vendor": "Linux", "MachineType": "Linux", "LastSync": sync_old},
-                {"NodeID": 5, "Caption": "npde02dbsecmv01", "DNS": "npde02dbsecmv01.example.test", "IPAddress": "192.0.2.5", "Status": 1, "ResponseTime": 2, "PercentLoss": 0, "UnManaged": False, "StatusDescription": "Node status is Up.", "Vendor": "Linux", "MachineType": "Linux", "LastSync": sync_old},
+                {"NodeID": 1, "Caption": "npxa01esxi01", "DNS": "npxa01esxi01.example.test", "IPAddress": "192.0.2.1", "Status": 1, "ResponseTime": 1, "PercentLoss": 0, "UnManaged": False, "StatusDescription": "Node status is Up.", "Vendor": "VMware", "MachineType": "VMware ESXi 8", "LastSync": sync_curr},
+                {"NodeID": 2, "Caption": "npxa01vcenter01", "DNS": "npxa01vcenter01.example.test", "IPAddress": "192.0.2.2", "Status": 1, "ResponseTime": 1, "PercentLoss": 0, "UnManaged": False, "StatusDescription": "Node status is Up.", "Vendor": "VMware", "MachineType": "VMware Photon OS", "LastSync": sync_curr},
+                {"NodeID": 3, "Caption": "npxa01acascmv01", "DNS": "npxa01acascmv01.example.test", "IPAddress": "192.0.2.3", "Status": 2, "ResponseTime": -1, "PercentLoss": 100, "UnManaged": False, "StatusDescription": "Node status is Down.", "Vendor": "Linux", "MachineType": "Linux", "LastSync": sync_curr},
+                {"NodeID": 4, "Caption": "npxa01acascmv02", "DNS": "npxa01acascmv02.example.test", "IPAddress": "192.0.2.4", "Status": 1, "ResponseTime": 1, "PercentLoss": 0, "UnManaged": False, "StatusDescription": "Node status is Up.", "Vendor": "Linux", "MachineType": "Linux", "LastSync": sync_old},
+                {"NodeID": 5, "Caption": "npxa01dbsecmv01", "DNS": "npxa01dbsecmv01.example.test", "IPAddress": "192.0.2.5", "Status": 1, "ResponseTime": 2, "PercentLoss": 0, "UnManaged": False, "StatusDescription": "Node status is Up.", "Vendor": "Linux", "MachineType": "Linux", "LastSync": sync_old},
             ],
             "groups": {
                 "list": [(10, "svc_Infrastructure", 1)],
@@ -165,11 +165,11 @@ class ServiceSiteRuleTests(unittest.TestCase):
                     "state": "ok",
                     "at": now - 10,
                     "snap": {
-                        "hosts": [{"name": "npde02esxi01.example.test", "state": "connected"}],
+                        "hosts": [{"name": "npxa01esxi01.example.test", "state": "connected"}],
                         "vms": [
-                            {"name": "npde02esxi01", "guest": "npde02esxi01.example.test", "ip": ["192.0.2.1"], "host": "npde02esxi01.example.test", "power": "poweredOn"},
-                            {"name": "npde02vcenter01", "guest": "npde02vcenter01.example.test", "ip": ["192.0.2.2"], "host": "npde02esxi01.example.test", "power": "poweredOn"},
-                            {"name": "npde02acascmv01", "guest": "npde02acascmv01.example.test", "ip": ["192.0.2.3"], "host": "npde02esxi01.example.test", "power": "poweredOn"},
+                            {"name": "npxa01esxi01", "guest": "npxa01esxi01.example.test", "ip": ["192.0.2.1"], "host": "npxa01esxi01.example.test", "power": "poweredOn"},
+                            {"name": "npxa01vcenter01", "guest": "npxa01vcenter01.example.test", "ip": ["192.0.2.2"], "host": "npxa01esxi01.example.test", "power": "poweredOn"},
+                            {"name": "npxa01acascmv01", "guest": "npxa01acascmv01.example.test", "ip": ["192.0.2.3"], "host": "npxa01esxi01.example.test", "power": "poweredOn"},
                         ],
                     },
                 }
@@ -180,26 +180,26 @@ class ServiceSiteRuleTests(unittest.TestCase):
         fleet = wall_fleet.model(snap, view, fo, now)
         cl = wall_model.classify_fleet_nodes(fleet, {}, now)
         by_name = {n["name"]: n for n in cl["nodes"]}
-        self.assertFalse(by_name["npde02esxi01"]["is_vm"])
-        self.assertFalse(by_name["npde02vcenter01"]["is_vm"])
-        self.assertTrue(by_name["npde02esxi01"]["is_infra"])
-        self.assertTrue(by_name["npde02vcenter01"]["is_infra"])
-        self.assertTrue(by_name["npde02acascmv01"]["is_vm"])
+        self.assertFalse(by_name["npxa01esxi01"]["is_vm"])
+        self.assertFalse(by_name["npxa01vcenter01"]["is_vm"])
+        self.assertTrue(by_name["npxa01esxi01"]["is_infra"])
+        self.assertTrue(by_name["npxa01vcenter01"]["is_infra"])
+        self.assertTrue(by_name["npxa01acascmv01"]["is_vm"])
         # Confirmed down wins over stale/up; stale poll is never green ("up")
         ob = wall_model.build_ops_board(fleet, {"ops_board_area": "site"}, now)
         ac_row = next(r for r in ob["rows"] if r["name"] == "ACAS")
-        self.assertEqual(ac_row["cells"]["DE02"]["status"], "down")
-        self.assertEqual(ac_row["cells"]["DE02"]["counts"]["down"], 1)
+        self.assertEqual(ac_row["cells"]["XA01"]["status"], "down")
+        self.assertEqual(ac_row["cells"]["XA01"]["counts"]["down"], 1)
         db_row = next(r for r in ob["rows"] if r["name"] == "Database")
-        self.assertEqual(db_row["cells"]["DE02"]["status"], "stale")
-        self.assertNotEqual(db_row["cells"]["DE02"]["status"], "up")
+        self.assertEqual(db_row["cells"]["XA01"]["status"], "stale")
+        self.assertNotEqual(db_row["cells"]["XA01"]["status"], "up")
         # Stale/truncated feed is never green ("up")
         snap_stale = dict(snap, at=at_stale, groups_at=at_stale)
         fleet_stale = wall_fleet.model(snap_stale, view, fo, now)
         ob_stale = wall_model.build_ops_board(fleet_stale, {"ops_board_area": "site"}, now)
         self.assertTrue(ob_stale["feed"]["stale"])
         db_stale = next(r for r in ob_stale["rows"] if r["name"] == "Database")
-        self.assertNotEqual(db_stale["cells"]["DE02"]["status"], "up")
+        self.assertNotEqual(db_stale["cells"]["XA01"]["status"], "up")
 
 
 
@@ -619,14 +619,14 @@ class TestShareDowntime1484(unittest.TestCase):
                         raise site_swis.SwisError("Column %s not found" % col, "query")
                 return [
                     {
-                        "NodeID": 1, "Caption": "npde02app01", "DNS": "npde02app01.example.test",
+                        "NodeID": 1, "Caption": "npxa01app01", "DNS": "npxa01app01.example.test",
                         "IPAddress": "192.0.2.10", "Status": 2, "StatusDescription": "Node status is Down.",
                         "Vendor": "Linux", "MachineType": "Linux", "ResponseTime": -1, "PercentLoss": 100,
                         "UnManaged": False, "LastSync": "2026-12-01T07:21:00Z",
                         "LastSystemUpTimePollUtc": "2026-12-01T04:10:00Z",
                     },
                     {
-                        "NodeID": 2, "Caption": "npde02app02", "DNS": "npde02app02.example.test",
+                        "NodeID": 2, "Caption": "npxa01app02", "DNS": "npxa01app02.example.test",
                         "IPAddress": "192.0.2.11", "Status": 9, "StatusDescription": "Node is Unmanaged.",
                         "Vendor": "Linux", "MachineType": "Linux", "ResponseTime": -1, "PercentLoss": 0,
                         "UnManaged": True, "LastSync": "2026-12-01T07:21:00Z",
@@ -826,18 +826,18 @@ const NOW_MS = Date.parse("2026-12-01T07:22:00Z"); // 01 Dec 08:22 CET
 const NOW_S = NOW_MS / 1000;
 
 // DOWN known start: 01 Dec 05:10 CET -> 3h 12m
-const downKnown = { name: "npde02acas01", ip: "192.0.2.10", status: "down", since: Date.parse("2026-12-01T04:10:00Z") / 1000, since_exact: true };
+const downKnown = { name: "npxa01acas01", ip: "192.0.2.10", status: "down", since: Date.parse("2026-12-01T04:10:00Z") / 1000, since_exact: true };
 assert.strictEqual(SH.nodeDowntime(downKnown, NOW_S), "down 3h 12m (since 01 Dec 05:10 CET)");
 
 // DOWN unknown start (missing since or exact=false)
-const downUnknown = { name: "npde02acas02", ip: "192.0.2.11", status: "down", since: null, since_exact: false };
+const downUnknown = { name: "npxa01acas02", ip: "192.0.2.11", status: "down", since: null, since_exact: false };
 assert.strictEqual(SH.nodeDowntime(downUnknown, NOW_S), "down (start time not known)");
 assert.strictEqual(SH.nodeDowntime({ status: "down", since: NOW_S - 600, exact: false }, NOW_S), "down (start time not known)");
 
 // UNMANAGED with end (2d 4h, since 29 Nov 09:00 CET, until 03 Dec 09:00 CET)
 const NOW_UM = Date.parse("2026-12-01T12:00:00Z") / 1000; // 01 Dec 13:00 CET
 const umWithEnd = {
-  name: "npde02db01", ip: "192.0.2.20", status: "unmgd", unmanaged: true,
+  name: "npxa01db01", ip: "192.0.2.20", status: "unmgd", unmanaged: true,
   unmanage_from: Date.parse("2026-11-29T08:00:00Z") / 1000,
   unmanage_until: Date.parse("2026-12-03T08:00:00Z") / 1000
 };
@@ -845,7 +845,7 @@ assert.strictEqual(SH.nodeDowntime(umWithEnd, NOW_UM), "unmanaged 2d 4h (since 2
 
 // UNMANAGED without end (null or 9999 sentinel)
 const umNoEnd = {
-  name: "npde02db02", ip: "192.0.2.21", status: "unmgd", unmanaged: true,
+  name: "npxa01db02", ip: "192.0.2.21", status: "unmgd", unmanaged: true,
   unmanage_from: Date.parse("2026-11-29T08:00:00Z") / 1000,
   unmanage_until: null
 };
@@ -854,7 +854,7 @@ assert.strictEqual(SH.nodeDowntime(Object.assign({}, umNoEnd, { unmanage_until: 
 
 // UNMANAGED ended window (UnManageUntil in the past)
 const umEnded = {
-  name: "npde02db03", ip: "192.0.2.22", status: "unmgd", unmanaged: true,
+  name: "npxa01db03", ip: "192.0.2.22", status: "unmgd", unmanaged: true,
   unmanage_from: Date.parse("2026-11-29T08:00:00Z") / 1000,
   unmanage_until: Date.parse("2026-11-30T08:00:00Z") / 1000
 };
@@ -870,8 +870,8 @@ const shareCondTxt = SH.text({
   now: NOW_S, nodes: [downKnown, downUnknown],
   src: "SolarWinds", asof: "08:22", check: "SolarWinds", link: "https://portal.example.test/portal/wall"
 });
-assert(shareCondTxt.includes("npde02acas01 (192.0.2.10): down 3h 12m (since 01 Dec 05:10 CET)"), shareCondTxt);
-assert(shareCondTxt.includes("npde02acas02 (192.0.2.11): down (start time not known)"), shareCondTxt);
+assert(shareCondTxt.includes("npxa01acas01 (192.0.2.10): down 3h 12m (since 01 Dec 05:10 CET)"), shareCondTxt);
+assert(shareCondTxt.includes("npxa01acas02 (192.0.2.11): down (start time not known)"), shareCondTxt);
 
 // Path 2: wall-services.js (load wall-cards.js first for SAWallFresh, matching site_portal.py load order)
 loadJs("wall-cards.js");
@@ -880,22 +880,22 @@ const FUT_VU = Math.floor(Date.now() / 1000) + 3600;
 const svcPlain = sandbox.SAWallServices._buildSharePlain(
   "ACAS (4)", "ANCC Services",
   [
-    Object.assign({}, downKnown, { site: "de02", svcName: "ACAS", raw_status: "down", valid_until: FUT_VU }),
-    Object.assign({}, downUnknown, { site: "de02", svcName: "ACAS", raw_status: "down", valid_until: FUT_VU }),
-    Object.assign({}, umWithEnd, { site: "de02", svcName: "ACAS", raw_status: "unmgd", valid_until: FUT_VU }),
-    { name: "npde02acas09", ip: "192.0.2.99", site: "de02", svcName: "ACAS", status: "up", raw_status: "up", valid_until: FUT_VU, why: "" }
+    Object.assign({}, downKnown, { site: "xa01", svcName: "ACAS", raw_status: "down", valid_until: FUT_VU }),
+    Object.assign({}, downUnknown, { site: "xa01", svcName: "ACAS", raw_status: "down", valid_until: FUT_VU }),
+    Object.assign({}, umWithEnd, { site: "xa01", svcName: "ACAS", raw_status: "unmgd", valid_until: FUT_VU }),
+    { name: "npxa01acas09", ip: "192.0.2.99", site: "xa01", svcName: "ACAS", status: "up", raw_status: "up", valid_until: FUT_VU, why: "" }
   ],
   false, NOW_S
 );
 assert(svcPlain.includes("down 3h 12m (since 01 Dec 05:10 CET)"), svcPlain);
 assert(svcPlain.includes("down (start time not known)"), svcPlain);
 assert(svcPlain.includes("unmanaged 1d 23h (since 29 Nov 09:00 CET, until 03 Dec 09:00 CET)"), svcPlain);
-assert(!svcPlain.split("\n").find(l => l.includes("npde02acas09")).includes("down"), svcPlain);
+assert(!svcPlain.split("\n").find(l => l.includes("npxa01acas09")).includes("down"), svcPlain);
 
 // Path 3: wall-fleet.js
 loadJs("wall-fleet.js");
 const fleetTxt = sandbox.SAWallFleet.nodes.text([
-  { st: "DOWN", sev: "crit", name: "npde02acas01", svc: "ACAS", ip: "192.0.2.10",
+  { st: "DOWN", sev: "crit", name: "npxa01acas01", svc: "ACAS", ip: "192.0.2.10",
     phrase: SH.nodeDowntime(downKnown, NOW_S), since: downKnown.since * 1000, exact: true }
 ], { src: "SolarWinds", asof: "08:22", link: "https://portal.example.test/portal/wall?area=monitor" });
 assert(fleetTxt.includes("down 3h 12m (since 01 Dec 05:10 CET)"), fleetTxt);
@@ -916,19 +916,19 @@ assert(esxiTxt.includes("down (start time not known)"), esxiTxt);
 // Path 5: portal.js (SAPortalCopy.formatOneServer & formatAllShown)
 loadJs("portal.js");
 const pOneDown = sandbox.SAPortalCopy.formatOneServer(
-  { host: "npde02acas01", ip: "192.0.2.10", sev: "critical", statusLabel: "DOWN", since: downKnown.since, since_exact: true, findings: [] },
+  { host: "npxa01acas01", ip: "192.0.2.10", sev: "critical", statusLabel: "DOWN", since: downKnown.since, since_exact: true, findings: [] },
   { site: "SITEA", report: "Ops monitor", now: NOW_S }
 );
 assert(pOneDown.plain.includes("down 3h 12m (since 01 Dec 05:10 CET)"), pOneDown.plain);
 const pOneUm = sandbox.SAPortalCopy.formatOneServer(
-  { host: "npde02db01", ip: "192.0.2.20", sev: "unknown", statusLabel: "UNMANAGED", unmanaged: true, unmanage_from: umWithEnd.unmanage_from, unmanage_until: umWithEnd.unmanage_until, findings: [] },
+  { host: "npxa01db01", ip: "192.0.2.20", sev: "unknown", statusLabel: "UNMANAGED", unmanaged: true, unmanage_from: umWithEnd.unmanage_from, unmanage_until: umWithEnd.unmanage_until, findings: [] },
   { site: "SITEA", report: "Ops monitor", now: NOW_UM }
 );
 assert(pOneUm.plain.includes("unmanaged 2d 4h (since 29 Nov 09:00 CET, until 03 Dec 09:00 CET)"), pOneUm.plain);
 const pAll = sandbox.SAPortalCopy.formatAllShown(
   [
-    { host: "npde02acas01", sev: "critical", statusLabel: "DOWN", worst: "Node unreachable", since: downKnown.since, since_exact: true },
-    { host: "npde02ok01", sev: "ok", statusLabel: "UP", worst: "OK" }
+    { host: "npxa01acas01", sev: "critical", statusLabel: "DOWN", worst: "Node unreachable", since: downKnown.since, since_exact: true },
+    { host: "npxa01ok01", sev: "ok", statusLabel: "UP", worst: "OK" }
   ],
   { site: "SITEA", report: "Ops monitor", now: NOW_S }
 );
@@ -937,7 +937,7 @@ assert(pAll.plain.includes("down 3h 12m (since 01 Dec 05:10 CET)"), pAll.plain);
 // Path 6: wall-health.js (condToServer -> SAPortalCopy.formatOneServer)
 loadJs("wall-health.js");
 const healthSrv = sandbox.SAWallHealth._condToServer({
-  domain: "net", bucket: "down", sev: "crit", obj: "npde02rtr01", ip: "192.0.2.30",
+  domain: "net", bucket: "down", sev: "crit", obj: "npxa01rtr01", ip: "192.0.2.30",
   title: "Node unreachable", val_text: "DOWN (3 polls)",
   since: downKnown.since, since_exact: true, detail: "Node status is Down."
 }, NOW_S);
@@ -1038,26 +1038,26 @@ class TestOpsBoard1490(unittest.TestCase):
     """1.149.0: Ops board model, priority sort, area order, alerts split, temperatures, and owner custom property."""
 
     def test_area_code_and_order_areas(self):
-        self.assertEqual(wall_model.area_code_of("de02", "country"), "DE")
-        self.assertEqual(wall_model.area_code_of("it03", "country"), "IT")
-        self.assertEqual(wall_model.area_code_of("dj01", "country"), "DJ")
+        self.assertEqual(wall_model.area_code_of("xa01", "country"), "XA")
+        self.assertEqual(wall_model.area_code_of("xb02", "country"), "XB")
+        self.assertEqual(wall_model.area_code_of("xc01", "country"), "XC")
         self.assertEqual(wall_model.area_code_of("??", "country"), "??")
-        self.assertEqual(wall_model.area_code_of("de02", "site"), "DE02")
+        self.assertEqual(wall_model.area_code_of("xa01", "site"), "XA01")
         self.assertEqual(wall_model.area_code_of("??", "site"), "??")
 
         ordered = wall_model.order_areas(
-            ["US", "DE", "IT", "FR", "DJ", "??", "BE"],
-            site_order=["de02", "it03", "dj", "us"],
+            ["XD", "XA", "XB", "FR", "XC", "??", "BE"],
+            site_order=["xa01", "xb02", "xc", "xd"],
             area_mode="country",
         )
-        self.assertEqual(ordered, ["DE", "IT", "DJ", "US", "BE", "FR", "??"])
+        self.assertEqual(ordered, ["XA", "XB", "XC", "XD", "BE", "FR", "??"])
 
         ordered_sites = wall_model.order_areas(
-            ["FR01", "DE02", "DE01", "IT03", "??", "BE01"],
-            site_order=["de02", "it03", "dj", "us"],
+            ["FR01", "XA01", "DE01", "XB02", "??", "BE01"],
+            site_order=["xa01", "xb02", "xc", "xd"],
             area_mode="site",
         )
-        self.assertEqual(ordered_sites, ["DE02", "IT03", "BE01", "DE01", "FR01", "??"])
+        self.assertEqual(ordered_sites, ["XA01", "XB02", "BE01", "DE01", "FR01", "??"])
 
     def test_build_ops_board_priority_sort_stale_safety_alerts_and_owner(self):
         now = 1796112000.0
@@ -1073,8 +1073,8 @@ class TestOpsBoard1490(unittest.TestCase):
                 {"name": "svc_Alpha_P1", "kind": "g", "i": 3},
             ],
             "nodes": [
-                [0, "zzde02ap01", "192.0.2.1", "d", -1, 100, now - 600, 1, "Down", "", -1, -1, "", "1", None, now - 10, "de02", -1, "down", now + 600],
-                [1, "zzit03ap02", "192.0.2.2", "w", 150, 10, now - 300, 1, "Warn", "", -1, -1, "", "2", None, now - 10, "it03", -1, "warn", now + 600],
+                [0, "zzxa01ap01", "192.0.2.1", "d", -1, 100, now - 600, 1, "Down", "", -1, -1, "", "1", None, now - 10, "xa01", -1, "down", now + 600],
+                [1, "zzxb02ap02", "192.0.2.2", "w", 150, 10, now - 300, 1, "Warn", "", -1, -1, "", "2", None, now - 10, "xb02", -1, "warn", now + 600],
                 [2, "zzfr01ap03", "192.0.2.3", "u", 5, 0, 0, 0, "Up", "", -1, -1, "", "3", None, now - 10, "fr01", -1, "up", now + 600],
                 [3, "zzbe01ap04", "192.0.2.4", "u", 5, 0, 0, 0, "Up", "", -1, -1, "", "4", None, now - 10, "be01", -1, "up", now + 600],
                 [-1, "legacybox01", "192.0.2.5", "u", 5, 0, 0, 0, "Up", "", -1, -1, "", "5", None, now - 10, "", -1, "up", now + 600],
@@ -1088,9 +1088,9 @@ class TestOpsBoard1490(unittest.TestCase):
                 "2": {"owner": "SYS-WIN"},
             },
             "alerts": [
-                {"id": 1, "node_id": "1", "node_caption": "zzde02ap01", "entity_type": "Orion.Nodes", "message": "Node down", "triggered_at": now - 1200, "acknowledged": False},
-                {"id": 2, "node_id": "2", "node_caption": "zzit03ap02", "entity_type": "Orion.Nodes", "message": "Packet loss", "triggered_at": now - 900, "acknowledged": False},
-                {"id": 3, "node_id": "1", "node_caption": "zzde02ap01", "entity_type": "Orion.Nodes", "message": "Acked", "triggered_at": now - 1800, "acknowledged": True},
+                {"id": 1, "node_id": "1", "node_caption": "zzxa01ap01", "entity_type": "Orion.Nodes", "message": "Node down", "triggered_at": now - 1200, "acknowledged": False},
+                {"id": 2, "node_id": "2", "node_caption": "zzxb02ap02", "entity_type": "Orion.Nodes", "message": "Packet loss", "triggered_at": now - 900, "acknowledged": False},
+                {"id": 3, "node_id": "1", "node_caption": "zzxa01ap01", "entity_type": "Orion.Nodes", "message": "Acked", "triggered_at": now - 1800, "acknowledged": True},
             ],
             "temps": [
                 {"node_id": "1", "min": 32.0, "avg": 38.0, "max": 44.0, "unit": "C", "status": "up", "sensor_count": 2},
@@ -1098,12 +1098,12 @@ class TestOpsBoard1490(unittest.TestCase):
         }
         opts = {
             "service_priority": {"Alpha P1": 1, "Bravo P1": 1, "Alpha P2": 2, "Zeta P3": 3},
-            "site_order": ["de02", "it03"],
+            "site_order": ["xa01", "xb02"],
             "ops_board_area": "country",
             "ops_board_owner_property": "Owner",
         }
         ob = wall_model.build_ops_board(fleet, opts, now)
-        self.assertEqual([a["code"] for a in ob["areas"]], ["DE", "IT", "BE", "FR", "??"])
+        self.assertEqual([a["code"] for a in ob["areas"]], ["XA", "XB", "BE", "FR", "??"])
         self.assertEqual([r["name"] for r in ob["rows"]], ["Alpha P1", "Bravo P1", "Alpha P2", "Service Unknown", "Zeta P3"] if False else ["Alpha P1", "Bravo P1", "Alpha P2", "Zeta P3", "Service Unknown"])
         self.assertEqual([r["pri"] for r in ob["rows"]], [1, 1, 2, 3, 4])
         self.assertEqual(len(ob["alerts"]["node_down"]), 1)
@@ -1321,7 +1321,7 @@ class TestOpsBoardRenderGates1490(unittest.TestCase):
         self.assertLessEqual(res["scrollW"], 1280)
         cfg_order = ((fx.get("portal_config") or {}).get("wall_opts") or {}).get("site_order") or list(wall_model.DEFAULT_SITE_ORDER)
         self.assertEqual(res["areas"], wall_model.order_areas(res["areas"], cfg_order, "site"))
-        # Site mode has per-site 4-char codes like DE02 / IT03
+        # Site mode has per-site 4-char codes like XA01 / XB02
         self.assertTrue(any(len(a) == 4 for a in res["areas"]), res["areas"])
 
         # Also check 800px width in site mode has zero side scroll

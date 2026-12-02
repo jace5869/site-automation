@@ -2371,7 +2371,7 @@ File: `roles/site_portal_stack/defaults/main.yml`
 | `portal_wall_site_from` | `"group:loc_*"` | 1.147.0: SolarWinds source for ANCC Ops board & Services site codes ("group:<glob>" or "property:<name>"; prefix dropped; unmatched -> ??) |
 | `portal_wall_service_priority` | `{}` | 1.147.0: mapping of service name (or raw group) to priority 1, 2, or 3 on ANCC Ops board & Services (default 3 when unset) |
 | `portal_wall_service_names` | `adir: {name: "Active Directory", pri: 1} dbse: {name: "Database", pri: 1} dbv: {name: "Da…` | 1.148.0 / 1.148.1: hostname prefix token -> {name, pri} for new names (char 2 in p,t,d; longest match wins) |
-| `portal_wall_site_order` | `[de02, it03, dj, us]` | 1.148.0: display order for site codes (exact codes or prefixes; remaining sites A-Z) |
+| `portal_wall_site_order` | `[xa01, xb02, xc, xd]` | 1.148.0: display order for site codes (exact codes or prefixes; remaining sites A-Z) |
 | `portal_wall_tile_shape` | `square` | 1.147.0: default tile shape on ANCC Services view (square \| hex) |
 | `portal_ops_board_area` | `country` | 1.149.0: Ops board matrix area columns — country (default: first 2 letters of site code, upper case, e.g. DE, IT, DJ) or site (one column per site code); ?? for nodes with no site code |
 | `portal_ops_board_owner_property` | `Owner` | 1.149.0: SolarWinds node custom property shown as Owner on ANCC Ops board (empty hides Owner column and filter) |

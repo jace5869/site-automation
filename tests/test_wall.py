@@ -1445,21 +1445,21 @@ class CodexGate1482WallAdTests(unittest.TestCase):
         """wall_health._ad_matrix: one healthy destination DC + one unread destination DC with no rows yields unknown, never ok."""
         import wall_health as wh
         now = 1_800_000_000.0
-        o = wh.health_opts({"site_order": ["de02", "it03"]})
+        o = wh.health_opts({"site_order": ["xa01", "xb02"]})
         ad_run = {
             "domain": "ad.example.mil",
             "read_at": "2027-01-15T08:00:00Z",
             "dcs": [
-                {"dc": "npde02ad01", "site": "DE02", "read": True, "repl_read": True, "status": "ok", "worst": ""},
-                {"dc": "npit03ad01", "site": "IT03", "read": True, "repl_read": True, "status": "ok", "worst": ""},
-                {"dc": "npit03ad02", "site": "IT03", "read": True, "repl_read": False, "status": "ok", "worst": ""},
+                {"dc": "npxa01ad01", "site": "XA01", "read": True, "repl_read": True, "status": "ok", "worst": ""},
+                {"dc": "npxb02ad01", "site": "XB02", "read": True, "repl_read": True, "status": "ok", "worst": ""},
+                {"dc": "npxb02ad02", "site": "XB02", "read": True, "repl_read": False, "status": "ok", "worst": ""},
             ],
             "links": [
-                {"frm": "npde02ad01", "to": "npit03ad01", "nc": "Domain", "last_success": "2027-01-15T07:55:00Z", "failures": 0, "error": ""},
+                {"frm": "npxa01ad01", "to": "npxb02ad01", "nc": "Domain", "last_success": "2027-01-15T07:55:00Z", "failures": 0, "error": ""},
             ],
         }
-        mx = wh._ad_matrix(ad_run, o, "ok", now, site_map_coords={"de02": [50.1, 8.6], "it03": [41.9, 12.5]})
-        self.assertEqual(mx["site_pairs"]["de02>it03"]["status"], "unknown")
+        mx = wh._ad_matrix(ad_run, o, "ok", now, site_map_coords={"xa01": [50.1, 8.6], "xb02": [41.9, 12.5]})
+        self.assertEqual(mx["site_pairs"]["xa01>xb02"]["status"], "unknown")
         self.assertEqual(mx["corridors"][0]["status"], "unknown")
 
     @unittest.skipUnless(shutil.which("node"), "node not installed")
@@ -1557,23 +1557,23 @@ async function run() {
     ad: {
       read: false,
       dcs: [
-        {id: 'npde02ad01', name: 'npde02ad01', short: 'ad01', site: 'de02', read: true, repl_read: false, status: 'unknown'},
-        {id: 'npit03ad01', name: 'npit03ad01', short: 'ad01', site: 'it03', read: true, repl_read: false, status: 'unknown'}
+        {id: 'npxa01ad01', name: 'npxa01ad01', short: 'ad01', site: 'xa01', read: true, repl_read: false, status: 'unknown'},
+        {id: 'npxb02ad01', name: 'npxb02ad01', short: 'ad01', site: 'xb02', read: true, repl_read: false, status: 'unknown'}
       ],
       sites: [
-        {code: 'de02', label: 'DE02', dc_count: 1, read_count: 1, repl_read_count: 0, worst: 'crit', placed: true, lat: 50.1, lon: 8.6},
-        {code: 'it03', label: 'IT03', dc_count: 1, read_count: 1, repl_read_count: 0, worst: 'crit', placed: true, lat: 41.9, lon: 12.5}
+        {code: 'xa01', label: 'XA01', dc_count: 1, read_count: 1, repl_read_count: 0, worst: 'crit', placed: true, lat: 50.1, lon: 8.6},
+        {code: 'xb02', label: 'XB02', dc_count: 1, read_count: 1, repl_read_count: 0, worst: 'crit', placed: true, lat: 41.9, lon: 12.5}
       ],
       pairs: [
-        {src: 'npit03ad01', dst: 'npde02ad01', src_short: 'ad01', dst_short: 'ad01', src_site: 'it03', dst_site: 'de02',
+        {src: 'npxb02ad01', dst: 'npxa01ad01', src_short: 'ad01', dst_short: 'ad01', src_site: 'xb02', dst_site: 'xa01',
          status: 'crit', lag_min: null, failures: 5, error: '8524', partitions: [{nc: 'Domain', status: 'crit', lag_min: null, failures: 5}]}
       ],
       site_pairs: {
-        'it03>de02': {key: 'it03>de02', src_site: 'it03', dst_site: 'de02', status: 'crit', max_lag_min: null, failures: 5, pair_count: 1,
-                      pairs: [{src: 'npit03ad01', dst: 'npde02ad01', src_short: 'ad01', dst_short: 'ad01', src_site: 'it03', dst_site: 'de02',
+        'xb02>xa01': {key: 'xb02>xa01', src_site: 'xb02', dst_site: 'xa01', status: 'crit', max_lag_min: null, failures: 5, pair_count: 1,
+                      pairs: [{src: 'npxb02ad01', dst: 'npxa01ad01', src_short: 'ad01', dst_short: 'ad01', src_site: 'xb02', dst_site: 'xa01',
                                status: 'crit', lag_min: null, failures: 5, error: '8524', partitions: [{nc: 'Domain', status: 'crit', lag_min: null, failures: 5}]}]}
       },
-      corridors: [{a: 'de02', b: 'it03', status: 'crit', max_lag_min: null, failures: 5, pair_count: 1, both_placed: true}]
+      corridors: [{a: 'xa01', b: 'xb02', status: 'crit', max_lag_min: null, failures: 5, pair_count: 1, both_placed: true}]
     }
   };
   window.SAWallHealth.render(api, stage, 'ad');
@@ -1584,11 +1584,11 @@ async function run() {
   window.SAWallHealth.leave();
 
   // Case 2 (wall-health.js:644 & :389): cached OK pair ages stale -> drawer must say NOT CURRENT, never OK;
-  // AND red bidirectional corridor click opens failing reverse direction (it03>de02), not healthy forward (de02>it03).
+  // AND red bidirectional corridor click opens failing reverse direction (xb02>xa01), not healthy forward (xa01>xb02).
   curNowMs = 1800000000000;
-  const okPair = {src: 'npde02ad01', dst: 'npit03ad01', src_short: 'ad01', dst_short: 'ad01', src_site: 'de02', dst_site: 'it03',
+  const okPair = {src: 'npxa01ad01', dst: 'npxb02ad01', src_short: 'ad01', dst_short: 'ad01', src_site: 'xa01', dst_site: 'xb02',
                   status: 'ok', lag_min: 10, failures: 0, error: '', partitions: [{nc: 'Domain', status: 'ok', lag_min: 10, failures: 0}]};
-  const badPair = {src: 'npit03ad01', dst: 'npde02ad01', src_short: 'ad01', dst_short: 'ad01', src_site: 'it03', dst_site: 'de02',
+  const badPair = {src: 'npxb02ad01', dst: 'npxa01ad01', src_short: 'ad01', dst_short: 'ad01', src_site: 'xb02', dst_site: 'xa01',
                    status: 'crit', lag_min: 1500, failures: 4, error: '8524', partitions: [{nc: 'Domain', status: 'crit', lag_min: 1500, failures: 4}]};
   payload = {
     now: curNowMs / 1000, poll: 60, enclave: 'TEST',
@@ -1597,24 +1597,24 @@ async function run() {
     ad: {
       read: true,
       dcs: [
-        {id: 'npde02ad01', name: 'npde02ad01', short: 'ad01', site: 'de02', read: true, repl_read: true, status: 'ok'},
-        {id: 'npit03ad01', name: 'npit03ad01', short: 'ad01', site: 'it03', read: true, repl_read: true, status: 'ok'}
+        {id: 'npxa01ad01', name: 'npxa01ad01', short: 'ad01', site: 'xa01', read: true, repl_read: true, status: 'ok'},
+        {id: 'npxb02ad01', name: 'npxb02ad01', short: 'ad01', site: 'xb02', read: true, repl_read: true, status: 'ok'}
       ],
       sites: [
-        {code: 'de02', label: 'DE02', dc_count: 1, read_count: 1, repl_read_count: 1, worst: 'crit', placed: true, lat: 50.1, lon: 8.6},
-        {code: 'it03', label: 'IT03', dc_count: 1, read_count: 1, repl_read_count: 1, worst: 'crit', placed: true, lat: 41.9, lon: 12.5}
+        {code: 'xa01', label: 'XA01', dc_count: 1, read_count: 1, repl_read_count: 1, worst: 'crit', placed: true, lat: 50.1, lon: 8.6},
+        {code: 'xb02', label: 'XB02', dc_count: 1, read_count: 1, repl_read_count: 1, worst: 'crit', placed: true, lat: 41.9, lon: 12.5}
       ],
       pairs: [badPair, okPair],
       site_pairs: {
-        'de02>it03': {key: 'de02>it03', src_site: 'de02', dst_site: 'it03', status: 'ok', max_lag_min: 10, failures: 0, pair_count: 1, pairs: [okPair]},
-        'it03>de02': {key: 'it03>de02', src_site: 'it03', dst_site: 'de02', status: 'crit', max_lag_min: 1500, failures: 4, pair_count: 1, pairs: [badPair]}
+        'xa01>xb02': {key: 'xa01>xb02', src_site: 'xa01', dst_site: 'xb02', status: 'ok', max_lag_min: 10, failures: 0, pair_count: 1, pairs: [okPair]},
+        'xb02>xa01': {key: 'xb02>xa01', src_site: 'xb02', dst_site: 'xa01', status: 'crit', max_lag_min: 1500, failures: 4, pair_count: 1, pairs: [badPair]}
       },
-      corridors: [{a: 'de02', b: 'it03', status: 'crit', max_lag_min: 1500, failures: 4, pair_count: 2, both_placed: true}]
+      corridors: [{a: 'xa01', b: 'xb02', status: 'crit', max_lag_min: 1500, failures: 4, pair_count: 2, both_placed: true}]
     }
   };
   window.SAWallHealth.render(api, stage, 'ad');
   await new Promise(r => setImmediate(r));
-  // Click healthy forward cell de02>it03 first, then click red corridor -> must open IT03 -> DE02
+  // Click healthy forward cell xa01>xb02 first, then click red corridor -> must open XB02 -> XA01
   const okCell = stage.querySelector('.ad-mx-tbl button.ad-mcell.ok');
   okCell.click();
   const beforeCor = stage.querySelector('.ad-route-big').textContent;
@@ -1646,8 +1646,8 @@ run();
         self.assertGreaterEqual(res["c1Mx"], 1, res)
         self.assertTrue(res["c1Has8524"], res)
         self.assertFalse(res["c1HasNotReadBail"], res)
-        self.assertEqual(res["beforeCor"], "DE02 → IT03", res)
-        self.assertEqual(res["afterCor"], "IT03 → DE02", res)
+        self.assertEqual(res["beforeCor"], "XA01 → XB02", res)
+        self.assertEqual(res["afterCor"], "XB02 → XA01", res)
         self.assertEqual(res["drwStatus"], "NOT CURRENT", res)
         self.assertEqual(res["partState"], "NOT CURRENT", res)
 

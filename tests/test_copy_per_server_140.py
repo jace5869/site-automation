@@ -682,7 +682,7 @@ class CopyPerServerTests(unittest.TestCase):
           const ulSec = new Node("section", { class: "panel" });
           const uTools = new Node("div", { class: "toolbar-right" });
           const ul = new Node("ul", { class: "srv-list" });
-          ["node01.corp.example.mil", "node02.corp.example.mil"].forEach((hn, i) => {
+          ["node01.corp.example.mil", "node22.corp.example.mil"].forEach((hn, i) => {
             const li = new Node("li", { class: "srv-row sev-" + (i ? "ok" : "critical"), "data-host": hn, "data-sev": i ? "ok" : "critical" });
             const hd = new Node("div", { class: "srv-head" });
             const nm = new Node("span", { class: "srv-name" }); nm.textContent = hn;

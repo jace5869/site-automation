@@ -122,9 +122,9 @@
 # portal_pick_max_launches: 10              # jobs one confirm page may start
 # Site map (/portal/sitemap, docs/SITE_PORTAL.md): latitude and longitude by site code.
 # portal_site_map_coords:
-#   it03: [39.4, -93.2]
-#   de02: [50.1, 8.7]
-# portal_site_map_links: [[it03, de02]]
+#   xb02: [39.4, -93.2]
+#   xa01: [50.1, 8.7]
+# portal_site_map_links: [[xb02, xa01]]
 # 1.143.0: Site portal 3-way proxy wiring (A include -> B own_nginx -> C manual) & backups:
 # portal_proxy_mode: auto                           # auto | include | own_nginx | manual
 # portal_proxy_fallback: true                       # allow automatic fallback A -> B -> C in auto mode
@@ -140,7 +140,7 @@
 # portal_wall_network_force: []                     # Node name globs always classified as Network equipment
 # portal_wall_network_never: []                     # Node name globs never classified as Network equipment
 # portal_wall_network_class: {}                     # Node name glob -> device class (Switch, Router, Firewall, Load balancer, Wireless, Power (UPS/PDU), Out-of-band / console, Network appliance, Other network)
-# portal_wall_site_order: [de02, it03, dj, us]      # Site column and card order (full codes or prefixes; rest A-Z)
+# portal_wall_site_order: [xa01, xb02, xc, xd]      # Site column and card order (full codes or prefixes; rest A-Z)
 # portal_wall_service_names:                        # New hostname prefix token -> {name, pri}
 #   adir: {name: "Active Directory", pri: 1}
 #   dbse: {name: "Database", pri: 1}

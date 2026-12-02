@@ -1271,7 +1271,7 @@ def build_fixture():
                 "esx":  {"name": "Virtualization Platform", "pri": 1},
                 "vc":   {"name": "Virtualization Platform", "pri": 1},
             },
-            "site_order": ["de02", "it03", "dj", "us"],
+            "site_order": ["xa01", "xb02", "xc", "xd"],
             "tile_shape": "square",
             "cockpit_seconds": 20,
             "ops_board_area": "country",

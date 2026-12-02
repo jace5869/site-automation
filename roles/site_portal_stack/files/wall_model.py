@@ -63,7 +63,7 @@ DEFAULT_SERVICE_NAMES = {
     "nmv":  {"name": "Network Management", "pri": 2},
     "ansb": {"name": "Ansible", "pri": 2},
 }
-DEFAULT_SITE_ORDER = ["de02", "it03", "dj", "us"]
+DEFAULT_SITE_ORDER = []
 
 DEFAULTS = {"ds_warn": 85.0, "ds_crit": 95.0, "aggr_warn": 85.0, "aggr_crit": 97.0, "high_pct": 90.0, "high_minutes": 15,
             "exclude": {}, "ds_ignore": ["iso", "isos", "iso-*", "iso_*", "*-iso", "*_iso", "*-isos", "*content-library*"], "snapmirror_lag_warn_hours": 24.0, "snapmirror_lag_crit_hours": 72.0,
@@ -3548,7 +3548,7 @@ def build_lights_grid(result, fleet, health, o, now):
 
 
 def area_code_of(site_code, area_mode="country"):
-    """Map a site code (e.g. de02, xa01) to Ops board area code ('DE'/'XA' in country mode, 'DE02' in site mode, or '??')."""
+    """Map a site code (e.g. xa01, xa01) to Ops board area code ('DE'/'XA' in country mode, 'XA01' in site mode, or '??')."""
     sc = str(site_code or "").strip()
     if not sc or sc == "??":
         return "??"

@@ -225,8 +225,8 @@ class EnvAndDeployWiringTests(unittest.TestCase):
         self.assertIn("portal_site_map_coords is mapping", tasks)
         # Commented example in playbooks/group_vars/all.yml with SITEA/SITEB placeholders (not live)
         self.assertRegex(all_yml, r"(?m)^#\s*portal_site_map_coords:")
-        self.assertRegex(all_yml, r"(?m)^#\s+it03:\s*\[")
-        self.assertRegex(all_yml, r"(?m)^#\s+de02:\s*\[")
+        self.assertRegex(all_yml, r"(?m)^#\s+xb02:\s*\[")
+        self.assertRegex(all_yml, r"(?m)^#\s+xa01:\s*\[")
         self.assertNotRegex(all_yml, r"(?m)^portal_site_map_coords:")
         # Docs section 'Site map: coordinates by site code and WAN links'
         self.assertIn("Site map: coordinates by site code and WAN links", doc)
