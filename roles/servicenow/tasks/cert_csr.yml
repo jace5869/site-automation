@@ -392,4 +392,4 @@
 - name: Certificate renewal | fail when a CSR could not be made (the reason is above)
   ansible.builtin.fail:
     msg: "{{ _csr_not_made | select('match', '^FAILED') | list | join(' || ') }}"
-  when: _csr_not_made | select('match', '^FAILED') | list | length > 0
+  when: not (_csr_defer_failure | default(false)) and (_csr_not_made | select('match', '^FAILED') | list | length > 0)

@@ -279,6 +279,7 @@
             _csr_results_in: "{{ [_vcert_result] }}"
             _cert_request_enabled: true
             _cert_request_defer_followup: true
+            _csr_defer_failure: true
             cert_renew_servicenow: catalog
 
         - name: VMware certs | request | record ServiceNow RITMs
@@ -399,7 +400,7 @@
           ansible.builtin.include_tasks: cert_pending_update.yml
           vars:
             _vcp_action: release
-            _vcp_records: "{{ _vcp_reserved.rows | default([]) | selectattr('locked', 'defined') | selectattr('locked') | list }}"
+            _vcp_records: "{{ _vcp_reserved.rows | default([]) | vmware_cert_release_records(_vcert_made.made | default([])) }}"
 
 - name: VMware certs | request | the report
   ansible.builtin.include_tasks: cert_out.yml
@@ -408,14 +409,6 @@
     _vcert_force_in: "{{ _vcr_force }}"
     _vcert_maintenance_in: "{{ _vcr_maint_records }}"
     _vcert_outputs_in: "{{ _vcr_outputs_log }}"
-
-- name: VMware certs | request | fail if CSR generation failed (SA-VMCERT-08 / SA-VMCERT-23)
-  ansible.builtin.fail:
-    msg: >-
-      {{ _csr_fail | map(attribute='error') | join('\n') }}
-  vars:
-    _csr_fail: "{{ _vcert_made.made | default([]) | selectattr('error') | list }}"
-  when: _csr_fail | length > 0
 
 - name: VMware certs | request | every vCenter was read
   ansible.builtin.include_tasks: vcenters_read.yml
@@ -443,10 +436,14 @@
     msg: "{{ (_vcr_maint_failed + _vcr_maint_exit_failed) | map(attribute='detail') | join(' || ') }}"
   when: (_vcr_maint_failed | length > 0) or (_vcr_maint_exit_failed | length > 0)
 
-- name: VMware certs | request | fail if any delivery output failed
+- name: VMware certs | request | fail if CSR generation, verification or delivery failed
   ansible.builtin.fail:
-    msg: "{{ ([_vcr_sn_err, _vcr_dir_err] + _vcr_email_errors) | select | join(' || ') }}"
-  when: _vcr_sn_err or _vcr_dir_err or _vcr_email_errors | length > 0
+    msg: "{{ _vcr_errors | join(' || ') }}"
+  vars:
+    _vcr_errors: >-
+      {{ (_vcert_result.certs | selectattr('status', 'equalto', 'failed') | map(attribute='reason') | list
+          + [_vcr_sn_err, _vcr_dir_err] + _vcr_email_errors) | select | list }}
+  when: _vcr_errors | length > 0
 
 - name: VMware certs | request | next
   ansible.builtin.debug:

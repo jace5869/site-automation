@@ -209,6 +209,12 @@ def vmware_cert_pending_by_id(rows):
     return {r["id"]: dict(r["pending"], locked=r.get("locked", False)) for r in rows if r.get("pending")}
 
 
+def vmware_cert_release_records(rows, made):
+    """Release every held lock and discard records rejected by the SAN/CN check."""
+    invalid = {m["id"] for m in made if m.get("code") == "SA-VMCERT-23"}
+    return [dict(row, discard_pending=row["id"] in invalid) for row in rows if row.get("locked")]
+
+
 def vmware_cert_email_deliveries(certs, recipients):
     """Batch recipients that need the same CSR attachments."""
     groups = {}
@@ -252,10 +258,9 @@ def vmware_cert_csr_result(due, made, opts=None):
         saved = reserved_pending.get(c.get("id")) or {}
         pending_dir = saved or dir_p.get(c.get("id")) or dir_p.get(c.get("name"))
         replay = bool(saved.get("csr") and (saved.get("locked") or o.get("check_mode")))
-        if replay:
-            m = {"csr": saved["csr"], "csr_subject": saved.get("subject"), "csr_names": saved.get("sans"),
-                 "csr_sha256": saved.get("csr_sha256"), "public_key_sha256": saved.get("public_key_sha256"),
-                 "csr_key": saved.get("key")}
+        if replay and (not m or (not m.get("error") and m.get("csr") != saved["csr"])):
+            m = {"error": "SA-VMCERT-23: %s saved CSR did not pass SAN and CN verification" % c["name"],
+                 "code": "SA-VMCERT-23"}
         has_pending = (c.get("id") in on) or bool(pending_dir)
         if o.get("report_only"):
             r["reason"] = "the report only - VMware - certificate renewal opens its incident" + (
@@ -462,5 +467,6 @@ class FilterModule(object):
             "vmware_cert_pending_inputs": vmware_cert_pending_inputs,
             "vmware_cert_delivery_records": vmware_cert_delivery_records,
             "vmware_cert_pending_by_id": vmware_cert_pending_by_id,
+            "vmware_cert_release_records": vmware_cert_release_records,
                 "vmware_cert_csr_result": vmware_cert_csr_result, "vmware_cert_report": vmware_cert_report,
                 "vmware_cert_csr_email_doc": vmware_cert_csr_email_doc}

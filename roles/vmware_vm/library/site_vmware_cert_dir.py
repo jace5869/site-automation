@@ -650,6 +650,8 @@ def update_requests(folder, items, action):
             continue
         base = ledger_path(it)
         if action == "release":
+            if it.get("discard_pending") and folder.read(base + "/request.json") is not None:
+                folder.remove(base + "/request.json")
             folder.remove(base + "/lock", directory=True)
         elif action == "save":
             save_pending(folder, it, it["csr"])

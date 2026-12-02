@@ -37,7 +37,9 @@ sys.path.insert(0, os.path.join(REPO, "roles", "vmware_vm", "library"))
 sys.path.insert(0, os.path.join(REPO, "roles", "site_email", "library"))
 
 from cert_order_filters import cert_request_bundle  # noqa: E402
-from vmware_cert_filters import vmware_cert_csr_result, vmware_cert_delivery_records, vmware_cert_email_deliveries  # noqa: E402
+from vmware_cert_filters import (  # noqa: E402
+    vmware_cert_csr_result, vmware_cert_delivery_records, vmware_cert_email_deliveries, vmware_cert_release_records,
+)
 
 PEM = "-----BEGIN CERTIFICATE REQUEST-----\nZHVtbXk=\n-----END CERTIFICATE REQUEST-----\n"
 
@@ -94,7 +96,8 @@ class TestRequestSANs(unittest.TestCase):
 
     def make_esxi(self, *hosts, **kwargs):
         by_name = {host.name: host for host in hosts}
-        items = [dict(vcenter=self.vcenter, kind="esxi", name=h.name, id=h.name, renew="csr", locked=True) for h in hosts]
+        items = [dict(vcenter=self.vcenter, kind="esxi", name=h.name, id=h.name, renew="csr", locked=True,
+                      saved_csr=getattr(h, "saved_csr", "")) for h in hosts]
         with patch.object(vcert, "connect", return_value=NS(RetrieveContent=lambda: None)), \
                 patch.object(vcert, "disconnect"), patch.object(vcert, "_host", side_effect=lambda content, name: by_name[name]):
             return items, vcert.make_csrs(self.module, items, {}, True, 30, **kwargs)
@@ -135,6 +138,62 @@ class TestRequestSANs(unittest.TestCase):
         self.assertEqual(result["code"], "SA-VMCERT-23")
         self.assertIn("esx03.example.mil as its CN (primary name)", result["error"])
         self.assertNotIn("in its SAN", result["error"])
+
+    def test_empty_san_config_uses_default(self):
+        names = ["esx01.example.mil", "esx01", "192.0.2.10"]
+        host = self.esxi(names[0], lambda **kw: self.pem(names[0], names[:2]), names[2])
+        _, [failure] = self.make_esxi(host, request_san=[])
+        self.assertEqual(failure["planned_sans"], names)
+        self.assertEqual(failure["code"], "SA-VMCERT-23")
+
+    def test_san_failure_discards_only_its_pending_record(self):
+        name, short, ip = "esx01.example.mil", "esx01", "192.0.2.10"
+        for address, expected_generated in ((None, False), (ip, True)):
+            with self.subTest(address=address), tempfile.TemporaryDirectory() as dest:
+                folder = vdir.LocalFolder(dest)
+                host = self.esxi(name, lambda **kw: self.pem(name, [name, short]), address)
+                target = dict(vcenter=self.vcenter, kind="esxi", name=name, id=name)
+                other = dict(target, name="esx02.example.mil", id="esx02.example.mil")
+                failed, valid = vdir.reserve_requests(folder, [target, other])
+                vdir.begin_requests(folder, [failed, valid])
+                _, [result] = self.make_esxi(host)
+                self.assertEqual((result["code"], result["csr"], result["key_generated"]), ("SA-VMCERT-23", "", expected_generated))
+                vdir.update_requests(folder, [dict(valid, csr=self.pem(other["name"], [other["name"]]))], "save")
+                vdir.update_requests(folder, vmware_cert_release_records([failed, valid], [result]), "release")
+                retry, replay = vdir.reserve_requests(folder, [target, other])
+                self.assertTrue(retry["generate"])
+                self.assertTrue(replay["pending"]["csr"])
+
+    def test_replay_checks_live_sans_and_cn_without_generating_a_key(self):
+        name, short, ip = "esx01.example.mil", "esx01", "192.0.2.10"
+        host = self.esxi(name, lambda **kw: self.fail("replay attempted key generation"), ip)
+        for cn, names, kinds, diagnostic in (
+            (name, [name, short, ip], [], ""),
+            (name, [name, short], [], ip + " in its SAN"),
+            (short, [ip], ["ip"], name + " as its CN"),
+        ):
+            with self.subTest(cn=cn, names=names, kinds=kinds), tempfile.TemporaryDirectory() as dest:
+                folder = vdir.LocalFolder(dest)
+                host.saved_csr = self.pem(cn, names)
+                due, [verified] = self.make_esxi(host, request_san=kinds)
+                [first] = vdir.reserve_requests(folder, due)
+                vdir.update_requests(folder, [dict(first, csr=host.saved_csr)], "save")
+                vdir.update_requests(folder, [first], "release")
+                [row] = vdir.reserve_requests(folder, due)
+                opts = {"connected": True, "reserved_pending": {name: dict(row["pending"], locked=True)}}
+                [unchecked] = vmware_cert_csr_result(due, [], opts)["certs"]
+                self.assertEqual(unchecked["status"], "failed")
+                [cert] = vmware_cert_csr_result(due, [verified], opts)["certs"]
+                self.assertFalse(verified["key_generated"])
+                if diagnostic:
+                    self.assertEqual((cert["status"], cert["code"]), ("failed", "SA-VMCERT-23"))
+                    self.assertIn(diagnostic, cert["reason"])
+                    self.assertEqual(vmware_cert_email_deliveries([cert], ["pki@example.mil"]), [])
+                    vdir.update_requests(folder, vmware_cert_release_records([row], [verified]), "release")
+                    [retry] = vdir.reserve_requests(folder, due)
+                    self.assertTrue(retry["generate"])
+                else:
+                    self.assertEqual((cert["status"], cert["csr"]), ("made", host.saved_csr))
 
     def test_esxi_fallback_missing_typed_ip_blocks_only_that_host(self):
         calls = []

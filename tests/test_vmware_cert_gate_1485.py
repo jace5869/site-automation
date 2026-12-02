@@ -142,8 +142,10 @@ class PendingRequestsTests(unittest.TestCase):
         vdir.update_requests(self.folder, [dict(record, deliveries=["email:ops@example.mil"])], "delivered")
         vdir.update_requests(self.folder, [first], "release")
         retry, = vdir.reserve_requests(self.folder, [TARGET])
+        meta = vverify.csr_meta(self.csr)
+        verified = dict(TARGET, csr=self.csr, csr_subject=meta["subject"], csr_names=meta["sans"])
         result = vf.vmware_cert_csr_result(
-            [dict(TARGET, renew="csr")], [], {"connected": True, "reserved_pending": vf.vmware_cert_pending_by_id([retry])}
+            [dict(TARGET, renew="csr")], [verified], {"connected": True, "reserved_pending": vf.vmware_cert_pending_by_id([retry])}
         )
         cert, = result["certs"]
         self.assertEqual(cert["status"], "made")

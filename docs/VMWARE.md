@@ -2049,7 +2049,7 @@ It takes only the plan of **its own workflow's** check step (`vmware_cert_instal
 | Setting | Default | What it does |
 |---|---|---|
 | `vmware_cert_request_for` | `[]` | the request job: exact vCenter/ESXi host names to request a CSR for |
-| `vmware_cert_request_san` | `[fqdn, short, ip]` | SAN types required on new VMware CSRs in request and renewal. Use a subset for hosts that supply fewer SAN types. |
+| `vmware_cert_request_san` | `[fqdn, short, ip]` | SAN types required for new and replayed VMware CSRs. An empty list uses the default. Use a subset for hosts that supply fewer SAN types. The CN must be the FQDN regardless of the subset. |
 | `vmware_cert_request_force` | `true` | request CSRs regardless of days remaining (`forced - N days left`) |
 | `vmware_cert_request_replace_pending` | `false` | `true` = overwrite a host's pending CSR key (warns: invalidates earlier in-flight CSRs) |
 | `vmware_cert_request_maintenance` | `true` | enter maintenance mode before CSR on ESXi hosts (never powers off VMs) |

@@ -32,6 +32,11 @@ CSR = {"host": "lnx01", "subject": "OU=PKI, CN=node.example.mil", "sans": ["DNS:
 
 
 class RequestTests(unittest.TestCase):
+    def test_release_note_distinguishes_vmware_failure_codes(self):
+        release = (ROOT / "CHANGELOG.md").read_text().split("## 1.149.3 ", 1)[1].split("\n## ", 1)[0]
+        self.assertRegex(release, r"CSR SAN and CN failures[^.]*`SA-VMCERT-23`")
+        self.assertRegex(release, r"Maintenance privilege failures[^.]*`SA-VMCERT-22`")
+
     def test_bundle_names_manifest_and_hash(self):
         rows = [CSR, dict(CSR, host="esx01", csr="metadata\n" + NEW_PEM + "trailer\n" + PEM),
                 dict(CSR, csr=PEM + "\n"), dict(CSR, host="key01", csr=PEM + KEY)]
@@ -220,6 +225,44 @@ module.exit_json(status=status, json=result, cookies=cookies)
 
 @unittest.skipUnless(shutil.which("ansible-playbook"), "requires ansible-playbook")
 class CatalogRun(unittest.TestCase):
+    def test_vmware_mixed_batch_records_ritm_before_terminal_failure(self):
+        tasks = yaml.safe_load((ROOT / "roles/vmware_vm/tasks/cert_request.yml").read_text())
+        delivery = next(t["block"] for t in tasks if "reserve pending requests and deliver" in t["name"])
+        catalog = next(t for t in delivery if "output 1" in t["name"])
+        terminal = next(t for t in tasks if "verification or delivery failed" in t["name"])
+        error = "SA-VMCERT-23: esx01.example.mil CSR lacks its management IP"
+        failed = dict(CSR, status="failed", host="esx01.example.mil", wheres=[], reason=error, code="SA-VMCERT-23")
+        valid = dict(CSR, status="made", host="esx02.example.mil", ids=["valid"], file_name="esx02.csr")
+        with tempfile.TemporaryDirectory() as tmp:
+            role = Path(tmp, "roles/servicenow/tasks")
+            role.mkdir(parents=True)
+            (role / "cert_csr.yml").symlink_to(ROOT / "roles/servicenow/tasks/cert_csr.yml")
+            (role / "cert_order.yml").write_text(yaml.safe_dump([
+                {"ansible.builtin.assert": {"that": "_csr_items | map(attribute='host') | list == ['esx02.example.mil']"}},
+                {"ansible.builtin.set_fact": {"_co_done": [{"host": valid["host"], "number": "RITM02"}]}},
+            ]))
+            play = Path(tmp, "request.yml")
+            play.write_text(yaml.safe_dump([{
+                "hosts": "localhost", "connection": "local", "gather_facts": False,
+                "vars": {"_vcr_sn_on": True, "_vcr_ritms": {}, "_vcr_outputs_log": [], "_vcr_sn_err": "", "_vcr_dir_err": "",
+                         "_vcr_email_errors": [], "servicenow_correlation_prefix": "test",
+                         "_vcert": {"due": [{"id": "valid", "name": valid["host"]}]},
+                         "_vcert_result": {"host": "vmware", "check": "vmware_certs", "content_type": "text/plain",
+                                           "certs": [failed, valid]}},
+                "tasks": [catalog, {"name": "RITM available for directory and email", "ansible.builtin.assert": {
+                    "that": ["_vcr_ritms == {'esx02.example.mil': 'RITM02'}", "not _vcr_sn_err"],
+                    "success_msg": "Valid CSR has its RITM",
+                }}, terminal],
+            }]))
+            env = dict(os.environ, SN_HOST="localhost", ANSIBLE_ROLES_PATH=str(role.parent.parent),
+                       ANSIBLE_LOCAL_TEMP=tmp, ANSIBLE_REMOTE_TEMP=tmp)
+            proc = subprocess.run(["ansible-playbook", "-i", "localhost,", str(play)], cwd=ROOT, timeout=100, env=env,
+                                  text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.assertEqual(proc.returncode, 2, proc.stdout)
+        self.assertIn("Valid CSR has its RITM", proc.stdout)
+        self.assertIn("fatal:", proc.stdout)
+        self.assertIn(error, proc.stdout.split("fatal:", 1)[1])
+
     def test_per_csr_orders_with_team_assignment_and_zip_write_refusals(self):
         with tempfile.TemporaryDirectory() as tmp:
             source_role = ROOT / "roles/servicenow"
