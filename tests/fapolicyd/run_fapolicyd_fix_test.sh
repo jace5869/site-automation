@@ -165,7 +165,7 @@ check "the why: fapolicyd's own words (Cannot read, db_max_size needs to be incr
 check "for a person: fa01's very large trust file" 'any("big-list: a large trust file" in x for x in s["For a person"]["lines"])'
 check "fa02 has nothing; fa04 not installed; gone01 not read" \
       'not any("fa02" in x for x in s["Changes to approve"]["lines"]) and "fa04.example.mil" in s["fapolicyd not installed"]["lines"][0] and "gone01.example.mil" in s["Not read"]["lines"][0]'
-check "fa01's journal in the report" 'any("db_max_size needs to be increased" in x for x in s["fa01.example.mil: fapolicyd\x27s journal"]["lines"])'
+check "fa01's journal in its server row" 'any("db_max_size needs to be increased" in item["code"] for host in s["Servers"]["servers"] if host["host"] == "fa01.example.mil" for sub in host["subs"] if sub["title"] == "Journal" for item in sub["items"])'
 [ "$(mode "$work/fa01/etc/trust.d/app")" = 600 ] && grep -q '^db_max_size = 50' "$work/fa01/etc/fapolicyd.conf" && ok "read only: nothing changed" || bad "read only changed something"
 
 # ---- Check: what it would change -------------------------------------------------------------------------------

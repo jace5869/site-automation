@@ -128,6 +128,7 @@ import math
 import io
 import os
 import re
+import textwrap
 
 try:
     from ansible.errors import AnsibleFilterError as _FilterError
@@ -2362,8 +2363,9 @@ def _move_dropped_section(sec, sv, host_lookup):
 
     if tl.endswith(": fapolicyd's journal"):
         jh = str(sec.get("title") or "").rsplit(":", 1)[0].strip().lower()
-        jlines = [str(x).strip() for x in (sec.get("lines") or []) if str(x).strip()]
-        if not jlines:
+        items = sec.get("journal_items") or sv_mod._report_filter("fapolicyd_filters").journal_items(
+            {"journal": sec.get("lines")})
+        if not items:
             return [], False
         if jh in host_lookup:
             idx = host_lookup[jh]
@@ -2373,8 +2375,8 @@ def _move_dropped_section(sec, sv, host_lookup):
                 if isinstance(sb, dict) and sb.get("title") == "Journal":
                     for it in sb.get("items") or []:
                         if isinstance(it, dict):
-                            existing.add(str(it.get("code") or it.get("title") or "").strip())
-            add_items = [{"severity": "low", "chip": "Journal", "code": jl[:300]} for jl in jlines if jl[:300] not in existing]
+                            existing.add(it.get("pattern") or str(it.get("code") or it.get("title") or "").strip())
+            add_items = [it for it in items if it["pattern"] not in existing]
             if add_items:
                 _apply_sv_host_sub(sv, idx, "Journal", add_items, "low", "Notes only",
                                    "%d journal %s" % (len(add_items), "entry" if len(add_items) == 1 else "entries"))
@@ -3207,7 +3209,13 @@ def report_text(report, footer="", runs=None):
                 out.append(" · ".join(filter(None, [issue["name"], issue["state"], issue["what"], issue.get("since")])))
         if s.get("cards"):
             out += [""] + report_cards_text(s["cards"])
-        if "columns" in s:
+        if s.get("journal_items"):
+            for pattern, detail in s["rows"]:
+                out += ["", textwrap.fill(pattern, width=88, break_on_hyphens=False)]
+                out.extend(textwrap.fill(line, width=88, initial_indent="  ", subsequent_indent="    ",
+                                         break_on_hyphens=False)
+                           for line in detail.splitlines())
+        elif "columns" in s:
             cols = [str(c) for c in s.get("columns") or []]
             rows = [[_cell(c) for c in row] + [""] * (len(cols) - len(row)) for row in s.get("rows") or []]
             if rows:

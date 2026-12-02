@@ -74,13 +74,11 @@ import subprocess
 import sys
 
 from ansible.module_utils.basic import AnsibleModule
-from ansible.module_utils.site_fapolicyd import conf_values, perms_mode, rpm_reference  # noqa: F401
+from ansible.module_utils.site_fapolicyd import CAPACITY, DB_AUTO_FIX, DB_SAYS, conf_values, perms_mode, rpm_reference  # noqa: F401
 
 MIB = 1024 * 1024
 ENTRY = 160            # bytes of trust data an RPM file adds (path, size, hash) - before LMDB's own overhead
 LMDB = 2.0             # LMDB's pages and tree: about twice the data
-DB_SAYS = re.compile(r"db_max_size needs to be increased|might want to increase db_max_size|trust DB full|failed to grow trust DB")
-CAPACITY = re.compile(r"Trust database at (\d+)% capacity - might want to increase")
 CANNOT_READ = re.compile(r"Cannot read (\S+) \((.*)\)")
 RELABEL = re.compile(r"Would relabel (\S+) from (\S+) to (\S+)")
 TROUBLE = re.compile(r"error|cannot|failed|denied|too small|increase|unable|refus", re.I)
@@ -315,8 +313,8 @@ class Reader(object):
         if fx:
             r["fixes"].append(fx)
         elif current == "auto" and any("trust DB full" in x or "failed to grow" in x for x in says):
-            r["by_hand"].append("db_max_size is auto and fapolicyd says its database is full: %s - look at the disk under "
-                                "/var/lib/fapolicyd and the trust files' size" % says[-1])
+            r["by_hand"].append("db_max_size is auto and fapolicyd says its database is full: %s - %s"
+                                % (says[-1], DB_AUTO_FIX))
 
         # it starts at boot: a disabled fapolicyd is gone again after the next reboot
         if r["enabled"] == "disabled":

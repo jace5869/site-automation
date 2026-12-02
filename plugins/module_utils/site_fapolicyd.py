@@ -11,6 +11,10 @@ import os
 import re
 import subprocess
 
+DB_SAYS = re.compile(r"db_max_size needs to be increased|might want to increase db_max_size|trust DB full|failed to grow trust DB")
+CAPACITY = re.compile(r"Trust database at (\d+)% capacity - might want to increase")
+DB_AUTO_FIX = "look at the disk under /var/lib/fapolicyd and the trust files' size"
+
 EXEC_CALLS = ("execve", "execveat", "uselib")
 # folders a rule's dir= must never open: everything the host itself runs is under them
 SYSTEM_DIRS = ("/", "/bin/", "/sbin/", "/usr/", "/usr/bin/", "/usr/sbin/", "/usr/lib/", "/usr/lib64/", "/usr/libexec/",

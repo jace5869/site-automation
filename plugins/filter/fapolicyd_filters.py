@@ -13,6 +13,7 @@ import datetime
 import importlib.util
 import os
 import re
+from collections import Counter
 from shlex import quote
 
 # the audit log's parser (ausearch -i): the job's own (plugins/module_utils/site_fapolicyd.py), loaded as the filters load each other
@@ -547,6 +548,62 @@ def _fix_host(name, hv):
     return h
 
 
+_PIPE_PATTERN = 'Cannot handle data "..." from pipe'
+_PIPE_MESSAGE = re.compile(r'^Cannot handle data ".*" from pipe$')
+_JOURNAL_FIELDS = re.compile(
+    r'"(?:\\.|[^"\\])*"|(?<!\w)\'(?:\\.|[^\'\\])*\''
+    r'|(?<![\w/])(?:[\w.-]+)?/[^\s"\'<>()\[\]{},;:]*'
+    r'|\b(?:0x)?[0-9a-f]{8,}\b|\b\d+(?:[.,]\d+)*\b',
+    re.IGNORECASE,
+)
+
+
+def journal_items(fix_state, *sources):
+    """Group one host's journal snapshots, preserving repeats within a snapshot."""
+    counts = Counter()
+    for source in (fix_state,) + sources:
+        counts |= Counter(str(line).strip() for line in (source or {}).get("journal") or [] if line and str(line).strip())
+    db_fix = next((f["line"] for f in fix_state.get("fixes") or []
+                   if isinstance(f, dict) and f.get("kind") == "db" and f.get("line")), "")
+    db_auto = (fix_state.get("db") or {}).get("current") == "auto"
+    groups = {}
+    for line, count in counts.items():
+        pattern = _PIPE_PATTERN if _PIPE_MESSAGE.fullmatch(line) else _JOURNAL_FIELDS.sub(
+            lambda m: m[0][0] + "..." + m[0][-1] if m[0][0] in "\"'" else "...", line)
+        item = groups.setdefault(pattern, {"pattern": pattern, "count": 0, "samples": [],
+                                           "severity": "low", "chip": "Journal"})
+        item["count"] += count
+        if line != pattern and len(item["samples"]) < 2:
+            item["samples"].append(line)
+        if pattern == _PIPE_PATTERN:
+            item.update(why="fapolicyd's RPM loader lines were cut. The affected files may be missing from the trust database and can be blocked.",
+                        fix="Re-run this report after these commands.",
+                        fix_commands=["dnf update fapolicyd", "fapolicyd-cli --update", "fapolicyd-cli --check-trustdb"])
+        elif (_audit.DB_SAYS.search(line) or _audit.CAPACITY.search(line)
+              or re.search(r"\bdb_max_size\b", pattern)):
+            item.update(why="fapolicyd reported a trust database sizing problem.",
+                        fix=db_fix or (_audit.DB_AUTO_FIX.capitalize() + "." if db_auto else
+                                       "Review db_max_size in /etc/fapolicyd/fapolicyd.conf and re-run."))
+    for item in groups.values():
+        item["code"] = "%s x%d" % (item["pattern"], item["count"])
+    return list(groups.values())
+
+
+def _journal_section(host, status, items):
+    rows = []
+    for item in items:
+        detail = []
+        if item.get("why"):
+            detail.append("Why: " + item["why"])
+        if item.get("fix"):
+            detail.append("What to do: " + "\n  ".join(item.get("fix_commands", []) + [item["fix"]]))
+        detail.extend("Sample: " + sample for sample in item["samples"])
+        rows.append([item["code"], "\n".join(detail)])
+    text = ("Low - fapolicyd runs. " if status == "low" else "") + "Journal messages from this boot."
+    return {"title": "%s: fapolicyd's journal" % host, "status": status, "text": text, "journal_items": items,
+            "columns": ["Message", "Detail"], "kinds": ["wrap", "wrap"], "rows": rows}
+
+
 def fapolicyd_fix_report(hostvars_list, names, title="", check=False):
     """[hostvars of each host], [their names], the report title, a Check run -> roles/site_email's _report: what keeps
     fapolicyd down or near its limits, the fixes to approve, what this run fixed, what only a person can judge."""
@@ -659,15 +716,10 @@ def fapolicyd_fix_report(hostvars_list, names, title="", check=False):
                              "RPM files, about twice that in the database), and how many fixes it has.",
                      "columns": ["Host", "fapolicyd", "At boot", "Version", "db_max_size", "Estimate", "Fixes"], "rows": rows, "row_status": rs})
     for h in read:
-        j = ((h["apply"] or {}).get("journal") or []) or (h.get("journal") if h.get("active") != "active" or h.get("fixes") else [])
-        if j:
-            # 1.56.0: while fapolicyd runs, its complaints are Low (worth knowing, nothing to do now)
-            up = h.get("active") == "active"
-            secs.append({"title": "%s: fapolicyd's journal" % h["host"], "status": "low" if up else "critical",
-                         "text": ("Low - fapolicyd runs. " if up else "")
-                                 + "fapolicyd's own lines this boot that say something went wrong (journalctl -u fapolicyd -b)"
-                                 + (", after this run's fix" if (h["apply"] or {}).get("journal") else "") + ".",
-                         "lines": [x[:400] for x in j]})
+        items = journal_items(h, h["apply"])
+        if items:
+            up = (h["apply"] or {}).get("active_after", h.get("active")) == "active"
+            secs.append(_journal_section(h["host"], "low" if up else "critical", items))
     if missing:
         secs.append({"title": "fapolicyd not installed", "lines": ["%d host(s), not looked at: %s" % (len(missing), ", ".join(sorted(missing)))]})
     if unread:
@@ -980,12 +1032,10 @@ def fapolicyd_rules_job_report(hostvars_list, names, since="today", title="", ch
                              "block is recorded).",
                      "columns": ["Host", "fapolicyd", "Permissive", "auditd", "Version", "Block groups", "Changes"], "rows": rows, "row_status": rs})
     for h in read:
-        j = (h["apply"] or {}).get("journal") or []
-        if j:
+        items = journal_items({}, h, h["apply"])
+        if items:
             bad = (h["apply"] or {}).get("state") in bad_states
-            secs.append({"title": "%s: fapolicyd's journal" % h["host"], "status": "critical" if bad else "low",
-                         "text": ("" if bad else "Low - fapolicyd runs. ") + "fapolicyd's own lines after this run's change.",
-                         "lines": [x[:400] for x in j]})
+            secs.append(_journal_section(h["host"], "critical" if bad else "low", items))
     if missing:
         secs.append({"title": "fapolicyd not installed", "lines": ["%d host(s), not looked at: %s" % (len(missing), ", ".join(sorted(missing)))]})
     if unread:
@@ -1459,9 +1509,20 @@ def fapolicyd_all_report(hostvars_list, names, since="today", title="", check=Fa
         secs.append(rs["The hosts"])
     if "The hosts" in fs:
         secs.append(dict(fs["The hosts"], title="The trust database"))
+    journal_status = {}
+    for section in fx["sections"] + ru["sections"]:
+        if section.get("journal_items"):
+            journal_status.setdefault(section["title"], section["status"])
+            if section["status"] == "critical":
+                journal_status[section["title"]] = "critical"
+    for h, hv in zip(names, hostvars_list):
+        key = "%s: fapolicyd's journal" % h
+        if key in journal_status:
+            items = journal_items(_get(hv, "_ff", {}), *(_get(hv, k) for k in ("_fr", "_ff_apply", "_fr_apply")))
+            secs.append(_journal_section(h, journal_status[key], items))
     seen = set()
     for x in fx["sections"] + ru["sections"]:
-        if x["title"].endswith(": fapolicyd's journal") or x["title"] in ("fapolicyd not installed", "Not read"):
+        if x["title"] in ("fapolicyd not installed", "Not read"):
             if x["title"] not in seen:
                 seen.add(x["title"])
                 secs.append(x)

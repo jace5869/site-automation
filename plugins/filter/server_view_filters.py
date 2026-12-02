@@ -2165,14 +2165,7 @@ def fapolicyd_server_view(hostvars_list, names, opts=None):
             for k in (fr.get("kept") or []) if str(k).strip()
         ]
 
-        journal_lines = []
-        seen_jl = set()
-        for src in (ff, fr, ff_apply, fr_apply):
-            for jl in src.get("journal") or []:
-                sjl = str(jl).strip()[:300]
-                if sjl and sjl not in seen_jl:
-                    seen_jl.add(sjl)
-                    journal_lines.append(sjl)
+        journal_items = fa_mod.journal_items(ff, fr, ff_apply, fr_apply)
 
         subs = []
         if fs and (denials_mode or is_down or ff.get("problems") or (act and str(act.get("status") or "").lower() == "error")):
@@ -2198,12 +2191,8 @@ def fapolicyd_server_view(hostvars_list, names, opts=None):
             subs.append({"title": "For a person", "count": len(person_items), "items": person_items})
         if kept_items:
             subs.append({"title": "Kept: needed by Ansible", "count": len(kept_items), "items": kept_items})
-        if journal_lines:
-            subs.append({
-                "title": "Journal",
-                "count": len(journal_lines),
-                "items": [{"severity": "low", "chip": "Journal", "code": jl} for jl in journal_lines],
-            })
+        if journal_items:
+            subs.append({"title": "Journal", "count": len(journal_items), "items": journal_items})
         if act_old_lines:
             subs.append({
                 "title": "ACT old copies",
@@ -2245,7 +2234,7 @@ def fapolicyd_server_view(hostvars_list, names, opts=None):
             ov_st, ov_lbl = "critical", "Critical"
         elif n_chg or any(f.get("severity") in ("critical", "warning") for f in fs):
             ov_st, ov_lbl = "warning", "Needs review"
-        elif n_held or person_items or kept_items or act_old_lines or journal_lines or fs or permissive:
+        elif n_held or person_items or kept_items or act_old_lines or journal_items or fs or permissive:
             ov_st, ov_lbl = "low", "Notes only"
         else:
             ov_st, ov_lbl = "ok", "OK"
@@ -2265,8 +2254,8 @@ def fapolicyd_server_view(hostvars_list, names, opts=None):
             sum_bits.append("%d for a person" % len(person_items))
         if kept_items and not n_chg and not n_held:
             sum_bits.append("%d kept" % len(kept_items))
-        if journal_lines and not n_chg and not n_held:
-            sum_bits.append("%d journal" % len(journal_lines))
+        if journal_items and not n_chg and not n_held:
+            sum_bits.append("%d journal" % sum(item["count"] for item in journal_items))
         if act_old_lines:
             sum_bits.append("ACT old copy")
         if not sum_bits and fs:
