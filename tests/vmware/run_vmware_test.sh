@@ -2718,7 +2718,8 @@ run "...the check, the request named again: INSTALLED ALREADY, nothing handed on
 run "...the search: the host's certificate is the new one - nothing waits" ok vmware_cert_install_check.yml -e "$csearch" \
     -- "No certificate of vCenter and its hosts waits for its install: 1 read"
 # VMware - certificate request (on demand): a CSR and an order for the hosts named, now
-creq='{"cert_renew_catalog_item": "DoD PKI Certificate Request", "cert_renew_catalog_variables": {"requested_for": "jdoe", "contact_method": "email"}, "vmware_cert_request_maintenance": false}'
+mkdir -p "$work/pending-dir"
+creq="{\"cert_renew_catalog_item\": \"DoD PKI Certificate Request\", \"cert_renew_catalog_variables\": {\"requested_for\": \"jdoe\", \"contact_method\": \"email\"}, \"vmware_cert_request_maintenance\": false, \"vmware_cert_pending_dir\": \"$work/pending-dir\"}"
 run "certificate request: no name - refused, nothing read or sent" fail vmware_cert_request.yml -e "$creq" -- "Name the vCenter or ESXi host(s)"
 run "...a wildcard - refused (each name gets a CSR and a request)" fail vmware_cert_request.yml -e "$creq" -e '{"vmware_cert_request_for": ["DC0_C0_*"]}' \
     -- "takes exact names, no * or ? (DC0_C0_*)"
@@ -2726,9 +2727,13 @@ n1=$(cn csn3)
 run "...dry run: what it would do, nothing made or sent" ok vmware_cert_request.yml --check -e "$creq" -e '{"vmware_cert_request_for": ["DC0_C0_H1"]}' \
     -- "DC0_C0_H1 | DC0_C0_H1.csr | would make the CSR, and order it"
 [ "$(sent_since csn3 "$n1" POST /)" = 0 ] && echo "ok   -   ...nothing sent" || { echo "FAIL -   ...the dry run sent"; fails=$((fails + 1)); }
-run "...a host and a name no vCenter has: the host's CSR made and ordered (its expiry years away), the other said" fail \
+run "...a host and a name no vCenter has: refused before any CSR or order (SA-VMCERT-04)" fail \
     vmware_cert_request.yml -e "$creq" -e '{"vmware_cert_request_for": ["DC0_C0_H1", "nohost.example.mil"]}' \
-    -- "ORDERED RITM" "| DC0_C0_H1 | DC0_C0_H1-" "nohost.example.mil: not read"
+    -- "SA-VMCERT-04" "nohost.example.mil"
+[ "$(sent_since csn3 "$n1" POST /)" = 0 ] && echo "ok   -   ...nothing sent for the unknown host" || { echo "FAIL -   ...sent despite unknown host"; fails=$((fails + 1)); }
+run "...a named host: its CSR made and ordered (its expiry years away)" ok \
+    vmware_cert_request.yml -e "$creq" -e '{"vmware_cert_request_for": ["DC0_C0_H1"]}' \
+    -- "ORDERED RITM" "| DC0_C0_H1 | DC0_C0_H1-"
 run "...again: on order already - no second CSR (it would replace the waiting key), its request said" ok vmware_cert_request.yml -e "$creq" \
     -e '{"vmware_cert_request_for": "DC0_C0_H1"}' -- "ORDERED ALREADY" "| DC0_C0_H1 |" "launch the workflow VMware - certificate install with that number"
 
@@ -2944,7 +2949,9 @@ expired = (x509.CertificateBuilder().subject_name(csr.subject).issuer_name(cname
            .not_valid_before(now - datetime.timedelta(days=400)).not_valid_after(now - datetime.timedelta(days=1))
            .add_extension(x509.SubjectAlternativeName([x509.DNSName(host)]), False).sign(cakey, hashes.SHA256()))
 open(os.path.join(hdir, "expired.crt"), "wb").write(expired.public_bytes(serialization.Encoding.PEM))
-# 4) untrusted root
+# 4) untrusted root (valid SANs so it reaches the trust-anchor check)
+sans = x509.SubjectAlternativeName([x509.DNSName(host), x509.DNSName("example.com"),
+                                    x509.IPAddress(ipaddress.ip_address("127.0.0.1")), x509.IPAddress(ipaddress.ip_address("::1"))])
 rk2 = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 cname2 = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Rogue Untrusted CA")])
 rogue_ca = (x509.CertificateBuilder().subject_name(cname2).issuer_name(cname2).public_key(rk2.public_key()).serial_number(99)
@@ -2953,11 +2960,9 @@ rogue_ca = (x509.CertificateBuilder().subject_name(cname2).issuer_name(cname2).p
             .add_extension(x509.KeyUsage(False, False, False, False, False, True, True, False, False), True).sign(rk2, hashes.SHA256()))
 untrusted = (x509.CertificateBuilder().subject_name(csr.subject).issuer_name(cname2).public_key(csr.public_key()).serial_number(0xBAD4)
              .not_valid_before(now - datetime.timedelta(days=1)).not_valid_after(now + datetime.timedelta(days=365))
-             .add_extension(x509.SubjectAlternativeName([x509.DNSName(host)]), False).sign(rk2, hashes.SHA256()))
+             .add_extension(sans, False).sign(rk2, hashes.SHA256()))
 open(os.path.join(work, "untrusted.p7b"), "wb").write(pkcs7.serialize_certificates([untrusted, rogue_ca], serialization.Encoding.DER))
 # 5) valid cert (save aside, place after negative checks)
-sans = x509.SubjectAlternativeName([x509.DNSName(host), x509.DNSName("example.com"),
-                                    x509.IPAddress(ipaddress.ip_address("127.0.0.1")), x509.IPAddress(ipaddress.ip_address("::1"))])
 valid = (x509.CertificateBuilder().subject_name(csr.subject).issuer_name(cname).public_key(csr.public_key()).serial_number(0x600D)
          .not_valid_before(now - datetime.timedelta(days=1)).not_valid_after(now + datetime.timedelta(days=365))
          .add_extension(sans, False).sign(cakey, hashes.SHA256()))

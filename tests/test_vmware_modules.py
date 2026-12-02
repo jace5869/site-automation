@@ -1656,11 +1656,12 @@ class _FakeHost(object):
     """An ESXi host as vCenter shows it: its connection, its certificate (certificateInfo), InstallServerCertificate
     (refuse: a key mismatch), no NotifyAffectedServices (as an older vCenter), no config (as vcsim)."""
 
-    def __init__(self, not_after, issuer, state="connected", refuse=False, drop=False):
+    def __init__(self, not_after, issuer, state="connected", refuse=False, drop=False, update_cert=True):
         import datetime as dt
         self.runtime = _Obj(connectionState=state)
         self.info = _Obj(notAfter=dt.datetime.strptime(not_after, "%Y-%m-%d %H:%M UTC").replace(tzinfo=dt.timezone.utc),
                          issuer=issuer, subject="CN=esx01.example.mil")
+        self.config = _Obj(certificate=None)
         host = self
 
         class Cm(object):
@@ -1671,6 +1672,8 @@ class _FakeHost(object):
                     raise RuntimeError("the certificate does not match the host's key")
                 host.installed = cert
                 host.info = _Obj(notAfter=host.new_after, issuer=host.new_issuer, subject="CN=esx01.example.mil")
+                if update_cert:
+                    host.config = _Obj(certificate=cert.encode("ascii"))
                 if drop:
                     host.runtime = _Obj(connectionState="disconnected")
 
@@ -1707,6 +1710,7 @@ class VmwareCertInstall(unittest.TestCase):
                 .not_valid_before(now).not_valid_after(now + dt.timedelta(days=397)).sign(cakey, hashes.SHA256()))
         der = leaf.public_bytes(serialization.Encoding.DER)
         cls.new_der = der
+        cls.ca = ca
         cls.ca_pem = ca.public_bytes(serialization.Encoding.PEM).decode()
         cls.ca_sha = __import__("hashlib").sha256(ca.public_bytes(serialization.Encoding.DER)).hexdigest()
         cls.new_after = now + dt.timedelta(days=397)
@@ -1736,51 +1740,56 @@ class VmwareCertInstall(unittest.TestCase):
         return it
 
     def test_plan_host_mode_roots_and_chain(self):
-        p = vci.plan_one(self.item(), self.facts(mode="vmca", roots=set()), True, 5)
+        p = vci.plan_one(self.item(), self.facts(mode="vmca", roots={}), True, 5, bundle_cas=[self.ca])
         self.assertEqual(p["status"], "held")
         self.assertIn("vpxd.certmgmt.mode is vmca, not custom", p["reason"])
-        p = vci.plan_one(self.item(chain=False), self.facts(roots=set()), True, 5)
+        p = vci.plan_one(self.item(chain=False), self.facts(roots={}), True, 5)
         self.assertEqual(p["status"], "held")
         self.assertIn("no CA chain came with the certificate on RITM0010001", p["reason"])
-        p = vci.plan_one(self.item(), self.facts(roots=None, roots_error="HTTP 404"), True, 5)
+        p = vci.plan_one(self.item(), self.facts(roots=None, roots_error="HTTP 404"), True, 5, bundle_cas=[self.ca])
         self.assertEqual(p["status"], "held")
         self.assertIn("trusted roots could not be read (HTTP 404)", p["reason"])
-        p = vci.plan_one(self.item(), self.facts(roots=set()), True, 5)
+        p = vci.plan_one(self.item(), self.facts(roots={}), True, 5, bundle_cas=[self.ca])
         self.assertEqual((p["status"], p["add_chain"]), ("ready", True))
         self.assertTrue(p["steps"][0].startswith("add the CA chain to vCenter vc01.example.mil's trusted roots (CN=TEST ID CA-70)"))
-        p = vci.plan_one(self.item(), self.facts(roots={self.ca_sha}), True, 5)
+        p = vci.plan_one(self.item(), self.facts(roots={self.ca_sha: self.ca_pem}), True, 5)
         self.assertEqual((p["status"], p["add_chain"]), ("ready", False), "trusted already: nothing to add")
         self.assertIn("no maintenance mode", p["notes"][0])
         p = vci.plan_one(self.item(chain=False), self.facts(roots=None), False, 5)
         self.assertEqual(p["status"], "ready", "trust_check false: neither chain nor roots needed")
 
     def test_plan_host_not_connected_changed_or_done(self):
-        p = vci.plan_one(self.item(), self.facts(host=self.host(state="notResponding"), roots=set()), True, 5)
-        self.assertEqual((p["status"], p["reason"]), ("not connected", "the host is notResponding in vCenter vc01.example.mil - a later run"))
-        p = vci.plan_one(self.item(old={"expires": "2025-01-01"}), self.facts(roots=set()), True, 5)
+        trusted = {self.ca_sha: self.ca_pem}
+        p = vci.plan_one(self.item(), self.facts(host=self.host(state="notResponding"), roots=trusted), True, 5)
+        self.assertEqual(p["status"], "ready", "notResponding is reconnectable during install")
+        p = vci.plan_one(self.item(), self.facts(host=self.host(state="unknown"), roots=trusted), True, 5)
+        self.assertEqual((p["status"], p["reason"]), ("not connected", "the host is unknown in vCenter vc01.example.mil"))
+        p = vci.plan_one(self.item(old={"expires": "2025-01-01"}), self.facts(roots=trusted), True, 5)
         self.assertEqual(p["status"], "held")
         self.assertIn("changed since it was ordered", p["reason"])
         h = self.host()
         h.info = _Obj(notAfter=self.new_after, issuer="CN=TEST ID CA-70", subject="CN=esx01.example.mil")
-        self.assertEqual(vci.plan_one(self.item(), self.facts(host=h, roots=set()), True, 5)["status"], "installed already")
-        p = vci.plan_one(self.item(name="esx99.example.mil"), self.facts(roots=set()), True, 5)
+        h.config = _Obj(certificate=self.cert["pem"].encode("ascii"))
+        self.assertEqual(vci.plan_one(self.item(), self.facts(host=h, roots=trusted), True, 5, tls_verify=False)["status"], "installed already")
+        p = vci.plan_one(self.item(name="esx99.example.mil"), self.facts(roots=trusted), True, 5)
         self.assertEqual(p["status"], "failed")
 
     def test_plan_vcenter_restart_and_served(self):
         old = lambda h, p, t: self.old_der                                    # noqa: E731
-        p = vci.plan_one(self.item("vcenter"), self.facts(version="7.0.3"), True, 5, tls=old)
+        trusted = {self.ca_sha: self.ca_pem}
+        p = vci.plan_one(self.item("vcenter"), self.facts(version="7.0.3", roots=trusted), True, 5, tls=old)
         self.assertEqual((p["status"], p["restart"]), ("ready", True))
         self.assertIn("its services RESTART", p["notes"][0])
-        p = vci.plan_one(self.item("vcenter"), self.facts(version="8.0.2"), True, 5, tls=old)
+        p = vci.plan_one(self.item("vcenter"), self.facts(version="8.0.2", roots=trusted), True, 5, tls=old)
         self.assertEqual((p["status"], p["restart"]), ("ready", False))
         self.assertIn("no restart", p["notes"][0])
-        p = vci.plan_one(self.item("vcenter"), self.facts(), True, 5, tls=lambda h, port, t: self.new_der)
+        p = vci.plan_one(self.item("vcenter"), self.facts(roots=trusted), True, 5, tls=lambda h, port, t: self.new_der)
         self.assertEqual(p["status"], "installed already")
         p = vci.plan_one(self.item("vcenter", chain=False), self.facts(), True, 5, tls=old)
         self.assertEqual(p["status"], "held")
-        p = vci.plan_one(self.item("vcenter", old={"sha256": "ab" * 32}), self.facts(), True, 5, tls=old)
+        p = vci.plan_one(self.item("vcenter", old={"sha256": "ab" * 32}), self.facts(roots=trusted), True, 5, tls=old)
         self.assertEqual(p["status"], "held", "vCenter serves another certificate than the one ordered for")
-        p = vci.plan_one(self.item("vcenter", old={"expires": "2026-11-30", "current": "2027-12-01"}), self.facts(), True, 5, tls=old)
+        p = vci.plan_one(self.item("vcenter", old={"expires": "2026-11-30", "current": "2027-12-01"}), self.facts(roots=trusted), True, 5, tls=old)
         self.assertEqual(p["status"], "held", "the request named was for the certificate before the one in use")
         self.assertIn("changed since it was ordered (it expires 2027-12-01; the ordered one replaces one expiring 2026-11-30)", p["reason"])
 
@@ -1788,10 +1797,10 @@ class VmwareCertInstall(unittest.TestCase):
         api = _FakeCertApi("api")
         try:
             h = self.host(drop=True)
-            f = self.facts(host=h, roots=set(), name="127.0.0.1:%d" % api.port)
-            r = vci.plan_one(self.item(vcenter=f.name), f, True, 5)
+            f = self.facts(host=h, roots={}, name="127.0.0.1:%d" % api.port)
+            r = vci.plan_one(self.item(vcenter=f.name), f, True, 5, bundle_cas=[self.ca])
             self.assertEqual(r["status"], "ready")
-            out = vci.install_esxi(r, f, 30, False)
+            out = vci.install_esxi(r, f, 30, False, tls_verify=False)
         finally:
             api.close()
         self.assertEqual(out["status"], "installed", out)
@@ -1804,6 +1813,7 @@ class VmwareCertInstall(unittest.TestCase):
         self.assertEqual(out["verified"], ["the host (vCenter 127.0.0.1:%d shows it)" % api.port])
 
     def test_two_hosts_of_one_ca_add_the_chain_once(self):
+        import tempfile
         api = _FakeCertApi("api")
         hosts = {"esx01.example.mil": self.host(), "esx02.example.mil": self.host()}
 
@@ -1814,13 +1824,17 @@ class VmwareCertInstall(unittest.TestCase):
                 return self
         saved = vci.Facts
         vci.Facts = Facts
+        with tempfile.NamedTemporaryFile("w", suffix=".pem", delete=False) as tf:
+            tf.write(self.ca_pem)
+            bundle_path = tf.name
         try:
             name = "127.0.0.1:%d" % api.port
             items = [self.item(vcenter=name), self.item(vcenter=name, key="vc01|esxi|esx02.example.mil", name="esx02.example.mil")]
             res = vci.run(_Obj(check_mode=False), {"items": items, "action": "install", "trust_check": True, "validate_certs": False,
-                                                   "timeout": 5, "host_wait": 30, "vcenter_wait": 60})
+                                                   "timeout": 5, "host_wait": 30, "vcenter_wait": 60, "ca_bundle": bundle_path})
         finally:
             vci.Facts = saved
+            os.unlink(bundle_path)
             api.close()
         self.assertEqual([r["status"] for r in res["installed"]], ["installed", "installed"], res)
         posts = [c for c in api.calls if c[0] == "POST" and c[1].endswith("trusted-root-chains")]
@@ -1830,24 +1844,25 @@ class VmwareCertInstall(unittest.TestCase):
         self.assertNotIn("chain_added", res["installed"][0])
 
     def test_install_host_refused_or_not_shown(self):
-        f = self.facts(host=self.host(refuse=True), roots={self.ca_sha})
-        out = vci.install_esxi(vci.plan_one(self.item(), f, True, 5), f, 30, False)
+        trusted = {self.ca_sha: self.ca_pem}
+        f = self.facts(host=self.host(refuse=True), roots=trusted)
+        out = vci.install_esxi(vci.plan_one(self.item(), f, True, 5), f, 30, False, tls_verify=False)
         self.assertEqual(out["status"], "failed")
         self.assertIn("the host refused the certificate", out["reason"])
-        h = self.host()
+        h = self.host(update_cert=False)
         h.new_issuer = "CN=SOMETHING ELSE"
-        f = self.facts(host=h, roots={self.ca_sha})
-        out = vci.install_esxi(vci.plan_one(self.item(), f, True, 5), f, 0, False)
+        f = self.facts(host=h, roots=trusted)
+        out = vci.install_esxi(vci.plan_one(self.item(), f, True, 5), f, 0, False, tls_verify=False)
         self.assertEqual(out["status"], "failed")
         self.assertIn("installed, but after 0 s", out["reason"])
-        f = self.facts(roots={self.ca_sha})
+        f = self.facts(roots=trusted)
         self.assertEqual(vci.install_esxi(vci.plan_one(self.item(), f, True, 5), f, 30, True)["status"], "would install")
         self.assertIsNone(f.hosts["esx01.example.mil"].installed, "check mode changes nothing")
 
     def install_vc(self, mode, served, wait=60):
         api = _FakeCertApi(mode)
         try:
-            f = self.facts(name="127.0.0.1:%d" % api.port)
+            f = self.facts(name="127.0.0.1:%d" % api.port, roots={self.ca_sha: self.ca_pem})
             r = vci.plan_one(self.item("vcenter", vcenter=f.name), f, True, 5, tls=lambda h, p, t: self.old_der)
             seq = list(served)
             t = [0.0]
@@ -1885,7 +1900,7 @@ class VmwareCertInstall(unittest.TestCase):
         try:
             a = vci.Api("127.0.0.1", api.port, False, 5)
             a.login("vc01")
-            self.assertEqual(a.trusted_roots("vc01"), {self.ca_sha})
+            self.assertEqual(a.trusted_roots("vc01"), {self.ca_sha: self.ca_pem})
             a.add_roots("vc01", ["x"])
             a.logout()
         finally:
