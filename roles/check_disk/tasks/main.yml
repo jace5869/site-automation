@@ -19,6 +19,12 @@
   failed_when: false
   check_mode: false
 
+# df never ran (sudo password, no /bin/bash, no Python, not Linux): say why instead of failing on its missing output
+- name: Disk | df could not run on this host
+  ansible.builtin.fail:
+    msg: "df could not run on this host: {{ (_disk.msg | default(_disk.module_stderr | default('no output')) | string | trim | truncate(200)) }}"
+  when: _disk.stdout_lines is not defined
+
 - name: Disk | what df reported, per mount point
   ansible.builtin.set_fact:
     _disk_now: "{{ (_disk.stdout_lines | select('match', '^now ') | first | default('now 0')).split()[1] | int }}"

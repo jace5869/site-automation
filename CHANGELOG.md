@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.149.1 — 2026-12-02
+- **Disk check says why it could not run:** when `df` never ran on a host (sudo password, no `/bin/bash`, no Python, not Linux), `roles/check_disk` now fails with "df could not run on this host: <reason>" instead of "'dict object' has no attribute 'stdout_lines'". Test: `tests/test_check_disk_no_df_1491.py` (the services check was already guarded; covered too).
+- **To set up:** nothing; sync the project.
+
 ## 1.149.0 — 2026-12-01
 - **ANCC Wall "Ops board" view replaces Lights (`wall_fleet.py`, `wall_model.py`, `site_portal.py`, `wall-page.js`, `wall-page.css`, `wall-cards.js`, `wall-services.js`, `portal.js`, `wall-ops-board.js`, `wall-ops-board.css`):**
   - **Ops board replaces Lights:** Removed the duplicate **Lights** tab/view and its menu entries; default `portal_wall_view` is now `opsboard`. `?view=lights`, saved `sa.ancc.view: "lights"`, and `portal_wall_view: lights` redirect to the Ops board with the one-line notice `"Lights is now the Ops board"`. Removed dead Lights matrix code, CSS (`lmx-*`), and tests, moving freshness, priority-sort, site-order, and drawer tests to the Ops board.
