@@ -69,7 +69,7 @@
 {%- endmacro -%}
 {%- macro email_journal_cell(item, message, pad, border) -%}
 <td style="padding:{{ pad }};{{ border }}vertical-align:top;overflow-wrap:anywhere;word-break:break-word;">
-{%- if message %}<code>{{ item.code | e }}</code>
+{%- if message %}<code>{{ item.code | default("") | e }}</code>
 {%- else %}
 {%- if item.why | default('') %}<div><b>Why:</b> {{ item.why | e }}</div>{% endif %}
 {%- if item.fix | default('') %}<div><b>What to do:</b>
