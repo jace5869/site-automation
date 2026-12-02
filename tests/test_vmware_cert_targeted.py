@@ -125,6 +125,18 @@ class TestRequestSANs(unittest.TestCase):
         recap = vmware_cert_csr_result(due, [plan], {"check_mode": True, "connected": True})["certs"][0]
         self.assertEqual((recap["status"], recap["sans"]), ("would make", expected))
 
+    def test_host_mode_asks_nothing_and_checks_nothing(self):
+        calls = []
+
+        def generate(useIpAddressAsCommonName, **kw):
+            calls.append(sorted(kw))
+            return self.pem("esx04", ["esx04"])
+
+        host = self.esxi("esx04.example.mil", generate, "192.0.2.13")
+        _, [result] = self.make_esxi(host, request_san=["host"])
+        self.assertEqual(calls, [[]])
+        self.assertEqual((result["error"], result["csr_names"]), ("", ["esx04"]))
+
     def test_cn_must_be_the_fqdn(self):
         # every name in the SAN, but the CN is the short name: not ordered (the primary name is the FQDN)
         def short_cn(useIpAddressAsCommonName, spec):

@@ -80,8 +80,9 @@ servicenow_assignment_group: YOUR GROUP NAME   # who gets the incidents (exactly
 ## make another one). true = make them anyway, and print them in the job output.
 # vmware_cert_csr_without_servicenow: false
 
-## Required SAN types for every new VMware CSR. IP uses the management interface's IPv4 and
-## configured IPv6 addresses.
+## Required SAN types for every new VMware CSR (CN = the FQDN). IP uses the management interface's
+## IPv4 and configured IPv6 addresses. [host] alone = the names the host gives, unchecked (as before
+## 1.149.3).
 # vmware_cert_request_san: [fqdn, short, ip]
 
 # ---- servicenow ----------------------------------------------------------------------------------

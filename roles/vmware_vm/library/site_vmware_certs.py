@@ -548,6 +548,7 @@ def _esxi_csr(cm, names):
 
 def make_csrs(module, items, fields, validate_certs, timeout, request_san=REQUEST_SAN):
     request_san = request_san or REQUEST_SAN
+    host_names = list(request_san) == ["host"]      # [host]: the names the host gives, unchecked (before 1.149.3; the e2e simulator)
     out = []
     for it in items:
         saved = it.get("saved_csr")
@@ -564,10 +565,11 @@ def make_csrs(module, items, fields, validate_certs, timeout, request_san=REQUES
                 api = Api(host, port, validate_certs, timeout)
                 api.login(r["vcenter"])
                 try:
-                    required, fqdn = _vcenter_required_sans(api, r["name"], request_san)
+                    required, fqdn = _vcenter_required_sans(api, r["name"], request_san) if not host_names else ([], "")
                     if not saved:
                         spec = csr_spec(cur, host, fields, [san.split(":", 1)[1] for san in required])
-                        spec["common_name"] = fqdn          # the primary name (CN) is the FQDN, whatever the old certificate had
+                        if fqdn:
+                            spec["common_name"] = fqdn      # the primary name (CN) is the FQDN, whatever the old certificate had
                         r["planned_sans"] = spec["subject_alt_name"]
                         if not module.check_mode:
                             r["csr"] = api.tls_csr(r["vcenter"], spec)
@@ -577,7 +579,7 @@ def make_csrs(module, items, fields, validate_certs, timeout, request_san=REQUES
                 si = connect(r["vcenter"], validate_certs, timeout)
                 try:
                     esxi = _host(si.RetrieveContent(), r["name"])
-                    required, fqdn = _esxi_required_sans(esxi, request_san)
+                    required, fqdn = _esxi_required_sans(esxi, request_san) if not host_names else ([], "")
                     r["planned_sans"] = [san.split(":", 1)[1] for san in required]
                     if not saved and not module.check_mode:
                         version = _safe_attr(esxi, "config", "product", "version", default="version unknown")
@@ -601,7 +603,7 @@ def make_csrs(module, items, fields, validate_certs, timeout, request_san=REQUES
             what = []
             if missing:
                 what.append("%s in its SAN" % ", ".join(san.split(":", 1)[1] for san in missing))
-            if meta["cn"].strip().lower() != fqdn.lower():
+            if fqdn and meta["cn"].strip().lower() != fqdn.lower():
                 what.append("%s as its CN (primary name)" % fqdn)
             if what:
                 raise RuntimeError(coded_error("SA-VMCERT-23", "%s CSR lacks %s (%s)" % (r["name"], " and ".join(what), rejected_by)))
@@ -918,8 +920,8 @@ def main():
         module.fail_json(msg="the Python library cryptography is not in the execution environment (ansible-core needs it: an "
                              "execution environment without it is broken - see docs/EXECUTION_ENVIRONMENT.md)")
     if p["action"] == "csr":
-        if set(p["request_san"]).difference(REQUEST_SAN):
-            module.fail_json(msg="vmware_cert_request_san accepts only fqdn, short and ip")
+        if set(p["request_san"]).difference(REQUEST_SAN) and p["request_san"] != ["host"]:
+            module.fail_json(msg="vmware_cert_request_san accepts fqdn, short and ip - or [host] alone (the names the host gives, unchecked)")
         made = make_csrs(module, p["items"], p["fields"], p["validate_certs"], p["timeout"], p["request_san"])
         module.exit_json(changed=any(m["key_generated"] for m in made), made=made, check_mode=module.check_mode)
     if p["action"] in ("maintenance_enter", "maintenance_exit"):
