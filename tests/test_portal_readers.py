@@ -24,7 +24,9 @@ def router_paths(dispatch):
     # Discover the literals and require concrete examples for every regex.
     examples = ("/actions/example", "/actions/example/details", "/jobs/1", "/api/jobs/1",
                 "/api/jobs/1/progress", "/api/placement/1", "/api/actions/example",
-                "/api/approvals/1/approve", "/api/approvals/1/deny", "/api/approvals/1/placement")
+                "/api/approvals/1/approve", "/api/approvals/1/deny", "/api/approvals/1/placement",
+                "/api/zta/items/1", "/api/zta/items/1/notes", "/api/zta/items/1/validate", "/api/zta/items/1/revoke",
+                "/api/zta/import/preview", "/api/zta/import/apply")
     paths = set()
     for node in ast.walk(ast.parse(textwrap.dedent(inspect.getsource(dispatch)))):
         if not isinstance(node, ast.Constant) or not isinstance(node.value, str):
