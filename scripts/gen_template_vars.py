@@ -1057,6 +1057,7 @@ ONLY["solarwinds_db_max_age"] = ("ad_health_report.yml", "netmap_report.yml", "s
 # (name -> (the one task file, the words))
 for setting in ("cert_request_team_hosts", "cert_request_csr_in_work_note"):
     ONLY[setting] = ("cert_renew_csr.yml", "win_cert_renew_csr.yml", "vmware_cert_request.yml")
+ONLY["vmware_cert_request_san"] = ("vmware_cert_request.yml", "vmware_cert_renew.yml")
 
 NARROW = {"vmware_vcenters": ("protected_check.yml",
                               "Several vCenters: this job acts on the credential's vCenter only. The list is used here "

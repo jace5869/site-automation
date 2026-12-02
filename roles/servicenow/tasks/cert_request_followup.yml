@@ -47,6 +47,7 @@
   register: _cert_request_followup
   no_log: true
   when: not ansible_check_mode and (_cert_ritm.team | length > 0 or _cert_ritm_bundle | length > 0 or
+        _cert_ritm.csr.check | default('') == 'vmware_certs' or
         (cert_request_csr_in_work_note | bool and _cert_ritm.csr.csr_pem | default('') | length > 0))
 
 - name: Certificate request | ServiceNow follow-up information

@@ -98,8 +98,13 @@ def followup(call, request, bundle, bundle_location, csr_in_note):
             notes.append("CSR bundle %s: %s." % (name, location))
 
     csr = request["csr"]
+    csr_note = []
+    if csr.get("check") == "vmware_certs":
+        csr_note.append("CSR SANs for %s: %s" % (csr["host"], ", ".join(csr.get("sans") or []) or "none"))
     if csr_in_note and csr.get("csr_pem"):
-        notes.append("CSR for %s:\n%s" % (csr["host"], csr["csr_pem"]))
+        csr_note.append("CSR for %s:\n%s" % (csr["host"], csr["csr_pem"]))
+    if csr_note:
+        notes.append("\n".join(csr_note))
     for note in notes:
         status, _ = call("PATCH", item, {"work_notes": note})
         if status in (200, 204):

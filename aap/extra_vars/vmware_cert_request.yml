@@ -98,6 +98,10 @@
 ## issued certs.
 # vmware_cert_install_dir: "{{ vmware_cert_request_dir | default('', true) }}"
 
+## Required SAN types for every new VMware CSR. IP uses the management interface's IPv4 and
+## configured IPv6 addresses.
+# vmware_cert_request_san: [fqdn, short, ip]
+
 ## true = request a CSR for named targets regardless of days remaining ("forced - N days left")
 # vmware_cert_request_force: true
 

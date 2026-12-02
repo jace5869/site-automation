@@ -409,6 +409,14 @@
     _vcert_maintenance_in: "{{ _vcr_maint_records }}"
     _vcert_outputs_in: "{{ _vcr_outputs_log }}"
 
+- name: VMware certs | request | fail if CSR generation failed (SA-VMCERT-08 / SA-VMCERT-23)
+  ansible.builtin.fail:
+    msg: >-
+      {{ _csr_fail | map(attribute='error') | join('\n') }}
+  vars:
+    _csr_fail: "{{ _vcert_made.made | default([]) | selectattr('error') | list }}"
+  when: _csr_fail | length > 0
+
 - name: VMware certs | request | every vCenter was read
   ansible.builtin.include_tasks: vcenters_read.yml
   vars:
@@ -434,13 +442,6 @@
   ansible.builtin.fail:
     msg: "{{ (_vcr_maint_failed + _vcr_maint_exit_failed) | map(attribute='detail') | join(' || ') }}"
   when: (_vcr_maint_failed | length > 0) or (_vcr_maint_exit_failed | length > 0)
-
-- name: VMware certs | request | fail if CSR generation failed (SA-VMCERT-08)
-  ansible.builtin.fail:
-    msg: "{{ _csr_fail | map(attribute='error') | join(' || ') }}"
-  vars:
-    _csr_fail: "{{ (_vcert_made.made | default([])) | selectattr('error') | list if _vcert_made is defined and not _vcert_made is skipped else [] }}"
-  when: _csr_fail | length > 0
 
 - name: VMware certs | request | fail if any delivery output failed
   ansible.builtin.fail:

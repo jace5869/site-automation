@@ -80,6 +80,10 @@ servicenow_assignment_group: YOUR GROUP NAME   # who gets the incidents (exactly
 ## make another one). true = make them anyway, and print them in the job output.
 # vmware_cert_csr_without_servicenow: false
 
+## Required SAN types for every new VMware CSR. IP uses the management interface's IPv4 and
+## configured IPv6 addresses.
+# vmware_cert_request_san: [fqdn, short, ip]
+
 # ---- servicenow ----------------------------------------------------------------------------------
 ## Findings at or above this severity get a ticket: critical | warning. A ticket already open stays
 ## open while its finding is still there, even below this (the certificate renewal opens one for

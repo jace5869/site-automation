@@ -281,16 +281,20 @@ def vmware_cert_csr_result(due, made, opts=None):
         elif not o.get("connected") and not o.get("without_servicenow") and not o.get("has_output"):
             r["reason"] = ("no ServiceNow API credential: the CSR is made only with its ticket, which keeps it - a second CSR replaces "
                            "the key of the first (vmware_cert_csr_without_servicenow: true makes it and prints it)")
+        elif m and m.get("error"):
+            r.update(status="failed", reason=m["error"], code=m.get("code") or "SA-VMCERT-08",
+                     csr_subject=m.get("csr_subject", ""), sans=m.get("csr_names") or [])
         elif m is None or (o.get("check_mode") and not replay):
             r["status"] = "would make"
+            if m and "planned_sans" in m:
+                r["planned_sans"] = r["sans"] = m["planned_sans"]
             if has_pending and replace_pending:
                 r["replaced_pending"] = True
-        elif m.get("error"):
-            r.update(status="failed", reason=m["error"], code=m.get("code") or "SA-VMCERT-08")
         else:
-            r.update(status="made", delivered=(saved.get("request") or {}).get("delivered", []), csr=m["csr"], csr_subject=m.get("csr_subject", ""), sans=m.get("csr_names") or [],
+            sans = m.get("csr_names") or []
+            r.update(status="made", delivered=(saved.get("request") or {}).get("delivered", []), csr=m["csr"], csr_subject=m.get("csr_subject", ""), sans=sans,
                      csr_sha256=m.get("csr_sha256", ""), public_key_sha256=m.get("public_key_sha256", ""),
-                     csr_key=m.get("csr_key", ""), sans_same=kind == "vcenter",
+                     csr_key=m.get("csr_key", ""), sans_same={n.lower() for n in sans} == {n.lower() for n in r["sans"]},
                      file_name="%s-%s.%s" % (base, hashlib.sha256(m["csr"].encode("utf-8")).hexdigest()[:8], o.get("ext", "csr")))
             if has_pending and replace_pending:
                 r["replaced_pending"] = True
@@ -328,6 +332,9 @@ def vmware_cert_report(plan, result, not_checked, table, opts=None):
         if force:
             d_val = int(c.get("days", 0))
             what += " (forced - %s)" % ("EXPIRED %d days ago" % abs(d_val) if d_val < 0 else "%d days left" % d_val)
+        if "planned_sans" in r or r.get("status") == "made" or r.get("csr_subject"):
+            what += " | %s: %s" % ("Planned SANs" if "planned_sans" in r else "CSR SANs",
+                                   ", ".join(r.get("sans") or []) or "none")
         rows.append([c.get("days"), c.get("expires"), c.get("name"), c.get("signer"), tickets.get(c["id"], "-"), what])
         rs.append("critical" if int(c.get("days", 0)) < 0 or r.get("status") == "failed" else "warning")
     sections = []

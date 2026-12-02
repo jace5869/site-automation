@@ -247,6 +247,7 @@ class CatalogRun(unittest.TestCase):
             csrs = [dict(CSR, host=host, file_name=host + ".csr", expires="2026-12-10", retry_txt=True,
                          content_type="text/plain", csr=pem)
                     for host, pem in zip(hosts, [PEM, "metadata\n" + NEW_PEM, PEM, PEM + KEY])]
+            csrs[2].update(check="vmware_certs", sans=["esx01.example.mil", "esx01", "192.0.2.10"])
             play.write_text(yaml.safe_dump([{
                 "hosts": "localhost", "connection": "local", "gather_facts": False,
                 "vars": {"_sn_url": "http://localhost", "_sn_user": "user", "_sn_now": "2026-12-02 08:30 UTC",
@@ -292,8 +293,8 @@ class CatalogRun(unittest.TestCase):
                                        ("sc_req_item/ritm-3", "B"), ("sc_task/task-3", "B"),
                                        ("sc_req_item/ritm-4", "A"), ("sc_task/task-4", "A")])
         self.assertEqual([(ritm, note) for ritm, note in notes if note.startswith("CSR for ")],
-                         [("ritm-1", "CSR for lnx01:\n" + PEM), ("ritm-2", "CSR for lnx02:\n" + NEW_PEM),
-                          ("ritm-3", "CSR for esx01:\n" + PEM)])
+                         [("ritm-1", "CSR for lnx01:\n" + PEM), ("ritm-2", "CSR for lnx02:\n" + NEW_PEM)])
+        self.assertIn(("ritm-3", "CSR SANs for esx01: esx01.example.mil, esx01, 192.0.2.10\nCSR for esx01:\n" + PEM), notes)
         bundle_name = "linux-csr-bundle-20261202-0830.zip"
         self.assertIn(("ritm-1", "CSR bundle %s: on the configured share." % bundle_name), notes)
         for ritm in ("ritm-2", "ritm-4"):

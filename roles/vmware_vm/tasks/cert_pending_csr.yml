@@ -5,6 +5,7 @@
     vcenters: []
     items: "{{ _vcert_todo_ready }}"
     fields: "{{ vmware_cert_csr_fields | default({}, true) }}"
+    request_san: "{{ vmware_cert_request_san }}"
     validate_certs: "{{ vmware_validate_certs | bool }}"
   register: _vcert_made
   when: _vcert_todo_ready | length > 0

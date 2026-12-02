@@ -37,6 +37,7 @@ sys.path.insert(0, os.path.join(REPO, "roles", "vmware_vm", "library"))
 sys.path.insert(0, os.path.join(REPO, "roles", "site_email", "library"))
 
 from cert_order_filters import cert_request_bundle  # noqa: E402
+from vmware_cert_filters import vmware_cert_csr_result, vmware_cert_delivery_records, vmware_cert_email_deliveries  # noqa: E402
 
 PEM = "-----BEGIN CERTIFICATE REQUEST-----\nZHVtbXk=\n-----END CERTIFICATE REQUEST-----\n"
 
@@ -60,6 +61,132 @@ from cryptography.hazmat.primitives import hashes, serialization  # noqa: E402
 from cryptography.hazmat.primitives.asymmetric import rsa  # noqa: E402
 from cryptography.hazmat.primitives.serialization import pkcs7  # noqa: E402
 from cryptography.x509.oid import NameOID  # noqa: E402
+
+
+class TestRequestSANs(unittest.TestCase):
+    def setUp(self):
+        self.module = NS(check_mode=False)
+        self.key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        self.vcenter = "vc01.example.mil"
+
+    def pem(self, cn, names):
+        sans = []
+        for name in names:
+            address = vcert._ip(name)
+            sans.append(x509.IPAddress(address) if address else x509.DNSName(name))
+        builder = x509.CertificateSigningRequestBuilder().subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, cn)]))
+        return builder.add_extension(x509.SubjectAlternativeName(sans), critical=False).sign(
+            self.key, hashes.SHA256()).public_bytes(serialization.Encoding.PEM).decode("ascii")
+
+    def esxi(self, name, generate, ip, ipv6=None, tagged=True):
+        def nic(device, address, ipv6=None):
+            aliases = [NS(ipAddress=ipv6)] if ipv6 else []
+            return NS(device=device, key="key-" + device,
+                      spec=NS(ip=NS(ipAddress=address, ipV6Config=NS(ipV6Address=aliases))))
+
+        mgmt = nic("vmk1" if tagged else "vmk0", ip, ipv6)
+        adapters = [nic("vmk0", "192.0.2.99"), mgmt] if tagged else [mgmt]
+        net = NS(dnsConfig=NS(hostName=name.split(".")[0], domainName="example.mil"), vnic=adapters)
+        service = NS(selectedVnic=[mgmt.key] if tagged else [], candidateVnic=adapters)
+        return NS(name=name, config=NS(network=net, product=NS(version="9.0.0" if tagged else "8.0.3")),
+                  configManager=NS(certificateManager=NS(GenerateCertificateSigningRequest=generate),
+                                   virtualNicManager=NS(QueryNetConfig=lambda nicType: service)))
+
+    def make_esxi(self, *hosts, **kwargs):
+        by_name = {host.name: host for host in hosts}
+        items = [dict(vcenter=self.vcenter, kind="esxi", name=h.name, id=h.name, renew="csr", locked=True) for h in hosts]
+        with patch.object(vcert, "connect", return_value=NS(RetrieveContent=lambda: None)), \
+                patch.object(vcert, "disconnect"), patch.object(vcert, "_host", side_effect=lambda content, name: by_name[name]):
+            return items, vcert.make_csrs(self.module, items, {}, True, 30, **kwargs)
+
+    def test_esxi_spec_uses_management_vmk_and_dns_config(self):
+        expected = ["esx01.example.mil", "esx01", "192.0.2.10", "2001:db8::10"]
+        calls = []
+
+        def generate(useIpAddressAsCommonName, spec):
+            self.assertFalse(useIpAddressAsCommonName)
+            self.assertEqual(spec.kind, "Machine")
+            calls.append(list(spec.subjectAlternativeNames))
+            return self.pem("esx01", [expected[0].upper(), *expected[1:]])
+
+        host = self.esxi("esx01", generate, "192.0.2.10", "2001:0db8::10")
+        _, [result] = self.make_esxi(host)
+        self.assertEqual(calls, [expected])
+        self.assertEqual(result["error"], "")
+        self.assertEqual(result["csr_names"], [expected[0].upper(), *expected[1:]])
+
+        self.module.check_mode = True
+        due, [plan] = self.make_esxi(host)
+        self.assertEqual(calls, [expected])
+        self.assertEqual(plan["csr"], "")
+        recap = vmware_cert_csr_result(due, [plan], {"check_mode": True, "connected": True})["certs"][0]
+        self.assertEqual((recap["status"], recap["sans"]), ("would make", expected))
+
+    def test_esxi_fallback_missing_typed_ip_blocks_only_that_host(self):
+        calls = []
+
+        def reject_spec(useIpAddressAsCommonName, **kwargs):
+            calls.append("spec" in kwargs)
+            if kwargs:
+                raise vcert.vmodl.fault.InvalidArgument(invalidProperty="spec")
+            builder = x509.CertificateSigningRequestBuilder().subject_name(
+                x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "esx01.example.mil")]))
+            # A DNS SAN whose text is the configured IP still cannot satisfy the IP requirement.
+            sans = [x509.DNSName(n) for n in ("esx01.example.mil", "esx01", "192.0.2.10")]
+            return builder.add_extension(x509.SubjectAlternativeName(sans), critical=False).sign(
+                self.key, hashes.SHA256()).public_bytes(serialization.Encoding.PEM).decode("ascii")
+
+        bad = self.esxi("esx01.example.mil", reject_spec, "192.0.2.10", tagged=False)
+        good = self.esxi("esx02.example.mil",
+                         lambda **kw: self.pem("esx02", kw["spec"].subjectAlternativeNames), "192.0.2.11")
+        due, [failure, success] = self.make_esxi(bad, good)
+        self.assertEqual(calls, [True, False])
+        self.assertEqual((failure["code"], failure["csr"]), ("SA-VMCERT-23", ""))
+        self.assertIn("esx01.example.mil CSR lacks 192.0.2.10 in its SAN (ESXi 8.0.3 ignored the requested names)", failure["error"])
+        self.assertEqual(success["error"], "")
+        self.assertEqual([r["name"] for r in vmware_cert_delivery_records(due, [failure, success])], [good.name])
+        recap = vmware_cert_csr_result(due, [failure, success], {"connected": True})["certs"]
+        self.assertEqual([r["status"] for r in recap], ["failed", "made"])
+        [email] = vmware_cert_email_deliveries(recap, ["pki@example.mil"])
+        self.assertEqual([r["host"] for r in email["certs"]], [good.name])
+
+        _, [result] = self.make_esxi(bad, request_san=["fqdn", "short"])
+        self.assertEqual(result["error"], "")
+
+        bad.configManager.certificateManager._stub = NS(version="vim.version.v8_0_3_0")
+        calls.clear()
+        _, [failure] = self.make_esxi(bad)
+        self.assertEqual(calls, [False])
+        self.assertEqual(failure["code"], "SA-VMCERT-23")
+
+    def test_vcenter_rest_keeps_existing_names_and_adds_appliance_names(self):
+        old = {"parts": [["commonName", "service.example.mil"]], "sans": ["other.example.mil", "VC01.EXAMPLE.MIL"]}
+        expected = ["other.example.mil", "VC01.EXAMPLE.MIL", "service.example.mil", "vc01", "192.0.2.20", "2001:db8::20"]
+        calls = []
+
+        def call(method, path, body=None, auth=False):
+            calls.append((method, path))
+            if path == "/api/session":
+                return (201, "session") if auth else (204, None)
+            if path == "/api/appliance/networking/dns/hostname":
+                return 200, self.vcenter
+            if path == "/api/appliance/networking/interfaces/nic0":
+                return 200, {"ipv4": {"address": "192.0.2.20"}, "ipv6": {"addresses": [{"address": "2001:db8::20"}]}}
+            self.assertEqual((method, path), ("POST", "/api" + vcert.CSR_PATH))
+            self.assertEqual(body["subject_alt_name"], expected)
+            return 201, {"csr": self.pem("service.example.mil", body["subject_alt_name"])}
+
+        items = [dict(vcenter=self.vcenter, kind="vcenter", name=self.vcenter)]
+        with patch.object(vcert, "tls_der"), patch.object(vcert, "cert_record", return_value=old), \
+                patch.object(vcert.Api, "call", side_effect=call):
+            [result] = vcert.make_csrs(self.module, items, {}, True, 30)
+            self.module.check_mode = True
+            calls.clear()
+            [plan] = vcert.make_csrs(self.module, items, {}, True, 30)
+        self.assertEqual(result["error"], "")
+        self.assertEqual(result["csr_names"], expected)
+        self.assertEqual(plan["planned_sans"], expected)
+        self.assertNotIn(("POST", "/api" + vcert.CSR_PATH), calls)
 
 
 def _make_pki(host="esx01.example.mil", sans=("esx01.example.mil", "192.0.2.10"), days=365, expired=False, int_expired=False, leaf_future=False, int_future=False):
