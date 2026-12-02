@@ -119,10 +119,24 @@ def set_choices(spec, question, choices, multiselect=True, note="", empty_choice
             spec["spec"].pop()
         return spec, "nothing to offer, and no empty_choice: AAP needs at least one choice", []
     changes = list(added)
+    keep_install_defaults = question == "vmware_cert_install_for" and not required
+    if keep_install_defaults:
+        # Keep a saved host filter as an offered choice, even if the latest inventory can't offer it.
+        # The install check can then resolve it or fail instead of treating an empty filter as a search.
+        defaults = _list(q.get("default"))
+        if migrate_text:
+            defaults = [target for line in defaults
+                        for target in ([line] if " / " in line else re.split(r"[,;\s]+", line))
+                        if target.strip()]
+            if "default" in q:
+                q["default"] = _like(q["default"], defaults)
+        out.extend(d for d in dict.fromkeys(defaults) if d != empty_choice and d not in out)
     if migrate_text:
         q.update(type="multiselect" if multiselect else "multiplechoice",
                  question_name=add_question or q["question_name"], required=required,
-                 choices=[], default="", min=None, max=None)
+                 choices=[], min=None, max=None)
+        if not keep_install_defaults:
+            q["default"] = ""
         changes.append("replaced text input with a pick list")
     elif multiselect and kind == "multiplechoice":
         q["type"] = "multiselect"
@@ -130,12 +144,15 @@ def set_choices(spec, question, choices, multiselect=True, note="", empty_choice
     elif multiselect is False and kind == "multiselect":           # 1.123.0: one pick per run (NetApp - expand a volume)
         q["type"] = "multiplechoice"
         changes.append("made single select")
+    if question in ("vmware_cert_request_for", "vmware_cert_install_for") and q.get("required") != required:
+        q["required"] = required
+        changes.append("made required" if required else "made optional")
     old = q.get("choices")
     if _list(old) != out:
         q["choices"] = _like(old, out)
         changes.append("%d choice(s)" % len(out))
     if "default" in q:
-        keep = [d for d in _list(q["default"]) if d in out]
+        keep = [d for d in _list(q["default"]) if d in out and d != empty_choice]
         if q["type"] == "multiplechoice":
             keep = keep[:1]
         new_default = _like(q["default"], keep)

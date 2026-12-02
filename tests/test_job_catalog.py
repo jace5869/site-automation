@@ -29,13 +29,14 @@ class Catalog(unittest.TestCase):
             doc = yaml.safe_load(f)
         entries = {entry["name"]: entry for entry in doc["job_templates"] + doc["workflows"]}
         for name, variable, required in (
-            ("VMware - certificate request", "vmware_cert_request_for", True),
+            ("VMware - certificate request", "vmware_cert_request_for", False),
             ("VMware - certificate install - check", "vmware_cert_install_for", False),
             ("vCenter and ESXi certificate install, with an approval", "vmware_cert_install_for", False),
         ):
             question = next(q for q in entries[name]["survey"] if q["variable"] == variable)
             self.assertEqual((question["type"], question["required"], question["choices"]),
                              ("multiselect", required, [g.CERT_PICK_EMPTY]))
+            self.assertFalse(question.get("default"))
         approved = entries["VMware - certificate install - approved"]
         self.assertFalse(approved.get("survey"))
 

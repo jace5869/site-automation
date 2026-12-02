@@ -1886,10 +1886,9 @@ workflow) - then only the approval is left to a person.
 
 1. Run **AAP - set up job templates** to add the VMware certificate surveys and install workflow.
 2. On **VM - refresh the pick lists**, attach **VMware vCenter** and **Red Hat Ansible Automation Platform**. The AAP account needs the **Admin** role on the survey targets. Give the refresh job the same vCenter scope as the certificate jobs.
-3. Add these Variables and run the refresh. You can schedule the same job for periodic updates.
+3. Run the refresh to populate **VMware - certificate request**. To refresh the directory install surveys too, add the following variable. You can schedule the same job for periodic updates.
 
    ```yaml
-   vm_pick_cert_request_templates: ["VMware - certificate request"]
    vm_pick_cert_install_templates: ["VMware - certificate install - check", "vCenter and ESXi certificate install, with an approval"]
    ```
 

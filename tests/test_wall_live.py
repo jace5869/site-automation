@@ -194,6 +194,22 @@ class Vcenter(unittest.TestCase):
     def src(self, port, pw="pass"):
         return W.VcenterSource("127.0.0.1", "wall-reader", pw, verify=False, port=port)
 
+    def test_shape_resolves_datacenters_through_folders(self):
+        objs = []
+        for i, dc in enumerate(("DC A", "DC B")):
+            dc_ref, folder, nested, cluster = ((kind, "%s-%d" % (name, i)) for kind, name in (
+                ("Datacenter", "dc"), ("Folder", "folder"), ("Folder", "nested"), ("ClusterComputeResource", "cluster")))
+            objs.extend([
+                (*dc_ref, {"name": dc}),
+                (*folder, {"parent": dc_ref}),
+                (*nested, {"parent": folder}),
+                (*cluster, {"name": "Cluster A", "parent": nested}),
+                ("HostSystem", "host-%d" % i, {"name": "esx%02d.example.mil" % i, "parent": cluster}),
+            ])
+        snap = W.shape(objs)
+        self.assertEqual([(h["datacenter"], h["cluster"]) for h in snap["hosts"]], [("DC A", "Cluster A"), ("DC B", "Cluster A")])
+        self.assertEqual({c["datacenter"] for c in snap["clusters"]}, {"DC A", "DC B"})
+
     def test_shape(self):
         _vim, port = vim_stub(self)
         snap = self.src(port).poll()

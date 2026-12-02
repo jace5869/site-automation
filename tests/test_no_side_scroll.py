@@ -628,6 +628,8 @@ class SiteWideNoSideScroll(unittest.TestCase):
                     cdp.js("try { localStorage.setItem('portal_theme', %s); document.documentElement.setAttribute('data-theme', %s); } catch(e){}" % (json.dumps(theme), json.dumps(theme)))
                     ok = cdp.wait_js("!!(document.querySelector('#ancc-ops .ops-cmdbar') && document.querySelectorAll('#ancc-ops .ops-tile').length >= 4)", timeout=15)
                     self.assertTrue(ok, "Timed out waiting for /portal/ops (%s, %s, %dx%d)" % (layout, theme, width, height))
+                    self.assertTrue(cdp.js("document.querySelector('#ancc-ops').textContent.includes('Actions off (portal_ops_actions)')"))
+                    self.assertFalse(cdp.js("!!document.querySelector('[data-ops-act], #ops-maint-modal, #ancc-ops .ops-sel-zone')"))
                     time.sleep(0.2)
                     res = cdp.js("%s(%d)" % (CHECK_JS, width))
                     self.assertIsInstance(res, dict, (layout, theme, width, res))

@@ -444,19 +444,19 @@ class CertificatePickLists(unittest.TestCase):
         names = next(t["ansible.builtin.set_fact"]["_vm_pr_targets"] for t in tasks
                      if "_vm_pr_targets" in t.get("ansible.builtin.set_fact", {}))
         spec = next(t["site_aap_survey"]["targets"] for t in tasks if "site_aap_survey" in t)
-        variables = dict(vm_pick_snapshot_templates=[], vm_pick_snapshot_question="vm_snapshot_picks",
-                         vm_pick_reboot_templates=[], vm_pick_reboot_question="vm_reboot_picks",
-                         vm_pick_cert_request_templates=["VMware - certificate request"],
-                         vm_pick_cert_install_templates=["VMware - certificate install - check",
-                                                         {"template": "Certificate install workflow", "kind": "workflow"}],
+        with open(os.path.join(REPO, "roles/vmware_vm/defaults/main.yml")) as f:
+            variables = yaml.safe_load(f)
+        variables.update(vm_pick_cert_install_templates=["VMware - certificate install - check",
+                                                        {"template": "Certificate install workflow", "kind": "workflow"}],
                          _vm_pr_when="2026-12-02 12:00")
         templar = Templar(loader=DataLoader(), variables=variables)
         variables["_vm_pr_targets"] = templar.template(trust_as_template(names))
         for certs in ([], [self.host]):
             variables["_vm_pr_certs"] = self.filters.vmware_cert_pick_choices(certs)
             surveys = Templar(loader=DataLoader(), variables=variables).template(trust_as_template(spec))
+            self.assertEqual(surveys[0]["template"], "VMware - certificate request")
             self.assertEqual([(t["question"], t["kind"], t["required"]) for t in surveys], [
-                ("vmware_cert_request_for", "", True), ("vmware_cert_install_for", "", False),
+                ("vmware_cert_request_for", "", False), ("vmware_cert_install_for", "", False),
                 ("vmware_cert_install_for", "workflow", False)])
             for survey in surveys:
                 self.assertEqual(survey["choices"], variables["_vm_pr_certs"]["choices"])
@@ -1203,6 +1203,16 @@ class PlaybookValidationTests(unittest.TestCase):
         if extra_env:
             env.update(extra_env)
         return subprocess.run(cmd, cwd=REPO, env=env, capture_output=True, text=True)
+
+    def test_vmware_install_only_validates_exact_targets_for_directory(self):
+        common = {"vmware_cert_install_search": True, "vmware_cert_only": "esx*"}
+        snow = self._run_pb("vmware_cert_install_check.yml", dict(common, vmware_cert_install_source="servicenow"))
+        output = snow.stdout + snow.stderr
+        self.assertIn("read the certificates of vCenter and its ESXi hosts (ServiceNow)", output)
+        self.assertNotIn("Use exact host names without wildcards", output)
+        directory = self._run_pb("vmware_cert_install_check.yml", dict(common, vmware_cert_install_source="directory"))
+        self.assertNotEqual(directory.returncode, 0)
+        self.assertIn("Use exact host names without wildcards (esx*)", directory.stdout + directory.stderr)
 
     def test_mail_retries_once_with_only_individual_csrs_after_zip_refusal(self):
         root = Path(self.tmp)

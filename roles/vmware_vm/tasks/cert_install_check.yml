@@ -4,15 +4,11 @@
 # Ready ones go to the approval and the install job (set_stats vmware_cert_install_plan) and this job FAILS on purpose
 # ("NEEDS APPROVAL") so the workflow takes its "Run on fail" path:
 #   [VMware - certificate install - check] --Run on fail--> [Approval] --Run on success--> [VMware - certificate install - approved]
-- name: VMware certs | install | normalize source, RITM, directory, and host targets
+- name: VMware certs | install | normalize source, RITM, and directory
   ansible.builtin.set_fact:
     _vci_source: "{{ vmware_cert_install_source | default('servicenow', true) | string | trim | lower }}"
     _vci_ritm: "{{ vmware_cert_install_ritm | default('', true) | string | trim | upper }}"
     _vci_dir: "{{ (vmware_cert_install_dir | default('', true) or vmware_cert_request_dir | default('', true)) | string | trim }}"
-    _vci_for: >-
-      {%- set raw = vmware_cert_install_for if (vmware_cert_install_for | default([], true) | length > 0)
-                    else vmware_cert_only | default([], true) -%}
-      {{ raw | vmware_cert_target_inputs }}
     _vci_ca_bundle: >-
       {%- set f = cert_install_ca_bundle | default('') | string | trim -%}
       {{ '' if not f else (f if f.startswith('/') else playbook_dir ~ '/' ~ (f[10:] if f.startswith('playbooks/') else f)) }}
@@ -153,6 +149,14 @@
   when: _vci_source == 'servicenow'
 
 # ---- Source: Directory / SMB ----
+- name: VMware certs | install | normalize directory host targets
+  ansible.builtin.set_fact:
+    _vci_for: >-
+      {%- set raw = vmware_cert_install_for if (vmware_cert_install_for | default([], true) | length > 0)
+                    else vmware_cert_only | default([], true) -%}
+      {{ raw | vmware_cert_target_inputs }}
+  when: _vci_source == 'directory'
+
 - name: VMware certs | install | directory source settings (SA-VMCERT-18 / SA-VMCERT-01)
   ansible.builtin.assert:
     that:

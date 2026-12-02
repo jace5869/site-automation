@@ -16,6 +16,7 @@ import os
 import re
 import threading
 import time
+from urllib.parse import quote
 
 try:
     import ops_match
@@ -171,10 +172,30 @@ def _build_fleet_lookup(fleet_snap, opts):
     if not isinstance(fleet_snap, dict):
         return by_key, ad_dcs
     nodes = fleet_snap.get("nodes") or []
+    node_meta = fleet_snap.get("node_meta") or {}
+    fleet_groups = fleet_snap.get("groups") or []
+    all_groups = fleet_snap.get("all_groups") or {}
+    group_names = all_groups.get("names") or []
+    groups_by_node = all_groups.get("by_node") or {}
+    by_short = {}
     svc_from = (opts or {}).get("service_from", "group:svc_*")
     pri_map = (opts or {}).get("service_priority") or {}
     svc_names = (opts or {}).get("service_names") or {}
     for n in nodes:
+        if isinstance(n, (list, tuple)) and len(n) >= 15:
+            # wall_fleet.ROW: the compact row holds status and identity, node_meta holds the Orion window.
+            if "v" in (n[12] or ""):       # VMware-only entry
+                continue
+            nid = str(n[13])
+            if all_groups:
+                groups = [group_names[i] for i in groups_by_node.get(nid, ())
+                          if isinstance(i, int) and 0 <= i < len(group_names)]
+            else:
+                groups = [fleet_groups[i][0] for i in [n[0], *(n[14] or ())]
+                          if isinstance(i, int) and 0 <= i < len(fleet_groups) and fleet_groups[i][1] in ("g", "c")]
+            meta = node_meta.get(nid) or {}
+            n = dict(meta, caption=n[1], ip=n[2], status={"d": "down", "m": "unmanaged"}.get(n[3], n[3]),
+                     since=n[6], groups=groups)
         if not isinstance(n, dict):
             continue
         cap = str(n.get("caption") or n.get("Caption") or n.get("name") or "").strip()
@@ -240,10 +261,13 @@ def _build_fleet_lookup(fleet_snap, opts):
             "pri": svc_pri,
             "is_dc": is_dc,
         }
-        for tok in (cap, dns, _short(cap), _short(dns)):
+        for tok in (cap, dns):
             k = tok.strip().lower()
-            if k and k not in by_key:
-                by_key[k] = rec
+            if k:
+                by_key.setdefault(k, rec)
+                by_short.setdefault(_short(k), rec)
+    for k, rec in by_short.items():
+        by_key.setdefault(k, rec)
     return by_key, ad_dcs
 
 
@@ -472,7 +496,7 @@ def build_ops_model(
 
     for src_key, src in vc_srcs:
         vc_name = str(src.get("name") or src_key)
-        vc_id = _slug(_short(vc_name), "vc")
+        vc_id = quote(vc_name.casefold(), safe="")
         state = str(src.get("state") or "never")
         at = src.get("at")
         age_s = max(0.0, now - float(at)) if isinstance(at, (int, float)) else None
@@ -581,7 +605,7 @@ def build_ops_model(
         cl_meta = {}
         for c_item in (snap.get("clusters") or ()):
             if isinstance(c_item, dict) and c_item.get("name"):
-                cl_meta[str(c_item["name"])] = c_item
+                cl_meta[str(c_item.get("datacenter") or ""), str(c_item["name"])] = c_item
 
         # Build host rows grouped by cluster
         clusters_map = {}
@@ -590,8 +614,9 @@ def build_ops_model(
                 continue
             hname = str(h["name"])
             hshort = _short(hname)
-            hid = "%s:%s" % (vc_id, _slug(hshort, "host"))
+            hid = "%s:%s" % (vc_id, quote(hname.casefold(), safe=""))
             cl_name = str(h.get("cluster") or "(standalone)")
+            dc_name = str(h.get("datacenter") or "")
             raw_state = str(h.get("state") or "")
             maint = h.get("maint") is True
             down = (not maint) and (raw_state in DOWN_STATES)
@@ -759,7 +784,7 @@ def build_ops_model(
                 "ad_dc": ad_dc_name,
             }
             all_hosts_flat.append(host_obj)
-            clusters_map.setdefault(cl_name, []).append(host_obj)
+            clusters_map.setdefault((dc_name, cl_name), []).append(host_obj)
 
             # Generate priority alerts for this host
             if maint:
@@ -871,13 +896,14 @@ def build_ops_model(
                         })
 
         clusters_out = []
-        for cl_name in sorted(clusters_map.keys()):
-            cl_hosts = sorted(clusters_map[cl_name], key=lambda x: x["name"].lower())
-            cm = cl_meta.get(cl_name) or {}
+        for dc_name, cl_name in sorted(clusters_map):
+            cl_hosts = sorted(clusters_map[dc_name, cl_name], key=lambda x: x["name"].lower())
+            cm = cl_meta.get((dc_name, cl_name)) or {}
             is_vsan = bool(cm.get("vsan")) or any("vsan" in str(d.get("type") or "").lower() for d in raw_dss if any(h["name"] in (d.get("hosts") or ()) for h in cl_hosts))
             clusters_out.append({
-                "id": "%s:%s" % (vc_id, _slug(cl_name, "cl")),
+                "id": "%s:%s:%s" % (vc_id, quote(dc_name, safe=""), quote(cl_name, safe="")),
                 "name": cl_name,
+                "datacenter": dc_name,
                 "vc": vc_name,
                 "vc_id": vc_id,
                 "vsan": is_vsan,

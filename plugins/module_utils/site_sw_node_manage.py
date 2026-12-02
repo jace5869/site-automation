@@ -51,9 +51,8 @@ def manage_one(client, host, match, action, span, check, deadline, clock, tz):
     args = ["N:%d" % nid]
     if action == "unmanage":
         until = rs.stamp(now + span)
-        start, end = rs.parse(n["from"], tz), rs.parse(n["until"], tz)        # a naive SWIS time: the site's zone
-        if (n["unmanaged"] or (existing and start is not None and start <= now)) and (
-                end is None or end >= rs.parse(until)):
+        end = rs.parse(n["until"], tz)        # a naive SWIS time: the site's zone
+        if n["unmanaged"] and (end is None or end >= rs.parse(until)):
             return dict(row, why="already unmanaged until %s - left as it is" % (n["until"] or "?"))
         args.extend([rs.stamp(now), until, False])
         detail = "until " + until

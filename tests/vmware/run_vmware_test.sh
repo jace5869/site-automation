@@ -349,7 +349,8 @@ print("\n".join(c) if len(sys.argv) < 5 else c[int(sys.argv[4])])' "$work/survey
 }
 # (vm_pick_snapshot_offer_held false here: only what the cleanup could delete - the held ones offered: after the picks)
 picklist='{"vm_pick_snapshot_templates": ["VM - delete picked snapshots", {"template": "61", "kind": "workflow"}],
-           "vm_pick_reboot_templates": ["VM - restart picked VMs"], "vm_pick_snapshot_offer_held": false}'
+           "vm_pick_reboot_templates": ["VM - restart picked VMs"], "vm_pick_snapshot_offer_held": false,
+           "vm_pick_cert_request_templates": []}'
 # (on DC0_C0_RP0_VM1, which keeps keep-me: vcsim cannot take a snapshot of a VM whose snapshots were all deleted)
 run "pick lists: two snapshots of the same name, and a third" ok vm_snapshot.yml -e vm_names=DC0_C0_RP0_VM1 -e vm_snapshot_name=pick-a -- "Took snapshot"
 VMWARE_PORT=$port "$py" "$here/vcsim.py" snap DC0_C0_RP0_VM1 pick-a
@@ -375,11 +376,11 @@ run "pick lists again, nothing new: no choice changed (at most the time of the l
     -- "question vm_snapshot_picks: 3 choice(s) - " && ! grep -q "updated: 3 choice" "$work/out.txt" && echo "ok   -   ...the same choices" \
     || { echo "FAIL -   ...the choices were written again"; fails=$((fails + 1)); }
 run "pick lists: a template that is not there - the others are still written, the job fails and says so" fail vm_pick_refresh.yml \
-    -e '{"vm_pick_snapshot_templates": ["Nope", "VM - delete picked snapshots"], "vm_pick_snapshot_offer_held": false}' \
+    -e '{"vm_pick_snapshot_templates": ["Nope", "VM - delete picked snapshots"], "vm_pick_snapshot_offer_held": false, "vm_pick_cert_request_templates": []}' \
     -- "NOT UPDATED template Nope (question vm_snapshot_picks): no job template or workflow job template Nope that the AAP user can see" \
        "job template VM - delete picked snapshots, question vm_snapshot_picks: 3 choice(s) - "
 # 1.118.3: a survey another job made first (only report_email_also): the refresh adds the pick list's question
-emq='{"vm_pick_snapshot_templates": [{"template": "Email question only", "kind": "workflow"}], "vm_pick_snapshot_offer_held": false}'
+emq='{"vm_pick_snapshot_templates": [{"template": "Email question only", "kind": "workflow"}], "vm_pick_snapshot_offer_held": false, "vm_pick_cert_request_templates": []}'
 run "pick lists, as Check: a survey with only the email question - says it would add the question" ok vm_pick_refresh.yml --check -e "$emq" \
     -- "would add the question vm_snapshot_picks to workflow job template Email question only"
 run "pick lists: a survey with only the email question - the question added after it" ok vm_pick_refresh.yml -e "$emq" \
@@ -391,7 +392,7 @@ assert [q["variable"] for q in s] == ["report_email_also", "vm_snapshot_picks"],
 assert (s[1]["type"], s[1]["required"], s[1]["question_name"]) == ("multiselect", True, "Which snapshots to delete?"), s[1]
 assert len(s[1]["choices"]) == 3, s[1]' "$work/survey.jsonl" && echo "ok   -   ...the email question first and untouched, then Which snapshots to delete? (3 choices)" \
     || { echo "FAIL -   ...question added"; fails=$((fails + 1)); }
-run "pick lists: no template named - says which settings" fail vm_pick_refresh.yml -- "Nothing to refresh: name the templates"
+run "pick lists: no template named - says which settings" fail vm_pick_refresh.yml -e '{"vm_pick_cert_request_templates": []}' +    -- "Nothing to refresh: name the templates"
 (unset CONTROLLER_HOST; run "pick lists: no AAP credential - says which credential" fail vm_pick_refresh.yml -e "$picklist" \
     -- 'No AAP connection: attach a credential of type \"Red Hat Ansible Automation Platform\"') || fails=$((fails + 1))
 INV="$work/inv-noaap.yml" run "pick lists: the inventory cannot tell which VM is AAP - no VM is offered" fail vm_pick_refresh.yml -e "$picklist" \
@@ -448,7 +449,7 @@ run "picked snapshots, confirmed on their own: the rest deleted, the one already
 check "  ...only keep-me left" DC0_C0_RP0_VM1 "','.join(s['name'] for s in v['snapshots'])" "keep-me"
 # 1.118.3: the held snapshots offered too (vm_pick_snapshot_offer_held, the default), each saying why - never the AAP server's
 run "pick lists, the held ones too: keep-me offered with why, the AAP server's aap-snap never" ok vm_pick_refresh.yml \
-    -e '{"vm_pick_snapshot_templates": ["VM - delete picked snapshots"]}' \
+    -e '{"vm_pick_snapshot_templates": ["VM - delete picked snapshots"], "vm_pick_cert_request_templates": []}' \
     -- "VMware pick lists: 1 snapshot(s) to delete" "Snapshots: 1 offered (1 held from the automatic cleanup, offered with the reason)" \
        "1 held back: 1 the AAP server's own snapshot - never deleted by a job" '[held: name says keep] [127.0.0.1/vm-'
 [ "$(choices job 51 | grep -c 'keep-me.*\[held: name says keep\] \[127.0.0.1/vm-[0-9]*/[0-9]*\]$')" = 1 ] && ! choices job 51 | grep -q aap-snap \
@@ -2720,9 +2721,9 @@ run "...the search: the host's certificate is the new one - nothing waits" ok vm
 # VMware - certificate request (on demand): a CSR and an order for the hosts named, now
 mkdir -p "$work/pending-dir"
 creq="{\"cert_renew_catalog_item\": \"DoD PKI Certificate Request\", \"cert_renew_catalog_variables\": {\"requested_for\": \"jdoe\", \"contact_method\": \"email\"}, \"vmware_cert_request_maintenance\": false, \"vmware_cert_pending_dir\": \"$work/pending-dir\"}"
-run "certificate request: no name - refused, nothing read or sent" fail vmware_cert_request.yml -e "$creq" -- "Name the vCenter or ESXi host(s)"
+run "certificate request: no name - refused, nothing read or sent" fail vmware_cert_request.yml -e "$creq" -- "SA-VMCERT-01: Pick the vCenter or ESXi hosts"
 run "...a wildcard - refused (each name gets a CSR and a request)" fail vmware_cert_request.yml -e "$creq" -e '{"vmware_cert_request_for": ["DC0_C0_*"]}' \
-    -- "takes exact names, no * or ? (DC0_C0_*)"
+    -- "Use exact host names without wildcards (DC0_C0_"
 n1=$(cn csn3)
 run "...dry run: what it would do, nothing made or sent" ok vmware_cert_request.yml --check -e "$creq" -e '{"vmware_cert_request_for": ["DC0_C0_H1"]}' \
     -- "DC0_C0_H1 | DC0_C0_H1.csr | would make the CSR, and order it"

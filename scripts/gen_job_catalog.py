@@ -205,7 +205,7 @@ SURVEYS = {
                      "accounts", "certs", "patching"], "default": "daily", "required": False}],
     "VMware - certificate request": [   # docs/VMWARE.md, Request a certificate now
         {"question_name": "Which vCenter or ESXi hosts need a certificate?", "variable": "vmware_cert_request_for",
-         "type": "multiselect", "choices": [CERT_PICK_EMPTY], "required": True},
+         "type": "multiselect", "choices": [CERT_PICK_EMPTY], "required": False},
         {"question_name": "Enter maintenance mode before CSR (ESXi hosts)?", "variable": "vmware_cert_request_maintenance",
          "type": "multiplechoice", "choices": ["true", "false"], "default": "true", "required": False},
         {"question_name": "Order in ServiceNow catalog?", "variable": "vmware_cert_request_servicenow",

@@ -157,6 +157,7 @@
 #   "*xa01cmv07*": "STIG Manager"
 #   "*xa01db01*": {name: "Database", pri: 1}
 # portal_operations: true                           # enable Operations tab (ANCC Operations VI/NetApp, NetApp, ESXi / VMware, Active Directory)
+# portal_ops_actions: false                          # 1.150.0 is read-only; launch comes in a later release
 # portal_ops_unmanage_template: "SolarWinds - unmanage / re-manage hosts"  # AAP template for SolarWinds unmanage / re-manage
 # portal_ops_maint_template: "VMware - host maintenance mode"              # AAP template for ESXi maintenance mode
 # portal_ops_unmanage_flag_hours: 8                 # hours before an unmanaged host flags as P2 on ANCC Operations

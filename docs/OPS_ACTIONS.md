@@ -1,6 +1,6 @@
 # Operations host actions
 
-Two AAP job templates for the Operations page. Both run on the AAP side, so leave Limit empty.
+Run these two jobs from AAP with Limit empty. ANCC Operations is read-only in 1.150.0. Launch comes in a later release.
 
 Each run needs a reason and hosts:
 - a host list (the survey takes names separated by commas or newlines, Variables also take a YAML list),

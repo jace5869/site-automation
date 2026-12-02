@@ -157,7 +157,7 @@
     return Object.keys(ST.selectedHosts).filter(function (k) { return !!ST.selectedHosts[k]; });
   }
   function canRun() {
-    return !!(ST.data && ST.data.me && ST.data.me.can_run);
+    return !!(ST.data && ST.data.me && ST.data.me.actions_enabled && ST.data.me.can_run);
   }
   function canFeedback() {
     return !!(ST.data && ST.data.me && ST.data.me.can_feedback);
@@ -609,6 +609,8 @@
 
     var tools = el("div", "ops-tools", [
       el("span", "ops-chip " + (anyStale ? "warn" : "ok"), freshLbl),
+      canRun() ? null : el("span", "ops-chip maint", d.me && d.me.actions_enabled
+        ? "Read-only (no Run role)" : "Actions off (portal_ops_actions)"),
       el("div", "ops-seg ops-hide-tv", [btnSplit, btnGrid], { role: "group", "aria-label": "Operations layout" }),
       pauseTilesBtn,
       adminFbLink,
@@ -1035,6 +1037,7 @@
         if (runAllowed) {
           clTitleNode = el("button", "ops-sel-zone" + (cAll ? " all-sel" : ""), [
             el("strong", "ops-mono", cl.name),
+            cl.datacenter ? el("span", "ops-chip", cl.datacenter) : null,
             el("span", "ops-chip", cl.vsan ? "vSAN" : "FC/NFS"),
             el("span", "ops-chip " + (cSel ? "info" : ""), (cAll ? "☑ " : "☐ ") + cSel + "/" + cIds.length + " hosts")
           ], { type: "button", title: "Click cluster to select all its hosts" });
@@ -1046,6 +1049,7 @@
         } else {
           clTitleNode = el("div", "ops-badges", [
             el("strong", "ops-mono", cl.name),
+            cl.datacenter ? el("span", "ops-chip", cl.datacenter) : null,
             el("span", "ops-chip", cl.vsan ? "vSAN" : "FC/NFS"),
             el("span", "ops-chip", cIds.length + " hosts")
           ]);
@@ -1387,7 +1391,7 @@
         el("div", "ops-panel-hd", [
           el("h2", "", "■ VI Fleet — vCenter Health & Per-Host Gauges"),
           el("div", "ops-badges", [
-            canRun() ? el("span", "ops-chip info ops-hide-tv", "Click vCenter / Cluster to select all hosts") : el("span", "ops-chip maint", "Read-only (no Run role)"),
+            canRun() ? el("span", "ops-chip info ops-hide-tv", "Click vCenter / Cluster to select all hosts") : null,
             selAllBtn
           ])
         ]),
@@ -1437,7 +1441,7 @@
         el("h2", "", "■ VI Fleet — vCenters, Clusters & Per-Host Gauges"),
         canRun()
           ? el("span", "ops-chip info ops-hide-tv", "Click vCenter / Cluster header to select all hosts")
-          : el("span", "ops-chip maint", "Read-only (no Run role)")
+          : null
       ]),
       el("div", "ops-panel-bd", [
         buildSelectionBar(true),
@@ -1473,7 +1477,7 @@
       tClose.addEventListener("click", function () { tModal.classList.remove("show"); });
       document.body.appendChild(tModal);
     }
-    if (!document.getElementById("ops-maint-modal")) {
+    if (canRun() && !document.getElementById("ops-maint-modal")) {
       var mClose = el("button", "ops-btn sm", "✕ Close", { type: "button" });
       var mModal = el("div", "ops-modal-bg", [
         el("div", "ops-modal", [

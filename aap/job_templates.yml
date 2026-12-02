@@ -1761,7 +1761,7 @@ job_templates:
         type: multiselect
         choices:
           - (no VMware certificate targets available; run VM - refresh the pick lists)
-        required: true
+        required: false
       - question_name: Enter maintenance mode before CSR (ESXi hosts)?
         variable: vmware_cert_request_maintenance
         type: multiplechoice

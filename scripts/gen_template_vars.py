@@ -911,7 +911,7 @@ vm_deploy_assignment_group: YOUR GROUP NAME       # REQUIRED: only this group's 
     "vm_pick_refresh.yml": ("VM - refresh the pick lists", "VMware vCenter, Red Hat Ansible Automation Platform", "", """\
 vm_pick_snapshot_templates: ["VM - delete picked snapshots (workflow)"]   # whose survey lists the snapshots to delete
 vm_pick_reboot_templates: ["VM - restart picked VMs (workflow)"]          # whose survey lists the VMs to restart
-# vm_pick_cert_request_templates: ["VMware - certificate request"]
+# vm_pick_cert_request_templates: ["VMware - certificate request"]  # refreshed by default; [] skips the request survey
 # vm_pick_cert_install_templates: ["VMware - certificate install - check", "vCenter and ESXi certificate install, with an approval"]
 """),
     "vm_reboot.yml": ("VM - restart", "VMware vCenter", "", ""),

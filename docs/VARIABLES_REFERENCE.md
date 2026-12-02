@@ -2380,8 +2380,9 @@ File: `roles/site_portal_stack/defaults/main.yml`
 | `portal_ops_board_area` | `country` | 1.149.0: Ops board matrix area columns — country (default: first 2 letters of site code, upper case, e.g. DE, IT, DJ) or site (one column per site code); ?? for nodes with no site code |
 | `portal_ops_board_owner_property` | `Owner` | 1.149.0: SolarWinds node custom property shown as Owner on ANCC Ops board (empty hides Owner column and filter) |
 | `portal_operations` | `true` | 1.144.0: enable the Operations dropdown tab (ANCC Operations VI/NetApp, NetApp, ESXi / VMware, Active Directory) |
-| `portal_ops_unmanage_template` | `"SolarWinds - unmanage / re-manage hosts"` | 1.150.0: AAP job template launched from ANCC Operations for SolarWinds unmanage / re-manage (extra_vars: hosts, action, duration, reason, dry_run) |
-| `portal_ops_maint_template` | `"VMware - host maintenance mode"` | 1.150.0: AAP job template launched from ANCC Operations for ESXi enter / exit maintenance mode (extra_vars: hosts, action, duration, reason, dry_run) |
+| `portal_ops_actions` | `false` | 1.150.0: ANCC Operations is read-only by default; launch comes in a later release |
+| `portal_ops_unmanage_template` | `"SolarWinds - unmanage / re-manage hosts"` | 1.150.0: AAP job template for future ANCC Operations SolarWinds actions |
+| `portal_ops_maint_template` | `"VMware - host maintenance mode"` | 1.150.0: AAP job template for future ANCC Operations ESXi maintenance actions |
 | `portal_ops_unmanage_flag_hours` | `8` | 1.150.0: hours after which an unmanaged host is flagged as a P2 governance warning on ANCC Operations (1 to 720) |
 | `portal_wall_enclave` | `"{{ site_enclave \| default('', true) }}"` | shown beside the title; one portal serves one enclave |
 | `portal_wall_seconds` | `60` | the collector reads vCenter (and ONTAP) every this many seconds (30 to 3600), whether or not anyone looks |
@@ -2962,7 +2963,7 @@ File: `roles/vmware_vm/defaults/main.yml`
 | `vm_pick_snapshot_question` | `vm_snapshot_picks` | the question's Answer variable name |
 | `vm_pick_reboot_templates` | `[]` | e.g. ["VM - restart picked VMs (workflow)"] |
 | `vm_pick_reboot_question` | `vm_reboot_picks` | the question's Answer variable name |
-| `vm_pick_cert_request_templates` | `[]` | Refresh certificate choices in the named templates. Set either list on VM - refresh the pick lists to opt in. |
+| `vm_pick_cert_request_templates` | `["VMware - certificate request"]` | Refresh the request survey by default. Set the install list to refresh directory install surveys too. |
 | `vm_pick_cert_install_templates` | `[]` |  |
 | `vm_pick_max_choices` | `200` | a list never has more choices than this (the rest is counted in the job's output) |
 | `vm_pick_snapshot_min_age_days` | `0` | The snapshots offered: at least this many days old (0 = any age) - those the snapshot cleanup could delete, and (vm_pick_snapshot_offer_held) the ones it holds back, each saying why. |
