@@ -260,6 +260,68 @@ class ZtaUnitTests(unittest.TestCase):
         self.assertEqual(list(csv.reader(io.StringIO(encoded_csv.decode(), newline="")))[1], expected)
         self.assertEqual(zt.read_xlsx(encoded_xlsx)[0][1][1], expected)
 
+    def test_formula_escaped_exports_reimport_without_changes(self):
+        raw = (b"Pillar,Operational Activity,Expected Outcome,Documentation,Supporting Evidence,Owner Comment\n"
+               b"Users,-Activity,+Outcome,=Docs,@Evidence,\"'\rComment\"\n"
+               b"Users,Activity,Outcome,'\tTabbed,,\n"
+               b"Users,Ordinary,Outcome,'quoted,,\n")
+        self.import_file(raw)
+        before = self.store.snapshot()["items"]
+        by_activity = {item["operational_activity"]: item for item in before}
+        self.assertEqual(by_activity["-Activity"]["owner_comment"], "Comment")
+        self.assertEqual(by_activity["Activity"]["documentation"], "Tabbed")
+        self.assertEqual(by_activity["Ordinary"]["documentation"], "'quoted")
+        for fmt in ("csv", "xlsx"):
+            with self.subTest(fmt=fmt):
+                status, exported, _, filename = self.store.export_data(fmt=fmt)
+                self.assertEqual(status, 200)
+                result = self.import_file(exported, filename)
+                self.assertEqual((result["new"], result["changed"], result["unchanged"]), (0, 0, 3))
+                self.assertEqual(self.store.snapshot()["items"], before)
+
+    def test_import_status_with_embedded_target_date(self):
+        item = self.seed_item()
+        result = self.import_file(b"Operational Activity,Expected Outcome,Status\nActivity,Outcome,Planned (Q4 FY28)\n")
+        self.assertEqual(result["changed"], 1)
+        saved = self.store.get_item_detail(item["id"])["item"]
+        self.assertEqual((saved["status"], saved["target_date"]), ("Planned", "Q4 FY28"))
+
+    def test_import_service_owner_with_spaced_slash_and_no_org_column(self):
+        item = self.seed_item()
+        raw = zt.write_xlsx([
+            ("Users", ["Operational Activity", "Expected Outcome", "Service Owner"],
+             [["Activity", "Outcome", "Alex / Org B"]]),
+            ("Technology_Owners", ["Technology", "Service Owner"],
+             [["Tool", "Alex / Org B"], ["Other", "Alex/Org B"]]),
+        ])
+        self.import_file(raw, "owners.xlsx")
+        saved = self.store.get_item_detail(item["id"])["item"]
+        self.assertEqual((saved["service_owner"], saved["service_org"]), ("Alex", "Org B"))
+        owners = {t["technology"]: (t["service_owner"], t["org"]) for t in self.store.snapshot()["technologies"]}
+        self.assertEqual(owners, {"Tool": ("Alex", "Org B"), "Other": ("Alex/Org B", "")})
+
+    def test_reimport_blank_code_keeps_assigned_code_and_item_audit(self):
+        raw = b"Code,Pillar,Operational Activity,Expected Outcome\n,Users,Activity,Outcome\n"
+        self.import_file(raw)
+        saved = self.store.snapshot()["items"][0]
+        before = self.store.get_item_detail(saved["id"])
+        self.assertTrue(saved["code"])
+        result = self.import_file(raw)
+        self.assertEqual((result["changed"], result["unchanged"]), (0, 1))
+        after = self.store.get_item_detail(saved["id"])
+        self.assertEqual(after["item"]["code"], saved["code"])
+        self.assertEqual(after["history"], before["history"])
+
+    def test_full_export_reimports_5000_data_rows(self):
+        headers = ["Pillar", "Operational Activity", "Expected Outcome"]
+        rows = [("Users", "Activity", "Outcome %d" % i) for i in range(5000)]
+        result = self.import_file(zt.write_csv(headers, rows))
+        self.assertEqual(result["new"], 5000)
+        status, raw, _, filename = self.store.export_data(fmt="xlsx", scope="full")
+        self.assertEqual(status, 200)
+        result = self.import_file(raw, filename)
+        self.assertEqual((result["new"], result["changed"], result["unchanged"]), (0, 0, 5000))
+
     def test_conflict_rejects_stale_field_and_keeps_disjoint_edits(self):
         item = self.seed_item()
         item_id = item["id"]
@@ -300,7 +362,7 @@ class ZtaUnitTests(unittest.TestCase):
 
         small = self.workbook_with_sheet_xml(sheet(row))
         self.assertEqual(zt.read_xlsx(small)[0][1], [["kept"]])
-        bomb = self.workbook_with_sheet_xml(sheet(row * (zt.MAX_XLSX_ROWS + 1)))
+        bomb = self.workbook_with_sheet_xml(sheet(row * (zt.MAX_XLSX_ROWS + 2)))
         status, result = self.store.preview_import(bomb, "too-many.xlsx")
         self.assertEqual(status, 400)
         self.assertIn("row limit", result["error"])
@@ -460,6 +522,47 @@ class ZtaPortalHttpTests(unittest.TestCase):
                 return r.status, r.read(), dict(r.headers)
         except urllib.error.HTTPError as e:
             return e.code, e.read(), dict(e.headers)
+
+    def test_large_item_edit_is_accepted_only_on_edit_route(self):
+        base, portal, store = self._start()
+        fields = ("technology", "documentation", "supporting_evidence", "owner_comment")
+        original = {field: 'a"' * 3500 for field in fields}
+        changes = {field: 'b"' * 3500 for field in fields}
+        raw = zt.write_csv(
+            ["Pillar", "Operational Activity", "Expected Outcome", "Technology", "Documentation",
+             "Supporting Evidence", "Owner Comment"],
+            [["Users", "Activity", "Outcome", *original.values()]],
+        )
+        _, preview = store.preview_import(raw, "items.csv")
+        status, result = store.apply_import(raw, "items.csv", self.USER, revision=preview["revision"])
+        self.assertEqual(status, 200, result)
+        item_id = store.snapshot()["items"][0]["id"]
+        path = "/api/zta/items/%d" % item_id
+        payload = {"changes": changes, "original": original}
+        self.assertGreater(len(json.dumps(payload).encode()), 65536)
+        token = portal.token(self.USER)
+        status, body, _ = self._req(base, "POST", path, self.USER, payload, token=token)
+        self.assertEqual(status, 200, body)
+        saved = store.get_item_detail(item_id)["item"]
+        self.assertEqual({field: saved[field] for field in fields}, changes)
+        self.assertEqual(self._req(base, "POST", path + "/notes", self.USER, payload, token=token)[0], 413)
+
+        from jinja2 import Environment, FileSystemLoader
+
+        env = Environment(loader=FileSystemLoader(os.path.join(FILES, "..", "templates")))
+        env.filters["regex_replace"] = lambda value, pattern, repl: re.sub(pattern, repl, value)
+        conf = env.get_template("portal-location.conf.j2").render(
+            portal_path="/test-portal/", _portal_resolvers=["192.0.2.1"], _portal_net_name="portal")
+        limits = dict(re.findall(r"^location (.+) \{\n(?:(?!^\}).*\n)*?    client_max_body_size (\w+);",
+                                 conf, re.M))
+        self.assertEqual(limits, {
+            "/test-portal/": "64k",
+            "/test-portal/static/": "64k",
+            "= /test-portal/admin": "4m",
+            "= /test-portal/api/zta/import/preview": "25m",
+            "= /test-portal/api/zta/import/apply": "25m",
+            '~ "^/test-portal/api/zta/items/[0-9]{1,12}$"': "1m",
+        })
 
     def test_edit_cannot_bypass_validation_role_and_resets_signoff_on_sensitive_change(self):
         base, portal, store = self._start(enabled=True)

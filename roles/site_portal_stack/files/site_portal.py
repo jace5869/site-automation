@@ -116,6 +116,7 @@ except ImportError:                     # an older deploy's files: the named lis
 HEX = re.compile(r"^#[0-9a-fA-F]{6}$")
 AAP_TIME = re.compile(r"^(\d{4}-\d\d-\d\d)[T ](\d\d:\d\d)")
 BODY_MAX = 65536                    # a POST's body
+ZTA_EDIT_BODY_MAX = 1024 * 1024      # original and edited field values in a save
 ZTA_IMPORT_BODY_MAX = 15 * 1024 * 1024  # 1.152.0: base64-encoded .xlsx/.csv upload body limit
 TOKEN_HOURS = 8                     # a page's token is good this long
 DONE = ("successful", "failed", "error", "canceled")
@@ -9622,7 +9623,11 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None):
                 n = int(self.headers.get("Content-Length") or 0)
             except ValueError:
                 n = -1
-            max_len = ZTA_IMPORT_BODY_MAX if m_zta_imp else BODY_MAX
+            max_len = BODY_MAX
+            if m_zta_imp:
+                max_len = ZTA_IMPORT_BODY_MAX
+            elif m_zta_item:
+                max_len = ZTA_EDIT_BODY_MAX
             if n < 0 or n > max_len:
                 return self._send(413, {"error": "Too long."})
             try:

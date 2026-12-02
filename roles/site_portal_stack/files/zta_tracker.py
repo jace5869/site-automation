@@ -384,8 +384,11 @@ def match_key_for(operational_activity, expected_outcome):
     return hashlib.sha256((a + "\0" + b).encode("utf-8")).hexdigest()
 
 
-def split_owner_org(owner_raw, org_raw=""):
+def split_owner_org(owner_raw, org_raw=None):
     owner = clean_str(owner_raw, 255)
+    if org_raw is None:
+        name, _, org = owner.partition(" / ")
+        return name.rstrip(), clean_str(org, 128)
     org = clean_str(org_raw, 128)
     if owner and not org:
         m = re.match(r"^(.+?)\s*(?:·|\||/|-)\s*(Org\s+[A-Za-z0-9_-]+|[A-Za-z0-9 _-]+)$", owner)
@@ -477,7 +480,7 @@ class _WorkbookXmlBuilder(ET.TreeBuilder):
     def start(self, tag, attrs):
         if self.is_sheet and (tag == "row" or tag.endswith("}row")):
             self.row_count += 1
-            if self.row_count > MAX_XLSX_ROWS:
+            if self.row_count > MAX_XLSX_ROWS + 1:  # one header row
                 raise ValueError("Worksheet exceeds the %d row limit." % MAX_XLSX_ROWS)
         return super().start(tag, attrs)
 
@@ -675,9 +678,17 @@ def _sanitize_sheet_name(name, used):
     return cleaned
 
 
+_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+_ESCAPED_FORMULA_PREFIXES = tuple("'" + prefix for prefix in _FORMULA_PREFIXES)
+
+
 def escape_spreadsheet_cell(value):
     text = "" if value is None else str(value)
-    return "'" + text if text.startswith(("=", "+", "-", "@", "\t", "\r")) else text
+    return "'" + text if text.startswith(_FORMULA_PREFIXES) else text
+
+
+def unescape_spreadsheet_cell(text):
+    return text[1:] if text.startswith(_ESCAPED_FORMULA_PREFIXES) else text
 
 
 def write_xlsx(sheets):
@@ -1759,16 +1770,16 @@ class ZtaStore(object):
                 for r_no, r in enumerate(rows[1:], start=2):
                     rec = {}
                     for idx, field in col_map.items():
-                        val = r[idx] if idx < len(r) else ""
+                        val = unescape_spreadsheet_cell(r[idx]) if idx < len(r) else ""
                         if field == "pillars_to_validate":
                             rec[field] = normalize_pillar_list(val)
                         else:
                             limit = {"technology": 255, "service_owner": 255, "org": 128}.get(field, MAX_FIELD_LEN)
                             rec[field] = clean_str(val, limit)
                     if "service_owner" in rec:
-                        owner, org = split_owner_org(rec["service_owner"], rec.get("org", ""))
+                        owner, org = split_owner_org(rec["service_owner"], rec.get("org"))
                         rec["service_owner"] = owner
-                        if "org" in rec:
+                        if org or "org" in rec:
                             rec["org"] = org
                     if not rec.get("technology"):
                         err_c += 1
@@ -1833,7 +1844,7 @@ class ZtaStore(object):
             for r_no, r in enumerate(rows[1:], start=2):
                 raw = {}
                 for idx, field in col_map.items():
-                    raw[field] = r[idx] if idx < len(r) else ""
+                    raw[field] = unescape_spreadsheet_cell(r[idx]) if idx < len(r) else ""
 
                 op_act = clean_str(raw.get("operational_activity", ""), MAX_FIELD_LEN)
                 exp_out = clean_str(raw.get("expected_outcome", ""), MAX_FIELD_LEN)
@@ -1875,7 +1886,7 @@ class ZtaStore(object):
                     checked[cname] = cell_v in ("x", "1", "yes", "true", "y", "✓")
                 comps.extend(c for c, selected in checked.items() if selected and c not in comps)
 
-                owner, org = split_owner_org(raw.get("service_owner", ""), raw.get("service_org", ""))
+                owner, org = split_owner_org(raw.get("service_owner", ""), raw.get("service_org"))
                 if mk in seen_in_sheet:
                     continue
                 seen_in_sheet.add(mk)
@@ -1900,6 +1911,12 @@ class ZtaStore(object):
                 }
 
                 present = set(raw)
+                if target_date:
+                    present.add("target_date")
+                if org:
+                    present.add("service_org")
+                if not rec["code"]:
+                    present.discard("code")
                 earlier = parsed_items[mk][1] if mk in parsed_items else prev
                 if checked and "components" not in raw:
                     # Each checkbox column controls its own tag, including across partial sheets.
