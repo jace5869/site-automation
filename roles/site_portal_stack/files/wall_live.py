@@ -52,7 +52,7 @@ HOST_PATHS = ("name", "parent", "runtime.connectionState", "runtime.powerState",
               "config.product.fullName",
               "summary.quickStats.overallCpuUsage", "summary.quickStats.overallMemoryUsage", "summary.hardware.cpuMhz",
               "summary.hardware.numCpuCores", "summary.hardware.memorySize", "vm", "datastore", "overallStatus", "triggeredAlarmState")
-CLUSTER_PATHS = ("name", "parent", "host", "configuration.dasConfig.enabled")
+CLUSTER_PATHS = ("name", "host", "configuration.dasConfig.enabled")
 DS_PATHS = ("name", "summary.capacity", "summary.freeSpace", "summary.accessible", "summary.type", "summary.multipleHostAccess",
             "info", "host", "vm")
 VM_PATHS = ("name", "runtime.host", "runtime.powerState", "runtime.connectionState", "runtime.bootTime",
@@ -60,9 +60,7 @@ VM_PATHS = ("name", "runtime.host", "runtime.powerState", "runtime.connectionSta
             "summary.config.numCpu", "summary.quickStats.overallCpuUsage", "summary.runtime.maxCpuUsage",
             "summary.quickStats.guestMemoryUsage", "summary.config.memorySizeMB", "guestHeartbeatStatus",
             "guest.toolsRunningStatus", "guest.toolsVersionStatus2", "config.template", "config.managedBy.extensionKey", "config.managedBy.type")
-SPECS = (("HostSystem", HOST_PATHS), ("ClusterComputeResource", CLUSTER_PATHS), ("Datastore", DS_PATHS),
-         ("Datacenter", ("name",)), ("Folder", ("name", "parent")), ("ComputeResource", ("name", "parent")),
-         ("VirtualMachine", VM_PATHS))
+SPECS = (("HostSystem", HOST_PATHS), ("ClusterComputeResource", CLUSTER_PATHS), ("Datastore", DS_PATHS), ("VirtualMachine", VM_PATHS))
 
 
 class AuthError(Exception):
@@ -544,17 +542,6 @@ def shape(objs, fleet=False):
     """the PropertyCollector's objects -> {hosts, clusters, datastores, vms} by name (references resolved)"""
     names = dict(((t, i), v.get("name", i)) for t, i, v in objs)
     nm = lambda ref: names.get(tuple(ref), ref[1]) if isinstance(ref, tuple) else ""     # noqa: E731
-    parents = {(t, i): v["parent"] for t, i, v in objs if "parent" in v}
-
-    def datacenter(ref):
-        seen = set()
-        while isinstance(ref, tuple) and ref not in seen:
-            if ref[0] == "Datacenter":
-                return nm(ref)
-            seen.add(ref)
-            ref = parents.get(ref)
-        return ""
-
     alarms = {i: v["info.name"] for t, i, v in objs if t == "Alarm" and v.get("info.name")}
     # 1.141.0: recent Task details for down hosts (planned reboot / maintenance detection)
     tasks = {i: {"name": v.get("info.name") or "", "desc": v.get("info.descriptionId") or "",
@@ -583,15 +570,9 @@ def shape(objs, fleet=False):
                    "mem_pct": _pct(v.get("summary.quickStats.overallMemoryUsage"), mem / 1048576.0) if ok else None,
                    "vms": sorted(nm(r) for r in v.get("vm") or [] if isinstance(r, tuple)),
                    "datastores": sorted(nm(r) for r in v.get("datastore") or [] if isinstance(r, tuple))}
-            dc_name = datacenter(par)
-            if dc_name:
-                row["datacenter"] = dc_name
             hosts.append(row)
         elif t == "ClusterComputeResource":
             cl = {"name": v.get("name", i), "hosts": sorted(nm(r) for r in v.get("host") or [] if isinstance(r, tuple))}
-            dc_name = datacenter(v.get("parent"))
-            if dc_name:
-                cl["datacenter"] = dc_name
             if "configuration.dasConfig.enabled" in v:
                 cl["ha"] = _bool(v.get("configuration.dasConfig.enabled"))
             clusters.append(cl)

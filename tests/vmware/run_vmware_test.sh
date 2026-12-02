@@ -392,7 +392,7 @@ assert [q["variable"] for q in s] == ["report_email_also", "vm_snapshot_picks"],
 assert (s[1]["type"], s[1]["required"], s[1]["question_name"]) == ("multiselect", True, "Which snapshots to delete?"), s[1]
 assert len(s[1]["choices"]) == 3, s[1]' "$work/survey.jsonl" && echo "ok   -   ...the email question first and untouched, then Which snapshots to delete? (3 choices)" \
     || { echo "FAIL -   ...question added"; fails=$((fails + 1)); }
-run "pick lists: no template named - says which settings" fail vm_pick_refresh.yml -e '{"vm_pick_cert_request_templates": []}' +    -- "Nothing to refresh: name the templates"
+run "pick lists: no template named - says which settings" fail vm_pick_refresh.yml -e '{"vm_pick_cert_request_templates": []}' -- "Nothing to refresh: name the templates"
 (unset CONTROLLER_HOST; run "pick lists: no AAP credential - says which credential" fail vm_pick_refresh.yml -e "$picklist" \
     -- 'No AAP connection: attach a credential of type \"Red Hat Ansible Automation Platform\"') || fails=$((fails + 1))
 INV="$work/inv-noaap.yml" run "pick lists: the inventory cannot tell which VM is AAP - no VM is offered" fail vm_pick_refresh.yml -e "$picklist" \

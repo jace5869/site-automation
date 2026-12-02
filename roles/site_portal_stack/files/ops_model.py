@@ -183,7 +183,7 @@ def _build_fleet_lookup(fleet_snap, opts):
     svc_names = (opts or {}).get("service_names") or {}
     for n in nodes:
         if isinstance(n, (list, tuple)) and len(n) >= 15:
-            # wall_fleet.ROW: the compact row holds status and identity, node_meta holds the Orion window.
+            # wall_fleet.ROW: use its freshness-aware verdict for status.
             if "v" in (n[12] or ""):       # VMware-only entry
                 continue
             nid = str(n[13])
@@ -194,8 +194,8 @@ def _build_fleet_lookup(fleet_snap, opts):
                 groups = [fleet_groups[i][0] for i in [n[0], *(n[14] or ())]
                           if isinstance(i, int) and 0 <= i < len(fleet_groups) and fleet_groups[i][1] in ("g", "c")]
             meta = node_meta.get(nid) or {}
-            n = dict(meta, caption=n[1], ip=n[2], status={"d": "down", "m": "unmanaged"}.get(n[3], n[3]),
-                     since=n[6], groups=groups)
+            verdict = n[18] if len(n) > 18 else "unk"
+            n = dict(meta, caption=n[1], ip=n[2], status=verdict, since=n[6], groups=groups)
         if not isinstance(n, dict):
             continue
         cap = str(n.get("caption") or n.get("Caption") or n.get("name") or "").strip()
@@ -605,7 +605,7 @@ def build_ops_model(
         cl_meta = {}
         for c_item in (snap.get("clusters") or ()):
             if isinstance(c_item, dict) and c_item.get("name"):
-                cl_meta[str(c_item.get("datacenter") or ""), str(c_item["name"])] = c_item
+                cl_meta[str(c_item["name"])] = c_item
 
         # Build host rows grouped by cluster
         clusters_map = {}
@@ -616,7 +616,6 @@ def build_ops_model(
             hshort = _short(hname)
             hid = "%s:%s" % (vc_id, quote(hname.casefold(), safe=""))
             cl_name = str(h.get("cluster") or "(standalone)")
-            dc_name = str(h.get("datacenter") or "")
             raw_state = str(h.get("state") or "")
             maint = h.get("maint") is True
             down = (not maint) and (raw_state in DOWN_STATES)
@@ -629,7 +628,7 @@ def build_ops_model(
                 sw_status = "Unmanaged"
             elif sw_rec:
                 st_str = str(sw_rec.get("raw_status") or sw_rec.get("status") or "").lower()
-                sw_status = "Down" if st_str in ("down", "2") else "Managed"
+                sw_status = {"down": "Down", "2": "Down", "unk": "Unknown"}.get(st_str, "Managed")
             else:
                 sw_status = "Not in SolarWinds"
 
@@ -784,7 +783,7 @@ def build_ops_model(
                 "ad_dc": ad_dc_name,
             }
             all_hosts_flat.append(host_obj)
-            clusters_map.setdefault((dc_name, cl_name), []).append(host_obj)
+            clusters_map.setdefault(cl_name, []).append(host_obj)
 
             # Generate priority alerts for this host
             if maint:
@@ -896,14 +895,13 @@ def build_ops_model(
                         })
 
         clusters_out = []
-        for dc_name, cl_name in sorted(clusters_map):
-            cl_hosts = sorted(clusters_map[dc_name, cl_name], key=lambda x: x["name"].lower())
-            cm = cl_meta.get((dc_name, cl_name)) or {}
+        for cl_name in sorted(clusters_map.keys()):
+            cl_hosts = sorted(clusters_map[cl_name], key=lambda x: x["name"].lower())
+            cm = cl_meta.get(cl_name) or {}
             is_vsan = bool(cm.get("vsan")) or any("vsan" in str(d.get("type") or "").lower() for d in raw_dss if any(h["name"] in (d.get("hosts") or ()) for h in cl_hosts))
             clusters_out.append({
-                "id": "%s:%s:%s" % (vc_id, quote(dc_name, safe=""), quote(cl_name, safe="")),
+                "id": "%s:%s" % (vc_id, _slug(cl_name, "cl")),
                 "name": cl_name,
-                "datacenter": dc_name,
                 "vc": vc_name,
                 "vc_id": vc_id,
                 "vsan": is_vsan,
@@ -1223,15 +1221,17 @@ def build_ops_model(
 
     # SolarWinds fleet feed summary
     if isinstance(fleet_snap, dict):
-        f_at = fleet_snap.get("at")
+        feed = fleet_snap.get("feed") or {}
+        f_at = feed.get("asof")
+        f_state = str(feed.get("state") or "never")
         f_age = max(0.0, now - float(f_at)) if isinstance(f_at, (int, float)) else None
         feeds_out.append({
             "key": "sw:fleet", "kind": "solarwinds", "name": "SolarWinds",
-            "state": "ok" if f_at else "never",
-            "fresh": _fresh_state(f_age, late_s, stale_s) if f_at else "stale",
+            "state": f_state,
+            "fresh": _fresh_state(f_age, feed.get("late", late_s), feed.get("stale", stale_s)) if f_state == "ok" else "stale",
             "age_s": round(f_age, 1) if f_age is not None else None,
             "age_text": _fmt_dur(f_age) + " ago" if f_age is not None else "Not read",
-            "as_of": _fmt_utc(f_at, zone), "why": str(fleet_snap.get("why") or ""),
+            "as_of": _fmt_utc(f_at, zone), "why": str(feed.get("why") or ""),
         })
 
     # Build Metro Live Tiles (data-driven for both Split (6 tiles) and Grid (4 tiles))
