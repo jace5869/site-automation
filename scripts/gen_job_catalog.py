@@ -128,6 +128,14 @@ _ACT_QUESTIONS = [   # docs/ADDING_ACT.md, 3. Survey questions
      "choices": ["no", "yes"], "default": "no", "required": False},
     {"question_name": "What may ACT do?", "variable": "site_act_level", "type": "multiplechoice",
      "choices": ["explain", "diagnose", "self-heal"], "default": "explain", "required": False}]
+CERT_REQUEST_SURVEY = [
+    {"question_name": "Assign the request to (team)", "variable": "cert_request_team",
+     "type": "multiselect", "choices": [], "required": False},
+    {"question_name": "Bundle the CSRs into one zip (for the PKI site's bulk upload)", "variable": "cert_request_zip",
+     "type": "multiplechoice", "choices": ["Yes", "No"], "default": "No", "required": False},
+]
+
+
 SURVEYS = {
     "VM - deploy from ServiceNow ticket": [
         {"question_name": "Ticket number", "variable": "vm_deploy_ticket", "type": "text", "required": True},
@@ -184,7 +192,10 @@ SURVEYS = {
          "type": "text", "required": False},
         {"question_name": "Replace existing pending CSR if one is open?", "variable": "vmware_cert_request_replace_pending",
          "type": "multiplechoice", "choices": ["false", "true"], "default": "false", "required": False}],
+    "Certificate renewal - CSRs": CERT_REQUEST_SURVEY,
+    "Windows certificate renewal - CSRs": CERT_REQUEST_SURVEY,
 }
+SURVEYS["VMware - certificate request"] += CERT_REQUEST_SURVEY
 # 1.83.0: the credential kind a template needs whatever its Variables file says - STIG Manager - update writes, so its
 # client is the writer (the same kind as portal_setup_credentials')
 CREDS = {"STIG Manager - update": ["stigman_api_writer"],

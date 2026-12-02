@@ -25,8 +25,9 @@ options:
   action: {description: read or csr., type: str, choices: [read, csr], default: read}
   vcenters: {description: More vCenters besides the credential's (same account; name or name:port)., type: list, elements: str, default: []}
   esxi: {description: Read the ESXi hosts' certificates too (read)., type: bool, default: true}
-  items: {description: "The certificates to make CSRs for (csr): [{vcenter, kind: vcenter or esxi, name}].", type: list, elements: dict, default: []}
+  items: {description: "CSR targets: [{vcenter, kind: vcenter or esxi, name}]. Pass saved_csr to verify an existing PEM without generating a new key.", type: list, elements: dict, default: []}
   fields: {description: "Subject fields for vCenter's CSR, over the current certificate's: organization, organization_unit, locality, state_or_province, country, email_address, key_size.", type: dict, default: {}}
+  request_san: {description: "Required CSR SAN types: fqdn, short and/or ip. An empty list uses the default.", type: list, elements: str, default: [fqdn, short, ip]}
   validate_certs: {description: Check vCenter's certificate for the API calls (never for reading the certificate itself)., type: bool, default: true}
   timeout: {description: Seconds for one connection., type: int, default: 30}
 author: site automation
@@ -56,6 +57,7 @@ made:
 import base64
 import datetime
 import hashlib
+import ipaddress
 import json
 import os
 import socket
@@ -75,7 +77,7 @@ except ImportError:
     from site_vmware_cert_verify import coded_error, csr_meta, host_healthy_for_exit, maintenance_privilege, spki_sha256  # type: ignore
 
 try:
-    from pyVmomi import vim, vmodl
+    from pyVmomi import VmomiSupport, vim, vmodl
     HAS_PYVMOMI = True
 except ImportError:
     HAS_PYVMOMI = False
@@ -98,6 +100,7 @@ except ImportError:
 
 CSR_PATH = "/vcenter/certificate-management/vcenter/tls-csr"
 CSR_FIELDS = ("organization", "organization_unit", "locality", "state_or_province", "country", "email_address")
+REQUEST_SAN = ("fqdn", "short", "ip")
 
 
 def fault_text(e):
@@ -222,7 +225,7 @@ def _first(parts, *names):
     return ""
 
 
-def csr_spec(cur, name, fields=None):
+def csr_spec(cur, name, fields=None, required_names=()):
     """The body of vCenter's tls-csr call: the current certificate's subject and names (cur: a cert_record),
     a field set in fields over it. vCenter's API wants organization, organization_unit, locality,
     state_or_province and country; one the certificate does not have goes empty (the PKI sets the
@@ -241,22 +244,40 @@ def csr_spec(cur, name, fields=None):
             spec[k] = str(f[k])
     if f.get("key_size"):
         spec["key_size"] = int(f["key_size"])
-    names = list(cur.get("sans") or [])
-    if spec["common_name"] not in names:
-        names.insert(0, spec["common_name"])
-    spec["subject_alt_name"] = names
+    names = list(cur.get("sans") or []) + [spec["common_name"]] + list(required_names)
+    spec["subject_alt_name"] = []
+    seen = set()
+    for san in names:
+        if san and san.lower() not in seen:
+            spec["subject_alt_name"].append(san)
+            seen.add(san.lower())
     return spec
 
 
-def csr_names(pem):
-    """A CSR's subject and names: (subject, [names])."""
-    r = x509.load_pem_x509_csr(pem.encode() if isinstance(pem, str) else pem)
+def _ip(value):
     try:
-        ext = r.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
-        names = [str(n) for n in ext.get_values_for_type(x509.DNSName)] + [str(n) for n in ext.get_values_for_type(x509.IPAddress)]
-    except x509.ExtensionNotFound:
-        names = []
-    return r.subject.rfc4514_string(), names
+        return ipaddress.ip_address((value or "").split("%", 1)[0])
+    except ValueError:
+        return None
+
+
+def _required_sans(name, hostname, addresses, kinds):
+    """Return typed SANs and the FQDN for the CN."""
+    hostname = (hostname or "").strip().rstrip(".")
+    if _ip(hostname):
+        hostname = ""
+    ips = [addr for addr in map(_ip, addresses) if addr is not None and not addr.is_unspecified]
+    names = {"fqdn": ["dns:" + hostname] if "." in hostname else [],
+             "short": ["dns:" + hostname.split(".")[0]] if hostname else [],
+             "ip": ["ip:" + str(addr) for addr in ips] if any(addr.version == 4 for addr in ips) else []}
+    unavailable = [kind for kind in kinds if not names[kind]]
+    if unavailable:
+        raise RuntimeError("SA-VMCERT-23: %s has no configured %s to request in its SAN. Fix: Check VMware DNS and "
+                           "management network settings, or set vmware_cert_request_san to the names the host gives."
+                           % (name, ", ".join(unavailable)))
+    if not names["fqdn"]:
+        raise RuntimeError("SA-VMCERT-23: %s has no configured FQDN to use as its CSR CN. Fix: Check VMware DNS settings." % name)
+    return list(dict.fromkeys(san for kind in kinds for san in names[kind])), hostname
 
 
 class Api(object):
@@ -320,6 +341,13 @@ class Api(object):
             except Exception:                   # noqa: BLE001
                 pass
             self.token = ""
+
+    def appliance_network(self, path):
+        path = ("/rest" if self.old else "/api") + "/appliance/networking/" + path
+        code, data = self.call("GET", path)
+        if code != 200:
+            raise RuntimeError("vCenter could not read %s (HTTP %s: %s)" % (path, code, error_text(data)))
+        return data.get("value") if self.old else data
 
     def tls_csr(self, name, spec):
         if self.old:
@@ -458,44 +486,134 @@ def _host(content, name):
     return found[0]
 
 
-def make_csrs(module, items, fields, validate_certs, timeout):
+def _esxi_required_sans(host, kinds):
+    network = host.config.network
+    hostname = host.name.rstrip(".")
+    if "." not in hostname or _ip(hostname):
+        dns = _safe_attr(network, "dnsConfig")
+        label = _safe_attr(dns, "hostName", default="").rstrip(".")
+        domain = _safe_attr(dns, "domainName", default="").strip(".")
+        if label:
+            hostname = ".".join([label, domain]) if domain and "." not in label else label
+    addresses = []
+    if "ip" in kinds:
+        manager = getattr(host.configManager, "virtualNicManager", None)
+        mgmt = manager.QueryNetConfig(nicType="management") if manager else None
+        selected = set(_safe_attr(mgmt, "selectedVnic", default=[]))
+        vnics = _safe_attr(network, "vnic", default=[])
+        if selected:
+            vnics = [nic for nic in (_safe_attr(mgmt, "candidateVnic", default=[]) or vnics)
+                     if nic.key in selected or nic.device in selected]
+        else:
+            vnics = [nic for nic in vnics if nic.device == "vmk0"]
+        for nic in vnics:
+            ip = _safe_attr(nic, "spec", "ip")
+            addresses.append(_safe_attr(ip, "ipAddress"))
+            addresses.extend(addr.ipAddress for addr in _safe_attr(ip, "ipV6Config", "ipV6Address", default=[]))
+    return _required_sans(host.name, hostname, addresses, kinds)
+
+
+def _vcenter_required_sans(api, name, kinds):
+    hostname = api.appliance_network("dns/hostname")
+    addresses = []
+    if "ip" in kinds:
+        nic = api.appliance_network("interfaces/nic0")
+        addresses.append((nic.get("ipv4") or {}).get("address"))
+        addresses.extend(addr.get("address") for addr in (nic.get("ipv6") or {}).get("addresses") or [])
+    return _required_sans(name, hostname, addresses, kinds)
+
+
+def _esxi_csr(cm, names):
+    generate = cm.GenerateCertificateSigningRequest
+    if names:
+        # A negotiated SOAP version below 9.0 drops the SAN field during serialization.
+        try:
+            spec_type = vim.host.CertificateManager.CertificateSpec
+            san_version = spec_type._GetPropertyInfo("subjectAlternativeNames").version
+        except AttributeError:
+            spec_type = None
+        peer = _safe_attr(cm, "_stub", "version")
+        if spec_type and (not peer or VmomiSupport.IsChildVersion(peer, san_version)):
+            spec = spec_type(kind="Machine", subjectAlternativeNames=names)
+            try:
+                return generate(useIpAddressAsCommonName=False, spec=spec)
+            except (vmodl.fault.InvalidArgument, vmodl.fault.NotSupported, vmodl.fault.MethodNotFound,
+                    vmodl.fault.InvalidRequest):
+                pass
+            except TypeError as e:
+                if "unexpected keyword argument 'spec'" not in str(e):
+                    raise
+    return generate(useIpAddressAsCommonName=False)
+
+
+def make_csrs(module, items, fields, validate_certs, timeout, request_san=REQUEST_SAN):
+    request_san = request_san or REQUEST_SAN
+    host_names = list(request_san) == ["host"]      # [host]: the names the host gives, unchecked (before 1.149.3; the e2e simulator)
     out = []
     for it in items:
-        r = {"vcenter": it.get("vcenter", ""), "kind": it.get("kind", ""), "name": it.get("name", ""),
+        saved = it.get("saved_csr")
+        r = {"vcenter": it.get("vcenter", ""), "kind": it.get("kind", ""), "name": it.get("name", ""), "id": it.get("id", ""),
              "csr": "", "csr_subject": "", "csr_names": [], "csr_sha256": "", "public_key_sha256": "",
-             "csr_key": "", "error": "", "code": ""}
+             "csr_key": "", "planned_sans": [], "key_generated": False, "error": "", "code": ""}
         out.append(r)
-        if module.check_mode:
-            continue
         try:
+            rejected_by = "vCenter ignored the requested names"
             host, port = host_port(r["vcenter"])
             if r["kind"] == "vcenter":
-                cur = cert_record(tls_der(host, port, timeout))
+                if not saved:
+                    cur = cert_record(tls_der(host, port, timeout))
                 api = Api(host, port, validate_certs, timeout)
                 api.login(r["vcenter"])
                 try:
-                    r["csr"] = api.tls_csr(r["vcenter"], csr_spec(cur, host, fields))
+                    required, fqdn = _vcenter_required_sans(api, r["name"], request_san) if not host_names else ([], "")
+                    if not saved:
+                        spec = csr_spec(cur, host, fields, [san.split(":", 1)[1] for san in required])
+                        if fqdn:
+                            spec["common_name"] = fqdn      # the primary name (CN) is the FQDN, whatever the old certificate had
+                        r["planned_sans"] = spec["subject_alt_name"]
+                        if not module.check_mode:
+                            r["csr"] = api.tls_csr(r["vcenter"], spec)
                 finally:
                     api.logout()
             elif r["kind"] == "esxi":
                 si = connect(r["vcenter"], validate_certs, timeout)
                 try:
-                    cm = _host(si.RetrieveContent(), r["name"]).configManager.certificateManager
-                    r["csr"] = cm.GenerateCertificateSigningRequest(useIpAddressAsCommonName=False)
+                    esxi = _host(si.RetrieveContent(), r["name"])
+                    required, fqdn = _esxi_required_sans(esxi, request_san) if not host_names else ([], "")
+                    r["planned_sans"] = [san.split(":", 1)[1] for san in required]
+                    if not saved and not module.check_mode:
+                        version = _safe_attr(esxi, "config", "product", "version", default="version unknown")
+                        rejected_by = "ESXi %s ignored the requested names" % version
+                        r["csr"] = _esxi_csr(esxi.configManager.certificateManager, r["planned_sans"])
                 finally:
                     disconnect(si)
             else:
                 raise RuntimeError("kind must be vcenter or esxi, not %s" % r["kind"])
+            if saved:
+                r["csr"] = saved
+                rejected_by = "saved CSR"
+            elif module.check_mode:
+                continue
+            else:
+                r["key_generated"] = True
             meta = csr_meta(r["csr"])
             r["csr_subject"] = meta["subject"]
             r["csr_names"] = meta["sans"]
+            missing = [san for san in required if san.lower() not in meta["norm_sans"]]
+            what = []
+            if missing:
+                what.append("%s in its SAN" % ", ".join(san.split(":", 1)[1] for san in missing))
+            if fqdn and meta["cn"].strip().lower() != fqdn.lower():
+                what.append("%s as its CN (primary name)" % fqdn)
+            if what:
+                raise RuntimeError(coded_error("SA-VMCERT-23", "%s CSR lacks %s (%s)" % (r["name"], " and ".join(what), rejected_by)))
             r["csr_sha256"] = meta["csr_sha256"]
             r["public_key_sha256"] = meta["public_key_sha256"]
             r["csr_key"] = meta["key"]
         except Exception as e:                  # noqa: BLE001
             r["csr"] = ""
-            r["code"] = "SA-VMCERT-08"
             r["error"] = fault_text(e) if not isinstance(e, RuntimeError) else str(e)
+            r["code"] = "SA-VMCERT-23" if r["error"].startswith("SA-VMCERT-23:") else "SA-VMCERT-08"
     return out
 
 
@@ -787,6 +905,7 @@ def main():
                            esxi=dict(type="bool", default=True),
                            items=dict(type="list", elements="dict", default=[]),
                            fields=dict(type="dict", default={}),
+                           request_san=dict(type="list", elements="str", default=list(REQUEST_SAN)),
                            vsan_mode=dict(type="str", choices=["ensureObjectAccessibility", "evacuateAllData", "noAction"],
                                           default="ensureObjectAccessibility"),
                            maintenance_timeout=dict(type="int", default=1800),
@@ -801,8 +920,10 @@ def main():
         module.fail_json(msg="the Python library cryptography is not in the execution environment (ansible-core needs it: an "
                              "execution environment without it is broken - see docs/EXECUTION_ENVIRONMENT.md)")
     if p["action"] == "csr":
-        made = make_csrs(module, p["items"], p["fields"], p["validate_certs"], p["timeout"])
-        module.exit_json(changed=any(m["csr"] for m in made), made=made, check_mode=module.check_mode)
+        if set(p["request_san"]).difference(REQUEST_SAN) and p["request_san"] != ["host"]:
+            module.fail_json(msg="vmware_cert_request_san accepts fqdn, short and ip - or [host] alone (the names the host gives, unchecked)")
+        made = make_csrs(module, p["items"], p["fields"], p["validate_certs"], p["timeout"], p["request_san"])
+        module.exit_json(changed=any(m["key_generated"] for m in made), made=made, check_mode=module.check_mode)
     if p["action"] in ("maintenance_enter", "maintenance_exit"):
         res = run_maintenance(module, p["action"], p["items"], p["vsan_mode"], p["maintenance_timeout"], p["validate_certs"], p["timeout"])
         module.exit_json(changed=any(r.get("changed") for r in res), maintenance=res, check_mode=module.check_mode)

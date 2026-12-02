@@ -43,6 +43,7 @@ aap_templates_credentials:
 # aap_templates_create_alias: true
 ## The site portal's labels, so it finds the templates: portal-actions or all
 # aap_templates_label_portal: portal-actions
+## Set cert_request_teams in inventory to populate the three certificate request surveys.
 
 # ---- aap_templates -------------------------------------------------------------------------------
 ## the organization the templates are made in
@@ -109,6 +110,10 @@ aap_templates_credentials:
 ## the areas left out of the renames and the match (the catalog's area; Network = also every
 ## template of the Network EE)
 # aap_templates_rename_skip_areas: [Network]
+
+# ---- servicenow ----------------------------------------------------------------------------------
+## Certificate request jobs (VMware, Linux and Windows). Inventory supplies the real group names.
+# cert_request_teams: []
 
 # ---- site_portal_stack ---------------------------------------------------------------------------
 ## ---- the actions: {} = the role's files/actions.yml; a dict of the same shape here replaces it

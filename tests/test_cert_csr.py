@@ -1,13 +1,20 @@
 """Unit tests for the certificate renewal (roles/check_certs/library/site_cert_csr.py) and the
 correlation ID the tickets step and the renewal share: python3 tests/test_cert_csr.py
 The whole renewal against openssl and a fake ServiceNow: tests/certs/run_cert_renew_test.sh"""
+import hashlib
 import os
+from pathlib import Path
 import sys
+import tempfile
 import unittest
+from unittest.mock import Mock, patch
+
+import ansible.module_utils
 
 here = os.path.dirname(__file__)
 sys.path.insert(0, os.path.join(here, "..", "roles", "check_certs", "library"))
 sys.path.insert(0, os.path.join(here, "..", "plugins", "filter"))
+ansible.module_utils.__path__.append(os.path.join(here, "..", "plugins", "module_utils"))
 import site_cert_csr as m  # noqa: E402
 import site_filters as f  # noqa: E402
 
@@ -136,6 +143,30 @@ class TrustAndInstall(unittest.TestCase):
         self.assertIn("-inkey /etc/pki/tls/renew/web01-1.key", ks)
         self.assertIn("openssl pkcs12 -export", r.install(dict(entry, srcs=[("keystore", "/opt/app/bundle.p12")])))
         self.assertIn("only the port serves it", r.install(dict(entry, srcs=[("tls", "TLS port 8443, java (https://h:8443)")])))
+
+    def test_reused_csr_with_private_key_returns_only_public_pem(self):
+        host = "web01.example.mil"
+        fingerprint = "1234567890"
+        pem = "-----BEGIN CERTIFICATE REQUEST-----\nZHVtbXk=\n-----END CERTIFICATE REQUEST-----\n"
+        mixed = pem + "-----BEGIN RSA PRIVATE KEY-----\nfixture-key\n-----END RSA PRIVATE KEY-----\n"
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root, host + "-" + fingerprint[:8] + ".csr")
+            path.write_text(mixed)
+            path.with_suffix(".key").touch()
+            module = _Module(certs=[{"where": "/etc/pki/tls/certs/web01.crt"}], dir=root, file_ext="csr",
+                             exclude="", only="", placeholder="", exclude_issuer="", issuer="", key_bits=2048)
+            module.exit_json = Mock()
+            renewer = m.Renewer(module)
+            leaf = dict(fingerprint=fingerprint, subject="CN=" + host, issuer="CN=Test CA",
+                        end=123, serial="1", ca=False, text=Text.OSSL3)
+            with patch.object(renewer, "leaf_from_file", return_value=[leaf]), patch.object(renewer, "pending_ok", return_value=True):
+                renewer.main()
+            result = module.exit_json.call_args.kwargs["certs"][0]
+            self.assertEqual(result["status"], "exists")
+            self.assertTrue(result["csr_has_private_key"])
+            self.assertEqual(result["csr"], pem)
+            self.assertEqual(result["csr_sha256"], hashlib.sha256(mixed.encode()).hexdigest())
+            self.assertEqual(path.read_text(), mixed)
 
 
 if __name__ == "__main__":

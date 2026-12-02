@@ -209,6 +209,12 @@ def vmware_cert_pending_by_id(rows):
     return {r["id"]: dict(r["pending"], locked=r.get("locked", False)) for r in rows if r.get("pending")}
 
 
+def vmware_cert_release_records(rows, made):
+    """Release every held lock and discard records rejected by the SAN/CN check."""
+    invalid = {m["id"] for m in made if m.get("code") == "SA-VMCERT-23"}
+    return [dict(row, discard_pending=row["id"] in invalid) for row in rows if row.get("locked")]
+
+
 def vmware_cert_email_deliveries(certs, recipients):
     """Batch recipients that need the same CSR attachments."""
     groups = {}
@@ -252,10 +258,9 @@ def vmware_cert_csr_result(due, made, opts=None):
         saved = reserved_pending.get(c.get("id")) or {}
         pending_dir = saved or dir_p.get(c.get("id")) or dir_p.get(c.get("name"))
         replay = bool(saved.get("csr") and (saved.get("locked") or o.get("check_mode")))
-        if replay:
-            m = {"csr": saved["csr"], "csr_subject": saved.get("subject"), "csr_names": saved.get("sans"),
-                 "csr_sha256": saved.get("csr_sha256"), "public_key_sha256": saved.get("public_key_sha256"),
-                 "csr_key": saved.get("key")}
+        if replay and (not m or (not m.get("error") and m.get("csr") != saved["csr"])):
+            m = {"error": "SA-VMCERT-23: %s saved CSR did not pass SAN and CN verification" % c["name"],
+                 "code": "SA-VMCERT-23"}
         has_pending = (c.get("id") in on) or bool(pending_dir)
         if o.get("report_only"):
             r["reason"] = "the report only - VMware - certificate renewal opens its incident" + (
@@ -281,16 +286,20 @@ def vmware_cert_csr_result(due, made, opts=None):
         elif not o.get("connected") and not o.get("without_servicenow") and not o.get("has_output"):
             r["reason"] = ("no ServiceNow API credential: the CSR is made only with its ticket, which keeps it - a second CSR replaces "
                            "the key of the first (vmware_cert_csr_without_servicenow: true makes it and prints it)")
+        elif m and m.get("error"):
+            r.update(status="failed", reason=m["error"], code=m.get("code") or "SA-VMCERT-08",
+                     csr_subject=m.get("csr_subject", ""), sans=m.get("csr_names") or [])
         elif m is None or (o.get("check_mode") and not replay):
             r["status"] = "would make"
+            if m and "planned_sans" in m:
+                r["planned_sans"] = r["sans"] = m["planned_sans"]
             if has_pending and replace_pending:
                 r["replaced_pending"] = True
-        elif m.get("error"):
-            r.update(status="failed", reason=m["error"], code=m.get("code") or "SA-VMCERT-08")
         else:
-            r.update(status="made", delivered=(saved.get("request") or {}).get("delivered", []), csr=m["csr"], csr_subject=m.get("csr_subject", ""), sans=m.get("csr_names") or [],
+            sans = m.get("csr_names") or []
+            r.update(status="made", delivered=(saved.get("request") or {}).get("delivered", []), csr=m["csr"], csr_subject=m.get("csr_subject", ""), sans=sans,
                      csr_sha256=m.get("csr_sha256", ""), public_key_sha256=m.get("public_key_sha256", ""),
-                     csr_key=m.get("csr_key", ""), sans_same=kind == "vcenter",
+                     csr_key=m.get("csr_key", ""), sans_same={n.lower() for n in sans} == {n.lower() for n in r["sans"]},
                      file_name="%s-%s.%s" % (base, hashlib.sha256(m["csr"].encode("utf-8")).hexdigest()[:8], o.get("ext", "csr")))
             if has_pending and replace_pending:
                 r["replaced_pending"] = True
@@ -328,6 +337,9 @@ def vmware_cert_report(plan, result, not_checked, table, opts=None):
         if force:
             d_val = int(c.get("days", 0))
             what += " (forced - %s)" % ("EXPIRED %d days ago" % abs(d_val) if d_val < 0 else "%d days left" % d_val)
+        if "planned_sans" in r or r.get("status") == "made" or r.get("csr_subject"):
+            what += " | %s: %s" % ("Planned SANs" if "planned_sans" in r else "CSR SANs",
+                                   ", ".join(r.get("sans") or []) or "none")
         rows.append([c.get("days"), c.get("expires"), c.get("name"), c.get("signer"), tickets.get(c["id"], "-"), what])
         rs.append("critical" if int(c.get("days", 0)) < 0 or r.get("status") == "failed" else "warning")
     sections = []
@@ -455,5 +467,6 @@ class FilterModule(object):
             "vmware_cert_pending_inputs": vmware_cert_pending_inputs,
             "vmware_cert_delivery_records": vmware_cert_delivery_records,
             "vmware_cert_pending_by_id": vmware_cert_pending_by_id,
+            "vmware_cert_release_records": vmware_cert_release_records,
                 "vmware_cert_csr_result": vmware_cert_csr_result, "vmware_cert_report": vmware_cert_report,
                 "vmware_cert_csr_email_doc": vmware_cert_csr_email_doc}

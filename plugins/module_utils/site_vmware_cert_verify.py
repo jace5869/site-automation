@@ -44,6 +44,7 @@ ERROR_CODES = {
     "SA-VMCERT-19": "Use the existing pending request/CSR to install, or set vmware_cert_request_replace_pending: true to replace the pending key",
     "SA-VMCERT-20": "Use an unambiguous FQDN or narrow vmware_vcenters",
     "SA-VMCERT-21": "Use an SMB share or expose the same persistent mount to the request, renewal and install execution nodes",
+    "SA-VMCERT-23": "Upgrade to a vSphere version that honours the CSR spec, or set vmware_cert_request_san to the names the host gives",
     "SA-VMCERT-22": "Grant Host.Config.Maintenance on the target ESXi host to the vCenter credential",
 }
 

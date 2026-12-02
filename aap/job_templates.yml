@@ -1384,11 +1384,26 @@ job_templates:
     variables_file: aap/extra_vars/cert_renew_csr.yml
     area: Certificates
     skip_areas: [Linux, Certificates]
+    survey:
+      - question_name: Assign the request to (team)
+        variable: cert_request_team
+        type: multiselect
+        choices: &id001 []
+        required: false
+      - question_name: Bundle the CSRs into one zip (for the PKI site's bulk upload)
+        variable: cert_request_zip
+        type: multiplechoice
+        choices:
+          - 'Yes'
+          - 'No'
+        default: 'No'
+        required: false
     description:
       does: Makes a new private key and CSR on the host for each Linux certificate due, and attaches the CSR to its ServiceNow
         incident or catalog order.
       targets: Linux hosts of the target or the Limit (Machine credential with sudo); ServiceNow from the AAP side
-      produces: CSRs on ServiceNow tickets (or printed in the job without the ServiceNow credential)
+      produces: CSRs on ServiceNow tickets, with optional team assignment and a bulk ZIP for catalog orders. Prints CSRs without
+        the ServiceNow credential.
       supports: Run constraint=Changes target hosts (new key and CSR in cert_renew_dir, nothing in use); writes ServiceNow
         (incident or catalog); Check = dry run
   - name: Certificate install - check
@@ -1475,12 +1490,27 @@ job_templates:
     variables_file: aap/extra_vars/win_cert_renew_csr.yml
     area: Certificates
     skip_areas: [Windows, Certificates]
+    survey:
+      - question_name: Assign the request to (team)
+        variable: cert_request_team
+        type: multiselect
+        choices: *id001
+        required: false
+      - question_name: Bundle the CSRs into one zip (for the PKI site's bulk upload)
+        variable: cert_request_zip
+        type: multiplechoice
+        choices:
+          - 'Yes'
+          - 'No'
+        default: 'No'
+        required: false
     description:
       does: Makes a new key and CSR (certreq -new -machine) on the server for each Windows certificate due, and attaches the
         CSR to ServiceNow.
       targets: Windows hosts of the target or the Limit over WinRM (Windows Machine credential, an administrator); ServiceNow
         from the AAP side
-      produces: CSRs on ServiceNow tickets (or printed in the job without the ServiceNow credential)
+      produces: CSRs on ServiceNow tickets, with optional team assignment and a bulk ZIP for catalog orders. Prints CSRs without
+        the ServiceNow credential.
       supports: Run constraint=Changes target hosts (a pending request and new key; nothing in use); writes ServiceNow (incident
         or catalog request)
   - name: Windows certificate install - check
@@ -1762,12 +1792,25 @@ job_templates:
           - 'true'
         default: 'false'
         required: false
+      - question_name: Assign the request to (team)
+        variable: cert_request_team
+        type: multiselect
+        choices: *id001
+        required: false
+      - question_name: Bundle the CSRs into one zip (for the PKI site's bulk upload)
+        variable: cert_request_zip
+        type: multiplechoice
+        choices:
+          - 'Yes'
+          - 'No'
+        default: 'No'
+        required: false
     description:
       does: 'On demand: enters maintenance mode if enabled, makes a CSR on named ESXi/vCenter hosts, and orders/saves/emails
         it.'
       targets: vCenter via API from the AAP side (VMware vCenter; ServiceNow API / Windows file share optional); no Limit
-      produces: 'A CSR per host: a ServiceNow catalog RITM, a host folder with HOSTNAME.csr and request.json on the share,
-        and/or an email'
+      produces: Individual CSRs and an optional bulk ZIP via ServiceNow catalog, directory/SMB and/or email. Catalog orders
+        can be routed by team.
       supports: Run constraint=Enters maintenance mode and makes CSRs on hosts; writes ServiceNow, directory/SMB, email
   - name: VMware - certificate install - check
     playbook: playbooks/vmware_cert_install_check.yml

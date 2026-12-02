@@ -54,6 +54,7 @@
       {%- for c in _vcert_todo -%}{%- set _ = out.append({'vcenter': c.vcenter, 'kind': c.kind, 'name': c.name}) -%}{%- endfor -%}
       {{ out }}
     fields: "{{ vmware_cert_csr_fields | default({}, true) }}"
+    request_san: "{{ vmware_cert_request_san }}"
     validate_certs: "{{ vmware_validate_certs | bool }}"
   register: _vcert_made
   vars:
@@ -81,6 +82,14 @@
   vars:
     _csr_results_in: "{{ [_vcert_result] }}"
   when: _vcert.due | length > 0
+
+- name: VMware certs | fail if a CSR lacks required SANs (SA-VMCERT-23)
+  ansible.builtin.fail:
+    msg: >-
+      {{ _csr_san_fail | map(attribute='error') | join('\n') }}
+  vars:
+    _csr_san_fail: "{{ _vcert_made.made | default([]) | selectattr('code', 'defined') | selectattr('code', 'equalto', 'SA-VMCERT-23') | list }}"
+  when: _csr_san_fail | length > 0
 
 - name: VMware certs | every vCenter was read
   ansible.builtin.include_tasks: vcenters_read.yml

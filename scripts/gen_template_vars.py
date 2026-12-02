@@ -175,6 +175,7 @@ aap_templates_credentials:
 # aap_templates_create_alias: true
 ## The site portal's labels, so it finds the templates: portal-actions or all
 # aap_templates_label_portal: portal-actions
+## Set cert_request_teams in inventory to populate the three certificate request surveys.
 """),
     "aap_credentials_setup.yml": ("AAP - set up credentials", "Red Hat Ansible Automation Platform (Admin on the organization)", "", """\
 ## Run it with Check first: it then only reads, and lists what it would rename, attach or take off. It never deletes a
@@ -244,6 +245,12 @@ aap_ee_project: "Site automation"             # your site-automation project's n
     "cert_report.yml": ("Certificate report", "Machine (Keystore password, SQL Server (certificate inventory): optional)", "check_certs", ""),
     "cert_renew_csr.yml": ("Certificate renewal - CSRs", "Machine, ServiceNow API (Keystore password: optional)", "check_certs", """\
 servicenow_assignment_group: YOUR GROUP NAME   # who gets a ticket this job opens (a certificate with no ticket yet)
+# cert_renew_servicenow: catalog                # set the PKI item and its answers in inventory
+## Optional certificate catalog routing and PKI bulk ZIP (survey):
+# cert_request_team: []                         # selected ServiceNow assignment groups
+# cert_request_zip: false
+# cert_request_csr_in_work_note: true
+## Inventory settings: cert_request_teams and cert_request_team_hosts (docs/CERT_RENEWAL_CATALOG.md).
 """),
     "database_health.yml": ("Database health - MariaDB / MySQL", "Machine, MariaDB monitor (optional)", "check_mariadb", """\
 ## ACT (GenAI) looks at each host with findings (docs/ADDING_ACT.md)
@@ -781,6 +788,11 @@ servicenow_assignment_group: YOUR GROUP NAME   # who gets the incidents (exactly
 # vmware_cert_request_servicenow: true
 # vmware_cert_request_email: []
 # vmware_cert_request_dir: ""
+## Optional certificate catalog routing and PKI bulk ZIP (survey):
+# cert_request_team: []                         # selected ServiceNow assignment groups
+# cert_request_zip: false
+# cert_request_csr_in_work_note: true
+## Inventory settings: cert_request_teams and cert_request_team_hosts (docs/CERT_RENEWAL_CATALOG.md).
 """),
     "vmware_cert_install_check.yml": ("VMware - certificate install - check", "VMware vCenter (ServiceNow API with vmware_cert_install_source servicenow; Windows file share with an SMB vmware_cert_install_dir)", "", """\
 ## The workflow: this job --Run on fail--> Approval --Run on success--> VMware - certificate install - approved
@@ -899,6 +911,12 @@ vm_pick_reboot_templates: ["VM - restart picked VMs (workflow)"]          # whos
     "win_cert_report.yml": ("Windows certificate report", "Machine (Windows) (SQL Server (certificate inventory): optional)", "win_check_certs", ""),
     "win_cert_renew_csr.yml": ("Windows certificate renewal - CSRs", "Machine (Windows), ServiceNow API", "win_check_certs", """\
 servicenow_assignment_group: YOUR GROUP NAME   # who gets a ticket this job opens (a certificate with no ticket yet)
+# cert_renew_servicenow: catalog                # set the PKI item and its answers in inventory
+## Optional certificate catalog routing and PKI bulk ZIP (survey):
+# cert_request_team: []                         # selected ServiceNow assignment groups
+# cert_request_zip: false
+# cert_request_csr_in_work_note: true
+## Inventory settings: cert_request_teams and cert_request_team_hosts (docs/CERT_RENEWAL_CATALOG.md).
 """),
     "win_cert_restore.yml": ("Windows certificate restore", "Machine (Windows)", "", """\
 ## Which backup - run it with Check (and a Limit) first: it lists them
@@ -1037,6 +1055,10 @@ ONLY["solarwinds_db_max_age"] = ("ad_health_report.yml", "netmap_report.yml", "s
 
 # a setting a job reads in one task file only: what it is for THERE, in place of the role's general words
 # (name -> (the one task file, the words))
+for setting in ("cert_request_team_hosts", "cert_request_csr_in_work_note"):
+    ONLY[setting] = ("cert_renew_csr.yml", "win_cert_renew_csr.yml", "vmware_cert_request.yml")
+ONLY["vmware_cert_request_san"] = ("vmware_cert_request.yml", "vmware_cert_renew.yml")
+
 NARROW = {"vmware_vcenters": ("protected_check.yml",
                               "Several vCenters: this job acts on the credential's vCenter only. The list is used here "
                               "only by the protected-name check (vmware_protected_check), which also reads the VM names "

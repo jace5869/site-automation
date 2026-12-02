@@ -8,6 +8,11 @@
 - **fapolicyd report:** The Journal in each server row folds repeated messages into one card with a count and up to two samples. The email also groups repeated messages. Truncated RPM loader lines and trust database size warnings include a fix.
 - **To set up:** No change required. Run the fapolicyd report and **Linux - software inventory** as usual. Optionally set `sw_inventory_web_max_packages` (default `5000`, `0` for all) in `playbooks/group_vars/all.yml` or the template Variables.
 
+## 1.149.3 — 2026-12-02
+- **VMware CSR SANs:** Request and renewal make the FQDN the CSR's CN (primary name) and require its SAN to contain the FQDN, short name and management IPv4 address, plus IPv6 when configured. Check mode shows the planned SANs. CSR SAN and CN failures use `SA-VMCERT-23` and withhold the CSR from delivery. Maintenance privilege failures use `SA-VMCERT-22`.
+- **Certificate requests:** VMware on-demand, Linux and Windows catalog jobs create one ServiceNow request per CSR, and each request is assigned to its team when teams are selected. The optional PKI bulk ZIP includes a manifest and goes on the first new RITM for each team. By default, each new RITM also gets its CSR PEM in a work note.
+- **To set up:** Set `cert_request_teams` and `cert_request_team_hosts` in inventory and run **AAP - set up job templates**.
+
 ## 1.149.2 — 2026-12-02
 - **Portal job page — "Answers - what the run was started with":** uses each action's survey question label (via `template_key` / `action`) with the variable name small and muted underneath and underscore-aware wrapping (`overflow-wrap: anywhere` in a `minmax(140px, 34%)` label column, zero horizontal scroll at 800px, light and dark); renders `true`/`false` as Yes/No pills, lists and newline/comma lists one item per line, and values over 200 characters behind a `Show all` `<details>` toggle.
 - **VMware certificate playbooks (`vmware_cert_request.yml`, `vmware_cert_install_check.yml`, `vmware_cert_install_approved.yml`):** scoped the `SA-LIMIT-01` guard play's `hosts` to `localhost` when no Limit is set (and `all:localhost` intersected with the Limit when set) so normal runs no longer list every inventory host as skipped in the play recap, while any Limit excluding `localhost` still fails with `SA-VMCERT-01 / SA-LIMIT-01` (verified on ansible-core 2.16 and 2.22).

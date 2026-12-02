@@ -15,6 +15,12 @@
 # ==================================================================================================
 ---
 servicenow_assignment_group: YOUR GROUP NAME   # who gets a ticket this job opens (a certificate with no ticket yet)
+# cert_renew_servicenow: catalog                # set the PKI item and its answers in inventory
+## Optional certificate catalog routing and PKI bulk ZIP (survey):
+# cert_request_team: []                         # selected ServiceNow assignment groups
+# cert_request_zip: false
+# cert_request_csr_in_work_note: true
+## Inventory settings: cert_request_teams and cert_request_team_hosts (docs/CERT_RENEWAL_CATALOG.md).
 
 # ---- servicenow ----------------------------------------------------------------------------------
 ## the table tickets are opened in (incident)
@@ -58,14 +64,6 @@ servicenow_assignment_group: YOUR GROUP NAME   # who gets a ticket this job open
 ## seconds for one API request
 # servicenow_timeout: 30
 
-## How the CSRs the certificate renewals make (Linux, Windows, VMware, network devices) go to the
-## PKI. incident: each one is attached to its certificate's incident, with a work note saying what
-## to do next - a person submits it to the PKI. catalog: each one is ordered from your PKI's catalog
-## item (cert_renew_catalog_item) - one request per certificate, the CSR in the item's attachment
-## question; no incident. Set the item's questions below: the "ServiceNow - catalog test" job lists
-## them. docs/CERT_RENEWAL_CATALOG.md
-# cert_renew_servicenow: incident
-
 ## The catalog item: its name exactly as the catalog shows it (e.g. "DoD PKI Certificate Request"),
 ## or its sys_id.
 # cert_renew_catalog_item: ""
@@ -93,6 +91,9 @@ servicenow_assignment_group: YOUR GROUP NAME   # who gets a ticket this job open
 ## Where the CSR is uploaded before the order, for the attachment question (ServiceNow moves it to
 ## the request).
 # cert_renew_catalog_upload_table: ZZ_YYsc_cart_item
+
+## Map each ServiceNow assignment group to its host globs for multi-team orders.
+# cert_request_team_hosts: {}
 
 # ---- win_check_certs -----------------------------------------------------------------------------
 ## a certificate expiring within this many days -> warning (amber in the certificate report)

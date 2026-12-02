@@ -1,13 +1,21 @@
 ---
-- name: "VMware certs | make the CSRs on the host/vCenter{{ ' - DRY RUN, none is made' if ansible_check_mode else '' }}"
+- name: "VMware certs | make new CSRs and check saved CSRs{{ ' - DRY RUN, none is made' if ansible_check_mode else '' }}"
   site_vmware_certs:
     action: csr
     vcenters: []
-    items: "{{ _vcert_todo_ready }}"
+    items: "{{ _vcert_todo_ready + _vcp_replays }}"
     fields: "{{ vmware_cert_csr_fields | default({}, true) }}"
+    request_san: "{{ vmware_cert_request_san }}"
     validate_certs: "{{ vmware_validate_certs | bool }}"
   register: _vcert_made
-  when: _vcert_todo_ready | length > 0
+  vars:
+    _vcp_replays: >-
+      {%- set out = [] -%}
+      {%- for row in _vcp_reserved.rows | default([]) if (row.locked | default(false) or ansible_check_mode) and row.pending.csr is defined -%}
+      {%-   set _ = out.append({'name': row.name, 'id': row.id, 'vcenter': row.vcenter, 'kind': row.kind, 'saved_csr': row.pending.csr}) -%}
+      {%- endfor -%}
+      {{ out }}
+  when: _vcert_todo_ready | length > 0 or _vcp_replays | length > 0
 
 - name: VMware certs | save the CSR for delivery retries before contacting any output
   ansible.builtin.include_tasks: cert_pending_update.yml

@@ -129,6 +129,17 @@ class Check(unittest.TestCase):
         self.assertEqual([u["name"] for u in unm], ["b"])
 
 
+class RequestTeams(unittest.TestCase):
+    def test_each_host_gets_the_first_matching_team_or_fallback(self):
+        hosts = ["LNX01", "esx01", "esx-lnx02", "win01"]
+        globs = {"TEAM A": ["*lnx*"], "TEAM B": ["esx*"]}
+        self.assertEqual([f.cert_request_team(host, "TEAM B\nTEAM A", globs) for host in hosts],
+                         ["TEAM A", "TEAM B", "TEAM B", "TEAM B"])
+        self.assertEqual(f.cert_request_team("win01", ["TEAM A"], globs), "TEAM A")
+        self.assertEqual(f.cert_request_team("win01", [], globs), "")
+        self.assertEqual(f.cert_request_team("esx-lnx02", ["TEAM A", "TEAM B"], globs), "TEAM A")
+
+
 class Names(unittest.TestCase):
     def test_name_and_query(self):
         self.assertEqual(f.cert_catalog_date("2026-11-14 10:00 UTC"), "20261114")

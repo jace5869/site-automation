@@ -1891,6 +1891,9 @@ File: `roles/servicenow/defaults/main.yml`
 | `cert_install_fewer_names` | `false` | true = install a certificate that lacks names (subjectAltName) the old one had; false = held for a person |
 | `cert_install_ritm` | (empty) | Linux and Windows: the request(s) to install from, named (the check templates' survey) - "RITM0012345", several with commas, or a list. Empty (the default) = each renewal's own catalog request, found by its CSR (cert_renew_servicenow: catalog). Named: only these requests are read, however they were opened - by hand, w… (all of it: the role file) |
 | `cert_install_ca_bundle` | (empty) | A CA bundle in YOUR repository that completes the chain when the PKI sends back only the .cer - e.g. the DoD PKI's PKCS7 bundle from cyber.mil: files/dod_pki_bundle.p7b (playbooks/files/; the .p7b, DER or PEM, a .pem, or the zip as downloaded). Only the CAs that signed the certificate are taken from it - its issuing C… (all of it: the role file) |
+| `cert_request_teams` | `[]` | Certificate request jobs (VMware, Linux and Windows). Inventory supplies the real group names. |
+| `cert_request_team_hosts` | `{}` | Map each ServiceNow assignment group to its host globs for multi-team orders. |
+| `cert_request_csr_in_work_note` | `true` | Include the PEM in a work note on new requested items carrying one CSR. |
 
 ## servicenow_insights
 
@@ -3106,6 +3109,7 @@ File: `roles/vmware_vm/defaults/main.yml`
 | `vmware_cert_install_ritm` | (empty) | The request to install from: its number (RITM0012345) - the check reads that request alone, for the vCenter or host its CSR was made for (from the CSR's name), and hands it to the approval. The workflow's survey asks it. |
 | `vmware_cert_install_search` | `false` | true = without a request named, look up the request of every certificate of vCenter and its hosts (each by its CSR's name and expiry) - for a schedule on the workflow, once you trust it. false = a request must be named. |
 | `vmware_cert_request_for` | `[]` | VMware - certificate request (playbooks/vmware_cert_request.yml): the vCenters and ESXi hosts to order a certificate for now - exact names, no * or ? (each one gets a CSR and a request); required. e.g. [esx01.yoursite.mil] |
+| `vmware_cert_request_san` | `[fqdn, short, ip]` | Required SAN types for every new VMware CSR. IP uses the management interface's IPv4 and configured IPv6 addresses. |
 | `vmware_cert_request_force` | `true` | true = request a CSR for named targets regardless of days remaining ("forced - N days left") |
 | `vmware_cert_request_replace_pending` | `false` | false = never make a second CSR while a request or directory CSR is pending; true = replace the pending key on the host (WARNING: replacing a pending CSR overwrites the host's waiting private key and invalidates any earlier in-flight CSR). |
 | `vmware_cert_request_maintenance` | `true` | Enter maintenance mode on target ESXi hosts before generating the CSR (never powers off VMs; refuses with SA-VMCERT-05 if running VMs cannot move). |
