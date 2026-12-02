@@ -1146,6 +1146,29 @@ def _stig_rule_text(rec, texts):
 _SM_WORDS = {"pass": "Not a Finding", "fail": "Open", "notapplicable": "Not Applicable", "notchecked": "Not Reviewed"}
 _RECHECK_NOT_WRITTEN = "Not written yet - written after approval in workflow 'STIG - recheck and update STIG Manager'."
 
+# Match the scanner's failure text in site_stig_scan.py.
+_EVALUATE_STIG_FIXES = (
+    ("evaluate-stig was not run: its answer files could not be read*",
+     "Open the job output step 'STIG | answer files - what was read' for the reason; "
+     "check check_stig_evaluate_answers (the share path with the server's full name/FQDN), "
+     "the share account user@REALM in capitals, and read rights on the folder."),
+    ("no folder * to read evaluate-stig's checklists from*",
+     "Point check_stig_evaluate_read to an existing checklist folder on the host."),
+    ("no evaluate-stig checklist *", "Put a .cklb or .ckl checklist in the check_stig_evaluate_read folder."),
+    ("check_stig_evaluate is not set*", "Set check_stig_evaluate to the Evaluate-STIG folder or script on the host."),
+    ("evaluate-stig is not at *", "Point check_stig_evaluate to the installed Evaluate-STIG_Bash.sh or Evaluate-STIG.ps1."),
+    ("pwsh (powershell 7) is not installed*", "Install PowerShell 7 or set check_stig_pwsh to the installed pwsh path."),
+    ("this evaluate-stig has no * option for its answer files*",
+     "Set check_stig_evaluate_answers_arg to the answer-file option the script supports."),
+    ("evaluate-stig could not run only the picked rules: this evaluate-stig has no -selectvuln*",
+     "Use an Evaluate-STIG version that supports -SelectVuln."),
+    ("evaluate-stig could not run only the picked rules: with -selectvuln*",
+     "Check the job output for the -SelectVuln error and verify the selected rules and STIG."),
+    ("evaluate-stig took longer than *", "Check the scanner logs for a stall or raise check_stig_timeout for slow scans."),
+    ("evaluate-stig wrote no checklist *", "Check the Evaluate-STIG log for the exit or checklist schema error."),
+    ("no checklist of the rhel * stig*", "Check the checklist's benchmark and the check_stig_evaluate_select setting."),
+)
+
 
 def _recheck_sm_target(obj):
     if not isinstance(obj, dict):
@@ -1302,24 +1325,32 @@ def stig_recheck_server_view(results, missing=None, plan=None, protected=None, a
             if c.get("checklist_time") and h not in health:
                 health[h] = {"time": c.get("checklist_time"), "checks": ["stig"]}
             c_scanned = bool(c.get("scanned")) or bool(c.get("nothing")) or bool(c.get("new_import"))
-            c_fail_items = []
+            has_scan_fail_finding = False
 
             def _add_scan_fail(why_txt, fix_txt="", hint_txt="", meta_txt="not rechecked"):
-                w_clean = str(why_txt or "").strip() or "STIG Manager asset not read or Evaluate-STIG gave no result."
-                fk = (cl_name, w_clean.lower())
+                w_clean = str(why_txt or "").strip()
+                prefix = "the stig recheck did not run:"
+                if w_clean.lower().startswith(prefix):
+                    w_clean = w_clean[len(prefix):].strip()
+                w_clean = w_clean or "STIG Manager asset not read or Evaluate-STIG gave no result."
+                reason_key = w_clean.lower()
+                fk = (cl_name, reason_key)
                 if fk in seen_scan_fails:
                     return
                 seen_scan_fails.add(fk)
+                fix = str(fix_txt or "").strip() or next(
+                    (action for pattern, action in _EVALUATE_STIG_FIXES if fnmatch.fnmatchcase(reason_key, pattern)),
+                    default_unscanned_fix,
+                )
                 it = {
                     "severity": "unknown",
                     "chip": "Not rechecked",
                     "code": cl_name or "STIG scan",
                     "meta": meta_txt,
                     "why": w_clean,
-                    "fix": str(fix_txt or "").strip() or default_unscanned_fix,
+                    "fix": fix,
                     "hint": str(hint_txt or "").strip(),
                 }
-                c_fail_items.append(it)
                 scan_failure_items.append(it)
 
             for raw_f in c.get("findings") or []:
@@ -1327,6 +1358,7 @@ def stig_recheck_server_view(results, missing=None, plan=None, protected=None, a
                     continue
                 fid = str(raw_f.get("id") or "")
                 if fid in ("stig:stigman", "stig:not-scanned"):
+                    has_scan_fail_finding = True
                     _add_scan_fail(
                         raw_f.get("summary") or c.get("why"),
                         raw_f.get("fix"),
@@ -1340,7 +1372,7 @@ def stig_recheck_server_view(results, missing=None, plan=None, protected=None, a
                 w = str(c.get("why") or "").strip()
                 if w:
                     _add_scan_fail(w)
-                elif not c_fail_items:
+                elif not has_scan_fail_finding:
                     _add_scan_fail("")
 
             c_asset, c_col, c_cid = _recheck_sm_target(c)
@@ -1497,12 +1529,12 @@ def stig_recheck_server_view(results, missing=None, plan=None, protected=None, a
             cl_st = ("critical" if any(str(r.get("severity") or "").lower() in ("high", "critical")
                                        for r in (c.get("still_open") or [])) else
                      "warning" if (so_c or c.get("person") or c.get("held")) else
-                     "unknown" if (not c_scanned or c_fail_items) else
+                     "unknown" if (not c_scanned or has_scan_fail_finding) else
                      "info" if tw_c else "ok")
             cl_break.append({
                 "name": cl_name,
                 "status": cl_st,
-                "scanned": bool(c_scanned and not c_fail_items),
+                "scanned": bool(c_scanned and not has_scan_fail_finding),
                 "drift": so_c,
                 "new": tw_c,
                 "disagree": len(c.get("person") or []),
@@ -1604,12 +1636,9 @@ def stig_recheck_server_view(results, missing=None, plan=None, protected=None, a
             cands = ["unknown"] + retained_sevs
             host_status_override[h] = min(cands, key=lambda x: STATUS_ORDER.get(x, 4))
             host_fixes[h] = (why_u, fix_u, hint_u)
-            if len(scan_failure_items) > 1 or subs or retained_fs:
-                if scan_failure_items:
-                    subs.insert(0, {"title": "Not rechecked", "count": len(scan_failure_items), "items": scan_failure_items, "covers_unreached": True})
-                host_subs[h] = subs
-            else:
-                host_subs[h] = []
+            if scan_failure_items:
+                subs.insert(0, {"title": "Not rechecked", "count": len(scan_failure_items), "items": scan_failure_items, "covers_unreached": True})
+            host_subs[h] = subs
         elif n_so == 0 and n_tw == 0 and n_pn == 0 and n_pr == 0 and not (scan_failure_items or person_items or held_items or by_hand_items or create_items or retained_fs):
             host_summary[h] = "Clean — no findings · STIG Manager up to date"
             host_status_override[h] = "ok"

@@ -201,6 +201,61 @@ def measure(browser, folder, pages, width):
 
 
 class Fit(unittest.TestCase):
+    def test_expanded_stig_failure_card_fits(self):
+        browser = _browser()
+        if not browser:
+            self.skipTest("no headless browser here")
+        sys.path.insert(0, os.path.join(REPO, "plugins", "filter"))
+        from server_view_filters import stig_recheck_server_view
+        from test_report_web import rw
+
+        why = "Evaluate-STIG was not run: its answer files could not be read (check_stig_evaluate_answers)"
+        doc = {"title": "STIG recheck", "status": "warning", "sections": [stig_recheck_server_view([{
+            "host": "app01", "benchmark": "RHEL_8_STIG", "why": why,
+            "findings": [{"id": "stig:not-scanned", "summary": "the STIG recheck did not run: " + why}],
+        }])]}
+        # Exercise wrapping even when a label has no natural break points.
+        sub = doc["sections"][0]["servers"][0]["subs"][0]
+        sub["items"].append(dict(sub["items"][0], meta="stig:" + "long" * 60))
+        sub["count"] = len(sub["items"])
+        expand = "    d.querySelector('.srv-tbl .xb').click();\n"
+        checks = """
+  var t=d.querySelector('.srv-tbl'), wrap=t.parentElement;
+  var cards=d.querySelectorAll('.srv-sub .srv-finding');
+  r.stigFits=cards.length===2&&wrap.scrollWidth<=wrap.clientWidth+1&&Array.from(cards).every(function(card){
+    var meta=card.querySelector('.srv-fmeta'), range=d.createRange();
+    if(!meta||!meta.offsetWidth)return false;
+    range.selectNodeContents(meta);
+    return card.scrollWidth<=card.clientWidth+1&&meta.scrollWidth<=meta.clientWidth+1&&
+      range.getBoundingClientRect().right<=card.getBoundingClientRect().right&&
+      card.getBoundingClientRect().right<=wrap.getBoundingClientRect().right+1;
+  });
+"""
+        harness = HARNESS.replace("    f.contentWindow.dispatchEvent", expand + "    f.contentWindow.dispatchEvent")
+        harness = harness.replace("  r.split=splits", checks + "  r.split=splits")
+        with tempfile.TemporaryDirectory() as folder:
+            shutil.copyfile(os.path.join(REPO, "roles", "site_email", "templates", "site_report.js"),
+                            os.path.join(folder, "site-report.js"))
+            pages = []
+            for look in ("atlas", "brief", "ops"):
+                name = look + "-stig.html"
+                html, css_name, css = rw.review_page_assets(render(look, doc), name)
+                with open(os.path.join(folder, css_name), "w") as output:
+                    output.write(css)
+                with open(os.path.join(folder, name), "w") as output:
+                    output.write(html)
+                pages.append(name)
+            path = os.path.join(folder, "fit.html")
+            for width in (1280, 800):
+                with open(path, "w") as output:
+                    output.write(harness % {"w": width, "pages": json.dumps(pages), "phone": PHONE})
+                results, err = _run(browser, path, width, PAGE_WALL)
+                self.assertTrue(results, err)
+                self.assertEqual(set(results), {name + " " + theme for name in pages for theme in ("light", "dark")})
+                for name, result in results.items():
+                    self.assertEqual(result["page"], 0, (name, width, result))
+                    self.assertTrue(result["stigFits"], (name, width, result))
+
     def test_outage_review_issue_rows_fit(self):
         browser = _browser()
         if not browser:
