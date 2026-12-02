@@ -236,6 +236,10 @@ def put_files(html, files, refused, page, folder, web_look=True):
             return '<span class="pkg-dl off" title="%s">%s (not hosted)</span>' % (
                 e('%s is not on the website: %s' % (name, why[name])), inner)
         return ''
+    def pkg_note(m):
+        state = "full list in the CSV" if safe_file_name(unquote(m.group(1))) in have else "this host's CSV is missing"
+        return m.group(2) + state
+    html = re.sub(r'<span data-pkg-csv="([^"]*)">(First \d+ shown - )full list in the CSV</span>', pkg_note, html)
     return PKG_LINK_RE.sub(pkg_link, LINK_RE.sub(link, HEAD_RE.sub(head, html)))
 
 

@@ -258,7 +258,9 @@
 <section class="srv-sub pkg-panel" data-pkg-host="{{ srv.host | e }}" data-pkg-total="{{ pp.total_rows | int }}" data-pkg-installed="{{ pp.installed | int }}" data-pkg-capped="{{ '1' if pp.capped else '0' }}" data-pkg-limit="{{ pp.limit | int }}">
 <h4 class="srv-sub-h">Installed packages <span class="count">{{ pp.count_label | e }}</span></h4>
 {%- if pp.capped %}
-<p class="pkg-cap" role="note">{{ icon('warning') }}<span>First {{ pp.limit | int }} shown - full list in the CSV ({{ pp.installed_fmt | e }} installed).</span></p>
+<p class="pkg-cap" role="note">{{ icon('warning') }}<span>{% if pp.csv_file | default('') %}<span data-pkg-csv="{{ pp.csv_file | urlencode }}">{% endif %}First {{ pp.shown | int }} shown - {{ 'full list in the CSV' if pp.csv_file | default('') else "this host's CSV is missing" }}{% if pp.csv_file | default('') %}</span>{% endif %} ({{ pp.installed_fmt | e }} installed).</span></p>
+{%- elif not pp.csv_file | default('') %}
+<p class="pkg-cap" role="note">{{ icon('warning') }}<span>This host's CSV is missing.</span></p>
 {%- endif %}
 <div class="pkg-bar">
 <input class="filter pkg-q" type="search" placeholder="Filter {{ pp.installed_fmt | e }} package{{ '' if pp.installed == 1 else 's' }}..." aria-label="Filter packages on {{ srv.host | e }}">
@@ -272,7 +274,7 @@
 {%- endif %}
 </div>
 <div class="pkg-tbl-wrap"><div class="pkg-tbl-scroll"><table class="pkg-tbl"><thead><tr><th class="c-pkg" scope="col"><button type="button" data-sort="0">Package<span class="sort" aria-hidden="true">&#8597;</span></button></th><th class="c-ver" scope="col"><button type="button" data-sort="1">Version-Release<span class="sort" aria-hidden="true">&#8597;</span></button></th><th class="c-arch" scope="col"><button type="button" data-sort="2">Arch<span class="sort" aria-hidden="true">&#8597;</span></button></th><th class="c-dt" scope="col"><button type="button" data-sort="3">Installed<span class="sort" aria-hidden="true">&#8597;</span></button></th></tr></thead><tbody data-pkg-body></tbody></table></div></div>
-<noscript><p class="pkg-empty">Enable JavaScript to browse the package table, or use the CSV download link above.</p></noscript>
+<noscript><p class="pkg-empty">Enable JavaScript to browse the package table{% if pp.csv_file | default('') %}, or use the CSV download link above{% endif %}.</p></noscript>
 <div class="pkg-foot"><span>Click any column header to sort &middot; default order: changed first</span><span class="mono">{{ srv.host | e }}</span></div>
 </section>
 {%- endif %}
@@ -288,7 +290,7 @@
 {%- endif %}
 </div>
 {%- if s.pkg_tsv | default('') %}
-<script type="text/plain" class="sw-pkg-data">{{ s.pkg_tsv }}</script>
+<script type="text/plain" class="sw-pkg-data">{{ s.pkg_tsv | replace('</', '<\\/') | replace('<!--', '<\\!--') | safe }}</script>
 {%- endif %}
 </details>
 {%- endif %}

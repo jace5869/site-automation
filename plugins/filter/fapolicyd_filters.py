@@ -559,22 +559,25 @@ _JOURNAL_FIELDS = re.compile(
 
 
 def journal_items(fix_state, *sources):
-    """Group one host's journal snapshots, preserving repeats within a snapshot."""
+    """Group distinct timestamped occurrences and keep legacy untimestamped repeats."""
     counts = Counter()
     for source in (fix_state,) + sources:
-        counts |= Counter(str(line).strip() for line in (source or {}).get("journal") or [] if line and str(line).strip())
+        snapshot = Counter(str(line).strip() for line in (source or {}).get("journal") or [] if line and str(line).strip())
+        for line, count in snapshot.items():
+            counts[line] = 1 if _audit.JOURNAL_PREFIX.match(line) else max(counts[line], count)
     db_fix = next((f["line"] for f in fix_state.get("fixes") or []
                    if isinstance(f, dict) and f.get("kind") == "db" and f.get("line")), "")
     db_auto = (fix_state.get("db") or {}).get("current") == "auto"
     groups = {}
     for line, count in counts.items():
-        pattern = _PIPE_PATTERN if _PIPE_MESSAGE.fullmatch(line) else _JOURNAL_FIELDS.sub(
-            lambda m: m[0][0] + "..." + m[0][-1] if m[0][0] in "\"'" else "...", line)
+        message = _audit.JOURNAL_PREFIX.sub("", line)
+        pattern = _PIPE_PATTERN if _PIPE_MESSAGE.fullmatch(message) else _JOURNAL_FIELDS.sub(
+            lambda m: m[0][0] + "..." + m[0][-1] if m[0][0] in "\"'" else "...", message)
         item = groups.setdefault(pattern, {"pattern": pattern, "count": 0, "samples": [],
                                            "severity": "low", "chip": "Journal"})
         item["count"] += count
         if line != pattern and len(item["samples"]) < 2:
-            item["samples"].append(line)
+            item["samples"].append(line if len(line) <= 300 else line[:297] + "...")
         if pattern == _PIPE_PATTERN:
             item.update(why="fapolicyd's RPM loader lines were cut. The affected files may be missing from the trust database and can be blocked.",
                         fix="Re-run this report after these commands.",

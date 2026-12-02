@@ -13,6 +13,7 @@ on the report website:
 Placeholders only: SITEA, corp.example.mil, 192.0.2.x.
 """
 import csv
+import hashlib
 import importlib.util
 import io
 import json
@@ -27,6 +28,8 @@ import unittest
 import urllib.request
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -126,7 +129,7 @@ def _render_look(look, report, **extra):
     return _jinja_env().get_template(tpl).render(**ctx)
 
 
-def _run_sw_inventory(work, out_dir, host_reads, baseline_hosts=None, not_read=None, web_max=5000):
+def _run_sw_inventory(work, out_dir, host_reads, baseline_hosts=None, not_read=None, web_max=5000, web_server_view=True):
     os.makedirs(out_dir, exist_ok=True)
     if baseline_hosts:
         state = {"format": "sw-inventory-state/1", "hosts": baseline_hosts}
@@ -158,10 +161,16 @@ def _run_sw_inventory(work, out_dir, host_reads, baseline_hosts=None, not_read=N
         "keep_days": 90,
         "xlsx_max_rows": 20000,
         "web_max_packages": web_max,
+        "web_server_view": web_server_view,
         "email_max_mb": 10.0,
         "top": 15,
     }
     return sw_mod.run(params)
+
+
+def _server_view_input(res):
+    with open(res["server_view_file"], encoding="utf-8") as fh:
+        return json.load(fh)
 
 
 def _publish_local(site_dir, rel_page, html, downloads, look="atlas"):
@@ -276,6 +285,41 @@ class SwInventoryPkgListUnitTests(unittest.TestCase):
         self.assertRegex(text, r"(?m)^sw_inventory_web_max_packages:\s*5000\b")
         self.assertEqual(sw.WEB_MAX_PACKAGES, 5000)
 
+    def test_result_only_passes_package_tsv_file_path(self):
+        res = _run_sw_inventory(self.tmp, os.path.join(self.tmp, "out"),
+                                {"app01": _read_text([_rpm_row("pkg-test", "(none)", "2.0", "1.el9")])})
+        sw_mod.result_put(self.tmp, res)
+        result = sw_mod.result_take(self.tmp)
+        self.assertNotIn('"tsv"', json.dumps(result))
+        sec = svf.sw_inventory_server_view(_server_view_input(result))
+        self.assertIn("pkg-test\t2.0-1.el9", sec["pkg_tsv"])
+
+    def test_server_view_off_skips_per_host_csvs(self):
+        res = _run_sw_inventory(self.tmp, os.path.join(self.tmp, "out"),
+                                {"app01": _read_text([_rpm_row("pkg-test", "(none)", "2.0", "1.el9")])},
+                                web_server_view=False)
+        self.assertNotIn("server_view_file", res)
+        self.assertEqual(res["web_host_files"], [])
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "host-csv")))
+        self.assertTrue(res["web_files"])
+
+    def test_per_host_csv_write_failure_is_shown_in_panel(self):
+        write = sw_mod.LocalFolder.write
+
+        def fail_host_csv(folder, rel, body):
+            if rel.startswith("host-csv/"):
+                raise sw_mod.Fail("SA-SWI-31", "test: cannot write host CSV", "")
+            return write(folder, rel, body)
+
+        reads = {"app01": _read_text([_rpm_row("pkg-%d" % i, "(none)", "2.0", "1.el9") for i in range(2)])}
+        with patch.object(sw_mod.LocalFolder, "write", fail_host_csv):
+            result = _run_sw_inventory(self.tmp, os.path.join(self.tmp, "out"), reads, web_max=1)
+        self.assertEqual(result["web_host_files"], [])
+        sec = svf.sw_inventory_server_view(_server_view_input(result))
+        html = _render_look("atlas", dict(result["report"], sections=[sec]))
+        self.assertIn("First 1 shown - this host's CSV is missing", html)
+        self.assertNotIn("First 1 shown - full list in the CSV", html)
+
     def test_embedded_tsv_changed_first_order_and_email_unchanged(self):
         work = os.path.join(self.tmp, "work")
         out_dir = os.path.join(self.tmp, "out")
@@ -322,7 +366,7 @@ class SwInventoryPkgListUnitTests(unittest.TestCase):
         self.assertIn("lnx02-packages-2026-12-02.csv", host_csvs)
         self.assertTrue(all(f.get("inline_only") for f in host_csvs.values()))
 
-        sec = svf.sw_inventory_server_view(res)
+        sec = svf.sw_inventory_server_view(_server_view_input(res))
         self.assertTrue(sec["server_view"])
         self.assertEqual(len(sec["tiles"]), 4)  # At a glance unchanged
         by = {s["host"]: s for s in sec["servers"]}
@@ -373,7 +417,7 @@ class SwInventoryPkgListUnitTests(unittest.TestCase):
             baseline_hosts={h1: {"read_at": "2026-12-01T06:00:00Z", "packages": base_pkgs}},
             web_max=5,
         )
-        sec = svf.sw_inventory_server_view(res, {"max_packages": 5})
+        sec = svf.sw_inventory_server_view(_server_view_input(res), {"max_packages": 5})
         pp = sec["servers"][0]["pkg_panel"]
         self.assertTrue(pp["capped"])
         self.assertEqual(pp["limit"], 5)
@@ -402,7 +446,7 @@ class SwInventoryPkgListUnitTests(unittest.TestCase):
             baseline_hosts={h1: {"read_at": "2026-12-01T06:00:00Z", "packages": base_pkgs}},
             web_max=0,
         )
-        sec_all = svf.sw_inventory_server_view(res_all, {"max_packages": 0})
+        sec_all = svf.sw_inventory_server_view(_server_view_input(res_all), {"max_packages": 0})
         self.assertFalse(sec_all["servers"][0]["pkg_panel"]["capped"])
         self.assertEqual(sec_all["servers"][0]["pkg_panel"]["shown"], 13)
 
@@ -425,7 +469,7 @@ class SwInventoryPkgListUnitTests(unittest.TestCase):
         fnames = [f["filename"] for f in res["web_host_files"]]
         self.assertEqual(len(set(n.lower() for n in fnames)), 2, fnames)
 
-        sec = svf.sw_inventory_server_view(res)
+        sec = svf.sw_inventory_server_view(_server_view_input(res))
         report = dict(res["report"], sections=[sec] + list(res["report"]["sections"]))
         raw_html = _render_look("atlas", report)
         downloads = res["web_files"] + res["web_host_files"]
@@ -474,6 +518,53 @@ class SwInventoryPkgListUnitTests(unittest.TestCase):
         self.assertNotIn("<img src=x", html)
         self.assertNotIn("<svg onload=", html)
 
+    def test_stored_package_tsv_is_escaped_at_render_time(self):
+        sec = svf.sw_inventory_server_view({"hosts": [{"host": "app01", "packages": 1}]})
+        sec["pkg_tsv"] = "#app01\npackage</script><!--marker\t1.0\tnoarch\t"
+        doc = {"files": {"page": "sw/run.html"}, "data": {"report": {"title": "Inventory", "sections": [sec]}}, "entry": {}}
+        report = srp.unpack(srp.pack(doc, 256 * 1024)[0])["data"]["report"]
+        html = _render_look("atlas", report)
+        self.assertIn('package<\\/script><\\!--marker\t1.0\tnoarch\t</script>', html)
+        self.assertNotIn("package</script>", html)
+
+    def test_copy_budget_keeps_fleet_page_and_changed_packages(self):
+        from test_report_web import run_module, web_args
+
+        hosts, changes = [], {}
+        for i in range(64):
+            name = "app%02d" % i
+            packages = [{"name": "pkg-" + hashlib.sha256(("%d/%d" % (i, j)).encode()).hexdigest()[:20],
+                         "version": "2.0", "release": "1.el9", "arch": "noarch"} for j in range(1499)]
+            packages.append({"name": "zzz-changed", "version": "2.0", "release": "1.el9", "arch": "noarch"})
+            hosts.append({"host": name, "package_list": packages, "csv_file": name + ".csv"})
+            changes[name] = [{"change": "added", "name": "zzz-changed", "arch": "noarch", "new_evr": "2.0-1.el9"}]
+        sec = svf.sw_inventory_server_view({"hosts": hosts, "changes_by_host": changes})
+        report = {"title": "Inventory", "status": "ok", "sections": [sec]}
+        args = web_args(self.tmp, page="sw/run.html", key="sw/latest.html", data={"report": report})
+        budget = 256 * 1024
+        self.assertGreater(len(srp._text(args["data"])), budget)
+        csv_path = Path(self.tmp) / "app00.csv"
+        csv_path.write_text("Package\nzzz-changed\n", encoding="utf-8")
+        result = run_module(dict(args, keep=True, max_kb=256,
+                                 downloads=[{"path": str(csv_path), "inline_only": True}]))
+        packed, cut = result["packed"], result["cut"]
+        self.assertLessEqual(len(packed), budget)
+        self.assertEqual(cut[0][2], 64 * 1500)
+        doc = srp.unpack(packed)
+        report = doc["data"]["report"]
+        kept = report["sections"][0]
+        self.assertEqual(len(kept["servers"]), 64)
+        self.assertEqual(kept["pkg_tsv"].count("\nzzz-changed\t"), 64)
+        shown = kept["servers"][0]["pkg_panel"]["shown"]
+        self.assertTrue(0 < shown < 1500)
+        copied = run_module(dict(args, data=doc["data"], kept_files=doc["downloads"],
+                                 downloads_refused=doc["downloads_refused"], theme="atlas",
+                                 html=_render_look("atlas", report)))
+        self.assertTrue(copied["published"], copied.get("error"))
+        html = (Path(self.tmp) / "sw" / "run.html").read_text(encoding="utf-8")
+        self.assertIn("First %d shown - full list in the CSV" % shown, html)
+        self.assertIn("First %d shown - this host's CSV is missing" % shown, html)
+
     def test_page_weight_6x1500_stays_compact(self):
         work = os.path.join(self.tmp, "work")
         out_dir = os.path.join(self.tmp, "out")
@@ -487,13 +578,13 @@ class SwInventoryPkgListUnitTests(unittest.TestCase):
             ]
             reads["lnx%02d.corp.example.mil" % hi] = _read_text(rows)
         res = _run_sw_inventory(work, out_dir, reads)
-        sec = svf.sw_inventory_server_view(res)
+        sec = svf.sw_inventory_server_view(_server_view_input(res))
         report = dict(res["report"], sections=[sec] + list(res["report"]["sections"]))
         html_with = _render_look("atlas", report)
         # Baseline report without embedded package TSV (counts only) to measure exact weight added by 6x1500 packages
         sec_plain = svf.sw_inventory_server_view({
             "hosts": [{"host": h["host"], "os": h["os"], "kernel": h["kernel"], "read_at": h["read_at"], "packages": h["packages"]}
-                      for h in res["server_view_input"]["hosts"]],
+                      for h in _server_view_input(res)["hosts"]],
             "not_read": [], "skipped": [], "changes_by_host": {}, "first_seen": [], "read_at": res["read_at"],
         })
         html_plain = _render_look("atlas", dict(res["report"], sections=[sec_plain] + list(res["report"]["sections"])))
@@ -504,6 +595,41 @@ class SwInventoryPkgListUnitTests(unittest.TestCase):
 
 
 class SwInventoryPkgListBrowserTests(unittest.TestCase):
+    def test_bulk_open_named_hosts_and_rpm_sort(self):
+        import render_field_148 as r148
+        browser = r148.find_browser()
+        if not browser:
+            self.skipTest("no headless Chrome found")
+        versions = [("10.0", "1"), ("2.0", "10"), ("2.0", "2")]
+        hosts = [{"host": host, "package_list": [
+            {"name": "pkg-%d" % i, "version": version, "release": release, "arch": "noarch"}
+            for i, (version, release) in enumerate(versions)]} for host in ("constructor", "__proto__")]
+        sec = svf.sw_inventory_server_view({"hosts": hosts})
+        html = _render_look("atlas", {"title": "Inventory", "status": "ok", "sections": [sec]})
+        with tempfile.TemporaryDirectory() as tmp:
+            page, _, _, _ = _publish_local(tmp, "run.html", html, [])
+            cdp = r148.CdpClient(browser, width=1280, height=900)
+            self.addCleanup(cdp.close)
+            cdp.go(Path(page).as_uri())
+            self.assertTrue(cdp.wait_js("!!window.siteReportServers && !document.querySelector('.srv-exp').hidden"))
+            with self.subTest("Expand all leaves package tables empty"):
+                cdp.js("document.querySelector('.srv-exp').click()")
+                self.assertTrue(cdp.wait_js("document.querySelectorAll('tr.is-open').length === 2"))
+                self.assertEqual(cdp.js("document.querySelectorAll('[data-pkg-body] tr').length"), 0)
+            with self.subTest("Host lookups accept constructor and __proto__"):
+                for host in ("constructor", "__proto__"):
+                    cue = ".srv-tbl tr[data-sev] td[data-v='%s'] ~ td .pkg-row-cue" % host
+                    cdp.js("document.querySelector(%s).click()" % json.dumps(cue))
+                    selector = "[data-pkg-host='%s']" % host
+                    self.assertTrue(cdp.wait_js("document.querySelectorAll(%s).length === 3" %
+                                                json.dumps(selector + " [data-pkg-body] tr")))
+            with self.subTest("Version and release compare numeric segments"):
+                sel = "[data-pkg-host='constructor']"
+                cdp.js("document.querySelector(%s).click()" % json.dumps(sel + " button[data-sort='1']"))
+                self.assertEqual(cdp.js("Array.from(document.querySelectorAll(%s), td => td.textContent)" %
+                                        json.dumps(sel + " tbody tr td:nth-child(2)")),
+                                 ["2.0-2", "2.0-10", "10.0-1"])
+
     def test_chrome_interactive_and_no_side_scroll_light_dark_1280_800(self):
         import render_field_148 as r148
         browser = r148.find_browser()
@@ -553,7 +679,7 @@ class SwInventoryPkgListBrowserTests(unittest.TestCase):
             },
             not_read={"lnx03.corp.example.mil": "NOT REACHED - SSH timed out after 30s"},
         )
-        sec = svf.sw_inventory_server_view(res)
+        sec = svf.sw_inventory_server_view(_server_view_input(res))
         report = dict(res["report"], sections=[sec] + list(res["report"]["sections"]))
         downloads = res["web_files"] + res["web_host_files"]
 

@@ -79,6 +79,7 @@
             keep_days: "{{ sw_inventory_keep_days | int }}"
             xlsx_max_rows: "{{ sw_inventory_xlsx_max_rows | int }}"
             web_max_packages: "{{ sw_inventory_web_max_packages | int }}"
+            web_server_view: "{{ report_web_dest | default('') | trim | length > 0 and report_servers_view | default(true) | bool }}"
             email_max_mb: "{{ sw_inventory_email_max_mb | float }}"
             top: "{{ sw_inventory_report_top | int }}"
           register: _sw_run
@@ -123,13 +124,15 @@
             _report: "{{ _sw.report }}"
             # 1.139.0 (step 11) / 1.149.4: list-only server view + per-host package browser on the report website when report_servers_view is on
             _report_web: >-
-              {{ (_sw.report | combine({'sections': [_sw | sw_inventory_server_view({'zone': report_time_zone | default(''), 'max_packages': sw_inventory_web_max_packages | int})] + (_sw.report.sections | default([]))}))
-                 if report_servers_view | default(true) | bool else {} }}
+              {{ (_sw.report | combine({'sections': [lookup('ansible.builtin.file', _sw.server_view_file, rstrip=false) | from_json
+                 | sw_inventory_server_view({'zone': report_time_zone | default(''), 'max_packages': sw_inventory_web_max_packages | int})] + (_sw.report.sections | default([]))}))
+                 if _sw.server_view_file | default('') | length > 0 else {} }}
+            _report_web_no_log: "{{ _sw.server_view_file | default('') | length > 0 }}"
             _report_xlsx_file: "{{ _sw.sheets_file }}"     # a file: the packages never in the job events
             _report_xlsx_optional: true
             _report_xlsx_desc: "Excel workbook - Packages (every host's) and Changed since last run"
             _report_workbook_stem: "sw-inventory-{{ _sw.read_at[:10] }}"
-            _report_attachments: "{{ _sw.web_files + (_sw.web_host_files | default([])) }}"  # CSV, JSON, and per-host CSVs (web only)
+            _report_attachments: "{{ _sw.web_files + (_sw.web_host_files | default([]) if _sw.server_view_file | default('') | length > 0 else []) }}"
             _report_web_files_more: [.json]                 # the JSON hosted too (text)
             _report_email_skip: true
 

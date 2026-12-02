@@ -219,6 +219,7 @@ class NotRecheckedTest(unittest.TestCase):
             ("no Evaluate-STIG checklist (.cklb or .ckl) in /tmp/input (check_stig_evaluate_read)", ".cklb or .ckl"),
             ("check_stig_evaluate is not set: the folder Evaluate-STIG is in on the host", "check_stig_evaluate"),
             ("Evaluate-STIG is not at /opt/eval: no Evaluate-STIG_Bash.sh or Evaluate-STIG.ps1 there", "Evaluate-STIG_Bash.sh"),
+            (r"Evaluate-STIG is not at C:\Evaluate-STIG: no Evaluate-STIG.ps1 there (win_check_stig_evaluate)", "win_check_stig_evaluate"),
             ("pwsh (PowerShell 7) is not installed - Evaluate-STIG.ps1 needs it", "check_stig_pwsh"),
             ("this Evaluate-STIG has no AFPath option for its answer files (check_stig_evaluate_answers_arg)", "check_stig_evaluate_answers_arg"),
             ("Evaluate-STIG could not run only the picked rules: this Evaluate-STIG has no -SelectVuln option", "-SelectVuln"),

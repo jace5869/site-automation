@@ -15,6 +15,7 @@
   delegate_to: "{{ _web_ps_host | default('site-report-web') }}"
   become: false
   register: _web_ps_out
+  no_log: "{{ _report_web_no_log | default(false) | bool }}"
   changed_when: _web_ps_changed | default(false) | bool
   failed_when: false
   ignore_unreachable: true

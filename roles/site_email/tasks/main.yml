@@ -137,6 +137,7 @@
     # set below when the website copy still failed (report_web_required: false); '' again for each report of a play
     _web_failed: ""
     _email_notice: ""
+  no_log: "{{ _report_web_no_log | default(false) | bool }}"
 
 - name: Email | the mail settings are complete
   ansible.builtin.assert:
@@ -443,6 +444,7 @@
         _page_logo_size: "{{ _web_logo_size | default([0, 0]) }}"
         _page_runs: "{{ _web_runs | default([]) }}"
       register: _web_out
+      no_log: "{{ _report_web_no_log | default(false) | bool }}"
       when: _web_on | bool
 
     # report_web_required false: still not published after the retries - said here and at the top of the email; the job goes on
@@ -498,6 +500,7 @@
       ansible.builtin.set_stats:
         data:
           site_report_page: ["{{ _web_out.packed }}"]
+      no_log: "{{ _report_web_no_log | default(false) | bool }}"
       when: _web_copy | bool and not _email_dry and _web_out.packed | default('') | length > 0
 
     - name: Email | the report's address

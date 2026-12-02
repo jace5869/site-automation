@@ -13,6 +13,7 @@ import subprocess
 
 DB_SAYS = re.compile(r"db_max_size needs to be increased|might want to increase db_max_size|trust DB full|failed to grow trust DB")
 CAPACITY = re.compile(r"Trust database at (\d+)% capacity - might want to increase")
+JOURNAL_PREFIX = re.compile(r"^\d+\.\d+\s+\S+\s+\S+:\s+")
 DB_AUTO_FIX = "look at the disk under /var/lib/fapolicyd and the trust files' size"
 
 EXEC_CALLS = ("execve", "execveat", "uselib")

@@ -311,6 +311,18 @@ class DesignCheckAndSteps9To14Tests(unittest.TestCase):
                 self.assertIn("<code>fapolicyd-cli --check-trustdb</code>", email)
                 self.assertNotIn("%064x" % 2, email)
 
+    def test_fapolicyd_journal_caps_long_sample(self):
+        line = 'Cannot handle data "' + "x" * 500 + '" from pipe'
+        item, = faf.journal_items({"journal": [line]})
+        self.assertEqual(item["samples"], [line[:297] + "..."])
+
+    def test_fapolicyd_journal_counts_distinct_timestamped_occurrences(self):
+        entries = ['176454720%d.000123 app01 fapolicyd[1]: Cannot handle data "part.py" from pipe' % i
+                   for i in range(3)]
+        item, = faf.journal_items({"journal": entries[:2]}, {"journal": entries[1:]})
+        self.assertEqual(item["code"], 'Cannot handle data "..." from pipe x3')
+        self.assertEqual(item["samples"], entries[:2])
+
     def test_fapolicyd_journal_keeps_unknown_pattern_and_reuses_db_fix(self):
         unknown = ['Failed at /opt/sitea/path%d on entry %d hash %s for "worker %d"' % (i, i, hex_id, i)
                    for i, hex_id in enumerate(("aBcD0123", "0xABCDEF09"))]

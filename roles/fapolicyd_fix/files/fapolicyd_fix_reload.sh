@@ -60,5 +60,5 @@ else
     if [ "$was" != active ] || ! runs; then systemctl stop fapolicyd >/dev/null 2>&1; fi
     echo "RESULT rolled-back $why $(systemctl is-active fapolicyd 2>/dev/null)"
 fi
-journalctl -u fapolicyd -b --no-pager -o cat -n 20 2>/dev/null | sed 's/^/JOURNAL /'
+journalctl -u fapolicyd -b --no-pager -o short-unix -n 20 2>/dev/null | sed 's/^/JOURNAL /'
 exit 0

@@ -155,7 +155,7 @@ import time
 from ansible.module_utils.basic import AnsibleModule
 from ansible.module_utils import site_festive as fz
 from ansible.module_utils.site_banner import COLOURS, OTHER, colour_of, ink, inject as banner_inject
-from ansible.module_utils.site_report_page import KEEP_AT_LEAST, pack
+from ansible.module_utils.site_report_page import KEEP_AT_LEAST, pack, unpack
 from ansible.module_utils import site_report_files as rf
 from ansible.module_utils.site_time import local as local_time, zone as zone_of
 try:
@@ -2443,12 +2443,13 @@ def keep(module, p, page, latest, index, urls, where, win, hosted=(), refused=()
             doc.pop('page_extra')                # too big even with the tables cut: the page without it, said
             extra_note = '; its map left out (bigger than report_web_copy_max_kb)'
     text, cut = pack(dict(doc, downloads_refused=list(refused)), limit)
+    with_files = doc if not cut else (unpack(text) if text and all(c[0] == "Installed packages" for c in cut) else None)
     downloads, refused = [], list(refused)
     for f in hosted:
         more = downloads + [{'filename': f['name'], 'b64': base64.b64encode(rf.read_bytes(f)).decode('ascii'), 'desc': f.get('desc') or ''}]
         if f.get('inline_only'):
             more[-1]['inline_only'] = True
-        t2, c2 = pack(dict(doc, downloads=more, downloads_refused=refused), limit) if text and not cut else ('', [1])
+        t2, c2 = pack(dict(with_files, downloads=more, downloads_refused=refused), limit) if text and with_files is not None else ('', [])
         if t2 and not c2:
             downloads = more
             continue

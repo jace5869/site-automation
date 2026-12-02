@@ -1166,6 +1166,7 @@ _EVALUATE_STIG_FIXES = (
      "Point check_stig_evaluate_read to an existing checklist folder on the host."),
     ("no evaluate-stig checklist *", "Put a .cklb or .ckl checklist in the check_stig_evaluate_read folder."),
     ("check_stig_evaluate is not set*", "Set check_stig_evaluate to the Evaluate-STIG folder or script on the host."),
+    ("evaluate-stig is not at * (win_check_stig_evaluate)", "Point win_check_stig_evaluate to the installed Evaluate-STIG.ps1."),
     ("evaluate-stig is not at *", "Point check_stig_evaluate to the installed Evaluate-STIG_Bash.sh or Evaluate-STIG.ps1."),
     ("pwsh (powershell 7) is not installed*", "Install PowerShell 7 or set check_stig_pwsh to the installed pwsh path."),
     ("this evaluate-stig has no * option for its answer files*",

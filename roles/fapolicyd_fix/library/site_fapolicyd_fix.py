@@ -74,7 +74,7 @@ import subprocess
 import sys
 
 from ansible.module_utils.basic import AnsibleModule
-from ansible.module_utils.site_fapolicyd import CAPACITY, DB_AUTO_FIX, DB_SAYS, conf_values, perms_mode, rpm_reference  # noqa: F401
+from ansible.module_utils.site_fapolicyd import CAPACITY, DB_AUTO_FIX, DB_SAYS, JOURNAL_PREFIX, conf_values, perms_mode, rpm_reference  # noqa: F401
 
 MIB = 1024 * 1024
 ENTRY = 160            # bytes of trust data an RPM file adds (path, size, hash) - before LMDB's own overhead
@@ -236,15 +236,16 @@ class Reader(object):
         # the journal: what fapolicyd said in its last run (this boot's earlier runs said what a fix may have changed since)
         rc, inv, _ = run(["systemctl", "show", "-p", "InvocationID", "--value", "fapolicyd"], t)
         inv = inv.strip() if rc == 0 and re.match(r"^[0-9a-f]{32}$", inv.strip()) else ""
-        rc, jout, _ = run(["journalctl", "-b", "--no-pager", "-o", "cat", "-n", str(p["journal_lines"])]
+        rc, jout, _ = run(["journalctl", "-b", "--no-pager", "-o", "short-unix", "-n", str(p["journal_lines"])]
                           + (["_SYSTEMD_INVOCATION_ID=" + inv, "+", "INVOCATION_ID=" + inv] if inv else ["-u", "fapolicyd"]), t)
-        jlines = [x.strip() for x in jout.splitlines() if x.strip()] if rc == 0 else []
+        entries = [x.strip() for x in jout.splitlines() if x.strip()] if rc == 0 else []
+        jlines = [JOURNAL_PREFIX.sub("", x) for x in entries]
         cannot_read = {}
         for x in jlines:
             m = CANNOT_READ.search(x)
             if m:
                 cannot_read[m.group(1)] = m.group(2)
-        r["journal"] = [x for x in jlines if TROUBLE.search(x)][-15:]
+        r["journal"] = [entry for entry, msg in zip(entries, jlines) if TROUBLE.search(msg)][-15:]
 
         # the trust files against the package's own owner, group and mode
         rc, out, _ = run(["rpm", "-q", "--qf", "[%{FILEMODES:perms} %{FILEUSERNAME} %{FILEGROUPNAME} %{FILENAMES}\\n]", "fapolicyd"], t)
