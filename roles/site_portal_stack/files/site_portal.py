@@ -6391,7 +6391,7 @@ def _answer_items(v):
             line = line.strip()
             words = [w.strip() for w in line.split(",") if w.strip()]
             # a comma splits only a list of single words (host names, addresses) - never a command such as "vlan 10,20"
-            parts.extend(words if len(words) > 1 and not any(re.search(r"\s", w) for w in words) and not re.search(r",\d", line) else [line] if line else [])
+            parts.extend(words if len(words) > 1 and not any(re.search(r"\s", w) for w in words) else [line] if line else [])
         return parts if len(parts) > 1 else None
     return None
 
