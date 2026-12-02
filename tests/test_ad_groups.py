@@ -2312,5 +2312,231 @@ class MultiOuAndGlobalCatalog145(unittest.TestCase):
         self.assertIn("child.corp.example.mil", chk_ref["cause"])
 
 
+class Field1491MemberMatchTests(unittest.TestCase):
+    """1.149.1 field regression: card account FOUND (escaped-comma DN, two OU user bases, domain-root group base)
+    must match direct group membership across requesters/approvers/admins/templates/wall_readers, while keeping
+    every security rule (one account per card, DN + objectGUID match, fail closed on absent UPN or OU referral)."""
+
+    RULES = [
+        {"attribute": "sAMAccountName", "match": "{edipi}.mil"},
+        {"attribute": "sAMAccountName", "match": "{edipi}.ctr"},
+        {"attribute": "sAMAccountName", "match": "{edipi}.civ"},
+        {"attribute": "userPrincipalName", "match": "{edipi}@mil"},
+    ]
+    OU1 = "OU=Client Services," + BASE
+    OU2 = "OU=Privileges,OU=Enterprise Management," + BASE
+    GRP_OU = "OU=Groups,OU=Ansible,OU=Services,OU=Enterprise Management," + BASE
+    USER_DN = r"CN=Doe\, John A CTR XYZ (US),OU=Site1,OU=Accounts," + OU1
+    USER_DN_HEX = r"CN=Doe\2c John A CTR XYZ (US),OU=Site1,OU=Accounts,OU=Client Services,DC=CORP,DC=EXAMPLE,DC=MIL"
+    CN = "DOE.JOHN.A.1234567890"
+
+    def _make_conn(self, upn="john.a.doe.ctr@corp.example.mil", member_dn=None, guid_val=None,
+                   raw_guid=None, extra_users=None, ou_referral=None):
+        import uuid as _uuid
+        g_bytes = _uuid.UUID("11223344-5566-7788-99aa-bbccddeeff00").bytes_le if guid_val is None else guid_val
+        user_dn = self.USER_DN
+        m_dn = member_dn or user_dn
+        group_dns = {
+            "CN=XYZ IT Ansible Portal User," + self.GRP_OU: [m_dn],
+            "CN=XYZ IT Ansible Portal Approver," + self.GRP_OU: [m_dn],
+            "CN=XYZ IT Ansible Portal Admin," + self.GRP_OU: [m_dn],
+            "CN=XYZ IT Ansible Portal Template," + self.GRP_OU: [m_dn],
+            "CN=XYZ IT Ansible Portal Wall," + self.GRP_OU: [m_dn],
+        }
+        all_users = [(user_dn, {"sAMAccountName": "1234567890.ctr", "userAccountControl": 512, "objectGUID": g_bytes,
+                                **({"userPrincipalName": upn} if upn is not None else {})},
+                      {"objectGUID": [raw_guid]} if raw_guid is not None else None)]
+        for xdn, xattrs in (extra_users or []):
+            all_users.append((xdn, xattrs, None))
+
+        class _Conn(object):
+            def __init__(self):
+                self.response, self.result, self.searches = [], {}, []
+
+            def _ok(self, entries, refs=()):
+                self.response = [dict(e, type="searchResEntry") for e in entries]
+                for ref in refs:
+                    self.response.append({"type": "searchResRef", "uri": [ref]})
+                self.result = {
+                    "result": 0, "description": "success",
+                    "controls": {"1.2.840.113556.1.4.319": {"value": {"size": 0, "cookie": b""}}},
+                }
+                return bool(self.response)
+
+            def search(self, base, flt, scope, attributes=None, **kw):
+                self.searches.append((base, flt))
+                if base == "" and flt == "(objectClass=*)":
+                    return self._ok([{"dn": "", "attributes": {
+                        "defaultNamingContext": "DC=CORP,DC=EXAMPLE,DC=MIL",
+                        "rootDomainNamingContext": "DC=EXAMPLE,DC=MIL",
+                    }}])
+                if flt == "(objectClass=group)":
+                    hits = [{"dn": base, "attributes": {"distinguishedName": base}}] if base in group_dns else []
+                    return self._ok(hits)
+                if "(objectCategory=group)" in flt:
+                    hits = []
+                    for gdn in group_dns:
+                        gcn = gdn.split(",")[0][3:]
+                        if ("(cn=" + gcn + ")") in flt and gdn.lower().endswith(base.lower()):
+                            hits.append({"dn": gdn, "attributes": {"distinguishedName": gdn}})
+                    return self._ok(hits)
+                if "memberOf:" in flt:
+                    refs = [ou_referral] if (ou_referral and base.lower() == Field1491MemberMatchTests.OU1.lower()) else []
+                    hits = []
+                    for gdn, members in group_dns.items():
+                        if gdn in flt:
+                            for mdn in members:
+                                if mdn.lower().endswith(base.lower()):
+                                    attrs = {"sAMAccountName": "1234567890.ctr", "userAccountControl": 512, "objectGUID": g_bytes}
+                                    if upn is not None:
+                                        attrs["userPrincipalName"] = upn
+                                    ent = {"dn": mdn, "attributes": attrs}
+                                    if raw_guid is not None:
+                                        ent["raw_attributes"] = {"objectGUID": [raw_guid]}
+                                    hits.append(ent)
+                    return self._ok(hits, refs=refs)
+                if "objectCategory=person" in flt and "(|" in flt:
+                    hits = []
+                    for udn, uattrs, uraw in all_users:
+                        if udn.lower().endswith(base.lower()) and "1234567890" in flt:
+                            ent = {"dn": udn, "attributes": dict(uattrs)}
+                            if uraw:
+                                ent["raw_attributes"] = dict(uraw)
+                            hits.append(ent)
+                    return self._ok(hits)
+                return self._ok([])
+
+            def unbind(self):
+                pass
+
+        return _Conn()
+
+    def test_escaped_comma_dn_escaping_and_upn_variants(self):
+        want = {
+            "requesters": ["XYZ IT Ansible Portal User"],
+            "approvers": ["XYZ IT Ansible Portal Approver"],
+            "admins": ["XYZ IT Ansible Portal Admin"],
+            "templates": ["XYZ IT Ansible Portal Template"],
+            "wall_readers": ["XYZ IT Ansible Portal Wall"],
+        }
+        opts = {"domain": "CORP.EXAMPLE.MIL", "user_base": [self.OU1, self.OU2], "group_base": "", "matches": self.RULES}
+
+        # 1. Both UPN=1234567890@mil and UPN=other, with member DN using \2c hex escape + uppercase DC
+        for upn in ("1234567890@mil", "john.a.doe.ctr@corp.example.mil"):
+            with self.subTest(upn=upn):
+                conn = self._make_conn(upn=upn, member_dn=self.USER_DN_HEX)
+                ad = G.Groups(want, opts, opener=opener(conn))
+                r = ad.refresh()
+                self.assertTrue(r["ok"], r.get("error"))
+                self.assertEqual(r["group_bases"], ["DC=CORP,DC=EXAMPLE,DC=MIL"])
+                for role in want:
+                    self.assertTrue(ad.has(role, self.CN), (upn, role))
+                cd = ad.card_diag(self.CN)
+                self.assertEqual(cd["status"], "matched")
+                ctr_row = next(x for x in cd["rules"] if x["match"] == "{edipi}.ctr")
+                self.assertEqual(ctr_row["result"], "found")
+                self.assertEqual(ctr_row["base"], self.OU1)
+
+        # 2. Absent UPN fails closed (missing userPrincipalName -> state is not known, no group counts)
+        conn_no_upn = self._make_conn(upn=None)
+        ad_no_upn = G.Groups(want, opts, opener=opener(conn_no_upn))
+        self.assertTrue(ad_no_upn.refresh()["ok"])
+        for role in want:
+            self.assertFalse(ad_no_upn.has(role, self.CN), role)
+        self.assertIn("state is not known", ad_no_upn.account(self.CN)[1])
+
+        # 3. Valid-UTF-8 objectGUID bytes decoded to str by schema-less ldap3 -> falls back to raw_attributes
+        import uuid as _uuid
+        ascii_guid = _uuid.UUID("12345678-1234-5678-1234-567812345678").bytes_le
+        conn_utf8_guid = self._make_conn(guid_val=ascii_guid.decode("utf-8"), raw_guid=ascii_guid)
+        ad_utf8 = G.Groups(want, opts, opener=opener(conn_utf8_guid))
+        self.assertTrue(ad_utf8.refresh()["ok"])
+        self.assertTrue(ad_utf8.has("requesters", self.CN))
+
+        # 4. Security invariants: different RDN (unescaped comma), mismatched GUID, duplicate account, OU referral -> fail closed
+        bad_dn = "CN=Doe,CN=John A CTR XYZ (US),OU=Site1,OU=Accounts," + self.OU1
+        ad_bad_dn = G.Groups(want, opts, opener=opener(self._make_conn(member_dn=bad_dn)))
+        self.assertTrue(ad_bad_dn.refresh()["ok"])
+        self.assertFalse(ad_bad_dn.has("requesters", self.CN))
+
+        dup_dn = "CN=Doe Admin," + self.OU2
+        conn_dup = self._make_conn(extra_users=[(dup_dn, {
+            "sAMAccountName": "1234567890.civ", "userPrincipalName": "john.adm@corp.example.mil",
+            "userAccountControl": 512, "objectGUID": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        })])
+        ad_dup = G.Groups(want, opts, opener=opener(conn_dup))
+        self.assertTrue(ad_dup.refresh()["ok"])
+        self.assertFalse(ad_dup.has("requesters", self.CN))
+        self.assertIn("more than one", ad_dup.account(self.CN)[1])
+
+        # OU bases must NOT allow forest/domainDNS partition referrals
+        self.assertEqual(G._base_partitions(self.OU1, "DC=EXAMPLE,DC=MIL"), set())
+        conn_ref = self._make_conn(ou_referral="ldap://dc.corp.example.mil/CN=Configuration,DC=EXAMPLE,DC=MIL")
+        ad_ref = G.Groups(want, opts, opener=opener(conn_ref))
+        r_ref = ad_ref.refresh()
+        self.assertFalse(r_ref["ok"])
+        self.assertIn("reference it does not follow", r_ref["error"])
+
+    def test_my_access_safe_groups_matches_domain_prefix_dn_and_wall_readers(self):
+        import my_access
+        import site_portal as sp
+        tmp = tempfile.mkdtemp()
+        actions_path = os.path.join(tmp, "actions.json")
+        with open(actions_path, "w") as fh:
+            json.dump({"actions": {}}, fh)
+        tpl_dn = "CN=XYZ IT Ansible Portal Template," + self.GRP_OU
+        cfg = sp.Config({
+            "PORTAL_DATA": tmp,
+            "PORTAL_ACTIONS": actions_path,
+            "PORTAL_AAP_URL": "https://aap.corp.example.mil",
+            "PORTAL_LDAP_DOMAIN": "CORP.EXAMPLE.MIL",
+            "PORTAL_LDAP_USER_BASE": [self.OU1, self.OU2],
+            "PORTAL_LDAP_GROUP_BASE": "",
+            "PORTAL_AD_CARD_MATCHES": json.dumps(self.RULES),
+            "PORTAL_REQUESTER_GROUPS": json.dumps([r"CORP\XYZ IT Ansible Portal User"]),
+            "PORTAL_APPROVER_GROUPS": json.dumps([r"CORP\XYZ IT Ansible Portal Approver"]),
+            "PORTAL_ADMIN_GROUPS": json.dumps([r"CORP\XYZ IT Ansible Portal Admin"]),
+            "PORTAL_WALL_FEEDBACK_READERS": json.dumps(["XYZ IT Ansible Portal Wall"]),
+        })
+        conn = self._make_conn(member_dn=self.USER_DN_HEX)
+        cfg.ad_groups.reader.opener = opener(conn)
+        portal = sp.Portal(cfg, start_ad=False)
+        cfg.ad_groups.want["templates"] = [tpl_dn]
+        self.assertTrue(cfg.ad_groups.refresh()["ok"])
+        with sp.access_pinned(cfg):
+            doc = my_access.build_my_access(
+                cfg, portal, self.CN, sp.access_rows, sp.template_allowed,
+                sp.run_refusal, sp.approve_refusal, sp.ad_diag,
+                wall_fb_fn=sp.wall_may_feedback, wall_fb_read_fn=sp.wall_may_read_feedback,
+            )
+        by_role = {g["role"]: g for g in doc["ad"]["groups"]}
+        for role in ("requesters", "approvers", "admins", "templates", "wall_readers"):
+            self.assertIn(role, by_role)
+            self.assertTrue(by_role[role]["found"], role)
+            self.assertTrue(by_role[role]["matched"], (role, by_role[role]))
+        # Security: wall_readers alone must NEVER grant portal view entry via reader_match
+        cfg_wall_only = sp.Config({
+            "PORTAL_DATA": tempfile.mkdtemp(),
+            "PORTAL_ACTIONS": actions_path,
+            "PORTAL_READER_GROUPS": json.dumps(["XYZ IT Ansible Portal Approver"]),
+            "PORTAL_WALL_FEEDBACK_READERS": json.dumps(["XYZ IT Ansible Portal Wall"]),
+            "PORTAL_LDAP_DOMAIN": "CORP.EXAMPLE.MIL",
+            "PORTAL_LDAP_USER_BASE": [self.OU1, self.OU2],
+            "PORTAL_AD_CARD_MATCHES": json.dumps(self.RULES),
+        })
+        cfg_wall_only.ad_groups.reader.opener = opener(self._make_conn())
+        # Remove user from Approver group only: wall_readers membership must not open portal entry
+        cfg_wall_only.ad_groups.refresh()
+        cfg_wall_only.ad_groups.last["groups"]["readers"][0]["keys"] = []
+        self.assertEqual(cfg_wall_only.reader_match(self.CN), "")
+
+
+
+
+class DnSemicolon1491(unittest.TestCase):
+    def test_unescaped_semicolon_never_equals_escaped(self):
+        self.assertNotEqual(G._dn_norm("CN=A;B,DC=x"), G._dn_norm("CN=A\\;B,DC=x"))
+        self.assertEqual(G._dn_norm("CN=Doe\\, John,DC=x"), G._dn_norm("cn=doe\\2C john,dc=X"))
+
 if __name__ == "__main__":
     unittest.main()
