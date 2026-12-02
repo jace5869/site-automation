@@ -273,11 +273,16 @@ portal_wall_service_names:                          # 1.148.0 / 1.148.1: hostnam
   adir: {name: "Active Directory", pri: 1}
   dbse: {name: "Database", pri: 1}
   dbv:  {name: "Database", pri: 1}
+  vmp:  {name: "Virtual Infrastructure", pri: 1}
+  vcv:  {name: "Virtual Infrastructure", pri: 1}
+  dsc:  {name: "NetApp", pri: 1}
   acas: {name: "ACAS", pri: 2}
   iav:  {name: "ACAS", pri: 2}
   nmv:  {name: "Network Management", pri: 2}
   ansb: {name: "Ansible", pri: 2}
-portal_wall_site_order: [de02, it03, dj, us]        # 1.148.0: display order for site codes (exact codes or prefixes; remaining sites A-Z)
+  crfs: {name: "CRFS", pri: 3}
+portal_wall_service_hosts: {}                       # 1.148.4: node-name glob -> service name or {name, pri}; checked first (case-insensitive, most specific glob wins)
+portal_wall_site_order: []        # 1.148.0: display order for site codes (exact codes or prefixes; remaining sites A-Z)
 portal_wall_tile_shape: square                      # 1.147.0: default tile shape on ANCC Services view (square | hex)
 portal_ops_board_area: country                      # 1.149.0: Ops board matrix area columns — country (default: first 2 letters of site code, upper case, e.g. DE, IT, DJ) or site (one column per site code); ?? for nodes with no site code
 portal_ops_board_owner_property: Owner              # 1.149.0: SolarWinds node custom property shown as Owner on ANCC Ops board (empty hides Owner column and filter)

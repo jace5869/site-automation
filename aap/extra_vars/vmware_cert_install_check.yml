@@ -1,7 +1,7 @@
 # ==================================================================================================
 # Variables for the job template "VMware - certificate install - check"
 #   playbook:    playbooks/vmware_cert_install_check.yml
-#   credentials: VMware vCenter, ServiceNow API
+#   credentials: VMware vCenter (ServiceNow API with vmware_cert_install_source servicenow; Windows file share with an SMB vmware_cert_install_dir)
 #
 # HOW TO USE: copy this file into the template's Variables box (YAML selected).
 #   - A setting starting with "# " is switched off. To use it, delete the "# " in front of its
@@ -15,8 +15,8 @@
 # ==================================================================================================
 ---
 ## The workflow: this job --Run on fail--> Approval --Run on success--> VMware - certificate install - approved
-## (docs/VMWARE.md, "Installing the issued certificates"). It reads only; it fails on purpose when one is ready.
-## The request comes from the workflow's survey (vmware_cert_install_ritm: RITM0012345).
+## (docs/VMWARE.md, "Installing the issued certificates"). Reads only; fails on purpose when ready.
+## Source from the workflow survey: servicenow (vmware_cert_install_ritm) or directory (vmware_cert_install_dir + vmware_cert_install_for).
 
 # ---- vmware_vm -----------------------------------------------------------------------------------
 ## Check vCenter's certificate. false only if the execution environment does not trust your CA yet.
@@ -60,6 +60,32 @@
 ## case, * and ? allowed, e.g. ['*O=vc01.yoursite.mil*'].
 # vmware_cert_vmca_issuers: []
 
+## Where the check reads issued certificates from: servicenow (its RITM) or directory
+## (vmware_cert_install_dir/<host>/).
+# vmware_cert_install_source: servicenow
+
+## Directory (AAP path or SMB share \\server\share\folder) holding <host>/ subdirectories with
+## issued certs.
+# vmware_cert_install_dir: "{{ vmware_cert_request_dir | default('', true) }}"
+
+## Target vCenters/hosts for directory-based install (exact names; [] with
+## vmware_cert_install_search: true discovers subdirectories).
+# vmware_cert_install_for: []
+
+## Verify the issued certificate's SANs/CN match the target host before installing (SA-VMCERT-13).
+# vmware_cert_install_verify_name: true
+
+## Re-read the ESXi host's served TLS certificate via handshake after install and verify its SHA-256
+## fingerprint (SA-VMCERT-17).
+# vmware_cert_install_tls_verify: true
+
+## TLS port checked on ESXi hosts after install
+# vmware_cert_install_host_port: 443
+
+## Exit maintenance mode on ESXi hosts after install and TLS verification, only when connected and
+## healthy (SA-VMCERT-07).
+# vmware_cert_install_exit_maintenance: true
+
 ## The certificate the PKI put on the catalog request of a vCenter's or a host's CSR, installed
 ## where its key waits. A host's certificate: vCenter must trust its issuer, or it refuses the host
 ## after the replacement - the plan adds the CA chain (from the request) to vCenter's trusted roots
@@ -77,6 +103,22 @@
 ## a request must be named.
 # vmware_cert_install_search: false
 
+## seconds to wait for entering/exiting maintenance mode
+# vmware_cert_maintenance_timeout: 1800
+
+## Directory or SMB share (\\fileserver.yourdomain.mil\share\folder, using the "Windows file share"
+## credential) to save <host>/<host>.csr + request.json ("" = off).
+# vmware_cert_request_dir: ""
+
+## SMB authentication protocol: negotiate | kerberos | ntlm
+# vmware_cert_dir_auth: negotiate
+
+## true = require SMB 3 encryption
+# vmware_cert_dir_encrypt: false
+
+## SMB TCP port
+# vmware_cert_dir_port: 445
+
 # ---- servicenow ----------------------------------------------------------------------------------
 ## check the instance's HTTPS certificate (see servicenow_ca_path)
 # servicenow_validate_certs: true
@@ -89,14 +131,6 @@
 
 ## seconds for one API request
 # servicenow_timeout: 30
-
-## How the CSRs the certificate renewals make (Linux, Windows, VMware, network devices) go to the
-## PKI. incident: each one is attached to its certificate's incident, with a work note saying what
-## to do next - a person submits it to the PKI. catalog: each one is ordered from your PKI's catalog
-## item (cert_renew_catalog_item) - one request per certificate, the CSR in the item's attachment
-## question; no incident. Set the item's questions below: the "ServiceNow - catalog test" job lists
-## them. docs/CERT_RENEWAL_CATALOG.md
-# cert_renew_servicenow: incident
 
 ## A request closed in one of these states (a requested item's: 4 Closed Incomplete, 7 Closed
 ## Skipped - rejected or cancelled) is ordered again on the next run. In any other state - open, in

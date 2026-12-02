@@ -73,6 +73,17 @@ def _rule_value(cn, rule):
     return pat.replace("{edipi}", e) if (e and "{edipi}" in pat) else ""
 
 
+def _short_group(name):
+    """Short display name for an AD group setting (strips DOMAIN\\ or extracts CN from a DN)."""
+    if site_ad_groups is not None and hasattr(site_ad_groups, "short_name"):
+        return site_ad_groups.short_name(name)
+    s = str(name or "").strip()
+    m = re.match(r"(?i)^\s*cn=((?:\\,|[^,])+)", s)
+    if m:
+        return m.group(1).replace("\\,", ",")
+    return s.split("\\", 1)[1].strip() if "\\" in s else s
+
+
 def _card_rules_info(cfg):
     """1.145.0: read the real configured card rules from cfg.ldap_opts['matches'] (or ad_groups.reader.matches).
     Never iterates string cfg.card_match. Returns (rules, status, why)."""
@@ -480,7 +491,8 @@ def build_my_access(cfg, portal, cn, access_rows_fn, template_allowed_fn, run_re
     cached_off = getattr(portal, "cached_off", None) or {}
     templates = []
     controls = []
-    visible_tpl_groups = set()
+    visible_tpl_exact = set()
+    visible_tpl_short = set()
 
     for name, a in sorted(actions.items(), key=lambda kv: (str(kv[1].get("title") or kv[0]).lower())):
         tid = a.get("tid")
@@ -495,12 +507,11 @@ def build_my_access(cfg, portal, cn, access_rows_fn, template_allowed_fn, run_re
         can_run = bool(template_allowed_fn(cfg, cn, a))
         # Check whether user has template-level approval on this workflow
         can_app = (ap_status == "yes")
-        app_via_group = ""
-        if not can_app and entry and entry.get("approve_groups") and getattr(cfg, "ad_groups", None):
-            hit = list(cfg.ad_groups.group_matches("templates", cn, set(entry["approve_groups"])))
-            if hit:
+        app_hits = []
+        if entry and entry.get("approve_groups") and getattr(cfg, "ad_groups", None):
+            app_hits = list(cfg.ad_groups.group_matches("templates", cn, set(entry["approve_groups"])))
+            if app_hits:
                 can_app = True
-                app_via_group = hit[0][0]
         # SECURITY: Limited users ONLY see templates they have run or approve access to!
         if is_limited and not (can_run or can_app):
             continue
@@ -511,9 +522,12 @@ def build_my_access(cfg, portal, cn, access_rows_fn, template_allowed_fn, run_re
             hit = list(cfg.ad_groups.group_matches("templates", cn, set(entry["run_groups"])))
             if hit:
                 run_via_group = hit[0][0]
-                visible_tpl_groups.add(run_via_group)
-        if app_via_group:
-            visible_tpl_groups.add(app_via_group)
+                for grp, _ in hit:
+                    visible_tpl_exact.add(str(grp).casefold())
+                    visible_tpl_short.add(_short_group(grp).casefold())
+        for grp, _ in app_hits:
+            visible_tpl_exact.add(str(grp).casefold())
+            visible_tpl_short.add(_short_group(grp).casefold())
 
         off_why = ""
         if not a.get("discovered"):
@@ -614,13 +628,61 @@ def build_my_access(cfg, portal, cn, access_rows_fn, template_allowed_fn, run_re
 
     # Redacted AD group diagnostics: never reveal admin group names/counts to non-admins or hidden template groups
     safe_groups = []
-    matched_group_names = {group.casefold() for _, _, group, _ in matches if group}
+    role_setting_map = {
+        "portal_view_groups": "readers",
+        "portal_run_groups": "requesters",
+        "portal_approve_groups": "approvers",
+        "portal_admin_groups": "admins",
+    }
+    role_fallback_map = {"view": "readers", "run": "requesters", "approve": "approvers", "admin": "admins"}
+    matched_exact = {}   # ad_role -> set of raw setting (casefolded)
+    matched_short = {}   # ad_role -> set of short_name (casefolded)
+
+    def _rec_match(ad_role, grp):
+        if not ad_role or not grp:
+            return
+        matched_exact.setdefault(ad_role, set()).add(str(grp).casefold())
+        matched_short.setdefault(ad_role, set()).add(_short_group(grp).casefold())
+
+    for role, setting, group, _ in matches:
+        if not group:
+            continue
+        if setting.startswith("template "):
+            ad_role = "templates"
+        else:
+            ad_role = role_setting_map.get(setting) or role_fallback_map.get(role)
+        _rec_match(ad_role, group)
+
+    ad_g = getattr(cfg, "ad_groups", None)
+    if ad_g is not None and hasattr(ad_g, "group_matches"):
+        extra_roles = ("wall_feedback", "wall_readers") + (("templates",) if is_admin else ())
+        for extra_role in extra_roles:
+            for grp, _ in ad_g.group_matches(extra_role, cn):
+                _rec_match(extra_role, grp)
+
+    want_map = getattr(ad_g, "want", None) if ad_g is not None else None
+    role_idx = {}
     for gx in ad["raw_groups"]:
         grole = str(gx.get("role") or "")
         gname = str(gx.get("name") or "")
-        is_match = gname.casefold() in matched_group_names
-        if grole == "templates" and not is_admin and gname not in visible_tpl_groups:
-            continue
+        idx = role_idx.get(grole, 0)
+        role_idx[grole] = idx + 1
+        gsetting = ""
+        if isinstance(want_map, dict):
+            wlist = want_map.get(grole) or []
+            if idx < len(wlist) and _short_group(wlist[idx]).casefold() == gname.casefold():
+                gsetting = str(wlist[idx])
+        if gsetting:
+            is_match = gsetting.casefold() in matched_exact.get(grole, ())
+        else:
+            gl = gname.casefold()
+            is_match = gl in matched_exact.get(grole, ()) or gl in matched_short.get(grole, ())
+        if grole == "templates" and not is_admin:
+            if gsetting:
+                if gsetting.casefold() not in visible_tpl_exact:
+                    continue
+            elif gname.casefold() not in visible_tpl_exact and gname.casefold() not in visible_tpl_short:
+                continue
         if grole == "admins" and not is_admin:
             # 1.138.0: even anonymous rows disclose admin group counts and lookup results.
             continue

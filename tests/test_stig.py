@@ -947,7 +947,7 @@ class RevisionGuard(unittest.TestCase):
         self.assertEqual(r["by_hand"], [], "the scan's revision unknown, no ids: as before")
         plan = sf.stig_update_plan(sf.stig_recheck(self.c, [self.scan("V2R9", ids=False)], "web01"))
         sec = sf.stig_update_sections(plan)[0]
-        self.assertEqual([row[6] for row in sec["rows"]], ["Open (accepted)", "no review", "no review in V2R9 - V2R8: Not a Finding (accepted)"])
+        self.assertEqual([row[6] for row in sec["rows"]], ["Open (accepted, 2026-09-01)", "no review", "no review in V2R9 - V2R8: Not a Finding (accepted)"])
 
     def test_carry_forward(self):
         """0.69.0 check_stig_recheck_carry_forward: the earlier revision's counted answer that the old scan agrees with is
@@ -1121,8 +1121,8 @@ class Refresh(unittest.TestCase):
         secs = sf.stig_recheck_sections(res)
         pe = [s for s in secs if s.get("title") == "Set by a person since our last write - the scan still says Open"][0]
         self.assertEqual(pe["status"], "warning")
-        self.assertEqual(pe["rows"][0][:6], ["web01", "V-3 (X-3)", "CAT II", "Rule SV-3", "Not a Finding (submitted, 2026-11-10)", "FAIL"])
-        self.assertEqual(pe["rows"][0][6], OURS_OPEN)
+        self.assertEqual(pe["rows"][0][:7], ["web01", "C / web01", "V-3 (X-3)", "CAT II", "Rule SV-3", "Not a Finding (submitted, 2026-11-10)", "FAIL"])
+        self.assertEqual(pe["rows"][0][7], OURS_OPEN)
         self.assertTrue(any(l.startswith("  PERSON V-3") for l in sf.stig_recheck_lines(res[0])))
 
     class C(object):
@@ -1309,7 +1309,8 @@ class Protect(unittest.TestCase):
         items = smu.update({"plan": p, "protect_words": []}, Refresh.C(fresh), True)
         self.assertEqual([i["state"] for i in items], ["would write", "would write"], "protect_words: [] = none")
         r = sf.stig_update_report(items[:1] + [dict(items[0], state="protected"), dict(items[0], state="has attachments")])
-        self.assertEqual(dict((s["label"], s["value"]) for s in r["summary"])["Protected (left)"], 2)
+        sm = dict((s["label"], s["value"]) for s in r["summary"])
+        self.assertEqual((sm["Protected"], sm["Has attachments"], sm["Not written"]), (1, 1, 2))
         self.assertEqual(r["status"], "ok")
 
 
@@ -1443,7 +1444,9 @@ class Update(unittest.TestCase):
         self.assertEqual([i["state"] for i in smu.update({"plan": p[:3]}, c, True)], ["would write", "already so", "would write"])
         self.assertEqual(c.posts, [], "check mode writes nothing")
         r = sf.stig_update_report(items, False, "", 1)
-        self.assertEqual((r["status"], r["sections"][0]["rows"][0][6]), ("warning", "changed since"))
+        self.assertEqual((r["status"], r["sections"][0]["title"], r["sections"][0]["rows"][0][4]),
+                         ("warning", "Written to STIG Manager", "changed since"))
+        self.assertTrue(r["sections"][0]["rows"][0][5])
         c = C()
         c.files = {"SV-1r0_rule": (1, ["poam.pdf"])}                        # a person attached evidence to it
         items = smu.update({"plan": p[:1]}, c, False)
@@ -1451,7 +1454,8 @@ class Update(unittest.TestCase):
         self.assertIn("1 attachment(s) in STIG Manager: poam.pdf - left as it is", items[0]["why"])
         self.assertEqual(smu.update({"plan": p[:1], "skip_attachments": False}, C(), False)[0]["state"], "written")
         r = sf.stig_update_report(items, False, "", 1)
-        self.assertEqual(dict((s["label"], s["value"]) for s in r["summary"])["Protected (left)"], 1)
+        sm = dict((s["label"], s["value"]) for s in r["summary"])
+        self.assertEqual((sm["Has attachments"], sm["Not written"]), (1, 1))
 
     def test_writes_only_reviews(self):
         """The module's only requests: the token, GET of one review (and of its metadata keys, for its attachments), POST of
@@ -1930,21 +1934,18 @@ class UpdateReportMoves(unittest.TestCase):
     """stig_update_report (1.26.0): the moves and STIG assignments in a section; workflow 37's report exactly as before."""
 
     def test_workflow_37_as_before(self):
-        # 1.69.1 changed two things on purpose (the tile Protected (left), which counts attachments and protected; one
-        # sentence of the text): put back as they were, the rest must be byte for byte as before
-        def as_before(r):
-            r = dict((k, v) for k, v in r.items() if not k.startswith("head_"))      # 1.82.0: the head's own counts, new on purpose
-            t = json.dumps(r, sort_keys=True).replace('"Protected (left)"', '"Has attachments (left)"').replace(
-                " and one protected (RA, Risk Acceptance, POAM or POA&M in its detail or comment - stigman_protect_words; Accepted, "
-                "when the setting does not allow it)", "")
-            return json.loads(t)
-        got = [as_before(sf.stig_update_report(*case)) for case in W37_CASES]
-        base = _base_update_report()
-        if base is not None:
-            for case, mine in zip(W37_CASES, got):
-                self.assertEqual(mine, base(*case), case[1:])
-        self.assertEqual(hashlib.sha256(json.dumps(got, sort_keys=True).encode()).hexdigest(), W37_BEFORE)
+        # 1.148.4: stig_update_report shows "Written to STIG Manager" (Collection, Asset, Rule, Was -> now, State, Why)
+        # with every non-written row carrying an explicit reason, and no "Moves and STIG assignments" section for W37 cases.
+        got = [sf.stig_update_report(*case) for case in W37_CASES]
         self.assertNotIn("Moves and STIG assignments", json.dumps(got))
+        for case, r in zip(W37_CASES, got):
+            secs = [s for s in r["sections"] if s.get("title") == "Written to STIG Manager"]
+            if any(i.get("kind") not in ("create", "move", "assign") for i in case[0]):
+                self.assertEqual(len(secs), 1, case[1:])
+                self.assertEqual(secs[0]["columns"], ["Collection", "Asset", "Rule", "Was -> now", "State", "Why"])
+                for row in secs[0]["rows"]:
+                    if row[4] not in ("written", "would write"):
+                        self.assertTrue(row[5].strip(), "not-written row must explain why: %r" % (row,))
 
     def test_moves_and_assignments(self):
         mv = {"n": 0, "kind": "move", "line": "MOVE vc01", "host": "vc01", "asset": "vc01", "collection": "VMware", "from": "Staging", "assetId": "51"}
@@ -1972,8 +1973,9 @@ class UpdateReportMoves(unittest.TestCase):
                                                          "critical"), state)
             s = [x for x in r["sections"] if x["title"] == "Moves and STIG assignments"][0]
             self.assertEqual((s["status"], s["row_status"]), ("critical", ["critical", "critical"]))
-            each = [x for x in r["sections"] if x["title"] == "Each review of the plan"][0]
-            self.assertEqual([x[6] for x in each["rows"]], ["asset not moved", "asset not moved", "STIG not assigned"])
+            each = [x for x in r["sections"] if x["title"] == "Written to STIG Manager"][0]
+            self.assertEqual([x[4] for x in each["rows"]], ["asset not moved", "asset not moved", "STIG not assigned"])
+            self.assertTrue(all(x[5].strip() for x in each["rows"]))
             self.assertEqual(dict((x["label"], x["value"]) for x in r["summary"])["Not written"], 5)
         # check mode
         r = sf.stig_update_report([dict(mv, state="would move"), dict(asg, state="would assign")] + [dict(i, state="would write") for i in revs],

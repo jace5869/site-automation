@@ -2038,8 +2038,8 @@ class Ancc147UnitTests(unittest.TestCase):
         # JS client-side expiration of the same ob0 payload as clock advances past NOW + 30
         js_test = r"""
         const fs = require("fs"), vm = require("vm"), assert = require("assert");
-        const [dir, obJson] = process.argv.slice(1);
-        const ob0 = JSON.parse(obJson);
+        const [dir] = process.argv.slice(1);
+        const ob0 = JSON.parse(fs.readFileSync(0, "utf8"));
         function el(tag, cls, children, attrs) {
           return {tag, className: cls || "", attrs: attrs || {}, children: (children || []).filter(x => x != null),
             style: {}, classList: {add(){}, remove(){}, toggle(){}, contains(){ return false; }},
@@ -2101,8 +2101,8 @@ class Ancc147UnitTests(unittest.TestCase):
         })();`;
         vm.runInContext(code.replace(/\}\)\(\);\s*$/, () => hook), env);
         """
-        res = subprocess.run(["node", "-e", js_test, os.path.join(FILES, "static"), json.dumps(ob0)],
-                             capture_output=True, text=True, timeout=20)
+        res = subprocess.run(["node", "-e", js_test, os.path.join(FILES, "static")],
+                             input=json.dumps(ob0), capture_output=True, text=True, timeout=20)
         self.assertEqual(res.returncode, 0, res.stderr)
 
     def test_r3_8_workload_annotated_migrated_from_vcenter_remains_in_vm_inventory(self):
@@ -2219,8 +2219,8 @@ class Ancc147UnitTests(unittest.TestCase):
 
         js_test = r"""
         const fs = require("fs"), vm = require("vm"), assert = require("assert");
-        const [dir, obJson] = process.argv.slice(1);
-        const ob0 = JSON.parse(obJson);
+        const [dir] = process.argv.slice(1);
+        const ob0 = JSON.parse(fs.readFileSync(0, "utf8"));
         function el(tag, cls, children, attrs) {
           return {tag, className: cls || "", attrs: attrs || {}, children: (children || []).filter(x => x != null),
             style: {}, classList: {add(){}, remove(){}, toggle(){}, contains(){ return false; }},
@@ -2271,8 +2271,8 @@ class Ancc147UnitTests(unittest.TestCase):
         })();`;
         vm.runInContext(code.replace(/\}\)\(\);\s*$/, () => hook), env);
         """
-        res = subprocess.run(["node", "-e", js_test, os.path.join(FILES, "static"), json.dumps(ob)],
-                             capture_output=True, text=True, timeout=20)
+        res = subprocess.run(["node", "-e", js_test, os.path.join(FILES, "static")],
+                             input=json.dumps(ob), capture_output=True, text=True, timeout=20)
         self.assertEqual(res.returncode, 0, res.stderr)
 
     def test_g4_3_opsboard_counts_all_151_members_beyond_cap(self):
@@ -2305,8 +2305,8 @@ class Ancc147UnitTests(unittest.TestCase):
 
         js_test = r"""
         const fs = require("fs"), vm = require("vm"), assert = require("assert");
-        const [dir, obJson] = process.argv.slice(1);
-        const ob0 = JSON.parse(obJson);
+        const [dir] = process.argv.slice(1);
+        const ob0 = JSON.parse(fs.readFileSync(0, "utf8"));
         function el(tag, cls, children, attrs) {
           return {tag, className: cls || "", attrs: attrs || {}, children: (children || []).filter(x => x != null),
             style: {}, classList: {add(){}, remove(){}, toggle(){}, contains(){ return false; }},
@@ -2367,8 +2367,8 @@ class Ancc147UnitTests(unittest.TestCase):
         })();`;
         vm.runInContext(code.replace(/\}\)\(\);\s*$/, () => hook), env);
         """
-        res = subprocess.run(["node", "-e", js_test, os.path.join(FILES, "static"), json.dumps(ob0)],
-                             capture_output=True, text=True, timeout=20)
+        res = subprocess.run(["node", "-e", js_test, os.path.join(FILES, "static")],
+                             input=json.dumps(ob0), capture_output=True, text=True, timeout=20)
         self.assertEqual(res.returncode, 0, res.stderr)
 
     def test_g4_5_missing_last_sync_not_renewed_on_swis_reads(self):

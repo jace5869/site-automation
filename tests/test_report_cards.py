@@ -113,6 +113,47 @@ class Cards(unittest.TestCase):
             self.assertIn("Confirm the SELinux denial: sealert -l &lt;id&gt;", h, look)
             self.assertNotIn('class="cz', h, look)                  # no cards in an email
 
+    def test_long_prose_overall_renders_as_start_here_chips_and_closed_details(self):
+        import re
+        import test_report_fit as T
+        prose = (
+            "First, investigate the Kerberos authentication failures (P1, P2) on win-dc01.corp.example.mil and "
+            "win-dc02.corp.example.mil because repeated ticket rejections are blocking downstream Windows services "
+            "across SITEA and causing cascading timeouts for every dependent application pool. "
+            "Second, free disk space on the system drive of win-app01.corp.example.mil (P3) before restarting the "
+            "application service so log rotation can resume cleanly without dropping further event records. "
+            "Third, check the expired TLS binding on win-web01.corp.example.mil (P4) which is triggering schannel "
+            "handshake errors every minute. "
+            "Fourth, verify DNS forwarder reachability from win-db01.corp.example.mil (P5) toward 192.0.2.53. "
+            "Fifth, review low-priority informational startup messages on win-util01.corp.example.mil (P6) later."
+        )
+        r = sf.report_cause_cards(
+            sf.act_causes.parse(tac.EXAMPLES["good"], tac.IDS), items(), {"overall": prose})
+        env = T.EmailTiles()._env()
+        doc = {"title": "Windows log analysis", "status": "critical", "summary": [], "sections": r["web"]}
+        for look in ("atlas", "brief", "ops"):
+            h = env.get_template("report_%s.html.j2" % look).render(
+                _report=doc, _email_footer="f", _page_logo_cid="", _page_runs=[], report_email_header_text="x")
+            self.assertIn('<div class="cz-ov-h">Start here</div>', h, look)
+            self.assertIn('<ol class="cz-start">', h, look)
+            acts = re.findall(r'<span class="cz-ov-act">(.*?)</span>', h)
+            self.assertGreaterEqual(len(acts), 1, look)
+            self.assertLessEqual(len(acts), 4, look)
+            for a in acts:
+                self.assertLessEqual(len(a.split()), 25, "%s: line >25 words: %r" % (look, a))
+            self.assertIn('<span class="pp cz-item">P1</span>', h, look)
+            self.assertIn('<span class="cz-host" title="win-dc01.corp.example.mil">win-dc01</span>', h, look)
+            self.assertIn("<details class=\"cz-full\"><summary>ACT&#39;s full summary</summary>", h, look)
+            self.assertNotIn('<details class="cz-full" open', h, look)
+        mail = {"title": "Windows log analysis", "status": "critical", "summary": [], "sections": r["email"]}
+        for look in ("report", "report_command", "report_portal", "report_glass"):
+            h = env.get_template("%s.html.j2" % look).render(
+                _report=mail, _email_footer="f", _page_logo_cid="", _page_runs=[], report_email_header_text="x")
+            self.assertIn("Start here", h, look)
+            self.assertIn("ACT&#39;s full summary", h, look)
+            self.assertIn('title="win-dc01.corp.example.mil"', h, look)
+            self.assertNotIn('class="cz', h, look)
+
 
 if __name__ == "__main__":
     unittest.main()

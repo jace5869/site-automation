@@ -72,10 +72,14 @@ class ServiceSiteRuleTests(unittest.TestCase):
             "adir": {"name": "Active Directory", "pri": 1},
             "dbse": {"name": "Database", "pri": 1},
             "dbv":  {"name": "Database", "pri": 1},
+            "vmp":  {"name": "Virtual Infrastructure", "pri": 1},
+            "vcv":  {"name": "Virtual Infrastructure", "pri": 1},
+            "dsc":  {"name": "NetApp", "pri": 1},
             "acas": {"name": "ACAS", "pri": 2},
             "iav":  {"name": "ACAS", "pri": 2},
             "nmv":  {"name": "Network Management", "pri": 2},
             "ansb": {"name": "Ansible", "pri": 2},
+            "crfs": {"name": "CRFS", "pri": 3},
         }
         self.assertEqual(wall_model.DEFAULT_SERVICE_NAMES, expected)
         self.assertEqual(wall_model.opts_of({})["service_names"], expected)
@@ -86,16 +90,25 @@ class ServiceSiteRuleTests(unittest.TestCase):
             with open(defaults_yml, "r", encoding="utf-8") as fh:
                 role_defaults = yaml.safe_load(fh)
             self.assertEqual(role_defaults.get("portal_wall_service_names"), expected)
+            self.assertEqual(role_defaults.get("portal_wall_service_hosts"), {})
         except ImportError:
             pass
 
-        r_iav = wall_model.resolve_node_service_site("ntxa01iavcmv01")
-        self.assertEqual(r_iav["services"][0]["name"], "ACAS")
-        self.assertEqual(r_iav["services"][0]["pri"], 2)
-
-        r_nmv = wall_model.resolve_node_service_site("ntxa01nmvcmv01")
-        self.assertEqual(r_nmv["services"][0]["name"], "Network Management")
-        self.assertEqual(r_nmv["services"][0]["pri"], 2)
+        for host, exp_name, exp_pri in (
+            ("ntxa01iavcmv01", "ACAS", 2),
+            ("ntxa01nmvcmv01", "Network Management", 2),
+            ("ntxa01vmp01", "Virtual Infrastructure", 1),
+            ("ntxa01vmpesx01", "Virtual Infrastructure", 1),
+            ("ntxa01vcv01", "Virtual Infrastructure", 1),
+            ("ntxa01vcvapp01", "Virtual Infrastructure", 1),
+            ("ntxa01dsc01", "NetApp", 1),
+            ("ntxa01crfs01", "CRFS", 3),
+            ("ntxa01crfscmv01", "CRFS", 3),
+        ):
+            r = wall_model.resolve_node_service_site(host)
+            self.assertEqual(r["services"][0]["name"], exp_name, (host, r))
+            self.assertEqual(r["services"][0]["pri"], exp_pri, (host, r))
+            self.assertNotEqual(r["services"][0]["name"], "VI")
 
         r_unknown = wall_model.resolve_node_service_site("ntxa01sqlxcmv01")
         self.assertEqual(r_unknown["services"][0]["name"], "Unassigned (sqlx)")
@@ -129,10 +142,10 @@ class ServiceSiteRuleTests(unittest.TestCase):
 
     def test_order_sites_prefixes_then_az(self):
         got = wall_model.order_sites(
-            ["us02", "de02", "it03", "dj01", "zz01", "aa01"],
-            ["de02", "it03", "dj", "us"],
+            ["xd02", "xa01", "xb02", "xc01", "zz01", "aa01"],
+            ["xa01", "xb02", "xc", "xd"],
         )
-        self.assertEqual(got, ["de02", "it03", "dj01", "us02", "aa01", "zz01"])
+        self.assertEqual(got, ["xa01", "xb02", "xc01", "xd02", "aa01", "zz01"])
 
     def test_esxi_vcenter_photon_never_vms_and_down_stale_rules(self):
         import datetime as _dt
@@ -146,11 +159,11 @@ class ServiceSiteRuleTests(unittest.TestCase):
             "at": at_curr,
             "groups_at": at_curr,
             "nodes": [
-                {"NodeID": 1, "Caption": "npde02esxi01", "DNS": "npde02esxi01.example.test", "IPAddress": "192.0.2.1", "Status": 1, "ResponseTime": 1, "PercentLoss": 0, "UnManaged": False, "StatusDescription": "Node status is Up.", "Vendor": "VMware", "MachineType": "VMware ESXi 8", "LastSync": sync_curr},
-                {"NodeID": 2, "Caption": "npde02vcenter01", "DNS": "npde02vcenter01.example.test", "IPAddress": "192.0.2.2", "Status": 1, "ResponseTime": 1, "PercentLoss": 0, "UnManaged": False, "StatusDescription": "Node status is Up.", "Vendor": "VMware", "MachineType": "VMware Photon OS", "LastSync": sync_curr},
-                {"NodeID": 3, "Caption": "npde02acascmv01", "DNS": "npde02acascmv01.example.test", "IPAddress": "192.0.2.3", "Status": 2, "ResponseTime": -1, "PercentLoss": 100, "UnManaged": False, "StatusDescription": "Node status is Down.", "Vendor": "Linux", "MachineType": "Linux", "LastSync": sync_curr},
-                {"NodeID": 4, "Caption": "npde02acascmv02", "DNS": "npde02acascmv02.example.test", "IPAddress": "192.0.2.4", "Status": 1, "ResponseTime": 1, "PercentLoss": 0, "UnManaged": False, "StatusDescription": "Node status is Up.", "Vendor": "Linux", "MachineType": "Linux", "LastSync": sync_old},
-                {"NodeID": 5, "Caption": "npde02dbsecmv01", "DNS": "npde02dbsecmv01.example.test", "IPAddress": "192.0.2.5", "Status": 1, "ResponseTime": 2, "PercentLoss": 0, "UnManaged": False, "StatusDescription": "Node status is Up.", "Vendor": "Linux", "MachineType": "Linux", "LastSync": sync_old},
+                {"NodeID": 1, "Caption": "npxa01esxi01", "DNS": "npxa01esxi01.example.test", "IPAddress": "192.0.2.1", "Status": 1, "ResponseTime": 1, "PercentLoss": 0, "UnManaged": False, "StatusDescription": "Node status is Up.", "Vendor": "VMware", "MachineType": "VMware ESXi 8", "LastSync": sync_curr},
+                {"NodeID": 2, "Caption": "npxa01vcenter01", "DNS": "npxa01vcenter01.example.test", "IPAddress": "192.0.2.2", "Status": 1, "ResponseTime": 1, "PercentLoss": 0, "UnManaged": False, "StatusDescription": "Node status is Up.", "Vendor": "VMware", "MachineType": "VMware Photon OS", "LastSync": sync_curr},
+                {"NodeID": 3, "Caption": "npxa01acascmv01", "DNS": "npxa01acascmv01.example.test", "IPAddress": "192.0.2.3", "Status": 2, "ResponseTime": -1, "PercentLoss": 100, "UnManaged": False, "StatusDescription": "Node status is Down.", "Vendor": "Linux", "MachineType": "Linux", "LastSync": sync_curr},
+                {"NodeID": 4, "Caption": "npxa01acascmv02", "DNS": "npxa01acascmv02.example.test", "IPAddress": "192.0.2.4", "Status": 1, "ResponseTime": 1, "PercentLoss": 0, "UnManaged": False, "StatusDescription": "Node status is Up.", "Vendor": "Linux", "MachineType": "Linux", "LastSync": sync_old},
+                {"NodeID": 5, "Caption": "npxa01dbsecmv01", "DNS": "npxa01dbsecmv01.example.test", "IPAddress": "192.0.2.5", "Status": 1, "ResponseTime": 2, "PercentLoss": 0, "UnManaged": False, "StatusDescription": "Node status is Up.", "Vendor": "Linux", "MachineType": "Linux", "LastSync": sync_old},
             ],
             "groups": {
                 "list": [(10, "svc_Infrastructure", 1)],
@@ -165,11 +178,11 @@ class ServiceSiteRuleTests(unittest.TestCase):
                     "state": "ok",
                     "at": now - 10,
                     "snap": {
-                        "hosts": [{"name": "npde02esxi01.example.test", "state": "connected"}],
+                        "hosts": [{"name": "npxa01esxi01.example.test", "state": "connected"}],
                         "vms": [
-                            {"name": "npde02esxi01", "guest": "npde02esxi01.example.test", "ip": ["192.0.2.1"], "host": "npde02esxi01.example.test", "power": "poweredOn"},
-                            {"name": "npde02vcenter01", "guest": "npde02vcenter01.example.test", "ip": ["192.0.2.2"], "host": "npde02esxi01.example.test", "power": "poweredOn"},
-                            {"name": "npde02acascmv01", "guest": "npde02acascmv01.example.test", "ip": ["192.0.2.3"], "host": "npde02esxi01.example.test", "power": "poweredOn"},
+                            {"name": "npxa01esxi01", "guest": "npxa01esxi01.example.test", "ip": ["192.0.2.1"], "host": "npxa01esxi01.example.test", "power": "poweredOn"},
+                            {"name": "npxa01vcenter01", "guest": "npxa01vcenter01.example.test", "ip": ["192.0.2.2"], "host": "npxa01esxi01.example.test", "power": "poweredOn"},
+                            {"name": "npxa01acascmv01", "guest": "npxa01acascmv01.example.test", "ip": ["192.0.2.3"], "host": "npxa01esxi01.example.test", "power": "poweredOn"},
                         ],
                     },
                 }
@@ -180,26 +193,26 @@ class ServiceSiteRuleTests(unittest.TestCase):
         fleet = wall_fleet.model(snap, view, fo, now)
         cl = wall_model.classify_fleet_nodes(fleet, {}, now)
         by_name = {n["name"]: n for n in cl["nodes"]}
-        self.assertFalse(by_name["npde02esxi01"]["is_vm"])
-        self.assertFalse(by_name["npde02vcenter01"]["is_vm"])
-        self.assertTrue(by_name["npde02esxi01"]["is_infra"])
-        self.assertTrue(by_name["npde02vcenter01"]["is_infra"])
-        self.assertTrue(by_name["npde02acascmv01"]["is_vm"])
+        self.assertFalse(by_name["npxa01esxi01"]["is_vm"])
+        self.assertFalse(by_name["npxa01vcenter01"]["is_vm"])
+        self.assertTrue(by_name["npxa01esxi01"]["is_infra"])
+        self.assertTrue(by_name["npxa01vcenter01"]["is_infra"])
+        self.assertTrue(by_name["npxa01acascmv01"]["is_vm"])
         # Confirmed down wins over stale/up; stale poll is never green ("up")
         ob = wall_model.build_ops_board(fleet, {"ops_board_area": "site"}, now)
         ac_row = next(r for r in ob["rows"] if r["name"] == "ACAS")
-        self.assertEqual(ac_row["cells"]["DE02"]["status"], "down")
-        self.assertEqual(ac_row["cells"]["DE02"]["counts"]["down"], 1)
+        self.assertEqual(ac_row["cells"]["XA01"]["status"], "down")
+        self.assertEqual(ac_row["cells"]["XA01"]["counts"]["down"], 1)
         db_row = next(r for r in ob["rows"] if r["name"] == "Database")
-        self.assertEqual(db_row["cells"]["DE02"]["status"], "stale")
-        self.assertNotEqual(db_row["cells"]["DE02"]["status"], "up")
+        self.assertEqual(db_row["cells"]["XA01"]["status"], "stale")
+        self.assertNotEqual(db_row["cells"]["XA01"]["status"], "up")
         # Stale/truncated feed is never green ("up")
         snap_stale = dict(snap, at=at_stale, groups_at=at_stale)
         fleet_stale = wall_fleet.model(snap_stale, view, fo, now)
         ob_stale = wall_model.build_ops_board(fleet_stale, {"ops_board_area": "site"}, now)
         self.assertTrue(ob_stale["feed"]["stale"])
         db_stale = next(r for r in ob_stale["rows"] if r["name"] == "Database")
-        self.assertNotEqual(db_stale["cells"]["DE02"]["status"], "up")
+        self.assertNotEqual(db_stale["cells"]["XA01"]["status"], "up")
 
 
 
@@ -619,14 +632,14 @@ class TestShareDowntime1484(unittest.TestCase):
                         raise site_swis.SwisError("Column %s not found" % col, "query")
                 return [
                     {
-                        "NodeID": 1, "Caption": "npde02app01", "DNS": "npde02app01.example.test",
+                        "NodeID": 1, "Caption": "npxa01app01", "DNS": "npxa01app01.example.test",
                         "IPAddress": "192.0.2.10", "Status": 2, "StatusDescription": "Node status is Down.",
                         "Vendor": "Linux", "MachineType": "Linux", "ResponseTime": -1, "PercentLoss": 100,
                         "UnManaged": False, "LastSync": "2026-12-01T07:21:00Z",
                         "LastSystemUpTimePollUtc": "2026-12-01T04:10:00Z",
                     },
                     {
-                        "NodeID": 2, "Caption": "npde02app02", "DNS": "npde02app02.example.test",
+                        "NodeID": 2, "Caption": "npxa01app02", "DNS": "npxa01app02.example.test",
                         "IPAddress": "192.0.2.11", "Status": 9, "StatusDescription": "Node is Unmanaged.",
                         "Vendor": "Linux", "MachineType": "Linux", "ResponseTime": -1, "PercentLoss": 0,
                         "UnManaged": True, "LastSync": "2026-12-01T07:21:00Z",
@@ -826,18 +839,18 @@ const NOW_MS = Date.parse("2026-12-01T07:22:00Z"); // 01 Dec 08:22 CET
 const NOW_S = NOW_MS / 1000;
 
 // DOWN known start: 01 Dec 05:10 CET -> 3h 12m
-const downKnown = { name: "npde02acas01", ip: "192.0.2.10", status: "down", since: Date.parse("2026-12-01T04:10:00Z") / 1000, since_exact: true };
+const downKnown = { name: "npxa01acas01", ip: "192.0.2.10", status: "down", since: Date.parse("2026-12-01T04:10:00Z") / 1000, since_exact: true };
 assert.strictEqual(SH.nodeDowntime(downKnown, NOW_S), "down 3h 12m (since 01 Dec 05:10 CET)");
 
 // DOWN unknown start (missing since or exact=false)
-const downUnknown = { name: "npde02acas02", ip: "192.0.2.11", status: "down", since: null, since_exact: false };
+const downUnknown = { name: "npxa01acas02", ip: "192.0.2.11", status: "down", since: null, since_exact: false };
 assert.strictEqual(SH.nodeDowntime(downUnknown, NOW_S), "down (start time not known)");
 assert.strictEqual(SH.nodeDowntime({ status: "down", since: NOW_S - 600, exact: false }, NOW_S), "down (start time not known)");
 
 // UNMANAGED with end (2d 4h, since 29 Nov 09:00 CET, until 03 Dec 09:00 CET)
 const NOW_UM = Date.parse("2026-12-01T12:00:00Z") / 1000; // 01 Dec 13:00 CET
 const umWithEnd = {
-  name: "npde02db01", ip: "192.0.2.20", status: "unmgd", unmanaged: true,
+  name: "npxa01db01", ip: "192.0.2.20", status: "unmgd", unmanaged: true,
   unmanage_from: Date.parse("2026-11-29T08:00:00Z") / 1000,
   unmanage_until: Date.parse("2026-12-03T08:00:00Z") / 1000
 };
@@ -845,7 +858,7 @@ assert.strictEqual(SH.nodeDowntime(umWithEnd, NOW_UM), "unmanaged 2d 4h (since 2
 
 // UNMANAGED without end (null or 9999 sentinel)
 const umNoEnd = {
-  name: "npde02db02", ip: "192.0.2.21", status: "unmgd", unmanaged: true,
+  name: "npxa01db02", ip: "192.0.2.21", status: "unmgd", unmanaged: true,
   unmanage_from: Date.parse("2026-11-29T08:00:00Z") / 1000,
   unmanage_until: null
 };
@@ -854,7 +867,7 @@ assert.strictEqual(SH.nodeDowntime(Object.assign({}, umNoEnd, { unmanage_until: 
 
 // UNMANAGED ended window (UnManageUntil in the past)
 const umEnded = {
-  name: "npde02db03", ip: "192.0.2.22", status: "unmgd", unmanaged: true,
+  name: "npxa01db03", ip: "192.0.2.22", status: "unmgd", unmanaged: true,
   unmanage_from: Date.parse("2026-11-29T08:00:00Z") / 1000,
   unmanage_until: Date.parse("2026-11-30T08:00:00Z") / 1000
 };
@@ -870,8 +883,8 @@ const shareCondTxt = SH.text({
   now: NOW_S, nodes: [downKnown, downUnknown],
   src: "SolarWinds", asof: "08:22", check: "SolarWinds", link: "https://portal.example.test/portal/wall"
 });
-assert(shareCondTxt.includes("npde02acas01 (192.0.2.10): down 3h 12m (since 01 Dec 05:10 CET)"), shareCondTxt);
-assert(shareCondTxt.includes("npde02acas02 (192.0.2.11): down (start time not known)"), shareCondTxt);
+assert(shareCondTxt.includes("npxa01acas01 (192.0.2.10): down 3h 12m (since 01 Dec 05:10 CET)"), shareCondTxt);
+assert(shareCondTxt.includes("npxa01acas02 (192.0.2.11): down (start time not known)"), shareCondTxt);
 
 // Path 2: wall-services.js (load wall-cards.js first for SAWallFresh, matching site_portal.py load order)
 loadJs("wall-cards.js");
@@ -880,22 +893,22 @@ const FUT_VU = Math.floor(Date.now() / 1000) + 3600;
 const svcPlain = sandbox.SAWallServices._buildSharePlain(
   "ACAS (4)", "ANCC Services",
   [
-    Object.assign({}, downKnown, { site: "de02", svcName: "ACAS", raw_status: "down", valid_until: FUT_VU }),
-    Object.assign({}, downUnknown, { site: "de02", svcName: "ACAS", raw_status: "down", valid_until: FUT_VU }),
-    Object.assign({}, umWithEnd, { site: "de02", svcName: "ACAS", raw_status: "unmgd", valid_until: FUT_VU }),
-    { name: "npde02acas09", ip: "192.0.2.99", site: "de02", svcName: "ACAS", status: "up", raw_status: "up", valid_until: FUT_VU, why: "" }
+    Object.assign({}, downKnown, { site: "xa01", svcName: "ACAS", raw_status: "down", valid_until: FUT_VU }),
+    Object.assign({}, downUnknown, { site: "xa01", svcName: "ACAS", raw_status: "down", valid_until: FUT_VU }),
+    Object.assign({}, umWithEnd, { site: "xa01", svcName: "ACAS", raw_status: "unmgd", valid_until: FUT_VU }),
+    { name: "npxa01acas09", ip: "192.0.2.99", site: "xa01", svcName: "ACAS", status: "up", raw_status: "up", valid_until: FUT_VU, why: "" }
   ],
   false, NOW_S
 );
 assert(svcPlain.includes("down 3h 12m (since 01 Dec 05:10 CET)"), svcPlain);
 assert(svcPlain.includes("down (start time not known)"), svcPlain);
 assert(svcPlain.includes("unmanaged 1d 23h (since 29 Nov 09:00 CET, until 03 Dec 09:00 CET)"), svcPlain);
-assert(!svcPlain.split("\n").find(l => l.includes("npde02acas09")).includes("down"), svcPlain);
+assert(!svcPlain.split("\n").find(l => l.includes("npxa01acas09")).includes("down"), svcPlain);
 
 // Path 3: wall-fleet.js
 loadJs("wall-fleet.js");
 const fleetTxt = sandbox.SAWallFleet.nodes.text([
-  { st: "DOWN", sev: "crit", name: "npde02acas01", svc: "ACAS", ip: "192.0.2.10",
+  { st: "DOWN", sev: "crit", name: "npxa01acas01", svc: "ACAS", ip: "192.0.2.10",
     phrase: SH.nodeDowntime(downKnown, NOW_S), since: downKnown.since * 1000, exact: true }
 ], { src: "SolarWinds", asof: "08:22", link: "https://portal.example.test/portal/wall?area=monitor" });
 assert(fleetTxt.includes("down 3h 12m (since 01 Dec 05:10 CET)"), fleetTxt);
@@ -916,19 +929,19 @@ assert(esxiTxt.includes("down (start time not known)"), esxiTxt);
 // Path 5: portal.js (SAPortalCopy.formatOneServer & formatAllShown)
 loadJs("portal.js");
 const pOneDown = sandbox.SAPortalCopy.formatOneServer(
-  { host: "npde02acas01", ip: "192.0.2.10", sev: "critical", statusLabel: "DOWN", since: downKnown.since, since_exact: true, findings: [] },
+  { host: "npxa01acas01", ip: "192.0.2.10", sev: "critical", statusLabel: "DOWN", since: downKnown.since, since_exact: true, findings: [] },
   { site: "SITEA", report: "Ops monitor", now: NOW_S }
 );
 assert(pOneDown.plain.includes("down 3h 12m (since 01 Dec 05:10 CET)"), pOneDown.plain);
 const pOneUm = sandbox.SAPortalCopy.formatOneServer(
-  { host: "npde02db01", ip: "192.0.2.20", sev: "unknown", statusLabel: "UNMANAGED", unmanaged: true, unmanage_from: umWithEnd.unmanage_from, unmanage_until: umWithEnd.unmanage_until, findings: [] },
+  { host: "npxa01db01", ip: "192.0.2.20", sev: "unknown", statusLabel: "UNMANAGED", unmanaged: true, unmanage_from: umWithEnd.unmanage_from, unmanage_until: umWithEnd.unmanage_until, findings: [] },
   { site: "SITEA", report: "Ops monitor", now: NOW_UM }
 );
 assert(pOneUm.plain.includes("unmanaged 2d 4h (since 29 Nov 09:00 CET, until 03 Dec 09:00 CET)"), pOneUm.plain);
 const pAll = sandbox.SAPortalCopy.formatAllShown(
   [
-    { host: "npde02acas01", sev: "critical", statusLabel: "DOWN", worst: "Node unreachable", since: downKnown.since, since_exact: true },
-    { host: "npde02ok01", sev: "ok", statusLabel: "UP", worst: "OK" }
+    { host: "npxa01acas01", sev: "critical", statusLabel: "DOWN", worst: "Node unreachable", since: downKnown.since, since_exact: true },
+    { host: "npxa01ok01", sev: "ok", statusLabel: "UP", worst: "OK" }
   ],
   { site: "SITEA", report: "Ops monitor", now: NOW_S }
 );
@@ -937,7 +950,7 @@ assert(pAll.plain.includes("down 3h 12m (since 01 Dec 05:10 CET)"), pAll.plain);
 // Path 6: wall-health.js (condToServer -> SAPortalCopy.formatOneServer)
 loadJs("wall-health.js");
 const healthSrv = sandbox.SAWallHealth._condToServer({
-  domain: "net", bucket: "down", sev: "crit", obj: "npde02rtr01", ip: "192.0.2.30",
+  domain: "net", bucket: "down", sev: "crit", obj: "npxa01rtr01", ip: "192.0.2.30",
   title: "Node unreachable", val_text: "DOWN (3 polls)",
   since: downKnown.since, since_exact: true, detail: "Node status is Down."
 }, NOW_S);
@@ -1037,27 +1050,64 @@ class TestAddendum1484Part2(unittest.TestCase):
 class TestOpsBoard1490(unittest.TestCase):
     """1.149.0: Ops board model, priority sort, area order, alerts split, temperatures, and owner custom property."""
 
+    def test_ops_board_uses_best_host_priority_in_either_order(self):
+        now = 1_800_000_000
+        nodes = [
+            [-1, "app%02d" % pri, "192.0.2.%d" % pri, "u", 5, 0, 0, 0, "Up", "",
+             -1, -1, "", str(pri), None, now, "xa01", -1, "up", now + 600]
+            for pri in (3, 1)
+        ]
+        opts = {"service_hosts": {"app03": {"name": "Apps", "pri": 3},
+                                  "app01": {"name": "Apps", "pri": 1}}}
+        for rows in (nodes, nodes[::-1]):
+            board = wall_model.build_ops_board({"nodes": rows}, opts, now)
+            self.assertEqual([(r["name"], r["pri"]) for r in board["rows"]], [("Apps", 1)])
+
+    def test_teams_down_report_excludes_ad_controller_from_network(self):
+        now = 1_800_000_000
+        sync = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - 10))
+        snap = {"state": "ok", "at": now - 10, "groups_at": now - 10,
+                "nodes": [{"NodeID": 1, "Caption": "server01", "IPAddress": "192.0.2.1",
+                           "Status": 2, "PercentLoss": 100, "ResponseTime": -1,
+                           "StatusDescription": "Node status is Down.", "LastSync": sync}],
+                "groups": {"list": [(1, "net_switch", 2)], "members": {"1": [1]}}}
+        fleet = wall_fleet.model(snap, None, wall_fleet.opts_of({})[0], now)
+        health = {"ad": {"dcs": [{"name": "server01.example.test"}]}}
+        result = wall_model.build({}, None, None, {}, None, now, fleet=fleet, health=health)
+        down = next(n for n in result["down_summary"]["nodes"] if n["name"] == "server01")
+        self.assertNotEqual(down["svc"], "Network equipment")
+
+    def test_sitemap_counts_down_node_classified_by_group(self):
+        import wall_health
+        now = 1_800_000_000
+        snap = {"read_at": now, "groups": {42: ["net_switch"]},
+                "nodes": [{"id": 42, "name": "naxa01ap01", "status_code": 2, "last_sync": now}]}
+        model = wall_health.build_sitemap(snap, None, {}, None, now,
+                                          site_map_coords={"xa01": [39.1, -77.2]})
+        site = next(s for s in model["sites"] if s["id"] == "xa01")
+        self.assertEqual(site["network_down"], 1)
+
     def test_area_code_and_order_areas(self):
-        self.assertEqual(wall_model.area_code_of("de02", "country"), "DE")
-        self.assertEqual(wall_model.area_code_of("it03", "country"), "IT")
-        self.assertEqual(wall_model.area_code_of("dj01", "country"), "DJ")
+        self.assertEqual(wall_model.area_code_of("xa01", "country"), "XA")
+        self.assertEqual(wall_model.area_code_of("xb02", "country"), "XB")
+        self.assertEqual(wall_model.area_code_of("xc01", "country"), "XC")
         self.assertEqual(wall_model.area_code_of("??", "country"), "??")
-        self.assertEqual(wall_model.area_code_of("de02", "site"), "DE02")
+        self.assertEqual(wall_model.area_code_of("xa01", "site"), "XA01")
         self.assertEqual(wall_model.area_code_of("??", "site"), "??")
 
         ordered = wall_model.order_areas(
-            ["US", "DE", "IT", "FR", "DJ", "??", "BE"],
-            site_order=["de02", "it03", "dj", "us"],
+            ["XD", "XA", "XB", "FR", "XC", "??", "BE"],
+            site_order=["xa01", "xb02", "xc", "xd"],
             area_mode="country",
         )
-        self.assertEqual(ordered, ["DE", "IT", "DJ", "US", "BE", "FR", "??"])
+        self.assertEqual(ordered, ["XA", "XB", "XC", "XD", "BE", "FR", "??"])
 
         ordered_sites = wall_model.order_areas(
-            ["FR01", "DE02", "DE01", "IT03", "??", "BE01"],
-            site_order=["de02", "it03", "dj", "us"],
+            ["FR01", "XA01", "DE01", "XB02", "??", "BE01"],
+            site_order=["xa01", "xb02", "xc", "xd"],
             area_mode="site",
         )
-        self.assertEqual(ordered_sites, ["DE02", "IT03", "BE01", "DE01", "FR01", "??"])
+        self.assertEqual(ordered_sites, ["XA01", "XB02", "BE01", "DE01", "FR01", "??"])
 
     def test_build_ops_board_priority_sort_stale_safety_alerts_and_owner(self):
         now = 1796112000.0
@@ -1073,8 +1123,8 @@ class TestOpsBoard1490(unittest.TestCase):
                 {"name": "svc_Alpha_P1", "kind": "g", "i": 3},
             ],
             "nodes": [
-                [0, "zzde02ap01", "192.0.2.1", "d", -1, 100, now - 600, 1, "Down", "", -1, -1, "", "1", None, now - 10, "de02", -1, "down", now + 600],
-                [1, "zzit03ap02", "192.0.2.2", "w", 150, 10, now - 300, 1, "Warn", "", -1, -1, "", "2", None, now - 10, "it03", -1, "warn", now + 600],
+                [0, "zzxa01ap01", "192.0.2.1", "d", -1, 100, now - 600, 1, "Down", "", -1, -1, "", "1", None, now - 10, "xa01", -1, "down", now + 600],
+                [1, "zzxb02ap02", "192.0.2.2", "w", 150, 10, now - 300, 1, "Warn", "", -1, -1, "", "2", None, now - 10, "xb02", -1, "warn", now + 600],
                 [2, "zzfr01ap03", "192.0.2.3", "u", 5, 0, 0, 0, "Up", "", -1, -1, "", "3", None, now - 10, "fr01", -1, "up", now + 600],
                 [3, "zzbe01ap04", "192.0.2.4", "u", 5, 0, 0, 0, "Up", "", -1, -1, "", "4", None, now - 10, "be01", -1, "up", now + 600],
                 [-1, "legacybox01", "192.0.2.5", "u", 5, 0, 0, 0, "Up", "", -1, -1, "", "5", None, now - 10, "", -1, "up", now + 600],
@@ -1088,9 +1138,9 @@ class TestOpsBoard1490(unittest.TestCase):
                 "2": {"owner": "SYS-WIN"},
             },
             "alerts": [
-                {"id": 1, "node_id": "1", "node_caption": "zzde02ap01", "entity_type": "Orion.Nodes", "message": "Node down", "triggered_at": now - 1200, "acknowledged": False},
-                {"id": 2, "node_id": "2", "node_caption": "zzit03ap02", "entity_type": "Orion.Nodes", "message": "Packet loss", "triggered_at": now - 900, "acknowledged": False},
-                {"id": 3, "node_id": "1", "node_caption": "zzde02ap01", "entity_type": "Orion.Nodes", "message": "Acked", "triggered_at": now - 1800, "acknowledged": True},
+                {"id": 1, "node_id": "1", "node_caption": "zzxa01ap01", "entity_type": "Orion.Nodes", "message": "Node down", "triggered_at": now - 1200, "acknowledged": False},
+                {"id": 2, "node_id": "2", "node_caption": "zzxb02ap02", "entity_type": "Orion.Nodes", "message": "Packet loss", "triggered_at": now - 900, "acknowledged": False},
+                {"id": 3, "node_id": "1", "node_caption": "zzxa01ap01", "entity_type": "Orion.Nodes", "message": "Acked", "triggered_at": now - 1800, "acknowledged": True},
             ],
             "temps": [
                 {"node_id": "1", "min": 32.0, "avg": 38.0, "max": 44.0, "unit": "C", "status": "up", "sensor_count": 2},
@@ -1098,12 +1148,12 @@ class TestOpsBoard1490(unittest.TestCase):
         }
         opts = {
             "service_priority": {"Alpha P1": 1, "Bravo P1": 1, "Alpha P2": 2, "Zeta P3": 3},
-            "site_order": ["de02", "it03"],
+            "site_order": ["xa01", "xb02"],
             "ops_board_area": "country",
             "ops_board_owner_property": "Owner",
         }
         ob = wall_model.build_ops_board(fleet, opts, now)
-        self.assertEqual([a["code"] for a in ob["areas"]], ["DE", "IT", "BE", "FR", "??"])
+        self.assertEqual([a["code"] for a in ob["areas"]], ["XA", "XB", "BE", "FR", "??"])
         self.assertEqual([r["name"] for r in ob["rows"]], ["Alpha P1", "Bravo P1", "Alpha P2", "Service Unknown", "Zeta P3"] if False else ["Alpha P1", "Bravo P1", "Alpha P2", "Zeta P3", "Service Unknown"])
         self.assertEqual([r["pri"] for r in ob["rows"]], [1, 1, 2, 3, 4])
         self.assertEqual(len(ob["alerts"]["node_down"]), 1)
@@ -1137,6 +1187,79 @@ class TestOpsBoard1490(unittest.TestCase):
         self.assertEqual(ob_unread["alerts"], {"node_down": [], "other": [], "acknowledged": []})
         self.assertFalse(ob_unread["temperatures_status"]["read"])
         self.assertEqual(ob_unread["temperatures"], [])
+
+
+@unittest.skipUnless(shutil.which("node"), "no node")
+class TestOpsBoardClient1490(unittest.TestCase):
+    def run_board_js(self, scenario):
+        import subprocess
+        script = r"""
+const assert = require("node:assert/strict");
+const vm = require("node:vm");
+const src = require("node:fs").readFileSync(process.argv[1], "utf8");
+function makeNode() {
+  return {
+    children: [], style: {}, setAttribute() {}, addEventListener() {},
+    get firstChild() { return this.children[0]; },
+    appendChild(child) { this.children.push(child); child.parentNode = this; },
+    removeChild(child) { this.children.splice(this.children.indexOf(child), 1); child.parentNode = null; }
+  };
+}
+const document = { createElement: makeNode, createTextNode: String, addEventListener() {}, removeEventListener() {} };
+vm.runInNewContext(src.replace(/\}\)\(\);\s*$/, () => process.argv[2] + "\n})();"), {
+  window: {}, assert, document, makeNode, console, process
+});
+"""
+        path = os.path.join(FILES, "static", "wall-ops-board.js")
+        result = subprocess.run(["node", "-e", script, path, scenario], capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_main_wall_refresh_keeps_existing_poll_timers(self):
+        self.run_board_js("""
+          const timers = new Map();
+          let nextTimer = 0;
+          globalThis.setInterval = (fn, delay) => (timers.set(++nextTimer, delay), nextTimer);
+          globalThis.clearInterval = id => timers.delete(id);
+          globalThis.fetch = () => new Promise(() => {});
+          const stage = makeNode(), board = window.SAWallOpsBoard;
+          board.render({}, stage);
+          const initial = [...timers];
+          assert.deepEqual(initial.map(([, delay]) => delay), [30000, 2000]);
+          stage.removeChild(stage.firstChild); // wall-page clears the shared stage before refreshing
+          board.render({}, stage);
+          assert.deepEqual([...timers], initial);
+          board.leave();
+          assert.equal(timers.size, 0);
+        """)
+
+    def test_older_poll_cannot_overwrite_newer_down_response(self):
+        self.run_board_js("""
+          const pending = [];
+          globalThis.fetch = () => new Promise(resolve => pending.push(resolve));
+          ST.api = {};
+          const older = fetchBoard(), newer = fetchBoard();
+          const response = status => ({ok: true, json: () => ({status})});
+          pending[1](response("down"));
+          newer.then(() => {
+            assert.equal(ST.doc.status, "down");
+            pending[0](response("up"));
+            return older;
+          }).then(() => assert.equal(ST.doc.status, "down"))
+            .catch(error => { console.error(error); process.exitCode = 1; });
+        """)
+
+    def test_temperature_bar_uses_reported_sensor_severity(self):
+        self.run_board_js("""
+          const panel = buildTempsTable({
+            temperatures_status: {read: true},
+            temperatures: [{name: "critical", max: 48, status: "down"},
+                           {name: "warning", max: 42, status: "warn"},
+                           {name: "ok", max: 36, status: "up"}]
+          });
+          const tbody = panel.children[1].children[1];
+          const bars = Array.from(tbody.children, row => row.children[3].children[1].firstChild.className);
+          assert.deepEqual(bars, ["ob-t-bar tone-down", "ob-t-bar tone-warn", "ob-t-bar tone-ok"]);
+        """)
 
 
 @unittest.skipUnless(harness.find_browser(), "no headless Chrome/Chromium available")
@@ -1321,7 +1444,7 @@ class TestOpsBoardRenderGates1490(unittest.TestCase):
         self.assertLessEqual(res["scrollW"], 1280)
         cfg_order = ((fx.get("portal_config") or {}).get("wall_opts") or {}).get("site_order") or list(wall_model.DEFAULT_SITE_ORDER)
         self.assertEqual(res["areas"], wall_model.order_areas(res["areas"], cfg_order, "site"))
-        # Site mode has per-site 4-char codes like DE02 / IT03
+        # Site mode has per-site 4-char codes like XA01 / XB02
         self.assertTrue(any(len(a) == 4 for a in res["areas"]), res["areas"])
 
         # Also check 800px width in site mode has zero side scroll
@@ -1436,6 +1559,552 @@ class TestOpsBoardRenderGates1490(unittest.TestCase):
         self.assertEqual(fl_exp, "false")
         cdp.js("document.querySelector('[data-fl-net-toggle]').click()")
         self.assertTrue(cdp.wait_js("document.querySelectorAll('.fl-net-cls-card').length >= 7", timeout=5))
+
+
+class TestFeedback1484i(unittest.TestCase):
+    """1.148.4 feedback: VI/NetApp/CRFS tokens, portal_wall_service_hosts, strict P1-P3 sorting per view, AD site DC drawers."""
+
+    STATIC_DIR = os.path.join(ROOT, "roles", "site_portal_stack", "files", "static")
+
+    def _run_node(self, script):
+        import subprocess
+        res = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=30)
+        if res.returncode != 0:
+            self.fail("Node test failed (rc=%d):\nSTDOUT:\n%s\nSTDERR:\n%s" % (res.returncode, res.stdout, res.stderr))
+        return res.stdout
+
+    def test_vmp_vcv_esxi_vcenter_land_in_virtual_infrastructure_never_vms(self):
+        import datetime as _dt
+        now = 1_800_000_000
+        sync = _dt.datetime.fromtimestamp(now - 15, _dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        snap = {
+            "state": "ok", "at": now - 10, "groups_at": now - 10,
+            "nodes": [
+                {"NodeID": 1, "Caption": "npxa01vmp01", "DNS": "npxa01vmp01.example.test", "IPAddress": "192.0.2.11", "Status": 1, "ResponseTime": 2, "PercentLoss": 0, "UnManaged": False, "StatusDescription": "Node status is Up.", "Vendor": "VMware", "MachineType": "VMware Virtual Platform", "LastSync": sync},
+                {"NodeID": 2, "Caption": "npxa01vcv01", "DNS": "npxa01vcv01.example.test", "IPAddress": "192.0.2.12", "Status": 1, "ResponseTime": 2, "PercentLoss": 0, "UnManaged": False, "StatusDescription": "Node status is Up.", "Vendor": "VMware", "MachineType": "VMware Virtual Platform", "LastSync": sync},
+                {"NodeID": 3, "Caption": "hv01.example.test", "DNS": "hv01.example.test", "IPAddress": "192.0.2.13", "Status": 1, "ResponseTime": 2, "PercentLoss": 0, "UnManaged": False, "StatusDescription": "Node status is Up.", "Vendor": "Dell Inc.", "MachineType": "PowerEdge", "LastSync": sync},
+                {"NodeID": 4, "Caption": "npxa01dsc01", "DNS": "npxa01dsc01.example.test", "IPAddress": "192.0.2.14", "Status": 1, "ResponseTime": 2, "PercentLoss": 0, "UnManaged": False, "StatusDescription": "Node status is Up.", "Vendor": "NetApp", "MachineType": "ONTAP", "LastSync": sync},
+                {"NodeID": 5, "Caption": "npxa01crfs01", "DNS": "npxa01crfs01.example.test", "IPAddress": "192.0.2.15", "Status": 1, "ResponseTime": 2, "PercentLoss": 0, "UnManaged": False, "StatusDescription": "Node status is Up.", "Vendor": "Linux", "MachineType": "VMware Virtual Platform", "LastSync": sync},
+            ],
+            "groups": {"list": [(10, "svc_Core", 1)], "members": {"3": [10]}},
+        }
+        view = {
+            "sources": {
+                "vcenter:npxa01vcv01.example.test": {
+                    "kind": "vcenter", "name": "npxa01vcv01.example.test", "state": "ok", "at": now - 10,
+                    "snap": {
+                        "hosts": [{"name": "hv01.example.test", "state": "connected"}],
+                        "vms": [
+                            {"id": "vm-vcv", "name": "npxa01vcv01", "guest": "npxa01vcv01.example.test", "ip": ["192.0.2.12"], "host": "hv01.example.test", "power": "poweredOn"},
+                            {"id": "vm-crfs", "name": "npxa01crfs01", "guest": "npxa01crfs01.example.test", "ip": ["192.0.2.15"], "host": "hv01.example.test", "power": "poweredOn"},
+                        ],
+                    },
+                }
+            },
+            "history": {},
+        }
+        fo, _ = wall_fleet.opts_of({"group_by": "groups"})
+        fleet = wall_fleet.model(snap, view, fo, now)
+        # vcv and vmp and hv01 (ESXi host) are NEVER matched as VMs or emitted as vCenter-only
+        self.assertEqual(fleet["cmp"]["matched"], 1)
+        self.assertEqual(fleet["cmp"]["not_in_vc"], 0)
+        self.assertEqual(fleet["cmp"]["vc_only"], 0)
+        board = wall_model.build_services_board(fleet, {}, now)
+        by_svc = {s["name"]: s for s in board["services"]}
+        self.assertIn("Virtual Infrastructure", by_svc)
+        self.assertEqual(by_svc["Virtual Infrastructure"]["pri"], 1)
+        vi_nodes = {n["name"]: n for n in by_svc["Virtual Infrastructure"]["nodes"]}
+        for nm in ("npxa01vmp01", "npxa01vcv01", "hv01.example.test"):
+            self.assertIn(nm, vi_nodes)
+            self.assertFalse(vi_nodes[nm]["is_vm"], nm)
+            self.assertTrue(vi_nodes[nm]["is_infra"], nm)
+            self.assertEqual(vi_nodes[nm]["vm"], "", nm)
+        self.assertIn("NetApp", by_svc)
+        self.assertEqual(by_svc["NetApp"]["pri"], 1)
+        self.assertIn("CRFS", by_svc)
+        self.assertEqual(by_svc["CRFS"]["pri"], 3)
+        self.assertTrue(by_svc["CRFS"]["nodes"][0]["is_vm"])
+
+    def test_service_hosts_first_case_insensitive_specificity_and_drawer_tags(self):
+        sh = {
+            "*xa01*": "Broad Catch",
+            "*XA01CMV07*": "STIG Manager",
+            "naxa01cmv07": {"name": "Exact STIG Manager", "pri": 2},
+            "*xa01ansb*": {"name": "Custom Override", "pri": 1},
+            "****a*": "Weak Stars",
+            "*ab*": {"name": "Specific AB", "pri": 2},
+        }
+        # Exact match beats wildcard glob (case-insensitive) and beats svc_ group
+        r_exact = wall_model.resolve_node_service_site("NAXA01CMV07.example.test", groups=("svc_Other",), service_hosts=sh)
+        self.assertEqual(r_exact["services"][0]["name"], "Exact STIG Manager")
+        self.assertEqual(r_exact["services"][0]["pri"], 2)
+        self.assertEqual(r_exact["services"][0]["source_kind"], "service_hosts")
+        self.assertEqual(r_exact["services"][0]["source_tag"], "from portal_wall_service_hosts")
+
+        # Longer/more specific wildcard beats broader wildcard (case-insensitive)
+        r_glob = wall_model.resolve_node_service_site("nbxa01cmv07", groups=("svc_Other",), service_hosts=sh)
+        self.assertEqual(r_glob["services"][0]["name"], "STIG Manager")
+        self.assertEqual(r_glob["services"][0]["pri"], 3)
+        self.assertEqual(r_glob["services"][0]["source_tag"], "from portal_wall_service_hosts")
+
+        # Checked FIRST: overrides new-style name token (ansb -> Ansible)
+        r_override = wall_model.resolve_node_service_site("ntxa01ansbcmv01", service_hosts=sh)
+        self.assertEqual(r_override["services"][0]["name"], "Custom Override")
+        self.assertEqual(r_override["services"][0]["pri"], 1)
+        self.assertEqual(r_override["services"][0]["source_tag"], "from portal_wall_service_hosts")
+
+        # Specificity: more literal chars beats many '*' wildcards
+        r_spec = wall_model.resolve_node_service_site("zzab01", service_hosts=sh)
+        self.assertEqual(r_spec["services"][0]["name"], "Specific AB")
+
+        # String form matching a known service name inherits its pri from DEFAULT_SERVICE_NAMES
+        r_inherit = wall_model.resolve_node_service_site("naxa01dc01", service_hosts={"*xa01dc01*": "Active Directory"})
+        self.assertEqual(r_inherit["services"][0]["name"], "Active Directory")
+        self.assertEqual(r_inherit["services"][0]["pri"], 1)
+        self.assertEqual(r_inherit["services"][0]["source_tag"], "from portal_wall_service_hosts")
+
+        # Verify drawer tag propagates into Services and the Ops board
+        now = 1_800_000_000.0
+        fleet = {
+            "now": now,
+            "feed": {"state": "ok", "asof": now - 10, "late": 180, "stale": 600},
+            "valid_until": now + 600,
+            "group_by": "groups",
+            "groups": [["svc_Other", "g", "u"]],
+            "nodes": [
+                [0, "naxa01cmv07", "192.0.2.7", "u", 5, 0, 0, 0, "Up", "", -1, -1, "", "7", [], now - 10, "", -1, "up", now + 600],
+            ],
+            "all_groups": {"names": ["svc_Other"], "by_node": {"7": [0]}},
+        }
+        opts = wall_model.opts_of({"service_hosts": {"*xa01cmv07*": "STIG Manager"}})
+        sb = wall_model.build_services_board(fleet, opts, now)
+        self.assertEqual(sb["services"][0]["name"], "STIG Manager")
+        self.assertEqual(sb["services"][0]["nodes"][0]["source_tag"], "from portal_wall_service_hosts")
+        self.assertEqual(sb["services"][0]["nodes"][0]["source_kind"], "service_hosts")
+        ob = wall_model.build_ops_board(fleet, dict(opts, ops_board_area="site"), now)
+        cell_node = ob["rows"][0]["cells"]["XA01"]["nodes"][0]
+        self.assertEqual(cell_node["source_tag"], "from portal_wall_service_hosts")
+        self.assertEqual(cell_node["source_kind"], "service_hosts")
+
+    def test_strict_p1_p2_p3_sorting_across_all_views_pickers_and_teams_share(self):
+        # Verify strict P1 -> P2 -> P3 across views. Within a priority, the Ops board
+        # uses name order, and Services, monitor, pickers and shares use worst state first.
+        # 1) Services (wall_model + wall-services.js)
+        # 2) Ops board rows (wall_model + wall-ops-board.js)
+        # 3) Ops monitor swimlanes (wall-fleet.js downGroups, foldGroups, spotOrder)
+        # 4) Service pickers (wall-services.js svcd-picker)
+        # 5) Teams share (wall-services.js shareNodesToTeams, wall-fleet.js sortShareRows, wall_model.build_down_summary)
+        now = 1_800_000_000.0
+        fleet = {
+            "now": now,
+            "feed": {"state": "ok", "asof": now - 10, "late": 180, "stale": 600},
+            "valid_until": now + 600,
+            "group_by": "groups",
+            "groups": [],
+            "nodes": [
+                # P3 DOWN (CRFS) - must sort AFTER P1 UP and P2 WARN/UP
+                [0, "npxa01crfs01", "192.0.2.31", "d", -1, 100, now - 600, 1, "Down", "", -1, -1, "", "31", [], now - 10, "", -1, "down", now + 600],
+                # P2 DOWN (Ansible) and P2 UP (ACAS) -> Ansible before ACAS, both after P1
+                [0, "npxa01ansbcmv01", "192.0.2.21", "d", -1, 100, now - 500, 1, "Down", "", -1, -1, "", "21", [], now - 10, "", -1, "down", now + 600],
+                [0, "npxa01acascmv01", "192.0.2.22", "u", 5, 0, 0, 0, "Up", "", -1, -1, "", "22", [], now - 10, "", -1, "up", now + 600],
+                # P1 UP (Active Directory), P1 WARN (Database), P1 DOWN (NetApp) -> NetApp, Database, Active Directory
+                [0, "npxa01adircmv01", "192.0.2.11", "u", 5, 0, 0, 0, "Up", "", -1, -1, "", "11", [], now - 10, "", -1, "up", now + 600],
+                [0, "npxa01dbsecmv01", "192.0.2.12", "w", 20, 5, now - 200, 1, "Warn", "", -1, -1, "", "12", [], now - 10, "", -1, "warn", now + 600],
+                [0, "npxa01dsc01", "192.0.2.13", "d", -1, 100, now - 100, 1, "Down", "", -1, -1, "", "13", [], now - 10, "", -1, "down", now + 600],
+                # P1 UP tie-break A-Z: Virtual Infrastructure after Active Directory
+                [0, "npxa01vmp01", "192.0.2.14", "u", 5, 0, 0, 0, "Up", "", -1, -1, "", "14", [], now - 10, "", -1, "up", now + 600],
+            ],
+            "all_groups": {"names": [], "by_node": {}},
+        }
+        expected_order = [
+            "NetApp",                  # P1 down
+            "Database",                # P1 warn
+            "Active Directory",        # P1 up (A before V)
+            "Virtual Infrastructure",  # P1 up
+            "Ansible",                 # P2 down
+            "ACAS",                    # P2 up
+            "CRFS",                    # P3 down
+        ]
+        sb = wall_model.build_services_board(fleet, {}, now)
+        self.assertEqual([s["name"] for s in sb["services"]], expected_order)
+
+        ob = wall_model.build_ops_board(fleet, {}, now)
+        self.assertEqual([r["name"] for r in ob["rows"]], [
+            "Active Directory", "Database", "NetApp", "Virtual Infrastructure",
+            "ACAS", "Ansible", "CRFS",
+        ])
+
+        ds = wall_model.build_down_summary({}, fleet, None, now, {})
+        self.assertEqual([n["svc"] for n in ds["nodes"]], ["NetApp", "Ansible", "CRFS"])
+
+        # JS verification across Services, Picker, Ops monitor swimlanes, and Teams share
+        import json as _json
+        js_code = r"""
+        const fs = require("fs"), vm = require("vm"), assert = require("assert");
+        const staticDir = %s;
+        const sbData = %s;
+        const expected = %s;
+        // Shuffle services to verify client-side sorting enforces P1->P2->P3->worst->name
+        const shuffled = Object.assign({}, sbData, {services: sbData.services.slice().reverse()});
+
+        function mkEl(tag, cls, kids, attrs) {
+          const obj = {
+            tagName: String(tag || "div").toUpperCase(), className: cls || "", style: {}, attrs: Object.assign({}, attrs || {}),
+            children: [], textContent: "", value: "", selected: false,
+            setAttribute(k, v) { this.attrs[k] = String(v); },
+            getAttribute(k) { return this.attrs[k] || null; },
+            appendChild(c) { if (c != null) this.children.push(c); return c; },
+            removeChild(c) { const i = this.children.indexOf(c); if (i >= 0) this.children.splice(i, 1); },
+            get firstChild() { return this.children[0] || null; },
+            classList: { add(){}, remove(){}, toggle(){}, contains(){ return false; } },
+            addEventListener(){}, querySelector(){ return null; }, querySelectorAll(){ return []; },
+            focus(){}
+          };
+          if (typeof kids === "string") obj.textContent = kids;
+          else if (Array.isArray(kids)) kids.forEach(c => { if (c != null) obj.children.push(c); });
+          return obj;
+        }
+        function collectText(node, clsMatch, out) {
+          if (!node || typeof node !== "object") return;
+          if (clsMatch && String(node.className || "").split(/\s+/).includes(clsMatch)) {
+            out.push(node.textContent || (node.children || []).filter(x => typeof x === "string").join(""));
+          }
+          (node.children || []).forEach(c => collectText(c, clsMatch, out));
+        }
+
+        // 1 & 4 & 5a: wall-services.js (Services board, Picker, Teams share, and portal_wall_service_hosts drawer tag)
+        let sharedPlain = "";
+        const docSvc = {
+          createElement(t) { return mkEl(t); },
+          createTextNode(s) { return String(s); },
+          body: mkEl("body"),
+          getElementById() { return null; },
+          addEventListener(){},
+        };
+        const freshStub = {
+          isBoardStale: () => false,
+          normStatus: (s) => String(s || "stale").toLowerCase(),
+          memberStatus: (n, nowMs, opts) => (opts && opts.boardStale ? "stale" : String((n && n.status) || "stale")),
+          evaluateMembers: (nodes, nowMs, opts) => {
+            const c = {up: 0, warn: 0, down: 0, stale: 0, unmgd: 0, gray: 0, total: (nodes || []).length};
+            (nodes || []).forEach(n => {
+              const st = opts && opts.boardStale ? "stale" : String((n && n.status) || "stale");
+              if (st === "down") c.down++; else if (st === "warn") c.warn++; else if (st === "up") c.up++; else if (st === "unmgd") { c.unmgd++; c.gray++; } else c.stale++;
+            });
+            return {status: c.down ? "down" : c.warn ? "warn" : c.stale ? "stale" : c.up ? "up" : "gray", counts: c};
+          },
+        };
+        const ctxSvc = {
+          window: {
+            SAPortalCopy: {
+              createFeedbackBar: () => mkEl("div"),
+              shareToTeams: (o) => { sharedPlain = o.plain || ""; },
+            },
+            SAWallShare: null,
+            SAWallFresh: freshStub,
+          },
+          document: docSvc, location: {origin: "https://portal.example.mil", href: "https://portal.example.mil/portal/wall?view=services"},
+          navigator: {}, performance: {now: () => 1000}, setTimeout, clearTimeout, setInterval(){}, clearInterval(){},
+          localStorage: {getItem(){ return null; }, setItem(){}},
+          console, Date, Math, Object, Array, String, Number, RegExp, JSON, Promise,
+          fetch: () => Promise.resolve({status: 200, json: () => Promise.resolve(shuffled)}),
+        };
+        ctxSvc.window.document = docSvc;
+        vm.createContext(ctxSvc);
+        const svcCode = fs.readFileSync(staticDir + "/wall-services.js", "utf8");
+        vm.runInContext(svcCode.replace(/\}\)\(\);\s*$/, () => `
+          ST.data = shuffled;
+          window._testSvc = {
+            sortServicesList,
+            shareNodesToTeams,
+            openNodeModal,
+            renderPicker(d) {
+              ST.root = mkEl("div"); ST.data = d; ST.focusService = d.services[0].id;
+              renderServicePage(d.services[0], d, false);
+              return ST.root;
+            }
+          };
+        })();`), Object.assign(ctxSvc, {shuffled, mkEl}));
+        // Services sort check
+        const sortedSvc = ctxSvc.window._testSvc.sortServicesList(shuffled.services, false).map(s => s.name);
+        assert.deepStrictEqual(sortedSvc, expected, "Services sort mismatch: " + JSON.stringify(sortedSvc));
+        // Drawer tag check for portal_wall_service_hosts in wall-services.js openNodeModal
+        ctxSvc.window._testSvc.openNodeModal({key: "sm:1", name: "naxa01cmv07", svcName: "STIG Manager", site: "xa01", status: "up", source_kind: "service_hosts", source_tag: "from portal_wall_service_hosts", service_host_glob: "*xa01cmv07*"}, null);
+        assert(JSON.stringify(docSvc.body).includes("from portal_wall_service_hosts"), "wall-services openNodeModal missing portal_wall_service_hosts tag");
+        // Picker option order check
+        const pickerRoot = ctxSvc.window._testSvc.renderPicker(shuffled);
+        const findSel = (n) => {
+          if (!n || typeof n !== "object") return null;
+          if (n.className === "svcd-picker") return n;
+          for (const c of (n.children || [])) { const r = findSel(c); if (r) return r; }
+          return null;
+        };
+        const pickerEl = findSel(pickerRoot);
+        assert(pickerEl, "svcd-picker not found");
+        const pickerOrder = pickerEl.children.map(o => String((o.children || []).join("") || o.textContent || "").replace(/\s*\(\d+\)$/, ""));
+        assert.deepStrictEqual(pickerOrder, expected, "Picker order mismatch: " + JSON.stringify(pickerOrder));
+        // Services Teams share sort check (P3 down + P2 down + P1 up/warn/down)
+        const allNodes = shuffled.services.reduce((a, s) => a.concat(s.nodes), []);
+        ctxSvc.window._testSvc.shareNodesToTeams({title: "Selected", subtitle: "Test", nodes: allNodes, stale: false});
+        const shareLines = sharedPlain.split("\n").filter(l => l.startsWith("- "));
+        const shareNames = shareLines.map(l => (l.match(/\b(npxa01[a-z0-9]+)\b/) || [])[1]);
+        assert.deepStrictEqual(shareNames, ["npxa01dsc01", "npxa01dbsecmv01", "npxa01adircmv01", "npxa01vmp01", "npxa01ansbcmv01", "npxa01acascmv01", "npxa01crfs01"], "Services Teams share order mismatch: " + JSON.stringify(shareNames));
+
+        // 3 & 5b: wall-fleet.js (Ops monitor swimlanes downGroups, foldGroups, spotOrder, sortShareRows)
+        const fleetData = {
+          now: sbData.now, boot: 1, seq: 1, seconds: 60, late: 180, stale: 600, group_by: "groups",
+          feed: {state: "ok", asof: sbData.now - 10, late: 180, stale: 600},
+          verdict: {valid_until: sbData.now + 600},
+          groups: [["Workloads (no group)", "n", ""]], hosts: [], models: [], vcs: [],
+          nodes: allNodes.map((n, idx) => [0, n.name, n.ip, n.status === "down" ? "d" : n.status === "warn" ? "w" : "u", 5, 0, n.since || 0, 1, n.why, "", -1, -1, "", n.nid, [], sbData.now - 10, "", -1, n.status, sbData.now + 600]),
+          resolved_services: shuffled,
+        };
+        const apiF = {
+          S: {area: "monitor"}, h: mkEl, add(e, kids) { (Array.isArray(kids) ? kids : [kids]).forEach(c => c && e.appendChild(c)); return e; },
+          NOW: () => sbData.now * 1000, W: () => ({}), feed: () => null, unreach: () => false,
+          dur: String, styleName: () => "", zoneName: () => "UTC", hm: String, hms: String, ago: String, word: (s, w) => w,
+          nowList: () => [], src: "/api/wall"
+        };
+        const ctxFl = {
+          window: {}, document: {getElementById: () => null}, location: {origin: "https://portal.example.mil"},
+          performance: {now: () => sbData.now * 1000}, setInterval(){}, setTimeout, clearTimeout, requestAnimationFrame(){},
+          console, Date, Math, Object, Array, String, Number, RegExp, JSON,
+        };
+        vm.createContext(ctxFl);
+        const flCode = fs.readFileSync(staticDir + "/wall-fleet.js", "utf8");
+        vm.runInContext(flCode.replace(/\}\)\(\);\s*$/, () => `
+          A = apiF; F = adapt(fleetData); P = {svc: mkEl("div"), ctxBar: mkEl("div"), ov: mkEl("div")};
+          services();
+          window._flOut = {
+            svcDom: P.svc,
+            spot: spotOrder().map(g => g.label || g.name),
+            shareRows: sortShareRows(F.nodes.map(share)).map(r => r.svc),
+          };
+        })();`), Object.assign(ctxFl, {apiF, fleetData, mkEl}));
+        // Spotlight order is strictly P1 -> P2 -> P3 -> worst -> name
+        assert.deepStrictEqual(Array.from(ctxFl.window._flOut.spot), expected, "Monitor spotOrder mismatch: " + JSON.stringify(ctxFl.window._flOut.spot));
+        // Monitor down swimlanes strictly P1 -> P2 -> P3
+        const downCards = [];
+        const foldRows = [];
+        function walkFl(n) {
+          if (!n || typeof n !== "object") return;
+          if (String(n.className || "").includes("fl-dcard-nm-row")) {
+            const b = (n.children || []).find(c => c && c.tagName === "B");
+            if (b) downCards.push((b.children || [])[0] || b.textContent);
+          }
+          if (String(n.className || "").includes("fl-fold-name")) {
+            foldRows.push((n.children || [])[0] || n.textContent);
+          }
+          (n.children || []).forEach(walkFl);
+        }
+        walkFl(ctxFl.window._flOut.svcDom);
+        assert.deepStrictEqual(downCards, ["NetApp", "Ansible", "CRFS"], "Monitor down swimlanes order mismatch: " + JSON.stringify(downCards));
+        assert.deepStrictEqual(foldRows, ["Database", "Active Directory", "Virtual Infrastructure", "ACAS"], "Monitor fold rows order mismatch: " + JSON.stringify(foldRows));
+        // Monitor Teams share rows strictly P1 -> P2 -> P3 -> worst -> name
+        assert.deepStrictEqual(Array.from(ctxFl.window._flOut.shareRows), expected, "Monitor Teams share order mismatch: " + JSON.stringify(ctxFl.window._flOut.shareRows));
+        console.log("ALL_SORT_OK");
+        """ % (_json.dumps(self.STATIC_DIR), _json.dumps(sb), _json.dumps(expected_order))
+        out = self._run_node(js_code)
+        self.assertIn("ALL_SORT_OK", out)
+
+    def test_ad_site_callouts_and_grid_headers_open_accessible_dc_drawer(self):
+        # Verify CSS visible cues (cursor + hover) in both ad-page.css and wall-health.css
+        for css_name, callout_cls, hdr_cls in (
+            ("ad-page.css", ".adp-callout", ".adp-mx-site-btn"),
+            ("wall-health.css", ".ad-callout", ".ad-mx-site-btn"),
+        ):
+            with open(os.path.join(self.STATIC_DIR, css_name), "r", encoding="utf-8") as fh:
+                css = fh.read()
+            self.assertIn(callout_cls + "{cursor:pointer}", css, css_name)
+            self.assertIn(callout_cls + ":hover", css, css_name)
+            self.assertIn(hdr_cls + "{", css, css_name)
+            self.assertIn("cursor:pointer", css, css_name)
+            self.assertIn(hdr_cls + ":hover", css, css_name)
+
+        # Verify wall-health.js click + keyboard on callout & grid header opens site DC drawer with name, state, last repl, lag, failing partners & Close inside
+        js_code = r"""
+        const fs = require("fs"), vm = require("vm"), assert = require("assert");
+        const staticDir = %s;
+        function mkNode(tag) {
+          const listeners = {};
+          const el = {
+            tagName: String(tag || "div").toUpperCase(),
+            className: "", attrs: {}, dataset: {}, style: {}, children: [], textContent: "", isConnected: true,
+            focused: false,
+            setAttribute(k, v) { this.attrs[k] = String(v); if (k === "class") this.className = String(v); if (k === "id") this.id = String(v); },
+            getAttribute(k) { return k === "class" ? this.className : (this.attrs[k] ?? null); },
+            appendChild(c) { if (c != null) { this.children.push(c); c.parentNode = this; } return c; },
+            append(...args) { args.forEach(c => this.appendChild(typeof c === "string" ? {textContent: c, children: []} : c)); },
+            removeChild(c) { const i = this.children.indexOf(c); if (i >= 0) this.children.splice(i, 1); },
+            replaceChildren(...args) { this.children = []; this.append(...args); },
+            get firstChild() { return this.children[0] || null; },
+            classList: {
+              set: new Set(),
+              add(c) { this.set.add(c); }, remove(c) { this.set.delete(c); },
+              contains(c) { return this.set.has(c); }, toggle(c, on) { if (on) this.set.add(c); else this.set.delete(c); }
+            },
+            addEventListener(ev, fn) { (listeners[ev] = listeners[ev] || []).push(fn); },
+            dispatch(ev, eObj) { (listeners[ev] || []).forEach(fn => fn(eObj || {target: el, preventDefault(){}})); },
+            focus() { this.focused = true; },
+            querySelectorAll() { return []; }, querySelector(sel) { return findAll(this, x => x.tagName === String(sel || "").toUpperCase())[0] || null; },
+          };
+          return el;
+        }
+        function allText(n) {
+          if (!n) return "";
+          if (typeof n === "string") return n;
+          return (n.textContent || "") + " " + (n.children || []).map(allText).join(" ");
+        }
+        function findAll(n, pred, out) {
+          out = out || [];
+          if (!n || typeof n !== "object") return out;
+          if (pred(n)) out.push(n);
+          (n.children || []).forEach(c => findAll(c, pred, out));
+          return out;
+        }
+        const docListeners = {};
+        const body = mkNode("body");
+        const doc = {
+          body, documentElement: mkNode("html"), activeElement: null,
+          createElement: mkNode, createElementNS: (_, t) => mkNode(t),
+          createTextNode: (s) => ({textContent: String(s), children: []}),
+          getElementById(id) { return findAll(body, x => x.id === id)[0] || null; },
+          addEventListener(ev, fn) { (docListeners[ev] = docListeners[ev] || []).push(fn); },
+          dispatchDoc(ev, eObj) { (docListeners[ev] || []).forEach(fn => fn(eObj)); },
+        };
+        const adDoc = {
+          now: 1800000000, zone: "UTC", enclave: "TEST",
+          feeds: [{id: "adjob", name: "AD health", state: "ok", fresh: "ok", asof: 1799999900, late: 5400, stale: 10800}],
+          kpis: [], conds: [], suppressed: [], sites: [], trends: [], links: {},
+          ad: {
+            read: true,
+            sites: [
+              {code: "xa01", label: "XA01", dc_count: 2, read_count: 2, repl_read_count: 2, dcs: ["dc01.corp.example.mil", "dc02.corp.example.mil"], worst: "crit", max_lag_min: 180, placed: true, lat: 50.1, lon: 8.7},
+              {code: "xb02", label: "XB02", dc_count: 1, read_count: 1, repl_read_count: 1, dcs: ["dc03.corp.example.mil"], worst: "ok", max_lag_min: 12, placed: true, lat: 41.9, lon: 12.5},
+            ],
+            dcs: [
+              {id: "dc01.corp.example.mil", name: "dc01.corp.example.mil", short: "dc01", site: "xa01", read: true, repl_read: true, status: "ok", worst: ""},
+              {id: "dc02.corp.example.mil", name: "dc02.corp.example.mil", short: "dc02", site: "xa01", read: true, repl_read: true, status: "crit", worst: "RPC unavailable"},
+              {id: "dc03.corp.example.mil", name: "dc03.corp.example.mil", short: "dc03", site: "xb02", read: true, repl_read: true, status: "ok", worst: ""},
+            ],
+            pairs: [
+              {src: "dc01.corp.example.mil", dst: "dc02.corp.example.mil", src_short: "dc01", dst_short: "dc02", src_site: "xa01", dst_site: "xa01", status: "crit", lag_min: 180, failures: 4, error: "RPC server unavailable", last_success: "2026-12-01T08:00:00Z", partitions: [{nc: "Domain", lag_min: 180, failures: 4, last_success: "2026-12-01T08:00:00Z", status: "crit"}]},
+              {src: "dc03.corp.example.mil", dst: "dc01.corp.example.mil", src_short: "dc03", dst_short: "dc01", src_site: "xb02", dst_site: "xa01", status: "ok", lag_min: 12, failures: 0, error: "", last_success: "2026-12-01T10:45:00Z", partitions: [{nc: "Domain", lag_min: 12, failures: 0, last_success: "2026-12-01T10:45:00Z", status: "ok"}]},
+            ],
+            site_pairs: {
+              "xa01>xa01": {key: "xa01>xa01", src_site: "xa01", dst_site: "xa01", status: "crit", max_lag_min: 180, failures: 4, pair_count: 1, pairs: []},
+              "xb02>xa01": {key: "xb02>xa01", src_site: "xb02", dst_site: "xa01", status: "ok", max_lag_min: 12, failures: 0, pair_count: 1, pairs: []},
+            },
+            corridors: [{a: "xa01", b: "xb02", status: "ok", max_lag_min: 12, failures: 0, pair_count: 1, both_placed: true}],
+          }
+        };
+        const ctx = {
+          window: {WALL_LAND: []}, document: doc, location: {origin: "https://portal.example.mil", search: "?view=ad", href: "https://portal.example.mil/portal/wall?view=ad"},
+          URLSearchParams, performance: {now: () => 1000}, setInterval(){ return 1; }, clearInterval(){}, setTimeout, clearTimeout,
+          fetch: () => Promise.resolve({ok: true, status: 200, headers: {get(){ return ""; }}, json: () => Promise.resolve(adDoc)}),
+          console, Date, Math, Object, Array, String, Number, RegExp, JSON,
+        };
+        vm.createContext(ctx);
+        const whCode = fs.readFileSync(staticDir + "/wall-health.js", "utf8");
+        vm.runInContext(whCode.replace(/\}\)\(\);\s*$/, () => `
+          ST.stage = mkNode("div"); ST.viewMode = "ad"; ST.data = adDoc; ST.adSelCell = "xa01>xa01";
+          draw();
+          window._whStage = ST.stage;
+          window._whState = ST;
+        })();`), Object.assign(ctx, {mkNode, adDoc}));
+
+        // 1) Clickable map callout + keyboard Enter opens drawer listing site DCs
+        const callouts = findAll(ctx.window._whStage, x => x.getAttribute && x.getAttribute("data-site-callout") === "xa01");
+        assert.strictEqual(callouts.length, 1, "expected xa01 map callout");
+        assert.strictEqual(callouts[0].getAttribute("role"), "button");
+        assert.strictEqual(callouts[0].getAttribute("tabindex"), "0");
+        callouts[0].dispatch("keydown", {key: "Enter", preventDefault(){}});
+        const back = doc.getElementById("wh-back");
+        assert(back && back.classList.contains("on"), "drawer should open on Enter");
+        const drwTxt = allText(back);
+        assert(drwTxt.includes("dc02.corp.example.mil"), "DC name missing: " + drwTxt);
+        assert(drwTxt.includes("dc01.corp.example.mil"), "DC2 name missing: " + drwTxt);
+        assert(drwTxt.includes("CRITICAL"), "DC state missing: " + drwTxt);
+        assert(drwTxt.includes("3.0h") || drwTxt.includes("180"), "DC lag missing: " + drwTxt);
+        assert(drwTxt.includes("dc01") && drwTxt.includes("4f"), "Failing partner missing: " + drwTxt);
+        assert(findAll(back, x => x.className === "wh-drw-x").length === 1, "Close X inside drawer missing");
+        // Escape closes drawer
+        doc.dispatchDoc("keydown", {key: "Escape"});
+        assert(!back.classList.contains("on"), "Escape should close drawer");
+
+        // 2) Site-by-site grid header button opens same drawer
+        const hdrBtns = findAll(ctx.window._whStage, x => x.getAttribute && x.getAttribute("data-site-hdr") === "xa01");
+        assert(hdrBtns.length >= 2, "expected both column and row site header buttons for xa01");
+        hdrBtns[0].dispatch("click");
+        assert(back.classList.contains("on"), "grid header click should open site drawer");
+        assert(allText(back).includes("dc02.corp.example.mil"), "grid header drawer missing DC");
+
+        // 3) Verify /portal/ad (ad-page.js) map callout (click + Enter) and grid header open .adp-drw with Close inside
+        const adBody = mkNode("body");
+        const adRoot = mkNode("div"); adRoot.id = "ad"; adRoot.setAttribute("data-src", "/portal/api/ad");
+        adBody.appendChild(adRoot);
+        const adDocListeners = {};
+        const adDocDom = {
+          body: adBody, documentElement: mkNode("html"), activeElement: null,
+          createElement: mkNode, createElementNS: (_, t) => mkNode(t),
+          createTextNode: (s) => ({textContent: String(s), children: []}),
+          getElementById(id) { return findAll(adBody, x => x.id === id)[0] || null; },
+          querySelector(sel) { return sel === ".adp-chart" ? null : null; },
+          addEventListener(ev, fn) { (adDocListeners[ev] = adDocListeners[ev] || []).push(fn); },
+          dispatchDoc(ev, eObj) { (adDocListeners[ev] || []).forEach(fn => fn(eObj)); },
+        };
+        const adPagePayload = {
+          old_after: 90, poll: 60, sw: {on: false, stale: ""},
+          db: {
+            on: true, age: 5, stale: "", missing: false, refreshing: false,
+            model: {
+              run: {as_of: "2026-12-01 11:00", age_min: 5, old: false, repl_read: true, repl_all: true},
+              dcs: [
+                {dc: "dc01.corp.example.mil", site: "xa01", read: true, repl_read: true, now: "ok", trend: []},
+                {dc: "dc02.corp.example.mil", site: "xa01", read: true, repl_read: true, now: "critical", trend: []},
+                {dc: "dc03.corp.example.mil", site: "xb02", read: true, repl_read: true, now: "ok", trend: []},
+              ],
+              links: [], hist: [], times: [],
+              site_model: {
+                sites: adDoc.ad.sites, dcs: adDoc.ad.dcs, pairs: adDoc.ad.pairs,
+                site_pairs: adDoc.ad.site_pairs, corridors: adDoc.ad.corridors,
+              },
+            },
+          },
+        };
+        const ctxAdp = {
+          window: {WALL_LAND: [], fetch: () => new Promise(() => {}), addEventListener(){}},
+          document: adDocDom, location: {origin: "https://portal.example.mil", href: "https://portal.example.mil/portal/ad"},
+          fetch: () => new Promise(() => {}),
+          setTimeout() { return 1; }, clearTimeout(){},
+          console, Date, Math, Object, Array, String, Number, RegExp, JSON, Promise, Set,
+        };
+        vm.createContext(ctxAdp);
+        vm.runInContext(fs.readFileSync(staticDir + "/ad-page.js", "utf8"), ctxAdp);
+        ctxAdp.window.adPage.draw(adPagePayload);
+        const adpCallouts = findAll(adRoot, x => x.getAttribute && x.getAttribute("data-site-callout") === "xa01");
+        assert.strictEqual(adpCallouts.length, 1, "expected xa01 callout on /portal/ad");
+        assert.strictEqual(adpCallouts[0].getAttribute("role"), "button");
+        assert.strictEqual(adpCallouts[0].getAttribute("tabindex"), "0");
+        adpCallouts[0].dispatch("keydown", {key: " ", preventDefault(){}});
+        const adpBack = adDocDom.getElementById("adp-drw-back");
+        assert(adpBack && adpBack.classList.contains("on"), "/portal/ad drawer should open on Space");
+        const adpTxt = allText(adpBack);
+        assert(adpTxt.includes("dc02.corp.example.mil"), "/portal/ad drawer missing DC2: " + adpTxt);
+        assert(adpTxt.includes("CRITICAL"), "/portal/ad drawer missing state: " + adpTxt);
+        assert(adpTxt.includes("3.0h"), "/portal/ad drawer missing lag: " + adpTxt);
+        assert(adpTxt.includes("dc01") && adpTxt.includes("4f"), "/portal/ad drawer missing failing partner: " + adpTxt);
+        assert(findAll(adpBack, x => x.className === "adp-drw-x").length === 1, "/portal/ad Close X inside drawer missing");
+        adDocDom.dispatchDoc("keydown", {key: "Escape"});
+        assert(!adpBack.classList.contains("on"), "/portal/ad Escape should close drawer");
+        const adpHdrs = findAll(adRoot, x => x.getAttribute && x.getAttribute("data-site-hdr") === "xa01");
+        assert(adpHdrs.length >= 2, "expected /portal/ad site-by-site grid header buttons");
+        adpHdrs[0].dispatch("click");
+        assert(adpBack.classList.contains("on"), "/portal/ad grid header click should open drawer");
+        console.log("AD_DRAWER_OK");
+        """ % (__import__("json").dumps(self.STATIC_DIR),)
+        out = self._run_node(js_code)
+        self.assertIn("AD_DRAWER_OK", out)
 
 
 if __name__ == "__main__":

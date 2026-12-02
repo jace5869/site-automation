@@ -4,7 +4,8 @@
 # (a STIG, or a STIG of one web site or database instance) in the folder dir: its summary (JSON) and the checklist.
 # Prints every checklist's rules with their result, the result of the scan before and when the rule last passed; the
 # comparison with STIG Manager and the report are done on the AAP side (roles/check_stig, plugins/filter/stig_filters.py).
-# Changes nothing on the server but its own folder and the scheduled task.
+# Changes nothing on the server but its own folder, the scheduled task, and (when win_check_stig_evaluate_fix_acl is true
+# and the chosen Evaluate-STIG folder is writable/owned by non-admins) the permissions of that Evaluate-STIG folder alone.
 # ---- common to every site-automation Windows check (keep identical in all of them) -----------
 # Settings arrive as JSON in $env:SITE_CHECK_CONFIG (the role's defaults and your inventory).
 # The script prints ONE line: ###SITE-JSON### {"findings": [{id, severity, summary, hint}], "facts": {...}}
@@ -162,6 +163,8 @@ $vulns = @(Get-Setting 'vulns' @() | Where-Object { $_ } | ForEach-Object { [str
 $history = [bool](Get-Setting 'history' $true)
 $selectedOnly = [bool](Get-Setting 'selected_only' $false)      # 1.105.0: the STIG answer keys - the named rules or nothing, never a full scan
 $withTexts = [bool](Get-Setting 'texts' $false)          # 1.105.0: the STIG answer keys - DISA's check text of the rules left Not Reviewed too
+$fixAcl = [bool](Get-Setting 'fix_acl' $true)             # 1.148.4: lock down the chosen Evaluate-STIG folder's ACL before running as SYSTEM
+$checkMode = [bool](Get-Setting 'check_mode' $false)      # 1.148.4: Ansible Check mode - report would-fix without changing permissions or running as SYSTEM
 # 1.77.1: the answer files Evaluate-STIG read (Set-AfFolder) - for the report's Answer files sections
 $script:afFolder = ''; $script:afGiven = ''; $script:afRead = @{ files = @(); more = 0 }
 # 1.77.1c: in read mode, the Evaluate-STIG whose scheduled task writes to the folder read; one task only: that one;
@@ -213,7 +216,11 @@ $nowText = (Get-Date).ToUniversalTime().ToString('yyyy-MM-dd\THH:mm:ss\Z')
 $facts.scanned = $false
 $facts.why = ''
 $facts.evaluate = ''
+$facts.evaluate_version = ''
 $facts.found_by = ''
+$facts.older_copies = @()
+$facts.acl_fix = $null
+$facts.acl_fixed = $false
 $facts.read = ''
 $facts.scans = @()
 $facts.os = ''
@@ -764,6 +771,248 @@ function Get-NotSafe([string] $Folder) {
     return (Get-ChangeableBy $Folder @())
 }
 
+# 1.148.4: Read Evaluate-STIG's version from Evaluate-STIG.ps1 or its module manifest ('' when unknown)
+function Get-EvaluateVersion([string] $Script) {
+    if (-not $Script -or -not (Test-Path -LiteralPath $Script -PathType Leaf)) { return '' }
+    $folder = Split-Path -Parent $Script
+    $reHeader = '(?im)^[ \t]*#[ \t#]*Version\s*:\s*v?([0-9]+(?:\.[0-9]+)+)'
+    $reVar = '(?i)\$(?:EvaluateStigVersion|ScriptVersion|Version)\s*=\s*[''"]v?([0-9]+(?:\.[0-9]+)+)[''"]'
+    $reMod = '(?im)^[ \t]*ModuleVersion\s*=\s*[''"]v?([0-9]+(?:\.[0-9]+)+)[''"]'
+    try {
+        $head = (@(Get-Content -LiteralPath $Script -TotalCount 200 -ErrorAction SilentlyContinue) -join "`n")
+        $m = [regex]::Match($head, $reHeader)
+        if ($m.Success) { return $m.Groups[1].Value }
+        $m = [regex]::Match($head, $reVar)
+        if ($m.Success) { return $m.Groups[1].Value }
+    } catch { }
+    $psdPaths = @()
+    foreach ($rel in @('Evaluate-STIG.psd1', (Join-Path 'Modules' (Join-Path 'Master_Functions' 'Master_Functions.psd1')))) {
+        $p = Join-Path $folder $rel
+        if (Test-Path -LiteralPath $p -PathType Leaf) { $psdPaths += @($p) }
+    }
+    $modDir = Join-Path $folder 'Modules'
+    if (Test-Path -LiteralPath $modDir -PathType Container) {
+        foreach ($f in @(Get-ChildItem -LiteralPath $modDir -Filter '*.psd1' -Recurse -File -ErrorAction SilentlyContinue | Sort-Object -Property FullName)) {
+            if ($psdPaths -notcontains $f.FullName) { $psdPaths += @($f.FullName) }
+        }
+    }
+    foreach ($p in $psdPaths) {
+        try {
+            $txt = [string](Get-Content -LiteralPath $p -Raw -ErrorAction SilentlyContinue)
+            $m = [regex]::Match($txt, $reMod)
+            if ($m.Success) { return $m.Groups[1].Value }
+        } catch { }
+    }
+    $fn = Split-Path -Leaf $folder
+    $m = [regex]::Match($fn, '(?i)Evaluate-STIG[ _-]?v?([0-9]+(?:\.[0-9]+)+)')
+    if ($m.Success) { return $m.Groups[1].Value }
+    return ''
+}
+
+function ConvertTo-VersionKey([string] $Ver) {
+    $v = ([string]$Ver).Trim().TrimStart('v', 'V')
+    if ($v -notmatch '^\d+(?:\.\d+)*$') { return @() }
+    $parts = @($v.Split('.') | ForEach-Object { [int]$_ })
+    while ($parts.Count -gt 1 -and $parts[$parts.Count - 1] -eq 0) {
+        $parts = @($parts[0..($parts.Count - 2)])
+    }
+    return $parts
+}
+
+function Compare-VersionKey($A, $B) {
+    $aa = @($A); $bb = @($B)
+    if ($aa.Count -eq 0 -and $bb.Count -eq 0) { return 0 }
+    if ($aa.Count -gt 0 -and $bb.Count -eq 0) { return 1 }
+    if ($aa.Count -eq 0 -and $bb.Count -gt 0) { return -1 }
+    $n = $aa.Count; if ($bb.Count -gt $n) { $n = $bb.Count }
+    for ($i = 0; $i -lt $n; $i++) {
+        $x = $(if ($i -lt $aa.Count) { [int]$aa[$i] } else { 0 })
+        $y = $(if ($i -lt $bb.Count) { [int]$bb[$i] } else { 0 })
+        if ($x -gt $y) { return 1 }
+        if ($x -lt $y) { return -1 }
+    }
+    return 0
+}
+
+function Compare-EvaluateCandidate($A, $B) {
+    $vc = Compare-VersionKey (ConvertTo-VersionKey $A.version) (ConvertTo-VersionKey $B.version)
+    if ($vc -ne 0) { return $vc }
+    $tsA = $(if ($A.task_system) { 2 } elseif ($A.from_task) { 1 } else { 0 })
+    $tsB = $(if ($B.task_system) { 2 } elseif ($B.from_task) { 1 } else { 0 })
+    if ($tsA -ne $tsB) { return $(if ($tsA -gt $tsB) { 1 } else { -1 }) }
+    if ([int64]$A.mtime -ne [int64]$B.mtime) { return $(if ([int64]$A.mtime -gt [int64]$B.mtime) { 1 } else { -1 }) }
+    $pA = ([string]$A.script).ToLower()
+    $pB = ([string]$B.script).ToLower()
+    if ($pA -lt $pB) { return 1 }
+    if ($pA -gt $pB) { return -1 }
+    return 0
+}
+
+# Pick ONE Evaluate-STIG candidate (newest version wins); return @{ chosen; older }
+function Select-EvaluateCandidate($Candidates) {
+    $byKey = @{}
+    $order = @()
+    foreach ($c in @($Candidates)) {
+        if (-not $c -or -not $c.script) { continue }
+        $k = (([string]$c.script).Trim().TrimEnd('\', '/') -replace '/', '\').ToLower()
+        if ($byKey.ContainsKey($k)) {
+            $prev = $byKey[$k]
+            if ($c.task_system -and -not $prev.task_system) { $byKey[$k] = $c }
+            elseif ($c.from_task -and -not $prev.from_task) { $byKey[$k] = $c }
+            continue
+        }
+        $byKey[$k] = $c
+        $order += @($k)
+    }
+    $list = @($order | ForEach-Object { $byKey[$_] })
+    if (-not $list.Count) { return @{ chosen = $null; older = @() } }
+    $best = $list[0]
+    for ($i = 1; $i -lt $list.Count; $i++) {
+        if ((Compare-EvaluateCandidate $list[$i] $best) -gt 0) { $best = $list[$i] }
+    }
+    $older = @()
+    foreach ($c in $list) {
+        if ($c.script -eq $best.script) { continue }
+        $vl = $(if ($c.version) { $c.version } else { 'unknown version' })
+        $older += @(@{
+            path = $c.folder
+            script = $c.script
+            version = $c.version
+            note = ('older copy at ' + $c.folder + ' (' + $vl + ') - not used; remove it')
+        })
+    }
+    return @{ chosen = $best; older = $older }
+}
+
+# 1.148.4: Inspect permissions of $Folder (and its contents without following reparse points) separately from parent folders
+function Get-FolderSafety([string] $Folder) {
+    $res = @{ safe = $false; inside = ''; above = ''; reparse = ''; error = ''; summary = '' }
+    if (-not $aclOn) {
+        $res.error = 'its permissions cannot be read here'
+        $res.summary = $res.error
+        return $res
+    }
+    try {
+        $rootItem = Get-Item -LiteralPath $Folder -Force -ErrorAction Stop
+        if ([string]$rootItem.Attributes -match 'ReparsePoint') {
+            $res.reparse = $rootItem.FullName
+            $res.summary = ($rootItem.FullName + ': symbolic link or junction (not modified)')
+            return $res
+        }
+        $insideIssues = @()
+        $seenWho = @{}
+        $queue = @($rootItem)
+        $idx = 0
+        while ($idx -lt $queue.Count) {
+            $it = $queue[$idx]; $idx++
+            if ([string]$it.Attributes -match 'ReparsePoint') {
+                $res.reparse = $it.FullName
+                $res.summary = ($it.FullName + ': symbolic link or junction inside folder (not modified)')
+                return $res
+            }
+            $w = Get-SddlOthers ([string](Get-Acl -LiteralPath $it.FullName).Sddl) $RIGHTS_WRITE @()
+            if ($w -and -not $seenWho.ContainsKey($w)) {
+                $seenWho[$w] = $true
+                if ($insideIssues.Count -lt 5) { $insideIssues += @([string]$it.FullName + ': ' + $w) }
+            }
+            if ($it.PSIsContainer) {
+                foreach ($ch in @(Get-ChildItem -LiteralPath $it.FullName -Force -ErrorAction Stop)) {
+                    $queue += @($ch)
+                }
+            }
+        }
+        $res.inside = ($insideIssues -join '; ')
+        $up = Split-Path -Parent $Folder
+        while ($up) {
+            $above = Split-Path -Parent $up
+            $mask = $RIGHTS_SWAP
+            if ($above) { $mask = $mask -bor 65536 }
+            $w = Get-SddlOthers ([string](Get-Acl -LiteralPath $up).Sddl) $mask @()
+            if ($w) { $res.above = ($up + ': ' + $w); break }
+            $up = $above
+        }
+    }
+    catch {
+        $res.error = ('its permissions could not be read: ' + [string]$_.Exception.Message)
+        $res.summary = $res.error
+        return $res
+    }
+    $parts = @($res.inside, $res.above) | Where-Object { $_ }
+    $res.summary = ($parts -join '; ')
+    $res.safe = (-not $res.inside -and -not $res.above -and -not $res.reparse -and -not $res.error)
+    return $res
+}
+
+# Never touch anything outside the chosen Evaluate-STIG folder (refuse drive roots, reparse points, and shared OS roots)
+function Test-SafeToFixFolder([string] $Folder) {
+    if (-not $Folder -or -not (Test-Path -LiteralPath $Folder -PathType Container)) { return 'folder not found' }
+    $item = Get-Item -LiteralPath $Folder -Force -ErrorAction SilentlyContinue
+    if (-not $item -or -not $item.PSIsContainer) { return 'not a folder' }
+    if ([string]$item.Attributes -match 'ReparsePoint') { return 'symbolic link or junction' }
+    $full = ([string]$item.FullName).TrimEnd('\', '/')
+    $parent = Split-Path -Parent $full
+    if (-not $parent) { return 'drive root' }
+    $protected = @()
+    foreach ($p in @($env:SystemRoot, $env:ProgramData, $env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:TEMP, $env:TMP, $env:PUBLIC, '/tmp', '/var', '/etc', '/usr', '/home')) {
+        if ($p) { $protected += @(([string]$p).TrimEnd('\', '/').ToLower()) }
+    }
+    if ($env:SystemDrive) {
+        $protected += @((Join-Path ([string]$env:SystemDrive + '\') 'Users').TrimEnd('\', '/').ToLower())
+    }
+    if ($protected -contains $full.ToLower()) { return ('protected system folder ' + $full) }
+    return ''
+}
+
+$SDDL_ALIAS_SID = @{
+    WD = 'S-1-1-0'; AU = 'S-1-5-11'; IU = 'S-1-5-4'; AN = 'S-1-5-7'
+    BG = 'S-1-5-32-546'; PU = 'S-1-5-32-547'; NO = 'S-1-5-32-556'; SO = 'S-1-5-32-549'
+    BO = 'S-1-5-32-551'; PO = 'S-1-5-32-550'; AO = 'S-1-5-32-548'; CO = 'S-1-3-0'; OW = 'S-1-3-4'
+    LS = 'S-1-5-19'; NS = 'S-1-5-20'; BU = 'S-1-5-32-545'; SY = 'S-1-5-18'; BA = 'S-1-5-32-544'
+}
+
+# 1.148.4: Lock down ONLY the chosen Evaluate-STIG folder and its contents using language-independent SIDs:
+# owner = Administrators (S-1-5-32-544); ACL = SYSTEM (S-1-5-18) Full, Administrators Full, Users (S-1-5-32-545) ReadAndExecute,
+# inheritance off, applied to the folder and everything in it (never touching anything outside $Folder).
+function Repair-EvaluateAcl([string] $Folder) {
+    # 1. Owner -> Administrators (S-1-5-32-544) on folder and everything in it (/L: never follow symlinks)
+    Invoke-Native 'icacls.exe' @($Folder, '/setowner', '*S-1-5-32-544', '/T', '/C', '/L', '/Q') | Out-Null
+    # 2. Root folder ACL: inheritance off, SYSTEM Full, Administrators Full, Users ReadAndExecute
+    Invoke-Native 'icacls.exe' @($Folder, '/inheritance:r', '/grant:r', '*S-1-5-18:(OI)(CI)F', '*S-1-5-32-544:(OI)(CI)F', '*S-1-5-32-545:(OI)(CI)RX', '/L', '/Q') | Out-Null
+    # In FullLanguage on Windows, replace the DACL atomically via Set-Acl + SDDL so any other explicit ACEs (e.g. DA/DU) are stripped too
+    if ($fullLanguage -and $onWindows -and (Get-Command -Name Set-Acl -ErrorAction SilentlyContinue)) {
+        try {
+            $sd = Get-Acl -LiteralPath $Folder -ErrorAction Stop
+            $sd.SetSecurityDescriptorSddlForm('O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)')
+            Set-Acl -LiteralPath $Folder -AclObject $sd -ErrorAction Stop
+        } catch { }
+    }
+    # Remove any remaining non-target explicit trustee ACEs on $Folder (Constrained Language Mode / fallback)
+    try {
+        $sddl = [string](Get-Acl -LiteralPath $Folder -ErrorAction Stop).Sddl
+        $d = [regex]::Match($sddl, 'D:[A-Z]*((?:\([^)]*\))*)')
+        if ($d.Success) {
+            $keep = @('SY', 'BA', 'BU', 'S-1-5-18', 'S-1-5-32-544', 'S-1-5-32-545')
+            $rmSeen = @{}
+            foreach ($ace in [regex]::Matches($d.Groups[1].Value, '\(([^)]*)\)')) {
+                $p = @($ace.Groups[1].Value -split ';')
+                if ($p.Count -lt 6) { continue }
+                $tr = $p[5]
+                if ($keep -contains $tr) { continue }
+                $sid = $(if ($tr -match '^S-1-[0-9-]+$') { $tr } elseif ($SDDL_ALIAS_SID.ContainsKey($tr)) { $SDDL_ALIAS_SID[$tr] } else { '' })
+                if ($sid -and -not $rmSeen.ContainsKey($sid)) {
+                    $rmSeen[$sid] = $true
+                    Invoke-Native 'icacls.exe' @($Folder, '/remove', ('*' + $sid), '/L', '/Q') | Out-Null
+                }
+            }
+        }
+    } catch { }
+    # 3. Reset every child inside $Folder so files/subfolders inherit cleanly from $Folder (no stray explicit ACEs, no (OI)(CI) on files)
+    foreach ($ch in @(Get-ChildItem -LiteralPath $Folder -Force -ErrorAction SilentlyContinue)) {
+        if ([string]$ch.Attributes -match 'ReparsePoint') { continue }
+        Invoke-Native 'icacls.exe' @($ch.FullName, '/reset', '/T', '/C', '/L', '/Q') | Out-Null
+    }
+}
+
 # A folder only SYSTEM and the Administrators can open: made so when it is not there; one that is there (anyone can
 # make a folder in ProgramData) is used only when SYSTEM, the Administrators or this job's account alone own and can
 # change it and everything in it - else an error says what to do
@@ -937,41 +1186,49 @@ try {
     }
     else {
         $script = ''
+        $chosenFolder = ''
+        $chosenTaskSystem = $false
         $evaluate = [string](Get-Setting 'evaluate' '')
         if ($evaluate) {
             $script = Find-EvaluateIn $evaluate
             if (-not $script) { throw ('Evaluate-STIG is not at ' + $evaluate + ': no Evaluate-STIG.ps1 there (win_check_stig_evaluate)') }
+            $chosenFolder = Split-Path -Parent $script
             $facts.found_by = 'win_check_stig_evaluate'
+            $facts.evaluate_version = Get-EvaluateVersion $script
         }
         else {
-            # found, not set: run as SYSTEM only when nobody but SYSTEM and the Administrators can change it - the script
-            # of a task that runs as SYSTEM already (an administrator made it), else its folder checked (Get-NotSafe)
-            $refused = @()
+            # 1.148.4: collect every copy found (scheduled tasks + Evaluate-STIG* folders), pick ONE (the newest version);
+            # other copies are NOT a reason to refuse - they are listed in the report (never deleted)
+            $candidates = @()
             foreach ($t in $tasks) {
-                if ($script -or -not $t.script -or -not (Test-Path -LiteralPath $t.script -PathType Leaf)) { continue }
-                $notSafe = ''
-                if (-not $t.system) { $notSafe = Get-NotSafe (Split-Path -Parent $t.script) }
-                if ($notSafe) { $refused += @($t.script + ' (the scheduled task ' + $t.task + '; ' + $notSafe + ')') }
-                else { $script = $t.script; $facts.found_by = 'the scheduled task ' + $t.task }
+                if (-not $t.script -or -not (Test-Path -LiteralPath $t.script -PathType Leaf)) { continue }
+                $sItem = Get-Item -LiteralPath $t.script -Force -ErrorAction SilentlyContinue
+                $mt = $(if ($sItem) { [int64]$sItem.LastWriteTimeUtc.Ticks } else { [int64]0 })
+                $candidates += @(@{
+                    folder = (Split-Path -Parent $t.script)
+                    script = $t.script
+                    version = (Get-EvaluateVersion $t.script)
+                    found_by = ('the scheduled task ' + $t.task)
+                    from_task = $true
+                    task_system = [bool]$t.system
+                    mtime = $mt
+                })
             }
-            if (-not $script) {
-                $safe = @()
-                foreach ($h in @(Search-Evaluate $searchDepth)) {
-                    $notSafe = Get-NotSafe $h.folder
-                    if ($notSafe) { $refused += @($h.script + ' (' + $notSafe + ')') } else { $safe += @($h.script) }
-                }
-                if ($safe.Count -gt 1) {
-                    throw ('Evaluate-STIG was found in ' + $safe.Count + ' places (' + ($safe -join ', ') + '): the job does not pick one. Set win_check_stig_evaluate to the one to run, or remove the others')
-                }
-                if ($safe.Count) { $script = $safe[0]; $facts.found_by = 'a search of the local drives' }
+            foreach ($h in @(Search-Evaluate $searchDepth)) {
+                $sItem = Get-Item -LiteralPath $h.script -Force -ErrorAction SilentlyContinue
+                $mt = $(if ($sItem) { [int64]$sItem.LastWriteTimeUtc.Ticks } else { [int64]0 })
+                $candidates += @(@{
+                    folder = $h.folder
+                    script = $h.script
+                    version = (Get-EvaluateVersion $h.script)
+                    found_by = 'a search of the local drives'
+                    from_task = $false
+                    task_system = $false
+                    mtime = $mt
+                })
             }
-            if ($refused.Count) { $facts.refused = $refused }
-            if (-not $script -and $refused.Count) {
-                $why = 'Evaluate-STIG was found, but it is not run as SYSTEM: others than SYSTEM and the Administrators can change it - ' + ($refused -join '; ') +
-                    '. Make SYSTEM and the Administrators its folder''s only owners and writers (owner Administrators, no write access for other accounts, the files in it too), or set win_check_stig_evaluate to its folder (it is then run as it is)'
-                throw $why
-            }
-            if (-not $script) {
+            $picked = Select-EvaluateCandidate $candidates
+            if ($null -eq $picked.chosen) {
                 $why = 'Evaluate-STIG was not found on the server: no scheduled task runs Evaluate-STIG.ps1'
                 $unreachable = @($tasks | Where-Object { $_.script } | ForEach-Object { $_.script })
                 if ($unreachable.Count) { $why = 'Evaluate-STIG was not found on the server: its scheduled task runs ' + $unreachable[0] + ', which this job cannot open' }
@@ -983,6 +1240,56 @@ try {
                     if ($old.Count) { $why += ('; or read the checklists it wrote to ' + $def + ' (the newest ' + $old[0].LastWriteTimeUtc.ToString('yyyy-MM-dd') + ') with win_check_stig_evaluate_read: auto') }
                 }
                 throw $why
+            }
+            $script = $picked.chosen.script
+            $chosenFolder = $picked.chosen.folder
+            $chosenTaskSystem = [bool]$picked.chosen.task_system
+            $facts.found_by = $picked.chosen.found_by
+            $facts.evaluate_version = $picked.chosen.version
+            $facts.older_copies = @($picked.older)
+        }
+        # 1.148.4: Check (and, when win_check_stig_evaluate_fix_acl is true, lock down) ONLY the chosen Evaluate-STIG folder
+        # before running as SYSTEM. Never touch anything outside $chosenFolder.
+        $mustCheckAcl = ((-not $evaluate) -or ($runAs -eq 'task' -and ($onWindows -or $aclOn)))
+        if ($chosenTaskSystem -and -not $fixAcl) { $mustCheckAcl = $false }
+        if ($mustCheckAcl) {
+            $before = Get-FolderSafety $chosenFolder
+            if (-not $before.safe) {
+                $noFixWhy = ''
+                if ($before.error) { $noFixWhy = $before.error }
+                elseif ($before.reparse) { $noFixWhy = $before.summary }
+                elseif ($before.above) { $noFixWhy = $before.summary }
+                else { $noFixWhy = Test-SafeToFixFolder $chosenFolder }
+                if ($noFixWhy) {
+                    $facts.acl_fix = @{ status = 'refused'; folder = $chosenFolder; wrong = $before.summary; changed = ('none (' + $noFixWhy + ')') }
+                    $facts.refused = @($script + ' (' + $before.summary + ')')
+                    throw ('Evaluate-STIG was found, but it is not run as SYSTEM: others than SYSTEM and the Administrators can change it - ' +
+                        $script + ' (' + $before.summary + '). Make SYSTEM and the Administrators its folder''s only owners and writers ' +
+                        '(owner Administrators, no write access for other accounts, the files in it too), or set win_check_stig_evaluate to its folder')
+                }
+                if (-not $fixAcl) {
+                    $facts.acl_fix = @{ status = 'refused'; folder = $chosenFolder; wrong = $before.inside; changed = 'none (win_check_stig_evaluate_fix_acl is false)' }
+                    $facts.refused = @($script + ' (' + $before.inside + ')')
+                    throw ('Evaluate-STIG was found, but it is not run as SYSTEM: others than SYSTEM and the Administrators can change it - ' +
+                        $script + ' (' + $before.inside + '). Set win_check_stig_evaluate_fix_acl: true to fix its folder permissions automatically, ' +
+                        'or make SYSTEM and the Administrators its folder''s only owners and writers (owner Administrators, no write access for other accounts, the files in it too)')
+                }
+                if ($checkMode) {
+                    $facts.acl_fix = @{ status = 'would_fix'; folder = $chosenFolder; wrong = $before.inside; changed = ('would fix the permissions of ' + $chosenFolder) }
+                    throw ('would fix the permissions of ' + $chosenFolder + ' (Check mode: nothing changed, Evaluate-STIG not run as SYSTEM; ' + $before.inside + ')')
+                }
+                Repair-EvaluateAcl $chosenFolder
+                $after = Get-FolderSafety $chosenFolder
+                if (-not $after.safe) {
+                    $facts.acl_fix = @{ status = 'failed'; folder = $chosenFolder; wrong = $before.inside; still_wrong = $after.summary
+                        changed = ('attempted to fix permissions of ' + $chosenFolder + ', still unsafe: ' + $after.summary) }
+                    $facts.refused = @($script + ' (' + $after.summary + ')')
+                    throw ('Evaluate-STIG was found, but it is not run as SYSTEM: permissions of ' + $chosenFolder + ' are still unsafe after fixing - ' +
+                        $script + ' (' + $after.summary + '). Make SYSTEM and the Administrators its folder''s only owners and writers')
+                }
+                $facts.acl_fixed = $true
+                $facts.acl_fix = @{ status = 'fixed'; folder = $chosenFolder; wrong = $before.inside
+                    changed = 'owner set to Administrators (S-1-5-32-544); ACL set to SYSTEM (S-1-5-18) Full, Administrators (S-1-5-32-544) Full, Users (S-1-5-32-545) ReadAndExecute, inheritance off (folder and contents)' }
             }
         }
         $facts.evaluate = $script

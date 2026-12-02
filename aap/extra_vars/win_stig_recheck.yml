@@ -19,8 +19,10 @@
 check_stig_stigman_api: https://STIGMAN-SERVER/api
 ## Each server's collection: set it per group or host in your inventory (empty: every collection the client reads)
 # check_stig_stigman_collection: Windows Servers
-## Evaluate-STIG on the servers, as for the Windows STIG drift report (empty = found)
+## Evaluate-STIG on the servers, as for the Windows STIG drift report (empty = newest version found;
+## win_check_stig_evaluate_fix_acl: true locks down only the chosen Evaluate-STIG folder before running as SYSTEM)
 # win_check_stig_evaluate: 'C:\Evaluate-STIG'
+# win_check_stig_evaluate_fix_acl: true
 ## Only what STIG Manager has Open (default: Open and Not Reviewed)
 # check_stig_recheck: [open]
 ## Until Evaluate-STIG has STIG Manager's STIG revision: write the earlier revision's Not a Finding / Not Applicable

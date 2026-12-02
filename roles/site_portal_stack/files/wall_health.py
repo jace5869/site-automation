@@ -805,6 +805,7 @@ def _ad_matrix(ad_run, o, ad_fresh, now, site_map_coords=None):
 
     pairs = []
     max_lag = None
+    max_lag_failing = False
     failing = 0
     ok_pairs = 0
     for (src, dst), parts in sorted(pair_map.items()):
@@ -812,6 +813,8 @@ def _ad_matrix(ad_run, o, ad_fresh, now, site_map_coords=None):
         worst_p = parts[0]
         lag_vals = [p["lag_min"] for p in parts if p["lag_min"] is not None]
         lag_max = max(lag_vals) if lag_vals else None
+        if any(p["lag_min"] is None and int(p.get("failures") or 0) > 0 for p in parts):
+            max_lag_failing = True
         if lag_max is not None and (max_lag is None or lag_max > max_lag):
             max_lag = lag_max
         fails_max = max(p["failures"] for p in parts)
@@ -824,6 +827,8 @@ def _ad_matrix(ad_run, o, ad_fresh, now, site_map_coords=None):
         dst_info = dc_by.get(dst) or {}
         src_name = src_info.get("name", src)
         dst_name = dst_info.get("name", dst)
+        ls_vals = [p["last_success"] for p in parts if p.get("last_success")]
+        last_ok = max(ls_vals) if ls_vals else ""
         pairs.append({
             "src": src_name,
             "dst": dst_name,
@@ -835,6 +840,7 @@ def _ad_matrix(ad_run, o, ad_fresh, now, site_map_coords=None):
             "lag_min": lag_max,
             "failures": fails_max,
             "error": worst_p["error"],
+            "last_success": last_ok,
             "partitions": parts[:8],
         })
     pairs.sort(key=_pair_sort_key)
@@ -953,7 +959,8 @@ def _ad_matrix(ad_run, o, ad_fresh, now, site_map_coords=None):
         "domain": str(ad_run.get("domain") or ""),
         "read_at": str(ad_run.get("read_at") or ""),
         "dcs_read": sum(1 for d in dc_rows if d["read"]),
-        "max_lag_min": max_lag,
+        "max_lag_min": None if max_lag_failing else max_lag,
+        "max_lag_failing": max_lag_failing,
         "failing": failing,
         "ok_pairs": ok_pairs,
         "total_pairs": len(pairs),
@@ -1398,7 +1405,7 @@ def build_health_model(swis_snap, swis_meta, ad_run, ad_meta, opts, tracker, now
                     "start": ad_read_ts, "feed": "adjob",
                     "check": "repadmin /showrepl %s /verbose" % p["dst"],
                 })
-            elif ad_current:
+            elif ad_current and p["status"] == "ok":
                 ok_ids.add(cid_r)
 
     # Reconcile open / last_known / cleared conditions in tracker
@@ -1409,6 +1416,8 @@ def build_health_model(swis_snap, swis_meta, ad_run, ad_meta, opts, tracker, now
         BUCKET_ORDER.index(c.get("bucket")) if c.get("bucket") in BUCKET_ORDER else 9,
         c.get("start") or 0,
     ))
+    open_total = len(open_list)
+    conds_cut = open_total > MAX_CONDITIONS
     open_list = open_list[:MAX_CONDITIONS]
 
     # Estate node squares grouped by SolarWinds service group (fallback: site)
@@ -1535,11 +1544,13 @@ def build_health_model(swis_snap, swis_meta, ad_run, ad_meta, opts, tracker, now
         "enclave": enclave,
         "state": overall,
         "cut": sw_cut,
+        "conds_cut": conds_cut,
         "cached": sw_cached,
         "poll": o["seconds"],
         "feeds": feeds,
         "kpis": kpis,
         "counts": {"crit": crit_cnt, "warn": warn_cnt, "open": len(open_list),
+                   "open_total": open_total,
                    "down": sum(1 for c in open_list if c.get("bucket") == "down"),
                    "full": sum(1 for c in open_list if c.get("bucket") == "full"),
                    "err": sum(1 for c in open_list if c.get("bucket") == "err"),
@@ -1741,11 +1752,8 @@ def build_sitemap(swis_snap, swis_meta, opts, tracker, now, enclave="", title=""
     snap = swis_snap or {}
     net_opts = wall_model.opts_of(wall_opts if isinstance(wall_opts, dict) else (opts if isinstance(opts, dict) else {}))
     net_ctx = wall_model._merge_network_context(wall_model.extract_network_context(swis_snap=snap), context)
-    groups_by_node = collections.defaultdict(list)
-    for gname, nids in (snap.get("groups") or {}).items():
-        if isinstance(nids, (list, tuple, set)):
-            for nid_g in nids:
-                groups_by_node[str(nid_g)].append(str(gname))
+    groups_by_node = {str(nid): groups for nid, groups in (snap.get("groups") or {}).items()
+                      if isinstance(groups, (list, tuple, set))}
 
     def _is_net_node(n):
         nid_s = str(n.get("id") if n.get("id") is not None else "")

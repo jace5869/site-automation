@@ -1,0 +1,40 @@
+---
+# Both CSR jobs use the same persistent ledger, irrespective of the selected delivery outputs.
+- name: VMware certs | prepare pending request checks
+  ansible.builtin.set_fact:
+    _vcp_items: >-
+      {%- set out = [] -%}
+      {%- for c in _vcp_due -%}
+      {%-   set _ = out.append({'host': c.name, 'name': c.name, 'id': c.id, 'kind': c.kind, 'vcenter': c.vcenter,
+                                'old_expires': c.expires | default(''), 'old_sha256': c.sha256 | default(''),
+                                'public_key_sha256': c.public_key_sha256 | default('')}) -%}
+      {%- endfor -%}
+      {{ out }}
+
+- name: VMware certs | find pending CSRs in configured delivery directories
+  site_vmware_cert_dir:
+    action: check_pending
+    dest: "{{ item }}"
+    auth: "{{ vmware_cert_dir_auth }}"
+    encrypt: "{{ vmware_cert_dir_encrypt | bool }}"
+    port: "{{ vmware_cert_dir_port | int }}"
+    items: "{{ _vcp_items }}"
+  loop: >-
+    {{ ([vmware_cert_request_dir, vmware_cert_install_dir] + vmware_cert_pending_legacy_dirs)
+       | map('trim') | select | unique | list }}
+  register: _vcp_directories
+  when: _vcp_items | length > 0
+
+- name: VMware certs | reserve exclusive access to each pending request before maintenance or key generation
+  site_vmware_cert_dir:
+    action: reserve
+    dest: "{{ vmware_cert_pending_dir }}"
+    auth: "{{ vmware_cert_dir_auth }}"
+    encrypt: "{{ vmware_cert_dir_encrypt | bool }}"
+    port: "{{ vmware_cert_dir_port | int }}"
+    replace: "{{ _vcp_replace | bool }}"
+    items: >-
+      {{ _vcp_items | vmware_cert_pending_inputs(_vcp_directories.results | default([]),
+         cert_csr_on_ticket | default({}), _vcp_catalog_csrs.results | default([])) }}
+  register: _vcp_reserved
+  when: _vcp_items | length > 0

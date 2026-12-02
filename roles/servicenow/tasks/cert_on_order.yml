@@ -67,6 +67,7 @@
   ansible.builtin.set_fact:
     cert_csr_tickets: "{{ _coo_map | items2dict(key_name='id', value_name='number') }}"
     cert_csr_on_ticket: "{{ _coo_map | items2dict(key_name='id', value_name='text') }}"
+    _coo_csr_refs: "{{ _coo_map }}"
   vars:
     _coo_map: >-
       {%- set recs = {} -%}
@@ -79,11 +80,30 @@
       {%- for r in _coo_found.results | default([]) if r.item is defined -%}
       {%-   set keep = [] -%}
       {%-   for a in r.json.result | default([]) if a.table_sys_id in recs and recs[a.table_sys_id].state | string not in reorder -%}
-      {%-     set _ = keep.append({'number': recs[a.table_sys_id].number, 'state': recs[a.table_sys_id].state, 'file_name': a.file_name}) -%}
+      {%-     set _ = keep.append({'number': recs[a.table_sys_id].number, 'state': recs[a.table_sys_id].state, 'file_name': a.file_name, 'sys_id': a.sys_id | default('')}) -%}
       {%-   endfor -%}
       {%-   if keep -%}
-      {%-     set _ = out.append({'id': r.item.id, 'number': keep[0].number,
+      {%-     set _ = out.append({'id': r.item.id, 'number': keep[0].number, 'sys_id': keep[0].sys_id, 'file_name': keep[0].file_name,
                                   'text': keep[0].number ~ ' (' ~ keep[0].state | cert_catalog_state ~ ', attached: ' ~ keep[0].file_name ~ ')'}) -%}
       {%-   endif -%}
       {%- endfor -%}
       {{ out }}
+
+- name: Certificate renewal | read existing catalog CSRs for VMware delivery recovery
+  ansible.builtin.uri:
+    url: "{{ _sn_url }}/api/now/attachment/{{ item.sys_id | urlencode }}/file"
+    method: GET
+    url_username: "{{ _sn_user }}"
+    url_password: "{{ lookup('ansible.builtin.env', 'SN_PASSWORD') }}"
+    force_basic_auth: true
+    validate_certs: "{{ servicenow_validate_certs }}"
+    ca_path: "{{ servicenow_ca_path | default(omit, true) }}"
+    timeout: "{{ servicenow_timeout }}"
+    return_content: true
+  loop: "{{ _coo_csr_refs | selectattr('sys_id') | selectattr('file_name', 'search', '-[a-f0-9]{8}(-exp[0-9]{8})?[.](csr|txt)$') | list }}"
+  loop_control:
+    label: "{{ item.number }}"
+  register: _vcp_catalog_csrs
+  check_mode: false
+  failed_when: false
+  when: _coo_read_csr | default(false) | bool and _sn_url | length > 0

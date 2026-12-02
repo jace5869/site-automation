@@ -165,10 +165,10 @@
       }
     },
     "site_order": [
-      "de02",
-      "it03",
-      "dj",
-      "us"
+      "xa01",
+      "xb02",
+      "xc01",
+      "xd01"
     ],
     "tile_shape": "square",
     "cockpit_seconds": 20,

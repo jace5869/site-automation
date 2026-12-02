@@ -111,17 +111,17 @@ class Choose(unittest.TestCase):
         self.assertIn("tenable_scan_zone_default Nope is no zone", c["problem"])
 
     def test_not_resolved(self):
-        c = self.choose(t("nores01.invalid"), "")
+        c = self.choose(t("nores11.invalid"), "")
         self.assertIn("does not resolve from the execution environment", c["problem"])
-        c = self.choose(t("nores01.invalid", zone="Lab"), "")                             # tenable_zone needs no address
+        c = self.choose(t("nores11.invalid", zone="Lab"), "")                             # tenable_zone needs no address
         self.assertEqual((c["zone"], c["problem"]), ("Lab", ""))
 
 
 class Plan(unittest.TestCase):
     def test_grouped_by_zone(self):
-        cache = {"web01.example.mil": "192.0.2.10", "web02.example.mil": "192.0.2.130", "nores01.invalid": ""}
+        cache = {"web01.example.mil": "192.0.2.10", "web02.example.mil": "192.0.2.130", "nores11.invalid": ""}
         p = sc.plan([t("web01.example.mil"), t("web02.example.mil"), t("db01", "192.0.2.11", zone="Datacenter West"), t("web03", "203.0.113.9"),
-                     t("nores01.invalid"), t("web01.example.mil")], ZONES, {}, "", "", cache)
+                     t("nores11.invalid"), t("web01.example.mil")], ZONES, {}, "", "", cache)
         self.assertEqual([(g["zone"], g["targets"], g["ips"]) for g in p["scans"]],
                          [("Datacenter East", ["web01.example.mil", "web01.example.mil"], ["192.0.2.10"]),
                           ("Datacenter West", ["web02.example.mil", "db01"], ["192.0.2.130", "192.0.2.11"])])

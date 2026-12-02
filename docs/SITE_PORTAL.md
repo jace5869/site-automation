@@ -1213,13 +1213,9 @@ The **wall** (`/portal/wall`; its tab is named by `portal_wall_title`, by defaul
 Stage 1 has **VMware** (live) and **Storage** (NetApp); VDI, Active Directory, Outages & problems and Network show as
 grey tiles "Not on the wall yet".
 
-- **Five styles of one model:** Lights (one big light per area), **Cockpit** (gauges, counters, the Now strip), Map (the
-  sites, the last 4 hours, the Now list) and, since 1.135.0, room-screen views - **Strata** and **Metro** (1.145.0 removed Relay).
-  All wall views follow the active **Look** and Auto/Light/Dark choice in the portal bar (`portal-look` / `site-report-theme`);
-  the View switcher selects layout only (`lights` | `cockpit` | `map` | `strata` | `metro`, default `portal_wall_style`).
-  Links: `?style=lights|cockpit|map|strata|metro`, `?area=overview|storage|vmware|watch`, `?kiosk=1` (full screen, controls
-  hidden), `?rotate=styles|areas&every=30|60|120` (pauses on mouse or keyboard use, starts again after 60 s idle),
-  `?theme=dark|light`. Keys: 1 to 5 (views), K (kiosk), T (light/dark), R (rotate), Esc.
+- **Wall layout:** `portal_wall_style` selects `lights` (legacy area overview), `cockpit` (gauges and the Now strip),
+  or `map` (sites and the last 4 hours). These layouts follow the portal’s **Look** and Auto/Light/Dark setting.
+  Links can set `?style=lights|cockpit|map`, `?area=overview|storage|vmware|watch`, or `?kiosk=1` for full screen.
 - **Every gauge, tile, counter, light and row opens a detail card:** what is wrong, since when and for how long, the
   value against its threshold, what it touches (the VMs and datastores on a host that is down, the hosts of a
   cluster, the datastores on an aggregate), the source and its age, and where to check it (the vSphere Client or ONTAP
@@ -1235,27 +1231,9 @@ grey tiles "Not on the wall yet".
 - **One portal, one enclave:** `portal_wall_enclave` (default: `site_enclave`) is shown beside the title. There is no
   enclave switch on the page; each enclave's portal has its own wall.
 
-### The room's views: Strata and Metro (1.135.0; updated 1.145.0)
+### Legacy wall styles
 
-Board views made for a TV in the operations room (1.145.0 removed the legacy Relay style; saved `'relay'` falls back cleanly).
-Each is drawn on a 1920 x 1080 board that fills the screen - 720p,
-1080p or 4K - in kiosk mode (`?kiosk=1`), and fits the page beside the portal's bar while inheriting the portal **Look**.
-
-- **Strata** - a console. The header has your logo (`portal_logo_src`; else the letter badge), `portal_wall_title`,
-  `portal_wall_enclave`, the areas counted Crit / Warn / OK / Not current, and the clock. A banner names the worst open
-  condition with **Inspect**. Area tiles (VMware: hosts up; Storage: the fullest aggregate against
-  `portal_wall_aggr_warn` / `_crit`), a **Threshold watch** (each value against its limit, worst first) and a
-  **spotlight** on the right that steps through the areas with problems first every 10 s (*next in 8 s · problems first*;
-  ‹ › step by hand and pause it for 60 s; a tile's *Click: on stage* puts that area there). The spotlight shows the
-  capacity rows (Storage), or the sustained-high rows with their last hour and the hosts as squares (VMware).
-- **Metro** - live tiles. A critical area takes four tiles and a warning two; every few seconds one tile turns over to
-  its worst items (*Tiles turn over every 8 s*; with reduced motion, hovering turns it). The **Now** list has
-  **Share to Teams** on each condition; *Last 4 hours* counts what opened and cleared; a capacity strip at the bottom.
-
-In both: an area not on the wall yet (VDI, Active Directory, Outages & problems, Network) is a grey tile "Not on the wall yet" - never made-up data; LATE and NOT CURRENT are grey, never green. Every limit chart has its warning and
-critical bands, labelled dashed limit lines and one sentence, for example *91% · 6 pts over warn 85 · crit at 97*. With
-`?area=storage` or `?area=vmware` the board keeps every tile, and its banner, events, spotlight and capacity rows are that
-area's.
+The deploy normalizes configured `strata`, `metro`, and `relay` styles to Cockpit. Legacy links and saved styles use the deployed layout. Use the ANCC tabs to change views.
 
 ### Share to Teams (1.135.0; unified 1.145.0)
 
@@ -1280,9 +1258,7 @@ Since 1.141.0, the ops wall adds two report-card Teams shares using the same dar
 **On by default since 1.140.0.** Run **Site portal - deploy** with the **SolarWinds (read-only)** credential attached (the same credential the live Network map uses). Set `portal_wall_monitor: false` to hide the Ops monitor area and deploy without the monitor files or SolarWinds requirement.
 
 A wall area (`?area=monitor`, in the area menu and in *rotate areas*) with **every node SolarWinds watches as one square**,
-up or down, grouped by service, and what vCenter says of the same VM. It is in every style - Strata and Metro draw
-it in their own colours and type, Lights / Cockpit / Map in the page's - on a board that fills the screen like the room's
-styles (720p to 4K, kiosk too). The earlier link `?area=fleet` also opens Ops monitor.
+up or down, grouped by service, and what vCenter says of the same VM. The board fills the screen in kiosk mode (720p to 4K). The earlier link `?area=fleet` also opens Ops monitor.
 
 - **Services** - one tile per SolarWinds group (or per value of a node custom property, below): the server shows the group verdict
   (*1 down*, *1 warn*, *all up*, *no monitored nodes*, or *not current*) and the true member count. Click a tile: that group in the Spotlight.
@@ -1428,13 +1404,13 @@ Set the map coordinates and WAN pairs in `playbooks/group_vars/all.yml` or on th
 
 ```yaml
 portal_site_map_coords:
-  it03: [39.4, -93.2]
-  de02: {lat: 50.1, lon: 8.7}
+  xb02: [39.4, -93.2]
+  xa01: {lat: 50.1, lon: 8.7}
 portal_site_map_links:
-  - [it03, de02]
+  - [xb02, xa01]
 ```
 
-The site code is characters 3–6 of the short hostname, with two letters followed by two digits. For example, `NPIT03.corp.example.mil` matches `it03`. Matching is case-insensitive.
+The site code is characters 3–6 of the short hostname, with two letters followed by two digits. For example, `NPXB02.corp.example.mil` matches `xb02`. Matching is case-insensitive.
 
 Each valid coordinate entry gets a pin. Use `[lat, lon]`, `{lat: ..., lon: ...}`, or `{latitude: ..., longitude: ...}`. Latitude must be between −90 and 90 and longitude between −180 and 180. The map skips malformed values and `(0, 0)` and shows a warning. The worst matching node status determines the pin colour. A pin with no matching nodes is grey and shows **no nodes with this code**. A key with the wrong format still gets a pin when its coordinates are valid and produces a warning.
 
@@ -1449,12 +1425,12 @@ With `portal_wall_network_views: false`, **Network** and **Network map** show **
 2. **Edge opens the wall full screen at start-up** - one address per screen picks its style, area and rotation:
 
    ```
-   msedge --kiosk "https://<portal>/portal/wall?style=strata&kiosk=1&theme=dark" --edge-kiosk-type=fullscreen --no-first-run
+   msedge --kiosk "https://<portal>/portal/wall?style=cockpit&kiosk=1&theme=dark" --edge-kiosk-type=fullscreen --no-first-run
    ```
 
-   For example: screen 1 the overview (`?style=strata&kiosk=1`), screen 2 Storage only
+   For example: screen 1 the overview (`?style=cockpit&kiosk=1`), screen 2 Storage only
    (`?style=cockpit&area=storage&kiosk=1`), screen 3 the Map (`?style=map&kiosk=1`), or one screen that cycles
-   (`?style=metro&kiosk=1&rotate=areas&every=60`).
+   (`?style=cockpit&kiosk=1&rotate=areas&every=60`).
 3. **Your logo and name:** `portal_logo_src` (kept in your own site files, never in the repository),
    `portal_wall_title` (for example "Ops center") and `portal_wall_enclave`; `portal_wall_style` is the style when an
    address names none. Run **Site portal - deploy**.
@@ -1466,7 +1442,7 @@ With `portal_wall_network_views: false`, **Network** and **Network map** show **
 
 ### The preview banner (portal_wall_preview)
 
-While `portal_wall_preview` is `true` (the default), every wall style - Lights, Cockpit, Map, Strata, Metro, and the kiosk / full screen -
+While `portal_wall_preview` is `true` (the default), each wall layout, including kiosk mode,
 shows a thin amber banner that cannot be closed: *"Preview - a light may show OK when data is missing or late. Check
 vCenter / NetApp before acting."* The wall is built never to show green on missing, old or failed data, but until your teams
 have used it for a while, treat a green light as a hint, not a proof. Set `portal_wall_preview: false` and run the portal's
@@ -2231,7 +2207,7 @@ and [VARIABLES_REFERENCE.md](VARIABLES_REFERENCE.md). The ones you are likely to
 | `portal_own_nginx` | false | its own nginx (TLS, the cards) instead of STIG Manager's |
 | `portal_look` | `metro-atlas` | shared portal, wall, Ops and report look: `atlas`, `contour-lite`, `metro-atlas`, `metro-calm`, `metro-wall`, `metro`, `atlas-clean`, `atlas-night` or `strata` |
 | `portal_actions_ops_center` | `line` | Actions page Ops center display: `line` for a clickable strip, `full` for area details, or `off` to hide it |
-| `portal_wall_style` | `cockpit` | the wall view when the address names none: `lights`, `cockpit`, `map`, `strata` or `metro` |
+| `portal_wall_style` | `cockpit` | the wall view when the address names none: `lights`, `cockpit` or `map` |
 | `portal_wall_health` | `true` | enable Active Directory health and allow Network health when networking views are enabled |
 | `portal_site_map` | `true` | enable the offline Site map page (`/portal/sitemap`, bundled `wall-land.js`) |
 | `portal_site_map_coords` | `{}` | coordinates by case-insensitive site code for `/portal/sitemap` |
@@ -2517,13 +2493,15 @@ In 1.144.0, the portal top bar consolidates ops and infrastructure pages under t
 The Ops board matrix, Services / Service detail, Ops monitor swimlanes, and Site map resolve sites and services from hostnames and SolarWinds groups as follows:
 
 - **Site code (`site_code_of`):** Characters 3–6 of the short hostname (domain stripped, lowercased, matching two letters + two digits, e.g., `ntxa01ansbcmv01.corp.example.mil` -> `xa01`). Non-site-coded legacy hostnames fall back to `portal_wall_site_from` (`group:loc_*`), or `??`.
-- **Site column/card order (`portal_wall_site_order`):** Ordered list of exact site codes or prefixes (default `["de02", "it03", "dj", "us"]`); remaining sites follow A–Z with `??` last.
+- **Site column/card order (`portal_wall_site_order`):** Ordered list of exact site codes or prefixes (default `[]`); remaining sites follow A–Z with `??` last.
+- **Explicit host globs (`portal_wall_service_hosts`, 1.148.4):** Checked **first** (before hostname tokens and `svc_*` groups), case-insensitive, longest/most specific glob wins. Maps a node-name glob to a service name string or `{name, pri}` (for example `"*xa01cmv07*": "STIG Manager"` or `"*xa01db01*": {name: "Database", pri: 1}` for old-style names with no service letters). Matched nodes are tagged **`from portal_wall_service_hosts`** in drawers and detail views.
 - **New hostnames (char 2 in `p`, `t`, `d`):** Letters after char 6 before digits split into `<service> + <3-letter type>` when longer than 3 characters (for example `ntxa01ansbcmv01` -> `ansb`/`cmv`, `npxb02dbsedbv01` -> `dbse`/`dbv`). The service name is the longest key in `portal_wall_service_names` that `<service>` starts with (`{name, pri}`), falling back to an exact match when a 4-letter token omits a type suffix.
-  - Defaults in `portal_wall_service_names`: `adir` -> `Active Directory` (`pri: 1`), `dbse` -> `Database` (`pri: 1`), `dbv` -> `Database` (`pri: 1`), `acas` -> `ACAS` (`pri: 2`), `iav` -> `ACAS` (`pri: 2`), `nmv` -> `Network Management` (`pri: 2`), `ansb` -> `Ansible` (`pri: 2`).
-- **Old hostnames (char 2 = `a`, e.g. `naxa01cmv07`):** Service comes from the node's SolarWinds `svc_*` group (`portal_wall_service_from`) and is tagged **`from SolarWinds group`** in Service detail and Ops monitor.
+  - Defaults in `portal_wall_service_names`: `adir` -> `Active Directory` (`pri: 1`), `dbse` -> `Database` (`pri: 1`), `dbv` -> `Database` (`pri: 1`), `vmp` -> `Virtual Infrastructure` (`pri: 1`), `vcv` -> `Virtual Infrastructure` (`pri: 1`), `dsc` -> `NetApp` (`pri: 1`), `acas` -> `ACAS` (`pri: 2`), `iav` -> `ACAS` (`pri: 2`), `nmv` -> `Network Management` (`pri: 2`), `ansb` -> `Ansible` (`pri: 2`), `crfs` -> `CRFS` (`pri: 3`).
+- **Old hostnames (char 2 = `a`, e.g. `naxa01cmv07`):** Unless matched by `portal_wall_service_hosts`, service comes from the node's SolarWinds `svc_*` group (`portal_wall_service_from`) and is tagged **`from SolarWinds group`** in Service detail, drawers, and Ops monitor.
 - **Unmatched nodes (non-network):** Grouped under **`Unassigned (<letters>)`** so missing prefix rules are visible without hiding nodes.
-- **Safety invariants:** ESXi, vCenter, and Photon appliances are never classified or drawn as VMs. Stale, unknown, or truncated feeds/polls are never green; confirmed-down always wins.
-- **Views:** **Ops board** is the overview by service and area (country or per-site via `portal_ops_board_area`) with live SolarWinds alert tables, device temperatures, Active Directory health (linking to the AD view), the greyed Network **Coming later** chip when `portal_wall_network_views: false`, and down/not-up counts (replacing the former Lights view; `?view=lights`, saved `"lights"`, and `portal_wall_view: lights` redirect here with the notice `"Lights is now the Ops board"`). **Services** stays the node-level view showing every node as a tile per service, and clicking **Open in Services** in any Ops board cell drawer opens Services filtered to that service and area. **Cockpit**, **Ops monitor**, **Active Directory**, **Site map**, **VMware / ESXi**, and **Capacity** are unchanged.
+- **Priority sorting:** Service lists group P1, P2, then P3. Within a priority, the Ops board sorts A–Z, and Services, Ops monitor, service pickers, and Teams share sort by worst state, then name.
+- **Safety invariants:** ESXi hosts, vCenter appliances (`vcv`), and `vmp` hypervisors land in **Virtual Infrastructure** (P1) and are never classified or drawn as VMs. Stale, unknown, or truncated feeds/polls are never green; confirmed-down always wins.
+- **Views:** **Ops board** is the overview by service and area (country or per-site via `portal_ops_board_area`) with live SolarWinds alert tables, device temperatures, Active Directory health (linking to the AD view), the greyed Network **Coming later** chip when `portal_wall_network_views: false`, and down/not-up counts (replacing the former Lights view; `?view=lights`, saved `"lights"`, and `portal_wall_view: lights` redirect here with the notice `"Lights is now the Ops board"`). **Services** stays the node-level view showing every node as a tile per service, and clicking **Open in Services** in any Ops board cell drawer opens Services filtered to that service and area. **Ops monitor** groups services into horizontal swimlanes and has an **ESXi & vCenter Infrastructure** console. In **Active Directory** (`/portal/ad` and `?view=ad`), map sites and site-by-site grid headers open an accessible DC drawer showing each DC’s name, state, last replication, lag, and failing partners. **Site map** has Natural Earth callouts with configured `portal_site_map_links`, an ordered **All Sites** grid, and a **WAN Pair Matrix**.
 
 ### ANCC Ops board (1.149.0)
 
@@ -2534,7 +2512,7 @@ The **Ops board** view (`?view=opsboard`, default ANCC view replacing Lights in 
 - **Matrix (`PRI | Service | Area...`):** Services resolve via `resolve_node_service_site` and `svc_` folding and sort strictly by priority (**1 Critical**, **2 Mission Essential**, **3 Supporting**, then others) and A–Z. Cells aggregate through `evaluate_members` / `SAWallFresh` (green up, yellow warn, red down, grey stale/unknown/unmanaged, blank when empty; stale is never green). Clicking a cell opens a slide-over drawer with `Close` inside, 1.148.4 downtime/unmanaged duration wording, and an **Open in Services** button that opens Services filtered to that service and area.
 - **Right side:** `Updated` UTC timestamp, `View Alerts` / `View Nodes` toggle, `Owner` and `Status` filters, priority legend, sortable tables (**Node Down Alerts & Time in State**, **Other Alerts & Time in State**, **Acknowledged Alerts & Time in State**) read from `Orion.AlertActive` / `Orion.AlertObjects` / `Orion.AlertConfigurations`, and **Device Temperatures (last hour)** Min/Avg/Max read from `Orion.HardwareHealth`. Each optional SWIS read reports `Not read` with its reason on failure or `none` when empty — never fake data.
 - **Settings:**
-  - `portal_ops_board_area`: `country` (default: first 2 letters of the site code, upper case, e.g. `DE`, `IT`, `DJ`) or `site` (one column per site code); unmatched nodes fall in `??`, ordered by `portal_wall_site_order` prefix match then A–Z.
+  - `portal_ops_board_area`: `country` (default: first 2 letters of the site code, upper case, e.g. `XA`, `XB`, `XC`) or `site` (one column per site code); unmatched nodes fall in `??`, ordered by `portal_wall_site_order` prefix match then A–Z.
   - `portal_ops_board_owner_property`: SolarWinds node custom property shown as `Owner` on the Ops board (default `Owner`; empty string `""` hides the `Owner` column and filter).
 - **Network equipment classification (1.149.0):** A single shared classifier (`wall_model.classify_network_equipment`) used across **Services**, **Ops board**, **Ops monitor**, **Site map**, pickers, and **Share to Teams** scores weighted evidence from SolarWinds (`Vendor`, `MachineType`, optional `SysObjectID` enterprise number, optional `ObjectSubType`/`NodeType`, interface count, `net_` groups, hostname tokens) against hard negative evidence (vCenter VMs, ESXi hosts, AD computer objects, and Windows/Linux OS in SolarWinds — never network equipment unless forced). Classified devices are grouped into one **Network equipment** band (by device class: `Switch`, `Router`, `Firewall`, `Load balancer`, `Wireless`, `Power (UPS/PDU)`, `Out-of-band / console`, `Network appliance`, `Other network`, collapsed by default, count chips, worst-first) and never appear inside any service even if a `svc_` group or name token matches; drawers show `classified as network equipment: <reasons>`. Low-score nodes stay in their current service and are listed in a compact **Maybe network (check)** strip with reasons.
   - `portal_wall_network_force`: `[]` — list of node name globs always classified as network equipment.

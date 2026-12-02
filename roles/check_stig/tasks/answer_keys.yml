@@ -278,7 +278,8 @@
       environment:
         # the Windows STIG drift report's settings (win_check_stig_*; their defaults here: that role is not loaded in this job)
         SITE_CHECK_CONFIG: >-
-          {{ {'evaluate': win_check_stig_evaluate | default(''), 'read': '', 'select': win_check_stig_evaluate_select | default([]),
+          {{ {'evaluate': win_check_stig_evaluate | default(''), 'read': '', 'fix_acl': false, 'check_mode': ansible_check_mode | bool,
+              'select': win_check_stig_evaluate_select | default([]),
               'exclude': win_check_stig_evaluate_exclude | default([]), 'args': [],
               'output': 'CKLB', 'rejected': win_check_stig_evaluate_rejected | default(true) | bool,
               'run_as': win_check_stig_run_as | default('task'), 'powershell': win_check_stig_powershell | default(''),

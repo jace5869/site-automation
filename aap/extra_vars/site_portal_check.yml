@@ -544,13 +544,21 @@
 #   adir: {name: "Active Directory", pri: 1}
 #   dbse: {name: "Database", pri: 1}
 #   dbv:  {name: "Database", pri: 1}
+#   vmp:  {name: "Virtual Infrastructure", pri: 1}
+#   vcv:  {name: "Virtual Infrastructure", pri: 1}
+#   dsc:  {name: "NetApp", pri: 1}
 #   acas: {name: "ACAS", pri: 2}
 #   iav:  {name: "ACAS", pri: 2}
 #   nmv:  {name: "Network Management", pri: 2}
 #   ansb: {name: "Ansible", pri: 2}
+#   crfs: {name: "CRFS", pri: 3}
+
+## 1.148.4: node-name glob -> service name or {name, pri}; checked first (case-insensitive, most
+## specific glob wins)
+# portal_wall_service_hosts: {}
 
 ## 1.148.0: display order for site codes (exact codes or prefixes; remaining sites A-Z)
-# portal_wall_site_order: [de02, it03, dj, us]
+# portal_wall_site_order: []
 
 ## 1.147.0: default tile shape on ANCC Services view (square | hex)
 # portal_wall_tile_shape: square

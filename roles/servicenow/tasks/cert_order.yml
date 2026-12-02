@@ -18,6 +18,10 @@
 
 - name: Certificate renewal | the catalog item, its questions, the answers
   ansible.builtin.include_tasks: catalog_item.yml
+  when: >-
+    _cat is not defined or (_cat_key | default('')) !=
+    ([_sn_url, cert_renew_catalog_item | default('', true), cert_renew_catalog_variables | default({}, true),
+      cert_renew_catalog_csr_variable | default('', true), cert_renew_catalog_names_variable | default('', true)] | to_json)
 
 - name: Certificate renewal | the catalog settings must fit the item (nothing was ordered)
   ansible.builtin.fail:

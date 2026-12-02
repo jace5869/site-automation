@@ -13,12 +13,27 @@
 # prints what it would open - try it that way first.
 #
 # It runs on the controller (the execution environment talks to ServiceNow), not on the hosts.
+# Limit-proof (1.148.4): stand-in host + run_once + delegate_to: localhost chosen over SA-LIMIT-01 guard because this
+# single-play controller job only reads site_health/site_health_targets workflow artifacts and calls ServiceNow's API
+# without connecting to target hosts; a workflow's Limit (e.g. patching workflows) must never skip ticket creation.
 - name: ServiceNow tickets from check findings
-  hosts: localhost
+  hosts: >-
+    {{ 'localhost' if ansible_limit | default('', true) | length == 0
+       or 'localhost' in query('ansible.builtin.inventory_hostnames', ansible_limit)
+       else query('ansible.builtin.inventory_hostnames', ansible_limit) | first | default('localhost') }}
   connection: local
+  become: false
   gather_facts: false
+  run_once: true
+  vars:
+    ansible_connection: local
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
   tasks:
     - name: Open, update and clear tickets
       ansible.builtin.include_role:
         name: servicenow
         tasks_from: tickets.yml
+        apply:
+          delegate_to: localhost
+          run_once: true
+          become: false

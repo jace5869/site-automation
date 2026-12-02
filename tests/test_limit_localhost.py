@@ -38,7 +38,8 @@ AAP_SIDE = {"ad_lockout.yml", "cert_install_approved.yml", "cert_install_check.y
             "cert_renew_csr.yml", "fapolicyd.yml", "fapolicyd_denials.yml", "horizon_image_check.yml", "log_analysis.yml", "win_cert_install_approved.yml", "win_cert_install_check.yml",
             "win_cert_renew_csr.yml"}
 # the AAP-side play runs on localhost or, under a Limit without it, on the Limit's first host (connection local) (0.98.0)
-STAND_IN = {"ad_health_report.yml", "servicenow_availability.yml", "servicenow_health.yml", "stigman_health.yml", "stigman_availability.yml"}
+STAND_IN = {"ad_health_report.yml", "servicenow_availability.yml", "servicenow_health.yml", "servicenow_tickets.yml",
+            "stigman_health.yml", "stigman_availability.yml", "workflow_gate.yml"}
 # groups filled while the job runs (add_host): empty when the hosts are listed
 RUNTIME_GROUPS = {"adl_sources"}
 ENV = dict(os.environ, ANSIBLE_NOCOLOR="1", ANSIBLE_LOCALHOST_WARNING="False", ANSIBLE_INVENTORY_UNPARSED_WARNING="False",
@@ -55,11 +56,23 @@ def plays_of(path):
         return [p for p in (yaml.safe_load(fh) or []) if isinstance(p, dict) and "hosts" in p]
 
 
+def is_sa_limit_guard(play):
+    """A pure-localhost playbook's SA-LIMIT-01 guard first play (hosts: all:localhost or conditional on ansible_limit, run_once, fails with SA-LIMIT-01)."""
+    h = hosts_of(play)
+    if (h != "all:localhost" and not ("ansible_limit" in h and "localhost" in h)) or play.get("run_once") is not True:
+        return False
+    for t in tasks_of(play):
+        fail = t.get("ansible.builtin.fail") or t.get("fail") or {}
+        if isinstance(fail, dict) and "SA-LIMIT-01" in str(fail.get("msg", "")):
+            return True
+    return False
+
+
 def mixing():
     """{playbook: its first play on hosts} for each playbook with a localhost play and a play on hosts (any order)."""
     found = {}
     for path in sorted(glob.glob(os.path.join(REPO, "playbooks", "*.yml"))):
-        plays = plays_of(path)
+        plays = [p for p in plays_of(path) if not is_sa_limit_guard(p)]
         on_hosts = [p for p in plays if hosts_of(p) != "localhost"]
         if on_hosts and len(on_hosts) < len(plays):
             found[os.path.basename(path)] = on_hosts[0]

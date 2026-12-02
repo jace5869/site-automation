@@ -536,16 +536,16 @@ if echo "$r" | grep -q 'id=\\"wall\\"' && echo "$a" | jq_ 'd["json"]["areas"][1]
     pass "the ops-center wall: its page, its answer and its files, from the container (no vCenter login: VMware not on)"
 else fail "the ops-center wall" "$(echo "$r" | head -c 600)
 $(echo "$a" | head -c 600)"; fi
-# 1.135.0: the looks and the room's wall styles deployed - their files, a font, the areas in short (grey: no vCenter here, never green)
+# The portal Look and Teams assets are deployed. Retired wall-style assets return 404.
 lk="$(c "$k/jdoe" get /portal/static/portal-looks.css)"; ws="$(c "$k/jdoe" get /portal/static/wall-styles.js)"; sh="$(c "$k/jdoe" get /portal/static/wall-share.js)"
 fo="$(c "$k/jdoe" get /portal/static/fonts/figtree-latin-400-normal.woff2)"; bad="$(c "$k/jdoe" get /portal/static/fonts/..%2Fsite_portal.py)"
 sm="$(c "$k/jdoe" get /portal/api/wall/summary)"; home="$(c "$k/jdoe" get /portal/)"
-if echo "$lk" | grep -q 'data-skin=\\"strata\\"' && echo "$ws" | jq_ 'd["code"]' | grep -q 200 && echo "$sh" | jq_ 'd["code"]' | grep -q 200 \
+if echo "$lk" | grep -q 'data-skin=\\"strata\\"' && echo "$ws" | jq_ 'd["code"]' | grep -q 404 && echo "$sh" | jq_ 'd["code"]' | grep -q 200 \
     && echo "$fo" | jq_ 'd["code"]' | grep -q 200 && echo "$bad" | jq_ 'd["code"]' | grep -q 404 \
     && echo "$sm" | jq_ '[a["state"] for a in d["json"]["areas"]]' | grep -q "off" && ! echo "$sm" | jq_ '[a["state"] for a in d["json"]["areas"]]' | grep -q "'ok'" \
-    && echo "$home" | grep -q 'id=\\"look\\"' && echo "$home" | grep -q 'api/wall/summary'; then
-    pass "the looks (portal_look) and the wall's room styles: their files, a bundled font, the Look list, the Ops center section, the areas in short (none green here)"
-else fail "the looks and the wall's room styles" "$(echo "$lk" | head -c 200) | $(echo "$fo" | head -c 100) | $(echo "$bad" | head -c 100) | $(echo "$sm" | head -c 400)"; fi
+    && echo "$home" | grep -q 'id=\\"look\\"' && ! echo "$home" | grep -q 'api/wall/summary'; then
+    pass "the portal Look, Teams share, retired wall styles, bundled font, and wall summary"
+else fail "portal Look and wall assets" "$(echo "$lk" | head -c 200) | $(echo "$fo" | head -c 100) | $(echo "$bad" | head -c 100) | $(echo "$sm" | head -c 400)"; fi
 for _ in $(seq 1 20); do a="$(c "$k/jdoe" get /portal/api/ad)"; echo "$a" | jq_ 'd["json"]["db"]["stale"]' | grep -q . && break; sleep 1; done
 if echo "$a" | jq_ 'd["json"]["db"]["stale"]' | grep -Eq "PyMySQL is not in the portal's image|Can't connect|refused"; then
     pass "the database not read (here: $(echo "$a" | jq_ 'd["json"]["db"]["stale"]' | cut -c1-60)): said, no rows shown as current"

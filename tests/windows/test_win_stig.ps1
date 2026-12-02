@@ -174,15 +174,15 @@ $f = Scan @{ evaluate = ''; search = @($drives); save = $false } -Acl @{}
 Check 'found on the drives (a folder named Evaluate-STIG*), only SYSTEM and the Administrators can change it: run' ($f -and $f.scanned -and $f.evaluate -eq $hitScript -and $f.found_by -match 'search') $f
 $f = Scan @{ evaluate = ''; search = @($drives); save = $false } -Acl @{} -Clm
 Check 'Constrained Language Mode: found on the drives, its permissions read' ($f -and $f.scanned -and $f.evaluate -eq $hitScript) $f
-$f = Scan @{ evaluate = ''; search = @($drives); save = $false } -Acl @{ $hit = 'O:BAG:SYD:AI(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)(A;OICIID;0x1301bf;;;AU)' }
-Check 'found, but other accounts can write to its folder: not run, says who and what to set' ($f -and -not $f.scanned -and -not $f.evaluate -and $f.why -match 'not run as SYSTEM' -and $f.why -match 'AU \(0x1301bf\)' -and $f.why -match 'win_check_stig_evaluate' -and $f.why.Contains($hitScript)) $f
-$f = Scan @{ evaluate = ''; search = @($drives); save = $false } -Acl @{ (Join-Path $hit 'spec.json') = $userOwns }
-Check 'found, but a file in its folder belongs to another account: not run, names the file' ($f -and -not $f.scanned -and $f.why.Contains((Join-Path $hit 'spec.json')) -and $f.why -match 'owner S-1-5-21-1-2-3-1001') $f
+$f = Scan @{ evaluate = ''; search = @($drives); save = $false; fix_acl = $false } -Acl @{ $hit = 'O:BAG:SYD:AI(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)(A;OICIID;0x1301bf;;;AU)' }
+Check 'found, but other accounts can write to its folder (fix_acl false): not run, says who and what to set' ($f -and -not $f.scanned -and -not $f.evaluate -and $f.why -match 'not run as SYSTEM' -and $f.why -match 'AU \(0x1301bf\)' -and $f.why -match 'win_check_stig_evaluate' -and $f.why.Contains($hitScript)) $f
+$f = Scan @{ evaluate = ''; search = @($drives); save = $false; fix_acl = $false } -Acl @{ (Join-Path $hit 'spec.json') = $userOwns }
+Check 'found, but a file in its folder belongs to another account (fix_acl false): not run, names the file' ($f -and -not $f.scanned -and $f.why.Contains((Join-Path $hit 'spec.json')) -and $f.why -match 'owner S-1-5-21-1-2-3-1001') $f
 $f = Scan @{ evaluate = ''; search = @($drives); save = $false } -Acl @{ $drives = 'O:BAG:SYD:AI(A;OICI;FA;;;BA)(A;OICI;0x1301ff;;;BU)' }
 Check 'found, but the folder above lets others replace it: not run' ($f -and -not $f.scanned -and $f.why.Contains($drives + ': BU')) $f
 Copy-Item -LiteralPath $es -Destination (Join-Path $drives 'Evaluate-STIG-old') -Recurse
 $f = Scan @{ evaluate = ''; search = @($drives); save = $false } -Acl @{}
-Check 'found in two places: none is picked, both named' ($f -and -not $f.scanned -and $f.why -match 'found in 2 places' -and $f.why.Contains($hitScript) -and $f.why -match 'win_check_stig_evaluate') $f
+Check 'found in two places: picks newest version and lists older copy' ($f -and $f.scanned -and $f.evaluate -eq $hitScript -and @($f.older_copies).Count -eq 1 -and $f.older_copies[0].note -match 'older copy at .*Evaluate-STIG-old.*not used; remove it') $f
 Remove-Item -LiteralPath (Join-Path $drives 'Evaluate-STIG-old') -Recurse -Force
 if ($onWindows -and ((& whoami.exe /groups) -match 'S-1-16-12288')) {
     # the folder's real permissions, set here (the temporary folder's own depend on the account the test runs as - the

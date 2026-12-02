@@ -1956,8 +1956,8 @@
     },
     {
       "NodeID": 1079,
-      "Caption": "naxf06wsus01",
-      "DNS": "naxf06wsus01.corp.example.mil",
+      "Caption": "naxf06wsus11",
+      "DNS": "naxf06wsus11.corp.example.mil",
       "IPAddress": "198.18.1.89",
       "Status": 9,
       "StatusDescription": "Node is Unmanaged.",
@@ -1981,8 +1981,8 @@
     },
     {
       "NodeID": 1080,
-      "Caption": "NPXD04WSUS01",
-      "DNS": "npxd04wsus01.corp.example.mil",
+      "Caption": "NPXD04wsus11",
+      "DNS": "npxd04wsus11.corp.example.mil",
       "IPAddress": "198.18.1.90",
       "Status": 1,
       "StatusDescription": "Node status is Up.",
@@ -2006,8 +2006,8 @@
     },
     {
       "NodeID": 1081,
-      "Caption": "npxq14wsus01",
-      "DNS": "npxq14wsus01.corp.example.mil",
+      "Caption": "NPXQ14wsus11.CORP.EXAMPLE.MIL",
+      "DNS": "npxq14wsus11.corp.example.mil",
       "IPAddress": "198.18.1.91",
       "Status": 1,
       "StatusDescription": "Node status is Up.",
@@ -2031,8 +2031,8 @@
     },
     {
       "NodeID": 1082,
-      "Caption": "npxd04wsus02",
-      "DNS": "npxd04wsus02.corp.example.mil",
+      "Caption": "NPXD04WSXD02.CORP.EXAMPLE.MIL",
+      "DNS": "npxd04wsxd02.corp.example.mil",
       "IPAddress": "198.18.1.92",
       "Status": 1,
       "StatusDescription": "Node status is Up.",

@@ -43,7 +43,7 @@ the same `sha256`: count `DISTINCT sha256` for certificates, rows for places.
 ```yaml
 cert_inventory_files: true
 cert_inventory_dir: /var/lib/site-automation/cert-inventory
-cert_inventory_host: files01.example.mil      # optional - see below
+cert_inventory_host: files11.example.mil      # optional - see below
 cert_inventory_history: false                  # true: also a dated copy each run
 ```
 

@@ -450,6 +450,31 @@ def action_os(playbook, name, windows_playbooks=()):
     return "windows" if not pb and re.match(r"(?i)^windows\b", str(name or "").strip()) else ""
 
 
+def action_invs(a):
+    """Inventory IDs checked for an action's Limit (sorted list of ints; empty when none)."""
+    invs = a.get("limit_invs")
+    if invs:
+        return [int(i) for i in invs]
+    iid = a.get("limit_inv")
+    return [int(iid)] if iid else []
+
+
+def _step_labels(inv_steps):
+    """1.148.4: {inv_id: [step_name, ...]} -> {inv_id: short_label}. Strips a shared ' - ' prefix across steps
+    so 'STIG - full scan - Windows check' / '... - Linux check' become 'Windows check' / 'Linux check'."""
+    all_names = [nm for nms in inv_steps.values() for nm in nms]
+    parts = [nm.split(" - ") for nm in all_names]
+    prefix_len = 0
+    if len(parts) > 1:
+        while all(len(p) > prefix_len + 1 and p[prefix_len] == parts[0][prefix_len] for p in parts):
+            prefix_len += 1
+    out = {}
+    for iid, nms in inv_steps.items():
+        short = [" - ".join(nm.split(" - ")[prefix_len:]) for nm in nms]
+        out[iid] = ", ".join(short)
+    return out
+
+
 
 # 1.79.9b: playbooks that run on the AAP side only (hosts: localhost) - a workflow step of one needs no Limit
 # the AAP side only (hosts: localhost): a workflow's Limit has nothing to narrow there - the gate (1.79.9b), and the STIG
@@ -1173,6 +1198,7 @@ class TemplateRead:
     labelled: bool = True
     clash: str = ""
     inventory: int = None
+    inventories: list = None     # 1.148.4: all distinct inventory ids a workflow's host steps use (sorted)
     transient: bool = False
     retry: bool = False
     labels: list = None          # 1.92.0: a labelled template's label names (its playbook beside them) - the steps a workflow hides
@@ -1428,27 +1454,37 @@ class Aap(object):
             if result.clash:
                 out["clashes"].append((tname, result.clash))
                 continue
-            iid = result.inventory
-            if iid is not None:
-                inv_name, why, tr = self._inventory_ok(iid, seen_inv)
+            invs = list(result.inventories) if result.inventories else ([result.inventory] if result.inventory is not None else [])
+            inv_names = {}
+            inv_bad = False
+            probe_seen = set(seen_inv)
+            for iid in invs:
+                iname, why, tr = self._inventory_ok(iid, probe_seen)
                 if why:
                     out["skipped"].append((tname, why))
                     out["incomplete"] |= tr
                     if tr and key[0] == "workflow_job_templates":
                         wf_unsure.append(tname)         # 1.110.0: not a card this pass, so its steps are not hidden by it
                         out["incomplete"] = True
-                    continue
-                seen_inv.add(iid)
+                    inv_bad = True
+                    break
+                probe_seen.add(iid)
+                inv_names[iid] = iname
+            if inv_bad:
+                continue
+            seen_inv.update(inv_names)
             if result.skipped:
                 out["skipped"].append((tname, result.skipped))
                 out["incomplete"] |= result.transient
                 continue
             action = dict(result.action, last=(row.get("summary_fields") or {}).get("last_job") or {})
-            if iid is not None:
+            if invs:
+                inv_name = ", ".join(inv_names[i] for i in invs)
                 own = action.get("cap")                    # 1.129.0: the playbook's own cap, when lower than portal_limit_max
                 cap, setting = (own[0], own[1]) if own and own[0] < cfg.limit_max else (cfg.limit_max, "portal_limit_max")
+                word = "inventories" if len(invs) > 1 else "inventory"
                 hosts = {"kind": "hosts", "label": "Hosts", "required": True, "default": None, "max": cap, "setting": setting,
-                         "help": "Hosts or groups of the inventory %s: up to %d hosts (a group counts by its hosts)" % (inv_name, cap)}
+                         "help": "Hosts or groups of the %s %s: up to %d hosts (a group counts by its hosts)" % (word, inv_name, cap)}
                 action.update(limit_inv_name=inv_name, vars={rules.LIMIT_VAR: hosts, **action["vars"]})
             out["actions"][action["name"]] = action
             if result.steps:                            # 1.92.0: a workflow with a card - its steps have none of their own
@@ -1512,25 +1548,29 @@ class Aap(object):
         if own_cap and not limit:                   # 1.129.0 (Codex): its hosts could not be counted against the cap
             return TemplateRead(skipped="its playbook takes at most %d hosts (%s), but its Limit is not asked at launch: tick Prompt on "
                                         "launch next to Limit, so the portal counts the hosts" % (own_cap[0], own_cap[1]))
-        limit_inv = None
+        limit_inv, limit_invs, limit_inv_steps = None, [], {}
         if limit:                                   # 1.78.4: the Limit is checked against THAT template's own inventory, which the portal's account can read
             if typ == "job":
                 if r.get("ask_inventory_on_launch") or not r.get("inventory"):
                     return TemplateRead(skipped="its inventory is asked at launch (ask_inventory_on_launch) or not set: the portal needs the inventory the Limit is checked against")
                 limit_inv = int(r["inventory"])
+                limit_invs = [limit_inv]
             else:
-                limit_inv, why, tr = self.workflow_inventory(tid, r)
-                if limit_inv is None:
+                inv_steps, why, tr = self.workflow_inventories(tid, r)
+                if inv_steps is None:
                     return TemplateRead(skipped=why, transient=tr, retry=True)
+                limit_invs = sorted(inv_steps)
+                limit_inv = limit_invs[0] if len(limit_invs) == 1 else None
+                limit_inv_steps = _step_labels(inv_steps) if len(limit_invs) > 1 else {}
         marked = cfg.label_approval in labels or tname in cfg.approval_required
         sigf = dict(rules.exec_fields(r), approval_marked=bool(marked))
         steps = None
         if typ == "workflow":
             shape, tr, steps = self.workflow_shape_steps(tid)
             if shape is None:
-                return TemplateRead(skipped="its steps could not be read", inventory=limit_inv, transient=tr, retry=True)
+                return TemplateRead(skipped="its steps could not be read", inventory=limit_inv, inventories=limit_invs or None, transient=tr, retry=True)
             sigf["steps"] = shape
-        sigf["limit_inv"] = limit_inv or 0                 # a form drawn for another inventory is not launched against this one
+        sigf["limit_inv"] = (limit_invs[0] if len(limit_invs) == 1 else limit_invs) if limit_invs else 0  # a form drawn for another inventory is not launched against this one
         labs = [l[len(cfg.label_area):].strip() for l in sorted(labels) if cfg.label_area and l.startswith(cfg.label_area)
                 and l[len(cfg.label_area):].strip()]
         wf_areas = cfg.workflow_areas if typ == "workflow" else None
@@ -1545,7 +1585,8 @@ class Aap(object):
             "name": name, "title": title, "description": "", "summary": desc[:rules.SUMMARY_MAX], "area": area, "area_from": area_from,
             "described": lines, "icon_override": icon_label(labels, cfg.label_icon),
             "kinds": [], "button": "", "when": {}, "fixes": True, "aap": {"type": typ, "name": tname}, "vars": vars_,
-            "limit_from": rules.LIMIT_VAR if limit else "", "limit_inv": limit_inv, "template_inventory": r.get("inventory"), "limit_inv_name": "", "who": None, "discovered": True, "tid": tid, "started_by": named,
+            "limit_from": rules.LIMIT_VAR if limit else "", "limit_inv": limit_inv, "limit_invs": limit_invs, "limit_inv_steps": limit_inv_steps,
+            "template_inventory": r.get("inventory"), "limit_inv_name": "", "who": None, "discovered": True, "tid": tid, "started_by": named,
             "labels": sorted(l for l in labels if l != cfg.label and l != cfg.label_approval and not (cfg.label_area and l.startswith(cfg.label_area))
                              and not (cfg.label_title and l.startswith(cfg.label_title)) and not (cfg.label_icon and l.startswith(cfg.label_icon)))[:8],
             "sig": rules.template_sig(tname, limit, spec_doc, r.get("inventory"), bool(r.get("ask_inventory_on_launch")), sigf),
@@ -1554,7 +1595,7 @@ class Aap(object):
             "job_type": {"ask": typ == "job" and bool(r.get("ask_job_type_on_launch")), "default": "check" if str(r.get("job_type")) == "check" else "run"},
             # 1.129.0: a Windows job's picker lists Windows hosts only; a playbook with its own cap of hosts (portal_limit_max_playbooks)
             "os": action_os(r.get("playbook") if typ == "job" else "", tname, cfg.windows_playbooks), "cap": own_cap}
-        return TemplateRead(action=action, inventory=limit_inv, steps=steps)
+        return TemplateRead(action=action, inventory=limit_inv, inventories=limit_invs or None, steps=steps)
 
     def _playbook_cap(self, r):
         """1.129.0: the hosts a template's playbook takes at most (portal_limit_max_playbooks): its var in the template's Variables
@@ -1640,16 +1681,18 @@ class Aap(object):
             return "", "its inventory (id %d) cannot be read by the portal's account (give it Read, or Auditor, on that inventory)" % iid, False
         return self.inv_names[iid], "", False
 
-    def workflow_inventory(self, tid, wf):
-        """1.78.4: the ONE inventory a workflow's Limit is checked against -> (its id or None, why not, transient). Every job template step must take a Limit at launch, have
-        no Limit and no slicing of its own, and resolve to the same inventory: the workflow's own (a step that leaves it unset or asks for it at launch) or one
-        inventory the steps share. Approval steps are fine; a nested workflow, a project or inventory sync, a sliced job or a step with its own different
-        inventory is not - the reason names the step."""
+    def workflow_inventories(self, tid, wf):
+        """1.148.4: the inventories a workflow's host steps use -> ({inv_id: [step_name, ...]} or None, why not, transient).
+        Every job template step must take a Limit at launch, have no Limit and no slicing of its own, and resolve to a known
+        inventory (its own, its node's when accepted at launch, or the workflow's own). Steps may use different inventories
+        (e.g. Linux and Windows steps in the STIG workflows): the Limit is checked against the union of those inventories.
+        Approval steps and LOCAL_ONLY_PLAYBOOKS are skipped; nested workflows, sync steps, sliced jobs, own Limits, missing
+        ask_limit, or unaccepted node inventories are refused."""
         nodes, why, tr = self._paged_t("workflow_job_templates/%d/workflow_nodes/?order_by=id&page_size=200" % tid)
         if why:
             return None, "its steps could not be read", tr
         wf_inv = wf.get("inventory")
-        found, inherit = {}, []                          # inventory id -> the first step that uses it
+        found, inherit = {}, []                          # inventory id -> [step names that use it]
         jobs = 0
         for n in nodes:
             u = (n.get("summary_fields") or {}).get("unified_job_template") or {}
@@ -1679,7 +1722,9 @@ class Aap(object):
                 return None, "step '%s' keeps an inventory of its own that its template no longer accepts at launch (the controller's choice cannot be established)" % nm, False
             own = (n.get("inventory") if jt.get("ask_inventory_on_launch") else None) or (None if jt.get("ask_inventory_on_launch") else jt.get("inventory"))
             if own:
-                found.setdefault(int(own), nm)
+                lst = found.setdefault(int(own), [])
+                if nm not in lst:
+                    lst.append(nm)
             else:
                 inherit.append(nm)
         if not jobs:
@@ -1687,11 +1732,19 @@ class Aap(object):
         if inherit:
             if not wf_inv:
                 return None, "step '%s' takes the workflow's inventory, but the workflow has none (it asks at launch)" % inherit[0], False
-            found.setdefault(int(wf_inv), inherit[0])
-        if len(found) > 1:
-            (a, na), (b, nb) = sorted(found.items(), key=lambda kv: kv[0])[:2]
-            return None, "step '%s' uses inventory %d and step '%s' uses inventory %d: one Limit cannot be checked against two" % (na, a, nb, b), False
-        return next(iter(found)), "", False
+            lst = found.setdefault(int(wf_inv), [])
+            for nm in inherit:
+                if nm not in lst:
+                    lst.append(nm)
+        return found, "", False
+
+    def workflow_inventory(self, tid, wf):
+        """Compatibility wrapper over workflow_inventories: single inventory id (int), or sorted list when steps use multiple."""
+        found, why, tr = self.workflow_inventories(tid, wf)
+        if found is None:
+            return None, why, tr
+        ids = sorted(found)
+        return (ids[0] if len(ids) == 1 else ids), "", False
 
     def _cannot_run(self, found, out):
         """1.78.2, for the help on the Actions page: the templates that carry the label that the account can see (its Auditor role) but may not run -
@@ -1908,9 +1961,11 @@ class Aap(object):
 
     def expand(self, items, iid=None, os_=""):
         """Names of hosts and groups -> (the hosts they stand for, unique, in order; '' or why not). Every name must be a host or a group of
-        portal_inventory (or of the inventory iid, 1.78.4): a free-typed name is refused. 1.129.0: os_ windows - a group stands for its
-        Windows hosts only, and a host must be one (when portal_windows_hosts_from finds any in the inventory); a name that is a host's
-        and a group's is refused."""
+        portal_inventory (or of the inventory iid, 1.78.4; or of at least one inventory when iid is a list/tuple, 1.148.4): a free-typed name
+        is refused. 1.129.0: os_ windows - a group stands for its Windows hosts only, and a host must be one (when portal_windows_hosts_from
+        finds any in the inventory); a name that is a host's and a group's is refused."""
+        if isinstance(iid, (list, tuple)):
+            return self._expand_multi(items, iid, os_)
         inv, reading = self._listing(iid, background=False)
         if inv is None:
             return None, "could not be looked up in AAP's inventory just now - try again"
@@ -1945,11 +2000,75 @@ class Aap(object):
                     out.append(h)
         return out, ""
 
+    def _expand_multi(self, items, iids, os_=""):
+        """1.148.4: expand across multiple inventories (every picked host/group must exist in at least one)."""
+        if not iids:
+            return None, "could not be looked up in AAP's inventory just now - try again"
+        if len(iids) == 1:
+            return self.expand(items, iids[0], os_)
+        invs_data = []
+        for one_id in iids:
+            inv, reading = self._listing(one_id, background=False)
+            if inv is None:
+                return None, "could not be looked up in AAP's inventory just now - try again"
+            if reading or inv.get("fails") or time.time() - inv["at"] > self.listing_max_age():
+                detail = " (%s)" % inv["reason"] if inv.get("reason") else ""
+                return None, "could not be checked against the inventory just now%s - try again" % detail
+            invs_data.append(inv)
+        hostsets = [set(inv["hosts"]) for inv in invs_data]
+        wins = [(inv.get("win") if os_ == "windows" else None) for inv in invs_data]
+        if os_ == "windows" and any(w is not None for w in wins) and not any(w for w in wins if w is not None):
+            return None, self.NO_WINDOWS
+        all_groups = set().union(*(inv["groups"] for inv in invs_data))
+        all_ambig = set().union(*(inv.get("ambiguous", ()) for inv in invs_data))
+        all_bad = set().union(*(inv.get("bad", ()) for inv in invs_data))
+        any_trunc = any(inv.get("truncated") for inv in invs_data)
+        out, seen = [], set()
+        for name in items:
+            if name in all_bad:
+                return None, "is a group whose hosts could not be read completely just now - pick its hosts, or try again"
+            if name in all_ambig:
+                return None, self.AMBIGUOUS
+            is_group = name in all_groups
+            is_host = any(name in hs for hs in hostsets)
+            if is_group and is_host:
+                return None, self.AMBIGUOUS
+            if is_group:
+                members, mseen = [], set()
+                for inv, win in zip(invs_data, wins):
+                    m = self._members(inv, name)
+                    if m is None:
+                        continue
+                    for h in m:
+                        if win is not None and h not in win:
+                            continue
+                        if h not in mseen:
+                            mseen.add(h)
+                            members.append(h)
+            elif is_host:
+                if os_ == "windows" and any(w is not None for w in wins):
+                    if not any(name in hs and (w is None or name in w) for hs, w in zip(hostsets, wins)):
+                        return None, "is not a Windows host (portal_windows_hosts_from)"
+                members = [name]
+            else:
+                if any_trunc:
+                    return None, "could not be checked in the incomplete host list - try again"
+                return None, "is not a host or a group of the portal's inventory"
+            for h in members:
+                if not rules.host_usable(h) or h in all_groups or h in all_ambig:
+                    return None, "has a host whose name cannot be used in a Limit (or is also a group's name)"
+                if h not in seen:
+                    seen.add(h)
+                    out.append(h)
+        return out, ""
+
     def expand_now(self, items, iid=None, os_=""):
         """Like expand, but asks AAP now - the groups (names and members) and each host - and trusts no kept list: the launch's final expansion.
         Every name that will be sent is checked against the current group names too. 1.129.0: a name that is a host's and a group's is
         refused; os_ windows - which hosts are Windows is read now too (classify): a group stands for its Windows hosts, a host must be
-        one, and when that read fails the launch is refused (never "no filter")."""
+        one, and when that read fails the launch is refused (never "no filter"). 1.148.4: iid may be a list/tuple of inventory ids."""
+        if isinstance(iid, (list, tuple)):
+            return self._expand_now_multi(items, iid, os_)
         iid = self._inventory_id() if iid is None else iid
         if iid is None:
             return None, "could not be looked up in the inventory just now - try again"
@@ -1990,6 +2109,69 @@ class Aap(object):
                 members = [name]
             for h in members:
                 if not rules.host_usable(h) or h in gids:
+                    return None, "has a host whose name cannot be used in a Limit (or is also a group's name)"
+                if h not in seen:
+                    seen.add(h)
+                    out.append(h)
+        return out, ""
+
+    def _expand_now_multi(self, items, iids, os_=""):
+        """1.148.4: live launch-time expansion across multiple inventories (every picked host/group valid if enabled in at least one)."""
+        if not iids:
+            return None, "could not be looked up in the inventory just now - try again"
+        if len(iids) == 1:
+            return self.expand_now(items, iids[0], os_)
+        wins = {}
+        gids_by_inv = {}
+        for one_id in iids:
+            if os_ == "windows":
+                w, why = self.classify(one_id)
+                if why:
+                    return None, why
+                wins[one_id] = w
+            else:
+                wins[one_id] = None
+            grows, gwhy = self._paged("inventories/%d/groups/?order_by=name&page_size=200" % one_id, self.HOST_PAGES_MAX)
+            if gwhy:
+                return None, "could not be looked up in the inventory just now - try again"
+            if any(not isinstance(g, dict) or not isinstance(g.get("name"), str) or not g["name"] or type(g.get("id")) is not int for g in grows):
+                return None, "could not read the inventory groups just now - try again"
+            gids_by_inv[one_id] = {g["name"]: g["id"] for g in grows}
+        if os_ == "windows" and any(w is not None for w in wins.values()) and not any(w for w in wins.values() if w is not None):
+            return None, self.NO_WINDOWS
+        all_groups = set().union(*gids_by_inv.values())
+        out, seen = [], set()
+        for name in items:
+            group_in = [one_id for one_id in iids if name in gids_by_inv[one_id]]
+            host_in = []
+            for one_id in iids:
+                there = self.host_known(name, one_id)
+                if there is None:
+                    return None, "could not be looked up in the inventory just now - try again"
+                if there:
+                    host_in.append(one_id)
+            if group_in and host_in:
+                return None, self.AMBIGUOUS
+            if group_in:
+                mset = set()
+                for one_id in group_in:
+                    mem, w = self._paged("groups/%d/all_hosts/?enabled=true&page_size=20" % gids_by_inv[one_id][name], self.HOST_PAGES_MAX)
+                    if w or any(not isinstance(m, dict) or not isinstance(m.get("name"), str) or not m["name"] for m in mem):
+                        return None, "is a group whose hosts could not be read just now - try again"
+                    inv_win = wins[one_id]
+                    for m in mem:
+                        if m.get("enabled", True) is True and (inv_win is None or m["name"] in inv_win):
+                            mset.add(m["name"])
+                members = sorted(mset, key=str.lower)
+            elif host_in:
+                if os_ == "windows" and any(w is not None for w in wins.values()):
+                    if not any(wins[one_id] is None or name in wins[one_id] for one_id in host_in):
+                        return None, "is not a Windows host (portal_windows_hosts_from)"
+                members = [name]
+            else:
+                return None, "is not a host or a group of the portal's inventory"
+            for h in members:
+                if not rules.host_usable(h) or h in all_groups:
                     return None, "has a host whose name cannot be used in a Limit (or is also a group's name)"
                 if h not in seen:
                     seen.add(h)
@@ -2078,6 +2260,85 @@ class Aap(object):
             out["os"] = "windows" if win is not None else ""
             if note:
                 out["os_note"] = note
+        out.update(status)
+        return out
+
+    def inventory_items_multi(self, text="", limit=200, iids=(), step_labels=None, os_="", group="", with_groups=False):
+        """1.148.4: merged picker rows across multiple inventories, tagging each host/group with its step label(s)."""
+        iids = [int(i) for i in iids]
+        if len(iids) <= 1:
+            return self.inventory_items(text, limit, iid=iids[0] if iids else None, os_=os_, group=group, with_groups=with_groups)
+        invs_data, any_reading = [], False
+        status = {}
+        for iid in iids:
+            inv, reading = self._listing(iid)
+            if inv is None:
+                if reading:
+                    any_reading = True
+                else:
+                    reason = self.listing_failures.get(iid, (0, 0, ""))[2]
+                    return {"items": [], "matches": 0, "total": 0,
+                            "error": "The inventory could not be read just now%s - try again." % (" (%s)" % reason if reason else "")}
+            else:
+                invs_data.append((iid, inv))
+                if reading:
+                    status.update(reading=True, stale=True)
+                elif inv.get("fails") and "error" not in status:
+                    status["stale"] = "Host list from %s, refresh failed (%s)." % (time.strftime("%H:%M", time.localtime(inv["at"])), inv["reason"])
+                    status["error"] = "Inventory refresh failed (%s) - try again." % inv["reason"]
+        if any_reading or len(invs_data) < len(iids):
+            return {"items": [], "matches": 0, "total": 0, "reading": True}
+        t = str(text or "").strip().lower()[:64]
+        grp = str(group or "")[:200]
+        host_steps, group_members, group_steps = {}, {}, {}
+        ambiguous = set()
+        truncated = False
+        for iid, inv in invs_data:
+            win = inv.get("win") if os_ == "windows" else None
+            hosts = inv["hosts"] if win is None else [h for h in inv["hosts"] if h in win]
+            groups = inv["groups"] if win is None else (inv.get("win_groups") or {})
+            lab = (step_labels or {}).get(iid, "")
+            for h in hosts:
+                lst = host_steps.setdefault(h, [])
+                if lab and lab not in lst:
+                    lst.append(lab)
+            for g, mem in groups.items():
+                group_members.setdefault(g, set()).update(mem)
+                lst = group_steps.setdefault(g, [])
+                if lab and lab not in lst:
+                    lst.append(lab)
+            ambiguous.update(inv.get("ambiguous", ()))
+            truncated |= bool(inv.get("truncated"))
+        ambiguous.update(set(host_steps) & set(group_members))
+        if grp:
+            if grp not in group_members:
+                if not status:
+                    status["error"] = "There is no group %s in these inventories." % grp
+                return {"items": [], "matches": 0, "total": 0, **status}
+            rows = [(h, "host", 1, ", ".join(host_steps.get(h, ()))) for h in sorted(group_members[grp], key=str.lower)]
+        else:
+            rows = ([(h, "host", 1, ", ".join(host_steps[h])) for h in host_steps]
+                    + [(g, "group", len(m), ", ".join(group_steps[g])) for g, m in group_members.items()])
+        rows = sorted((r for r in rows if t in r[0].lower()), key=lambda r: (r[1] != "group", r[0].lower()))
+        shown = [r for r in rows if r[1] == "group"][:self.GROUPS_SHOWN] + [r for r in rows if r[1] != "group"]
+
+        def item(n, k, c, st):
+            d = {"name": n, "kind": k, "count": c}
+            if st:
+                d["step"] = st
+            if n in ambiguous:
+                d["ambiguous"] = True
+            return d
+
+        out = {"items": [item(n, k, c, st) for n, k, c, st in shown[:limit]], "matches": len(rows),
+               "total": len(host_steps) + (0 if grp else len(group_members)), "truncated": truncated,
+               "hosts": sum(1 for r in rows if r[1] == "host"), "groups_n": sum(1 for r in rows if r[1] == "group")}
+        if grp:
+            out["group"] = {"name": grp, "count": len(group_members[grp]), "ambiguous": grp in ambiguous}
+        if with_groups:
+            gl = sorted([(g, len(m)) for g, m in group_members.items()], key=lambda x: x[0].lower())
+            out["groups"] = [{"name": g, "count": c} for g, c in gl[:self.GROUP_LIST_MAX]]
+            out["groups_more"] = max(0, len(gl) - self.GROUP_LIST_MAX)
         out.update(status)
         return out
 
@@ -3508,10 +3769,27 @@ class Portal(object):
         a, why = self._action_inventory(name, a or self.actions[name])
         if why:
             return {}, {a.get("limit_from") or "": why}
-        inv = a.get("limit_inv")
+        invs = action_invs(a)
+        inv = invs if len(invs) > 1 else (invs[0] if invs else None)
         os_ = a.get("os") or ""
 
         def known(host):
+            if isinstance(inv, list):
+                any_unknown = False
+                for one_id in inv:
+                    there = self.aap.host_known(host, one_id)
+                    if there:
+                        if os_ == "windows" and self.cfg.windows_from:
+                            win, error = self.aap.classify(one_id)
+                            if error:
+                                any_unknown = True
+                            elif host in win:
+                                return True
+                        else:
+                            return True
+                    elif there is None:
+                        any_unknown = True
+                return None if any_unknown else False
             there = self.aap.host_known(host, inv)
             if there and os_ == "windows" and self.cfg.windows_from:
                 win, error = self.aap.classify(inv)
@@ -3675,7 +3953,9 @@ class Portal(object):
     def limit_hosts(self, a, values):
         """The concrete hosts of a found template's Limit - one expansion, counted, never empty, never over the cap -> (hosts or None, '' or why)."""
         items = values.get(a["limit_from"])
-        hosts, why = self.aap.expand_now(items if isinstance(items, list) else [], a.get("limit_inv"), a.get("os") or "")
+        invs = action_invs(a)
+        inv = invs if len(invs) > 1 else (invs[0] if invs else None)
+        hosts, why = self.aap.expand_now(items if isinstance(items, list) else [], inv, a.get("os") or "")
         if why or hosts is None:
             return None, why or "could not be looked up in the inventory just now - try again"
         cap = int(a["vars"][a["limit_from"]].get("max") or self.cfg.action_max_hosts)
@@ -3707,18 +3987,19 @@ class Portal(object):
             return "changed"
         marked = self.cfg.label_approval in labels or str(row.get("name") or "") in self.cfg.approval_required
         sigf = dict(rules.exec_fields(row), approval_marked=bool(marked))
+        invs = action_invs(a)
         if a["aap"]["type"] == "workflow":
             shape = self.aap.workflow_shape(a["tid"])
             if shape is None:
                 return "its steps could not be read"
             sigf["steps"] = shape
-            if a.get("limit_inv"):                       # 1.78.4: the inventory the steps share is read again: a step that moved to another one changes the Limit's meaning
-                now, why, _t = self.aap.workflow_inventory(a["tid"], row)
-                if now != a["limit_inv"]:
+            if invs:                                     # 1.78.4 / 1.148.4: the inventories the steps use are read again: a step that moved changes the Limit's meaning
+                now, why, _t = self.aap.workflow_inventories(a["tid"], row)
+                if not now or sorted(now) != invs:
                     return "changed"
-        elif a.get("limit_inv") and int(row.get("inventory") or 0) != int(a["limit_inv"]):
+        elif invs and int(row.get("inventory") or 0) != invs[0]:
             return "changed"
-        sigf["limit_inv"] = a.get("limit_inv") or 0
+        sigf["limit_inv"] = (invs[0] if len(invs) == 1 else invs) if invs else 0
         if rules.template_sig(str(row.get("name") or ""), bool(row.get("ask_limit_on_launch")), spec, row.get("inventory"),
                               bool(row.get("ask_inventory_on_launch")), sigf) != a.get("sig"):
             return "changed"
@@ -3767,10 +4048,11 @@ class Portal(object):
         kind = "workflow_job_templates" if a["aap"]["type"] == "workflow" else "job_templates"
         if "template_inventory" in a:
             raw_inventory = a["template_inventory"]
-            # Workflow steps may supply the checked Limit inventory even when the workflow has none.
-            if kind == "workflow_job_templates" and a.get("discovered") and a.get("limit_inv"):
-                effective, _, _ = self.aap.workflow_inventory(tid, {"inventory": raw_inventory})
-                if effective != a["limit_inv"]:
+            # Workflow steps may supply the checked Limit inventories even when the workflow has none.
+            invs = action_invs(a)
+            if kind == "workflow_job_templates" and a.get("discovered") and invs:
+                effective, _, _ = self.aap.workflow_inventories(tid, {"inventory": raw_inventory})
+                if not effective or sorted(effective) != invs:
                     return self._changed_template(cn, ip, name, a, "changed")
             status, row = self.aap.call("GET", "%s/%d/" % (kind, tid))
             if status != 200 or not isinstance(row, dict) or "inventory" not in row:
@@ -4129,7 +4411,7 @@ class Portal(object):
         r = rec or parent or {}
         view = {"id": jid, "type": kind, "name": u.get("name", ""), "status": u.get("status", ""), "failed": bool(u.get("failed")),
                 "started": u.get("started") or "", "finished": u.get("finished") or "", "elapsed": u.get("elapsed"),
-                "done": u.get("status") in DONE, "action": r.get("action", ""),
+                "done": u.get("status") in DONE, "action": r.get("action", ""), "template_key": r.get("template_key", ""),
                 "action_title": self.actions.get(r.get("action"), {}).get("title", r.get("action", "")), "requested_by": r.get("user", ""),
                 "requested_at": r.get("at", ""), "values": r.get("values", {}) if rec else {}, "limit": r.get("limit", "") if rec else "",
                 "via": via if parent else None, "aap_link": self.ui_link(kind, jid),
@@ -5365,24 +5647,11 @@ def home_page(cfg, portal, cn, query=None):
         '<section class="grp tint-%s" data-area="%s"%s><h2>%s <span class="count">%d</span></h2><ul class="acts cols3">%s</ul></section>'
         % (CARD_GROUPS.get(g, CARD_GROUPS["Other"])[1], esc(g), "" if any(c in vis for c in groups[g]) else " hidden",
            esc(g), len([c for c in groups[g] if c in vis]), "".join(card(c) for c in groups[g])) for g in order)
-    ops = ops_section(cfg)
     body = ('<div class="hero"><p class="crumb"><span class="eyebrow">Portal</span></p><h1>What you can start</h1>'
             '<p class="lede">Every job from AAP that the portal\'s account may run and that carries the portal label, and the portal\'s own actions. Run asks you to confirm.</p></div>'
             '%s%s%s%s%s%s<dialog class="dlg" id="dlg" aria-labelledby="dlg-t"></dialog><dialog class="dlg drawer" id="drawer" aria-label="Details"></dialog>'
-            % (strip + ops, why_panel(cfg, portal) if cfg.label and cfg.viewer_133(cn) else "", tiles, find, grid if cards else "", '' if cards else '<p class="empty">No action is open to you here. Check the run lists (portal_run_groups, portal_runners) and the action\'s own access settings.</p>'))
-    return shell(cfg, "Actions", body, cn, token=portal.token(cn), page="home",
-                 head=('<script src="%sstatic/portal-ops.js?v=%s" defer></script>' % (cfg.path, static_version("portal-ops.js"))) if ops else "")
-
-
-def ops_section(cfg):
-    """1.136.1: the Actions page's Ops center section - drawn by static/portal-ops.js from /api/wall/summary in the
-    viewer's look. portal_actions_ops_center selects line (one clickable strip, default), full (status tiles and limit
-    charts; plain status tiles for Atlas looks) or off (omitted). Only with the wall on; hidden until its first answer."""
-    mode = getattr(cfg, "actions_ops_center", "line")
-    if not getattr(cfg, "wall", False) or mode == "off":
-        return ""
-    return ('<section class="ops" id="ops" data-mode="%s" data-src="%sapi/wall/summary" data-wall="%swall" data-title="%s" aria-labelledby="ops-h" hidden>'
-            '<h2 class="ops-h" id="ops-h">%s</h2></section>' % (esc(mode), cfg.path, cfg.path, esc(cfg.wall_title), esc(cfg.wall_title)))
+            % (strip, why_panel(cfg, portal) if cfg.label and cfg.viewer_133(cn) else "", tiles, find, grid if cards else "", '' if cards else '<p class="empty">No action is open to you here. Check the run lists (portal_run_groups, portal_runners) and the action\'s own access settings.</p>'))
+    return shell(cfg, "Actions", body, cn, token=portal.token(cn), page="home")
 
 
 def details_html(cfg, portal, cn, name):
@@ -5542,9 +5811,12 @@ def action_page(cfg, portal, cn, name, query, embed=False):
                 '<label class="opt"><input type="checkbox" name="%s" value="%s"%s> %s</label>' % (esc(vn), esc(c), " checked" if c in have else "", esc(c))
                 for c in var["values"]))
         elif var["kind"] == "hosts":
+            invs = action_invs(a)
             ctl = picker_html(portal, vn, v if isinstance(v, list) else parse_hosts(v), int(var.get("max") or portal.cfg.action_max_hosts), "l-" + vn, pid if p else "",
-                              var.get("setting") or ("portal_limit_max" if a.get("discovered") else "portal_action_max_hosts"), a.get("limit_inv"), a.get("limit_inv_name", ""),
-                              allowed and not inventory_error, a.get("os") or "", name if not a.get("discovered") else "")
+                              var.get("setting") or ("portal_limit_max" if a.get("discovered") else "portal_action_max_hosts"),
+                              invs if len(invs) > 1 else (invs[0] if invs else None), a.get("limit_inv_name", ""),
+                              allowed and not inventory_error, a.get("os") or "", name if (not a.get("discovered") or len(invs) > 1) else "",
+                              inv_steps=a.get("limit_inv_steps"))
         elif var["kind"] == "text" and var.get("multiline"):
             ctl = '<textarea id="f-%s" name="%s" rows="6" maxlength="%d"%s>%s</textarea>' % (esc(vn), esc(vn), var["max"], dby, esc(v))
         elif var["kind"] == "choice":
@@ -5609,14 +5881,22 @@ def action_page(cfg, portal, cn, name, query, embed=False):
 PICK_SHOWN = 200                                    # the list shows this many matches; "N more - type to narrow" for the rest
 
 
-def picker_html(portal, field, selected, cap, label_id="", described="", setting="portal_action_max_hosts", inv=None, inv_name="", allowed=True, os_="", action=""):
+def picker_html(portal, field, selected, cap, label_id="", described="", setting="portal_action_max_hosts", inv=None, inv_name="", allowed=True, os_="", action="", inv_steps=None):
     """1.78.0: the one host picker - a searchable list of portal_inventory's hosts and groups, to tick one or many. Without scripts it is
     this plain multi-select (the same names, the same server checks); portal.js turns it into the search box, the chips and the list.
     1.129.0: groups and hosts in two parts of the list (optgroups); os_ windows - a Windows job's: Windows hosts only (portal_windows_hosts_from),
-    else one muted line says the filter is not set; portal.js adds the group drop-down (a group's hosts, to pick the group or some of them)."""
-    iid, inv = inv, ({"items": [], "matches": 0, "error": "You may not run this action, so its hosts are not listed."} if not allowed else
-                     portal.aap.inventory_items("", PICK_SHOWN, iid=inv, os_=os_) if inv else
-                     (portal.aap.inventory_items("", PICK_SHOWN, os_=os_) if portal.cfg.inventory else {"items": [], "matches": 0, "error": "portal_inventory is not set."}))
+    else one muted line says the filter is not set; portal.js adds the group drop-down (a group's hosts, to pick the group or some of them).
+    1.148.4: inv may be a list of inventory ids (multi-inventory workflow); each host/group carries its step label."""
+    multi = isinstance(inv, (list, tuple)) and len(inv) > 1
+    iid = inv
+    if not allowed:
+        inv = {"items": [], "matches": 0, "error": "You may not run this action, so its hosts are not listed."}
+    elif multi:
+        inv = portal.aap.inventory_items_multi("", PICK_SHOWN, iids=iid, step_labels=inv_steps, os_=os_)
+    elif iid:
+        inv = portal.aap.inventory_items("", PICK_SHOWN, iid=iid, os_=os_)
+    else:
+        inv = portal.aap.inventory_items("", PICK_SHOWN, os_=os_) if portal.cfg.inventory else {"items": [], "matches": 0, "error": "portal_inventory is not set."}
     chosen = set(selected)
 
     def opt(i):
@@ -5626,6 +5906,8 @@ def picker_html(portal, field, selected, cap, label_id="", described="", setting
         label = i["name"]
         if i["kind"] == "group":
             label += " (%d host%s)" % (i["count"], "" if i["count"] == 1 else "s")
+        if i.get("step"):
+            label += " - %s" % i["step"]
         return '<option value="%s"%s>%s</option>' % (esc(i["name"]), " selected" if i["name"] in chosen else "", esc(label))
     gs = [i for i in inv["items"] if i["kind"] == "group"]
     hs = [i for i in inv["items"] if i["kind"] != "group"]
@@ -5638,12 +5920,14 @@ def picker_html(portal, field, selected, cap, label_id="", described="", setting
         err = '<p class="help">Reading the inventory (the first time can take a minute)... Refresh to see the hosts.</p>'
     osn = ('<p class="muted-line pk-os">%s</p>' % esc(inv["os_note"])) if inv.get("os_note") else (
         '<p class="muted-line pk-os">Windows hosts only (portal_windows_hosts_from).</p>' if os_ == "windows" else "")
+    inv_attr = (' data-inv="%s"' % ",".join(str(int(i)) for i in iid)) if multi else ((' data-inv="%d"' % iid) if iid else "")
+    inv_word = "inventories" if multi else "inventory"
     return ('<div class="picker" data-picker="%s" data-max="%d" data-setting="%s" data-src="%sapi/inventory"%s%s%s>%s<select multiple size="8" id="f-%s" name="%s"%s>%s%s</select>%s%s'
-            '<p class="help">Hosts and groups of the AAP inventory <b>%s</b>; hold Ctrl to pick several. At most %d hosts (a group counts by its hosts; %s).</p></div>'
-            % (esc(field), cap, esc(setting), portal.cfg.path, (' data-inv="%d"' % iid) if iid else "", (' data-os="%s"' % esc(os_)) if os_ else "",
+            '<p class="help">Hosts and groups of the AAP %s <b>%s</b>; hold Ctrl to pick several. At most %d hosts (a group counts by its hosts; %s).</p></div>'
+            % (esc(field), cap, esc(setting), portal.cfg.path, inv_attr, (' data-os="%s"' % esc(os_)) if os_ else "",
                (' data-action="%s"' % esc(action)) if action else "", osn,
                esc(field), esc(field), (' aria-describedby="%s"' % described) if described else "", opts, extra, err, more,
-               esc(inv_name or portal.cfg.inventory or "of the portal"), cap, esc(setting)))
+               inv_word, esc(inv_name or portal.cfg.inventory or "of the portal"), cap, esc(setting)))
 
 
 PICK = re.compile(r"^(\d{1,12})~([A-Za-z0-9_.:/@-]{1,200})$")
@@ -6227,6 +6511,91 @@ def job_output_html(cfg, job, url, raw_url, raw):
             '</div>%s</section>' % (' data-raw' if raw is not None else "", nav, body))
 
 
+def _answer_items(v):
+    """Return a list of display items when v is a list or a newline/comma-separated list, else None."""
+    if isinstance(v, (list, tuple)):
+        return [str(x).strip() for x in v if str(x).strip()]
+    if isinstance(v, str):
+        s = v.strip()
+        if not s:
+            return None
+        parts = []
+        for line in re.split(r"[\r\n]+", s):
+            line = line.strip()
+            words = [w.strip() for w in line.split(",") if w.strip()]
+            # a comma splits only a list of single words (host names, addresses) - never a command such as "vlan 10,20"
+            parts.extend(words if len(words) > 1 and not any(re.search(r"\s", w) for w in words) else [line] if line else [])
+        return parts if len(parts) > 1 else None
+    return None
+
+
+def _fold_attr(fold):
+    """data-output-fold keeps an opened 'Show all' open across the live pane refresh (portal.js)."""
+    return ' data-output-fold="ans-%s"' % esc(fold) if fold else ""
+
+
+def answer_value_html(v, fold=""):
+    """Format one job answer value: Yes/No pills for booleans, one item per line for lists, and a 'Show all' details past 200 chars."""
+    if v is None:
+        return '<span class="ans-empty">-</span>'
+    if isinstance(v, bool):
+        return '<span class="ans-pill %s">%s</span>' % ("ans-yes" if v else "ans-no", "Yes" if v else "No")
+    if isinstance(v, str):
+        s = v.strip()
+        if not s:
+            return '<span class="ans-empty">-</span>'
+        if s.lower() in ("true", "false"):
+            yes = s.lower() == "true"
+            return '<span class="ans-pill %s">%s</span>' % ("ans-yes" if yes else "ans-no", "Yes" if yes else "No")
+    items = _answer_items(v)
+    if isinstance(v, (list, tuple)) and not items:
+        return '<span class="ans-empty">-</span>'
+    if items is not None:
+        if len("\n".join(items)) <= 200:
+            return '<ul class="ans-list">%s</ul>' % "".join("<li>%s</li>" % esc(x) for x in items)
+        preview, total = [], 0
+        for item in items:
+            need = len(item) + (1 if preview else 0)
+            if preview and total + need > 200:
+                break
+            if not preview and len(item) > 200:
+                preview.append(item[:200] + "\u2026")
+                break
+            preview.append(item)
+            total += need
+        prev_html = '<span class="ans-preview ans-lines">%s</span>' % "".join('<span class="ans-item">%s</span>' % esc(x) for x in preview)
+        full_html = '<ul class="ans-list ans-full">%s</ul>' % "".join("<li>%s</li>" % esc(x) for x in items)
+        more_lbl = "Show all (%d items)" % len(items) if len(items) > 1 else "Show all"
+        return ('<details class="ans-more"%s><summary>%s<span class="ans-act ans-open">%s</span>'
+                '<span class="ans-act ans-close">Show less</span></summary>%s</details>' % (_fold_attr(fold), prev_html, esc(more_lbl), full_html))
+    s = json.dumps(v, sort_keys=True) if isinstance(v, dict) else str(v)
+    if len(s) > 200:
+        return ('<details class="ans-more"%s><summary><span class="ans-preview">%s\u2026</span>'
+                '<span class="ans-act ans-open">Show all</span><span class="ans-act ans-close">Show less</span></summary>'
+                '<div class="ans-full">%s</div></details>' % (_fold_attr(fold), esc(s[:200]), esc(s)))
+    return esc(s)
+
+
+def job_answers_html(portal, j):
+    """Render 'Answers - what the run was started with' with survey labels when known and safe wrapping for variable names."""
+    vals = j.get("values") or {}
+    if not vals:
+        return ""
+    actions = getattr(portal, "actions", None) or {}
+    avars = ((actions.get(j.get("template_key") or "") or {}).get("vars")
+             or (actions.get(j.get("action") or "") or {}).get("vars") or {})
+    rows = []
+    for k, v in vals.items():
+        label = str((avars.get(k) or {}).get("label") or "").strip()
+        var_html = esc(k).replace("_", "_<wbr>")
+        if label and label != k:
+            dt = '<dt><span class="ans-q">%s</span><code class="ans-var">%s</code></dt>' % (esc(label), var_html)
+        else:
+            dt = '<dt><code class="ans-var ans-only">%s</code></dt>' % var_html
+        rows.append("%s<dd>%s</dd>" % (dt, answer_value_html(v, k)))
+    return '<div><h3>Answers - what the run was started with</h3><dl>%s</dl></div>' % "".join(rows)
+
+
 def job_pane_html(cfg, portal, cn, jid, via=None, raw=False, scope="mine"):
     """The right pane of the Jobs page for one job - rendered here, so the page shows the latest snapshot without scripts, and the script swaps this
     same HTML in every 3 s while the job runs (data-done tells it to stop)."""
@@ -6331,9 +6700,7 @@ def job_pane_html(cfg, portal, cn, jid, via=None, raw=False, scope="mine"):
              '<div><div class="k">Started</div><div class="v">%s</div></div><div><div class="k">Ended</div><div class="v">%s</div></div>'
              '<div><div class="k">Duration</div><div class="v">%s</div></div><div class="wide"><div class="k">Requested by</div><div class="v mono">%s</div></div></div>'
              % (jid, jid, esc(when), esc(shown(cfg, j.get("finished")) or "-"), esc(dur_text(j.get("elapsed")) or "-"), esc(j.get("requested_by", ""))))
-    vals = j.get("values") or {}
-    answers = ('<div><h3>Answers - what the run was started with</h3><dl>%s</dl></div>' % "".join(
-        "<dt>%s</dt><dd>%s</dd>" % (esc(k), esc(vals[k] if len(str(vals[k])) <= 200 else str(vals[k])[:200] + "...")) for k in vals)) if vals else ""
+    answers = job_answers_html(portal, j)
     result = ""
     r = j.get("result")
     if r:
@@ -7768,7 +8135,7 @@ HEALTH_STATIC = ("wall-health.js", "wall-health.css")           # 1.138.0: Netwo
 SITEMAP_STATIC = ("site-map.js", "site-map.css")                # 1.138.0: Site map (SolarWinds lat/lon, offline wall-land.js)
 ACCESS_STATIC = ("my-access.js", "my-access.css")               # 1.138.0: read-only My access page
 # 1.135.0: the looks' files - the Actions page's Ops center section, and the fonts (woff2, SIL Open Font License, licence beside each)
-LOOKS_STATIC = ("portal-looks.js", "portal-ops.js")
+LOOKS_STATIC = ("portal-looks.js",)
 FONT_NAME = re.compile(r"^fonts/[a-z0-9-]{1,60}-latin-[0-9]{3}-normal\.woff2$")
 
 
@@ -8933,16 +9300,22 @@ def make_handler(cfg, portal, static_dir, wall=None):
                         "with_groups": qq.get("groups", [""])[-1] == "1"}
                 action = qq.get("action", [""])[-1]
                 if action:
-                    a = portal.builtin.get(action)
+                    a = portal.builtin.get(action) or portal.actions.get(action)
                     if not a or not template_allowed(cfg, cn, a):
                         return self._send(404, {"error": "No action uses that inventory."})
                     a, why = portal._action_inventory(action, a)
-                    if why or not a.get("limit_inv") or str(a["limit_inv"]) != inv:
+                    invs = action_invs(a)
+                    want_inv = ",".join(str(i) for i in invs)
+                    if why or not invs or want_inv != inv:
                         return self._send(409, {"error": why or "This job changed in AAP - open it again."})
-                    more["os_"] = a["os"]
-                    return self._send(200, _picker_apply_network(portal.aap.inventory_items(qs, PICK_SHOWN, iid=a["limit_inv"], **more), more["os_"]))
+                    more["os_"] = a.get("os") or ""
+                    if len(invs) > 1:
+                        items = portal.aap.inventory_items_multi(qs, PICK_SHOWN, iids=invs, step_labels=a.get("limit_inv_steps"), **more)
+                    else:
+                        items = portal.aap.inventory_items(qs, PICK_SHOWN, iid=invs[0], **more)
+                    return self._send(200, _picker_apply_network(items, more["os_"]))
                 if inv:
-                    ids = set(x.get("limit_inv") for x in portal.mine(cn) if x.get("limit_inv"))
+                    ids = set(i for x in portal.mine(cn) for i in action_invs(x))
                     if not re.match(r"^\d{1,9}$", inv) or int(inv) not in ids:
                         return self._send(404, {"error": "No action uses that inventory."})
                     return self._send(200, _picker_apply_network(portal.aap.inventory_items(qs, PICK_SHOWN, iid=int(inv), **more), more["os_"]))

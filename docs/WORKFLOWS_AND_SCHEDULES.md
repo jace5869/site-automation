@@ -1388,13 +1388,10 @@ by email without tickets, one on `VMware - certificate report` ([VMWARE.md](VMWA
 | 3 | *Approval*: `Install the VMware certificates the check listed?`, **Timeout** 8 hours. Description: `Open the check job: its READY lines say what each one changes - vCenter's own may restart its services.` | **Run on success**, from 2 |
 | 4 | VMware - certificate install - approved | **Run on success**, from 3 |
 
-**Survey** on the workflow: `Request (RITM) with the issued certificate` -> `vmware_cert_install_ritm` (Text). Launch it
-with the RITM that *VMware - certificate request* printed, once the PKI has put the certificate on it. **Schedule**
-(later, when you want it automatic): `vmware_cert_install_search: true` on the check template, the question not
-required, every day e.g. 07:30 - with the weekly renewal ordering from the catalog (`cert_renew_servicenow: catalog`).
-The check finds the certificate the PKI put on the request and fails on purpose when one is ready (`NEEDS APPROVAL`); the install puts the hosts' certificates in place (in use, no maintenance mode), then
-vCenter's own - before vCenter 8.0 Update 2 its services restart, so approve that one when vCenter may be away 10 to
-20 minutes. Everything else: [VMWARE.md](VMWARE.md#installing-the-issued-certificates-of-vcenter-and-the-esxi-hosts-with-an-approval).
+For an existing 1.148.4 workflow, follow the [manual survey migration](VMWARE.md#upgrade-the-install-workflow-survey-from-11484) before launching with the directory source. Setup preserves the existing survey.
+
+**Survey** on the workflow: `Certificate source (servicenow or directory)` -> `vmware_cert_install_source` (default `servicenow`), `Request (RITM) with the issued certificate (for servicenow source)` -> `vmware_cert_install_ritm` (Text), `Target ESXi host or vCenter names (exact, for directory source)` -> `vmware_cert_install_for`, `Directory or SMB share path (for directory source)` -> `vmware_cert_install_dir`, and `Exit maintenance mode after install?` -> `vmware_cert_install_exit_maintenance` (default `true`). Launch it with the RITM that *VMware - certificate request* printed (or `source=directory` pointing at the `<dir>/<host>/` folder), once the PKI has issued the certificate. **Schedule** (later, when you want it automatic): `vmware_cert_install_search: true` on the check template, the question not required, every day e.g. 07:30 - with the weekly renewal ordering from the catalog (`cert_renew_servicenow: catalog`).
+The check verifies the certificate (public key vs CSR, SANs/CN, validity, and DoD CA chain) and fails on purpose when one is ready (`NEEDS APPROVAL`); the install puts the hosts' certificates in place, verifies the served TLS fingerprint, and exits maintenance mode when connected and healthy (when the request job entered maintenance mode), then vCenter's own - before vCenter 8.0 Update 2 its services restart, so approve that one when vCenter may be away 10 to 20 minutes. Everything else: [VMWARE.md](VMWARE.md#installing-the-issued-certificates-of-vcenter-and-the-esxi-hosts-with-an-approval).
 
 ### 21. NetApp ONTAP health (daily)
 

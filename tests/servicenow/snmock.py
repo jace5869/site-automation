@@ -85,6 +85,8 @@ SYSUSERS = [{"sys_id": "u1", "user_name": "svc_aap", "name": "AAP Service", "act
             {"sys_id": "u2", "user_name": "jdoe", "name": "Jane Doe", "active": "true"},
             {"sys_id": "u3", "user_name": "bsmith", "name": "Bob Smith", "active": "true"}]
 LOCATIONS = [{"sys_id": "loc1" + "0" * 28, "name": "Building 100"}]
+DEPARTMENTS = [{"sys_id": "dept1" + "0" * 27, "name": "Cyber Operations Division", "id": "DIV_OPS1"},
+               {"sys_id": "dept2" + "0" * 27, "name": "Network Services Division", "id": "DIV_NET2"}]
 CATALOG_ID = "c0ffee" + "0" * 26
 CATALOG = {CATALOG_ID: {"sys_id": CATALOG_ID, "name": "DoD PKI Certificate Request",
                         "short_description": "DoD PKI Certificate request for Servers and Network devices",
@@ -97,6 +99,7 @@ CATALOG = {CATALOG_ID: {"sys_id": CATALOG_ID, "name": "DoD PKI Certificate Reque
                              "choices": [{"value": "", "label": "-- None --"}, {"value": "email", "label": "Email"},
                                          {"value": "phone", "label": "Phone"}]},
                             {"name": "location", "label": "Location:", "type": 8, "mandatory": False, "reference": "cmn_location"},
+                            {"name": "department", "label": "Department:", "type": 8, "mandatory": False, "reference": "cmn_department"},
                             {"name": "note", "label": "Please provide the CSR ...", "type": 11, "mandatory": False},
                             {"name": "csr_file", "label": "Please add CSR", "type": 33, "mandatory": True},
                             {"name": "additional_sans", "label": "List any additional Subject Alternative Names (SAN)", "type": 2,
@@ -468,14 +471,26 @@ class H(BaseHTTPRequestHandler):
             if query.startswith("user_nameIN"):          # user_nameINa,b^ORnameINa,b
                 want = query.partition("^OR")[0][11:].split(",")
                 return 200, {"result": [u for u in SYSUSERS if u["user_name"] in want or u["name"] in want]}
+            if not query or "LIKE" in query or query.startswith(("id=", "number=")):
+                rows = [u for u in SYSUSERS if not query or matches(u, query)]
+                return 200, {"result": rows[:int(q.get("sysparm_limit", "100"))]}
             if "^OR" in query:                          # user_name=x^ORname=x
                 want = [c.partition("=")[2] for c in query.split("^OR")]
-                return 200, {"result": [u for u in SYSUSERS if u["user_name"] == want[0] or u["name"] == want[1]]}
+                return 200, {"result": [u for u in SYSUSERS if u["user_name"].lower() == want[0].lower() or u["name"].lower() == want[1].lower()]}
             want = query.partition("=")[2]
-            return 200, {"result": [u for u in SYSUSERS if u["user_name"] == want]}
-        if table == "cmn_location":
-            want = q.get("sysparm_query", "").partition("=")[2]
-            return 200, {"result": [x for x in LOCATIONS if x["name"] == want]}
+            return 200, {"result": [u for u in SYSUSERS if u["user_name"].lower() == want.lower()]}
+        if table in ("cmn_location", "cmn_department"):
+            src = LOCATIONS if table == "cmn_location" else DEPARTMENTS
+            query = q.get("sysparm_query", "")
+            limit = int(q.get("sysparm_limit", "100"))
+            if not query:
+                rows = list(src)
+            elif "LIKE" in query or "STARTSWITH" in query or "^OR" in query or "^" in query:
+                rows = [x for x in src if matches(x, query)]
+            else:
+                col, sep, want = query.partition("=")
+                rows = [x for x in src if sep and str(x.get(col, "")).lower() == want.lower()]
+            return 200, {"result": rows[:limit]}
         if table == "ecc_agent":
             return 200, {"result": mid_data().get("agents", [])}
         if table == "ecc_agent_issue":

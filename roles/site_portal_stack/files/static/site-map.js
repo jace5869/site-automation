@@ -240,7 +240,7 @@
   }
 
   function orderSiteObjects(list, siteOrder) {
-    var order = Array.isArray(siteOrder) && siteOrder.length ? siteOrder.map(function (x) { return String(x || "").toLowerCase(); }) : ["de02", "it03", "dj", "us"];
+    var order = Array.isArray(siteOrder) && siteOrder.length ? siteOrder.map(function (x) { return String(x || "").toLowerCase(); }) : ["xa01", "xb02", "xc", "xd"];
     var keyOf = function (s) {
       var low = String((s && (s.id || s.name)) || "").trim().toLowerCase();
       if (!low || low === "??") return [2, 0, "??"];

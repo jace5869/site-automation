@@ -567,12 +567,23 @@ class PortalServerHarness(object):
             self.cached["feeds"]["sw:fleet"] = {"name": "SolarWinds Fleet", "asof": cur_now - 10, "state": "ok", "src": "SWIS"}
             self.cached["feeds"]["sw:health"] = {"name": "SolarWinds Health", "asof": cur_now - 10, "state": "ok", "src": "SWIS"}
             self.cached["lights_grid"] = wall_model.build_lights_grid(self.cached, None, {"incomplete": []}, cfg.wall_opts, cur_now)
-            self.fleet = types.SimpleNamespace(viewed=lambda: None, answer=lambda _c: (200, json.dumps({
-                "now": time.time(), "zone": "UTC", "title": cfg.wall_title, "enclave": "SITEA", "feed": {"state": "ok", "asof": time.time() - 10, "late": 180, "stale": 600},
-                "verdict": {"state": "crit", "label": "down", "total": 2, "up": 1, "down": 1, "warn": 0}, "groups": [["ESXi", "g", "down", {"state": "crit", "down": 1, "warn": 0, "up": 1}]],
-                "nodes": [[0, "sita01-esx02.corp.example.mil", "192.0.2.12", 2, None, None, int(time.time() - 300), 1, "", "", -1, 0, "", "sw:1", [], None, "", -1, "down", int(time.time() + 600)]],
-                "counts": {1: 1, 2: 1, 3: 0, 4: 0, 5: 0, 6: 0}, "vcs": [], "cmp": {"vc_only": 0, "not_in_vc": 0, "ambiguous": 0}, "notes": [], "incomplete": [], "complete": True
-            })))
+            def _fleet_model(_view=None, now=None):
+                t = time.time() if now is None else now
+                return {
+                    "now": t, "zone": "UTC", "title": cfg.wall_title, "enclave": "SITEA", "seconds": 60,
+                    "feed": {"ok": True, "state": "ok", "asof": t - 10, "late": 180, "stale": 600, "why": ""},
+                    "verdict": {"state": "crit", "label": "down", "total": 2, "up": 1, "down": 1, "warn": 0},
+                    "groups": [["svc_ESXi", "g", "down", {"state": "crit", "down": 1, "warn": 0, "up": 1}],
+                               ["loc_SITEA", "g", "down", {"state": "crit", "down": 1, "warn": 0, "up": 1}]],
+                    "all_groups": {"names": ["svc_ESXi", "loc_SITEA"], "by_node": {"sw:1": [0, 1], "sw:2": [0, 1]}, "at": t - 10, "stale": False, "cut": False},
+                    "hosts": [""], "models": ["PowerEdge"], "vcs": [],
+                    "nodes": [
+                        [0, "sita01-esx02.corp.example.mil", "192.0.2.12", "d", None, 100, int(t - 300), True, "Down", "", 0, -1, "", "sw:1", [], t - 10, "Down", 0, "down", int(t + 600)],
+                        [0, "sita01-esx01.corp.example.mil", "192.0.2.11", "u", 4, 0, int(t - 3600), True, "Up", "", 0, -1, "", "sw:2", [], t - 10, "Up", 0, "up", int(t + 600)],
+                    ],
+                    "counts": {1: 1, 2: 1, 3: 0, 4: 0, 5: 0, 6: 0}, "cmp": {"vc_only": 0, "not_in_vc": 0, "ambiguous": 0}, "notes": [], "incomplete": [], "complete": True,
+                }
+            self.fleet = types.SimpleNamespace(viewed=lambda: None, model=_fleet_model, answer=lambda _c: (200, json.dumps(_fleet_model())))
             self.health = types.SimpleNamespace(netlive=None, viewed=lambda force=False: None, answer_health=lambda _e="": (200, json.dumps({
                 "now": time.time(), "version": "1.144.0", "state": "crit", "counts": {"crit": 1, "warn": 0, "ok": 4},
                 "kpis": [], "feeds": [{"id": "swis", "name": "SolarWinds SWIS", "fresh": "ok", "state": "ok", "asof": time.time() - 10}],
@@ -754,7 +765,7 @@ class Browser144Tests(unittest.TestCase):
             "/portal/wall?view=health",
             "/portal/wall?view=vmware",
             "/portal/wall?view=capacity",
-            "/portal/wall?style=metro&freeze=1",
+            "/portal/wall?style=metro&freeze=1",                 # 1.148.4: an old Metro link opens the normal wall (Cockpit)
             "/portal/sitemap",
             "/portal/esxi",
             "/portal/netapp",
@@ -764,7 +775,7 @@ class Browser144Tests(unittest.TestCase):
             for p in pages:
                 out = self._dom(p, w=w, h=hh)
                 self.assertIn("Site portal", out, (p, w))
-                if "/portal/wall" in p and "style=metro" not in p:
+                if "/portal/wall" in p:
                     self.assertIn('id="report-down-btn"', out, (p, w))
                     self.assertIn("Report nodes down", out, (p, w))
 
@@ -785,21 +796,19 @@ class Browser144Tests(unittest.TestCase):
             await wait(1200);
             return ifr;
           }
-          // 1. Check ANCC lights + Cockpit + Metro + Report-down corner alignment at 1280x800
+          // 1. Check ANCC ?view=lights redirect to Ops board (1.149.0) + Cockpit + old Metro link + Report-down corner alignment at 1280x800
           const fLights = await openFrame("/portal/wall?view=lights", 1280, 800);
           const dLights = fLights.contentDocument;
           const bLights = dLights.getElementById("report-down-btn").getBoundingClientRect();
           out.lightsScrollOk = dLights.documentElement.scrollWidth <= 1280;
-          out.lightsGrid = !!dLights.querySelector(".ancc-lights-grid");
-          const bulb = dLights.querySelector(".ancc-light-cell .lamp");
-          const bulbRect = bulb ? bulb.getBoundingClientRect() : {width: 0, height: 0};
-          out.lightsRoundBulb = bulbRect.width >= 16 && Math.abs(bulbRect.width - bulbRect.height) <= 1 && getComputedStyle(bulb).borderRadius.includes("50%");
-          out.lightsTipCount = dLights.querySelectorAll(".ancc-light-cell[data-tip]").length;
-          // Clicking an active light cell opens detail card
-          const critCell = dLights.querySelector(".ancc-light-cell[data-d]");
-          if (critCell) { critCell.click(); await wait(150); }
-          out.lightsClickOpens = !!dLights.querySelector("#dsBack.on");
-          if (out.lightsClickOpens) { dLights.querySelector("#dsBack").click(); await wait(100); }
+          out.lightsNotice = ((dLights.querySelector("[data-lights-notice]") || {}).textContent || "").includes("Lights is now the Ops board");
+          out.opsBoardMatrix = !!dLights.querySelector("table.ob-mx tbody tr.ob-mx-row");
+          out.opsBoardCells = dLights.querySelectorAll("table.ob-mx td.ob-cell[data-svc]").length;
+          // Clicking an Ops board cell opens detail drawer
+          const obCell = dLights.querySelector("table.ob-mx td.ob-cell[data-svc]");
+          if (obCell) { obCell.click(); await wait(150); }
+          out.opsBoardClickOpens = !!dLights.querySelector(".ob-drawer .ob-drw-close");
+          if (out.opsBoardClickOpens) { dLights.querySelector(".ob-drawer .ob-drw-close").click(); await wait(100); }
           out.lightsBtnText = dLights.getElementById("report-down-btn").textContent.trim();
 
           // Open Report nodes down modal
@@ -824,20 +833,15 @@ class Browser144Tests(unittest.TestCase):
           await wait(200);
           out.cockpitPaused = (dCock.getElementById("cockpitBadge") || {}).textContent.includes("Paused");
 
-          // Metro 1280 and 1920 viewport fill & overflow check
-          const fMetro1280 = await openFrame("/portal/wall?style=metro&freeze=1", 1280, 800);
-          const dM1 = fMetro1280.contentDocument;
-          const st1 = dM1.getElementById("stage").getBoundingClientRect();
-          const wx1 = dM1.querySelector(".wx-metro").getBoundingClientRect();
-          out.metro1280ScrollOk = dM1.documentElement.scrollWidth <= 1280 && dM1.documentElement.scrollHeight <= 800;
-          out.metro1280Fills = wx1.width >= st1.width - 4 && wx1.height >= st1.height - 4;
-
-          const fMetro1920 = await openFrame("/portal/wall?style=metro&freeze=1", 1920, 1080);
-          const dM2 = fMetro1920.contentDocument;
-          const st2 = dM2.getElementById("stage").getBoundingClientRect();
-          const wx2 = dM2.querySelector(".wx-metro").getBoundingClientRect();
-          out.metro1920ScrollOk = dM2.documentElement.scrollWidth <= 1920 && dM2.documentElement.scrollHeight <= 1080;
-          out.metro1920Fills = wx2.width >= st2.width - 4 && wx2.height >= st2.height - 4;
+          // 1.148.4: Strata/Metro removed - an old ?style=metro link opens Cockpit, no board of its own, no side scroll
+          const fOld1280 = await openFrame("/portal/wall?style=metro&freeze=1", 1280, 800);
+          const dO1 = fOld1280.contentDocument;
+          out.oldMetro1280ScrollOk = dO1.documentElement.scrollWidth <= 1280;
+          out.oldMetro1280Cockpit = dO1.documentElement.classList.contains("style-cockpit") && !dO1.querySelector(".wx-metro");
+          const fOld1920 = await openFrame("/portal/wall?style=metro&freeze=1", 1920, 1080);
+          const dO2 = fOld1920.contentDocument;
+          out.oldMetro1920ScrollOk = dO2.documentElement.scrollWidth <= 1920;
+          out.oldMetro1920Cockpit = dO2.documentElement.classList.contains("style-cockpit") && !dO2.querySelector(".wx-metro");
 
           // P2-5: remembered sitemap in sa.ancc.view redirects bare /portal/wall to /portal/sitemap
           localStorage.setItem("sa.ancc.view", "sitemap");
@@ -906,10 +910,10 @@ class Browser144Tests(unittest.TestCase):
         self.assertIsNotNone(m, dom[-500:])
         res = json.loads(m.group(1))
         self.assertTrue(res["lightsScrollOk"], res)
-        self.assertTrue(res["lightsGrid"], res)
-        self.assertTrue(res["lightsRoundBulb"], res)
-        self.assertGreaterEqual(res["lightsTipCount"], 5, res)
-        self.assertTrue(res["lightsClickOpens"], res)
+        self.assertTrue(res["lightsNotice"], res)
+        self.assertTrue(res["opsBoardMatrix"], res)
+        self.assertGreaterEqual(res["opsBoardCells"], 1, res)
+        self.assertTrue(res["opsBoardClickOpens"], res)
         self.assertIn("Report nodes down (1)", res["lightsBtnText"])
         self.assertTrue(res["downModalOpen"], res)
         self.assertTrue(res["downModalVMs"], res)
@@ -918,10 +922,10 @@ class Browser144Tests(unittest.TestCase):
         self.assertIn("Next:", res["cockpitNext"])
         self.assertTrue(res["sameCorner"], res)
         self.assertTrue(res["cockpitPaused"], res)
-        self.assertTrue(res["metro1280ScrollOk"], res)
-        self.assertTrue(res["metro1280Fills"], res)
-        self.assertTrue(res["metro1920ScrollOk"], res)
-        self.assertTrue(res["metro1920Fills"], res)
+        self.assertTrue(res["oldMetro1280ScrollOk"], res)
+        self.assertTrue(res["oldMetro1280Cockpit"], res)
+        self.assertTrue(res["oldMetro1920ScrollOk"], res)
+        self.assertTrue(res["oldMetro1920Cockpit"], res)
         self.assertTrue(res["sitemapRedirected"], res)
         self.assertTrue(res["badQuoteDdOk"], res)
         self.assertTrue(res["esxiScrollOk"], res)

@@ -2163,13 +2163,10 @@ class Found(unittest.TestCase):
             self.portal.refresh(force=True)
 
     def test_83_a_workflow_limit_is_refused_naming_the_step(self):
-        fake_aap.STATE["inventories"].append({"id": 52, "name": "Other", "hosts": [], "groups": {}})
         ok = fake_aap.add_template("job_templates", "Plain step", [], None, limit=True, inventory=3)
-        other = fake_aap.add_template("job_templates", "Own inventory step", [], None, limit=True, inventory=52)
         nolim = fake_aap.add_template("job_templates", "No limit step", [], None, limit=False, inventory=3)
         sliced = fake_aap.add_template("job_templates", "Sliced step", [], None, limit=True, inventory=3, slices=3)
         cases = {
-            "WF two inventories": [self._node(1, ok, "Plain step"), self._node(2, other, "Own inventory step")],
             "WF nested": [self._node(1, ok, "Plain step"), self._node(2, 77, "Inner flow", "workflow_job")],
             "WF no limit": [self._node(1, nolim, "No limit step")],
             "WF sliced": [self._node(1, sliced, "Sliced step")],
@@ -2181,14 +2178,110 @@ class Found(unittest.TestCase):
         try:
             self.portal.refresh(force=True)
             why = dict(self.portal.found["skipped"])
-            for name, word in (("WF two inventories", "step 'Plain step' uses inventory 3 and step 'Own inventory step' uses inventory 52"),
-                               ("WF nested", "step 'Inner flow' is a nested workflow"), ("WF no limit", "step 'No limit step' does not take a Limit at launch"),
-                               ("WF sliced", "step 'Sliced step' is a sliced job"), ("WF node limit", "step 'Plain step' has a Limit of its own"),
+            for name, word in (("WF nested", "step 'Inner flow' is a nested workflow"),
+                               ("WF no limit", "step 'No limit step' does not take a Limit at launch"),
+                               ("WF sliced", "step 'Sliced step' is a sliced job"),
+                               ("WF node limit", "step 'Plain step' has a Limit of its own"),
                                ("WF project sync", "step 'Sync it' is a project_update step")):
                 self.assertIn(word, why[name], name)
                 self.assertEqual(self.nm(name), "gone", name)
         finally:
-            self._clean(["Plain step", "Own inventory step", "No limit step", "Sliced step"] + list(cases))
+            self._clean(["Plain step", "No limit step", "Sliced step"] + list(cases))
+            self.portal.refresh(force=True)
+
+    def test_83b_two_inventory_stig_workflows_accepted_picked_and_checked(self):
+        """1.148.4: STIG - full scan and upload / STIG - drift scan and upload run a Windows check on one inventory and a Linux
+        check on another. Discovery accepts both; the host picker searches both and labels each host by its OS step; Limit
+        validation accepts hosts in either inventory and refuses hosts in neither."""
+        fake_aap.STATE["inventories"].append({"id": 11, "name": "Windows servers", "hosts": ["win01.example.mil", "win02.example.mil"],
+                                              "groups": {"win_all": ["win01.example.mil", "win02.example.mil"]}})
+        fake_aap.STATE["inventories"].append({"id": 13, "name": "Linux servers", "hosts": ["rhel01.example.mil"],
+                                              "groups": {"linux_all": ["rhel01.example.mil"]}})
+        fw = fake_aap.add_template("job_templates", "STIG - full scan - Windows check", [], None, limit=True, inventory=11)
+        fl = fake_aap.add_template("job_templates", "STIG - full scan - Linux check", [], None, limit=True, inventory=13)
+        dw = fake_aap.add_template("job_templates", "STIG - drift scan - Windows check", [], None, limit=True, inventory=11)
+        dl = fake_aap.add_template("job_templates", "STIG - drift scan - Linux check", [], None, limit=True, inventory=13)
+        gate = fake_aap.add_template("job_templates", "Workflow gate - has a plan", [], None, limit=False, inventory=13)
+        fake_aap.STATE["templates"]["job_templates"][-1]["playbook"] = "playbooks/workflow_gate.yml"
+        upd = fake_aap.add_template("job_templates", "STIG Manager - update", [], None, limit=False, inventory=13)
+        fake_aap.STATE["templates"]["job_templates"][-1]["playbook"] = "playbooks/stigman_update.yml"
+        fake_aap.add_template("workflow_job_templates", "STIG - full scan and upload", ["portal"], None, limit=True, inventory=None,
+                              nodes=[self._node(1, fl, "STIG - full scan - Linux check"), self._node(2, fw, "STIG - full scan - Windows check"),
+                                     self._node(3, gate, "Workflow gate - has a plan"), self._node(4, gate, "Workflow gate - has a plan"),
+                                     self._node(5, 0, "Approve", "workflow_approval"), self._node(6, upd, "STIG Manager - update")])
+        fake_aap.add_template("workflow_job_templates", "STIG - drift scan and upload", ["portal"], None, limit=True, inventory=None,
+                              nodes=[self._node(1, dl, "STIG - drift scan - Linux check"), self._node(2, dw, "STIG - drift scan - Windows check"),
+                                     self._node(3, gate, "Workflow gate - has a plan"), self._node(4, gate, "Workflow gate - has a plan"),
+                                     self._node(5, 0, "Approve", "workflow_approval"), self._node(6, upd, "STIG Manager - update")])
+        added = ["STIG - full scan - Windows check", "STIG - full scan - Linux check", "STIG - drift scan - Windows check",
+                 "STIG - drift scan - Linux check", "Workflow gate - has a plan", "STIG Manager - update",
+                 "STIG - full scan and upload", "STIG - drift scan and upload"]
+        try:
+            self.portal.refresh(force=True)
+            by = dict((x["aap"]["name"], x) for x in self.portal.actions.values() if x.get("discovered"))
+            for wname in ("STIG - full scan and upload", "STIG - drift scan and upload"):
+                self.assertIn(wname, by, self.portal.found.get("skipped"))
+                a = by[wname]
+                self.assertEqual(a["limit_invs"], [11, 13])
+                self.assertEqual(a["limit_inv_steps"], {11: "Windows check", 13: "Linux check"})
+                self.assertEqual(a["limit_inv_name"], "Windows servers, Linux servers")
+
+            a = by["STIG - full scan and upload"]
+            nm = a["name"]
+            # Warm both listings so inventory_items_multi returns items synchronously
+            self.portal.aap.inventory_listing(force=True, iid=11)
+            self.portal.aap.inventory_listing(force=True, iid=13)
+
+            # Host picker searches both inventories and labels each host/group with its OS step
+            got = self.portal.aap.inventory_items_multi("", 50, iids=a["limit_invs"], step_labels=a["limit_inv_steps"])
+            items = {it["name"]: it for it in got["items"]}
+            self.assertEqual(items["win01.example.mil"]["step"], "Windows check")
+            self.assertEqual(items["rhel01.example.mil"]["step"], "Linux check")
+            self.assertEqual(items["win_all"]["step"], "Windows check")
+            self.assertEqual(items["linux_all"]["step"], "Linux check")
+
+            # No-JS picker HTML also shows the step label and sets data-inv="11,13" and data-action
+            page = sp.action_page(self.cfg, self.portal, self.cn, nm, {})
+            self.assertIn('data-inv="11,13"', page)
+            self.assertIn('data-action="%s"' % nm, page)
+            self.assertIn("win01.example.mil - Windows check", page)
+            self.assertIn("rhel01.example.mil - Linux check", page)
+
+            # /api/inventory serves the merged, step-labelled picker list for this workflow
+            srv = sp.ThreadingHTTPServer(("127.0.0.1", 0), sp.make_handler(self.cfg, self.portal, os.path.join(os.path.dirname(sp.__file__), "static")))
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            try:
+                req = urllib.request.Request("http://127.0.0.1:%d/api/inventory?q=&inv=11,13&action=%s" % (srv.server_address[1], nm),
+                                             headers={"X-SSL-Client-Verify": "SUCCESS", "X-SSL-Client-S-DN": JDOE})
+                with urllib.request.urlopen(req, timeout=5) as resp:
+                    self.assertEqual(resp.status, 200)
+                    api_items = {it["name"]: it for it in json.loads(resp.read().decode())["items"]}
+                self.assertEqual(api_items["win01.example.mil"]["step"], "Windows check")
+                self.assertEqual(api_items["rhel01.example.mil"]["step"], "Linux check")
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
+            # Limit validation: host only in Windows inventory is accepted
+            vals, probs = self.portal.check(nm, {"portal_limit": ["win01.example.mil"]})
+            self.assertEqual(probs, {}, probs)
+            self.assertEqual(vals["portal_limit"], ["win01.example.mil"])
+            code, out = self.portal.launch(self.cn, "192.0.2.5", nm, {"portal_limit": ["win01.example.mil"]}, a["sig"])
+            self.assertEqual(code, 201, out)
+
+            # Limit validation: mix of Linux host and Windows group is accepted and expanded
+            code, out = self.portal.launch(self.cn, "192.0.2.5", nm, {"portal_limit": ["rhel01.example.mil", "win_all"]}, a["sig"])
+            self.assertEqual(code, 201, out)
+
+            # Limit validation: host in neither inventory is refused (both check and launch)
+            _v, probs = self.portal.check(nm, {"portal_limit": ["ghost.example.mil"]})
+            self.assertIn("portal_limit", probs)
+            code, out = self.portal.launch(self.cn, "192.0.2.5", nm, {"portal_limit": ["ghost.example.mil"]}, a["sig"])
+            self.assertEqual(code, 400, out)
+        finally:
+            fake_aap.STATE["inventories"] = [i for i in fake_aap.STATE["inventories"] if i["id"] not in (11, 13)]
+            self._clean(added)
             self.portal.refresh(force=True)
 
     def test_84_a_workflow_that_changed_its_inventory_is_refused_at_launch(self):
@@ -5654,6 +5747,113 @@ class Described17911(unittest.TestCase):
         self.assertNotIn("<dt>Does</dt>", h)                                      # the card's own line, above it
         self.assertEqual(sp.described_html({}), "")
         self.assertIn("&lt;b&gt;", sp.described_html({"described": {"Does": "x", "Targets": "<b>"}}))
+
+
+class ActionsNoAnccBanner11484(unittest.TestCase):
+    """1.148.4: Actions page removes the ANCC wall banner/section; ANCC top-nav menu stays."""
+
+    def test_actions_page_has_no_ancc_wall_banner(self):
+        tmp = tempfile.mkdtemp(prefix="sa-no-ops-")
+        try:
+            act_file = os.path.join(tmp, "actions.json")
+            with open(act_file, "w", encoding="utf-8") as fh:
+                fh.write("{}\n")
+            for mode in ("line", "full"):
+                cfg = sp.Config({
+                    "PORTAL_DATA": tmp, "PORTAL_REPORTS": tmp, "PORTAL_ACTIONS": act_file,
+                    "PORTAL_AAP_URL": "http://127.0.0.1:9", "PORTAL_AAP_TOKEN": "x",
+                    "PORTAL_WALL": "1", "PORTAL_WALL_TITLE": "Ops center",
+                    "PORTAL_ACTIONS_OPS_CENTER": mode,
+                })
+                p = sp.Portal(cfg, sp.Aap(cfg, api=StubApi(lambda m, path, b: (200, {"results": [], "next": None}))))
+                html = sp.home_page(cfg, p, "DOE.JANE.Q.1234567890", {})
+                self.assertNotIn('id="ops"', html)
+                self.assertNotIn("portal-ops.js", html)
+                self.assertNotIn("/api/wall/summary", html)
+                self.assertNotIn("ops-strip", html)
+                self.assertIn('data-nav-dd="ancc"', html)
+                self.assertIn('href="/portal/wall"', html)
+            self.assertFalse(hasattr(sp, "ops_section"))
+            self.assertFalse(os.path.exists(os.path.join(FILES, "static", "portal-ops.js")))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+class JobAnswersFormatting11492(unittest.TestCase):
+    """1.149.2: Job page Answers section - survey labels via template_key, wrapped var names, Yes/No pills, lists, Show all >200 chars."""
+
+    def test_job_answers_labels_pills_lists_and_show_all(self):
+        class P(object):
+            actions = {
+                "jt_42": {
+                    "name": "jt_42",
+                    "title": "VMware - certificate request",
+                    "vars": {
+                        "vmware_cert_request_for": {"label": "vCenter or ESXi host names (exact, comma or newline separated)"},
+                        "vmware_cert_request_maintenance": {"label": "Enter maintenance mode before CSR (ESXi hosts)?"},
+                        "vmware_cert_request_replace_pending": {"label": "Replace existing pending CSR if one is open?"},
+                        "vmware_cert_request_email": {"label": "Email CSR to (comma-separated, optional)"},
+                    },
+                }
+            }
+
+            def job_progress(self, jid, view):
+                return {"done": True, "status": "successful", "now": "", "hosts_line": "1 of 1 hosts done",
+                        "hosts": [{"host": "localhost", "state": "done"}], "steps": [], "lines": []}
+
+            def job(self, jid, via=None, cn=None):
+                return 200, {
+                    "id": jid, "status": "successful", "type": "job", "name": "VMware - certificate request",
+                    "action": "", "template_key": "jt_42", "action_title": "VMware - certificate request",
+                    "requested_by": "DOE.JANE.Q.1234567890", "started": "2026-12-02T06:40:00Z",
+                    "finished": "2026-12-02T06:41:00Z", "elapsed": 60, "done": True,
+                    "values": {
+                        "vmware_cert_request_for": "esx01.corp.example.mil, esx02.corp.example.mil\nvc01.corp.example.mil",
+                        "vmware_cert_request_maintenance": "true",
+                        "vmware_cert_request_replace_pending": False,
+                        "vmware_cert_request_email": ["pki@corp.example.mil", "ops@corp.example.mil"],
+                        "vmware_cert_request_unlabeled_long_var": "x" * 240,
+                        "long_hosts_list": ["esx%02d.corp.example.mil" % i for i in range(1, 12)],
+                    },
+                }
+
+        tmp = tempfile.mkdtemp(prefix="sa-ans-1492-")
+        try:
+            act_file = os.path.join(tmp, "actions.json")
+            with open(act_file, "w", encoding="utf-8") as fh:
+                fh.write("{}\n")
+            cfg = sp.Config({
+                "PORTAL_DATA": tmp, "PORTAL_REPORTS": tmp, "PORTAL_ACTIONS": act_file,
+                "PORTAL_AAP_URL": "http://127.0.0.1:9", "PORTAL_AAP_TOKEN": "x",
+            })
+            h = sp.job_pane_html(cfg, P(), "DOE.JANE.Q.1234567890", 7492)
+            # Survey labels reached via template_key + muted variable name with <wbr> after _
+            self.assertIn('<span class="ans-q">Replace existing pending CSR if one is open?</span>', h)
+            self.assertIn('<code class="ans-var">vmware_<wbr>cert_<wbr>request_<wbr>replace_<wbr>pending</code>', h)
+            # Fallback unlabeled variable wraps at _
+            self.assertIn('<code class="ans-var ans-only">vmware_<wbr>cert_<wbr>request_<wbr>unlabeled_<wbr>long_<wbr>var</code>', h)
+            # Yes / No pills for string 'true' and bool False
+            self.assertIn('<span class="ans-pill ans-yes">Yes</span>', h)
+            self.assertIn('<span class="ans-pill ans-no">No</span>', h)
+            # Lists and newline/comma lists render one item per line
+            self.assertIn('<ul class="ans-list"><li>esx01.corp.example.mil</li><li>esx02.corp.example.mil</li><li>vc01.corp.example.mil</li></ul>', h)
+            self.assertIn('<ul class="ans-list"><li>pki@corp.example.mil</li><li>ops@corp.example.mil</li></ul>', h)
+            # >200 char scalar and >200 char list use <details class="ans-more"> with Show all
+            self.assertIn('<details class="ans-more" data-output-fold="ans-long_hosts_list">', h)   # stays open across the live refresh
+            self.assertIn("Show all", h)
+            # a comma inside a command is not a list separator
+            self.assertIsNone(sp._answer_items("switchport trunk allowed vlan 10,20"))
+            self.assertEqual(sp._answer_items("vlan 10,20\nesx01,esx02"), ["vlan 10,20", "esx01", "esx02"])
+            self.assertEqual(sp._answer_items("192.0.2.1,192.0.2.2"), ["192.0.2.1", "192.0.2.2"])
+            self.assertIn("Show all (11 items)", h)
+            self.assertIn("x" * 240, h)
+            # CSS checks
+            with open(os.path.join(FILES, "static", "portal.css"), encoding="utf-8") as fh:
+                css = fh.read()
+            self.assertIn("grid-template-columns:minmax(140px,34%) minmax(0,1fr)", css)
+            self.assertIn("overflow-wrap:anywhere", css)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
 
 
 if __name__ == "__main__":

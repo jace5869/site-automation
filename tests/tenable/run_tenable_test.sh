@@ -120,8 +120,8 @@ run "a policy Tenable.sc does not offer: said, nothing launched" fail "{$LAUNCH,
     'the policy Nope is not one Tenable.sc offers this account (Basic Network Scan, ACAS Best Practice)' '!"call": "POST /rest/scan"'
 run "too many hosts: refused before Tenable.sc is asked" fail "{$LAUNCH, \"tenable_scan_max_targets\": 2}" \
     '5 hosts: more than tenable_scan_max_targets (2) - narrow tenable_scan_target, or raise it' '!"call": "POST'
-run "a name that does not resolve from here: said, not scanned" ok '{"tenable_scan_targets": ["nores01.invalid", "192.0.2.20"]}' \
-    'nores01.invalid: its address nores01.invalid does not resolve from the execution environment: set ansible_host to its IP, or tenable_zone' \
+run "a name that does not resolve from here: said, not scanned" ok '{"tenable_scan_targets": ["nores11.invalid", "192.0.2.20"]}' \
+    'nores11.invalid: its address nores11.invalid does not resolve from the execution environment: set ansible_host to its IP, or tenable_zone' \
     'would launch 1 scan(s) in 1 zone(s) for 1 host(s)'
 TSC_ENV="TENABLE_SC_SECRET_KEY=bad" run "a wrong API key: said plainly, the job fails" fail '{}' \
     'Tenable.sc refused GET rest/currentUser (HTTP 403): Invalid credentials. Please try again.'

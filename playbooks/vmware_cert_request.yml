@@ -6,16 +6,33 @@
 # installs it after an approval. A certificate on order already gets no second CSR (it would replace the waiting key).
 #
 # Credentials: "VMware vCenter" (for vCenter's CSR, an account with Certificate Management - CAAdmins; for a host's,
-# Certificates > Manage certificates) and "ServiceNow API" (the account that orders the certificates). The catalog
+# Certificates > Manage certificates, and Host.Config.Maintenance on each host whose maintenance state changes)
+# and "ServiceNow API" (the account that orders the certificates). The catalog
 # item's settings (cert_renew_catalog_item ...) as for the renewal: docs/CERT_RENEWAL_CATALOG.md. Runs on the AAP side;
 # no Limit. Check (a dry run) makes and sends nothing. docs/VMWARE.md, "Request a certificate now".
-#   ansible-playbook playbooks/vmware_cert_request.yml -e '{"vmware_cert_request_for": ["esx01.yoursite.mil"]}' --check
+#   ansible-playbook playbooks/vmware_cert_request.yml -e '{"vmware_cert_request_for": ["esx01.example.mil"]}' --check
+# Limit-proof (1.148.5, SA-LIMIT-01 / SA-VMCERT-01): fail loudly if a Limit excludes localhost.
+- name: Guard - no Limit excluding localhost (SA-LIMIT-01)
+  hosts: "{{ 'localhost' if ansible_limit | default('', true) | length == 0 else 'all:localhost' }}"
+  connection: local
+  become: false
+  gather_facts: false
+  run_once: true
+  vars:
+    ansible_connection: local
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+  tasks:
+    - name: Refuse a Limit that excludes localhost (SA-LIMIT-01)
+      ansible.builtin.fail:
+        msg: "SA-VMCERT-01 / SA-LIMIT-01: this job runs on the AAP side and ignores no Limit - clear the Limit and run again"
+      when: ansible_limit | default('', true) | length > 0 and 'localhost' not in ansible_play_hosts_all
+
 - name: VMware certificate request
   hosts: localhost
   connection: local
   gather_facts: false
   tasks:
-    - name: A CSR where the key stays, ordered from the PKI's catalog item
+    - name: A CSR where the key stays, ordered from the PKI's catalog item or saved/emailed
       ansible.builtin.include_role:
         name: vmware_vm
         tasks_from: cert_request.yml

@@ -55,6 +55,7 @@ results: {description: "Each template: {name, action (create|fix|right|differs|o
   [has, should be]}), why, labels (the portal labels it gets, or would)}.", type: list}
 problems: {description: "What stopped the job before any write: a name not found, AAP not reached.", type: list}
 stale_labels: {description: "Lines naming an old catalog area's portal-area label on a template, to remove by hand (never taken off).", type: list}
+non_catalog_templates: {description: "Lines naming non-catalog templates running a no-Limit catalog playbook ('not from the catalog - check Limit').", type: list}
 '''
 
 import fnmatch
@@ -70,7 +71,7 @@ NO_CREDENTIAL = ('No AAP connection: attach a credential of type "Red Hat Ansibl
                  '(an AAP user with Admin on the organization - it makes job templates)')
 DESC = "Made by AAP - set up job templates (aap/job_templates.yml)"
 SHOW = {"playbook": "playbook", "project": "project", "execution_environment": "execution environment",
-        "ask_limit_on_launch": "prompt for Limit", "ask_variables_on_launch": "prompt for Variables",
+        "ask_limit_on_launch": "prompt for Limit", "limit": "Limit", "ask_variables_on_launch": "prompt for Variables",
         "ask_inventory_on_launch": "prompt for Inventory", "ask_job_type_on_launch": "prompt for Job Type", "inventory": "inventory",
         "ask_diff_mode_on_launch": "prompt for Show changes", "job_type": "Job type", "diff_mode": "Show changes",
         "extra_vars": "Variables", "allow_simultaneous": "Concurrent jobs"}
@@ -350,6 +351,33 @@ class Templates(object):
         pats = [str(x).casefold() for x in self.p["only"] or []]
         return not pats or any(fnmatch.fnmatchcase(e["name"].casefold(), x) for x in pats)
 
+    def _no_limit(self, e):
+        """1.148.4: True when catalog entry e runs only on the AAP side and must never carry a Limit or
+        ask_limit_on_launch. Excludes made_by portal templates that are not workflow steps or NEVER_ALONE."""
+        if e.get("ask_limit") is not False:
+            return False
+        if e.get("made_by") and e["name"] not in (self.p.get("needed") or []) and e.get("playbook") not in NEVER_ALONE:
+            return False
+        root = self.p.get("variables_dir")
+        if not root:
+            return False
+        import yaml
+
+        try:
+            with open(os.path.join(root, e["playbook"]), encoding="utf-8") as fh:
+                plays = yaml.safe_load(fh)
+        except (OSError, UnicodeError, yaml.YAMLError):
+            return False
+        stand_in = ("{{ 'localhost' if ansible_limit | default('', true) | length == 0 "
+                    "or 'localhost' in query('ansible.builtin.inventory_hostnames', ansible_limit) "
+                    "else query('ansible.builtin.inventory_hostnames', ansible_limit) | first | default('localhost') }}")
+        return isinstance(plays, list) and bool(plays) and all(
+            isinstance(play, dict) and (
+                " ".join(str(play.get("hosts", "")).split()) in ("localhost", stand_in)
+                or (play.get("hosts") == "all:localhost" and "SA-LIMIT-01" in str(play.get("name", "")))
+            ) for play in plays
+        )
+
     def matched(self, e):
         """aap_templates_match's words for this catalog entry - none for an area aap_templates_rename_skip_areas leaves out."""
         skip = set(str(x).casefold() for x in self.p.get("match_skip_areas") or [])
@@ -384,6 +412,10 @@ class Templates(object):
                 self.tid.setdefault(t.get("name"), int(t["id"]))
         to_label = []                          # the catalog entries to label (label_portal)
         self.inventory_changes = []
+        self.limit_changes = []                # 1.148.4: (name, tid, bad_limit, bad_ask, patch) for no-Limit catalog templates
+        self.non_catalog_templates = []        # 1.148.4: hand-made templates running a no-Limit playbook under another name
+        seen_non_cat = set()
+        limit_fix_patches = {}                 # name -> patch dict for templates queued in limit_changes
         self.ours_row = {}                     # 1.107.0: name -> the template of that name in the organization
         steps_of = self.workflow_steps()       # 1.92.0 review: the steps of every workflow we make - never labelled
         self.step_skip = {}
@@ -392,6 +424,26 @@ class Templates(object):
                 continue
             name = e["name"]
             ours = [t for t in by_name.get(name) or [] if t.get("organization") == self.org_id]
+            no_limit = self._no_limit(e)
+            if no_limit:
+                for nt in sorted(
+                    [t for t in tpls if t.get("organization") == self.org_id and t.get("project") == self.project
+                     and t.get("playbook") == e["playbook"] and t.get("name") not in self.catalog_names],
+                    key=lambda x: str(x.get("name") or "")
+                ):
+                    nt_key = (nt.get("id"), nt.get("name"))
+                    if nt_key in seen_non_cat:
+                        continue
+                    seen_non_cat.add(nt_key)
+                    notes = []
+                    if str(nt.get("limit") or "").strip():
+                        notes.append("Limit=%r" % str(nt.get("limit")).strip())
+                    if nt.get("ask_limit_on_launch"):
+                        notes.append("prompt for Limit is on")
+                    extra = (" (%s)" % ", ".join(notes)) if notes else ""
+                    self.non_catalog_templates.append(
+                        "%r (%s, catalog: %r): not from the catalog - check Limit%s"
+                        % (nt.get("name"), e["playbook"], name, extra))
             windows = fnmatch.fnmatchcase(e["playbook"], "playbooks/win_*.yml") or "machine_windows" in (e.get("credentials") or [])
             win_inventory = self.windows_inventory if windows else None
             if len(ours) == 1:
@@ -400,6 +452,17 @@ class Templates(object):
                 if (win_inventory and t.get("project") == self.project and t.get("inventory") != win_inventory
                         and (t.get("playbook") == e["playbook"] or fnmatch.fnmatchcase(t.get("playbook") or "", "playbooks/win_*.yml"))):
                     self.inventory_changes.append((name, int(t["id"]), self.show("inventory", t.get("inventory"))))
+                if no_limit and t.get("project") == self.project and t.get("playbook") == e["playbook"]:
+                    bad_limit = str(t.get("limit") or "").strip()
+                    bad_ask = bool(t.get("ask_limit_on_launch"))
+                    if bad_limit or bad_ask:
+                        patch = {}
+                        if bad_limit:
+                            patch["limit"] = ""
+                        if bad_ask:
+                            patch["ask_limit_on_launch"] = False
+                        self.limit_changes.append((name, int(t["id"]), bad_limit, bad_ask, patch))
+                        limit_fix_patches[name] = patch
             if len(ours) > 1:                  # Codex: a problem before any write - never one of them picked
                 self.problems.append("AAP has %d job templates named %r in the organization: rename one" % (len(ours), name))
                 continue
@@ -417,7 +480,8 @@ class Templates(object):
             if e.get("made_by") and ours and name in (self.p.get("needed") or []):
                 # 1.83.0 (Codex P1, final pass): a step there under its catalog name is checked as one under another name -
                 # a "Workflow gate - has a plan" that runs the update would get the plan before the approval
-                why = self.step_why(ours[0], e)
+                t_eff = dict(ours[0], **limit_fix_patches[name]) if name in limit_fix_patches else ours[0]
+                why = self.step_why(t_eff, e)
                 if why:
                     self.refused.append(name)
                     self.note(name, "skipped", why="%s; the workflows that need it are not made" % why)
@@ -531,6 +595,9 @@ class Templates(object):
             m = self.matched(e)
             diff, mdiff = {}, {}                  # mdiff: what aap_templates_match brings right without overwrite
             for k, v in fields.items():
+                if k == "ask_limit_on_launch" and e.get("ask_limit") is False:
+                    # The controller-only cleanup owns this field, including during overwrite and prompt matching.
+                    continue
                 have_v = (t.get(k) or "run") if k == "job_type" else t.get(k)
                 if have_v != v and (k != "inventory" or "inventory" in m):
                     diff[SHOW[k]] = [self.show(k, t.get(k)), self.show(k, v)]
@@ -866,6 +933,22 @@ class Templates(object):
                 row["action"] = "fix"
             row["inventory_change"] = "%s inventory of %s from %s to %s" % (
                 "would set" if self.check else "set", name, previous, self.p["inventory_windows"])
+        for name, tid, bad_limit, bad_ask, patch in getattr(self, "limit_changes", []):
+            if not self.check:
+                self.write("PATCH", "job_templates/%d/" % tid, patch)
+            row = self.row_of(name)
+            if row["action"] in ("right", "left"):
+                row["action"] = "fix"
+            if bad_limit:
+                row["diff"]["Limit"] = [bad_limit, "none"]
+            if bad_ask:
+                row["diff"]["prompt for Limit"] = ["yes", "no"]
+            parts = []
+            if bad_limit:
+                parts.append("%s Limit %r" % ("would clear" if self.check else "cleared", bad_limit))
+            if bad_ask:
+                parts.append("%s prompt for Limit" % ("would untick" if self.check else "unticked"))
+            row["limit_change"] = "%s on %s" % (" and ".join(parts), name)
         try:
             self.surveys(steps)
         except RuntimeError as ex:
@@ -955,7 +1038,8 @@ def main():
         s.problems.append(str(ex))
     order = dict((e.get("name"), i) for i, e in enumerate(p["catalog"]))
     s.results.sort(key=lambda r: order.get(r["name"], 10 ** 6))
-    changed = any(r["action"] in ("create", "fix") or r.get("labels") or r.get("inventory_change") for r in s.results) or getattr(s, "wrote", False)
+    changed = (any(r["action"] in ("create", "fix") or r.get("labels") or r.get("inventory_change") or r.get("limit_change") for r in s.results)
+               or getattr(s, "wrote", False))
     for r in s.results:                                  # 1.92.0 review: a step not labelled - said on its own line
         why = (getattr(s, "step_skip", {}) or {}).get(r.get("name"))
         if why:
@@ -964,7 +1048,8 @@ def main():
         module.warn(warning)
     module.exit_json(changed=changed, results=s.results, problems=s.problems, uses=s.uses, renamed=s.renamed, refused=s.refused,
                      survey_adds=getattr(s, "survey_adds", {}),
-                     stale_labels=[x for _, lines in sorted((getattr(s, "stale_labels", None) or {}).items()) for x in lines])
+                     stale_labels=[x for _, lines in sorted((getattr(s, "stale_labels", None) or {}).items()) for x in lines],
+                     non_catalog_templates=sorted(getattr(s, "non_catalog_templates", None) or []))
 
 
 if __name__ == "__main__":

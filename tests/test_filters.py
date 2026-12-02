@@ -603,7 +603,7 @@ class Snapshots(unittest.TestCase):
          {"vm": "app01", "moid": "vm-3", "id": 1, "name": "app_Keep", "description": "", "age_days": 5.0, "size_gb": 2.0},
          {"vm": "app02", "moid": "vm-4", "id": 3, "name": "x", "description": "", "age_days": 3.0, "size_gb": 2.0},
          {"vm": "DC01", "moid": "vm-5", "id": 1, "name": "pre", "description": "", "age_days": 20.0, "size_gb": 1.0},
-         {"vm": "files01", "moid": "vm-6", "id": 1, "name": "big", "description": "", "age_days": 30.0, "size_gb": 1500.0},
+         {"vm": "files11", "moid": "vm-6", "id": 1, "name": "big", "description": "", "age_days": 30.0, "size_gb": 1500.0},
          {"vm": "aapvm", "moid": "vm-7", "id": 1, "name": "s", "description": "", "age_days": 10.0, "size_gb": 1.0,
           "hostname": "aap01.example.mil", "ip": "192.0.2.5"},
          {"vm": "odd", "moid": "vm-8", "id": 1, "name": "s", "description": "", "age_days": 10.0, "size_gb": None}]
@@ -611,10 +611,10 @@ class Snapshots(unittest.TestCase):
 
     def test_split(self):
         r = f.vm_snapshot_split(self.S, 3, self.RX, ["dc*", "vcsa01"], ["aap01", "192.0.2.5"], 1024)
-        self.assertEqual([x["vm"] for x in r["all"]][:3], ["db01", "files01", "DC01"])
+        self.assertEqual([x["vm"] for x in r["all"]][:3], ["db01", "files11", "DC01"])
         self.assertEqual([(x["vm"], x["id"]) for x in r["old"]], [("web01", 1), ("app02", 3)])
         self.assertEqual({x["vm"]: x["reason"] for x in r["held"]}, {
-            "db01": "its name or description says keep", "files01": "bigger than 1.00 TB: delete it by hand, at a quiet time",
+            "db01": "its name or description says keep", "files11": "bigger than 1.00 TB: delete it by hand, at a quiet time",
             "DC01": "the VM is on the exclusion list", "aapvm": "the VM is the AAP server or a protected VM (vmware_protected_groups)", "odd": "its size could not be read",
             "app01": "its name or description says keep"})
         # without the size limit an unknown size does not hold a snapshot back
@@ -659,7 +659,7 @@ class Snapshots(unittest.TestCase):
     def test_plan(self):
         old = f.vm_snapshot_split(self.S, 3, self.RX, [], [], 1024)["old"]
         self.assertEqual(len(f.vm_snapshot_plan(old)["todo"]), 4)
-        # approved: web01#1 (still old), app01#1 (held: keep), gone#9; files01#1 approved but too big now
+        # approved: web01#1 (still old), app01#1 (held: keep), gone#9; files11#1 approved but too big now
         plan = f.vm_snapshot_plan(old, [{"moid": "vm-1", "id": "1"}, {"moid": "vm-3", "id": 1}, {"moid": "vm-9", "id": 9},
                                         {"moid": "vm-6", "id": 1}])
         self.assertEqual([(x["vm"], x["id"]) for x in plan["todo"]], [("web01", 1)])
@@ -1858,6 +1858,47 @@ class VmwareCerts(unittest.TestCase):
                                                            "open an incident: renew it in vCenter (VMCA), no CSR",
                                                            "open an incident, and make a CSR on vCenter"])
         self.assertNotIn("CSRs made", [s["label"] for s in doc["summary"]])
+
+    def test_targeted_force_pending_outputs_and_email_doc(self):
+        p = vcf.vmware_cert_plan(self.certs(), {"warn_days": 30, "force": True, "vmca_csr": True})
+        self.assertEqual(len(p["due"]), 4)
+        self.assertTrue(all(c.get("forced") for c in p["due"]))
+        self.assertIn("Forced - %d days left" % p["due"][-1]["days"], p["due"][-1]["finding"]["note"])
+
+        dp = {"esx01.example.mil": {"summary": "directory /tmp/certs (pending)", "csr_file": "esx01.example.mil.csr"}}
+        r_hold = vcf.vmware_cert_csr_result(p["due"], [], {"dir_pending": dp, "has_output": True, "replace_pending": False})
+        esx01_hold = [c for c in r_hold["certs"] if c["host"] == "esx01.example.mil"][0]
+        self.assertEqual((esx01_hold["status"], esx01_hold["code"]), ("exists", "SA-VMCERT-19"))
+
+        r_rep = vcf.vmware_cert_csr_result(
+            p["due"],
+            [{"vcenter": "vc01.example.mil", "kind": "esxi", "name": "esx01.example.mil",
+              "csr": "-----BEGIN CERTIFICATE REQUEST-----\nMII=\n-----END CERTIFICATE REQUEST-----",
+              "csr_subject": "CN=esx01.example.mil", "csr_names": ["esx01.example.mil"],
+              "csr_sha256": "aa" * 32, "public_key_sha256": "bb" * 32, "csr_key": "RSA 2048-bit"}],
+            {"dir_pending": dp, "has_output": True, "replace_pending": True, "vmca_csr": True},
+        )
+        esx01_rep = [c for c in r_rep["certs"] if c["host"] == "esx01.example.mil"][0]
+        self.assertEqual(esx01_rep["status"], "made")
+        self.assertTrue(esx01_rep["replaced_pending"])
+        self.assertEqual(esx01_rep["public_key_sha256"], "bb" * 32)
+
+        doc = vcf.vmware_cert_report(
+            p, r_rep, [], None,
+            {"warn_days": 30, "force": True,
+             "maintenance": [{"name": "esx01.example.mil", "vcenter": "vc01.example.mil", "status": "entered", "detail": "entered maintenance mode"}],
+             "outputs": [{"output": "Directory", "target": "/tmp/certs", "status": "written", "detail": "1 host(s)"}]},
+        )
+        self.assertIn("Forced certificate request", doc["subtitle"])
+        self.assertTrue(any("forced -" in str(row[-1]) for row in doc["sections"][0]["rows"]))
+        titles = [s["title"] for s in doc["sections"]]
+        self.assertIn("Maintenance mode", titles)
+        self.assertIn("CSR outputs", titles)
+
+        edoc = vcf.vmware_cert_csr_email_doc(r_rep, {"force": True, "ritms": {"esx01.example.mil": "RITM0099"}, "dir_map": {"esx01.example.mil": "/tmp/certs/esx01.example.mil"}})
+        self.assertIn("VMware CSR request", edoc["title"])
+        cols = edoc["sections"][0]["columns"]
+        self.assertEqual(cols, ["Host", "Days left", "Subject", "SANs", "Key size", "CSR SHA-256", "Public-key SHA-256", "RITM", "Directory"])
 
 
 

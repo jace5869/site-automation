@@ -17,6 +17,7 @@
   environment:
     SITE_CHECK_CONFIG: >-
       {{ {'evaluate': win_check_stig_evaluate, 'read': win_check_stig_evaluate_read,
+          'fix_acl': win_check_stig_evaluate_fix_acl | bool, 'check_mode': ansible_check_mode | bool,
           'select': win_check_stig_evaluate_select, 'exclude': win_check_stig_evaluate_exclude,
           'args': win_check_stig_evaluate_args, 'output': win_check_stig_evaluate_output,
           'rejected': win_check_stig_evaluate_rejected | bool, 'run_as': win_check_stig_run_as,
@@ -25,9 +26,9 @@
           'search': win_check_stig_search, 'search_depth': win_check_stig_search_depth | int,
           'vulns': _stig_recheck_vulns, 'history': false} | to_json }}
   register: _win_check_out
-  changed_when: false
+  changed_when: _win_check_out.stdout is defined and '"acl_fixed":true' in (_win_check_out.stdout | regex_replace('\s', ''))
   failed_when: false
-  check_mode: false             # Evaluate-STIG only reads; in a dry run (save: false) nothing is kept on the server
+  check_mode: false             # Evaluate-STIG only reads; in Check mode (check_mode: true, save: false) permissions and scans are not changed
   when: _stig_recheck_vulns | length > 0
 
 - name: Windows STIG recheck | the script's result
@@ -51,7 +52,9 @@
   vars:
     _stig_recheck_scans: >-
       {%- set w = win_facts.stig | default({}) if _stig_recheck_vulns | length > 0 else {} -%}
-      {%- set common = {'evaluate': w.evaluate | default(''), 'found_by': w.found_by | default(''), 'platform': 'windows',
+      {%- set common = {'evaluate': w.evaluate | default(''), 'evaluate_version': w.evaluate_version | default(''),
+                        'found_by': w.found_by | default(''), 'platform': 'windows',
+                        'older_copies': w.older_copies | default([]), 'acl_fix': w.acl_fix | default(none),
                         'evaluate_exit': w.evaluate_exit | default(''), 'evaluate_failed': w.evaluate_failed | default([]),
                         'evaluate_log': w.evaluate_log | default(''), 'evaluate_rejected': w.evaluate_rejected | default([]),
                         'selected': w.selected | default(false), 'vulns_asked': w.vulns_asked | default(0),

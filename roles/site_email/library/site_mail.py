@@ -42,6 +42,10 @@ options:
     default: []
   ca_path: {description: A CA file to trust for the relay's certificate (default - the system's trusted CAs)., type: path}
   timeout: {description: Seconds to wait for the relay., type: int, default: 30}
+  probe:
+    description: "When true, connect, negotiate TLS, and authenticate (if configured) to verify relay readiness without sending any email."
+    type: bool
+    default: false
 author: site automation
 '''
 
@@ -63,7 +67,7 @@ import os
 import smtplib
 import ssl
 from email.message import EmailMessage
-from email.utils import formatdate, make_msgid
+from email.utils import formatdate, make_msgid, parseaddr
 
 from ansible.module_utils.basic import AnsibleModule
 
@@ -71,7 +75,34 @@ IMAGE_TYPES = {'.png': 'png', '.jpg': 'jpeg', '.jpeg': 'jpeg', '.gif': 'gif'}
 FILE_TYPES = {'.xlsx': ('application', 'vnd.openxmlformats-officedocument.spreadsheetml.sheet'),
               '.docx': ('application', 'vnd.openxmlformats-officedocument.wordprocessingml.document'), '.csv': ('text', 'csv'),
               '.pdf': ('application', 'pdf'), '.json': ('application', 'json'), '.txt': ('text', 'plain'),
-              '.zip': ('application', 'zip')}
+              '.csr': ('text', 'plain'), '.zip': ('application', 'zip')}
+
+
+def _valid_addr(addr):
+    s = str(addr or '').strip()
+    if not s or '\r' in s or '\n' in s:
+        return False
+    _, parsed = parseaddr(s)
+    local, sep, domain = parsed.partition('@')
+    return bool(sep and local and domain and not any(ch.isspace() for ch in parsed))
+
+
+def probe_envelope(smtp, sender, recipients):
+    """Check that the relay accepts the envelope without sending DATA."""
+    sender = parseaddr(sender)[1]
+    try:
+        code, reply = smtp.mail(sender)
+        if code != 250:
+            raise smtplib.SMTPSenderRefused(code, reply, sender)
+        refused = {}
+        for recipient in recipients:
+            code, reply = smtp.rcpt(recipient)
+            if code not in (250, 251):
+                refused[recipient] = (code, reply)
+        if refused:
+            raise smtplib.SMTPRecipientsRefused(refused)
+    finally:
+        smtp.rset()
 
 
 def main():
@@ -83,13 +114,14 @@ def main():
             sender=dict(type='str', required=True),
             to=dict(type='list', elements='str', required=True),
             cc=dict(type='list', elements='str', default=[]),
-            subject=dict(type='str', required=True),
-            body=dict(type='str', required=True),
+            subject=dict(type='str', default=''),
+            body=dict(type='str', default=''),
             html=dict(type='str'),
             images=dict(type='list', elements='dict', default=[]),
             attachments=dict(type='list', elements='dict', default=[]),
             ca_path=dict(type='path'),
             timeout=dict(type='int', default=30),
+            probe=dict(type='bool', default=False),
         ),
         supports_check_mode=True,
     )
@@ -100,48 +132,60 @@ def main():
     where = '%s:%s' % (p['host'], p['port'])
     if not recipients:
         module.fail_json(msg='no recipient')
+    if not _valid_addr(p['sender']):
+        module.fail_json(msg='invalid sender address: %r' % p['sender'])
+    bad_rcpts = [r for r in recipients if not _valid_addr(r)]
+    if bad_rcpts:
+        module.fail_json(msg='invalid recipient address(es): %s' % ', '.join(bad_rcpts))
     if user and p['security'] == 'none':
         module.fail_json(msg='refused: an SMTP login is attached but report_email_security is none - the password would '
                              'cross the network unencrypted. Use starttls or ssl, or a relay that needs no login.')
-    if module.check_mode:
-        module.exit_json(changed=False, recipients=recipients,
-                         msg='DRY RUN: would email "%s" to %s through %s' % (p['subject'], ', '.join(recipients), where))
-    try:
-        msg = EmailMessage()
-        msg['Subject'] = p['subject']
-        msg['From'] = p['sender']
-        msg['To'] = ', '.join(p['to'])
-        if p['cc']:
-            msg['Cc'] = ', '.join(p['cc'])
-        msg['Date'] = formatdate(localtime=True)
-        msg['Message-ID'] = make_msgid()
-        msg.set_content(p['body'])
-        if p['html']:
-            msg.add_alternative(p['html'], subtype='html')
-            html_part = msg.get_payload()[-1]
-            for img in p['images']:
-                path = str(img.get('path') or '')
-                kind = IMAGE_TYPES.get(os.path.splitext(path)[1].lower())
-                if not kind:
-                    module.fail_json(msg='the picture %s is not a PNG, JPEG or GIF file' % path)
+    if not p['probe']:
+        if not p['subject']:
+            module.fail_json(msg='missing required argument: subject')
+        if not p['body']:
+            module.fail_json(msg='missing required argument: body')
+        if module.check_mode:
+            module.exit_json(changed=False, recipients=recipients,
+                             msg='DRY RUN: would email "%s" to %s through %s' % (p['subject'], ', '.join(recipients), where))
+    msg = None
+    if not p['probe']:
+        try:
+            msg = EmailMessage()
+            msg['Subject'] = p['subject']
+            msg['From'] = p['sender']
+            msg['To'] = ', '.join(p['to'])
+            if p['cc']:
+                msg['Cc'] = ', '.join(p['cc'])
+            msg['Date'] = formatdate(localtime=True)
+            msg['Message-ID'] = make_msgid()
+            msg.set_content(p['body'])
+            if p['html']:
+                msg.add_alternative(p['html'], subtype='html')
+                html_part = msg.get_payload()[-1]
+                for img in p['images']:
+                    path = str(img.get('path') or '')
+                    kind = IMAGE_TYPES.get(os.path.splitext(path)[1].lower())
+                    if not kind:
+                        module.fail_json(msg='the picture %s is not a PNG, JPEG or GIF file' % path)
+                    try:
+                        with open(path, 'rb') as f:
+                            data = f.read()
+                    except (IOError, OSError) as e:
+                        module.fail_json(msg='the picture %s cannot be read: %s' % (path, e))
+                    html_part.add_related(data, 'image', kind, cid='<%s>' % img.get('cid'), filename=os.path.basename(path))
+            for att in p['attachments']:
+                path = str(att.get('path') or '')
+                name = str(att.get('filename') or '') or os.path.basename(path)
                 try:
                     with open(path, 'rb') as f:
                         data = f.read()
                 except (IOError, OSError) as e:
-                    module.fail_json(msg='the picture %s cannot be read: %s' % (path, e))
-                html_part.add_related(data, 'image', kind, cid='<%s>' % img.get('cid'), filename=os.path.basename(path))
-        for att in p['attachments']:
-            path = str(att.get('path') or '')
-            name = str(att.get('filename') or '') or os.path.basename(path)
-            try:
-                with open(path, 'rb') as f:
-                    data = f.read()
-            except (IOError, OSError) as e:
-                module.fail_json(msg='the attachment %s cannot be read: %s' % (path, e))
-            main_type, sub = FILE_TYPES.get(os.path.splitext(name)[1].lower(), ('application', 'octet-stream'))
-            msg.add_attachment(data, maintype=main_type, subtype=sub, filename=name)
-    except (ValueError, TypeError) as e:
-        module.fail_json(msg='the email could not be built (an address or the subject is not valid): %s' % e)
+                    module.fail_json(msg='the attachment %s cannot be read: %s' % (path, e))
+                main_type, sub = FILE_TYPES.get(os.path.splitext(name)[1].lower(), ('application', 'octet-stream'))
+                msg.add_attachment(data, maintype=main_type, subtype=sub, filename=name)
+        except (ValueError, TypeError) as e:
+            module.fail_json(msg='the email could not be built (an address or the subject is not valid): %s' % e)
     context = ssl.create_default_context(cafile=p['ca_path'] or None)
     try:
         if p['security'] == 'ssl':
@@ -158,6 +202,10 @@ def main():
                 smtp.ehlo()
             if user:
                 smtp.login(user, password)
+            if p['probe']:
+                probe_envelope(smtp, p['sender'], recipients)
+                module.exit_json(changed=False, recipients=recipients,
+                                 msg='mail relay %s (%s) reachable and ready' % (where, p['security']))
             refused = smtp.send_message(msg, from_addr=p['sender'], to_addrs=recipients)
     except ssl.SSLError as e:
         module.fail_json(msg='TLS with the mail relay %s failed: %s. If its certificate is from your own CA, set '
@@ -165,9 +213,10 @@ def main():
     except smtplib.SMTPAuthenticationError as e:
         module.fail_json(msg='the mail relay %s refused the login (SMTP relay credential): %s' % (where, e.smtp_code))
     except smtplib.SMTPRecipientsRefused as e:
-        module.fail_json(msg='the mail relay %s refused every recipient: %s' % (where, ', '.join(e.recipients)))
+        module.fail_json(msg='the mail relay %s refused %s: %s' %
+                             (where, 'recipient(s)' if p['probe'] else 'every recipient', ', '.join(e.recipients)))
     except (smtplib.SMTPException, OSError) as e:
-        module.fail_json(msg='could not send the email through %s: %s' % (where, e))
+        module.fail_json(msg='could not %s through %s: %s' % ('reach the mail relay' if p['probe'] else 'send the email', where, e))
     accepted = [r for r in recipients if r not in refused]
     module.exit_json(changed=True, recipients=accepted, refused=sorted(refused),
                      msg='emailed "%s" to %s%s' % (p['subject'], ', '.join(accepted),

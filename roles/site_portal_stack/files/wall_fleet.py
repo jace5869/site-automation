@@ -620,17 +620,18 @@ class Reader(object):
         rows, cut, notes = (read_nodes(client, o, prop, self.refused, self.clock, extra_props=extra_props)
                             if extra_props else read_nodes(client, o, prop, self.refused, self.clock))
         done = self.clock()
+        # A forbidden optional query can follow a successful node read.
         try:
             alerts, alerts_why = read_alerts(client, o)
         except Exception as e:  # pylint: disable=broad-except
-            if getattr(e, "kind", "") == "auth":
+            if getattr(e, "kind", "") == "auth" and "(HTTP 403)" not in str(e):
                 raise
             alerts, alerts_why = None, "SolarWinds alerts not read: %s" % _txt(e, 180)
         alerts_at = self.clock() if alerts is not None else None
         try:
             temps, temps_why = read_temperatures(client, o, now=done, history=self._temp_hist)
         except Exception as e:  # pylint: disable=broad-except
-            if getattr(e, "kind", "") == "auth":
+            if getattr(e, "kind", "") == "auth" and "(HTTP 403)" not in str(e):
                 raise
             temps, temps_why = None, "SolarWinds temperatures not read: %s" % _txt(e, 180)
         temps_at = self.clock() if temps is not None else None
@@ -855,6 +856,23 @@ def _vm_glob(patterns, *values):
     )
 
 
+_VI_SITE_RE = re.compile(r"^[a-z][ptd][a-z]{2}\d{2}([a-z]+)", re.IGNORECASE)
+
+
+def _is_vi_hostname(*values):
+    """True when a new-style site-coded hostname carries Virtual Infrastructure token vmp or vcv."""
+    for v in values:
+        s = str(v or "").strip().split(".", 1)[0].lower()
+        m = _VI_SITE_RE.match(s)
+        if not m:
+            continue
+        letters = m.group(1)
+        svc_part = letters[:-3] if len(letters) > 3 else letters
+        if svc_part.startswith(("vmp", "vcv")) or letters in ("vmp", "vcv"):
+            return True
+    return False
+
+
 def match(nodes, vms):
     """Only a one-to-one identity across both inventories supplies a note. Index keys once, even for shared names."""
     vm_keys = [({_full(v["name"]), _full(v["guest"])} | set(map(_ip, v["ip"]))) - {""} for v in vms]
@@ -1072,6 +1090,7 @@ def model(snap, view, o, now, since=None, late=LATE_S):
     vm_owners = Counter()
     vms, vcs = vcenter_vms(view, now, late, vm_owners)
     vc_ident = set()
+    esxi_ident = set()
     for sk, sv in ((view or {}).get("sources") or {}).items():
         if not isinstance(sv, dict) or sv.get("kind") != "vcenter":
             continue
@@ -1086,11 +1105,18 @@ def model(snap, view, o, now, since=None, late=LATE_S):
             fqdn_h = _full(hs)
             if fqdn_h:
                 vc_ident.add(fqdn_h)
+        for h_rec in ((sv.get("snap") or {}).get("hosts") or ()):
+            if isinstance(h_rec, dict):
+                fq_esx = _full(h_rec.get("name"))
+                if fq_esx:
+                    esxi_ident.add(fq_esx)
 
     def _is_vc_appliance(v):
-        # Exact rules only: vm_exclude globs on name/guest/guest OS/guest_id, and exact vCenter FQDN match
-        # (never IP, never short-name prefix, never free-text annotation words).
+        # Exact rules only: vm_exclude globs on name/guest/guest OS/guest_id, vmp/vcv infra hostnames,
+        # and exact vCenter FQDN match (never IP, never short-name prefix, never free-text annotation words).
         if _vm_glob(ex, v.get("name"), v.get("guest"), v.get("os"), v.get("guest_os"), v.get("guest_id")):
+            return True
+        if _is_vi_hostname(v.get("name"), v.get("guest")):
             return True
         if vc_ident:
             for cand in (v.get("name"), v.get("guest")):
@@ -1125,8 +1151,11 @@ def model(snap, view, o, now, since=None, late=LATE_S):
     excluded_nodes = {
         ni for ni, n in enumerate(nodes)
         if _vm_glob(ex, n["vendor"], n["model"], n["name"], n["dns"], n.get("os"))
+        or _is_vi_hostname(n["name"], n["dns"])
         or (excluded_vc_ident and (({_full(n["name"]), _full(n["dns"])} - {""}) & excluded_vc_ident))
+        or (esxi_ident and (({_full(n["name"]), _full(n["dns"])} - {""}) & esxi_ident))
     }
+    excluded_nids = {nodes[ni]["id"] for ni in excluded_nodes}
     excluded_ident = set()
     for ni in excluded_nodes:
         n = nodes[ni]
@@ -1267,8 +1296,11 @@ def model(snap, view, o, now, since=None, late=LATE_S):
                 row[6], row[7], src_lbl = round(s[0]), 0, "tracker_first_seen"
         elif s and row[3] in (WARN, UNKNOWN, UNMANAGED):
             row[6], row[7] = round(s[0]), 1 if s[1] else 0
+        is_inf = nid in excluded_nids
         if node_rec:
             m_entry = {}
+            if is_inf:
+                m_entry["is_infra"] = 1
             if node_rec.get("unmanaged"):
                 m_entry["unmanaged"] = 1
                 if node_rec.get("um_from") is not None:

@@ -187,6 +187,116 @@ def _guid(v):
     return t if re.fullmatch(r"[0-9a-f]{32}", t, re.ASCII) else ""
 
 
+def _entry_guid(e):
+    """objectGUID from a searchResEntry: prefer attributes (fakes and schema-aware ldap3), fall back to raw_attributes
+    (schema-less ldap3 when 16 raw bytes happen to be valid UTF-8 and format_unicode decoded them to str)."""
+    a = e.get("attributes") or {}
+    g = _guid(a.get("objectGUID"))
+    if g:
+        return g
+    raw = e.get("raw_attributes") or {}
+    return _guid(raw.get("objectGUID"))
+
+
+_DN_ATTR = re.compile(r"^(?:[a-z][a-z0-9-]*|[0-9]+(?:\.[0-9]+)*)$", re.ASCII)
+_DN_ESC = set(' "#+,;<=>\\')
+_DN_HEX = re.compile(r"^[0-9a-fA-F]{2}$", re.ASCII)
+
+
+def _dn_unescape_val(raw_val):
+    """Unescape an RFC 4514 attribute value -> canonical tuple, or None when malformed."""
+    i, n = 0, len(raw_val)
+    while i < n and raw_val[i] == " ":
+        i += 1
+    if i < n and raw_val[i] == "#":
+        tail = raw_val[i + 1:].rstrip(" ")
+        if tail and len(tail) % 2 == 0 and re.fullmatch(r"[0-9a-fA-F]+", tail, re.ASCII):
+            return ("#", tail.lower())
+        return None
+    chars, last = [], 0
+    while i < n:
+        ch = raw_val[i]
+        if ch == "\\":
+            if i + 1 >= n:
+                return None
+            if i + 2 < n and _DN_HEX.match(raw_val[i + 1:i + 3]):
+                buf = bytearray()
+                while i + 2 < n and raw_val[i] == "\\" and _DN_HEX.match(raw_val[i + 1:i + 3]):
+                    buf.append(int(raw_val[i + 1:i + 3], 16))
+                    i += 3
+                try:
+                    chars.append(buf.decode("utf-8"))
+                except UnicodeDecodeError:
+                    return None
+                last = len(chars)
+                continue
+            nxt = raw_val[i + 1]
+            if nxt not in _DN_ESC:
+                return None
+            chars.append(nxt)
+            last = len(chars)
+            i += 2
+            continue
+        if ch in ';"<>=':
+            return None                               # RFC 4514: these must be escaped - a malformed DN matches nothing
+        chars.append(ch)
+        if ch != " ":
+            last = len(chars)
+        i += 1
+    return ("s", "".join(chars[:last]).casefold())
+
+
+def _dn_key(dn):
+    """Strict RFC 4514 canonical DN key -> hashable tuple, or None when empty/malformed.
+    Equates differing RFC 4514 escapings (e.g. '\\,' vs '\\2c') and case without ever conflating distinct RDNs."""
+    if not isinstance(dn, str) or not dn.strip():
+        return None
+    rdns, cur_rdn, cur, i, n = [], [], [], 0, len(dn)
+    while i < n:
+        ch = dn[i]
+        if ch == "\\":
+            if i + 1 >= n:
+                return None
+            cur.append(dn[i:i + 2])
+            i += 2
+            continue
+        if ch == "+":
+            cur_rdn.append("".join(cur))
+            cur = []
+        elif ch == ",":
+            cur_rdn.append("".join(cur))
+            rdns.append(cur_rdn)
+            cur_rdn, cur = [], []
+        else:
+            cur.append(ch)
+        i += 1
+    cur_rdn.append("".join(cur))
+    rdns.append(cur_rdn)
+    out = []
+    for rdn in rdns:
+        avas = []
+        for ava in rdn:
+            if "=" not in ava:
+                return None
+            attr, val = ava.split("=", 1)
+            attr = attr.strip().casefold()
+            if not _DN_ATTR.match(attr):
+                return None
+            norm_val = _dn_unescape_val(val)
+            if norm_val is None:
+                return None
+            avas.append((attr, norm_val))
+        if not avas:
+            return None
+        out.append(tuple(sorted(avas)))
+    return ("dn", tuple(out))
+
+
+def _dn_norm(dn):
+    k = _dn_key(dn)
+    return k if k is not None else ("raw", str(dn or "").casefold())
+
+
 # LDAP URL with an optional server, a DN, and only empty search fields or the default base scope.
 _PARTITION_URL = re.compile(
     r"ldap://(?:(?:[a-z0-9._~-]+|\[(?P<ipv6>[0-9a-f:.]+)\])(?::(?P<port>[0-9]+))?)?/"
@@ -327,7 +437,9 @@ def normalize_bases(raw):
 
 
 def _base_partitions(base, forest=""):
-    parts = {"dc=domaindnszones," + base.casefold()} if base else set()
+    if not base or not str(base).strip().casefold().startswith("dc="):
+        return set()
+    parts = {"dc=domaindnszones," + base.casefold()}
     if forest:
         parts.update(prefix + forest.casefold() for prefix in ("dc=forestdnszones,", "cn=configuration,"))
     return parts
@@ -610,14 +722,15 @@ class Reader(object):
                         continue                              # disabled - or not said: never a member, whatever the DC's filter did
                 except (TypeError, ValueError):
                     continue
-                member = {"dn": str(e.get("dn") or ""), "guid": _guid(a.get("objectGUID"))}    # which account it is: DN and objectGUID
+                member = {"dn": str(e.get("dn") or ""), "guid": _entry_guid(e)}    # which account it is: DN and objectGUID
                 for attr in self.attributes:
                     v = a.get(attr)
                     vals = [str(x) for x in (v if isinstance(v, list) else [v]) if x not in (None, "")]
                     if vals:
                         member[attr] = vals
                 if len(bases) > 1 and member["dn"]:
-                    mkey = (member["dn"].casefold(), member["guid"]) if member["guid"] else (member["dn"].casefold(),)
+                    mdn = _dn_norm(member["dn"])
+                    mkey = (mdn, member["guid"]) if member["guid"] else (mdn,)
                     if mkey in seen:
                         continue
                     seen.add(mkey)
@@ -669,9 +782,9 @@ class Reader(object):
                 if attr is None and full:
                     continue                                  # fully read and not this card's (the broad 16-digit filter's neighbour)
                 dn = str(e.get("dn") or "") or "<no dn %d>" % n
-                guid = _guid(a.get("objectGUID"))
+                guid = _entry_guid(e)
                 # Codex 1.133.0 #5: one entry per (DN, objectGUID) - the same DN seen with two GUIDs is two accounts (ambiguous)
-                key = (dn.casefold(), guid or "<no guid %d>" % n)
+                key = (_dn_norm(dn), guid or "<no guid %d>" % n)
                 n += 1
                 row = {"dn": dn, "attr": attr, "matched_rules": matched_rules, "missing_attrs": missing_attrs,
                        "enabled": enabled, "full": full, "edipis": entry_edipis(ALL_FORMS, a), "guid": guid, "base": b}
@@ -879,16 +992,17 @@ class Groups(object):
             if held or not self.fresh(r) or not found[0] or made < r["at"]:
                 return                              # fail closed: the named lists only
             dn, attr, guid = found
+            dn_k = _dn_norm(dn)
             e_ = edipi(cn)
             rules = [x for x in self.reader.matches if _form(x["attribute"], x["match"])]
             out = []
             for g in r["groups"].get(role) or []:
                 if names is not None and g.get("setting") not in names:
                     continue                        # 1.134.0: only the groups asked for (a template's saved groups)
-                # the member entry must be that account - its DN (any case) and its objectGUID - its values must
+                # the member entry must be that account - its DN (canonical RFC 4514) and its objectGUID - its values must
                 # name this card's EDIPI only under any of the five forms (Codex r4 #2), AND name it under one of the site's
                 # forms in this same read (Codex r2: never an old match joined to a new membership)
-                if any(isinstance(m, dict) and str(m.get("dn") or "").casefold() == dn.casefold() and m.get("guid") and m.get("guid") == guid
+                if any(isinstance(m, dict) and _dn_norm(m.get("dn")) == dn_k and m.get("guid") and m.get("guid") == guid
                        and entry_edipis(ALL_FORMS, m) == {e_} and e_ in entry_edipis(rules, m) for m in g.get("keys") or []):
                     out.append((g.get("setting") or g["name"], attr))     # 1.134.0: the group as the settings name it
         for x in out:
@@ -1228,8 +1342,11 @@ class Groups(object):
         ok = self.fresh(r)
         groups = []
         for role in ROLES:
+            role_rows = ((r or {}).get("groups") or {}).get(role) or [] if ok else []
             for name in self.want.get(role) or []:
-                g = next((x for x in ((r or {}).get("groups") or {}).get(role) or [] if x.get("name") == short_name(name)), None) if ok else None
+                g = next((x for x in role_rows if x.get("setting") == name), None)
+                if g is None:
+                    g = next((x for x in role_rows if x.get("name") == short_name(name)), None)
                 groups.append({"role": role, "name": short_name(name), "found": None if g is None else bool(g.get("found")),
                                "members": None if g is None else int(g.get("count") or 0)})
         cd = self.card_diag(cn)

@@ -122,9 +122,9 @@
 # portal_pick_max_launches: 10              # jobs one confirm page may start
 # Site map (/portal/sitemap, docs/SITE_PORTAL.md): latitude and longitude by site code.
 # portal_site_map_coords:
-#   it03: [39.4, -93.2]
-#   de02: [50.1, 8.7]
-# portal_site_map_links: [[it03, de02]]
+#   xb02: [39.4, -93.2]
+#   xa01: [50.1, 8.7]
+# portal_site_map_links: [[xb02, xa01]]
 # 1.143.0: Site portal 3-way proxy wiring (A include -> B own_nginx -> C manual) & backups:
 # portal_proxy_mode: auto                           # auto | include | own_nginx | manual
 # portal_proxy_fallback: true                       # allow automatic fallback A -> B -> C in auto mode
@@ -140,15 +140,22 @@
 # portal_wall_network_force: []                     # Node name globs always classified as Network equipment
 # portal_wall_network_never: []                     # Node name globs never classified as Network equipment
 # portal_wall_network_class: {}                     # Node name glob -> device class (Switch, Router, Firewall, Load balancer, Wireless, Power (UPS/PDU), Out-of-band / console, Network appliance, Other network)
-# portal_wall_site_order: [de02, it03, dj, us]      # Site column and card order (full codes or prefixes; rest A-Z)
+# portal_wall_site_order: [xa01, xb02, xc01, xd01]      # Site column and card order (full codes or prefixes; rest A-Z)
 # portal_wall_service_names:                        # New hostname prefix token -> {name, pri}
 #   adir: {name: "Active Directory", pri: 1}
 #   dbse: {name: "Database", pri: 1}
 #   dbv:  {name: "Database", pri: 1}
+#   vmp:  {name: "Virtual Infrastructure", pri: 1}
+#   vcv:  {name: "Virtual Infrastructure", pri: 1}
+#   dsc:  {name: "NetApp", pri: 1}
 #   acas: {name: "ACAS", pri: 2}
 #   iav:  {name: "ACAS", pri: 2}
 #   nmv:  {name: "Network Management", pri: 2}
 #   ansb: {name: "Ansible", pri: 2}
+#   crfs: {name: "CRFS", pri: 3}
+# portal_wall_service_hosts:                        # Checked first (case-insensitive, most specific glob wins)
+#   "*xa01cmv07*": "STIG Manager"
+#   "*xa01db01*": {name: "Database", pri: 1}
 # portal_operations: true                           # enable Operations tab (ANCC Operations VI/NetApp, NetApp, ESXi / VMware, Active Directory)
 # portal_ops_unmanage_template: "SolarWinds - unmanage / re-manage hosts"  # AAP template for SolarWinds unmanage / re-manage
 # portal_ops_maint_template: "VMware - host maintenance mode"              # AAP template for ESXi maintenance mode

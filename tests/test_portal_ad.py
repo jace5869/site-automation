@@ -1649,16 +1649,16 @@ class CodexGate1482Tests(unittest.TestCase):
         import ad_replication as ar
         at = datetime.datetime(2026, 11, 22, 12, 0)
         dcs = [
-            {"dc_id": "npde02ad01", "dc": "npde02ad01", "site": "DE02", "read": True, "repl_read": True, "now": "ok", "worst": ""},
-            {"dc_id": "npit03ad01", "dc": "npit03ad01", "site": "IT03", "read": True, "repl_read": True, "now": "ok", "worst": ""},
-            {"dc_id": "npit03ad02", "dc": "npit03ad02", "site": "IT03", "read": dc2_read, "repl_read": dc2_repl_read, "now": "unknown" if not dc2_read else "ok", "worst": "" if dc2_read else "not polled"},
+            {"dc_id": "npxa01ad01", "dc": "npxa01ad01", "site": "XA01", "read": True, "repl_read": True, "now": "ok", "worst": ""},
+            {"dc_id": "npxb02ad01", "dc": "npxb02ad01", "site": "XB02", "read": True, "repl_read": True, "now": "ok", "worst": ""},
+            {"dc_id": "npxb02ad02", "dc": "npxb02ad02", "site": "XB02", "read": dc2_read, "repl_read": dc2_repl_read, "now": "unknown" if not dc2_read else "ok", "worst": "" if dc2_read else "not polled"},
         ]
         ls = "2026-11-22 11:55:00"
         if links is None:
-            links = [{"src_id": "npde02ad01", "dst_id": "npit03ad01", "frm": "npde02ad01", "to": "npit03ad01",
+            links = [{"src_id": "npxa01ad01", "dst_id": "npxb02ad01", "frm": "npxa01ad01", "to": "npxb02ad01",
                       "nc": "Domain", "nc_dn": "DC=ad,DC=example,DC=mil", "now": "ok", "last_success": ls, "last_failure": "", "failures": 0, "error": ""}]
         return ar.shape(dcs, links, at, {}, datetime.timezone.utc,
-                        site_map_coords={"de02": [50.1, 8.6], "it03": [41.9, 12.5]}, site_order=["de02", "it03"])
+                        site_map_coords={"xa01": [50.1, 8.6], "xb02": [41.9, 12.5]}, site_order=["xa01", "xb02"])
 
     def test_p2_server_grid_never_renders_raw_ok_on_incomplete_destination(self):
         """ad_replication.py:385 — server-rendered grid uses model status, never raw OK when destination read is incomplete."""
@@ -1666,16 +1666,16 @@ class CodexGate1482Tests(unittest.TestCase):
         import ad_replication as ar
         at = datetime.datetime(2026, 11, 22, 12, 0)
         dcs = [
-            {"dc_id": "npde02ad01", "dc": "npde02ad01", "site": "DE02", "read": True, "repl_read": True, "now": "ok", "worst": ""},
-            {"dc_id": "npit03ad01", "dc": "npit03ad01", "site": "IT03", "read": True, "repl_read": False, "now": "ok", "worst": ""},
+            {"dc_id": "npxa01ad01", "dc": "npxa01ad01", "site": "XA01", "read": True, "repl_read": True, "now": "ok", "worst": ""},
+            {"dc_id": "npxb02ad01", "dc": "npxb02ad01", "site": "XB02", "read": True, "repl_read": False, "now": "ok", "worst": ""},
         ]
-        links = [{"src_id": "npde02ad01", "dst_id": "npit03ad01", "frm": "npde02ad01", "to": "npit03ad01",
+        links = [{"src_id": "npxa01ad01", "dst_id": "npxb02ad01", "frm": "npxa01ad01", "to": "npxb02ad01",
                   "nc": "Domain", "nc_dn": "DC=ad,DC=example,DC=mil", "now": "ok", "last_success": "2026-11-22 11:55:00",
                   "last_failure": "", "failures": 0, "error": ""}]
         shaped = ar.shape(dcs, links, at, {}, datetime.timezone.utc)
         self.assertEqual(shaped["ordered"][0]["st"], "ok")  # raw link verdict was ok
         self.assertEqual(shaped["site_model"]["pairs"][0]["status"], "unknown")
-        self.assertEqual(shaped["site_model"]["site_pairs"]["de02>it03"]["status"], "unknown")
+        self.assertEqual(shaped["site_model"]["site_pairs"]["xa01>xb02"]["status"], "unknown")
         grid_html = ar.grid(shaped["matrix"], False, site_model=shaped["site_model"])
         self.assertNotIn("s-ok", grid_html)
         self.assertIn("s-unknown", grid_html)
@@ -1688,16 +1688,16 @@ class CodexGate1482Tests(unittest.TestCase):
         import ad_replication as ar
         shaped = self._shape_two_sites(dc2_repl_read=False, dc2_read=True)
         self.assertEqual(shaped["site_model"]["pairs"][0]["status"], "ok")
-        self.assertEqual(shaped["site_model"]["site_pairs"]["de02>it03"]["status"], "unknown")
+        self.assertEqual(shaped["site_model"]["site_pairs"]["xa01>xb02"]["status"], "unknown")
         self.assertEqual(shaped["site_model"]["corridors"][0]["status"], "unknown")
         self.assertNotIn("s-ok", ar.grid(shaped["matrix"], False, site_model=shaped["site_model"]))
 
         # When the healthy DC instead has an observed failing link while the sibling DC is unread, failing (crit) wins.
-        fail_links = [{"src_id": "npde02ad01", "dst_id": "npit03ad01", "frm": "npde02ad01", "to": "npit03ad01",
+        fail_links = [{"src_id": "npxa01ad01", "dst_id": "npxb02ad01", "frm": "npxa01ad01", "to": "npxb02ad01",
                        "nc": "Domain", "nc_dn": "DC=ad,DC=example,DC=mil", "now": "critical", "last_success": "", "last_failure": "2026-11-22 11:55:00",
                        "failures": 4, "error": "8524"}]
         shaped_fail = self._shape_two_sites(dc2_repl_read=False, dc2_read=False, links=fail_links)
-        self.assertEqual(shaped_fail["site_model"]["site_pairs"]["de02>it03"]["status"], "crit")
+        self.assertEqual(shaped_fail["site_model"]["site_pairs"]["xa01>xb02"]["status"], "crit")
         self.assertEqual(shaped_fail["site_model"]["corridors"][0]["status"], "crit")
 
     @unittest.skipUnless(_browser(), "no google-chrome or chromium")
@@ -1738,10 +1738,10 @@ class CodexGate1482Tests(unittest.TestCase):
         now_iso = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
         ls = (now_dt - datetime.timedelta(minutes=5)).strftime("%Y-%m-%d %H:%M:%S")
         dcs = [
-            {"dc_id": "npde02ad01", "dc": "npde02ad01", "site": "DE02", "read": True, "repl_read": True, "now": "ok", "worst": ""},
-            {"dc_id": "npit03ad01", "dc": "npit03ad01", "site": "IT03", "read": True, "repl_read": True, "now": "ok", "worst": ""},
+            {"dc_id": "npxa01ad01", "dc": "npxa01ad01", "site": "XA01", "read": True, "repl_read": True, "now": "ok", "worst": ""},
+            {"dc_id": "npxb02ad01", "dc": "npxb02ad01", "site": "XB02", "read": True, "repl_read": True, "now": "ok", "worst": ""},
         ]
-        links = [{"src_id": "npde02ad01", "dst_id": "npit03ad01", "frm": "npde02ad01", "to": "npit03ad01",
+        links = [{"src_id": "npxa01ad01", "dst_id": "npxb02ad01", "frm": "npxa01ad01", "to": "npxb02ad01",
                   "nc": "Domain", "nc_dn": "DC=ad,DC=example,DC=mil", "now": "ok", "last_success": ls,
                   "last_failure": "", "failures": 0, "error": ""}]
         shaped = ar.shape(dcs, links, now_dt, {}, datetime.timezone.utc)
@@ -1812,18 +1812,18 @@ class CodexGate1482Tests(unittest.TestCase):
         import ad_replication as ar
         at = datetime.datetime(2026, 11, 22, 12, 0)
         dcs = [
-            {"dc_id": "npde02ad01", "dc": "npde02ad01", "site": "DE02", "read": True, "repl_read": True, "now": "ok", "worst": ""},
-            {"dc_id": "npit03ad01", "dc": "npit03ad01", "site": "IT03", "read": True, "repl_read": True, "now": "critical", "worst": "replication failed"},
+            {"dc_id": "npxa01ad01", "dc": "npxa01ad01", "site": "XA01", "read": True, "repl_read": True, "now": "ok", "worst": ""},
+            {"dc_id": "npxb02ad01", "dc": "npxb02ad01", "site": "XB02", "read": True, "repl_read": True, "now": "critical", "worst": "replication failed"},
         ]
-        # Forward de02 -> it03 is healthy (ok); reverse it03 -> de02 is failing (crit).
+        # Forward xa01 -> xb02 is healthy (ok); reverse xb02 -> xa01 is failing (crit).
         links = [
-            {"src_id": "npde02ad01", "dst_id": "npit03ad01", "frm": "npde02ad01", "to": "npit03ad01",
+            {"src_id": "npxa01ad01", "dst_id": "npxb02ad01", "frm": "npxa01ad01", "to": "npxb02ad01",
              "nc": "Domain", "nc_dn": "DC=ad,DC=example,DC=mil", "now": "ok", "last_success": "2026-11-22 11:55:00", "last_failure": "", "failures": 0, "error": ""},
-            {"src_id": "npit03ad01", "dst_id": "npde02ad01", "frm": "npit03ad01", "to": "npde02ad01",
+            {"src_id": "npxb02ad01", "dst_id": "npxa01ad01", "frm": "npxb02ad01", "to": "npxa01ad01",
              "nc": "Domain", "nc_dn": "DC=ad,DC=example,DC=mil", "now": "critical", "last_success": "", "last_failure": "2026-11-22 11:55:00", "failures": 4, "error": "8524"},
         ]
         shaped = ar.shape(dcs, links, at, {}, datetime.timezone.utc,
-                          site_map_coords={"de02": [50.1, 8.6], "it03": [41.9, 12.5]}, site_order=["de02", "it03"])
+                          site_map_coords={"xa01": [50.1, 8.6], "xb02": [41.9, 12.5]}, site_order=["xa01", "xb02"])
         answer = {
             "db": {"on": True, "age": 0, "stale": "", "refreshing": False, "missing": False,
                    "model": {"run": {"run_id": 1, "as_of": "2026-11-22 12:00 UTC", "age_min": 0, "old": False,
@@ -1835,7 +1835,7 @@ class CodexGate1482Tests(unittest.TestCase):
             "sw": {"on": False, "why": "off"}, "old_after": 90, "poll": 60,
         }
         js = """
-          // First select the healthy forward cell DE02 -> IT03
+          // First select the healthy forward cell XA01 -> XB02
           const okCell = document.querySelector('.adp-mx-tbl button.adp-mcell.ok');
           if (okCell) okCell.click();
           r.beforeRoute = (document.querySelector('.adp-insp .adp-route-big') || {}).textContent || '';
@@ -1846,9 +1846,250 @@ class CodexGate1482Tests(unittest.TestCase):
           r.afterHero = (document.querySelector('.adp-insp .adp-route-hero') || {}).className || '';
         """
         r = Browser1012.page(self, [answer], js)
-        self.assertEqual(r["beforeRoute"], "DE02 → IT03", r)
-        self.assertEqual(r["afterRoute"], "IT03 → DE02", r)
+        self.assertEqual(r["beforeRoute"], "XA01 → XB02", r)
+        self.assertEqual(r["afterRoute"], "XB02 → XA01", r)
         self.assertIn("crit", r["afterHero"], r)
+
+    @unittest.skipUnless(_browser(), "no google-chrome or chromium")
+    def test_unread_dc_with_five_min_lag_makes_max_lag_and_banner_not_current(self):
+        """ad-page.js:350 — one DC unread + another reporting 5m lag must make Max replication lag & banner NOT CURRENT (never OK)."""
+        import datetime
+        import ad_replication as ar
+        at = datetime.datetime(2026, 11, 22, 12, 0)
+        dcs = [
+            {"dc_id": "npxa01ad01", "dc": "npxa01ad01", "site": "XA01", "read": True, "repl_read": True, "now": "ok", "worst": ""},
+            {"dc_id": "npxb02ad01", "dc": "npxb02ad01", "site": "XB02", "read": True, "repl_read": True, "now": "ok", "worst": ""},
+            {"dc_id": "npxb02ad02", "dc": "npxb02ad02", "site": "XB02", "read": False, "repl_read": False, "now": "unknown", "worst": "not polled"},
+        ]
+        links = [{"src_id": "npxa01ad01", "dst_id": "npxb02ad01", "frm": "npxa01ad01", "to": "npxb02ad01",
+                  "nc": "Domain", "nc_dn": "DC=ad,DC=example,DC=mil", "now": "ok",
+                  "last_success": "2026-11-22 11:55:00", "last_failure": "", "failures": 0, "error": ""}]
+        shaped = ar.shape(dcs, links, at, {}, datetime.timezone.utc,
+                          site_map_coords={"xa01": [50.1, 8.6], "xb02": [41.9, 12.5]}, site_order=["xa01", "xb02"])
+        self.assertEqual(shaped["site_model"]["max_lag_min"], 5.0)
+        answer = {
+            "db": {"on": True, "age": 0, "stale": "", "refreshing": False, "missing": False,
+                   "model": {"run": {"run_id": 1, "as_of": "2026-11-22 12:00 UTC", "age_min": 1, "old": False,
+                                     "status": "ok", "domain": "ad.example.mil", "dcs": 3, "dcs_read": 2,
+                                     "repl_dcs": 3, "repl_read": 2, "coverage": "Replication read in full on 2 of 3 DCs",
+                                     "why": ""},
+                             "dcs": [dict(d, trend=["ok"], since_shown="12:00", runs_since=1, longer=False, problem_texts=[]) for d in dcs],
+                             "links": links, "hist": [], "times": ["12:00"],
+                             "site_model": shaped["site_model"], "map": shaped["map"]}},
+            "sw": {"on": False, "why": "off"}, "old_after": 90, "poll": 60,
+        }
+        js = """
+          const ban = document.querySelector('.adp-banner');
+          r.banCls = ban ? ban.className : '';
+          r.banTag = (ban && ban.querySelector('.adp-ban-tag') || {}).textContent || '';
+          const kpis = [...document.querySelectorAll('.adp-kpi')].map(el => ({
+            k: (el.querySelector('.adp-kpi-k') || {}).textContent || '',
+            st: (el.querySelector('.adp-kpi-st') || {}).textContent || '',
+            v: (el.querySelector('.adp-kpi-val') || {}).textContent || '',
+            cls: el.className
+          }));
+          r.lagKpi = kpis.find(x => x.k === 'Max replication lag') || null;
+          r.okKpis = document.querySelectorAll('.adp-kpi.ok').length;
+          const ops = document.querySelector('.ops-fresh');
+          r.opsCls = ops ? ops.className : '';
+          r.opsTxt = ops ? ops.textContent : '';
+        """
+        r = Browser1012.page(self, [answer], js)
+        self.assertIn("stale", r["banCls"], r)
+        self.assertEqual(r["banTag"], "NOT CURRENT", r)
+        self.assertIsNotNone(r["lagKpi"], r)
+        self.assertIn("stale", r["lagKpi"]["cls"], r)
+        self.assertNotIn(" ok", " " + r["lagKpi"]["cls"] + " ", r)
+        self.assertEqual(r["lagKpi"]["st"], "NOT CURRENT", r)
+        self.assertEqual(r["okKpis"], 0, r)
+        self.assertIn("stale", r["opsCls"], r)
+        self.assertEqual(r["opsTxt"], "Not current", r)
+
+    @unittest.skipUnless(_browser(), "no google-chrome or chromium")
+    def test_failed_poll_after_good_load_turns_ops_badge_not_current(self):
+        """ad-page.js:914-915 — failed poll after a good load turns the Operations badge 'Not current' (never green 'Live · current')."""
+        a = Browser1012.answer(self, ["ok"] * 3)
+        a["poll"] = 15
+        a["old_after"] = 89
+        a["db"]["model"]["run"].update(age_min=89, old=False)
+        js = """
+          const ops = document.querySelector('.ops-fresh');
+          r.opsCls = ops ? ops.className : '';
+          r.opsTxt = ops ? ops.textContent : '';
+          r.opsOk = document.querySelectorAll('.ops-fresh.ok').length;
+        """
+        # Initial good load: green Live · current
+        r_ok = Browser1012.page(self, [a, "FAIL"], js, wait=1500)
+        self.assertEqual(r_ok["opsOk"], 1, r_ok)
+        self.assertEqual(r_ok["opsTxt"], "Live · current", r_ok)
+        # Immediate failed poll (before stale threshold): already NOT green / Not current
+        r_fail_early = Browser1012.page(self, [a, "FAIL"], js, wait=20000)
+        self.assertEqual(r_fail_early["opsOk"], 0, r_fail_early)
+        self.assertIn("stale", r_fail_early["opsCls"], r_fail_early)
+        self.assertEqual(r_fail_early["opsTxt"], "Not current", r_fail_early)
+        # Cross stale threshold (90 min > 89 old_after) during failed polls: still stale Not current
+        r_fail_stale = Browser1012.page(self, [a, "FAIL"], js, wait=70000)
+        self.assertEqual(r_fail_stale["opsOk"], 0, r_fail_stale)
+        self.assertIn("stale", r_fail_stale["opsCls"], r_fail_stale)
+        self.assertEqual(r_fail_stale["opsTxt"], "Not current", r_fail_stale)
+        # Recovery after failed poll: green Live · current again
+        r_rec = Browser1012.page(self, [a, "FAIL", a], js, wait=40000)
+        self.assertEqual(r_rec["opsOk"], 1, r_rec)
+        self.assertEqual(r_rec["opsTxt"], "Live · current", r_rec)
+
+    @unittest.skipUnless(_browser(), "no google-chrome or chromium")
+    def test_initial_matrix_preserves_confirmed_failure_at_three_minutes(self):
+        """wall-cards.js:1510, ad-page.js:1004, ad-page.js:979 — at 3 min (<90m stale threshold), confirmed failure stays shown and is never replaced by '?'."""
+        import datetime
+        import http.server
+        import ad_replication as ar
+        now_dt = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+        three_min_ago = now_dt - datetime.timedelta(minutes=3, seconds=10)
+        three_min_iso = three_min_ago.strftime("%Y-%m-%dT%H:%M:%SZ")
+        ls = (three_min_ago - datetime.timedelta(minutes=5)).strftime("%Y-%m-%d %H:%M:%S")
+        dcs = [
+            {"dc_id": "npxa01ad01", "dc": "npxa01ad01", "site": "XA01", "read": True, "repl_read": True, "now": "ok", "worst": ""},
+            {"dc_id": "npxb02ad01", "dc": "npxb02ad01", "site": "XB02", "read": True, "repl_read": True, "now": "critical", "worst": "replication failed"},
+        ]
+        links = [
+            {"src_id": "npxa01ad01", "dst_id": "npxb02ad01", "frm": "npxa01ad01", "to": "npxb02ad01",
+             "nc": "Domain", "nc_dn": "DC=ad,DC=example,DC=mil", "now": "ok", "last_success": ls, "last_failure": "", "failures": 0, "error": ""},
+            {"src_id": "npxb02ad01", "dst_id": "npxa01ad01", "frm": "npxb02ad01", "to": "npxa01ad01",
+             "nc": "Domain", "nc_dn": "DC=ad,DC=example,DC=mil", "now": "critical", "last_success": "", "last_failure": ls, "failures": 4, "error": "8524"},
+        ]
+        shaped = ar.shape(dcs, links, three_min_ago, {}, datetime.timezone.utc)
+        initial = ('<section class="sec" id="ad-replication"><h2>Replication matrix'
+                   '<span class="adp-fresh" data-at="%s" data-old-after="90">AD job, 3 min ago</span></h2>%s</section>'
+                   % (three_min_iso, ar.matrix_html(shaped, False)))
+        self.assertIn("s-critical", initial)
+        self.assertIn("s-ok", initial)
+
+        work = tempfile.mkdtemp(prefix="sa-ad-3min-")
+        self.addCleanup(lambda: shutil.rmtree(work, True))
+        static = os.path.join(work, "static")
+        os.mkdir(static)
+        copy_ad_static(static)
+        cfg = Site(self).cfg(PORTAL_AD="1")
+        html_page = sp.ad_page(cfg, "user", {}, initial=initial)
+
+        def run_case(api_status):
+            class H(http.server.BaseHTTPRequestHandler):
+                def log_message(self, *a):
+                    pass
+                def do_GET(self):
+                    if self.path == "/portal/ad":
+                        body = html_page.replace("</body>", """<script>
+                          setTimeout(function(){
+                            var wf = window.SAWallFresh;
+                            var stamp = document.querySelector('#ad-replication .adp-fresh');
+                            var atMs = stamp ? Date.parse(stamp.dataset.at) : NaN;
+                            var crits = [...document.querySelectorAll('#ad-replication .adp-grid .adp-state.s-critical')];
+                            var oks = [...document.querySelectorAll('#ad-replication .adp-grid .adp-state.s-ok')];
+                            var unks = [...document.querySelectorAll('#ad-replication .adp-grid .adp-state.s-unknown')];
+                            var r = {
+                              freshAt3m: wf ? wf.feedFreshness({state:'ok', asof: atMs, stale: 5400}, Date.now(), {requireAsof: true}) : '',
+                              critCount: crits.length,
+                              critTexts: crits.map(e => e.textContent),
+                              critTitles: crits.map(e => e.title),
+                              okCount: oks.length,
+                              unkCount: unks.length,
+                              freshTxt: stamp ? stamp.textContent : ''
+                            };
+                            var p = document.createElement('pre'); p.id = 'probe'; p.textContent = JSON.stringify(r); document.body.append(p);
+                          }, 400);
+                        </script></body>""").encode()
+                        self.send_response(200); self.send_header("Content-Type", "text/html; charset=utf-8"); self.end_headers(); self.wfile.write(body)
+                    elif self.path.startswith("/portal/api/ad"):
+                        self.send_response(api_status); self.end_headers()
+                    elif self.path.startswith("/portal/static/"):
+                        fn = self.path.split("?", 1)[0].split("/")[-1]
+                        p = os.path.join(static, fn)
+                        if os.path.isfile(p):
+                            ct = "text/css" if fn.endswith(".css") else "application/javascript"
+                            with open(p, "rb") as fh:
+                                data = fh.read()
+                            self.send_response(200); self.send_header("Content-Type", ct); self.end_headers(); self.wfile.write(data)
+                        else:
+                            self.send_response(404); self.end_headers()
+                    else:
+                        self.send_response(404); self.end_headers()
+
+            srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+            t = threading.Thread(target=srv.serve_forever, daemon=True); t.start()
+            self.addCleanup(lambda: (srv.shutdown(), srv.server_close()))
+            out = subprocess.check_output(
+                [_browser(), "--headless=new", "--no-sandbox", "--disable-gpu", "--virtual-time-budget=1200", "--dump-dom",
+                 "http://127.0.0.1:%d/portal/ad" % srv.server_address[1]],
+                stderr=subprocess.DEVNULL, text=True, timeout=30)
+            m = re.search(r'<pre id="probe">(.*?)</pre>', out, re.S)
+            self.assertIsNotNone(m, out[-400:])
+            return json.loads(m.group(1).replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", '"'))
+
+        # Case A: 304 at 3 minutes -> checkInitialStale(false) sees feedFreshness 'ok' (not 'late'), confirmed failure AND ok stay intact (not '?')
+        r_pending = run_case(304)
+        self.assertEqual(r_pending["freshAt3m"], "ok", r_pending)
+        self.assertEqual(r_pending["critCount"], 1, r_pending)
+        self.assertNotIn("?", r_pending["critTexts"], r_pending)
+        self.assertEqual(r_pending["okCount"], 1, r_pending)
+        self.assertEqual(r_pending["unkCount"], 0, r_pending)
+
+        # Case B: API returns 503 at 3 minutes -> OK turns into '?' (s-unknown), confirmed failure STAYS s-critical (Last failing), never '?'
+        r_fail = run_case(503)
+        self.assertEqual(r_fail["okCount"], 0, r_fail)
+        self.assertEqual(r_fail["unkCount"], 1, r_fail)
+        self.assertEqual(r_fail["critCount"], 1, r_fail)
+        self.assertNotIn("?", r_fail["critTexts"], r_fail)
+        self.assertTrue(any("Last failing" in t for t in r_fail["critTitles"]), r_fail)
+
+    @unittest.skipUnless(_browser(), "no google-chrome or chromium")
+    def test_failing_pair_without_last_success_makes_max_lag_critical(self):
+        """ad_replication.py:327 / ad-page.js:352 — a failing pair with no last success must make Max replication lag CRITICAL ('never replicated / failing'), never OK."""
+        import datetime
+        import ad_replication as ar
+        at = datetime.datetime(2026, 11, 22, 12, 0)
+        dcs = [
+            {"dc_id": "npxa01ad01", "dc": "npxa01ad01", "site": "XA01", "read": True, "repl_read": True, "now": "ok", "worst": ""},
+            {"dc_id": "npxb02ad01", "dc": "npxb02ad01", "site": "XB02", "read": True, "repl_read": True, "now": "critical", "worst": "replication failed"},
+        ]
+        links = [
+            {"src_id": "npxa01ad01", "dst_id": "npxb02ad01", "frm": "npxa01ad01", "to": "npxb02ad01",
+             "nc": "Domain", "nc_dn": "DC=ad,DC=example,DC=mil", "now": "ok",
+             "last_success": "2026-11-22 11:55:00", "last_failure": "", "failures": 0, "error": ""},
+            {"src_id": "npxb02ad01", "dst_id": "npxa01ad01", "frm": "npxb02ad01", "to": "npxa01ad01",
+             "nc": "Domain", "nc_dn": "DC=ad,DC=example,DC=mil", "now": "critical",
+             "last_success": "", "last_failure": "2026-11-22 11:58:00", "failures": 4, "error": "8524"},
+        ]
+        shaped = ar.shape(dcs, links, at, {}, datetime.timezone.utc,
+                          site_map_coords={"xa01": [50.1, 8.6], "xb02": [41.9, 12.5]}, site_order=["xa01", "xb02"])
+        sm = shaped["site_model"]
+        self.assertTrue(sm["max_lag_failing"], sm)
+        self.assertIsNone(sm["max_lag_min"], sm)
+        answer = {
+            "db": {"on": True, "age": 0, "stale": "", "refreshing": False, "missing": False,
+                   "model": {"run": {"run_id": 1, "as_of": "2026-11-22 12:00 UTC", "age_min": 1, "old": False,
+                                     "status": "critical", "domain": "ad.example.mil", "dcs": 2, "dcs_read": 2,
+                                     "repl_dcs": 2, "repl_read": 2, "coverage": "Replication read in full on all 2 DCs",
+                                     "why": ""},
+                             "dcs": [dict(d, trend=["ok"], since_shown="12:00", runs_since=1, longer=False, problem_texts=[]) for d in dcs],
+                             "links": links, "hist": [], "times": ["12:00"],
+                             "site_model": sm, "map": shaped["map"]}},
+            "sw": {"on": False, "why": "off"}, "old_after": 90, "poll": 60,
+        }
+        js = """
+          const kpis = [...document.querySelectorAll('.adp-kpi')].map(el => ({
+            k: (el.querySelector('.adp-kpi-k') || {}).textContent || '',
+            st: (el.querySelector('.adp-kpi-st') || {}).textContent || '',
+            v: (el.querySelector('.adp-kpi-val') || {}).textContent || '',
+            cls: el.className
+          }));
+          r.lagKpi = kpis.find(x => x.k === 'Max replication lag') || null;
+        """
+        r = Browser1012.page(self, [answer], js)
+        self.assertIsNotNone(r["lagKpi"], r)
+        self.assertIn("crit", r["lagKpi"]["cls"], r)
+        self.assertNotIn(" ok", " " + r["lagKpi"]["cls"] + " ", r)
+        self.assertEqual(r["lagKpi"]["st"], "CRITICAL", r)
+        self.assertEqual(r["lagKpi"]["v"], "never replicated / failing", r)
 
 
 if __name__ == "__main__":

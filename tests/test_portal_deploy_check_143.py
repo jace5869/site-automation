@@ -31,6 +31,8 @@ import tempfile
 import unittest
 
 import yaml
+from jinja2 import StrictUndefined
+from jinja2.nativetypes import NativeEnvironment
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(REPO, "plugins", "filter"))
@@ -505,6 +507,41 @@ class DocsAndDeliverables(unittest.TestCase):
         with open(pdf, "rb") as fh:
             data = fh.read()
         self.assertEqual(len(re.findall(rb"/Type\s*/Page\b(?!s)", data)), 1)
+
+
+class WallStyleSettings(unittest.TestCase):
+    def test_legacy_wall_styles_pass_preflight_and_deploy_settings(self):
+        role = os.path.join(REPO, "roles", "site_portal_stack")
+        with open(os.path.join(role, "tasks", "check_before.yml"), encoding="utf-8") as fh:
+            before = {task["name"]: task for task in yaml.safe_load(fh)}
+        with open(os.path.join(role, "tasks", "main.yml"), encoding="utf-8") as fh:
+            deploy = {task["name"]: task for task in yaml.safe_load(fh)}
+        settings = deploy["Config | the service's settings"]["vars"]["_settings"]
+        preflight = before["Before | check core settings syntax (SA-PORTAL-09)"]
+        wall_check = deploy["Settings | portal_wall_style is a known name"]["ansible.builtin.assert"]["that"][0]
+        env = NativeEnvironment(undefined=StrictUndefined)
+        env.tests["match"] = lambda value, pattern: re.match(pattern, value) is not None
+
+        for style in ("metro", "strata", "relay", "map", "unknown"):
+            with self.subTest(style=style):
+                values = dict(portal_wall_style=style, portal_motion="auto", portal_theme_season="none",
+                              portal_path="/portal/", portal_reports_dir="/reports")
+                normalize = before.get("Before | normalize the wall style", {})
+                local = {key: env.from_string(template).render(values)
+                         for key, template in normalize.get("vars", {}).items()}
+                values.update({key: env.from_string(template).render(values, **local)
+                               for key, template in normalize.get("ansible.builtin.set_fact", {}).items()})
+                problems = env.from_string(preflight["ansible.builtin.set_fact"]["_portal_c09_problems"]).render(values)
+                self.assertEqual(problems, ["portal_wall_style invalid"] if style == "unknown" else [])
+                self.assertEqual(env.compile_expression(wall_check)(values), style != "unknown")
+                legacy = style in ("metro", "strata", "relay")
+                self.assertEqual(env.from_string(settings["PORTAL_WALL_STYLE"]).render(values),
+                                 "cockpit" if legacy else style)
+                warning = before["Before | warn when a wall style is unavailable"]
+                self.assertEqual(env.compile_expression(warning["when"])(values), legacy)
+                if legacy:
+                    self.assertEqual(env.from_string(warning["ansible.builtin.debug"]["msg"]).render(values),
+                                     "WARNING: portal_wall_style '%s' is unavailable. Using cockpit." % style)
 
 
 class EndToEndPlaybookChecks(unittest.TestCase):

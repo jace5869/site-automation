@@ -207,6 +207,61 @@ class MyAccessModelTests(unittest.TestCase):
         self.assertNotIn("Restricted fix", dumped)
         self.assertNotIn("SITEA-Hidden-Group", dumped)
 
+    def test_safe_groups_matches_domain_prefix_dn_templates_and_wall_readers(self):
+        tpl_dn = "CN=SITEA-VM-Patchers,OU=Groups,DC=corp,DC=example,DC=mil"
+        hidden_dn = "CN=SITEA-Hidden-Group,OU=Groups,DC=corp,DC=example,DC=mil"
+        cfg = sp.Config(make_env(self.tmp, {
+            "PORTAL_READERS": json.dumps(["VIEWER.ONLY.A.1111111111"]),
+            "PORTAL_REQUESTER_GROUPS": json.dumps([r"CORP\SITEA-Portal-Run"]),
+            "PORTAL_WALL_FEEDBACK_READERS": json.dumps(["SITEA-Wall-Readers"]),
+        }))
+        cn = "SCOPED.USER.B.2222222222"
+        cfg.ad_groups = FakeAdGroups(
+            memberships={
+                ("requesters", cn): [(r"CORP\SITEA-Portal-Run", "sAMAccountName")],
+                ("templates", cn): [(tpl_dn, "sAMAccountName")],
+                ("wall_readers", cn): [("SITEA-Wall-Readers", "sAMAccountName")],
+            },
+            ok=True, fresh=True, age=15,
+            groups_diag=[
+                {"role": "requesters", "name": "SITEA-Portal-Run", "found": True, "members": 3},
+                {"role": "templates", "name": "SITEA-VM-Patchers", "found": True, "members": 4},
+                {"role": "templates", "name": "SITEA-Hidden-Group", "found": True, "members": 2},
+                {"role": "wall_readers", "name": "SITEA-Wall-Readers", "found": True, "members": 5},
+                {"role": "admins", "name": "SITEA-Secret-Admins", "found": True, "members": 1},
+            ],
+        )
+        portal = sp.Portal(cfg, start_ad=False)
+        portal.actions["act_tpl"]["tid"] = 99
+        portal.actions["act_open"]["tid"] = 10
+        old_doc, old_err = cfg.access.read()
+        rev = cfg.access.revision(old_doc, old_err)
+        cfg.access.save({
+            "schema_version": 1,
+            "portal_template_access": {
+                "wf_99": {"template": "VM - patch", "run_groups": [tpl_dn], "approve_groups": [],
+                          "on_portal": True, "confirm_again": False},
+                "jt_10": {"template": "Net - ping", "run_groups": [hidden_dn], "approve_groups": [],
+                          "on_portal": True, "confirm_again": False},
+            },
+        }, rev, "ADMIN.ALICE.X.7777777777", "2026-11-27T12:00:00Z")
+        portal.admin_catalog.rows = {
+            "wf_99": {"key": "wf_99", "type": "workflow", "id": 99, "name": "VM - patch", "approval": True},
+            "jt_10": {"key": "jt_10", "type": "job", "id": 10, "name": "Net - ping", "approval": False},
+        }
+        portal.admin_catalog.at = NOW
+        portal.admin_catalog.mono = time.monotonic()
+        portal.admin_catalog.error = ""
+
+        doc = self._build(cfg, portal, cn)
+        by_key = {(g["role"], g["name"]): g for g in doc["ad"]["groups"]}
+        self.assertTrue(by_key[("requesters", "SITEA-Portal-Run")]["matched"])
+        self.assertTrue(by_key[("templates", "SITEA-VM-Patchers")]["matched"])
+        self.assertTrue(by_key[("wall_readers", "SITEA-Wall-Readers")]["matched"])
+        # Non-admin must STILL never see hidden template groups or admin groups
+        self.assertNotIn(("templates", "SITEA-Hidden-Group"), by_key)
+        self.assertNotIn(("admins", "SITEA-Secret-Admins"), by_key)
+
 
 class MyAccessHttpTests(unittest.TestCase):
     def setUp(self):

@@ -43,6 +43,7 @@ class Deploy(unittest.TestCase):
                                                  groups=[], vm_match=["*VMware*"],
                                                  vm_exclude=["*ESX*", "*ESXi*", "*vCenter*", "*VCSA*", "*vSphere*", "*Photon*", "*vCenter Server*"],
                                                  service_from="group:svc_*", site_from="group:loc_*",
+                                                 owner_property="Owner",
                                                  ca="", swis_url=values["portal_solarwinds_url"]))
                 overrides = Path(tmp) / ("case-%d.yml" % len(plays))
                 overrides.write_text(yaml.safe_dump(values))

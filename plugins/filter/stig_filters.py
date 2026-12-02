@@ -169,16 +169,185 @@ def answers_used(af, recheck=False):
                                                (" (answer key%s %s)" % ("" if len(keys) == 1 else "s", ", ".join(keys))) if keys else "")
 
 
+def win_stig_version_key(ver):
+    """Parse an Evaluate-STIG version string ('1.2604.0') into a comparable tuple ((1, 2604)), or () when unknown."""
+    s = str(ver or "").strip().lstrip("vV")
+    if not re.match(r"^\d+(?:\.\d+)*$", s):
+        return ()
+    parts = [int(x) for x in s.split(".")]
+    while len(parts) > 1 and parts[-1] == 0:
+        parts.pop()
+    return tuple(parts)
+
+
+def win_stig_pick_evaluate(candidates, evaluate=""):
+    """1.148.4: Pick ONE Evaluate-STIG copy (mirrors Select-EvaluateCandidate in roles/win_check_stig/files/win_stig.ps1).
+    If evaluate is explicitly set, returns it directly; else deduplicates candidates by script path, picks the newest
+    version (tie-breakers: SYSTEM task > scheduled task > newest mtime > path), and lists all other copies as
+    'older copy at <path> (<version>) - not used; remove it' (never deleting them)."""
+    if evaluate:
+        ev = str(evaluate).strip()
+        return {"chosen": {"folder": ev, "script": ev, "version": "", "found_by": "win_check_stig_evaluate"}, "older": []}
+    by_key = {}
+    order = []
+    for c in candidates or []:
+        if not isinstance(c, dict) or not c.get("script"):
+            continue
+        k = str(c["script"]).strip().rstrip("\\/").replace("/", "\\").lower()
+        if k in by_key:
+            prev = by_key[k]
+            if c.get("task_system") and not prev.get("task_system"):
+                by_key[k] = c
+            elif c.get("from_task") and not prev.get("from_task"):
+                by_key[k] = c
+            continue
+        by_key[k] = c
+        order.append(k)
+    items = [by_key[k] for k in order]
+    if not items:
+        return {"chosen": None, "older": []}
+
+    def _rank(c):
+        vk = win_stig_version_key(c.get("version"))
+        ts = 2 if c.get("task_system") else (1 if c.get("from_task") else 0)
+        return (1 if vk else 0, vk, ts, int(c.get("mtime") or 0), "")
+
+    best = items[0]
+    for c in items[1:]:
+        rb, rc = _rank(best), _rank(c)
+        if rc[:4] > rb[:4] or (rc[:4] == rb[:4] and str(c["script"]).lower() < str(best["script"]).lower()):
+            best = c
+    older = []
+    for c in items:
+        if c["script"] == best["script"]:
+            continue
+        folder = str(c.get("folder") or os.path.dirname(str(c["script"])))
+        ver = str(c.get("version") or "").strip()
+        vl = ver or "unknown version"
+        older.append({"path": folder, "script": c["script"], "version": ver,
+                      "note": "older copy at %s (%s) - not used; remove it" % (folder, vl)})
+    return {"chosen": best, "older": older}
+
+
+def win_stig_acl_decision(folder, before_safety, fix_acl=True, check_mode=False, after_safety=None, safe_to_fix_error=""):
+    """1.148.4: Pure-Python mirror of win_stig.ps1's pre-run ACL decision logic for the chosen Evaluate-STIG folder.
+    Returns {action: 'run'|'would_fix'|'refuse', run_as_system: bool, fix_attempted: bool, acl_fixed: bool, acl_fix: dict|None, why: str}."""
+    b = before_safety or {}
+    if b.get("safe"):
+        return {"action": "run", "run_as_system": True, "fix_attempted": False, "acl_fixed": False, "acl_fix": None, "why": ""}
+    summary = str(b.get("summary") or b.get("error") or b.get("reparse") or b.get("above") or b.get("inside") or "unsafe permissions")
+    no_fix = str(b.get("error") or b.get("reparse") or b.get("above") or safe_to_fix_error or "")
+    if no_fix:
+        return {"action": "refuse", "run_as_system": False, "fix_attempted": False, "acl_fixed": False,
+                "acl_fix": {"status": "refused", "folder": folder, "wrong": summary, "changed": "none (%s)" % no_fix},
+                "why": "Evaluate-STIG was found, but it is not run as SYSTEM: %s" % summary}
+    inside = str(b.get("inside") or summary)
+    if not fix_acl:
+        return {"action": "refuse", "run_as_system": False, "fix_attempted": False, "acl_fixed": False,
+                "acl_fix": {"status": "refused", "folder": folder, "wrong": inside,
+                            "changed": "none (win_check_stig_evaluate_fix_acl is false)"},
+                "why": "Evaluate-STIG was found, but it is not run as SYSTEM: %s" % inside}
+    if check_mode:
+        msg = "would fix the permissions of %s" % folder
+        return {"action": "would_fix", "run_as_system": False, "fix_attempted": False, "acl_fixed": False,
+                "acl_fix": {"status": "would_fix", "folder": folder, "wrong": inside, "changed": msg},
+                "why": "%s (Check mode: nothing changed, Evaluate-STIG not run as SYSTEM; %s)" % (msg, inside)}
+    a = after_safety if after_safety is not None else {"safe": False, "summary": inside}
+    if not a.get("safe"):
+        still = str(a.get("summary") or a.get("inside") or a.get("above") or inside)
+        return {"action": "refuse", "run_as_system": False, "fix_attempted": True, "acl_fixed": False,
+                "acl_fix": {"status": "failed", "folder": folder, "wrong": inside, "still_wrong": still,
+                            "changed": "attempted to fix permissions of %s, still unsafe: %s" % (folder, still)},
+                "why": "Evaluate-STIG was found, but it is not run as SYSTEM: permissions of %s are still unsafe after fixing (%s)" % (folder, still)}
+    return {"action": "run", "run_as_system": True, "fix_attempted": True, "acl_fixed": True,
+            "acl_fix": {"status": "fixed", "folder": folder, "wrong": inside,
+                        "changed": "owner set to Administrators (S-1-5-32-544); ACL set to SYSTEM (S-1-5-18) Full, "
+                                   "Administrators (S-1-5-32-544) Full, Users (S-1-5-32-545) ReadAndExecute, inheritance off (folder and contents)"},
+            "why": ""}
+
+
+def _older_copy_note(item):
+    """Format one unused Evaluate-STIG copy entry as 'older copy at <path> (<version>) - not used; remove it'."""
+    if isinstance(item, str):
+        return item.strip()
+    if not isinstance(item, dict):
+        return ""
+    if item.get("note"):
+        return str(item["note"]).strip()
+    path = str(item.get("path") or item.get("folder") or item.get("script") or "").strip()
+    if not path:
+        return ""
+    ver = str(item.get("version") or "").strip() or "unknown version"
+    return "older copy at %s (%s) - not used; remove it" % (path, ver)
+
+
+def stig_evaluate_sections(results):
+    """1.148.4: Report sections for Windows Evaluate-STIG folder permission fixes/checks and older unused copies.
+    Deduplicated per server (a server with multiple STIG checklists appears once)."""
+    acl_rows, acl_status = [], []
+    copy_rows = []
+    seen_acl = set()
+    seen_copy = set()
+    for c in results or []:
+        if not isinstance(c, dict):
+            continue
+        h = str(c.get("host") or "").strip() or _who(c)
+        hk = h.lower()
+        af = c.get("acl_fix")
+        if isinstance(af, dict) and af.get("folder") and hk not in seen_acl:
+            seen_acl.add(hk)
+            st = str(af.get("status") or "").lower()
+            acl_rows.append([h, str(af.get("folder") or ""), str(af.get("wrong") or ""), str(af.get("changed") or "")])
+            acl_status.append("info" if st == "fixed" else "warning")
+        for oc in c.get("older_copies") or []:
+            note = _older_copy_note(oc)
+            if not note:
+                continue
+            ck = (hk, note.lower())
+            if ck not in seen_copy:
+                seen_copy.add(ck)
+                copy_rows.append([h, note])
+    out = []
+    if acl_rows:
+        out.append({
+            "title": "Evaluate-STIG folder permissions",
+            "status": "warning" if "warning" in acl_status else "info",
+            "columns": ["Server", "Folder", "What was wrong", "What was changed"],
+            "rows": acl_rows,
+            "row_status": acl_status,
+            "text": "Before running Evaluate-STIG as SYSTEM, the job checks that only SYSTEM and Administrators own and can write to the chosen "
+                    "Evaluate-STIG folder. With win_check_stig_evaluate_fix_acl: true, it locks down only that folder (never anything outside it) "
+                    "and re-verifies; in Check mode it reports what it would fix without changing permissions or running as SYSTEM.",
+        })
+    if copy_rows:
+        out.append({
+            "title": "Evaluate-STIG - older copies found (not used)",
+            "status": "info",
+            "columns": ["Server", "Older copy"],
+            "rows": copy_rows,
+            "row_status": ["info"] * len(copy_rows),
+            "text": "The newest Evaluate-STIG copy found on each server was used; these older copies were not used and never deleted. Remove them to keep one copy per server.",
+        })
+    return out
+
+
 def evaluate_note(scan):
     """How Evaluate-STIG ran, past the usual: with answer files copied down for it (check_stig_evaluate_answers); and what
     went wrong that the job worked around: its checklist read although its own schema check rejected it, its checks that
-    failed ('' = nothing)."""
+    failed, folder ACL fixes, or unused older copies ('' = nothing)."""
     out = []
     af = scan.get("answers") or {}
     if af:
         out.append("with %d answer file%s from %s" % (af.get("count", 0), "" if af.get("count") == 1 else "s", af.get("source") or "the share"))
         if "used" in af:
             out.append(answers_used(af, bool(scan.get("vulns_asked"))))
+    acl_fix = scan.get("acl_fix")
+    if isinstance(acl_fix, dict) and acl_fix.get("folder"):
+        out.append("permissions of %s: %s (%s)" % (acl_fix.get("folder"), acl_fix.get("changed") or acl_fix.get("status", ""), acl_fix.get("wrong") or ""))
+    for oc in scan.get("older_copies") or []:
+        note = _older_copy_note(oc)
+        if note:
+            out.append(note)
     if scan.get("evaluate_rejected"):
         out.append("its checklist failed Evaluate-STIG's own schema check (moved to %s) - read anyway"
                    % os.path.dirname(scan["evaluate_rejected"][0]))
@@ -208,6 +377,8 @@ def stig_compare(scan, stigman=None, host="", severity=None, statuses=None, stig
            "stig_version": scan.get("stig_version", ""), "ssg_version": scan.get("ssg_version", ""),
            "scanner": scan.get("scanner", "OpenSCAP"), "scanner_before": scan.get("scanner_before", ""),
            "evaluate_note": evaluate_note(scan), "label": ("%s - %s" % (host, scan["label"])) if scan.get("label") else "",
+           "acl_fix": scan.get("acl_fix"), "older_copies": list(scan.get("older_copies") or []),
+           "evaluate_version": scan.get("evaluate_version", ""),
            "answer_files": scan.get("answer_files") or {},      # 1.77.1: the report's Answer files sections
            "key": each, "benchmark": scan.get("benchmark", ""), "platform": scan.get("platform", ""),
            "checklist_time": scan.get("checklist_time", ""), "found_by": scan.get("found_by", ""),
@@ -565,13 +736,17 @@ def stig_report_sections(results, list_max=200, portal_url=""):
                          "row_status": ["info"] * len(un_rows[:list_max]), "cell_status": un_cs[:list_max], "status": "info",
                          "text": "Report only: the checklist has no result for these rules yet (a rule new in the scan's STIG release, too)."
                                  + (" The first %d of %d (check_stig_list_max)." % (list_max, len(un_rows)) if len(un_rows) > list_max else "")})
+    sections.extend(stig_evaluate_sections(results))
     return sections
 
 
 def stig_lines(c):
     """One host's result in plain lines, for the job's output."""
     if not c.get("scanned"):
-        return ["%s: NOT SCANNED - %s" % (_who(c), c.get("why", ""))]
+        out = ["%s: NOT SCANNED - %s" % (_who(c), c.get("why", ""))]
+        if c.get("evaluate_note"):
+            out.append("  Evaluate-STIG: " + c["evaluate_note"])
+        return out
     cnt = c.get("counts") or {}
     sm = c.get("stigman") or {}
     out = ["%s: %s %s - %d pass, %d fail; drifted %d, new %d, fixed but open %d; STIG Manager: %s; disagree %d, by hand %s, left out %d" % (
@@ -794,16 +969,22 @@ def _recheck_how(scan):
 
 def _recheck_result(host, smc, sm, scan, asked, ign, sev_map, label, carry=False, statuses=None):
     rules = smc.get("rules") or {}
+    col_name = smc.get("collection") or sm.get("collection", "")
+    col_id = str(smc.get("collectionId") or sm.get("collectionId") or "")
+    asset_name = smc.get("asset", "") or sm.get("asset", "")
+    asset_id = str(smc.get("assetId") or sm.get("assetId") or "")
     out = {"host": host, "label": ("%s - %s" % (host, label)) if label else "", "benchmark": smc.get("benchmark", ""),
            "scanned": bool(scan and scan.get("scanned")), "why": (scan or {}).get("why", ""),
            "scanner": (scan or {}).get("scanner", ""), "stig_version": (scan or {}).get("stig_version", ""),
            "how": _recheck_how(scan or {}), "evaluate_note": evaluate_note(scan or {}), "saved": (scan or {}).get("saved") or {},
+           "acl_fix": (scan or {}).get("acl_fix"), "older_copies": list((scan or {}).get("older_copies") or []),
+           "evaluate_version": (scan or {}).get("evaluate_version", ""),
            "answer_files": (scan or {}).get("answer_files") or {},      # 1.77.1
-           "stigman": {"status": sm.get("status", ""), "why": sm.get("why", ""), "collection": sm.get("collection", ""),
-                       "asset": smc.get("asset", "") or sm.get("asset", ""), "revision": smc.get("revision", ""),
+           "stigman": {"status": sm.get("status", ""), "why": sm.get("why", ""), "collection": col_name,
+                       "collectionId": col_id, "asset": asset_name, "revision": smc.get("revision", ""),
                        "fqdn_differs": sm.get("fqdn_differs", "")},
            # what a write needs (playbooks/stigman_update.yml): the collection's and the asset's ids, when the scan answered
-           "collectionId": str(sm.get("collectionId") or ""), "assetId": str(smc.get("assetId") or sm.get("assetId") or ""),
+           "collectionId": col_id, "assetId": asset_id,
            "scan_time": (scan or {}).get("checklist_time") or (scan or {}).get("time") or "",
            "asked_open": len([1 for w, _ in asked.values() if w == "open"]),
            "asked_not_reviewed": len([1 for w, _ in asked.values() if w == "not_reviewed"]),
@@ -940,6 +1121,11 @@ def stig_recheck(sm, scans, host="", statuses=None, ignore=None, which=None, sev
             r["how"] = "in full - a new asset"
         if not scan:
             failed = next((s for s in scans if not s.get("scanned")), None)
+            if failed:
+                r["acl_fix"] = failed.get("acl_fix")
+                r["older_copies"] = list(failed.get("older_copies") or [])
+                r["evaluate_version"] = failed.get("evaluate_version", "")
+                r["evaluate_note"] = evaluate_note(failed)
             r["why"] = (failed or {}).get("why") or (
                 "Evaluate-STIG wrote no checklist of %s%s (it may not apply to this server, or win_check_stig_evaluate_select / "
                 "_exclude left it out)" % (smc.get("benchmark", ""), (" for " + smc["site"]) if smc.get("site") else "")
@@ -1008,6 +1194,59 @@ def _no_review(rev, earlier):
                                           SM_WORD.get(e["result"], e["result"]), e.get("status") or "-")
 
 
+_NOT_WRITTEN_NOTE = "Not written yet - written after approval in workflow 'STIG - recheck and update STIG Manager'"
+
+
+def _sm_target(obj):
+    """Extract (asset, collection, collectionId) from a recheck result, plan item, or update item."""
+    if not isinstance(obj, dict):
+        return ("", "", "")
+    sm = obj.get("stigman") if isinstance(obj.get("stigman"), dict) else {}
+    asset = str(obj.get("asset") or sm.get("asset") or "").strip()
+    col = str(obj.get("collection") or sm.get("collection") or "").strip()
+    cid = str(obj.get("collectionId") or sm.get("collectionId") or "").strip()
+    return (asset, col, cid)
+
+
+def _sm_target_label(obj):
+    asset, col, _ = _sm_target(obj)
+    if col and asset:
+        return "%s / %s" % (col, asset)
+    return col or asset or "-"
+
+
+def _sm_target_title(obj):
+    _, _, cid = _sm_target(obj)
+    return ("collectionId: %s" % cid) if cid else ""
+
+
+def _was_cell(was, rev="", earlier=None):
+    """Format a plan/update item's STIG Manager review snapshot: 'Open (submitted, 2026-11-05)' or 'no review'."""
+    w = was if isinstance(was, dict) else {}
+    if not w.get("result") and not w.get("status"):
+        return _no_review(rev, earlier)
+    return "%s (%s%s)" % (
+        SM_WORD.get(w.get("result"), w.get("result") or "Not Reviewed"),
+        w.get("status") or "-",
+        (", " + str(w["ts"])[:10]) if w.get("ts") else "",
+    )
+
+
+def _rows_titles(results, key, ncols, col_idx=1):
+    """Build per-cell hover titles (collectionId on col_idx) for a recheck table."""
+    out = []
+    any_t = False
+    for c in results:
+        t = _sm_target_title(c)
+        for _ in c.get(key) or []:
+            row = [""] * ncols
+            if t:
+                row[col_idx] = t
+                any_t = True
+            out.append(row)
+    return out if any_t else None
+
+
 def _ask_cell(r):
     """STIG Manager's review as it is: Open (accepted, 2026-08-15), Not a Finding (rejected, ...) - one that does not
     count - or no review (and the review of an earlier revision, when there is one)."""
@@ -1024,43 +1263,54 @@ def stig_recheck_sections(results, list_max=200):
     # 0.72.0: a new asset's every rule is in its own section (one row per asset, and what fails); the tables are the rest
     new = [c for c in results if c.get("create") and c.get("scanned")]
     old = [c for c in results if not (c.get("create") and c.get("scanned"))]
-    cols = ["Host", "STIG rule", "CAT", "Title"]
+    cols = ["Host", "Collection / asset", "STIG rule", "CAT", "Title"]
     sections = []
     upd_rows, upd_rs, upd_cs = _rows(old, "fixed", lambda c, r: [
-        _who(c), _rule_label(r), CAT.get(r.get("severity"), r.get("severity", "")), r["title"], "pass", _ask_cell(r), "Not a Finding"],
-        lambda r: ["", "", r["level"], "", "ok", "warning", "ok"])
+        _who(c), _sm_target_label(c), _rule_label(r), CAT.get(r.get("severity"), r.get("severity", "")), r["title"], "pass", _ask_cell(r), "Not a Finding"],
+        lambda r: ["", "", "", r["level"], "", "ok", "warning", "ok"])
+    upd_ct = _rows_titles(old, "fixed", 8)
     na_rows, na_rs, na_cs = _rows(old, "now_na", lambda c, r: [
-        _who(c), _rule_label(r), CAT.get(r.get("severity"), r.get("severity", "")), r["title"], "n/a", _ask_cell(r), "Not Applicable"],
-        lambda r: ["", "", r["level"], "", "info", "warning", "info"])
+        _who(c), _sm_target_label(c), _rule_label(r), CAT.get(r.get("severity"), r.get("severity", "")), r["title"], "n/a", _ask_cell(r), "Not Applicable"],
+        lambda r: ["", "", "", r["level"], "", "info", "warning", "info"])
+    na_ct = _rows_titles(old, "now_na", 8)
+    if upd_ct or na_ct:
+        upd_ct = (upd_ct or [[""] * 8 for _ in upd_rows]) + (na_ct or [[""] * 8 for _ in na_rows])
     upd_rows, upd_rs, upd_cs = upd_rows + na_rows, upd_rs + na_rs, upd_cs + na_cs
     an_rows, an_rs, an_cs = _rows(old, "answered", lambda c, r: [
-        _who(c), _rule_label(r), CAT.get(r.get("severity"), r.get("severity", "")), r["title"], SCAN_WORD.get(r["now"], r["now"]),
+        _who(c), _sm_target_label(c), _rule_label(r), CAT.get(r.get("severity"), r.get("severity", "")), r["title"], SCAN_WORD.get(r["now"], r["now"]),
         _ask_cell(r), SM_WORD.get(r["now"], r["now"]), _details_short(r) if r["now"] == "fail" else ""],
-        lambda r: ["", "", r["level"], "", SCAN_CHIP.get(r["now"], ""), "unknown", SM_CHIP.get(r["now"], ""), ""])
+        lambda r: ["", "", "", r["level"], "", SCAN_CHIP.get(r["now"], ""), "unknown", SM_CHIP.get(r["now"], ""), ""])
+    an_ct = _rows_titles(old, "answered", 9)
     so_rows, so_rs, so_cs = _rows(old, "still_open", lambda c, r: [
-        _who(c), _rule_label(r), CAT.get(r.get("severity"), r.get("severity", "")), r["title"], "FAIL", _ask_cell(r),
+        _who(c), _sm_target_label(c), _rule_label(r), CAT.get(r.get("severity"), r.get("severity", "")), r["title"], "FAIL", _ask_cell(r),
         ", ".join(r.get("scap") or []) or _details_short(r)],
-        lambda r: ["", "", r["level"], "", "critical", "warning", ""])
+        lambda r: ["", "", "", r["level"], "", "critical", "warning", ""])
+    so_ct = _rows_titles(old, "still_open", 8)
     bh_rows, bh_rs, bh_cs = _rows(old, "by_hand", lambda c, r: [
-        _who(c), _rule_label(r), CAT.get(r.get("severity"), r.get("severity", "")), r["title"], _ask_cell(r), r.get("no_answer", "")],
-        lambda r: ["", "", r["level"], "", "warning" if r["asked"] == "open" else "unknown", ""])
+        _who(c), _sm_target_label(c), _rule_label(r), CAT.get(r.get("severity"), r.get("severity", "")), r["title"], _ask_cell(r), r.get("no_answer", "")],
+        lambda r: ["", "", "", r["level"], "", "warning" if r["asked"] == "open" else "unknown", ""])
+    bh_ct = _rows_titles(old, "by_hand", 7)
     # 0.69.0: held back (the scan's STIG older - not Manual review) and carried forward (check_stig_recheck_carry_forward)
     he_rows, he_rs, he_cs = _rows(old, "held", lambda c, r: [
-        _who(c), _rule_label(r), CAT.get(r.get("severity"), r.get("severity", "")), r["title"], _ask_cell(r), r.get("no_answer", "")],
-        lambda r: ["", "", r["level"], "", "unknown", ""])
+        _who(c), _sm_target_label(c), _rule_label(r), CAT.get(r.get("severity"), r.get("severity", "")), r["title"], _ask_cell(r), r.get("no_answer", "")],
+        lambda r: ["", "", "", r["level"], "", "unknown", ""])
+    he_ct = _rows_titles(old, "held", 7)
     ca_rows, ca_rs, ca_cs = _rows(old, "carried", lambda c, r: [
-        _who(c), _rule_label(r), CAT.get(r.get("severity"), r.get("severity", "")), r["title"], SCAN_WORD.get(r["now"], r["now"]),
+        _who(c), _sm_target_label(c), _rule_label(r), CAT.get(r.get("severity"), r.get("severity", "")), r["title"], SCAN_WORD.get(r["now"], r["now"]),
         _ask_cell(r), SM_WORD.get(r["now"], r["now"])],
-        lambda r: ["", "", r["level"], "", SCAN_CHIP.get(r["now"], ""), "unknown", SM_CHIP.get(r["now"], "")])
+        lambda r: ["", "", "", r["level"], "", SCAN_CHIP.get(r["now"], ""), "unknown", SM_CHIP.get(r["now"], "")])
+    ca_ct = _rows_titles(old, "carried", 8)
     # 1.69.1: we wrote it Open, a person set it to Not a Finding / Not Applicable since, and the scan still says Open
     pe_rows, pe_rs, pe_cs = _rows(old, "person", lambda c, r: [
-        _who(c), _rule_label(r), CAT.get(r.get("severity"), r.get("severity", "")), r["title"], _ask_cell(r), "FAIL",
+        _who(c), _sm_target_label(c), _rule_label(r), CAT.get(r.get("severity"), r.get("severity", "")), r["title"], _ask_cell(r), "FAIL",
         r.get("sm_ours") or "-", ", ".join(r.get("scap") or []) or _details_short(r)],
-        lambda r: ["", "", r["level"], "", "warning", "critical", "", ""])
+        lambda r: ["", "", "", r["level"], "", "warning", "critical", "", ""])
+    pe_ct = _rows_titles(old, "person", 9)
     revs = next((c["revision_other"] for c in old if c.get("held") and c.get("revision_other")), "")
     ig_rows, ig_rs, ig_cs = _rows(old, "ignored", lambda c, r: [
-        _who(c), _rule_label(r), CAT.get(r.get("severity"), r.get("severity", "")), r["title"], SCAN_WORD.get(r["now"], r["now"] or "-"), _ask_cell(r)],
-        lambda r: ["", "", r["level"], "", SCAN_CHIP.get(r["now"], ""), ""])
+        _who(c), _sm_target_label(c), _rule_label(r), CAT.get(r.get("severity"), r.get("severity", "")), r["title"], SCAN_WORD.get(r["now"], r["now"] or "-"), _ask_cell(r)],
+        lambda r: ["", "", "", r["level"], "", SCAN_CHIP.get(r["now"], ""), ""])
+    ig_ct = _rows_titles(old, "ignored", 7)
     not_done = [c for c in results if not c.get("scanned")]
     head = recheck_headline(results)
     # 0.67.0, in the user's words: the middle tile is STIG Manager's reviews only - it read as changes to the hosts
@@ -1080,44 +1330,48 @@ def stig_recheck_sections(results, list_max=200):
         boxes.insert(3, _box("Held back: scan's STIG older", len(he_rows), "warning",
                              "not written - the rule changed since the scan's STIG%s: update Evaluate-STIG to STIG Manager's revision" % (
                                  (" (" + revs + ")") if revs else "")))
+    def _with_ct(sec, ct, cap=None):
+        if ct:
+            sec["cell_titles"] = ct[:cap] if cap else ct
+        return sec
     if upd_rows:
-        sections.append({"title": "1. Open in STIG Manager - the host passes now: update the review", "columns": cols + ["Scan now", "STIG Manager", "Set it to"],
+        sections.append(_with_ct({"title": "1. Open in STIG Manager - the host passes now: update the review", "columns": cols + ["Scan now", "STIG Manager", "Set it to"],
                          "rows": upd_rows, "row_status": ["info"] * len(upd_rows), "cell_status": upd_cs, "status": "info",
-                         "text": "Checked again on the host just now: these pass (or no longer apply). Set the reviews in STIG Manager as the last "
+                         "text": _NOT_WRITTEN_NOTE + ". Checked again on the host just now: these pass (or no longer apply). Set the reviews in STIG Manager as the last "
                                  "column says (this job never writes to it), and close their POA&M items. The checklist kept on the host "
-                                 "(the last column of Every host) has these results; STIG Manager can import it."})
+                                 "(the last column of Every host) has these results; STIG Manager can import it."}, upd_ct))
     if an_rows:
-        sections.append({"title": "2. Not Reviewed in STIG Manager - the scan has an answer", "columns": cols + ["Scan now", "STIG Manager", "Set it to", "What was found"],
+        sections.append(_with_ct({"title": "2. Not Reviewed in STIG Manager - the scan has an answer", "columns": cols + ["Scan now", "STIG Manager", "Set it to", "What was found"],
                          "rows": an_rows[:list_max], "row_status": ["info"] * len(an_rows[:list_max]), "cell_status": an_cs[:list_max], "status": "info",
-                         "text": "STIG Manager has no review that counts for these (none, Not Reviewed, or one rejected): the scan answered "
+                         "text": _NOT_WRITTEN_NOTE + ". STIG Manager has no review that counts for these (none, Not Reviewed, or one rejected): the scan answered "
                                  "them. A fail is Open - and a finding to fix or put on the POA&M."
-                                 + (" The first %d of %d (check_stig_list_max)." % (list_max, len(an_rows)) if len(an_rows) > list_max else "")})
+                                 + (" The first %d of %d (check_stig_list_max)." % (list_max, len(an_rows)) if len(an_rows) > list_max else "")}, an_ct, list_max))
     if so_rows:
-        sections.append({"title": "3. Still open - the scan agrees with STIG Manager", "columns": cols + ["Scan now", "STIG Manager", "What was found"],
+        sections.append(_with_ct({"title": "3. Still open - the scan agrees with STIG Manager", "columns": cols + ["Scan now", "STIG Manager", "What was found"],
                          "rows": so_rows[:list_max], "row_status": ["info"] * len(so_rows[:list_max]), "cell_status": so_cs[:list_max], "status": "info",
-                         "text": "Open in STIG Manager and the host still fails them: the review is right. With check_stig_update_refresh "
+                         "text": _NOT_WRITTEN_NOTE + ". Open in STIG Manager and the host still fails them: the review is right. With check_stig_update_refresh "
                                  "(the default) workflow 37's approval writes them again - Open, this scan's detail and today's date - so the "
                                  "review shows when it was last checked (never one that is Accepted)."
-                                 + (" The first %d of %d (check_stig_list_max)." % (list_max, len(so_rows)) if len(so_rows) > list_max else "")})
+                                 + (" The first %d of %d (check_stig_list_max)." % (list_max, len(so_rows)) if len(so_rows) > list_max else "")}, so_ct, list_max))
     if pe_rows:
-        sections.append({"title": "Set by a person since our last write - the scan still says Open",
+        sections.append(_with_ct({"title": "Set by a person since our last write - the scan still says Open",
                          "columns": cols + ["STIG Manager now", "Scan now", "Our last line", "What was found"],
                          "rows": pe_rows[:list_max], "row_status": ["warning"] * len(pe_rows[:list_max]), "cell_status": pe_cs[:list_max],
                          "status": "warning",
-                         "text": "workflow 37 wrote these as Open; a person set them to Not a Finding or Not Applicable after that, and the scan "
+                         "text": "Not written yet - never overwritten by workflow 'STIG - recheck and update STIG Manager'. Workflow 37 wrote these as Open; a person set them to Not a Finding or Not Applicable after that, and the scan "
                                  "on the host still fails them. Never written by the recheck: the person's answer stays. Check which is "
                                  "right - a false Open (the scan's check is wrong for this host: mark it so, or add the rule to "
                                  "check_stig_ignore_rules) or a finding set aside by mistake."
-                                 + (" The first %d of %d (check_stig_list_max)." % (list_max, len(pe_rows)) if len(pe_rows) > list_max else "")})
+                                 + (" The first %d of %d (check_stig_list_max)." % (list_max, len(pe_rows)) if len(pe_rows) > list_max else "")}, pe_ct, list_max))
     if ca_rows:
-        sections.append({"title": "4. Carried forward from an earlier revision (check_stig_recheck_carry_forward)",
+        sections.append(_with_ct({"title": "4. Carried forward from an earlier revision (check_stig_recheck_carry_forward)",
                          "columns": cols + ["Scan now", "STIG Manager", "Set it to"],
                          "rows": ca_rows[:list_max], "row_status": ["info"] * len(ca_rows[:list_max]), "cell_status": ca_cs[:list_max], "status": "info",
-                         "text": "DISA changed these rules since the scan's STIG, so STIG Manager has no review of them in its revision; the "
+                         "text": _NOT_WRITTEN_NOTE + ". DISA changed these rules since the scan's STIG, so STIG Manager has no review of them in its revision; the "
                                  "earlier revision's review counts and the scan (of that revision) agrees with it. Approved, the answer is "
                                  "written to the rule of STIG Manager's revision, with a comment that says it was carried forward - checked "
                                  "against the earlier revision's check, not this one. Update Evaluate-STIG to check them for real."
-                                 + (" The first %d of %d (check_stig_list_max)." % (list_max, len(ca_rows)) if len(ca_rows) > list_max else "")})
+                                 + (" The first %d of %d (check_stig_list_max)." % (list_max, len(ca_rows)) if len(ca_rows) > list_max else "")}, ca_ct, list_max))
     if new:
         rows, twice = [], _new_twice(new)
         for c in sorted(new, key=_who):
@@ -1132,7 +1386,7 @@ def stig_recheck_sections(results, list_max=200):
                          "columns": ["Host", "Asset name", "FQDN", "Collection", "STIG", "Not a Finding", "Open", "Not Applicable",
                                      "Manual review", "Held back", "Left out"],
                          "rows": rows, "row_status": ["info"] * len(rows),
-                         "text": "STIG Manager has no asset for these hosts in their collection (check_stig_stigman_collection), nor in any "
+                         "text": _NOT_WRITTEN_NOTE + ". STIG Manager has no asset for these hosts in their collection (check_stig_stigman_collection), nor in any "
                                  "other collection the job can read. Every rule was checked. Once approved, workflow 37 creates each "
                                  "asset with this name, FQDN and STIG (the collection's revision) and writes the scan's answers as its "
                                  "reviews; manual review, held back and left out stay Not Reviewed. Check the name is the one you "
@@ -1141,10 +1395,10 @@ def stig_recheck_sections(results, list_max=200):
                     key=lambda x: (SEV_ORDER.get(x[1].get("severity"), 3), _who(x[0]), x[1]["key"]))
         if nf:
             sections.append({"title": "New assets - what fails (Open once written)", "status": "warning", "columns": cols + ["What was found"],
-                             "rows": [[_who(c), _rule_label(r), CAT.get(r.get("severity"), r.get("severity", "")), r["title"], _details_short(r)]
+                             "rows": [[_who(c), _sm_target_label(c), _rule_label(r), CAT.get(r.get("severity"), r.get("severity", "")), r["title"], _details_short(r)]
                                       for c, r in nf[:list_max]],
                              "row_status": ["info"] * len(nf[:list_max]),
-                             "cell_status": [["", "", r["level"], "", ""] for _, r in nf[:list_max]],
+                             "cell_status": [["", "", "", r["level"], "", ""] for _, r in nf[:list_max]],
                              "text": "Open findings of the new assets: fix them, or put them on the POA&M."
                                      + (" The first %d of %d (check_stig_list_max)." % (list_max, len(nf)) if len(nf) > list_max else "")})
     if not (upd_rows or an_rows or ca_rows or new) and results:
@@ -1181,24 +1435,25 @@ def stig_recheck_sections(results, list_max=200):
                          "text": "For each rule above that fails: what Evaluate-STIG found on the host (its own header and separators left out)."
                                  + (" The first %d of %d (check_stig_list_max)." % (list_max, len(full)) if len(full) > list_max else "")})
     if he_rows:
-        sections.append({"title": "Held back - the scan's STIG is older than STIG Manager's", "columns": cols + ["STIG Manager", "Why"],
+        sections.append(_with_ct({"title": "Held back - the scan's STIG is older than STIG Manager's", "columns": cols + ["STIG Manager", "Why"],
                          "rows": he_rows[:list_max], "row_status": ["info"] * len(he_rows[:list_max]), "cell_status": he_cs[:list_max], "status": "warning",
-                         "text": "The scan answered these, but DISA changed the rule since the scan's STIG (a new rule id): STIG Manager keeps "
+                         "text": "Not written yet - update Evaluate-STIG before running workflow 'STIG - recheck and update STIG Manager'. The scan answered these, but DISA changed the rule since the scan's STIG (a new rule id): STIG Manager keeps "
                                  "the review of the old rule apart and has none in its revision, and the scan's answer is to the old check - "
                                  "so it is not written. They need a newer scan, not a person: update Evaluate-STIG to the revision STIG "
                                  "Manager uses and run the recheck again. Or set check_stig_recheck_carry_forward: true to write the earlier "
                                  "revision's answer where the scan agrees with it (said in each review's comment)."
-                                 + (" The first %d of %d (check_stig_list_max)." % (list_max, len(he_rows)) if len(he_rows) > list_max else "")})
+                                 + (" The first %d of %d (check_stig_list_max)." % (list_max, len(he_rows)) if len(he_rows) > list_max else "")}, he_ct, list_max))
     if bh_rows:
-        sections.append({"title": "Manual review - the scan gave no answer", "columns": cols + ["STIG Manager", "Why"],
+        sections.append(_with_ct({"title": "Manual review - the scan gave no answer", "columns": cols + ["STIG Manager", "Why"],
                          "rows": bh_rows[:list_max], "row_status": ["info"] * len(bh_rows[:list_max]), "cell_status": bh_cs[:list_max], "status": "info",
-                         "text": "DISA's manual checks (Evaluate-STIG leaves them Not Reviewed unless an answer file covers them), and rules not in the "
+                         "text": "Not written yet. DISA's manual checks (Evaluate-STIG leaves them Not Reviewed unless an answer file covers them), and rules not in the "
                                  "scan's STIG revision: a person reviews these."
-                                 + (" The first %d of %d (check_stig_list_max)." % (list_max, len(bh_rows)) if len(bh_rows) > list_max else "")})
+                                 + (" The first %d of %d (check_stig_list_max)." % (list_max, len(bh_rows)) if len(bh_rows) > list_max else "")}, bh_ct, list_max))
     if ig_rows:
-        sections.append({"title": "Left out on purpose - check_stig_ignore_rules", "columns": cols + ["Scan now", "STIG Manager"],
+        sections.append(_with_ct({"title": "Left out on purpose - check_stig_ignore_rules", "columns": cols + ["Scan now", "STIG Manager"],
                          "rows": ig_rows[:list_max], "row_status": ["info"] * len(ig_rows[:list_max]), "cell_status": ig_cs[:list_max], "status": "info",
-                         "text": "The scanner is known to get these wrong here: not sorted above."})
+                         "text": "The scanner is known to get these wrong here: not sorted above."}, ig_ct, list_max))
+    sections.extend(stig_evaluate_sections(results))
     return sections
 
 
@@ -1275,7 +1530,10 @@ def stig_recheck_lines(c):
     if c.get("new_import"):
         return ["%s: NO ASSET in STIG Manager (%s) - scanned in full, planned as a new asset (the new assets' report)" % (_who(c), smtxt)]
     if not c.get("scanned"):
-        return ["%s: NOT RECHECKED - %s" % (_who(c), c.get("why", ""))]
+        out = ["%s: NOT RECHECKED - %s" % (_who(c), c.get("why", ""))]
+        if c.get("evaluate_note"):
+            out.append("  Evaluate-STIG: " + c["evaluate_note"])
+        return out
     if c.get("create"):
         n = _new_counts(c)
         out = ["%s: NO ASSET in STIG Manager - %s; every rule checked: Not a Finding %d, Open %d, Not Applicable %d, manual review %d, "
@@ -1438,34 +1696,69 @@ def stig_update_sections(plan, list_max=200):
     if not plan:
         return [{"title": "Nothing to write to STIG Manager", "status": "ok", "top": True,
                  "lines": ["No review to change: the approval step is not asked for."]}]
+    shown = [p for p in plan if not p.get("new_asset")]
     rows = [[p["label"], "%s / %s" % (p["collection"], p["asset"]), "%s %s" % (p["benchmark"], p.get("revision", "")), "-", "-",
              "NEW ASSET%s, then its %d review(s): Not a Finding %d, Open %d, Not Applicable %d" % (
                  (" - FQDN " + p["fqdn"]) if p.get("fqdn") else "", p["reviews"], p["counts"].get("pass", 0), p["counts"].get("fail", 0),
                  p["counts"].get("notapplicable", 0)), "no asset", "created", "", ""] if p.get("kind") == "create" else
             [p["label"], "%s / %s" % (p["collection"], p["asset"]), p["benchmark"], p["v"], CAT.get(p["severity"], p["severity"]),
-             p["title"], ("%s (%s)" % (SM_WORD.get(p["was"]["result"], "Not Reviewed"), p["was"]["status"] or "-")) if p["was"]["result"]
-             else _no_review(p.get("revision"), p.get("earlier")),
+             p["title"], _was_cell(p.get("was"), p.get("revision"), p.get("earlier")),
              ("Open - refreshed (still Open)" if p.get("kind") == "refresh" else SM_WORD.get(p["result"], p["result"])), p["status"],
              "kept" if p["comment"] is None else "ours first, a person's kept" if p.get("comment_merge") else "set"]
-            for p in plan if not p.get("new_asset")]
+            for p in shown]
+    ct = [["", _sm_target_title(p)] + [""] * 8 for p in shown[:list_max]]
     news = len([p for p in plan if p.get("kind") == "create"])
     fresh = len([p for p in plan if p.get("kind") == "refresh"])
-    return [{"title": "Approve writes these reviews to STIG Manager" + (" and creates %d asset%s" % (news, "" if news == 1 else "s") if news else "")
-             + (" (%d refreshed: still Open, a new date)" % fresh if fresh else ""),
-             "status": "warning", "top": True,
-             "columns": ["Host", "Collection / asset", "STIG", "Rule", "CAT", "Title", "STIG Manager now", "Written as", "Status", "Comment"],
-             "rows": rows[:list_max], "row_status": ["info"] * len(rows[:list_max]),
-             "text": "The approval step's next job writes exactly these reviews - nothing else: no collection, user or other review "
-                     "is changed, and no asset but the new ones (NEW ASSET: created with that name and STIG, then the scan's answers "
-                     "written as its reviews - the update does not create one that is there by then). Each review is written only if "
-                     "it is still as it was read here (STIG Manager now); one changed since is left, and said. The detail is what the "
-                     "scan found. The comment: our line with today's date, first; a person's comment kept below it (an older line of "
-                     "ours is the one replaced). Refreshed (check_stig_update_refresh): still Open, written again so the review has "
-                     "today's scan and date. Protected reviews are not here: see Protected - left as they are."
-                     + (" The first %d of %d (check_stig_list_max)." % (list_max, len(rows)) if len(rows) > list_max else "")}]
+    sec = {"title": "Approve writes these reviews to STIG Manager" + (" and creates %d asset%s" % (news, "" if news == 1 else "s") if news else "")
+           + (" (%d refreshed: still Open, a new date)" % fresh if fresh else ""),
+           "status": "warning", "top": True,
+           "columns": ["Host", "Collection / asset", "STIG", "Rule", "CAT", "Title", "STIG Manager now", "Written as", "Status", "Comment"],
+           "rows": rows[:list_max], "row_status": ["info"] * len(rows[:list_max]),
+           "text": _NOT_WRITTEN_NOTE + ". The approval step's next job writes exactly these reviews - nothing else: no collection, user or other review "
+                   "is changed, and no asset but the new ones (NEW ASSET: created with that name and STIG, then the scan's answers "
+                   "written as its reviews - the update does not create one that is there by then). Each review is written only if "
+                   "it is still as it was read here (STIG Manager now); one changed since is left, and said. The detail is what the "
+                   "scan found. The comment: our line with today's date, first; a person's comment kept below it (an older line of "
+                   "ours is the one replaced). Refreshed (check_stig_update_refresh): still Open, written again so the review has "
+                   "today's scan and date. Protected reviews are not here: see Protected - left as they are."
+                   + (" The first %d of %d (check_stig_list_max)." % (list_max, len(rows)) if len(rows) > list_max else "")}
+    if any(r[1] for r in ct):
+        sec["cell_titles"] = ct
+    return [sec]
 
 
 UPDATE_BAD = ("rejected", "error", "bad", "not as written", "no grant", "asset not created")
+
+_NOT_WRITTEN_WHY = {
+    "would write": "check mode - nothing written",
+    "already so": "STIG Manager already holds this result and status",
+    "changed since": "review changed in STIG Manager since the check - left as it is",
+    "protected": "protected review (RA, POA&M, Accepted, or person override) - left as it is",
+    "has attachments": "review has attachments in STIG Manager - left as it is",
+    "rejected": "rejected by STIG Manager",
+    "no grant": "client lacks write grant in this collection",
+    "error": "STIG Manager API request failed",
+    "bad": "invalid plan item - not written",
+    "not as written": "STIG Manager did not hold the written result and status on read-back",
+    "asset not created": "new asset was not created - review not written",
+    "asset not moved": "asset was not moved - review not written",
+    "STIG not assigned": "STIG was not assigned to asset - review not written",
+}
+
+_REASON_CHIPS = (
+    ("rejected", "Rejected", "critical"),
+    ("no grant", "No grant", "critical"),
+    ("changed since", "Changed since", "warning"),
+    ("protected", "Protected", "info"),
+    ("has attachments", "Has attachments", "info"),
+    ("already so", "Already so", "ok"),
+    ("error", "Error", "critical"),
+    ("not as written", "Not as written", "critical"),
+    ("bad", "Invalid", "critical"),
+    ("asset not created", "Asset not created", "critical"),
+    ("asset not moved", "Asset not moved", "critical"),
+    ("STIG not assigned", "STIG not assigned", "critical"),
+)
 
 
 def _is_new(p):
@@ -1509,18 +1802,21 @@ def stig_update_protected_section(items, list_max=200):
     if not items:
         return []
     rows = [[p.get("label", ""), "%s / %s" % (p.get("collection", ""), p.get("asset", "")), p.get("v", ""), p.get("title", ""),
-             ("%s (%s)" % (SM_WORD.get(p["was"]["result"], p["was"]["result"]), p["was"].get("status") or "-"))
-             if (p.get("was") or {}).get("result") else "no review",
+             _was_cell(p.get("was"), p.get("revision"), p.get("earlier")),
              "Open - refreshed (still Open)" if p.get("kind") == "refresh" else SM_WORD.get(p.get("result"), p.get("result")),
              p["protected"]] for p in items]
-    return [{"title": "Protected - left as they are (%d)" % len(items), "status": "info", "top": True,
-             "columns": ["Host", "Collection / asset", "Rule", "Title", "STIG Manager now", "The scan says", "Why left"],
-             "rows": rows[:list_max], "row_status": ["info"] * len(rows[:list_max]),
-             "text": "Never handed to the approval, and never written: a review with attachments (evidence a person attached - "
-                     "check_stig_update_skip_attachments), one whose detail or comment says RA, Risk Acceptance, POAM or POA&M "
-                     "(stigman_protect_words), and one that is Accepted when check_stig_update_overwrite_accepted is false. The "
-                     "update checks them again just before it writes. Review them in STIG Manager if the scan's result is right."
-                     + (" The first %d of %d (check_stig_list_max)." % (list_max, len(rows)) if len(rows) > list_max else "")}]
+    ct = [["", _sm_target_title(p)] + [""] * 5 for p in items[:list_max]]
+    sec = {"title": "Protected - left as they are (%d)" % len(items), "status": "info", "top": True,
+           "columns": ["Host", "Collection / asset", "Rule", "Title", "STIG Manager now", "The scan says", "Why left"],
+           "rows": rows[:list_max], "row_status": ["info"] * len(rows[:list_max]),
+           "text": "Not written yet - never handed to approval in workflow 'STIG - recheck and update STIG Manager': a review with attachments (evidence a person attached - "
+                   "check_stig_update_skip_attachments), one whose detail or comment says RA, Risk Acceptance, POAM or POA&M "
+                   "(stigman_protect_words), and one that is Accepted when check_stig_update_overwrite_accepted is false. The "
+                   "update checks them again just before it writes. Review them in STIG Manager if the scan's result is right."
+                   + (" The first %d of %d (check_stig_list_max)." % (list_max, len(rows)) if len(rows) > list_max else "")}
+    if any(r[1] for r in ct):
+        sec["cell_titles"] = ct
+    return [sec]
 
 
 def stig_update_lines(plan):
@@ -1550,6 +1846,34 @@ def stig_update_item_lines(items):
     return out
 
 
+def _update_was_now(i):
+    """Format 'was (result, status, date) -> now' for a stigman_update row."""
+    state = str(i.get("state") or "")
+    was_txt = _was_cell(i.get("was") or {})
+    want_txt = "%s (%s)" % (SM_WORD.get(i.get("result"), i.get("result") or "-"), i.get("status") or "-")
+    after = i.get("after") if isinstance(i.get("after"), dict) and (i["after"].get("result") or i["after"].get("status")) else None
+    before = i.get("before") if isinstance(i.get("before"), dict) and (i["before"].get("result") or i["before"].get("status")) else None
+    if state == "written":
+        return "%s -> %s" % (was_txt, _was_cell(after) if after else want_txt)
+    if state == "would write":
+        return "%s -> %s (planned)" % (was_txt, want_txt)
+    if state == "already so":
+        return "%s -> %s (already so)" % (was_txt, _was_cell(before) if before else want_txt)
+    cur_txt = _was_cell(after) if after else (_was_cell(before) if before else was_txt)
+    return "%s -> %s (wanted %s)" % (was_txt, cur_txt, want_txt)
+
+
+def _update_why(i):
+    """Guarantee every not-written review row carries an explicit reason."""
+    state = str(i.get("state") or "")
+    why = str(i.get("why") or "").strip()
+    if state == "written":
+        return why
+    if why:
+        return why
+    return _NOT_WRITTEN_WHY.get(state, "not written (%s)" % (state or "unknown"))
+
+
 def stig_update_report(items, check=False, error="", planned=0, source=""):
     """playbooks/stigman_update.yml's report: each review of the plan, what became of it in STIG Manager; a new asset in one row.
     source: import - the plan is workflow 40's (the checklist import), not the STIG recheck's."""
@@ -1568,11 +1892,20 @@ def stig_update_report(items, check=False, error="", planned=0, source=""):
     bad = sum(n[k] for k in UPDATE_BAD) + nbad + fbad + n["asset not moved"] + n["STIG not assigned"]
     status = "critical" if (error or bad) else "warning" if n["changed since"] else "ok"
     chip = {"written": "ok", "would write": "info", "already so": "ok", "changed since": "warning", "has attachments": "info", "protected": "info"}
-    word = lambda h: ("%s (%s)" % (SM_WORD.get(h.get("result"), h.get("result")), h.get("status") or "-")) if (h or {}).get("result") else "no review"
-    rows = [[i.get("host", ""), i.get("asset", ""), i.get("v", "") or i.get("ruleId", ""), word(i.get("was") or {}),
-             word(i.get("before") or {}) if "before" in i else "-", "%s (%s)" % (SM_WORD.get(i.get("result"), i.get("result")), i.get("status")),
-             i.get("state", ""), i.get("why", "")] for i in revs if not i.get("new_asset") or i.get("state") in UPDATE_BAD]
     shown = [i for i in revs if not i.get("new_asset") or i.get("state") in UPDATE_BAD]
+    rows, row_st, cell_st, cell_ti = [], [], [], []
+    for i in shown:
+        st = str(i.get("state") or "")
+        col = str(i.get("collection") or "").strip() or (("collection " + str(i.get("collectionId"))) if i.get("collectionId") else "-")
+        cid = str(i.get("collectionId") or "").strip()
+        asset = str(i.get("asset") or i.get("host") or "-").strip()
+        host = str(i.get("host") or "").strip()
+        rule = str(i.get("v") or i.get("ruleId") or "-").strip()
+        rst = "critical" if st in UPDATE_BAD or st in ("asset not moved", "STIG not assigned") else chip.get(st, "")
+        rows.append([col, asset, rule, _update_was_now(i), st, _update_why(i)])
+        row_st.append(rst)
+        cell_st.append(["", "", "", "", rst or "info", ""])
+        cell_ti.append([("collectionId: %s" % cid) if cid else "", ("host: %s" % host) if host and host != asset else "", "", "", "", ""])
     made = len([i for i in news if i.get("state") in ("created", "would create")])
     title = ("STIG Manager update (Check): %d review(s) would be written" % n["would write"]) if check else (
         "STIG Manager update: %d review(s) written" % n["written"])
@@ -1593,62 +1926,92 @@ def stig_update_report(items, check=False, error="", planned=0, source=""):
     nassigned = len([i for i in assigns if i.get("state") in ("assigned", "would assign", "already so")])
     one = lambda k, a, b: a if k == 1 else b
     w_n = n["would write"] if check else n["written"]
+    reason_counts = [(k, lbl, st_c, n[k]) for k, lbl, st_c in _REASON_CHIPS if n.get(k)]
+    not_written_revs = sum(cnt for _, _, _, cnt in reason_counts)
+    not_written_total = not_written_revs + nbad + fbad
+    reason_parts = ["%d %s" % (cnt, k) for k, _, _, cnt in reason_counts]
+    if nbad:
+        reason_parts.append("%d asset not created" % nbad)
+    if fbad:
+        reason_parts.append("%d move/assign failed" % fbad)
     h_counts = [[k, w, st] for k, w, st in (
         (bad, "not written", "critical"),
+        (n["changed since"], "changed since", "warning"),
+        (n["protected"], "protected", "info"),
+        (n["has attachments"], "has attachments", "info"),
+        (n["already so"], "already so", "ok"),
         (w_n, one(w_n, "review would be written", "reviews would be written") if check else one(w_n, "review written", "reviews written"), "ok"),
         (made if news else 0, one(made, "asset would be created", "assets would be created") if check else one(made, "asset created", "assets created"), "ok"),
         (nmoved, one(nmoved, "asset would be moved", "assets would be moved") if check else one(nmoved, "asset moved", "assets moved"), "ok"),
         (nassigned, one(nassigned, "STIG would be assigned", "STIGs would be assigned") if check else "STIGs assigned", "ok")) if k] or [["no", "reviews written", "ok"]]
     sections = []
     if error:
-        sections.append({"title": "Nothing written", "status": "critical", "lines": [error]})
+        sections.append({"title": "Nothing written", "status": "critical", "role": "summary", "collapsed": False, "lines": [error]})
     if news:
         nchip = {"created": "ok", "would create": "info", "there from an earlier run": "ok", "there since the check": "critical",
                  "bad": "critical", "error": "critical", "no grant": "critical"}
-        sections.append({"title": "New assets", "status": "critical" if nbad else "ok",
+        sections.append({"title": "New assets", "status": "critical" if nbad else "ok", "role": "summary",
+            "collapsed": bool(rows),
             "columns": ["Host", "Asset", "FQDN", "Collection", "STIG", "Result", "Its reviews", "Why"],
             "rows": [[i.get("host", ""), i.get("asset", ""), i.get("fqdn") or "-", i.get("collection", ""),
                       "%s %s" % (i.get("benchmark", ""), i.get("revision", "")), i.get("state", ""), _new_states(items, i.get("asset")),
                       i.get("why", "")] for i in news],
             "row_status": [nchip.get(i.get("state"), "") for i in news],
-            "text": ("The checklists' host names the check found no asset for: created only if still not there (one made since "
-                     "the check is left, nothing is written to it and the job fails; one this plan made on an earlier run is used), with every STIG their checklists matched, then the "
-                     "checklists' answers written as its reviews and read back. Its reviews are counted here; one not written is "
-                     "also listed below.") if source == "import" else
-                    "The hosts the check found no asset for: created only if still not there (an asset of the host's made since "
-                    "the check is left, nothing is written to it and the job fails; one this plan made on an earlier run is used), with the host's STIG, then the scan's answers written as "
-                    "its reviews and read back. Its reviews are counted here; one not written is also listed below."})
+            "text": "Hosts with no STIG Manager asset created only if still absent, then their reviews written and read back.",
+            "text_more": ("The checklists' host names the check found no asset for: created only if still not there (one made since "
+                          "the check is left, nothing is written to it and the job fails; one this plan made on an earlier run is used), with every STIG their checklists matched, then the "
+                          "checklists' answers written as its reviews and read back. Its reviews are counted here; one not written is "
+                          "also listed below.") if source == "import" else
+                         "The hosts the check found no asset for: created only if still not there (an asset of the host's made since "
+                         "the check is left, nothing is written to it and the job fails; one this plan made on an earlier run is used), with the host's STIG, then the scan's answers written as "
+                         "its reviews and read back. Its reviews are counted here; one not written is also listed below."})
     if firsts:
-        sections.append({"title": "Moves and STIG assignments", "status": "critical" if fbad else "ok",
+        sections.append({"title": "Moves and STIG assignments", "status": "critical" if fbad else "ok", "role": "summary",
+            "collapsed": bool(rows or news),
             "columns": ["Host", "Asset", "What", "Result", "Why"],
             "rows": [[i.get("host", ""), i.get("asset", ""), ("from %s to %s" % (i.get("from", ""), i.get("collection", ""))) if i.get("kind") == "move"
                       else "%s in %s" % (i.get("benchmark", ""), i.get("collection", "")), i.get("state", ""), i.get("why", "")] for i in firsts],
             "row_status": ["ok" if i.get("state") in fok else "critical" for i in firsts],
-            "text": "Done before the reviews, each checked again first. A move keeps the asset's reviews and their history, its STIGs, "
-                    "metadata and labels; a Restricted grant in the collection it leaves loses it - an asset such a grant reaches is not "
-                    "moved (a person decides). The reviews of an asset not moved, or of a STIG not assigned, are not written."})
+            "text": "Asset moves and STIG assignments checked and applied before writing reviews.",
+            "text_more": "Done before the reviews, each checked again first. A move keeps the asset's reviews and their history, its STIGs, "
+                         "metadata and labels; a Restricted grant in the collection it leaves loses it - an asset such a grant reaches is not "
+                         "moved (a person decides). The reviews of an asset not moved, or of a STIG not assigned, are not written."})
     if rows:
-        sections.append({"title": "Each review of the plan", "status": status,
-                         "columns": ["Host", "Asset", "Rule", "Read by the check", "STIG Manager before", "Written as", "Result", "Why"],
-                         "rows": rows, "row_status": ["critical" if i.get("state") in UPDATE_BAD else chip.get(i.get("state"), "") for i in shown],
-                         "text": "Only the reviews the approval allowed (the check's plan). Each was read again first: one changed in STIG "
-                                 "Manager since the check is left as it is, and so is one with attachments (evidence a person "
-                                 "attached stays with its result) and one protected (RA, Risk Acceptance, POAM or POA&M in its "
-                                 "detail or comment - stigman_protect_words; Accepted, when the setting does not allow it). A written review was read back. STIG Manager keeps each "
-                                 "review's history: what it was is there too. No collection, user or other review was changed, nor "
-                                 "an asset that was there" + ("." if not firsts else
-                                                              " - but the moves and STIG assignments above, each as the approval allowed it.")})
+        wsec = {
+            "title": "Written to STIG Manager", "status": status, "role": "summary", "collapsed": False,
+            "columns": ["Collection", "Asset", "Rule", "Was -> now", "State", "Why"],
+            "kinds": ["wrap", "wrap", "nw", "wrap", "nw", "wrap"],
+            "rows": rows, "row_status": row_st, "cell_status": cell_st,
+            "text": "Approved reviews checked against STIG Manager; each was re-read first, written only if unchanged and unprotected, and read back.",
+            "text_more": "Only the reviews the approval allowed (the check's plan). Each was read again first: one changed in STIG "
+                         "Manager since the check is left as it is, and so is one with attachments (evidence a person "
+                         "attached stays with its result) and one protected (RA, Risk Acceptance, POAM or POA&M in its "
+                         "detail or comment - stigman_protect_words; Accepted, when the setting does not allow it). A written review was read back. STIG Manager keeps each "
+                         "review's history: what it was is there too. No collection, user or other review was changed, nor "
+                         "an asset that was there" + ("." if not firsts else
+                                                      " - but the moves and STIG assignments above, each as the approval allowed it."),
+        }
+        if any(any(c for c in r) for r in cell_ti):
+            wsec["cell_titles"] = cell_ti
+        sections.append(wsec)
     elif not error and not news and not firsts:
-        sections.append({"title": "Nothing to write", "status": "ok", "lines": ["The check's plan has no review (%d)." % planned]})
+        sections.append({"title": "Nothing to write", "status": "ok", "role": "summary", "collapsed": False,
+                         "lines": ["The check's plan has no review (%d)." % planned]})
+    summary = [{"label": "Written" if not check else "Would write", "value": w_n, "status": "ok"}]
+    if news:
+        summary.append({"label": "New assets" if not check else "Would create", "value": made, "status": "ok"})
+    summary.append({
+        "label": "Not written",
+        "value": not_written_total,
+        "status": "critical" if bad else ("warning" if n["changed since"] else ("info" if not_written_total else "ok")),
+        "note": ", ".join(reason_parts) if reason_parts else "none",
+    })
+    for _, lbl, st_c, cnt in reason_counts:
+        summary.append({"label": lbl, "value": cnt, "status": st_c})
     return {"title": title, "head_name": "STIG Manager update", "head_counts": h_counts, "head_scope": ["Check: nothing written"] if check else None,
             "status": status, "subtitle": "The reviews approved in workflow 40 (the checklist import)" if source == "import" else
-                                                     "The reviews approved in workflow 37 (the STIG recheck)",
-            "summary": [{"label": "Written" if not check else "Would write", "value": n["would write"] if check else n["written"], "status": "ok"}]
-                       + ([{"label": "New assets" if not check else "Would create", "value": made, "status": "ok"}] if news else []) + [
-                        {"label": "Already so", "value": n["already so"]},
-                        {"label": "Changed since the check", "value": n["changed since"], "status": "warning" if n["changed since"] else "ok"},
-                        {"label": "Protected (left)", "value": n["has attachments"] + n["protected"]},
-                        {"label": "Not written", "value": bad, "status": "critical" if bad else "ok"}],
+                                                     "The reviews approved in workflow 'STIG - recheck and update STIG Manager' (workflow 37)",
+            "summary": summary,
             "sections": sections,
             "footer": "STIG Manager: GET and POST of these reviews only%s%s%s (playbooks/stigman_update.yml)." % (
                 ", and POST /assets for the new assets" if news else "",
@@ -1679,9 +2042,15 @@ def stig_fixed_open(results, read_at="", max_rows=500):
 
 
 def _group_recheck_rules(items):
-    """Group (host, record, action_meta, why_txt) pairs by rule key/id -> list of grouped_items sorted worst/commonest first."""
+    """Group rule-host-asset entries by STIG rule -> list of grouped_items sorted worst/commonest first.
+    Preserves one entry per (host, collection, asset) so a host mapped to multiple assets/collections lists each."""
     buckets = {}
-    for host, rec, meta_txt, why_txt, sev_in in items:
+    for item in items:
+        if len(item) >= 9:
+            host, rec, meta_txt, why_txt, sev_in, asset, col, cid, sm_now = item[:9]
+        else:
+            host, rec, meta_txt, why_txt, sev_in = item[:5]
+            asset, col, cid, sm_now = "", "", "", ""
         rkey = str(rec.get("key") or rec.get("v") or rec.get("ruleId") or rec.get("stigid") or "").strip()
         rtitle = str(rec.get("title") or rkey or "").strip()
         raw_s = str(rec.get("severity") or "").strip().lower()
@@ -1694,6 +2063,8 @@ def _group_recheck_rules(items):
             "sev_ord": SEV_ORDER.get(raw_s, 3),
             "meta": [],
             "hosts": [],
+            "entries": [],
+            "_seen": set(),
             "lines": [],
         })
         if SEV_ORDER.get(sev_in, 4) < SEV_ORDER.get(b["sev"], 4):
@@ -1701,19 +2072,38 @@ def _group_recheck_rules(items):
         if meta_txt and meta_txt not in b["meta"]:
             b["meta"].append(meta_txt)
         h = str(host or "").strip()
+        a_s = str(asset or "").strip()
+        c_s = str(col or "").strip()
+        cid_s = str(cid or "").strip()
+        sm_s = str(sm_now or "").strip()
         if h and h not in b["hosts"]:
             b["hosts"].append(h)
+        ek = (h.lower(), (cid_s or c_s).lower(), a_s.lower())
+        if ek not in b["_seen"]:
+            b["_seen"].add(ek)
+            b["entries"].append({
+                "host": h,
+                "asset": a_s or h,
+                "collection": c_s or "-",
+                "collection_id": cid_s,
+                "sm": sm_s or "-",
+                "action": str(meta_txt or "").strip(),
+                "why": str(why_txt or "").strip(),
+            })
         if why_txt and len(b["lines"]) < 3 and why_txt not in b["lines"]:
             b["lines"].append("%s: %s" % (h, why_txt) if h else why_txt)
     out = []
-    for (_, cat), b in sorted(buckets.items(), key=lambda kv: (kv[1]["sev_ord"], -len(kv[1]["hosts"]), kv[0][0])):
+    for (_, cat), b in sorted(buckets.items(), key=lambda kv: (kv[1]["sev_ord"], -len(kv[1]["entries"]), kv[0][0])):
         meta_parts = [p for p in ([cat] if cat else []) + b["meta"][:2] if p]
         out.append({
             "code": b.get("code", ""),
+            "title": b["text"],
             "text": b["text"],
             "meta": " · ".join(meta_parts),
-            "count": len(b["hosts"]),
+            "count": len(b["entries"]) or len(b["hosts"]),
             "hosts": b["hosts"],
+            "entries": b["entries"],
+            "status": b["sev"],
             "severity": b["sev"],
             "lines": b["lines"],
         })
@@ -1723,7 +2113,7 @@ def _group_recheck_rules(items):
 def stig_recheck_web_sections(results, plan=None, protected=None, answer_files=None, list_max=200):
     """1.146.0 (R1-R9): Cross-server rule-grouped summary sections for STIG recheck web reports.
     All per-host detail lives inside expandable Servers rows (stig_recheck_server_view); sections below
-    group findings by STIG rule with host counts and collapse secondary/notes groups."""
+    group findings by STIG rule with host/asset/collection/STIG-Manager-state rows and collapse secondary/notes groups."""
     results = [r for r in (results or []) if isinstance(r, dict)]
     new = [c for c in results if c.get("create") and c.get("scanned")]
     old = [c for c in results if not (c.get("create") and c.get("scanned"))]
@@ -1739,51 +2129,59 @@ def stig_recheck_web_sections(results, plan=None, protected=None, answer_files=N
             to_r = "Open - refreshed" if p.get("kind") == "refresh" else SM_WORD.get(p.get("result"), p.get("result") or "")
             sev = "warning" if p.get("result") == "fail" and str(p.get("severity") or "").lower() in ("high", "critical") else "info"
             rec = {"key": p.get("v") or p.get("ruleId"), "title": p.get("title"), "severity": p.get("severity")}
-            tw_pairs.append((p.get("host") or p.get("label") or "", rec, "%s -> %s" % (was_r, to_r), "", sev))
+            asset, col, cid = _sm_target(p)
+            sm_now = _was_cell(p.get("was"), p.get("revision"), p.get("earlier"))
+            tw_pairs.append((p.get("host") or p.get("label") or "", rec, "%s -> %s" % (was_r, to_r), "", sev, asset, col, cid, sm_now))
     else:
         for c in old:
             h = c.get("host") or _who(c)
+            asset, col, cid = _sm_target(c)
             for k, word in (("fixed", "-> Not a Finding"), ("now_na", "-> Not Applicable")):
                 for r in c.get(k) or []:
                     if not r.get("sm_protect"):
-                        tw_pairs.append((h, r, word, "", "info"))
+                        tw_pairs.append((h, r, word, "", "info", asset, col, cid, _ask_cell(r)))
             for k in ("answered", "carried"):
                 for r in c.get(k) or []:
                     if not r.get("sm_protect"):
                         now = r.get("now") or ""
-                        tw_pairs.append((h, r, "answered " + SM_WORD.get(now, now), "", "warning" if now == "fail" else "info"))
+                        tw_pairs.append((h, r, "answered " + SM_WORD.get(now, now), "", "warning" if now == "fail" else "info", asset, col, cid, _ask_cell(r)))
 
     so_pairs, pn_pairs, pr_pairs, pe_pairs, he_pairs, bh_pairs = [], [], [], [], [], []
     for c in old:
         h = c.get("host") or _who(c)
+        asset, col, cid = _sm_target(c)
         for r in c.get("still_open") or []:
             det = _details_short(r)
             sev = r.get("level") or ("critical" if r.get("severity") == "high" else "warning")
-            so_pairs.append((h, r, "Open · still fails", det, sev))
+            sm_now = _ask_cell(r)
+            so_pairs.append((h, r, "Open · still fails", det, sev, asset, col, cid, sm_now))
             if r.get("sm_protect") and protected is None:
-                pr_pairs.append((h, r, r["sm_protect"], det, "info"))
+                pr_pairs.append((h, r, r["sm_protect"], det, "info", asset, col, cid, sm_now))
         for k, lbl in (("fixed", "Not a Finding"), ("now_na", "Not Applicable")):
             for r in c.get(k) or []:
-                pn_pairs.append((h, r, lbl, "", "info"))
+                sm_now = _ask_cell(r)
+                pn_pairs.append((h, r, lbl, "", "info", asset, col, cid, sm_now))
                 if r.get("sm_protect") and protected is None:
-                    pr_pairs.append((h, r, r["sm_protect"], "", "info"))
+                    pr_pairs.append((h, r, r["sm_protect"], "", "info", asset, col, cid, sm_now))
         for k in ("answered", "carried"):
             for r in c.get(k) or []:
                 if r.get("sm_protect") and protected is None:
-                    pr_pairs.append((h, r, r["sm_protect"], "", "info"))
+                    pr_pairs.append((h, r, r["sm_protect"], "", "info", asset, col, cid, _ask_cell(r)))
         for r in c.get("person") or []:
-            pe_pairs.append((h, r, "set by person · scan fails", _details_short(r), "warning"))
+            pe_pairs.append((h, r, "set by person · scan fails", _details_short(r), "warning", asset, col, cid, _ask_cell(r)))
         for r in c.get("held") or []:
-            he_pairs.append((h, r, "scan STIG older", r.get("no_answer") or "", "unknown"))
+            he_pairs.append((h, r, "scan STIG older", r.get("no_answer") or "", "unknown", asset, col, cid, _ask_cell(r)))
         for r in c.get("by_hand") or []:
-            bh_pairs.append((h, r, "manual review", r.get("no_answer") or "", "info"))
+            bh_pairs.append((h, r, "manual review", r.get("no_answer") or "", "info", asset, col, cid, _ask_cell(r)))
 
     if protected is not None:
         for p in protected or []:
             if not isinstance(p, dict) or not p.get("protected"):
                 continue
             rec = {"key": p.get("v") or p.get("ruleId"), "title": p.get("title"), "severity": p.get("severity")}
-            pr_pairs.append((p.get("host") or p.get("label") or "", rec, str(p["protected"]), "", "info"))
+            asset, col, cid = _sm_target(p)
+            sm_now = _was_cell(p.get("was"), p.get("revision"), p.get("earlier"))
+            pr_pairs.append((p.get("host") or p.get("label") or "", rec, str(p["protected"]), "", "info", asset, col, cid, sm_now))
 
     sections = []
     primary_open = False
@@ -1805,22 +2203,24 @@ def stig_recheck_web_sections(results, plan=None, protected=None, answer_files=N
         sections.append(sec)
 
     _add_grp("Reviews to write by rule", tw_pairs, "info",
-             "Reviews queued in STIG Manager once approved (%d rule-host changes across servers)." % len(tw_pairs),
+             "%s (%d rule-host changes)." % (_NOT_WRITTEN_NOTE, len(tw_pairs)),
              allow_open=True)
     _add_grp("Still open by rule", so_pairs,
              "critical" if any(x[4] == "critical" for x in so_pairs) else "warning",
-             "Open in STIG Manager and still failing on one or more hosts.",
+             "Open in STIG Manager and still failing. %s." % _NOT_WRITTEN_NOTE,
              allow_open=True)
     _add_grp("Passes now by rule", pn_pairs, "ok",
-             "Hosts now pass or mark Not Applicable; queued for STIG Manager update.")
+             "Hosts now pass or mark Not Applicable. %s." % _NOT_WRITTEN_NOTE)
     _add_grp("Protected — left as they are", pr_pairs, "info",
-             "Protected reviews (POA&M, RA, Accepted, or attachments) never overwritten by recheck.")
+             "Protected reviews (POA&M, RA, Accepted, or attachments) — never overwritten. Not written yet.",
+             text_more="Skipped even after approval in workflow 'STIG - recheck and update STIG Manager'.")
     _add_grp("Set by a person — scan says Open", pe_pairs, "warning",
-             "Manually marked Not a Finding/N/A after an earlier write, while scans still fail.")
+             "Manually marked Not a Finding/N/A after our write while scans fail — never overwritten. Not written yet.",
+             text_more="Workflow 'STIG - recheck and update STIG Manager' leaves these untouched.")
     _add_grp("Held back — scan STIG older", he_pairs, "warning",
-             "Evaluate-STIG ran an older STIG revision than STIG Manager.")
+             "Evaluate-STIG ran an older STIG revision than STIG Manager. %s." % _NOT_WRITTEN_NOTE)
     _add_grp("Manual review", bh_pairs, "info",
-             "Rules requiring a manual check or an answer file.")
+             "Rules requiring a manual check or an answer file. Not written yet.")
 
     if new:
         twice = _new_twice(new)
@@ -1837,7 +2237,7 @@ def stig_recheck_web_sections(results, plan=None, protected=None, answer_files=N
             "title": "New STIG Manager assets to create", "status": "info", "role": "summary", "collapsed": True,
             "columns": ["Host", "Asset name", "FQDN", "Collection", "STIG", "Not a Finding", "Open", "Not Applicable"],
             "rows": rows, "row_status": ["info"] * len(rows),
-            "text": "Hosts with no asset in STIG Manager yet; approval creates these assets before writing reviews.",
+            "text": "Hosts with no asset in STIG Manager yet. %s." % _NOT_WRITTEN_NOTE,
         })
 
     if not sections:
@@ -1846,10 +2246,15 @@ def stig_recheck_web_sections(results, plan=None, protected=None, answer_files=N
             "lines": ["Every checked rule matches STIG Manager; no reviews need updating."],
         })
 
+    for sec in stig_evaluate_sections(results):
+        sec["role"] = "summary"
+        sec["collapsed"] = (sec.get("status") != "warning")
+        sections.append(sec)
+
     not_done = [c for c in results if not c.get("scanned") and not c.get("nothing")]
     notes_lines = [
         "Only rules currently Open or Not Reviewed in STIG Manager were rechecked.",
-        "This report never modifies STIG Manager; approved updates run separately.",
+        "This report never modifies STIG Manager; %s." % _NOT_WRITTEN_NOTE,
         "Expand any server row above for per-host Still open, Reviews to write, Passes now, Protected rules, and answer files.",
     ]
     if not_done:
@@ -1872,4 +2277,5 @@ class FilterModule(object):
                 "stig_update_protected": stig_update_protected, "stig_update_protected_section": stig_update_protected_section, "stig_update_lines": stig_update_lines,
                 "stig_update_item_lines": stig_update_item_lines,
                 "stig_update_report": stig_update_report, "stig_update_attachments": stig_update_attachments, "stig_recheck_headline": recheck_headline,
-                "stig_answers_why": answers_why, "stig_answers_used": answers_used, "stig_fixed_open": stig_fixed_open}
+                "stig_answers_why": answers_why, "stig_answers_used": answers_used, "stig_fixed_open": stig_fixed_open,
+                "stig_evaluate_sections": stig_evaluate_sections}
