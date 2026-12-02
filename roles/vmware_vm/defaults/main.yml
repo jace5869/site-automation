@@ -964,3 +964,20 @@ vm_deploy_poll_aap_ca_path: ""           # a CA file for AAP's own HTTPS certifi
 vm_placement_days: 400                   # delete placement rows older than this many days (0 = never); a review of an older outage says "not read"
 vm_placement_db_create: true             # make the tables vm_placement and vm_placement_run on the first run; false = an admin makes them (docs/REPORT_DATABASE.md)
 vm_placement_db_timeout: 10              # seconds to wait for the report database's connection
+
+# Host names as a list or comma/newline separated text.
+vmware_host_maint_hosts: []
+# Also include every host of this exact vCenter cluster.
+vmware_host_maint_cluster: ""
+# enter or exit maintenance mode.
+vmware_host_maint_action: enter
+# Required reason for the audit record.
+vmware_host_maint_reason: ""
+# Read and report what would change.
+vmware_host_maint_dry_run: true
+# Refuse requests larger than this.
+vmware_host_maint_max_hosts: 16
+# Seconds for one maintenance task.
+vmware_host_maint_timeout: 1800
+# vSAN object action: ensureObjectAccessibility, evacuateAllData or noAction.
+vmware_host_maint_vsan_mode: ensureObjectAccessibility

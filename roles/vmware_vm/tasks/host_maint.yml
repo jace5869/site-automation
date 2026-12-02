@@ -1,0 +1,43 @@
+---
+- name: Prepare the host request
+  ansible.builtin.include_role:
+    name: ops_action
+    tasks_from: prepare.yml
+  vars:
+    ops_title: VMware - host maintenance mode
+    ops_code: SA-HOSTMM
+    ops_action_name: "{{ vmware_host_maint_action }}"
+    ops_duration: ""
+    ops_options_valid: "{{ vmware_host_maint_timeout | int > 0 and vmware_host_maint_vsan_mode in ['ensureObjectAccessibility', 'evacuateAllData', 'noAction'] }}"
+    ops_choices: [enter, exit]
+    ops_reason: "{{ vmware_host_maint_reason }}"
+    ops_raw_hosts: "{{ vmware_host_maint_hosts }}"
+    ops_names: "{{ vmware_host_maint_hosts | ops_host_names }}"
+    ops_cluster: "{{ vmware_host_maint_cluster | trim }}"
+    ops_max: "{{ vmware_host_maint_max_hosts }}"
+    ops_dry_run: "{{ vmware_host_maint_dry_run }}"
+
+- name: Explain the dry run for sequential entries
+  ansible.builtin.debug:
+    msg: Each host is checked against the cluster as it is now. Earlier hosts have not yet moved.
+  when: ops_record.dry_run and vmware_host_maint_action == 'enter'
+
+- name: Apply maintenance mode in request order
+  site_vmware_host_maint:
+    action: "{{ vmware_host_maint_action }}"
+    hosts: "{{ ops_targets }}"
+    cluster: "{{ vmware_host_maint_cluster | trim }}"
+    expected_members: "{{ ops_cluster_read.hosts | map(attribute='host') | list if vmware_host_maint_cluster | trim else omit }}"
+    check: "{{ ops_record.dry_run }}"
+    timeout: "{{ vmware_host_maint_timeout }}"
+    vsan_mode: "{{ vmware_host_maint_vsan_mode }}"
+    vcenters: "{{ vmware_vcenters }}"
+    validate_certs: "{{ vmware_validate_certs }}"
+  register: ops_outcome
+
+- name: Publish the result
+  ansible.builtin.include_role:
+    name: ops_action
+    tasks_from: report.yml
+  vars:
+    ops_rows: "{{ ops_outcome.rows }}"

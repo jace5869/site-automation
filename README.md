@@ -230,6 +230,7 @@ The guides, in the order a new site needs them: how it works and the setup first
 | [docs/START_HERE.md](docs/START_HERE.md) | what the pieces are (Ansible and AAP in plain words) and how a run works |
 | [docs/HOW_IT_FITS_TOGETHER.md](docs/HOW_IT_FITS_TOGETHER.md) | how code, inventory, variables, credentials and surveys fit; a setting's way from YAML to a host; updating the repository at work safely |
 | [docs/SETUP_AAP.md](docs/SETUP_AAP.md) | the setup, step by step: Git, credentials, project, inventory, templates, ServiceNow |
+| [docs/OPS_ACTIONS.md](docs/OPS_ACTIONS.md) | SolarWinds node windows and VMware host maintenance |
 | [docs/JOB_TEMPLATES.md](docs/JOB_TEMPLATES.md) | every job template, one line each: what kind of job it is, where its how-to is, and what one job hands to the next in a workflow |
 | [docs/WORKFLOWS_AND_SCHEDULES.md](docs/WORKFLOWS_AND_SCHEDULES.md) | the ready-made workflows *AAP - set up job templates* makes (1.107.0: all of them), how to build one by hand, and over 30 ready-made workflows and schedules for Linux, Windows, VMware and Horizon (health, compliance, patching with a dry run first, ACT fixes, certificates, MariaDB, investigations, STIG Manager); schedules |
 | [docs/USING_YOUR_AAP_INVENTORY.md](docs/USING_YOUR_AAP_INVENTORY.md) | your inventory is already in AAP: the groups to add and which variables go on which group |

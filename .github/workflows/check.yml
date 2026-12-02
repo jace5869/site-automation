@@ -60,6 +60,8 @@ jobs:
       - name: Filter plugins and the VMware modules' pure parts (unit tests)
         run: |
           python tests/test_filters.py
+          python tests/test_ops_actions.py
+          /tmp/ac216/bin/python tests/test_ops_actions.py
           python tests/test_vmware_modules.py
           python tests/test_vm_watch.py
           python tests/test_vm_watch_usage.py
@@ -748,6 +750,7 @@ jobs:
           VMWARE_COLLECTIONS: /home/runner/.ansible/collections
         run: |
           bash tests/vmware/run_vmware_test.sh
+          VCSIM_PORT=18959 bash tests/ops_actions/run_ops_actions_test.sh
       - name: Patch hosts with the VMware snapshot before patching - UBI 9 containers patched with dnf, their VMs in vcsim (ansible-core ${{ matrix.core }})
         if: matrix.part == 2
         env:

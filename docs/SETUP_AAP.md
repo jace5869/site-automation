@@ -1007,6 +1007,14 @@ It reads SolarWinds every 10 minutes and keeps it in the report database, for th
 "SolarWinds (read-only)" and "Report database" (the writer). No Limit. Turn **off** *Enable concurrent jobs*. Follow
 [REPORT_DATABASE.md](REPORT_DATABASE.md#the-solarwinds-snapshot-1960).
 
+### SolarWinds - unmanage / re-manage hosts
+
+Use `playbooks/solarwinds_node_manage.yml`. Attach **SolarWinds (manage nodes)**. Also attach **VMware vCenter** for a cluster. Leave Limit empty with Prompt on launch off. Enable the catalog survey. Dry run defaults to true. [Inputs and results](OPS_ACTIONS.md).
+
+### VMware - host maintenance mode
+
+Use `playbooks/vmware_host_maintenance.yml`. Attach **VMware vCenter**. Leave Limit empty with Prompt on launch off. Enable the catalog survey. Dry run defaults to true. [Inputs and results](OPS_ACTIONS.md).
+
 ### Active Directory - account lockout
 
 For the service desk: is an account locked out, and which computer is locking it out (the DCs'

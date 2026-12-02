@@ -688,6 +688,8 @@ A reboot is pending when any of these says so (the same as the patching check):
 
 ### SolarWinds: the node unmanaged for the restart
 
+For on-demand host maintenance and node windows, see [Operations actions](OPS_ACTIONS.md).
+
 So the restart raises no SolarWinds alerts, the job unmanages each server's SolarWinds node for a window: from
 `win_restart_solarwinds_before_minutes` (5) before the restart time to `win_restart_solarwinds_minutes` (10) after it. A 22:30 restart: 22:25-22:40.
 SolarWinds manages the node again by itself at the window's end.

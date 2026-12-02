@@ -119,6 +119,8 @@ LAUNCH_DOCS = {
     "Windows - local group members": {"portal": True},
     "Windows certificate report": {"portal": True},
     "Windows STIG drift report": {"portal": True},
+    "SolarWinds - unmanage / re-manage hosts": {"ask_job_type": True, "allow_simultaneous": False},
+    "VMware - host maintenance mode": {"ask_job_type": True, "allow_simultaneous": False},
     "VMware - certificate request": {"ask_job_type": True},
 }
 # 1.107.0: the survey questions "AAP - set up job templates" adds to a template when they are missing (never one changed
@@ -128,7 +130,25 @@ _ACT_QUESTIONS = [   # docs/ADDING_ACT.md, 3. Survey questions
      "choices": ["no", "yes"], "default": "no", "required": False},
     {"question_name": "What may ACT do?", "variable": "site_act_level", "type": "multiplechoice",
      "choices": ["explain", "diagnose", "self-heal"], "default": "explain", "required": False}]
+def host_action_survey(prefix, actions, durations=()):
+    def choice(label, key, values):
+        return {"question_name": label, "variable": prefix + "_" + key, "type": "multiplechoice",
+                "choices": list(values), "default": values[0], "required": True}
+
+    return [
+        {"question_name": "Host names (commas or newlines)", "variable": prefix + "_hosts", "type": "textarea", "required": False},
+        {"question_name": "vCenter cluster", "variable": prefix + "_cluster", "type": "text", "required": False},
+        choice("Action", "action", actions),
+    ] + ([choice("Unmanage duration", "duration", durations)] if durations else []) + [
+        {"question_name": "Reason", "variable": prefix + "_reason", "type": "text", "max": 200, "required": True},
+        choice("Dry run?", "dry_run", ("true", "false")),
+    ]
+
+
 SURVEYS = {
+    "SolarWinds - unmanage / re-manage hosts": host_action_survey("sw_node", ("unmanage", "remanage"),
+                                                                  ("1h", "4h", "8h", "until_remanage")),
+    "VMware - host maintenance mode": host_action_survey("vmware_host_maint", ("enter", "exit")),
     "VM - deploy from ServiceNow ticket": [
         {"question_name": "Ticket number", "variable": "vm_deploy_ticket", "type": "text", "required": True},
         {"question_name": "Workflow phase (leave empty for a plain run)", "variable": "vm_deploy_phase",

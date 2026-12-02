@@ -11,7 +11,7 @@ never out of date. Where to put a setting, and which place wins when it is in tw
 A setting that is a list (`[a, b]`) **replaces** the default list when you set it; it does not add
 to it. Repeat the entries you want to keep.
 
-**Contents:** [aap_backup](#aap_backup), [aap_credentials](#aap_credentials), [aap_ee](#aap_ee), [aap_email_question](#aap_email_question), [aap_health](#aap_health), [aap_inventory_move](#aap_inventory_move), [aap_portal_setup](#aap_portal_setup), [aap_template_audit](#aap_template_audit), [aap_templates](#aap_templates), [aap_workflow_gates](#aap_workflow_gates), [ad_lockout](#ad_lockout), [ad_report](#ad_report), [api_availability](#api_availability), [auditd_tune](#auditd_tune), [cert_inventory](#cert_inventory), [check_accounts](#check_accounts), [check_auditd](#check_auditd), [check_certs](#check_certs), [check_containers](#check_containers), [check_disk](#check_disk), [check_fapolicyd](#check_fapolicyd), [check_logging](#check_logging), [check_mariadb](#check_mariadb), [check_mounts](#check_mounts), [check_network](#check_network), [check_patching](#check_patching), [check_performance](#check_performance), [check_selinux](#check_selinux), [check_services](#check_services), [check_sso](#check_sso), [check_stig](#check_stig), [check_time](#check_time), [check_trust](#check_trust), [evaluate_stig_update](#evaluate_stig_update), [fapolicyd](#fapolicyd), [fapolicyd_fix](#fapolicyd_fix), [fapolicyd_rules](#fapolicyd_rules), [finding_ref](#finding_ref), [horizon](#horizon), [incident_docs](#incident_docs), [log_analysis](#log_analysis), [mail_relay](#mail_relay), [net_certs](#net_certs), [net_config](#net_config), [net_perf](#net_perf), [netmap_report](#netmap_report), [ontap_report](#ontap_report), [patch](#patch), [pki_bundle](#pki_bundle), [poam](#poam), [podman_discover](#podman_discover), [portal_request](#portal_request), [portal_result](#portal_result), [portal_service](#portal_service), [portal_stig](#portal_stig), [portal_ticket](#portal_ticket), [portal_triage](#portal_triage), [service_watch](#service_watch), [servicenow](#servicenow), [servicenow_insights](#servicenow_insights), [servicenow_war](#servicenow_war), [site_act](#site_act), [site_email](#site_email), [site_exclude](#site_exclude), [site_findings](#site_findings), [site_portal_stack](#site_portal_stack), [site_readiness](#site_readiness), [solarwinds_report](#solarwinds_report), [solarwinds_snapshot](#solarwinds_snapshot), [stigman_ckl_import](#stigman_ckl_import), [stigman_health](#stigman_health), [stigman_stack](#stigman_stack), [stigman_update](#stigman_update), [sw_inventory](#sw_inventory), [tenable_scan](#tenable_scan), [tmp_cleanup](#tmp_cleanup), [troubleshoot](#troubleshoot), [ucs_report](#ucs_report), [vmware_ask_stack](#vmware_ask_stack), [vmware_vm](#vmware_vm), [win_act](#win_act), [win_check_accounts](#win_check_accounts), [win_check_audit](#win_check_audit), [win_check_certs](#win_check_certs), [win_check_disk](#win_check_disk), [win_check_eventlog](#win_check_eventlog), [win_check_network](#win_check_network), [win_check_patching](#win_check_patching), [win_check_performance](#win_check_performance), [win_check_security](#win_check_security), [win_check_services](#win_check_services), [win_check_stig](#win_check_stig), [win_check_time](#win_check_time), [win_check_trust](#win_check_trust), [win_local_groups](#win_local_groups), [win_patch](#win_patch), [win_restart](#win_restart), [win_troubleshoot](#win_troubleshoot), [workflow_gate](#workflow_gate), [settings of one host](#settings-of-one-host)
+**Contents:** [aap_backup](#aap_backup), [aap_credentials](#aap_credentials), [aap_ee](#aap_ee), [aap_email_question](#aap_email_question), [aap_health](#aap_health), [aap_inventory_move](#aap_inventory_move), [aap_portal_setup](#aap_portal_setup), [aap_template_audit](#aap_template_audit), [aap_templates](#aap_templates), [aap_workflow_gates](#aap_workflow_gates), [ad_lockout](#ad_lockout), [ad_report](#ad_report), [api_availability](#api_availability), [auditd_tune](#auditd_tune), [cert_inventory](#cert_inventory), [check_accounts](#check_accounts), [check_auditd](#check_auditd), [check_certs](#check_certs), [check_containers](#check_containers), [check_disk](#check_disk), [check_fapolicyd](#check_fapolicyd), [check_logging](#check_logging), [check_mariadb](#check_mariadb), [check_mounts](#check_mounts), [check_network](#check_network), [check_patching](#check_patching), [check_performance](#check_performance), [check_selinux](#check_selinux), [check_services](#check_services), [check_sso](#check_sso), [check_stig](#check_stig), [check_time](#check_time), [check_trust](#check_trust), [evaluate_stig_update](#evaluate_stig_update), [fapolicyd](#fapolicyd), [fapolicyd_fix](#fapolicyd_fix), [fapolicyd_rules](#fapolicyd_rules), [finding_ref](#finding_ref), [horizon](#horizon), [incident_docs](#incident_docs), [log_analysis](#log_analysis), [mail_relay](#mail_relay), [net_certs](#net_certs), [net_config](#net_config), [net_perf](#net_perf), [netmap_report](#netmap_report), [ontap_report](#ontap_report), [patch](#patch), [pki_bundle](#pki_bundle), [poam](#poam), [podman_discover](#podman_discover), [portal_request](#portal_request), [portal_result](#portal_result), [portal_service](#portal_service), [portal_stig](#portal_stig), [portal_ticket](#portal_ticket), [portal_triage](#portal_triage), [service_watch](#service_watch), [servicenow](#servicenow), [servicenow_insights](#servicenow_insights), [servicenow_war](#servicenow_war), [site_act](#site_act), [site_email](#site_email), [site_exclude](#site_exclude), [site_findings](#site_findings), [site_portal_stack](#site_portal_stack), [site_readiness](#site_readiness), [solarwinds_report](#solarwinds_report), [solarwinds_snapshot](#solarwinds_snapshot), [stigman_ckl_import](#stigman_ckl_import), [stigman_health](#stigman_health), [stigman_stack](#stigman_stack), [stigman_update](#stigman_update), [sw_inventory](#sw_inventory), [sw_node_manage](#sw_node_manage), [tenable_scan](#tenable_scan), [tmp_cleanup](#tmp_cleanup), [troubleshoot](#troubleshoot), [ucs_report](#ucs_report), [vmware_ask_stack](#vmware_ask_stack), [vmware_vm](#vmware_vm), [win_act](#win_act), [win_check_accounts](#win_check_accounts), [win_check_audit](#win_check_audit), [win_check_certs](#win_check_certs), [win_check_disk](#win_check_disk), [win_check_eventlog](#win_check_eventlog), [win_check_network](#win_check_network), [win_check_patching](#win_check_patching), [win_check_performance](#win_check_performance), [win_check_security](#win_check_security), [win_check_services](#win_check_services), [win_check_stig](#win_check_stig), [win_check_time](#win_check_time), [win_check_trust](#win_check_trust), [win_local_groups](#win_local_groups), [win_patch](#win_patch), [win_restart](#win_restart), [win_troubleshoot](#win_troubleshoot), [workflow_gate](#workflow_gate), [settings of one host](#settings-of-one-host)
 
 ## aap_backup
 
@@ -2700,6 +2700,23 @@ File: `roles/sw_inventory/defaults/main.yml`
 | `sw_inventory_read_timeout` | `120` | Seconds rpm may take on a host |
 | `sw_inventory_fail_on_output_error` | `true` | true = the job fails at its end when an export, the share copy, the website or the email failed (after the rest) |
 
+## sw_node_manage
+
+File: `roles/sw_node_manage/defaults/main.yml`
+
+| Setting | Default | What it does |
+|---|---|---|
+| `sw_node_hosts` | `[]` | Host names as a list or comma/newline separated text. |
+| `sw_node_cluster` | (empty) | Also include every host of this exact vCenter cluster. |
+| `sw_node_action` | `unmanage` | unmanage or remanage. |
+| `sw_node_reason` | (empty) | Required reason for the audit record. |
+| `sw_node_dry_run` | `true` | Read and report what would change. |
+| `sw_node_max_hosts` | `50` | Refuse requests larger than this. |
+| `sw_node_timeout` | `30` | Seconds for one SWIS call. |
+| `sw_node_duration` | `1h` | Unmanage for 1h, 4h, 8h or until_remanage. |
+| `sw_node_forever_days` | `3650` | Days for the until_remanage window. |
+| `sw_node_budget_seconds` | `300` | Seconds for the whole SolarWinds request. |
+
 ## tenable_scan
 
 File: `roles/tenable_scan/defaults/main.yml`
@@ -3233,6 +3250,14 @@ File: `roles/vmware_vm/defaults/main.yml`
 | `vm_placement_days` | `400` | ---- VMware - VM placement snapshot (1.116.6; schedule every 60 minutes; docs/VM_OUTAGE_WATCH.md) ---- delete placement rows older than this many days (0 = never); a review of an older outage says "not read" |
 | `vm_placement_db_create` | `true` | make the tables vm_placement and vm_placement_run on the first run; false = an admin makes them (docs/REPORT_DATABASE.md) |
 | `vm_placement_db_timeout` | `10` | seconds to wait for the report database's connection |
+| `vmware_host_maint_hosts` | `[]` | Host names as a list or comma/newline separated text. |
+| `vmware_host_maint_cluster` | (empty) | Also include every host of this exact vCenter cluster. |
+| `vmware_host_maint_action` | `enter` | enter or exit maintenance mode. |
+| `vmware_host_maint_reason` | (empty) | Required reason for the audit record. |
+| `vmware_host_maint_dry_run` | `true` | Read and report what would change. |
+| `vmware_host_maint_max_hosts` | `16` | Refuse requests larger than this. |
+| `vmware_host_maint_timeout` | `1800` | Seconds for one maintenance task. |
+| `vmware_host_maint_vsan_mode` | `ensureObjectAccessibility` | vSAN object action: ensureObjectAccessibility, evacuateAllData or noAction. |
 
 ## win_act
 

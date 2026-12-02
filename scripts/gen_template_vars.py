@@ -407,6 +407,20 @@ net_perf_targets: [{name: Gateway, host: GATEWAY-ADDRESS}, {name: DC01, host: DC
                                   "NetApp ONTAP, Red Hat Ansible Automation Platform (optional: Report database)", "", """\
 ## Run it every day on a schedule: each run adds one point, a trend needs 3 (docs/NETAPP.md, "Capacity trends")
 """),
+    "solarwinds_node_manage.yml": ("SolarWinds - unmanage / re-manage hosts",
+        "SolarWinds (manage nodes) (VMware vCenter with sw_node_cluster)", "", """\
+## Fill in hosts or a cluster and the reason in the survey. Check always previews the action.
+# sw_node_hosts: [esx01.example.mil]
+# sw_node_cluster: cluster1
+# sw_node_reason: Planned maintenance
+"""),
+    "vmware_host_maintenance.yml": ("VMware - host maintenance mode",
+        "VMware vCenter", "", """\
+## Fill in hosts or a cluster and the reason in the survey. Check always previews the action.
+# vmware_host_maint_hosts: [esx01.example.mil]
+# vmware_host_maint_cluster: cluster1
+# vmware_host_maint_reason: Planned maintenance
+"""),
     "ontap_volume_expand.yml": ("NetApp - expand a volume",
                                 "NetApp ONTAP (a role that may modify volumes and LUNs) (optional: VMware vCenter, ServiceNow API)", "", """\
 ## One volume per run, picked from the survey's list ("NetApp - refresh volume list" writes it); no approval

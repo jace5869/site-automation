@@ -1884,6 +1884,8 @@ workflow) - then only the approval is left to a person.
 
 ### Request a certificate now
 
+For on-demand host maintenance and node windows, see [Operations actions](OPS_ACTIONS.md).
+
 *VMware - certificate request* (`playbooks/vmware_cert_request.yml`): targeted, on-demand CSR generation for the vCenters and ESXi hosts named in `vmware_cert_request_for` (exact names, no `*` or `?`, no Limit; accepts a YAML list or comma/newline-separated survey string).
 
 1. **Force regardless of expiry (`vmware_cert_request_force: true`, default):** every named target receives a CSR regardless of days left, marked `forced - N days left` in the report. A certificate with an existing pending request/CSR still never gets a second CSR (`SA-VMCERT-19`) unless `vmware_cert_request_replace_pending: true`.

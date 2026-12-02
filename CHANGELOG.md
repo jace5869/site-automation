@@ -1,6 +1,10 @@
 # Changelog
 
 ## 1.151.0 — 2026-12-01
+- Added on-demand SolarWinds node windows and VMware host maintenance. Both jobs preview by default and publish an audit line and per-host results.
+- **To set up:** Run **AAP - set up job templates**. Attach **SolarWinds (manage nodes)** to the SolarWinds job. Add **VMware vCenter** for cluster lookup.
+- **To set up:** Attach **VMware vCenter** to the host maintenance job. Leave Limit empty on both templates. See [Operations actions](docs/OPS_ACTIONS.md).
+- **To set up:** Give that vCenter account Host > Maintenance (Host.Config.Maintenance) on the hosts. Without it the job stops with SA-HOSTMM-09.
 - **ANCC Operations redesigned VI & NetApp dashboard (`/portal/ops`, `ops_model.py`, `site_portal.py`, `static/ancc-ops.js`, `static/ancc-ops.css`):**
   - **Two selectable layouts (`Split` / `Grid`, remembered per browser):** Built both user-approved mockups (`Split`: 6 Metro live tiles + stage rotation bar + persistent P1/P2/P3 rail + rotating VI/NetApp/Datastore stage; `Grid`: progressive priority strip + 4 horizontal Metro live tiles + side-by-side VI fleet and NetApp/What-Breaks inspector) backed by one live `/portal/api/ops` endpoint reading vCenter, NetApp ONTAP / report DB, and SolarWinds feeds.
   - **Per-host gauges, sparklines, Metro tiles & priority alerts:** Added per-host CPU/memory/latency SVG radial arc gauges with warn/crit limit marks and 24-hour CPU/memory sparklines (no cluster resource bars), vCenter cert expiry + service health, snapshot warnings, unmanaged `> X h` flags, grey planned maintenance (never alarming), Metro live tiles with visible timer and per-tile **Pin** (plus automatic jump to alert view on a new P1), and strict `P1` / `P2` / `P3` alerts with Active Directory shown only as a compact **`AD IMPACT`** tag.

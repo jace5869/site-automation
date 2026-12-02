@@ -1,0 +1,121 @@
+# Operations host actions
+
+Two AAP job templates for the Operations page. Both run on the AAP side, so leave Limit empty.
+
+Each run needs a reason and hosts:
+- a host list (the survey takes names separated by commas or newlines, Variables also take a YAML list),
+- an exact vCenter cluster name (its ESXi hosts follow the list),
+- or both. Empty and repeated names are dropped.
+
+Dry run is the default. It reads the current state and says what would happen. To change anything, set dry run to
+`false`. A Check job is always a dry run.
+
+## SolarWinds - unmanage / re-manage hosts
+
+Attach **SolarWinds (manage nodes)**. For a cluster, also attach **VMware vCenter**.
+
+How a host finds its node:
+- Caption or DNS equal to the full name, else the one node with that short name.
+- Two nodes with the name, or two hosts on one node: refused (SA-SWNODE-03).
+- An IP address alone never picks a node.
+- Right before the write the node is read again by its ID. Its name must still match (else SA-SWNODE-04).
+
+| Variable | Default | Use |
+| --- | --- | --- |
+| `sw_node_hosts` | `[]` | Node names such as `esx01.example.mil`. |
+| `sw_node_cluster` | empty | Include ESXi hosts in this cluster. |
+| `sw_node_action` | `unmanage` | Set a window or select `remanage` to end it. |
+| `sw_node_duration` | `1h` | Choose `1h`, `4h`, `8h` or `until_remanage`. Applies to unmanage. |
+| `sw_node_reason` | empty | Required. The survey accepts 200 characters. |
+| `sw_node_dry_run` | `true` | Preview the changes. |
+| `sw_node_max_hosts` | `50` | Maximum combined host count. |
+| `sw_node_forever_days` | `3650` | Days to use for `until_remanage`. SWIS requires an end time. |
+| `sw_node_timeout` | `30` | Seconds per call. |
+| `sw_node_budget_seconds` | `300` | Overall time budget. Remaining hosts fail when it expires. |
+
+Unmanage:
+- The window starts now. It ends after the duration, or after `sw_node_forever_days` for `until_remanage`.
+- A node unmanaged now until the same end or later is left as it is (unchanged).
+- A shorter window, or one that starts later, is replaced. The report gives the old window.
+- An end without a time zone is read in `report_time_zone`.
+
+Remanage ends the window, also a scheduled one. A node with no window is left as it is.
+
+After each write the node is read again:
+- Unmanage: the end must be ours. Unmanaged with another end: done, and the report says the end SolarWinds shows.
+- Remanage: UnManaged must be false. Orion may keep the old window's dates, so they do not decide.
+- Another state fails the host (SA-SWNODE-06). A failed read: done, with "the read-back failed".
+
+The only writes are the Orion.Nodes verbs Unmanage and Remanage. The reports' read-only credential is never used.
+
+## VMware - host maintenance mode
+
+Attach **VMware vCenter**. The job reads the credential's vCenter and `vmware_vcenters` with the same account.
+
+- A host is found by its name (any case), else by a short name only one host has.
+- A cluster name must be exact and unique.
+- Enter keeps at least one connected host out of maintenance in each cluster. Else nothing changes (SA-HOSTMM-06).
+  So a whole cluster can only be exited.
+- The account needs Host > Maintenance on each host that would change. The dry run checks it too. On enter, one host without it stops every host (SA-HOSTMM-09).
+
+| Variable | Default | Use |
+| --- | --- | --- |
+| `vmware_host_maint_hosts` | `[]` | ESXi host names in execution order. |
+| `vmware_host_maint_cluster` | empty | Include the whole cluster. Useful for exit. |
+| `vmware_host_maint_action` | `enter` | Enter or `exit` maintenance mode. |
+| `vmware_host_maint_reason` | empty | Required. The survey accepts 200 characters. |
+| `vmware_host_maint_dry_run` | `true` | Preview the changes. |
+| `vmware_host_maint_vsan_mode` | `ensureObjectAccessibility` | vSAN also accepts `evacuateAllData` and `noAction`. |
+| `vmware_host_maint_timeout` | `1800` | Seconds per maintenance task. On timeout the job requests cancellation. |
+| `vmware_host_maint_max_hosts` | `16` | Maximum combined host count. |
+
+Enter:
+- One host at a time, in the order given.
+- A host with running VMs needs fully automated DRS, another healthy host and the memory for its VMs (SA-HOSTMM-04).
+- The first failure stops the rest. A name vCenter does not know stops all of them, before any host enters.
+- A dry run checks each host against the cluster as it is now. Earlier hosts have not moved yet.
+
+Exit runs only on a host that vCenter shows as connected, powered on and green. The job waits up to `vmware_host_maint_timeout` for that. A failed host does not stop the others.
+
+The job never powers a VM off and never moves powered-off VMs. It uses the certificate request's maintenance code.
+
+## Audit and report
+
+The job prints the audit line before the first change. It repeats that line at the start of the final report.
+
+```text
+AUDIT: SolarWinds - unmanage / re-manage hosts | by operator1 | AAP job 42 | unmanage 4h | dry run: yes | hosts: esx01.example.mil | reason: Planned maintenance
+host | node/state | result | why
+esx01.example.mil | esx01 | would | would unmanage until 2026-12-01T14:00:00Z
+```
+
+- `by`: the AAP user (`awx_user_name`), else `tower_user_name`, else USER, else `unknown`.
+- AAP job: `awx_job_id`, else `tower_job_id`, else `-`. Only unmanage shows a duration.
+- Each host's result: `done`, `would`, `unchanged` or `failed`.
+
+The job's artifact `ops_action` is for the Operations page. It holds `audit`, `job`, `action`, `duration`, `dry_run`,
+`by`, `job_id`, `reason` and `hosts` in order. Each host has `host`, `node`, `result`, `why` and `code`. For VMware,
+`node` is the host's state.
+
+The artifact is written before a failed host fails the job. A refused request stops before the report.
+
+## Error codes
+
+| Code | What happened | Fix |
+| --- | --- | --- |
+| SA-SWNODE-01 | Invalid request or Limit excludes localhost. | Clear Limit. Supply a reason, valid options and hosts within the limit. |
+| SA-SWNODE-02 | Missing manage credential, failed query, unreachable SolarWinds or expired budget. | Check the manage credential, connection and time budget. |
+| SA-SWNODE-03 | No unique name match. | Supply a unique node Caption or DNS name. |
+| SA-SWNODE-04 | Node identity changed before the write. | Verify the node identity and run the job again. |
+| SA-SWNODE-05 | SWIS refused the write. | Check the account's node management rights and the node state. |
+| SA-SWNODE-06 | The state after the write differs. | Inspect the node window in SolarWinds before retrying. |
+| SA-SWNODE-07 | The cluster could not be read. | Check the cluster name and VMware vCenter credential. |
+| SA-HOSTMM-01 | Invalid request or Limit excludes localhost. | Clear Limit. Supply a reason, valid options and hosts within the limit. |
+| SA-HOSTMM-02 | Host or cluster missing or ambiguous, or cluster membership changed. | Check the inventory name and use a unique host or cluster. |
+| SA-HOSTMM-03 | Host disconnected. | Reconnect the host in vCenter. |
+| SA-HOSTMM-04 | Running VMs cannot move. | Move running VMs safely or restore fully automated DRS and peer capacity. |
+| SA-HOSTMM-05 | Entry failed or timed out. | Inspect the maintenance task and host state before retrying. |
+| SA-HOSTMM-06 | No connected host would remain outside maintenance. | Leave a connected host outside maintenance in each selected cluster. |
+| SA-HOSTMM-07 | Exit refused or failed. | Restore host health and inspect the exit task in vCenter. |
+| SA-HOSTMM-08 | Login, connection or inventory read failed. | Check the VMware vCenter credential, connectivity and inventory access. |
+| SA-HOSTMM-09 | The account's maintenance privilege on a host is not verified. | Grant the vCenter account Host > Maintenance (Host.Config.Maintenance) on the host. |

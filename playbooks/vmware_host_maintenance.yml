@@ -1,0 +1,25 @@
+---
+- name: Guard - no Limit excluding localhost (SA-LIMIT-01)
+  hosts: all:localhost
+  connection: local
+  become: false
+  gather_facts: false
+  run_once: true
+  vars:
+    ansible_connection: local
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+  tasks:
+    - name: Refuse a Limit that excludes localhost (SA-LIMIT-01)
+      ansible.builtin.fail:
+        msg: "SA-HOSTMM-01: SA-LIMIT-01 excludes localhost. Fix: Clear the Limit and run again."
+      when: ansible_limit | default('', true) | length > 0 and 'localhost' not in ansible_play_hosts_all
+
+- name: VMware - host maintenance mode
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Run the host action
+      ansible.builtin.include_role:
+        name: vmware_vm
+        tasks_from: host_maint.yml

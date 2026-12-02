@@ -111,6 +111,7 @@ the checks' common settings) apply to every job: set them once in `all.yml`.
 | Site portal - deploy | `playbooks/site_portal_deploy.yml` | [site_portal_deploy.yml](site_portal_deploy.yml) |
 | Site portal - open ticket | `playbooks/portal_open_ticket.yml` | [portal_open_ticket.yml](portal_open_ticket.yml) |
 | SolarWinds - snapshot | `playbooks/solarwinds_snapshot.yml` | [solarwinds_snapshot.yml](solarwinds_snapshot.yml) |
+| SolarWinds - unmanage / re-manage hosts | `playbooks/solarwinds_node_manage.yml` | [solarwinds_node_manage.yml](solarwinds_node_manage.yml) |
 | SOP - Word document | `playbooks/incident_sop.yml` | [incident_sop.yml](incident_sop.yml) |
 | STIG - answer file generator | `playbooks/stig_answer_keys.yml` | [stig_answer_keys.yml](stig_answer_keys.yml) |
 | STIG - fix one rule | `playbooks/stig_fix_rule.yml` | [stig_fix_rule.yml](stig_fix_rule.yml) |
@@ -163,6 +164,7 @@ the checks' common settings) apply to every job: set them once in `all.yml`.
 | VMware - certificate report | `playbooks/vmware_cert_report.yml` | [vmware_cert_report.yml](vmware_cert_report.yml) |
 | VMware - certificate request | `playbooks/vmware_cert_request.yml` | [vmware_cert_request.yml](vmware_cert_request.yml) |
 | VMware - hardware inventory | `playbooks/vmware_hardware_report.yml` | [vmware_hardware_report.yml](vmware_hardware_report.yml) |
+| VMware - host maintenance mode | `playbooks/vmware_host_maintenance.yml` | [vmware_host_maintenance.yml](vmware_host_maintenance.yml) |
 | VMware - trust store report | `playbooks/vmware_trust_report.yml` | [vmware_trust_report.yml](vmware_trust_report.yml) |
 | VMware - version report | `playbooks/vmware_version_report.yml` | [vmware_version_report.yml](vmware_version_report.yml) |
 | VMware - VM placement snapshot | `playbooks/vmware_placement_snapshot.yml` | [vmware_placement_snapshot.yml](vmware_placement_snapshot.yml) |

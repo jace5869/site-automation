@@ -1,0 +1,39 @@
+---
+- name: Prepare the host request
+  ansible.builtin.include_role:
+    name: ops_action
+    tasks_from: prepare.yml
+  vars:
+    ops_title: SolarWinds - unmanage / re-manage hosts
+    ops_code: SA-SWNODE
+    ops_action_name: "{{ sw_node_action }}"
+    ops_duration: "{{ sw_node_duration if sw_node_action == 'unmanage' else '' }}"
+    ops_options_valid: >-
+      {{ sw_node_timeout | int > 0 and sw_node_duration in ['1h', '4h', '8h', 'until_remanage']
+         and sw_node_forever_days | int > 0 and sw_node_budget_seconds | int > 0 }}
+    ops_choices: [unmanage, remanage]
+    ops_reason: "{{ sw_node_reason }}"
+    ops_raw_hosts: "{{ sw_node_hosts }}"
+    ops_names: "{{ sw_node_hosts | ops_host_names }}"
+    ops_cluster: "{{ sw_node_cluster | trim }}"
+    ops_max: "{{ sw_node_max_hosts }}"
+    ops_dry_run: "{{ sw_node_dry_run }}"
+
+- name: Manage the matched SolarWinds nodes
+  site_sw_node_manage:
+    hosts: "{{ ops_targets }}"
+    action: "{{ sw_node_action }}"
+    duration: "{{ sw_node_duration }}"
+    check: "{{ ops_record.dry_run }}"
+    zone: "{{ report_time_zone | default('') }}"
+    timeout: "{{ sw_node_timeout }}"
+    forever_days: "{{ sw_node_forever_days }}"
+    budget: "{{ sw_node_budget_seconds }}"
+  register: ops_outcome
+
+- name: Publish the result
+  ansible.builtin.include_role:
+    name: ops_action
+    tasks_from: report.yml
+  vars:
+    ops_rows: "{{ ops_outcome.rows }}"

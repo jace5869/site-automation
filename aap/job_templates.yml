@@ -3113,6 +3113,111 @@ job_templates:
         on the website; artifact.
       supports: Run constraint=Reads only (no hosts); writes AAP (that template's survey) and the report website when set;
         Check = dry run
+  - name: SolarWinds - unmanage / re-manage hosts
+    playbook: playbooks/solarwinds_node_manage.yml
+    credentials: [solarwinds_manage]
+    optional_credentials: [vmware]
+    ask_limit: false
+    ask_variables: false
+    ask_inventory: false
+    ee: all
+    variables_file: aap/extra_vars/solarwinds_node_manage.yml
+    area: Network
+    skip_areas: [Linux, Network]
+    ask_job_type: true
+    allow_simultaneous: false
+    survey:
+      - question_name: Host names (commas or newlines)
+        variable: sw_node_hosts
+        type: textarea
+        required: false
+      - question_name: vCenter cluster
+        variable: sw_node_cluster
+        type: text
+        required: false
+      - question_name: Action
+        variable: sw_node_action
+        type: multiplechoice
+        choices:
+          - unmanage
+          - remanage
+        default: unmanage
+        required: true
+      - question_name: Unmanage duration
+        variable: sw_node_duration
+        type: multiplechoice
+        choices:
+          - 1h
+          - 4h
+          - 8h
+          - until_remanage
+        default: 1h
+        required: true
+      - question_name: Reason
+        variable: sw_node_reason
+        type: text
+        max: 200
+        required: true
+      - question_name: Dry run?
+        variable: sw_node_dry_run
+        type: multiplechoice
+        choices:
+          - 'true'
+          - 'false'
+        default: 'true'
+        required: true
+    description:
+      does: Sets or ends an unmanage window on matched SolarWinds nodes.
+      targets: Named hosts and hosts of an optional vCenter cluster.
+      produces: Audit line, per-host report and ops_action job artifact.
+      supports: Run constraint=Dry run by default. Writes SolarWinds node windows.
+  - name: VMware - host maintenance mode
+    playbook: playbooks/vmware_host_maintenance.yml
+    credentials: [vmware]
+    optional_credentials: []
+    ask_limit: false
+    ask_variables: false
+    ask_inventory: false
+    ee: all
+    variables_file: aap/extra_vars/vmware_host_maintenance.yml
+    area: VMware
+    ask_job_type: true
+    allow_simultaneous: false
+    survey:
+      - question_name: Host names (commas or newlines)
+        variable: vmware_host_maint_hosts
+        type: textarea
+        required: false
+      - question_name: vCenter cluster
+        variable: vmware_host_maint_cluster
+        type: text
+        required: false
+      - question_name: Action
+        variable: vmware_host_maint_action
+        type: multiplechoice
+        choices:
+          - enter
+          - exit
+        default: enter
+        required: true
+      - question_name: Reason
+        variable: vmware_host_maint_reason
+        type: text
+        max: 200
+        required: true
+      - question_name: Dry run?
+        variable: vmware_host_maint_dry_run
+        type: multiplechoice
+        choices:
+          - 'true'
+          - 'false'
+        default: 'true'
+        required: true
+    description:
+      does: Enters or exits ESXi maintenance mode one host at a time.
+      targets: Named hosts and hosts of an optional vCenter cluster.
+      produces: Audit line, per-host report and ops_action job artifact.
+      supports: Run constraint=Dry run by default. Writes host maintenance state through vCenter.
   - name: NetApp - expand a volume
     playbook: playbooks/ontap_volume_expand.yml
     credentials: [ontap_write]

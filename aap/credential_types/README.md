@@ -40,3 +40,5 @@ health check can carry Machine + MariaDB monitor + Keystore password + ACT model
 Every type injects **environment variables or files**, never extra variables: a secret in an
 extra variable is just another play variable that any `debug` task can print, while an
 environment variable or file must be read on purpose (`lookup('ansible.builtin.env', ...)`).
+
+**SolarWinds - unmanage / re-manage hosts** uses the **SolarWinds (manage nodes)** credential for all SWIS calls.

@@ -1,0 +1,21 @@
+---
+# Host names as a list or comma/newline separated text.
+sw_node_hosts: []
+# Also include every host of this exact vCenter cluster.
+sw_node_cluster: ""
+# unmanage or remanage.
+sw_node_action: unmanage
+# Required reason for the audit record.
+sw_node_reason: ""
+# Read and report what would change.
+sw_node_dry_run: true
+# Refuse requests larger than this.
+sw_node_max_hosts: 50
+# Seconds for one SWIS call.
+sw_node_timeout: 30
+# Unmanage for 1h, 4h, 8h or until_remanage.
+sw_node_duration: 1h
+# Days for the until_remanage window.
+sw_node_forever_days: 3650
+# Seconds for the whole SolarWinds request.
+sw_node_budget_seconds: 300

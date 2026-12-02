@@ -1,0 +1,23 @@
+---
+- name: Show the audit and host results
+  ansible.builtin.debug:
+    msg: |-
+      {{ ops_record | ops_audit(ops_targets) }}
+      host | node/state | result | why
+      {% for row in ops_rows %}
+      {{ row.host }} | {{ row.node }} | {{ row.result }} | {{ row.why }}
+      {% endfor %}
+
+- name: Publish the Operations job artifact
+  ansible.builtin.set_stats:
+    data:
+      ops_action: "{{ ops_record | combine({'audit': ops_record | ops_audit(ops_targets), 'hosts': ops_rows}) }}"
+    aggregate: false
+    per_host: false
+
+- name: Fail after publishing all host failures
+  ansible.builtin.fail:
+    msg: "{{ ops_errors | join(' || ') }}"
+  vars:
+    ops_errors: "{{ ops_rows | selectattr('result', 'equalto', 'failed') | map(attribute='why') | list }}"
+  when: ops_errors | length > 0

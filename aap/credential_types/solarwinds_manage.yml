@@ -1,4 +1,5 @@
 # Credential type: "SolarWinds (manage nodes)"
+# Also used by SolarWinds - unmanage / re-manage hosts (playbooks/solarwinds_node_manage.yml).
 # A SolarWinds Orion account that may manage nodes (Node Management rights), for Windows - schedule a restart
 # (playbooks/win_restart_schedule.yml): the server's node unmanaged for the restart window, which ends by itself (docs/WINDOWS.md, "SolarWinds: the node unmanaged for the restart"). Its own variables
 # (SOLARWINDS_MANAGE_*): the read-only "SolarWinds (read-only)" credential of the reports (SOLARWINDS_*) can never be used for

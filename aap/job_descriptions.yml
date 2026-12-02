@@ -7,6 +7,16 @@
 # are found by name only.
 ---
 templates:
+  "VMware - host maintenance mode":
+    does: "Enters or exits ESXi maintenance mode one host at a time."
+    targets: "Named hosts and hosts of an optional vCenter cluster."
+    produces: "Audit line, per-host report and ops_action job artifact."
+    supports: "Run constraint=Dry run by default. Writes host maintenance state through vCenter."
+  "SolarWinds - unmanage / re-manage hosts":
+    does: "Sets or ends an unmanage window on matched SolarWinds nodes."
+    targets: "Named hosts and hosts of an optional vCenter cluster."
+    produces: "Audit line, per-host report and ops_action job artifact."
+    supports: "Run constraint=Dry run by default. Writes SolarWinds node windows."
   "Health check":
     does: "Runs read-only Linux checks (disk, services, time, SELinux, containers ...), fails hosts with findings; adds NetApp Console checks on ds_* hosts"
     targets: "Linux hosts of target (default all) in the Limit, over SSH with sudo (Machine credential); ACT model key only with use_act"

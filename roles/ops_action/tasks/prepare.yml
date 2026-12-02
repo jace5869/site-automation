@@ -1,0 +1,39 @@
+---
+- name: Validate the request before reading any hosts
+  ansible.builtin.assert:
+    that:
+      - ops_reason is string and ops_reason | trim | length > 0
+      - ops_action_name in ops_choices
+      - ops_options_valid | bool
+      - ops_dry_run | string | lower in ['true', 'false', 'yes', 'no', 'on', 'off', '1', '0']
+      - ops_raw_hosts is string or (ops_raw_hosts is sequence and ops_raw_hosts is not mapping and ops_raw_hosts | reject('string') | list | length == 0)
+      - ops_names | length > 0 or ops_cluster | length > 0
+      - ops_names | length <= ops_max | int
+    fail_msg: "{{ ops_code }}-01: Input refused. Fix: Supply a reason, valid options and hosts within the limit."
+
+- name: Read the cluster before the audit
+  ansible.builtin.include_role:
+    name: vmware_vm
+    tasks_from: host_list.yml
+  when: ops_cluster | length > 0
+
+- name: Collect the ordered targets and audit fields
+  ansible.builtin.set_fact:
+    ops_targets: "{{ (ops_names + (ops_cluster_read.hosts | map(attribute='host') | list if ops_cluster else [])) | ops_host_names }}"
+    ops_record:
+      job: "{{ ops_title }}"
+      action: "{{ ops_action_name }}"
+      duration: "{{ ops_duration }}"
+      dry_run: "{{ ansible_check_mode or ops_dry_run | bool }}"
+      by: "{{ awx_user_name | default(tower_user_name | default(lookup('env', 'USER') or 'unknown', true), true) }}"
+      job_id: "{{ awx_job_id | default(tower_job_id | default('-', true), true) }}"
+      reason: "{{ ops_reason.split() | join(' ') }}"
+
+- name: Check the combined host count
+  ansible.builtin.assert:
+    that: ops_targets | length > 0 and ops_targets | length <= ops_max | int
+    fail_msg: "{{ ops_code }}-01: Host count outside the allowed range. Fix: Select between one and {{ ops_max }} hosts."
+
+- name: Audit the requested action
+  ansible.builtin.debug:
+    msg: "{{ ops_record | ops_audit(ops_targets) }}"

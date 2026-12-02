@@ -1,0 +1,41 @@
+#!/usr/bin/python
+"""Apply a SolarWinds node action with the manage-nodes credential."""
+import os
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from ansible.module_utils.basic import AnsibleModule
+from ansible.module_utils import site_sw_node_manage as nodes
+from ansible.module_utils import site_swis
+
+
+def main():
+    module = AnsibleModule(argument_spec=dict(
+        hosts=dict(type="list", elements="str", required=True),
+        action=dict(choices=["unmanage", "remanage"], required=True),
+        duration=dict(choices=["1h", "4h", "8h", "until_remanage"], default="1h"),
+        check=dict(type="bool", default=True), timeout=dict(type="int", default=30),
+        zone=dict(default=""), budget=dict(type="int", default=300), forever_days=dict(type="int", default=3650),
+    ), supports_check_mode=True)
+    p = module.params
+    url, user, password, verify, ca = [
+        os.environ.get("SOLARWINDS_MANAGE_" + key, "") for key in ("URL", "USERNAME", "PASSWORD", "VERIFY", "CA_PATH")]
+    try:
+        tz = ZoneInfo(p["zone"]) if p["zone"] else None
+    except (ZoneInfoNotFoundError, ValueError):
+        tz = None
+    try:
+        if not (url.strip() and user and password):
+            raise ValueError("missing SolarWinds (manage nodes) credential")
+        client = nodes.Manager(url, user, password, verify=verify.strip().lower() not in ("0", "false", "no", "off"),
+                               ca_path=ca, timeout=p["timeout"], retries=0)
+        rows = nodes.run(client, p["hosts"], p["action"], p["duration"], p["check"] or module.check_mode,
+                         p["forever_days"], p["budget"], tz=tz)
+    except OverflowError:
+        module.fail_json(msg=nodes.failed("", 1, "window or time budget exceeds the supported date range")["why"])
+    except (ValueError, OSError, site_swis.SwisError) as exc:
+        rows = [nodes.failed(host, 2, exc) for host in p["hosts"]]
+    module.exit_json(changed=any(r["result"] == "done" or r["code"] == "SA-SWNODE-06" for r in rows), rows=rows)
+
+
+if __name__ == "__main__":
+    main()

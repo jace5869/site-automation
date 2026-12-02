@@ -1,0 +1,17 @@
+---
+- name: List ESXi hosts in the named cluster
+  block:
+    - name: Read the cluster from vCenter
+      site_vmware_host_maint:
+        action: list
+        cluster: "{{ ops_cluster }}"
+        validate_certs: "{{ vmware_validate_certs }}"
+        vcenters: "{{ vmware_vcenters }}"
+      register: ops_cluster_read
+  rescue:
+    - name: Refuse the cluster selection
+      ansible.builtin.fail:
+        msg: >-
+          {{ 'SA-SWNODE-07: ' ~ (ansible_failed_result.msg | regex_replace('^SA-HOSTMM-[0-9]+: ', '') | split('. Fix: ') | first)
+             ~ '. Fix: Check the cluster name and VMware vCenter credential.'
+             if ops_code == 'SA-SWNODE' else ansible_failed_result.msg }}

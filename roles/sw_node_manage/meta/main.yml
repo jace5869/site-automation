@@ -1,0 +1,8 @@
+---
+galaxy_info:
+  author: site automation
+  role_name: sw_node_manage
+  description: Manage SolarWinds node windows from localhost.
+  license: MIT
+  min_ansible_version: "2.14"
+dependencies: []

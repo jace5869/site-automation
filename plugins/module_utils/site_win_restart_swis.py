@@ -148,8 +148,10 @@ def has_window(node, now, tz=None):
 class Manager(sw.Client):
     """site_swis's client, and the one Orion.Nodes verb this job needs - nothing else is ever invoked."""
 
+    VERBS = VERBS
+
     def invoke(self, verb, args):
-        if verb not in VERBS:
+        if verb not in self.VERBS:
             raise sw.SwisError("refused: only Orion.Nodes Unmanage is ever invoked", "query")
         body = json.dumps(list(args)).encode("utf-8")
         req = Request(self.url + INVOKE_PATH + verb, data=body, headers={"Content-Type": "application/json", "Accept": "application/json",
