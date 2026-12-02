@@ -6386,16 +6386,22 @@ def _answer_items(v):
         s = v.strip()
         if not s:
             return None
-        if "\n" in s or "\r" in s:
-            parts = [p.strip() for p in re.split(r"[\r\n,]+", s) if p.strip()]
-            return parts if len(parts) > 1 else None
-        if "," in s:
-            parts = [p.strip() for p in s.split(",") if p.strip()]
-            return parts if len(parts) > 1 else None
+        parts = []
+        for line in re.split(r"[\r\n]+", s):
+            line = line.strip()
+            words = [w.strip() for w in line.split(",") if w.strip()]
+            # a comma splits only a list of single words (host names, addresses) - never a command such as "vlan 10,20"
+            parts.extend(words if len(words) > 1 and not any(re.search(r"\s", w) for w in words) and not re.search(r",\d", line) else [line] if line else [])
+        return parts if len(parts) > 1 else None
     return None
 
 
-def answer_value_html(v):
+def _fold_attr(fold):
+    """data-output-fold keeps an opened 'Show all' open across the live pane refresh (portal.js)."""
+    return ' data-output-fold="ans-%s"' % esc(fold) if fold else ""
+
+
+def answer_value_html(v, fold=""):
     """Format one job answer value: Yes/No pills for booleans, one item per line for lists, and a 'Show all' details past 200 chars."""
     if v is None:
         return '<span class="ans-empty">-</span>'
@@ -6427,13 +6433,13 @@ def answer_value_html(v):
         prev_html = '<span class="ans-preview ans-lines">%s</span>' % "".join('<span class="ans-item">%s</span>' % esc(x) for x in preview)
         full_html = '<ul class="ans-list ans-full">%s</ul>' % "".join("<li>%s</li>" % esc(x) for x in items)
         more_lbl = "Show all (%d items)" % len(items) if len(items) > 1 else "Show all"
-        return ('<details class="ans-more"><summary>%s<span class="ans-act ans-open">%s</span>'
-                '<span class="ans-act ans-close">Show less</span></summary>%s</details>' % (prev_html, esc(more_lbl), full_html))
+        return ('<details class="ans-more"%s><summary>%s<span class="ans-act ans-open">%s</span>'
+                '<span class="ans-act ans-close">Show less</span></summary>%s</details>' % (_fold_attr(fold), prev_html, esc(more_lbl), full_html))
     s = json.dumps(v, sort_keys=True) if isinstance(v, dict) else str(v)
     if len(s) > 200:
-        return ('<details class="ans-more"><summary><span class="ans-preview">%s\u2026</span>'
+        return ('<details class="ans-more"%s><summary><span class="ans-preview">%s\u2026</span>'
                 '<span class="ans-act ans-open">Show all</span><span class="ans-act ans-close">Show less</span></summary>'
-                '<div class="ans-full">%s</div></details>' % (esc(s[:200]), esc(s)))
+                '<div class="ans-full">%s</div></details>' % (_fold_attr(fold), esc(s[:200]), esc(s)))
     return esc(s)
 
 
@@ -6453,7 +6459,7 @@ def job_answers_html(portal, j):
             dt = '<dt><span class="ans-q">%s</span><code class="ans-var">%s</code></dt>' % (esc(label), var_html)
         else:
             dt = '<dt><code class="ans-var ans-only">%s</code></dt>' % var_html
-        rows.append("%s<dd>%s</dd>" % (dt, answer_value_html(v)))
+        rows.append("%s<dd>%s</dd>" % (dt, answer_value_html(v, k)))
     return '<div><h3>Answers - what the run was started with</h3><dl>%s</dl></div>' % "".join(rows)
 
 

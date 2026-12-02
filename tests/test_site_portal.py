@@ -5839,8 +5839,11 @@ class JobAnswersFormatting11492(unittest.TestCase):
             self.assertIn('<ul class="ans-list"><li>esx01.corp.example.mil</li><li>esx02.corp.example.mil</li><li>vc01.corp.example.mil</li></ul>', h)
             self.assertIn('<ul class="ans-list"><li>pki@corp.example.mil</li><li>ops@corp.example.mil</li></ul>', h)
             # >200 char scalar and >200 char list use <details class="ans-more"> with Show all
-            self.assertIn('<details class="ans-more">', h)
+            self.assertIn('<details class="ans-more" data-output-fold="ans-long_hosts_list">', h)   # stays open across the live refresh
             self.assertIn("Show all", h)
+            # a comma inside a command is not a list separator
+            self.assertIsNone(sp._answer_items("switchport trunk allowed vlan 10,20"))
+            self.assertEqual(sp._answer_items("vlan 10,20\nesx01,esx02"), ["vlan 10,20", "esx01", "esx02"])
             self.assertIn("Show all (11 items)", h)
             self.assertIn("x" * 240, h)
             # CSS checks
