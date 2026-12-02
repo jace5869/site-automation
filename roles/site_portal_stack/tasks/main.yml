@@ -788,6 +788,10 @@
     - {src: static/esxi-page.css, dest: static/esxi-page.css}
     - {src: static/ancc-ops.js, dest: static/ancc-ops.js}                # 1.150.0: ANCC Operations (Split & Grid layouts)
     - {src: static/ancc-ops.css, dest: static/ancc-ops.css}
+    # 1.152.0: Zero Trust tracker (MySQL report DB, .xlsx/.csv import/export)
+    - {src: zta_tracker.py, dest: zta_tracker.py}
+    - {src: static/zta.js, dest: static/zta.js}
+    - {src: static/zta.css, dest: static/zta.css}
   loop_control:
     label: "{{ item.dest }}"
   register: _portal_app_files
@@ -1160,13 +1164,21 @@
           ~ ' - the secret is made anyway; the page says so if the portal cannot read it either.') }}
   when: _portal_rdb | bool
 
-- name: Report database | a login that can write (the portal only reads)
+- name: Report database | a login that can write (the portal only reads when Zero Trust is off)
   ansible.builtin.debug:
     msg: >-
       WARNING: the Report database credential on this template can write ({{ _portal_rdb_check.privileges | join(', ') }}). The
       portal only reads: attach one with the read-only account report_reader (GRANT SELECT, SHOW VIEW;
       docs/REPORT_DATABASE.md) instead. It works as it is.
-  when: _portal_rdb | bool and _portal_rdb_check.writes | default(false) | bool
+  when: _portal_rdb | bool and _portal_rdb_check.writes | default(false) | bool and not (portal_zero_trust | default(false) | bool)
+
+- name: Report database | Zero Trust needs write grants on zta_* tables
+  ansible.builtin.debug:
+    msg: >-
+      WARNING: portal_zero_trust is true, but the Report database credential ({{ portal_report_db_user }}) appears read-only
+      ({{ _portal_rdb_check.privileges | join(', ') }}). Grant SELECT, INSERT, UPDATE, CREATE on zta_items, zta_technology_owners,
+      zta_item_notes and SELECT, INSERT, CREATE on zta_audit_log (docs/PORTAL_ZERO_TRUST.md).
+  when: _portal_rdb | bool and _portal_rdb_check.ok | default(false) | bool and not (_portal_rdb_check.writes | default(false) | bool) and (portal_zero_trust | default(false) | bool)
 
 - name: Report database | not on
   ansible.builtin.debug:
@@ -1385,6 +1397,7 @@
       PORTAL_WALL_NETWORK_VIEWS: "{{ '1' if portal_wall_network_views | bool else '0' }}"
       PORTAL_WALL_NETWORK_MATCH: "{{ portal_wall_network_match }}"
       PORTAL_MY_ACCESS: "{{ '1' if portal_my_access | bool else '0' }}"
+      PORTAL_ZERO_TRUST: "{{ '1' if portal_zero_trust | default(false) | bool else '0' }}"
       PORTAL_SWIS_CA: "{{ '/app/solarwinds-health.pem' if _portal_swis_health | bool and portal_solarwinds_ca_file | length else '' }}"
       PORTAL_HEALTH_SWIS_URL: "{{ portal_solarwinds_url | trim if _portal_swis_health | bool else '' }}"
       PORTAL_WALL_HEALTH_OPTS:

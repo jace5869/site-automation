@@ -34,6 +34,7 @@ sys.path[:0] = [
 
 import site_portal as sp  # noqa: E402
 import wall_health  # noqa: E402
+import zta_tracker as zt  # noqa: E402
 import ad_db_filters as dbf  # noqa: E402
 import ansible.module_utils  # noqa: E402
 import site_report_db  # noqa: E402
@@ -223,8 +224,10 @@ def start_full_portal():
         "PORTAL_AD": "1",
         "PORTAL_REPORT_DB": json.dumps({"host": "127.0.0.1", "user": "report_reader", "database": "site_reports"}),
         "PORTAL_MY_ACCESS": "1",
+        "PORTAL_ZERO_TRUST": "1",
         "PORTAL_WALL_FEEDBACK": "1",
         "PORTAL_ADMINS": json.dumps([rf.CN]),
+        "PORTAL_REQUESTERS": json.dumps([rf.CN]),
         "PORTAL_RUNNERS": json.dumps([rf.CN]),
         "PORTAL_VIEWERS": json.dumps([rf.CN]),
         "PORTAL_APPROVERS": json.dumps([rf.CN]),
@@ -249,6 +252,31 @@ def start_full_portal():
     health_board.health_model(now=fixed_now - 10.0)
 
     ad_sqlite = _seed_ad_sqlite(fx["ad"])
+    zta_mem = sqlite3.connect(":memory:", check_same_thread=False)
+
+    class _ZtaConn(object):
+        db = zta_mem
+        def cursor(self):
+            return zta_mem.cursor()
+        def commit(self):
+            zta_mem.commit()
+        def rollback(self):
+            zta_mem.rollback()
+        def close(self):
+            pass
+
+    zta_store = zt.ZtaStore(lambda: _ZtaConn(), mark="?")
+    zta_store.ensure_schema()
+    zta_fx = os.path.join(HERE, "fixtures", "zta_sample.xlsx")
+    if os.path.isfile(zta_fx):
+        with open(zta_fx, "rb") as _zf:
+            zta_store.apply_import(_zf.read(), "zta_sample.xlsx", rf.CN)
+        snap_z = zta_store.snapshot(rf.CN, True, True)
+        for idx_z, it_z in enumerate(snap_z["items"]):
+            if it_z["status"] and idx_z % 3 != 0:
+                zta_store.validate_item(it_z["id"], "Evidence reviewed against baseline.", rf.CN)
+            if idx_z < 3:
+                zta_store.add_note(it_z["id"], "Weekly review note: policy export confirmed with %s." % (it_z["service_org"] or "Org A"), rf.CN)
     static_dir = os.path.join(tmp, "static")
     shutil.copytree(os.path.join(FILES, "static"), static_dir)
     for role, names in (("ad_report", ("admap.css", "admap.js")), ("netmap_report", ("world-land.js", "maplabel.js"))):
@@ -264,7 +292,7 @@ def start_full_portal():
         wall = sp.WallLive(cfg, portal.log, nal=None, collector=collector, fleet=fleet_reader, health=health_board)
         wall.model(fixed_now - 70.0)
         wall.model(fixed_now - 10.0)
-        handler_cls = sp.make_handler(cfg, portal, static_dir, wall=wall)
+        handler_cls = sp.make_handler(cfg, portal, static_dir, wall=wall, zta_store=zta_store)
 
         srv = sp.PortalServer(("127.0.0.1", 0), handler_cls)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -272,6 +300,12 @@ def start_full_portal():
     except Exception:
         sp.AdDb._connect = orig_ad_connect
         raise
+
+    class _NoRedir(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None
+
+    opener = urllib.request.build_opener(_NoRedir)
 
     class Front(BaseHTTPRequestHandler):
         def log_message(self, *a):
@@ -284,12 +318,12 @@ def start_full_portal():
                 hdrs["If-None-Match"] = self.headers["If-None-Match"]
             req = urllib.request.Request(inner + path, headers=hdrs)
             try:
-                with urllib.request.urlopen(req, timeout=30) as f:
+                with opener.open(req, timeout=30) as f:
                     code, body, hd = f.status, f.read(), f.headers
             except urllib.error.HTTPError as e:
                 code, body, hd = e.code, e.read(), e.headers
             self.send_response(code)
-            for k in ("Content-Type", "Content-Security-Policy", "ETag", "Cache-Control"):
+            for k in ("Content-Type", "Content-Security-Policy", "ETag", "Cache-Control", "Location"):
                 if hd.get(k):
                     self.send_header(k, hd[k])
             self.send_header("Content-Length", str(len(body)))
@@ -311,6 +345,10 @@ def start_full_portal():
             ad_sqlite.db.close()
         except Exception:
             pass
+        try:
+            zta_mem.close()
+        except Exception:
+            pass
         shutil.rmtree(tmp, ignore_errors=True)
 
     return "http://127.0.0.1:%d" % front.server_address[1], stop
@@ -328,6 +366,10 @@ PAGES = [
     ("portal_ops_feedback", "/portal/ops/feedback", "!!(document.querySelector('.fbtab'))"),
     ("portal_sitemap", "/portal/sitemap", "document.querySelectorAll('.sm-all-site, .sm-item, .sm-tbl tbody tr').length > 0"),
     ("portal_access", "/portal/access", "!!(document.querySelector('#my-access, main'))"),
+    ("portal_zta_overview", "/portal/zta", "document.querySelectorAll('#zta-app .zta-mx-row').length === 7"),
+    ("portal_zta_review", "/portal/zta?tab=review", "document.querySelectorAll('#zta-app table.zta-tbl.review tbody tr').length >= 10"),
+    ("portal_zta_audit", "/portal/zta?tab=audit", "document.querySelectorAll('#zta-app table.zta-tbl.audit tbody tr').length >= 5"),
+    ("portal_zta_tech", "/portal/zta?tab=tech", "document.querySelectorAll('#zta-app table.zta-tbl.tech tbody tr').length >= 10"),
     ("portal_admin", "/portal/admin", "!!(document.querySelector('main'))"),
     ("portal_feedback", "/portal/wall/feedback", "!!(document.querySelector('.fbtab'))"),
     ("wall_lights_redirect", "/portal/wall?view=lights&freeze=1", "!!(document.querySelector('[data-lights-notice]') && document.querySelectorAll('table.ob-mx tbody tr.ob-mx-row').length > 0)"),
@@ -499,6 +541,15 @@ DRAWERS = [
         "!!(document.querySelector('.ob-drawer .ob-drw-net-cls'))",
         ".ob-drawer",
         ".ob-drawer .ob-drw-close",
+    ),
+    (
+        "zta_detail_drawer",
+        "/portal/zta?tab=review",
+        "document.querySelectorAll('#zta-app table.zta-tbl.review tbody tr').length >= 5",
+        "(() => { const r = document.querySelector('#zta-app table.zta-tbl.review tbody tr'); if (r) r.click(); return !!r; })()",
+        "!!(document.querySelector('.zta-drw .zta-val-box'))",
+        ".zta-drw",
+        ".zta-drw .zta-drw-x",
     ),
 ]
 

@@ -1312,6 +1312,7 @@ The monitor's CA goes to its reader only. The shared trust bundle stays the same
 | `portal_wall_network_match` | `["*Cisco*", "*Juniper*", "*Palo Alto*", "*F5*", "*Riverbed*"]` | Case-insensitive MachineType or Vendor globs for network device status on WAN links |
 | `portal_wall_network_views` | `false` | Enable the Network and Network map views |
 | `portal_my_access` | `true` | Enable the read-only My access page (`/portal/access`, alias `/portal/my-access`) |
+| `portal_zero_trust` | `false` | Enable the Zero Trust tracker tab (`/portal/zta`, alias `/portal/zero-trust`; see [docs/PORTAL_ZERO_TRUST.md](PORTAL_ZERO_TRUST.md)) |
 
 #### Site map: coordinates by site code and WAN links
 
@@ -2127,6 +2128,7 @@ and [VARIABLES_REFERENCE.md](VARIABLES_REFERENCE.md). The ones you are likely to
 | `portal_site_map` | `true` | enable the offline Site map page (`/portal/sitemap`, bundled `wall-land.js`) |
 | `portal_site_map_coords` | `{}` | coordinates by case-insensitive site code for `/portal/sitemap` |
 | `portal_my_access` | `true` | enable the read-only My access page (`/portal/access`) |
+| `portal_zero_trust` | `false` | enable the Zero Trust tracker tab (`/portal/zta`; [docs/PORTAL_ZERO_TRUST.md](PORTAL_ZERO_TRUST.md)) |
 
 ## When something is wrong
 

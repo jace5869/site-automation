@@ -1,0 +1,2170 @@
+# -*- coding: utf-8 -*-
+"""1.152.0: Zero Trust tracker model, MySQL/SQLite report-DB store, and stdlib .xlsx/.csv import/export.
+
+Standard library only (PyMySQL is used through the portal's existing report DB connector when live).
+Immutable audit log: zta_audit_log only ever receives INSERT and SELECT statements.
+"""
+import base64
+import csv
+import datetime
+import hashlib
+import io
+import json
+import re
+import threading
+import xml.etree.ElementTree as ET
+import zipfile
+
+VERSION = "1.152.0"
+
+PILLARS = (
+    "Users",
+    "Application & Workload",
+    "Device",
+    "Data",
+    "Automation & Orchestration",
+    "Network & Environment",
+    "Visibility & Analytics",
+)
+
+PILLAR_SHORT = {
+    "Users": "Users",
+    "Application & Workload": "App & Workload",
+    "Device": "Device",
+    "Data": "Data",
+    "Automation & Orchestration": "Auto & Orch.",
+    "Network & Environment": "Network & Env.",
+    "Visibility & Analytics": "Visibility & Analytics",
+}
+
+STATUSES = (
+    "Fully Met",
+    "Partially Met",
+    "Planned",
+    "Not Implemented",
+    "Not Applicable",
+    "",
+)
+
+TARGET_LEVELS = ("Target", "Advanced")
+
+COMPONENTS = (
+    "Identity",
+    "Endpoints",
+    "Applications",
+    "Data Protection",
+    "Network",
+    "Infrastructure",
+    "Automation",
+    "Telemetry",
+)
+
+AUDIT_ACTIONS = (
+    "Edit",
+    "Note",
+    "Validated",
+    "Validation revoked",
+    "Import",
+)
+
+ITEM_EXPORT_COLUMNS = (
+    "Code",
+    "Pillar",
+    "Capability",
+    "Operational Activity",
+    "Expected Outcome",
+    "Technology",
+    "Documentation",
+    "Status",
+    "Target Date",
+    "Supporting Evidence",
+    "Target Level",
+    "Service Owner",
+    "Org",
+    "Owner Comment",
+    "Components",
+    "Validated",
+    "Validated By",
+    "Validated At",
+    "Validation Note",
+)
+
+TECH_EXPORT_COLUMNS = (
+    "Technology",
+    "Service Owner",
+    "Org",
+    "Pillars to Validate",
+    "Transition Note",
+)
+
+MUTABLE_ITEM_FIELDS = (
+    "pillar",
+    "capability",
+    "operational_activity",
+    "expected_outcome",
+    "technology",
+    "documentation",
+    "status",
+    "target_date",
+    "supporting_evidence",
+    "target_level",
+    "service_owner",
+    "service_org",
+    "owner_comment",
+    "components",
+)
+
+IMPORT_IGNORED_COLS = {
+    "validated",
+    "validated_by",
+    "validated_at",
+    "validation_note",
+    "validation_state",
+    "validation_status",
+    "notes",
+    "notes_feed",
+    "updated_at",
+    "updated_by",
+}
+
+MAX_IMPORT_BYTES = 10 * 1024 * 1024        # 10 MB uploaded file limit
+MAX_XLSX_UNCOMPRESSED = 32 * 1024 * 1024   # 32 MB zip-bomb guard
+MAX_XLSX_ENTRIES = 120
+MAX_NOTE_LEN = 4000
+MAX_FIELD_LEN = 8000
+
+_PILLAR_MAP = {}
+for _p in PILLARS:
+    _norm = re.sub(r"[^a-z0-9]+", "", _p.lower())
+    _PILLAR_MAP[_norm] = _p
+_PILLAR_MAP.update({
+    "user": "Users",
+    "appworkload": "Application & Workload",
+    "appandworkload": "Application & Workload",
+    "applicationworkload": "Application & Workload",
+    "applicationandworkload": "Application & Workload",
+    "applicationsworkload": "Application & Workload",
+    "devices": "Device",
+    "autoorch": "Automation & Orchestration",
+    "automationorch": "Automation & Orchestration",
+    "automationorchestration": "Automation & Orchestration",
+    "automationandorchestration": "Automation & Orchestration",
+    "networkenv": "Network & Environment",
+    "networkenvironment": "Network & Environment",
+    "networkandenvironment": "Network & Environment",
+    "visanalytics": "Visibility & Analytics",
+    "visibilityanalytics": "Visibility & Analytics",
+    "visibilityandanalytics": "Visibility & Analytics",
+})
+
+_STATUS_MAP = {
+    "fully met": "Fully Met",
+    "partially met": "Partially Met",
+    "planned": "Planned",
+    "not implemented": "Not Implemented",
+    "not applicable": "Not Applicable",
+    "n/a": "Not Applicable",
+    "na": "Not Applicable",
+    "unpopulated": "",
+    "blank": "",
+    "": "",
+}
+
+_COMP_MAP = {re.sub(r"[^a-z0-9]+", "", c.lower()): c for c in COMPONENTS}
+
+_ITEM_COL_ALIASES = {
+    "code": "code",
+    "id": "code",
+    "outcomeid": "code",
+    "itemid": "code",
+    "pillar": "pillar",
+    "ztapillar": "pillar",
+    "capability": "capability",
+    "operationalactivity": "operational_activity",
+    "activity": "operational_activity",
+    "expectedoutcome": "expected_outcome",
+    "outcome": "expected_outcome",
+    "technology": "technology",
+    "technologies": "technology",
+    "tools": "technology",
+    "tool": "technology",
+    "documentation": "documentation",
+    "howthetechsatisfiesit": "documentation",
+    "implementationnotes": "documentation",
+    "status": "status",
+    "implementationstatus": "status",
+    "targetdate": "target_date",
+    "targetquarter": "target_date",
+    "duedate": "target_date",
+    "milestone": "target_date",
+    "supportingevidence": "supporting_evidence",
+    "evidence": "supporting_evidence",
+    "targetlevel": "target_level",
+    "level": "target_level",
+    "tier": "target_level",
+    "serviceowner": "service_owner",
+    "owner": "service_owner",
+    "org": "service_org",
+    "serviceorg": "service_org",
+    "organization": "service_org",
+    "ownercomment": "owner_comment",
+    "serviceownercomment": "owner_comment",
+    "comment": "owner_comment",
+    "comments": "owner_comment",
+    "components": "components",
+    "component": "components",
+    "componenttags": "components",
+    "validated": "validated",
+    "validatedby": "validated_by",
+    "validatedat": "validated_at",
+    "validationdate": "validated_at",
+    "validationnote": "validation_note",
+    "validationnotes": "validation_note",
+    "validationstate": "validation_state",
+    "validationstatus": "validation_status",
+    "notes": "notes",
+    "notesfeed": "notes_feed",
+    "updatedat": "updated_at",
+    "updatedby": "updated_by",
+}
+
+_TECH_COL_ALIASES = {
+    "technology": "technology",
+    "tool": "technology",
+    "toolname": "technology",
+    "name": "technology",
+    "serviceowner": "service_owner",
+    "owner": "service_owner",
+    "org": "org",
+    "organization": "org",
+    "serviceorg": "org",
+    "pillarstovalidate": "pillars_to_validate",
+    "pillars": "pillars_to_validate",
+    "transitionnote": "transition_note",
+    "note": "transition_note",
+    "notes": "transition_note",
+}
+
+_XML_ILLEGAL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+
+
+def utc_now():
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def clean_str(val, max_len=MAX_FIELD_LEN):
+    s = "" if val is None else str(val)
+    s = s.replace("\r\n", "\n").replace("\r", "\n").strip()
+    return s[:max_len]
+
+
+def norm_key_token(s):
+    return re.sub(r"[^a-z0-9]+", "", str(s or "").strip().lower())
+
+
+def normalize_pillar(raw):
+    t = norm_key_token(raw)
+    return _PILLAR_MAP.get(t, "")
+
+
+def normalize_status(raw_status, raw_target_date=""):
+    """Normalize status into (base_status, target_date, error).
+
+    Examples:
+      'Planned (Q2 FY27)' -> ('Planned', 'Q2 FY27', '')
+      'Planned - 2027-03-31' -> ('Planned', '2027-03-31', '')
+      'Fully Met' -> ('Fully Met', '', '')
+      '' -> ('', '', '')
+      'Maybe Later' -> ('Maybe Later', '', "Invalid status 'Maybe Later'")
+    """
+    raw = clean_str(raw_status, 256)
+    explicit_date = clean_str(raw_target_date, 64)
+    if not raw:
+        return "", explicit_date, ""
+
+    extracted_date = ""
+    base = raw
+    m = re.match(r"^\s*([^(]+?)\s*\(([^)]+)\)\s*$", raw)
+    if m:
+        base = m.group(1).strip()
+        extracted_date = m.group(2).strip()
+    else:
+        m2 = re.match(r"^\s*(Fully\s+Met|Partially\s+Met|Planned|Not\s+Implemented|Not\s+Applicable)\s*[-–—:]\s*(.+?)\s*$", raw, re.I)
+        if m2:
+            base = m2.group(1).strip()
+            extracted_date = m2.group(2).strip()
+
+    key = re.sub(r"\s+", " ", base).strip().lower()
+    if key in _STATUS_MAP:
+        norm_base = _STATUS_MAP[key]
+        final_date = explicit_date or extracted_date
+        return norm_base, clean_str(final_date, 64), ""
+
+    return base, clean_str(explicit_date or extracted_date, 64), (
+        "Invalid status '%s' (expected Fully Met, Partially Met, Planned, Not Implemented, Not Applicable, or blank)" % raw
+    )
+
+
+def normalize_target_level(raw):
+    s = clean_str(raw, 64).lower()
+    if not s or s == "target":
+        return "Target", ""
+    if s == "advanced":
+        return "Advanced", ""
+    return raw, "Invalid target level '%s' (expected Target or Advanced)" % raw
+
+
+def normalize_components(raw):
+    """Return canonical list of component tags."""
+    if raw is None:
+        return []
+    items = []
+    if isinstance(raw, (list, tuple)):
+        items = list(raw)
+    else:
+        s = str(raw).strip()
+        if not s:
+            return []
+        if s.startswith("["):
+            try:
+                parsed = json.loads(s)
+                if isinstance(parsed, list):
+                    items = parsed
+            except ValueError:
+                items = [s]
+        else:
+            items = re.split(r"[,;|]+", s)
+    out = []
+    seen = set()
+    for x in items:
+        tok = clean_str(x, 64)
+        if not tok:
+            continue
+        canon = _COMP_MAP.get(norm_key_token(tok), tok)
+        ck = canon.casefold()
+        if ck not in seen:
+            seen.add(ck)
+            out.append(canon)
+    return out
+
+
+def normalize_pillar_list(raw):
+    if raw is None:
+        return []
+    if isinstance(raw, (list, tuple)):
+        items = list(raw)
+    else:
+        s = str(raw).strip()
+        if not s:
+            return []
+        if s.startswith("["):
+            try:
+                parsed = json.loads(s)
+                items = parsed if isinstance(parsed, list) else [s]
+            except ValueError:
+                items = [s]
+        else:
+            items = re.split(r"[,;|]+", s)
+    out = []
+    seen = set()
+    for x in items:
+        p = normalize_pillar(x) or clean_str(x, 64)
+        if p and p not in seen:
+            seen.add(p)
+            out.append(p)
+    return out
+
+
+def match_key_for(operational_activity, expected_outcome):
+    a = re.sub(r"\s+", " ", clean_str(operational_activity, MAX_FIELD_LEN)).casefold()
+    b = re.sub(r"\s+", " ", clean_str(expected_outcome, MAX_FIELD_LEN)).casefold()
+    return hashlib.sha256((a + "\0" + b).encode("utf-8")).hexdigest()
+
+
+def split_owner_org(owner_raw, org_raw=""):
+    owner = clean_str(owner_raw, 255)
+    org = clean_str(org_raw, 128)
+    if owner and not org:
+        m = re.match(r"^(.+?)\s*(?:·|\||/|-)\s*(Org\s+[A-Za-z0-9_-]+|[A-Za-z0-9 _-]+)$", owner)
+        if m and ("·" in owner or "|" in owner or "/" in owner):
+            owner = m.group(1).strip()
+            org = m.group(2).strip()
+    return owner, org
+
+
+def split_tools(tech_str):
+    s = clean_str(tech_str, 2000)
+    if not s:
+        return []
+    parts = [p.strip() for p in re.split(r"[,;\n]+", s) if p.strip()]
+    out, seen = [], set()
+    for p in parts:
+        k = p.casefold()
+        if k not in seen:
+            seen.add(k)
+            out.append(p)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Pure-stdlib OOXML (.xlsx) & CSV reader/writer
+# ---------------------------------------------------------------------------
+
+def _col_letters_to_idx(ref):
+    m = re.match(r"^([A-Za-z]+)", str(ref or ""))
+    if not m:
+        return 0
+    idx = 0
+    for ch in m.group(1).upper():
+        idx = idx * 26 + (ord(ch) - ord("A") + 1)
+    return idx - 1
+
+
+def _idx_to_col_letters(idx):
+    out = []
+    n = idx + 1
+    while n > 0:
+        n, rem = divmod(n - 1, 26)
+        out.append(chr(ord("A") + rem))
+    return "".join(reversed(out))
+
+
+def _excel_serial_to_date(val):
+    try:
+        num = float(val)
+    except (TypeError, ValueError):
+        return str(val)
+    if num < 1 or num > 2958465:
+        return str(val)
+    base = datetime.date(1899, 12, 30)
+    try:
+        dt = base + datetime.timedelta(days=int(round(num)))
+        return dt.strftime("%Y-%m-%d")
+    except OverflowError:
+        return str(val)
+
+
+def _xml_safe(s):
+    return _XML_ILLEGAL_RE.sub("", "" if s is None else str(s))
+
+
+def _xml_esc(s):
+    s = _xml_safe(s)
+    return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
+
+
+def _is_date_numfmt(fmt_id, custom_fmts):
+    if fmt_id in (14, 15, 16, 17, 18, 19, 20, 21, 22, 45, 46, 47):
+        return True
+    code = custom_fmts.get(fmt_id, "")
+    if not code:
+        return False
+    cleaned = re.sub(r'"[^"]*"', "", code).lower()
+    return any(ch in cleaned for ch in ("y", "d")) and ("m" in cleaned)
+
+
+def read_xlsx(raw_bytes):
+    """Read .xlsx bytes using stdlib zipfile + ElementTree -> [(sheet_name, rows_of_strings), ...]."""
+    if len(raw_bytes) > MAX_IMPORT_BYTES:
+        raise ValueError("File exceeds %d MB size limit." % (MAX_IMPORT_BYTES // (1024 * 1024)))
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(raw_bytes))
+    except zipfile.BadZipFile as exc:
+        raise ValueError("Not a valid .xlsx workbook.") from exc
+
+    with zf:
+        infos = zf.infolist()
+        if len(infos) > MAX_XLSX_ENTRIES:
+            raise ValueError("Workbook has too many archive entries.")
+        total_uncomp = sum(i.file_size for i in infos)
+        if total_uncomp > MAX_XLSX_UNCOMPRESSED:
+            raise ValueError("Workbook uncompressed size exceeds safety limit.")
+        names = set(zf.namelist())
+        if "xl/workbook.xml" not in names:
+            raise ValueError("Invalid .xlsx workbook: missing xl/workbook.xml.")
+
+        # Shared strings
+        shared = []
+        if "xl/sharedStrings.xml" in names:
+            root = ET.fromstring(zf.read("xl/sharedStrings.xml"))
+            for si in root.iter():
+                if si.tag.endswith("}si") or si.tag == "si":
+                    chunks = []
+                    for t in si.iter():
+                        if t.tag.endswith("}t") or t.tag == "t":
+                            chunks.append(t.text or "")
+                    shared.append("".join(chunks))
+
+        # Styles -> date formats
+        date_xf_indices = set()
+        if "xl/styles.xml" in names:
+            try:
+                sroot = ET.fromstring(zf.read("xl/styles.xml"))
+                custom_fmts = {}
+                for nf in sroot.iter():
+                    if nf.tag.endswith("}numFmt") or nf.tag == "numFmt":
+                        fid = nf.attrib.get("numFmtId")
+                        if fid and fid.isdigit():
+                            custom_fmts[int(fid)] = nf.attrib.get("formatCode", "")
+                for el in sroot.iter():
+                    if el.tag.endswith("}cellXfs") or el.tag == "cellXfs":
+                        idx = 0
+                        for xf in el:
+                            if xf.tag.endswith("}xf") or xf.tag == "xf":
+                                fid = xf.attrib.get("numFmtId")
+                                if fid and fid.isdigit() and _is_date_numfmt(int(fid), custom_fmts):
+                                    date_xf_indices.add(idx)
+                                idx += 1
+            except ET.ParseError:
+                pass
+
+        # Workbook relationships
+        rels = {}
+        if "xl/_rels/workbook.xml.rels" in names:
+            rroot = ET.fromstring(zf.read("xl/_rels/workbook.xml.rels"))
+            for rel in rroot:
+                rid = rel.attrib.get("Id")
+                target = rel.attrib.get("Target", "")
+                if rid and target:
+                    if target.startswith("/"):
+                        rels[rid] = target.lstrip("/")
+                    elif target.startswith("xl/"):
+                        rels[rid] = target
+                    else:
+                        rels[rid] = "xl/" + target.lstrip("./")
+
+        # Sheet list
+        wb_root = ET.fromstring(zf.read("xl/workbook.xml"))
+        sheet_defs = []
+        for el in wb_root.iter():
+            if el.tag.endswith("}sheet") or el.tag == "sheet":
+                sname = el.attrib.get("name", "")
+                rid = ""
+                for ak, av in el.attrib.items():
+                    if ak.endswith("}id") or ak == "r:id":
+                        rid = av
+                        break
+                target = rels.get(rid, "")
+                if sname and target and target in names:
+                    sheet_defs.append((sname, target))
+
+        out = []
+        for sname, spath in sheet_defs:
+            sroot = ET.fromstring(zf.read(spath))
+            rows = []
+            for row_el in sroot.iter():
+                if not (row_el.tag.endswith("}row") or row_el.tag == "row"):
+                    continue
+                cells = {}
+                max_col = -1
+                seq_col = 0
+                for c_el in row_el:
+                    if not (c_el.tag.endswith("}c") or c_el.tag == "c"):
+                        continue
+                    ref = c_el.attrib.get("r", "")
+                    col = _col_letters_to_idx(ref) if ref else seq_col
+                    seq_col = col + 1
+                    if col > max_col:
+                        max_col = col
+                    ctype = c_el.attrib.get("t", "")
+                    sidx = c_el.attrib.get("s", "")
+                    val = ""
+                    if ctype == "inlineStr":
+                        chunks = []
+                        for t in c_el.iter():
+                            if t.tag.endswith("}t") or t.tag == "t":
+                                chunks.append(t.text or "")
+                        val = "".join(chunks)
+                    else:
+                        v_el = None
+                        for child in c_el:
+                            if child.tag.endswith("}v") or child.tag == "v":
+                                v_el = child
+                                break
+                        raw_v = (v_el.text or "") if v_el is not None else ""
+                        if ctype == "s":
+                            try:
+                                val = shared[int(raw_v)]
+                            except (ValueError, IndexError):
+                                val = raw_v
+                        elif ctype == "b":
+                            val = "TRUE" if raw_v == "1" else "FALSE"
+                        elif ctype in ("str", "e"):
+                            val = raw_v
+                        else:
+                            if raw_v and sidx.isdigit() and int(sidx) in date_xf_indices:
+                                val = _excel_serial_to_date(raw_v)
+                            else:
+                                val = raw_v
+                    cells[col] = val
+                if max_col >= 0:
+                    row_vals = [cells.get(i, "") for i in range(max_col + 1)]
+                    if any(str(x).strip() for x in row_vals):
+                        rows.append(row_vals)
+            out.append((sname, rows))
+        return out
+
+
+def read_csv_bytes(raw_bytes):
+    if len(raw_bytes) > MAX_IMPORT_BYTES:
+        raise ValueError("File exceeds %d MB size limit." % (MAX_IMPORT_BYTES // (1024 * 1024)))
+    try:
+        text = raw_bytes.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = raw_bytes.decode("latin-1")
+    reader = csv.reader(io.StringIO(text))
+    rows = [row for row in reader if any(str(c).strip() for c in row)]
+    return [("CSV", rows)]
+
+
+def _sanitize_sheet_name(name, used):
+    cleaned = re.sub(r"[:\\/?*\[\]]+", " ", str(name or "Sheet")).strip() or "Sheet"
+    cleaned = cleaned[:31]
+    base = cleaned
+    n = 2
+    while cleaned.casefold() in used:
+        suffix = " %d" % n
+        cleaned = base[:31 - len(suffix)] + suffix
+        n += 1
+    used.add(cleaned.casefold())
+    return cleaned
+
+
+def write_xlsx(sheets):
+    """Write [(sheet_name, headers, rows_of_values), ...] to a valid OOXML .xlsx byte string."""
+    shared_index = {}
+    shared_list = []
+
+    def intern(val):
+        s = _xml_safe(val)
+        idx = shared_index.get(s)
+        if idx is None:
+            idx = len(shared_list)
+            shared_index[s] = idx
+            shared_list.append(s)
+        return idx
+
+    used_names = set()
+    norm_sheets = []
+    for raw_name, headers, rows in sheets:
+        sname = _sanitize_sheet_name(raw_name, used_names)
+        norm_sheets.append((sname, list(headers), list(rows)))
+
+    sheet_xmls = []
+    for _sname, headers, rows in norm_sheets:
+        all_rows = [headers] + rows
+        widths = [max(10, min(48, len(str(h)) + 4)) for h in headers]
+        row_chunks = []
+        for r_idx, row in enumerate(all_rows, start=1):
+            cell_chunks = []
+            for c_idx, val in enumerate(row):
+                col_ref = _idx_to_col_letters(c_idx) + str(r_idx)
+                sval = "" if val is None else str(val)
+                if c_idx < len(widths):
+                    widths[c_idx] = max(widths[c_idx], min(54, len(sval.splitlines()[0] if sval else "") + 3))
+                style_attr = ' s="1"' if r_idx == 1 else ""
+                if sval == "":
+                    if r_idx == 1:
+                        cell_chunks.append('<c r="%s"%s/>' % (col_ref, style_attr))
+                    continue
+                si = intern(sval)
+                cell_chunks.append('<c r="%s" t="s"%s><v>%d</v></c>' % (col_ref, style_attr, si))
+            row_chunks.append('<row r="%d">%s</row>' % (r_idx, "".join(cell_chunks)))
+        cols_xml = "".join(
+            '<col min="%d" max="%d" width="%.1f" customWidth="1"/>' % (i + 1, i + 1, float(w))
+            for i, w in enumerate(widths)
+        )
+        ws = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+            '<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>'
+            '<cols>%s</cols>'
+            '<sheetData>%s</sheetData>'
+            '</worksheet>'
+        ) % (cols_xml, "".join(row_chunks))
+        sheet_xmls.append(ws)
+
+    ss_items = []
+    for s in shared_list:
+        preserve = ' xml:space="preserve"' if (s.startswith(" ") or s.endswith(" ") or "\n" in s) else ""
+        ss_items.append('<si><t%s>%s</t></si>' % (preserve, _xml_esc(s)))
+    shared_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="%d" uniqueCount="%d">%s</sst>'
+    ) % (len(shared_list), len(shared_list), "".join(ss_items))
+
+    styles_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        '<fonts count="2">'
+        '<font><sz val="11"/><name val="Calibri"/></font>'
+        '<font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font>'
+        '</fonts>'
+        '<fills count="3">'
+        '<fill><patternFill patternType="none"/></fill>'
+        '<fill><patternFill patternType="gray125"/></fill>'
+        '<fill><patternFill patternType="solid"><fgColor rgb="FF0B7352"/><bgColor indexed="64"/></patternFill></fill>'
+        '</fills>'
+        '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>'
+        '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
+        '<cellXfs count="2">'
+        '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'
+        '<xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/>'
+        '</cellXfs>'
+        '</styleSheet>'
+    )
+
+    wb_sheets = []
+    wb_rels = [
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>',
+        '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.xml"/>',
+    ]
+    ct_overrides = [
+        '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>',
+        '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>',
+        '<Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/>',
+    ]
+    for idx, (sname, _h, _r) in enumerate(norm_sheets, start=1):
+        rid = "rId%d" % (idx + 2)
+        wb_sheets.append('<sheet name="%s" sheetId="%d" r:id="%s"/>' % (_xml_esc(sname), idx, rid))
+        wb_rels.append(
+            '<Relationship Id="%s" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet%d.xml"/>'
+            % (rid, idx)
+        )
+        ct_overrides.append(
+            '<Override PartName="/xl/worksheets/sheet%d.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+            % idx
+        )
+
+    workbook_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+        '<sheets>%s</sheets></workbook>'
+    ) % "".join(wb_sheets)
+
+    wb_rels_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">%s</Relationships>'
+    ) % "".join(wb_rels)
+
+    root_rels_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>'
+        '</Relationships>'
+    )
+
+    content_types_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        '<Default Extension="xml" ContentType="application/xml"/>'
+        '%s</Types>'
+    ) % "".join(ct_overrides)
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("[Content_Types].xml", content_types_xml.encode("utf-8"))
+        zf.writestr("_rels/.rels", root_rels_xml.encode("utf-8"))
+        zf.writestr("xl/workbook.xml", workbook_xml.encode("utf-8"))
+        zf.writestr("xl/_rels/workbook.xml.rels", wb_rels_xml.encode("utf-8"))
+        zf.writestr("xl/styles.xml", styles_xml.encode("utf-8"))
+        zf.writestr("xl/sharedStrings.xml", shared_xml.encode("utf-8"))
+        for idx, ws in enumerate(sheet_xmls, start=1):
+            zf.writestr("xl/worksheets/sheet%d.xml" % idx, ws.encode("utf-8"))
+    return buf.getvalue()
+
+
+def write_csv(headers, rows):
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(headers)
+    for row in rows:
+        w.writerow(["" if v is None else str(v) for v in row])
+    return buf.getvalue().encode("utf-8")
+
+
+# ---------------------------------------------------------------------------
+# Report DB schema & store (MySQL 8.4 + SQLite test compatibility)
+# ---------------------------------------------------------------------------
+
+MYSQL_TABLE_OPTS = "ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin"
+
+MYSQL_DDL = (
+    """CREATE TABLE IF NOT EXISTS zta_items (
+        id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        code VARCHAR(32) NOT NULL DEFAULT '',
+        match_key VARCHAR(64) NOT NULL,
+        pillar VARCHAR(64) NOT NULL,
+        capability VARCHAR(255) NOT NULL DEFAULT '',
+        operational_activity TEXT NOT NULL,
+        expected_outcome TEXT NOT NULL,
+        technology TEXT NOT NULL,
+        documentation TEXT NOT NULL,
+        status VARCHAR(32) NOT NULL DEFAULT '',
+        target_date VARCHAR(64) NOT NULL DEFAULT '',
+        supporting_evidence TEXT NOT NULL,
+        target_level VARCHAR(32) NOT NULL DEFAULT 'Target',
+        validated TINYINT(1) NOT NULL DEFAULT 0,
+        validated_by VARCHAR(255) NOT NULL DEFAULT '',
+        validated_at VARCHAR(32) NOT NULL DEFAULT '',
+        validation_note TEXT NOT NULL,
+        service_owner VARCHAR(255) NOT NULL DEFAULT '',
+        service_org VARCHAR(128) NOT NULL DEFAULT '',
+        owner_comment TEXT NOT NULL,
+        components TEXT NOT NULL,
+        updated_at VARCHAR(32) NOT NULL DEFAULT '',
+        updated_by VARCHAR(255) NOT NULL DEFAULT '',
+        UNIQUE KEY uq_zta_match_key (match_key),
+        KEY idx_zta_pillar (pillar),
+        KEY idx_zta_status (status)
+    ) """ + MYSQL_TABLE_OPTS,
+    """CREATE TABLE IF NOT EXISTS zta_technology_owners (
+        id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        technology VARCHAR(255) NOT NULL,
+        service_owner VARCHAR(255) NOT NULL DEFAULT '',
+        org VARCHAR(128) NOT NULL DEFAULT '',
+        pillars_to_validate TEXT NOT NULL,
+        transition_note TEXT NOT NULL,
+        updated_at VARCHAR(32) NOT NULL DEFAULT '',
+        UNIQUE KEY uq_zta_tech_name (technology)
+    ) """ + MYSQL_TABLE_OPTS,
+    """CREATE TABLE IF NOT EXISTS zta_item_notes (
+        id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        item_id INT NOT NULL,
+        created_at VARCHAR(32) NOT NULL,
+        user_cn VARCHAR(255) NOT NULL,
+        note_text TEXT NOT NULL,
+        KEY idx_zta_notes_item (item_id)
+    ) """ + MYSQL_TABLE_OPTS,
+    """CREATE TABLE IF NOT EXISTS zta_audit_log (
+        id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        created_at VARCHAR(32) NOT NULL,
+        user_cn VARCHAR(255) NOT NULL,
+        item_id INT NULL,
+        item_code VARCHAR(32) NOT NULL DEFAULT '',
+        pillar VARCHAR(64) NOT NULL DEFAULT '',
+        field_name VARCHAR(64) NOT NULL DEFAULT '',
+        old_value TEXT NOT NULL,
+        new_value TEXT NOT NULL,
+        action VARCHAR(32) NOT NULL,
+        KEY idx_zta_audit_item (item_id),
+        KEY idx_zta_audit_user (user_cn),
+        KEY idx_zta_audit_pillar (pillar),
+        KEY idx_zta_audit_created (created_at)
+    ) """ + MYSQL_TABLE_OPTS,
+)
+
+SQLITE_DDL = (
+    """CREATE TABLE IF NOT EXISTS zta_items (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        code TEXT NOT NULL DEFAULT '',
+        match_key TEXT NOT NULL UNIQUE,
+        pillar TEXT NOT NULL,
+        capability TEXT NOT NULL DEFAULT '',
+        operational_activity TEXT NOT NULL,
+        expected_outcome TEXT NOT NULL,
+        technology TEXT NOT NULL DEFAULT '',
+        documentation TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT '',
+        target_date TEXT NOT NULL DEFAULT '',
+        supporting_evidence TEXT NOT NULL DEFAULT '',
+        target_level TEXT NOT NULL DEFAULT 'Target',
+        validated INTEGER NOT NULL DEFAULT 0,
+        validated_by TEXT NOT NULL DEFAULT '',
+        validated_at TEXT NOT NULL DEFAULT '',
+        validation_note TEXT NOT NULL DEFAULT '',
+        service_owner TEXT NOT NULL DEFAULT '',
+        service_org TEXT NOT NULL DEFAULT '',
+        owner_comment TEXT NOT NULL DEFAULT '',
+        components TEXT NOT NULL DEFAULT '[]',
+        updated_at TEXT NOT NULL DEFAULT '',
+        updated_by TEXT NOT NULL DEFAULT ''
+    )""",
+    "CREATE INDEX IF NOT EXISTS idx_zta_pillar ON zta_items (pillar)",
+    "CREATE INDEX IF NOT EXISTS idx_zta_status ON zta_items (status)",
+    """CREATE TABLE IF NOT EXISTS zta_technology_owners (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        technology TEXT NOT NULL UNIQUE,
+        service_owner TEXT NOT NULL DEFAULT '',
+        org TEXT NOT NULL DEFAULT '',
+        pillars_to_validate TEXT NOT NULL DEFAULT '[]',
+        transition_note TEXT NOT NULL DEFAULT '',
+        updated_at TEXT NOT NULL DEFAULT ''
+    )""",
+    """CREATE TABLE IF NOT EXISTS zta_item_notes (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        item_id INTEGER NOT NULL,
+        created_at TEXT NOT NULL,
+        user_cn TEXT NOT NULL,
+        note_text TEXT NOT NULL
+    )""",
+    "CREATE INDEX IF NOT EXISTS idx_zta_notes_item ON zta_item_notes (item_id)",
+    """CREATE TABLE IF NOT EXISTS zta_audit_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        created_at TEXT NOT NULL,
+        user_cn TEXT NOT NULL,
+        item_id INTEGER NULL,
+        item_code TEXT NOT NULL DEFAULT '',
+        pillar TEXT NOT NULL DEFAULT '',
+        field_name TEXT NOT NULL DEFAULT '',
+        old_value TEXT NOT NULL DEFAULT '',
+        new_value TEXT NOT NULL DEFAULT '',
+        action TEXT NOT NULL
+    )""",
+    "CREATE INDEX IF NOT EXISTS idx_zta_audit_item ON zta_audit_log (item_id)",
+    "CREATE INDEX IF NOT EXISTS idx_zta_audit_user ON zta_audit_log (user_cn)",
+    "CREATE INDEX IF NOT EXISTS idx_zta_audit_pillar ON zta_audit_log (pillar)",
+)
+
+_ITEM_SELECT_COLS = (
+    "id, code, match_key, pillar, capability, operational_activity, expected_outcome, "
+    "technology, documentation, status, target_date, supporting_evidence, target_level, "
+    "validated, validated_by, validated_at, validation_note, service_owner, service_org, "
+    "owner_comment, components, updated_at, updated_by"
+)
+
+
+def _is_sqlite_conn(conn):
+    mod = getattr(type(conn), "__module__", "") or ""
+    if "sqlite" in mod.lower():
+        return True
+    inner = getattr(conn, "db", None)
+    if inner is not None and "sqlite" in (getattr(type(inner), "__module__", "") or "").lower():
+        return True
+    return False
+
+
+def _explain_db_err(exc):
+    msg = str(exc or "").strip() or exc.__class__.__name__
+    low = msg.lower()
+    if "1142" in low or "command denied" in low or "permission" in low:
+        return (
+            "Report database permission error (%s). Zero Trust needs SELECT, INSERT, UPDATE, CREATE on "
+            "site_reports.zta_items, zta_technology_owners, zta_item_notes, and SELECT, INSERT, CREATE on "
+            "site_reports.zta_audit_log (docs/PORTAL_ZERO_TRUST.md)." % msg[:220]
+        )
+    return msg[:300]
+
+
+def _row_to_item(r):
+    comps = normalize_components(r[20])
+    status = r[9] or ""
+    validated = bool(r[13]) and bool(status)
+    val_state = "Unpopulated" if not status else ("Validated" if validated else "Needs validation")
+    return {
+        "id": int(r[0]),
+        "code": r[1] or ("ZT-%03d" % int(r[0])),
+        "match_key": r[2] or "",
+        "pillar": r[3] or "",
+        "capability": r[4] or "",
+        "operational_activity": r[5] or "",
+        "expected_outcome": r[6] or "",
+        "technology": r[7] or "",
+        "documentation": r[8] or "",
+        "status": status,
+        "target_date": r[10] or "",
+        "supporting_evidence": r[11] or "",
+        "target_level": r[12] or "Target",
+        "validated": validated,
+        "validated_by": r[14] or "",
+        "validated_at": r[15] or "",
+        "validation_note": r[16] or "",
+        "validation_state": val_state,
+        "service_owner": r[17] or "",
+        "service_org": r[18] or "",
+        "owner_comment": r[19] or "",
+        "components": comps,
+        "updated_at": r[21] or "",
+        "updated_by": r[22] or "",
+    }
+
+
+def _item_export_row(it):
+    return [
+        it["code"],
+        it["pillar"],
+        it["capability"],
+        it["operational_activity"],
+        it["expected_outcome"],
+        it["technology"],
+        it["documentation"],
+        it["status"],
+        it["target_date"],
+        it["supporting_evidence"],
+        it["target_level"],
+        it["service_owner"],
+        it["service_org"],
+        it["owner_comment"],
+        ", ".join(it.get("components") or []),
+        "Yes" if it.get("validated") else "No",
+        it.get("validated_by", ""),
+        it.get("validated_at", ""),
+        it.get("validation_note", ""),
+    ]
+
+
+def filter_items(items, filters):
+    """Apply the same filter semantics server-side (for filtered export) as client-side."""
+    pillar = (filters.get("pillar") or "").strip()
+    status = (filters.get("status") or "").strip()
+    level = (filters.get("level") or "").strip()
+    validation = (filters.get("validation") or "").strip().lower()
+    tech = (filters.get("tech") or "").strip().casefold()
+    owner = (filters.get("owner") or "").strip().casefold()
+    component = (filters.get("component") or "").strip().casefold()
+    q = (filters.get("q") or "").strip().casefold()
+
+    out = []
+    for it in items:
+        if pillar and pillar.lower() != "all" and it["pillar"].casefold() != pillar.casefold():
+            continue
+        if status:
+            if status.lower() in ("unpopulated", "blank"):
+                if it["status"]:
+                    continue
+            elif status.lower() == "populated":
+                if not it["status"]:
+                    continue
+            elif it["status"].casefold() != status.casefold():
+                continue
+        if level and level.lower() != "all" and it["target_level"].casefold() != level.casefold():
+            continue
+        if validation and validation != "all":
+            if validation == "validated" and not it["validated"]:
+                continue
+            elif validation in ("needs_validation", "needs validation", "gap") and not (it["status"] and not it["validated"]):
+                continue
+            elif validation == "unpopulated" and it["status"]:
+                continue
+        if tech:
+            tools = [t.casefold() for t in split_tools(it["technology"])]
+            if tech not in tools and tech not in it["technology"].casefold():
+                continue
+        if owner:
+            own_full = (it["service_owner"] + " " + it["service_org"]).casefold()
+            if owner != it["service_owner"].casefold() and owner != it["service_org"].casefold() and owner not in own_full:
+                continue
+        if component:
+            comps = [c.casefold() for c in (it.get("components") or [])]
+            if component not in comps:
+                continue
+        if q:
+            hay = " ".join((
+                it["code"], it["pillar"], it["capability"], it["operational_activity"],
+                it["expected_outcome"], it["technology"], it["documentation"],
+                it["supporting_evidence"], it["service_owner"], it["service_org"],
+                it["owner_comment"], it["status"], it["target_date"],
+            )).casefold()
+            if q not in hay:
+                continue
+        out.append(it)
+    return out
+
+
+def compute_dashboard(items, tech_owners):
+    """Compute KPI cards + unified 7-pillar matrix metrics."""
+    total = len(items)
+    populated = sum(1 for it in items if it["status"])
+    validated = sum(1 for it in items if it["validated"])
+    target_items = [it for it in items if it["target_level"] == "Target"]
+    adv_items = [it for it in items if it["target_level"] == "Advanced"]
+    target_met = sum(1 for it in target_items if it["status"] == "Fully Met")
+    adv_met = sum(1 for it in adv_items if it["status"] == "Fully Met")
+    target_val = sum(1 for it in target_items if it["validated"])
+    adv_val = sum(1 for it in adv_items if it["validated"])
+
+    by_pillar = {p: [] for p in PILLARS}
+    for it in items:
+        by_pillar.setdefault(it["pillar"], []).append(it)
+
+    pillar_rows = []
+    for p in PILLARS:
+        rows = by_pillar.get(p, [])
+        n = len(rows)
+        counts = {
+            "Fully Met": 0,
+            "Partially Met": 0,
+            "Planned": 0,
+            "Not Implemented": 0,
+            "Not Applicable": 0,
+            "Unpopulated": 0,
+        }
+        p_val = 0
+        for it in rows:
+            st = it["status"] or "Unpopulated"
+            counts[st] = counts.get(st, 0) + 1
+            if it["validated"]:
+                p_val += 1
+        p_pop = n - counts["Unpopulated"]
+        p_gap = max(0, p_pop - p_val)
+        pillar_rows.append({
+            "pillar": p,
+            "short": PILLAR_SHORT.get(p, p),
+            "total": n,
+            "populated": p_pop,
+            "validated": p_val,
+            "gap": p_gap,
+            "populated_pct": round((p_pop * 100.0 / n), 1) if n else 0.0,
+            "validated_pct": round((p_val * 100.0 / n), 1) if n else 0.0,
+            "counts": counts,
+        })
+
+    return {
+        "total": total,
+        "populated": populated,
+        "unpopulated": total - populated,
+        "populated_pct": round((populated * 100.0 / total), 1) if total else 0.0,
+        "validated": validated,
+        "validation_gap": max(0, populated - validated),
+        "validated_pct": round((validated * 100.0 / total), 1) if total else 0.0,
+        "target_total": len(target_items),
+        "target_met": target_met,
+        "target_met_pct": round((target_met * 100.0 / len(target_items)), 1) if target_items else 0.0,
+        "target_validated": target_val,
+        "advanced_total": len(adv_items),
+        "advanced_met": adv_met,
+        "advanced_met_pct": round((adv_met * 100.0 / len(adv_items)), 1) if adv_items else 0.0,
+        "advanced_validated": adv_val,
+        "pillars": pillar_rows,
+        "tech_count": len(tech_owners),
+    }
+
+
+class ZtaStore(object):
+    """Thread-safe Zero Trust tracker store backed by the portal's report DB (MySQL or SQLite in tests)."""
+
+    def __init__(self, connect_fn, mark=None):
+        self._connect = connect_fn
+        self._mark_override = mark
+        self._lock = threading.RLock()
+        self._schema_ready = False
+
+    def _open(self):
+        conn = self._connect()
+        is_sqlite = _is_sqlite_conn(conn) or (self._mark_override == "?")
+        mark = self._mark_override or ("?" if is_sqlite else "%s")
+        return conn, is_sqlite, mark
+
+    @staticmethod
+    def _close(conn, is_sqlite):
+        if conn is None:
+            return
+        # Persistent in-memory SQLite connections in tests have close() as a no-op; calling close() is always safe.
+        try:
+            conn.close()
+        except Exception:  # pylint: disable=broad-except
+            pass
+
+    @staticmethod
+    def _exec(cur, sql, args, mark):
+        if mark != "%s":
+            sql = sql.replace("%s", mark)
+        cur.execute(sql, tuple(args))
+
+    def ensure_schema(self):
+        with self._lock:
+            conn = None
+            is_sqlite = False
+            try:
+                conn, is_sqlite, _mark = self._open()
+                cur = conn.cursor()
+                for ddl in (SQLITE_DDL if is_sqlite else MYSQL_DDL):
+                    cur.execute(ddl)
+                conn.commit()
+                self._schema_ready = True
+                return True, ""
+            except Exception as exc:  # pylint: disable=broad-except
+                return False, _explain_db_err(exc)
+            finally:
+                self._close(conn, is_sqlite)
+
+    def _ready(self):
+        if not self._schema_ready:
+            ok, err = self.ensure_schema()
+            if not ok:
+                raise RuntimeError(err)
+
+    def _insert_audit(self, cur, mark, user_cn, item_id, item_code, pillar, field_name, old_val, new_val, action, when=None):
+        """Immutable append-only audit insert (never UPDATE, never DELETE)."""
+        ts = when or utc_now()
+        self._exec(
+            cur,
+            "INSERT INTO zta_audit_log (created_at, user_cn, item_id, item_code, pillar, field_name, old_value, new_value, action) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            (
+                ts,
+                clean_str(user_cn, 255),
+                item_id,
+                clean_str(item_code, 32),
+                clean_str(pillar, 64),
+                clean_str(field_name, 64),
+                clean_str(old_val, MAX_FIELD_LEN),
+                clean_str(new_val, MAX_FIELD_LEN),
+                clean_str(action, 32),
+            ),
+            mark,
+        )
+
+    def _fetch_all_items_unlocked(self, cur, mark):
+        self._exec(cur, "SELECT " + _ITEM_SELECT_COLS + " FROM zta_items ORDER BY id ASC", (), mark)
+        return [_row_to_item(r) for r in cur.fetchall()]
+
+    def _fetch_all_tech_unlocked(self, cur, mark):
+        self._exec(
+            cur,
+            "SELECT id, technology, service_owner, org, pillars_to_validate, transition_note, updated_at "
+            "FROM zta_technology_owners ORDER BY technology ASC",
+            (),
+            mark,
+        )
+        out = []
+        for r in cur.fetchall():
+            out.append({
+                "id": int(r[0]),
+                "technology": r[1] or "",
+                "service_owner": r[2] or "",
+                "org": r[3] or "",
+                "pillars_to_validate": normalize_pillar_list(r[4]),
+                "transition_note": r[5] or "",
+                "updated_at": r[6] or "",
+            })
+        return out
+
+    def _enrich_tech(self, tech_rows, items):
+        by_tool = {}
+        for it in items:
+            for t in split_tools(it["technology"]):
+                by_tool.setdefault(t.casefold(), []).append(it)
+        out = []
+        for row in tech_rows:
+            deps = by_tool.get(row["technology"].casefold(), [])
+            dep_n = len(deps)
+            val_n = sum(1 for it in deps if it["validated"])
+            pop_n = sum(1 for it in deps if it["status"])
+            pending_pillars = []
+            seen_p = set()
+            for it in deps:
+                if not it["validated"] and it["pillar"] not in seen_p:
+                    seen_p.add(it["pillar"])
+                    pending_pillars.append(it["pillar"])
+            # Preserve canonical pillar order
+            pending_ordered = [p for p in PILLARS if p in seen_p]
+            declared = row.get("pillars_to_validate") or []
+            out.append(dict(
+                row,
+                dependent_count=dep_n,
+                populated_count=pop_n,
+                validated_count=val_n,
+                validation_pct=round((val_n * 100.0 / dep_n), 1) if dep_n else (100.0 if not declared else 0.0),
+                pending_pillars=pending_ordered,
+                pillars_display=pending_ordered if deps else declared,
+            ))
+        return out
+
+    def snapshot(self, user_cn="", can_edit=False, can_validate=False):
+        """Full payload for the Zero Trust SPA (items, dashboard KPIs, tech owners, recent audit, facets)."""
+        with self._lock:
+            self._ready()
+            conn, is_sqlite, mark = self._open()
+            try:
+                cur = conn.cursor()
+                items = self._fetch_all_items_unlocked(cur, mark)
+                tech_raw = self._fetch_all_tech_unlocked(cur, mark)
+                tech = self._enrich_tech(tech_raw, items)
+                self._exec(
+                    cur,
+                    "SELECT id, created_at, user_cn, item_id, item_code, pillar, field_name, old_value, new_value, action "
+                    "FROM zta_audit_log ORDER BY id DESC LIMIT 500",
+                    (),
+                    mark,
+                )
+                audit = [
+                    {
+                        "id": int(r[0]),
+                        "created_at": r[1] or "",
+                        "user_cn": r[2] or "",
+                        "item_id": int(r[3]) if r[3] is not None else None,
+                        "item_code": r[4] or "",
+                        "pillar": r[5] or "",
+                        "field_name": r[6] or "",
+                        "old_value": r[7] or "",
+                        "new_value": r[8] or "",
+                        "action": r[9] or "",
+                    }
+                    for r in cur.fetchall()
+                ]
+                self._exec(cur, "SELECT item_id, COUNT(*) FROM zta_item_notes GROUP BY item_id", (), mark)
+                note_counts = {int(r[0]): int(r[1]) for r in cur.fetchall()}
+                for it in items:
+                    it["notes_count"] = note_counts.get(it["id"], 0)
+            finally:
+                self._close(conn, is_sqlite)
+
+        owners = sorted({
+            (it["service_owner"] + (" · " + it["service_org"] if it["service_org"] else "")).strip()
+            for it in items if it["service_owner"]
+        })
+        orgs = sorted({it["service_org"] for it in items if it["service_org"]} | {t["org"] for t in tech if t["org"]})
+        tool_names = sorted({t["technology"] for t in tech if t["technology"]} | {
+            tok for it in items for tok in split_tools(it["technology"])
+        })
+        audit_users = sorted({a["user_cn"] for a in audit if a["user_cn"]})
+
+        return {
+            "version": VERSION,
+            "user": user_cn,
+            "roles": {
+                "can_edit": bool(can_edit),
+                "can_validate": bool(can_validate),
+            },
+            "pillars": list(PILLARS),
+            "pillar_short": dict(PILLAR_SHORT),
+            "statuses": [s for s in STATUSES if s],
+            "components": list(COMPONENTS),
+            "dashboard": compute_dashboard(items, tech),
+            "items": items,
+            "technologies": tech,
+            "audit": audit,
+            "facets": {
+                "owners": owners,
+                "orgs": orgs,
+                "technologies": tool_names,
+                "audit_users": audit_users,
+            },
+        }
+
+    def get_item_detail(self, item_id):
+        with self._lock:
+            self._ready()
+            conn, is_sqlite, mark = self._open()
+            try:
+                cur = conn.cursor()
+                self._exec(cur, "SELECT " + _ITEM_SELECT_COLS + " FROM zta_items WHERE id = %s", (int(item_id),), mark)
+                row = cur.fetchone()
+                if not row:
+                    return None
+                item = _row_to_item(row)
+                self._exec(
+                    cur,
+                    "SELECT id, created_at, user_cn, note_text FROM zta_item_notes WHERE item_id = %s ORDER BY id DESC",
+                    (int(item_id),),
+                    mark,
+                )
+                notes = [
+                    {"id": int(r[0]), "created_at": r[1] or "", "user_cn": r[2] or "", "note_text": r[3] or ""}
+                    for r in cur.fetchall()
+                ]
+                self._exec(
+                    cur,
+                    "SELECT id, created_at, user_cn, item_id, item_code, pillar, field_name, old_value, new_value, action "
+                    "FROM zta_audit_log WHERE item_id = %s ORDER BY id DESC LIMIT 200",
+                    (int(item_id),),
+                    mark,
+                )
+                history = [
+                    {
+                        "id": int(r[0]),
+                        "created_at": r[1] or "",
+                        "user_cn": r[2] or "",
+                        "item_id": int(r[3]) if r[3] is not None else None,
+                        "item_code": r[4] or "",
+                        "pillar": r[5] or "",
+                        "field_name": r[6] or "",
+                        "old_value": r[7] or "",
+                        "new_value": r[8] or "",
+                        "action": r[9] or "",
+                    }
+                    for r in cur.fetchall()
+                ]
+                item["notes_count"] = len(notes)
+                return {"item": item, "notes": notes, "history": history}
+            finally:
+                self._close(conn, is_sqlite)
+
+    def update_item(self, item_id, patch, user_cn):
+        if not isinstance(patch, dict):
+            return 400, {"error": "Expected a JSON object."}
+        with self._lock:
+            self._ready()
+            conn, is_sqlite, mark = self._open()
+            try:
+                cur = conn.cursor()
+                self._exec(cur, "SELECT " + _ITEM_SELECT_COLS + " FROM zta_items WHERE id = %s", (int(item_id),), mark)
+                row = cur.fetchone()
+                if not row:
+                    return 404, {"error": "Outcome not found."}
+                cur_item = _row_to_item(row)
+                updated = dict(cur_item)
+
+                if "pillar" in patch:
+                    p = normalize_pillar(patch["pillar"])
+                    if not p:
+                        return 400, {"error": "Invalid pillar '%s'." % clean_str(patch["pillar"], 80)}
+                    updated["pillar"] = p
+                if "status" in patch or "target_date" in patch:
+                    raw_st = patch["status"] if "status" in patch else cur_item["status"]
+                    raw_td = patch["target_date"] if "target_date" in patch else cur_item["target_date"]
+                    st, td, err = normalize_status(raw_st, raw_td)
+                    if err:
+                        return 400, {"error": err}
+                    updated["status"] = st
+                    updated["target_date"] = td
+                if "target_level" in patch:
+                    lv, err = normalize_target_level(patch["target_level"])
+                    if err:
+                        return 400, {"error": err}
+                    updated["target_level"] = lv
+                if "components" in patch:
+                    updated["components"] = normalize_components(patch["components"])
+                for f in ("capability", "operational_activity", "expected_outcome", "technology",
+                          "documentation", "supporting_evidence", "service_owner", "service_org", "owner_comment"):
+                    if f in patch:
+                        updated[f] = clean_str(patch[f], MAX_FIELD_LEN)
+                if not updated["operational_activity"] or not updated["expected_outcome"]:
+                    return 400, {"error": "Operational activity and expected outcome are required."}
+
+                new_mk = match_key_for(updated["operational_activity"], updated["expected_outcome"])
+                if new_mk != cur_item["match_key"]:
+                    self._exec(cur, "SELECT id FROM zta_items WHERE match_key = %s AND id != %s", (new_mk, int(item_id)), mark)
+                    if cur.fetchone() is not None:
+                        return 409, {"error": "Another outcome already has this operational activity and expected outcome."}
+                    updated["match_key"] = new_mk
+
+                changes = []
+                for f in MUTABLE_ITEM_FIELDS:
+                    old_v = cur_item[f]
+                    new_v = updated[f]
+                    if f == "components":
+                        old_s = ", ".join(old_v)
+                        new_s = ", ".join(new_v)
+                    else:
+                        old_s = str(old_v or "")
+                        new_s = str(new_v or "")
+                    if old_s != new_s:
+                        changes.append((f, old_s, new_s))
+
+                if not changes:
+                    return 200, {"item": cur_item, "changed": 0}
+
+                now = utc_now()
+                # If status cleared to blank, validation is also revoked cleanly? Keep validation fields untouched unless cleared?
+                # Note: validated_pct requires populated AND validated; if status becomes blank while validated, revoke validation with audit row.
+                revoked_due_to_blank = False
+                new_validated = 1 if cur_item["validated"] else 0
+                new_val_by = cur_item["validated_by"]
+                new_val_at = cur_item["validated_at"]
+                new_val_note = cur_item["validation_note"]
+                if not updated["status"] and cur_item["validated"]:
+                    revoked_due_to_blank = True
+                    new_validated = 0
+                    new_val_by = ""
+                    new_val_at = ""
+                    new_val_note = ""
+
+                self._exec(
+                    cur,
+                    "UPDATE zta_items SET match_key=%s, pillar=%s, capability=%s, operational_activity=%s, "
+                    "expected_outcome=%s, technology=%s, documentation=%s, status=%s, target_date=%s, "
+                    "supporting_evidence=%s, target_level=%s, validated=%s, validated_by=%s, validated_at=%s, "
+                    "validation_note=%s, service_owner=%s, service_org=%s, owner_comment=%s, components=%s, "
+                    "updated_at=%s, updated_by=%s WHERE id=%s",
+                    (
+                        updated["match_key"], updated["pillar"], updated["capability"],
+                        updated["operational_activity"], updated["expected_outcome"], updated["technology"],
+                        updated["documentation"], updated["status"], updated["target_date"],
+                        updated["supporting_evidence"], updated["target_level"],
+                        new_validated, new_val_by, new_val_at, new_val_note,
+                        updated["service_owner"], updated["service_org"], updated["owner_comment"],
+                        json.dumps(updated["components"]), now, clean_str(user_cn, 255), int(item_id),
+                    ),
+                    mark,
+                )
+                for field_name, old_s, new_s in changes:
+                    self._insert_audit(cur, mark, user_cn, int(item_id), cur_item["code"], updated["pillar"],
+                                       field_name, old_s, new_s, "Edit", when=now)
+                if revoked_due_to_blank:
+                    self._insert_audit(cur, mark, user_cn, int(item_id), cur_item["code"], updated["pillar"],
+                                       "validation", "Validated by %s" % cur_item["validated_by"],
+                                       "Unpopulated (status cleared)", "Validation revoked", when=now)
+                conn.commit()
+                self._exec(cur, "SELECT " + _ITEM_SELECT_COLS + " FROM zta_items WHERE id = %s", (int(item_id),), mark)
+                saved = _row_to_item(cur.fetchone())
+                return 200, {"item": saved, "changed": len(changes)}
+            except Exception as exc:  # pylint: disable=broad-except
+                try:
+                    conn.rollback()
+                except Exception:  # pylint: disable=broad-except
+                    pass
+                return 500, {"error": _explain_db_err(exc)}
+            finally:
+                self._close(conn, is_sqlite)
+
+    def add_note(self, item_id, text, user_cn):
+        note_text = clean_str(text, MAX_NOTE_LEN)
+        if not note_text:
+            return 400, {"error": "Note text is required."}
+        with self._lock:
+            self._ready()
+            conn, is_sqlite, mark = self._open()
+            try:
+                cur = conn.cursor()
+                self._exec(cur, "SELECT " + _ITEM_SELECT_COLS + " FROM zta_items WHERE id = %s", (int(item_id),), mark)
+                row = cur.fetchone()
+                if not row:
+                    return 404, {"error": "Outcome not found."}
+                item = _row_to_item(row)
+                now = utc_now()
+                self._exec(
+                    cur,
+                    "INSERT INTO zta_item_notes (item_id, created_at, user_cn, note_text) VALUES (%s, %s, %s, %s)",
+                    (int(item_id), now, clean_str(user_cn, 255), note_text),
+                    mark,
+                )
+                note_id = int(cur.lastrowid or 0)
+                self._insert_audit(cur, mark, user_cn, int(item_id), item["code"], item["pillar"],
+                                   "note", "", note_text[:500], "Note", when=now)
+                conn.commit()
+                return 201, {
+                    "note": {"id": note_id, "item_id": int(item_id), "created_at": now, "user_cn": user_cn, "note_text": note_text}
+                }
+            except Exception as exc:  # pylint: disable=broad-except
+                try:
+                    conn.rollback()
+                except Exception:  # pylint: disable=broad-except
+                    pass
+                return 500, {"error": _explain_db_err(exc)}
+            finally:
+                self._close(conn, is_sqlite)
+
+    def validate_item(self, item_id, note, user_cn):
+        val_note = clean_str(note, 1000)
+        with self._lock:
+            self._ready()
+            conn, is_sqlite, mark = self._open()
+            try:
+                cur = conn.cursor()
+                self._exec(cur, "SELECT " + _ITEM_SELECT_COLS + " FROM zta_items WHERE id = %s", (int(item_id),), mark)
+                row = cur.fetchone()
+                if not row:
+                    return 404, {"error": "Outcome not found."}
+                item = _row_to_item(row)
+                if not item["status"]:
+                    return 400, {"error": "Set an implementation status before marking this outcome as validated."}
+                now = utc_now()
+                old_desc = ("Validated by %s" % item["validated_by"]) if item["validated"] else "Needs validation"
+                new_desc = "Validated" + ((" — " + val_note) if val_note else "")
+                self._exec(
+                    cur,
+                    "UPDATE zta_items SET validated=1, validated_by=%s, validated_at=%s, validation_note=%s WHERE id=%s",
+                    (clean_str(user_cn, 255), now, val_note, int(item_id)),
+                    mark,
+                )
+                self._insert_audit(cur, mark, user_cn, int(item_id), item["code"], item["pillar"],
+                                   "validation", old_desc, new_desc, "Validated", when=now)
+                conn.commit()
+                self._exec(cur, "SELECT " + _ITEM_SELECT_COLS + " FROM zta_items WHERE id = %s", (int(item_id),), mark)
+                return 200, {"item": _row_to_item(cur.fetchone())}
+            except Exception as exc:  # pylint: disable=broad-except
+                try:
+                    conn.rollback()
+                except Exception:  # pylint: disable=broad-except
+                    pass
+                return 500, {"error": _explain_db_err(exc)}
+            finally:
+                self._close(conn, is_sqlite)
+
+    def revoke_validation(self, item_id, reason, user_cn):
+        why = clean_str(reason, 1000)
+        with self._lock:
+            self._ready()
+            conn, is_sqlite, mark = self._open()
+            try:
+                cur = conn.cursor()
+                self._exec(cur, "SELECT " + _ITEM_SELECT_COLS + " FROM zta_items WHERE id = %s", (int(item_id),), mark)
+                row = cur.fetchone()
+                if not row:
+                    return 404, {"error": "Outcome not found."}
+                item = _row_to_item(row)
+                if not item["validated"]:
+                    return 400, {"error": "This outcome is not currently validated."}
+                now = utc_now()
+                old_desc = "Validated by %s" % (item["validated_by"] or "unknown")
+                new_desc = "Needs validation" + ((" — " + why) if why else "")
+                self._exec(
+                    cur,
+                    "UPDATE zta_items SET validated=0, validated_by='', validated_at='', validation_note='' WHERE id=%s",
+                    (int(item_id),),
+                    mark,
+                )
+                self._insert_audit(cur, mark, user_cn, int(item_id), item["code"], item["pillar"],
+                                   "validation", old_desc, new_desc, "Validation revoked", when=now)
+                conn.commit()
+                self._exec(cur, "SELECT " + _ITEM_SELECT_COLS + " FROM zta_items WHERE id = %s", (int(item_id),), mark)
+                return 200, {"item": _row_to_item(cur.fetchone())}
+            except Exception as exc:  # pylint: disable=broad-except
+                try:
+                    conn.rollback()
+                except Exception:  # pylint: disable=broad-except
+                    pass
+                return 500, {"error": _explain_db_err(exc)}
+            finally:
+                self._close(conn, is_sqlite)
+
+    def list_audit(self, filters=None):
+        f = filters or {}
+        user = (f.get("user") or "").strip()
+        pillar = (f.get("pillar") or "").strip()
+        action = (f.get("action") or "").strip()
+        date_from = (f.get("from") or f.get("date_from") or "").strip()
+        date_to = (f.get("to") or f.get("date_to") or "").strip()
+        item_id = f.get("item_id")
+        try:
+            limit = max(1, min(1000, int(f.get("limit") or 500)))
+        except (TypeError, ValueError):
+            limit = 500
+
+        with self._lock:
+            self._ready()
+            conn, is_sqlite, mark = self._open()
+            try:
+                cur = conn.cursor()
+                where, args = [], []
+                if user:
+                    where.append("user_cn = %s")
+                    args.append(user)
+                if pillar:
+                    where.append("pillar = %s")
+                    args.append(pillar)
+                if action:
+                    where.append("action = %s")
+                    args.append(action)
+                if item_id is not None and str(item_id).isdigit():
+                    where.append("item_id = %s")
+                    args.append(int(item_id))
+                if date_from:
+                    where.append("created_at >= %s")
+                    args.append(date_from[:10] + "T00:00:00Z")
+                if date_to:
+                    where.append("created_at <= %s")
+                    args.append(date_to[:10] + "T23:59:59Z")
+                sql = (
+                    "SELECT id, created_at, user_cn, item_id, item_code, pillar, field_name, old_value, new_value, action "
+                    "FROM zta_audit_log"
+                )
+                if where:
+                    sql += " WHERE " + " AND ".join(where)
+                sql += " ORDER BY id DESC LIMIT %d" % limit
+                self._exec(cur, sql, args, mark)
+                return [
+                    {
+                        "id": int(r[0]),
+                        "created_at": r[1] or "",
+                        "user_cn": r[2] or "",
+                        "item_id": int(r[3]) if r[3] is not None else None,
+                        "item_code": r[4] or "",
+                        "pillar": r[5] or "",
+                        "field_name": r[6] or "",
+                        "old_value": r[7] or "",
+                        "new_value": r[8] or "",
+                        "action": r[9] or "",
+                    }
+                    for r in cur.fetchall()
+                ]
+            finally:
+                self._close(conn, is_sqlite)
+
+    # -----------------------------------------------------------------------
+    # Import parse / preview / apply
+    # -----------------------------------------------------------------------
+
+    def _parse_upload(self, raw_bytes, filename):
+        fname = clean_str(filename, 200)
+        low = fname.lower()
+        if low.endswith(".xlsx"):
+            return "xlsx", read_xlsx(raw_bytes)
+        if low.endswith(".csv"):
+            return "csv", read_csv_bytes(raw_bytes)
+        # Fallback sniff by magic bytes
+        if raw_bytes[:2] == b"PK":
+            return "xlsx", read_xlsx(raw_bytes)
+        return "csv", read_csv_bytes(raw_bytes)
+
+    def _analyze_import(self, raw_bytes, filename, existing_items, existing_tech):
+        fmt, sheets = self._parse_upload(raw_bytes, filename)
+        existing_by_key = {it["match_key"]: it for it in existing_items}
+        existing_tech_by_name = {t["technology"].casefold(): t for t in existing_tech}
+
+        sheet_reports = []
+        parsed_items = {}      # match_key -> dict (deduplicated across sheets e.g. All_Pillars + per-pillar)
+        parsed_tech = {}       # tech.casefold() -> dict
+        bad_statuses_all = []
+        total_errors = 0
+
+        for sname, rows in sheets:
+            if not rows:
+                sheet_reports.append({
+                    "name": sname, "kind": "skipped", "total_rows": 0,
+                    "new_count": 0, "changed_count": 0, "unchanged_count": 0, "error_count": 0,
+                    "unmatched_columns": [], "ignored_columns": [], "bad_statuses": [], "errors": [],
+                })
+                continue
+
+            headers = [clean_str(h, 128) for h in rows[0]]
+            norm_sname = norm_key_token(sname)
+            is_tech_sheet = norm_sname in ("technologyowners", "techowners", "tools", "technologies")
+
+            if is_tech_sheet:
+                col_map = {}
+                unmatched = []
+                for idx, h in enumerate(headers):
+                    if not h:
+                        continue
+                    mapped = _TECH_COL_ALIASES.get(norm_key_token(h))
+                    if mapped:
+                        col_map[idx] = mapped
+                    else:
+                        unmatched.append(h)
+
+                new_c = chg_c = unc_c = err_c = 0
+                errs = []
+                for r_no, r in enumerate(rows[1:], start=2):
+                    rec = {"technology": "", "service_owner": "", "org": "", "pillars_to_validate": [], "transition_note": ""}
+                    for idx, field in col_map.items():
+                        val = r[idx] if idx < len(r) else ""
+                        if field == "pillars_to_validate":
+                            rec[field] = normalize_pillar_list(val)
+                        else:
+                            rec[field] = clean_str(val, MAX_FIELD_LEN)
+                    rec["service_owner"], rec["org"] = split_owner_org(rec["service_owner"], rec["org"])
+                    if not rec["technology"]:
+                        err_c += 1
+                        errs.append({"row": r_no, "error": "Missing technology name"})
+                        continue
+                    tk = rec["technology"].casefold()
+                    prev = existing_tech_by_name.get(tk)
+                    if prev is None:
+                        if tk not in parsed_tech:
+                            new_c += 1
+                        parsed_tech[tk] = rec
+                    else:
+                        same = (
+                            prev["service_owner"] == rec["service_owner"]
+                            and prev["org"] == rec["org"]
+                            and prev["pillars_to_validate"] == rec["pillars_to_validate"]
+                            and prev["transition_note"] == rec["transition_note"]
+                        )
+                        if same:
+                            unc_c += 1
+                        else:
+                            chg_c += 1
+                            parsed_tech[tk] = rec
+                total_errors += err_c
+                sheet_reports.append({
+                    "name": sname, "kind": "technology_owners", "total_rows": max(0, len(rows) - 1),
+                    "new_count": new_c, "changed_count": chg_c, "unchanged_count": unc_c, "error_count": err_c,
+                    "unmatched_columns": unmatched, "ignored_columns": [], "bad_statuses": [], "errors": errs[:30],
+                })
+                continue
+
+            # Item sheet (per-pillar, All_Pillars, or CSV)
+            sheet_pillar = normalize_pillar(sname)
+            col_map = {}
+            comp_cols = {}
+            unmatched = []
+            ignored = []
+            for idx, h in enumerate(headers):
+                if not h:
+                    continue
+                nk = norm_key_token(h)
+                if nk in _ITEM_COL_ALIASES:
+                    mapped = _ITEM_COL_ALIASES[nk]
+                    if mapped in IMPORT_IGNORED_COLS:
+                        ignored.append(h)
+                    else:
+                        col_map[idx] = mapped
+                elif nk in _COMP_MAP:
+                    comp_cols[idx] = _COMP_MAP[nk]
+                else:
+                    unmatched.append(h)
+
+            if "operational_activity" not in col_map.values() or "expected_outcome" not in col_map.values():
+                sheet_reports.append({
+                    "name": sname, "kind": "skipped", "total_rows": max(0, len(rows) - 1),
+                    "new_count": 0, "changed_count": 0, "unchanged_count": 0, "error_count": 0,
+                    "unmatched_columns": unmatched, "ignored_columns": ignored, "bad_statuses": [],
+                    "errors": [{"row": 1, "error": "Missing required Operational Activity / Expected Outcome columns"}],
+                })
+                continue
+
+            new_c = chg_c = unc_c = err_c = 0
+            bad_statuses = []
+            errs = []
+            seen_in_sheet = set()
+
+            for r_no, r in enumerate(rows[1:], start=2):
+                raw = {}
+                for idx, field in col_map.items():
+                    raw[field] = r[idx] if idx < len(r) else ""
+
+                op_act = clean_str(raw.get("operational_activity", ""), MAX_FIELD_LEN)
+                exp_out = clean_str(raw.get("expected_outcome", ""), MAX_FIELD_LEN)
+                if not op_act and not exp_out:
+                    continue
+                if not op_act or not exp_out:
+                    err_c += 1
+                    errs.append({"row": r_no, "error": "Both Operational Activity and Expected Outcome are required"})
+                    continue
+
+                pillar = normalize_pillar(raw.get("pillar", "")) or sheet_pillar
+                if not pillar:
+                    err_c += 1
+                    errs.append({"row": r_no, "error": "Unknown or missing pillar '%s'" % clean_str(raw.get("pillar", ""), 64)})
+                    continue
+
+                status, target_date, st_err = normalize_status(raw.get("status", ""), raw.get("target_date", ""))
+                if st_err:
+                    err_c += 1
+                    bs = {"sheet": sname, "row": r_no, "activity": op_act[:80], "raw_status": clean_str(raw.get("status", ""), 80), "error": st_err}
+                    bad_statuses.append(bs)
+                    bad_statuses_all.append(bs)
+                    continue
+
+                level, lv_err = normalize_target_level(raw.get("target_level", ""))
+                if lv_err:
+                    err_c += 1
+                    errs.append({"row": r_no, "error": lv_err})
+                    continue
+
+                comps = normalize_components(raw.get("components", ""))
+                for c_idx, cname in comp_cols.items():
+                    cell_v = clean_str(r[c_idx] if c_idx < len(r) else "", 16).lower()
+                    if cell_v in ("x", "1", "yes", "true", "y", "✓") and cname not in comps:
+                        comps.append(cname)
+
+                owner, org = split_owner_org(raw.get("service_owner", ""), raw.get("service_org", ""))
+                mk = match_key_for(op_act, exp_out)
+                if mk in seen_in_sheet:
+                    continue
+                seen_in_sheet.add(mk)
+
+                rec = {
+                    "code": clean_str(raw.get("code", ""), 32),
+                    "match_key": mk,
+                    "pillar": pillar,
+                    "capability": clean_str(raw.get("capability", ""), 255),
+                    "operational_activity": op_act,
+                    "expected_outcome": exp_out,
+                    "technology": clean_str(raw.get("technology", ""), MAX_FIELD_LEN),
+                    "documentation": clean_str(raw.get("documentation", ""), MAX_FIELD_LEN),
+                    "status": status,
+                    "target_date": target_date,
+                    "supporting_evidence": clean_str(raw.get("supporting_evidence", ""), MAX_FIELD_LEN),
+                    "target_level": level,
+                    "service_owner": owner,
+                    "service_org": org,
+                    "owner_comment": clean_str(raw.get("owner_comment", ""), MAX_FIELD_LEN),
+                    "components": comps,
+                }
+
+                prev = existing_by_key.get(mk)
+                if prev is None:
+                    new_c += 1
+                    parsed_items[mk] = ("new", rec, [])
+                else:
+                    diffs = []
+                    for f in MUTABLE_ITEM_FIELDS:
+                        if f == "components":
+                            ov = ", ".join(prev["components"])
+                            nv = ", ".join(rec["components"])
+                        else:
+                            ov = str(prev[f] or "")
+                            nv = str(rec[f] or "")
+                        if ov != nv:
+                            diffs.append((f, ov, nv))
+                    if diffs:
+                        chg_c += 1
+                        parsed_items[mk] = ("changed", rec, diffs)
+                    else:
+                        unc_c += 1
+                        if mk not in parsed_items:
+                            parsed_items[mk] = ("unchanged", rec, [])
+
+            total_errors += err_c
+            sheet_reports.append({
+                "name": sname, "kind": "items", "total_rows": max(0, len(rows) - 1),
+                "new_count": new_c, "changed_count": chg_c, "unchanged_count": unc_c, "error_count": err_c,
+                "unmatched_columns": unmatched, "ignored_columns": ignored,
+                "bad_statuses": bad_statuses[:50], "errors": errs[:30],
+            })
+
+        # Deduplicated summary across all item sheets
+        dedup_new = sum(1 for k, (st, _, _) in parsed_items.items() if st == "new")
+        dedup_chg = sum(1 for k, (st, _, _) in parsed_items.items() if st == "changed")
+        dedup_unc = sum(1 for k, (st, _, _) in parsed_items.items() if st == "unchanged")
+        tech_new = sum(1 for tk in parsed_tech if tk not in existing_tech_by_name)
+        tech_chg = sum(1 for tk in parsed_tech if tk in existing_tech_by_name)
+        tech_unc = sum(s["unchanged_count"] for s in sheet_reports if s["kind"] == "technology_owners")
+
+        sample_changes = []
+        for mk, (st, rec, diffs) in list(parsed_items.items()):
+            if st in ("new", "changed") and len(sample_changes) < 25:
+                sample_changes.append({
+                    "kind": st,
+                    "pillar": rec["pillar"],
+                    "activity": rec["operational_activity"][:90],
+                    "status": rec["status"] or "Unpopulated",
+                    "target_date": rec["target_date"],
+                    "diffs": [{"field": f, "old": o[:80], "new": n[:80]} for f, o, n in diffs[:6]],
+                })
+
+        return {
+            "filename": clean_str(filename, 200),
+            "format": fmt,
+            "sheets": sheet_reports,
+            "summary": {
+                "new": dedup_new,
+                "changed": dedup_chg,
+                "unchanged": dedup_unc,
+                "errors": total_errors,
+                "tech_new": tech_new,
+                "tech_changed": tech_chg,
+                "tech_unchanged": tech_unc,
+            },
+            "bad_statuses": bad_statuses_all[:50],
+            "sample_changes": sample_changes,
+            "can_apply": (dedup_new + dedup_chg + dedup_unc + tech_new + tech_chg + tech_unc) > 0 and len(bad_statuses_all) == 0,
+            "_parsed_items": parsed_items,
+            "_parsed_tech": parsed_tech,
+        }
+
+    def preview_import(self, raw_bytes, filename):
+        with self._lock:
+            self._ready()
+            conn, is_sqlite, mark = self._open()
+            try:
+                cur = conn.cursor()
+                items = self._fetch_all_items_unlocked(cur, mark)
+                tech = self._fetch_all_tech_unlocked(cur, mark)
+            finally:
+                self._close(conn, is_sqlite)
+        try:
+            res = self._analyze_import(raw_bytes, filename, items, tech)
+        except ValueError as exc:
+            return 400, {"error": str(exc)}
+        res.pop("_parsed_items", None)
+        res.pop("_parsed_tech", None)
+        return 200, res
+
+    def apply_import(self, raw_bytes, filename, user_cn, skip_invalid=False):
+        with self._lock:
+            self._ready()
+            conn, is_sqlite, mark = self._open()
+            try:
+                cur = conn.cursor()
+                items = self._fetch_all_items_unlocked(cur, mark)
+                tech = self._fetch_all_tech_unlocked(cur, mark)
+                try:
+                    plan = self._analyze_import(raw_bytes, filename, items, tech)
+                except ValueError as exc:
+                    return 400, {"error": str(exc)}
+                if plan["bad_statuses"] and not skip_invalid:
+                    return 400, {
+                        "error": "Import contains %d row(s) with invalid status values. Fix them or pass skip_invalid." % len(plan["bad_statuses"]),
+                        "bad_statuses": plan["bad_statuses"],
+                    }
+
+                existing_by_key = {it["match_key"]: it for it in items}
+                existing_tech_by_name = {t["technology"].casefold(): t for t in tech}
+                now = utc_now()
+                # Track highest ZT-NNN code for auto-numbering new items without a code
+                max_num = 0
+                for it in items:
+                    m = re.match(r"^ZT-(\d+)$", it["code"] or "")
+                    if m:
+                        max_num = max(max_num, int(m.group(1)))
+
+                inserted = 0
+                updated = 0
+                unchanged = 0
+                for mk, (kind, rec, diffs) in plan["_parsed_items"].items():
+                    if kind == "unchanged":
+                        unchanged += 1
+                        continue
+                    if kind == "new":
+                        code = rec["code"]
+                        if not code:
+                            max_num += 1
+                            code = "ZT-%03d" % max_num
+                        self._exec(
+                            cur,
+                            "INSERT INTO zta_items (code, match_key, pillar, capability, operational_activity, expected_outcome, "
+                            "technology, documentation, status, target_date, supporting_evidence, target_level, "
+                            "validated, validated_by, validated_at, validation_note, service_owner, service_org, "
+                            "owner_comment, components, updated_at, updated_by) "
+                            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 0, '', '', '', %s, %s, %s, %s, %s, %s)",
+                            (
+                                code, mk, rec["pillar"], rec["capability"], rec["operational_activity"],
+                                rec["expected_outcome"], rec["technology"], rec["documentation"], rec["status"],
+                                rec["target_date"], rec["supporting_evidence"], rec["target_level"],
+                                rec["service_owner"], rec["service_org"], rec["owner_comment"],
+                                json.dumps(rec["components"]), now, clean_str(user_cn, 255),
+                            ),
+                            mark,
+                        )
+                        new_id = int(cur.lastrowid or 0)
+                        self._insert_audit(
+                            cur, mark, user_cn, new_id, code, rec["pillar"],
+                            "import", "", "Created from %s (%s)" % (plan["filename"], rec["status"] or "Unpopulated"),
+                            "Import", when=now,
+                        )
+                        inserted += 1
+                    elif kind == "changed":
+                        prev = existing_by_key[mk]
+                        # NEVER alter validation fields (validated, validated_by, validated_at, validation_note) or notes!
+                        self._exec(
+                            cur,
+                            "UPDATE zta_items SET pillar=%s, capability=%s, operational_activity=%s, expected_outcome=%s, "
+                            "technology=%s, documentation=%s, status=%s, target_date=%s, supporting_evidence=%s, "
+                            "target_level=%s, service_owner=%s, service_org=%s, owner_comment=%s, components=%s, "
+                            "updated_at=%s, updated_by=%s WHERE id=%s",
+                            (
+                                rec["pillar"], rec["capability"], rec["operational_activity"], rec["expected_outcome"],
+                                rec["technology"], rec["documentation"], rec["status"], rec["target_date"],
+                                rec["supporting_evidence"], rec["target_level"], rec["service_owner"], rec["service_org"],
+                                rec["owner_comment"], json.dumps(rec["components"]), now, clean_str(user_cn, 255), prev["id"],
+                            ),
+                            mark,
+                        )
+                        for f, ov, nv in diffs:
+                            self._insert_audit(
+                                cur, mark, user_cn, prev["id"], prev["code"], rec["pillar"],
+                                f, ov, nv, "Import", when=now,
+                            )
+                        updated += 1
+
+                tech_ins = 0
+                tech_upd = 0
+                for tk, rec in plan["_parsed_tech"].items():
+                    prev_t = existing_tech_by_name.get(tk)
+                    if prev_t is None:
+                        self._exec(
+                            cur,
+                            "INSERT INTO zta_technology_owners (technology, service_owner, org, pillars_to_validate, transition_note, updated_at) "
+                            "VALUES (%s, %s, %s, %s, %s, %s)",
+                            (
+                                rec["technology"], rec["service_owner"], rec["org"],
+                                json.dumps(rec["pillars_to_validate"]), rec["transition_note"], now,
+                            ),
+                            mark,
+                        )
+                        tech_ins += 1
+                    else:
+                        self._exec(
+                            cur,
+                            "UPDATE zta_technology_owners SET service_owner=%s, org=%s, pillars_to_validate=%s, "
+                            "transition_note=%s, updated_at=%s WHERE id=%s",
+                            (
+                                rec["service_owner"], rec["org"], json.dumps(rec["pillars_to_validate"]),
+                                rec["transition_note"], now, prev_t["id"],
+                            ),
+                            mark,
+                        )
+                        tech_upd += 1
+
+                summary_txt = "%s: +%d new, ~%d changed, %d unchanged, %d tech" % (
+                    plan["filename"], inserted, updated, unchanged, tech_ins + tech_upd,
+                )
+                self._insert_audit(cur, mark, user_cn, None, "", "", "workbook", "", summary_txt, "Import", when=now)
+                conn.commit()
+                return 200, {
+                    "applied": True,
+                    "filename": plan["filename"],
+                    "new": inserted,
+                    "changed": updated,
+                    "unchanged": unchanged,
+                    "tech_new": tech_ins,
+                    "tech_changed": tech_upd,
+                    "errors": plan["summary"]["errors"],
+                }
+            except Exception as exc:  # pylint: disable=broad-except
+                try:
+                    conn.rollback()
+                except Exception:  # pylint: disable=broad-except
+                    pass
+                return 500, {"error": _explain_db_err(exc)}
+            finally:
+                self._close(conn, is_sqlite)
+
+    # -----------------------------------------------------------------------
+    # Export (.xlsx full workbook or filtered .xlsx / .csv)
+    # -----------------------------------------------------------------------
+
+    def export_data(self, fmt="xlsx", scope="full", filters=None):
+        fmt = (fmt or "xlsx").strip().lower()
+        scope = (scope or "full").strip().lower()
+        if fmt not in ("xlsx", "csv"):
+            return 400, b"", "text/plain", ""
+
+        with self._lock:
+            self._ready()
+            conn, is_sqlite, mark = self._open()
+            try:
+                cur = conn.cursor()
+                items = self._fetch_all_items_unlocked(cur, mark)
+                tech = self._fetch_all_tech_unlocked(cur, mark)
+            finally:
+                self._close(conn, is_sqlite)
+
+        if scope == "filtered":
+            filtered = filter_items(items, filters or {})
+            rows = [_item_export_row(it) for it in filtered]
+            if fmt == "csv":
+                return 200, write_csv(ITEM_EXPORT_COLUMNS, rows), "text/csv; charset=utf-8", "zta-filtered.csv"
+            data = write_xlsx([("Filtered_Outcomes", ITEM_EXPORT_COLUMNS, rows)])
+            return 200, data, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "zta-filtered.xlsx"
+
+        # Full export
+        if fmt == "csv":
+            rows = [_item_export_row(it) for it in items]
+            return 200, write_csv(ITEM_EXPORT_COLUMNS, rows), "text/csv; charset=utf-8", "zta-all-pillars.csv"
+
+        sheets = [("All_Pillars", ITEM_EXPORT_COLUMNS, [_item_export_row(it) for it in items])]
+        for p in PILLARS:
+            p_rows = [_item_export_row(it) for it in items if it["pillar"] == p]
+            sheets.append((p, ITEM_EXPORT_COLUMNS, p_rows))
+        t_rows = [
+            [
+                t["technology"],
+                t["service_owner"],
+                t["org"],
+                ", ".join(t["pillars_to_validate"]),
+                t["transition_note"],
+            ]
+            for t in tech
+        ]
+        sheets.append(("Technology_Owners", TECH_EXPORT_COLUMNS, t_rows))
+        data = write_xlsx(sheets)
+        return 200, data, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "zta-tracker.xlsx"
+
+
+def decode_upload_payload(body):
+    """Extract (raw_bytes, filename) from a JSON upload body {filename, content_b64}."""
+    if not isinstance(body, dict):
+        raise ValueError("Expected a JSON object with filename and content_b64.")
+    fname = clean_str(body.get("filename") or "upload.xlsx", 200)
+    b64 = body.get("content_b64")
+    if not isinstance(b64, str) or not b64.strip():
+        raise ValueError("Missing file content (content_b64).")
+    if len(b64) > int(MAX_IMPORT_BYTES * 1.4):
+        raise ValueError("File exceeds size limit.")
+    try:
+        raw = base64.b64decode(b64, validate=True)
+    except Exception as exc:  # pylint: disable=broad-except
+        raise ValueError("Invalid base64 file payload.") from exc
+    if not raw:
+        raise ValueError("Uploaded file is empty.")
+    if len(raw) > MAX_IMPORT_BYTES:
+        raise ValueError("File exceeds size limit.")
+    return raw, fname

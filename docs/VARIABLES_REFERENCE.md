@@ -2440,6 +2440,7 @@ File: `roles/site_portal_stack/defaults/main.yml`
 | `portal_site_map_coords` | `{}` | Site code to [lat, lon] or {lat, lon} for /portal/sitemap (case-insensitive). |
 | `portal_site_map_links` | `[]` | List of [code, code] WAN links to draw on the Site map. |
 | `portal_my_access` | `true` | 1.138.0: enable the read-only My access page (/portal/access, alias /portal/my-access; true \| false) |
+| `portal_zero_trust` | `false` | 1.152.0: enable the Zero Trust tracker tab (/portal/zta, alias /portal/zero-trust; requires report DB write grants on zta_* tables; true \| false) |
 | `portal_wall_feedback` | `true` | Feedback (docs/SITE_PORTAL.md, "Wall feedback: how to open it and who sees it"): a Feedback button on the wall (hidden in kiosk), kept on the portal server (its data volume), listed at <portal>/wall/feedback for the readers. No email. |
 | `portal_wall_feedback_groups` | `[]` | AD groups that see and may use the button ([] = everyone who can open the wall) |
 | `portal_wall_feedback_readers` | `"{{ portal_approve_groups \| default([], true) }}"` | AD groups that may open the list (the approvers' groups by default) |

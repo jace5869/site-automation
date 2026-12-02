@@ -797,6 +797,10 @@
 ## false)
 # portal_my_access: true
 
+## 1.152.0: enable the Zero Trust tracker tab (/portal/zta, alias /portal/zero-trust; requires
+## report DB write grants on zta_* tables; true | false)
+# portal_zero_trust: false
+
 ## Feedback (docs/SITE_PORTAL.md, "Wall feedback: how to open it and who sees it"): a Feedback
 ## button on the wall (hidden in kiosk), kept on the portal server (its data volume), listed at
 ## <portal>/wall/feedback for the readers. No email.

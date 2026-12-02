@@ -105,6 +105,10 @@ try:
 except ImportError:
     ops_model = None
 try:
+    import zta_tracker  # noqa: E402  1.152.0: Zero Trust tracker model, MySQL store, and .xlsx/.csv import/export
+except ImportError:
+    zta_tracker = None
+try:
     import site_ad_groups  # noqa: E402  1.120.0: approvers and requesters from AD groups (the AD report's LDAP connection)
 except ImportError:                     # an older deploy's files: the named lists only
     site_ad_groups = None
@@ -112,6 +116,7 @@ except ImportError:                     # an older deploy's files: the named lis
 HEX = re.compile(r"^#[0-9a-fA-F]{6}$")
 AAP_TIME = re.compile(r"^(\d{4}-\d\d-\d\d)[T ](\d\d:\d\d)")
 BODY_MAX = 65536                    # a POST's body
+ZTA_IMPORT_BODY_MAX = 15 * 1024 * 1024  # 1.152.0: base64-encoded .xlsx/.csv upload body limit
 TOKEN_HOURS = 8                     # a page's token is good this long
 DONE = ("successful", "failed", "error", "canceled")
 
@@ -894,6 +899,7 @@ class Config(object):
             raw_match = None
         self.wall_network_match = raw_match if isinstance(raw_match, list) else None
         self.my_access = flag(g("PORTAL_MY_ACCESS", "1")) and (my_access is not None)
+        self.zero_trust = flag(g("PORTAL_ZERO_TRUST", "0")) and (zta_tracker is not None)
         self.health_swis_url = g("PORTAL_HEALTH_SWIS_URL", self.swis_url).strip()
         self.swis_ca = g("PORTAL_SWIS_CA", "") or None
         try:
@@ -4932,6 +4938,22 @@ class Portal(object):
                 return bool(template_allowed(self.cfg, cn, helper, "run"))
             return bool(template_allowed(self.cfg, cn, {"title": "ANCC Operations", "aap": {"type": "job", "name": ""}}, "run"))
 
+    def can_edit_zta(self, cn):
+        """1.152.0: True when cn holds the Portal User (Run) role (portal_runners / portal_run_groups, or open default when both empty)."""
+        if not cn:
+            return False
+        with access_pinned(self.cfg):
+            if cn in self.cfg.requesters:
+                return True
+            return bool(not self.cfg.requesters and not self.cfg.requester_groups and self.cfg.viewer_133(cn))
+
+    def can_validate_zta(self, cn):
+        """1.152.0: True when cn holds the Portal Approver role (portal_approvers / portal_approve_groups)."""
+        if not cn:
+            return False
+        with access_pinned(self.cfg):
+            return bool(cn in self.cfg.approvers)
+
     def launch_ops_action(self, cn, ip, body):
         """1.150.0: Launch configured AAP job template for ANCC Operations host actions (unmanage/remanage/maint)."""
         if ops_model is None:
@@ -5380,6 +5402,8 @@ def shell(cfg, title, body, user="", token="", page="", data=None, head="", bar_
                                           (("approvals",), "approvals", "Approvals"))]
     nav_parts.append(_ancc_nav(cfg, page))
     nav_parts.append(_ops_nav(cfg, page))
+    if getattr(cfg, "zero_trust", False):
+        nav_parts.append('<a href="%szta"%s>Zero Trust</a>' % (cfg.path, ' aria-current="page"' if page == "zta" else ""))
     if user and getattr(cfg, "my_access", False):
         nav_parts.append('<a href="%saccess"%s>My access</a>' % (cfg.path, ' aria-current="page"' if page == "access" else ""))
     nav = "".join(p for p in nav_parts if p)
@@ -8135,6 +8159,7 @@ FLEET_STATIC = ("wall-ops-board.js", "wall-ops-board.css")
 HEALTH_STATIC = ("wall-health.js", "wall-health.css")           # 1.138.0: Network & AD health wall area
 SITEMAP_STATIC = ("site-map.js", "site-map.css")                # 1.138.0: Site map (SolarWinds lat/lon, offline wall-land.js)
 ACCESS_STATIC = ("my-access.js", "my-access.css")               # 1.138.0: read-only My access page
+ZTA_STATIC = ("zta.js", "zta.css")                              # 1.152.0: Zero Trust tracker
 # 1.135.0: the looks' files - the Actions page's Ops center section, and the fonts (woff2, SIL Open Font License, licence beside each)
 LOOKS_STATIC = ("portal-looks.js",)
 FONT_NAME = re.compile(r"^fonts/[a-z0-9-]{1,60}-latin-[0-9]{3}-normal\.woff2$")
@@ -8518,7 +8543,19 @@ def my_access_page(cfg, cn, statics):
                  head='<link rel="stylesheet" href="%sstatic/my-access.css?v=%s">' % (cfg.path, v("my-access.css")))
 
 
-def make_handler(cfg, portal, static_dir, wall=None):
+def zta_page(cfg, cn, statics, token):
+    """1.152.0: /portal/zta (alias /portal/zero-trust) - Zero Trust tracker."""
+    v = lambda n: statics.get(n, "")
+    body = ('<div id="zta-app" class="zta-root" data-base="%s" data-user="%s">'
+            '<p class="note" id="zta-wait">Loading Zero Trust tracker\u2026</p></div>'
+            '<noscript><p class="note warn">Zero Trust tracker requires JavaScript enabled for this site.</p></noscript>'
+            '<script src="%sstatic/zta.js?v=%s" defer></script>'
+            % (cfg.path, esc(cn), cfg.path, v("zta.js")))
+    return shell(cfg, "Zero Trust", body, cn, token=token, page="zta",
+                 head='<link rel="stylesheet" href="%sstatic/zta.css?v=%s">' % (cfg.path, v("zta.css")))
+
+
+def make_handler(cfg, portal, static_dir, wall=None, zta_store=None):
     live = NetLive(cfg, portal.log) if not cfg.netmap_why else None
     history = NetmapHistoryLive(cfg) if live else None
     adl = AdLive(cfg, portal.log, getattr(portal, "aap", None)) if cfg.ad else None      # 1.101.2: the live AD page
@@ -8528,6 +8565,12 @@ def make_handler(cfg, portal, static_dir, wall=None):
     wall = wall if cfg.wall else None
     feedback = WallFeedback(os.path.join(cfg.data, "wall-feedback.jsonl"))       # 1.130.0: the wall's feedback (the portal's own volume)
     ops_feedback = ops_model.OpsFeedback(os.path.join(cfg.data, "ops-feedback.jsonl")) if ops_model is not None else None   # 1.150.0: per-tile/alert feedback
+    zta = zta_store
+    if zta is None and getattr(cfg, "zero_trust", False) and zta_tracker is not None and getattr(cfg, "report_db", None):
+        zta = zta_tracker.ZtaStore(AdDb(cfg).connect)
+        ok_z, err_z = zta.ensure_schema()
+        if not ok_z:
+            _safe_add(portal.log, {"event": "zta_schema", "ok": False, "why": str(err_z)[:300]})
     if cfg.wall and wall is None:                                                         # 1.130.0: the ops-center wall (a test hands its own)
         wall = WallLive(cfg, portal.log, nal if nal is not None else (NetappLive(cfg, portal.log, portal) if cfg.report_db else None))
     if nal is not None:
@@ -8590,6 +8633,7 @@ def make_handler(cfg, portal, static_dir, wall=None):
               + (HEALTH_STATIC if getattr(cfg, "wall_health", False) else ())
               + (SITEMAP_STATIC if getattr(cfg, "site_map", False) else ())
               + (ACCESS_STATIC if getattr(cfg, "my_access", False) else ())
+              + (ZTA_STATIC if getattr(cfg, "zero_trust", False) else ())
               + LOOKS_STATIC + ("admin.css", "admin.js")):
         try:
             with open(os.path.join(static_dir, n), "rb") as fh:
@@ -9049,6 +9093,52 @@ def make_handler(cfg, portal, static_dir, wall=None):
                         wall_fb_fn=wall_may_feedback, wall_fb_read_fn=wall_may_read_feedback,
                     )
                 return self._send(200, doc, "application/json", cache="no-store")
+            # 1.152.0: Zero Trust tracker (/portal/zta, /portal/zero-trust, /portal/api/zta*)
+            if path in ("/zta", "/zero-trust") or path == "/api/zta" or path.startswith("/api/zta/"):
+                if not getattr(cfg, "zero_trust", False) or zta_tracker is None:
+                    msg = "Zero Trust tracker is off here (portal_zero_trust: false)."
+                    return self._send(404, {"error": msg}) if path.startswith("/api/") else self._send(
+                        404, message_page(cfg, "Zero Trust off", msg, cn), "text/html; charset=utf-8")
+                if path in ("/zta", "/zero-trust"):
+                    return self._send(200, zta_page(cfg, cn, statics, portal.token(cn)), "text/html; charset=utf-8")
+                if zta is None:
+                    return self._send(503, {"error": "Report database is not configured (portal_report_db). Attach the Report database credential and redeploy (docs/PORTAL_ZERO_TRUST.md)."})
+                if path == "/api/zta":
+                    try:
+                        doc = zta.snapshot(user_cn=cn, can_edit=portal.can_edit_zta(cn), can_validate=portal.can_validate_zta(cn))
+                        return self._send(200, doc, "application/json", cache="no-store")
+                    except Exception as exc:  # pylint: disable=broad-except
+                        return self._send(503, {"error": str(exc)[:300]})
+                m_zi = re.match(r"^/api/zta/items/(\d{1,12})$", path)
+                if m_zi:
+                    try:
+                        detail = zta.get_item_detail(int(m_zi.group(1)))
+                    except Exception as exc:  # pylint: disable=broad-except
+                        return self._send(503, {"error": str(exc)[:300]})
+                    if detail is None:
+                        return self._send(404, {"error": "Outcome not found."})
+                    return self._send(200, detail, "application/json", cache="no-store")
+                if path == "/api/zta/audit":
+                    q = urllib.parse.parse_qs(u.query)
+                    f = {k: (q.get(k) or [""])[-1] for k in ("user", "pillar", "action", "from", "to", "item_id", "limit")}
+                    try:
+                        rows = zta.list_audit(f)
+                        return self._send(200, {"audit": rows}, "application/json", cache="no-store")
+                    except Exception as exc:  # pylint: disable=broad-except
+                        return self._send(503, {"error": str(exc)[:300]})
+                if path == "/api/zta/export":
+                    q = urllib.parse.parse_qs(u.query)
+                    fmt = (q.get("format") or ["xlsx"])[-1]
+                    scope = (q.get("scope") or ["full"])[-1]
+                    f = {k: (q.get(k) or [""])[-1] for k in ("pillar", "status", "level", "validation", "tech", "owner", "component", "q")}
+                    try:
+                        code, raw_out, ctype, fname = zta.export_data(fmt=fmt, scope=scope, filters=f)
+                    except Exception as exc:  # pylint: disable=broad-except
+                        return self._send(503, {"error": str(exc)[:300]})
+                    if code != 200:
+                        return self._send(code, {"error": "Unsupported export format."})
+                    return self._send(200, raw_out, ctype, headers=[("Content-Disposition", 'attachment; filename="%s"' % fname)])
+                return self._send(404, {"error": "not found"})
             if path in ("/wall", "/ancc") and wall:
                 query = urllib.parse.parse_qsl(u.query, keep_blank_values=True)
                 view = next((value for key, value in query if key == "view"), "")
@@ -9518,7 +9608,10 @@ def make_handler(cfg, portal, static_dir, wall=None):
             m_fb = path == "/api/wall/feedback"                 # 1.130.0: the wall's Feedback button
             m_ops_act = path == "/api/ops/action"               # 1.150.0: ANCC Operations host actions (AAP launch)
             m_ops_fb = path == "/api/ops/feedback"              # 1.150.0: ANCC Operations per-tile/alert feedback
-            if not m_act and not m_dec and not m_fb and not m_ops_act and not m_ops_fb:
+            m_zta_item = re.match(r"^/api/zta/items/(\d{1,12})$", path)
+            m_zta_sub = re.match(r"^/api/zta/items/(\d{1,12})/(notes|validate|revoke)$", path)
+            m_zta_imp = re.match(r"^/api/zta/import/(preview|apply)$", path)
+            if not m_act and not m_dec and not m_fb and not m_ops_act and not m_ops_fb and not m_zta_item and not m_zta_sub and not m_zta_imp:
                 return self._send(404, {"error": "not found"})
             # CSRF: a page of this site sent it (same origin), with this person's token, as JSON
             if not self._same_origin() or not portal.token_ok(cn, self.headers.get("X-Portal-Token")) \
@@ -9530,7 +9623,8 @@ def make_handler(cfg, portal, static_dir, wall=None):
                 n = int(self.headers.get("Content-Length") or 0)
             except ValueError:
                 n = -1
-            if n < 0 or n > BODY_MAX:
+            max_len = ZTA_IMPORT_BODY_MAX if m_zta_imp else BODY_MAX
+            if n < 0 or n > max_len:
                 return self._send(413, {"error": "Too long."})
             try:
                 body = json.loads(self.rfile.read(n).decode("utf-8") or "{}")
@@ -9538,6 +9632,52 @@ def make_handler(cfg, portal, static_dir, wall=None):
                 return self._send(400, {"error": "Not JSON."})
             if not isinstance(body, dict):
                 return self._send(400, {"error": "Not a JSON object."})
+            if m_zta_item or m_zta_sub or m_zta_imp:
+                if not getattr(cfg, "zero_trust", False) or zta_tracker is None:
+                    return self._send(404, {"error": "Zero Trust tracker is off here (portal_zero_trust: false)."})
+                if zta is None:
+                    return self._send(503, {"error": "Report database is not configured (portal_report_db)."})
+                if m_zta_sub and m_zta_sub.group(2) in ("validate", "revoke"):
+                    if not portal.can_validate_zta(cn):
+                        portal.log.add({"event": "zta_refused", "user": cn, "ip": self._ip(), "path": path, "why": "not portal approver"})
+                        return self._send(403, {"error": "Validation changes require the Portal Approver role (portal_approvers, portal_approve_groups)."})
+                    iid = int(m_zta_sub.group(1))
+                    if m_zta_sub.group(2) == "validate":
+                        code, out = zta.validate_item(iid, body.get("note", ""), cn)
+                        if code == 200:
+                            portal.log.add({"event": "zta_validated", "user": cn, "item_id": iid})
+                        return self._send(code, out)
+                    code, out = zta.revoke_validation(iid, body.get("reason", ""), cn)
+                    if code == 200:
+                        portal.log.add({"event": "zta_validation_revoked", "user": cn, "item_id": iid})
+                    return self._send(code, out)
+                # Edit, Note, and Import all require Portal User (Run) role
+                if not portal.can_edit_zta(cn):
+                    portal.log.add({"event": "zta_refused", "user": cn, "ip": self._ip(), "path": path, "why": "not portal user"})
+                    return self._send(403, {"error": "Editing Zero Trust outcomes requires the Portal User role (portal_runners, portal_run_groups)."})
+                if m_zta_item:
+                    iid = int(m_zta_item.group(1))
+                    code, out = zta.update_item(iid, body, cn)
+                    if code == 200:
+                        portal.log.add({"event": "zta_edit", "user": cn, "item_id": iid, "changed": out.get("changed", 0)})
+                    return self._send(code, out)
+                if m_zta_sub and m_zta_sub.group(2) == "notes":
+                    iid = int(m_zta_sub.group(1))
+                    code, out = zta.add_note(iid, body.get("text", ""), cn)
+                    if code == 201:
+                        portal.log.add({"event": "zta_note", "user": cn, "item_id": iid})
+                    return self._send(code, out)
+                try:
+                    raw_file, fname = zta_tracker.decode_upload_payload(body)
+                except ValueError as exc:
+                    return self._send(400, {"error": str(exc)})
+                if m_zta_imp.group(1) == "preview":
+                    code, out = zta.preview_import(raw_file, fname)
+                    return self._send(code, out)
+                code, out = zta.apply_import(raw_file, fname, cn, skip_invalid=bool(body.get("skip_invalid")))
+                if code == 200:
+                    portal.log.add({"event": "zta_import", "user": cn, "file": fname[:80], "new": out.get("new", 0), "changed": out.get("changed", 0)})
+                return self._send(code, out)
             if m_fb:
                 if not wall or not wall_may_feedback(cfg, cn):
                     portal.log.add({"event": "refused", "user": cn, "ip": self._ip(), "path": path, "why": "may not give wall feedback"})

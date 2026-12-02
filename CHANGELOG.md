@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.152.0 — 2026-12-02
+- **Site portal Zero Trust tracker (`/portal/zta`, alias `/portal/zero-trust`, `zta_tracker.py`, `site_portal.py`, `static/zta.js`, `static/zta.css`):**
+  - Added the **Zero Trust** top tab behind `portal_zero_trust: false` (default off), backed by the portal's existing MySQL report database (`site_reports`) with four tables created idempotently (`zta_items`, `zta_technology_owners`, `zta_item_notes`, and immutable append-only `zta_audit_log`).
+  - **Executive overview & unified 7-pillar matrix:** 4 projector-readable KPI cards (Expected outcomes, Populated %, Validated % = populated AND validated, Target vs Advanced completion) and a unified 7-pillar status stacked bar + validation coverage bar + validation gap link, with scope filters and URL-encoded drill-down from every card, segment, and gap pill.
+  - **Weekly pillar review, detail drawer, audit log & technology owners:** instant client-side filtering across 300+ outcomes, slide-over edit drawer with card-CN-attributed notes feed and per-item History tab, global filterable Audit log, and Technology & owners coverage view — light + dark themes and zero horizontal scroll at 1280 and 800 px.
+  - **Roles, CSRF, `.xlsx`/`.csv` import/export & tests:** Portal User (`portal_runners`/`portal_run_groups`) required for edits, notes, and imports; Portal Approver (`portal_approvers`/`portal_approve_groups`) required for Mark validated / Revoke validation; read-only for any signed-in viewer; full CSRF checks on all POST endpoints. Pure-stdlib `.xlsx`/`.csv` import (preview with new/changed/unchanged/unmatched columns/bad statuses -> idempotent apply preserving validation & notes; normalizes `"Planned (Q2 FY27)"` into status + target date) and full/filtered export. Added placeholder seed fixture (`tests/fixtures/zta_sample.xlsx`), `tests/test_portal_zta_1520.py`, `tests/test_no_side_scroll.py` coverage, and [docs/PORTAL_ZERO_TRUST.md](docs/PORTAL_ZERO_TRUST.md).
+- **To set up:** Set `portal_zero_trust: true` in `playbooks/group_vars/all.yml`, grant the portal's Report database account `SELECT, INSERT, UPDATE, CREATE` on `zta_items`, `zta_technology_owners`, `zta_item_notes` and `SELECT, INSERT, CREATE` on `zta_audit_log`, and run **Site portal - deploy**. See [docs/PORTAL_ZERO_TRUST.md](docs/PORTAL_ZERO_TRUST.md).
+
 ## 1.150.0 — 2026-12-02
 - Added on-demand SolarWinds node windows and VMware host maintenance. Both jobs preview by default and publish an audit line and per-host results.
 - **To set up:** Run **AAP - set up job templates**. Attach **SolarWinds (manage nodes)** to the SolarWinds job. Add **VMware vCenter** for cluster lookup.
