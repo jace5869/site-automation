@@ -54,6 +54,7 @@ made:
             csr_subject: "CN=vc01.example.mil,O=Example", csr_names: [vc01.example.mil], error: ""}]
 '''
 
+import re
 import base64
 import datetime
 import hashlib
@@ -276,6 +277,11 @@ def _required_sans(name, hostname, addresses, kinds):
                            "management network settings, or set vmware_cert_request_san to the names the host gives."
                            % (name, ", ".join(unavailable)))
     return list(dict.fromkeys(san for kind in kinds for san in names[kind]))
+
+
+def _fqdn_of(required):
+    """The FQDN among the required SANs ("dns:" with a dot), or ""."""
+    return next((san.split(":", 1)[1] for san in required if san.startswith("dns:") and "." in san), "")
 
 
 class Api(object):
@@ -561,6 +567,9 @@ def make_csrs(module, items, fields, validate_certs, timeout, request_san=REQUES
                 try:
                     required = _vcenter_required_sans(api, r["name"], request_san)
                     spec = csr_spec(cur, host, fields, [san.split(":", 1)[1] for san in required])
+                    fqdn = _fqdn_of(required)
+                    if fqdn:
+                        spec["common_name"] = fqdn          # the primary name (CN) is the FQDN, whatever the old certificate had
                     r["planned_sans"] = spec["subject_alt_name"]
                     if not module.check_mode:
                         r["csr"] = api.tls_csr(r["vcenter"], spec)
@@ -587,9 +596,15 @@ def make_csrs(module, items, fields, validate_certs, timeout, request_san=REQUES
             r["csr_subject"] = meta["subject"]
             r["csr_names"] = meta["sans"]
             missing = [san for san in required if san.lower() not in meta["norm_sans"]]
+            fqdn = _fqdn_of(required)
+            cn = re.search(r"(?:^|,)CN=([^,]+)", meta["subject"] or "")
+            if fqdn and (not cn or cn.group(1).strip().lower() != fqdn.lower()):
+                missing.append("CN=" + fqdn)        # the primary name must be the FQDN
             if missing:
-                raise RuntimeError(coded_error("SA-VMCERT-23", "%s CSR lacks %s in its SAN (%s)" %
-                                               (r["name"], ", ".join(san.split(":", 1)[1] for san in missing), rejected_by)))
+                lacks = [san.split(":", 1)[1] for san in missing if not san.startswith("CN=")]
+                what = (["%s in its SAN" % ", ".join(lacks)] if lacks else []) + \
+                       (["%s as its CN (primary name)" % fqdn] if any(san.startswith("CN=") for san in missing) else [])
+                raise RuntimeError(coded_error("SA-VMCERT-23", "%s CSR lacks %s (%s)" % (r["name"], " and ".join(what), rejected_by)))
             r["csr_sha256"] = meta["csr_sha256"]
             r["public_key_sha256"] = meta["public_key_sha256"]
             r["csr_key"] = meta["key"]

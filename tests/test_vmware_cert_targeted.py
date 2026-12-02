@@ -107,7 +107,7 @@ class TestRequestSANs(unittest.TestCase):
             self.assertFalse(useIpAddressAsCommonName)
             self.assertEqual(spec.kind, "Machine")
             calls.append(list(spec.subjectAlternativeNames))
-            return self.pem("esx01", [expected[0].upper(), *expected[1:]])
+            return self.pem("esx01.example.mil", [expected[0].upper(), *expected[1:]])
 
         host = self.esxi("esx01", generate, "192.0.2.10", "2001:0db8::10")
         _, [result] = self.make_esxi(host)
@@ -121,6 +121,20 @@ class TestRequestSANs(unittest.TestCase):
         self.assertEqual(plan["csr"], "")
         recap = vmware_cert_csr_result(due, [plan], {"check_mode": True, "connected": True})["certs"][0]
         self.assertEqual((recap["status"], recap["sans"]), ("would make", expected))
+
+    def test_cn_must_be_the_fqdn(self):
+        # every name in the SAN, but the CN is the short name: not ordered (the primary name is the FQDN)
+        def short_cn(useIpAddressAsCommonName, spec):
+            builder = x509.CertificateSigningRequestBuilder().subject_name(
+                x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "esx03")]))
+            sans = [x509.DNSName("esx03.example.mil"), x509.DNSName("esx03"), x509.IPAddress(ipaddress.ip_address("192.0.2.12"))]
+            return builder.add_extension(x509.SubjectAlternativeName(sans), critical=False).sign(
+                self.key, hashes.SHA256()).public_bytes(serialization.Encoding.PEM).decode("ascii")
+
+        _, [result] = self.make_esxi(self.esxi("esx03.example.mil", short_cn, "192.0.2.12"))
+        self.assertEqual(result["code"], "SA-VMCERT-23")
+        self.assertIn("esx03.example.mil as its CN (primary name)", result["error"])
+        self.assertNotIn("in its SAN", result["error"])
 
     def test_esxi_fallback_missing_typed_ip_blocks_only_that_host(self):
         calls = []
@@ -138,7 +152,7 @@ class TestRequestSANs(unittest.TestCase):
 
         bad = self.esxi("esx01.example.mil", reject_spec, "192.0.2.10", tagged=False)
         good = self.esxi("esx02.example.mil",
-                         lambda **kw: self.pem("esx02", kw["spec"].subjectAlternativeNames), "192.0.2.11")
+                         lambda **kw: self.pem("esx02.example.mil", kw["spec"].subjectAlternativeNames), "192.0.2.11")
         due, [failure, success] = self.make_esxi(bad, good)
         self.assertEqual(calls, [True, False])
         self.assertEqual((failure["code"], failure["csr"]), ("SA-VMCERT-23", ""))
@@ -174,7 +188,7 @@ class TestRequestSANs(unittest.TestCase):
                 return 200, {"ipv4": {"address": "192.0.2.20"}, "ipv6": {"addresses": [{"address": "2001:db8::20"}]}}
             self.assertEqual((method, path), ("POST", "/api" + vcert.CSR_PATH))
             self.assertEqual(body["subject_alt_name"], expected)
-            return 201, {"csr": self.pem("service.example.mil", body["subject_alt_name"])}
+            return 201, {"csr": self.pem(body["common_name"], body["subject_alt_name"])}
 
         items = [dict(vcenter=self.vcenter, kind="vcenter", name=self.vcenter)]
         with patch.object(vcert, "tls_der"), patch.object(vcert, "cert_record", return_value=old), \

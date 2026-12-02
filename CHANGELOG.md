@@ -1,7 +1,7 @@
 # Changelog
 
 ## 1.149.3 — 2026-12-02
-- **VMware CSR SANs:** Request and renewal require each new CSR to contain the host's FQDN, short name and management IPv4 address, plus IPv6 when configured. Check mode shows the planned SANs. CSRs missing required names fail with `SA-VMCERT-23` and are withheld from delivery. The maintenance privilege diagnostic moves to `SA-VMCERT-23`.
+- **VMware CSR SANs:** Request and renewal make the FQDN the CSR's CN (primary name) and require its SAN to contain the FQDN, short name and management IPv4 address, plus IPv6 when configured. Check mode shows the planned SANs. CSRs missing required names fail with `SA-VMCERT-23` and are withheld from delivery. The maintenance privilege diagnostic moves to `SA-VMCERT-23`.
 - **Certificate requests:** VMware on-demand, Linux and Windows catalog jobs create one ServiceNow request per CSR, and each request is assigned to its team when teams are selected. The optional PKI bulk ZIP includes a manifest and goes on the first new RITM for each team. By default, each new RITM also gets its CSR PEM in a work note.
 - **To set up:** Set `cert_request_teams` and `cert_request_team_hosts` in inventory and run **AAP - set up job templates**.
 
