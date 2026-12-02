@@ -86,8 +86,9 @@
 - name: VMware certs | fail if a CSR lacks required SANs (SA-VMCERT-23)
   ansible.builtin.fail:
     msg: >-
-      {{ _csr_san_fail | map(attribute='error') | join('\n') }}
+      {{ _csr_san_fail | map(attribute='error') | join(_nl) }}
   vars:
+    _nl: "\n"
     _csr_san_fail: "{{ _vcert_made.made | default([]) | selectattr('code', 'defined') | selectattr('code', 'equalto', 'SA-VMCERT-23') | list }}"
   when: _csr_san_fail | length > 0
 
