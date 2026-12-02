@@ -6,8 +6,14 @@ order - with the expiring certificate's date, so a run again finds the order it 
 from __future__ import absolute_import, division, print_function
 __metaclass__ = type
 
+import base64
+import csv
 import difflib
+import fnmatch
+import hashlib
+import io
 import re
+import zipfile
 
 # ServiceNow's question types (item_option_new.type)
 TYPES = {0: "variable set", 1: "yes/no", 2: "multi line text", 3: "multiple choice", 4: "numeric scale", 5: "select box",
@@ -298,10 +304,58 @@ def cert_catalog_state(state):
     return RITM_STATES.get(str(state), str(state))
 
 
+def cert_request_groups(items, teams, host_globs):
+    """Partition new CSRs by the first matching selected team, preserving selection order."""
+    if isinstance(teams, str):
+        teams = teams.splitlines()
+    teams = list(dict.fromkeys(team.strip() for team in teams or [] if team.strip()))
+    if not teams:
+        return [{"team": "", "items": [item]} for item in items]
+    by_team = {team: [] for team in teams}
+    for item in items:
+        host = item["host"].casefold()
+        team = next((team for team in teams if any(fnmatch.fnmatchcase(host, glob.casefold())
+                     for glob in (host_globs or {}).get(team, []))), teams[0]) if len(teams) > 1 else teams[0]
+        by_team[team].append(item)
+    return [{"team": team, "items": rows} for team, rows in by_team.items() if rows]
+
+
+def cert_request_bundle(items, prefix, stamp):
+    """Build a PKI bulk-upload archive. Multiple CSRs from one host get numbered names."""
+    items = [item for item in items if item.get("csr")]
+    if len(items) < 2:
+        return {}
+    output, manifest = io.BytesIO(), io.StringIO()
+    writer = csv.writer(manifest, delimiter="\t", lineterminator="\n")
+    writer.writerow(["Host", "CN", "SANs", "CSR SHA-256", "File"])
+    used = set()
+    with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:
+        for item in items:
+            host = str(item["host"])
+            stem = re.sub(r"[^a-zA-Z0-9._-]", "_", host).strip(".") or "host"
+            name = stem + ".csr"
+            suffix = 2
+            while name.casefold() in used:
+                name = "%s-%d.csr" % (stem, suffix)
+                suffix += 1
+            used.add(name.casefold())
+            data = item["csr"].encode("utf-8")
+            subject = item.get("csr_subject") or item.get("subject") or ""
+            cn = re.search(r'(?:^|[,/+])\s*CN\s*=\s*(?:"((?:""|[^"])*)"|((?:\\.|[^,/+\\])*))', subject, re.I)
+            common_name = (cn.group(1) if cn.group(1) is not None else cn.group(2).strip()) if cn else ""
+            writer.writerow([host, common_name, ", ".join(item.get("sans") or []),
+                             hashlib.sha256(data).hexdigest(), name])
+            archive.writestr(name, data)
+        archive.writestr("manifest.txt", manifest.getvalue())
+    return {"filename": "%s-csr-bundle-%s.zip" % (prefix, stamp),
+            "b64": base64.b64encode(output.getvalue()).decode("ascii")}
+
+
 class FilterModule(object):
     def filters(self):
         return {"cert_catalog_questions": cert_catalog_questions, "cert_catalog_check": cert_catalog_check,
                 "cert_catalog_resolve": cert_catalog_resolve, "cert_catalog_unmatched": cert_catalog_unmatched,
                 "cert_catalog_name": cert_catalog_name,
                 "cert_catalog_date": cert_catalog_date, "cert_catalog_query": cert_catalog_query,
-                "cert_catalog_vars": cert_catalog_vars, "cert_catalog_state": cert_catalog_state}
+                "cert_catalog_vars": cert_catalog_vars, "cert_catalog_state": cert_catalog_state,
+                "cert_request_groups": cert_request_groups, "cert_request_bundle": cert_request_bundle}

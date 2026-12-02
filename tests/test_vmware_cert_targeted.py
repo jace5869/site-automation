@@ -26,6 +26,7 @@ import threading
 import unittest
 import zipfile
 from types import SimpleNamespace as NS
+from unittest.mock import patch
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(REPO, "roles", "vmware_vm", "library"))
@@ -272,6 +273,37 @@ class DirectoryAndVerifyTests(unittest.TestCase):
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_bulk_zip_is_written_at_the_share_root(self):
+        sys.path.insert(0, os.path.join(REPO, "plugins", "filter"))
+        from cert_order_filters import cert_request_bundle
+
+        rows = [{"host": host, "csr": "test CSR for " + host} for host in ("esx01", "esx02")]
+        bundle = cert_request_bundle(rows, "vmware", "20261202-0830")
+        folder = vdir.open_folder(self.tmp)
+        try:
+            path = vdir.write_bundle(folder, bundle)
+            self.assertEqual(path, os.path.join(self.tmp, bundle["filename"]))
+            with zipfile.ZipFile(path) as archive:
+                self.assertEqual(archive.namelist(), ["esx01.csr", "esx02.csr", "manifest.txt"])
+                self.assertEqual(archive.read("esx02.csr"), b"test CSR for esx02")
+        finally:
+            folder.close()
+
+    def test_stage_bulk_zip_for_email_uses_temporary_directory(self):
+        sys.path.insert(0, os.path.join(REPO, "plugins", "filter"))
+        from cert_order_filters import cert_request_bundle
+
+        rows = [{"host": host, "csr": "test CSR for " + host} for host in ("esx01", "esx02")]
+        bundle = cert_request_bundle(rows, "vmware", "20261202-0830")
+        module = NS(params={"action": "stage_bundle", "dest": self.tmp, "bundle": bundle, "ca_bundle": ""},
+                    check_mode=False)
+        with patch.object(vdir, "AnsibleModule", return_value=module), patch.object(vdir, "require_persistent") as check:
+            with patch.object(module, "exit_json", side_effect=SystemExit, create=True) as result:
+                with self.assertRaises(SystemExit):
+                    vdir.main()
+                result.assert_called_once_with(changed=True, bundle_path=os.path.join(self.tmp, bundle["filename"]))
+            check.assert_not_called()
 
     def test_directory_layout_pending_and_path_traversal(self):
         pki = _make_pki("esx01.example.mil")

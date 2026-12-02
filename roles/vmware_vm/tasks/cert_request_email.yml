@@ -1,6 +1,10 @@
 ---
 - name: VMware certs | request | output 3 - email CSR and summary via site_email
   when: _vcr_email_group.certs | length > 0
+  vars:
+    _vcr_email_bundle: >-
+      {{ (_vcr_email_group.certs | cert_request_bundle(_cert_request_prefix, _cert_request_stamp))
+         if cert_request_zip | default(false) | bool and not ansible_check_mode else {} }}
   block:
     - name: VMware certs | request | create temporary folder for email CSR attachments
       ansible.builtin.tempfile:
@@ -20,6 +24,14 @@
         label: "{{ item.host }}.csr"
       when: not ansible_check_mode
 
+    - name: VMware certs | request | stage the ZIP for these email recipients
+      site_vmware_cert_dir:
+        action: stage_bundle
+        dest: "{{ _vcr_tmp.path }}"
+        bundle: "{{ _vcr_email_bundle }}"
+      register: _vcr_staged_zip
+      when: _vcr_email_bundle | length > 0
+
     - name: VMware certs | request | send CSR email via site_email
       ansible.builtin.include_role:
         name: site_email
@@ -38,7 +50,16 @@
           {%-     set _ = out.append({'path': _vcr_tmp.path ~ '/' ~ item.host ~ '.csr', 'filename': item.host ~ '.csr'}) -%}
           {%-   endfor -%}
           {%- endif -%}
-          {{ out }}
+          {{ out + ([{'path': _vcr_staged_zip.bundle_path, 'filename': _vcr_email_bundle.filename}]
+                     if _vcr_staged_zip.bundle_path | default('') else []) }}
+
+    - name: VMware certs | request | record delivery of the full email ZIP
+      ansible.builtin.set_fact:
+        _vcr_bundle_emailed: true
+      when:
+        - _vcr_staged_zip.bundle_path | default('') | length > 0
+        - _email_sent.recipients | default([]) | length > 0
+        - _vcr_email_group.certs | length == (_vcert_result.certs | selectattr('csr', 'defined') | selectattr('csr') | list | length)
 
     - name: VMware certs | request | record accepted mail recipients
       ansible.builtin.include_tasks: cert_pending_update.yml

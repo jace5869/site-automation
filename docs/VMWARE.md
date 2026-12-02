@@ -1931,6 +1931,19 @@ Grant the vCenter credential `Host.Config.Maintenance` on each ESXi host whose m
    The check reads vCenter + the issued cert, verifies public-key match against the CSR (`SA-VMCERT-12`), SAN/CN match (`SA-VMCERT-13`), validity (`SA-VMCERT-14`), DoD CA chain (`SA-VMCERT-15`), and `vpxd.certmgmt.mode = custom` (`SA-VMCERT-16`), and stops at the approval gate (`NEEDS APPROVAL`).
 4. **Install & verify (Approved):** Approve the workflow gate. **VMware - certificate install - approved** re-runs all pre-install verifications, adds missing CA roots to vCenter, installs the cert (`InstallServerCertificate`), waits for vCenter (`vmware_cert_install_host_wait`), performs a direct TLS handshake on port `vmware_cert_install_host_port` (`443`) to confirm the served SHA-256 fingerprint (`SA-VMCERT-17`), and exits maintenance mode (`vmware_cert_install_exit_maintenance: true`) only if the host is connected and healthy (`SA-VMCERT-07`).
 
+### Assign by team or deliver a bulk ZIP
+
+To enable **Assign the request to (team)**, set `cert_request_teams` and `cert_request_team_hosts` in inventory
+and run **AAP - set up job templates**. One selected team gets all new CSRs on one ServiceNow request.
+Multiple teams get separate requests based on host globs, with unmatched hosts going to the first selected
+team. ServiceNow assignment is attempted on the RITM and its catalog tasks.
+
+Use **Bundle the CSRs into one zip (for the PKI site's bulk upload)** when requesting multiple CSRs.
+The share or directory gets `<prefix>-csr-bundle-YYYYmmdd-HHMM.zip` at its root. The prefix is `vmware`
+for a CLI run and includes the job ID in AAP. Email gets a ZIP of the CSRs sent to those recipients. ServiceNow also gets a ZIP when possible. The individual CSR files still
+go to each enabled output. A RITM carrying one CSR gets its PEM in a work note by default. See
+[certificate request setup and troubleshooting](CERT_RENEWAL_CATALOG.md#team-assignment-bulk-upload-and-csr-work-notes).
+
 ### The check (reads only)
 
 1. **Source selection (`vmware_cert_install_source`):**

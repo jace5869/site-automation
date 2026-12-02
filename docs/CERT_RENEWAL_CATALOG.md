@@ -6,7 +6,7 @@ for each certificate that expires soon. By default each CSR goes on a ServiceNow
 person submits it to the PKI.
 
 With `cert_renew_servicenow: catalog` there is no incident: the job **orders your PKI's catalog item**
-(for example *DoD PKI Certificate Request*) for each certificate, with the CSR in the item's
+(for example *DoD PKI Certificate Request*) for each certificate by default, with the CSR in the item's
 *Please add CSR* question - exactly what a person would do on the portal.
 
 | | `incident` (the default) | `catalog` |
@@ -15,6 +15,54 @@ With `cert_renew_servicenow: catalog` there is no incident: the job **orders you
 | Who sends it to the PKI | a person, by hand | the job |
 | A run again | finds the incident; no second CSR | finds the request by the CSR on it; no second order |
 | Once the certificate is replaced | the incident is noted as cleared (or resolved) | nothing to close: the PKI closes the request |
+
+## Team assignment, bulk upload and CSR work notes
+
+Set these values in the site inventory that **AAP - set up job templates** uses, then run that job. Make
+the host mapping available to the request jobs' inventories too. Use the actual ServiceNow assignment group
+names at your site. The setup job adds or refreshes the team question when the list has entries.
+
+```yaml
+cert_request_teams: ["TEAM A", "TEAM B"]
+cert_request_team_hosts:
+  TEAM A: ["*lnx*"]
+  TEAM B: ["esx*"]
+```
+
+**Assign the request to (team)** (`cert_request_team`) is an optional multiple-select survey on
+**VMware - certificate request**, **Certificate renewal - CSRs**, and **Windows certificate renewal - CSRs**.
+One selected team gets all new CSRs on one RITM. With multiple selected teams, each RITM carries the new
+CSRs for its team. Host globs match case-insensitively. The first matching team in the selection wins,
+and the first selected team gets unmatched hosts. A team with no CSRs gets no request. Leave the survey
+answer empty to keep one RITM per certificate. Previously ordered CSRs stay on their original requests.
+
+The catalog item's CSR question holds the first CSR in each order. Additional CSRs go on the RITM as
+individual attachments, with the usual `.txt` retry for instances that refuse `.csr`. ServiceNow assignment
+is attempted on the RITM and its catalog tasks visible at ordering time. If assignment fails, the job reports
+it and tries to add a work note asking staff to assign the request.
+
+**Bundle the CSRs into one zip (for the PKI site's bulk upload)** (`cert_request_zip`) defaults to **No**.
+For multiple CSRs the archive is named `<prefix>-csr-bundle-YYYYmmdd-HHMM.zip` (UTC). It contains
+`HOSTNAME.csr` files and a tab-separated `manifest.txt` listing host, CN, SANs, SHA-256 of the CSR file and
+filename. For multiple CSRs from one host, subsequent filenames get a numeric suffix. With team routing,
+a RITM's ZIP covers only that team's CSRs. With per-certificate orders, the first new RITM carries the bulk ZIP.
+VMware also delivers the ZIP to the configured share or email when enabled. Linux and Windows deliver
+through ServiceNow in catalog mode. If ServiceNow refuses the ZIP, the job reports the refusal and tries
+to add a work note with the copy location. A fallback copy on the job execution node may only be available
+for the lifetime of the execution environment.
+
+A new RITM with exactly one CSR also gets a **CSR for HOST:** work note with its PEM. Set
+`cert_request_csr_in_work_note: false` to skip this note. Catalog routing and work notes apply to catalog
+orders from these three jobs.
+
+### Troubleshooting certificate request delivery
+
+| Code | Meaning | Fix |
+|---|---|---|
+| `SA-CERTREQ-01` | INFO — assignment could not be completed | Check the group name and the Table API access to the RITM and catalog tasks. |
+| `SA-CERTREQ-02` | INFO — ZIP attachment could not be uploaded | Check allowed extensions, size limits and attachment ACLs. Use the copy location in the job output or work note. |
+| `SA-CERTREQ-03` | INFO — work note could not be written | Grant the ServiceNow credential write access to `sc_req_item.work_notes`. |
+| `SA-CERTREQ-04` | VMware ZIP could not be saved | Check the destination path and write access. |
 
 ## What a run does
 
@@ -29,7 +77,7 @@ For each certificate that expires within the warning days (30 by default):
    - found only **Closed Incomplete or Closed Skipped** (rejected, cancelled - `cert_renew_catalog_reorder_states`):
      ordered again. On vCenter, an ESXi host or a Cisco device that also means a new CSR.
    - not found: ordered.
-3. **The order**: one request per certificate. Your answers (`cert_renew_catalog_variables`), the CSR in the
+3. **The order**: one request per certificate by default. Your answers (`cert_renew_catalog_variables`), the CSR in the
    CSR question, and - if you name a question for it (`cert_renew_catalog_names_variable`) - the certificate's
    names (subjectAltName).
 4. **Checked**: the job reads the requested item (RITM) back and makes sure the CSR is on it. If ServiceNow

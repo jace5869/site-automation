@@ -46,6 +46,14 @@
          ~ '): each one gets a CSR and a request.' }} Fix: Set vmware_cert_request_for to exact host names without wildcards. Nothing was read or sent.
     quiet: true
 
+- name: VMware certs | request | initialize bulk CSR delivery
+  ansible.builtin.set_fact:
+    _cert_request_stamp: "{{ now(utc=true).strftime('%Y%m%d-%H%M') }}"
+    _cert_request_prefix: "{{ 'vmware-' ~ awx_job_id if awx_job_id is defined else 'vmware' }}"
+    _co_requests: []
+    _vcr_bundle_share: ""
+    _vcr_bundle_emailed: false
+
 - name: VMware certs | request | at least one output is enabled (SA-VMCERT-02)
   ansible.builtin.assert:
     that: _vcr_sn_on or (_vcr_email_to | length > 0) or (_vcr_dir | length > 0)
@@ -244,12 +252,14 @@
     - name: VMware certs | request | output 1 - order in ServiceNow catalog
       when: _vcr_sn_on and (_vcert.due | length > 0)
       block:
-        - name: VMware certs | request | order each CSR from the PKI catalog item
+        - name: VMware certs | request | order the CSRs from the PKI catalog item
           ansible.builtin.include_role:
             name: servicenow
             tasks_from: cert_csr.yml
           vars:
             _csr_results_in: "{{ [_vcert_result] }}"
+            _cert_request_enabled: true
+            _cert_request_defer_followup: true
             cert_renew_servicenow: catalog
 
         - name: VMware certs | request | record ServiceNow RITMs
@@ -284,6 +294,9 @@
             action: write
             replace: "{{ _vcr_replace_pending }}"
             dest: "{{ _vcr_dir }}"
+            bundle: >-
+              {{ (_vcr_dir_certs | cert_request_bundle(_cert_request_prefix, _cert_request_stamp))
+                 if cert_request_zip | default(false) | bool and not ansible_check_mode else {} }}
             auth: "{{ vmware_cert_dir_auth }}"
             encrypt: "{{ vmware_cert_dir_encrypt | bool }}"
             port: "{{ vmware_cert_dir_port | int }}"
@@ -302,6 +315,7 @@
 
         - name: VMware certs | request | record directory write results
           ansible.builtin.set_fact:
+            _vcr_bundle_share: "{{ _vcr_dir_res.bundle_path | default('') }}"
             _vcr_dir_map: >-
               {%- set out = {} -%}
               {%- for w in _vcr_dir_res.written | default([]) -%}
@@ -324,6 +338,18 @@
       loop_control:
         loop_var: _vcr_email_group
         label: "{{ _vcr_email_group.recipients | join(', ') }}"
+
+    - name: VMware certs | request | update ServiceNow assignment and add the ZIP and work notes
+      ansible.builtin.include_role:
+        name: servicenow
+        tasks_from: cert_request_followup.yml
+      vars:
+        _cert_request_bundle_location: >-
+          {{ (('in the bulk ZIP at ' ~ _vcr_bundle_share) if _vcr_bundle_share else
+              ('in the CSR delivery email ZIP' if _vcr_bundle_emailed else ''))
+             if _cert_bundle_items | length == (_vcert_result.certs | selectattr('csr', 'defined') | selectattr('csr') | list | length)
+             else '' }}
+      when: _co_requests | length > 0
 
   always:
     - name: VMware certs | request | finish maintenance and release request locks

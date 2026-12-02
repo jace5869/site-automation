@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.149.3
+- **Certificate requests:** VMware on-demand, Linux and Windows catalog jobs can route new CSRs to selected ServiceNow assignment groups. An optional PKI bulk ZIP includes a manifest and uses the existing delivery outputs. New RITMs with one CSR also receive its PEM in a work note by default.
+- **To set up:** Set `cert_request_teams` and `cert_request_team_hosts` in inventory and run **AAP - set up job templates**.
+
 ## 1.149.1 — 2026-12-02
 - **Disk check says why it could not run:** when `df` never ran on a host (sudo password, no `/bin/bash`, no Python, not Linux), `roles/check_disk` now fails with "df could not run on this host: <reason>" instead of "'dict object' has no attribute 'stdout_lines'". Test: `tests/test_check_disk_no_df_1491.py` (the services check was already guarded; covered too).
 - **Portal AD groups:** a card whose AD account is a member of a configured group is now counted and shown as a member. Fixed: group names written as `DOMAIN\name` or a DN on the Access page, the wall readers / templates rows, DN escaping (`\,` vs `\2C`), and objectGUID read in schema-less LDAP. One account per card, DN and objectGUID still both required.

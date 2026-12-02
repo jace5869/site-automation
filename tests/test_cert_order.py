@@ -129,6 +129,19 @@ class Check(unittest.TestCase):
         self.assertEqual([u["name"] for u in unm], ["b"])
 
 
+class RequestTeams(unittest.TestCase):
+    def test_selected_teams_partition_hosts_with_first_match_and_fallback(self):
+        rows = [{"host": host} for host in ["LNX01", "esx01", "esx-lnx02", "win01"]]
+        globs = {"TEAM A": ["*lnx*"], "TEAM B": ["esx*"]}
+        groups = f.cert_request_groups(rows, "TEAM B\nTEAM A", globs)
+        self.assertEqual(groups, [{"team": "TEAM B", "items": rows[1:]},
+                                  {"team": "TEAM A", "items": rows[:1]}])
+        self.assertEqual(f.cert_request_groups(rows, ["TEAM A"], globs), [{"team": "TEAM A", "items": rows}])
+        self.assertEqual(f.cert_request_groups(rows, [], globs), [{"team": "", "items": [row]} for row in rows])
+        self.assertEqual(f.cert_request_groups(rows[:1], ["TEAM A", "TEAM B"], globs),
+                         [{"team": "TEAM A", "items": rows[:1]}])
+
+
 class Names(unittest.TestCase):
     def test_name_and_query(self):
         self.assertEqual(f.cert_catalog_date("2026-11-14 10:00 UTC"), "20261114")
