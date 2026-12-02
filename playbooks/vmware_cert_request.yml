@@ -2,6 +2,7 @@
 # VMWARE CERTIFICATE REQUEST - on demand. For the vCenters and ESXi hosts you name (vmware_cert_request_for, exact
 # names - the survey asks them): a CSR made where the key stays - vCenter (its Machine SSL certificate) or the host -
 # and ordered from the PKI's catalog item now, whatever the certificate's expiry; the job prints the request (RITM).
+# The optional team and bulk ZIP survey answers apply to the CSR delivery (docs/CERT_RENEWAL_CATALOG.md).
 # When the PKI has put the issued certificate on it, the workflow VMware - certificate install (with that number)
 # installs it after an approval. A certificate on order already gets no second CSR (it would replace the waiting key).
 #

@@ -152,7 +152,7 @@ def _make_sample_view(now=NOW):
 
 def _make_sample_fleet(now=NOW):
     return {
-        "at": now - 10,
+        "feed": {"asof": now - 10, "state": "ok"},
         "nodes": [
             {"caption": "esx-xb02-01.corp.example.mil", "ip": "192.0.2.21", "unmanaged": True, "unmanage_from": now - 2 * 3600, "unmanage_until": now + 2 * 3600, "unmanage_reason": "HBA path test", "groups": ["svc_Virtualization_Platform"]},
             {"caption": "esx-xb02-02.corp.example.mil", "ip": "192.0.2.22", "unmanaged": True, "unmanage_from": now - 14 * 3600, "unmanage_until": None, "unmanage_reason": "NIC swap follow-up", "groups": ["svc_Virtualization_Platform"]},
@@ -163,6 +163,37 @@ def _make_sample_fleet(now=NOW):
 
 
 class OpsModelTests(unittest.TestCase):
+    def test_host_ids_use_full_host_and_vcenter_names(self):
+        sources = {}
+        for vc in ("vc01.corp.example.mil", "vc01.lab.example.mil"):
+            sources[vc] = {"kind": "vcenter", "name": vc, "state": "ok", "at": NOW, "snap": {
+                "hosts": [{"name": name, "state": "connected"}
+                          for name in ("esx01.corp.example.mil", "esx01.lab.example.mil")],
+            }}
+        doc = ops_model.build_ops_model({"sources": sources}, now=NOW)
+        hosts = [h for vc in doc["vcenters"] for c in vc["clusters"] for h in c["hosts"]]
+        self.assertEqual(len(hosts), 4)
+        self.assertEqual(len({h["id"] for h in hosts}), 4)
+
+    def test_same_named_clusters_merge_only_within_one_vcenter(self):
+        snap = {
+            "clusters": [{"name": "Cluster A", "datacenter": "DC A", "ha": False},
+                         {"name": "Cluster A", "datacenter": "DC B", "ha": True}],
+            "hosts": [{"name": "esx01.corp.example.mil", "cluster": "Cluster A", "datacenter": "DC A"},
+                      {"name": "esx02.corp.example.mil", "cluster": "Cluster A", "datacenter": "DC B"}],
+        }
+        sources = {vc: {"kind": "vcenter", "name": vc, "state": "ok", "at": NOW, "snap": snap}
+                   for vc in ("vc01.corp.example.mil", "vc02.corp.example.mil")}
+        doc = ops_model.build_ops_model({"sources": sources}, now=NOW)
+        self.assertEqual(len(doc["vcenters"]), 2)
+        ids = set()
+        for vc in doc["vcenters"]:
+            self.assertEqual([(c["name"], [h["name"] for h in c["hosts"]]) for c in vc["clusters"]], [
+                ("Cluster A", ["esx01.corp.example.mil", "esx02.corp.example.mil"]),
+            ])
+            ids.update(c["id"] for c in vc["clusters"])
+        self.assertEqual(len(ids), 2)
+
     def test_model_vcenters_gauges_priorities_maint_ad_and_lineage(self):
         doc = ops_model.build_ops_model(
             _make_sample_view(),
@@ -320,6 +351,7 @@ class OpsEndpointRoleGatingTests(unittest.TestCase):
             "PORTAL_AAP_TOKEN": "tok",
             "PORTAL_PATH": "/portal/",
             "PORTAL_WALL": "1",
+            "PORTAL_WALL_MONITOR_OPTS": {},
             "PORTAL_OPERATIONS": "1",
             "PORTAL_WALL_FEEDBACK": "1",
             "PORTAL_ADMINS": json.dumps([ADMIN_CN]),
@@ -335,13 +367,25 @@ class OpsEndpointRoleGatingTests(unittest.TestCase):
             def view(self_inner):
                 return view
 
-        class _Fleet(object):
-            cached = _make_sample_fleet()
+        class _FleetReader(object):
             def viewed(self_inner):
                 pass
 
+            def snapshot(self_inner):
+                now = time.time()
+                return {"state": "ok", "at": now, "nodes": [
+                    {"NodeID": 21, "Caption": "esx-xb02-01.corp.example.mil", "UnManaged": True,
+                     "UnManageFrom": sp.now_iso(now - 2 * 3600), "UnManageUntil": sp.now_iso(now + 2 * 3600)},
+                    {"NodeID": 22, "Caption": "esx-xb02-02.corp.example.mil", "UnManaged": True,
+                     "UnManageFrom": sp.now_iso(now - 14 * 3600), "UnManageUntil": sp.now_iso(now - 3600)},
+                    {"NodeID": 11, "Caption": "esx-xa01-01.corp.example.mil", "Status": 2,
+                     "LastSync": sp.now_iso(now - 5)},
+                    {"NodeID": 12, "Caption": "esx-xa01-02.corp.example.mil", "Status": 2,
+                     "LastSync": sp.now_iso(now - 86400)},
+                ]}
+
         self.wall = sp.WallLive(self.cfg, self.portal.log, collector=_Col())
-        self.wall.fleet = _Fleet()
+        self.wall.fleet = sp.wall_fleet.Board(self.cfg, self.portal.log, reader=_FleetReader())
         self.handler = sp.make_handler(self.cfg, self.portal, os.path.join(FILES, "static"), wall=self.wall)
 
     def tearDown(self):
@@ -379,6 +423,7 @@ class OpsEndpointRoleGatingTests(unittest.TestCase):
         return code, resp_body.decode("utf-8")
 
     def test_page_and_api_and_role_flags(self):
+        self.cfg.ops_actions = True
         # Unauthenticated -> 403
         code_u, _ = self._req("GET", "/ops", cn=None)
         self.assertEqual(code_u, 403)
@@ -410,6 +455,7 @@ class OpsEndpointRoleGatingTests(unittest.TestCase):
         self.assertFalse(json.loads(b_a)["me"]["can_run"])
 
     def test_action_launch_contract_and_role_gating(self):
+        self.cfg.ops_actions = sp.Config({"PORTAL_OPS_ACTIONS": "1"}).ops_actions
         payload = {"hosts": ["esx-xa01-01.corp.example.mil"], "action": "unmanage", "duration": "4h", "reason": "CHG-1510"}
 
         # Missing CSRF -> 403
@@ -459,6 +505,53 @@ class OpsEndpointRoleGatingTests(unittest.TestCase):
         self.assertEqual(launch_m[1], "job_templates/403/launch/")
         self.assertEqual(launch_m[2]["extra_vars"]["dry_run"], False)
         self.assertEqual(launch_m[2]["extra_vars"]["action"], "enter_maintenance")
+
+    def test_actions_default_off_for_runner_and_api_skips_aap(self):
+        self.assertFalse(self.cfg.ops_actions)
+        code, raw = self._req("GET", "/api/ops")
+        self.assertEqual(code, 200)
+        me = json.loads(raw)["me"]
+        self.assertFalse(me["actions_enabled"])
+        self.assertFalse(me["can_run"])
+        calls = list(self.aap.calls)
+        for cn, csrf in ((RUNNER_CN, True), (RUNNER_CN, False), (None, False)):
+            code, raw = self._req("POST", "/api/ops/action", cn=cn, body={}, csrf=csrf)
+            self.assertEqual(code, 404)
+            self.assertEqual(json.loads(raw)["error"], "Actions off (portal_ops_actions)")
+        self.assertEqual(self.portal.launch_ops_action(RUNNER_CN, "192.0.2.9", {})[0], 404)
+        self.assertEqual(self.aap.calls, calls)
+
+    def test_api_reads_live_fleet_array_rows_and_shows_unmanage_windows(self):
+        self.assertIsNone(self.wall.fleet.cached)
+        code, raw = self._req("GET", "/api/ops")
+        self.assertEqual(code, 200)
+        self.assertTrue(all(isinstance(row, list) for row in self.wall.fleet.cached["nodes"]))
+        doc = json.loads(raw)
+        hosts = {h["short"]: h for vc in doc["vcenters"] for c in vc["clusters"] for h in c["hosts"]}
+        active = hosts["esx-xb02-01"]["unmanaged"]
+        overdue = hosts["esx-xb02-02"]["unmanaged"]
+        self.assertFalse(active["flagged"])
+        self.assertTrue(active["left_text"].endswith(" left"))
+        self.assertTrue(overdue["flagged"])
+        self.assertIn("Window ended", overdue["left_text"])
+        self.assertTrue(any("esx-xb02-02" in alert["title"] and "Unmanaged" in alert["title"]
+                            for alert in doc["alerts"]["p2"]))
+
+    def test_api_shows_fresh_solarwinds_feed(self):
+        code, raw = self._req("GET", "/api/ops")
+        self.assertEqual(code, 200)
+        feed = next(f for f in json.loads(raw)["feeds"] if f["key"] == "sw:fleet")
+        self.assertEqual(feed["state"], "ok")
+        self.assertEqual(feed["fresh"], "ok")
+        self.assertIsNotNone(feed["age_s"])
+        self.assertNotEqual(feed["age_text"], "Not read")
+
+    def test_api_uses_current_solarwinds_node_verdict(self):
+        code, raw = self._req("GET", "/api/ops")
+        self.assertEqual(code, 200)
+        hosts = {h["short"]: h for vc in json.loads(raw)["vcenters"] for c in vc["clusters"] for h in c["hosts"]}
+        self.assertEqual(hosts["esx-xa01-01"]["sw_status"], "Down")
+        self.assertEqual(hosts["esx-xa01-02"]["sw_status"], "Unknown")
 
     def test_feedback_post_and_admin_only_list(self):
         # Viewer can submit tile/alert feedback

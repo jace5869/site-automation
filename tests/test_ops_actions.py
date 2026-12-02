@@ -119,6 +119,10 @@ class SolarWinds(unittest.TestCase):
         self.c.invoke = remanage
         row = self.act(action="remanage")
         self.assertEqual((row["result"], row["code"]), ("done", ""), row)
+        self.c.invoke = Client.invoke.__get__(self.c)
+        self.assertEqual(self.act(check=True)["result"], "would")
+        self.assertEqual(self.act()["result"], "done")
+        self.assertEqual([verb for verb, _ in self.c.calls], ["Remanage", "Unmanage"])
 
     def test_a_naive_end_is_read_in_the_site_zone(self):
         # review 1.150.0: 14:30 without a zone at UTC+1 is 13:30Z - before a 4 h window from 10:00Z ends (14:00Z)

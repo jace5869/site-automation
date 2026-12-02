@@ -16,7 +16,7 @@
 {%- set r = dict(r, sections=(r.sections | default([])) + [{'title': 'ACT old copies', 'status': 'info', 'lines': _act_old}]) -%}
 {%- endif -%}
 {%- set r = r | report_tidy(false, true, true) -%}
-{%- from 'report_macros.html.j2' import email_section_extra with context -%}
+{%- from 'report_macros.html.j2' import email_section_extra, email_journal_cell with context -%}
 {#- the web copy (report_web_dest) passes its own _page_logo_cid, _page_logo_size and _page_runs; an email links its web copy (_email_web_url) -#}
 {%- set logo_cid = _page_logo_cid | default(_email_logo_cid | default('')) -%}
 {%- set logo_size = _page_logo_size | default(_email_logo_size | default([0, 0])) -%}
@@ -169,7 +169,9 @@
 {%- set lab = ('<span class="sa-lab" style="display:none;mso-hide:all;font-size:10px;font-weight:bold;letter-spacing:.5px;text-transform:uppercase;">' ~ (s.columns[loop.index0] if s.columns | length > loop.index0 else '') | e ~ '&nbsp;</span>') if k == 'S' else '' %}
 {%- set cst = cs[loop.index0] if cs | length > loop.index0 else '' %}
 {%- set ct = (cts[loop.index0] if cts | length > loop.index0 else '') | default('', true) %}
-{%- if cst and cst in colour %}
+{%- if s.journal_items | default([]) %}
+{{ email_journal_cell(s.journal_items[ri], loop.first, pad, 'border:1px solid #c5cedb;') }}
+{%- elif cst and cst in colour %}
 <td{{ ' class="sa-none"' if k == 'S' and not ('' if cell is none else cell) | string | trim else '' }}{% if ct %} title="{{ ct | e }}"{% endif %} bgcolor="{{ colour[cst] }}" style="padding:{{ pad }};border:1px solid #c5cedb;vertical-align:top;background:{{ colour[cst] }};color:#ffffff;font-weight:bold;">{{ lab }}{% if clu %}<a href="{{ clu | e }}" style="color:inherit;" target="_blank" rel="noopener noreferrer">{% endif %}{{ cell | report_cell_html if s.wrap | default(false) else (brk(cell) if k == 'L' else ('' if cell is none else cell) | string | e) }}{% if clu %}</a>{% endif %}</td>
 {%- else %}
 <td{{ ' class="sa-none"' if k == 'S' and not ('' if cell is none else cell) | string | trim else '' }}{% if ct %} title="{{ ct | e }}"{% endif %} style="padding:{{ pad }};border:1px solid #c5cedb;vertical-align:top;">{{ lab }}{% if clu %}<a href="{{ clu | e }}" style="color:inherit;" target="_blank" rel="noopener noreferrer">{% endif %}{{ cell | report_cell_html if s.wrap | default(false) else (brk(cell) if k == 'L' else ('' if cell is none else cell) | string | e) }}{% if clu %}</a>{% endif %}</td>

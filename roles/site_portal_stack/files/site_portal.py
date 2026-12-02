@@ -807,6 +807,7 @@ class Config(object):
             _cs = 20
         self.wall_cockpit_seconds = max(5, min(300, _cs))
         self.operations = flag(g("PORTAL_OPERATIONS", "1"))
+        self.ops_actions = flag(g("PORTAL_OPS_ACTIONS", "0"))
         # 1.150.0: ANCC Operations (VI & NetApp) AAP action templates & unmanaged governance flag hours
         self.ops_unmanage_template = str(g("PORTAL_OPS_UNMANAGE_TEMPLATE", "SolarWinds - unmanage / re-manage hosts")).strip() or "SolarWinds - unmanage / re-manage hosts"
         self.ops_maint_template = str(g("PORTAL_OPS_MAINT_TEMPLATE", "VMware - host maintenance mode")).strip() or "VMware - host maintenance mode"
@@ -4957,6 +4958,8 @@ class Portal(object):
 
     def launch_ops_action(self, cn, ip, body):
         """1.150.0: Launch configured AAP job template for ANCC Operations host actions (unmanage/remanage/maint)."""
+        if not self.cfg.ops_actions:
+            return 404, {"error": "Actions off (portal_ops_actions)"}
         if ops_model is None:
             return 503, {"error": "SA-OPS-03: Operations model unavailable. Cause: ops_model.py missing. See docs/SITE_PORTAL.md#sa-ops-03"}
         cleaned, err = ops_model.validate_action_request(body, max_hosts=getattr(self.cfg, "action_max_hosts", 50))
@@ -9141,8 +9144,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None):
                 return self._send(404, {"error": "not found"})
             if path in ("/wall", "/ancc") and wall:
                 query = urllib.parse.parse_qsl(u.query, keep_blank_values=True)
-                view = next((value for key, value in query if key == "view"), "")
-                area = next((value for key, value in query if key == "area"), "")
+                view = next((value for key, value in query if key == "view"), "").strip().lower()
+                area = next((value for key, value in query if key == "area"), "").strip().lower()
                 if view in RETIRED_ANCC_VIEWS or area in RETIRED_ANCC_VIEWS:
                     kept = [(key, value) for key, value in query if key not in ("view", "area", "service", "site", "monitor")]
                     target = cfg.path + "wall?" + urllib.parse.urlencode([("view", "opsboard")] + kept)
@@ -9175,17 +9178,16 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None):
                     return self._send(200, ancc_ops_page(cfg, cn, statics, portal.token(cn)), "text/html; charset=utf-8")
                 if ops_model is None:
                     return self._send(503, {"error": "SA-OPS-03: Operations model unavailable. Cause: ops_model.py missing. See docs/SITE_PORTAL.md#sa-ops-03"})
-                view = wall.collector.view() if (wall and getattr(wall, "collector", None)) else None
+                now = time.time()
+                view = None
+                fleet_snap = None
+                if wall:
+                    with wall.lock:
+                        view = wall.collector.view() if getattr(wall, "collector", None) else None
+                        if getattr(wall, "fleet", None) is not None:
+                            fleet_snap = wall.fleet.model(view, now)
                 wall_m = getattr(wall, "cached", None) if wall else None
                 wall_m = wall_m if isinstance(wall_m, dict) else None
-                fleet_snap = None
-                if wall and getattr(wall, "fleet", None) is not None:
-                    try:
-                        fleet_snap = wall.fleet.cached if isinstance(getattr(wall.fleet, "cached", None), dict) else None
-                        if fleet_snap is None and hasattr(wall.fleet, "snapshot"):
-                            fleet_snap = wall.fleet.snapshot()
-                    except Exception:  # pylint: disable=broad-except
-                        fleet_snap = None
                 nal_shown = None
                 if nal is not None:
                     with nal.lock:
@@ -9200,11 +9202,12 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None):
                             ad_dcs.add(str(d_item["dc"]))
                 ops_opts = dict(getattr(cfg, "wall_opts", None) or {})
                 ops_opts["unmanage_flag_hours"] = getattr(cfg, "ops_unmanage_flag_hours", 8)
-                can_run = portal.can_run_ops(cn)
+                can_run = cfg.ops_actions and portal.can_run_ops(cn)
                 is_admin = bool(cfg.admin_allowed(cn))
                 me_info = {
                     "user": cn,
                     "can_run": can_run,
+                    "actions_enabled": cfg.ops_actions,
                     "is_admin": is_admin,
                     "can_feedback": bool(getattr(cfg, "wall_feedback", True)),
                     "templates": {
@@ -9214,7 +9217,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None):
                 }
                 doc = ops_model.build_ops_model(
                     view, wall_m=wall_m, fleet_snap=fleet_snap, nal_shown=nal_shown, ad_dcs=ad_dcs,
-                    opts=ops_opts, now=time.time(), zone=getattr(cfg, "tz_name", "") or "UTC",
+                    opts=ops_opts, now=now, zone=getattr(cfg, "tz_name", "") or "UTC",
                     enclave=getattr(cfg, "wall_enclave", ""), me=me_info,
                 )
                 return self._send(200, doc, "application/json", cache="no-store")
@@ -9591,6 +9594,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None):
 
         def do_POST(self):
             path = urllib.parse.urlsplit(self.path).path
+            if path == "/api/ops/action" and not cfg.ops_actions:
+                return self._send(404, {"error": "Actions off (portal_ops_actions)"})
             cn = self._who(api=path.startswith("/api/"))
             if not cn:
                 return

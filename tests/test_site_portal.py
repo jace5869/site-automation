@@ -5787,6 +5787,7 @@ class RetiredAnccViews(unittest.TestCase):
             handler = sp.make_handler(cfg, object(), os.path.join(FILES, "static"), wall=object())
             for path, target in (
                 ("/wall?view=services&service=database&site=SITEA&freeze=1", "/portal/wall?view=opsboard&freeze=1"),
+                ("/wall?view=Services&freeze=1", "/portal/wall?view=opsboard&freeze=1"),
                 ("/wall?view=cockpit", "/portal/wall?view=opsboard"),
                 ("/wall?view=monitor", "/portal/wall?view=opsboard"),
                 ("/wall?area=monitor&monitor=bulk&style=map", "/portal/wall?view=opsboard&style=map"),

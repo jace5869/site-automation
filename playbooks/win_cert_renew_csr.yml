@@ -92,5 +92,7 @@
           run_once: true
           become: false
       vars:
+        _cert_request_enabled: true
+        _cert_request_prefix: windows
         ansible_connection: local
         ansible_python_interpreter: "{{ ansible_playbook_python }}"

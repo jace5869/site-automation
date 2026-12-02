@@ -1886,10 +1886,9 @@ workflow) - then only the approval is left to a person.
 
 1. Run **AAP - set up job templates** to add the VMware certificate surveys and install workflow.
 2. On **VM - refresh the pick lists**, attach **VMware vCenter** and **Red Hat Ansible Automation Platform**. The AAP account needs the **Admin** role on the survey targets. Give the refresh job the same vCenter scope as the certificate jobs.
-3. Add these Variables and run the refresh. You can schedule the same job for periodic updates.
+3. Run the refresh to populate **VMware - certificate request**. To refresh the directory install surveys too, add the following variable. You can schedule the same job for periodic updates.
 
    ```yaml
-   vm_pick_cert_request_templates: ["VMware - certificate request"]
    vm_pick_cert_install_templates: ["VMware - certificate install - check", "vCenter and ESXi certificate install, with an approval"]
    ```
 
@@ -1912,13 +1911,13 @@ For on-demand host maintenance and node windows, see [Operations actions](OPS_AC
 1. **Force regardless of expiry (`vmware_cert_request_force: true`, default):** every named target receives a CSR regardless of days left, marked `forced - N days left` in the report. A certificate with an existing pending request/CSR still never gets a second CSR (`SA-VMCERT-19`) unless `vmware_cert_request_replace_pending: true`.
    > **Warning — key-replacement risk:** On an ESXi host or vCenter, generating a new CSR **overwrites the single pending private key** waiting on that host. Any earlier in-flight CSR or certificate issued for the old CSR will no longer match the host's key. Set `vmware_cert_request_replace_pending: true` only when intentionally abandoning the previous pending request.
 2. **Maintenance mode before CSR (`vmware_cert_request_maintenance: true`, default):** before making the CSR on an ESXi host, the job enters maintenance mode (vSAN-aware via `vmware_cert_maintenance_vsan_mode: ensureObjectAccessibility`, timeout `vmware_cert_maintenance_timeout: 1800`). It **never powers off any VM**; if the host has running non-vCLS VMs that cannot move (standalone host, DRS not `fullyAutomated`, no other healthy cluster host, or insufficient free cluster memory), it refuses with `SA-VMCERT-05`. The host stays in maintenance mode for the install job unless `vmware_cert_request_exit_maintenance: true`.
-3. **CSR generated on the host:** the private key is created and kept on the ESXi host (or vCenter) and never leaves it.
+3. **CSR generated on the host:** the private key stays on the ESXi host or vCenter. By default, `vmware_cert_request_san: [fqdn, short, ip]` requires the full and short DNS names and the management IPv4 address, plus IPv6 addresses when configured. ESXi uses its dotted inventory name or configured host and domain name, and the VMkernel adapters tagged for Management (or `vmk0` if none are tagged). vCenter reads its appliance hostname and management interface (`nic0`) through the appliance API and adds those names to the current certificate's SANs and common name. The vCenter credential needs read access to those appliance networking endpoints. The job checks the returned CSR before delivery. A host whose CSR lacks required SANs is skipped for delivery and fails the job with `SA-VMCERT-23` after processing the other hosts.
 4. **Selectable outputs (at least one must be enabled, else `SA-VMCERT-02`):**
-   - **ServiceNow catalog (`vmware_cert_request_servicenow: true`, default):** orders the DoD PKI catalog item and attaches the CSR, printing `ORDERED RITM...` ([CERT_RENEWAL_CATALOG.md](CERT_RENEWAL_CATALOG.md)).
+   - **ServiceNow catalog (`vmware_cert_request_servicenow: true`, default):** orders the DoD PKI catalog item and attaches the CSR, printing `ORDERED RITM...`. The RITM work note lists the CSR's SANs. ([CERT_RENEWAL_CATALOG.md](CERT_RENEWAL_CATALOG.md)).
    - **Email (`vmware_cert_request_email: [...]`):** emails the `.csr` file(s) and a summary table (host, subject, SANs, key size, CSR SHA-256, public-key SHA-256, RITM, directory) via `site_email`.
    - **Directory / SMB share (`vmware_cert_request_dir: ...`):** writes `<dir>/<host>/<host>.csr` and `<dir>/<host>/request.json` (`host`, `vcenter`, `kind`, `csr_file`, `csr_sha256`, `public_key_sha256`, `subject`, `key`, `sans`, `old_cert_expires`, `old_cert_sha256`, `date`, `ritm`, `aap_job_id`). Supports a persistent filesystem mount on the AAP execution node and a Windows file share UNC (`\\fileserver.yourdomain.mil\share\folder`) over SMB using the **Windows file share** credential (`SMB_SHARE_USERNAME` / `SMB_SHARE_PASSWORD`, no OS mount needed).
 
-Check mode (`--check`) makes no CSR, changes no maintenance mode, and sends/writes nothing.
+Check mode (`--check`) shows the planned SANs in the recap without generating a CSR, changing maintenance mode, or sending or writing outputs.
 
 ### Upgrade the install workflow survey from 1.148.4
 
@@ -1954,6 +1953,20 @@ Grant the vCenter credential `Host.Config.Maintenance` on each ESXi host whose m
    - *Directory source:* `vmware_cert_install_source: directory`, `vmware_cert_install_dir: ...`, `vmware_cert_install_for: [esx01.yoursite.mil]`.
    The check reads vCenter + the issued cert, verifies public-key match against the CSR (`SA-VMCERT-12`), SAN/CN match (`SA-VMCERT-13`), validity (`SA-VMCERT-14`), DoD CA chain (`SA-VMCERT-15`), and `vpxd.certmgmt.mode = custom` (`SA-VMCERT-16`), and stops at the approval gate (`NEEDS APPROVAL`).
 4. **Install & verify (Approved):** Approve the workflow gate. **VMware - certificate install - approved** re-runs all pre-install verifications, adds missing CA roots to vCenter, installs the cert (`InstallServerCertificate`), waits for vCenter (`vmware_cert_install_host_wait`), performs a direct TLS handshake on port `vmware_cert_install_host_port` (`443`) to confirm the served SHA-256 fingerprint (`SA-VMCERT-17`), and exits maintenance mode (`vmware_cert_install_exit_maintenance: true`) only if the host is connected and healthy (`SA-VMCERT-07`).
+
+### Assign by team or deliver a bulk ZIP
+
+To enable **Assign the request to (team)**, set `cert_request_teams` and `cert_request_team_hosts` in inventory
+and run **AAP - set up job templates**. Each CSR gets its own ServiceNow request, and each request is
+assigned to its team's group using the host globs. Unmatched hosts go to the first selected team. The job
+attempts assignment on the RITM and its catalog tasks.
+
+Use **Bundle the CSRs into one zip (for the PKI site's bulk upload)** when requesting multiple CSRs.
+The share or directory gets `<prefix>-csr-bundle-YYYYmmdd-HHMM.zip` at its root. The prefix is `vmware`
+for a CLI run and includes the job ID in AAP. ServiceNow gets the ZIP on each team's first RITM. Email
+recipients receiving all the individual CSRs also get the ZIP. If that email fails, the job retries once
+with the individual files. Each RITM gets its CSR PEM in a work note by default. See
+[certificate request setup and troubleshooting](CERT_RENEWAL_CATALOG.md#team-assignment-bulk-upload-and-csr-work-notes).
 
 ### The check (reads only)
 
@@ -2011,6 +2024,7 @@ It takes only the plan of **its own workflow's** check step (`vmware_cert_instal
 | `SA-VMCERT-19` | Pending CSR/request already exists | Install the existing request/CSR or set `vmware_cert_request_replace_pending: true` |
 | `SA-VMCERT-20` | Target resolves to multiple inventory objects | Use an unambiguous FQDN or narrow `vmware_vcenters`. |
 | `SA-VMCERT-21` | Shared pending store missing or CSR path lacks a persistent mount | Configure `vmware_cert_pending_dir` and use SMB or expose the same persistent mount to the execution nodes. |
+| `SA-VMCERT-23` | The CSR lacks a required DNS or IP SAN, or VMware has no configured value for a required name | Check the SANs in the recap and the host's DNS and management settings. Upgrade vSphere and the execution environment's pyVmomi to versions that support the CSR SAN spec, or set `vmware_cert_request_san` to the SAN types the host provides. |
 | `SA-VMCERT-22` | Maintenance privilege missing or could not be verified | Grant `Host.Config.Maintenance` on the target ESXi host. |
 
 ### Set it up
@@ -2058,6 +2072,7 @@ It takes only the plan of **its own workflow's** check step (`vmware_cert_instal
 | Setting | Default | What it does |
 |---|---|---|
 | `vmware_cert_request_for` | `[]` | the request job: exact vCenter/ESXi host names to request a CSR for |
+| `vmware_cert_request_san` | `[fqdn, short, ip]` | SAN types required for new and replayed VMware CSRs. An empty list uses the default. Use a subset for hosts that supply fewer SAN types. The CN must be the FQDN regardless of the subset. |
 | `vmware_cert_request_force` | `true` | request CSRs regardless of days remaining (`forced - N days left`) |
 | `vmware_cert_request_replace_pending` | `false` | `true` = overwrite a host's pending CSR key (warns: invalidates earlier in-flight CSRs) |
 | `vmware_cert_request_maintenance` | `true` | enter maintenance mode before CSR on ESXi hosts (never powers off VMs) |

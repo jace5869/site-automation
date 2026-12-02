@@ -10,6 +10,7 @@ import base64
 import copy
 import gzip
 import json
+import re
 
 VERSION = 1
 KEEP_AT_LEAST = 10            # rows (or lines) a cut table keeps
@@ -29,8 +30,48 @@ def _items(section):
     return "", []
 
 
+def _package_groups(section):
+    """Read host groups from the embedded TSV and find the corresponding panels."""
+    panels = {s["host"]: s["pkg_panel"] for s in section.get("servers") or [] if s.get("pkg_panel")}
+    groups = []
+    chars = {"x3c": "<", "x3e": ">", "\\": "\\"}
+    for block in re.split(r"\n(?=#)", section["pkg_tsv"]):
+        header, _, body = block[1:].partition("\n")
+        host = re.sub(r"\\(x3c|x3e|\\)", lambda m: chars[m[1]], header)
+        rows = body.split("\n") if body else []
+        panel = panels.get(host, {})
+        groups.append((header, rows, panel, min(len(rows), int(panel.get("changed") or 0))))
+    return sorted(groups, key=lambda group: group[3], reverse=True)
+
+
+def _trim_packages(doc, sections, text, max_bytes):
+    groups = [(s, _package_groups(s)) for s in sections if s.get("pkg_tsv")]
+    unchanged = max((len(rows) - changed for _, hosts in groups for _, rows, _, changed in hosts), default=0)
+    changed_limit = max((changed for _, hosts in groups for _, _, _, changed in hosts), default=0)
+    total = sum(len(rows) for _, hosts in groups for _, rows, _, _ in hosts)
+    kept = total
+    while len(text) > max_bytes and (unchanged or changed_limit):
+        if unchanged:
+            unchanged //= 2
+        else:
+            changed_limit //= 2
+        kept = 0
+        for section, hosts in groups:
+            blocks = []
+            for header, rows, panel, changed in hosts:
+                n = min(len(rows), min(changed, changed_limit) + unchanged)
+                kept += n
+                if n:
+                    blocks.append("\n".join(["#" + header] + rows[:n]))
+                if panel and n < len(rows):
+                    panel.update(shown=n, shown_fmt="{:,}".format(n), limit=n, capped=True)
+            section["pkg_tsv"] = "\n".join(blocks)
+        text = _text(doc)
+    return text, [("Installed packages", kept, total)] if kept < total else []
+
+
 def pack(doc, max_bytes):
-    """(text, cut): doc packed in at most max_bytes characters - the longest tables (or lists) of doc['data']['report'] halved
+    """(text, cut): doc packed in at most max_bytes characters - embedded packages, then the longest tables (or lists), cut
     until it fits, each cut one saying so on the page; cut = [(section title, kept, of)]. text '' when it does not fit even
     then. doc itself is not changed."""
     doc = dict(doc, v=VERSION)
@@ -40,12 +81,14 @@ def pack(doc, max_bytes):
     doc = copy.deepcopy(doc)
     report = (doc.get("data") or {}).get("report") or {}
     sections = [s for s in report.get("sections") or [] if isinstance(s, dict)]
+    text, package_cut = _trim_packages(doc, sections, text, max_bytes)
     total = {}
     while len(text) > max_bytes:
         big = max(sections, key=lambda s: len(_items(s)[1]), default=None)
         key, items = _items(big) if big is not None else ("", [])
         if len(items) <= KEEP_AT_LEAST:
-            return "", sorted((s.get("title") or "", len(_items(s)[1]), n) for s, n, _ in total.values())
+            text = ""
+            break
         total.setdefault(id(big), (big, len(items), big.get("text")))
         keep = max(KEEP_AT_LEAST, len(items) // 2)
         big[key] = items[:keep]
@@ -57,7 +100,7 @@ def pack(doc, max_bytes):
         note = "This page shows the first %d of %d %s (report_web_copy_max_kb)." % (keep, total[id(big)][1], key)
         big["text"] = ((str(own).rstrip() + " ") if own else "") + note
         text = _text(doc)
-    return text, sorted((s.get("title") or "", len(_items(s)[1]), n) for s, n, _ in total.values())
+    return text, sorted(package_cut + [(s.get("title") or "", len(_items(s)[1]), n) for s, n, _ in total.values()])
 
 
 def unpack(text):

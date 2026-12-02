@@ -575,12 +575,13 @@
 ## Active Directory)
 # portal_operations: true
 
-## 1.150.0: AAP job template launched from ANCC Operations for SolarWinds unmanage / re-manage
-## (extra_vars: hosts, action, duration, reason, dry_run)
+## 1.150.0: ANCC Operations is read-only by default; launch comes in a later release
+# portal_ops_actions: false
+
+## 1.150.0: AAP job template for future ANCC Operations SolarWinds actions
 # portal_ops_unmanage_template: "SolarWinds - unmanage / re-manage hosts"
 
-## 1.150.0: AAP job template launched from ANCC Operations for ESXi enter / exit maintenance mode
-## (extra_vars: hosts, action, duration, reason, dry_run)
+## 1.150.0: AAP job template for future ANCC Operations ESXi maintenance actions
 # portal_ops_maint_template: "VMware - host maintenance mode"
 
 ## 1.150.0: hours after which an unmanaged host is flagged as a P2 governance warning on ANCC

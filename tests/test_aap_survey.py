@@ -67,18 +67,26 @@ class SetChoices(unittest.TestCase):
         self.assertEqual(new["spec"][0]["choices"], ["a"])
 
     def test_migrates_certificate_text_question_only_when_requested(self):
-        spec = {"spec": [q("vmware_cert_install_for", "textarea", default="esx01.example.mil"), q("keep")]}
+        saved = "esx01.example.mil"
+        spec = {"spec": [q("vmware_cert_install_for", "textarea", default=saved), q("keep")]}
         choice = "vc01 / Cluster A / esx01.example.mil (expires 2027-01-31)"
         result, error, changes = m.set_choices(spec, "vmware_cert_install_for", [choice],
                                                add_question="Which hosts?", replace_text=True, required=False)
         self.assertFalse(error)
         question, other = result["spec"]
         self.assertEqual((question["type"], question["choices"], question["default"], question["required"]),
-                         ("multiselect", [choice], "", False))
+                         ("multiselect", [choice, saved], saved, False))
         self.assertEqual(other, spec["spec"][1])
         self.assertEqual(spec["spec"][0]["type"], "textarea")
         self.assertIn("replaced text input with a pick list", changes)
-        self.assertEqual(m.set_choices(result, "vmware_cert_install_for", [choice], replace_text=True)[2], [])
+        self.assertEqual(m.set_choices(result, "vmware_cert_install_for", [choice], replace_text=True, required=False)[2], [])
+
+    def test_certificate_request_clears_a_saved_placeholder(self):
+        empty = "(no VMware certificate targets available)"
+        spec = {"spec": [q("vmware_cert_request_for", default=empty)]}
+        new, error, _ = m.set_choices(spec, "vmware_cert_request_for", [], empty_choice=empty, required=False)
+        self.assertFalse(error)
+        self.assertEqual((new["spec"][0]["required"], new["spec"][0]["default"]), (False, ""))
 
     def test_refused(self):
         spec = {"spec": [q(kind="textarea"), q("other")]}

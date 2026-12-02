@@ -1891,6 +1891,9 @@ File: `roles/servicenow/defaults/main.yml`
 | `cert_install_fewer_names` | `false` | true = install a certificate that lacks names (subjectAltName) the old one had; false = held for a person |
 | `cert_install_ritm` | (empty) | Linux and Windows: the request(s) to install from, named (the check templates' survey) - "RITM0012345", several with commas, or a list. Empty (the default) = each renewal's own catalog request, found by its CSR (cert_renew_servicenow: catalog). Named: only these requests are read, however they were opened - by hand, w… (all of it: the role file) |
 | `cert_install_ca_bundle` | (empty) | A CA bundle in YOUR repository that completes the chain when the PKI sends back only the .cer - e.g. the DoD PKI's PKCS7 bundle from cyber.mil: files/dod_pki_bundle.p7b (playbooks/files/; the .p7b, DER or PEM, a .pem, or the zip as downloaded). Only the CAs that signed the certificate are taken from it - its issuing C… (all of it: the role file) |
+| `cert_request_teams` | `[]` | Certificate request jobs (VMware, Linux and Windows). Inventory supplies the real group names. |
+| `cert_request_team_hosts` | `{}` | Map each ServiceNow assignment group to its host globs for multi-team orders. |
+| `cert_request_csr_in_work_note` | `true` | Include the PEM in a work note on new requested items carrying one CSR. |
 
 ## servicenow_insights
 
@@ -2377,8 +2380,9 @@ File: `roles/site_portal_stack/defaults/main.yml`
 | `portal_ops_board_area` | `country` | 1.149.0: Ops board matrix area columns — country (default: first 2 letters of site code, upper case, e.g. DE, IT, DJ) or site (one column per site code); ?? for nodes with no site code |
 | `portal_ops_board_owner_property` | `Owner` | 1.149.0: SolarWinds node custom property shown as Owner on ANCC Ops board (empty hides Owner column and filter) |
 | `portal_operations` | `true` | 1.144.0: enable the Operations dropdown tab (ANCC Operations VI/NetApp, NetApp, ESXi / VMware, Active Directory) |
-| `portal_ops_unmanage_template` | `"SolarWinds - unmanage / re-manage hosts"` | 1.150.0: AAP job template launched from ANCC Operations for SolarWinds unmanage / re-manage (extra_vars: hosts, action, duration, reason, dry_run) |
-| `portal_ops_maint_template` | `"VMware - host maintenance mode"` | 1.150.0: AAP job template launched from ANCC Operations for ESXi enter / exit maintenance mode (extra_vars: hosts, action, duration, reason, dry_run) |
+| `portal_ops_actions` | `false` | 1.150.0: ANCC Operations is read-only by default; launch comes in a later release |
+| `portal_ops_unmanage_template` | `"SolarWinds - unmanage / re-manage hosts"` | 1.150.0: AAP job template for future ANCC Operations SolarWinds actions |
+| `portal_ops_maint_template` | `"VMware - host maintenance mode"` | 1.150.0: AAP job template for future ANCC Operations ESXi maintenance actions |
 | `portal_ops_unmanage_flag_hours` | `8` | 1.150.0: hours after which an unmanaged host is flagged as a P2 governance warning on ANCC Operations (1 to 720) |
 | `portal_wall_enclave` | `"{{ site_enclave \| default('', true) }}"` | shown beside the title; one portal serves one enclave |
 | `portal_wall_seconds` | `60` | the collector reads vCenter (and ONTAP) every this many seconds (30 to 3600), whether or not anyone looks |
@@ -2697,6 +2701,7 @@ File: `roles/sw_inventory/defaults/main.yml`
 | `sw_inventory_email` | `true` | The email (report_email_to): the report with the CSV, the JSON and a zip of the shield files attached. false = no email from this job (the report website page stays) |
 | `sw_inventory_email_max_mb` | `10` | The CSV, the JSON and the shield zip each at most (MB): one bigger is left off and the email says where it is. The workbook always goes (its Packages sheet stops at sw_inventory_xlsx_max_rows) |
 | `sw_inventory_xlsx_max_rows` | `20000` | The workbook's Packages sheet at most this many rows (0 = all); the CSV has them all |
+| `sw_inventory_web_max_packages` | `5000` | Installed packages embedded per host in the report website's server view (0 = all); above this the first N are shown and the full list stays in the host's downloadable CSV |
 | `sw_inventory_report_top` | `15` | The report's top changed packages |
 | `sw_inventory_read_timeout` | `120` | Seconds rpm may take on a host |
 | `sw_inventory_fail_on_output_error` | `true` | true = the job fails at its end when an export, the share copy, the website or the email failed (after the rest) |
@@ -2959,7 +2964,7 @@ File: `roles/vmware_vm/defaults/main.yml`
 | `vm_pick_snapshot_question` | `vm_snapshot_picks` | the question's Answer variable name |
 | `vm_pick_reboot_templates` | `[]` | e.g. ["VM - restart picked VMs (workflow)"] |
 | `vm_pick_reboot_question` | `vm_reboot_picks` | the question's Answer variable name |
-| `vm_pick_cert_request_templates` | `[]` | Refresh certificate choices in the named templates. Set either list on VM - refresh the pick lists to opt in. |
+| `vm_pick_cert_request_templates` | `["VMware - certificate request"]` | Refresh the request survey by default. Set the install list to refresh directory install surveys too. |
 | `vm_pick_cert_install_templates` | `[]` |  |
 | `vm_pick_max_choices` | `200` | a list never has more choices than this (the rest is counted in the job's output) |
 | `vm_pick_snapshot_min_age_days` | `0` | The snapshots offered: at least this many days old (0 = any age) - those the snapshot cleanup could delete, and (vm_pick_snapshot_offer_held) the ones it holds back, each saying why. |
@@ -3128,6 +3133,7 @@ File: `roles/vmware_vm/defaults/main.yml`
 | `vmware_cert_install_ritm` | (empty) | The request to install from: its number (RITM0012345) - the check reads that request alone, for the vCenter or host its CSR was made for (from the CSR's name), and hands it to the approval. The workflow's survey asks it. |
 | `vmware_cert_install_search` | `false` | true = without a request named, look up the request of every certificate of vCenter and its hosts (each by its CSR's name and expiry) - for a schedule on the workflow, once you trust it. false = a request must be named. |
 | `vmware_cert_request_for` | `[]` | VMware - certificate request (playbooks/vmware_cert_request.yml): the vCenters and ESXi hosts to order a certificate for now - exact names, no * or ? (each one gets a CSR and a request); required. e.g. [esx01.yoursite.mil] |
+| `vmware_cert_request_san` | `[fqdn, short, ip]` | Required SAN types for every new VMware CSR (CN = the FQDN). IP uses the management interface's IPv4 and configured IPv6 addresses. [host] alone = the names the host gives, unchecked (as before 1.149.3). |
 | `vmware_cert_request_force` | `true` | true = request a CSR for named targets regardless of days remaining ("forced - N days left") |
 | `vmware_cert_request_replace_pending` | `false` | false = never make a second CSR while a request or directory CSR is pending; true = replace the pending key on the host (WARNING: replacing a pending CSR overwrites the host's waiting private key and invalidates any earlier in-flight CSR). |
 | `vmware_cert_request_maintenance` | `true` | Enter maintenance mode on target ESXi hosts before generating the CSR (never powers off VMs; refuses with SA-VMCERT-05 if running VMs cannot move). |

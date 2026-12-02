@@ -305,11 +305,11 @@ def start_full_portal():
         sp.AdDb._connect = orig_ad_connect
         raise
 
-    class _NoRedir(urllib.request.HTTPRedirectHandler):
+    class _NoRedirect(urllib.request.HTTPRedirectHandler):
         def redirect_request(self, req, fp, code, msg, headers, newurl):
             return None
 
-    opener = urllib.request.build_opener(_NoRedir)
+    _no_redir = urllib.request.build_opener(_NoRedirect)
 
     class Front(BaseHTTPRequestHandler):
         def log_message(self, *a):
@@ -322,7 +322,7 @@ def start_full_portal():
                 hdrs["If-None-Match"] = self.headers["If-None-Match"]
             req = urllib.request.Request(inner + path, headers=hdrs)
             try:
-                with opener.open(req, timeout=30) as f:
+                with _no_redir.open(req, timeout=30) as f:
                     code, body, hd = f.status, f.read(), f.headers
             except urllib.error.HTTPError as e:
                 code, body, hd = e.code, e.read(), e.headers
@@ -677,6 +677,8 @@ class SiteWideNoSideScroll(unittest.TestCase):
                     cdp.js("try { localStorage.setItem('portal_theme', %s); document.documentElement.setAttribute('data-theme', %s); } catch(e){}" % (json.dumps(theme), json.dumps(theme)))
                     ok = cdp.wait_js("!!(document.querySelector('#ancc-ops .ops-cmdbar') && document.querySelectorAll('#ancc-ops .ops-tile').length >= 4)", timeout=15)
                     self.assertTrue(ok, "Timed out waiting for /portal/ops (%s, %s, %dx%d)" % (layout, theme, width, height))
+                    self.assertTrue(cdp.js("document.querySelector('#ancc-ops').textContent.includes('Actions off (portal_ops_actions)')"))
+                    self.assertFalse(cdp.js("!!document.querySelector('[data-ops-act], #ops-maint-modal, #ancc-ops .ops-sel-zone')"))
                     time.sleep(0.2)
                     res = cdp.js("%s(%d)" % (CHECK_JS, width))
                     self.assertIsInstance(res, dict, (layout, theme, width, res))

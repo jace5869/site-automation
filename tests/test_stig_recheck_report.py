@@ -191,6 +191,51 @@ class RecheckReportTargetsTest(unittest.TestCase):
             self.assertNotIn("Queued for STIG Manager approval", it.get("fix", ""))
 
 
+class NotRecheckedTest(unittest.TestCase):
+    def test_one_card_for_the_scan_and_its_finding(self):
+        sm = _sm_host("SITEA Linux", "11", "app01-os", "101",
+                      reviews={"SV-288829": {"result": "fail", "status": "submitted"}})
+        why = "Evaluate-STIG was not run: its answer files could not be read (check_stig_evaluate_answers)"
+        scan = {"scanned": False, "why": why, "evaluate_log": "/tmp/evaluate.log"}
+        results = sf.stig_recheck(sm, [scan], "app01.corp.example.mil")
+        self.assertEqual(results[0]["findings"][0]["summary"], "the STIG recheck did not run: " + why)
+
+        row = svf.stig_recheck_server_view(results)["servers"][0]
+        sub, = row["subs"]
+        self.assertEqual(sub["title"], "Not rechecked")
+        self.assertEqual(sub["count"], 1)
+        card, = sub["items"]
+        self.assertEqual(card["why"], why)
+        self.assertEqual(card["meta"], "stig:not-scanned")
+        self.assertEqual(card["hint"], "less /tmp/evaluate.log")
+        self.assertEqual(card["fix"],
+                         "Open the job output step 'STIG | answer files - what was read' for the reason; "
+                         "check check_stig_evaluate_answers (the share path with the server's full name/FQDN), "
+                         "the share account user@REALM in capitals, and read rights on the folder.")
+
+    def test_scan_stops_use_specific_fixes(self):
+        for why, expected in (
+            ("no folder /tmp/input to read Evaluate-STIG's checklists from (check_stig_evaluate_read)", "check_stig_evaluate_read"),
+            ("no Evaluate-STIG checklist (.cklb or .ckl) in /tmp/input (check_stig_evaluate_read)", ".cklb or .ckl"),
+            ("check_stig_evaluate is not set: the folder Evaluate-STIG is in on the host", "check_stig_evaluate"),
+            ("Evaluate-STIG is not at /opt/eval: no Evaluate-STIG_Bash.sh or Evaluate-STIG.ps1 there", "Evaluate-STIG_Bash.sh"),
+            (r"Evaluate-STIG is not at C:\Evaluate-STIG: no Evaluate-STIG.ps1 there (win_check_stig_evaluate)", "win_check_stig_evaluate"),
+            ("pwsh (PowerShell 7) is not installed - Evaluate-STIG.ps1 needs it", "check_stig_pwsh"),
+            ("this Evaluate-STIG has no AFPath option for its answer files (check_stig_evaluate_answers_arg)", "check_stig_evaluate_answers_arg"),
+            ("Evaluate-STIG could not run only the picked rules: this Evaluate-STIG has no -SelectVuln option", "-SelectVuln"),
+            ("Evaluate-STIG could not run only the picked rules: with -SelectVuln it wrote no checklist (exit 1)", "job output"),
+            ("Evaluate-STIG took longer than 900 seconds (check_stig_timeout)", "check_stig_timeout"),
+            ("Evaluate-STIG wrote no checklist (exit 1): no message", "Evaluate-STIG log"),
+            ("no checklist of the RHEL 9 STIG from Evaluate-STIG (2 checklists, exit 0)", "check_stig_evaluate_select"),
+            ("unknown failure", "check_stig_stigman_asset"),
+        ):
+            with self.subTest(why=why):
+                row = svf.stig_recheck_server_view([{"host": "app01", "why": why}])["servers"][0]
+                card, = row["subs"][0]["items"]
+                self.assertIn(expected, card["fix"])
+                self.assertNotIn("\n", card["fix"])
+
+
 class WriteReportAndSubmittedTest(unittest.TestCase):
     """Write report table, summary chips, reasons on every non-written row, and Submitted review handling."""
 

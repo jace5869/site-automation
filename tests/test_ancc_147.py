@@ -3211,8 +3211,28 @@ class Ancc147HttpTests(unittest.TestCase):
         self.assertGreaterEqual(doc["down_count"], 1)
         self.assertEqual(doc["network"]["counts"]["total"], 1)
 
+        code_ob, body_ob = self._get("api/wall/ops-board")
+        self.assertEqual(code_ob, 200)
+        ob_doc = json.loads(body_ob)
+        self.assertGreaterEqual(ob_doc["summary"]["down"], 1)
+        self.assertGreaterEqual(len(ob_doc["rows"]), 2)
+
+        class _NoRedir(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, req, fp, code, msg, headers, newurl):
+                return None
+
+        opener = urllib.request.build_opener(_NoRedir)
+        for retired in ("services", "cockpit", "monitor"):
+            with self.subTest(retired=retired):
+                try:
+                    opener.open(self.base + "wall?view=" + retired, timeout=10)
+                    self.fail("Expected 302 redirect for retired view " + retired)
+                except urllib.error.HTTPError as e:
+                    self.assertEqual(e.code, 302)
+                    self.assertEqual(e.headers.get("Location"), "/portal/wall?view=opsboard")
+
         code_html, html = self._get("wall?view=services")
-        self.assertEqual(code_html, 200)  # urllib follows the redirect
+        self.assertEqual(code_html, 200)  # urllib follows the 302 redirect to /portal/wall?view=opsboard
         self.assertIn("wall-ops-board.js", html)
         self.assertNotIn("wall-services.js", html)
 
@@ -3248,6 +3268,12 @@ class Ancc147BrowserTests(unittest.TestCase):
         drv_dir = cls.drv_dir
         portal_root = cls.portal_base.rsplit("/portal/", 1)[0]
 
+        class _NoRedir(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, req, fp, code, msg, headers, newurl):
+                return None
+
+        no_redir = urllib.request.build_opener(_NoRedir)
+
         class Wrapper(BaseHTTPRequestHandler):
             def log_message(self, *a):
                 pass
@@ -3257,21 +3283,25 @@ class Ancc147BrowserTests(unittest.TestCase):
                     self.send_response(200)
                     self.send_header("Content-Type", "text/html; charset=utf-8")
                     self.end_headers()
-                    self.wfile.write(open(os.path.join(drv_dir, "drv.html"), "rb").read())
+                    with open(os.path.join(drv_dir, "drv.html"), "rb") as fh:
+                        self.wfile.write(fh.read())
                     return
                 if self.path == "/__drv/drv.js":
                     self.send_response(200)
                     self.send_header("Content-Type", "application/javascript")
                     self.end_headers()
-                    self.wfile.write(open(os.path.join(drv_dir, "drv.js"), "rb").read())
+                    with open(os.path.join(drv_dir, "drv.js"), "rb") as fh:
+                        self.wfile.write(fh.read())
                     return
                 try:
-                    with urllib.request.urlopen(portal_root + self.path, timeout=15) as r:
-                        code, ctype, data = r.status, r.headers.get("Content-Type", "text/html"), r.read()
+                    with no_redir.open(portal_root + self.path, timeout=15) as r:
+                        code, hdrs, data = r.status, r.headers, r.read()
                 except urllib.error.HTTPError as e:
-                    code, ctype, data = e.code, e.headers.get("Content-Type", "text/plain"), e.read()
+                    code, hdrs, data = e.code, e.headers, e.read()
                 self.send_response(code)
-                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Type", hdrs.get("Content-Type", "text/html"))
+                if hdrs.get("Location"):
+                    self.send_header("Location", hdrs["Location"])
                 self.end_headers()
                 self.wfile.write(data)
 
@@ -3285,6 +3315,171 @@ class Ancc147BrowserTests(unittest.TestCase):
         cls.srv.server_close()
         cls.stop_portal()
         shutil.rmtree(cls.drv_dir, True)
+
+    def test_ops_board_panels_and_retired_redirects_e2e(self):
+        """Restored live-view E2E coverage: Ops board, AD/Network panels, ANCC bar, Report down modal, Share helper, and retired redirects."""
+        driver_code = r"""
+        window.addEventListener("load", async () => {
+          const out = {};
+          const wait = (ms) => new Promise(r => setTimeout(r, ms));
+          async function openFrame(path, w, h, waitSel) {
+            const ifr = document.createElement("iframe");
+            ifr.width = w; ifr.height = h; ifr.style.border = "0";
+            ifr.src = path;
+            document.body.appendChild(ifr);
+            await new Promise(res => { ifr.onload = res; });
+            const t0 = Date.now();
+            while (Date.now() - t0 < 8000) {
+              const doc = ifr.contentDocument;
+              if (doc && (!waitSel || doc.querySelector(waitSel))) break;
+              await wait(60);
+            }
+            await wait(120);
+            return ifr;
+          }
+          try {
+          // 1. OPS BOARD (?view=lights redirects client-side with notice; AD & Network header controls, drawer, zero X-scroll at 1280/800)
+          const fOb = await openFrame("/portal/wall?view=lights&freeze=1", 1280, 800, ".ob-table");
+          const dL = fOb.contentDocument;
+          out.ob1280Fit = dL.documentElement.scrollWidth <= 1280;
+          out.obNoticeText = (dL.querySelector("[data-lights-notice]") || {}).textContent || "";
+          out.obHasLightsTab = !!dL.querySelector('#anccBar [data-ancc-view="lights"]');
+          out.obRows = Array.from(dL.querySelectorAll(".ob-td-svc")).map(x => x.textContent.trim());
+          out.obHasOnTheWall = (dL.body.textContent || "").includes("On the wall now");
+          out.obHasNoSite = (dL.body.textContent || "").includes("??");
+          const pAd = dL.getElementById("ob-ad-panel");
+          const pNet = dL.getElementById("ob-net-chip");
+          out.obHasHeaderPanels = !!(pAd && pNet && dL.querySelector('[data-ob-sum="down"]') && dL.querySelector('[data-ob-sum="not-up"]'));
+          const cellBtn = dL.querySelector(".ob-cell.st-down");
+          out.obHasDownCell = !!cellBtn;
+          if (cellBtn) { cellBtn.click(); await wait(120); }
+          out.obDrawerOpens = !!dL.querySelector(".ob-drawer");
+          out.obDrawerHasOpenSvc = !!dL.getElementById("ob-drw-open-svc");
+          const closeBtn = dL.getElementById("ob-drw-close");
+          if (closeBtn) { closeBtn.click(); await wait(80); }
+          out.obDrawerCloses = !dL.querySelector(".ob-drawer");
+
+          // Report nodes down button & modal on Ops board
+          const rptBtn = dL.getElementById("report-down-btn");
+          out.obReportBtn = rptBtn && !rptBtn.hidden && rptBtn.textContent.trim();
+          if (rptBtn) { rptBtn.click(); await wait(120); }
+          out.obReportModal = !!dL.getElementById("sa-down-modal") && !dL.getElementById("sa-down-modal").hidden;
+          const dmClose = dL.querySelector("#sa-down-modal button[aria-label='Close'], #sa-down-modal .x");
+          if (dmClose) { dmClose.click(); await wait(60); }
+
+          // Clicking AD panel opens AD view; clicking Network panel opens Network view
+          if (pAd) { pAd.click(); await wait(200); }
+          out.obAdBtnOpensAd = !!(dL.querySelector(".wh-ttl h1") && dL.querySelector(".wh-ttl h1").textContent.includes("Active Directory"));
+          const obBarBtn = dL.querySelector('#anccBar [data-ancc-view="opsboard"]');
+          if (obBarBtn) { obBarBtn.click(); await wait(200); }
+          const pNet2 = dL.getElementById("ob-net-chip");
+          if (pNet2) { pNet2.click(); await wait(200); }
+          out.obNetBtnOpensNet = !!(dL.querySelector(".wh-ttl h1") && dL.querySelector(".wh-ttl h1").textContent.includes("Network"));
+          if (obBarBtn) { obBarBtn.click(); await wait(200); }
+
+          // ANCC bar views & SAPortalCopy.formatAllShown
+          const anccBtns = Array.from(dL.querySelectorAll(".ancc-vbtn")).map(b => b.getAttribute("data-ancc-view"));
+          out.anccHasOpsboard = anccBtns.includes("opsboard");
+          out.anccHasNet = anccBtns.includes("network");
+          out.anccHasAd = anccBtns.includes("ad");
+          out.anccHasCombinedHealth = anccBtns.includes("health");
+          out.anccHasRetired = anccBtns.some(v => ["services", "cockpit", "monitor", "fleet"].includes(v));
+          const pc = fOb.contentWindow.SAPortalCopy;
+          const shareMulti = pc.formatAllShown([
+            {host: "vol_crit1 [DS-CRIT1]", sev: "critical", worst: "97.2% · 12 GB free", findings: [{sev: "critical", title: "vol_crit1 (97.2% used)"}]},
+            {host: "vol_warn1 [DS-WARN1]", sev: "warning", worst: "89.1% · 45 GB free", findings: [{sev: "warning", title: "vol_warn1 (89.1% used)"}]},
+            {host: "vol_warn2 [DS-WARN2]", sev: "warning", worst: "86.4% · 60 GB free", findings: [{sev: "warning", title: "vol_warn2 (86.4% used)"}]},
+            {host: "vol_ok1 [DS-OK1]", sev: "ok", worst: "40.0% · 500 GB free", findings: []},
+            {host: "vol_ok2 [DS-OK2]", sev: "ok", worst: "35.0% · 600 GB free", findings: []},
+            {host: "vol_ok3 [DS-OK3]", sev: "ok", worst: "20.0% · 800 GB free", findings: []}
+          ], {site: "SITEA", report: "NetApp storage operations", itemWord: "volume"});
+          out.sharePlain = shareMulti.plain;
+
+          // 800px dark Ops board fit
+          const fOb800 = await openFrame("/portal/wall?view=opsboard&freeze=1", 800, 600, ".ob-table");
+          fOb800.contentDocument.documentElement.setAttribute("data-theme", "dark");
+          await wait(120);
+          out.ob800Fit = fOb800.contentDocument.documentElement.scrollWidth <= 800;
+
+          // 2. RETIRED VIEWS REDIRECT TO RENDERING OPS BOARD
+          for (const rv of ["services", "cockpit", "monitor"]) {
+            const fr = await openFrame("/portal/wall?view=" + rv + "&freeze=1", 1280, 800, "table.ob-mx");
+            out["redir_" + rv] = {
+              search: fr.contentWindow.location.search,
+              hasTable: !!fr.contentDocument.querySelector("table.ob-mx"),
+              fit: fr.contentDocument.documentElement.scrollWidth <= 1280,
+            };
+          }
+
+          document.getElementById("res").textContent = "OK147:" + JSON.stringify(out);
+          } catch (err) {
+            document.getElementById("res").textContent = "ERR147:" + String(err && err.stack || err) + " :: " + JSON.stringify(out);
+          }
+        });
+        """
+        with open(os.path.join(self.drv_dir, "drv.js"), "w", encoding="utf-8") as fh:
+            fh.write(driver_code)
+        with open(os.path.join(self.drv_dir, "drv.html"), "w", encoding="utf-8") as fh:
+            fh.write('<!doctype html><html><body><pre id="res"></pre><script src="/__drv/drv.js"></script></body></html>')
+
+        prof_dir = os.path.join(self.drv_dir, "chrome-prof")
+        os.makedirs(prof_dir, exist_ok=True)
+        args = [
+            _find_browser(),
+            "--no-sandbox",
+            "--disable-gpu",
+            "--disable-dev-shm-usage",
+            "--user-data-dir=" + prof_dir,
+            "--hide-scrollbars",
+            "--window-size=1600,1000",
+            "--virtual-time-budget=30000",
+            "--dump-dom",
+            f"http://127.0.0.1:{self.port}/__drv/drv.html",
+        ]
+        if not _find_browser().endswith("chrome-headless-shell"):
+            args.insert(1, "--headless=new")
+        dom = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=90).stdout
+        m = re.search(r"OK147:(\{.*?\})</pre>", dom, re.S)
+        self.assertIsNotNone(m, dom[-600:])
+        res = json.loads(m.group(1))
+
+        self.assertTrue(res["ob1280Fit"], res)
+        self.assertTrue(res["ob800Fit"], res)
+        self.assertIn("Lights is now the Ops board", res["obNoticeText"], res)
+        self.assertFalse(res["obHasLightsTab"], res)
+        self.assertEqual(res["obRows"][0], "Directory", res)
+        self.assertEqual(res["obRows"][1], "Messaging", res)
+        self.assertFalse(res["obHasOnTheWall"], res)
+        self.assertTrue(res["obHasNoSite"], res)
+        self.assertTrue(res["obHasHeaderPanels"], res)
+        self.assertTrue(res["obHasDownCell"], res)
+        self.assertTrue(res["obDrawerOpens"], res)
+        self.assertFalse(res["obDrawerHasOpenSvc"], res)
+        self.assertTrue(res["obDrawerCloses"], res)
+        self.assertRegex(res["obReportBtn"], r"^Report nodes down \([1-9]\d*\)", res)
+        self.assertTrue(res["obReportModal"], res)
+        self.assertTrue(res["obAdBtnOpensAd"], res)
+        self.assertTrue(res["obNetBtnOpensNet"], res)
+
+        self.assertTrue(res["anccHasOpsboard"], res)
+        self.assertTrue(res["anccHasNet"], res)
+        self.assertTrue(res["anccHasAd"], res)
+        self.assertFalse(res["anccHasCombinedHealth"], res)
+        self.assertFalse(res["anccHasRetired"], res)
+        sp_txt = res["sharePlain"]
+        self.assertIn("vol_crit1", sp_txt)
+        self.assertIn("vol_warn1", sp_txt)
+        self.assertIn("vol_warn2", sp_txt)
+        self.assertIn("3 volumes OK", sp_txt)
+        self.assertNotIn("vol_ok1", sp_txt)
+        self.assertNotIn("vol_ok2", sp_txt)
+        self.assertNotIn("vol_ok3", sp_txt)
+
+        for rv in ("services", "cockpit", "monitor"):
+            info = res["redir_" + rv]
+            self.assertIn("view=opsboard", info["search"], info)
+            self.assertTrue(info["hasTable"], info)
+            self.assertTrue(info["fit"], info)
 
 
     def test_codex5_lights_ad_row_targets_ad_not_health(self):

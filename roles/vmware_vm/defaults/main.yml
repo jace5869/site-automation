@@ -231,8 +231,8 @@ vm_pick_snapshot_templates: []           # e.g. ["VM - delete picked snapshots (
 vm_pick_snapshot_question: vm_snapshot_picks   # the question's Answer variable name
 vm_pick_reboot_templates: []             # e.g. ["VM - restart picked VMs (workflow)"]
 vm_pick_reboot_question: vm_reboot_picks       # the question's Answer variable name
-# Refresh certificate choices in the named templates. Set either list on VM - refresh the pick lists to opt in.
-vm_pick_cert_request_templates: []
+# Refresh the request survey by default. Set the install list to refresh directory install surveys too.
+vm_pick_cert_request_templates: ["VMware - certificate request"]
 vm_pick_cert_install_templates: []
 vm_pick_max_choices: 200                 # a list never has more choices than this (the rest is counted in the job's output)
 # The snapshots offered: at least this many days old (0 = any age) - those the snapshot cleanup could delete,
@@ -619,6 +619,9 @@ vmware_cert_install_search: false
 # VMware - certificate request (playbooks/vmware_cert_request.yml): the vCenters and ESXi hosts to order a certificate
 # for now - exact names, no * or ? (each one gets a CSR and a request); required. e.g. [esx01.yoursite.mil]
 vmware_cert_request_for: []
+# Required SAN types for every new VMware CSR (CN = the FQDN). IP uses the management interface's IPv4 and configured IPv6
+# addresses. [host] alone = the names the host gives, unchecked (as before 1.149.3).
+vmware_cert_request_san: [fqdn, short, ip]
 vmware_cert_request_force: true          # true = request a CSR for named targets regardless of days remaining ("forced - N days left")
 # false = never make a second CSR while a request or directory CSR is pending; true = replace the pending key on the host
 # (WARNING: replacing a pending CSR overwrites the host's waiting private key and invalidates any earlier in-flight CSR).

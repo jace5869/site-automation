@@ -35,11 +35,18 @@
     _co_items: >-
       {%- set out = [] -%}
       {%- for i in _csr_items if i.csr is defined -%}
+      {%-   set i = i | cert_request_csr if _cert_request_enabled | default(false) else i -%}
       {%-   set name = i.file_name | cert_catalog_name(i.expires) -%}
       {%-   set _ = out.append(i | combine({'key': i.host ~ '|' ~ i.file_name, 'order_name': name,
                                             'query': (i.file_name | regex_replace('[.][^.]*$', '')) | cert_catalog_query(i.expires, ['sc_req_item'])})) -%}
       {%- endfor -%}
       {{ out }}
+
+- name: Certificate renewal | report CSR files containing a private key
+  ansible.builtin.debug:
+    msg: "INFO SA-CERTREQ-05: {{ item }} CSR file also holds a private key - not copied"
+  loop: "{{ _co_items | selectattr('csr_has_private_key', 'defined') | selectattr('csr_has_private_key') | map(attribute='host') | unique | list }}"
+  when: not (_cert_request_defer_followup | default(false))
 
 - name: Certificate renewal | the requests already made for these certificates (by their CSR)
   ansible.builtin.uri:
@@ -105,14 +112,20 @@
       {%- endfor -%}
       {{ out }}
 
+- name: Certificate renewal | initialize requested items for follow-up
+  ansible.builtin.set_fact:
+    _co_requests: []
+
 - name: Certificate renewal | DRY RUN - what it would order (nothing was sent to ServiceNow)
   ansible.builtin.debug:
     msg: >-
       {%- set out = ['DRY RUN (Check mode): nothing was ordered or uploaded. The item: ' ~ _cat.name ~ ' (' ~ _cat.id ~ ').'] -%}
       {%- for p in _co_plan -%}
+      {%-   set team = p.host | cert_request_team(cert_request_team | default([]), cert_request_team_hosts | default({}))
+                  if p.order and _cert_request_enabled | default(false) else '' -%}
       {%-   set _ = out.append(p.host ~ ' | ' ~ p.order_name ~ ' | '
                              ~ ((('ordered already: ' ~ p.keep.number ~ ' (' ~ p.keep.state | cert_catalog_state ~ ')') if not p.order else
-                                 ('would order it' ~ ((' again (' ~ (p.orders | map(attribute='number') | join(', ')) ~ ' closed: '
+                                 ('would order it' ~ (' for ' ~ team if team else '') ~ ((' again (' ~ (p.orders | map(attribute='number') | join(', ')) ~ ' closed: '
                                                       ~ (p.orders | map(attribute='state') | map('cert_catalog_state') | unique | join(', ')) ~ ')') if p.orders else ''))))) -%}
       {%- endfor -%}
       {%- for i in _csr_items if i.csr is not defined -%}
@@ -217,8 +230,25 @@
       loop: "{{ _co_todo | rejectattr('key', 'in', _co_att | dict2items | rejectattr('value.id') | map(attribute='key') | list) | list }}"
       loop_control:
         label: "{{ item.host }}: {{ item.order_name }}"
+      no_log: true
       register: _co_ord
       failed_when: false        # refused (a mandatory answer, a value the item does not take ...): listed, and the job fails
+
+    - name: Certificate renewal | keep the catalog response fields used by later tasks
+      ansible.builtin.set_fact:
+        _co_order_results: >-
+          {%- set out = [] -%}
+          {%- for o in _co_ord.results | default([]) if o.item is defined -%}
+          {%-   set json = {} -%}
+          {%-   if o.json.result is defined -%}{%- set _ = json.update({'result': o.json.result}) -%}{%- endif -%}
+          {%-   if o.json.error is defined -%}
+          {%-     set _ = json.update({'error': {'message': o.json.error.message | default(''),
+                                                'detail': o.json.error.detail | default('')}}) -%}
+          {%-   endif -%}
+          {%-   set _ = out.append({'status': o.status | default('?'), 'item': o.item, 'json': json,
+                                     'msg': o.msg | default('') | truncate(200)}) -%}
+          {%- endfor -%}
+          {{ out }}
 
     - name: Certificate renewal | each order's requested item
       ansible.builtin.uri:
@@ -233,12 +263,34 @@
         validate_certs: "{{ servicenow_validate_certs }}"
         ca_path: "{{ servicenow_ca_path | default(omit, true) }}"
         timeout: "{{ servicenow_timeout }}"
-      loop: "{{ _co_ord.results | default([]) | selectattr('json.result', 'defined') | selectattr('status', 'equalto', 200) | list }}"
+      loop: "{{ _co_order_results | default([]) | selectattr('json.result', 'defined') | selectattr('status', 'equalto', 200) | list }}"
       loop_control:
         loop_var: o
         label: "{{ o.item.host }}: {{ o.json.result.request_number | default(o.json.result.number | default('?')) }}"
+      no_log: true
       register: _co_ritm
       failed_when: false
+
+    - name: Certificate renewal | keep the requested item fields used by later tasks
+      ansible.builtin.set_fact:
+        _co_ritm_results: >-
+          {%- set out = [] -%}
+          {%- for r in _co_ritm.results | default([]) if r.o is defined -%}
+          {%-   set _ = out.append({'status': r.status | default(0), 'o': {'item': r.o.item},
+                                     'json': {'result': r.json.result | default([])}}) -%}
+          {%- endfor -%}
+          {{ out }}
+
+    - name: Certificate renewal | remember the new requested items for follow-up
+      ansible.builtin.set_fact:
+        _co_requests: >-
+          {%- set out = [] -%}
+          {%- for r in _co_ritm_results if r.json.result -%}
+          {%-   set _ = out.append({'id': r.json.result[0].sys_id, 'number': r.json.result[0].number,
+                                     'csr': r.o.item}) -%}
+          {%- endfor -%}
+          {{ out }}
+      when: _cert_request_enabled | default(false)
 
     - name: Certificate renewal | is the CSR on its requested item? (ServiceNow moves the attachment question's file there)
       ansible.builtin.uri:
@@ -251,7 +303,7 @@
         validate_certs: "{{ servicenow_validate_certs }}"
         ca_path: "{{ servicenow_ca_path | default(omit, true) }}"
         timeout: "{{ servicenow_timeout }}"
-      loop: "{{ _co_ritm.results | default([]) | selectattr('json.result', 'defined') | selectattr('json.result') | list if _cat.csr_var else [] }}"
+      loop: "{{ _co_ritm_results | default([]) | selectattr('json.result', 'defined') | selectattr('json.result') | list if _cat.csr_var else [] }}"
       loop_control:
         loop_var: r
         label: "{{ r.json.result[0].number }}: {{ _co_att[r.o.item.key].name }}"
@@ -282,7 +334,7 @@
                                                        and w.json.result.table_sys_id | default('') == w.r.json.result[0].sys_id -%}
         {%-   set _ = moved.append(w.r.o.item.key) -%}
         {%- endfor -%}
-        {{ _co_ritm.results | default([]) | selectattr('json.result', 'defined') | selectattr('json.result')
+        {{ _co_ritm_results | default([]) | selectattr('json.result', 'defined') | selectattr('json.result')
            | rejectattr('o.item.key', 'in', moved) | list }}
       loop_control:
         loop_var: r
@@ -305,7 +357,7 @@
         ca_path: "{{ servicenow_ca_path | default(omit, true) }}"
         timeout: "{{ servicenow_timeout }}"
       loop: >-
-        {{ _co_ritm.results | default([]) | selectattr('json.result', 'defined') | selectattr('json.result')
+        {{ _co_ritm_results | default([]) | selectattr('json.result', 'defined') | selectattr('json.result')
            | rejectattr('o.item.key', 'in', _co_clip.results | default([]) | selectattr('r', 'defined') | map(attribute='r.o.item.key') | list) | list }}
       loop_control:
         loop_var: r
@@ -355,8 +407,8 @@
       {%-     set _ = out.append(row | combine({'status': 'would order'})) -%}
       {%-   else -%}
       {%-     set att = (_co_att | default({}))[p.key] | default({}) -%}
-      {%-     set o = (_co_ord.results | default([]) | selectattr('item', 'defined') | selectattr('item.key', 'equalto', p.key) | list + [{}])[0] -%}
-      {%-     set t = (_co_ritm.results | default([]) | selectattr('o', 'defined') | selectattr('o.item.key', 'equalto', p.key) | list + [{}])[0] -%}
+      {%-     set o = (_co_order_results | default([]) | selectattr('item', 'defined') | selectattr('item.key', 'equalto', p.key) | list + [{}])[0] -%}
+      {%-     set t = (_co_ritm_results | default([]) | selectattr('o', 'defined') | selectattr('o.item.key', 'equalto', p.key) | list + [{}])[0] -%}
       {%-     set c = (_co_clip.results | default([]) | selectattr('r', 'defined') | selectattr('r.o.item.key', 'equalto', p.key) | list + [{}])[0] -%}
       {%-     set c2 = (_co_clip2.results | default([]) | selectattr('v', 'defined') | selectattr('v.r.o.item.key', 'equalto', p.key) | list + [{}])[0] -%}
       {%-     set again = (' (again: ' ~ (p.orders | map(attribute='number') | join(', ')) ~ ' closed '
@@ -414,6 +466,10 @@
       {%- endfor -%}
       {{ out or ['nothing to order'] }}
   when: not ansible_check_mode
+
+- name: Certificate renewal | assignment, bundle and CSR work notes
+  ansible.builtin.include_tasks: cert_request_followup.yml
+  when: _cert_request_enabled | default(false) and not (_cert_request_defer_followup | default(false))
 
 - name: Certificate renewal | fail when a certificate could not be ordered (each one's reason is above)
   ansible.builtin.fail:

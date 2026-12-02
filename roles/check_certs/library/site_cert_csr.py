@@ -75,6 +75,7 @@ import socket
 import time
 
 from ansible.module_utils.basic import AnsibleModule
+from ansible.module_utils.site_cert_request_pem import split_csr_pem
 
 PEM_CERT = re.compile(r'-----BEGIN CERTIFICATE-----\s+.*?-----END CERTIFICATE-----', re.S)
 HEX = '0123456789abcdefABCDEF'
@@ -583,8 +584,12 @@ class Renewer(object):
             entry['install'] = self.install(entry)
             if entry['status'] in ('made', 'exists'):
                 with open(base + '.csr') as fh:
-                    entry['csr'] = fh.read()
-                entry['csr_sha256'] = hashlib.sha256(entry['csr'].encode('utf-8')).hexdigest()
+                    csr_file = fh.read()
+                pem, has_key = split_csr_pem(csr_file)
+                entry['csr'] = pem if (pem or has_key) else csr_file   # a file it cannot split stays as it was (it was attached as is before 1.149.3)
+                if has_key:
+                    entry['csr_has_private_key'] = True
+                entry['csr_sha256'] = hashlib.sha256(csr_file.encode('utf-8')).hexdigest()
                 # named after the CSR itself: a CSR made again (its key was lost ...) is a new attachment
                 entry['file_name'] = '%s-%s.%s' % (short, entry['csr_sha256'][:8], ext)
             results.append(entry)

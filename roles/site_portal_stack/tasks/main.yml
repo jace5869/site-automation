@@ -1345,6 +1345,7 @@
       PORTAL_WALL_COCKPIT_SECONDS: "{{ portal_wall_cockpit_seconds | default(20) | int | string }}"  # 1.144.0
       PORTAL_OPERATIONS: "{{ '1' if portal_operations | default(true) | bool else '0' }}"            # 1.144.0
       PORTAL_OPS_UNMANAGE_TEMPLATE: "{{ portal_ops_unmanage_template | default('SolarWinds - unmanage / re-manage hosts', true) | string | trim }}"   # 1.150.0
+      PORTAL_OPS_ACTIONS: "{{ portal_ops_actions | bool | ternary('1', '0') }}"                                                          # 1.150.0
       PORTAL_OPS_MAINT_TEMPLATE: "{{ portal_ops_maint_template | default('VMware - host maintenance mode', true) | string | trim }}"                  # 1.150.0
       PORTAL_OPS_UNMANAGE_FLAG_HOURS: "{{ portal_ops_unmanage_flag_hours | default(8) | int | string }}"                                              # 1.150.0
       PORTAL_WALL_ENCLAVE: "{{ portal_wall_enclave | default('', true) | string | trim }}"

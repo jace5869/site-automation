@@ -77,7 +77,7 @@
       {%-   if t.what in ['cert_request', 'cert_install'] -%}
       {%-     set request = t.what == 'cert_request' -%}
       {%-     set _ = out.append({'template': t.template, 'kind': t.kind, 'question': t.question, 'multiselect': true,
-                                  'replace_text': true, 'required': request,
+                                  'replace_text': true, 'required': false,
                                   'add_question': 'Which vCenter or ESXi hosts need a certificate?'
                                                   if request else 'Which vCenter or ESXi hosts (directory source)?',
                                   'choices': _vm_pr_certs.choices,

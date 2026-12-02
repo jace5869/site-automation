@@ -106,6 +106,7 @@
   when: not aap_templates_describe_only | bool
   site_aap_templates:
     catalog: "{{ _at_catalog }}"
+    cert_request_teams: "{{ cert_request_teams | default([]) }}"
     organization: "{{ aap_templates_organization }}"
     project: "{{ aap_templates_project }}"
     inventory: "{{ aap_templates_inventory }}"

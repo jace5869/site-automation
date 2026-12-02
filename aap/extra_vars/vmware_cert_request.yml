@@ -25,6 +25,11 @@
 # vmware_cert_request_servicenow: true
 # vmware_cert_request_email: []
 # vmware_cert_request_dir: ""
+## Optional certificate catalog routing and PKI bulk ZIP (survey):
+# cert_request_team: []                         # selected ServiceNow assignment groups
+# cert_request_zip: false
+# cert_request_csr_in_work_note: true
+## Inventory settings: cert_request_teams and cert_request_team_hosts (docs/CERT_RENEWAL_CATALOG.md).
 
 # ---- vmware_vm -----------------------------------------------------------------------------------
 ## Check vCenter's certificate. false only if the execution environment does not trust your CA yet.
@@ -93,6 +98,11 @@
 ## Directory (AAP path or SMB share \\server\share\folder) holding <host>/ subdirectories with
 ## issued certs.
 # vmware_cert_install_dir: "{{ vmware_cert_request_dir | default('', true) }}"
+
+## Required SAN types for every new VMware CSR (CN = the FQDN). IP uses the management interface's
+## IPv4 and configured IPv6 addresses. [host] alone = the names the host gives, unchecked (as before
+## 1.149.3).
+# vmware_cert_request_san: [fqdn, short, ip]
 
 ## true = request a CSR for named targets regardless of days remaining ("forced - N days left")
 # vmware_cert_request_force: true
@@ -212,6 +222,9 @@
 ## Where the CSR is uploaded before the order, for the attachment question (ServiceNow moves it to
 ## the request).
 # cert_renew_catalog_upload_table: ZZ_YYsc_cart_item
+
+## Map each ServiceNow assignment group to its host globs for multi-team orders.
+# cert_request_team_hosts: {}
 
 # ---- check_certs ---------------------------------------------------------------------------------
 ## What to do with the issued certificate when something else deploys the file (a copy by hand would

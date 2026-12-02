@@ -16,6 +16,7 @@ import os
 import re
 import threading
 import time
+from urllib.parse import quote
 
 try:
     import ops_match
@@ -171,10 +172,30 @@ def _build_fleet_lookup(fleet_snap, opts):
     if not isinstance(fleet_snap, dict):
         return by_key, ad_dcs
     nodes = fleet_snap.get("nodes") or []
+    node_meta = fleet_snap.get("node_meta") or {}
+    fleet_groups = fleet_snap.get("groups") or []
+    all_groups = fleet_snap.get("all_groups") or {}
+    group_names = all_groups.get("names") or []
+    groups_by_node = all_groups.get("by_node") or {}
+    by_short = {}
     svc_from = (opts or {}).get("service_from", "group:svc_*")
     pri_map = (opts or {}).get("service_priority") or {}
     svc_names = (opts or {}).get("service_names") or {}
     for n in nodes:
+        if isinstance(n, (list, tuple)) and len(n) >= 15:
+            # wall_fleet.ROW: use its freshness-aware verdict for status.
+            if "v" in (n[12] or ""):       # VMware-only entry
+                continue
+            nid = str(n[13])
+            if all_groups:
+                groups = [group_names[i] for i in groups_by_node.get(nid, ())
+                          if isinstance(i, int) and 0 <= i < len(group_names)]
+            else:
+                groups = [fleet_groups[i][0] for i in [n[0], *(n[14] or ())]
+                          if isinstance(i, int) and 0 <= i < len(fleet_groups) and fleet_groups[i][1] in ("g", "c")]
+            meta = node_meta.get(nid) or {}
+            verdict = n[18] if len(n) > 18 else "unk"
+            n = dict(meta, caption=n[1], ip=n[2], status=verdict, since=n[6], groups=groups)
         if not isinstance(n, dict):
             continue
         cap = str(n.get("caption") or n.get("Caption") or n.get("name") or "").strip()
@@ -240,10 +261,13 @@ def _build_fleet_lookup(fleet_snap, opts):
             "pri": svc_pri,
             "is_dc": is_dc,
         }
-        for tok in (cap, dns, _short(cap), _short(dns)):
+        for tok in (cap, dns):
             k = tok.strip().lower()
-            if k and k not in by_key:
-                by_key[k] = rec
+            if k:
+                by_key.setdefault(k, rec)
+                by_short.setdefault(_short(k), rec)
+    for k, rec in by_short.items():
+        by_key.setdefault(k, rec)
     return by_key, ad_dcs
 
 
@@ -472,7 +496,7 @@ def build_ops_model(
 
     for src_key, src in vc_srcs:
         vc_name = str(src.get("name") or src_key)
-        vc_id = _slug(_short(vc_name), "vc")
+        vc_id = quote(vc_name.casefold(), safe="")
         state = str(src.get("state") or "never")
         at = src.get("at")
         age_s = max(0.0, now - float(at)) if isinstance(at, (int, float)) else None
@@ -590,7 +614,7 @@ def build_ops_model(
                 continue
             hname = str(h["name"])
             hshort = _short(hname)
-            hid = "%s:%s" % (vc_id, _slug(hshort, "host"))
+            hid = "%s:%s" % (vc_id, quote(hname.casefold(), safe=""))
             cl_name = str(h.get("cluster") or "(standalone)")
             raw_state = str(h.get("state") or "")
             maint = h.get("maint") is True
@@ -604,7 +628,7 @@ def build_ops_model(
                 sw_status = "Unmanaged"
             elif sw_rec:
                 st_str = str(sw_rec.get("raw_status") or sw_rec.get("status") or "").lower()
-                sw_status = "Down" if st_str in ("down", "2") else "Managed"
+                sw_status = {"down": "Down", "2": "Down", "unk": "Unknown"}.get(st_str, "Managed")
             else:
                 sw_status = "Not in SolarWinds"
 
@@ -1197,15 +1221,17 @@ def build_ops_model(
 
     # SolarWinds fleet feed summary
     if isinstance(fleet_snap, dict):
-        f_at = fleet_snap.get("at")
+        feed = fleet_snap.get("feed") or {}
+        f_at = feed.get("asof")
+        f_state = str(feed.get("state") or "never")
         f_age = max(0.0, now - float(f_at)) if isinstance(f_at, (int, float)) else None
         feeds_out.append({
             "key": "sw:fleet", "kind": "solarwinds", "name": "SolarWinds",
-            "state": "ok" if f_at else "never",
-            "fresh": _fresh_state(f_age, late_s, stale_s) if f_at else "stale",
+            "state": f_state,
+            "fresh": _fresh_state(f_age, feed.get("late", late_s), feed.get("stale", stale_s)) if f_state == "ok" else "stale",
             "age_s": round(f_age, 1) if f_age is not None else None,
             "age_text": _fmt_dur(f_age) + " ago" if f_age is not None else "Not read",
-            "as_of": _fmt_utc(f_at, zone), "why": str(fleet_snap.get("why") or ""),
+            "as_of": _fmt_utc(f_at, zone), "why": str(feed.get("why") or ""),
         })
 
     # Build Metro Live Tiles (data-driven for both Split (6 tiles) and Grid (4 tiles))
