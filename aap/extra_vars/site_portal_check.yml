@@ -123,6 +123,10 @@
 ## true = an approver may approve or deny a run they started themselves
 # portal_allow_self_approval: false
 
+## 1.154.0: deploy-only setting (set in all.yml + Site portal - deploy); when false, a live grant
+## never gives Run or Approve to the admin who created it (direct or via an AD group grant)
+# portal_access_allow_self_grant: false
+
 ## Group access from AD (each person still needs a verified card). A group's name (cn or
 ## sAMAccountName) or DN; members of nested groups count, a disabled account never. Read over LDAP
 ## with the "LDAP Bind Account" credential on this job's template (portal_ldap_vars), every

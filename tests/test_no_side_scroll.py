@@ -163,6 +163,52 @@ def start_full_portal():
     with open(ops_fb_file, "w", encoding="utf-8") as fh:
         fh.write(json.dumps({"id": "fb151001", "at": int(time.time()) - 180, "user": rf.CN, "item_id": "tile-p1", "item_type": "tile", "item_title": "P1 ALERTS", "rating": "useful", "comment": "Readable across the room.", "layout": "split"}) + "\n")
 
+    # Seed portal-grants.json and portal-grants-audit.jsonl so /portal/admin?tab=grants renders populated rows
+    now_ts = time.time()
+    with open(os.path.join(data_dir, "portal-grants.json"), "w", encoding="utf-8") as fh:
+        json.dump({
+            "schema_version": 1,
+            "saves": 3,
+            "grants": [
+                {
+                    "id": "g_seed1", "target_type": "person", "account_kind": "standard",
+                    "subject": "REID.MARCUS.T.1098234567", "display_name": "Reid, Marcus T.",
+                    "cn": "REID.MARCUS.T.1098234567", "sam": "marcus.reid", "upn": "1098234567@mil",
+                    "dn": "", "email": "marcus.reid@corp.example.mil", "member_count": None,
+                    "roles": ["run"], "expiry": "8h", "expires_at_ts": now_ts + 5 * 3600,
+                    "expires_at": _iso_dt(5 * 3600), "reason": "INC-04180: emergency patch window cover for Linux hosts",
+                    "granted_by": rf.CN, "granted_at": _iso_dt(-3 * 3600), "self_grant": False,
+                },
+                {
+                    "id": "g_seed2", "target_type": "group", "account_kind": "group",
+                    "subject": "SITEA-NetOps-Oncall", "display_name": "SITEA-NetOps-Oncall",
+                    "cn": "CN=SITEA-NetOps-Oncall,OU=Groups,DC=corp,DC=example,DC=mil", "sam": "SITEA-NetOps-Oncall",
+                    "upn": "", "dn": "CN=SITEA-NetOps-Oncall,OU=Groups,DC=corp,DC=example,DC=mil",
+                    "email": "", "member_count": 14, "roles": ["view", "run"], "expiry": "7d",
+                    "expires_at_ts": now_ts + 6 * 86400, "expires_at": _iso_dt(6 * 86400),
+                    "reason": "CHG-00912: weekend switch-port remediation shift across site links",
+                    "granted_by": rf.CN, "granted_at": _iso_dt(-86400), "self_grant": False,
+                },
+                {
+                    "id": "g_seed3", "target_type": "person", "account_kind": "sa",
+                    "subject": "VANCE.ELENA.R.1044982103", "display_name": "Vance, Elena R. (SA)",
+                    "cn": "VANCE.ELENA.R.1044982103", "sam": "elena.vance.sa", "upn": "",
+                    "dn": "", "email": "elena.vance.sa@corp.example.mil", "member_count": None,
+                    "roles": ["admin"], "expiry": "none", "expires_at_ts": None, "expires_at": "",
+                    "reason": "ADM-0041: template access troubleshooting during AAP upgrade",
+                    "granted_by": rf.CN, "granted_at": _iso_dt(-2 * 86400), "self_grant": False,
+                },
+            ],
+        }, fh)
+    with open(os.path.join(data_dir, "portal-grants-audit.jsonl"), "w", encoding="utf-8") as fh:
+        for row in (
+            {"event": "portal_grant_expired", "action": "expired", "actor": "SYSTEM", "at": _iso_dt(-9000), "display_name": "Morgan, Taylor A.", "subject": "MORGAN.TAYLOR.A.1022448811", "roles": ["approve"], "expiry": "8h", "reason": "INC-04165: primary approver cover", "self_grant": False},
+            {"grant_id": "g_seed1", "event": "portal_grant_added", "action": "granted", "actor": rf.CN, "at": _iso_dt(-3600), "display_name": "Reid, Marcus T.", "subject": "REID.MARCUS.T.1098234567", "roles": ["run"], "expiry": "8h", "reason": "INC-04180: emergency patch window cover for Linux hosts", "self_grant": False},
+            {"grant_id": "g_seed2", "event": "portal_grant_added", "action": "granted", "actor": rf.CN, "at": _iso_dt(-86400), "display_name": "SITEA-NetOps-Oncall", "subject": "SITEA-NetOps-Oncall", "roles": ["view", "run"], "expiry": "7d", "reason": "CHG-00912: weekend switch-port remediation shift across site links", "self_grant": False},
+            {"grant_id": "g_seed3", "event": "portal_grant_added", "action": "granted", "actor": rf.CN, "at": _iso_dt(-2 * 86400), "display_name": "Vance, Elena R. (SA)", "subject": "VANCE.ELENA.R.1044982103", "roles": ["admin"], "expiry": "none", "reason": "ADM-0041: template access troubleshooting during AAP upgrade", "self_grant": False},
+        ):
+            fh.write(json.dumps(row) + "\n")
+
     # Seed reports dir for report link
     ad_rep_dir = os.path.join(rep_dir, "ad-health")
     os.makedirs(ad_rep_dir, exist_ok=True)
@@ -375,6 +421,7 @@ PAGES = [
     ("portal_zta_audit", "/portal/zta?tab=audit", "document.querySelectorAll('#zta-app table.zta-tbl.audit tbody tr').length >= 5"),
     ("portal_zta_tech", "/portal/zta?tab=tech", "document.querySelectorAll('#zta-app table.zta-tbl.tech tbody tr').length >= 10"),
     ("portal_admin", "/portal/admin", "!!(document.querySelector('main'))"),
+    ("portal_admin_access", "/portal/admin?tab=grants", "!!(document.querySelector('.acc-app'))"),
     ("portal_feedback", "/portal/wall/feedback", "!!(document.querySelector('.fbtab'))"),
     ("wall_lights_redirect", "/portal/wall?view=lights&freeze=1", "!!(document.querySelector('[data-lights-notice]') && document.querySelectorAll('table.ob-mx tbody tr.ob-mx-row').length > 0)"),
     ("wall_services_redirect", "/portal/wall?view=services&freeze=1", "location.search.includes('view=opsboard') && !!document.querySelector('table.ob-mx')"),

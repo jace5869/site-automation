@@ -120,6 +120,8 @@
 # portal_setup_portal_auditor: false        # true: it gives the portal's account Auditor on the organization (reads the report jobs)
 # portal_finding_days: 7                    # how far back the pick list reads report jobs
 # portal_pick_max_launches: 10              # jobs one confirm page may start
+# 1.154.0: Admin -> Access deploy-only self-grant setting (shown read-only on Admin -> Access):
+# portal_access_allow_self_grant: false     # false (default): a grant never gives Run/Approve to its maker (set here + Site portal - deploy)
 # Site map (/portal/sitemap, docs/SITE_PORTAL.md): latitude and longitude by site code.
 # portal_site_map_coords:
 #   xb02: [39.4, -93.2]

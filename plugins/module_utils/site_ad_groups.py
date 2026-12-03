@@ -35,8 +35,8 @@ except ImportError:
 IN_CHAIN = "1.2.840.113556.1.4.1941"               # LDAP_MATCHING_RULE_IN_CHAIN: a member of a member ... counts
 BIT_AND = "1.2.840.113556.1.4.803"                 # LDAP_MATCHING_RULE_BIT_AND
 DISABLED = 0x2                                     # userAccountControl ACCOUNTDISABLE
-ROLES = ("approvers", "requesters", "readers", "admins", "templates", "wall_feedback", "wall_readers")   # 1.130.0: portal readers; the wall's Feedback button and list
-# 1.134.0: admins (portal_admins / portal_admin_groups) and templates (the groups the Admin page saved on templates)
+ROLES = ("approvers", "requesters", "readers", "admins", "templates", "grants", "wall_feedback", "wall_readers")   # 1.130.0: portal readers; the wall's Feedback button and list
+# 1.134.0: admins (portal_admins / portal_admin_groups) and templates (the groups the Admin page saved on templates); 1.154.0: grants (Access tab AD group grants)
 SECONDS, RETRY = 300, 60                           # read every 5 minutes; 60 s after a failure
 # 1.133.0: a card is matched only by exact forms of two attributes (the director's cut: altSecurityIdentities and any
 # other attribute are gone). No * or ? anywhere; {digits6} (six ASCII digits) is the only variable part.
@@ -196,6 +196,14 @@ def _entry_guid(e):
         return g
     raw = e.get("raw_attributes") or {}
     return _guid(raw.get("objectGUID"))
+
+
+def _guid_filter(v):
+    """Format a normalized objectGUID hex string as an RFC 4515 binary LDAP filter value (16 little-endian bytes)."""
+    h = _guid(v)
+    if not h:
+        return ""
+    return "".join("\\%02x" % b for b in uuid.UUID(hex=h).bytes_le)
 
 
 _DN_ATTR = re.compile(r"^(?:[a-z][a-z0-9-]*|[0-9]+(?:\.[0-9]+)*)$", re.ASCII)
@@ -679,21 +687,52 @@ class Reader(object):
         domain = context("defaultNamingContext") or base_of(str(self.o.get("domain") or "").strip())
         return domain, context("rootDomainNamingContext")
 
-    def group_dn(self, c, base, name):
-        """-> (dn, why): the group's DN, or '' and why not (not found; two or more of that name: give its DN)."""
+    def group_lookup(self, c, base, name):
+        """-> (dn, guid, why): resolve one AD group by objectGUID, DN, or CN/sAMAccountName."""
+        g_hex = _guid(name)
+        if g_hex:
+            flt = "(&(objectCategory=group)(objectGUID=%s))" % _guid_filter(g_hex)
+            hits = {}
+            for b in normalize_bases(base):
+                r = self.search(c, b, flt, ["distinguishedName", "objectGUID"])
+                for e in r:
+                    dn = str(e.get("dn") or "").strip()
+                    eg = _entry_guid(e)
+                    if dn and (not eg or eg == g_hex):
+                        hits[dn.casefold()] = (dn, eg or g_hex)
+            if len(hits) > 1:
+                return "", "", "%d groups matched this objectGUID" % len(hits)
+            if hits:
+                dn, eg = next(iter(hits.values()))
+                return dn, eg, ""
+            return "", "", "not found in AD"
         if is_dn(name):
-            r = self.search(c, name.strip(), "(objectClass=group)", ["distinguishedName"], "base", missing_ok=True)
-            return (name.strip(), "") if r else ("", "not found in AD")
+            r = self.search(c, name.strip(), "(objectClass=group)", ["distinguishedName", "objectGUID"], "base", missing_ok=True)
+            if not r:
+                return "", "", "not found in AD"
+            dn = str(r[0].get("dn") or name).strip()
+            return dn, _entry_guid(r[0]), ""
         n = escape_filter_chars(account_name(name))
         flt = "(&(objectCategory=group)(|(cn=%s)(sAMAccountName=%s)))" % (n, n)
-        dns = set()
+        hits = {}
         for b in normalize_bases(base):
-            r = self.search(c, b, flt, ["distinguishedName"])
-            dns.update(e.get("dn") or "" for e in r)
-        dns = sorted(dns - {""})
-        if len(dns) > 1:
-            return "", "%d groups have this name - give its DN" % len(dns)       # never one of them by chance
-        return (dns[0], "") if dns else ("", "not found in AD")
+            r = self.search(c, b, flt, ["distinguishedName", "objectGUID"])
+            for e in r:
+                dn = str(e.get("dn") or "").strip()
+                if dn:
+                    eg = _entry_guid(e)
+                    hits[dn.casefold()] = (dn, eg)
+        if len(hits) > 1:
+            return "", "", "%d groups have this name - give its DN" % len(hits)       # never one of them by chance
+        if hits:
+            dn, eg = next(iter(hits.values()))
+            return dn, eg, ""
+        return "", "", "not found in AD"
+
+    def group_dn(self, c, base, name):
+        """-> (dn, why): the group's DN, or '' and why not (not found; two or more of that name: give its DN)."""
+        dn, _g_guid, why = self.group_lookup(c, base, name)
+        return dn, why
 
     def members(self, c, base, dn, forest=""):
         """The enabled users in the group, nested groups too with values kept under the attribute they came from.
@@ -832,8 +871,10 @@ class Reader(object):
             for role in ROLES:
                 for name in want[role]:
                     if name not in seen:
-                        dn, why = self.group_dn(c, bases, name)
-                        seen[name] = {"setting": name, "name": short_name(name), "dn": dn, "found": bool(dn), "why": why,
+                        dn, g_guid, why = self.group_lookup(c, bases, name)
+                        eff_guid = g_guid or _guid(name)
+                        seen[name] = {"setting": name, "name": short_name(name), "dn": dn, "guid": eff_guid,
+                                      "found": bool(dn), "why": why, "at": at,
                                       "keys": self.members(c, member_bases, dn, forest=forest) if dn else []}
                         seen[name]["count"] = len(seen[name]["keys"])
                     res["groups"][role].append(seen[name])
@@ -871,6 +912,10 @@ class Groups(object):
         self.on_change = on_change
         self.lock = threading.Lock()
         self.last = None                                  # the last read (good or not)
+        self._grant_groups = {}                           # 1.154.0: per-group grant refreshes with their own freshness
+        self._grant_floor = {}                            # 1.154.0: newest refresh START time seen per grant group GUID
+        self._grant_failed_at = {}                        # 1.154.0: newest failed per-group read START time per GUID
+        self._full_fail_at = 0.0                          # 1.154.0: newest failed full refresh START time
         self.next_at = 0.0                                # the next read, wall clock (said on the page)
         self.next_mono = 0.0                              # the same on the monotonic clock: what the reader waits by (R10)
         self.thread = None
@@ -888,8 +933,9 @@ class Groups(object):
         with self.lock:
             if self.held():
                 return self.last                          # a refused login: no bind at all until the next deploy
+            want = dict((k, list(v)) for k, v in self.want.items())
         t0 = time.monotonic()                             # the gate on b22d1f77: the next read counts from this read's START
-        r = self.reader.read(self.want)
+        r = self.reader.read(want)
         refused = not r["ok"] and ("invalidCredentials" in str(r.get("error")) or self.reader.refused)
         if refused:
             r["error"] += " - not tried again until the portal is deployed again with the right login (the account would lock out)"
@@ -901,9 +947,44 @@ class Groups(object):
                 # Codex r4 #7: a refused login (a card lookup's, while this read was under way) holds until the next
                 # deploy - a read that was already bound never lifts it, nor sets a next read
                 return self.last
-            self.last = r
+            r_at = float(r.get("at") or 0.0)
+            gg = self.__dict__.setdefault("_grant_groups", {})
+            gfloor = self.__dict__.setdefault("_grant_floor", {})
             if refused:
+                self.last = r
                 self._held = True
+                gg.clear()
+                self._full_fail_at = max(float(self.__dict__.get("_full_fail_at") or 0.0), r_at)
+            else:
+                if self.last is None or r_at >= float(self.last.get("at") or 0.0):
+                    self.last = r
+                if r["ok"]:
+                    # Full refresh succeeded: immediately delete any older/equal per-group cached membership
+                    # so removals cannot linger in _grant_groups and revive after a subsequent failed refresh.
+                    seen_guids = set()
+                    for g in (r.get("groups") or {}).get("grants") or []:
+                        if isinstance(g, dict):
+                            g_guid = _guid(g.get("guid"))
+                            if g_guid:
+                                seen_guids.add(g_guid)
+                                gfloor[g_guid] = max(float(gfloor.get(g_guid) or 0.0), r_at)
+                                prev = gg.get(g_guid)
+                                if prev is not None and float(prev.get("at") or 0.0) <= r_at:
+                                    gg.pop(g_guid, None)
+                    want_guids = {_guid(x) for x in (want.get("grants") or ()) if _guid(x)} | seen_guids
+                    for k in [k for k, v in gg.items() if k not in want_guids and float(v.get("at") or 0.0) <= r_at]:
+                        gg.pop(k, None)
+                        gfloor[k] = max(float(gfloor.get(k) or 0.0), r_at)
+                else:
+                    # Failed full refresh makes all affected roles 'unknown' (= no grant-derived access)
+                    # and never revives or extends older cached memberships.
+                    self._full_fail_at = max(float(self.__dict__.get("_full_fail_at") or 0.0), r_at)
+                    for k in [k for k, v in gg.items() if float(v.get("at") or 0.0) <= r_at]:
+                        gg.pop(k, None)
+                    for g_ref in (want.get("grants") or ()):
+                        g_guid = _guid(g_ref)
+                        if g_guid:
+                            gfloor[g_guid] = max(float(gfloor.get(g_guid) or 0.0), r_at)
             wait = self.seconds if r["ok"] else 10 ** 9 if self.__dict__.get("_held") else RETRY
             self.next_at = r["at"] + wait
             self.next_mono = t0 + wait                    # (as 1.132.0's r["at"] + wait): a slow read never delays the next one
@@ -925,11 +1006,14 @@ class Groups(object):
             return
         with self.lock:
             pin.r = self.last
+            pin.gg = dict(self.__dict__.get("_grant_groups") or {})
+            pin.failed_at = dict(self.__dict__.get("_grant_failed_at") or {})
+            pin.full_fail_at = float(self.__dict__.get("_full_fail_at") or 0.0)
         pin.depth = 1
         try:
             yield pin.r
         finally:
-            pin.depth, pin.r = 0, None
+            pin.depth, pin.r, pin.gg, pin.failed_at, pin.full_fail_at = 0, None, None, None, 0.0
 
     def current(self):
         """the group read a check uses: the pinned one inside pinned(), else the last (caller holds self.lock)"""
@@ -937,6 +1021,20 @@ class Groups(object):
         if pin is not None and getattr(pin, "depth", 0):
             return pin.r
         return self.last
+
+    def current_grant_groups(self):
+        """Per-group grant refreshes snapshot for the current decision (caller holds self.lock)."""
+        pin = self.__dict__.get("_pin")
+        if pin is not None and getattr(pin, "depth", 0):
+            return dict(getattr(pin, "gg", None) or {})
+        return dict(self.__dict__.get("_grant_groups") or {})
+
+    def current_grant_failures(self):
+        """Snapshot of (per_group_failed_at, full_fail_at) for the current decision (caller holds self.lock)."""
+        pin = self.__dict__.get("_pin")
+        if pin is not None and getattr(pin, "depth", 0):
+            return dict(getattr(pin, "failed_at", None) or {}), float(getattr(pin, "full_fail_at", 0.0) or 0.0)
+        return dict(self.__dict__.get("_grant_failed_at") or {}), float(self.__dict__.get("_full_fail_at") or 0.0)
 
     def start(self):
         if (not self.configured() and not self.reader.o.get("suggest_groups")) or self.thread is not None:
@@ -955,9 +1053,14 @@ class Groups(object):
                     with self.lock:
                         if self.__dict__.get("_held"):
                             continue                      # the hold stands (Codex r4 #7)
-                        self.last = {"ok": False, "error": "LDAP: " + sl.short_err(self.reader.scrub(getattr(e, "message", "") or e)), "at": time.time(), "server": "",
+                        err_at = time.time()
+                        self.last = {"ok": False, "error": "LDAP: " + sl.short_err(self.reader.scrub(getattr(e, "message", "") or e)), "at": err_at, "server": "",
                                      "groups": dict((r, []) for r in ROLES)}
-                        self.next_at = time.time() + RETRY
+                        self._full_fail_at = max(float(self.__dict__.get("_full_fail_at") or 0.0), err_at)
+                        gg = self.__dict__.setdefault("_grant_groups", {})
+                        for k in [k for k, v in gg.items() if float(v.get("at") or 0.0) <= err_at]:
+                            gg.pop(k, None)
+                        self.next_at = err_at + RETRY
                         self.next_mono = time.monotonic() + RETRY
                 self.stop.wait(max(5.0, self.next_mono - time.monotonic()))
         self.thread = threading.Thread(target=run, name="ad-groups", daemon=True)
@@ -967,6 +1070,121 @@ class Groups(object):
         """A good read still good: at most the interval and two retries old (a refresh that hangs keeps nobody in)."""
         age = (now or time.time()) - r["at"] if r else 0
         return bool(r and r.get("ok")) and -RETRY <= age <= self.seconds + 2 * RETRY    # the clock set back: no read either
+
+    def _entry_fresh(self, entry, now=None):
+        """A single-group grant refresh entry is fresh strictly on its own timestamp."""
+        if not isinstance(entry, dict) or entry.get("at") is None:
+            return False
+        age = (time.time() if now is None else now) - entry["at"]
+        return -RETRY <= age <= self.seconds + 2 * RETRY
+
+    def _put_grant_group_locked(self, entry):
+        """Store one grant-group membership entry keyed strictly by objectGUID.
+        Only replaces an existing entry with a strictly older refresh START time;
+        removal or failure by a newer read always wins. Caller holds self.lock."""
+        if not isinstance(entry, dict):
+            return False
+        g_guid = _guid(entry.get("guid"))
+        if not g_guid:
+            return False
+        start_at = entry.get("at")
+        if start_at is None:
+            return False
+        start_at = float(start_at)
+        if float(self.__dict__.get("_full_fail_at") or 0.0) >= start_at:
+            return False
+        gfloor = self.__dict__.setdefault("_grant_floor", {})
+        if float(gfloor.get(g_guid) or 0.0) >= start_at:
+            return False
+        gg = self.__dict__.setdefault("_grant_groups", {})
+        prev = gg.get(g_guid)
+        if prev is not None and float(prev.get("at") or 0.0) >= start_at:
+            return False
+        if self.last and self.last.get("ok") and float(self.last.get("at") or 0.0) >= start_at:
+            for lg in (self.last.get("groups") or {}).get("grants") or []:
+                if isinstance(lg, dict) and _guid(lg.get("guid")) == g_guid:
+                    return False
+        clean_keys = []
+        seen_m = set()
+        for m in (entry.get("keys") or ()):
+            if not isinstance(m, dict):
+                continue
+            mguid = _guid(m.get("guid") or m.get("objectGUID"))
+            if not mguid or mguid in seen_m:
+                continue
+            seen_m.add(mguid)
+            cm = dict(m)
+            cm["guid"] = mguid
+            clean_keys.append(cm)
+        gfloor[g_guid] = start_at
+        gg[g_guid] = {
+            "setting": g_guid,
+            "guid": g_guid,
+            "name": str(entry.get("name") or short_name(entry.get("dn") or g_guid)),
+            "dn": str(entry.get("dn") or ""),
+            "found": bool(entry.get("found")),
+            "why": str(entry.get("why") or ""),
+            "keys": clean_keys,
+            "count": len(clean_keys),
+            "at": start_at,
+        }
+        return True
+
+    def _fresh_grant_entries_locked(self, r, gg, names=None, now=None, failed_at=None, full_fail_at=None):
+        """Merge fresh grant-group entries from the full read `r` and per-group refreshes `gg`,
+        keyed strictly by objectGUID; strictly newer refresh START time wins.
+        Entries older than or equal to any failed full or per-group read are treated as 'unknown' (excluded).
+        Caller holds self.lock. Returns [(entry, entry_at), ...]."""
+        if failed_at is None or full_fail_at is None:
+            cur_failed, cur_full_fail = self.current_grant_failures()
+            if failed_at is None:
+                failed_at = cur_failed
+            if full_fail_at is None:
+                full_fail_at = cur_full_fail
+        ffail = float(full_fail_at or 0.0)
+        by_guid = {}
+        if self.fresh(r, now=now):
+            r_at = float(r["at"])
+            for g in (r.get("groups") or {}).get("grants") or []:
+                if not isinstance(g, dict):
+                    continue
+                g_guid = _guid(g.get("guid"))
+                if not g_guid:
+                    continue
+                g_at = float(g["at"]) if g.get("at") is not None else r_at
+                if g_at <= ffail or g_at <= float((failed_at or {}).get(g_guid) or 0.0):
+                    continue
+                prev = by_guid.get(g_guid)
+                if prev is None or g_at > prev[1]:
+                    by_guid[g_guid] = (g, g_at)
+        for g in (gg or {}).values():
+            if not self._entry_fresh(g, now=now):
+                continue
+            g_guid = _guid(g.get("guid"))
+            if not g_guid:
+                continue
+            g_at = float(g["at"])
+            if g_at <= ffail or g_at <= float((failed_at or {}).get(g_guid) or 0.0):
+                continue
+            prev = by_guid.get(g_guid)
+            if prev is None or g_at > prev[1]:
+                by_guid[g_guid] = (g, g_at)
+        want_guids = {_guid(x) for x in names if _guid(x)} if names is not None else None
+        out = []
+        for g_guid, (g, g_at) in by_guid.items():
+            if want_guids is not None and g_guid not in want_guids:
+                continue
+            out.append((g, g_at))
+        return out
+
+    def fresh_grant_groups(self, now=None):
+        """Return currently fresh grant-group entries (never marking baseline roles fresh)."""
+        with self.lock:
+            if self.held():
+                return []
+            r = self.current()
+            gg = self.current_grant_groups()
+            return [g for g, _at in self._fresh_grant_entries_locked(r, gg, now=now)]
 
     def has(self, role, cn, names=None):
         return next(self.group_matches(role, cn, names), None) is not None
@@ -979,6 +1197,41 @@ class Groups(object):
         Codex 1.133.0 r2: under the card's lock - the lookup (or a cached answer made after the current group read began),
         then the group read taken ONCE, after it; a group read that began after the answer was made: nothing counts."""
         if not isinstance(cn, str) or not self.want.get(role):
+            return
+        if role == "grants":
+            with self.lock:
+                if self.held():
+                    return
+                candidates = self._fresh_grant_entries_locked(self.current(), self.current_grant_groups(), names=names)
+                if not candidates:
+                    return
+                req_at = max(g_at for _g, g_at in candidates)
+            with self.cn_lock(cn):
+                found, made = self._account(cn, min_at=req_at)
+                with self.lock:
+                    held = self.held()
+                    candidates = self._fresh_grant_entries_locked(self.current(), self.current_grant_groups(), names=names)
+                if held or not found[0]:
+                    return
+                _dn, attr, guid = found
+                acct_guid = _guid(guid)
+                if not acct_guid:
+                    return
+                e_ = edipi(cn)
+                rules = [x for x in self.reader.matches if _form(x["attribute"], x["match"])]
+                out = []
+                for g, g_at in candidates:
+                    if made < g_at:
+                        continue
+                    g_guid = _guid(g.get("guid"))
+                    if not g_guid:
+                        continue
+                    if any(isinstance(m, dict) and _guid(m.get("guid")) == acct_guid
+                           and entry_edipis(ALL_FORMS, m) == {e_} and e_ in entry_edipis(rules, m)
+                           for m in g.get("keys") or []):
+                        out.append((g_guid, attr))
+            for x in out:
+                yield x
             return
         with self.lock:
             ready = self.fresh(self.current()) and not self.held()
@@ -1062,7 +1315,7 @@ class Groups(object):
         return [{"attribute": r["attribute"], "match": r["match"], "value": rule_value(cn, r),
                  "result": result, "dn": dn, "cause": cause, "base": base} for r in self._active_rules()]
 
-    def _account(self, cn, now=None):
+    def _account(self, cn, now=None, min_at=None):
         """-> (answer, the wall-clock time it was made). Under the card's lock (one lookup per card at a time). Searches
         each configured portal_ldap_base (or the domain root when unset); kept per CN for CARD_CHECK_S (a failed lookup:
         RETRY), used only while no group read began after it was made, and dropped at every group read. The bind goes
@@ -1071,7 +1324,7 @@ class Groups(object):
         with self.lock:
             cache = self.__dict__.setdefault("_accts", {})
             hit = cache.get(cn)
-            at = (self.last or {}).get("at") or 0
+            at = max((self.last or {}).get("at") or 0, float(min_at or 0))
             held = self.held() or (self.last and "invalidCredentials" in str(self.last.get("error") or ""))
         skip = ""
         if not card_cn(cn):
@@ -1132,6 +1385,8 @@ class Groups(object):
                             last = self.last
                         cache.clear()                     # Neon 1330s #3: no cached answer outlives the refusal
                         self.__dict__.setdefault("_acct_diag", {}).clear()
+                        self.__dict__.setdefault("_grant_groups", {}).clear()
+                        self._full_fail_at = max(float(self.__dict__.get("_full_fail_at") or 0.0), time.time())
                     if last is not None and self.on_change:
                         self.on_change(last)              # said in the portal's log, as a group read's refusal is
                     why = "the LDAP login was refused - held until the next deploy"
@@ -1362,6 +1617,108 @@ class Groups(object):
                 "groups": groups, "card": card, "card_detail": cd,
                 "user_bases": list(cd.get("bases") or []) or list((r or {}).get("user_bases") or []) or self.reader.configured_user_bases(),
                 "group_bases": list((r or {}).get("group_bases") or []) or self.reader.configured_group_bases()}
+
+    def seed_grant_group(self, group_guid, dn, keys, at=None, name=""):
+        """1.154.0: Seed one already-resolved AD grant group into the 'grants' cache keyed strictly by objectGUID.
+        Requires `at` (the refresh START time of the read that produced `keys`).
+        A write only replaces an entry with an older start time; removal by a newer read always wins."""
+        g_guid = _guid(group_guid)
+        if not g_guid or at is None or self.held():
+            return False
+        start_at = float(at)
+        entry = {
+            "setting": g_guid,
+            "guid": g_guid,
+            "name": short_name(name or dn or g_guid),
+            "dn": str(dn or ""),
+            "found": bool(dn),
+            "why": "",
+            "keys": list(keys or []),
+            "at": start_at,
+        }
+        with self.lock:
+            if self.held():
+                return False
+            want = list(self.want.get("grants") or [])
+            if not any(_guid(x) == g_guid for x in want):
+                want.append(g_guid)
+            self.want = dict(self.want, grants=want)
+            return self._put_grant_group_locked(entry)
+
+    def _mark_grant_group_failed(self, group_guid, failed_at):
+        """Record a failed per-group grant read at `failed_at`, making that group 'unknown'
+        (no grant-derived access) without disturbing baseline all.yml reads if still fresh."""
+        g_guid = _guid(group_guid)
+        if not g_guid or failed_at is None:
+            return
+        t_fail = float(failed_at)
+        with self.lock:
+            gfloor = self.__dict__.setdefault("_grant_floor", {})
+            gfail = self.__dict__.setdefault("_grant_failed_at", {})
+            gg = self.__dict__.setdefault("_grant_groups", {})
+            gfloor[g_guid] = max(float(gfloor.get(g_guid) or 0.0), t_fail)
+            gfail[g_guid] = max(float(gfail.get(g_guid) or 0.0), t_fail)
+            prev = gg.get(g_guid)
+            if prev is not None and float(prev.get("at") or 0.0) <= t_fail:
+                gg.pop(g_guid, None)
+
+    def read_group_now(self, group_ref):
+        """1.154.0: Immediately read one AD group into the 'grants' role cache keyed strictly by objectGUID.
+        Carries the START time of this read; only replaces an older entry.
+        A failed read invalidates cached membership for this group ('unknown' = no grant-derived access)
+        while leaving baseline all.yml roles untouched if their own full read is still fresh."""
+        ref = str(group_ref or "").strip()
+        ref_guid = _guid(ref)
+        if not ref or self.held():
+            return False
+        if not self.reader.opener and not (self.reader.o.get("user") and self.reader.o.get("password")):
+            return False
+        start_at = time.time()
+        c, _server, _err = self.reader.open(card=True)
+        if c is None:
+            self._mark_grant_group_failed(ref_guid, start_at)
+            return False
+        eff_guid = ref_guid
+        try:
+            bases = self.reader.group_bases(c)
+            if not bases:
+                self._mark_grant_group_failed(ref_guid, start_at)
+                return False
+            member_bases = self.reader.member_bases(c)
+            forest = self.reader.roots(c)[1] if any(b.casefold().startswith("dc=") for b in bases + member_bases) else ""
+            dn, g_guid, why = self.reader.group_lookup(c, bases, ref)
+            eff_guid = g_guid or ref_guid
+            if not eff_guid:
+                return False
+            keys = self.reader.members(c, member_bases, dn, forest=forest) if dn else []
+            entry = {
+                "setting": eff_guid,
+                "guid": eff_guid,
+                "name": short_name(dn or ref),
+                "dn": dn,
+                "found": bool(dn),
+                "why": why,
+                "keys": keys,
+                "count": len(keys),
+                "at": start_at,
+            }
+        except Exception:  # noqa: BLE001
+            self._mark_grant_group_failed(eff_guid, start_at)
+            return False
+        finally:
+            try:
+                c.unbind()
+            except Exception:  # noqa: BLE001
+                pass
+        with self.lock:
+            if self.held():
+                return False
+            want = list(self.want.get("grants") or [])
+            if not any(_guid(x) == eff_guid for x in want):
+                want.append(eff_guid)
+            self.want = dict(self.want, grants=want)
+            self._put_grant_group_locked(entry)
+        return bool(entry["found"])
 
     def status(self, role):
         """{configured, ok, read (a read was made), at, next, error, groups: [{name, count, found}]} for the role."""

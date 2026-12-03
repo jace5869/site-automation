@@ -118,6 +118,10 @@ portal_public_url: https://stigman.example.mil/portal/
 ## true = an approver may approve or deny a run they started themselves
 # portal_allow_self_approval: false
 
+## 1.154.0: deploy-only setting (set in all.yml + Site portal - deploy); when false, a live grant
+## never gives Run or Approve to the admin who created it (direct or via an AD group grant)
+# portal_access_allow_self_grant: false
+
 ## 1.134.0: AD groups allowed to open the Admin page (/portal/admin) and view only; does NOT grant
 ## run access (use portal_runners / portal_run_groups). Both admin lists empty = nobody.
 # portal_admin_groups: []

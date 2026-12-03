@@ -405,11 +405,15 @@ def build_my_access(cfg, portal, cn, access_rows_fn, template_allowed_fn, run_re
     run_ad = [m for m in by_role_matches["run"] if m["group"] and m["setting"] == "portal_run_groups"]
     app_ad = [m for m in by_role_matches["approve"] if m["group"] and m["setting"] == "portal_approve_groups"]
     adm_ad = [m for m in by_role_matches["admin"] if m["group"] and m["setting"] == "portal_admin_groups"]
+    view_pg = [m for m in by_role_matches["view"] if m["setting"] == "portal grant"]
+    run_pg = [m for m in by_role_matches["run"] if m["setting"] == "portal grant"]
+    app_pg = [m for m in by_role_matches["approve"] if m["setting"] == "portal grant"]
+    adm_pg = [m for m in by_role_matches["admin"] if m["setting"] == "portal grant"]
     tpl_run = [m for m in by_role_matches["run"] if m["setting"].startswith("template ")]
     tpl_app = [m for m in by_role_matches["approve"] if m["setting"].startswith("template ")]
 
-    full_viewer = bool(cfg.viewer_133(cn)) if hasattr(cfg, "viewer_133") else (not getattr(cfg, "readers_restricted", False) or view_named or bool(view_ad))
-    is_admin = bool(cfg.admin_allowed(cn)) if hasattr(cfg, "admin_allowed") else (adm_named or bool(adm_ad))
+    full_viewer = bool(cfg.viewer_133(cn)) if hasattr(cfg, "viewer_133") else (not getattr(cfg, "readers_restricted", False) or view_named or bool(view_ad) or bool(view_pg))
+    is_admin = bool(cfg.admin_allowed(cn)) if hasattr(cfg, "admin_allowed") else (adm_named or bool(adm_ad) or bool(adm_pg))
     is_limited = bool(getattr(cfg, "readers_restricted", False) and not full_viewer)
 
     # Role 1: Viewer
@@ -419,6 +423,8 @@ def build_my_access(cfg, portal, cn, access_rows_fn, template_allowed_fn, run_re
         v_status, v_kind, v_via, v_detail = "yes", "Named list", "portal_viewers", "Your card CN is listed in portal_viewers (works offline if AD is down)."
     elif view_ad:
         v_status, v_kind, v_via, v_detail = "yes", "AD group", view_ad[0]["group"], "Matched via %s in portal_view_groups." % (view_ad[0]["attribute"] or "AD")
+    elif view_pg:
+        v_status, v_kind, v_via, v_detail = "yes", "Portal grant", view_pg[0]["group"] or "Direct grant", "Granted live via Admin Access (%s)." % (view_pg[0]["attribute"] or "no expiry")
     elif full_viewer:
         v_status, v_kind, v_via, v_detail = "yes", "Inherited", "Run / Approve access", "Run and approve lists also include portal view access."
     elif is_admin or tpl_run or tpl_app:
@@ -434,6 +440,8 @@ def build_my_access(cfg, portal, cn, access_rows_fn, template_allowed_fn, run_re
         r_status, r_kind, r_via, r_detail = "yes", "Named list", "portal_runners", "Your card CN is listed in portal_runners (works offline if AD is down)."
     elif run_ad:
         r_status, r_kind, r_via, r_detail = "yes", "AD group", run_ad[0]["group"], "Matched via %s in portal_run_groups." % (run_ad[0]["attribute"] or "AD")
+    elif run_pg:
+        r_status, r_kind, r_via, r_detail = "yes", "Portal grant", run_pg[0]["group"] or "Direct grant", "Granted live via Admin Access (%s)." % (run_pg[0]["attribute"] or "no expiry")
     elif not run_restricted and full_viewer and not access_err:
         r_status, r_kind, r_via, r_detail = "yes", "Open default", "portal_runners / portal_run_groups empty", "Default run rule allows anyone with view access (unless an action sets its own who list)."
     elif tpl_run:
@@ -448,6 +456,8 @@ def build_my_access(cfg, portal, cn, access_rows_fn, template_allowed_fn, run_re
         ap_status, ap_kind, ap_via, ap_detail = "yes", "Named list", "portal_approvers", "Your card CN is listed in portal_approvers (works offline if AD is down)."
     elif app_ad:
         ap_status, ap_kind, ap_via, ap_detail = "yes", "AD group", app_ad[0]["group"], "Matched via %s in portal_approve_groups." % (app_ad[0]["attribute"] or "AD")
+    elif app_pg:
+        ap_status, ap_kind, ap_via, ap_detail = "yes", "Portal grant", app_pg[0]["group"] or "Direct grant", "Granted live via Admin Access (%s)." % (app_pg[0]["attribute"] or "no expiry")
     elif tpl_app:
         ap_status, ap_kind, ap_via, ap_detail = "scoped", "Template override", tpl_app[0]["group"], "Approval access is scoped to specific workflows granted in Admin (access.json)."
     elif getattr(cfg, "approver_groups", None) and ad["degraded"]:
@@ -461,6 +471,8 @@ def build_my_access(cfg, portal, cn, access_rows_fn, template_allowed_fn, run_re
         ad_status, ad_kind, ad_via, ad_detail = "yes", "Named list", "portal_admins", "Your card CN is listed in portal_admins (works offline if AD is down)."
     elif adm_ad:
         ad_status, ad_kind, ad_via, ad_detail = "yes", "AD group", adm_ad[0]["group"], "Matched via %s in portal_admin_groups." % (adm_ad[0]["attribute"] or "AD")
+    elif adm_pg:
+        ad_status, ad_kind, ad_via, ad_detail = "yes", "Portal grant", adm_pg[0]["group"] or "Direct grant", "Granted live via Admin Access (%s). Admin page only." % (adm_pg[0]["attribute"] or "no expiry")
     elif not admins_configured:
         ad_status, ad_kind, ad_via, ad_detail = "no", "Not configured", "portal_admins / portal_admin_groups empty", "Admin page is closed to everyone until portal_admins or portal_admin_groups is configured."
     elif getattr(cfg, "admin_groups", None) and ad["degraded"]:
@@ -649,13 +661,15 @@ def build_my_access(cfg, portal, cn, access_rows_fn, template_allowed_fn, run_re
             continue
         if setting.startswith("template "):
             ad_role = "templates"
+        elif setting == "portal grant":
+            ad_role = "grants"
         else:
             ad_role = role_setting_map.get(setting) or role_fallback_map.get(role)
         _rec_match(ad_role, group)
 
     ad_g = getattr(cfg, "ad_groups", None)
     if ad_g is not None and hasattr(ad_g, "group_matches"):
-        extra_roles = ("wall_feedback", "wall_readers") + (("templates",) if is_admin else ())
+        extra_roles = ("wall_feedback", "wall_readers", "grants") + (("templates",) if is_admin else ())
         for extra_role in extra_roles:
             for grp, _ in ad_g.group_matches(extra_role, cn):
                 _rec_match(extra_role, grp)
@@ -683,6 +697,8 @@ def build_my_access(cfg, portal, cn, access_rows_fn, template_allowed_fn, run_re
                     continue
             elif gname.casefold() not in visible_tpl_exact and gname.casefold() not in visible_tpl_short:
                 continue
+        if grole == "grants" and not is_admin and not is_match:
+            continue
         if grole == "admins" and not is_admin:
             # 1.138.0: even anonymous rows disclose admin group counts and lookup results.
             continue

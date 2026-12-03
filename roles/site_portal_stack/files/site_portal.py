@@ -55,6 +55,7 @@ sys.path.insert(0, APP)
 import site_portal_filters as rules  # noqa: E402  the actions' loader and rules (the deploy checks with the same)
 import portal_access  # noqa: E402
 import portal_admin  # noqa: E402
+import portal_grants  # noqa: E402
 import site_aap  # noqa: E402  AAP's API (the same client as the jobs' modules)
 import ad_replication  # noqa: E402
 import netmap_history  # noqa: E402
@@ -661,6 +662,8 @@ class Config(object):
                                                   g("PORTAL_SEASON_SLEIGH", "1"))
         self.placement_template = g("PORTAL_VM_DEPLOY_PLACEMENT_TEMPLATE", "VM - deploy placement change")
         self.self_approval = flag(g("PORTAL_SELF_APPROVAL", "0"))
+        self.access_allow_self_grant = flag(g("PORTAL_ACCESS_ALLOW_SELF_GRANT", "0"))
+        self.grant_store = None
         # 1.120.0: approvers and requesters from AD groups (portal_approve_groups, portal_run_groups: names or DNs), read
         # over LDAP with the "LDAP Bind Account" login (the secret site-portal-ldap: JSON {user, password}) every
         # portal_ad_groups_seconds; 1.133.0: a card is ONE AD account, found by the forms in portal_ad_card_matches
@@ -935,11 +938,22 @@ class Config(object):
     def skin(self, value):
         self.configured_skin = rules.site_portal_skin(value)
 
+    def grant_has(self, role, cn):
+        return bool(self.grant_store is not None and cn and self.grant_store.has_role(self, role, cn))
+
+    def has_approver(self, cn):
+        return bool(cn) and (cn in self.approvers or self.grant_has("approve", cn))
+
+    def has_runner(self, cn):
+        return bool(cn) and (cn in self.requesters or self.grant_has("run", cn))
+
     def admin_allowed(self, cn):
-        # 1.133.0 (Neon): only the admin lists - both empty: nobody (never the run + approve lists)
-        if self.admins or self.admin_groups:
-            return bool(cn and (cn in self.admins or self.ad_groups and self.ad_groups.has("admins", cn)))
-        return False
+        # 1.133.0 (Neon): only the admin lists - both empty: nobody (never the run + approve lists); 1.154.0: + live portal Admin grants
+        if not cn:
+            return False
+        if (self.admins or self.admin_groups) and (cn in self.admins or (self.ad_groups and self.ad_groups.has("admins", cn))):
+            return True
+        return self.grant_has("admin", cn)
 
     def template_groups_for(self, cn, field=None):
         if self.ad_groups and getattr(self, "access", None):
@@ -958,7 +972,7 @@ class Config(object):
         return bool(self.readers or self.reader_groups)
 
     def viewer_133(self, cn):
-        """1.134.0 (Codex 1340 #2): whether the 1.133.0 lists alone let this card in (view, run, approve - named or AD).
+        """1.134.0 (Codex 1340 #2): whether the 1.133.0 lists alone let this card in (view, run, approve - named, AD, or live portal grant).
         The open run default ("both run lists empty: anyone who may view") counts only for them - never for someone who
         gets in only as an admin or by a template's saved group."""
         if not cn:
@@ -966,7 +980,8 @@ class Config(object):
         if not self.readers_restricted:
             return True
         return (list.__contains__(self.readers, cn) or bool(self.ad_groups and self.ad_groups.has("readers", cn))
-                or cn in self.requesters or cn in self.approvers)
+                or cn in self.requesters or cn in self.approvers
+                or self.grant_has("view", cn) or self.grant_has("run", cn) or self.grant_has("approve", cn))
 
     # The AD cache and container keep their original keys.
     access_lists = (("view", "readers", "portal_viewers", "portal_view_groups"),
@@ -984,6 +999,12 @@ class Config(object):
                     yield role, groups, group, attribute
             for field, group, attribute in self.template_groups_for(cn):
                 yield field.split("_")[0], "template " + field, group, attribute
+        if self.grant_store is not None and cn:
+            for g in self.grant_store.matching_grants(self, cn):
+                exp = g.get("expires_at") or "no expiry"
+                grp = g.get("subject") if g.get("target_type") == "group" else ""
+                for role in g.get("roles") or ():
+                    yield role, "portal grant", grp, exp
 
     def reader_match(self, cn):
         """The first list granting entry. An empty result means this card cannot view the portal."""
@@ -3357,7 +3378,7 @@ def _template_allowed(cfg, cn, action, permission="run", key=None, entry=None):
     if not cn:
         return False
     if permission == "approve":
-        default = cn in cfg.approvers
+        default = cfg.has_approver(cn)
         field = "approve_groups"
     elif isinstance(action.get("who"), list):
         # 1.133.0 (Neon): an action with its own who list - ONLY that list and the template's own run groups, never the
@@ -3366,7 +3387,7 @@ def _template_allowed(cfg, cn, action, permission="run", key=None, entry=None):
             return True
         return bool(not error and row.get("run_groups") and cfg.ad_groups and any(cfg.ad_groups.group_matches("templates", cn, row["run_groups"])))
     else:
-        default = cn in cfg.requesters
+        default = cfg.has_runner(cn)
         field = "run_groups"
         # A saved group or a confirmation switch cannot remove an existing Run grant (Codex #6: not during an AD outage
         # either - the open default, both general run lists empty, needs no directory). During a failed policy read
@@ -3427,6 +3448,16 @@ class Portal(object):
 
         cfg.access = portal_access.Store(cfg.data, self.log, groups_changed, controller=cfg.aap_url)
         cfg.access.read()
+
+        def grant_groups_changed(groups):
+            if hasattr(cfg.ad_groups, "want"):
+                with cfg.ad_groups.lock:
+                    cfg.ad_groups.want = dict(cfg.ad_groups.want, grants=list(groups))
+
+        cfg.grant_store = portal_grants.GrantStore(cfg.data, portal_log=self.log, on_groups_changed=grant_groups_changed)
+        if cfg.grant_store.warning:
+            self.log.add({"event": "portal_grant_store_warning", "code": cfg.grant_store.warning_code, "warning": cfg.grant_store.warning})
+        self.ad_search_limiter = portal_grants.SearchRateLimiter()
         # 1.140.0: server-side live default portal look (persisted in portal-look.json, audited in portal.log)
         cfg.look_store = portal_access.LookStore(cfg.data, self.log, getattr(cfg, "configured_skin", DEFAULT_SKIN), rules.SKIN_KEYS, DEFAULT_SKIN)
         cfg.look_store.read()
@@ -3497,6 +3528,14 @@ class Portal(object):
                      cfg.inventories_max, cfg.requesters, cfg.approvers, doc, cfg.approver_groups, cfg.requester_groups]
             self.catalog_key = hmac.digest(self.key, json.dumps(scope, sort_keys=True).encode(), "sha256")
             self._load_catalog()
+
+    @property
+    def ad_search_limiter(self):
+        return getattr(self.cfg, "ad_search_limiter", None)
+
+    @ad_search_limiter.setter
+    def ad_search_limiter(self, value):
+        self.cfg.ad_search_limiter = value
 
     def _load_catalog(self):
         try:
@@ -4250,7 +4289,7 @@ class Portal(object):
     def job_list(self, cn, scope="mine", limit=100):
         """The jobs the portal started that this person may see, newest first -> [{id, title, status, group, started, elapsed, by}] with AAP's status.
         scope all: every person's (the approvers only); mine: this person's."""
-        every = scope == "all" and cn in self.cfg.approvers
+        every = scope == "all" and self.cfg.has_approver(cn)
         recs = [r for r in reversed(self.log.read("launch")) if r.get("job_id") is not None and (every or r.get("user") == cn) and self.may_see(cn, r)][:limit]
         rows = {}
         if recs:
@@ -4287,7 +4326,7 @@ class Portal(object):
         out = {"running": len([j for j in jobs if j["group"] == "running"]),
                "recent": [{"id": j["id"], "title": j["title"], "group": j["group"], "status": j["status"]} for j in jobs
                           if j["group"] == "running" or j["id"] in set(x["id"] for x in jobs[:10])], "approvals": 0}
-        if cn in self.cfg.approvers or self.cfg.template_member(cn, "approve_groups"):
+        if self.cfg.has_approver(cn) or self.cfg.template_member(cn, "approve_groups"):
             # 1.92.0: from the approvals every viewer shares (pending(): no AAP call of its own); the ones new to this person make a toast
             code, data = self.approvals(cn)
             mine = [a for a in data.get("approvals", []) if a.get("may_decide")] if code == 200 else []
@@ -4361,7 +4400,7 @@ class Portal(object):
             return False
         # Codex 1340 r2 #11: the starter and the approvers see it as in 1.133.0 - when the 1.133.0 lists let them in; someone
         # who gets in only as an admin or by a saved group sees a run only through that run's own template grant
-        if (cn == rec.get("user") or cn in self.cfg.approvers) and self.cfg.viewer_133(cn):
+        if (cn == rec.get("user") or self.cfg.has_approver(cn)) and self.cfg.viewer_133(cn):
             return True
         a = self.actions.get(rec.get("action"))
         applied, _stale, err = access_rows(self.cfg)
@@ -4732,7 +4771,7 @@ class Portal(object):
                     ad_status = self.cfg.ad_read_status(cn)
                 a["ad_status"] = ad_status
                 a["reason"] += " " + ad_status
-        return 200, {"approvals": out, "self_approval": self.cfg.self_approval, "approver": bool(cn) and (cn in self.cfg.approvers or self.cfg.template_member(cn, "approve_groups"))}
+        return 200, {"approvals": out, "self_approval": self.cfg.self_approval, "approver": bool(cn) and (self.cfg.has_approver(cn) or self.cfg.template_member(cn, "approve_groups"))}
 
     def approval_of(self, wid, cn):
         """1.92.0, the job page: the approval workflow job wid waits for, as approvals() gives it to this person, or None."""
@@ -4777,7 +4816,7 @@ class Portal(object):
         if not record:
             return 404, {"error": "There is no placement job %d here." % jid}
         wid = record["workflow_job"]
-        if cn not in self.cfg.approvers and not self.visible(cn, wid) and not self.approval_of(wid, cn):
+        if not self.cfg.has_approver(cn) and not self.visible(cn, wid) and not self.approval_of(wid, cn):
             return 403, {"error": "You may not see this workflow."}
         return self._placement_result(record)
 
@@ -4944,20 +4983,20 @@ class Portal(object):
             return bool(template_allowed(self.cfg, cn, {"title": "ANCC Operations", "aap": {"type": "job", "name": ""}}, "run"))
 
     def can_edit_zta(self, cn):
-        """1.152.0: True when cn holds the Portal User (Run) role (portal_runners / portal_run_groups, or open default when both empty)."""
+        """1.152.0: True when cn holds the Portal User (Run) role (portal_runners / portal_run_groups / live Run grant, or open default when both empty)."""
         if not cn:
             return False
         with access_pinned(self.cfg):
-            if cn in self.cfg.requesters:
+            if self.cfg.has_runner(cn):
                 return True
             return bool(not self.cfg.requesters and not self.cfg.requester_groups and self.cfg.viewer_133(cn))
 
     def can_validate_zta(self, cn):
-        """1.152.0: True when cn holds the Portal Approver role (portal_approvers / portal_approve_groups)."""
+        """1.152.0: True when cn holds the Portal Approver role (portal_approvers / portal_approve_groups / live Approve grant)."""
         if not cn:
             return False
         with access_pinned(self.cfg):
-            return bool(cn in self.cfg.approvers)
+            return bool(self.cfg.has_approver(cn))
 
     def launch_ops_action(self, cn, ip, body):
         """1.150.0: Launch configured AAP job template for ANCC Operations host actions (unmanage/remanage/maint)."""
@@ -5069,7 +5108,7 @@ class Portal(object):
             self.log.add(dict(audit, why=reason))
             return code, {"error": message}
 
-        if cn not in self.cfg.approvers and not self.cfg.template_member(cn, "approve_groups"):
+        if not self.cfg.has_approver(cn) and not self.cfg.template_member(cn, "approve_groups"):
             return refused("cannot approve", approve_refusal(self.cfg, cn))
         code, listing = self.approvals(cn, fresh=True, with_placements=False)   # 1.92.0 review: never the shared 10 s read for a decision
         if code != 200:
@@ -6204,7 +6243,7 @@ def ring_html(pg, done, waiting):
 
 
 def job_list_html(cfg, portal, cn, items, sel, scope):
-    approver = cn in cfg.approvers
+    approver = cfg.has_approver(cn)
     counts = dict((g, len([x for x in items if x["group"] == g])) for g, _w in portal.GROUPS)
     seg = '<div class="seg2" role="group" aria-label="Whose jobs"><a class="%s" href="%sjobs?scope=mine">My jobs</a>%s</div>' % (
         "on" if scope != "all" else "", cfg.path,
@@ -6773,7 +6812,7 @@ def job_pane_html(cfg, portal, cn, jid, via=None, raw=False, scope="mine"):
 
 
 def jobs_page(cfg, portal, cn, sel=None, scope="mine", via=None, raw=False):
-    scope = "all" if scope == "all" and cn in cfg.approvers else "mine"
+    scope = "all" if scope == "all" and cfg.has_approver(cn) else "mine"
     items = portal.job_list(cn, scope)
     if sel is None and items:
         sel = items[0]["id"]
@@ -6830,7 +6869,7 @@ def deciders_html(cfg):
 
 
 def approvals_page(cfg, portal, cn):
-    approver = cn in cfg.approvers or cfg.template_member(cn, "approve_groups")
+    approver = cfg.has_approver(cn) or cfg.template_member(cn, "approve_groups")
     body = ('<div class="hero"><p class="crumb"><span class="eyebrow">Portal</span></p><h1>Approvals</h1><p class="lede">Every workflow waiting for a decision that the portal\'s account can see.%s</p></div>'
             '%s<p><b>Access</b> &mdash; %s</p><p class="note">AAP records each decision made here as the portal\'s own account. The portal\'s log keeps who decided: '
             'your name, the decision and the time.</p><p class="status" id="a-status" aria-live="polite">Asking AAP…</p>'
@@ -8384,7 +8423,7 @@ def wall_may_read_feedback(cfg, cn):
         return False
     if cfg.wall_feedback_readers:
         return bool(cfg.ad_groups is not None and cfg.ad_groups.has("wall_readers", cn))
-    return cn in cfg.approvers
+    return cfg.has_approver(cn)
 
 
 class WallFeedback(object):
@@ -8720,7 +8759,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None):
             path = urllib.parse.urlsplit(self.path).path
             if path in ("/access", "/my-access", "/api/access") and getattr(cfg, "my_access", False):
                 return True                              # 1.138.0: any authenticated user may inspect their own access (read-only)
-            if path in ("/admin", "/ops/feedback", "/ops/feedback.csv", "/api/ops/feedback"):
+            if path in ("/admin", "/ops/feedback", "/ops/feedback.csv", "/api/ops/feedback") or path.startswith("/api/admin/"):
                 return cfg.admin_allowed(cn)
             if not cfg.template_member(cn):
                 return False
@@ -8748,10 +8787,17 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None):
             self._send(403, message_page(cfg, "Admin access", reason, cn, kind="bad"), "text/html; charset=utf-8")
             return False
 
-        def _admin_page(self, cn, body):
+        def _admin_allowed_api(self, cn, path):
+            if cfg.admin_allowed(cn):
+                return True
+            portal.log.add({"event": "refused", "user": cn, "ip": self._ip(), "path": path[:200], "why": "not a portal admin"})
+            self._send(403, {"error": "Admin access required."})
+            return False
+
+        def _admin_page(self, cn, body, status=200):
             head = ('<link rel="stylesheet" href="%sstatic/admin.css?v=%s"><script defer src="%sstatic/admin.js?v=%s"></script>' %
                     (esc(cfg.path), static_version("admin.css"), esc(cfg.path), static_version("admin.js")))
-            return self._send(200, shell(cfg, "Admin", body, cn, portal.token(cn), page="admin", head=head), "text/html; charset=utf-8")
+            return self._send(status, shell(cfg, "Admin", body, cn, portal.token(cn), page="admin", head=head), "text/html; charset=utf-8")
 
         def _deny(self, why, api):
             if api:
@@ -8852,6 +8898,35 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None):
                             described(row["description"]) or {"Does": row["description"] or "No description in AAP."},
                             changes_servers(name), CARD_GROUPS.get(area, CARD_GROUPS["Other"])[1])
                 return self._admin_page(cn, portal_admin.render(portal, cn, query, metadata))
+            if path == "/api/admin/ad-search":
+                if not self._admin_allowed_api(cn, path):
+                    return
+                ok, retry = portal.ad_search_limiter.allow(cn)
+                if not ok:
+                    return self._send(429, {"error": "Too many AD searches: wait %d seconds." % retry})
+                q = (urllib.parse.parse_qs(u.query).get("q") or [""])[-1]
+                res = portal_grants.search_directory(cfg, q, actor_cn=cn, skip_limiter=True)
+                for item in res.get("results") or []:
+                    try:
+                        is_self, self_warn = portal_grants.check_self_target_warning(cfg, cn, item, skip_limiter=True)
+                        item["is_self"] = is_self
+                        if self_warn:
+                            item["self_check_warning"] = self_warn
+                    except portal_grants.GroupTooLargeError as exc:
+                        item["is_self"] = False
+                        item["group_too_large"] = True
+                        item["error_code"] = exc.code
+                        item["error"] = str(exc)
+                res["allow_self_grant"] = bool(cfg.access_allow_self_grant)
+                return self._send(200, res)
+            if path == "/api/admin/effective-access":
+                if not self._admin_allowed_api(cn, path):
+                    return
+                ok, retry = portal.ad_search_limiter.allow(cn)
+                if not ok:
+                    return self._send(429, {"error": "Too many AD searches: wait %d seconds." % retry})
+                q = (urllib.parse.parse_qs(u.query).get("q") or [""])[-1]
+                return self._send(200, portal_grants.effective_access(cfg, q, actor_cn=cn, skip_limiter=True))
             # 1.79.9: the report website's files need nothing of AAP - served before the actions are looked at
             if path == "/reports" or path.startswith("/reports/"):
                 return self._report(path[len("/reports"):] or "/")
@@ -9344,8 +9419,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None):
                 q = urllib.parse.parse_qs(u.query)
                 scope = (q.get("scope") or ["mine"])[-1]
                 if (q.get("list") or [""])[-1]:
-                    items = portal.job_list(cn, "all" if scope == "all" and cn in cfg.approvers else "mine")
-                    return self._send(200, job_list_html(cfg, portal, cn, items, None, "all" if scope == "all" and cn in cfg.approvers else "mine"), "text/html; charset=utf-8")
+                    items = portal.job_list(cn, "all" if scope == "all" and cfg.has_approver(cn) else "mine")
+                    return self._send(200, job_list_html(cfg, portal, cn, items, None, "all" if scope == "all" and cfg.has_approver(cn) else "mine"), "text/html; charset=utf-8")
                 return self._send(200, jobs_page(cfg, portal, cn, None, scope), "text/html; charset=utf-8")
             m = re.match(r"^/(api/)?jobs/(\d{1,12})(/progress)?$", path)
             if m:
@@ -9374,7 +9449,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None):
                     lst = (q.get("list") or [""])[-1]
                     body = job_pane_html(cfg, portal, cn, int(m.group(2)), via, q.get("output") == ["raw"], lst)
                     if lst:                                     # 1.79.6: and the list, in the same answer - one request a turn, one poll
-                        sc = "all" if lst == "all" and cn in cfg.approvers else "mine"
+                        sc = "all" if lst == "all" and cfg.has_approver(cn) else "mine"
                         body += job_list_html(cfg, portal, cn, portal.job_list(cn, sc), None, sc)
                     return self._send(200, body, "text/html; charset=utf-8")
                 return self._send(200, job_page(cfg, portal, cn, int(m.group(2)), via, (q.get("scope") or ["mine"])[-1], q.get("output") == ["raw"]), "text/html; charset=utf-8")
@@ -9425,7 +9500,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None):
                 qs = urllib.parse.parse_qs(u.query).get("q", [""])[-1]
                 return self._send(200, {"hosts": portal.aap.host_search(qs)})
             if path == "/api/me":
-                return self._send(200, {"user": cn, "approver": cn in cfg.approvers or cfg.template_member(cn, "approve_groups"),
+                return self._send(200, {"user": cn, "approver": cfg.has_approver(cn) or cfg.template_member(cn, "approve_groups"),
                                         "reader_match": cfg.reader_match(cn),
                                         "actions": [a["name"] for a in portal.mine(cn)]})
             return self._send(404, {"error": "not found"} if api else message_page(cfg, "Not here", "There is nothing at this address.", cn),
@@ -9531,11 +9606,32 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None):
                         location += "?tab=appearance&look_saved=applied"
                     elif op == "undo-default-look":
                         location += "?tab=appearance&look_saved=restored"
+                    elif op in ("grant-add", "grant-remove"):
+                        location += "?tab=grants&msg=" + (body or op)
                     return self._send(303, b"", "text/plain", [("Location", location)])
                 return self._admin_page(cn, body)
+            except PermissionError as exc:
+                return self._send(403, message_page(cfg, "Read-only setting", str(exc), cn, "bad"), "text/html; charset=utf-8")
+            except portal_grants.SearchRateLimitError as exc:
+                return self._send(429, message_page(cfg, "Too many AD searches", str(exc), cn, "bad"), "text/html; charset=utf-8", [("Retry-After", str(exc.retry_after))])
             except ValueError as exc:
                 return self._send(400, message_page(cfg, "Access settings", str(exc), cn, "bad"), "text/html; charset=utf-8")
             except OSError:
+                op = (form.get("op") or [""])[-1]
+                if op in ("grant-add", "grant-remove") and getattr(cfg, "grant_store", None) is not None:
+                    try:
+                        cfg.grant_store.reload()
+                    except (OSError, ValueError):
+                        pass
+                    def _meta(row):
+                        name, labels = row["name"], row["labels"]
+                        area = next((v[len(cfg.label_area):] for v in labels if cfg.label_area and v.startswith(cfg.label_area)), "Other")
+                        title = cfg.titles.get(name.casefold()) or next((t for t in
+                                (rules.site_portal_title_label(v, cfg.label_title) for v in sorted(labels)) if t), name)
+                        return (title, card_icon(name, area, icon_label(labels, cfg.label_icon)),
+                                described(row["description"]) or {"Does": row["description"] or "No description in AAP."},
+                                changes_servers(name), CARD_GROUPS.get(area, CARD_GROUPS["Other"])[1])
+                    return self._admin_page(cn, portal_admin.render(portal, cn, {"tab": "grants", "err": "not-saved"}, _meta), status=503)
                 return self._send(503, message_page(cfg, "Storage unavailable", "Check the portal data volume and reload the admin page.", cn, "bad"), "text/html; charset=utf-8")
 
         def _form_post(self, name, cn):
