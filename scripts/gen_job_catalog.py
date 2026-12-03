@@ -213,6 +213,13 @@ SURVEYS = {
         {"question_name": "Which checks?", "variable": "health_checks", "type": "multiselect",
          "choices": ["daily", "weekly", "all", "disk", "services", "performance", "time", "network", "eventlog", "security", "audit",
                      "accounts", "certs", "patching"], "default": "daily", "required": False}],
+    "VMware - certificate mode history": [   # docs/VMWARE.md, Certificate mode history
+        {"question_name": "vCenters to check (optional; empty = all configured vCenters)", "variable": "vmware_cert_mode_vcenters",
+         "type": "text", "required": False},
+        {"question_name": "History window in hours (default 720 = 30 days)", "variable": "vmware_cert_mode_hours",
+         "type": "integer", "min": 1, "max": 8760, "default": 720, "required": False},
+        {"question_name": "Run optional ACT review?", "variable": "vmware_cert_mode_act",
+         "type": "multiplechoice", "choices": ["false", "true"], "default": "false", "required": False}],
     "VMware - certificate renewal": [dict(VMWARE_FIX_DOMAIN_QUESTION)],
     "VMware - certificate request": [   # docs/VMWARE.md, Request a certificate now
         {"question_name": "Which vCenter or ESXi hosts need a certificate?", "variable": "vmware_cert_request_for",

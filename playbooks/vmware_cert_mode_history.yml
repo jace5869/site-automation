@@ -1,0 +1,22 @@
+---
+# VMWARE CERTIFICATE MODE HISTORY - read-only. Shows each vCenter's current vpxd.certmgmt.mode and
+# other vpxd.certmgmt.* options, retained OptionManager.updateValues tasks and certmgmt events
+# (with user, client IP and user agent when present), vpxd DiagnosticManager log matches (no SSH),
+# and each ESXi host's certificate issuer (VMCA vs custom CA) and not-before date.
+# Optional ACT review card (vmware_cert_mode_act: false by default).
+# Never fails because logs or history are missing; fails only when no vCenter is reachable.
+#
+# Credential: "VMware vCenter" (read-only + Global > Diagnostics for vpxd logs; works without Diagnostics).
+# Optional credential: "ACT model key" when vmware_cert_mode_act: true. Runs on localhost; no Limit.
+# docs/VMWARE.md, "Certificate mode history".
+#   ansible-playbook playbooks/vmware_cert_mode_history.yml
+#   ansible-playbook playbooks/vmware_cert_mode_history.yml -e vmware_cert_mode_hours=720
+- name: VMware certificate mode history
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Read vCenter certificate mode options, tasks, events, vpxd logs, and ESXi host certificates
+      ansible.builtin.include_role:
+        name: vmware_vm
+        tasks_from: cert_mode_history.yml

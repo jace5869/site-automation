@@ -28,6 +28,7 @@ options:
   begin: {description: The window's start (UTC, 2026-10-23T08:00:00Z); empty = I(hours) before now., type: str, default: ""}
   end: {description: The window's end (UTC); empty = now., type: str, default: ""}
   match: {description: A line not marked warning / error / critical is kept when it matches this (any case)., type: str}
+  match_only: {description: Keep only lines matching I(match) (ignore warning / error / critical lines that do not match)., type: bool, default: false}
   read_lines: {description: Read back at most this many lines from the end of each log., type: int, default: 20000}
   max_lines: {description: Keep at most this many lines per log (the newest)., type: int, default: 500}
   max_line_chars: {description: Cut a line at this many characters., type: int, default: 400}
@@ -111,10 +112,10 @@ def parse_line(line):
     return t, level, app, rest.strip()
 
 
-def keep_lines(lines, begin, match, host, log, max_lines=500, max_chars=400, end=""):
+def keep_lines(lines, begin, match, host, log, max_lines=500, max_chars=400, end="", match_only=False, log_key=""):
     """The lines worth reading: in the window (begin <= time <= end, ISO strings; end '' = now), marked warning / error /
-    critical or matching match (a compiled regex); a line without a time continues the one before.
-    -> the newest max_lines, as log analysis entries."""
+    critical or matching match (a compiled regex) - or only matching match when match_only is true; a line without a time
+    continues the one before. -> the newest max_lines, as log analysis entries."""
     out, last_kept = [], False
     for raw in lines or []:
         t, level, app, msg = parse_line(raw)
@@ -127,10 +128,17 @@ def keep_lines(lines, begin, match, host, log, max_lines=500, max_chars=400, end
         last_kept = False
         if (begin and t < begin) or (end and t > end):
             continue
-        if not level and not (match is not None and match.search(msg)):
+        matched = match is not None and (bool(match.search(msg)) or (match_only and bool(match.search(str(raw or "")))))
+        if match_only:
+            if not matched:
+                continue
+        elif not level and not matched:
             continue
-        out.append({"host": host, "source": log, "time": t, "level": level, "app": app or log,
-                    "message": " ".join(msg.split())[:max_chars]})
+        item = {"host": host, "source": log, "time": t, "level": level, "app": app or log,
+                "message": " ".join(msg.split())[:max_chars]}
+        if log_key:
+            item["log_key"] = log_key
+        out.append(item)
         last_kept = True
     return out[-max_lines:] if max_lines and len(out) > max_lines else out
 
@@ -204,7 +212,7 @@ def _read_logs(dm, host_ref, name, kind, vcenter, wanted, p, begin, rx):
             return row
         offered = list(wanted)                 # the list could not be read: try the names as keys
     for w, key in log_keys(offered, wanted):
-        src = {"name": w, "lines": 0, "read": 0, "error": ""}
+        src = {"name": w, "key": key or "", "lines": 0, "read": 0, "error": ""}
         row["sources"].append(src)
         if key is None:
             src["error"] = "not offered"
@@ -215,7 +223,8 @@ def _read_logs(dm, host_ref, name, kind, vcenter, wanted, p, begin, rx):
             src["error"] = why_not(e)
             continue
         src["read"] += len(lines)
-        kept = keep_lines(lines, begin, rx, name, w, p["max_lines"], p["max_line_chars"], p["end"] or "")
+        kept = keep_lines(lines, begin, rx, name, w, p["max_lines"], p["max_line_chars"], p["end"] or "",
+                          bool(p.get("match_only")), key if key != w else "")
         src["lines"] += len(kept)
         row["entries"].extend(kept)
     errs = [s["error"] for s in row["sources"] if s["error"] and s["error"] != "not offered"]
@@ -265,7 +274,7 @@ def main():
                            esxi_logs=dict(type="list", elements="str", default=["hostd", "vmkernel", "vpxa"]),
                            esxi_hosts=dict(type="list", elements="str", default=[]),
                            hours=dict(type="float", default=24), begin=dict(type="str", default=""), end=dict(type="str", default=""),
-                           match=dict(type="str"),
+                           match=dict(type="str"), match_only=dict(type="bool", default=False),
                            read_lines=dict(type="int", default=20000), max_lines=dict(type="int", default=500),
                            max_line_chars=dict(type="int", default=400), now=dict(type="float")),
         supports_check_mode=True,

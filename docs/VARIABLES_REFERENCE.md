@@ -3154,6 +3154,15 @@ File: `roles/vmware_vm/defaults/main.yml`
 | `vmware_cert_dir_port` | `445` | SMB TCP port |
 | `vmware_cert_install_host_wait` | `300` | Seconds a host may take, after the install, until vCenter shows its new certificate (reconnected if vCenter lost it). |
 | `vmware_cert_install_vcenter_wait` | `1800` | Seconds vCenter may take to serve its new certificate on its port: before vCenter 8.0 Update 2 its services restart. |
+| `vmware_cert_mode_vcenters` | `[]` | ---- VMware certificate mode history (playbooks/vmware_cert_mode_history.yml, read-only) ---- Optional list (or comma/newline-separated survey text) of vCenters to inspect; [] = VMWARE_HOST + vmware_vcenters. |
+| `vmware_cert_mode_hours` | `720` | Lookback window in hours for vCenter task/event history and vpxd logs (default 720 = 30 days, vCenter's default retention). |
+| `vmware_cert_mode_log_match` | `"certmgmt"` | Case-insensitive regex matched on vpxd logs via DiagnosticManager (no SSH; loose match because vpxd formats vary). |
+| `vmware_cert_mode_log_read_lines` | `50000` | Maximum lines read back from the end of each vpxd log via DiagnosticManager. |
+| `vmware_cert_mode_log_max_lines` | `200` | Maximum matched certmgmt log lines kept per vpxd log. |
+| `vmware_cert_mode_max_events` | `10000` | Maximum API events scanned per vCenter in the window (oldest event read is still reported). |
+| `vmware_cert_mode_max_tasks` | `5000` | Maximum API tasks scanned per vCenter in the window. |
+| `vmware_cert_mode_act` | `false` | Optional ACT review card at the end of the report (off by default; needs the "ACT model key" credential). |
+| `vmware_cert_mode_act_model_timeout` | `"{{ site_act_model_timeout \| default(600) }}"` | Seconds ACT may take for its optional certificate mode review. |
 | `vmware_trust_esxi` | `true` | ---- VMware trust store report (playbooks/vmware_trust_report.yml) ---- vCenter's trusted roots and each ESXi host's trusted CAs; false = vCenter only (the ESXi hosts left out) |
 | `vm_capacity_clusters` | `[]` | ---- vSphere capacity planning (playbooks/vm_capacity_report.yml) ---- only these clusters (names; * and ? allowed); [] = every cluster |
 | `vm_capacity_history_days` | `120` | The history: vCenter's own daily statistics (cluster CPU and memory, datastore space), kept a year at statistics level 1. Read this many days; the growth is a straight line over the last vm_capacity_trend_days, with at least vm_capacity_min_samples daily values. |

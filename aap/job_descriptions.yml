@@ -410,6 +410,11 @@ templates:
     targets: "vCenter via its API from the AAP side (VMware vCenter credential, read-only is enough); no Limit"
     produces: "Report email and report website page; job artifacts (vmware_certs)"
     supports: "Run constraint=Reads only (no hosts); writes the report email and website if set, cert inventory files/SQL only if switched on; never ServiceNow"
+  "VMware - certificate mode history":
+    does: "Shows vpxd.certmgmt.mode, OptionManager.updateValues tasks, certmgmt events, vpxd log matches (no SSH), and ESXi host cert issuers."
+    targets: "vCenter via its API from the AAP side (VMware vCenter credential; optional ACT model key with vmware_cert_mode_act); no Limit"
+    produces: "Report email, report website page, and job artifacts (vmware_cert_mode_history)"
+    supports: "Run constraint=Read-only (no SSH, no changes on vCenter or ESXi); writes email and report website when set"
   "VMware - certificate renewal":
     does: "For each vCenter or ESXi certificate due: a ServiceNow incident (or catalog order) and a CSR made on vCenter or the host, attached to it."
     targets: "vCenter via its API from the AAP side (VMware vCenter credential); ServiceNow API; no Limit"

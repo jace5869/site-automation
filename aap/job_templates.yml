@@ -1741,6 +1741,44 @@ job_templates:
       produces: Report email and report website page; job artifacts (vmware_certs)
       supports: Run constraint=Reads only (no hosts); writes the report email and website if set, cert inventory files/SQL
         only if switched on; never ServiceNow
+  - name: VMware - certificate mode history
+    playbook: playbooks/vmware_cert_mode_history.yml
+    credentials: [vmware]
+    optional_credentials: [act_model_key]
+    ask_limit: false
+    ask_variables: false
+    ask_inventory: false
+    ee: all
+    variables_file: aap/extra_vars/vmware_cert_mode_history.yml
+    area: Certificates
+    skip_areas: [VMware, Certificates]
+    survey:
+      - question_name: vCenters to check (optional; empty = all configured vCenters)
+        variable: vmware_cert_mode_vcenters
+        type: text
+        required: false
+      - question_name: History window in hours (default 720 = 30 days)
+        variable: vmware_cert_mode_hours
+        type: integer
+        min: 1
+        max: 8760
+        default: 720
+        required: false
+      - question_name: Run optional ACT review?
+        variable: vmware_cert_mode_act
+        type: multiplechoice
+        choices:
+          - 'false'
+          - 'true'
+        default: 'false'
+        required: false
+    description:
+      does: Shows vpxd.certmgmt.mode, OptionManager.updateValues tasks, certmgmt events, vpxd log matches (no SSH), and ESXi
+        host cert issuers.
+      targets: vCenter via its API from the AAP side (VMware vCenter credential; optional ACT model key with vmware_cert_mode_act);
+        no Limit
+      produces: Report email, report website page, and job artifacts (vmware_cert_mode_history)
+      supports: Run constraint=Read-only (no SSH, no changes on vCenter or ESXi); writes email and report website when set
   - name: VMware - certificate renewal
     playbook: playbooks/vmware_cert_renew.yml
     credentials: [vmware, servicenow]

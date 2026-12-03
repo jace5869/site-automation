@@ -112,6 +112,7 @@ you change ([SETUP_AAP.md](SETUP_AAP.md#step-9-the-other-job-templates)).
 | Windows - cancel a scheduled restart | `playbooks/win_restart_cancel.yml` | On demand (Check first = what it removes) | [WINDOWS.md](WINDOWS.md#schedule-a-restart) |
 | VMware - trust store report | `playbooks/vmware_trust_report.yml` | Report | [TRUST_STORES.md](TRUST_STORES.md#vmware) |
 | VMware - certificate report | `playbooks/vmware_cert_report.yml` | Report | [VMWARE.md](VMWARE.md#set-it-up-2) |
+| VMware - certificate mode history | `playbooks/vmware_cert_mode_history.yml` | Report | [VMWARE.md](VMWARE.md#certificate-mode-history) |
 | VMware - certificate renewal | `playbooks/vmware_cert_renew.yml` | Watch | [VMWARE.md](VMWARE.md#certificates-of-vcenter-and-the-esxi-hosts-incidents-and-csrs-weekly) |
 | VMware - certificate request | `playbooks/vmware_cert_request.yml` | On demand | [VMWARE.md](VMWARE.md#request-a-certificate-now) |
 | VMware - certificate install - check | `playbooks/vmware_cert_install_check.yml` | Workflow step | [VMWARE.md](VMWARE.md#set-it-up-3), workflow 39: [WORKFLOWS_AND_SCHEDULES.md](WORKFLOWS_AND_SCHEDULES.md#39-vcenter-and-esxi-certificate-install-with-an-approval) |

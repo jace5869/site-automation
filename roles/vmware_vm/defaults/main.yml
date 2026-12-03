@@ -652,6 +652,26 @@ vmware_cert_install_host_wait: 300
 # Seconds vCenter may take to serve its new certificate on its port: before vCenter 8.0 Update 2 its services restart.
 vmware_cert_install_vcenter_wait: 1800
 
+# ---- VMware certificate mode history (playbooks/vmware_cert_mode_history.yml, read-only) ----
+# Optional list (or comma/newline-separated survey text) of vCenters to inspect; [] = VMWARE_HOST + vmware_vcenters.
+vmware_cert_mode_vcenters: []
+# Lookback window in hours for vCenter task/event history and vpxd logs (default 720 = 30 days, vCenter's default retention).
+vmware_cert_mode_hours: 720
+# Case-insensitive regex matched on vpxd logs via DiagnosticManager (no SSH; loose match because vpxd formats vary).
+vmware_cert_mode_log_match: "certmgmt"
+# Maximum lines read back from the end of each vpxd log via DiagnosticManager.
+vmware_cert_mode_log_read_lines: 50000
+# Maximum matched certmgmt log lines kept per vpxd log.
+vmware_cert_mode_log_max_lines: 200
+# Maximum API events scanned per vCenter in the window (oldest event read is still reported).
+vmware_cert_mode_max_events: 10000
+# Maximum API tasks scanned per vCenter in the window.
+vmware_cert_mode_max_tasks: 5000
+# Optional ACT review card at the end of the report (off by default; needs the "ACT model key" credential).
+vmware_cert_mode_act: false
+# Seconds ACT may take for its optional certificate mode review.
+vmware_cert_mode_act_model_timeout: "{{ site_act_model_timeout | default(600) }}"
+
 # ---- VMware trust store report (playbooks/vmware_trust_report.yml) ----
 # vCenter's trusted roots and each ESXi host's trusted CAs; false = vCenter only (the ESXi hosts left out)
 vmware_trust_esxi: true

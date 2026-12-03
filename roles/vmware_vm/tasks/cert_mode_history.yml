@@ -1,0 +1,124 @@
+---
+# VMWARE CERTIFICATE MODE HISTORY (playbooks/vmware_cert_mode_history.yml), read-only on localhost
+# against vCenter (pyVmomi only; no SSH).
+# Never fails because logs, task/event history, or ESXi host certs are missing; fails only with
+# SA-VMCMODE-01 when no vCenter is reachable (or no VMware vCenter credential is attached).
+- name: VMware cert mode | a vCenter credential is attached
+  ansible.builtin.include_tasks: credential.yml
+
+- name: VMware cert mode | resolve target vCenters list
+  ansible.builtin.set_fact:
+    _vcm_vcenters: "{{ vmware_cert_mode_vcenters | vmware_cert_mode_vcenter_list(vmware_vcenters) }}"
+    _vcm_only: "{{ vmware_cert_mode_vcenters | vmware_cert_mode_vcenter_list([]) }}"
+
+- name: VMware cert mode | read vCenter options, task history, and event history (pyVmomi)
+  site_vmware_cert_mode:
+    vcenters: "{{ _vcm_vcenters }}"
+    validate_certs: "{{ vmware_validate_certs | bool }}"
+    hours: "{{ vmware_cert_mode_hours | float }}"
+    max_events: "{{ vmware_cert_mode_max_events | int }}"
+    max_tasks: "{{ vmware_cert_mode_max_tasks | int }}"
+    now: "{{ _vm_now | default(omit) }}"
+  register: _vcm_mode_read
+  check_mode: false
+
+- name: VMware cert mode | read ESXi host certificates (reuses site_vmware_certs read)
+  site_vmware_certs:
+    action: read
+    vcenters: "{{ _vcm_vcenters }}"
+    esxi: true
+    validate_certs: "{{ vmware_validate_certs | bool }}"
+  register: _vcm_certs_read
+  ignore_errors: true
+  check_mode: false
+
+- name: VMware cert mode | read vpxd logs via DiagnosticManager (no SSH; optional privilege)
+  site_vmware_logs:
+    vcenters: "{{ _vcm_vcenters }}"
+    validate_certs: "{{ vmware_validate_certs | bool }}"
+    vcenter_logs: [vpxd]
+    esxi_logs: []
+    hours: "{{ vmware_cert_mode_hours | float }}"
+    match: "{{ vmware_cert_mode_log_match }}"
+    match_only: true
+    read_lines: "{{ vmware_cert_mode_log_read_lines | int }}"
+    max_lines: "{{ vmware_cert_mode_log_max_lines | int }}"
+    now: "{{ _vm_now | default(omit) }}"
+  register: _vcm_logs_read
+  ignore_errors: true
+  check_mode: false
+
+- name: VMware cert mode | analyze options, timeline, attribution, and host certificates
+  ansible.builtin.set_fact:
+    _vcm_analysis: >-
+      {{ _vcm_mode_read | vmware_cert_mode_analyze(_vcm_certs_read | default({}), _vcm_logs_read | default({}), {
+           'vmca_issuers': vmware_cert_vmca_issuers | default([], true),
+           'only_vcenters': _vcm_only,
+           'hours': vmware_cert_mode_hours | float,
+           'time_zone': report_time_zone | default('Europe/Berlin', true),
+           'site_label': site_name | default(report_email_header_text | default('VMware report'), true),
+           'act_enabled': vmware_cert_mode_act | bool}) }}
+    _vcm_act: "{{ {'asked': false, 'shown': false} }}"
+
+- name: VMware cert mode | optional ACT review (vmware_cert_mode_act, off by default)
+  when: vmware_cert_mode_act | bool
+  block:
+    - name: VMware cert mode | prepare ACT review evidence
+      ansible.builtin.set_fact:
+        _vcm_act_in: >-
+          {{ _vcm_analysis | vmware_cert_mode_act_input({
+               'extra': site_act_extra_instructions | default('')}) }}
+
+    - name: VMware cert mode | ask ACT in evidence mode (runs no commands)
+      ansible.builtin.include_role:
+        name: site_act
+        tasks_from: evidence_batches.yml
+        public: true
+      vars:
+        _eb_batches: "{{ [{'items': _vcm_act_in['items'], 'evidence': _vcm_act_in.evidence, 'task': _vcm_act_in.task}] }}"
+        _eb_check_url: true
+        _eb_retry_unreadable: false
+        _ea_names: "{{ _vcm_act_in.names }}"
+        _ea_model_timeout: "{{ vmware_cert_mode_act_model_timeout }}"
+
+    - name: VMware cert mode | parse ACT review card
+      ansible.builtin.set_fact:
+        _vcm_act: >-
+          {{ _vcm_analysis | vmware_cert_mode_act_section({'raw': _ea_raw | default('')}, {
+               'asked': true,
+               'ran': _ea_ran | default(false) | bool,
+               'reason': _ea_reason | default(_ea_why_not | default('')),
+               'model': _ea_model | default('')}) }}
+  rescue:
+    - name: VMware cert mode | ACT review unavailable (job stays green)
+      ansible.builtin.set_fact:
+        _vcm_act: >-
+          {{ _vcm_analysis | vmware_cert_mode_act_section({}, {
+               'asked': true,
+               'ran': false,
+               'reason': (ansible_failed_result.msg | default('ACT review failed') | string | truncate(200))}) }}
+
+- name: VMware cert mode | build report document and web page
+  ansible.builtin.set_fact:
+    _vcm_doc: "{{ _vcm_analysis | vmware_cert_mode_report(_vcm_act) }}"
+    _vcm_html: "{{ _vcm_analysis | vmware_cert_mode_html(_vcm_act) }}"
+
+- name: VMware cert mode | publish report (console, email, report website)
+  ansible.builtin.include_tasks: report.yml
+  vars:
+    _vm_vcenters: "{{ _vcm_mode_read.vcenters }}"
+    _vm_report_doc: "{{ _vcm_doc }}"
+    _vm_report_html: "{{ _vcm_html }}"
+    _vm_report_subject: "{{ _vcm_doc.title }}"
+    _vm_report_lines: "{{ (_vcm_doc | report_text).splitlines() }}"
+
+- name: VMware cert mode | publish result as job artifact (vmware_cert_mode_history)
+  ansible.builtin.set_stats:
+    data:
+      vmware_cert_mode_history: >-
+        {{ {'read_at': _vcm_analysis.read_at,
+            'hours': vmware_cert_mode_hours | float,
+            'status': _vcm_analysis.status,
+            'vcenters': _vcm_analysis.vcenters | map(attribute='vcenter') | list,
+            'modes': dict(_vcm_analysis.vcenters | map(attribute='vcenter') | zip(_vcm_analysis.vcenters | map(attribute='mode'))),
+            'attribution': dict(_vcm_analysis.vcenters | map(attribute='vcenter') | zip(_vcm_analysis.vcenters | map(attribute='last_change') | map(attribute='status')))} }}

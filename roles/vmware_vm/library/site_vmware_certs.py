@@ -189,8 +189,9 @@ def cert_meta(c):
 
 
 def cert_record(der, now=None):
-    """A certificate (DER) -> {subject, issuer, sans, not_after, expires, days, self_signed}, and cert_meta's fields."""
+    """A certificate (DER) -> {subject, issuer, sans, not_before, not_after, expires, days, self_signed}, and cert_meta's fields."""
     c = x509.load_der_x509_certificate(der)
+    nb = c.not_valid_before_utc if hasattr(c, "not_valid_before_utc") else utc(c.not_valid_before)
     na = c.not_valid_after_utc if hasattr(c, "not_valid_after_utc") else utc(c.not_valid_after)
     try:
         ext = c.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
@@ -198,7 +199,8 @@ def cert_record(der, now=None):
     except x509.ExtensionNotFound:
         sans = []
     subject, issuer = c.subject.rfc4514_string(), c.issuer.rfc4514_string()
-    return {"subject": subject, "issuer": issuer, "sans": sans, "not_after": na.strftime("%Y-%m-%d %H:%M UTC"),
+    return {"subject": subject, "issuer": issuer, "sans": sans, "not_before": nb.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "not_after": na.strftime("%Y-%m-%d %H:%M UTC"),
             "expires": na.strftime("%Y-%m-%d"), "public_key_sha256": spki_sha256(c), "days": days_left(na, now), "self_signed": c.subject == c.issuer,
             "parts": [[PART.get(a.oid.dotted_string, a.oid.dotted_string), a.value] for a in c.subject], **cert_meta(c)}
 
@@ -416,7 +418,8 @@ def _pem_meta(pem):
         c = x509.load_pem_x509_certificate(bytes(pem))
     except Exception:                           # noqa: BLE001
         return {}
-    m = dict(cert_meta(c), public_key_sha256=spki_sha256(c))
+    nb = c.not_valid_before_utc if hasattr(c, "not_valid_before_utc") else utc(c.not_valid_before)
+    m = dict(cert_meta(c), public_key_sha256=spki_sha256(c), not_before=nb.strftime("%Y-%m-%dT%H:%M:%SZ"))
     try:
         ext = c.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
         m["sans"] = [str(n) for n in ext.get_values_for_type(x509.DNSName)] + [str(n) for n in ext.get_values_for_type(x509.IPAddress)]
@@ -459,8 +462,11 @@ def _read(content, name, esxi, timeout, certs, not_checked):
                 not_checked.append({"vcenter": name, "kind": "esxi", "name": h.name, "cluster": cluster, "why": "the host reports no certificate"})
                 continue
             na = utc(info.notAfter)
+            nb_raw = getattr(info, "notBefore", None)
+            nb_iso = utc(nb_raw).strftime("%Y-%m-%dT%H:%M:%SZ") if nb_raw is not None else ""
             certs.append({"vcenter": name, "kind": "esxi", "name": h.name, "cluster": cluster, "datacenter": dc,
                           "subject": info.subject or "", "issuer": info.issuer or "", "sans": [],
+                          "not_before": nb_iso,
                           "not_after": na.strftime("%Y-%m-%d %H:%M UTC"), "expires": na.strftime("%Y-%m-%d"),
                           "days": days_left(na, now), "self_signed": same_dn(info.subject, info.issuer),
                           "status": str(info.status or ""), "product": "",
@@ -468,7 +474,8 @@ def _read(content, name, esxi, timeout, certs, not_checked):
             # the fingerprints, serial, key and names, from the certificate itself (the inventory)
             meta = _pem_meta(pems[h.name]) if h.name in pems else {}
             if meta:
-                certs[-1].update(dict((k, v) for k, v in meta.items() if k != "sans" or not certs[-1]["sans"]))
+                certs[-1].update(dict((k, v) for k, v in meta.items()
+                                      if (k != "sans" or not certs[-1]["sans"]) and (k != "not_before" or not certs[-1]["not_before"])))
         except Exception as e:                  # noqa: BLE001
             not_checked.append({"vcenter": name, "kind": "esxi", "name": getattr(h, "name", "?"),
                                 "cluster": cluster, "why": "its certificate could not be read: %s" % fault_text(e)})

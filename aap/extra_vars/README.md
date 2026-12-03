@@ -160,6 +160,7 @@ the checks' common settings) apply to every job: set them once in `all.yml`.
 | VM - VMware Tools inventory | `playbooks/vm_tools_report.yml` | [vm_tools_report.yml](vm_tools_report.yml) |
 | VMware - certificate install - approved | `playbooks/vmware_cert_install_approved.yml` | [vmware_cert_install_approved.yml](vmware_cert_install_approved.yml) |
 | VMware - certificate install - check | `playbooks/vmware_cert_install_check.yml` | [vmware_cert_install_check.yml](vmware_cert_install_check.yml) |
+| VMware - certificate mode history | `playbooks/vmware_cert_mode_history.yml` | [vmware_cert_mode_history.yml](vmware_cert_mode_history.yml) |
 | VMware - certificate renewal | `playbooks/vmware_cert_renew.yml` | [vmware_cert_renew.yml](vmware_cert_renew.yml) |
 | VMware - certificate report | `playbooks/vmware_cert_report.yml` | [vmware_cert_report.yml](vmware_cert_report.yml) |
 | VMware - certificate request | `playbooks/vmware_cert_request.yml` | [vmware_cert_request.yml](vmware_cert_request.yml) |

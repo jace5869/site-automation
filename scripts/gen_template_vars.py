@@ -791,6 +791,14 @@ portal_public_url: https://stigman.example.mil/portal/
 # use_act: false
 """),
     "vmware_cert_report.yml": ("VMware - certificate report", "VMware vCenter (SQL Server (certificate inventory): optional)", "", ""),
+    "vmware_cert_mode_history.yml": ("VMware - certificate mode history", "VMware vCenter (optional: ACT model key with vmware_cert_mode_act)", "", """\
+## Optional vCenters to inspect (survey; empty = VMWARE_HOST + vmware_vcenters):
+# vmware_cert_mode_vcenters: []
+## Lookback window in hours for tasks, events, and vpxd DiagnosticManager logs (default 720 = 30 days):
+# vmware_cert_mode_hours: 720
+## Optional ACT review card at the end of the report (off by default; needs ACT model key credential):
+# vmware_cert_mode_act: false
+"""),
     "vmware_cert_renew.yml": ("VMware - certificate renewal", "VMware vCenter, ServiceNow API", "", """\
 servicenow_assignment_group: YOUR GROUP NAME   # who gets the incidents (exactly as in ServiceNow)
 """),

@@ -3519,4 +3519,21 @@ INV="$work/inv-win.yml" run "golden image check: the Limit names the golden VM (
     horizon_image_check.yml -l DC0_H0_VM1 -e ansible_python_interpreter="$py" \
     -- "Horizon golden image DC0_H0_VM1: NOT READY" "vCenter - Network adapters: not VMXNET3: " "Guest - Guest checks: not run: "
 
+# ---- certificate mode history (1.154.0, read-only; vcsim has no DiagnosticManager logs -> SA-VMCMODE-02, green) ---
+mkdir -p "$work/certmode-web"
+run "certificate mode history against vcsim (no logs -> SA-VMCMODE-02, job stays green, website written)" ok \
+    vmware_cert_mode_history.yml -e report_web_dest="$work/certmode-web" -e vmware_cert_mode_hours=720 \
+    -- "VMware - certificate mode history:" "SA-VMCMODE-02" '"vmware_cert_mode_history"'
+grep -qF "Certificate mode history" "$work/certmode-web"/*/latest.html 2>/dev/null \
+    && grep -qF "SA-VMCMODE-02" "$work/certmode-web"/*/latest.html 2>/dev/null \
+    && echo "ok   -   ...report website HTML written with SA-VMCMODE-02" \
+    || { echo "FAIL -   ...certificate mode history HTML missing"; fails=$((fails + 1)); }
+(cd "$repo" && VMWARE_HOST=127.0.0.1 VMWARE_PORT=1 VMWARE_USER=user VMWARE_PASSWORD="$vc_pw" \
+    ANSIBLE_COLLECTIONS_PATH="$cols" ANSIBLE_NOCOLOR=1 ANSIBLE_LOCALHOST_WARNING=False \
+    "$ap" -i "$work/inv.yml" playbooks/vmware_cert_mode_history.yml -e vmware_validate_certs=false > "$work/out.txt" 2>&1) \
+    && { echo "FAIL - certificate mode history with no reachable vCenter succeeded"; fails=$((fails + 1)); } \
+    || { grep -qF "SA-VMCMODE-01" "$work/out.txt" \
+         && echo "ok   - certificate mode history with no reachable vCenter fails with SA-VMCMODE-01" \
+         || { echo "FAIL - certificate mode history unreachable vCenter lacked SA-VMCMODE-01"; fails=$((fails + 1)); }; }
+
 if [ "$fails" -eq 0 ]; then echo "ok   - all VMware scenarios passed"; else echo "$fails FAILED"; exit 1; fi

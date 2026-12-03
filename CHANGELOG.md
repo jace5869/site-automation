@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.154.0 — 2026-12-03
+- **VMware - certificate mode history (`playbooks/vmware_cert_mode_history.yml`, `roles/vmware_vm/tasks/cert_mode_history.yml`, `site_vmware_cert_mode.py`, `plugins/filter/vmware_cert_mode_filters.py`):**
+  - New read-only job template showing each vCenter's current `vpxd.certmgmt.mode` and other `vpxd.certmgmt.*` options (`OptionManager`), retained paged `OptionManager.updateValues` tasks and `certmgmt` events (`TaskManager` / `EventManager`) with user, client IP, user agent, and oldest event read, ESXi host certificate issuers (VMCA vs Custom CA via `vmware_cert_vmca_issuers`) and `not-before` dates (reusing `site_vmware_certs` read), and `vpxd` log matches via `DiagnosticManager` (no SSH, reusing `site_vmware_logs` with `match_only: true`).
+  - Timeline ordered newest first with mode-change candidates first; displays **UNCONFIRMED** whenever a change candidate is found without an attributing log line (never guessed); optional **ACT review** card at the end (`vmware_cert_mode_act: false` by default).
+  - Coded diagnostics `SA-VMCMODE-01`..`SA-VMCMODE-08` documented in [docs/VMWARE.md](docs/VMWARE.md#certificate-mode-history); job stays green when logs or history are unavailable and fails only when no vCenter is reachable.
+  - Added catalog entry + survey (`vmware_cert_mode_vcenters`, `vmware_cert_mode_hours`, `vmware_cert_mode_act`), unit tests (`tests/test_vmware_cert_mode_1540.py`), and `vcsim` e2e test block (`tests/vmware/run_vmware_test.sh`).
+- **To set up:** Run **AAP - set up job templates** with these Variables:
+
+  ```yaml
+  aap_templates_only: ["VMware - certificate mode history"]
+  ```
+
+  Attach **VMware vCenter** (read-only; add **Global > Diagnostics** on the vCenter root to read `vpxd` logs without SSH). Optionally attach **ACT model key** when enabling `vmware_cert_mode_act: true`.
 ## 1.153.2 — 2026-12-03
 - **Certificate catalog order:** the job looks for the CSR it attached by the file name as written and in lower case. 1.153.1 searched only in lower case: on a ServiceNow that compares names case-sensitively it attached the CSR a second time (as .txt) and, on a re-run, did not see the host's request - it made a new CSR, replacing the key the host was holding for the first one.
 - **To set up:** nothing - apply the zip.
