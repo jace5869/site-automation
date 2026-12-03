@@ -1777,7 +1777,7 @@ job_templates:
         choices:
           - 'true'
           - 'false'
-        default: 'true'
+        default: 'false'
         required: false
       - question_name: Fix a missing ESXi DNS domain before the CSR?
         variable: vmware_cert_fix_host_domain

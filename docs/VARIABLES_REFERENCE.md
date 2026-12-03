@@ -3137,7 +3137,7 @@ File: `roles/vmware_vm/defaults/main.yml`
 | `vmware_cert_fix_host_domain` | `true` | Before making an ESXi CSR (request and renewal), if the host's DNS domain is empty (or hostName differs only in case) and its vCenter name is an FQDN whose first label matches hostName, set hostName (lower case) + domainName via vCenter HostNetworkSystem.UpdateDnsConfig (no SSH) and re-read. Skips DHCP DNS or mismatch… (all of it: the role file) |
 | `vmware_cert_request_force` | `true` | true = request a CSR for named targets regardless of days remaining ("forced - N days left") |
 | `vmware_cert_request_replace_pending` | `false` | false = never make a second CSR while a request or directory CSR is pending; true = replace the pending key on the host (WARNING: replacing a pending CSR overwrites the host's waiting private key and invalidates any earlier in-flight CSR). |
-| `vmware_cert_request_maintenance` | `true` | Enter maintenance mode on target ESXi hosts before generating the CSR (never powers off VMs; refuses with SA-VMCERT-05 if running VMs cannot move). |
+| `vmware_cert_request_maintenance` | `false` | Enter maintenance mode on target ESXi hosts before generating the CSR (never powers off VMs; refuses with SA-VMCERT-05 if running VMs cannot move). |
 | `vmware_cert_maintenance_vsan_mode` | `ensureObjectAccessibility` | vSAN evacuation mode: ensureObjectAccessibility \| evacuateAllData \| noAction |
 | `vmware_cert_maintenance_timeout` | `1800` | seconds to wait for entering/exiting maintenance mode |
 | `vmware_cert_request_exit_maintenance` | `false` | false = leave the host in maintenance mode for the subsequent install job; true = exit after CSR request. |
