@@ -300,6 +300,16 @@
               {%-   endfor -%}
               {%- endfor -%}
               {{ out | to_json | from_json }}
+            _vcr_receipts: >-
+              {%- set out = {} -%}
+              {%- for p in _co_plan | default([]) if p.stale_receipt | default(false) -%}
+              {%-   set _ = out.update({p.host: none}) -%}
+              {%- endfor -%}
+              {%- for d in _co_done | default([]) if d.sys_id | default('') and d.number | vmware_cert_ritm -%}
+              {%-   set _ = out.update({d.host: {'url': _sn_url, 'sys_id': d.sys_id, 'number': d.number,
+                                   'attachment': 'missing' if d.status == 'failed' else 'delivered'}}) -%}
+              {%- endfor -%}
+              {{ out }}
             _vcr_sn_err: >-
               {%- set errors = [] -%}
               {%- for d in _co_done | default([]) if d.status | default('') == 'failed' -%}
@@ -311,7 +321,7 @@
           ansible.builtin.include_tasks: cert_pending_update.yml
           vars:
             _vcp_action: delivered
-            _vcp_records: "{{ _vcp_reserved.rows | default([]) | vmware_cert_delivery_records(_vcert_result.certs, [], _vcr_ritms) }}"
+            _vcp_records: "{{ _vcp_reserved.rows | default([]) | vmware_cert_delivery_records(_vcert_result.certs, [], _vcr_receipts) }}"
           when: _vcp_reserved.rows | default([]) | length > 0
 
         - name: VMware certs | request | report catalog delivery

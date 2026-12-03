@@ -90,9 +90,11 @@ class PendingRequestsTests(unittest.TestCase):
         names = [HOST, "esx02.example.mil", "esx03.example.mil"]
         targets = [dict(TARGET, name=name, host=name, id=name) for name in names]
         rows = vdir.reserve_requests(self.folder, targets)
-        csrs = [dict(target, csr=self.csr) for target in targets]
+        csrs = [dict(target, csr=self.csr.rstrip()) for target in targets]
         vdir.update_requests(self.folder, vf.vmware_cert_delivery_records(rows, csrs), "save")
-        ritms = dict.fromkeys(names, "RITM01")
+        csrs = [dict(target, csr=self.csr) for target in targets]
+        receipt = dict(url="https://sn.example.mil", sys_id="original", number="RITM01", attachment="delivered")
+        ritms = {name: dict(receipt, attachment="missing" if name == names[-1] else "delivered") for name in names}
         vdir.update_requests(self.folder, vf.vmware_cert_delivery_records(rows, csrs, ritms=ritms), "delivered")
         vdir.update_requests(self.folder, rows, "release")
 
@@ -103,7 +105,7 @@ class PendingRequestsTests(unittest.TestCase):
         result = vf.vmware_cert_csr_result(targets, csrs, {
             "connected": True, "reserved_pending": vf.vmware_cert_pending_by_id(retries),
         })
-        self.assertEqual({c["host"]: c["pending_ritm"] for c in result["certs"]}, ritms)
+        self.assertEqual({c["host"]: c["pending_receipt"] for c in result["certs"]}, ritms)
 
     def test_reorder_updates_directory_receipt_for_same_csr(self):
         record = dict(TARGET, csr=self.csr, ritm="RITM01")

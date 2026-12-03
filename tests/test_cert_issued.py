@@ -156,6 +156,40 @@ class Formats(unittest.TestCase):
         self.assertEqual(m.journal_pem("nothing here"), [])
 
 
+class GroupedVMware(unittest.TestCase):
+    def test_two_host_request_selects_by_identity_and_key_beyond_first_page(self):
+        hosts = ["web.example.mil", "web01.example.mil", "esx03.example.mil"]
+        ritm = dict(sys_id="ritm", number="RITM01", state="1")
+        files = [dict(sys_id=host, file_name=host + "-12345678-exp20261114.csr", table_sys_id="ritm") for host in hosts]
+        files += [dict(file_name="request.csr")] * 97
+        files += [dict(sys_id=stem, file_name=stem + ".crt") for stem in ("other", "web")]
+
+        class ServiceNow:
+            def get(self, path, params=None, raw=False):
+                if raw:
+                    sid = path.split("/")[-2]
+                    if sid in hosts:
+                        return read("other.csr" if sid == hosts[1] else "web.csr")
+                    return read(sid + ".crt")
+                if path.endswith("/attachment"):
+                    offset = int(params["sysparm_offset"])
+                    return files[offset:offset + 100]
+                if path.endswith("/sc_req_item"):
+                    return [ritm]
+                if path.endswith("/ritm"):
+                    return ritm.copy()
+                return []
+
+        sn = ServiceNow()
+        self.assertEqual([t["name"] for t in m.ritm_targets(sn, "RITM01")], hosts)
+        params = dict(exts=["crt"], journal=False, max_bytes=1000000, reorder_states=[], min_days=0, fewer_names=True)
+        for host, source in zip(hosts, ["web.crt", "other.crt", None]):
+            result = m.find_one(sn, params, dict(host=host, stem=host + "-", ritm="RITM01", match_host=True,
+                                                 csr_from_request=True), m.utcnow())
+            self.assertEqual(result["status"], "issued" if source else "waiting")
+            self.assertEqual(result.get("source"), source)
+
+
 class Chain(unittest.TestCase):
     def test_order_from_the_issuer_up(self):
         leaf = m.certs_in(read("web.crt"))[0]

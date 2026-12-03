@@ -13,13 +13,13 @@ from ansible.module_utils.basic import AnsibleModule
 from ansible.module_utils.urls import open_url
 
 
-def assignment_targets(call, ritm, team, task_wait):
+def assignment_group(call, team):
     fields = {"sysparm_fields": "sys_id,name", "sysparm_limit": 100}
     if "^" in team or any(char in team for char in "\r\n"):
-        return "", [], "check the assignment group name"
+        return "", "check the assignment group name"
     status, groups = call("GET", "table/sys_user_group?" + urlencode(dict(fields, sysparm_query="name=" + team)))
     if status != 200:
-        return "", [], "group lookup returned HTTP %s, %s" % (status, groups)
+        return "", "group lookup returned HTTP %s, %s" % (status, groups)
     matches = {row["sys_id"] for row in groups if row.get("sys_id") and row.get("name", "").casefold() == team.casefold()}
     if not matches:
         # A partial token search gives better candidates than sampling only the first page of groups.
@@ -31,11 +31,14 @@ def assignment_targets(call, ritm, team, task_wait):
             names = {row["name"].casefold(): row["name"] for row in sample if row.get("name")} if sample_status == 200 else {}
         suggestions = difflib.get_close_matches(team.casefold(), sorted(names), n=3, cutoff=0.5)
         hint = "did you mean %s?" % ", ".join(names[name] for name in suggestions) if suggestions else ""
-        return "", [], "%scheck the exact name in cert_request_teams" % (hint + " " if hint else "")
+        return "", "%scheck the exact name in cert_request_teams" % (hint + " " if hint else "")
     if len(matches) > 1:
-        return "", [], "use a unique assignment group name in cert_request_teams"
+        return "", "use a unique assignment group name in cert_request_teams"
 
-    group = matches.pop()
+    return matches.pop(), ""
+
+
+def discover_tasks(call, ritm, task_wait):
     tasks = {}
     deadline = time.monotonic() + task_wait
     while True:
@@ -45,7 +48,7 @@ def assignment_targets(call, ritm, team, task_wait):
                       "sysparm_limit": 100, "sysparm_offset": offset}
             status, rows = call("GET", "table/sc_task?" + urlencode(params))
             if status != 200:
-                return group, list(tasks), "catalog task lookup returned HTTP %s, %s" % (status, rows)
+                return list(tasks), "catalog task lookup returned HTTP %s, %s" % (status, rows)
             for row in rows:
                 if row.get("sys_id"):
                     tasks["table/sc_task/" + quote(row["sys_id"], safe="")] = None
@@ -54,7 +57,7 @@ def assignment_targets(call, ritm, team, task_wait):
             offset += len(rows)
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            return group, list(tasks), ""
+            return list(tasks), ""
         time.sleep(min(5, remaining))
 
 
@@ -66,7 +69,7 @@ def group_value(row):
     return field, "(not returned)" if field is None else field or "(empty)"
 
 
-def assign_records(call, paths, number, group, team, recheck, messages):
+def assign_records(call, paths, group):
     query = "?" + urlencode({"sysparm_fields": "number,assignment_group", "sysparm_display_value": "all"})
     writes = []
     changed = False
@@ -88,6 +91,12 @@ def assign_records(call, paths, number, group, team, recheck, messages):
             detail += " (%s)" % result
         writes.append((path, status, value, detail))
 
+    return writes, changed
+
+
+def recheck_records(call, writes, number, group, team, recheck, messages):
+    query = "?" + urlencode({"sysparm_fields": "number,assignment_group", "sysparm_display_value": "all"})
+    changed = False
     time.sleep(recheck)
     complete = True
     for path, status, initial, detail in writes:
@@ -134,10 +143,14 @@ def followup(call, request, bundle, bundle_location, csr_in_note, task_wait=120,
     changed = False
     team = request["team"]
     if team:
-        group, tasks, why = assignment_targets(call, ritm, team, task_wait)
+        group, why = assignment_group(call, team)
         complete = False
         if group:
-            changed, complete = assign_records(call, [item] + tasks, number, group, team, assign_recheck, messages)
+            writes, changed = assign_records(call, [item], group)
+            tasks, why = discover_tasks(call, ritm, task_wait)
+            task_writes, tasks_changed = assign_records(call, tasks, group)
+            verified, complete = recheck_records(call, writes + task_writes, number, group, team, assign_recheck, messages)
+            changed = changed or tasks_changed or verified
         if why:
             messages.append("INFO: %s assignment to %s was incomplete: %s." % (number, team, why))
         if why or not complete:

@@ -66,6 +66,24 @@
   register: _co_found
   check_mode: false             # only reads
 
+- name: Certificate renewal | check group archives for missing individual CSRs
+  site_cert_catalog_order:
+    action: lookup
+    url: "{{ _sn_url }}"
+    user: "{{ _sn_user }}"
+    password: "{{ lookup('ansible.builtin.env', 'SN_PASSWORD') }}"
+    validate_certs: "{{ servicenow_validate_certs }}"
+    ca_path: "{{ servicenow_ca_path | default(omit, true) }}"
+    timeout: "{{ servicenow_timeout }}"
+    prefix: "{{ _cert_request_prefix.split('-')[0] }}"
+    csrs: "{{ missing }}"
+  vars:
+    missing: "{{ _co_found.results | rejectattr('json.result') | map(attribute='item') | list }}"
+  register: _co_archives
+  check_mode: false
+  no_log: true
+  when: _cert_request_enabled | default(false) and missing | length > 0
+
 - name: Certificate renewal | each of those requests - its number and state
   ansible.builtin.uri:
     url: "{{ _sn_url }}/api/now/table/{{ item.table }}/{{ item.sys_id }}?sysparm_fields=sys_id,number,state"
@@ -85,6 +103,9 @@
     {%-     if rec not in out -%}{%- set _ = out.append(rec) -%}{%- endif -%}
     {%-   endfor -%}
     {%- endfor -%}
+    {%- for records in (_co_archives.members | default({})).values() -%}
+    {%-   for rec in records if rec not in out -%}{%- set _ = out.append(rec) -%}{%- endfor -%}
+    {%- endfor -%}
     {{ out }}
   loop_control:
     label: "{{ item.table }} {{ item.sys_id }}"
@@ -95,7 +116,7 @@
 - name: Certificate renewal | check requested items recorded in the pending CSR ledger
   ansible.builtin.uri:
     url: >-
-      {{ _sn_url }}/api/now/table/sc_req_item?sysparm_limit=1&sysparm_fields=sys_id,number,state&number={{ item | urlencode }}
+      {{ _sn_url }}/api/now/table/sc_req_item?sysparm_limit=1&sysparm_fields=sys_id,number,state&sys_id={{ item | urlencode }}
     method: GET
     url_username: "{{ _sn_user }}"
     url_password: "{{ lookup('ansible.builtin.env', 'SN_PASSWORD') }}"
@@ -104,9 +125,11 @@
     validate_certs: "{{ servicenow_validate_certs }}"
     ca_path: "{{ servicenow_ca_path | default(omit, true) }}"
     timeout: "{{ servicenow_timeout }}"
-  loop: "{{ _co_items | selectattr('pending_ritm', 'defined') | map(attribute='pending_ritm') | unique | list }}"
+  loop: >-
+    {{ _co_items | selectattr('pending_receipt.url', 'defined') | selectattr('pending_receipt.url', 'equalto', _sn_url)
+       | map(attribute='pending_receipt.sys_id') | unique | list }}
+  no_log: true
   register: _co_ledger
-  failed_when: false
   check_mode: false
 
 - name: Certificate renewal | what to order - a certificate without a request, or whose requests were all closed as rejected / cancelled
@@ -120,8 +143,9 @@
       {%- set reorder = cert_renew_catalog_reorder_states | default([], true) | map('string') | list -%}
       {%- set ledger = {} -%}
       {%- for lookup in _co_ledger.results -%}
-      {%-   set match = lookup.json.result | default([]) | selectattr('number', 'equalto', lookup.item) | first -%}
-      {%-   set _ = ledger.update({lookup.item: match | default({'number': lookup.item, 'state': '?'})}) -%}
+      {%-   for rec in lookup.json.result if rec.sys_id == lookup.item -%}
+      {%-     set _ = ledger.update({rec.sys_id: rec}) -%}
+      {%-   endfor -%}
       {%- endfor -%}
       {%- set out = [] -%}
       {%- for r in _co_found.results -%}
@@ -129,15 +153,19 @@
       {%-   for a in r.json.result | default([]) if a.table_sys_id in recs and recs[a.table_sys_id] not in mine -%}
       {%-     set _ = mine.append(recs[a.table_sys_id]) -%}
       {%-   endfor -%}
-      {%-   if r.item.pending_ritm is defined and r.item.pending_ritm not in (mine | map(attribute='number') | list) -%}
-      {%-     set receipt = ledger[r.item.pending_ritm] -%}
-      {%-     if receipt.sys_id is defined -%}
-      {%-       set mine = mine | rejectattr('sys_id', 'equalto', receipt.sys_id) | list -%}
-      {%-     endif -%}
-      {%-     set mine = (mine | rejectattr('unreadable', 'defined') | list) + [receipt] + (mine | selectattr('unreadable', 'defined') | list) -%}
+      {%-   set attached = r.json.result | default([]) | rejectattr('file_name', 'search', '[.]receipt[.]txt$') | map(attribute='table_sys_id') | list -%}
+      {%-   for rec in (_co_archives.members | default({})).get(r.item.key, []) if recs[rec.sys_id] not in mine -%}
+      {%-     set _ = mine.append(recs[rec.sys_id]) -%}
+      {%-   endfor -%}
+      {%-   set receipt = r.item.pending_receipt | default({}) -%}
+      {%-   if receipt.url | default('') == _sn_url and receipt.sys_id in ledger -%}
+      {%-     set mine = [ledger[receipt.sys_id]] + (mine | rejectattr('sys_id', 'equalto', receipt.sys_id) | list) -%}
       {%-   endif -%}
-      {%-   set keep = mine | rejectattr('state', 'in', reorder) | list -%}
-      {%-   set _ = out.append(r.item | combine({'orders': mine, 'keep': keep[0] | default({}), 'order': keep | length == 0})) -%}
+      {%-   set keep = mine | rejectattr('state', 'in', reorder) | first | default({}) -%}
+      {%-   set _ = out.append(r.item | combine({'orders': mine, 'keep': keep, 'order': not keep,
+                    'repair': keep and keep.sys_id not in attached and not keep.unreadable | default(false),
+                    'stale_receipt': receipt.url | default('') == _sn_url and receipt.sys_id not in ledger,
+                    'state_label': keep.state | default('?') | cert_catalog_state})) -%}
       {%- endfor -%}
       {{ out }}
 
@@ -146,6 +174,20 @@
     _co_requests: []
     _co_grouped: "{{ _cert_request_enabled | default(false) | bool and cert_request_one_ritm | default(true) | bool }}"
     _co_group_rows: {}
+
+- name: Certificate renewal | retry missing attachments on the original RITM
+  site_cert_catalog_order:
+    action: repair
+    url: "{{ _sn_url }}"
+    user: "{{ _sn_user }}"
+    password: "{{ lookup('ansible.builtin.env', 'SN_PASSWORD') }}"
+    validate_certs: "{{ servicenow_validate_certs }}"
+    ca_path: "{{ servicenow_ca_path | default(omit, true) }}"
+    timeout: "{{ servicenow_timeout }}"
+    csrs: "{{ _co_plan | selectattr('repair') | list }}"
+  register: _co_repaired
+  no_log: true
+  when: not ansible_check_mode and _co_plan | selectattr('repair') | list | length > 0
 
 - name: Certificate renewal | DRY RUN - what it would order (nothing was sent to ServiceNow)
   ansible.builtin.debug:
@@ -158,7 +200,7 @@
       {%-   set team = p.host | cert_request_team(cert_request_team | default([]), cert_request_team_hosts | default({}))
                   if p.order and _cert_request_enabled | default(false) else '' -%}
       {%-   set _ = out.append(p.host ~ ' | ' ~ p.order_name ~ ' | '
-                             ~ ((('ordered already: ' ~ p.keep.number ~ ' (' ~ p.keep.state | cert_catalog_state ~ ')') if not p.order else
+                             ~ (((('would retry missing attachment on ' if p.repair else 'ordered already: ') ~ p.keep.number ~ ' (' ~ p.keep.state | cert_catalog_state ~ ')') if not p.order else
                                  ('would order it' ~ (' for ' ~ team if team else '') ~ ((' again (' ~ (p.orders | map(attribute='number') | join(', ')) ~ ' closed: '
                                                       ~ (p.orders | map(attribute='state') | map('cert_catalog_state') | unique | join(', ')) ~ ')') if p.orders else ''))))) -%}
       {%- endfor -%}
@@ -330,8 +372,8 @@
     - name: Certificate renewal | each order's requested item
       ansible.builtin.uri:
         url: >-
-          {{ _sn_url }}/api/now/table/sc_req_item?sysparm_limit=1&sysparm_fields=sys_id,number,state&sysparm_query={{
-          ('request=' ~ (o.json.result.request_id | default(o.json.result.sys_id))) | urlencode }}
+          {{ _sn_url }}/api/now/table/sc_req_item?sysparm_limit=2&sysparm_fields=sys_id,number,state&sysparm_query={{
+          ('request=' ~ (o.json.result.request_id | default(o.json.result.sys_id)) ~ '^cat_item=' ~ _cat.id) | urlencode }}
         method: GET
         url_username: "{{ _sn_user }}"
         url_password: "{{ lookup('ansible.builtin.env', 'SN_PASSWORD') }}"
@@ -354,7 +396,8 @@
           {%- set out = [] -%}
           {%- for r in _co_ritm.results | default([]) if r.o is defined -%}
           {%-   set _ = out.append({'status': r.status | default(0), 'o': {'item': r.o.item},
-                                     'json': {'result': r.json.result | default([])}}) -%}
+                                     'ambiguous': r.json.result | default([]) | length > 1,
+                                     'json': {'result': r.json.result if r.json.result | default([]) | length == 1 else []}}) -%}
           {%- endfor -%}
           {{ out }}
 
@@ -478,8 +521,10 @@
       {%- set out = [] -%}
       {%- for p in _co_plan -%}
       {%-   set row = {'host': p.host, 'name': p.order_name, 'file_name': p.file_name} -%}
-      {%-   if not p.order -%}
-      {%-     set _ = out.append(row | combine({'status': 'ordered already', 'number': p.keep.number, 'state': p.keep.state | cert_catalog_state})) -%}
+      {%-   if p.key in (_co_repaired.rows | default({})) -%}
+      {%-     set _ = out.append(_co_repaired.rows[p.key]) -%}
+      {%-   elif not p.order -%}
+      {%-     set _ = out.append(row | combine({'status': 'ordered already', 'number': p.keep.number, 'sys_id': p.keep.sys_id, 'state': p.keep.state | cert_catalog_state})) -%}
       {%-   elif ansible_check_mode -%}
       {%-     set _ = out.append(row | combine({'status': 'would order'})) -%}
       {%-   elif _co_grouped -%}
@@ -503,22 +548,24 @@
       {%-       set ritm = (t.json.result | default([]) + [{}])[0] -%}
       {%-       set csr_where = ('in the request (its question ' ~ _cat.csr_var ~ ')' ~ (', and attached to it' if c2 else '')) if _cat.csr_var and not c else
                                ('attached to the request' if c.status | default(0) in [200, 201] else '') -%}
-      {%-       if not ritm -%}
+      {%-       if t.ambiguous | default(false) -%}
+      {%-         set _ = out.append(row | combine({'status': 'failed', 'why': 'SA-CERTREQ-09: several RITMs for the catalog item under ' ~ req})) -%}
+      {%-       elif not ritm -%}
       {%-         set _ = out.append(row | combine({'status': 'failed', 'number': req,
                                      'why': 'ordered (' ~ req ~ '), but its requested item could not be read - check the request in ServiceNow, '
                                             ~ 'and that the CSR is on it (the next run would order it again)'})) -%}
       {%-       elif c2 and c2.status | default(0) not in [200, 201] -%}
-      {%-         set _ = out.append(row | combine({'status': 'failed', 'number': ritm.number,
+      {%-         set _ = out.append(row | combine({'status': 'failed', 'number': ritm.number, 'sys_id': ritm.sys_id,
                                      'why': 'ordered (' ~ ritm.number ~ ', ' ~ req ~ '), but the next run would not find it: the attachment search does not show '
                                             ~ 'the CSR in the request, and attaching it to the request was refused (HTTP ' ~ c2.status | default('?')
                                             ~ ') - attach ' ~ att.name | default(p.order_name) ~ ' to ' ~ ritm.number ~ ' by hand, or it is ordered again'})) -%}
       {%-       elif not csr_where -%}
-      {%-         set _ = out.append(row | combine({'status': 'failed', 'number': ritm.number,
+      {%-         set _ = out.append(row | combine({'status': 'failed', 'number': ritm.number, 'sys_id': ritm.sys_id,
                                      'why': 'ordered (' ~ ritm.number ~ ', ' ~ req ~ '), but the CSR is not on it: HTTP ' ~ c.status | default('?')
                                             ~ ((': ' ~ c.json.error.message | default('')) if c.json.error is defined else '')
                                             ~ ' - attach it by hand: ' ~ att.name | default(p.order_name)})) -%}
       {%-       else -%}
-      {%-         set _ = out.append(row | combine({'status': 'ordered', 'number': ritm.number, 'request': req, 'csr_where': csr_where,
+      {%-         set _ = out.append(row | combine({'status': 'ordered', 'number': ritm.number, 'sys_id': ritm.sys_id, 'request': req, 'csr_where': csr_where,
                                                      'name': att.name | default(p.order_name), 'again': again})) -%}
       {%-       endif -%}
       {%-     endif -%}

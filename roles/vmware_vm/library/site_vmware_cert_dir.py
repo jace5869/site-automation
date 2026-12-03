@@ -50,6 +50,7 @@ import uuid
 from ansible.module_utils.basic import AnsibleModule
 
 try:
+    from ansible.module_utils.site_cert_request_pem import split_csr_pem
     from ansible.module_utils.site_vmware_cert_verify import (
         HAS_CRYPTO,
         certs_in,
@@ -65,6 +66,7 @@ try:
 except ImportError:
     import sys
     sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "..", "plugins", "module_utils"))
+    from site_cert_request_pem import split_csr_pem
     from site_vmware_cert_verify import (  # type: ignore
         HAS_CRYPTO,
         certs_in,
@@ -636,6 +638,7 @@ def begin_requests(folder, items):
 
 
 def save_pending(folder, it, csr=""):
+    csr = split_csr_pem(csr)[0] or csr
     doc = {"old_cert_sha256": it.get("old_sha256"), "date": utcnow().strftime("%Y-%m-%dT%H:%M:%SZ"),
            "vcenter": it["vcenter"], "csr": csr, "delivered": [],
            "ritm": (it.get("external_pending") or {}).get("ritm", "") if not it.get("generate") else ""}
@@ -657,9 +660,19 @@ def update_requests(folder, items, action):
             save_pending(folder, it, it["csr"])
         elif action == "delivered":
             doc = _request_doc(folder, base)
-            if doc and doc.get("csr_sha256") == csr_meta(it["csr"])["csr_sha256"]:
+            # Older ledgers may have saved a valid PEM without its final newline.
+            pem, _ = split_csr_pem(it["csr"])
+            if not doc or not pem or not doc.get("csr"):
+                continue
+            if doc.get("csr_sha256") == csr_meta(doc["csr"])["csr_sha256"] and split_csr_pem(doc["csr"])[0] == pem:
                 doc["delivered"] = sorted(set(doc["delivered"]) | set(it["deliveries"]))
-                if it.get("ritm"):
+                if it.get("clear_receipt"):
+                    doc.pop("receipt", None)
+                    doc["ritm"] = ""
+                elif isinstance(it.get("ritm"), dict):
+                    doc["receipt"] = it["ritm"]
+                    doc["ritm"] = it["ritm"]["number"]
+                elif it.get("ritm"):
                     doc["ritm"] = it["ritm"]
                 folder.write(base + "/request.json", json.dumps(doc) + "\n")
 

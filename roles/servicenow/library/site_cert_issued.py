@@ -43,7 +43,8 @@ options:
       this CSR's is the one.
     type: list
     elements: dict
-    required: true
+    default: []
+  target_ritm: {description: List VMware CSR targets on this requested item., type: str}
   reorder_states: {description: "A request in one of these states (Closed Incomplete, Closed Skipped) holds no certificate to install.", type: list, elements: str, default: ['4', '7']}
   exts: {description: The attachments read (their extension)., type: list, elements: str, default: [cer, crt, pem, der, p7b, p7c, p7, cert, zip, txt]}
   max_bytes: {description: A bigger attachment is not read., type: int, default: 1048576}
@@ -425,6 +426,33 @@ def catalog_query(stem, expires):
     return q + '^table_nameINsc_req_item,ZZ_YYsc_req_item'
 
 
+def attachments(sn, query, fields):
+    offset = 0
+    while True:
+        rows = sn.get('/api/now/attachment', {'sysparm_query': query + '^ORDERBYsys_id', 'sysparm_fields': fields,
+                                               'sysparm_limit': '100', 'sysparm_offset': str(offset)}) or []
+        yield from rows
+        if len(rows) < 100:
+            break
+        offset += len(rows)
+
+
+def ritm_targets(sn, number):
+    rows = sn.get('/api/now/table/sc_req_item', {'sysparm_query': 'number=' + number, 'sysparm_fields': 'sys_id',
+                                                  'sysparm_limit': '1'}) or []
+    if not rows:
+        raise SnError("No requested item %s in ServiceNow" % number)
+    targets = []
+    query = 'table_sys_id=%s^table_nameINsc_req_item,ZZ_YYsc_req_item' % rows[0]['sys_id']
+    for row in attachments(sn, query, 'file_name'):
+        match = re.fullmatch(r'(.+?)(-machine-ssl)?-[0-9a-f]{8}-exp[0-9]{8}[.](csr|txt)', row['file_name'], re.I)
+        if match:
+            target = dict(name=match[1].lower(), kind='vcenter' if match[2] else 'esxi')
+            if target not in targets:
+                targets.append(target)
+    return targets
+
+
 def find_one(sn, p, item, now):
     out = {'key': item.get('key', ''), 'host': item.get('host', ''), 'stem': item.get('stem', ''), 'status': '', 'reason': '',
            'ritm': '', 'ritm_sys_id': '', 'ritm_state': '', 'request_sys_id': '', 'read': [], 'others': [], 'problems': []}
@@ -464,12 +492,11 @@ def find_one(sn, p, item, now):
         if not recs:
             out.update(status='not found', reason='no requested item %s in ServiceNow (the number, or the API account may not read it)' % num)
             return out
-        found = [a for a in sn.get('/api/now/attachment', {'sysparm_query': 'table_sys_id=%s^table_nameINsc_req_item,ZZ_YYsc_req_item' % recs[0]['sys_id'],
-                                                           'sysparm_fields': 'sys_id,file_name,table_name,table_sys_id', 'sysparm_limit': '100'}) or []
+        found = [a for a in attachments(sn, 'table_sys_id=%s^table_nameINsc_req_item,ZZ_YYsc_req_item' % recs[0]['sys_id'],
+                                             'sys_id,file_name,table_name,table_sys_id')
                  if str(a.get('file_name') or '').lower().startswith(item['stem'].lower())]
     else:
-        found = sn.get('/api/now/attachment', {'sysparm_query': catalog_query(item['stem'], item.get('expires')),
-                                               'sysparm_fields': 'sys_id,file_name,table_name,table_sys_id', 'sysparm_limit': '50'}) or []
+        found = list(attachments(sn, catalog_query(item['stem'], item.get('expires')), 'sys_id,file_name,table_name,table_sys_id'))
     if not (named and not from_request):
         live = by_csr(sn, p, found, item, out)
         if not live:
@@ -549,9 +576,7 @@ def read_requests(sn, p, item, out, live, found, from_request, want, now):
         except SnError:
             tasks = []          # an account that cannot read the tasks: the RITM and the REQ still count
         on = [x for x in [r.get('sys_id'), r.get('request')] + [t.get('sys_id') for t in tasks] if x]
-        files = sn.get('/api/now/attachment', {'sysparm_query': 'table_sys_idIN' + ','.join(on),
-                                               'sysparm_fields': 'sys_id,file_name,table_name,table_sys_id,size_bytes',
-                                               'sysparm_limit': '100'}) or []
+        files = attachments(sn, 'table_sys_idIN' + ','.join(on), 'sys_id,file_name,table_name,table_sys_id,size_bytes')
         cands = []        # (where it came from, [certificates])
         for a in files:
             name = str(a.get('file_name') or '')
@@ -588,10 +613,18 @@ def read_requests(sn, p, item, out, live, found, from_request, want, now):
         leaf = None
         for where, got in cands:
             for c in got:
-                if spki(c) == want and not is_ca(c):
+                if is_ca(c):
+                    continue
+                if spki(c) == want:
+                    if item.get('match_host'):
+                        host = item['host'].lower().rstrip('.')
+                        cn = c.subject.get_attributes_for_oid(x509.NameOID.COMMON_NAME)
+                        if (not any(attr.value.lower().rstrip('.') == host for attr in cn)
+                                and norm_name(host) not in cert_names(c)):
+                            continue
                     if leaf is None:
                         leaf, source = c, where
-                elif not is_ca(c):
+                else:
                     d = describe(c, now)
                     note = '%s (%s, serial %s): not for this key' % (d['subject'], where, d['serial'])
                     if note not in out['others']:
@@ -626,7 +659,7 @@ def main():
         url=dict(type='str', required=True), username=dict(type='str', required=True),
         password=dict(type='str', required=True, no_log=True), validate_certs=dict(type='bool', default=True),
         ca_path=dict(type='path'), timeout=dict(type='int', default=30),
-        pending=dict(type='list', elements='dict', required=True),
+        pending=dict(type='list', elements='dict', default=[]), target_ritm=dict(type='str'),
         reorder_states=dict(type='list', elements='str', default=['4', '7']),
         exts=dict(type='list', elements='str', default=['cer', 'crt', 'pem', 'der', 'p7b', 'p7c', 'p7', 'cert', 'zip', 'txt']),
         max_bytes=dict(type='int', default=1048576), journal=dict(type='bool', default=True),
@@ -647,6 +680,11 @@ def main():
             m.fail_json(msg='cert_install_ca_bundle %s holds no CA certificate: the PKCS7 bundle (.p7b), PEM, or the zip as '
                             'downloaded - docs/CERT_INSTALL.md' % path)
     sn = Sn(m)
+    if params.get('target_ritm'):
+        try:
+            m.exit_json(changed=False, targets=ritm_targets(sn, params['target_ritm']))
+        except SnError as e:
+            m.fail_json(msg='SA-VMCERT-18: %s' % e)
     now = utcnow()
     out = []
     for item in m.params['pending']:

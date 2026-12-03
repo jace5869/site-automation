@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -24,7 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "plugins/filter"))
 sys.path.insert(0, str(ROOT / "roles/servicenow/library"))
 from cert_order_filters import cert_request_bundle, cert_request_csr  # noqa: E402
-from site_cert_catalog_order import order_group  # noqa: E402
+from site_cert_catalog_order import attach_member, bundle_members, order_group  # noqa: E402
 from site_cert_issued import read_requests  # noqa: E402
 from site_cert_request_followup import followup  # noqa: E402
 
@@ -106,6 +107,69 @@ class RequestTests(unittest.TestCase):
         self.assertEqual(result["rows"]["lnx01"]["status"], "failed")
         self.assertIn("ordered REQ01", result["rows"]["lnx01"]["why"])
 
+    def test_repair_member_from_group_archive_without_new_checkout(self):
+        members = [dict(CSR, key=name, host=name, csr_pem=PEM, order_name=name + ".csr", content_type="text/plain")
+                   for name in ("web01", "web02")]
+        archive = cert_request_bundle(members, "linux", "run")
+        target = "original"
+        writes = []
+
+        def call(method, path, body=None, mime=None):
+            if path.startswith("now/attachment?"):
+                return 200, [{"sys_id": "zip", "table_sys_id": target}]
+            if path == "now/attachment/zip/file":
+                return 200, base64.b64decode(archive["b64"])
+            self.assertTrue(path.startswith("now/attachment/file?"))
+            writes.append(parse_qs(urlsplit(path).query)["table_sys_id"][0])
+            return (403, {}) if len(writes) == 1 else (201, {"sys_id": "csr"})
+
+        missing = members[1]
+        failed = attach_member(call, missing, target, {"number": "RITM01"})
+        self.assertEqual(failed["attachment"], "missing")
+        records = bundle_members(call, [missing], "linux")[missing["key"]]
+        self.assertEqual(len(records), 1)
+        repaired = attach_member(call, missing, records[0]["sys_id"], {"number": "RITM01"})
+        self.assertNotIn("attachment", repaired)
+        self.assertEqual(writes, [target, target])
+
+    def test_receipt_requires_same_instance_and_live_sys_id(self):
+        from jinja2 import ChainableUndefined
+        from jinja2.nativetypes import NativeEnvironment
+        tasks = yaml.safe_load((ROOT / "roles/servicenow/tasks/cert_order.yml").read_text())
+        plan = next(t["ansible.builtin.set_fact"]["_co_plan"] for t in tasks if "_co_plan" in t.get("ansible.builtin.set_fact", {}))
+        env = NativeEnvironment(undefined=ChainableUndefined)
+        env.tests["search"] = lambda value, pattern: re.search(pattern, value)
+        env.filters.update(combine=lambda a, b: dict(a, **b), cert_catalog_state=str)
+        row = dict(number="RITM01", sys_id="original", state="1")
+        for url, hits, ordered in (("https://old.example.mil", [row], True), ("https://sn.example.mil", [], True),
+                                   ("https://sn.example.mil", [row], False)):
+            item = dict(CSR, key="member", pending_receipt=dict(row, url=url))
+            output = env.from_string(plan).render(_sn_url="https://sn.example.mil", _co_recs={"results": []},
+                     _co_archives={}, _co_found={"results": [{"item": item, "json": {"result": []}}]},
+                     _co_ledger={"results": [{"item": "original", "json": {"result": hits}}]})
+            self.assertEqual(output[0]["order"], ordered)
+            self.assertEqual(output[0]["stale_receipt"], not hits)
+
+    def test_order_refuses_ambiguous_children_of_catalog_item(self):
+        csr = dict(CSR, key="lnx01", file_name="lnx01.csr", order_name="lnx01.csr")
+
+        def call(method, path, body=None):
+            if path.endswith("/order_now"):
+                return 200, {"request_id": "req"}
+            self.assertEqual(method, "GET")
+            query = parse_qs(urlsplit(path).query)
+            self.assertEqual(query["sysparm_query"], ["request=req^cat_item=pki"])
+            self.assertGreaterEqual(int(query["sysparm_limit"][0]), 2)
+            return 200, [{"sys_id": sid, "number": sid} for sid in ("one", "two")]
+
+        result = order_group(call, [csr], {}, {"id": "pki", "csr_var": ""}, {}, "")
+        self.assertFalse(result["ritm"])
+        self.assertIn("SA-CERTREQ-09", result["rows"]["lnx01"]["why"])
+
+    def test_ledger_lookup_hides_authenticated_response(self):
+        tasks = yaml.safe_load((ROOT / "roles/servicenow/tasks/cert_order.yml").read_text())
+        self.assertIs(next(t for t in tasks if t.get("register") == "_co_ledger")["no_log"], True)
+
     def test_install_reader_skips_bulk_request_zip(self):
         class ServiceNow:
             def get(self, path, params=None):
@@ -152,6 +216,7 @@ class RequestTests(unittest.TestCase):
                         if query.get("sysparm_display_value") == ["all"]:
                             self.assertEqual(sum(sleeps), 17)
                             return 200, {"assignment_group": {"display_value": "Team A", "value": "group"}}
+                        self.assertEqual(patches, ["table/sc_req_item/ritm"])
                         self.assertEqual(query["sysparm_query"], ["request_item=ritm^ORDERBYsys_id"])
                         offset = int(query["sysparm_offset"][0])
                         limit = int(query["sysparm_limit"][0])
@@ -333,7 +398,17 @@ def request(url, method, data=None):
             file.write(json.dumps([method, url, (data or b"").decode("latin1")]) + "\n")
     status, result = 200, []
     if method == "GET":
-        if os.getenv("SA_GROUP_TEST") and path.path.endswith("/attachment") and filt.startswith("file_nameSTARTSWITH"):
+        if path.path.endswith("/file"):
+            name = path.path.split("/")[-2]
+            return 200, next(body.encode("latin1") for _, url, body in events if url.endswith("file_name=" + name))
+        if path.path.endswith(".zip"):
+            result = {"table_sys_id": "ritm-1"}
+        elif path.path.endswith("/attachment") and "file_nameLIKE-csr-bundle-" in filt:
+            for _, url, body in events:
+                att = parse_qs(urlsplit(url).query)
+                if att.get("file_name", [""])[0].endswith(".zip") and orders:
+                    result = [{"sys_id": att["file_name"][0], "table_sys_id": "ritm-1"}]
+        elif os.getenv("SA_GROUP_TEST") and path.path.endswith("/attachment") and filt.startswith("file_nameSTARTSWITH"):
             stem = filt.split("^")[0].removeprefix("file_nameSTARTSWITH")
             for verb, url, _ in events:
                 att = parse_qs(urlsplit(url).query)
@@ -352,16 +427,16 @@ def request(url, method, data=None):
             status = 403
         elif os.getenv("SA_GROUP_TEST") and "/sc_req_item/ritm-" in path.path:
             key = path.path[-1]
-            result = {"sys_id": "ritm-" + key, "number": "RITM0" + key, "state": "1"}
+            result = {"sys_id": "ritm-" + key, "number": "RITM0" + key, "state": os.getenv("SA_LEDGER_STATE", "1")}
         elif path.path.endswith("/sys_user_group"):
             team = filt.split("=", 1)[1]
             result = [{"name": team, "sys_id": team[-1]}]
         elif path.path.endswith("/sc_task"):
             result = [{"sys_id": "task-" + filt.split("^")[0][-1]}]
-        elif path.path.endswith("/sc_req_item") and "number" in query:
-            result = [{"number": query["number"][0], "state": os.getenv("SA_LEDGER_STATE", "1")}]
+        elif path.path.endswith("/sc_req_item") and "sys_id" in query:
+            result = [{"sys_id": query["sys_id"][0], "number": "RITM01", "state": os.getenv("SA_LEDGER_STATE", "1")}]
         elif path.path.endswith("/sc_req_item"):
-            key = filt[-1]
+            key = filt.split("^")[0][-1]
             result = [{"sys_id": "ritm-" + key, "number": "RITM0" + key}]
     elif method == "POST":
         filename = query.get("file_name", [""])[0]
@@ -389,7 +464,7 @@ def open_url(url, method, data=None, **kwargs):
     status, result = request(url, method, data)
     if status >= 400:
         raise HTTPError(url, status, "Forbidden", {}, io.BytesIO(b'{"error":{"message":"rule blocked write"}}'))
-    response = io.BytesIO(json.dumps(result).encode())
+    response = io.BytesIO(result if isinstance(result, bytes) else json.dumps(result).encode())
     response.status = status
     return response
 """
@@ -523,15 +598,19 @@ class CatalogRun(unittest.TestCase):
                 retry_cmd = list(cmd)
                 if len(teams) == 1:
                     # The PKI can remove a paperclip. VMware still has the receipt for this exact CSR.
-                    csrs[1]["pending_ritm"] = "RITM01"
-                    csrs[2]["pending_ritm"] = "RITM01"
+                    csrs[2]["pending_receipt"] = {"number": "RITM01", "sys_id": "ritm-1", "url": "http://localhost"}
                     env["SA_MISSING_CSR"] = hosts[1]
                     env["SA_UNREADABLE_RITM"] = hosts[2]
                     retry_cmd += ["-e", json.dumps({"_csr_items": csrs})]
                 retry = subprocess.run(retry_cmd, cwd=ROOT, timeout=100, env=env, text=True,
                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
                 self.assertEqual(retry.returncode, 0, retry.stdout)
-                self.assertEqual(len(events.read_text().splitlines()), len(sent))
+                repairs = [json.loads(line) for line in events.read_text().splitlines()[len(sent):]]
+                self.assertEqual(len(repairs), 2 if len(teams) == 1 else 0)
+                for verb, url, _ in repairs:
+                    self.assertEqual(verb, "POST")
+                    self.assertIn("table_sys_id=ritm-1&file_name=", url)
+                self.assertNotIn("fixture-session-cookie", retry.stdout)
                 for i, host in enumerate(hosts):
                     number = "RITM02" if i == 2 and len(teams) == 2 else "RITM01"
                     self.assertIn("ORDERED ALREADY " + number + " (Open) | " + host, retry.stdout)

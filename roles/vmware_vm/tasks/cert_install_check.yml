@@ -48,66 +48,10 @@
     quiet: true
   when: _vci_source == 'servicenow' and _vci_ritm | length > 0
 
-- name: VMware certs | install | the request named - in ServiceNow
-  ansible.builtin.uri:
-    url: "{{ _vci_sn }}/api/now/table/sc_req_item?sysparm_limit=1&sysparm_fields=sys_id,number&sysparm_query={{ ('number=' ~ _vci_ritm) | urlencode }}"
-    method: GET
-    url_username: "{{ lookup('ansible.builtin.env', 'SN_USERNAME') }}"
-    url_password: "{{ lookup('ansible.builtin.env', 'SN_PASSWORD') }}"
-    force_basic_auth: true
-    headers: {Accept: application/json}
-    validate_certs: "{{ servicenow_validate_certs | default(true) | bool }}"
-    ca_path: "{{ servicenow_ca_path | default(omit, true) }}"
-    timeout: "{{ servicenow_timeout | default(30) | int }}"
-  register: _vci_ritm_rec
-  check_mode: false
-  when: _vci_source == 'servicenow' and _vci_ritm | length > 0
-
-- name: VMware certs | install | the request named - its files
-  ansible.builtin.uri:
-    url: >-
-      {{ _vci_sn }}/api/now/attachment?sysparm_limit=100&sysparm_fields=file_name&sysparm_query={{
-         ('table_sys_id=' ~ _vci_ritm_rec.json.result[0].sys_id ~ '^table_nameINsc_req_item,ZZ_YYsc_req_item') | urlencode }}
-    method: GET
-    url_username: "{{ lookup('ansible.builtin.env', 'SN_USERNAME') }}"
-    url_password: "{{ lookup('ansible.builtin.env', 'SN_PASSWORD') }}"
-    force_basic_auth: true
-    headers: {Accept: application/json}
-    validate_certs: "{{ servicenow_validate_certs | default(true) | bool }}"
-    ca_path: "{{ servicenow_ca_path | default(omit, true) }}"
-    timeout: "{{ servicenow_timeout | default(30) | int }}"
-  register: _vci_ritm_files
-  check_mode: false
-  when: _vci_source == 'servicenow' and _vci_ritm | length > 0 and _vci_ritm_rec.json.result | default([]) | length > 0
-
-- name: VMware certs | install | the request named - the vCenter or host its CSR was made for
-  ansible.builtin.set_fact:
-    _vci_target: >-
-      {%- set out = [] -%}
-      {%- for a in _vci_ritm_files.json.result | default([]) -%}
-      {%-   set m = a.file_name | regex_search('^(.+?)(-machine-ssl)?-[0-9a-f]{8}-exp[0-9]{8}[.](csr|txt)$', '\\1', '\\2', ignorecase=True) -%}
-      {%-   if m and {'name': m[0], 'kind': 'vcenter' if m[1] else 'esxi'} not in out -%}
-      {%-     set _ = out.append({'name': m[0], 'kind': 'vcenter' if m[1] else 'esxi'}) -%}
-      {%-   endif -%}
-      {%- endfor -%}
-      {{ out }}
-  when: _vci_source == 'servicenow' and _vci_ritm | length > 0
-
-- name: VMware certs | install | the request named carries the CSR of a vCenter or an ESXi host
-  ansible.builtin.assert:
-    that: _vci_target | length == 1
-    fail_msg: >-
-      {%- if _vci_ritm_rec.json.result | default([]) | length == 0 -%}
-      No requested item {{ _vci_ritm }} in ServiceNow (the number - or the API account may not read it). Nothing was read in vCenter. [SA-VMCERT-18]
-      {%- elif _vci_target | length == 0 -%}
-      {{ _vci_ritm }} carries no CSR of the VMware certificate renewal (a file named NAME-xxxxxxxx-expYYYYMMDD.csr;
-      its files: {{ _vci_ritm_files.json.result | default([]) | map(attribute='file_name') | join(', ') or 'none' }}) - a
-      Linux, Windows or network device request is installed by its own job. Nothing was read in vCenter. [SA-VMCERT-18]
-      {%- else -%}
-      {{ _vci_ritm }} carries CSRs for several: {{ _vci_target | map(attribute='name') | join(', ') }} - one request per
-      certificate is how the renewal orders them; give the job vmware_cert_only instead. Nothing was read in vCenter. [SA-VMCERT-18]
-      {%- endif -%}
-    quiet: true
+- name: VMware certs | install | discover the VMware hosts on the named request
+  ansible.builtin.include_role:
+    name: servicenow
+    tasks_from: cert_issued_targets.yml
   when: _vci_source == 'servicenow' and _vci_ritm | length > 0
 
 - name: VMware certs | install | read the certificates of vCenter and its ESXi hosts (ServiceNow)
@@ -117,20 +61,14 @@
 - name: VMware certs | install | read the certificate of the vCenter or host the request is for (ServiceNow)
   ansible.builtin.include_tasks: cert_read.yml
   vars:
-    _vcert_only_in: ["{{ _vci_target[0].name }}"]
-    _vcert_exact_in: true
-    _vcert_resume_in: true
+    _vcert_request_targets: "{{ _vci_targets.targets }}"
+    _vcert_only_in: []
   when: _vci_source == 'servicenow' and _vci_ritm | length > 0
 
-- name: VMware certs | install | the request's vCenter or host was read
-  ansible.builtin.assert:
-    that: _vcert.certs | selectattr('kind', 'equalto', _vci_target[0].kind) | list | length > 0
-    fail_msg: >-
-      {{ _vci_ritm }} is for {{ 'vCenter' if _vci_target[0].kind == 'vcenter' else 'the ESXi host' }} {{ _vci_target[0].name }}, whose
-      certificate none of the job's vCenters gave: {{ (_vcert_read.not_checked | selectattr('name', 'equalto', _vci_target[0].name)
-      | map(attribute='why') | first) | default('not one of their hosts - another vCenter? (vmware_vcenters)', true) }}. [SA-VMCERT-04]
-    quiet: true
-  when: _vci_source == 'servicenow' and _vci_ritm | length > 0
+- name: VMware certs | install | report missing or ambiguous inventory matches
+  ansible.builtin.debug:
+    msg: "{{ item }}"
+  loop: "{{ _vcert_missing | default([]) }}"
 
 - name: VMware certs | install | each certificate's request, and the certificate the PKI put there (ServiceNow)
   ansible.builtin.include_role:
@@ -139,11 +77,11 @@
   vars:
     _ci_pending_in: >-
       {%- set out = [] -%}
-      {%- for c in _vcert.certs if not _vci_ritm or c.kind == _vci_target[0].kind -%}
+      {%- for c in _vcert.certs -%}
       {%-   set _ = out.append({'key': c.vcenter ~ '|' ~ c.kind ~ '|' ~ c.name, 'host': c.name,
                                 'stem': c.name ~ ('-machine-ssl' if c.kind == 'vcenter' else '') ~ '-',
                                 'expires': c.not_after | default(''), 'csr': '', 'csr_from_request': true, 'names': c.sans | default([]),
-                                'ritm': _vci_ritm}) -%}
+                                'ritm': _vci_ritm, 'match_host': _vci_ritm | length > 0}) -%}
       {%- endfor -%}
       {{ out }}
   when: _vci_source == 'servicenow'
@@ -252,11 +190,12 @@
       {%- set found = _ci_found.issued | default([]) if _vci_source == 'servicenow' else (_vci_dir_found.issued | default([])) -%}
       {%- set plan = _vci_plan.plan | default([]) -%}
       {%- set out = [] -%}
-      {%- for r in found if r.status != 'not ordered' -%}
+      {%- for r in found if _vci_ritm or r.status != 'not ordered' -%}
       {%-   set head = r.host ~ ' | ' ~ (r.key.split('|')[1] == 'vcenter') | ternary('vCenter Machine SSL', 'ESXi host') ~ ((' | ' ~ r.ritm) if r.ritm | default('') else '') -%}
       {%-   set p = plan | selectattr('key', 'equalto', r.key) | first | default({}) -%}
       {%-   if r.status != 'issued' -%}
-      {%-     set code_sfx = (' [' ~ r.code ~ ']') if (r.code | default('') and r.code not in r.reason | default('')) else '' -%}
+      {%-     set code = r.code | default('SA-VMCERT-18' if _vci_ritm else '') -%}
+      {%-     set code_sfx = (' [' ~ code ~ ']') if code and code not in r.reason | default('') else '' -%}
       {%-     set _ = out.append(r.status | upper ~ ' | ' ~ head ~ ' | ' ~ r.reason ~ code_sfx) -%}
       {%-   elif r.problems -%}
       {%-     set _ = out.append('HELD | ' ~ head ~ ' | ' ~ r.problems | join('; ')) -%}
@@ -272,7 +211,7 @@
       {{ out }}
     _vci_ready: "{{ _vci_plan.plan | default([]) | selectattr('status', 'equalto', 'ready') | list }}"
     _vci_unordered: >-
-      {{ (_ci_found.issued | default([]) if _vci_source == 'servicenow' else [])
+      {{ (_ci_found.issued | default([]) if _vci_source == 'servicenow' and not _vci_ritm else [])
          | selectattr('status', 'equalto', 'not ordered') | list | length }}
 
 - name: VMware certs | install | what the PKI issued, and what installing it would do

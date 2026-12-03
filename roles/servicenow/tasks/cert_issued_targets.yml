@@ -1,0 +1,17 @@
+---
+- name: Certificate install | identify VMware CSRs on the requested item
+  site_cert_issued:
+    url: "{{ _vci_sn }}"
+    username: "{{ lookup('ansible.builtin.env', 'SN_USERNAME') }}"
+    password: "{{ lookup('ansible.builtin.env', 'SN_PASSWORD') }}"
+    validate_certs: "{{ servicenow_validate_certs | bool }}"
+    ca_path: "{{ servicenow_ca_path | default(omit, true) }}"
+    timeout: "{{ servicenow_timeout | int }}"
+    target_ritm: "{{ _vci_ritm }}"
+  register: _vci_targets
+
+- name: Certificate install | the request has VMware CSR attachments
+  ansible.builtin.assert:
+    that: _vci_targets.targets | length > 0
+    fail_msg: "SA-VMCERT-18: No VMware CSR attachments found on {{ _vci_ritm }}. Verify the number and API read access."
+    quiet: true

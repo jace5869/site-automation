@@ -155,6 +155,18 @@ def vmware_cert_targets(certs, targets, unread=(), allow_disconnected=False):
     return selected if targets else certs
 
 
+def vmware_cert_request_targets(certs, targets, unread):
+    inventory = list(certs) + list(unread)
+    selected, missing = [], []
+    for target in targets:
+        matches = [c for c in inventory if c["kind"] == target["kind"] and c["name"].lower() == target["name"].lower()]
+        if len(matches) == 1 and (not matches[0].get("why") or matches[0].get("connection") in ("disconnected", "notResponding")):
+            selected.append(matches[0])
+        else:
+            missing.append("SA-VMCERT-04: %s | no unique readable inventory match" % target["name"])
+    return {"certs": selected, "missing": missing}
+
+
 def _cn(subject, name):
     for k, v in _pairs(subject):
         if k == "CN" and v:
@@ -251,10 +263,11 @@ def vmware_cert_delivery_records(rows, csrs, deliveries=(), ritms=None):
     """Attach CSR content and output receipts to the corresponding locked records."""
     by = {(c.get("vcenter"), c.get("kind"), c.get("host") or c.get("name")): c for c in csrs if c.get("csr")}
     return [
-        dict(row, csr=by[key]["csr"], deliveries=list(deliveries), ritm=(ritms or {}).get(row["name"], ""))
+        dict(row, csr=by[key]["csr"], deliveries=list(deliveries), ritm=(ritms or {}).get(row["name"], ""),
+             clear_receipt=ritms is not None and ritms.get(row["name"]) is None)
         for row in rows
         for key in [(row["vcenter"], row["kind"], row["name"])]
-        if row.get("locked") and key in by and (ritms is None or ritms.get(row["name"]))
+        if row.get("locked") and key in by and (ritms is None or row["name"] in ritms)
     ]
 
 
@@ -352,6 +365,8 @@ def vmware_cert_csr_result(due, made, opts=None):
                 r["replaced_pending"] = True
         else:
             sans = m.get("csr_names") or []
+            if replay and (saved.get("request") or {}).get("receipt"):
+                r["pending_receipt"] = saved["request"]["receipt"]
             if replay and vmware_cert_ritm(saved.get("ritm")):
                 r["pending_ritm"] = saved["ritm"]
             r.update(status="made", delivered=(saved.get("request") or {}).get("delivered", []), csr=m["csr"], csr_subject=m.get("csr_subject", ""), sans=sans,
@@ -538,6 +553,7 @@ class FilterModule(object):
         return {"vmware_cert_vmca": vmware_cert_vmca, "vmware_cert_plan": vmware_cert_plan,
             "vmware_cert_csr_errors": vmware_cert_csr_errors,
             "vmware_cert_targets": vmware_cert_targets,
+            "vmware_cert_request_targets": vmware_cert_request_targets,
             "vmware_cert_target_inputs": vmware_cert_target_inputs,
             "vmware_cert_pick_choices": vmware_cert_pick_choices,
             "vmware_cert_email_deliveries": vmware_cert_email_deliveries,
