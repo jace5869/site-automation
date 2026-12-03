@@ -76,17 +76,18 @@
                                  else {'number': r.item.table ~ ' ' ~ r.item.sys_id, 'state': '?'}}) -%}
       {%- endfor -%}
       {%- set reorder = cert_renew_catalog_reorder_states | default([], true) | map('string') | list -%}
+      {%- set ext = (cert_renew_attach_ext | default('csr', true)).lstrip('.') | regex_escape -%}
       {%- set out = [] -%}
       {%- for r in _coo_found.results | default([]) if r.item is defined -%}
       {%-   set keep = [] -%}
       {%-   for a in r.json.result | default([]) if a.table_sys_id in recs and recs[a.table_sys_id].state | string not in reorder
-                 and a.file_name is match((r.item.prefix | regex_escape) ~ '[0-9a-f]{8}(-exp[0-9]{8})?[.](csr|txt)([.]receipt[.]txt)?$') -%}
+                 and a.file_name is match('(?i)' ~ (r.item.prefix | regex_escape) ~ '[0-9a-f]{8}(-exp[0-9]{8})?[.](csr|txt|' ~ ext ~ ')([.]receipt[.]txt)?$') -%}
       {%-     set _ = keep.append({'number': recs[a.table_sys_id].number, 'state': recs[a.table_sys_id].state, 'file_name': a.file_name, 'sys_id': a.sys_id | default('')}) -%}
       {%-   endfor -%}
       {%-   if keep -%}
-      {%-     set keep = (keep | rejectattr('file_name', 'search', '[.]receipt[.]txt$') | list) or keep -%}
+      {%-     set keep = (keep | rejectattr('file_name', 'search', '(?i)[.]receipt[.]txt$') | list) or keep -%}
       {%-     set _ = out.append({'id': r.item.id, 'number': keep[0].number, 'sys_id': keep[0].sys_id, 'file_name': keep[0].file_name,
-                                  'text': keep[0].number ~ ' (' ~ keep[0].state | cert_catalog_state ~ (', attachment missing: ' if keep[0].file_name.endswith('.receipt.txt') else ', attached: ') ~ keep[0].file_name ~ ')'}) -%}
+                                  'text': keep[0].number ~ ' (' ~ keep[0].state | cert_catalog_state ~ (', attachment missing: ' if keep[0].file_name.lower().endswith('.receipt.txt') else ', attached: ') ~ keep[0].file_name ~ ')'}) -%}
       {%-   endif -%}
       {%- endfor -%}
       {{ out }}
@@ -102,7 +103,7 @@
     ca_path: "{{ servicenow_ca_path | default(omit, true) }}"
     timeout: "{{ servicenow_timeout }}"
     return_content: true
-  loop: "{{ _coo_csr_refs | selectattr('sys_id') | selectattr('file_name', 'search', '-[a-f0-9]{8}(-exp[0-9]{8})?[.](csr|txt)$') | list }}"
+  loop: "{{ _coo_csr_refs | selectattr('sys_id') | rejectattr('file_name', 'search', '(?i)[.]receipt[.]txt$') | list }}"
   loop_control:
     label: "{{ item.number }}"
   register: _vcp_catalog_csrs

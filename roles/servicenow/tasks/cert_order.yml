@@ -38,9 +38,10 @@
       {%-   set i = i | cert_request_csr if _cert_request_enabled | default(false) else i -%}
       {%-   set name = i.file_name | cert_catalog_name(i.expires) -%}
       {%-   set stem = name | regex_replace('[.][^.]*$', '') -%}
-      {%-   set files = [stem ~ '.csr', stem ~ '.txt'] -%}
-      {%-   set receipts = [stem ~ '.csr.receipt.txt', stem ~ '.txt.receipt.txt'] -%}
-      {%-   set _ = out.append(i | combine({'key': i.host ~ '|' ~ i.file_name, 'order_name': name if name in files else files[0],
+      {%-   set ext = (cert_renew_attach_ext | default('csr', true)).lstrip('.') -%}
+      {%-   set files = [stem ~ '.csr', stem ~ '.txt', stem ~ '.' ~ ext] | map('lower') | unique | list -%}
+      {%-   set receipts = files | map('regex_replace', '$', '.receipt.txt') | list -%}
+      {%-   set _ = out.append(i | combine({'key': i.host ~ '|' ~ i.file_name, 'order_name': name if name | lower in files else stem ~ '.csr',
                                             'csr_files': files, 'receipt_files': receipts,
                                             'query': 'file_nameIN' ~ ((files + receipts) | join(',')) ~ '^table_nameINsc_req_item,ZZ_YYsc_req_item'})) -%}
       {%- endfor -%}
@@ -135,8 +136,8 @@
       {%-   set mine = [] -%}
       {%-   set attached = [] -%}
       {%-   for a in r.json.result | default([]) if a.table_sys_id in recs -%}
-      {%-     if a.file_name in r.item.csr_files -%}{%- set _ = attached.append(a.table_sys_id) -%}{%- endif -%}
-      {%-     if (a.file_name in r.item.csr_files or a.file_name in r.item.receipt_files) and recs[a.table_sys_id] not in mine -%}
+      {%-     if a.file_name | lower in r.item.csr_files -%}{%- set _ = attached.append(a.table_sys_id) -%}{%- endif -%}
+      {%-     if (a.file_name | lower in r.item.csr_files or a.file_name | lower in r.item.receipt_files) and recs[a.table_sys_id] not in mine -%}
       {%-       set _ = mine.append(recs[a.table_sys_id]) -%}
       {%-     endif -%}
       {%-   endfor -%}
@@ -489,7 +490,8 @@
       loop: >-
         {%- set out = [] -%}
         {%- for v in _co_seen.results | default([]) if v.r is defined -%}
-        {%-   if v.r.json.result[0].sys_id not in (v.json.result | default([]) | selectattr('file_name', 'in', v.r.o.item.csr_files) | map(attribute='table_sys_id') | list) -%}{%- set _ = out.append(v) -%}{%- endif -%}
+        {%-   if not (v.json.result | default([]) | selectattr('table_sys_id', 'equalto', v.r.json.result[0].sys_id)
+                 | map(attribute='file_name') | map('lower') | select('in', v.r.o.item.csr_files) | list) -%}{%- set _ = out.append(v) -%}{%- endif -%}
         {%- endfor -%}
         {{ out }}
       loop_control:

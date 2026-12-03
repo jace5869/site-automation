@@ -243,7 +243,7 @@ def vmware_cert_pending_inputs(items, directories, on_ticket, catalog_csrs=()):
         ref, csr = response.get("item") or {}, response.get("content") or ""
         digest = hashlib.sha256(csr.encode("utf-8")).hexdigest()
         if response.get("status") == 200 and re.search(
-            r"-%s(?:-exp[0-9]{8})?[.](?:csr|txt)$" % digest[:8], ref.get("file_name", "")
+            r"-%s(?:-exp[0-9]{8})?[.][^.]+$" % digest[:8], ref.get("file_name", ""), re.I
         ):
             catalog[ref["id"]] = dict(csr=csr, csr_sha256=digest, summary=ref["text"], ritm=vmware_cert_ritm(ref["number"]))
     out = []
@@ -306,6 +306,7 @@ def vmware_cert_csr_result(due, made, opts=None):
     dir_p = o.get("dir_pending") or {}
     maint = o.get("maintenance") or {}
     reserved_pending = o.get("reserved_pending") or {}
+    ext = o.get("ext", "csr").lstrip(".")
     replace_pending = bool(o.get("replace_pending"))
     out = []
     for c in due or []:
@@ -317,7 +318,7 @@ def vmware_cert_csr_result(due, made, opts=None):
              "old_public_key_sha256": c.get("public_key_sha256", ""),
              "days": c.get("days", 0), "wheres": [c.get("where", "")], "ids": [c.get("id", "")], "severity": c.get("severity", "warning"),
              "sans": c.get("sans") or [], "self_signed": bool(c.get("self_signed")), "key_note": KEY_NOTE.get(kind, ""),
-             "install": VCENTER_INSTALL if kind == "vcenter" else ESXI_INSTALL, "file_name": "%s.%s" % (base, o.get("ext", "csr")),
+             "install": VCENTER_INSTALL if kind == "vcenter" else ESXI_INSTALL, "file_name": "%s.%s" % (base, ext),
              "status": "skipped", "reason": "", "code": ""}
         m = by.get("%s|%s|%s" % (c.get("vcenter"), kind, c.get("name")))
         hm = maint.get(c.get("name")) or {}
@@ -372,14 +373,17 @@ def vmware_cert_csr_result(due, made, opts=None):
             r.update(status="made", delivered=(saved.get("request") or {}).get("delivered", []), csr=m["csr"], csr_subject=m.get("csr_subject", ""), sans=sans,
                      csr_sha256=m.get("csr_sha256", ""), public_key_sha256=m.get("public_key_sha256", ""),
                      csr_key=m.get("csr_key", ""), sans_same={n.lower() for n in sans} == {n.lower() for n in r["sans"]},
-                     file_name="%s-%s.%s" % (base, hashlib.sha256(m["csr"].encode("utf-8")).hexdigest()[:8], o.get("ext", "csr")))
+                     file_name="%s-%s.%s" % (base, hashlib.sha256(m["csr"].encode("utf-8")).hexdigest()[:8], ext))
             if has_pending and replace_pending:
                 r["replaced_pending"] = True
         if r["status"] in ("made", "would make") and not replay and o.get("catalog_off"):
             for source in ("tickets", "earlier_ritms"):
                 earlier = (o.get(source) or {}).get(c["id"])
                 if re.fullmatch(r"RITM[0-9]+", earlier or "", re.I):
-                    r["earlier_request_note"] = "earlier request %s holds an older CSR - close it" % earlier
+                    action = ("would replace %s's pending CSR - after replacement, " if o.get("check_mode")
+                              else "replaced %s's pending CSR - ") % r["host"]
+                    r["earlier_request_note"] = action + ("remove %s's older CSR from %s (other hosts on that RITM stay valid)"
+                                                         % (r["host"], earlier))
                     break
         out.append(r)
     return {"host": "vmware", "check": CHECK, "content_type": o.get("content_type", "text/plain"),

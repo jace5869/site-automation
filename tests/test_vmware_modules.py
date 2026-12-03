@@ -1067,6 +1067,18 @@ class VmwareCerts(unittest.TestCase):
     def setUp(self):
         os.environ.update(VMWARE_USER="user", VMWARE_PASSWORD="pass")
 
+    def test_esxcli_session_refuses_redirect(self):
+        from io import BytesIO
+        from urllib.error import HTTPError
+        from urllib.request import Request
+
+        cli = vcert.Esxcli(NS(_stub=NS(cookie="session=test")), "vc.example.mil", 443, True, 10)
+        req = Request(cli.url, data=b"request", headers={"Cookie": cli.cookie})
+        with patch.object(cli.opener, "open") as follow, self.assertRaises(HTTPError) as refused:
+            cli.opener.error("http", req, BytesIO(), 302, "Found", {"location": "https://other.example.mil/sdk"})
+        refused.exception.close()
+        follow.assert_not_called()
+
     def test_cert_record(self):
         from cryptography.x509.oid import NameOID
         _, _, der = _self_signed("vc01.example.mil", 12, ["vc01.example.mil", "vc01"],

@@ -6,7 +6,7 @@ from xml.sax.saxutils import escape
 
 from ansible.module_utils.six.moves import http_client
 from ansible.module_utils.six.moves.urllib.error import HTTPError, URLError
-from ansible.module_utils.six.moves.urllib.request import Request, build_opener, HTTPSHandler
+from ansible.module_utils.six.moves.urllib.request import Request, build_opener, HTTPRedirectHandler, HTTPSHandler
 
 PRIVILEGE = "Host > CIM > CIM interaction (Host.Cim.CimInteraction)"
 
@@ -45,6 +45,11 @@ class EsxcliFault(RuntimeError):
         self.detail = detail
 
 
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 class Esxcli(object):
     """esxcli on the hosts through vCenter, as SOAP on pyVmomi's logged-in session (pyVmomi has no binding for
     RetrieveManagedMethodExecuter and ExecuteSoap)."""
@@ -55,7 +60,7 @@ class Esxcli(object):
         self.cookie = str(getattr(stub, "cookie", "") or "").split(";")[0]
         self.action = "urn:vim25/%s" % str(getattr(stub, "versionId", "") or "").strip('"').split("/")[-1]
         ctx = ssl.create_default_context() if validate_certs else ssl._create_unverified_context()
-        self.opener = build_opener(HTTPSHandler(context=ctx))
+        self.opener = build_opener(HTTPSHandler(context=ctx), _NoRedirect())
         self.timeout = timeout
         self.mme = {}
 

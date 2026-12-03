@@ -110,7 +110,7 @@ def net_cert_csr_result(due, made=None, opts=None):
     o = opts or {}
     by = dict(("%s|%s" % (str(m.get("host", "")).lower(), m.get("port")), m) for m in made or [])
     on = o.get("on_ticket") or {}
-    ext = o.get("ext", "csr")
+    ext = o.get("ext", "csr").lstrip(".")
     out = []
     for c in due or []:
         host, port = str(c.get("host", "")), int(c.get("port") or 443)

@@ -121,7 +121,10 @@ class PendingRequestsTests(unittest.TestCase):
                         earlier_ritms={} if connected else {TARGET["id"]: reserved["earlier_ritm"]})
             result = vf.vmware_cert_csr_result([TARGET], [dict(TARGET, csr=fresh)], opts)
             row, = result["certs"]
-            note = "earlier request RITM01 holds an older CSR - close it"
+            detail = f"remove {HOST}'s older CSR from RITM01 (other hosts on that RITM stay valid)"
+            note = f"replaced {HOST}'s pending CSR - " + detail
+            dry = vf.vmware_cert_csr_result([TARGET], [], dict(opts, check_mode=True))
+            self.assertEqual(dry["certs"][0]["earlier_request_note"], f"would replace {HOST}'s pending CSR - after replacement, " + detail)
             self.assertEqual(row["earlier_request_note"], note)
             self.assertNotIn("pending_ritm", row)
             report = vf.vmware_cert_report(plan, result, [], {}, dict(tickets=tickets, request_ritms={}))
@@ -220,7 +223,7 @@ class PendingRequestsTests(unittest.TestCase):
         second_target = dict(TARGET, id="esxi:esx02", host="esx02.example.mil", name="esx02.example.mil")
         digest = hashlib.sha256(self.csr.encode("utf-8")).hexdigest()
         ref = dict(id=second_target["id"], text="RITM0012345", number="RITM0012345",
-                   file_name="esx02.example.mil-%s-exp20271201.csr" % digest[:8])
+                   file_name="ESX02.EXAMPLE.MIL-%s-EXP20271201.PEM" % digest[:8].upper())
         response = dict(item=ref, status=200, content=self.csr)
         restored, = vf.vmware_cert_pending_inputs([second_target], [], {second_target["id"]: ref["text"]}, [response])
         row, = vdir.reserve_requests(self.folder, [restored])

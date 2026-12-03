@@ -42,6 +42,9 @@ RITM. If an upload fails, its receipt records the missing attachment so a rerun 
 RITM. Groups with multiple CSRs also get a ZIP with a manifest for PKI staff. One work note lists
 the hosts and their CSR PEMs.
 
+Do not remove CSR attachments from an open RITM. Grouped Linux and Windows orders use each
+attachment to recognize its host’s existing order. To re-order, cancel the RITM.
+
 Choose **No** to order per CSR. The CSR question takes that CSR and retries as `.txt` when configured.
 Each new RITM gets its CSR PEM in a work note by default. In this mode, set
 `cert_request_csr_in_work_note: false` to skip the PEM. Files containing a private-key block are

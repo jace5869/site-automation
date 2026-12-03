@@ -94,6 +94,36 @@ class RequestTests(unittest.TestCase):
         repaired = attach_member(call, members[1], failed["sys_id"], {"number": failed["number"]})
         self.assertNotIn("attachment", repaired)
 
+    def test_configured_csr_extension_and_hostname_case(self):
+        from ansible.plugins.filter.core import combine, regex_escape, regex_replace
+        from ansible.plugins.test.core import match, search
+        from cert_order_filters import cert_catalog_name
+        from jinja2 import ChainableUndefined
+        from jinja2.nativetypes import NativeEnvironment
+
+        env = NativeEnvironment(undefined=ChainableUndefined)
+        env.filters.update(combine=combine, cert_catalog_name=cert_catalog_name, cert_catalog_state=str,
+                           regex_escape=regex_escape, regex_replace=regex_replace)
+        env.tests.update(match=match, search=search)
+        folder = ROOT / "roles/servicenow/tasks"
+        order = yaml.safe_load((folder / "cert_order.yml").read_text())
+        items = next(t["ansible.builtin.set_fact"]["_co_items"] for t in order if "_co_items" in t.get("ansible.builtin.set_fact", {}))
+        row, = env.from_string(items).render(cert_renew_attach_ext=".pem", _csr_items=[
+            dict(CSR, file_name="Web01-abcd1234.PEM", expires="2026-12-10")])
+        self.assertEqual(row["order_name"], "Web01-abcd1234-exp20261210.PEM")
+        name = row["order_name"].upper()
+        self.assertIn(name.lower(), row["csr_files"])
+
+        lookup = yaml.safe_load((folder / "cert_on_order.yml").read_text())
+        template = next(t["vars"]["_coo_map"] for t in lookup if "_coo_map" in t.get("vars", {}))
+        rec = dict(sys_id="original", number="RITM01", state="1")
+        files = [dict(table_sys_id="original", file_name=n, sys_id=n) for n in (name + ".RECEIPT.TXT", name)]
+        existing, = env.from_string(template).render(cert_renew_attach_ext=".pem",
+            _coo_recs={"results": [{"item": rec, "json": {"result": rec}}]},
+            _coo_found={"results": [{"item": {"id": "web01", "prefix": "web01-"}, "json": {"result": files}}]})
+        self.assertEqual(existing["file_name"], name)
+        self.assertEqual(env.from_string(lookup[-1]["loop"]).render(_coo_csr_refs=[existing]), [existing])
+
     def test_receipt_requires_same_instance_and_live_sys_id(self):
         from jinja2 import ChainableUndefined
         from jinja2.nativetypes import NativeEnvironment
@@ -127,7 +157,7 @@ class RequestTests(unittest.TestCase):
         self.assertTrue(plan_with(attachments[:2])["order"])
         repair = plan_with(attachments)
         self.assertEqual((repair["order"], repair["repair"], repair["keep"]["number"]), (False, True, "RITM01"))
-        attachments.append(dict(table_sys_id="original", file_name="host-1234abcd.txt"))
+        attachments.append(dict(table_sys_id="original", file_name="HOST-1234ABCD.TXT"))
         self.assertFalse(plan_with(attachments)["repair"])
 
     def test_order_refuses_ambiguous_children_of_catalog_item(self):
