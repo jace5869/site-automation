@@ -90,7 +90,7 @@ ITEM_EXPORT_COLUMNS = (
     "Validated By",
     "Validated At",
     "Validation Note",
-) + COMPONENT_HEADERS
+) + COMPONENT_HEADERS + ("MJ Notes",)
 
 TECH_EXPORT_COLUMNS = (
     "Technology",
@@ -98,11 +98,13 @@ TECH_EXPORT_COLUMNS = (
     "Org",
     "Pillars to Validate",
     "Transition Note",
+    "Key Capabilities to Validate",
 )
 
 EDITABLE_ITEM_FIELDS = (
     "technology",
     "documentation",
+    "workbook_notes",
     "status",
     "target_date",
     "supporting_evidence",
@@ -194,6 +196,7 @@ _ITEM_COL_ALIASES = {
     "technologies": "technology",
     "tools": "technology",
     "tool": "technology",
+    "mjnotes": "workbook_notes",
     "documentation": "documentation",
     "howthetechsatisfiesit": "documentation",
     "implementationnotes": "documentation",
@@ -237,6 +240,7 @@ _ITEM_COL_ALIASES = {
 }
 
 _TECH_COL_ALIASES = {
+    "keycapabilitiestovalidate": "key_capabilities",
     "assignedtool": "technology",
     "serviceownerorg": "owner_and_org",
     "technology": "technology",
@@ -272,12 +276,15 @@ def norm_key_token(s):
     return re.sub(r"[^a-z0-9]+", "", str(s or "").strip().lower())
 
 
-_NO_FIELD = {"mjnotes": None, "keycapabilitiestovalidate": None}
+_WORKBOOK_COLUMNS = {"workbook_notes": "zta_items", "key_capabilities": "zta_technology_owners"}
+_MISSING_COLUMN_WARNING = (
+    "SA-ZTA-01: the database has no column for it - run the ALTER lines in "
+    "docs/PORTAL_ZERO_TRUST.md as a MySQL admin, then Site portal - deploy"
+)
 
 
 def _header_aliases(fields):
-    aliases = {**fields, **_NO_FIELD}
-    return dict(sorted(aliases.items(), key=lambda pair: len(pair[0]), reverse=True))
+    return dict(sorted(fields.items(), key=lambda pair: len(pair[0]), reverse=True))
 
 
 _ITEM_HEADERS = _header_aliases({
@@ -896,6 +903,7 @@ MYSQL_DDL = (
         expected_outcome TEXT NOT NULL,
         technology TEXT NOT NULL,
         documentation TEXT NOT NULL,
+        workbook_notes TEXT NOT NULL DEFAULT (''),
         status VARCHAR(32) NOT NULL DEFAULT '',
         target_date VARCHAR(64) NOT NULL DEFAULT '',
         supporting_evidence TEXT NOT NULL,
@@ -921,6 +929,7 @@ MYSQL_DDL = (
         org VARCHAR(128) NOT NULL DEFAULT '',
         pillars_to_validate TEXT NOT NULL,
         transition_note TEXT NOT NULL,
+        key_capabilities TEXT NOT NULL DEFAULT (''),
         updated_at VARCHAR(32) NOT NULL DEFAULT '',
         UNIQUE KEY uq_zta_tech_name (technology)
     ) """ + MYSQL_TABLE_OPTS,
@@ -961,6 +970,7 @@ SQLITE_DDL = (
         expected_outcome TEXT NOT NULL,
         technology TEXT NOT NULL DEFAULT '',
         documentation TEXT NOT NULL DEFAULT '',
+        workbook_notes TEXT NOT NULL DEFAULT (''),
         status TEXT NOT NULL DEFAULT '',
         target_date TEXT NOT NULL DEFAULT '',
         supporting_evidence TEXT NOT NULL DEFAULT '',
@@ -985,6 +995,7 @@ SQLITE_DDL = (
         org TEXT NOT NULL DEFAULT '',
         pillars_to_validate TEXT NOT NULL DEFAULT '[]',
         transition_note TEXT NOT NULL DEFAULT '',
+        key_capabilities TEXT NOT NULL DEFAULT (''),
         updated_at TEXT NOT NULL DEFAULT ''
     )""",
     """CREATE TABLE IF NOT EXISTS zta_item_notes (
@@ -1074,11 +1085,12 @@ def _row_to_item(r):
         "components": comps,
         "updated_at": r[21] or "",
         "updated_by": r[22] or "",
+        **({"workbook_notes": r[23] or ""} if len(r) > 23 else {}),
     }
 
 
 def _item_export_row(it):
-    return [
+    row = [
         it["code"],
         it["pillar"],
         it["capability"],
@@ -1099,6 +1111,9 @@ def _item_export_row(it):
         it.get("validated_at", ""),
         it.get("validation_note", ""),
     ] + ["x" if c in it["components"] else "" for c in COMPONENTS]
+    if "workbook_notes" in it:
+        row.append(it["workbook_notes"])
+    return row
 
 
 def owner_label(owner, org):
@@ -1240,6 +1255,7 @@ class ZtaStore(object):
         self._mark_override = mark
         self._lock = threading.RLock()
         self._schema_ready = False
+        self._missing_columns = set()
 
     def _open(self):
         conn = self._connect()
@@ -1277,7 +1293,28 @@ class ZtaStore(object):
                 cur = conn.cursor()
                 for ddl in (SQLITE_DDL if is_sqlite else MYSQL_DDL):
                     cur.execute(ddl)
+                missing = set()
+                for column, table in _WORKBOOK_COLUMNS.items():
+                    if is_sqlite:
+                        cur.execute("PRAGMA table_info(" + table + ")")
+                        exists = any(row[1] == column for row in cur.fetchall())
+                    else:
+                        cur.execute("SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE() "
+                                    "AND table_name=%s AND column_name=%s", (table, column))
+                        exists = cur.fetchone() is not None
+                    if not exists:
+                        try:
+                            cur.execute("ALTER TABLE " + table + " ADD COLUMN " + column + " TEXT NOT NULL DEFAULT ('')")
+                        except Exception as exc:
+                            errno = exc.args[0] if exc.args else None
+                            if errno == 1060 or (is_sqlite and "duplicate column name" in str(exc).lower()):
+                                continue  # Another portal process added the column.
+                            if errno not in (1044, 1142, 1143) and not isinstance(exc, PermissionError) and not (
+                                    is_sqlite and "not authorized" in str(exc).lower()):
+                                raise
+                            missing.add(column)
                 conn.commit()
+                self._missing_columns = missing
                 self._schema_ready = True
                 return True, ""
             except Exception as exc:  # pylint: disable=broad-except
@@ -1312,8 +1349,12 @@ class ZtaStore(object):
             mark,
         )
 
+    @property
+    def _item_select_cols(self):
+        return _ITEM_SELECT_COLS + ("" if "workbook_notes" in self._missing_columns else ", workbook_notes")
+
     def _fetch_item_rows(self, cur, mark, row_lock=""):
-        self._exec(cur, "SELECT " + _ITEM_SELECT_COLS + " FROM zta_items ORDER BY id ASC" + row_lock, (), mark)
+        self._exec(cur, "SELECT " + self._item_select_cols + " FROM zta_items ORDER BY id ASC" + row_lock, (), mark)
         return cur.fetchall()
 
     def _fetch_all_items_unlocked(self, cur, mark):
@@ -1322,8 +1363,9 @@ class ZtaStore(object):
     def _fetch_tech_rows(self, cur, mark, row_lock=""):
         self._exec(
             cur,
-            "SELECT id, technology, service_owner, org, pillars_to_validate, transition_note, updated_at "
-            "FROM zta_technology_owners ORDER BY technology ASC" + row_lock,
+            "SELECT id, technology, service_owner, org, pillars_to_validate, transition_note, updated_at"
+            + ("" if "key_capabilities" in self._missing_columns else ", key_capabilities")
+            + " FROM zta_technology_owners ORDER BY technology ASC" + row_lock,
             (),
             mark,
         )
@@ -1340,6 +1382,7 @@ class ZtaStore(object):
                 "pillars_to_validate": normalize_pillar_list(r[4]),
                 "transition_note": r[5] or "",
                 "updated_at": r[6] or "",
+                **({"key_capabilities": r[7] or ""} if len(r) > 7 else {}),
             }
             for r in rows
         ]
@@ -1422,6 +1465,7 @@ class ZtaStore(object):
             "dashboard": compute_dashboard(items, tech),
             "items": items,
             "technologies": tech,
+            "missing_columns": sorted(self._missing_columns),
             "audit_count": audit_count,
             "facets": {
                 "owners": owners,
@@ -1437,7 +1481,7 @@ class ZtaStore(object):
             conn, is_sqlite, mark = self._open()
             try:
                 cur = conn.cursor()
-                self._exec(cur, "SELECT " + _ITEM_SELECT_COLS + " FROM zta_items WHERE id = %s", (int(item_id),), mark)
+                self._exec(cur, "SELECT " + self._item_select_cols + " FROM zta_items WHERE id = %s", (int(item_id),), mark)
                 row = cur.fetchone()
                 if not row:
                     return None
@@ -1489,6 +1533,12 @@ class ZtaStore(object):
         cur.execute("START TRANSACTION")
         return " FOR UPDATE"
 
+    def _insert_fields(self, cur, mark, table, fields):
+        columns = ", ".join(fields)
+        placeholders = ", ".join(["%s"] * len(fields))
+        self._exec(cur, "INSERT INTO " + table + " (" + columns + ") VALUES (" + placeholders + ")",
+                   fields.values(), mark)
+
     def _update_fields(self, cur, mark, table, row_id, fields, **metadata):
         values = {**fields, **metadata}
         assignments = ", ".join(field + "=%s" for field in values)
@@ -1511,7 +1561,11 @@ class ZtaStore(object):
             try:
                 cur = conn.cursor()
                 row_lock = self._begin_write(cur, is_sqlite)
-                cols = ("code", "pillar", "updated_by", "updated_at") + EDITABLE_ITEM_FIELDS
+                if changes.keys() & self._missing_columns:
+                    return 400, {"error": _MISSING_COLUMN_WARNING}
+                cols = ("code", "pillar", "updated_by", "updated_at") + tuple(
+                    field for field in EDITABLE_ITEM_FIELDS if field not in self._missing_columns
+                )
                 self._exec(cur, "SELECT " + ", ".join(cols) + " FROM zta_items WHERE id=%s" + row_lock, (item_id,), mark)
                 row = cur.fetchone()
                 if not row:
@@ -1521,6 +1575,8 @@ class ZtaStore(object):
 
                 updates = {}
                 for field, value in changes.items():
+                    if field == "workbook_notes" and item[field] is None:
+                        item[field] = ""
                     if original[field] != item[field]:
                         self._exec(cur, "SELECT user_cn, created_at FROM zta_audit_log "
                                    "WHERE item_id=%s AND field_name=%s ORDER BY id DESC LIMIT 1", (item_id, field), mark)
@@ -1578,7 +1634,7 @@ class ZtaStore(object):
             conn, is_sqlite, mark = self._open()
             try:
                 cur = conn.cursor()
-                self._exec(cur, "SELECT " + _ITEM_SELECT_COLS + " FROM zta_items WHERE id = %s", (int(item_id),), mark)
+                self._exec(cur, "SELECT " + self._item_select_cols + " FROM zta_items WHERE id = %s", (int(item_id),), mark)
                 row = cur.fetchone()
                 if not row:
                     return 404, {"error": "Outcome not found."}
@@ -1614,7 +1670,7 @@ class ZtaStore(object):
             try:
                 cur = conn.cursor()
                 row_lock = self._begin_write(cur, is_sqlite)
-                self._exec(cur, "SELECT " + _ITEM_SELECT_COLS + " FROM zta_items WHERE id = %s" + row_lock, (int(item_id),), mark)
+                self._exec(cur, "SELECT " + self._item_select_cols + " FROM zta_items WHERE id = %s" + row_lock, (int(item_id),), mark)
                 row = cur.fetchone()
                 if not row:
                     return 404, {"error": "Outcome not found."}
@@ -1632,7 +1688,7 @@ class ZtaStore(object):
                 )
                 self._insert_audit(cur, mark, user_cn, int(item_id), item["code"], item["pillar"],
                                    "validation", old_desc, new_desc, "Validated", when=now)
-                self._exec(cur, "SELECT " + _ITEM_SELECT_COLS + " FROM zta_items WHERE id = %s", (int(item_id),), mark)
+                self._exec(cur, "SELECT " + self._item_select_cols + " FROM zta_items WHERE id = %s", (int(item_id),), mark)
                 saved = _row_to_item(cur.fetchone())
                 conn.commit()
                 return 200, {"item": saved}
@@ -1649,7 +1705,7 @@ class ZtaStore(object):
             try:
                 cur = conn.cursor()
                 row_lock = self._begin_write(cur, is_sqlite)
-                self._exec(cur, "SELECT " + _ITEM_SELECT_COLS + " FROM zta_items WHERE id = %s" + row_lock, (int(item_id),), mark)
+                self._exec(cur, "SELECT " + self._item_select_cols + " FROM zta_items WHERE id = %s" + row_lock, (int(item_id),), mark)
                 row = cur.fetchone()
                 if not row:
                     return 404, {"error": "Outcome not found."}
@@ -1667,7 +1723,7 @@ class ZtaStore(object):
                 )
                 self._insert_audit(cur, mark, user_cn, int(item_id), item["code"], item["pillar"],
                                    "validation", old_desc, new_desc, "Validation revoked", when=now)
-                self._exec(cur, "SELECT " + _ITEM_SELECT_COLS + " FROM zta_items WHERE id = %s", (int(item_id),), mark)
+                self._exec(cur, "SELECT " + self._item_select_cols + " FROM zta_items WHERE id = %s", (int(item_id),), mark)
                 saved = _row_to_item(cur.fetchone())
                 conn.commit()
                 return 200, {"item": saved}
@@ -1785,7 +1841,7 @@ class ZtaStore(object):
                 if not header:
                     continue
                 field = _header_field(header, aliases)
-                if field is None:
+                if field in self._missing_columns:
                     no_field.append(header)
                 elif not field:
                     unmatched.append(header)
@@ -1939,6 +1995,9 @@ class ZtaStore(object):
                     "components": comps,
                 }
 
+                if "workbook_notes" in raw:
+                    rec["workbook_notes"] = clean_str(raw["workbook_notes"])
+
                 present = set(raw)
                 if target_date:
                     present.add("target_date")
@@ -2021,6 +2080,7 @@ class ZtaStore(object):
                 "tech_changed": tech_chg,
                 "tech_unchanged": tech_unc,
             },
+            "column_warning": _MISSING_COLUMN_WARNING if any(s["no_field_columns"] for s in sheet_reports) else "",
             "bad_statuses": bad_statuses_all[:50],
             "sample_changes": sample_changes,
             "can_apply": (dedup_new + dedup_chg + dedup_unc + tech_new + tech_chg + tech_unc) > 0 and len(bad_statuses_all) == 0,
@@ -2033,7 +2093,7 @@ class ZtaStore(object):
         tech_rows = self._fetch_tech_rows(cur, mark, row_lock)
         file_hash = hashlib.sha256(raw_bytes).hexdigest()
         digest = hashlib.sha256()
-        for value in (file_hash, clean_str(filename, 200), *item_rows, *tech_rows):
+        for value in (file_hash, sorted(self._missing_columns), clean_str(filename, 200), *item_rows, *tech_rows):
             digest.update(json.dumps(value, separators=(",", ":")).encode("utf-8") + b"\n")
         return [_row_to_item(row) for row in item_rows], self._tech_rows_to_dicts(tech_rows), digest.hexdigest()
 
@@ -2112,22 +2172,10 @@ class ZtaStore(object):
                         if not code:
                             max_num += 1
                             code = "ZT-%03d" % max_num
-                        self._exec(
-                            cur,
-                            "INSERT INTO zta_items (code, match_key, pillar, capability, operational_activity, expected_outcome, "
-                            "technology, documentation, status, target_date, supporting_evidence, target_level, "
-                            "validated, validated_by, validated_at, validation_note, service_owner, service_org, "
-                            "owner_comment, components, updated_at, updated_by) "
-                            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 0, '', '', '', %s, %s, %s, %s, %s, %s)",
-                            (
-                                code, mk, rec["pillar"], rec["capability"], rec["operational_activity"],
-                                rec["expected_outcome"], rec["technology"], rec["documentation"], rec["status"],
-                                rec["target_date"], rec["supporting_evidence"], rec["target_level"],
-                                rec["service_owner"], rec["service_org"], rec["owner_comment"],
-                                json.dumps(rec["components"]), now, clean_str(user_cn, 255),
-                            ),
-                            mark,
-                        )
+                        self._insert_fields(cur, mark, "zta_items", {
+                            **rec, "code": code, "components": json.dumps(rec["components"]),
+                            "validation_note": "", "updated_at": now, "updated_by": clean_str(user_cn, 255),
+                        })
                         new_id = int(cur.lastrowid or 0)
                         self._insert_audit(
                             cur, mark, user_cn, new_id, code, rec["pillar"],
@@ -2152,16 +2200,10 @@ class ZtaStore(object):
                 for tk, rec in plan["_parsed_tech"].items():
                     prev_t = existing_tech_by_name.get(tk)
                     if prev_t is None:
-                        self._exec(
-                            cur,
-                            "INSERT INTO zta_technology_owners (technology, service_owner, org, pillars_to_validate, transition_note, updated_at) "
-                            "VALUES (%s, %s, %s, %s, %s, %s)",
-                            (
-                                rec["technology"], rec.get("service_owner", ""), rec.get("org", ""),
-                                json.dumps(rec.get("pillars_to_validate", [])), rec.get("transition_note", ""), now,
-                            ),
-                            mark,
-                        )
+                        self._insert_fields(cur, mark, "zta_technology_owners", {
+                            "transition_note": "", **rec, "pillars_to_validate": json.dumps(rec.get("pillars_to_validate", [])),
+                            "updated_at": now,
+                        })
                         tech_ins += 1
                     else:
                         self._update_fields(cur, mark, "zta_technology_owners", prev_t["id"], rec, updated_at=now)
@@ -2211,6 +2253,8 @@ class ZtaStore(object):
             conn, is_sqlite, mark = self._open()
             try:
                 cur = conn.cursor()
+                item_headers = ITEM_EXPORT_COLUMNS[:-1] if "workbook_notes" in self._missing_columns else ITEM_EXPORT_COLUMNS
+                tech_headers = TECH_EXPORT_COLUMNS[:-1] if "key_capabilities" in self._missing_columns else TECH_EXPORT_COLUMNS
                 items = self._fetch_all_items_unlocked(cur, mark)
                 tech = self._fetch_all_tech_unlocked(cur, mark)
             finally:
@@ -2220,19 +2264,19 @@ class ZtaStore(object):
             filtered = filter_items(items, filters or {})
             rows = [_item_export_row(it) for it in filtered]
             if fmt == "csv":
-                return 200, write_csv(ITEM_EXPORT_COLUMNS, rows), "text/csv; charset=utf-8", "zta-filtered.csv"
-            data = write_xlsx([("Filtered_Outcomes", ITEM_EXPORT_COLUMNS, rows)])
+                return 200, write_csv(item_headers, rows), "text/csv; charset=utf-8", "zta-filtered.csv"
+            data = write_xlsx([("Filtered_Outcomes", item_headers, rows)])
             return 200, data, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "zta-filtered.xlsx"
 
         # Full export
         if fmt == "csv":
             rows = [_item_export_row(it) for it in items]
-            return 200, write_csv(ITEM_EXPORT_COLUMNS, rows), "text/csv; charset=utf-8", "zta-all-pillars.csv"
+            return 200, write_csv(item_headers, rows), "text/csv; charset=utf-8", "zta-all-pillars.csv"
 
-        sheets = [("All_Pillars", ITEM_EXPORT_COLUMNS, [_item_export_row(it) for it in items])]
+        sheets = [("All_Pillars", item_headers, [_item_export_row(it) for it in items])]
         for p in PILLARS:
             p_rows = [_item_export_row(it) for it in items if it["pillar"] == p]
-            sheets.append((p, ITEM_EXPORT_COLUMNS, p_rows))
+            sheets.append((p, item_headers, p_rows))
         t_rows = [
             [
                 t["technology"],
@@ -2240,10 +2284,10 @@ class ZtaStore(object):
                 t["org"],
                 ", ".join(t["pillars_to_validate"]),
                 t["transition_note"],
-            ]
+            ] + ([t["key_capabilities"]] if "key_capabilities" in t else [])
             for t in tech
         ]
-        sheets.append(("Technology_Owners", TECH_EXPORT_COLUMNS, t_rows))
+        sheets.append(("Technology_Owners", tech_headers, t_rows))
         data = write_xlsx(sheets)
         return 200, data, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "zta-tracker.xlsx"
 

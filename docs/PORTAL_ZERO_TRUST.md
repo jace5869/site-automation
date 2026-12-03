@@ -39,6 +39,15 @@ GRANT SELECT, SHOW VIEW ON site_reports.* TO 'portal_zta'@'%';
 FLUSH PRIVILEGES;
 ```
 
+New tables include both workbook columns. For an existing installation, run the line for each missing column as a MySQL admin, then run **Site portal - deploy** and import the workbook again.
+
+```sql
+ALTER TABLE site_reports.zta_items ADD COLUMN workbook_notes TEXT NOT NULL DEFAULT ('');
+ALTER TABLE site_reports.zta_technology_owners ADD COLUMN key_capabilities TEXT NOT NULL DEFAULT ('');
+```
+
+If the portal account cannot add a missing column, import preview lists the affected workbook header under **Not imported** with code **SA-ZTA-01**. The remaining fields still import.
+
 ## 2. Roles and security
 
 Zero Trust reuses the existing Site portal card-login roles (`X-SSL-Client-Verify` + `X-SSL-Client-S-DN`) and enforces server-side role checks plus same-origin + `X-Portal-Token` CSRF checks on every `POST` action:
@@ -77,6 +86,6 @@ Use **Spreadsheet ▾** (or the quick buttons above the review table):
 ## 5. Views and drill-down
 
 - **Overview:** 4 briefing-ready KPI cards (Expected outcomes, Populated %, Validated % = populated AND validated, Target vs Advanced completion) and a unified 7-pillar matrix showing each pillar's stacked status bar, validation coverage bar directly underneath, and validation gap link. Every card, bar segment, and gap pill opens **Pillar review** with those filters encoded in the URL.
-- **Pillar review:** pillar tabs, instant client-side search and 6 facet filters across 300+ outcomes, and a slide-over detail drawer with inline editing, validation sign-off/revocation, notes feed, and per-item history tab.
+- **Pillar review:** pillar tabs, instant client-side search and 6 facet filters across 300+ outcomes, and a slide-over detail drawer with inline editing, validation sign-off/revocation, notes feed, and per-item history tab. Portal Users can edit **MJ Notes** in Details. Edits are audited and preserve validation sign-off.
 - **Audit log:** global append-only history filterable by card identity, pillar, action, and UTC date range.
-- **Technology & owners:** tool inventory with service owner/org, pillars to validate, dependent outcome drill-down links, and per-tool validation progress bar.
+- **Technology & owners:** tool inventory with service owner/org, pillars to validate, **Key Capabilities to Validate**, dependent outcome drill-down links, and per-tool validation progress bar.

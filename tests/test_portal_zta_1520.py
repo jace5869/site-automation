@@ -244,14 +244,14 @@ class ZtaUnitTests(unittest.TestCase):
         columns = ["Thunderdome Component (%s)" % tag for tag in tags]
         headers = ["Operational Activity", "Expected Outcome",
                    "Documentation (How does Technology satisfy Expected Outcome)", "Zero trust Target Level",
-                   "MJ Notes", "Key Capabilities to Validate"] + columns
+                   "MJ Notes"] + columns
         raw = zt.write_xlsx([
             ("Users", headers, [
-                ["Activity", "Outcome", "Supporting guide", "Advanced", "memo", "check",
+                ["Activity", "Outcome", "Supporting guide", "Advanced", "memo",
                  "text", " ", "0", "no", "", "marked", "", "1"],
             ]),
-            ("Technology Owners", ["Assigned Tool", "Service Owner / Org"],
-             [["Tool", " Team / Lead / SITEA "], ["Other", "Owner"]]),
+            ("Technology Owners", ["Assigned Tool", "Service Owner / Org", "Key Capabilities to Validate"],
+             [["Tool", " Team / Lead / SITEA ", "check"], ["Other", "Owner", ""]]),
         ])
         self.import_file(raw, "tracker.xlsx")
         snap = self.store.snapshot()
@@ -263,7 +263,10 @@ class ZtaUnitTests(unittest.TestCase):
         self.assertEqual(owners, {"Tool": ("Team / Lead", "SITEA"), "Other": ("Owner", "")})
         _, preview = self.store.preview_import(raw, "tracker.xlsx")
         self.assertEqual(preview["sheets"][0]["unmatched_columns"], [])
-        self.assertEqual(preview["sheets"][0]["no_field_columns"], ["MJ Notes", "Key Capabilities to Validate"])
+        self.assertFalse(preview["column_warning"])
+        self.assertEqual(item["workbook_notes"], "memo")
+        self.assertEqual({t["technology"]: t["key_capabilities"] for t in snap["technologies"]},
+                         {"Other": "", "Tool": "check"})
 
         # Keep a previously stored tag through a partial workbook and through export.
         self.import_file(zt.write_csv(["Operational Activity", "Expected Outcome", "Components"],
@@ -271,11 +274,66 @@ class ZtaUnitTests(unittest.TestCase):
         self.import_file(raw, "tracker.xlsx")
         detail = self.store.get_item_detail(item["id"])["item"]
         self.assertEqual(detail["components"], ["Endpoints", "Telemetry"] + item["components"])
+        self.assertEqual(self.store.update_item(item["id"], {"changes": {"workbook_notes": "updated"},
+                                                             "original": {"workbook_notes": "memo"}}, "Editor")[0], 200)
+        detail = self.store.get_item_detail(item["id"])
+        self.assertEqual(detail["item"]["workbook_notes"], "updated")
+        event = detail["history"][0]
+        self.assertEqual((event["field_name"], event["old_value"], event["new_value"], event["user_cn"]),
+                         ("workbook_notes", "memo", "updated", "Editor"))
         _, exported, _, fname = self.store.export_data(fmt="xlsx")
-        rows = dict(zt.read_xlsx(exported))["All_Pillars"]
+        sheets = dict(zt.read_xlsx(exported))
+        rows = sheets["All_Pillars"]
+        self.assertEqual(rows[1][rows[0].index("MJ Notes")], "updated")
+        tech_rows = sheets["Technology_Owners"]
+        self.assertEqual(tech_rows[2][tech_rows[0].index("Key Capabilities to Validate")], "check")
         self.assertEqual([rows[1][rows[0].index(c)] for c in columns], ["x", "", "x", "x", "", "x", "", "x"])
         result = self.import_file(exported, fname)
         self.assertEqual((result["changed"], result["unchanged"], result["tech_changed"]), (0, 1, 0))
+
+    def test_legacy_workbook_columns_with_alter_refused_then_upgraded(self):
+        self.assertTrue(self.store.ensure_schema()[0])
+        db = self.mem.db
+        db.execute("ALTER TABLE zta_items DROP COLUMN workbook_notes")
+        db.execute("ALTER TABLE zta_technology_owners DROP COLUMN key_capabilities")
+        db.set_authorizer(lambda action, *_: sqlite3.SQLITE_DENY if action == sqlite3.SQLITE_ALTER_TABLE
+                          else sqlite3.SQLITE_OK)
+        self.assertEqual(self.store.ensure_schema(), (True, ""))
+        raw = zt.write_xlsx([
+            ("Users", ["Activity", "Outcome", "MJ Notes", "Status"], [["A", "B", "memo", "Planned"]]),
+            ("Technology Owners", ["Tool", "Key Capabilities to Validate"], [["Tool", "check"]]),
+        ])
+        _, preview = self.store.preview_import(raw, "tracker.xlsx")
+        self.assertEqual([s["no_field_columns"] for s in preview["sheets"]],
+                         [["MJ Notes"], ["Key Capabilities to Validate"]])
+        self.assertIn("SA-ZTA-01", preview["column_warning"])
+        result = self.import_file(raw, "tracker.xlsx")
+        self.assertEqual((result["new"], result["tech_new"]), (1, 1))
+        item = self.store.snapshot()["items"][0]
+        self.assertNotIn("workbook_notes", item)
+        _, workbook, _, _ = self.store.export_data()
+        sheets = dict(zt.read_xlsx(workbook))
+        self.assertNotIn("MJ Notes", sheets["All_Pillars"][0])
+        self.assertNotIn("Key Capabilities to Validate", sheets["Technology_Owners"][0])
+        self.assertEqual(self.store.update_item(item["id"], {"changes": {"documentation": "docs"},
+                                                             "original": {"documentation": ""}}, "Editor")[0], 200)
+        self.assertEqual(self.store.validate_item(item["id"], "Signed", "Approver")[0], 200)
+        db.set_authorizer(lambda action, table_db, table, *_: sqlite3.SQLITE_DENY
+                          if action == sqlite3.SQLITE_ALTER_TABLE and table == "zta_technology_owners"
+                          else sqlite3.SQLITE_OK)
+        self.assertEqual(self.store.ensure_schema(), (True, ""))
+        _, preview = self.store.preview_import(raw, "tracker.xlsx")
+        self.assertEqual([s["no_field_columns"] for s in preview["sheets"]], [[], ["Key Capabilities to Validate"]])
+        self.import_file(raw, "tracker.xlsx")
+        self.assertEqual(self.store.get_item_detail(item["id"])["item"]["workbook_notes"], "memo")
+        self.assertTrue(self.store.get_item_detail(item["id"])["item"]["validated"])
+        self.assertEqual(self.store.update_item(item["id"], {"changes": {"workbook_notes": "edited"},
+                                                             "original": {"workbook_notes": "memo"}}, "Editor")[0], 200)
+        self.assertTrue(self.store.get_item_detail(item["id"])["item"]["validated"])
+        db.set_authorizer(None)
+        self.assertEqual(self.store.ensure_schema(), (True, ""))
+        self.import_file(raw, "tracker.xlsx")
+        self.assertEqual(self.store.snapshot()["technologies"][0]["key_capabilities"], "check")
 
     def test_missing_sheet_keys_and_prefix_rules(self):
         raw = zt.write_xlsx([
@@ -640,6 +698,9 @@ class ZtaPortalHttpTests(unittest.TestCase):
             code, _, _ = send("", self.USER, {"changes": {field: "Forged"}, "original": {field: signed[field]}})
             self.assertEqual(code, 400)
         self.assertEqual(send("/revoke", self.USER, {})[0], 403)
+        notes_patch = {"changes": {"workbook_notes": "Review memo"}, "original": {"workbook_notes": ""}}
+        self.assertEqual(send("", self.VIEWER, notes_patch)[0], 403)
+        self.assertEqual(send("", self.USER, notes_patch)[0], 200)
         self.assertEqual(send("", self.USER, {"changes": {"owner_comment": "Comment"}, "original": {"owner_comment": ""}})[0], 200)
         self.assertTrue(store.get_item_detail(item["id"])["item"]["validated"])
         code, body, _ = send("", self.USER, {"changes": {"owner_comment": "Stale"}, "original": {"owner_comment": ""}})

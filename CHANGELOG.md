@@ -1,8 +1,13 @@
 # Changelog
 
 ## 1.154.1 — 2026-12-03
-- Zero Trust workbook imports now read documentation, target level, Thunderdome tags and combined owner/organization columns. Exports include all eight Thunderdome columns. The preview identifies skipped sheets and lists fields the tracker does not store.
-- **To set up:** apply, run Site portal - deploy; then import the workbook again.
+- Zero Trust workbook imports now read documentation, target level, Thunderdome tags and combined owner/organization columns. Exports include all eight Thunderdome columns. Imports and exports also preserve **MJ Notes** on outcomes and **Key Capabilities to Validate** on technology owners. The preview identifies skipped sheets and missing database columns (SA-ZTA-01).
+- **To set up:** Apply the update. For existing tables, run the line for each missing column as a MySQL admin. Run **Site portal - deploy**, then import the workbook again.
+
+```sql
+ALTER TABLE site_reports.zta_items ADD COLUMN workbook_notes TEXT NOT NULL DEFAULT ('');
+ALTER TABLE site_reports.zta_technology_owners ADD COLUMN key_capabilities TEXT NOT NULL DEFAULT ('');
+```
 
 ## 1.154.0 — 2026-12-03
 - **VMware - certificate mode history (`playbooks/vmware_cert_mode_history.yml`, `roles/vmware_vm/tasks/cert_mode_history.yml`, `site_vmware_cert_mode.py`, `plugins/filter/vmware_cert_mode_filters.py`):**

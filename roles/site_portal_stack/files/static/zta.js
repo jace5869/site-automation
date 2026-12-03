@@ -1280,7 +1280,7 @@
         if (plist.indexOf(STATE.tech.pillar) < 0) return false;
       }
       if (q) {
-        var hay = [t.technology, t.service_owner, t["org"], t.transition_note].join(" ").toLowerCase();
+        var hay = [t.technology, t.service_owner, t["org"], t.key_capabilities, t.transition_note].join(" ").toLowerCase();
         if (hay.indexOf(q) < 0) return false;
       }
       return true;
@@ -1304,20 +1304,23 @@
     var tbl = h("table", "zta-tbl tech");
     var thead = h("thead");
     var hr = h("tr");
-    [
+    var showCapabilities = (data.missing_columns || []).indexOf("key_capabilities") < 0;
+    var columns = [
       ["c-name", "Technology / transition note"],
       ["c-own", "Owner / org"],
       ["c-pil", "Pillars to validate"],
       ["c-dep", "Dependencies"],
       ["c-prog", "Validation progress"]
-    ].forEach(function (c) { hr.appendChild(h("th", c[0], c[1])); });
+    ];
+    if (showCapabilities) columns.splice(3, 0, ["c-caps", "Key Capabilities to Validate"]);
+    columns.forEach(function (c) { hr.appendChild(h("th", c[0], c[1])); });
     thead.appendChild(hr);
     tbl.appendChild(thead);
 
     var tbody = h("tbody");
     if (!slice.length) {
       var er = h("tr");
-      er.appendChild(h("td", "", "No technologies match the current filters.", { colspan: "5" }));
+      er.appendChild(h("td", "", "No technologies match the current filters.", { colspan: String(columns.length) }));
       tbody.appendChild(er);
     } else {
       var pShort = data.pillar_short || {};
@@ -1346,6 +1349,7 @@
           tdP.appendChild(h("span", "zta-sub", "None pending"));
         }
         tr.appendChild(tdP);
+        if (showCapabilities) tr.appendChild(h("td", "c-caps", t.key_capabilities || "\u2014"));
 
         var tdD = h("td", "c-dep");
         var db = h("button", "zta-code-link", t.dependent_count + " outcomes \u2197", { type: "button" });
@@ -1562,6 +1566,8 @@
       form.appendChild(addText("expected_outcome", "Expected outcome", item.expected_outcome, true, true));
       form.appendChild(addText("technology", "Technology (comma-separated)", item.technology, false));
       form.appendChild(addText("documentation", "Documentation", item.documentation, true));
+
+      if ("workbook_notes" in item) form.appendChild(addText("workbook_notes", "MJ Notes", item.workbook_notes, true));
 
       var r2 = h("div", "zta-form-row2");
       var stFld = h("div", "zta-field");
@@ -1871,7 +1877,7 @@
         }
       });
       if (noField.length) {
-        mb.appendChild(h("p", "zta-import-note", "Not imported (no field for them): " + noField.join(" | ")));
+        mb.appendChild(h("p", "zta-import-note", "Not imported: " + noField.join(" | ") + ". " + prev.column_warning));
       }
       if (unm.length) {
         mb.appendChild(h("div", "zta-alert warn", "Columns not imported (" + unmatchedCount + "): " + unm.join(" | ")));

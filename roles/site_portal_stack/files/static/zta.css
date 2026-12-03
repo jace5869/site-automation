@@ -1052,9 +1052,10 @@ button.zta-kpi:hover {
 .zta-tbl.audit .c-act { width: 15%; }
 
 /* Column proportions: tech table */
-.zta-tbl.tech .c-name { width: 28%; }
+.zta-tbl.tech .c-caps { width: 18%; }
+.zta-tbl.tech .c-name { width: 19%; }
 .zta-tbl.tech .c-own { width: 15%; }
-.zta-tbl.tech .c-pil { width: 25%; }
+.zta-tbl.tech .c-pil { width: 16%; }
 .zta-tbl.tech .c-dep { width: 13%; }
 .zta-tbl.tech .c-prog { width: 19%; }
 
@@ -1630,11 +1631,6 @@ button.zta-kpi:hover {
   .zta-tbl.audit .c-chg { width: 35%; }
   .zta-tbl.audit .c-act { width: 15%; }
 
-  .zta-tbl.tech .c-name { width: 26%; }
-  .zta-tbl.tech .c-own { width: 14%; }
-  .zta-tbl.tech .c-pil { width: 26%; }
-  .zta-tbl.tech .c-dep { width: 14%; }
-  .zta-tbl.tech .c-prog { width: 20%; }
 }
 
 @media (max-width: 640px) {
