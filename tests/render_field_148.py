@@ -51,17 +51,17 @@ DN = "CN=%s,OU=USA,OU=PKI,O=Example,C=US" % CN
 
 VIEWS = [
     {
-        "id": "opsboard",
-        "label": "Ops board",
-        "path": "/portal/wall?view=opsboard&freeze=1",
-        "wait_js": "document.querySelectorAll('table.ob-mx tbody tr.ob-mx-row').length > 0",
+        "id": "overview",
+        "label": "VI & NetApp Overview",
+        "path": "/portal/ops?freeze=1#overview",
+        "wait_js": "document.querySelectorAll('#vi-netapp .vn-tile').length > 0",
         "expect_data": True,
     },
     {
-        "id": "ad",
-        "label": "AD health",
-        "path": "/portal/wall?view=ad&freeze=1",
-        "wait_js": "!!(document.querySelector('.ad-mx-tbl tbody tr, .wh-kpi'))",
+        "id": "vmware",
+        "label": "VI & NetApp VMware",
+        "path": "/portal/ops?freeze=1#vmware",
+        "wait_js": "document.querySelectorAll('#vi-netapp .vn-cl-card, #vi-netapp table.vn-tbl tbody tr').length > 0",
         "expect_data": True,
     },
     {
@@ -72,10 +72,10 @@ VIEWS = [
         "expect_data": True,
     },
     {
-        "id": "vmware",
-        "label": "VMware/ESXi",
-        "path": "/portal/wall?view=vmware&freeze=1",
-        "wait_js": "!!(document.querySelector('.av .card .cell, .av .card .gauge'))",
+        "id": "whatbreaks",
+        "label": "VI & NetApp What breaks",
+        "path": "/portal/ops?freeze=1#whatbreaks",
+        "wait_js": "document.querySelectorAll('#vi-netapp .vn-wb-col').length > 0",
         "expect_data": True,
     },
 ]
@@ -728,28 +728,12 @@ MEASURE_JS = r"""((viewId, vpW) => {
   const siteOrderDom = [];
   const rowLabels = [];
   let primaryDrawn = 0;
-  if (viewId === 'opsboard') {
-    counts.matrix_rows = visCount('table.ob-mx tbody tr.ob-mx-row');
-    counts.cells = visCount('table.ob-mx td.ob-cell[data-svc]');
-    counts.alert_rows = visCount('table.ob-al-tbl tbody tr.ob-al-row');
-    counts.temp_rows = visCount('table.ob-temp-tbl tbody tr');
-    primaryDrawn = counts.matrix_rows;
-    const rowEls = Array.from(document.querySelectorAll('table.ob-mx tbody tr.ob-mx-row td.ob-td-svc')).filter(isVis);
-    for (const el of rowEls) {
-      const t = (el.textContent || '').trim();
-      if (t) rowLabels.push(t);
-    }
-    const hdAreas = Array.from(document.querySelectorAll('table.ob-mx thead th.ob-th-area')).filter(isVis);
-    for (const el of hdAreas) {
-      const t = (el.textContent || '').trim().toUpperCase();
-      if (t && !siteOrderDom.includes(t)) siteOrderDom.push(t);
-    }
-  } else if (viewId === 'ad') {
-    counts.kpis = visCount('.wh-kpi');
-    counts.matrix_rows = visCount('.ad-mx-tbl tbody tr');
-    counts.matrix_cells = visCount('.ad-mx-tbl td .ad-mcell');
-    counts.feeds = visCount('.wh-feed');
-    primaryDrawn = counts.matrix_rows + counts.kpis;
+  if (viewId === 'overview') {
+    counts.tiles = visCount('#vi-netapp .vn-tile');
+    counts.host_cards = visCount('#vi-netapp .vn-host-card');
+    counts.p1_alerts = visCount('#vi-netapp .vn-alert-p1');
+    counts.p2_alerts = visCount('#vi-netapp .vn-alert-p2');
+    primaryDrawn = counts.tiles + counts.host_cards;
   } else if (viewId === 'sitemap') {
     counts.site_items = visCount('.sm-item');
     counts.table_rows = visCount('.sm-tbl tbody tr');
@@ -770,11 +754,13 @@ MEASURE_JS = r"""((viewId, vpW) => {
       if (t && !siteOrderDom.includes(t)) siteOrderDom.push(t);
     }
   } else if (viewId === 'vmware') {
-    counts.cards = visCount('.av .card');
-    counts.host_cells = visCount('.av .cell');
-    counts.gauges = visCount('.av .gauge');
-    counts.counters = visCount('.av .big');
-    primaryDrawn = counts.host_cells + counts.cards;
+    counts.clusters = visCount('#vi-netapp .vn-cl-card');
+    counts.table_rows = visCount('#vi-netapp table.vn-tbl tbody tr');
+    primaryDrawn = counts.clusters + counts.table_rows;
+  } else if (viewId === 'whatbreaks') {
+    counts.cols = visCount('#vi-netapp .vn-wb-col');
+    counts.nodes = visCount('#vi-netapp .vn-wb-node');
+    primaryDrawn = counts.cols + counts.nodes;
   }
 
   // 2. Horizontal scroll & elements wider than viewport
@@ -877,8 +863,7 @@ MEASURE_JS = r"""((viewId, vpW) => {
 
 
 def check_api_infra_as_vm(base_url, fx):
-    """Query real /portal/api/wall/fleet and /portal/api/wall/services to check if any ESXi/vCenter
-    node is classified or emitted as a VM."""
+    """Query real /portal/api/ops to verify no ESXi host is listed as a VM and capture summary."""
     pcfg = fx["portal_config"]
     esxi_set = {x.lower().split(".")[0] for x in pcfg.get("esxi_nodes") or []}
     vc_set = {x.lower().split(".")[0] for x in pcfg.get("vcenter_nodes") or []}
@@ -889,60 +874,27 @@ def check_api_infra_as_vm(base_url, fx):
         infra_kind[x] = "vcenter"
 
     hits = []
-    # Check /portal/api/wall/fleet
-    with urllib.request.urlopen(base_url + "/portal/api/wall/fleet", timeout=20) as r:
-        fleet = json.loads(r.read().decode("utf-8"))
-    for row in fleet.get("nodes") or []:
-        name = str(row[1] or "")
-        short = name.lower().split(".")[0]
-        if short in infra_kind:
-            vcode = str(row[9] or "")
-            host_idx = row[10]
-            flags = str(row[12] or "")
-            if vcode or host_idx != -1 or any(ch in flags for ch in ("n", "v", "a")):
-                hits.append({
-                    "api": "/api/wall/fleet",
-                    "kind": infra_kind[short],
-                    "name": name,
-                    "vcenter_vm": vcode,
-                    "host_idx": host_idx,
-                    "flags": flags,
-                    "model": (fleet.get("models") or [])[row[17]] if isinstance(row[17], int) and 0 <= row[17] < len(fleet.get("models") or []) else "",
-                })
-
-    # Check /portal/api/wall/services
-    with urllib.request.urlopen(base_url + "/portal/api/wall/services", timeout=20) as r:
-        svcs = json.loads(r.read().decode("utf-8"))
-    all_nodes = [n for s in svcs.get("services") or [] for n in s.get("nodes") or []]
-    all_nodes.extend((svcs.get("network") or {}).get("nodes") or [])
-    seen_svc = set()
-    for n in all_nodes:
-        name = str(n.get("name") or "")
-        short = name.lower().split(".")[0]
-        if short in infra_kind and (n.get("is_vm") or n.get("vm")):
-            k = (short, n.get("vm") or n.get("is_vm"))
-            if k not in seen_svc:
-                seen_svc.add(k)
-                hits.append({
-                    "api": "/api/wall/services",
-                    "kind": infra_kind[short],
-                    "name": name,
-                    "vm": n.get("vm"),
-                    "is_vm": n.get("is_vm"),
-                    "model": n.get("model") or "",
-                })
-
-    svc_list = svcs.get("services") or []
-    svc_summary = {
-        "service_count": len(svc_list),
-        "named_services": [s["name"] for s in svc_list if not str(s.get("name", "")).startswith("Unassigned (") and s.get("id") != "unknown"],
-        "unassigned_services": [s["name"] for s in svc_list if str(s.get("name", "")).startswith("Unassigned (")],
-        "named_nodes": sum(len(s.get("nodes") or []) for s in svc_list if not str(s.get("name", "")).startswith("Unassigned (") and s.get("id") != "unknown"),
-        "unassigned_nodes": sum(len(s.get("nodes") or []) for s in svc_list if str(s.get("name", "")).startswith("Unassigned (")),
-        "sw_group_nodes": sum(1 for n in all_nodes if n.get("source_kind") == "sw_group"),
-        "site_order": svcs.get("site_order") or [],
+    with urllib.request.urlopen(base_url + "/portal/api/ops", timeout=20) as r:
+        ops = json.loads(r.read().decode("utf-8"))
+    for vc in ops.get("vcenters") or []:
+        for cl in vc.get("clusters") or []:
+            for h in cl.get("hosts") or []:
+                for vm in h.get("vms") or []:
+                    vname = str(vm.get("name") or "")
+                    short = vname.lower().split(".")[0]
+                    if short in esxi_set:
+                        hits.append({
+                            "api": "/api/ops",
+                            "kind": infra_kind[short],
+                            "name": vname,
+                            "host": h.get("name") or "",
+                        })
+    ops_summary = {
+        "hosts_total": (ops.get("summary") or {}).get("hosts_total", 0),
+        "datastores": (ops.get("summary") or {}).get("datastores", 0),
+        "p1": (ops.get("summary") or {}).get("p1", 0),
     }
-    return hits, fleet, svcs, svc_summary
+    return hits, ops, {}, ops_summary
 
 
 def build_montage(shot_paths, labels, out_jpg):
@@ -1034,7 +986,7 @@ def run_harness(out_dir=DEFAULT_OUT, fixture_dir=FIXTURE_DIR, make_shots=True, s
 
     base_url, stop, fx = start_field_portal(fixture_dir)
     shot_alias = {
-        "opsboard": "ops-board",
+        "overview": "vi-netapp-overview",
         "sitemap": "site-map",
     }
 
@@ -1043,7 +995,7 @@ def run_harness(out_dir=DEFAULT_OUT, fixture_dir=FIXTURE_DIR, make_shots=True, s
         api_vm_hits, _, _, svc_summary = check_api_infra_as_vm(base_url, fx)
 
         # Prime origin so we can set localStorage cleanly
-        cdp.go(base_url + "/portal/wall?view=opsboard&freeze=1")
+        cdp.go(base_url + "/portal/ops?freeze=1#overview")
 
         view_reports = []
         for view in VIEWS:

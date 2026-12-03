@@ -283,6 +283,12 @@ def make_rich_fixture(now=NOW, include_perf=True):
             ],
             "counts": {"failed": 1, "spares": 8, "nodes": 3}, "errors": [],
         },
+        "ems": {
+            "rows": [
+                {"t": "2026-12-03T02:30:00Z", "shown": "2026-12-03 02:30 UTC", "cluster": "na-sitea-01", "node": "na-sitea-01a", "ev": "disk.fail.reported", "n": 2, "st": "critical", "sev": "Alert", "msg": "Disk 1.0.4 failed", "site": "SITEA"},
+            ],
+            "counts": {"events": 2, "kinds": 1, "left_out": 0, "hours": 24.0}, "errors": [],
+        },
     }
     if include_perf:
         nal_parts["perf"] = {
@@ -564,6 +570,242 @@ class ViNetAppModelAndRoutesTests(unittest.TestCase):
             self.assertNotIn(forbidden, js, "Excluded item found in vi-netapp.js: " + forbidden)
         self.assertNotIn("innerHTML", js)
 
+    # ---- Gate 1 focused regression tests (one per P1 + key P2s) ----
+
+    def test_p1_01_db_name_match_does_not_override_failed_live_match(self):
+        view, fleet, nal = make_rich_fixture()
+        # Local VMFS datastore sharing the exact name of a DB NetApp volume
+        view["sources"]["vc:vc01.sitea.corp.example.mil"]["snap"]["datastores"].append({
+            "name": "ds_sitea_app02_collision", "type": "VMFS", "capacity": 2 * TB, "free": 1 * TB,
+            "accessible": True, "shared": False, "vmfs_extents": ["naa.600508b1001c9999"],
+            "hosts": ["esx04.sitea.corp.example.mil"], "vms": 0, "vm_names": [],
+        })
+        nal["volumes"].append({
+            "k": "na-sitea-01|svm_sitea_san|vol_old|lun_old", "c": "na-sitea-01", "svm": "svm_sitea_san",
+            "v": "vol_old", "lun": "lun_old", "name": "vol_old", "aggr": "aggr2_ssd_a02",
+            "ds": "ds_sitea_app02_collision", "size": 4 * TB, "used": 2 * TB, "pct": 50.0, "free": 2 * TB,
+            "g": 10.0, "days": 90.0, "st": "ok",
+            "x": [{"lun": "lun_old", "href": "/portal/actions/expand?vol=vol_old"}], "off": "", "site": "SITEA",
+        })
+        doc = ops_model.build_ops_model(view, fleet_snap=fleet, nal_shown=nal, now=NOW, expand_meta=nal["expand"])
+        ds = next(d for d in doc["datastores"] if d["name"] == "ds_sitea_app02_collision")
+        self.assertFalse(ds["backed_by"]["matched"])
+        self.assertFalse(ds["expand"]["enabled"])
+        self.assertIsNone(ds["days"])
+
+    def test_p1_02_ha_readiness_handles_report_db_no_takeover(self):
+        view, fleet, nal = make_rich_fixture()
+        # Live node up with takeover=None (pre-9.8 ONTAP) + report DB says "No"
+        view["sources"]["ontap:na-siteb-01"]["snap"]["nodes"][1]["takeover"] = None
+        nal["parts"]["nodes"]["rows"][3]["takeover"] = "No"
+        doc = ops_model.build_ops_model(view, fleet_snap=fleet, nal_shown=nal, now=NOW)
+        node = next(n for n in doc["netapp"]["nodes"] if n["node"] == "na-siteb-01b")
+        self.assertEqual(node["takeover"], "No")
+        self.assertFalse(node["takeover_ok"])
+        self.assertEqual(node["sev"], "warn")
+
+    def test_p1_03_ontap_volume_uses_configured_volume_limits(self):
+        view, fleet, nal = make_rich_fixture()
+        # vol_file_shares is 91.0% used (9.1/10 TB) with snap_overflow disabled for clean % test
+        vf = next(v for v in view["sources"]["ontap:na-sitea-01"]["snap"]["volumes"] if v["name"] == "vol_file_shares")
+        vf["snap_used"] = 100 * GB
+        doc = ops_model.build_ops_model(
+            view, fleet_snap=fleet, nal_shown=nal, now=NOW,
+            opts={"ds_warn": 85, "ds_crit": 95, "volume_warn": 80, "volume_crit": 90},
+        )
+        vol = next(v for v in doc["netapp"]["volumes"] if v["name"] == "vol_file_shares")
+        self.assertEqual(vol["sev"], "crit")
+        self.assertEqual(vol["warn"], 80.0)
+        self.assertEqual(vol["crit"], 90.0)
+
+    def test_p1_04_db_aggregate_uses_report_thresholds(self):
+        _, _, nal = make_rich_fixture()
+        nal["run"]["opts"].update({"aggr_warn_pct": 85, "aggr_crit_pct": 90, "aggr_max_pct": 90})
+        nal["aggrs"] = [
+            {"c": "na-dbonly-01", "a": "aggr_db92", "node": "na-dbonly-01a", "size": 10 * TB, "used": int(9.2 * TB),
+             "pct": 92.0, "free": int(0.8 * TB), "g": 20.0, "full": 40.0, "d97": 10.0, "st": "critical", "site": "SITEA"},
+        ]
+        doc = ops_model.build_ops_model({"sources": {}}, nal_shown=nal, opts={"aggr_warn": 85, "aggr_crit": 97}, now=NOW)
+        ag = next(a for a in doc["netapp"]["aggregates"] if a["name"] == "aggr_db92")
+        self.assertEqual(ag["sev"], "crit")
+        self.assertEqual(ag["crit"], 90.0)
+        self.assertEqual(ag["expand_max_pct"], 90.0)
+
+    def test_p1_05_live_volume_preserves_multiple_db_luns(self):
+        view, fleet, nal = make_rich_fixture()
+        # Add a live volume hosting TWO LUNs in DB (both with live LUN list and without live LUN list)
+        view["sources"]["ontap:na-sitea-01"]["snap"]["volumes"].append({
+            "name": "vol_multi_lun", "svm": "svm_sitea_san", "aggr": "aggr2_ssd_a02", "state": "online",
+            "size": 10 * TB, "used": 6 * TB, "snap_reserve": 500 * GB, "snap_used": 100 * GB, "is_svm_root": False,
+        })
+        nal["volumes"].extend([
+            {"k": "na-sitea-01|svm_sitea_san|vol_multi_lun|lun_a", "c": "na-sitea-01", "svm": "svm_sitea_san",
+             "v": "vol_multi_lun", "lun": "lun_a", "name": "vol_multi_lun/lun_a", "aggr": "aggr2_ssd_a02",
+             "ds": "ds_lun_a", "size": 4 * TB, "used": 3 * TB, "pct": 75.0, "free": 1 * TB, "g": 50.0, "days": 20.0,
+             "st": "warning", "x": [{"lun": "lun_a", "href": "/portal/actions/expand?lun=lun_a"}], "off": "", "site": "SITEA"},
+            {"k": "na-sitea-01|svm_sitea_san|vol_multi_lun|lun_b", "c": "na-sitea-01", "svm": "svm_sitea_san",
+             "v": "vol_multi_lun", "lun": "lun_b", "name": "vol_multi_lun/lun_b", "aggr": "aggr2_ssd_a02",
+             "ds": "ds_lun_b", "size": 4 * TB, "used": 3.5 * TB, "pct": 87.5, "free": 0.5 * TB, "g": 40.0, "days": 12.0,
+             "st": "warning", "x": [{"lun": "lun_b", "href": "/portal/actions/expand?lun=lun_b"}], "off": "", "site": "SITEA"},
+        ])
+        doc = ops_model.build_ops_model(view, fleet_snap=fleet, nal_shown=nal, now=NOW, expand_meta=nal["expand"])
+        luns = {v["lun"]: v for v in doc["netapp"]["volumes"] if v["name"].startswith("vol_multi_lun")}
+        self.assertEqual(set(luns.keys()), {"lun_a", "lun_b"})
+        self.assertEqual(luns["lun_a"]["days"], 20.0)
+        self.assertEqual(luns["lun_b"]["days"], 12.0)
+        self.assertTrue(luns["lun_a"]["expand"]["enabled"])
+        self.assertTrue(luns["lun_b"]["expand"]["enabled"])
+
+    def test_p1_06_db_volume_severity_includes_days_to_full(self):
+        _, _, nal = make_rich_fixture()
+        nal["volumes"] = [
+            {"k": "na-db-01|svm_a|vol_fast|", "c": "na-db-01", "svm": "svm_a", "v": "vol_fast", "lun": "",
+             "name": "vol_fast", "aggr": "aggr1", "ds": "", "size": 10 * TB, "used": 5 * TB, "pct": 50.0, "free": 5 * TB,
+             "g": 5000.0, "days": 1.0, "st": "critical", "x": [], "off": "", "site": "SITEA"},
+        ]
+        doc = ops_model.build_ops_model({"sources": {}}, nal_shown=nal, now=NOW)
+        vol = doc["netapp"]["volumes"][0]
+        self.assertEqual(vol["sev"], "crit")
+        self.assertEqual(vol["days_sev"], "crit")
+
+    def test_p1_07_live_snapmirror_does_not_hide_db_only_clusters(self):
+        view, fleet, nal = make_rich_fixture()
+        nal["parts"]["snapmirror"] = {
+            "rows": [
+                {"st": "critical", "word": "Broken off", "src": "svm_d:vol_d", "dst": "svm_e:vol_e",
+                 "dc": "na-dbonly-02", "state": "broken_off", "why": "Link down", "lag": 90000, "sched": "hourly", "site": "SITEB"},
+            ],
+            "counts": {"all": 1, "broken": 1, "lagging": 0}, "errors": [],
+        }
+        doc = ops_model.build_ops_model(view, fleet_snap=fleet, nal_shown=nal, now=NOW)
+        dsts = {(s["cluster"], s["dst"]): s for s in doc["netapp"]["snapmirror"]}
+        self.assertIn(("na-dbonly-02", "svm_e:vol_e"), dsts)
+        self.assertEqual(dsts[("na-dbonly-02", "svm_e:vol_e")]["sev"], "crit")
+        self.assertIn(("na-sitea-01", "svm_siteb_vi:vol_dr_sql01"), dsts)
+
+    def test_p1_08_db_cluster_version_reads_ontap_field(self):
+        _, _, nal = make_rich_fixture()
+        nal["parts"]["clusters"] = {
+            "rows": [
+                {"name": "na-db-01", "ontap": "9.14.1P6", "st": "ok", "site": "SITEA"},
+                {"name": "na-db-02", "ontap": "9.14.1P6", "st": "ok", "site": "SITEA"},
+                {"name": "na-db-03", "ontap": "9.12.1P4", "st": "ok", "site": "SITEB"},
+            ],
+        }
+        doc = ops_model.build_ops_model({"sources": {}}, nal_shown=nal, now=NOW)
+        vers = {v["cluster"]: v for v in doc["netapp"]["versions"]}
+        self.assertEqual(set(vers.keys()), {"na-db-01", "na-db-02", "na-db-03"})
+        self.assertTrue(vers["na-db-03"]["drift"])
+        self.assertEqual(doc["netapp"]["version_drift_count"], 1)
+
+    def test_p1_09_perf_missing_metrics_stay_none(self):
+        _, _, nal = make_rich_fixture(include_perf=False)
+        nal["parts"]["perf"] = {
+            "rows": [
+                {"vol": "vol_iops_only", "lun": "", "svm": "svm_a", "cluster": "na-sitea-01",
+                 "ds": "ds_1", "lat": None, "iops": 4200, "mbs": None, "st": "ok", "site": "SITEA"},
+            ],
+            "counts": {"all": 1, "sample": "PT15S"}, "errors": [],
+        }
+        doc = ops_model.build_ops_model({"sources": {}}, nal_shown=nal, now=NOW)
+        row = doc["netapp"]["perf"]["rows"][0]
+        self.assertIsNone(row["lat"])
+        self.assertIsNone(row["mbs"])
+        self.assertEqual(row["iops"], 4200)
+        self.assertEqual(row["sev"], "unknown")
+
+    def test_p1_10_zero_free_space_overrides_old_db_forecast_without_history(self):
+        view, fleet, nal = make_rich_fixture()
+        view["cap_history"] = {}  # No live history samples!
+        ds0 = view["sources"]["vc:vc01.sitea.corp.example.mil"]["snap"]["datastores"][0]
+        ds0["free"] = 0
+        nal["volumes"][0]["days"] = 30.0
+        doc = ops_model.build_ops_model(view, fleet_snap=fleet, nal_shown=nal, now=NOW)
+        ds = next(d for d in doc["datastores"] if d["name"] == "ds_sitea_prod01")
+        self.assertEqual(ds["days"], 0.0)
+        self.assertEqual(ds["days_text"], "<1d")
+        self.assertEqual(ds["days_sev"], "crit")
+
+    def test_p1_11_netapp_route_works_when_operations_off(self):
+        cfg_no_ops = sp.Config(dict(self.env, PORTAL_OPERATIONS="0", PORTAL_NETAPP="1"))
+        p2 = sp.Portal(cfg_no_ops, log=sp.Log(""), cache_catalog=False, start_ad=False)
+        h2 = sp.make_handler(cfg_no_ops, p2, STATIC, wall=self.wall, nal=self.nal)
+        code_n, _, html_n = self._req("GET", "/netapp", cn=VIEWER_CN, handler=h2)
+        self.assertEqual(code_n, 200)
+        self.assertIn('data-only-tab="netapp"', html_n)
+        self.assertIn('data-src="/portal/api/ops?scope=netapp"', html_n)
+        code_api, _, body_api = self._req("GET", "/api/ops?scope=netapp", cn=VIEWER_CN, handler=h2)
+        self.assertEqual(code_api, 200)
+        doc_api = json.loads(body_api)
+        self.assertTrue(doc_api["netapp"]["configured"])
+        self.assertEqual(doc_api["vcenters"], [])
+        # /ops and unscoped /api/ops still 404 when portal_operations: false
+        self.assertEqual(self._req("GET", "/ops", cn=VIEWER_CN, handler=h2)[0], 404)
+        self.assertEqual(self._req("GET", "/api/ops", cn=VIEWER_CN, handler=h2)[0], 404)
+
+    def test_p1_12_cached_netapp_db_preserves_stale_error(self):
+        self.nal.stale = "Report DB connection refused"
+        try:
+            code, _, body = self._req("GET", "/api/ops", cn=VIEWER_CN)
+            self.assertEqual(code, 200)
+            doc = json.loads(body)
+            db_feed = next(f for f in doc["feeds"] if f["kind"] == "ontap_db")
+            self.assertEqual(db_feed["fresh"], "stale")
+            self.assertEqual(db_feed["state"], "error")
+            self.assertIn("connection refused", db_feed["why"])
+            self.assertTrue(doc["netapp"]["db_old"])
+        finally:
+            self.nal.stale = ""
+
+    def test_p1_13_snapmirror_health_label_not_solely_from_severity(self):
+        view, fleet, nal = make_rich_fixture()
+        view["sources"]["ontap:na-sitea-01"]["snap"]["snapmirror"] = [
+            {"src": "svm_a:v1", "dst": "svm_b:v1_dr", "state": "snapmirrored", "healthy": True, "lag_s": 80 * 3600, "why": ""},
+            {"src": "svm_a:v2", "dst": "svm_b:v2_dr", "state": "snapmirrored", "healthy": None, "lag_s": None, "why": ""},
+        ]
+        doc = ops_model.build_ops_model(view, fleet_snap=fleet, nal_shown=nal, now=NOW)
+        by_dst = {s["dst"]: s for s in doc["netapp"]["snapmirror"]}
+        self.assertEqual(by_dst["svm_b:v1_dr"]["sev"], "crit")
+        self.assertNotIn("BROKEN", by_dst["svm_b:v1_dr"]["health_label"].upper())
+        self.assertIn("Lagging", by_dst["svm_b:v1_dr"]["health_label"])
+        self.assertEqual(by_dst["svm_b:v2_dr"]["sev"], "unknown")
+        self.assertEqual(by_dst["svm_b:v2_dr"]["health_label"], "Not read")
+
+    def test_p1_17_sparkline_real_window_and_p2_alarm_age_ems_alert_site(self):
+        view, fleet, nal = make_rich_fixture()
+        # 65-minute collector retention window (not 24h)
+        view["history"] = {
+            ("vc:vc01.sitea.corp.example.mil", "host", "esx01.sitea.corp.example.mil", "cpu"): [
+                (NOW - 3900 + i * 300, 70 + i) for i in range(14)
+            ],
+        }
+        doc = ops_model.build_ops_model(view, fleet_snap=fleet, nal_shown=nal, now=NOW)
+        esx01 = next(h for vc in doc["vcenters"] for c in vc["clusters"] for h in c["hosts"] if h["short"] == "esx01")
+        self.assertEqual(esx01["cpu_window"], "last 65 min")
+        # P2 #24: Triggered host alarm age must NOT be the 18s collector poll age
+        al = next(a for a in doc["vmware"]["host_alarms"] if a["short"] == "esx01")
+        self.assertEqual(al["age"], "Active")
+        # P2 #29: Every P1/P2 alert has a site field
+        self.assertTrue(all("site" in a for a in doc["alerts"]["p1"] + doc["alerts"]["p2"]))
+        # P2 #21: EMS events included in NetApp payload
+        self.assertTrue(doc["netapp"]["ems"]["available"])
+        self.assertEqual(len(doc["netapp"]["ems"]["rows"]), 1)
+        self.assertEqual(doc["netapp"]["ems"]["rows"][0]["ev"], "disk.fail.reported")
+
+    def test_p1_19_20_retired_wall_harnesses_updated(self):
+        with open(os.path.join(HERE, "render_field_148.py"), encoding="utf-8") as fh:
+            rf_src = fh.read()
+        with open(os.path.join(HERE, "site_portal", "run_portal_test.sh"), encoding="utf-8") as fh:
+            sh_src = fh.read()
+        with open(os.path.join(STATIC, "site-map.js"), encoding="utf-8") as fh:
+            sm_src = fh.read()
+        self.assertNotIn("/portal/api/wall/fleet", rf_src)
+        self.assertIn("/portal/api/ops", rf_src)
+        self.assertIn("vi-netapp.js", sh_src)
+        self.assertNotIn('id=\\"wall\\"', sh_src)
+        # P2 #22: site-map.js does not fall back to /portal/ad when data-ad-url=""
+        self.assertNotIn('getAttribute("data-ad-url") || "/portal/ad"', sm_src)
+
 
 class ViNetAppChromeTests(unittest.TestCase):
     def test_tabs_search_pin_share_feedback_tv_and_zero_errors(self):
@@ -714,12 +956,203 @@ class ViNetAppChromeTests(unittest.TestCase):
         self.assertTrue(any(r.get("rating") == "useful" for r in fb_rows), fb_rows)
         cdp.js("Array.from(document.querySelectorAll('button')).find(b => b.textContent.includes('Share')).click()")
         self.assertTrue(cdp.wait_js("!document.getElementById('vn-teams-modal').hidden", timeout=5))
+        # P2 #27: Teams modal shows SAWallShare incident picture card + Save picture fallback
+        self.assertTrue(cdp.wait_js("!!document.querySelector('#vn-teams-modal img.shi')", timeout=5))
+        self.assertIn("Save picture", cdp.js("document.getElementById('vn-teams-modal').innerText"))
         cdp.js("document.querySelector('#vn-teams-modal button').click()")
         self.assertTrue(cdp.wait_js("document.getElementById('vn-teams-modal').hidden", timeout=5))
         cdp.js("Array.from(document.querySelectorAll('button')).find(b => b.textContent.includes('TV Mode')).click()")
         self.assertTrue(cdp.js("document.documentElement.classList.contains('vn-tv-mode')"))
         cdp.js("Array.from(document.querySelectorAll('button')).find(b => b.textContent.includes('Exit TV')).click()")
         self.assertFalse(cdp.js("document.documentElement.classList.contains('vn-tv-mode')"))
+
+        # P2 #21: EMS events panel visible on NetApp tab
+        cdp.js("document.querySelector('#vn-global-q').value=''; document.querySelector('#vn-global-q').dispatchEvent(new Event('input'));")
+        cdp.js("document.querySelector('button[data-tab=\"netapp\"]').click()")
+        self.assertTrue(cdp.wait_js("!!document.getElementById('vn-ems-panel')", timeout=5))
+        self.assertIn("disk.fail.reported", cdp.js("document.getElementById('vn-ems-panel').innerText"))
+
+        # P2 #28: Pin Tab per tab (pin VMware, visit NetApp -> NetApp NOT pinned, reload restores VMware)
+        cdp.js("document.querySelector('button[data-tab=\"vmware\"]').click()")
+        self.assertTrue(cdp.wait_js("document.querySelector('button[data-tab=\"vmware\"]').getAttribute('aria-selected')==='true'", timeout=5))
+        cdp.js("Array.from(document.querySelectorAll('button')).find(b => b.textContent.includes('Pin Tab')).click()")
+        self.assertTrue(cdp.wait_js("Array.from(document.querySelectorAll('button')).some(b => b.textContent.includes('Tab Pinned'))", timeout=5))
+        cdp.js("document.querySelector('button[data-tab=\"netapp\"]').click()")
+        self.assertTrue(cdp.wait_js("Array.from(document.querySelectorAll('button')).some(b => b.textContent.includes('Pin Tab'))", timeout=5))
+        cdp.go(base + "/portal/ops?freeze=1")
+        self.assertTrue(cdp.wait_js("document.querySelector('button[data-tab=\"vmware\"]').getAttribute('aria-selected')==='true'", timeout=15))
+
+        # P2 #23: Long unbroken search term causes zero horizontal scroll at 800px
+        cdp.set_viewport(800, 700)
+        cdp.js("(function(){var inp=document.getElementById('vn-global-q'); inp.value='A'.repeat(160); inp.dispatchEvent(new Event('input'));})()")
+        self.assertTrue(cdp.wait_js("!document.getElementById('vn-search-banner').classList.contains('vn-hidden')", timeout=5))
+        self.assertLessEqual(cdp.js("document.documentElement.scrollWidth"), 801)
+        cdp.js("(function(){var inp=document.getElementById('vn-global-q'); inp.value=''; inp.dispatchEvent(new Event('input'));})()")
+        cdp.set_viewport(1280, 900)
+
+        # P2 #26: What breaks filters by site selection
+        cdp.js("document.querySelector('button[data-tab=\"whatbreaks\"]').click()")
+        self.assertTrue(cdp.wait_js("document.querySelectorAll('.vn-wb-col').length === 4", timeout=10))
+        cdp.js("document.querySelector('#vn-site-filter button[data-site=\"SITEB\"]').click()")
+        self.assertTrue(cdp.wait_js("!document.getElementById('vn-body').innerText.includes('ds_sitea_prod01')", timeout=5))
+        self.assertIn("ds_siteb_arch01", cdp.js("document.getElementById('vn-body').innerText"))
+
+    def test_p1_14_15_16_18_and_inspect_chrome_regressions(self):
+        """Focused Chrome tests for P1 #14 (cluster-qualified aggr), P1 #15 (deduped VM counts),
+        P1 #16 (refresh failure banner & stale badges), P1 #18 (two vCenters with datastore 'prod'),
+        and P2 #30 (Inspect selects second datastore)."""
+        browser = rf.find_browser()
+        if not browser:
+            self.skipTest("no headless Chrome found")
+        tmp = tempfile.mkdtemp(prefix="vinetapp-p1-", dir=os.environ.get("TMPDIR"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        act_path = os.path.join(tmp, "actions.json")
+        with open(act_path, "w", encoding="utf-8") as fh:
+            json.dump({"actions": {}}, fh)
+        env = {
+            "PORTAL_DATA": tmp, "PORTAL_REPORTS": tmp, "PORTAL_ACTIONS": act_path,
+            "PORTAL_AAP_URL": "http://127.0.0.1:9", "PORTAL_AAP_TOKEN": "tok",
+            "PORTAL_PATH": "/portal/", "PORTAL_WALL": "1", "PORTAL_OPERATIONS": "1",
+            "PORTAL_NETAPP": "1", "PORTAL_AD": "1", "PORTAL_SITE_MAP": "1",
+            "PORTAL_ADMINS": json.dumps([ADMIN_CN]), "PORTAL_READERS": json.dumps([ADMIN_CN, VIEWER_CN]),
+        }
+        cfg = sp.Config(env)
+        portal = sp.Portal(cfg, log=sp.Log(""), cache_catalog=False, start_ad=False)
+        now = time.time()
+        # Two vCenters both with datastore named "prod", two ONTAP clusters both with "aggr1",
+        # one P1 VM spanning two datastores on clA/aggr1, and two inaccessible datastores for Inspect.
+        vc1 = {
+            "site": "SITEA",
+            "clusters": [{"name": "CL-A", "ha": True, "hosts": ["esx-a1.corp.example.mil"]}],
+            "hosts": [{"name": "esx-a1.corp.example.mil", "cluster": "CL-A", "state": "connected", "maint": False,
+                       "version": "ESXi 8.0.2", "cpu_pct": 40.0, "mem_pct": 50.0, "vms": ["vm-shared-p1"],
+                       "datastores": ["prod", "ds_a2"]}],
+            "datastores": [
+                {"name": "prod", "type": "NFS41", "capacity": 10 * TB, "free": 1 * TB, "accessible": False,
+                 "nas_hosts": ["192.0.2.10"], "nas_path": "/vol_a1", "hosts": ["esx-a1.corp.example.mil"],
+                 "vms": 1, "vm_names": ["vm-shared-p1"]},
+                {"name": "ds_a2", "type": "NFS41", "capacity": 10 * TB, "free": 1 * TB, "accessible": False,
+                 "nas_hosts": ["192.0.2.10"], "nas_path": "/vol_a2", "hosts": ["esx-a1.corp.example.mil"],
+                 "vms": 1, "vm_names": ["vm-shared-p1"]},
+            ],
+            "vms": [{"name": "vm-shared-p1", "host": "esx-a1.corp.example.mil", "power": "poweredOn", "conn": "connected",
+                     "pri": "P1", "svc": "CoreDB", "das_protected": True}],
+        }
+        vc2 = {
+            "site": "SITEB",
+            "clusters": [{"name": "CL-B", "ha": True, "hosts": ["esx-b1.corp.example.mil"]}],
+            "hosts": [{"name": "esx-b1.corp.example.mil", "cluster": "CL-B", "state": "connected", "maint": False,
+                       "version": "ESXi 8.0.2", "cpu_pct": 30.0, "mem_pct": 40.0, "vms": ["vm-only-b"],
+                       "datastores": ["prod"]}],
+            "datastores": [
+                {"name": "prod", "type": "NFS41", "capacity": 8 * TB, "free": 4 * TB, "accessible": True,
+                 "nas_hosts": ["198.51.100.10"], "nas_path": "/vol_b1", "hosts": ["esx-b1.corp.example.mil"],
+                 "vms": 1, "vm_names": ["vm-only-b"]},
+            ],
+            "vms": [{"name": "vm-only-b", "host": "esx-b1.corp.example.mil", "power": "poweredOn", "conn": "connected",
+                     "pri": "P2", "svc": "WebB", "das_protected": True}],
+        }
+        cl_a = {
+            "cluster": "na-cla", "version": "9.14.1P6",
+            "nodes": [{"name": "na-cla-01", "state": "up", "takeover": True}],
+            "aggrs": [{"name": "aggr1", "node": "na-cla-01", "size": 40 * TB, "used": 20 * TB, "is_root": False}],
+            "volumes": [
+                {"name": "vol_a1", "svm": "svm_a", "aggr": "aggr1", "state": "online", "junction": "/vol_a1", "size": 10 * TB, "used": 9 * TB},
+                {"name": "vol_a2", "svm": "svm_a", "aggr": "aggr1", "state": "online", "junction": "/vol_a2", "size": 10 * TB, "used": 9 * TB},
+            ],
+            "luns": [], "interfaces": [{"svm": "svm_a", "ip": "192.0.2.10"}], "snapmirror": [],
+        }
+        cl_b = {
+            "cluster": "na-clb", "version": "9.14.1P6",
+            "nodes": [{"name": "na-clb-01", "state": "up", "takeover": True}],
+            "aggrs": [{"name": "aggr1", "node": "na-clb-01", "size": 40 * TB, "used": 10 * TB, "is_root": False}],
+            "volumes": [
+                {"name": "vol_b1", "svm": "svm_b", "aggr": "aggr1", "state": "online", "junction": "/vol_b1", "size": 8 * TB, "used": 4 * TB},
+            ],
+            "luns": [], "interfaces": [{"svm": "svm_b", "ip": "198.51.100.10"}], "snapmirror": [],
+        }
+        view = {
+            "sources": {
+                "vc:vc-a.corp.example.mil": {"kind": "vcenter", "name": "vc-a.corp.example.mil", "state": "ok", "at": now - 10, "snap": vc1},
+                "vc:vc-b.corp.example.mil": {"kind": "vcenter", "name": "vc-b.corp.example.mil", "state": "ok", "at": now - 10, "snap": vc2},
+                "ontap:na-cla": {"kind": "ontap", "name": "na-cla", "state": "ok", "at": now - 10, "snap": cl_a},
+                "ontap:na-clb": {"kind": "ontap", "name": "na-clb", "state": "ok", "at": now - 10, "snap": cl_b},
+            },
+            "history": {}, "cap_history": {},
+        }
+        fail_api = [False]
+        wall = sp.WallLive(cfg, portal.log, collector=type("_C", (), {"view": lambda s: view})())
+        h_cls = sp.make_handler(cfg, portal, STATIC, wall=wall)
+        srv = sp.PortalServer(("127.0.0.1", 0), h_cls)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        inner = "http://127.0.0.1:%d" % srv.server_address[1]
+
+        class Front(BaseHTTPRequestHandler):
+            def log_message(self, *a): pass
+            def do_GET(self):
+                if fail_api[0] and self.path.startswith("/portal/api/ops"):
+                    raw = b'{"error":"simulated outage"}'
+                    self.send_response(503)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.end_headers()
+                    self.wfile.write(raw)
+                    return
+                path = self.path[len("/portal"):] if self.path.startswith("/portal/") else self.path
+                hdrs = {"X-SSL-Client-Verify": "SUCCESS", "X-SSL-Client-S-DN": "CN=" + ADMIN_CN, "Host": self.headers.get("Host") or "127.0.0.1"}
+                req = urllib.request.Request(inner + path, headers=hdrs)
+                try:
+                    with urllib.request.urlopen(req, timeout=15) as f:
+                        code, raw, hd = f.status, f.read(), f.headers
+                except urllib.error.HTTPError as e:
+                    code, raw, hd = e.code, e.read(), e.headers
+                self.send_response(code)
+                for k in ("Content-Type", "Content-Security-Policy"):
+                    if hd.get(k):
+                        self.send_header(k, hd[k])
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        front = ThreadingHTTPServer(("127.0.0.1", 0), Front)
+        threading.Thread(target=front.serve_forever, daemon=True).start()
+        self.addCleanup(front.server_close)
+        self.addCleanup(front.shutdown)
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        base = "http://127.0.0.1:%d" % front.server_address[1]
+
+        cdp = rf.CdpClient(browser, width=1280, height=900)
+        self.addCleanup(cdp.close)
+
+        # P1 #18: VMware hierarchy shows distinct ONTAP backings for same-named 'prod' datastore across two vCenters
+        cdp.go(base + "/portal/ops?freeze=1#vmware")
+        self.assertTrue(cdp.wait_js("document.getElementById('vi-netapp').innerText.includes('esx-a1')", timeout=15))
+        # Expand all hosts
+        cdp.js("Array.from(document.querySelectorAll('button')).find(b => b.textContent.includes('Expand / Collapse All')).click()")
+        cdp.js("if(!document.getElementById('vi-netapp').innerText.includes('vol_b1')){Array.from(document.querySelectorAll('button')).find(b => b.textContent.includes('Expand / Collapse All')).click();}")
+        self.assertTrue(cdp.wait_js("document.getElementById('vi-netapp').innerText.includes('vol_a1') && document.getElementById('vi-netapp').innerText.includes('vol_b1')", timeout=5))
+
+        # P1 #14 & #15: Selecting na-cla's aggr1 excludes na-clb's vol_b1/WebB AND deduplicates vm-shared-p1 to 1 VM (1 P1)
+        cdp.go(base + "/portal/ops?freeze=1#whatbreaks")
+        self.assertTrue(cdp.wait_js("document.querySelectorAll('.vn-wb-col').length === 4", timeout=10))
+        cdp.js("Array.from(document.querySelectorAll('.vn-wb-col')[0].querySelectorAll('button.vn-wb-node')).find(b => b.innerText.includes('na-cla')).click()")
+        self.assertTrue(cdp.wait_js("document.querySelector('#vn-body .vn-wb-summary').innerText.includes('1 VMs (1 P1)')", timeout=5))
+        wb_txt = cdp.js("document.querySelector('#vn-body .vn-wb-summary').innerText")
+        self.assertNotIn("WebB", wb_txt)
+
+        # P2 #30: Inspect on second inaccessible datastore (ds_a2) selects ds_a2 in What breaks
+        cdp.go(base + "/portal/ops?freeze=1#overview")
+        self.assertTrue(cdp.wait_js("document.querySelectorAll('.vn-alert-p1').length >= 2", timeout=10))
+        cdp.js("Array.from(document.querySelectorAll('.vn-alert-p1')).find(c => c.innerText.includes('ds_a2')).querySelectorAll('button')[1].click()")
+        self.assertTrue(cdp.wait_js("location.hash === '#whatbreaks' && document.querySelector('#vn-body .vn-wb-summary').innerText.includes('ds_a2')", timeout=5))
+
+        # P1 #16: Refresh error after initial load shows alert banner and marks all feed badges stale (zero green badges)
+        fail_api[0] = True
+        cdp.js("Array.from(document.querySelectorAll('button')).find(b => b.textContent.includes('Now')).click()")
+        self.assertTrue(cdp.wait_js("!!document.getElementById('vn-refresh-err')", timeout=5))
+        self.assertEqual(cdp.js("document.querySelectorAll('#vn-feeds .vn-age.ok').length"), 0)
+        self.assertGreater(cdp.js("document.querySelectorAll('#vn-feeds .vn-age.stale').length"), 0)
 
 
 if __name__ == "__main__":

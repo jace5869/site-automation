@@ -5401,6 +5401,8 @@ def shell(cfg, title, body, user="", token="", page="", data=None, head="", bar_
                  for keys, href, text in ((("home", "action"), "", "Actions"), (("jobs", "job"), "jobs", "Jobs"), (("reports",), "reports/", "Reports"),
                                           (("approvals",), "approvals", "Approvals"))]
     nav_parts.append(_ops_nav(cfg, page))
+    if not getattr(cfg, "operations", True) and getattr(cfg, "netapp", False) and getattr(cfg, "netapp_tab", False):
+        nav_parts.append('<a href="%snetapp"%s>NetApp</a>' % (cfg.path, ' aria-current="page"' if page == "netapp" else ""))
     if getattr(cfg, "zero_trust", False):
         nav_parts.append('<a href="%szta"%s>Zero Trust</a>' % (cfg.path, ' aria-current="page"' if page == "zta" else ""))
     if user and getattr(cfg, "my_access", False):
@@ -8017,31 +8019,38 @@ class NetappLive(object):
         return (304, "", tag) if etag_matches(etag_in, tag) else (200, body, tag)
 
 
-def vi_netapp_page(cfg, cn, statics, token=""):
+def vi_netapp_page(cfg, cn, statics, token="", netapp_only=False):
     """1.153.0: /portal/ops - Operations VI & NetApp tabbed workspace (Neon v1).
     Replaces ANCC wall views, /portal/esxi, and /portal/netapp with Overview, VMware, NetApp,
-    and What breaks tabs backed by existing live collectors and report DB."""
+    and What breaks tabs backed by existing live collectors and report DB.
+    When netapp_only=True (portal_netapp: true with portal_operations: false), renders only the NetApp tab."""
     v = lambda n: statics.get(n, "")
+    api_src = "%sapi/ops?scope=netapp" % cfg.path if netapp_only else "%sapi/ops" % cfg.path
+    only_attr = ' data-only-tab="netapp"' if netapp_only else ""
+    wait_txt = "Reading NetApp ONTAP report database\u2026" if netapp_only else "Reading live VMware vCenter, NetApp ONTAP, and SolarWinds feeds\u2026"
     body = (
-        '<div id="vi-netapp" class="vn-root" data-src="%sapi/ops" '
+        '<div id="vi-netapp" class="vn-root" data-src="%s" '
         'data-feedback-src="%sapi/ops/feedback" data-feedback-list="%sops/feedback" '
-        'data-base="%s" data-title="%s" data-enclave="%s"%s>'
-        '<p class="note" id="ops-wait">Reading live VMware vCenter, NetApp ONTAP, and SolarWinds feeds\u2026</p></div>'
+        'data-base="%s" data-title="%s" data-enclave="%s"%s%s>'
+        '<p class="note" id="ops-wait">%s</p></div>'
         '<noscript><p class="note warn">VI &amp; NetApp Operations draws with a script: turn scripts on for this site.</p></noscript>'
         '<dialog class="dlg" id="dlg" aria-labelledby="dlg-t"></dialog>'
         '<script src="%sstatic/wall-share.js?v=%s" defer></script>'
         '<script src="%sstatic/vi-netapp.js?v=%s" defer></script>'
         % (
-            cfg.path, cfg.path, cfg.path, cfg.path,
+            api_src, cfg.path, cfg.path, cfg.path,
             esc(getattr(cfg, "title", "Site portal") or "Site portal"),
             esc(getattr(cfg, "wall_enclave", "")),
             ' data-test="1"' if getattr(cfg, "wall_test", False) else "",
+            only_attr,
+            wait_txt,
             cfg.path, v("wall-share.js"),
             cfg.path, v("vi-netapp.js"),
         )
     )
     return shell(
-        cfg, "VI & NetApp", body, cn, token=token, page="ops",
+        cfg, "NetApp" if netapp_only else "VI & NetApp", body, cn, token=token,
+        page="netapp" if netapp_only else "ops",
         head='<link rel="stylesheet" href="%sstatic/vi-netapp.css?v=%s">' % (cfg.path, v("vi-netapp.css")),
     )
 
@@ -8442,7 +8451,8 @@ def sitemap_page(cfg, cn, statics, token=""):
             '<script src="%sstatic/wall-share.js?v=%s" defer></script>'
             '<script src="%sstatic/wall-cards.js?v=%s" defer></script>'
             '<script src="%sstatic/site-map.js?v=%s" defer></script>'
-            % (cfg.path, cfg.path,
+            % (cfg.path,
+               (cfg.path + "ops") if getattr(cfg, "operations", True) else "",
                (cfg.path + "ad") if getattr(cfg, "ad", False) else "",
                esc(getattr(cfg, "wall_enclave", "")),
                cfg.path, v("wall-land.js"), cfg.path, v("wall-share.js"), cfg.path, v("wall-cards.js"), cfg.path, v("site-map.js")))
@@ -8850,7 +8860,15 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None):
             if path == "/esxi":
                 return _ops_redirect("vmware")
             if path == "/netapp":
-                return _ops_redirect("netapp")
+                if getattr(cfg, "operations", True):
+                    return _ops_redirect("netapp")
+                if not nal:
+                    return self._send(404, message_page(cfg, "NetApp off", "The NetApp page is off here (portal_netapp: false).", cn),
+                                      "text/html; charset=utf-8")
+                portal.refresh_soon()
+                nal.viewed()
+                nal.tab_soon()
+                return self._send(200, vi_netapp_page(cfg, cn, statics, portal.token(cn), netapp_only=True), "text/html; charset=utf-8")
             # /api/netapp: NetApp report DB JSON (feeds VI & NetApp NetApp tab and tests)
             if path == "/api/netapp":
                 if not nal:
@@ -8975,12 +8993,15 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None):
                 dst = "ops" if (wall or nal) else "ad" if adl else "sitemap" if getattr(cfg, "site_map", False) else "netmap" if live else "ops"
                 return self._send(302, b"", "text/plain", [("Location", cfg.path + dst + (("?" + u.query) if u.query else ""))])
             if path in ("/ops", "/api/ops"):
-                if not getattr(cfg, "operations", True):
+                q_ops = urllib.parse.parse_qs(u.query)
+                netapp_scope = (path == "/api/ops" and (q_ops.get("scope") or [""])[-1].strip().lower() == "netapp")
+                ops_on = getattr(cfg, "operations", True)
+                if not ops_on and not (netapp_scope and nal is not None):
                     msg = "Operations VI & NetApp page is off here (portal_operations: false)."
                     return self._send(404, {"error": msg}) if path == "/api/ops" else self._send(
                         404, message_page(cfg, "Operations off", msg, cn), "text/html; charset=utf-8")
                 portal.refresh_soon()
-                if wall:
+                if wall and ops_on:
                     wall.viewed()
                     if getattr(wall, "fleet", None) is not None:
                         wall.fleet.viewed()
@@ -8994,12 +9015,12 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None):
                 now = time.time()
                 view = None
                 fleet_snap = None
-                if wall:
+                if wall and ops_on and not netapp_scope:
                     with wall.lock:
                         view = wall.collector.view() if getattr(wall, "collector", None) else None
                         if getattr(wall, "fleet", None) is not None:
                             fleet_snap = wall.fleet.model(view, now)
-                wall_m = getattr(wall, "cached", None) if wall else None
+                wall_m = getattr(wall, "cached", None) if (wall and ops_on and not netapp_scope) else None
                 wall_m = wall_m if isinstance(wall_m, dict) else None
                 nal_shown, nal_msg, ex_meta = None, "", {"on": False, "why": "NetApp report DB off (portal_netapp: false)"}
                 if nal is not None:
@@ -9015,6 +9036,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None):
                     }
                     if m_na and not m_na.get("empty"):
                         nal_shown = nal.shown_model(m_na, cn, view=view)
+                        if stale_na:
+                            nal_msg = stale_na
                     else:
                         nal_msg = stale_na or ("No NetApp - refresh volume list run yet" if (m_na and m_na.get("empty")) else
                                                ("Reading the report database…" if (reading_na or not read_at_na) else netapp_live.DB_ERROR))
@@ -9092,6 +9115,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None):
                     }
                     if m and not m.get("empty"):
                         nal_shown = nal.shown_model(m, cn, view=view)
+                        if stale:
+                            nal_msg = stale
                     else:
                         nal_msg = stale or ("No NetApp - refresh volume list run yet" if (m and m.get("empty")) else
                                             ("Reading the report database…" if (reading or not read_at) else netapp_live.DB_ERROR))

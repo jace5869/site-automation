@@ -12,8 +12,10 @@
   var FB_SRC = ROOT.getAttribute("data-feedback-src") || "/portal/api/ops/feedback";
   var FB_LIST = ROOT.getAttribute("data-feedback-list") || "/portal/ops/feedback";
   var ENCLAVE = ROOT.getAttribute("data-enclave") || "";
+  var ONLY_TAB = (ROOT.getAttribute("data-only-tab") || "").trim().toLowerCase();
   var SVG_NS = "http://www.w3.org/2000/svg";
   var TABS = ["overview", "vmware", "netapp", "whatbreaks"];
+  if (ONLY_TAB && TABS.indexOf(ONLY_TAB) < 0) ONLY_TAB = "";
   var QS = new URLSearchParams(window.location.search || "");
   var FREEZE = QS.get("freeze") === "1";
 
@@ -38,9 +40,19 @@
     return TABS.indexOf(h) >= 0 ? h : "";
   }
 
+  function readPinnedTab() {
+    try {
+      var p = (localStorage.getItem(LS_PIN_TAB) || "").toLowerCase();
+      return TABS.indexOf(p) >= 0 ? p : "";
+    } catch (e) { return ""; }
+  }
+
   function initialTab() {
+    if (ONLY_TAB) return ONLY_TAB;
     var ht = hashTab();
     if (ht) return ht;
+    var pinned = readPinnedTab();
+    if (pinned) return pinned;
     try {
       var saved = (localStorage.getItem(LS_TAB) || "").toLowerCase();
       if (TABS.indexOf(saved) >= 0) return saved;
@@ -57,7 +69,7 @@
     paused: FREEZE,
     countdown: 45,
     tv: QS.get("tv") === "1",
-    tabPinned: (function () { try { return localStorage.getItem(LS_PIN_TAB) === "1"; } catch (e) { return false; } })(),
+    pinnedTab: readPinnedTab(),
     tilePinned: readLsJson(LS_PIN_TILES, {}),
     fbOpen: null,
     fbSent: {},
@@ -196,8 +208,8 @@
     ]);
   }
 
-  /* SVG 24h Sparkline with dashed limit reference line */
-  function sparkBox(arr, warn, clsLine, label) {
+  /* SVG Trend Sparkline with dashed limit reference line & real sample window label */
+  function sparkBox(arr, warn, clsLine, label, winLabel) {
     var vals = Array.isArray(arr) && arr.length ? arr : [];
     var wy = (20 - (Math.min(100, Math.max(0, warn)) / 100) * 18).toFixed(1);
     var kids = [svgEl("line", {x1: "0", y1: wy, x2: "100", y2: wy, class: "vn-spark-lim"})];
@@ -209,9 +221,10 @@
       }).join(" ");
       kids.push(svgEl("polyline", {points: pts, class: clsLine}));
     }
+    var wTxt = winLabel || "current";
     return el("div", "vn-spark-box", [
-      svgEl("svg", {viewBox: "0 0 100 22", preserveAspectRatio: "none", role: "img", "aria-label": label + " 24h trend, limit " + warn + "%"}, kids),
-      el("div", "vn-spark-lbl", [el("span", "", label + " 24h"), el("span", "", "lim " + Math.round(warn) + "%")])
+      svgEl("svg", {viewBox: "0 0 100 22", preserveAspectRatio: "none", role: "img", "aria-label": label + " " + wTxt + " trend, limit " + warn + "%"}, kids),
+      el("div", "vn-spark-lbl", [el("span", "", label + " · " + wTxt), el("span", "", "lim " + Math.round(warn) + "%")])
     ]);
   }
 
@@ -332,9 +345,9 @@
       });
   }
 
-  /* Share to Teams Modal */
-  function openTeamsModal(title, badgeText, summaryText) {
-    ST.teamsModal = {title: title, badge: badgeText, summary: summaryText};
+  /* Share to Teams Modal (restores SAWallShare incident picture card + Save picture fallback) */
+  function openTeamsModal(title, badgeText, summaryText, extra) {
+    ST.teamsModal = {title: title, badge: badgeText || "ALERT", summary: summaryText || "", extra: extra || {}};
     renderModal();
   }
 
@@ -359,10 +372,11 @@
 
   /* Tab Switching (URL hash + localStorage remembered) */
   function switchTab(tab, updateHash) {
-    if (TABS.indexOf(tab) < 0) tab = "overview";
+    if (ONLY_TAB) tab = ONLY_TAB;
+    else if (TABS.indexOf(tab) < 0) tab = "overview";
     ST.tab = tab;
-    writeLs(LS_TAB, tab);
-    if (updateHash !== false) {
+    if (!ONLY_TAB) writeLs(LS_TAB, tab);
+    if (!ONLY_TAB && updateHash !== false) {
       try {
         var url = window.location.pathname + window.location.search + "#" + tab;
         window.history.replaceState(null, "", url);
@@ -384,8 +398,8 @@
   var UI = {};
   function mountShell() {
     ROOT.replaceChildren();
-    var titleEl = el("h1", "", "VI & NetApp Operations");
-    var subEl = el("div", "vn-subtitle", "VMware vSphere & NetApp ONTAP" + (ENCLAVE ? " · " + ENCLAVE : ""));
+    var titleEl = el("h1", "", ONLY_TAB === "netapp" ? "NetApp Storage" : "VI & NetApp Operations");
+    var subEl = el("div", "vn-subtitle", (ONLY_TAB === "netapp" ? "NetApp ONTAP Report Database" : "VMware vSphere & NetApp ONTAP") + (ENCLAVE ? " · " + ENCLAVE : ""));
     var titleGrp = el("div", "vn-title-grp", [titleEl, subEl]);
 
     var searchInp = el("input", "", null, {
@@ -445,8 +459,9 @@
       ["netapp", "💾 NetApp"],
       ["whatbreaks", "⚡ What breaks"]
     ];
+    var visibleTabs = ONLY_TAB ? tabDefs.filter(function (td) { return td[0] === ONLY_TAB; }) : tabDefs;
     var tabBtns = {};
-    tabDefs.forEach(function (td) {
+    visibleTabs.forEach(function (td) {
       var b = el("button", "vn-tab-btn", [el("span", "", td[1])], {
         type: "button", role: "tab", "data-tab": td[0],
         "aria-selected": ST.tab === td[0] ? "true" : "false"
@@ -457,14 +472,21 @@
     });
 
     var freshDots = el("div", "vn-fresh-bar", null, {id: "vn-feeds", title: "Live collector freshness per data source"});
-    var pinTabBtn = el("button", "vn-btn sm", ST.tabPinned ? "◆ Tab Pinned" : "◇ Pin Tab", {
-      type: "button", "aria-pressed": ST.tabPinned ? "true" : "false", title: "Pin current tab"
+    var isCurPinned0 = ST.pinnedTab === ST.tab;
+    var pinTabBtn = el("button", "vn-btn sm" + (ONLY_TAB ? " vn-hidden" : ""), isCurPinned0 ? "◆ Tab Pinned" : "◇ Pin Tab", {
+      type: "button", "aria-pressed": isCurPinned0 ? "true" : "false", title: "Pin current tab as default"
     });
     pinTabBtn.addEventListener("click", function () {
-      ST.tabPinned = !ST.tabPinned;
-      writeLs(LS_PIN_TAB, ST.tabPinned ? "1" : "0");
+      if (ST.pinnedTab === ST.tab) {
+        ST.pinnedTab = "";
+        writeLs(LS_PIN_TAB, "");
+        showToast("Tab unpinned");
+      } else {
+        ST.pinnedTab = ST.tab;
+        writeLs(LS_PIN_TAB, ST.tab);
+        showToast("Pinned " + ST.tab + " tab");
+      }
       renderShellState();
-      showToast(ST.tabPinned ? "Tab pinned" : "Tab unpinned");
     });
     var freshRight = el("div", "vn-fresh-bar", [freshDots, pinTabBtn]);
     var tabsBar = el("section", "vn-tabs-bar", [tabsList, freshRight], {"aria-label": "Dashboard sections"});
@@ -505,11 +527,12 @@
     UI.pauseBtn.textContent = ST.paused ? "▶ Resume" : "❚❚ Pause";
     UI.tvBtn.setAttribute("aria-pressed", ST.tv ? "true" : "false");
     UI.tvBtn.textContent = ST.tv ? "■ Exit TV" : "▣ TV Mode";
-    UI.pinTabBtn.setAttribute("aria-pressed", ST.tabPinned ? "true" : "false");
-    UI.pinTabBtn.textContent = ST.tabPinned ? "◆ Tab Pinned" : "◇ Pin Tab";
+    var isCurPinned = ST.pinnedTab === ST.tab;
+    UI.pinTabBtn.setAttribute("aria-pressed", isCurPinned ? "true" : "false");
+    UI.pinTabBtn.textContent = isCurPinned ? "◆ Tab Pinned" : "◇ Pin Tab";
 
     var d = ST.data;
-    if (d && d.me && d.me.is_admin) UI.fbLink.classList.remove("vn-hidden");
+    if (d && d.me && d.me.is_admin && !ONLY_TAB) UI.fbLink.classList.remove("vn-hidden");
     else UI.fbLink.classList.add("vn-hidden");
 
     /* Update Tab Badges & Selection */
@@ -531,6 +554,7 @@
     };
     TABS.forEach(function (t) {
       var b = UI.tabBtns[t];
+      if (!b) return;
       var spec = tabSpecs[t];
       b.setAttribute("aria-selected", ST.tab === t ? "true" : "false");
       b.replaceChildren.apply(b, [el("span", "", spec[0])].concat(spec[1].filter(Boolean)));
@@ -555,9 +579,15 @@
       UI.siteSeg.classList.add("vn-hidden");
     }
 
-    /* Per-source freshness tags */
+    /* Per-source freshness tags (never leave green badges when a refresh error is active!) */
     var feeds = (d && d.feeds) || [];
-    if (feeds.length) {
+    if (ST.err) {
+      var errNodes = [el("span", "vn-age stale", "Refresh failed · last data stale", {title: ST.err})];
+      feeds.forEach(function (f) {
+        errNodes.push(el("span", "vn-age stale", f.name + ": stale (" + (f.age_text || "Not read") + ")", {title: ST.err}));
+      });
+      UI.freshDots.replaceChildren.apply(UI.freshDots, errNodes);
+    } else if (feeds.length) {
       UI.freshDots.replaceChildren.apply(UI.freshDots, feeds.map(function (f) {
         var cls = f.kind === "ontap_db" ? (f.fresh === "ok" ? "db" : "stale") : (f.fresh || "stale");
         var lbl = f.name + ": " + (f.age_text || "Not read");
@@ -669,9 +699,18 @@
           a.ad_impact ? chip("ad", "AD IMPACT · " + (a.ad_dc || "DC")) : null
         ]);
         var shB = el("button", "vn-btn sm", "↗ Share Teams", {type: "button"});
-        shB.addEventListener("click", function () { openTeamsModal("P1 Alert: " + a.title, a.ad_impact ? "P1 · AD IMPACT" : "P1 CRITICAL", a.title + "\n" + a.desc + "\nAge: " + (a.age || "Active")); });
+        shB.addEventListener("click", function () {
+          openTeamsModal("P1 Alert: " + a.title, a.ad_impact ? "P1 · AD IMPACT" : "P1 CRITICAL", a.title + "\n" + a.desc + "\nAge: " + (a.age || "Active"), {sev: "crit", age: a.age || "Active", site: a.site || ""});
+        });
         var goB = el("button", "vn-btn sm", "Inspect →", {type: "button"});
-        goB.addEventListener("click", function () { switchTab(targetTab); });
+        goB.addEventListener("click", function () {
+          if (a.share_ds && targetTab === "whatbreaks") {
+            selectWhatBreaks("ds", a.share_ds);
+          } else {
+            if (a.share_host && targetTab === "vmware") ST.openHosts[a.share_host] = true;
+            switchTab(targetTab);
+          }
+        });
         actRow.append(shB, goB);
         railBody.appendChild(el("article", "vn-alert-p1", [
           el("div", "vn-alert-p1-top", [el("span", "", "● P1 CRITICAL"), el("span", "vn-mono", a.age || "Active")]),
@@ -750,8 +789,8 @@
           gaugeSvg(h.mem, lim.mem[0], lim.mem[1], "MEM", h.maint, h.state === "down")
         ]),
         el("div", "vn-sparks-row", [
-          sparkBox(h.cpu_24h, lim.cpu[0], "vn-spark-line-cpu", "CPU"),
-          sparkBox(h.mem_24h, lim.mem[0], "vn-spark-line-mem", "MEM")
+          sparkBox(h.cpu_24h, lim.cpu[0], "vn-spark-line-cpu", "CPU", h.cpu_window),
+          sparkBox(h.mem_24h, lim.mem[0], "vn-spark-line-mem", "MEM", h.mem_window)
         ]),
         flags.childNodes.length ? flags : null,
         el("div", "vn-host-foot", [
@@ -761,10 +800,15 @@
       ]);
     }) : [el("p", "vn-muted", "No ESXi hosts match the current filter.")];
 
+    var vmwLim = (d.vmware && d.vmware.limits) || (hosts[0] && hosts[0].limits) || {cpu: [80, 92], mem: [85, 95]};
+    var sparkWinHdr = (d.vmware && d.vmware.spark_window) ? (" (" + d.vmware.spark_window + ")") : "";
     var hostsPanel = el("div", "vn-panel", [
       el("div", "vn-panel-hd", [
-        el("h2", "", "ESXi Fleet Gauges & 24h Sparklines"),
-        el("div", "vn-panel-meta", [chip("", "CPU 80/92% · Mem 85/95%"), fullViBtn])
+        el("h2", "", "ESXi Fleet Gauges & Sparklines" + sparkWinHdr),
+        el("div", "vn-panel-meta", [
+          chip("", "CPU " + Math.round(vmwLim.cpu[0]) + "/" + Math.round(vmwLim.cpu[1]) + "% · Mem " + Math.round(vmwLim.mem[0]) + "/" + Math.round(vmwLim.mem[1]) + "%"),
+          fullViBtn
+        ])
       ]),
       el("div", "vn-panel-bd", [el("div", "vn-host-grid", hostCards)])
     ]);
@@ -840,8 +884,8 @@
     var vmw = d.vmware || {};
     var clusters = (vmw.clusters || []).filter(function (c) { return matchesFilter(c); });
     var hosts = allHosts().filter(function (h) { return matchesFilter(h); });
-    var allDsByName = {};
-    (d.datastores || []).forEach(function (ds) { allDsByName[ds.name] = ds; });
+    var allDsByVcName = {};
+    (d.datastores || []).forEach(function (ds) { allDsByVcName[(ds.vc || "") + "::" + ds.name] = ds; });
     var dss = (d.datastores || []).filter(function (ds) { return matchesFilter(ds); });
     var hostAlarms = (vmw.host_alarms || []).filter(function (a) { return matchesFilter(a); });
     var orphans = (vmw.orphaned_vms || []).filter(function (v) { return matchesFilter(v); });
@@ -921,9 +965,9 @@
       if (isOpen) {
         var dsSubTbody = el("tbody");
         dsNames.forEach(function (dn) {
-          var ds = allDsByName[dn];
+          var ds = allDsByVcName[(h.vc || "") + "::" + dn];
           if (!ds) return;
-          var dk = h.id + "::" + ds.name;
+          var dk = h.id + "::" + ds.id;
           var dsOpen = !!ST.openDs[dk];
           var bk = ds.backed_by || {};
           var bkNode = bk.matched
@@ -1124,11 +1168,13 @@
     var nodes = (na.nodes || []).filter(function (n) { return matchesFilter(n); });
     var disks = na.disks || {available: false, rows: [], min_spares: 2};
     var diskRows = (disks.rows || []).filter(function (r) { return matchesFilter(r); });
+    var ems = na.ems || {available: false, rows: [], counts: {events: 0, kinds: 0, hours: 24}, errors: []};
+    var emsRows = (ems.rows || []).filter(function (e) { return matchesFilter(e); });
     var vers = (na.versions || []).filter(function (v) { return matchesFilter(v); });
     var perf = na.perf || {available: false, rows: []};
     var perfRows = (perf.rows || []).filter(function (p) { return matchesFilter(p); });
 
-    if (!na.configured && !aggrs.length && !allVols.length) {
+    if (!na.configured && !aggrs.length && !allVols.length && !emsRows.length) {
       return el("div", "vn-panel", [
         el("div", "vn-panel-hd", [el("h2", "", "NetApp ONTAP Storage")]),
         el("div", "vn-panel-bd", [el("p", "vn-muted", na.why || "No NetApp ONTAP live feed or report database configured.")])
@@ -1136,11 +1182,12 @@
     }
 
     /* 1. Aggregates Capacity & Days-to-Full */
+    var aggrLimHdr = "Warn " + Math.round(na.aggr_warn || 85) + "% · Crit " + Math.round(na.aggr_crit || 97) + "% · Expand hard limit " + Math.round(na.aggr_max_pct || 97) + "%";
     var aggrPanel = el("div", "vn-panel", [
       el("div", "vn-panel-hd", [
         el("h2", "", "Aggregates Capacity & Days-to-Full"),
         el("div", "vn-panel-meta", [
-          chip("", "Warn " + Math.round(na.aggr_warn || 85) + "% · Expand hard limit " + Math.round(na.aggr_max_pct || 97) + "%")
+          chip("", aggrLimHdr)
         ])
       ]),
       el("div", "vn-panel-bd", [
@@ -1148,21 +1195,24 @@
           ? el("table", "vn-tbl", [
               el("thead", "", el("tr", "", [
                 el("th", "vn-w-24", "Aggregate"),
-                el("th", "vn-w-32", "Used % (85% / 97% lim)"),
+                el("th", "vn-w-32", "Used % & Limits"),
                 el("th", "vn-w-14 num", "Free / Size"),
                 el("th", "vn-w-14 num vn-hide-800", "Growth"),
                 el("th", "vn-w-16", "Days to Full")
               ])),
               el("tbody", "", aggrs.map(function (a) {
+                var aWarn = a.warn != null ? a.warn : (na.aggr_warn || 85);
+                var aCrit = a.crit != null ? a.crit : (na.aggr_crit || na.aggr_max_pct || 97);
+                var aMax = a.expand_max_pct != null ? a.expand_max_pct : (na.aggr_max_pct || 97);
                 return el("tr", "r-" + a.sev, [
                   el("td", "", [el("strong", "vn-mono", a.name), sub2(a.node + " · " + a.cluster)]),
-                  el("td", "", meterBox(a.pct, a.warn || 85, a.crit || 97, a.sev, "lim " + Math.round(a.warn || 85) + "/" + Math.round(a.crit || 97) + "%")),
+                  el("td", "", meterBox(a.pct, aWarn, aCrit, a.sev, "lim " + Math.round(aWarn) + "/" + Math.round(aCrit) + "%")),
                   el("td", "num", [a.free_text, sub2("of " + a.size_text)]),
                   el("td", "num vn-hide-800", a.growth_text || "—"),
                   el("td", "", [
                     chip(a.sev, a.days_text || "—"),
-                    a.expand_blocked ? sub2("Past " + Math.round(na.aggr_max_pct || 97) + "% expand limit")
-                      : (a.d97 != null ? sub2(Math.round(a.d97) + "d to 97%") : null)
+                    a.expand_blocked ? sub2("Past " + Math.round(aMax) + "% expand limit")
+                      : (a.d97 != null ? sub2(Math.round(a.d97) + "d to " + Math.round(aMax) + "%") : null)
                   ])
                 ]);
               }))
@@ -1224,9 +1274,11 @@
                   ];
                 }
                 var snapTxt = v.snap_pct != null ? (v.snap_pct.toFixed(0) + "%") : "Not read";
+                var vWarn = v.warn != null ? v.warn : (na.vol_warn || 85);
+                var vCrit = v.crit != null ? v.crit : (na.vol_crit || 95);
                 return el("tr", "r-" + v.sev, [
                   el("td", "", [el("strong", "vn-mono", v.name), sub2([v.svm, v.proto].filter(Boolean).join(" · "))]),
-                  el("td", "", meterBox(v.pct, 85, 95, v.sev, (v.days_text || "—") + (v.growth_text && v.growth_text !== "—" ? " · " + v.growth_text : ""))),
+                  el("td", "", meterBox(v.pct, vWarn, vCrit, v.sev, (v.days_text || "—") + (v.growth_text && v.growth_text !== "—" ? " · " + v.growth_text : ""))),
                   el("td", "", [chip(v.snap_sev || "unknown", snapTxt), sub2(v.snap_note || "")]),
                   el("td", "", dsCell),
                   el("td", "", expCell)
@@ -1253,11 +1305,17 @@
                 el("th", "vn-w-18", "Health")
               ])),
               el("tbody", "", sm.map(function (s) {
+                var smHealthLbl = s.health_label || (
+                  s.healthy === false || /broken/i.test(s.state || "") ? "BROKEN" :
+                  s.sev === "crit" ? "Lagging (crit)" :
+                  s.sev === "warn" ? "Lagging" :
+                  (s.sev === "ok" && s.healthy === true) ? "Healthy" : "Not read"
+                );
                 return el("tr", "r-" + s.sev, [
                   el("td", "vn-mono", [s.src, sub2("→ " + s.dst)]),
                   el("td", "", [s.state, s.why ? sub2(s.why) : null]),
                   el("td", "num", [el("strong", "", s.lag_text || "—"), sub2("lim " + (s.limit_text || "24h"))]),
-                  el("td", "", chip(s.sev, s.sev === "crit" ? "BROKEN" : s.sev === "warn" ? "LAGGING" : s.sev === "ok" ? "Healthy" : "Not read"))
+                  el("td", "", chip(s.sev, smHealthLbl))
                 ]);
               }))
             ])
@@ -1270,9 +1328,13 @@
       var isLat = ST.perfMode === "lat";
       var latW = perf.lat_warn_ms || 15;
       var latC = perf.lat_crit_ms || 25;
-      var sortedP = perfRows.slice().sort(function (a, b) { return isLat ? (b.lat - a.lat) : (b.iops - a.iops); }).slice(0, perf.top_n || 10);
-      var maxIops = Math.max(1000, sortedP.reduce(function (m, r) { return Math.max(m, r.iops || 0); }, 0));
-      var maxLat = Math.max(latC + 10, sortedP.reduce(function (m, r) { return Math.max(m, r.lat || 0); }, 0));
+      var sortedP = perfRows.slice().sort(function (a, b) {
+        var av = isLat ? (a.lat != null ? a.lat : -1) : (a.iops != null ? a.iops : -1);
+        var bv = isLat ? (b.lat != null ? b.lat : -1) : (b.iops != null ? b.iops : -1);
+        return bv - av;
+      }).slice(0, perf.top_n || 10);
+      var maxIops = Math.max(1000, sortedP.reduce(function (m, r) { return Math.max(m, r.iops != null ? r.iops : 0); }, 0));
+      var maxLat = Math.max(latC + 10, sortedP.reduce(function (m, r) { return Math.max(m, r.lat != null ? r.lat : 0); }, 0));
       var pSeg = el("div", "vn-seg", [["lat", "Latency (ms)"], ["iops", "IOPS"]].map(function (pair) {
         var b = el("button", "", pair[1], {type: "button", "aria-pressed": ST.perfMode === pair[0] ? "true" : "false"});
         b.addEventListener("click", function () { ST.perfMode = pair[0]; renderContent(); });
@@ -1283,25 +1345,30 @@
           ? ("Threshold markers: " + latW + " ms warn / " + latC + " ms crit (scale 0–" + Math.ceil(maxLat) + " ms)")
           : ("Top " + sortedP.length + " by IOPS (scale 0–" + maxIops.toLocaleString() + " IOPS)"))
       ].concat(sortedP.map(function (p) {
-        var pctVal = isLat ? Math.min(100, (p.lat / maxLat) * 100) : Math.min(100, (p.iops / maxIops) * 100);
+        var hasVal = isLat ? (p.lat != null) : (p.iops != null);
+        var pctVal = !hasVal ? 0 : (isLat ? Math.min(100, (p.lat / maxLat) * 100) : Math.min(100, (p.iops / maxIops) * 100));
         var wPos = (latW / maxLat) * 100;
         var cPos = (latC / maxLat) * 100;
         var svgKids = [
-          svgEl("rect", {x: "0", y: "2", width: "100", height: "8", rx: "2", class: "vn-meter-bg"}),
-          svgEl("rect", {x: "0", y: "2", width: pctVal.toFixed(1), height: "8", rx: "2", class: "vn-meter-fill " + (isLat ? p.sev : "ok")})
+          svgEl("rect", {x: "0", y: "2", width: "100", height: "8", rx: "2", class: "vn-meter-bg"})
         ];
+        if (hasVal && pctVal > 0) {
+          svgKids.push(svgEl("rect", {x: "0", y: "2", width: pctVal.toFixed(1), height: "8", rx: "2", class: "vn-meter-fill " + (isLat ? p.sev : "ok")}));
+        }
         if (isLat) {
           svgKids.push(
             svgEl("line", {x1: wPos.toFixed(1), y1: "0", x2: wPos.toFixed(1), y2: "12", class: "vn-meter-mw"}),
             svgEl("line", {x1: cPos.toFixed(1), y1: "0", x2: cPos.toFixed(1), y2: "12", class: "vn-meter-mc"})
           );
         }
+        var mainTxt = isLat ? (p.lat != null ? (p.lat.toFixed(1) + " ms") : "Not read") : (p.iops != null ? p.iops.toLocaleString() : "Not read");
+        var subTxt = isLat ? (p.iops != null ? (p.iops.toLocaleString() + " IOPS") : "—") : (p.mbs != null ? (p.mbs + " MB/s") : "—");
         return el("div", "vn-perf-row", [
           el("div", "", [el("strong", "vn-mono", p.vol), sub2(p.ds || "—")]),
           svgEl("svg", {viewBox: "0 0 100 12", preserveAspectRatio: "none", class: "vn-meter-svg"}, svgKids),
           el("div", "num", [
-            el("strong", "", isLat ? (p.lat.toFixed(1) + " ms") : p.iops.toLocaleString()),
-            sub2(isLat ? (p.iops + " IOPS") : (p.mbs + " MB/s"))
+            el("strong", "", mainTxt),
+            sub2(subTxt)
           ])
         ]);
       }));
@@ -1385,33 +1452,135 @@
       ])
     ]);
 
+    /* 5. ONTAP EMS Events (Emergency / Alert / Error from report DB) */
+    var emsHours = Math.round((ems.counts && ems.counts.hours) || 24);
+    var emsEventsCnt = (ems.counts && ems.counts.events) || emsRows.length;
+    var emsHasCrit = emsRows.some(function (e) { return e.sev === "crit"; });
+    var emsBadgeCls = !ems.available ? "unknown" : (emsHasCrit ? "crit" : (emsRows.length ? "warn" : "ok"));
+    var emsBadgeTxt = !ems.available ? "Not read" : (emsRows.length ? (emsEventsCnt + " event" + (emsEventsCnt === 1 ? "" : "s")) : "0 errors");
+    var emsKids = [];
+    if (ems.available) {
+      if (emsRows.length) {
+        emsKids.push(el("table", "vn-tbl", [
+          el("thead", "", el("tr", "", [
+            el("th", "vn-w-16", "Time"),
+            el("th", "vn-w-28", "Event"),
+            el("th", "vn-w-14", "Severity"),
+            el("th", "vn-w-42", "What ONTAP said")
+          ])),
+          el("tbody", "", emsRows.map(function (e) {
+            var metaParts = [e.node || e.cluster];
+            if (e.n > 1) metaParts.push(e.n + "×");
+            if (e.cluster && e.node && e.cluster !== e.node) metaParts.push(e.cluster);
+            return el("tr", "r-" + (e.sev || "warn"), [
+              el("td", "vn-mono", e.shown || e.t || "—"),
+              el("td", "", [el("strong", "vn-mono", e.ev || "—"), sub2(metaParts.filter(Boolean).join(" · "))]),
+              el("td", "", chip(e.sev || "warn", e.sev_label || "Error")),
+              el("td", "", e.msg || "—")
+            ]);
+          }))
+        ]));
+      } else {
+        emsKids.push(el("p", "vn-muted", "No emergency, alert or error events in the last " + emsHours + "h."));
+      }
+      if (ems.errors && ems.errors.length) {
+        emsKids.push(el("p", "vn-muted", "Not read: " + ems.errors.join("; ")));
+      }
+      emsKids.push(el("div", "vn-sub2", "Emergency, alert and error events (ontap_ems_hours); same event on the same node grouped."));
+    } else {
+      emsKids.push(el("p", "vn-muted", "EMS events require NetApp - refresh volume list with ontap_live_health enabled in the report DB."));
+    }
+    var emsPanel = el("div", "vn-panel", [
+      el("div", "vn-panel-hd", [
+        el("h2", "", "ONTAP Errors (EMS, last " + emsHours + "h)"),
+        el("div", "vn-panel-meta", [chip(emsBadgeCls, emsBadgeTxt)])
+      ]),
+      el("div", "vn-panel-bd", emsKids)
+    ], {id: "vn-ems-panel"});
+
     var midSection = perfPanel ? el("div", "vn-grid2", [smPanel, perfPanel]) : smPanel;
     return el("div", "vn-stack", [
       aggrPanel,
       volPanel,
       midSection,
-      el("div", "vn-grid2", [haPanel, verPanel])
+      el("div", "vn-grid2", [haPanel, verPanel]),
+      emsPanel
     ]);
   }
 
   /* ---------------- TAB 4: WHAT BREAKS ---------------- */
   function renderWhatBreaks() {
     var d = ST.data;
-    var aggrs = (d.netapp && d.netapp.aggregates) || [];
-    var vols = (d.netapp && d.netapp.volumes) || [];
-    var dss = d.datastores || [];
+    var rawAggrs = (d.netapp && d.netapp.aggregates) || [];
+    var rawVols = (d.netapp && d.netapp.volumes) || [];
+    var rawDss = d.datastores || [];
     var hosts = allHosts();
+
+    function matchesSiteOnly(obj) {
+      if (!ST.site || ST.site === "ALL") return true;
+      var s = obj && obj.site ? String(obj.site).toUpperCase() : "";
+      return !s || s === "VI" || s === ST.site;
+    }
+
+    var aggrs = rawAggrs.filter(matchesSiteOnly);
+    var vols = rawVols.filter(matchesSiteOnly);
+    var dss = rawDss.filter(matchesSiteOnly);
+    hosts = hosts.filter(matchesSiteOnly);
+
+    if (ST.q) {
+      var keepAg = {}, keepVol = {}, keepDs = {};
+      aggrs.forEach(function (a) {
+        if (matchesFilter(a)) {
+          keepAg[a.id] = true;
+          vols.forEach(function (v) {
+            if (v.aggr_id === a.id || (v.aggr === a.name && v.cluster === a.cluster)) {
+              keepVol[v.id] = true;
+              if (v.ds_id) keepDs[v.ds_id] = true;
+            }
+          });
+          dss.forEach(function (ds) {
+            var dsCl = (ds.backed_by && ds.backed_by.cluster) || "";
+            if (ds.aggr_id === a.id || (ds.aggr_name === a.name && dsCl && dsCl === a.cluster)) keepDs[ds.id] = true;
+          });
+        }
+      });
+      vols.forEach(function (v) {
+        if (matchesFilter(v)) {
+          keepVol[v.id] = true;
+          if (v.aggr_id) keepAg[v.aggr_id] = true;
+          if (v.ds_id) keepDs[v.ds_id] = true;
+          dss.forEach(function (ds) { if (ds.vol_id === v.id) keepDs[ds.id] = true; });
+        }
+      });
+      dss.forEach(function (ds) {
+        if (matchesFilter(ds)) {
+          keepDs[ds.id] = true;
+          if (ds.vol_id) keepVol[ds.vol_id] = true;
+          if (ds.aggr_id) keepAg[ds.aggr_id] = true;
+        }
+      });
+      aggrs = aggrs.filter(function (a) { return !!keepAg[a.id]; });
+      vols = vols.filter(function (v) { return !!keepVol[v.id]; });
+      dss = dss.filter(function (ds) { return !!keepDs[ds.id]; });
+    }
 
     if (!aggrs.length && !vols.length && !dss.length) {
       return el("div", "vn-panel", [
         el("div", "vn-panel-hd", [el("h2", "", '⚡ "What Breaks" Dependency Chain')]),
-        el("div", "vn-panel-bd", [el("p", "vn-muted", "No VMware datastores or NetApp volumes read yet to build the chain.")])
+        el("div", "vn-panel-bd", [el("p", "vn-muted", (ST.q || (ST.site && ST.site !== "ALL"))
+          ? "No dependency chains match the current site or search filter."
+          : "No VMware datastores or NetApp volumes read yet to build the chain.")])
       ]);
     }
 
-    if (!ST.wbSel) {
+    var selValid = ST.wbSel && (
+      (ST.wbSel.kind === "ds" && dss.some(function (x) { return x.id === ST.wbSel.id; })) ||
+      (ST.wbSel.kind === "vol" && vols.some(function (x) { return x.id === ST.wbSel.id; })) ||
+      (ST.wbSel.kind === "aggr" && aggrs.some(function (x) { return x.id === ST.wbSel.id; }))
+    );
+    if (!selValid) {
       var hot = d.what_breaks && d.what_breaks.hottest;
-      if (hot && hot.ds_id) ST.wbSel = {kind: "ds", id: hot.ds_id};
+      if (hot && hot.ds_id && dss.some(function (x) { return x.id === hot.ds_id; })) ST.wbSel = {kind: "ds", id: hot.ds_id};
       else if (dss.length) ST.wbSel = {kind: "ds", id: dss[0].id};
       else if (vols.length) ST.wbSel = {kind: "vol", id: vols[0].id};
       else if (aggrs.length) ST.wbSel = {kind: "aggr", id: aggrs[0].id};
@@ -1429,7 +1598,8 @@
         }
       });
       dss.forEach(function (ds) {
-        if (ds.aggr_id === sel.id || (agObj && ds.aggr_name === agObj.name)) activeDs[ds.id] = true;
+        var dsCl = (ds.backed_by && ds.backed_by.cluster) || "";
+        if (ds.aggr_id === sel.id || (agObj && ds.aggr_name === agObj.name && dsCl && dsCl === agObj.cluster)) activeDs[ds.id] = true;
       });
     } else if (sel.kind === "vol") {
       var vObj = vols.find(function (v) { return v.id === sel.id; });
@@ -1451,8 +1621,23 @@
     }
 
     var linkedDsList = dss.filter(function (ds) { return !!activeDs[ds.id]; });
-    var totVms = linkedDsList.reduce(function (s, ds) { return s + (ds.vm_count || 0); }, 0);
-    var totP1 = linkedDsList.reduce(function (s, ds) { return s + (ds.p1_count || 0); }, 0);
+    var uniqVms = {};
+    var extraVms = 0, extraP1 = 0;
+    linkedDsList.forEach(function (ds) {
+      if (ds.vms && ds.vms.length) {
+        ds.vms.forEach(function (v) {
+          var vk = (ds.vc || "") + "::" + v.name;
+          if (!uniqVms[vk]) uniqVms[vk] = {pri: v.pri};
+          else if (v.pri === "P1") uniqVms[vk].pri = "P1";
+        });
+      } else {
+        extraVms += (ds.vm_count || 0);
+        extraP1 += (ds.p1_count || 0);
+      }
+    });
+    var uniqKeys = Object.keys(uniqVms);
+    var totVms = uniqKeys.length + extraVms;
+    var totP1 = uniqKeys.filter(function (k) { return uniqVms[k].pri === "P1"; }).length + extraP1;
     var adHit = [];
     var svcs = [];
     linkedDsList.forEach(function (ds) {
@@ -1517,7 +1702,7 @@
     var col4Kids = [el("div", "vn-wb-col-hd", [el("span", "", "4. Impacted VMs & Services"), el("span", "", totVms + " VMs")])];
     if (linkedDsList.length) {
       linkedDsList.forEach(function (ds) {
-        var mounted = hosts.filter(function (h) { return (h.datastores || []).indexOf(ds.name) >= 0; }).map(function (h) { return h.short; });
+        var mounted = hosts.filter(function (h) { return h.vc === ds.vc && (h.datastores || []).indexOf(ds.name) >= 0; }).map(function (h) { return h.short; });
         var svcRow = el("div", "vn-row", (ds.services || []).map(function (s) {
           return chip(s.indexOf("P1") >= 0 ? "crit" : "info", s);
         }));
@@ -1555,23 +1740,68 @@
     }
     var closeBtn = el("button", "vn-btn sm", "× Close", {type: "button"});
     closeBtn.addEventListener("click", closeTeamsModal);
-    var copyBtn = el("button", "vn-btn pri", "Copy for Microsoft Teams", {type: "button"});
-    copyBtn.addEventListener("click", function () { copyTeamsText(m.title, m.summary); });
-    var close2 = el("button", "vn-btn", "Close", {type: "button"});
-    close2.addEventListener("click", closeTeamsModal);
+    var bodyDiv = el("div", "vn-modal-bd");
     var box = el("div", "vn-modal", [
       el("div", "vn-modal-hd", [el("h3", "", "↗ Share to Microsoft Teams"), closeBtn]),
-      el("div", "vn-modal-bd", [
+      bodyDiv
+    ]);
+    UI.modalHost.replaceChildren(box);
+    UI.modalHost.hidden = false;
+    var sh = typeof window !== "undefined" ? window.SAWallShare : null;
+    if (sh && typeof sh.open === "function") {
+      var ex = m.extra || {};
+      var badgeLow = String(m.badge || "").toLowerCase();
+      var sevVal = ex.sev || (badgeLow.indexOf("warn") >= 0 ? "warn" : (badgeLow.indexOf("stale") >= 0 ? "stale" : "crit"));
+      var asOf = (ST.data && ST.data.as_of) || "";
+      var payload = {
+        sev: sevVal,
+        area: "VI & NetApp Operations",
+        title: m.title || "VI & NetApp Alert",
+        obj: String(m.summary || "").replace(/\n+/g, " · "),
+        since: ex.since || asOf || "Active",
+        age: ex.age || "Active",
+        site: ex.site || ENCLAVE || "",
+        stamp: asOf.replace(/[^0-9]/g, "").slice(0, 12) || "",
+        zone: (ST.data && ST.data.zone) || "UTC",
+        src: "VI & NetApp (vCenter / ONTAP / SolarWinds)",
+        asof: asOf,
+        check: ex.check || "Open VI & NetApp Operations tab",
+        link: window.location.href
+      };
+      var panel = sh.open(bodyDiv, payload, closeTeamsModal);
+      if (panel) {
+        var btnsRow = panel.querySelector(".btns");
+        var imgEl = panel.querySelector("img.shi");
+        if (btnsRow && imgEl) {
+          var savePicBtn = el("button", "vn-btn sm", "Save picture", {type: "button", title: "Download incident picture card PNG"});
+          savePicBtn.addEventListener("click", function () {
+            var u = imgEl.getAttribute("src") || "";
+            if (!u) return;
+            var a = document.createElement("a");
+            a.download = "vi-netapp-card-" + (payload.stamp || "now") + ".png";
+            a.href = u;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            showToast("Saved incident picture card");
+          });
+          btnsRow.insertBefore(savePicBtn, btnsRow.lastChild);
+        }
+      }
+    } else {
+      var copyBtn = el("button", "vn-btn pri", "Copy for Microsoft Teams", {type: "button"});
+      copyBtn.addEventListener("click", function () { copyTeamsText(m.title, m.summary); });
+      var close2 = el("button", "vn-btn", "Close", {type: "button"});
+      close2.addEventListener("click", closeTeamsModal);
+      bodyDiv.append(
         el("div", "vn-teams-preview", [
           el("div", "vn-between", [el("strong", "", m.title), chip(m.badge.indexOf("AD") >= 0 ? "ad" : "crit", m.badge)]),
           el("div", "vn-muted", "As of " + ((ST.data && ST.data.as_of) || "") + " · VI & NetApp Operations"),
           el("pre", "vn-teams-pre", m.summary)
         ]),
         el("div", "vn-row", [copyBtn, close2])
-      ])
-    ]);
-    UI.modalHost.replaceChildren(box);
-    UI.modalHost.hidden = false;
+      );
+    }
   }
 
   function renderContent() {
@@ -1611,7 +1841,17 @@
     else if (ST.tab === "whatbreaks") content = renderWhatBreaks();
     else content = renderOverview();
 
-    UI.bodyHost.replaceChildren(content);
+    if (ST.err) {
+      var retryBtn = el("button", "vn-btn sm", "↻ Retry now", {type: "button"});
+      retryBtn.addEventListener("click", function () { fetchData(true); });
+      var errBan = el("div", "vn-err-banner", [
+        el("span", "", "Live refresh failed — showing last known data (" + ((ST.data && ST.data.as_of) || "earlier") + "). " + ST.err),
+        retryBtn
+      ], {role: "alert", id: "vn-refresh-err"});
+      UI.bodyHost.replaceChildren(errBan, content);
+    } else {
+      UI.bodyHost.replaceChildren(content);
+    }
   }
 
   function fetchData(manual) {

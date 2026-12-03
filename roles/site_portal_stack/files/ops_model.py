@@ -127,27 +127,50 @@ def _fmt_tb(b):
     return "%.0f GB" % (b / GB)
 
 
-def _sample_24h(samples, now, points=12):
-    """Downsample (ts, val) history over the last 24h into <= points numeric values."""
+def _fmt_window(span_s):
+    """Format a sample history span in seconds as a human-readable observation window."""
+    if span_s is None or not isinstance(span_s, (int, float)) or not math.isfinite(span_s) or span_s <= 0:
+        return ""
+    if span_s < 45.0:
+        return "last %ds" % max(1, int(round(span_s)))
+    if span_s < 120.0 * 60.0:
+        return "last %d min" % max(1, int(round(span_s / 60.0)))
+    if span_s >= 23.5 * 3600.0:
+        return "last 24h"
+    return "last %dh" % max(2, int(round(span_s / 3600.0)))
+
+
+def _sample_window(samples, now, points=12):
+    """Downsample (ts, val) history over the last 24h -> (values, window_label, span_seconds)."""
     if not samples:
-        return []
+        return [], "", 0.0
     cutoff = float(now) - 86400.0
     valid = []
+    has_ts = False
     for item in samples:
         if isinstance(item, (list, tuple)) and len(item) >= 2:
             t, v = item[0], item[1]
             if isinstance(t, (int, float)) and isinstance(v, (int, float)) and math.isfinite(v) and t >= cutoff:
                 valid.append((float(t), round(float(v), 1)))
+                has_ts = True
         elif isinstance(item, (int, float)) and math.isfinite(item):
             valid.append((float(now), round(float(item), 1)))
     if not valid:
-        return []
+        return [], "", 0.0
     valid.sort(key=lambda x: x[0])
+    span_s = max(0.0, valid[-1][0] - valid[0][0]) if (has_ts and len(valid) >= 2) else 0.0
+    win_lbl = _fmt_window(span_s) if span_s > 0 else ("current" if len(valid) <= 1 else "recent")
     vals = [v for _, v in valid]
     if len(vals) <= points:
-        return vals
+        return vals, win_lbl, span_s
     step = float(len(vals) - 1) / float(points - 1)
-    return [vals[int(round(i * step))] for i in range(points)]
+    return [vals[int(round(i * step))] for i in range(points)], win_lbl, span_s
+
+
+def _sample_24h(samples, now, points=12):
+    """Downsample (ts, val) history over the last 24h into <= points numeric values."""
+    vals, _, _ = _sample_window(samples, now, points=points)
+    return vals
 
 
 def _fresh_state(age_s, late_s=180, stale_s=600):
@@ -470,8 +493,16 @@ def _fmt_days(d):
     return "%dd" % int(round(d))
 
 
-def _calc_runway(samples, size, free, max_days=7, anchor=None, db_days=None, db_growth=None, db_rate_why=""):
+def _calc_runway(
+    samples, size, free, max_days=7, anchor=None, db_days=None, db_growth=None, db_rate_why="",
+    days_warn=30.0, days_crit=14.0,
+):
     """Compute (days_num, days_text, days_sev, growth_gb_day, growth_text) from live cap_history or DB."""
+    if isinstance(size, (int, float)) and size > 0 and isinstance(free, (int, float)) and free <= 0:
+        g_val = _ols_growth_gb_day(samples, max_days=max_days, anchor=anchor) if samples else None
+        if g_val is None and isinstance(db_growth, (int, float)) and math.isfinite(db_growth):
+            g_val = round(float(db_growth), 1)
+        return 0.0, "<1d", "crit", g_val, _fmt_growth(g_val)
     d_num, d_txt, d_sev = None, "Not enough history", "unknown"
     g_val = None
     if samples and wall_model is not None and hasattr(wall_model, "days_to_full"):
@@ -482,10 +513,49 @@ def _calc_runway(samples, size, free, max_days=7, anchor=None, db_days=None, db_
     if d_num is None and isinstance(db_days, (int, float)) and math.isfinite(db_days):
         d_num = round(float(db_days), 1)
         d_txt = _fmt_days(d_num)
-        d_sev = "crit" if d_num <= 14 else ("warn" if d_num <= 30 else "ok")
+        d_sev = "crit" if d_num <= float(days_crit) else ("warn" if d_num <= float(days_warn) else "ok")
     elif d_num is None and db_rate_why:
         d_txt = str(db_rate_why)
     return d_num, d_txt, d_sev, g_val, _fmt_growth(g_val)
+
+
+def _vol_id(cl, svm, vname, lun=""):
+    ln = str(lun or "").rsplit("/", 1)[-1]
+    return _slug("%s-%s-%s-%s" % (cl, svm, vname, ln), "vol") if ln else _slug("%s-%s-%s" % (cl, svm, vname), "vol")
+
+
+def _worst_sev(*sevs):
+    rank = {"crit": 3, "warn": 2, "unknown": 1, "ok": 0}
+    best, best_r = "ok", -1
+    for s in sevs:
+        if s in rank and rank[s] > best_r:
+            best, best_r = s, rank[s]
+    return best if best_r >= 0 else "unknown"
+
+
+def _takeover_info(tk, db_val="", db_st=""):
+    """Normalize live boolean or report-DB takeover text -> (display_text, is_possible, is_bad)."""
+    if tk is True:
+        return "Possible", True, False
+    if tk is False:
+        return "Not possible", False, True
+    txt = str(db_val or "").strip()
+    if not txt:
+        return "Not read", False, (str(db_st or "").lower() == "warning")
+    low = txt.lower()
+    if (
+        low in ("no", "false", "disabled")
+        or low.startswith("no ")
+        or low.startswith("no-")
+        or low.startswith("no:")
+        or ("not" in low and "read" not in low)
+        or "disabled" in low
+        or "impossible" in low
+    ):
+        return txt, False, True
+    if low in ("yes", "true", "possible") or low.startswith("yes ") or ("possible" in low and "not" not in low):
+        return txt, True, False
+    return ("Not read" if txt == "?" else txt), False, (str(db_st or "").lower() == "warning")
 
 
 def _snap_reserve_info(snap_reserve, snap_used):
@@ -595,15 +665,33 @@ def build_ops_model(
         on_vols, on_luns, on_lifs, live_aggr_pct, on_status = None, None, None, {}, {"configured": False, "any_ok": False, "unread": [], "fresh_by_cluster": {}, "why_by_cluster": {}}
         nal_by_vol, nal_by_lun, nal_aggrs, aggr_max_pct = {}, {}, {}, aggr_crit
 
-    # Build report-DB fallback lookup for NetApp datastores -> volumes
+    # Build report-DB fallback lookup for NetApp datastores -> volumes (unambiguous names only)
     nal_ds_map = {}
+    nal_ds_dups = set()
     nal_run = (nal_shown.get("run") or {}) if isinstance(nal_shown, dict) else {}
     nal_opts = (nal_run.get("opts") or {}) if isinstance(nal_run, dict) else {}
     nal_parts = (nal_shown.get("parts") or {}) if isinstance(nal_shown, dict) else {}
     if isinstance(nal_shown, dict):
         for rv in nal_shown.get("volumes") or ():
             if isinstance(rv, dict) and rv.get("ds"):
-                nal_ds_map[str(rv["ds"])] = rv
+                dsn = str(rv["ds"])
+                if dsn in nal_ds_map:
+                    nal_ds_dups.add(dsn)
+                else:
+                    nal_ds_map[dsn] = rv
+        for dsn in nal_ds_dups:
+            nal_ds_map.pop(dsn, None)
+
+    db_aggr_warn = float(nal_opts.get("aggr_warn_pct", 85) or 85)
+    db_aggr_crit = float(nal_opts.get("aggr_crit_pct", 90) or 90)
+    db_vol_warn = float(nal_opts.get("volume_warn_pct", 85) or 85)
+    db_vol_crit = float(nal_opts.get("volume_crit_pct", 90) or 90)
+    db_days_warn = float(nal_opts.get("days_warn", 30) or 30)
+    db_days_crit = float(nal_opts.get("days_crit", 7) or 7)
+    vol_warn = float(opts["volume_warn"]) if opts.get("volume_warn") is not None else db_vol_warn
+    vol_crit = float(opts["volume_crit"]) if opts.get("volume_crit") is not None else (
+        float(nal_opts["volume_crit_pct"]) if nal_opts.get("volume_crit_pct") is not None else 95.0
+    )
 
     # Index wall conditions by host / datastore
     conds_by_host = {}
@@ -657,6 +745,7 @@ def build_ops_model(
             p1_alerts.append({
                 "id": "p1:vc:%s" % vc_id,
                 "pri": "P1",
+                "site": site_lbl,
                 "title": "%s vCenter unreachable" % _short(vc_name),
                 "desc": why or "vCenter collector login/connection error",
                 "age": _fmt_dur(max(0.0, now - float(fail_since))) or "Now",
@@ -669,7 +758,7 @@ def build_ops_model(
         else:
             if cert_state == "crit":
                 p1_alerts.append({
-                    "id": "p1:cert:%s" % vc_id, "pri": "P1",
+                    "id": "p1:cert:%s" % vc_id, "pri": "P1", "site": site_lbl,
                     "title": "%s SSL Cert: %dd left" % (_short(vc_name), cert_days),
                     "desc": "%s · %s" % (vc_name, cert_note),
                     "age": "%dd" % cert_days, "since": now, "ad_impact": False, "ad_dc": "",
@@ -677,7 +766,7 @@ def build_ops_model(
                 })
             elif cert_state == "warn":
                 p2_alerts.append({
-                    "id": "p2:cert:%s" % vc_id, "pri": "P2",
+                    "id": "p2:cert:%s" % vc_id, "pri": "P2", "site": site_lbl,
                     "title": "%s SSL Cert: %dd left" % (_short(vc_name), cert_days),
                     "desc": "%s · %s" % (vc_name, cert_note),
                     "age": "%dd" % cert_days, "since": now, "ad_impact": False, "ad_dc": "",
@@ -685,7 +774,7 @@ def build_ops_model(
                 })
             if svc_state == "crit":
                 p1_alerts.append({
-                    "id": "p1:vcsvc:%s" % vc_id, "pri": "P1",
+                    "id": "p1:vcsvc:%s" % vc_id, "pri": "P1", "site": site_lbl,
                     "title": "%s Services Critical (%s)" % (_short(vc_name), svc_health),
                     "desc": "%s · %s" % (vc_name, svc_note),
                     "age": "Active", "since": now, "ad_impact": False, "ad_dc": "",
@@ -693,7 +782,7 @@ def build_ops_model(
                 })
             elif svc_state == "warn":
                 p2_alerts.append({
-                    "id": "p2:vcsvc:%s" % vc_id, "pri": "P2",
+                    "id": "p2:vcsvc:%s" % vc_id, "pri": "P2", "site": site_lbl,
                     "title": "%s Services Degraded (%s)" % (_short(vc_name), svc_health),
                     "desc": "%s · %s" % (vc_name, svc_note),
                     "age": "Active", "since": now, "ad_impact": False, "ad_dc": "",
@@ -714,6 +803,7 @@ def build_ops_model(
             target_list.append({
                 "id": "%s:vcalarm:%s:%s" % ("p1" if asev == "crit" else "p2", vc_id, _slug(aname)),
                 "pri": "P1" if asev == "crit" else "P2",
+                "site": site_lbl,
                 "title": "%s: %s" % (_short(vc_name), aname),
                 "desc": "vCenter triggered alarm on %s" % vc_name,
                 "age": aage, "since": asince, "ad_impact": False, "ad_dc": "",
@@ -825,12 +915,14 @@ def build_ops_model(
 
             cpu_hist = history.get((src_key, "host", hname, "cpu")) or h.get("cpu_24h") or []
             mem_hist = history.get((src_key, "host", hname, "mem")) or h.get("mem_24h") or []
-            cpu_24h = _sample_24h(cpu_hist, now, 12)
-            mem_24h = _sample_24h(mem_hist, now, 12)
+            cpu_24h, cpu_win, cpu_span_s = _sample_window(cpu_hist, now, 12)
+            mem_24h, mem_win, mem_span_s = _sample_window(mem_hist, now, 12)
             if not cpu_24h and cpu_val is not None:
                 cpu_24h = [cpu_val, cpu_val]
+                cpu_win = "current"
             if not mem_24h and mem_val is not None:
                 mem_24h = [mem_val, mem_val]
+                mem_win = "current"
 
             snaps = _parse_snapshots(h, h_raw_vms, snap_warn_d, snap_crit_d, snap_warn_gb, snap_crit_gb)
 
@@ -843,7 +935,16 @@ def build_ops_model(
                         acol = str(trg[1] or "").lower()
                         asev = "crit" if acol == "red" else ("warn" if acol == "yellow" else "info")
                         if asev in ("crit", "warn"):
-                            host_alarms.append({"name": aname, "sev": asev, "age": _fmt_dur(age_s) or "Active"})
+                            t_since = _iso_epoch(trg[2]) if len(trg) >= 3 and trg[2] else None
+                            if t_since is None:
+                                for c in conds_by_host.get(hname, ()):
+                                    if c.get("kind") != "maint" and isinstance(c.get("start"), (int, float)):
+                                        ct = str(c.get("t") or "").lower()
+                                        if aname.lower() in ct or ct in aname.lower():
+                                            t_since = float(c["start"])
+                                            break
+                            a_age = _fmt_dur(max(0.0, now - t_since)) if t_since is not None else "Active"
+                            host_alarms.append({"name": aname, "sev": asev, "age": a_age, "since": t_since})
                 for c in conds_by_host.get(hname, ()):
                     if c.get("kind") == "maint":
                         continue
@@ -852,7 +953,7 @@ def build_ops_model(
                     if not any(t_str.lower() in a["name"].lower() for a in host_alarms):
                         c_start = c.get("start")
                         c_age = _fmt_dur(max(0.0, now - float(c_start))) if isinstance(c_start, (int, float)) else "Active"
-                        host_alarms.append({"name": t_str, "sev": csev, "age": c_age})
+                        host_alarms.append({"name": t_str, "sev": csev, "age": c_age, "since": float(c_start) if isinstance(c_start, (int, float)) else None})
 
             # Host state: Maintenance is ALWAYS grey planned (never alarm!)
             if maint:
@@ -888,6 +989,7 @@ def build_ops_model(
             vm_cnt = len(host_vms_out) if host_vms_out else len(h.get("vms") or ())
             h_ver = str(h.get("version") or "ESXi")
             h_ds_names = sorted(str(dn) for dn in (h.get("datastores") or ()) if dn)
+            h_site = _site_of_name(hname, site_pat, site_lbl)
             host_obj = {
                 "id": hid,
                 "name": hname,
@@ -895,7 +997,7 @@ def build_ops_model(
                 "vc": vc_name,
                 "vc_id": vc_id,
                 "cluster": cl_name,
-                "site": site_lbl,
+                "site": h_site,
                 "ip": ip_str,
                 "version": h_ver,
                 "build": h_ver,
@@ -913,6 +1015,9 @@ def build_ops_model(
                 "limits": {"cpu": [cpu_warn, cpu_crit], "mem": [mem_warn, mem_crit], "lat": [lat_warn, lat_crit]},
                 "cpu_24h": cpu_24h,
                 "mem_24h": mem_24h,
+                "cpu_window": cpu_win or "current",
+                "mem_window": mem_win or "current",
+                "spark_span_s": round(max(cpu_span_s, mem_span_s), 1),
                 "vm_count": vm_cnt,
                 "vms": host_vms_out[:40],
                 "datastores": h_ds_names,
@@ -927,7 +1032,7 @@ def build_ops_model(
             clusters_map.setdefault(cl_name, []).append(host_obj)
             for ha in host_alarms:
                 vmware_host_alarms.append({
-                    "host": hname, "short": hshort, "vc": vc_name, "cluster": cl_name, "site": site_lbl,
+                    "host": hname, "short": hshort, "vc": vc_name, "cluster": cl_name, "site": h_site,
                     "alarm": ha["name"], "sev": ha["sev"], "age": ha["age"],
                 })
 
@@ -937,6 +1042,7 @@ def build_ops_model(
                 p3_alerts.append({
                     "id": "p3:maint:%s" % hid,
                     "pri": "P3",
+                    "site": h_site,
                     "title": "%s planned maintenance" % hshort,
                     "desc": "%s · %s (grey planned, alarms suppressed)" % (cl_name, maint_reason),
                     "age": "Planned", "since": now, "ad_impact": False, "ad_dc": "",
@@ -947,6 +1053,7 @@ def build_ops_model(
                     p1_alerts.append({
                         "id": "p1:hostdown:%s" % hid,
                         "pri": "P1",
+                        "site": h_site,
                         "title": "%s HOST DOWN" % hshort,
                         "desc": "%s/%s · %d VMs impacted%s" % (_short(vc_name), cl_name, vm_cnt, (" (" + down_age + ")") if down_age else ""),
                         "age": down_age or "Active",
@@ -961,6 +1068,7 @@ def build_ops_model(
                     p1_alerts.append({
                         "id": "p1:locked:%s:%s" % (hid, _slug(lv["short"])),
                         "pri": "P1",
+                        "site": h_site,
                         "title": "%s %s" % (lv["short"], lv["power"].upper()),
                         "desc": "%s on %s · Possible locked-up VM" % (lv["svc"], hshort),
                         "age": "Active",
@@ -978,9 +1086,10 @@ def build_ops_model(
                     (p1_alerts if is_p1 else p2_alerts).append({
                         "id": "%s:halarm:%s:%s" % ("p1" if is_p1 else "p2", hid, _slug(ha["name"])),
                         "pri": "P1" if is_p1 else "P2",
+                        "site": h_site,
                         "title": "%s: %s" % (hshort, ha["name"]),
                         "desc": "%s/%s · Host alarm" % (_short(vc_name), cl_name),
-                        "age": ha["age"], "since": now,
+                        "age": ha["age"], "since": ha.get("since") or now,
                         "ad_impact": bool(host_ad_dcs) if is_p1 else False,
                         "ad_dc": ad_dc_name if is_p1 else "",
                         "share_host": hid if is_p1 else "",
@@ -999,7 +1108,7 @@ def build_ops_model(
                     if lat_val is not None and lat_val >= lat_warn:
                         parts.append("Latency %.1fms" % lat_val)
                     p2_alerts.append({
-                        "id": "p2:load:%s" % hid, "pri": "P2",
+                        "id": "p2:load:%s" % hid, "pri": "P2", "site": h_site,
                         "title": "%s %s" % (hshort, " / ".join(parts)),
                         "desc": "%s · High host utilization" % cl_name,
                         "age": "Active", "since": now, "ad_impact": False, "ad_dc": "",
@@ -1008,7 +1117,7 @@ def build_ops_model(
                 if snaps["count"] > 0:
                     if snaps["sev"] in ("warn", "crit"):
                         p2_alerts.append({
-                            "id": "p2:snap:%s" % hid, "pri": "P2",
+                            "id": "p2:snap:%s" % hid, "pri": "P2", "site": h_site,
                             "title": "%s Snapshots (%dd / %.0f GB)" % (hshort, snaps["oldest_days"], snaps["size_gb"]),
                             "desc": "%d snapshot(s) exceeding policy threshold" % snaps["count"],
                             "age": "%dd" % snaps["oldest_days"], "since": now, "ad_impact": False, "ad_dc": "",
@@ -1016,7 +1125,7 @@ def build_ops_model(
                         })
                     else:
                         p3_alerts.append({
-                            "id": "p3:snap:%s" % hid, "pri": "P3",
+                            "id": "p3:snap:%s" % hid, "pri": "P3", "site": h_site,
                             "title": "%s snapshot watch" % hshort,
                             "desc": "%d snap · %dd / %.0f GB" % (snaps["count"], snaps["oldest_days"], snaps["size_gb"]),
                             "age": "%dd" % snaps["oldest_days"], "since": now, "ad_impact": False, "ad_dc": "",
@@ -1025,7 +1134,7 @@ def build_ops_model(
                 if unmanaged:
                     if unmanaged["flagged"]:
                         p2_alerts.append({
-                            "id": "p2:unmg:%s" % hid, "pri": "P2",
+                            "id": "p2:unmg:%s" % hid, "pri": "P2", "site": h_site,
                             "title": "%s Unmanaged >%gh FLAG" % (hshort, unmanage_flag_hours),
                             "desc": "%s · %s" % (unmanaged["left_text"], unmanaged["reason"]),
                             "age": "%.0fh" % unmanaged["elapsed_hrs"], "since": unmanaged["since"] or now,
@@ -1033,7 +1142,7 @@ def build_ops_model(
                         })
                     else:
                         p3_alerts.append({
-                            "id": "p3:unmg:%s" % hid, "pri": "P3",
+                            "id": "p3:unmg:%s" % hid, "pri": "P3", "site": h_site,
                             "title": "%s unmanaged (active window)" % hshort,
                             "desc": "%s (%s)" % (unmanaged["left_text"], unmanaged["reason"]),
                             "age": _fmt_dur(unmanaged["elapsed_hrs"] * 3600.0) or "Active", "since": unmanaged["since"] or now,
@@ -1160,21 +1269,24 @@ def build_ops_model(
             vol_id = ""
             aggr_name = ""
             aggr_id = ""
+            extents_l = [str(x or "").strip().lower() for x in (d.get("vmfs_extents") or ()) if str(x or "").strip()]
+            non_netapp_extent = bool(extents_l) and not any(x.startswith("naa.600a0980") for x in extents_l)
+            can_db_fallback = (not on_status.get("any_ok")) and (not non_netapp_extent) and (len(set(extents_l)) <= 1)
             if backing.get("matched"):
                 cl_b = backing.get("cluster") or ""
                 v_b = backing.get("volume") or ""
                 aggr_name = str(backing.get("aggr") or "")
                 vol_name = ("%s:%s" % (cl_b, v_b)) if cl_b else v_b
-                vol_id = _slug("%s-%s-%s" % (cl_b, backing.get("svm") or "", v_b), "vol")
+                vol_id = _vol_id(cl_b, backing.get("svm") or "", v_b, backing.get("lun") or "")
                 if aggr_name:
                     aggr_id = _slug("%s-%s" % (cl_b, aggr_name), "aggr")
-            elif dname in nal_ds_map:
+            elif can_db_fallback and dname in nal_ds_map:
                 rv = nal_ds_map[dname]
                 cl_b = str(rv.get("c") or "")
                 v_b = str(rv.get("v") or "")
                 aggr_name = str(rv.get("aggr") or "")
                 vol_name = ("%s:%s" % (cl_b, v_b)) if cl_b else v_b
-                vol_id = _slug("%s-%s-%s" % (cl_b, rv.get("svm") or "", v_b), "vol")
+                vol_id = _vol_id(cl_b, rv.get("svm") or "", v_b, rv.get("lun") or "")
                 if aggr_name:
                     aggr_id = _slug("%s-%s" % (cl_b, aggr_name), "aggr")
                 backing = {
@@ -1199,10 +1311,10 @@ def build_ops_model(
             else:
                 ds_expand = {"enabled": False, "href": "", "why": "Expand unavailable"}
 
-            # Days-to-full from live cap_history, else report DB volume match
+            # Days-to-full from live cap_history, else report DB volume match (only when backing matched!)
             ds_samples = _cap_samples(cap_hist, ("ds", src_key, dname), ("ds", vc_name, dname))
-            db_match_v = nal_ds_map.get(dname)
-            if db_match_v is None and backing.get("matched"):
+            db_match_v = None
+            if backing.get("matched"):
                 b_cl, b_svm, b_vol, b_lun = backing.get("cluster") or "", backing.get("svm") or "", backing.get("volume") or "", backing.get("lun") or ""
                 db_match_v = nal_by_lun.get((b_cl, b_svm, b_vol, b_lun)) if b_lun else nal_by_vol.get((b_cl, b_svm, b_vol))
             ds_days, ds_days_txt, ds_days_sev, ds_growth, ds_growth_txt = _calc_runway(
@@ -1210,6 +1322,7 @@ def build_ops_model(
                 db_days=(db_match_v or {}).get("days"),
                 db_growth=(db_match_v or {}).get("g"),
                 db_rate_why=(db_match_v or {}).get("rate_why") or "",
+                days_warn=db_days_warn, days_crit=db_days_crit,
             )
 
             ds_vms = []
@@ -1221,7 +1334,7 @@ def build_ops_model(
                 vsw = sw_by_key.get(vname.lower()) or sw_by_key.get(vshort.lower())
                 is_dc = vname.lower() in dc_names or vshort.lower() in dc_names or bool(vsw and vsw.get("is_dc"))
                 vh = _short(v.get("host") or "")
-                h_down = any(h["short"] == vh and h["state"] == "down" for h in all_hosts_flat)
+                h_down = any(h["vc"] == vc_name and h["short"] == vh and h["state"] == "down" for h in all_hosts_flat)
                 locked, pow_lbl = _vm_locked_info(v, host_down=h_down)
                 sizing_parts = []
                 if v.get("vcpu") is not None:
@@ -1298,7 +1411,7 @@ def build_ops_model(
 
             if acc is False:
                 p1_alerts.append({
-                    "id": "p1:dsi:%s" % ds_id, "pri": "P1",
+                    "id": "p1:dsi:%s" % ds_id, "pri": "P1", "site": ds_site,
                     "title": "%s INACCESSIBLE" % dname,
                     "desc": "%s · %d VMs (%d P1) affected" % (vol_name or vc_name, ds_obj["vm_count"], ds_obj["p1_count"]),
                     "age": "Active", "since": now,
@@ -1308,7 +1421,7 @@ def build_ops_model(
                 })
             elif dsev == "crit":
                 p1_alerts.append({
-                    "id": "p1:ds:%s" % ds_id, "pri": "P1",
+                    "id": "p1:ds:%s" % ds_id, "pri": "P1", "site": ds_site,
                     "title": "%s at %.0f%% (CRIT)" % (dname, used_pct),
                     "desc": "%s · %d VMs (%d P1) · %s" % (vol_name or vc_name, ds_obj["vm_count"], ds_obj["p1_count"], ds_obj["cap_text"]),
                     "age": "Active", "since": now,
@@ -1318,7 +1431,7 @@ def build_ops_model(
                 })
             elif dsev == "warn":
                 p2_alerts.append({
-                    "id": "p2:ds:%s" % ds_id, "pri": "P2",
+                    "id": "p2:ds:%s" % ds_id, "pri": "P2", "site": ds_site,
                     "title": "%s at %.0f%%" % (dname, used_pct),
                     "desc": "%s · >%.0f%% warn (%s)" % (vol_name or vc_name, ds_warn, ds_obj["cap_text"]),
                     "age": "Active", "since": now, "ad_impact": False, "ad_dc": "",
@@ -1349,7 +1462,13 @@ def build_ops_model(
     for d in datastores_out:
         b = d.get("backed_by") or {}
         if b.get("matched"):
-            ds_by_vol_key[(str(b.get("cluster") or ""), str(b.get("svm") or ""), str(b.get("volume") or ""))] = d
+            b_cl = str(b.get("cluster") or "")
+            b_svm = str(b.get("svm") or "")
+            b_vol = str(b.get("volume") or "")
+            b_lun = str(b.get("lun") or "").rsplit("/", 1)[-1]
+            ds_by_vol_key[(b_cl, b_svm, b_vol, b_lun)] = d
+            if not b_lun:
+                ds_by_vol_key[(b_cl, b_svm, b_vol, "")] = d
 
     # Index DB nodes/clusters for merging with live ONTAP
     db_nodes_by_key = {}
@@ -1362,13 +1481,15 @@ def build_ops_model(
     db_read_at = _iso_epoch(nal_run.get("read_at")) if isinstance(nal_run, dict) else None
     db_age_s = max(0.0, now - db_read_at) if db_read_at is not None else None
     db_old = bool(nal_run.get("old")) if isinstance(nal_run, dict) else False
+    db_stale = db_old or bool(nal_msg)
     if isinstance(nal_shown, dict) and nal_run:
         feeds_out.append({
             "key": "ontap:db", "kind": "ontap_db", "name": "ONTAP DB",
-            "state": "ok" if db_read_at is not None else "never",
-            "fresh": ("stale" if db_old else "ok") if db_read_at is not None else "stale",
+            "state": "error" if nal_msg else ("ok" if db_read_at is not None else "never"),
+            "fresh": ("stale" if db_stale else "ok") if db_read_at is not None else "stale",
             "age_s": round(db_age_s, 1) if db_age_s is not None else None,
-            "age_text": (_fmt_dur(db_age_s) + " ago") if db_age_s is not None else "Not read",
+            "age_text": ((_fmt_dur(db_age_s) + " ago (stale)") if (db_age_s is not None and nal_msg)
+                         else ((_fmt_dur(db_age_s) + " ago") if db_age_s is not None else "Not read")),
             "as_of": str(nal_run.get("as_of") or _fmt_utc(db_read_at, zone)),
             "why": nal_msg or "",
         })
@@ -1404,8 +1525,10 @@ def build_ops_model(
 
     seen_aggrs = set()
     seen_vols = set()
+    seen_sm = set()
     seen_nodes = set()
     seen_clusters_ver = set()
+    live_snap_by_vol = {}
 
     if ontap_srcs:
         na_source = "live"
@@ -1428,7 +1551,7 @@ def build_ops_model(
             if state != "ok" or not snap:
                 na_why = why or "ONTAP %s not read" % addr
                 p1_alerts.append({
-                    "id": "p1:ontap:%s" % _slug(addr), "pri": "P1",
+                    "id": "p1:ontap:%s" % _slug(addr), "pri": "P1", "site": cl_site,
                     "title": "ONTAP %s unreachable" % _short(addr),
                     "desc": na_why, "age": "Active", "since": src.get("fail_since") or now,
                     "ad_impact": False, "ad_dc": "", "target_slide": 1, "item_type": "alert",
@@ -1452,20 +1575,12 @@ def build_ops_model(
                 seen_nodes.add((cl, nname))
                 db_n = db_nodes_by_key.get((cl, nname)) or db_nodes_by_key.get(("", nname)) or {}
                 nst = str(n.get("state") or db_n.get("state") or "unknown").strip()
-                tk = n.get("takeover")
-                if tk is True:
-                    tk_txt = "Possible"
-                elif tk is False:
-                    tk_txt = "Not possible"
-                elif db_n.get("takeover"):
-                    tk_txt = str(db_n["takeover"])
-                else:
-                    tk_txt = "Not read"
+                tk_txt, tk_ok, tk_bad = _takeover_info(n.get("takeover"), db_n.get("takeover"), db_n.get("st"))
                 if fresh == "stale":
                     nsev = "unknown"
                 elif nst.lower() != "up":
                     nsev = "crit"
-                elif tk is False or ("not" in tk_txt.lower() and "read" not in tk_txt.lower()) or "disabled" in tk_txt.lower():
+                elif tk_bad:
                     nsev = "warn"
                 else:
                     nsev = "ok"
@@ -1475,7 +1590,7 @@ def build_ops_model(
                     "partner": str(db_n.get("partner") or "—"),
                     "model": str(db_n.get("model") or ""),
                     "state": nst.capitalize() if nst else "Unknown",
-                    "takeover": tk_txt, "takeover_ok": tk is True,
+                    "takeover": tk_txt, "takeover_ok": tk_ok,
                     "up_days": int(round(float(up_s) / 86400.0)) if isinstance(up_s, (int, float)) else None,
                     "sev": nsev,
                 })
@@ -1507,11 +1622,11 @@ def build_ops_model(
                     "d97": round(float(ag_d97), 1) if isinstance(ag_d97, (int, float)) else None,
                     "days_text": ag_days_txt,
                     "expand_blocked": bool(pct is not None and pct > aggr_max_pct),
-                    "warn": aggr_warn, "crit": aggr_max_pct, "sev": asev,
+                    "warn": aggr_warn, "crit": aggr_crit, "expand_max_pct": aggr_max_pct, "sev": asev,
                 })
                 if asev == "crit":
                     p1_alerts.append({
-                        "id": "p1:aggr:%s:%s" % (_slug(cl), _slug(aname)), "pri": "P1",
+                        "id": "p1:aggr:%s:%s" % (_slug(cl), _slug(aname)), "pri": "P1", "site": ag_site,
                         "title": "%s at %.0f%% (CRIT)" % (aname, pct),
                         "desc": "ONTAP %s · %s (crit %.0f%%)" % (cl, _fmt_tb(used) + " / " + _fmt_tb(sz), aggr_crit),
                         "age": "Active", "since": now, "ad_impact": False, "ad_dc": "",
@@ -1519,7 +1634,7 @@ def build_ops_model(
                     })
                 elif asev == "warn":
                     p2_alerts.append({
-                        "id": "p2:aggr:%s:%s" % (_slug(cl), _slug(aname)), "pri": "P2",
+                        "id": "p2:aggr:%s:%s" % (_slug(cl), _slug(aname)), "pri": "P2", "site": ag_site,
                         "title": "%s at %.0f%%" % (aname, pct),
                         "desc": "ONTAP %s · %s (warn %.0f%%)" % (cl, _fmt_tb(used) + " / " + _fmt_tb(sz), aggr_warn),
                         "age": "Active", "since": now, "ad_impact": False, "ad_dc": "",
@@ -1527,7 +1642,7 @@ def build_ops_model(
                     })
                 elif pct is not None and pct >= max(70.0, aggr_warn - 10.0):
                     p3_alerts.append({
-                        "id": "p3:aggr:%s:%s" % (_slug(cl), _slug(aname)), "pri": "P3",
+                        "id": "p3:aggr:%s:%s" % (_slug(cl), _slug(aname)), "pri": "P3", "site": ag_site,
                         "title": "%s capacity watch" % aname,
                         "desc": "%s · %.0f%% used (%s)" % (cl, pct, _fmt_tb(used) + " / " + _fmt_tb(sz)),
                         "age": "Watch", "since": now, "ad_impact": False, "ad_dc": "",
@@ -1545,66 +1660,94 @@ def build_ops_model(
                 vname = str(v.get("name") or "")
                 svm = str(v.get("svm") or "")
                 ag_n = str(v.get("aggr") or "")
-                seen_vols.add((cl, svm, vname))
                 sz, used = v.get("size"), v.get("used")
-                free_b = max(0, sz - used) if (isinstance(sz, (int, float)) and isinstance(used, (int, float)) and sz > 0) else None
-                pct = round(100.0 * float(used) / float(sz), 1) if (isinstance(sz, (int, float)) and sz > 0 and isinstance(used, (int, float)) and used >= 0) else None
                 snap_pct, snap_overflow, snap_note, snap_sev = _snap_reserve_info(v.get("snap_reserve"), v.get("snap_used"))
-                vsev = "unknown" if (fresh == "stale" or pct is None) else ("crit" if (pct >= ds_crit or snap_overflow) else ("warn" if (pct >= ds_warn or snap_sev == "warn") else "ok"))
-                if str(v.get("state") or "") in ("offline", "restricted", "error"):
-                    vsev = "crit"
-                linked_ds = ds_by_vol_key.get((cl, svm, vname))
-                vid = _slug("%s-%s-%s" % (cl, svm, vname), "vol")
+                live_snap_by_vol[(cl, svm, vname)] = (v.get("snap_reserve"), v.get("snap_used"), snap_pct, snap_overflow, snap_note, snap_sev)
                 v_luns = luns_by_vol.get((svm, vname)) or []
-                lun_name = str(v_luns[0].get("name") or "") if len(v_luns) == 1 else ""
-                exp_info, db_v = _vol_expand_info(cl, svm, vname, lun_name, ag_n, live_aggr_pct, stale_why=("ONTAP feed stale" if fresh != "ok" else ""))
-                v_samples = _cap_samples(cap_hist, ("vol", src_key, svm, vname), ("vol", addr, svm, vname), ("vol", cl, svm, vname))
-                v_days, v_days_txt, v_days_sev, v_g, v_g_txt = _calc_runway(
-                    v_samples, sz, free_b, max_days=cap_trend_days, anchor=at,
-                    db_days=(db_v or {}).get("days"),
-                    db_growth=(db_v or {}).get("g"),
-                    db_rate_why=(db_v or {}).get("rate_why") or "",
-                )
-                proto = "VMFS LUN" if (v_luns or (linked_ds and (linked_ds.get("backed_by") or {}).get("is_san"))) else ("NFS" if (v.get("junction") or linked_ds) else "Volume")
-                v_site = str((db_v or {}).get("site") or "") or cl_site or _site_of_name(svm or vname, site_pat, "")
-                vols_out.append({
-                    "id": vid, "name": vname, "svm": svm, "node": cl, "cluster": cl, "site": v_site,
-                    "aggr": ag_n, "aggr_id": _slug("%s-%s" % (cl, ag_n), "aggr") if ag_n else "",
-                    "proto": proto, "lun": lun_name,
-                    "pct": pct, "cap_text": ("%s / %s" % (_fmt_tb(used), _fmt_tb(sz))) if pct is not None else "Not read",
-                    "free_text": _fmt_tb(free_b) if free_b is not None else "Not read",
-                    "size_text": _fmt_tb(sz) if isinstance(sz, (int, float)) and sz > 0 else "Not read",
-                    "growth_gb_day": v_g, "growth_text": v_g_txt,
-                    "days": v_days, "days_text": v_days_txt, "days_sev": v_days_sev,
-                    "snap_reserve": v.get("snap_reserve"), "snap_used": v.get("snap_used"),
-                    "snap_pct": snap_pct, "snap_overflow": snap_overflow, "snap_note": snap_note, "snap_sev": snap_sev,
-                    "expand": exp_info,
-                    "ds_id": linked_ds["id"] if linked_ds else "",
-                    "ds_name": linked_ds["name"] if linked_ds else (str((db_v or {}).get("ds") or "—")),
-                    "vm_count": linked_ds["vm_count"] if linked_ds else 0,
-                    "p1_count": linked_ds["p1_count"] if linked_ds else 0,
-                    "sev": vsev,
-                })
+                db_luns_for_vol = [rv for (c2, s2, v2, _), rv in nal_by_lun.items() if c2 == cl and s2 == svm and v2 == vname]
+                # If live volume has multiple LUNs, emit one row per LUN; if live has no LUNs list but DB has multiple LUNs,
+                # leave DB LUN rows un-suppressed so each LUN keeps its own runway and Expand choice.
+                if len(v_luns) >= 1:
+                    lun_entries = [(str(li.get("name") or "").rsplit("/", 1)[-1], li) for li in v_luns]
+                elif len(db_luns_for_vol) > 1:
+                    seen_vols.add((cl, svm, vname, ""))
+                    continue
+                else:
+                    lun_entries = [("", None)]
+
+                multi_lun = len(lun_entries) > 1
+                for lun_name, l_item in lun_entries:
+                    seen_vols.add((cl, svm, vname, lun_name))
+                    row_sz = l_item.get("size") if (l_item and isinstance(l_item.get("size"), (int, float)) and l_item["size"] > 0) else sz
+                    row_used = l_item.get("used") if (l_item and isinstance(l_item.get("used"), (int, float)) and l_item["used"] >= 0) else used
+                    free_b = max(0, row_sz - row_used) if (isinstance(row_sz, (int, float)) and isinstance(row_used, (int, float)) and row_sz > 0) else None
+                    pct = round(100.0 * float(row_used) / float(row_sz), 1) if (isinstance(row_sz, (int, float)) and row_sz > 0 and isinstance(row_used, (int, float)) and row_used >= 0) else None
+                    vsev = "unknown" if (fresh == "stale" or pct is None) else ("crit" if (pct >= vol_crit or snap_overflow) else ("warn" if (pct >= vol_warn or snap_sev == "warn") else "ok"))
+                    if str(v.get("state") or "") in ("offline", "restricted", "error"):
+                        vsev = "crit"
+                    if l_item and str(l_item.get("state") or "") in ("offline", "error"):
+                        vsev = "crit"
+                    linked_ds = ds_by_vol_key.get((cl, svm, vname, lun_name)) or (ds_by_vol_key.get((cl, svm, vname, "")) if not multi_lun else None)
+                    exp_info, db_v = _vol_expand_info(cl, svm, vname, lun_name, ag_n, live_aggr_pct, stale_why=("ONTAP feed stale" if fresh != "ok" else ""))
+                    if not lun_name and isinstance(db_v, dict) and db_v.get("lun"):
+                        seen_vols.add((cl, svm, vname, str(db_v["lun"]).rsplit("/", 1)[-1]))
+                    vid = _vol_id(cl, svm, vname, lun_name)
+                    v_samples = _cap_samples(cap_hist, ("vol", src_key, svm, vname), ("vol", addr, svm, vname), ("vol", cl, svm, vname)) if not multi_lun else []
+                    v_days, v_days_txt, v_days_sev, v_g, v_g_txt = _calc_runway(
+                        v_samples, row_sz, free_b, max_days=cap_trend_days, anchor=at,
+                        db_days=(db_v or {}).get("days"),
+                        db_growth=(db_v or {}).get("g"),
+                        db_rate_why=(db_v or {}).get("rate_why") or "",
+                        days_warn=db_days_warn, days_crit=db_days_crit,
+                    )
+                    proto = "VMFS LUN" if (lun_name or v_luns or (linked_ds and (linked_ds.get("backed_by") or {}).get("is_san"))) else ("NFS" if (v.get("junction") or linked_ds) else "Volume")
+                    v_site = str((db_v or {}).get("site") or "") or cl_site or _site_of_name(svm or vname, site_pat, "")
+                    disp_name = ("%s/%s" % (vname, lun_name)) if (multi_lun and lun_name) else vname
+                    vols_out.append({
+                        "id": vid, "name": disp_name, "svm": svm, "node": cl, "cluster": cl, "site": v_site,
+                        "aggr": ag_n, "aggr_id": _slug("%s-%s" % (cl, ag_n), "aggr") if ag_n else "",
+                        "proto": proto, "lun": lun_name,
+                        "pct": pct, "cap_text": ("%s / %s" % (_fmt_tb(row_used), _fmt_tb(row_sz))) if pct is not None else "Not read",
+                        "free_text": _fmt_tb(free_b) if free_b is not None else "Not read",
+                        "size_text": _fmt_tb(row_sz) if isinstance(row_sz, (int, float)) and row_sz > 0 else "Not read",
+                        "growth_gb_day": v_g, "growth_text": v_g_txt,
+                        "days": v_days, "days_text": v_days_txt, "days_sev": v_days_sev,
+                        "warn": vol_warn, "crit": vol_crit,
+                        "snap_reserve": v.get("snap_reserve"), "snap_used": v.get("snap_used"),
+                        "snap_pct": snap_pct, "snap_overflow": snap_overflow, "snap_note": snap_note, "snap_sev": snap_sev,
+                        "expand": exp_info,
+                        "ds_id": linked_ds["id"] if linked_ds else "",
+                        "ds_name": linked_ds["name"] if linked_ds else (str((db_v or {}).get("ds") or "—")),
+                        "vm_count": linked_ds["vm_count"] if linked_ds else 0,
+                        "p1_count": linked_ds["p1_count"] if linked_ds else 0,
+                        "sev": vsev,
+                    })
 
             for sm in (snap.get("snapmirror") or ()):
                 if not isinstance(sm, dict):
                     continue
                 src_p = str(sm.get("src") or "")
                 dst_p = str(sm.get("dst") or "")
+                seen_sm.add((cl.lower(), dst_p.lower()))
                 lag_s = sm.get("lag_s")
                 lag_min = round(float(lag_s) / 60.0, 1) if isinstance(lag_s, (int, float)) and lag_s >= 0 else None
                 healthy = sm.get("healthy")
                 st_s = str(sm.get("state") or "Unknown")
-                if healthy is False or st_s.lower().replace("-", "_") == "broken_off":
-                    sm_sev = "crit"
-                elif lag_s is not None and lag_s > sm_crit_h * 3600.0:
-                    sm_sev = "crit"
-                elif lag_s is not None and lag_s > sm_warn_h * 3600.0:
-                    sm_sev = "warn"
-                elif fresh == "stale":
-                    sm_sev = "unknown"
+                st_l = st_s.lower().replace("-", "_")
+                if st_l == "broken_off":
+                    sm_sev, sm_health = "crit", "Broken off"
+                elif healthy is False:
+                    sm_sev, sm_health = "crit", "Unhealthy"
+                elif isinstance(lag_s, (int, float)) and lag_s > sm_crit_h * 3600.0:
+                    sm_sev, sm_health = "crit", "Lagging (crit)"
+                elif isinstance(lag_s, (int, float)) and lag_s > sm_warn_h * 3600.0:
+                    sm_sev, sm_health = "warn", "Lagging"
+                elif st_l in ("paused", "quiesced", "uninitialized", "out_of_sync"):
+                    sm_sev, sm_health = "warn", st_l.replace("_", " ").capitalize()
+                elif fresh == "stale" or healthy is not True:
+                    sm_sev, sm_health = "unknown", "Not read"
                 else:
-                    sm_sev = "ok"
+                    sm_sev, sm_health = "ok", "Healthy"
                 lag_txt = _fmt_dur(lag_s) if isinstance(lag_s, (int, float)) else "Unknown"
                 sm_obj = {
                     "id": _slug("sm-%s-%s" % (cl, dst_p), "sm"),
@@ -1612,7 +1755,7 @@ def build_ops_model(
                     "lag_text": lag_txt, "lag_min": lag_min,
                     "limit_min": int(round(sm_warn_h * 60.0)),
                     "limit_text": "%gh" % sm_warn_h,
-                    "state": st_s, "healthy": healthy, "sev": sm_sev,
+                    "state": st_s, "healthy": healthy, "health_label": sm_health, "sev": sm_sev,
                     "why": str(sm.get("why") or ""),
                 }
                 sm_out.append(sm_obj)
@@ -1620,14 +1763,15 @@ def build_ops_model(
                     is_p1 = sm_sev == "crit"
                     (p1_alerts if is_p1 else p2_alerts).append({
                         "id": "%s:sm:%s" % ("p1" if is_p1 else "p2", sm_obj["id"]),
-                        "pri": "P1" if is_p1 else "P2",
-                        "title": "SnapMirror Lag %s (%s)" % (lag_txt, dst_p.split(":")[-1] if ":" in dst_p else dst_p),
+                        "pri": "P1" if is_p1 else "P2", "site": cl_site,
+                        "title": "SnapMirror %s %s (%s)" % (sm_health, lag_txt, dst_p.split(":")[-1] if ":" in dst_p else dst_p),
                         "desc": "%s → %s · %s" % (src_p, dst_p, sm_obj["why"] or st_s),
                         "age": lag_txt, "since": now, "ad_impact": False, "ad_dc": "",
                         "target_slide": 1, "item_type": "alert",
                     })
 
     # Merge any NetApp DB aggregates, volumes, SnapMirror, HA nodes, cluster versions not covered by live ONTAP
+    st_map_rep = {"critical": "crit", "warning": "warn", "ok": "ok", "unknown": "unknown"}
     if isinstance(nal_shown, dict) and (nal_shown.get("aggrs") or nal_shown.get("volumes") or nal_parts):
         if na_source == "none":
             na_source = "report_db"
@@ -1639,7 +1783,9 @@ def build_ops_model(
             if (cl, aname) in seen_aggrs:
                 continue
             pct = a.get("pct")
-            asev = "unknown" if pct is None else ("crit" if pct >= aggr_crit else ("warn" if pct >= aggr_warn else "ok"))
+            pct_sev = "unknown" if pct is None else ("crit" if pct >= db_aggr_crit else ("warn" if pct >= db_aggr_warn else "ok"))
+            rep_sev = st_map_rep.get(str(a.get("st") or "").lower(), "")
+            asev = "unknown" if pct is None else (_worst_sev(pct_sev, rep_sev) if rep_sev else pct_sev)
             aggrs_out.append({
                 "id": _slug("%s-%s" % (cl, aname), "aggr"),
                 "name": aname, "node": str(a.get("node") or cl), "cluster": cl,
@@ -1653,7 +1799,7 @@ def build_ops_model(
                 "d97": round(float(a["d97"]), 1) if isinstance(a.get("d97"), (int, float)) else None,
                 "days_text": _fmt_days(a.get("full")) if a.get("full") is not None else (a.get("rate_why") or "—"),
                 "expand_blocked": bool(pct is not None and pct > aggr_max_pct),
-                "warn": aggr_warn, "crit": aggr_max_pct, "sev": asev,
+                "warn": db_aggr_warn, "crit": db_aggr_crit, "expand_max_pct": aggr_max_pct, "sev": asev,
             })
         for v in (nal_shown.get("volumes") or ()):
             if not isinstance(v, dict):
@@ -1661,22 +1807,46 @@ def build_ops_model(
             cl = str(v.get("c") or "")
             svm = str(v.get("svm") or "")
             vname = str(v.get("v") or "")
-            if (cl, svm, vname) in seen_vols:
+            lun_name = str(v.get("lun") or "").rsplit("/", 1)[-1]
+            if (cl, svm, vname, lun_name) in seen_vols:
                 continue
+            seen_vols.add((cl, svm, vname, lun_name))
             pct = v.get("pct")
-            vsev = "unknown" if pct is None else ("crit" if pct >= ds_crit else ("warn" if pct >= ds_warn else "ok"))
-            linked_ds = ds_by_vol_key.get((cl, svm, vname)) or next((d for d in datastores_out if d["name"] == v.get("ds")), None)
+            days_v = round(float(v["days"]), 1) if isinstance(v.get("days"), (int, float)) else None
+            d_sev = "crit" if (days_v is not None and days_v <= db_days_crit) else ("warn" if (days_v is not None and days_v <= db_days_warn) else "ok")
+            pct_sev = "unknown" if pct is None else ("crit" if pct >= db_vol_crit else ("warn" if pct >= db_vol_warn else "ok"))
+            rep_sev = st_map_rep.get(str(v.get("st") or "").lower(), "")
+            if pct is None and rep_sev in ("", "unknown") and d_sev == "ok":
+                vsev = "unknown"
+            else:
+                vsev = _worst_sev(pct_sev, d_sev, rep_sev) if rep_sev else _worst_sev(pct_sev, d_sev)
+            linked_ds = ds_by_vol_key.get((cl, svm, vname, lun_name))
+            if linked_ds is None and not lun_name:
+                linked_ds = ds_by_vol_key.get((cl, svm, vname, ""))
+            if linked_ds is None and v.get("ds"):
+                ds_cands = [d for d in datastores_out if d["name"] == v.get("ds")]
+                if len(ds_cands) == 1:
+                    linked_ds = ds_cands[0]
             ag_n = str(v.get("aggr") or "")
-            lun_name = str(v.get("lun") or "")
             xs = v.get("x") or []
             exp_info = (
                 {"enabled": True, "href": xs[0]["href"], "why": "", "k": v.get("k") or "", "full_text": v.get("full_text") or ""}
                 if (xs and isinstance(xs[0], dict) and xs[0].get("href"))
                 else {"enabled": False, "href": "", "why": v.get("off") or "Not offered for expansion", "k": v.get("k") or "", "full_text": v.get("full_text") or ""}
             )
+            lsnap = live_snap_by_vol.get((cl, svm, vname))
+            if lsnap:
+                s_res, s_used, s_pct, s_ov, s_note, s_sev = lsnap
+                if s_ov:
+                    vsev = "crit"
+                elif s_sev == "warn" and vsev == "ok":
+                    vsev = "warn"
+            else:
+                s_res, s_used, s_pct, s_ov, s_note, s_sev = None, None, None, False, "Not read (DB only)", "unknown"
             vols_out.append({
-                "id": _slug("%s-%s-%s" % (cl, svm, vname), "vol"),
-                "name": str(v.get("name") or vname), "svm": svm, "node": cl, "cluster": cl,
+                "id": _vol_id(cl, svm, vname, lun_name),
+                "name": str(v.get("name") or (("%s/%s" % (vname, lun_name)) if lun_name else vname)),
+                "svm": svm, "node": cl, "cluster": cl,
                 "site": str(v.get("site") or "") or _site_of_name(cl or svm, site_pat, ""),
                 "aggr": ag_n, "aggr_id": _slug("%s-%s" % (cl, ag_n), "aggr") if ag_n else "",
                 "proto": "VMFS LUN" if lun_name else ("NFS" if (v.get("ds") or linked_ds) else "Volume"),
@@ -1686,35 +1856,70 @@ def build_ops_model(
                 "size_text": _fmt_tb(v.get("size")) if isinstance(v.get("size"), (int, float)) else "Not read",
                 "growth_gb_day": round(float(v["g"]), 1) if isinstance(v.get("g"), (int, float)) else None,
                 "growth_text": _fmt_growth(v.get("g")),
-                "days": round(float(v["days"]), 1) if isinstance(v.get("days"), (int, float)) else None,
+                "days": days_v,
                 "days_text": _fmt_days(v.get("days")) if v.get("days") is not None else (v.get("rate_why") or "—"),
-                "days_sev": "crit" if (isinstance(v.get("days"), (int, float)) and v["days"] <= 14) else ("warn" if (isinstance(v.get("days"), (int, float)) and v["days"] <= 30) else "ok"),
-                "snap_reserve": None, "snap_used": None, "snap_pct": None, "snap_overflow": False, "snap_note": "Not read (DB only)", "snap_sev": "unknown",
+                "days_sev": d_sev,
+                "warn": db_vol_warn, "crit": db_vol_crit,
+                "snap_reserve": s_res, "snap_used": s_used, "snap_pct": s_pct, "snap_overflow": s_ov, "snap_note": s_note, "snap_sev": s_sev,
                 "expand": exp_info,
                 "ds_id": linked_ds["id"] if linked_ds else "", "ds_name": linked_ds["name"] if linked_ds else (str(v.get("ds") or "—")),
                 "vm_count": linked_ds["vm_count"] if linked_ds else 0,
                 "p1_count": linked_ds["p1_count"] if linked_ds else 0,
                 "sev": vsev,
             })
-        if not sm_out and isinstance(nal_parts.get("snapmirror"), dict):
+        if isinstance(nal_parts.get("snapmirror"), dict):
             for s in (nal_parts["snapmirror"].get("rows") or ()):
                 if not isinstance(s, dict):
                     continue
+                sm_cl = str(s.get("dc") or "")
+                sm_dst = str(s.get("dst") or "")
+                if (sm_cl.lower(), sm_dst.lower()) in seen_sm:
+                    continue
+                seen_sm.add((sm_cl.lower(), sm_dst.lower()))
                 lag_s = s.get("lag")
-                st_map = {"critical": "crit", "warning": "warn", "ok": "ok"}
-                sm_sev = st_map.get(str(s.get("st") or ""), "unknown")
-                sm_out.append({
-                    "id": _slug("sm-db-%s-%s" % (s.get("dc") or "", s.get("dst") or ""), "sm"),
-                    "src": str(s.get("src") or ""), "dst": str(s.get("dst") or ""),
-                    "cluster": str(s.get("dc") or ""), "site": str(s.get("site") or ""),
-                    "lag_text": _fmt_dur(lag_s) if isinstance(lag_s, (int, float)) else "Unknown",
+                sm_sev = st_map_rep.get(str(s.get("st") or "").lower(), "unknown")
+                sm_word = str(s.get("word") or "").strip()
+                sm_st_s = str(s.get("state") or "Unknown")
+                if not sm_word:
+                    if sm_st_s.lower().replace("-", "_") == "broken_off":
+                        sm_word = "Broken off"
+                    elif sm_sev == "crit":
+                        sm_word = "Lagging (crit)" if s.get("healthy") is True else "Unhealthy"
+                    elif sm_sev == "warn":
+                        sm_word = "Lagging"
+                    elif sm_sev == "ok":
+                        sm_word = "Healthy"
+                    else:
+                        sm_word = "Not read"
+                sm_healthy = s.get("healthy") if "healthy" in s else (
+                    True if sm_sev == "ok" else (False if sm_word.lower() in ("broken off", "unhealthy") else None)
+                )
+                sm_site = str(s.get("site") or "") or _site_of_name(sm_cl, site_pat, "")
+                lag_txt = _fmt_dur(lag_s) if isinstance(lag_s, (int, float)) else "Unknown"
+                sm_obj = {
+                    "id": _slug("sm-db-%s-%s" % (sm_cl, sm_dst), "sm"),
+                    "src": str(s.get("src") or ""), "dst": sm_dst,
+                    "cluster": sm_cl, "site": sm_site,
+                    "lag_text": lag_txt,
                     "lag_min": round(float(lag_s) / 60.0, 1) if isinstance(lag_s, (int, float)) else None,
                     "limit_min": int(round(sm_warn_h * 60.0)),
                     "limit_text": str(s.get("sched") or ("%gh" % sm_warn_h)),
-                    "state": str(s.get("state") or "Unknown"),
-                    "healthy": sm_sev != "crit",
+                    "state": sm_st_s,
+                    "healthy": sm_healthy,
+                    "health_label": sm_word,
                     "sev": sm_sev, "why": str(s.get("why") or ""),
-                })
+                }
+                sm_out.append(sm_obj)
+                if sm_sev in ("crit", "warn"):
+                    is_p1 = sm_sev == "crit"
+                    (p1_alerts if is_p1 else p2_alerts).append({
+                        "id": "%s:sm:%s" % ("p1" if is_p1 else "p2", sm_obj["id"]),
+                        "pri": "P1" if is_p1 else "P2", "site": sm_site,
+                        "title": "SnapMirror %s %s (%s)" % (sm_word, lag_txt, sm_dst.split(":")[-1] if ":" in sm_dst else sm_dst),
+                        "desc": "%s → %s · %s" % (sm_obj["src"], sm_dst, sm_obj["why"] or sm_st_s),
+                        "age": lag_txt, "since": now, "ad_impact": False, "ad_dc": "",
+                        "target_slide": 1, "item_type": "alert",
+                    })
         for nr in (db_nodes_part.get("rows") or ()):
             if not isinstance(nr, dict) or not nr.get("node"):
                 continue
@@ -1722,16 +1927,19 @@ def build_ops_model(
             nname = str(nr["node"])
             if (cl, nname) in seen_nodes:
                 continue
-            st_map = {"critical": "crit", "warning": "warn", "ok": "ok"}
             up_s = nr.get("up_s")
+            tk_txt, tk_ok, tk_bad = _takeover_info(None, nr.get("takeover"), nr.get("st"))
+            n_sev = st_map_rep.get(str(nr.get("st") or "").lower(), "unknown")
+            if n_sev == "ok" and tk_bad:
+                n_sev = "warn"
             na_nodes_out.append({
                 "node": nname, "cluster": cl, "site": str(nr.get("site") or "") or _site_of_name(cl or nname, site_pat, ""),
                 "partner": str(nr.get("partner") or "—"), "model": str(nr.get("model") or ""),
                 "state": str(nr.get("state") or "Unknown").capitalize(),
-                "takeover": str(nr.get("takeover") or "Not read"),
-                "takeover_ok": "possible" in str(nr.get("takeover") or "").lower() and "not" not in str(nr.get("takeover") or "").lower(),
+                "takeover": tk_txt,
+                "takeover_ok": tk_ok,
                 "up_days": int(round(float(up_s) / 86400.0)) if isinstance(up_s, (int, float)) else None,
-                "sev": st_map.get(str(nr.get("st") or ""), "unknown"),
+                "sev": n_sev,
             })
         db_cl_part = nal_parts.get("clusters") if isinstance(nal_parts.get("clusters"), dict) else {}
         for cr in (db_cl_part.get("rows") or ()):
@@ -1740,8 +1948,9 @@ def build_ops_model(
             cl = str(cr["name"])
             if cl in seen_clusters_ver:
                 continue
-            ver_s = str(cr.get("version") or "").strip()
+            ver_s = str(cr.get("ontap") or cr.get("version") or "").strip()
             if ver_s:
+                seen_clusters_ver.add(cl)
                 na_versions_raw.append({
                     "cluster": cl, "site": str(cr.get("site") or "") or _site_of_name(cl, site_pat, ""),
                     "nodes": ", ".join(n["node"] for n in na_nodes_out if n["cluster"] == cl) or cl,
@@ -1784,6 +1993,37 @@ def build_ops_model(
         "errors": list(db_disks_part.get("errors") or ()),
     }
 
+    # NetApp EMS events from DB part (emergency / alert / error)
+    db_ems_part = nal_parts.get("ems") if isinstance(nal_parts.get("ems"), dict) else {}
+    ems_rows_out = []
+    for er in (db_ems_part.get("rows") or ()):
+        if not isinstance(er, dict):
+            continue
+        ems_rows_out.append({
+            "t": str(er.get("t") or ""),
+            "shown": str(er.get("shown") or er.get("t") or ""),
+            "cluster": str(er.get("cluster") or ""),
+            "node": str(er.get("node") or ""),
+            "site": str(er.get("site") or "") or _site_of_name(er.get("cluster") or er.get("node"), site_pat, ""),
+            "ev": str(er.get("ev") or ""),
+            "n": int(er.get("n") or 1),
+            "sev_label": str(er.get("sev") or "Error"),
+            "sev": st_map_d.get(str(er.get("st") or ""), "warn"),
+            "msg": str(er.get("msg") or ""),
+        })
+    ems_counts_raw = db_ems_part.get("counts") if isinstance(db_ems_part.get("counts"), dict) else {}
+    na_ems_out = {
+        "available": bool(db_ems_part),
+        "rows": ems_rows_out,
+        "counts": {
+            "events": int(ems_counts_raw.get("events", sum(r["n"] for r in ems_rows_out)) or 0),
+            "kinds": int(ems_counts_raw.get("kinds", len(ems_rows_out)) or 0),
+            "left_out": int(ems_counts_raw.get("left_out", 0) or 0),
+            "hours": float(ems_counts_raw.get("hours", nal_opts.get("ems_hours", 24)) or 24),
+        },
+        "errors": list(db_ems_part.get("errors") or ()),
+    }
+
     # NetApp Top-10 Latency/IOPS from DB perf part (only when perf data exists)
     db_perf_part = nal_parts.get("perf") if isinstance(nal_parts.get("perf"), dict) else {}
     perf_rows_out = []
@@ -1792,15 +2032,20 @@ def build_ops_model(
     for pr in (db_perf_part.get("rows") or ()):
         if not isinstance(pr, dict):
             continue
-        lat_v = float(pr["lat"]) if isinstance(pr.get("lat"), (int, float)) else 0.0
-        iops_v = int(round(float(pr["iops"]))) if isinstance(pr.get("iops"), (int, float)) else 0
-        mbs_v = round(float(pr["mbs"]), 1) if isinstance(pr.get("mbs"), (int, float)) else 0.0
-        psev = st_map_d.get(str(pr.get("st") or ""), "crit" if lat_v >= lat_c_ms else ("warn" if lat_v >= lat_w_ms else "ok"))
+        lat_v = round(float(pr["lat"]), 1) if isinstance(pr.get("lat"), (int, float)) else None
+        iops_v = int(round(float(pr["iops"]))) if isinstance(pr.get("iops"), (int, float)) else None
+        mbs_v = round(float(pr["mbs"]), 1) if isinstance(pr.get("mbs"), (int, float)) else None
+        if lat_v is None:
+            psev = st_map_d.get(str(pr.get("st") or ""), "unknown")
+            if psev == "ok":
+                psev = "unknown"
+        else:
+            psev = st_map_d.get(str(pr.get("st") or ""), "crit" if lat_v >= lat_c_ms else ("warn" if lat_v >= lat_w_ms else "ok"))
         vol_lbl = str(pr.get("vol") or "") + (("/" + str(pr["lun"])) if pr.get("lun") else "")
         perf_rows_out.append({
             "vol": vol_lbl, "svm": str(pr.get("svm") or ""), "cluster": str(pr.get("cluster") or ""),
             "site": str(pr.get("site") or "") or _site_of_name(pr.get("cluster") or pr.get("svm"), site_pat, ""),
-            "ds": str(pr.get("ds") or "—"), "lat": round(lat_v, 1), "iops": iops_v, "mbs": mbs_v, "sev": psev,
+            "ds": str(pr.get("ds") or "—"), "lat": lat_v, "iops": iops_v, "mbs": mbs_v, "sev": psev,
         })
     na_perf_out = {
         "available": bool(perf_rows_out),
@@ -2046,18 +2291,24 @@ def build_ops_model(
             "build_drift_count": len(build_drift_hosts),
             "ds_warn": ds_warn,
             "ds_crit": ds_crit,
+            "limits": {"cpu": [cpu_warn, cpu_crit], "mem": [mem_warn, mem_crit], "lat": [lat_warn, lat_crit]},
+            "spark_window": _fmt_window(max((h.get("spark_span_s") or 0.0 for h in all_hosts_flat), default=0.0)) or "current",
         },
         "datastores": datastores_out,
         "netapp": {
             "configured": na_source != "none",
             "source": na_source,
             "why": na_why,
-            "aggr_warn": aggr_warn,
+            "aggr_warn": aggr_warn if na_source == "live" else db_aggr_warn,
+            "aggr_crit": aggr_crit if na_source == "live" else db_aggr_crit,
             "aggr_max_pct": aggr_max_pct,
+            "vol_warn": vol_warn if na_source == "live" else db_vol_warn,
+            "vol_crit": vol_crit if na_source == "live" else db_vol_crit,
             "db_as_of": str(nal_run.get("as_of") or "") if isinstance(nal_run, dict) else "",
             "db_age_text": (_fmt_dur(db_age_s) + " ago") if db_age_s is not None else "",
             "db_job": int(nal_run.get("job") or 0) if isinstance(nal_run, dict) else 0,
-            "db_old": db_old,
+            "db_old": db_stale,
+            "db_stale_why": nal_msg or "",
             "expand": expand_meta or (nal_shown.get("expand") if isinstance(nal_shown, dict) else {}) or {},
             "snap_overflow_count": snap_overflow_cnt,
             "aggregates": aggrs_out,
@@ -2065,6 +2316,7 @@ def build_ops_model(
             "snapmirror": sm_out,
             "nodes": na_nodes_out,
             "disks": na_disks_out,
+            "ems": na_ems_out,
             "versions": na_versions_out,
             "version_baseline": na_ver_base,
             "version_majority_count": na_ver_maj,

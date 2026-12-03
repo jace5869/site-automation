@@ -94,14 +94,25 @@ class Vcsim(unittest.TestCase):
         row = [h for h in a["vmware"]["hosts"] if h["n"] == host.name][0]
         vms = sorted(v.name for v in host.vm)
         self.assertEqual(row["vms"], vms)
+        req_ops = urllib.request.Request(url + "api/ops")
+        with urllib.request.urlopen(req_ops, timeout=30) as f_ops:
+            ops = json.loads(f_ops.read().decode())
+        p1 = ops["alerts"]["p1"]
+        self.assertTrue(any(host.name.split(".")[0] in a["title"] and "HOST DOWN" in a["title"] for a in p1), p1)
+        ops_hosts = [h for vc in ops["vcenters"] for cl in vc["clusters"] for h in cl["hosts"] if h["name"] == host.name]
+        self.assertEqual(len(ops_hosts), 1)
+        self.assertEqual(ops_hosts[0]["state"], "down")
+        self.assertEqual(sorted(v["name"] for v in ops_hosts[0]["vms"]), vms)
         if browser():
             shot = os.environ.get("WALL_VCSIM_SHOT")
             args = [browser(), "--headless=new", "--no-sandbox", "--disable-gpu", "--hide-scrollbars", "--window-size=1920,1080", "--virtual-time-budget=8000"]
-            page = url + "wall?style=cockpit&theme=dark&freeze=1&open=" + urllib.parse.quote("c:" + c[0]["id"])
+            page = url + "ops?freeze=1#overview"
             out = subprocess.run(args + ["--dump-dom", page], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, universal_newlines=True, timeout=180).stdout
-            self.assertIn("VMs on it", out)
-            for v in vms[:3]:
-                self.assertIn(v, out)
+            self.assertIn("HOST DOWN", out)
+            self.assertIn(host.name.split(".")[0], out)
+            wb_page = url + "ops?freeze=1#whatbreaks"
+            out_wb = subprocess.run(args + ["--dump-dom", wb_page], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, universal_newlines=True, timeout=180).stdout
+            self.assertTrue(any(v in out_wb for v in vms[:3]), "No host VMs found in #whatbreaks DOM")
             if shot:
                 subprocess.run(args + ["--screenshot=" + shot, page], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=180)
         col.stop()

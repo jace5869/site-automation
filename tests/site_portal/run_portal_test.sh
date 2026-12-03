@@ -529,13 +529,15 @@ if echo "$r" | grep -q 'id=\\"ad\\" data-src=\\"/portal/api/ad\\"' && echo "$a" 
     pass "the Active Directory page and its answer, from the container (the database login on, no SolarWinds login)"
 else fail "the Active Directory page" "$(echo "$r" | head -c 600)
 $a"; fi
-# 1.130.0: the ops-center wall, from the container (its files deployed: the page, its answer, its static files)
-r="$(c "$k/jdoe" get /portal/wall)"; a="$(c "$k/jdoe" get /portal/api/wall)"; js="$(c "$k/jdoe" get /portal/static/wall-page.js)"; land="$(c "$k/jdoe" get /portal/static/wall-land.js)"
-if echo "$r" | grep -q 'id=\\"wall\\"' && echo "$a" | jq_ 'd["json"]["areas"][1]["id"]' | grep -q vmware \
-    && echo "$js" | jq_ 'd["code"]' | grep -q 200 && echo "$land" | jq_ 'd["code"]' | grep -q 200; then
-    pass "the ops-center wall: its page, its answer and its files, from the container (no vCenter login: VMware not on)"
-else fail "the ops-center wall" "$(echo "$r" | head -c 600)
-$(echo "$a" | head -c 600)"; fi
+# 1.153.0: Operations VI & NetApp page (/portal/ops) replaces retired /portal/wall (302 redirect; retired wall-page.js -> 404)
+rw="$(c "$k/jdoe" get /portal/wall)"; r="$(c "$k/jdoe" get /portal/ops)"; a="$(c "$k/jdoe" get /portal/api/ops)"
+js="$(c "$k/jdoe" get /portal/static/vi-netapp.js)"; oldjs="$(c "$k/jdoe" get /portal/static/wall-page.js)"; land="$(c "$k/jdoe" get /portal/static/wall-land.js)"
+if [ "$(echo "$rw" | jq_ 'd["code"], d["location"]')" = "302 /portal/ops" ] \
+    && echo "$r" | grep -q 'id=\\"vi-netapp\\"' && echo "$a" | jq_ '"netapp" in d["json"] and "vcenters" in d["json"]' | grep -q True \
+    && echo "$js" | jq_ 'd["code"]' | grep -q 200 && echo "$oldjs" | jq_ 'd["code"]' | grep -q 404 && echo "$land" | jq_ 'd["code"]' | grep -q 200; then
+    pass "1.153.0 Operations VI & NetApp: /portal/wall redirects to /portal/ops, API and vi-netapp.js served, retired wall-page.js 404"
+else fail "Operations VI & NetApp" "$(echo "$rw" | head -c 200) | $(echo "$r" | head -c 400)
+$(echo "$a" | head -c 400)"; fi
 # The portal Look and Teams assets are deployed. Retired wall-style assets return 404.
 lk="$(c "$k/jdoe" get /portal/static/portal-looks.css)"; ws="$(c "$k/jdoe" get /portal/static/wall-styles.js)"; sh="$(c "$k/jdoe" get /portal/static/wall-share.js)"
 fo="$(c "$k/jdoe" get /portal/static/fonts/figtree-latin-400-normal.woff2)"; bad="$(c "$k/jdoe" get /portal/static/fonts/..%2Fsite_portal.py)"
@@ -586,21 +588,18 @@ done
 if podman exec site-portal-app grep -q '"source": "vcenter:vc-none.invalid", "state": "not read"' /data/portal-log.jsonl 2>/dev/null; then
     pass "the wall's collector reads with the new login and says why it could not (a name that does not resolve)"
 else fail "the wall's collector said why it could not read" "$(podman exec site-portal-app grep '"event": "wall"' /data/portal-log.jsonl 2>&1 | tail -5)"; fi
-# 1.136.0: the wall's Ops monitor area - explicitly enabled for this deploy: said in the summary, the login secret made,
-# its answer and files served, the reader's failure said in the log (a name that never resolves), the area grey - never green
-fl="$(c "$k/jdoe" get /portal/api/wall/fleet)"; aw="$(c "$k/jdoe" get /portal/api/wall)"; fjs="$(c "$k/jdoe" get /portal/static/wall-fleet.js)"
+# 1.136.0 / 1.153.0: SolarWinds monitor collector feeds /portal/api/ops (retired /api/wall/fleet and wall-fleet.js -> 404)
+ops="$(c "$k/jdoe" get /portal/api/ops)"; oldfl="$(c "$k/jdoe" get /portal/api/wall/fleet)"
 for _ in $(seq 1 60); do
     podman exec site-portal-app grep -q '"source": "solarwinds-monitor", "state": "not read"' /data/portal-log.jsonl 2>/dev/null && break; sleep 2
-    fl="$(c "$k/jdoe" get /portal/api/wall/fleet)"
+    ops="$(c "$k/jdoe" get /portal/api/ops)"
 done
 if grep -q "Ops monitor on (by groups)" "$work/out-vc.txt"; then fsum=1; else fsum=0; fi
-if [ "$fsum" = 1 ] && podman secret inspect site-portal-swis >/dev/null 2>&1 && echo "$fl" | jq_ 'd["code"]' | grep -q 200 \
-    && echo "$fl" | jq_ 'd["json"]["feed"]["state"]' | grep -Eq '^(never|error)$' \
-    && echo "$aw" | jq_ '[a["id"] for a in d["json"]["areas"]]' | grep -q monitor \
-    && echo "$fjs" | jq_ 'd["code"]' | grep -q 200 \
+if [ "$fsum" = 1 ] && podman secret inspect site-portal-swis >/dev/null 2>&1 && echo "$ops" | jq_ 'd["code"]' | grep -q 200 \
+    && echo "$oldfl" | jq_ 'd["code"]' | grep -q 404 \
     && podman exec site-portal-app grep -q '"source": "solarwinds-monitor", "state": "not read"' /data/portal-log.jsonl; then
-    pass "Ops monitor (1.136.0): the preview is enabled (summary, login secret), its answer and files served, the reader says why it could not read"
-else fail "Ops monitor" "summary: $(grep -o 'Ops monitor [a-z]*[^,\"]*' "$work/out-vc.txt" | head -2) | Ops monitor: $(echo "$fl" | head -c 400) | log: $(podman exec site-portal-app grep 'solarwinds-monitor' /data/portal-log.jsonl 2>&1 | tail -2)"; fi
+    pass "SolarWinds monitor collector (1.153.0): secret made, /api/ops polls it, retired /api/wall/fleet 404, unreachable logged"
+else fail "Ops monitor" "summary: $(grep -o 'Ops monitor [a-z]*[^,\"]*' "$work/out-vc.txt" | head -2) | ops: $(echo "$ops" | head -c 400) | oldfl: $(echo "$oldfl" | head -c 100) | log: $(podman exec site-portal-app grep 'solarwinds-monitor' /data/portal-log.jsonl 2>&1 | tail -2)"; fi
 denied="$(journalctl --user -u site-portal-app --since "-5min" --no-pager 2>/dev/null | grep -c 'PermissionError')"
 if echo "$css" | jq_ 'd["code"]' | grep -q 200 && echo "$css" | grep -q -- '--' && [ "${after:-0}" -gt "${before:-0}" ] && [ "$denied" = 0 ]; then
     pass "after the wall's token step the running portal still serves portal.css and writes its log (the 1.130.2 regression)"
@@ -619,13 +618,11 @@ if [ -n "$(command -v google-chrome chromium chromium-browser 2>/dev/null | head
             "pick-many=actions/disk_cleanup?hosts=web01.example.mil,web03.example.mil&pick0=9001~disk_full%3Aweb01.example.mil%3A%2Fvar&pick0=9001~disk_full%3Aweb01.example.mil%3A%2Fhome&pick1=9001~disk_full%3Aweb03.example.mil%3A%2Fsrv" \
             "look-strata=?look=strata" "look-metro=?look=metro" "look-relay=?look=relay" "look-chroma=?look=chroma" "look-press=?look=press" \
             "look-atlas=?look=atlas" "look-tower=?look=tower" "jobs-look-press=jobs?look=press" "approvals-look-metro=approvals?look=metro" \
-            "wall-lights=wall?style=lights" "wall-cockpit=wall?style=cockpit" "wall-map=wall?style=map" \
-            "wall-strata=wall?style=strata" "wall-relay=wall?style=relay" "wall-metro=wall?style=metro" \
-            "wall-strata-kiosk=wall?style=strata&kiosk=1@1920x1080" "wall-relay-kiosk=wall?style=relay&kiosk=1@1920x1080" "wall-metro-kiosk=wall?style=metro&kiosk=1@1920x1080" \
-            "wall-strata-720=wall?style=strata&kiosk=1@1280x720" "wall-relay-720=wall?style=relay&kiosk=1@1280x720" "wall-metro-720=wall?style=metro&kiosk=1@1280x720" \
-            "wall-monitor-strata=wall?area=monitor&style=strata&kiosk=1@1920x1080" "wall-monitor-cockpit=wall?area=monitor&style=cockpit") > "$work/shots.txt" 2>&1 \
+            "ops-overview=ops?freeze=1#overview" "ops-vmware=ops?freeze=1#vmware" \
+            "ops-netapp=ops?freeze=1#netapp" "ops-whatbreaks=ops?freeze=1#whatbreaks" \
+            "ops-tv=ops?freeze=1&tv=1#overview@1920x1080" "sitemap=sitemap") > "$work/shots.txt" 2>&1 \
         && (for k in strata metro relay chroma press atlas tower; do grep -q "look-$k-800-light.png.*\"look\": \"$k\"" "$work/shots.txt" || exit 1; done); then
-        pass "screenshots: jobs, approvals, the confirm page, home, the seven looks, the six wall styles (1.135.0) - 1280 and 800, light and dark, the room's styles at 1920x1080 and 1280x720 - no script error, no CSP violation, no side scroll ($shots)"
+        pass "screenshots: jobs, approvals, the confirm page, home, the seven looks, and VI & NetApp tabs (1.153.0) - 1280 and 800, light and dark - no script error, no CSP violation, no side scroll ($shots)"
     else fail "screenshots" "$(cat "$work/shots.txt")"; fi
 else echo "SKIP  screenshots: no Chrome or Chromium here"; fi
 
