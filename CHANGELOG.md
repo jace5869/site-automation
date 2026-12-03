@@ -1,11 +1,15 @@
 # Changelog
 
 ## 1.153.0 — 2026-12-03
-- **VMware CSR — automatic ESXi DNS domain workaround (`vmware_cert_fix_host_domain`, default `true`):**
-  - Before generating an ESXi CSR in **VMware - certificate request** and **VMware - certificate renewal**, if the host's `dnsConfig.domainName` is empty (or `hostName` differs only in case) and its vCenter name is an FQDN whose first label matches `hostName` (case-insensitive), `site_vmware_certs` sets `hostName` (lower-case label) and `domainName` (the rest of the vCenter name) via vCenter's `HostNetworkSystem.UpdateDnsConfig` API (no SSH), re-reads the host, prints `set DNS domain on <host>: <domain>` (`would set` in Check mode), and then makes the CSR.
-  - Hosts using DHCP DNS (`dnsConfig.dhcp: true`) or whose names do not line up are left unchanged and print `INFO SA-VMCERT-24` with the `esxcli system hostname set` command.
-  - Added the survey question **Fix a missing ESXi DNS domain before the CSR?** (default `yes`) to **VMware - certificate request** and **VMware - certificate renewal**, updated `docs/VMWARE.md`, `docs/VARIABLES_REFERENCE.md`, and `aap/extra_vars/`.
-- **To set up:** Run **AAP - set up job templates** to add the survey question on **VMware - certificate request** and **VMware - certificate renewal** (enabled by default; requires `Host.Config.Network` on the vCenter credential when fixing an ESXi host's DNS domain). See [docs/VMWARE.md](docs/VMWARE.md).
+- **ESXi hosts with no DNS domain (`vmware_cert_fix_host_domain`, default `true`):** ESXi below 9.0 ignores the requested names and puts its own host name in the CSR, so hosts without a DNS domain failed with `SA-VMCERT-23`. Before the CSR, **VMware - certificate request** and **VMware - certificate renewal** now set a missing DNS domain (or a host name that differs only in case) through vCenter when the host's vCenter name is its FQDN, re-read the host, and print `set DNS domain on <host>: <domain>` (`would set` in check mode). DHCP DNS, names that don't line up or a refused change leave the host alone and print `INFO SA-VMCERT-24` with the `esxcli system hostname set` command. Form question **Fix a missing ESXi DNS domain before the CSR?** (default yes).
+- **Maintenance mode:** `vmware_cert_request_maintenance` now defaults to `false`.
+- **To set up:** Give the account in the VMware credential the vCenter privilege `Host.Config.Network` (Host > Configuration > Network configuration) on the hosts. Run **AAP - set up job templates** with these Variables to add the form question:
+
+  ```yaml
+  aap_templates_only: ["VMware - certificate request", "VMware - certificate renewal"]
+  ```
+
+  Existing forms keep their old answer defaults: in AAP, open **VMware - certificate request** > Survey > "Enter maintenance mode before CSR" and set the default to `false`.
 
 ## 1.152.0 — 2026-12-02
 - **Site portal Zero Trust tracker (`/portal/zta`, alias `/portal/zero-trust`, `zta_tracker.py`, `site_portal.py`, `static/zta.js`, `static/zta.css`):**

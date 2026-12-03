@@ -1278,6 +1278,19 @@ class EsxiFixHostDomain(unittest.TestCase):
                 self.assertIn("INFO SA-VMCERT-24:", res["domain_note"])
                 self.assertIn(want_cmd, res["domain_note"])
 
+    def test_empty_dns_label_is_not_an_fqdn(self):
+        for vc_name in ("esx01..example.mil", "esx01.example..mil", "esx01.example.mil."):
+            with self.subTest(vc_name=vc_name):
+                build, state = self._fake_esxi(vc_name, "esx01", "")
+                res = self._run(build)
+                if vc_name.endswith(".") and ".." not in vc_name:
+                    self.assertEqual(len(state["updates"]), 1)     # a trailing root dot is still a valid FQDN
+                    continue
+                self.assertEqual(state["updates"], [])
+                self.assertFalse(res["domain_changed"])
+                self.assertIn("INFO SA-VMCERT-24:", res["domain_note"])
+                self.assertIn("not an FQDN", res["domain_note"])
+
     def test_already_set_and_saved_csr_make_no_change(self):
         build, state = self._fake_esxi("esx01.example.mil", "esx01", "example.mil")
         res = self._run(build)

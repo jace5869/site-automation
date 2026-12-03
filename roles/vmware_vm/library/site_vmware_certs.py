@@ -508,8 +508,9 @@ def _esxi_fix_host_domain(content, esxi, check_mode):
     vc_name = str(getattr(esxi, "name", "") or "").strip().rstrip(".")
     parts = vc_name.split(".", 1) if vc_name and "." in vc_name and not _ip(vc_name) else []
     vc_label = parts[0].strip() if len(parts) == 2 else ""
-    vc_domain = parts[1].strip().strip(".") if len(parts) == 2 else ""
-    vc_is_fqdn = bool(vc_label and vc_domain and ".." not in vc_domain)
+    vc_domain = parts[1].strip() if len(parts) == 2 else ""
+    # every DNS label must be present: "esx01..example.mil" or ".example.mil" is not an FQDN (review 1.153.0)
+    vc_is_fqdn = bool(vc_label and vc_domain and all(vc_domain.split(".")))
     want_host = vc_label.lower()
     want_domain = vc_domain.lower()
     cmd = ("esxcli system hostname set --host=%s --domain=%s" % (want_host, want_domain)
