@@ -149,6 +149,9 @@ class RequestTests(unittest.TestCase):
                         return 200, [{"name": "TEAM A", "sys_id": "group"}, {"name": "Team AB", "sys_id": "wrong"}]
                     if method == "GET":
                         query = parse_qs(urlsplit(path).query)
+                        if query.get("sysparm_display_value") == ["all"]:
+                            self.assertEqual(sum(sleeps), 17)
+                            return 200, {"assignment_group": {"display_value": "Team A", "value": "group"}}
                         self.assertEqual(query["sysparm_query"], ["request_item=ritm^ORDERBYsys_id"])
                         offset = int(query["sysparm_offset"][0])
                         limit = int(query["sysparm_limit"][0])
@@ -165,15 +168,58 @@ class RequestTests(unittest.TestCase):
                 _, messages = followup(call, request, {}, "", False, task_wait=7)
                 tasks = snapshots[-1]
                 self.assertEqual(patches, ["table/sc_req_item/ritm"] + ["table/sc_task/" + t for t in tasks])
-                self.assertEqual(messages[0], "RITM01 assigned to Team A (RITM + %d SCTASK)" % len(tasks))
-                self.assertEqual(sleeps, [5, 2])
+                self.assertIn("RITM01 assigned to Team A (RITM + %d SCTASK)" % len(tasks), messages)
+                self.assertEqual(sleeps, [5, 2, 10])
                 if tasks:
                     self.assertEqual(reads, [(0, 0), (5, 0), (5, 100), (7, 0), (7, 100)])
                     self.assertEqual(notes, [])
                 else:
                     self.assertEqual(reads, [(0, 0), (5, 0), (7, 0)])
                     self.assertIn("No SCTASK appeared for RITM01 within 7 seconds", notes[0])
-                    self.assertEqual(messages[1], "INFO SA-CERTREQ-07: " + notes[0])
+                    self.assertIn("INFO SA-CERTREQ-07: " + notes[0], messages)
+                    self.assertFalse(any("SA-CERTREQ-01" in line for line in messages))
+
+    def test_catalog_assignment_overwritten_refused_or_ignored(self):
+        request = {"id": "ritm", "number": "RITM01", "team": "Team A", "csr": CSR}
+        for outcome in ("overwritten", "forbidden", "ignored", "bodyless", "unreadable"):
+            with self.subTest(outcome=outcome), patch("site_cert_request_followup.time.sleep") as sleep:
+                notes = []
+                def call(method, path, body=None):
+                    if path.startswith("table/sys_user_group?"):
+                        return 200, [{"name": "Team A", "sys_id": "a"}]
+                    if path.startswith("table/sc_task?"):
+                        return 200, [{"sys_id": "task"}]
+                    if body and "work_notes" in body:
+                        notes.append(body["work_notes"])
+                        return 200, {}
+                    self.assertEqual(parse_qs(urlsplit(path).query)["sysparm_display_value"], ["all"])
+                    task = "/sc_task/" in path
+                    if method == "PATCH" and task:
+                        if outcome == "forbidden":
+                            return 403, "write denied"
+                        if outcome == "bodyless":
+                            return 204, {}
+                    if method == "GET" and task and outcome == "unreadable":
+                        return 503, "read unavailable"
+                    other = task and (outcome == "ignored" or method == "GET" and sleep.called)
+                    return 200, {"number": {"value": "SCTASK01" if task else "RITM01"},
+                                 "assignment_group": {"value": "b" if other else "a",
+                                                      "display_value": "Fixed Group" if other else "Team A"}}
+
+                _, messages = followup(call, request, {}, "", False, task_wait=0, assign_recheck=3)
+                sleep.assert_called_once_with(3)
+                output = "\n".join(messages)
+                self.assertIn("sc_req_item RITM01: PATCH HTTP 200, assignment_group Team A", output)
+                self.assertIn("sc_task SCTASK01" if outcome != "unreadable" else "GET HTTP 503", output)
+                self.assertEqual(notes, ["please assign to Team A"])
+                self.assertEqual("SA-CERTREQ-01" in output, outcome in ("forbidden", "ignored"))
+                self.assertEqual("write ACL" in output, outcome == "forbidden")
+                self.assertEqual("SA-CERTREQ-06: SCTASK01 group was changed back to Fixed Group" in output,
+                                 outcome in ("overwritten", "bodyless"))
+                if outcome == "ignored":
+                    self.assertIn("PATCH HTTP 200, assignment_group Fixed Group", output)
+                if outcome == "forbidden":
+                    self.assertIn("write denied", output)
 
     def test_grouped_work_note_contains_hosts_and_each_safe_pem(self):
         csrs = [cert_request_csr(dict(CSR, host=host, csr=pem))
@@ -297,6 +343,11 @@ def request(url, method, data=None):
                     ritm = "unreadable" if stem == os.getenv("SA_UNREADABLE_RITM") else att["table_sys_id"][0]
                     result.append({"sys_id": "att", "file_name": att["file_name"][0], "table_name": "sc_req_item",
                                    "table_sys_id": ritm})
+        elif query.get("sysparm_display_value") == ["all"]:
+            writes = [json.loads(body) for verb, url, body in events
+                      if verb == "PATCH" and urlsplit(url).path == path.path and "assignment_group" in json.loads(body)]
+            group = writes[-1]["assignment_group"] if writes and "/sc_task/" not in path.path else ""
+            result = {"assignment_group": {"value": group, "display_value": "TEAM " + group if group else ""}}
         elif path.path.endswith("/sc_req_item/unreadable"):
             status = 403
         elif os.getenv("SA_GROUP_TEST") and "/sc_req_item/ritm-" in path.path:
@@ -337,7 +388,7 @@ def request(url, method, data=None):
 def open_url(url, method, data=None, **kwargs):
     status, result = request(url, method, data)
     if status >= 400:
-        raise HTTPError(url, status, "", {}, None)
+        raise HTTPError(url, status, "Forbidden", {}, io.BytesIO(b'{"error":{"message":"rule blocked write"}}'))
     response = io.BytesIO(json.dumps(result).encode())
     response.status = status
     return response
@@ -444,7 +495,7 @@ class CatalogRun(unittest.TestCase):
                          "_cat": {"id": "item", "name": "PKI", "answers": {"names": "{host}"}, "csr_var": "csr",
                                   "names_var": "", "errors": []},
                          "_cat_key": "{{ [_sn_url, '', {}, '', ''] | to_json }}",
-                         "cert_request_team": teams, "cert_request_task_wait": 0,
+                         "cert_request_team": teams, "cert_request_task_wait": 0, "cert_request_assign_recheck": 0,
                          "cert_request_team_hosts": {"TEAM A": ["lnx*"], "TEAM B": ["esx*"]},
                          "cert_request_zip": "Yes" if not grouped else "No",
                          **({} if grouped else {"cert_request_one_ritm": "No"})},
@@ -495,6 +546,7 @@ class CatalogRun(unittest.TestCase):
     def test_per_csr_orders_with_team_assignment_and_zip_write_refusals(self):
         proc, sent, hosts = self.run_catalog(["TEAM A", "TEAM B"], False)
         self.assertIn("INFO SA-CERTREQ-01", proc.stdout)
+        self.assertIn("rule blocked write", proc.stdout)
         self.assertIn("INFO SA-CERTREQ-02", proc.stdout)
         self.assertIn("INFO SA-CERTREQ-03", proc.stdout)
         self.assertIn("INFO SA-CERTREQ-05: win01 CSR file also holds a private key - not copied", proc.stdout)

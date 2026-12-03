@@ -277,5 +277,7 @@ cert_request_team_hosts: {}
 cert_request_one_ritm: true
 # Seconds to wait for catalog tasks to appear before assigning the selected group.
 cert_request_task_wait: 120
+# Seconds before verifying RITM and catalog task assignment groups.
+cert_request_assign_recheck: 10
 # Include the PEM in a work note when ordering per CSR.
 cert_request_csr_in_work_note: true

@@ -33,6 +33,7 @@
     ca_path: "{{ servicenow_ca_path | default(omit, true) }}"
     timeout: "{{ servicenow_timeout }}"
     task_wait: "{{ cert_request_task_wait }}"
+    assign_recheck: "{{ cert_request_assign_recheck }}"
     request: "{{ _cert_ritm }}"
     bundle: "{{ _cert_ritm_bundle }}"
     bundle_location: "{{ _cert_request_bundle_location | default('') }}"

@@ -53,6 +53,8 @@ For each new RITM it checks immediately and every five seconds throughout
 This catches tasks that appear at different times. It then assigns the RITM and every task
 seen and prints the task count. Set the wait to zero for a single check.
 If no task appears it prints an INFO message and adds a work note.
+After assigning, the job waits `cert_request_assign_recheck` seconds (default 10) and reads
+each record again. The output shows each write and read status and the assignment group returned.
 
 **Bundle the CSRs into one zip (for the PKI site's bulk upload)** (`cert_request_zip`) defaults
 to **No**. Enable it for VMware share or email delivery or to add a bulk ZIP when ordering per CSR.
@@ -66,11 +68,12 @@ to add a work note with the copy location. A fallback copy on the execution node
 
 | Code | Meaning | Fix |
 |---|---|---|
-| `SA-CERTREQ-01` | INFO — assignment could not be completed | Check the group name and the Table API access to the RITM and catalog tasks. |
+| `SA-CERTREQ-01` | INFO — ServiceNow rejected or ignored the assignment | Check the HTTP status, returned group and error message. For HTTP 403, check assignment group write access. |
 | `SA-CERTREQ-02` | INFO — ZIP attachment could not be uploaded | Check allowed extensions, size limits and attachment ACLs. Use the copy location in the job output or work note. |
 | `SA-CERTREQ-03` | INFO — work note could not be written | Grant the ServiceNow credential write access to `sc_req_item.work_notes`. |
 | `SA-CERTREQ-04` | INFO — VMware ZIP could not be saved | Check the destination path and write access. |
 | `SA-CERTREQ-05` | INFO — a CSR file also contains a private key | Keep the key in a separate file. The job omits the CSR from the ZIP and CSR work note. |
+| `SA-CERTREQ-06` | INFO — ServiceNow changed the group after assignment | Ask the ServiceNow admin to review the flow, business rule or fixed catalog task group. |
 | `SA-CERTREQ-06` | INFO — the email with the ZIP failed | The job retries once with the individual CSRs. Check the relay's size and attachment limits. |
 | `SA-CERTREQ-07` | INFO — the RITM has no visible catalog tasks after the configured wait | Check the catalog flow and assign any later tasks to the selected group. |
 | `SA-CERTREQ-08` | INFO — the catalog question refused the ZIP | The job uses the first CSR for the question and tries to attach the ZIP to the RITM. Check the question’s file restrictions. |

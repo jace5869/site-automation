@@ -1895,6 +1895,7 @@ File: `roles/servicenow/defaults/main.yml`
 | `cert_request_team_hosts` | `{}` | Map each ServiceNow assignment group to its host globs for multi-team orders. |
 | `cert_request_one_ritm` | `true` | Create one catalog request per team for the run, or one for all CSRs when no team is selected. |
 | `cert_request_task_wait` | `120` | Seconds to wait for catalog tasks to appear before assigning the selected group. |
+| `cert_request_assign_recheck` | `10` | Seconds before verifying RITM and catalog task assignment groups. |
 | `cert_request_csr_in_work_note` | `true` | Include the PEM in a work note when ordering per CSR. |
 
 ## servicenow_insights

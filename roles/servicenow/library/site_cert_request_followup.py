@@ -6,6 +6,7 @@ import json
 import os
 import tempfile
 import time
+from urllib.error import HTTPError
 from urllib.parse import quote, urlencode
 
 from ansible.module_utils.basic import AnsibleModule
@@ -18,16 +19,16 @@ def assignment_targets(call, ritm, team, task_wait):
         return "", [], "check the assignment group name"
     status, groups = call("GET", "table/sys_user_group?" + urlencode(dict(fields, sysparm_query="name=" + team)))
     if status != 200:
-        return "", [], "check read access to sys_user_group (HTTP %s)" % status
+        return "", [], "group lookup returned HTTP %s, %s" % (status, groups)
     matches = {row["sys_id"] for row in groups if row.get("sys_id") and row.get("name", "").casefold() == team.casefold()}
     if not matches:
         # A partial token search gives better candidates than sampling only the first page of groups.
         token = max(team.split(), key=len)
-        _, nearby = call("GET", "table/sys_user_group?" + urlencode(dict(fields, sysparm_query="nameLIKE" + token)))
-        names = {row["name"].casefold(): row["name"] for row in nearby if row.get("name")}
+        nearby_status, nearby = call("GET", "table/sys_user_group?" + urlencode(dict(fields, sysparm_query="nameLIKE" + token)))
+        names = {row["name"].casefold(): row["name"] for row in nearby if row.get("name")} if nearby_status == 200 else {}
         if not names:
-            _, sample = call("GET", "table/sys_user_group?" + urlencode(fields))
-            names = {row["name"].casefold(): row["name"] for row in sample if row.get("name")}
+            sample_status, sample = call("GET", "table/sys_user_group?" + urlencode(fields))
+            names = {row["name"].casefold(): row["name"] for row in sample if row.get("name")} if sample_status == 200 else {}
         suggestions = difflib.get_close_matches(team.casefold(), sorted(names), n=3, cutoff=0.5)
         hint = "did you mean %s?" % ", ".join(names[name] for name in suggestions) if suggestions else ""
         return "", [], "%scheck the exact name in cert_request_teams" % (hint + " " if hint else "")
@@ -44,7 +45,7 @@ def assignment_targets(call, ritm, team, task_wait):
                       "sysparm_limit": 100, "sysparm_offset": offset}
             status, rows = call("GET", "table/sc_task?" + urlencode(params))
             if status != 200:
-                return group, list(tasks), "check read access to sc_task (HTTP %s)" % status
+                return group, list(tasks), "catalog task lookup returned HTTP %s, %s" % (status, rows)
             for row in rows:
                 if row.get("sys_id"):
                     tasks["table/sc_task/" + quote(row["sys_id"], safe="")] = None
@@ -57,7 +58,75 @@ def assignment_targets(call, ritm, team, task_wait):
         time.sleep(min(5, remaining))
 
 
-def followup(call, request, bundle, bundle_location, csr_in_note, task_wait=120):
+def group_value(row):
+    field = row.get("assignment_group") if isinstance(row, dict) else None
+    if isinstance(field, dict):
+        value = field.get("value")
+        return value, field.get("display_value") or value or "(empty)"
+    return field, "(not returned)" if field is None else field or "(empty)"
+
+
+def assign_records(call, paths, number, group, team, recheck, messages):
+    query = "?" + urlencode({"sysparm_fields": "number,assignment_group", "sysparm_display_value": "all"})
+    writes = []
+    changed = False
+    for path in paths:
+        status, result = call("PATCH", path + query, {"assignment_group": group})
+        value, label = group_value(result)
+        detail = "PATCH HTTP %s, assignment_group %s" % (status, label)
+        if status in (200, 204):
+            if value is None:
+                # A bodyless PATCH cannot establish what was set before the delayed check.
+                read_status, row = call("GET", path + query)
+                value, label = group_value(row)
+                detail += ", initial GET HTTP %s, assignment_group %s" % (read_status, label)
+                if read_status != 200:
+                    detail += " (%s)" % row
+            if value == group:
+                changed = True
+        else:
+            detail += " (%s)" % result
+        writes.append((path, status, value, detail))
+
+    time.sleep(recheck)
+    complete = True
+    for path, status, initial, detail in writes:
+        read_status, row = call("GET", path + query)
+        current, label = group_value(row)
+        table = path.split("/")[1]
+        record = row.get("number") if isinstance(row, dict) else None
+        if isinstance(record, dict):
+            record = record.get("display_value") or record.get("value")
+        record = record or (number if table == "sc_req_item" else path.rsplit("/", 1)[1])
+        messages.append("%s %s: %s. Recheck GET HTTP %s, assignment_group %s%s." %
+                        (table, record, detail, read_status, label, " (%s)" % row if read_status != 200 else ""))
+        if isinstance(status, int) and 400 <= status < 500:
+            fix = " Fix: check the assignment_group write ACL on %s." % table if status == 403 else ""
+            message = "INFO SA-CERTREQ-01: %s refused assignment to %s (%s).%s" % (record, team, detail, fix)
+        elif status not in (200, 204) or read_status != 200 or current is None:
+            message = "INFO: %s assignment to %s could not be verified." % (record, team)
+        elif current == group:
+            changed = True
+            continue
+        elif initial == group:
+            cause = "a flow, business rule or the catalog task's fixed group"
+            fix = "let the catalog task take its group from the RITM, or remove the fixed group"
+            if table == "sc_req_item":
+                cause = "a flow or business rule"
+                fix = "check the flow or business rule that sets the RITM assignment group"
+            message = ("INFO SA-CERTREQ-06: %s group was changed back to %s by ServiceNow (%s) after the job set %s. "
+                       "Fix: ask the ServiceNow admin to %s." % (record, label, cause, team, fix))
+        elif initial is None:
+            message = "INFO: %s recheck found %s. The initial assignment to %s could not be verified." % (record, label, team)
+        else:
+            message = "INFO SA-CERTREQ-01: %s did not take assignment to %s (%s). Recheck found %s." % (
+                record, team, detail, label)
+        complete = False
+        messages.append(message)
+    return changed, complete
+
+
+def followup(call, request, bundle, bundle_location, csr_in_note, task_wait=120, assign_recheck=10):
     number = request["number"]
     ritm = request["id"]
     item = "table/sc_req_item/" + quote(ritm, safe="")
@@ -66,20 +135,12 @@ def followup(call, request, bundle, bundle_location, csr_in_note, task_wait=120)
     team = request["team"]
     if team:
         group, tasks, why = assignment_targets(call, ritm, team, task_wait)
-        failed = []
+        complete = False
         if group:
-            for path in [item] + tasks:
-                status, result = call("PATCH", path + "?sysparm_fields=assignment_group", {"assignment_group": group})
-                assigned = result.get("assignment_group") if isinstance(result, dict) else None
-                if isinstance(assigned, dict):
-                    assigned = assigned.get("value")
-                if status in (200, 204) and (status == 204 or assigned == group):
-                    changed = True
-                else:
-                    failed.append(path.split("/")[1])
-        if why or failed:
-            fix = why or "check the assignment_group write ACL on " + ", ".join(sorted(set(failed)))
-            messages.append("INFO SA-CERTREQ-01: %s assignment to %s was incomplete. Fix: %s." % (number, team, fix))
+            changed, complete = assign_records(call, [item] + tasks, number, group, team, assign_recheck, messages)
+        if why:
+            messages.append("INFO: %s assignment to %s was incomplete: %s." % (number, team, why))
+        if why or not complete:
             notes.append("please assign to " + team)
         else:
             messages.append("%s assigned to %s (RITM + %d SCTASK)" % (number, team, len(tasks)))
@@ -137,7 +198,7 @@ def main():
         argument_spec=dict(url=dict(type="str", required=True), user=dict(type="str", required=True),
                            password=dict(type="str", required=True, no_log=True), validate_certs=dict(type="bool", default=True),
                            ca_path=dict(type="path"), timeout=dict(type="int", default=30),
-                           task_wait=dict(type="int", default=120),
+                           task_wait=dict(type="int", default=120), assign_recheck=dict(type="int", default=10),
                            request=dict(type="dict", required=True), bundle=dict(type="dict", default={}),
                            bundle_location=dict(type="str", default=""), csr_in_note=dict(type="bool", default=True)),
         supports_check_mode=True,
@@ -156,15 +217,28 @@ def main():
                           validate_certs=params["validate_certs"], ca_path=params["ca_path"], timeout=params["timeout"],
                           follow_redirects="none") as response:
                 status, raw = response.status, response.read()
+        except HTTPError as error:
+            try:
+                with error:
+                    raw = error.read().decode("utf-8", errors="replace").strip()
+            except OSError:
+                raw = ""
+            try:
+                detail = json.loads(raw).get("error", {})
+            except (ValueError, AttributeError):
+                detail = raw
+            if isinstance(detail, dict):
+                detail = " - ".join(str(detail[key]) for key in ("message", "detail") if detail.get(key))
+            return error.code, detail or error.reason or "no error message returned"
         except Exception as error:
-            return getattr(error, "code", "unavailable"), []
+            return "unavailable", str(error)
         try:
             return status, json.loads(raw).get("result", [])
         except (ValueError, AttributeError):
             return status, []
 
     changed, messages = followup(call, params["request"], params["bundle"], params["bundle_location"],
-                                 params["csr_in_note"], max(0, params["task_wait"]))
+                                 params["csr_in_note"], max(0, params["task_wait"]), max(0, params["assign_recheck"]))
     module.exit_json(changed=changed, messages=messages)
 
 

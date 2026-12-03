@@ -3,7 +3,7 @@
 ## 1.153.1 — 2026-12-03
 
 - VMware on-demand, Linux and Windows catalog jobs now open one RITM per selected team, or one for the run when no team is selected. Each RITM carries its hosts’ individual CSRs and a work note listing the hosts and PEMs. For multiple CSRs the catalog attachment question takes a ZIP with a manifest. If the question refuses the ZIP, the job uses the first CSR and attaches the ZIP to the RITM. Choose **No** for **One ServiceNow request for this run?** to order per CSR.
-- Assignment waits up to `cert_request_task_wait` seconds (default 120) for catalog tasks. The job reports the RITM and task count and leaves a work note if no task appears.
+- Assignment waits up to `cert_request_task_wait` seconds (default 120) for catalog tasks. The job reports the RITM and task count and leaves a work note if no task appears. It rechecks each assignment after `cert_request_assign_recheck` seconds (default 10) and reports the HTTP status and returned group so admins can distinguish refused writes from later group changes.
 - VMware CSR name failures (`SA-VMCERT-23`) show the actual CN and SANs and list the affected ESXi hosts together with the hostname correction.
 - **To set up:** Run **AAP - set up job templates** with the following Variables to refresh the surveys.
 
