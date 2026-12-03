@@ -1960,8 +1960,8 @@ Grant the vCenter credential `Host.Config.Maintenance` on each ESXi host whose m
 To enable **Assign the request to (team)**, set `cert_request_teams` and `cert_request_team_hosts` in inventory
 and run **AAP - set up job templates**. Each selected team with new CSRs gets one ServiceNow
 request by default. Unmatched hosts go to the first selected team. With no selection, all new
-CSRs share one request. The job includes a ZIP with a manifest in the catalog question for
-multiple CSRs, attaches the individual CSRs and records the hosts and PEMs together in a work note.
+CSRs share one request. The job attaches each CSR individually and records the hosts and PEMs in one work note.
+For multiple CSRs it also attaches a ZIP with a manifest for PKI staff.
 Choose **No** for **One ServiceNow request for this run?** to order per CSR.
 
 Enable **Bundle the CSRs into one zip (for the PKI site's bulk upload)** for share or email delivery.

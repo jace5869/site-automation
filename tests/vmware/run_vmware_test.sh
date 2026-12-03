@@ -2919,7 +2919,7 @@ EOPY
         -- "already"
     old_pk="$("$py" -c "import json,sys; print(json.load(open(sys.argv[1]))['public_key_sha256'])" "$t_dir/$empty_host/request.json")"
     run "targeted request ($empty_host), vmware_cert_request_replace_pending: true issues new CSR" ok \
-        vmware_cert_request.yml -e "{\"vmware_cert_request_for\": [\"$empty_host\"], \"vmware_cert_request_servicenow\": false, \"vmware_cert_request_dir\": \"$t_dir\", \"vmware_cert_request_replace_pending\": true}" \
+        vmware_cert_request.yml -e "{\"vmware_cert_request_for\": [\"$empty_host\"], \"vmware_cert_request_servicenow\": false, \"vmware_cert_request_dir\": \"$t_dir\", \"vmware_cert_request_replace_pending\": true, \"vmware_cert_request_maintenance\": true}" \
         -- "already in" "forced -"
     new_pk="$("$py" -c "import json,sys; print(json.load(open(sys.argv[1]))['public_key_sha256'])" "$t_dir/$empty_host/request.json")"
     [ -n "$new_pk" ] && [ "$new_pk" != "$old_pk" ] \

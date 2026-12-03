@@ -22,6 +22,8 @@ _vspec = importlib.util.spec_from_file_location("ansible.module_utils.site_vmwar
 site_vmware_cert_verify = importlib.util.module_from_spec(_vspec)
 sys.modules["ansible.module_utils.site_vmware_cert_verify"] = site_vmware_cert_verify
 _vspec.loader.exec_module(site_vmware_cert_verify)
+import ansible.module_utils
+ansible.module_utils.__path__.append(os.path.join(os.path.dirname(__file__), "..", "roles", "vmware_vm", "module_utils"))
 import site_vmware_snapshots as m  # noqa: E402
 import site_vmware_alarms as al  # noqa: E402
 import site_vmware_esxi_security as es  # noqa: E402
@@ -1191,7 +1193,7 @@ class EsxiFixHostDomain(unittest.TestCase):
         def build():
             state["reads"] += 1
             return NS(
-                name=vc_name,
+                name=vc_name, _moId="host-7",
                 config=NS(network=NS(dnsConfig=state["dns"], vnic=[nic]), product=NS(version="8.0.3")),
                 configManager=NS(
                     networkSystem=NS(UpdateDnsConfig=update_dns),
@@ -1242,6 +1244,30 @@ class EsxiFixHostDomain(unittest.TestCase):
         self.assertEqual(off["domain_note"], "")
         self.assertEqual(off["code"], "SA-VMCERT-23")
 
+    def test_domain_joined_host_uses_esxcli_then_reads_dns_for_csr(self):
+        build, state = self._fake_esxi("ESX01.example.mil", "ESX01", "")
+
+        def joined():
+            host = build()
+            host.configManager.networkSystem.UpdateDnsConfig = Mock(side_effect=vcert.vim.fault.HostInDomain())
+            return host
+
+        def hostname_set(moid, method, args):
+            self.assertEqual((moid, method, args), ("host-7", "system.hostname.set", [("fqdn", "esx01.example.mil")]))
+            state["dns"].hostName, state["dns"].domainName = "esx01", "example.mil"
+
+        with patch.object(vcert.Esxcli, "__init__", return_value=None), patch.object(vcert.Esxcli, "run", side_effect=hostname_set):
+            result = self._run(joined)
+        self.assertTrue(result["domain_changed"])
+        self.assertEqual(result["error"], "")
+        self.assertIn("esx01.example.mil", result["csr_names"])
+
+        state["dns"].domainName = ""
+        with patch.object(vcert, "Esxcli", side_effect=RuntimeError("unavailable")):
+            result = self._run(joined)
+        self.assertIn("INFO SA-VMCERT-24", result["domain_note"])
+        self.assertIn("--fqdn=esx01.example.mil", result["domain_note"])
+
     def test_upper_case_host_sets_lowercase_label_and_domain(self):
         for cur_domain in ("example.mil", ""):
             with self.subTest(cur_domain=cur_domain):
@@ -1260,14 +1286,14 @@ class EsxiFixHostDomain(unittest.TestCase):
         self.assertFalse(res["domain_changed"])
         self.assertIn("INFO SA-VMCERT-24:", res["domain_note"])
         self.assertIn("DHCP", res["domain_note"])
-        self.assertIn("esxcli system hostname set --host=esx01 --domain=example.mil", res["domain_note"])
+        self.assertIn("esxcli system hostname set --fqdn=esx01.example.mil", res["domain_note"])
         self.assertEqual(res["code"], "SA-VMCERT-23")
 
     def test_mismatch_no_change_coded_info_with_esxcli(self):
         cases = [
-            ("esx01.example.mil", "esx99", "", "esxcli system hostname set --host=esx01 --domain=example.mil"),
+            ("esx01.example.mil", "esx99", "", "esxcli system hostname set --fqdn=esx01.example.mil"),
             ("esx01", "esx01", "", "esxcli system hostname set --host=esx01 --domain=<domain>"),
-            ("esx01.example.mil", "ESX01", "other.example.mil", "esxcli system hostname set --host=esx01 --domain=example.mil"),
+            ("esx01.example.mil", "ESX01", "other.example.mil", "esxcli system hostname set --fqdn=esx01.example.mil"),
         ]
         for vc_name, host_name, domain_name, want_cmd in cases:
             with self.subTest(vc_name=vc_name, host_name=host_name, domain_name=domain_name):

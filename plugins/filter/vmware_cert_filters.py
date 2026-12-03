@@ -233,7 +233,7 @@ def vmware_cert_plan(certs, opts=None):
 
 def vmware_cert_ritm(number):
     """Unreadable Table API records have a table/id label instead of a request number."""
-    return number if number and not number.startswith("sc_req_item ") else ""
+    return number if number and number != "-" and not number.startswith("sc_req_item ") else ""
 
 
 def vmware_cert_pending_inputs(items, directories, on_ticket, catalog_csrs=()):
@@ -375,6 +375,12 @@ def vmware_cert_csr_result(due, made, opts=None):
                      file_name="%s-%s.%s" % (base, hashlib.sha256(m["csr"].encode("utf-8")).hexdigest()[:8], o.get("ext", "csr")))
             if has_pending and replace_pending:
                 r["replaced_pending"] = True
+        if r["status"] in ("made", "would make") and not replay and o.get("catalog_off"):
+            for source in ("tickets", "earlier_ritms"):
+                earlier = (o.get(source) or {}).get(c["id"])
+                if re.fullmatch(r"RITM[0-9]+", earlier or "", re.I):
+                    r["earlier_request_note"] = "earlier request %s holds an older CSR - close it" % earlier
+                    break
         out.append(r)
     return {"host": "vmware", "check": CHECK, "content_type": o.get("content_type", "text/plain"),
             "retry_txt": bool(o.get("retry_txt", True)), "certs": out}
@@ -429,7 +435,12 @@ def vmware_cert_report(plan, result, not_checked, table, opts=None):
         if "planned_sans" in r or r.get("status") == "made" or r.get("csr_subject"):
             what += " | %s: %s" % ("Planned SANs" if "planned_sans" in r else "CSR SANs",
                                    ", ".join(r.get("sans") or []) or "none")
-        rows.append([c.get("days"), c.get("expires"), c.get("name"), c.get("signer"), tickets.get(c["id"], "-"), what])
+        ticket = tickets.get(c["id"], "-")
+        if o.get("request_ritms") is not None and r.get("status") in ("made", "would make"):
+            ticket = o["request_ritms"].get(r["host"], "-")
+        if r.get("earlier_request_note"):
+            what += " | " + r["earlier_request_note"]
+        rows.append([c.get("days"), c.get("expires"), c.get("name"), c.get("signer"), ticket, what])
         rs.append("critical" if int(c.get("days", 0)) < 0 or r.get("status") == "failed" else "warning")
     sections = []
     if rows and ro:
@@ -445,7 +456,7 @@ def vmware_cert_report(plan, result, not_checked, table, opts=None):
                                  "certificate renewal opens the incidents and makes the CSRs."})
     elif rows:
         sections.append({"title": "Due - the incident and the CSR of each", "status": "critical" if "critical" in rs else "warning",
-                         "columns": ["Days left", "Expires", "Name", "Signed by", "Ticket", "Renewal"], "rows": rows, "row_status": rs,
+                         "columns": ["Days left", "Expires", "Name", "Signed by", "RITM" if o.get("request_ritms") is not None else "Ticket", "Renewal"], "rows": rows, "row_status": rs,
                          "text": "A CSR is made where the key stays (vCenter, or the host) and attached to the certificate's incident, "
                                  "with what to do next. Signed by VMCA: renewed in vCenter, no CSR."})
     maint_rows = o.get("maintenance") or []
@@ -519,6 +530,9 @@ def vmware_cert_csr_email_doc(result, opts=None):
         "row_status": rs,
         "text": "Private keys stay on each ESXi host (or vCenter) and never leave it. Attached .csr file(s) correspond to these public-key fingerprints.",
     }]
+    notes = [c["host"] + ": " + c["earlier_request_note"] for c in certs if c.get("earlier_request_note")]
+    if notes:
+        sections.append({"title": "Earlier requests", "lines": notes})
     maint_rows = o.get("maintenance") or []
     if maint_rows:
         sections.append({

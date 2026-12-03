@@ -61,6 +61,7 @@
 - name: VMware certs | install | read the certificate of the vCenter or host the request is for (ServiceNow)
   ansible.builtin.include_tasks: cert_read.yml
   vars:
+    _vcert_exact_in: true
     _vcert_request_targets: "{{ _vci_targets.targets }}"
     _vcert_only_in: []
   when: _vci_source == 'servicenow' and _vci_ritm | length > 0
@@ -81,7 +82,7 @@
       {%-   set _ = out.append({'key': c.vcenter ~ '|' ~ c.kind ~ '|' ~ c.name, 'host': c.name,
                                 'stem': c.name ~ ('-machine-ssl' if c.kind == 'vcenter' else '') ~ '-',
                                 'expires': c.not_after | default(''), 'csr': '', 'csr_from_request': true, 'names': c.sans | default([]),
-                                'ritm': _vci_ritm, 'match_host': _vci_ritm | length > 0}) -%}
+                                'ritm': _vci_ritm, 'match_host': _vci_ritm | length > 0 and vmware_cert_install_verify_name | bool}) -%}
       {%- endfor -%}
       {{ out }}
   when: _vci_source == 'servicenow'

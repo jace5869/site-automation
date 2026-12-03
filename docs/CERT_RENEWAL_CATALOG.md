@@ -37,10 +37,10 @@ team with new CSRs gets one RITM. With no team selected, the job files one RITM 
 to ServiceNow. Host globs match case-insensitively. The first matching team in the selection wins,
 and the first selected team gets unmatched hosts. Previously ordered CSRs stay on their original requests.
 
-For one CSR the catalog question takes the CSR itself. For multiple CSRs it takes a team-specific
-ZIP containing the CSRs and `manifest.txt`. If the question refuses the ZIP, the job reports the
-refusal, uses the first CSR for the question and attaches the ZIP to the RITM. Each individual CSR
-is attached to the RITM for duplicate detection. One work note lists the hosts and their CSR PEMs.
+The catalog attachment question takes the first CSR. Each host’s CSR is attached individually to the
+RITM. If an upload fails, its receipt records the missing attachment so a rerun can repair the same
+RITM. Groups with multiple CSRs also get a ZIP with a manifest for PKI staff. One work note lists
+the hosts and their CSR PEMs.
 
 Choose **No** to order per CSR. The CSR question takes that CSR and retries as `.txt` when configured.
 Each new RITM gets its CSR PEM in a work note by default. In this mode, set
@@ -76,7 +76,6 @@ to add a work note with the copy location. A fallback copy on the execution node
 | `SA-CERTREQ-06` | INFO — ServiceNow changed the group after assignment | Ask the ServiceNow admin to review the flow, business rule or fixed catalog task group. |
 | `SA-CERTREQ-06` | INFO — the email with the ZIP failed | The job retries once with the individual CSRs. Check the relay's size and attachment limits. |
 | `SA-CERTREQ-07` | INFO — the RITM has no visible catalog tasks after the configured wait | Check the catalog flow and assign any later tasks to the selected group. |
-| `SA-CERTREQ-08` | INFO — the catalog question refused the ZIP | The job uses the first CSR for the question and tries to attach the ZIP to the RITM. Check the question’s file restrictions. |
 
 ## What a run does
 

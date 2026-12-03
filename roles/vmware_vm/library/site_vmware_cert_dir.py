@@ -542,7 +542,7 @@ def pending_entry(folder, base, it, embedded=False):
         return None
     req = req or {}
     entry = {
-        "host": host, "csr_file": csr_file, "request": req, "ritm": req.get("ritm", ""),
+        "host": host, "csr_file": csr_file, "request": req, "ritm": "" if req.get("ritm") == "-" else req.get("ritm", ""),
         "summary": "%s (%s)" % (folder.path(base), req.get("date") or "pending"),
     }
     try:
@@ -621,6 +621,7 @@ def reserve_requests(folder, items, replace=False, check_mode=False):
                     else:
                         row["pending"] = pending_entry(folder, base, it, embedded=True)
                 continue
+            row["earlier_ritm"] = (pending or {}).get("ritm") or external.get("ritm", "")
             row["generate"] = True
         return rows
     except Exception:
@@ -707,6 +708,8 @@ def write_requests(folder, items, check_mode=False, now=None, replace=False):
                 "ritm": it.get("ritm", ""),
                 "aap_job_id": str(it.get("aap_job_id", "")),
             }
+            if it.get("earlier_request_note"):
+                req_doc["earlier_request_note"] = it["earlier_request_note"]
             written.append({
                 "host": host,
                 "status": "would write",
@@ -736,13 +739,15 @@ def write_requests(folder, items, check_mode=False, now=None, replace=False):
             "ritm": it.get("ritm", ""),
             "aap_job_id": str(it.get("aap_job_id", "")),
         }
+        if it.get("earlier_request_note"):
+            req_doc["earlier_request_note"] = it["earlier_request_note"]
         status = "written"
         existing = pending_entry(folder, host, it) or {}
         saved = existing.get("request") or {}
         current = existing.get("csr")
         same_csr = current and current.rstrip("\n") == csr_text.rstrip("\n")
         if same_csr:
-            if req_doc["ritm"] and req_doc["ritm"] != saved.get("ritm"):
+            if req_doc["ritm"] not in ("", "-") and req_doc["ritm"] != saved.get("ritm"):
                 saved["ritm"] = req_doc["ritm"]
                 folder.write("%s/request.json" % host, json.dumps(saved, indent=2) + "\n")
             else:
@@ -768,6 +773,9 @@ def write_requests(folder, items, check_mode=False, now=None, replace=False):
             "request": req_doc,
         })
     return written
+
+
+_CSR_BUNDLE_NAME = re.compile(r"[a-zA-Z0-9_-]+-csr-bundle-[0-9]{8}-[0-9]{4}\.zip")
 
 
 def read_issued(
@@ -802,7 +810,7 @@ def read_issued(
     # Optional top-level CA files in <dest>/
     top_cas = []
     for fname in folder.listdir(""):
-        if fname.startswith(".") or folder.isdir(fname):
+        if fname.startswith(".") or _CSR_BUNDLE_NAME.fullmatch(fname) or folder.isdir(fname):
             continue
         ext = fname.rpartition(".")[2].lower() if "." in fname else ""
         if ext in allowed and ext != "csr" and fname != "request.json":
@@ -907,7 +915,7 @@ def read_issued(
 
         rec["expected_pubkey_sha256"] = expected_pk
         rec["expected_sans"] = list(it.get("names") or req_doc.get("sans") or csr_info.get("sans") or [])
-        rec["ritm"] = str(req_doc.get("ritm") or "")
+        rec["ritm"] = "" if req_doc.get("ritm") == "-" else str(req_doc.get("ritm") or "")
         if req_doc.get("old_cert_expires"):
             rec["old_expires"] = str(req_doc["old_cert_expires"])
         if req_doc.get("old_cert_sha256"):
@@ -915,7 +923,7 @@ def read_issued(
 
         cands = []
         for fname in files:
-            if fname == "request.json" or fname.lower().endswith(".csr"):
+            if fname == "request.json" or fname.lower().endswith(".csr") or _CSR_BUNDLE_NAME.fullmatch(fname):
                 continue
             ext = fname.rpartition(".")[2].lower() if "." in fname else ""
             if ext not in allowed:
@@ -1005,7 +1013,7 @@ _BUNDLE_WRITE_INFO = "INFO SA-CERTREQ-04: Could not save the CSR ZIP. Fix: check
 def write_bundle(folder, bundle):
     name = bundle.get("filename", "")
     try:
-        if not re.fullmatch(r"[a-zA-Z0-9_-]+-csr-bundle-[0-9]{8}-[0-9]{4}\.zip", name):
+        if not _CSR_BUNDLE_NAME.fullmatch(name):
             raise ValueError("invalid bundle filename")
         folder.write(name, base64.b64decode(bundle["b64"], validate=True))
     except (DirFail, OSError, ValueError, KeyError):

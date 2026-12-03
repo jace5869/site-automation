@@ -1,13 +1,9 @@
 #!/usr/bin/python
 """Order one catalog item and keep a discoverable attachment for each member CSR."""
 import base64
-import csv
-import hashlib
-import io
 import json
 import os
 import uuid
-import zipfile
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode
 
@@ -32,42 +28,6 @@ def upload_csr(call, table, target, csr):
     return attachment, status, name
 
 
-def bundle_members(call, csrs, prefix):
-    """Recover group membership from the archive when an individual paperclip is absent."""
-    wanted = {}
-    for csr in csrs:
-        pem = csr.get("csr_pem")
-        if pem:
-            key = csr["host"], hashlib.sha256(pem.encode()).hexdigest()
-            wanted.setdefault(key, []).append(csr["key"])
-    members = {}
-    offset = 0
-    while wanted:
-        query = {"sysparm_query": "file_nameSTARTSWITH" + prefix + "-^file_nameLIKE-csr-bundle-^file_nameENDSWITH.zip"
-                                  "^table_nameINsc_req_item,ZZ_YYsc_req_item^ORDERBYsys_id",
-                 "sysparm_fields": "sys_id,table_sys_id", "sysparm_limit": 100, "sysparm_offset": offset}
-        status, files = call("GET", "now/attachment?" + urlencode(query))
-        if status != 200 or not isinstance(files, list):
-            raise ValueError("grouped attachment lookup failed (HTTP %s)" % status)
-        for file in files:
-            status, data = call("GET", "now/attachment/" + quote(file["sys_id"], safe="") + "/file")
-            if status != 200:
-                raise ValueError("grouped ZIP could not be read (HTTP %s)" % status)
-            with zipfile.ZipFile(io.BytesIO(data)) as archive:
-                if "manifest.txt" not in archive.namelist():
-                    continue
-                with archive.open("manifest.txt") as manifest:
-                    for member in csv.DictReader(io.TextIOWrapper(manifest, encoding="utf-8"), delimiter="\t"):
-                        for key in wanted.get((member.get("Host"), member.get("CSR SHA-256")), []):
-                            record = {"table": "sc_req_item", "sys_id": file["table_sys_id"]}
-                            if record not in members.setdefault(key, []):
-                                members[key].append(record)
-        if len(files) < 100:
-            break
-        offset += len(files)
-    return members
-
-
 def attach_member(call, csr, target, row):
     attached, status, name = upload_csr(call, "sc_req_item", target, csr)
     if attached:
@@ -90,34 +50,14 @@ def order_group(call, csrs, bundle, catalog, answers, upload_table):
             row.update(status="failed", why=reason)
         return result
 
-    def order(attachment):
-        variables = dict(answers)
-        if question:
-            variables[question] = attachment
-        return call("POST", "sn_sc/servicecatalog/items/" + quote(catalog["id"], safe="") + "/order_now",
-                    {"sysparm_quantity": "1", "variables": variables})
-
-    attachment = ""
-    zip_question = False
-    zip_data = base64.b64decode(bundle["b64"]) if bundle else None
-    if question and bundle:
-        attachment, status = upload(call, upload_table, staging, bundle["filename"], zip_data, "application/zip")
-        zip_question = bool(attachment)
-    if zip_question:
-        status, response = order(attachment)
-        # Retry only a definitive form rejection. A timeout or server error may have created a request.
-        if status in (400, 403, 413, 415, 422):
-            zip_question = False
-    if not zip_question:
-        if question:
-            if bundle:
-                result["messages"].append("INFO SA-CERTREQ-08: ZIP refused for the catalog question (HTTP %s). "
-                                          "Using %s for the question and attaching the ZIP to the RITM."
-                                          % (status, first["order_name"]))
-            attachment, status, _ = upload_csr(call, upload_table, staging, first)
-            if not attachment:
-                return failure("the first CSR could not be uploaded for the question (HTTP %s)" % status)
-        status, response = order(attachment)
+    variables = dict(answers)
+    if question:
+        attachment, status, question_name = upload_csr(call, upload_table, staging, first)
+        if not attachment:
+            return failure("the first CSR could not be uploaded for the question (HTTP %s)" % status)
+        variables[question] = attachment
+    status, response = call("POST", "sn_sc/servicecatalog/items/" + quote(catalog["id"], safe="") + "/order_now",
+                            {"sysparm_quantity": "1", "variables": variables})
     if status != 200 or not isinstance(response, dict):
         detail = response.get("message", "") if isinstance(response, dict) else response
         return failure("the catalog order failed (HTTP %s): %.200s" % (status, detail))
@@ -133,13 +73,9 @@ def order_group(call, csrs, bundle, catalog, answers, upload_table):
     if status != 200 or not (ritm.get("sys_id") and ritm.get("number")):
         return failure("ordered %s, but its RITM ID and number could not be read; check ServiceNow before retrying" % number)
     result["ritm"] = {"id": ritm["sys_id"], "number": ritm["number"]}
-    zip_on_ritm = False
-    if zip_question:
-        status, location = call("GET", "now/attachment/" + quote(attachment, safe=""))
-        zip_on_ritm = status == 200 and isinstance(location, dict) and location.get("table_sys_id") == ritm["sys_id"]
-    if bundle and not zip_on_ritm:
+    if bundle:
+        zip_data = base64.b64decode(bundle["b64"])
         uploaded, status = upload(call, "sc_req_item", ritm["sys_id"], bundle["filename"], zip_data, "application/zip")
-        zip_on_ritm = bool(uploaded)
         if not uploaded:
             result["messages"].append("INFO SA-CERTREQ-02: %s refused the ZIP attachment (HTTP %s)."
                                       % (ritm["number"], status))
@@ -147,14 +83,15 @@ def order_group(call, csrs, bundle, catalog, answers, upload_table):
         row = rows[csr["key"]]
         row.update(sys_id=ritm["sys_id"], number=ritm["number"], request=number, status="ordered", again="", csr_where="attached to the request")
         # A question's CSR may already be visible to the next run's duplicate check.
-        if question and not zip_question and csr is first:
+        if question and csr is first:
             status, found = call("GET", "now/attachment?" + urlencode({
-                "sysparm_query": csr["query"], "sysparm_fields": "table_sys_id", "sysparm_limit": 20}))
+                "sysparm_query": csr["query"], "sysparm_fields": "table_sys_id,file_name", "sysparm_limit": 20}))
             if status == 200 and isinstance(found, list) and any(
-                    isinstance(entry, dict) and entry.get("table_sys_id") == ritm["sys_id"] for entry in found):
+                    isinstance(entry, dict) and entry.get("table_sys_id") == ritm["sys_id"] and entry.get("file_name") == question_name
+                    for entry in found):
                 continue
         attach_member(call, csr, ritm["sys_id"], row)
-        if row.get("attachment") == "missing" and not (zip_on_ritm and csr.get("csr_pem")):
+        if row.get("attachment") == "missing":
             # Even a one-member group can lose its CSR. Keep a searchable order receipt.
             name = csr["order_name"] + ".receipt.txt"
             note = "Ordered on %s. Individual CSR attachment missing.\n" % ritm["number"]
@@ -168,7 +105,7 @@ def main():
     module = AnsibleModule(argument_spec=dict(
         url=dict(required=True), user=dict(required=True), password=dict(required=True, no_log=True),
         validate_certs=dict(type="bool", default=True), ca_path=dict(type="path"), timeout=dict(type="int", default=30),
-        action=dict(choices=["order", "lookup", "repair"], default="order"), prefix=dict(),
+        action=dict(choices=["order", "repair"], default="order"),
         csrs=dict(type="list", elements="dict", required=True), bundle=dict(type="dict", default={}),
         catalog=dict(type="dict"), answers=dict(type="dict"), upload_table=dict()))
     p = module.params
@@ -186,20 +123,12 @@ def main():
             status, raw = error.code, error.read()
         except (URLError, OSError):
             return 0, "connection failed"
-        if method == "GET" and path.endswith("/file"):
-            return status, raw
         try:
             payload = json.loads(raw)
             return status, payload.get("result", payload.get("error", {}))
         except (ValueError, AttributeError):
             return status, {}
 
-    if p["action"] == "lookup":
-        try:
-            members = bundle_members(call, p["csrs"], p["prefix"])
-        except (ValueError, KeyError, zipfile.BadZipFile) as exc:
-            module.fail_json(msg="SA-CERTREQ-09: %s" % exc)
-        module.exit_json(changed=False, members=members)
     if p["action"] == "repair":
         rows = {}
         for csr in p["csrs"]:

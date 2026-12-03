@@ -237,7 +237,10 @@
       ansible.builtin.set_fact:
         _vcert_result: >-
           {{ _vcert.due | vmware_cert_csr_result(_vcert_made.made | default([]), {
-               'on_ticket': cert_csr_on_ticket | default({}),
+               'on_ticket': cert_csr_on_ticket | default({}), 'tickets': cert_csr_tickets | default({}),
+               'catalog_off': not (_vcr_sn_on and _vcert_sn),
+               'earlier_ritms': _vcp_reserved.rows | default([]) | selectattr('earlier_ritm', 'defined')
+                                | items2dict(key_name='id', value_name='earlier_ritm'),
                'reserved_pending': _vcp_reserved.rows | default([]) | vmware_cert_pending_by_id,
                'replace_pending': _vcr_replace_pending,
                'has_output': (_vcr_dir | length > 0) or (_vcr_email_to | length > 0),
@@ -309,7 +312,7 @@
               {%-   set _ = out.update({d.host: {'url': _sn_url, 'sys_id': d.sys_id, 'number': d.number,
                                    'attachment': 'missing' if d.status == 'failed' else 'delivered'}}) -%}
               {%- endfor -%}
-              {{ out }}
+              {{ out | to_json | from_json }}
             _vcr_sn_err: >-
               {%- set errors = [] -%}
               {%- for d in _co_done | default([]) if d.status | default('') == 'failed' -%}
@@ -358,7 +361,8 @@
                                         'sans': c.sans | default([]), 'key': c.csr_key | default(''),
                                         'old_expires': c.old_expires | default(''), 'old_sha256': c.old_sha256 | default(''),
                                         'public_key_sha256': c.old_public_key_sha256 | default(''),
-                                        'ritm': _vcr_ritms[c.host] | default(''), 'aap_job_id': awx_job_id | default('')}) -%}
+                                        'ritm': _vcr_ritms[c.host] | default('-'), 'earlier_request_note': c.earlier_request_note | default(''),
+                                        'aap_job_id': awx_job_id | default('')}) -%}
               {%- endfor -%}
               {{ out }}
           register: _vcr_dir_res
@@ -439,6 +443,7 @@
   vars:
     _vcert_warn_in: "{{ 36500 if _vcr_force else (vmware_cert_warn_days | int) }}"
     _vcert_force_in: "{{ _vcr_force }}"
+    _vcert_request_ritms: "{{ _vcr_ritms }}"
     _vcert_maintenance_in: "{{ _vcr_maint_records }}"
     _vcert_outputs_in: "{{ _vcr_outputs_log }}"
 

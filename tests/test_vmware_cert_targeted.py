@@ -53,6 +53,8 @@ def _load_mod(modname, path):
 site_vcenters = _load_mod("ansible.module_utils.site_vcenters", os.path.join(REPO, "roles", "vmware_vm", "module_utils", "site_vcenters.py"))
 vverify = _load_mod("ansible.module_utils.site_vmware_cert_verify", os.path.join(REPO, "plugins", "module_utils", "site_vmware_cert_verify.py"))
 
+import ansible.module_utils
+ansible.module_utils.__path__.append(os.path.join(os.path.dirname(__file__), "..", "roles", "vmware_vm", "module_utils"))
 import site_vmware_certs as vcert  # noqa: E402
 import site_vmware_cert_dir as vdir  # noqa: E402
 import site_vmware_cert_install as vci  # noqa: E402
@@ -251,6 +253,7 @@ class TestRequestSANs(unittest.TestCase):
         self.assertEqual([r["name"] for r in vmware_cert_delivery_records(due, [failure, success])], [good.name])
         recap = vmware_cert_csr_result(due, [failure, success], {"connected": True})["certs"]
         self.assertEqual([r["status"] for r in recap], ["failed", "made"])
+        self.assertEqual(vmware_cert_csr_errors(recap), [failure["error"]])
         [email] = vmware_cert_email_deliveries(recap, ["pki@example.mil"])
         self.assertEqual([r["host"] for r in email["certs"]], [good.name])
 
@@ -593,6 +596,8 @@ class DirectoryAndVerifyTests(unittest.TestCase):
             with zipfile.ZipFile(path) as archive:
                 self.assertEqual(archive.namelist(), ["esx01.csr", "esx02.csr", "manifest.txt"])
                 self.assertEqual(archive.read("esx02.csr"), PEM.encode())
+            with patch.object(folder, "read", side_effect=AssertionError("bulk ZIP read as certificate input")):
+                self.assertEqual(vdir.read_issued(folder, [], ["zip"], 1048576, []), [])
         finally:
             folder.close()
 

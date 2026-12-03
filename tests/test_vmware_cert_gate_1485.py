@@ -107,6 +107,33 @@ class PendingRequestsTests(unittest.TestCase):
         })
         self.assertEqual({c["host"]: c["pending_receipt"] for c in result["certs"]}, ritms)
 
+    def test_new_csr_with_catalog_off_keeps_earlier_request_separate(self):
+        old = dict(TARGET, csr=self.csr, ritm="RITM01")
+        vdir.write_requests(self.folder, [old])
+        previous = vdir.pending_entry(self.folder, HOST, TARGET)
+        reserved, = vdir.reserve_requests(self.folder, [dict(TARGET, external_pending=previous)], replace=True)
+        self.assertEqual(reserved["earlier_ritm"], "RITM01")
+        fresh = _make_pki()["csr_pem"]
+        plan = {"due": [TARGET], "certs": [TARGET]}
+        for connected in (True, False):
+            tickets = {TARGET["id"]: "RITM01"} if connected else {}
+            opts = dict(connected=connected, catalog_off=True, tickets=tickets, has_output=True,
+                        earlier_ritms={} if connected else {TARGET["id"]: reserved["earlier_ritm"]})
+            result = vf.vmware_cert_csr_result([TARGET], [dict(TARGET, csr=fresh)], opts)
+            row, = result["certs"]
+            note = "earlier request RITM01 holds an older CSR - close it"
+            self.assertEqual(row["earlier_request_note"], note)
+            self.assertNotIn("pending_ritm", row)
+            report = vf.vmware_cert_report(plan, result, [], {}, dict(tickets=tickets, request_ritms={}))
+            cells, = report["sections"][0]["rows"]
+            self.assertEqual(cells[4], "-")
+            self.assertIn(note, cells[5])
+            email = vf.vmware_cert_csr_email_doc(result)
+            self.assertEqual(email["sections"][0]["rows"][0][7], "-")
+            self.assertIn(note, email["sections"][1]["lines"][0])
+            written, = vdir.write_requests(self.folder, [dict(TARGET, csr=fresh, ritm="-", earlier_request_note=note)], replace=True)
+            self.assertEqual((written["request"]["ritm"], written["request"]["earlier_request_note"]), ("-", note))
+
     def test_reorder_updates_directory_receipt_for_same_csr(self):
         record = dict(TARGET, csr=self.csr, ritm="RITM01")
         vdir.write_requests(self.folder, [record])
@@ -360,6 +387,19 @@ class InstallGateTests(unittest.TestCase):
         self.assertEqual(task["vars"]["_vcert_only_in"], "{{ _vci_for }}")
         self.assertEqual(vf.vmware_cert_targets([TARGET], []), [TARGET])
         self.assertEqual(vf.vmware_cert_plan([TARGET], {"only": []})["certs"][0]["name"], HOST)
+
+    def test_named_request_checks_complete_inventory_and_uses_name_setting(self):
+        from jinja2.nativetypes import NativeEnvironment
+        tasks = yaml.safe_load((TASKS / "cert_install_check.yml").read_text())
+        read = next(t for t in tasks if "_vcert_request_targets" in t.get("vars", {}))
+        self.assertIs(read["vars"]["_vcert_exact_in"], True)
+        template = next(t["vars"]["_ci_pending_in"] for t in tasks if "_ci_pending_in" in t.get("vars", {}))
+        env = NativeEnvironment()
+        env.filters["bool"] = bool
+        for verify in (True, False):
+            item, = env.from_string(template).render(_vcert={"certs": [TARGET]}, _vci_ritm="RITM01",
+                                                     vmware_cert_install_verify_name=verify)
+            self.assertIs(item["match_host"], verify)
 
     def test_13_disconnected_host_reconnects_before_certificate_manager_access(self):
         host = self.h

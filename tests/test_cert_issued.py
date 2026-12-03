@@ -188,6 +188,10 @@ class GroupedVMware(unittest.TestCase):
                                                  csr_from_request=True), m.utcnow())
             self.assertEqual(result["status"], "issued" if source else "waiting")
             self.assertEqual(result.get("source"), source)
+        alias = hosts[-1]
+        result = m.find_one(sn, params, dict(host=alias, stem=alias + "-", ritm="RITM01", match_host=False,
+                                             csr_from_request=True), m.utcnow())
+        self.assertEqual((result["status"], result["source"]), ("issued", "web.crt"))
 
 
 class Chain(unittest.TestCase):

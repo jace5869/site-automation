@@ -17,6 +17,8 @@ _mod = importlib.util.module_from_spec(_spec)
 sys.modules["ansible.module_utils.site_vcenters"] = _mod
 _spec.loader.exec_module(_mod)
 
+import ansible.module_utils
+ansible.module_utils.__path__.append(os.path.join(os.path.dirname(__file__), "..", "roles", "vmware_vm", "module_utils"))
 import site_vmware_hostnet as hn  # noqa: E402
 import vmware_hostnet_filters as rf  # noqa: E402
 

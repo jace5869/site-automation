@@ -37,8 +37,12 @@
       {%- for i in _csr_items if i.csr is defined -%}
       {%-   set i = i | cert_request_csr if _cert_request_enabled | default(false) else i -%}
       {%-   set name = i.file_name | cert_catalog_name(i.expires) -%}
-      {%-   set _ = out.append(i | combine({'key': i.host ~ '|' ~ i.file_name, 'order_name': name,
-                                            'query': (i.file_name | regex_replace('[.][^.]*$', '')) | cert_catalog_query(i.expires, ['sc_req_item'])})) -%}
+      {%-   set stem = name | regex_replace('[.][^.]*$', '') -%}
+      {%-   set files = [stem ~ '.csr', stem ~ '.txt'] -%}
+      {%-   set receipts = [stem ~ '.csr.receipt.txt', stem ~ '.txt.receipt.txt'] -%}
+      {%-   set _ = out.append(i | combine({'key': i.host ~ '|' ~ i.file_name, 'order_name': name if name in files else files[0],
+                                            'csr_files': files, 'receipt_files': receipts,
+                                            'query': 'file_nameIN' ~ ((files + receipts) | join(',')) ~ '^table_nameINsc_req_item,ZZ_YYsc_req_item'})) -%}
       {%- endfor -%}
       {{ out }}
 
@@ -66,24 +70,6 @@
   register: _co_found
   check_mode: false             # only reads
 
-- name: Certificate renewal | check group archives for missing individual CSRs
-  site_cert_catalog_order:
-    action: lookup
-    url: "{{ _sn_url }}"
-    user: "{{ _sn_user }}"
-    password: "{{ lookup('ansible.builtin.env', 'SN_PASSWORD') }}"
-    validate_certs: "{{ servicenow_validate_certs }}"
-    ca_path: "{{ servicenow_ca_path | default(omit, true) }}"
-    timeout: "{{ servicenow_timeout }}"
-    prefix: "{{ _cert_request_prefix.split('-')[0] }}"
-    csrs: "{{ missing }}"
-  vars:
-    missing: "{{ _co_found.results | rejectattr('json.result') | map(attribute='item') | list }}"
-  register: _co_archives
-  check_mode: false
-  no_log: true
-  when: _cert_request_enabled | default(false) and missing | length > 0
-
 - name: Certificate renewal | each of those requests - its number and state
   ansible.builtin.uri:
     url: "{{ _sn_url }}/api/now/table/{{ item.table }}/{{ item.sys_id }}?sysparm_fields=sys_id,number,state"
@@ -102,9 +88,6 @@
     {%-     set rec = {'table': a.table_name | regex_replace('^ZZ_YY', ''), 'sys_id': a.table_sys_id} -%}
     {%-     if rec not in out -%}{%- set _ = out.append(rec) -%}{%- endif -%}
     {%-   endfor -%}
-    {%- endfor -%}
-    {%- for records in (_co_archives.members | default({})).values() -%}
-    {%-   for rec in records if rec not in out -%}{%- set _ = out.append(rec) -%}{%- endfor -%}
     {%- endfor -%}
     {{ out }}
   loop_control:
@@ -150,12 +133,12 @@
       {%- set out = [] -%}
       {%- for r in _co_found.results -%}
       {%-   set mine = [] -%}
-      {%-   for a in r.json.result | default([]) if a.table_sys_id in recs and recs[a.table_sys_id] not in mine -%}
-      {%-     set _ = mine.append(recs[a.table_sys_id]) -%}
-      {%-   endfor -%}
-      {%-   set attached = r.json.result | default([]) | rejectattr('file_name', 'search', '[.]receipt[.]txt$') | map(attribute='table_sys_id') | list -%}
-      {%-   for rec in (_co_archives.members | default({})).get(r.item.key, []) if recs[rec.sys_id] not in mine -%}
-      {%-     set _ = mine.append(recs[rec.sys_id]) -%}
+      {%-   set attached = [] -%}
+      {%-   for a in r.json.result | default([]) if a.table_sys_id in recs -%}
+      {%-     if a.file_name in r.item.csr_files -%}{%- set _ = attached.append(a.table_sys_id) -%}{%- endif -%}
+      {%-     if (a.file_name in r.item.csr_files or a.file_name in r.item.receipt_files) and recs[a.table_sys_id] not in mine -%}
+      {%-       set _ = mine.append(recs[a.table_sys_id]) -%}
+      {%-     endif -%}
       {%-   endfor -%}
       {%-   set receipt = r.item.pending_receipt | default({}) -%}
       {%-   if receipt.url | default('') == _sn_url and receipt.sys_id in ledger -%}
@@ -467,7 +450,7 @@
     - name: Certificate renewal | will the next run find each order? (the same search it makes)
       ansible.builtin.uri:
         url: >-
-          {{ _sn_url }}/api/now/attachment?sysparm_limit=20&sysparm_fields=sys_id,table_sys_id&sysparm_query={{ r.o.item.query | urlencode }}
+          {{ _sn_url }}/api/now/attachment?sysparm_limit=20&sysparm_fields=sys_id,file_name,table_sys_id&sysparm_query={{ r.o.item.query | urlencode }}
         method: GET
         url_username: "{{ _sn_user }}"
         url_password: "{{ lookup('ansible.builtin.env', 'SN_PASSWORD') }}"
@@ -506,7 +489,7 @@
       loop: >-
         {%- set out = [] -%}
         {%- for v in _co_seen.results | default([]) if v.r is defined -%}
-        {%-   if v.r.json.result[0].sys_id not in (v.json.result | default([]) | map(attribute='table_sys_id') | list) -%}{%- set _ = out.append(v) -%}{%- endif -%}
+        {%-   if v.r.json.result[0].sys_id not in (v.json.result | default([]) | selectattr('file_name', 'in', v.r.o.item.csr_files) | map(attribute='table_sys_id') | list) -%}{%- set _ = out.append(v) -%}{%- endif -%}
         {%- endfor -%}
         {{ out }}
       loop_control:
