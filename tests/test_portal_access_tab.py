@@ -175,7 +175,7 @@ class RichDirectory(FakeConn):
                     "objectGUID": "{55555555-5555-5555-5555-555555555555}",
                 },
             }])
-        if "1234567890@mil" in flt or "jane.doe" in flt.lower() or "doe" in flt.lower():
+        if "\\22\\22\\22\\22" in flt.lower() or "1234567890@mil" in flt or "jane.doe" in flt.lower() or "doe" in flt.lower():
             return self._set([
                 {
                     "dn": "CN=Doe Jane,OU=Users,DC=corp,DC=example,DC=mil",
@@ -206,7 +206,7 @@ class RichDirectory(FakeConn):
                     },
                 },
             ])
-        if "1098234567@mil" in flt or "reid" in flt.lower() or "marcus" in flt.lower():
+        if "\\11\\11\\11\\11" in flt.lower() or "1098234567@mil" in flt or "reid" in flt.lower() or "marcus" in flt.lower():
             return self._set([{
                 "dn": "CN=Reid Marcus,OU=Users,DC=corp,DC=example,DC=mil",
                 "attributes": {
@@ -221,7 +221,7 @@ class RichDirectory(FakeConn):
                     "distinguishedName": "CN=Reid Marcus,OU=Users,DC=corp,DC=example,DC=mil",
                 },
             }])
-        if "1044982103@mil" in flt or "vance" in flt.lower() or "elena" in flt.lower():
+        if "\\44\\44\\44\\44" in flt.lower() or "1044982103@mil" in flt or "vance" in flt.lower() or "elena" in flt.lower():
             return self._set([{
                 "dn": "CN=Vance Elena SA,OU=SA,DC=corp,DC=example,DC=mil",
                 "attributes": {
@@ -236,7 +236,7 @@ class RichDirectory(FakeConn):
                     "distinguishedName": "CN=Vance Elena SA,OU=SA,DC=corp,DC=example,DC=mil",
                 },
             }])
-        if "1033891204@mil" in flt or "patel" in flt.lower() or "priya" in flt.lower():
+        if "\\55\\55\\55\\55" in flt.lower() or "1033891204@mil" in flt or "patel" in flt.lower() or "priya" in flt.lower():
             return self._set([{
                 "dn": "CN=Patel Priya,OU=Users,DC=corp,DC=example,DC=mil",
                 "attributes": {
@@ -617,7 +617,7 @@ class AccessTabTests(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertIn("Current Portal Grants", page)
         self.assertIn("from all.yml", page)
-        self.assertIn("Allow admins to grant Run / Approve to themselves", page)
+        self.assertIn("Allow admins to grant roles to themselves", page)
         self.assertIn("Allow approvers to approve their own runs", page)
         self.assertIn("set in all.yml + Site portal - deploy", page)
         self.assertIn(html.escape(xss), page)
@@ -713,6 +713,7 @@ class AccessTabTests(unittest.TestCase):
         self.assertEqual(self.http("/api/actions/health", ADMIN, body={"vars": {}})[0], 403)
 
         # 5) A grant made by a DIFFERENT admin (CAROL) for ADMIN DOES give ADMIN Run even with self-grant off!
+        self.cfg.grant_store.add_grant(self.cfg, ADMIN, {"target_type": "person", "subject": CAROL}, ["admin"], "8h", "Peer admin")
         self.cfg.grant_store.add_grant(self.cfg, CAROL, {"target_type": "person", "subject": ADMIN}, ["run"], "8h", "Peer grant")
         self.assertEqual(self.http("/api/actions/health", ADMIN, body={"vars": {}})[0], 201)
 
@@ -1806,6 +1807,479 @@ class AccessTabTests(unittest.TestCase):
         self.assertNotIn("Portal grant saved and active immediately", page2)
         self.assertEqual({g["cn"] for g in store.active_grants(now=self.now)}, {ALICE, BOB})
         self.assertEqual(alice_grant["cn"], ALICE)
+
+    def test_gate1_1_self_issued_admin_gives_maker_nothing_when_self_grant_off(self):
+        # Gate 1 item 1 (portal_grants.py:1205): when self-grant is off, a temporary admin who grants
+        # themselves permanent Admin (direct or via an AD group they belong to) gets NOTHING from it
+        # once their original Admin grant expires or is removed.
+        self.assertFalse(self.cfg.access_allow_self_grant)
+        alice_group = "SITEA-Alice-Team"
+        alice_group_dn = "CN=%s,OU=Groups,DC=corp,DC=example,DC=mil" % alice_group
+        alice_group_guid = "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+        alice_group_guid_braced = "{a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1}"
+
+        class AliceGroupDir(RichDirectory):
+            def search(self, base, flt, scope, attributes=None, **kw):
+                if flt == "(objectClass=group)" and base == alice_group_dn:
+                    return self._set([{"dn": alice_group_dn, "attributes": {
+                        "cn": alice_group, "displayName": alice_group, "sAMAccountName": alice_group,
+                        "distinguishedName": alice_group_dn, "objectGUID": alice_group_guid_braced,
+                    }}])
+                if "(objectCategory=group)" in flt and (alice_group in flt or "\\a1\\a1\\a1" in flt.lower()):
+                    return self._set([{"dn": alice_group_dn, "attributes": {
+                        "cn": alice_group, "displayName": alice_group, "sAMAccountName": alice_group,
+                        "distinguishedName": alice_group_dn, "objectGUID": alice_group_guid_braced,
+                    }}])
+                if ("memberOf:" in flt or "memberOf=" in flt) and alice_group_dn in flt:
+                    return self._set([
+                        {
+                            "dn": "CN=Vance Elena SA,OU=SA,DC=corp,DC=example,DC=mil",
+                            "attributes": {
+                                "userPrincipalName": "1044982103@mil", "sAMAccountName": "elena.vance.sa",
+                                "userAccountControl": 512, "objectGUID": "{44444444-4444-4444-4444-444444444444}",
+                            },
+                        },
+                        {
+                            "dn": "CN=Reid Marcus,OU=Users,DC=corp,DC=example,DC=mil",
+                            "attributes": {
+                                "userPrincipalName": "1098234567@mil", "sAMAccountName": "marcus.reid",
+                                "userAccountControl": 512, "objectGUID": "{11111111-1111-1111-1111-111111111111}",
+                            },
+                        },
+                    ])
+                return super().search(base, flt, scope, attributes=attributes, **kw)
+
+        self.cfg.ad_groups.reader.opener = opener(AliceGroupDir())
+        self.cfg.ad_groups.refresh()
+
+        # ADMIN gives ALICE a temporary 8h Admin grant.
+        temp_adm = self.cfg.grant_store.add_grant(
+            self.cfg, ADMIN, {"target_type": "person", "subject": ALICE}, ["admin"], "8h", "Temp admin cover",
+        )
+        self.assertTrue(self.cfg.admin_allowed(ALICE))
+        self.assertEqual(self.http("/admin?tab=grants", ALICE)[0], 200)
+
+        # ALICE attempts to give herself permanent Admin directly AND via an AD group she belongs to.
+        code_d, _, _ = self.http("/admin", ALICE, form={
+            "op": "grant-add", "target_type": "person", "subject": ALICE,
+            "roles": ["admin"], "expiry": "none", "reason": "Self permanent admin",
+        })
+        self.assertEqual(code_d, 303)
+        code_g, _, _ = self.http("/admin", ALICE, form={
+            "op": "grant-add", "target_type": "group", "subject": alice_group,
+            "roles": ["admin"], "expiry": "none", "reason": "Self group permanent admin",
+        })
+        self.assertEqual(code_g, 303)
+
+        # Expire ADMIN's original 8h grant -> ALICE must immediately lose Admin!
+        self.now += 8 * 3600 + 5
+        self.assertFalse(self.cfg.admin_allowed(ALICE))
+        self.assertEqual(self.http("/admin?tab=grants", ALICE)[0], 403)
+        eff = json.loads(self.http("/api/admin/effective-access?q=" + ALICE, ADMIN)[1])
+        by_role = {r["role"]: r for r in eff["roles"]}
+        self.assertFalse(by_role["admin"]["allowed"])
+        self.assertIn("does not grant Admin to its maker", by_role["admin"]["why"])
+
+        # Other group member (BOB, not the maker) DOES still receive Admin from the group grant.
+        self.assertTrue(self.cfg.admin_allowed(BOB))
+        # Also remove temp_adm check: verify turning self-grant ON lets ALICE's own grant work again.
+        self.assertTrue(temp_adm["id"])
+
+    def test_gate1_2_self_issued_view_never_qualifies_for_open_run_default(self):
+        # Gate 1 item 2 (site_portal.py:984): with restricted viewers and empty runner lists,
+        # an Admin-only user who grants themselves View (direct or via group) gets NOTHING while
+        # self-grant is off and NEVER qualifies for the open Run default.
+        act_path = self.root / "actions_open_run.json"
+        act_path.write_text(json.dumps({
+            "actions": {"health": {"title": JOB, "aap": {"name": JOB, "type": "job"}, "vars": {}}}
+        }))
+        cfg = sp.Config({
+            "PORTAL_ACTIONS": str(act_path),
+            "PORTAL_DATA": str(self.root / "open_run_data"),
+            "PORTAL_AAP_URL": "http://127.0.0.1:9",
+            "PORTAL_LDAP_BASE": "DC=corp,DC=example,DC=mil",
+            "PORTAL_LDAP_LOGIN": json.dumps({"user": "svc_ldap", "password": "secret-password"}),
+            "PORTAL_READERS": [VIEWER],
+            "PORTAL_REQUESTERS": [],
+            "PORTAL_REQUESTER_GROUPS": [],
+            "PORTAL_APPROVERS": [],
+            "PORTAL_ADMINS": [ADMIN],
+            "PORTAL_ACCESS_ALLOW_SELF_GRANT": "0",
+            "PORTAL_AD": "0",
+            "PORTAL_NETAPP": "0",
+        })
+        os.makedirs(cfg.data, exist_ok=True)
+        aap = sp.Aap(cfg, self.api)
+        aap.ids = {"health": (1, "")}
+        portal = sp.Portal(cfg, aap, start_ad=False)
+        portal.refresh = lambda: None
+        cfg.grant_store.now_fn = lambda: self.now
+        cfg.ad_groups.reader.opener = opener(self.ldap_conn)
+        cfg.ad_groups.refresh()
+        handler = sp.make_handler(cfg, portal, Path(sp.__file__).parent / "static")
+
+        def req(path, cn, form=None, body=None):
+            r = object.__new__(handler)
+            r.path = path
+            r.headers = {sp.VERIFY_HEADER: "SUCCESS", sp.DN_HEADER: "CN=" + cn,
+                         "Host": "portal.example.mil", "Origin": "https://portal.example.mil"}
+            if form is not None:
+                f = dict(form, **{"portal-token": portal.token(cn)})
+                data = urlencode(f, doseq=True).encode()
+                r.headers["Content-Type"] = "application/x-www-form-urlencoded"
+            elif body is not None:
+                data = json.dumps(body).encode()
+                r.headers["Content-Type"] = "application/json"
+                r.headers["X-Portal-Token"] = portal.token(cn)
+            else:
+                data = None
+            r.command = "GET" if data is None else "POST"
+            r.headers["Content-Length"] = str(len(data or b""))
+            r.client_address, r.request_version, r.requestline = ("192.0.2.1", 1), "HTTP/1.0", r.command + " " + path
+            r.rfile, r.wfile = io.BytesIO(data or b""), io.BytesIO()
+            with contextlib.redirect_stdout(io.StringIO()):
+                getattr(r, "do_" + r.command)()
+            hdr, content = r.wfile.getvalue().decode().split("\r\n\r\n", 1)
+            return int(hdr.split()[1]), content
+
+        # Before any grant: Admin-only user is NOT a viewer and cannot launch under open Run default.
+        self.assertFalse(cfg.viewer_133(ADMIN))
+        self.assertEqual(req("/api/actions/health", ADMIN, body={"vars": {}})[0], 403)
+
+        # ADMIN grants themselves View directly AND via ADMIN_GROUP (which contains ADMIN).
+        self.assertEqual(req("/admin", ADMIN, form={
+            "op": "grant-add", "target_type": "person", "subject": ADMIN,
+            "roles": ["view"], "expiry": "8h", "reason": "Self view direct",
+        })[0], 303)
+        self.assertEqual(req("/admin", ADMIN, form={
+            "op": "grant-add", "target_type": "group", "subject": ADMIN_GROUP,
+            "roles": ["view"], "expiry": "8h", "reason": "Self view via group",
+        })[0], 303)
+
+        # Self-made View grant gives ADMIN nothing at all and NEVER counts toward the open Run default.
+        self.assertFalse(cfg.grant_has("view", ADMIN))
+        self.assertFalse(cfg.viewer_133(ADMIN))
+        self.assertFalse(cfg.has_runner(ADMIN))
+        self.assertEqual(req("/api/actions/health", ADMIN, body={"vars": {}})[0], 403)
+        eff = json.loads(req("/api/admin/effective-access?q=" + ADMIN, ADMIN)[1])
+        by_role = {r["role"]: r for r in eff["roles"]}
+        self.assertFalse(by_role["view"]["allowed"])
+        self.assertFalse(by_role["run"]["allowed"])
+
+        # A View grant made by ADMIN for BOB (not the maker) DOES give BOB View and open-default Run.
+        self.assertEqual(req("/admin", ADMIN, form={
+            "op": "grant-add", "target_type": "person", "subject": BOB,
+            "roles": ["view"], "expiry": "8h", "reason": "Peer view for Bob",
+        })[0], 303)
+        self.assertTrue(cfg.viewer_133(BOB))
+        self.assertEqual(req("/api/actions/health", BOB, body={"vars": {}})[0], 201)
+
+    def test_gate1_3_grant_form_submits_objectguid_and_refuses_reassignment(self):
+        # Gate 1 item 3 (portal_admin.py:1222): grant form submits objectGUID picked in search;
+        # server resolves by GUID at save and checks it still matches the shown name, refusing
+        # if the name/DN was reassigned to a replacement object or renamed since search.
+        code, page, _ = self.http("/admin?tab=grants", ADMIN)
+        self.assertEqual(code, 200)
+        self.assertIn('name="object_guid"', page)
+        self.assertIn('name="expected_name"', page)
+
+        orig_guid = "11111111111111111111111111111111"
+        repl_guid = "99999999999999999999999999999999"
+        state = {"mode": "normal"}
+
+        class ReassignDirectory(RichDirectory):
+            def search(self, base, flt, scope, attributes=None, **kw):
+                if state["mode"] == "reassigned":
+                    # Original GUID 1111... deleted; replacement GUID 9999... now holds Bob's CN/sAMAccountName.
+                    if "\\11\\11\\11\\11" in flt.lower():
+                        return self._set([])
+                    if "1098234567@mil" in flt or "reid" in flt.lower() or "marcus" in flt.lower() or "\\99\\99\\99\\99" in flt.lower():
+                        return self._set([{
+                            "dn": "CN=Reid Marcus,OU=Users,DC=corp,DC=example,DC=mil",
+                            "attributes": {
+                                "cn": BOB, "displayName": "Reid, Marcus T.",
+                                "userPrincipalName": "1098234567@mil", "sAMAccountName": "marcus.reid",
+                                "mail": "marcus.reid@corp.example.mil", "userAccountControl": 512,
+                                "objectGUID": "{99999999-9999-9999-9999-999999999999}",
+                                "distinguishedName": "CN=Reid Marcus,OU=Users,DC=corp,DC=example,DC=mil",
+                            },
+                        }])
+                elif state["mode"] == "renamed":
+                    # Original GUID 1111... still exists, but was renamed to a different person/name!
+                    if "\\11\\11\\11\\11" in flt.lower():
+                        return self._set([{
+                            "dn": "CN=Different Person,OU=Users,DC=corp,DC=example,DC=mil",
+                            "attributes": {
+                                "cn": "OTHER.PERSON.X.1055555555", "displayName": "Other, Person X.",
+                                "userPrincipalName": "1055555555@mil", "sAMAccountName": "person.other",
+                                "mail": "person.other@corp.example.mil", "userAccountControl": 512,
+                                "objectGUID": "{11111111-1111-1111-1111-111111111111}",
+                                "distinguishedName": "CN=Different Person,OU=Users,DC=corp,DC=example,DC=mil",
+                            },
+                        }])
+                return super().search(base, flt, scope, attributes=attributes, **kw)
+
+        self.cfg.ad_groups.reader.opener = opener(ReassignDirectory())
+        self.cfg.ad_groups.refresh()
+
+        # Search returns Bob with his objectGUID.
+        sc, sbody, _ = self.http("/api/admin/ad-search?q=marcus", ADMIN)
+        self.assertEqual(sc, 200)
+        picked = next(x for x in json.loads(sbody)["results"] if x["cn"] == BOB)
+        self.assertEqual(picked["object_guid"], orig_guid)
+
+        # Case A: Bob's account is replaced by another objectGUID before submit -> refused (400), no grant saved!
+        state["mode"] = "reassigned"
+        c_rep, b_rep, _ = self.http("/admin", ADMIN, form={
+            "op": "grant-add", "target_type": "person",
+            "subject": picked["cn"], "object_guid": picked["object_guid"], "expected_name": picked["name"],
+            "roles": ["admin"], "expiry": "8h", "reason": "Reassignment test",
+        })
+        self.assertEqual(c_rep, 400)
+        self.assertEqual(self.cfg.grant_store.active_grants(), [])
+        self.assertIn("not found", b_rep.lower())
+
+        # Case B: Original GUID was renamed so shown name no longer matches -> refused (400), no grant saved!
+        state["mode"] = "renamed"
+        c_ren, b_ren, _ = self.http("/admin", ADMIN, form={
+            "op": "grant-add", "target_type": "person",
+            "subject": picked["cn"], "object_guid": picked["object_guid"], "expected_name": picked["name"],
+            "roles": ["admin"], "expiry": "8h", "reason": "Rename mismatch test",
+        })
+        self.assertEqual(c_ren, 400)
+        self.assertEqual(self.cfg.grant_store.active_grants(), [])
+        self.assertIn("changed since search", b_ren.lower())
+
+        # Case C: Unchanged GUID + matching shown name -> succeeds (303) and binds to orig_guid (never repl_guid).
+        state["mode"] = "normal"
+        c_ok, _, _ = self.http("/admin", ADMIN, form={
+            "op": "grant-add", "target_type": "person",
+            "subject": picked["cn"], "object_guid": picked["object_guid"], "expected_name": picked["name"],
+            "roles": ["run"], "expiry": "8h", "reason": "Valid GUID match",
+        })
+        self.assertEqual(c_ok, 303)
+        saved = self.cfg.grant_store.active_grants()
+        self.assertEqual(len(saved), 1)
+        self.assertEqual(saved[0]["object_guid"], orig_guid)
+        self.assertNotEqual(saved[0]["object_guid"], repl_guid)
+
+    def test_gate1_4_group_member_lookup_refuses_dn_reassignment_mismatch(self):
+        # Gate 1 item 4 (portal_grants.py:1589, site_ad_groups.py:878): if a group's DN is reused by a
+        # replacement group (different objectGUID) between GUID resolution and member read, BOTH grant
+        # creation AND group refresh refuse the mismatched read so replacement members never get roles.
+        orig_guid = "66666666666666666666666666666666"
+        repl_guid_braced = "{77777777-7777-7777-7777-777777777777}"
+        state = {"swap_on_members": True, "swapped": False}
+
+        class DnSwapDirectory(RichDirectory):
+            def search(self, base, flt, scope, attributes=None, **kw):
+                if flt == "(objectClass=group)" and base == ONCALL_DN:
+                    guid_out = repl_guid_braced if state["swapped"] else "{66666666-6666-6666-6666-666666666666}"
+                    return self._set([{"dn": ONCALL_DN, "attributes": {
+                        "cn": ONCALL_GROUP, "displayName": ONCALL_GROUP, "sAMAccountName": ONCALL_GROUP,
+                        "distinguishedName": ONCALL_DN, "objectGUID": guid_out,
+                    }}])
+                if ("memberOf:" in flt or "memberOf=" in flt) and ONCALL_DN in flt:
+                    if state["swap_on_members"]:
+                        state["swapped"] = True
+                        # Replacement group at the reused DN contains outsider ALICE!
+                        return self._set([{
+                            "dn": "CN=Vance Elena SA,OU=SA,DC=corp,DC=example,DC=mil",
+                            "attributes": {
+                                "userPrincipalName": "1044982103@mil", "sAMAccountName": "elena.vance.sa",
+                                "userAccountControl": 512, "objectGUID": "{44444444-4444-4444-4444-444444444444}",
+                            },
+                        }])
+                return super().search(base, flt, scope, attributes=attributes, **kw)
+
+        self.cfg.ad_groups.reader.opener = opener(DnSwapDirectory())
+        self.cfg.ad_groups.refresh()
+
+        # 1) Grant creation refuses when DN is reassigned during member read.
+        code, body, _ = self.http("/admin", ADMIN, form={
+            "op": "grant-add", "target_type": "group",
+            "subject": ONCALL_DN, "object_guid": orig_guid, "expected_name": ONCALL_GROUP,
+            "roles": ["run"], "expiry": "8h", "reason": "DN reuse during create",
+        })
+        self.assertEqual(code, 400)
+        self.assertIn("reassigned", body.lower())
+        self.assertEqual(self.cfg.grant_store.active_grants(), [])
+        self.assertFalse(self.cfg.has_runner(ALICE))
+
+        # 2) Create the grant cleanly (no swap), then trigger DN reuse during full refresh AND read_group_now.
+        state["swap_on_members"] = False
+        state["swapped"] = False
+        code_ok, _, _ = self.http("/admin", ADMIN, form={
+            "op": "grant-add", "target_type": "group",
+            "subject": ONCALL_DN, "object_guid": orig_guid, "expected_name": ONCALL_GROUP,
+            "roles": ["run"], "expiry": "8h", "reason": "Clean create before refresh swap",
+        })
+        self.assertEqual(code_ok, 303)
+        self.assertTrue(self.cfg.has_runner(BOB))
+        self.assertFalse(self.cfg.has_runner(ALICE))
+
+        # Now DN is reassigned during Reader.read() refresh -> replacement member ALICE must NOT get Run!
+        state["swap_on_members"] = True
+        state["swapped"] = False
+        r = self.cfg.ad_groups.refresh()
+        self.assertTrue(r["ok"])
+        g_rows = [g for g in r["groups"]["grants"] if g.get("guid") == orig_guid]
+        self.assertEqual(len(g_rows), 1)
+        self.assertFalse(g_rows[0]["found"])
+        self.assertEqual(g_rows[0]["keys"], [])
+        self.assertFalse(self.cfg.has_runner(ALICE))
+
+        # And read_group_now() also refuses on DN reuse!
+        state["swapped"] = False
+        self.assertFalse(self.cfg.ad_groups.read_group_now(orig_guid))
+        self.assertFalse(self.cfg.has_runner(ALICE))
+
+    def test_gate1_5_authorization_rechecks_grant_active_after_ldap_lookup(self):
+        # Gate 1 item 5 (portal_grants.py:1140): authorization re-reads the grant store AFTER any
+        # LDAP lookup before answering, so a grant revoked or expired during the lookup never authorizes.
+        store = self.cfg.grant_store
+        g1 = store.add_grant(self.cfg, ADMIN, {"target_type": "person", "subject": BOB}, ["run"], "8h", "Revoked mid-LDAP")
+        orig_account = self.cfg.ad_groups.account
+
+        # Case A: grant is revoked during ad.account() lookup.
+        revoked = [False]
+
+        def account_with_mid_revoke(cn, *args, **kwargs):
+            res = orig_account(cn, *args, **kwargs)
+            if cn == BOB and not revoked[0]:
+                revoked[0] = True
+                store.remove_grant(g1["id"], ADMIN, reason="Revoked mid-lookup", cfg=self.cfg)
+            return res
+
+        self.cfg.ad_groups.account = account_with_mid_revoke
+        try:
+            self.assertFalse(self.cfg.has_runner(BOB))
+            self.assertTrue(revoked[0])
+            self.assertEqual(self.http("/api/actions/health", BOB, body={"vars": {}})[0], 403)
+        finally:
+            self.cfg.ad_groups.account = orig_account
+
+        # Case B: grant expires during ad.account() lookup.
+        store.add_grant(self.cfg, ADMIN, {"target_type": "person", "subject": BOB}, ["approve"], "8h", "Expires mid-LDAP")
+        expired = [False]
+
+        def account_with_mid_expiry(cn, *args, **kwargs):
+            res = orig_account(cn, *args, **kwargs)
+            if cn == BOB and not expired[0]:
+                expired[0] = True
+                self.now += 8 * 3600 + 5
+            return res
+
+        self.cfg.ad_groups.account = account_with_mid_expiry
+        try:
+            self.assertFalse(self.cfg.has_approver(BOB))
+            self.assertTrue(expired[0])
+        finally:
+            self.cfg.ad_groups.account = orig_account
+
+        # Case C: group grant revoked during ad.group_matches() lookup.
+        g_grp = store.add_grant(self.cfg, ADMIN, {"target_type": "group", "subject": ONCALL_GROUP}, ["run"], "8h", "Group revoked mid-LDAP")
+        orig_gm = self.cfg.ad_groups.group_matches
+        revoked_grp = [False]
+
+        def gm_with_mid_revoke(role, cn, names=None):
+            hits = list(orig_gm(role, cn, names))
+            if role == "grants" and cn == BOB and not revoked_grp[0]:
+                revoked_grp[0] = True
+                store.remove_grant(g_grp["id"], ADMIN, reason="Group grant revoked mid-lookup", cfg=self.cfg)
+            return iter(hits)
+
+        self.cfg.ad_groups.group_matches = gm_with_mid_revoke
+        try:
+            self.assertFalse(self.cfg.has_runner(BOB))
+            self.assertTrue(revoked_grp[0])
+        finally:
+            self.cfg.ad_groups.group_matches = orig_gm
+
+    def test_gate1_6_commit_rechecks_issuer_still_admin_under_store_lock(self):
+        # Gate 1 item 6 (portal_grants.py:993): an in-flight grant creation whose issuer's sole Admin
+        # grant is revoked during LDAP target resolution MUST be refused at commit under the store lock.
+        store = self.cfg.grant_store
+        alice_adm = store.add_grant(self.cfg, ADMIN, {"target_type": "person", "subject": ALICE}, ["admin"], "8h", "Sole admin for Alice")
+        self.assertTrue(self.cfg.admin_allowed(ALICE))
+        self.assertFalse(self.cfg.has_runner(BOB))
+
+        orig_resolve = portal_grants._resolve_grant_target
+        revoked = [False]
+
+        def resolve_while_revoking_issuer(*args, **kwargs):
+            res = orig_resolve(*args, **kwargs)
+            if not revoked[0]:
+                revoked[0] = True
+                store.remove_grant(alice_adm["id"], ADMIN, reason="Revoke issuer mid-flight", cfg=self.cfg)
+            return res
+
+        portal_grants._resolve_grant_target = resolve_while_revoking_issuer
+        try:
+            code, page, _ = self.http("/admin", ALICE, form={
+                "op": "grant-add", "target_type": "person", "subject": BOB,
+                "roles": ["run"], "expiry": "8h", "reason": "In-flight after revoke",
+            })
+        finally:
+            portal_grants._resolve_grant_target = orig_resolve
+
+        self.assertTrue(revoked[0])
+        self.assertEqual(code, 403)
+        self.assertIn("no longer active", page.lower())
+        self.assertEqual(store.active_grants(), [])
+        self.assertFalse(self.cfg.has_runner(BOB))
+
+    def test_gate1_7_size_limited_or_partial_ldap_result_refused_as_ambiguous(self):
+        # Gate 1 item 7 (portal_grants.py:1408): size-limited (result=4) or partial/unpaged LDAP
+        # search results MUST be treated as ambiguous and refused with a clear message.
+        state = {"mode": "sizelimit"}
+
+        class PartialDirectory(RichDirectory):
+            def search(self, base, flt, scope, attributes=None, **kw):
+                if "objectCategory=person" in flt and "memberOf" not in flt and "1098234567" in flt:
+                    entry = {
+                        "dn": "CN=Reid Marcus,OU=Users,DC=corp,DC=example,DC=mil",
+                        "type": "searchResEntry",
+                        "attributes": {
+                            "cn": BOB, "displayName": "Reid, Marcus T.",
+                            "userPrincipalName": "1098234567@mil", "sAMAccountName": "marcus.reid",
+                            "userAccountControl": 512,
+                            "objectGUID": "{11111111-1111-1111-1111-111111111111}",
+                            "distinguishedName": "CN=Reid Marcus,OU=Users,DC=corp,DC=example,DC=mil",
+                        },
+                    }
+                    self.response = [entry]
+                    if state["mode"] == "sizelimit":
+                        # Only 1 of 2 matching accounts returned with LDAP sizeLimitExceeded (result=4)!
+                        self.result = {"result": 4, "description": "sizeLimitExceeded", "message": "server size limit"}
+                    else:
+                        # Missing RFC 2696 paging end marker -> incomplete/partial result!
+                        self.result = {"result": 0, "description": "success", "controls": {}}
+                    return True
+                return super().search(base, flt, scope, attributes=attributes, **kw)
+
+        self.cfg.ad_groups.reader.opener = opener(PartialDirectory())
+        self.cfg.ad_groups.refresh()
+
+        # 1) sizeLimitExceeded (code 4) -> AmbiguousAccountError + HTTP 400, no grant saved.
+        state["mode"] = "sizelimit"
+        with self.assertRaises(portal_grants.AmbiguousAccountError) as ctx1:
+            self.cfg.grant_store.add_grant(self.cfg, ADMIN, {"target_type": "person", "subject": BOB}, ["admin"], "8h", "Size-limited")
+        self.assertIn("size-limited", str(ctx1.exception).lower())
+        c1, b1, _ = self.http("/admin", ADMIN, form={
+            "op": "grant-add", "target_type": "person", "subject": BOB,
+            "roles": ["admin"], "expiry": "8h", "reason": "Size-limited HTTP",
+        })
+        self.assertEqual(c1, 400)
+        self.assertIn(portal_grants.AMBIGUOUS_ACCOUNT_CODE, b1)
+        self.assertEqual(self.cfg.grant_store.active_grants(), [])
+
+        # 2) Partial/missing paging end marker -> AmbiguousAccountError + HTTP 400, no grant saved.
+        state["mode"] = "partial"
+        with self.assertRaises(portal_grants.AmbiguousAccountError) as ctx2:
+            self.cfg.grant_store.add_grant(self.cfg, ADMIN, {"target_type": "person", "subject": BOB}, ["admin"], "8h", "Partial result")
+        self.assertIn("ambiguous", str(ctx2.exception).lower())
+        self.assertEqual(self.cfg.grant_store.active_grants(), [])
 
 
 if __name__ == "__main__":

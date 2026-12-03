@@ -9611,7 +9611,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None):
                     return self._send(303, b"", "text/plain", [("Location", location)])
                 return self._admin_page(cn, body)
             except PermissionError as exc:
-                return self._send(403, message_page(cfg, "Read-only setting", str(exc), cn, "bad"), "text/html; charset=utf-8")
+                heading = "Read-only setting" if "read-only" in str(exc).lower() else "Admin access required"
+                return self._send(403, message_page(cfg, heading, str(exc), cn, "bad"), "text/html; charset=utf-8")
             except portal_grants.SearchRateLimitError as exc:
                 return self._send(429, message_page(cfg, "Too many AD searches", str(exc), cn, "bad"), "text/html; charset=utf-8", [("Retry-After", str(exc.retry_after))])
             except ValueError as exc:

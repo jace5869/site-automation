@@ -86,13 +86,13 @@ def grants_tab(portal, cn, query):
         "grant-add-self-warn": (
             "warn",
             "Portal grant saved. Warning: you are this target or a member of this AD group \u2014 while "
-            "portal_access_allow_self_grant is off, this grant will never give you Run or Approve "
+            "portal_access_allow_self_grant is off, this grant gives you no roles at all (View, Run, Approve, or Admin) "
             "(other group members are unaffected).",
         ),
         "grant-add-check-warn": (
             "warn",
             "Portal grant saved. Warning: could not verify your AD group membership \u2014 while "
-            "portal_access_allow_self_grant is off, any grant you created will never give you Run or Approve.",
+            "portal_access_allow_self_grant is off, any grant you created gives you no roles at all (View, Run, Approve, or Admin).",
         ),
         "grant-remove": ("ok", "Portal grant removed immediately."),
     }
@@ -140,7 +140,7 @@ def grants_tab(portal, cn, query):
         grp_line = ", ".join(x.get("groups") or ())
         ad_rows_html.append(
             '<button type="button" class="acc-ad-r%s%s" data-ad-id="%s" data-target-type="%s" data-subject="%s" '
-            'data-display-name="%s" data-cn="%s" data-sam="%s" data-upn="%s" data-dn="%s" data-email="%s" '
+            'data-display-name="%s" data-cn="%s" data-sam="%s" data-upn="%s" data-dn="%s" data-object-guid="%s" data-email="%s" '
             'data-kind="%s" data-kind-label="%s" data-is-self="%s" data-self-warn="">'
             '<span class="acc-ad-r-main">'
             '<span class="acc-ad-r-top"><b>%s</b> %s</span>'
@@ -159,6 +159,7 @@ def grants_tab(portal, cn, query):
                 e(x.get("sam") or ""),
                 e(x.get("upn") or ""),
                 e(x.get("dn") or ""),
+                e(x.get("object_guid") or ""),
                 e(x.get("email") or ""),
                 e(x["account_kind"]),
                 e(x["account_label"]),
@@ -203,8 +204,8 @@ def grants_tab(portal, cn, query):
         '</section>' % (
             _policy_card(
                 "portal_access_allow_self_grant",
-                "Allow admins to grant Run / Approve to themselves",
-                "When OFF, a grant never gives Run or Approve to the admin who made it (direct or through a group grant).",
+                "Allow admins to grant roles to themselves",
+                "When OFF, a grant gives nothing at all (View, Run, Approve, or Admin) to the admin who made it (direct or through a group grant).",
                 "On \u2014 self-grants active (flagged)",
                 "Off \u2014 enforced at use time",
             ),
@@ -230,7 +231,7 @@ def grants_tab(portal, cn, query):
         '(<span class="mono">%s</span>) are flagged <span class="chip warn">self-grant</span>.'
         if allow_self_grant else
         'You are signed in as <span class="mono">%s</span> and <span class="mono">portal_access_allow_self_grant</span> is off '
-        '(set in all.yml + Site portal - deploy). Any grant you make will never give you Run or Approve '
+        '(set in all.yml + Site portal - deploy). Any grant you make gives you no roles at all (View, Run, Approve, or Admin) '
         '(other members of an AD group still receive the grant).'
     ) % e(cn)
 
@@ -282,7 +283,7 @@ def grants_tab(portal, cn, query):
         '</details>'
         '</div>'
         '<form method="post" class="acc-console-right" id="acc-grant-form">%s'
-        '%s%s'
+        '%s%s%s%s'
         '<div class="acc-ed-head">'
         '<div>'
         '<div class="acc-lbl">Selected AD target</div>'
@@ -325,6 +326,8 @@ def grants_tab(portal, cn, query):
             tok_field,
             hidden("target_type", selected["target_type"]),
             hidden("subject", selected.get("cn") or selected.get("sam") or selected["name"]),
+            hidden("object_guid", selected.get("object_guid") or ""),
+            hidden("expected_name", selected.get("name") or ""),
             e(selected["name"] + (" (You \u2014 signed in)" if sel_is_self else "")),
             e(" \u00b7 ".join(p for p in (selected.get("cn") or selected.get("sam"), selected.get("sam"), selected["account_label"]) if p)),
             ed_chip_cls,
@@ -370,12 +373,13 @@ def grants_tab(portal, cn, query):
         if r["can_fix"]:
             act_html = (
                 '<button type="button" class="sm acc-fix-btn" data-acc-fix="%s" data-acc-cn="%s" '
-                'data-acc-name="%s" data-acc-sam="%s" data-acc-dn="%s" data-acc-kind="%s">+ Grant %s &#8594;</button>' % (
+                'data-acc-name="%s" data-acc-sam="%s" data-acc-dn="%s" data-acc-guid="%s" data-acc-kind="%s">+ Grant %s &#8594;</button>' % (
                     e(r["role"]),
                     e(eff_p["cn"]),
                     e(eff_p["name"]),
                     e(eff_p.get("sam") or ""),
                     e(eff_p.get("dn") or ""),
+                    e(eff_p.get("object_guid") or ""),
                     e(eff_p.get("account_kind") or "standard"),
                     e(r["label"]),
                 )
@@ -1216,10 +1220,12 @@ def submit(portal, cn, form, now):
         if grant_store is None:
             raise ValueError("Portal grant storage is not available.")
         if op == "grant-add":
-            # Only submit the target selector; canonical identity (CN + objectGUID/SID) is resolved server-side from AD.
+            # Submit selector + search-picked objectGUID & shown name; canonical identity is resolved server-side from AD.
             target = {
                 "target_type": get("target_type") or "person",
                 "subject": get("subject"),
+                "object_guid": get("object_guid"),
+                "expected_name": get("expected_name"),
             }
             grant = grant_store.add_grant(cfg, cn, target, form.get("roles") or [], get("expiry") or "8h", get("reason"))
             if (grant.get("target_type") == "group" and getattr(cfg, "ad_groups", None) is not None
@@ -1232,7 +1238,7 @@ def submit(portal, cn, form, now):
                 elif grant.get("self_grant_warning"):
                     msg = "grant-add-check-warn"
             return 303, msg, ""
-        grant_store.remove_grant(get("grant_id"), cn, reason=get("reason"))
+        grant_store.remove_grant(get("grant_id"), cn, reason=get("reason"), cfg=cfg)
         return 303, "grant-remove", ""
     # 1.140.0: live site default portal look works independently of AAP availability.
     if op in ("default-look", "undo-default-look"):

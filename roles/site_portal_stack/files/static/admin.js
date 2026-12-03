@@ -200,6 +200,8 @@ if (accApp) {
     const showWarn = isSelf || Boolean(selfWarning);
     setFormField("target_type", target.target_type || "person");
     setFormField("subject", target.subject || target.cn || target.sam || target.name || "");
+    setFormField("object_guid", target.object_guid || "");
+    setFormField("expected_name", target.name || target.subject || "");
 
     if (edName) {
       edName.textContent = isSelf ? ((target.name || "") + " (You \u2014 signed in)") : (target.name || target.subject || "");
@@ -218,9 +220,9 @@ if (accApp) {
       if (isSelf && allowSelfGrant) {
         selfWarnBody.textContent = "Self-granting is enabled in all.yml. Grants issued to your own identity are flagged self-grant.";
       } else if (isSelf) {
-        selfWarnBody.textContent = "portal_access_allow_self_grant is off (set in all.yml + Site portal - deploy). Any grant you make will never give you Run or Approve (other group members are unaffected).";
+        selfWarnBody.textContent = "portal_access_allow_self_grant is off (set in all.yml + Site portal - deploy). Any grant you make gives you no roles at all (View, Run, Approve, or Admin) (other group members are unaffected).";
       } else {
-        selfWarnBody.textContent = selfWarning + " While portal_access_allow_self_grant is off, any grant you make will never give you Run or Approve.";
+        selfWarnBody.textContent = selfWarning + " While portal_access_allow_self_grant is off, any grant you make gives you no roles at all (View, Run, Approve, or Admin).";
       }
     }
     if (edNote) {
@@ -250,6 +252,7 @@ if (accApp) {
         sam: btn.dataset.sam,
         upn: btn.dataset.upn,
         dn: btn.dataset.dn,
+        object_guid: btn.dataset.objectGuid || "",
         email: btn.dataset.email,
         account_kind: btn.dataset.kind,
         account_label: btn.dataset.kindLabel,
@@ -272,9 +275,10 @@ if (accApp) {
       return;
     }
     const curSubj = grantForm ? (grantForm.querySelector('input[name="subject"]') || {}).value : "";
+    const curGuid = grantForm ? (grantForm.querySelector('input[name="object_guid"]') || {}).value : "";
     for (const x of results) {
       const isSelf = Boolean(x.is_self);
-      const isSel = Boolean(curSubj && curSubj === (x.cn || x.sam || x.name));
+      const isSel = Boolean((curGuid && x.object_guid && curGuid === x.object_guid) || (!curGuid && curSubj && curSubj === (x.cn || x.sam || x.name)));
       const btn = el("button", "acc-ad-r" + (isSel ? " sel" : "") + (isSelf ? " is-self" : ""));
       btn.type = "button";
       btn.dataset.adId = x.id || "";
@@ -285,6 +289,7 @@ if (accApp) {
       btn.dataset.sam = x.sam || "";
       btn.dataset.upn = x.upn || "";
       btn.dataset.dn = x.dn || "";
+      btn.dataset.objectGuid = x.object_guid || "";
       btn.dataset.email = x.email || "";
       btn.dataset.kind = x.account_kind || "standard";
       btn.dataset.kindLabel = x.account_label || "Standard";
@@ -366,6 +371,7 @@ if (accApp) {
           cn: cnVal,
           sam: btn.dataset.accSam || "",
           dn: btn.dataset.accDn || "",
+          object_guid: btn.dataset.accGuid || "",
           account_kind: btn.dataset.accKind || "standard",
           account_label: btn.dataset.accKind === "sa" ? "SA admin account" : "Standard",
           is_self: isSelf,
@@ -417,6 +423,7 @@ if (accApp) {
         fix.dataset.accName = p.name || "";
         fix.dataset.accSam = p.sam || "";
         fix.dataset.accDn = p.dn || "";
+        fix.dataset.accGuid = p.object_guid || "";
         fix.dataset.accKind = p.account_kind || "standard";
         colAct.append(fix);
       } else if (r.fix_blocked_self) {

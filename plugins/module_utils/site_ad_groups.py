@@ -698,8 +698,8 @@ class Reader(object):
                 for e in r:
                     dn = str(e.get("dn") or "").strip()
                     eg = _entry_guid(e)
-                    if dn and (not eg or eg == g_hex):
-                        hits[dn.casefold()] = (dn, eg or g_hex)
+                    if dn and eg == g_hex:
+                        hits[dn.casefold()] = (dn, eg)
             if len(hits) > 1:
                 return "", "", "%d groups matched this objectGUID" % len(hits)
             if hits:
@@ -733,6 +733,18 @@ class Reader(object):
         """-> (dn, why): the group's DN, or '' and why not (not found; two or more of that name: give its DN)."""
         dn, _g_guid, why = self.group_lookup(c, base, name)
         return dn, why
+
+    def _verify_group_dn_guid(self, c, dn, expected_guid):
+        """Re-read `dn` at base scope on the same LDAP connection and confirm it still has `expected_guid`."""
+        g_hex = _guid(expected_guid)
+        if not dn or not g_hex:
+            return False
+        rows = self.search(c, dn, "(objectClass=group)", ["distinguishedName", "objectGUID"], "base", missing_ok=True)
+        if len(rows) != 1:
+            return False
+        row_dn = str(rows[0].get("dn") or "").strip()
+        row_guid = _entry_guid(rows[0])
+        return bool(row_guid and row_guid == g_hex and (not row_dn or _dn_norm(row_dn) == _dn_norm(dn)))
 
     def members(self, c, base, dn, forest=""):
         """The enabled users in the group, nested groups too with values kept under the attribute they came from.
@@ -872,10 +884,15 @@ class Reader(object):
                 for name in want[role]:
                     if name not in seen:
                         dn, g_guid, why = self.group_lookup(c, bases, name)
-                        eff_guid = g_guid or _guid(name)
+                        req_guid = _guid(name)
+                        eff_guid = g_guid or req_guid
+                        if dn and req_guid and g_guid != req_guid:
+                            dn, why = "", "group objectGUID mismatch"
+                        keys = self.members(c, member_bases, dn, forest=forest) if dn else []
+                        if dn and eff_guid and not self._verify_group_dn_guid(c, dn, eff_guid):
+                            dn, keys, why = "", [], "group DN changed or reassigned during member lookup"
                         seen[name] = {"setting": name, "name": short_name(name), "dn": dn, "guid": eff_guid,
-                                      "found": bool(dn), "why": why, "at": at,
-                                      "keys": self.members(c, member_bases, dn, forest=forest) if dn else []}
+                                      "found": bool(dn), "why": why, "at": at, "keys": keys}
                         seen[name]["count"] = len(seen[name]["keys"])
                     res["groups"][role].append(seen[name])
             if self.o.get("suggest_groups"):
@@ -1690,7 +1707,13 @@ class Groups(object):
             eff_guid = g_guid or ref_guid
             if not eff_guid:
                 return False
+            if dn and ref_guid and g_guid != ref_guid:
+                self._mark_grant_group_failed(eff_guid, start_at)
+                return False
             keys = self.reader.members(c, member_bases, dn, forest=forest) if dn else []
+            if dn and not self.reader._verify_group_dn_guid(c, dn, eff_guid):
+                self._mark_grant_group_failed(eff_guid, start_at)
+                return False
             entry = {
                 "setting": eff_guid,
                 "guid": eff_guid,
