@@ -1,0 +1,13 @@
+---
+# SERVICENOW CLONE - 11 APPLY PROPERTY UPDATES.
+# Re-verifies the captured property statements file SHA-256 and runs it fail-fast against DEV
+# (no SQL values logged; skipped cleanly with manual-step message if snclone_property_script_source is empty). docs/SERVICENOW_CLONE.md
+- name: ServiceNow clone - 11 apply property updates
+  hosts: localhost
+  gather_facts: false
+  become: false
+  tasks:
+    - name: ServiceNow clone apply property updates
+      ansible.builtin.import_role:
+        name: servicenow_clone
+        tasks_from: apply_props.yml

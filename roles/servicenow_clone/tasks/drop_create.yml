@@ -1,0 +1,108 @@
+---
+# Stage 07: Drop and recreate DEV database (after destructive approval gate).
+# Rechecks target identity, verifies PROD dump + DEV exports SHA-256 on disk, then drops and recreates DEV
+# using the charset and collation saved from SHOW CREATE DATABASE in stage 05.
+
+- name: Drop and create DEV | verify destructive workflow approval (drop DEV database)
+  ansible.builtin.include_tasks: _require_approval.yml
+  vars:
+    _snc_stage: drop_create
+
+- name: Drop and create DEV | resolve Podman execution settings
+  ansible.builtin.include_tasks: _podman_env.yml
+  vars:
+    _need_prod: false
+    _need_dev: true
+
+- name: Drop and create DEV | require dev_export marker
+  ansible.builtin.include_tasks: _require_predecessor.yml
+  vars:
+    _snc_stage: drop_create
+    _snc_predecessor: dev_export
+
+- name: Drop and create DEV | resolve configured keep-table list
+  ansible.builtin.set_fact:
+    _snc_kt: "{{ snclone_keep_tables | snclone_resolve_keep_tables(snclone_saml_import_table) }}"
+
+- name: Drop and create DEV | enforce keep-table list validity
+  ansible.builtin.fail:
+    msg: >-
+      {{ _snc_kt.code | snclone_format_error(
+           'Invalid keep-table configuration',
+           'Fix snclone_saml_import_table and snclone_keep_tables',
+           _snc_kt.error) }}
+  when: not (_snc_kt.ok | bool)
+
+- name: Drop and create DEV | re-verify DEV ServiceNow units are still inactive before DROP DATABASE
+  ansible.builtin.shell: |
+    set -u
+    for u in {{ snclone_dev_app_units | map('quote') | join(' ') }}; do
+      st=$({{ (((hostvars[item] | default({})).snclone_sudo_bin | default(snclone_sudo_bin)) | quote) ~ ' -n ' ~ (snclone_systemctl_bin | quote) if (snclone_use_sudo | bool) else (snclone_systemctl_bin | quote) }} is-active "$u" 2>/dev/null || true)
+      if [ "$st" != "inactive" ] && [ "$st" != "dead" ]; then
+        echo "ACTIVE=${u}:${st}"
+        exit 2
+      fi
+    done
+  args:
+    executable: /bin/bash
+  delegate_to: "{{ item }}"
+  become: "{{ _snc_app_become | bool }}"
+  loop: "{{ snclone_dev_app_hosts }}"
+  changed_when: false
+  check_mode: false
+  failed_when: false
+  register: _snc_still_stopped
+
+- name: Drop and create DEV | refuse DROP if any DEV ServiceNow unit is active
+  ansible.builtin.fail:
+    msg: >-
+      {{ 'SA-SNCL-12' | snclone_format_error(
+           'DEV ServiceNow unit is active - refusing DROP DATABASE',
+           'Stop DEV ServiceNow units (stage 04) before dropping DEV database',
+           'active_hosts=' ~ (_snc_still_stopped.results | selectattr('rc', 'ne', 0) | map(attribute='item') | join(','))) }}
+  when:
+    - not ansible_check_mode
+    - (_snc_still_stopped.results | selectattr('rc', 'ne', 0) | list | length) > 0
+
+- name: Drop and create DEV | recheck target identity and drop/recreate DEV database
+  site_servicenow_clone:
+    action: drop_create
+    podman_bin: "{{ snclone_podman_bin }}"
+    use_sudo: "{{ snclone_use_sudo | bool }}"
+    sudo_bin: "{{ _snc_dev_sudo_bin }}"
+    mariadb_client_bin: "{{ snclone_mariadb_client_bin }}"
+    mariadb_dump_bin: "{{ snclone_mariadb_dump_bin }}"
+    container: "{{ snclone_dev_container }}"
+    container_client_user: "{{ snclone_container_client_user }}"
+    host_label: "{{ snclone_dev_host }}"
+    db_name: "{{ snclone_dev_db }}"
+    client_cnf: "{{ snclone_dev_client_cnf }}"
+    backup_container_dir: "{{ snclone_backup_container_dir }}"
+    backup_host_dir: "{{ snclone_backup_host_dir }}"
+    keep_tables: "{{ _snc_kt.tables }}"
+    run_id: "{{ snclone_run_id }}"
+    attempt: "{{ (_snc_attempt | default(1)) | int }}"
+  delegate_to: "{{ snclone_dev_host }}"
+  become: "{{ _snc_dev_become | bool }}"
+  become_user: "{{ _snc_dev_become_user | default(omit, true) }}"
+  environment: "{{ _snc_dev_env }}"
+  no_log: true
+  register: _snc_drop
+  failed_when: false
+
+- name: Drop and create DEV | enforce result
+  ansible.builtin.fail:
+    msg: "{{ _snc_drop.error_message | default(_snc_drop.msg | default('Drop/create DEV database failed')) }}"
+  when: (_snc_drop.snclone_failed | default(false) | bool) or (_snc_drop.error_code | default('') | length > 0) or (_snc_drop.module_stderr | default('') | length > 0) or (_snc_drop is failed)
+
+- name: Drop and create DEV | show result
+  ansible.builtin.debug:
+    msg: "{{ _snc_drop.msg if ansible_check_mode else ('Recreated empty DEV database: ' ~ _snc_drop.create_sql) }}"
+
+- name: Drop and create DEV | carry run_id forward
+  ansible.builtin.set_stats:
+    data:
+      snclone_run_id: "{{ snclone_run_id }}"
+    per_host: false
+    aggregate: false
+  when: not ansible_check_mode

@@ -536,6 +536,91 @@ servicenow_assignment_group: YOUR GROUP NAME   # exactly as in ServiceNow
     "servicenow_tickets.yml": ("ServiceNow tickets", "ServiceNow API", "", """\
 servicenow_assignment_group: YOUR GROUP NAME   # exactly as in ServiceNow
 """),
+    "servicenow_clone_setup_access.yml": ("ServiceNow clone - set up access",
+                                          "Machine, ServiceNow clone PROD database, ServiceNow clone DEV database (ServiceNow clone PROD DB admin, ServiceNow clone DEV DB admin: optional when an admin runs with unix_socket root or admin option files)",
+                                          "servicenow_clone", """\
+## Run once / repair by an ADMIN (Check first): proves PROD != DEV, creates/updates least-privilege svc_aap MariaDB accounts, reports mysql.global_priv socket-auth accounts (root/mysql), writes /etc/snclone/svc_aap.cnf (dir 0700, file 0600, owner mysql) inside each container, and copies optional root-owned DEV snclone_property_script_source (O_NOFOLLOW) to /root/.snclone/sys_prop_script.sh (0700 root) + sha256.
+## Does NOT touch Linux users, SSH keys, or /etc/sudoers.d/svc_aap (follow docs/SERVICENOW_CLONE_ACCESS.md).
+# snclone_service_user: "svc_aap"                # MariaDB service account name
+# snclone_db_client_host: "localhost"            # 'localhost' for container-exec Unix socket
+"""),
+    "servicenow_clone_check_access.yml": ("ServiceNow clone - check access",
+                                          "Machine",
+                                          "servicenow_clone", """\
+## Read-only: first node of "ServiceNow - clone PROD to DEV" and runnable standalone.
+## Checks SSH, sudo -n -l, podman inspect, in-container client option file (SELECT 1), SHOW GRANTS, MariaDB 10.6.x, dump client and host backup dir.
+# snclone_check_sudo: true                       # parse sudo -n -l for allowed podman/systemctl and refused commands
+"""),
+    "servicenow_clone_preflight.yml": ("ServiceNow clone - 01 preflight",
+                                       "Machine",
+                                       "servicenow_clone", """\
+## Normally launched via workflow "ServiceNow - clone PROD to DEV" (all snclone_* settings live in group_vars/all.yml).
+# snclone_run_id: ""                             # empty = generate Berlin-time run ID; set to reuse/inspect a run
+"""),
+    "servicenow_clone_prod_dump.yml": ("ServiceNow clone - 02 PROD dump",
+                                       "Machine",
+                                       "servicenow_clone", """\
+## Requires preflight marker in <snclone_backup_host_dir>/<snclone_run_id>/.
+# snclone_run_id: ""                             # handed on by preflight, or entered in survey to resume
+"""),
+    "servicenow_clone_stop_dev.yml": ("ServiceNow clone - 04 stop DEV", "Machine, Red Hat Ansible Automation Platform", "servicenow_clone", """\
+## Stops snclone_dev_app_units on snclone_dev_app_hosts and verifies inactive before DEV export (workflow-approved only).
+# snclone_run_id: ""                             # handed on by workflow, or entered in survey to resume
+"""),
+    "servicenow_clone_dev_export.yml": ("ServiceNow clone - 05 DEV export",
+                                        "Machine",
+                                        "servicenow_clone", """\
+## Write-once per run: exports all 39 DEV keep-tables with COUNT(*) + sys_id SHA-256 and runs admin-installed DEV /root/.snclone/sys_prop_script.sh safely (stdin closed).
+# snclone_run_id: ""                             # handed on by workflow, or entered in survey to resume
+"""),
+    "servicenow_clone_drop_create.yml": ("ServiceNow clone - 07 drop and create DEV",
+                                         "Machine, Red Hat Ansible Automation Platform",
+                                         "servicenow_clone", """\
+## Destructive stage (workflow-approved only, after "drop DEV database" approval): drops and recreates DEV with saved charset/collation.
+# snclone_run_id: ""                             # handed on by workflow, or entered in survey to resume
+"""),
+    "servicenow_clone_restore_prod.yml": ("ServiceNow clone - 08 restore PROD",
+                                          "Machine, Red Hat Ansible Automation Platform",
+                                          "servicenow_clone", """\
+## Streams verified PROD dump directly from host path into recreated DEV database and verifies base table count and row data (workflow-approved only).
+# snclone_run_id: ""                             # handed on by workflow, or entered in survey to resume
+"""),
+    "servicenow_clone_reimport_dev.yml": ("ServiceNow clone - 10 reimport DEV tables",
+                                          "Machine, Red Hat Ansible Automation Platform",
+                                          "servicenow_clone", """\
+## Re-imports all DEV keep-tables fail-fast from host paths and verifies COUNT(*) and sys_id SHA-256 match stage 05 (workflow-approved only).
+# snclone_run_id: ""                             # handed on by workflow, or entered in survey to resume
+"""),
+    "servicenow_clone_apply_props.yml": ("ServiceNow clone - 11 apply property updates",
+                                         "Machine, Red Hat Ansible Automation Platform",
+                                         "servicenow_clone", """\
+## Applies strict validated property UPDATE statements (no backslashes) fail-fast (no values logged; removes SQL file after apply; workflow-approved only).
+# snclone_run_id: ""                             # handed on by workflow, or entered in survey to resume
+"""),
+    "servicenow_clone_resets.yml": ("ServiceNow clone - 12 runtime resets and mail off",
+                                    "Machine, Red Hat Ansible Automation Platform",
+                                    "servicenow_clone", """\
+## Truncates exact 3 runtime tables (=0, refuses keep-table overlap) and disables DEV email properties (=false; workflow-approved only).
+# snclone_run_id: ""                             # handed on by workflow, or entered in survey to resume
+"""),
+    "servicenow_clone_sso.yml": ("ServiceNow clone - 13 SSO redirect",
+                                 "Machine, Red Hat Ansible Automation Platform",
+                                 "servicenow_clone", """\
+## Sets glide.authenticate.sso.redirect.idp to the saved active DEV IdP sys_id (never picks first active row; workflow-approved only).
+# snclone_run_id: ""                             # handed on by workflow, or entered in survey to resume
+"""),
+    "servicenow_clone_saml.yml": ("ServiceNow clone - 14 SAML URLs",
+                                  "Machine, Red Hat Ansible Automation Platform",
+                                  "servicenow_clone", """\
+## Updates saml2_update1_properties issuer/service_url/audience on PROD-domain rows to DEV URLs (workflow-approved only).
+# snclone_run_id: ""                             # handed on by workflow, or entered in survey to resume
+"""),
+    "servicenow_clone_start_dev.yml": ("ServiceNow clone - 15 start DEV and verify",
+                                       "Machine, Red Hat Ansible Automation Platform",
+                                       "servicenow_clone", """\
+## After "start DEV" approval: starts DEV units, verifies active, checks mail off, SSO redirect, counts and reports.
+# snclone_run_id: ""                             # handed on by workflow, or entered in survey to resume
+"""),
     "mail_relay_approved.yml": ("Mail relay - apply the approved whitelist change", "Machine", "", ""),
     "mail_relay_format.yml": ("Mail relay - format the whitelist", "Machine and VMware vCenter (read-only), both", "", """\
 mail_relay_group: mail                   # your mail relay group

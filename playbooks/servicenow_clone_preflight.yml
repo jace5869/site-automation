@@ -1,0 +1,15 @@
+---
+# SERVICENOW CLONE - 01 PREFLIGHT (read-only; also dry run).
+# Verifies PROD and DEV reachability, running Podman containers, MariaDB 10.6.x (warn on other),
+# PROD != DEV identity, keep tables in DEV, backup free space, option files / credentials, and DEV
+# ServiceNow systemd units. Writes <backup>/<run_id>/plan.json and stage_01_preflight.json (Check mode
+# prints the plan and writes nothing). docs/SERVICENOW_CLONE.md
+- name: ServiceNow clone - 01 preflight
+  hosts: localhost
+  gather_facts: false
+  become: false
+  tasks:
+    - name: ServiceNow clone preflight
+      ansible.builtin.import_role:
+        name: servicenow_clone
+        tasks_from: preflight.yml

@@ -1,0 +1,15 @@
+---
+# SERVICENOW CLONE - SET UP ACCESS (one-time / repair; idempotent).
+# Creates or updates the least-privilege svc_aap MariaDB account on PROD and DEV using an admin DB
+# credential (ServiceNow clone DB admin) or container root unix_socket. Shows redacted SHOW GRANTS
+# before/after. Check mode prints planned SQL (no passwords) and changes nothing.
+# Does NOT touch Linux users, SSH keys, or sudoers. docs/SERVICENOW_CLONE_ACCESS.md
+- name: ServiceNow clone - set up access
+  hosts: localhost
+  gather_facts: false
+  become: false
+  tasks:
+    - name: ServiceNow clone set up access
+      ansible.builtin.import_role:
+        name: servicenow_clone
+        tasks_from: setup_access.yml

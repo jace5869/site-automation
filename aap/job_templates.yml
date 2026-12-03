@@ -3632,6 +3632,336 @@ job_templates:
         servicenow_insights.
       supports: Run constraint=Reads only (no hosts); writes email, website, report DB with servicenow_insights_db; masked
         text to ACT with servicenow_insights_act
+  - name: ServiceNow clone - set up access
+    playbook: playbooks/servicenow_clone_setup_access.yml
+    credentials: [machine, snclone_prod_db, snclone_dev_db]
+    optional_credentials: [snclone_prod_admin_db, snclone_dev_admin_db]
+    ask_limit: false
+    ask_variables: false
+    ask_inventory: false
+    ee: all
+    variables_file: aap/extra_vars/servicenow_clone_setup_access.yml
+    area: Tickets & incidents
+    skip_areas: [Tickets, Tickets & incidents]
+    ask_job_type: true
+    allow_simultaneous: false
+    description:
+      does: 'Admin-run: proves PROD != DEV, sets svc_aap MariaDB accounts, writes 0600 root option files, and copies DEV property
+        script to /root/.snclone.'
+      targets: PROD and DEV MariaDB containers over SSH (admin Machine, PROD/DEV DB creds, separate PROD/DEV DB admin creds).
+      produces: Least-privilege svc_aap DB grants, 0600 root option files, and verified 0700 root DEV /root/.snclone/sys_prop_script.sh
+        + sha256 (no OS edits).
+      supports: Run constraint=Admin-only; changes MariaDB accounts, in-container option files, and DEV /root/.snclone script
+        only (Check = dry run)
+  - name: ServiceNow clone - check access
+    playbook: playbooks/servicenow_clone_check_access.yml
+    credentials: [machine]
+    optional_credentials: []
+    ask_limit: false
+    ask_variables: false
+    ask_inventory: false
+    ee: all
+    variables_file: aap/extra_vars/servicenow_clone_check_access.yml
+    area: Tickets & incidents
+    skip_areas: [Tickets, Tickets & incidents]
+    allow_simultaneous: false
+    description:
+      does: Read-only check of SSH, sudo -n -l, podman inspect, in-container option file (SELECT 1), SHOW GRANTS, 10.6.x,
+        dump tools and backup dir.
+      targets: PROD and DEV MariaDB hosts and DEV ServiceNow app hosts over SSH (Machine credential).
+      produces: Pass/fail check table, redacted SHOW GRANTS and coded SA-SNCL-nn stops with fixes; first node of the clone
+        workflow.
+      supports: Run constraint=Read-only on MariaDB, sudoers and units (cleans temp host backup probe file); runnable standalone
+        or first in workflow
+  - name: ServiceNow clone - 01 preflight
+    playbook: playbooks/servicenow_clone_preflight.yml
+    credentials: [machine]
+    optional_credentials: []
+    ask_limit: false
+    ask_variables: false
+    ask_inventory: false
+    ee: all
+    variables_file: aap/extra_vars/servicenow_clone_preflight.yml
+    area: Tickets & incidents
+    skip_areas: [Tickets, Tickets & incidents]
+    ask_job_type: true
+    allow_simultaneous: false
+    survey:
+      - question_name: Run ID (leave empty on preflight for a new run; enter an existing run ID to resume)
+        variable: snclone_run_id
+        type: text
+        required: false
+    description:
+      does: Checks PROD and DEV MariaDB containers, PROD != DEV identity, 39 keep tables, backup free space, in-container
+        option files and DEV units.
+      targets: PROD and DEV MariaDB hosts and DEV ServiceNow app hosts (Machine credential).
+      produces: Run directory <backup>/<run_id>/ with plan.json, stage_01_preflight.json, artifact snclone_run_id and report.
+      supports: Run constraint=Read-only on MariaDB and units; writes run dir plan/marker only (Check = dry run, writes nothing)
+  - name: ServiceNow clone - 02 PROD dump
+    playbook: playbooks/servicenow_clone_prod_dump.yml
+    credentials: [machine]
+    optional_credentials: []
+    ask_limit: false
+    ask_variables: false
+    ask_inventory: false
+    ee: all
+    variables_file: aap/extra_vars/servicenow_clone_prod_dump.yml
+    area: Tickets & incidents
+    skip_areas: [Tickets, Tickets & incidents]
+    ask_job_type: true
+    allow_simultaneous: false
+    survey:
+      - question_name: Run ID (leave empty on preflight for a new run; enter an existing run ID to resume)
+        variable: snclone_run_id
+        type: text
+        required: false
+    description:
+      does: Dumps PROD MariaDB (--hex-blob, gzip), verifies trailer, table count, INSERT INTO row data for non-empty tables,
+        and sha256 on both ends.
+      targets: PROD MariaDB container (dump) and DEV backup mount (verify) over SSH (Machine credential).
+      produces: Verified compressed PROD dump, stage_02_prod_dump.json and approval summary for pre-restore snapshot.
+      supports: Run constraint=Read-only on PROD MariaDB; writes dump and marker to shared backup dir (Check = dry run)
+  - name: ServiceNow clone - 04 stop DEV
+    playbook: playbooks/servicenow_clone_stop_dev.yml
+    credentials: [machine, aap]
+    optional_credentials: []
+    ask_limit: false
+    ask_variables: false
+    ask_inventory: false
+    ee: all
+    variables_file: aap/extra_vars/servicenow_clone_stop_dev.yml
+    area: Tickets & incidents
+    skip_areas: [Tickets, Tickets & incidents]
+    ask_job_type: true
+    allow_simultaneous: false
+    survey:
+      - question_name: Run ID (leave empty on preflight for a new run; enter an existing run ID to resume)
+        variable: snclone_run_id
+        type: text
+        required: false
+    description:
+      does: Stops the configured DEV ServiceNow systemd units and verifies every unit is inactive before DEV export.
+      targets: DEV ServiceNow app hosts (snclone_dev_app_hosts) and DEV backup host over SSH (Machine and AAP credentials).
+      produces: Stopped DEV ServiceNow units and stage_04_stop_dev.json marker.
+      supports: Run constraint=Changes DEV app hosts (stops ServiceNow units); writes marker file (Check = dry run)
+  - name: ServiceNow clone - 05 DEV export
+    playbook: playbooks/servicenow_clone_dev_export.yml
+    credentials: [machine]
+    optional_credentials: []
+    ask_limit: false
+    ask_variables: false
+    ask_inventory: false
+    ee: all
+    variables_file: aap/extra_vars/servicenow_clone_dev_export.yml
+    area: Tickets & incidents
+    skip_areas: [Tickets, Tickets & incidents]
+    ask_job_type: true
+    allow_simultaneous: false
+    survey:
+      - question_name: Run ID (leave empty on preflight for a new run; enter an existing run ID to resume)
+        variable: snclone_run_id
+        type: text
+        required: false
+    description:
+      does: Exports all 39 DEV keep-tables with COUNT(*) and sys_id SHA-256, DB defaults, SSO state and runs DEV /root/.snclone/sys_prop_script.sh
+        safely.
+      targets: DEV MariaDB container and DEV app hosts (stopped check) over SSH (Machine credential).
+      produces: Verified DEV keep-table dumps, property SQL file (names only shown), marker and destructive drop approval
+        summary.
+      supports: Run constraint=Read-only on DEV MariaDB; writes export files and marker to backup dir (Check = dry run)
+  - name: ServiceNow clone - 07 drop and create DEV
+    playbook: playbooks/servicenow_clone_drop_create.yml
+    credentials: [machine, aap]
+    optional_credentials: []
+    ask_limit: false
+    ask_variables: false
+    ask_inventory: false
+    ee: all
+    variables_file: aap/extra_vars/servicenow_clone_drop_create.yml
+    area: Tickets & incidents
+    skip_areas: [Tickets, Tickets & incidents]
+    ask_job_type: true
+    allow_simultaneous: false
+    survey:
+      - question_name: Run ID (leave empty on preflight for a new run; enter an existing run ID to resume)
+        variable: snclone_run_id
+        type: text
+        required: false
+    description:
+      does: After approval, rechecks DEV identity, preflight keep-table set, all export SHA-256s and live counts, then drops
+        and recreates empty DEV.
+      targets: DEV MariaDB container and DEV app hosts (stopped check) over SSH (Machine and AAP credentials).
+      produces: Recreated empty DEV database with saved charset/collation and stage_07_drop_create.json marker.
+      supports: Run constraint=Changes DEV MariaDB (drops and recreates DEV schema after approval); Check = dry run
+  - name: ServiceNow clone - 08 restore PROD
+    playbook: playbooks/servicenow_clone_restore_prod.yml
+    credentials: [machine, aap]
+    optional_credentials: []
+    ask_limit: false
+    ask_variables: false
+    ask_inventory: false
+    ee: all
+    variables_file: aap/extra_vars/servicenow_clone_restore_prod.yml
+    area: Tickets & incidents
+    skip_areas: [Tickets, Tickets & incidents]
+    ask_job_type: true
+    allow_simultaneous: false
+    survey:
+      - question_name: Run ID (leave empty on preflight for a new run; enter an existing run ID to resume)
+        variable: snclone_run_id
+        type: text
+        required: false
+    description:
+      does: Verifies PROD dump SHA-256, gzip, table count and INSERT INTO row data, streams into DEV MariaDB, and verifies
+        base tables and rows.
+      targets: DEV MariaDB container over SSH (Machine and AAP credentials).
+      produces: Restored PROD base schema in DEV, stage_08_restore_prod.json and approval summary for post-restore snapshot.
+      supports: Run constraint=Changes DEV MariaDB (loads verified PROD dump, never --force); Check = dry run
+  - name: ServiceNow clone - 10 reimport DEV tables
+    playbook: playbooks/servicenow_clone_reimport_dev.yml
+    credentials: [machine, aap]
+    optional_credentials: []
+    ask_limit: false
+    ask_variables: false
+    ask_inventory: false
+    ee: all
+    variables_file: aap/extra_vars/servicenow_clone_reimport_dev.yml
+    area: Tickets & incidents
+    skip_areas: [Tickets, Tickets & incidents]
+    ask_job_type: true
+    allow_simultaneous: false
+    survey:
+      - question_name: Run ID (leave empty on preflight for a new run; enter an existing run ID to resume)
+        variable: snclone_run_id
+        type: text
+        required: false
+    description:
+      does: Re-imports every DEV keep-table export fail-fast and verifies COUNT(*) and sorted sys_id SHA-256 match stage 05.
+      targets: DEV MariaDB container over SSH (Machine and AAP credentials).
+      produces: Restored DEV keep-tables with original DEV sys_ids verified and stage_10_reimport_dev.json marker.
+      supports: Run constraint=Changes DEV MariaDB (re-imports kept tables fail-fast, stops on any mismatch); Check = dry
+        run
+  - name: ServiceNow clone - 11 apply property updates
+    playbook: playbooks/servicenow_clone_apply_props.yml
+    credentials: [machine, aap]
+    optional_credentials: []
+    ask_limit: false
+    ask_variables: false
+    ask_inventory: false
+    ee: all
+    variables_file: aap/extra_vars/servicenow_clone_apply_props.yml
+    area: Tickets & incidents
+    skip_areas: [Tickets, Tickets & incidents]
+    ask_job_type: true
+    allow_simultaneous: false
+    survey:
+      - question_name: Run ID (leave empty on preflight for a new run; enter an existing run ID to resume)
+        variable: snclone_run_id
+        type: text
+        required: false
+    description:
+      does: Re-verifies SHA-256 and backslash-free allow-list of captured property SQL, runs it fail-fast without logging
+        values, then deletes it.
+      targets: DEV MariaDB container over SSH (Machine and AAP credentials).
+      produces: Updated DEV sys_properties rows (names and counts logged only) and stage_11_apply_props.json marker.
+      supports: Run constraint=Changes DEV MariaDB (applies captured UPDATE statements fail-fast); Check = dry run
+  - name: ServiceNow clone - 12 runtime resets and mail off
+    playbook: playbooks/servicenow_clone_resets.yml
+    credentials: [machine, aap]
+    optional_credentials: []
+    ask_limit: false
+    ask_variables: false
+    ask_inventory: false
+    ee: all
+    variables_file: aap/extra_vars/servicenow_clone_resets.yml
+    area: Tickets & incidents
+    skip_areas: [Tickets, Tickets & incidents]
+    ask_job_type: true
+    allow_simultaneous: false
+    survey:
+      - question_name: Run ID (leave empty on preflight for a new run; enter an existing run ID to resume)
+        variable: snclone_run_id
+        type: text
+        required: false
+    description:
+      does: Truncates sys_ha_database, sys_cluster_state and sys_status (verified 0) and sets both DEV email properties to
+        false.
+      targets: DEV MariaDB container over SSH (Machine and AAP credentials).
+      produces: Verified empty runtime tables, disabled DEV email properties and stage_12_resets.json marker.
+      supports: Run constraint=Changes DEV MariaDB (truncates 3 runtime tables, sets 2 mail flags false); Check = dry run
+  - name: ServiceNow clone - 13 SSO redirect
+    playbook: playbooks/servicenow_clone_sso.yml
+    credentials: [machine, aap]
+    optional_credentials: []
+    ask_limit: false
+    ask_variables: false
+    ask_inventory: false
+    ee: all
+    variables_file: aap/extra_vars/servicenow_clone_sso.yml
+    area: Tickets & incidents
+    skip_areas: [Tickets, Tickets & incidents]
+    ask_job_type: true
+    allow_simultaneous: false
+    survey:
+      - question_name: Run ID (leave empty on preflight for a new run; enter an existing run ID to resume)
+        variable: snclone_run_id
+        type: text
+        required: false
+    description:
+      does: Sets glide.authenticate.sso.redirect.idp to DEV's saved active IdP sys_id from stage 05 (never picks first active
+        row).
+      targets: DEV MariaDB container over SSH (Machine and AAP credentials).
+      produces: Verified DEV SSO redirect property, keystore check and stage_13_sso.json marker.
+      supports: Run constraint=Changes DEV MariaDB (updates SSO redirect property when saved DEV IdP is active); Check = dry
+        run
+  - name: ServiceNow clone - 14 SAML URLs
+    playbook: playbooks/servicenow_clone_saml.yml
+    credentials: [machine, aap]
+    optional_credentials: []
+    ask_limit: false
+    ask_variables: false
+    ask_inventory: false
+    ee: all
+    variables_file: aap/extra_vars/servicenow_clone_saml.yml
+    area: Tickets & incidents
+    skip_areas: [Tickets, Tickets & incidents]
+    ask_job_type: true
+    allow_simultaneous: false
+    survey:
+      - question_name: Run ID (leave empty on preflight for a new run; enter an existing run ID to resume)
+        variable: snclone_run_id
+        type: text
+        required: false
+    description:
+      does: Updates saml2_update1_properties issuer, service_url and audience to DEV URLs on rows matching the PROD domain.
+      targets: DEV MariaDB container over SSH (Machine and AAP credentials).
+      produces: Matched row counts, stage_14_saml.json marker and approval summary for starting DEV.
+      supports: Run constraint=Changes DEV MariaDB (updates PROD-domain SAML rows to DEV URLs); Check = dry run
+  - name: ServiceNow clone - 15 start DEV and verify
+    playbook: playbooks/servicenow_clone_start_dev.yml
+    credentials: [machine, aap]
+    optional_credentials: []
+    ask_limit: false
+    ask_variables: false
+    ask_inventory: false
+    ee: all
+    variables_file: aap/extra_vars/servicenow_clone_start_dev.yml
+    area: Tickets & incidents
+    skip_areas: [Tickets, Tickets & incidents]
+    ask_job_type: true
+    allow_simultaneous: false
+    survey:
+      - question_name: Run ID (leave empty on preflight for a new run; enter an existing run ID to resume)
+        variable: snclone_run_id
+        type: text
+        required: false
+    description:
+      does: After start approval, verifies DEV DB state, starts DEV ServiceNow units, verifies active, re-checks counts/mail/SSO,
+        and publishes report.
+      targets: DEV ServiceNow app hosts and DEV MariaDB container over SSH (Machine and AAP credentials).
+      produces: Running DEV ServiceNow units, final verification marker and house-rules report (email/website when set).
+      supports: Run constraint=Changes DEV app hosts (starts ServiceNow units after approval); writes marker and report; Check
+        = dry run
   - name: AAP - report email question
     playbook: playbooks/aap_email_question.yml
     credentials: [aap]
@@ -5393,6 +5723,97 @@ workflows:
           description: 'Open the check job: its READY lines say what each one changes - vCenter''s own may restart its services.'
         success: [install]
       - {id: install, template: VMware - certificate install - approved}
+  - name: ServiceNow - clone PROD to DEV
+    playbooks:
+      - playbooks/servicenow_clone_check_access.yml
+      - playbooks/servicenow_clone_preflight.yml
+      - playbooks/servicenow_clone_prod_dump.yml
+      - playbooks/servicenow_clone_stop_dev.yml
+      - playbooks/servicenow_clone_dev_export.yml
+      - playbooks/servicenow_clone_drop_create.yml
+      - playbooks/servicenow_clone_restore_prod.yml
+      - playbooks/servicenow_clone_reimport_dev.yml
+      - playbooks/servicenow_clone_apply_props.yml
+      - playbooks/servicenow_clone_resets.yml
+      - playbooks/servicenow_clone_sso.yml
+      - playbooks/servicenow_clone_saml.yml
+      - playbooks/servicenow_clone_start_dev.yml
+    area: Tickets & incidents
+    description:
+      does: Clones the self-hosted ServiceNow MariaDB database from PROD to DEV with snapshot and destructive approvals, keeping
+        DEV sys_ids.
+      targets: PROD and DEV MariaDB containers and DEV ServiceNow app hosts (Machine, AAP API; DB auth via in-container option
+        files).
+      produces: Verified PROD dump, DEV keep-table exports, restored DEV DB with DEV sys_ids, markers and house-rules report.
+      supports: Run constraint=Changes DEV MariaDB and DEV ServiceNow units across 4 approvals; PROD is read-only; writes
+        report.
+    survey:
+      - question_name: Run ID (leave empty for a new run; enter an existing run ID to resume)
+        variable: snclone_run_id
+        type: text
+        required: false
+    nodes:
+      - id: check_access
+        template: ServiceNow clone - check access
+        success: [preflight]
+      - id: preflight
+        template: ServiceNow clone - 01 preflight
+        success: [prod_dump]
+      - id: prod_dump
+        template: ServiceNow clone - 02 PROD dump
+        success: [approve_pre_snap]
+      - id: approve_pre_snap
+        approval:
+          name: DEV pre-restore snapshot taken (no memory)
+          timeout: 28800
+          description: Confirm the Linux/Podman admin took a disk-only (no memory) pre-restore snapshot of DEV.
+        success: [stop_dev]
+      - id: stop_dev
+        template: ServiceNow clone - 04 stop DEV
+        success: [dev_export]
+      - id: dev_export
+        template: ServiceNow clone - 05 DEV export
+        success: [approve_drop]
+      - id: approve_drop
+        approval:
+          name: drop DEV database
+          timeout: 14400
+          description: 'Destructive: review run ID, PROD/DEV ends, export SHA-256s, counts and property names before approving.'
+        success: [drop_create]
+      - id: drop_create
+        template: ServiceNow clone - 07 drop and create DEV
+        success: [restore_prod]
+      - id: restore_prod
+        template: ServiceNow clone - 08 restore PROD
+        success: [approve_post_snap]
+      - id: approve_post_snap
+        approval:
+          name: post-restore snapshot taken
+          timeout: 28800
+          description: Confirm the post-restore snapshot of DEV (PROD base before DEV keep-table re-import) is complete.
+        success: [reimport_dev]
+      - id: reimport_dev
+        template: ServiceNow clone - 10 reimport DEV tables
+        success: [apply_props]
+      - id: apply_props
+        template: ServiceNow clone - 11 apply property updates
+        success: [resets]
+      - id: resets
+        template: ServiceNow clone - 12 runtime resets and mail off
+        success: [sso]
+      - id: sso
+        template: ServiceNow clone - 13 SSO redirect
+        success: [saml]
+      - id: saml
+        template: ServiceNow clone - 14 SAML URLs
+        success: [approve_start]
+      - id: approve_start
+        approval:
+          name: start DEV
+          timeout: 14400
+          description: Review verified counts, mail off, SSO redirect and SAML URLs before starting DEV ServiceNow units.
+        success: [start_dev]
+      - {id: start_dev, template: ServiceNow clone - 15 start DEV and verify}
 vendored:
   - name: ACT - apply approved (vendored)
     playbook: vendor/act/ansible/playbooks/act_apply_approved.yml

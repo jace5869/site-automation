@@ -1,0 +1,162 @@
+---
+# Stage 15: Start DEV ServiceNow units (after "start DEV" approval), verify active,
+# run final read (mail flags false, SSO redirect set, kept table counts), and publish final report.
+
+- name: Start DEV | verify workflow approval (start DEV)
+  ansible.builtin.include_tasks: _require_approval.yml
+  vars:
+    _snc_stage: start_dev
+
+- name: Start DEV | resolve Podman execution settings
+  ansible.builtin.include_tasks: _podman_env.yml
+  vars:
+    _need_prod: false
+    _need_dev: true
+
+- name: Start DEV | require saml marker (deletes own marker first)
+  ansible.builtin.include_tasks: _require_predecessor.yml
+  vars:
+    _snc_stage: start_dev
+    _snc_predecessor: saml
+
+- name: Start DEV | pre-start DB verification (runtime=0, mail=false, redirect=saved, kept counts match export)
+  site_servicenow_clone:
+    action: final_verify
+    podman_bin: "{{ snclone_podman_bin }}"
+    use_sudo: "{{ snclone_use_sudo | bool }}"
+    sudo_bin: "{{ _snc_dev_sudo_bin }}"
+    mariadb_client_bin: "{{ snclone_mariadb_client_bin }}"
+    mariadb_dump_bin: "{{ snclone_mariadb_dump_bin }}"
+    container: "{{ snclone_dev_container }}"
+    container_client_user: "{{ snclone_container_client_user }}"
+    host_label: "{{ snclone_dev_host }}"
+    db_name: "{{ snclone_dev_db }}"
+    client_cnf: "{{ snclone_dev_client_cnf }}"
+    backup_container_dir: "{{ snclone_backup_container_dir }}"
+    backup_host_dir: "{{ snclone_backup_host_dir }}"
+    run_id: "{{ snclone_run_id }}"
+    write_final_marker: false
+    email_disable_properties: "{{ snclone_email_disable_properties }}"
+    sso_redirect_property: "{{ snclone_sso_redirect_property }}"
+  delegate_to: "{{ snclone_dev_host }}"
+  become: "{{ _snc_dev_become | bool }}"
+  become_user: "{{ _snc_dev_become_user | default(omit, true) }}"
+  environment: "{{ _snc_dev_env }}"
+  no_log: true
+  register: _snc_pre_start_chk
+  failed_when: false
+  when: not ansible_check_mode
+
+- name: Start DEV | refuse to start DEV if pre-start DB verification failed
+  ansible.builtin.fail:
+    msg: "{{ _snc_pre_start_chk.error_message | default(_snc_pre_start_chk.msg | default('Pre-start DEV verification failed')) }}"
+  when:
+    - not ansible_check_mode
+    - (_snc_pre_start_chk.snclone_failed | default(false) | bool) or (_snc_pre_start_chk.error_code | default('') | length > 0) or (_snc_pre_start_chk.module_stderr | default('') | length > 0) or (_snc_pre_start_chk is failed)
+
+- name: Start DEV | check mode preview of units to start
+  ansible.builtin.debug:
+    msg: "CHECK MODE: would start {{ snclone_dev_app_units | join(', ') }} on {{ snclone_dev_app_hosts | join(', ') }}, verify active, and run final DEV DB verification"
+  when: ansible_check_mode
+
+- name: Start DEV | start configured systemd units and verify active
+  ansible.builtin.shell: |
+    set -u
+    for u in {{ snclone_dev_app_units | map('quote') | join(' ') }}; do
+      {{ (((hostvars[item] | default({})).snclone_sudo_bin | default(snclone_sudo_bin)) | quote) ~ ' -n ' ~ (snclone_systemctl_bin | quote) if (snclone_use_sudo | bool) else (snclone_systemctl_bin | quote) }} start "$u" || { echo "START_FAIL=$u"; exit 1; }
+      waited=0
+      while [ "$waited" -lt {{ snclone_unit_wait_seconds | int }} ]; do
+        st=$({{ (((hostvars[item] | default({})).snclone_sudo_bin | default(snclone_sudo_bin)) | quote) ~ ' -n ' ~ (snclone_systemctl_bin | quote) if (snclone_use_sudo | bool) else (snclone_systemctl_bin | quote) }} is-active "$u" 2>/dev/null || true)
+        if [ "$st" = "active" ]; then
+          break
+        fi
+        sleep 1
+        waited=$((waited + 1))
+      done
+      st=$({{ (((hostvars[item] | default({})).snclone_sudo_bin | default(snclone_sudo_bin)) | quote) ~ ' -n ' ~ (snclone_systemctl_bin | quote) if (snclone_use_sudo | bool) else (snclone_systemctl_bin | quote) }} is-active "$u" 2>/dev/null || true)
+      if [ "$st" != "active" ]; then
+        echo "NOT_ACTIVE=${u}:${st}"
+        exit 2
+      fi
+      echo "STARTED=${u}:${st}"
+    done
+  args:
+    executable: /bin/bash
+  delegate_to: "{{ item }}"
+  become: "{{ _snc_app_become | bool }}"
+  loop: "{{ snclone_dev_app_hosts }}"
+  register: _snc_start_res
+  failed_when: false
+  when: not ansible_check_mode
+
+- name: Start DEV | enforce all units started cleanly
+  ansible.builtin.fail:
+    msg: >-
+      {{ 'SA-SNCL-18' | snclone_format_error(
+           'Failed to start DEV ServiceNow systemd unit(s)',
+           'Check journalctl and systemctl status on each DEV app host',
+           'failed_hosts=' ~ (_snc_start_res.results | selectattr('rc', 'ne', 0) | map(attribute='item') | join(','))
+             ~ ' detail=' ~ ((_snc_start_res.results | selectattr('rc', 'ne', 0) | map(attribute='stdout') | list | first) | default(''))) }}
+  when:
+    - not ansible_check_mode
+    - (_snc_start_res.results | selectattr('rc', 'ne', 0) | list | length) > 0
+
+- name: Start DEV | final verification read (runtime=0, mail flags false, redirect set, kept table counts match)
+  site_servicenow_clone:
+    action: final_verify
+    podman_bin: "{{ snclone_podman_bin }}"
+    use_sudo: "{{ snclone_use_sudo | bool }}"
+    sudo_bin: "{{ _snc_dev_sudo_bin }}"
+    mariadb_client_bin: "{{ snclone_mariadb_client_bin }}"
+    mariadb_dump_bin: "{{ snclone_mariadb_dump_bin }}"
+    container: "{{ snclone_dev_container }}"
+    container_client_user: "{{ snclone_container_client_user }}"
+    host_label: "{{ snclone_dev_host }}"
+    db_name: "{{ snclone_dev_db }}"
+    client_cnf: "{{ snclone_dev_client_cnf }}"
+    backup_container_dir: "{{ snclone_backup_container_dir }}"
+    backup_host_dir: "{{ snclone_backup_host_dir }}"
+    run_id: "{{ snclone_run_id }}"
+    attempt: "{{ (_snc_attempt | default(1)) | int }}"
+    write_final_marker: true
+    email_disable_properties: "{{ snclone_email_disable_properties }}"
+    sso_redirect_property: "{{ snclone_sso_redirect_property }}"
+  delegate_to: "{{ snclone_dev_host }}"
+  become: "{{ _snc_dev_become | bool }}"
+  become_user: "{{ _snc_dev_become_user | default(omit, true) }}"
+  environment: "{{ _snc_dev_env }}"
+  no_log: true
+  register: _snc_final
+  failed_when: false
+
+- name: Start DEV | enforce final verification read
+  ansible.builtin.fail:
+    msg: "{{ _snc_final.error_message | default(_snc_final.msg | default('Final DEV verification failed')) }}"
+  when: (_snc_final.snclone_failed | default(false) | bool) or (_snc_final.error_code | default('') | length > 0) or (_snc_final.module_stderr | default('') | length > 0) or (_snc_final is failed)
+
+- name: Start DEV | show final summary
+  ansible.builtin.debug:
+    msg:
+      - "Run ID: {{ snclone_run_id }} (check_mode={{ ansible_check_mode | bool }})"
+      - "DEV units started and active: {{ snclone_dev_app_units | join(', ') }} on {{ snclone_dev_app_hosts | join(', ') }}"
+      - "Final read: mail_off={{ _snc_final.mail_off }}, redirect_ok={{ _snc_final.redirect_ok }}, kept_tables={{ _snc_final.kept_table_counts | length }}"
+
+- name: Start DEV | build stage map for final house-rules report
+  ansible.builtin.set_fact:
+    _snc_effective_run_id: "{{ snclone_run_id }}"
+    _snc_report_stages: >-
+      {%- set m = _snc_final.all_markers | default({}) -%}
+      {%- set out = {} -%}
+      {%- for k, v in m.items() -%}
+      {%-   set _ = out.update({k: {'status': v.status | default('ok'), 'summary': v.summary | default(v.note | default('Completed'))}}) -%}
+      {%- endfor -%}
+      {%- if 'start_dev' not in out -%}
+      {%-   set _ = out.update({'start_dev': {'status': 'check' if ansible_check_mode else 'ok', 'summary': 'Units active; mail_off=' ~ (_snc_final.mail_off | string) ~ '; redirect_ok=' ~ (_snc_final.redirect_ok | string)}}) -%}
+      {%- endif -%}
+      {{ out }}
+    _snc_report_warnings: >-
+      {{ ((_snc_final.all_markers | default({})).preflight | default({})).warnings | default([])
+         + ((_snc_final.all_markers | default({})).sso | default({})).warnings | default([]) }}
+
+- name: Start DEV | publish final house-rules report
+  ansible.builtin.include_tasks: _report.yml

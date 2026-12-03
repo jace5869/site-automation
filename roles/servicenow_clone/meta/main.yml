@@ -1,0 +1,7 @@
+---
+galaxy_info:
+  author: site automation
+  description: Staged ServiceNow PROD to DEV MariaDB clone-down over Podman with approval gates
+  license: MIT
+  min_ansible_version: "2.16"
+dependencies: []

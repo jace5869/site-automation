@@ -1,0 +1,13 @@
+---
+# SERVICENOW CLONE - 04 STOP DEV.
+# Stops the configured DEV ServiceNow systemd unit(s) on all DEV app hosts and verifies each unit is
+# inactive before DEV export so no writes occur during export. docs/SERVICENOW_CLONE.md
+- name: ServiceNow clone - 04 stop DEV
+  hosts: localhost
+  gather_facts: false
+  become: false
+  tasks:
+    - name: ServiceNow clone stop DEV units
+      ansible.builtin.import_role:
+        name: servicenow_clone
+        tasks_from: stop_dev.yml

@@ -1,0 +1,131 @@
+---
+# Stage 02: PROD dump.
+# Runs mysqldump/mariadb-dump with procedure flags + --default-character-set=utf8mb4 | gzip (pipefail),
+# checks gzip -t, sha256, '-- Dump completed' trailer and size > 0, then verifies visibility on DEV mount.
+# Can run before the DEV outage.
+
+- name: PROD dump | resolve Podman execution settings
+  ansible.builtin.include_tasks: _podman_env.yml
+  vars:
+    _need_prod: true
+    _need_dev: true
+
+- name: PROD dump | require preflight marker (deletes own marker first)
+  ansible.builtin.include_tasks: _require_predecessor.yml
+  vars:
+    _snc_stage: prod_dump
+    _snc_predecessor: preflight
+
+- name: PROD dump | dump PROD database to shared backup run directory
+  site_servicenow_clone:
+    action: prod_dump
+    podman_bin: "{{ snclone_podman_bin }}"
+    use_sudo: "{{ snclone_use_sudo | bool }}"
+    sudo_bin: "{{ _snc_prod_sudo_bin }}"
+    mariadb_client_bin: "{{ snclone_mariadb_client_bin }}"
+    mariadb_dump_bin: "{{ snclone_mariadb_dump_bin }}"
+    dump_skip_triggers: "{{ snclone_dump_skip_triggers | default(false) | bool }}"
+    container: "{{ snclone_prod_container }}"
+    container_client_user: "{{ snclone_container_client_user }}"
+    host_label: "{{ snclone_prod_host }}"
+    db_name: "{{ snclone_prod_db }}"
+    client_cnf: "{{ snclone_prod_client_cnf }}"
+    backup_host_dir: "{{ snclone_prod_backup_host_dir }}"
+    backup_container_dir: "{{ snclone_prod_backup_container_dir }}"
+    run_id: "{{ snclone_run_id }}"
+    command_timeout: "{{ snclone_command_timeout }}"
+  delegate_to: "{{ snclone_prod_host }}"
+  become: "{{ _snc_prod_become | bool }}"
+  become_user: "{{ _snc_prod_become_user | default(omit, true) }}"
+  environment: "{{ _snc_prod_env }}"
+  no_log: true
+  register: _snc_dump
+  failed_when: false
+
+- name: PROD dump | enforce dump result
+  ansible.builtin.fail:
+    msg: "{{ _snc_dump.error_message | default(_snc_dump.msg | default('PROD dump failed')) }}"
+  when: (_snc_dump.snclone_failed | default(false) | bool) or (_snc_dump.error_code | default('') | length > 0) or (_snc_dump.module_stderr | default('') | length > 0) or (_snc_dump is failed)
+
+- name: PROD dump | verify dump file is visible and valid on DEV backup mount
+  site_servicenow_clone:
+    action: verify_dump_file
+    backup_host_dir: "{{ snclone_backup_host_dir }}"
+    run_id: "{{ snclone_run_id }}"
+    dump_filename: "{{ _snc_dump.dump_filename }}"
+    expected_sha256: "{{ _snc_dump.sha256 }}"
+    non_empty_prod_tables: "{{ _snc_dump.non_empty_prod_tables | default([]) }}"
+    command_timeout: "{{ snclone_command_timeout }}"
+  delegate_to: "{{ snclone_dev_host }}"
+  become: "{{ _snc_dev_become | bool }}"
+  become_user: "{{ _snc_dev_become_user | default(omit, true) }}"
+  environment: "{{ _snc_dev_env }}"
+  register: _snc_dump_dev_chk
+  failed_when: false
+  when: not ansible_check_mode
+
+- name: PROD dump | enforce DEV-side dump visibility and checksum
+  ansible.builtin.fail:
+    msg: "{{ _snc_dump_dev_chk.error_message | default(_snc_dump_dev_chk.msg | default('DEV mount dump check failed')) }}"
+  when:
+    - not ansible_check_mode
+    - (_snc_dump_dev_chk.snclone_failed | default(false) | bool) or (_snc_dump_dev_chk.error_code | default('') | length > 0) or (_snc_dump_dev_chk.module_stderr | default('') | length > 0) or (_snc_dump_dev_chk is failed)
+
+- name: PROD dump | write stage_02_prod_dump.json marker on DEV host
+  site_servicenow_clone:
+    action: write_marker
+    backup_host_dir: "{{ snclone_backup_host_dir }}"
+    run_id: "{{ snclone_run_id }}"
+    stage: prod_dump
+    attempt: "{{ (_snc_attempt | default(1)) | int }}"
+    marker_data:
+      stage: prod_dump
+      run_id: "{{ snclone_run_id }}"
+      status: ok
+      outputs: "{{ {_snc_dump.dump_filename: _snc_dump.sha256} }}"
+      prod_db: "{{ snclone_prod_db }}"
+      dump_filename: "{{ _snc_dump.dump_filename }}"
+      bytes: "{{ _snc_dump.bytes | default(0) | int }}"
+      sha256: "{{ _snc_dump.sha256 | default('') }}"
+      create_table_count: "{{ _snc_dump.create_table_count | default(0) | int }}"
+      prod_base_table_count: "{{ _snc_dump.prod_base_table_count | default(0) | int }}"
+      non_empty_prod_tables: "{{ _snc_dump.non_empty_prod_tables | default([]) }}"
+      insert_tables: "{{ _snc_dump.insert_tables | default([]) }}"
+      insert_table_count: "{{ _snc_dump.insert_table_count | default(0) | int }}"
+      skip_triggers: "{{ _snc_dump.skip_triggers | default(false) | bool }}"
+      trailer_ok: "{{ _snc_dump.trailer_ok | default(true) | bool }}"
+      summary: "{{ _snc_dump.dump_filename }} ({{ _snc_dump.bytes | default(0) }}B, {{ _snc_dump.create_table_count | default(0) }}/{{ _snc_dump.prod_base_table_count | default(0) }} tables, sha256={{ (_snc_dump.sha256 | default(''))[:12] }})"
+  delegate_to: "{{ snclone_dev_host }}"
+  become: "{{ _snc_dev_become | bool }}"
+  become_user: "{{ _snc_dev_become_user | default(omit, true) }}"
+  environment: "{{ _snc_dev_env }}"
+  when: not ansible_check_mode
+
+- name: PROD dump | show result summary
+  ansible.builtin.debug:
+    msg: >-
+      {{ _snc_dump.msg if ansible_check_mode else
+         ('PROD dump verified: ' ~ _snc_dump.dump_filename ~ ' (' ~ (_snc_dump.bytes | string) ~ ' bytes, '
+          ~ (_snc_dump.create_table_count | string) ~ ' CREATE TABLEs, sha256=' ~ _snc_dump.sha256 ~ ')') }}
+
+- name: PROD dump | publish approval summary for pre-restore snapshot gate
+  ansible.builtin.include_role:
+    name: site_approval_summary
+  vars:
+    approval_summary_title: "DEV pre-restore snapshot taken (no memory) - run {{ snclone_run_id }}"
+    approval_summary_items:
+      - host: "{{ snclone_prod_host }}"
+        what: "PROD dump {{ _snc_dump.dump_filename }} verified (sha256={{ (_snc_dump.sha256 | default('check-mode'))[:16] }}, {{ _snc_dump.create_table_count | default(0) }} tables)"
+        level: info
+      - host: "{{ snclone_dev_host }}"
+        what: "Take a disk-only (no memory) pre-restore snapshot of DEV before approving stop/export"
+        level: warning
+  when: not ansible_check_mode
+
+- name: PROD dump | carry run_id forward
+  ansible.builtin.set_stats:
+    data:
+      snclone_run_id: "{{ snclone_run_id }}"
+    per_host: false
+    aggregate: false
+  when: not ansible_check_mode

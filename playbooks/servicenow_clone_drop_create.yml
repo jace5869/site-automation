@@ -1,0 +1,14 @@
+---
+# SERVICENOW CLONE - 07 DROP AND CREATE DEV.
+# After the destructive "drop DEV database" approval gate: re-verifies PROD dump and DEV export SHA-256s,
+# rechecks DEV target identity and stopped units, then drops and recreates the DEV database with the
+# charset and collation saved from SHOW CREATE DATABASE in stage 05. docs/SERVICENOW_CLONE.md
+- name: ServiceNow clone - 07 drop and create DEV
+  hosts: localhost
+  gather_facts: false
+  become: false
+  tasks:
+    - name: ServiceNow clone drop and create DEV
+      ansible.builtin.import_role:
+        name: servicenow_clone
+        tasks_from: drop_create.yml

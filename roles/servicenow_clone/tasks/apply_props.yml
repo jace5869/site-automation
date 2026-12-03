@@ -1,0 +1,65 @@
+---
+# Stage 11: Apply the captured property statements file fail-fast (no values logged).
+
+- name: Apply property updates | verify workflow approval (post-restore snapshot)
+  ansible.builtin.include_tasks: _require_approval.yml
+  vars:
+    _snc_stage: apply_props
+
+- name: Apply property updates | resolve Podman execution settings
+  ansible.builtin.include_tasks: _podman_env.yml
+  vars:
+    _need_prod: false
+    _need_dev: true
+
+- name: Apply property updates | require reimport_dev marker
+  ansible.builtin.include_tasks: _require_predecessor.yml
+  vars:
+    _snc_stage: apply_props
+    _snc_predecessor: reimport_dev
+
+- name: Apply property updates | run captured property statements fail-fast (no_log)
+  site_servicenow_clone:
+    action: apply_props
+    podman_bin: "{{ snclone_podman_bin }}"
+    use_sudo: "{{ snclone_use_sudo | bool }}"
+    sudo_bin: "{{ _snc_dev_sudo_bin }}"
+    mariadb_client_bin: "{{ snclone_mariadb_client_bin }}"
+    mariadb_dump_bin: "{{ snclone_mariadb_dump_bin }}"
+    container: "{{ snclone_dev_container }}"
+    container_client_user: "{{ snclone_container_client_user }}"
+    host_label: "{{ snclone_dev_host }}"
+    db_name: "{{ snclone_dev_db }}"
+    client_cnf: "{{ snclone_dev_client_cnf }}"
+    backup_container_dir: "{{ snclone_backup_container_dir }}"
+    backup_host_dir: "{{ snclone_backup_host_dir }}"
+    run_id: "{{ snclone_run_id }}"
+    attempt: "{{ (_snc_attempt | default(1)) | int }}"
+    command_timeout: "{{ snclone_command_timeout }}"
+  delegate_to: "{{ snclone_dev_host }}"
+  become: "{{ _snc_dev_become | bool }}"
+  become_user: "{{ _snc_dev_become_user | default(omit, true) }}"
+  environment: "{{ _snc_dev_env }}"
+  no_log: true
+  register: _snc_props
+  failed_when: false
+
+- name: Apply property updates | enforce result (redacted)
+  ansible.builtin.fail:
+    msg: "{{ _snc_props.error_message | default(_snc_props.msg | default('Property update apply failed')) }}"
+  when: (_snc_props.snclone_failed | default(false) | bool) or (_snc_props.error_code | default('') | length > 0) or (_snc_props.module_stderr | default('') | length > 0) or (_snc_props is failed)
+
+- name: Apply property updates | show summary (names and counts only, never values)
+  ansible.builtin.debug:
+    msg: >-
+      {{ _snc_props.msg if (ansible_check_mode or (_snc_props.skipped | default(false))) else
+         ('Applied ' ~ (_snc_props.line_count | string) ~ ' lines (' ~ (_snc_props.statement_count | string)
+          ~ ' UPDATE statements) touching properties: ' ~ ((_snc_props.property_names | default([])) | join(', '))) }}
+
+- name: Apply property updates | carry run_id forward
+  ansible.builtin.set_stats:
+    data:
+      snclone_run_id: "{{ snclone_run_id }}"
+    per_host: false
+    aggregate: false
+  when: not ansible_check_mode

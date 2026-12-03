@@ -240,6 +240,20 @@ credential ([TENABLE.md](TENABLE.md#step-3-the-job-template)).
 | ServiceNow - availability | `playbooks/servicenow_availability.yml` | Watch (every 5 to 15 minutes) | [AVAILABILITY.md](AVAILABILITY.md#set-it-up) |
 | ServiceNow - weekly activity report | `playbooks/servicenow_war.yml` | Report | [SERVICENOW_WAR.md](SERVICENOW_WAR.md#step-2-the-job-template) |
 | ServiceNow - ticket insights | `playbooks/servicenow_insights.yml` | Report | [SERVICENOW_INSIGHTS.md](SERVICENOW_INSIGHTS.md#step-2-the-job-template) |
+| ServiceNow clone - set up access | `playbooks/servicenow_clone_setup_access.yml` | Setup or repair (Check first; idempotent) | [SERVICENOW_CLONE_ACCESS.md](SERVICENOW_CLONE_ACCESS.md) |
+| ServiceNow clone - check access | `playbooks/servicenow_clone_check_access.yml` | Workflow step 0 or standalone (read-only) | [SERVICENOW_CLONE_ACCESS.md](SERVICENOW_CLONE_ACCESS.md) |
+| ServiceNow clone - 01 preflight | `playbooks/servicenow_clone_preflight.yml` | Workflow step (Check = dry run; read-only) | [SERVICENOW_CLONE.md](SERVICENOW_CLONE.md) |
+| ServiceNow clone - 02 PROD dump | `playbooks/servicenow_clone_prod_dump.yml` | Workflow step (Check first; serialized) | [SERVICENOW_CLONE.md](SERVICENOW_CLONE.md) |
+| ServiceNow clone - 04 stop DEV | `playbooks/servicenow_clone_stop_dev.yml` | Workflow step (Check first; serialized) | [SERVICENOW_CLONE.md](SERVICENOW_CLONE.md) |
+| ServiceNow clone - 05 DEV export | `playbooks/servicenow_clone_dev_export.yml` | Workflow step (Check first; serialized) | [SERVICENOW_CLONE.md](SERVICENOW_CLONE.md) |
+| ServiceNow clone - 07 drop and create DEV | `playbooks/servicenow_clone_drop_create.yml` | Workflow step (Check first; destructive after approval) | [SERVICENOW_CLONE.md](SERVICENOW_CLONE.md) |
+| ServiceNow clone - 08 restore PROD | `playbooks/servicenow_clone_restore_prod.yml` | Workflow step (Check first; serialized) | [SERVICENOW_CLONE.md](SERVICENOW_CLONE.md) |
+| ServiceNow clone - 10 reimport DEV tables | `playbooks/servicenow_clone_reimport_dev.yml` | Workflow step (Check first; serialized) | [SERVICENOW_CLONE.md](SERVICENOW_CLONE.md) |
+| ServiceNow clone - 11 apply property updates | `playbooks/servicenow_clone_apply_props.yml` | Workflow step (Check first; serialized) | [SERVICENOW_CLONE.md](SERVICENOW_CLONE.md) |
+| ServiceNow clone - 12 runtime resets and mail off | `playbooks/servicenow_clone_resets.yml` | Workflow step (Check first; serialized) | [SERVICENOW_CLONE.md](SERVICENOW_CLONE.md) |
+| ServiceNow clone - 13 SSO redirect | `playbooks/servicenow_clone_sso.yml` | Workflow step (Check first; serialized) | [SERVICENOW_CLONE.md](SERVICENOW_CLONE.md) |
+| ServiceNow clone - 14 SAML URLs | `playbooks/servicenow_clone_saml.yml` | Workflow step (Check first; serialized) | [SERVICENOW_CLONE.md](SERVICENOW_CLONE.md) |
+| ServiceNow clone - 15 start DEV and verify | `playbooks/servicenow_clone_start_dev.yml` | Workflow step (Check first; after start approval) | [SERVICENOW_CLONE.md](SERVICENOW_CLONE.md) |
 | AAP - report email question | `playbooks/aap_email_question.yml` | Setup or test | [EMAIL_REPORTS.md](EMAIL_REPORTS.md#also-email-the-report-to-asked-at-launch) |
 | AAP - set execution environment | `playbooks/aap_ee.yml` | Setup or test | [SETUP_AAP.md](SETUP_AAP.md#aap---set-execution-environment), [EXECUTION_ENVIRONMENT.md](EXECUTION_ENVIRONMENT.md#step-3-use-it) |
 | AAP jobs - leave hosts out (site_exclude_hosts) | `playbooks/site_exclude.yml` | Not a job template: the first play every playbook on hosts imports (README, "Leave hosts out of every job") | [VARIABLES_REFERENCE.md](VARIABLES_REFERENCE.md#site_exclude) |

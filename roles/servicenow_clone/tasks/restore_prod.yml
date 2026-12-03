@@ -1,0 +1,80 @@
+---
+# Stage 08: Restore PROD dump into recreated DEV database.
+# Verifies dump SHA-256 + gzip -t, streams gzip -dc | mariadb --default-character-set=utf8mb4 with pipefail,
+# checks both gzip_rc and client_rc (no --force), and verifies base table count == PROD dump CREATE TABLE count.
+
+- name: Restore PROD | verify destructive workflow approval (drop DEV database)
+  ansible.builtin.include_tasks: _require_approval.yml
+  vars:
+    _snc_stage: restore_prod
+
+- name: Restore PROD | resolve Podman execution settings
+  ansible.builtin.include_tasks: _podman_env.yml
+  vars:
+    _need_prod: false
+    _need_dev: true
+
+- name: Restore PROD | require drop_create marker
+  ansible.builtin.include_tasks: _require_predecessor.yml
+  vars:
+    _snc_stage: restore_prod
+    _snc_predecessor: drop_create
+
+- name: Restore PROD | stream verified PROD dump into DEV database
+  site_servicenow_clone:
+    action: restore_prod
+    podman_bin: "{{ snclone_podman_bin }}"
+    use_sudo: "{{ snclone_use_sudo | bool }}"
+    sudo_bin: "{{ _snc_dev_sudo_bin }}"
+    mariadb_client_bin: "{{ snclone_mariadb_client_bin }}"
+    mariadb_dump_bin: "{{ snclone_mariadb_dump_bin }}"
+    container: "{{ snclone_dev_container }}"
+    container_client_user: "{{ snclone_container_client_user }}"
+    host_label: "{{ snclone_dev_host }}"
+    db_name: "{{ snclone_dev_db }}"
+    client_cnf: "{{ snclone_dev_client_cnf }}"
+    backup_container_dir: "{{ snclone_backup_container_dir }}"
+    backup_host_dir: "{{ snclone_backup_host_dir }}"
+    run_id: "{{ snclone_run_id }}"
+    attempt: "{{ (_snc_attempt | default(1)) | int }}"
+    command_timeout: "{{ snclone_command_timeout }}"
+  delegate_to: "{{ snclone_dev_host }}"
+  become: "{{ _snc_dev_become | bool }}"
+  become_user: "{{ _snc_dev_become_user | default(omit, true) }}"
+  environment: "{{ _snc_dev_env }}"
+  no_log: true
+  register: _snc_restore
+  failed_when: false
+
+- name: Restore PROD | enforce restore result
+  ansible.builtin.fail:
+    msg: "{{ _snc_restore.error_message | default(_snc_restore.msg | default('PROD restore failed')) }}"
+  when: (_snc_restore.snclone_failed | default(false) | bool) or (_snc_restore.error_code | default('') | length > 0) or (_snc_restore.module_stderr | default('') | length > 0) or (_snc_restore is failed)
+
+- name: Restore PROD | show result
+  ansible.builtin.debug:
+    msg: >-
+      {{ _snc_restore.msg if ansible_check_mode else
+         ('PROD restore verified: ' ~ (_snc_restore.restored_table_count | string) ~ '/' ~ (_snc_restore.expected_table_count | string) ~ ' base tables in ' ~ snclone_dev_db) }}
+
+- name: Restore PROD | publish approval summary for post-restore snapshot gate
+  ansible.builtin.include_role:
+    name: site_approval_summary
+  vars:
+    approval_summary_title: "post-restore snapshot taken - run {{ snclone_run_id }}"
+    approval_summary_items:
+      - host: "{{ snclone_dev_host }}"
+        what: "PROD base restore loaded into {{ snclone_dev_db }} ({{ _snc_restore.restored_table_count | default(0) }} base tables verified)"
+        level: info
+      - host: "{{ snclone_dev_host }}"
+        what: "Take the post-restore snapshot of DEV (PROD base before DEV keep-table re-import) before approving"
+        level: warning
+  when: not ansible_check_mode
+
+- name: Restore PROD | carry run_id forward
+  ansible.builtin.set_stats:
+    data:
+      snclone_run_id: "{{ snclone_run_id }}"
+    per_host: false
+    aggregate: false
+  when: not ansible_check_mode

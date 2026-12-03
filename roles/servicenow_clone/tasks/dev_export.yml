@@ -1,0 +1,134 @@
+---
+# Stage 05: DEV export.
+# Verifies DEV app units are still inactive, exports all 39 keep tables individually with --add-drop-table
+# --hex-blob --default-character-set=utf8mb4, verifies trailer/size/CREATE TABLE, saves exact COUNT(*) and
+# sorted sys_id SHA-256 per table, saves SHOW CREATE DATABASE, SSO redirect IdP, active sso_properties,
+# keystore properties, and runs admin-installed /root/.snclone/sys_prop_script.sh inside the DEV container (when snclone_property_script_source is set).
+
+- name: DEV export | resolve Podman execution settings
+  ansible.builtin.include_tasks: _podman_env.yml
+  vars:
+    _need_prod: false
+    _need_dev: true
+
+- name: DEV export | require stop_dev marker
+  ansible.builtin.include_tasks: _require_predecessor.yml
+  vars:
+    _snc_stage: dev_export
+    _snc_predecessor: stop_dev
+
+- name: DEV export | resolve and validate keep-table list
+  ansible.builtin.set_fact:
+    _snc_kt: "{{ snclone_keep_tables | snclone_resolve_keep_tables(snclone_saml_import_table) }}"
+
+- name: DEV export | enforce keep-table list validity
+  ansible.builtin.fail:
+    msg: >-
+      {{ _snc_kt.code | snclone_format_error(
+           'Invalid keep-table configuration',
+           'Fix snclone_saml_import_table and snclone_keep_tables',
+           _snc_kt.error) }}
+  when: not (_snc_kt.ok | bool)
+
+- name: DEV export | re-verify DEV ServiceNow units are still inactive before exporting
+  ansible.builtin.shell: |
+    set -u
+    for u in {{ snclone_dev_app_units | map('quote') | join(' ') }}; do
+      st=$({{ (((hostvars[item] | default({})).snclone_sudo_bin | default(snclone_sudo_bin)) | quote) ~ ' -n ' ~ (snclone_systemctl_bin | quote) if (snclone_use_sudo | bool) else (snclone_systemctl_bin | quote) }} is-active "$u" 2>/dev/null || true)
+      if [ "$st" != "inactive" ] && [ "$st" != "dead" ]; then
+        echo "ACTIVE=${u}:${st}"
+        exit 2
+      fi
+    done
+  args:
+    executable: /bin/bash
+  delegate_to: "{{ item }}"
+  become: "{{ _snc_app_become | bool }}"
+  loop: "{{ snclone_dev_app_hosts }}"
+  changed_when: false
+  check_mode: false
+  failed_when: false
+  register: _snc_still_stopped
+
+- name: DEV export | refuse export if any DEV ServiceNow unit is running
+  ansible.builtin.fail:
+    msg: >-
+      {{ 'SA-SNCL-12' | snclone_format_error(
+           'DEV ServiceNow unit is still active - refusing DEV export',
+           'Run stage 04 (stop DEV) and confirm all DEV app units are inactive before exporting',
+           'active_hosts=' ~ (_snc_still_stopped.results | selectattr('rc', 'ne', 0) | map(attribute='item') | join(','))) }}
+  when:
+    - not ansible_check_mode
+    - (_snc_still_stopped.results | selectattr('rc', 'ne', 0) | list | length) > 0
+
+- name: DEV export | export keep tables, metadata and run property script inside DEV container
+  site_servicenow_clone:
+    action: dev_export
+    podman_bin: "{{ snclone_podman_bin }}"
+    use_sudo: "{{ snclone_use_sudo | bool }}"
+    sudo_bin: "{{ _snc_dev_sudo_bin }}"
+    mariadb_client_bin: "{{ snclone_mariadb_client_bin }}"
+    mariadb_dump_bin: "{{ snclone_mariadb_dump_bin }}"
+    container: "{{ snclone_dev_container }}"
+    container_client_user: "{{ snclone_container_client_user }}"
+    host_label: "{{ snclone_dev_host }}"
+    db_name: "{{ snclone_dev_db }}"
+    client_cnf: "{{ snclone_dev_client_cnf }}"
+    backup_container_dir: "{{ snclone_backup_container_dir }}"
+    backup_host_dir: "{{ snclone_backup_host_dir }}"
+    run_id: "{{ snclone_run_id }}"
+    keep_tables: "{{ _snc_kt.tables }}"
+    property_script_enabled: "{{ (snclone_property_script_source | default('') | trim | length) > 0 }}"
+    sso_redirect_property: "{{ snclone_sso_redirect_property }}"
+    keystore_properties: "{{ snclone_keystore_properties }}"
+    command_timeout: "{{ snclone_command_timeout }}"
+  delegate_to: "{{ snclone_dev_host }}"
+  become: "{{ _snc_dev_become | bool }}"
+  become_user: "{{ _snc_dev_become_user | default(omit, true) }}"
+  environment: "{{ _snc_dev_env }}"
+  no_log: true
+  register: _snc_export
+  failed_when: false
+
+- name: DEV export | enforce DEV export result
+  ansible.builtin.fail:
+    msg: "{{ _snc_export.error_message | default(_snc_export.msg | default('DEV export failed')) }}"
+  when: (_snc_export.snclone_failed | default(false) | bool) or (_snc_export.error_code | default('') | length > 0) or (_snc_export.module_stderr | default('') | length > 0) or (_snc_export is failed)
+
+- name: DEV export | show export summary (no secret values)
+  ansible.builtin.debug:
+    msg: >-
+      {{ [_snc_export.msg] if ansible_check_mode else [
+           'DEV export verified: ' ~ (_snc_export.table_count | string) ~ ' tables, ' ~ (_snc_export.total_rows | string) ~ ' total rows',
+           'Manifest SHA-256: ' ~ _snc_export.manifest_sha256,
+           'Saved DB defaults: charset=' ~ _snc_export.charset ~ ' collation=' ~ (_snc_export.collation | default('(default)', true)),
+           'Saved SSO state: redirect_idp_present=' ~ (_snc_export.redirect_idp_set | string) ~ ', active_idps=' ~ (_snc_export.active_idp_count | string) ~ ', keystore_props=' ~ (_snc_export.keystore_count | string),
+           'Property script: ' ~ (('lines=' ~ (_snc_export.property_updates.line_count | string) ~ ', updates=' ~ (_snc_export.property_updates.statement_count | string) ~ ', sha256=' ~ (_snc_export.property_updates.sha256[:12]) ~ ', property names=' ~ (_snc_export.property_updates.property_names | join(', '))) if (_snc_export.property_updates.configured | default(false)) else 'not configured (skipped - run site sys_properties updates manually inside the DEV container after stage 10 if required)')
+         ] }}
+
+- name: DEV export | publish destructive approval summary for drop DEV database gate
+  ansible.builtin.include_role:
+    name: site_approval_summary
+  vars:
+    approval_summary_title: "drop DEV database - run {{ snclone_run_id }} ({{ snclone_site_label }})"
+    approval_summary_items:
+      - host: "{{ snclone_prod_host }}"
+        what: "PROD source: {{ snclone_prod_container }}/{{ snclone_prod_db }} -> {{ (_snc_markers.prod_dump | default({})).dump_filename | default('?') }} (sha256={{ ((_snc_markers.prod_dump | default({})).sha256 | default('?'))[:16] }}, {{ (_snc_markers.prod_dump | default({})).create_table_count | default(0) }} tables)"
+        level: info
+      - host: "{{ snclone_dev_host }}"
+        what: "DESTRUCTIVE DROP target: {{ snclone_dev_container }}/{{ snclone_dev_db }} ({{ _snc_export.table_count | default(0) }} DEV keep tables exported, {{ _snc_export.total_rows | default(0) }} rows, manifest={{ (_snc_export.manifest_sha256 | default(''))[:16] }})"
+        level: critical
+      - host: "{{ snclone_dev_host }}"
+        what: >-
+          Property updates: {{ (_snc_export.property_updates.line_count | string) ~ ' lines touching ' ~ ((_snc_export.property_updates.property_names | default([])) | join(', '))
+          if (_snc_export.property_updates.configured | default(false)) else 'none configured' }}
+        level: warning
+  when: not ansible_check_mode
+
+- name: DEV export | carry run_id forward
+  ansible.builtin.set_stats:
+    data:
+      snclone_run_id: "{{ snclone_run_id }}"
+    per_host: false
+    aggregate: false
+  when: not ansible_check_mode

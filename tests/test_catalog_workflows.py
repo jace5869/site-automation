@@ -85,8 +85,8 @@ class Catalog(unittest.TestCase):
             else:
                 self.assertIn(w["name"], REPLACED, "%s: no nodes, not the portal's, not replaced - say why" % w["name"])
                 left.append(w["name"])
-        self.assertEqual(len(WFS), 53)
-        self.assertEqual(len(built), 41)
+        self.assertEqual(len(WFS), 54)
+        self.assertEqual(len(built), 42)
         self.assertNotIn("AAP - backup and bundle", built)
         self.assertEqual(deferred, ["VM - deploy from ServiceNow ticket (workflow)"])
         self.assertEqual(sorted(REPLACED & set(left)), ["STIG Manager updated, with an approval",

@@ -1,0 +1,56 @@
+---
+# Resolve become/rootless podman runtime settings for PROD and DEV hosts.
+- name: ServiceNow clone | check required target hosts are configured
+  ansible.builtin.assert:
+    that:
+      - (_need_prod | default(false) | bool == false) or (snclone_prod_host | default('') | trim | length > 0)
+      - (_need_dev | default(true) | bool == false) or (snclone_dev_host | default('') | trim | length > 0)
+    fail_msg: >-
+      {{ 'SA-SNCL-01' | snclone_format_error(
+           'PROD or DEV target host is not configured',
+           'Set snclone_prod_host and snclone_dev_host in group_vars/all.yml',
+           'prod_host=' ~ (snclone_prod_host | default('')) ~ ' dev_host=' ~ (snclone_dev_host | default(''))) }}
+    quiet: true
+
+- name: ServiceNow clone | look up rootless podman UID on PROD host
+  ansible.builtin.command:
+    argv: [id, -u, "{{ snclone_prod_container_user }}"]
+  delegate_to: "{{ snclone_prod_host }}"
+  become: "{{ snclone_become | bool }}"
+  register: _snc_prod_uid
+  changed_when: false
+  check_mode: false
+  failed_when: false
+  when:
+    - _need_prod | default(false) | bool
+    - snclone_prod_container_user | default('') | trim | length > 0
+
+- name: ServiceNow clone | look up rootless podman UID on DEV host
+  ansible.builtin.command:
+    argv: [id, -u, "{{ snclone_dev_container_user }}"]
+  delegate_to: "{{ snclone_dev_host }}"
+  become: "{{ snclone_become | bool }}"
+  register: _snc_dev_uid
+  changed_when: false
+  check_mode: false
+  failed_when: false
+  when:
+    - _need_dev | default(true) | bool
+    - snclone_dev_container_user | default('') | trim | length > 0
+
+- name: ServiceNow clone | compute podman execution settings
+  ansible.builtin.set_fact:
+    _snc_prod_become: "{{ false if (snclone_use_sudo | bool) else (true if (snclone_prod_container_user | default('') | trim | length > 0) else (snclone_become | bool)) }}"
+    _snc_prod_become_user: "{{ '' if (snclone_use_sudo | bool) else (snclone_prod_container_user | default('') | trim) }}"
+    _snc_prod_env: >-
+      {{ {'XDG_RUNTIME_DIR': '/run/user/' ~ (_snc_prod_uid.stdout | trim)}
+         if (not (snclone_use_sudo | bool) and snclone_prod_container_user | default('') | trim | length > 0 and (_snc_prod_uid.rc | default(1)) == 0) else {} }}
+    _snc_dev_become: "{{ false if (snclone_use_sudo | bool) else (true if (snclone_dev_container_user | default('') | trim | length > 0) else (snclone_become | bool)) }}"
+    _snc_dev_become_user: "{{ '' if (snclone_use_sudo | bool) else (snclone_dev_container_user | default('') | trim) }}"
+    _snc_dev_env: >-
+      {{ {'XDG_RUNTIME_DIR': '/run/user/' ~ (_snc_dev_uid.stdout | trim)}
+         if (not (snclone_use_sudo | bool) and snclone_dev_container_user | default('') | trim | length > 0 and (_snc_dev_uid.rc | default(1)) == 0) else {} }}
+    _snc_app_become: "{{ false if (snclone_use_sudo | bool) else (snclone_become | bool) }}"
+    _snc_prod_sudo_bin: "{{ (hostvars[snclone_prod_host] | default({})).snclone_sudo_bin | default(snclone_sudo_bin) }}"
+    _snc_dev_sudo_bin: "{{ (hostvars[snclone_dev_host] | default({})).snclone_sudo_bin | default(snclone_sudo_bin) }}"
+    _snc_systemctl_cmd: "{{ ((snclone_sudo_bin | quote) ~ ' -n ' ~ (snclone_systemctl_bin | quote)) if (snclone_use_sudo | bool) else (snclone_systemctl_bin | quote) }}"

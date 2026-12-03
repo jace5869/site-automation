@@ -1,0 +1,14 @@
+---
+# SERVICENOW CLONE - 13 SSO REDIRECT.
+# Sets glide.authenticate.sso.redirect.idp to the value saved from DEV in stage 05 when that exact sys_id
+# exists and is active in sso_properties; otherwise stops with SA-SNCL-16 (never picks first active row).
+# docs/SERVICENOW_CLONE.md
+- name: ServiceNow clone - 13 SSO redirect
+  hosts: localhost
+  gather_facts: false
+  become: false
+  tasks:
+    - name: ServiceNow clone SSO redirect
+      ansible.builtin.import_role:
+        name: servicenow_clone
+        tasks_from: sso.yml

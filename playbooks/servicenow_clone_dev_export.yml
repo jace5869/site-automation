@@ -1,0 +1,15 @@
+---
+# SERVICENOW CLONE - 05 DEV EXPORT.
+# Exports all configured DEV keep-tables individually with --add-drop-table --hex-blob
+# --default-character-set=utf8mb4, verifies trailer/size/CREATE TABLE, records exact COUNT(*) and sorted
+# sys_id SHA-256 per table, captures SHOW CREATE DATABASE, SSO redirect IdP, active IdPs, keystore properties,
+# and runs admin-installed /root/.snclone/sys_prop_script.sh inside the DEV container (exact sudoers rule, stdin closed). docs/SERVICENOW_CLONE.md
+- name: ServiceNow clone - 05 DEV export
+  hosts: localhost
+  gather_facts: false
+  become: false
+  tasks:
+    - name: ServiceNow clone DEV export
+      ansible.builtin.import_role:
+        name: servicenow_clone
+        tasks_from: dev_export.yml

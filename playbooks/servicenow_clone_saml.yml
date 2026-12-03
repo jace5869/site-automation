@@ -1,0 +1,14 @@
+---
+# SERVICENOW CLONE - 14 SAML URLS.
+# Updates saml2_update1_properties issuer/service_url/audience to configured DEV URLs only on rows
+# matching snclone_saml_prod_domain; prints matched row count (0 rows = info: DEV rows already right).
+# docs/SERVICENOW_CLONE.md
+- name: ServiceNow clone - 14 SAML URLs
+  hosts: localhost
+  gather_facts: false
+  become: false
+  tasks:
+    - name: ServiceNow clone SAML URLs
+      ansible.builtin.import_role:
+        name: servicenow_clone
+        tasks_from: saml.yml

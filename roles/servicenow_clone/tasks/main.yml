@@ -1,0 +1,3 @@
+---
+- name: ServiceNow clone | default entry point (preflight)
+  ansible.builtin.import_tasks: preflight.yml

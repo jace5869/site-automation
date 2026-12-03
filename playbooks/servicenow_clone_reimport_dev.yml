@@ -1,0 +1,13 @@
+---
+# SERVICENOW CLONE - 10 REIMPORT DEV TABLES.
+# Re-verifies every DEV export file SHA-256, imports each keep-table export file fail-fast (--force never
+# used), and verifies exact COUNT(*) and sorted sys_id SHA-256 per table against stage 05. docs/SERVICENOW_CLONE.md
+- name: ServiceNow clone - 10 reimport DEV tables
+  hosts: localhost
+  gather_facts: false
+  become: false
+  tasks:
+    - name: ServiceNow clone reimport DEV keep tables
+      ansible.builtin.import_role:
+        name: servicenow_clone
+        tasks_from: reimport_dev.yml

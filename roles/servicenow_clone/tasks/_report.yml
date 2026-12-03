@@ -1,0 +1,22 @@
+---
+# Build and publish house-rules report (At a glance + per-stage rows, no secrets/values) via roles/site_email.
+- name: ServiceNow clone | build report payload
+  ansible.builtin.set_fact:
+    _report: >-
+      {{ {
+           'run_id': _snc_effective_run_id | default(snclone_run_id | default('')),
+           'site_label': snclone_site_label,
+           'prod_ref': (snclone_prod_host | default('')) ~ '/' ~ (snclone_prod_container | default('')) ~ '/' ~ (snclone_prod_db | default('')),
+           'dev_ref': (snclone_dev_host | default('')) ~ '/' ~ (snclone_dev_container | default('')) ~ '/' ~ (snclone_dev_db | default('')),
+           'stages': _snc_report_stages | default({}),
+           'warnings': _snc_report_warnings | default([]),
+           'check_mode': ansible_check_mode | bool
+         } | snclone_build_report }}
+  when: snclone_report_enabled | bool
+
+- name: ServiceNow clone | send or publish report when configured
+  ansible.builtin.include_role:
+    name: site_email
+  when:
+    - snclone_report_enabled | bool
+    - (report_email_to | default([]) | length > 0) or (report_email_also | default([]) | length > 0) or (report_web_dest | default('') | trim | length > 0)

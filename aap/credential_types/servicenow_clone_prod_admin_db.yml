@@ -1,0 +1,21 @@
+# Credential type: "ServiceNow clone PROD DB admin"
+# MariaDB admin credential for PROD ONLY, used exclusively by the one-time/repair admin job
+# "ServiceNow clone - set up access" to create or update least-privilege svc_aap@localhost on PROD.
+# Never attach this credential to routine clone stages, and never share it with DEV.
+# Optional when an admin runs "set up access" with snclone_setup_become: true and container root unix_socket,
+# or when snclone_prod_admin_defaults_file is configured.
+# See docs/SERVICENOW_CLONE_ACCESS.md.
+inputs:
+  fields:
+    - id: username
+      type: string
+      label: PROD MariaDB admin user (default root)
+    - id: password
+      type: string
+      label: PROD MariaDB admin password
+      secret: true
+  required: [username, password]
+injectors:
+  env:
+    SNCLONE_ADMIN_PROD_USER: "{{ username }}"
+    SNCLONE_ADMIN_PROD_PASSWORD: "{{ password }}"

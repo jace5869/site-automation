@@ -1,0 +1,20 @@
+# Credential type: "ServiceNow clone PROD database"
+# Read-only MariaDB account used ONLY by "ServiceNow clone - set up access" to create/rotate the
+# svc_aap DB user and write the in-container option file (snclone_prod_client_cnf,
+# default /etc/snclone/svc_aap.cnf, dir 0700, file 0600, owned by snclone_container_client_user).
+# Routine clone stages and check access run as -u mysql and authenticate directly via that file.
+# See docs/SERVICENOW_CLONE_ACCESS.md for the least-privilege GRANT.
+inputs:
+  fields:
+    - id: username
+      type: string
+      label: PROD MariaDB user
+    - id: password
+      type: string
+      label: Password
+      secret: true
+  required: [username, password]
+injectors:
+  env:
+    SNCLONE_PROD_USER: "{{ username }}"
+    SNCLONE_PROD_PASSWORD: "{{ password }}"

@@ -1,0 +1,14 @@
+---
+# SERVICENOW CLONE - 02 PROD DUMP.
+# Dumps PROD MariaDB database with --hex-blob --single-transaction --default-character-set=utf8mb4 | gzip
+# (pipefail, every rc checked), verifies gzip -t, sha256, '-- Dump completed' trailer and size > 0, and
+# confirms visibility on the DEV NFS mount. Can run before the DEV outage. docs/SERVICENOW_CLONE.md
+- name: ServiceNow clone - 02 PROD dump
+  hosts: localhost
+  gather_facts: false
+  become: false
+  tasks:
+    - name: ServiceNow clone PROD dump
+      ansible.builtin.import_role:
+        name: servicenow_clone
+        tasks_from: prod_dump.yml

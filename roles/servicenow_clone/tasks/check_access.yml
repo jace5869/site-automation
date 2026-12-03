@@ -1,0 +1,139 @@
+---
+# ServiceNow clone - check access (read-only; first node of workflow and runnable standalone).
+# Verifies SSH, least-privilege sudoers (sudo -n -l parse: exact podman inspect + podman exec -i mariadb/mariadb-dump
+# on DB VMs with NO podman cp, NO -u 0, NO shell, NO systemctl; systemctl stop/start/is-active on separate DEV app VMs only),
+# podman inspect, MariaDB login as svc_aap on PROD and DEV, exact SHOW GRANTS (PROD: SELECT, SHOW VIEW, TRIGGER only;
+# DEV: ALL PRIVILEGES on escaped schema), MariaDB 10.6.x version, client/dump binaries, and backup dir mount readability.
+
+- name: Check access | resolve Podman execution settings
+  ansible.builtin.include_tasks: _podman_env.yml
+  vars:
+    _need_prod: true
+    _need_dev: true
+
+- name: Check access | ensure DEV DB VM is separate from DEV ServiceNow front-end app VMs
+  ansible.builtin.assert:
+    that:
+      - snclone_dev_host not in (snclone_dev_app_hosts | default([]))
+      - snclone_prod_host not in (snclone_dev_app_hosts | default([]))
+    fail_msg: >-
+      {{ 'SA-SNCL-19' | snclone_format_error(
+           'DB VM must not appear in snclone_dev_app_hosts',
+           'List only the separate DEV ServiceNow front-end VM(s) in snclone_dev_app_hosts; DB VMs get no systemctl sudoers rules',
+           'dev_host=' ~ snclone_dev_host ~ ' dev_app_hosts=' ~ ((snclone_dev_app_hosts | default([])) | join(','))) }}
+    quiet: true
+
+- name: Check access | probe PROD DB host (SSH, sudoers, podman, DB login, SHOW GRANTS, 10.6.x, dump client, backup mount)
+  site_servicenow_clone:
+    action: check_access
+    access_role: prod_db
+    podman_bin: "{{ snclone_podman_bin }}"
+    use_sudo: "{{ snclone_use_sudo | bool }}"
+    sudo_bin: "{{ _snc_prod_sudo_bin }}"
+    check_sudo: "{{ snclone_check_sudo | bool }}"
+    mariadb_client_bin: "{{ snclone_mariadb_client_bin }}"
+    mariadb_dump_bin: "{{ snclone_mariadb_dump_bin }}"
+    container: "{{ snclone_prod_container }}"
+    container_client_user: "{{ snclone_container_client_user }}"
+    host_label: "{{ snclone_prod_host }}"
+    db_name: "{{ snclone_prod_db }}"
+    client_cnf: "{{ snclone_prod_client_cnf }}"
+    dump_skip_triggers: "{{ snclone_dump_skip_triggers | default(false) | bool }}"
+    backup_container_dir: "{{ snclone_prod_backup_container_dir }}"
+    backup_host_dir: "{{ snclone_prod_backup_host_dir }}"
+    dev_units: "{{ snclone_dev_app_units }}"
+    systemctl_bin: "{{ snclone_systemctl_bin }}"
+    expected_mariadb_prefix: "{{ snclone_expected_mariadb_prefix }}"
+    allow_extra_grants: "{{ snclone_allow_extra_grants | bool }}"
+  delegate_to: "{{ snclone_prod_host }}"
+  become: "{{ false if (snclone_use_sudo | bool or snclone_check_sudo | bool) else (_snc_prod_become | bool) }}"
+  become_user: "{{ omit if (snclone_use_sudo | bool or snclone_check_sudo | bool) else (_snc_prod_become_user | default(omit, true)) }}"
+  environment: "{{ _snc_prod_env }}"
+  check_mode: false
+  no_log: true
+  register: _snc_chk_prod
+  failed_when: false
+
+- name: Check access | probe DEV DB host (SSH, sudoers, podman, DB login, SHOW GRANTS, 10.6.x, dump client, backup mount)
+  site_servicenow_clone:
+    action: check_access
+    access_role: dev_db
+    podman_bin: "{{ snclone_podman_bin }}"
+    use_sudo: "{{ snclone_use_sudo | bool }}"
+    sudo_bin: "{{ _snc_dev_sudo_bin }}"
+    check_sudo: "{{ snclone_check_sudo | bool }}"
+    mariadb_client_bin: "{{ snclone_mariadb_client_bin }}"
+    mariadb_dump_bin: "{{ snclone_mariadb_dump_bin }}"
+    container: "{{ snclone_dev_container }}"
+    container_client_user: "{{ snclone_container_client_user }}"
+    host_label: "{{ snclone_dev_host }}"
+    db_name: "{{ snclone_dev_db }}"
+    client_cnf: "{{ snclone_dev_client_cnf }}"
+    property_script_enabled: "{{ (snclone_property_script_source | default('') | trim | length) > 0 }}"
+    backup_container_dir: "{{ snclone_backup_container_dir }}"
+    backup_host_dir: "{{ snclone_backup_host_dir }}"
+    dev_units: "{{ snclone_dev_app_units }}"
+    systemctl_bin: "{{ snclone_systemctl_bin }}"
+    expected_mariadb_prefix: "{{ snclone_expected_mariadb_prefix }}"
+    allow_extra_grants: "{{ snclone_allow_extra_grants | bool }}"
+  delegate_to: "{{ snclone_dev_host }}"
+  become: "{{ false if (snclone_use_sudo | bool or snclone_check_sudo | bool) else (_snc_dev_become | bool) }}"
+  become_user: "{{ omit if (snclone_use_sudo | bool or snclone_check_sudo | bool) else (_snc_dev_become_user | default(omit, true)) }}"
+  environment: "{{ _snc_dev_env }}"
+  check_mode: false
+  no_log: true
+  register: _snc_chk_dev
+  failed_when: false
+
+- name: Check access | probe separate DEV front-end app hosts (SSH and systemctl sudoers only)
+  site_servicenow_clone:
+    action: check_access
+    access_role: dev_app
+    podman_bin: "{{ snclone_podman_bin }}"
+    sudo_bin: "{{ (hostvars[item] | default({})).snclone_sudo_bin | default(snclone_sudo_bin) }}"
+    check_sudo: "{{ snclone_check_sudo | bool }}"
+    mariadb_client_bin: "{{ snclone_mariadb_client_bin }}"
+    mariadb_dump_bin: "{{ snclone_mariadb_dump_bin }}"
+    host_label: "{{ item }}"
+    container: "{{ snclone_dev_container }}"
+    container_client_user: "{{ snclone_container_client_user }}"
+    dev_units: "{{ snclone_dev_app_units }}"
+    systemctl_bin: "{{ snclone_systemctl_bin }}"
+  delegate_to: "{{ item }}"
+  become: false
+  loop: "{{ snclone_dev_app_hosts | default([]) }}"
+  check_mode: false
+  register: _snc_chk_apps
+  failed_when: false
+  when: (snclone_dev_app_hosts | default([])) | length > 0
+
+- name: Check access | evaluate combined PROD, DEV and app access checks
+  ansible.builtin.set_fact:
+    _snc_access_eval: >-
+      {{ {
+           'prod': _snc_chk_prod,
+           'dev': _snc_chk_dev,
+           'apps': (_snc_chk_apps.results | default([])) if ((snclone_dev_app_hosts | default([])) | length > 0) else [],
+           'expected_mariadb_prefix': snclone_expected_mariadb_prefix,
+           'allow_extra_grants': snclone_allow_extra_grants | bool
+         } | snclone_evaluate_check_access }}
+
+- name: Check access | show access check summary
+  ansible.builtin.debug:
+    msg: >-
+      {{
+        ['ServiceNow clone access check (' ~ snclone_site_label ~ '): ' ~ ('PASS' if _snc_access_eval.ok else 'FAIL')]
+        + (_snc_access_eval.checks | map('to_json') | list)
+        + ['PROD grants: ' ~ (((_snc_chk_prod.grants_check | default({})).redacted_grants | default([])) | join(' | '))]
+        + ['DEV grants:  ' ~ (((_snc_chk_dev.grants_check | default({})).redacted_grants | default([])) | join(' | '))]
+      }}
+
+- name: Check access | show warnings when present
+  ansible.builtin.debug:
+    msg: "{{ _snc_access_eval.warnings }}"
+  when: _snc_access_eval.warnings | length > 0
+
+- name: Check access | fail with coded SA-SNCL-nn lines when any check failed
+  ansible.builtin.fail:
+    msg: "{{ (_snc_access_eval.errors | map(attribute='message') | list) | join('\n\n') }}"
+  when: not (_snc_access_eval.ok | bool)

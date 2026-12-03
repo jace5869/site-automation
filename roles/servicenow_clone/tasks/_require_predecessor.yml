@@ -1,0 +1,29 @@
+---
+# Verify snclone_run_id and predecessor marker exist in <backup_host_dir>/<run_id>/ on DEV host.
+# First deletes this stage's own marker (when not check_mode and not write-once dev_export) under the per-run lock.
+- name: "ServiceNow clone | delete own marker first and validate predecessor ({{ _snc_stage }})"
+  site_servicenow_clone:
+    action: read_marker
+    backup_host_dir: "{{ snclone_backup_host_dir }}"
+    run_id: "{{ snclone_run_id }}"
+    stage: "{{ _snc_stage }}"
+    predecessor_stage: "{{ _snc_predecessor }}"
+    clear_own_marker: "{{ (not ansible_check_mode) and (_snc_stage != 'dev_export') }}"
+  delegate_to: "{{ snclone_dev_host }}"
+  become: "{{ _snc_dev_become | bool }}"
+  become_user: "{{ _snc_dev_become_user | default(omit, true) }}"
+  environment: "{{ _snc_dev_env }}"
+  check_mode: false
+  register: _snc_markers_res
+  failed_when: false
+
+- name: "ServiceNow clone | enforce predecessor marker ({{ _snc_stage }})"
+  ansible.builtin.fail:
+    msg: "{{ _snc_markers_res.error_message | default(_snc_markers_res.msg | default('Missing predecessor marker')) }}"
+  when: (_snc_markers_res.snclone_failed | default(false) | bool) or (_snc_markers_res.error_code | default('') | length > 0) or (_snc_markers_res.module_stderr | default('') | length > 0) or (_snc_markers_res is failed)
+
+- name: "ServiceNow clone | expose run markers ({{ _snc_stage }})"
+  ansible.builtin.set_fact:
+    _snc_markers: "{{ _snc_markers_res.markers | default({}) }}"
+    _snc_run_dir: "{{ _snc_markers_res.run_dir }}"
+    _snc_attempt: "{{ (_snc_markers_res.attempt | default(1)) | int }}"

@@ -1,0 +1,29 @@
+---
+# Enforce that destructive or service stages run ONLY inside the AAP workflow
+# "ServiceNow - clone PROD to DEV" (awx_workflow_job_id) AND that the approval node
+# preceding this stage in THAT workflow job is approved. Check mode is exempt (prints only).
+- name: "ServiceNow clone | verify workflow approval before {{ _snc_stage }}"
+  site_servicenow_clone_gate:
+    stage: "{{ _snc_stage }}"
+    workflow_job_id: "{{ awx_workflow_job_id | default(tower_workflow_job_id | default('')) | string }}"
+    job_id: "{{ awx_job_id | default(tower_job_id | default('')) | string }}"
+    workflow_template_id: "{{ snclone_workflow_template_id | default(0) | int }}"
+    ca_path: "{{ snclone_aap_ca_path | default('') }}"
+  delegate_to: localhost
+  become: false
+  register: _snc_gate_res
+  failed_when: false
+
+- name: "ServiceNow clone | enforce workflow approval ({{ _snc_stage }})"
+  ansible.builtin.fail:
+    msg: >-
+      {{ _snc_gate_res.error_message
+         | default(_snc_gate_res.msg
+         | default('SA-SNCL-25: Workflow approval gate did not return an explicit ok result - launch ServiceNow - clone PROD to DEV and approve the preceding gate. See docs/SERVICENOW_CLONE.md#sa-sncl-25')) }}
+  when: >-
+    (not (_snc_gate_res.ok | default(false) | bool))
+    or (_snc_gate_res.snclone_failed | default(false) | bool)
+    or (_snc_gate_res.error_code | default('') | length > 0)
+    or (_snc_gate_res.module_stderr | default('') | length > 0)
+    or (_snc_gate_res.unreachable | default(false) | bool)
+    or (_snc_gate_res is failed)

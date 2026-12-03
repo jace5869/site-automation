@@ -1,0 +1,14 @@
+---
+# SERVICENOW CLONE - 15 START DEV AND VERIFY.
+# After the "start DEV" approval gate: starts the configured DEV ServiceNow systemd unit(s), verifies each
+# unit is active, runs final read verification (mail flags false, SSO redirect set, kept table counts), and
+# publishes the final house-rules report. docs/SERVICENOW_CLONE.md
+- name: ServiceNow clone - 15 start DEV and verify
+  hosts: localhost
+  gather_facts: false
+  become: false
+  tasks:
+    - name: ServiceNow clone start DEV and verify
+      ansible.builtin.import_role:
+        name: servicenow_clone
+        tasks_from: start_dev.yml

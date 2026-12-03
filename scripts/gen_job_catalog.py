@@ -67,7 +67,11 @@ KINDS = [("Machine (Windows)", "machine_windows"), ("Red Hat Ansible Automation 
          ("STIG Manager database", "stigman_db"), ("ServiceNow API", "servicenow"), ("VMware vCenter", "vmware"),
          ("Horizon API", "horizon"), ("NetApp ONTAP", "ontap"), ("ACT model key", "act_model_key"), ("Windows file share", "windows_share"),
          ("Tenable.sc API", "tenable"), ("Cisco UCS Manager", "ucs"), ("SolarWinds (read-only)", "solarwinds"), ("Palo Alto PAN-OS API", "panos"),
-         ("Network config git repository", "net_git"), ("MariaDB monitor", "mariadb"), ("TLS certificate", "tls_certificate"),
+         ("Network config git repository", "net_git"),
+         ("ServiceNow clone PROD DB admin", "snclone_prod_admin_db"),
+         ("ServiceNow clone DEV DB admin", "snclone_dev_admin_db"),
+         ("ServiceNow clone PROD database", "snclone_prod_db"),
+         ("ServiceNow clone DEV database", "snclone_dev_db"), ("MariaDB monitor", "mariadb"), ("TLS certificate", "tls_certificate"),
          ("SQL Server (certificate inventory)", "sqlserver"), ("Keystore password", "keystore"), ("Report database (reader)", "report_db_reader"),
          ("Report database", "report_db"),
          ("SolarWinds (manage nodes)", "solarwinds_manage"),     # Windows - schedule a restart: unmanage the node (a write)
@@ -122,6 +126,21 @@ LAUNCH_DOCS = {
     "SolarWinds - unmanage / re-manage hosts": {"ask_job_type": True, "allow_simultaneous": False},
     "VMware - host maintenance mode": {"ask_job_type": True, "allow_simultaneous": False},
     "VMware - certificate request": {"ask_job_type": True},
+    # ServiceNow PROD -> DEV clone-down access & stages: serialized, Check = dry run, hosts resolved from group_vars
+    "ServiceNow clone - set up access": {"ask_limit": False, "ask_job_type": True, "allow_simultaneous": False},
+    "ServiceNow clone - check access": {"ask_limit": False, "allow_simultaneous": False},
+    "ServiceNow clone - 01 preflight": {"ask_limit": False, "ask_job_type": True, "allow_simultaneous": False},
+    "ServiceNow clone - 02 PROD dump": {"ask_limit": False, "ask_job_type": True, "allow_simultaneous": False},
+    "ServiceNow clone - 04 stop DEV": {"ask_limit": False, "ask_job_type": True, "allow_simultaneous": False},
+    "ServiceNow clone - 05 DEV export": {"ask_limit": False, "ask_job_type": True, "allow_simultaneous": False},
+    "ServiceNow clone - 07 drop and create DEV": {"ask_limit": False, "ask_job_type": True, "allow_simultaneous": False},
+    "ServiceNow clone - 08 restore PROD": {"ask_limit": False, "ask_job_type": True, "allow_simultaneous": False},
+    "ServiceNow clone - 10 reimport DEV tables": {"ask_limit": False, "ask_job_type": True, "allow_simultaneous": False},
+    "ServiceNow clone - 11 apply property updates": {"ask_limit": False, "ask_job_type": True, "allow_simultaneous": False},
+    "ServiceNow clone - 12 runtime resets and mail off": {"ask_limit": False, "ask_job_type": True, "allow_simultaneous": False},
+    "ServiceNow clone - 13 SSO redirect": {"ask_limit": False, "ask_job_type": True, "allow_simultaneous": False},
+    "ServiceNow clone - 14 SAML URLs": {"ask_limit": False, "ask_job_type": True, "allow_simultaneous": False},
+    "ServiceNow clone - 15 start DEV and verify": {"ask_limit": False, "ask_job_type": True, "allow_simultaneous": False},
 }
 # 1.107.0: the survey questions "AAP - set up job templates" adds to a template when they are missing (never one changed
 # or taken off): the answers the catalog's workflows give its steps, as each guide names the question
@@ -240,6 +259,24 @@ SURVEYS = {
     "Windows certificate renewal - CSRs": CERT_REQUEST_SURVEY,
 }
 SURVEYS["VMware - certificate request"] += CERT_REQUEST_SURVEY
+_SNCLONE_RUN_ID_SURVEY = [
+    {"question_name": "Run ID (leave empty on preflight for a new run; enter an existing run ID to resume)",
+     "variable": "snclone_run_id", "type": "text", "required": False}]
+for _snc_tpl in (
+    "ServiceNow clone - 01 preflight",
+    "ServiceNow clone - 02 PROD dump",
+    "ServiceNow clone - 04 stop DEV",
+    "ServiceNow clone - 05 DEV export",
+    "ServiceNow clone - 07 drop and create DEV",
+    "ServiceNow clone - 08 restore PROD",
+    "ServiceNow clone - 10 reimport DEV tables",
+    "ServiceNow clone - 11 apply property updates",
+    "ServiceNow clone - 12 runtime resets and mail off",
+    "ServiceNow clone - 13 SSO redirect",
+    "ServiceNow clone - 14 SAML URLs",
+    "ServiceNow clone - 15 start DEV and verify",
+):
+    SURVEYS[_snc_tpl] = [dict(_SNCLONE_RUN_ID_SURVEY[0])]
 # 1.83.0: the credential kind a template needs whatever its Variables file says - STIG Manager - update writes, so its
 # client is the writer (the same kind as portal_setup_credentials')
 CREDS = {"STIG Manager - update": ["stigman_api_writer"],

@@ -1,0 +1,67 @@
+---
+# Stage 12: Runtime resets (TRUNCATE sys_ha_database, sys_cluster_state, sys_status; each verified 0)
+# and email disable (glide.email.read.active, glide.email.smtp.active = 'false'; exact 2 rows required).
+
+- name: Runtime resets | verify workflow approval (post-restore snapshot)
+  ansible.builtin.include_tasks: _require_approval.yml
+  vars:
+    _snc_stage: resets
+
+- name: Runtime resets | resolve Podman execution settings
+  ansible.builtin.include_tasks: _podman_env.yml
+  vars:
+    _need_prod: false
+    _need_dev: true
+
+- name: Runtime resets | require apply_props marker
+  ansible.builtin.include_tasks: _require_predecessor.yml
+  vars:
+    _snc_stage: resets
+    _snc_predecessor: apply_props
+
+- name: Runtime resets | truncate runtime tables and disable DEV email
+  site_servicenow_clone:
+    action: resets
+    podman_bin: "{{ snclone_podman_bin }}"
+    use_sudo: "{{ snclone_use_sudo | bool }}"
+    sudo_bin: "{{ _snc_dev_sudo_bin }}"
+    mariadb_client_bin: "{{ snclone_mariadb_client_bin }}"
+    mariadb_dump_bin: "{{ snclone_mariadb_dump_bin }}"
+    container: "{{ snclone_dev_container }}"
+    container_client_user: "{{ snclone_container_client_user }}"
+    host_label: "{{ snclone_dev_host }}"
+    db_name: "{{ snclone_dev_db }}"
+    client_cnf: "{{ snclone_dev_client_cnf }}"
+    backup_container_dir: "{{ snclone_backup_container_dir }}"
+    backup_host_dir: "{{ snclone_backup_host_dir }}"
+    run_id: "{{ snclone_run_id }}"
+    attempt: "{{ (_snc_attempt | default(1)) | int }}"
+    runtime_reset_tables: "{{ snclone_runtime_reset_tables }}"
+    email_disable_properties: "{{ snclone_email_disable_properties }}"
+  delegate_to: "{{ snclone_dev_host }}"
+  become: "{{ _snc_dev_become | bool }}"
+  become_user: "{{ _snc_dev_become_user | default(omit, true) }}"
+  environment: "{{ _snc_dev_env }}"
+  no_log: true
+  register: _snc_resets
+  failed_when: false
+
+- name: Runtime resets | enforce resets and email disable
+  ansible.builtin.fail:
+    msg: "{{ _snc_resets.error_message | default(_snc_resets.msg | default('Runtime resets failed')) }}"
+  when: (_snc_resets.snclone_failed | default(false) | bool) or (_snc_resets.error_code | default('') | length > 0) or (_snc_resets.module_stderr | default('') | length > 0) or (_snc_resets is failed)
+
+- name: Runtime resets | show verification summary
+  ansible.builtin.debug:
+    msg: >-
+      {{ _snc_resets.msg if ansible_check_mode else
+         ('Runtime tables verified empty: ' ~ (_snc_resets.runtime_table_counts | to_json)
+          ~ '; email properties verified false: ' ~ (_snc_resets.email_properties | to_json)) }}
+
+- name: Runtime resets | carry run_id forward
+  ansible.builtin.set_stats:
+    data:
+      snclone_run_id: "{{ snclone_run_id }}"
+    per_host: false
+    aggregate: false
+  when: not ansible_check_mode

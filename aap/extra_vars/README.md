@@ -104,6 +104,20 @@ the checks' common settings) apply to every job: set them once in `all.yml`.
 | ServiceNow - test ticket | `playbooks/servicenow_test_ticket.yml` | [servicenow_test_ticket.yml](servicenow_test_ticket.yml) |
 | ServiceNow - ticket insights | `playbooks/servicenow_insights.yml` | [servicenow_insights.yml](servicenow_insights.yml) |
 | ServiceNow - weekly activity report | `playbooks/servicenow_war.yml` | [servicenow_war.yml](servicenow_war.yml) |
+| ServiceNow clone - 01 preflight | `playbooks/servicenow_clone_preflight.yml` | [servicenow_clone_preflight.yml](servicenow_clone_preflight.yml) |
+| ServiceNow clone - 02 PROD dump | `playbooks/servicenow_clone_prod_dump.yml` | [servicenow_clone_prod_dump.yml](servicenow_clone_prod_dump.yml) |
+| ServiceNow clone - 04 stop DEV | `playbooks/servicenow_clone_stop_dev.yml` | [servicenow_clone_stop_dev.yml](servicenow_clone_stop_dev.yml) |
+| ServiceNow clone - 05 DEV export | `playbooks/servicenow_clone_dev_export.yml` | [servicenow_clone_dev_export.yml](servicenow_clone_dev_export.yml) |
+| ServiceNow clone - 07 drop and create DEV | `playbooks/servicenow_clone_drop_create.yml` | [servicenow_clone_drop_create.yml](servicenow_clone_drop_create.yml) |
+| ServiceNow clone - 08 restore PROD | `playbooks/servicenow_clone_restore_prod.yml` | [servicenow_clone_restore_prod.yml](servicenow_clone_restore_prod.yml) |
+| ServiceNow clone - 10 reimport DEV tables | `playbooks/servicenow_clone_reimport_dev.yml` | [servicenow_clone_reimport_dev.yml](servicenow_clone_reimport_dev.yml) |
+| ServiceNow clone - 11 apply property updates | `playbooks/servicenow_clone_apply_props.yml` | [servicenow_clone_apply_props.yml](servicenow_clone_apply_props.yml) |
+| ServiceNow clone - 12 runtime resets and mail off | `playbooks/servicenow_clone_resets.yml` | [servicenow_clone_resets.yml](servicenow_clone_resets.yml) |
+| ServiceNow clone - 13 SSO redirect | `playbooks/servicenow_clone_sso.yml` | [servicenow_clone_sso.yml](servicenow_clone_sso.yml) |
+| ServiceNow clone - 14 SAML URLs | `playbooks/servicenow_clone_saml.yml` | [servicenow_clone_saml.yml](servicenow_clone_saml.yml) |
+| ServiceNow clone - 15 start DEV and verify | `playbooks/servicenow_clone_start_dev.yml` | [servicenow_clone_start_dev.yml](servicenow_clone_start_dev.yml) |
+| ServiceNow clone - check access | `playbooks/servicenow_clone_check_access.yml` | [servicenow_clone_check_access.yml](servicenow_clone_check_access.yml) |
+| ServiceNow clone - set up access | `playbooks/servicenow_clone_setup_access.yml` | [servicenow_clone_setup_access.yml](servicenow_clone_setup_access.yml) |
 | ServiceNow health | `playbooks/servicenow_health.yml` | [servicenow_health.yml](servicenow_health.yml) |
 | ServiceNow tickets | `playbooks/servicenow_tickets.yml` | [servicenow_tickets.yml](servicenow_tickets.yml) |
 | Site - readiness check | `playbooks/site_readiness_check.yml` | [site_readiness_check.yml](site_readiness_check.yml) |

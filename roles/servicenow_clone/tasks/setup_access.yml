@@ -1,0 +1,191 @@
+---
+# ServiceNow clone - set up access (one-time / repair; idempotent; run by an ADMIN, not svc_aap).
+# Uses separate PROD admin ("ServiceNow clone PROD DB admin") and DEV admin
+# ("ServiceNow clone DEV DB admin") credentials. Proves PROD != DEV (server_uuid, @@hostname,
+# and container ID all differ) BEFORE touching either database.
+# May use become: true (snclone_setup_become: true); svc_aap never gets -u 0.
+# Does NOT touch Linux users, SSH keys, /etc/sudoers.d/svc_aap, or backup directory ACLs.
+
+- name: Set up access | resolve Podman execution settings
+  ansible.builtin.include_tasks: _podman_env.yml
+  vars:
+    _need_prod: true
+    _need_dev: true
+
+- name: Set up access | compute admin execution mode
+  ansible.builtin.set_fact:
+    _snc_setup_eff_become: "{{ snclone_setup_become | default(true) | bool }}"
+    _snc_setup_eff_use_sudo: false
+
+- name: Set up access | probe PROD identity read-only before making any change
+  site_servicenow_clone:
+    action: setup_access
+    probe_only: true
+    access_role: prod
+    podman_bin: "{{ snclone_podman_bin }}"
+    use_sudo: "{{ _snc_setup_eff_use_sudo | bool }}"
+    sudo_bin: "{{ _snc_prod_sudo_bin }}"
+    mariadb_client_bin: "{{ snclone_mariadb_client_bin }}"
+    mariadb_dump_bin: "{{ snclone_mariadb_dump_bin }}"
+    container: "{{ snclone_prod_container }}"
+    container_client_user: "{{ snclone_container_client_user }}"
+    host_label: "{{ snclone_prod_host }}"
+    db_name: "{{ snclone_prod_db }}"
+    backup_host_dir: "{{ snclone_prod_backup_host_dir }}"
+    backup_container_dir: "{{ snclone_prod_backup_container_dir }}"
+    client_cnf: "{{ snclone_prod_client_cnf }}"
+    dump_skip_triggers: "{{ snclone_dump_skip_triggers | default(false) | bool }}"
+    defaults_file: "{{ snclone_prod_admin_defaults_file }}"
+    db_user: "{{ lookup('ansible.builtin.env', 'SNCLONE_ADMIN_PROD_USER') }}"
+    db_password: "{{ lookup('ansible.builtin.env', 'SNCLONE_ADMIN_PROD_PASSWORD') }}"
+    service_user: "{{ lookup('ansible.builtin.env', 'SNCLONE_PROD_USER') | default(snclone_service_user, true) }}"
+    service_host: "{{ snclone_db_client_host }}"
+  delegate_to: "{{ snclone_prod_host }}"
+  become: "{{ _snc_setup_eff_become | bool }}"
+  environment: "{{ _snc_prod_env }}"
+  check_mode: false
+  no_log: true
+  register: _snc_probe_prod_admin
+  failed_when: false
+
+- name: Set up access | enforce PROD identity probe
+  ansible.builtin.fail:
+    msg: "{{ _snc_probe_prod_admin.error_message | default(_snc_probe_prod_admin.msg | default('PROD admin identity probe failed')) }}"
+  when: (_snc_probe_prod_admin.snclone_failed | default(false) | bool) or (_snc_probe_prod_admin.error_code | default('') | length > 0) or (_snc_probe_prod_admin.module_stderr | default('') | length > 0) or (_snc_probe_prod_admin is failed) or (_snc_probe_prod_admin.unreachable | default(false) | bool)
+
+- name: Set up access | probe DEV identity read-only before making any change (separate DEV admin credential only)
+  site_servicenow_clone:
+    action: setup_access
+    probe_only: true
+    access_role: dev
+    podman_bin: "{{ snclone_podman_bin }}"
+    use_sudo: "{{ _snc_setup_eff_use_sudo | bool }}"
+    sudo_bin: "{{ _snc_dev_sudo_bin }}"
+    mariadb_client_bin: "{{ snclone_mariadb_client_bin }}"
+    mariadb_dump_bin: "{{ snclone_mariadb_dump_bin }}"
+    container: "{{ snclone_dev_container }}"
+    container_client_user: "{{ snclone_container_client_user }}"
+    host_label: "{{ snclone_dev_host }}"
+    db_name: "{{ snclone_dev_db }}"
+    backup_host_dir: "{{ snclone_backup_host_dir }}"
+    backup_container_dir: "{{ snclone_backup_container_dir }}"
+    client_cnf: "{{ snclone_dev_client_cnf }}"
+    property_script_source: "{{ snclone_property_script_source }}"
+    defaults_file: "{{ snclone_dev_admin_defaults_file }}"
+    db_user: "{{ lookup('ansible.builtin.env', 'SNCLONE_ADMIN_DEV_USER') }}"
+    db_password: "{{ lookup('ansible.builtin.env', 'SNCLONE_ADMIN_DEV_PASSWORD') }}"
+    service_user: "{{ lookup('ansible.builtin.env', 'SNCLONE_DEV_USER') | default(snclone_service_user, true) }}"
+    service_host: "{{ snclone_db_client_host }}"
+  delegate_to: "{{ snclone_dev_host }}"
+  become: "{{ _snc_setup_eff_become | bool }}"
+  environment: "{{ _snc_dev_env }}"
+  check_mode: false
+  no_log: true
+  register: _snc_probe_dev_admin
+  failed_when: false
+
+- name: Set up access | enforce DEV identity probe
+  ansible.builtin.fail:
+    msg: "{{ _snc_probe_dev_admin.error_message | default(_snc_probe_dev_admin.msg | default('DEV admin identity probe failed')) }}"
+  when: (_snc_probe_dev_admin.snclone_failed | default(false) | bool) or (_snc_probe_dev_admin.error_code | default('') | length > 0) or (_snc_probe_dev_admin.module_stderr | default('') | length > 0) or (_snc_probe_dev_admin is failed) or (_snc_probe_dev_admin.unreachable | default(false) | bool)
+
+- name: Set up access | prove PROD != DEV (container ID, @@hostname, server_uuid) BEFORE touching either DB
+  ansible.builtin.set_fact:
+    _snc_setup_distinct: "{{ _snc_probe_prod_admin.identity | snclone_check_distinct(_snc_probe_dev_admin.identity, true) }}"
+
+- name: Set up access | stop immediately if PROD and DEV are not proven distinct (nothing changed)
+  ansible.builtin.fail:
+    msg: >-
+      {{ 'SA-SNCL-01' | snclone_format_error(
+           'PROD and DEV are not proven distinct - refusing set up access (nothing changed)',
+           'Verify snclone_prod_* and snclone_dev_* point to separate MariaDB containers/hosts with distinct container IDs, @@hostname, and server_uuid',
+           _snc_setup_distinct.reasons | join('; ')) }}
+  when: not (_snc_setup_distinct.ok | bool)
+
+- name: Set up access | configure PROD MariaDB service account (idempotent)
+  site_servicenow_clone:
+    action: setup_access
+    access_role: prod
+    podman_bin: "{{ snclone_podman_bin }}"
+    use_sudo: "{{ _snc_setup_eff_use_sudo | bool }}"
+    sudo_bin: "{{ _snc_prod_sudo_bin }}"
+    mariadb_client_bin: "{{ snclone_mariadb_client_bin }}"
+    mariadb_dump_bin: "{{ snclone_mariadb_dump_bin }}"
+    container: "{{ snclone_prod_container }}"
+    container_client_user: "{{ snclone_container_client_user }}"
+    host_label: "{{ snclone_prod_host }}"
+    db_name: "{{ snclone_prod_db }}"
+    backup_host_dir: "{{ snclone_prod_backup_host_dir }}"
+    backup_container_dir: "{{ snclone_prod_backup_container_dir }}"
+    client_cnf: "{{ snclone_prod_client_cnf }}"
+    dump_skip_triggers: "{{ snclone_dump_skip_triggers | default(false) | bool }}"
+    defaults_file: "{{ snclone_prod_admin_defaults_file }}"
+    db_user: "{{ lookup('ansible.builtin.env', 'SNCLONE_ADMIN_PROD_USER') }}"
+    db_password: "{{ lookup('ansible.builtin.env', 'SNCLONE_ADMIN_PROD_PASSWORD') }}"
+    service_user: "{{ lookup('ansible.builtin.env', 'SNCLONE_PROD_USER') | default(snclone_service_user, true) }}"
+    service_password: "{{ lookup('ansible.builtin.env', 'SNCLONE_PROD_PASSWORD') }}"
+    service_host: "{{ snclone_db_client_host }}"
+  delegate_to: "{{ snclone_prod_host }}"
+  become: "{{ _snc_setup_eff_become | bool }}"
+  environment: "{{ _snc_prod_env }}"
+  no_log: true
+  register: _snc_setup_prod
+  failed_when: false
+
+- name: Set up access | enforce PROD result
+  ansible.builtin.fail:
+    msg: "{{ _snc_setup_prod.error_message | default(_snc_setup_prod.msg | default('PROD MariaDB access setup failed')) }}"
+  when: (_snc_setup_prod.snclone_failed | default(false) | bool) or (_snc_setup_prod.error_code | default('') | length > 0) or (_snc_setup_prod.module_stderr | default('') | length > 0) or (_snc_setup_prod is failed) or (_snc_setup_prod.unreachable | default(false) | bool)
+
+- name: Set up access | configure DEV MariaDB service account (idempotent; separate DEV admin credential only)
+  site_servicenow_clone:
+    action: setup_access
+    access_role: dev
+    podman_bin: "{{ snclone_podman_bin }}"
+    use_sudo: "{{ _snc_setup_eff_use_sudo | bool }}"
+    sudo_bin: "{{ _snc_dev_sudo_bin }}"
+    mariadb_client_bin: "{{ snclone_mariadb_client_bin }}"
+    mariadb_dump_bin: "{{ snclone_mariadb_dump_bin }}"
+    container: "{{ snclone_dev_container }}"
+    container_client_user: "{{ snclone_container_client_user }}"
+    host_label: "{{ snclone_dev_host }}"
+    db_name: "{{ snclone_dev_db }}"
+    backup_host_dir: "{{ snclone_backup_host_dir }}"
+    backup_container_dir: "{{ snclone_backup_container_dir }}"
+    client_cnf: "{{ snclone_dev_client_cnf }}"
+    property_script_source: "{{ snclone_property_script_source }}"
+    defaults_file: "{{ snclone_dev_admin_defaults_file }}"
+    db_user: "{{ lookup('ansible.builtin.env', 'SNCLONE_ADMIN_DEV_USER') }}"
+    db_password: "{{ lookup('ansible.builtin.env', 'SNCLONE_ADMIN_DEV_PASSWORD') }}"
+    service_user: "{{ lookup('ansible.builtin.env', 'SNCLONE_DEV_USER') | default(snclone_service_user, true) }}"
+    service_password: "{{ lookup('ansible.builtin.env', 'SNCLONE_DEV_PASSWORD') }}"
+    service_host: "{{ snclone_db_client_host }}"
+  delegate_to: "{{ snclone_dev_host }}"
+  become: "{{ _snc_setup_eff_become | bool }}"
+  environment: "{{ _snc_dev_env }}"
+  no_log: true
+  register: _snc_setup_dev
+  failed_when: false
+
+- name: Set up access | enforce DEV result
+  ansible.builtin.fail:
+    msg: "{{ _snc_setup_dev.error_message | default(_snc_setup_dev.msg | default('DEV MariaDB access setup failed')) }}"
+  when: (_snc_setup_dev.snclone_failed | default(false) | bool) or (_snc_setup_dev.error_code | default('') | length > 0) or (_snc_setup_dev.module_stderr | default('') | length > 0) or (_snc_setup_dev is failed) or (_snc_setup_dev.unreachable | default(false) | bool)
+
+- name: Set up access | display redacted SHOW GRANTS before/after and OS note
+  ansible.builtin.debug:
+    msg:
+      - "Mode: {{ 'CHECK MODE (no changes made)' if ansible_check_mode else 'RUN MODE' }}"
+      - "PROD != DEV proved: PROD({{ _snc_probe_prod_admin.identity.sql_hostname }}/{{ _snc_probe_prod_admin.identity.container_id[:12] }}) != DEV({{ _snc_probe_dev_admin.identity.sql_hostname }}/{{ _snc_probe_dev_admin.identity.container_id[:12] }})"
+      - "PROD {{ _snc_setup_prod.account }} on {{ snclone_prod_host }}/{{ snclone_prod_container }}/{{ snclone_prod_db }} (admin={{ _snc_setup_prod.admin_user }}, cnf={{ _snc_setup_prod.client_cnf_path }} dir=0700 file=0600 owner={{ _snc_setup_prod.client_cnf_owner | default(snclone_container_client_user) }}, changed={{ _snc_setup_prod.changed }}):"
+      - "  Before: {{ _snc_setup_prod.before_grants if (_snc_setup_prod.before_grants | length > 0) else ['(account does not exist yet)'] }}"
+      - "  SQL ({{ 'would run' if ansible_check_mode else 'applied' }}): {{ _snc_setup_prod.planned_sql if (_snc_setup_prod.planned_sql | length > 0) else ['(already compliant - no changes)'] }}"
+      - "  After:  {{ _snc_setup_prod.after_grants if (_snc_setup_prod.after_grants | length > 0) else ['(unchanged in check mode)'] }}"
+      - "  PROD socket-auth accounts (root/{{ snclone_container_client_user }} from mysql.global_priv): {{ (_snc_setup_prod.socket_auth_accounts | default([]) | map('to_json') | list) if ((_snc_setup_prod.socket_auth_accounts | default([])) | length > 0) else ['(none)'] }}"
+      - "DEV {{ _snc_setup_dev.account }} on {{ snclone_dev_host }}/{{ snclone_dev_container }}/{{ snclone_dev_db }} (admin={{ _snc_setup_dev.admin_user }}, cnf={{ _snc_setup_dev.client_cnf_path }} dir=0700 file=0600 owner={{ _snc_setup_dev.client_cnf_owner | default(snclone_container_client_user) }}, changed={{ _snc_setup_dev.changed }}):"
+      - "  Before: {{ _snc_setup_dev.before_grants if (_snc_setup_dev.before_grants | length > 0) else ['(account does not exist yet)'] }}"
+      - "  SQL ({{ 'would run' if ansible_check_mode else 'applied' }}): {{ _snc_setup_dev.planned_sql if (_snc_setup_dev.planned_sql | length > 0) else ['(already compliant - no changes)'] }}"
+      - "  After:  {{ _snc_setup_dev.after_grants if (_snc_setup_dev.after_grants | length > 0) else ['(unchanged in check mode)'] }}"
+      - "  DEV socket-auth accounts (root/{{ snclone_container_client_user }} from mysql.global_priv): {{ (_snc_setup_dev.socket_auth_accounts | default([]) | map('to_json') | list) if ((_snc_setup_dev.socket_auth_accounts | default([])) | length > 0) else ['(none)'] }}"
+      - "DEV property script: {{ (_snc_setup_dev.property_script_path ~ ' (dir=0700, file=0700, owner=root:root, sha256=' ~ _snc_setup_dev.property_script_sha256 ~ ', sha256_file=' ~ _snc_setup_dev.property_script_sha256_path ~ ', source=' ~ _snc_setup_dev.property_script_source ~ ', changed=' ~ (_snc_setup_dev.property_script_changed | string) ~ ')') if (_snc_setup_dev.property_script_configured | default(false)) else 'not configured (snclone_property_script_source is empty; stage 11 will be skipped - run manual sys_properties updates on DEV if required)' }}"
+      - "Note: {{ _snc_setup_prod.os_note }}"

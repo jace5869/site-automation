@@ -1,0 +1,13 @@
+---
+# SERVICENOW CLONE - 12 RUNTIME RESETS AND MAIL OFF.
+# Truncates sys_ha_database, sys_cluster_state, sys_status (each verified 0 rows) and sets
+# glide.email.read.active and glide.email.smtp.active to 'false' (exact 2 rows required). docs/SERVICENOW_CLONE.md
+- name: ServiceNow clone - 12 runtime resets and mail off
+  hosts: localhost
+  gather_facts: false
+  become: false
+  tasks:
+    - name: ServiceNow clone runtime resets and mail off
+      ansible.builtin.import_role:
+        name: servicenow_clone
+        tasks_from: resets.yml

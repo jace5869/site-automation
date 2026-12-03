@@ -1,0 +1,66 @@
+---
+# Stage 10: Re-import every DEV export file (fail-fast; --force never used),
+# then verify per kept table: COUNT(*) and sorted sys_id SHA-256 == stage 05 DEV export baseline.
+
+- name: Re-import DEV | verify workflow approval (post-restore snapshot)
+  ansible.builtin.include_tasks: _require_approval.yml
+  vars:
+    _snc_stage: reimport_dev
+
+- name: Re-import DEV | resolve Podman execution settings
+  ansible.builtin.include_tasks: _podman_env.yml
+  vars:
+    _need_prod: false
+    _need_dev: true
+
+- name: Re-import DEV | require restore_prod marker
+  ansible.builtin.include_tasks: _require_predecessor.yml
+  vars:
+    _snc_stage: reimport_dev
+    _snc_predecessor: restore_prod
+
+- name: Re-import DEV | import every DEV export file fail-fast and verify COUNT(*) + sys_id SHA-256
+  site_servicenow_clone:
+    action: reimport_dev
+    podman_bin: "{{ snclone_podman_bin }}"
+    use_sudo: "{{ snclone_use_sudo | bool }}"
+    sudo_bin: "{{ _snc_dev_sudo_bin }}"
+    mariadb_client_bin: "{{ snclone_mariadb_client_bin }}"
+    mariadb_dump_bin: "{{ snclone_mariadb_dump_bin }}"
+    container: "{{ snclone_dev_container }}"
+    container_client_user: "{{ snclone_container_client_user }}"
+    host_label: "{{ snclone_dev_host }}"
+    db_name: "{{ snclone_dev_db }}"
+    client_cnf: "{{ snclone_dev_client_cnf }}"
+    backup_container_dir: "{{ snclone_backup_container_dir }}"
+    backup_host_dir: "{{ snclone_backup_host_dir }}"
+    run_id: "{{ snclone_run_id }}"
+    attempt: "{{ (_snc_attempt | default(1)) | int }}"
+    command_timeout: "{{ snclone_command_timeout }}"
+  delegate_to: "{{ snclone_dev_host }}"
+  become: "{{ _snc_dev_become | bool }}"
+  become_user: "{{ _snc_dev_become_user | default(omit, true) }}"
+  environment: "{{ _snc_dev_env }}"
+  no_log: true
+  register: _snc_reimport
+  failed_when: false
+
+- name: Re-import DEV | enforce re-import and identity verification
+  ansible.builtin.fail:
+    msg: "{{ _snc_reimport.error_message | default(_snc_reimport.msg | default('DEV keep-table re-import failed')) }}"
+  when: (_snc_reimport.snclone_failed | default(false) | bool) or (_snc_reimport.error_code | default('') | length > 0) or (_snc_reimport.module_stderr | default('') | length > 0) or (_snc_reimport is failed)
+
+- name: Re-import DEV | show verification summary
+  ansible.builtin.debug:
+    msg: >-
+      {{ _snc_reimport.msg if ansible_check_mode else
+         ('DEV keep-tables re-imported and verified: ' ~ (_snc_reimport.verified_tables | string)
+          ~ ' tables, ' ~ (_snc_reimport.total_rows | string) ~ ' rows, all COUNT(*) and sys_id SHA-256 hashes match DEV export') }}
+
+- name: Re-import DEV | carry run_id forward
+  ansible.builtin.set_stats:
+    data:
+      snclone_run_id: "{{ snclone_run_id }}"
+    per_host: false
+    aggregate: false
+  when: not ansible_check_mode

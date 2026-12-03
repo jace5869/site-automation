@@ -1,0 +1,279 @@
+---
+# Stage 01: Preflight (read-only; also dry run).
+# Checks PROD and DEV reachability, containers, MariaDB 10.6.x (warn on other), PROD != DEV,
+# DB existence, all 39 keep tables in DEV, free space vs PROD * 1.3 + sys_attachment_doc,
+# option files / credentials, DEV systemd units, and optional property script / SAML settings.
+# Writes <backup>/<run_id>/plan.json and stage_01_preflight.json (nothing written in check mode).
+
+- name: Preflight | resolve Podman execution settings
+  ansible.builtin.include_tasks: _podman_env.yml
+  vars:
+    _need_prod: true
+    _need_dev: true
+
+- name: Preflight | resolve and validate keep-table list
+  ansible.builtin.set_fact:
+    _snc_kt: "{{ snclone_keep_tables | snclone_resolve_keep_tables(snclone_saml_import_table) }}"
+
+- name: Preflight | enforce keep-table and SAML import table configuration
+  ansible.builtin.fail:
+    msg: >-
+      {{ _snc_kt.code | snclone_format_error(
+           'Invalid keep-table configuration',
+           'Set snclone_saml_import_table and keep-table names to physical MariaDB identifiers (no .sql suffix)',
+           _snc_kt.error) }}
+  when: not (_snc_kt.ok | bool)
+
+- name: Preflight | generate Berlin-time run_id when empty
+  ansible.builtin.command:
+    argv:
+      - "{{ ansible_playbook_python }}"
+      - -c
+      - >-
+        import datetime, zoneinfo;
+        print(datetime.datetime.now(zoneinfo.ZoneInfo('Europe/Berlin')).strftime('snclone-%Y%m%d-%H%M%S'))
+  delegate_to: localhost
+  become: false
+  changed_when: false
+  check_mode: false
+  register: _snc_gen_id
+  when: snclone_run_id | default('') | trim | length == 0
+
+- name: Preflight | set effective run_id
+  ansible.builtin.set_fact:
+    _snc_effective_run_id: "{{ (snclone_run_id | trim) if (snclone_run_id | default('') | trim | length > 0) else (_snc_gen_id.stdout | trim) }}"
+
+- name: Preflight | validate run_id format
+  ansible.builtin.assert:
+    that: (_snc_effective_run_id | snclone_validate_run_id).ok
+    fail_msg: >-
+      {{ 'SA-SNCL-11' | snclone_format_error(
+           'Invalid run_id',
+           'Use alphanumeric characters, dots, dashes or underscores only',
+           (_snc_effective_run_id | snclone_validate_run_id).error) }}
+    quiet: true
+
+- name: Preflight | probe PROD MariaDB container (read-only)
+  site_servicenow_clone:
+    action: probe_db
+    probe_role: prod
+    podman_bin: "{{ snclone_podman_bin }}"
+    use_sudo: "{{ snclone_use_sudo | bool }}"
+    sudo_bin: "{{ _snc_prod_sudo_bin }}"
+    mariadb_client_bin: "{{ snclone_mariadb_client_bin }}"
+    mariadb_dump_bin: "{{ snclone_mariadb_dump_bin }}"
+    container: "{{ snclone_prod_container }}"
+    container_client_user: "{{ snclone_container_client_user }}"
+    host_label: "{{ snclone_prod_host }}"
+    db_name: "{{ snclone_prod_db }}"
+    backup_host_dir: "{{ snclone_prod_backup_host_dir }}"
+    backup_container_dir: "{{ snclone_prod_backup_container_dir }}"
+    client_cnf: "{{ snclone_prod_client_cnf }}"
+  delegate_to: "{{ snclone_prod_host }}"
+  become: "{{ _snc_prod_become | bool }}"
+  become_user: "{{ _snc_prod_become_user | default(omit, true) }}"
+  environment: "{{ _snc_prod_env }}"
+  check_mode: false
+  no_log: true
+  register: _snc_prod_probe
+  failed_when: false
+
+- name: Preflight | verify PROD host was reachable
+  ansible.builtin.fail:
+    msg: >-
+      {{ 'SA-SNCL-01' | snclone_format_error(
+           'PROD MariaDB host unreachable or probe crashed',
+           'Check SSH connectivity and Podman access on snclone_prod_host',
+           'host=' ~ snclone_prod_host ~ ' msg=' ~ (_snc_prod_probe.msg | default('unreachable'))) }}
+  when: (_snc_prod_probe.unreachable | default(false) | bool) or (_snc_prod_probe.container_running is not defined)
+
+- name: Preflight | probe DEV MariaDB container, keep tables, and backup mount (read-only)
+  site_servicenow_clone:
+    action: probe_db
+    probe_role: dev
+    podman_bin: "{{ snclone_podman_bin }}"
+    use_sudo: "{{ snclone_use_sudo | bool }}"
+    sudo_bin: "{{ _snc_dev_sudo_bin }}"
+    mariadb_client_bin: "{{ snclone_mariadb_client_bin }}"
+    mariadb_dump_bin: "{{ snclone_mariadb_dump_bin }}"
+    container: "{{ snclone_dev_container }}"
+    container_client_user: "{{ snclone_container_client_user }}"
+    host_label: "{{ snclone_dev_host }}"
+    db_name: "{{ snclone_dev_db }}"
+    client_cnf: "{{ snclone_dev_client_cnf }}"
+    backup_host_dir: "{{ snclone_backup_host_dir }}"
+    backup_container_dir: "{{ snclone_backup_container_dir }}"
+    keep_tables: "{{ _snc_kt.tables }}"
+  delegate_to: "{{ snclone_dev_host }}"
+  become: "{{ _snc_dev_become | bool }}"
+  become_user: "{{ _snc_dev_become_user | default(omit, true) }}"
+  environment: "{{ _snc_dev_env }}"
+  check_mode: false
+  no_log: true
+  register: _snc_dev_probe
+  failed_when: false
+
+- name: Preflight | verify DEV host was reachable
+  ansible.builtin.fail:
+    msg: >-
+      {{ 'SA-SNCL-01' | snclone_format_error(
+           'DEV MariaDB host unreachable or probe crashed',
+           'Check SSH connectivity and Podman access on snclone_dev_host',
+           'host=' ~ snclone_dev_host ~ ' msg=' ~ (_snc_dev_probe.msg | default('unreachable'))) }}
+  when: (_snc_dev_probe.unreachable | default(false) | bool) or (_snc_dev_probe.container_running is not defined)
+
+- name: Preflight | verify DEV ServiceNow systemd units exist on each app host
+  ansible.builtin.shell: |
+    set -u
+    missing=""
+    for u in {{ snclone_dev_app_units | map('quote') | join(' ') }}; do
+      if ! {{ snclone_systemctl_bin | quote }} list-unit-files "$u" --no-legend 2>/dev/null | grep -Fq "$u" \
+         && ! {{ snclone_systemctl_bin | quote }} cat "$u" >/dev/null 2>&1; then
+        missing="${missing}${missing:+,}${u}"
+      fi
+    done
+    printf 'MISSING=%s\n' "$missing"
+  args:
+    executable: /bin/bash
+  delegate_to: "{{ item }}"
+  become: "{{ _snc_app_become | bool }}"
+  loop: "{{ snclone_dev_app_hosts }}"
+  changed_when: false
+  check_mode: false
+  failed_when: false
+  register: _snc_unit_probes
+
+- name: Preflight | collect unit probe results and evaluate full plan
+  ansible.builtin.set_fact:
+    _snc_space: "{{ (_snc_dev_probe.free_bytes | default(0)) | snclone_evaluate_space(_snc_prod_probe.data_index_bytes | default(0), _snc_prod_probe.attachment_doc_bytes | default(0), snclone_space_factor) }}"
+    _snc_missing_units: >-
+      {%- set miss = [] -%}
+      {%- for r in (_snc_unit_probes.results | default([])) -%}
+      {%-   if r.unreachable | default(false) or (r.rc | default(1)) != 0 -%}
+      {%-     set _ = miss.append(r.item ~ ':unreachable') -%}
+      {%-   else -%}
+      {%-     for ln in (r.stdout_lines | default([])) if ln.startswith('MISSING=') -%}
+      {%-       set val = ln.split('=', 1)[1] | trim -%}
+      {%-       if val | length > 0 -%}
+      {%-         for u in val.split(',') -%}{%- set _ = miss.append(r.item ~ ':' ~ u) -%}{%- endfor -%}
+      {%-       endif -%}
+      {%-     endfor -%}
+      {%-   endif -%}
+      {%- endfor -%}
+      {{ miss }}
+
+- name: Preflight | evaluate all preflight checks
+  ansible.builtin.set_fact:
+    _snc_eval: >-
+      {{ {
+           'prod': _snc_prod_probe,
+           'dev': _snc_dev_probe,
+           'keep_tables': snclone_keep_tables,
+           'saml_import_table': snclone_saml_import_table,
+           'space': _snc_space,
+           'units': {'hosts_checked': snclone_dev_app_hosts | length, 'missing_units': _snc_missing_units},
+           'saml_settings': {
+             'issuer': snclone_saml_issuer,
+             'service_url': snclone_saml_service_url,
+             'audience': snclone_saml_audience,
+             'prod_domain': snclone_saml_prod_domain
+           },
+           'property_script_source': snclone_property_script_source,
+           'expected_mariadb_prefix': snclone_expected_mariadb_prefix,
+           'require_mount': snclone_require_mount,
+           'mount_ok': _snc_dev_probe.mount_ok | default(true),
+           'runtime_reset_tables': snclone_runtime_reset_tables
+         } | snclone_evaluate_preflight }}
+
+- name: Preflight | show warnings (non-fatal)
+  ansible.builtin.debug:
+    msg: "{{ _snc_eval.warnings }}"
+  when: _snc_eval.warnings | length > 0
+
+- name: Preflight | fail with coded error when any check failed
+  ansible.builtin.fail:
+    msg: "{{ (_snc_eval.errors | map(attribute='message') | list) | join('\n\n') }}"
+  when: not (_snc_eval.ok | bool)
+
+- name: Preflight | write run directory, plan.json and stage_01_preflight.json (skipped in check mode)
+  site_servicenow_clone:
+    action: init_run_dir
+    backup_host_dir: "{{ snclone_backup_host_dir }}"
+    run_id: "{{ _snc_effective_run_id }}"
+    plan_data:
+      run_id: "{{ _snc_effective_run_id }}"
+      site_label: "{{ snclone_site_label }}"
+      prod:
+        host: "{{ snclone_prod_host }}"
+        container: "{{ snclone_prod_container }}"
+        db: "{{ snclone_prod_db }}"
+        version: "{{ _snc_prod_probe.version | default('') }}"
+        data_index_bytes: "{{ _snc_prod_probe.data_index_bytes | default(0) | int }}"
+        attachment_doc_bytes: "{{ _snc_prod_probe.attachment_doc_bytes | default(0) | int }}"
+        base_table_count: "{{ _snc_prod_probe.base_table_count | default(0) | int }}"
+      dev:
+        host: "{{ snclone_dev_host }}"
+        container: "{{ snclone_dev_container }}"
+        db: "{{ snclone_dev_db }}"
+        version: "{{ _snc_dev_probe.version | default('') }}"
+        app_hosts: "{{ snclone_dev_app_hosts }}"
+        app_units: "{{ snclone_dev_app_units }}"
+      keep_tables: "{{ _snc_eval.keep_tables }}"
+      space: "{{ _snc_space }}"
+      warnings: "{{ _snc_eval.warnings }}"
+      actions: "{{ _snc_eval.actions }}"
+    marker_data:
+      stage: preflight
+      run_id: "{{ _snc_effective_run_id }}"
+      status: ok
+      warnings: "{{ _snc_eval.warnings }}"
+      prod_identity:
+        host: "{{ snclone_prod_host }}"
+        container: "{{ snclone_prod_container }}"
+        db: "{{ snclone_prod_db }}"
+        container_id: "{{ _snc_prod_probe.container_id | default('') }}"
+        sql_hostname: "{{ _snc_prod_probe.sql_hostname | default('') }}"
+        server_uuid: "{{ _snc_prod_probe.server_uuid | default('') }}"
+      dev_identity:
+        host: "{{ snclone_dev_host }}"
+        container: "{{ snclone_dev_container }}"
+        db: "{{ snclone_dev_db }}"
+        container_id: "{{ _snc_dev_probe.container_id | default('') }}"
+        sql_hostname: "{{ _snc_dev_probe.sql_hostname | default('') }}"
+        server_uuid: "{{ _snc_dev_probe.server_uuid | default('') }}"
+      keep_tables: "{{ _snc_eval.keep_tables }}"
+      keep_table_count: "{{ _snc_eval.keep_tables | length }}"
+      summary: "PROD ({{ _snc_prod_probe.version | default('?') }}) != DEV ({{ _snc_dev_probe.version | default('?') }}); {{ _snc_eval.keep_tables | length }} keep tables verified"
+  delegate_to: "{{ snclone_dev_host }}"
+  become: "{{ _snc_dev_become | bool }}"
+  become_user: "{{ _snc_dev_become_user | default(omit, true) }}"
+  environment: "{{ _snc_dev_env }}"
+  register: _snc_init
+
+- name: Preflight | show planned actions
+  ansible.builtin.debug:
+    msg:
+      - "Run ID: {{ _snc_effective_run_id }} (check_mode={{ ansible_check_mode | bool }})"
+      - "Run dir: {{ _snc_init.run_dir }}"
+      - "PROD: {{ snclone_prod_host }}/{{ snclone_prod_container }}/{{ snclone_prod_db }} (MariaDB {{ _snc_prod_probe.version | default('?') }})"
+      - "DEV:  {{ snclone_dev_host }}/{{ snclone_dev_container }}/{{ snclone_dev_db }} (MariaDB {{ _snc_dev_probe.version | default('?') }})"
+      - "Keep tables: {{ _snc_eval.keep_tables | length }} verified in DEV"
+      - "Space: free={{ _snc_space.free_bytes }}B required={{ _snc_space.required_bytes }}B (prod={{ _snc_space.prod_bytes }}B, attachment_doc={{ _snc_space.attachment_doc_bytes }}B)"
+      - "Planned actions: {{ _snc_eval.actions }}"
+
+- name: Preflight | hand run_id to downstream workflow nodes
+  ansible.builtin.set_stats:
+    data:
+      snclone_run_id: "{{ _snc_effective_run_id }}"
+    per_host: false
+    aggregate: false
+  when: not ansible_check_mode
+
+- name: Preflight | publish report when configured
+  ansible.builtin.include_tasks: _report.yml
+  vars:
+    _snc_report_stages:
+      preflight:
+        status: "{{ 'check' if ansible_check_mode else ('warning' if (_snc_eval.warnings | length > 0) else 'ok') }}"
+        summary: "PROD != DEV verified; {{ _snc_eval.keep_tables | length }} keep tables; space OK"
+    _snc_report_warnings: "{{ _snc_eval.warnings }}"

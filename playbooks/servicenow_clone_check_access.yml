@@ -1,0 +1,14 @@
+---
+# SERVICENOW CLONE - CHECK ACCESS (read-only; first node of workflow and runnable standalone).
+# Verifies SSH, sudoers allowed/forbidden rules (sudo -n -l parse), podman inspect, svc_aap MariaDB
+# login on PROD and DEV, exact SHOW GRANTS (missing or extra/global/GRANT OPTION), MariaDB 10.6.x,
+# dump client binaries, and backup dir host<->container access. docs/SERVICENOW_CLONE_ACCESS.md
+- name: ServiceNow clone - check access
+  hosts: localhost
+  gather_facts: false
+  become: false
+  tasks:
+    - name: ServiceNow clone check access
+      ansible.builtin.import_role:
+        name: servicenow_clone
+        tasks_from: check_access.yml

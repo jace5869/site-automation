@@ -1,0 +1,14 @@
+---
+# SERVICENOW CLONE - 08 RESTORE PROD.
+# Verifies PROD dump SHA-256 and gzip -t, streams gzip -dc | mariadb --default-character-set=utf8mb4
+# into the recreated DEV database with pipefail (every rc checked, never --force), and verifies the
+# restored base table count against the PROD dump's CREATE TABLE count. docs/SERVICENOW_CLONE.md
+- name: ServiceNow clone - 08 restore PROD
+  hosts: localhost
+  gather_facts: false
+  become: false
+  tasks:
+    - name: ServiceNow clone restore PROD into DEV
+      ansible.builtin.import_role:
+        name: servicenow_clone
+        tasks_from: restore_prod.yml

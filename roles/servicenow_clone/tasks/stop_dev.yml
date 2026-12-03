@@ -1,0 +1,125 @@
+---
+# Stage 04: Stop DEV ServiceNow units (moved before DEV export so no writes occur during export).
+# Runs systemctl stop on every DEV app host and verifies every unit is inactive.
+
+- name: Stop DEV | verify workflow approval (pre-restore snapshot)
+  ansible.builtin.include_tasks: _require_approval.yml
+  vars:
+    _snc_stage: stop_dev
+
+- name: Stop DEV | resolve Podman execution settings
+  ansible.builtin.include_tasks: _podman_env.yml
+  vars:
+    _need_prod: false
+    _need_dev: true
+
+- name: Stop DEV | require prod_dump marker (deletes own marker first)
+  ansible.builtin.include_tasks: _require_predecessor.yml
+  vars:
+    _snc_stage: stop_dev
+    _snc_predecessor: prod_dump
+
+- name: Stop DEV | verify app hosts list is non-empty
+  ansible.builtin.assert:
+    that:
+      - snclone_dev_app_hosts | length > 0
+      - snclone_dev_app_units | length > 0
+    fail_msg: >-
+      {{ 'SA-SNCL-10' | snclone_format_error(
+           'No DEV ServiceNow app hosts or units configured',
+           'Set snclone_dev_app_hosts and snclone_dev_app_units in group_vars/all.yml',
+           'hosts=' ~ (snclone_dev_app_hosts | length | string) ~ ' units=' ~ (snclone_dev_app_units | length | string)) }}
+    quiet: true
+
+- name: Stop DEV | check mode preview of units to stop
+  ansible.builtin.shell: |
+    set -u
+    for u in {{ snclone_dev_app_units | map('quote') | join(' ') }}; do
+      st=$({{ (((hostvars[item] | default({})).snclone_sudo_bin | default(snclone_sudo_bin)) | quote) ~ ' -n ' ~ (snclone_systemctl_bin | quote) if (snclone_use_sudo | bool) else (snclone_systemctl_bin | quote) }} is-active "$u" 2>/dev/null || true)
+      echo "${u}=${st:-unknown}"
+    done
+  args:
+    executable: /bin/bash
+  delegate_to: "{{ item }}"
+  become: "{{ _snc_app_become | bool }}"
+  loop: "{{ snclone_dev_app_hosts }}"
+  changed_when: false
+  check_mode: false
+  register: _snc_stop_preview
+  when: ansible_check_mode
+
+- name: Stop DEV | show check mode preview
+  ansible.builtin.debug:
+    msg: "CHECK MODE: would stop {{ snclone_dev_app_units | join(', ') }} on {{ snclone_dev_app_hosts | join(', ') }}; current={{ _snc_stop_preview.results | map(attribute='stdout_lines') | list }}"
+  when: ansible_check_mode
+
+- name: Stop DEV | stop configured systemd units and verify inactive
+  ansible.builtin.shell: |
+    set -u
+    for u in {{ snclone_dev_app_units | map('quote') | join(' ') }}; do
+      {{ (((hostvars[item] | default({})).snclone_sudo_bin | default(snclone_sudo_bin)) | quote) ~ ' -n ' ~ (snclone_systemctl_bin | quote) if (snclone_use_sudo | bool) else (snclone_systemctl_bin | quote) }} stop "$u" || { echo "STOP_FAIL=$u"; exit 1; }
+      waited=0
+      while [ "$waited" -lt {{ snclone_unit_wait_seconds | int }} ]; do
+        st=$({{ (((hostvars[item] | default({})).snclone_sudo_bin | default(snclone_sudo_bin)) | quote) ~ ' -n ' ~ (snclone_systemctl_bin | quote) if (snclone_use_sudo | bool) else (snclone_systemctl_bin | quote) }} is-active "$u" 2>/dev/null || true)
+        if [ "$st" = "inactive" ] || [ "$st" = "dead" ] || [ "$st" = "failed" ]; then
+          break
+        fi
+        sleep 1
+        waited=$((waited + 1))
+      done
+      st=$({{ (((hostvars[item] | default({})).snclone_sudo_bin | default(snclone_sudo_bin)) | quote) ~ ' -n ' ~ (snclone_systemctl_bin | quote) if (snclone_use_sudo | bool) else (snclone_systemctl_bin | quote) }} is-active "$u" 2>/dev/null || true)
+      if [ "$st" != "inactive" ] && [ "$st" != "dead" ]; then
+        echo "STILL_ACTIVE=${u}:${st}"
+        exit 2
+      fi
+      echo "STOPPED=${u}:${st}"
+    done
+  args:
+    executable: /bin/bash
+  delegate_to: "{{ item }}"
+  become: "{{ _snc_app_become | bool }}"
+  loop: "{{ snclone_dev_app_hosts }}"
+  register: _snc_stop_res
+  failed_when: false
+  when: not ansible_check_mode
+
+- name: Stop DEV | enforce all units stopped cleanly
+  ansible.builtin.fail:
+    msg: >-
+      {{ 'SA-SNCL-12' | snclone_format_error(
+           'Failed to stop DEV ServiceNow systemd unit(s)',
+           'Check systemctl status on each DEV app host and ensure no ServiceNow writers run before exporting DEV',
+           'failed_hosts=' ~ (_snc_stop_res.results | selectattr('rc', 'ne', 0) | map(attribute='item') | join(','))
+             ~ ' detail=' ~ ((_snc_stop_res.results | selectattr('rc', 'ne', 0) | map(attribute='stdout') | list | first) | default(''))) }}
+  when:
+    - not ansible_check_mode
+    - (_snc_stop_res.results | selectattr('rc', 'ne', 0) | list | length) > 0
+
+- name: Stop DEV | write stage_04_stop_dev.json marker on DEV DB host
+  site_servicenow_clone:
+    action: write_marker
+    backup_host_dir: "{{ snclone_backup_host_dir }}"
+    run_id: "{{ snclone_run_id }}"
+    stage: stop_dev
+    attempt: "{{ (_snc_attempt | default(1)) | int }}"
+    marker_data:
+      stage: stop_dev
+      run_id: "{{ snclone_run_id }}"
+      status: ok
+      outputs: {}
+      app_hosts: "{{ snclone_dev_app_hosts }}"
+      app_units: "{{ snclone_dev_app_units }}"
+      summary: "Stopped {{ snclone_dev_app_units | join(', ') }} on {{ snclone_dev_app_hosts | length }} DEV app host(s); verified inactive"
+  delegate_to: "{{ snclone_dev_host }}"
+  become: "{{ _snc_dev_become | bool }}"
+  become_user: "{{ _snc_dev_become_user | default(omit, true) }}"
+  environment: "{{ _snc_dev_env }}"
+  when: not ansible_check_mode
+
+- name: Stop DEV | carry run_id forward
+  ansible.builtin.set_stats:
+    data:
+      snclone_run_id: "{{ snclone_run_id }}"
+    per_host: false
+    aggregate: false
+  when: not ansible_check_mode

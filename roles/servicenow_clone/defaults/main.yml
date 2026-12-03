@@ -1,0 +1,212 @@
+---
+# SERVICENOW CLONE-DOWN (playbooks/servicenow_clone_*.yml; workflow "ServiceNow - clone PROD to DEV"):
+# Clones the self-hosted ServiceNow MariaDB 10.6 database from PROD to DEV in Podman containers, preserving DEV's
+# keep-tables with their original DEV sys_ids, running the site property script safely inside the DEV container,
+# resetting runtime state tables, disabling DEV mail, restoring DEV SSO redirect and SAML URLs, and verifying every
+# step across manual snapshot and destructive approval gates. docs/SERVICENOW_CLONE.md
+
+# Inventory hostname of the PROD MariaDB container host (set in group_vars/all.yml).
+snclone_prod_host: ""
+
+# Podman container name running PROD MariaDB on snclone_prod_host.
+snclone_prod_container: "mariadb"
+
+# Rootless Podman user on snclone_prod_host (empty = run with snclone_become / current account).
+snclone_prod_container_user: ""
+
+# PROD MariaDB database name (physical schema name, e.g. servicenow_prod; provided in group_vars).
+snclone_prod_db: ""
+
+# Non-root OS user inside the PROD and DEV MariaDB containers used by svc_aap for mariadb and mariadb-dump (NEVER root/0).
+snclone_container_client_user: "mysql"
+
+# In-container MariaDB client option file path on PROD (dir 0700, file 0600, owned by snclone_container_client_user; written by admin "ServiceNow clone - set up access").
+snclone_prod_client_cnf: "/etc/snclone/svc_aap.cnf"
+
+# Inventory hostname of the DEV MariaDB container host (set in group_vars/all.yml).
+snclone_dev_host: ""
+
+# Podman container name running DEV MariaDB on snclone_dev_host.
+snclone_dev_container: "mariadb"
+
+# Rootless Podman user on snclone_dev_host (empty = run with snclone_become / current account).
+snclone_dev_container_user: ""
+
+# DEV MariaDB database name (physical schema name, e.g. servicenow_dev; provided in group_vars).
+snclone_dev_db: ""
+
+# In-container MariaDB client option file path on DEV (dir 0700, file 0600, owned by snclone_container_client_user; written by admin "ServiceNow clone - set up access").
+snclone_dev_client_cnf: "/etc/snclone/svc_aap.cnf"
+
+# Mounted NFS backup directory path inside the DEV MariaDB container.
+snclone_backup_container_dir: "/backup"
+
+# Mounted NFS backup directory path inside the PROD MariaDB container (defaults to snclone_backup_container_dir).
+snclone_prod_backup_container_dir: "{{ snclone_backup_container_dir }}"
+
+# Host filesystem path of the shared NFS backup directory on the DEV MariaDB host.
+snclone_backup_host_dir: "/mnt/nfs_share/mariadb_backup"
+
+# Host filesystem path of the shared NFS backup directory on the PROD MariaDB host (defaults to snclone_backup_host_dir).
+snclone_prod_backup_host_dir: "{{ snclone_backup_host_dir }}"
+
+# MariaDB client executable name inside the PROD and DEV containers (allowed: mariadb or mysql).
+snclone_mariadb_client_bin: "mariadb"
+
+# MariaDB dump executable name inside the PROD and DEV containers (allowed: mariadb-dump or mysqldump).
+snclone_mariadb_dump_bin: "mariadb-dump"
+
+# Skip triggers during PROD dump (--skip-triggers) so PROD svc_aap needs only SELECT and SHOW VIEW (no TRIGGER privilege); DEV will not receive PROD triggers when true.
+snclone_dump_skip_triggers: false
+
+# Run identifier (<backup>/<run_id>/); leave empty on preflight to generate a Berlin-time ID, or pass an existing run ID to resume.
+snclone_run_id: ""
+
+# Free-space safety multiplier applied to PROD data+index bytes during preflight space verification.
+snclone_space_factor: 1.3
+
+# Require snclone_backup_host_dir to sit on a mount separate from / (refuses unmounted NFS fallback to local root disk).
+snclone_require_mount: true
+
+# Inventory hostnames running the DEV ServiceNow frontend systemd unit(s) stopped before export and started at the end.
+snclone_dev_app_hosts: []
+
+# Systemd unit name(s) for DEV ServiceNow on each host in snclone_dev_app_hosts.
+snclone_dev_app_units:
+  - "servicenow-dev.service"
+
+# Maximum seconds to wait for each DEV ServiceNow systemd unit to stop or start cleanly.
+snclone_unit_wait_seconds: 60
+
+# Site-specific physical SAML user import table name (no .sql suffix); empty = refuse with SA-SNCL-06.
+snclone_saml_import_table: ""
+
+# DEV tables exported in full and re-imported after PROD restore so their rows and DEV sys_ids remain unchanged (39 default).
+snclone_keep_tables:
+  - sys_properties
+  - sys_kmf_crypto_module
+  - sys_kmf_algorithm
+  - sys_kmf_crypto_purpose
+  - sys_kmf_crypto_spec_algorithm
+  - sys_kmf_crypto_spec_template
+  - sys_kmf_ephemeral_key
+  - sys_kmf_external_key
+  - sys_kmf_instance_key
+  - sys_kmf_certificate
+  - sn_kmf_identity_group
+  - sn_kmf_identity_group_alias
+  - sn_kmf_identity_group_member
+  - sn_kmf_resolution_framework_log
+  - sys_kmf_key_metadata
+  - sys_kmf_module_key
+  - sys_kmf_wrapped_module_key
+  - sys_attachment
+  - sys_attachment_doc
+  - sys_certificate
+  - sso_properties
+  - sys_auth_profile
+  - saml2_update1
+  - saml2_update2
+  - ecc_agent
+  - ecc_queue
+  - ecc_agent_capability
+  - ecc_agent_capability_m2m
+  - ecc_agent_property
+  - ecc_agent_cluster
+  - saml2_assertion_attribute
+  - saml2_assertion_keystore
+  - saml2_assertion_producer
+  - saml2_update1_properties
+  - "<site_saml_user_import_table>"
+  - idp_certificate
+  - ecc_agent_cluster_m2m_agent
+  - ecc_agent_validation
+  - mid_server
+
+# Path on the DEV MariaDB VM to the site sys_properties script copied into the DEV container at /root/.snclone/sys_prop_script.sh (dir 0700, file 0700, owner root) by admin "ServiceNow clone - set up access" (empty = skip property step and print manual instructions).
+snclone_property_script_source: ""
+
+# Full DEV SAML issuer URL written to matching rows of saml2_update1_properties (e.g. https://dev.corp.example.mil).
+snclone_saml_issuer: ""
+
+# Full DEV SAML service URL written to matching rows of saml2_update1_properties (e.g. https://dev.corp.example.mil/navpage.do).
+snclone_saml_service_url: ""
+
+# Full DEV SAML audience URL written to matching rows of saml2_update1_properties (e.g. https://dev.corp.example.mil).
+snclone_saml_audience: ""
+
+# PROD domain substring matched against saml2_update1_properties issuer/service_url/audience (e.g. corp.example.mil).
+snclone_saml_prod_domain: ""
+
+# Runtime state tables truncated after property updates (fixed to exactly these 3 runtime tables; overlap with any keep table is refused).
+snclone_runtime_reset_tables:
+  - sys_ha_database
+  - sys_cluster_state
+  - sys_status
+
+# Email properties set to 'false' on DEV (requires both rows to exist in sys_properties).
+snclone_email_disable_properties:
+  - glide.email.read.active
+  - glide.email.smtp.active
+
+# System property restored to DEV's saved active IdP sys_id from sso_properties.
+snclone_sso_redirect_property: "glide.authenticate.sso.redirect.idp"
+
+# SAML keystore properties captured before drop and checked after restore.
+snclone_keystore_properties:
+  - glide.authenticate.sso.saml2.encryption.keystore
+  - glide.authenticate.sso.saml2.keystore
+
+# Expected MariaDB server version prefix checked during access check (SA-SNCL-22) and preflight (warns on mismatch).
+snclone_expected_mariadb_prefix: "10.6."
+
+# MariaDB service account name managed by "ServiceNow clone - set up access" and verified by "ServiceNow clone - check access".
+snclone_service_user: "svc_aap"
+
+# MariaDB client host pattern for snclone_service_user ('localhost' for podman exec local Unix socket).
+snclone_db_client_host: "localhost"
+
+# Optional MariaDB admin option file path inside PROD container for "ServiceNow clone - set up access" (empty = use ServiceNow clone PROD DB admin credential or unix_socket root).
+snclone_prod_admin_defaults_file: ""
+
+# Optional MariaDB admin option file path inside DEV container for "ServiceNow clone - set up access" (empty = use ServiceNow clone DEV DB admin credential or unix_socket root).
+snclone_dev_admin_defaults_file: ""
+
+# Use privilege escalation (become: true) for the one-time admin job "ServiceNow clone - set up access" (run by an admin, not svc_aap).
+snclone_setup_become: true
+
+# Allow extra/global/GRANT OPTION privileges during "ServiceNow clone - check access" (false = strict least privilege, fails SA-SNCL-21).
+snclone_allow_extra_grants: false
+
+# Use privilege escalation (become) when running Podman and systemctl commands on target hosts (set false with snclone_use_sudo: true for locked-down /etc/sudoers.d/svc_aap).
+snclone_become: true
+
+# Run podman and systemctl via per-command `sudo -n` instead of Ansible become (required when /etc/sudoers.d/svc_aap allows ONLY podman and systemctl).
+snclone_use_sudo: false
+
+# Sudo executable name or path used when snclone_use_sudo or snclone_check_sudo is enabled.
+snclone_sudo_bin: "sudo"
+
+# Parse `sudo -n -l` during "ServiceNow clone - check access" to verify required commands are allowed and forbidden ones refused (SA-SNCL-19).
+snclone_check_sudo: true
+
+# Podman executable name or path on PROD and DEV MariaDB hosts (use /usr/bin/podman with /etc/sudoers.d/svc_aap).
+snclone_podman_bin: "/usr/bin/podman"
+
+# Systemctl executable name or path on DEV ServiceNow app hosts (use /usr/bin/systemctl with /etc/sudoers.d/svc_aap).
+snclone_systemctl_bin: "/usr/bin/systemctl"
+
+# Timeout in seconds for dump, restore, export, and re-import commands (default 4 hours).
+snclone_command_timeout: 14400
+
+# Site label shown in approval summaries and reports.
+snclone_site_label: "SITEA"
+
+# Publish a house-rules report via roles/site_email when report_email_to or report_web_dest is configured.
+snclone_report_enabled: true
+
+# Exact numeric AAP workflow_job_template ID for "ServiceNow - clone PROD to DEV" (required by workflow approval gate SA-SNCL-25; never matched by display name).
+snclone_workflow_template_id: 0
+
+# Optional custom CA bundle path on the AAP controller when verifying workflow approvals against the AAP API (empty = system trust store).
+snclone_aap_ca_path: ""
