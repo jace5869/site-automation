@@ -1800,7 +1800,7 @@ workflows:
       - playbooks/servicenow_clone_saml.yml
       - playbooks/servicenow_clone_start_dev.yml
     survey:
-      - {question_name: "Run ID (leave empty for a new run; enter an existing run ID to resume)",
+      - {question_name: "Run ID (leave empty: each launch of the workflow is a new run)",
          variable: snclone_run_id, type: text, required: false}
     nodes:
       - {id: check_access, template: "ServiceNow clone - check access", success: [preflight]}

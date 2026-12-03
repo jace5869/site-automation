@@ -144,12 +144,12 @@ Every coded failure prints two lines: the short code + action and a redacted `Ca
 ### SA-SNCL-03
 **DEV export failed proof.**
 - **Cause:** `mysqldump`/`mariadb-dump` returned non-zero, produced an empty file, lacked `CREATE TABLE` or `-- Dump completed`, or a DEV export file's SHA-256 changed before drop/re-import.
-- **Fix:** Check DEV MariaDB logs and NFS backup mount health, then rerun stage 05 with the same `snclone_run_id`.
+- **Fix:** Check DEV MariaDB logs and NFS backup mount health, then restore the DEV pre-restore snapshot (from approval 1) and launch the workflow again with an empty Run ID (a new run).
 
 ### SA-SNCL-04
 **PROD dump or base restore failed / partial.**
 - **Cause:** `mariadb-dump` returned non-zero, `gzip` check failed, `-- Dump completed` trailer was missing, dump file SHA-256 changed, any non-empty PROD table lacked an `INSERT INTO` statement in the dump (schema-only dump), stdin pipe write/flush/close failed during restore, or restored DEV base-table count or row presence did not match PROD.
-- **Fix:** Hold DEV (do not start ServiceNow). If failure occurred in stage 02, rerun stage 02. If failure occurred in stage 08, rerun stage 07 (recreate empty DEV) and stage 08, or restore the DEV pre-restore snapshot.
+- **Fix:** Hold DEV (do not start ServiceNow). If failure occurred in stage 02 (DEV untouched), launch the workflow again with an empty Run ID. If failure occurred in stage 08 or later, restore the DEV pre-restore snapshot, then launch the workflow again with an empty Run ID (a new run; stages 04, 07, 08 and 10-15 run only inside the workflow).
 
 ### SA-SNCL-05
 **DEV row identity differs after re-import.**

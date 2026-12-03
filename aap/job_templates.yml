@@ -3687,7 +3687,7 @@ job_templates:
     ask_job_type: true
     allow_simultaneous: false
     survey:
-      - question_name: Run ID (leave empty on preflight for a new run; enter an existing run ID to resume)
+      - question_name: 'Run ID (empty on 01 preflight = new run; other steps: that run''s ID)'
         variable: snclone_run_id
         type: text
         required: false
@@ -3711,7 +3711,7 @@ job_templates:
     ask_job_type: true
     allow_simultaneous: false
     survey:
-      - question_name: Run ID (leave empty on preflight for a new run; enter an existing run ID to resume)
+      - question_name: 'Run ID (empty on 01 preflight = new run; other steps: that run''s ID)'
         variable: snclone_run_id
         type: text
         required: false
@@ -3735,7 +3735,7 @@ job_templates:
     ask_job_type: true
     allow_simultaneous: false
     survey:
-      - question_name: Run ID (leave empty on preflight for a new run; enter an existing run ID to resume)
+      - question_name: 'Run ID (empty on 01 preflight = new run; other steps: that run''s ID)'
         variable: snclone_run_id
         type: text
         required: false
@@ -3758,7 +3758,7 @@ job_templates:
     ask_job_type: true
     allow_simultaneous: false
     survey:
-      - question_name: Run ID (leave empty on preflight for a new run; enter an existing run ID to resume)
+      - question_name: 'Run ID (empty on 01 preflight = new run; other steps: that run''s ID)'
         variable: snclone_run_id
         type: text
         required: false
@@ -3783,7 +3783,7 @@ job_templates:
     ask_job_type: true
     allow_simultaneous: false
     survey:
-      - question_name: Run ID (leave empty on preflight for a new run; enter an existing run ID to resume)
+      - question_name: 'Run ID (empty on 01 preflight = new run; other steps: that run''s ID)'
         variable: snclone_run_id
         type: text
         required: false
@@ -3807,7 +3807,7 @@ job_templates:
     ask_job_type: true
     allow_simultaneous: false
     survey:
-      - question_name: Run ID (leave empty on preflight for a new run; enter an existing run ID to resume)
+      - question_name: 'Run ID (empty on 01 preflight = new run; other steps: that run''s ID)'
         variable: snclone_run_id
         type: text
         required: false
@@ -3831,7 +3831,7 @@ job_templates:
     ask_job_type: true
     allow_simultaneous: false
     survey:
-      - question_name: Run ID (leave empty on preflight for a new run; enter an existing run ID to resume)
+      - question_name: 'Run ID (empty on 01 preflight = new run; other steps: that run''s ID)'
         variable: snclone_run_id
         type: text
         required: false
@@ -3855,7 +3855,7 @@ job_templates:
     ask_job_type: true
     allow_simultaneous: false
     survey:
-      - question_name: Run ID (leave empty on preflight for a new run; enter an existing run ID to resume)
+      - question_name: 'Run ID (empty on 01 preflight = new run; other steps: that run''s ID)'
         variable: snclone_run_id
         type: text
         required: false
@@ -3879,7 +3879,7 @@ job_templates:
     ask_job_type: true
     allow_simultaneous: false
     survey:
-      - question_name: Run ID (leave empty on preflight for a new run; enter an existing run ID to resume)
+      - question_name: 'Run ID (empty on 01 preflight = new run; other steps: that run''s ID)'
         variable: snclone_run_id
         type: text
         required: false
@@ -3903,7 +3903,7 @@ job_templates:
     ask_job_type: true
     allow_simultaneous: false
     survey:
-      - question_name: Run ID (leave empty on preflight for a new run; enter an existing run ID to resume)
+      - question_name: 'Run ID (empty on 01 preflight = new run; other steps: that run''s ID)'
         variable: snclone_run_id
         type: text
         required: false
@@ -3928,7 +3928,7 @@ job_templates:
     ask_job_type: true
     allow_simultaneous: false
     survey:
-      - question_name: Run ID (leave empty on preflight for a new run; enter an existing run ID to resume)
+      - question_name: 'Run ID (empty on 01 preflight = new run; other steps: that run''s ID)'
         variable: snclone_run_id
         type: text
         required: false
@@ -3951,7 +3951,7 @@ job_templates:
     ask_job_type: true
     allow_simultaneous: false
     survey:
-      - question_name: Run ID (leave empty on preflight for a new run; enter an existing run ID to resume)
+      - question_name: 'Run ID (empty on 01 preflight = new run; other steps: that run''s ID)'
         variable: snclone_run_id
         type: text
         required: false
@@ -5748,7 +5748,7 @@ workflows:
       supports: Run constraint=Changes DEV MariaDB and DEV ServiceNow units across 4 approvals; PROD is read-only; writes
         report.
     survey:
-      - question_name: Run ID (leave empty for a new run; enter an existing run ID to resume)
+      - question_name: 'Run ID (leave empty: each launch of the workflow is a new run)'
         variable: snclone_run_id
         type: text
         required: false

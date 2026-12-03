@@ -260,7 +260,7 @@ SURVEYS = {
 }
 SURVEYS["VMware - certificate request"] += CERT_REQUEST_SURVEY
 _SNCLONE_RUN_ID_SURVEY = [
-    {"question_name": "Run ID (leave empty on preflight for a new run; enter an existing run ID to resume)",
+    {"question_name": "Run ID (empty on 01 preflight = new run; other steps: that run's ID)",
      "variable": "snclone_run_id", "type": "text", "required": False}]
 for _snc_tpl in (
     "ServiceNow clone - 01 preflight",
