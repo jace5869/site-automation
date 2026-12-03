@@ -6,6 +6,7 @@
     items: "{{ _vcert_todo_ready + _vcp_replays }}"
     fields: "{{ vmware_cert_csr_fields | default({}, true) }}"
     request_san: "{{ vmware_cert_request_san }}"
+    fix_host_domain: "{{ _vcr_fix_host_domain | default(vmware_cert_fix_host_domain | default(true)) | bool }}"
     validate_certs: "{{ vmware_validate_certs | bool }}"
   register: _vcert_made
   vars:

@@ -11,6 +11,7 @@
   ansible.builtin.set_fact:
     _vcr_for: "{{ vmware_cert_request_for | vmware_cert_target_inputs }}"
     _vcr_force: "{{ vmware_cert_request_force | default(true) | bool }}"
+    _vcr_fix_host_domain: "{{ vmware_cert_fix_host_domain | default(true) | bool }}"
     _vcr_replace_pending: "{{ vmware_cert_request_replace_pending | default(false) | bool }}"
     _vcr_maint_on: "{{ vmware_cert_request_maintenance | default(true) | bool }}"
     _vcr_exit_maint: "{{ vmware_cert_request_exit_maintenance | default(false) | bool }}"
@@ -224,6 +225,12 @@
 
     - name: VMware certs | request | generate and persist new CSRs
       ansible.builtin.include_tasks: cert_pending_csr.yml
+
+    - name: VMware certs | request | report ESXi DNS domain changes and notes
+      ansible.builtin.debug:
+        msg: "{{ item }}"
+      loop: "{{ _vcert_made.made | default([]) | selectattr('domain_note', 'defined') | map(attribute='domain_note') | select | list }}"
+      when: (_vcert_made.made | default([]) | selectattr('domain_note', 'defined') | map(attribute='domain_note') | select | list) | length > 0
 
     - name: VMware certs | request | build CSR result summary
       ansible.builtin.set_fact:

@@ -55,6 +55,7 @@
       {{ out }}
     fields: "{{ vmware_cert_csr_fields | default({}, true) }}"
     request_san: "{{ vmware_cert_request_san }}"
+    fix_host_domain: "{{ vmware_cert_fix_host_domain | default(true) | bool }}"
     validate_certs: "{{ vmware_validate_certs | bool }}"
   register: _vcert_made
   vars:
@@ -62,6 +63,12 @@
       {{ _vcert.due | selectattr('renew', 'equalto', 'csr') | rejectattr('id', 'in', (cert_csr_on_ticket | default({})).keys() | list) | list
          if vmware_cert_make_csr | bool and (_vcert_sn or vmware_cert_csr_without_servicenow | bool) else [] }}
   when: _vcert_todo | length > 0
+
+- name: VMware certs | report ESXi DNS domain changes and notes
+  ansible.builtin.debug:
+    msg: "{{ item }}"
+  loop: "{{ _vcert_made.made | default([]) | selectattr('domain_note', 'defined') | map(attribute='domain_note') | select | list }}"
+  when: (_vcert_made.made | default([]) | selectattr('domain_note', 'defined') | map(attribute='domain_note') | select | list) | length > 0
 
 - name: VMware certs | each due certificate - its CSR, or why none
   ansible.builtin.set_fact:

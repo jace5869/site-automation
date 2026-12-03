@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.153.0 — 2026-12-03
+- **VMware CSR — automatic ESXi DNS domain workaround (`vmware_cert_fix_host_domain`, default `true`):**
+  - Before generating an ESXi CSR in **VMware - certificate request** and **VMware - certificate renewal**, if the host's `dnsConfig.domainName` is empty (or `hostName` differs only in case) and its vCenter name is an FQDN whose first label matches `hostName` (case-insensitive), `site_vmware_certs` sets `hostName` (lower-case label) and `domainName` (the rest of the vCenter name) via vCenter's `HostNetworkSystem.UpdateDnsConfig` API (no SSH), re-reads the host, prints `set DNS domain on <host>: <domain>` (`would set` in Check mode), and then makes the CSR.
+  - Hosts using DHCP DNS (`dnsConfig.dhcp: true`) or whose names do not line up are left unchanged and print `INFO SA-VMCERT-24` with the `esxcli system hostname set` command.
+  - Added the survey question **Fix a missing ESXi DNS domain before the CSR?** (default `yes`) to **VMware - certificate request** and **VMware - certificate renewal**, updated `docs/VMWARE.md`, `docs/VARIABLES_REFERENCE.md`, and `aap/extra_vars/`.
+- **To set up:** Run **AAP - set up job templates** to add the survey question on **VMware - certificate request** and **VMware - certificate renewal** (enabled by default; requires `Host.Config.Network` on the vCenter credential when fixing an ESXi host's DNS domain). See [docs/VMWARE.md](docs/VMWARE.md).
+
 ## 1.152.0 — 2026-12-02
 - **Site portal Zero Trust tracker (`/portal/zta`, alias `/portal/zero-trust`, `zta_tracker.py`, `site_portal.py`, `static/zta.js`, `static/zta.css`):**
   - Added the **Zero Trust** top tab behind `portal_zero_trust: false` (default off), backed by the portal's existing MySQL report database (`site_reports`) with four tables created idempotently (`zta_items`, `zta_technology_owners`, `zta_item_notes`, and immutable append-only `zta_audit_log`).

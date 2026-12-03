@@ -85,6 +85,12 @@ servicenow_assignment_group: YOUR GROUP NAME   # who gets the incidents (exactly
 ## 1.149.3).
 # vmware_cert_request_san: [fqdn, short, ip]
 
+## Before making an ESXi CSR (request and renewal), if the host's DNS domain is empty (or hostName
+## differs only in case) and its vCenter name is an FQDN whose first label matches hostName, set
+## hostName (lower case) + domainName via vCenter HostNetworkSystem.UpdateDnsConfig (no SSH) and re-
+## read. Skips DHCP DNS or mismatched names with INFO SA-VMCERT-24.
+# vmware_cert_fix_host_domain: true
+
 # ---- servicenow ----------------------------------------------------------------------------------
 ## Findings at or above this severity get a ticket: critical | warning. A ticket already open stays
 ## open while its finding is still there, even below this (the certificate renewal opens one for

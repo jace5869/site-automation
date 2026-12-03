@@ -104,6 +104,12 @@
 ## 1.149.3).
 # vmware_cert_request_san: [fqdn, short, ip]
 
+## Before making an ESXi CSR (request and renewal), if the host's DNS domain is empty (or hostName
+## differs only in case) and its vCenter name is an FQDN whose first label matches hostName, set
+## hostName (lower case) + domainName via vCenter HostNetworkSystem.UpdateDnsConfig (no SSH) and re-
+## read. Skips DHCP DNS or mismatched names with INFO SA-VMCERT-24.
+# vmware_cert_fix_host_domain: true
+
 ## true = request a CSR for named targets regardless of days remaining ("forced - N days left")
 # vmware_cert_request_force: true
 

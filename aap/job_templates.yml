@@ -1736,6 +1736,15 @@ job_templates:
     variables_file: aap/extra_vars/vmware_cert_renew.yml
     area: Certificates
     skip_areas: [VMware, Certificates]
+    survey:
+      - question_name: Fix a missing ESXi DNS domain before the CSR?
+        variable: vmware_cert_fix_host_domain
+        type: multiplechoice
+        choices:
+          - 'yes'
+          - 'no'
+        default: 'yes'
+        required: false
     description:
       does: 'For each vCenter or ESXi certificate due: a ServiceNow incident (or catalog order) and a CSR made on vCenter
         or the host, attached to it.'
@@ -1769,6 +1778,14 @@ job_templates:
           - 'true'
           - 'false'
         default: 'true'
+        required: false
+      - question_name: Fix a missing ESXi DNS domain before the CSR?
+        variable: vmware_cert_fix_host_domain
+        type: multiplechoice
+        choices:
+          - 'yes'
+          - 'no'
+        default: 'yes'
         required: false
       - question_name: Order in ServiceNow catalog?
         variable: vmware_cert_request_servicenow

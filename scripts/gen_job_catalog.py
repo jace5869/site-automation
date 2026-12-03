@@ -155,6 +155,14 @@ CERT_REQUEST_SURVEY = [
     {"question_name": "Bundle the CSRs into one zip (for the PKI site's bulk upload)", "variable": "cert_request_zip",
      "type": "multiplechoice", "choices": ["Yes", "No"], "default": "No", "required": False},
 ]
+VMWARE_FIX_DOMAIN_QUESTION = {
+    "question_name": "Fix a missing ESXi DNS domain before the CSR?",
+    "variable": "vmware_cert_fix_host_domain",
+    "type": "multiplechoice",
+    "choices": ["yes", "no"],
+    "default": "yes",
+    "required": False,
+}
 
 
 SURVEYS = {
@@ -203,11 +211,13 @@ SURVEYS = {
         {"question_name": "Which checks?", "variable": "health_checks", "type": "multiselect",
          "choices": ["daily", "weekly", "all", "disk", "services", "performance", "time", "network", "eventlog", "security", "audit",
                      "accounts", "certs", "patching"], "default": "daily", "required": False}],
+    "VMware - certificate renewal": [dict(VMWARE_FIX_DOMAIN_QUESTION)],
     "VMware - certificate request": [   # docs/VMWARE.md, Request a certificate now
         {"question_name": "Which vCenter or ESXi hosts need a certificate?", "variable": "vmware_cert_request_for",
          "type": "multiselect", "choices": [CERT_PICK_EMPTY], "required": False},
         {"question_name": "Enter maintenance mode before CSR (ESXi hosts)?", "variable": "vmware_cert_request_maintenance",
          "type": "multiplechoice", "choices": ["true", "false"], "default": "true", "required": False},
+        dict(VMWARE_FIX_DOMAIN_QUESTION),
         {"question_name": "Order in ServiceNow catalog?", "variable": "vmware_cert_request_servicenow",
          "type": "multiplechoice", "choices": ["true", "false"], "default": "true", "required": False},
         {"question_name": "Email CSR to (comma-separated, optional)", "variable": "vmware_cert_request_email",

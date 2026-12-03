@@ -1147,6 +1147,170 @@ class VmwareCerts(unittest.TestCase):
             self._csr("api")
 
 
+class EsxiFixHostDomain(unittest.TestCase):
+    """1.153.0: vmware_cert_fix_host_domain sets a missing ESXi DNS domain (or lower-case hostName) via
+    HostNetworkSystem.UpdateDnsConfig before the CSR, re-reads, and logs INFO SA-VMCERT-24 on DHCP or mismatch."""
+
+    def setUp(self):
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        self.key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+
+    def _csr_pem(self, cn, dns_names, ips=()):
+        import ipaddress
+        from cryptography import x509
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.x509.oid import NameOID
+        sans = [x509.DNSName(n) for n in dns_names] + [x509.IPAddress(ipaddress.ip_address(a)) for a in ips]
+        return (x509.CertificateSigningRequestBuilder()
+                .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, cn)]))
+                .add_extension(x509.SubjectAlternativeName(sans), critical=False)
+                .sign(self.key, hashes.SHA256())
+                .public_bytes(serialization.Encoding.PEM).decode("ascii"))
+
+    def _fake_esxi(self, vc_name, host_name, domain_name, dhcp=False, ip="192.0.2.10",
+                   dns_servers=("192.0.2.53",), search=("example.mil",)):
+        from types import SimpleNamespace as NS
+        state = {"dns": NS(dhcp=dhcp, hostName=host_name, domainName=domain_name,
+                           address=list(dns_servers), searchDomain=list(search)),
+                 "updates": [], "reads": 0}
+        nic = NS(device="vmk0", key="key-vmk0",
+                 spec=NS(ip=NS(ipAddress=ip, ipV6Config=NS(ipV6Address=[]))))
+        svc = NS(selectedVnic=["key-vmk0"], candidateVnic=[nic])
+
+        def update_dns(config):
+            state["updates"].append(config)
+            state["dns"] = NS(dhcp=config.dhcp, hostName=config.hostName, domainName=config.domainName,
+                              address=list(config.address), searchDomain=list(config.searchDomain))
+
+        def generate(useIpAddressAsCommonName, **kwargs):
+            d = state["dns"]
+            fqdn = "%s.%s" % (d.hostName, d.domainName) if d.domainName else d.hostName
+            names = [fqdn, d.hostName] if d.domainName else [d.hostName]
+            return self._csr_pem(fqdn, names, [ip])
+
+        def build():
+            state["reads"] += 1
+            return NS(
+                name=vc_name,
+                config=NS(network=NS(dnsConfig=state["dns"], vnic=[nic]), product=NS(version="8.0.3")),
+                configManager=NS(
+                    networkSystem=NS(UpdateDnsConfig=update_dns),
+                    certificateManager=NS(GenerateCertificateSigningRequest=generate, _stub=NS(version="vim.version.v8_0_3_0")),
+                    virtualNicManager=NS(QueryNetConfig=lambda nicType: svc),
+                ),
+            )
+
+        return build, state
+
+    def _run(self, build, check_mode=False, fix_host_domain=True, request_san=("fqdn", "short", "ip"), saved_csr=""):
+        from types import SimpleNamespace as NS
+        from unittest.mock import patch
+        first = build()
+        items = [{"vcenter": "vc01.example.mil", "kind": "esxi", "name": first.name, "id": first.name, "saved_csr": saved_csr}]
+        mod = NS(check_mode=check_mode)
+        with patch.object(vcert, "connect", return_value=NS(RetrieveContent=lambda: NS())), \
+                patch.object(vcert, "disconnect"), \
+                patch.object(vcert, "_host", side_effect=lambda content, name: build()):
+            return vcert.make_csrs(mod, items, {}, True, 30, request_san=list(request_san),
+                                   fix_host_domain=fix_host_domain)[0]
+
+    def test_empty_domain_sets_re_reads_and_check_mode(self):
+        build, state = self._fake_esxi("esx01.example.mil", "esx01", "")
+        plan = self._run(build, check_mode=True)
+        self.assertEqual(state["updates"], [])
+        self.assertFalse(plan["domain_changed"])
+        self.assertEqual(plan["domain_note"], "would set DNS domain on esx01.example.mil: example.mil")
+        self.assertEqual(plan["error"], "")
+
+        build, state = self._fake_esxi("esx01.example.mil", "esx01", "")
+        res = self._run(build, check_mode=False)
+        self.assertEqual(res["error"], "")
+        self.assertTrue(res["domain_changed"])
+        self.assertEqual(res["domain_note"], "set DNS domain on esx01.example.mil: example.mil")
+        self.assertEqual(len(state["updates"]), 1)
+        spec = state["updates"][0]
+        self.assertEqual((spec.dhcp, spec.hostName, spec.domainName), (False, "esx01", "example.mil"))
+        self.assertEqual(list(spec.address), ["192.0.2.53"])
+        self.assertEqual(list(spec.searchDomain), ["example.mil"])
+        self.assertEqual(state["reads"], 3)                                     # initial build + _host + re-read _host
+        self.assertIn("esx01.example.mil", res["csr_names"])
+
+        build, state = self._fake_esxi("esx01.example.mil", "esx01", "")
+        off = self._run(build, fix_host_domain=False)
+        self.assertEqual(state["updates"], [])
+        self.assertFalse(off["domain_changed"])
+        self.assertEqual(off["domain_note"], "")
+        self.assertEqual(off["code"], "SA-VMCERT-23")
+
+    def test_upper_case_host_sets_lowercase_label_and_domain(self):
+        for cur_domain in ("example.mil", ""):
+            with self.subTest(cur_domain=cur_domain):
+                build, state = self._fake_esxi("esx01.example.mil", "ESX01", cur_domain)
+                res = self._run(build)
+                self.assertEqual(res["error"], "")
+                self.assertTrue(res["domain_changed"])
+                self.assertEqual(res["domain_note"], "set DNS domain on esx01.example.mil: example.mil")
+                self.assertEqual(len(state["updates"]), 1)
+                self.assertEqual((state["updates"][0].hostName, state["updates"][0].domainName), ("esx01", "example.mil"))
+
+    def test_dhcp_dns_no_change_coded_info_with_esxcli(self):
+        build, state = self._fake_esxi("esx01.example.mil", "esx01", "", dhcp=True)
+        res = self._run(build)
+        self.assertEqual(state["updates"], [])
+        self.assertFalse(res["domain_changed"])
+        self.assertIn("INFO SA-VMCERT-24:", res["domain_note"])
+        self.assertIn("DHCP", res["domain_note"])
+        self.assertIn("esxcli system hostname set --host=esx01 --domain=example.mil", res["domain_note"])
+        self.assertEqual(res["code"], "SA-VMCERT-23")
+
+    def test_mismatch_no_change_coded_info_with_esxcli(self):
+        cases = [
+            ("esx01.example.mil", "esx99", "", "esxcli system hostname set --host=esx01 --domain=example.mil"),
+            ("esx01", "esx01", "", "esxcli system hostname set --host=esx01 --domain=<domain>"),
+            ("esx01.example.mil", "ESX01", "other.example.mil", "esxcli system hostname set --host=esx01 --domain=example.mil"),
+        ]
+        for vc_name, host_name, domain_name, want_cmd in cases:
+            with self.subTest(vc_name=vc_name, host_name=host_name, domain_name=domain_name):
+                build, state = self._fake_esxi(vc_name, host_name, domain_name)
+                res = self._run(build)
+                self.assertEqual(state["updates"], [])
+                self.assertFalse(res["domain_changed"])
+                self.assertIn("INFO SA-VMCERT-24:", res["domain_note"])
+                self.assertIn(want_cmd, res["domain_note"])
+
+    def test_already_set_and_saved_csr_make_no_change(self):
+        build, state = self._fake_esxi("esx01.example.mil", "esx01", "example.mil")
+        res = self._run(build)
+        self.assertEqual(res["error"], "")
+        self.assertEqual(state["updates"], [])
+        self.assertFalse(res["domain_changed"])
+        self.assertEqual(res["domain_note"], "")
+
+        saved = self._csr_pem("esx01.example.mil", ["esx01.example.mil", "esx01"], ["192.0.2.10"])
+        build, state = self._fake_esxi("esx01.example.mil", "esx01", "")
+        res = self._run(build, saved_csr=saved)
+        self.assertEqual(res["error"], "")
+        self.assertEqual(state["updates"], [])
+        self.assertFalse(res["domain_changed"])
+        self.assertEqual(res["domain_note"], "")
+
+    def test_surveys_and_tasks_wire_fix_host_domain(self):
+        import yaml
+        repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(repo, "aap", "job_templates.yml"), encoding="utf-8") as fh:
+            templates = {t["name"]: t for t in yaml.safe_load(fh)["job_templates"]}
+        for name in ("VMware - certificate request", "VMware - certificate renewal"):
+            q = next(q for q in templates[name]["survey"] if q["variable"] == "vmware_cert_fix_host_domain")
+            self.assertEqual(q["question_name"], "Fix a missing ESXi DNS domain before the CSR?")
+            self.assertEqual((q["default"], q["choices"]), ("yes", ["yes", "no"]))
+        for rel in ("cert_pending_csr.yml", "cert_renew.yml"):
+            with open(os.path.join(repo, "roles", "vmware_vm", "tasks", rel), encoding="utf-8") as fh:
+                self.assertIn("fix_host_domain:", fh.read(), rel)
+        for rel in ("cert_request.yml", "cert_renew.yml"):
+            with open(os.path.join(repo, "roles", "vmware_vm", "tasks", rel), encoding="utf-8") as fh:
+                self.assertIn("domain_note", fh.read(), rel)
+
+
 class _FakeAppliance(object):
     """vCenter's appliance access API over HTTPS in this process: /api (mode api) or /rest (6.7: /api 404), forbidden
     (the account logs in, every access call is 403), stuck (a PUT is taken, nothing changes)."""

@@ -28,6 +28,7 @@ options:
   items: {description: "CSR targets: [{vcenter, kind: vcenter or esxi, name}]. Pass saved_csr to verify an existing PEM without generating a new key.", type: list, elements: dict, default: []}
   fields: {description: "Subject fields for vCenter's CSR, over the current certificate's: organization, organization_unit, locality, state_or_province, country, email_address, key_size.", type: dict, default: {}}
   request_san: {description: "Required CSR SAN types: fqdn, short and/or ip. An empty list uses the default.", type: list, elements: str, default: [fqdn, short, ip]}
+  fix_host_domain: {description: "Before an ESXi CSR, set a missing DNS domain (or lower-case hostName) from the host's vCenter FQDN via HostNetworkSystem.UpdateDnsConfig.", type: bool, default: true}
   validate_certs: {description: Check vCenter's certificate for the API calls (never for reading the certificate itself)., type: bool, default: true}
   timeout: {description: Seconds for one connection., type: int, default: 30}
 author: site automation
@@ -485,13 +486,90 @@ def _host(content, name):
     return found[0]
 
 
+def _esxi_dns(host):
+    dns = _safe_attr(host, "config", "network", "dnsConfig")
+    if dns is None:
+        return None, "", "", False
+    label = str(_safe_attr(dns, "hostName", default="") or "").strip().rstrip(".")
+    domain = str(_safe_attr(dns, "domainName", default="") or "").strip().strip(".")
+    return dns, label, domain, bool(_safe_attr(dns, "dhcp", default=False))
+
+
+def _esxi_fix_host_domain(content, esxi, check_mode):
+    """Set a missing ESXi DNS domain (or lower-case hostName) from the host's vCenter FQDN via
+    HostNetworkSystem.UpdateDnsConfig, then re-read the host. Returns (esxi, changed, note)."""
+    dns, cur_host, cur_domain, dhcp = _esxi_dns(esxi)
+    if dns is None:
+        return esxi, False, ""
+    needs_domain = not cur_domain
+    needs_case = bool(cur_host) and cur_host != cur_host.lower()
+    if not needs_domain and not needs_case:
+        return esxi, False, ""
+    vc_name = str(getattr(esxi, "name", "") or "").strip().rstrip(".")
+    parts = vc_name.split(".", 1) if vc_name and "." in vc_name and not _ip(vc_name) else []
+    vc_label = parts[0].strip() if len(parts) == 2 else ""
+    vc_domain = parts[1].strip().strip(".") if len(parts) == 2 else ""
+    vc_is_fqdn = bool(vc_label and vc_domain and ".." not in vc_domain)
+    want_host = vc_label.lower()
+    want_domain = vc_domain.lower()
+    cmd = ("esxcli system hostname set --host=%s --domain=%s" % (want_host, want_domain)
+           if vc_is_fqdn else "esxcli system hostname set --host=%s --domain=<domain>" % (cur_host.lower() or "<host>"))
+    if dhcp:
+        return (esxi, False,
+                "INFO SA-VMCERT-24: %s uses DHCP DNS (dnsConfig.dhcp=true) - DNS domain not changed. Run on the host: %s"
+                % (esxi.name, cmd))
+    if not vc_is_fqdn:
+        return (esxi, False,
+                "INFO SA-VMCERT-24: %s vCenter name is not an FQDN - DNS domain not changed. Run on the host: %s"
+                % (esxi.name, cmd))
+    if not cur_host or cur_host.lower() != want_host:
+        return (esxi, False,
+                "INFO SA-VMCERT-24: %s hostName (%s) does not match vCenter name %s - DNS domain not changed. Run on the host: %s"
+                % (esxi.name, cur_host or "empty", vc_name, cmd))
+    if cur_domain and cur_domain.lower() != want_domain:
+        return (esxi, False,
+                "INFO SA-VMCERT-24: %s domainName (%s) does not match vCenter name %s - DNS domain not changed. Run on the host: %s"
+                % (esxi.name, cur_domain, vc_name, cmd))
+    if check_mode:
+        return esxi, False, "would set DNS domain on %s: %s" % (esxi.name, want_domain)
+    net_sys = _safe_attr(esxi, "configManager", "networkSystem")
+    if net_sys is None:
+        return (esxi, False,
+                "INFO SA-VMCERT-24: %s has no HostNetworkSystem - DNS domain not changed. Run on the host: %s"
+                % (esxi.name, cmd))
+    spec = vim.host.DnsConfig(
+        dhcp=False,
+        hostName=want_host,
+        domainName=want_domain,
+        address=list(_safe_attr(dns, "address", default=[]) or []),
+        searchDomain=list(_safe_attr(dns, "searchDomain", default=[]) or []),
+    )
+    vnic = _safe_attr(dns, "virtualNicDevice", default=None)
+    if vnic:
+        spec.virtualNicDevice = vnic
+    vnic6 = _safe_attr(dns, "ipv6VirtualNicDevice", default=None)
+    if vnic6:
+        spec.ipv6VirtualNicDevice = vnic6
+    try:
+        net_sys.UpdateDnsConfig(config=spec)
+    except Exception as e:                      # noqa: BLE001
+        return (esxi, False,
+                "INFO SA-VMCERT-24: could not set DNS domain on %s (%s). Run on the host: %s"
+                % (esxi.name, fault_text(e), cmd))
+    esxi = _host(content, esxi.name)
+    _, after_host, after_domain, _ = _esxi_dns(esxi)
+    if after_host != want_host or after_domain.lower() != want_domain:
+        return (esxi, False,
+                "INFO SA-VMCERT-24: %s DNS domain did not update after UpdateDnsConfig (hostName=%s, domainName=%s). Run on the host: %s"
+                % (esxi.name, after_host or "empty", after_domain or "empty", cmd))
+    return esxi, True, "set DNS domain on %s: %s" % (esxi.name, want_domain)
+
+
 def _esxi_required_sans(host, kinds):
     network = host.config.network
     hostname = host.name.rstrip(".")
     if "." not in hostname or _ip(hostname):
-        dns = _safe_attr(network, "dnsConfig")
-        label = _safe_attr(dns, "hostName", default="").rstrip(".")
-        domain = _safe_attr(dns, "domainName", default="").strip(".")
+        _, label, domain, _ = _esxi_dns(host)
         if label:
             hostname = ".".join([label, domain]) if domain and "." not in label else label
     addresses = []
@@ -545,7 +623,7 @@ def _esxi_csr(cm, names):
     return generate(useIpAddressAsCommonName=False)
 
 
-def make_csrs(module, items, fields, validate_certs, timeout, request_san=REQUEST_SAN):
+def make_csrs(module, items, fields, validate_certs, timeout, request_san=REQUEST_SAN, fix_host_domain=True):
     request_san = request_san or REQUEST_SAN
     host_names = list(request_san) == ["host"]      # [host]: the names the host gives, unchecked (before 1.149.3; the e2e simulator)
     out = []
@@ -553,7 +631,8 @@ def make_csrs(module, items, fields, validate_certs, timeout, request_san=REQUES
         saved = it.get("saved_csr")
         r = {"vcenter": it.get("vcenter", ""), "kind": it.get("kind", ""), "name": it.get("name", ""), "id": it.get("id", ""),
              "csr": "", "csr_subject": "", "csr_names": [], "csr_sha256": "", "public_key_sha256": "",
-             "csr_key": "", "planned_sans": [], "key_generated": False, "error": "", "code": ""}
+             "csr_key": "", "planned_sans": [], "key_generated": False, "domain_changed": False, "domain_note": "",
+             "error": "", "code": ""}
         out.append(r)
         try:
             rejected_by = "vCenter ignored the requested names"
@@ -577,7 +656,10 @@ def make_csrs(module, items, fields, validate_certs, timeout, request_san=REQUES
             elif r["kind"] == "esxi":
                 si = connect(r["vcenter"], validate_certs, timeout)
                 try:
-                    esxi = _host(si.RetrieveContent(), r["name"])
+                    content = si.RetrieveContent()
+                    esxi = _host(content, r["name"])
+                    if fix_host_domain and not saved:
+                        esxi, r["domain_changed"], r["domain_note"] = _esxi_fix_host_domain(content, esxi, module.check_mode)
                     required, fqdn = _esxi_required_sans(esxi, request_san) if not host_names else ([], "")
                     r["planned_sans"] = [san.split(":", 1)[1] for san in required]
                     if not saved and not module.check_mode:
@@ -675,6 +757,7 @@ def main():
                            items=dict(type="list", elements="dict", default=[]),
                            fields=dict(type="dict", default={}),
                            request_san=dict(type="list", elements="str", default=list(REQUEST_SAN)),
+                           fix_host_domain=dict(type="bool", default=True),
                            vsan_mode=dict(type="str", choices=["ensureObjectAccessibility", "evacuateAllData", "noAction"],
                                           default="ensureObjectAccessibility"),
                            maintenance_timeout=dict(type="int", default=1800),
@@ -691,8 +774,9 @@ def main():
     if p["action"] == "csr":
         if set(p["request_san"]).difference(REQUEST_SAN) and p["request_san"] != ["host"]:
             module.fail_json(msg="vmware_cert_request_san accepts fqdn, short and ip - or [host] alone (the names the host gives, unchecked)")
-        made = make_csrs(module, p["items"], p["fields"], p["validate_certs"], p["timeout"], p["request_san"])
-        module.exit_json(changed=any(m["key_generated"] for m in made), made=made, check_mode=module.check_mode)
+        made = make_csrs(module, p["items"], p["fields"], p["validate_certs"], p["timeout"], p["request_san"],
+                         fix_host_domain=p["fix_host_domain"])
+        module.exit_json(changed=any(m["key_generated"] or m.get("domain_changed") for m in made), made=made, check_mode=module.check_mode)
     if p["action"] in ("maintenance_enter", "maintenance_exit"):
         res = run_maintenance(module, p["action"], p["items"], p["vsan_mode"], p["maintenance_timeout"], p["validate_certs"], p["timeout"])
         module.exit_json(changed=any(r.get("changed") for r in res), maintenance=res, check_mode=module.check_mode)
