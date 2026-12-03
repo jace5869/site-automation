@@ -129,7 +129,7 @@ def model(run, vrows, arows, prow):
         vols.append({"k": "%s|%s|%s|%s" % (str(addr).lower(), svm, vol, lun or ""), "addr": addr, "c": cl, "svm": svm, "v": vol, "lun": lname,
                      "name": vol + (("/" + lname) if lun and int(luns or 0) > 1 else ""), "luns": int(luns or 0), "aggr": aggr,
                      "aggr_free": None if afree is None or int(afree) < 0 else int(afree), "ds": ds or "", "kind": kind or "", "thick": bool(int(thick or 0)),
-                     "vol_size": int(size or 0), "size": fsize, "used": None if unknown else fused, "pct": None if unknown else pct,
+                     "vol_size": int(size or 0), "vol_used": int(used) if used is not None else None, "size": fsize, "used": None if unknown else fused, "pct": None if unknown else pct,
                      "free": None if unknown else max(0, fsize - fused),
                      "src": "use unknown" if unknown else SRC_WORD.get(fsrc or "volume", "volume used"),
                      "full_text": ("LUN" if lun else "volume") + " use unknown" if unknown else "%s %d%% %s" % ((fsrc or "volume"), int(round(pct)), "written" if fsrc == "LUN" else "used"),

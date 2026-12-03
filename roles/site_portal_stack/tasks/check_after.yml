@@ -71,15 +71,9 @@
              if ((_portal_after_aap_cmd.stdout | default('') | trim) is match('^[{]'))
              else {'aap': 'unreadable: ' ~ (_portal_after_aap_cmd.stderr | default('') | trim)[-160:]} }}
 
-    - name: After | check live AD groups status inside container (SA-PORTAL-47)
-      ansible.builtin.command:
-        argv: [podman, exec, site-portal-app, /bin/sh, -c,
-               "for p in python3.13 python3.12 python3.11 python3.9 python3; do command -v $p >/dev/null 2>&1 && exec $p -c 'import urllib.request; req=urllib.request.Request(\"http://127.0.0.1:8080/api/access\", headers={\"X-SSL-Client-Verify\":\"SUCCESS\",\"X-SSL-Client-S-DN\":\"CN=HEALTH.PROBE.0000000001\"}); print(urllib.request.urlopen(req, timeout=5).read().decode())'; done; exit 1"]
-      register: _portal_after_ad_cmd
-      changed_when: false
-      failed_when: false
-      check_mode: false
-      when: (_portal_all_ad_groups | default([]) | length) > 0
+    - name: After | read AD refresh status from the app health probe
+      ansible.builtin.set_fact:
+        _portal_after_ad: "{{ (_portal_after_healthz.stdout | from_json).ad_groups | default({}) if _portal_after_healthz.rc == 0 else {} }}"
 
     - name: After | compile SA-PORTAL-40..48 checks and summary lines
       ansible.builtin.set_fact:
@@ -111,7 +105,7 @@
           {%- set pick = _portal_after_aap.pick | default({}) -%}
           {%- if not (pick.on | default(false)) -%}
             {%- set _ = out.append({'code': 'SA-PORTAL-46', 'phase': 'after', 'status': 'skip', 'blocking': false, 'observed': 'no findings picker actions'}) -%}
-          {%- elif (pick.auditor | default([]) | length > 0) or (pick.system_auditor | default(false)) -%}
+          {%- elif (pick.auditor | default([]) | length > 0) or (pick.system_auditor | default(false)) or (pick.is_superuser | default(false)) -%}
             {%- set _ = out.append({'code': 'SA-PORTAL-46', 'phase': 'after', 'status': 'pass', 'blocking': false, 'observed': 'Auditor role ok'}) -%}
           {%- else -%}
             {%- set _ = out.append({'code': 'SA-PORTAL-46', 'phase': 'after', 'status': 'warn', 'blocking': false,
@@ -120,18 +114,20 @@
           {%- endif -%}
           {%- if (_portal_all_ad_groups | default([]) | length) == 0 -%}
             {%- set _ = out.append({'code': 'SA-PORTAL-47', 'phase': 'after', 'status': 'skip', 'blocking': false, 'observed': 'no AD *_groups configured'}) -%}
-          {%- elif (_portal_after_ad_cmd.rc | default(1) == 0) -%}
-            {%- set _ = out.append({'code': 'SA-PORTAL-47', 'phase': 'after', 'status': 'pass', 'blocking': false, 'observed': 'AD group endpoint answered ok'}) -%}
-          {%- else -%}
+          {%- elif _portal_after_ad.ok | default(none) is sameas true -%}
+            {%- set _ = out.append({'code': 'SA-PORTAL-47', 'phase': 'after', 'status': 'pass', 'blocking': false, 'observed': 'AD group refresh succeeded'}) -%}
+          {%- elif _portal_after_ad.ok | default(none) is sameas false -%}
             {%- set _ = out.append({'code': 'SA-PORTAL-47', 'phase': 'after', 'status': 'fail', 'blocking': false,
                                     'what': 'Live AD groups sync failed', 'fix': 'fix LDAP bind/CA and re-run deploy',
-                                    'cause': (_portal_after_ad_cmd.stderr | default('') | trim) or 'AD probe failed', 'observed': 'AD sync failed'}) -%}
+                                    'cause': _portal_after_ad.error | default('AD refresh failed', true), 'observed': 'AD sync failed'}) -%}
+          {%- else -%}
+            {%- set _ = out.append({'code': 'SA-PORTAL-47', 'phase': 'after', 'status': 'skip', 'blocking': false, 'observed': 'AD refresh status unavailable'}) -%}
           {%- endif -%}
           {{ out }}
         _portal_after_summary:
           url: "{{ 'PASS  ' ~ portal_public_url ~ ' (healthz/TLS probed)' if ((_portal_after_healthz.rc | default(1)) == 0) else 'FAIL  /healthz failed' }}"
           card: "{{ (_portal_after_proxy.checks | selectattr('code', 'equalto', 'SA-PORTAL-42') | map(attribute='status') | first | default('skip') | upper) ~ '  ' ~ (_portal_after_proxy.checks | selectattr('code', 'equalto', 'SA-PORTAL-42') | map(attribute='observed') | first | default('')) }}"
-          ad: "{{ 'SKIP  no *_groups configured' if ((_portal_all_ad_groups | default([]) | length) == 0) else ('PASS  AD groups endpoint ok' if (_portal_after_ad_cmd.rc | default(1) == 0) else 'FAIL  AD groups sync error') }}"
+          ad: "{{ 'SKIP  no *_groups configured' if ((_portal_all_ad_groups | default([]) | length) == 0) else ('PASS  AD refresh ok' if _portal_after_ad.ok | default(none) is sameas true else ('FAIL  AD groups sync error' if _portal_after_ad.ok | default(none) is sameas false else 'SKIP  AD refresh status unavailable')) }}"
           wall_reports: "{{ (_portal_after_proxy.checks | selectattr('code', 'equalto', 'SA-PORTAL-48') | map(attribute='status') | first | default('skip') | upper) ~ '  ' ~ (_portal_after_proxy.checks | selectattr('code', 'equalto', 'SA-PORTAL-48') | map(attribute='observed') | first | default('')) }}"
           aap_stig: "{{ ('PASS  ' ~ (_portal_after_aap.account | default('ok')) ~ ' (Jinja=' ~ (_portal_after_aap.jinja | default('ok')) ~ ')') if (_portal_after_aap.aap | default('') == 'ok') else ('FAIL  ' ~ (_portal_after_aap.aap | default('AAP unreachable'))) }}"
           next_step: "{{ '' if (_portal_proxy_decision.existing_kept | default(false) | bool) else (('Paste ' ~ portal_config_dir ~ '/nginx-portal.conf above location /, reload nginx, then run Site portal - check.') if ((_portal_effective_way | default('A')) == 'C') else '') }}"

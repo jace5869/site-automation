@@ -85,10 +85,29 @@ class SyntaxAndSchema(unittest.TestCase):
             self.assertTrue(c["what"] and c["fix"])
             self.assertIn("### %s" % c["code"], doc, "Missing troubleshooting anchor for %s" % c["code"])
 
+    def test_after_checks_use_refresh_result_and_superuser_role(self):
+        with open(os.path.join(REPO, "roles/site_portal_stack/tasks/check_after.yml"), encoding="utf-8") as fh:
+            tasks = yaml.safe_load(fh)[-1]["block"]
+        facts = tasks[-1]["ansible.builtin.set_fact"]
+        env = NativeEnvironment(undefined=StrictUndefined)
+        env.filters["bool"] = bool
+        template = env.from_string(facts["_portal_after_checks"])
+        for refresh, expected in (({}, "skip"), ({"ok": True}, "pass"), ({"ok": False, "error": "LDAP failed"}, "fail")):
+            rows = template.render(_portal_after_healthz={"rc": 0}, _portal_after_proxy={"checks": []},
+                                   _portal_after_aap={"pick": {"on": True, "is_superuser": True}}, portal_check_jinja=False,
+                                   _portal_after_ad=refresh, _portal_all_ad_groups=["readers"])
+            checks = {r["code"]: r for r in rows}
+            self.assertEqual(checks["SA-PORTAL-46"]["status"], "pass")
+            self.assertEqual(checks["SA-PORTAL-47"]["status"], expected)
+            if expected == "fail":
+                self.assertEqual(checks["SA-PORTAL-47"]["cause"], "LDAP failed")
+
     def test_error_line_redaction_and_cause(self):
         line = cf.format_error_line("SA-PORTAL-25")
-        self.assertRegex(line, r"^SA-PORTAL-25: .+ - .+\. See docs/SITE_PORTAL\.md#sa-portal-25$")
-        self.assertLessEqual(len("  " + line), 100)
+        self.assertRegex(" ".join(line.split()), r"^SA-PORTAL-25: .+ - .+\. See docs/SITE_PORTAL\.md#sa-portal-25$")
+        self.assertLessEqual(max(map(len, ("  " + line).splitlines())), 100)
+        failure = cf.format_error_line("SA-PORTAL-47", "Live AD groups sync failed", "fix LDAP bind/CA and re-run deploy")
+        self.assertIn("Live AD groups sync failed - fix LDAP bind/CA and re-run deploy", " ".join(failure.split()))
         cause = cf.format_cause_line("HTTPError: HTTP 401 (Bearer super_secret_token_999) bind_pw=MyPass123!")
         self.assertIn("<REDACTED>", cause)
         self.assertNotIn("super_secret_token_999", cause)
@@ -625,7 +644,7 @@ class EndToEndPlaybookChecks(unittest.TestCase):
         self.assertEqual(len(r_txts), 1)
         with open(os.path.join(rdir, r_txts[0]), encoding="utf-8") as fh:
             r_txt = fh.read()
-        self.assertIn(". See docs/AIRGAP_READINESS.md#sa-ready-01", r_txt)
+        self.assertIn(". See docs/AIRGAP_READINESS.md#sa-ready-01", " ".join(r_txt.split()))
         for ln in r_txt.splitlines():
             self.assertLessEqual(len(ln), 100, ln)
         self.assertIn("changed=0", r2.stdout)
@@ -1030,13 +1049,13 @@ class CarbonGateRegressions143(unittest.TestCase):
         long_f = "F" * 180
         for c in [c["code"] for c in cf.PORTAL_CHECKS]:
             ln = cf.format_error_line(c, long_w, long_f)
-            self.assertLessEqual(len("  " + ln), 100)
-            self.assertTrue(ln.endswith(". See docs/SITE_PORTAL.md#" + c.lower()), ln)
+            self.assertLessEqual(max(map(len, ("  " + ln).splitlines())), 100)
+            self.assertTrue(ln.endswith("See docs/SITE_PORTAL.md#" + c.lower()), ln)
         for i in range(1, 11):
             code = "SA-READY-%02d" % i
             ln = cf.format_error_line(code, long_w, long_f, doc="docs/AIRGAP_READINESS.md")
-            self.assertLessEqual(len("  " + ln), 100)
-            self.assertTrue(ln.endswith(". See docs/AIRGAP_READINESS.md#" + code.lower()), ln)
+            self.assertLessEqual(max(map(len, ("  " + ln).splitlines())), 100)
+            self.assertTrue(ln.endswith("See docs/AIRGAP_READINESS.md#" + code.lower()), ln)
 
 
 if __name__ == "__main__":

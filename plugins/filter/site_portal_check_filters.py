@@ -210,23 +210,14 @@ def format_error_line(code, what=None, fix=None, doc="docs/SITE_PORTAL.md"):
     w = _one_line(what if what is not None else meta.get("what", "Check failed"))
     f = _one_line(fix if fix is not None else meta.get("fix", "see docs"))
     anchor = str(code).lower()
-    suffix = ". See %s#%s" % (doc, anchor)
+    suffix = "See %s#%s" % (doc, anchor)
     prefix = "%s: " % code
-    budget = MAX_COLS - 2 - len(prefix) - len(suffix) - 3  # 2-space indent + ' - '
-    if budget < 2:
-        avail = max(0, MAX_COLS - 2 - len(prefix) - len(suffix))
-        return "%s%s%s" % (prefix, w[:avail], suffix)
-    if len(w) + len(f) > budget:
-        half = max(1, budget // 2)
-        if len(w) > half:
-            w = w[:half].rstrip(" .,-") or w[:half]
-        rem = max(1, budget - len(w))
-        if len(f) > rem:
-            f = f[:rem].rstrip(" .,-") or f[:rem]
-        if len(w) + len(f) > budget:
-            w_cap = max(1, budget - len(f))
-            w = w[:w_cap].rstrip(" .,-") or w[:w_cap]
-    return "%s%s - %s%s" % (prefix, w, f, suffix)
+    lines = textwrap.wrap(prefix + w + " - " + f + ".", MAX_COLS - 2, break_on_hyphens=False)
+    if len(lines[-1]) + 1 + len(suffix) > MAX_COLS - 2:
+        lines.append(suffix)
+    else:
+        lines[-1] += " " + suffix
+    return "\n  ".join(lines)
 
 
 def format_cause_line(cause):
@@ -713,8 +704,6 @@ def portal_format_job_output(report):
     else:
         for f in failures:
             err_line = f.get("error_line") or format_error_line(f["code"], f.get("what"), f.get("fix"))
-            if len(err_line) > MAX_COLS - 2:
-                err_line = format_error_line(f["code"], f.get("what"), f.get("fix"))
             lines.append("  " + err_line)
             lines.append("    " + _clip(f.get("cause_line") or format_cause_line(f.get("cause") or f.get("observed")), MAX_COLS - 4))
 

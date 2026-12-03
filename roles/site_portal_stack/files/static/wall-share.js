@@ -6,7 +6,8 @@
 // the page (the preview is built node by node).
 (function () {
   "use strict";
-  var SEV = {crit: {w: "CRITICAL", c: "#e0454b", ink: "#ffffff", mark: "✖"}, warn: {w: "WARNING", c: "#e8a92c", ink: "#1a1200", mark: "▲"},
+  var SEV = {ok: {w: "OK", c: "#207548", ink: "#ffffff", mark: "✔"}, info: {w: "ADVISORY", c: "#285988", ink: "#ffffff", mark: "i"},
+             crit: {w: "CRITICAL", c: "#e0454b", ink: "#ffffff", mark: "✖"}, warn: {w: "WARNING", c: "#e8a92c", ink: "#1a1200", mark: "▲"},
              stale: {w: "NOT CURRENT", c: "#8b95a3", ink: "#111418", mark: "?"}, cleared: {w: "CLEARED", c: "#8b95a3", ink: "#111418", mark: "✔"}};
   function esc(t) {
     return String(t == null ? "" : t).replace(/[&<>"']/g, function (ch) { return {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[ch]; });

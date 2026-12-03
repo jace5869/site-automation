@@ -435,6 +435,8 @@ def _expand_for_match(backing, nal_by_vol, nal_by_lun, nal_aggrs, live_aggr_pct,
         ag_pct = nal_ag.get("pct")
     if ag_pct is None and isinstance(nal_v, dict):
         ag_pct = nal_v.get("aggr_pct")
+    if ag_pct is None and nal_v is not None:
+        return {"enabled": False, "href": "", "why": "Aggregate utilization unknown"}
     if ag_pct is not None and float(ag_pct) > aggr_max_pct:
         return {
             "enabled": False, "href": "",

@@ -595,6 +595,7 @@ def shape(objs, fleet=False):
                         "shared": _bool(v.get("summary.multipleHostAccess")),
                         "free": _int(v.get("summary.freeSpace"), None), "accessible": _bool(v.get("summary.accessible")),
                         "hosts": sorted(nm(r) for r in v.get("host") or [] if isinstance(r, tuple)), "vms": len(v.get("vm") or []),
+                        "vm_ids": [r[1] for r in v.get("vm") or [] if isinstance(r, tuple)],
                         "vm_names": sorted(nm(r) for r in v.get("vm") or [] if isinstance(r, tuple)),
                         "nas_hosts": nas_hosts, "nas_path": str(info.get("nas_path") or v.get("info.nas.remotePath") or "").strip(),
                         "vmfs_extents": vmfs_ext})

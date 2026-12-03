@@ -8444,7 +8444,7 @@ def feedback_page(cfg, cn, fb, area=""):
 def sitemap_page(cfg, cn, statics, token=""):
     """1.138.0 / 1.153.0: /portal/sitemap (alias /portal/wall/map) - offline map of configured site coordinates and WAN links."""
     v = lambda n: statics.get(n, "")
-    body = ('<div id="site-map" class="sm-root" data-src="%sapi/sitemap" data-ops-url="%sops" data-ad-url="%s" data-enclave="%s">'
+    body = ('<div id="site-map" class="sm-root" data-src="%sapi/sitemap" data-ops-url="%s" data-ad-url="%s" data-enclave="%s">'
             '<p class="note" id="sm-wait">Reading the Site map\u2026</p></div>'
             '<noscript><p class="note warn">Site map draws with a script: turn scripts on for this site.</p></noscript>'
             '<script src="%sstatic/wall-land.js?v=%s" defer></script>'
@@ -8719,20 +8719,24 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None):
             path = u.path
             api = path.startswith("/api/")
             cn = None
+            # nginx sets X-Forwarded-Proto. Only the in-container probe sees the AD cache.
+            local_probe = (path == "/healthz" and self.client_address[0] == "127.0.0.1"
+                           and "X-Forwarded-Proto" not in self.headers and VERIFY_HEADER not in self.headers)
             if cfg.readers_restricted:
                 refusal_asset = path == "/static/portal.css" or (cfg.banner["on"] and path == "/static/banner.css")
-                # The deploy probes /healthz inside the app container. nginx sets X-Forwarded-Proto on every request.
-                local_probe = (path == "/healthz" and self.client_address[0] == "127.0.0.1"
-                               and "X-Forwarded-Proto" not in self.headers and VERIFY_HEADER not in self.headers)
                 if not refusal_asset and not local_probe:
                     cn = self._who(api)
                     if not cn:
                         return
             if path == "/healthz":
-                return self._send(200, {"ok": True, "actions": len(portal.actions), "aap": portal.aap.ready or "ok",
-                                        "logo": ("on" if cfg.logo else cfg.logo_why) if (cfg.logo or cfg.logo_why) else "",
-                                        "netmap": "on" if live else ("off" if not cfg.netmap else cfg.netmap_why),
-                                        "ad": ("on" + ((": SolarWinds off - " + cfg.ad_swis_why) if cfg.ad_swis_why else "")) if adl else "off"})
+                health = {"ok": True, "actions": len(portal.actions), "aap": portal.aap.ready or "ok",
+                          "logo": ("on" if cfg.logo else cfg.logo_why) if (cfg.logo or cfg.logo_why) else "",
+                          "netmap": "on" if live else ("off" if not cfg.netmap else cfg.netmap_why),
+                          "ad": ("on" + ((": SolarWinds off - " + cfg.ad_swis_why) if cfg.ad_swis_why else "")) if adl else "off"}
+                if local_probe:
+                    last = (cfg.ad_groups.last if cfg.ad_groups else None) or {}
+                    health["ad_groups"] = {k: last.get(k) for k in ("at", "ok", "error")}
+                return self._send(200, health)
             if path == "/static/banner.css":            # the reports' banner colours (report_banner_color): no inline style
                 css = ".banner{background:%s;color:%s}\n" % (cfg.banner["bg"], cfg.banner["fg"])
                 return self._static(css.encode(), TYPES[".css"])
@@ -9660,6 +9664,7 @@ def pick_check(portal):
         return res
     code, me = portal.aap.call("GET", "me/")
     row = (me.get("results") or [{}])[0] if code == 200 else {}
+    res["is_superuser"] = bool(row.get("is_superuser"))
     res["system_auditor"] = bool(row.get("is_system_auditor"))
     if code == 200 and row.get("id"):
         c2, roles = portal.aap.call("GET", "users/%d/roles/?page_size=200" % int(row["id"]))
