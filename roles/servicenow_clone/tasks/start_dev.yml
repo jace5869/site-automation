@@ -153,7 +153,7 @@
       {%- if 'start_dev' not in out -%}
       {%-   set _ = out.update({'start_dev': {'status': 'check' if ansible_check_mode else 'ok', 'summary': 'Units active; mail_off=' ~ (_snc_final.mail_off | string) ~ '; redirect_ok=' ~ (_snc_final.redirect_ok | string)}}) -%}
       {%- endif -%}
-      {{ out }}
+      {{ out | to_json | from_json }}
     _snc_report_warnings: >-
       {{ ((_snc_final.all_markers | default({})).preflight | default({})).warnings | default([])
          + ((_snc_final.all_markers | default({})).sso | default({})).warnings | default([]) }}
