@@ -58,45 +58,41 @@
            'time_zone': report_time_zone | default('Europe/Berlin', true),
            'site_label': site_name | default(report_email_header_text | default('VMware report'), true),
            'act_enabled': vmware_cert_mode_act | bool}) }}
-    _vcm_act: "{{ {'asked': false, 'shown': false} }}"
+    _vcm_act: "{{ {'asked': false, 'shown': false, 'by_vcenter': {}, 'notes': []} }}"
 
-- name: VMware cert mode | optional ACT review (vmware_cert_mode_act, off by default)
+- name: VMware cert mode | optional per-vCenter ACT review (vmware_cert_mode_act, off by default)
   when: vmware_cert_mode_act | bool
   block:
-    - name: VMware cert mode | prepare ACT review evidence
+    - name: VMware cert mode | prepare per-vCenter ACT review questions
       ansible.builtin.set_fact:
         _vcm_act_in: >-
           {{ _vcm_analysis | vmware_cert_mode_act_input({
                'extra': site_act_extra_instructions | default('')}) }}
 
-    - name: VMware cert mode | ask ACT in evidence mode (runs no commands)
+    - name: VMware cert mode | ask ACT per vCenter in evidence mode (runs no commands)
       ansible.builtin.include_role:
         name: site_act
-        tasks_from: evidence_batches.yml
+        tasks_from: evidence_many.yml
         public: true
       vars:
-        _eb_batches: "{{ [{'items': _vcm_act_in['items'], 'evidence': _vcm_act_in.evidence, 'task': _vcm_act_in.task}] }}"
-        _eb_check_url: true
-        _eb_retry_unreadable: false
+        _em_questions: "{{ _vcm_act_in.questions }}"
+        _em_check_url: true
         _ea_names: "{{ _vcm_act_in.names }}"
         _ea_model_timeout: "{{ vmware_cert_mode_act_model_timeout }}"
 
-    - name: VMware cert mode | parse ACT review card
+    - name: VMware cert mode | parse per-vCenter ACT opinion cards
       ansible.builtin.set_fact:
         _vcm_act: >-
-          {{ _vcm_analysis | vmware_cert_mode_act_section({'raw': _ea_raw | default('')}, {
+          {{ _vcm_analysis | vmware_cert_mode_act_section(_em_answers | default({}), {
                'asked': true,
-               'ran': _ea_ran | default(false) | bool,
-               'reason': _ea_reason | default(_ea_why_not | default('')),
-               'model': _ea_model | default('')}) }}
+               'why_not': _ea_why_not | default('')}) }}
   rescue:
     - name: VMware cert mode | ACT review unavailable (job stays green)
       ansible.builtin.set_fact:
         _vcm_act: >-
           {{ _vcm_analysis | vmware_cert_mode_act_section({}, {
                'asked': true,
-               'ran': false,
-               'reason': (ansible_failed_result.msg | default('ACT review failed') | string | truncate(200))}) }}
+               'why_not': (ansible_failed_result.msg | default('ACT review failed') | string | truncate(200))}) }}
 
 - name: VMware cert mode | build report document and web page
   ansible.builtin.set_fact:

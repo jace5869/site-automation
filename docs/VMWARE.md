@@ -2109,33 +2109,37 @@ when a vCenter's `vpxd.certmgmt.mode` changed (for example, `custom` back to `vm
 
 ### What it reads (pyVmomi only)
 
-1. **Current options (`OptionManager`):** `vpxd.certmgmt.mode`, all other `vpxd.certmgmt.*` advanced settings, and
-   `event.maxAge` / `task.maxAge`.
-2. **Retained task and event history (`TaskManager` / `EventManager`, paged):** `OptionManager.updateValues` tasks and any
-   event mentioning `certmgmt`, with time, user, and client IP / user agent (enriched from nearby login session events when
-   present). Reports the oldest event read (vCenter retains ~30 days by default).
+1. **Current options (`OptionManager`):** `vpxd.certmgmt.mode`, allow-listed `vpxd.certmgmt.certs.*` numeric/text
+   thresholds, and `event.maxAge` / `task.maxAge`.
+2. **Retained task and event history (`TaskManager` / `EventManager`, paged):** `OptionManager.updateValues` tasks and
+   events mentioning `certmgmt`, returning only time, user, client IP, user agent, redacted description, and the
+   `vpxd.certmgmt.mode` option key and new value (no other arguments). Reports the oldest event read (vCenter retains
+   ~30 days by default).
 3. **ESXi host certificates (`site_vmware_certs` read):** each host's issuer, VMCA vs Custom CA (`vmware_cert_vmca_issuers`),
    and certificate `not-before` date showing when the host certificate took effect.
 4. **vCenter `vpxd` logs without SSH (`site_vmware_logs` / `DiagnosticManager`):** scans `vpxd` logs for lines matching
-   `vmware_cert_mode_log_match` (default `certmgmt`) inside `vmware_cert_mode_hours` (default `720` = 30 days). If the
-   account lacks **Global > Diagnostics** or logs rotated out, the report emits one coded line (`SA-VMCMODE-02`) and the job
-   stays green.
+   `vmware_cert_mode_log_match` (default `certmgmt`) inside `vmware_cert_mode_hours` (default `720` = 30 days). Every kept
+   log line is redacted via `site_redact` before leaving the module or reaching the report. If the account lacks
+   **Global > Diagnostics** or logs rotated out, the report emits one coded line (`SA-VMCMODE-02`) and the job stays green.
 
 ### Confirmed vs UNCONFIRMED
 
-- **Confirmed:** a `vpxd` log line matches `certmgmt` **and** a user is attributed (either named in the log line or in a
-  correlated `OptionManager.updateValues` API task / `certmgmt` event within 120 seconds).
-- **UNCONFIRMED:** a candidate change was seen (an `OptionManager.updateValues` API task, a `certmgmt` event, a `vpxd` log
-  line without a user, or ESXi host issuer changes) **without** an attributing `vpxd` log line. The report displays
-  **UNCONFIRMED** and never guesses who made the change.
+- **Confirmed:** **one** record by itself carries the full user account and shows a `vpxd.certmgmt.mode` **change** — either
+  an `OptionManager.updateValues` task/event whose own arguments or entity name `vpxd.certmgmt.mode`, or one `vpxd` log line
+  containing `certmgmt.mode`, a new value, and a user on that same line. Reads/queries of the option never count; the newest
+  qualifying record wins.
+- **UNCONFIRMED:** every other candidate (a generic `OptionManager.updateValues` task without `vpxd.certmgmt.mode`, a `vpxd`
+  log line without a user or change verb, or ESXi host issuer shifts). The report displays **UNCONFIRMED**, lists users
+  active within ±15 minutes as **Active around then**, and never names an unconfirmed user as the changer.
 - **Job exit status:** the job never fails because logs, task/event history, or individual host certificates are missing;
   it fails only with `SA-VMCMODE-01` when no vCenter is reachable.
 
 ### Optional ACT review
 
 Set `vmware_cert_mode_act: true` (off by default; also a survey choice) and attach an **ACT model key** credential to
-append an **ACT review** card at the end of the report. ACT runs in evidence mode (runs no commands) and never overrides an
-**UNCONFIRMED** result.
+append a per-vCenter **ACT review** card (`ACT opinion - not evidence`). Each vCenter is reviewed strictly from its own
+records; ACT runs in evidence mode (no commands) and never shows an actor or overrides **UNCONFIRMED** for a vCenter that
+is not confirmed.
 
 ### Settings
 

@@ -71,7 +71,7 @@ class _Reason:
 
 
 class _Task:
-    def __init__(self, key, start, desc_id, user="", state="success", chain_id=None, name="", entity="vcsa01.corp.example.mil"):
+    def __init__(self, key, start, desc_id, user="", state="success", chain_id=None, name="", entity="vcsa01.corp.example.mil", args=None):
         self.key = key
         self.startTime = start
         self.queueTime = start
@@ -83,10 +83,18 @@ class _Task:
         self.entityName = entity
         self.reason = _Reason(user) if user else None
         self.error = None
+        self.arguments = args or []
+
+
+class _TaskInfoRef:
+    def __init__(self, desc_id="", name="", entity=""):
+        self.descriptionId = desc_id
+        self.name = name
+        self.entityName = entity
 
 
 class _Event:
-    def __init__(self, key, created, etype, msg="", user="", ip="", agent="", chain_id=None, args=None):
+    def __init__(self, key, created, etype, msg="", user="", ip="", agent="", chain_id=None, args=None, info=None):
         self.key = key
         self.createdTime = created
         self.eventTypeId = etype
@@ -97,7 +105,7 @@ class _Event:
         self.chainId = chain_id
         self.arguments = args or []
         self.host = None
-        self.info = None
+        self.info = info
 
 
 class _PagedCollector:
@@ -364,6 +372,114 @@ class TestPyVmomiCollector(unittest.TestCase):
         self.assertTrue(rec["events_capped"])
         self.assertEqual(rec["oldest_event_time"], "2026-11-04T01:00:00Z")
 
+    def test_a3_no_chain_id_borrow_and_zero_chain_never_links(self):
+        """A3: userless task/event never borrows user via chainId (0, empty, or positive); chainId 0 never links."""
+        now_dt = _utc(2026, 12, 3, 7, 0, 0)
+        t_zero = _Task("task-z", _utc(2026, 11, 28, 13, 32, 9), "OptionManager.updateValues", user="", chain_id=0)
+        t_pos = _Task("task-p", _utc(2026, 11, 28, 13, 33, 9), "OptionManager.updateValues", user="", chain_id=900)
+        t_same_zero = _Task("task-sz", _utc(2026, 11, 28, 13, 34, 9), "OptionManager.updateValues", user="admin01@corp.example.mil", chain_id=0)
+        tm = _FakeTaskMgr(pages=[[t_zero, t_pos, t_same_zero]])
+
+        e_zero = _Event(100, _utc(2026, 11, 28, 13, 32, 10), "TaskEvent",
+                        msg="OptionManager.updateValues", user="admin01@corp.example.mil",
+                        ip="192.0.2.14", agent="vSphere Client", chain_id=0)
+        e_pos = _Event(101, _utc(2026, 11, 28, 13, 33, 10), "TaskEvent",
+                       msg="OptionManager.updateValues", user="admin02@corp.example.mil",
+                       ip="192.0.2.15", agent="PowerCLI", chain_id=900)
+        em = _FakeEventMgr(pages=[[e_zero, e_pos]])
+
+        c = _FakeContent(setting=_FakeSetting([_Opt("vpxd.certmgmt.mode", "vmca")]), task_mgr=tm, event_mgr=em)
+        rec = cm_mod.read_vcenter(c, "vcsa01.corp.example.mil", hours=720, now=now_dt.timestamp())
+        by_time = {t["time"]: t for t in rec["tasks"]}
+        # Neither chainId=0 nor chainId=900 borrows user onto a userless task.
+        self.assertEqual(by_time["2026-11-28T13:32:09Z"]["user"], "")
+        self.assertEqual(by_time["2026-11-28T13:33:09Z"]["user"], "")
+        # chainId=0 never links IP/agent even when the user matches.
+        self.assertEqual(by_time["2026-11-28T13:34:09Z"]["ip"], "")
+        self.assertEqual(by_time["2026-11-28T13:34:09Z"]["user_agent"], "")
+
+    def test_c_paging_continues_past_duplicate_pages_and_caps_with_coded_note(self):
+        """C: duplicate pages never stop paging; older change is found; page cap triggers SA-VMCMODE-07."""
+        now_dt = _utc(2026, 12, 3, 7, 0, 0)
+        e_new = _Event(20, _utc(2026, 12, 2, 12, 0, 0), "VmPoweredOnEvent", msg="VM app01 powered on")
+        e_old_change = _Event(
+            5, _utc(2026, 11, 20, 9, 0, 0), "TaskEvent",
+            msg="OptionManager.updateValues updated vpxd.certmgmt.mode",
+            user="admin01@corp.example.mil",
+            args=[_Opt("vpxd.certmgmt.mode", "custom")],
+            info=_TaskInfoRef("OptionManager.updateValues"),
+        )
+        # Page 0 (latestPage) and Page 1 (first ReadPreviousEvents) are identical duplicates; Page 2 has the older change!
+        em = _FakeEventMgr(pages=[[e_new], [e_new], [e_old_change]])
+        t_new = _Task("task-2", _utc(2026, 12, 2, 12, 0, 0), "VirtualMachine.powerOn", user="ops01@corp.example.mil")
+        t_old = _Task("task-1", _utc(2026, 11, 20, 9, 0, 0), "OptionManager.updateValues",
+                      user="admin01@corp.example.mil", args=[_Opt("vpxd.certmgmt.mode", "custom")])
+        tm = _FakeTaskMgr(pages=[[t_new], [t_new], [t_old]])
+
+        c = _FakeContent(setting=_FakeSetting([_Opt("vpxd.certmgmt.mode", "custom")]), task_mgr=tm, event_mgr=em)
+        rec = cm_mod.read_vcenter(c, "vcsa01.corp.example.mil", hours=720, now=now_dt.timestamp())
+        self.assertFalse(rec["events_capped"])
+        self.assertFalse(rec["tasks_capped"])
+        self.assertEqual(len(rec["events"]), 1)
+        self.assertEqual(rec["events"][0]["option_key"], "vpxd.certmgmt.mode")
+        self.assertEqual(rec["events"][0]["new_value"], "custom")
+        self.assertEqual(len(rec["tasks"]), 1)
+        self.assertEqual(rec["tasks"][0]["option_key"], "vpxd.certmgmt.mode")
+
+        # Endless duplicate pages hit max_pages cap and produce SA-VMCMODE-07 coded note.
+        em_loop = _FakeEventMgr(pages=[[e_new], [e_new], [e_new], [e_new], [e_new]])
+        c_loop = _FakeContent(setting=_FakeSetting([_Opt("vpxd.certmgmt.mode", "custom")]), task_mgr=_FakeTaskMgr(), event_mgr=em_loop)
+        rec_cap = cm_mod.read_vcenter(c_loop, "vcsa01.corp.example.mil", hours=720, now=now_dt.timestamp(), max_pages=3)
+        self.assertTrue(rec_cap["events_capped"])
+        ana = f.vmware_cert_mode_analyze({"read_at": "2026-12-03T07:00:00Z", "vcenters": [], "records": [rec_cap]}, {}, {})
+        self.assertTrue(any(n["code"] == "SA-VMCMODE-07" for n in ana["vcenters"][0]["notes"]))
+
+    def test_d_option_allow_list_and_event_argument_stripping(self):
+        """D: option allow-list blocks secrets; event/task results strip unrelated arguments and redact descriptions."""
+        now_dt = _utc(2026, 12, 3, 7, 0, 0)
+        setting = _FakeSetting([
+            _Opt("vpxd.certmgmt.mode", "custom"),
+            _Opt("vpxd.certmgmt.certs.daysValid", 1825),
+            _Opt("vpxd.certmgmt.certs.daysBefore", 30),
+            _Opt("vpxd.certmgmt.ca.password", "SUPER_SECRET_PASS_1"),
+            _Opt("vpxd.certmgmt.certs.apiToken", "SUPER_SECRET_TOKEN_2"),
+            _Opt("vpxd.certmgmt.secretKey", "SUPER_SECRET_KEY_3"),
+        ])
+        ev = _Event(
+            301, _utc(2026, 11, 28, 13, 32, 10), "TaskEvent",
+            msg="OptionManager.updateValues updated vpxd.certmgmt.mode token=LEAK_EVT_TOKEN",
+            user="admin01@corp.example.mil",
+            args=[
+                _Opt("vpxd.certmgmt.mode", "custom"),
+                _Opt("otherPassword", "LEAK_ARG_SECRET_99"),
+            ],
+            info=_TaskInfoRef("OptionManager.updateValues"),
+        )
+        task = _Task(
+            "task-sec", _utc(2026, 11, 28, 13, 32, 9), "OptionManager.updateValues",
+            user="admin01@corp.example.mil",
+            args=[_Opt("vpxd.certmgmt.mode", "custom"), _Opt("bind_password", "LEAK_TASK_SECRET_88")],
+        )
+        c = _FakeContent(setting=setting, task_mgr=_FakeTaskMgr(pages=[[task]]), event_mgr=_FakeEventMgr(pages=[[ev]]))
+        rec = cm_mod.read_vcenter(c, "vcsa01.corp.example.mil", hours=720, now=now_dt.timestamp())
+
+        # Only allow-listed options kept
+        self.assertEqual(rec["certmgmt_options"], {
+            "vpxd.certmgmt.certs.daysBefore": "30",
+            "vpxd.certmgmt.certs.daysValid": "1825",
+            "vpxd.certmgmt.mode": "custom",
+        })
+        blob = json.dumps(rec)
+        for leaked in ("SUPER_SECRET_PASS_1", "SUPER_SECRET_TOKEN_2", "SUPER_SECRET_KEY_3",
+                       "LEAK_ARG_SECRET_99", "LEAK_TASK_SECRET_88", "LEAK_EVT_TOKEN"):
+            self.assertNotIn(leaked, blob)
+
+        # Event/task results contain only the allowed minimal fields (no raw args dict)
+        self.assertEqual(set(rec["events"][0].keys()), {"time", "user", "ip", "user_agent", "description", "option_key", "new_value"})
+        self.assertEqual(set(rec["tasks"][0].keys()), {"time", "user", "ip", "user_agent", "description", "state", "option_key", "new_value"})
+        self.assertEqual(rec["events"][0]["option_key"], "vpxd.certmgmt.mode")
+        self.assertEqual(rec["events"][0]["new_value"], "custom")
+
 
 class TestCertsAndLogsReuse(unittest.TestCase):
     def test_site_vmware_logs_match_only_no_eviction(self):
@@ -378,6 +494,19 @@ class TestCertsAndLogsReuse(unittest.TestCase):
         self.assertEqual(len(kept), 1)
         self.assertIn("vpxd.certmgmt.mode", kept[0]["message"])
         self.assertEqual(kept[0]["log_key"], "vpxd:vpxd-12.log")
+
+    def test_d_site_vmware_logs_redacts_secrets_before_module_result(self):
+        """D: site_vmware_logs redacts tokens/passwords via site_redact before returning entries."""
+        lines = [
+            "2026-11-28T13:32:10Z info vpxd[1234] vpxd.certmgmt.mode changed custom -> vmca user=admin01@corp.example.mil token=RAW_SECRET_TOK_77",
+        ]
+        rx = re.compile("certmgmt", re.I)
+        kept = vc_logs.keep_lines(lines, "2026-11-03T00:00:00Z", rx, "vcsa01.corp.example.mil", "vpxd",
+                                  max_lines=10, match_only=True, log_key="vpxd:vpxd-12.log")
+        self.assertEqual(len(kept), 1)
+        self.assertNotIn("RAW_SECRET_TOK_77", kept[0]["message"])
+        self.assertIn("vpxd.certmgmt.mode", kept[0]["message"])
+        self.assertIn("admin01@corp.example.mil", kept[0]["message"])
 
     def test_site_vmware_certs_not_before_in_pem_meta(self):
         # Generate a self-signed cert in memory with cryptography and verify not_before is populated.
@@ -400,23 +529,25 @@ class TestCertsAndLogsReuse(unittest.TestCase):
 
 
 class TestCertModeAnalysisAndReport(unittest.TestCase):
-    def test_confirmed_log_plus_task_attribution_and_order(self):
+    def test_confirmed_single_record_and_order(self):
+        """Single qualifying record (vpxd log with certmgmt.mode + new value + user) confirms; timeline newest first."""
         mr = _sample_mode_read(
             mode="vmca",
             tasks=[{
-                "key": "task-1", "event_chain_id": 50, "time": "2026-11-28T13:32:09Z",
-                "description_id": "OptionManager.updateValues", "name": "updateValues", "state": "success",
+                "time": "2026-11-28T13:32:09Z",
+                "description": "OptionManager.updateValues", "state": "success",
                 "user": "admin01@corp.example.mil", "ip": "192.0.2.14", "user_agent": "vSphere Client",
+                "option_key": "vpxd.certmgmt.mode", "new_value": "vmca",
             }],
             sessions=[{
-                "key": 49, "time": "2026-11-28T13:31:56Z", "type": "UserLoginSessionEvent",
+                "time": "2026-11-28T13:31:56Z",
                 "user": "admin01@corp.example.mil", "ip": "192.0.2.14", "user_agent": "vSphere Client",
             }],
         )
         lr = _sample_logs_read(entries=[
             {"host": "vcsa01.corp.example.mil", "source": "vpxd", "log_key": "vpxd:vpxd-12.log",
              "time": "2026-11-28T13:32:10Z", "level": "", "app": "vpxd",
-             "message": "vpxd.certmgmt.mode changed custom -> vmca"},
+             "message": "vpxd.certmgmt.mode changed custom -> vmca user=admin01@corp.example.mil"},
             {"host": "vcsa01.corp.example.mil", "source": "vpxd", "log_key": "vpxd:vpxd-12.log",
              "time": "2026-11-28T13:32:08Z", "level": "", "app": "vpxd",
              "message": "vim.option.OptionManager.updateValues"},
@@ -426,7 +557,6 @@ class TestCertModeAnalysisAndReport(unittest.TestCase):
         vc = ana["vcenters"][0]
         self.assertEqual(vc["last_change"]["status"], "confirmed")
         self.assertEqual(vc["last_change"]["user"], "admin01@corp.example.mil")
-        self.assertEqual(vc["last_change"]["ip"], "192.0.2.14")
         self.assertEqual(vc["last_change"]["transition"], "custom -> vmca")
         self.assertEqual(vc["host_counts"]["vmca"], 2)
         self.assertEqual(vc["host_counts"]["custom"], 1)
@@ -439,6 +569,118 @@ class TestCertModeAnalysisAndReport(unittest.TestCase):
         # Berlin CET timezone (+1h in Nov)
         self.assertEqual(ana["tz_abbr"], "CET")
         self.assertIn("14:32:10", vc["last_change"]["label"])
+
+    def test_a1_read_is_not_a_change_and_no_cross_record_heuristics(self):
+        """A1: reads/queries never confirm; adjacent log lines and timestamp-matched tasks never attribute a changer."""
+        # 1. Explicit QueryOptions / read log line with user -> NEVER confirmed
+        mr_read = _sample_mode_read(mode="vmca", tasks=[], events=[])
+        lr_read = _sample_logs_read(entries=[
+            {"host": "vcsa01.corp.example.mil", "source": "vpxd", "log_key": "vpxd:vpxd-12.log",
+             "time": "2026-11-28T13:32:10Z", "level": "", "app": "vpxd",
+             "message": "QueryOptions vpxd.certmgmt.mode=vmca user=reader@corp.example.mil"},
+            {"host": "vcsa01.corp.example.mil", "source": "vpxd", "log_key": "vpxd:vpxd-12.log",
+             "time": "2026-11-28T13:33:10Z", "level": "", "app": "vpxd",
+             "message": "vpxd.certmgmt.mode=vmca user=reader@corp.example.mil"},
+        ])
+        ana_read = f.vmware_cert_mode_analyze(mr_read, {"certs": [], "not_checked": []}, lr_read, {})
+        lc_read = ana_read["vcenters"][0]["last_change"]
+        self.assertNotEqual(lc_read["status"], "confirmed")
+        self.assertEqual(lc_read["user"], "")
+
+        # 2. Userless log change + another admin's failed task 1s later + adjacent log line 5s later -> UNCONFIRMED
+        mr_nearby = _sample_mode_read(
+            mode="vmca",
+            tasks=[{
+                "time": "2026-11-28T13:32:11Z", "description": "OptionManager.updateValues",
+                "state": "error", "user": "otheradmin@corp.example.mil", "option_key": "", "new_value": "",
+            }],
+            sessions=[{
+                "time": "2026-11-28T13:30:00Z", "user": "nearby@corp.example.mil", "ip": "192.0.2.30", "user_agent": "vSphere Client",
+            }],
+        )
+        lr_nearby = _sample_logs_read(entries=[
+            {"host": "vcsa01.corp.example.mil", "source": "vpxd", "log_key": "vpxd:vpxd-12.log",
+             "time": "2026-11-28T13:32:10Z", "level": "", "app": "vpxd",
+             "message": "vpxd.certmgmt.mode changed custom -> vmca"},
+            {"host": "vcsa01.corp.example.mil", "source": "vpxd", "log_key": "vpxd:vpxd-12.log",
+             "time": "2026-11-28T13:32:15Z", "level": "", "app": "vpxd",
+             "message": "QueryView vpxd.certmgmt.mode=vmca user=adjacent@corp.example.mil"},
+        ])
+        ana_nearby = f.vmware_cert_mode_analyze(mr_nearby, _sample_certs_read(), lr_nearby, {"vmca_issuers": ["*vcsa01 VMCA*"]})
+        lc_nearby = ana_nearby["vcenters"][0]["last_change"]
+        self.assertEqual(lc_nearby["status"], "unconfirmed")
+        self.assertEqual(lc_nearby["user"], "")
+        self.assertIn("Active around then", lc_nearby["sub_meta"])
+        self.assertIn("nearby@corp.example.mil", lc_nearby["nearby_users"])
+        self.assertIn("otheradmin@corp.example.mil", lc_nearby["nearby_users"])
+        self.assertIn("adjacent@corp.example.mil", lc_nearby["nearby_users"])
+
+    def test_a2_later_reversal_beats_older_log_change(self):
+        """A2: newest qualifying record wins across all sources (newer API updateValues reversal beats older vpxd log)."""
+        mr = _sample_mode_read(
+            mode="custom",
+            events=[{
+                "time": "2026-11-29T10:00:00Z",
+                "user": "reverter@corp.example.mil",
+                "ip": "192.0.2.40",
+                "user_agent": "PowerCLI",
+                "description": "OptionManager.updateValues: vpxd.certmgmt.mode updated to custom",
+                "option_key": "vpxd.certmgmt.mode",
+                "new_value": "custom",
+            }],
+        )
+        lr = _sample_logs_read(entries=[
+            {"host": "vcsa01.corp.example.mil", "source": "vpxd", "log_key": "vpxd:vpxd-12.log",
+             "time": "2026-11-28T13:32:10Z", "level": "", "app": "vpxd",
+             "message": "vpxd.certmgmt.mode changed custom -> vmca user=earlier@corp.example.mil"},
+        ])
+        ana = f.vmware_cert_mode_analyze(mr, _sample_certs_read(), lr, {"vmca_issuers": ["*vcsa01 VMCA*"]})
+        lc = ana["vcenters"][0]["last_change"]
+        self.assertEqual(lc["status"], "confirmed")
+        self.assertEqual(lc["user"], "reverter@corp.example.mil")
+        self.assertEqual(lc["time"], "2026-11-29T10:00:00Z")
+        self.assertEqual(lc["new_value"], "custom")
+
+    def test_b_full_account_username_parsing_never_partial(self):
+        """B: username parsing preserves DOMAIN\\user, user@domain, svc$@domain and rejects malformed partial tokens."""
+        self.assertEqual(f._extract_user("vpxd.certmgmt.mode set to vmca user=svc$@corp.example.mil"), "svc$@corp.example.mil")
+        self.assertEqual(f._extract_user("vpxd.certmgmt.mode changed custom -> vmca by svc$@corp.example.mil"), "svc$@corp.example.mil")
+        self.assertEqual(f._extract_user("vpxd.certmgmt.mode set to custom user=CORP\\admin01"), "CORP\\admin01")
+        self.assertEqual(f._extract_user("vpxd.certmgmt.mode set to custom user=CORP\\svc$"), "CORP\\svc$")
+        self.assertEqual(f._extract_user("vpxd.certmgmt.mode set to custom user='admin.01@corp.example.mil'"), "admin.01@corp.example.mil")
+        # Malformed token containing disallowed '/' must return '' — NEVER truncated 'svc'
+        self.assertEqual(f._extract_user("vpxd.certmgmt.mode set to vmca user=svc/bad@corp.example.mil"), "")
+
+        mr = _sample_mode_read(mode="vmca", tasks=[], events=[])
+        lr = _sample_logs_read(entries=[
+            {"host": "vcsa01.corp.example.mil", "source": "vpxd", "log_key": "vpxd:vpxd-12.log",
+             "time": "2026-11-28T13:32:10Z", "level": "", "app": "vpxd",
+             "message": "vpxd.certmgmt.mode changed custom -> vmca user=svc$@corp.example.mil"},
+        ])
+        ana = f.vmware_cert_mode_analyze(mr, _sample_certs_read(), lr, {"vmca_issuers": ["*vcsa01 VMCA*"]})
+        self.assertEqual(ana["vcenters"][0]["last_change"]["status"], "confirmed")
+        self.assertEqual(ana["vcenters"][0]["last_change"]["user"], "svc$@corp.example.mil")
+
+    def test_d_filter_option_allow_list_and_log_redaction_in_reports(self):
+        """D: filter enforces option allow-list and redacts raw log/event secrets in HTML, email, and text reports."""
+        mr = _sample_mode_read(mode="vmca", tasks=[], events=[])
+        mr["records"][0]["certmgmt_options"]["vpxd.certmgmt.ca.token"] = "FILTER_OPT_SECRET_11"
+        mr["records"][0]["certmgmt_options"]["vpxd.certmgmt.certs.daysBefore"] = "30"
+        lr = _sample_logs_read(entries=[
+            {"host": "vcsa01.corp.example.mil", "source": "vpxd", "log_key": "vpxd:vpxd-12.log",
+             "time": "2026-11-28T13:32:10Z", "level": "", "app": "vpxd",
+             "message": "vpxd.certmgmt.mode changed custom -> vmca user=admin01@corp.example.mil token=FILTER_LOG_SECRET_22"},
+        ])
+        ana = f.vmware_cert_mode_analyze(mr, _sample_certs_read(), lr, {"vmca_issuers": ["*vcsa01 VMCA*"]})
+        doc = f.vmware_cert_mode_report(ana)
+        html = f.vmware_cert_mode_html(ana)
+        txt = sf.report_text(doc)
+        for out in (html, txt, json.dumps(doc)):
+            self.assertNotIn("FILTER_OPT_SECRET_11", out)
+            self.assertNotIn("FILTER_LOG_SECRET_22", out)
+        self.assertIn("vpxd.certmgmt.certs.daysBefore", html)
+        self.assertEqual(ana["vcenters"][0]["last_change"]["status"], "confirmed")
+        self.assertEqual(ana["vcenters"][0]["last_change"]["user"], "admin01@corp.example.mil")
 
     def test_confirmed_user_named_directly_in_log_line(self):
         mr = _sample_mode_read(mode="vmca", tasks=[], events=[])
@@ -512,35 +754,69 @@ class TestCertModeAnalysisAndReport(unittest.TestCase):
         self.assertEqual(vc["last_change"]["label"], "None in window")
         self.assertTrue(any(n["code"] == "SA-VMCMODE-03" for n in vc["notes"]))
 
-    def test_act_off_on_and_unavailable_and_safety_guard(self):
-        mr = _sample_mode_read(
-            mode="vmca",
-            tasks=[{
-                "key": "task-1", "time": "2026-11-28T13:32:09Z", "description_id": "OptionManager.updateValues",
-                "state": "success", "user": "admin01@corp.example.mil", "ip": "192.0.2.14", "user_agent": "vSphere Client",
-            }],
-        )
-        lr_conf = _sample_logs_read(entries=[
-            {"host": "vcsa01.corp.example.mil", "source": "vpxd", "time": "2026-11-28T13:32:10Z",
-             "message": "vpxd.certmgmt.mode custom -> vmca"},
-        ])
-        ana_conf = f.vmware_cert_mode_analyze(mr, _sample_certs_read(), lr_conf, {"vmca_issuers": ["*vcsa01 VMCA*"], "time_zone": "Europe/Berlin"})
+    def test_e_per_vcenter_act_isolation_opinion_label_and_actor_stripping(self):
+        """E: ACT runs per vCenter with own records only, says 'ACT opinion - not evidence', strips actor when unconfirmed, default off."""
+        with open(os.path.join(REPO, "roles", "vmware_vm", "defaults", "main.yml"), encoding="utf-8") as fh:
+            self.assertIn("vmware_cert_mode_act: false", fh.read())
+
+        mr_two = _sample_mode_read(mode="vmca", tasks=[], events=[])
+        rec2 = dict(mr_two["records"][0])
+        rec2["vcenter"] = "vcsa02.corp.example.mil"
+        rec2["tasks"] = [{
+            "time": "2026-11-28T13:32:09Z", "description": "OptionManager.updateValues",
+            "state": "success", "user": "suspect02@corp.example.mil", "ip": "192.0.2.52", "user_agent": "vSphere Client",
+            "option_key": "", "new_value": "",
+        }]
+        mr_two["records"].append(rec2)
+        mr_two["vcenters"].append({"name": "vcsa02.corp.example.mil", "ok": True, "error": "", "note": ""})
+
+        lr_two = {
+            "hosts": [
+                {
+                    "host": "vcsa01.corp.example.mil", "source": "vcenter", "vcenter": "vcsa01.corp.example.mil",
+                    "reachable": True, "error": "",
+                    "sources": [{"name": "vpxd", "key": "vpxd:vpxd-12.log", "lines": 1, "read": 5000, "error": ""}],
+                    "entries": [{"host": "vcsa01.corp.example.mil", "source": "vpxd", "time": "2026-11-28T13:32:10Z",
+                                 "message": "vpxd.certmgmt.mode changed custom -> vmca user=admin01@corp.example.mil"}],
+                },
+                {
+                    "host": "vcsa02.corp.example.mil", "source": "vcenter", "vcenter": "vcsa02.corp.example.mil",
+                    "reachable": True, "error": "",
+                    "sources": [{"name": "vpxd", "key": "vpxd:vpxd-12.log", "lines": 1, "read": 5000, "error": ""}],
+                    "entries": [{"host": "vcsa02.corp.example.mil", "source": "vpxd", "time": "2026-11-28T13:32:10Z",
+                                 "message": "vpxd.certmgmt.mode changed custom -> vmca"}],
+                },
+            ]
+        }
+        ana = f.vmware_cert_mode_analyze(mr_two, _sample_certs_read(), lr_two, {"vmca_issuers": ["*vcsa01 VMCA*"], "time_zone": "Europe/Berlin"})
+        self.assertEqual(ana["vcenters"][0]["last_change"]["status"], "confirmed")
+        self.assertEqual(ana["vcenters"][1]["last_change"]["status"], "unconfirmed")
 
         # ACT off (default)
-        act_off = f.vmware_cert_mode_act_section(ana_conf, {}, {"asked": False})
+        act_off = f.vmware_cert_mode_act_section(ana, {}, {"asked": False})
         self.assertFalse(act_off["shown"])
-        html_off = f.vmware_cert_mode_html(ana_conf, act_off)
+        html_off = f.vmware_cert_mode_html(ana, act_off)
         self.assertIn("ACT review not run", html_off)
-        self.assertNotIn('id="act-review"', html_off)
+        self.assertNotIn("data-vc-act=", html_off)
 
-        # ACT on with valid JSON review
-        act_in = f.vmware_cert_mode_act_input(ana_conf)
-        self.assertIn("vcsa01.corp.example.mil", act_in["names"])
-        self.assertIn("admin01@corp.example.mil", act_in["names"])
-        raw = "%s\n%s\n%s" % (
+        # Per-vCenter ACT input: each vCenter gets ONLY its own records
+        act_in = f.vmware_cert_mode_act_input(ana)
+        self.assertEqual(len(act_in["questions"]), 2)
+        q1, q2 = act_in["questions"]
+        self.assertEqual(q1["key"], "vcsa01.corp.example.mil")
+        self.assertEqual(q2["key"], "vcsa02.corp.example.mil")
+        self.assertIn("vcsa01.corp.example.mil", q1["evidence"])
+        self.assertNotIn("vcsa02.corp.example.mil", q1["evidence"])
+        self.assertNotIn("suspect02@corp.example.mil", q1["evidence"])
+        self.assertIn("vcsa02.corp.example.mil", q2["evidence"])
+        self.assertNotIn("vcsa01.corp.example.mil", q2["evidence"])
+        self.assertNotIn("admin01@corp.example.mil", q2["evidence"])
+
+        raw_vc1 = "%s\n%s\n%s" % (
             f.MARK_BEGIN,
             json.dumps({
-                "verdict": "vpxd.certmgmt.mode switched from custom to vmca at 14:32:10 CET by admin01@corp.example.mil.",
+                "verdict": "vpxd.certmgmt.mode switched from custom to vmca at 14:32:10 CET.",
+                "actor": "admin01@corp.example.mil",
                 "likely_cause": "vSphere Client advanced setting update.",
                 "confidence": 82,
                 "confirmed": True,
@@ -548,26 +824,64 @@ class TestCertModeAnalysisAndReport(unittest.TestCase):
             }),
             f.MARK_END,
         )
-        act_on = f.vmware_cert_mode_act_section(ana_conf, {"raw": raw}, {"asked": True, "ran": True, "model": "site-model"})
+        # Adversarial ACT reply on UNCONFIRMED vcsa02 trying to claim confirmed=True and name suspect02
+        raw_vc2 = "%s\n%s\n%s" % (
+            f.MARK_BEGIN,
+            json.dumps({
+                "verdict": "Actor: suspect02@corp.example.mil\nMode was changed from custom to vmca by suspect02@corp.example.mil.",
+                "actor": "suspect02@corp.example.mil",
+                "likely_cause": "Changed by suspect02 via vSphere Client.",
+                "confidence": 91,
+                "confirmed": True,
+                "checks": [{"do": "Review syslog for suspect02@corp.example.mil", "cmd": "grep certmgmt /var/log/vmware/vpxd/vpxd.log"}],
+            }),
+            f.MARK_END,
+        )
+        answers = {
+            "vcsa01.corp.example.mil": {"ran": True, "raw": raw_vc1, "reason": "", "model": "site-model"},
+            "vcsa02.corp.example.mil": {"ran": True, "raw": raw_vc2, "reason": "", "model": "site-model"},
+        }
+        act_on = f.vmware_cert_mode_act_section(ana, answers, {"asked": True})
         self.assertTrue(act_on["shown"])
-        self.assertTrue(act_on["confirmed"])
-        self.assertEqual(act_on["confidence"], 82)
-        html_on = f.vmware_cert_mode_html(ana_conf, act_on)
-        self.assertIn('id="act-review"', html_on)
+
+        c1 = act_on["by_vcenter"]["vcsa01.corp.example.mil"]
+        c2 = act_on["by_vcenter"]["vcsa02.corp.example.mil"]
+        self.assertTrue(c1["confirmed"])
+        self.assertEqual(c1["actor"], "admin01@corp.example.mil")
+        self.assertEqual(c1["label"], "ACT opinion - not evidence")
+
+        # vcsa02 MUST stay unconfirmed with blank actor and NO suspect02 anywhere in its card
+        self.assertFalse(c2["confirmed"])
+        self.assertEqual(c2["actor"], "")
+        self.assertEqual(c2["label"], "ACT opinion - not evidence")
+        self.assertNotIn("suspect02", c2["verdict"])
+        self.assertNotIn("suspect02", c2["likely_cause"])
+        self.assertNotIn("suspect02", c2["checks"][0]["do"])
+
+        html_on = f.vmware_cert_mode_html(ana, act_on)
+        self.assertIn("ACT opinion - not evidence", html_on)
         self.assertIn("data-copy-cmd", html_on)
         self.assertIn("Share to Teams", html_on)
+        # Extract vcsa02's ACT card HTML and verify no Actor line and no suspect02
+        m_card2 = re.search(r'<section class="act" id="act-review-vcsa02-corp-example-mil".*?</section>', html_on, re.S)
+        self.assertIsNotNone(m_card2)
+        self.assertNotIn("act-actor", m_card2.group(0))
+        self.assertNotIn("suspect02", m_card2.group(0))
+        self.assertIn("ACT opinion - not evidence", m_card2.group(0))
 
-        # Safety: ACT cannot flip an UNCONFIRMED analysis to confirmed
-        ana_unconf = f.vmware_cert_mode_analyze(mr, _sample_certs_read(), _sample_logs_read(error="no Diagnostics"), {"vmca_issuers": ["*vcsa01 VMCA*"]})
-        act_guard = f.vmware_cert_mode_act_section(ana_unconf, {"raw": raw}, {"asked": True, "ran": True})
-        self.assertTrue(act_guard["shown"])
-        self.assertFalse(act_guard["confirmed"])
+        # Email/text report also carries "ACT opinion - not evidence" and strips actor on vcsa02
+        doc_on = f.vmware_cert_mode_report(ana, act_on)
+        sec2 = next(s for s in doc_on["sections"] if s["title"] == "ACT review — vcsa02.corp.example.mil")
+        sec2_txt = "\n".join(sec2["lines"])
+        self.assertIn("ACT opinion - not evidence", sec2_txt)
+        self.assertNotIn("Actor:", sec2_txt)
+        self.assertNotIn("suspect02", sec2_txt)
 
         # ACT on but failed / no key -> SA-VMCMODE-06, stays green
-        act_fail = f.vmware_cert_mode_act_section(ana_conf, {}, {"asked": True, "ran": False, "reason": "no ACT model key"})
+        act_fail = f.vmware_cert_mode_act_section(ana, {}, {"asked": True, "why_not": "no ACT model key"})
         self.assertFalse(act_fail["shown"])
-        self.assertEqual(act_fail["code"], "SA-VMCMODE-06")
-        html_fail = f.vmware_cert_mode_html(ana_conf, act_fail)
+        self.assertTrue(any("SA-VMCMODE-06" in n for n in act_fail["notes"]))
+        html_fail = f.vmware_cert_mode_html(ana, act_fail)
         self.assertIn("SA-VMCMODE-06", html_fail)
 
     def test_email_report_doc_and_xss_escaping(self):

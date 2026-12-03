@@ -49,11 +49,22 @@ hosts:
 
 import datetime
 import fnmatch
+import importlib.util
+import os
 import re
 import time
 
 from ansible.module_utils.basic import AnsibleModule
 from ansible.module_utils.site_vcenters import each_vcenter
+
+try:
+    from ansible.module_utils.site_redact import redact as _redact
+except ImportError:
+    _sr_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "plugins", "module_utils", "site_redact.py"))
+    _sr_spec = importlib.util.spec_from_file_location("site_redact_for_vm_logs", _sr_path)
+    _sr_mod = importlib.util.module_from_spec(_sr_spec)
+    _sr_spec.loader.exec_module(_sr_mod)
+    _redact = _sr_mod.redact
 
 try:
     from pyVmomi import vim, vmodl
@@ -115,15 +126,15 @@ def parse_line(line):
 def keep_lines(lines, begin, match, host, log, max_lines=500, max_chars=400, end="", match_only=False, log_key=""):
     """The lines worth reading: in the window (begin <= time <= end, ISO strings; end '' = now), marked warning / error /
     critical or matching match (a compiled regex) - or only matching match when match_only is true; a line without a time
-    continues the one before. -> the newest max_lines, as log analysis entries."""
-    out, last_kept = [], False
+    continues the one before. Redacts secrets via site_redact before truncation. -> the newest max_lines, as log analysis entries."""
+    out, raw_msgs, last_kept = [], [], False
+    raw_cap = max(int(max_chars or 400) * 4, 4096)
     for raw in lines or []:
         t, level, app, msg = parse_line(raw)
         if not t:
-            if last_kept and out and msg:
-                cur = out[-1]["message"]
-                if len(cur) < max_chars:
-                    out[-1]["message"] = (cur + " " + " ".join(msg.split()))[:max_chars]
+            if last_kept and raw_msgs and msg:
+                if len(raw_msgs[-1]) + 1 + len(msg) <= raw_cap:
+                    raw_msgs[-1] = raw_msgs[-1] + "\n" + msg
             continue
         last_kept = False
         if (begin and t < begin) or (end and t > end):
@@ -134,13 +145,18 @@ def keep_lines(lines, begin, match, host, log, max_lines=500, max_chars=400, end
                 continue
         elif not level and not matched:
             continue
-        item = {"host": host, "source": log, "time": t, "level": level, "app": app or log,
-                "message": " ".join(msg.split())[:max_chars]}
+        item = {"host": host, "source": log, "time": t, "level": level, "app": app or log, "message": ""}
         if log_key:
             item["log_key"] = log_key
         out.append(item)
+        raw_msgs.append(msg)
         last_kept = True
-    return out[-max_lines:] if max_lines and len(out) > max_lines else out
+    if max_lines and len(out) > max_lines:
+        out = out[-max_lines:]
+        raw_msgs = raw_msgs[-max_lines:]
+    for item, rmsg in zip(out, raw_msgs):
+        item["message"] = " ".join(_redact(rmsg).split())[:max_chars]
+    return out
 
 
 def log_keys(descriptions, wanted):
@@ -194,7 +210,7 @@ def why_not(e):
     if HAS_PYVMOMI and isinstance(e, vim.fault.CannotAccessFile):
         return "the log file could not be opened"
     msg = getattr(e, "msg", None) or str(e)
-    return " ".join(str(msg).split())[:300]
+    return " ".join(_redact(str(msg)).split())[:300]
 
 
 def _read_logs(dm, host_ref, name, kind, vcenter, wanted, p, begin, rx):
