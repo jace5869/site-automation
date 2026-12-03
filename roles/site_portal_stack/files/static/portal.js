@@ -67,17 +67,35 @@ function took(sec) {
   return s < 60 ? s + " s" : s < 3600 ? Math.floor(s / 60) + " min " + (s % 60) + " s" : Math.floor(s / 3600) + " h " + Math.floor((s % 3600) / 60) + " min";
 }
 async function portalResponseJson(response) {
+  // a reply that is not JSON: an empty success stays a success; a page on success (a sign-in page after a redirect) or any
+  // refusal by the web server says what came back - never "Unexpected token <", never a false "saved"
+  const fail = (extra) => {
+    const e = new Error(("The web server refused it: HTTP " + response.status + " " + (response.statusText || "")).trimEnd() + extra);
+    e.status = response.status;
+    return e;
+  };
+  const hint = response.status === 413
+    ? " - the upload is bigger than nginx allows (client_max_body_size in the /portal/ block; docs/PORTAL_ZERO_TRUST.md)"
+    : "";
+  const page = " - the portal answered with a page, not data: reload the page (the sign-in may have expired)";
+  if (typeof response.text === "function") {
+    const text = await response.text();
+    if (!text.trim()) {
+      if (response.ok) return {};
+      throw fail(hint);
+    }
+    try {
+      return JSON.parse(text);
+    } catch (error) {
+      throw fail(response.ok ? page : hint);
+    }
+  }
   try {
     return await response.json();
   } catch (error) {
     if (!(error instanceof SyntaxError)) throw error;
-    if (response.ok) return {};                 // a success without a JSON body (204 ...) stays a success
-    const hint = response.status === 413
-      ? " - the upload is bigger than nginx allows (client_max_body_size in the /portal/ block; docs/PORTAL_ZERO_TRUST.md)"
-      : "";
-    const refused = new Error(("The web server refused it: HTTP " + response.status + " " + response.statusText).trimEnd() + hint);
-    refused.status = response.status;
-    throw refused;
+    if (response.ok) return {};
+    throw fail(hint);
   }
 }
 async function call(path, opts) {

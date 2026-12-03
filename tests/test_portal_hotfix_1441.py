@@ -160,13 +160,17 @@ class NginxParser1441Tests(unittest.TestCase):
                 "# configuration file /etc/nginx/conf.d/portal.conf:\n"
                 "location ^~ /portal/ { LIMIT }\nROUTES")
         routes = ["location = /portal/api/zta/import/%s {}" % action for action in ("apply", "preview")]
+        big = ["location = /portal/api/zta/import/%s { client_max_body_size 25m; }" % a for a in ("apply", "preview")]
         for size, locations, warn in [
-                ("16M", routes, False), ("16384k", routes, False), ("0", routes, False),
-                ("15m", routes, True), ("25m", routes[:1], True), ("25m", [], True),
-                ("25m", [r.replace(" = ", " ") for r in routes], True)]:
+                # the /portal/ block alone decides when no other location takes the import URLs (nginx: exact, else longest prefix)
+                ("16M", [], False), ("16384k", [], False), ("0", [], False), ("25m", [], False), ("15m", [], True), ("64k", [], True),
+                # exact locations without their own limit inherit the server/http value, not the /portal/ block's
+                ("25m", routes, True), ("25m", routes[:1], True), ("25m", [r.replace(" = ", " ") for r in routes], True),
+                # exact locations with their own 25m: the /portal/ limit does not matter (the deploy's own nginx-portal.conf)
+                ("64k", big, False), ("64k", big[:1], True)]:
             with self.subTest(size=size, locations=locations):
                 sample = dump.replace("LIMIT", "client_max_body_size %s;" % size)
-                sample = sample.replace("ROUTES", " ".join(routes), 1).replace("ROUTES", " ".join(locations))
+                sample = sample.replace("ROUTES", "", 1).replace("ROUTES", " ".join(locations))
                 self.assertEqual(bool(ng._manual_import_warning(sample, "/portal/", "nginx", {})), warn)
         sample = dump.replace("portal.conf", "site-portal.inc")
         self.assertIsNone(ng._manual_import_warning(sample, "/portal/", "nginx", {}))

@@ -531,13 +531,16 @@ def _strip_managed_portal_content(text, managed_inc_paths=None):
 
 
 def _manual_import_warning(dump, portal_path, cname, mount_map):
-    """Walk nginx -T sections in include context so limits and routes stay in their server."""
+    """SA-PORTAL-49 (a warning, never a stop, never an edit): a hand-written /portal/ block in nginx -T (not the managed
+    site-portal.inc) through which the Zero Trust import cannot pass. For each import URL nginx picks the exact location,
+    else the longest prefix location, as nginx does; that location needs its own client_max_body_size of 16m or more
+    (0 = no limit). A location without one inherits the server/http value, which this check cannot see - counted as small."""
     parts = _NGINX_T_HDR_RE.split(_strip_managed_portal_content(dump))
     files = dict(zip(parts[1::2], parts[2::2]))
     if not files:
         return None
     prefix = portal_path.rstrip("/") + "/"
-    routes = {prefix + "api/zta/import/" + action for action in ("apply", "preview")}
+    routes = [prefix + "api/zta/import/" + action for action in ("apply", "preview")]
     servers = []
     # Keep quoted arguments together, including regexes containing braces.
     tokens = re.compile(r"""(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|(?:\\.|\$\{\w+\}|[^\s;{}"'\\])+)|[;{}]""")
@@ -554,14 +557,15 @@ def _manual_import_warning(dump, portal_path, cname, mount_map):
             server, location = stack[-1]
             if token == "{":
                 if args == ["server"]:
-                    server = {"prefixes": [], "routes": set()}
+                    server = {"locations": []}
                     servers.append(server)
                 location = None
-                if server and args in (["location", prefix], ["location", "^~", prefix]):
-                    location = {"file": path, "large": False}
-                    server["prefixes"].append(location)
-                elif server and len(args) == 3 and args[:2] == ["location", "="]:
-                    server["routes"].add(args[2])
+                if server and args[:1] == ["location"] and len(args) in (2, 3):
+                    kind, where = ("=", args[2]) if args[1] == "=" else (("prefix", args[2]) if args[1] == "^~" else
+                                                                       ((None, None) if len(args) == 3 else ("prefix", args[1])))
+                    if kind:
+                        location = {"file": path, "kind": kind, "path": where, "large": False}
+                        server["locations"].append(location)
                 stack.append((server, location))
             elif token == "}":
                 if len(stack) > 1:
@@ -577,21 +581,30 @@ def _manual_import_warning(dump, portal_path, cname, mount_map):
                     location["large"] = amount == 0 or amount >= 16 * 1024 ** 2
             args = []
 
+    def chosen(server, route):
+        exact = [loc for loc in server["locations"] if loc["kind"] == "=" and loc["path"] == route]
+        if exact:
+            return exact[-1]
+        fits = [loc for loc in server["locations"] if loc["kind"] == "prefix" and route.startswith(loc["path"])]
+        return max(fits, key=lambda loc: len(loc["path"])) if fits else None
+
     walk(parts[1], [(None, None)], set())
     for server in servers:
-        for location in server["prefixes"]:
-            if location["large"] and routes <= server["routes"]:
-                continue
-            path = _map_nginx_include_pattern(location["file"], mount_map=mount_map)[0]
-            missing = sorted(routes - server["routes"])
-            cause = ["missing exact location = %s" % route for route in missing]
-            if not location["large"]:
-                cause.append("portal block has no client_max_body_size of at least 16m")
-            return {"code": "SA-PORTAL-49", "phase": "before", "status": "warn", "blocking": False,
-                    "what": "hand-written %s block in %s" % (prefix, path),
-                    "fix": "the Zero Trust import needs client_max_body_size 25m there; "
-                           "a single-file nginx.conf mount needs podman restart %s after editing" % cname,
-                    "cause": "; ".join(cause)}
+        portal = [loc for loc in server["locations"] if loc["kind"] == "prefix" and loc["path"] == prefix]
+        if not portal:
+            continue                                    # this server does not serve the portal
+        small = [(route, chosen(server, route)) for route in routes]
+        small = [(route, loc) for route, loc in small if loc is None or not loc["large"]]
+        if not small:
+            continue
+        path = _map_nginx_include_pattern(portal[0]["file"], mount_map=mount_map)[0]
+        cause = ["%s goes to location %s%s without client_max_body_size of at least 16m"
+                 % (route, "= " if loc and loc["kind"] == "=" else "", loc["path"] if loc else "(none)") for route, loc in small]
+        return {"code": "SA-PORTAL-49", "phase": "before", "status": "warn", "blocking": False,
+                "what": "hand-written %s block in %s" % (prefix, path),
+                "fix": "the Zero Trust import needs client_max_body_size 25m there; "
+                       "a single-file nginx.conf mount needs podman restart %s after editing" % cname,
+                "cause": "; ".join(cause)}
     return None
 
 
@@ -989,11 +1002,6 @@ def _do_inspect(p):
             and srv["ssl_client_certificate"]
             and (srv["location_root_lines"] or srv["location_portal_lines"])
         )
-        if warning:
-            if parsed["has_managed_include"]:
-                parsed["foreign_conflict"] = True
-            else:
-                parsed["legacy_manual"] = True
         if not os.access(conf_path, os.W_OK) and not parsed["legacy_manual"]:
             checks.append({"code": "SA-PORTAL-15", "phase": "before", "status": "fail", "blocking": False,
                            "what": "Existing nginx server config not writable",

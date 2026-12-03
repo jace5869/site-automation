@@ -76,7 +76,7 @@ const fetch = async () => reply;
       const hint = status === 413 ? " - the upload is bigger than nginx allows (client_max_body_size in the /portal/ block; docs/PORTAL_ZERO_TRUST.md)" : "";
       await assert.rejects(request("test"), {message: "The web server refused it: HTTP " + status + " " + statusText + hint});
     }
-    reply = {status: 204, statusText: "No Content", ok: true, json: async () => JSON.parse("")};\n    assert.deepEqual(await request("test"), {});\n    reply = {ok: true, json: async () => ({result: "saved"})};
+    reply = {status: 200, statusText: "OK", ok: true, text: async () => "<html>sign in</html>"};\n    await assert.rejects(request("test"), /answered with a page, not data/);\n    reply = {status: 204, statusText: "No Content", ok: true, text: async () => ""};\n    assert.deepEqual(await request("test"), {});\n    reply = {status: 204, statusText: "No Content", ok: true, json: async () => JSON.parse("")};\n    assert.deepEqual(await request("test"), {});\n    reply = {ok: true, json: async () => ({result: "saved"})};
     assert.deepEqual(await request("test"), {result: "saved"});
     reply = {ok: false, status: 400, json: async () => ({error: "Invalid workbook"})};
     await assert.rejects(request("test"), {message: "Invalid workbook"});
