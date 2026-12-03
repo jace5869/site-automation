@@ -1527,6 +1527,8 @@ button.zta-kpi:hover {
   gap: 8px;
 }
 
+.zta-import-note { color: var(--muted); }
+
 .zta-alert {
   padding: 11px 14px;
   border-radius: 10px;

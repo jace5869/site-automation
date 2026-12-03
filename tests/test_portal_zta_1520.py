@@ -239,6 +239,62 @@ class ZtaUnitTests(unittest.TestCase):
         )
         return self.store.snapshot()["items"][0]
 
+    def test_thunderdome_workbook_round_trip(self):
+        tags = ["ZTR", "ZT Edge", "AppSS-CAM", "DCO", "ZTDX", "Endpoint", "DoD Policy", "DevSecOps"]
+        columns = ["Thunderdome Component (%s)" % tag for tag in tags]
+        headers = ["Operational Activity", "Expected Outcome",
+                   "Documentation (How does Technology satisfy Expected Outcome)", "Zero trust Target Level",
+                   "MJ Notes", "Key Capabilities to Validate"] + columns
+        raw = zt.write_xlsx([
+            ("Users", headers, [
+                ["Activity", "Outcome", "Supporting guide", "Advanced", "memo", "check",
+                 "text", " ", "0", "no", "", "marked", "", "1"],
+            ]),
+            ("Technology Owners", ["Assigned Tool", "Service Owner / Org"],
+             [["Tool", " Team / Lead / SITEA "], ["Other", "Owner"]]),
+        ])
+        self.import_file(raw, "tracker.xlsx")
+        snap = self.store.snapshot()
+        self.assertEqual(snap["components"], tags)
+        item = snap["items"][0]
+        self.assertEqual((item["documentation"], item["target_level"]), ("Supporting guide", "Advanced"))
+        self.assertEqual(item["components"], ["ZTR", "AppSS-CAM", "DCO", "Endpoint", "DevSecOps"])
+        owners = {t["technology"]: (t["service_owner"], t["org"]) for t in snap["technologies"]}
+        self.assertEqual(owners, {"Tool": ("Team / Lead", "SITEA"), "Other": ("Owner", "")})
+        _, preview = self.store.preview_import(raw, "tracker.xlsx")
+        self.assertEqual(preview["sheets"][0]["unmatched_columns"], [])
+        self.assertEqual(preview["sheets"][0]["no_field_columns"], ["MJ Notes", "Key Capabilities to Validate"])
+
+        # Keep a previously stored tag through a partial workbook and through export.
+        self.import_file(zt.write_csv(["Operational Activity", "Expected Outcome", "Components"],
+                                      [["Activity", "Outcome", "Endpoints, Telemetry"]]))
+        self.import_file(raw, "tracker.xlsx")
+        detail = self.store.get_item_detail(item["id"])["item"]
+        self.assertEqual(detail["components"], ["Endpoints", "Telemetry"] + item["components"])
+        _, exported, _, fname = self.store.export_data(fmt="xlsx")
+        rows = dict(zt.read_xlsx(exported))["All_Pillars"]
+        self.assertEqual([rows[1][rows[0].index(c)] for c in columns], ["x", "", "x", "x", "", "x", "", "x"])
+        result = self.import_file(exported, fname)
+        self.assertEqual((result["changed"], result["unchanged"], result["tech_changed"]), (0, 1, 0))
+
+    def test_missing_sheet_keys_and_prefix_rules(self):
+        raw = zt.write_xlsx([
+            ("Technology Owners", ["Toolbox", "Service Owner / Org"], [["tool", "owner"]]),
+            ("Device", ["Operational Activity"], [["activity"]]),
+            ("Users", ["Activity", "Outcome", "ZT Target Level", "Service Owner Comment (details)"],
+             [["activity", "outcome", "Target", "remark"]]),
+        ])
+        _, preview = self.store.preview_import(raw, "keys.xlsx")
+        owners, device, _ = preview["sheets"]
+        self.assertEqual(owners["missing_columns"], ["Technology"])
+        self.assertEqual(owners["unmatched_columns"], ["Toolbox"])
+        self.assertEqual(device["missing_columns"], ["Expected Outcome"])
+        self.assertEqual(preview["summary"]["errors"], 2)
+        result = self.import_file(raw, "keys.xlsx")
+        self.assertEqual((result["new"], result["tech_new"]), (1, 0))
+        item = self.store.snapshot()["items"][0]
+        self.assertEqual((item["target_level"], item["owner_comment"]), ("Target", "remark"))
+
     def test_partial_import_keeps_fields(self):
         before = self.seed_item()
         raw = b"Operational Activity,Expected Outcome,Documentation\nActivity,Outcome,New docs\n"

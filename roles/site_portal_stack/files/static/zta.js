@@ -1624,6 +1624,9 @@
         lb.appendChild(document.createTextNode(comp));
         cgrid.appendChild(lb);
       });
+      (item.components || []).forEach(function (comp) {
+        if (data.components.indexOf(comp) < 0) cgrid.appendChild(h("span", "zta-comp-chk", comp));
+      });
       cfld.appendChild(cgrid);
       form.appendChild(cfld);
       cols.appendChild(form);
@@ -1853,13 +1856,25 @@
       mb.appendChild(stbl);
 
       var unm = [];
+      var unmatchedCount = 0;
+      var noField = [];
       (prev.sheets || []).forEach(function (sh) {
         if (sh.unmatched_columns && sh.unmatched_columns.length) {
+          unmatchedCount += sh.unmatched_columns.length;
           unm.push(sh.name + ": " + sh.unmatched_columns.join(", "));
         }
+        if (sh.no_field_columns && sh.no_field_columns.length) {
+          noField.push(sh.name + ": " + sh.no_field_columns.join(", "));
+        }
+        if (sh.missing_columns && sh.missing_columns.length) {
+          mb.appendChild(h("div", "zta-alert err", sh.name + " skipped. Missing required columns: " + sh.missing_columns.join(", ")));
+        }
       });
+      if (noField.length) {
+        mb.appendChild(h("p", "zta-import-note", "Not imported (no field for them): " + noField.join(" | ")));
+      }
       if (unm.length) {
-        mb.appendChild(h("div", "zta-alert warn", "Unmatched columns (ignored): " + unm.join(" | ")));
+        mb.appendChild(h("div", "zta-alert warn", "Columns not imported (" + unmatchedCount + "): " + unm.join(" | ")));
       }
       if (prev.bad_statuses && prev.bad_statuses.length) {
         var btxt = prev.bad_statuses.slice(0, 8).map(function (b) {

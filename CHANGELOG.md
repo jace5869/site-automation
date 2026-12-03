@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.154.1 — 2026-12-03
+- Zero Trust workbook imports now read documentation, target level, Thunderdome tags and combined owner/organization columns. Exports include all eight Thunderdome columns. The preview identifies skipped sheets and lists fields the tracker does not store.
+- **To set up:** apply, run Site portal - deploy; then import the workbook again.
+
 ## 1.154.0 — 2026-12-03
 - **VMware - certificate mode history (`playbooks/vmware_cert_mode_history.yml`, `roles/vmware_vm/tasks/cert_mode_history.yml`, `site_vmware_cert_mode.py`, `plugins/filter/vmware_cert_mode_filters.py`):**
   - New read-only job template showing each vCenter's current `vpxd.certmgmt.mode` (`OptionManager`), retained paged `OptionManager.updateValues` tasks and `certmgmt` events (`TaskManager` / `EventManager`) with user, client IP, user agent, and oldest event read, ESXi host certificate issuers (VMCA vs Custom CA via `vmware_cert_vmca_issuers`) and `not-before` dates (reusing `site_vmware_certs` read), and redacted `vpxd` log matches via `DiagnosticManager` (evidence only, no SSH, reusing `site_vmware_logs` with `match_only: true`).

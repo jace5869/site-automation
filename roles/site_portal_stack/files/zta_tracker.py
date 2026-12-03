@@ -48,7 +48,10 @@ STATUSES = (
 
 TARGET_LEVELS = ("Target", "Advanced")
 
-COMPONENTS = (
+COMPONENTS = ("ZTR", "ZT Edge", "AppSS-CAM", "DCO", "ZTDX", "Endpoint", "DoD Policy", "DevSecOps")
+COMPONENT_HEADERS = tuple("Thunderdome Component (%s)" % c for c in COMPONENTS)
+
+_LEGACY_COMPONENTS = (
     "Identity",
     "Endpoints",
     "Applications",
@@ -87,7 +90,7 @@ ITEM_EXPORT_COLUMNS = (
     "Validated By",
     "Validated At",
     "Validation Note",
-)
+) + COMPONENT_HEADERS
 
 TECH_EXPORT_COLUMNS = (
     "Technology",
@@ -173,7 +176,7 @@ _STATUS_MAP = {
     "": "",
 }
 
-_COMP_MAP = {re.sub(r"[^a-z0-9]+", "", c.lower()): c for c in COMPONENTS}
+_COMP_MAP = {re.sub(r"[^a-z0-9]+", "", c.lower()): c for c in COMPONENTS + _LEGACY_COMPONENTS}
 
 _ITEM_COL_ALIASES = {
     "code": "code",
@@ -203,6 +206,8 @@ _ITEM_COL_ALIASES = {
     "supportingevidence": "supporting_evidence",
     "evidence": "supporting_evidence",
     "targetlevel": "target_level",
+    "zerotrusttargetlevel": "target_level",
+    "zttargetlevel": "target_level",
     "level": "target_level",
     "tier": "target_level",
     "serviceowner": "service_owner",
@@ -232,6 +237,8 @@ _ITEM_COL_ALIASES = {
 }
 
 _TECH_COL_ALIASES = {
+    "assignedtool": "technology",
+    "serviceownerorg": "owner_and_org",
     "technology": "technology",
     "tool": "technology",
     "toolname": "technology",
@@ -263,6 +270,31 @@ def clean_str(val, max_len=MAX_FIELD_LEN):
 
 def norm_key_token(s):
     return re.sub(r"[^a-z0-9]+", "", str(s or "").strip().lower())
+
+
+_NO_FIELD = {"mjnotes": None, "keycapabilitiestovalidate": None}
+
+
+def _header_aliases(fields):
+    aliases = {**fields, **_NO_FIELD}
+    return dict(sorted(aliases.items(), key=lambda pair: len(pair[0]), reverse=True))
+
+
+_ITEM_HEADERS = _header_aliases({
+    **_ITEM_COL_ALIASES, **_COMP_MAP,
+    **{norm_key_token(h): c for h, c in zip(COMPONENT_HEADERS, COMPONENTS)},
+})
+_OWNER_HEADERS = _header_aliases(_TECH_COL_ALIASES)
+
+
+def _header_field(header, aliases):
+    token = norm_key_token(header)
+    if token in aliases:
+        return aliases[token]
+    for alias, field in aliases.items():
+        if len(alias) >= 5 and token.startswith(alias):
+            return field
+    return ""
 
 
 def normalize_pillar(raw):
@@ -1066,7 +1098,7 @@ def _item_export_row(it):
         it.get("validated_by", ""),
         it.get("validated_at", ""),
         it.get("validation_note", ""),
-    ]
+    ] + ["x" if c in it["components"] else "" for c in COMPONENTS]
 
 
 def owner_label(owner, org):
@@ -1741,30 +1773,46 @@ class ZtaStore(object):
         total_errors = 0
 
         for sname, rows in sheets:
-            if not rows:
+            headers = [clean_str(h, 128) for h in rows[0]] if rows else []
+            is_tech_sheet = norm_key_token(sname) in ("technologyowners", "techowners", "tools", "technologies")
+            aliases = _OWNER_HEADERS if is_tech_sheet else _ITEM_HEADERS
+            col_map = {}
+            comp_cols = {}
+            unmatched = []
+            ignored = []
+            no_field = []
+            for idx, header in enumerate(headers):
+                if not header:
+                    continue
+                field = _header_field(header, aliases)
+                if field is None:
+                    no_field.append(header)
+                elif not field:
+                    unmatched.append(header)
+                elif field in IMPORT_IGNORED_COLS:
+                    ignored.append(header)
+                elif field in _COMP_MAP.values():
+                    comp_cols[idx] = field
+                else:
+                    col_map[idx] = field
+            report = {
+                "name": sname, "total_rows": max(0, len(rows) - 1),
+                "unmatched_columns": unmatched, "ignored_columns": ignored, "no_field_columns": no_field,
+            }
+            required = {"technology": "Technology"} if is_tech_sheet else {
+                "operational_activity": "Operational Activity", "expected_outcome": "Expected Outcome",
+            }
+            missing = [label for field, label in required.items() if field not in col_map.values()]
+            if missing:
+                total_errors += 1
                 sheet_reports.append({
-                    "name": sname, "kind": "skipped", "total_rows": 0,
-                    "new_count": 0, "changed_count": 0, "unchanged_count": 0, "error_count": 0,
-                    "unmatched_columns": [], "ignored_columns": [], "bad_statuses": [], "errors": [],
+                    **report, "kind": "skipped", "new_count": 0, "changed_count": 0, "unchanged_count": 0,
+                    "error_count": 1, "bad_statuses": [], "missing_columns": missing,
+                    "errors": [{"row": 1, "error": "Missing required columns: " + ", ".join(missing)}],
                 })
                 continue
 
-            headers = [clean_str(h, 128) for h in rows[0]]
-            norm_sname = norm_key_token(sname)
-            is_tech_sheet = norm_sname in ("technologyowners", "techowners", "tools", "technologies")
-
             if is_tech_sheet:
-                col_map = {}
-                unmatched = []
-                for idx, h in enumerate(headers):
-                    if not h:
-                        continue
-                    mapped = _TECH_COL_ALIASES.get(norm_key_token(h))
-                    if mapped:
-                        col_map[idx] = mapped
-                    else:
-                        unmatched.append(h)
-
                 new_c = chg_c = unc_c = err_c = 0
                 errs = []
                 for r_no, r in enumerate(rows[1:], start=2):
@@ -1776,10 +1824,15 @@ class ZtaStore(object):
                         else:
                             limit = {"technology": 255, "service_owner": 255, "org": 128}.get(field, MAX_FIELD_LEN)
                             rec[field] = clean_str(val, limit)
-                    if "service_owner" in rec:
-                        owner, org = split_owner_org(rec["service_owner"], rec.get("org"))
+                    if "owner_and_org" in rec:
+                        value = rec.pop("owner_and_org")
+                        owner, sep, org = value.rpartition("/")
+                        rec["service_owner"] = clean_str(owner if sep else value, 255)
+                        rec["org"] = clean_str(org if sep else "", 128)
+                    elif "service_owner" in rec and "org" not in rec:
+                        owner, org = split_owner_org(rec["service_owner"])
                         rec["service_owner"] = owner
-                        if org or "org" in rec:
+                        if org:
                             rec["org"] = org
                     if not rec.get("technology"):
                         err_c += 1
@@ -1800,42 +1853,14 @@ class ZtaStore(object):
                             unc_c += 1
                 total_errors += err_c
                 sheet_reports.append({
-                    "name": sname, "kind": "technology_owners", "total_rows": max(0, len(rows) - 1),
+                    **report, "kind": "technology_owners",
                     "new_count": new_c, "changed_count": chg_c, "unchanged_count": unc_c, "error_count": err_c,
-                    "unmatched_columns": unmatched, "ignored_columns": [], "bad_statuses": [], "errors": errs[:30],
+                    "bad_statuses": [], "errors": errs[:30],
                 })
                 continue
 
             # Item sheet (per-pillar, All_Pillars, or CSV)
             sheet_pillar = normalize_pillar(sname)
-            col_map = {}
-            comp_cols = {}
-            unmatched = []
-            ignored = []
-            for idx, h in enumerate(headers):
-                if not h:
-                    continue
-                nk = norm_key_token(h)
-                if nk in _ITEM_COL_ALIASES:
-                    mapped = _ITEM_COL_ALIASES[nk]
-                    if mapped in IMPORT_IGNORED_COLS:
-                        ignored.append(h)
-                    else:
-                        col_map[idx] = mapped
-                elif nk in _COMP_MAP:
-                    comp_cols[idx] = _COMP_MAP[nk]
-                else:
-                    unmatched.append(h)
-
-            if "operational_activity" not in col_map.values() or "expected_outcome" not in col_map.values():
-                sheet_reports.append({
-                    "name": sname, "kind": "skipped", "total_rows": max(0, len(rows) - 1),
-                    "new_count": 0, "changed_count": 0, "unchanged_count": 0, "error_count": 0,
-                    "unmatched_columns": unmatched, "ignored_columns": ignored, "bad_statuses": [],
-                    "errors": [{"row": 1, "error": "Missing required Operational Activity / Expected Outcome columns"}],
-                })
-                continue
-
             new_c = chg_c = unc_c = err_c = 0
             bad_statuses = []
             errs = []
@@ -1883,7 +1908,11 @@ class ZtaStore(object):
                 checked = {}
                 for c_idx, cname in comp_cols.items():
                     cell_v = clean_str(r[c_idx] if c_idx < len(r) else "", 16).lower()
-                    checked[cname] = cell_v in ("x", "1", "yes", "true", "y", "✓")
+                    if cname in COMPONENTS:
+                        checked[cname] = bool(cell_v)
+                    else:
+                        checked[cname] = cell_v in ("x", "1", "yes", "true", "y", "✓")
+                comps = [c for c in comps if c not in COMPONENTS or checked.get(c, True)]
                 comps.extend(c for c, selected in checked.items() if selected and c not in comps)
 
                 owner, org = split_owner_org(raw.get("service_owner", ""), raw.get("service_org"))
@@ -1954,9 +1983,8 @@ class ZtaStore(object):
 
             total_errors += err_c
             sheet_reports.append({
-                "name": sname, "kind": "items", "total_rows": max(0, len(rows) - 1),
+                **report, "kind": "items",
                 "new_count": new_c, "changed_count": chg_c, "unchanged_count": unc_c, "error_count": err_c,
-                "unmatched_columns": unmatched, "ignored_columns": ignored,
                 "bad_statuses": bad_statuses[:50], "errors": errs[:30],
             })
 
