@@ -110,6 +110,7 @@ aap_email_question_playbooks:
   - vm_snapshot_delete_picked.yml
   - vm_snapshot_report.yml
   - vm_vlan.yml
+  - vmware_cert_mode_history.yml
   - vmware_cert_renew.yml
   - vmware_cert_report.yml
   - vmware_cert_request.yml
