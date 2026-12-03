@@ -3589,7 +3589,7 @@ class Portal(object):
         return len(mac) == 64 and mac.isascii() and hmac.compare_digest(good, mac)
 
     # -- 1.78.0: the actions found in AAP (kept portal_discover_seconds), added to the built-in ones - which win on a name
-    def refresh(self, force=False):
+    def refresh(self, force=False, reread=False):
         """Read AAP for the actions it offers -> True when this call read it, False when it did not (kept, or another read is running)."""
         if not self.cfg.label or not self.cfg.aap_url:
             return False
@@ -3608,7 +3608,7 @@ class Portal(object):
                     self.found_whole = False
                     self.whole_at = 0.0
             else:
-                if force:                               # 1.153.1: Refresh from AAP reads every template again - a survey-only edit keeps `modified`
+                if reread:                              # 1.153.1: the Refresh button reads every template again - a survey-only edit keeps `modified`
                     with self.aap.lock:
                         self.aap.template_reads = {}
                 got = self.aap.discover(self.builtin)
@@ -3685,7 +3685,7 @@ class Portal(object):
             ago = time.time() - getattr(self, "forced_at", 0.0)
             if ago < self.FORCE_EVERY:
                 return max(1, int(ago))
-        if self.refresh(force=True):                    # another read was running: this click did not read, so it does not use the minute
+        if self.refresh(force=True, reread=True):       # another read was running: this click did not read, so it does not use the minute
             self.forced_at = time.time()
             self.last_at = 0
         return 0
