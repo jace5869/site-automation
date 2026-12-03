@@ -62,6 +62,12 @@ cert_renew_catalog_item: YOUR PKI ITEM           # its name exactly as the catal
 ## the request).
 # cert_renew_catalog_upload_table: ZZ_YYsc_cart_item
 
+## Selected assignment teams for this request, in preference order.
+# cert_request_team: []
+
+## Prepare a bulk ZIP of the CSRs for certificate request follow-up.
+# cert_request_zip: false
+
 # ---- check_certs ---------------------------------------------------------------------------------
 ## The CSR's attachment on the ticket: <common name>-<8 characters of the CSR's SHA-256>.<ext> (a
 ## new CSR, a new name). An instance that refuses .csr attachments (its allowed extensions, or

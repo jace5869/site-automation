@@ -55,6 +55,10 @@ File: `roles/aap_backup/defaults/main.yml`
 | `aap_backup_timer_bundle` | `false` | Also build and verify the air-gap bundle (playbooks/aap_backup_bundle.yml) after a verified backup succeeds. |
 | `aap_backup_timer_email_to` | `[]` | Optional recipient email address(es) for timer run result mail via the site mail relay settings (report_email_smtp_*). |
 | `aap_backup_timer_unit_name` | `"sa-aap-backup"` | systemd --user unit base name installed under ~/.config/systemd/user/ (creates <name>.service and <name>.timer). |
+| `aap_backup_timer_repo_dir` | (empty) | Repository used by the timer to run the backup playbooks (empty uses the playbook directory's parent). |
+| `aap_backup_timer_unit_dir` | (empty) | Directory for the user's systemd service and timer files (empty uses ~/.config/systemd/user). |
+| `aap_backup_timer_runner_path` | (empty) | Path for the generated backup runner script (empty lets the installer choose its location). |
+| `aap_backup_systemd_analyze_bin` | `systemd-analyze` | Command used to validate the timer's calendar expression. |
 | `aap_backup_loginctl_bin` | `"loginctl"` | Path or command name for loginctl on the AAP host used to verify loginctl enable-linger <aap_backup_user>. |
 | `aap_backup_ca_path` | (empty) | CA certificate bundle path for AAP API calls (empty = system trust store). |
 | `aap_backup_api_timeout` | `30` | Seconds per AAP API request for pre-backup active job lookup. |
@@ -1892,6 +1896,8 @@ File: `roles/servicenow/defaults/main.yml`
 | `cert_install_ritm` | (empty) | Linux and Windows: the request(s) to install from, named (the check templates' survey) - "RITM0012345", several with commas, or a list. Empty (the default) = each renewal's own catalog request, found by its CSR (cert_renew_servicenow: catalog). Named: only these requests are read, however they were opened - by hand, w… (all of it: the role file) |
 | `cert_install_ca_bundle` | (empty) | A CA bundle in YOUR repository that completes the chain when the PKI sends back only the .cer - e.g. the DoD PKI's PKCS7 bundle from cyber.mil: files/dod_pki_bundle.p7b (playbooks/files/; the .p7b, DER or PEM, a .pem, or the zip as downloaded). Only the CAs that signed the certificate are taken from it - its issuing C… (all of it: the role file) |
 | `cert_request_teams` | `[]` | Certificate request jobs (VMware, Linux and Windows). Inventory supplies the real group names. |
+| `cert_request_team` | `[]` | Selected assignment teams for this request, in preference order. |
+| `cert_request_zip` | `false` | Prepare a bulk ZIP of the CSRs for certificate request follow-up. |
 | `cert_request_team_hosts` | `{}` | Map each ServiceNow assignment group to its host globs for multi-team orders. |
 | `cert_request_one_ritm` | `true` | Create one catalog request per team for the run, or one for all CSRs when no team is selected. |
 | `cert_request_task_wait` | `120` | Seconds to wait for catalog tasks to appear before assigning the selected group. |
@@ -2096,7 +2102,14 @@ File: `roles/site_act/defaults/main.yml`
 | `site_act_url` | (empty) | one URL for this run; empty = site_act_urls |
 | `site_act_ca` | (empty) | a CA bundle file ON THE HOSTS for the provider's certificate; empty = the host's trust store |
 | `site_act_worker_model` | (empty) | 1.137.0: model tiers (docs/ADDING_ACT.md, "Model tiers"). A cheaper, faster WORKER model does the per-item first pass of the jobs that ask ACT about many items on the AAP side (the log analysis, the VMware alarms, capacity and right-sizing analyses, the STIG answer keys); the model above (the SMART one) gets what the… (all of it: the role file) |
-| `site_act_worker_models` | `{}` |  |
+| `site_act_worker_models` | `{}` | Worker model IDs by provider for jobs that use model tiers. |
+| `act_triage_dest_dir` | `/opt/act` | Directory containing the installed ACT executable on managed hosts. |
+| `act_triage_script_src` | `"{{ role_path ~ '/../../vendor/act/act' }}"` | ACT executable the controller copies for evidence analysis. |
+| `act_triage_env_pass` | `[FAKE_ACT_OUT, FAKE_ACT_CONFIG]` | Additional environment variables passed through the ACT launcher. |
+| `act_triage_key_env_names` | `[GENAI_KEY, GENAI_KEYS, ASKSAGE_KEY, ASKSAGE_API_KEY, ASKSAGE_KEYS, GENAI_BETA_KEY, GENAI…` | Environment variables whose credential values the launcher receives on standard input. |
+| `act_triage_pseudonymize` | `true` | Mask host and site names before sending evidence to the model. |
+| `act_triage_pseudo_names` | `[]` | Additional site names to mask in evidence. |
+| `act_triage_evidence_total_chars` | `1500000` | Maximum number of evidence characters per ACT question. |
 | `site_act_env` | `{}` | Any other ACT environment settings (advanced; these win over the ones above), e.g. {HTTPS_PROXY: "http://proxy.yoursite.mil:8080"}. See the top of vendor/act/act for the list. Every ACT job streams the model's answer (ACT_STREAM=1), so a firewall or proxy idle timeout does not cut a long answer ("connection reset by p… (all of it: the role file) |
 | `site_act_model_timeout` | `600` | Seconds the model may take for ONE answer, retries after a provider hiccup included (ACT's GENAI_TIMEOUT; ACT's own default, 90, is too short for a long analysis or a busy provider). Every ACT job uses it: the runbooks' use_act, the VMware alarms and capacity analyses, service watch. |
 | `site_act_timeout` | `1200` | seconds for one whole ACT run (several answers): keep it above site_act_model_timeout |
@@ -2969,7 +2982,7 @@ File: `roles/vmware_vm/defaults/main.yml`
 | `vm_pick_reboot_templates` | `[]` | e.g. ["VM - restart picked VMs (workflow)"] |
 | `vm_pick_reboot_question` | `vm_reboot_picks` | the question's Answer variable name |
 | `vm_pick_cert_request_templates` | `["VMware - certificate request"]` | Refresh the request survey by default. Set the install list to refresh directory install surveys too. |
-| `vm_pick_cert_install_templates` | `[]` |  |
+| `vm_pick_cert_install_templates` | `[]` | Install templates whose target survey choices are refreshed ([] disables refresh). |
 | `vm_pick_max_choices` | `200` | a list never has more choices than this (the rest is counted in the job's output) |
 | `vm_pick_snapshot_min_age_days` | `0` | The snapshots offered: at least this many days old (0 = any age) - those the snapshot cleanup could delete, and (vm_pick_snapshot_offer_held) the ones it holds back, each saying why. |
 | `vm_pick_snapshot_offer_held` | `true` | true = the held snapshots are offered too - a name that says keep, the excluded VMs, datacenters and clusters, the hosts of vmware_protected_groups (a database server, say), bigger than vm_snapshot_cleanup_max_size_gb or size unknown; the holds are for the automatic cleanup, a person picking chooses. Each such choice… (all of it: the role file) |
@@ -3132,6 +3145,7 @@ File: `roles/vmware_vm/defaults/main.yml`
 | `vmware_cert_install_verify_name` | `true` | Verify the issued certificate's SANs/CN match the target host before installing (SA-VMCERT-13). |
 | `vmware_cert_install_tls_verify` | `true` | Re-read the ESXi host's served TLS certificate via handshake after install and verify its SHA-256 fingerprint (SA-VMCERT-17). |
 | `vmware_cert_install_host_port` | `443` | TLS port checked on ESXi hosts after install |
+| `vmware_cert_install_host_tls_map` | `{}` | Override the TLS probe host and port for individual ESXi hosts during install checks. |
 | `vmware_cert_install_exit_maintenance` | `true` | Exit maintenance mode on ESXi hosts after install and TLS verification, only when connected and healthy (SA-VMCERT-07). |
 | `vmware_cert_install_trust_check` | `true` | The certificate the PKI put on the catalog request of a vCenter's or a host's CSR, installed where its key waits. A host's certificate: vCenter must trust its issuer, or it refuses the host after the replacement - the plan adds the CA chain (from the request) to vCenter's trusted roots when it is not there. false = do… (all of it: the role file) |
 | `vmware_cert_install_ritm` | (empty) | The request to install from: its number (RITM0012345) - the check reads that request alone, for the vCenter or host its CSR was made for (from the CSR's name), and hands it to the approval. The workflow's survey asks it. |

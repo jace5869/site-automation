@@ -1,6 +1,7 @@
 # Changelog
 
 ## 1.155.0 — 2026-12-03
+- Docs and settings reference complete again: added the host-side backup timer to the playbook list and documented backup, ACT, certificate request and VMware settings.
 - Portal requests show the HTTP status when nginx returns a non-JSON reply. HTTP 413 includes the Zero Trust upload-limit fix.
 - Closing the browser during a portal response no longer logs a traceback.
 - Deploy warns with SA-PORTAL-49 when a hand-written nginx portal block lacks an exact import route or the required upload limit. The summary identifies the file and the container to restart after editing a single-file mount.

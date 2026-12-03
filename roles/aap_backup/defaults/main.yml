@@ -109,6 +109,15 @@ aap_backup_timer_email_to: []
 # systemd --user unit base name installed under ~/.config/systemd/user/ (creates <name>.service and <name>.timer).
 aap_backup_timer_unit_name: "sa-aap-backup"
 
+# Repository used by the timer to run the backup playbooks (empty uses the playbook directory's parent).
+aap_backup_timer_repo_dir: ""
+# Directory for the user's systemd service and timer files (empty uses ~/.config/systemd/user).
+aap_backup_timer_unit_dir: ""
+# Path for the generated backup runner script (empty lets the installer choose its location).
+aap_backup_timer_runner_path: ""
+# Command used to validate the timer's calendar expression.
+aap_backup_systemd_analyze_bin: systemd-analyze
+
 # Path or command name for loginctl on the AAP host used to verify loginctl enable-linger <aap_backup_user>.
 aap_backup_loginctl_bin: "loginctl"
 

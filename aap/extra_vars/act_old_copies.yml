@@ -408,6 +408,9 @@
 ## one model for this run, whatever the provider (e.g. a survey answer); empty = site_act_models
 # site_act_model: ""
 
+## Directory containing the installed ACT executable on managed hosts.
+# act_triage_dest_dir: /opt/act
+
 ## where the old-copies check puts the jobs' ACT for a moment (a private folder, removed after); ""
 ## = the host's temp folder
 # site_act_stage_dir: ""

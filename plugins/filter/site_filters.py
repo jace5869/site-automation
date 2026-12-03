@@ -2754,30 +2754,18 @@ def report_tidy(report, notes=True, raw_keys=False, rules=None):
     other_secs = [s for s in normed if not isinstance(s, dict)]
 
     # R4: Collapse all notes; allow at most one primary summary open
-    primary_found = False
-    for s in sum_secs:
-        if s.get("primary_open"):
-            s["collapsed"] = False
-            primary_found = True
-    if not primary_found and sum_secs:
+    # The outage review defines its own opening state for its narrative and interactive timeline.
+    if not report.get("review_order"):
+        primary = next((s for s in sum_secs if s.get("primary_open")), None)
+        if primary is None:
+            primary = next((s for s in sum_secs if s.get("collapsed") is False), None)
+        if primary is None:
+            primary = next((s for s in sum_secs if not s.get("collapsed") and
+                            (s.get("status") in ("critical", "warning") or not srv_secs)), None)
+        if primary is None and sum_secs:
+            primary = sum_secs[0]
         for s in sum_secs:
-            if s.get("status") in ("critical", "warning") or not srv_secs:
-                if not s.get("collapsed", False):
-                    s["collapsed"] = False
-                    primary_found = True
-                    break
-        if not primary_found:
-            sum_secs[0]["collapsed"] = False
-            primary_found = True
-    first_open_used = False
-    for s in sum_secs:
-        if not s.get("collapsed", False):
-            if not first_open_used:
-                first_open_used = True
-            else:
-                s["collapsed"] = True
-        else:
-            s["collapsed"] = True
+            s["collapsed"] = s is not primary
     for s in note_secs:
         s["collapsed"] = True
 

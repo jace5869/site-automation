@@ -10,6 +10,7 @@ the tables' sticky heads under the lights, and every tile, table cell, chip and 
   python3 tests/test_festive.py      (the Chrome part skips without google-chrome or chromium)"""
 import datetime
 import http.server
+from html.parser import HTMLParser
 import json
 import os
 import re
@@ -667,20 +668,33 @@ class SleighAndSnowman(unittest.TestCase):
         for v in ("auto", "", None, "sideways", True):
             self.assertEqual(rw.motion_of(v), "auto", v)
         args = ([], "index.html", "Site automation", None, "2026-12-14 09:30 CET", (), "atlas")
-        self.assertIn('<html lang="en" class="motion-off">', rw.index_html(*args, motion=False))
-        self.assertIn('<html lang="en" class="motion-always">', rw.index_html(*args, motion="always"))
-        self.assertIn('<html lang="en">', rw.index_html(*args))
+
+        class RootTag(HTMLParser):
+            def handle_starttag(self, tag, attrs):
+                if tag == "html":
+                    self.attrs = dict(attrs)
+
+        def assert_motion(page, expected):
+            root = RootTag()
+            root.feed(page)
+            self.assertEqual(root.attrs["lang"], "en")
+            self.assertEqual(root.attrs.get("class"), expected)
+
+        assert_motion(rw.index_html(*args, motion=False), "motion-off")
+        assert_motion(rw.index_html(*args, motion="always"), "motion-always")
+        assert_motion(rw.index_html(*args), None)
         import test_report_hover as trh
         env = trh.EmailTiles()._env()
         for look in ("atlas", "brief", "ops"):
-            for v, cls in ((False, ' class="motion-off"'), ("off", ' class="motion-off"'), ("always", ' class="motion-always"'), ("auto", "")):
-                h = env.get_template("report_%s.html.j2" % look).render(_report=REPORT, _email_footer="", report_email_header_text="x", report_motion=v)
-                self.assertIn('<html lang="en"%s>' % cls, h, (look, v))
+            for v, cls in ((False, "motion-off"), ("off", "motion-off"), ("always", "motion-always"), ("auto", None)):
+                with self.subTest(look=look, motion=v):
+                    h = env.get_template("report_%s.html.j2" % look).render(_report=REPORT, _email_footer="", report_email_header_text="x", report_motion=v)
+                    assert_motion(h, cls)
         d = tempfile.mkdtemp()
         try:
             publish(d, "christmas", motion=False)
             with open(os.path.join(d, "index.html")) as fh:
-                self.assertRegex(fh.read(), r'<html [^>]*lang="en" class="motion-off">')
+                assert_motion(fh.read(), "motion-off")
         finally:
             shutil.rmtree(d, ignore_errors=True)
 

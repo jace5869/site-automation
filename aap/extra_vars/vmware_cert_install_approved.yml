@@ -31,6 +31,9 @@
 ## TLS port checked on ESXi hosts after install
 # vmware_cert_install_host_port: 443
 
+## Override the TLS probe host and port for individual ESXi hosts during install checks.
+# vmware_cert_install_host_tls_map: {}
+
 ## Exit maintenance mode on ESXi hosts after install and TLS verification, only when connected and
 ## healthy (SA-VMCERT-07).
 # vmware_cert_install_exit_maintenance: true

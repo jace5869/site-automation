@@ -233,7 +233,7 @@ vm_pick_reboot_templates: []             # e.g. ["VM - restart picked VMs (workf
 vm_pick_reboot_question: vm_reboot_picks       # the question's Answer variable name
 # Refresh the request survey by default. Set the install list to refresh directory install surveys too.
 vm_pick_cert_request_templates: ["VMware - certificate request"]
-vm_pick_cert_install_templates: []
+vm_pick_cert_install_templates: []   # Install templates whose target survey choices are refreshed ([] disables refresh).
 vm_pick_max_choices: 200                 # a list never has more choices than this (the rest is counted in the job's output)
 # The snapshots offered: at least this many days old (0 = any age) - those the snapshot cleanup could delete,
 # and (vm_pick_snapshot_offer_held) the ones it holds back, each saying why.
@@ -603,6 +603,8 @@ vmware_cert_install_verify_name: true
 # Re-read the ESXi host's served TLS certificate via handshake after install and verify its SHA-256 fingerprint (SA-VMCERT-17).
 vmware_cert_install_tls_verify: true
 vmware_cert_install_host_port: 443       # TLS port checked on ESXi hosts after install
+# Override the TLS probe host and port for individual ESXi hosts during install checks.
+vmware_cert_install_host_tls_map: {}
 # Exit maintenance mode on ESXi hosts after install and TLS verification, only when connected and healthy (SA-VMCERT-07).
 vmware_cert_install_exit_maintenance: true
 # The certificate the PKI put on the catalog request of a vCenter's or a host's CSR, installed where its key waits.

@@ -1467,6 +1467,9 @@
 ## one model for this run, whatever the provider (e.g. a survey answer); empty = site_act_models
 # site_act_model: ""
 
+## Directory containing the installed ACT executable on managed hosts.
+# act_triage_dest_dir: /opt/act
+
 ## Old copies of ACT on the hosts (1.53.0): an `act` someone put there by hand runs instead of the
 ## one the jobs install (/opt/act/act) when a person types act, with its own saved model. Every job
 ## that can run ACT on a host looks, ACT on or off, once per host

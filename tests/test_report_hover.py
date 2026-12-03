@@ -414,6 +414,9 @@ class RealChrome(unittest.TestCase):
         sel = "td.k-spark svg.spark"
         n = self.c.js("document.querySelectorAll(%s).length" % json.dumps(sel))
         self.assertEqual(n, 3)
+        # R4 starts secondary summaries folded. Open the trend table before hovering its lines.
+        self.c.js("(() => {const section = document.querySelector(%s).closest('details.sec'); "
+                  "if (!section.open) section.querySelector('summary').click()})()" % json.dumps(sel))
         for i in range(n):
             self.at(sel, i)
             x, y = self.c.js("(() => {const s = document.querySelectorAll(%s)[%d], r = s.getBoundingClientRect(), vb = s.viewBox.baseVal, "

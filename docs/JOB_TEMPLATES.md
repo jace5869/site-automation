@@ -254,6 +254,7 @@ credential ([TENABLE.md](TENABLE.md#step-3-the-job-template)).
 | AAP - backup | `playbooks/aap_backup.yml` | On demand or weekly (Check first); serialized | [AAP_BACKUP.md](AAP_BACKUP.md#step-3-run-aap---backup) |
 | AAP - list backup targets | `playbooks/aap_backup_targets.yml` | Setup or test (read-only; never picks) | [AAP_BACKUP.md](AAP_BACKUP.md#step-1-list-backup-targets) |
 | AAP - bundle for air-gap | `playbooks/aap_backup_bundle.yml` | On demand (Check first); serialized | [AAP_BACKUP.md](AAP_BACKUP.md#step-4-assemble-the-air-gap-bundle) |
+| AAP - host-side backup timer (shell-only, not a job template) | `playbooks/aap_backup_timer.yml` | Shell only on the AAP host as `ansible`; installs or removes the optional timer | [AAP_BACKUP.md](AAP_BACKUP.md#step-5-optional-retention-and-host-side-backup-timer) |
 | Site - readiness check | `playbooks/site_readiness_check.yml` | Setup or test (read-only) | [AIRGAP_READINESS.md](AIRGAP_READINESS.md#site---readiness-check) |
 | AAP - template variables audit | `playbooks/aap_template_audit.yml` | Report | [TEMPLATE_AUDIT.md](TEMPLATE_AUDIT.md#set-it-up-in-aap) |
 | Report website - copy | `playbooks/report_web_copy.yml` | Watch | [WEB_REPORTS.md](WEB_REPORTS.md#the-copy-job-report-templates-in-any-execution-environment) |

@@ -271,6 +271,10 @@ cert_install_ca_bundle: ""
 
 # Certificate request jobs (VMware, Linux and Windows). Inventory supplies the real group names.
 cert_request_teams: []
+# Selected assignment teams for this request, in preference order.
+cert_request_team: []
+# Prepare a bulk ZIP of the CSRs for certificate request follow-up.
+cert_request_zip: false
 # Map each ServiceNow assignment group to its host globs for multi-team orders.
 cert_request_team_hosts: {}
 # Create one catalog request per team for the run, or one for all CSRs when no team is selected.
