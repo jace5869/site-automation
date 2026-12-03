@@ -1882,6 +1882,9 @@
       if (unm.length) {
         mb.appendChild(h("div", "zta-alert warn", "Columns not imported (" + unmatchedCount + "): " + unm.join(" | ")));
       }
+      if (prev.cut_count) {
+        mb.appendChild(h("div", "zta-alert warn", "Cells shortened (" + prev.cut_count + "): " + prev.cut_examples.join("; ")));
+      }
       if (prev.bad_statuses && prev.bad_statuses.length) {
         var btxt = prev.bad_statuses.slice(0, 8).map(function (b) {
           return b.sheet + " row " + b.row + ": '" + b.raw_status + "'";

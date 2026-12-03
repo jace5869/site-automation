@@ -311,6 +311,13 @@ class ZtaUnitTests(unittest.TestCase):
         self.assertEqual((result["new"], result["tech_new"]), (1, 1))
         item = self.store.snapshot()["items"][0]
         self.assertNotIn("workbook_notes", item)
+        changed = zt.write_xlsx([
+            ("Users", ["Activity", "Outcome", "Technology", "MJ Notes"], [["A", "B", "Tool", "memo"]]),
+            ("Technology Owners", ["Tool", "Org", "Key Capabilities to Validate"], [["Tool", "SITEA", "check"]]),
+        ])
+        result = self.import_file(changed, "tracker.xlsx")
+        self.assertEqual((result["changed"], result["tech_changed"]), (1, 1))
+        self.assertEqual(self.store.snapshot()["items"][0]["technology"], "Tool")
         _, workbook, _, _ = self.store.export_data()
         sheets = dict(zt.read_xlsx(workbook))
         self.assertNotIn("MJ Notes", sheets["All_Pillars"][0])
@@ -335,15 +342,16 @@ class ZtaUnitTests(unittest.TestCase):
         self.import_file(raw, "tracker.xlsx")
         self.assertEqual(self.store.snapshot()["technologies"][0]["key_capabilities"], "check")
 
-    def test_missing_sheet_keys_and_prefix_rules(self):
+    def test_missing_sheet_keys_and_exact_aliases(self):
         raw = zt.write_xlsx([
             ("Technology Owners", ["Toolbox", "Service Owner / Org"], [["tool", "owner"]]),
             ("Device", ["Operational Activity"], [["activity"]]),
-            ("Users", ["Activity", "Outcome", "ZT Target Level", "Service Owner Comment (details)"],
-             [["activity", "outcome", "Target", "remark"]]),
+            ("Users", ["Activity", "Outcome", "ZT Target Level", "Service Owner", "Service Owner Email"],
+             [["activity", "outcome", "Target", "Owner", "contact"]]),
         ])
         _, preview = self.store.preview_import(raw, "keys.xlsx")
-        owners, device, _ = preview["sheets"]
+        owners, device, outcomes = preview["sheets"]
+        self.assertEqual(outcomes["unmatched_columns"], ["Service Owner Email"])
         self.assertEqual(owners["missing_columns"], ["Technology"])
         self.assertEqual(owners["unmatched_columns"], ["Toolbox"])
         self.assertEqual(device["missing_columns"], ["Expected Outcome"])
@@ -351,7 +359,39 @@ class ZtaUnitTests(unittest.TestCase):
         result = self.import_file(raw, "keys.xlsx")
         self.assertEqual((result["new"], result["tech_new"]), (1, 0))
         item = self.store.snapshot()["items"][0]
-        self.assertEqual((item["target_level"], item["owner_comment"]), ("Target", "remark"))
+        self.assertEqual((item["target_level"], item["service_owner"]), ("Target", "Owner"))
+
+    def test_separate_org_wins_on_both_sheets(self):
+        raw = zt.write_xlsx([
+            ("Users", ["Activity", "Outcome", "Org", "Service Owner / Org"],
+             [["A", "B", "SITEA", "Ops/Lead/Other"]]),
+            ("Technology Owners", ["Tool", "Service Owner / Org", "Org"],
+             [["Tool", "Ops", "SITEA"], ["Other", "Ops/Lead/Other", "SITEA"]]),
+        ])
+        self.import_file(raw, "owners.xlsx")
+        snap = self.store.snapshot()
+        item = snap["items"][0]
+        self.assertEqual((item["service_owner"], item["service_org"]), ("Ops/Lead", "SITEA"))
+        owners = {t["technology"]: (t["service_owner"], t["org"]) for t in snap["technologies"]}
+        self.assertEqual(owners, {"Tool": ("Ops", "SITEA"), "Other": ("Ops/Lead", "SITEA")})
+
+    def test_preview_counts_cut_cells_and_lists_first_ten(self):
+        long = "x" * (zt.MAX_FIELD_LEN + 1)
+        raw = zt.write_xlsx([
+            ("Users", ["Activity", "Outcome", "MJ Notes"], [[], ["A", "B", long]]),
+            ("Technology Owners", ["Tool", "Key Capabilities to Validate"],
+             [["Tool%d" % n, long] for n in range(10)]),
+        ])
+        code, preview = self.store.preview_import(raw, "tracker.xlsx")
+        self.assertEqual(code, 200)
+        self.assertEqual(preview["cut_count"], 11)
+        self.assertEqual(preview["cut_examples"], ["cut to 8000 characters: Users row 3 column C"] + [
+            "cut to 8000 characters: Technology Owners row %d column B" % n for n in range(2, 11)
+        ])
+        self.import_file(raw, "tracker.xlsx")
+        snap = self.store.snapshot()
+        self.assertEqual(snap["items"][0]["workbook_notes"], long[:-1])
+        self.assertEqual(snap["technologies"][0]["key_capabilities"], long[:-1])
 
     def test_partial_import_keeps_fields(self):
         before = self.seed_item()
@@ -410,9 +450,9 @@ class ZtaUnitTests(unittest.TestCase):
         ])
         self.import_file(raw, "owners.xlsx")
         saved = self.store.get_item_detail(item["id"])["item"]
-        self.assertEqual((saved["service_owner"], saved["service_org"]), ("Alex", "Org B"))
+        self.assertEqual((saved["service_owner"], saved["service_org"]), ("Alex / Org B", "Org A"))
         owners = {t["technology"]: (t["service_owner"], t["org"]) for t in self.store.snapshot()["technologies"]}
-        self.assertEqual(owners, {"Tool": ("Alex", "Org B"), "Other": ("Alex/Org B", "")})
+        self.assertEqual(owners, {"Tool": ("Alex / Org B", ""), "Other": ("Alex/Org B", "")})
 
     def test_reimport_blank_code_keeps_assigned_code_and_item_audit(self):
         raw = b"Code,Pillar,Operational Activity,Expected Outcome\n,Users,Activity,Outcome\n"

@@ -198,6 +198,7 @@ _ITEM_COL_ALIASES = {
     "tool": "technology",
     "mjnotes": "workbook_notes",
     "documentation": "documentation",
+    "documentationhowdoestechnologysatisfyexpectedoutcome": "documentation",
     "howthetechsatisfiesit": "documentation",
     "implementationnotes": "documentation",
     "status": "status",
@@ -213,6 +214,7 @@ _ITEM_COL_ALIASES = {
     "zttargetlevel": "target_level",
     "level": "target_level",
     "tier": "target_level",
+    "serviceownerorg": "owner_and_org",
     "serviceowner": "service_owner",
     "owner": "service_owner",
     "org": "service_org",
@@ -283,25 +285,10 @@ _MISSING_COLUMN_WARNING = (
 )
 
 
-def _header_aliases(fields):
-    return dict(sorted(fields.items(), key=lambda pair: len(pair[0]), reverse=True))
-
-
-_ITEM_HEADERS = _header_aliases({
+_ITEM_HEADERS = {
     **_ITEM_COL_ALIASES, **_COMP_MAP,
     **{norm_key_token(h): c for h, c in zip(COMPONENT_HEADERS, COMPONENTS)},
-})
-_OWNER_HEADERS = _header_aliases(_TECH_COL_ALIASES)
-
-
-def _header_field(header, aliases):
-    token = norm_key_token(header)
-    if token in aliases:
-        return aliases[token]
-    for alias, field in aliases.items():
-        if len(alias) >= 5 and token.startswith(alias):
-            return field
-    return ""
+}
 
 
 def normalize_pillar(raw):
@@ -423,20 +410,6 @@ def match_key_for(operational_activity, expected_outcome):
     return hashlib.sha256((a + "\0" + b).encode("utf-8")).hexdigest()
 
 
-def split_owner_org(owner_raw, org_raw=None):
-    owner = clean_str(owner_raw, 255)
-    if org_raw is None:
-        name, _, org = owner.partition(" / ")
-        return name.rstrip(), clean_str(org, 128)
-    org = clean_str(org_raw, 128)
-    if owner and not org:
-        m = re.match(r"^(.+?)\s*(?:·|\||/|-)\s*(Org\s+[A-Za-z0-9_-]+|[A-Za-z0-9 _-]+)$", owner)
-        if m and ("·" in owner or "|" in owner or "/" in owner):
-            owner = m.group(1).strip()
-            org = m.group(2).strip()
-    return owner, org
-
-
 def split_tools(tech_str):
     s = clean_str(tech_str, 2000)
     if not s:
@@ -527,7 +500,7 @@ class _WorkbookXmlBuilder(ET.TreeBuilder):
         raise ValueError("Workbook XML cannot contain a document type declaration.")
 
 
-def read_xlsx(raw_bytes):
+def read_xlsx(raw_bytes, numbered=False):
     """Read .xlsx bytes using stdlib zipfile + ElementTree -> [(sheet_name, rows_of_strings), ...]."""
     if len(raw_bytes) > MAX_IMPORT_BYTES:
         raise ValueError("File exceeds %d MB size limit." % (MAX_IMPORT_BYTES // (1024 * 1024)))
@@ -637,9 +610,12 @@ def read_xlsx(raw_bytes):
         for sname, spath in sheet_defs:
             sroot = read_xml(spath, is_sheet=True)
             rows = []
+            row_number = 0
             for row_el in sroot.iter():
                 if not (row_el.tag.endswith("}row") or row_el.tag == "row"):
                     continue
+                row_ref = row_el.get("r", "")
+                row_number = int(row_ref) if row_ref.isascii() and row_ref.isdigit() and len(row_ref) <= 7 else row_number + 1
                 cells = {}
                 max_col = -1
                 seq_col = 0
@@ -687,12 +663,12 @@ def read_xlsx(raw_bytes):
                 if max_col >= 0:
                     row_vals = [cells.get(i, "") for i in range(max_col + 1)]
                     if any(str(x).strip() for x in row_vals):
-                        rows.append(row_vals)
+                        rows.append((row_number, row_vals) if numbered else row_vals)
             out.append((sname, rows))
         return out
 
 
-def read_csv_bytes(raw_bytes):
+def read_csv_bytes(raw_bytes, numbered=False):
     if len(raw_bytes) > MAX_IMPORT_BYTES:
         raise ValueError("File exceeds %d MB size limit." % (MAX_IMPORT_BYTES // (1024 * 1024)))
     try:
@@ -700,7 +676,7 @@ def read_csv_bytes(raw_bytes):
     except UnicodeDecodeError:
         text = raw_bytes.decode("latin-1")
     reader = csv.reader(io.StringIO(text))
-    rows = [row for row in reader if any(str(c).strip() for c in row)]
+    rows = [(n, row) if numbered else row for n, row in enumerate(reader, 1) if any(str(c).strip() for c in row)]
     return [("CSV", rows)]
 
 
@@ -1812,10 +1788,10 @@ class ZtaStore(object):
         low = fname.lower()
         if low.endswith(".xlsx") or (not low.endswith(".csv") and raw_bytes[:2] == b"PK"):
             try:
-                return "xlsx", read_xlsx(raw_bytes)
+                return "xlsx", read_xlsx(raw_bytes, numbered=True)
             except (ET.ParseError, zipfile.BadZipFile, RuntimeError, NotImplementedError) as exc:
                 raise ValueError("Invalid .xlsx workbook.") from exc
-        return "csv", read_csv_bytes(raw_bytes)
+        return "csv", read_csv_bytes(raw_bytes, numbered=True)
 
     def _analyze_import(self, raw_bytes, filename, existing_items, existing_tech):
         fmt, sheets = self._parse_upload(raw_bytes, filename)
@@ -1827,20 +1803,22 @@ class ZtaStore(object):
         parsed_tech = {}       # tech.casefold() -> dict
         bad_statuses_all = []
         total_errors = 0
+        cut_count = 0
+        cut_examples = []
 
         for sname, rows in sheets:
-            headers = [clean_str(h, 128) for h in rows[0]] if rows else []
+            headers = rows[0][1] if rows else []
             is_tech_sheet = norm_key_token(sname) in ("technologyowners", "techowners", "tools", "technologies")
-            aliases = _OWNER_HEADERS if is_tech_sheet else _ITEM_HEADERS
+            aliases = _TECH_COL_ALIASES if is_tech_sheet else _ITEM_HEADERS
             col_map = {}
             comp_cols = {}
             unmatched = []
             ignored = []
             no_field = []
             for idx, header in enumerate(headers):
-                if not header:
+                if not header.strip():
                     continue
-                field = _header_field(header, aliases)
+                field = aliases.get(norm_key_token(header))
                 if field in self._missing_columns:
                     no_field.append(header)
                 elif not field:
@@ -1868,28 +1846,51 @@ class ZtaStore(object):
                 })
                 continue
 
+            limits = {"code": 32, "capability": 255, "service_owner": 255, "service_org": 128,
+                      "org": 128, "status": 256, "target_date": 64, "target_level": 64,
+                      "technology": 255 if is_tech_sheet else MAX_FIELD_LEN}
+            org_field = "org" if is_tech_sheet else "service_org"
+
+            def mapped_row(r_no, row):
+                nonlocal cut_count
+                values = {}
+                cut_columns = {}
+                combined = None
+
+                def limited(value, limit, idx):
+                    text = clean_str(value, None)
+                    if len(text) > limit:
+                        cut_columns.setdefault(idx, limit)
+                    return text[:limit]
+
+                for idx, field in col_map.items():
+                    val = unescape_spreadsheet_cell(row[idx]) if idx < len(row) else ""
+                    if field == "owner_and_org":
+                        combined = (idx, val)
+                    elif field in ("components", "pillars_to_validate", "pillar"):
+                        values[field] = val
+                    else:
+                        values[field] = limited(val, limits.get(field, MAX_FIELD_LEN), idx)
+                if combined is not None:
+                    idx, val = combined
+                    owner, sep, org = val.rpartition("/")
+                    values["service_owner"] = limited(owner if sep else val, 255, idx)
+                    values[org_field] = values.get(org_field) or limited(org if sep else "", 128, idx)
+                cut_count += len(cut_columns)
+                for idx in sorted(cut_columns):
+                    if len(cut_examples) == 10:
+                        break
+                    cut_examples.append("cut to %d characters: %s row %d column %s" %
+                                        (cut_columns[idx], sname, r_no, _idx_to_col_letters(idx)))
+                return values
+
             if is_tech_sheet:
                 new_c = chg_c = unc_c = err_c = 0
                 errs = []
-                for r_no, r in enumerate(rows[1:], start=2):
-                    rec = {}
-                    for idx, field in col_map.items():
-                        val = unescape_spreadsheet_cell(r[idx]) if idx < len(r) else ""
-                        if field == "pillars_to_validate":
-                            rec[field] = normalize_pillar_list(val)
-                        else:
-                            limit = {"technology": 255, "service_owner": 255, "org": 128}.get(field, MAX_FIELD_LEN)
-                            rec[field] = clean_str(val, limit)
-                    if "owner_and_org" in rec:
-                        value = rec.pop("owner_and_org")
-                        owner, sep, org = value.rpartition("/")
-                        rec["service_owner"] = clean_str(owner if sep else value, 255)
-                        rec["org"] = clean_str(org if sep else "", 128)
-                    elif "service_owner" in rec and "org" not in rec:
-                        owner, org = split_owner_org(rec["service_owner"])
-                        rec["service_owner"] = owner
-                        if org:
-                            rec["org"] = org
+                for r_no, r in rows[1:]:
+                    rec = mapped_row(r_no, r)
+                    if "pillars_to_validate" in rec:
+                        rec["pillars_to_validate"] = normalize_pillar_list(rec["pillars_to_validate"])
                     if not rec.get("technology"):
                         err_c += 1
                         errs.append({"row": r_no, "error": "Missing technology name"})
@@ -1901,7 +1902,7 @@ class ZtaStore(object):
                             new_c += 1
                         parsed_tech.setdefault(tk, {}).update(rec)
                     else:
-                        changes = {f: value for f, value in rec.items() if f != "technology" and value != prev[f]}
+                        changes = {f: value for f, value in rec.items() if f != "technology" and value != prev.get(f)}
                         if changes:
                             chg_c += 1
                             parsed_tech.setdefault(tk, {}).update(changes)
@@ -1922,13 +1923,10 @@ class ZtaStore(object):
             errs = []
             seen_in_sheet = set()
 
-            for r_no, r in enumerate(rows[1:], start=2):
-                raw = {}
-                for idx, field in col_map.items():
-                    raw[field] = unescape_spreadsheet_cell(r[idx]) if idx < len(r) else ""
-
-                op_act = clean_str(raw.get("operational_activity", ""), MAX_FIELD_LEN)
-                exp_out = clean_str(raw.get("expected_outcome", ""), MAX_FIELD_LEN)
+            for r_no, r in rows[1:]:
+                raw = mapped_row(r_no, r)
+                op_act = raw.get("operational_activity", "")
+                exp_out = raw.get("expected_outcome", "")
                 if not op_act and not exp_out:
                     continue
                 if not op_act or not exp_out:
@@ -1971,38 +1969,35 @@ class ZtaStore(object):
                 comps = [c for c in comps if c not in COMPONENTS or checked.get(c, True)]
                 comps.extend(c for c, selected in checked.items() if selected and c not in comps)
 
-                owner, org = split_owner_org(raw.get("service_owner", ""), raw.get("service_org"))
                 if mk in seen_in_sheet:
                     continue
                 seen_in_sheet.add(mk)
 
                 rec = {
-                    "code": clean_str(raw.get("code", ""), 32),
+                    "code": raw.get("code", ""),
                     "match_key": mk,
                     "pillar": pillar,
-                    "capability": clean_str(raw.get("capability", ""), 255),
+                    "capability": raw.get("capability", ""),
                     "operational_activity": op_act,
                     "expected_outcome": exp_out,
-                    "technology": clean_str(raw.get("technology", ""), MAX_FIELD_LEN),
-                    "documentation": clean_str(raw.get("documentation", ""), MAX_FIELD_LEN),
+                    "technology": raw.get("technology", ""),
+                    "documentation": raw.get("documentation", ""),
                     "status": status,
                     "target_date": target_date,
-                    "supporting_evidence": clean_str(raw.get("supporting_evidence", ""), MAX_FIELD_LEN),
+                    "supporting_evidence": raw.get("supporting_evidence", ""),
                     "target_level": level,
-                    "service_owner": owner,
-                    "service_org": org,
-                    "owner_comment": clean_str(raw.get("owner_comment", ""), MAX_FIELD_LEN),
+                    "service_owner": raw.get("service_owner", ""),
+                    "service_org": raw.get("service_org", ""),
+                    "owner_comment": raw.get("owner_comment", ""),
                     "components": comps,
                 }
 
                 if "workbook_notes" in raw:
-                    rec["workbook_notes"] = clean_str(raw["workbook_notes"])
+                    rec["workbook_notes"] = raw["workbook_notes"]
 
                 present = set(raw)
                 if target_date:
                     present.add("target_date")
-                if org:
-                    present.add("service_org")
                 if not rec["code"]:
                     present.discard("code")
                 earlier = parsed_items[mk][1] if mk in parsed_items else prev
@@ -2022,14 +2017,14 @@ class ZtaStore(object):
                     parsed_items[mk] = ("new", rec, [])
                 else:
                     changed_fields = {
-                        f: rec[f] for f in IMPORT_ITEM_FIELDS if f in present and prev[f] != rec[f]
+                        f: rec[f] for f in IMPORT_ITEM_FIELDS if f in present and prev.get(f) != rec[f]
                     }
                     if changed_fields:
                         chg_c += 1
                         merged = {**earlier, **changed_fields}
                         diffs = []
                         for f in IMPORT_ITEM_FIELDS:
-                            if prev[f] == merged[f]:
+                            if f in self._missing_columns or prev.get(f) == merged.get(f):
                                 continue
                             old, new = prev[f], merged[f]
                             if f == "components":
@@ -2080,6 +2075,8 @@ class ZtaStore(object):
                 "tech_changed": tech_chg,
                 "tech_unchanged": tech_unc,
             },
+            "cut_count": cut_count,
+            "cut_examples": cut_examples,
             "column_warning": _MISSING_COLUMN_WARNING if any(s["no_field_columns"] for s in sheet_reports) else "",
             "bad_statuses": bad_statuses_all[:50],
             "sample_changes": sample_changes,
