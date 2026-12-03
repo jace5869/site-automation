@@ -25,6 +25,7 @@ def load(name, *parts):
 
 # the modules import their shared vCenter code as Ansible does
 load("ansible.module_utils.site_vcenters", "roles", "vmware_vm", "module_utils", "site_vcenters.py")
+load("ansible.module_utils.site_esxcli", "roles", "vmware_vm", "module_utils", "site_esxcli.py")
 insights = load("site_servicenow_insights", "roles", "servicenow_insights", "library", "site_servicenow_insights.py")
 war = load("site_servicenow_war", "roles", "servicenow_war", "library", "site_servicenow_war.py")
 outage = load("site_outage_tickets", "roles", "vmware_vm", "library", "site_outage_tickets.py")
