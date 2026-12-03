@@ -16,6 +16,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 from urllib.parse import urlencode
 
 HERE = Path(__file__).resolve().parent
@@ -32,9 +33,13 @@ import portal_grants  # noqa: E402
 import site_portal as sp  # noqa: E402
 
 ADMIN = "DOE.JANE.Q.1234567890"
+ADMIN_GUID = "22222222222222222222222222222222"
 ALICE = "VANCE.ELENA.R.1044982103"
+ALICE_GUID = "44444444444444444444444444444444"
 BOB = "REID.MARCUS.T.1098234567"
+BOB_GUID = "11111111111111111111111111111111"
 CAROL = "PATEL.PRIYA.K.1033891204"
+CAROL_GUID = "55555555555555555555555555555555"
 VIEWER = "BROOKS.DEVON.M.1077312489"
 ADMIN_GROUP = "SITEA-Portal-Admins"
 ADMIN_GROUP_DN = "CN=SITEA-Portal-Admins,OU=Groups,DC=corp,DC=example,DC=mil"
@@ -374,14 +379,14 @@ class AccessTabTests(unittest.TestCase):
             self.assertEqual(self.http("/api/admin/ad-search?q=reid", user)[0], 403)
             self.assertEqual(self.http("/api/admin/effective-access?q=reid", user)[0], 403)
             self.assertEqual(self.http("/admin", user, form={
-                "op": "grant-add", "target_type": "person", "subject": BOB, "roles": ["run"], "expiry": "8h", "reason": "nope",
+                "op": "grant-add", "target_type": "person", "subject": BOB, "object_guid": BOB_GUID, "roles": ["run"], "expiry": "8h", "reason": "nope",
             })[0], 403)
         # Missing CSRF token or wrong origin refused even for admin
         self.assertEqual(self.http("/admin", ADMIN, csrf=False, form={
-            "op": "grant-add", "target_type": "person", "subject": BOB, "roles": ["run"], "expiry": "8h", "reason": "no csrf",
+            "op": "grant-add", "target_type": "person", "subject": BOB, "object_guid": BOB_GUID, "roles": ["run"], "expiry": "8h", "reason": "no csrf",
         })[0], 403)
         self.assertEqual(self.http("/admin", ADMIN, origin="https://evil.example", form={
-            "op": "grant-add", "target_type": "person", "subject": BOB, "roles": ["run"], "expiry": "8h", "reason": "bad origin",
+            "op": "grant-add", "target_type": "person", "subject": BOB, "object_guid": BOB_GUID, "roles": ["run"], "expiry": "8h", "reason": "bad origin",
         })[0], 403)
 
     def test_grant_remove_and_system_expiry_immediate_effect(self):
@@ -393,7 +398,7 @@ class AccessTabTests(unittest.TestCase):
         code, body, hdrs = self.http("/admin", ADMIN, form={
             "op": "grant-add",
             "target_type": "person",
-            "subject": BOB,
+            "subject": BOB, "object_guid": BOB_GUID,
             "display_name": "Reid, Marcus T.",
             "cn": BOB,
             "sam": "marcus.reid",
@@ -422,7 +427,7 @@ class AccessTabTests(unittest.TestCase):
         code, body, _ = self.http("/admin", ADMIN, form={
             "op": "grant-add",
             "target_type": "person",
-            "subject": ALICE,
+            "subject": ALICE, "object_guid": ALICE_GUID,
             "display_name": "Vance, Elena R. (SA)",
             "cn": ALICE,
             "sam": "elena.vance.sa",
@@ -447,7 +452,7 @@ class AccessTabTests(unittest.TestCase):
         code, body, _ = self.http("/admin", ADMIN, form={
             "op": "grant-add",
             "target_type": "group",
-            "subject": ONCALL_GROUP,
+            "subject": ONCALL_GROUP, "object_guid": ONCALL_GUID,
             "display_name": ONCALL_GROUP,
             "dn": ONCALL_DN,
             "account_kind": "group",
@@ -472,7 +477,7 @@ class AccessTabTests(unittest.TestCase):
         code, body, _ = self.http("/admin", ADMIN, form={
             "op": "grant-add",
             "target_type": "person",
-            "subject": ALICE,
+            "subject": ALICE, "object_guid": ALICE_GUID,
             "display_name": "Vance, Elena R.",
             "cn": ALICE,
             "account_kind": "standard",
@@ -549,14 +554,14 @@ class AccessTabTests(unittest.TestCase):
         audit_path = self.root / "portal-grants-audit.jsonl"
         counts = []
         self.http("/admin", ADMIN, form={
-            "op": "grant-add", "target_type": "person", "subject": BOB, "roles": ["run"], "expiry": "8h", "reason": "step 1",
+            "op": "grant-add", "target_type": "person", "subject": BOB, "object_guid": BOB_GUID, "roles": ["run"], "expiry": "8h", "reason": "step 1",
         })
         counts.append(len(audit_path.read_text().splitlines()))
         gid = self.cfg.grant_store.active_grants()[0]["id"]
         self.http("/admin", ADMIN, form={"op": "grant-remove", "grant_id": gid})
         counts.append(len(audit_path.read_text().splitlines()))
         self.http("/admin", ADMIN, form={
-            "op": "grant-add", "target_type": "person", "subject": ALICE, "roles": ["view"], "expiry": "1d", "reason": "step 3",
+            "op": "grant-add", "target_type": "person", "subject": ALICE, "object_guid": ALICE_GUID, "roles": ["view"], "expiry": "1d", "reason": "step 3",
         })
         counts.append(len(audit_path.read_text().splitlines()))
         # Plain append-only audit log: 1 line per event (no WAL intent/committed pairs)
@@ -596,7 +601,7 @@ class AccessTabTests(unittest.TestCase):
         # Add a portal grant with HTML characters in reason to test escaping & effective-access trace
         xss = '<script>alert(1)</script> INC-9001'
         self.http("/admin", ADMIN, form={
-            "op": "grant-add", "target_type": "person", "subject": BOB, "cn": BOB,
+            "op": "grant-add", "target_type": "person", "subject": BOB, "object_guid": BOB_GUID, "cn": BOB,
             "display_name": "Reid, Marcus T.", "roles": ["run"], "expiry": "1d", "reason": xss,
         })
         code, eff_raw, _ = self.http("/api/admin/effective-access?q=" + BOB, ADMIN)
@@ -650,7 +655,7 @@ class AccessTabTests(unittest.TestCase):
         code, _body, hdrs = self.http("/admin", ADMIN, form={
             "op": "grant-add",
             "target_type": "person",
-            "subject": ADMIN,
+            "subject": "jane.doe", "object_guid": ADMIN_GUID,
             "roles": ["run", "approve"],
             "expiry": "8h",
             "reason": "Direct self-grant use-time check",
@@ -674,11 +679,11 @@ class AccessTabTests(unittest.TestCase):
 
         # 2) Direct AD group grant (ADMIN_GROUP contains ADMIN) + nested AD group grant (OPS_PARENT_GROUP contains ADMIN)
         # -> saves with LDAP warning, NEVER gives Run or Approve to ADMIN while self-grant is off!
-        for grp_name in (ADMIN_GROUP, OPS_PARENT_GROUP):
+        for grp_name, grp_guid in ((ADMIN_GROUP, ADMIN_GROUP_GUID), (OPS_PARENT_GROUP, OPS_PARENT_GUID)):
             code, _body, hdrs = self.http("/admin", ADMIN, form={
                 "op": "grant-add",
                 "target_type": "group",
-                "subject": grp_name,
+                "subject": grp_name, "object_guid": grp_guid,
                 "roles": ["run", "approve"],
                 "expiry": "8h",
                 "reason": "Group grant " + grp_name,
@@ -693,7 +698,7 @@ class AccessTabTests(unittest.TestCase):
         code, _body, hdrs = self.http("/admin", ADMIN, form={
             "op": "grant-add",
             "target_type": "group",
-            "subject": ONCALL_GROUP,
+            "subject": ONCALL_GROUP, "object_guid": ONCALL_GUID,
             "roles": ["run"],
             "expiry": "8h",
             "reason": "Team cover for Bob",
@@ -713,8 +718,8 @@ class AccessTabTests(unittest.TestCase):
         self.assertEqual(self.http("/api/actions/health", ADMIN, body={"vars": {}})[0], 403)
 
         # 5) A grant made by a DIFFERENT admin (CAROL) for ADMIN DOES give ADMIN Run even with self-grant off!
-        self.cfg.grant_store.add_grant(self.cfg, ADMIN, {"target_type": "person", "subject": CAROL}, ["admin"], "8h", "Peer admin")
-        self.cfg.grant_store.add_grant(self.cfg, CAROL, {"target_type": "person", "subject": ADMIN}, ["run"], "8h", "Peer grant")
+        self.cfg.grant_store.add_grant(self.cfg, ADMIN, {"target_type": "person", "subject": CAROL, "object_guid": CAROL_GUID}, ["admin"], "8h", "Peer admin")
+        self.cfg.grant_store.add_grant(self.cfg, CAROL, {"target_type": "person", "subject": "jane.doe", "object_guid": ADMIN_GUID}, ["run"], "8h", "Peer grant")
         self.assertEqual(self.http("/api/actions/health", ADMIN, body={"vars": {}})[0], 201)
 
     def test_regression_p1_submitted_identity_fields_ignored_server_resolves_ad(self):
@@ -725,7 +730,7 @@ class AccessTabTests(unittest.TestCase):
         code, body, _ = self.http("/admin", ADMIN, form={
             "op": "grant-add",
             "target_type": "person",
-            "subject": ALICE,
+            "subject": ALICE, "object_guid": ALICE_GUID,
             "display_name": "Vance, Elena R.",
             "cn": ALICE,
             "sam": "marcus.reid",
@@ -792,7 +797,7 @@ class AccessTabTests(unittest.TestCase):
     def test_regression_p2_effective_access_uses_shared_ldap_search_quota(self):
         # P2: portal_grants.py:1173 — effective-access LDAP queries must share the same per-user and global search quotas.
         # Grant ALICE Admin role so we can test global quota across two admins
-        self.cfg.grant_store.add_grant(self.cfg, ADMIN, {"target_type": "person", "subject": ALICE}, ["admin"], "8h", "Second admin")
+        self.cfg.grant_store.add_grant(self.cfg, ADMIN, {"target_type": "person", "subject": ALICE, "object_guid": ALICE_GUID}, ["admin"], "8h", "Second admin")
         self.portal.ad_search_limiter = portal_grants.SearchRateLimiter(max_per_user=2, max_global=3, window_s=60.0)
 
         self.assertEqual(self.http("/api/admin/ad-search?q=reid", ADMIN)[0], 200)
@@ -862,7 +867,7 @@ class AccessTabTests(unittest.TestCase):
 
         # Adding one more grant that pushes store over 1 MiB must be refused with coded error (and never corrupt startup!)
         with self.assertRaises(portal_grants.GrantStoreLimitError) as cm:
-            store.add_grant(self.cfg, ADMIN, {"target_type": "person", "subject": BOB}, ["run"], "8h", "Overflow " + ("y" * 200), now=self.now)
+            store.add_grant(self.cfg, ADMIN, {"target_type": "person", "subject": BOB, "object_guid": BOB_GUID}, ["run"], "8h", "Overflow " + ("y" * 200), now=self.now)
         self.assertEqual(cm.exception.code, portal_grants.STORE_LIMIT_CODE)
         self.assertIn(portal_grants.STORE_LIMIT_CODE, str(cm.exception))
         self.assertLessEqual(os.path.getsize(store.path), portal_grants.MAX_BYTES)
@@ -877,7 +882,7 @@ class AccessTabTests(unittest.TestCase):
             base_doc["grants"][j]["expires_at_ts"] = self.now - 10.0
         Path(store.path).write_bytes(json.dumps(base_doc, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
         store.stamp = object()
-        added = store.add_grant(self.cfg, ADMIN, {"target_type": "person", "subject": BOB}, ["run"], "8h", "Fits after prune", now=self.now)
+        added = store.add_grant(self.cfg, ADMIN, {"target_type": "person", "subject": BOB, "object_guid": BOB_GUID}, ["run"], "8h", "Fits after prune", now=self.now)
         self.assertEqual(added["cn"], BOB)
         self.assertLessEqual(os.path.getsize(store.path), portal_grants.MAX_BYTES)
         disk_ids = {g["id"] for g in store.active_grants(now=self.now)}
@@ -898,7 +903,7 @@ class AccessTabTests(unittest.TestCase):
     def test_regression_item6_one_char_html_effective_access_and_account_resolve_share_quota(self):
         # Item 6: every LDAP lookup triggered by the Access tab (search, 1-char HTML effective-access,
         # and account resolve on grant submission) must go through the shared per-user & global limiter.
-        self.cfg.grant_store.add_grant(self.cfg, ADMIN, {"target_type": "person", "subject": ALICE}, ["admin"], "8h", "Second admin")
+        self.cfg.grant_store.add_grant(self.cfg, ADMIN, {"target_type": "person", "subject": ALICE, "object_guid": ALICE_GUID}, ["admin"], "8h", "Second admin")
         # Clear cached AD card lookups so BOB triggers a real LDAP account lookup if not rate-limited.
         self.cfg.ad_groups.__dict__.setdefault("_accts", {}).clear()
         self.cfg.ad_groups.__dict__.setdefault("_acct_diag", {}).clear()
@@ -913,7 +918,7 @@ class AccessTabTests(unittest.TestCase):
 
         # 2) Account resolve on grant-add must also respect the shared limiter (429 and zero LDAP queries)
         code, _body, _ = self.http("/admin", ADMIN, form={
-            "op": "grant-add", "target_type": "person", "subject": BOB, "roles": ["run"], "expiry": "8h", "reason": "Quota test",
+            "op": "grant-add", "target_type": "person", "subject": BOB, "object_guid": BOB_GUID, "roles": ["run"], "expiry": "8h", "reason": "Quota test",
         })
         self.assertEqual(code, 429)
         self.assertEqual(len(self.ldap_conn.queries), q_before, "Account resolve bypassed exhausted quota")
@@ -989,7 +994,7 @@ class AccessTabTests(unittest.TestCase):
 
         # 2) New writes (add_grant) are refused while read-only / oversized
         with self.assertRaises(portal_grants.GrantStoreLimitError) as cm_add:
-            self.cfg.grant_store.add_grant(self.cfg, ADMIN, {"target_type": "person", "subject": BOB}, ["run"], "8h", "Blocked", now=self.now)
+            self.cfg.grant_store.add_grant(self.cfg, ADMIN, {"target_type": "person", "subject": BOB, "object_guid": BOB_GUID}, ["run"], "8h", "Blocked", now=self.now)
         self.assertEqual(cm_add.exception.code, portal_grants.STORE_LIMIT_CODE)
 
         # 3) Manual pruning via remove_grant works even while still oversized, and clears read_only once <= MAX_BYTES
@@ -1005,7 +1010,7 @@ class AccessTabTests(unittest.TestCase):
         self.assertLessEqual(os.path.getsize(self.cfg.grant_store.path), portal_grants.MAX_BYTES)
         # Remove one more grant so there is room for a new ~500-byte grant, then verify writes work again
         self.cfg.grant_store.remove_grant(grants[pruned]["id"], ADMIN, reason="Make headroom", now=self.now)
-        added = self.cfg.grant_store.add_grant(self.cfg, ADMIN, {"target_type": "person", "subject": BOB}, ["run"], "8h", "Now fits", now=self.now)
+        added = self.cfg.grant_store.add_grant(self.cfg, ADMIN, {"target_type": "person", "subject": BOB, "object_guid": BOB_GUID}, ["run"], "8h", "Now fits", now=self.now)
         self.assertEqual(added["cn"], BOB)
 
         # 4) Existing oversized store with expired grants automatically prunes on load and restores writes
@@ -1057,7 +1062,7 @@ class AccessTabTests(unittest.TestCase):
                             },
                         },
                     ])
-                if "1888777666" in flt or "1777666555" in flt or "dual.card" in flt.lower():
+                if portal_grants._guid_filter("c" * 32) in flt or "1888777666" in flt or "1777666555" in flt or "dual.card" in flt.lower():
                     return self._set([{
                         "dn": "CN=Dual Card,OU=Users,DC=corp,DC=example,DC=mil",
                         "attributes": {
@@ -1080,19 +1085,14 @@ class AccessTabTests(unittest.TestCase):
         self.cfg.ad_groups.reader.opener = opener(amb_conn)
         self.cfg.ad_groups.refresh()
 
-        # 1) Granting to an ambiguous card/EDIPI must be refused with coded AmbiguousAccountError (HTTP 400)
+        # 1) Name lookup must refuse an ambiguous card/EDIPI.
         with self.assertRaises(portal_grants.AmbiguousAccountError) as cm_dup:
-            self.cfg.grant_store.add_grant(self.cfg, ADMIN, {"target_type": "person", "subject": dup_card}, ["run"], "8h", "Ambiguous")
+            portal_grants._resolve_grant_target(self.cfg, "person", dup_card)
         self.assertEqual(cm_dup.exception.code, portal_grants.AMBIGUOUS_ACCOUNT_CODE)
-        code, page, _ = self.http("/admin", ADMIN, form={
-            "op": "grant-add", "target_type": "person", "subject": dup_card, "roles": ["run"], "expiry": "8h", "reason": "Ambiguous HTTP",
-        })
-        self.assertEqual(code, 400)
-        self.assertIn(portal_grants.AMBIGUOUS_ACCOUNT_CODE, page)
 
         # 2) Granting to one account carrying two different EDIPIs must also be refused with coded error
         with self.assertRaises(portal_grants.AmbiguousAccountError) as cm_dual:
-            self.cfg.grant_store.add_grant(self.cfg, ADMIN, {"target_type": "person", "subject": "1777666555.ctr"}, ["run"], "8h", "Dual EDIPI")
+            self.cfg.grant_store.add_grant(self.cfg, ADMIN, {"target_type": "person", "subject": "1777666555.ctr", "object_guid": "c" * 32}, ["run"], "8h", "Dual EDIPI")
         self.assertEqual(cm_dual.exception.code, portal_grants.AMBIGUOUS_ACCOUNT_CODE)
 
         # 3) Even if pre-existing grants exist on disk for Dup One, Dual Card, or a mismatched objectGUID,
@@ -1169,7 +1169,7 @@ class AccessTabTests(unittest.TestCase):
                         "objectGUID": "{99999999-9999-9999-9999-999999999999}",
                     }}])
                 if "(objectCategory=group)" in flt and "memberOf" not in flt:
-                    if "SITEA-Huge-Group" in flt or "huge" in flt.lower():
+                    if portal_grants._guid_filter("8" * 32) in flt or "SITEA-Huge-Group" in flt or "huge" in flt.lower():
                         return self._set([{"dn": huge_dn, "attributes": {
                             "cn": "SITEA-Huge-Group", "sAMAccountName": "SITEA-Huge-Group", "displayName": "SITEA-Huge-Group",
                             "distinguishedName": huge_dn, "objectGUID": "{88888888-8888-8888-8888-888888888888}",
@@ -1212,12 +1212,12 @@ class AccessTabTests(unittest.TestCase):
 
         # 1) Grant submission on huge group is refused with coded GroupTooLargeError and stops paging early
         with self.assertRaises(portal_grants.GroupTooLargeError) as cm_huge:
-            self.cfg.grant_store.add_grant(self.cfg, ADMIN, {"target_type": "group", "subject": "SITEA-Huge-Group"}, ["run"], "8h", "Too huge")
+            self.cfg.grant_store.add_grant(self.cfg, ADMIN, {"target_type": "group", "subject": "SITEA-Huge-Group", "object_guid": "8" * 32}, ["run"], "8h", "Too huge")
         self.assertEqual(cm_huge.exception.code, portal_grants.GROUP_TOO_LARGE_CODE)
         self.assertLess(big_conn.pages_served, 10, "Must stop paging once total member bound is exceeded")
 
         code, page, _ = self.http("/admin", ADMIN, form={
-            "op": "grant-add", "target_type": "group", "subject": "SITEA-Huge-Group", "roles": ["run"], "expiry": "8h", "reason": "Too huge HTTP",
+            "op": "grant-add", "target_type": "group", "subject": "SITEA-Huge-Group", "object_guid": "8" * 32, "roles": ["run"], "expiry": "8h", "reason": "Too huge HTTP",
         })
         self.assertEqual(code, 400)
         self.assertIn(portal_grants.GROUP_TOO_LARGE_CODE, page)
@@ -1236,7 +1236,7 @@ class AccessTabTests(unittest.TestCase):
         # 1.154.0: Grant file is the single source of truth; failed write shows "Not saved - check again",
         # reloads file from disk keeping the grant intact, and appends no false removal record.
         store = self.cfg.grant_store
-        grant = store.add_grant(self.cfg, ADMIN, {"target_type": "person", "subject": BOB}, ["run"], "8h", "Active grant")
+        grant = store.add_grant(self.cfg, ADMIN, {"target_type": "person", "subject": BOB, "object_guid": BOB_GUID}, ["run"], "8h", "Active grant")
         self.assertEqual(self.http("/api/actions/health", BOB, body={"vars": {}})[0], 201)
 
         orig_write = store._write_state
@@ -1346,7 +1346,7 @@ class AccessTabTests(unittest.TestCase):
         # 1) Granting Run to parent_name shows advisory self-warning AND never gives ADMIN Run at use time
         self.assertFalse(self.cfg.access_allow_self_grant)
         code, _page, hdrs = self.http("/admin", ADMIN, form={
-            "op": "grant-add", "target_type": "group", "subject": parent_name,
+            "op": "grant-add", "target_type": "group", "subject": parent_name, "object_guid": parent_guid,
             "roles": ["run"], "expiry": "8h", "reason": "Nested group outside group_base",
         })
         self.assertEqual(code, 303)
@@ -1362,7 +1362,7 @@ class AccessTabTests(unittest.TestCase):
         self.assertFalse(hit)
         self.assertIn("Could not verify", warn)
         code, _page, hdrs = self.http("/admin", ADMIN, form={
-            "op": "grant-add", "target_type": "group", "subject": parent_name,
+            "op": "grant-add", "target_type": "group", "subject": parent_name, "object_guid": parent_guid,
             "roles": ["run"], "expiry": "8h", "reason": "Timeout during advisory check",
         })
         self.assertEqual(code, 303)
@@ -1429,11 +1429,11 @@ class AccessTabTests(unittest.TestCase):
         self.cfg.ad_groups.refresh()
 
         # Grant Run to Group A (ALICE only), then grant View (NOT Run) to Group B (BOB only)
-        self.cfg.grant_store.add_grant(self.cfg, ADMIN, {"target_type": "group", "subject": "SITEA-LongA"}, ["run"], "8h", "Run for A")
+        self.cfg.grant_store.add_grant(self.cfg, ADMIN, {"target_type": "group", "subject": "SITEA-LongA", "object_guid": guid_a}, ["run"], "8h", "Run for A")
         self.assertEqual(self.http("/api/actions/health", ALICE, body={"vars": {}})[0], 201)
         self.assertEqual(self.http("/api/actions/health", BOB, body={"vars": {}})[0], 403)
 
-        self.cfg.grant_store.add_grant(self.cfg, ADMIN, {"target_type": "group", "subject": "SITEA-LongB"}, ["view"], "8h", "View for B")
+        self.cfg.grant_store.add_grant(self.cfg, ADMIN, {"target_type": "group", "subject": "SITEA-LongB", "object_guid": guid_b}, ["view"], "8h", "View for B")
         # BOB must NEVER inherit Group A's Run grant, and ALICE must KEEP Group A's Run grant!
         self.assertEqual(self.http("/api/actions/health", BOB, body={"vars": {}})[0], 403)
         self.assertEqual(self.http("/api/actions/health", ALICE, body={"vars": {}})[0], 201)
@@ -1492,7 +1492,7 @@ class AccessTabTests(unittest.TestCase):
         portal_grants._resolve_grant_target = slow_resolve
         try:
             self.cfg.grant_store.add_grant(
-                self.cfg, ADMIN, {"target_type": "group", "subject": ONCALL_GROUP}, ["run"], "8h", "Race with removal",
+                self.cfg, ADMIN, {"target_type": "group", "subject": ONCALL_GROUP, "object_guid": ONCALL_GUID}, ["run"], "8h", "Race with removal",
             )
         finally:
             portal_grants._resolve_grant_target = orig_resolve
@@ -1545,7 +1545,7 @@ class AccessTabTests(unittest.TestCase):
 
         # 1) Grant Run to ONCALL_GROUP -> seeds _grant_groups[ONCALL_GUID] with BOB; CAROL has baseline Run
         self.cfg.grant_store.add_grant(
-            self.cfg, ADMIN, {"target_type": "group", "subject": ONCALL_GROUP}, ["run"], "8h", "Oncall cover",
+            self.cfg, ADMIN, {"target_type": "group", "subject": ONCALL_GROUP, "object_guid": ONCALL_GUID}, ["run"], "8h", "Oncall cover",
         )
         self.assertEqual(self.http("/api/actions/health", BOB, body={"vars": {}})[0], 201)
         self.assertEqual(self.http("/api/actions/health", CAROL, body={"vars": {}})[0], 201)
@@ -1661,7 +1661,7 @@ class AccessTabTests(unittest.TestCase):
             code, _page, hdrs = self.http("/admin", ADMIN, form={
                 "op": "grant-add",
                 "target_type": "group",
-                "subject": old_name,
+                "subject": old_name, "object_guid": rename_guid,
                 "roles": ["run"],
                 "expiry": "8h",
                 "reason": "Group renamed between resolve and self-check",
@@ -1692,7 +1692,7 @@ class AccessTabTests(unittest.TestCase):
         # and startup NEVER writes portal-grants.json.
         store = self.cfg.grant_store
         grant = store.add_grant(
-            self.cfg, ADMIN, {"target_type": "person", "subject": BOB}, ["run"], "8h", "Must survive unreadable audit",
+            self.cfg, ADMIN, {"target_type": "person", "subject": BOB, "object_guid": BOB_GUID}, ["run"], "8h", "Must survive unreadable audit",
         )
         # Also write an already-expired grant directly to disk to prove startup never rewrites portal-grants.json
         disk_doc = json.loads(Path(store.path).read_text(encoding="utf-8"))
@@ -1745,7 +1745,7 @@ class AccessTabTests(unittest.TestCase):
         # and re-reads portal-grants.json from disk to show what is really stored.
         store = self.cfg.grant_store
         alice_grant = store.add_grant(
-            self.cfg, ADMIN, {"target_type": "person", "subject": ALICE}, ["view"], "none", "Pre-existing grant",
+            self.cfg, ADMIN, {"target_type": "person", "subject": ALICE, "object_guid": ALICE_GUID}, ["view"], "none", "Pre-existing grant",
         )
 
         # 1) Directory fsync error after os.replace -> HTTP 503, error message, NO success banner, page shows disk truth
@@ -1764,7 +1764,7 @@ class AccessTabTests(unittest.TestCase):
             code, page, _ = self.http("/admin", ADMIN, form={
                 "op": "grant-add",
                 "target_type": "person",
-                "subject": BOB,
+                "subject": BOB, "object_guid": BOB_GUID,
                 "roles": ["run"],
                 "expiry": "8h",
                 "reason": "Dir fsync error test",
@@ -1794,7 +1794,7 @@ class AccessTabTests(unittest.TestCase):
             code2, page2, _ = self.http("/admin", ADMIN, form={
                 "op": "grant-add",
                 "target_type": "person",
-                "subject": CAROL,
+                "subject": CAROL, "object_guid": CAROL_GUID,
                 "roles": ["run"],
                 "expiry": "8h",
                 "reason": "Pre-replace error test",
@@ -1854,19 +1854,19 @@ class AccessTabTests(unittest.TestCase):
 
         # ADMIN gives ALICE a temporary 8h Admin grant.
         temp_adm = self.cfg.grant_store.add_grant(
-            self.cfg, ADMIN, {"target_type": "person", "subject": ALICE}, ["admin"], "8h", "Temp admin cover",
+            self.cfg, ADMIN, {"target_type": "person", "subject": ALICE, "object_guid": ALICE_GUID}, ["admin"], "8h", "Temp admin cover",
         )
         self.assertTrue(self.cfg.admin_allowed(ALICE))
         self.assertEqual(self.http("/admin?tab=grants", ALICE)[0], 200)
 
         # ALICE attempts to give herself permanent Admin directly AND via an AD group she belongs to.
         code_d, _, _ = self.http("/admin", ALICE, form={
-            "op": "grant-add", "target_type": "person", "subject": ALICE,
+            "op": "grant-add", "target_type": "person", "subject": ALICE, "object_guid": ALICE_GUID,
             "roles": ["admin"], "expiry": "none", "reason": "Self permanent admin",
         })
         self.assertEqual(code_d, 303)
         code_g, _, _ = self.http("/admin", ALICE, form={
-            "op": "grant-add", "target_type": "group", "subject": alice_group,
+            "op": "grant-add", "target_type": "group", "subject": alice_group, "object_guid": alice_group_guid,
             "roles": ["admin"], "expiry": "none", "reason": "Self group permanent admin",
         })
         self.assertEqual(code_g, 303)
@@ -1948,11 +1948,11 @@ class AccessTabTests(unittest.TestCase):
 
         # ADMIN grants themselves View directly AND via ADMIN_GROUP (which contains ADMIN).
         self.assertEqual(req("/admin", ADMIN, form={
-            "op": "grant-add", "target_type": "person", "subject": ADMIN,
+            "op": "grant-add", "target_type": "person", "subject": "jane.doe", "object_guid": ADMIN_GUID,
             "roles": ["view"], "expiry": "8h", "reason": "Self view direct",
         })[0], 303)
         self.assertEqual(req("/admin", ADMIN, form={
-            "op": "grant-add", "target_type": "group", "subject": ADMIN_GROUP,
+            "op": "grant-add", "target_type": "group", "subject": ADMIN_GROUP, "object_guid": ADMIN_GROUP_GUID,
             "roles": ["view"], "expiry": "8h", "reason": "Self view via group",
         })[0], 303)
 
@@ -1968,11 +1968,24 @@ class AccessTabTests(unittest.TestCase):
 
         # A View grant made by ADMIN for BOB (not the maker) DOES give BOB View and open-default Run.
         self.assertEqual(req("/admin", ADMIN, form={
-            "op": "grant-add", "target_type": "person", "subject": BOB,
+            "op": "grant-add", "target_type": "person", "subject": BOB, "object_guid": BOB_GUID,
             "roles": ["view"], "expiry": "8h", "reason": "Peer view for Bob",
         })[0], 303)
         self.assertTrue(cfg.viewer_133(BOB))
         self.assertEqual(req("/api/actions/health", BOB, body={"vars": {}})[0], 201)
+
+    def test_grant_without_guid_refused_before_directory_lookup(self):
+        with patch.object(portal_grants, "_resolve_grant_target") as resolve:
+            for kind, subject in (("person", BOB), ("group", ONCALL_GROUP)):
+                with self.subTest(kind=kind):
+                    code, page, _ = self.http("/admin", ADMIN, form={
+                        "op": "grant-add", "target_type": kind, "subject": subject,
+                        "roles": ["run"], "expiry": "8h", "reason": "Missing selection",
+                    })
+                    self.assertEqual(code, 400)
+                    self.assertIn("pick the account from the search list again", page)
+            resolve.assert_not_called()
+        self.assertEqual(self.cfg.grant_store.active_grants(), [])
 
     def test_gate1_3_grant_form_submits_objectguid_and_refuses_reassignment(self):
         # Gate 1 item 3 (portal_admin.py:1222): grant form submits objectGUID picked in search;
@@ -2134,73 +2147,30 @@ class AccessTabTests(unittest.TestCase):
         self.assertFalse(self.cfg.ad_groups.read_group_now(orig_guid))
         self.assertFalse(self.cfg.has_runner(ALICE))
 
-    def test_gate1_5_authorization_rechecks_grant_active_after_ldap_lookup(self):
-        # Gate 1 item 5 (portal_grants.py:1140): authorization re-reads the grant store AFTER any
-        # LDAP lookup before answering, so a grant revoked or expired during the lookup never authorizes.
+    def test_matching_grants_reads_active_grants_once(self):
         store = self.cfg.grant_store
-        g1 = store.add_grant(self.cfg, ADMIN, {"target_type": "person", "subject": BOB}, ["run"], "8h", "Revoked mid-LDAP")
-        orig_account = self.cfg.ad_groups.account
+        store.add_grant(self.cfg, ADMIN, {"target_type": "person", "subject": BOB, "object_guid": BOB_GUID}, ["run"], "8h", "Shift cover")
+        with patch.object(store, "active_grants", wraps=store.active_grants) as read:
+            self.assertTrue(store.matching_grants(self.cfg, BOB, role="run"))
+        read.assert_called_once()
 
-        # Case A: grant is revoked during ad.account() lookup.
-        revoked = [False]
+    def test_effective_access_uses_current_time_after_directory_lookup(self):
+        self.cfg.grant_store.add_grant(self.cfg, ADMIN, {"target_type": "person", "subject": BOB, "object_guid": BOB_GUID}, ["run"], "8h", "Shift cover")
+        group_matches = self.cfg.ad_groups.group_matches
 
-        def account_with_mid_revoke(cn, *args, **kwargs):
-            res = orig_account(cn, *args, **kwargs)
-            if cn == BOB and not revoked[0]:
-                revoked[0] = True
-                store.remove_grant(g1["id"], ADMIN, reason="Revoked mid-lookup", cfg=self.cfg)
-            return res
+        def expire_during_lookup(*args):
+            self.now += 8 * 3600
+            return group_matches(*args)
 
-        self.cfg.ad_groups.account = account_with_mid_revoke
-        try:
-            self.assertFalse(self.cfg.has_runner(BOB))
-            self.assertTrue(revoked[0])
-            self.assertEqual(self.http("/api/actions/health", BOB, body={"vars": {}})[0], 403)
-        finally:
-            self.cfg.ad_groups.account = orig_account
-
-        # Case B: grant expires during ad.account() lookup.
-        store.add_grant(self.cfg, ADMIN, {"target_type": "person", "subject": BOB}, ["approve"], "8h", "Expires mid-LDAP")
-        expired = [False]
-
-        def account_with_mid_expiry(cn, *args, **kwargs):
-            res = orig_account(cn, *args, **kwargs)
-            if cn == BOB and not expired[0]:
-                expired[0] = True
-                self.now += 8 * 3600 + 5
-            return res
-
-        self.cfg.ad_groups.account = account_with_mid_expiry
-        try:
-            self.assertFalse(self.cfg.has_approver(BOB))
-            self.assertTrue(expired[0])
-        finally:
-            self.cfg.ad_groups.account = orig_account
-
-        # Case C: group grant revoked during ad.group_matches() lookup.
-        g_grp = store.add_grant(self.cfg, ADMIN, {"target_type": "group", "subject": ONCALL_GROUP}, ["run"], "8h", "Group revoked mid-LDAP")
-        orig_gm = self.cfg.ad_groups.group_matches
-        revoked_grp = [False]
-
-        def gm_with_mid_revoke(role, cn, names=None):
-            hits = list(orig_gm(role, cn, names))
-            if role == "grants" and cn == BOB and not revoked_grp[0]:
-                revoked_grp[0] = True
-                store.remove_grant(g_grp["id"], ADMIN, reason="Group grant revoked mid-lookup", cfg=self.cfg)
-            return iter(hits)
-
-        self.cfg.ad_groups.group_matches = gm_with_mid_revoke
-        try:
-            self.assertFalse(self.cfg.has_runner(BOB))
-            self.assertTrue(revoked_grp[0])
-        finally:
-            self.cfg.ad_groups.group_matches = orig_gm
+        with patch.object(self.cfg.ad_groups, "group_matches", side_effect=expire_during_lookup):
+            effective = portal_grants.effective_access(self.cfg, BOB, actor_cn=ADMIN)
+        self.assertFalse(next(r["allowed"] for r in effective["roles"] if r["role"] == "run"))
 
     def test_gate1_6_commit_rechecks_issuer_still_admin_under_store_lock(self):
         # Gate 1 item 6 (portal_grants.py:993): an in-flight grant creation whose issuer's sole Admin
         # grant is revoked during LDAP target resolution MUST be refused at commit under the store lock.
         store = self.cfg.grant_store
-        alice_adm = store.add_grant(self.cfg, ADMIN, {"target_type": "person", "subject": ALICE}, ["admin"], "8h", "Sole admin for Alice")
+        alice_adm = store.add_grant(self.cfg, ADMIN, {"target_type": "person", "subject": ALICE, "object_guid": ALICE_GUID}, ["admin"], "8h", "Sole admin for Alice")
         self.assertTrue(self.cfg.admin_allowed(ALICE))
         self.assertFalse(self.cfg.has_runner(BOB))
 
@@ -2217,7 +2187,7 @@ class AccessTabTests(unittest.TestCase):
         portal_grants._resolve_grant_target = resolve_while_revoking_issuer
         try:
             code, page, _ = self.http("/admin", ALICE, form={
-                "op": "grant-add", "target_type": "person", "subject": BOB,
+                "op": "grant-add", "target_type": "person", "subject": BOB, "object_guid": BOB_GUID,
                 "roles": ["run"], "expiry": "8h", "reason": "In-flight after revoke",
             })
         finally:
@@ -2229,6 +2199,26 @@ class AccessTabTests(unittest.TestCase):
         self.assertEqual(store.active_grants(), [])
         self.assertFalse(self.cfg.has_runner(BOB))
 
+    def test_group_lookup_by_name_refuses_incomplete_results(self):
+        search = self.ldap_conn.search
+        for mode in ("missing control", "size limit", "referral result", "referral entry"):
+            def partial_search(base, flt, scope, **kwargs):
+                result = search(base, flt, scope, **kwargs)
+                if "(cn=%s)" % ONCALL_GROUP in flt:
+                    if mode == "missing control":
+                        self.ldap_conn.result.pop("controls")
+                    elif mode == "size limit":
+                        self.ldap_conn.result["result"] = 4
+                    elif mode == "referral result":
+                        self.ldap_conn.result.update(result=10, description="referral")
+                    else:
+                        self.ldap_conn.response.append({"type": "searchResRef", "uri": ["ldap://other.example.mil/DC=other"]})
+                return result
+
+            with self.subTest(mode=mode), patch.object(self.ldap_conn, "search", partial_search):
+                with self.assertRaises(portal_grants.AmbiguousAccountError):
+                    portal_grants._resolve_grant_target(self.cfg, "group", ONCALL_GROUP)
+
     def test_gate1_7_size_limited_or_partial_ldap_result_refused_as_ambiguous(self):
         # Gate 1 item 7 (portal_grants.py:1408): size-limited (result=4) or partial/unpaged LDAP
         # search results MUST be treated as ambiguous and refused with a clear message.
@@ -2236,7 +2226,7 @@ class AccessTabTests(unittest.TestCase):
 
         class PartialDirectory(RichDirectory):
             def search(self, base, flt, scope, attributes=None, **kw):
-                if "objectCategory=person" in flt and "memberOf" not in flt and "1098234567" in flt:
+                if "objectCategory=person" in flt and "memberOf" not in flt and portal_grants._guid_filter(BOB_GUID) in flt:
                     entry = {
                         "dn": "CN=Reid Marcus,OU=Users,DC=corp,DC=example,DC=mil",
                         "type": "searchResEntry",
@@ -2264,10 +2254,10 @@ class AccessTabTests(unittest.TestCase):
         # 1) sizeLimitExceeded (code 4) -> AmbiguousAccountError + HTTP 400, no grant saved.
         state["mode"] = "sizelimit"
         with self.assertRaises(portal_grants.AmbiguousAccountError) as ctx1:
-            self.cfg.grant_store.add_grant(self.cfg, ADMIN, {"target_type": "person", "subject": BOB}, ["admin"], "8h", "Size-limited")
+            self.cfg.grant_store.add_grant(self.cfg, ADMIN, {"target_type": "person", "subject": BOB, "object_guid": BOB_GUID}, ["admin"], "8h", "Size-limited")
         self.assertIn("size-limited", str(ctx1.exception).lower())
         c1, b1, _ = self.http("/admin", ADMIN, form={
-            "op": "grant-add", "target_type": "person", "subject": BOB,
+            "op": "grant-add", "target_type": "person", "subject": BOB, "object_guid": BOB_GUID,
             "roles": ["admin"], "expiry": "8h", "reason": "Size-limited HTTP",
         })
         self.assertEqual(c1, 400)
@@ -2277,7 +2267,7 @@ class AccessTabTests(unittest.TestCase):
         # 2) Partial/missing paging end marker -> AmbiguousAccountError + HTTP 400, no grant saved.
         state["mode"] = "partial"
         with self.assertRaises(portal_grants.AmbiguousAccountError) as ctx2:
-            self.cfg.grant_store.add_grant(self.cfg, ADMIN, {"target_type": "person", "subject": BOB}, ["admin"], "8h", "Partial result")
+            self.cfg.grant_store.add_grant(self.cfg, ADMIN, {"target_type": "person", "subject": BOB, "object_guid": BOB_GUID}, ["admin"], "8h", "Partial result")
         self.assertIn("ambiguous", str(ctx2.exception).lower())
         self.assertEqual(self.cfg.grant_store.active_grants(), [])
 

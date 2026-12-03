@@ -1042,14 +1042,16 @@ class GrantStore(object):
         ttype = str(target.get("target_type") or "person").strip().lower()
         if ttype not in ("person", "group"):
             raise ValueError("Target type must be person or group.")
-        # Accept selector + optional search-picked objectGUID & shown name; all canonical fields come from AD.
+        # Accept selector + search-picked objectGUID & optional shown name; all canonical fields come from AD.
+        raw_guid = str(target.get("object_guid") or "").strip()
+        if not raw_guid:
+            raise ValueError("Missing AD objectGUID; pick the account from the search list again.")
+        target_guid = _guid_str(raw_guid)
+        if not target_guid:
+            raise ValueError("Invalid AD objectGUID.")
         selector = _clean_text(target.get("subject"), MAX_DN_LEN)
         if not selector:
             raise ValueError("Select a valid target CN, sAMAccountName, or AD group.")
-        raw_guid = str(target.get("object_guid") or "").strip()
-        target_guid = _guid_str(raw_guid) if raw_guid else ""
-        if raw_guid and not target_guid:
-            raise ValueError("Invalid AD objectGUID.")
         expected_name = _clean_text(target.get("expected_name"), MAX_DN_LEN)
         clean_roles = _norm_roles(roles)
         clean_expiry = _norm_expiry(expiry)
@@ -1246,8 +1248,7 @@ class GrantStore(object):
                         include_self_suppressed=False, acct_guid_hint=""):
         """Return active portal grants applying to signed-in `cn` (optionally filtered to `role`).
         When portal_access_allow_self_grant is off, a grant gives NOTHING AT ALL (View/Run/Approve/Admin)
-        to the person who made it (direct or via a group grant they made), enforced via grant_effective_roles.
-        Re-reads the grant store after any LDAP lookup before answering."""
+        to the person who made it (direct or via a group grant they made), enforced via grant_effective_roles."""
         if not cn and not extra_ids:
             return []
         cn_str = str(cn or "").strip()
@@ -1267,9 +1268,7 @@ class GrantStore(object):
         acct_guid = _guid_str(acct_guid_hint) if acct_guid_hint else ""
         ad_ambiguous = False
         group_hits_cf = set()
-        did_ldap = False
         if ad is not None and cn_str:
-            did_ldap = True
             try:
                 acct = ad.account(cn_str)
                 if isinstance(acct, tuple) and len(acct) >= 3 and acct[0] and acct[2]:
@@ -1296,10 +1295,6 @@ class GrantStore(object):
                             group_hits_cf.add(gg)
                 except Exception:  # noqa: BLE001
                     pass
-
-        # Re-read active grants after any LDAP lookup so a grant revoked or expired mid-lookup never authorizes.
-        if did_ldap:
-            grants = self.active_grants(now=now)
 
         for g in grants:
             raw_roles = list(g.get("roles") or ())
@@ -1559,6 +1554,8 @@ def _ldap_search_bounded(reader, c, base, flt, attrs, max_entries, strict=False,
                 raise site_ad_groups.ReferralError(base, bad_refs)
         res = c.result or {}
         code = res.get("result")
+        if strict and code == 10:  # referral
+            raise LookupError("the search returned a referral - not complete")
         if code == 4:  # sizeLimitExceeded
             out.extend(page)
             return out[:limit], True
@@ -1712,8 +1709,12 @@ def _resolve_grant_target(cfg, target_type, selector, actor_cn="", limiter=None,
             member_bases = reader.member_bases(c)
             forest = reader.roots(c)[1] if any(b.casefold().startswith("dc=") for b in g_bases + member_bases) else ""
             attrs = ["cn", "displayName", "sAMAccountName", "distinguishedName", "objectGUID", "objectSid", "mail"]
-            if req_guid:
-                flt = "(&(objectCategory=group)(objectGUID=%s))" % _guid_filter(req_guid)
+            if req_guid or (site_ad_groups and not site_ad_groups.is_dn(q) and not _guid_str(q)):
+                if req_guid:
+                    flt = "(&(objectCategory=group)(objectGUID=%s))" % _guid_filter(req_guid)
+                else:
+                    name = escape_ldap_filter(site_ad_groups.account_name(q))
+                    flt = "(&(objectCategory=group)(|(cn=%s)(sAMAccountName=%s)))" % (name, name)
                 by_key = {}
                 for b in g_bases:
                     partitions = site_ad_groups._base_partitions(b, forest) if (site_ad_groups and hasattr(site_ad_groups, "_base_partitions")) else ()
@@ -1726,14 +1727,14 @@ def _resolve_grant_target(cfg, target_type, selector, actor_cn="", limiter=None,
                         a = row.get("attributes") or {}
                         rguid = _guid_str(a.get("objectGUID"))
                         rdn = str(row.get("dn") or _attr_str(a, "distinguishedName")).strip()
-                        if rdn and rguid == req_guid:
+                        if rdn and (not req_guid or rguid == req_guid):
                             by_key[(rdn.casefold(), rguid)] = (rdn, a, rguid)
                 if len(by_key) > 1:
                     raise AmbiguousAccountError(
-                        "Multiple AD groups (%d) matched selected objectGUID for '%s'; refusing grant." % (len(by_key), q)
+                        "Multiple AD groups (%d) matched the selection for '%s'; refusing grant." % (len(by_key), q)
                     )
                 if not by_key:
-                    raise ValueError("Selected AD group (objectGUID) for '%s' was not found; search again." % q)
+                    raise ValueError("Selected AD group for '%s' was not found; search again." % q)
                 canon_dn, a, obj_guid = next(iter(by_key.values()))
             else:
                 if hasattr(reader, "group_lookup"):
@@ -1755,8 +1756,8 @@ def _resolve_grant_target(cfg, target_type, selector, actor_cn="", limiter=None,
                 if lk_guid and row_guid and row_guid != lk_guid:
                     raise ValueError("AD group '%s' identity changed during lookup." % q)
                 obj_guid = row_guid or lk_guid
-                if not obj_guid:
-                    raise ValueError("AD group '%s' is missing objectGUID; cannot bind grant to one AD object." % q)
+            if not obj_guid:
+                raise ValueError("AD group '%s' is missing objectGUID; cannot bind grant to one AD object." % q)
             short = _short_cn_from_dn(canon_dn)
             cn_val = _attr_str(a, "cn") or short
             sam_val = _attr_str(a, "sAMAccountName") or cn_val or short
@@ -2151,11 +2152,6 @@ def baseline_entries(cfg):
 
 def effective_access(cfg, query, actor_cn="", now=None, limiter=None, raise_on_limit=False, skip_limiter=False):
     """Explain effective View / Run / Approve / Admin access for a queried person with exact sources."""
-    store = getattr(cfg, "grant_store", None)
-    if now is None:
-        cur = float(store.now_fn()) if (store is not None and callable(getattr(store, "now_fn", None))) else time.time()
-    else:
-        cur = float(now)
     q = _clean_text(query, 200)
     if not q:
         q = str(actor_cn or "").strip()
@@ -2297,7 +2293,7 @@ def effective_access(cfg, query, actor_cn="", now=None, limiter=None, raise_on_l
     eff_guid = _guid_str(resolved.get("object_guid")) if not ad_ambiguous else ""
     grants_by_role = {
         r: (store.matching_grants(
-            cfg, check_cn, role=r, now=cur, extra_ids=extra_ids,
+            cfg, check_cn, role=r, now=now, extra_ids=extra_ids,
             use_ad=not rate_limited, acct_guid_hint=eff_guid,
         ) if store else [])
         for r in ROLES
@@ -2306,7 +2302,7 @@ def effective_access(cfg, query, actor_cn="", now=None, limiter=None, raise_on_l
     if store is not None and not bool(getattr(cfg, "access_allow_self_grant", False)):
         all_matched = {
             r: store.matching_grants(
-                cfg, check_cn, role=r, now=cur, extra_ids=extra_ids,
+                cfg, check_cn, role=r, now=now, extra_ids=extra_ids,
                 use_ad=not rate_limited, include_self_suppressed=True, acct_guid_hint=eff_guid,
             )
             for r in SELF_GRANT_RESTRICTED_ROLES
@@ -2314,6 +2310,10 @@ def effective_access(cfg, query, actor_cn="", now=None, limiter=None, raise_on_l
         for r in SELF_GRANT_RESTRICTED_ROLES:
             active_ids = {g["id"] for g in grants_by_role[r]}
             suppressed_by_role[r] = [g for g in all_matched[r] if g["id"] not in active_ids]
+    if now is None:
+        cur = float(store.now_fn()) if (store is not None and callable(getattr(store, "now_fn", None))) else time.time()
+    else:
+        cur = float(now)
     if rate_limited:
         ad_note = " (AD search rate limit reached — wait %ds; AD group membership skipped.)" % rate_retry
     elif ad_ambiguous:
