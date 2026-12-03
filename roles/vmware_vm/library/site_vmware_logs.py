@@ -55,7 +55,16 @@ import time
 from ansible.module_utils.basic import AnsibleModule
 from ansible.module_utils.site_vcenters import each_vcenter
 
-_LOG_MODE_RE = re.compile(r"\bvpxd\.certmgmt\.mode\b[^\r\n]{0,40}?\b(vmca|custom|thumbprint)\b", re.I | re.ASCII)
+def _mode_summary(text):
+    """A certmgmt log line as the report may show it - never its text: 'mentions vpxd.certmgmt.mode: custom -> vmca' (every
+    mode word starting within 40 characters after the key, in order), or 'mentions certmgmt' when the line does not name vpxd.certmgmt.mode."""
+    s = str(text or "")
+    k = re.search(r"(?i)\bvpxd\.certmgmt\.mode\b", s)
+    if not k:
+        return "mentions certmgmt"
+    vals = [m.group(1).lower() for m in re.finditer(r"(?i)\b(vmca|custom|thumbprint)\b", s[k.end():k.end() + 60]) if m.start() <= 40]
+    return "mentions vpxd.certmgmt.mode" + ((": " + " -> ".join(vals)) if vals else "")
+
 
 try:
     from pyVmomi import vim, vmodl
@@ -134,8 +143,7 @@ def keep_lines(lines, begin, match, host, log, max_lines=500, max_chars=400, end
         if match_only:
             if not matched:
                 continue
-            mode = _LOG_MODE_RE.search(str(raw))
-            summary = "mentions vpxd.certmgmt.mode" + ("=" + mode.group(1).lower() if mode else "")
+            summary = _mode_summary(raw)
             item = {"source": log, "time": t, "message": summary}
         else:
             if not level and not matched:

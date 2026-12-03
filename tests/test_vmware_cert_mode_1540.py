@@ -580,8 +580,8 @@ class TestCertsAndLogsReuse(unittest.TestCase):
         # Cert mode returns the same summary for collected entries and older raw report inputs.
         secrets = "<CloneTicket>CST-424242</CloneTicket> password=PW-424242"
         pem = ["-----BEGIN PRIVATE KEY-----", "PEM-BODY-424242", "-----END PRIVATE KEY-----"]
-        for suffix, expected in (("=" + " " * 39 + "CUSTOM", "=custom"), (" " * 41 + "vmca", ""),
-                                 ("=thumbprinted", ""), ("=thumbprint", "=thumbprint"), ("=vmca", "=vmca")):
+        for suffix, expected in (("=" + " " * 39 + "CUSTOM", ": custom"), (" " * 41 + "vmca", ""),
+                                 ("=thumbprinted", ""), ("=thumbprint", ": thumbprint"), ("=vmca", ": vmca")):
             with self.subTest(suffix=suffix):
                 msg = "vpxd.certmgmt.mode" + suffix + " " + secrets
                 ts = "2026-11-28T13:32:10Z"
@@ -1061,6 +1061,20 @@ class TestCatalogAndDocs(unittest.TestCase):
             doc = fh.read()
         for i in range(1, 9):
             self.assertIn("SA-VMCMODE-%02d" % i, doc)
+
+
+
+class TestModeSummary1540(unittest.TestCase):
+    """Gate 4: a certmgmt line is shown only as what it names - every mode word after the key, never the line's text."""
+
+    def test_summary(self):
+        for mod in (vc_logs, f):
+            self.assertEqual(mod._mode_summary("Changed vpxd.certmgmt.mode from custom -> vmca by x"),
+                             "mentions vpxd.certmgmt.mode: custom -> vmca")
+            self.assertEqual(mod._mode_summary("certmgmt inventory: 12 host certificates, CloneTicket=abc"), "mentions certmgmt")
+            self.assertEqual(mod._mode_summary("vpxd.certmgmt.mode read"), "mentions vpxd.certmgmt.mode")
+            again = mod._mode_summary("mentions vpxd.certmgmt.mode: custom -> vmca")
+            self.assertEqual(again, "mentions vpxd.certmgmt.mode: custom -> vmca")
 
 
 if __name__ == "__main__":
