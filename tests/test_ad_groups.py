@@ -1438,7 +1438,7 @@ class Review1122(unittest.TestCase):
         import site_portal as sp
         with open(sp.__file__) as fh:
             src = fh.read()
-        self.assertIn('"approver": bool(cn) and (cn in self.cfg.approvers or self.cfg.template_member(cn, "approve_groups"))}', src)
+        self.assertIn('"approver": bool(cn) and (self.cfg.has_approver(cn) or self.cfg.template_member(cn, "approve_groups"))}', src)
         with open(os.path.join(REPO, "roles", "site_portal_stack", "files", "static", "portal.js")) as fh:
             js = fh.read()
         self.assertIn('if (typeof r.approver === "boolean") approver = r.approver;', js)
