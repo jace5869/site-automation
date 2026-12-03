@@ -557,7 +557,7 @@ class TestCertsAndLogsReuse(unittest.TestCase):
 
     def test_item4_log_analysis_compat_and_cert_mode_secret_redaction(self):
         """Item 4: existing log analysis (match_only=False) keeps old behaviour (distinct signatures, >4096 continuation);
-        cert mode (match_only=True + filters) redacts site_redact + secret key=value/key: value -> key=<hidden>."""
+        cert mode returns only a fixed summary and an optional mode."""
         import log_filters as lf
 
         # 1. Existing log analysis job (match_only=False): expired-token and invalid-credential stay distinct!
@@ -577,46 +577,38 @@ class TestCertsAndLogsReuse(unittest.TestCase):
         # >4096-char continuation is NOT dropped: its opening detail fits in max_chars.
         self.assertIn("OPENING_DETAIL_KEEP", kept_la[2]["message"])
 
-        # 2. Cert mode (match_only=True): module result redacts ticket, token, session, cookie, password, passwd, secret, key, pin -> key=<hidden>.
-        rx_cm = re.compile("certmgmt", re.I)
-        cases = [
-            ("CloneTicket", "CST-998877", "CloneTicket=CST-998877"),
-            ("authToken", "TOK-223344", "authToken: TOK-223344"),
-            ("sessionId", "SESS-334455", "sessionId=SESS-334455"),
-            ("soapCookie", "CK-445566", "soapCookie='CK-445566'"),
-            ("userPassword", "PW-556677", "userPassword=PW-556677"),
-            ("dbPasswd", "PWD-667788", "dbPasswd: PWD-667788"),
-            ("clientSecret", "SEC-778899", "clientSecret=SEC-778899"),
-            ("apiKey", "KEY-889900", "apiKey=KEY-889900"),
-            ("renewalPin", "PIN-990011", "renewalPin: PIN-990011"),
-        ]
-        cm_lines = [
-            "2026-11-28T13:32:%02dZ info vpxd[1234] vpxd.certmgmt.mode=vmca %s" % (i + 1, kv)
-            for i, (_, _, kv) in enumerate(cases)
-        ]
-        kept_cm = vc_logs.keep_lines(cm_lines, "2026-11-03T00:00:00Z", rx_cm, "vcsa01.corp.example.mil", "vpxd",
-                                     max_lines=20, max_chars=400, match_only=True, log_key="vpxd:vpxd-12.log")
-        self.assertEqual(len(kept_cm), len(cases))
-        for item, (kname, val, _) in zip(kept_cm, cases):
-            self.assertIn("vpxd.certmgmt.mode=vmca", item["message"])
-            self.assertIn("%s=<hidden>" % kname, item["message"])
-            self.assertNotIn(val, item["message"])
+        # Cert mode returns the same summary for collected entries and older raw report inputs.
+        secrets = "<CloneTicket>CST-424242</CloneTicket> password=PW-424242"
+        pem = ["-----BEGIN PRIVATE KEY-----", "PEM-BODY-424242", "-----END PRIVATE KEY-----"]
+        for suffix, expected in (("=" + " " * 39 + "CUSTOM", "=custom"), (" " * 41 + "vmca", ""),
+                                 ("=thumbprinted", ""), ("=thumbprint", "=thumbprint"), ("=vmca", "=vmca")):
+            with self.subTest(suffix=suffix):
+                msg = "vpxd.certmgmt.mode" + suffix + " " + secrets
+                ts = "2026-11-28T13:32:10Z"
+                kept = vc_logs.keep_lines([ts + " " + msg] + pem, "", re.compile("certmgmt"), "SITEA", "vpxd",
+                                          match_only=True, log_key="vpxd:vpxd-12.log")
+                summary = "mentions vpxd.certmgmt.mode" + expected
+                self.assertEqual(kept, [{"time": ts, "source": "vpxd", "log_key": "vpxd:vpxd-12.log", "message": summary}])
+                for entries in (kept, [dict(kept[0], message="\n".join([msg] + pem))]):
+                    ana = f.vmware_cert_mode_analyze(_sample_mode_read(), _sample_certs_read(), _sample_logs_read(entries), {})
+                    for out in (f.vmware_cert_mode_html(ana), sf.report_text(f.vmware_cert_mode_report(ana))):
+                        self.assertIn(summary, out)
+                        for marker in ("CloneTicket", "CST-424242", "PW-424242", *pem):
+                            self.assertNotIn(marker, out)
 
-        # 3. Filter redacts raw log lines directly too (HTML, email, text).
-        lr_raw = _sample_logs_read(entries=[{
-            "host": "vcsa01.corp.example.mil", "source": "vpxd", "log_key": "vpxd:vpxd-12.log",
-            "time": "2026-11-28T13:32:10Z", "level": "", "app": "vpxd",
-            "message": "vpxd.certmgmt.mode=vmca CloneTicket=CST-424242 renewalPin: PIN-424242",
-        }])
-        ana = f.vmware_cert_mode_analyze(_sample_mode_read(mode="vmca"), _sample_certs_read(), lr_raw, {})
-        doc = f.vmware_cert_mode_report(ana)
-        html = f.vmware_cert_mode_html(ana)
-        txt = sf.report_text(doc)
-        for out in (html, txt, json.dumps(doc)):
-            self.assertNotIn("CST-424242", out)
-            self.assertNotIn("PIN-424242", out)
-        self.assertIn("CloneTicket=&lt;hidden&gt;", html)
-        self.assertIn("renewalPin=&lt;hidden&gt;", html)
+    def test_match_only_source_fault_omits_message(self):
+        class Diagnostics:
+            def QueryDescriptions(self):
+                return [_Opt("vpxd", None)]
+
+            def BrowseDiagnosticLog(self, **kwargs):
+                raise RuntimeError("https://reader:PW-424242@corp.example.mil")
+
+        row = vc_logs._read_logs(Diagnostics(), None, "SITEA", "vcenter", "SITEA", ["vpxd"],
+                                 {"read_lines": 10, "match_only": True}, "", None)
+        self.assertEqual(row["sources"][0]["error"], "could not read vpxd: RuntimeError")
+        self.assertEqual(row["error"], row["sources"][0]["error"])
+        self.assertNotIn("PW-424242", json.dumps(row))
 
     def test_site_vmware_certs_not_before_in_pem_meta(self):
         # Generate a self-signed cert in memory with cryptography and verify not_before is populated.
@@ -724,7 +716,8 @@ class TestCertModeAnalysisAndReport(unittest.TestCase):
         t_notes = _Task(
             "task-notes", _utc(2026, 11, 28, 13, 30, 0), "OptionManager.updateValues",
             user="notes_editor@corp.example.mil", state="success",
-            args=[_Opt("config.notes", "vpxd.certmgmt.mode=vmca")],
+            args=[_Opt("config.notes", "vpxd.certmgmt.mode=vmca"),
+                  _Opt("previousValues", [_Opt("vpxd.certmgmt.mode", "custom")])],
         )
         t_sibling = _Task(
             "task-sib", _utc(2026, 11, 28, 13, 31, 0), "OptionManager.updateValues",

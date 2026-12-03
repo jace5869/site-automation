@@ -189,6 +189,8 @@ def _iter_option_values(raw_args):
         else:
             continue
         if isinstance(v, (list, tuple)):
+            if k.lower() not in ("changedvalue", "changedvalues", "values", "updatedvalues", "newvalue", "newvalues"):
+                continue
             for sub in v:
                 if isinstance(sub, dict):
                     if "key" in sub and "value" in sub:

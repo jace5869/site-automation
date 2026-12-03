@@ -2118,8 +2118,9 @@ when a vCenter's `vpxd.certmgmt.mode` changed (for example, `custom` back to `vm
    and certificate `not-before` date showing when the host certificate took effect.
 4. **vCenter `vpxd` logs without SSH (`site_vmware_logs` / `DiagnosticManager`):** scans `vpxd` logs for lines matching
    `vmware_cert_mode_log_match` (default `certmgmt`) inside `vmware_cert_mode_hours` (default `720` = 30 days). Matched lines
-   are shown as evidence lines only (`vpxd log mentions certmgmt`) and are redacted via `site_redact` plus secret `key=<hidden>`
-   masking (`ticket`, `token`, `session`, `cookie`, `password`, `passwd`, `secret`, `key`, `pin`). Log lines never confirm a
+   are shown as `mentions vpxd.certmgmt.mode`, with the first whole-word value (`vmca`, `custom`, or `thumbprint`)
+   within 40 characters after the setting name on that line, if present. The original log text is never shown.
+   Log lines never confirm a
    change. If the account lacks **Global > Diagnostics** or logs rotated out, the report emits one coded line (`SA-VMCMODE-02`)
    and the job stays green.
 

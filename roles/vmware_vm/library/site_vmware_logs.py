@@ -49,38 +49,13 @@ hosts:
 
 import datetime
 import fnmatch
-import importlib.util
-import os
 import re
 import time
 
 from ansible.module_utils.basic import AnsibleModule
 from ansible.module_utils.site_vcenters import each_vcenter
 
-_SITE_REDACT = None
-_SECRET_KV_RE = re.compile(
-    r"""(?i)(?<![A-Za-z0-9_.-])["']?"""
-    r"""(?P<k>[A-Za-z0-9_.-]*(?:ticket|token|session|cookie|password|passwd|secret|key|pin)[A-Za-z0-9_.-]*)"""
-    r"""["']?[ \t]*[=:][ \t]*"""
-    r"""(?:"(?:[^"\\\n]|\\.)*(?:"|$)|'(?:[^'\\\n]|\\.)*(?:'|$)|[^\s,;)\]}>"']+)"""
-)
-
-
-def _redact_cert_line(text):
-    """Redact matched lines for match_only callers (cert mode): site_redact + secret key=value/key: value -> key=<hidden>."""
-    global _SITE_REDACT
-    if _SITE_REDACT is None:
-        try:
-            from ansible.module_utils.site_redact import redact as _sr
-        except ImportError:
-            _sr_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "plugins", "module_utils", "site_redact.py"))
-            _sr_spec = importlib.util.spec_from_file_location("site_redact_for_vm_logs", _sr_path)
-            _sr_mod = importlib.util.module_from_spec(_sr_spec)
-            _sr_spec.loader.exec_module(_sr_mod)
-            _sr = _sr_mod.redact
-        _SITE_REDACT = _sr
-    s = _SITE_REDACT(str(text or ""))
-    return _SECRET_KV_RE.sub(lambda m: "%s=<hidden>" % m.group("k"), s)
+_LOG_MODE_RE = re.compile(r"\bvpxd\.certmgmt\.mode\b[^\r\n]{0,40}?\b(vmca|custom|thumbprint)\b", re.I | re.ASCII)
 
 try:
     from pyVmomi import vim, vmodl
@@ -147,14 +122,10 @@ def keep_lines(lines, begin, match, host, log, max_lines=500, max_chars=400, end
     for raw in lines or []:
         t, level, app, msg = parse_line(raw)
         if not t:
-            if last_kept and out and msg:
+            if not match_only and last_kept and out and msg:
                 cur = out[-1]["message"]
                 if len(cur) < max_chars:
-                    if match_only:
-                        part = " ".join(_redact_cert_line(msg).split())
-                        out[-1]["message"] = " ".join(_redact_cert_line(cur + " " + part).split())[:max_chars]
-                    else:
-                        out[-1]["message"] = (cur + " " + " ".join(msg.split()))[:max_chars]
+                    out[-1]["message"] = (cur + " " + " ".join(msg.split()))[:max_chars]
             continue
         last_kept = False
         if (begin and t < begin) or (end and t > end):
@@ -163,11 +134,14 @@ def keep_lines(lines, begin, match, host, log, max_lines=500, max_chars=400, end
         if match_only:
             if not matched:
                 continue
-        elif not level and not matched:
-            continue
-        text = _redact_cert_line(msg) if match_only else msg
-        item = {"host": host, "source": log, "time": t, "level": level, "app": app or log,
-                "message": " ".join(text.split())[:max_chars]}
+            mode = _LOG_MODE_RE.search(str(raw))
+            summary = "mentions vpxd.certmgmt.mode" + ("=" + mode.group(1).lower() if mode else "")
+            item = {"source": log, "time": t, "message": summary}
+        else:
+            if not level and not matched:
+                continue
+            item = {"host": host, "source": log, "time": t, "level": level, "app": app or log,
+                    "message": " ".join(msg.split())[:max_chars]}
         if log_key:
             item["log_key"] = log_key
         out.append(item)
@@ -252,7 +226,7 @@ def _read_logs(dm, host_ref, name, kind, vcenter, wanted, p, begin, rx):
         try:
             lines = read_back(browse, key, p["read_lines"])
         except Exception as e:                  # noqa: BLE001
-            src["error"] = why_not(e)
+            src["error"] = ("could not read %s: %s" % (w, type(e).__name__) if p.get("match_only") else why_not(e))
             continue
         src["read"] += len(lines)
         kept = keep_lines(lines, begin, rx, name, w, p["max_lines"], p["max_line_chars"], p["end"] or "",

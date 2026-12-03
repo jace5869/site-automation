@@ -51,6 +51,7 @@ _SECRET_KV_RE = re.compile(
     r"""(?:"(?:[^"\\\n]|\\.)*(?:"|$)|'(?:[^'\\\n]|\\.)*(?:'|$)|[^\s,;)\]}>"']+)"""
 )
 
+_LOG_MODE_RE = re.compile(r"\bvpxd\.certmgmt\.mode\b[^\r\n]{0,40}?\b(vmca|custom|thumbprint)\b", re.I | re.ASCII)
 _CERTMGMT_RE = re.compile(r"certmgmt", re.I)
 _OPT_UPDATE_RE = re.compile(r"(optionmanager\.updatevalues|updatevalues|update\s+option\s+values)", re.I)
 _UPDATE_VALUES_METHODS = frozenset({"optionmanager.updatevalues", "vim.option.optionmanager.updatevalues"})
@@ -298,7 +299,7 @@ def _analyze_one_vcenter(rec, certs, not_checked, log_row, logs_global_err, cert
     # 4. vpxd log lines: redacted evidence ONLY — NEVER confirm anything and NEVER parse a user from log text.
     parsed_logs = []
     for entry in log_entries_raw:
-        msg = _redact(entry.get("message") or "").strip()
+        msg = str(entry.get("message") or "").partition("\n")[0].partition("\r")[0]
         ts = str(entry.get("time") or "").strip()
         is_certmgmt = bool(_CERTMGMT_RE.search(msg))
         is_opt = bool(_OPT_UPDATE_RE.search(msg))
@@ -306,6 +307,8 @@ def _analyze_one_vcenter(rec, certs, not_checked, log_row, logs_global_err, cert
             continue
         log_name = _short_log_name(entry.get("log_key") or entry.get("source") or "vpxd")
         dt = _parse_iso(ts)
+        log_mode = _LOG_MODE_RE.search(msg)
+        msg = "mentions vpxd.certmgmt.mode" + ("=" + log_mode.group(1).lower() if log_mode else "")
         raw_line = ("%s %s" % (ts, msg)).strip() if ts else msg
         headline = "vpxd log mentions certmgmt" if is_certmgmt else "vpxd log mentions option update"
         parsed_logs.append({
