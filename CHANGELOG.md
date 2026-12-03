@@ -2,6 +2,8 @@
 
 ## 1.154.1 — 2026-12-03
 - Zero Trust workbook imports now read documentation, target level, Thunderdome tags and combined owner/organization columns. Exports include all eight Thunderdome columns. Imports and exports also preserve **MJ Notes** on outcomes and **Key Capabilities to Validate** on technology owners. The preview identifies skipped sheets and missing database columns (SA-ZTA-01).
+- **Site portal:** only **Refresh from AAP** re-reads every template. Since 1.153.1 every forced read did (a launch of a changed template, the deploy check) - more calls to AAP than needed.
+- **Zero Trust import behind STIG Manager's nginx:** a hand-written `location /portal/` block needs `client_max_body_size 25m;` (the import sends the workbook in one request). A single-file `nginx.conf` mount needs `podman restart nginx` after the edit - a reload keeps reading the old file.
 - **To set up:** Apply the update. For existing tables, run the line for each missing column as a MySQL admin. Run **Site portal - deploy**, then import the workbook again.
 
 ```sql
