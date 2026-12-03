@@ -12,6 +12,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 from zipfile import ZipFile
 
 import yaml
@@ -22,6 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "plugins/filter"))
 sys.path.insert(0, str(ROOT / "roles/servicenow/library"))
 from cert_order_filters import cert_request_bundle, cert_request_csr  # noqa: E402
+from site_cert_catalog_order import order_group  # noqa: E402
 from site_cert_issued import read_requests  # noqa: E402
 from site_cert_request_followup import followup  # noqa: E402
 
@@ -53,6 +56,56 @@ class RequestTests(unittest.TestCase):
                                           "CSR SHA-256": hashlib.sha256(PEM.encode()).hexdigest(), "File": "lnx01.csr"})
             self.assertEqual(records[2]["CSR SHA-256"], hashlib.sha256(archive.read("lnx01-2.csr")).hexdigest())
 
+    def test_zip_refused_at_checkout_and_uncertain_order_response(self):
+        csrs = [dict(CSR, key=name, host=name, csr_pem=PEM, order_name=name + ".csr",
+                     file_name=name + ".csr", content_type="text/plain", query="file_name=" + name + ".csr")
+                for name in ("web01", "web02")]
+        bundle = cert_request_bundle(csrs, "linux", "run")
+        catalog = {"id": "item", "csr_var": "csr"}
+        for status in (415, 503):
+            with self.subTest(status=status):
+                ordered, files = [], []
+
+                def call(method, path, body=None, mime=None):
+                    if path.endswith("/order_now"):
+                        answer = body["variables"]["csr"]
+                        ordered.append(answer)
+                        if answer.endswith(".zip"):
+                            return status, {"message": "refused"}
+                        return 200, {"request_id": "req"}
+                    if path.startswith("now/attachment/file?"):
+                        params = parse_qs(urlsplit(path).query)
+                        name = params["file_name"][0]
+                        files.append((params["table_sys_id"][0], name))
+                        return 201, {"sys_id": name}
+                    if path.startswith("now/table/sc_req_item?"):
+                        return 200, [{"sys_id": "ritm", "number": "RITM01"}]
+                    if path.startswith("now/attachment?"):
+                        return 200, []
+                    self.fail(path)
+
+                result = order_group(call, csrs, bundle, catalog, {}, "sc_cart_item")
+                if status == 415:
+                    self.assertEqual(ordered, [bundle["filename"], "web01.csr"])
+                    self.assertIn("INFO SA-CERTREQ-08", result["messages"][0])
+                    self.assertEqual([name for target, name in files if target == "ritm"],
+                                     [bundle["filename"], "web01.csr", "web02.csr"])
+                else:
+                    self.assertEqual(ordered, [bundle["filename"]])
+                    self.assertEqual([r["status"] for r in result["rows"].values()], ["failed", "failed"])
+
+    def test_ordered_request_number_survives_unreadable_ritm(self):
+        csr = dict(CSR, key="lnx01", file_name="lnx01.csr", order_name="lnx01-exp20261210.csr")
+
+        def call(method, path, body=None):
+            if path.endswith("/order_now"):
+                return 200, {"request_id": "req", "request_number": "REQ01"}
+            return 200, [{"sys_id": "ritm"}]
+
+        result = order_group(call, [csr], {}, {"id": "pki", "csr_var": ""}, {}, "")
+        self.assertEqual(result["rows"]["lnx01"]["status"], "failed")
+        self.assertIn("ordered REQ01", result["rows"]["lnx01"]["why"])
+
     def test_install_reader_skips_bulk_request_zip(self):
         class ServiceNow:
             def get(self, path, params=None):
@@ -79,6 +132,62 @@ class RequestTests(unittest.TestCase):
         _, messages = followup(call, {"id": "ritm", "number": "RITM01", "team": "TEAM A", "csr": CSR}, {}, "", False)
         self.assertIn("did you mean TEAM B?", messages[0])
         self.assertEqual(notes, ["please assign to TEAM A"])
+
+    def test_assignment_waits_for_catalog_flow_and_handles_timeout(self):
+        request = {"id": "ritm", "number": "RITM01", "team": "Team A", "csr": CSR}
+        # The second poll needs two pages. A later flow task appears only at the deadline.
+        initial = ["task-%03d" % i for i in range(101)]
+        final = initial + ["task-late"]
+        for snapshots in ([[], initial, final], [[], [], []]):
+            with self.subTest(count=len(snapshots[-1])), patch("site_cert_request_followup.time") as clock:
+                reads, sleeps, patches, notes = [], [], [], []
+                clock.monotonic.side_effect = lambda: sum(sleeps)
+                clock.sleep.side_effect = sleeps.append
+
+                def call(method, path, body=None):
+                    if path.startswith("table/sys_user_group?"):
+                        return 200, [{"name": "TEAM A", "sys_id": "group"}, {"name": "Team AB", "sys_id": "wrong"}]
+                    if method == "GET":
+                        query = parse_qs(urlsplit(path).query)
+                        self.assertEqual(query["sysparm_query"], ["request_item=ritm^ORDERBYsys_id"])
+                        offset = int(query["sysparm_offset"][0])
+                        limit = int(query["sysparm_limit"][0])
+                        reads.append((sum(sleeps), offset))
+                        rows = snapshots[len(sleeps)][offset:offset + limit]
+                        return 200, [{"sys_id": task} for task in rows]
+                    if "work_notes" in body:
+                        notes.append(body["work_notes"])
+                    else:
+                        self.assertEqual(body["assignment_group"], "group")
+                        patches.append(path.split("?")[0])
+                    return 200, body
+
+                _, messages = followup(call, request, {}, "", False, task_wait=7)
+                tasks = snapshots[-1]
+                self.assertEqual(patches, ["table/sc_req_item/ritm"] + ["table/sc_task/" + t for t in tasks])
+                self.assertEqual(messages[0], "RITM01 assigned to Team A (RITM + %d SCTASK)" % len(tasks))
+                self.assertEqual(sleeps, [5, 2])
+                if tasks:
+                    self.assertEqual(reads, [(0, 0), (5, 0), (5, 100), (7, 0), (7, 100)])
+                    self.assertEqual(notes, [])
+                else:
+                    self.assertEqual(reads, [(0, 0), (5, 0), (7, 0)])
+                    self.assertIn("No SCTASK appeared for RITM01 within 7 seconds", notes[0])
+                    self.assertEqual(messages[1], "INFO SA-CERTREQ-07: " + notes[0])
+
+    def test_grouped_work_note_contains_hosts_and_each_safe_pem(self):
+        csrs = [cert_request_csr(dict(CSR, host=host, csr=pem))
+                for host, pem in [("lnx01", PEM), ("lnx02", NEW_PEM), ("lnx01", PEM + KEY)]]
+        notes = []
+
+        def call(method, path, body):
+            self.assertEqual((method, path), ("PATCH", "table/sc_req_item/ritm"))
+            notes.append(body["work_notes"])
+            return 200, {}
+
+        request = {"id": "ritm", "number": "RITM01", "team": "", "csr": csrs[0], "csrs": csrs}
+        self.assertEqual(followup(call, request, {}, "", False), (True, []))
+        self.assertEqual(notes, ["Hosts: lnx01, lnx02\nCSR for lnx01:\n" + PEM + "\nCSR for lnx02:\n" + NEW_PEM])
 
     def test_single_csr_work_note_and_opt_out(self):
         notes = []
@@ -135,6 +244,10 @@ class SurveyTests(unittest.TestCase):
             self.assertEqual(team["type"], "multiselect")
             self.assertIn(team["choices"], ("TEAM B", ["TEAM B"]))
             self.assertEqual(team["default"], "")
+            one = by_var["cert_request_one_ritm"]
+            self.assertEqual(one["question_name"], "One ServiceNow request for this run?")
+            self.assertEqual(one["type"], "multiplechoice")
+            self.assertEqual(one["default"], "Yes")
             self.assertEqual(by_var["cert_request_zip"]["default"], "No")
         self.assertEqual(api.written["job_templates/1/survey_spec/"][0]["variable"], "custom")
         setup.p["cert_request_teams"] = []
@@ -149,7 +262,7 @@ class SurveyTests(unittest.TestCase):
         setup.surveys([])
         self.assertEqual(setup.problems, [])
         self.assertEqual([q["variable"] for q in api.written["job_templates/1/survey_spec/"]],
-                         ["custom", "cert_request_zip"])
+                         ["custom", "cert_request_one_ritm", "cert_request_zip"])
 
 
 # Controller-side Ansible regression test with a file-backed ServiceNow stand-in.
@@ -168,16 +281,34 @@ def request(url, method, data=None):
     filt = query.get("sysparm_query", [""])[0]
     with open(os.environ["SA_CERTREQ_TEST_EVENTS"], "a+", encoding="utf-8") as file:
         file.seek(0)
-        orders = sum("/order_now" in line for line in file)
+        events = [json.loads(line) for line in file]
+        orders = sum(url.endswith("/order_now") for _, url, _ in events)
         if method != "GET":
             file.write(json.dumps([method, url, (data or b"").decode("latin1")]) + "\n")
     status, result = 200, []
     if method == "GET":
-        if path.path.endswith("/sys_user_group"):
+        if os.getenv("SA_GROUP_TEST") and path.path.endswith("/attachment") and filt.startswith("file_nameSTARTSWITH"):
+            stem = filt.split("^")[0].removeprefix("file_nameSTARTSWITH")
+            for verb, url, _ in events:
+                att = parse_qs(urlsplit(url).query)
+                if (verb == "POST" and att.get("table_name") == ["sc_req_item"]
+                        and stem != os.getenv("SA_MISSING_CSR")
+                        and att["file_name"][0].startswith(stem + "-")):
+                    ritm = "unreadable" if stem == os.getenv("SA_UNREADABLE_RITM") else att["table_sys_id"][0]
+                    result.append({"sys_id": "att", "file_name": att["file_name"][0], "table_name": "sc_req_item",
+                                   "table_sys_id": ritm})
+        elif path.path.endswith("/sc_req_item/unreadable"):
+            status = 403
+        elif os.getenv("SA_GROUP_TEST") and "/sc_req_item/ritm-" in path.path:
+            key = path.path[-1]
+            result = {"sys_id": "ritm-" + key, "number": "RITM0" + key, "state": "1"}
+        elif path.path.endswith("/sys_user_group"):
             team = filt.split("=", 1)[1]
             result = [{"name": team, "sys_id": team[-1]}]
         elif path.path.endswith("/sc_task"):
             result = [{"sys_id": "task-" + filt.split("^")[0][-1]}]
+        elif path.path.endswith("/sc_req_item") and "number" in query:
+            result = [{"number": query["number"][0], "state": os.getenv("SA_LEDGER_STATE", "1")}]
         elif path.path.endswith("/sc_req_item"):
             key = filt[-1]
             result = [{"sys_id": "ritm-" + key, "number": "RITM0" + key}]
@@ -185,6 +316,11 @@ def request(url, method, data=None):
         filename = query.get("file_name", [""])[0]
         if path.path.endswith("/order_now"):
             result = {"request_id": "req-" + str(orders + 1)}
+        elif os.getenv("SA_GROUP_TEST"):
+            if os.getenv("SA_ZIP_REFUSED") and filename.endswith(".zip") and query.get("table_name") != ["sc_req_item"]:
+                status = 415
+            else:
+                status, result = 201, {"sys_id": filename}
         elif ((filename.endswith(".zip") and query.get("table_sys_id") == ["ritm-1"])
               or (filename.startswith("lnx02-") and filename.endswith(".csr"))):
             status = 403
@@ -233,13 +369,17 @@ class CatalogRun(unittest.TestCase):
         error = "SA-VMCERT-23: esx01.example.mil CSR lacks its management IP"
         failed = dict(CSR, status="failed", host="esx01.example.mil", wheres=[], reason=error, code="SA-VMCERT-23")
         valid = dict(CSR, status="made", host="esx02.example.mil", ids=["valid"], file_name="esx02.csr")
+        partial = dict(valid, host="esx03.example.mil", ids=["partial"], file_name="esx03.csr")
+        refused = "paperclip upload refused"
         with tempfile.TemporaryDirectory() as tmp:
             role = Path(tmp, "roles/servicenow/tasks")
             role.mkdir(parents=True)
             (role / "cert_csr.yml").symlink_to(ROOT / "roles/servicenow/tasks/cert_csr.yml")
             (role / "cert_order.yml").write_text(yaml.safe_dump([
-                {"ansible.builtin.assert": {"that": "_csr_items | map(attribute='host') | list == ['esx02.example.mil']"}},
-                {"ansible.builtin.set_fact": {"_co_done": [{"host": valid["host"], "number": "RITM02"}]}},
+                {"ansible.builtin.assert": {"that": "_csr_items | map(attribute='host') | list == ['esx02.example.mil', 'esx03.example.mil']"}},
+                {"ansible.builtin.set_fact": {"_co_requests": [{"number": "RITM02"}], "_co_done": [
+                    {"status": "ordered", "host": valid["host"], "number": "RITM02"},
+                    {"status": "failed", "host": partial["host"], "number": "RITM02", "why": refused}]}},
             ]))
             play = Path(tmp, "request.yml")
             play.write_text(yaml.safe_dump([{
@@ -248,9 +388,10 @@ class CatalogRun(unittest.TestCase):
                          "_vcr_email_errors": [], "servicenow_correlation_prefix": "test",
                          "_vcert": {"due": [{"id": "valid", "name": valid["host"]}]},
                          "_vcert_result": {"host": "vmware", "check": "vmware_certs", "content_type": "text/plain",
-                                           "certs": [failed, valid]}},
+                                           "certs": [failed, valid, partial]}},
                 "tasks": [catalog, {"name": "RITM available for directory and email", "ansible.builtin.assert": {
-                    "that": ["_vcr_ritms == {'esx02.example.mil': 'RITM02'}", "not _vcr_sn_err"],
+                    "that": ["_vcr_ritms == {'esx02.example.mil': 'RITM02', 'esx03.example.mil': 'RITM02'}",
+                             "_vcr_outputs_log[0].target == 'RITM02'", "_vcr_outputs_log[0].status == 'failed'"],
                     "success_msg": "Valid CSR has its RITM",
                 }}, terminal],
             }]))
@@ -262,8 +403,9 @@ class CatalogRun(unittest.TestCase):
         self.assertIn("Valid CSR has its RITM", proc.stdout)
         self.assertIn("fatal:", proc.stdout)
         self.assertIn(error, proc.stdout.split("fatal:", 1)[1])
+        self.assertIn(refused, proc.stdout.split("fatal:", 1)[1])
 
-    def test_per_csr_orders_with_team_assignment_and_zip_write_refusals(self):
+    def run_catalog(self, teams, grouped, zip_refused=False):
         with tempfile.TemporaryDirectory() as tmp:
             source_role = ROOT / "roles/servicenow"
             test_role = Path(tmp, "roles/servicenow")
@@ -276,10 +418,10 @@ class CatalogRun(unittest.TestCase):
                 if "ansible.builtin.uri" in task:
                     task["test_cert_uri"] = {"http": task.pop("ansible.builtin.uri")}
             (test_role / "tasks/cert_order.yml").write_text(yaml.safe_dump(tasks))
-            name = "site_cert_request_followup.py"
-            module = (source_role / "library" / name).read_text()
-            (test_role / "library" / name).write_text(
-                module.replace("from ansible.module_utils.urls import open_url",
+            for name in ("site_cert_request_followup.py", "site_cert_catalog_order.py"):
+                module = (source_role / "library" / name).read_text()
+                (test_role / "library" / name).write_text(
+                    module.replace("from ansible.module_utils.urls import open_url",
                                "from ansible.module_utils.sa_certreq_test_http import open_url"))
             (test_role / "library/test_cert_uri.py").write_text(MOCK_URI)
             (Path(tmp) / "sa_certreq_test_http.py").write_text(MOCK_HTTP)
@@ -290,6 +432,9 @@ class CatalogRun(unittest.TestCase):
             csrs = [dict(CSR, host=host, file_name=host + ".csr", expires="2026-12-10", retry_txt=True,
                          content_type="text/plain", csr=pem)
                     for host, pem in zip(hosts, [PEM, "metadata\n" + NEW_PEM, PEM, PEM + KEY])]
+            if grouped:
+                hosts = hosts[:3]
+                csrs = csrs[:3]
             csrs[2].update(check="vmware_certs", sans=["esx01.example.mil", "esx01", "192.0.2.10"])
             play.write_text(yaml.safe_dump([{
                 "hosts": "localhost", "connection": "local", "gather_facts": False,
@@ -299,25 +444,56 @@ class CatalogRun(unittest.TestCase):
                          "_cat": {"id": "item", "name": "PKI", "answers": {"names": "{host}"}, "csr_var": "csr",
                                   "names_var": "", "errors": []},
                          "_cat_key": "{{ [_sn_url, '', {}, '', ''] | to_json }}",
-                         "cert_request_team": ["TEAM A", "TEAM B"],
+                         "cert_request_team": teams, "cert_request_task_wait": 0,
                          "cert_request_team_hosts": {"TEAM A": ["lnx*"], "TEAM B": ["esx*"]},
-                         "cert_request_zip": "Yes"},
+                         "cert_request_zip": "Yes" if not grouped else "No",
+                         **({} if grouped else {"cert_request_one_ritm": "No"})},
                 "tasks": [{"ansible.builtin.include_role": {"name": "servicenow", "tasks_from": "cert_order.yml"}}],
             }]))
             cmd = ["ansible-playbook", "-vv", "-i", "localhost,", str(play)]
             env = dict(os.environ, SN_PASSWORD="test-password", SA_CERTREQ_TEST_EVENTS=str(events),
                        ANSIBLE_ROLES_PATH=str(test_role.parent), ANSIBLE_MODULE_UTILS=tmp,
                        ANSIBLE_LOCAL_TEMP=tmp, ANSIBLE_REMOTE_TEMP=tmp)
+            if grouped:
+                env["SA_GROUP_TEST"] = "1"
+                if zip_refused:
+                    env["SA_ZIP_REFUSED"] = "1"
             dry = subprocess.run(cmd + ["--check"], cwd=ROOT, timeout=100, env=env,
                                  text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             self.assertEqual(dry.returncode, 0, dry.stdout)
             self.assertEqual(events.read_text(), "")
-            self.assertIn("esx01 | esx01-exp20261210.csr | would order it for TEAM B", dry.stdout)
+            self.assertIn("esx01 | esx01-exp20261210.csr | would order it for " + teams[-1], dry.stdout)
             proc = subprocess.run(cmd, cwd=ROOT, timeout=100, env=env, text=True,
                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             self.assertEqual(proc.returncode, 0, proc.stdout)
             sent = [json.loads(line) for line in events.read_text().splitlines()]
 
+            if grouped:
+                retry_cmd = list(cmd)
+                if len(teams) == 1:
+                    # The PKI can remove a paperclip. VMware still has the receipt for this exact CSR.
+                    csrs[1]["pending_ritm"] = "RITM01"
+                    csrs[2]["pending_ritm"] = "RITM01"
+                    env["SA_MISSING_CSR"] = hosts[1]
+                    env["SA_UNREADABLE_RITM"] = hosts[2]
+                    retry_cmd += ["-e", json.dumps({"_csr_items": csrs})]
+                retry = subprocess.run(retry_cmd, cwd=ROOT, timeout=100, env=env, text=True,
+                                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                self.assertEqual(retry.returncode, 0, retry.stdout)
+                self.assertEqual(len(events.read_text().splitlines()), len(sent))
+                for i, host in enumerate(hosts):
+                    number = "RITM02" if i == 2 and len(teams) == 2 else "RITM01"
+                    self.assertIn("ORDERED ALREADY " + number + " (Open) | " + host, retry.stdout)
+                if len(teams) == 1:
+                    cancelled = subprocess.run(retry_cmd + ["--check"], cwd=ROOT, timeout=100,
+                                               env=dict(env, SA_LEDGER_STATE="7"), text=True,
+                                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                    self.assertEqual(cancelled.returncode, 0, cancelled.stdout)
+                    self.assertIn("lnx02 | lnx02-exp20261210.csr | would order it for TEAM A again", cancelled.stdout)
+        return proc, sent, hosts
+
+    def test_per_csr_orders_with_team_assignment_and_zip_write_refusals(self):
+        proc, sent, hosts = self.run_catalog(["TEAM A", "TEAM B"], False)
         self.assertIn("INFO SA-CERTREQ-01", proc.stdout)
         self.assertIn("INFO SA-CERTREQ-02", proc.stdout)
         self.assertIn("INFO SA-CERTREQ-03", proc.stdout)
@@ -351,6 +527,36 @@ class CatalogRun(unittest.TestCase):
         self.assertTrue(any("table_sys_id=ritm-2&file_name=lnx02-exp20261210.txt" in url for url in attachments))
         for ritm, host in enumerate(hosts, 1):
             self.assertTrue(any("table_sys_id=ritm-%d&file_name=%s-" % (ritm, host) in url for url in attachments))
+
+    def test_one_team_orders_one_ritm_for_three_hosts(self):
+        proc, sent, hosts = self.run_catalog(["TEAM A"], True)
+        orders = [json.loads(data)["variables"] for _, url, data in sent if url.endswith("/order_now")]
+        self.assertEqual([o["csr"] for o in orders], ["linux-csr-bundle-20261202-0830.zip"])
+        zip_body, = [data for _, url, data in sent if url.endswith(".zip")]
+        with ZipFile(io.BytesIO(zip_body.encode("latin1"))) as archive:
+            self.assertEqual(archive.namelist(), [host + ".csr" for host in hosts] + ["manifest.txt"])
+        self.assert_group_members(sent, hosts, 1)
+        self.assertNotIn("fixture-session-cookie", proc.stdout)
+
+    def assert_group_members(self, sent, hosts, ritm):
+        target = "ritm-" + str(ritm)
+        notes = [json.loads(data).get("work_notes", "") for verb, url, data in sent
+                 if verb == "PATCH" and url.endswith("/" + target)]
+        note, = [note for note in notes if "BEGIN " in note]
+        for host in hosts:
+            self.assertIn(host, note)
+            self.assertTrue(any("table_sys_id=" + target + "&file_name=" + host + "-exp20261210.csr" in url
+                                for _, url, _ in sent))
+        self.assertEqual(note.count("-----BEGIN "), len(hosts))
+
+    def test_two_teams_and_zip_question_fallback(self):
+        proc, sent, hosts = self.run_catalog(["TEAM A", "TEAM B"], True, zip_refused=True)
+        orders = [json.loads(data)["variables"] for _, url, data in sent if url.endswith("/order_now")]
+        self.assertEqual([o["csr"] for o in orders], ["lnx01-exp20261210.csr", "esx01-exp20261210.csr"])
+        self.assertTrue(any("table_sys_id=ritm-1&file_name=" in url and url.endswith(".zip") for _, url, _ in sent))
+        self.assertIn("INFO SA-CERTREQ-08", proc.stdout)
+        self.assert_group_members(sent, hosts[:2], 1)
+        self.assert_group_members(sent, hosts[2:], 2)
 
 
 if __name__ == "__main__":

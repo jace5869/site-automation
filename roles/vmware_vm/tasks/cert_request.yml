@@ -45,6 +45,7 @@
     _cert_request_stamp: "{{ now(utc=true).strftime('%Y%m%d-%H%M') }}"
     _cert_request_prefix: "{{ 'vmware-' ~ awx_job_id if awx_job_id is defined else 'vmware' }}"
     _co_requests: []
+    _co_done: []
     _vcr_bundle_share: ""
     _vcr_bundle_emailed: false
 
@@ -253,6 +254,7 @@
     - name: VMware certs | request | extract CSR PEM for delivery
       ansible.builtin.set_fact:
         _vcert_result: "{{ _vcert_result | combine({'certs': _vcert_result.certs | map('cert_request_csr') | list}) }}"
+        _vcr_ritms: "{{ _vcert_result.certs | selectattr('pending_ritm', 'defined') | list | items2dict(key_name='host', value_name='pending_ritm') }}"
       no_log: true
 
     - name: VMware certs | request | report CSR files containing a private key
@@ -286,18 +288,38 @@
           ansible.builtin.set_fact:
             _vcr_ritms: >-
               {%- set out = {} -%}
-              {%- for d in _co_done | default([]) if d.number is defined and d.number -%}
-              {%-   set _ = out.update({d.host: d.number}) -%}
+              {%- for d in _co_done | default([]) if d.number | default('') | vmware_cert_ritm -%}
+              {%-   if d.status | default('') != 'failed' or d.number in (_co_requests | default([]) | map(attribute='number') | list) -%}
+              {%-     set _ = out.update({d.host: d.number}) -%}
+              {%-   endif -%}
               {%- endfor -%}
-              {%- for cid, num in (cert_csr_tickets | default({})).items() -%}
-              {%-   for c in _vcert.due if c.id == cid and c.name not in out -%}
+              {%- set attempted = _co_done | default([]) | map(attribute='host') | list -%}
+              {%- for cid, num in (cert_csr_tickets | default({})).items() if num | vmware_cert_ritm -%}
+              {%-   for c in _vcert.due if c.id == cid and c.name not in attempted -%}
               {%-     set _ = out.update({c.name: num}) -%}
               {%-   endfor -%}
               {%- endfor -%}
               {{ out | to_json | from_json }}
+            _vcr_sn_err: >-
+              {%- set errors = [] -%}
+              {%- for d in _co_done | default([]) if d.status | default('') == 'failed' -%}
+              {%-   set _ = errors.append(d.host ~ ': ' ~ d.why) -%}
+              {%- endfor -%}
+              {{ errors | join(' || ') }}
+
+        - name: VMware certs | request | record catalog RITMs in the pending CSR ledger
+          ansible.builtin.include_tasks: cert_pending_update.yml
+          vars:
+            _vcp_action: delivered
+            _vcp_records: "{{ _vcp_reserved.rows | default([]) | vmware_cert_delivery_records(_vcert_result.certs, [], _vcr_ritms) }}"
+          when: _vcp_reserved.rows | default([]) | length > 0
+
+        - name: VMware certs | request | report catalog delivery
+          ansible.builtin.set_fact:
             _vcr_outputs_log: >-
-              {{ _vcr_outputs_log + [{'output': 'ServiceNow catalog', 'target': _vcr_ritms.values() | list | join(', ') or '-',
-                                      'status': 'would order' if ansible_check_mode else 'ok', 'detail': 'catalog order processed'}] }}
+              {{ _vcr_outputs_log + [{'output': 'ServiceNow catalog', 'target': _vcr_ritms.values() | unique | join(', ') or '-',
+                                      'status': 'failed' if _vcr_sn_err else ('would order' if ansible_check_mode else 'ok'),
+                                      'detail': _vcr_sn_err or 'catalog order processed'}] }}
       rescue:
         - name: VMware certs | request | record ServiceNow output failure (directory/email outputs still save the CSR)
           ansible.builtin.set_fact:
@@ -425,7 +447,7 @@
     msg: "{{ _vcr_errors | join(' || ') }}"
   vars:
     _vcr_errors: >-
-      {{ (_vcert_result.certs | selectattr('status', 'equalto', 'failed') | map(attribute='reason') | list
+      {{ (_vcert_result.certs | vmware_cert_csr_errors
           + [_vcr_sn_err, _vcr_dir_err] + _vcr_email_errors) | select | list }}
   when: _vcr_errors | length > 0
 

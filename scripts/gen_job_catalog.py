@@ -152,6 +152,8 @@ CERT_INSTALL_PICK = {"question_name": "Which vCenter or ESXi hosts (directory so
 CERT_REQUEST_SURVEY = [
     {"question_name": "Assign the request to (team)", "variable": "cert_request_team",
      "type": "multiselect", "choices": [], "required": False},
+    {"question_name": "One ServiceNow request for this run?", "variable": "cert_request_one_ritm",
+     "type": "multiplechoice", "choices": ["Yes", "No"], "default": "Yes", "required": False},
     {"question_name": "Bundle the CSRs into one zip (for the PKI site's bulk upload)", "variable": "cert_request_zip",
      "type": "multiplechoice", "choices": ["Yes", "No"], "default": "No", "required": False},
 ]

@@ -5,13 +5,14 @@ import difflib
 import json
 import os
 import tempfile
+import time
 from urllib.parse import quote, urlencode
 
 from ansible.module_utils.basic import AnsibleModule
 from ansible.module_utils.urls import open_url
 
 
-def assignment_targets(call, ritm, team):
+def assignment_targets(call, ritm, team, task_wait):
     fields = {"sysparm_fields": "sys_id,name", "sysparm_limit": 100}
     if "^" in team or any(char in team for char in "\r\n"):
         return "", [], "check the assignment group name"
@@ -34,21 +35,29 @@ def assignment_targets(call, ritm, team):
         return "", [], "use a unique assignment group name in cert_request_teams"
 
     group = matches.pop()
-    tasks = []
-    offset = 0
+    tasks = {}
+    deadline = time.monotonic() + task_wait
     while True:
-        params = {"sysparm_query": "request_item=" + ritm + "^ORDERBYsys_id", "sysparm_fields": "sys_id",
-                  "sysparm_limit": 100, "sysparm_offset": offset}
-        status, rows = call("GET", "table/sc_task?" + urlencode(params))
-        if status != 200:
-            return group, tasks, "check read access to sc_task (HTTP %s)" % status
-        tasks.extend("table/sc_task/" + quote(row["sys_id"], safe="") for row in rows if row.get("sys_id"))
-        if len(rows) < params["sysparm_limit"]:
-            return group, tasks, ""
-        offset += len(rows)
+        offset = 0
+        while True:
+            params = {"sysparm_query": "request_item=" + ritm + "^ORDERBYsys_id", "sysparm_fields": "sys_id",
+                      "sysparm_limit": 100, "sysparm_offset": offset}
+            status, rows = call("GET", "table/sc_task?" + urlencode(params))
+            if status != 200:
+                return group, list(tasks), "check read access to sc_task (HTTP %s)" % status
+            for row in rows:
+                if row.get("sys_id"):
+                    tasks["table/sc_task/" + quote(row["sys_id"], safe="")] = None
+            if len(rows) < params["sysparm_limit"]:
+                break
+            offset += len(rows)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return group, list(tasks), ""
+        time.sleep(min(5, remaining))
 
 
-def followup(call, request, bundle, bundle_location, csr_in_note):
+def followup(call, request, bundle, bundle_location, csr_in_note, task_wait=120):
     number = request["number"]
     ritm = request["id"]
     item = "table/sc_req_item/" + quote(ritm, safe="")
@@ -56,7 +65,7 @@ def followup(call, request, bundle, bundle_location, csr_in_note):
     changed = False
     team = request["team"]
     if team:
-        group, tasks, why = assignment_targets(call, ritm, team)
+        group, tasks, why = assignment_targets(call, ritm, team, task_wait)
         failed = []
         if group:
             for path in [item] + tasks:
@@ -72,6 +81,12 @@ def followup(call, request, bundle, bundle_location, csr_in_note):
             fix = why or "check the assignment_group write ACL on " + ", ".join(sorted(set(failed)))
             messages.append("INFO SA-CERTREQ-01: %s assignment to %s was incomplete. Fix: %s." % (number, team, fix))
             notes.append("please assign to " + team)
+        else:
+            messages.append("%s assigned to %s (RITM + %d SCTASK)" % (number, team, len(tasks)))
+        if group and not why and not tasks:
+            note = "No SCTASK appeared for %s within %s seconds. Assign any later SCTASK to %s." % (number, task_wait, team)
+            messages.append("INFO SA-CERTREQ-07: " + note)
+            notes.append(note)
 
     if bundle.get("ritm"):
         notes.append("CSR bundle %s was sent to %s (its work notes say where it is if ServiceNow refused it)" % (bundle["filename"], bundle["ritm"]))
@@ -97,12 +112,14 @@ def followup(call, request, bundle, bundle_location, csr_in_note):
                             % (number, name, status, location))
             notes.append("CSR bundle %s: %s." % (name, location))
 
-    csr = request["csr"]
     csr_note = []
-    if csr.get("check") == "vmware_certs":
-        csr_note.append("CSR SANs for %s: %s" % (csr["host"], ", ".join(csr.get("sans") or []) or "none"))
-    if csr_in_note and csr.get("csr_pem"):
-        csr_note.append("CSR for %s:\n%s" % (csr["host"], csr["csr_pem"]))
+    if "csrs" in request:
+        csr_note.append("Hosts: " + ", ".join(dict.fromkeys(csr["host"] for csr in request["csrs"])))
+    for csr in request.get("csrs", [request["csr"]]):
+        if csr.get("check") == "vmware_certs":
+            csr_note.append("CSR SANs for %s: %s" % (csr["host"], ", ".join(csr.get("sans") or []) or "none"))
+        if ("csrs" in request or csr_in_note) and csr.get("csr_pem"):
+            csr_note.append("CSR for %s:\n%s" % (csr["host"], csr["csr_pem"]))
     if csr_note:
         notes.append("\n".join(csr_note))
     for note in notes:
@@ -120,6 +137,7 @@ def main():
         argument_spec=dict(url=dict(type="str", required=True), user=dict(type="str", required=True),
                            password=dict(type="str", required=True, no_log=True), validate_certs=dict(type="bool", default=True),
                            ca_path=dict(type="path"), timeout=dict(type="int", default=30),
+                           task_wait=dict(type="int", default=120),
                            request=dict(type="dict", required=True), bundle=dict(type="dict", default={}),
                            bundle_location=dict(type="str", default=""), csr_in_note=dict(type="bool", default=True)),
         supports_check_mode=True,
@@ -145,7 +163,8 @@ def main():
         except (ValueError, AttributeError):
             return status, []
 
-    changed, messages = followup(call, params["request"], params["bundle"], params["bundle_location"], params["csr_in_note"])
+    changed, messages = followup(call, params["request"], params["bundle"], params["bundle_location"],
+                                 params["csr_in_note"], max(0, params["task_wait"]))
     module.exit_json(changed=changed, messages=messages)
 
 

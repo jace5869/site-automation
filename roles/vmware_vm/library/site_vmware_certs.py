@@ -637,6 +637,7 @@ def make_csrs(module, items, fields, validate_certs, timeout, request_san=REQUES
              "error": "", "code": ""}
         out.append(r)
         try:
+            legacy_esxi = False
             rejected_by = "vCenter ignored the requested names"
             host, port = host_port(r["vcenter"])
             if r["kind"] == "vcenter":
@@ -662,10 +663,12 @@ def make_csrs(module, items, fields, validate_certs, timeout, request_san=REQUES
                     esxi = _host(content, r["name"])
                     if fix_host_domain and not saved:
                         esxi, r["domain_changed"], r["domain_note"] = _esxi_fix_host_domain(content, esxi, module.check_mode)
+                    version = str(_safe_attr(esxi, "config", "product", "version", default="version unknown"))
+                    major = version.split(".", 1)[0]
+                    legacy_esxi = major.isdecimal() and int(major) < 9
                     required, fqdn = _esxi_required_sans(esxi, request_san) if not host_names else ([], "")
                     r["planned_sans"] = [san.split(":", 1)[1] for san in required]
                     if not saved and not module.check_mode:
-                        version = _safe_attr(esxi, "config", "product", "version", default="version unknown")
                         rejected_by = "ESXi %s ignored the requested names" % version
                         r["csr"] = _esxi_csr(esxi.configManager.certificateManager, r["planned_sans"])
                 finally:
@@ -689,7 +692,12 @@ def make_csrs(module, items, fields, validate_certs, timeout, request_san=REQUES
             if fqdn and meta["cn"].strip().lower() != fqdn.lower():
                 what.append("%s as its CN (primary name)" % fqdn)
             if what:
-                raise RuntimeError(coded_error("SA-VMCERT-23", "%s CSR lacks %s (%s)" % (r["name"], " and ".join(what), rejected_by)))
+                detail = "%s CSR lacks %s (%s). Actual CN: %s. Actual SANs: %s" % (
+                    r["name"], " and ".join(what), rejected_by, meta["cn"] or "(none)", ", ".join(meta["typed_sans"]) or "(none)")
+                if legacy_esxi:
+                    r["legacy_esxi_names"] = True
+                    raise RuntimeError("SA-VMCERT-23: " + detail)
+                raise RuntimeError(coded_error("SA-VMCERT-23", detail))
             r["csr_sha256"] = meta["csr_sha256"]
             r["public_key_sha256"] = meta["public_key_sha256"]
             r["csr_key"] = meta["key"]

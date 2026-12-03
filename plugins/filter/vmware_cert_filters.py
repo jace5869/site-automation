@@ -219,6 +219,11 @@ def vmware_cert_plan(certs, opts=None):
     return {"certs": out, "due": due, "health": health, "left_out": left}
 
 
+def vmware_cert_ritm(number):
+    """Unreadable Table API records have a table/id label instead of a request number."""
+    return number if number and not number.startswith("sc_req_item ") else ""
+
+
 def vmware_cert_pending_inputs(items, directories, on_ticket, catalog_csrs=()):
     """Combine legacy outputs without treating conflicting CSR evidence as safe to replay."""
     catalog = {}
@@ -228,7 +233,7 @@ def vmware_cert_pending_inputs(items, directories, on_ticket, catalog_csrs=()):
         if response.get("status") == 200 and re.search(
             r"-%s(?:-exp[0-9]{8})?[.](?:csr|txt)$" % digest[:8], ref.get("file_name", "")
         ):
-            catalog[ref["id"]] = dict(csr=csr, csr_sha256=digest, summary=ref["text"], ritm=ref["number"])
+            catalog[ref["id"]] = dict(csr=csr, csr_sha256=digest, summary=ref["text"], ritm=vmware_cert_ritm(ref["number"]))
     out = []
     for it in items:
         found = [d.get("pending_by_id", {}).get(it["id"]) for d in directories]
@@ -242,14 +247,14 @@ def vmware_cert_pending_inputs(items, directories, on_ticket, catalog_csrs=()):
     return out
 
 
-def vmware_cert_delivery_records(rows, csrs, deliveries=()):
+def vmware_cert_delivery_records(rows, csrs, deliveries=(), ritms=None):
     """Attach CSR content and output receipts to the corresponding locked records."""
     by = {(c.get("vcenter"), c.get("kind"), c.get("host") or c.get("name")): c for c in csrs if c.get("csr")}
     return [
-        dict(row, csr=by[key]["csr"], deliveries=list(deliveries))
+        dict(row, csr=by[key]["csr"], deliveries=list(deliveries), ritm=(ritms or {}).get(row["name"], ""))
         for row in rows
         for key in [(row["vcenter"], row["kind"], row["name"])]
-        if row.get("locked") and key in by
+        if row.get("locked") and key in by and (ritms is None or ritms.get(row["name"]))
     ]
 
 
@@ -335,6 +340,8 @@ def vmware_cert_csr_result(due, made, opts=None):
             r["reason"] = ("no ServiceNow API credential: the CSR is made only with its ticket, which keeps it - a second CSR replaces "
                            "the key of the first (vmware_cert_csr_without_servicenow: true makes it and prints it)")
         elif m and m.get("error"):
+            if m.get("legacy_esxi_names"):
+                r["legacy_esxi_names"] = True
             r.update(status="failed", reason=m["error"], code=m.get("code") or "SA-VMCERT-08",
                      csr_subject=m.get("csr_subject", ""), sans=m.get("csr_names") or [])
         elif m is None or (o.get("check_mode") and not replay):
@@ -345,6 +352,8 @@ def vmware_cert_csr_result(due, made, opts=None):
                 r["replaced_pending"] = True
         else:
             sans = m.get("csr_names") or []
+            if replay and vmware_cert_ritm(saved.get("ritm")):
+                r["pending_ritm"] = saved["ritm"]
             r.update(status="made", delivered=(saved.get("request") or {}).get("delivered", []), csr=m["csr"], csr_subject=m.get("csr_subject", ""), sans=sans,
                      csr_sha256=m.get("csr_sha256", ""), public_key_sha256=m.get("public_key_sha256", ""),
                      csr_key=m.get("csr_key", ""), sans_same={n.lower() for n in sans} == {n.lower() for n in r["sans"]},
@@ -354,6 +363,23 @@ def vmware_cert_csr_result(due, made, opts=None):
         out.append(r)
     return {"host": "vmware", "check": CHECK, "content_type": o.get("content_type", "text/plain"),
             "retry_txt": bool(o.get("retry_txt", True)), "certs": out}
+
+
+def vmware_cert_csr_errors(certs):
+    """Keep per-host details in the report and give the ESXi hostname fix once in the failure summary."""
+    errors, hosts = [], []
+    for cert in certs:
+        if cert.get("status") == "failed":
+            if cert.get("legacy_esxi_names"):
+                hosts.append(cert["host"])
+            else:
+                errors.append(cert["reason"])
+    if hosts:
+        errors.append("SA-VMCERT-23: ESXi below 9.0 ignores requested names and uses its own host name: "
+                      "set it with esxcli system hostname set --fqdn=<FQDN> "
+                      "(or vSphere Client > Configure > TCP/IP configuration > DNS), then re-run for these hosts: "
+                      + ", ".join(dict.fromkeys(hosts)))
+    return errors
 
 
 def vmware_cert_report(plan, result, not_checked, table, opts=None):
@@ -510,10 +536,12 @@ def vmware_cert_csr_email_doc(result, opts=None):
 class FilterModule(object):
     def filters(self):
         return {"vmware_cert_vmca": vmware_cert_vmca, "vmware_cert_plan": vmware_cert_plan,
+            "vmware_cert_csr_errors": vmware_cert_csr_errors,
             "vmware_cert_targets": vmware_cert_targets,
             "vmware_cert_target_inputs": vmware_cert_target_inputs,
             "vmware_cert_pick_choices": vmware_cert_pick_choices,
             "vmware_cert_email_deliveries": vmware_cert_email_deliveries,
+            "vmware_cert_ritm": vmware_cert_ritm,
             "vmware_cert_pending_inputs": vmware_cert_pending_inputs,
             "vmware_cert_delivery_records": vmware_cert_delivery_records,
             "vmware_cert_pending_by_id": vmware_cert_pending_by_id,

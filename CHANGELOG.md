@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.153.1 — 2026-12-03
+
+- VMware on-demand, Linux and Windows catalog jobs now open one RITM per selected team, or one for the run when no team is selected. Each RITM carries its hosts’ individual CSRs and a work note listing the hosts and PEMs. For multiple CSRs the catalog attachment question takes a ZIP with a manifest. If the question refuses the ZIP, the job uses the first CSR and attaches the ZIP to the RITM. Choose **No** for **One ServiceNow request for this run?** to order per CSR.
+- Assignment waits up to `cert_request_task_wait` seconds (default 120) for catalog tasks. The job reports the RITM and task count and leaves a work note if no task appears.
+- VMware CSR name failures (`SA-VMCERT-23`) show the actual CN and SANs and list the affected ESXi hosts together with the hostname correction.
+- **To set up:** Run **AAP - set up job templates** with the following Variables to refresh the surveys.
+
+  ```yaml
+  aap_templates_only: ["VMware - certificate request", "Certificate renewal - CSRs", "Windows certificate renewal - CSRs"]
+  ```
+
 ## 1.153.0 — 2026-12-03
 - **ESXi hosts with no DNS domain (`vmware_cert_fix_host_domain`, default `true`):** ESXi below 9.0 ignores the requested names and puts its own host name in the CSR, so hosts without a DNS domain failed with `SA-VMCERT-23`. Before the CSR, **VMware - certificate request** and **VMware - certificate renewal** now set a missing DNS domain (or a host name that differs only in case) through vCenter when the host's vCenter name is its FQDN, re-read the host, and print `set DNS domain on <host>: <domain>` (`would set` in check mode). DHCP DNS, names that don't line up or a refused change leave the host alone and print `INFO SA-VMCERT-24` with the `esxcli system hostname set` command. Form question **Fix a missing ESXi DNS domain before the CSR?** (default yes).
 - **Maintenance mode:** `vmware_cert_request_maintenance` now defaults to `false`.

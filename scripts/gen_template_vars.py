@@ -248,6 +248,8 @@ servicenow_assignment_group: YOUR GROUP NAME   # who gets a ticket this job open
 # cert_renew_servicenow: catalog                # set the PKI item and its answers in inventory
 ## Optional certificate catalog routing and PKI bulk ZIP (survey):
 # cert_request_team: []                         # selected ServiceNow assignment groups
+# cert_request_one_ritm: true                   # one RITM per selected team
+# cert_request_task_wait: 120                   # seconds to wait for catalog tasks
 # cert_request_zip: false
 # cert_request_csr_in_work_note: true
 ## Inventory settings: cert_request_teams and cert_request_team_hosts (docs/CERT_RENEWAL_CATALOG.md).
@@ -805,6 +807,8 @@ servicenow_assignment_group: YOUR GROUP NAME   # who gets the incidents (exactly
 # vmware_cert_request_dir: ""
 ## Optional certificate catalog routing and PKI bulk ZIP (survey):
 # cert_request_team: []                         # selected ServiceNow assignment groups
+# cert_request_one_ritm: true                   # one RITM per selected team
+# cert_request_task_wait: 120                   # seconds to wait for catalog tasks
 # cert_request_zip: false
 # cert_request_csr_in_work_note: true
 ## Inventory settings: cert_request_teams and cert_request_team_hosts (docs/CERT_RENEWAL_CATALOG.md).
@@ -933,6 +937,8 @@ servicenow_assignment_group: YOUR GROUP NAME   # who gets a ticket this job open
 # cert_renew_servicenow: catalog                # set the PKI item and its answers in inventory
 ## Optional certificate catalog routing and PKI bulk ZIP (survey):
 # cert_request_team: []                         # selected ServiceNow assignment groups
+# cert_request_one_ritm: true                   # one RITM per selected team
+# cert_request_task_wait: 120                   # seconds to wait for catalog tasks
 # cert_request_zip: false
 # cert_request_csr_in_work_note: true
 ## Inventory settings: cert_request_teams and cert_request_team_hosts (docs/CERT_RENEWAL_CATALOG.md).
@@ -1076,7 +1082,7 @@ ONLY["solarwinds_db_max_age"] = ("ad_health_report.yml", "netmap_report.yml", "s
 
 # a setting a job reads in one task file only: what it is for THERE, in place of the role's general words
 # (name -> (the one task file, the words))
-for setting in ("cert_request_team_hosts", "cert_request_csr_in_work_note"):
+for setting in ("cert_request_team_hosts", "cert_request_one_ritm", "cert_request_task_wait", "cert_request_csr_in_work_note"):
     ONLY[setting] = ("cert_renew_csr.yml", "win_cert_renew_csr.yml", "vmware_cert_request.yml")
 ONLY["vmware_cert_request_san"] = ("vmware_cert_request.yml", "vmware_cert_renew.yml")
 

@@ -38,7 +38,7 @@ sys.path.insert(0, os.path.join(REPO, "roles", "site_email", "library"))
 
 from cert_order_filters import cert_request_bundle  # noqa: E402
 from vmware_cert_filters import (  # noqa: E402
-    vmware_cert_csr_result, vmware_cert_delivery_records, vmware_cert_email_deliveries, vmware_cert_release_records,
+    vmware_cert_csr_errors, vmware_cert_csr_result, vmware_cert_delivery_records, vmware_cert_email_deliveries, vmware_cert_release_records,
 )
 
 PEM = "-----BEGIN CERTIFICATE REQUEST-----\nZHVtbXk=\n-----END CERTIFICATE REQUEST-----\n"
@@ -150,6 +150,25 @@ class TestRequestSANs(unittest.TestCase):
         self.assertEqual(result["code"], "SA-VMCERT-23")
         self.assertIn("esx03.example.mil as its CN (primary name)", result["error"])
         self.assertNotIn("in its SAN", result["error"])
+        self.assertIn("Actual CN: esx03. Actual SANs: dns:esx03.example.mil, dns:esx03, ip:192.0.2.12", result["error"])
+
+    def test_pre9_summary_lists_only_affected_hosts_and_prints_fix_once(self):
+        def wrong_names(**kwargs):
+            return self.pem("localhost", ["LOCALHOST"])
+
+        hosts = [self.esxi("esx0%d.example.mil" % i, wrong_names, "192.0.2.%d" % i, tagged=i == 3)
+                 for i in (1, 2, 3)]
+        due, results = self.make_esxi(*hosts)
+        certs = vmware_cert_csr_result(due, results, {"connected": True})["certs"]
+        summary = "\n".join(vmware_cert_csr_errors(certs))
+        for cert in certs:
+            self.assertIn("Actual CN: localhost. Actual SANs: dns:LOCALHOST", cert["reason"])
+            self.assertNotIn("esxcli", cert["reason"])
+        self.assertIn("ESXi below 9.0 ignores requested names and uses its own host name: set it with "
+                      "esxcli system hostname set --fqdn=<FQDN> (or vSphere Client > Configure > TCP/IP configuration > DNS), "
+                      "then re-run for these hosts: esx01.example.mil, esx02.example.mil", summary)
+        self.assertEqual(summary.count("esxcli"), 1)
+        self.assertIn(certs[2]["reason"], summary)
 
     def test_empty_san_config_uses_default(self):
         names = ["esx01.example.mil", "esx01", "192.0.2.10"]

@@ -255,7 +255,7 @@ The guides, in the order a new site needs them: how it works and the setup first
 | [docs/CKL_IMPORT.md](docs/CKL_IMPORT.md) | checklists (CKL, CKLB - VMware's InSpec ones too) written into STIG Manager after an approval, or on a schedule as STIG Manager Watcher |
 | [docs/EVALUATE_STIG_UPDATE.md](docs/EVALUATE_STIG_UPDATE.md) | Evaluate-STIG on the RHEL hosts updated from the zip in your own repository: what it checks, the answer files carried over, the quick run and the way back, setting it up |
 | [docs/TRUST_STORES.md](docs/TRUST_STORES.md) | who still trusts a compromised or dropped CA: every trust store on Linux, Windows, vCenter and ESXi, the list that ships, the report and the removal |
-| [docs/CERT_RENEWAL_CATALOG.md](docs/CERT_RENEWAL_CATALOG.md) | the certificate renewals without incidents: each CSR ordered from your PKI's catalog item - finding the item's questions, the settings, the catalog test, what a run does |
+| [docs/CERT_RENEWAL_CATALOG.md](docs/CERT_RENEWAL_CATALOG.md) | certificate catalog orders, grouping CSRs by team, finding the item's questions, settings, and testing the catalog |
 | [docs/CERT_INSTALL.md](docs/CERT_INSTALL.md) | the issued certificate installed from its request, Linux and Windows: the check, the approval, the install and its rollback, what stays for a person, the restore; the CA bundle when the PKI sends only the .cer, and the job that keeps it current |
 | [docs/CERT_INVENTORY.md](docs/CERT_INVENTORY.md) | every certificate the reports found, with the same fields, as CSV / JSON or a SQL Server table for a dashboard |
 | [docs/NETWORK_CERTS.md](docs/NETWORK_CERTS.md) | the certificates of switches, firewalls, printers, iLO / iDRAC ..., read with a TLS hello and no login; the renewal job |

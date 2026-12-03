@@ -1,7 +1,7 @@
 ---
 # CERTIFICATE RENEWAL, the ServiceNow step with cert_renew_servicenow: catalog (from cert_csr.yml, after it
-# gathered the CSRs: _csr_items): each CSR is ordered from the PKI's catalog item - one request per
-# certificate, the answers from cert_renew_catalog_variables, the CSR in the item's attachment question (the
+# gathered the CSRs: _csr_items). Request jobs group new CSRs by team by default. Per-CSR orders
+# use the answers from cert_renew_catalog_variables, the CSR in the item's attachment question (the
 # certificate's names in cert_renew_catalog_names_variable). No incident.
 #
 # The order's key is the CSR's name in it: its file name and the expiring certificate's date
@@ -92,21 +92,50 @@
   failed_when: false            # not readable: counted as an order still there (never a second one by mistake)
   check_mode: false             # only reads
 
+- name: Certificate renewal | check requested items recorded in the pending CSR ledger
+  ansible.builtin.uri:
+    url: >-
+      {{ _sn_url }}/api/now/table/sc_req_item?sysparm_limit=1&sysparm_fields=sys_id,number,state&number={{ item | urlencode }}
+    method: GET
+    url_username: "{{ _sn_user }}"
+    url_password: "{{ lookup('ansible.builtin.env', 'SN_PASSWORD') }}"
+    force_basic_auth: true
+    headers: {Accept: application/json}
+    validate_certs: "{{ servicenow_validate_certs }}"
+    ca_path: "{{ servicenow_ca_path | default(omit, true) }}"
+    timeout: "{{ servicenow_timeout }}"
+  loop: "{{ _co_items | selectattr('pending_ritm', 'defined') | map(attribute='pending_ritm') | unique | list }}"
+  register: _co_ledger
+  failed_when: false
+  check_mode: false
+
 - name: Certificate renewal | what to order - a certificate without a request, or whose requests were all closed as rejected / cancelled
   ansible.builtin.set_fact:
     _co_plan: >-
       {%- set recs = {} -%}
       {%- for r in _co_recs.results | default([]) if r.item is defined -%}
       {%-   set _ = recs.update({r.item.sys_id: r.json.result if r.json.result is defined and r.json.result is mapping
-                                 else {'sys_id': r.item.sys_id, 'number': r.item.table ~ ' ' ~ r.item.sys_id, 'state': '?'}}) -%}
+                                 else {'sys_id': r.item.sys_id, 'number': r.item.table ~ ' ' ~ r.item.sys_id, 'state': '?', 'unreadable': true}}) -%}
       {%- endfor -%}
       {%- set reorder = cert_renew_catalog_reorder_states | default([], true) | map('string') | list -%}
+      {%- set ledger = {} -%}
+      {%- for lookup in _co_ledger.results -%}
+      {%-   set match = lookup.json.result | default([]) | selectattr('number', 'equalto', lookup.item) | first -%}
+      {%-   set _ = ledger.update({lookup.item: match | default({'number': lookup.item, 'state': '?'})}) -%}
+      {%- endfor -%}
       {%- set out = [] -%}
       {%- for r in _co_found.results -%}
       {%-   set mine = [] -%}
       {%-   for a in r.json.result | default([]) if a.table_sys_id in recs and recs[a.table_sys_id] not in mine -%}
       {%-     set _ = mine.append(recs[a.table_sys_id]) -%}
       {%-   endfor -%}
+      {%-   if r.item.pending_ritm is defined and r.item.pending_ritm not in (mine | map(attribute='number') | list) -%}
+      {%-     set receipt = ledger[r.item.pending_ritm] -%}
+      {%-     if receipt.sys_id is defined -%}
+      {%-       set mine = mine | rejectattr('sys_id', 'equalto', receipt.sys_id) | list -%}
+      {%-     endif -%}
+      {%-     set mine = (mine | rejectattr('unreadable', 'defined') | list) + [receipt] + (mine | selectattr('unreadable', 'defined') | list) -%}
+      {%-   endif -%}
       {%-   set keep = mine | rejectattr('state', 'in', reorder) | list -%}
       {%-   set _ = out.append(r.item | combine({'orders': mine, 'keep': keep[0] | default({}), 'order': keep | length == 0})) -%}
       {%- endfor -%}
@@ -115,11 +144,16 @@
 - name: Certificate renewal | initialize requested items for follow-up
   ansible.builtin.set_fact:
     _co_requests: []
+    _co_grouped: "{{ _cert_request_enabled | default(false) | bool and cert_request_one_ritm | default(true) | bool }}"
+    _co_group_rows: {}
 
 - name: Certificate renewal | DRY RUN - what it would order (nothing was sent to ServiceNow)
   ansible.builtin.debug:
     msg: >-
       {%- set out = ['DRY RUN (Check mode): nothing was ordered or uploaded. The item: ' ~ _cat.name ~ ' (' ~ _cat.id ~ ').'] -%}
+      {%- if _co_grouped -%}
+      {%-   set _ = out.append('New CSRs would share one RITM per team, or one RITM for the run with no team selected.') -%}
+      {%- endif -%}
       {%- for p in _co_plan -%}
       {%-   set team = p.host | cert_request_team(cert_request_team | default([]), cert_request_team_hosts | default({}))
                   if p.order and _cert_request_enabled | default(false) else '' -%}
@@ -134,8 +168,51 @@
       {{ out }}
   when: ansible_check_mode
 
+- name: Certificate renewal | order one catalog item per team
+  site_cert_catalog_order:
+    url: "{{ _sn_url }}"
+    user: "{{ _sn_user }}"
+    password: "{{ lookup('ansible.builtin.env', 'SN_PASSWORD') }}"
+    validate_certs: "{{ servicenow_validate_certs }}"
+    ca_path: "{{ servicenow_ca_path | default(omit, true) }}"
+    timeout: "{{ servicenow_timeout }}"
+    catalog: "{{ _cat }}"
+    answers: "{{ item.value[0] | cert_catalog_vars(_cat.answers, '', '', _cat.names_var) }}"
+    upload_table: "{{ cert_renew_catalog_upload_table }}"
+    csrs: "{{ item.value }}"
+    bundle: "{{ item.value | cert_request_bundle(_cert_request_prefix, _co_stamp) }}"
+  vars:
+    _co_stamp: "{{ _sn_now | regex_replace('[-:]', '') | regex_replace(' UTC$', '') | replace(' ', '-') }}"
+    _co_teams: >-
+      {%- set teams = {} -%}
+      {%- for p in _co_plan if p.order -%}
+      {%-   set team = p.host | cert_request_team(cert_request_team | default([]), cert_request_team_hosts | default({})) -%}
+      {%-   set _ = teams.setdefault(team, []).append(p) -%}
+      {%- endfor -%}
+      {{ teams }}
+  loop: "{{ _co_teams | dict2items if _co_grouped and not ansible_check_mode else [] }}"
+  no_log: true
+  register: _co_groups
+
+- name: Certificate renewal | record every grouped host and its team's requested item
+  ansible.builtin.set_fact:
+    _co_group_rows: "{{ _co_groups.results | map(attribute='rows') | list | combine }}"
+    _co_requests: >-
+      {%- set out = [] -%}
+      {%- for g in _co_groups.results if g.ritm -%}
+      {%-   set _ = out.append(g.ritm | combine({'csr': g.item.value[0], 'csrs': g.item.value, 'team': g.item.key})) -%}
+      {%- endfor -%}
+      {{ out }}
+  no_log: true
+  when: _co_groups.results | length > 0
+
+- name: Certificate renewal | grouped attachment information
+  ansible.builtin.debug:
+    msg: "{{ _co_groups.results | map(attribute='messages') | flatten }}"
+  when: _co_groups.results | map(attribute='messages') | flatten | length > 0
+
 - name: Certificate renewal | order
-  when: not ansible_check_mode and _co_plan | selectattr('order') | list | length > 0
+  when: not _co_grouped and not ansible_check_mode and _co_plan | selectattr('order') | list | length > 0
   vars:
     _co_todo: "{{ _co_plan | selectattr('order') | list }}"
   block:
@@ -405,6 +482,8 @@
       {%-     set _ = out.append(row | combine({'status': 'ordered already', 'number': p.keep.number, 'state': p.keep.state | cert_catalog_state})) -%}
       {%-   elif ansible_check_mode -%}
       {%-     set _ = out.append(row | combine({'status': 'would order'})) -%}
+      {%-   elif _co_grouped -%}
+      {%-     set _ = out.append(_co_group_rows[p.key]) -%}
       {%-   else -%}
       {%-     set att = (_co_att | default({}))[p.key] | default({}) -%}
       {%-     set o = (_co_order_results | default([]) | selectattr('item', 'defined') | selectattr('item.key', 'equalto', p.key) | list + [{}])[0] -%}
@@ -474,4 +553,4 @@
 - name: Certificate renewal | fail when a certificate could not be ordered (each one's reason is above)
   ansible.builtin.fail:
     msg: "{{ _co_done | selectattr('status', 'equalto', 'failed') | map(attribute='host') | zip(_co_done | selectattr('status', 'equalto', 'failed') | map(attribute='why')) | map('join', ': ') | join(' || ') }}"
-  when: _co_done | selectattr('status', 'equalto', 'failed') | list | length > 0
+  when: not (_csr_defer_failure | default(false)) and _co_done | selectattr('status', 'equalto', 'failed') | list | length > 0

@@ -273,5 +273,9 @@ cert_install_ca_bundle: ""
 cert_request_teams: []
 # Map each ServiceNow assignment group to its host globs for multi-team orders.
 cert_request_team_hosts: {}
-# Include the PEM in a work note on new requested items carrying one CSR.
+# Create one catalog request per team for the run, or one for all CSRs when no team is selected.
+cert_request_one_ritm: true
+# Seconds to wait for catalog tasks to appear before assigning the selected group.
+cert_request_task_wait: 120
+# Include the PEM in a work note when ordering per CSR.
 cert_request_csr_in_work_note: true

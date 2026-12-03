@@ -86,6 +86,34 @@ class PendingRequestsTests(unittest.TestCase):
         self.folder.remove(HOST + "/request.json")
         self.assertIn(HOST, vdir.check_pending(self.folder, [TARGET])[0])
 
+    def test_grouped_order_persists_ritm_for_each_verified_pending_csr(self):
+        names = [HOST, "esx02.example.mil", "esx03.example.mil"]
+        targets = [dict(TARGET, name=name, host=name, id=name) for name in names]
+        rows = vdir.reserve_requests(self.folder, targets)
+        csrs = [dict(target, csr=self.csr) for target in targets]
+        vdir.update_requests(self.folder, vf.vmware_cert_delivery_records(rows, csrs), "save")
+        ritms = dict.fromkeys(names, "RITM01")
+        vdir.update_requests(self.folder, vf.vmware_cert_delivery_records(rows, csrs, ritms=ritms), "delivered")
+        vdir.update_requests(self.folder, rows, "release")
+
+        retries = vdir.reserve_requests(self.folder, targets)
+        for retry in retries:
+            self.assertNotIn("generate", retry)
+            self.assertEqual(retry["pending"]["ritm"], "RITM01")
+        result = vf.vmware_cert_csr_result(targets, csrs, {
+            "connected": True, "reserved_pending": vf.vmware_cert_pending_by_id(retries),
+        })
+        self.assertEqual({c["host"]: c["pending_ritm"] for c in result["certs"]}, ritms)
+
+    def test_reorder_updates_directory_receipt_for_same_csr(self):
+        record = dict(TARGET, csr=self.csr, ritm="RITM01")
+        vdir.write_requests(self.folder, [record])
+        receipt, = vdir.write_requests(self.folder, [dict(record, ritm="RITM02")])
+        self.assertEqual(receipt["status"], "written")
+        again, = vdir.write_requests(self.folder, [dict(record, ritm="")])
+        self.assertEqual(again["status"], "exists")
+        self.assertEqual(again["request"]["ritm"], "RITM02")
+
     def test_03_ambiguous_short_name_includes_matches_and_unread_hosts(self):
         east = dict(TARGET, name="esx01.east.example.mil")
         west = dict(TARGET, name="esx01.west.example.mil", why="not connected", connection="disconnected")
@@ -170,6 +198,10 @@ class PendingRequestsTests(unittest.TestCase):
         self.assertNotIn("generate", row)
         self.assertEqual(row["pending"]["csr"], self.csr)
         self.assertEqual(row["pending"]["ritm"], "RITM0012345")
+        unreadable, = vf.vmware_cert_pending_inputs(
+            [second_target], [], {}, [dict(response, item=dict(ref, number="sc_req_item unknown"))]
+        )
+        self.assertEqual(unreadable["external_pending"]["ritm"], "")
         tampered, = vf.vmware_cert_pending_inputs(
             [second_target], [], {second_target["id"]: ref["text"]}, [dict(response, content="wrong")]
         )

@@ -1390,6 +1390,14 @@ job_templates:
         type: multiselect
         choices: &id001 []
         required: false
+      - question_name: One ServiceNow request for this run?
+        variable: cert_request_one_ritm
+        type: multiplechoice
+        choices:
+          - 'Yes'
+          - 'No'
+        default: 'Yes'
+        required: false
       - question_name: Bundle the CSRs into one zip (for the PKI site's bulk upload)
         variable: cert_request_zip
         type: multiplechoice
@@ -1495,6 +1503,14 @@ job_templates:
         variable: cert_request_team
         type: multiselect
         choices: *id001
+        required: false
+      - question_name: One ServiceNow request for this run?
+        variable: cert_request_one_ritm
+        type: multiplechoice
+        choices:
+          - 'Yes'
+          - 'No'
+        default: 'Yes'
         required: false
       - question_name: Bundle the CSRs into one zip (for the PKI site's bulk upload)
         variable: cert_request_zip
@@ -1815,6 +1831,14 @@ job_templates:
         variable: cert_request_team
         type: multiselect
         choices: *id001
+        required: false
+      - question_name: One ServiceNow request for this run?
+        variable: cert_request_one_ritm
+        type: multiplechoice
+        choices:
+          - 'Yes'
+          - 'No'
+        default: 'Yes'
         required: false
       - question_name: Bundle the CSRs into one zip (for the PKI site's bulk upload)
         variable: cert_request_zip

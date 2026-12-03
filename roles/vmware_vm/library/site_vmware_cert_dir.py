@@ -659,6 +659,8 @@ def update_requests(folder, items, action):
             doc = _request_doc(folder, base)
             if doc and doc.get("csr_sha256") == csr_meta(it["csr"])["csr_sha256"]:
                 doc["delivered"] = sorted(set(doc["delivered"]) | set(it["deliveries"]))
+                if it.get("ritm"):
+                    doc["ritm"] = it["ritm"]
                 folder.write(base + "/request.json", json.dumps(doc) + "\n")
 
 
@@ -727,7 +729,7 @@ def write_requests(folder, items, check_mode=False, now=None, replace=False):
         current = existing.get("csr")
         same_csr = current and current.rstrip("\n") == csr_text.rstrip("\n")
         if same_csr:
-            if req_doc["ritm"] and not saved.get("ritm"):
+            if req_doc["ritm"] and req_doc["ritm"] != saved.get("ritm"):
                 saved["ritm"] = req_doc["ritm"]
                 folder.write("%s/request.json" % host, json.dumps(saved, indent=2) + "\n")
             else:

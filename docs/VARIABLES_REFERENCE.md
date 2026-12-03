@@ -1893,7 +1893,9 @@ File: `roles/servicenow/defaults/main.yml`
 | `cert_install_ca_bundle` | (empty) | A CA bundle in YOUR repository that completes the chain when the PKI sends back only the .cer - e.g. the DoD PKI's PKCS7 bundle from cyber.mil: files/dod_pki_bundle.p7b (playbooks/files/; the .p7b, DER or PEM, a .pem, or the zip as downloaded). Only the CAs that signed the certificate are taken from it - its issuing C… (all of it: the role file) |
 | `cert_request_teams` | `[]` | Certificate request jobs (VMware, Linux and Windows). Inventory supplies the real group names. |
 | `cert_request_team_hosts` | `{}` | Map each ServiceNow assignment group to its host globs for multi-team orders. |
-| `cert_request_csr_in_work_note` | `true` | Include the PEM in a work note on new requested items carrying one CSR. |
+| `cert_request_one_ritm` | `true` | Create one catalog request per team for the run, or one for all CSRs when no team is selected. |
+| `cert_request_task_wait` | `120` | Seconds to wait for catalog tasks to appear before assigning the selected group. |
+| `cert_request_csr_in_work_note` | `true` | Include the PEM in a work note when ordering per CSR. |
 
 ## servicenow_insights
 

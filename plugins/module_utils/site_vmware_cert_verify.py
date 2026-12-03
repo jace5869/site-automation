@@ -134,8 +134,8 @@ def norm_name(name):
     return "%s:%s" % (kind, value)
 
 
-def cert_names(cert):
-    """Return normalized SAN entries for a cryptography Certificate or CSR."""
+def cert_names(cert, normalize=True):
+    """Return typed SAN entries, normalizing DNS names for comparison by default."""
     try:
         ext = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
     except x509.ExtensionNotFound:
@@ -143,7 +143,7 @@ def cert_names(cert):
     out = []
     for g in ext:
         if isinstance(g, x509.DNSName):
-            out.append("dns:" + g.value.lower().rstrip("."))
+            out.append("dns:" + (g.value.lower().rstrip(".") if normalize else g.value))
         elif isinstance(g, x509.IPAddress):
             out.append("ip:" + str(g.value))
         elif isinstance(g, x509.RFC822Name):
@@ -203,6 +203,7 @@ def csr_meta(pem):
         "cn": subject_cn(csr),
         "sans": raw_sans,
         "norm_sans": cert_names(csr),
+        "typed_sans": cert_names(csr, normalize=False),
         "csr_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
         "public_key_sha256": spki_sha256(csr),
         "key": key_text(csr),

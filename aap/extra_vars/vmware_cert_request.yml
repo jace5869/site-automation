@@ -27,6 +27,8 @@
 # vmware_cert_request_dir: ""
 ## Optional certificate catalog routing and PKI bulk ZIP (survey):
 # cert_request_team: []                         # selected ServiceNow assignment groups
+# cert_request_one_ritm: true                   # one RITM per selected team
+# cert_request_task_wait: 120                   # seconds to wait for catalog tasks
 # cert_request_zip: false
 # cert_request_csr_in_work_note: true
 ## Inventory settings: cert_request_teams and cert_request_team_hosts (docs/CERT_RENEWAL_CATALOG.md).
