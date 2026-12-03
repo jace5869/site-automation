@@ -1279,7 +1279,7 @@ class EsxiFixHostDomain(unittest.TestCase):
                 self.assertIn(want_cmd, res["domain_note"])
 
     def test_empty_dns_label_is_not_an_fqdn(self):
-        for vc_name in ("esx01..example.mil", "esx01.example..mil", "esx01.example.mil."):
+        for vc_name in ("esx01..example.mil", "esx01.example..mil", "esx01.example.mil.", "esx01. example.mil"):
             with self.subTest(vc_name=vc_name):
                 build, state = self._fake_esxi(vc_name, "esx01", "")
                 res = self._run(build)
