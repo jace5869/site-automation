@@ -210,8 +210,9 @@ class OnePlace(unittest.TestCase):
                         html = render(look + ".html.j2", doc)
                         parsed = SectionText(titles, html)
                         self.assertEqual(list(parsed.sections), titles)
-                        # 1.146.0 (R4): atlas and brief keep only the primary summary open; ops and email leave the chart open.
-                        self.assertEqual(parsed.charts, [(chart, look not in ("report_atlas", "report_brief"))])
+                        # 1.155.0: the outage review's chart is primary content - open in every look (as before 1.146.0;
+                        # R4 had folded it in atlas and brief, which hid its marks from pointer and keyboard)
+                        self.assertEqual(parsed.charts, [(chart, True)])
                         if look in PAGE_LOOKS[:3]:
                             self.assertEqual(parsed.rail, [("s%d" % i, title) for i, title in enumerate(titles, 1)])
                             self.assertTrue(all(anchor in parsed.ids for anchor, _ in parsed.rail))
