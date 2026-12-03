@@ -56,7 +56,7 @@
            'only_vcenters': _vcm_only,
            'hours': vmware_cert_mode_hours | float,
            'time_zone': report_time_zone | default('Europe/Berlin', true),
-           'site_label': site_name | default(report_email_header_text | default('VMware report'), true),
+           'site_label': report_email_header_text | default('VMware report', true),
            'act_enabled': vmware_cert_mode_act | bool}) }}
     _vcm_act: "{{ {'asked': false, 'shown': false, 'by_vcenter': {}, 'notes': []} }}"
 
