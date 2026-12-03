@@ -1,11 +1,11 @@
 # Changelog
 
 ## 1.153.1 — 2026-12-03
-
-- VMware on-demand, Linux and Windows catalog jobs now open one RITM per selected team, or one for the run when no team is selected. Each RITM carries its hosts’ individual CSRs and a work note listing the hosts and PEMs. For multiple CSRs the catalog attachment question takes a ZIP with a manifest. If the question refuses the ZIP, the job uses the first CSR and attaches the ZIP to the RITM. Choose **No** for **One ServiceNow request for this run?** to order per CSR.
-- Assignment waits up to `cert_request_task_wait` seconds (default 120) for catalog tasks. The job reports the RITM and task count and leaves a work note if no task appears. It rechecks each assignment after `cert_request_assign_recheck` seconds (default 10) and reports the HTTP status and returned group so admins can distinguish refused writes from later group changes.
-- VMware CSR name failures (`SA-VMCERT-23`) show the actual CN and SANs and list the affected ESXi hosts together with the hostname correction.
-- **To set up:** Run **AAP - set up job templates** with the following Variables to refresh the surveys.
+- **One ServiceNow request per run (`cert_request_one_ritm`, default `true`):** VMware on-demand, Linux and Windows certificate request jobs open one RITM per selected team (one for the run when one or no team is selected). Each RITM carries its hosts' CSRs, a CSR zip with a manifest when there is more than one, and one work note with the host list and PEMs. Form question **One ServiceNow request for this run?**; `false` = one RITM per CSR as before. The install check takes an issued certificate for each host from a RITM that holds several hosts.
+- **Assignment group:** the job assigns the RITM, waits up to `cert_request_task_wait` seconds (default `120`) for the catalog tasks, assigns every SCTASK, then re-reads them after `cert_request_assign_recheck` seconds (default `10`). A group that ServiceNow changes back is `SA-CERTREQ-06` (a flow, business rule or fixed catalog task group); a refused write is `SA-CERTREQ-01` with the HTTP status; no task is `SA-CERTREQ-07`.
+- **`SA-VMCERT-23`** shows the CSR's actual CN and SANs and gives the host name fix once for all affected hosts.
+- **Site portal:** **Refresh from AAP** reads every template's survey again (a survey-only edit in AAP did not reach the portal for up to 10 minutes).
+- **To set up:** Run **AAP - set up job templates** with these Variables, then **Site portal - deploy**:
 
   ```yaml
   aap_templates_only: ["VMware - certificate request", "Certificate renewal - CSRs", "Windows certificate renewal - CSRs"]

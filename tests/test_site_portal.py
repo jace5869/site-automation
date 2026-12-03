@@ -2730,6 +2730,24 @@ class Found(unittest.TestCase):
         self.assertEqual(self._post_form("/refresh", {"portal-token": "1.bad"})[0], 403)
         self.assertEqual(self._post_form("/refresh", {})[0], 403)
 
+    def test_74_b_refresh_from_aap_drops_kept_template_reads(self):
+        # 1.153.1: a survey-only edit keeps the template's `modified`, so a kept read would hide it - Refresh from AAP reads all again
+        self.portal.forced_at = 0.0
+        seen = []
+        real = self.portal.aap.discover
+
+        def spy(builtin):
+            seen.append(dict(self.portal.aap.template_reads))
+            return real(builtin)
+        self.portal.aap.template_reads = {("job_templates", 999999): ("kept", None, time.monotonic() + 600)}
+        self.portal.aap.discover = spy
+        try:
+            self.assertEqual(self._post_form("/refresh", {"portal-token": self.portal.token(self.cn)})[0], 303)
+            self.assertEqual(seen, [{}])
+        finally:
+            self.portal.aap.discover = real
+            self.portal.forced_at = 0.0
+
     def test_75_refresh_once_a_minute_for_everyone(self):
         tok = self.portal.token(self.cn)
         self.portal.forced_at = 0.0

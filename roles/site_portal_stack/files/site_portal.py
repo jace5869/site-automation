@@ -3608,6 +3608,9 @@ class Portal(object):
                     self.found_whole = False
                     self.whole_at = 0.0
             else:
+                if force:                               # 1.153.1: Refresh from AAP reads every template again - a survey-only edit keeps `modified`
+                    with self.aap.lock:
+                        self.aap.template_reads = {}
                 got = self.aap.discover(self.builtin)
             if got["error"] or got.get("incomplete"):
                 self.found_fails += 1                   # asked again later each time: 15 s, 30, 60 ... up to portal_discover_seconds
