@@ -2935,6 +2935,20 @@ class DeployPlanPages(unittest.TestCase):
         self.portal.aap.ids["deploy"] = (1, "")
         self.handler = sp.make_handler(cfg, self.portal, os.path.join(FILES, "static"))
 
+    def test_send_ignores_disconnect_during_headers_or_body(self):
+        from unittest.mock import Mock
+        for error in (BrokenPipeError, ConnectionResetError):
+            for write in (1, 2):
+                handler = self.handler.__new__(self.handler)
+                handler.request_version = "HTTP/1.1"
+                handler.requestline = "GET / HTTP/1.1"
+                handler.command = "GET"
+                handler.wfile = Mock()
+                handler.wfile.write.side_effect = [None] * (write - 1) + [error()]
+                handler._send(200, "ok")
+                self.assertTrue(handler.close_connection)
+                self.assertEqual(handler.wfile.write.call_count, write)
+
     def get(self, path, dn=JDOE):
         code, body = self.request(self.handler, path, cert(dn))
         self.assertEqual(code, 200, body)

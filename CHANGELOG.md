@@ -1,6 +1,9 @@
 # Changelog
 
 ## 1.155.0 — 2026-12-03
+- Portal requests show the HTTP status when nginx returns a non-JSON reply. HTTP 413 includes the Zero Trust upload-limit fix.
+- Closing the browser during a portal response no longer logs a traceback.
+- Deploy warns with SA-PORTAL-49 when a hand-written nginx portal block lacks an exact import route or the required upload limit. The summary identifies the file and the container to restart after editing a single-file mount.
 - **Portal Admin — new Access tab (`/portal/admin?tab=grants`, `portal_grants.py`, `portal_admin.py`, `site_portal.py`, `my_access.py`, `site_ad_groups.py`, `static/admin.css`, `static/admin.js`):**
   - Added the admin-only **Access** tab combining the side-by-side AD lookup + quick role grant console, **Effective Access Check** (*"Why can't X approve?"*) with `+ Grant <Role>` prefill, the unified **Current Portal Grants & `all.yml` Baseline** table with source filter chips (`All sources`, `Portal grants`, `from all.yml`), and the append-only **Audit Log of Access Changes**.
   - Admins can grant **View**, **Run**, **Approve**, or **Admin** (`Admin` = Admin page only, never grants `Run`) to an AD person (card CN / sAMAccountName, standard or SA admin account) or AD group with optional expiry (`8h`, `1d`, `7d`, `none`) and a required reason. Grants take effect immediately without redeploying (including immediate AD group resolution via `Groups.read_group_now()`), are strictly additive to read-only `all.yml` baseline config, and expire automatically with `SYSTEM` audit entries in `/data/portal-grants-audit.jsonl`.

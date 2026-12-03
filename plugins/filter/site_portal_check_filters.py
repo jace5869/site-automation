@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""1.143.0: Site portal deploy & check verification engine (SA-PORTAL-01..48), proxy way
+"""1.143.0: Site portal deploy & check verification engine (SA-PORTAL-01..49), proxy way
 resolver (A include -> B own_nginx -> C manual), secret redaction, and ANSI-free <=100-col
 plain-text AAP Job Output formatter matching the approved job-output mockup.
 
@@ -10,12 +10,13 @@ __metaclass__ = type
 
 import os
 import re
+import textwrap
 
 SA_VERSION = "1.145.0"
 MAX_COLS = 100
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
-# All 48 check codes SA-PORTAL-01 through SA-PORTAL-48 (plan.md Section 2)
+# Deploy check catalog
 PORTAL_CHECKS = (
     # Phase 1: Before (Preflight, Read-Only)
     {"code": "SA-PORTAL-01", "phase": "before", "blocking": True,
@@ -164,6 +165,9 @@ PORTAL_CHECKS = (
     {"code": "SA-PORTAL-48", "phase": "after", "blocking": True,
      "what": "Wall, static, or reports failed to load",
      "fix": "check portal_reports_dir, SELinux :z, and /portal/wall"},
+    {"code": "SA-PORTAL-49", "phase": "before", "blocking": False,
+     "what": "Hand-written portal import configuration",
+     "fix": "check the exact import locations and client_max_body_size"},
 )
 
 CHECK_BY_CODE = dict((c["code"], c) for c in PORTAL_CHECKS)
@@ -718,10 +722,15 @@ def portal_format_job_output(report):
         lines.append("")
         lines.append("WARNINGS (%d)" % len(warnings))
         for w in warnings:
-            err_line = w.get("error_line") or format_error_line(w["code"], w.get("what"), w.get("fix"))
-            if len(err_line) > MAX_COLS - 2:
-                err_line = format_error_line(w["code"], w.get("what"), w.get("fix"))
-            lines.append("  " + err_line)
+            if w["code"] == "SA-PORTAL-49":
+                detail = "%s: %s: %s. See %s" % (w["code"], w["what"], w["fix"], w["doc"])
+                lines.extend(textwrap.wrap(detail, MAX_COLS, initial_indent="  ", subsequent_indent="    ",
+                                           break_on_hyphens=False))
+            else:
+                err_line = w.get("error_line") or format_error_line(w["code"], w.get("what"), w.get("fix"))
+                if len(err_line) > MAX_COLS - 2:
+                    err_line = format_error_line(w["code"], w.get("what"), w.get("fix"))
+                lines.append("  " + err_line)
             lines.append("    " + _clip(w.get("cause_line") or format_cause_line(w.get("cause") or w.get("observed")), MAX_COLS - 4))
 
     lines.append("")

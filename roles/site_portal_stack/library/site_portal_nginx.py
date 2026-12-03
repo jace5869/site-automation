@@ -34,6 +34,7 @@ options:
 author: site-automation (1.143.0)
 '''
 
+import fnmatch
 import glob
 import hashlib
 import json
@@ -529,6 +530,71 @@ def _strip_managed_portal_content(text, managed_inc_paths=None):
     )
 
 
+def _manual_import_warning(dump, portal_path, cname, mount_map):
+    """Walk nginx -T sections in include context so limits and routes stay in their server."""
+    parts = _NGINX_T_HDR_RE.split(_strip_managed_portal_content(dump))
+    files = dict(zip(parts[1::2], parts[2::2]))
+    if not files:
+        return None
+    prefix = portal_path.rstrip("/") + "/"
+    routes = {prefix + "api/zta/import/" + action for action in ("apply", "preview")}
+    servers = []
+    # Keep quoted arguments together, including regexes containing braces.
+    tokens = re.compile(r"""(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|(?:\\.|\$\{\w+\}|[^\s;{}"'\\])+)|[;{}]""")
+
+    def walk(path, stack, ancestors):
+        if path in ancestors or os.path.basename(path) == "site-portal.inc":
+            return
+        args = []
+        content = "\n".join(_strip_nginx_comment(line) for line in files[path].splitlines())
+        for token in tokens.findall(content):
+            if token not in (";", "{", "}"):
+                args.append(token.strip("'\""))
+                continue
+            server, location = stack[-1]
+            if token == "{":
+                if args == ["server"]:
+                    server = {"prefixes": [], "routes": set()}
+                    servers.append(server)
+                location = None
+                if server and args in (["location", prefix], ["location", "^~", prefix]):
+                    location = {"file": path, "large": False}
+                    server["prefixes"].append(location)
+                elif server and len(args) == 3 and args[:2] == ["location", "="]:
+                    server["routes"].add(args[2])
+                stack.append((server, location))
+            elif token == "}":
+                if len(stack) > 1:
+                    stack.pop()
+            elif len(args) == 2 and args[0] == "include":
+                pattern = os.path.normpath(os.path.join(os.path.dirname(parts[1]), args[1]))
+                for child in sorted(fnmatch.filter(files, pattern)):
+                    walk(child, stack, ancestors | {path})
+            elif location and len(args) == 2 and args[0] == "client_max_body_size":
+                size = re.fullmatch(r"(\d+)([kKmMgG]?)", args[1])
+                if size:
+                    amount = int(size.group(1)) * 1024 ** ("", "k", "m", "g").index(size.group(2).lower())
+                    location["large"] = amount == 0 or amount >= 16 * 1024 ** 2
+            args = []
+
+    walk(parts[1], [(None, None)], set())
+    for server in servers:
+        for location in server["prefixes"]:
+            if location["large"] and routes <= server["routes"]:
+                continue
+            path = _map_nginx_include_pattern(location["file"], mount_map=mount_map)[0]
+            missing = sorted(routes - server["routes"])
+            cause = ["missing exact location = %s" % route for route in missing]
+            if not location["large"]:
+                cause.append("portal block has no client_max_body_size of at least 16m")
+            return {"code": "SA-PORTAL-49", "phase": "before", "status": "warn", "blocking": False,
+                    "what": "hand-written %s block in %s" % (prefix, path),
+                    "fix": "the Zero Trust import needs client_max_body_size 25m there; "
+                           "a single-file nginx.conf mount needs podman restart %s after editing" % cname,
+                    "cause": "; ".join(cause)}
+    return None
+
+
 def parse_nginx_conf(text, portal_path="/portal/", conf_path="", mount_map=None, expand_includes=None, managed_inc_paths=None):
     """Parse nginx config text; edit anchors come ONLY from unexpanded text, includes only for read-only checks."""
     bare_portal = portal_path.rstrip("/") or "/portal"
@@ -865,6 +931,12 @@ def _do_inspect(p):
     host_inc_path = os.path.join(include_dir, "site-portal.inc") if include_dir else ""
     managed_inc_paths = [mp for mp in (container_inc_path, host_inc_path) if mp]
 
+    dump_cmd = ["podman", "exec", cname, "nginx", "-T"] if cname else ["nginx", "-T"]
+    rc_d, out_d, _ = _run(dump_cmd)
+    warning = _manual_import_warning(out_d, portal_path, cname, mount_map) if cname and rc_d == 0 else None
+    if warning:
+        checks.append(warning)
+
     parsed = None
     if not conf_path or not os.path.isfile(conf_path) or not os.access(conf_path, os.R_OK):
         checks.append({"code": "SA-PORTAL-15", "phase": "before", "status": "warn", "blocking": False,
@@ -895,8 +967,6 @@ def _do_inspect(p):
 
         # If host-side include expansion left unresolved includes or mTLS/portal is unconfirmed, read `nginx -T`
         if parsed.get("unresolved_includes") or not mtls_confirmed or (not parsed.get("legacy_manual") and not parsed.get("has_managed_include")):
-            dump_cmd = ["podman", "exec", cname, "nginx", "-T"] if cname else ["nginx", "-T"]
-            rc_d, out_d, _ = _run(dump_cmd)
             if rc_d == 0 and out_d and ("server" in out_d) and ("# configuration file" in out_d or "listen" in out_d):
                 dump_parsed = parse_nginx_conf(
                     out_d,
@@ -919,6 +989,11 @@ def _do_inspect(p):
             and srv["ssl_client_certificate"]
             and (srv["location_root_lines"] or srv["location_portal_lines"])
         )
+        if warning:
+            if parsed["has_managed_include"]:
+                parsed["foreign_conflict"] = True
+            else:
+                parsed["legacy_manual"] = True
         if not os.access(conf_path, os.W_OK) and not parsed["legacy_manual"]:
             checks.append({"code": "SA-PORTAL-15", "phase": "before", "status": "fail", "blocking": False,
                            "what": "Existing nginx server config not writable",

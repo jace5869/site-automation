@@ -89,3 +89,9 @@ Use **Spreadsheet ▾** (or the quick buttons above the review table):
 - **Pillar review:** pillar tabs, instant client-side search and 6 facet filters across 300+ outcomes, and a slide-over detail drawer with inline editing, validation sign-off/revocation, notes feed, and per-item history tab. Portal Users can edit **MJ Notes** in Details. Edits are audited and preserve validation sign-off.
 - **Audit log:** global append-only history filterable by card identity, pillar, action, and UTC date range.
 - **Technology & owners:** tool inventory with service owner/org, pillars to validate, **Key Capabilities to Validate**, dependent outcome drill-down links, and per-tool validation progress bar.
+
+## Troubleshooting
+
+| Symptom | Action |
+| --- | --- |
+| The web server refuses the upload with HTTP 413. | Check the **Site portal - deploy** summary for [SA-PORTAL-49](SITE_PORTAL.md#sa-portal-49). Set `client_max_body_size 25m;` in the hand-written `/portal/` block. Restart the nginx container after editing a single-file mount. |

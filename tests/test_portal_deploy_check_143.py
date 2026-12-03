@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """1.143.0 tests for:
-- SA-PORTAL-01..48 check schema, docs/SITE_PORTAL.md#sa-portal-nn anchors, secret redaction,
+- SA-PORTAL-01..49 check schema, docs/SITE_PORTAL.md#sa-portal-nn anchors, secret redaction,
   and ANSI-free <=100-col AAP Job Output formatter (green Way A, fail+rollback+fallback A->B, hard stop, check-only);
 - Fallback resolver (auto, include, own_nginx, manual, portal_own_nginx: true, upgrade safety, post-rollback);
 - site_portal_nginx.py (inspect single-file vs dir mount SA-PORTAL-16, mTLS, location / anchor, apply inode-preserving
@@ -74,11 +74,11 @@ class SyntaxAndSchema(unittest.TestCase):
             if named is not None:
                 self.assertFalse(any(isinstance(n, named) for n in ast.walk(tree)), rel)
 
-    def test_48_codes_unique_and_anchored_in_docs(self):
+    def test_49_codes_unique_and_anchored_in_docs(self):
         codes = [c["code"] for c in cf.PORTAL_CHECKS]
-        self.assertEqual(len(codes), 48)
-        self.assertEqual(len(set(codes)), 48)
-        self.assertEqual(codes, ["SA-PORTAL-%02d" % i for i in range(1, 49)])
+        self.assertEqual(len(codes), 49)
+        self.assertEqual(len(set(codes)), 49)
+        self.assertEqual(codes, ["SA-PORTAL-%02d" % i for i in range(1, 50)])
         doc = open(os.path.join(REPO, "docs", "SITE_PORTAL.md"), encoding="utf-8").read()
         for c in cf.PORTAL_CHECKS:
             self.assertIn(c["phase"], ("before", "deploy", "after"))
@@ -102,7 +102,7 @@ class JobOutputFormatter(unittest.TestCase):
             self.assertLessEqual(len(ln), 100, "Line exceeds 100 cols: %r" % ln)
 
     def test_all_green_way_a(self):
-        checks = [{"code": "SA-PORTAL-%02d" % i, "phase": cf.CHECK_BY_CODE["SA-PORTAL-%02d" % i]["phase"], "status": "pass"} for i in range(1, 49)]
+        checks = [{"code": "SA-PORTAL-%02d" % i, "phase": cf.CHECK_BY_CODE["SA-PORTAL-%02d" % i]["phase"], "status": "pass"} for i in range(1, 50)]
         rep = cf.portal_build_report(
             meta={"host": "stig01.site-alpha.example", "job": "Site portal - deploy", "run_id": "20261128-154209",
                   "public_url": "https://stig.site-alpha.example/portal/", "backup_dir": "/var/backups/site-portal/20261128-154209/"},
@@ -899,7 +899,7 @@ class CarbonGateRegressions143(unittest.TestCase):
         self.assertEqual(chosen["Names"], ["stigman-nginx"])
 
         # 4c: check_only ignores unselected-way gates when selected way succeeds
-        checks_a = [{"code": "SA-PORTAL-%02d" % i, "phase": cf.CHECK_BY_CODE["SA-PORTAL-%02d" % i]["phase"], "status": "pass"} for i in range(1, 49)]
+        checks_a = [{"code": "SA-PORTAL-%02d" % i, "phase": cf.CHECK_BY_CODE["SA-PORTAL-%02d" % i]["phase"], "status": "pass"} for i in range(1, 50)]
         for c in checks_a:
             if c["code"] in ("SA-PORTAL-04", "SA-PORTAL-20", "SA-PORTAL-24"):
                 c["status"] = "fail"
@@ -911,7 +911,7 @@ class CarbonGateRegressions143(unittest.TestCase):
         self.assertEqual(rep_a["result_status"], "PASS", rep_a)
         self.assertEqual(rep_a["failures"], [])
 
-        checks_b = [{"code": "SA-PORTAL-%02d" % i, "phase": cf.CHECK_BY_CODE["SA-PORTAL-%02d" % i]["phase"], "status": "pass"} for i in range(1, 49)]
+        checks_b = [{"code": "SA-PORTAL-%02d" % i, "phase": cf.CHECK_BY_CODE["SA-PORTAL-%02d" % i]["phase"], "status": "pass"} for i in range(1, 50)]
         for c in checks_b:
             if c["code"] in ("SA-PORTAL-12", "SA-PORTAL-14", "SA-PORTAL-16"):
                 c["status"] = "fail"

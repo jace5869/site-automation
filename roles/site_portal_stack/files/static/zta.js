@@ -220,7 +220,7 @@
   // --- API calls ---
   function apiGet(path) {
     return fetch(BASE + path, { credentials: "same-origin" }).then(function (r) {
-      return r.json().then(function (j) {
+      return (window.portalResponseJson || function (x) { return x.json(); })(r).then(function (j) {
         if (!r.ok) throw new Error(j.error || ("HTTP " + r.status));
         return j;
       });
@@ -237,7 +237,7 @@
       },
       body: JSON.stringify(payload || {})
     }).then(function (r) {
-      return r.json().then(function (j) {
+      return (window.portalResponseJson || function (x) { return x.json(); })(r).then(function (j) {
         if (!r.ok) {
           var err = new Error(j.error || ("HTTP " + r.status));
           err.payload = j;

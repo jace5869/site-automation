@@ -322,14 +322,14 @@ if (accApp) {
     if (adStatus) adStatus.textContent = "Searching directory\u2026";
     try {
       const resp = await fetch(portalPath + "api/admin/ad-search?q=" + encodeURIComponent(q), { credentials: "same-origin" });
-      const data = await resp.json();
+      const data = await (window.portalResponseJson || function (x) { return x.json(); })(resp);
       if (!resp.ok) {
         if (adStatus) adStatus.textContent = data.error || "AD search failed.";
         return;
       }
       renderAdResults(data.results || [], data.status || "");
-    } catch (_err) {
-      if (adStatus) adStatus.textContent = "Could not reach AD search endpoint.";
+    } catch (err) {
+      if (adStatus) adStatus.textContent = err.status ? err.message : "Could not reach AD search endpoint.";
     }
   }
 

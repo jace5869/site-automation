@@ -66,9 +66,23 @@ function took(sec) {
   if (!isFinite(s)) return "";
   return s < 60 ? s + " s" : s < 3600 ? Math.floor(s / 60) + " min " + (s % 60) + " s" : Math.floor(s / 3600) + " h " + Math.floor((s % 3600) / 60) + " min";
 }
+async function portalResponseJson(response) {
+  try {
+    return await response.json();
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    if (response.ok) return {};                 // a success without a JSON body (204 ...) stays a success
+    const hint = response.status === 413
+      ? " - the upload is bigger than nginx allows (client_max_body_size in the /portal/ block; docs/PORTAL_ZERO_TRUST.md)"
+      : "";
+    const refused = new Error(("The web server refused it: HTTP " + response.status + " " + response.statusText).trimEnd() + hint);
+    refused.status = response.status;
+    throw refused;
+  }
+}
 async function call(path, opts) {
   const r = await fetch(BASE + path, Object.assign({credentials: "same-origin", cache: "no-store"}, opts || {}));
-  const body = await r.json().catch(() => ({}));
+  const body = await portalResponseJson(r);
   if (!r.ok) { const e = new Error(body.error || ("HTTP " + r.status)); e.body = body; e.status = r.status; throw e; }
   return body;
 }

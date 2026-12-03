@@ -2165,7 +2165,7 @@ and [VARIABLES_REFERENCE.md](VARIABLES_REFERENCE.md). The ones you are likely to
 ## Site portal - check
 
 Run **`Site portal - check`** (`playbooks/site_portal_check.yml`) before deploying or after manual
-nginx changes. It runs all read-only **Before** (`SA-PORTAL-01`..`SA-PORTAL-29`) and **After**
+nginx changes. It runs all read-only **Before** (`SA-PORTAL-01`..`SA-PORTAL-29`, `SA-PORTAL-49`) and **After**
 (`SA-PORTAL-40`..`SA-PORTAL-48`) checks with **zero host mutations** (`changed=0`):
 
 1. Run **`Site portal - check`** on an **existing working site** first to confirm `FAILURES (0)` and
@@ -2392,6 +2392,12 @@ redacted `Cause:` line and `FULL LOG:` path.
 ### SA-PORTAL-48
 **Cause:** `/static/portal.css`, `/reports/`, or `/wall` inside `site-portal-app` failed to load (e.g., SELinux `:Z` denial or missing reports dir).  
 **Fix:** Verify `portal_reports_dir` permissions, shared `:z` SELinux context, and `site-portal-app` logs.
+
+### SA-PORTAL-49
+
+| Warning | How to check | Fix |
+| --- | --- | --- |
+| Hand-written portal block may reject Zero Trust uploads with HTTP 413. | In the reported file, check the exact locations for `/portal/api/zta/import/preview` and `/portal/api/zta/import/apply` and the body limit in `location /portal/`. | Set `client_max_body_size 25m;` in the portal block and use the exact import locations from `portal-location.conf.j2`. For a single-file nginx.conf mount, run `podman restart <container>` after editing. Verify the running configuration with `podman exec <container> nginx -T`. |
 
 ## ANCC & Operations unified portal (1.144.0)
 

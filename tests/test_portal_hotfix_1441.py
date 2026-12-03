@@ -154,6 +154,26 @@ class NginxParser1441Tests(unittest.TestCase):
         self.assertTrue(srv["location_portal_lines"])
         self.assertTrue(parsed["legacy_manual"])
 
+    def test_manual_import_routes_and_body_limit_in_dump(self):
+        dump = ("# configuration file /etc/nginx/nginx.conf:\n"
+                "http { server { include conf.d/portal.conf; } server { ROUTES } }\n"
+                "# configuration file /etc/nginx/conf.d/portal.conf:\n"
+                "location ^~ /portal/ { LIMIT }\nROUTES")
+        routes = ["location = /portal/api/zta/import/%s {}" % action for action in ("apply", "preview")]
+        for size, locations, warn in [
+                ("16M", routes, False), ("16384k", routes, False), ("0", routes, False),
+                ("15m", routes, True), ("25m", routes[:1], True), ("25m", [], True),
+                ("25m", [r.replace(" = ", " ") for r in routes], True)]:
+            with self.subTest(size=size, locations=locations):
+                sample = dump.replace("LIMIT", "client_max_body_size %s;" % size)
+                sample = sample.replace("ROUTES", " ".join(routes), 1).replace("ROUTES", " ".join(locations))
+                self.assertEqual(bool(ng._manual_import_warning(sample, "/portal/", "nginx", {})), warn)
+        sample = dump.replace("portal.conf", "site-portal.inc")
+        self.assertIsNone(ng._manual_import_warning(sample, "/portal/", "nginx", {}))
+        marked = dump.replace("location ^~ /portal/ { LIMIT }",
+                              ng.BEGIN_MARKER + "\nlocation /portal/ {}\n" + ng.END_MARKER)
+        self.assertIsNone(ng._manual_import_warning(marked, "/portal/", "nginx", {}))
+
     def test_inspect_uses_nginx_T_for_single_file_mount_and_warns_when_unsure(self):
         conf_path = os.path.join(self.tmp, "nginx.conf")
         # Top file only has minimal server + unmounted include; full mTLS comes from nginx -T
@@ -214,6 +234,13 @@ class NginxParser1441Tests(unittest.TestCase):
             self.assertEqual(c16["status"], "fail")  # single-file bind mount -> becomes info in Way C
             self.assertEqual(c17["status"], "pass")
             self.assertIn("existing /portal/ kept", c17["observed"])
+            report = cf.portal_build_report(meta={}, checks=ins["checks"], proxy_info={"way": "C"})
+            warning = next(w for w in report["warnings"] if w["code"] == "SA-PORTAL-49")
+            self.assertFalse(warning["blocking"])
+            summary = " ".join(cf.portal_format_job_output(report).split())
+            self.assertIn("hand-written /portal/ block in %s: the Zero Trust import needs "
+                          "client_max_body_size 25m there; a single-file nginx.conf mount needs "
+                          "podman restart stigman-nginx after editing" % conf_path, summary)
             self.assertTrue(ins["existing"]["legacy_manual"])
 
             # Now test unsure (nginx -T fails and mTLS not in top file) -> SA-PORTAL-15 MUST warn, never fail
@@ -1116,7 +1143,8 @@ class EndToEndFieldBugReproductionTests(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + "\n" + r.stderr)
         self.assertIn("changed=0", r.stdout)
         self.assertIn("FAILURES (0)", r.stdout)
-        self.assertIn("WARNINGS (1)", r.stdout)
+        self.assertIn("WARNINGS (2)", r.stdout)
+        self.assertIn("SA-PORTAL-49:", r.stdout)
         self.assertIn("SA-PORTAL-28:", r.stdout)
         self.assertIn("existing /portal/ kept", r.stdout)
         self.assertIn("PASS WITH WARNINGS", r.stdout)

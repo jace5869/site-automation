@@ -318,7 +318,7 @@
         layout: ST.layout
       })
     }).then(function (r) {
-      return r.json().then(function (d) { return { ok: r.ok, d: d }; });
+      return (window.portalResponseJson || function (x) { return x.json(); })(r).then(function (d) { return { ok: r.ok, d: d }; });
     }).then(function (res) {
       if (res.ok) {
         ST.fbSent[itemId] = rating;
@@ -328,8 +328,8 @@
       } else {
         showToast((res.d && res.d.error) || "Could not save feedback");
       }
-    }).catch(function () {
-      showToast("Feedback failed: portal not reachable");
+    }).catch(function (err) {
+      showToast(err.status ? err.message : "Feedback failed: portal not reachable");
     });
   }
 
@@ -486,7 +486,7 @@
         reason: reason || ""
       })
     }).then(function (r) {
-      return r.json().then(function (d) { return { ok: r.ok, code: r.status, d: d }; });
+      return (window.portalResponseJson || function (x) { return x.json(); })(r).then(function (d) { return { ok: r.ok, code: r.status, d: d }; });
     }).then(function (res) {
       if (!res.ok) {
         showToast((res.d && res.d.error) || ("Action refused (HTTP " + res.code + ")"));
@@ -506,8 +506,8 @@
       renderAll();
       showToast("Started AAP Job #" + res.d.job + " (" + res.d.template + ")");
       pollActiveJob();
-    }).catch(function () {
-      showToast("Could not launch AAP job — portal unreachable");
+    }).catch(function (err) {
+      showToast(err.status ? err.message : "Could not launch AAP job — portal unreachable");
     });
   }
 

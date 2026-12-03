@@ -719,11 +719,11 @@
       msg.textContent = "Sending…";
       fetch(SRC + "/feedback", {method: "POST", credentials: "same-origin", headers: {"Content-Type": "application/json", "X-Portal-Token": token()},
         body: JSON.stringify({area: sel.value, text: ta.value, ref: ref || ""})}).then(function (r) {
-        return r.json().then(function (j) { return {ok: r.ok, j: j}; });
+        return (window.portalResponseJson || function (x) { return x.json(); })(r).then(function (j) { return {ok: r.ok, j: j}; });
       }).then(function (x) {
         if (x.ok) { msg.textContent = "Thank you - saved."; ta.value = ""; setTimeout(closeDetail, 1200); }
         else { msg.textContent = (x.j && x.j.error) || "Not saved."; send.disabled = false; }
-      }).catch(function () { msg.textContent = "Not saved: the portal did not answer."; send.disabled = false; });
+      }).catch(function (err) { msg.textContent = err.status ? err.message : "Not saved: the portal did not answer."; send.disabled = false; });
     });
     add(card, [dHead("Feedback on the wall", null, ["saved on the portal server with your name and the time · no email"]), h("div", "dbody", [form])]);
     back.classList.add("on");

@@ -8,6 +8,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sqlite3
 import sys
 import tempfile
@@ -51,6 +52,38 @@ class _MemSqlite(object):
 
     def close(self):
         pass
+
+
+class ZtaBrowserTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "node required for browser response tests")
+    def test_proxy_errors_and_json_replies(self):
+        def source(name, start, end):
+            with open(os.path.join(FILES, "static", name), encoding="utf-8") as fh:
+                js = fh.read()
+            return js[js.index(start):js.index(end, js.index(start))]
+
+        js = source("portal.js", "async function portalResponseJson", "function post(")
+        js += source("zta.js", "function apiGet(", "var auditRequest")
+        js += """
+const assert = require("assert").strict;
+const BASE = "/portal/", CSRF_TOKEN = "test";\nconst window = {portalResponseJson};
+let reply;
+const fetch = async () => reply;
+(async () => {
+  for (const request of [apiGet, apiPost, call]) {
+    for (const [status, statusText] of [[413, "Payload Too Large"], [502, "Bad Gateway"]]) {
+      reply = {status, statusText, ok: status === 200, json: async () => JSON.parse("<html>")};
+      const hint = status === 413 ? " - the upload is bigger than nginx allows (client_max_body_size in the /portal/ block; docs/PORTAL_ZERO_TRUST.md)" : "";
+      await assert.rejects(request("test"), {message: "The web server refused it: HTTP " + status + " " + statusText + hint});
+    }
+    reply = {status: 204, statusText: "No Content", ok: true, json: async () => JSON.parse("")};\n    assert.deepEqual(await request("test"), {});\n    reply = {ok: true, json: async () => ({result: "saved"})};
+    assert.deepEqual(await request("test"), {result: "saved"});
+    reply = {ok: false, status: 400, json: async () => ({error: "Invalid workbook"})};
+    await assert.rejects(request("test"), {message: "Invalid workbook"});
+  }
+})().catch(err => { console.error(err); process.exitCode = 1; });
+"""
+        subprocess.run(["node", "-e", js], check=True)
 
 
 class ZtaUnitTests(unittest.TestCase):

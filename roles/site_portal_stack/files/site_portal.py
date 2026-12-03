@@ -8710,9 +8710,12 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None):
             self.send_header("X-Frame-Options", "DENY")
             for k, v in (headers or []):
                 self.send_header(k, v)
-            self.end_headers()
-            if self.command != "HEAD":
-                self.wfile.write(body)
+            try:
+                self.end_headers()
+                if self.command != "HEAD":
+                    self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError):
+                self.close_connection = True
 
         def _ip(self):
             return self.headers.get("X-Real-IP") or self.client_address[0]
