@@ -39,11 +39,14 @@
       {%-   set name = i.file_name | cert_catalog_name(i.expires) -%}
       {%-   set stem = name | regex_replace('[.][^.]*$', '') -%}
       {%-   set ext = (cert_renew_attach_ext | default('csr', true)).lstrip('.') -%}
-      {%-   set files = [stem ~ '.csr', stem ~ '.txt', stem ~ '.' ~ ext] | map('lower') | unique | list -%}
+      {%-   set asis = [stem ~ '.csr', stem ~ '.txt', stem ~ '.' ~ ext] | unique | list -%}
+      {%-   set files = asis | map('lower') | unique | list -%}
       {%-   set receipts = files | map('regex_replace', '$', '.receipt.txt') | list -%}
+      {#-   1.153.2: compared in lower case, but asked for as written too - a case-sensitive instance finds the CSR it attached -#}
+      {%-   set ask = (asis + files) | unique | list -%}
       {%-   set _ = out.append(i | combine({'key': i.host ~ '|' ~ i.file_name, 'order_name': name if name | lower in files else stem ~ '.csr',
                                             'csr_files': files, 'receipt_files': receipts,
-                                            'query': 'file_nameIN' ~ ((files + receipts) | join(',')) ~ '^table_nameINsc_req_item,ZZ_YYsc_req_item'})) -%}
+                                            'query': 'file_nameIN' ~ ((ask + ask | map('regex_replace', '$', '.receipt.txt') | list) | join(',')) ~ '^table_nameINsc_req_item,ZZ_YYsc_req_item'})) -%}
       {%- endfor -%}
       {{ out }}
 
