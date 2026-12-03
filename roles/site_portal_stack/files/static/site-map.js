@@ -10,7 +10,8 @@
   if (!ROOT) return;
 
   var SRC = ROOT.getAttribute("data-src") || "/portal/api/sitemap";
-  var WALL_URL = ROOT.getAttribute("data-wall") || "/portal/wall";
+  var AD_URL = ROOT.getAttribute("data-ad-url") || "/portal/ad";
+  var OPS_URL = ROOT.getAttribute("data-ops-url") || "/portal/ops";
 
   var S = {
     data: null, etag: "", failMsg: "", loading: false, anchor: null, lastSig: "",
@@ -825,7 +826,8 @@
       h("i"),
       h("span", "", ["SolarWinds: " + (feed.fresh === "ok" ? fmtAge(feed.age_s) : feed.fresh === "late" ? ("LATE · " + fmtAge(feed.age_s)) : "not read")])
     ], {title: feed.why || "SolarWinds SWIS"}));
-    hudR.appendChild(h("a", "sm-btn", ["AD health"], {href: WALL_URL + "?view=ad"}));
+    if (AD_URL) hudR.appendChild(h("a", "sm-btn", ["Active Directory"], {href: AD_URL}));
+    hudR.appendChild(h("a", "sm-btn", ["VI & NetApp"], {href: OPS_URL}));
     var bBoard = h("button", "sm-btn", [S.board ? "Exit 1920 Board" : "1920 Board"], {type: "button", "aria-pressed": S.board ? "true" : "false"});
     bBoard.addEventListener("click", function () { S.board = !S.board; render(); });
     hudR.appendChild(bBoard);

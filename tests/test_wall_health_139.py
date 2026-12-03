@@ -280,32 +280,6 @@ class PollingTests(unittest.TestCase):
           assert.doesNotMatch(page.textContent, /offline/);
         """)
 
-    def test_health_leaves_stage_and_ignores_late_responses(self):
-        wall = read(STATIC, "wall-page.js")
-        self.assertRegex(wall, r"if \(!healthArea\(\).*?\) window.SAWallHealth.leave\(\)")
-        self.run_page("wall-health.js", """
-          const health = window.SAWallHealth;
-          health.render({}, stage);
-          const previous = requests.shift();
-          health.leave();
-          assert.equal(timers.size, 0);
-          stage.children = ["Overview"];
-          previous.ok({ok: true, json: async () => ({})});
-          await flush();
-          tick(120);
-          assert.equal(stage.textContent, "Overview");
-          assert.equal(requests.length, 0);
-          health.render({}, stage);
-          const abandoned = requests.shift();
-          health.leave();
-          health.render({}, stage);
-          requests.shift().fail(new Error("current visit"));
-          await flush();
-          abandoned.fail(new Error("old visit"));
-          await flush();
-          assert.match(stage.textContent, /current visit/);
-        """)
-
 
 class SettingsAndAssetsTests(unittest.TestCase):
     def cfg(self, **env):
@@ -360,12 +334,12 @@ class SettingsAndAssetsTests(unittest.TestCase):
             self.assertRegex(d, r"(?m)^%s:.*#" % re.escape(setting), setting)
             self.assertIn(setting, t, setting)
             self.assertIn(setting, doc, setting)
-        for asset in ("wall_health.py", "my_access.py", "static/wall-health.js", "static/wall-health.css",
+        for asset in ("wall_health.py", "my_access.py", "static/vi-netapp.js", "static/vi-netapp.css",
                       "static/site-map.js", "static/site-map.css", "static/my-access.js", "static/my-access.css"):
             self.assertTrue(os.path.isfile(os.path.join(FILES, asset)), asset)
             self.assertIn(asset, t, asset)
         # Strict CSP & offline guarantee (no innerHTML, no eval, no external URLs except SVG xmlns)
-        for js_name in ("wall-health.js", "site-map.js", "my-access.js"):
+        for js_name in ("vi-netapp.js", "site-map.js", "my-access.js"):
             js = read(STATIC, js_name)
             self.assertNotIn("innerHTML", js, js_name)
             self.assertNotIn("insertAdjacentHTML", js, js_name)

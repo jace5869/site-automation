@@ -431,8 +431,8 @@ class OpsEndpointRoleGatingTests(unittest.TestCase):
         # Page loads with CSP-safe scripts and no inline script/style
         code, html = self._req("GET", "/ops", cn=RUNNER_CN)
         self.assertEqual(code, 200)
-        self.assertIn("ancc-ops.js", html)
-        self.assertIn("ancc-ops.css", html)
+        self.assertIn("vi-netapp.js", html)
+        self.assertIn("vi-netapp.css", html)
         self.assertIn("wall-share.js", html)
         self.assertNotIn("<script>", html)
 

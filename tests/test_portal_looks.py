@@ -118,12 +118,12 @@ class Settings(unittest.TestCase):
         self.assertNotRegex(page, r"\son[a-z]+=")                                                  # no inline handler
 
     def test_classic_wall_shares_the_portal_looks(self):
-        # 1.136.1: check the rendered picker and the assets that apply the saved browser choice.
+        # 1.153.0: Operations VI & NetApp page shares the portal looks and saved browser choice.
         for configured, expected in (("metro-wall", "metro-wall"), ("press", "metro-atlas"), ("unknown", "metro-atlas")):
             with self.subTest(configured=configured):
                 cfg = self.cfg(PORTAL_LOOK=configured)
                 self.assertFalse(cfg.wall_fleet)
-                page = sp.wall_page(cfg, "Viewer", {})
+                page = sp.vi_netapp_page(cfg, "Viewer", {})
                 self.assertIn('data-skin="%s" data-skin-default="%s"' % (expected, expected), page)
                 self.assertEqual(re.findall(r'<option value="([a-z-]+)"', page), list(sp.SKIN_KEYS))
                 self.assertRegex(page, r'<option value="%s"[^>]* selected>' % expected)
@@ -131,13 +131,12 @@ class Settings(unittest.TestCase):
                     self.assertIn("static/%s?v=%s" % (name, sp.static_version(name)), page)
 
     def test_the_wall_page_carries_its_default_style_and_files(self):
-        # 1.148.4: no wall-styles.js/.css (Strata, Metro and the View bar removed); the layout still comes from portal_wall_style
+        # 1.153.0: VI & NetApp page replaces wall_page; Share loads before vi-netapp.js.
         cfg = self.cfg(PORTAL_WALL_STYLE="map")
-        page = sp.wall_page(cfg, "DOE.JANE", {"wall-share.js": "b" * 10})
-        self.assertIn('data-style="map"', page)
-        for n in ("wall-share.js", "wall-page.js", "wall-page.css"):
+        page = sp.vi_netapp_page(cfg, "DOE.JANE", {"wall-share.js": "b" * 10})
+        for n in ("wall-share.js", "vi-netapp.js", "vi-netapp.css"):
             self.assertIn("static/" + n, page)
-        self.assertLess(page.index("wall-share.js"), page.index("wall-page.js"))                   # Share is there before the page draws
+        self.assertLess(page.index("wall-share.js"), page.index("vi-netapp.js"))                   # Share is there before the page draws
         self.assertIn("wall-share.js", sp.WALL_STATIC)
         for n in ("wall-styles.js", "wall-styles.css"):
             self.assertNotIn(n, page)
@@ -209,7 +208,7 @@ class LookFiles(unittest.TestCase):
         for f in fams:
             lic = read(STATIC, "fonts", f + "-OFL.txt")
             self.assertIn("SIL Open Font License", lic, f)
-        for n in ("portal-looks.css", "portal-looks.js", "wall-share.js", "wall-page.css"):
+        for n in ("portal-looks.css", "portal-looks.js", "wall-share.js", "vi-netapp.css"):
             self.assertNotRegex(read(STATIC, n), r"https?://(?!www\.w3\.org/2000/svg)", n)    # offline: no CDN, no outside file
 
     def test_the_font_route_takes_only_its_own_names(self):
@@ -226,9 +225,9 @@ class LookFiles(unittest.TestCase):
             self.assertNotIn("eval(", js, n)
 
     def test_cues_say_what_things_do(self):
-        # 1.148.4: portal-ops.js and wall-styles.js removed; the wall's own cues remain
-        js = read(STATIC, "wall-page.js")
-        for cue in ("problems first", "Share to Teams"):
+        # 1.153.0: VI & NetApp replaces wall-page.js; cues remain clear and offline
+        js = read(STATIC, "vi-netapp.js")
+        for cue in ("Share", "Read-only"):
             self.assertIn(cue, js, cue)
         for gone in ("Click: on stage", "Tiles turn over every", "click a row for its detail card"):       # Strata/Metro cues
             self.assertNotIn(gone, js, gone)

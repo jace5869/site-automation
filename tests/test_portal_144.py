@@ -635,26 +635,28 @@ class RoutesAndAccessTests(unittest.TestCase):
         self.addCleanup(srv.shutdown)
         hdrs = {"X-SSL-Client-Verify": "SUCCESS", "X-SSL-Client-S-DN": DN}
 
-        # Portal bar contains ANCC + Operations dropdowns and NO legacy NetApp/Active Directory top-level siblings
-        code, _, html = self._req(port, "/portal/esxi", hdrs)
+        # 1.153.0: ANCC dropdown retired; unified Operations dropdown hosts VI & NetApp | Active Directory | Site map | Network map
+        code, _, html = self._req(port, "/portal/ops", hdrs)
         self.assertEqual(code, 200)
-        self.assertIn('data-nav-dd="ancc"', html)
+        self.assertNotIn('data-nav-dd="ancc"', html)
         self.assertIn('data-nav-dd="ops"', html)
-        self.assertIn("ANCC", html)
         self.assertIn("Operations", html)
 
-        # Redirect aliases & old routes keep working
-        c2, h2, _ = self._req(port, "/portal/ancc", hdrs)
-        self.assertEqual(c2, 302)
-        self.assertTrue(h2.get("Location", "").endswith("/portal/wall"))
+        # Retired URLs redirect 302 (never 404)
+        for old_p, expected_end in (
+            ("/portal/ancc", "/portal/ops"),
+            ("/portal/wall", "/portal/ops"),
+            ("/portal/operations", "/portal/ops"),
+            ("/portal/esxi", "/portal/ops#vmware"),
+            ("/portal/netapp", "/portal/ops#netapp"),
+        ):
+            rc, rh, _ = self._req(port, old_p, hdrs)
+            self.assertEqual(rc, 302, old_p)
+            self.assertTrue(rh.get("Location", "").endswith(expected_end), (old_p, rh.get("Location")))
 
-        c3, h3, _ = self._req(port, "/portal/operations", hdrs)
-        self.assertEqual(c3, 302)
-        self.assertTrue(h3.get("Location", "").endswith("/portal/netapp"))
-
-        for old_p in ("/portal/wall", "/portal/sitemap", "/portal/wall/map", "/portal/netapp", "/portal/ad"):
-            oc, _, _ = self._req(port, old_p, hdrs)
-            self.assertEqual(oc, 200, old_p)
+        for live_p in ("/portal/ops", "/portal/sitemap", "/portal/wall/map", "/portal/ad"):
+            oc, _, _ = self._req(port, live_p, hdrs)
+            self.assertEqual(oc, 200, live_p)
 
         # /portal/api/operations/esxi returns live hosts -> datastores -> VMs + Backed by
         ac, _, body = self._req(port, "/portal/api/operations/esxi", hdrs)
@@ -664,7 +666,7 @@ class RoutesAndAccessTests(unittest.TestCase):
         self.assertGreaterEqual(doc["summary"]["ds_matched"], 2)
 
         # Unauthenticated request refused with 403
-        uc, _, _ = self._req(port, "/portal/esxi", {})
+        uc, _, _ = self._req(port, "/portal/ops", {})
         self.assertEqual(uc, 403)
 
     def test_expand_access_viewer_vs_runner(self):
@@ -698,224 +700,6 @@ class RoutesAndAccessTests(unittest.TestCase):
         self.assertEqual(code, 200)
         doc = json.loads(body)
         self.assertIn("summary", doc)
-
-
-@unittest.skipUnless(browser(), "no google-chrome or chromium")
-class Browser144Tests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.d = tempfile.mkdtemp(dir=os.environ.get("TMPDIR"))
-        cls.h = PortalServerHarness(cls.d)
-        cls.h.cfg.wall_test = False
-        # Build a clean reverse proxy in stdlib that adds nginx client-cert headers AND injects test runner script when ?__test=1
-        inner_srv, inner_port = cls.h.start()
-        cls.inner_srv = inner_srv
-
-        class Proxy(BaseHTTPRequestHandler):
-            def log_message(self, fmt, *a):
-                pass
-            def _handle(self, method):
-                u = self.path
-                target_path = re.sub(r"[?&]__t=[^&]*", "", u).replace("?&", "?")
-                if target_path.endswith("?"):
-                    target_path = target_path[:-1]
-                if target_path.startswith("/portal/"):
-                    target_path = target_path[7:]
-                elif target_path == "/portal":
-                    target_path = "/"
-                req = urllib.request.Request(
-                    "http://127.0.0.1:%d%s" % (inner_port, target_path),
-                    method=method,
-                    headers={"X-SSL-Client-Verify": "SUCCESS", "X-SSL-Client-S-DN": DN,
-                             "Host": self.headers.get("Host") or "127.0.0.1"},
-                )
-                try:
-                    with urllib.request.urlopen(req, timeout=10) as r:
-                        code, ctype, data = r.status, r.headers.get("Content-Type", "text/html"), r.read()
-                except urllib.error.HTTPError as e:
-                    code, ctype, data = e.code, e.headers.get("Content-Type", "text/plain"), e.read()
-                self.send_response(code)
-                self.send_header("Content-Type", ctype)
-                self.end_headers()
-                self.wfile.write(data)
-            def do_GET(self):
-                self._handle("GET")
-
-        cls.psrv = ThreadingHTTPServer(("127.0.0.1", 0), Proxy)
-        cls.port = cls.psrv.server_address[1]
-        threading.Thread(target=cls.psrv.serve_forever, daemon=True).start()
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.psrv.shutdown()
-        cls.inner_srv.shutdown()
-        shutil.rmtree(cls.d, ignore_errors=True)
-
-    def _dom(self, path, w=1280, h=800, wait_ms=6000):
-        url = "http://127.0.0.1:%d%s" % (self.port, path)
-        args = [browser(), "--headless=new", "--no-sandbox", "--disable-gpu", "--hide-scrollbars",
-                "--window-size=%d,%d" % (w, h), "--virtual-time-budget=%d" % wait_ms, "--dump-dom", url]
-        return subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, universal_newlines=True, timeout=120).stdout
-
-    def test_all_ancc_and_ops_views_fit_1280_and_1920_and_show_report_down_button(self):
-        pages = [
-            "/portal/wall?view=lights",
-            "/portal/wall?view=health",
-            "/portal/wall?view=vmware",
-            "/portal/wall?view=capacity",
-            "/portal/wall?style=metro&freeze=1",                 # 1.148.4: an old Metro link opens the normal wall (Cockpit)
-            "/portal/sitemap",
-            "/portal/esxi",
-            "/portal/netapp",
-            "/portal/ad",
-        ]
-        for w, hh in ((1280, 800), (1920, 1080)):
-            for p in pages:
-                out = self._dom(p, w=w, h=hh)
-                self.assertIn("Site portal", out, (p, w))
-                if "/portal/wall" in p:
-                    self.assertIn('id="report-down-btn"', out, (p, w))
-                    self.assertIn("Report nodes down", out, (p, w))
-
-    def test_interactive_bar_report_down_and_esxi_expand(self):
-        # Write a local driver page served on a helper file that iframes portal pages same-origin?
-        # Even simpler: verify actual computed scrollWidth, Report nodes down bounding box, Cockpit progress/pause, ESXi disclosures via an HTML test harness on Proxy!
-        # Wait: Portal sends CSP script-src 'self', so same-origin test driver HTML uses an external script or standalone check:
-        driver_code = r"""
-        window.addEventListener("load", async () => {
-          const out = {};
-          function wait(ms) { return new Promise(r => setTimeout(r, ms)); }
-          async function openFrame(path, w, h) {
-            const ifr = document.createElement("iframe");
-            ifr.width = w; ifr.height = h; ifr.style.border = "0";
-            ifr.src = path;
-            document.body.appendChild(ifr);
-            await new Promise(res => { ifr.onload = res; });
-            await wait(1200);
-            return ifr;
-          }
-          // 1. Check ANCC ?view=lights redirect to Ops board (1.149.0) + Cockpit + old Metro link + Report-down corner alignment at 1280x800
-          const fLights = await openFrame("/portal/wall?view=lights", 1280, 800);
-          const dLights = fLights.contentDocument;
-          const bLights = dLights.getElementById("report-down-btn").getBoundingClientRect();
-          out.lightsScrollOk = dLights.documentElement.scrollWidth <= 1280;
-          out.lightsNotice = ((dLights.querySelector("[data-lights-notice]") || {}).textContent || "").includes("Lights is now the Ops board");
-          out.opsBoardMatrix = !!dLights.querySelector("table.ob-mx tbody tr.ob-mx-row");
-          out.opsBoardCells = dLights.querySelectorAll("table.ob-mx td.ob-cell[data-svc]").length;
-          // Clicking an Ops board cell opens detail drawer
-          const obCell = dLights.querySelector("table.ob-mx td.ob-cell[data-svc]");
-          if (obCell) { obCell.click(); await wait(150); }
-          out.opsBoardClickOpens = !!dLights.querySelector(".ob-drawer .ob-drw-close");
-          if (out.opsBoardClickOpens) { dLights.querySelector(".ob-drawer .ob-drw-close").click(); await wait(100); }
-          out.lightsBtnText = dLights.getElementById("report-down-btn").textContent.trim();
-
-          // Open Report nodes down modal
-          dLights.getElementById("report-down-btn").click();
-          await wait(200);
-          out.downModalOpen = !!dLights.getElementById("sa-down-modal") && !dLights.getElementById("sa-down-modal").hidden;
-          out.downModalVMs = (dLights.getElementById("sa-down-modal") || {}).textContent.includes("sita01-app01");
-
-          // Open dropdown in header
-          const ddBtn = dLights.querySelector('[data-nav-dd="ancc"] .nav-dd-btn');
-          ddBtn.click();
-          out.ddOpen = !dLights.querySelector('[data-nav-dd="ancc"] .nav-dd-menu').hidden;
-
-          // 1.148.4: Strata/Metro removed - an old ?style=metro link opens Cockpit, no board of its own, no side scroll
-          const fOld1280 = await openFrame("/portal/wall?style=metro&freeze=1", 1280, 800);
-          const dO1 = fOld1280.contentDocument;
-          out.oldMetro1280ScrollOk = dO1.documentElement.scrollWidth <= 1280;
-          out.oldMetro1280Cockpit = dO1.documentElement.classList.contains("style-cockpit") && !dO1.querySelector(".wx-metro");
-          const fOld1920 = await openFrame("/portal/wall?style=metro&freeze=1", 1920, 1080);
-          const dO2 = fOld1920.contentDocument;
-          out.oldMetro1920ScrollOk = dO2.documentElement.scrollWidth <= 1920;
-          out.oldMetro1920Cockpit = dO2.documentElement.classList.contains("style-cockpit") && !dO2.querySelector(".wx-metro");
-
-          // P2-5: remembered sitemap in sa.ancc.view redirects bare /portal/wall to /portal/sitemap
-          localStorage.setItem("sa.ancc.view", "sitemap");
-          const fRedir = await openFrame("/portal/wall", 1280, 800);
-          out.sitemapRedirected = fRedir.contentWindow.location.pathname.endsWith("/portal/sitemap");
-
-          // P2-6: unescaped ?view= / localStorage quote never aborts DOMContentLoaded
-          localStorage.setItem("sa.ancc.view", 'bad"quote');
-          const fBadQ = await openFrame('/portal/wall?view=bad"quote', 1280, 800);
-          const badDd = fBadQ.contentDocument.querySelector('[data-nav-dd="ancc"] .nav-dd-btn');
-          if (badDd) badDd.click();
-          out.badQuoteDdOk = !fBadQ.contentDocument.querySelector('[data-nav-dd="ancc"] .nav-dd-menu').hidden;
-          localStorage.removeItem("sa.ancc.view");
-
-          // ESXi page -> plain arrow disclosure -> Backed by -> Expand... modal prefill
-          const fEsxi = await openFrame("/portal/esxi", 1280, 800);
-          const dEsxi = fEsxi.contentDocument;
-          out.esxiScrollOk = dEsxi.documentElement.scrollWidth <= 1280;
-          const hBtns = dEsxi.querySelectorAll("[data-toggle-host]");
-          out.esxiDiscText = hBtns[0] ? hBtns[0].textContent.trim() : "";
-          for (let i = 0; i < hBtns.length; i++) {
-            const curBtns = dEsxi.querySelectorAll("[data-toggle-host]");
-            if (curBtns[i]) curBtns[i].click();
-          }
-          await wait(200);
-          out.esxiBackedBy = (dEsxi.body.textContent || "").includes("svm_b / vol_ds07") && (dEsxi.body.textContent || "").includes("not matched");
-          const expA = dEsxi.querySelector("a[data-expand-ds]");
-          out.esxiExpandHref = expA ? expA.getAttribute("href") : "";
-          const pre = document.getElementById("res");
-          pre.textContent = "OK144:" + JSON.stringify(out);
-        });
-        """
-        drv_dir = os.path.join(self.d, "drv")
-        os.makedirs(drv_dir, exist_ok=True)
-        with open(os.path.join(drv_dir, "drv.js"), "w") as fh:
-            fh.write(driver_code)
-        with open(os.path.join(drv_dir, "drv.html"), "w") as fh:
-            fh.write('<!doctype html><html><body><pre id="res"></pre><script src="/__drv/drv.js"></script></body></html>')
-
-        # Mount /__drv on inner proxy temporarily using Proxy subclass lookup -> even cleaner: add simple attribute on self.psrv
-        orig_do_get = self.psrv.RequestHandlerClass.do_GET
-        drv_path = drv_dir
-
-        def patched_do_get(req_h):
-            if req_h.path == "/__drv/drv.html":
-                req_h.send_response(200)
-                req_h.send_header("Content-Type", "text/html; charset=utf-8")
-                req_h.end_headers()
-                req_h.wfile.write(open(os.path.join(drv_path, "drv.html"), "rb").read())
-                return
-            if req_h.path == "/__drv/drv.js":
-                req_h.send_response(200)
-                req_h.send_header("Content-Type", "application/javascript")
-                req_h.end_headers()
-                req_h.wfile.write(open(os.path.join(drv_path, "drv.js"), "rb").read())
-                return
-            orig_do_get(req_h)
-
-        self.psrv.RequestHandlerClass.do_GET = patched_do_get
-        try:
-            dom = self._dom("/__drv/drv.html", w=1960, h=1120, wait_ms=12000)
-        finally:
-            self.psrv.RequestHandlerClass.do_GET = orig_do_get
-
-        m = re.search(r"OK144:(\{.*?\})", dom)
-        self.assertIsNotNone(m, dom[-500:])
-        res = json.loads(m.group(1))
-        self.assertTrue(res["lightsScrollOk"], res)
-        self.assertTrue(res["lightsNotice"], res)
-        self.assertTrue(res["opsBoardMatrix"], res)
-        self.assertGreaterEqual(res["opsBoardCells"], 1, res)
-        self.assertTrue(res["opsBoardClickOpens"], res)
-        self.assertIn("Report nodes down (1)", res["lightsBtnText"])
-        self.assertTrue(res["downModalOpen"], res)
-        self.assertTrue(res["downModalVMs"], res)
-        self.assertTrue(res["ddOpen"], res)
-        self.assertTrue(res["oldMetro1280ScrollOk"], res)
-        self.assertTrue(res["oldMetro1280Cockpit"], res)
-        self.assertTrue(res["oldMetro1920ScrollOk"], res)
-        self.assertTrue(res["oldMetro1920Cockpit"], res)
-        self.assertTrue(res["sitemapRedirected"], res)
-        self.assertTrue(res["badQuoteDdOk"], res)
-        self.assertTrue(res["esxiScrollOk"], res)
-        self.assertIn("datastores", res["esxiDiscText"])
-        self.assertNotIn("Expand", res["esxiDiscText"])
-        self.assertTrue(res["esxiBackedBy"], res)
-        self.assertIn("portal-job-type=check", res["esxiExpandHref"])
 
 
 if __name__ == "__main__":

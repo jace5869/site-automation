@@ -2444,10 +2444,10 @@ File: `roles/site_portal_stack/defaults/main.yml`
 | `portal_netapp` | `true` | ---- the NetApp page (docs/SITE_PORTAL.md, "The NetApp page"; docs/NETAPP.md, "The live page") ---- /portal/netapp: NetApp - refresh volume list's newest run from the report database (ontap_live_db on that job, with its "Report database" credential) - each LUN and volume, VMware datastores first, each least free first… (all of it: the role file) |
 | `portal_netapp_old_minutes` | `60` | a run older than this is said to be old on the page (the refresh runs every 15-30 min) |
 | `portal_wall` | `true` | ---- 1.130.0: the ops-center wall (docs/SITE_PORTAL.md, "The ops-center wall") ------------------------------------------- /portal/wall: one page for a wall screen - Lights, Cockpit (the default) or Map, saved per viewer - with only the wall conditions below lit (routine alarms never). VMware is read live by the porta… (all of it: the role file) |
-| `portal_wall_title` | `"{{ outage_ops_center \| default('Ops center', true) }}"` | the tab's and the page's name: what your site calls its operations center |
-| `portal_wall_preview` | `true` | a thin banner on every wall style (kiosk too): "Preview - a light may show OK when data is missing or late. Check vCenter / NetApp before acting." - set false once the wall is trusted |
-| `portal_wall_style` | `cockpit` | 1.148.4: the wall's layout when ?style= is unset - lights \| cockpit (default) \| map. Follows portal_look and light/dark only. |
-| `portal_wall_view` | `opsboard` | remembered default ANCC view (opsboard \| network \| ad \| health \| sitemap \| netmap \| vmware \| capacity) |
+| `portal_wall_title` | `"{{ outage_ops_center \| default('Ops center', true) }}"` | legacy wall title setting (ANCC tab retired in 1.153.0) |
+| `portal_wall_preview` | `true` | legacy wall preview banner setting (retired with /portal/wall in 1.153.0) |
+| `portal_wall_style` | `cockpit` | 1.153.0: legacy wall layout compatibility setting (retired; /portal/wall redirects to /portal/ops) |
+| `portal_wall_view` | `opsboard` | legacy wall view setting (retired in 1.153.0; old /portal/wall?view=... URLs redirect to /portal/ops) |
 | `portal_wall_cockpit_seconds` | `20` | compatibility setting for the retired Cockpit view |
 | `portal_wall_service_from` | `"group:svc_*"` | 1.147.0: SolarWinds source for ANCC Ops board rows ("group:<glob>" or "property:<name>"; unmatched -> Service Unknown) |
 | `portal_wall_site_from` | `"group:loc_*"` | 1.147.0: SolarWinds source for ANCC Ops board site codes ("group:<glob>" or "property:<name>"; prefix dropped; unmatched -> ??) |
@@ -2458,11 +2458,11 @@ File: `roles/site_portal_stack/defaults/main.yml`
 | `portal_wall_tile_shape` | `square` | compatibility setting for legacy Services model clients (square \| hex) |
 | `portal_ops_board_area` | `country` | 1.149.0: Ops board matrix area columns — country (default: first 2 letters of site code, upper case, e.g. DE, IT, DJ) or site (one column per site code); ?? for nodes with no site code |
 | `portal_ops_board_owner_property` | `Owner` | 1.149.0: SolarWinds node custom property shown as Owner on ANCC Ops board (empty hides Owner column and filter) |
-| `portal_operations` | `true` | 1.144.0: enable the Operations dropdown tab (ANCC Operations VI/NetApp, NetApp, ESXi / VMware, Active Directory) |
-| `portal_ops_actions` | `false` | 1.150.0: ANCC Operations is read-only by default; launch comes in a later release |
-| `portal_ops_unmanage_template` | `"SolarWinds - unmanage / re-manage hosts"` | 1.150.0: AAP job template for future ANCC Operations SolarWinds actions |
-| `portal_ops_maint_template` | `"VMware - host maintenance mode"` | 1.150.0: AAP job template for future ANCC Operations ESXi maintenance actions |
-| `portal_ops_unmanage_flag_hours` | `8` | 1.150.0: hours after which an unmanaged host is flagged as a P2 governance warning on ANCC Operations (1 to 720) |
+| `portal_operations` | `true` | 1.153.0: enable the Operations dropdown menu (VI & NetApp \| Active Directory \| Site map \| Network map) |
+| `portal_ops_actions` | `false` | 1.153.0: Operations VI & NetApp is read-only by default; maintenance/unmanage launch stays off |
+| `portal_ops_unmanage_template` | `"SolarWinds - unmanage / re-manage hosts"` | AAP job template for future Operations SolarWinds actions |
+| `portal_ops_maint_template` | `"VMware - host maintenance mode"` | AAP job template for future Operations ESXi maintenance actions |
+| `portal_ops_unmanage_flag_hours` | `8` | hours after which an unmanaged host is flagged as a P2 governance warning on VI & NetApp (1 to 720) |
 | `portal_wall_enclave` | `"{{ site_enclave \| default('', true) }}"` | shown beside the title; one portal serves one enclave |
 | `portal_wall_seconds` | `60` | the collector reads vCenter (and ONTAP) every this many seconds (30 to 3600), whether or not anyone looks |
 | `portal_wall_auth_retry_minutes` | `15` | kept for the settings check (5 to 1440); 1.130.0: any unclear or refused login answer STOPS every wall login until the next Site portal - deploy |

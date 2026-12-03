@@ -874,68 +874,6 @@ class Gate4(unittest.TestCase):
         return fm
 
 
-    @unittest.skipUnless(shutil.which("node"), "no node")
-    def test_overview_expires_verdict_in_transit_and_rejects_old_answers(self):
-        wall_js = r"""
-        const fs = require("fs"), vm = require("vm"), assert = require("assert");
-        const code = fs.readFileSync(process.argv[1], "utf8");
-        const head = code.split("  function overallState")[0];
-        const tail = code.slice(code.indexOf("  function load(first)"), code.indexOf("  // the test harness only"));
-        let clock = 1700000000000, fetchImpl;
-        const root = {getAttribute(k) { return k === "data-src" ? "/api/wall" : ""; }, setAttribute() {}, querySelector() { return null; }, appendChild() {}, firstChild: null};
-        const env = {
-          document: {getElementById: () => root, createElement: () => ({setAttribute() {}, appendChild() {}}), createTextNode: String},
-          location: {search: ""}, window: {SAWallFleet: {render() {}, failed() {return false;}}, scrollY: 0, scrollTo() {}}, URLSearchParams, console: {error() {}}, assert,
-          frame() {}, render() {}, openFeedback() {}, openDetail() {},
-          fetch: (...a) => fetchImpl(...a),
-          Date: class extends Date { constructor(...a) { super(...(a.length ? a : [clock])); } static now() { return clock; } },
-          advance(ms) { clock += ms; }, getClock: () => clock,
-          setFetch(fn) { fetchImpl = fn; },
-          fail(e) { process.stderr.write(String(e && e.stack || e) + "\n"); process.exit(1); }
-        };
-        vm.createContext(env);
-        vm.runInContext(head + tail + `
-          const mkWall = (now, st, until) => ({
-            now, late: 180, stale: 600, zone: "UTC", conds: [],
-            feeds: {"sw:fleet": {name: "SolarWinds", asof: now, state: st === "stale" ? "error" : "ok"}},
-            areas: [{id: "monitor", name: "Ops monitor", built: true, on: true, complete: st !== "stale", feeds: ["sw:fleet"]}],
-            fleet: {state: st, valid_until: until, total: 1, up: st === "ok" ? 1 : 0, down: st === "crit" ? 1 : 0, warn: 0}
-          });
-          (async () => {
-            const t0 = getClock() / 1000;
-            let hdrs;
-            setFetch(async (_, o) => { hdrs = o.headers; return {status: 200, ok: true, headers: {get: () => "v1"}, json: async () => mkWall(t0, "ok", t0 + 180)}; });
-            await load(true);
-            assert.equal(areaState("monitor"), "ok");
-            setFetch(async (_, o) => { hdrs = o.headers; return {status: 200, ok: true, headers: {get: () => "v2"}, json: async () => { throw Error("truncated"); }}; });
-            await load(false);
-            assert.equal(areaState("monitor"), "stale");
-            assert.equal(ETAG, "");
-            setFetch(async (_, o) => { hdrs = o.headers; return {status: 304}; });
-            await load(false);
-            assert(!("If-None-Match" in hdrs));
-            assert.equal(areaState("monitor"), "stale");
-            let resolveOld;
-            setFetch(() => new Promise(r => { resolveOld = r; }));
-            const pOld = load(false);
-            advance(10000);
-            setFetch(async () => ({status: 200, ok: true, headers: {get: () => "v3"}, json: async () => mkWall(t0 + 10, "crit", t0 + 190)}));
-            await load(false);
-            assert.equal(areaState("monitor"), "crit");
-            resolveOld({status: 200, ok: true, headers: {get: () => "v1"}, json: async () => mkWall(t0, "ok", t0 + 180)});
-            await pOld;
-            assert.equal(areaState("monitor"), "crit");
-            const tSent = getClock() / 1000;
-            setFetch(async () => { advance(200000); return {status: 200, ok: true, headers: {get: () => "v4"}, json: async () => mkWall(tSent, "ok", tSent + 180)}; });
-            await load(false);
-            assert.equal(ANCHOR.sentMonoMs, tSent * 1000);
-            assert.equal(areaState("monitor"), "stale");
-          })().catch(fail);
-        })();`, env);
-        """
-        subprocess.run(["node", "-e", wall_js, os.path.join(FILES, "static", "wall-page.js")], check=True)
-
-
     def test_gate4_6_down_and_conditions_ignore_vcenter(self):
         self.rows[0]["Status"] = 2
         base = self.model()

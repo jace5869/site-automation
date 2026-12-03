@@ -158,7 +158,7 @@ CONTOUR_SVG = (
     '<path d="M290 105 C338 80, 392 68, 456 76 C485 80, 512 85, 535 80"/>'
     '</g></svg></div>'
 )
-# 1.148.4: wall layouts (static/wall-page.js draws lights, cockpit, map; follows portal look/light/dark only)
+# 1.153.0: legacy wall style values kept normalized for inventory backwards compatibility (wall views retired into /portal/ops)
 WALL_STYLES = ("lights", "cockpit", "map")
 RETIRED_ANCC_VIEWS = {"services", "cockpit", "monitor", "fleet"}
 PAGE_CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; "
@@ -5352,86 +5352,40 @@ def static_version(name):
     return _STATIC_V[name]
 
 
-def _ancc_nav(cfg, page):
-    has_wall = bool(getattr(cfg, "wall", False))
-    has_smap = bool(getattr(cfg, "site_map", False))
-    has_nmap = bool(getattr(cfg, "netmap", False) and not getattr(cfg, "netmap_why", ""))
-    network_cue = "" if getattr(cfg, "wall_network_views", False) else NETWORK_COMING_LATER
-    if not (has_wall or has_smap or has_nmap):
-        return ""
-    title = getattr(cfg, "wall_title", "Ops center") or "Ops center"
-    cur_wall = page == "wall"
-    cur_any = page in ("wall", "sitemap", "netmap")
-    items = []
-    if has_wall:
-        for vid, lbl in (("opsboard", "Ops board"),
-                         ("network", "Network"), ("ad", "Active Directory")):
-            if vid == "network" and network_cue:
-                items.append('<span role="menuitem" aria-disabled="true">Network · %s</span>' % network_cue)
-            else:
-                items.append('<a href="%swall?view=%s" role="menuitem" data-ancc-view="%s">%s</a>' % (cfg.path, vid, vid, esc(lbl)))
-    if has_smap:
-        items.append('<a href="%ssitemap" role="menuitem" data-ancc-view="sitemap"%s>Site map</a>'
-                     % (cfg.path, ' aria-current="page"' if page == "sitemap" else ""))
-    if network_cue:
-        items.append('<span role="menuitem" aria-disabled="true">Network map · %s</span>' % network_cue)
-    elif has_nmap:
-        items.append('<a href="%snetmap" role="menuitem" data-ancc-view="netmap"%s>Network map</a>'
-                     % (cfg.path, ' aria-current="page"' if page == "netmap" else ""))
-    if has_wall:
-        items.append('<a href="%sops" role="menuitem" data-ancc-view="ops"%s>VI &amp; NetApp Ops</a>'
-                     % (cfg.path, ' aria-current="page"' if page == "ops" else ""))
-        for vid, lbl in (("vmware", "VMware / ESXi"), ("capacity", "Capacity")):
-            items.append('<a href="%swall?view=%s" role="menuitem" data-ancc-view="%s">%s</a>' % (cfg.path, vid, vid, esc(lbl)))
-    if has_wall:
-        trig = '<a href="%swall"%s%s>%s</a>' % (
-            cfg.path,
-            ' aria-current="page"' if cur_wall else "",
-            ' data-parent-cur="1"' if (cur_any and not cur_wall) else "",
-            esc(title),
-        )
-    else:
-        trig = '<a href="%s%s"%s>%s</a>' % (
-            cfg.path,
-            "sitemap" if has_smap else "netmap",
-            ' data-parent-cur="1"' if cur_any else "",
-            esc(title),
-        )
-    btn = ('<button type="button" class="nav-dd-btn" aria-haspopup="menu" aria-expanded="false" '
-           'aria-label="%s views">&#9662;</button>' % esc(title))
-    return '<div class="nav-dd%s" data-nav-dd="ancc">%s%s<div class="nav-dd-menu" role="menu" hidden>%s</div></div>' % (
-        " is-cur" if cur_any else "", trig, btn, "".join(items))
-
-
 def _ops_nav(cfg, page):
+    """1.153.0: Operations menu = VI & NetApp | Active Directory | Site map | Network map (ANCC retired)."""
     if not getattr(cfg, "operations", True):
         return ""
-    show_netapp = bool(getattr(cfg, "netapp", False) and (getattr(cfg, "netapp_tab", False) or page == "netapp"))
+    show_vinetapp = bool(getattr(cfg, "wall", False) or getattr(cfg, "netapp", False) or page == "ops")
     show_ad = bool(getattr(cfg, "ad", False))
-    show_esxi = bool(getattr(cfg, "wall", False) or getattr(cfg, "netapp", False) or page == "esxi")
-    if not (show_netapp or show_ad or page == "esxi" or (show_esxi and getattr(cfg, "wall", False))):
-        return ""
-    cur_any = page in ("ops", "netapp", "esxi", "ad")
+    show_smap = bool(getattr(cfg, "site_map", False))
+    has_nmap = bool(getattr(cfg, "netmap", False) and not getattr(cfg, "netmap_why", ""))
+    network_cue = "" if getattr(cfg, "wall_network_views", False) else NETWORK_COMING_LATER
+    show_nmap_disabled = bool(network_cue and (getattr(cfg, "netmap", False) or show_smap or getattr(cfg, "wall", False)))
+    cur_any = page in ("ops", "ad", "sitemap", "netmap")
     items = []
     default_href = ""
-    if show_esxi or show_netapp:
-        items.append('<a href="%sops" role="menuitem" data-ops-view="ops"%s>ANCC Operations (VI &amp; NetApp)</a>'
+    if show_vinetapp:
+        default_href = default_href or "ops"
+        items.append('<a href="%sops" role="menuitem" data-ops-view="ops"%s>VI &amp; NetApp</a>'
                      % (cfg.path, ' aria-current="page"' if page == "ops" else ""))
-    if show_netapp:
-        default_href = default_href or "netapp"
-        items.append('<a href="%snetapp" role="menuitem" data-ops-view="netapp"%s>NetApp</a>'
-                     % (cfg.path, ' aria-current="page"' if page == "netapp" else ""))
-    if show_esxi:
-        default_href = default_href or "esxi"
-        items.append('<a href="%sesxi" role="menuitem" data-ops-view="esxi"%s>ESXi / VMware</a>'
-                     % (cfg.path, ' aria-current="page"' if page == "esxi" else ""))
     if show_ad:
         default_href = default_href or "ad"
         items.append('<a href="%sad" role="menuitem" data-ops-view="ad"%s>Active Directory</a>'
                      % (cfg.path, ' aria-current="page"' if page == "ad" else ""))
-    default_href = default_href or "ops"
+    if show_smap:
+        default_href = default_href or "sitemap"
+        items.append('<a href="%ssitemap" role="menuitem" data-ops-view="sitemap"%s>Site map</a>'
+                     % (cfg.path, ' aria-current="page"' if page == "sitemap" else ""))
+    if show_nmap_disabled:
+        items.append('<span role="menuitem" aria-disabled="true">Network map · %s</span>' % network_cue)
+    elif has_nmap:
+        default_href = default_href or "netmap"
+        items.append('<a href="%snetmap" role="menuitem" data-ops-view="netmap"%s>Network map</a>'
+                     % (cfg.path, ' aria-current="page"' if page == "netmap" else ""))
     if not items:
         return ""
+    default_href = default_href or "ops"
     trig = '<a href="%s%s"%s>Operations</a>' % (cfg.path, default_href, ' data-parent-cur="1"' if cur_any else "")
     btn = '<button type="button" class="nav-dd-btn" aria-haspopup="menu" aria-expanded="false" aria-label="Operations views">&#9662;</button>'
     return '<div class="nav-dd%s" data-nav-dd="ops">%s%s<div class="nav-dd-menu" role="menu" hidden>%s</div></div>' % (
@@ -5446,7 +5400,6 @@ def shell(cfg, title, body, user="", token="", page="", data=None, head="", bar_
     nav_parts = ['<a href="%s%s"%s>%s</a>' % (cfg.path, href, ' aria-current="page"' if page in keys else "", esc(text))
                  for keys, href, text in ((("home", "action"), "", "Actions"), (("jobs", "job"), "jobs", "Jobs"), (("reports",), "reports/", "Reports"),
                                           (("approvals",), "approvals", "Approvals"))]
-    nav_parts.append(_ancc_nav(cfg, page))
     nav_parts.append(_ops_nav(cfg, page))
     if getattr(cfg, "zero_trust", False):
         nav_parts.append('<a href="%szta"%s>Zero Trust</a>' % (cfg.path, ' aria-current="page"' if page == "zta" else ""))
@@ -7227,23 +7180,17 @@ def netmap_page(cfg, cn, static_dir, statics):
     v = lambda n: statics.get(n, "")
     poll = max(5, min(30, cfg.netmap_seconds // 4))
     message = "Reading network map history…" if cfg.report_db else netmap_history.NO_LOGIN
-    body = ('<div class="hero"><p class="eyebrow">Network map · SolarWinds</p><h1>Network map</h1>'
+    body = ('<div class="hero"><p class="eyebrow">Operations · Network map</p><h1>Network map</h1>'
             '<p class="lede">Now and the last 7 days, from the netmap job’s reads in the report database. The map is below the history.</p></div>'
-            '<div id="ancc-subbar" data-view="netmap" data-wall="%swall" data-sitemap="%s" data-netmap="%s" data-cockpit-seconds="%d" data-fleet-on="%d" data-health-on="%d"></div>'
             '<section id="netmap-history" aria-label="Network map history" data-src="%sapi/netmap-history">'
             '<p class="nmh-muted">%s</p></section>'
             '<p class="nm-live" id="nm-live" data-src="%sapi/netmap" data-poll="%d"><i class="nm-dotlive" aria-hidden="true"></i>'
             '<span class="nm-tick" aria-live="off">reading SolarWinds…</span></p>'
             '<p class="note" id="nm-why" hidden></p>%s'
-            % (cfg.path, (cfg.path + "sitemap") if getattr(cfg, "site_map", False) else "",
-               (cfg.path + "netmap") if (cfg.netmap and not cfg.netmap_why) else "",
-               getattr(cfg, "wall_cockpit_seconds", 20),
-               1 if getattr(cfg, "wall_fleet", False) else 0,
-               1 if getattr(cfg, "wall_health", False) else 0,
-               cfg.path, esc(message), cfg.path, poll, markup))
+            % (cfg.path, esc(message), cfg.path, poll, markup))
     body += "".join('<script src="%sstatic/%s?v=%s"></script>' % (cfg.path, n, v(n)) for n in ("world-land.js", "netmap.js", "netglobe.js", "maplabel.js", "netregion.js", "netmap-live.js", "netmap-history.js"))
     return shell(cfg, "Network map", body, cn, page="netmap", bar_end=NETMAP_TOASTS,
-                 head="".join('<link rel="stylesheet" href="%sstatic/%s?v=%s">' % (cfg.path, n, v(n)) for n in ("netmap.css", "netmap-history.css", "wall-page.css")))
+                 head="".join('<link rel="stylesheet" href="%sstatic/%s?v=%s">' % (cfg.path, n, v(n)) for n in ("netmap.css", "netmap-history.css")))
 
 
 # ---- 1.101.2: the live AD page --------------------------------------------------------------------------------------------
@@ -7843,8 +7790,8 @@ class NetmapHistoryLive(ReportIndex):
         return (304, "", tag) if etag_matches(etag_in, tag) else (200, body, tag)
 
 
-# ---- the NetApp page (/portal/netapp): NetApp - refresh volume list's runs in the report database ---------------------------
-NETAPP_STATIC = ("netapp-page.js", "netapp-page.css")
+# ---- NetApp report DB reader (feeds VI & NetApp tab and /api/netapp) -------------------------------------------------------
+NETAPP_STATIC = ()
 NETAPP_TAB_EVERY = 300          # whether the database has a NetApp run (the bar's tab): asked this often
 NETAPP_JOB_TYPE = "portal-job-type"      # the Run dialog's Job type field (a template that asks it at launch): never a survey variable
 # Codex 1.127.0: a form opened by Expand... names the survey's volume question - its launch must carry one of that question's
@@ -8070,65 +8017,36 @@ class NetappLive(object):
         return (304, "", tag) if etag_matches(etag_in, tag) else (200, body, tag)
 
 
-def netapp_page(cfg, cn, statics, token=""):
-    """/portal/netapp: the page's frame - static/netapp-page.js draws its parts from /api/netapp (no inline script or style);
-    Expand... opens the portal's own Run dialog (the <dialog> here) with the expand template's form."""
-    v = lambda n: statics.get(n, "")
-    body = ('<div class="hero"><p class="crumb"><a href="%s">Actions</a><span class="eyebrow">Operations · Storage</span></p><h1>NetApp</h1></div>'
-            '<div id="na" data-src="%sapi/netapp" data-ops-base="%s" data-ops-netapp="1" data-ops-esxi="%d" data-ops-ad="%d"><p class="note" id="na-wait">Reading the report database…</p></div>'
-            '<noscript><p class="note warn">This page draws its parts with a script: turn scripts on for this site.</p></noscript>'
-            '<dialog class="dlg" id="dlg" aria-labelledby="dlg-t"></dialog>'
-            '<script src="%sstatic/netapp-page.js?v=%s" defer></script>'
-            % (cfg.path, cfg.path, cfg.path, 1 if getattr(cfg, "operations", True) else 0,
-               1 if getattr(cfg, "ad", False) else 0, cfg.path, v("netapp-page.js")))
-    return shell(cfg, "NetApp", body, cn, token=token, page="netapp",
-                 head='<link rel="stylesheet" href="%sstatic/ops-common.css?v=%s"><link rel="stylesheet" href="%sstatic/netapp-page.css?v=%s">'
-                 % (cfg.path, v("ops-common.css"), cfg.path, v("netapp-page.css")))
-
-
-def esxi_page(cfg, cn, statics, token=""):
-    """1.144.0: /portal/esxi - Operations ESXi / VMware view (hosts -> datastores -> VMs + ONTAP Backed by + Expand...)."""
-    v = lambda n: statics.get(n, "")
-    body = ('<div class="hero"><p class="crumb"><a href="%s">Actions</a><span class="eyebrow">Operations · Compute</span></p><h1>ESXi / VMware</h1></div>'
-            '<div id="esxi" data-src="%sapi/operations/esxi" data-ops-base="%s" data-ops-netapp="%d" data-ops-esxi="1" data-ops-ad="%d">'
-            '<p class="note" id="esxi-wait">Reading live VMware and NetApp inventory\u2026</p></div>'
-            '<noscript><p class="note warn">This page draws its parts with a script: turn scripts on for this site.</p></noscript>'
-            '<dialog class="dlg" id="dlg" aria-labelledby="dlg-t"></dialog>'
-            '<script src="%sstatic/esxi-page.js?v=%s" defer></script>'
-            % (cfg.path, cfg.path, cfg.path,
-               1 if getattr(cfg, "netapp", False) and getattr(cfg, "netapp_tab", False) else 0,
-               1 if getattr(cfg, "ad", False) else 0, cfg.path, v("esxi-page.js")))
-    return shell(cfg, "ESXi / VMware", body, cn, token=token, page="esxi",
-                 head='<link rel="stylesheet" href="%sstatic/ops-common.css?v=%s"><link rel="stylesheet" href="%sstatic/esxi-page.css?v=%s">'
-                 % (cfg.path, v("ops-common.css"), cfg.path, v("esxi-page.css")))
-
-
-def ancc_ops_page(cfg, cn, statics, token=""):
-    """1.150.0: /portal/ops - Redesigned ANCC Operations page for VI (vCenter/ESXi) and NetApp.
-    Supports both user-approved layouts (Split & Grid), Metro live tiles, P1/P2/P3 alerts,
-    per-host gauges + 24h sparklines, host selection & AAP actions, Teams share, feedback, and TV mode."""
+def vi_netapp_page(cfg, cn, statics, token=""):
+    """1.153.0: /portal/ops - Operations VI & NetApp tabbed workspace (Neon v1).
+    Replaces ANCC wall views, /portal/esxi, and /portal/netapp with Overview, VMware, NetApp,
+    and What breaks tabs backed by existing live collectors and report DB."""
     v = lambda n: statics.get(n, "")
     body = (
-        '<div id="ancc-ops" class="ancc-ops-root" data-src="%sapi/ops" data-action-src="%sapi/ops/action" '
-        'data-feedback-src="%sapi/ops/feedback" data-feedback-list="%sops/feedback" data-jobs-base="%sjobs/" '
-        'data-jobs-api="%sapi/jobs/" data-base="%s" data-title="%s" data-enclave="%s"%s>'
-        '<p class="note" id="ops-wait">Reading live VI (vCenter/ESXi), NetApp, and SolarWinds feeds\u2026</p></div>'
-        '<noscript><p class="note warn">ANCC Operations draws with a script: turn scripts on for this site.</p></noscript>'
+        '<div id="vi-netapp" class="vn-root" data-src="%sapi/ops" '
+        'data-feedback-src="%sapi/ops/feedback" data-feedback-list="%sops/feedback" '
+        'data-base="%s" data-title="%s" data-enclave="%s"%s>'
+        '<p class="note" id="ops-wait">Reading live VMware vCenter, NetApp ONTAP, and SolarWinds feeds\u2026</p></div>'
+        '<noscript><p class="note warn">VI &amp; NetApp Operations draws with a script: turn scripts on for this site.</p></noscript>'
+        '<dialog class="dlg" id="dlg" aria-labelledby="dlg-t"></dialog>'
         '<script src="%sstatic/wall-share.js?v=%s" defer></script>'
-        '<script src="%sstatic/ancc-ops.js?v=%s" defer></script>'
+        '<script src="%sstatic/vi-netapp.js?v=%s" defer></script>'
         % (
-            cfg.path, cfg.path, cfg.path, cfg.path, cfg.path, cfg.path, cfg.path,
-            esc(getattr(cfg, "wall_title", "ANCC") or "ANCC"),
+            cfg.path, cfg.path, cfg.path, cfg.path,
+            esc(getattr(cfg, "title", "Site portal") or "Site portal"),
             esc(getattr(cfg, "wall_enclave", "")),
             ' data-test="1"' if getattr(cfg, "wall_test", False) else "",
             cfg.path, v("wall-share.js"),
-            cfg.path, v("ancc-ops.js"),
+            cfg.path, v("vi-netapp.js"),
         )
     )
     return shell(
-        cfg, "ANCC Operations", body, cn, token=token, page="ops",
-        head='<link rel="stylesheet" href="%sstatic/ancc-ops.css?v=%s">' % (cfg.path, v("ancc-ops.css")),
+        cfg, "VI & NetApp", body, cn, token=token, page="ops",
+        head='<link rel="stylesheet" href="%sstatic/vi-netapp.css?v=%s">' % (cfg.path, v("vi-netapp.css")),
     )
+
+
+ancc_ops_page = vi_netapp_page
 
 
 def ops_feedback_page(cfg, cn, ops_fb, rating="", item_type=""):
@@ -8177,7 +8095,7 @@ def ops_feedback_page(cfg, cn, ops_fb, rating="", item_type=""):
         % (counts["total"], counts["useful"], counts["wrong"], counts["noisy"])
     )
     body = (
-        '<div class="hero"><p class="crumb"><a href="%sops">ANCC Operations</a> · <a href="%sadmin">Admin</a></p>'
+        '<div class="hero"><p class="crumb"><a href="%sops">VI &amp; NetApp</a> · <a href="%sadmin">Admin</a></p>'
         '<h1>Operations feedback</h1>'
         '<p class="sub">%d %s shown, newest first. Stored on the portal server; visible to portal admins.</p></div>'
         '%s'
@@ -8198,11 +8116,11 @@ def ops_feedback_page(cfg, cn, ops_fb, rating="", item_type=""):
     return shell(cfg, "Operations feedback", body, cn, page="ops-feedback")
 
 
-# ---- 1.130.0: the ops-center wall (/portal/wall): the live collector's reads + the NetApp page's run, one model, three styles --------
-WALL_STATIC = ("wall-page.js", "wall-page.css", "wall-land.js", "wall-share.js", "wall-cards.js")
-OPS_STATIC = ("ops-common.css", "esxi-page.js", "esxi-page.css", "ancc-ops.js", "ancc-ops.css")
-FLEET_STATIC = ("wall-ops-board.js", "wall-ops-board.css")
-HEALTH_STATIC = ("wall-health.js", "wall-health.css")           # 1.138.0: Network & AD health wall area
+# ---- Shared live collector assets (ANCC wall views retired in 1.153.0; collectors stay for VI & NetApp, Site map, AD) -----
+WALL_STATIC = ("wall-land.js", "wall-share.js", "wall-cards.js")
+OPS_STATIC = ("ops-common.css", "vi-netapp.js", "vi-netapp.css")
+FLEET_STATIC = ()
+HEALTH_STATIC = ()
 SITEMAP_STATIC = ("site-map.js", "site-map.css")                # 1.138.0: Site map (SolarWinds lat/lon, offline wall-land.js)
 ACCESS_STATIC = ("my-access.js", "my-access.css")               # 1.138.0: read-only My access page
 ZTA_STATIC = ("zta.js", "zta.css")                              # 1.152.0: Zero Trust tracker
@@ -8514,67 +8432,22 @@ def feedback_page(cfg, cn, fb, area=""):
     return shell(cfg, "Wall feedback", body, cn, page="wall-feedback")
 
 
-# portal_wall_preview (default true): the user's bar for the wall's first release - a display fault may ship with this said on
-# every style, kiosk included (not dismissable)
-WALL_PREVIEW = ('<p class="wall-preview" role="note" id="wall-preview"><b>Preview</b> - a light may show OK when data is missing or late. '
-                'Check vCenter / NetApp before acting.</p>')
-
-
-def wall_page(cfg, cn, statics, token=""):
-    """/portal/wall: the frame - static/wall-page.js draws the three styles from /api/wall (no inline script or style)"""
-    v = lambda n: statics.get(n, "")
-    health_on = bool(getattr(cfg, "wall_health", False))
-    body = ((WALL_PREVIEW if getattr(cfg, "wall_preview", True) else "") +
-            '<div id="wall" class="wall" data-src="%sapi/wall" data-health-src="%sapi/wall/health" data-title="%s" data-enclave="%s" data-style="%s"'
-            ' data-view="%s" data-cockpit-seconds="%d" data-tile-shape="%s" data-sitemap-url="%s" data-netmap-url="%s" data-netmap-why="%s" data-fleet-on="%d" data-health-on="%d" data-network-disabled="%s"%s%s>'
-            '<p class="note" id="wall-wait">Reading the wall\u2026</p></div>'
-            '<noscript><p class="note warn">The wall draws with a script: turn scripts on for this site.</p></noscript>'
-            '<script src="%sstatic/wall-land.js?v=%s" defer></script><script src="%sstatic/wall-share.js?v=%s" defer></script>'
-            '<script src="%sstatic/wall-cards.js?v=%s" defer></script>'
-            '%s%s<script src="%sstatic/wall-page.js?v=%s" defer></script>'
-            % (cfg.path, cfg.path, esc(cfg.wall_title), esc(cfg.wall_enclave), esc(getattr(cfg, "wall_style", "cockpit")),
-               esc(getattr(cfg, "wall_view", "opsboard")), int(getattr(cfg, "wall_cockpit_seconds", 20)),
-               esc((getattr(cfg, "wall_opts", {}) or {}).get("tile_shape", "square")),
-               esc((cfg.path + "sitemap") if getattr(cfg, "site_map", False) else ""),
-               esc((cfg.path + "netmap") if (cfg.netmap and not cfg.netmap_why) else ""),
-               esc(cfg.netmap_why or ""),
-               1 if getattr(cfg, "wall_fleet", False) else 0,
-               1 if health_on else 0, "" if cfg.wall_network_views else NETWORK_COMING_LATER,
-               (' data-logo="%sstatic/logo?v=%d"' % (cfg.path, cfg.logo_v)) if getattr(cfg, "logo", "") else "",
-               ' data-test="1"' if getattr(cfg, "wall_test", False) else "",
-               cfg.path, v("wall-land.js"), cfg.path, v("wall-share.js"), cfg.path, v("wall-cards.js"),
-               ('<script src="%sstatic/wall-ops-board.js?v=%s" defer></script>' % (cfg.path, v("wall-ops-board.js"))) if cfg.wall_fleet else "",
-               ('<script src="%sstatic/wall-health.js?v=%s" defer></script>' % (cfg.path, v("wall-health.js"))) if health_on else "",
-               cfg.path, v("wall-page.js")))
-    return shell(cfg, cfg.wall_title, body, cn, token=token, page="wall",
-                 head='<link rel="stylesheet" href="%sstatic/wall-page.css?v=%s">'
-                 % (cfg.path, v("wall-page.css")) +
-                 (('<link rel="stylesheet" href="%sstatic/wall-ops-board.css?v=%s">' % (cfg.path, v("wall-ops-board.css"))) if cfg.wall_fleet else "") +
-                 (('<link rel="stylesheet" href="%sstatic/wall-health.css?v=%s">' % (cfg.path, v("wall-health.css"))) if health_on else ""))
-
-
 def sitemap_page(cfg, cn, statics, token=""):
-    """1.138.0: /portal/sitemap (alias /portal/wall/map) - offline map of configured site coordinates and WAN links."""
+    """1.138.0 / 1.153.0: /portal/sitemap (alias /portal/wall/map) - offline map of configured site coordinates and WAN links."""
     v = lambda n: statics.get(n, "")
-    body = ('<div id="ancc-subbar" data-view="sitemap" data-wall="%s" data-sitemap="%ssitemap" data-netmap="%s" data-cockpit-seconds="%d" data-fleet-on="%d" data-health-on="%d" data-network-disabled="%s"></div>'
-            '<div id="site-map" class="sm-root" data-src="%sapi/sitemap" data-wall="%swall" data-enclave="%s">'
+    body = ('<div id="site-map" class="sm-root" data-src="%sapi/sitemap" data-ops-url="%sops" data-ad-url="%s" data-enclave="%s">'
             '<p class="note" id="sm-wait">Reading the Site map\u2026</p></div>'
             '<noscript><p class="note warn">Site map draws with a script: turn scripts on for this site.</p></noscript>'
             '<script src="%sstatic/wall-land.js?v=%s" defer></script>'
             '<script src="%sstatic/wall-share.js?v=%s" defer></script>'
             '<script src="%sstatic/wall-cards.js?v=%s" defer></script>'
             '<script src="%sstatic/site-map.js?v=%s" defer></script>'
-            % ((cfg.path + "wall") if getattr(cfg, "wall", False) else "", cfg.path,
-               (cfg.path + "netmap") if (cfg.netmap and not cfg.netmap_why) else "",
-               int(getattr(cfg, "wall_cockpit_seconds", 20)),
-               1 if getattr(cfg, "wall_fleet", False) else 0,
-               1 if getattr(cfg, "wall_health", False) else 0,
-               "" if cfg.wall_network_views else NETWORK_COMING_LATER,
-               cfg.path, cfg.path, esc(getattr(cfg, "wall_enclave", "")),
+            % (cfg.path, cfg.path,
+               (cfg.path + "ad") if getattr(cfg, "ad", False) else "",
+               esc(getattr(cfg, "wall_enclave", "")),
                cfg.path, v("wall-land.js"), cfg.path, v("wall-share.js"), cfg.path, v("wall-cards.js"), cfg.path, v("site-map.js")))
     return shell(cfg, "Site map", body, cn, token=token, page="sitemap",
-                 head='<link rel="stylesheet" href="%sstatic/site-map.css?v=%s"><link rel="stylesheet" href="%sstatic/wall-page.css?v=%s">'
-                 % (cfg.path, v("site-map.css"), cfg.path, v("wall-page.css")))
+                 head='<link rel="stylesheet" href="%sstatic/site-map.css?v=%s">' % (cfg.path, v("site-map.css")))
 
 
 def my_access_page(cfg, cn, statics):
@@ -8601,11 +8474,11 @@ def zta_page(cfg, cn, statics, token):
                  head='<link rel="stylesheet" href="%sstatic/zta.css?v=%s">' % (cfg.path, v("zta.css")))
 
 
-def make_handler(cfg, portal, static_dir, wall=None, zta_store=None):
+def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None):
     live = NetLive(cfg, portal.log) if not cfg.netmap_why else None
     history = NetmapHistoryLive(cfg) if live else None
     adl = AdLive(cfg, portal.log, getattr(portal, "aap", None)) if cfg.ad else None      # 1.101.2: the live AD page
-    nal = NetappLive(cfg, portal.log, portal) if cfg.netapp else None                    # the NetApp page
+    nal = nal if nal is not None else (NetappLive(cfg, portal.log, portal) if cfg.netapp else None)   # NetApp DB reader
     if nal is not None:
         nal.tab_soon()
     wall = wall if cfg.wall else None
@@ -8949,16 +8822,42 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None):
                                       "text/html; charset=utf-8")
                 adl.viewed()
                 return self._send(200, ad_page(cfg, cn, statics, adl.initial_matrix()), "text/html; charset=utf-8")
-            # the NetApp page - the refresh volume list job's runs from the report database; Expand... needs AAP's actions
-            if path in ("/netapp", "/api/netapp"):
+            # 1.153.0: Operations VI & NetApp redirects (old wall, ANCC, ESXi, NetApp URLs -> 302 to /portal/ops[#tab], never 404)
+            def _ops_redirect(default_tab=""):
+                qpairs = urllib.parse.parse_qsl(u.query, keep_blank_values=True)
+                v_arg = next((val for k, val in qpairs if k == "view"), "").strip().lower()
+                a_arg = next((val for k, val in qpairs if k == "area"), "").strip().lower()
+                picked = v_arg or a_arg
+                tab = default_tab
+                if picked in ("vmware", "esxi"):
+                    tab = "vmware"
+                elif picked in ("storage", "capacity", "netapp"):
+                    tab = "netapp"
+                elif picked in ("whatbreaks", "chain"):
+                    tab = "whatbreaks"
+                kept = []
+                for k, val in qpairs:
+                    if k == "ds" and val:
+                        kept.append(("q", val))
+                    elif k in ("q", "site", "freeze", "tv") and val != "":
+                        kept.append((k, val))
+                qs_out = ("?" + urllib.parse.urlencode(kept)) if kept else ""
+                frag = ("#" + tab) if tab else ""
+                return self._send(302, b"", "text/plain", [("Location", cfg.path + "ops" + qs_out + frag)])
+
+            if path in ("/wall", "/ancc", "/ancc-ops", "/vi-netapp"):
+                return _ops_redirect("")
+            if path == "/esxi":
+                return _ops_redirect("vmware")
+            if path == "/netapp":
+                return _ops_redirect("netapp")
+            # /api/netapp: NetApp report DB JSON (feeds VI & NetApp NetApp tab and tests)
+            if path == "/api/netapp":
                 if not nal:
-                    return self._send(404, message_page(cfg, "NetApp off", "The NetApp page is off here (portal_netapp: false).", cn),
-                                      "text/html; charset=utf-8") if path == "/netapp" else self._send(404, {"error": "The NetApp page is off here (portal_netapp: false)."})
+                    return self._send(404, {"error": "The NetApp page is off here (portal_netapp: false)."})
                 portal.refresh_soon()
                 nal.viewed()
                 nal.tab_soon()
-                if path == "/netapp":
-                    return self._send(200, netapp_page(cfg, cn, statics, portal.token(cn)), "text/html; charset=utf-8")
                 code, body, etag = nal.answer(cn, (self.headers.get("If-None-Match") or "").strip())
                 return self._send(code, body if code == 200 else b"", "application/json", [("ETag", etag)] if etag else None)
             # 1.130.0: the wall's feedback list (its readers only) and its CSV
@@ -8986,160 +8885,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None):
                 except Exception as e:  # pylint: disable=broad-except  - the section says "not reachable", never a stale green
                     portal.log.add({"event": "wall", "summary": "not made", "why": clean(str(e), 200)})
                     return self._send(503, {"error": "The wall's summary could not be made (the portal's log says why)."})
-            if path == "/api/wall/fleet" and wall and getattr(wall, "fleet", None) is not None:
-                with wall.lock:
-                    code, body = wall.fleet.answer(wall.collector)
-                    if code == 200 and wall_model is not None and isinstance(getattr(wall.fleet, "cached", None), dict):
-                        fm = wall.fleet.cached
-                        now_s = time.time()
-                        svc_opts = dict(getattr(cfg, "wall_opts", {}) or {})
-                        if "vm_exclude" not in svc_opts and isinstance(getattr(cfg, "wall_fleet_opts", None), dict):
-                            if "vm_exclude" in cfg.wall_fleet_opts:
-                                svc_opts["vm_exclude"] = cfg.wall_fleet_opts["vm_exclude"]
-                        view = wall.collector.view() if getattr(wall, "collector", None) is not None else None
-                        net_ctx = _wall_net_context(view)
-                        svc_doc = wall_model.build_services_board(
-                            fm, svc_opts, now_s,
-                            enclave=getattr(cfg, "wall_enclave", ""),
-                            title=getattr(cfg, "wall_title", "ANCC"),
-                            zone=getattr(cfg, "tz_name", "") or "UTC",
-                            context=net_ctx,
-                        )
-                        infra_by = {}
-                        vc_late_s = float(getattr(wall_model, "LATE_S", 180))
-                        sw_feed = fm.get("feed") or {}
-                        sw_asof = sw_feed.get("asof")
-                        sw_stale = sw_feed.get("state") != "ok" or not isinstance(sw_asof, (int, float)) or (now_s - float(sw_asof)) >= vc_late_s
-                        sw_vu = float(sw_asof) + vc_late_s if isinstance(sw_asof, (int, float)) else None
-                        for src in ((view or {}).get("sources") or {}).values():
-                            if not isinstance(src, dict) or src.get("kind") != "vcenter":
-                                continue
-                            snap = src.get("snap") or {}
-                            vc_name = src.get("name") or ""
-                            src_at = src.get("at")
-                            stale_vc = src.get("state") != "ok" or not isinstance(src_at, (int, float)) or (now_s - float(src_at)) >= vc_late_s
-                            vc_vu = float(src_at) + vc_late_s if isinstance(src_at, (int, float)) else None
-                            for h in snap.get("hosts") or ():
-                                hname = str(h.get("name") or "").strip()
-                                if not hname:
-                                    continue
-                                sk = hname.split(".", 1)[0].lower()
-                                conn = h.get("state") or h.get("conn")
-                                st = "stale" if stale_vc else ("crit" if conn and conn != "connected" else ("warn" if h.get("maint") else "up"))
-                                nvms_v = h.get("nvms") if isinstance(h.get("nvms"), int) else (len(h.get("vms") or []) if isinstance(h.get("vms"), list) else None)
-                                cpu_v = h.get("cpu") if h.get("cpu") is not None else h.get("cpu_pct")
-                                mem_v = h.get("mem") if h.get("mem") is not None else h.get("mem_pct")
-                                infra_by[sk] = {
-                                    "name": hname,
-                                    "site": wall_model.site_code_of(hname) or "??",
-                                    "kind": "esxi",
-                                    "status": st,
-                                    "valid_until": vc_vu,
-                                    "ip": "",
-                                    "model": "ESXi Host",
-                                    "vc": vc_name,
-                                    "nvms": nvms_v,
-                                    "cpu": cpu_v,
-                                    "mem": mem_v,
-                                }
-                        models_tab = fm.get("models") or []
-                        for row in fm.get("nodes") or ():
-                            if not isinstance(row, (list, tuple)) or len(row) < 19 or "v" in str(row[12]):
-                                continue
-                            nname = str(row[1] or "").strip()
-                            mi = row[17] if isinstance(row[17], int) else -1
-                            mstr = models_tab[mi] if 0 <= mi < len(models_tab) else ""
-                            low = (nname + " " + mstr).lower()
-                            if not any(tok in low for tok in ("esxi", "esx", "vcenter", "vcsa", "photon", "vsphere")):
-                                continue
-                            sk = nname.split(".", 1)[0].lower()
-                            kind = "vcenter" if ("vcenter" in low or "vcsa" in low) else ("photon" if "photon" in low else "esxi")
-                            verd = str(row[18] or "unk")
-                            n_vu = row[19] if len(row) > 19 and isinstance(row[19], (int, float)) else sw_vu
-                            eff_verd = wall_model.member_effective_status(
-                                {"status": verd, "valid_until": n_vu}, now_s,
-                                board_stale=sw_stale, feed_valid_until=sw_vu,
-                            )
-                            st = "crit" if eff_verd == "down" else ("warn" if eff_verd == "warn" else ("up" if eff_verd == "up" else ("off" if eff_verd == "unmgd" else "stale")))
-                            cur = infra_by.get(sk)
-                            if cur:
-                                if not cur["ip"] and row[2]:
-                                    cur["ip"] = str(row[2])
-                                if mstr and cur["model"] == "ESXi Host":
-                                    cur["model"] = mstr
-                                if st == "crit":
-                                    cur["status"] = "crit"
-                                    cur["valid_until"] = n_vu
-                            else:
-                                infra_by[sk] = {
-                                    "name": nname,
-                                    "site": wall_model.site_code_of(nname) or "??",
-                                    "kind": kind,
-                                    "status": st,
-                                    "valid_until": n_vu,
-                                    "ip": str(row[2] or ""),
-                                    "model": mstr or kind.upper(),
-                                    "vc": "",
-                                    "nvms": None,
-                                    "cpu": None,
-                                    "mem": None,
-                                }
-                        rk_i = {"crit": 0, "warn": 1, "stale": 2, "up": 3, "off": 4}
-                        infra_list = sorted(infra_by.values(), key=lambda x: (rk_i.get(x["status"], 9), 0 if x["kind"] == "vcenter" else 1, x["name"].casefold()))
-                        extra = ',"site_order":%s,"resolved_services":%s,"network_equipment":%s,"infra_hosts":%s' % (
-                            json.dumps(svc_doc.get("site_order") or [], separators=(",", ":")),
-                            json.dumps({"services": svc_doc.get("services") or [], "summary": svc_doc.get("summary") or {}, "warnings": svc_doc.get("warnings") or []}, separators=(",", ":"), default=str),
-                            json.dumps(svc_doc.get("network") or {}, separators=(",", ":"), default=str),
-                            json.dumps(infra_list, separators=(",", ":"), default=str),
-                        )
-                        if isinstance(body, str) and body.endswith("}"):
-                            body = body[:-1] + extra + "}"
-                return self._send(code, body, "application/json")
-            if path == "/api/wall/services":
-                if not wall or getattr(wall, "fleet", None) is None or wall_model is None:
-                    err = (ops_match.coded_error("SA-ANCC-01", "portal_wall_monitor is off or SolarWinds feed not configured.")
-                           if ops_match is not None else {"code": "SA-ANCC-01", "error": "portal_wall_monitor is off"})
-                    return self._send(404, err)
-                wall.fleet.viewed()
-                now_s = time.time()
-                with wall.lock:
-                    view = wall.collector.view() if getattr(wall, "collector", None) is not None else None
-                    fm = wall.fleet.model(view, now_s)
-                svc_opts = dict(getattr(cfg, "wall_opts", {}) or {})
-                if "vm_exclude" not in svc_opts and isinstance(getattr(cfg, "wall_fleet_opts", None), dict):
-                    if "vm_exclude" in cfg.wall_fleet_opts:
-                        svc_opts["vm_exclude"] = cfg.wall_fleet_opts["vm_exclude"]
-                doc = wall_model.build_services_board(
-                    fm, svc_opts, now_s,
-                    enclave=getattr(cfg, "wall_enclave", ""),
-                    title=getattr(cfg, "wall_title", "ANCC"),
-                    zone=getattr(cfg, "tz_name", "") or "UTC",
-                    context=_wall_net_context(view),
-                )
-                return self._send(200, doc, "application/json", cache="no-store")
-            if path == "/api/wall/ops-board":
-                if not wall or getattr(wall, "fleet", None) is None or wall_model is None:
-                    err = (ops_match.coded_error("SA-ANCC-01", "portal_wall_monitor is off or SolarWinds feed not configured.")
-                           if ops_match is not None else {"code": "SA-ANCC-01", "error": "portal_wall_monitor is off"})
-                    return self._send(404, err)
-                wall.fleet.viewed()
-                now_s = time.time()
-                with wall.lock:
-                    view = wall.collector.view() if getattr(wall, "collector", None) is not None else None
-                    fm = wall.fleet.model(view, now_s)
-                ob_opts = dict(getattr(cfg, "wall_opts", {}) or {})
-                if "vm_exclude" not in ob_opts and isinstance(getattr(cfg, "wall_fleet_opts", None), dict):
-                    if "vm_exclude" in cfg.wall_fleet_opts:
-                        ob_opts["vm_exclude"] = cfg.wall_fleet_opts["vm_exclude"]
-                doc = wall_model.build_ops_board(
-                    fm, ob_opts, now_s,
-                    enclave=getattr(cfg, "wall_enclave", ""),
-                    title=getattr(cfg, "wall_title", "ANCC"),
-                    zone=getattr(cfg, "tz_name", "") or "UTC",
-                    context=_wall_net_context(view),
-                )
-                return self._send(200, doc, "application/json", cache="no-store")
-            # 1.138.0: Network & AD health wall API
+            # 1.153.0: retired ANCC wall ops-board/services views removed; shared /api/wall/health & /api/sitemap kept for Site map & AD
             if path == "/api/wall/health":
                 if not getattr(cfg, "wall_health", False) or health_board is None:
                     return self._send(404, {"error": "Network & AD health wall is off here (portal_wall_health: false)."})
@@ -9223,28 +8969,14 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None):
                         return self._send(code, {"error": "Unsupported export format."})
                     return self._send(200, raw_out, ctype, headers=[("Content-Disposition", 'attachment; filename="%s"' % fname)])
                 return self._send(404, {"error": "not found"})
-            if path in ("/wall", "/ancc") and wall:
-                query = urllib.parse.parse_qsl(u.query, keep_blank_values=True)
-                view = next((value for key, value in query if key == "view"), "").strip().lower()
-                area = next((value for key, value in query if key == "area"), "").strip().lower()
-                if view in RETIRED_ANCC_VIEWS or area in RETIRED_ANCC_VIEWS:
-                    kept = [(key, value) for key, value in query if key not in ("view", "area", "service", "site", "monitor")]
-                    target = cfg.path + "wall?" + urllib.parse.urlencode([("view", "opsboard")] + kept)
-                    return self._send(302, b"", "text/plain", [("Location", target)])
-            # 1.144.0: ANCC alias (/portal/ancc -> /portal/wall), Operations alias (/portal/operations), and ESXi / VMware Operations
-            if path == "/ancc":
-                if not wall and not getattr(cfg, "site_map", False) and not (cfg.netmap and not cfg.netmap_why):
-                    return self._send(404, message_page(cfg, "ANCC off", "The ANCC wall is off here (portal_wall: false).", cn), "text/html; charset=utf-8")
-                target = cfg.path + ("wall" if wall else "sitemap" if getattr(cfg, "site_map", False) else "netmap") + (("?" + u.query) if u.query else "")
-                return self._send(302, b"", "text/plain", [("Location", target)])
             if path == "/operations":
                 if not getattr(cfg, "operations", True):
                     return self._send(404, message_page(cfg, "Operations off", "The Operations tab is off here (portal_operations: false).", cn), "text/html; charset=utf-8")
-                dst = "netapp" if (nal and getattr(cfg, "netapp_tab", False)) else "esxi" if (wall or nal) else "ad" if adl else "esxi"
+                dst = "ops" if (wall or nal) else "ad" if adl else "sitemap" if getattr(cfg, "site_map", False) else "netmap" if live else "ops"
                 return self._send(302, b"", "text/plain", [("Location", cfg.path + dst + (("?" + u.query) if u.query else ""))])
-            if path in ("/ops", "/ancc-ops", "/api/ops"):
+            if path in ("/ops", "/api/ops"):
                 if not getattr(cfg, "operations", True):
-                    msg = "ANCC Operations page is off here (portal_operations: false)."
+                    msg = "Operations VI & NetApp page is off here (portal_operations: false)."
                     return self._send(404, {"error": msg}) if path == "/api/ops" else self._send(
                         404, message_page(cfg, "Operations off", msg, cn), "text/html; charset=utf-8")
                 portal.refresh_soon()
@@ -9255,8 +8987,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None):
                 if nal:
                     nal.viewed()
                     nal.tab_soon()
-                if path in ("/ops", "/ancc-ops"):
-                    return self._send(200, ancc_ops_page(cfg, cn, statics, portal.token(cn)), "text/html; charset=utf-8")
+                if path == "/ops":
+                    return self._send(200, vi_netapp_page(cfg, cn, statics, portal.token(cn)), "text/html; charset=utf-8")
                 if ops_model is None:
                     return self._send(503, {"error": "SA-OPS-03: Operations model unavailable. Cause: ops_model.py missing. See docs/SITE_PORTAL.md#sa-ops-03"})
                 now = time.time()
@@ -9269,13 +9001,23 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None):
                             fleet_snap = wall.fleet.model(view, now)
                 wall_m = getattr(wall, "cached", None) if wall else None
                 wall_m = wall_m if isinstance(wall_m, dict) else None
-                nal_shown = None
+                nal_shown, nal_msg, ex_meta = None, "", {"on": False, "why": "NetApp report DB off (portal_netapp: false)"}
                 if nal is not None:
                     with nal.lock:
                         nal.lock.wait_for(lambda: not nal.reading, timeout=1)
-                        m_na = nal.model
+                        m_na, stale_na, reading_na, read_at_na = nal.model, nal.stale, nal.reading, nal.read_at
+                    raw_ex = nal.expand(cn, (m_na or {}).get("run") or {})
+                    ex_meta = {
+                        "on": bool(raw_ex.get("on") and not raw_ex.get("fixed_run")),
+                        "why": raw_ex.get("why") or raw_ex.get("fixed_run") or "",
+                        "template": raw_ex.get("template") or "",
+                        "job_type": bool(raw_ex.get("job_type")),
+                    }
                     if m_na and not m_na.get("empty"):
                         nal_shown = nal.shown_model(m_na, cn, view=view)
+                    else:
+                        nal_msg = stale_na or ("No NetApp - refresh volume list run yet" if (m_na and m_na.get("empty")) else
+                                               ("Reading the report database…" if (reading_na or not read_at_na) else netapp_live.DB_ERROR))
                 ad_dcs = set()
                 if health_board is not None and isinstance(getattr(health_board, "ad_run", None), dict):
                     for d_item in (health_board.ad_run.get("dcs") or ()):
@@ -9300,6 +9042,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None):
                     view, wall_m=wall_m, fleet_snap=fleet_snap, nal_shown=nal_shown, ad_dcs=ad_dcs,
                     opts=ops_opts, now=now, zone=getattr(cfg, "tz_name", "") or "UTC",
                     enclave=getattr(cfg, "wall_enclave", ""), me=me_info,
+                    expand_meta=ex_meta, nal_msg=nal_msg,
                 )
                 return self._send(200, doc, "application/json", cache="no-store")
             if path in ("/ops/feedback", "/ops/feedback.csv", "/api/ops/feedback"):
@@ -9321,19 +9064,15 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None):
                     return self._send(200, ops_feedback.csv(rating=rt, item_type=it).encode("utf-8"), "text/csv; charset=utf-8",
                                       [("Content-Disposition", 'attachment; filename="ops-feedback.csv"')])
                 return self._send(200, ops_feedback_page(cfg, cn, ops_feedback, rating=rt, item_type=it), "text/html; charset=utf-8")
-            if path in ("/esxi", "/api/operations/esxi"):
+            if path == "/api/operations/esxi":
                 if not getattr(cfg, "operations", True):
-                    msg = "Operations ESXi view is off here (portal_operations: false)."
-                    return self._send(404, {"error": msg}) if path == "/api/operations/esxi" else self._send(
-                        404, message_page(cfg, "ESXi / VMware off", msg, cn), "text/html; charset=utf-8")
+                    return self._send(404, {"error": "Operations ESXi view is off here (portal_operations: false)."})
                 portal.refresh_soon()
                 if wall:
                     wall.viewed()
                 if nal:
                     nal.viewed()
                     nal.tab_soon()
-                if path == "/esxi":
-                    return self._send(200, esxi_page(cfg, cn, statics, portal.token(cn)), "text/html; charset=utf-8")
                 if ops_match is None:
                     return self._send(503, {"error": "SA-OPS-01: Operations matching module unavailable. Cause: ops_match.py missing. See docs/SITE_PORTAL.md#sa-ops-01"})
                 view = wall.collector.view() if (wall and getattr(wall, "collector", None)) else None
@@ -9363,15 +9102,12 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None):
                     expand_meta=ex_meta, nal_msg=nal_msg,
                 )
                 return self._send(200, doc, "application/json", cache="no-store")
-            if path in ("/wall", "/api/wall"):
+            if path == "/api/wall":
                 if not wall:
-                    return self._send(404, message_page(cfg, "Wall off", "The wall is off here (portal_wall: false).", cn),
-                                      "text/html; charset=utf-8") if path == "/wall" else self._send(404, {"error": "The wall is off here (portal_wall: false)."})
+                    return self._send(404, {"error": "The wall is off here (portal_wall: false)."})
                 wall.viewed()
                 if getattr(wall, "fleet", None) is not None:
                     wall.fleet.viewed()
-                if path == "/wall":
-                    return self._send(200, wall_page(cfg, cn, statics, portal.token(cn)), "text/html; charset=utf-8")
                 try:
                     code, body, etag = wall.answer((self.headers.get("If-None-Match") or "").strip(), cn)
                 except Exception as e:  # pylint: disable=broad-except  - the page says "not reachable", never a stale green

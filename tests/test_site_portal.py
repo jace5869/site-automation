@@ -5803,8 +5803,9 @@ class ActionsNoAnccBanner11484(unittest.TestCase):
                 self.assertNotIn("portal-ops.js", html)
                 self.assertNotIn("/api/wall/summary", html)
                 self.assertNotIn("ops-strip", html)
-                self.assertIn('data-nav-dd="ancc"', html)
-                self.assertIn('href="/portal/wall"', html)
+                self.assertNotIn('data-nav-dd="ancc"', html)
+                self.assertIn('data-nav-dd="ops"', html)
+                self.assertIn('href="/portal/ops"', html)
             self.assertFalse(hasattr(sp, "ops_section"))
             self.assertFalse(os.path.exists(os.path.join(FILES, "static", "portal-ops.js")))
         finally:
@@ -5812,19 +5813,21 @@ class ActionsNoAnccBanner11484(unittest.TestCase):
 
 
 class RetiredAnccViews(unittest.TestCase):
-    def test_legacy_views_redirect_to_ops_board(self):
+    def test_legacy_views_redirect_to_vi_netapp(self):
         with tempfile.TemporaryDirectory() as tmp:
             cfg = sp.Config({"PORTAL_DATA": tmp, "PORTAL_WALL": "true", "PORTAL_PATH": "/portal/",
                              "PORTAL_AD": "false", "PORTAL_NETAPP": "false"})
             handler = sp.make_handler(cfg, object(), os.path.join(FILES, "static"), wall=object())
             for path, target in (
-                ("/wall?view=services&service=database&site=SITEA&freeze=1", "/portal/wall?view=opsboard&freeze=1"),
-                ("/wall?view=Services&freeze=1", "/portal/wall?view=opsboard&freeze=1"),
-                ("/wall?view=cockpit", "/portal/wall?view=opsboard"),
-                ("/wall?view=monitor", "/portal/wall?view=opsboard"),
-                ("/wall?area=monitor&monitor=bulk&style=map", "/portal/wall?view=opsboard&style=map"),
-                ("/wall?area=fleet", "/portal/wall?view=opsboard"),
-                ("/ancc?view=services", "/portal/wall?view=opsboard"),
+                ("/wall?view=services&service=database&site=SITEA&freeze=1", "/portal/ops?site=SITEA&freeze=1"),
+                ("/wall?view=Services&freeze=1", "/portal/ops?freeze=1"),
+                ("/wall?view=cockpit", "/portal/ops"),
+                ("/wall?view=monitor", "/portal/ops"),
+                ("/wall?area=monitor&monitor=bulk&style=map", "/portal/ops"),
+                ("/wall?area=fleet", "/portal/ops"),
+                ("/ancc?view=services", "/portal/ops"),
+                ("/wall?view=vmware", "/portal/ops#vmware"),
+                ("/wall?view=storage", "/portal/ops#netapp"),
             ):
                 with self.subTest(path=path):
                     request = handler.__new__(handler)
@@ -5833,16 +5836,17 @@ class RetiredAnccViews(unittest.TestCase):
                     request._send = lambda code, body, ctype, headers: (code, dict(headers)["Location"])
                     self.assertEqual(request.do_GET(), (302, target))
 
-    def test_nav_and_wall_page_offer_only_current_views(self):
+    def test_nav_and_ops_page_offer_only_current_views(self):
         with tempfile.TemporaryDirectory() as tmp:
             for retired in ("services", "cockpit", "monitor"):
                 cfg = sp.Config({"PORTAL_DATA": tmp, "PORTAL_WALL": "true", "PORTAL_WALL_VIEW": retired})
                 cfg.wall_fleet = True
                 self.assertEqual(cfg.wall_view, "opsboard")
-                html = sp.wall_page(cfg, "", {})
-                self.assertIn('data-ancc-view="opsboard"', html)
-                self.assertIn("wall-ops-board.js", html)
-                self.assertNotIn('data-ancc-view="%s"' % retired, html)
+                html = sp.vi_netapp_page(cfg, "", {})
+                self.assertIn('data-nav-dd="ops"', html)
+                self.assertNotIn('data-nav-dd="ancc"', html)
+                self.assertIn("vi-netapp.js", html)
+                self.assertNotIn("wall-ops-board.js", html)
                 self.assertNotIn("wall-services.js", html)
                 self.assertNotIn("wall-fleet.js", html)
 

@@ -2427,7 +2427,7 @@ function portalNavDropdowns() {
   if (!nav) return;
   const dds = Array.from(nav.querySelectorAll(".nav-dd"));
   if (!dds.length) return;
-  const KEY_ANCC = "sa.ancc.view", KEY_OPS = "sa.ops.view";
+  const KEY_OPS = "sa.ops.view";
   const closeAll = (except) => {
     for (const dd of dds) {
       if (dd === except) continue;
@@ -2460,10 +2460,8 @@ function portalNavDropdowns() {
       menu.addEventListener("click", (ev) => {
         const a = ev.target && ev.target.closest ? ev.target.closest("a") : null;
         if (!a) return;
-        const av = a.getAttribute("data-ancc-view");
         const ov = a.getAttribute("data-ops-view");
         try {
-          if (av && kind === "ancc") localStorage.setItem(KEY_ANCC, av);
           if (ov && kind === "ops") localStorage.setItem(KEY_OPS, ov);
         } catch (e) {}
         closeAll();
@@ -2479,26 +2477,14 @@ function portalNavDropdowns() {
         return null;
       };
       let rem = "";
-      try { rem = localStorage.getItem(kind === "ancc" ? KEY_ANCC : KEY_OPS) || ""; } catch (e) {}
+      try { rem = localStorage.getItem(KEY_OPS) || ""; } catch (e) {}
       if (rem) {
-        const target = findByAttr(kind === "ancc" ? "data-ancc-view" : "data-ops-view", rem);
+        const target = findByAttr("data-ops-view", rem);
         if (target && !dd.classList.contains("is-cur")) trig.setAttribute("href", target.getAttribute("href"));
       }
-      if (kind === "ancc") {
-        let curView = "";
-        const qs = new URLSearchParams(window.location.search);
+      if (kind === "ops") {
         const page = document.body.dataset.page || "";
-        if (page === "sitemap") curView = "sitemap";
-        else if (page === "netmap") curView = "netmap";
-        else if (page === "wall") curView = qs.get("view") || qs.get("style") || rem || "";
-        if (curView) {
-          const item = findByAttr("data-ancc-view", curView);
-          if (item) item.classList.add("is-cur");
-          try { if (item && (qs.get("view") || page === "sitemap" || page === "netmap")) localStorage.setItem(KEY_ANCC, curView); } catch (e) {}
-        }
-      } else if (kind === "ops") {
-        const page = document.body.dataset.page || "";
-        if (page === "netapp" || page === "esxi" || page === "ad") {
+        if (page === "ops" || page === "ad" || page === "sitemap" || page === "netmap") {
           try { localStorage.setItem(KEY_OPS, page); } catch (e) {}
         }
       }
@@ -2514,81 +2500,6 @@ function portalNavDropdowns() {
       if (dm) dm.hidden = true;
     }
   });
-}
-
-function anccSubbarMount() {
-  const host = document.getElementById("ancc-subbar");
-  if (!host) return;
-  const view = host.getAttribute("data-view") || "sitemap";
-  const wallUrl = host.getAttribute("data-wall") || "";
-  const smUrl = host.getAttribute("data-sitemap") || "";
-  const nmUrl = host.getAttribute("data-netmap") || "";
-  const networkCue = host.getAttribute("data-network-disabled") || "";
-  const views = [];
-  if (wallUrl) {
-    views.push(["opsboard", "Ops board", wallUrl + "?view=opsboard"]);
-    views.push(["network", "Network", networkCue ? "" : wallUrl + "?view=network"]);
-    views.push(["ad", "Active Directory", wallUrl + "?view=ad"]);
-  }
-  if (smUrl) views.push(["sitemap", "Site map", smUrl]);
-  if (nmUrl || networkCue) views.push(["netmap", "Network map", networkCue ? "" : nmUrl]);
-  if (wallUrl) {
-    views.push(["vmware", "VMware / ESXi", wallUrl + "?view=vmware"]);
-    views.push(["capacity", "Capacity", wallUrl + "?view=capacity"]);
-  }
-  const bar = document.createElement("div");
-  bar.className = "ancc-bar ancc-bar-sub";
-  bar.setAttribute("role", "region");
-  bar.setAttribute("aria-label", "ANCC views");
-  const tabs = document.createElement("div");
-  tabs.className = "ancc-views";
-  for (const [id, lbl, href] of views) {
-    const a = document.createElement(href ? "a" : "button");
-    a.className = "ancc-vbtn" + (id === view ? " on" : "");
-    if (href) a.href = href;
-    else { a.type = "button"; a.disabled = true; }
-    a.textContent = lbl;
-    a.setAttribute("data-ancc-view", id);
-    if (href) a.addEventListener("click", () => { try { localStorage.setItem("sa.ancc.view", id); } catch (e) {} });
-    tabs.appendChild(a);
-  }
-  const right = document.createElement("div");
-  right.className = "ancc-right";
-  const rbtn = document.createElement("button");
-  rbtn.type = "button";
-  rbtn.id = "report-down-btn";
-  rbtn.className = "btn ancc-down-btn";
-  rbtn.hidden = true;
-  rbtn.textContent = "Report nodes down (0)";
-  let latestWall = null;
-  rbtn.addEventListener("click", () => {
-    if (latestWall && window.SAOpenDownModal) window.SAOpenDownModal(latestWall);
-    else if (wallUrl) window.location.href = wallUrl + "?view=" + encodeURIComponent(view) + "&report=down";
-  });
-  right.appendChild(rbtn);
-  bar.appendChild(tabs);
-  if (networkCue) {
-    const cue = document.createElement("span");
-    cue.className = "ancc-network-cue";
-    cue.textContent = networkCue;
-    bar.appendChild(cue);
-  }
-  bar.appendChild(right);
-  host.replaceChildren(bar);
-  if (wallUrl) {
-    const apiUrl = wallUrl.replace(/\/wall$/, "/api/wall");
-    const refreshDown = () => {
-      fetch(apiUrl, {credentials: "same-origin"}).then((r) => (r.ok ? r.json() : null)).then((d) => {
-        latestWall = d;
-        const ds = d && d.down_summary;
-        const n = ds && typeof ds.count === "number" ? ds.count : 0;
-        rbtn.textContent = "Report nodes down (" + n + ")";
-        rbtn.hidden = n < 1;
-      }).catch(() => {});
-    };
-    refreshDown();
-    setInterval(refreshDown, 30000);
-  }
 }
 
 window.SAOpenDownModal = function (wallData) {
@@ -2718,7 +2629,6 @@ document.addEventListener("DOMContentLoaded", () => {
   const p = document.body.dataset.page;
   document.documentElement.classList.add("js-on");
   portalNavDropdowns();
-  anccSubbarMount();
   if (p === "home") homePage();
   if (p === "action") { actionPage(); hostPickers(); pickList(); manyPage(); }
   if (p === "jobs") jobsPage();

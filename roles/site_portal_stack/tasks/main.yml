@@ -756,39 +756,29 @@
     - {src: "{{ role_path }}/../ad_report/files/web/admap.css", dest: static/admap.css}
     - {src: static/ad-page.js, dest: static/ad-page.js}
     - {src: static/ad-page.css, dest: static/ad-page.css}
-    # the NetApp page: its reader (the refresh volume list job's runs in the report database) and its files
+    # NetApp report DB reader (feeds VI & NetApp NetApp tab)
     - {src: netapp_live.py, dest: netapp_live.py}
-    - {src: static/netapp-page.js, dest: static/netapp-page.js}
-    - {src: static/netapp-page.css, dest: static/netapp-page.css}
-    # 1.130.0: the ops-center wall - its model, its live collector (read-only), its page and the Map's land outlines
+    # Shared live collectors & offline assets (vCenter/ONTAP/SolarWinds, coastline, Teams share)
     - {src: wall_model.py, dest: wall_model.py}
     - {src: wall_live.py, dest: wall_live.py}
-    - {src: static/wall-page.js, dest: static/wall-page.js}
-    - {src: static/wall-page.css, dest: static/wall-page.css}
-    - {src: static/wall-ops-board.js, dest: static/wall-ops-board.js}    # 1.149.0: ANCC Ops board view
-    - {src: static/wall-ops-board.css, dest: static/wall-ops-board.css}
     - {src: static/wall-land.js, dest: static/wall-land.js}
-    - {src: static/wall-share.js, dest: static/wall-share.js}            # 1.135.0: Share to Teams
-    - {src: static/wall-cards.js, dest: static/wall-cards.js}            # 1.141.0: ESXi outage & Capacity Teams share cards
-    - {src: static/portal-looks.css, dest: static/portal-looks.css}      # 1.135.0: the looks (portal_look)
+    - {src: static/wall-share.js, dest: static/wall-share.js}            # Share to Teams
+    - {src: static/wall-cards.js, dest: static/wall-cards.js}            # Shared freshness helpers & cards
+    - {src: static/portal-looks.css, dest: static/portal-looks.css}      # the looks (portal_look)
     - {src: static/portal-looks.js, dest: static/portal-looks.js}
-    # 1.138.0: Network & AD health wall area, offline Site map (reuses wall-land.js), and read-only My access
+    # Offline Site map (reuses wall-land.js) and read-only My access
     - {src: wall_health.py, dest: wall_health.py}
     - {src: my_access.py, dest: my_access.py}
-    - {src: static/wall-health.js, dest: static/wall-health.js}
-    - {src: static/wall-health.css, dest: static/wall-health.css}
     - {src: static/site-map.js, dest: static/site-map.js}
     - {src: static/site-map.css, dest: static/site-map.css}
     - {src: static/my-access.js, dest: static/my-access.js}
     - {src: static/my-access.css, dest: static/my-access.css}
-    # 1.144.0: ANCC + Operations (ESXi / VMware backing match & shared Operations chrome)
+    # 1.153.0: Operations VI & NetApp tabbed workspace (replaces ANCC wall, ESXi, and NetApp pages)
     - {src: ops_match.py, dest: ops_match.py}
-    - {src: ops_model.py, dest: ops_model.py}                            # 1.150.0: ANCC Operations (VI & NetApp) model & feedback store
+    - {src: ops_model.py, dest: ops_model.py}
     - {src: static/ops-common.css, dest: static/ops-common.css}
-    - {src: static/esxi-page.js, dest: static/esxi-page.js}
-    - {src: static/esxi-page.css, dest: static/esxi-page.css}
-    - {src: static/ancc-ops.js, dest: static/ancc-ops.js}                # 1.150.0: ANCC Operations (Split & Grid layouts)
-    - {src: static/ancc-ops.css, dest: static/ancc-ops.css}
+    - {src: static/vi-netapp.js, dest: static/vi-netapp.js}
+    - {src: static/vi-netapp.css, dest: static/vi-netapp.css}
     # 1.152.0: Zero Trust tracker (MySQL report DB, .xlsx/.csv import/export)
     - {src: zta_tracker.py, dest: zta_tracker.py}
     - {src: static/zta.js, dest: static/zta.js}

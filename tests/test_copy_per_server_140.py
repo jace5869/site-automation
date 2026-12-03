@@ -877,7 +877,7 @@ class CopyPerServerTests(unittest.TestCase):
         )
 
     def test_portal_server_list_files_wire_copy_and_preserve_raw_command_copy(self):
-        for fname in ("wall-health.js", "ad-page.js", "wall-page.js"):
+        for fname in ("ad-page.js",):
             with open(os.path.join(PORTAL_STATIC, fname), encoding="utf-8") as fh:
                 src = fh.read()
             self.assertTrue("Share to Teams" in src or "createShareControl" in src, fname)

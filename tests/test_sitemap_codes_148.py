@@ -149,59 +149,24 @@ class NetworkViewsTests(unittest.TestCase):
         handler.do_GET()
         self.assertEqual(handler._send.call_args.args[0], 200)
         board.viewed.assert_called_once_with(force=False, swis=False)
-        for content in (sp.wall_page(c, "SITEA", {}), sp.sitemap_page(c, "SITEA", {})):
-            self.assertIn('data-network-disabled="' + CUE + '"', content)
+        for content in (sp.vi_netapp_page(c, "SITEA", {}), sp.sitemap_page(c, "SITEA", {})):
+            self.assertIn(CUE, content)
             self.assertIn('aria-disabled="true">Network map', content)
             self.assertNotIn('href="/portal/netmap"', content)
 
-    @unittest.skipUnless(shutil.which("node"), "JavaScript checks need Node")
-    def test_disabled_tabs_do_not_request_network_data(self):
-        portal_js = (STATIC / "portal.js").read_text()
-        subbar = portal_js[portal_js.index("function anccSubbarMount()"):portal_js.index("window.SAOpenDownModal =")]
-        harness = """
-const assert = require("node:assert/strict");
-const cue = "Coming later - networking is being rebuilt";
-const requests = [];
-const attrs = {"data-wall": "/portal/wall", "data-netmap": "/portal/netmap", "data-network-disabled": cue};
-class Element {
-  constructor() { this.children = []; this.attrs = {}; this.classList = {remove() {}, toggle() {}}; }
-  appendChild(e) { this.children.push(e); }
-  getAttribute(k) { return this.attrs[k] || ""; }
-  setAttribute(k, v) { this.attrs[k] = v; }
-  replaceChildren(...children) { this.children = children; }
-  addEventListener() {}
-}
-const host = new Element(), wall = new Element(), stage = new Element();
-host.attrs = wall.attrs = attrs;
-const document = {
-  getElementById: id => id === "wall" ? wall : id === "ancc-subbar" ? host : null,
-  documentElement: new Element(),
-  createElement: () => new Element(),
-  createTextNode: String,
-  addEventListener() {}
-};
-const window = {addEventListener() {}}, location = {search: ""};
-function setInterval() {}
-function fetch(url) { requests.push(url); return new Promise(() => {}); }
-"""
-        probe = """
-anccSubbarMount();
-const bar = host.children[0], tabs = bar.children[0].children;
-for (const id of ["network", "netmap"]) {
-  const tab = tabs.find(tab => tab.getAttribute("data-ancc-view") === id);
-  assert.equal(tab.disabled, true);
-  assert.equal(tab.href, undefined);
-}
-assert.equal(bar.children[1].textContent, cue);
-assert.equal(tabs.find(tab => tab.getAttribute("data-ancc-view") === "ad").href, "/portal/wall?view=ad");
-window.SAWallHealth.render({}, stage, "net");
-assert.deepEqual(requests, ["/portal/api/wall"]);
-wall.attrs["data-health-src"] = "/portal/api/wall/health";
-window.SAWallHealth.render({}, stage, "ad");
-assert.deepEqual(requests, ["/portal/api/wall", "/portal/api/wall/health"]);
-"""
-        subprocess.run(["node", "-"], input=harness + subbar + (STATIC / "wall-health.js").read_text() + probe,
-                       text=True, check=True, timeout=10)
+    def test_disabled_network_map_not_clickable_in_ops_menu(self):
+        c = sp.Config({
+            "PORTAL_WALL": "1",
+            "PORTAL_OPERATIONS": "1",
+            "PORTAL_AD": "1",
+            "PORTAL_SITE_MAP": "1",
+            "PORTAL_NETMAP": "1",
+            "PORTAL_WALL_NETWORK_VIEWS": "0",
+            "PORTAL_ADMINS": json.dumps(["SITEA"]),
+        })
+        for page in (sp.vi_netapp_page(c, "SITEA", {}), sp.sitemap_page(c, "SITEA", {}), sp.ad_page(c, "SITEA", {})):
+            self.assertIn('aria-disabled="true">Network map', page)
+            self.assertNotIn('href="/portal/netmap"', page)
 
 
 if __name__ == "__main__":

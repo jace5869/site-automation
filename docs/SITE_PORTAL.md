@@ -2465,6 +2465,24 @@ The redesigned **ANCC Operations** page (`/portal/ops`, alias `/portal/ancc-ops`
 - **Per-tile & per-alert feedback:** Every Metro tile and alert card offers **`Useful`**, **`Wrong`**, and **`Noisy`** buttons with an optional comment stored server-side in `PORTAL_DATA/ops-feedback.jsonl` (`0600`), visible only to portal admins at `/portal/ops/feedback` (HTML with rating/type filters, `/portal/ops/feedback.csv`, and `/portal/api/ops/feedback`).
 - **TV wall mode (`?tv=1` or TV Mode button):** Scales typography and host grid columns across `1920×1080`, `2560×1440`, and `3840×2160` (`clamp`/`vw` sizing, 3→4→5 host columns as width grows) while remaining side-scroll-free at `1280` and `800` px.
 
+### Operations — VI & NetApp tabbed workspace (1.153.0)
+
+In 1.153.0, the legacy **ANCC** top-bar dropdown and wall views (Ops board / service lights, Cockpit, Capacity, wall VMware/ESXi view, and Network/AD wall views) are retired and replaced by one unified **Operations** dropdown menu containing **VI & NetApp | Active Directory | Site map | Network map** (Site map and Network map move unchanged from ANCC).
+
+- **URL consolidation & redirects (302, never 404):**
+  - `/portal/ops` is the canonical **VI & NetApp** workspace (`static/vi-netapp.js`, `static/vi-netapp.css`, `/portal/api/ops`).
+  - `/portal/wall` (including all `?view=...` and `?area=...` parameters), `/portal/ancc`, `/portal/ancc-ops`, and `/portal/vi-netapp` redirect (`302`) to `/portal/ops` (with `#vmware` for `?view=vmware` and `#netapp` for `?view=storage` or `?view=capacity`).
+  - `/portal/esxi` redirects (`302`) to `/portal/ops#vmware` (forwarding `?ds=` as `?q=`).
+  - `/portal/netapp` redirects (`302`) to `/portal/ops#netapp` (preserving `?site=`).
+- **Workspace controls & tabs (URL hash `#overview` | `#vmware` | `#netapp` | `#whatbreaks`, remembered in `localStorage`):**
+  - Persistent command strip with global search (host, VM, datastore, volume, aggregate), multi-site filter, per-source data freshness chips (vCenter, ONTAP Live, ONTAP DB, SolarWinds — stale/missing is always grey), auto-refresh countdown with **Pause / Resume** and **Now**, **Pin Tab**, **TV Mode**, and **Read-only** badge (`portal_ops_actions` remains `false`; no maintenance or unmanage launch buttons).
+  - **Overview:** 6 Metro live tiles (with per-tile **Pin** and **Useful / Wrong / Noisy** feedback), **Priority Alert Rail** (`P1` loud red with `AD IMPACT` tag + **Share to Teams** + feedback → `P2` amber → `P3` collapsed including grey planned maintenance hosts), per-host **CPU & Memory SVG gauges** with explicit warn/crit limits and **24h sparklines**, plus hot datastore/aggregate and blast-radius previews.
+  - **VMware:** Clusters with vSphere **HA state**, expandable **ESXi Hosts → Datastores → VMs** hierarchy with ONTAP **"Backed by"** proof and NetApp **Expand…** (Check mode), **Datastores Days-to-Full** forecast bars (85%/95% limits), **ESXi Build Drift vs Majority**, active **Host Alarms** (planned maintenance suppressed), and **Orphaned & Inaccessible VMs** (from VM connection state).
+  - **NetApp:** **Aggregates** capacity & days-to-full bars (85% warn / 97% expand hard limit), **Volumes & LUNs** with days-to-full, **Snapshot Reserve Overflow** (from live `space.snapshot.*`), datastore jump links, and **Expand…** (`NetApp - expand a volume` in Check mode), **SnapMirror** lag & health, **HA Readiness & Failed Disks / Spares**, **ONTAP Version Drift vs Majority**, and **Top-10 Volume Latency & IOPS** (shown automatically when `ontap_live_perf` data exists in the report database).
+  - **What breaks:** Interactive 4-column blast-radius tracer (**Aggregate → Volume / LUN → Datastore → Impacted VMs & Services**) built from existing NFS LIF + VMFS NAA joins, with `AD IMPACT` callout and **Share Chain to Teams**.
+- **Existing-data scope (1.153.0):** Panels that require a new collector (cluster DRS & N+1 headroom, per-VM snapshot inventory, powered-off-long age, vCenter-wide alarms, host TLS cert expiry, and LIFs off home port) are intentionally omitted in this release.
+- **Feedback:** Per-tile and per-alert **Useful / Wrong / Noisy** feedback continues to be stored in `PORTAL_DATA/ops-feedback.jsonl` (`0600`) and visible only to portal admins at `/portal/ops/feedback` (and `/portal/ops/feedback.csv`).
+
 ### Coded ANCC & Operations errors
 
 ### SA-ANCC-01
@@ -2492,8 +2510,8 @@ The redesigned **ANCC Operations** page (`/portal/ops`, alias `/portal/ancc-ops`
 **Fix:** Configure `portal_wall_ontap_clusters`, attach the **NetApp ONTAP** credential to **Site portal - deploy**, and check ONTAP API reachability.
 
 ### SA-OPS-03
-**Cause:** The ANCC Operations model module (`ops_model.py`) is missing from the portal container files.  
-**Fix:** Re-run **Site portal - deploy** so `ops_model.py`, `static/ancc-ops.js`, and `static/ancc-ops.css` are copied into `portal_config_dir/app`.
+**Cause:** The Operations VI & NetApp model module (`ops_model.py`) is missing from the portal container files.  
+**Fix:** Re-run **Site portal - deploy** so `ops_model.py`, `static/vi-netapp.js`, and `static/vi-netapp.css` are copied into `portal_config_dir/app`.
 
 ## Taking it out
 

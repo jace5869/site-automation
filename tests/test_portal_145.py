@@ -170,19 +170,17 @@ class LooksAndRelay145(unittest.TestCase):
         subprocess.run(["node", "-e", script, str(PORTAL_STATIC / "portal-theme.js")], check=True)
 
     def test_wall_css_inherits_portal_look_and_has_no_relay(self):
-        for fname in ("wall-page.css", "site-map.css", "wall-health.css"):
+        for fname in ("vi-netapp.css", "site-map.css"):
             txt = (PORTAL_STATIC / fname).read_text(encoding="utf-8")
             self.assertNotIn('data-skin="relay"', txt, fname)
             for gone in ("style-relay", "style-strata", "style-metro"):
                 self.assertNotIn(gone, txt, fname)
-        # 1.148.4: the wall's own styles file and its View bar are gone; the wall takes the portal look's tokens directly
+        # 1.153.0: the wall's own styles and page files are retired; VI & NetApp takes portal look tokens directly
         self.assertFalse((PORTAL_STATIC / "wall-styles.css").exists())
         self.assertFalse((PORTAL_STATIC / "wall-styles.js").exists())
-        wcss = (PORTAL_STATIC / "wall-page.css").read_text(encoding="utf-8")
-        for tok in ("var(--bg)", "var(--card)", "var(--accent)"):
+        wcss = (PORTAL_STATIC / "vi-netapp.css").read_text(encoding="utf-8")
+        for tok in ("var(--bg", "var(--card", "var(--accent"):
             self.assertIn(tok, wcss)
-        wjs = (PORTAL_STATIC / "wall-page.js").read_text(encoding="utf-8")
-        self.assertNotIn('seg("View"', wjs)
 
 
 class ReportWebLookAndCopy145(unittest.TestCase):
@@ -345,9 +343,13 @@ class ChromeE2E145(unittest.TestCase):
                         "Host": self.headers.get("Host") or "127.0.0.1"}
                 if self.headers.get("If-None-Match"):
                     hdrs["If-None-Match"] = self.headers["If-None-Match"]
+                class _NoRedir(urllib.request.HTTPRedirectHandler):
+                    def redirect_request(self_r, r, fp, c, m, hd, nu):
+                        return None
+                _op = urllib.request.build_opener(_NoRedir)
                 req = urllib.request.Request("http://127.0.0.1:%d%s" % (inner_port, tp), method=method, headers=hdrs)
                 try:
-                    with urllib.request.urlopen(req, timeout=10) as r:
+                    with _op.open(req, timeout=10) as r:
                         code = r.status
                         resp_hdrs = list(r.headers.items())
                         data = r.read()
@@ -447,17 +449,17 @@ class ChromeE2E145(unittest.TestCase):
               portalHref: (document.querySelector('.sr-portal,.plink') || {}).getAttribute ? (document.querySelector('.sr-portal,.plink').getAttribute('href') || '') : ''
             }))()""")
 
-        ancc_atlas = open_with_look("/portal/wall?style=strata", "atlas", "light")
-        ancc_metro = open_with_look("/portal/wall?style=strata", "metro", "light")
-        ops_atlas = open_with_look("/portal/esxi", "atlas", "light")
-        ops_metro = open_with_look("/portal/esxi", "metro", "light")
+        ops_atlas = open_with_look("/portal/ops", "atlas", "light")
+        ops_metro = open_with_look("/portal/ops", "metro", "light")
+        ad_atlas = open_with_look("/portal/ad", "atlas", "light")
+        ad_metro = open_with_look("/portal/ad", "metro", "light")
         rep_atlas = open_with_look("/portal/reports/linux/latest.html", "atlas", "light")
         rep_metro = open_with_look("/portal/reports/linux/latest.html", "metro", "light")
 
-        for tag, d in (("ancc_atlas", ancc_atlas), ("ops_atlas", ops_atlas), ("rep_atlas", rep_atlas)):
+        for tag, d in (("ops_atlas", ops_atlas), ("ad_atlas", ad_atlas), ("rep_atlas", rep_atlas)):
             self.assertEqual(d["skin"], "atlas", tag)
             self.assertEqual(d["accent"], "#6246a8", (tag, d))
-        for tag, d in (("ancc_metro", ancc_metro), ("ops_metro", ops_metro), ("rep_metro", rep_metro)):
+        for tag, d in (("ops_metro", ops_metro), ("ad_metro", ad_metro), ("rep_metro", rep_metro)):
             self.assertEqual(d["skin"], "metro", tag)
             self.assertEqual(d["accent"], "#0b6ea0", (tag, d))
         self.assertIn("Site portal", rep_atlas["portalLink"])
@@ -465,37 +467,30 @@ class ChromeE2E145(unittest.TestCase):
         self.assertEqual(rep_atlas["portalHref"], "/portal/")
 
         # Dark theme works across surfaces too
-        ancc_dark = open_with_look("/portal/wall?style=lights", "metro", "dark")
+        ops_dark = open_with_look("/portal/ops", "metro", "dark")
         rep_dark = open_with_look("/portal/reports/linux/latest.html", "metro", "dark")
-        self.assertEqual(ancc_dark["theme"], "dark")
+        self.assertEqual(ops_dark["theme"], "dark")
         self.assertEqual(rep_dark["theme"], "dark")
-        self.assertEqual(ancc_dark["bg"], "rgb(16, 17, 20)")
+        self.assertEqual(ops_dark["bg"], "rgb(16, 17, 20)")
         self.assertEqual(rep_dark["bg"], "rgb(16, 17, 20)")
 
-        # 1.148.4: no View bar and no Strata/Metro: an old ?style=metro link opens Cockpit and keeps the viewer's Look
-        cdp.go(base + "/portal/wall?style=lights")
+        # 1.153.0: old /portal/wall?style=metro redirects to /portal/ops and keeps the viewer's Look
+        cdp.go(base + "/portal/ops")
         cdp.js("localStorage.setItem('site-portal-look', 'atlas'); localStorage.setItem('site-report-theme', 'light');")
         cdp.go(base + "/portal/wall?style=metro")
-        cdp.wait_js("document.documentElement.classList.contains('style-cockpit')")
+        cdp.wait_js("location.pathname.endsWith('/portal/ops') && !!document.getElementById('vi-netapp')")
         view_state = cdp.js("""(() => ({
             skin: document.documentElement.getAttribute('data-skin'),
-            styleButtons: document.querySelectorAll('[data-style]:not(#wall)').length,
-            hasMetroBoard: !!document.querySelector('.wx-metro'),
             accent: getComputedStyle(document.documentElement).getPropertyValue('--accent').trim(),
             sideScroll: document.documentElement.scrollWidth > window.innerWidth
         }))()""")
         self.assertEqual(view_state["skin"], "atlas")
-        self.assertEqual(view_state["styleButtons"], 0, view_state)
-        self.assertFalse(view_state["hasMetroBoard"])
         self.assertEqual(view_state["accent"], "#6246a8")
         self.assertFalse(view_state["sideScroll"], view_state)
 
-        # 2. Share to Teams modal on all 4 Operations pages + granted Copy on Ops & ANCC
+        # 2. Share to Teams modal on Active Directory Operations page + granted Copy
         for ops_path, title_part in (
             ("/portal/ad", "Active Directory"),
-            ("/portal/netapp", "NetApp"),
-            ("/portal/esxi", "ESXi"),
-            ("/portal/wall?area=health", "Network & AD"),
         ):
             cdp.go(base + ops_path)
             if ops_path == "/portal/ad":
@@ -570,22 +565,6 @@ class ChromeE2E145(unittest.TestCase):
             self.assertTrue(modal_info["hasMsg"], ops_path)
             self.assertTrue(modal_info["imgOk"], ops_path)
             self.assertEqual(modal_info["btns"], ["Share to Teams"], (ops_path, modal_info))
-
-        # ANCC detail / Report nodes down modal copy (tests synchronous Share to Teams write)
-        cdp.go(base + "/portal/wall?style=cockpit")
-        cdp.wait_js("!!document.getElementById('report-down-btn') && !document.getElementById('report-down-btn').hidden")
-        ancc_copy = cdp.js("""(async () => {
-          document.getElementById('report-down-btn').click();
-          const btn = document.querySelector('#sa-down-modal .share-teams');
-          btn.click();
-          for (let i = 0; i < 40; i++) {
-            const st = document.querySelector('#sa-down-modal .copy-bar .st').textContent;
-            if (st && !st.includes('Writing') && !st.includes('Copying')) return {cls: btn.className, st};
-            await new Promise(r => setTimeout(r, 30));
-          }
-          return {timeout: true};
-        })()""")
-        self.assertIn("Copied", ancc_copy.get("st", ""), ancc_copy)
 
         # 3. Large table copy (1,100 rows) + Saved page double-run + No ClipboardItem + Denied + HTTP
         cdp.go(base + "/portal/reports/linux/latest.html")

@@ -631,8 +631,7 @@ class Expand(unittest.TestCase):
         self.assertFalse(n.check_tab())
         n, cfg = live_for(self)
         self.assertTrue(n.check_tab())
-        self.assertIn('href="/portal/netapp"', sp.shell(cfg, "x", "", CN))
-        cfg.netapp_tab = False
+        self.assertIn('href="/portal/ops"', sp.shell(cfg, "x", "", CN))
         self.assertNotIn('href="/portal/netapp"', sp.shell(cfg, "x", "", CN))
 
 
@@ -796,25 +795,33 @@ class Page(unittest.TestCase):
         self.addCleanup(srv.shutdown)
         base = "http://127.0.0.1:%d" % srv.server_address[1]
 
+        class _NoRedir(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self_inner, req, fp, code, msg, headers, newurl):
+                return None
+        opener = urllib.request.build_opener(_NoRedir)
+
         def get(u, h=None):
             hh = {"X-SSL-Client-Verify": "SUCCESS", "X-SSL-Client-S-DN": JDOE}
             hh.update(h or {})
             try:
-                with urllib.request.urlopen(urllib.request.Request(base + u, headers=hh), timeout=20) as f:
+                with opener.open(urllib.request.Request(base + u, headers=hh), timeout=20) as f:
                     return f.status, f.read().decode(), dict(f.headers)
             except urllib.error.HTTPError as e:
                 return e.code, e.read().decode(), dict(e.headers)
-        code, page, h = get("/netapp")
+        code_r, _, h_r = get("/netapp")
+        self.assertEqual(code_r, 302)
+        self.assertEqual(h_r.get("Location"), "/portal/ops#netapp")
+        code, page, h = get("/ops")
         self.assertEqual(code, 200)
         self.assertIn("script-src 'self';", h["Content-Security-Policy"])
         self.assertNotIn("<script>", page)
         self.assertNotIn(" style=", page)
-        self.assertRegex(page, r'<script src="/portal/static/netapp-page.js\?v=[0-9a-f]{10}" defer></script>')
+        self.assertRegex(page, r'<script src="/portal/static/vi-netapp.js\?v=[0-9a-f]{10}" defer></script>')
         self.assertIn('<dialog class="dlg" id="dlg"', page)
-        for n in ("netapp-page.js", "netapp-page.css"):
+        for n in ("vi-netapp.js", "vi-netapp.css"):
             code, body, _h = get("/static/" + n)
             self.assertEqual(code, 200, n)
-        js = open(os.path.join(FILES, "static", "netapp-page.js")).read()
+        js = open(os.path.join(FILES, "static", "vi-netapp.js")).read()
         self.assertNotIn("innerHTML", js)
         self.assertNotIn("eval(", js)
         for _ in range(50):
@@ -824,7 +831,7 @@ class Page(unittest.TestCase):
             sp.time.sleep(0.1)
         self.assertIn("model", json.loads(body))
         self.assertEqual(get("/api/netapp", {"If-None-Match": h["ETag"]})[0], 304)
-        self.assertIn('href="/portal/netapp"', get("/")[1])                     # the tab, now that the database has a run
+        self.assertIn('href="/portal/ops"', get("/")[1])                        # Operations -> VI & NetApp tab
 
 
 def browser():
@@ -832,31 +839,6 @@ def browser():
         if shutil.which(b):
             return shutil.which(b)
     return None
-
-
-def page_files(test, answer, theme="light", width=1280, js=""):
-    """the page in a folder, the portal's answer stood in by a fetch stand-in; -> its path"""
-    d = tempfile.mkdtemp()
-    test.addCleanup(shutil.rmtree, d, True)
-    tmp = tempfile.mkdtemp()
-    test.addCleanup(shutil.rmtree, tmp, True)
-    cfg = cfg_for(tmp)
-    cfg.netapp_tab = True
-    html = sp.netapp_page(cfg, CN, {}).replace("/portal/static/", "")
-    for n in ("netapp-page.js", "netapp-page.css", "portal.css", "portal-theme.js", "portal.js"):
-        shutil.copy(os.path.join(FILES, "static", n), d)
-    open(os.path.join(d, "banner.css"), "w").close()
-    with open(os.path.join(d, "stub.js"), "w") as fh:
-        fh.write("(function(){var A=%s;var f0=window.fetch;window.fetch=function(u,o){if(String(u).indexOf('api/netapp')<0)return f0(u,o);"
-                 "return Promise.resolve({status:200,ok:true,headers:{get:function(){return 'e1'}},json:function(){return Promise.resolve(A)}})}})();"
-                 % json.dumps(answer))
-    with open(os.path.join(d, "t.js"), "w") as fh:
-        fh.write("setTimeout(function(){var r={};try{%s}catch(e){r.err=String(e)}document.getElementById('res').textContent=JSON.stringify(r)},1500);" % js)
-    html = html.replace("<head>", '<head><script src="stub.js"></script>', 1).replace('<html lang="en"', '<html lang="en" data-theme="%s"' % theme, 1)
-    html = html.replace("</body>", '<pre id="res" hidden></pre><script src="t.js"></script></body>', 1)
-    with open(os.path.join(d, "p.html"), "w") as fh:
-        fh.write(html)
-    return os.path.join(d, "p.html")
 
 
 def run_page(path, width, height=900, shot=None):
@@ -916,119 +898,6 @@ class SitesThroughTheAnswer(unittest.TestCase):
         self.assertEqual(a["model"]["sites"], [{"site": "CLUSTER1", "n": len([v for v in a["model"]["volumes"] if v["site"] == "CLUSTER1"])},
                                                {"site": "CLUSTER2", "n": len([v for v in a["model"]["volumes"] if v["site"] == "CLUSTER2"])}])
         self.assertEqual(answer_for(self)["model"]["sites"], [])                    # the fixture's names: no site found, no filter
-
-
-@unittest.skipUnless(browser(), "no google-chrome or chromium")
-class Browser(unittest.TestCase):
-    """netapp-page.js in the portal's shell: every part drawn, Expand... buttons, the datastore search, no sideways scroll."""
-
-    READ = ("var q=function(s){return [].map.call(document.querySelectorAll(s),function(x){return x.textContent.trim()})};"
-            "r.h2=q('#na section.sec > h2');r.tiles=q('.nap-tiles .tile .k');r.expand=document.querySelectorAll('a[data-expand]').length;"
-            "r.off=q('.notoff');r.grp=q('.nap-vols tr.nap-grp th');r.dsrows=document.querySelectorAll('.nap-vols tbody .nap-ds').length;r.rows=document.querySelectorAll('.nap-vols tbody tr').length;"
-            "r.side=document.documentElement.scrollWidth-document.documentElement.clientWidth;r.h=document.documentElement.scrollHeight;"
-            "var i=document.getElementById('nap-q');i.value='SITEA-07';i.dispatchEvent(new Event('input',{bubbles:true}));"
-            "r.found=q('.nap-vols tbody tr b.mono');")
-
-    def test_the_site_filter(self):
-        a = site_answer(self)
-        self.assertEqual([x["site"] for x in a["model"]["sites"]], ["CLUSTER1", "CLUSTER2"])
-        js = ("r.btn=[].map.call(document.querySelectorAll('.nap-sites button'),function(b){return b.textContent+'|'+b.getAttribute('aria-pressed')});"
-              "document.querySelector('.nap-sites button[data-site=\"CLUSTER2\"]').click();"
-              "r.url=location.search;r.names=[].map.call(document.querySelectorAll('.nap-vols tbody tr b.mono'),function(x){return x.textContent});"
-              "r.aggr=[].map.call(document.querySelectorAll('#runway table:not(.nap-vols) tbody tr b.mono'),function(x){return x.textContent});"
-              "r.tiles=[].map.call(document.querySelectorAll('.nap-tiles .tile .n'),function(x){return x.textContent});"
-              "r.sel=getComputedStyle(document.getElementById('nap-site')).display;r.side=document.documentElement.scrollWidth-document.documentElement.clientWidth;")
-        b_ = [v["name"] for v in a["model"]["volumes"] if v["site"] == "CLUSTER2"]
-        for w in (1280, 800):
-            out = run_page(page_files(self, a, width=w, js=js), w)
-            r = json.loads(sp.html.unescape(re.search(r'<pre id="res" hidden="">(.*?)</pre>', out, re.S).group(1)))
-            self.assertNotIn("err", r)
-            self.assertEqual(r["btn"][0].split("|"), ["All (%d)" % len(a["model"]["volumes"]), "true"])
-            self.assertTrue(r["url"].endswith("site=CLUSTER2"), r["url"])
-            self.assertTrue(r["names"] and set(r["names"]) <= set(b_), (r["names"], b_))      # the runway: that site's only
-            self.assertTrue(r["aggr"] and all("c2" in x for x in r["aggr"]), r["aggr"])       # the aggregates follow it
-            self.assertEqual(r["sel"] == "none", w == 1280, (w, r["sel"]))                     # buttons at 1280, a select at 800 px
-            self.assertEqual(r["side"], 0, w)
-
-    def test_a_lag_not_known_is_never_0x_the_schedule(self):
-        # Neon 1.127.x P2: a broken relationship with no lag and a known schedule: "-", never "0.0x the schedule"
-        a = answer_for(self)
-        rows = a["model"]["parts"]["snapmirror"]["rows"]
-        rows[0]["lag"], rows[0]["per"] = None, 3600
-        js = "r.t=document.getElementById('snapmirror').textContent;"
-        out = run_page(page_files(self, a, js=js), 1280)
-        r = json.loads(sp.html.unescape(re.search(r'<pre id="res" hidden="">(.*?)</pre>', out, re.S).group(1)))
-        self.assertNotIn("err", r)
-        self.assertNotIn("0.0x the schedule", r["t"])
-
-    def test_no_days_until_full_and_the_least_free_tile(self):
-        js = ("r.th=[].map.call(document.querySelectorAll('.nap-vols thead th'),function(x){return x.textContent});"
-              "r.ath=[].map.call(document.querySelectorAll('#runway table:not(.nap-vols) thead th'),function(x){return x.textContent});"
-              "r.k=[].map.call(document.querySelectorAll('.nap-tiles .tile .k'),function(x){return x.textContent});"
-              "var d=document.querySelector('.nap-vols .nap-ds');r.ws=getComputedStyle(d).whiteSpace;r.title=d.title;r.txt=d.textContent;")
-        out = run_page(page_files(self, answer_for(self), js=js), 1280)
-        r = json.loads(sp.html.unescape(re.search(r'<pre id="res" hidden="">(.*?)</pre>', out, re.S).group(1)))
-        self.assertNotIn("Days until full", r["th"])
-        # 1.128.0 (user): the aggregates' days-until columns are off the page too (the health report keeps them)
-        self.assertFalse([x for x in r["ath"] if x.startswith("Days until")], r["ath"])
-        self.assertIn("Growth GB/day", r["ath"])
-        self.assertIn("Growth GB/day", r["th"])
-        self.assertIn("Least free", r["k"])
-        self.assertNotIn("Soonest full", r["k"])
-        self.assertEqual((r["ws"], r["title"]), ("nowrap", r["txt"]))                         # the datastore on one line, its name on hover
-
-    def test_page(self):
-        a = answer_for(self)
-        for w in (1280, 800):
-            out = run_page(page_files(self, a, width=w, js=self.READ), w)
-            m = re.search(r'<pre id="res" hidden="">(.*?)</pre>', out, re.S)
-            self.assertIsNotNone(m, out[-800:])
-            r = json.loads(sp.html.unescape(m.group(1)))
-            self.assertNotIn("err", r)
-            self.assertEqual([x.split("\n")[0][:12] for x in r["h2"]][:2], ["At a glance", "Space runway"])
-            self.assertTrue(r["h2"][2].startswith("SnapMirror"))
-            self.assertEqual(len(r["tiles"]), 8)
-            self.assertGreaterEqual(r["expand"], 5)
-            self.assertTrue(any(x.startswith("Not offered: DP volume") for x in r["off"]), r["off"])
-            self.assertEqual(r["side"], 0, w)
-            self.assertEqual(r["found"], ["vol_ds07"])
-            self.assertEqual([x.split(" (")[0] for x in r["grp"]], ["VMware datastores", "Other volumes and LUNs"], w)
-            self.assertEqual(r["dsrows"], len([v for v in a["model"]["volumes"] if v["ds"]]), w)   # every datastore in the default (short) view
-
-
-@unittest.skipUnless(browser(), "no google-chrome or chromium")
-class ExpandDialogLock(unittest.TestCase):
-    """Neon 1.127.x P1: Expand... opens the dialog the server drew; a Launch the server turned off (the template fixed to
-    Run: no Check any more) stays off with the volume picked - the page only adds "no volume" to it."""
-
-    def go_state(self, job_type):
-        texts = newest_texts()
-        tmp = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, tmp, True)
-        p = sp.Portal(cfg_for(tmp))
-        act = expand_action(texts)
-        act["job_type"] = job_type
-        p.actions = {"jt_58": act}
-        a = answer_for(self)
-        x = [v for v in a["model"]["volumes"] if v.get("x")][0]
-        q = urllib.parse.parse_qs(urllib.parse.urlparse(x["x"][0]["href"]).query)
-        frag = sp.action_page(p.cfg, p, CN, "jt_58", q, embed=True)
-        js = ("var F=%s;var f1=window.fetch;window.fetch=function(u,o){if(String(u).indexOf('actions/')>=0)"
-              "return Promise.resolve({ok:true,status:200,text:function(){return Promise.resolve(F)}});return f1(u,o)};"
-              "document.querySelector('a[data-expand]').click();"
-              "setTimeout(function(){var g=document.getElementById('go');var s=document.querySelector('#run select');"
-              "document.getElementById('res').textContent=JSON.stringify({go:g?g.disabled:null,sel:s?s.value:null,"
-              "open:document.getElementById('dlg').open})},1500);r.clicked=1;") % json.dumps(frag)
-        out = run_page(page_files(self, a, js=js), 1280)
-        return json.loads(sp.html.unescape(re.search(r'<pre id="res" hidden="">(.*?)</pre>', out, re.S).group(1)))
-
-    def test_fixed_run_stays_off_and_asked_is_on(self):
-        r = self.go_state({"ask": False, "default": "run"})
-        self.assertTrue(r.get("open"), r)
-        self.assertTrue(r["sel"], r)                                   # the volume is picked ...
-        self.assertTrue(r["go"], r)                                    # ... and Launch stays off (the server's own)
-        r = self.go_state({"ask": True, "default": "run"})
-        self.assertEqual((r.get("open"), bool(r["sel"]), r["go"]), (True, True, False), r)
 
 
 @unittest.skipUnless(browser(), "no google-chrome or chromium")

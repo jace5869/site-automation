@@ -490,22 +490,22 @@ portal_public_url: https://stigman.example.mil/portal/
 ## properties and triggered alarm names, read-only calls only); Storage live from ONTAP only (GET
 ## only, portal_wall_ontap_clusters, the "NetApp ONTAP" credential) - without it Storage is not on
 ## the wall; the report database's NetApp refresh only fills the storage path card, as information.
-## Freshness: LATE after 3 min, STALE after 10 min.
+## Freshness: LATE after 3 min, STALE after 10 min. enable the shared vCenter/ONTAP live collectors
+## feeding Operations -> VI & NetApp (legacy /portal/wall redirects to /portal/ops)
 # portal_wall: true
 
-## the tab's and the page's name: what your site calls its operations center
+## legacy wall title setting (ANCC tab retired in 1.153.0)
 # portal_wall_title: "{{ outage_ops_center | default('Ops center', true) }}"
 
-## a thin banner on every wall style (kiosk too): "Preview - a light may show OK when data is
-## missing or late. Check vCenter / NetApp before acting." - set false once the wall is trusted
+## legacy wall preview banner setting (retired with /portal/wall in 1.153.0)
 # portal_wall_preview: true
 
-## 1.148.4: the wall's layout when ?style= is unset - lights | cockpit (default) | map. Follows
-## portal_look and light/dark only.
+## 1.153.0: legacy wall layout compatibility setting (retired; /portal/wall redirects to
+## /portal/ops)
 # portal_wall_style: cockpit
 
-## remembered default ANCC view (opsboard | network | ad | health | sitemap | netmap | vmware |
-## capacity)
+## legacy wall view setting (retired in 1.153.0; old /portal/wall?view=... URLs redirect to
+## /portal/ops)
 # portal_wall_view: opsboard
 
 ## compatibility setting for the retired Cockpit view
@@ -556,21 +556,21 @@ portal_public_url: https://stigman.example.mil/portal/
 ## column and filter)
 # portal_ops_board_owner_property: Owner
 
-## 1.144.0: enable the Operations dropdown tab (ANCC Operations VI/NetApp, NetApp, ESXi / VMware,
-## Active Directory)
+## 1.153.0: enable the Operations dropdown menu (VI & NetApp | Active Directory | Site map | Network
+## map)
 # portal_operations: true
 
-## 1.150.0: ANCC Operations is read-only by default; launch comes in a later release
+## 1.153.0: Operations VI & NetApp is read-only by default; maintenance/unmanage launch stays off
 # portal_ops_actions: false
 
-## 1.150.0: AAP job template for future ANCC Operations SolarWinds actions
+## AAP job template for future Operations SolarWinds actions
 # portal_ops_unmanage_template: "SolarWinds - unmanage / re-manage hosts"
 
-## 1.150.0: AAP job template for future ANCC Operations ESXi maintenance actions
+## AAP job template for future Operations ESXi maintenance actions
 # portal_ops_maint_template: "VMware - host maintenance mode"
 
-## 1.150.0: hours after which an unmanaged host is flagged as a P2 governance warning on ANCC
-## Operations (1 to 720)
+## hours after which an unmanaged host is flagged as a P2 governance warning on VI & NetApp (1 to
+## 720)
 # portal_ops_unmanage_flag_hours: 8
 
 ## shown beside the title; one portal serves one enclave

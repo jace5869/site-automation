@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Site-wide no-side-scroll gate (1.148.2).
+"""Site-wide no-side-scroll gate (1.148.2, extended 1.153.0 for VI & NetApp tabs).
 
-Renders every portal page and every ANCC wall view against the field_148 fixture
+Renders every portal page and every VI & NetApp tab against the field_148 fixture
 in headless Chrome across light + dark themes and 1280 + 800 viewports. Fails
 and prints every element where document or container has horizontal overflow
 (scrollWidth > clientWidth + 1) or clipped non-ellipsis overflowing content.
@@ -338,11 +338,31 @@ def start_full_portal():
     # Patch AdDb._connect so AdLive & NetappLive use the in-memory 28-DC SQLite DB until stop()
     orig_ad_connect = sp.AdDb._connect
     sp.AdDb._connect = lambda self: ad_sqlite
+    import test_portal_vinetapp_153 as _vn_fx
+    _, _, _nal_shown = _vn_fx.make_rich_fixture(now=fixed_now, include_perf=True)
+
+    class _FakeNal(object):
+        def __init__(self_inner):
+            self_inner.lock = threading.Condition()
+            self_inner.reading = False
+            self_inner.model = _nal_shown
+            self_inner.stale = ""
+            self_inner.read_at = fixed_now - 600
+        def viewed(self_inner):
+            pass
+        def tab_soon(self_inner):
+            pass
+        def expand(self_inner, cn, run):
+            return {"on": True, "why": "", "fixed_run": "", "template": "NetApp - expand a volume", "job_type": True}
+        def shown_model(self_inner, m, cn, view=None):
+            return _nal_shown
+
+    fake_nal = _FakeNal()
     try:
-        wall = sp.WallLive(cfg, portal.log, nal=None, collector=collector, fleet=fleet_reader, health=health_board)
+        wall = sp.WallLive(cfg, portal.log, nal=fake_nal, collector=collector, fleet=fleet_reader, health=health_board)
         wall.model(fixed_now - 70.0)
         wall.model(fixed_now - 10.0)
-        handler_cls = sp.make_handler(cfg, portal, static_dir, wall=wall, zta_store=zta_store)
+        handler_cls = sp.make_handler(cfg, portal, static_dir, wall=wall, nal=fake_nal, zta_store=zta_store)
 
         srv = sp.PortalServer(("127.0.0.1", 0), handler_cls)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -409,10 +429,10 @@ PAGES = [
     ("portal_jobs", "/portal/jobs", "!!(document.querySelector('main'))"),
     ("portal_approvals", "/portal/approvals", "!!(document.querySelector('main'))"),
     ("portal_ad", "/portal/ad", "!!(document.querySelector('#ad .adp-mx-tbl tbody tr'))"),
-    ("portal_netapp", "/portal/netapp", "!!(document.querySelector('#netapp, main'))"),
-    ("portal_esxi", "/portal/esxi", "!!(document.querySelector('#esxi, main'))"),
-    ("portal_ops_split", "/portal/ops?layout=split&freeze=1", "!!(document.querySelector('#ancc-ops .ops-cmdbar') && document.querySelectorAll('#ancc-ops .ops-tile').length >= 4)"),
-    ("portal_ops_grid", "/portal/ops?layout=grid&freeze=1", "!!(document.querySelector('#ancc-ops .ops-cmdbar') && document.querySelectorAll('#ancc-ops .ops-tile').length >= 4)"),
+    ("portal_ops_overview", "/portal/ops?freeze=1#overview", "document.querySelectorAll('#vi-netapp .vn-tile').length === 6"),
+    ("portal_ops_vmware", "/portal/ops?freeze=1#vmware", "!!(document.querySelector('button[data-tab=\"vmware\"][aria-selected=\"true\"]') && document.querySelectorAll('#vi-netapp .vn-panel').length >= 3)"),
+    ("portal_ops_netapp", "/portal/ops?freeze=1#netapp", "!!(document.querySelector('button[data-tab=\"netapp\"][aria-selected=\"true\"]') && document.querySelectorAll('#vi-netapp .vn-panel').length >= 3)"),
+    ("portal_ops_whatbreaks", "/portal/ops?freeze=1#whatbreaks", "document.querySelectorAll('#vi-netapp .vn-wb-col').length === 4"),
     ("portal_ops_feedback", "/portal/ops/feedback", "!!(document.querySelector('.fbtab'))"),
     ("portal_sitemap", "/portal/sitemap", "document.querySelectorAll('.sm-all-site, .sm-item, .sm-tbl tbody tr').length > 0"),
     ("portal_access", "/portal/access", "!!(document.querySelector('#my-access, main'))"),
@@ -423,17 +443,6 @@ PAGES = [
     ("portal_admin", "/portal/admin", "!!(document.querySelector('main'))"),
     ("portal_admin_access", "/portal/admin?tab=grants", "!!(document.querySelector('.acc-app'))"),
     ("portal_feedback", "/portal/wall/feedback", "!!(document.querySelector('.fbtab'))"),
-    ("wall_lights_redirect", "/portal/wall?view=lights&freeze=1", "!!(document.querySelector('[data-lights-notice]') && document.querySelectorAll('table.ob-mx tbody tr.ob-mx-row').length > 0)"),
-    ("wall_services_redirect", "/portal/wall?view=services&freeze=1", "location.search.includes('view=opsboard') && !!document.querySelector('table.ob-mx')"),
-    ("wall_cockpit_redirect", "/portal/wall?view=cockpit&freeze=1", "location.search.includes('view=opsboard') && !!document.querySelector('table.ob-mx')"),
-    ("wall_monitor_redirect", "/portal/wall?view=monitor&freeze=1", "location.search.includes('view=opsboard') && !!document.querySelector('table.ob-mx')"),
-    ("wall_ad", "/portal/wall?view=ad&freeze=1", "!!(document.querySelector('.ad-mx-tbl tbody tr, .wh-kpi'))"),
-    ("wall_vmware", "/portal/wall?view=vmware&freeze=1", "!!(document.querySelector('.av .card .cell, .av .card .gauge'))"),
-    ("wall_storage", "/portal/wall?view=storage&freeze=1", "!!(document.querySelector('#wall .wall-stage, main'))"),
-    ("wall_opsboard_squares", "/portal/wall?view=opsboard&cells=squares&freeze=1", "document.querySelectorAll('table.ob-mx.mode-squares tbody tr.ob-mx-row').length > 0"),
-    ("wall_opsboard_dots", "/portal/wall?view=opsboard&cells=dots&freeze=1", "document.querySelectorAll('table.ob-mx.mode-dots tbody tr.ob-mx-row').length > 0"),
-    ("wall_opsboard_counts", "/portal/wall?view=opsboard&cells=counts&freeze=1", "document.querySelectorAll('table.ob-mx.mode-counts tbody tr.ob-mx-row').length > 0"),
-    ("wall_opsboard_hexagons", "/portal/wall?view=opsboard&cells=hexagons&freeze=1", "document.querySelectorAll('table.ob-mx.mode-hexagons tbody tr.ob-mx-row').length > 0"),
 ]
 
 CHECK_JS = r"""((vpW) => {
@@ -540,24 +549,6 @@ CHECK_JS = r"""((vpW) => {
 
 DRAWERS = [
     (
-        "ad_pair_drawer",
-        "/portal/wall?view=ad&freeze=1",
-        "!!(document.querySelector('.ad-mx-tbl tbody button, .ad-pair-row, .wh-row'))",
-        "(() => { const cell = Array.from(document.querySelectorAll('.ad-mx-tbl tbody button, .ad-pair-row button')).find(e => e.getBoundingClientRect().width > 0); if (cell) cell.click(); const drw = Array.from(document.querySelectorAll('button')).find(b => b.textContent.trim() === 'Drawer' && b.getBoundingClientRect().width > 0); if (drw) drw.click(); return !!(cell || drw); })()",
-        "!!(document.querySelector('.wh-drw'))",
-        ".wh-drw",
-        ".wh-drw .wh-drw-x",
-    ),
-    (
-        "wall_ad_site_drawer",
-        "/portal/wall?view=ad&freeze=1",
-        "!!(document.querySelector('.ad-callout, .ad-mx-site-btn'))",
-        "(() => { const el = Array.from(document.querySelectorAll('.ad-callout, .ad-mx-site-btn')).find(e => e.getBoundingClientRect().width > 0); if (el) el.dispatchEvent(new MouseEvent('click', {bubbles: true})); return !!el; })()",
-        "!!(document.querySelector('.wh-drw[data-drawer-kind=\"ad_site\"]'))",
-        ".wh-drw[data-drawer-kind=\"ad_site\"]",
-        ".wh-drw[data-drawer-kind=\"ad_site\"] .wh-drw-x",
-    ),
-    (
         "ad_page_site_drawer",
         "/portal/ad",
         "!!(document.querySelector('.adp-callout, .adp-mx-site-btn'))",
@@ -574,24 +565,6 @@ DRAWERS = [
         "!!(document.querySelector('.sm-drw'))",
         ".sm-drw",
         ".sm-drw .sm-drw-x",
-    ),
-    (
-        "opsboard_cell_drawer",
-        "/portal/wall?view=opsboard&freeze=1",
-        "document.querySelectorAll('table.ob-mx td.ob-cell[data-svc]').length > 0",
-        "(() => { const el = Array.from(document.querySelectorAll('table.ob-mx td.ob-cell[data-svc]')).find(e => e.getBoundingClientRect().width > 0); if (el) el.click(); return !!el; })()",
-        "!!(document.querySelector('.ob-drawer'))",
-        ".ob-drawer",
-        ".ob-drawer .ob-drw-close",
-    ),
-    (
-        "opsboard_network_drawer",
-        "/portal/wall?view=opsboard&freeze=1",
-        "document.querySelectorAll('[data-ob-net-class]').length > 0",
-        "(() => { const el = document.querySelector('[data-ob-net-class]'); if (el) el.click(); return !!el; })()",
-        "!!(document.querySelector('.ob-drawer .ob-drw-net-cls'))",
-        ".ob-drawer",
-        ".ob-drawer .ob-drw-close",
     ),
     (
         "zta_detail_drawer",
@@ -696,8 +669,8 @@ class SiteWideNoSideScroll(unittest.TestCase):
                     ))
             self.fail("\n".join(lines))
 
-    def test_no_side_scroll_ancc_ops_all_5_sizes(self):
-        """1.150.0: Cover /portal/ops (Split & Grid) at all 5 sizes: 800, 1280, 1920, 2560, 3840."""
+    def test_no_side_scroll_vi_netapp_all_5_sizes(self):
+        """1.153.0: Cover /portal/ops (all 4 VI & NetApp tabs) at all 5 sizes: 800, 1280, 1920, 2560, 3840."""
         browser = rf.find_browser()
         if not browser:
             self.skipTest("no headless Chrome found")
@@ -713,29 +686,35 @@ class SiteWideNoSideScroll(unittest.TestCase):
             (2560, 1440, True),
             (3840, 2160, True),
         ]
+        tabs = [
+            ("overview", "document.querySelectorAll('#vi-netapp .vn-tile').length === 6"),
+            ("vmware", "!!(document.querySelector('button[data-tab=\"vmware\"][aria-selected=\"true\"]') && document.querySelectorAll('#vi-netapp .vn-panel').length >= 3)"),
+            ("netapp", "!!(document.querySelector('button[data-tab=\"netapp\"][aria-selected=\"true\"]') && document.querySelectorAll('#vi-netapp .vn-panel').length >= 3)"),
+            ("whatbreaks", "document.querySelectorAll('#vi-netapp .vn-wb-col').length === 4"),
+        ]
         failures = []
-        for layout in ("split", "grid"):
+        for tab, wait_js in tabs:
             for width, height, tv in sizes:
-                path = "/portal/ops?layout=%s&freeze=1%s" % (layout, "&tv=1" if tv else "")
+                path = "/portal/ops?freeze=1%s#%s" % ("&tv=1" if tv else "", tab)
                 for theme in ("light", "dark"):
                     cdp.set_viewport(width, height)
                     cdp.call("Emulation.setEmulatedMedia", features=[{"name": "prefers-color-scheme", "value": theme}])
                     cdp.go(base + path)
                     cdp.js("try { localStorage.setItem('portal_theme', %s); document.documentElement.setAttribute('data-theme', %s); } catch(e){}" % (json.dumps(theme), json.dumps(theme)))
-                    ok = cdp.wait_js("!!(document.querySelector('#ancc-ops .ops-cmdbar') && document.querySelectorAll('#ancc-ops .ops-tile').length >= 4)", timeout=15)
-                    self.assertTrue(ok, "Timed out waiting for /portal/ops (%s, %s, %dx%d)" % (layout, theme, width, height))
-                    self.assertTrue(cdp.js("document.querySelector('#ancc-ops').textContent.includes('Actions off (portal_ops_actions)')"))
-                    self.assertFalse(cdp.js("!!document.querySelector('[data-ops-act], #ops-maint-modal, #ancc-ops .ops-sel-zone')"))
+                    ok = cdp.wait_js(wait_js, timeout=15)
+                    self.assertTrue(ok, "Timed out waiting for /portal/ops#%s (%s, %dx%d)" % (tab, theme, width, height))
+                    self.assertTrue(cdp.js("document.querySelector('#vi-netapp').textContent.includes('Read-only')"))
+                    self.assertFalse(cdp.js("!!document.querySelector('[data-ops-act], #ops-maint-modal, #vi-netapp .ops-sel-zone')"))
                     time.sleep(0.2)
                     res = cdp.js("%s(%d)" % (CHECK_JS, width))
-                    self.assertIsInstance(res, dict, (layout, theme, width, res))
+                    self.assertIsInstance(res, dict, (tab, theme, width, res))
                     offs = res.get("offenders") or []
                     if offs:
-                        failures.append((layout, path, theme, width, height, offs))
+                        failures.append((tab, path, theme, width, height, offs))
         if failures:
-            lines = ["ANCC Operations 5-size no-side-scroll gate failed:"]
-            for layout, path, theme, width, height, offs in failures:
-                lines.append("  ops-%s (%s) [%s, %dx%d]:" % (layout, path, theme, width, height))
+            lines = ["VI & NetApp 5-size no-side-scroll gate failed:"]
+            for tab, path, theme, width, height, offs in failures:
+                lines.append("  ops-%s (%s) [%s, %dx%d]:" % (tab, path, theme, width, height))
                 for o in offs[:10]:
                     lines.append("    - %-16s %-32s scroll=%s client=%s ovx=%s %r" % (
                         o["kind"], o["sel"], o["scrollW"], o["clientW"], o["overflowX"], o["text"]
