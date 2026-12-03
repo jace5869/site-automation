@@ -37,7 +37,7 @@ System Center Orchestrator):
 | ESXi - security settings | `playbooks/esxi_security.yml` | on every ESXi host: SSH off, the shell timeouts at 600 s, lockdown mode normal; the vCenter appliance's SSH Login, DCUI, Console CLI and Bash Shell when set (`esxi_security_vcsa_*`). Changes only what differs, so it can run every night and puts back whatever drifted |
 | ESXi - network check | `playbooks/esxi_network_check.yml` | read-only: every host's VMkernel adapters and MTUs; vmkping between the hosts of each cluster on the vMotion network, full size with don't fragment (jumbo frames proven end to end); pings to targets you name; the storage latency each host sees. No VM is moved ("The ESXi network check") |
 | VMware - certificate report | `playbooks/vmware_cert_report.yml` | read-only: every certificate of vCenter and its ESXi hosts, soonest expiry first, and for each one due what the renewal would do. Never ServiceNow, never a CSR |
-| VMware - certificate mode history | `playbooks/vmware_cert_mode_history.yml` | read-only: shows each vCenter's current `vpxd.certmgmt.mode` and `vpxd.certmgmt.*` options, retained `OptionManager.updateValues` tasks and `certmgmt` events, `vpxd` DiagnosticManager log matches (no SSH), and ESXi host cert issuers and not-before dates |
+| VMware - certificate mode history | `playbooks/vmware_cert_mode_history.yml` | read-only: shows each vCenter's current `vpxd.certmgmt.mode`, retained `OptionManager.updateValues` tasks and `certmgmt` events, `vpxd` DiagnosticManager log matches (evidence only, no SSH), and ESXi host cert issuers and not-before dates |
 | VMware - certificate renewal | `playbooks/vmware_cert_renew.yml` | the certificates of vCenter and every ESXi host: each one that expires within 30 days gets a ServiceNow incident, and a CSR - made where its key stays, by vCenter or the host - attached to it with what to do next. The days can be raised to try it on certificates years from expiring |
 | VMware - certificate request | `playbooks/vmware_cert_request.yml` | on demand, for the vCenters and hosts you name: optionally enters maintenance mode (vSAN-aware, never powers off VMs), generates a CSR where the key stays, and orders via ServiceNow, emails the `.csr`, and/or saves `<host>/<host>.csr` + `request.json` to a directory/SMB share |
 | VMware - certificate install - check / approved | `playbooks/vmware_cert_install_check.yml`, `vmware_cert_install_approved.yml` | verifies the PKI-issued certificate from ServiceNow (`RITM`) or a directory/SMB share (public key vs CSR, SAN/CN, expiry, DoD CA chain), installs it after approval, checks the served TLS fingerprint, and exits maintenance mode when healthy |
@@ -2109,37 +2109,38 @@ when a vCenter's `vpxd.certmgmt.mode` changed (for example, `custom` back to `vm
 
 ### What it reads (pyVmomi only)
 
-1. **Current options (`OptionManager`):** `vpxd.certmgmt.mode`, allow-listed `vpxd.certmgmt.certs.*` numeric/text
-   thresholds, and `event.maxAge` / `task.maxAge`.
+1. **Current option (`OptionManager`):** ONLY `vpxd.certmgmt.mode`, plus `event.maxAge` / `task.maxAge` retention settings.
 2. **Retained task and event history (`TaskManager` / `EventManager`, paged):** `OptionManager.updateValues` tasks and
-   events mentioning `certmgmt`, returning only time, user, client IP, user agent, redacted description, and the
-   `vpxd.certmgmt.mode` option key and new value (no other arguments). Reports the oldest event read (vCenter retains
-   ~30 days by default).
+   events mentioning `certmgmt`, returning only time, user, client IP, user agent, redacted description, `description_id`,
+   entity, task state, and the structured `vpxd.certmgmt.mode` `OptionValue` key and new value (no other arguments). Reports
+   the oldest event read (vCenter retains ~30 days by default).
 3. **ESXi host certificates (`site_vmware_certs` read):** each host's issuer, VMCA vs Custom CA (`vmware_cert_vmca_issuers`),
    and certificate `not-before` date showing when the host certificate took effect.
 4. **vCenter `vpxd` logs without SSH (`site_vmware_logs` / `DiagnosticManager`):** scans `vpxd` logs for lines matching
-   `vmware_cert_mode_log_match` (default `certmgmt`) inside `vmware_cert_mode_hours` (default `720` = 30 days). Every kept
-   log line is redacted via `site_redact` before leaving the module or reaching the report. If the account lacks
-   **Global > Diagnostics** or logs rotated out, the report emits one coded line (`SA-VMCMODE-02`) and the job stays green.
+   `vmware_cert_mode_log_match` (default `certmgmt`) inside `vmware_cert_mode_hours` (default `720` = 30 days). Matched lines
+   are shown as evidence lines only (`vpxd log mentions certmgmt`) and are redacted via `site_redact` plus secret `key=<hidden>`
+   masking (`ticket`, `token`, `session`, `cookie`, `password`, `passwd`, `secret`, `key`, `pin`). Log lines never confirm a
+   change. If the account lacks **Global > Diagnostics** or logs rotated out, the report emits one coded line (`SA-VMCMODE-02`)
+   and the job stays green.
 
 ### Confirmed vs UNCONFIRMED
 
-- **Confirmed:** **one** record by itself carries the full user account and shows a `vpxd.certmgmt.mode` **change** — either
-  an `OptionManager.updateValues` task/event whose own arguments or entity name `vpxd.certmgmt.mode`, or one `vpxd` log line
-  containing `certmgmt.mode`, a new value, and a user on that same line. Reads/queries of the option never count; the newest
-  qualifying record wins.
-- **UNCONFIRMED:** every other candidate (a generic `OptionManager.updateValues` task without `vpxd.certmgmt.mode`, a `vpxd`
-  log line without a user or change verb, or ESXi host issuer shifts). The report displays **UNCONFIRMED**, lists users
-  active within ±15 minutes as **Active around then**, and never names an unconfirmed user as the changer.
+- **Confirmed:** ONLY a completed (`state == success`) vCenter `OptionManager.updateValues` **task** whose structured
+  `OptionValue` changed-option list contains an entry with key exactly `vpxd.certmgmt.mode` (new value = that entry's value
+  only; user = the task's own user). Newest qualifying task wins.
+- **UNCONFIRMED:** everything else — including `vpxd` log lines (shown as evidence only, never confirm), running/queued/error
+  tasks, task-start or general events, notes/description text, generic `OptionManager.updateValues` tasks without a structured
+  `vpxd.certmgmt.mode` entry, or ESXi host issuer shifts. The report displays **UNCONFIRMED**, lists users active within ±15
+  minutes as **Active around then**, and never names an unconfirmed user as the changer.
 - **Job exit status:** the job never fails because logs, task/event history, or individual host certificates are missing;
   it fails only with `SA-VMCMODE-01` when no vCenter is reachable.
 
 ### Optional ACT review
 
 Set `vmware_cert_mode_act: true` (off by default; also a survey choice) and attach an **ACT model key** credential to
-append a per-vCenter **ACT review** card (`ACT opinion - not evidence`). Each vCenter is reviewed strictly from its own
-records; ACT runs in evidence mode (no commands) and never shows an actor or overrides **UNCONFIRMED** for a vCenter that
-is not confirmed.
+append a per-vCenter **ACT review** card (`ACT opinion - not evidence`). Each confirmed vCenter is reviewed strictly from its
+own records in evidence mode (no commands). For any vCenter that is not **CONFIRMED**, the ACT card shows only
+`ACT opinion not shown: the change is not confirmed` with no model text at all.
 
 ### Settings
 
@@ -2162,7 +2163,7 @@ is not confirmed.
 | <a id="sa-vmcmode-01"></a>`SA-VMCMODE-01` | No vCenter reachable (job fails) | Verify the **VMware vCenter** credential, `vmware_vcenters`, and network/TLS reachability (`vmware_validate_certs`). |
 | <a id="sa-vmcmode-02"></a>`SA-VMCMODE-02` | `vpxd` logs unreadable via `DiagnosticManager` (job stays green) | Grant **Global > Diagnostics** on the vCenter root inventory, or check rotated logs / syslog archives. |
 | <a id="sa-vmcmode-03"></a>`SA-VMCMODE-03` | Task or event history unreadable or empty in window (job stays green) | Verify Read-only permission on the vCenter root and check `event.maxAge` / `task.maxAge` (default 30 days). |
-| <a id="sa-vmcmode-04"></a>`SA-VMCMODE-04` | `vpxd.certmgmt.*` options unreadable or mode unset (defaulted to `vmca`) | Check `OptionManager` read access in vCenter > Configure > Advanced Settings. |
+| <a id="sa-vmcmode-04"></a>`SA-VMCMODE-04` | `vpxd.certmgmt.mode` option unreadable or unset (defaulted to `vmca`) | Check `OptionManager` read access in vCenter > Configure > Advanced Settings. |
 | <a id="sa-vmcmode-05"></a>`SA-VMCMODE-05` | One or more ESXi host certificates or vCenters could not be read (job stays green) | Check host connection state in vCenter and `vmware_vcenters` reachability. |
 | <a id="sa-vmcmode-06"></a>`SA-VMCMODE-06` | ACT review enabled (`vmware_cert_mode_act: true`) but no answer returned (job stays green) | Attach an **ACT model key** credential, confirm `site_act_enabled: true`, and check model URL reachability. |
 | <a id="sa-vmcmode-07"></a>`SA-VMCMODE-07` | Task or event history hit the per-vCenter scan cap | Narrow `vmware_cert_mode_hours` or raise `vmware_cert_mode_max_events` / `vmware_cert_mode_max_tasks`. |

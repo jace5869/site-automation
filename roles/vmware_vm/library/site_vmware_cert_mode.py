@@ -1,19 +1,20 @@
 #!/usr/bin/python
 # -*- coding: utf-8 -*-
-"""Read vCenter's vpxd.certmgmt.mode & threshold options, OptionManager.updateValues task history,
+"""Read vCenter's vpxd.certmgmt.mode option, OptionManager.updateValues task history,
 and certmgmt-related event history (read-only). pyVmomi only."""
 from __future__ import absolute_import, division, print_function
 __metaclass__ = type
 
 DOCUMENTATION = r'''
 module: site_vmware_cert_mode
-short_description: Read vCenter certificate mode options, tasks, and events (read-only)
+short_description: Read vCenter certificate mode option, tasks, and events (read-only)
 description:
-  - Reads each vCenter's C(vpxd.certmgmt.mode) and allow-listed C(vpxd.certmgmt.certs.*) numeric/text
-    threshold options via OptionManager, plus C(event.maxAge) and C(task.maxAge) retention settings.
+  - Reads each vCenter's C(vpxd.certmgmt.mode) option via OptionManager, plus C(event.maxAge) and
+    C(task.maxAge) retention settings.
   - Reads paged task history (TaskManager) for C(OptionManager.updateValues) and certmgmt tasks,
     and paged event history (EventManager) for events mentioning C(certmgmt) or option updates,
-    returning only time, user, IP, agent, redacted description, and C(vpxd.certmgmt.mode) option key/new value.
+    returning only time, user, IP, agent, redacted description, description_id, entity, state, and
+    structured C(vpxd.certmgmt.mode) OptionValue key/new value.
   - Reports how far back retained history goes (oldest event/task read). Never fails because
     history or options are unreadable; fails with C(SA-VMCMODE-01) only when no vCenter is reachable.
   - Read-only: changes nothing on vCenter or ESXi hosts.
@@ -70,45 +71,29 @@ except ImportError:
 MODE_KEY = "vpxd.certmgmt.mode"
 RETENTION_KEYS = ("event.maxAge", "event.maxAgeEnabled", "task.maxAge", "task.maxAgeEnabled")
 _CERTMGMT_RE = re.compile(r"certmgmt", re.I)
-_CERTMGMT_MODE_RE = re.compile(r"\b(?:vpxd\.)?certmgmt\.mode\b", re.I)
 _OPT_UPDATE_RE = re.compile(r"(optionmanager\.updatevalues|updatevalues|update\s+option\s+values|advanced\s+option)", re.I)
-_MODE_VAL_IN_TEXT_RE = re.compile(
-    r"(?:vpxd\.)?certmgmt\.mode[^\n]{0,30}?(?:->|→|=>|=|:|\bto\b)\s*['\"]?(custom|vmca|vcenter|thumbprint)['\"]?",
-    re.I,
-)
 _SESSION_TYPES = ("UserLoginSessionEvent", "SessionEvent")
 _SESSION_LOOKBACK_SEC = 86400
 _SESSION_LOOKAHEAD_SEC = 300
 _NEARBY_SESSION_SEC = 900
 _MAX_FALLBACK_SESSIONS = 50
 
-# Option allow-list: only vpxd.certmgmt.mode and vpxd.certmgmt.certs.* numeric/text thresholds.
-_CERT_THRESHOLD_KEYS = frozenset({
-    "vpxd.certmgmt.certs.daysbefore",
-    "vpxd.certmgmt.certs.daysvalid",
-    "vpxd.certmgmt.certs.maxdays",
-    "vpxd.certmgmt.certs.minutesbefore",
-    "vpxd.certmgmt.certs.pollperiodsecs",
-    "vpxd.certmgmt.certs.refreshinterval",
-    "vpxd.certmgmt.certs.checkinterval",
-    "vpxd.certmgmt.certs.warnthreshold",
-    "vpxd.certmgmt.certs.warningthreshold",
-    "vpxd.certmgmt.certs.alarmthreshold",
-    "vpxd.certmgmt.certs.expirythreshold",
-    "vpxd.certmgmt.certs.renewalperiod",
-    "vpxd.certmgmt.certs.renewthreshold",
-})
-_CERT_THRESHOLD_SUFFIX_RE = re.compile(
-    r"^(?:days|maxdays|minutes|secs|seconds|hours|poll|refresh|check|renew|expiry|warn|alarm|threshold|interval|period|count|limit)[a-z0-9_]*$"
-    r"|^[a-z0-9_]*(?:days|before|valid|secs|seconds|minutes|hours|interval|period|threshold|limit|count)$",
-    re.I,
-)
-_OPTION_SECRET_WORD_RE = re.compile(r"(?:pass|pwd|secret|token|key|cred|auth|priv|cert|pem|cookie|hash)", re.I)
-_SAFE_OPTION_VAL_RE = re.compile(r"^[A-Za-z0-9_.\s-]{1,40}$")
 _SAFE_MODE_VAL_RE = re.compile(r"^[A-Za-z0-9_.-]{1,32}$")
 _SAFE_RETENTION_VAL_RE = re.compile(r"^(?:-?\d+|true|false)$", re.I)
-_ARG_KEY_NAMES = frozenset({"key", "name", "option", "optionname", "optionkey", "setting", "changedkey"})
-_ARG_VAL_NAMES = frozenset({"value", "newvalue", "new_value", "val", "changedvalue"})
+_SECRET_KV_RE = re.compile(
+    r"""(?i)(?<![A-Za-z0-9_.-])["']?"""
+    r"""(?P<k>[A-Za-z0-9_.-]*(?:ticket|token|session|cookie|password|passwd|secret|key|pin)[A-Za-z0-9_.-]*)"""
+    r"""["']?[ \t]*[=:][ \t]*"""
+    r"""(?:"(?:[^"\\\n]|\\.)*(?:"|$)|'(?:[^'\\\n]|\\.)*(?:'|$)|[^\s,;)\]}>"']+)"""
+)
+
+
+def _redact_text(text):
+    """site_redact, then mask any key=value / key: value whose key holds a secret word -> key=<hidden>."""
+    if text is None:
+        return ""
+    s = _redact(str(text))
+    return _SECRET_KV_RE.sub(lambda m: "%s=<hidden>" % m.group("k"), s)
 
 
 def _iso(t):
@@ -137,7 +122,7 @@ def _why(exc):
     if HAS_PYVMOMI and isinstance(exc, vmodl.fault.MethodNotFound):
         return "not supported by this vCenter API"
     msg = getattr(exc, "msg", None) or str(exc)
-    return " ".join(_redact(str(msg)).split())[:300]
+    return " ".join(_redact_text(str(msg)).split())[:300]
 
 
 def _val_str(v):
@@ -149,24 +134,18 @@ def _val_str(v):
 
 
 def is_allowed_certmgmt_option(key, value=""):
-    """Allow only vpxd.certmgmt.mode and vpxd.certmgmt.certs.* numeric/text thresholds."""
-    kl = str(key or "").strip().lower()
+    """Allow ONLY vpxd.certmgmt.mode (no certs.* or other vpxd.certmgmt.* options)."""
+    if str(key or "").strip().lower() != MODE_KEY:
+        return False
     val = str(value if value is not None else "").strip()
-    if val and (not _SAFE_OPTION_VAL_RE.fullmatch(val) or _redact(val) != val):
+    if val and (not _SAFE_MODE_VAL_RE.fullmatch(val) or _redact_text(val) != val):
         return False
-    if kl == MODE_KEY:
-        return True
-    if not kl.startswith("vpxd.certmgmt.certs."):
-        return False
-    suffix = kl[len("vpxd.certmgmt.certs."):]
-    if not suffix or "." in suffix or _OPTION_SECRET_WORD_RE.search(suffix):
-        return False
-    return kl in _CERT_THRESHOLD_KEYS or bool(_CERT_THRESHOLD_SUFFIX_RE.fullmatch(suffix))
+    return True
 
 
 def _safe_mode_value(val):
     s = str(val if val is not None else "").strip()
-    if not s or not _SAFE_MODE_VAL_RE.fullmatch(s) or _redact(s) != s:
+    if not s or not _SAFE_MODE_VAL_RE.fullmatch(s) or _redact_text(s) != s:
         return ""
     return s
 
@@ -187,90 +166,80 @@ def _valid_chain_id(cid):
         return s
 
 
-def _iter_kv_pairs(raw_args):
-    """Yield (key, value) pairs from pyVmomi KeyAnyValue / OptionValue lists or dicts."""
+def _iter_option_values(raw_args):
+    """Yield structured (key, value) pairs from pyVmomi OptionValue / KeyAnyValue lists or dicts (no text parsing)."""
     if not raw_args:
         return
     if isinstance(raw_args, dict):
-        for k, v in raw_args.items():
-            yield str(k or ""), _val_str(v)
+        if "key" in raw_args and "value" in raw_args and set(raw_args.keys()) <= {"key", "value"}:
+            yield str(raw_args.get("key", "") or ""), raw_args.get("value", None)
+        else:
+            for k, v in raw_args.items():
+                yield str(k or ""), v
+        return
+    if not isinstance(raw_args, (list, tuple)):
         return
     for a in raw_args:
         if isinstance(a, dict):
-            yield str(a.get("key", "") or ""), _val_str(a.get("value", ""))
+            if "key" not in a or "value" not in a:
+                continue
+            k, v = str(a.get("key", "") or ""), a.get("value", None)
+        elif hasattr(a, "key") and hasattr(a, "value"):
+            k, v = str(getattr(a, "key", "") or ""), getattr(a, "value", None)
         else:
-            yield str(getattr(a, "key", "") or ""), _val_str(getattr(a, "value", ""))
+            continue
+        if isinstance(v, (list, tuple)):
+            for sub in v:
+                if isinstance(sub, dict):
+                    if "key" in sub and "value" in sub:
+                        yield str(sub.get("key", "") or ""), sub.get("value", None)
+                elif hasattr(sub, "key") and hasattr(sub, "value"):
+                    yield str(getattr(sub, "key", "") or ""), getattr(sub, "value", None)
+        else:
+            yield k, v
 
 
-def _extract_mode_option(obj, raw_text=""):
-    """Extract (option_key, new_value) ONLY for vpxd.certmgmt.mode from obj's own arguments/entity/text."""
-    option_key = ""
-    new_value = ""
-
+def _extract_mode_option(obj):
+    """Extract (option_key, new_value) ONLY from structured OptionValue arguments with key exactly 'vpxd.certmgmt.mode'.
+    Never searches free text, descriptions, notes, or entity names, and never pairs separate key/value arguments."""
     arg_lists = []
-    if getattr(obj, "arguments", None):
-        arg_lists.append(getattr(obj, "arguments"))
+    for attr in ("changedValue", "arguments"):
+        val = getattr(obj, attr, None)
+        if val:
+            arg_lists.append(val)
     desc_obj = getattr(obj, "description", None)
     if desc_obj is not None and getattr(desc_obj, "arg", None):
         arg_lists.append(getattr(desc_obj, "arg"))
 
+    option_key = ""
+    new_value = ""
     for arg_list in arg_lists:
-        pairs = list(_iter_kv_pairs(arg_list))
-        named_mode = False
-        pending_val = ""
-        for k, v in pairs:
-            kl = k.strip().lower()
-            vs = v.strip()
-            if kl == MODE_KEY:
+        for k, v in _iter_option_values(arg_list):
+            if str(k).strip() == MODE_KEY:
                 option_key = MODE_KEY
-                sv = _safe_mode_value(vs)
-                if sv:
-                    new_value = sv
-            elif kl in _ARG_KEY_NAMES and vs.lower() == MODE_KEY:
-                named_mode = True
-                option_key = MODE_KEY
-            elif kl in _ARG_VAL_NAMES and vs:
-                if _CERTMGMT_MODE_RE.search(vs):
-                    option_key = MODE_KEY
-                    m = _MODE_VAL_IN_TEXT_RE.search(vs)
-                    if m:
-                        new_value = m.group(1).lower()
-                elif not pending_val:
-                    pending_val = vs
-            elif _CERTMGMT_MODE_RE.search(vs):
-                option_key = MODE_KEY
-                m = _MODE_VAL_IN_TEXT_RE.search(vs)
-                if m and not new_value:
-                    new_value = m.group(1).lower()
-        if named_mode and not new_value and pending_val:
-            new_value = _safe_mode_value(pending_val)
-
-    # Check entity name on the record itself.
-    entity_candidates = [
-        getattr(obj, "entityName", "") or "",
-        getattr(getattr(obj, "entity", None), "name", "") or "",
-        getattr(getattr(obj, "info", None), "entityName", "") or "",
-    ]
-    for ent in entity_candidates:
-        if _CERTMGMT_MODE_RE.search(str(ent)):
-            option_key = MODE_KEY
-            m = _MODE_VAL_IN_TEXT_RE.search(str(ent))
-            if m and not new_value:
-                new_value = m.group(1).lower()
-
-    # Check own description/message text for vpxd.certmgmt.mode.
-    if raw_text and _CERTMGMT_MODE_RE.search(raw_text):
-        option_key = MODE_KEY
-        if not new_value:
-            m = _MODE_VAL_IN_TEXT_RE.search(raw_text)
-            if m:
-                new_value = m.group(1).lower()
-
+                new_value = _safe_mode_value(_val_str(v))
     return option_key, (new_value if option_key == MODE_KEY else "")
 
 
+def _safe_entity_name(obj):
+    """Read entityName or entity.name safely; deleted managed objects (ManagedObjectNotFound) -> ''."""
+    try:
+        ename = str(getattr(obj, "entityName", "") or "").strip()
+        if ename:
+            return ename
+    except Exception:                           # noqa: BLE001
+        pass
+    try:
+        ent = getattr(obj, "entity", None)
+        if ent is not None:
+            return str(getattr(ent, "name", "") or "").strip()
+    except Exception:                           # noqa: BLE001
+        pass
+    return ""
+
+
 def read_options(content):
-    """Read allow-listed vpxd.certmgmt.mode / vpxd.certmgmt.certs.* threshold options and retention."""
+    """Read ONLY vpxd.certmgmt.mode and event/task retention settings."""
     out = {
         "mode": "",
         "mode_defaulted": False,
@@ -293,15 +262,15 @@ def read_options(content):
             k = str(getattr(opt, "key", "") or "")
             v = _val_str(getattr(opt, "value", ""))
             if is_allowed_certmgmt_option(k, v):
-                found[k] = v
+                found[MODE_KEY] = v.strip()
             elif k in RETENTION_KEYS and _SAFE_RETENTION_VAL_RE.fullmatch(v.strip()):
                 found[k] = v.strip()
     except Exception as exc:                    # noqa: BLE001
         err = _why(exc)
 
     if hasattr(setting, "QueryView"):
-        for qname in ("vpxd.certmgmt", MODE_KEY) + RETENTION_KEYS:
-            if qname in found or (qname == "vpxd.certmgmt" and any(k.lower().startswith("vpxd.certmgmt.") for k in found)):
+        for qname in (MODE_KEY,) + RETENTION_KEYS:
+            if qname in found:
                 continue
             try:
                 res = setting.QueryView(name=qname) or []
@@ -309,7 +278,7 @@ def read_options(content):
                     k = str(getattr(opt, "key", "") or "")
                     v = _val_str(getattr(opt, "value", ""))
                     if is_allowed_certmgmt_option(k, v):
-                        found[k] = v
+                        found[MODE_KEY] = v.strip()
                     elif k in RETENTION_KEYS and _SAFE_RETENTION_VAL_RE.fullmatch(v.strip()):
                         found[k] = v.strip()
             except Exception as exc:            # noqa: BLE001
@@ -318,13 +287,9 @@ def read_options(content):
                 if not err and qname == MODE_KEY:
                     err = _why(exc)
 
-    cert_opts = dict(sorted((k, v) for k, v in found.items() if is_allowed_certmgmt_option(k, v)))
+    cert_opts = {MODE_KEY: found[MODE_KEY]} if MODE_KEY in found else {}
     retention = dict((k, found[k]) for k in RETENTION_KEYS if k in found)
-    mode = ""
-    for k, v in cert_opts.items():
-        if k.lower() == MODE_KEY:
-            mode = v.strip()
-            break
+    mode = cert_opts.get(MODE_KEY, "").strip()
     if not mode:
         out["mode"] = "vmca"
         out["mode_defaulted"] = True
@@ -345,6 +310,8 @@ def _clean_task(rec):
         "ip": rec["ip"],
         "user_agent": rec["user_agent"],
         "description": rec["description"],
+        "description_id": rec["description_id"],
+        "entity": rec["entity"],
         "state": rec["state"],
         "option_key": rec["option_key"],
         "new_value": rec["new_value"],
@@ -384,8 +351,10 @@ def task_record(task):
     raw_desc = desc_id or name or desc_msg
     if desc_msg and desc_msg.lower() not in raw_desc.lower():
         raw_desc = ("%s: %s" % (raw_desc, desc_msg)).strip(": ")
-    option_key, new_value = _extract_mode_option(task, raw_desc)
-    safe_desc = " ".join(_redact(raw_desc).split())[:300]
+    option_key, new_value = _extract_mode_option(task)
+    safe_desc = " ".join(_redact_text(raw_desc).split())[:300]
+    safe_desc_id = " ".join(_redact_text(desc_id or name).split())[:200]
+    safe_entity = " ".join(_redact_text(_safe_entity_name(task)).split())[:200]
     return {
         "_key": str(getattr(task, "key", "") or ""),
         "_chain_id": _valid_chain_id(getattr(task, "eventChainId", None)),
@@ -394,6 +363,8 @@ def task_record(task):
         "ip": "",
         "user_agent": "",
         "description": safe_desc,
+        "description_id": safe_desc_id,
+        "entity": safe_entity,
         "state": str(getattr(task, "state", "") or "").strip(),
         "option_key": option_key,
         "new_value": new_value,
@@ -401,7 +372,7 @@ def task_record(task):
 
 
 def _task_matches(rec):
-    blob = "%s %s" % (rec.get("description", ""), rec.get("option_key", ""))
+    blob = "%s %s %s" % (rec.get("description_id", ""), rec.get("description", ""), rec.get("option_key", ""))
     return bool(_OPT_UPDATE_RE.search(blob) or _CERTMGMT_RE.search(blob))
 
 
@@ -492,12 +463,12 @@ def event_record(ev):
     info_desc = str(getattr(info, "descriptionId", "") or "").strip() if info is not None else ""
     info_name = str(getattr(info, "name", "") or "").strip() if info is not None else ""
 
-    option_key, new_value = _extract_mode_option(ev, raw_msg)
-    redacted_msg = " ".join(_redact(raw_msg).split())[:400]
+    option_key, new_value = _extract_mode_option(ev)
+    redacted_msg = " ".join(_redact_text(raw_msg).split())[:400]
     if info_desc and info_desc.lower() not in redacted_msg.lower():
-        desc = ("%s: %s" % (info_desc, redacted_msg)).strip(": ") if redacted_msg else info_desc
+        desc = ("%s: %s" % (_redact_text(info_desc), redacted_msg)).strip(": ") if redacted_msg else _redact_text(info_desc)
     else:
-        desc = redacted_msg or info_desc or info_name or etype
+        desc = redacted_msg or _redact_text(info_desc or info_name or etype)
     desc = desc[:400]
 
     blob = " ".join(p for p in (etype, info_desc, info_name, desc, option_key) if p)

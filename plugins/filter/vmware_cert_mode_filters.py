@@ -38,93 +38,28 @@ MARK_END = _act_causes.MARK_END
 # Nearby activity window for UNCONFIRMED candidates ONLY (listed as "active around then", never as changer).
 NEARBY_ACTIVITY_WINDOW_SEC = 900
 ACT_OPINION_LABEL = "ACT opinion - not evidence"
+ACT_UNCONFIRMED_MSG = "ACT opinion not shown: the change is not confirmed"
 MODE_KEY = "vpxd.certmgmt.mode"
 RETENTION_KEYS = ("event.maxAge", "event.maxAgeEnabled", "task.maxAge", "task.maxAgeEnabled")
 
-# Option allow-list: only vpxd.certmgmt.mode and vpxd.certmgmt.certs.* numeric/text thresholds.
-_CERT_THRESHOLD_KEYS = frozenset({
-    "vpxd.certmgmt.certs.daysbefore",
-    "vpxd.certmgmt.certs.daysvalid",
-    "vpxd.certmgmt.certs.maxdays",
-    "vpxd.certmgmt.certs.minutesbefore",
-    "vpxd.certmgmt.certs.pollperiodsecs",
-    "vpxd.certmgmt.certs.refreshinterval",
-    "vpxd.certmgmt.certs.checkinterval",
-    "vpxd.certmgmt.certs.warnthreshold",
-    "vpxd.certmgmt.certs.warningthreshold",
-    "vpxd.certmgmt.certs.alarmthreshold",
-    "vpxd.certmgmt.certs.expirythreshold",
-    "vpxd.certmgmt.certs.renewalperiod",
-    "vpxd.certmgmt.certs.renewthreshold",
-})
-_CERT_THRESHOLD_SUFFIX_RE = re.compile(
-    r"^(?:days|maxdays|minutes|secs|seconds|hours|poll|refresh|check|renew|expiry|warn|alarm|threshold|interval|period|count|limit)[a-z0-9_]*$"
-    r"|^[a-z0-9_]*(?:days|before|valid|secs|seconds|minutes|hours|interval|period|threshold|limit|count)$",
-    re.I,
-)
-_OPTION_SECRET_WORD_RE = re.compile(r"(?:pass|pwd|secret|token|key|cred|auth|priv|cert|pem|cookie|hash)", re.I)
-_SAFE_OPTION_VAL_RE = re.compile(r"^[A-Za-z0-9_.\s-]{1,40}$")
+_SAFE_MODE_VAL_RE = re.compile(r"^[A-Za-z0-9_.-]{1,32}$")
 _SAFE_RETENTION_VAL_RE = re.compile(r"^(?:-?\d+|true|false)$", re.I)
+_SECRET_KV_RE = re.compile(
+    r"""(?i)(?<![A-Za-z0-9_.-])["']?"""
+    r"""(?P<k>[A-Za-z0-9_.-]*(?:ticket|token|session|cookie|password|passwd|secret|key|pin)[A-Za-z0-9_.-]*)"""
+    r"""["']?[ \t]*[=:][ \t]*"""
+    r"""(?:"(?:[^"\\\n]|\\.)*(?:"|$)|'(?:[^'\\\n]|\\.)*(?:'|$)|[^\s,;)\]}>"']+)"""
+)
 
-# Strict matchers for ONE attribution rule (no cross-record guessing; reads/queries never count).
 _CERTMGMT_RE = re.compile(r"certmgmt", re.I)
-_CERTMGMT_MODE_RE = re.compile(r"\b(?:vpxd\.)?certmgmt\.mode\b", re.I)
 _OPT_UPDATE_RE = re.compile(r"(optionmanager\.updatevalues|updatevalues|update\s+option\s+values)", re.I)
-_READ_QUERY_RE = re.compile(
-    r"\b(?:query\w*|getoption\w*|readoption\w*|read(?:ing)?|fetch(?:ed|ing)?|check(?:ed|ing)?|inspect(?:ed|ing)?|lookup|retrieved?)\b",
-    re.I,
-)
-_CHANGE_FAIL_RE = re.compile(
-    r"\b(?:failed|failure|denied|rejected|forbidden|unauthorized|nopermission|invalid\s+value|error\s+(?:setting|updating|changing)|unable\s+to|cannot)\b",
-    re.I,
-)
-_CHANGE_VERB_RE = re.compile(
-    r"\b(?:optionmanager\.updatevalues|updatevalues|updateoptions|updat(?:e|ed|ing)|chang(?:e|ed|ing)|set(?:ting)?|"
-    r"modif(?:y|ied|ying)|switch(?:ed|ing)|reconfigur(?:e|ed|ing)|revers(?:e|ed|ing)|revert(?:ed|ing)|wrote|writing)\b",
-    re.I,
-)
-_TRANSITION_PATTERNS = (
-    re.compile(r"certmgmt\.mode[^\n]{0,40}?\b(custom|vmca|vcenter|thumbprint)\s*(?:->|→|=>|\bto\b)\s*(custom|vmca|vcenter|thumbprint)\b", re.I),
-    re.compile(r"\bfrom\s+(custom|vmca|vcenter|thumbprint)\s+to\s+(custom|vmca|vcenter|thumbprint)\b", re.I),
-    re.compile(r"\b(custom|vmca|vcenter|thumbprint)\s*(?:->|→|=>)\s*(custom|vmca|vcenter|thumbprint)\b", re.I),
-)
-_SET_MODE_VAL_RE = re.compile(
-    r"certmgmt\.mode\s*(?:=|:|\b(?:set|changed|updated|switched|reverted|modified)\s+to\b|\bto\b)\s*['\"]?(custom|vmca|vcenter|thumbprint)['\"]?",
-    re.I,
-)
-
-# Full account name parsing (DOMAIN\user, user@domain, svc$@domain, or full plain token - NEVER partial).
-_UPN_FULL_RE = re.compile(r"^[A-Za-z0-9._$!+#~-]+@[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?$")
-_DOMAIN_USER_FULL_RE = re.compile(r"^[A-Za-z0-9._-]+\\[A-Za-z0-9._$!+#~-]+$")
-_PLAIN_USER_FULL_RE = re.compile(r"^[A-Za-z0-9._$-]+$")
-_USER_KV_TOKEN_RE = re.compile(
-    r"\b(?:userName|username|user)\s*[=:]\s*(?:'([^'\r\n]+)'|\"([^\"\r\n]+)\"|([^\s,;\"'()\[\]{}<>]+))",
-    re.I,
-)
-_USER_BY_TOKEN_RE = re.compile(
-    r"\bby\s+(?:user\s+)?(?:'([^'\r\n]+)'|\"([^\"\r\n]+)\"|([^\s,;\"'()\[\]{}<>]+))",
-    re.I,
-)
-_USER_STOPWORDS = frozenset({
-    "none", "null", "unknown", "n/a", "mode", "custom", "vmca", "vcenter", "thumbprint", "option", "true", "false",
-})
-
-# Patterns for scrubbing unsupported actor claims from ACT text when a vCenter is NOT confirmed.
-_ACT_ACTOR_LINE_RE = re.compile(r"(?im)^\s*(?:actor|changed\s+by|changer|user|attributed\s+to)\s*:[^\n]*\n?")
-_ACT_UPN_OR_DOM_RE = re.compile(
-    r"(?:\bby\s+(?:user\s+)?)?(?:[A-Za-z0-9._$!+#~-]+@[A-Za-z0-9.-]*[A-Za-z][A-Za-z0-9.-]*|[A-Za-z0-9._-]+\\[A-Za-z0-9._$!+#~-]+)",
-    re.I,
-)
-_ACT_BY_ACTOR_RE = re.compile(
-    r"\b(changed|switched|updated|modified|set|reverted|made|performed)\s+by\s+(?:user\s+|account\s+|admin(?:istrator)?\s+)?([A-Za-z0-9._$@\\-]+)",
-    re.I,
-)
+_UPDATE_VALUES_METHODS = frozenset({"optionmanager.updatevalues", "vim.option.optionmanager.updatevalues"})
 
 CODES = {
     "SA-VMCMODE-01": ("No vCenter reachable", "Verify the VMware vCenter credential, vmware_vcenters, and network/TLS reachability."),
     "SA-VMCMODE-02": ("vpxd logs could not be read via DiagnosticManager", "Grant Global > Diagnostics on the vCenter root inventory (or check rotated/syslog archives)."),
     "SA-VMCMODE-03": ("vCenter task or event history unavailable or empty in window", "Verify Read-only access on the vCenter root and check event.maxAge / task.maxAge (default 30 days)."),
-    "SA-VMCMODE-04": ("vpxd.certmgmt.* options unreadable or mode unset", "Check OptionManager read access in vCenter > Configure > Advanced Settings."),
+    "SA-VMCMODE-04": ("vpxd.certmgmt.mode option unreadable or unset", "Check OptionManager read access in vCenter > Configure > Advanced Settings."),
     "SA-VMCMODE-05": ("One or more ESXi host certificates or vCenters could not be read", "Check host connection state in vCenter and vmware_vcenters reachability."),
     "SA-VMCMODE-06": ("ACT review enabled but no answer was returned", "Attach an ACT model key credential, confirm site_act_enabled: true, and check model URL reachability."),
     "SA-VMCMODE-07": ("Task or event history hit the per-vCenter scan cap", "Narrow vmware_cert_mode_hours or raise vmware_cert_mode_max_events / vmware_cert_mode_max_tasks."),
@@ -133,25 +68,21 @@ CODES = {
 
 
 def _redact(text):
+    """site_redact, then mask any key=value / key: value whose key holds a secret word -> key=<hidden>."""
     if text is None:
         return ""
-    return _site_redact.redact(str(text))
+    s = _site_redact.redact(str(text))
+    return _SECRET_KV_RE.sub(lambda m: "%s=<hidden>" % m.group("k"), s)
 
 
 def is_allowed_certmgmt_option(key, value=""):
-    """Allow only vpxd.certmgmt.mode and vpxd.certmgmt.certs.* numeric/text thresholds."""
-    kl = str(key or "").strip().lower()
+    """Allow ONLY vpxd.certmgmt.mode (no certs.* or other vpxd.certmgmt.* options)."""
+    if str(key or "").strip().lower() != MODE_KEY:
+        return False
     val = str(value if value is not None else "").strip()
-    if val and (not _SAFE_OPTION_VAL_RE.fullmatch(val) or _redact(val) != val):
+    if val and (not _SAFE_MODE_VAL_RE.fullmatch(val) or _redact(val) != val):
         return False
-    if kl == MODE_KEY:
-        return True
-    if not kl.startswith("vpxd.certmgmt.certs."):
-        return False
-    suffix = kl[len("vpxd.certmgmt.certs."):]
-    if not suffix or "." in suffix or _OPTION_SECRET_WORD_RE.search(suffix):
-        return False
-    return kl in _CERT_THRESHOLD_KEYS or bool(_CERT_THRESHOLD_SUFFIX_RE.fullmatch(suffix))
+    return True
 
 
 def coded_line(code, detail):
@@ -245,56 +176,6 @@ def _dn_cn(dn):
     return str(dn or "").strip() or "-"
 
 
-def _extract_mode_change(text):
-    """Extract (new_value, transition_label) ONLY when text shows an actual certmgmt.mode CHANGE.
-    Reads, queries, static value logs without a change verb, and failed operations return ('', '')."""
-    s = str(text or "")
-    if not _CERTMGMT_MODE_RE.search(s):
-        return "", ""
-    if _READ_QUERY_RE.search(s) or _CHANGE_FAIL_RE.search(s):
-        return "", ""
-    for rx in _TRANSITION_PATTERNS:
-        m = rx.search(s)
-        if m:
-            a, b = m.group(1).lower(), m.group(2).lower()
-            if a != b:
-                return b, "%s -> %s" % (a, b)
-    if _CHANGE_VERB_RE.search(s):
-        m = _SET_MODE_VAL_RE.search(s)
-        if m:
-            val = m.group(1).lower()
-            return val, "mode = %s" % val
-    return "", ""
-
-
-def _valid_account(token, allow_plain=False):
-    """Validate that token is an ENTIRE account name (DOMAIN\\user, user@domain, svc$@domain, or plain)."""
-    cand = str(token or "").strip().rstrip(".,;:")
-    if len(cand) < 2 or cand.lower() in _USER_STOPWORDS:
-        return ""
-    if _UPN_FULL_RE.fullmatch(cand) or _DOMAIN_USER_FULL_RE.fullmatch(cand):
-        return cand
-    if allow_plain and _PLAIN_USER_FULL_RE.fullmatch(cand):
-        return cand
-    return ""
-
-
-def _extract_user(text):
-    """Extract a complete account name from one line; never returns a truncated/partial account."""
-    s = str(text or "")
-    for m in _USER_KV_TOKEN_RE.finditer(s):
-        raw = m.group(1) or m.group(2) or m.group(3) or ""
-        acc = _valid_account(raw, allow_plain=True)
-        if acc:
-            return acc
-    for m in _USER_BY_TOKEN_RE.finditer(s):
-        raw = m.group(1) or m.group(2) or m.group(3) or ""
-        acc = _valid_account(raw, allow_plain=False)
-        if acc:
-            return acc
-    return ""
-
-
 def _matches_vc(vc_name, wanted):
     n = str(vc_name or "").strip().lower()
     n_host = n.split(":")[0]
@@ -353,14 +234,14 @@ def _analyze_one_vcenter(rec, certs, not_checked, log_row, logs_global_err, cert
     def add_note(code, detail):
         notes.append({"code": code, "detail": _redact(detail), "line": coded_line(code, detail)})
 
-    # 1. Options (strict allow-list: vpxd.certmgmt.mode + vpxd.certmgmt.certs.* thresholds only)
+    # 1. Options (ONLY vpxd.certmgmt.mode; no certs.* options)
     mode = str(rec.get("mode") or "vmca").strip()
     if not is_allowed_certmgmt_option(MODE_KEY, mode):
         mode = "vmca"
     mode_defaulted = bool(rec.get("mode_defaulted"))
     raw_opts = rec.get("certmgmt_options") or {}
     cert_opts = dict(sorted(
-        (str(k), str(v))
+        (MODE_KEY, str(v).strip())
         for k, v in raw_opts.items()
         if is_allowed_certmgmt_option(k, v)
     ))
@@ -414,9 +295,8 @@ def _analyze_one_vcenter(rec, certs, not_checked, log_row, logs_global_err, cert
         which = " and ".join([w for w, c in (("tasks", rec.get("tasks_capped")), ("events", rec.get("events_capped"))) if c])
         add_note("SA-VMCMODE-07", "%s %s scan hit the cap; older items in the window were not read" % (vc, which))
 
-    # 4. Parse vpxd log lines (redacted BEFORE parsing/display; NO adjacent-line or timestamp user borrowing)
+    # 4. vpxd log lines: redacted evidence ONLY — NEVER confirm anything and NEVER parse a user from log text.
     parsed_logs = []
-    read_activity = []
     for entry in log_entries_raw:
         msg = _redact(entry.get("message") or "").strip()
         ts = str(entry.get("time") or "").strip()
@@ -424,80 +304,56 @@ def _analyze_one_vcenter(rec, certs, not_checked, log_row, logs_global_err, cert
         is_opt = bool(_OPT_UPDATE_RE.search(msg))
         if not is_certmgmt and not is_opt:
             continue
-        names_mode = bool(_CERTMGMT_MODE_RE.search(msg))
-        is_read_query = bool(_READ_QUERY_RE.search(msg))
-        is_failed = bool(_CHANGE_FAIL_RE.search(msg))
-        new_val, trans = _extract_mode_change(msg)
-        user = _extract_user(msg)
         log_name = _short_log_name(entry.get("log_key") or entry.get("source") or "vpxd")
         dt = _parse_iso(ts)
         raw_line = ("%s %s" % (ts, msg)).strip() if ts else msg
-
-        # ONE attribution rule for vpxd log line: certmgmt.mode + new value + user on THAT SAME line (reads never count).
-        is_confirmed = bool(names_mode and new_val and user and not is_read_query and not is_failed)
-        if is_read_query and not trans:
-            read_activity.append({
-                "time": ts,
-                "dt": dt,
-                "source": "vpxd log",
-                "log_name": log_name,
-                "headline": "Option read / query (not a change)",
-                "user": user,
-                "ip": "",
-                "user_agent": "",
-                "raw": raw_line,
-            })
-            continue
-        headline = trans if trans else ("vpxd.certmgmt reference" if is_certmgmt else "Option update requested")
+        headline = "vpxd log mentions certmgmt" if is_certmgmt else "vpxd log mentions option update"
         parsed_logs.append({
             "time": ts,
             "dt": dt,
             "source": "vpxd log",
             "log_name": log_name,
             "headline": headline,
-            "transition": trans,
-            "new_value": new_val,
-            "user": user,
+            "transition": "",
+            "new_value": "",
+            "user": "",
             "ip": "",
             "user_agent": "",
             "raw": raw_line,
             "message": msg,
-            "is_confirmed": is_confirmed,
+            "is_confirmed": False,
             "is_candidate": True,
         })
 
-    # 5. Parse API tasks & events (redacted; ONE rule: OptionManager.updateValues + own vpxd.certmgmt.mode + user)
+    # 5. API tasks & events:
+    #    CONFIRMED ONLY from ONE completed vCenter TASK:
+    #    descriptionId/method OptionManager.updateValues + state == "success" + structured OptionValue key == "vpxd.certmgmt.mode"
+    #    + that entry's new_value + the task's own user. Running/queued/error tasks, events, and notes/description text NEVER confirm.
     api_records = []
     for t in tasks:
         ts = str(t.get("time") or "").strip()
         desc = _redact(t.get("description") or t.get("description_id") or t.get("name") or "OptionManager.updateValues").strip()
+        method_raw = t.get("description_id")
+        if method_raw is None:
+            method_raw = t.get("method")
+        if method_raw is None:
+            method_raw = t.get("description") or t.get("name") or ""
+        method = str(method_raw or "").strip().lower()
+        is_opt_update_task = method in _UPDATE_VALUES_METHODS
         state = str(t.get("state") or "").strip()
+        is_success = state.lower() == "success"
         user = str(t.get("user") or "").strip()
         ip = str(t.get("ip") or "").strip()
         agent = str(t.get("user_agent") or "").strip()
         opt_key = str(t.get("option_key") or "").strip()
         new_val = str(t.get("new_value") or "").strip()
-        entity = str(t.get("entity") or "").strip()
-        if not opt_key and (_CERTMGMT_MODE_RE.search(entity) or _CERTMGMT_MODE_RE.search(desc)):
-            opt_key = MODE_KEY
-        if opt_key.lower() == MODE_KEY and not new_val:
-            nv, _ = _extract_mode_change(desc)
-            if nv:
-                new_val = nv
-        is_read_query = bool(_READ_QUERY_RE.search(desc))
-        is_opt_update = bool(_OPT_UPDATE_RE.search(desc)) and not is_read_query
-        is_failed = state.lower() in ("error", "failed", "cancelled") or bool(_CHANGE_FAIL_RE.search(desc))
-        is_mode_key = opt_key.lower() == MODE_KEY
-        is_confirmed = bool(is_opt_update and is_mode_key and user and not is_failed)
-        trans = ("mode = %s" % new_val) if (is_mode_key and new_val) else ("vpxd.certmgmt.mode updated" if is_mode_key else "")
-        headline = trans if trans else ("Update option values" if is_opt_update else desc)
+        if not new_val or not _SAFE_MODE_VAL_RE.fullmatch(new_val) or _redact(new_val) != new_val:
+            new_val = ""
+        is_mode_key = opt_key == MODE_KEY
+        is_confirmed = bool(is_opt_update_task and is_success and is_mode_key and bool(new_val) and bool(user))
+        trans = ("mode = %s" % new_val) if (is_mode_key and new_val) else ""
+        headline = trans if trans else ("Update option values" if is_opt_update_task else desc)
         dt = _parse_iso(ts)
-        if is_read_query and not is_mode_key:
-            read_activity.append({
-                "time": ts, "dt": dt, "source": "API task", "log_name": "",
-                "headline": "Option read / query (not a change)", "user": user, "ip": ip, "user_agent": agent, "raw": "",
-            })
-            continue
         api_records.append({
             "time": ts,
             "dt": dt,
@@ -520,35 +376,17 @@ def _analyze_one_vcenter(rec, certs, not_checked, log_row, logs_global_err, cert
     for ev in events:
         ts = str(ev.get("time") or "").strip()
         desc = _redact(ev.get("description") or ev.get("message") or ev.get("type") or "API event").strip()
-        info_desc = _redact(ev.get("info_description_id") or "").strip()
-        etype = str(ev.get("type") or "").strip()
         user = str(ev.get("user") or "").strip()
         ip = str(ev.get("ip") or "").strip()
         agent = str(ev.get("user_agent") or "").strip()
         opt_key = str(ev.get("option_key") or "").strip()
         new_val = str(ev.get("new_value") or "").strip()
-        entity = str(ev.get("entity") or "").strip()
-        ev_blob = " ".join(p for p in (etype, info_desc, desc) if p)
-
-        is_read_query = bool(_READ_QUERY_RE.search(ev_blob))
-        is_failed = bool(_CHANGE_FAIL_RE.search(ev_blob))
-        is_opt_update = bool(_OPT_UPDATE_RE.search(ev_blob)) and not is_read_query
-        if not opt_key and (_CERTMGMT_MODE_RE.search(entity) or _CERTMGMT_MODE_RE.search(desc)):
-            opt_key = MODE_KEY
-        nv_desc, trans_desc = _extract_mode_change(desc)
-        if opt_key.lower() == MODE_KEY and not new_val and nv_desc:
-            new_val = nv_desc
-        is_mode_key = opt_key.lower() == MODE_KEY
-        is_confirmed = bool(is_opt_update and is_mode_key and user and not is_failed and not is_read_query)
-        trans = trans_desc or (("mode = %s" % new_val) if (is_mode_key and new_val) else ("vpxd.certmgmt.mode updated" if is_mode_key else ""))
+        if not new_val or not _SAFE_MODE_VAL_RE.fullmatch(new_val) or _redact(new_val) != new_val:
+            new_val = ""
+        is_mode_key = opt_key == MODE_KEY
+        trans = ("mode = %s" % new_val) if (is_mode_key and new_val) else ""
         headline = trans if trans else (desc[:120] if desc else "API event")
         dt = _parse_iso(ts)
-        if is_read_query and not trans_desc:
-            read_activity.append({
-                "time": ts, "dt": dt, "source": "API event", "log_name": "",
-                "headline": "Option read / query (not a change)", "user": user, "ip": ip, "user_agent": agent, "raw": desc,
-            })
-            continue
         api_records.append({
             "time": ts,
             "dt": dt,
@@ -564,13 +402,13 @@ def _analyze_one_vcenter(rec, certs, not_checked, log_row, logs_global_err, cert
             "user_agent": agent,
             "state": "",
             "raw": desc if desc != headline else "",
-            "is_confirmed": is_confirmed,
+            "is_confirmed": False,
             "is_candidate": True,
         })
 
-    # Activity points for +-15 min "active around then" context when UNCONFIRMED.
+    # Activity points for +-15 min "active around then" context when UNCONFIRMED (API records + sessions only).
     activity_points = []
-    for item in parsed_logs + api_records + read_activity:
+    for item in api_records:
         if item.get("dt") is not None and item.get("user"):
             activity_points.append((item["dt"], item["user"]))
     for s in sessions:
@@ -777,7 +615,12 @@ def _analyze_one_vcenter(rec, certs, not_checked, log_row, logs_global_err, cert
                 meta = "Active around then: %s (unconfirmed)" % base_meta
             else:
                 nb = _nearby_users(x["dt"], activity_points)
-                meta = ("Active around then (±15 min): %s" % ", ".join(nb)) if nb else "Unconfirmed (no user on record)"
+                if nb:
+                    meta = "Active around then (±15 min): %s" % ", ".join(nb)
+                elif x["source"] == "vpxd log":
+                    meta = "vpxd log evidence only (unconfirmed)"
+                else:
+                    meta = "Unconfirmed (no confirming completed task)"
             if x.get("state") and x["state"].lower() not in ("success", ""):
                 meta = ("%s · state %s" % (meta, x["state"])).strip(" ·")
         cand_rows.append({
@@ -798,22 +641,6 @@ def _analyze_one_vcenter(rec, certs, not_checked, log_row, logs_global_err, cert
     cand_rows.sort(key=lambda r: (r["time"] or "", 1 if r["confirmed"] else 0), reverse=True)
 
     related_rows = []
-    for ra in read_activity:
-        d_part, t_part = _fmt_dt(ra["time"], tz_obj, "split") or ("-", "")
-        related_rows.append({
-            "group": "related",
-            "time": ra["time"],
-            "time_day": d_part,
-            "time_clock": t_part,
-            "time_full": _fmt_dt(ra["time"], tz_obj, "full"),
-            "source": ra["source"],
-            "log_name": ra.get("log_name", ""),
-            "headline": ra["headline"],
-            "meta": _client_meta(ra["user"], ra["ip"], ra["user_agent"]) or "read-only query",
-            "user": ra["user"],
-            "raw": ra["raw"],
-            "vcenter": vc,
-        })
     for h in vc_hosts:
         if not h["not_before"]:
             continue
@@ -1098,10 +925,14 @@ def _act_question_for_vcenter(v, analysis, opts):
 
 
 def vmware_cert_mode_act_input(analysis, opts=None):
-    """Build per-vCenter ACT evidence-mode questions (each vCenter gets ONLY its own records)."""
+    """Build per-vCenter ACT evidence-mode questions ONLY for CONFIRMED vCenters (each gets ONLY its own records)."""
     o = opts or {}
     vcs = (analysis or {}).get("vcenters") or []
-    questions = [_act_question_for_vcenter(v, analysis, o) for v in vcs]
+    questions = [
+        _act_question_for_vcenter(v, analysis, o)
+        for v in vcs
+        if v.get("last_change", {}).get("status") == "confirmed"
+    ]
     all_names = sorted({n for q in questions for n in q["names"]})
     return {
         "questions": questions,
@@ -1134,46 +965,16 @@ def _extract_act_json(raw_or_parsed):
     return None
 
 
-def _strip_unconfirmed_actors(text, known_users):
-    """Strip any actor line or named account from ACT text for a vCenter that is NOT confirmed."""
-    s = _redact(text or "")
-    if not s:
-        return ""
-    s = _ACT_ACTOR_LINE_RE.sub("", s)
-    # Remove any known account (full account and local part >= 3 chars) from this vCenter.
-    tokens = []
-    for u in known_users or []:
-        us = str(u or "").strip()
-        if not us:
-            continue
-        tokens.append(us)
-        if "@" in us:
-            local = us.split("@", 1)[0]
-            if len(local) >= 3:
-                tokens.append(local)
-        elif "\\" in us:
-            local = us.split("\\", 1)[1]
-            if len(local) >= 3:
-                tokens.append(local)
-    for tok in sorted(set(tokens), key=len, reverse=True):
-        pat = re.compile(r"(?:\bby\s+(?:user\s+|account\s+)?)?(?<![A-Za-z0-9_])" + re.escape(tok) + r"(?![A-Za-z0-9_])", re.I)
-        s = pat.sub("(actor unconfirmed)", s)
-    # Also scrub any UPN or DOMAIN\user pattern (even if hallucinated by the model).
-    s = _ACT_UPN_OR_DOM_RE.sub("(actor unconfirmed)", s)
-    # Scrub generic "changed/switched/updated by <name>" actor claims.
-    s = _ACT_BY_ACTOR_RE.sub(r"\1 (actor unconfirmed)", s)
-    s = re.sub(r"(?:\(actor unconfirmed\)\s*){2,}", "(actor unconfirmed) ", s)
-    return " ".join(s.split()).strip()
-
-
 def _parse_one_vc_act(v, ans, global_why_not):
-    """Parse one vCenter's ACT answer, enforcing per-vCenter confirmation and stripping unconfirmed actors."""
+    """Parse one vCenter's ACT answer. For any vCenter that is NOT CONFIRMED, show ONLY
+    'ACT opinion not shown: the change is not confirmed' and zero model text."""
     vc = v["vcenter"]
     vc_confirmed = v["last_change"]["status"] == "confirmed"
     base = {
         "vcenter": vc,
         "asked": True,
         "shown": False,
+        "suppressed": False,
         "code": "",
         "note": "",
         "label": ACT_OPINION_LABEL,
@@ -1185,6 +986,20 @@ def _parse_one_vc_act(v, ans, global_why_not):
         "checks": [],
         "model": "",
     }
+    if not vc_confirmed:
+        base.update({
+            "shown": True,
+            "suppressed": True,
+            "verdict": ACT_UNCONFIRMED_MSG,
+            "actor": "",
+            "likely_cause": "",
+            "confidence": 0,
+            "confirmed": False,
+            "checks": [],
+            "model": "",
+        })
+        return base
+
     if not ans or not ans.get("ran"):
         why = str((ans or {}).get("reason") or global_why_not or "ACT did not run").strip()
         base["code"] = "SA-VMCMODE-06"
@@ -1203,43 +1018,22 @@ def _parse_one_vc_act(v, ans, global_why_not):
     except (TypeError, ValueError):
         conf = 0
 
-    known_users = list(v.get("seen_users") or [])
-    if v["last_change"].get("user"):
-        known_users.append(v["last_change"]["user"])
-    known_users.extend(v["last_change"].get("nearby_users") or [])
-
     confirmed = bool(obj.get("confirmed")) and vc_confirmed
-    raw_verdict = str(obj.get("verdict") or "").strip()
-    raw_cause = str(obj.get("likely_cause") or "").strip()
-    raw_actor = str(obj.get("actor") or "").strip()
-
-    if vc_confirmed and confirmed:
-        verdict = _redact(raw_verdict)[:600]
-        likely_cause = _redact(raw_cause)[:200]
-        # Actor line only for CONFIRMED vCenter; keep ACT's actor only if it matches the confirmed user, else confirmed user.
-        confirmed_user = str(v["last_change"].get("user") or "").strip()
-        if raw_actor and confirmed_user and raw_actor.lower() == confirmed_user.lower():
-            actor = confirmed_user
-        else:
-            actor = confirmed_user
-    else:
-        # Never show an actor for a vCenter that is not CONFIRMED; strip/blank the actor line and any actor mentions.
-        confirmed = False
-        actor = ""
-        verdict = _strip_unconfirmed_actors(raw_verdict, known_users)[:600]
-        likely_cause = _strip_unconfirmed_actors(raw_cause, known_users)[:200]
+    verdict = _redact(str(obj.get("verdict") or "").strip())[:600]
+    likely_cause = _redact(str(obj.get("likely_cause") or "").strip())[:200]
+    confirmed_user = str(v["last_change"].get("user") or "").strip()
+    actor = confirmed_user if confirmed else ""
 
     checks = []
     for ch in (obj.get("checks") or [])[:4]:
         if isinstance(ch, dict) and str(ch.get("do") or "").strip():
             do_txt = _redact(ch["do"]).strip()[:200]
             cmd_txt = _redact(ch.get("cmd") or "").strip()[:300]
-            if not vc_confirmed:
-                do_txt = _strip_unconfirmed_actors(do_txt, known_users)[:200]
             checks.append({"do": do_txt, "cmd": cmd_txt})
 
     base.update({
         "shown": True,
+        "suppressed": False,
         "verdict": verdict,
         "actor": actor,
         "likely_cause": likely_cause,
@@ -1385,13 +1179,19 @@ def vmware_cert_mode_report(analysis, act_section=None, opts=None):
         vc_card = act_by_vc.get(v["vcenter"])
         if not vc_card or not vc_card.get("shown"):
             continue
-        vc_confirmed = v["last_change"]["status"] == "confirmed" and bool(vc_card.get("confirmed"))
+        vc_confirmed = v["last_change"]["status"] == "confirmed"
+        if not vc_confirmed or vc_card.get("suppressed"):
+            act_lines = [
+                "%s (%s)" % (ACT_OPINION_LABEL, v["vcenter"]),
+                ACT_UNCONFIRMED_MSG,
+            ]
+            sections.append({"title": "ACT review — %s" % v["vcenter"], "status": "info", "lines": act_lines})
+            continue
         act_lines = [
             "%s (%s)" % (ACT_OPINION_LABEL, v["vcenter"]),
-            "Review (%d%% confidence%s): %s" % (
-                vc_card["confidence"], ", UNCONFIRMED" if not vc_confirmed else "", vc_card["verdict"]),
+            "Review (%d%% confidence): %s" % (vc_card["confidence"], vc_card["verdict"]),
         ]
-        if vc_confirmed and vc_card.get("actor"):
+        if vc_card.get("confirmed") and vc_card.get("actor"):
             act_lines.append("Actor: %s" % vc_card["actor"])
         if vc_card.get("likely_cause"):
             act_lines.append("Likely cause: %s" % vc_card["likely_cause"])
@@ -1638,12 +1438,19 @@ def _render_vc_act_card(v, vc_id, vc_card):
     if not vc_card:
         return ""
     if vc_card.get("shown"):
-        vc_confirmed = v["last_change"]["status"] == "confirmed" and bool(vc_card.get("confirmed"))
-        badge = '<span class="badge-unconf">UNCONFIRMED</span>' if not vc_confirmed else (
-            '<span class="chip">%d%% confidence</span>' % int(vc_card.get("confidence") or 0)
-        )
+        vc_confirmed = v["last_change"]["status"] == "confirmed"
+        if not vc_confirmed or vc_card.get("suppressed"):
+            return (
+                '<section class="act" id="act-review-%s" data-vc-act="%s">'
+                '<div class="act-head">'
+                '<div><h2>ACT review</h2><span class="act-opinion">%s</span></div>'
+                '<div><span class="badge-unconf">UNCONFIRMED</span></div></div>'
+                '<p class="review-text">%s</p></section>'
+                % (_e(vc_id), _e(v["vcenter"]), _e(ACT_OPINION_LABEL), _e(ACT_UNCONFIRMED_MSG))
+            )
+        badge = '<span class="chip">%d%% confidence</span>' % int(vc_card.get("confidence") or 0)
         actor_html = ""
-        if vc_confirmed and vc_card.get("actor"):
+        if vc_card.get("confirmed") and vc_card.get("actor"):
             actor_html = '<p class="act-actor"><b>Actor:</b> %s</p>' % _e(vc_card["actor"])
         checks_html = ""
         if vc_card.get("checks"):
