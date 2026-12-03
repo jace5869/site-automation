@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.153.2 — 2026-12-03
+- **Certificate catalog order:** the job looks for the CSR it attached by the file name as written and in lower case. 1.153.1 searched only in lower case: on a ServiceNow that compares names case-sensitively it attached the CSR a second time (as .txt) and, on a re-run, did not see the host's request - it made a new CSR, replacing the key the host was holding for the first one.
+- **To set up:** nothing - apply the zip.
+
 ## 1.153.1 — 2026-12-03
 - **One ServiceNow request per run (`cert_request_one_ritm`, default `true`):** VMware on-demand, Linux and Windows certificate request jobs open one RITM per selected team (one for the run when one or no team is selected). Each RITM carries its hosts' CSRs, a CSR zip with a manifest when there is more than one, and one work note with the host list and PEMs. Form question **One ServiceNow request for this run?**; `false` = one RITM per CSR as before. The install check takes an issued certificate for each host from a RITM that holds several hosts.
 - **Assignment group:** the job assigns the RITM, waits up to `cert_request_task_wait` seconds (default `120`) for the catalog tasks, assigns every SCTASK, then re-reads them after `cert_request_assign_recheck` seconds (default `10`). A group that ServiceNow changes back is `SA-CERTREQ-06` (a flow, business rule or fixed catalog task group); a refused write is `SA-CERTREQ-01` with the HTTP status; no task is `SA-CERTREQ-07`.
