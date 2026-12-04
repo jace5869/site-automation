@@ -168,7 +168,7 @@ else fail "Check" "rc $rc; $(writes) vs $before; $(grep -E "WOULD CREATE - workf
 run; rc=$?
 got="$(compare)"
 case "$rc|$got" in
-    "0|42 made; []") pass "a run: all 42 workflows made, each node, link, approval, Variables, Job type, Show changes, prompt, survey as the catalog; no portal label but the STIG jobs'" ;;
+    "0|43 made; []") pass "a run: all 43 workflows made, each node, link, approval, Variables, Job type, Show changes, prompt, survey as the catalog; no portal label but the STIG jobs'" ;;
     *) fail "the run" "rc $rc; $got; $(grep -E "SKIPPED - workflow|FAILED|fatal|survey" "$work/out.txt" | head -20)" ;;
 esac
 [ $rc = 0 ] && seed 51
@@ -188,7 +188,7 @@ ncw="$(st "[w.get('ask_variables_on_launch') for w in s['workflow_job_templates'
 before="$(writes)"
 run -e '{"awx_job_id": 52, "awx_job_template_id": 7}'; rc=$?
 n_right="$(grep -c "already right - workflow '" "$work/out.txt")"
-[ $rc = 0 ] && [ "$(writes)" = "$before" ] && [ "$n_right" = 42 ] && pass "a second run: all 42 already right, nothing written" \
+[ $rc = 0 ] && [ "$(writes)" = "$before" ] && [ "$n_right" = 43 ] && pass "a second run: all 43 already right, nothing written" \
     || fail "second run" "rc $rc; $(writes) vs $before; $n_right right; $(grep -E "WOULD|updated|CHANGED|SKIPPED - workflow|fatal" "$work/out.txt" | head -10)"
 [ $rc = 0 ] && seed 52
 
@@ -230,7 +230,7 @@ jt_now="$(st "[n.get('job_type') for w in s['workflow_job_templates'] if w['name
 run -e '{"awx_job_id": 55, "awx_job_template_id": 7, "aap_templates_overwrite": true}'; rc=$?
 jt_now="$(st "[n.get('job_type') for w in s['workflow_job_templates'] if w['name'] == 'Patch with a dry run first' for n in s['nodes'] if n['wf'] == w['id'] and n['identifier'] == 'dry_run']")"
 got="$(compare)"
-[ $rc = 0 ] && [ "$jt_now" = "[None]" ] && [ "$got" = "42 made; []" ] && pass "... aap_templates_overwrite: its nodes made again, as the catalog" \
+[ $rc = 0 ] && [ "$jt_now" = "[None]" ] && [ "$got" = "43 made; []" ] && pass "... aap_templates_overwrite: its nodes made again, as the catalog" \
     || fail "overwrite" "rc $rc; $jt_now; $got; $(grep -E "Patch with a dry run|FAILED|fatal" "$work/out.txt" | head -5)"
 [ $rc = 0 ] && seed 55
 
@@ -256,7 +256,7 @@ run -e '{"awx_job_id": 56, "awx_job_template_id": 7}'; rc=$?
 [ $rc = 0 ] && seed 56
 run -e '{"awx_job_id": 57, "awx_job_template_id": 7, "aap_templates_overwrite": true}'; rc=$?
 got="$(compare)"
-[ $rc = 0 ] && [ "$got" = "42 made; []" ] && has "updated - workflow 'Daily health'" \
+[ $rc = 0 ] && [ "$got" = "43 made; []" ] && has "updated - workflow 'Daily health'" \
     && pass "... aap_templates_overwrite: true takes it over - its nodes as the catalog's" || fail "take over" "rc $rc; $got"
 [ $rc = 0 ] && seed 57
 
