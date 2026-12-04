@@ -291,7 +291,7 @@ def fapolicyd_block_entries(blocks, host, max_per_kind=50):
     for g in blocks or []:
         if not isinstance(g, dict):
             continue
-        prog, path = str(g.get("exe") or ""), str(g.get("path") or "")
+        prog, path = str(g.get("program") or g.get("exe") or ""), str(g.get("path") or "")
         denied = g.get("kind") == "denied"
         es.append(entry("fapolicyd_deny", host, prog + "\n" + path,
                         "fapolicyd %s %s opening %s (%s time(s))" % ("denied" if denied else "would deny", prog or "?", path or "?",

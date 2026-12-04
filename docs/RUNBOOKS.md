@@ -623,6 +623,8 @@ Playbook to this one.
 | `fapolicyd not running` (red) | application allow-listing is off | the [fapolicyd](#fapolicyd-playbooksfapolicydyml) job: why, and the fix to approve |
 | `auditd` not active | denials are not recorded: the job sees none | `systemctl start auditd` |
 | *No denials* while things are blocked | the deny rules do not audit (`deny` or `deny_syslog` instead of `deny_audit`) | `deny_audit` in the rules (the RHEL default rules use it) |
+| *No denials* | each host's window: `nothing denied from <start> to <run time> (since today)` | - |
+| *Denials not read* | fapolicyd and auditd run, but the audit log's denials did not come back (ausearch failed or did not run) - never counted as "no denials" | the host's job output |
 | *Not read* | the host could not be reached | as for any job: the inventory, the credential |
 
 ACT runs only on a host with denials or a problem; the others cost no model call. A host whose ACT status is in
@@ -663,6 +665,14 @@ made. It reads (a Check run too), proposes one line per change, and makes only t
      - that program and that file for a file bind-mounted from the host, container storage's folder (`allow perm=any all :
      dir=/var/lib/containers/storage/overlay/`) for a file inside an image, whose path in the audit log names nothing on
      the host. That rule lets anything in container storage run: prefer rootful containers (quadlet units) on a STIG host.
+   - **A container runtime run from memory** (1.157.0; `podman exec` failing): the runtime runs a copy of itself from
+     memory, so the audit record has `exe=/` (the report says `/ (run from memory: /usr/bin/conmon)`). When it is a
+     container's (container SELinux label, or its command line's or parent's program is a container program), untrusted,
+     and denied opening a trusted shared library: `allow rule: allow perm=open uid=0 trust=0 comm=3 :
+     ftype=application/x-sharedlib trust=1` (uid and comm from the record) into its own `rules.d/05-site-container-runtime.rules`
+     - it must sort before the stock rules. A host that already has that line (by hand) shows "already in
+     05-site-container-runtime.rules". Any other program run from memory is for a person: no rule ever names `exe=/`, and
+     `exe=` only names a program that is a file on the host.
    - **A podman host, before anything is blocked:** a host whose podman storage has images - root's
      (`/var/lib/containers/storage`, or `graphroot` in `/etc/containers/storage.conf`), or a user's own
      (`~/.local/share/containers/storage`, or `rootless_storage_path`) - gets that same `allow rule: allow perm=any all :

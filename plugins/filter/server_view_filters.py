@@ -2045,7 +2045,7 @@ def fapolicyd_server_view(hostvars_list, names, opts=None):
         for idx, b in enumerate(blocks):
             if not isinstance(b, dict):
                 continue
-            prog = str(b.get("exe") or b.get("program") or b.get("comm") or "?").strip()
+            prog = str(b.get("program") or b.get("exe") or b.get("comm") or "?").strip()
             path = str(b.get("path") or b.get("obj") or b.get("file") or "?").strip()
             cnt_b = int(b.get("count") or 1)
             b_perm = b.get("kind") in ("would", "would deny") or bool(b.get("permissive")) or permissive or ("would" in str(b.get("action") or "").lower())

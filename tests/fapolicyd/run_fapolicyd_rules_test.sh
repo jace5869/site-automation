@@ -140,14 +140,21 @@ if tool == "ausearch":
     if not h.get("events"):
         print("<no matches>", file=sys.stderr); sys.exit(1)
     now = time.strftime("%m/%d/%Y %H:%M:%S", time.localtime(time.time() + 5))
-    for n, (exe, path, sc, resp, by) in enumerate(h["events"]):
+    for n, ev in enumerate(h["events"]):
+        exe, path, sc, resp, by = ev[:5]
+        x = ev[5] if len(ev) > 5 else {}       # 1.157.0: the record's other fields (proctitle, comm, subj, obj, trust)
         print("----")
-        print("type=PATH msg=audit(%s.000:1%d) : item=0 name=%s inode=1 mode=file,755" % (now, n, path))
-        print("type=SYSCALL msg=audit(%s.000:1%d) : arch=x86_64 syscall=%s success=%s exe=%s uid=root" % (now, n, sc, "no" if resp == "deny" else "yes", exe))
+        if x.get("proctitle"):
+            print("type=PROCTITLE msg=audit(%s.000:1%d) : proctitle=%s" % (now, n, x["proctitle"]))
+        print("type=PATH msg=audit(%s.000:1%d) : item=0 name=%s inode=1 mode=file,755%s" % (now, n, path, (" obj=" + x["obj"]) if x.get("obj") else ""))
+        print("type=SYSCALL msg=audit(%s.000:1%d) : arch=x86_64 syscall=%s success=%s ppid=%s pid=%s exe=%s uid=root%s%s" % (
+            now, n, sc, "no" if resp == "deny" else "yes", x.get("ppid", "1"), x.get("pid", "2"), exe,
+            (" comm=" + x["comm"]) if x.get("comm") else "", (" subj=" + x["subj"]) if x.get("subj") else ""))
         no = num.get("deny_audit" if by == "deny" else by, 0)
         # the first event as an old ausearch prints it: fan_type=1, fan_info in hex (as the kernel writes it)
         ft, fi = ("1", "%X" % no) if n == 0 else ("rule_info", str(no))
-        print("type=FANOTIFY msg=audit(%s.000:1%d) : resp=%s fan_type=%s fan_info=%s" % (now, n, resp, ft, fi))
+        print("type=FANOTIFY msg=audit(%s.000:1%d) : resp=%s fan_type=%s fan_info=%s%s" % (now, n, resp, ft, fi,
+              "".join(" %s=%s" % (k, x[k]) for k in ("subj_trust", "obj_trust") if k in x)))
     sys.exit(0)
 if tool == "fapolicyd-cli":
     if "--list" in args:
@@ -427,6 +434,41 @@ ls -d "${TMPDIR:-/tmp}"/*.fapolicyd-rules >/dev/null 2>&1 && bad "  ... the way 
 ps -eo args= | command grep -qx "sleep 617" && bad "  ... a guard still waits on the host" || ok "  ... the guard disarmed (nothing waits)"
 check "  ... the report: rolled back, Ansible could not run, it runs there again" \
       'any(row[0] == "ra05.example.mil" and row[1] == "rolled back" and "Ansible could not run a module" in row[5] and "Ansible runs there again" in row[5] for row in s["Trust and rules: what this run did"]["rows"])'
+
+# ---- 1.157.0 (ra06): a container runtime run from memory (exe=/, comm=3: podman exec) denied a trusted shared library -
+# the field's own rule offered, in 05-site-container-runtime.rules (before the stock rules), never exe=/; approved: the
+# file written and loaded; run again: "already in 05-site-container-runtime.rules", nothing offered
+FIELD_RULE="allow perm=open uid=0 trust=0 comm=3 : ftype=application/x-sharedlib trust=1"
+d="$work/ra06/etc"; mkdir -p "$d/rules.d" "$d/trust.d"
+cp "$work/ra04/etc/fapolicyd.conf" "$d/fapolicyd.conf"
+for f in 10-languages.rules 41-shared-obj.rules 90-deny-execute.rules; do cp "$work/ra01/etc/rules.d/$f" "$d/rules.d/$f"; done
+"$py" - "$work/hosts.json" <<'EOPY'
+import json, sys
+h = json.load(open(sys.argv[1]))
+h["ra06"] = {"installed": True, "active": "active", "restarts": ["active"],
+             "events": [["/", "/lib64/libsystemd.so.0", "openat", "deny", "deny",
+                         {"proctitle": "/usr/bin/conmon --api-version 1 -c 0123456789ab", "comm": "3", "ppid": "99030", "pid": "99031",
+                          "subj": "system_u:system_r:container_runtime_t:s0", "obj": "system_u:object_r:lib_t:s0",
+                          "subj_trust": "no", "obj_trust": "yes"}]]}
+json.dump(h, open(sys.argv[1], "w"))
+EOPY
+PATH="$work/bin:$PATH" FAKE_FA_WORK="$work" FAKE_FA_HOST=ra06 fagenrules >/dev/null
+printf '#!/bin/sh\nFAKE_FA_HOST=ra06 exec "%s" "$@"\n' "$py" > "$work/py-ra06"; chmod 755 "$work/py-ra06"
+printf 'all:\n  hosts:\n    ra06.example.mil: {ansible_connection: local, ansible_become: false, ansible_python_interpreter: %s, fapolicyd_dir: %s}\n' "$work/py-ra06" "$d" > "$work/inv6.yml"
+INV="$work/inv6.yml" run ra06
+# the job's own CHANGE: lines (its debug task), not the report's sections
+grep -qF "CHANGE: allow rule: $FIELD_RULE" "$work/out.txt" && ! grep -qF "exe=/ " "$work/out.txt" \
+    && ok "1.157.0: a container runtime run from memory: the field's rule offered, never exe=/" || bad "runtime: no offer" 30
+check "  ... the report names it: run from memory (conmon), a container runtime's own rules file" \
+      'any(row[2] == "/ (run from memory: /usr/bin/conmon)" and row[8] == "container runtime run from memory" for row in s["What fapolicyd blocked"]["rows"])'
+INV="$work/inv6.yml" run ra06 -e "{\"fapolicyd_approved\": [\"allow rule: $FIELD_RULE\"]}"
+[ "$rc" = 0 ] && grep -qxF "$FIELD_RULE" "$d/rules.d/05-site-container-runtime.rules" && ! [ -e "$d/rules.d/36-site-approved.rules" ] \
+    && [ "$(command grep -v '^#' "$d/compiled.rules" | head -1)" = "$FIELD_RULE" ] \
+    && ok "  ... approved: in 05-site-container-runtime.rules (not 36-site-approved.rules), loaded before the stock rules" \
+    || bad "runtime approved: rc $rc, $(cat "$d/rules.d/05-site-container-runtime.rules" 2>&1)" 40
+INV="$work/inv6.yml" run ra06
+! grep -qF "CHANGE: allow rule: $FIELD_RULE" "$work/out.txt" && grep -q "already in 05-site-container-runtime.rules" "$work/out.txt" \
+    && ok "  ... run again: already in 05-site-container-runtime.rules, nothing offered" || bad "runtime rerun: offered again" 30
 
 # ---- 1.67.0 part E: "fapolicyd - allow this" (playbooks/fapolicyd_allow.yml): one denial, the one change for it ---------------
 # a stand-in AAP serves the report job's site_findings (the denial of /opt/app/tool by bash on ra04, as the fapolicyd job

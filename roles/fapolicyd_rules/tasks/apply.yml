@@ -41,7 +41,7 @@
       {{ _fr_back }}
       {{ lookup('ansible.builtin.file', role_path ~ '/../fapolicyd_fix/files/fapolicyd_restore.sh') }}
       restore {{ _fr.active | quote }}
-    _fr_rules_changed: "{{ (_fr_plan.add + _fr_plan.rename) | length > 0 or _fr_plan.remove | length > 0 }}"
+    _fr_rules_changed: "{{ (_fr_plan.add + _fr_plan.add_runtime | default([]) + _fr_plan.rename) | length > 0 or _fr_plan.remove | length > 0 }}"
   block:
     - name: Fapolicyd rules | a folder for the way back
       ansible.builtin.tempfile:
@@ -129,6 +129,19 @@
         group: "{{ _fr.trust_ref.group }}"
         mode: "0644"
       when: _fr_plan.add | length > 0
+
+    # 1.157.0: a container runtime run from memory (exe=/) denied a trusted shared library - its rule in a file of its own
+    # that sorts before the stock rules (the job's own file is reached after 30-patterns, which denies it first)
+    - name: Fapolicyd rules | the container runtime's rule approved, in 05-site-container-runtime.rules
+      ansible.builtin.copy:
+        dest: "{{ _fr.runtime_rules }}"
+        content: >-
+          {{ _fr.runtime_managed | default([]) | fapolicyd_rules_job_file(_fr_plan.add_runtime, 'playbooks/fapolicyd.yml',
+             'a container runtime run from memory, trusted shared libraries only') }}
+        owner: "{{ _fr.trust_ref.owner }}"
+        group: "{{ _fr.trust_ref.group }}"
+        mode: "0644"
+      when: _fr_plan.add_runtime | default([]) | length > 0
 
     - name: Fapolicyd rules | rules commented out, marked
       ansible.builtin.copy:
