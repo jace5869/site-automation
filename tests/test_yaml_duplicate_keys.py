@@ -22,7 +22,7 @@ class _NoDupLoader(yaml.SafeLoader):
 def _mapping(loader, node, deep=False):
     seen = set()
     for knode, _ in node.value:
-        if knode.tag == "tag:yaml.org,2002:merge":
+        if knode.tag.endswith(":merge"):       # a merge key (<<)
             continue
         key = loader.construct_object(knode, deep=deep)
         try:
