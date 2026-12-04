@@ -228,7 +228,7 @@ def write_run(folder, run, items, check_mode=False, replace=False, now=None):
                  "public_key_sha256": meta["public_key_sha256"], "key": meta["key"], "key_path": str(it.get("key_path", "")),
                  "key_bits": int(it.get("key_bits") or 0), "ssh_was_on": it.get("ssh_was_on"), "old_cert_sha256": str(it.get("old_cert_sha256", "")),
                  "old_cert_expires": str(it.get("old_cert_expires", "")), "esxi": str(it.get("esxi", "")), "time": _now_iso(now),
-                 "status": "pending"}
+                 "host_uuid": str(it.get("host_uuid", "")).strip().lower(), "status": "pending"}
         entries.append(entry)
         rec.update(dir=folder.path(run_id), public_key_sha256=meta["public_key_sha256"], csr_sha256=meta["csr_sha256"], cn=entry["cn"],
                    sans=meta["sans"], csr=csr_text)
@@ -341,6 +341,7 @@ def read_inbox(folder, files, inbox, exts, max_bytes, bundle_cas, trust_check=Tr
                                    fewer_names=fewer_names, verify_name=verify_name, now=now)
         matched.append({"name": entry.get("host"), "host": entry.get("host"), "vcenter": entry.get("vcenter", ""), "run": run,
                         "key_path": entry.get("key_path", ""), "fqdn": entry.get("cn", ""), "expected_pubkey_sha256": pk,
+                        "host_uuid": entry.get("host_uuid", ""),
                         "expected_sans": entry.get("sans") or [], "old_cert_sha256": entry.get("old_cert_sha256", ""),
                         "cert": ver["cert"], "chain": ver["chain"] if trust_check else [dict(describe_cert(x, now), from_bundle=False) for _, x in cas],
                         "source": fname, "problems": ver["problems"], "code": ver["code"], "ok": ver["ok"],

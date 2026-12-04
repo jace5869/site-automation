@@ -106,9 +106,9 @@
       {%- for h in _esx_ready if h.ssh_running is sameas false -%}{%- set _ = out.append({'name': h.name, 'on': true}) -%}{%- endfor -%}
       {{ out }}
 
-- name: ESXi SSH install | which hosts SSH was turned on for, and the ones it failed on
+- name: ESXi SSH install | which hosts SSH was turned on for (off again at the end - a start that failed or timed out too), and the ones it failed on
   ansible.builtin.set_fact:
-    _esx_ssh_started: "{{ _esx_ssh_on.ssh | default([]) | rejectattr('status', 'equalto', 'failed') | map(attribute='name') | list }}"
+    _esx_ssh_started: "{{ _esx_ssh_on.ssh | default([]) | map(attribute='name') | list }}"
     _esx_refused: "{{ _esx_refused + _esx_ssh_failed }}"
     _esx_ready: "{{ _esx_ready | rejectattr('name', 'in', _esx_ssh_failed | map(attribute='name') | list) | list }}"
   vars:
@@ -131,9 +131,10 @@
       vcenter: "{{ item.vcenter }}"
       run: "{{ item.run }}"
       key_path: "{{ item.key_path }}"
-      cert_pem: "{{ item.cert.pem }}"
+      cert_pem: "{{ item.cert | esxi_ssh_cert_bundle(item.chain | default([])) }}"
       cert_pubkey_sha256: "{{ item.cert.public_key_sha256 }}"
       stamp: "{{ _esx_stamp }}"
+      host_uuid: "{{ item.host_uuid }}"
     _esx_finish_action: none
   loop: "{{ _esx_ready }}"
   loop_control:
@@ -143,8 +144,8 @@
 - name: ESXi SSH install | what play 2 does
   ansible.builtin.debug:
     msg: >-
-      {{ _esx_ready | length }} host(s): over SSH the staged key is checked against the certificate, rui.crt and rui.key
+      {{ _esx_ready | length }} host(s): over SSH the host's UUID and the staged key are checked against vCenter and the certificate, rui.crt and rui.key
       backed up as rui.crt.{{ _esx_stamp }}.bak / rui.key.{{ _esx_stamp }}.bak, the certificate and the key written,
-      /sbin/auto-backup.sh run, hostd and vpxa restarted{{ ' - DRY RUN: nothing is written' if ansible_check_mode else '' }}.
+      /sbin/auto-backup.sh run, hostd, vpxa and rhttpproxy restarted{{ ' - DRY RUN: nothing is written' if ansible_check_mode else '' }}.
       {{ ('Refused: ' ~ (_esx_refused | map(attribute='name') | join(', '))) if _esx_refused else '' }}
       {{ ('Installed already: ' ~ (_esx_done_already | map(attribute='name') | join(', '))) if _esx_done_already else '' }}

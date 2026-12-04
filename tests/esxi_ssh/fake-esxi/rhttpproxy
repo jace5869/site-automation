@@ -1,0 +1,18 @@
+#!/bin/sh
+# The fake rhttpproxy: on ESXi 8 it is rhttpproxy that serves 443 with /etc/vmware/ssl/rui.crt + rui.key (Broadcom KB 377969) -
+# here a python https server. A marker /etc/vmware/rhttpproxy-fail-once makes ONE restart fail (consumed): the put-back test.
+PID=/var/run/rhttpproxy.pid
+stop() { [ -f $PID ] && kill "$(cat $PID)" 2>/dev/null; rm -f $PID; sleep 0.3; }
+start() {
+    if [ -f /etc/vmware/rhttpproxy-fail-once ]; then rm -f /etc/vmware/rhttpproxy-fail-once; echo "rhttpproxy failed to start (test marker)"; return 1; fi
+    nohup python3 /usr/local/bin/fake_https.py >/var/log/fake-rhttpproxy.log 2>&1 &
+    echo $! > $PID; sleep 0.5; kill -0 "$(cat $PID)" 2>/dev/null || { echo "rhttpproxy did not start"; return 1; }
+    echo "rhttpproxy started"
+}
+case "$1" in
+    start) start ;;
+    stop) stop ;;
+    restart) stop; start ;;
+    status) [ -f $PID ] && kill -0 "$(cat $PID)" 2>/dev/null && echo "rhttpproxy is running" || { echo "rhttpproxy is not running"; exit 3; } ;;
+    *) echo "usage: rhttpproxy start|stop|restart|status"; exit 2 ;;
+esac

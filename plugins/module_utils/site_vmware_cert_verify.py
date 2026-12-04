@@ -56,6 +56,7 @@ ERROR_CODES = {
     "SA-VMCERT-30": "The install failed and the put-back failed too: the host may serve no working certificate - restore /etc/vmware/ssl/rui.crt.<stamp>.bak and rui.key.<stamp>.bak over SSH or the DCUI, then /etc/init.d/hostd restart; /etc/init.d/vpxa restart",
     "SA-VMCERT-31": "Pick ESXi hosts only: a vCenter's own certificate is requested and installed with VMware - certificate request and its install workflow",
     "SA-VMCERT-32": "A certificate in the inbox matches no pending CSR key: it is listed, never installed - remove it from the inbox, or run the CSR job for its host first",
+    "SA-VMCERT-33": "The host reached over SSH is not the host vCenter names (its UUID differs), or vCenter gave no UUID: check vmware_esxi_ssh_address_map and DNS; nothing was made or written",
 }
 
 PEM_BLOCK = re.compile(

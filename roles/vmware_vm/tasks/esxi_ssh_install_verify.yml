@@ -1,9 +1,13 @@
 ---
 # ESXi CERTIFICATE INSTALL OVER SSH - play 3 of 5 (playbooks/vmware_esxi_ssh_install_approved.yml), on the AAP side:
-# what each host said, then for the hosts that wrote the certificate: port 443 must serve it, vCenter must show the host
-# connected (reconnected with the new thumbprint when it dropped) and show the certificate (vmware_esxi_ssh_vcenter_shows).
-# Decides what play 4 does on each host: clean (the staged key removed) after a verified install, put_back (the backup
-# over rui.crt/rui.key, hostd and vpxa restarted) after a failed one, nothing when nothing was written.
+# what each host said, then for the hosts that wrote the certificate: port 443 must serve it (checked on its own - vCenter
+# down or not), vCenter must show the host connected (reconnected with the new thumbprint when it dropped) and show the
+# certificate (vmware_esxi_ssh_vcenter_shows). Decides what play 4 does on each host:
+#   clean     - port 443 serves it and vCenter shows it: installed, the staged key removed
+#   put_back  - port 443 does not serve it (or the swap failed): the backup over rui.crt/rui.key, the services restarted
+#   inspect   - the install script gave no status (the session dropped): the live pair checked, put back when it does not match
+#   none      - nothing was written (refused by the script, a dry run), or the certificate is live but vCenter does not confirm
+#               it (FAILED with the step to fix; the staged key stays until a run sees vCenter show it)
 - name: ESXi SSH install | what each host printed back
   ansible.builtin.set_fact:
     _esx_results: >-
@@ -42,22 +46,32 @@
       {%- for v in _esx_verified.verified | default([]) -%}{%- set _ = ver.update({v.name: v}) -%}{%- endfor -%}
       {%- for r in _esx_results -%}
       {%-   set st = r.result.status -%}
+      {%-   set rcs = ' (restart exit codes: hostd ' ~ (r.result.vars.hostd_rc | default('?')) ~ ', vpxa ' ~ (r.result.vars.vpxa_rc | default('?')) ~ ', rhttpproxy ' ~ (r.result.vars.rhttpproxy_rc | default('?')) ~ ')' -%}
       {%-   if st == 'installed' and ver[r.name].status | default('') == 'verified' -%}
       {%-     set _ = out.update({r.name: {'action': 'clean', 'status': 'installed', 'code': '', 'reason': '', 'done': ver[r.name].done}}) -%}
-      {%-   elif st == 'installed' -%}
+      {%-   elif st == 'installed' and not (ver[r.name].tls_ok | default(false)) -%}
       {%-     set v = ver[r.name] | default({'reason': 'not verified', 'code': 'SA-VMCERT-17', 'done': []}) -%}
-      {%-     set _ = out.update({r.name: {'action': 'put_back', 'status': 'failed', 'code': 'SA-VMCERT-29',
-                                           'reason': 'installed, but ' ~ v.reason ~ ((' (hostd restart exit ' ~ r.result.vars.hostd_rc ~ ')') if (r.result.vars.hostd_rc | default('0')) != '0' else ''), 'done': v.done}}) -%}
+      {%-     set _ = out.update({r.name: {'action': 'put_back', 'status': 'failed', 'code': 'SA-VMCERT-29', 'reason': 'installed, but ' ~ v.reason ~ rcs, 'done': v.done}}) -%}
+      {%-   elif st == 'installed' -%}
+      {%-     set v = ver[r.name] | default({'reason': 'vCenter did not confirm it', 'code': 'SA-VMCERT-17', 'done': []}) -%}
+      {%-     set _ = out.update({r.name: {'action': 'none', 'status': 'failed', 'code': 'SA-VMCERT-17', 'reason': 'SA-VMCERT-17: the certificate is live on port 443, but ' ~ v.reason ~ ' - not recorded as installed; the staged key stays; run the workflow again once vCenter shows the host connected with it', 'done': v.done}}) -%}
+      {%-   elif st in ['put_back', 'put_back_unsaved'] -%}
+      {%-     set code = 'SA-VMCERT-29' if st == 'put_back' else 'SA-VMCERT-30' -%}
+      {%-     set _ = out.update({r.name: {'action': 'none', 'status': 'failed', 'code': code, 'reason': code ~ ': the swap failed on the host and the backup was put back by the script' ~ (' - BUT auto-backup.sh failed: a reboot brings the new pair back; on the host run /sbin/auto-backup.sh (or restore rui.crt/rui.key.' ~ (r.result.vars.backup | default(_esx_stamp)) ~ '.bak and run it)' if st == 'put_back_unsaved' else ''), 'done': []}}) -%}
       {%-   elif st == 'write_failed' -%}
-      {%-     set _ = out.update({r.name: {'action': 'put_back', 'status': 'failed', 'code': 'SA-VMCERT-29', 'reason': 'rui.crt/rui.key could not be written after the backup', 'done': []}}) -%}
+      {%-     set _ = out.update({r.name: {'action': 'put_back', 'status': 'failed', 'code': 'SA-VMCERT-29', 'reason': 'rui.crt/rui.key could not be renamed into place after the backup', 'done': []}}) -%}
       {%-   elif st == 'skipped' -%}
       {%-     set _ = out.update({r.name: {'action': 'none', 'status': 'would install', 'code': '', 'reason': '', 'done': []}}) -%}
       {%-   elif st == 'no_key' -%}
       {%-     set _ = out.update({r.name: {'action': 'none', 'status': 'refused', 'code': 'SA-VMCERT-27', 'reason': 'SA-VMCERT-27: the staged key ' ~ r.key_path ~ ' is not on the host (nothing was changed). Fix: run VMware - ESXi CSR over SSH again and have the PKI issue a new certificate', 'done': []}}) -%}
       {%-   elif st in ['key_mismatch', 'cert_mismatch'] -%}
       {%-     set _ = out.update({r.name: {'action': 'none', 'status': 'refused', 'code': 'SA-VMCERT-28', 'reason': 'SA-VMCERT-28: the staged key ' ~ r.key_path ~ ' is not the key of this certificate (' ~ st ~ ': ' ~ (r.result.vars.key_pubkey_sha256 | default(r.result.vars.cert_pubkey_sha256 | default('?'))) ~ ' vs ' ~ r.cert.public_key_sha256 ~ '; nothing was changed). Fix: run VMware - ESXi CSR over SSH again', 'done': []}}) -%}
+      {%-   elif st == 'wrong_host' -%}
+      {%-     set _ = out.update({r.name: {'action': 'none', 'status': 'refused', 'code': 'SA-VMCERT-33', 'reason': 'SA-VMCERT-33: the host reached over SSH has UUID ' ~ (r.result.vars.uuid | default('?')) ~ ', vCenter names ' ~ r.name ~ ' with UUID ' ~ r.host_uuid ~ ' - not the same host (vmware_esxi_ssh_address_map, DNS); nothing was written', 'done': []}}) -%}
+      {%-   elif st in ['unreachable', 'error'] -%}
+      {%-     set _ = out.update({r.name: {'action': 'inspect', 'status': 'unknown', 'code': 'SA-VMCERT-26', 'reason': 'SA-VMCERT-26: the SSH step on ' ~ r.name ~ ' ended without a status (' ~ (r.result.detail or st) ~ '): the live pair is inspected and put back when it does not match', 'done': []}}) -%}
       {%-   else -%}
-      {%-     set _ = out.update({r.name: {'action': 'none', 'status': 'refused', 'code': 'SA-VMCERT-26', 'reason': 'SA-VMCERT-26: the SSH step on ' ~ r.name ~ ' ' ~ ('failed: ' ~ r.result.detail if st in ['unreachable', 'error'] else 'said ' ~ st ~ ' ' ~ (r.result.detail or '')) ~ ' (nothing was changed on the host)', 'done': []}}) -%}
+      {%-     set _ = out.update({r.name: {'action': 'none', 'status': 'refused', 'code': 'SA-VMCERT-26', 'reason': 'SA-VMCERT-26: the SSH step on ' ~ r.name ~ ' said ' ~ st ~ ' ' ~ (r.result.detail or '') ~ ' (nothing was changed on the host)', 'done': []}}) -%}
       {%-   endif -%}
       {%- endfor -%}
       {{ out | to_json | from_json }}

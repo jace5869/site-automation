@@ -78,11 +78,6 @@
 ## address or address:port}.
 # vmware_esxi_ssh_address_map: {}
 
-## The staged key's folder on the host: /etc/vmware/ssl is saved by /sbin/auto-backup.sh (files with
-## the sticky bit), so the key - rui-pending-<run>.key, 0400 root - survives a reboot until the
-## certificate is installed.
-# vmware_esxi_ssh_key_dir: /etc/vmware/ssl
-
 ## The install's verification: port 443 (vmware_cert_install_host_port / host_tls_map) must serve
 ## the new certificate and vCenter must show the host connected - and show the certificate itself
 ## (false = what vCenter shows is reported, not required: a vCenter that keeps its copy a while, a
