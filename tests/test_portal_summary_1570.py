@@ -64,6 +64,17 @@ class VerifySummary(unittest.TestCase):
         self.assertIn("_portal_verify_paste", lines["when"])
 
 
+    def test_a_red_deploy_fails_after_its_summary(self):
+        main = _load("main.yml")
+        names = [t.get("name") for t in main]
+        inc = next(t for t in main if t.get("name") == "Report | emit plain-text summary, logs, and optional HTML report")
+        self.assertIs(inc["vars"]["_portal_report_fail_later"], True)
+        self.assertEqual(names[-1], "Report | fail play when blocking checks failed")
+        self.assertLess(names.index("Verify | summary"), len(names) - 1)
+        early = next(t for t in _load("report.yml") if t.get("name") == "Report | fail play when blocking checks failed")
+        self.assertIn("_portal_report_fail_later", early["when"])     # check-only and hard-stop runs still stop in report.yml
+
+
 class UrlAnswers(unittest.TestCase):
     def _url(self, healthz_rc, c41):
         fact = next(t["ansible.builtin.set_fact"] for t in _walk(_load("check_after.yml"))

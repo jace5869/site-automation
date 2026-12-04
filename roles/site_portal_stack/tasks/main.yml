@@ -1712,6 +1712,8 @@
 
 - name: Report | emit plain-text summary, logs, and optional HTML report
   ansible.builtin.include_tasks: report.yml
+  vars:
+    _portal_report_fail_later: true
   when: _portal_preflight_done | default(false) | bool
 
 # ---------------------------------------------------------------- verify
@@ -1887,3 +1889,9 @@
           'Optional (1.68.1): ' ~ portal_config_dir ~ '/nginx-stigman-links.conf - scorecard links that open the review'
           ~ ' (stigman_link_style: open; docs/CKL_IMPORT.md, "Links that open the review").',
           (_portal_lines.content | b64decode).splitlines() | reject('match', '^#') | list] }}
+
+# 1.157.0: the deploy's result, after the summary above (report.yml leaves it to here on a real deploy)
+- name: Report | fail play when blocking checks failed
+  ansible.builtin.fail:
+    msg: "{{ _portal_report_obj.result_line }} (see {{ _portal_report_obj.log_path }})"
+  when: (_portal_preflight_done | default(false) | bool) and _portal_report_obj is defined and _portal_report_obj.result_status == 'FAIL'
