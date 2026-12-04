@@ -243,6 +243,15 @@ if (accApp) {
 
   function wireAdRow(btn) {
     btn.addEventListener("click", () => {
+      // 1.156.1: a row from all.yml carries no AD objectGUID - look its name up in AD; the admin picks the AD result
+      if (!btn.dataset.objectGuid && adQuery) {
+        const dn = btn.dataset.dn || "";
+        const cnFromDn = /^cn=([^,]+),/i.exec(dn);
+        adQuery.value = (cnFromDn ? cnFromDn[1] : "") || btn.dataset.sam || btn.dataset.cn || btn.dataset.displayName || "";
+        if (adStatus) adStatus.textContent = "From all.yml - looking it up in AD: pick the result below to grant.";
+        runAdSearch();
+        return;
+      }
       applyTarget({
         id: btn.dataset.adId,
         target_type: btn.dataset.targetType,

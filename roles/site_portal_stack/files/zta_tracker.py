@@ -179,6 +179,9 @@ _STATUS_MAP = {
 }
 
 _COMP_MAP = {re.sub(r"[^a-z0-9]+", "", c.lower()): c for c in COMPONENTS + _LEGACY_COMPONENTS}
+# 1.156.1: workbooks also write AppSS-CAM as AppSS-ICAM (Identity, Credential and Access Management)
+_COMP_ALIASES = {"AppSS-ICAM": "AppSS-CAM"}
+_COMP_MAP.update({re.sub(r"[^a-z0-9]+", "", k.lower()): v for k, v in _COMP_ALIASES.items()})
 
 _ITEM_COL_ALIASES = {
     "code": "code",
@@ -288,6 +291,7 @@ _MISSING_COLUMN_WARNING = (
 _ITEM_HEADERS = {
     **_ITEM_COL_ALIASES, **_COMP_MAP,
     **{norm_key_token(h): c for h, c in zip(COMPONENT_HEADERS, COMPONENTS)},
+    **{norm_key_token("Thunderdome Component (%s)" % k): v for k, v in _COMP_ALIASES.items()},
 }
 
 

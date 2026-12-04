@@ -39,7 +39,7 @@
           'mem_warn_pct': vm_health_mem_warn_pct | float, 'mem_crit_pct': vm_health_mem_crit_pct | float,
           'clock_warn_seconds': vm_health_clock_warn_seconds | float, 'clock_crit_seconds': vm_health_clock_crit_seconds | float,
           'time_zone': report_time_zone | default('', true),
-          'max_rows': vm_health_max_rows | int, 'datacenter': vmware_datacenter | default('', true)} }}
+          'max_rows': vm_health_max_rows | int, 'alarm_info': vm_health_alarm_info | default([]), 'datacenter': vmware_datacenter | default('', true)} }}
 
 - name: VMware | the report
   ansible.builtin.set_fact:
