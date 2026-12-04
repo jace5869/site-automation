@@ -1,6 +1,6 @@
 /* 1.153.0 / 1.157.0: Operations VI & NetApp tabbed workspace
    Tabs: Overview (with v2+v3 Alert Workspace), VMware, NetApp, What breaks.
-   Feeds: /portal/api/ops (live vCenter, ONTAP, SolarWinds & NetApp DB data) + /portal/api/ops/alerts (acknowledge / undo).
+   Feeds: /portal/api/ops (live vCenter, ONTAP, SolarWinds & NetApp DB data). Alerts are read-only (no acknowledge).
    In-place keyed DOM refresh (45s), window.portalResponseJson for every fetch.
    Strict CSP: pure DOM/SVG APIs only (no HTML string injection, no inline style attributes). */
 (function () {
@@ -10,7 +10,6 @@
   if (!ROOT) return;
 
   var SRC = ROOT.getAttribute("data-src") || "/portal/api/ops";
-  var ALERTS_SRC = ROOT.getAttribute("data-alerts-src") || "/portal/api/ops/alerts";
   var FB_SRC = ROOT.getAttribute("data-feedback-src") || "/portal/api/ops/feedback";
   var FB_LIST = ROOT.getAttribute("data-feedback-list") || "/portal/ops/feedback";
   var BASE = ROOT.getAttribute("data-base") || "/portal/";
@@ -82,13 +81,7 @@
     showAllVols: false,
     perfMode: "lat",
     wbSel: null,
-    alertDrawerKey: null,
-    alertDrawerAutoInit: false,
-    alertPicks: {},
     dataAtHm: "",
-    alertModal: null,
-    alertErr: "",
-    alertBusy: false,
     hasRendered: false,
     fetching: false,
     reqSeq: 0,
@@ -243,11 +236,7 @@
       a && typeof a === "object" && !Array.isArray(a) &&
       typeof a.key === "string" && a.key &&
       (a.pri === "P1" || a.pri === "P2" || a.pri === "P3") &&
-      typeof a.title === "string" &&
-      typeof a.state === "string" &&
-      typeof a.handled === "boolean" &&
-      typeof a.first_seen === "number" &&
-      Array.isArray(a.history)
+      typeof a.title === "string"
     );
   }
 
@@ -367,10 +356,6 @@
     var al = (ST.data && ST.data.alerts) || {};
     if (Array.isArray(al.items)) return al.items;
     return [].concat(al.p1 || [], al.p2 || [], al.p3 || []);
-  }
-
-  function canActAlerts() {
-    return !!(ST.data && ST.data.me && ST.data.me.can_act_alerts);
   }
 
   function expandHref() {
@@ -561,137 +546,6 @@
     });
   }
 
-  /* ---- Alert Acknowledge / Undo POST (/portal/api/ops/alerts) ----
-     Each item names the alert INSTANCE the operator saw (key + severity + first_seen): the server refuses (409)
-     when the live alert differs in any of them. */
-  function alertItem(a, k) {
-    return {key: k, sev: a ? a.pri : "", first_seen: a ? a.first_seen : null, title: a ? a.title : k};
-  }
-
-  function submitAlertAction(action, keys, opts) {
-    if (!canActAlerts() || !keys || !keys.length || ST.alertBusy) return;
-    opts = opts || {};
-    var items;
-    if (Array.isArray(opts.items) && opts.items.length) {
-      items = opts.items;
-    } else {
-      var byKey = {};
-      allAlertsList().forEach(function (a) { byKey[a.key] = a; });
-      items = keys.map(function (k) { return alertItem(byKey[k], k); });
-    }
-    var payload = {action: action, items: items};
-    if (opts.note) payload.note = String(opts.note).trim();
-
-    ST.alertBusy = true;
-    ST.alertErr = "";
-    renderAlertModal();
-
-    fetch(ALERTS_SRC, {
-      method: "POST",
-      credentials: "same-origin",
-      headers: {"Content-Type": "application/json", "X-Portal-Token": csrfToken()},
-      body: JSON.stringify(payload)
-    }).then(function (r) {
-      return readResponseJson(r).then(function (d) { return {ok: r.ok, status: r.status, d: d}; });
-    }).then(function (res) {
-      ST.alertBusy = false;
-      if (res.ok) {
-        ST.alertModal = null;
-        ST.alertErr = "";
-        if (opts.clearPicks) ST.alertPicks = {};
-        var verb = action === "ack" ? "Acknowledged" : "Undone";
-        showToast(verb + " " + items.length + " alert" + (items.length === 1 ? "" : "s"));
-        renderAlertModal();
-        fetchData(false);
-      } else {
-        var msg = (res.d && res.d.error) || (
-          res.status === 409 ? "alert changed - reload" :
-          res.status === 403 ? "Not permitted: Run or Admin role required." :
-          "Not saved - check again."
-        );
-        ST.alertErr = msg;
-        ST.alertModal = null;
-        renderAlertModal();
-        showToast(msg);
-        fetchData(false);
-      }
-    }).catch(function () {
-      ST.alertBusy = false;
-      ST.alertErr = "Not saved - check again.";
-      ST.alertModal = null;
-      renderAlertModal();
-      showToast("Not saved - check again.");
-      fetchData(false);
-    });
-  }
-
-  function openAlertModal(mode, keys, clearPicks) {
-    if (!canActAlerts() || !keys || !keys.length) return;
-    var byKey = {};
-    allAlertsList().forEach(function (a) { byKey[a.key] = a; });
-    var first = byKey[keys[0]];
-    var label = keys.length === 1 ? ((first && first.title) || keys[0]) : (keys.length + " selected alerts");
-    var snapItems = keys.map(function (k) { return alertItem(byKey[k], k); });
-    ST.alertModal = {
-      mode: mode,
-      keys: keys.slice(),
-      items: snapItems,
-      label: label,
-      clearPicks: !!clearPicks
-    };
-    renderAlertModal();
-    var target = document.getElementById("vn-aw-note");
-    if (target) target.focus();
-  }
-
-  function closeAlertModal() {
-    if (!ST.alertModal) return;
-    ST.alertModal = null;
-    renderAlertModal();
-  }
-
-  function renderAlertModal() {
-    if (!UI.modalHost) return;
-    var m = ST.alertModal;
-    if (!m) {
-      UI.modalHost.hidden = true;
-      return;
-    }
-    var titleTxt = "Acknowledge " + (m.keys.length === 1 ? "alert" : (m.keys.length + " alerts"));
-
-    var formKids = [
-      el("div", "vn-modal-hd", [
-        el("h3", "", titleTxt, {id: "vn-aw-pop-title"}),
-        el("button", "vn-btn sm", "×", {type: "button", "data-act": "modal-cancel", "aria-label": "Close dialog", title: "Close dialog"})
-      ]),
-      el("div", "vn-modal-bd", [
-        el("div", "vn-aw-pop-sub", m.label),
-        el("div", "vn-aw-field", [
-          el("label", "", "Note (optional)", {"for": "vn-aw-note"}),
-          el("input", "vn-aw-input", null, {
-            id: "vn-aw-note", name: "note", type: "text", maxlength: "300",
-            placeholder: "e.g. Checking management interface…",
-            "aria-label": "Optional note"
-          })
-        ]),
-        el("div", "vn-aw-pop-hint", "Stays visible and greyed out in the list; excluded from P1/P2 counts and tile colour; re-opens if severity worsens or the alert comes back."),
-        el("div", "vn-aw-pop-acts", [
-          el("button", "vn-btn", "Cancel", {type: "button", "data-act": "modal-cancel", title: "Cancel"}),
-          el("button", "vn-btn pri", ST.alertBusy ? "Saving…" : "Acknowledge", {
-            type: "submit", disabled: ST.alertBusy ? true : false,
-            title: "Confirm acknowledge"
-          })
-        ])
-      ])
-    ];
-
-    var form = el("form", "vn-modal vn-aw-pop", formKids, {
-      id: "vn-aw-pop-form", "data-vn-key": "modal:" + m.mode + ":" + m.keys.join(",")
-    });
-    UI.modalHost.replaceChildren(form);
-    UI.modalHost.hidden = false;
-  }
-
   /* Tab Switching (URL hash + localStorage remembered) */
   function switchTab(tab, updateHash) {
     if (ONLY_TAB) tab = ONLY_TAB;
@@ -821,12 +675,8 @@
 
     var searchBanner = el("div", "vn-wb-summary vn-hidden", null, {id: "vn-search-banner"});
     var bodyHost = el("div", "vn-stack", null, {id: "vn-body"});
-    var modalHost = el("div", "vn-modal-bg", null, {
-      id: "vn-alert-modal", role: "dialog", "aria-modal": "true",
-      "aria-labelledby": "vn-aw-pop-title", hidden: true
-    });
 
-    /* Delegated interactions on ROOT & modalHost (survive in-place DOM patching) */
+    /* Delegated interactions on ROOT (survive in-place DOM patching) */
     siteSeg.addEventListener("click", function (ev) {
       var btn = ev.target.closest("button[data-site]");
       if (!btn) return;
@@ -889,27 +739,8 @@
           renderContent(false);
           return;
         }
-        if (act === "dismiss-alert-err") {
-          ST.alertErr = "";
-          renderContent(false);
-          return;
-        }
         if (act === "dismiss-site-reset") {
           ST.siteResetNote = "";
-          renderContent(false);
-          return;
-        }
-        if (act === "inspect-alert") {
-          ev.stopPropagation();
-          var ak = actEl.getAttribute("data-alert-key");
-          if (ak) {
-            ST.alertDrawerKey = ak;
-            renderContent(false);
-          }
-          return;
-        }
-        if (act === "close-drawer") {
-          ST.alertDrawerKey = null;
           renderContent(false);
           return;
         }
@@ -921,26 +752,6 @@
           else {
             if (jHost && jTab === "vmware") ST.openHosts[jHost] = true;
             if (jTab) switchTab(jTab);
-          }
-          return;
-        }
-        if (act === "alert-ack" || act === "alert-undo") {
-          ev.stopPropagation();
-          if (!canActAlerts()) return;
-          var tgt = actEl.getAttribute("data-target");
-          var keys = tgt === "bulk" ? Object.keys(ST.alertPicks).filter(function (k) { return !!ST.alertPicks[k]; }) : [tgt];
-          keys = keys.filter(Boolean);
-          if (!keys.length) return;
-          var byK = {};
-          allAlertsList().forEach(function (a) { byK[a.key] = a; });
-          if (act === "alert-undo") {
-            var undoKeys = keys.filter(function (k) { return byK[k] && byK[k].handled; });
-            if (!undoKeys.length) undoKeys = keys;
-            submitAlertAction("undo", undoKeys, {clearPicks: tgt === "bulk"});
-          } else {
-            var openKeys = keys.filter(function (k) { return !byK[k] || !byK[k].handled; });
-            if (!openKeys.length) openKeys = keys;
-            openAlertModal("ack", openKeys, tgt === "bulk");
           }
           return;
         }
@@ -979,12 +790,6 @@
         }
       }
       if (target.closest(".vn-fb-wrap") || target.closest("input") || target.closest("button") || target.closest("a")) return;
-      var awRow = target.closest(".vn-aw-row[data-alert-key]");
-      if (awRow) {
-        ST.alertDrawerKey = awRow.getAttribute("data-alert-key");
-        renderContent(false);
-        return;
-      }
       var tile = target.closest(".vn-tile[data-goto-tab]");
       if (tile) {
         var tt = tile.getAttribute("data-goto-tab");
@@ -992,62 +797,12 @@
       }
     });
 
-    bodyHost.addEventListener("change", function (ev) {
-      var t = ev.target;
-      if (!t) return;
-      if (t.classList && t.classList.contains("vn-aw-all")) {
-        var visKeys = (t.getAttribute("data-visible-keys") || "").split("\n").filter(Boolean);
-        if (t.checked) {
-          visKeys.forEach(function (k) { ST.alertPicks[k] = true; });
-        } else {
-          visKeys.forEach(function (k) { delete ST.alertPicks[k]; });
-        }
-        renderContent(false);
-        return;
-      }
-      if (t.classList && t.classList.contains("vn-aw-pick")) {
-        var pk = t.getAttribute("data-pick-key");
-        if (pk) {
-          if (t.checked) ST.alertPicks[pk] = true;
-          else delete ST.alertPicks[pk];
-          renderContent(false);
-        }
-      }
-    });
-
-    modalHost.addEventListener("click", function (ev) {
-      if (ev.target === modalHost || ev.target.closest('[data-act="modal-cancel"]')) {
-        closeAlertModal();
-      }
-    });
-    modalHost.addEventListener("change", function (ev) {
-      if (ev.target && ev.target.id === "vn-aw-duration") {
-        var isCustom = ev.target.value === "custom";
-        var wrap = document.getElementById("vn-aw-custom-wrap");
-        var inp = document.getElementById("vn-aw-custom-mins");
-        if (wrap) wrap.classList.toggle("vn-hidden", !isCustom);
-        if (inp) {
-          inp.disabled = !isCustom;
-          inp.required = isCustom;
-          if (isCustom) inp.focus();
-        }
-      }
-    });
-    modalHost.addEventListener("submit", function (ev) {
-      ev.preventDefault();
-      var m = ST.alertModal;
-      if (!m || !canActAlerts()) return;
-      var noteEl = document.getElementById("vn-aw-note");
-      var note = noteEl ? noteEl.value.trim() : "";
-      submitAlertAction("ack", m.keys, {note: note, clearPicks: m.clearPicks, items: m.items});
-    });
-
-    ROOT.append(cmdBar, tabsBar, searchBanner, bodyHost, modalHost);
+    ROOT.append(cmdBar, tabsBar, searchBanner, bodyHost);
     UI = {
       searchInp: searchInp, searchClr: searchClr, siteSeg: siteSeg,
       pulseDot: pulseDot, refreshTxt: refreshTxt, pauseBtn: pauseBtn, tvBtn: tvBtn,
       clockChip: clockChip, fbLink: fbLink, tabBtns: tabBtns, freshDots: freshDots,
-      pinTabBtn: pinTabBtn, searchBanner: searchBanner, bodyHost: bodyHost, modalHost: modalHost
+      pinTabBtn: pinTabBtn, searchBanner: searchBanner, bodyHost: bodyHost
     };
   }
 
@@ -1112,8 +867,8 @@
     /* Patch Tab Badges In Place (unhandled P1/P2 counts; site-scoped) */
     var sum = (d && d.summary) || {};
     var siteAlerts = allAlertsList().filter(function (a) { return matchesSiteOnly(a); });
-    var siteP1 = siteAlerts.filter(function (a) { return a.pri === "P1" && !a.handled; }).length;
-    var siteP2 = siteAlerts.filter(function (a) { return a.pri === "P2" && !a.handled; }).length;
+    var siteP1 = siteAlerts.filter(function (a) { return a.pri === "P1"; }).length;
+    var siteP2 = siteAlerts.filter(function (a) { return a.pri === "P2"; }).length;
     var siteDss = ((d && d.datastores) || []).filter(function (x) { return matchesSiteStrict(x); });
     var siteHot = siteDss.find(function (ds) { return ds.backed_by && ds.backed_by.matched; }) || siteDss[0] || null;
     var tabSpecs = {
@@ -1163,7 +918,7 @@
     updateClock();
   }
 
-  /* ---- Alert Workspace (Combined v2 Side Drawer + v3 Bulk Triage Strip) ---- */
+  /* ---- Alert list (read-only: no acknowledge, no snooze in 1.157.0) ---- */
   function alertSevBadge(a) {
     var css = a.sev_css || (a.pri === "P1" ? "crit" : a.pri === "P2" ? "warn" : "info");
     var word = a.sev_word || (a.pri === "P1" ? "Critical" : a.pri === "P2" ? "Warning" : "Info");
@@ -1173,108 +928,21 @@
     ]);
   }
 
-  function alertStateCol(a) {
-    var st = a.state || "open";
-    var kids = [];
-    if (st === "ack" && a.ack) {
-      kids.push(el("span", "vn-aw-state ack", "✓ Acknowledged by " + (a.ack.who_short || "operator")));
-      if (a.ack.at_hm || a.ack.at_text) {
-        kids.push(el("div", "vn-aw-issuer", a.ack.at_hm || a.ack.at_text));
-      }
-      if (a.ack.note) {
-        kids.push(el("div", "vn-aw-issuer vn-aw-note", "“" + a.ack.note + "”"));
-      }
-    } else if (st === "reopened") {
-      kids.push(el("span", "vn-aw-state reopened", "↗ Re-opened"));
-      if (a.reopen_reason) kids.push(el("div", "vn-aw-issuer", a.reopen_reason));
-    } else {
-      kids.push(el("span", "vn-aw-state open", "○ Open"));
-      if (a.age && a.age !== "Active") kids.push(el("div", "vn-aw-issuer", a.age));
-    }
-    return el("div", "vn-aw-statecol", kids);
-  }
-
-  function alertActionButtons(keys, targetAttr, alertList, compact) {
-    if (!canActAlerts() || !keys.length) return [];
-    var byK = {};
-    alertList.forEach(function (a) { byK[a.key] = a; });
-    var hasOpen = keys.some(function (k) { return byK[k] && !byK[k].handled; });
-    var hasHandled = keys.some(function (k) { return byK[k] && byK[k].handled; });
-    var clsBase = compact ? "vn-btn sm" : "vn-btn sm";
-    var btns = [];
-    if (hasOpen) {
-      btns.push(el("button", clsBase + " pri", "Acknowledge", {
-        type: "button",
-        "data-act": "alert-ack",
-        "data-target": targetAttr,
-        "data-vn-key": "act-ack:" + targetAttr,
-        title: "Acknowledge alert(s) with an optional note"
-      }));
-    }
-    if (hasHandled) {
-      btns.push(el("button", clsBase, "↶ Undo", {
-        type: "button",
-        "data-act": "alert-undo",
-        "data-target": targetAttr,
-        "data-vn-key": "act-undo:" + targetAttr,
-        title: "Return acknowledged alert(s) to open"
-      }));
-    }
-    return btns;
-  }
-
   function buildAlertWorkspace(filteredAlerts) {
-    var canAct = canActAlerts();
-    var roleLbl = (ST.data && ST.data.me && ST.data.me.role_label) || (canAct ? "Run" : "View");
-    var openP1 = filteredAlerts.filter(function (a) { return a.pri === "P1" && !a.handled; });
-    var openP2 = filteredAlerts.filter(function (a) { return a.pri === "P2" && !a.handled; });
-    var openP3 = filteredAlerts.filter(function (a) { return a.pri === "P3" && !a.handled; });
-    var ackedList = filteredAlerts.filter(function (a) { return a.state === "ack"; });
-    var visibleAlerts = filteredAlerts;      /* nothing is ever hidden: acknowledged alerts stay in the list, greyed */
+    var openP1 = filteredAlerts.filter(function (a) { return a.pri === "P1"; });
+    var openP2 = filteredAlerts.filter(function (a) { return a.pri === "P2"; });
+    var openP3 = filteredAlerts.filter(function (a) { return a.pri === "P3"; });
 
-    /* Keep picks synced strictly to currently visible alerts */
-    var visKeySet = {};
-    visibleAlerts.forEach(function (a) { visKeySet[a.key] = true; });
-    Object.keys(ST.alertPicks).forEach(function (k) {
-      if (!visKeySet[k]) delete ST.alertPicks[k];
-    });
-    var pickedKeys = visibleAlerts.filter(function (a) { return !!ST.alertPicks[a.key]; }).map(function (a) { return a.key; });
-
-    /* Optional deep-link ?drawer=1 opens first alert once; otherwise preserve user's open/closed choice */
-    if (!ST.alertDrawerAutoInit) {
-      ST.alertDrawerAutoInit = true;
-      if (QS.get("drawer") === "1" && visibleAlerts.length) {
-        ST.alertDrawerKey = visibleAlerts[0].key;
-      }
-      var pickParam = parseInt(QS.get("pick") || "0", 10);
-      if (pickParam > 0 && canAct && visibleAlerts.length) {
-        visibleAlerts.slice(0, pickParam).forEach(function (a) { ST.alertPicks[a.key] = true; });
-        pickedKeys = visibleAlerts.filter(function (a) { return !!ST.alertPicks[a.key]; }).map(function (a) { return a.key; });
-      }
-    }
-
-    var drawerAlert = ST.alertDrawerKey
-      ? (visibleAlerts.find(function (a) { return a.key === ST.alertDrawerKey; }) || null)
-      : null;
-    if (ST.alertDrawerKey && !drawerAlert) {
-      ST.alertDrawerKey = null;
-    }
-
-    /* Queue Header */
     var legendKids = [
       el("span", "vn-aw-leg-it", [el("i", "vn-aw-dot crit", "", {"aria-hidden": "true"}), openP1.length + " critical"], {"data-vn-key": "leg:p1", "data-vn-flash": "1"}),
       el("span", "vn-aw-leg-it", [el("i", "vn-aw-dot warn", "", {"aria-hidden": "true"}), openP2.length + " warning"], {"data-vn-key": "leg:p2", "data-vn-flash": "1"}),
       el("span", "vn-aw-leg-it", [el("i", "vn-aw-dot info", "", {"aria-hidden": "true"}), openP3.length + " info"], {"data-vn-key": "leg:p3", "data-vn-flash": "1"})
     ];
-    if (ackedList.length) {
-      legendKids.push(el("span", "vn-aw-leg-it vn-muted", "✓ " + ackedList.length + " acknowledged", {"data-vn-key": "leg:ack"}));
-    }
-
     var qHead = el("div", "vn-aw-head", [
       el("div", "vn-aw-head-left", [
         el("h2", "", [
           "Alert workspace ",
-          el("span", "vn-aw-count", String(visibleAlerts.length), {
+          el("span", "vn-aw-count", String(filteredAlerts.length), {
             id: "vn-aw-count", "data-vn-flash": "1",
             title: "Alerts currently shown in the workspace"
           })
@@ -1283,166 +951,49 @@
       ])
     ], {"data-vn-key": "aw:head"});
 
-    /* v3 Bulk Triage Strip (Run & Admin users) */
-    var stripNode = null;
-    if (canAct) {
-      var allChecked = visibleAlerts.length > 0 && pickedKeys.length === visibleAlerts.length;
-      var partial = pickedKeys.length > 0 && pickedKeys.length < visibleAlerts.length;
-      var bulkBtns = pickedKeys.length
-        ? alertActionButtons(pickedKeys, "bulk", visibleAlerts, true)
-        : [el("span", "vn-aw-strip-hint", "Select alerts for bulk acknowledge or undo", {"data-vn-key": "strip-hint"})];
-      stripNode = el("div", "vn-aw-strip" + (pickedKeys.length ? " has-picks" : ""), [
-        el("label", "vn-aw-selall", [
-          el("input", "vn-aw-all", null, {
-            type: "checkbox",
-            id: "vn-aw-select-all",
-            checked: allChecked,
-            indeterminate: partial,
-            "data-visible-keys": visibleAlerts.map(function (a) { return a.key; }).join("\n"),
-            "aria-label": "Select all visible alerts"
-          }),
-          el("span", "vn-aw-selcnt", pickedKeys.length + " selected", {"data-vn-key": "selcnt"})
-        ], {title: "Select or clear all visible alerts"}),
-        el("div", "vn-aw-actions", bulkBtns, {"data-vn-key": "strip-acts"})
-      ], {id: "vn-triage-strip", "data-vn-key": "aw:strip"});
-    }
-
-    /* Save Error Banner (e.g. "Not saved - check again.") */
-    var errNode = ST.alertErr ? el("div", "vn-err-banner vn-aw-err", [
-      el("span", "", ST.alertErr),
-      el("button", "vn-btn sm", "Dismiss", {type: "button", "data-act": "dismiss-alert-err", title: "Dismiss error"})
-    ], {role: "alert", id: "vn-alert-err", "data-vn-key": "aw:err"}) : null;
-
-    /* Alert List (v2 + v3 rows) */
     var listKids = [
       el("div", "vn-aw-row vn-aw-coltitle", [
-        canAct ? el("span", "vn-aw-pickwrap", "") : null,
         el("span", "vn-aw-sevcol", "SEVERITY"),
         el("span", "vn-aw-titlecol", "ALERT / RESOURCE"),
-        el("span", "vn-aw-statecol", "STATE"),
+        el("span", "vn-aw-statecol", "SINCE"),
         el("span", "vn-aw-drcol", "")
       ], {"data-vn-key": "aw:coltitle"})
     ];
-
-    if (visibleAlerts.length) {
-      visibleAlerts.forEach(function (a) {
-        var isSel = ST.alertDrawerKey === a.key;
-        var isPicked = !!ST.alertPicks[a.key];
-        var rowCls = "vn-aw-row"
-          + (isSel ? " is-selected" : "")
-          + (isPicked ? " is-picked" : "")
-          + (a.state === "ack" ? " is-acked" : "");
+    if (filteredAlerts.length) {
+      filteredAlerts.forEach(function (a) {
         var metaTxt = [a.asset, a.desc].filter(Boolean).join(" · ");
-        listKids.push(el("article", rowCls, [
-          canAct ? el("span", "vn-aw-pickwrap", [
-            el("input", "vn-aw-pick", null, {
-              type: "checkbox",
-              checked: isPicked,
-              "data-pick-key": a.key,
-              "aria-label": "Select " + a.title,
-              title: "Select for bulk action"
-            })
-          ]) : null,
+        var targetTab = a.target_slide === 1 ? "netapp" : (a.target_slide === 2 ? "whatbreaks" : "vmware");
+        var jumpLabel = targetTab === "netapp" ? "NetApp →" : (targetTab === "whatbreaks" ? "What breaks →" : "VMware →");
+        listKids.push(el("article", "vn-aw-row", [
           el("div", "vn-aw-sevcol", [alertSevBadge(a)]),
           el("div", "vn-aw-titlecol", [
             el("h3", "", [
               a.title,
-              (a.ad_impact && !a.handled) ? el("span", "", [" ", chip("ad", "AD IMPACT")]) : null
+              a.ad_impact ? el("span", "", [" ", chip("ad", "AD IMPACT")]) : null
             ]),
             el("div", "vn-aw-meta", metaTxt)
           ]),
-          alertStateCol(a),
-          el("button", "vn-btn sm vn-aw-drbtn", "›", {
+          el("div", "vn-aw-statecol", [el("span", "vn-muted", a.age || "Active")]),
+          el("button", "vn-btn sm vn-aw-drbtn", jumpLabel, {
             type: "button",
-            "data-act": "inspect-alert",
-            "data-alert-key": a.key,
-            "aria-label": "Inspect " + a.title,
-            "aria-expanded": isSel ? "true" : "false",
-            title: "Open alert details and history"
+            "data-act": "alert-jump",
+            "data-jump-tab": targetTab,
+            "data-jump-ds": a.share_ds || "",
+            "data-jump-host": a.share_host || "",
+            "aria-label": "Open " + a.title + " in the " + targetTab + " tab",
+            title: "Jump to the affected infrastructure tab"
           })
         ], {"data-vn-key": "aw-row:" + a.key, "data-alert-key": a.key}));
       });
     } else {
       listKids.push(el("div", "vn-aw-empty", "No active alerts match the current filter.", {"data-vn-key": "aw:empty"}));
     }
-
     var listEl = el("div", "vn-aw-list", listKids, {id: "vn-alert-list", "data-vn-key": "aw:list"});
-
-    /* v2 Side Drawer (Alert details + actions + timestamped history) */
-    var drawerKids = [];
-    if (drawerAlert) {
-      var targetTab = drawerAlert.target_slide === 1 ? "netapp" : (drawerAlert.target_slide === 2 ? "whatbreaks" : "vmware");
-      var jumpLabel = targetTab === "netapp" ? "Open in NetApp →" : (targetTab === "whatbreaks" ? "Trace What breaks →" : "Open in VMware →");
-      var drawerBtns = alertActionButtons([drawerAlert.key], drawerAlert.key, visibleAlerts, false);
-      drawerBtns.push(el("button", "vn-btn sm", jumpLabel, {
-        type: "button",
-        "data-act": "alert-jump",
-        "data-jump-tab": targetTab,
-        "data-jump-ds": drawerAlert.share_ds || "",
-        "data-jump-host": drawerAlert.share_host || "",
-        "data-vn-key": "dr-jump:" + drawerAlert.key,
-        title: "Jump to the affected infrastructure tab"
-      }));
-
-      var histEntries = (drawerAlert.history || []).map(function (h, idx) {
-        return el("div", "vn-aw-log kind-" + (h.kind || "detected"), [
-          el("span", "vn-aw-time", h.time_hm || h.time_text || "—", {title: h.time_text || ""}),
-          el("b", "", h.title || ""),
-          h.detail ? el("div", "vn-aw-log-det", h.detail) : null
-        ], {"data-vn-key": "hist:" + idx + ":" + (h.at || 0) + ":" + (h.kind || "")});
-      });
-
-      drawerKids = [
-        el("div", "vn-aw-dr-top", [
-          el("span", "vn-aw-eyebrow", "ALERT DETAILS"),
-          el("button", "vn-btn sm vn-aw-close", "×", {
-            type: "button",
-            "data-act": "close-drawer",
-            "aria-label": "Close details",
-            title: "Close alert details drawer"
-          })
-        ], {"data-vn-key": "dr:top"}),
-        el("div", "vn-row", [
-          alertSevBadge(drawerAlert),
-          chip(drawerAlert.state === "reopened" ? "crit" : drawerAlert.state === "ack" ? "ok" : "maint", drawerAlert.state_label || "Open")
-        ], {"data-vn-key": "dr:badges"}),
-        el("h3", "vn-aw-dr-title", drawerAlert.title, {"data-vn-key": "dr:title"}),
-        el("div", "vn-aw-meta", drawerAlert.asset || "", {"data-vn-key": "dr:asset"}),
-        drawerAlert.desc ? el("p", "vn-aw-dr-desc", drawerAlert.desc, {"data-vn-key": "dr:desc"}) : null,
-        (drawerAlert.state === "ack" && drawerAlert.ack) ? el("div", "vn-aw-dr-state", [
-          "Acknowledged by ", el("strong", "", drawerAlert.ack.who_short || "operator"),
-          drawerAlert.ack.at_text ? (" at " + drawerAlert.ack.at_text) : "",
-          drawerAlert.ack.note ? (" — “" + drawerAlert.ack.note + "”") : ""
-        ], {"data-vn-key": "dr:state"}) : null,
-        el("div", "vn-aw-actions", drawerBtns, {"data-vn-key": "dr:acts"}),
-        !canAct ? el("div", "vn-aw-ro-note", "View only — Run users and admins can acknowledge alerts.", {"data-vn-key": "dr:ro"}) : null,
-        fbControl(drawerAlert.key, "alert", drawerAlert.title, true),
-        el("div", "vn-aw-hist", [
-          el("h4", "", "Alert history"),
-          el("div", "vn-aw-hist-list", histEntries.length ? histEntries : [el("div", "vn-muted", "No history yet.")])
-        ], {"data-vn-key": "dr:hist"})
-      ].filter(Boolean);
-    }
-
-    var drawerEl = el("aside", "vn-aw-drawer", drawerKids, {
-      id: "vn-alert-drawer",
-      "aria-label": "Alert details and history",
-      "data-vn-key": "aw:drawer",
-      hidden: !drawerAlert
-    });
-
-    var workspaceEl = el("div", "vn-aw-workspace" + (drawerAlert ? " has-drawer" : ""), [listEl, drawerEl], {"data-vn-key": "aw:ws"});
-
     var footEl = el("div", "vn-aw-foot", [
-      el("span", "", [
-        el("strong", "", "Action access"),
-        "  Run users and admins can act. Viewers see alert state only. ",
-        chip(canAct ? "info" : "maint", "Role: " + roleLbl, {title: "Your current portal role for alert actions"})
-      ]),
-      el("span", "vn-muted", "Re-opens automatically if severity worsens or the alert comes back · Refreshes in place every 45s")
+      el("span", "vn-muted", "Read-only alert list · acknowledge comes in a later release · Refreshes in place every 45s")
     ], {"data-vn-key": "aw:foot"});
 
-    return el("section", "vn-panel vn-aw-panel", [qHead, stripNode, errNode, workspaceEl, footEl].filter(Boolean), {
+    return el("section", "vn-panel vn-aw-panel", [qHead, listEl, footEl], {
       id: "vn-alert-workspace",
       "aria-label": "Alert workspace",
       "data-vn-key": "panel:alerts"
@@ -1459,12 +1010,11 @@
     var aggrs = (na.aggregates || []).filter(function (x) { return matchesFilter(x); });
     var sm = (na.snapmirror || []).filter(function (x) { return matchesFilter(x); });
     var filteredAlerts = allAlertsList().filter(function (x) { return matchesFilter(x); });
-    var openP1 = filteredAlerts.filter(function (x) { return x.pri === "P1" && !x.handled; });
-    var openP2 = filteredAlerts.filter(function (x) { return x.pri === "P2" && !x.handled; });
-    var openP3 = filteredAlerts.filter(function (x) { return x.pri === "P3" && !x.handled; });
-    var ackCnt = filteredAlerts.filter(function (x) { return x.state === "ack"; }).length;
+    var openP1 = filteredAlerts.filter(function (x) { return x.pri === "P1"; });
+    var openP2 = filteredAlerts.filter(function (x) { return x.pri === "P2"; });
+    var openP3 = filteredAlerts.filter(function (x) { return x.pri === "P3"; });
 
-    /* 6 Metro Live Tiles (P1 tile count & colour exclude acknowledged alerts; Overview preview uses the selected site only) */
+    /* 6 Metro Live Tiles (Overview preview uses the selected site only) */
     var topDs = dss[0] || null;
     var topAg = aggrs[0] || null;
     var hotDs = dss.find(function (ds) { return ds.backed_by && ds.backed_by.matched; }) || dss[0] || null;
@@ -1488,11 +1038,10 @@
     var smBad = sm.filter(function (s) { return s.sev === "crit" || s.sev === "warn"; }).length;
     var adP1 = openP1.find(function (a) { return a.ad_impact; });
     var p1Cls = openP1.length ? "t-red" : (openP2.length ? "t-amber" : "t-teal");
-    var handledTxt = ackCnt ? (ackCnt + " ack") : "";
     /* After a failed refresh the tile shows the OLD count marked Stale - never "All clear" */
     var p1Foot = ST.err ? ("Stale · refresh failed · data from " + (ST.dataAtHm || "earlier"))
       : adP1 ? ("AD: " + adP1.ad_dc + " · Alert workspace ↓")
-      : (openP1.length ? "See alert workspace ↓" : (handledTxt ? ("Handled: " + handledTxt) : "All clear"));
+      : (openP1.length ? "See alert workspace ↓" : "All clear");
 
     var tileDefs = [
       {
@@ -1683,7 +1232,7 @@
     var clusters = (vmw.clusters || []).filter(function (c) { return matchesFilter(c); });
     var hosts = allHosts().filter(function (h) { return matchesFilter(h); });
     var allDsByVcName = {};
-    (d.datastores || []).forEach(function (ds) { allDsByVcName[JSON.stringify([ds.vc, ds.name])] = ds; });
+    (d.datastores || []).forEach(function (ds) { allDsByVcName[JSON.stringify([ds.vc, ds.datacenter || "", ds.name])] = ds; });   /* same key as the collector */
     var dss = (d.datastores || []).filter(function (ds) { return matchesFilter(ds); });
     var hostAlarms = (vmw.host_alarms || []).filter(function (a) { return matchesFilter(a); });
     var orphans = (vmw.orphaned_vms || []).filter(function (v) { return matchesFilter(v); });
@@ -1757,7 +1306,7 @@
       if (isOpen) {
         var dsSubRows = [];
         dsNames.forEach(function (dn) {
-          var ds = allDsByVcName[JSON.stringify([h.vc, dn])];
+          var ds = allDsByVcName[JSON.stringify([h.vc, h.datacenter || "", dn])];
           if (!ds) return;
           var dk = JSON.stringify([h.id, ds.id]);
           var dsOpen = !!ST.openDs[dk];
@@ -2538,11 +2087,6 @@
           el("button", "vn-btn sm", "↻ Retry now", {type: "button", "data-act": "retry-fetch", title: "Retry refreshing telemetry now"})
         ], {role: "alert", id: "vn-refresh-err", "data-vn-key": "body:err"}));
       }
-      if (ST.data.alerts && ST.data.alerts.state_unreadable) {
-        bodyItems.push(el("div", "vn-err-banner", [
-          el("span", "", ST.data.alerts.state_banner || "acknowledge state not readable - nothing is hidden until the file is fixed")
-        ], {role: "alert", id: "vn-alert-state-err", "data-vn-key": "body:alert-state-err"}));
-      }
       if (ST.siteResetNote) {
         bodyItems.push(el("div", "vn-wb-summary", [
           el("span", "", ST.siteResetNote),
@@ -2593,7 +2137,7 @@
       })
       .then(function (doc) {
         if (seq <= ST.appliedSeq) { done(); return; }
-        var prevData = ST.data, prevErr = ST.err, prevAt = ST.dataAtHm;
+        var prevData = ST.data, prevErr = ST.err, prevAt = ST.dataAtHm, prevSite = ST.site, prevNote = ST.siteResetNote;
         var isLive = ST.hasRendered;
         ST.data = doc;
         ST.err = "";
@@ -2605,6 +2149,8 @@
           ST.data = prevData;
           ST.err = prevErr;
           ST.dataAtHm = prevAt;
+          ST.site = prevSite;             /* a response that dropped the selected site must not reset it when it is thrown away */
+          ST.siteResetNote = prevNote;
           throw e;
         }
         ST.appliedSeq = seq;
@@ -2622,9 +2168,6 @@
       });
   }
 
-  document.addEventListener("keydown", function (ev) {
-    if (ev.key === "Escape") closeAlertModal();
-  });
   window.addEventListener("hashchange", function () {
     var ht = hashTab();
     if (ht && ht !== ST.tab) switchTab(ht, false);
