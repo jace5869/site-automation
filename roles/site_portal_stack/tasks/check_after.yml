@@ -231,7 +231,14 @@
           {%- endif -%}
           {{ out }}
         _portal_after_summary:
-          url: "{{ 'PASS  ' ~ portal_public_url ~ ' (healthz/TLS probed)' if ((_portal_after_healthz.rc | default(1)) == 0) else 'FAIL  /healthz failed' }}"
+          # 1.157.0: from SA-PORTAL-41 (portal_public_url over TLS, through the proxy) - the in-app /healthz (SA-PORTAL-40) alone said PASS
+          # while the URL did not answer
+          url: >-
+            {%- set c41 = (_portal_after_proxy.checks | default([]) | selectattr('code', 'equalto', 'SA-PORTAL-41') | first | default({})) -%}
+            {%- if (_portal_after_healthz.rc | default(1)) != 0 -%}FAIL  /healthz failed (SA-PORTAL-40)
+            {%- elif c41.status | default('skip') == 'pass' -%}PASS  {{ portal_public_url }} (SA-PORTAL-41: {{ c41.observed | default('') }})
+            {%- elif c41.status | default('skip') == 'fail' -%}FAIL  {{ portal_public_url }} (SA-PORTAL-41: {{ c41.observed | default('') }})
+            {%- else -%}SKIP  SA-PORTAL-41: {{ c41.observed | default('not probed') }}{%- endif -%}
           card: "{{ (_portal_after_proxy.checks | selectattr('code', 'equalto', 'SA-PORTAL-42') | map(attribute='status') | first | default('skip') | upper) ~ '  ' ~ (_portal_after_proxy.checks | selectattr('code', 'equalto', 'SA-PORTAL-42') | map(attribute='observed') | first | default('')) }}"
           ad: >-
             {%- set _ad_left = [] -%}

@@ -1715,12 +1715,22 @@
   when: _portal_preflight_done | default(false) | bool
 
 # ---------------------------------------------------------------- verify
+# 1.157.0: the summary after every real deploy again (1.143.0-1.157.0 gated it on "not _portal_preflight_done", which
+# check_before.yml always sets: it never ran). The deploy only gets here when nothing blocked (report.yml stops the play).
+- name: Verify | the way the proxy is wired (own nginx, or lines to paste)
+  ansible.builtin.set_fact:
+    _portal_verify_own: "{{ (_portal_effective_way | default('B' if portal_own_nginx | bool else 'C')) == 'B' }}"
+    _portal_verify_paste: >-
+      {{ (_portal_effective_way | default('B' if portal_own_nginx | bool else 'C')) == 'C'
+         and not (_portal_proxy_decision.existing_kept | default(false) | bool) }}
+  when: not ansible_check_mode
+
 - name: Verify | DRY RUN - nothing was changed or started, so there is nothing to verify
   ansible.builtin.debug:
     msg: >-
       DRY RUN (Check mode): the tasks above marked "changed" are what a real run would change
       (tick Show changes, or --diff, to see the file changes). Nothing was changed or restarted.
-  when: ansible_check_mode and not (_portal_preflight_done | default(false) | bool)
+  when: ansible_check_mode
 
 # inside the container (it publishes no port): the service answers, and what AAP said
 - name: Verify | the service answers
@@ -1733,7 +1743,7 @@
   retries: "{{ portal_ready_retries }}"
   delay: "{{ portal_ready_delay }}"
   changed_when: false
-  when: not ansible_check_mode and not (_portal_preflight_done | default(false) | bool)
+  when: not ansible_check_mode
 
 # in the container too: its network path to AAP and its token - each action's state, and whether AAP templates launch
 # values (ALLOW_JINJA_IN_EXTRA_VARS "always"; the default "template" treats them as data)
@@ -1743,7 +1753,7 @@
   register: _portal_aap_check
   changed_when: false
   failed_when: false
-  when: not ansible_check_mode and not (_portal_preflight_done | default(false) | bool)
+  when: not ansible_check_mode
 
 - name: Verify | what AAP said
   ansible.builtin.set_fact:
@@ -1752,7 +1762,7 @@
          else {'aap': 'the check gave no answer: ' ~ (_portal_aap_check.stderr | default('') | trim)[-300:]} }}
   vars:
     _out: "{{ _portal_aap_check.stdout | default('') | trim }}"   # ansible-core 2.16 makes it a dict already
-  when: not ansible_check_mode and not (_portal_preflight_done | default(false) | bool)
+  when: not ansible_check_mode
 
 - name: Verify | WARNING - ALLOW_JINJA_IN_EXTRA_VARS is "always"
   ansible.builtin.debug:
@@ -1760,7 +1770,7 @@
       WARNING: AAP's ALLOW_JINJA_IN_EXTRA_VARS is "always": every extra var a launch gets is templated. The portal refuses
       template braces in every value, but set it back to "template" (Settings > Job settings), the default, which treats
       launch values as data. docs/SITE_PORTAL.md, "Security".
-  when: not ansible_check_mode and not (_portal_preflight_done | default(false) | bool) and _portal_aap.jinja | default('') == 'always'
+  when: not ansible_check_mode and _portal_aap.jinja | default('') == 'always'
 
 - name: Verify | ALLOW_JINJA_IN_EXTRA_VARS could not be read
   ansible.builtin.debug:
@@ -1768,7 +1778,7 @@
       ALLOW_JINJA_IN_EXTRA_VARS could not be read (HTTP {{ _portal_aap.jinja_http | default('-') }}: the portal's account may
       not read AAP's settings, which is right for it). Check it once by hand: Settings > Job settings > "Run Jinja in extra
       variables" must not be Always. docs/SITE_PORTAL.md, "Security".
-  when: not ansible_check_mode and not (_portal_preflight_done | default(false) | bool) and _portal_aap.aap | default('') == 'ok' and _portal_aap.jinja_http | default(0) != 200
+  when: not ansible_check_mode and _portal_aap.aap | default('') == 'ok' and _portal_aap.jinja_http | default(0) != 200
     and portal_check_jinja | bool
 
 - name: Verify | WARNING - the account cannot read the report jobs ("pick a host, then a finding")
@@ -1779,7 +1789,7 @@
       {{ ('It sees no job of: ' ~ (_portal_aap.pick.unread | join(', ')) ~ '. ') if _portal_aap.pick.unread | default([]) | length > 0 else '' }}
       Give it Organization Auditor (the job AAP - set up portal actions does with portal_setup_portal_auditor: true, or in AAP: the
       organization's Access > Add > the account > Auditor). It never needs a write role. docs/SITE_PORTAL.md, "Pick a host, then a finding".
-  when: not ansible_check_mode and not (_portal_preflight_done | default(false) | bool) and _portal_aap.pick | default({}) | length > 0 and _portal_aap.pick.on | default(false)
+  when: not ansible_check_mode and _portal_aap.pick | default({}) | length > 0 and _portal_aap.pick.on | default(false)
     and _portal_aap.pick.auditor | default([]) | length == 0 and not _portal_aap.pick.system_auditor | default(false)
 
 - name: Verify | the account can read the report jobs
@@ -1788,7 +1798,7 @@
       The account reads the report jobs (Auditor of {{ _portal_aap.pick.auditor | join(', ') if _portal_aap.pick.auditor | length > 0 else 'the system' }}){{
       ('; it sees no job of: ' ~ (_portal_aap.pick.unread | join(', ')) ~ ' (none ran yet, or they are in an organization it is not Auditor of)')
       if _portal_aap.pick.unread | length > 0 else '' }}.
-  when: not ansible_check_mode and not (_portal_preflight_done | default(false) | bool) and _portal_aap.pick | default({}) | length > 0 and _portal_aap.pick.on | default(false)
+  when: not ansible_check_mode and _portal_aap.pick | default({}) | length > 0 and _portal_aap.pick.on | default(false)
     and (_portal_aap.pick.auditor | default([]) | length > 0 or _portal_aap.pick.system_auditor | default(false))
 
 - name: Verify | the actions found in AAP (label {{ portal_label }})
@@ -1803,28 +1813,28 @@
          + (['AAP could not be asked: ' ~ _d.error] if _d.error else []) }}
   vars:
     _d: "{{ _portal_aap.discover }}"
-  when: not ansible_check_mode and not (_portal_preflight_done | default(false) | bool) and _portal_aap.discover | default({}) | length > 0 and _portal_aap.discover.on | default(false)
+  when: not ansible_check_mode and _portal_aap.discover | default({}) | length > 0 and _portal_aap.discover.on | default(false)
 
 - name: Verify | the actions that point at your names (portal_aap_names)
   ansible.builtin.debug:
     msg: >-
       {% for k in portal_aap_names.keys() | list | sort -%}
       {{ k }} points at "{{ _portal_check.actions[k].aap.name }}" ({{ _portal_check.actions[k].aap.type }}) - AAP: {{ _portal_aap.actions[k] | default('not asked') }}{{ '; ' if not loop.last else '.' }}{%- endfor %}
-  when: not ansible_check_mode and not (_portal_preflight_done | default(false) | bool) and portal_aap_names | length > 0
+  when: not ansible_check_mode and portal_aap_names | length > 0
 
 - name: Verify | the nginx lines to add
   ansible.builtin.slurp:
     src: "{{ portal_config_dir }}/nginx-portal.conf"
   register: _portal_lines
-  when: not ansible_check_mode and not (_portal_preflight_done | default(false) | bool) and not portal_own_nginx | bool
+  when: not ansible_check_mode and _portal_verify_paste | bool
 
 - name: Verify | summary
-  when: not ansible_check_mode and not (_portal_preflight_done | default(false) | bool)
+  when: not ansible_check_mode
   ansible.builtin.debug:
     msg: "{{ _head + _tail }}"
   vars:
     _head: >-
-      {{ ['The site portal is up ' ~ (('with its own nginx on port ' ~ portal_port) if portal_own_nginx | bool
+      {{ ['The site portal is up ' ~ (('with its own nginx on port ' ~ portal_port) if _portal_verify_own | bool
           else ('on the podman network ' ~ portal_network)) ~ '. AAP: ' ~ ('answered (the account ' ~ _portal_aap.account | default('') ~ ')'
           if _portal_aap.aap | default('') == 'ok' else 'NOT REACHED - ' ~ _portal_aap.aap | default('')) ~ '. Every launch is in journalctl'
           ~ (' --user' if portal_scope == 'user' else '') ~ ' -u site-portal-app and in the data volume (portal-log.jsonl).']
@@ -1870,7 +1880,7 @@
          | site_portal_wall_summary }}
     _logo: "{{ (_portal_ready.stdout | default('{}') | from_json).logo | default('') }}"
     _tail: >-
-      {{ ['The portal: ' ~ portal_public_url] if portal_own_nginx | bool else
+      {{ ['The portal: ' ~ portal_public_url] if not _portal_verify_paste | bool else
          ['Once, by hand: read the lines of ' ~ portal_config_dir ~ '/nginx-portal.conf (below) into the server block of your'
           ~ ' reverse proxy, above its location /, then sudo podman exec <nginx> nginx -t and sudo podman exec <nginx> nginx -s'
           ~ ' reload. The portal is then ' ~ portal_public_url ~ ' (docs/SITE_PORTAL.md, "Add /portal/ to your nginx").',
