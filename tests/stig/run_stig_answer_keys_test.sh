@@ -185,10 +185,13 @@ grep -q "DISA's check text:" "$work/act/fake-act-task.txt" && grep -q "Put the c
     && grep -q "DISA check text of V-25" "$work/act/fake-act-stdin.txt" \
     && echo "ok   - ACT was given DISA's check text and the rules of the code - evidence mode on the AAP side (it runs no command)" || { echo "FAIL - ACT's task"; fails=$((fails + 1)); }
 page="$(command grep -rl 'Copy block' "$work/web" --include='*.html' | head -1)"
+# the page's words are checked as text: long words are wrapped in their own spans (no side scroll, 1.146.x)
+[ -n "$page" ] && t="$(pagetext "$page")" || t=""
 [ -n "$page" ] && grep -q 'class="defer-detail"' "$page" && page="$(unpacked "$page")"
 if [ -n "$page" ] && grep -q 'data-copy="&lt;AnswerKey Name=&#34;SITEA&#34;&gt;\|data-copy="&lt;AnswerKey Name=&quot;SITEA&quot;&gt;' "$page" \
-   && grep -q "drafted by ACT - read it before you use it" "$page" && grep -q "Evaluate-STIG compares an answer&#39;s ExpectedStatus\|Evaluate-STIG compares an answer's ExpectedStatus" "$page" \
-   && grep -q "the template&#39;s element names\|the template's element names" "$page"
+   && grep -q "drafted by ACT - read it before you use it" "$page" \
+   && case "$t" in *"Evaluate-STIG compares an answer's ExpectedStatus with its own status before ValidationCode (Modules/Answers/Answers.psm1:2)"*) true ;; *) false ;; esac \
+   && case "$t" in *"The blocks use the template's element names"*) true ;; *) false ;; esac
 then echo "ok   - the website: the blocks with Copy block, ACT's marked, the template's names, ExpectedStatus compared (Modules/Answers/Answers.psm1:2)"
 else echo "FAIL - the website's page"; ls -R "$work/web" | head; fails=$((fails + 1)); fi
 m="$(ls "$work/mail"/* 2>/dev/null | head -1)"
@@ -251,8 +254,10 @@ act "{\"summaries\": [$(printf '%s' "$ACT_OK" | "$py" -c 'import json,sys; print
 run "a template that lacks an element: the documented names, said; Open keys marked" ok -e '{"answer_keys_rules": ["V-257985"]}' -- \
     "STIG answer keys: 1 ready to copy, 0 not drafted" "<ValidTrueComment>"
 page="$(command grep -rl 'Copy block' "$work/web" --include='*.html' | xargs -r ls -t | head -1)"
-grep -q "the documented element names (the template lacks ValidTrueComment)" "$page" && grep -q "applies only if your Evaluate-STIG version runs ValidationCode for Open" "$page" \
-    && grep -q "version 1.2504.1" "$page" && echo "ok   - the website: the documented names and why, the Open key marked, the version" \
+t="$(pagetext "$page")"
+case "$t" in *"the documented element names (the template lacks ValidTrueComment)"*) true ;; *) false ;; esac \
+    && case "$t" in *"applies only if your Evaluate-STIG version runs ValidationCode for Open"*) true ;; *) false ;; esac \
+    && case "$t" in *"version 1.2504.1"*) true ;; *) false ;; esac && echo "ok   - the website: the documented names and why, the Open key marked, the version" \
     || { echo "FAIL - the documented names / the Open mark"; fails=$((fails + 1)); }
 writes "every run"
 

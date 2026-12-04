@@ -24,7 +24,9 @@ ap="${ANSIBLE_PLAYBOOK:-ansible-playbook}"
 py="${CERTS_TEST_PYTHON:-$(command -v python3)}"
 port="${CERT_RENEW_TEST_PORT:-18290}"
 tls1=$((port + 10)); tls2=$((port + 11))
-work="$(mktemp -d)"
+# a short work folder under /tmp: the ticket's short description (cut at 158) names the certificate's path before its
+# state, so a long TMPDIR (~/.cache/...) pushes "EXPIRED" out of it (a known product issue, HANDBACK-red-e2e.md)
+work="$(mktemp -d -p /tmp sa-cr.XXXXXX)"
 pids=()
 cleanup() {
     for p in "${pids[@]}"; do kill "$p" 2>/dev/null; done
@@ -513,6 +515,7 @@ run extra2.txt none playbooks/cert_renew_csr.yml --check -e "$extra" -e cert_ren
 vars="$vars_all"
 
 # ---- 12. cert_renew_servicenow: catalog - each CSR ordered from the PKI's catalog item, no incident ----
+# (cert_request_one_ritm: false - one RITM per CSR; the default, one RITM per run, is in tests/test_cert_request_1493.py)
 start_mock $((port + 8))
 start_mock $((port + 9)) SNMOCK_SC_KEEP_ATTACHMENT=1
 start_mock $((port + 12)) SNMOCK_SC_REFUSE=1
@@ -521,7 +524,7 @@ for p in $((port + 8)) $((port + 9)) $((port + 12)) $((port + 13)); do for _ in 
 cat_ok='{"cert_renew_servicenow": "catalog", "cert_renew_catalog_item": "dod pki certificate request",
          "cert_renew_catalog_variables": {"requested_for": "jdoe", "contact_method": "Email", "location": "Building 100", "title_rank": "CTR",
                                           "dsn": "{host}"},
-         "cert_renew_catalog_names_variable": "additional_sans"}'
+         "cert_renew_catalog_names_variable": "additional_sans", "cert_request_one_ritm": false}'
 cp=$((port + 8))
 run cat_dry.txt "$cp" playbooks/cert_renew_csr.yml --check -e "$cat_ok"; rc=$?
 [ $rc -eq 0 ] && [ "$(writes "$cp")" = 0 ] && has "catalog, dry run: says what it would order, sends nothing" cat_dry.txt \

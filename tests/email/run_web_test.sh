@@ -173,8 +173,10 @@ check "nothing made" test ! -e "$work/nomount"
 run "the same by default (report_web_required false): a warning, the job goes on, not tried again" ok "{\"report_web_dest\": \"$work/nomount/reports\"}" \
     "WARNING - The report website copy failed: the folder $work/nomount/reports is not there - is the share mounted"
 check "no retry (a real error)" bash -c "! grep -q 'try 1 of' '$work/out.txt'"
-run "an unknown look: says which there are" fail "{\"report_web_dest\": \"$work/reports\", \"report_web_theme\": \"fancy\"}" \
-    "report_web_theme must be atlas, brief, ops, standard, command, portal or glass"
+# an unknown look falls back to the default with a warning (CHANGELOG 1.140.0: "Unavailable report and portal looks use
+# their defaults and log a warning")
+run "an unknown look: a warning, the default look (atlas)" ok "{\"report_web_dest\": \"$work/reports\", \"report_web_theme\": \"fancy\"}" \
+    "WARNING: report_web_theme 'fancy' is unavailable. Using atlas."
 run "atlas for an email: refused, said why" fail "{\"report_email_to\": [\"ops@example.mil\"], \"report_email_smtp_host\": \"localhost\", \"report_email_smtp_port\": $port, \"report_email_from\": \"aap@example.mil\", \"report_email_security\": \"none\", \"report_email_theme\": \"atlas\"}" \
     "atlas is a look of the report website only (report_web_theme)"
 run "brief for an email: refused, said why" fail "{\"report_email_to\": [\"ops@example.mil\"], \"report_email_smtp_host\": \"localhost\", \"report_email_smtp_port\": $port, \"report_email_from\": \"aap@example.mil\", \"report_email_security\": \"none\", \"report_email_theme\": \"brief\"}" \

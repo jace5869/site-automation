@@ -18,6 +18,9 @@ repo="$(cd "$here/../.." && pwd)"
 ap="${ANSIBLE_PLAYBOOK:-ansible-playbook}"
 py="${TRUST_TEST_PYTHON:-$(command -v python3)}"
 work="$(mktemp -d)"
+# the check skips paths matching check_trust_find_exclude (/.cache/ among them): a work folder under one (TMPDIR in
+# ~/.cache) would hide the whole made-up tree - make it under /tmp then
+case "$work/" in */.cache/*) rmdir "$work"; work="$(mktemp -d -p /tmp sa-trust.XXXXXX)" ;; esac
 smtp_pid=""
 cleanup() { [ -n "$smtp_pid" ] && kill "$smtp_pid" 2>/dev/null; rm -rf "$work"; }
 trap cleanup EXIT
