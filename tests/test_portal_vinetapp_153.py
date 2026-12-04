@@ -1293,13 +1293,11 @@ class ViNetAppChromeTests(unittest.TestCase):
         wb_txt = cdp.js("document.querySelector('#vn-body .vn-wb-summary').innerText")
         self.assertNotIn("WebB", wb_txt)
 
-        # P2 #30: Inspect on second inaccessible datastore (ds_a2) via Alert Workspace drawer jumps to ds_a2 in What breaks
+        # P2 #30: the second inaccessible datastore's (ds_a2) alert row jumps to ds_a2 in What breaks (read-only list, no drawer)
         cdp.go(base + "/portal/ops?freeze=1#overview")
         self.assertTrue(cdp.wait_js("document.querySelectorAll('.vn-aw-row[data-alert-key]').length >= 2", timeout=10))
         cdp.js("var q=document.getElementById('vn-global-q'); q.value='INACCESSIBLE'; q.dispatchEvent(new Event('input'))")
-        cdp.js("Array.from(document.querySelectorAll('.vn-aw-row[data-alert-key]')).find(c => c.innerText.includes('ds_a2')).querySelector('.vn-aw-drbtn').click()")
-        self.assertTrue(cdp.wait_js("!document.getElementById('vn-alert-drawer').hidden && document.getElementById('vn-alert-drawer').innerText.includes('ds_a2')", timeout=5))
-        cdp.js("document.querySelector('#vn-alert-drawer [data-act=\"alert-jump\"]').click()")
+        cdp.js("Array.from(document.querySelectorAll('.vn-aw-row[data-alert-key]')).find(c => c.innerText.includes('ds_a2')).querySelector('[data-act=\"alert-jump\"]').click()")
         self.assertTrue(cdp.wait_js("location.hash === '#whatbreaks' && document.querySelector('#vn-body .vn-wb-summary').innerText.includes('ds_a2')", timeout=5))
 
         # P1 #16: Refresh error after initial load shows alert banner and marks all feed badges stale (zero green badges)

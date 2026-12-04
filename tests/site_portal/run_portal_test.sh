@@ -529,20 +529,17 @@ if echo "$r" | grep -q 'id=\\"ad\\" data-src=\\"/portal/api/ad\\"' && echo "$a" 
     pass "the Active Directory page and its answer, from the container (the database login on, no SolarWinds login)"
 else fail "the Active Directory page" "$(echo "$r" | head -c 600)
 $a"; fi
-# 1.153.0 / 1.157.0: Operations VI & NetApp page (/portal/ops) replaces retired /portal/wall (302 redirect; retired wall-page.js -> 404; no ANCC; no wall-share.js; alert ack API gated, no snooze)
+# 1.153.0 / 1.157.0: Operations VI & NetApp page (/portal/ops) replaces retired /portal/wall (302 redirect; retired wall-page.js -> 404; no ANCC; no wall-share.js; alerts read-only: no ack/snooze API)
 rw="$(c "$k/jdoe" get /portal/wall)"; r="$(c "$k/jdoe" get /portal/ops)"; a="$(c "$k/jdoe" get /portal/api/ops)"
 js="$(c "$k/jdoe" get /portal/static/vi-netapp.js)"; oldjs="$(c "$k/jdoe" get /portal/static/wall-page.js)"; land="$(c "$k/jdoe" get /portal/static/wall-land.js)"
-al_csrf="$(c "$k/jdoe" post_json /portal/api/ops/alerts '' '{"action":"ack","items":[{"key":"vcenter|vc1:h1|host_down","sev":"P1","first_seen":1}]}')"
-al_view="$(c "$k/rroe" post_json /portal/api/ops/alerts /portal/ops '{"action":"ack","items":[{"key":"vcenter|vc1:h1|host_down","sev":"P1","first_seen":1}]}')"
-al_run="$(c "$k/jdoe" post_json /portal/api/ops/alerts /portal/ops '{"action":"ack","items":[{"key":"vcenter|vc1:h1|host_down","sev":"P1","first_seen":1}],"note":"e2e"}')"
+al_gone="$(c "$k/jdoe" post_json /portal/api/ops/alerts /portal/ops '{"action":"ack","items":[]}')"
 if [ "$(echo "$rw" | jq_ 'd["code"], d["location"]')" = "302 /portal/ops" ] \
     && echo "$r" | grep -q 'id=\\"vi-netapp\\"' && ! echo "$r" | grep -q 'ANCC' && ! echo "$r" | grep -q 'wall-share.js' \
     && echo "$a" | jq_ '"netapp" in d["json"] and "vcenters" in d["json"] and "alerts" in d["json"] and "expand_url" in d["json"]["netapp"] and d["json"].get("model_version") == 1' | grep -q True \
     && echo "$js" | jq_ 'd["code"]' | grep -q 200 && echo "$oldjs" | jq_ 'd["code"]' | grep -q 404 && echo "$land" | jq_ 'd["code"]' | grep -q 200 \
-    && [ "$(echo "$al_csrf" | jq_ 'd["code"]')" = "403" ] && [ "$(echo "$al_view" | jq_ 'd["code"]')" = "403" ] \
-    && [ "$(echo "$al_run" | jq_ 'd["code"]')" = "409" ]; then
-    pass "1.157.0 Operations VI & NetApp: /portal/ops (no ANCC/Teams), /api/ops, and /api/ops/alerts role+CSRF+live-only 409"
-else fail "Operations VI & NetApp" "$(echo "$rw" | head -c 200) | $(echo "$r" | head -c 400) | csrf=$al_csrf view=$al_view run=$al_run
+    && [ "$(echo "$al_gone" | jq_ 'd["code"]')" = "404" ]; then
+    pass "1.157.0 Operations VI & NetApp: /portal/ops (no ANCC/Teams), /api/ops, and no /api/ops/alerts route (read-only alerts)"
+else fail "Operations VI & NetApp" "$(echo "$rw" | head -c 200) | $(echo "$r" | head -c 400) | alerts=$al_gone
 $(echo "$a" | head -c 400)"; fi
 # The portal Look and Teams assets are deployed. Retired wall-style assets return 404.
 lk="$(c "$k/jdoe" get /portal/static/portal-looks.css)"; ws="$(c "$k/jdoe" get /portal/static/wall-styles.js)"; sh="$(c "$k/jdoe" get /portal/static/wall-share.js)"

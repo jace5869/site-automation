@@ -430,8 +430,6 @@ PAGES = [
     ("portal_approvals", "/portal/approvals", "!!(document.querySelector('main'))"),
     ("portal_ad", "/portal/ad", "!!(document.querySelector('#ad .adp-mx-tbl tbody tr'))"),
     ("portal_ops_overview", "/portal/ops?freeze=1#overview", "document.querySelectorAll('#vi-netapp .vn-tile').length === 6"),
-    ("portal_ops_drawer_strip", "/portal/ops?freeze=1&drawer=1&pick=2#overview",
-     "!!(document.querySelector('#vn-alert-drawer:not([hidden])') && document.querySelector('#vn-triage-strip.has-picks'))"),
     ("portal_ops_vmware", "/portal/ops?freeze=1#vmware", "!!(document.querySelector('button[data-tab=\"vmware\"][aria-selected=\"true\"]') && document.querySelectorAll('#vi-netapp .vn-panel').length >= 3)"),
     ("portal_ops_netapp", "/portal/ops?freeze=1#netapp", "!!(document.querySelector('button[data-tab=\"netapp\"][aria-selected=\"true\"]') && document.querySelectorAll('#vi-netapp .vn-panel').length >= 3)"),
     ("portal_ops_whatbreaks", "/portal/ops?freeze=1#whatbreaks", "document.querySelectorAll('#vi-netapp .vn-wb-col').length === 4"),
@@ -690,8 +688,6 @@ class SiteWideNoSideScroll(unittest.TestCase):
         ]
         tabs = [
             ("overview", "", "document.querySelectorAll('#vi-netapp .vn-tile').length === 6"),
-            ("overview-drawer-strip", "&drawer=1&pick=2",
-             "!!(document.querySelector('#vn-alert-drawer:not([hidden])') && document.querySelector('#vn-triage-strip.has-picks'))"),
             ("vmware", "", "!!(document.querySelector('button[data-tab=\"vmware\"][aria-selected=\"true\"]') && document.querySelectorAll('#vi-netapp .vn-panel').length >= 3)"),
             ("netapp", "", "!!(document.querySelector('button[data-tab=\"netapp\"][aria-selected=\"true\"]') && document.querySelectorAll('#vi-netapp .vn-panel').length >= 3)"),
             ("whatbreaks", "", "document.querySelectorAll('#vi-netapp .vn-wb-col').length === 4"),
