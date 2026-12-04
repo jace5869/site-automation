@@ -563,6 +563,13 @@ servicenow_assignment_group: YOUR GROUP NAME   # exactly as in ServiceNow
 ## Requires preflight marker in <snclone_backup_host_dir>/<snclone_run_id>/.
 # snclone_run_id: ""                             # handed on by preflight, or entered in survey to resume
 """),
+    "servicenow_clone_snapshot_dev.yml": ("ServiceNow clone - snapshot DEV",
+                                          "Machine, VMware vCenter",
+                                          "servicenow_clone", """\
+## The workflow runs it twice (pre: after 02 PROD dump; post: after 08 restore PROD): a disk-only snapshot of snclone_dev_vm_name.
+# snclone_run_id: ""                             # handed on by workflow, or entered in survey to resume
+# snclone_snapshot_kind: pre                     # pre or post (the workflow node sets it)
+"""),
     "servicenow_clone_stop_dev.yml": ("ServiceNow clone - 04 stop DEV", "Machine, Red Hat Ansible Automation Platform", "servicenow_clone", """\
 ## Stops snclone_dev_app_units on snclone_dev_app_hosts and verifies inactive before DEV export (workflow-approved only).
 # snclone_run_id: ""                             # handed on by workflow, or entered in survey to resume

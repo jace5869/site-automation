@@ -1923,6 +1923,9 @@ File: `roles/servicenow_clone/defaults/main.yml`
 | `snclone_dev_container_user` | (empty) | Rootless Podman user on snclone_dev_host (empty = run with snclone_become / current account). |
 | `snclone_dev_db` | (empty) | DEV MariaDB database name (physical schema name, e.g. servicenow_dev; provided in group_vars). |
 | `snclone_dev_client_cnf` | `"/etc/snclone/svc_aap.cnf"` | In-container MariaDB client option file path on DEV (dir 0700, file 0600, owned by snclone_container_client_user; written by admin "ServiceNow clone - set up access"). |
+| `snclone_dev_vm_name` | (empty) | The DEV database VM's exact name in vCenter (required by "ServiceNow clone - snapshot DEV", 1.157.0): the workflow takes a disk-only snapshot of it before stop DEV (snclone-<run>-pre) and after the PROD restore (snclone-<run>-post). PROD is only read, never snapshotted. |
+| `snclone_dev_vm_quiesce` | `false` | Quiesce the DEV VM's file systems through VMware Tools for its snapshots (false = disk-only, crash-consistent, no memory). |
+| `snclone_snapshot_kind` | (empty) | Which DEV snapshot "ServiceNow clone - snapshot DEV" takes: pre (before stop DEV) or post (after the PROD restore); set by the workflow node, empty refuses (SA-SNCL-26). |
 | `snclone_backup_container_dir` | `"/backup"` | Mounted NFS backup directory path inside the DEV MariaDB container. |
 | `snclone_prod_backup_container_dir` | `"{{ snclone_backup_container_dir }}"` | Mounted NFS backup directory path inside the PROD MariaDB container (defaults to snclone_backup_container_dir). |
 | `snclone_backup_host_dir` | `"/mnt/nfs_share/mariadb_backup"` | Host filesystem path of the shared NFS backup directory on the DEV MariaDB host. |

@@ -86,6 +86,7 @@
 #   - servicenow_war.yml
 #   - servicenow_insights.yml
 #   - servicenow_clone_preflight.yml
+#   - servicenow_clone_snapshot_dev.yml
 #   - servicenow_clone_start_dev.yml
 #   - stigman_health.yml
 #   - stigman_availability.yml

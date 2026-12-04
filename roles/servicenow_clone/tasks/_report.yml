@@ -10,6 +10,7 @@
            'dev_ref': (snclone_dev_host | default('')) ~ '/' ~ (snclone_dev_container | default('')) ~ '/' ~ (snclone_dev_db | default('')),
            'stages': _snc_report_stages | default({}),
            'warnings': _snc_report_warnings | default([]),
+           'snapshots': _snc_report_snapshots | default([]),
            'check_mode': ansible_check_mode | bool
          } | snclone_build_report }}
   when: snclone_report_enabled | bool

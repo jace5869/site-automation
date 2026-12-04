@@ -131,6 +131,7 @@ LAUNCH_DOCS = {
     "ServiceNow clone - check access": {"ask_limit": False, "allow_simultaneous": False},
     "ServiceNow clone - 01 preflight": {"ask_limit": False, "ask_job_type": True, "allow_simultaneous": False},
     "ServiceNow clone - 02 PROD dump": {"ask_limit": False, "ask_job_type": True, "allow_simultaneous": False},
+    "ServiceNow clone - snapshot DEV": {"ask_limit": False, "ask_job_type": True, "allow_simultaneous": False},
     "ServiceNow clone - 04 stop DEV": {"ask_limit": False, "ask_job_type": True, "allow_simultaneous": False},
     "ServiceNow clone - 05 DEV export": {"ask_limit": False, "ask_job_type": True, "allow_simultaneous": False},
     "ServiceNow clone - 07 drop and create DEV": {"ask_limit": False, "ask_job_type": True, "allow_simultaneous": False},
@@ -277,6 +278,12 @@ for _snc_tpl in (
     "ServiceNow clone - 15 start DEV and verify",
 ):
     SURVEYS[_snc_tpl] = [dict(_SNCLONE_RUN_ID_SURVEY[0])]
+# 1.157.0: the workflow's DEV snapshot step - its node sets which one (extra_data snclone_snapshot_kind: pre / post)
+SURVEYS["ServiceNow clone - snapshot DEV"] = [
+    {"question_name": "Which DEV snapshot (pre: before stop DEV; post: after the PROD restore)",
+     "variable": "snclone_snapshot_kind", "type": "multiplechoice", "choices": ["pre", "post"], "default": "pre",
+     "required": True},
+    dict(_SNCLONE_RUN_ID_SURVEY[0])]
 # 1.83.0: the credential kind a template needs whatever its Variables file says - STIG Manager - update writes, so its
 # client is the writer (the same kind as portal_setup_credentials')
 CREDS = {"STIG Manager - update": ["stigman_api_writer"],

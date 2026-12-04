@@ -1,0 +1,178 @@
+---
+# 1.157.0: "ServiceNow clone - snapshot DEV" - the workflow takes the two DEV snapshots itself: snclone-<run>-pre (after
+# 02 PROD dump, before approval 1) and snclone-<run>-post (after 08 restore PROD, before approval 3). PROD and DEV are
+# separate single database VMs; PROD is only read, so only DEV (snclone_dev_vm_name) is snapshotted. Disk only, no memory
+# (roles/vmware_vm snapshot_create.yml); the description records the AAP job, the user and the run ID.
+# Refuses (SA-SNCL-26) before anything is taken: no pre/post, no preflight marker for the run, a VM name that is 0 or more
+# than 1 VM, a VM whose guest host name (VMware Tools) is known and is not snclone_dev_host, a snapshot of that name
+# already there. Check mode takes nothing. Runs on the AAP side (vCenter); reads the run's marker on the DEV DB host.
+
+- name: Snapshot DEV | the settings (kind, run ID, VM name)
+  ansible.builtin.set_fact:
+    _snc_snap_pre: >-
+      {{ {'kind': snclone_snapshot_kind | default('') | string, 'run_id': snclone_run_id | default('') | string,
+          'vm_name': snclone_dev_vm_name | default('') | string, 'vms': [{'name': snclone_dev_vm_name, 'hostname': ''}],
+          'dev_hosts': [snclone_dev_host]} | snclone_evaluate_snapshot }}
+
+- name: Snapshot DEV | refuse missing settings
+  ansible.builtin.fail:
+    msg: "{{ 'SA-SNCL-26' | snclone_format_error(_snc_snap_pre.what, _snc_snap_pre.fix, _snc_snap_pre.cause) }}"
+  when: not _snc_snap_pre.ok and (_snc_snap_pre.name | length == 0)
+
+- name: Snapshot DEV | resolve DEV host access (marker read)
+  ansible.builtin.include_tasks: _podman_env.yml
+  vars:
+    _need_prod: false
+    _need_dev: true
+
+- name: Snapshot DEV | the run has a preflight marker
+  site_servicenow_clone:
+    action: read_marker
+    backup_host_dir: "{{ snclone_backup_host_dir }}"
+    run_id: "{{ snclone_run_id }}"
+    stage: snapshot_dev
+    predecessor_stage: ""
+    clear_own_marker: false
+  delegate_to: "{{ snclone_dev_host }}"
+  become: "{{ _snc_dev_become | bool }}"
+  become_user: "{{ _snc_dev_become_user | default(omit, true) }}"
+  environment: "{{ _snc_dev_env }}"
+  check_mode: false
+  register: _snc_snap_marker
+  failed_when: false
+
+- name: Snapshot DEV | refuse a run without a preflight marker
+  ansible.builtin.fail:
+    msg: >-
+      {{ 'SA-SNCL-26' | snclone_format_error('No snapshot taken: run ' ~ snclone_run_id ~ ' has no preflight marker',
+           'Launch the workflow (01 preflight starts the run), or pass the Run ID of a run that passed preflight',
+           (_snc_snap_marker.error_message | default(_snc_snap_marker.msg | default('marker not readable'))) | replace(_snc_nl, ' ')) }}
+  vars:
+    _snc_nl: "\n"                       # a real newline ('\n' inside {{ }} in a >- block stays a backslash and n)
+  when: >-
+    (_snc_snap_marker is failed) or (_snc_snap_marker.snclone_failed | default(false) | bool)
+    or (_snc_snap_marker.error_code | default('') | length > 0) or (_snc_snap_marker.module_stderr | default('') | length > 0)
+    or ('preflight' not in (_snc_snap_marker.markers | default({})))
+
+# the vCenter credential was checked first (the playbook imports roles/vmware_vm credential.yml: that also loads its
+# modules, site_vmware_snapshots, and its settings vmware_validate_certs / vmware_datacenter)
+- name: Snapshot DEV | find the DEV VM in vCenter
+  vmware.vmware.vm_info:
+    name: "{{ snclone_dev_vm_name | trim }}"
+    datacenter: "{{ vmware_datacenter | default(omit, true) }}"
+    validate_certs: "{{ vmware_validate_certs | default(true) | bool }}"
+    schema: vsphere
+    properties: [name, guest.hostName, guest.toolsRunningStatus]
+  register: _snc_snap_info
+  check_mode: false
+  failed_when: false
+
+- name: Snapshot DEV | refuse when vCenter did not answer
+  ansible.builtin.fail:
+    msg: >-
+      {{ 'SA-SNCL-26' | snclone_format_error('No snapshot taken: vCenter did not answer',
+           'Check the VMware vCenter credential on this template and that vCenter is reachable from AAP',
+           _snc_snap_info.msg | default('vm_info failed') | string | replace(_snc_nl, ' ') | truncate(300)) }}
+  vars:
+    _snc_nl: "\n"
+  when: _snc_snap_info is failed
+
+- name: Snapshot DEV | the DEV VM's ID (moid)
+  vmware.vmware.vm_info:
+    name: "{{ snclone_dev_vm_name | trim }}"
+    datacenter: "{{ vmware_datacenter | default(omit, true) }}"
+    validate_certs: "{{ vmware_validate_certs | default(true) | bool }}"
+  register: _snc_snap_summary
+  check_mode: false
+  when: _snc_snap_info.vms | default([]) | length == 1
+
+- name: Snapshot DEV | the snapshots vCenter has now
+  site_vmware_snapshots:
+    datacenter: "{{ vmware_datacenter | default(omit, true) }}"
+    vcenters: []
+    validate_certs: "{{ vmware_validate_certs | default(true) | bool }}"
+    taken_by: false
+  register: _snc_snap_have
+  check_mode: false
+  when: _snc_snap_info.vms | default([]) | length == 1
+
+- name: Snapshot DEV | refuse when vCenter's snapshots could not be read
+  ansible.builtin.fail:
+    msg: >-
+      {{ 'SA-SNCL-26' | snclone_format_error('No snapshot taken: could not read the snapshots vCenter has',
+           'Check the VMware vCenter credential and that vCenter is reachable from AAP',
+           _snc_snap_have.vcenters | default([]) | selectattr('error') | map(attribute='error') | join('; ')) }}
+  when:
+    - _snc_snap_info.vms | default([]) | length == 1
+    - _snc_snap_have.vcenters | default([]) | selectattr('error') | list | length > 0
+
+- name: Snapshot DEV | may the snapshot be taken
+  ansible.builtin.set_fact:
+    _snc_snap: >-
+      {%- set moid = ((_snc_snap_summary.vms | default([{}]))[0] | default({})).moid | default('') if _snc_snap_summary.vms is defined else '' -%}
+      {{ {'kind': snclone_snapshot_kind, 'run_id': snclone_run_id, 'vm_name': snclone_dev_vm_name,
+          'vms': _snc_snap_vms,
+          'dev_hosts': [snclone_dev_host, (hostvars[snclone_dev_host] | default({})).ansible_host | default('')],
+          'existing_names': (_snc_snap_have.snapshots | default([]) | selectattr('moid', 'equalto', moid)
+                             | map(attribute='name') | list) if moid else []} | snclone_evaluate_snapshot }}
+  vars:
+    _snc_snap_vms: >-
+      {%- set out = [] -%}
+      {%- for v in _snc_snap_info.vms | default([]) -%}
+      {%-   set _ = out.append({'name': v.name | default(''), 'hostname': ((v.guest | default({}, true)).hostName | default('', true))}) -%}
+      {%- endfor -%}
+      {{ out }}
+
+- name: Snapshot DEV | refuse (VM name, guest host name, existing snapshot)
+  ansible.builtin.fail:
+    msg: "{{ 'SA-SNCL-26' | snclone_format_error(_snc_snap.what, _snc_snap.fix, _snc_snap.cause) }}"
+  when: not _snc_snap.ok
+
+- name: Snapshot DEV | take {{ _snc_snap.name }} (disk only, no memory)
+  ansible.builtin.include_role:
+    name: vmware_vm
+    tasks_from: snapshot_create.yml
+  vars:
+    vm_names: ["{{ snclone_dev_vm_name | trim }}"]
+    vm_snapshot_name: "{{ _snc_snap.name }}"
+    vm_snapshot_description: "ServiceNow clone run {{ snclone_run_id }} ({{ snclone_snapshot_kind | lower }}-restore DEV snapshot)"
+    vm_snapshot_quiesce: "{{ snclone_dev_vm_quiesce | bool }}"
+
+- name: Snapshot DEV | the snapshot was taken
+  ansible.builtin.fail:
+    msg: >-
+      {{ 'SA-SNCL-26' | snclone_format_error('No snapshot taken: vCenter did not take ' ~ _snc_snap.name,
+           'Check the VM and its datastore in vCenter, then rerun this step',
+           'changed=' ~ (_vm_snap.results | default([]) | selectattr('changed') | list | length | string)) }}
+  when:
+    - not ansible_check_mode
+    - _vm_snap.results | default([]) | selectattr('changed') | list | length != 1
+
+- name: Snapshot DEV | what the approval checks (site_approval_summary)
+  ansible.builtin.include_role:
+    name: site_approval_summary
+  vars:
+    approval_summary_title: >-
+      {{ ('DEV pre-restore snapshot taken (no memory)' if snclone_snapshot_kind | lower == 'pre' else 'post-restore snapshot taken')
+         ~ ' - run ' ~ snclone_run_id }}
+    approval_summary_items: >-
+      {{ ((site_approval_summary['items'] | default([], true)) if site_approval_summary | default('') is mapping else [])
+         + [{'host': snclone_dev_vm_name,
+             'what': 'the workflow took snapshot ' ~ _snc_snap.name ~ ': check it in vCenter, then approve',
+             'level': 'warning'}] }}
+  when: not ansible_check_mode
+
+- name: Snapshot DEV | carry run_id forward
+  ansible.builtin.set_stats:
+    data:
+      snclone_run_id: "{{ snclone_run_id }}"
+    per_host: false
+    aggregate: false
+  when: not ansible_check_mode
+
+- name: Snapshot DEV | result
+  ansible.builtin.debug:
+    msg: >-
+      {{ ('Would take' if ansible_check_mode else 'Took') }} snapshot {{ _snc_snap.name }} of DEV VM {{ snclone_dev_vm_name }}
+      (disk only, no memory{{ ', quiesced' if snclone_dev_vm_quiesce | bool else '' }}).
+      {{ '' if ansible_check_mode else 'Check it in vCenter, then approve; delete it once DEV is confirmed.' }}
