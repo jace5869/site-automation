@@ -27,7 +27,7 @@
   tasks:
     - name: Refuse a Limit that excludes localhost (SA-LIMIT-01)
       ansible.builtin.fail:
-        msg: "SA-VMCERT-01 / SA-LIMIT-01: this job runs on the AAP side and ignores no Limit - clear the Limit and run again"
+        msg: "SA-LIMIT-01: The job's Limit ({{ ansible_limit | default('') }}) leaves out localhost, where this job does its work - clear the Limit or add localhost and run again"
       when: ansible_limit | default('', true) | length > 0 and 'localhost' not in ansible_play_hosts_all
 
 - name: ESXi certificate install over SSH - the check

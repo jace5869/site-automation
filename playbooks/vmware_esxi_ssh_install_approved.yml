@@ -18,6 +18,9 @@
 # Credentials: "VMware vCenter" (CAAdmins or Certificate Management: trusted roots; Host.Config.Settings: the SSH service;
 # Host.Config.Connection: the reconnect), a Machine credential with the ESXi local administrator (root), and "Windows file
 # share" when the share is SMB. Check (a dry run) from the workflow says WOULD INSTALL and changes nothing.
+- name: Leave out the hosts of site_exclude_hosts (1.67.0)
+  ansible.builtin.import_playbook: site_exclude.yml
+
 - name: Guard - no Limit excluding localhost (SA-LIMIT-01)
   hosts: "{{ 'localhost' if ansible_limit | default('', true) | length == 0 else 'all:localhost' }}"
   connection: local
@@ -30,7 +33,7 @@
   tasks:
     - name: Refuse a Limit that excludes localhost (SA-LIMIT-01)
       ansible.builtin.fail:
-        msg: "SA-VMCERT-01 / SA-LIMIT-01: this job runs on the AAP side and ignores no Limit - clear the Limit and run again"
+        msg: "SA-LIMIT-01: The job's Limit ({{ ansible_limit | default('') }}) leaves out localhost, where this job does its work - clear the Limit or add localhost and run again"
       when: ansible_limit | default('', true) | length > 0 and 'localhost' not in ansible_play_hosts_all
 
 - name: ESXi certificate install over SSH - planned again, the chain, SSH on
@@ -44,10 +47,15 @@
         tasks_from: esxi_ssh_install_prepare.yml
 
 - name: ESXi certificate install over SSH - written on each host
-  hosts: "{{ groups['esxi_ssh_install'] | default([]) }}"
+  hosts: "esxi_ssh_install{{ hostvars['localhost']['site_exclude_not'] | default('') }}"
   gather_facts: false
   become: false
   tasks:
+    - name: The job's Limit includes localhost
+      ansible.builtin.include_role:
+        name: site_findings
+        tasks_from: limit_check.yml
+
     - name: The staged key checked, rui.crt/rui.key backed up and written, hostd and vpxa restarted
       ansible.builtin.include_role:
         name: vmware_vm
@@ -64,10 +72,15 @@
         tasks_from: esxi_ssh_install_verify.yml
 
 - name: ESXi certificate install over SSH - the staged key removed, or the backup put back
-  hosts: "{{ groups['esxi_ssh_install'] | default([]) }}"
+  hosts: "esxi_ssh_install{{ hostvars['localhost']['site_exclude_not'] | default('') }}"
   gather_facts: false
   become: false
   tasks:
+    - name: The job's Limit includes localhost
+      ansible.builtin.include_role:
+        name: site_findings
+        tasks_from: limit_check.yml
+
     - name: After a verified install the staged key removed; after a failed one the backup put back
       ansible.builtin.include_role:
         name: vmware_vm

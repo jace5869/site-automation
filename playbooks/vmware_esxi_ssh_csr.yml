@@ -14,6 +14,9 @@
 # with the ESXi local administrator (root) and its password or key, and "Windows file share" when the share is SMB.
 # Check (a dry run) makes and writes nothing, turns nothing on. docs/VMWARE.md, "ESXi certificates over SSH".
 #   ansible-playbook playbooks/vmware_esxi_ssh_csr.yml -e '{"vmware_cert_request_for": ["esx01.example.mil"], "vmware_cert_request_dir": "/srv/pki/esxi"}' --check
+- name: Leave out the hosts of site_exclude_hosts (1.67.0)
+  ansible.builtin.import_playbook: site_exclude.yml
+
 - name: Guard - no Limit excluding localhost (SA-LIMIT-01)
   hosts: "{{ 'localhost' if ansible_limit | default('', true) | length == 0 else 'all:localhost' }}"
   connection: local
@@ -26,7 +29,7 @@
   tasks:
     - name: Refuse a Limit that excludes localhost (SA-LIMIT-01)
       ansible.builtin.fail:
-        msg: "SA-VMCERT-01 / SA-LIMIT-01: this job runs on the AAP side and ignores no Limit - clear the Limit and run again"
+        msg: "SA-LIMIT-01: The job's Limit ({{ ansible_limit | default('') }}) leaves out localhost, where this job does its work - clear the Limit or add localhost and run again"
       when: ansible_limit | default('', true) | length > 0 and 'localhost' not in ansible_play_hosts_all
 
 - name: ESXi CSR over SSH - the hosts in vCenter, the share, SSH on
@@ -40,10 +43,15 @@
         tasks_from: esxi_ssh_csr_prepare.yml
 
 - name: ESXi CSR over SSH - the key and the CSR made on each host
-  hosts: "{{ groups['esxi_ssh_csr'] | default([]) }}"
+  hosts: "esxi_ssh_csr{{ hostvars['localhost']['site_exclude_not'] | default('') }}"
   gather_facts: false
   become: false
   tasks:
+    - name: The job's Limit includes localhost
+      ansible.builtin.include_role:
+        name: site_findings
+        tasks_from: limit_check.yml
+
     - name: The host's own openssl makes the key (staged, 0400) and the CSR
       ansible.builtin.include_role:
         name: vmware_vm
