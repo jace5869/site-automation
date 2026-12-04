@@ -43,7 +43,9 @@ NO_TIMEOUT = {("Horizon - host maintenance (workflow)", "back")}
 # Templates whose node gives Variables they take from the survey the guides tell you to make (docs/SETUP_AAP.md step 6,
 # ADDING_ACT.md step 3, WINDOWS.md) - never Prompt on launch for Variables (anyone could then set any variable)
 SURVEY_TEMPLATES = {"Health check": {"health_checks", "use_act", "site_act_level"}, "Troubleshoot": {"ts_area", "use_act", "site_act_level"},
-                    "Windows health check": {"health_checks"}, "VM - deploy from ServiceNow ticket": {"vm_deploy_phase"}}
+                    "Windows health check": {"health_checks"}, "VM - deploy from ServiceNow ticket": {"vm_deploy_phase"},
+                    # 1.157.0: the clone workflow's two DEV snapshot steps (pre / post) - one template, its survey's kind
+                    "ServiceNow clone - snapshot DEV": {"snclone_snapshot_kind"}}
 
 
 def docs_text():

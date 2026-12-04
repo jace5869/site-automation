@@ -890,6 +890,11 @@ templates:
     targets: "DEV MariaDB container over SSH (Machine and AAP credentials)."
     produces: "Restored PROD base schema in DEV, stage_08_restore_prod.json and approval summary for post-restore snapshot."
     supports: "Run constraint=Changes DEV MariaDB (loads verified PROD dump, never --force); Check = dry run"
+  "ServiceNow clone - snapshot DEV":
+    does: "Takes the clone run's DEV snapshot in vCenter (pre or post, disk only, no memory) after checking the VM is the DEV DB host."
+    targets: "vCenter from the AAP side (VMware vCenter credential); the run's preflight marker on the DEV DB host (Machine)."
+    produces: "Snapshot snclone-<run>-pre or -post of snclone_dev_vm_name, approval summary, artifact snclone_run_id."
+    supports: "Run constraint=Changes DEV VM (adds one snapshot; PROD never); refuses SA-SNCL-26; Check = dry run"
   "ServiceNow clone - 10 reimport DEV tables":
     does: "Re-imports every DEV keep-table export fail-fast and verifies COUNT(*) and sorted sys_id SHA-256 match stage 05."
     targets: "DEV MariaDB container over SSH (Machine and AAP credentials)."
@@ -1789,10 +1794,12 @@ workflows:
       - playbooks/servicenow_clone_check_access.yml
       - playbooks/servicenow_clone_preflight.yml
       - playbooks/servicenow_clone_prod_dump.yml
+      - playbooks/servicenow_clone_snapshot_dev.yml
       - playbooks/servicenow_clone_stop_dev.yml
       - playbooks/servicenow_clone_dev_export.yml
       - playbooks/servicenow_clone_drop_create.yml
       - playbooks/servicenow_clone_restore_prod.yml
+      - playbooks/servicenow_clone_snapshot_dev.yml
       - playbooks/servicenow_clone_reimport_dev.yml
       - playbooks/servicenow_clone_apply_props.yml
       - playbooks/servicenow_clone_resets.yml
@@ -1805,12 +1812,14 @@ workflows:
     nodes:
       - {id: check_access, template: "ServiceNow clone - check access", success: [preflight]}
       - {id: preflight, template: "ServiceNow clone - 01 preflight", success: [prod_dump]}
-      - {id: prod_dump, template: "ServiceNow clone - 02 PROD dump", success: [approve_pre_snap]}
+      - {id: prod_dump, template: "ServiceNow clone - 02 PROD dump", success: [snapshot_pre]}
+      - {id: snapshot_pre, template: "ServiceNow clone - snapshot DEV", extra_data: {snclone_snapshot_kind: pre},
+         success: [approve_pre_snap]}
       - id: approve_pre_snap
         approval:
           name: "DEV pre-restore snapshot taken (no memory)"
           timeout: 28800
-          description: "Confirm the Linux/Podman admin took a disk-only (no memory) pre-restore snapshot of DEV."
+          description: "The workflow took snapshot snclone-<run>-pre: check it in vCenter, then approve."
         success: [stop_dev]
       - {id: stop_dev, template: "ServiceNow clone - 04 stop DEV", success: [dev_export]}
       - {id: dev_export, template: "ServiceNow clone - 05 DEV export", success: [approve_drop]}
@@ -1821,12 +1830,14 @@ workflows:
           description: "Destructive: review run ID, PROD/DEV ends, export SHA-256s, counts and property names before approving."
         success: [drop_create]
       - {id: drop_create, template: "ServiceNow clone - 07 drop and create DEV", success: [restore_prod]}
-      - {id: restore_prod, template: "ServiceNow clone - 08 restore PROD", success: [approve_post_snap]}
+      - {id: restore_prod, template: "ServiceNow clone - 08 restore PROD", success: [snapshot_post]}
+      - {id: snapshot_post, template: "ServiceNow clone - snapshot DEV", extra_data: {snclone_snapshot_kind: post},
+         success: [approve_post_snap]}
       - id: approve_post_snap
         approval:
           name: "post-restore snapshot taken"
           timeout: 28800
-          description: "Confirm the post-restore snapshot of DEV (PROD base before DEV keep-table re-import) is complete."
+          description: "The workflow took snapshot snclone-<run>-post: check it in vCenter, then approve."
         success: [reimport_dev]
       - {id: reimport_dev, template: "ServiceNow clone - 10 reimport DEV tables", success: [apply_props]}
       - {id: apply_props, template: "ServiceNow clone - 11 apply property updates", success: [resets]}
@@ -1841,6 +1852,6 @@ workflows:
         success: [start_dev]
       - {id: start_dev, template: "ServiceNow clone - 15 start DEV and verify"}
     does: "Clones the self-hosted ServiceNow MariaDB database from PROD to DEV with snapshot and destructive approvals, keeping DEV sys_ids."
-    targets: "PROD and DEV MariaDB containers and DEV ServiceNow app hosts (Machine, AAP API; DB auth via in-container option files)."
+    targets: "PROD and DEV MariaDB containers, DEV app hosts, vCenter for DEV snapshots (Machine, AAP API, VMware vCenter)."
     produces: "Verified PROD dump, DEV keep-table exports, restored DEV DB with DEV sys_ids, markers and house-rules report."
-    supports: "Run constraint=Changes DEV MariaDB and DEV ServiceNow units across 4 approvals; PROD is read-only; writes report."
+    supports: "Run constraint=Changes DEV MariaDB, DEV units and 2 DEV VM snapshots across 4 approvals; PROD is read-only; writes report."

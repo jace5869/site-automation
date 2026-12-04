@@ -244,6 +244,7 @@ credential ([TENABLE.md](TENABLE.md#step-3-the-job-template)).
 | ServiceNow clone - check access | `playbooks/servicenow_clone_check_access.yml` | Workflow step 0 or standalone (read-only) | [SERVICENOW_CLONE_ACCESS.md](SERVICENOW_CLONE_ACCESS.md) |
 | ServiceNow clone - 01 preflight | `playbooks/servicenow_clone_preflight.yml` | Workflow step (Check = dry run; read-only) | [SERVICENOW_CLONE.md](SERVICENOW_CLONE.md) |
 | ServiceNow clone - 02 PROD dump | `playbooks/servicenow_clone_prod_dump.yml` | Workflow step (Check first; serialized) | [SERVICENOW_CLONE.md](SERVICENOW_CLONE.md) |
+| ServiceNow clone - snapshot DEV | `playbooks/servicenow_clone_snapshot_dev.yml` | Workflow step, twice: pre and post (Check = dry run; VMware vCenter + Machine) | [SERVICENOW_CLONE.md](SERVICENOW_CLONE.md) |
 | ServiceNow clone - 04 stop DEV | `playbooks/servicenow_clone_stop_dev.yml` | Workflow step (Check first; serialized) | [SERVICENOW_CLONE.md](SERVICENOW_CLONE.md) |
 | ServiceNow clone - 05 DEV export | `playbooks/servicenow_clone_dev_export.yml` | Workflow step (Check first; serialized) | [SERVICENOW_CLONE.md](SERVICENOW_CLONE.md) |
 | ServiceNow clone - 07 drop and create DEV | `playbooks/servicenow_clone_drop_create.yml` | Workflow step (Check first; destructive after approval) | [SERVICENOW_CLONE.md](SERVICENOW_CLONE.md) |

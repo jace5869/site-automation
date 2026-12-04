@@ -118,6 +118,7 @@ the checks' common settings) apply to every job: set them once in `all.yml`.
 | ServiceNow clone - 15 start DEV and verify | `playbooks/servicenow_clone_start_dev.yml` | [servicenow_clone_start_dev.yml](servicenow_clone_start_dev.yml) |
 | ServiceNow clone - check access | `playbooks/servicenow_clone_check_access.yml` | [servicenow_clone_check_access.yml](servicenow_clone_check_access.yml) |
 | ServiceNow clone - set up access | `playbooks/servicenow_clone_setup_access.yml` | [servicenow_clone_setup_access.yml](servicenow_clone_setup_access.yml) |
+| ServiceNow clone - snapshot DEV | `playbooks/servicenow_clone_snapshot_dev.yml` | [servicenow_clone_snapshot_dev.yml](servicenow_clone_snapshot_dev.yml) |
 | ServiceNow health | `playbooks/servicenow_health.yml` | [servicenow_health.yml](servicenow_health.yml) |
 | ServiceNow tickets | `playbooks/servicenow_tickets.yml` | [servicenow_tickets.yml](servicenow_tickets.yml) |
 | Site - readiness check | `playbooks/site_readiness_check.yml` | [site_readiness_check.yml](site_readiness_check.yml) |
