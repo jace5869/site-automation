@@ -97,7 +97,7 @@ class Settings(unittest.TestCase):
         for key in grants:
             self.assertEqual(render(dict(grants, **{key: ["SITEA"]})), "")
         self.assertTrue(any(t.get("ansible.builtin.debug", {}).get("msg") == "{{ _portal_access_warning }}" for t in tasks))
-        self.assertIn("_portal_access_warning", tasks[-1]["vars"]["_head"])
+        self.assertIn("_portal_access_warning", next(t for t in tasks if t.get("name") == "Verify | summary")["vars"]["_head"])
 
     def test_portal_wall_style(self):
         self.assertEqual(self.cfg().wall_style, "cockpit")                                        # unchanged for current users

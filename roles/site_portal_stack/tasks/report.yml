@@ -114,4 +114,5 @@
 - name: Report | fail play when blocking checks failed
   ansible.builtin.fail:
     msg: "{{ _portal_report_obj.result_line }} (see {{ _portal_report_obj.log_path }})"
-  when: _portal_report_obj.result_status == 'FAIL'
+  # 1.157.0: a real deploy fails after its Verify summary (main.yml), so a red run still says what it found
+  when: _portal_report_obj.result_status == 'FAIL' and not (_portal_report_fail_later | default(false) | bool)
