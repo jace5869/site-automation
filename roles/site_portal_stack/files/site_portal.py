@@ -820,10 +820,10 @@ class Config(object):
             _ufh = 8
         self.ops_unmanage_flag_hours = max(1, min(720, _ufh))
         try:
-            _msd = int(str(g("PORTAL_OPS_ALERT_MAX_SNOOZE_DAYS", "7")).strip() or "7")
-        except (TypeError, ValueError):
-            _msd = 7
-        self.ops_alert_max_snooze_days = max(1, min(7, _msd))
+            _ai = json.loads(str(g("PORTAL_OPS_ALARM_INFO", "[]")) or "[]")
+        except ValueError:
+            _ai = []
+        self.ops_alarm_info = [str(x).strip() for x in _ai if str(x).strip()] if isinstance(_ai, list) else []   # 1.157.0: expected vCenter/host alarms
         try:
             _arm = int(str(g("PORTAL_OPS_ALERT_RATE_PER_MINUTE", "20")).strip() or "20")
         except (TypeError, ValueError):
@@ -8052,14 +8052,14 @@ def vi_netapp_page(cfg, cn, statics, token="", netapp_only=False):
     wait_txt = "Reading NetApp ONTAP report database\u2026" if netapp_only else "Reading live VMware vCenter, NetApp ONTAP, and SolarWinds feeds\u2026"
     body = (
         '<div id="vi-netapp" class="vn-root" data-src="%s" '
-        'data-alerts-src="%sapi/ops/alerts" data-max-snooze-days="%d" '
+        'data-alerts-src="%sapi/ops/alerts" '
         'data-feedback-src="%sapi/ops/feedback" data-feedback-list="%sops/feedback" '
         'data-base="%s" data-title="%s" data-enclave="%s"%s%s>'
         '<p class="note" id="ops-wait">%s</p></div>'
         '<noscript><p class="note warn">VI &amp; NetApp Operations draws with a script: turn scripts on for this site.</p></noscript>'
         '<script src="%sstatic/vi-netapp.js?v=%s" defer></script>'
         % (
-            api_src, cfg.path, int(getattr(cfg, "ops_alert_max_snooze_days", 7)),
+            api_src, cfg.path,
             cfg.path, cfg.path, cfg.path,
             esc(getattr(cfg, "title", "Site portal") or "Site portal"),
             esc(getattr(cfg, "wall_enclave", "")),
@@ -8516,11 +8516,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, o
     feedback = WallFeedback(os.path.join(cfg.data, "wall-feedback.jsonl"))       # 1.130.0: the wall's feedback (the portal's own volume)
     ops_feedback = ops_model.OpsFeedback(os.path.join(cfg.data, "ops-feedback.jsonl")) if ops_model is not None else None   # 1.150.0: per-tile/alert feedback
     if ops_alerts is None and ops_model is not None:
-        ops_alerts = ops_model.OpsAlertStore(
-            cfg.data,
-            portal_log=getattr(portal, "log", None),
-            max_snooze_days=getattr(cfg, "ops_alert_max_snooze_days", 7),
-        )
+        ops_alerts = ops_model.OpsAlertStore(cfg.data, portal_log=getattr(portal, "log", None))
     zta = zta_store
     if zta is None and getattr(cfg, "zero_trust", False) and zta_tracker is not None and getattr(cfg, "report_db", None):
         zta = zta_tracker.ZtaStore(AdDb(cfg).connect)
@@ -8564,7 +8560,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, o
                 return cfg.path + "actions/" + act["name"]
         return cfg.path
 
-    def _build_ops_doc(who_cn, netapp_scope=False, reconcile_alerts=None):
+    def _build_ops_doc(who_cn, netapp_scope=False):
         ops_on_local = getattr(cfg, "operations", True)
         now = time.time()
         view = None
@@ -8596,6 +8592,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, o
                     ad_dcs.add(str(d_item["dc"]))
         ops_opts = dict(getattr(cfg, "wall_opts", None) or {})
         ops_opts["unmanage_flag_hours"] = getattr(cfg, "ops_unmanage_flag_hours", 8)
+        ops_opts["alarm_info"] = list(getattr(cfg, "ops_alarm_info", None) or [])
         can_run = cfg.ops_actions and portal.can_run_ops(who_cn)
         is_admin = bool(cfg.admin_allowed(who_cn))
         can_act_alerts = bool(portal.can_act_ops_alerts(who_cn))
@@ -8606,20 +8603,19 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, o
             "is_admin": is_admin,
             "can_act_alerts": can_act_alerts,
             "role_label": "Admin" if is_admin else ("Run" if can_act_alerts else "View"),
-            "max_snooze_days": getattr(cfg, "ops_alert_max_snooze_days", 7),
             "can_feedback": bool(getattr(cfg, "wall_feedback", True)),
             "templates": {
                 "unmanage": getattr(cfg, "ops_unmanage_template", "SolarWinds - unmanage / re-manage hosts"),
                 "maint": getattr(cfg, "ops_maint_template", "VMware - host maintenance mode"),
             },
         }
-        do_reconcile = (not netapp_scope) if reconcile_alerts is None else bool(reconcile_alerts)
+        # Every refresh path reconciles acks (worse / changed instance); only a full build may drop absent entries
         return ops_model.build_ops_model(
             view, wall_m=wall_m, fleet_snap=fleet_snap, nal_shown=nal_shown, ad_dcs=ad_dcs,
             opts=ops_opts, now=now, zone=getattr(cfg, "tz_name", "") or "UTC",
             enclave=getattr(cfg, "wall_enclave", ""), me=me_info,
             expand_url=_ops_expand_href(nal_run_meta), nal_msg=nal_msg,
-            alert_store=ops_alerts, reconcile_alerts=do_reconcile,
+            alert_store=ops_alerts, drop_absent_alerts=not netapp_scope,
         )
 
     def _picker_apply_network(res, os_filter=""):
@@ -9569,7 +9565,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, o
             m_fb = path == "/api/wall/feedback"                 # 1.130.0: the wall's Feedback button
             m_ops_act = path == "/api/ops/action"               # 1.150.0: Operations host actions (AAP launch)
             m_ops_fb = path == "/api/ops/feedback"              # 1.150.0: Operations per-tile/alert feedback
-            m_ops_alerts = path == "/api/ops/alerts"            # 1.157.0: VI & NetApp alert acknowledge / snooze / undo
+            m_ops_alerts = path == "/api/ops/alerts"            # 1.157.0: VI & NetApp alert acknowledge / undo
             m_zta_item = re.match(r"^/api/zta/items/(\d{1,12})$", path)
             m_zta_sub = re.match(r"^/api/zta/items/(\d{1,12})/(notes|validate|revoke)$", path)
             m_zta_imp = re.match(r"^/api/zta/import/(preview|apply)$", path)
@@ -9673,7 +9669,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, o
                     return self._send(404, {"error": "Operations alerts are off here (portal_operations: false)."})
                 if not portal.can_act_ops_alerts(cn):
                     portal.log.add({"event": "ops_alert_refused", "user": cn, "ip": self._ip(), "path": path, "why": "not portal runner or admin"})
-                    return self._send(403, {"error": "Alert acknowledge and snooze require the portal Run or Admin role (View users see alert state only)."})
+                    return self._send(403, {"error": "Alert acknowledge requires the portal Run or Admin role (View users see alert state only)."})
                 lim = getattr(portal, "ops_alert_limiter", None)
                 if lim is not None:
                     ok_lim, retry = lim.allow(cn)
@@ -9685,17 +9681,13 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, o
                         )
                 raw_items = body.get("items")
                 if raw_items is None and body.get("key"):
-                    raw_items = [{"key": body.get("key"), "sev": body.get("sev"), "title": body.get("title")}]
-                live_severities = {}
+                    raw_items = [{"key": body.get("key"), "sev": body.get("sev"), "first_seen": body.get("first_seen"), "title": body.get("title")}]
+                live_alerts = {}
                 try:
                     cur_doc = _build_ops_doc(cn, netapp_scope=False)
                     for a_it in (cur_doc.get("alerts") or {}).get("items") or ():
                         if isinstance(a_it, dict) and a_it.get("key"):
-                            live_severities[a_it["key"]] = (
-                                a_it.get("pri") or "",
-                                a_it.get("title") or "",
-                                a_it.get("first_seen"),
-                            )
+                            live_alerts[a_it["key"]] = a_it
                 except Exception:  # pylint: disable=broad-except
                     return self._send(503, {"error": "Live telemetry unavailable - check again.", "reload": True}, cache="no-store")
                 try:
@@ -9703,9 +9695,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, o
                         cn,
                         body.get("action"),
                         raw_items,
-                        minutes=body.get("minutes"),
                         note=body.get("note", ""),
-                        live_severities=live_severities,
+                        live_alerts=live_alerts,
                     )
                 except ops_model.AlertChangedError as exc:
                     return self._send(409, {"error": str(exc) or "alert changed - reload", "reload": True}, cache="no-store")

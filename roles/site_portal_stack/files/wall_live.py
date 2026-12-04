@@ -60,7 +60,9 @@ VM_PATHS = ("name", "runtime.host", "runtime.powerState", "runtime.connectionSta
             "summary.config.numCpu", "summary.quickStats.overallCpuUsage", "summary.runtime.maxCpuUsage",
             "summary.quickStats.guestMemoryUsage", "summary.config.memorySizeMB", "guestHeartbeatStatus",
             "guest.toolsRunningStatus", "guest.toolsVersionStatus2", "config.template", "config.managedBy.extensionKey", "config.managedBy.type")
-SPECS = (("HostSystem", HOST_PATHS), ("ClusterComputeResource", CLUSTER_PATHS), ("Datastore", DS_PATHS), ("VirtualMachine", VM_PATHS))
+DC_PATHS = ("name", "datastore")     # 1.157.0: the datacenter of each datastore (same-named datastores in two datacenters stay two)
+SPECS = (("HostSystem", HOST_PATHS), ("ClusterComputeResource", CLUSTER_PATHS), ("Datastore", DS_PATHS), ("Datacenter", DC_PATHS),
+         ("VirtualMachine", VM_PATHS))
 
 
 class AuthError(Exception):
@@ -548,6 +550,12 @@ def shape(objs, fleet=False):
                  "state": v.get("info.state") or "", "start": v.get("info.startTime") or "",
                  "end": v.get("info.completeTime") or ""}
              for t, i, v in objs if t == "Task"}
+    dc_of_ds = {}
+    for t, i, v in objs:
+        if t == "Datacenter":
+            for r in v.get("datastore") or []:
+                if isinstance(r, tuple):
+                    dc_of_ds[tuple(r)] = str(v.get("name") or "")
     excluded_vms = set()
     for t, i, v in objs:
         if t == "VirtualMachine":
@@ -599,7 +607,8 @@ def shape(objs, fleet=False):
                 if es and es not in vmfs_ext:
                     vmfs_ext.append(es)
             ds_vm_refs = [r for r in v.get("vm") or [] if isinstance(r, tuple) and tuple(r) not in excluded_vms]
-            dss.append({"name": v.get("name", i), "type": v.get("summary.type") or "", "capacity": _int(v.get("summary.capacity"), None),
+            dss.append({"name": v.get("name", i), "datacenter": dc_of_ds.get(("Datastore", i), ""),
+                        "type": v.get("summary.type") or "", "capacity": _int(v.get("summary.capacity"), None),
                         "shared": _bool(v.get("summary.multipleHostAccess")),
                         "free": _int(v.get("summary.freeSpace"), None), "accessible": _bool(v.get("summary.accessible")),
                         "hosts": sorted(nm(r) for r in v.get("host") or [] if isinstance(r, tuple)), "vms": len(ds_vm_refs),

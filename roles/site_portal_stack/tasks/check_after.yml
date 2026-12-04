@@ -112,7 +112,25 @@
                                     'what': 'Portal AAP account lacks Auditor role', 'fix': 'grant Organization Auditor to svc_site_portal',
                                     'cause': 'auditor=[] system_auditor=false', 'observed': 'no Auditor role'}) -%}
           {%- endif -%}
+          {%- set ad_left = [] -%}
           {%- if (_portal_all_ad_groups | default([]) | length) == 0 -%}
+            {%- set _ad_rep = _portal_after_ad.get('configured_groups') if _portal_after_ad is mapping else none -%}
+            {%- if (_ad_rep is sequence) and (_ad_rep is not string) -%}
+              {%- for _lg in _ad_rep -%}{%- if (_lg | string | trim) -%}{%- set _ = ad_left.append(_lg | string | trim) -%}{%- endif -%}{%- endfor -%}
+            {%- endif -%}
+            {%- set _ad_rows = _portal_after_ad.get('groups') if _portal_after_ad is mapping else none -%}
+            {%- if _ad_rows is mapping -%}
+              {%- for _r, _rows in _ad_rows.items() -%}{%- for _g in (_rows or []) -%}
+                {%- set _gn = ((_g.get('setting') or _g.get('name') or '') if _g is mapping else _g) | string | trim -%}
+                {%- if _gn and _gn not in ad_left -%}{%- set _ = ad_left.append(_gn) -%}{%- endif -%}
+              {%- endfor -%}{%- endfor -%}
+            {%- endif -%}
+          {%- endif -%}
+          {%- if (_portal_all_ad_groups | default([]) | length) == 0 and (ad_left | length) > 0 -%}
+            {%- set _ = out.append({'code': 'SA-PORTAL-47', 'phase': 'after', 'status': 'warn', 'blocking': false,
+                                    'what': 'No AD *_groups configured but the running portal still grants by group', 'fix': 're-run Site portal - deploy (restart site-portal-app) so the old groups stop granting access',
+                                    'cause': 'running reader still reports groups: ' ~ (ad_left | join(', ')), 'observed': 'reader groups: ' ~ (ad_left | join(', '))}) -%}
+          {%- elif (_portal_all_ad_groups | default([]) | length) == 0 -%}
             {%- set _ = out.append({'code': 'SA-PORTAL-47', 'phase': 'after', 'status': 'skip', 'blocking': false, 'observed': 'no AD *_groups configured'}) -%}
           {%- elif _portal_after_ad.get('ok') is sameas false -%}
             {%- set _ = out.append({'code': 'SA-PORTAL-47', 'phase': 'after', 'status': 'fail', 'blocking': false,
