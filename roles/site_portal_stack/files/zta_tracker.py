@@ -2217,6 +2217,7 @@ class ZtaStore(object):
             "cut_examples": cut_examples,
             "column_warning": _MISSING_COLUMN_WARNING if any(s["no_field_columns"] for s in sheet_reports) else "",
             "bad_statuses": bad_statuses_all[:50],
+            "bad_status_count": len(bad_statuses_all),       # 1.157.0: the list is cut at 50
             "sample_changes": sample_changes,
             "skip_lines": import_skip_lines(sheet_reports),
             "skip_top": import_skip_top(sheet_reports),

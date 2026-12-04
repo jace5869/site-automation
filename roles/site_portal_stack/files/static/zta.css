@@ -1561,6 +1561,8 @@ button.zta-kpi:hover {
 .zta-skip-list li { margin: 2px 0; }
 .zta-skip-list li.zta-skip-why { font-weight: 600; }
 .zta-result strong, .zta-skips strong { display: block; }
+.zta-apply-why { margin-right: auto; color: var(--critical); font-size: 13px; }
+.zta-btn.warn { border-color: var(--warning-bd); background: var(--warning-bg); color: var(--warning); }
 .zta-empty { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 12px 0; }
 .zta-empty .zta-btn { margin-left: auto; }
 .zta-tbl tr.zta-row-skipped td { color: var(--critical); }

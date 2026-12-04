@@ -1979,12 +1979,31 @@
     var cancelBtn = h("button", "zta-btn", modal.result ? "Close" : "Cancel", { type: "button" });
     cancelBtn.addEventListener("click", function () { STATE.importModal.open = false; renderImportModal(); });
     mf.appendChild(cancelBtn);
+    var busy = !!(modal.loading || modal.applying);
+    var nBad = prev ? (prev.bad_status_count || (prev.bad_statuses || []).length) : 0;
+    var sPrev = prev ? (prev.summary || {}) : {};
+    var anyRows = prev && ((sPrev.new || 0) + (sPrev.changed || 0) + (sPrev.unchanged || 0) + (sPrev.tech_new || 0) +
+      (sPrev.tech_changed || 0) + (sPrev.tech_unchanged || 0)) > 0;
+    // 1.157.0: Apply is off while rows have an invalid status - say so, and offer to apply without those rows (skip_invalid)
+    if (prev && !prev.can_apply && !busy) {
+      mf.appendChild(h("span", "zta-apply-why", "", { "data-zta-apply-why": nBad ? "status" : "empty" }));
+      mf.lastChild.textContent = nBad
+        ? "Apply import is off: " + nBad + " row(s) have an invalid status (listed above). Fix them in the workbook, or apply without them."
+        : "Nothing to import from this file (see the reasons above).";
+    }
     var applyBtn = h("button", "zta-btn pri", "Apply import", { type: "button" });
-    applyBtn.disabled = !(prev && prev.revision && prev.can_apply && !modal.loading && !modal.applying);
-    applyBtn.addEventListener("click", function () {
+    applyBtn.disabled = !(prev && prev.revision && prev.can_apply && !busy);
+    applyBtn.addEventListener("click", function () { doApply(false); });
+    var skipBtn = null;
+    if (prev && prev.revision && !prev.can_apply && nBad && anyRows && !busy) {
+      skipBtn = h("button", "zta-btn warn", "Apply without the " + nBad + " invalid row(s)", { type: "button", "data-zta-apply-skip": "1" });
+      skipBtn.addEventListener("click", function () { doApply(true); });
+    }
+    function doApply(skipInvalid) {
       modal.applying = true;
       renderImportModal();
-      apiPost("api/zta/import/apply", { filename: modal.filename, content_b64: modal.b64, revision: prev.revision }).then(function (res) {
+      apiPost("api/zta/import/apply", { filename: modal.filename, content_b64: modal.b64, revision: prev.revision,
+                                        skip_invalid: !!skipInvalid }).then(function (res) {
         modal.applying = false;
         // 1.157.0: nothing saved, or rows left out -> a red/amber panel that stays (the toast only when all went in)
         if (importResultLevel(res) !== "ok") {
@@ -2002,7 +2021,8 @@
         modal.applying = false;
         renderImportModal();
       });
-    });
+    }
+    if (skipBtn) mf.appendChild(skipBtn);
     mf.appendChild(applyBtn);
     m.appendChild(mf);
     back.appendChild(m);

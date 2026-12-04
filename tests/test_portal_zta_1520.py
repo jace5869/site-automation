@@ -787,6 +787,127 @@ process.stdout.write(r.join(","));"""
         self.assertEqual(out.stdout, "err,warn,ok", out.stderr)
 
 
+@unittest.skipUnless(shutil.which("google-chrome") or shutil.which("chromium") or shutil.which("chromium-browser"), "Chrome required")
+class ZtaImportBrowser1570(unittest.TestCase):
+    """1.157.0: the real /portal/zta page and routes in headless Chrome - a file picked through the input (DevTools
+    DOM.setFileInputFiles, as a person picks it) reaches the preview table with Apply on; a preview with invalid statuses
+    says why Apply is off and applies without those rows."""
+
+    def setUp(self):
+        sys.path.insert(0, HERE)
+        import test_portal_145 as T145
+        self.T145 = T145
+        http_case = ZtaPortalHttpTests("test_large_item_edit_is_accepted_only_on_edit_route")
+        base, _portal, self.store = http_case._start()
+        self.addCleanup(http_case.doCleanups)
+        inner = base
+        import http.server
+
+        class Front(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def go(self, method):
+                path = self.path[7:] if self.path.startswith("/portal/") else self.path
+                n = int(self.headers.get("Content-Length") or 0)
+                body = self.rfile.read(n) if n else None
+                host = urllib.parse.urlsplit(inner).netloc
+                hdrs = {"X-SSL-Client-Verify": "SUCCESS", "X-SSL-Client-S-DN": "CN=%s,OU=TEST,O=SITEA,C=US" % ZtaPortalHttpTests.USER,
+                        "Host": host}
+                for k in ("Content-Type", "X-Portal-Token"):
+                    if self.headers.get(k):
+                        hdrs[k] = self.headers[k]
+                if method == "POST":
+                    hdrs["Origin"] = "https://" + host
+                req = urllib.request.Request(inner + path, data=body, headers=hdrs, method=method)
+                try:
+                    with urllib.request.urlopen(req, timeout=30) as r:
+                        code, data, rh = r.status, r.read(), r.headers
+                except urllib.error.HTTPError as e:
+                    code, data, rh = e.code, e.read(), e.headers
+                self.send_response(code)
+                for k, v in rh.items():
+                    if k.lower() not in ("transfer-encoding", "connection", "content-length"):
+                        self.send_header(k, v)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_GET(self):
+                self.go("GET")
+
+            def do_POST(self):
+                self.go("POST")
+        self.front = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Front)
+        threading.Thread(target=self.front.serve_forever, daemon=True).start()
+        self.addCleanup(lambda: (self.front.shutdown(), self.front.server_close()))
+        self.url = "http://127.0.0.1:%d/portal/zta" % self.front.server_address[1]
+        browser = shutil.which("google-chrome") or shutil.which("chromium") or shutil.which("chromium-browser")
+        self.c = T145.Cdp145(browser, 1280, 900)
+        self.addCleanup(self._close)
+        self.tmp = tempfile.mkdtemp(dir=os.environ.get("TMPDIR"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def _close(self):
+        try:
+            self.c.p.kill()
+            self.c.p.wait(timeout=10)
+        except Exception:
+            pass
+        shutil.rmtree(self.c.prof, ignore_errors=True)
+
+    def pick(self, raw):
+        path = os.path.join(self.tmp, "field.xlsx")
+        with open(path, "wb") as f:
+            f.write(raw)
+        c = self.c
+        c.call("Page.enable")
+        c.call("Page.addScriptToEvaluateOnNewDocument", source="window.__errs=[];window.addEventListener('error',function(e){__errs.push(String(e.message))});")
+        c.go(self.url)
+        c.wait_js("!!document.querySelector('.zta-menu-wrap > button')")
+        c.js("document.querySelector('.zta-menu-wrap > button').click()")
+        c.js("Array.from(document.querySelectorAll('.zta-menu-item')).find(function(b){return /Import/.test(b.textContent)}).click()")
+        c.wait_js("!!document.getElementById('zta-imp-file')")
+        doc = c.call("DOM.getDocument", depth=-1)
+        node = c.call("DOM.querySelector", nodeId=doc["root"]["nodeId"], selector="#zta-imp-file")["nodeId"]
+        c.call("DOM.setFileInputFiles", files=[path], nodeId=node)
+        c.wait_js("!!document.querySelector('[data-zta-preview]') || !!document.querySelector('.zta-modal .zta-alert.err:not(.zta-skips)')", 20)
+        return json.loads(c.js("""JSON.stringify({
+            banner: (document.querySelector('[data-zta-preview]') || {}).getAttribute ? document.querySelector('[data-zta-preview]').getAttribute('data-zta-preview') : '',
+            rows: document.querySelectorAll('.zta-modal table.zta-tbl tbody tr').length,
+            apply: (function () { var b = Array.from(document.querySelectorAll('.zta-modal-foot button')).filter(function (x) { return x.textContent === 'Apply import'; })[0]; return b ? !b.disabled : null; })(),
+            skip: !!document.querySelector('[data-zta-apply-skip]'),
+            why: (document.querySelector('[data-zta-apply-why]') || {}).textContent || '',
+            errs: window.__errs})"""))
+
+    def field_book(self, bad_status=False):
+        names = ["Users Pillar", "Device Pillar", "Automation & Orchestrat Pillar"]
+        hdr = ["Operational Activity", "Expected Outcome", "Status", "Zero trust Target Level"]
+        sheets = []
+        for j, n in enumerate(names):
+            sheets.append((n, hdr, [["Act %d-%d" % (j, i), "Out %d-%d" % (j, i),
+                                     "In Progress" if bad_status and i % 5 == 0 else "Not Implemented",
+                                     "Advanced Level Activities" if i % 2 else "Target Level Activities"] for i in range(10)]))
+        sheets.append(("Technology Owners", ["Technology", "Service Owner"], [["Tool A", "Owner A"]]))
+        return zt.write_xlsx(sheets)
+
+    def test_pick_a_file_reaches_the_preview_with_apply_on(self):
+        st = self.pick(self.field_book())
+        self.assertEqual((st["banner"], st["rows"], st["apply"], st["skip"], st["errs"]), ("ok", 4, True, False, []), st)
+        self.c.js("Array.from(document.querySelectorAll('.zta-modal-foot button')).filter(function (x) { return x.textContent === 'Apply import'; })[0].click()")
+        self.c.wait_js("document.getElementById('zta-toast') && !document.getElementById('zta-toast').hidden", 20)
+        self.assertEqual(len(self.store.snapshot()["items"]), 30)
+
+    def test_invalid_statuses_say_why_and_apply_without_them(self):
+        st = self.pick(self.field_book(bad_status=True))
+        self.assertEqual((st["banner"], st["apply"], st["skip"], st["errs"]), ("warn", False, True, []), st)
+        self.assertIn("6 row(s) have an invalid status", st["why"])
+        self.c.js("document.querySelector('[data-zta-apply-skip]').click()")
+        self.c.wait_js("!!document.querySelector('[data-zta-result]')", 20)
+        self.assertEqual(self.c.js("document.querySelector('[data-zta-result]').getAttribute('data-zta-result')"), "warn")
+        self.assertEqual(len(self.store.snapshot()["items"]), 24)
+
+
 class ZtaPortalHttpTests(unittest.TestCase):
     """End-to-end HTTP tests against site_portal.make_handler for roles, CSRF, audit, revoke, export, and escaping."""
 
