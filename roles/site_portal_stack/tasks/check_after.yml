@@ -234,7 +234,23 @@
           url: "{{ 'PASS  ' ~ portal_public_url ~ ' (healthz/TLS probed)' if ((_portal_after_healthz.rc | default(1)) == 0) else 'FAIL  /healthz failed' }}"
           card: "{{ (_portal_after_proxy.checks | selectattr('code', 'equalto', 'SA-PORTAL-42') | map(attribute='status') | first | default('skip') | upper) ~ '  ' ~ (_portal_after_proxy.checks | selectattr('code', 'equalto', 'SA-PORTAL-42') | map(attribute='observed') | first | default('')) }}"
           ad: >-
-            {%- if (_portal_all_ad_groups | default([]) | length) == 0 -%}
+            {%- set _ad_left = [] -%}
+            {%- if (_portal_all_ad_groups | default([]) | length) == 0 and _portal_after_ad is mapping -%}
+              {%- set _ad_rep = _portal_after_ad.get('configured_groups') -%}
+              {%- if (_ad_rep is sequence) and (_ad_rep is not string) -%}
+                {%- for _lg in _ad_rep -%}{%- if (_lg | string | trim) and (_lg | string | trim) not in _ad_left -%}{%- set _ = _ad_left.append(_lg | string | trim) -%}{%- endif -%}{%- endfor -%}
+              {%- endif -%}
+              {%- set _ad_rows = _portal_after_ad.get('groups') -%}
+              {%- if _ad_rows is mapping -%}
+                {%- for _r, _rows in _ad_rows.items() -%}{%- for _g in (_rows or []) -%}
+                  {%- set _gn = ((_g.get('setting') or _g.get('name') or '') if _g is mapping else _g) | string | trim -%}
+                  {%- if _gn and _gn not in _ad_left -%}{%- set _ = _ad_left.append(_gn) -%}{%- endif -%}
+                {%- endfor -%}{%- endfor -%}
+              {%- endif -%}
+            {%- endif -%}
+            {%- if (_portal_all_ad_groups | default([]) | length) == 0 and (_ad_left | length) > 0 -%}
+              WARN  no *_groups configured but the running portal still grants by group: {{ _ad_left | join(', ') }} (re-run Site portal - deploy)
+            {%- elif (_portal_all_ad_groups | default([]) | length) == 0 -%}
               SKIP  no *_groups configured
             {%- elif _portal_after_ad.get('ok') is sameas false -%}
               FAIL  AD groups sync error

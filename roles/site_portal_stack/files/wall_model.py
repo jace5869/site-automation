@@ -72,7 +72,7 @@ DEFAULT_SITE_ORDER = []
 DEFAULTS = {"ds_warn": 85.0, "ds_crit": 95.0, "aggr_warn": 85.0, "aggr_crit": 97.0, "high_pct": 90.0, "high_minutes": 15,
             "exclude": {}, "ds_ignore": ["iso", "isos", "iso-*", "iso_*", "*-iso", "*_iso", "*-isos", "*content-library*"], "snapmirror_lag_warn_hours": 24.0, "snapmirror_lag_crit_hours": 72.0,
             "seconds": 60, "maintenance_expected": [], "vm_heartbeat": True, "site_pattern": "", "site_places": {},
-            "netmap_sites": {}, "hw_alarms": list(HW_ALARMS), "late": LATE_S, "stale": STALE_S,
+            "netmap_sites": {}, "hw_alarms": list(HW_ALARMS), "alarm_info": [], "late": LATE_S, "stale": STALE_S,
             # 1.138.0: AD & Network health wall thresholds (reusing old-wallad.diff + health-wall limits)
             "ad_repl_warn_hours": 6.0, "ad_repl_crit_hours": 24.0, "ad_old_minutes": 90,
             "volume_warn": 85.0, "volume_crit": 95.0,
@@ -667,11 +667,14 @@ def hardware_of(h, o):
     if "triggered" not in h:
         return h.get("hardware")
     want = set(str(x).strip().casefold() for x in (o.get("hw_alarms") or HW_ALARMS))
+    expected = [str(x).strip().casefold() for x in (o.get("alarm_info") or []) if str(x).strip()]
     names, colors, unknown = [], set(), False
     for item in h.get("triggered") or []:
         nm, color = (list(item) + [None, None])[:2] if isinstance(item, (list, tuple)) else (None, None)
         if not isinstance(nm, str) or not nm.strip():
             unknown = True
+        elif any(fnmatch.fnmatchcase(nm.strip().casefold(), pat) for pat in expected):
+            continue        # 1.157.0: an alarm the site expects (vm_health_alarm_info / portal_ops_alarm_info) never lights the host
         elif nm.strip().casefold() in want:
             names.append(nm.strip())
             colors.add(color)

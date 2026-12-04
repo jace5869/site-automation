@@ -584,7 +584,8 @@ def shape(objs, fleet=False):
                    "cpu_pct": _pct(v.get("summary.quickStats.overallCpuUsage"), mhz * cores) if ok else None,
                    "mem_pct": _pct(v.get("summary.quickStats.overallMemoryUsage"), mem / 1048576.0) if ok else None,
                    "vms": sorted(nm(r) for r in h_vm_refs),
-                   "datastores": sorted(nm(r) for r in v.get("datastore") or [] if isinstance(r, tuple))}
+                   "datastores": sorted(nm(r) for r in v.get("datastore") or [] if isinstance(r, tuple)),
+                   "datacenter": next((dc_of_ds[tuple(r)] for r in v.get("datastore") or [] if isinstance(r, tuple) and tuple(r) in dc_of_ds), "")}
             hosts.append(row)
         elif t == "ClusterComputeResource":
             cl = {"name": v.get("name", i), "hosts": sorted(nm(r) for r in v.get("host") or [] if isinstance(r, tuple))}

@@ -127,7 +127,9 @@ def model(run, vrows, arows, prow):
         raw_fused = fused if fused is not None else used
         unknown = (fsrc == "unknown") or (raw_fused is None) or (fsize <= 0)
         fused_i = None if unknown else int(raw_fused)
-        lname = (lun or "").rsplit("/", 1)[-1]
+        lname = (lun or "").strip("/")          # 1.157.0: the LUN path inside its volume (qtree/lun) - two LUNs of one name stay two
+        if lname.startswith("vol/" + vol + "/"):
+            lname = lname[len("vol/" + vol + "/"):]
         pct = round(100.0 * fused_i / fsize, 1) if (not unknown and fsize) else None
         vols.append({"k": "%s|%s|%s|%s" % (str(addr).lower(), svm, vol, lun or ""), "addr": addr, "c": cl, "svm": svm, "v": vol, "lun": lname,
                      "name": vol + (("/" + lname) if lun and int(luns or 0) > 1 else ""), "luns": int(luns or 0), "aggr": aggr,

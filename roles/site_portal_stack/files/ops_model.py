@@ -1,4 +1,4 @@
-"""1.150.0 / 1.153.0 / 1.157.0: Operations VI & NetApp model, alert acknowledge store, and feedback store.
+"""1.150.0 / 1.153.0 / 1.157.0: Operations VI & NetApp model (read-only alerts) and feedback store.
 
 Reads real live feeds from wall_live Collector (vCenters, clusters, hosts, datastores,
 VMs, ONTAP aggregates/volumes/LUNs/SnapMirror/nodes/versions), SolarWinds fleet snapshot
@@ -16,8 +16,6 @@ import json
 import math
 import os
 import re
-import stat
-import tempfile
 import threading
 import time
 from urllib.parse import quote
@@ -45,15 +43,10 @@ VALID_DURATIONS = ("1h", "4h", "8h", "until")
 HOST_NAME_RX = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,252}$")
 FEEDBACK_KEEP = 2000
 FEEDBACK_COMMENT_MAX = 500
-ALERT_ACTIONS = ("ack", "undo")
 ALERT_SEV_RANK = {"P3": 1, "P2": 2, "P1": 3}
 ALERT_SEV_WORD = {"P3": "Info", "P2": "Warning", "P1": "Critical"}
 ALERT_SEV_CSS = {"P3": "info", "P2": "warn", "P1": "crit"}
-ALERT_NOTE_MAX = 300
-ALERT_BULK_MAX = 100
-ALERT_STATE_MAX_BYTES = 1024 * 1024
 OPS_MODEL_VERSION = 1
-ALERT_STATE_UNREADABLE_BANNER = "acknowledge state not readable - nothing is hidden until the file is fixed"
 TB = float(1024 ** 4)
 GB = float(1024 ** 3)
 
@@ -132,32 +125,6 @@ def _fmt_utc(ts, zone="UTC"):
         return dt.strftime("%Y-%m-%d %H:%M UTC")
     except (OSError, ValueError, OverflowError):
         return "Not read"
-
-
-def _fmt_hm(ts, zone="UTC"):
-    if not ts or not isinstance(ts, (int, float)):
-        return ""
-    try:
-        dt = datetime.datetime.fromtimestamp(float(ts), datetime.timezone.utc)
-        if zone and zone != "UTC":
-            try:
-                from zoneinfo import ZoneInfo
-                dt = dt.astimezone(ZoneInfo(zone))
-                return dt.strftime("%H:%M")
-            except Exception:  # pylint: disable=broad-except
-                pass
-        return dt.strftime("%H:%M")
-    except (OSError, ValueError, OverflowError):
-        return ""
-
-
-def _short_actor(cn):
-    s = _clean(cn, 120)
-    if not s:
-        return "operator"
-    if s.upper().startswith("CN="):
-        s = s[3:].split(",", 1)[0].strip()
-    return s
 
 
 def _alert_key(source, object_id, condition):
@@ -701,8 +668,6 @@ def build_ops_model(
     me=None,
     expand_url="",
     nal_msg="",
-    alert_store=None,
-    drop_absent_alerts=True,
 ):
     """Build the unified Operations VI & NetApp model (Overview, VMware, NetApp, What breaks)."""
     now = float(now if now is not None else time.time())
@@ -875,7 +840,7 @@ def build_ops_model(
             asince_raw = _iso_epoch(al.get("since"))
             asince = asince_raw or now
             aage = str(al.get("age") or _fmt_dur(max(0.0, now - asince)) or "Active")
-            if _expected_alarm(aname):
+            if _clean(al.get("name") or "", 120) and _expected_alarm(aname):      # a fallback name never matches
                 vc_alarms.append({"name": aname, "sev": "info", "age": aage, "expected": True})
                 continue
             vc_alarms.append({"name": aname, "sev": asev, "age": aage, "expected": False})
@@ -1025,7 +990,7 @@ def build_ops_model(
                         aname = _clean(trg[0] or "Host alarm", 120)
                         acol = str(trg[1] or "").lower()
                         asev = "crit" if acol == "red" else ("warn" if acol == "yellow" else "info")
-                        a_expected = asev in ("crit", "warn") and _expected_alarm(aname)
+                        a_expected = asev in ("crit", "warn") and bool(_clean(trg[0] or "", 120)) and _expected_alarm(aname)   # a fallback name never matches
                         if a_expected:
                             asev = "info"
                         if asev in ("crit", "warn") or a_expected:
@@ -1047,9 +1012,8 @@ def build_ops_model(
                     if not any(t_str.lower() in a["name"].lower() for a in host_alarms):
                         c_start = c.get("start")
                         c_age = _fmt_dur(max(0.0, now - float(c_start))) if isinstance(c_start, (int, float)) else "Active"
-                        c_expected = _expected_alarm(t_str)
-                        host_alarms.append({"name": t_str, "sev": "info" if c_expected else csev, "age": c_age,
-                                            "since": float(c_start) if isinstance(c_start, (int, float)) else None, "expected": c_expected})
+                        host_alarms.append({"name": t_str, "sev": csev, "age": c_age,
+                                            "since": float(c_start) if isinstance(c_start, (int, float)) else None, "expected": False})
 
             # Host state: Maintenance is ALWAYS grey planned (never alarm!); stale never lowers down/warn
             if maint:
@@ -1101,6 +1065,7 @@ def build_ops_model(
                 "short": hshort,
                 "vc": vc_name,
                 "vc_id": vc_id,
+                "datacenter": str(h.get("datacenter") or ""),
                 "cluster": cl_name,
                 "site": h_site,
                 "ip": ip_str,
@@ -1624,12 +1589,10 @@ def build_ops_model(
 
     def _lun_summary(live_luns, db_luns, stale=False):
         lun_map = {}
-        live_basenames = set()
         for li in (live_luns or ()):
             if not isinstance(li, dict) or not (li.get("name") or li.get("path")):
                 continue
-            lname = str(li.get("path") or li["name"]).strip("/") or str(li["name"])    # full path: two LUNs of one basename stay two
-            live_basenames.add(lname.rsplit("/", 1)[-1])
+            lname = ops_match.lun_rel(li.get("path") or li["name"], li.get("volume")) or str(li["name"])    # qtree/lun: two LUNs of one basename stay two
             st_raw = str(li.get("state") or "").strip().lower()
             cst_raw = str(li.get("container_state") or "").strip().lower()
             if st_raw in LUN_BAD_STATES:
@@ -1644,7 +1607,7 @@ def build_ops_model(
                 lsev, lstate = "unknown", st_raw or "state unknown"
             lun_map[lname] = {"state": lstate, "sev": lsev, "live": True}
         for lname, db_r in (db_luns or ()):
-            if lname in lun_map or lname in live_basenames:
+            if lname in lun_map:
                 continue
             db_st = str((db_r or {}).get("state") or "").strip().lower()
             rep_sev = st_map_rep.get(str((db_r or {}).get("st") or "").lower(), "")
@@ -1710,6 +1673,8 @@ def build_ops_model(
             snap = src.get("snap") if isinstance(src.get("snap"), dict) else {}
             cl = str(snap.get("cluster") or addr)
             cl_site = _site_of_name(cl, site_pat, "")
+            # A failed poll keeps the last sample; when the report DB read the object AFTER that sample, the DB reading is newer and wins
+            db_newer = fresh == "stale" and db_read_at is not None and isinstance(at, (int, float)) and db_read_at > float(at)
             if state != "ok":
                 na_why = why or "ONTAP %s not read" % addr
                 fail_since_raw = _iso_epoch(src.get("fail_since"))
@@ -1765,6 +1730,8 @@ def build_ops_model(
                 if not isinstance(a, dict) or a.get("is_root") is True:
                     continue
                 aname = str(a.get("name") or "")
+                if db_newer and (cl, aname) in nal_aggrs:
+                    continue        # the DB merge below carries the newer reading
                 seen_aggrs.add((cl, aname))
                 sz, used = a.get("size"), a.get("used")
                 free_b = (sz - used) if (isinstance(sz, (int, float)) and isinstance(used, (int, float)) and sz > 0 and 0 <= used <= sz) else None
@@ -1802,7 +1769,7 @@ def build_ops_model(
                 l_vol = str(l_item.get("volume") or "")
                 l_path = str(l_item.get("path") or l_item.get("name") or "").strip()
                 l_name = l_path.rsplit("/", 1)[-1]
-                l_full = l_path.strip("/") or l_name          # the full LUN path (volume/qtree/lun) is the alert object
+                l_full = ops_match.lun_rel(l_path, l_vol) or l_name          # qtree/lun inside its volume: the alert object
                 if l_vol:
                     luns_by_vol.setdefault((l_svm, l_vol), []).append(l_item)
                 if l_name:
@@ -1834,6 +1801,8 @@ def build_ops_model(
                 sz, used = v.get("size"), v.get("used")
                 snap_pct, snap_overflow, snap_note, snap_sev = _snap_reserve_info(v.get("snap_reserve"), v.get("snap_used"))
                 key = (cl, svm, vname)
+                if db_newer and key in nal_by_vol:
+                    continue        # the DB merge below carries the newer reading
                 seen_vols.add(key)
                 live_luns_for_vol = luns_by_vol.get((svm, vname), ())
                 lun_names, lun_count, lun_label, lun_sev, lun_state, lun_states = _lun_summary(
@@ -2487,145 +2456,20 @@ def build_ops_model(
 
     p1_alerts, p2_alerts, p3_alerts = _dedup_alerts(p1_alerts, p2_alerts, p3_alerts)
 
-    # Bind each active alert to its instance onset time (first_seen); then THE one reconcile of persisted Ack state
-    active_by_key = {}
+    # Alerts are read-only in 1.157.0 (no acknowledge, no snooze): every alert is active
     for _a in p1_alerts + p2_alerts + p3_alerts:
         explicit_onset = _a.pop("onset", None)
         if isinstance(explicit_onset, (int, float)) and math.isfinite(float(explicit_onset)) and float(explicit_onset) > 0:
-            fs = float(explicit_onset)
-        elif alert_store is not None:
-            fs = alert_store.track_first_seen(_a["key"], now)
-        else:
-            fs = float(_a.get("since") or now)
-        _a["first_seen"] = fs
-        if explicit_onset is None:
-            _a["since"] = fs
-        active_by_key[_a["key"]] = _a
+            _a["since"] = float(explicit_onset)
+        pri = str(_a.get("pri") or "P3")
+        _a["sev_rank"] = ALERT_SEV_RANK.get(pri, 1)
+        _a["sev_word"] = ALERT_SEV_WORD.get(pri, "Info")
+        _a["sev_css"] = ALERT_SEV_CSS.get(pri, "info")
+        _a.setdefault("asset", _a.get("site") or "")
 
-    raw_states = {}
-    raw_history = {}
-    alert_state_unreadable = False
-    reopened_now = {}
-    if alert_store is not None:
-        build_succeeded = any(f.get("state") == "ok" for f in feeds_out) or (
-            isinstance(nal_shown, dict) and not nal_msg
-            and bool(nal_shown.get("aggrs") or nal_shown.get("volumes") or nal_parts)
-        )
-        raw_states, raw_history, reopened_now = alert_store.reconcile(
-            active_by_key, now=now, drop_absent=bool(drop_absent_alerts and build_succeeded),
-        )
-        alert_state_unreadable = bool(alert_store.unreadable)
-        if alert_state_unreadable:
-            raw_states = {}       # unreadable file: NOTHING hidden
-
-    def _enrich_alert(a):
-        pri = str(a.get("pri") or "P3")
-        cur_rank = ALERT_SEV_RANK.get(pri, 1)
-        a["sev_rank"] = cur_rank
-        a["sev_word"] = ALERT_SEV_WORD.get(pri, "Info")
-        a["sev_css"] = ALERT_SEV_CSS.get(pri, "info")
-        a.setdefault("asset", a.get("site") or "")
-        key = a["key"]
-        rec = raw_states.get(key)
-        hist_rows = list(raw_history.get(key) or ())
-
-        state = "open"
-        reopen_reason = ""
-        ack_info = None
-        if key in reopened_now:
-            state = "reopened"
-            reopen_reason = reopened_now[key]["reason"]
-        elif isinstance(rec, dict) and rec.get("action") == "ack":
-            # reconcile() already dropped worse / changed-instance entries: what is left is this instance's ack
-            state = "ack"
-            rec_at = float(rec.get("at") or 0)
-            ack_info = {
-                "who": str(rec.get("who") or ""),
-                "who_short": _short_actor(str(rec.get("who") or "")),
-                "at": rec_at,
-                "at_text": _fmt_utc(rec_at, zone),
-                "at_hm": _fmt_hm(rec_at, zone),
-                "note": str(rec.get("note") or ""),
-                "sev": str(rec.get("sev") or ""),
-            }
-
-        timeline = []
-        for hr in hist_rows:
-            if not isinstance(hr, dict):
-                continue
-            hts = float(hr.get("at") or 0)
-            hact = str(hr.get("action") or "")
-            hwho = _short_actor(hr.get("who") or "")
-            hnote = str(hr.get("note") or "")
-            if hact == "ack":
-                htitle = "Acknowledged by %s" % hwho
-                hdet = hnote or ("Severity %s" % (hr.get("sev") or pri))
-            elif hact == "undo":
-                htitle = "Undone by %s" % hwho
-                hdet = hnote or "Returned to open list"
-            elif hact == "reopened":
-                htitle = "Re-opened: worse"
-                hdet = hnote or str(hr.get("reason") or "reopened: worse")
-            else:
-                continue
-            timeline.append({
-                "at": hts, "ord": 4 if hact == "reopened" else 2,
-                "time_hm": _fmt_hm(hts, zone), "time_text": _fmt_utc(hts, zone),
-                "kind": hact, "title": htitle, "detail": hdet, "who": hwho, "note": hnote,
-            })
-
-        if state == "reopened" and not any(e["kind"] == "reopened" and abs(e["at"] - now) < 2.0 for e in timeline):
-            prev_src = reopened_now[key]
-            timeline.append({
-                "at": now, "ord": 4,
-                "time_hm": _fmt_hm(now, zone), "time_text": _fmt_utc(now, zone),
-                "kind": "reopened",
-                "title": "Re-opened: worse",
-                "detail": "%s (was acknowledged by %s)" % (reopen_reason, _short_actor(prev_src.get("prev_who") or "")),
-                "who": "system", "note": reopen_reason,
-            })
-
-        since_ts = float(a.get("since") or now)
-        timeline.append({
-            "at": since_ts, "ord": 1,
-            "time_hm": _fmt_hm(since_ts, zone), "time_text": _fmt_utc(since_ts, zone),
-            "kind": "detected",
-            "title": "Alert active (%s)" % pri,
-            "detail": str(a.get("desc") or a.get("title") or ""),
-            "who": "system", "note": "",
-        })
-        timeline.sort(key=lambda e: (-e["at"], -e["ord"]))
-        clean_hist = [{k2: v2 for k2, v2 in e.items() if k2 != "ord"} for e in timeline[:25]]
-
-        a["state"] = state
-        a["handled"] = state == "ack"
-        a["reopened"] = state == "reopened"
-        a["reopen_reason"] = reopen_reason
-        a["ack"] = ack_info
-        if state == "ack":
-            a["state_label"] = "Acknowledged by %s" % ack_info["who_short"]
-        elif state == "reopened":
-            a["state_label"] = "Re-opened"
-        else:
-            a["state_label"] = "Open"
-        a["history"] = clean_hist
-
-    for _a in p1_alerts + p2_alerts + p3_alerts:
-        _enrich_alert(_a)
-
-    active_p1 = [a for a in p1_alerts if not a["handled"]]
-    active_p2 = [a for a in p2_alerts if not a["handled"]]
-    active_p3 = [a for a in p3_alerts if not a["handled"]]
+    active_p1, active_p2, active_p3 = p1_alerts, p2_alerts, p3_alerts
     all_alerts = p1_alerts + p2_alerts + p3_alerts
-    _state_order = {"reopened": 0, "open": 1, "ack": 2}
-    all_alerts.sort(key=lambda a: (
-        _state_order.get(a["state"], 3),
-        -a["sev_rank"],
-        str(a.get("title") or "").lower(),
-        a["key"],
-    ))
-    acked_cnt = sum(1 for a in all_alerts if a["state"] == "ack")
-    reopened_cnt = sum(1 for a in all_alerts if a["state"] == "reopened")
+    all_alerts.sort(key=lambda a: (-a["sev_rank"], str(a.get("title") or "").lower(), a["key"]))
 
     # Build Metro Live Tiles (data-driven for both Split (6 tiles) and Grid (4 tiles))
     total_hosts = len(all_hosts_flat)
@@ -2643,11 +2487,7 @@ def build_ops_model(
     vc1 = vcenters_out[1] if len(vcenters_out) > 1 else None
     ad_p1 = next((a for a in active_p1 if a.get("ad_impact")), None)
     p1_tile_color = "t-red" if active_p1 else ("t-amber" if active_p2 else "t-teal")
-    handled_note = ["%d ack" % acked_cnt] if acked_cnt else []
-    p1_foot = (
-        ("AD impact: " + _short(ad_p1["ad_dc"])) if ad_p1
-        else ("Click to inspect" if active_p1 else (" · ".join(handled_note) if handled_note else "All clear"))
-    )
+    p1_foot = ("AD impact: " + _short(ad_p1["ad_dc"])) if ad_p1 else ("Click to inspect" if active_p1 else "All clear")
 
     tiles_split = [
         {
@@ -2660,7 +2500,7 @@ def build_ops_model(
                 },
                 {
                     "big": active_p1[0]["title"][:16] if active_p1 else "0 OPEN P1",
-                    "sub": active_p1[0]["desc"][:48] if active_p1 else ("All clear" if not handled_note else ("Handled: " + ", ".join(handled_note))),
+                    "sub": active_p1[0]["desc"][:48] if active_p1 else "All clear",
                     "foot": "Click to inspect",
                 },
             ],
@@ -2812,8 +2652,6 @@ def build_ops_model(
             "p2_total": len(p2_alerts),
             "p3_total": len(p3_alerts),
             "alerts_open": len(active_p1) + len(active_p2) + len(active_p3),
-            "alerts_acked": acked_cnt,
-            "alerts_reopened": reopened_cnt,
             "datastores": len(datastores_out),
             "aggregates": len(aggrs_out),
             "volumes": len(vols_out),
@@ -2872,15 +2710,11 @@ def build_ops_model(
             "p2": p2_alerts,
             "p3": p3_alerts,
             "items": all_alerts,
-            "state_unreadable": alert_state_unreadable,
-            "state_banner": ALERT_STATE_UNREADABLE_BANNER if alert_state_unreadable else "",
             "counts": {
                 "open": len(active_p1) + len(active_p2) + len(active_p3),
                 "p1": len(active_p1),
                 "p2": len(active_p2),
                 "p3": len(active_p3),
-                "acked": acked_cnt,
-                "reopened": reopened_cnt,
                 "total": len(all_alerts),
             },
         },
@@ -3040,554 +2874,3 @@ class OpsFeedback(object):
                 cell(r.get("comment", "")),
             ])
         return buf.getvalue()
-
-
-class AlertStateSaveError(OSError):
-    """Raised when saving ops-alert-state.json or ops-alert-audit.jsonl fails."""
-
-
-class AlertStateUnreadableError(AlertStateSaveError):
-    """Raised when ops-alert-state.json exists but cannot be read or validated."""
-
-
-class AlertChangedError(ValueError):
-    """Raised when a target alert is absent from the live model or its severity differs from what the client saw."""
-
-
-class AlertRateLimiter(object):
-    """Per-user and global sliding-window rate limiter for alert acknowledge/undo POSTs."""
-
-    def __init__(self, max_per_user=20, max_global=60, window_s=60.0, now_fn=None):
-        self.max_per_user = max(1, int(max_per_user))
-        self.max_global = max(1, int(max_global))
-        self.window_s = max(1.0, float(window_s))
-        self.now_fn = now_fn or time.monotonic
-        self.lock = threading.Lock()
-        self.by_user = collections.defaultdict(collections.deque)
-        self.all_calls = collections.deque()
-
-    def allow(self, actor_cn):
-        now = float(self.now_fn())
-        cutoff = now - self.window_s
-        key = str(actor_cn or "").casefold()
-        with self.lock:
-            while self.all_calls and self.all_calls[0] <= cutoff:
-                self.all_calls.popleft()
-            uq = self.by_user[key]
-            while uq and uq[0] <= cutoff:
-                uq.popleft()
-            if len(uq) >= self.max_per_user:
-                retry = max(1, int(self.window_s - (now - uq[0])) + 1)
-                return False, retry
-            if len(self.all_calls) >= self.max_global:
-                retry = max(1, int(self.window_s - (now - self.all_calls[0])) + 1)
-                return False, retry
-            uq.append(now)
-            self.all_calls.append(now)
-            return True, 0
-
-
-def _iso_utc_ts(ts=None):
-    val = time.time() if ts is None else float(ts)
-    return datetime.datetime.fromtimestamp(val, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def _valid_alert_key(raw):
-    s = _clean(raw, 240)
-    if not s or s.count("|") < 2:
-        return ""
-    parts = s.split("|", 2)
-    if not all(p.strip() for p in parts):
-        return ""
-    return s
-
-
-class OpsAlertAuditLog(object):
-    """Append-only JSONL audit log for VI & NetApp alert actions (PORTAL_DATA/ops-alert-audit.jsonl).
-    Used for operator audit trail and drawer history; never used to decide current ack state."""
-
-    def __init__(self, path, portal_log=None):
-        self.path = path
-        self.portal_log = portal_log
-        self.lock = threading.RLock()
-        self._stamp = object()
-        self._by_key = {}
-
-    def append_many(self, records):
-        entries = []
-        chunks = []
-        for rec in records:
-            entry = dict(rec)
-            entry.setdefault("id", os.urandom(8).hex())
-            ts = float(entry.get("at") or time.time())
-            entry["at"] = ts
-            entry.setdefault("at_iso", _iso_utc_ts(ts))
-            entries.append(entry)
-            chunks.append((json.dumps(entry, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8"))
-        if not chunks:
-            return []
-        blob = b"".join(chunks)
-        with self.lock:
-            parent = os.path.dirname(self.path)
-            if parent:
-                os.makedirs(parent, exist_ok=True)
-            fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-            try:
-                view = memoryview(blob)
-                written = 0
-                while written < len(view):
-                    n = os.write(fd, view[written:])
-                    if n <= 0:
-                        raise OSError("Short write to ops-alert-audit.jsonl")
-                    written += n
-                os.fsync(fd)
-            finally:
-                os.close(fd)
-            self._stamp = object()
-        if self.portal_log is not None:
-            for entry in entries:
-                try:
-                    self.portal_log.add({
-                        "event": "ops_alert_" + str(entry.get("action") or "action"),
-                        "user": entry.get("who", ""),
-                        "key": entry.get("key", ""),
-                        "sev": entry.get("sev", ""),
-                        "minutes": entry.get("minutes"),
-                        "note": entry.get("note", ""),
-                    })
-                except Exception:  # pylint: disable=broad-except
-                    pass
-        return entries
-
-    def read_raw(self):
-        with self.lock:
-            try:
-                with open(self.path, "r", encoding="utf-8") as fh:
-                    rows = []
-                    for raw in fh:
-                        raw = raw.strip()
-                        if not raw:
-                            continue
-                        try:
-                            rec = json.loads(raw)
-                        except ValueError:
-                            continue
-                        if isinstance(rec, dict) and rec.get("key"):
-                            rows.append(rec)
-                    return rows
-            except OSError:
-                return []
-
-    def history_by_key(self, per_key_limit=25):
-        with self.lock:
-            try:
-                st = os.lstat(self.path)
-                if not stat.S_ISREG(st.st_mode):
-                    return {}
-                stamp = (st.st_ino, st.st_ctime_ns, st.st_size)
-                if stamp == self._stamp:
-                    return {k: list(v) for k, v in self._by_key.items()}
-            except FileNotFoundError:
-                self._stamp = None
-                self._by_key = {}
-                return {}
-            except OSError:
-                return {}
-            by_k = collections.defaultdict(list)
-            for rec in self.read_raw():
-                k = str(rec.get("key") or "")
-                if k:
-                    by_k[k].append(rec)
-            trimmed = {k: v[-per_key_limit:] for k, v in by_k.items()}
-            self._by_key = trimmed
-            self._stamp = stamp
-            return {k: list(v) for k, v in trimmed.items()}
-
-
-class OpsAlertStore(object):
-    """Durable store for VI & NetApp alert Acknowledge state.
-    PORTAL_DATA/ops-alert-state.json is the single source of truth; startup never writes it.
-    Saves atomically (temp -> fsync -> rename -> dir fsync) and reloads from disk on any save error.
-    An ack is bound to one alert INSTANCE (key + first_seen + severity): the whole file is "unreadable"
-    (banner on, nothing hidden) when any entry does not parse; entries of retired actions (snooze) are ignored."""
-
-    def __init__(self, folder, portal_log=None, now_fn=None, max_bytes=ALERT_STATE_MAX_BYTES):
-        self.folder = folder
-        self.path = os.path.join(folder, "ops-alert-state.json")
-        self.max_bytes = max(4096, int(max_bytes))
-        self.lock = threading.RLock()
-        self.now_fn = now_fn or time.time
-        self.audit = OpsAlertAuditLog(os.path.join(folder, "ops-alert-audit.jsonl"), portal_log=portal_log)
-        self.stamp = object()
-        self.state = self._empty_state()
-        self.unreadable = False
-        self.unreadable_error = ""
-        self.seen_first_seen = {}
-        try:
-            self.reload()
-        except (OSError, ValueError):
-            pass
-
-    @staticmethod
-    def _empty_state():
-        return {"schema_version": 1, "saves": 0, "alerts": {}}
-
-    @staticmethod
-    def _num(v):
-        return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v))
-
-    def _validate_state(self, doc):
-        """Parse the state file strictly: one bad entry = ValueError = the whole file is unreadable."""
-        if not isinstance(doc, dict) or doc.get("schema_version") != 1:
-            raise ValueError("Invalid ops-alert-state.json schema.")
-        raw_alerts = doc.get("alerts")
-        if not isinstance(raw_alerts, dict):
-            raise ValueError("Invalid alerts map in ops-alert-state.json.")
-        clean = {}
-        for k, v in raw_alerts.items():
-            key = _valid_alert_key(k)
-            if not key or not isinstance(v, dict):
-                raise ValueError("Invalid alert entry %r in ops-alert-state.json." % (str(k)[:80],))
-            act = str(v.get("action") or "").strip().lower()
-            if act == "snooze":
-                continue        # retired in 1.157.0: an old snooze entry is ignored, never an error
-            if act != "ack":
-                raise ValueError("Invalid action %r for alert %s in ops-alert-state.json." % (act[:20], key[:80]))
-            sev = str(v.get("sev") or "").upper()
-            if sev not in ALERT_SEV_RANK or not self._num(v.get("at")) or not self._num(v.get("first_seen")) or float(v["first_seen"]) <= 0:
-                raise ValueError("Alert %s in ops-alert-state.json lacks sev, at or first_seen." % key[:80])
-            at_val = float(v["at"])
-            clean[key] = {
-                "key": key,
-                "action": "ack",
-                "who": _clean(v.get("who") or "", 160),
-                "at": at_val,
-                "at_iso": _clean(v.get("at_iso") or _iso_utc_ts(at_val), 40),
-                "first_seen": float(v["first_seen"]),
-                "note": _clean(v.get("note") or "", ALERT_NOTE_MAX),
-                "sev": sev,
-                "sev_rank": ALERT_SEV_RANK[sev],
-                "title": _clean(v.get("title") or "", 160),
-            }
-        return {
-            "schema_version": 1,
-            "saves": int(doc.get("saves") or 0),
-            "alerts": clean,
-        }
-
-    def _reload_locked(self):
-        try:
-            st = os.lstat(self.path)
-            if not stat.S_ISREG(st.st_mode):
-                raise ValueError("ops-alert-state.json is not a regular file")
-            stamp = (st.st_ino, st.st_ctime_ns, st.st_size)
-            if stamp == self.stamp and not self.unreadable:
-                return
-            with open(self.path, "rb") as fh:
-                raw = fh.read()
-            self.state = self._validate_state(json.loads(raw.decode("utf-8")))
-            self.stamp = stamp
-            self.unreadable = False
-            self.unreadable_error = ""
-        except FileNotFoundError:
-            self.stamp = None
-            self.state = self._empty_state()
-            self.unreadable = False
-            self.unreadable_error = ""
-        except (OSError, ValueError) as exc:
-            # Store unreadable/corrupt: clear cache so NOTHING is suppressed
-            self.stamp = object()
-            self.state = self._empty_state()
-            self.unreadable = True
-            self.unreadable_error = str(exc)
-            raise AlertStateUnreadableError("%s (%s)" % (ALERT_STATE_UNREADABLE_BANNER, exc)) from exc
-
-    def reload(self):
-        """Force a read-only reload of ops-alert-state.json from disk (never writes)."""
-        with self.lock:
-            self.stamp = object()
-            self._reload_locked()
-            return dict(self.state["alerts"])
-
-    def track_first_seen(self, key, now):
-        """Return stable onset timestamp (first_seen) for an active alert without an explicit source onset."""
-        with self.lock:
-            if key in self.seen_first_seen:
-                return self.seen_first_seen[key]
-            if not self.unreadable:
-                rec = self.state["alerts"].get(key)
-                if isinstance(rec, dict) and self._num(rec.get("first_seen")) and float(rec["first_seen"]) > 0:
-                    fs = float(rec["first_seen"])
-                    self.seen_first_seen[key] = fs
-                    return fs
-            fs = float(now)
-            self.seen_first_seen[key] = fs
-            return fs
-
-    def snapshot(self, now=None):
-        """Read current alert state map and per-key audit history without writing to disk.
-        If the store file is unreadable or corrupt, clears cache and suppresses NOTHING."""
-        with self.lock:
-            try:
-                self._reload_locked()
-            except (OSError, ValueError):
-                return {}, self.audit.history_by_key()
-            states = {k: dict(v) for k, v in self.state["alerts"].items()}
-        return states, self.audit.history_by_key()
-
-    @staticmethod
-    def _instance_changed(ev, cur_a):
-        ev_fs = ev.get("first_seen")
-        cur_fs = cur_a.get("first_seen")
-        return (
-            not OpsAlertStore._num(ev_fs) or not OpsAlertStore._num(cur_fs)
-            or abs(float(ev_fs) - float(cur_fs)) > 1.0
-        )
-
-    @staticmethod
-    def _got_worse(ev, cur_a):
-        cur_rank = ALERT_SEV_RANK.get(str(cur_a.get("pri") or "P3"), 1)
-        saved_rank = int(ev.get("sev_rank") or ALERT_SEV_RANK.get(str(ev.get("sev") or ""), 0))
-        return saved_rank > 0 and cur_rank > saved_rank
-
-    def reconcile(self, active_by_key, now=None, drop_absent=True):
-        """THE one reconcile for every refresh path (full, VI-only, NetApp-only): an ack is dropped when the
-        alert's severity got worse (audit line 'reopened: worse' written BEFORE the rename) or when the alert
-        instance changed (different first_seen). With drop_absent, entries of alerts no longer active are
-        dropped too (only when the build covered every source).
-        Returns (states, history_by_key, reopened_now)."""
-        cur = float(self.now_fn() if now is None else now)
-        reopened_now = {}
-        with self.lock:
-            try:
-                self._reload_locked()
-            except (OSError, ValueError):
-                return {}, self.audit.history_by_key(), {}
-
-            new_alerts = {}
-            audit_rows = []
-            changed = False
-            at_iso = _iso_utc_ts(cur)
-
-            for ek, ev in self.state["alerts"].items():
-                if ek not in active_by_key:
-                    if drop_absent:
-                        changed = True
-                        self.seen_first_seen.pop(ek, None)
-                        continue
-                    new_alerts[ek] = dict(ev)
-                    continue
-
-                cur_a = active_by_key[ek]
-                if self._instance_changed(ev, cur_a):
-                    changed = True
-                    continue
-
-                if self._got_worse(ev, cur_a):
-                    changed = True
-                    cur_pri = str(cur_a.get("pri") or "P3")
-                    saved_sev = str(ev.get("sev") or "")
-                    reopen_note = "reopened: worse (%s -> %s)" % (saved_sev or "lower", cur_pri)
-                    reopened_now[ek] = {
-                        "prev_action": ev.get("action", ""),
-                        "prev_who": ev.get("who", ""),
-                        "prev_sev": saved_sev,
-                        "sev": cur_pri,
-                        "reason": reopen_note,
-                    }
-                    audit_rows.append({
-                        "action": "reopened",
-                        "reason": "reopened: worse",
-                        "key": ek,
-                        "who": "system",
-                        "at": cur,
-                        "at_iso": at_iso,
-                        "sev": cur_pri,
-                        "prev_sev": saved_sev,
-                        "prev_action": ev.get("action", ""),
-                        "prev_who": ev.get("who", ""),
-                        "first_seen": float(cur_a.get("first_seen") or cur),
-                        "note": reopen_note,
-                        "title": _clean(cur_a.get("title") or ev.get("title") or "", 160),
-                    })
-                    continue
-
-                new_alerts[ek] = dict(ev)
-
-            if drop_absent:
-                for sk in list(self.seen_first_seen.keys()):
-                    if sk not in active_by_key:
-                        self.seen_first_seen.pop(sk, None)
-
-            if changed:
-                new_state = {
-                    "schema_version": 1,
-                    "saves": int(self.state.get("saves") or 0) + 1,
-                    "alerts": new_alerts,
-                }
-                try:
-                    if audit_rows:
-                        self.audit.append_many(audit_rows)
-                    self._write_state(new_state)
-                except (AlertStateSaveError, OSError):
-                    return {k: dict(v) for k, v in new_alerts.items()}, self.audit.history_by_key(), reopened_now
-
-            states = {k: dict(v) for k, v in self.state["alerts"].items()}
-        return states, self.audit.history_by_key(), reopened_now
-
-    def _write_state(self, new_state):
-        raw = json.dumps(new_state, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-        if len(raw) > self.max_bytes:
-            raise ValueError("Alert state store exceeds %d-byte limit." % self.max_bytes)
-        os.makedirs(self.folder, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=self.folder, prefix=".ops-alert-state-")
-        try:
-            with os.fdopen(fd, "wb") as fh:
-                os.fchmod(fh.fileno(), 0o600)
-                fh.write(raw)
-                fh.flush()
-                os.fsync(fh.fileno())
-            os.replace(tmp, self.path)
-            dfd = os.open(self.folder, os.O_RDONLY)
-            try:
-                os.fsync(dfd)
-            finally:
-                os.close(dfd)
-            st = os.lstat(self.path)
-        except OSError as exc:
-            try:
-                self.stamp = object()
-                self._reload_locked()
-            except Exception:  # pylint: disable=broad-except
-                pass
-            raise AlertStateSaveError("Not saved - check again (%s)" % exc) from exc
-        finally:
-            if os.path.exists(tmp):
-                try:
-                    os.unlink(tmp)
-                except OSError:
-                    pass
-        self.stamp = (st.st_ino, st.st_ctime_ns, st.st_size)
-        self.state = new_state
-        self.unreadable = False
-        self.unreadable_error = ""
-
-    def apply(self, actor_cn, action, items, note="", live_alerts=None, now=None):
-        """Apply ack / undo strictly against the LIVE alert instances. Every item names the alert the operator saw:
-        {key, sev, first_seen[, title]}. The request is refused (AlertChangedError -> 409) when the live alert
-        differs in key, severity or first_seen. Audit is written BEFORE renaming state (audit failure = nothing saved)."""
-        act = str(action or "").strip().lower()
-        if act not in ALERT_ACTIONS:
-            raise ValueError("Action must be ack or undo.")
-        actor = _clean(actor_cn, 160)
-        if not actor:
-            raise ValueError("Missing authenticated user.")
-        if not isinstance(items, list) or not items:
-            raise ValueError("Select at least one alert.")
-        if len(items) > ALERT_BULK_MAX:
-            raise ValueError("At most %d alerts per request." % ALERT_BULK_MAX)
-
-        clean_note = _clean(note, ALERT_NOTE_MAX)
-        cur = float(self.now_fn() if now is None else now)
-
-        targets = []
-        seen_keys = set()
-        for raw in items:
-            if not isinstance(raw, dict):
-                raise ValueError("Each alert needs key, sev and first_seen.")
-            k = _valid_alert_key(raw.get("key") or raw.get("id"))
-            if not k:
-                raise ValueError("Invalid alert key.")
-            req_sev = str(raw.get("sev") or raw.get("pri") or "").strip().upper()
-            req_fs = raw.get("first_seen")
-            if req_sev not in ALERT_SEV_RANK or not self._num(req_fs):
-                raise ValueError("Each alert needs key, sev and first_seen.")
-            if k not in seen_keys:
-                seen_keys.add(k)
-                targets.append((k, req_sev, float(req_fs), _clean(raw.get("title") or "", 160)))
-
-        live_map = live_alerts if isinstance(live_alerts, dict) else {}
-
-        with self.lock:
-            self._reload_locked()
-            new_alerts = {k: dict(v) for k, v in self.state["alerts"].items()}
-            audit_rows = []
-            at_iso = _iso_utc_ts(cur)
-            is_bulk = len(targets) > 1
-
-            for k, req_sev, req_fs, req_title in targets:
-                live = live_map.get(k)
-                if not isinstance(live, dict):
-                    raise AlertChangedError("alert changed - reload")
-                sev = str(live.get("pri") or live.get("sev") or "").strip().upper()
-                live_fs = live.get("first_seen")
-                if sev != req_sev or not self._num(live_fs) or abs(float(live_fs) - req_fs) > 1.0:
-                    raise AlertChangedError("alert changed - reload")
-                live_fs = float(live_fs)
-                title = _clean(live.get("title") or req_title, 160)
-                self.seen_first_seen[k] = live_fs
-
-                prev = new_alerts.get(k)
-                if act == "undo":
-                    new_alerts.pop(k, None)
-                    audit_rows.append({
-                        "action": "undo",
-                        "key": k,
-                        "who": actor,
-                        "at": cur,
-                        "at_iso": at_iso,
-                        "sev": sev,
-                        "first_seen": live_fs,
-                        "note": clean_note,
-                        "prev_action": prev.get("action", "") if isinstance(prev, dict) else "",
-                        "title": title or (prev.get("title", "") if isinstance(prev, dict) else ""),
-                        "bulk": is_bulk,
-                    })
-                else:
-                    new_alerts[k] = {
-                        "key": k,
-                        "action": "ack",
-                        "who": actor,
-                        "at": cur,
-                        "at_iso": at_iso,
-                        "first_seen": live_fs,
-                        "note": clean_note,
-                        "sev": sev,
-                        "sev_rank": ALERT_SEV_RANK[sev],
-                        "title": title,
-                    }
-                    audit_rows.append({
-                        "action": "ack",
-                        "key": k,
-                        "who": actor,
-                        "at": cur,
-                        "at_iso": at_iso,
-                        "sev": sev,
-                        "first_seen": live_fs,
-                        "note": clean_note,
-                        "title": title,
-                        "bulk": is_bulk,
-                    })
-
-            new_state = {
-                "schema_version": 1,
-                "saves": int(self.state.get("saves") or 0) + 1,
-                "alerts": new_alerts,
-            }
-            raw_check = json.dumps(new_state, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-            if len(raw_check) > self.max_bytes:
-                raise ValueError("Alert state store exceeds %d-byte limit." % self.max_bytes)
-            # Audit line MUST be written and fsynced BEFORE state rename; audit failure = not saved
-            try:
-                saved_audit = self.audit.append_many(audit_rows)
-            except OSError as exc:
-                raise AlertStateSaveError("Not saved - check again (%s)" % exc) from exc
-            self._write_state(new_state)
-
-        return {
-            "ok": True,
-            "action": act,
-            "count": len(targets),
-            "keys": [t[0] for t in targets],
-            "entries": saved_audit,
-        }
