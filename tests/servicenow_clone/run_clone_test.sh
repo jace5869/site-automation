@@ -23,6 +23,11 @@
 #      - Reset overlap with keep table refused (SA-SNCL-14)
 #      - Property file with client command (\! id) refused (SA-SNCL-13)
 #      - Truncated dump refused (SA-SNCL-04), missing keep table refused (SA-SNCL-07)
+#   6. 1.157.0 "ServiceNow clone - snapshot DEV" against vcsim (VMware's vCenter simulator, tests/vmware):
+#      snclone-<run>-pre after 02 and snclone-<run>-post after 08 of the DEV VM (guest host name = DEV DB host),
+#      disk only, run ID in the description; refusals SA-SNCL-26 (no marker, no kind, 0 / 2 VMs, guest host name
+#      of another host, the snapshot already there); Check mode takes nothing. Needs docker.io/vmware/vcsim:v0.52.0
+#      locally, pyVmomi + vSphere Automation SDK in the ansible python, and the vmware.vmware collection.
 #
 # Container names are unique (snclone-test-*) and removed by exact name on exit; never podman prune.
 set -euo pipefail
@@ -47,11 +52,24 @@ if ! podman image exists "$IMAGE" 2>/dev/null; then
   exit 1
 fi
 
+# 1.157.0: the DEV snapshot step needs a vCenter: vcsim (pinned like tests/vmware/run_vmware_test.sh)
+VCSIM_IMAGE="docker.io/vmware/vcsim:v0.52.0"
+if ! podman image exists "$VCSIM_IMAGE" 2>/dev/null; then
+  echo "FAIL: required local image '$VCSIM_IMAGE' is missing (podman pull $VCSIM_IMAGE)"
+  exit 1
+fi
+VMWARE_TEST_PY="${VMWARE_TEST_PYTHON:-$(dirname "$ANSIBLE_PLAYBOOK")/python3}"
+if ! "$VMWARE_TEST_PY" -c 'import pyVmomi, vmware.vapi' 2>/dev/null; then
+  echo "FAIL: $VMWARE_TEST_PY has no pyVmomi / vSphere Automation SDK (VMWARE_TEST_PYTHON=... to pick one)"
+  exit 1
+fi
+
 TMPBASE="${TMPDIR:-$HOME/.cache/sa-test-tmp}"
 mkdir -p "$TMPBASE"
 WORK="$(mktemp -d "$TMPBASE/snclone-e2e.XXXXXX")"
 PROD_CTR="snclone-test-prod-$$"
 DEV_CTR="snclone-test-dev-$$"
+VCSIM_CTR="snclone-test-vcsim-$$"
 FAKE_AAP_PID=""
 
 PASS=0
@@ -65,7 +83,7 @@ cleanup() {
     kill "$FAKE_AAP_PID" >/dev/null 2>&1 || true
     wait "$FAKE_AAP_PID" >/dev/null 2>&1 || true
   fi
-  podman rm -f -- "$PROD_CTR" "$DEV_CTR" >/dev/null 2>&1 || true
+  podman rm -f -- "$PROD_CTR" "$DEV_CTR" "$VCSIM_CTR" >/dev/null 2>&1 || true
   if [ -n "${WORK:-}" ] && [ -d "$WORK" ]; then
     rm -rf "${WORK:?}"
   fi
@@ -116,13 +134,15 @@ def build_nodes():
     return [
         job_node(1, "check_access", 101, "ServiceNow clone - check access", [2]),
         job_node(2, "preflight", 102, "ServiceNow clone - 01 preflight", [3]),
-        job_node(3, "prod_dump", 103, "ServiceNow clone - 02 PROD dump", [4]),
+        job_node(3, "prod_dump", 103, "ServiceNow clone - 02 PROD dump", [18]),
+        job_node(18, "snapshot_pre", 118, "ServiceNow clone - snapshot DEV", [4]),
         app_node(4, "approve_pre_snap", 104, "DEV pre-restore snapshot taken (no memory)", [5]),
         job_node(5, "stop_dev", 105, "ServiceNow clone - 04 stop DEV", [6]),
         job_node(6, "dev_export", 106, "ServiceNow clone - 05 DEV export", [7]),
         app_node(7, "approve_drop", 107, "drop DEV database", [8]),
         job_node(8, "drop_create", 108, "ServiceNow clone - 07 drop and create DEV", [9]),
-        job_node(9, "restore_prod", 109, "ServiceNow clone - 08 restore PROD", [10]),
+        job_node(9, "restore_prod", 109, "ServiceNow clone - 08 restore PROD", [19]),
+        job_node(19, "snapshot_post", 119, "ServiceNow clone - snapshot DEV", [10]),
         app_node(10, "approve_post_snap", 110, "post-restore snapshot taken", [11]),
         job_node(11, "reimport_dev", 111, "ServiceNow clone - 10 reimport DEV tables", [12]),
         job_node(12, "apply_props", 112, "ServiceNow clone - 11 apply property updates", [13]),
@@ -210,6 +230,34 @@ AAP_PORT="$(cat "$WORK/aap_port")"
 export CONTROLLER_HOST="http://127.0.0.1:${AAP_PORT}"
 export CONTROLLER_OAUTH_TOKEN="fake-e2e-token"
 export CONTROLLER_VERIFY_SSL="false"
+
+# vcsim: a free port, the test VMs (tests/vmware/vcsim.py setup); the DEV DB VM = DC0_C0_RP0_VM1 with the guest host
+# name of the DEV DB host (FQDN, other case: dev-db-01 is snclone_dev_host); DC0_H0_VM1 is web01 (another host)
+VCSIM_PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')"
+podman run -d --name "$VCSIM_CTR" -p "127.0.0.1:$VCSIM_PORT:8989" "$VCSIM_IMAGE" -l 0.0.0.0:8989 -api-version 8.0 -pg 2 -ds 1 >/dev/null
+vcsim_ready=0
+for _i in $(seq 1 60); do
+  if VMWARE_PORT="$VCSIM_PORT" "$VMWARE_TEST_PY" "$REPO/tests/vmware/vcsim.py" setup >"$WORK/vcsim_setup.log" 2>&1; then
+    vcsim_ready=1
+    break
+  fi
+  sleep 1
+done
+if [ "$vcsim_ready" != 1 ]; then
+  echo "FAIL: vcsim did not start or set up"
+  tail -n 5 "$WORK/vcsim_setup.log"
+  exit 1
+fi
+VMWARE_PORT="$VCSIM_PORT" "$VMWARE_TEST_PY" "$REPO/tests/vmware/vcsim.py" guest DC0_C0_RP0_VM1 guest.hostName=DEV-DB-01.corp.example.mil >/dev/null
+vc_snaps() {  # vc_snaps VM -> its snapshot names, comma separated
+  VMWARE_PORT="$VCSIM_PORT" "$VMWARE_TEST_PY" "$REPO/tests/vmware/vcsim.py" state \
+    | "$VMWARE_TEST_PY" -c 'import json,sys; d=json.load(sys.stdin); print(",".join(s["name"] for s in d[sys.argv[1]][0]["snapshots"]))' "$1"
+}
+vc_snap_desc() {  # vc_snap_desc VM NAME -> that snapshot's description
+  VMWARE_PORT="$VCSIM_PORT" "$VMWARE_TEST_PY" "$REPO/tests/vmware/vcsim.py" state \
+    | "$VMWARE_TEST_PY" -c 'import json,sys; d=json.load(sys.stdin); print([s["description"] for s in d[sys.argv[1]][0]["snapshots"] if s["name"] == sys.argv[2]][0])' "$1" "$2"
+}
+ok "vcsim started (port $VCSIM_PORT); DEV DB VM DC0_C0_RP0_VM1 has guest host name DEV-DB-01.corp.example.mil"
 
 set_approval() {
   python3 -c 'import json,sys; p=sys.argv[1]; k=sys.argv[2]; v=sys.argv[3]; d=json.load(open(p)); d[k]=v; json.dump(d, open(p,"w"))' "$WORK/aap_state.json" "$1" "$2"
@@ -611,6 +659,8 @@ snclone_saml_service_url: "https://dev.corp.example.mil/navpage.do"
 snclone_saml_audience: "https://dev.corp.example.mil"
 snclone_saml_prod_domain: "corp.example.mil"
 snclone_report_enabled: false
+snclone_dev_vm_name: DC0_C0_RP0_VM1
+vmware_validate_certs: false
 EOF
 
 export ANSIBLE_CONFIG="$REPO/ansible.cfg"
@@ -622,6 +672,26 @@ run_pb() {
     return 0
   else
     return 1
+  fi
+}
+
+# the snapshot step: the AAP side with a VMware vCenter credential (vcsim takes any account)
+run_snap() {
+  local name="$1"; shift
+  VMWARE_HOST=127.0.0.1 VMWARE_PORT="$VCSIM_PORT" VMWARE_USER=user VMWARE_PASSWORD="Vk7mRw2Tq" ANSIBLE_NOCOLOR=1 ANSIBLE_SHOW_CUSTOM_STATS=True \
+    run_pb "$name" servicenow_clone_snapshot_dev.yml -e awx_job_id=4711 -e awx_user_name=operator1 "$@"
+}
+snap_refused() {  # snap_refused LABEL LOGNAME TEXT args... -> PASS when it failed with SA-SNCL-26 and TEXT, took nothing
+  local label="$1" lname="$2" text="$3"; shift 3
+  local before; before="$(vc_snaps DC0_C0_RP0_VM1)"
+  if run_snap "$lname" "$@"; then
+    bad "$label: unexpectedly succeeded"
+  elif grep -q "SA-SNCL-26" "$WORK/logs/$lname.log" && grep -qF -- "$text" "$WORK/logs/$lname.log" \
+       && [ "$(vc_snaps DC0_C0_RP0_VM1)" = "$before" ]; then
+    ok "$label (SA-SNCL-26, nothing taken)"
+  else
+    bad "$label: not refused with SA-SNCL-26 / '$text', or a snapshot was taken"
+    tail -n 25 "$WORK/logs/$lname.log" | cut -c1-400 || true
   fi
 }
 
@@ -812,10 +882,12 @@ fi
 STAGES=(
   "01_preflight:servicenow_clone_preflight.yml:102"
   "02_prod_dump:servicenow_clone_prod_dump.yml:103"
+  "02a_snapshot_pre:servicenow_clone_snapshot_dev.yml:118"
   "04_stop_dev:servicenow_clone_stop_dev.yml:105"
   "05_dev_export:servicenow_clone_dev_export.yml:106"
   "07_drop_create:servicenow_clone_drop_create.yml:108"
   "08_restore_prod:servicenow_clone_restore_prod.yml:109"
+  "08a_snapshot_post:servicenow_clone_snapshot_dev.yml:119"
   "10_reimport_dev:servicenow_clone_reimport_dev.yml:111"
   "11_apply_props:servicenow_clone_apply_props.yml:112"
   "12_resets:servicenow_clone_resets.yml:113"
@@ -829,6 +901,68 @@ for entry in "${STAGES[@]}"; do
   rest="${entry#*:}"
   pb="${rest%%:*}"
   jid="${rest#*:}"
+
+  # 1.157.0: the DEV snapshot steps (AAP side, vCenter = vcsim); refusals first, before the pre snapshot
+  case "$sname" in
+    02a_snapshot_pre|08a_snapshot_post)
+      kind="${sname#*_snapshot_}"
+      if [ "$kind" = "pre" ]; then
+        snap_refused "Snapshot DEV refused for a run without a preflight marker" snap_no_marker "has no preflight marker" \
+          -e snclone_run_id=snclone-e2e-nomarker -e snclone_snapshot_kind=pre
+        snap_refused "Snapshot DEV refused without pre/post" snap_no_kind "must be pre or post" -e "snclone_run_id=$RUN_ID"
+        snap_refused "Snapshot DEV refused when the VM name matches no VM" snap_zero_vm "no VM is named NOPE-DEV" \
+          -e "snclone_run_id=$RUN_ID" -e snclone_snapshot_kind=pre -e snclone_dev_vm_name=NOPE-DEV
+        snap_refused "Snapshot DEV refused when the VM name matches 2 VMs" snap_dup_vm "2 VMs are named dup" \
+          -e "snclone_run_id=$RUN_ID" -e snclone_snapshot_kind=pre -e snclone_dev_vm_name=dup
+        snap_refused "Snapshot DEV refused when the VM's guest host name is another host (web01)" snap_wrong_host \
+          "is not the DEV database host" -e "snclone_run_id=$RUN_ID" -e snclone_snapshot_kind=pre -e snclone_dev_vm_name=DC0_H0_VM1
+        if [ "$(vc_snaps DC0_H0_VM1)" = "baseline" ]; then
+          ok "  ...and web01 (DC0_H0_VM1) got no snapshot"
+        else
+          bad "web01 got a snapshot: $(vc_snaps DC0_H0_VM1)"
+        fi
+        before_chk="$(vc_snaps DC0_C0_RP0_VM1)"
+        if run_snap snap_check --check -e "snclone_run_id=$RUN_ID" -e snclone_snapshot_kind=pre \
+           && grep -qF "Would take snapshot snclone-$RUN_ID-pre" "$WORK/logs/snap_check.log" \
+           && [ "$(vc_snaps DC0_C0_RP0_VM1)" = "$before_chk" ]; then
+          ok "Snapshot DEV in Check mode says what it would take and takes nothing"
+        else
+          bad "Snapshot DEV Check mode failed or took a snapshot"
+          tail -n 25 "$WORK/logs/snap_check.log" | cut -c1-400 || true
+        fi
+      fi
+      if run_snap "$sname" -e "snclone_run_id=$RUN_ID" -e "snclone_snapshot_kind=$kind" -e awx_workflow_job_id=42 -e "awx_job_id=$jid"; then
+        got="$(vc_snaps DC0_C0_RP0_VM1)"
+        desc="$(vc_snap_desc DC0_C0_RP0_VM1 "snclone-$RUN_ID-$kind")"
+        if printf '%s' "$got" | tr ',' '\n' | grep -qx "snclone-$RUN_ID-$kind" \
+           && printf '%s' "$desc" | grep -qF "ServiceNow clone run $RUN_ID ($kind-restore DEV snapshot)" \
+           && printf '%s' "$desc" | grep -qF "AAP job $jid, operator1"; then
+          ok "Stage $sname took snclone-$RUN_ID-$kind of the DEV VM (description: run ID, AAP job, user)"
+        else
+          bad "Stage $sname: snapshot missing or description wrong (snapshots=$got desc=$desc)"
+        fi
+        if grep -qF "check it in vCenter, then approve" "$WORK/logs/$sname.log"; then
+          ok "  ...its approval summary says: the workflow took snapshot snclone-$RUN_ID-$kind: check it in vCenter, then approve"
+        else
+          bad "Stage $sname: no approval summary line"
+        fi
+      else
+        bad "Stage $sname failed"
+        tail -n 40 "$WORK/logs/$sname.log" | cut -c1-400 || true
+        exit 1
+      fi
+      if [ "$kind" = "pre" ]; then
+        snap_refused "Snapshot DEV refused when the snapshot is already there (rerun of pre)" snap_exists \
+          "already has a snapshot named snclone-$RUN_ID-pre" -e "snclone_run_id=$RUN_ID" -e snclone_snapshot_kind=pre
+        if [ "$(vc_snaps DC0_C0_RP0_VM1 | tr ',' '\n' | grep -cx "snclone-$RUN_ID-pre")" = "1" ]; then
+          ok "  ...still one snclone-$RUN_ID-pre"
+        else
+          bad "more than one snclone-$RUN_ID-pre: $(vc_snaps DC0_C0_RP0_VM1)"
+        fi
+      fi
+      continue
+      ;;
+  esac
 
   # Before approving drop, prove pending approval AND approval from another workflow_job_template ID (same display name!) refuse drop_create (SA-SNCL-25)
   if [ "$sname" = "07_drop_create" ]; then
@@ -872,6 +1006,17 @@ for entry in "${STAGES[@]}"; do
     14_saml) set_approval approve_start successful ;;
   esac
 done
+
+if grep -qF "DEV snapshots the workflow took: snclone-$RUN_ID-pre, snclone-$RUN_ID-post - delete them once DEV is confirmed" "$WORK/logs/15_start_dev.log"; then
+  ok "Stage 15 lists both DEV snapshots: delete them once DEV is confirmed"
+else
+  bad "Stage 15 does not list both DEV snapshot names"
+fi
+if [ "$(vc_snaps DC0_C0_RP0_VM1)" = "baseline,snclone-$RUN_ID-pre,snclone-$RUN_ID-post" ]; then
+  ok "DEV VM has exactly baseline, snclone-$RUN_ID-pre, snclone-$RUN_ID-post (no other VM snapshotted)"
+else
+  bad "DEV VM snapshots unexpected: $(vc_snaps DC0_C0_RP0_VM1)"
+fi
 
 # --- PART 3: Verify 0600 permissions, removed property SQL, zero secrets leaked, zero leftover .cnf ---
 if grep -rnF -e "$PROD_ROOT_PW" -e "$DEV_ROOT_PW" -e "$PROD_SVC_PW" -e "$DEV_SVC_PW" -e "DEV_SCRIPT_SECRET_VALUE_999" "$WORK/logs/" >/dev/null 2>&1; then
