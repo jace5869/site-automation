@@ -261,7 +261,11 @@ class BuildDocTests(unittest.TestCase):
         line = [e for e in d["errors"] if e.startswith("cluster cluster-c01 not read")]
         self.assertEqual(len(line), 1)
         self.assertIn("connection refused", line[0])
-        self.assertIn("last good read " + iso(NOW - 900), line[0])
+        self.assertIn("last live read " + iso(NOW - 900), line[0])
+        self.assertEqual(d["counts"]["clusters_not_read"], 1)
+        v = live_fixture()
+        v["sources"]["ontap:192.0.2.31"]["at"] = None
+        self.assertTrue(any(e.endswith("last live read never") for e in SM.build_doc(view=v, opts=OPTS, now=NOW)["errors"]))
         self.assertFalse(any(r["st"] == "ok" and r["reported_by"] == ["cluster-c01"] for r in d["rows"]))
         d = SM.build_doc(view={"sources": {}}, opts=OPTS, now=NOW)
         self.assertEqual((d["source"], d["rows"], d["reads"]), ("none", [], []))
@@ -327,6 +331,50 @@ class BuildDocTests(unittest.TestCase):
         self.assertEqual(SM.norm_path("cluster-a:svm01:vol1"), "svm01:vol1")
         self.assertEqual(SM.norm_path("svm01:"), "svm01:")
 
+    def test_retained_snapshot_after_a_poll_error_is_shown_stale_never_dropped(self):
+        """gate 2 'lost last-known failure': after a poll error the cluster's retained snapshot (a broken mirror) stays on the page,
+        every row stale-marked with that read's time and age, judged by the one judge; the cluster is said to have failed"""
+        now = NOW
+        srcs = {"ontap:1": {"kind": "ontap", "name": "cluster-a", "state": "error", "why": "ONTAP cluster-a: connection timed out", "at": now - 1500, "fail_since": now - 300,
+                            "snap": {"cluster": "cluster-a", "failed": {}, "schedules": {}, "snapmirror_src": [],
+                                     "snapmirror": [{"src": "s:v", "dst": "d:v", "state": "broken_off", "healthy": False, "lag_s": 99999, "why": "writable"},
+                                                    {"src": "s:v2", "dst": "d:v2", "state": "snapmirrored", "healthy": True, "lag_s": 60, "why": ""}]}}}
+        d = SM.build_doc(view={"sources": srcs}, opts=OPTS, now=now)
+        self.assertEqual(len(d["rows"]), 2)
+        by = dict((r["dst"], r) for r in d["rows"])
+        self.assertEqual((by["d:v"]["st"], by["d:v"]["stale"], by["d:v"]["retained"], by["d:v"]["read_at"], by["d:v"]["age_s"]), ("critical", True, True, iso(now - 1500), 1500.0))
+        self.assertEqual((by["d:v2"]["st"], by["d:v2"]["stale"]), ("ok", True))
+        self.assertEqual((d["counts"]["critical"], d["counts"]["stale"], d["counts"]["clusters_retained"], d["counts"]["clusters_not_read"]), (1, 2, 1, 0))
+        self.assertEqual((d["source"], d["not_read"], d["reads"][0]["retained"], d["reads"][0]["state"]), ("retained", [], True, "error"))
+        self.assertTrue(any(e.startswith("cluster cluster-a: the live read failed (ONTAP cluster-a: connection timed out) - its last snapshot is shown, read " + iso(now - 1500)) for e in d["errors"]))
+        self.assertEqual([c for c in d["clusters"] if c["name"] == "cluster-a"][0]["retained"], True)
+
+    def test_two_destinations_of_one_source_stay_two(self):
+        """gate 2 item 5: 'B://d/v' and 'C://d/v' from one source are two relationships (two rows, two map lines)"""
+        now = NOW
+        src = {"kind": "ontap", "name": "cluster-a", "state": "ok", "why": "", "at": now - 10, "snap": {"cluster": "cluster-a", "failed": {}, "schedules": {}, "snapmirror": [], "snapmirror_src": [
+            {"src": "s:v", "dst": "cluster-b://d/v", "dst_cluster": "cluster-b"}, {"src": "s:v", "dst": "cluster-c://d/v", "dst_cluster": "cluster-c"}]}}
+        d = SM.build_doc(view={"sources": {"ontap:1": src}}, opts=OPTS, now=now)
+        self.assertEqual(len(d["rows"]), 2)
+        self.assertEqual(sorted(e["id"] for e in d["edges"]), ["cluster-a>cluster-b", "cluster-a>cluster-c"])
+
+    def test_incomplete_list_reaches_the_page_json(self):
+        """gate 2 item 11: a collection ONTAP did not give whole: the flag and its warning are in the JSON the page reads"""
+        v = live_fixture()
+        v["sources"]["ontap:192.0.2.12"]["snap"]["snapmirror"] = None
+        v["sources"]["ontap:192.0.2.12"]["snap"]["failed"]["snapmirror"] = "/api/snapmirror/relationships: more pages than the reader takes"
+        d = SM.build_doc(view=v, opts=OPTS, now=NOW)
+        self.assertTrue(d["incomplete"])
+        self.assertEqual(d["counts"]["incomplete"], 1)
+        self.assertTrue(any("list incomplete" in e and "more pages" in e for e in d["errors"]))
+        tmp = tempfile.mkdtemp(prefix="sm-inc-", dir=os.environ.get("TMPDIR"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        cfg, portal, handler = make_portal(tmp, view=v)
+        code, body = request(portal, handler, "GET", "/api/ops/snapmirror")
+        j = json.loads(body)
+        self.assertEqual((code, j["incomplete"], j["counts"]["incomplete"]), (200, True, 1))
+        self.assertTrue(any("list incomplete" in e for e in j["errors"]))
+
     def test_stale_destination_never_turns_a_source_listing_green_without_marks(self):
         now = NOW
         srcl = {"kind": "ontap", "name": "cluster-a", "state": "ok", "why": "", "at": now - 10,
@@ -357,53 +405,6 @@ class BuildDocTests(unittest.TestCase):
         self.assertEqual(d["counts"]["incomplete"], 1)
         self.assertIn("cluster-a02", d["not_read"])
         self.assertTrue(any("list incomplete" in e and "more pages" in e for e in d["errors"]))
-
-    def test_report_db_only_for_clusters_without_a_live_read(self):
-        """cluster level: a cluster read live -> live rows only; a cluster with NO live read -> the newest report run's rows for it,
-        judged by the one judge with the portal's limits, marked from the report database with the read time, stale after
-        portal_netapp_old_minutes; never both sources for one cluster"""
-        v = live_fixture()
-        v["sources"] = {"ontap:192.0.2.11": v["sources"]["ontap:192.0.2.11"]}          # cluster-a01 live only
-        db_rows = [
-            {"st": "ok", "word": "Healthy", "src": "svm91:vol_r1", "dst": "svm91_dr:vol_r1_dr", "dc": "cluster-b99", "state": "snapmirrored", "healthy": True, "lag": 5 * 3600, "sched": "hourly", "per": 3600,
-             "last": iso(NOW - 5 * 3600), "policy": "MirrorAllSnapshots", "ptype": "async", "type": "XDP", "kind": "Mirror", "src_cluster": "cluster-a91", "src_svm": "svm91", "src_vol": "vol_r1",
-             "dst_cluster": "cluster-b99", "dst_svm": "svm91_dr", "dst_vol": "vol_r1_dr", "status": "idle", "prog": None, "last_size": 10 ** 9, "last_dur": 60, "total_bytes": 10 ** 11, "total_secs": 3600, "last_type": "update", "seen": "destination"},
-            {"st": "ok", "word": "Healthy", "src": "svm92:vol_r2", "dst": "svm92_dr:vol_r2_dr", "dc": "cluster-b99", "state": "snapmirrored", "healthy": True, "lag": 600, "sched": "", "per": None,
-             "last": iso(NOW - 600), "policy": "MirrorAllSnapshots", "ptype": "async", "type": "XDP", "kind": "Mirror", "src_cluster": "", "src_svm": "svm92", "src_vol": "vol_r2",
-             "dst_cluster": "cluster-b99", "dst_svm": "svm92_dr", "dst_vol": "vol_r2_dr", "status": "idle", "prog": None, "last_size": None, "last_dur": None, "total_bytes": None, "total_secs": None, "last_type": "", "seen": "destination"},
-            {"st": "ok", "word": "Healthy", "src": "svm01:vol_ds01", "dst": "svm01_dr:vol_ds01_dr", "dc": "cluster-a01", "state": "snapmirrored", "healthy": True, "lag": 60, "sched": "hourly", "per": 3600,
-             "last": iso(NOW - 60), "policy": "MirrorAllSnapshots", "ptype": "async", "type": "XDP", "kind": "Mirror", "src_cluster": "", "src_svm": "svm01", "src_vol": "vol_ds01",
-             "dst_cluster": "cluster-a01", "dst_svm": "svm01_dr", "dst_vol": "vol_ds01_dr", "status": "idle", "prog": None, "last_size": None, "last_dur": None, "total_bytes": None, "total_secs": None, "last_type": "", "seen": "destination"},
-        ]
-        db = {"rows": db_rows, "read_at": iso(NOW - 1800), "old_minutes": 60, "setting": "portal_netapp_old_minutes", "why": ""}
-        d = SM.build_doc(view=v, opts=OPTS, now=NOW, db=db)
-        live_n = len([r for r in d["rows"] if r["from"] == "live"])
-        dbr = [r for r in d["rows"] if r["from"] == "report_db"]
-        self.assertEqual((live_n, len(dbr)), (7, 2))                                    # a01: its 6 + the source-only one; b99: 2 from the DB; a01's DB row ignored
-        self.assertTrue(all(r["reported_by"] == ["cluster-b99"] for r in dbr))
-        self.assertTrue(all(r["read_at"] == iso(NOW - 1800) and r["age_s"] == 1800.0 and r["stale"] is False for r in dbr))
-        by = dict((r["dst"], r) for r in d["rows"])
-        self.assertEqual((by["svm91_dr:vol_r1_dr"]["st"], by["svm91_dr:vol_r1_dr"]["word"]), ("warning", "Lagging"))  # 5 h on an hourly schedule: lagging here (the report said Healthy)
-        self.assertEqual(by["svm92_dr:vol_r2_dr"]["st"], "ok")
-        self.assertEqual(by["svm01_dr:vol_ds01_dr"]["from"], "live")
-        cl = dict((c["name"], c) for c in d["clusters"])
-        self.assertEqual((cl["cluster-b99"]["from"], cl["cluster-b99"]["read_at"], cl["cluster-b99"]["stale"], cl["cluster-a01"]["from"]), ("report_db", iso(NOW - 1800), False, "live"))
-        self.assertTrue(any(e.startswith("cluster cluster-b99: no live read - 2 relationship(s) from the report database") for e in d["errors"]))
-        self.assertEqual((d["counts"]["db_rows"], d["counts"]["db_clusters"], d["source"]), (2, 1, "live"))
-        rd = [x for x in d["reads"] if x["source"] == "report_db"][0]
-        self.assertEqual((rd["clusters"], rd["rows_added"], rd["setting"], rd["old_minutes"]), (["cluster-b99"], 2, "portal_netapp_old_minutes", 60))
-        # with the portal's limits at 2 h / 4 h the 5 h row is critical; an old run is stale and said so
-        d = SM.build_doc(view=v, opts=dict(OPTS, snapmirror_lag_warn_hours=2, snapmirror_lag_crit_hours=4), now=NOW, db=dict(db, read_at=iso(NOW - 2 * 3600)))
-        by = dict((r["dst"], r) for r in d["rows"])
-        self.assertEqual((by["svm91_dr:vol_r1_dr"]["st"], by["svm91_dr:vol_r1_dr"]["stale"]), ("critical", True))
-        self.assertTrue(any("stale: older than 60 min, portal_netapp_old_minutes" in e for e in d["errors"]))
-        # a cluster with a live read: its DB rows never mix in, even when the DB has more of them
-        d = SM.build_doc(view=live_fixture(), opts=OPTS, now=NOW, db=db)
-        self.assertEqual(len([r for r in d["rows"] if r["from"] == "report_db"]), 2)        # b99 only (a01, a02, b01 are live)
-        self.assertEqual(len(d["rows"]), N_ROWS + 2)
-        # no live source at all: everything from the DB, said so
-        d = SM.build_doc(view={"sources": {}}, opts=OPTS, now=NOW, db=db)
-        self.assertEqual((d["source"], len(d["rows"]), d["counts"]["db_clusters"]), ("report_db", 3, 2))
 
     def test_capped(self):
         old = SM.MAX_ROWS
@@ -450,6 +451,50 @@ class LiveCollectorTests(unittest.TestCase):
         self.assertEqual((len(d["rows"]), d["rows"][0]["st"]), (1, "critical"))
         self.assertTrue(any(e.startswith("source side not read on cluster-sita01") for e in d["errors"]))
         self.assertEqual(W.schedule_seconds({"name": "hourly", "interval": "PT1H"}), 3600)
+
+    def test_source_side_401_fails_the_cluster_read(self):
+        """gate 2: a 401/403 on the source-side (or schedule) read is the cluster's read failing - never published as ok"""
+        import test_wall_live as TW
+        import wall_live as W
+        o = TW.Ontap()
+        base_h = TW.ontap_handler(o)
+
+        class H(base_h):
+            def go(self, verb):
+                if "list_destinations_only" in self.path:
+                    return self.out(401, {"error": {"message": "not authorized"}})
+                return base_h.go(self, verb)
+        srv, port = TW.serve(H)
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        src = W.OntapSource("127.0.0.1:%d" % port, "wall-reader", "pw", verify=False)
+        with self.assertRaises(W.AuthError):
+            src.poll()
+        self.assertTrue(src.gate.bad)
+
+    def test_source_side_timeout_isolated(self):
+        """gate 2 item 1: a timeout on the source-side GET keeps the destination read and the login"""
+        import test_wall_live as TW
+        import wall_live as W
+        o = TW.Ontap()
+        base_h = TW.ontap_handler(o)
+
+        class H(base_h):
+            def go(self, verb):
+                if "list_destinations_only" in self.path:
+                    time.sleep(2.5)
+                    return self.out(200, {"records": [], "num_records": 0})
+                return base_h.go(self, verb)
+        srv, port = TW.serve(H)
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        src = W.OntapSource("127.0.0.1:%d" % port, "wall-reader", "pw", verify=False, timeout=1)
+        snap = src.poll()
+        self.assertEqual(snap["snapmirror"][0]["state"], "broken_off")
+        self.assertIsNone(snap["snapmirror_src"])
+        self.assertIn("timed out", snap["failed"]["snapmirror_src"].lower())
+        self.assertTrue(src.login_ok)
+        self.assertFalse(src.gate.bad)
         self.assertEqual(W.schedule_seconds({"name": "daily", "cron": {"hours": [1], "minutes": [0]}}), 86400)
         self.assertIsNone(W.schedule_seconds({"name": "odd"}))
 
@@ -709,6 +754,7 @@ class ChromeTests(unittest.TestCase):
                 reads_txt = cdp.js("document.getElementById('sm-reads').querySelector('ul').textContent")
                 self.assertIn("source side not read on cluster-a02", reads_txt)
                 self.assertIn("cluster cluster-c01 not read", reads_txt)
+                self.assertIn("last live read", reads_txt)
                 self.assertNotIn("expand", low)
                 self.assertEqual((out["hiddenType"], out["hiddenTime"], out["hiddenPol"]), (w == 800,) * 3, "%s %d: narrow columns" % (scheme, w))
                 png = os.path.join(shots_dir, "sm-%s-%d.png" % (scheme, w))

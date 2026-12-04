@@ -1,9 +1,9 @@
 """1.157.0: Operations > SnapMirror (/portal/ops/snapmirror, /portal/api/ops/snapmirror): every SnapMirror relationship the
 portal's live ONTAP reads know (wall_live.OntapSource: the destination side, the best-effort source side
-snapmirror_src and the cluster schedules), like ONTAP's "Volume Relationships" view - read-only, for information. ONE
-source: the live read the VI & NetApp dashboard uses; a cluster not read live is said so (its relationships are not shown
-as healthy from anywhere else). ONE health judge (judge) for this page and the dashboard's live rows. Standard library
-only; no action here (no Expand, no Run)."""
+snapmirror_src and the cluster schedules), like ONTAP's "Volume Relationships" view - read-only, for information. LIVE
+ONLY: the read the VI & NetApp dashboard uses; a cluster whose poll failed shows its retained last snapshot stale-marked, a
+cluster never read is said so and counted as not read (never as healthy). ONE health judge (judge) for this page and the
+dashboard's live rows. Standard library only; no action here (no Expand, no Run)."""
 import datetime
 import re
 import time
@@ -144,38 +144,13 @@ def _merge(keep, new):
     return win
 
 
-def _row_db(r, scheds_unused, warn_s, crit_s):
-    """a report-database row (plugins/filter/ontap_live_filters._sm_row, the newest NetApp - refresh volume list run) -> the
-    page's row, judged AGAIN by the one judge with the portal's limits and the row's schedule period (the report's own
-    limits may differ)"""
-    src, dst = str(r.get("src") or ""), str(r.get("dst") or "")
-    pc_s, ps, pv = split_path(src)
-    pc_d, pd, pvd = split_path(dst)
-    typ, ptype, cluster = str(r.get("type") or ""), str(r.get("ptype") or ""), str(r.get("dc") or "")
-    seen = str(r.get("seen") or "destination")
-    if seen == "source":
-        st, word = "unknown", "Unknown"
-    else:
-        st, word = judge(r.get("state"), r.get("healthy"), r.get("lag"), r.get("status"), _f(r.get("per")), warn_s, crit_s)
-    return {
-        "st": st, "word": word, "kind": str(r.get("kind") or "") or kind_of(src, dst, typ, ptype), "type": typ, "src": src, "dst": dst,
-        "src_cluster": str(r.get("src_cluster") or "") or pc_s, "src_svm": str(r.get("src_svm") or "") or ps, "src_vol": str(r.get("src_vol") or "") or pv,
-        "dst_cluster": str(r.get("dst_cluster") or "") or pc_d or cluster, "dst_svm": str(r.get("dst_svm") or "") or pd, "dst_vol": str(r.get("dst_vol") or "") or pvd,
-        "state": str(r.get("state") or ""), "status": str(r.get("status") or ""), "prog": _f(r.get("prog")),
-        "lag": _f(r.get("lag")), "per": _f(r.get("per")), "sched": str(r.get("sched") or ""), "policy": str(r.get("policy") or ""), "ptype": ptype,
-        "last": str(r.get("last") or ""), "last_size": _f(r.get("last_size")), "last_dur": _f(r.get("last_dur")),
-        "total_bytes": _f(r.get("total_bytes")), "total_secs": _f(r.get("total_secs")), "last_type": str(r.get("last_type") or ""),
-        "why": str(r.get("why") or "")[:300], "seen": seen, "from": "report_db", "reported_by": [cluster],
-    }
-
-
-def build_doc(view=None, opts=None, now=None, zone="UTC", base="/portal/", db=None, **_ignored):
+def build_doc(view=None, opts=None, now=None, zone="UTC", base="/portal/", **_ignored):
     """-> the page's JSON: rows (every relationship of the live reads, problems first), clusters (name, site), edges
     (source cluster -> destination cluster: count, worst state, transferring), counts, capacity (sum + which field),
     reads (each cluster's time, age, state), errors (a cluster not read, a list not read whole), limits, refresh_s.
-    db (optional): {rows: the newest report run's SnapMirror rows (the filter's), read_at: when it was read (epoch or ISO),
-    old_minutes: a run older than this is stale, setting: that setting's name, why: the DB's error} - used, at CLUSTER level
-    only, for a cluster that has NO live read at all (never both sources for one cluster)."""
+    LIVE ONLY: a cluster whose poll failed keeps showing its RETAINED last snapshot, every row stale-marked with that read's
+    time and age (never dropped, never replaced); a cluster with no snapshot at all is "not read (last live read … or never)"
+    and counted as such, never as healthy."""
     now = time.time() if now is None else float(now)
     o = opts if isinstance(opts, dict) else {}
     warn_h = float(o.get("snapmirror_lag_warn_hours", WARN_H) or WARN_H)
@@ -195,15 +170,18 @@ def build_doc(view=None, opts=None, now=None, zone="UTC", base="/portal/", db=No
         fresh = ("ok" if age < LATE_S else "late" if age < STALE_S else "stale") if (state == "ok" and age is not None) else "stale"
         snap = src.get("snap") if isinstance(src.get("snap"), dict) else {}
         cluster = str(snap.get("cluster") or name)
-        reads.append({"source": "live", "name": "ONTAP " + name, "cluster": cluster, "state": state, "fresh": fresh,
+        retained = bool(snap) and state != "ok"
+        reads.append({"source": "live", "name": "ONTAP " + name, "cluster": cluster, "state": state, "fresh": fresh, "retained": retained,
                       "at": _iso(at), "age_s": round(age, 1) if age is not None else None, "why": str(src.get("why") or "")})
-        if state != "ok" or not snap:
+        if not snap:
             not_read.append(cluster)
-            errors.append("cluster %s not read (%s): its relationships are not shown%s" % (
-                cluster, str(src.get("why") or "no read yet"), (" - last good read %s" % _iso(at)) if at is not None else ""))
+            errors.append("cluster %s not read (%s): last live read %s" % (cluster, str(src.get("why") or "no read yet"), _iso(at) if at is not None else "never"))
             continue
-        live_ok += 1
-        stale = fresh == "stale"
+        if retained:
+            errors.append("cluster %s: the live read failed (%s) - its last snapshot is shown, read %s, every row marked stale" % (cluster, str(src.get("why") or "not read"), _iso(at) or "?"))
+        else:
+            live_ok += 1
+        stale = fresh == "stale" or retained
         failed = snap.get("failed") if isinstance(snap.get("failed"), dict) else {}
         scheds = snap.get("schedules") if isinstance(snap.get("schedules"), dict) else {}
         if snap.get("snapmirror") is None:
@@ -223,8 +201,10 @@ def build_doc(view=None, opts=None, now=None, zone="UTC", base="/portal/", db=No
                 if not r["src"] and not r["dst"]:
                     continue
                 r["stale"] = stale
+                r["retained"] = retained
                 r["read_at"] = _iso(at)
-                k = (norm_path(r["src"]), norm_path(r["dst"]))
+                r["age_s"] = round(age, 1) if age is not None else None
+                k = (norm_path(r["src"]), norm_path(r["dst"]), r["dst_cluster"].casefold())     # one relationship = source path, destination path AND destination cluster
                 if k in seen:
                     win = _merge(seen[k], r)
                     if win is not seen[k]:
@@ -233,50 +213,6 @@ def build_doc(view=None, opts=None, now=None, zone="UTC", base="/portal/", db=No
                     continue
                 seen[k] = r
                 rows.append(r)
-    # the report database for the clusters without any live read (cluster level: a cluster read live never mixes DB rows in)
-    db = db if isinstance(db, dict) else {}
-    db_at = db.get("read_at")
-    if isinstance(db_at, str):
-        try:
-            db_at = datetime.datetime.fromisoformat(db_at.replace("Z", "+00:00")).timestamp()
-        except ValueError:
-            db_at = None
-    db_at = _f(db_at)
-    db_age = max(0.0, now - db_at) if db_at is not None else None
-    old_min = int(db.get("old_minutes") or 60)
-    db_stale = db_age is None or db_age > old_min * 60
-    live_clusters = set(str((s.get("snap") or {}).get("cluster") or s.get("name") or k) for k, s in ontap if isinstance(s.get("snap"), dict) and s.get("snap"))
-    db_clusters, db_rows_n = {}, 0
-    for r in db.get("rows") or []:
-        if not isinstance(r, dict):
-            continue
-        cluster = str(r.get("dc") or "")
-        if not cluster or cluster in live_clusters:
-            continue
-        x = _row_db(r, None, warn_s, crit_s)
-        if not x["src"] and not x["dst"]:
-            continue
-        x["stale"], x["read_at"], x["age_s"] = db_stale, _iso(db_at), round(db_age, 1) if db_age is not None else None
-        db_clusters[cluster] = db_clusters.get(cluster, 0) + 1
-        db_rows_n += 1
-        k = (norm_path(x["src"]), norm_path(x["dst"]))
-        if k in seen:
-            win = _merge(seen[k], x)
-            if win is not seen[k]:
-                rows[rows.index(seen[k])] = win
-                seen[k] = win
-            continue
-        seen[k] = x
-        rows.append(x)
-    if db.get("rows") is not None or db.get("why"):
-        reads.append({"source": "report_db", "name": "Report database (NetApp - refresh volume list)", "cluster": "", "state": "error" if db.get("why") else ("ok" if db_at is not None else "never"),
-                      "fresh": "stale" if db_stale else "ok", "at": _iso(db_at), "age_s": round(db_age, 1) if db_age is not None else None,
-                      "why": str(db.get("why") or ""), "clusters": sorted(db_clusters), "rows_added": db_rows_n, "old_minutes": old_min, "setting": str(db.get("setting") or "portal_netapp_old_minutes")})
-    for c in db_clusters:
-        if c in not_read:
-            not_read.remove(c)
-        errors.append("cluster %s: no live read - %d relationship(s) from the report database, read %s%s" % (
-            c, db_clusters[c], _iso(db_at) or "never", " (stale: older than %d min, %s)" % (old_min, db.get("setting") or "portal_netapp_old_minutes") if db_stale else ""))
     capped = len(rows) > MAX_ROWS
     if capped:
         errors.append("more than %d relationships: the page shows the first %d (problems first)" % (MAX_ROWS, MAX_ROWS))
@@ -284,11 +220,11 @@ def build_doc(view=None, opts=None, now=None, zone="UTC", base="/portal/", db=No
     rows = rows[:MAX_ROWS]
     clusters = {}
 
+    retained_cl = set(x["cluster"] for x in reads if x.get("retained"))
+
     def add_cluster(c):
         if c and c not in clusters:
-            clusters[c] = {"name": c, "site": site_of(c, site_pat), "read": c not in not_read, "from": "report_db" if c in db_clusters else "live",
-                           "read_at": _iso(db_at) if c in db_clusters else "", "age_s": (round(db_age, 1) if db_age is not None else None) if c in db_clusters else None,
-                           "stale": db_stale if c in db_clusters else False}
+            clusters[c] = {"name": c, "site": site_of(c, site_pat), "read": c not in not_read, "retained": c in retained_cl}
     for r in rows:
         add_cluster(r["src_cluster"])
         add_cluster(r["dst_cluster"])
@@ -318,11 +254,10 @@ def build_doc(view=None, opts=None, now=None, zone="UTC", base="/portal/", db=No
               "unknown": sum(1 for r in rows if r["st"] == "unknown"), "healthy": sum(1 for r in rows if r["st"] == "ok" and not r["transferring"]),
               "transferring": sum(1 for r in rows if r["transferring"]), "lagging": sum(1 for r in rows if r["word"] == "Lagging"),
               "source_only": sum(1 for r in rows if r["seen"] == "source"), "stale": sum(1 for r in rows if r.get("stale")),
-              "both": sum(1 for r in rows if r.get("both")), "clusters_not_read": len(set(not_read)), "incomplete": incomplete,
-              "db_rows": db_rows_n, "db_clusters": len(db_clusters)}
+              "both": sum(1 for r in rows if r.get("both")), "clusters_not_read": len(set(not_read)), "clusters_retained": len(retained_cl), "incomplete": incomplete}
     return {"rows": rows, "clusters": sorted(clusters.values(), key=lambda c: (c["site"], c["name"])), "edges": sorted(edges.values(), key=lambda e: e["id"]),
             "counts": counts, "capacity": capacity(rows), "reads": reads, "errors": errors, "not_read": sorted(set(not_read)), "capped": capped, "max_rows": MAX_ROWS,
-            "source": "live" if live_ok else ("report_db" if db_rows_n else "none"), "limits": {"warn_h": warn_h, "crit_h": crit_h, "source": LIMITS_SOURCE}, "refresh_s": REFRESH_S,
+            "source": "live" if live_ok else ("retained" if retained_cl else "none"), "incomplete": bool(incomplete), "limits": {"warn_h": warn_h, "crit_h": crit_h, "source": LIMITS_SOURCE}, "refresh_s": REFRESH_S,
             "now": _iso(now), "zone": zone, "links": {"ops": base + "ops"}}
 
 

@@ -24,8 +24,7 @@
     {key: "health", label: "Health", kind: "html", width: "8%", prio: 1, sort: function (r) { return K.RANK[r.st] * 1e9 + (r.transferring ? 0 : 1e8) - (r.lag || 0); },
      cell: function (r) {
        return '<span class="ok-hb ' + esc(r.st) + '" title="' + esc(wordOf(r) + (r.stale ? " · stale read" : "")) + '"><span class="ok-dot ' + esc(r.st) + '"></span><span class="w">' + esc(wordOf(r)) + '</span></span>' +
-         (r.from === "report_db" ? '<span class="ok-sub ok-dbmark' + (r.stale ? " stale" : "") + '" title="no live read of this cluster: from the report database, read ' + esc(fmt.time(r.read_at, S.doc.zone)) + (r.age_s != null ? " (" + esc(fmt.ago(r.age_s)) + ")" : "") + (r.stale ? " - stale" : "") + '">report DB · ' + esc(fmt.time(r.read_at, S.doc.zone)) + (r.age_s != null ? " (" + esc(fmt.ago(r.age_s)) + ")" : "") + '</span>' :
-           (r.stale ? '<span class="ok-sub" title="the read is stale">stale</span>' : "")) + (r.both ? '<span class="ok-sub" title="' + esc(r.both) + '">' + esc(r.both) + '</span>' : "") +
+         (r.stale ? '<span class="ok-sub ok-stale' + (r.retained ? " retained" : "") + '" title="' + esc((r.retained ? "the live read failed: last snapshot, read " : "stale read: ") + fmt.time(r.read_at, S.doc.zone) + (r.age_s != null ? " (" + fmt.ago(r.age_s) + ")" : "")) + '">stale · ' + esc(fmt.time(r.read_at, S.doc.zone)) + (r.age_s != null ? " (" + esc(fmt.ago(r.age_s)) + ")" : "") + '</span>' : "") + (r.both ? '<span class="ok-sub" title="' + esc(r.both) + '">' + esc(r.both) + '</span>' : "") +
          (r.seen === "source" ? K.chip("src", "source only", "listed by the source cluster only - its destination cluster is not read") : "");
      }},
     {key: "type", label: "Type", kind: "name", width: "7%", prio: 2, sort: function (r) { return r.kind + " " + r.type; },
@@ -166,8 +165,8 @@
     var L = lims(), foot = ["<span>Lag limits: warn " + L.warn_h + " h · crit " + L.crit_h + " h · or over twice the schedule</span><span class=\"wrap\">Limits from " + esc(L.source || "the dashboard's setting") + "</span>"];
     if (S.doc.counts.source_only) { foot.push("<span>" + S.doc.counts.source_only + " seen from the source only</span>"); }
     if (S.doc.counts.both) { foot.push("<span>" + S.doc.counts.both + " reported by both sides</span>"); }
-    S.doc.not_read.forEach(function (c) { var rd = S.doc.reads.filter(function (x) { return x.cluster === c; })[0] || {}; foot.push('<span class="ok-lagv warning">cluster ' + esc(c) + " not read" + (rd.at ? " (last good read " + esc(fmt.time(rd.at, S.doc.zone)) + ")" : "") + "</span>"); });
-    if (S.doc.counts.db_rows) { foot.push('<span class="ok-dbmark">' + S.doc.counts.db_clusters + " cluster(s) without a live read: " + S.doc.counts.db_rows + " row(s) from the report database</span>"); }
+    S.doc.not_read.forEach(function (c) { var rd = S.doc.reads.filter(function (x) { return x.cluster === c; })[0] || {}; foot.push('<span class="ok-lagv warning">cluster ' + esc(c) + " not read (last live read " + (rd.at ? esc(fmt.time(rd.at, S.doc.zone)) : "never") + ")</span>"); });
+    S.doc.reads.filter(function (x) { return x.retained; }).forEach(function (x) { foot.push('<span class="ok-lagv warning">cluster ' + esc(x.cluster) + " read failed: last snapshot shown, read " + esc(fmt.time(x.at, S.doc.zone)) + " (" + esc(fmt.ago(x.age_s)) + ")</span>"); });
     if (S.doc.counts.incomplete) { foot.push('<span class="ok-lagv warning">list incomplete: ' + S.doc.rows.length + "+ relationships</span>"); }
     if (S.doc.capped) { foot.push('<span class="ok-lagv critical">List cut at ' + S.doc.max_rows + " relationships</span>"); }
     foot.push("<span>Read-only: this board is for information</span>");
@@ -178,7 +177,7 @@
   function renderMap() {
     var svg = document.getElementById("sm-map"), pop = document.getElementById("sm-pop");
     map = K.flowMap(svg, pop, {
-      nodes: S.doc.clusters.map(function (c) { return c.from === "report_db" ? {name: c.name, site: c.site, sub: "report DB " + fmt.time(c.read_at, S.doc.zone) + (c.stale ? " stale" : ""), cls: "db" + (c.stale ? " stale" : "")} : (c.read === false ? {name: c.name, site: c.site, sub: "not read", cls: "unread"} : c); }),
+      nodes: S.doc.clusters.map(function (c) { return c.read === false ? {name: c.name, site: c.site, sub: "not read", cls: "unread"} : c.retained ? {name: c.name, site: c.site, sub: "read failed · last snapshot", cls: "db stale"} : c; }),
       edges: S.doc.edges, selected: S.sys, nodeWord: "cluster", unknownLabel: "Destination not read", unknownSub: "destination", unknownTitle: "destination cluster not read",
       onPick: function (c) { S.sys = S.sys === c ? "all" : c; render(); },
       onHover: function (edge) { if (cross) { cross.fromMap(edge); } },
@@ -209,7 +208,7 @@
     d.querySelector("summary").textContent = "Sources: " + S.doc.reads.length + " read" + (errs.length ? " · " + errs.length + " note(s)" : "") + " · details";
     d.querySelector("ul").innerHTML = S.doc.reads.map(function (x) {
       return "<li><b>" + esc(x.name) + "</b> · " + esc(x.state) + (x.at ? " · " + esc(fmt.time(x.at, S.doc.zone)) + " (" + esc(fmt.ago(x.age_s)) + ")" : "") + (x.fresh === "stale" ? " · stale" : "") +
-        (x.rows_added != null ? " · " + x.rows_added + " row(s) for " + (x.clusters || []).length + " cluster(s) without a live read" + (x.setting ? " · stale after " + x.old_minutes + " min (" + esc(x.setting) + ")" : "") : "") + (x.why ? " · " + esc(x.why) : "") + "</li>";
+        (x.retained ? " · read failed, last snapshot shown" : "") + (x.why ? " · " + esc(x.why) : "") + "</li>";
     }).join("") + errs.map(function (e) { return '<li class="ok-lagv warning">' + esc(e) + "</li>"; }).join("");
   }
   function render() { fillSelects(); renderTiles(); renderMap(); renderTable(); renderScope(); renderReads(); }

@@ -8630,21 +8630,13 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, o
         )
 
     def _build_snapmirror_doc(who_cn):
-        """1.157.0: the SnapMirror page's JSON from the live wall view only (the source the VI & NetApp dashboard uses)"""
+        """1.157.0: the SnapMirror page's JSON from the live wall view ONLY (the reads the VI & NetApp dashboard uses)"""
         view = None
         if wall and getattr(wall, "collector", None) is not None:
             with wall.lock:
                 view = wall.collector.view()
-        db = None
-        if nal is not None:                      # the newest report run: for a cluster with NO live read only (cluster level)
-            with nal.lock:
-                nal.lock.wait_for(lambda: not nal.reading, timeout=1)
-                m_na, stale_na = nal.model, nal.stale
-            part = ((m_na or {}).get("parts") or {}).get("snapmirror") if isinstance(m_na, dict) and not m_na.get("empty") else None
-            db = {"rows": (part or {}).get("rows") if isinstance(part, dict) else None, "read_at": ((m_na or {}).get("run") or {}).get("read_at") if isinstance(m_na, dict) else None,
-                  "old_minutes": getattr(cfg, "netapp_old_minutes", 60), "setting": "portal_netapp_old_minutes", "why": stale_na or ""}
         return snapmirror_page.build_doc(view=view, opts=dict(getattr(cfg, "wall_opts", None) or {}), now=time.time(),
-                                         zone=getattr(cfg, "tz_name", "") or "UTC", base=cfg.path, db=db)
+                                         zone=getattr(cfg, "tz_name", "") or "UTC", base=cfg.path)
 
     def _picker_apply_network(res, os_filter=""):
         if not isinstance(res, dict) or not res.get("items") or wall_model is None:

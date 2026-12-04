@@ -649,8 +649,9 @@ ONTAP_GETS = (
                                                      "source.svm.name,source.cluster.name,destination.svm.name,destination.cluster.name,"
                                                      "policy.name,policy.type,transfer.state,transfer.bytes_transferred,transfer.end_time", ""),
 )
-# 1.157.0: the SnapMirror page's extra reads, BEST-EFFORT and ISOLATED (any failure - HTTP 4xx/5xx, timeout, an older ONTAP -
-# only marks that one as not read; the destination read, the other parts and the wall's logins are never touched):
+# 1.157.0: the SnapMirror page's extra reads, BEST-EFFORT and ISOLATED (a failure - HTTP 400/404/5xx, a timeout, an older ONTAP -
+# only marks that one as not read; the destination read and the other parts are never touched; a 401/403 is the cluster's
+# read failing, as on any other part):
 # the source side (a destination cluster not configured here is still listed) and the cluster schedules (the lag check)
 ONTAP_EXTRA_GETS = (
     ("snapmirror_src", "/api/snapmirror/relationships", "source.path,destination.path,source.svm.name,source.cluster.name,"
@@ -814,9 +815,11 @@ class OntapSource(object):
         for k, path, f, x in ONTAP_EXTRA_GETS:
             try:
                 got[k] = self.records(path, f, x)
-            except NotSent:
-                raise
-            except Exception as e:  # pylint: disable=broad-except  - best effort (a 4xx/5xx too): never the poll's result or the login's state
+            except AuthError:
+                raise                                          # a 401/403 on any part: this cluster's read failed (auth) - never published as ok
+            except Exception as e:  # pylint: disable=broad-except  - best effort (a 4xx/5xx, a timeout, an older ONTAP): never the poll's result
+                if self.stop_ev is not None and self.stop_ev.is_set():
+                    raise
                 failed[k] = short(e)
                 got[k] = None
         vols = got.get("volumes") or []
