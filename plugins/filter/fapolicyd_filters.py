@@ -1312,8 +1312,11 @@ def fapolicyd_all_report(hostvars_list, names, since="today", title="", check=Fa
         # Held back for a person (grouped by rule line)
         if held_list:
             h_groups = {}
+            effects = dict((_norm(r_row[1]), r_row[3]) for r_row in rows_src if len(r_row) > 3 and r_row[3])
             for hn, line_txt, why_txt in held_list:
                 g = h_groups.setdefault(line_txt, {"code": line_txt, "why": why_txt, "hosts": []})
+                if effects.get(_norm(line_txt)):    # 1.157.0: what it would do - what the person decides on
+                    g["effect"] = effects[_norm(line_txt)]
                 if hn not in g["hosts"]:
                     g["hosts"].append(hn)
             hg_items = [{
@@ -1321,6 +1324,7 @@ def fapolicyd_all_report(hostvars_list, names, since="today", title="", check=Fa
                 "chip": "Held back",
                 "code": g.get("code", ""),
                 "why": g["why"],
+                "effect": g.get("effect", ""),
                 "hosts": sorted(g["hosts"]),
             } for g in sorted(h_groups.values(), key=lambda x: (-len(x["hosts"]), x.get("code", "")))]
             secs.append({

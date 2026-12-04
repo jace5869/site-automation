@@ -21,7 +21,9 @@ here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/../.." && pwd)"
 ap="${ANSIBLE_PLAYBOOK:-ansible-playbook}"
 py="${FAPOLICYD_TEST_PYTHON:-$(command -v python3)}"
-work="$(mktemp -d)"
+# the work folder outside the folders users can write (fapolicyd_rules_user_dirs below leaves /tmp/ out on purpose):
+# under /home/ (a TMPDIR in $HOME) every blocked file here would be for a person, never its trust entry
+work="$(mktemp -d -p /tmp fapolicyd-rules-test.XXXXXX)"
 trap '[ -n "${FAPOLICYD_TEST_KEEP:-}" ] && echo "kept: $work" || rm -rf "$work"' EXIT
 fails=0
 ok() { echo "ok   - $1"; }
@@ -208,6 +210,9 @@ cat > "$work/vars.json" <<EOJ
  "act_triage_python_candidates": ["$py"],
  "fapolicyd_rules_user_dirs": ["/home/", "/run/user/", "/var/tmp/", "/dev/shm/"], "fapolicyd_rules_guard_seconds": 617}
 EOJ
+for u in /home/ /run/user/ /var/tmp/ /dev/shm/; do
+    case "$work/" in "$u"*) echo "FAIL - the work folder $work is in $u, a folder users can write: no trust entries"; exit 1;; esac
+done
 
 run() {  # run HOST|all [ansible-playbook args...] -> $work/out.txt, $rc
     local h="$1"; shift
@@ -224,19 +229,20 @@ run() {  # run HOST|all [ansible-playbook args...] -> $work/out.txt, $rc
 report() {
     "$py" -c 'import json, glob, sys; f = sorted(glob.glob(sys.argv[1] + "/*/latest.json")); print(json.dumps(json.load(open(f[-1])))) if f else print("{}")' "$work/site"
 }
-check() {  # check "label" PYTHON-EXPRESSION-ON-r (the report) and s (its sections by title)
-    if report | "$py" -c 'import json, sys; r = json.load(sys.stdin); r = r.get("report", r); s = {x["title"]: x for x in r.get("sections", [])}; sys.exit(0 if eval(sys.argv[1]) else 1)' "$2"; then
-        ok "$1"; else bad "$1: $(report | head -c 3000)"; fi
+check() {  # check "label" PYTHON-EXPRESSION-ON-r (the report), s (its sections by title) and fa_report.py's helpers
+    report > "$work/report.json"
+    if "$py" "$here/fa_report.py" "$work/report.json" check "$2"; then ok "$1"; else bad "$1: $(head -c 3000 "$work/report.json")"; fi
 }
 same() { [ "$(cat "$1")" = "$(cat "$2")" ]; }   # cmp -s without diffutils (not in every test image)
-lines_of() {  # the report's "Changes to approve" lines, one per line
-    report | "$py" -c 'import json, sys; r = json.load(sys.stdin); r = r.get("report", r); [print(l) for x in r["sections"] if x["title"] == "Changes to approve" for l in x["lines"]]'
+lines_of() {  # lines_of FILE: the lines the report gives to approve (changes, then held back for a person), one per line
+    report > "$work/report.json"
+    "$py" "$here/fa_report.py" "$work/report.json" lines > "$1" || bad "the report's lines cannot be read: $(head -c 1000 "$work/report.json")"
 }
 
 # ---- read only: every host -------------------------------------------------------------------------------------
 run all
 [ "$rc" = 0 ] || [ "$rc" = 4 ] && ok "read only: the job runs (rc $rc: gone01 cannot be reached)" || bad "read only: rc $rc" 40
-lines_of > "$work/lines.txt"
+lines_of "$work/lines.txt"
 sha="$(sha256sum "$work/opt/app/tool" | cut -d' ' -f1)"; size="$(stat -c %s "$work/opt/app/tool")"
 T1="trust file: $work/opt/app/tool size $size sha256 $sha"
 grep -qxF "$T1" "$work/lines.txt" && ok "ra01: the host file blocked gets its trust entry, pinned to its size and sha256" || bad "no trust line: $(cat "$work/lines.txt")"
@@ -248,14 +254,15 @@ grep -qxF "remove rule: 50-local.rules: allow perm=open all : dir=/srv/data/" "$
     && ok "  ... the clean-up: a repeat (in the file, and of the containers job's file), a wildcard, an RPM-owned file's rule" || bad "clean-up: $(cat "$work/lines.txt")"
 grep -qxF "remove rule: 50-local.rules: allow perm=any all : dir=/usr/lib/" "$work/lines.txt" && grep -qxF "rename rules file: 50-local.rules -> 39-local.rules" "$work/lines.txt" \
     && ok "  ... a rule that opens a system folder; the file renamed before the stock deny rules" || bad "broad/rename: $(cat "$work/lines.txt")"
-grep -qxF "permissive: 0 -> 1" "$work/lines.txt" && grep -qxF "permissive: 1 -> 0" "$work/lines.txt" && ok "permissive: 0 -> 1 offered (ra01 blocks while enforcing); 1 -> 0 (ra02 is permissive)" || bad "permissive lines"
+check "permissive: 0 -> 1 offered (ra01 blocks while enforcing); 1 -> 0 (ra02 is permissive) - both held back for a person" \
+      '("ra01.example.mil", "permissive: 0 -> 1") in [x[:2] for x in held(r)] and ("ra02.example.mil", "permissive: 1 -> 0") in [x[:2] for x in held(r)] and not any(x.startswith("permissive") for x in changes(r))'
 grep -q "35-site-containers.rules" "$work/lines.txt" && bad "a line for the containers job's own file" || ok "  ... nothing for the containers job's own file (its wildcard: for a person)"
 check "the report: blocked, would be blocked (permissive), permissive on 1 - critical" \
       '[(x["label"], x["value"]) for x in r["summary"]][:2] == [("Blocked", 8), ("Would be blocked (permissive)", 1)] and "permissive on 1" in r["title"] and r["status"] == "critical"'
 check "ra02's would-be block gets its trust entry; its allow_audit allow is not a block" \
       'any(row[0] == "ra02.example.mil" and row[1] == "Low - would be (permissive)" and row[3].endswith("/opt/app/tool2") for row in s["What fapolicyd blocked"]["rows"]) and not any("/srv/audited/" in row[3] for row in s["What fapolicyd blocked"]["rows"])'
 check "for a person: the file in a user folder, the containers job's wildcard" \
-      'any("/home/u/bin/x is in a folder users can write" in x for x in s["For a person"]["lines"]) and any("35-site-containers.rules" in x and "the containers job" in x for x in s["For a person"]["lines"]) and not any("/usr/bin/ls" in x or "tool3" in x or "tool4" in x for x in s["For a person"]["lines"])'
+      'any("/home/u/bin/x is in a folder users can write" in x for x in person(r)) and any("35-site-containers.rules" in x and "the containers job" in x for x in person(r)) and not any("/usr/bin/ls" in x or "tool3" in x or "tool4" in x for x in person(r))'
 sha3="$(sha256sum "$work/opt/app/tool3" | cut -d' ' -f1)"; size3="$(stat -c %s "$work/opt/app/tool3")"
 R="reinstall package: coreutils-8.32-35.el9.x86_64 ($(readlink -f /usr/bin/ls) does not match it)"
 U="trust update: $work/opt/app/tool3 size $size3 sha256 $sha3"
@@ -264,14 +271,15 @@ grep -qxF "$R" "$work/lines.txt" && grep -qxF "$U" "$work/lines.txt" && grep -qx
     && ok "0.52.0: lines for what was for a person - the RPM file that changed (reinstall), the trusted file that changed (trust update), the file trusted but not loaded (reload)" \
     || bad "new lines: $(cat "$work/lines.txt")"
 check "  ... what each does, in the report" \
-      'any(row[1].startswith("reinstall package:") and "dnf reinstall" in row[3] for row in s["Why each change"]["rows"]) and any(row[1].startswith("trust update:") and "vendor" in row[3] for row in s["Why each change"]["rows"])'
-check "what each change does: the system folder's rule blocks more" 'any(row[1].endswith("dir=/usr/lib/") and row[3].startswith("blocks more") for row in s["Why each change"]["rows"])'
-check "ra03 not installed, gone01 not read" '"ra03.example.mil" in s["fapolicyd not installed"]["lines"][0] and "gone01.example.mil" in s["Not read"]["lines"][0]'
+      'any(row[1].startswith("reinstall package:") and "dnf reinstall" in row[3] for row in why_rows(r)) and any(row[1].startswith("trust update:") and "vendor" in row[3] for row in why_rows(r))'
+check "what each change does: the system folder's rule blocks more (held back: in the summary and in ra01's row)" \
+      'any(row[1].endswith("dir=/usr/lib/") and row[3].startswith("blocks more") for row in why_rows(r)) and any(i["code"].endswith("dir=/usr/lib/") and i.get("fix", "").startswith("blocks more") for i in server_items(r, "ra01.example.mil", "Held back for a person"))'
+check "ra03 not installed, gone01 not read" 'not_installed(r) == ["ra03.example.mil"] and not_read(r) == ["gone01.example.mil"]'
 
 # ---- ACT's analysis (fapolicyd_act): in the report, by its headings, for a host with blocks -------------------------
 run ra01 -e '{"fapolicyd_act": true}'
 check "ACT without a key (no ACT model key credential): not run, said in the report" \
-      'any("ACT did not run: the template has no" in x for x in s["For a person"]["lines"]) and "ra01.example.mil: ACT\x27s analysis" not in s'
+      'any("ACT did not run: the template has no" in x for x in person(r)) and "ra01.example.mil: ACT\x27s analysis" not in s'
 GENAI_KEY=test-key run ra01 -e '{"fapolicyd_act": true}'
 check "ACT's analysis of ra01's blocks in the report, by its own headings" \
       '"ra01.example.mil: ACT\x27s analysis" in s and s["ra01.example.mil: Blocked"]["lines"] == ["1. tool is not trusted: add it to the trust database"] and "ra01.example.mil: Risk" in s'
@@ -280,7 +288,7 @@ grep -q 'trust file: ' "$work/act/fake-act-stdin.txt" 2>/dev/null && grep -q '"A
 calls0="$(cat "$work/act/fake-act-calls.log" 2>/dev/null | wc -l)"
 GENAI_KEY=test-key run ra01 -e '{"fapolicyd_act": true, "site_act_enabled": false}'
 check "ACT off (site_act_enabled false): not asked, said in the report in one line" \
-      'any("ACT is off (site_act_enabled false)." in x for x in s["For a person"]["lines"]) and "ra01.example.mil: ACT\x27s analysis" not in s'
+      'any("ACT is off (site_act_enabled false)." in x for x in person(r)) and "ra01.example.mil: ACT\x27s analysis" not in s'
 [ "$(cat "$work/act/fake-act-calls.log" 2>/dev/null | wc -l)" = "$calls0" ] && ok "  ... ACT was not called" || bad "ACT off: ACT was called"
 
 # ---- the workflow's check: each host's changes handed on, NEEDS APPROVAL, nothing changed ------------------------
@@ -338,7 +346,7 @@ grep -qxF "$work/opt/app/tool3 $size3 $sha3" "$work/ra01/etc/trust.d/vendor" && 
     && ok "  ... tool3's entry updated in the vendor's trust file (its size and sha256 now), tool4's left as it was" || bad "trust update: $(cat "$work/ra01/etc/trust.d/vendor")"
 [ "$(grep -c '^fapolicyd-cli --update' "$work/calls/ra01")" -ge 1 ] && ok "  ... the trust database reloaded (fapolicyd-cli --update)" || bad "no reload"
 run ra01
-lines_of > "$work/lines2.txt"
+lines_of "$work/lines2.txt"
 grep -q '^reinstall package: \|^trust update: ' "$work/lines2.txt" && bad "offered again after it was made: $(cat "$work/lines2.txt")" || ok "  ... not offered again on the next run"
 
 # ---- 0.52.0: a large file gets its trust entry; fapolicyd_rules_offer: [] leaves all of it for a person -------------
@@ -349,30 +357,30 @@ printf 'graphroot = "%s/podgraph"\nrootless_storage_path = "%s/rootless/$USER"\n
 P1="allow rule: allow perm=any all : dir=$work/podgraph/overlay/"
 P2="allow rule: allow perm=any all : dir=$work/rootless/$me/overlay/"
 run ra04 -e "{\"fapolicyd_rules_storage_conf\": \"$work/storage2.conf\"}"
-lines_of > "$work/plines.txt"
+lines_of "$work/plines.txt"
 grep -qxF "$P1" "$work/plines.txt" && ok "podman: root's storage with an image gets its rule before anything of it is blocked" || bad "no podman line: $(cat "$work/plines.txt")"
 check "  ... why: the storage and its image layers" \
-      'any(row[1] == "'"$P1"'" and "root\x27s storage '"$work"'/podgraph has 1 image layer(s)" in row[2] for row in s["Why each change"]["rows"])'
+      'any(row[1] == "'"$P1"'" and "root\x27s storage '"$work"'/podgraph has 1 image layer(s)" in row[2] for row in why_rows(r))'
 if [ "$(id -u)" -ge 1000 ]; then
     grep -qxF "$P2" "$work/plines.txt" && ok "  ... and $me's own storage (rootless_storage_path), said to be theirs" || bad "no rootless podman line"
     check "  ... the user's own storage: anything they put there may then run" \
-          'any(row[1] == "'"$P2"'" and "own storage: anything they put there may then run" in row[2] for row in s["Why each change"]["rows"])'
+          'any(row[1] == "'"$P2"'" and "own storage: anything they put there may then run" in row[2] for row in why_rows(r))'
 fi
 run ra04 -e "{\"fapolicyd_rules_storage_conf\": \"$work/storage2.conf\", \"fapolicyd_rules_offer\": [\"update\"]}"
-lines_of > "$work/plines.txt"
+lines_of "$work/plines.txt"
 grep -qF "/overlay/" "$work/plines.txt" && bad "a podman line without podman in fapolicyd_rules_offer" || ok "  ... none without podman in fapolicyd_rules_offer"
 run ra01 -e "{\"fapolicyd_rules_storage_conf\": \"$work/storage2.conf\", \"fapolicyd_approved\": [\"$P1\"]}"
 [ "$rc" = 0 ] && grep -qxF "${P1#allow rule: }" "$work/ra01/etc/rules.d/36-site-approved.rules" && ok "  ... approved (ra01): the rule in 36-site-approved.rules" || bad "podman rule not written: rc $rc" 30
 run ra01 -e "{\"fapolicyd_rules_storage_conf\": \"$work/storage2.conf\"}"
-lines_of > "$work/plines.txt"
+lines_of "$work/plines.txt"
 grep -qxF "$P1" "$work/plines.txt" && bad "the podman line offered again once in a rules file" || ok "  ... not offered again once a rules file has it"
 rm -rf "$work/rootless/$me/overlay"
 
 run ra04 -e '{"fapolicyd_rules_hash_max_mb": 0}'
 check "a file over fapolicyd_rules_hash_max_mb: hashed (up to fapolicyd_rules_large_mb), its trust entry, said to be large" \
-      'any(row[1].startswith("trust file: ") and row[1].split()[2].endswith("/opt/app/tool") and "a large file" in row[3] for row in s["Why each change"]["rows"])'
+      'any(row[1].startswith("trust file: ") and row[1].split()[2].endswith("/opt/app/tool") and "a large file" in row[3] for row in why_rows(r))'
 run ra04 -e '{"fapolicyd_rules_hash_max_mb": 0, "fapolicyd_rules_offer": []}'
-check "  ... with fapolicyd_rules_offer: [] it is for a person, as before" 'any("/opt/app/tool is 0 MB: not hashed here" in x for x in s["For a person"]["lines"])'
+check "  ... with fapolicyd_rules_offer: [] it is for a person, as before" 'any("/opt/app/tool is 0 MB: not hashed here" in x for x in person(r))'
 
 # ---- permissive: 1 -> 0, and its would-be block's trust entry ----------------------------------------------------
 T2="$(grep '^trust file: .*tool2' "$work/lines.txt")"
@@ -418,11 +426,11 @@ printf '#!/bin/sh\nif ! grep -qF "dir=/var/tmp/" "%s/compiled.rules"; then echo 
 chmod 755 "$work/py-ra05"
 printf 'all:\n  hosts:\n    ra05.example.mil: {ansible_connection: local, ansible_become: false, ansible_python_interpreter: %s, fapolicyd_dir: %s}\n' "$work/py-ra05" "$d" > "$work/inv5.yml"
 INV="$work/inv5.yml" run ra05
-lines_of > "$work/lines5.txt"
+lines_of "$work/lines5.txt"
 grep -qxF "remove rule: 25-remote.rules: $VT" "$work/lines5.txt" && ! grep -qF "/.ansible/tmp/" "$work/lines5.txt" \
     && ok "1.79.15: the connecting user's ~/.ansible/tmp rule is not proposed for removal (the /var/tmp/ one still is)" || bad "ansible tmp: $(cat "$work/lines5.txt")" 30
 check "  ... the report: kept, needed by Ansible, pipelining named" \
-      'any("25-remote.rules line 2" in x and "needed by Ansible: kept" in x and "/.ansible/tmp" in x for x in s["Kept: needed by Ansible"]["lines"]) and "pipelining = True" in s["Kept: needed by Ansible"]["text"]'
+      'any("25-remote.rules line 2" in x and "needed by Ansible: kept" in x and "/.ansible/tmp" in x for x in kept(r)) and "pipelining = True" in kept_text(r)'
 cp "$d/rules.d/25-remote.rules" "$work/ra05-before.rules"
 INV="$work/inv5.yml" run ra05 -e "{\"fapolicyd_rules_when_enforcing\": true, \"fapolicyd_approved\": [\"remove rule: 25-remote.rules: $VT\"]}"
 [ "$rc" != 0 ] && same "$work/ra05-before.rules" "$d/rules.d/25-remote.rules" && grep -qF "dir=/var/tmp/" "$d/compiled.rules" \

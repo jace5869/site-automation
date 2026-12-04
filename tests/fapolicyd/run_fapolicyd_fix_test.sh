@@ -145,9 +145,9 @@ run() {  # run HOST|all [ansible-playbook args...] -> $work/out.txt, $rc (one ho
 report() {
     "$py" -c 'import json, glob, sys; f = sorted(glob.glob(sys.argv[1] + "/*/latest.json")); print(json.dumps(json.load(open(f[-1])))) if f else print("{}")' "$work/site"
 }
-check() {  # check "label" PYTHON-EXPRESSION-ON-r (the report) and s (its sections by title)
-    if report | "$py" -c 'import json, sys; r = json.load(sys.stdin); r = r.get("report", r); s = {x["title"]: x for x in r.get("sections", [])}; sys.exit(0 if eval(sys.argv[1]) else 1)' "$2"; then
-        ok "$1"; else bad "$1: $(report | head -c 2500)"; fi
+check() {  # check "label" PYTHON-EXPRESSION-ON-r (the report), s (its sections by title) and fa_report.py's helpers
+    report > "$work/report.json"
+    if "$py" "$here/fa_report.py" "$work/report.json" check "$2"; then ok "$1"; else bad "$1: $(head -c 2500 "$work/report.json")"; fi
 }
 mode() { stat -c %a "$1"; }
 A1="trust file access: $work/fa01/etc/trust.d/app $me:$mygroup 0600 -> $me:$mygroup 0644"
@@ -157,14 +157,14 @@ run all
 [ "$rc" = 0 ] || [ "$rc" = 4 ] && ok "read only: the job runs (rc $rc: gone01 cannot be reached)" || bad "read only: rc $rc" 40
 check "the title: fixes to approve, fapolicyd not running on 1" '"fix(es) to approve on 2 host(s)" in r["title"] and "fapolicyd not running on 1" in r["title"] and r["status"] == "critical"'
 check "fa01: its unreadable trust file, db_max_size 50 -> a number (no auto on 1.3), its restart" \
-      'any(x.startswith("trust file access: ") and "fa01/etc/trust.d/app" in x and "0600 -> " in x for x in s["Changes to approve"]["lines"]) and any(x.startswith("db_max_size: 50 -> ") and "auto" not in x.split("(")[0] for x in s["Changes to approve"]["lines"]) and any(x.startswith("restart fapolicyd (it is failed)") for x in s["Changes to approve"]["lines"]) and "permissive: 0 -> 1" in s["Changes to approve"]["lines"] and "enable fapolicyd at boot (it is disabled)" in s["Changes to approve"]["lines"]'
+      'any(x.startswith("trust file access: ") and "fa01/etc/trust.d/app" in x and "0600 -> " in x for x in offered(r)) and any(x.startswith("db_max_size: 50 -> ") and "auto" not in x.split("(")[0] for x in offered(r)) and any(x.startswith("restart fapolicyd (it is failed)") for x in offered(r)) and "permissive: 0 -> 1" in offered(r) and "enable fapolicyd at boot (it is disabled)" in offered(r)'
 check "fa03: db_max_size 100 -> auto (1.4), its group-writable trust file, its SELinux label" \
-      'any(x.startswith("db_max_size: 100 -> auto") for x in s["Changes to approve"]["lines"]) and any("fa03/etc/trust.d/x" in x and "0664 -> " in x for x in s["Changes to approve"]["lines"]) and any(x.startswith("SELinux label: ") and "fapolicyd_config_t" in x for x in s["Changes to approve"]["lines"])'
+      'any(x.startswith("db_max_size: 100 -> auto") for x in offered(r)) and any("fa03/etc/trust.d/x" in x and "0664 -> " in x for x in offered(r)) and any(x.startswith("SELinux label: ") and "fapolicyd_config_t" in x for x in offered(r))'
 check "the why: fapolicyd's own words (Cannot read, db_max_size needs to be increased, 92% capacity)" \
-      '" ".join(row[2] for row in s["Why each change"]["rows"]).count("fapolicyd says") >= 3'
-check "for a person: fa01's very large trust file" 'any("big-list: a large trust file" in x for x in s["For a person"]["lines"])'
+      '" ".join(row[2] for row in why_rows(r)).count("fapolicyd says") >= 3'
+check "for a person: fa01's very large trust file" 'any("big-list: a large trust file" in x for x in person(r))'
 check "fa02 has nothing; fa04 not installed; gone01 not read" \
-      'not any("fa02" in x for x in s["Changes to approve"]["lines"]) and "fa04.example.mil" in s["fapolicyd not installed"]["lines"][0] and "gone01.example.mil" in s["Not read"]["lines"][0]'
+      'not any("fa02" in x for x in offered(r)) and not_installed(r) == ["fa04.example.mil"] and not_read(r) == ["gone01.example.mil"]'
 check "fa01's journal in its server row" 'any("db_max_size needs to be increased" in item["code"] for host in s["Servers"]["servers"] if host["host"] == "fa01.example.mil" for sub in host["subs"] if sub["title"] == "Journal" for item in sub["items"])'
 [ "$(mode "$work/fa01/etc/trust.d/app")" = 600 ] && grep -q '^db_max_size = 50' "$work/fa01/etc/fapolicyd.conf" && ok "read only: nothing changed" || bad "read only changed something"
 
@@ -190,7 +190,7 @@ grep -q '^db_max_size = 200$' "$work/fa01/etc/fapolicyd.conf" && [ "$(grep -c db
 grep -q 'fapolicyd-cli --check-config' "$work/calls/fa01" && grep -q 'systemctl reset-failed fapolicyd' "$work/calls/fa01" \
     && ok "  ... the new fapolicyd.conf checked (--check-config), systemd's start limit reset before the restart" || bad "no check-config or reset-failed: $(cat "$work/calls/fa01")"
 check "  ... the report: changed, failed -> active; left to approve on fa01: only enforcing again, for a quiet day" \
-      's["Getting fapolicyd running: what this run did"]["rows"][0][1] == "changed" and s["Getting fapolicyd running: what this run did"]["rows"][0][3] == "failed -> active" and s["Changes to approve"]["lines"] == ["permissive: 1 -> 0"]'
+      's["Getting fapolicyd running: what this run did"]["rows"][0][1] == "changed" and s["Getting fapolicyd running: what this run did"]["rows"][0][3] == "failed -> active" and offered(r) == ["permissive: 1 -> 0"]'
 if ls -d /tmp/*.fapolicyd-fix "${TMPDIR:-/tmp}"/*.fapolicyd-fix >/dev/null 2>&1; then bad "the way-back folder was left behind"; else ok "  ... the way-back folder removed"; fi
 
 # ---- approved again once fixed: not proposed here, nothing changed ---------------------------------------------
@@ -210,7 +210,7 @@ chmod 600 "$work/fa01/etc/trust.d/app"
 run fa01 -e "{\"fapolicyd_approved\": [\"$A1 (fa01.example.mil)\"]}"
 [ "$rc" = 2 ] && [ "$(mode "$work/fa01/etc/trust.d/app")" = 600 ] && grep -q 'not exactly as the report gives it' "$work/out.txt" \
     && ok "a line copied with a host name after it: refused, nothing changed (exit 2)" || bad "suffix: rc $rc" 30
-check "  ... the report's lines are exactly what to paste (no host after them)" 'not any("(fa01" in x for x in s["Changes to approve"]["lines"])'
+check "  ... the report's lines are exactly what to paste (no host after them)" 'not any("(fa01" in x for x in offered(r))'
 
 # ---- fapolicyd breaks after the fix on a host where it ran: everything put back --------------------------------
 X3="trust file access: $work/fa03/etc/trust.d/x $me:$mygroup 0664 -> $me:$mygroup 0644"
@@ -246,7 +246,7 @@ run fa01 -e '{"fapolicyd_workflow": true}'
 [ "$rc" = 2 ] && grep -q 'NEEDS APPROVAL - ' "$work/out.txt" && [ "$(mode "$work/fa01/etc/trust.d/app")" = 600 ] \
     && ok "the workflow's check on a stopped host: NEEDS APPROVAL, nothing changed" || bad "workflow check: rc $rc" 40
 check "  ... its report: what Approve makes - enabled, permissive, started - and enforcing held back" \
-      'all(any(x == "fa01.example.mil: " + l for x in s["Approve makes these"]["lines"]) for l in ("enable fapolicyd at boot (it is disabled)", "permissive: 0 -> 1", "restart fapolicyd (it is failed)")) and not any("permissive: 1 -> 0" in x for x in s["Approve makes these"]["lines"])'
+      'all(any(x == "fa01.example.mil: " + l for x in plan(r)) for l in ("enable fapolicyd at boot (it is disabled)", "permissive: 0 -> 1", "restart fapolicyd (it is failed)")) and not any("permissive: 1 -> 0" in x for x in plan(r))'
 "$py" - "$work/out.txt" "$work/plan.json" <<'EOP'
 import json, re, sys
 m = re.search(r"NEEDS APPROVAL - [^\n]*", open(sys.argv[1]).read())
@@ -261,14 +261,14 @@ run fa01 -e "@$work/plan.json"
 [ "$rc" = 0 ] && [ "$(cat "$work/state/fa01.active")" = active ] && [ "$(cat "$work/state/fa01.enabled")" = enabled ] \
     && grep -q '^permissive = 1$' "$work/fa01/etc/fapolicyd.conf" && [ "$(mode "$work/fa01/etc/trust.d/app")" = 644 ] \
     && ok "  ... the approved job: fa01 running, permissive, enabled at boot, its trust file readable" || bad "workflow approved: rc $rc, $(cat "$work/state/fa01.active" "$work/state/fa01.enabled" 2>&1)" 40
-check "  ... and its report offers only enforcing again, for a quiet day" 's["Changes to approve"]["lines"] == ["permissive: 1 -> 0"]'
+check "  ... and its report offers only enforcing again, for a quiet day" 'offered(r) == ["permissive: 1 -> 0"]'
 
 # ---- getting it running fails: the trust and rules changes approved beside it wait ---------------------------------
 X3="trust file access: $work/fa03/etc/trust.d/x $me:$mygroup 0664 -> $me:$mygroup 0644"
 : > "$work/calls/fa03"; echo active > "$work/state/fa03.active"
 run fa03 -e "{\"fapolicyd_approved\": [\"$X3\", \"db_max_size: 100 -> auto\", \"trust file: /opt/nothing size 1 sha256 $(printf 'a%.0s' $(seq 1 64))\"]}"
 [ "$rc" = 2 ] && ! grep -q 'fapolicyd-cli --file add' "$work/calls/fa03" && ok "a fix rolled back: the trust and rules lines beside it not made" || bad "rules made after a failed fix: rc $rc" 30
-check "  ... the report says they wait" 'any("were not made - getting fapolicyd running failed first" in x for x in s["For a person"]["lines"])'
+check "  ... the report says they wait" 'any("fa03.example.mil: approved trust/rule changes deferred until fapolicyd runs" == x for x in person(r))'
 
 # ---- the restart script's way back, on its own, sent inline as the job sends it: a program no longer starts --------
 printf '#!/bin/sh\nexit 126\n' > "$work/bin/denied-python"; chmod 755 "$work/bin/denied-python"

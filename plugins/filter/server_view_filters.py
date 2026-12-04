@@ -2138,12 +2138,10 @@ def fapolicyd_server_view(hostvars_list, names, opts=None):
                 is_held = True
                 held_why = held_why or ("fapolicyd is not running yet." if not running_fr else "Wait for a quiet day before switching to enforcing.")
             if is_held:
-                held_items.append({
-                    "severity": "low",
-                    "chip": "Held back",
-                    "code": line,
-                    "why": str(held_why),
-                })
+                held = {"severity": "low", "chip": "Held back", "code": line, "why": str(held_why)}
+                if ch.get("effect"):            # 1.157.0: what it would do - what the person decides on
+                    held.update({"fix": str(ch["effect"]), "fix_label": "What it does"})
+                held_items.append(held)
             else:
                 changes_items.append({
                     "severity": "warning",
