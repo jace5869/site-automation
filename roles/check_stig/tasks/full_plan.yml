@@ -98,7 +98,8 @@
           {{ ([{'title': 'Not scanned (' ~ _fp_not | length ~ ')', 'status': 'warning',
                 'lines': _fp_not | map('join', ' - ') | list}] if _fp_not else [])
              + (_fp_win_eval | stig_evaluate_sections) }}
-      vars:
+        # 1.157.x: one vars block - a second "vars:" key replaced the first (YAML keeps the last), so the planner got
+        # none of the settings above and every full scan stopped at "Set check_stig_stigman_api" (1.148.4)
         _fp_win_eval: >-
           {%- set out = [] -%}
           {%- for h in _fp_hosts -%}

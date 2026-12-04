@@ -168,7 +168,7 @@ else fail "Check" "rc $rc; $(writes) vs $before; $(grep -E "WOULD CREATE - workf
 run; rc=$?
 got="$(compare)"
 case "$rc|$got" in
-    "0|40 made; []") pass "a run: all 40 workflows made, each node, link, approval, Variables, Job type, Show changes, prompt, survey as the catalog; no portal label but the STIG jobs'" ;;
+    "0|42 made; []") pass "a run: all 42 workflows made, each node, link, approval, Variables, Job type, Show changes, prompt, survey as the catalog; no portal label but the STIG jobs'" ;;
     *) fail "the run" "rc $rc; $got; $(grep -E "SKIPPED - workflow|FAILED|fatal|survey" "$work/out.txt" | head -20)" ;;
 esac
 [ $rc = 0 ] && seed 51
@@ -188,7 +188,7 @@ ncw="$(st "[w.get('ask_variables_on_launch') for w in s['workflow_job_templates'
 before="$(writes)"
 run -e '{"awx_job_id": 52, "awx_job_template_id": 7}'; rc=$?
 n_right="$(grep -c "already right - workflow '" "$work/out.txt")"
-[ $rc = 0 ] && [ "$(writes)" = "$before" ] && [ "$n_right" = 40 ] && pass "a second run: all 40 already right, nothing written" \
+[ $rc = 0 ] && [ "$(writes)" = "$before" ] && [ "$n_right" = 42 ] && pass "a second run: all 42 already right, nothing written" \
     || fail "second run" "rc $rc; $(writes) vs $before; $n_right right; $(grep -E "WOULD|updated|CHANGED|SKIPPED - workflow|fatal" "$work/out.txt" | head -10)"
 [ $rc = 0 ] && seed 52
 
@@ -230,7 +230,7 @@ jt_now="$(st "[n.get('job_type') for w in s['workflow_job_templates'] if w['name
 run -e '{"awx_job_id": 55, "awx_job_template_id": 7, "aap_templates_overwrite": true}'; rc=$?
 jt_now="$(st "[n.get('job_type') for w in s['workflow_job_templates'] if w['name'] == 'Patch with a dry run first' for n in s['nodes'] if n['wf'] == w['id'] and n['identifier'] == 'dry_run']")"
 got="$(compare)"
-[ $rc = 0 ] && [ "$jt_now" = "[None]" ] && [ "$got" = "40 made; []" ] && pass "... aap_templates_overwrite: its nodes made again, as the catalog" \
+[ $rc = 0 ] && [ "$jt_now" = "[None]" ] && [ "$got" = "42 made; []" ] && pass "... aap_templates_overwrite: its nodes made again, as the catalog" \
     || fail "overwrite" "rc $rc; $jt_now; $got; $(grep -E "Patch with a dry run|FAILED|fatal" "$work/out.txt" | head -5)"
 [ $rc = 0 ] && seed 55
 
@@ -256,7 +256,7 @@ run -e '{"awx_job_id": 56, "awx_job_template_id": 7}'; rc=$?
 [ $rc = 0 ] && seed 56
 run -e '{"awx_job_id": 57, "awx_job_template_id": 7, "aap_templates_overwrite": true}'; rc=$?
 got="$(compare)"
-[ $rc = 0 ] && [ "$got" = "40 made; []" ] && has "updated - workflow 'Daily health'" \
+[ $rc = 0 ] && [ "$got" = "42 made; []" ] && has "updated - workflow 'Daily health'" \
     && pass "... aap_templates_overwrite: true takes it over - its nodes as the catalog's" || fail "take over" "rc $rc; $got"
 [ $rc = 0 ] && seed 57
 
@@ -343,14 +343,16 @@ run --check -e '{"awx_job_id": 64, "awx_job_template_id": 7}'; rc=$?
     || fail "same steps by Variables" "rc $rc; $(grep -E "Mail relay" "$work/out.txt" | head -4)"
 
 # ---- Codex's last pass (each finding)
-# a gate reused under its own name whose fixed Limit leaves out localhost: refused, its workflows never wired
+# the catalog's gate with a Limit of its own ('all' leaves out localhost): since 1.148.4 the setup clears a catalog
+# no-Limit template's Limit (said), then wires the workflow (a gate that is not the catalog's is still refused,
+# site_aap_template_workflows.py "has its own Limit")
 del_wf "'Auditd tuning, with an approval'"
 setst "[j.update(limit='all') for j in s['job_templates'] if j['name'] == 'Workflow gate - has a plan']"
-before="$(writes)"
 run -e '{"awx_job_id": 70, "awx_job_template_id": 7, "aap_templates_only": ["Auditd tuning, with an approval", "Workflow gate - has a plan"]}'; rc=$?
-[ "$(writes)" = "$before" ] && has "'Workflow gate - has a plan' has its own Limit 'all', which leaves out localhost" \
-    && ! has "created - workflow 'Auditd tuning, with an approval'" \
-    && pass "codex: a gate whose own Limit leaves out localhost - refused, the workflow not made" \
+[ $rc = 0 ] && has "cleared Limit 'all' on Workflow gate - has a plan" \
+    && has "created - workflow 'Auditd tuning, with an approval'" \
+    && [ "$(st "[j.get('limit', '') for j in s['job_templates'] if j['name'] == 'Workflow gate - has a plan'][0]")" = "" ] \
+    && pass "the catalog's gate with a Limit of its own: its Limit cleared (said), then the workflow made" \
     || fail "gate limit" "rc $rc; $(grep -E "Auditd|gate|fatal" "$work/out.txt" | head -5)"
 setst "[j.update(limit='') for j in s['job_templates'] if j['name'] == 'Workflow gate - has a plan']"
 # a node's answer the template's own question does not offer (Health check without 'mounts'): skipped, the question kept

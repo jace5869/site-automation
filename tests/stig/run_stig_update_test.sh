@@ -128,13 +128,14 @@ if "$py" - "$work/site" <<'PY'
 import glob, json, sys
 r = json.load(open(sorted(glob.glob(sys.argv[1] + "/*/latest.json"))[-1]))
 r = r.get("report", r)
-s = r["sections"][0]
-assert s["title"] == "Approve writes these reviews to STIG Manager", s["title"]
-ours = "ours first, a person's kept"
-assert len(s["rows"]) == 5 and any(x[3] == "V-258176" and x[6] == "Open (accepted)" and x[7] == "Not a Finding" and x[9] == ours for x in s["rows"]), s["rows"]
-assert any(x[3] == "V-257779" and x[7] == "Open" and x[9] == ours for x in s["rows"])
+# 1.148.4: report by server - the Servers section, then what Approve writes grouped by rule (the comment rule: the write's check below)
+assert [x["title"] for x in r["sections"]][:2] == ["Servers", "Reviews to write by rule"], [x["title"] for x in r["sections"]]
+g = dict((x["code"], x["entries"]) for x in r["sections"][1]["grouped_items"])
+assert len(g) == 5, g
+assert [(e["action"], e["sm"].startswith("Open (accepted, ")) for e in g["V-258176"]] == [("Open -> Not a Finding", True)], g["V-258176"]
+assert [e["action"] for e in g["V-257779"]] == ["Not a Finding -> Open"], g["V-257779"]
 PY
-then echo "ok   - ... the report starts with what Approve writes (1.69.1: the comment - our line first, a person's kept)"
+then echo "ok   - ... the report: after the servers, what Approve writes by rule (Accepted Open -> Not a Finding, NaF -> Open)"
 else echo "FAIL - the report's plan section"; fails=$((fails + 1)); fi
 
 # ---- the update: Check, the read-only client, then the writing one -----------------------------------------------------
@@ -222,11 +223,11 @@ if "$py" - "$work/site" <<'PY'
 import glob, json, sys
 r = json.load(open(sorted(glob.glob(sys.argv[1] + "/*/latest.json"))[-1]))
 r = r.get("report", r)
-t = [s["title"] for s in r["sections"]]
-assert t[:2] == ["Approve writes these reviews to STIG Manager", "Protected - left as they are (1)"], t
-left = r["sections"][1]["rows"]
-assert left == [[left[0][0], "RHEL Servers / localhost", "V-258176", left[0][3], "Open (accepted)", "Not a Finding", "attachments: auditd-plan.pdf"]], left
-assert all(x[3] != "V-258176" for x in r["sections"][0]["rows"])
+sec = dict((s["title"], s) for s in r["sections"])
+left = [(x["code"], [(e["collection"], e["asset"], e["sm"].startswith("Open (accepted, "), e["action"]) for e in x["entries"]]) for x in sec["Protected — left as they are"]["grouped_items"]]
+assert left == [("V-258176", [("RHEL Servers", "localhost", True, "attachments: auditd-plan.pdf")])], left
+assert all(x["code"] != "V-258176" for x in sec["Reviews to write by rule"]["grouped_items"])
+assert [t["value"] for t in r["sections"][0]["tiles"] if t["label"] == "Protected"] == [1], r["sections"][0]["tiles"]
 PY
 then echo "ok   - ... the report lists it apart (1.69.1: Protected, why: the file's name); not in what Approve writes"
 else echo "FAIL - the report's attachments section"; fails=$((fails + 1)); fi
@@ -255,10 +256,10 @@ play stig_recheck.yml "refresh: the still open rule planned too, counted on its 
 grep -P '^\tRUN: ' "$work/out.txt" | sed 's/^\tRUN: //' | "$py" -c 'import json, sys; json.dump({"stigman_update_plan": json.load(sys.stdin)["stigman_update_plan"]}, open(sys.argv[1], "w"))' "$work/plan-fresh.json"
 "$py" -c 'import glob, json, sys
 r = json.load(open(sorted(glob.glob(sys.argv[1] + "/*/latest.json"))[-1])); r = r.get("report", r)
-s = r["sections"][0]
-assert s["title"] == "Approve writes these reviews to STIG Manager (1 refreshed: still Open, a new date)", s["title"]
-assert [x[7] for x in s["rows"] if x[3] == "V-257883"] == ["Open - refreshed (still Open)"], s["rows"]' "$work/site" \
-    && echo "ok   - ... the report: Refreshed counted in the title, its row says so" || { echo "FAIL - the refresh in the report"; fails=$((fails + 1)); }
+s = [x for x in r["sections"] if x["title"] == "Reviews to write by rule"][0]
+assert s["text"].endswith("(6 rule-host changes)."), s["text"]
+assert [[e["action"] for e in x["entries"]] for x in s["grouped_items"] if x["code"] == "V-257883"] == [["Open -> Open - refreshed"]], s["grouped_items"]' "$work/site" \
+    && echo "ok   - ... the report: the refreshed one among the 6 to write, its row says so" || { echo "FAIL - the refresh in the report"; fails=$((fails + 1)); }
 play stigman_update.yml "refresh in Check mode: would write, nothing written" ok -e "@$work/plan-fresh.json" -e "$writer" --check -- \
     "would write - localhost RHEL_9_STIG V-257883: Open -> Open (submitted, refreshed: still Open, today's date)"
 [ "$(writes)" = 0 ] && echo "ok   - ... nothing written" || { echo "FAIL - Check mode wrote"; fails=$((fails + 1)); }
@@ -296,9 +297,11 @@ play stig_recheck.yml "protect words: the reviews that say POA&M - protected, li
     "V-258176: Open -> Not a Finding (submitted) - PROTECTED, left as it is: 'POA&M' in its comment"
 "$py" -c 'import glob, json, sys
 r = json.load(open(sorted(glob.glob(sys.argv[1] + "/*/latest.json"))[-1])); r = r.get("report", r)
-s = [x for x in r["sections"] if x.get("title") == "Protected - left as they are (2)"]
-assert s and [x[2] for x in s[0]["rows"]] == ["V-258176", "V-257883"] and s[0]["rows"][0][-1] == "\x27POA&M\x27 in its comment", s' "$work/site" \
-    && echo "ok   - ... the report: Protected - left as they are (2), the reason in each row" || { echo "FAIL - the Protected section"; fails=$((fails + 1)); }
+s = [x for x in r["sections"] if x.get("title") == "Protected — left as they are"]
+assert s and s[0]["count"] == 2 and sorted(x["code"] for x in s[0]["grouped_items"]) == ["V-257883", "V-258176"], s
+assert all([e["action"] for e in x["entries"]] == ["\x27POA&M\x27 in its comment"] for x in s[0]["grouped_items"]), s
+assert [t["value"] for t in r["sections"][0]["tiles"] if t["label"] == "Protected"] == [2]' "$work/site" \
+    && echo "ok   - ... the report: Protected - left as they are (2), the reason in each row, the tile" || { echo "FAIL - the Protected section"; fails=$((fails + 1)); }
 # the plan made without the words (plan-fresh.json has both): the update checks again and leaves them
 : > "$work/sm.log"; rm -f "$work/sm.log.writes"
 play stigman_update.yml "protect words at the write: a plan that has them - left by the update, the rest written" ok \
@@ -319,10 +322,11 @@ play stig_recheck.yml "a person set it to Not a Finding after our Open, the scan
     "PERSON V-257883 (RHEL-09-412035)" "Not a Finding (submitted, 2026-11-10) by a person since our Open, the scan still says Open" "!V-257883: "
 "$py" -c 'import glob, json, sys
 r = json.load(open(sorted(glob.glob(sys.argv[1] + "/*/latest.json"))[-1])); r = r.get("report", r)
-s = [x for x in r["sections"] if x.get("title") == "Set by a person since our last write - the scan still says Open"]
-assert s and s[0]["status"] == "warning" and s[0]["rows"][0][1].startswith("V-257883") and s[0]["rows"][0][4] == "Not a Finding (submitted, 2026-11-10)", s
-assert any(t["label"] == "Set by a person, scan says Open" and t["value"] == 1 for t in r["summary"]), r["summary"]' "$work/site" \
-    && echo "ok   - ... the report: its own section (warning) and a tile" || { echo "FAIL - the person section"; fails=$((fails + 1)); }
+s = [x for x in r["sections"] if x.get("title") == "Set by a person — scan says Open"]
+assert s and s[0]["status"] == "warning" and [x["code"] for x in s[0]["grouped_items"]] == ["SV-257883"], s
+assert [e["sm"] for e in s[0]["grouped_items"][0]["entries"]] == ["Not a Finding (submitted, 2026-11-10)"], s
+assert all(x["code"] not in ("V-257883", "SV-257883") for x in r["sections"][1]["grouped_items"]), r["sections"][1]' "$work/site" \
+    && echo "ok   - ... the report: its own section (warning), not among the reviews to write" || { echo "FAIL - the person section"; fails=$((fails + 1)); }
 [ "$(review SV-257883r1044925_rule)" = "pass submitted" ] && echo "ok   - ... the person's Not a Finding as it was" || { echo "FAIL - changed"; fails=$((fails + 1)); }
 # 1.69.1c (Codex P1): only Accepted counts (check_stig_stigman_statuses) - the person's submitted Not a Finding does not
 # count, and was taken for Not Reviewed and planned Open; it is the person rule's, refresh on or off

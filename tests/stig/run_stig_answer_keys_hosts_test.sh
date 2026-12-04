@@ -234,7 +234,8 @@ run "no rule asked, answer_keys_pick both: STIG Manager's Open and Not Reviewed 
     "RHEL 9 V2R10: 3 ready to copy" "V-257804 ready" "V-257777 ready" "V-258999 ready" "!V-257800" "!V-257801" "!V-257802" "!V-257803"
 sel="$(cat "$work/es9a/select.txt")"
 [ "$sel" = "V-257804,V-257777,V-258999" ] && echo "ok   - ... Evaluate-STIG run for those three only, CAT I first ($sel)" || { echo "FAIL - the automatic pick's --SelectVuln: '$sel'"; fails=$((fails + 1)); }
-t="$(pagetext "$(lastpage)")"; case "$t" in *"Picked: automatically from STIG Manager"*"answer_keys_pick both"*) echo "ok   - the website says how they were picked" ;; *) echo "FAIL - how picked"; fails=$((fails + 1)) ;; esac
+# "How this was made" is an Item | Detail table: the item and its detail read as "Picked automatically ...", "Ran on HOSTS COMMAND"
+t="$(pagetext "$(lastpage)")"; case "$t" in *"Picked automatically from STIG Manager"*"answer_keys_pick both"*) echo "ok   - the website says how they were picked" ;; *) echo "FAIL - how picked"; fails=$((fails + 1)) ;; esac
 case "$t" in *"2 of these are rules Evaluate-STIG decides itself"*"Evaluate-STIG already checks this rule and found it Open - this key changes the result only where your site"*) echo "ok   - the website: the Open ones are rules Evaluate-STIG decides itself - said at the top and in each" ;;
     *) echo "FAIL - the decided note"; fails=$((fails + 1)) ;; esac
 run "the automatic pick, answer_keys_pick open" ok -e target=h9a -e answer_keys_pick=open -e '{"answer_keys_cat": "1, 2"}' -- \
@@ -289,7 +290,7 @@ case "$tk" in *ValidationCode*|*powershell*|*AnswerKey*|*Get-Content*|*"Not Revi
     *) echo "ok   - ... never the code, its result or Evaluate-STIG's status" ;; esac
 t="$(pagetext "$(lastpage)")"; xmiss=0
 for want in "Cross-check by STIG" "Cross-check — RHEL 9 V2R10 (1 rule, 1 need a look)" "⚠ Need a look: STIG Manager Open, ACT NF on h9b" \
-            "Open (a person," "Ran on h9a, h9b: /usr/bin/stat -c '%U %n' /etc/hostname" "answer_keys_cross_check_act_max"; do
+            "Open (a person," "Ran on h9a, h9b /usr/bin/stat -c '%U %n' /etc/hostname" "answer_keys_cross_check_act_max"; do
     case "$t" in *"$want"*) true ;; *) echo "FAIL - the cross-check page: missing '$want'"; xmiss=1 ;; esac
 done
 [ $xmiss -eq 0 ] && echo "ok   - ... the website: the cross-check sections, the disagreement, every command and the host it ran on" || fails=$((fails + 1))

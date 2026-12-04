@@ -105,7 +105,7 @@ cat > "$work/vars.json" <<'EOF'
  "portal_aap_names": {"disk_space_request": "Patch"},
  "portal_actions_extra": {"our_poam": {"title": "POA&M", "aap": {"type": "job", "name": "Our posture"}}},
  "aap_templates_only": ["Health check", "Troubleshoot", "ServiceNow health*", "Network config backup", "STIG recheck", "Certificate report",
-                        "Patch hosts", "Windows health check", "STIG drift report", "Service watch*", "Nightly*", "POA&M status",
+                        "Patch hosts", "Windows health check", "STIG drift report", "Service watch - approve or self-heal", "Nightly*", "POA&M status",
                         "Database health*", "Certificate watch", "Our cert watch*", "STIG Manager - import checklists*",
                         "Certificate install - check", "Our cert install check"]}
 EOF
@@ -122,12 +122,15 @@ has() { grep -qF -- "$1" "$work/out.txt"; }
 renames() { sed -n '/renamed to the catalog/,/made or checked/p' "$work/out.txt" | grep -v '^$'; }
 : > "$work/all-out.txt"
 
+# aap_templates_only names the workflow 'Service watch - approve or self-heal' itself: "Service watch*" also took the
+# catalog's later job 'Service watch - check (approval only)' and made it. Health check's description "** Does: an older
+# line of ours" cannot be proven ours: KEPT (1.93.0), as the run's check below wants it kept.
 # 1. Check: nothing written, every rename and field change listed, green; the descriptions shown under the new names
 run --check -e aap_templates_describe=true
 if [ "$rc" -eq 0 ] && [ "$(writes)" -eq 0 ] \
    && has "not renamed - job 'STIG Manager - import checklists - check' -> 'STIG Manager - import checklists' - AAP - set up portal actions made it" \
    && has "WOULD RENAME - job 'Cert install check' -> 'Our cert install check' - aap_templates_rename_map" \
-   && has "WOULD DESCRIBE - job 'Health check'" && ! has "WOULD DESCRIBE - job 'Daily health check'" \
+   && has "KEPT (hand-written) - job 'Health check' - cannot verify this job wrote the description" && ! has "WOULD DESCRIBE - job 'Daily health check'" \
    && renames | grep -q "^changed: \[localhost\]" \
    && has "WOULD RENAME - job 'Daily health check' -> 'Health check' - by the playbook" \
    && has "WOULD RENAME - job 'SN health' -> 'ServiceNow health' - by the playbook" \
@@ -147,7 +150,7 @@ if [ "$rc" -eq 0 ] && [ "$(writes)" -eq 0 ] \
    && has "WOULD RENAME - workflow 'My nightly' -> 'Nightly checks' - aap_templates_rename_map" \
    && has "not found - job 'No such template' -> 'Nightly two'" \
    && has "job already right: 1" \
-   && has "WOULD FIX - 'Health check'" && has "inventory: has 'Old hosts', should be Site hosts" \
+   && has "WOULD FIX - 'Health check'" && has "inventory: has Old hosts, should be Site hosts" \
    && has "prompt for Limit: has no, should be yes" \
    && has "credential machine: Old machine kept (a Machine credential is there; aap_templates_overwrite: true puts Linux machine instead)" \
    && has "would label portal: portal, portal-area:Linux" \
