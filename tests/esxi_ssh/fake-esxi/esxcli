@@ -1,0 +1,4 @@
+#!/bin/sh
+# The fake esxcli: "system uuid get" prints the host's UUID from /etc/vmware/fake-uuid (the test sets it to vcsim's).
+if [ "$1 $2 $3" = "system uuid get" ]; then cat /etc/vmware/fake-uuid 2>/dev/null; exit 0; fi
+echo "fake esxcli: only system uuid get" >&2; exit 2

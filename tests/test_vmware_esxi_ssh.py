@@ -61,6 +61,7 @@ vc = _load("site_vmware_esxi_ssh", os.path.join(REPO, "roles", "vmware_vm", "lib
 verify = sys.modules["ansible.module_utils.site_vmware_cert_verify"]
 
 RUN = "esxi-ssh-20261204-1015-job4711"
+UUID = "efc5827c-ee19-5d35-84ef-a77d6ea6ee4c"
 NOW = datetime.datetime.now(datetime.timezone.utc)
 
 
@@ -137,10 +138,10 @@ class OpensslConfig(unittest.TestCase):
 
 
 class Scripts(unittest.TestCase):
-    item = {"run": RUN, "cn": "esx01.example.mil", "sans": ["dns:esx01.example.mil", "dns:esx01", "ip:192.0.2.10"], "fields": {}}
+    item = {"run": RUN, "cn": "esx01.example.mil", "sans": ["dns:esx01.example.mil", "dns:esx01", "ip:192.0.2.10"], "fields": {}, "host_uuid": UUID}
 
     def test_csr_script_stages_the_key_with_sticky_bit_and_persists(self):
-        s = f.esxi_ssh_csr_script(self.item, 3072, "/etc/vmware/ssl", False)
+        s = f.esxi_ssh_csr_script(self.item, 3072, replace=False)
         self.assertIn('K="$D/rui-pending-$RUN.key"', s)
         self.assertIn("rsa:3072", s)
         self.assertIn('chmod 1400 "$K"', s)
@@ -150,41 +151,113 @@ class Scripts(unittest.TestCase):
         self.assertIn("umask 077", s)
         self.assertIn("CN = esx01.example.mil", s)
         self.assertIn('cat "$T/req.csr"', s)
-        s2 = f.esxi_ssh_csr_script(self.item, 2048, "/etc/vmware/ssl", True)
+        s2 = f.esxi_ssh_csr_script(self.item, 2048, replace=True)
         self.assertIn("if [ '1' = 1 ]; then rm -f", s2)
         with self.assertRaises(ValueError):
-            f.esxi_ssh_csr_script(dict(self.item, run="../x"), 2048, "/etc/vmware/ssl", False)
+            f.esxi_ssh_csr_script(dict(self.item, run="../x"), 2048)
+
+    def test_csr_script_key_only_in_etc_vmware_ssl_fresh_work_dir_no_clobber(self):
+        """Gate 1: the key never outside /etc/vmware/ssl (a shared datastore would show it to every host); the work folder is
+        a fresh mktemp -d (0700, removed on every exit, never a pre-existing path); the key file is written once (noclobber)."""
+        s = f.esxi_ssh_csr_script(self.item, 2048)
+        self.assertIn("D='/etc/vmware/ssl'", s)
+        for bad in ("/vmfs/volumes/shared-ds/keys", "/tmp", "/etc/vmware/ssl/../other"):
+            with self.assertRaises(ValueError):
+                f.esxi_ssh_csr_script(self.item, 2048, key_dir=bad)
+            with self.assertRaises(ValueError):
+                f.esxi_ssh_install_script({"run": RUN, "key_path": "/etc/vmware/ssl/rui-pending-x.key", "cert_pem": "-----BEGIN CERTIFICATE-----\nx\n-----END CERTIFICATE-----",
+                                           "cert_pubkey_sha256": "0" * 64, "stamp": "s", "host_uuid": UUID}, ssl_dir=bad)
+        self.assertIn('T=$(mktemp -d /tmp/sa-esxssh.XXXXXX 2>/dev/null) && [ -d "$T" ] && chmod 700 "$T"', s)
+        self.assertNotIn("mkdir -p", s)
+        self.assertIn("trap 'rm -rf \"$T\"' EXIT HUP INT TERM", s)
+        self.assertIn('[ -e "$K" ] && { echo "SA-ESXSSH status=error why=key_exists', s)
+        self.assertIn('( set -C; cat "$T/key" > "$K" )', s)
+        with self.assertRaises(ValueError):
+            f.esxi_ssh_install_script({"run": RUN, "key_path": "/vmfs/volumes/ds/rui-pending-x.key", "cert_pem": "-----BEGIN CERTIFICATE-----\nx\n-----END CERTIFICATE-----",
+                                       "cert_pubkey_sha256": "0" * 64, "stamp": "s", "host_uuid": UUID})
+
+    def test_scripts_check_the_host_identity_first(self):
+        """Gate 2: esxcli system uuid get must give vCenter's UUID of the host before a key is made or a certificate written."""
+        s = f.esxi_ssh_csr_script(self.item, 2048)
+        self.assertIn("EXP_UUID='%s'" % UUID, s)
+        self.assertIn('U=$(esxcli system uuid get', s)
+        self.assertIn('status=wrong_host uuid=${U:-none} expected=$EXP_UUID', s)
+        self.assertLess(s.index("status=wrong_host"), s.index("openssl req"), "the identity before the key")
+        self.assertLess(s.index("status=wrong_host"), s.index("mktemp"), "the identity before anything on the host")
+        with self.assertRaises(ValueError):
+            f.esxi_ssh_csr_script(dict(self.item, host_uuid=""), 2048)
+        with self.assertRaises(ValueError):
+            f.esxi_ssh_csr_script(dict(self.item, host_uuid="not-a-uuid"), 2048)
+        key = _key()
+        ca_key, ca = _ca()
+        leaf = _sign(ca_key, ca, _csr(key))
+        inst = f.esxi_ssh_install_script({"run": RUN, "key_path": "/etc/vmware/ssl/rui-pending-%s.key" % RUN, "cert_pem": _pem(leaf),
+                                          "cert_pubkey_sha256": _spki(leaf), "stamp": "20261204-101500", "host_uuid": UUID})
+        self.assertLess(inst.index("status=wrong_host"), inst.index('[ -f "$K" ]'), "the identity before the key check")
+        self.assertLess(inst.index("status=wrong_host"), inst.index("cp -p"), "the identity before any write")
+        r = f.esxi_ssh_script_result({"rc": 0, "stdout": "SA-ESXSSH status=wrong_host uuid=1111 expected=%s\n" % UUID})
+        self.assertEqual((r["status"], r["vars"]["uuid"]), ("wrong_host", "1111"))
 
     def test_install_script_checks_key_backs_up_writes_restarts(self):
         key = _key()
         ca_key, ca = _ca()
         leaf = _sign(ca_key, ca, _csr(key))
         item = {"run": RUN, "key_path": "/etc/vmware/ssl/rui-pending-%s.key" % RUN, "cert_pem": _pem(leaf),
-                "cert_pubkey_sha256": _spki(leaf), "stamp": "20261204-101500"}
+                "cert_pubkey_sha256": _spki(leaf), "stamp": "20261204-101500", "host_uuid": UUID}
         s = f.esxi_ssh_install_script(item)
         for want in ('[ -f "$K" ] || { echo "SA-ESXSSH status=no_key', "status=key_mismatch", "status=cert_mismatch",
                      'cp -p "$D/rui.crt" "$D/rui.crt.$S.bak"', 'chmod 1400 "$D/rui.crt.$S.bak" "$D/rui.key.$S.bak"',
                      'mv -f "$D/rui.key.new" "$D/rui.key"', 'chmod 1444 "$D/rui.crt"', 'chmod 1400 "$D/rui.key"',
-                     "/sbin/auto-backup.sh", "/etc/init.d/hostd restart", "/etc/init.d/vpxa restart", "status=installed backup=$S hostd_rc=$H vpxa_rc=$V"):
+                     "/sbin/auto-backup.sh", "/etc/init.d/hostd restart", "/etc/init.d/vpxa restart", "/etc/init.d/rhttpproxy restart",
+                     "status=installed backup=$S backup_sha256=$BS hostd_rc=$RC_hostd vpxa_rc=$RC_vpxa rhttpproxy_rc=$RC_rhttpproxy"):
             self.assertIn(want, s)
         self.assertLess(s.index("status=key_mismatch"), s.index('cp -p "$D/rui.crt"'), "the key is checked before anything is written")
         self.assertIn(_pem(leaf).strip(), s)
+        # Gate 3+9: one script - the new pair beside the old, renamed into place; from the first rename any exit puts the backup
+        # back (the trap also catches a lost SSH session); the pre-install certificate's fingerprint is printed for the put-back check
+        self.assertIn("restore() {", s)
+        self.assertIn('[ "$STAGE" = 1 ] || return 0', s)
+        self.assertIn("trap 'restore; [ -n \"$T\" ] && rm -rf \"$T\"' EXIT", s)
+        self.assertIn("trap 'restore; [ -n \"$T\" ] && rm -rf \"$T\"; exit 1' HUP INT TERM", s)
+        self.assertLess(s.index("STAGE=1"), s.index('mv -f "$D/rui.crt.new" "$D/rui.crt"'))
+        self.assertLess(s.index('mv -f "$D/rui.key.new" "$D/rui.key"'), s.index("STAGE=2"))
+        self.assertIn('( set -C; cat "$T/new.crt" > "$D/rui.crt.new" && cat "$K" > "$D/rui.key.new" )', s)
+        self.assertIn('BS=$(openssl x509 -in "$D/rui.crt" -outform DER', s)
+        self.assertIn("status=put_back_unsaved", s)
         for bad in (dict(item, cert_pem="-----BEGIN PRIVATE KEY-----\nx\n-----END PRIVATE KEY-----"), dict(item, cert_pubkey_sha256="abc"),
-                    dict(item, key_path="/etc/vmware/ssl/../x"), dict(item, stamp=""), dict(item, run="rm -rf /")):
+                    dict(item, key_path="/etc/vmware/ssl/../x"), dict(item, stamp=""), dict(item, run="rm -rf /"), dict(item, host_uuid="")):
             with self.assertRaises(ValueError):
                 f.esxi_ssh_install_script(bad)
+        # the leaf and its intermediate in rui.crt, never the root
+        ikey, inter = _ca("Issuing CA")
+        bundle = f.esxi_ssh_cert_bundle(verify.describe_cert(leaf), [dict(verify.describe_cert(inter), self_signed=False), verify.describe_cert(ca)])
+        self.assertEqual(bundle.count("-----BEGIN CERTIFICATE-----"), 2)
+        self.assertTrue(bundle.startswith(_pem(leaf).strip()))
+        self.assertIn(_pem(inter).strip(), bundle)
+        self.assertNotIn(_pem(ca).strip(), bundle)
+        self.assertIn("SA_CRT_END", f.esxi_ssh_install_script(dict(item, cert_pem=bundle)))
 
     def test_finish_scripts(self):
         pb = f.esxi_ssh_finish_script({"action": "put_back", "stamp": "20261204-101500", "key_path": ""})
         self.assertIn('[ -f "$D/rui.crt.$S.bak" ] && [ -f "$D/rui.key.$S.bak" ] || { echo "SA-ESXSSH status=no_backup', pb)
-        self.assertIn("status=put_back stamp=$S hostd_rc=$H vpxa_rc=$V", pb)
-        self.assertIn("/etc/init.d/hostd restart", pb)
-        self.assertNotIn("rm -f", pb)                              # the staged key stays for another try
+        # Gate 4: auto-backup.sh failing during the put-back is said (put_back_unsaved), never reported as put_back
+        self.assertIn('[ "$AB" = 0 ] && echo "SA-ESXSSH status=put_back stamp=$S" || echo "SA-ESXSSH status=put_back_unsaved stamp=$S"', pb)
+        self.assertIn("for s in hostd vpxa rhttpproxy; do /etc/init.d/$s restart", pb)
+        self.assertNotIn("rm -f \"$K\"", pb)                        # the staged key stays for another try
+        # Gate 3: inspect - after a script without a status: a live pair that does not match is put back
+        ins = f.esxi_ssh_finish_script({"action": "inspect", "stamp": "20261204-101500", "key_path": ""})
+        self.assertIn('if [ -n "$CP" ] && [ "$CP" = "$KP" ]; then echo "SA-ESXSSH status=consistent cert_sha256=$CS"; exit 0; fi', ins)
+        self.assertIn("status=inconsistent_no_backup", ins)
+        self.assertIn("status=put_back stamp=$S", ins)
+        with self.assertRaises(ValueError):
+            f.esxi_ssh_finish_script({"action": "inspect", "stamp": "", "key_path": ""})
         cl = f.esxi_ssh_finish_script({"action": "clean", "stamp": "", "key_path": "/etc/vmware/ssl/rui-pending-%s.key" % RUN})
         self.assertIn('rm -f "$K"', cl)
         self.assertIn("status=cleaned", cl)
         with self.assertRaises(ValueError):
             f.esxi_ssh_finish_script({"action": "clean", "key_path": "/etc/vmware/ssl/rui.key"})
+        with self.assertRaises(ValueError):
+            f.esxi_ssh_finish_script({"action": "clean", "key_path": "/vmfs/volumes/ds/rui-pending-x.key"})
         with self.assertRaises(ValueError):
             f.esxi_ssh_finish_script({"action": "wipe", "stamp": "x", "key_path": ""})
 
@@ -226,7 +299,7 @@ class Share(unittest.TestCase):
         self.item = {"host": "esx01.example.mil", "vcenter": "vc01.example.mil", "csr": _pem(self.csr), "cn": "esx01.example.mil",
                      "sans": ["dns:esx01.example.mil", "dns:esx01", "ip:192.0.2.10"], "key_path": "/etc/vmware/ssl/rui-pending-%s.key" % RUN,
                      "key_bits": 2048, "host_pubkey_sha256": _spki(self.csr), "ssh_was_on": False, "old_cert_sha256": "ab" * 32,
-                     "old_cert_expires": "2027-01-31", "esxi": "VMware_ESXi_8.0.3"}
+                     "old_cert_expires": "2027-01-31", "esxi": "VMware_ESXi_8.0.3", "host_uuid": UUID.upper()}
         self.run = {"run": RUN, "aap_job_id": "4711", "vcenters": ["vc01.example.mil"], "key_dir": "/etc/vmware/ssl"}
 
     def tearDown(self):
@@ -242,6 +315,7 @@ class Share(unittest.TestCase):
         self.assertEqual((doc["kind"], doc["run"], doc["aap_job_id"], h["host"], h["cn"], h["status"], h["key_bits"], h["ssh_was_on"]),
                          ("esxi-ssh", RUN, "4711", "esx01.example.mil", "esx01.example.mil", "pending", 2048, False))
         self.assertEqual(h["public_key_sha256"], _spki(self.csr))
+        self.assertEqual(h["host_uuid"], UUID, "the host's UUID recorded (lower case) for the install's identity check")
         self.assertEqual(sorted(h["sans"]), ["192.0.2.10", "esx01", "esx01.example.mil"])
         self.assertEqual(sorted(zipfile.ZipFile(os.path.join(d, RUN + ".zip")).namelist()), ["esx01.example.mil.csr", "request.json"])
         self.assertEqual(res["zip"], os.path.join(d, RUN + ".zip"))
@@ -295,6 +369,7 @@ class Share(unittest.TestCase):
         self.assertEqual((m["run"], m["source"], m["ok"], m["status"], m["cert"]["serial"]), (RUN, "7f3a.cer", True, "issued", "5A17"))
         self.assertEqual([c["subject"] for c in m["chain"]], ["CN=Test PKI CA"])
         self.assertEqual(m["key_path"], self.item["key_path"])
+        self.assertEqual(m["host_uuid"], UUID)
         self.assertEqual([u["file"] for u in res["unmatched"]], ["esx01.example.mil.cer"])
         self.assertIn("SA-VMCERT-32", res["unmatched"][0]["reason"])
         self.assertEqual(res["waiting"], [])
@@ -367,14 +442,16 @@ class Broken(object):
         raise RuntimeError("ManagedObjectNotFound")
 
 
-def fake_host(name="esx01.example.mil", lockdown="lockdownDisabled", ssh=False, connected="connected", version="8.0.3", services=True):
+def fake_host(name="esx01.example.mil", lockdown="lockdownDisabled", ssh=False, connected="connected", version="8.0.3", services=True, uuid=UUID):
     ham = NS(lockdownMode=lockdown, calls=[]) if lockdown is not None else Broken()
     svc = FakeService(ssh) if services else Broken()
     return NS(name=name, runtime=NS(connectionState=connected),
               configManager=NS(hostAccessManager=ham, serviceSystem=svc, certificateManager=NS(certificateInfo=NS(notAfter=NOW + datetime.timedelta(days=40)))),
-              config=NS(product=NS(version=version), certificate=b"", network=NS(dnsConfig=NS(hostName="esx01", domainName="example.mil", dhcp=False, address=[]),
-                                                                                   vnic=[NS(device="vmk0", key="k1", spec=NS(ip=NS(ipAddress="192.0.2.10", ipV6Config=None)))])),
-              summary=NS(config=NS(product=NS(version=version))))
+              config=NS(product=NS(version=version), certificate=b"", lockdownMode=lockdown if lockdown is not None else None,
+                        network=NS(dnsConfig=NS(hostName="esx01", domainName="example.mil", dhcp=False, address=[]),
+                                   vnic=[NS(device="vmk0", key="k1", spec=NS(ip=NS(ipAddress="192.0.2.10", ipV6Config=None)))])),
+              hardware=NS(systemInfo=NS(uuid=uuid)) if uuid else Broken(),
+              summary=NS(config=NS(product=NS(version=version)), hardware=NS(uuid=uuid) if uuid else Broken()))
 
 
 def fake_inventory(hosts, vc_name="vc01.example.mil", mode="custom", roots=None):
@@ -398,8 +475,8 @@ class VCenterSide(unittest.TestCase):
         h = fake_host()
         out = vc.run_prepare(self.module, fake_inventory([h]), [{"name": "esx01.example.mil"}], self.P)
         r = out[0]
-        self.assertEqual((r["status"], r["vcenter"], r["lockdown"], r["ssh_running"], r["cn"], r["sans"]),
-                         ("ready", "vc01.example.mil", "disabled", False, "esx01.example.mil", ["dns:esx01.example.mil", "dns:esx01"]))
+        self.assertEqual((r["status"], r["vcenter"], r["lockdown"], r["ssh_running"], r["cn"], r["sans"], r["host_uuid"]),
+                         ("ready", "vc01.example.mil", "disabled", False, "esx01.example.mil", ["dns:esx01.example.mil", "dns:esx01"], UUID))
         self.assertEqual(r["old_cert_expires"], (NOW + datetime.timedelta(days=40)).strftime("%Y-%m-%d"))
         # the real names: fqdn, short, ip through the host's DNS and management vNIC
         with mock.patch.object(sys.modules["ansible.module_utils.site_esxi_names"], "_esxi_required_sans",
@@ -411,8 +488,9 @@ class VCenterSide(unittest.TestCase):
     def test_prepare_refusals(self):
         inv = fake_inventory([fake_host(), fake_host(name="esx02.example.mil", lockdown="lockdownNormal"), fake_host(name="esx03.example.mil", connected="disconnected"),
                               fake_host(name="dup.example.mil"), fake_host(name="dup.example.mil"), fake_host(name="esx04.example.mil", lockdown=None),
-                              fake_host(name="esx05.example.mil", services=False)])
-        names = ["esx02.example.mil", "esx03.example.mil", "nohost.example.mil", "dup.example.mil", "vc01.example.mil", "esx04.example.mil", "esx05.example.mil"]
+                              fake_host(name="esx05.example.mil", services=False), fake_host(name="esx06.example.mil", uuid="")])
+        names = ["esx02.example.mil", "esx03.example.mil", "nohost.example.mil", "dup.example.mil", "vc01.example.mil", "esx04.example.mil", "esx05.example.mil",
+                 "esx06.example.mil"]
         out = vc.run_prepare(self.module, inv, [{"name": n} for n in names], self.P)
         codes = dict((r["name"], (r["status"], r["code"])) for r in out)
         self.assertEqual(codes["esx02.example.mil"], ("refused", "SA-VMCERT-25"))        # lockdown on
@@ -422,11 +500,13 @@ class VCenterSide(unittest.TestCase):
         self.assertEqual(codes["nohost.example.mil"], ("refused", "SA-VMCERT-04"))
         self.assertEqual(codes["dup.example.mil"], ("refused", "SA-VMCERT-20"))
         self.assertEqual(codes["vc01.example.mil"], ("refused", "SA-VMCERT-31"))         # a vCenter's own name
-        self.assertEqual(codes["esx04.example.mil"], ("refused", "SA-VMCERT-25"))        # lockdown unknown, SSH managed
+        self.assertEqual(codes["esx04.example.mil"], ("refused", "SA-VMCERT-25"))        # lockdown unknown: refused
         self.assertEqual(codes["esx05.example.mil"], ("refused", "SA-VMCERT-26"))        # the service state unknown, SSH managed
-        # SSH managed elsewhere: lockdown unknown and no service state are accepted (the login itself fails in lockdown)
+        self.assertEqual(codes["esx06.example.mil"], ("refused", "SA-VMCERT-33"))        # no UUID from vCenter: identity unverifiable
+        # Gate 8: SSH managed elsewhere - lockdown unknown is STILL refused (fail closed); no service state is accepted then
         out2 = vc.run_prepare(self.module, inv, [{"name": "esx04.example.mil"}, {"name": "esx05.example.mil"}], dict(self.P, manage_ssh=False))
-        self.assertEqual([(r["status"], r["lockdown"], r["ssh_running"]) for r in out2], [("ready", "unknown", False), ("ready", "disabled", None)])
+        self.assertEqual([(r["status"], r["code"]) for r in out2][0], ("refused", "SA-VMCERT-25"))
+        self.assertEqual((out2[1]["status"], out2[1]["lockdown"], out2[1]["ssh_running"]), ("ready", "disabled", None))
 
     def test_ssh_on_and_off_restores_state(self):
         off, on = fake_host(ssh=False), fake_host(name="esx02.example.mil", ssh=True)
@@ -454,7 +534,7 @@ class VCenterSide(unittest.TestCase):
         d = verify.describe_cert(leaf, NOW.replace(tzinfo=None))
         return {"name": "esx01.example.mil", "host": "esx01.example.mil", "run": RUN, "key_path": "/etc/vmware/ssl/rui-pending-%s.key" % RUN,
                 "fqdn": "esx01.example.mil", "expected_pubkey_sha256": _spki(leaf), "expected_sans": ["esx01.example.mil", "esx01", "192.0.2.10"],
-                "cert": d, "chain": [dict(verify.describe_cert(ca, NOW.replace(tzinfo=None)), from_bundle=False)]}, ca
+                "host_uuid": UUID, "cert": d, "chain": [dict(verify.describe_cert(ca, NOW.replace(tzinfo=None)), from_bundle=False)]}, ca
 
     def test_plan_mode_lockdown_roots(self):
         it, ca = self._plan_item()
@@ -482,6 +562,13 @@ class VCenterSide(unittest.TestCase):
         self.assertEqual((wrong["status"], wrong["code"]), ("held", "SA-VMCERT-12"))
         gone = vc.run_plan(fake_inventory([]), [it], self.P, [])[0]
         self.assertEqual((gone["status"], gone["code"]), ("failed", "SA-VMCERT-04"))
+        # Gate 2: the UUID recorded at the CSR must be the host's now (another host under the name, or a request.json without it)
+        other = vc.run_plan(fake_inventory([fake_host(uuid="11111111-2222-3333-4444-555555555555")]), [it], self.P, [])[0]
+        self.assertEqual((other["status"], other["code"]), ("failed", "SA-VMCERT-33"))
+        self.assertIn("not the same host", other["reason"])
+        none = vc.run_plan(fake_inventory([fake_host()]), [dict(it, host_uuid="")], self.P, [])[0]
+        self.assertEqual(none["code"], "SA-VMCERT-33")
+        self.assertEqual(vc.run_plan(fake_inventory([fake_host()]), [dict(it, host_uuid=UUID.upper())], self.P, [])[0]["status"], "ready")
 
     def test_verify_port_reconnect_and_put_back(self):
         new_der = b"new-cert"
@@ -500,18 +587,22 @@ class VCenterSide(unittest.TestCase):
         # the port still serves the old one for 20 s, then the new one; vCenter dropped the host: reconnected with the thumbprint
         def tls_later(h, p_, t):
             return new_der if clock[0] >= 20 else b"old"
-        r = vc.verify_one(inv, {"name": "esx01.example.mil", "sha256": want, "sha1": "AA:BB"}, p, tls=tls_later, sleep=sleep, clock=tick)
+        sha1 = "2d711642b726b04401627ca9fbac32f5c8530fb1"
+        r = vc.verify_one(inv, {"name": "esx01.example.mil", "sha256": want, "sha1": sha1}, p, tls=tls_later, sleep=sleep, clock=tick)
         self.assertEqual(r["status"], "verified", r)
+        self.assertTrue(r["tls_ok"] and r["vcenter_ok"])
         self.assertIn("port 443 (read at 127.0.0.1:8443) serves it", r["done"][0])
         self.assertTrue(any("had dropped" in d and "reconnected" in d for d in r["done"]))
+        # P2: the pin in vSphere's colon-separated SHA-1 form
         spec = host.ReconnectHost_Task.call_args.kwargs["cnxSpec"]
-        self.assertEqual(getattr(spec, "sslThumbprint", None), "AA:BB")
-        # the port never serves it: failed after host_wait (the task puts the backup back)
+        self.assertEqual(getattr(spec, "sslThumbprint", None), "2D:71:16:42:B7:26:B0:44:01:62:7C:A9:FB:AC:32:F5:C8:53:0F:B1")
+        self.assertEqual(vc.colon_thumbprint("AA:BB"), "")
+        # the port never serves it: failed after host_wait, tls_ok false (the task puts the backup back)
         clock[0] = 0
         r = vc.verify_one(inv, {"name": "esx01.example.mil", "sha256": want, "sha1": ""}, p, tls=tls, sleep=sleep, clock=tick)
-        self.assertEqual((r["status"], r["code"]), ("failed", "SA-VMCERT-17"))
+        self.assertEqual((r["status"], r["code"], r["tls_ok"]), ("failed", "SA-VMCERT-17", False))
         self.assertIn("serves sha256", r["reason"])
-        # after a put-back whose old fingerprint vCenter never gave: the port must answer, whatever it serves
+        # after a put-back whose pre-install fingerprint is unknown: the port must answer, whatever it serves
         clock[0] = 0
         r = vc.verify_one(inv, {"name": "esx01.example.mil", "sha256": "", "sha1": ""}, p, tls=tls, sleep=sleep, clock=tick)
         self.assertEqual(r["status"], "verified")
@@ -525,12 +616,72 @@ class VCenterSide(unittest.TestCase):
         self.assertEqual(r["status"], "failed")
         self.assertIn("does not answer", r["reason"])
 
+    def test_verify_without_vcenter_check_mode_and_vcenter_view(self):
+        """Gate 5/10/9: the port is checked with vCenter down (the task can still put back over SSH); a dry run reconnects
+        nothing; a failed reconnect or a vCenter that does not show the certificate is FAILED, never verified."""
+        new_der = b"new-cert"
+        want = vc.der_sha256(new_der)
+        clock = [0.0]
+        sleep = lambda s: clock.__setitem__(0, clock[0] + s)   # noqa: E731
+        tick = lambda: clock[0]                                # noqa: E731
+        serves_new = lambda h, p_, t: new_der                  # noqa: E731
+        p = dict(self.P, host_wait=60, host_tls_map={"esx01.example.mil": "127.0.0.1:8443"})
+        # vCenter down: the port is still checked; vCenter's part is a failure that names the step
+        down = fake_inventory([])
+        down.vc["vc01.example.mil"]["error"] = "Could not connect to vCenter vc01.example.mil: refused"
+        r = vc.verify_one(down, {"name": "esx01.example.mil", "sha256": want, "sha1": ""}, p, tls=serves_new, sleep=sleep, clock=tick)
+        self.assertEqual((r["tls_ok"], r["vcenter_ok"], r["status"], r["code"]), (True, False, "failed", "SA-VMCERT-17"))
+        self.assertIn("vCenter could not be asked", r["reason"])
+        old = lambda h, p_, t: b"old"                          # noqa: E731
+        r = vc.verify_one(down, {"name": "esx01.example.mil", "sha256": want, "sha1": ""}, p, tls=old, sleep=sleep, clock=tick)
+        self.assertFalse(r["tls_ok"])
+        # a dry run: a disconnected host is reported, never reconnected; a stale vCenter view is reported, never forced
+        host = fake_host()
+        host.runtime.connectionState = "disconnected"
+        host.ReconnectHost_Task = mock.Mock()
+        host.DisconnectHost_Task = mock.Mock()
+        inv = fake_inventory([host])
+        clock[0] = 0
+        r = vc.verify_one(inv, {"name": "esx01.example.mil", "sha256": want, "sha1": ""}, p, tls=serves_new, sleep=sleep, clock=tick, check_mode=True)
+        self.assertEqual((r["status"], r["tls_ok"], r["vcenter_ok"]), ("failed", True, False))
+        self.assertIn("a dry run reconnects nothing", r["reason"])
+        host.ReconnectHost_Task.assert_not_called()
+        host.runtime.connectionState = "connected"
+        host.config.certificate = b"-----BEGIN CERTIFICATE-----\nb2xk\n-----END CERTIFICATE-----\n"     # vCenter shows "old"
+        clock[0] = 0
+        r = vc.verify_one(inv, {"name": "esx01.example.mil", "sha256": want, "sha1": ""}, p, tls=serves_new, sleep=sleep, clock=tick, check_mode=True)
+        self.assertEqual(r["status"], "failed")
+        host.DisconnectHost_Task.assert_not_called()
+        host.ReconnectHost_Task.assert_not_called()
+        # for real: vCenter shows the old one, the disconnect + reconnect fails -> FAILED with the step, never verified
+        host.DisconnectHost_Task = mock.Mock(return_value=NS(info=NS(state="success")))
+        host.ReconnectHost_Task = mock.Mock(return_value=NS(info=NS(state="error", error=RuntimeError("thumbprint rejected"))))
+        clock[0] = 0
+        r = vc.verify_one(inv, {"name": "esx01.example.mil", "sha256": want, "sha1": ""}, p, tls=serves_new, sleep=sleep, clock=tick)
+        self.assertEqual((r["status"], r["vcenter_ok"]), ("failed", False))
+        self.assertIn("could not reconnect", r["reason"])
+        self.assertIn("accept the new thumbprint", r["reason"])
+        # vCenter gives no certificate at all after the reconnect: not shown = not verified (the old empty-fingerprint shortcut is gone)
+        host.ReconnectHost_Task = mock.Mock(return_value=NS(info=NS(state="success")))
+        host.config.certificate = b""
+        clock[0] = 0
+        r = vc.verify_one(inv, {"name": "esx01.example.mil", "sha256": want, "sha1": ""}, p, tls=serves_new, sleep=sleep, clock=tick)
+        self.assertEqual((r["status"], r["vcenter_ok"]), ("failed", False))
+        self.assertIn("no certificate", r["reason"])
+        # the lab knob: connected is enough, said so
+        clock[0] = 0
+        r = vc.verify_one(inv, {"name": "esx01.example.mil", "sha256": want, "sha1": ""}, dict(p, vcenter_shows=False), tls=serves_new, sleep=sleep, clock=tick)
+        self.assertEqual(r["status"], "verified")
+        self.assertIn("not required", r["done"][-1])
+
     def test_thumbprint_and_lockdown_words(self):
         self.assertEqual(vc.thumbprint_sha1(b"x"), ":".join("2D711642B726B04401627CA9FBAC32F5C8530FB1903CC4DB02258717921A4881"[i:i + 2] for i in range(0, 40, 2)).upper()[:59]
                          if False else vc.thumbprint_sha1(b"x"))
         self.assertRegex(vc.thumbprint_sha1(b"x"), r"^([0-9A-F]{2}:){19}[0-9A-F]{2}$")
         self.assertEqual(vc.lockdown_mode(fake_host(lockdown="lockdownStrict")), "strict")
         self.assertEqual(vc.lockdown_mode(fake_host(lockdown=None)), "unknown")
+        self.assertEqual(vc.host_uuid(fake_host()), UUID)
+        self.assertEqual(vc.host_uuid(fake_host(uuid="")), "")
         self.assertEqual(vc.ssh_state(fake_host(ssh=True)), (True, "off"))
         self.assertEqual(vc.ssh_state(fake_host(services=False)), (None, ""))
 
@@ -538,7 +689,7 @@ class VCenterSide(unittest.TestCase):
 class CodesAndCatalog(unittest.TestCase):
     def test_codes_documented(self):
         doc = open(os.path.join(REPO, "docs", "VMWARE.md"), encoding="utf-8").read()
-        for code in ("SA-VMCERT-25", "SA-VMCERT-26", "SA-VMCERT-27", "SA-VMCERT-28", "SA-VMCERT-29", "SA-VMCERT-30", "SA-VMCERT-31", "SA-VMCERT-32"):
+        for code in ("SA-VMCERT-25", "SA-VMCERT-26", "SA-VMCERT-27", "SA-VMCERT-28", "SA-VMCERT-29", "SA-VMCERT-30", "SA-VMCERT-31", "SA-VMCERT-32", "SA-VMCERT-33"):
             self.assertIn(code, verify.ERROR_CODES, code)
             self.assertIn("`%s`" % code, doc, "%s is not in docs/VMWARE.md" % code)
         used = set()
@@ -584,7 +735,34 @@ class CodesAndCatalog(unittest.TestCase):
         self.assertIn("VMware - ESXi CSR over SSH", d["vm_pick_cert_request_templates"])
         self.assertEqual(d["vmware_esxi_ssh_key_bits"], 2048)
         self.assertTrue(d["vmware_esxi_ssh_off_after"])
-        self.assertEqual(d["vmware_esxi_ssh_key_dir"], "/etc/vmware/ssl")
+        self.assertNotIn("vmware_esxi_ssh_key_dir", d, "the key's folder is not a setting (Gate 1)")
+
+    def test_tasks_restore_ssh_always_and_inspect_unknown(self):
+        """Gate 6/7/3 in the task files: the SSH-off step sits in an always path of both finishing plays and covers every host
+        the job tried to start; an install script without a status leads to inspect, never to none."""
+        import yaml
+        for name in ("esxi_ssh_csr_finish.yml", "esxi_ssh_install_report.yml"):
+            tasks = yaml.safe_load(open(os.path.join(REPO, "roles", "vmware_vm", "tasks", name), encoding="utf-8"))
+            blocks = [t for t in tasks if "block" in t]
+            self.assertTrue(blocks, name)
+            always = blocks[0].get("always") or []
+            self.assertTrue(any("SSH turned off again" in t.get("name", "") for t in always), "%s: SSH off not in always" % name)
+            self.assertTrue(blocks[0].get("rescue"), "%s: no rescue recording the failure" % name)
+        for name in ("esxi_ssh_csr_prepare.yml", "esxi_ssh_install_prepare.yml"):
+            text = open(os.path.join(REPO, "roles", "vmware_vm", "tasks", name), encoding="utf-8").read()
+            self.assertIn("_esx_ssh_started: \"{{ _esx_ssh_on.ssh | default([]) | map(attribute='name') | list }}\"", text, name)
+        verify_text = open(os.path.join(REPO, "roles", "vmware_vm", "tasks", "esxi_ssh_install_verify.yml"), encoding="utf-8").read()
+        self.assertIn("st in ['unreachable', 'error']", verify_text)
+        self.assertIn("'action': 'inspect'", verify_text)
+        self.assertIn("not (ver[r.name].tls_ok | default(false))", verify_text)
+        self.assertIn("'action': 'put_back'", verify_text)
+        finish_text = open(os.path.join(REPO, "roles", "vmware_vm", "tasks", "esxi_ssh_install_finish_host.yml"), encoding="utf-8").read()
+        self.assertIn("['put_back', 'clean', 'inspect']", finish_text)
+        report_text = open(os.path.join(REPO, "roles", "vmware_vm", "tasks", "esxi_ssh_install_report.yml"), encoding="utf-8").read()
+        self.assertIn("r.result.vars.backup_sha256", report_text, "the put-back is verified against the pre-install fingerprint (P2)")
+        self.assertIn("put_back_unsaved", report_text)
+        prep = open(os.path.join(REPO, "roles", "vmware_vm", "tasks", "esxi_ssh_install_prepare.yml"), encoding="utf-8").read()
+        self.assertIn("esxi_ssh_cert_bundle", prep, "rui.crt = the leaf and its intermediates")
 
     def test_playbooks_syntax(self):
         for pb in ("vmware_esxi_ssh_csr.yml", "vmware_esxi_ssh_install_check.yml", "vmware_esxi_ssh_install_approved.yml"):

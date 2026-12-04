@@ -1,18 +1,3 @@
 #!/bin/sh
-# The fake hostd: a python https server on 443 serving /etc/vmware/ssl/rui.crt + rui.key (what the install changes).
-# A marker /etc/vmware/hostd-fail-once makes ONE restart fail (consumed): the test of the put-back.
-PID=/var/run/hostd.pid
-stop() { [ -f $PID ] && kill "$(cat $PID)" 2>/dev/null; rm -f $PID; sleep 0.3; }
-start() {
-    if [ -f /etc/vmware/hostd-fail-once ]; then rm -f /etc/vmware/hostd-fail-once; echo "hostd failed to start (test marker)"; return 1; fi
-    nohup python3 /usr/local/bin/fake_https.py >/var/log/fake-hostd.log 2>&1 &
-    echo $! > $PID; sleep 0.5; kill -0 "$(cat $PID)" 2>/dev/null || { echo "hostd did not start"; return 1; }
-    echo "hostd started"
-}
-case "$1" in
-    start) start ;;
-    stop) stop ;;
-    restart) stop; start ;;
-    status) [ -f $PID ] && kill -0 "$(cat $PID)" 2>/dev/null && echo "hostd is running" || { echo "hostd is not running"; exit 3; } ;;
-    *) echo "usage: hostd start|stop|restart|status"; exit 2 ;;
-esac
+# The fake hostd: nothing to serve here (the fake rhttpproxy owns 443); restarts succeed.
+case "$1" in start|stop|restart|status) echo "hostd $1: ok" ;; *) exit 2 ;; esac

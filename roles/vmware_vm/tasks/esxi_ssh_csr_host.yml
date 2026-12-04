@@ -1,11 +1,12 @@
 ---
 # ESXi CSR OVER SSH - play 2 of 3 (playbooks/vmware_esxi_ssh_csr.yml), on each host of the play group esxi_ssh_csr, over
-# SSH with the Machine credential (the host's local administrator, e.g. root). One raw command: the host's own openssl
+# SSH with the Machine credential (the host's local administrator, e.g. root). One raw command: the host's UUID must be the
+# one vCenter gave (else nothing is made: SA-VMCERT-33); the host's own openssl
 # makes the key (staged as <key_dir>/rui-pending-<run>.key, 0400 root + sticky bit, /sbin/auto-backup.sh) and the CSR,
 # and prints the CSR and the key's public-key SHA-256 back. The key never leaves the host. A dry run runs nothing (raw
 # does not run in check mode). An unreachable host is kept in the play: play 3 reports it (SA-VMCERT-26).
 - name: "ESXi SSH CSR | the key and the CSR made on the host (openssl, {{ vmware_esxi_ssh_key_bits }} bits)"
-  ansible.builtin.raw: "{{ _esx_item | esxi_ssh_csr_script(vmware_esxi_ssh_key_bits | int, vmware_esxi_ssh_key_dir, _esx_item.replace | bool) }}"
+  ansible.builtin.raw: "{{ _esx_item | esxi_ssh_csr_script(vmware_esxi_ssh_key_bits | int, replace=_esx_item.replace | bool) }}"
   register: _esx_raw
   failed_when: false
   changed_when: "'status=made' in (_esx_raw.stdout | default(''))"

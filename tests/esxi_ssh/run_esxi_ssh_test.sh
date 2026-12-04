@@ -54,6 +54,18 @@ printf 'all:\n  hosts:\n    localhost: {ansible_connection: local, ansible_pytho
 share="$work/share"; mkdir -p "$share/inbox"
 
 esx() { "$engine" exec "$esxi_name" sh -c "$*"; }                 # a command on the fake host
+host_uuid() {  # vcsim's UUID of DC0_H0 (hardware.systemInfo.uuid) - the fake host must answer it to esxcli system uuid get
+    VMWARE_PORT=$vc_port "$py" - <<'EOPY'
+import os, ssl
+from pyVim.connect import SmartConnect, Disconnect
+from pyVmomi import vim
+si = SmartConnect(host="127.0.0.1", port=int(os.environ["VMWARE_PORT"]), user="user", pwd="pass", sslContext=ssl._create_unverified_context())
+c = si.RetrieveContent()
+h = [x for x in c.viewManager.CreateContainerView(c.rootFolder, [vim.HostSystem], True).view if x.name == "DC0_H0"][0]
+print(h.hardware.systemInfo.uuid.lower())
+Disconnect(si)
+EOPY
+}
 served() { openssl s_client -connect "127.0.0.1:$tls_port" -servername x </dev/null 2>/dev/null | openssl x509 -noout -fingerprint -sha256 2>/dev/null | cut -d= -f2 | tr -d : | tr 'A-F' 'a-f'; }
 certmode() {  # certmode VALUE - vCenter's vpxd.certmgmt.mode
     VMWARE_PORT=$vc_port "$py" - "$1" <<'EOPY'
@@ -103,6 +115,8 @@ run() {
 
 old_sha="$(served)"
 [ -n "$old_sha" ] && ok "the fake host serves a certificate on 443 ($old_sha)" || { echo "ABORT - the fake host serves nothing on $tls_port"; exit 1; }
+uuid="$(host_uuid)"; esx "echo $uuid > /etc/vmware/fake-uuid"
+[ "$(esx 'esxcli system uuid get')" = "$uuid" ] && ok "the fake host answers vcsim's UUID of DC0_H0 ($uuid)" || { echo "ABORT - uuid"; exit 1; }
 
 # ---- the request ---------------------------------------------------------------------------------------------------
 run "CSR: no host named - refused, nothing read or changed" fail vmware_esxi_ssh_csr.yml -- "SA-VMCERT-01: Pick the ESXi hosts"
@@ -113,9 +127,16 @@ run "CSR: dry run - what it would make, nothing made" ok vmware_esxi_ssh_csr.yml
     -- "WOULD MAKE | DC0_H0 | CN=DC0_H0 | SAN dns:DC0_H0 | key /etc/vmware/ssl/rui-pending-esxi-ssh-" "DRY RUN"
 [ -z "$(esx 'ls /etc/vmware/ssl/rui-pending-*.key 2>/dev/null')" ] && ok "  ...no key on the host" || bad "  ...the dry run made a key"
 [ -z "$(ls "$share" | grep esxi-ssh)" ] && ok "  ...nothing on the share" || bad "  ...the dry run wrote to the share"
+[ -z "$(esx 'ls -d /tmp/sa-esxssh.* 2>/dev/null')" ] && ok "  ...no work folder left on the host" || bad "  ...a work folder left: $(esx 'ls -d /tmp/sa-esxssh.*')"
+esx 'echo 11111111-2222-3333-4444-555555555555 > /etc/vmware/fake-uuid'
+run "CSR: the SSH address leads to another host (its UUID is not vCenter's) - REFUSED SA-VMCERT-33 before anything is made" fail vmware_esxi_ssh_csr.yml \
+    -e '{"vmware_cert_request_for": ["DC0_H0"]}' -- "REFUSED | DC0_H0 | SA-VMCERT-33: DC0_H0: the host reached over SSH has UUID 11111111-2222-3333-4444-555555555555" "nothing was made"
+[ -z "$(esx 'ls /etc/vmware/ssl/rui-pending-*.key 2>/dev/null')" ] && ok "  ...no key on the wrong host" || bad "  ...a key was made on the wrong host"
+[ -z "$(ls "$share" | grep esxi-ssh)" ] && ok "  ...nothing on the share" || bad "  ...the wrong host's run on the share"
+esx "echo $uuid > /etc/vmware/fake-uuid"
 run "CSR: the host and the vCenter's own name - the host's CSR made, the vCenter refused (SA-VMCERT-31), the job fails" fail vmware_esxi_ssh_csr.yml \
     -e '{"vmware_cert_request_for": ["DC0_H0", "127.0.0.1"]}' \
-    -- "MADE | DC0_H0 | CN=DC0_H0 | SAN dns:DC0_H0 | key /etc/vmware/ssl/rui-pending-esxi-ssh-" "2048 bits, saved by auto-backup.sh" \
+    -- "MADE | DC0_H0 | CN=DC0_H0 | SAN dns:DC0_H0 | key /etc/vmware/ssl/rui-pending-esxi-ssh-" "2048 bits, saved by auto-backup.sh" "| host UUID $uuid |" \
        "REFUSED | 127.0.0.1 | SA-VMCERT-31" "ZIP | $share/esxi-ssh-"
 run1="$(ls "$share" | grep '^esxi-ssh-.*-job4711$' | head -1)"
 [ -n "$run1" ] && [ -s "$share/$run1/DC0_H0.csr" ] && [ -s "$share/$run1/request.json" ] && [ -s "$share/$run1/$run1.zip" ] \
@@ -133,6 +154,7 @@ z = zipfile.ZipFile(sys.argv[1] + "/" + d["run"] + ".zip").namelist()
 assert d["kind"] == "esxi-ssh" and h["host"] == "DC0_H0" and h["cn"] == "DC0_H0" and h["sans"] == ["DC0_H0"], h
 assert h["public_key_sha256"] == pk and h["key_path"].startswith("/etc/vmware/ssl/rui-pending-esxi-ssh-") and h["status"] == "pending", h
 assert h["key_bits"] == 2048 and h["vcenter"] == "127.0.0.1" and d["aap_job_id"] == "4711", h
+assert len(h["host_uuid"]) == 36, h
 assert sorted(z) == ["DC0_H0.csr", "request.json"], z
 EOPY
 key1="$(esx 'ls /etc/vmware/ssl/rui-pending-*.key')"
@@ -163,17 +185,23 @@ from cryptography.hazmat.primitives.serialization import pkcs7
 run, inbox = sys.argv[1], sys.argv[2]
 csr = x509.load_pem_x509_csr(open(run + "/DC0_H0.csr", "rb").read())
 now = datetime.datetime.now(datetime.timezone.utc)
+rootkey = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+rootname = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Test PKI Root CA")])
+root = (x509.CertificateBuilder().subject_name(rootname).issuer_name(rootname).public_key(rootkey.public_key()).serial_number(7)
+        .not_valid_before(now).not_valid_after(now + datetime.timedelta(days=900))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), True)
+        .add_extension(x509.KeyUsage(False, False, False, False, False, True, True, False, False), True).sign(rootkey, hashes.SHA256()))
 cakey = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Test PKI CA")])
-ca = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(cakey.public_key()).serial_number(7)
-      .not_valid_before(now).not_valid_after(now + datetime.timedelta(days=900))
-      .add_extension(x509.BasicConstraints(ca=True, path_length=None), True)
-      .add_extension(x509.KeyUsage(False, False, False, False, False, True, True, False, False), True).sign(cakey, hashes.SHA256()))
+name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Test PKI Issuing CA")])
+ca = (x509.CertificateBuilder().subject_name(name).issuer_name(rootname).public_key(cakey.public_key()).serial_number(8)
+      .not_valid_before(now).not_valid_after(now + datetime.timedelta(days=800))
+      .add_extension(x509.BasicConstraints(ca=True, path_length=0), True)
+      .add_extension(x509.KeyUsage(False, False, False, False, False, True, True, False, False), True).sign(rootkey, hashes.SHA256()))
 sans = csr.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
 leaf = (x509.CertificateBuilder().subject_name(csr.subject).issuer_name(name).public_key(csr.public_key()).serial_number(0x5A17)
         .not_valid_before(now).not_valid_after(now + datetime.timedelta(days=397)).add_extension(sans, False).sign(cakey, hashes.SHA256()))
 open(inbox + "/issued-7f3a.cer", "wb").write(leaf.public_bytes(serialization.Encoding.DER))
-open(inbox + "/chain.p7b", "wb").write(pkcs7.serialize_certificates([ca], serialization.Encoding.DER))
+open(inbox + "/chain.p7b", "wb").write(pkcs7.serialize_certificates([ca, root], serialization.Encoding.DER))
 other_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 other = (x509.CertificateBuilder().subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "esx99.example.mil")])).issuer_name(name)
          .public_key(other_key.public_key()).serial_number(99).not_valid_before(now).not_valid_after(now + datetime.timedelta(days=397))
@@ -186,24 +214,31 @@ EOPY
 new_sha="${issued%% *}"; new_exp="${issued#* }"
 run "check: the PKI's files in the inbox, vpxd.certmgmt.mode vmca - HELD (SA-VMCERT-16); the stranger's certificate UNMATCHED (SA-VMCERT-32)" ok \
     vmware_esxi_ssh_install_check.yml -- "HELD | DC0_H0 | ESXi host | $run2 | SA-VMCERT-16: vCenter 127.0.0.1's vpxd.certmgmt.mode is vmca, not custom" \
-    "UNMATCHED | other.crt | CN=esx99.example.mil" "SA-VMCERT-32" "issued-7f3a.cer (1 certificate(s))" "chain.p7b (1 certificate(s))"
+    "UNMATCHED | other.crt | CN=esx99.example.mil" "SA-VMCERT-32" "issued-7f3a.cer (1 certificate(s))" "chain.p7b (2 certificate(s))"
 [ "$(vstats)" = "{}" ] && ok "  ...no plan handed on while held" || bad "  ...a plan while held"
 certmode custom
 run "check: custom - READY, NEEDS APPROVAL, the plan handed on" fail vmware_esxi_ssh_install_check.yml -e awx_workflow_job_id=95 \
     -- "READY | DC0_H0 | ESXi host | $run2 | over SSH: check the staged key" "the new one: serial 5A17, expires $new_exp UTC" "(from issued-7f3a.cer)" \
        "no maintenance mode" "NEEDS APPROVAL: 1 certificate(s) to install over SSH - DC0_H0"
 vstats > "$work/plan.json"
-"$py" -c 'import json,sys; p=json.load(open(sys.argv[1]))["vmware_esxi_ssh_install_plan"]; sys.exit(0 if len(p) == 1 and p[0]["name"] == "DC0_H0" and p[0]["cert"]["serial"] == "5A17" and p[0]["cert"]["sha256"] == sys.argv[2] and p[0]["key_path"].startswith("/etc/vmware/ssl/rui-pending-") and p[0]["chain"][0]["subject"] == "CN=Test PKI CA" else 1)' "$work/plan.json" "$new_sha" \
-    && ok "  ...the plan: the host, the certificate, its key path, the CA from chain.p7b" || bad "  ...the plan: $(head -c 300 "$work/plan.json")"
+"$py" - "$work/plan.json" "$new_sha" "$uuid" <<'EOPY' && ok "  ...the plan: the host, the certificate, its key path, the issuing and root CA from chain.p7b, the host's UUID" || bad "  ...the plan (see above)"
+import json, sys
+p = json.load(open(sys.argv[1]))["vmware_esxi_ssh_install_plan"]
+got = (len(p), p[0]["name"], p[0]["cert"]["serial"], p[0]["cert"]["sha256"] == sys.argv[2], p[0]["key_path"][:28], sorted(c["subject"] for c in p[0]["chain"]), p[0].get("host_uuid"))
+want = (1, "DC0_H0", "5A17", True, "/etc/vmware/ssl/rui-pending-", ["CN=Test PKI Issuing CA", "CN=Test PKI Root CA"], sys.argv[3])
+if got != want:
+    print("plan mismatch:\n got  %r\n want %r" % (got, want))
+    sys.exit(1)
+EOPY
 run "approved: on its own (no plan) - refused, nothing changed" fail vmware_esxi_ssh_install_approved.yml -- "Nothing to install: no approved plan"
 run "approved: another workflow's plan - refused" fail vmware_esxi_ssh_install_approved.yml -e "@$work/plan.json" -e awx_workflow_job_id=96 \
     -- "did not come from this workflow's own check step (it is from workflow job 95, this is workflow job 96)"
 run "approved: dry run - WOULD INSTALL, nothing changed" ok vmware_esxi_ssh_install_approved.yml --check -e "@$work/plan.json" -e awx_workflow_job_id=95 \
     -- "WOULD INSTALL | DC0_H0 | serial 5A17"
 [ "$(served)" = "$old_sha" ] && ok "  ...the host serves its old certificate" || bad "  ...the dry run changed the certificate"
-esx 'touch /etc/vmware/hostd-fail-once'
-run "approved: hostd fails to restart - PUT BACK (SA-VMCERT-29), the job fails" fail vmware_esxi_ssh_install_approved.yml -e "@$work/plan.json" -e awx_workflow_job_id=95 \
-    -- "PUT BACK | DC0_H0 | installed, but" "the old certificate is back and the host answers" "SA-VMCERT-29" "1 not installed"
+esx 'touch /etc/vmware/rhttpproxy-fail-once'
+run "approved: rhttpproxy fails to restart - PUT BACK (SA-VMCERT-29), the job fails" fail vmware_esxi_ssh_install_approved.yml -e "@$work/plan.json" -e awx_workflow_job_id=95 \
+    -- "PUT BACK | DC0_H0 | installed, but" "rhttpproxy 1)" "the old certificate is back (port 443 (read at 127.0.0.1:$tls_port) serves it" "SA-VMCERT-29" "1 not installed"
 [ "$(served)" = "$old_sha" ] && ok "  ...the host serves the old certificate again" || bad "  ...served: $(served) (old $old_sha, new $new_sha)"
 [ "$(esx 'ls /etc/vmware/ssl/rui.crt.*.bak /etc/vmware/ssl/rui.key.*.bak | wc -l')" = 2 ] && ok "  ...the backups rui.crt/rui.key.<stamp>.bak on the host" || bad "  ...the backups: $(esx 'ls /etc/vmware/ssl/')"
 [ "$(esx 'ls /etc/vmware/ssl/rui-pending-*.key | wc -l')" = 1 ] && ok "  ...the staged key stays for another try" || bad "  ...the staged key is gone"
@@ -213,6 +248,9 @@ run "approved: for real - INSTALLED, port 443 serves it, the staged key removed"
 [ "$(served)" = "$new_sha" ] && ok "  ...the host serves the new certificate ($new_sha)" || bad "  ...served: $(served)"
 [ -z "$(esx 'ls /etc/vmware/ssl/rui-pending-*.key 2>/dev/null')" ] && ok "  ...no staged key left on the host" || bad "  ...a staged key left: $(esx 'ls /etc/vmware/ssl/rui-pending-*.key')"
 [ "$(esx "stat -c '%a' /etc/vmware/ssl/rui.key /etc/vmware/ssl/rui.crt" | tr '\n' ' ')" = "1400 1444 " ] && ok "  ...rui.key 0400 + sticky, rui.crt 0444 + sticky" || bad "  ...modes: $(esx "stat -c '%a' /etc/vmware/ssl/rui.key /etc/vmware/ssl/rui.crt" | tr '\n' ' ')"
+[ "$(esx 'grep -c "BEGIN CERTIFICATE" /etc/vmware/ssl/rui.crt')" = 2 ] && ok "  ...rui.crt holds the leaf and the issuing CA (not the root)" || bad "  ...rui.crt holds $(esx 'grep -c "BEGIN CERTIFICATE" /etc/vmware/ssl/rui.crt') certificate(s)"
+esx 'grep -q "Test PKI Root CA" /etc/vmware/ssl/rui.crt' && bad "  ...the root is in rui.crt" || ok "  ...no root in rui.crt"
+[ -z "$(esx 'ls -d /tmp/sa-esxssh.* 2>/dev/null')" ] && ok "  ...no work folder left on the host" || bad "  ...a work folder left"
 grep -q '"status": "installed"' "$share/$run2/request.json" && grep -q "\"installed_sha256\": \"$new_sha\"" "$share/$run2/request.json" && ok "  ...$run2 says installed, the sha256" || bad "  ...$run2 not marked installed"
 run "check again: INSTALLED ALREADY, nothing handed on" ok vmware_esxi_ssh_install_check.yml -- "INSTALLED ALREADY | DC0_H0 | ESXi host | $run2" "!NEEDS APPROVAL:"
 [ "$(vstats)" = "{}" ] && ok "  ...no plan handed on" || bad "  ...a plan for an installed one"
@@ -250,6 +288,11 @@ run "approved: the staged key lost (a reboot before auto-backup.sh) - REFUSED SA
 esx "openssl genrsa -out $key3 2048 >/dev/null 2>&1 && chmod 1400 $key3"
 run "approved: another key staged under the name - REFUSED SA-VMCERT-28, nothing changed" fail vmware_esxi_ssh_install_approved.yml \
     -e "@$work/plan3.json" -e awx_workflow_job_id=97 -- "REFUSED | DC0_H0 | SA-VMCERT-28: the staged key $key3 is not the key of this certificate (key_mismatch"
+esx 'echo 11111111-2222-3333-4444-555555555555 > /etc/vmware/fake-uuid'
+run "approved: the SSH address leads to another host - REFUSED SA-VMCERT-33, nothing written" fail vmware_esxi_ssh_install_approved.yml \
+    -e "@$work/plan3.json" -e awx_workflow_job_id=97 -- "REFUSED | DC0_H0 | SA-VMCERT-33: the host reached over SSH has UUID 11111111-2222-3333-4444-555555555555"
+[ "$(served)" = "$new_sha" ] && ok "  ...the host keeps its certificate" || bad "  ...served: $(served)"
+esx "echo $uuid > /etc/vmware/fake-uuid"
 [ "$(served)" = "$new_sha" ] && ok "  ...the host keeps its certificate" || bad "  ...served: $(served)"
 [ "$(esx 'ls /etc/vmware/ssl/rui.crt.*.bak | wc -l')" = 2 ] && ok "  ...no new backup was made (nothing written)" || bad "  ...backups: $(esx 'ls /etc/vmware/ssl/rui.crt.*.bak')"
 

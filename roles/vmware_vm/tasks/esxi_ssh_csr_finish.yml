@@ -1,71 +1,82 @@
 ---
 # ESXi CSR OVER SSH - play 3 of 3 (playbooks/vmware_esxi_ssh_csr.yml), on the AAP side again: what each host printed,
 # the CSRs checked (CN and SANs as planned, the key's public key the CSR's) and written to the share as
-# <run>/<host>.csr + request.json + <run>/<run>.zip (the zip is what the PKI takes), SSH turned off again where the
-# job turned it on (the survey's "Turn SSH off when done"), the report. The job fails when a host was refused or failed.
-- name: ESXi SSH CSR | what each host printed back
-  ansible.builtin.set_fact:
-    _esx_made: >-
-      {%- set out = [] -%}
-      {%- for h in _esx_ready -%}
-      {%-   set r = hostvars[h.name]._esx_result | default({'status': 'unreachable', 'vars': {}, 'csr': '', 'detail': 'the SSH step did not run (the host could not be reached)', 'reachable': false}) -%}
-      {%-   set _ = out.append(h | combine({'result': r})) -%}
-      {%- endfor -%}
-      {{ out }}
+# <run>/<host>.csr + request.json + <run>/<run>.zip (the zip is what the PKI takes), the report. SSH is turned off again
+# where the job turned it on WHATEVER happened before (an always path: a share that cannot be written, a host that failed,
+# a start call that timed out - the service's state is read again and stopped when it runs). The job fails when a host
+# was refused or failed.
+- name: ESXi SSH CSR | the CSRs to the share, then SSH off again whatever happened
+  block:
+    - name: ESXi SSH CSR | what each host printed back
+      ansible.builtin.set_fact:
+        _esx_made: >-
+          {%- set out = [] -%}
+          {%- for h in _esx_ready -%}
+          {%-   set r = hostvars[h.name]._esx_result | default({'status': 'unreachable', 'vars': {}, 'csr': '', 'detail': 'the SSH step did not run (the host could not be reached)', 'reachable': false}) -%}
+          {%-   set _ = out.append(h | combine({'result': r})) -%}
+          {%- endfor -%}
+          {{ out }}
 
-- name: ESXi SSH CSR | the hosts whose SSH step failed
-  ansible.builtin.set_fact:
-    _esx_refused: >-
-      {%- set out = _esx_refused -%}
-      {%- for m in _esx_made if m.result.status not in ['made', 'skipped'] -%}
-      {%-   set st = m.result.status -%}
-      {%-   set why = {'unreachable': 'SSH to the host failed: ' ~ m.result.detail,
-                       'pending_key': 'the host holds a pending key of another run (' ~ (m.result.vars.other | default('')) ~ '): install that certificate or set vmware_cert_request_replace_pending: true',
-                       'error': 'the CSR step failed on the host: ' ~ m.result.detail}[st] | default('the host said ' ~ st ~ ' ' ~ (m.result.detail or '')) -%}
-      {%-   set code = 'SA-VMCERT-19' if st == 'pending_key' else 'SA-VMCERT-26' -%}
-      {%-   set _ = out.append({'name': m.name, 'code': code, 'reason': code ~ ': ' ~ m.name ~ ': ' ~ why}) -%}
-      {%- endfor -%}
-      {{ out }}
+    - name: ESXi SSH CSR | the hosts whose SSH step failed
+      ansible.builtin.set_fact:
+        _esx_refused: >-
+          {%- set out = _esx_refused -%}
+          {%- for m in _esx_made if m.result.status not in ['made', 'skipped'] -%}
+          {%-   set st = m.result.status -%}
+          {%-   set why = {'unreachable': 'SSH to the host failed: ' ~ m.result.detail,
+                           'pending_key': 'the host holds a pending key of another run (' ~ (m.result.vars.other | default('')) ~ '): install that certificate or set vmware_cert_request_replace_pending: true',
+                           'wrong_host': 'the host reached over SSH has UUID ' ~ (m.result.vars.uuid | default('?')) ~ ', vCenter names ' ~ m.name ~ ' with UUID ' ~ m.host_uuid ~ ' - not the same host (vmware_esxi_ssh_address_map, DNS); nothing was made',
+                           'error': 'the CSR step failed on the host: ' ~ m.result.detail}[st] | default('the host said ' ~ st ~ ' ' ~ (m.result.detail or '')) -%}
+          {%-   set code = {'pending_key': 'SA-VMCERT-19', 'wrong_host': 'SA-VMCERT-33'}[st] | default('SA-VMCERT-26') -%}
+          {%-   set _ = out.append({'name': m.name, 'code': code, 'reason': code ~ ': ' ~ m.name ~ ': ' ~ why}) -%}
+          {%- endfor -%}
+          {{ out }}
 
-- name: "ESXi SSH CSR | <run>/<host>.csr, request.json and the zip written to the share{{ ' - DRY RUN' if ansible_check_mode else '' }}"
-  site_vmware_esxi_ssh_share:
-    action: write_run
-    dest: "{{ _esx_dir }}"
-    auth: "{{ vmware_cert_dir_auth }}"
-    encrypt: "{{ vmware_cert_dir_encrypt | bool }}"
-    port: "{{ vmware_cert_dir_port | int }}"
-    replace: "{{ _esx_replace }}"
-    run:
-      run: "{{ _esx_run }}"
-      aap_job_id: "{{ awx_job_id | default('') }}"
-      vcenters: "{{ _esx_made | map(attribute='vcenter') | unique | list }}"
-      key_dir: "{{ vmware_esxi_ssh_key_dir }}"
-    items: >-
-      {%- set out = [] -%}
-      {%- for m in _esx_made if m.result.status in ['made', 'skipped'] -%}
-      {%-   set _ = out.append({'host': m.name, 'vcenter': m.vcenter, 'csr': m.result.csr, 'cn': m.cn, 'sans': m.sans,
-                                'key_path': m.result.vars.key_path | default(''), 'key_bits': m.result.vars.bits | default(vmware_esxi_ssh_key_bits),
-                                'host_pubkey_sha256': m.result.vars.pubkey_sha256 | default(''), 'ssh_was_on': m.ssh_running,
-                                'old_cert_sha256': m.old_cert_sha256, 'old_cert_expires': m.old_cert_expires,
-                                'esxi': m.result.vars.esxi | default(m.version)}) -%}
-      {%- endfor -%}
-      {{ out }}
-  register: _esx_written
-  when: _esx_made | selectattr('result.status', 'in', ['made', 'skipped']) | list | length > 0
+    - name: "ESXi SSH CSR | <run>/<host>.csr, request.json and the zip written to the share{{ ' - DRY RUN' if ansible_check_mode else '' }}"
+      site_vmware_esxi_ssh_share:
+        action: write_run
+        dest: "{{ _esx_dir }}"
+        auth: "{{ vmware_cert_dir_auth }}"
+        encrypt: "{{ vmware_cert_dir_encrypt | bool }}"
+        port: "{{ vmware_cert_dir_port | int }}"
+        replace: "{{ _esx_replace }}"
+        run:
+          run: "{{ _esx_run }}"
+          aap_job_id: "{{ awx_job_id | default('') }}"
+          vcenters: "{{ _esx_made | map(attribute='vcenter') | unique | list }}"
+          key_dir: /etc/vmware/ssl
+        items: >-
+          {%- set out = [] -%}
+          {%- for m in _esx_made if m.result.status in ['made', 'skipped'] -%}
+          {%-   set _ = out.append({'host': m.name, 'vcenter': m.vcenter, 'csr': m.result.csr, 'cn': m.cn, 'sans': m.sans,
+                                    'key_path': m.result.vars.key_path | default(''), 'key_bits': m.result.vars.bits | default(vmware_esxi_ssh_key_bits),
+                                    'host_pubkey_sha256': m.result.vars.pubkey_sha256 | default(''), 'ssh_was_on': m.ssh_running,
+                                    'host_uuid': m.host_uuid, 'old_cert_sha256': m.old_cert_sha256, 'old_cert_expires': m.old_cert_expires,
+                                    'esxi': m.result.vars.esxi | default(m.version)}) -%}
+          {%- endfor -%}
+          {{ out }}
+      register: _esx_written
+      when: _esx_made | selectattr('result.status', 'in', ['made', 'skipped']) | list | length > 0
 
-- name: "ESXi SSH CSR | SSH turned off again where the job turned it on{{ ' - DRY RUN' if ansible_check_mode else '' }}"
-  site_vmware_esxi_ssh:
-    action: ssh
-    items: "{{ _esx_off_items }}"
-    vcenters: "{{ (vmware_vcenters | replace(',', ' ')).split() if vmware_vcenters is string else vmware_vcenters }}"
-    validate_certs: "{{ vmware_validate_certs | bool }}"
-  register: _esx_ssh_off
-  when: _esx_manage and _esx_off_after and _esx_off_items | length > 0
-  vars:
-    _esx_off_items: >-
-      {%- set out = [] -%}
-      {%- for n in _esx_ssh_started -%}{%- set _ = out.append({'name': n, 'on': false}) -%}{%- endfor -%}
-      {{ out }}
+  rescue:
+    - name: ESXi SSH CSR | the share step failed - recorded; SSH is still turned off below
+      ansible.builtin.set_fact:
+        _esx_share_error: "{{ ansible_failed_result.msg | default('the share step failed') }}"
+
+  always:
+    - name: "ESXi SSH CSR | SSH turned off again where the job turned it on (the state read again; a host whose SSH was on stays on){{ ' - DRY RUN' if ansible_check_mode else '' }}"
+      site_vmware_esxi_ssh:
+        action: ssh
+        items: "{{ _esx_off_items }}"
+        vcenters: "{{ (vmware_vcenters | replace(',', ' ')).split() if vmware_vcenters is string else vmware_vcenters }}"
+        validate_certs: "{{ vmware_validate_certs | bool }}"
+      register: _esx_ssh_off
+      when: _esx_manage and _esx_off_after and _esx_off_items | length > 0
+      vars:
+        _esx_off_items: >-
+          {%- set out = [] -%}
+          {%- for n in _esx_ssh_started | default([]) -%}{%- set _ = out.append({'name': n, 'on': false}) -%}{%- endfor -%}
+          {{ out }}
 
 - name: ESXi SSH CSR | the result, one line per host
   ansible.builtin.debug:
@@ -74,21 +85,26 @@
     _esx_lines: >-
       {%- set out = [] -%}
       {%- set written = _esx_written.written | default([]) -%}
-      {%- for m in _esx_made if m.result.status in ['made', 'skipped'] -%}
+      {%- for m in _esx_made | default([]) if m.result.status in ['made', 'skipped'] -%}
       {%-   set w = written | selectattr('host', 'equalto', m.name) | first | default({}) -%}
       {%-   if w.status | default('') == 'failed' -%}
       {%-     set _ = out.append('FAILED | ' ~ m.name ~ ' | ' ~ w.error) -%}
+      {%-   elif _esx_share_error | default('') -%}
+      {%-     set _ = out.append('FAILED | ' ~ m.name ~ ' | the CSR was made on the host (key ' ~ (m.result.vars.key_path | default('?')) ~ ') but the share could not be written: ' ~ _esx_share_error ~ ' - run again with vmware_cert_request_replace_pending: true once the share is back') -%}
       {%-   elif ansible_check_mode -%}
-      {%-     set _ = out.append('WOULD MAKE | ' ~ m.name ~ ' | CN=' ~ m.cn ~ ' | SAN ' ~ (m.sans | join(', ')) ~ ' | key ' ~ vmware_esxi_ssh_key_dir ~ '/rui-pending-' ~ _esx_run ~ '.key (' ~ vmware_esxi_ssh_key_bits ~ ' bits) | ' ~ _esx_run ~ '/' ~ m.name ~ '.csr') -%}
+      {%-     set _ = out.append('WOULD MAKE | ' ~ m.name ~ ' | CN=' ~ m.cn ~ ' | SAN ' ~ (m.sans | join(', ')) ~ ' | key /etc/vmware/ssl/rui-pending-' ~ _esx_run ~ '.key (' ~ vmware_esxi_ssh_key_bits ~ ' bits) | ' ~ _esx_run ~ '/' ~ m.name ~ '.csr') -%}
       {%-   else -%}
-      {%-     set _ = out.append('MADE | ' ~ m.name ~ ' | CN=' ~ (w.cn | default(m.cn)) ~ ' | SAN ' ~ (m.sans | join(', ')) ~ ' | key ' ~ (m.result.vars.key_path | default('?')) ~ ' (' ~ (m.result.vars.bits | default('?')) ~ ' bits, ' ~ (m.result.vars.persisted | default('?') | replace('yes', 'saved by auto-backup.sh') | replace('failed', 'auto-backup.sh FAILED: the key is lost at a reboot')) ~ ') | public key sha256 ' ~ (w.public_key_sha256 | default('?')) ~ ' | ' ~ _esx_run ~ '/' ~ m.name ~ '.csr' ~ ((' | SSH was on before: stays on') if m.ssh_running else '')) -%}
+      {%-     set _ = out.append('MADE | ' ~ m.name ~ ' | CN=' ~ (w.cn | default(m.cn)) ~ ' | SAN ' ~ (m.sans | join(', ')) ~ ' | key ' ~ (m.result.vars.key_path | default('?')) ~ ' (' ~ (m.result.vars.bits | default('?')) ~ ' bits, ' ~ (m.result.vars.persisted | default('?') | replace('yes', 'saved by auto-backup.sh') | replace('failed', 'auto-backup.sh FAILED: the key is lost at a reboot')) ~ ') | public key sha256 ' ~ (w.public_key_sha256 | default('?')) ~ ' | host UUID ' ~ m.host_uuid ~ ' | ' ~ _esx_run ~ '/' ~ m.name ~ '.csr' ~ ((' | SSH was on before: stays on') if m.ssh_running else '')) -%}
       {%-   endif -%}
       {%- endfor -%}
-      {%- for r in _esx_refused -%}
+      {%- for r in _esx_refused | default([]) -%}
       {%-   set _ = out.append('REFUSED | ' ~ r.name ~ ' | ' ~ r.reason) -%}
       {%- endfor -%}
       {%- for s in _esx_ssh_off.ssh | default([]) if s.status == 'failed' -%}
       {%-   set _ = out.append('SSH STILL ON | ' ~ s.name ~ ' | ' ~ s.error) -%}
+      {%- endfor -%}
+      {%- for s in _esx_ssh_off.ssh | default([]) if s.status != 'failed' -%}
+      {%-   set _ = out.append('SSH | ' ~ s.name ~ ' | ' ~ s.status) -%}
       {%- endfor -%}
       {%- if _esx_written.zip | default('') -%}
       {%-   set _ = out.append('ZIP | ' ~ _esx_written.zip ~ ' | the CSRs and request.json for the PKI') -%}
@@ -111,13 +127,15 @@
       ({{ _esx_dir }}/{{ vmware_esxi_ssh_inbox }}), launch the workflow "ESXi certificate install over SSH, with an approval":
       it matches each certificate to its host by public key, checks it, and after the approval installs it over SSH -
       the staged key stays on the host until then. docs/VMWARE.md, "ESXi certificates over SSH".
+  when: not _esx_share_error | default('')
 
-- name: ESXi SSH CSR | fail when a host was refused, failed, or its CSR could not be written
+- name: ESXi SSH CSR | fail when a host was refused, failed, the share could not be written, or SSH could not be turned off
   ansible.builtin.fail:
     msg: "{{ _esx_errors | join(' || ') }}"
   vars:
     _esx_errors: >-
-      {{ (_esx_refused | map(attribute='reason') | list)
+      {{ (_esx_refused | default([]) | map(attribute='reason') | list)
          + (_esx_written.written | default([]) | selectattr('status', 'equalto', 'failed') | map(attribute='error') | list)
+         + ([_esx_share_error] if _esx_share_error | default('') else [])
          + (_esx_ssh_off.ssh | default([]) | selectattr('status', 'equalto', 'failed') | map(attribute='error') | list) }}
   when: _esx_errors | length > 0

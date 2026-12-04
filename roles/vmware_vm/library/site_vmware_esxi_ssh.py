@@ -103,7 +103,7 @@ except ImportError:                                      # the tests: the role's
     from site_vmware_maint import _safe_attr, fault_text  # type: ignore
 
 try:
-    from pyVmomi import vim
+    from pyVmomi import vim, vmodl
     HAS_PYVMOMI = True
 except ImportError:
     HAS_PYVMOMI = False
@@ -279,13 +279,35 @@ class Api(object):
 
 
 # ---- the hosts, through vCenter ---------------------------------------------------------------------------------
-def lockdown_mode(host):
-    """disabled, normal, strict - or unknown (vCenter did not say)."""
-    for value in (_safe_attr(host, "configManager", "hostAccessManager", "lockdownMode"), _safe_attr(host, "config", "lockdownMode")):
+def prop(host, content, path):
+    """One property of the host through the PropertyCollector (config.lockdownMode, hardware.systemInfo.uuid, ...), else
+    by attribute; None when vCenter does not give it."""
+    if content is not None and getattr(content, "propertyCollector", None) is not None:
+        try:
+            pc = vmodl.query.PropertyCollector
+            spec = pc.FilterSpec(objectSet=[pc.ObjectSpec(obj=host)], propSet=[pc.PropertySpec(type=vim.HostSystem, pathSet=[path])])
+            for o in content.propertyCollector.RetrieveContents([spec]):
+                for pv in o.propSet:
+                    if pv.name == path and pv.val is not None:
+                        return pv.val
+        except Exception:                       # noqa: BLE001
+            pass
+    return _safe_attr(host, *path.split("."), default=None)
+
+
+def lockdown_mode(host, content=None):
+    """disabled, normal, strict - or unknown (vCenter did not say: the job refuses the host, fail closed)."""
+    for value in (_safe_attr(host, "configManager", "hostAccessManager", "lockdownMode"), prop(host, content, "config.lockdownMode")):
         if value:
             v = str(value)
             return LOCKDOWN.get(v, v)
     return "unknown"
+
+
+def host_uuid(host, content=None):
+    """The host's own UUID as vCenter has it (hardware.systemInfo.uuid) - what esxcli system uuid get prints on the host."""
+    v = prop(host, content, "hardware.systemInfo.uuid") or prop(host, content, "summary.hardware.uuid")
+    return str(v or "").strip().lower()
 
 
 def ssh_state(host):
@@ -307,9 +329,9 @@ def set_ssh(host, on):
         ss.StopService(id=SSH_SERVICE)
 
 
-def vc_cert_sha256(host):
+def vc_cert_sha256(host, content=None):
     """The SHA-256 of the host's certificate as vCenter shows it ('' when it does not say)."""
-    raw = _safe_attr(host, "config", "certificate", default=None)
+    raw = prop(host, content, "config.certificate")
     if not raw:
         return ""
     try:
@@ -422,23 +444,29 @@ def host_names(inv, vc_name, host, request_san, fix_host_domain, check_mode):
 
 
 def check_host(inv, vc_name, host, manage_ssh):
-    """The state every action needs: connected, lockdown off, the SSH service's state. Raises with the code."""
+    """The state every action needs: connected, lockdown off (unreadable = refused, whatever manage_ssh), the host's UUID,
+    the SSH service's state. Raises with the code."""
+    content = inv.vc[vc_name]["content"]
     state = str(_safe_attr(host, "runtime", "connectionState", default="unknown"))
     if state != "connected":
         raise RuntimeError(coded_error("SA-VMCERT-04", "%s is %s in vCenter %s" % (host.name, state, vc_name)))
-    lock = lockdown_mode(host)
+    lock = lockdown_mode(host, content)
     if lock in ("normal", "strict"):
         raise RuntimeError(coded_error("SA-VMCERT-25", "%s is in lockdown mode (%s): SSH with the Machine credential's account "
                                                        "would be refused" % (host.name, lock)))
+    if lock != "disabled":
+        raise RuntimeError(coded_error("SA-VMCERT-25", "vCenter %s did not say whether %s is in lockdown mode (%s): refused, nothing changed"
+                                       % (vc_name, host.name, lock)))
+    uuid = host_uuid(host, content)
+    if not uuid:
+        raise RuntimeError(coded_error("SA-VMCERT-33", "vCenter %s did not give the UUID of %s (hardware.systemInfo.uuid): the host's identity "
+                                                       "cannot be checked over SSH" % (vc_name, host.name)))
     running, policy = ssh_state(host)
-    if lock == "unknown" and manage_ssh:
-        raise RuntimeError(coded_error("SA-VMCERT-25", "vCenter %s did not say whether %s is in lockdown mode" % (vc_name, host.name)))
     if running is None and manage_ssh:
         raise RuntimeError(coded_error("SA-VMCERT-26", "vCenter %s did not give the SSH service's state on %s (vmware_esxi_ssh_manage: "
                                                        "false when SSH is managed elsewhere)" % (vc_name, host.name)))
-    return {"lockdown": lock, "ssh_running": running, "ssh_policy": policy, "connection": state,
-            "version": str(_safe_attr(host, "config", "product", "version", default="") or
-                           _safe_attr(host, "summary", "config", "product", "version", default="") or "")}
+    return {"lockdown": lock, "ssh_running": running, "ssh_policy": policy, "connection": state, "host_uuid": uuid,
+            "version": str(prop(host, content, "config.product.version") or _safe_attr(host, "summary", "config", "product", "version", default="") or "")}
 
 
 def run_prepare(module, inv, items, p):
@@ -447,7 +475,7 @@ def run_prepare(module, inv, items, p):
         name = str(it.get("name", "")).strip()
         r = {"name": name, "vcenter": "", "status": "ready", "code": "", "reason": "", "cn": "", "sans": [],
              "lockdown": "", "ssh_running": None, "ssh_policy": "", "version": "", "domain_note": "", "domain_changed": False,
-             "old_cert_sha256": "", "old_cert_expires": ""}
+             "old_cert_sha256": "", "old_cert_expires": "", "host_uuid": ""}
         out.append(r)
         try:
             vc_name, host = inv.find(name)
@@ -458,7 +486,7 @@ def run_prepare(module, inv, items, p):
             info = _safe_attr(host, "configManager", "certificateManager", "certificateInfo", default=None)
             na = _safe_attr(info, "notAfter", default=None)
             r["old_cert_expires"] = na.strftime("%Y-%m-%d") if na is not None else ""
-            r["old_cert_sha256"] = vc_cert_sha256(host)
+            r["old_cert_sha256"] = vc_cert_sha256(host, inv.vc[vc_name]["content"])
         except Exception as e:                      # noqa: BLE001
             text = str(e) if isinstance(e, RuntimeError) else fault_text(e)
             r.update(status="refused", reason=text, code=code_of(text))
@@ -514,8 +542,14 @@ def run_plan(inv, items, p, bundle_cas):
                 raise RuntimeError(coded_error("SA-VMCERT-11", "no issued certificate for %s" % name))
             vc_name, host = inv.find(name)
             r["vcenter"] = vc_name
-            r.update(check_host(inv, vc_name, host, p["manage_ssh"]))
-            r["vcenter_cert_sha256"] = vc_cert_sha256(host)
+            state = check_host(inv, vc_name, host, p["manage_ssh"])
+            recorded = str(it.get("host_uuid", "")).strip().lower()
+            if not recorded or recorded != state["host_uuid"]:
+                raise RuntimeError(coded_error("SA-VMCERT-33", "%s: the CSR was made on a host with UUID %s, vCenter's %s has UUID %s now - not the "
+                                                               "same host (or the run's request.json lacks it): run VMware - ESXi CSR over SSH again"
+                                               % (name, recorded or "unknown", name, state["host_uuid"])))
+            r.update(state)
+            r["vcenter_cert_sha256"] = vc_cert_sha256(host, inv.vc[vc_name]["content"])
             if r["vcenter_cert_sha256"] and r["vcenter_cert_sha256"] == str(cert["sha256"]).lower():
                 r.update(status="installed already", reason="vCenter shows this certificate on the host already")
                 continue
@@ -558,7 +592,8 @@ def run_plan(inv, items, p, bundle_cas):
         except Exception as e:                      # noqa: BLE001
             text = str(e) if isinstance(e, RuntimeError) else fault_text(e)
             code = code_of(text)
-            r.update(status="failed" if code in ("SA-VMCERT-04", "SA-VMCERT-08", "SA-VMCERT-20", "SA-VMCERT-31") else "held", code=code, reason=text)
+            r.update(status="failed" if code in ("SA-VMCERT-04", "SA-VMCERT-08", "SA-VMCERT-20", "SA-VMCERT-31", "SA-VMCERT-33") else "held",
+                     code=code, reason=text)
     return out
 
 
@@ -620,72 +655,93 @@ def reconnect(host, thumbprint, wait, sleep, clock):
     return False, "the reconnect did not finish in %d s" % wait
 
 
-def verify_one(inv, it, p, tls=tls_der, sleep=time.sleep, clock=time.time):
-    """One host after the SSH install (or put-back): port 443 serves sha256, vCenter connected (reconnected if it dropped),
-    vCenter shows it (vcenter_shows). -> the record."""
+def verify_one(inv, it, p, tls=tls_der, sleep=time.sleep, clock=time.time, check_mode=False):
+    """One host after the SSH install (or put-back). 1. port 443 must serve sha256 - on its own, vCenter or not (a put-back
+    whose pre-install fingerprint is unknown: the port must answer). 2. vCenter must show the host connected - reconnected
+    with the new thumbprint when it dropped (not in check mode: reported only). 3. vCenter must show the certificate
+    (vcenter_shows; '' from vCenter counts as not shown). -> {status verified|failed, tls_ok, vcenter_ok, code, reason, done}."""
     name = str(it.get("name", "")).strip()
     want = str(it.get("sha256", "")).lower()
-    thumb = str(it.get("sha1", "") or "")
+    thumb = colon_thumbprint(it.get("sha1", ""))
     r = {"name": name, "vcenter": "", "status": "", "code": "", "reason": "", "done": [], "tls_sha256": "", "vcenter_sha256": "",
-         "connection": ""}
+         "connection": "", "tls_ok": False, "vcenter_ok": False}
     endpoint, port = tls_endpoint(name, p["host_port"], p["host_tls_map"])
     label = "port %d" % int(p["host_port"])
     if (endpoint, port) != (name, int(p["host_port"])):
         label += " (read at %s:%d)" % (endpoint, port)
     deadline = clock() + int(p["host_wait"])
-    try:
-        vc_name, host = inv.find(name)
-        r["vcenter"] = vc_name
-    except Exception as e:                      # noqa: BLE001
-        return dict(r, status="failed", code="SA-VMCERT-04", reason=str(e) if isinstance(e, RuntimeError) else fault_text(e))
-    # 1. the port (no sha256 wanted - after a put-back whose old fingerprint vCenter never gave: the port must answer)
+    # 1. the port
     last = ""
     while True:
         try:
             got = der_sha256(tls(endpoint, port, inv.timeout))
             r["tls_sha256"] = got
             if got == want or not want:
+                r["tls_ok"] = True
                 r["done"].append("%s serves %s" % (label, "it" if want else ("a certificate (sha256 %s...)" % got[:16])))
                 break
             last = "%s serves sha256 %s, not %s" % (label, got[:16] + "...", want[:16] + "...")
         except Exception as e:                  # noqa: BLE001
             last = "%s does not answer (%s)" % (label, e)
         if clock() >= deadline:
-            return dict(r, status="failed", code="SA-VMCERT-17", reason="after %d s %s: hostd did not come back with the certificate" % (
+            r.update(status="failed", code="SA-VMCERT-17", reason="after %d s %s: the services did not come back with the certificate" % (
                 int(p["host_wait"]), last))
+            break
         sleep(POLL)
     # 2. vCenter's connection to the host
+    try:
+        vc_name, host = inv.find(name)
+        r["vcenter"] = vc_name
+    except Exception as e:                      # noqa: BLE001
+        text = str(e) if isinstance(e, RuntimeError) else fault_text(e)
+        r["done"].append("vCenter could not be asked: %s" % text)
+        if r["status"] != "failed":
+            r.update(status="failed", code="SA-VMCERT-17", reason="vCenter could not be asked about %s (%s): reconnect the host in the vSphere "
+                                                                   "Client (Connection > Connect, accept the new thumbprint) once vCenter is back" % (name, text))
+        return r
+    if not r["tls_ok"]:
+        r["connection"] = str(_safe_attr(host, "runtime", "connectionState", default="unknown"))
+        return r
     reconnected = False
     while True:
         state = str(_safe_attr(host, "runtime", "connectionState", default="unknown"))
         r["connection"] = state
         if state == "connected":
             break
+        if check_mode:
+            r.update(status="failed", code="SA-VMCERT-17", reason="vCenter %s shows the host %s (a dry run reconnects nothing)" % (vc_name, state))
+            return r
         if state in ("disconnected", "notResponding") and not reconnected:
             reconnected = True
             ok, text = reconnect(host, thumb, max(10, int(deadline - clock())), sleep, clock)
             r["done"].append("the host had dropped in vCenter %s: %s" % (vc_name, text))
             continue
-        if clock() >= deadline:
-            return dict(r, status="failed", code="SA-VMCERT-17", reason="vCenter %s shows the host %s after %d s: reconnect it in the vSphere "
-                                                                       "Client (Connection > Connect) and accept the new thumbprint" % (
-                                                                           vc_name, state, int(p["host_wait"])))
+        if clock() >= deadline or reconnected:
+            r.update(status="failed", code="SA-VMCERT-17", reason="vCenter %s shows the host %s: reconnect it in the vSphere Client (Connection > "
+                                                                   "Connect) and accept the new thumbprint; the certificate stays on the host, the staged key too"
+                     % (vc_name, state))
+            return r
         sleep(POLL)
     # 3. what vCenter shows of the certificate
+    content = inv.vc[vc_name]["content"]
     forced = False
     while True:
-        shown = vc_cert_sha256(host)
+        shown = vc_cert_sha256(host, content)
         r["vcenter_sha256"] = shown
-        if shown == want:
+        if shown == want and want:
             r["done"].append("vCenter %s shows it" % vc_name)
-            break
-        if not shown:
-            r["done"].append("vCenter %s shows the host connected (it does not give the certificate itself)" % vc_name)
+            r["vcenter_ok"] = True
             break
         if not p["vcenter_shows"]:
-            r["done"].append("vCenter %s shows the host connected; its copy of the certificate is another one (vcenter_shows is off)" % vc_name)
+            r["done"].append("vCenter %s shows the host connected; its copy of the certificate is %s (vmware_esxi_ssh_vcenter_shows is off: "
+                             "not required)" % (vc_name, ("another one (%s...)" % shown[:16]) if shown else "not given"))
+            r["vcenter_ok"] = True
             break
-        if not forced:
+        if check_mode:
+            r.update(status="failed", code="SA-VMCERT-17", reason="vCenter %s shows %s (a dry run reconnects nothing)" % (
+                vc_name, ("another certificate (%s...)" % shown[:16]) if shown else "no certificate"))
+            return r
+        if not forced and shown:
             forced = True
             try:
                 task = host.DisconnectHost_Task()
@@ -695,12 +751,27 @@ def verify_one(inv, it, p, tls=tls_der, sleep=time.sleep, clock=time.time):
                 r["done"].append("the disconnect before a fresh reconnect failed: %s" % fault_text(e))
             ok, text = reconnect(host, thumb, max(10, int(deadline - clock())), sleep, clock)
             r["done"].append("vCenter %s still showed the old certificate: disconnected and %s" % (vc_name, text))
+            if not ok:
+                r.update(status="failed", code="SA-VMCERT-17", reason="vCenter %s could not reconnect %s after the certificate change: %s - reconnect "
+                                                                       "it in the vSphere Client (Connection > Connect) and accept the new thumbprint; the "
+                                                                       "certificate stays on the host, the staged key too" % (vc_name, name, text))
+                return r
             continue
-        if clock() >= deadline:
-            return dict(r, status="failed", code="SA-VMCERT-17", reason="vCenter %s still shows another certificate on %s after %d s (%s...)" % (
-                vc_name, name, int(p["host_wait"]), shown[:16]))
+        if clock() >= deadline or forced or not shown:
+            r.update(status="failed", code="SA-VMCERT-17", reason="vCenter %s shows %s on %s: reconnect the host in the vSphere Client (Connection > "
+                                                                   "Connect) and accept the new thumbprint; the certificate stays on the host, the staged key too"
+                     % (vc_name, ("another certificate (%s...)" % shown[:16]) if shown else "no certificate", name))
+            return r
         sleep(POLL)
     return dict(r, status="verified")
+
+
+def colon_thumbprint(sha1):
+    """vSphere's SSL thumbprint: SHA-1 as colon-separated upper-case octets (AA:BB:...); 40 hex digits are converted."""
+    t = re.sub(r"[^0-9A-Fa-f]", "", str(sha1 or "")).upper()
+    if len(t) != 40:
+        return ""
+    return ":".join(t[i:i + 2] for i in range(0, 40, 2))
 
 
 def main():
@@ -743,7 +814,7 @@ def main():
             module.fail_json(msg=coded_error("SA-VMCERT-15", "cert_install_ca_bundle %s holds no CA certificates" % bpath))
     inv = Inventory(p["vcenters"], p["validate_certs"], p["timeout"])
     try:
-        if inv.all_failed():
+        if inv.all_failed() and p["action"] != "verify":   # verify: the port is checked on its own, vCenter or not
             module.fail_json(msg="; ".join(s["error"] for s in inv.statuses if s["error"]), vcenters=inv.statuses)
         if p["action"] == "prepare":
             hosts = run_prepare(module, inv, p["items"], p)
@@ -756,7 +827,7 @@ def main():
         if p["action"] == "add_roots":
             res = run_add_roots(module, inv, p["items"])
             module.exit_json(changed=any(r["status"] == "added" for r in res), roots=res, vcenters=inv.statuses)
-        res = [verify_one(inv, it, p) for it in p["items"]]
+        res = [verify_one(inv, it, p, check_mode=module.check_mode) for it in p["items"]]
         module.exit_json(changed=False, verified=res, vcenters=inv.statuses)
     finally:
         inv.close()
