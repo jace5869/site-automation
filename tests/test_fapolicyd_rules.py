@@ -408,6 +408,90 @@ class PlanTest(unittest.TestCase):
             fr.run = orig
 
 
+RUNTIME_I = """----
+type=PROCTITLE msg=audit(12/03/2026 10:15:01.120:701) : proctitle=/usr/bin/conmon --api-version 1 -c 0123456789ab
+type=PATH msg=audit(12/03/2026 10:15:01.120:701) : item=0 name=/lib64/libsystemd.so.0 inode=1 dev=fd:00 obj=system_u:object_r:lib_t:s0 nametype=NORMAL
+type=SYSCALL msg=audit(12/03/2026 10:15:01.120:701) : arch=x86_64 syscall=openat success=no exit=EPERM ppid=99030 pid=99031 uid=root comm=3 exe=/ subj=system_u:system_r:container_runtime_t:s0
+type=FANOTIFY msg=audit(12/03/2026 10:15:01.120:701) : resp=deny fan_type=rule_info fan_info=17 subj_trust=no obj_trust=yes
+"""
+FIELD_RULE = "allow perm=open uid=0 trust=0 comm=3 : ftype=application/x-sharedlib trust=1"
+
+
+class RuntimeTest(unittest.TestCase):
+    """1.157.0: a container runtime run from memory (exe=/) denied a trusted shared library - the field's own rule, in
+    05-site-container-runtime.rules, through the approval flow; never 'allow perm=open exe=/ : path=...'."""
+
+    def read(self, d, audit):
+        class M(object):
+            params = {"since": "today", "dir": d, "own_rules": "36-site-approved.rules", "own_trust": "site-approved", "never_edit": [],
+                      "labels": r"(^|:)(container_[a-z0-9_]*_t|spc_t)(:|$)", "programs": ["podman", "crun", "runc", "conmon"],
+                      "paths": [], "user_dirs": ["/home/"], "hash_max_mb": 1, "max_groups": 10, "timeout": 5,
+                      "offer": [], "storage_conf": os.path.join(d, "no-storage.conf")}
+
+            @staticmethod
+            def get_bin_path(name):
+                return None
+        with open(os.path.join(d, "fapolicyd.conf"), "w") as f:
+            f.write("permissive = 0\n")
+        saved = fr.run
+
+        def run(args, t):
+            if args[:2] == ["rpm", "-q"] and args[-1] == "fapolicyd" and len(args) == 3:
+                return 0, "fapolicyd-1.4.5", ""
+            if args[0] == "systemctl":
+                return 0, "active", ""
+            if args[0] == "ausearch":
+                return 0, audit, ""
+            return 1, "", "<no matches>"
+        fr.run = run
+        try:
+            return fr.Reader(M()).read()
+        finally:
+            fr.run = saved
+
+    def test_offered_then_already_in(self):
+        with tempfile.TemporaryDirectory() as d:
+            for x in ("rules.d", "trust.d"):
+                os.mkdir(os.path.join(d, x))
+            r = self.read(d, RUNTIME_I)
+            rules = [c for c in r["changes"] if c["kind"] == "rule"]
+            self.assertEqual([(c["line"], c.get("file")) for c in rules], [("allow rule: " + FIELD_RULE, "05-site-container-runtime.rules")])
+            self.assertIn("/ (run from memory: /usr/bin/conmon)", rules[0]["why"])
+            self.assertFalse(any("exe=/ " in c["line"] for c in r["changes"]))
+            self.assertEqual(r["blocks"][0]["where"], "container runtime run from memory")
+            self.assertEqual((r["runtime_rules"], r["runtime_rules_exists"]), (os.path.join(d, "rules.d", "05-site-container-runtime.rules"), False))
+            # the plan: its own file, and the way back takes the file out again (it did not exist)
+            plan = ff.fapolicyd_rules_job_plan(r, ["allow rule: " + FIELD_RULE])
+            self.assertEqual((plan["add"], plan["add_runtime"], plan["action"]), ([], [FIELD_RULE], "rules"))
+            self.assertEqual(ff.fapolicyd_rules_job_backups(plan, r), [])
+            self.assertIn("rm -f %s/rules.d/05-site-container-runtime.rules || rc=1" % d, ff.fapolicyd_rules_job_rollback(plan, r, "/tmp/b"))
+            # the user's hand-made file (the same line): nothing offered, "already in"
+            with open(os.path.join(d, "rules.d", "05-site-container-runtime.rules"), "w") as f:
+                f.write(FIELD_RULE + "\n")
+            r = self.read(d, RUNTIME_I)
+            self.assertFalse([c for c in r["changes"] if c["kind"] == "rule"])
+            self.assertIn("already in 05-site-container-runtime.rules", r["blocks"][0]["note"])
+            self.assertEqual(r["runtime_managed"], [FIELD_RULE])
+            self.assertFalse([x for x in r["review"] if x["file"] == "05-site-container-runtime.rules"])
+            plan = ff.fapolicyd_rules_job_plan(dict(r, changes=[{"kind": "rule", "rule": "x", "file": "05-site-container-runtime.rules",
+                                                                  "line": "allow rule: allow perm=open uid=0 trust=0 comm=4 : ftype=application/x-sharedlib trust=1"}]),
+                                               ["allow rule: allow perm=open uid=0 trust=0 comm=4 : ftype=application/x-sharedlib trust=1"])
+            self.assertEqual(ff.fapolicyd_rules_job_backups(plan, r), [[r["runtime_rules"], "runtime.rules"]])
+            self.assertIn("cp -p /tmp/b/runtime.rules %s || rc=1" % r["runtime_rules"], ff.fapolicyd_rules_job_rollback(plan, r, "/tmp/b"))
+
+    def test_not_a_container_is_by_hand(self):
+        with tempfile.TemporaryDirectory() as d:
+            for x in ("rules.d", "trust.d"):
+                os.mkdir(os.path.join(d, x))
+            text = RUNTIME_I.replace("container_runtime_t", "unconfined_service_t").replace("/usr/bin/conmon", "/usr/bin/foo")
+            r = self.read(d, text)
+            self.assertFalse([c for c in r["changes"] if c["kind"] in ("rule", "trust", "reload")])
+            self.assertTrue(any("run from memory" in x and "not a container's" in x for x in r["by_hand"]), r["by_hand"])
+
+    def test_job_file_text(self):
+        self.assertTrue(ff.fapolicyd_rules_job_file([], [FIELD_RULE], "playbooks/fapolicyd.yml", "a container runtime").endswith(FIELD_RULE + "\n"))
+
+
 class WorkflowTest(unittest.TestCase):
     def test_plan_per_host_and_held(self):
         enforcing = host()

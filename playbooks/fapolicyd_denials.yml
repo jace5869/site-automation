@@ -68,13 +68,15 @@
         # closed); the workbook (report_email_xlsx) has all the denials and all the hosts
         _report: >-
           {{ ansible_play_hosts_all | map('extract', hostvars) | list
-             | fapolicyd_denials_report(ansible_play_hosts_all, fapolicyd_since, site_report_title | default(''), false) }}
+             | fapolicyd_denials_report(ansible_play_hosts_all, fapolicyd_since, site_report_title | default(''), false,
+                                       run_time=now(fmt='%Y-%m-%d %H:%M:%S')) }}
         _report_web: >-
           {{ (_fad_web | combine({'sections': [_fad_sv] + (_fad_web.sections | default([]))}))
              if report_servers_view | default(true) | bool else _fad_web }}
         _fad_web: >-
           {{ ansible_play_hosts_all | map('extract', hostvars) | list
-             | fapolicyd_denials_report(ansible_play_hosts_all, fapolicyd_since, site_report_title | default(''), true) }}
+             | fapolicyd_denials_report(ansible_play_hosts_all, fapolicyd_since, site_report_title | default(''), true,
+                                       run_time=now(fmt='%Y-%m-%d %H:%M:%S')) }}
         _fad_sv: >-
           {{ ansible_play_hosts_all | map('extract', hostvars) | list
              | fapolicyd_server_view(ansible_play_hosts_all, {'since': fapolicyd_since, 'zone': report_time_zone | default('')}) }}

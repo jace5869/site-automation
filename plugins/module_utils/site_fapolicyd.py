@@ -65,10 +65,12 @@ def parse_events(text):
             continue
         kind = line[5:].split(" ", 1)[0]
         head, _, body = line.partition(" : ")
+        if not body and "): " in line:                 # ausearch without -i: msg=audit(...): k=v ...
+            head, _, body = line.partition("): ")
         m = re.search(r"msg=audit\(([^)]*)\)", head)
         stamp = m.group(1).rsplit(":", 1)[0] if m else ""
         if cur is None:
-            cur = {"syscall": {}, "paths": [], "cwd": "", "fan": {}, "time": stamp.rsplit(".", 1)[0]}
+            cur = {"syscall": {}, "paths": [], "cwd": "", "fan": {}, "time": stamp.rsplit(".", 1)[0], "proctitle": ""}
         kv = dict((k, v.strip('"')) for k, v in KV.findall(body))
         if kind == "SYSCALL":
             cur["syscall"] = kv
@@ -78,9 +80,57 @@ def parse_events(text):
             cur["cwd"] = kv.get("cwd", "")
         elif kind == "FANOTIFY":
             cur["fan"] = kv
+        elif kind == "PROCTITLE":
+            cur["proctitle"] = proctitle_text(body.partition("proctitle=")[2])
     if cur:
         events.append(cur)
     return [e for e in events if e["fan"]]
+
+
+def proctitle_text(value):
+    """A PROCTITLE record's value as the command line: ausearch -i writes it as text; without -i it is hex, the arguments
+    split by NUL bytes (or quoted text when it had no space)."""
+    v = str(value or "").strip()
+    if v.startswith('"') and v.endswith('"') and len(v) > 1:
+        return v[1:-1]
+    if v and len(v) % 2 == 0 and re.match(r"^[0-9A-Fa-f]+$", v):
+        try:
+            return " ".join(x for x in bytes.fromhex(v).decode("utf-8", "replace").split("\0") if x)
+        except ValueError:
+            return v
+    return v
+
+
+def from_memory(exe):
+    """1.157.0: the program has no file of its own to name - it runs from memory (exe=/: a container runtime running a
+    copy of itself, a memfd, a deleted file)."""
+    exe = str(exe or "")
+    return exe == "/" or exe.startswith("/memfd:") or exe.endswith(" (deleted)")
+
+
+def real_exe(exe, isfile=os.path.isfile):
+    """1.157.0: exe= may name it - an existing regular file on this host (never '/', a memfd, a deleted file, a
+    container's own path that names nothing here)."""
+    if from_memory(exe) or not str(exe or "").startswith("/"):
+        return False
+    try:
+        return bool(isfile(exe))
+    except (OSError, ValueError):
+        return False
+
+
+def proctitle_program(e):
+    """The program of the event's command line (its first word), '' when the record has none."""
+    return (str(e.get("proctitle") or "").split() or [""])[0]
+
+
+def program_label(exe, proctitle=""):
+    """1.157.0: a program as a report shows it - one run from memory says so, with its command line's program."""
+    exe = str(exe or "")
+    if exe and from_memory(exe) and exe.startswith("/"):
+        prog = (str(proctitle or "").split() or [""])[0]
+        return "%s (run from memory%s)" % (exe, (": " + prog) if prog else "")
+    return exe
 
 
 def event_path(e):
@@ -208,8 +258,16 @@ def why_container(e, path, obj, labels, programs, paths, cgroup_of):
     return why, cid
 
 
-def propose(exe, path, perm, scope, with_exe):
-    """(the narrowest allow rule for this group, or '', and a note why not / what it opens)."""
+def propose(exe, path, perm, scope, with_exe, isfile=os.path.isfile):
+    """(the narrowest allow rule for this group, or '', and a note why not / what it opens). 1.157.0: exe= only for a
+    program that is a file on this host - one run from memory (exe=/, a memfd, deleted) or a container's own path is for a
+    person, never exe=/ (and never all, which would open the file to every program)."""
+    if with_exe and not real_exe(exe, isfile):
+        if from_memory(exe):
+            return "", "the program runs from memory (exe=%s): no rule can name it - decide by hand" % exe
+        if not str(exe or "").startswith("/"):
+            return "", "the program's full path is not in the audit record: decide by hand"
+        return "", "the program %s is not a file on this host (a container's own path): no rule can name it - decide by hand" % exe
     if not path.startswith("/"):
         return "", "the file's full path is not in the audit record: add a rule by hand"
     obj = "path=%s" % path
@@ -223,13 +281,75 @@ def propose(exe, path, perm, scope, with_exe):
     if not SAFE.match(obj.split("=", 1)[1]):
         return "", "the path has a space or a character a rule cannot hold: add a rule by hand"
     subj = "all"
-    if with_exe and exe.startswith("/"):
+    if with_exe:
         if not SAFE.match(exe):
             return "", "the program's path has a character a rule cannot hold: add a rule by hand"
         subj = "exe=%s" % exe
     if subj == "all":
         note = (note + "; " if note else "") + "any program on the host may then use this file"
     return "allow perm=%s %s : %s" % (perm, subj, obj), note
+
+
+# 1.157.0: a container runtime that runs a copy of itself from memory (exe=/) and is denied a trusted shared library - the
+# rule the field loaded by hand, in its own file: it must sort before the stock rules (the job's 36-site-approved.rules is
+# reached after 30-patterns, which denies it first)
+RUNTIME_RULES = "05-site-container-runtime.rules"
+RUNTIME_RULE = "allow perm=open uid=%s trust=0 comm=%s : ftype=application/x-sharedlib trust=1"
+COMM = re.compile(r"^[A-Za-z0-9._+:@-]{1,15}$")
+TRUST_YES = ("yes", "1")
+TRUST_NO = ("no", "0")
+SHARED_LIB = re.compile(r"\.so(\.[0-9.]+)?$")
+
+
+def uid_number(uid, getpwnam=None):
+    """The audit record's uid as a number: raw '0', or ausearch -i's 'root' (looked up); '' when it cannot be told."""
+    uid = str(uid or "").strip()
+    if uid.isdigit():
+        return uid
+    if not uid or uid in ("unset", "?", "(none)"):
+        return ""
+    if uid == "root":
+        return "0"
+    try:
+        import pwd
+        return str((getpwnam or pwd.getpwnam)(uid).pw_uid)
+    except (KeyError, ImportError, TypeError):
+        return ""
+
+
+def runtime_rule(e, path, obj, labels, programs, parent_of=None, getpwnam=None):
+    """1.157.0: (the rule, why) for "container runtime run from memory" - the program has no file (exe=/), it is a
+    container's (its SELinux label, or its command line's or parent's program is a container program), it is untrusted
+    (subj_trust no) and the file it was denied is a trusted shared library opened (obj_trust yes); ('', why not) when it
+    runs from memory but is not that; (None, '') when the program has a file (not this case)."""
+    sc, fan = e.get("syscall") or {}, e.get("fan") or {}
+    exe = sc.get("exe", "")
+    if not from_memory(exe):
+        return None, ""
+    prog = proctitle_program(e)
+    parent = (parent_of(sc.get("ppid", "")) if parent_of else "") or ""
+    why = []
+    if labels and (labels.search(sc.get("subj", "")) or labels.search(obj or "")):
+        why.append("container SELinux label")
+    if os.path.basename(prog) in programs:
+        why.append("its command line is %s" % os.path.basename(prog))
+    if os.path.basename(parent) in programs:
+        why.append("its parent is %s" % os.path.basename(parent))
+    label = program_label(exe, e.get("proctitle"))
+    if not why:
+        return "", "%s is not a container's (no container label, program or parent): decide by hand" % label
+    if perm_of(sc.get("syscall", "")) != "open":
+        return "", "%s was denied running a file, not opening a library: decide by hand" % label
+    if str(fan.get("obj_trust", "")).lower() not in TRUST_YES or str(fan.get("subj_trust", "")).lower() not in TRUST_NO:
+        return "", "%s: the file is not a trusted one opened by an untrusted program: decide by hand" % label
+    if not (SHARED_LIB.search(path or "") or ":lib_t:" in (obj or "")):
+        return "", "%s: %s is not a shared library: decide by hand" % (label, path or "?")
+    uid = uid_number(sc.get("uid", ""), getpwnam)
+    comm = str(sc.get("comm", ""))
+    if not uid or not COMM.match(comm):
+        return "", "%s: its user (%s) or name (comm=%s) cannot go in a rule: decide by hand" % (label, sc.get("uid", "?"), comm or "?")
+    return RUNTIME_RULE % (uid, comm), ("container runtime run from memory (%s): %s, uid %s, comm %s - trusted shared "
+                                         "libraries only, in %s (before the stock rules)" % (label, ", ".join(why), uid, comm, RUNTIME_RULES))
 
 
 def _values(text):

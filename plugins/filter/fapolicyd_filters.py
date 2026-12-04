@@ -170,16 +170,75 @@ def _groups(hv):
     text = str(_get(reg, "stdout", "") if hasattr(reg, "__contains__") else "")
     out = {}
     for e in _audit.parse_events(text):
-        if str(e["fan"].get("resp", "")) != "deny":
+        if str(e["fan"].get("resp", "")).lower() not in _audit.DENY_RESP:      # 1.157.0: raw resp=2 too
             continue
         path = _audit.event_path(e)[0]
-        exe = str(e["syscall"].get("exe", "")) or "(unknown)"
+        # 1.157.0: a program run from memory (exe=/) is named by its command line - ACT's exe list misses it
+        exe = _audit.program_label(str(e["syscall"].get("exe", "")), e.get("proctitle")) or "(unknown)"
         g = out.setdefault((exe, path or "(unknown)"), {"count": 0, "last": "", "ex": []})
         g["count"] += 1
         g["last"] = max(g["last"], _when(e["time"]))
         if len(g["ex"]) < 3:         # the newest lines are not kept apart: three of the first are enough to show the kind
             g["ex"].append({"time": _when(e["time"]), "sort": str(e["time"]), "message": "denied %s -> %s" % (exe, path or "(unknown)")})
     return out
+
+
+def _prog(p):
+    """A program for a column, a filter or the top line: its base name - one run from memory as a whole
+    ('/ (run from memory: /usr/bin/conmon)')."""
+    p = str(p or "")
+    if "(run from memory" in p:
+        return p
+    return p.rsplit("/", 1)[-1] or p
+
+
+def _run_time(hv, run_time=""):
+    """1.157.0: when the host's denials were read - its ausearch task's end (the host's clock), else the run's time given,
+    else now (the controller) -> datetime."""
+    reg = _get(hv, "_fa_denials")
+    for k in ("end", "start"):
+        v = str(_get(reg, k, "") if hasattr(reg, "__contains__") else "")
+        try:
+            return datetime.datetime.strptime(v.split(".")[0], "%Y-%m-%d %H:%M:%S")
+        except ValueError:
+            continue
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M"):
+        try:
+            return datetime.datetime.strptime(str(run_time or "").split(".")[0].replace("Z", ""), fmt)
+        except ValueError:
+            continue
+    return datetime.datetime.now()
+
+
+def denial_window(since, end):
+    """1.157.0: the ausearch -ts keyword and the time it was read -> (from, to) as the report says them: today ->
+    00:00 of that day, yesterday -> 00:00 the day before, recent -> 10 minutes before, this-month / this-year -> their
+    first day; boot, this-week and anything else as the keyword (from 'boot'); a date given ('11/30/2026 [08:00:00]') as it."""
+    k = str(since or "today").strip()
+    day = end.replace(hour=0, minute=0, second=0, microsecond=0)
+    start = {"today": day, "yesterday": day - datetime.timedelta(days=1), "recent": end - datetime.timedelta(minutes=10),
+             "this-month": day.replace(day=1), "this-year": day.replace(month=1, day=1)}.get(k)
+    if start is None:
+        for fmt in ("%m/%d/%Y %H:%M:%S", "%m/%d/%Y", "%m/%d/%y %H:%M:%S", "%m/%d/%y"):
+            try:
+                start = datetime.datetime.strptime(k, fmt)
+                break
+            except ValueError:
+                continue
+    return (start.strftime("%Y-%m-%d %H:%M") if start else k), end.strftime("%Y-%m-%d %H:%M")
+
+
+def _denials_read(hv):
+    """1.157.0: the host's ausearch came back (matches, rc 0, or none, rc 1) - else its denials were not read."""
+    reg = _get(hv, "_fa_denials")
+    if not hasattr(reg, "__contains__") or "rc" not in reg:
+        return False
+    if _get(reg, "skipped") or _get(reg, "unreachable"):
+        return False
+    try:
+        return int(reg["rc"]) in (0, 1)
+    except (TypeError, ValueError):
+        return False
 
 
 def _verdict(h, program, path):
@@ -242,10 +301,10 @@ def _hosts_cell(names, n=2):
 def _denial_rows(m, top=None):
     rows, cell_status, tips, filt = [], [], [], []
     for x in m["rows"][:top]:
-        rows.append([x["program"].rsplit("/", 1)[-1] or x["program"], x["file"], x["count"], _hosts_cell(x["hosts"]), x["last"] or "-", x["verdict"]])
+        rows.append([_prog(x["program"]), x["file"], x["count"], _hosts_cell(x["hosts"]), x["last"] or "-", x["verdict"]])
         cell_status.append(["", "", "warning", "", "", x["status"]])
         tips.append([x["program"], x["file"], "", ", ".join(x["hosts"]), "", ""])
-        filt.append([[_short(h) for h in x["hosts"]], [x["program"].rsplit("/", 1)[-1] or x["program"]]])
+        filt.append([[_short(h) for h in x["hosts"]], [_prog(x["program"])]])
     return rows, cell_status, tips, filt
 
 
@@ -254,7 +313,7 @@ def _top_sections(m):
     lines = []
     progs = sorted(m["by_program"].items(), key=lambda kv: (-kv[1]["count"], kv[0]))[:TOP]
     if progs:
-        lines.append("Top programs: " + ", ".join("%s %d (%d host%s)" % (p.rsplit("/", 1)[-1] or p, v["count"], len(v["hosts"]), "" if len(v["hosts"]) == 1 else "s")
+        lines.append("Top programs: " + ", ".join("%s %d (%d host%s)" % (_prog(p), v["count"], len(v["hosts"]), "" if len(v["hosts"]) == 1 else "s")
                                                   for p, v in progs))
     hosts = sorted(m["by_host"].items(), key=lambda kv: (-kv[1]["count"], kv[0]))[:TOP]
     if hosts:
@@ -331,31 +390,36 @@ def _block_items(hostvars_list, names):
     for n, hv in zip(names, hostvars_list):
         fr = _get(hv, "_fr")
         for g in (fr.get("blocks") if hasattr(fr, "get") else None) or []:
-            x = groups.setdefault((g.get("exe") or "?", g.get("path") or "?"), {"file": g.get("path") or "?", "count": 0, "hosts": [], "examples": []})
+            x = groups.setdefault((g.get("program") or g.get("exe") or "?", g.get("path") or "?"), {"file": g.get("path") or "?", "count": 0, "hosts": [], "examples": []})
             x["count"] += int(g.get("count") or 0)
             if n not in x["hosts"]:
                 x["hosts"].append(n)
             x["examples"].append({"time": str(g.get("last") or ""), "sort": str(g.get("last") or ""), "host": _short(n),
-                                  "message": "%s %s -> %s (%s) x%d" % ("blocked" if g.get("kind") == "denied" else "would block", g.get("exe") or "?",
+                                  "message": "%s %s -> %s (%s) x%d" % ("blocked" if g.get("kind") == "denied" else "would block", g.get("program") or g.get("exe") or "?",
                                                                       g.get("path") or "?", g.get("perm", "?"), int(g.get("count") or 0))})
     rows = sorted(groups.values(), key=lambda x: (-x["count"], x["file"]))
     return _items(rows)
 
 
-def fapolicyd_denials_report(hostvars_list, names, since="today", title="", web=True, top=None):
+def fapolicyd_denials_report(hostvars_list, names, since="today", title="", web=True, top=None, run_time=""):
     """[hostvars of each host], [their names], the ausearch -ts keyword, the title -> roles/site_email's _report. web: the
-    website's page (everything); not web: the email (the tiles, the top of the table, the hosts with a problem)."""
+    website's page (everything); not web: the email (the tiles, the top of the table, the hosts with a problem).
+    run_time: when the job ran (a host's own ausearch end time wins) - the "No denials" line names the window."""
     m = _denial_model(hostvars_list, names)
+    hv_of = dict(zip(names, hostvars_list))
     hosts, read = m["hosts"], m["read"]
     unread = [h["host"] for h in hosts if h["state"] == "not read"]
     missing = [h["host"] for h in hosts if h["state"] == "not installed"]
     problem = sorted([h for h in read if h["status"] != "ok"], key=lambda h: (ORDER[h["status"]], -h["count"], h["host"]))
-    quiet = [h["host"] for h in read if h["status"] == "ok"]
+    quiet_all = [h["host"] for h in read if h["status"] == "ok"]
+    # 1.157.0: a host whose ausearch did not come back is not read - never in the green line
+    quiet = [x for x in quiet_all if _denials_read(hv_of.get(x, {}))]
+    blind = [x for x in quiet_all if x not in quiet]
     denied = [h for h in read if h["count"]]
     down = [h for h in read if h["active"] != "active"]
     noaudit = [h for h in read if h["auditd"] != "active"]
     total = sum(h["count"] for h in read)
-    status = "critical" if down else ("warning" if problem or unread else "ok")
+    status = "critical" if down else ("warning" if problem or unread or blind else "ok")
     head = []
     if denied:
         head.append("%d host(s) with denials" % len(denied))
@@ -363,6 +427,8 @@ def fapolicyd_denials_report(hostvars_list, names, since="today", title="", web=
         head.append("fapolicyd not running on %d" % len(down))
     if noaudit:
         head.append("auditd not running on %d" % len(noaudit))
+    if blind:
+        head.append("denials not read on %d" % len(blind))
     report = {
         "title": "%s: %s" % (title or "fapolicyd denials", ", ".join(head) if head else "no denials since %s" % since),
         "head_counts": [[n, w, st] for n, w, st in ((len(denied), "hosts with denials" if len(denied) != 1 else "host with denials", "warning"),
@@ -393,7 +459,7 @@ def fapolicyd_denials_report(hostvars_list, names, since="today", title="", web=
                "rows": rows, "cell_status": cell_status, "tips": tips, "kinds": ["", "path", "num", "", "nw", ""]}
         if web:
             sec["filters"] = [{"label": "Host", "options": sorted(set(_short(h["host"]) for h in read if h["groups"]))},
-                              {"label": "Program", "options": sorted(set(x["program"].rsplit("/", 1)[-1] or x["program"] for x in m["rows"]))}]
+                              {"label": "Program", "options": sorted(set(_prog(x["program"]) for x in m["rows"]))}]
             sec["row_filters"] = filt
         secs.append(sec)
     elif denied:       # hosts counted denials, but no ausearch text came back (an older run of the job): the totals only
@@ -402,7 +468,7 @@ def fapolicyd_denials_report(hostvars_list, names, since="today", title="", web=
     if problem:
         hrows, hstatus, hcell = [], [], []
         for h in problem:
-            hrows.append([h["host"], h["active"], h["auditd"], h["count"], ", ".join(sorted(set(p.rsplit("/", 1)[-1] for p, _ in h["groups"]))) or "-",
+            hrows.append([h["host"], h["active"], h["auditd"], h["count"], ", ".join(sorted(set(_prog(p) for p, _ in h["groups"]))) or "-",
                           _act_word(h["act"])])
             hstatus.append(h["status"])
             hcell.append(["", "ok" if h["active"] == "active" else "critical", "ok" if h["auditd"] == "active" else "warning",
@@ -426,8 +492,17 @@ def fapolicyd_denials_report(hostvars_list, names, since="today", title="", web=
         elif cards:
             secs.extend(cards["email"])
     if quiet:
-        secs.append({"title": "No denials", "status": "ok", "lines": ["%d host(s): fapolicyd running, auditd running, nothing "
-                                                                        "denied since %s - %s" % (len(quiet), since, ", ".join(sorted(quiet)))]})
+        # 1.157.0: the window each host was read over - hosts with the same window on one line
+        windows = {}
+        for x in sorted(quiet):
+            windows.setdefault(denial_window(since, _run_time(hv_of.get(x, {}), run_time)), []).append(x)
+        lines = ["%d host(s): fapolicyd running, auditd running, nothing denied from %s to %s (since %s) - %s"
+                 % (len(hs), w[0], w[1], since, ", ".join(hs)) for w, hs in sorted(windows.items())]
+        secs.append({"title": "No denials", "status": "ok", "lines": lines})
+    if blind:
+        secs.append({"title": "Denials not read", "status": "warning",
+                     "lines": ["not read: %s - fapolicyd and auditd running, but the audit log's denials did not come back "
+                               "(ausearch failed or did not run): look at the host's job output" % ", ".join(sorted(blind))]})
     if missing:
         secs.append({"title": "fapolicyd not installed", "lines": ["%d host(s), not looked at: %s" % (len(missing), ", ".join(sorted(missing)))]})
     if unread:
@@ -800,7 +875,9 @@ def fapolicyd_rules_job_plan(fr, approved, when_enforcing=False):
             "trust_update": [{"path": c["path"], "file": c["file"], "entry": "%s %s %s" % (c["path"], c["size"], c["sha256"])}
                        for c in apply if c["kind"] == "update"],
             "reinstall": [{"package": c["package"], "path": c["path"]} for c in apply if c["kind"] == "reinstall"],
-            "add": [c["rule"] for c in apply if c["kind"] == "rule"], "remove": remove,
+            "add": [c["rule"] for c in apply if c["kind"] == "rule" and not c.get("file")],
+            # 1.157.0: a container runtime run from memory - its own rules file (05-site-container-runtime.rules)
+            "add_runtime": [c["rule"] for c in apply if c["kind"] == "rule" and c.get("file")], "remove": remove,
             "rename": [[c["file"], c["to"]] for c in apply if c["kind"] == "rename"],
             "permissive_to": ([c["to"] for c in apply if c["kind"] == "permissive"] + [""])[0], "action": action,
             "bad": bad, "refused": refused, "not_here": [a for a in want if a not in used and a not in badl], "changed": bool(apply)}
@@ -819,12 +896,12 @@ def fapolicyd_rules_job_edit(text, rules, stamp=""):
     return "\n".join(lines)
 
 
-def fapolicyd_rules_job_file(managed, add, playbook="playbooks/fapolicyd.yml"):
+def fapolicyd_rules_job_file(managed, add, playbook="playbooks/fapolicyd.yml", what="the allow rules approved for this host"):
     """The job's own rules file: the rules in it now, then the approved ones."""
     rules = list(managed or [])
     rules += [r for r in add or [] if r not in rules]
-    return ("# Managed by site-automation (%s): the allow rules approved for this host.\n"
-            "# Do not edit: approve them in fapolicyd_rules_approved and run the job.\n" % playbook) + "".join("%s\n" % r for r in rules)
+    return ("# Managed by site-automation (%s): %s.\n"
+            "# Do not edit: approve them in fapolicyd_rules_approved and run the job.\n" % (playbook, what)) + "".join("%s\n" % r for r in rules)
 
 
 def fapolicyd_rules_job_backups(plan, fr):
@@ -835,6 +912,8 @@ def fapolicyd_rules_job_backups(plan, fr):
     out = []
     if plan.get("add") and fr.get("own_rules_exists"):
         out.append([fr["own_rules"], "own.rules"])
+    if plan.get("add_runtime") and fr.get("runtime_rules_exists"):
+        out.append([fr["runtime_rules"], "runtime.rules"])
     if plan.get("trust") and fr.get("own_trust_exists"):
         out.append([fr["own_trust"], "own.trust"])
     for f in _update_files(plan, fr):
@@ -864,6 +943,8 @@ def fapolicyd_rules_job_rollback(plan, fr, backup):
         put(rules_d + "/" + f, True, "rules." + f)
     if plan.get("add"):
         put(fr.get("own_rules"), fr.get("own_rules_exists"), "own.rules")
+    if plan.get("add_runtime"):
+        put(fr.get("runtime_rules"), fr.get("runtime_rules_exists"), "runtime.rules")
     if plan.get("trust"):
         put(fr.get("own_trust"), fr.get("own_trust_exists"), "own.trust")
     for f in _update_files(plan, fr):
@@ -1003,7 +1084,7 @@ def fapolicyd_rules_job_report(hostvars_list, names, since="today", title="", ch
     if blocks:
         rows, rs = [], []
         for hn, g in sorted(blocks, key=lambda x: (x[1]["kind"] != "denied", -x[1]["count"], x[0])):
-            rows.append([hn, "blocked" if g["kind"] == "denied" else "Low - would be (permissive)", g["exe"] or "?", g["path"] or "?", g["perm"],
+            rows.append([hn, "blocked" if g["kind"] == "denied" else "Low - would be (permissive)", g.get("program") or g["exe"] or "?", g["path"] or "?", g["perm"],
                          g["count"], g.get("last", ""), ("%s. %s" % (g["rule_no"], g["rule"])) if g.get("rule") else (g.get("rule_no") or "?"),
                          g.get("where", ""), g.get("change") or g.get("note") or "-"])
             rs.append("warning" if g["kind"] == "denied" else "low")      # 1.56.0: would-be blocks are Low
@@ -1111,7 +1192,7 @@ def fapolicyd_act_findings(fr, ff=None):
         out.append("fapolicyd is permissive: it blocks nothing, it logs what it would block")
     for g in (fr.get("blocks") or [])[:20]:
         out.append("fapolicyd %s %s -> %s (%s) x%d" % ("blocked" if g.get("kind") == "denied" else "would block",
-                                                      g.get("exe") or "?", g.get("path") or "?", g.get("perm", "?"), g.get("count", 0)))
+                                                      g.get("program") or g.get("exe") or "?", g.get("path") or "?", g.get("perm", "?"), g.get("count", 0)))
     return out
 
 
@@ -1122,7 +1203,7 @@ def fapolicyd_act_evidence(fr, ff=None):
     out = ["### The job's reading of this host (fapolicyd %s%s)" % (fr.get("active", "?"), ", permissive" if fr.get("permissive") else "")]
     for g in fr.get("blocks") or []:
         out.append("- %s %s -> %s (%s) x%d, last %s, rule %s%s; where: %s; the job proposes: %s" % (
-            "blocked" if g.get("kind") == "denied" else "would block", g.get("exe") or "?", g.get("path") or "?", g.get("perm", "?"),
+            "blocked" if g.get("kind") == "denied" else "would block", g.get("program") or g.get("exe") or "?", g.get("path") or "?", g.get("perm", "?"),
             g.get("count", 0), g.get("last", "?"), g.get("rule_no") or "?", (" (%s)" % g["rule"]) if g.get("rule") else "",
             g.get("where", "?"), g.get("change") or g.get("note") or "nothing"))
     for f in ff.get("fixes") or []:

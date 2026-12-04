@@ -501,6 +501,39 @@
     return wrap;
   }
 
+  function openImport() {
+    STATE.importModal = { open: true, b64: "", filename: "", preview: null, result: null, loading: false, applying: false, error: "" };
+    render();
+  }
+
+  function clearScope() {
+    STATE.dash.level = ""; STATE.dash.component = ""; STATE.dash.owner = "";
+    writeUrlState(false); render();
+  }
+
+  // 1.157.0: an empty overview says why - nothing imported yet (Import button) or a scope that matches nothing (Clear scope)
+  function overviewEmpty(data, scopedCount) {
+    var total = (data.items || []).length;
+    if (total && scopedCount) return null;
+    var box = h("div", "zta-alert warn zta-empty", "", { "data-zta-empty": total ? "scope" : "none" });
+    if (!total) {
+      box.appendChild(h("strong", "", "No outcomes imported yet"));
+      box.appendChild(h("span", "", " - import the Zero Trust workbook (.xlsx / .csv) to fill the overview."));
+      var ib = h("button", "zta-btn pri", "Import .xlsx / .csv…", { type: "button" });
+      ib.disabled = !data.roles.can_edit;
+      if (!data.roles.can_edit) ib.title = "Requires Portal User role";
+      ib.addEventListener("click", openImport);
+      box.appendChild(ib);
+    } else {
+      box.appendChild(h("strong", "", "0 of " + total + " outcomes match this scope"));
+      box.appendChild(h("span", "", " - the target level, component or owner chosen above leaves none."));
+      var cb = h("button", "zta-btn", "Clear scope", { type: "button" });
+      cb.addEventListener("click", clearScope);
+      box.appendChild(cb);
+    }
+    return box;
+  }
+
   function renderHeader(title, subtitle, data) {
     var head = h("div", "zta-head");
     var left = h("div", "zta-head-l");
@@ -532,8 +565,7 @@
     if (!data.roles.can_edit) impBtn.title = "Requires Portal User role";
     impBtn.addEventListener("click", function () {
       STATE.menuOpen = false;
-      STATE.importModal = { open: true, b64: "", filename: "", preview: null, loading: false, applying: false, error: "" };
-      render();
+      openImport();
     });
     menu.appendChild(impBtn);
     menu.appendChild(h("div", "zta-menu-sep"));
@@ -596,10 +628,7 @@
 
     if (STATE.dash.level || STATE.dash.component || STATE.dash.owner) {
       var clr = h("button", "zta-link-btn", "Clear scope", { type: "button" });
-      clr.addEventListener("click", function () {
-        STATE.dash.level = ""; STATE.dash.component = ""; STATE.dash.owner = "";
-        writeUrlState(false); render();
-      });
+      clr.addEventListener("click", clearScope);
       scope.appendChild(clr);
     }
     frag.appendChild(scope);
@@ -610,6 +639,8 @@
       owner: STATE.dash.owner
     });
     var m = computeMetrics(scopedItems, data.pillars || PILLARS_DEFAULT, data.pillar_short || {});
+    var empty = overviewEmpty(data, scopedItems.length);
+    if (empty) frag.appendChild(empty);
 
     // 4 Big KPI cards (Codex Variant A)
     var kpis = h("div", "zta-kpis");
@@ -727,7 +758,7 @@
     grid.appendChild(makeScaleRow("zta-mx-hdr", "Pillar & volume", "Validated & gap"));
 
     if (m.total === 0) {
-      grid.appendChild(h("div", "zta-alert", "No outcomes match this scope (or import a workbook via Spreadsheet \u25BE to populate)."));
+      grid.appendChild(h("div", "zta-alert", (data.items || []).length ? "0 of " + data.items.length + " outcomes match this scope." : "No outcomes imported yet."));
     } else {
       m.pillars.forEach(function (pr) {
         var row = h("div", "zta-mx-row");
@@ -1747,6 +1778,32 @@
     back.appendChild(drw);
   }
 
+  // 1.157.0: what an applied import came to - "err" when no outcome was saved, "warn" when rows were left out
+  function importResultLevel(res) {
+    var outcomes = (res.new || 0) + (res.changed || 0) + (res.unchanged || 0);
+    if (outcomes === 0) return "err";
+    return (res.skipped_rows || 0) > 0 ? "warn" : "ok";
+  }
+
+  function importResultPanel(res) {
+    var lvl = importResultLevel(res);
+    var outcomes = (res.new || 0) + (res.changed || 0) + (res.unchanged || 0);
+    var p = h("div", "zta-alert zta-result " + lvl, "", { role: "alert", "data-zta-result": lvl });
+    p.appendChild(h("strong", "", (outcomes === 0 ? "Import applied, but 0 outcomes saved" : "Import applied with rows left out") +
+      " - " + res.filename));
+    var ul = h("ul", "zta-skip-list");
+    ul.appendChild(h("li", "", "Outcomes: +" + (res.new || 0) + " new, ~" + (res.changed || 0) + " changed, " +
+      (res.unchanged || 0) + " unchanged; tools: +" + (res.tech_new || 0) + " new, ~" + (res.tech_changed || 0) + " changed."));
+    (res.sheets || []).forEach(function (sh) {
+      ul.appendChild(h("li", "", sh.name + ": " + (sh.kind === "skipped" ? "not imported" :
+        sh.new + " new, " + sh.changed + " changed, " + sh.unchanged + " unchanged") +
+        (sh.skipped ? ", " + sh.skipped + " row(s) left out" : "") + " (" + sh.total_rows + " row(s) in the sheet)"));
+    });
+    (res.skip_lines || []).forEach(function (line) { ul.appendChild(h("li", "zta-skip-why", line)); });
+    p.appendChild(ul);
+    return p;
+  }
+
   // --- Import Modal (.xlsx / .csv) ---
   function renderImportModal() {
     var back = document.getElementById("zta-imp-back");
@@ -1799,6 +1856,7 @@
       modal.loading = true;
       modal.error = "";
       modal.preview = null;
+      modal.result = null;
       renderImportModal();
       if (file.size > 10 * 1024 * 1024) {
         previewError(new Error("File exceeds 10 MB size limit."));
@@ -1833,13 +1891,35 @@
     if (STATE.importModal.error) {
       mb.appendChild(h("div", "zta-alert err", STATE.importModal.error));
     }
+    if (modal.result) {
+      mb.appendChild(importResultPanel(modal.result));
+    }
     var prev = STATE.importModal.preview;
     if (prev) {
       var s = prev.summary || {};
-      mb.appendChild(h("div", "zta-alert ok",
-        "Preview ready for " + prev.filename + ": +" + (s.new || 0) + " new, ~" + (s.changed || 0) +
-        " changed, " + (s.unchanged || 0) + " unchanged outcomes; +" + (s.tech_new || 0) + " new / ~" +
-        (s.tech_changed || 0) + " changed tools."));
+      // 1.157.0: green only when outcomes will be saved and no row is left out
+      var outcomes = (s.new || 0) + (s.changed || 0) + (s.unchanged || 0);
+      var skippedRows = prev.skipped_rows || 0;
+      var bannerCls = outcomes === 0 ? "err" : (skippedRows ? "warn" : "ok");
+      mb.appendChild(h("div", "zta-alert " + bannerCls,
+        (outcomes === 0 ? "0 outcomes would be saved from " : "Preview ready for ") + prev.filename + ": +" + (s.new || 0) +
+        " new, ~" + (s.changed || 0) + " changed, " + (s.unchanged || 0) + " unchanged outcomes; +" + (s.tech_new || 0) +
+        " new / ~" + (s.tech_changed || 0) + " changed tools." +
+        (skippedRows ? " " + skippedRows + " row(s) left out - reasons below." : ""),
+        { "data-zta-preview": bannerCls }));
+      var notImported = (prev.sheets || []).filter(function (sh) { return sh.kind === "skipped"; });
+      if (notImported.length || (prev.skip_top || []).length) {
+        // every row error grouped by reason (count, up to 3 example values or rows), red, before Apply
+        var sk = h("div", "zta-alert zta-skips err", "", { "data-zta-skips": "1" });
+        if (notImported.length) {
+          sk.appendChild(h("strong", "", "Not imported: " + notImported.map(function (sh) { return sh.name; }).join(", ")));
+        }
+        sk.appendChild(h("strong", "", "Rows left out (" + skippedRows + "), by reason, the most first:"));
+        var ul = h("ul", "zta-skip-list");
+        (prev.skip_top || []).forEach(function (line) { ul.appendChild(h("li", "", line)); });
+        sk.appendChild(ul);
+        mb.appendChild(sk);
+      }
 
       var stbl = h("table", "zta-tbl");
       var sth = h("thead");
@@ -1855,7 +1935,8 @@
         r.appendChild(h("td", "mono", String(sh.new_count)));
         r.appendChild(h("td", "mono", String(sh.changed_count)));
         r.appendChild(h("td", "mono", String(sh.unchanged_count)));
-        r.appendChild(h("td", "mono", String(sh.error_count)));
+        r.appendChild(h("td", "mono" + (sh.error_count ? " zta-cell-err" : ""), String(sh.error_count)));
+        if (sh.kind === "skipped") r.className = "zta-row-skipped";
         stb.appendChild(r);
       });
       stbl.appendChild(stb);
@@ -1895,7 +1976,7 @@
     m.appendChild(mb);
 
     var mf = h("div", "zta-modal-foot");
-    var cancelBtn = h("button", "zta-btn", "Cancel", { type: "button" });
+    var cancelBtn = h("button", "zta-btn", modal.result ? "Close" : "Cancel", { type: "button" });
     cancelBtn.addEventListener("click", function () { STATE.importModal.open = false; renderImportModal(); });
     mf.appendChild(cancelBtn);
     var applyBtn = h("button", "zta-btn pri", "Apply import", { type: "button" });
@@ -1904,9 +1985,16 @@
       modal.applying = true;
       renderImportModal();
       apiPost("api/zta/import/apply", { filename: modal.filename, content_b64: modal.b64, revision: prev.revision }).then(function (res) {
-        modal.open = false;
         modal.applying = false;
-        showToast("Imported " + res.filename + ": +" + res.new + " new, ~" + res.changed + " changed, " + res.unchanged + " unchanged.");
+        // 1.157.0: nothing saved, or rows left out -> a red/amber panel that stays (the toast only when all went in)
+        if (importResultLevel(res) !== "ok") {
+          modal.result = res;
+          modal.preview = null;
+          renderImportModal();
+        } else {
+          modal.open = false;
+          showToast("Imported " + res.filename + ": +" + res.new + " new, ~" + res.changed + " changed, " + res.unchanged + " unchanged.");
+        }
         loadSnapshot();
       }).catch(function (err) {
         modal.error = err.message || "Apply failed.";

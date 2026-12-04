@@ -18,6 +18,11 @@ description:
   - For each group, the change that lets it through - a trust entry for a host file (pinned to its size and sha256:
     a changed file is a new line), an allow rule for a container's file (as the containers job) - or why a person must
     decide (a file in a folder users can write, ...).
+  - 1.157.0 - a container runtime run from memory (exe=/: a copy of itself; a container label, or its command line's or
+    parent's program a container program), untrusted and denied a trusted shared library, gets the rule
+    C(allow perm=open uid=N trust=0 comm=NAME : ftype=application/x-sharedlib trust=1) in its own
+    C(05-site-container-runtime.rules) (before the stock rules). A rule never names exe=/, a memfd, a deleted file or a
+    program that is not a file on the host - any other such denial is for a person.
   - With C(podman) in C(offer), a host whose podman storage (root's, or a user's own) has images gets the container
     storage's allow rule as a line before fapolicyd blocks anything of theirs - the rule a container's block would get.
   - With C(offer), lines for what was for a person before - a trusted file that changed since (C(update): its trust
@@ -83,8 +88,9 @@ import time
 
 from ansible.module_utils.basic import AnsibleModule
 from ansible.module_utils.site_fapolicyd import (
-    CGROUP_ID, RULE, SAFE, STOCK_RULES, block_kind, fan_rule, conf_values, event_path, parse_events, perm_of, podman_storage_rules, propose,
-    review_rules, rpm_reference, rule_list, run, same_file, storage_conf, storage_rule, why_container)
+    CGROUP_ID, RULE, RUNTIME_RULES, SAFE, STOCK_RULES, block_kind, fan_rule, conf_values, event_path, from_memory, parse_events, perm_of,
+    podman_storage_rules, program_label, propose, review_rules, rpm_reference, rule_list, run, runtime_rule, same_file, storage_conf,
+    storage_rule, why_container)
 
 MIB = 1024 * 1024
 # what each review finding becomes: (the change, its effect on what runs)
@@ -216,6 +222,17 @@ class Reader(object):
             except (IOError, OSError):
                 self._cg[pid] = ""
         return self._cg[pid]
+
+    @staticmethod
+    def parent_of(ppid):
+        """1.157.0: the parent's program name (/proc/PPID/comm), '' when it is gone."""
+        if not str(ppid).isdigit():
+            return ""
+        try:
+            with open("/proc/%s/comm" % ppid) as f:
+                return f.read().strip()
+        except (IOError, OSError):
+            return ""
 
     def rpm_owned(self, path):
         if path not in self._rpm:
@@ -361,6 +378,15 @@ class Reader(object):
                 r["managed"] = [x.strip() for x in f if x.strip() and not x.strip().startswith("#")]
         except (IOError, OSError):
             r["managed"] = []
+        # 1.157.0: the container runtime's own rules file (a runtime run from memory): it sorts before the stock rules
+        runtime_rules = os.path.join(rules_d, RUNTIME_RULES)
+        r["runtime_rules"] = runtime_rules
+        r["runtime_rules_exists"] = os.path.isfile(runtime_rules)
+        try:
+            with open(runtime_rules) as f:
+                r["runtime_managed"] = [" ".join(x.split()) for x in f if x.strip() and not x.strip().startswith("#")]
+        except (IOError, OSError):
+            r["runtime_managed"] = []
 
         # the rules as fapolicyd numbers them, and since when (an older event's number may point at another rule now)
         rc, out, _ = run(["fapolicyd-cli", "--list"], t)
@@ -398,13 +424,17 @@ class Reader(object):
             exe = sc.get("exe", "")
             perm = perm_of(sc.get("syscall", ""))
             key = (exe, path, perm, kind)
+            if from_memory(exe):                # 1.157.0: each runtime run from memory by its user and name
+                key += (sc.get("uid", ""), sc.get("comm", ""))
             g = groups.get(key)
             if g is None:
                 why, cid = why_container(e, path, obj, labels, programs, cpaths, self.cgroup_of)
                 no = fan_rule(e["fan"])
                 g = groups[key] = {"exe": exe, "path": path, "perm": perm, "kind": kind, "count": 0, "first": e["time"],
                                    "last": e["time"], "rule_no": no, "rule": rule_text.get(no, "") if fresh else "",
-                                   "container": bool(why), "why": why, "uid": sc.get("uid", ""), "rec": rec}
+                                   "container": bool(why), "why": why, "uid": sc.get("uid", ""), "rec": rec,
+                                   "program": program_label(exe, e.get("proctitle")),
+                                   "runtime": runtime_rule(e, path, obj, labels, programs, self.parent_of)}
             g["count"] += 1
             g["last"] = e["time"]
         trusted = trusted_lines(d)
@@ -425,9 +455,23 @@ class Reader(object):
                     in_files.setdefault(x, name)
         for g in sorted(groups.values(), key=lambda g: (-g["count"], g["exe"], g["path"]))[:p["max_groups"]]:
             rec = g.pop("rec")
+            rt_rule, rt_note = g.pop("runtime")
             change, note = None, ""
-            if g["container"]:
-                in_storage = g["path"].startswith("/") and (g["path"].startswith(storage_roots) or not same_file(g["path"], rec))
+            in_storage = g["path"].startswith("/") and (g["path"].startswith(storage_roots) or not same_file(g["path"], rec))
+            if rt_rule:
+                # 1.157.0: a container runtime run from memory, denied a trusted shared library - its own rules file
+                g["where"] = "container runtime run from memory"
+                if rt_rule not in in_files:
+                    change = {"kind": "rule", "rule": rt_rule, "file": RUNTIME_RULES, "line": "allow rule: %s" % rt_rule,
+                              "effect": "lets this container runtime open trusted shared libraries"}
+                    note = rt_note
+                else:
+                    note = "already in %s: blocked before it was added, or fapolicyd has not loaded it" % in_files[rt_rule]
+            elif rt_rule is not None and not (g["container"] and g["path"].startswith(storage_roots)):
+                # run from memory, not that case: never exe=/ - a person decides
+                g["where"] = "run from memory"
+                note = rt_note
+            elif g["container"]:
                 if in_storage:
                     rule, note = storage_rule(g["path"], g["exe"], self.user_of(g["uid"]), graph, rootless)
                     g["where"] = "container storage"
@@ -448,14 +492,14 @@ class Reader(object):
             g["note"] = note
             if change and change["line"] not in seen:
                 seen.add(change["line"])
-                change["why"] = "%s %s %s x%d (%s%s)" % (g["kind"], g["exe"] or "?", g["path"], g["count"], g["perm"],
+                change["why"] = "%s %s %s x%d (%s%s)" % (g["kind"], g["program"] or "?", g["path"], g["count"], g["perm"],
                                                         ", rule %s" % g["rule_no"] if g["rule_no"] else "")
                 change.setdefault("effect", "lets this through")
                 if change["kind"] == "rule" and note:
                     change["why"] += " - " + note
                 r["changes"].append(change)
             elif not change and note:
-                r["by_hand"].append("%s %s -> %s: %s" % (g["kind"], g["exe"] or "?", g["path"] or "?", note))
+                r["by_hand"].append("%s %s -> %s: %s" % (g["kind"], g["program"] or "?", g["path"] or "?", note))
             r["blocks"].append(g)
 
         # podman's storage before anything of it is blocked: its rule, as a container's block would get it
@@ -493,7 +537,7 @@ class Reader(object):
                 if k not in r["kept"]:
                     r["kept"].append(k)
                 continue
-            if name in STOCK_RULES or name in p["never_edit"] or name == p["own_rules"]:
+            if name in STOCK_RULES or name in p["never_edit"] or name in (p["own_rules"], RUNTIME_RULES):
                 r["by_hand"].append("%s%s: %s - %s (not edited by this job%s)" % (
                     name, (" line %d" % f["line"]) if f["line"] else "", f["rule"] or "the file", f["what"],
                     ": the containers job's own file" if name in p["never_edit"] else ""))

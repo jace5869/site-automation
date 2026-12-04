@@ -82,17 +82,36 @@ class Container(unittest.TestCase):
         self.assertEqual(self.why(e)[0], ["container storage"])
 
 
+ON_HOST = {"/usr/bin/crun", "/opt/app/server", "/usr/bin/sh"}
+HOSTFILE = ON_HOST.__contains__
+
+
 class Propose(unittest.TestCase):
     def test_narrowest(self):
-        self.assertEqual(fc.propose("/usr/bin/crun", "/app/server", "execute", "path", True),
+        self.assertEqual(fc.propose("/usr/bin/crun", "/app/server", "execute", "path", True, HOSTFILE),
                          ("allow perm=execute exe=/usr/bin/crun : path=/app/server", ""))
-        self.assertEqual(fc.propose("/app/server", "/opt/app/lib/libx.so", "open", "dir", True),
-                         ("allow perm=open exe=/app/server : dir=/opt/app/lib/", ""))
+        self.assertEqual(fc.propose("/opt/app/server", "/opt/app/lib/libx.so", "open", "dir", True, HOSTFILE),
+                         ("allow perm=open exe=/opt/app/server : dir=/opt/app/lib/", ""))
 
     def test_never_a_system_folder(self):
-        rule, note = fc.propose("/app/server", "/usr/lib/libapp.so.1", "open", "dir", True)
-        self.assertEqual(rule, "allow perm=open exe=/app/server : path=/usr/lib/libapp.so.1")
+        rule, note = fc.propose("/opt/app/server", "/usr/lib/libapp.so.1", "open", "dir", True, HOSTFILE)
+        self.assertEqual(rule, "allow perm=open exe=/opt/app/server : path=/usr/lib/libapp.so.1")
         self.assertIn("system folder", note)
+
+    def test_never_exe_without_a_real_file(self):
+        """1.157.0: exe= only names a program that is a file on this host - never exe=/ (the field offered
+        'allow perm=open exe=/ : path=/lib64/libsystemd.so.0'), a memfd, a deleted file, or a container's own path; and
+        no fallback to 'all' (that opens the file to every program)."""
+        for exe in ("/", "/memfd:runc_cloned:/proc/self/exe (deleted)", "/memfd:x", "/usr/bin/crun (deleted)"):
+            rule, note = fc.propose(exe, "/lib64/libsystemd.so.0", "open", "path", True, HOSTFILE)
+            self.assertEqual(rule, "", exe)
+            self.assertIn("runs from memory", note)
+        rule, note = fc.propose("/app/server", "/usr/lib/libapp.so.1", "open", "path", True, HOSTFILE)   # a container's path
+        self.assertEqual(rule, "")
+        self.assertIn("not a file on this host", note)
+        self.assertEqual(fc.propose("", "/x/y", "open", "path", True, HOSTFILE)[0], "")
+        self.assertFalse(fc.real_exe("/"))
+        self.assertTrue(fc.real_exe(os.path.abspath(__file__)))               # the default: a real file on this box
 
     def test_any_program_said(self):
         rule, note = fc.propose("/usr/bin/crun", "/app/server", "execute", "path", False)
@@ -100,8 +119,8 @@ class Propose(unittest.TestCase):
         self.assertIn("any program", note)
 
     def test_no_rule_it_cannot_hold(self):
-        self.assertEqual(fc.propose("/usr/bin/sh", "/app/my tool", "execute", "path", True)[0], "")
-        self.assertEqual(fc.propose("/usr/bin/sh", "?", "execute", "path", True)[0], "")
+        self.assertEqual(fc.propose("/usr/bin/sh", "/app/my tool", "execute", "path", True, HOSTFILE)[0], "")
+        self.assertEqual(fc.propose("/usr/bin/sh", "?", "execute", "path", True, HOSTFILE)[0], "")
 
     def test_a_file_on_the_host_is_known_by_its_inode(self):
         """The audit log's path is the container's: only a file that is on the host at that path, with the record's
@@ -157,6 +176,120 @@ REVIEW_FILES = [
         "allow something",
         ""])),
 ]
+
+
+# 1.157.0: the field denial - podman exec failed: the runtime runs a copy of itself from memory (exe=/, comm=3) and is
+# denied a trusted shared library. ausearch -i (audit 3.1+) and the older form with the kernel's own values (uid=0, resp=2,
+# fan_type=1, fan_info in hex, trust 0/1, the PROCTITLE in hex)
+RUNTIME_I = """----
+type=PROCTITLE msg=audit(12/03/2026 10:15:01.120:701) : proctitle=/usr/bin/conmon --api-version 1 -c 0123456789ab
+type=PATH msg=audit(12/03/2026 10:15:01.120:701) : item=0 name=/lib64/libsystemd.so.0 inode=1234 dev=fd:00 mode=file,755 ouid=root ogid=root rdev=00:00 obj=system_u:object_r:lib_t:s0 nametype=NORMAL
+type=SYSCALL msg=audit(12/03/2026 10:15:01.120:701) : arch=x86_64 syscall=openat success=no exit=EPERM a0=AT_FDCWD ppid=99030 pid=99031 auid=unset uid=root gid=root comm=3 exe=/ subj=system_u:system_r:container_runtime_t:s0 key=(null)
+type=FANOTIFY msg=audit(12/03/2026 10:15:01.120:701) : resp=deny fan_type=rule_info fan_info=17 subj_trust=no obj_trust=yes
+"""
+RUNTIME_RAW = """----
+type=PROCTITLE msg=audit(12/03/2026 10:15:02.120:702) : proctitle=2F7573722F62696E2F636F6E6D6F6E002D2D6170692D76657273696F6E0031
+type=PATH msg=audit(12/03/2026 10:15:02.120:702) : item=0 name="/lib64/libsystemd.so.0" inode=1234 dev=fd:00 obj=system_u:object_r:lib_t:s0 nametype=NORMAL
+type=SYSCALL msg=audit(12/03/2026 10:15:02.120:702) : arch=c000003e syscall=257 success=no exit=-1 ppid=99030 pid=99031 auid=4294967295 uid=0 gid=0 comm="3" exe="/" subj=system_u:system_r:container_runtime_t:s0 key=(null)
+type=FANOTIFY msg=audit(12/03/2026 10:15:02.120:702) : resp=2 fan_type=1 fan_info=11 subj_trust=0 obj_trust=1
+"""
+FIELD_RULE = "allow perm=open uid=0 trust=0 comm=3 : ftype=application/x-sharedlib trust=1"
+
+
+class RuntimeFromMemory(unittest.TestCase):
+    def rule(self, e, labels=LABELS, programs=PROGRAMS, parent=None):
+        path, obj, _ = fc.event_path(e)
+        return fc.runtime_rule(e, path, obj, labels, programs, parent)
+
+    def test_both_forms_parse(self):
+        for text in (RUNTIME_I, RUNTIME_RAW):
+            e = fc.parse_events(text)[0]
+            self.assertEqual(e["syscall"]["exe"], "/")
+            self.assertEqual(fc.proctitle_program(e), "/usr/bin/conmon")
+            self.assertEqual(fc.event_path(e)[0], "/lib64/libsystemd.so.0")
+        self.assertEqual(fc.fan_rule(fc.parse_events(RUNTIME_RAW)[0]["fan"]), "17")
+        self.assertEqual(fc.parse_events(RUNTIME_RAW)[0]["proctitle"], "/usr/bin/conmon --api-version 1")
+        self.assertEqual(fc.program_label("/", "/usr/bin/conmon --api-version 1"), "/ (run from memory: /usr/bin/conmon)")
+        self.assertEqual(fc.program_label("/usr/bin/bash", "bash"), "/usr/bin/bash")
+
+    def test_offers_exactly_the_field_rule(self):
+        for text in (RUNTIME_I, RUNTIME_RAW):
+            rule, why = self.rule(fc.parse_events(text)[0])
+            self.assertEqual(rule, FIELD_RULE)
+            self.assertIn("05-site-container-runtime.rules", why)
+            self.assertNotIn("exe=", rule)
+
+    def test_container_by_command_line_or_parent_too(self):
+        e = fc.parse_events(RUNTIME_I)[0]
+        e["syscall"]["subj"] = "system_u:system_r:unconfined_service_t:s0"
+        self.assertEqual(self.rule(e)[0], FIELD_RULE)                          # proctitle: conmon
+        e["proctitle"] = "3"
+        self.assertEqual(self.rule(e, parent=lambda ppid: "conmon" if ppid == "99030" else "")[0], FIELD_RULE)
+        rule, why = self.rule(e, parent=lambda ppid: "")
+        self.assertEqual(rule, "")
+        self.assertIn("not a container's", why)                                # not a container -> by hand, one line
+
+    def test_only_a_trusted_library_opened_by_an_untrusted_runtime(self):
+        base = fc.parse_events(RUNTIME_I)[0]
+        for change in ({"fan": dict(base["fan"], obj_trust="no")}, {"fan": dict(base["fan"], subj_trust="yes")},
+                       {"syscall": dict(base["syscall"], syscall="execve")},
+                       {"paths": [dict(base["paths"][0], name="/etc/passwd", obj="system_u:object_r:passwd_file_t:s0")]},
+                       {"syscall": dict(base["syscall"], comm="bad name")}):
+            e = dict(base, **change)
+            self.assertEqual(self.rule(e)[0], "", change)
+        self.assertEqual(self.rule(dict(base, syscall=dict(base["syscall"], exe="/usr/bin/conmon")))[0], None)   # a real program: not this case
+
+    def test_uid_names_and_numbers(self):
+        self.assertEqual(fc.uid_number("root"), "0")
+        self.assertEqual(fc.uid_number("0"), "0")
+        self.assertEqual(fc.uid_number("unset"), "")
+
+
+class RuntimeInReports(unittest.TestCase):
+    def hv(self, text, rc=0, end="2026-12-03 10:30:00.123456"):
+        return {"_fa_rpm": {"rc": 0}, "_fa_active": {"stdout": "active"}, "_fa_auditd": {"stdout": "active"}, "_fa_count": "2",
+                "_fa_paths": [], "_fa_exes": [], "_fa_findings": [], "_fa_denials": {"stdout": text, "rc": rc, "end": end}}
+
+    def test_programs_column_names_it(self):
+        r = ff.fapolicyd_denials_report([self.hv(RUNTIME_I + RUNTIME_RAW)], ["lin01.example.mil"], "today", "", True)
+        t = dict((x["title"], x) for x in r["sections"])["Denials by program and file"]
+        self.assertEqual(t["rows"][0][:3], ["/ (run from memory: /usr/bin/conmon)", "/lib64/libsystemd.so.0", 2])
+        hosts = dict((x["title"], x) for x in r["sections"])["Hosts with denials or a problem"]
+        self.assertEqual(hosts["rows"][0][4], "/ (run from memory: /usr/bin/conmon)")
+
+    def test_no_denials_names_the_window_and_not_read_apart(self):
+        quiet = self.hv("", rc=1, end="2026-12-03 10:30:00.1")
+        quiet["_fa_count"] = "0"
+        blind = dict(quiet, _fa_denials={"stdout": "", "rc": 255})
+        old = dict(quiet)
+        old.pop("_fa_denials")
+        r = ff.fapolicyd_denials_report([quiet, blind, old], ["a.example.mil", "b.example.mil", "c.example.mil"], "today", "", True)
+        s = dict((x["title"], x) for x in r["sections"])
+        self.assertEqual(s["No denials"]["lines"], ["1 host(s): fapolicyd running, auditd running, nothing denied from 2026-12-03 "
+                                                    "00:00 to 2026-12-03 10:30 (since today) - a.example.mil"])
+        self.assertEqual(s["Denials not read"]["lines"][0][:42], "not read: b.example.mil, c.example.mil - f")
+        self.assertEqual(r["status"], "warning")
+        self.assertEqual(ff.denial_window("recent", ff.datetime.datetime(2026, 12, 3, 10, 30)), ("2026-12-03 10:20", "2026-12-03 10:30"))
+        self.assertEqual(ff.denial_window("yesterday", ff.datetime.datetime(2026, 12, 3, 10, 30))[0], "2026-12-02 00:00")
+        self.assertEqual(ff.denial_window("boot", ff.datetime.datetime(2026, 12, 3, 10, 30))[0], "boot")
+        self.assertEqual(ff.denial_window("11/30/2026 08:00:00", ff.datetime.datetime(2026, 12, 3, 10, 30))[0], "2026-11-30 08:00")
+        r2 = ff.fapolicyd_denials_report([old], ["c.example.mil"], "today", "", True, run_time="2026-12-03 11:00:00")
+        self.assertNotIn("No denials", [x["title"] for x in r2["sections"]])
+
+    def test_check_fapolicyd_denytop(self):
+        """roles/check_fapolicyd's awk, run on the record: the program run from memory is named, not '/'."""
+        import shutil
+        import subprocess
+        if not shutil.which("awk"):
+            self.skipTest("no awk")
+        text = open(os.path.join(HERE, "..", "roles", "check_fapolicyd", "tasks", "main.yml")).read()
+        prog = text[text.index("awk '") + 5:]
+        prog = prog[:prog.index("' |")]
+        out = subprocess.run(["awk", prog], input=RUNTIME_I, capture_output=True, text=True).stdout
+        self.assertEqual(out.strip(), "/ (run from memory: /usr/bin/conmon) -> /lib64/libsystemd.so.0")
+        import finding_filters
+        self.assertEqual(finding_filters.fapolicyd_denials_data(["/ (run from memory: /usr/bin/conmon) -> /lib64/libsystemd.so.0 x3"]),
+                         [{"program": "/ (run from memory: /usr/bin/conmon)", "path": "/lib64/libsystemd.so.0", "count": 3}])
 
 
 class Review(unittest.TestCase):
