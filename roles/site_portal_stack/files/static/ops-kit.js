@@ -11,7 +11,8 @@
         OpsKit.crossHighlight(tableEl, map)                   hover a row: its line lights; hover a line: its rows light
         OpsKit.columnsMenu(btn, menu, cols, state, onChange)  the Columns show/hide menu (remembered in localStorage)
         OpsKit.motion(btn, root, key)                         the Motion on/off button (off with prefers-reduced-motion)
-        OpsKit.collapsible(card, {key, what, summary})       a card folds to its header line + a one-line summary (remembered per browser)
+        OpsKit.collapsible(card, {key, what, summary, pinKey}) a card folds to its header line + a one-line summary; pinKey adds a Pin
+                                                              toggle (the card sticks to the top while the page scrolls); both remembered per browser
         OpsKit.search(rows, q, fields)                        every word of q must match one of the row's fields
         OpsKit.select(el, options, value, allLabel)           a filter select (chip look) from [{value, label}]
         OpsKit.chip(st, text, title)                          a status chip (ok | warning | critical | unknown | info | src)
@@ -241,80 +242,81 @@
   };
 
   // ---------- the flow map strip ----------
-  // Nodes on a grid inside each site box (fixed node size and spacing, the box sized to its count); the boxes flow left to right
-  // and wrap to the next row when the strip is narrow, at a 1:1 scale (text stays 11 px, nothing clipped). Lines are quadratic
-  // curves between node edges, bent to one side by direction (a pair's two directions never share a path), the label a pill at the
-  // curve's midpoint. Drawn again on resize.
-  var NODE_W = 150, NODE_H = 38, GAP_X = 14, GAP_Y = 16, BOX_PAD = 12, BOX_HEAD = 26, BOX_GAP = 18, MAX_COLS = 3, LINE_ROOM = 64;   // LINE_ROOM: space under the boxes for the curves and their labels
-  function mapLayout(o, width) {
+  // A two-column flow at a 1:1 scale: SOURCE clusters in the left column, DESTINATION clusters in the right one (a cluster that
+  // is both stands once per side), each column grouped by site as a labelled band; nodes a fixed 44 px high with 16 px gaps,
+  // the card grows with the count (never squeezed). One S-curve per cluster pair from the source node's right edge to the
+  // destination node's left edge - the middle lane holds no node, so no line crosses one; width by count, colour by worst
+  // state. One badge per line at its midpoint, pushed down the middle lane until it is clear of the others (never over a
+  // node, never outside the card); a badge that finds no room shows on hover only and is listed in the summary. Drawn again
+  // on resize. Node config: {name, site, sub?, cls?}.
+  var NODE_H = 44, GAP_Y = 16, BAND_HEAD = 24, BAND_GAP = 14, PAD_Y = 8, BADGE_H = 20, BADGE_STEP = 24;
+  function mapColumn(names, cfgOf, x, w, y0) {
     var bySite = {}, order = [];
-    o.nodes.forEach(function (c) { var s = c.site || "No site"; if (!bySite[s]) { bySite[s] = []; order.push(s); } bySite[s].push(c.name); });
-    if (o.edges.some(function (e) { return e.dst === "?" || e.src === "?"; })) { bySite["?"] = ["?"]; order.push("?"); }
+    names.forEach(function (n) { var sName = (cfgOf[n] && cfgOf[n].site) || "No site"; if (!bySite[sName]) { bySite[sName] = []; order.push(sName); } bySite[sName].push(n); });
     order.sort(function (a, b) { return (a === "?") - (b === "?") || (a === "No site") - (b === "No site") || a.localeCompare(b); });
-    var W = Math.max(360, width || 1200), boxes = [], x = 8, y = 6, rowH = 0, nodes = {};
+    var y = y0, bands = [], nodes = {};
     order.forEach(function (site) {
-      var list = bySite[site], n = list.length, cols = Math.min(MAX_COLS, n), rows = Math.ceil(n / cols);
-      var bw = BOX_PAD * 2 + cols * NODE_W + (cols - 1) * GAP_X, bh = BOX_HEAD + BOX_PAD + rows * NODE_H + (rows - 1) * GAP_Y;
-      if (x + bw > W - 8 && x > 8) { x = 8; y += rowH + BOX_GAP + LINE_ROOM; rowH = 0; }     // a second row: room for the lines between
-      boxes.push({site: site, x: x, y: y, w: bw, h: bh, n: n});
-      list.forEach(function (name, j) {
-        var ci = j % cols, ri = Math.floor(j / cols);
-        nodes[name] = [x + BOX_PAD + ci * (NODE_W + GAP_X) + NODE_W / 2, y + BOX_HEAD + ri * (NODE_H + GAP_Y) + NODE_H / 2];
-      });
-      rowH = Math.max(rowH, bh); x += bw + BOX_GAP;
+      var list = bySite[site].slice().sort(), top = y;
+      y += BAND_HEAD;
+      list.forEach(function (n) { nodes[n] = {x: x, y: y, w: w, h: NODE_H, cx: x + w / 2, cy: y + NODE_H / 2}; y += NODE_H + GAP_Y; });
+      bands.push({site: site, x: x - 6, y: top, w: w + 12, h: y - top - GAP_Y + 8, n: list.length});
+      y += BAND_GAP;
     });
-    return {boxes: boxes, nodes: nodes, w: W, h: y + rowH + 8 + LINE_ROOM};
+    return {bands: bands, nodes: nodes, h: y - BAND_GAP};
   }
   K.flowMap = function (svg, pop, o) {
-    var width = (svg.parentNode && svg.parentNode.clientWidth) || 1200;
-    var L = mapLayout(o, width - 16), nodes = L.nodes, s = "", gid = Math.random().toString(36).slice(2, 8);
+    var width = Math.max(360, ((svg.parentNode && svg.parentNode.clientWidth) || 1200) - 16);
+    var cfgOf = {};
+    o.nodes.forEach(function (c) { cfgOf[c.name] = c; });
+    var srcs = {}, dsts = {};
+    o.edges.forEach(function (e) { srcs[e.src] = 1; dsts[e.dst] = 1; });
+    o.nodes.forEach(function (c) { if (!srcs[c.name] && !dsts[c.name]) { srcs[c.name] = 1; } });     // a cluster without a line: left
+    if (dsts["?"] || srcs["?"]) { cfgOf["?"] = {name: "?", site: "?", sub: o.unknownSub || "", cls: "unknown"}; }
+    var nodeW = Math.max(150, Math.min(240, Math.floor((width - 180) / 2))), lane = width - 2 * nodeW - 16;
+    var left = mapColumn(Object.keys(srcs), cfgOf, 8, nodeW, PAD_Y), right = mapColumn(Object.keys(dsts), cfgOf, width - nodeW - 8, nodeW, PAD_Y);
+    var H = Math.max(left.h, right.h) + PAD_Y, s = "", gid = Math.random().toString(36).slice(2, 8);
     s += "<defs>" + ["ok", "warning", "critical", "unknown"].map(function (c) {
       var col = {ok: "#3f9b62", warning: "#d97706", critical: "#c0262d", unknown: "#566079"}[c];
-      return '<marker id="ok-ar-' + c + '-' + gid + '" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="' + col + '"/></marker>';
+      return '<marker id="ok-ar-' + c + '-' + gid + '" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="4" markerHeight="4" orient="auto"><path d="M0 0L10 5L0 10z" fill="' + col + '"/></marker>';
     }).join("") + "</defs>";
-    L.boxes.forEach(function (b) {
-      var label = b.site === "?" ? (o.unknownLabel || "Not read") : b.site === "No site" ? (o.noSiteLabel || "Systems") : (o.siteLabel || "Site ") + b.site;
-      s += '<rect class="ok-site" x="' + b.x + '" y="' + b.y + '" width="' + b.w + '" height="' + b.h + '" rx="10"/><text class="ok-site-l" x="' + (b.x + 10) + '" y="' + (b.y + 17) + '">' + K.esc(label) + " · " + b.n + '</text>';
+    var nodeBoxes = [];
+    [[left, "Sources"], [right, "Destinations"]].forEach(function (col) {
+      col[0].bands.forEach(function (b) {
+        var label = b.site === "?" ? (o.unknownLabel || "Not read") : b.site === "No site" ? (o.noSiteLabel || "Systems") : (o.siteLabel || "Site ") + b.site;
+        s += '<rect class="ok-site" x="' + b.x + '" y="' + b.y + '" width="' + b.w + '" height="' + b.h + '" rx="8"/><text class="ok-site-l" x="' + (b.x + 8) + '" y="' + (b.y + 15) + '">' + K.esc(label + " · " + b.n + " " + col[1].toLowerCase().slice(0, b.n === 1 ? -1 : undefined)) + '</text>';
+      });
+      Object.keys(col[0].nodes).forEach(function (name) {
+        var p = col[0].nodes[name], cfg = cfgOf[name] || {}, maxC = Math.max(12, Math.floor((p.w - 14) / 6.8)), short = name.length > maxC ? name.slice(0, maxC - 1) + "…" : name;
+        nodeBoxes.push([p.x, p.y, p.x + p.w, p.y + p.h]);
+        s += '<g class="ok-node' + (o.selected === name ? " sel" : "") + (cfg.cls ? " " + K.esc(cfg.cls) : "") + '" data-node="' + K.esc(name) + '" tabindex="0" role="button" aria-label="Filter by ' + K.esc(name) + '"><title>' + K.esc(name === "?" ? (o.unknownTitle || "not read") : name + " · click to filter") + '</title>' +
+          '<rect x="' + p.x + '" y="' + p.y + '" width="' + p.w + '" height="' + p.h + '" rx="8"/><text x="' + p.cx + '" y="' + (p.cy - 3) + '" text-anchor="middle">' + K.esc(name === "?" ? "not read" : short) + '</text>' +
+          '<text class="nsub" x="' + p.cx + '" y="' + (p.cy + 12) + '" text-anchor="middle">' + K.esc(name === "?" ? (o.unknownSub || "") : cfg.sub ? cfg.sub : (cfg.site || o.nodeWord || "")) + '</text></g>';
+      });
     });
-    o.nodes.map(function (c) { return [c.name, c.site || "No site", c]; }).concat(nodes["?"] ? [["?", "?", {}]] : []).forEach(function (pair) {
-      var name = pair[0], site = pair[1], cfg = pair[2] || {}, p = nodes[name], cx = p[0], cy = p[1];
-      var short = name.length > 18 ? name.slice(0, 17) + "…" : name;
-      s += '<g class="ok-node' + (o.selected === name ? " sel" : "") + (cfg.cls ? " " + K.esc(cfg.cls) : "") + '" data-node="' + K.esc(name) + '" tabindex="0" role="button" aria-label="Filter by ' + K.esc(name) + '"><title>' + K.esc(name === "?" ? (o.unknownTitle || "not read") : name + " · click to filter") + '</title>' +
-        '<rect x="' + (cx - NODE_W / 2) + '" y="' + (cy - NODE_H / 2) + '" width="' + NODE_W + '" height="' + NODE_H + '" rx="8"/><text x="' + cx + '" y="' + (cy - 2) + '" text-anchor="middle">' + K.esc(name === "?" ? "not read" : short) + '</text>' +
-        '<text class="nsub" x="' + cx + '" y="' + (cy + 12) + '" text-anchor="middle">' + K.esc(name === "?" ? (o.unknownSub || "") : cfg.sub ? cfg.sub : (site === "No site" ? (o.nodeWord || "") : site)) + '</text></g>';
-    });
-    var lines = "", seenPair = {}, placed = [];
-    var nodeBoxes = Object.keys(nodes).map(function (n) { return [nodes[n][0] - NODE_W / 2, nodes[n][1] - NODE_H / 2, nodes[n][0] + NODE_W / 2, nodes[n][1] + NODE_H / 2]; });
-    L.boxes.forEach(function (b) { nodeBoxes.push([b.x, b.y, b.x + b.w, b.y + BOX_HEAD]); });     // the site labels are kept clear too
-    var hits = function (b) { return placed.concat(nodeBoxes).some(function (p) { return b[0] < p[2] - 1 && p[0] < b[2] - 1 && b[1] < p[3] - 1 && p[1] < b[3] - 1; }); };
-    o.edges.forEach(function (e) {
-      var A = nodes[e.src] || nodes["?"], B = nodes[e.dst] || nodes["?"];
+    var lines = "", placed = [], hidden = [], maxN = 1;
+    o.edges.forEach(function (e) { maxN = Math.max(maxN, e.n || 1); });
+    var edges = o.edges.slice().sort(function (a, b) { var A = left.nodes[a.src] || left.nodes["?"], B = left.nodes[b.src] || left.nodes["?"]; return (A ? A.cy : 0) - (B ? B.cy : 0) || ((right.nodes[a.dst] || {cy: 0}).cy - (right.nodes[b.dst] || {cy: 0}).cy); });
+    var fits = function (box) { return box[1] >= 0 && box[3] <= H && !placed.some(function (p) { return box[0] < p[2] + 4 && p[0] < box[2] + 4 && box[1] < p[3] + 4 && p[1] < box[3] + 4; }); };
+    edges.forEach(function (e) {
+      var A = left.nodes[e.src] || left.nodes["?"], B = right.nodes[e.dst] || right.nodes["?"];
       if (!A || !B) { return; }
-      var pk = [e.src, e.dst].sort().join("|"), k = (seenPair[pk] = (seenPair[pk] || 0) + 1);
-      var same = A === B, dx = B[0] - A[0], dy = B[1] - A[1], len = Math.hypot(dx, dy) || 1, nx = -dy / len, ny = dx / len;
-      var sign = e.src < e.dst ? 1 : -1, off = sign * (44 + 26 * (k - 1) + len * 0.12);
-      var cx = (A[0] + B[0]) / 2 + nx * off, cy = (A[1] + B[1]) / 2 + ny * off;
-      if (same) { cx = A[0]; cy = A[1] - NODE_H - 30; }
-      var clip = function (P, Q) { var ux = Q[0] - P[0], uy = Q[1] - P[1], f = Math.min((NODE_W / 2 + 3) / Math.abs(ux || 1e-9), (NODE_H / 2 + 4) / Math.abs(uy || 1e-9)); return [P[0] + ux * f, P[1] + uy * f]; };
-      var se = clip(A, [cx, cy]), ee = clip(B, [cx, cy]);
-      var d = "M" + se[0].toFixed(1) + " " + se[1].toFixed(1) + " Q" + cx.toFixed(1) + " " + cy.toFixed(1) + " " + ee[0].toFixed(1) + " " + ee[1].toFixed(1);
-      var mx = .25 * se[0] + .5 * cx + .25 * ee[0], my = .25 * se[1] + .5 * cy + .25 * ee[1];
+      var x1 = A.x + A.w + 2, y1 = A.cy, x2 = B.x - 2, y2 = B.cy, mx = (x1 + x2) / 2;
+      var d = "M" + x1.toFixed(1) + " " + y1.toFixed(1) + " C" + mx.toFixed(1) + " " + y1.toFixed(1) + " " + mx.toFixed(1) + " " + y2.toFixed(1) + " " + x2.toFixed(1) + " " + y2.toFixed(1);
+      var sw = (2 + 6 * ((e.n || 1) / maxN)).toFixed(1);
       var txt = e.label || (e.n + (e.critical ? " · " + e.critical + " failed" : e.warning ? " · " + e.warning + " warn" : e.unknown === e.n ? " · not read" : " · ok") + (e.transferring ? " · " + e.transferring + "⇄" : ""));
-      var tw = txt.length * 6.6 + 14;
-      // the label: a pill at the curve's midpoint, moved off a node or another label (up and down by turns) until it is clear
-      var box = function (yy) { return [mx - tw / 2, yy - 10, mx + tw / 2, yy + 10]; }, step = 0;
-      while (hits(box(my)) && step < 12) { step += 1; my += (step % 2 ? 1 : -1) * step * 12; }
-      my = Math.max(12, Math.min(L.h - 12, my));
-      placed.push(box(my));
-      lines += '<g class="ok-lgrp" data-edge="' + K.esc(e.id) + '" tabindex="0" role="button" aria-label="' + K.esc(e.src + " to " + e.dst + ": " + txt) + '"><title>' + K.esc(e.src + " → " + e.dst + " · " + txt + " · click to pin the list") + '</title>' +
-        '<path class="ok-ln ' + K.esc(e.worst) + '" d="' + d + '" marker-end="url(#ok-ar-' + K.esc(e.worst) + '-' + gid + ')"/>' + (e.transferring ? '<path class="ok-flow" d="' + d + '"/>' : "") + '<path class="ok-ln-hit" d="' + d + '"/>' +
-        '<g class="ok-lbl ' + K.esc(e.worst) + '"><rect x="' + (mx - tw / 2).toFixed(1) + '" y="' + (my - 10).toFixed(1) + '" width="' + tw.toFixed(1) + '" height="20" rx="10"/><text x="' + mx.toFixed(1) + '" y="' + (my + 4).toFixed(1) + '" text-anchor="middle">' + K.esc(txt) + '</text></g></g>';
+      var tw = Math.min(lane - 8, txt.length * 6.6 + 14), by = (y1 + y2) / 2, step = 0, box = [mx - tw / 2, by - BADGE_H / 2, mx + tw / 2, by + BADGE_H / 2], ok = fits(box);
+      while (!ok && step < 40) { step += 1; var yy = by + (step % 2 ? 1 : -1) * Math.ceil(step / 2) * BADGE_STEP; box = [mx - tw / 2, yy - BADGE_H / 2, mx + tw / 2, yy + BADGE_H / 2]; ok = fits(box); }
+      if (ok) { placed.push(box); } else { hidden.push(e.src + " → " + e.dst + ": " + txt); }
+      lines += '<g class="ok-lgrp' + (ok ? "" : " nolabel") + '" data-edge="' + K.esc(e.id) + '" tabindex="0" role="button" aria-label="' + K.esc(e.src + " to " + e.dst + ": " + txt) + '"><title>' + K.esc(e.src + " → " + e.dst + " · " + txt + " · click to pin the list") + '</title>' +
+        '<path class="ok-ln ' + K.esc(e.worst) + '" d="' + d + '" marker-end="url(#ok-ar-' + K.esc(e.worst) + '-' + gid + ')" data-sw="' + sw + '"/>' + (e.transferring ? '<path class="ok-flow" d="' + d + '"/>' : "") + '<path class="ok-ln-hit" d="' + d + '"/>' +
+        '<g class="ok-lbl ' + K.esc(e.worst) + '"><rect x="' + box[0].toFixed(1) + '" y="' + box[1].toFixed(1) + '" width="' + tw.toFixed(1) + '" height="' + BADGE_H + '" rx="10"/><text x="' + ((box[0] + box[2]) / 2).toFixed(1) + '" y="' + (box[1] + 14).toFixed(1) + '" text-anchor="middle">' + K.esc(txt) + '</text></g></g>';
     });
-    svg.setAttribute("viewBox", "0 0 " + L.w + " " + L.h);
-    svg.setAttribute("width", L.w);
-    svg.setAttribute("height", L.h);
+    svg.setAttribute("viewBox", "0 0 " + width + " " + H);
+    svg.setAttribute("width", width);
+    svg.setAttribute("height", H);
     svg.innerHTML = s + lines;
-    var api = {pinned: false};
+    Array.prototype.forEach.call(svg.querySelectorAll(".ok-ln[data-sw]"), function (p) { p.style.strokeWidth = p.getAttribute("data-sw") + "px"; });
+    var api = {pinned: false, hiddenLabels: hidden};
     api.highlight = function (edge) {
       svg.classList.toggle("dim", !!edge);
       Array.prototype.forEach.call(svg.querySelectorAll(".ok-lgrp"), function (g) { g.classList.toggle("hl", g.getAttribute("data-edge") === edge); });
@@ -325,7 +327,7 @@
       var edge = g.getAttribute("data-edge"), e = o.edges.filter(function (x) { return x.id === edge; })[0];
       pop.innerHTML = o.popHtml(e, api.pinned);
       pop.hidden = false;
-      var box = svg.parentNode.getBoundingClientRect(), lb = g.querySelector(".ok-lbl").getBoundingClientRect();
+      var box = svg.parentNode.getBoundingClientRect(), lb = g.querySelector(".ok-lbl rect").getBoundingClientRect();
       var x = lb.left - box.left + lb.width / 2 - pop.offsetWidth / 2, y = lb.bottom - box.top + 6;
       x = Math.max(4, Math.min(x, box.width - pop.offsetWidth - 4));
       if (y + pop.offsetHeight > box.height + 140) { y = Math.max(4, lb.top - box.top - pop.offsetHeight - 6); }
@@ -342,7 +344,7 @@
       g.addEventListener("keydown", function (e) { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); act(); } });
     });
     if (pop) { pop.addEventListener("click", function (e) { if (e.target.closest(".x")) { api.hidePop(); api.highlight(null); if (o.onHover) { o.onHover(null); } } }); }
-    if (!svg.__okRedraw) { svg.__okRedraw = true; var last = width; window.addEventListener("resize", function () { var w = svg.parentNode && svg.parentNode.clientWidth; if (w && Math.abs(w - last) > 40 && svg.__okDraw) { last = w; svg.__okDraw(); } }); }
+    if (!svg.__okRedraw) { svg.__okRedraw = true; var last = width; window.addEventListener("resize", function () { var w = svg.parentNode && svg.parentNode.clientWidth; if (w && Math.abs(w - 16 - last) > 40 && svg.__okDraw) { last = w - 16; svg.__okDraw(); } }); }
     svg.__okDraw = function () { K.flowMap(svg, pop, o); };
     return api;
   };
@@ -360,12 +362,20 @@
   // refresh() after a render to update the summary text.
   K.collapsible = function (card, o) {
     var hd = card.querySelector(".ok-card-hd"), body = Array.prototype.filter.call(card.children, function (c) { return c !== hd; });
-    var what = o.what || "details", open = K.lsGet(o.key) !== "0";
-    var btn = document.createElement("button"), sum = document.createElement("span");
+    var what = o.what || "details", open = K.lsGet(o.key) !== "0", pinned = !!o.pinKey && K.lsGet(o.pinKey) === "1";
+    var btn = document.createElement("button"), sum = document.createElement("span"), pin = o.pinKey ? document.createElement("button") : null;
     btn.type = "button"; btn.className = "ok-btn ok-collapse"; btn.setAttribute("aria-controls", o.key);
     sum.className = "ok-collapse-sum";
     hd.insertBefore(sum, hd.children[1] || null);
     hd.appendChild(btn);
+    if (pin) {
+      pin.type = "button"; pin.className = "ok-btn ok-pin"; pin.setAttribute("aria-pressed", pinned ? "true" : "false");
+      pin.title = "Pin: the " + what + " stays at the top while the page scrolls (remembered in this browser)";
+      hd.appendChild(pin);
+      var applyPin = function () { card.classList.toggle("ok-pinned", pinned); pin.setAttribute("aria-pressed", pinned ? "true" : "false"); pin.textContent = (pinned ? "\uD83D\uDCCC Pinned" : "\uD83D\uDCCC Pin"); };
+      pin.addEventListener("click", function () { pinned = !pinned; K.lsSet(o.pinKey, pinned ? "1" : "0"); applyPin(); });
+      applyPin();
+    }
     var api = {};
     api.refresh = function () {
       body.forEach(function (el) { el.hidden = !open; });

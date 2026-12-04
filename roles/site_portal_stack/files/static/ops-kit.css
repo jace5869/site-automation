@@ -11,7 +11,7 @@
   --ok-unk: var(--unknown, #566079); --ok-unk-bg: var(--unknown-bg, #eef1f5); --ok-unk-bd: var(--unknown-bd, #c6ceda);
   --ok-live: #0ea5e9; --ok-track: var(--line, #e2e8f0);
   --ok-t-blue: #1d4ed8; --ok-t-violet: #6d28d9; --ok-t-teal: #0f766e; --ok-t-ok: #137a3a; --ok-t-red: #b91c1c; --ok-t-amber: #b45309; --ok-t-slate: #334155;
-  color: var(--ink); font: 13px/1.45 var(--ok-sans); max-width: 100%; min-width: 0; overflow-x: hidden; }
+  color: var(--ink); font: 13px/1.45 var(--ok-sans); max-width: 100%; min-width: 0; }     /* no overflow clip here: a pinned (sticky) card needs the page to be the scroller */
 .ok-root * { box-sizing: border-box; min-width: 0; }
 .ok-root [hidden] { display: none !important; }
 .ok-live { display: inline-flex; align-items: center; gap: 6px; font: 700 11px/1 var(--ok-mono); color: #075985; background: #e0f2fe; border: 1px solid #7dd3fc;
@@ -60,14 +60,15 @@
 .ok-node.sel rect { stroke: var(--accent); stroke-width: 3; fill: var(--accent-soft); }
 .ok-node text { font: 700 11px var(--ok-mono); fill: var(--ink); }
 .ok-node .nsub { font: 500 9.5px var(--ok-sans); fill: var(--muted); }
-.ok-ln { fill: none; stroke-width: 3.5; cursor: pointer; transition: opacity .15s, stroke-width .15s; }
+.ok-ln { fill: none; stroke-width: 3.5; stroke-linecap: round; cursor: pointer; transition: opacity .15s, stroke-width .15s; }
 .ok-ln.ok { stroke: #3f9b62; } .ok-ln.warning { stroke: var(--ok-warn-bar); } .ok-ln.critical { stroke: var(--ok-crit); } .ok-ln.unknown { stroke: var(--ok-unk); stroke-dasharray: 6 4; }
 .ok-ln-hit { fill: none; stroke: transparent; stroke-width: 16; cursor: pointer; }
 .ok-flow { fill: none; stroke: #fff; stroke-width: 2; stroke-dasharray: 3 9; pointer-events: none; animation: ok-dash 1s linear infinite; }
 @keyframes ok-dash { to { stroke-dashoffset: -12; } }
 .ok-motion-off .ok-flow, .ok-motion-off .ok-pbar i::after, .ok-motion-off .ok-live b { animation: none; }
 @media (prefers-reduced-motion: reduce) { .ok-flow, .ok-pbar i::after, .ok-live b { animation: none !important; } }
-.ok-lbl rect { stroke-width: 1.2; cursor: pointer; } .ok-lbl text { font: 700 10.5px var(--ok-mono); pointer-events: none; }
+.ok-lbl rect { stroke-width: 1.2; cursor: pointer; }
+.ok-lgrp.nolabel .ok-lbl { display: none; } .ok-lgrp.nolabel:hover .ok-lbl, .ok-lgrp.nolabel.hl .ok-lbl { display: block; }   /* a badge without room: on hover only */ .ok-lbl text { font: 700 10.5px var(--ok-mono); pointer-events: none; }
 .ok-lbl.ok rect { fill: var(--ok-ok-bg); stroke: var(--ok-ok-bd); } .ok-lbl.ok text { fill: var(--ok-ok); }
 .ok-lbl.warning rect { fill: var(--ok-warn-bg); stroke: var(--ok-warn-bd); } .ok-lbl.warning text { fill: var(--ok-warn); }
 .ok-lbl.critical rect { fill: var(--ok-crit-bg); stroke: var(--ok-crit-bd); } .ok-lbl.critical text { fill: var(--ok-crit); }
@@ -161,3 +162,7 @@ table.ok-t { width: 100%; border-collapse: collapse; table-layout: fixed; font-s
 .ok-node.db rect { stroke-dasharray: 5 3; stroke: var(--ok-unk); }
 .ok-node.db.stale rect { stroke: var(--ok-warn-bar); }
 .ok-node.unread rect { stroke-dasharray: 3 3; stroke: var(--ok-crit); fill: var(--ok-crit-bg); }
+.ok-pin { margin-left: 6px; }
+.ok-card.ok-pinned { position: sticky; top: var(--ok-pin-top, 52px);   /* under the portal's sticky bar */ z-index: 30; max-height: 45vh; overflow: auto; box-shadow: 0 10px 28px rgba(16, 24, 40, .28), 0 2px 6px rgba(16, 24, 40, .18); border-color: var(--accent); }
+.ok-card.ok-pinned .ok-card-hd { position: sticky; top: 0; background: var(--card-solid, var(--card)); z-index: 1; }
+.ok-site-l { paint-order: stroke; stroke: var(--card-strong); stroke-width: 4px; }
