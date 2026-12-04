@@ -1368,6 +1368,7 @@ def _build_app_probe_script(check_wall=True, default_path=""):
         "import os",
         "import sys",
         "import urllib.error",
+        "import urllib.parse",
         "import urllib.request",
         "",
         "raw = {}",
@@ -1403,19 +1404,30 @@ def _build_app_probe_script(check_wall=True, default_path=""):
         "out = []",
         "errs = []",
         "",
-        "def fetch(url):",
+        "class NoFollow(urllib.request.HTTPRedirectHandler):",
+        "    def redirect_request(self, *args, **kwargs):",
+        "        return None",
+        "",
+        "no_follow = urllib.request.build_opener(NoFollow)",
+        "",
+        "def fetch(url, follow=True):",
         "    req = urllib.request.Request(url, headers=hdrs)",
         "    try:",
-        "        with urllib.request.urlopen(req, timeout=5) as resp:",
+        "        with (urllib.request.urlopen(req, timeout=5) if follow else no_follow.open(req, timeout=5)) as resp:",
         "            return resp.status",
         "    except urllib.error.HTTPError as exc:",
+        "        # 1.157.0: /wall answers 302 to <portal_path>ops - a path only the proxy maps; on the app's own port it is",
+        "        # unknown (404 page). The redirect itself to .../ops is the wall route working: not followed, counted as it is.",
+        "        if not follow and exc.code in (301, 302, 303, 307, 308):",
+        "            loc = urllib.parse.urlsplit(exc.headers.get('Location') or '').path",
+        "            return exc.code if loc.rstrip('/').endswith('/ops') else 'redirect:%s' % loc[:80]",
         "        return exc.code",
         "",
         "for u in paths:",
         "    try:",
-        "        code = fetch(base + u)",
+        "        code = fetch(base + u, follow=(u != '/wall'))",
         "        if code == 404 and prefix and not u.startswith(prefix + '/'):",
-        "            alt = fetch(base + prefix + u)",
+        "            alt = fetch(base + prefix + u, follow=(u != '/wall'))",
         "            if alt != 404:",
         "                code = alt",
         "        out.append('%s=%s' % (u, code))",
@@ -1506,7 +1518,7 @@ def _do_probe_after(p):
     ]
     rc48, out48, err48 = _run(cmd48)
     tokens48 = set(t.strip() for t in out48.strip().split(",") if t.strip())
-    wall_ok = (not check_wall) or ("/wall=200" in tokens48)
+    wall_ok = (not check_wall) or ("/wall=200" in tokens48) or ("/wall=302" in tokens48)   # 1.157.0: 302 to .../ops
     if rc48 == 0 and "/static/portal.css=200" in tokens48 and "/reports/=200" in tokens48 and wall_ok:
         checks.append({"code": "SA-PORTAL-48", "phase": "after", "status": "pass", "blocking": True,
                        "observed": out48.strip()})
