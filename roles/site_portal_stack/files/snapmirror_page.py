@@ -315,9 +315,10 @@ def page_body(base, statics, test=False):
     return ('<div id="snapmirror" class="sm-root" data-src="%sapi/ops/snapmirror" data-base="%s" data-ops="%sops" data-refresh="%d"%s>'
             '<p class="note" id="sm-wait">Reading SnapMirror relationships (live ONTAP, then the report database)\u2026</p></div>'
             '<noscript><p class="note warn">The SnapMirror page draws with a script: turn scripts on for this site.</p></noscript>'
-            '<script src="%sstatic/snapmirror.js?v=%s" defer></script>'
-            % (base, base, base, REFRESH_S, ' data-test="1"' if test else "", base, v("snapmirror.js")))
+            '<script src="%sstatic/ops-kit.js?v=%s" defer></script><script src="%sstatic/snapmirror.js?v=%s" defer></script>'
+            % (base, base, base, REFRESH_S, ' data-test="1"' if test else "", base, v("ops-kit.js"), base, v("snapmirror.js")))
 
 
 def page_head(base, statics):
-    return '<link rel="stylesheet" href="%sstatic/snapmirror.css?v=%s">' % (base, statics.get("snapmirror.css", ""))
+    return ('<link rel="stylesheet" href="%sstatic/ops-kit.css?v=%s"><link rel="stylesheet" href="%sstatic/snapmirror.css?v=%s">'
+            % (base, statics.get("ops-kit.css", ""), base, statics.get("snapmirror.css", "")))

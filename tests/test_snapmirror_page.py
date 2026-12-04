@@ -367,12 +367,14 @@ class RouteTests(unittest.TestCase):
         self.assertIn('id="snapmirror"', body)
         self.assertIn("static/snapmirror.js", body)
         self.assertIn("static/snapmirror.css", body)
+        self.assertIn("static/ops-kit.js", body)
+        self.assertIn("static/ops-kit.css", body)
         self.assertIn('data-ops-view="snapmirror" aria-current="page"', body)
         # the Operations menu of the dashboard page names it too
         code, body = request(self.portal, self.handler, "GET", "/ops")
         self.assertIn('href="/portal/ops/snapmirror" role="menuitem" data-ops-view="snapmirror"', body)
         # the page's files are served
-        for n in ("snapmirror.js", "snapmirror.css"):
+        for n in ("snapmirror.js", "snapmirror.css", "ops-kit.js", "ops-kit.css"):
             code, body = request(self.portal, self.handler, "GET", "/static/" + n)
             self.assertEqual(code, 200, n)
         # read-only: no action, no template link in the page or its script
@@ -436,17 +438,17 @@ class ChromeTests(unittest.TestCase):
     CHECK_JS = r"""(function () { try {
       var out = {bad: []}, W = document.documentElement.clientWidth, root = document.getElementById('snapmirror');
       out.rows = document.querySelectorAll('#sm-t tbody[data-edge]').length;
-      out.tiles = document.querySelectorAll('.sm-tile').length;
-      out.lines = document.querySelectorAll('#sm-map .sm-lgrp').length;
-      out.flows = document.querySelectorAll('#sm-map .sm-flow').length;
+      out.tiles = document.querySelectorAll('.ok-tile').length;
+      out.lines = document.querySelectorAll('#sm-map .ok-lgrp').length;
+      out.flows = document.querySelectorAll('#sm-map .ok-flow').length;
       out.pageScroll = document.documentElement.scrollWidth;
       out.live = (document.getElementById('sm-live-t') || {}).textContent || '';
-      Array.prototype.forEach.call(document.querySelectorAll('.sm-card, .sm-tw, #sm-t, .sm-tiles, .sm-bar, .sm-hd'), function (el) {
+      Array.prototype.forEach.call(document.querySelectorAll('.ok-card, .ok-tw, #sm-t, .ok-tiles, .ok-bar, .sm-hd'), function (el) {
         if (el.scrollWidth > el.clientWidth + 1) { out.bad.push('panel side scroll: ' + el.className + ' ' + el.scrollWidth + '>' + el.clientWidth); }
       });
       Array.prototype.forEach.call(root.querySelectorAll('*'), function (el) {
         var r = el.getBoundingClientRect();
-        if (r.width > 0 && r.right > W + 1 && !el.closest('#sm-pop') && !el.closest('.sm-cols-menu')) { out.bad.push('past the right edge: ' + (el.className || el.tagName)); }
+        if (r.width > 0 && r.right > W + 1 && !el.closest('#sm-pop') && !el.closest('.ok-cols-menu')) { out.bad.push('past the right edge: ' + (el.className || el.tagName)); }
       });
       Array.prototype.forEach.call(document.querySelectorAll('#sm-t th'), function (th) {
         if (th.offsetParent === null) { return; }
@@ -465,14 +467,14 @@ class ChromeTests(unittest.TestCase):
           if (cs.overflowWrap === 'anywhere' || cs.wordBreak === 'break-all') { out.bad.push('mid-word break allowed: ' + el.className); }
         });
       });
-      Array.prototype.forEach.call(document.querySelectorAll('.sm-num, .sm-lagv, .sm-pill, .sm-chip, .sm-hb, .sm-xs, .sm-tile .v, .sm-live, .sm-count'), function (el) {
+      Array.prototype.forEach.call(document.querySelectorAll('.ok-num, .ok-lagv, .ok-pill, .ok-chip, .ok-hb, .ok-xs, .ok-tile .v, .ok-live, .ok-count'), function (el) {
         if (el.offsetParent === null) { return; }
         var cs = getComputedStyle(el);
         if (cs.whiteSpace !== 'nowrap') { out.bad.push('may wrap: ' + el.className); }
         var lh = parseFloat(cs.lineHeight) || parseFloat(cs.fontSize) * 1.5;
         if (el.getBoundingClientRect().height > lh * 1.9 + 8) { out.bad.push('two lines: ' + el.className + ' "' + el.textContent.trim().slice(0, 30) + '"'); }
       });
-      Array.prototype.forEach.call(document.querySelectorAll('.sm-name, .sm-sub'), function (el) {
+      Array.prototype.forEach.call(document.querySelectorAll('.ok-name, .ok-sub'), function (el) {
         var cs = getComputedStyle(el);
         if (el.offsetParent !== null && cs.whiteSpace !== 'nowrap') { out.bad.push('name may wrap: ' + el.textContent.trim().slice(0, 30)); }
         if (el.offsetParent !== null && el.scrollWidth > el.clientWidth + 1 && !el.getAttribute('title') && !el.querySelector('[title]')) { out.bad.push('truncated name without a tooltip: ' + el.textContent.trim().slice(0, 30)); }
@@ -482,9 +484,9 @@ class ChromeTests(unittest.TestCase):
         return /expand|launch|\brun\b|share|actions[/]/.test(t);
       });
       out.actions = acts.length;
-      out.hiddenType = document.querySelector('#sm-t th.sm-c-type').offsetParent === null;
-      out.hiddenTime = document.querySelector('#sm-t th.sm-c-time').offsetParent === null;
-      out.hiddenPol = document.querySelector('#sm-t th.sm-c-pol').offsetParent === null;
+      out.hiddenType = document.querySelector('#sm-t th.ok-c-type').offsetParent === null;
+      out.hiddenTime = document.querySelector('#sm-t th.ok-c-time').offsetParent === null;
+      out.hiddenPol = document.querySelector('#sm-t th.ok-c-pol').offsetParent === null;
       out.text = root.innerText;
       return JSON.stringify(out);
     } catch (e) { return JSON.stringify({bad: ["JS error: " + e.message + " " + String(e.stack).slice(0, 300)], rows: -1}); } })()"""
@@ -528,9 +530,9 @@ class ChromeTests(unittest.TestCase):
                 if scheme == "light" and w == 1280:
                     # hover a row: its line lights up; hover a line: the popup lists its relationships with the volume link only
                     cdp.js("document.querySelector('#sm-t tbody[data-edge=\"cluster-a01>cluster-b01\"]').dispatchEvent(new Event('mouseenter'))")
-                    self.assertEqual(cdp.js("document.querySelectorAll('#sm-map .sm-lgrp.hl').length"), 1)
+                    self.assertEqual(cdp.js("document.querySelectorAll('#sm-map .ok-lgrp.hl').length"), 1)
                     self.assertTrue(cdp.js("document.getElementById('sm-map').classList.contains('dim')"))
-                    cdp.js("var g=document.querySelector('#sm-map .sm-lgrp[data-edge=\"cluster-a01>cluster-b01\"]'); g.dispatchEvent(new Event('mouseenter')); g.dispatchEvent(new Event('click'))")
+                    cdp.js("var g=document.querySelector('#sm-map .ok-lgrp[data-edge=\"cluster-a01>cluster-b01\"]'); g.dispatchEvent(new Event('mouseenter')); g.dispatchEvent(new Event('click'))")
                     self.assertFalse(cdp.js("document.getElementById('sm-pop').hidden"))
                     self.assertEqual(cdp.js("document.querySelectorAll('#sm-pop li').length"), 5)
                     self.assertEqual(cdp.js("document.querySelectorAll('#sm-pop a').length"), 4)      # the SVM-DR row has no volume to link
@@ -546,9 +548,9 @@ class ChromeTests(unittest.TestCase):
                     cdp.js("var s=document.getElementById('sm-kind'); s.value='Vault'; s.dispatchEvent(new Event('change'))")
                     self.assertEqual(cdp.js("document.querySelectorAll('#sm-t tbody[data-edge]').length"), 2)
                     cdp.js("var s=document.getElementById('sm-kind'); s.value='all'; s.dispatchEvent(new Event('change'))")
-                    cdp.js("document.querySelector('.sm-tile[data-f=\"crit\"]').click()")
+                    cdp.js("document.querySelector('.ok-tile[data-f=\"crit\"]').click()")
                     self.assertEqual(cdp.js("document.querySelectorAll('#sm-t tbody[data-edge]').length"), 2)
-                    cdp.js("document.querySelector('.sm-tile[data-f=\"all\"]').click()")
+                    cdp.js("document.querySelector('.ok-tile[data-f=\"all\"]').click()")
                     self.assertEqual(cdp.js("document.querySelectorAll('#sm-t tbody[data-edge]').length"), 13)
                     # the search
                     cdp.js("var i=document.getElementById('sm-q'); i.value='vol_far'; i.dispatchEvent(new Event('input'))")
@@ -556,8 +558,8 @@ class ChromeTests(unittest.TestCase):
                     cdp.js("var i=document.getElementById('sm-q'); i.value=''; i.dispatchEvent(new Event('input'))")
                     # the sort: by lag descending
                     cdp.js("document.querySelector('#sm-t th[data-k=\"lag\"]').click(); document.querySelector('#sm-t th[data-k=\"lag\"]').click()")
-                    self.assertIn("vol_app01", cdp.js("document.querySelector('#sm-t tbody[data-edge] .sm-c-src').textContent"))
-                    cdp.js("document.querySelector('#sm-t th[data-k=\"h\"]').click()")
+                    self.assertIn("vol_app01", cdp.js("document.querySelector('#sm-t tbody[data-edge] .ok-c-src').textContent"))
+                    cdp.js("document.querySelector('#sm-t th[data-k=\"health\"]').click()")
         errs = [e for e in cdp.console_errors if "favicon" not in str(e).lower() and not str(e).startswith("eval-exc")]   # the page's own errors (not the harness probes during navigation)
         self.assertEqual(errs, [], errs)
         montage = os.path.join(shots_dir, "montage.png")

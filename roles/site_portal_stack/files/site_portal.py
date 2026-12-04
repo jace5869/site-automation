@@ -8155,7 +8155,7 @@ def ops_feedback_page(cfg, cn, ops_fb, rating="", item_type=""):
 
 # ---- Shared live collector assets (ANCC wall views retired in 1.153.0; collectors stay for VI & NetApp, Site map, AD) -----
 WALL_STATIC = ("wall-land.js", "wall-share.js", "wall-cards.js")
-OPS_STATIC = ("ops-common.css", "vi-netapp.js", "vi-netapp.css", "snapmirror.js", "snapmirror.css")   # 1.157.0: + SnapMirror page
+OPS_STATIC = ("ops-common.css", "vi-netapp.js", "vi-netapp.css", "ops-kit.js", "ops-kit.css", "snapmirror.js", "snapmirror.css")   # 1.157.0: + ops-kit + SnapMirror page
 FLEET_STATIC = ()
 HEALTH_STATIC = ()
 SITEMAP_STATIC = ("site-map.js", "site-map.css")                # 1.138.0: Site map (SolarWinds lat/lon, offline wall-land.js)
