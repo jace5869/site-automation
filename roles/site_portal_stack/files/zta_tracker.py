@@ -176,6 +176,15 @@ _STATUS_MAP = {
     "unpopulated": "",
     "blank": "",
     "": "",
+    # 1.157.0: short forms that name one status only (Met, Not started, In progress stay invalid: they could be two)
+    "fully": "Fully Met",
+    "fullymet": "Fully Met",
+    "partially": "Partially Met",
+    "partial": "Partially Met",
+    "partiallymet": "Partially Met",
+    "notimplemented": "Not Implemented",
+    "notapplicable": "Not Applicable",
+    "n.a.": "Not Applicable",
 }
 
 _COMP_MAP = {re.sub(r"[^a-z0-9]+", "", c.lower()): c for c in COMPONENTS + _LEGACY_COMPONENTS}
@@ -340,6 +349,9 @@ def normalize_status(raw_status, raw_target_date=""):
             extracted_date = m2.group(2).strip()
 
     key = re.sub(r"\s+", " ", base).strip().lower()
+    if key not in _STATUS_MAP:              # 1.157.0: "Fully Met." / "Fully-Met" / "FullyMet"
+        key2 = key.rstrip(".,;:!")
+        key = key2 if key2 in _STATUS_MAP else (re.sub(r"[^a-z/]+", "", key) if re.sub(r"[^a-z/]+", "", key) in _STATUS_MAP else key)
     if key in _STATUS_MAP:
         norm_base = _STATUS_MAP[key]
         final_date = explicit_date or extracted_date
@@ -350,12 +362,30 @@ def normalize_status(raw_status, raw_target_date=""):
     )
 
 
+_LEVEL_FILLER = ("zt", "zero", "trust", "level", "lvl", "activity", "activities")
+
+
 def normalize_target_level(raw):
+    """'' / Target / Advanced -> (level, ''); 1.157.0: any case with extra words when it names one level only - 'Target ZT',
+    'ZT Target', 'T', 'Target Level', 'Advanced ZT', 'A', 'Adv' - else (raw, why)."""
     s = clean_str(raw, 64).lower()
     if not s or s == "target":
         return "Target", ""
     if s == "advanced":
         return "Advanced", ""
+    words = [w for w in re.split(r"[^a-z0-9]+", s) if w and w not in _LEVEL_FILLER]
+    if words == []:                             # 'Target Level' minus filler is 'target'; 'ZT' alone names none
+        words = ["?"]
+    kinds = set()
+    for w in words:
+        if w in ("target", "t", "tgt"):
+            kinds.add("Target")
+        elif w in ("advanced", "a", "adv"):
+            kinds.add("Advanced")
+        else:
+            kinds.add("?")
+    if len(kinds) == 1 and "?" not in kinds:
+        return kinds.pop(), ""
     return raw, "Invalid target level '%s' (expected Target or Advanced)" % raw
 
 
@@ -422,8 +452,8 @@ def normalize_pillar_list(raw):
 
 def _new_skips():
     """1.157.0: the rows of one sheet left out by an import, by reason (examples: up to 3 distinct values)."""
-    return {"half": 0, "technology": 0, "pillar": 0, "pillar_examples": [], "status": 0, "status_examples": [],
-            "level": 0, "level_examples": []}
+    return {"half": 0, "half_examples": [], "technology": 0, "technology_examples": [], "pillar": 0, "pillar_examples": [],
+            "status": 0, "status_examples": [], "level": 0, "level_examples": []}
 
 
 def _skip_example(skips, kind, value):
@@ -444,7 +474,7 @@ def _skipped_rows(sheet):
 def import_skip_lines(sheets):
     """1.157.0: an import's left-out rows, one line per sheet and reason - shown before Apply and after it."""
     def ex(values):
-        return ", ".join("'%s'" % v if v else "(blank)" for v in values)
+        return ", ".join(v if v.startswith("row ") else ("'%s'" % v if v else "(blank)") for v in values)
     out = []
     for s in sheets:
         name = s.get("name", "")
@@ -454,9 +484,10 @@ def import_skip_lines(sheets):
             continue
         sk = s.get("skips") or {}
         if sk.get("half"):
-            out.append("%s: %d row(s) half-filled - Operational Activity and Expected Outcome both needed" % (name, sk["half"]))
+            out.append("%s: %d row(s) half-filled (%s) - Operational Activity and Expected Outcome both needed"
+                       % (name, sk["half"], ex(sk.get("half_examples") or [])))
         if sk.get("technology"):
-            out.append("%s: %d row(s) without a technology name" % (name, sk["technology"]))
+            out.append("%s: %d row(s) without a technology name (%s)" % (name, sk["technology"], ex(sk.get("technology_examples") or [])))
         if sk.get("pillar"):
             out.append("%s: %d row(s) with an unknown or missing pillar (%s) - add a Pillar column or name the sheet after "
                        "the pillar" % (name, sk["pillar"], ex(sk.get("pillar_examples") or [])))
@@ -498,7 +529,7 @@ def import_skip_top(sheets):
                         x["ex"].append(v)
     out = []
     for label, x in sorted(agg.items(), key=lambda kv: (-kv[1]["n"], kv[0])):
-        ex = (" (%s)" % ", ".join("'%s'" % v if v else "(blank)" for v in x["ex"])) if x["ex"] else ""
+        ex = (" (%s)" % ", ".join(v if v.startswith("row ") else ("'%s'" % v if v else "(blank)") for v in x["ex"])) if x["ex"] else ""
         names = x["sheets"][:4] + (["+%d more" % (len(x["sheets"]) - 4)] if len(x["sheets"]) > 4 else [])
         out.append("%d row(s): %s%s - %d sheet(s): %s" % (x["n"], label, ex, len(x["sheets"]), ", ".join(names)))
     return out
@@ -1996,7 +2027,7 @@ class ZtaStore(object):
                     if not rec.get("technology"):
                         err_c += 1
                         errs.append({"row": r_no, "error": "Missing technology name"})
-                        skips["technology"] += 1
+                        _skip_example(skips, "technology", "row %d" % r_no)
                         continue
                     tk = rec["technology"].casefold()
                     prev = existing_tech_by_name.get(tk)
@@ -2035,7 +2066,7 @@ class ZtaStore(object):
                 if not op_act or not exp_out:
                     err_c += 1
                     errs.append({"row": r_no, "error": "Both Operational Activity and Expected Outcome are required"})
-                    skips["half"] += 1
+                    _skip_example(skips, "half", "row %d" % r_no)
                     continue
 
                 mk = match_key_for(op_act, exp_out)

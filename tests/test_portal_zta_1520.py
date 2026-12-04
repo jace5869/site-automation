@@ -722,6 +722,25 @@ class ZtaImportVisibility1570(unittest.TestCase):
         self.assertFalse(prev["can_apply"])                 # a bad status still blocks Apply
         self.assertEqual(prev["summary"]["new"], 1)
 
+    def test_level_and_status_short_forms(self):
+        lv = lambda v: zt.normalize_target_level(v)[0] if not zt.normalize_target_level(v)[1] else None
+        self.assertEqual([lv(v) for v in ("Target ZT", "ZT Target", "T", "A", "Advanced ZT", "Target Level", "ADVANCED", "Adv")],
+                         ["Target", "Target", "Target", "Advanced", "Advanced", "Target", "Advanced", "Advanced"])
+        self.assertEqual([lv(v) for v in ("Initial", "ZT", "Target/Advanced")], [None, None, None])   # none, or two
+        st = lambda v: zt.normalize_status(v)
+        self.assertEqual(st("Fully met (FY26)")[:2], ("Fully Met", "FY26"))
+        self.assertEqual([st(v)[0] for v in ("Partially", "Partial", "Fully Met.", "fully-met", "N/A")],
+                         ["Partially Met", "Partially Met", "Fully Met", "Fully Met", "Not Applicable"])
+        for v in ("Met", "Not started", "In Progress"):                 # could be two statuses: listed, not guessed
+            self.assertTrue(st(v)[2], v)
+
+    def test_half_filled_rows_named(self):
+        hdr = ["Pillar", "Operational Activity", "Expected Outcome"]
+        raw = zt.write_xlsx([("Users", hdr, [["Users", "A1", ""], ["Users", "", "O2"], ["Users", "A3", "O3"]])])
+        _, prev = self.store.preview_import(raw, "half.xlsx")
+        self.assertIn("Users: 2 row(s) half-filled (row 2, row 3)", "\n".join(prev["skip_lines"]))
+        self.assertTrue(prev["skip_top"][0].startswith("2 row(s): half-filled"))
+
     def test_status_examples_capped_at_three(self):
         hdr = ["Pillar", "Operational Activity", "Expected Outcome", "Status"]
         rows = [["Users", "A%d" % i, "O%d" % i, "S%d" % i] for i in range(6)]

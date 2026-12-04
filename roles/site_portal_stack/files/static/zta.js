@@ -1909,10 +1909,12 @@
         { "data-zta-preview": bannerCls }));
       var notImported = (prev.sheets || []).filter(function (sh) { return sh.kind === "skipped"; });
       if (notImported.length || (prev.skip_top || []).length) {
-        var sk = h("div", "zta-alert zta-skips " + (outcomes === 0 ? "err" : "warn"), "", { "data-zta-skips": "1" });
-        sk.appendChild(h("strong", "", notImported.length
-          ? "Not imported: " + notImported.map(function (sh) { return sh.name; }).join(", ")
-          : "Rows left out, the most first"));
+        // every row error grouped by reason (count, up to 3 example values or rows), red, before Apply
+        var sk = h("div", "zta-alert zta-skips err", "", { "data-zta-skips": "1" });
+        if (notImported.length) {
+          sk.appendChild(h("strong", "", "Not imported: " + notImported.map(function (sh) { return sh.name; }).join(", ")));
+        }
+        sk.appendChild(h("strong", "", "Rows left out (" + skippedRows + "), by reason, the most first:"));
         var ul = h("ul", "zta-skip-list");
         (prev.skip_top || []).forEach(function (line) { ul.appendChild(h("li", "", line)); });
         sk.appendChild(ul);
