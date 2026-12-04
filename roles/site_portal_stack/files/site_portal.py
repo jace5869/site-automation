@@ -106,6 +106,10 @@ try:
 except ImportError:
     ops_model = None
 try:
+    import snapmirror_page  # noqa: E402  1.157.0: Operations > SnapMirror (read-only relationships page)
+except ImportError:
+    snapmirror_page = None
+try:
     import zta_tracker  # noqa: E402  1.152.0: Zero Trust tracker model, MySQL store, and .xlsx/.csv import/export
 except ImportError:
     zta_tracker = None
@@ -5362,13 +5366,16 @@ def _ops_nav(cfg, page):
     has_nmap = bool(getattr(cfg, "netmap", False) and not getattr(cfg, "netmap_why", ""))
     network_cue = "" if getattr(cfg, "wall_network_views", False) else NETWORK_COMING_LATER
     show_nmap_disabled = bool(network_cue and (getattr(cfg, "netmap", False) or show_smap or getattr(cfg, "wall", False)))
-    cur_any = page in ("ops", "ad", "sitemap", "netmap")
+    cur_any = page in ("ops", "ad", "sitemap", "netmap", "snapmirror")
     items = []
     default_href = ""
     if show_vinetapp:
         default_href = default_href or "ops"
         items.append('<a href="%sops" role="menuitem" data-ops-view="ops"%s>VI &amp; NetApp</a>'
                      % (cfg.path, ' aria-current="page"' if page == "ops" else ""))
+        if snapmirror_page is not None:        # 1.157.0: the SnapMirror relationships page (same sources, read-only)
+            items.append('<a href="%sops/snapmirror" role="menuitem" data-ops-view="snapmirror"%s>SnapMirror</a>'
+                         % (cfg.path, ' aria-current="page"' if page == "snapmirror" else ""))
     if show_ad:
         default_href = default_href or "ad"
         items.append('<a href="%sad" role="menuitem" data-ops-view="ad"%s>Active Directory</a>'
@@ -8125,7 +8132,7 @@ def ops_feedback_page(cfg, cn, ops_fb, rating="", item_type=""):
 
 # ---- Shared live collector assets (ANCC wall views retired in 1.153.0; collectors stay for VI & NetApp, Site map, AD) -----
 WALL_STATIC = ("wall-land.js", "wall-share.js", "wall-cards.js")
-OPS_STATIC = ("ops-common.css", "vi-netapp.js", "vi-netapp.css")
+OPS_STATIC = ("ops-common.css", "vi-netapp.js", "vi-netapp.css", "ops-kit.js", "ops-kit.css", "snapmirror.js", "snapmirror.css")   # 1.157.0: + ops-kit + SnapMirror page
 FLEET_STATIC = ()
 HEALTH_STATIC = ()
 SITEMAP_STATIC = ("site-map.js", "site-map.css")                # 1.138.0: Site map (SolarWinds lat/lon, offline wall-land.js)
@@ -8586,6 +8593,15 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None):
             enclave=getattr(cfg, "wall_enclave", ""), me=me_info,
             expand_url=_ops_expand_href(nal_run_meta), nal_msg=nal_msg,
         )
+
+    def _build_snapmirror_doc(who_cn):
+        """1.157.0: the SnapMirror page's JSON from the live wall view ONLY (the reads the VI & NetApp dashboard uses)"""
+        view = None
+        if wall and getattr(wall, "collector", None) is not None:
+            with wall.lock:
+                view = wall.collector.view()
+        return snapmirror_page.build_doc(view=view, opts=dict(getattr(cfg, "wall_opts", None) or {}), now=time.time(),
+                                         zone=getattr(cfg, "tz_name", "") or "UTC", base=cfg.path)
 
     def _picker_apply_network(res, os_filter=""):
         if not isinstance(res, dict) or not res.get("items") or wall_model is None:
@@ -9103,6 +9119,24 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None):
                     return self._send(404, message_page(cfg, "Operations off", "The Operations tab is off here (portal_operations: false).", cn), "text/html; charset=utf-8")
                 dst = "ops" if (wall or nal) else "ad" if adl else "sitemap" if getattr(cfg, "site_map", False) else "netmap" if live else "ops"
                 return self._send(302, b"", "text/plain", [("Location", cfg.path + dst + (("?" + u.query) if u.query else ""))])
+            if path in ("/ops/snapmirror", "/api/ops/snapmirror"):          # 1.157.0: Operations > SnapMirror (read-only)
+                is_api = path == "/api/ops/snapmirror"
+                if not getattr(cfg, "operations", True):
+                    msg = "Operations SnapMirror page is off here (portal_operations: false)."
+                    return self._send(404, {"error": msg}) if is_api else self._send(404, message_page(cfg, "Operations off", msg, cn), "text/html; charset=utf-8")
+                if snapmirror_page is None:
+                    msg = "SA-OPS-04: SnapMirror page unavailable. Cause: snapmirror_page.py missing. See docs/SITE_PORTAL.md#sa-ops-04"
+                    return self._send(503, {"error": msg}) if is_api else self._send(503, message_page(cfg, "SnapMirror", msg, cn, kind="bad"), "text/html; charset=utf-8")
+                portal.refresh_soon()
+                if wall:
+                    wall.viewed()
+                if nal:
+                    nal.viewed()
+                    nal.tab_soon()
+                if not is_api:
+                    return self._send(200, shell(cfg, "SnapMirror", snapmirror_page.page_body(cfg.path, statics, test=getattr(cfg, "wall_test", False)), cn,
+                                                 token=portal.token(cn), page="snapmirror", head=snapmirror_page.page_head(cfg.path, statics)), "text/html; charset=utf-8")
+                return self._send(200, _build_snapmirror_doc(cn), "application/json", cache="no-store")
             if path in ("/ops", "/api/ops"):
                 q_ops = urllib.parse.parse_qs(u.query)
                 netapp_scope = (path == "/api/ops" and (q_ops.get("scope") or [""])[-1].strip().lower() == "netapp")

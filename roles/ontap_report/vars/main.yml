@@ -85,14 +85,34 @@ _ontap_queries:
     fields: [name, node.name, state, enabled, physical_protocol, speed.configured, speed.maximum, fabric.connected]
   - key: snapmirror_cli
     path: /api/private/cli/snapmirror
-    fields: [source-path, destination-path, type, state, status, healthy, unhealthy-reason, lag-time,
-             last-transfer-end-timestamp, progress-last-updated, total-progress, last-transfer-error, policy]
+    fields: [source-path, destination-path, type, policy-type, state, status, healthy, unhealthy-reason, lag-time,
+             last-transfer-end-timestamp, progress-last-updated, total-progress, last-transfer-error, policy, schedule,
+             source-vserver, destination-vserver, source-volume, destination-volume, last-transfer-size,
+             last-transfer-duration, total-transfer-bytes, total-transfer-time-secs, last-transfer-type]
     fallback_fields: [source-path, destination-path, state, status, healthy, lag-time]
     max: 20000
   - key: snapmirror
     path: /api/snapmirror/relationships
-    fields: [source.path, destination.path, state, healthy, unhealthy_reason.message, lag_time, transfer.state,
-             transfer.bytes_transferred, transfer.end_time, policy.name, policy.type]
+    fields: [source.path, source.svm.name, source.cluster.name, destination.path, destination.svm.name,
+             destination.cluster.name, state, healthy, unhealthy_reason.message, lag_time, transfer.state,
+             transfer.bytes_transferred, transfer.end_time, transfer.total_duration, transfer_schedule.name,
+             total_transfer_bytes, total_transfer_duration, last_transfer_type, policy.name, policy.type]
+    fallback_fields: [source.path, destination.path, state, healthy, unhealthy_reason.message, lag_time, transfer.state,
+                      transfer.bytes_transferred, transfer.end_time, policy.name, policy.type]
+    max: 20000
+  # 1.157.0: the source side - a relationship whose destination cluster is not read is only seen here (SnapMirror page)
+  - key: snapmirror_src_cli
+    path: /api/private/cli/snapmirror/list-destinations
+    fields: [source-path, destination-path, relationship-type, relationship-status, policy-type, source-vserver,
+             destination-vserver, transfer-progress, progress-last-updated]
+    fallback_fields: [source-path, destination-path]
+    max: 20000
+  - key: snapmirror_src
+    path: /api/snapmirror/relationships
+    query: {list_destinations_only: "true"}
+    fields: [source.path, source.svm.name, source.cluster.name, destination.path, destination.svm.name,
+             destination.cluster.name, policy.type]
+    fallback_fields: [source.path, destination.path]
     max: 20000
   - key: cluster_peers
     path: /api/cluster/peers
@@ -154,14 +174,34 @@ _ontap_live_health_queries:
     max: 50000
   - key: snapmirror_cli
     path: /api/private/cli/snapmirror
-    fields: [source-path, destination-path, type, state, status, healthy, unhealthy-reason, lag-time,
-             last-transfer-end-timestamp, total-progress, last-transfer-error, policy, schedule]
+    fields: [source-path, destination-path, type, policy-type, state, status, healthy, unhealthy-reason, lag-time,
+             last-transfer-end-timestamp, progress-last-updated, total-progress, last-transfer-error, policy, schedule,
+             source-vserver, destination-vserver, source-volume, destination-volume, last-transfer-size,
+             last-transfer-duration, total-transfer-bytes, total-transfer-time-secs, last-transfer-type]
     fallback_fields: [source-path, destination-path, state, status, healthy, lag-time]
     max: 20000
   - key: snapmirror
     path: /api/snapmirror/relationships
-    fields: [source.path, destination.path, state, healthy, unhealthy_reason.message, lag_time, transfer.state,
-             transfer.bytes_transferred, transfer.end_time, policy.name]
+    fields: [source.path, source.svm.name, source.cluster.name, destination.path, destination.svm.name,
+             destination.cluster.name, state, healthy, unhealthy_reason.message, lag_time, transfer.state,
+             transfer.bytes_transferred, transfer.end_time, transfer.total_duration, transfer_schedule.name,
+             total_transfer_bytes, total_transfer_duration, last_transfer_type, policy.name, policy.type]
+    fallback_fields: [source.path, destination.path, state, healthy, unhealthy_reason.message, lag_time, transfer.state,
+                      transfer.bytes_transferred, transfer.end_time, policy.name, policy.type]
+    max: 20000
+  # 1.157.0: the source side - a relationship whose destination cluster is not read is only seen here (SnapMirror page)
+  - key: snapmirror_src_cli
+    path: /api/private/cli/snapmirror/list-destinations
+    fields: [source-path, destination-path, relationship-type, relationship-status, policy-type, source-vserver,
+             destination-vserver, transfer-progress, progress-last-updated]
+    fallback_fields: [source-path, destination-path]
+    max: 20000
+  - key: snapmirror_src
+    path: /api/snapmirror/relationships
+    query: {list_destinations_only: "true"}
+    fields: [source.path, source.svm.name, source.cluster.name, destination.path, destination.svm.name,
+             destination.cluster.name, policy.type]
+    fallback_fields: [source.path, destination.path]
     max: 20000
   - key: schedules
     path: /api/cluster/schedules

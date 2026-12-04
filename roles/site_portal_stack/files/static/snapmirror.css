@@ -1,0 +1,14 @@
+/* 1.157.0: Operations > SnapMirror - the page's own bits on top of ops-kit.css (header row, map stats, source list). */
+.sm-hd { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 4px 0 10px; }
+.sm-hd h1 { font-size: 20px; margin: 0; letter-spacing: -.01em; white-space: nowrap; }
+.sm-scope { color: var(--muted); font-size: 12px; flex: 1 1 200px; min-width: 160px; }
+.sm-mstat { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; padding: 8px 12px; border-top: 1px solid var(--line); }
+.sm-mstat div { background: var(--card-strong); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sm-mstat b { display: block; font: 800 15px var(--sm-sans); color: var(--ink); font-variant-numeric: tabular-nums; }
+.sm-reads { margin: 0 0 12px; }
+.sm-reads summary { cursor: pointer; font-size: 12px; color: var(--muted); }
+.sm-reads ul { margin: 6px 0 0; padding-left: 18px; font-size: 12px; }
+.sm-reads li { overflow-wrap: break-word; }
+.sm-cap-note { font-size: 11px; color: var(--muted); margin: -6px 0 10px; }
+.sm-narrow-note { display: none; font-size: 11px; color: var(--muted); padding: 4px 12px 0; }
+@media (max-width: 900px) { .sm-narrow-note { display: block; } }

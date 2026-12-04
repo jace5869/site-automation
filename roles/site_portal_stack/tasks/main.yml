@@ -781,6 +781,12 @@
     - {src: static/ops-common.css, dest: static/ops-common.css}
     - {src: static/vi-netapp.js, dest: static/vi-netapp.js}
     - {src: static/vi-netapp.css, dest: static/vi-netapp.css}
+    # 1.157.0: Operations > SnapMirror page on the ops-kit (tiles, table, live pill, flow map)
+    - {src: snapmirror_page.py, dest: snapmirror_page.py}
+    - {src: static/ops-kit.js, dest: static/ops-kit.js}
+    - {src: static/ops-kit.css, dest: static/ops-kit.css}
+    - {src: static/snapmirror.js, dest: static/snapmirror.js}
+    - {src: static/snapmirror.css, dest: static/snapmirror.css}
     # 1.152.0: Zero Trust tracker (MySQL report DB, .xlsx/.csv import/export)
     - {src: zta_tracker.py, dest: zta_tracker.py}
     - {src: static/zta.js, dest: static/zta.js}

@@ -80,48 +80,184 @@ def period_seconds(s):
     return 3600 // max(1, len(mins)) if mins else 60
 
 
+def _split_path(path):
+    """'svm1:vol1', 'svm1:' (SVM-DR), 'cluster-a://svm1/vol1', 'cluster-a:svm1:vol1' -> (cluster, svm, volume)"""
+    p = str(path or "").strip()
+    cl = ""
+    if "://" in p:
+        cl, p = p.split("://", 1)
+        p = p.replace("/", ":", 1)
+    parts = p.split(":")
+    if len(parts) > 2:                                         # a cluster name in front: the last two parts are the path
+        cl, parts = cl or parts[0], parts[-2:]
+    return cl, parts[0], parts[1] if len(parts) > 1 else ""
+
+
+def _norm_path(path):
+    """the dedupe form: svm:volume, no cluster, case folded"""
+    _, svm, vol = _split_path(path)
+    return "%s:%s" % (svm.casefold(), vol.casefold())
+
+
+def _num(v):
+    """a byte count ONTAP gives as a number or a digit string -> int, else None (never 0 for "not read")"""
+    if v in (None, "", "-"):
+        return None
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, (int, float)):
+        return int(v)
+    t = str(v).strip()
+    return int(t) if t.isdigit() else None
+
+
+def sm_kind(path_src, path_dst, typ, ptype):
+    """What kind of relationship (ONTAP's "Volume Relationships" types): SVM-DR (a path ending in ':'), Consistency group
+    ('/cg/' in the path), Load-sharing (LS), Synchronous (sync policies), Vault, Mirror-vault, else Mirror; typ: the CLI's
+    type (DP, XDP, LS, TDP, RST) or the REST policy type, ptype: the policy type (async-mirror, vault, mirror-vault, sync-mirror,
+    strict-sync-mirror, automated-failover, async, sync, continuous)."""
+    t, pt = str(typ or "").strip().lower(), str(ptype or "").strip().lower()
+    for p in (path_src, path_dst):
+        p = str(p or "")
+        if p.endswith(":"):
+            return "SVM-DR"
+        if "/cg/" in p:
+            return "Consistency group"
+    if t == "ls":
+        return "Load-sharing"
+    if pt in ("sync", "sync-mirror", "strict-sync-mirror", "automated-failover", "sync_mirror", "strict_sync_mirror") or t == "sync":
+        return "Synchronous"
+    if pt == "vault":
+        return "Vault"
+    if pt == "mirror-vault" or pt == "mirror_vault":
+        return "Mirror-vault"
+    return "Mirror"
+
+
+def sm_judge(state, healthy, lag_s, status, per_s, warn_s, crit_s):
+    """THE SnapMirror health rule - the same text as the portal's snapmirror_page.judge (the SnapMirror page and the VI & NetApp
+    dashboard's live rows; the portal cannot import a filter plugin, tests/test_snapmirror_page.py keeps the two equal):
+    broken off, healthy false, or lag >= the critical limit = critical; lag >= the warning limit or over twice the schedule
+    period, paused, quiesced, uninitialized, out of sync = warning; health and lag both not read = unknown (grey, never green -
+    a running transfer alone is "Transferring" but still unknown); a running transfer = ok "Transferring"; else ok "Healthy"."""
+    st_l = str(state or "").lower().replace("-", "_")
+    status_l = str(status or "").lower()
+    transferring = "transferring" in status_l or status_l in ("finalizing", "preparing")
+    lag = float(lag_s) if isinstance(lag_s, (int, float)) and not isinstance(lag_s, bool) else None
+    behind = lag is not None and (lag >= warn_s or (per_s and lag > 2 * per_s))
+    if healthy is False or st_l == "broken_off" or (lag is not None and lag >= crit_s):
+        return "critical", "Broken off" if st_l == "broken_off" else ("Unhealthy" if healthy is False else "Lagging")
+    if behind or st_l in ("paused", "quiesced", "uninitialized", "out_of_sync"):
+        return "warning", "Lagging" if behind else st_l.replace("_", " ").capitalize()
+    if healthy is None and lag is None:
+        return "unknown", "Transferring" if transferring else "Unknown"
+    if transferring:
+        return "ok", "Transferring"
+    return "ok", "Healthy"
+
+
+def _sm_row(r, cli, c, scheds, lw, lc):
+    """one SnapMirror record (CLI or REST) read on its destination cluster c -> the page's row"""
+    if cli:
+        src, dst, state, status = r.get("source_path"), r.get("destination_path"), r.get("state", ""), r.get("status", "")
+        healthy, lag = OF.as_bool(r.get("healthy")), OF.duration_seconds(r.get("lag_time"))
+        last, why, sched = r.get("last_transfer_end_timestamp"), r.get("unhealthy_reason") or r.get("last_transfer_error") or "", r.get("schedule") or ""
+        prog, policy, typ, ptype = r.get("total_progress"), r.get("policy") or "", r.get("type") or "", r.get("policy_type") or ""
+        src_svm, dst_svm = r.get("source_vserver") or "", r.get("destination_vserver") or ""
+        src_cl, dst_cl = "", ""
+        last_size, last_dur = _num(r.get("last_transfer_size")), OF.duration_seconds(r.get("last_transfer_duration"))
+        total_bytes, total_secs, last_type = _num(r.get("total_transfer_bytes")), OF.duration_seconds(r.get("total_transfer_time_secs")), r.get("last_transfer_type") or ""
+    else:
+        src, dst, state = OF.g(r, "source.path"), OF.g(r, "destination.path"), r.get("state", "")
+        status = OF.g(r, "transfer.state", "") or ""
+        healthy, lag = OF.as_bool(r.get("healthy")), OF.duration_seconds(r.get("lag_time"))
+        last, prog, sched = OF.g(r, "transfer.end_time"), OF.g(r, "transfer.bytes_transferred"), OF.g(r, "transfer_schedule.name", "") or ""
+        why = "; ".join(x.get("message", "") for x in (r.get("unhealthy_reason") or []) if isinstance(x, dict))
+        policy, ptype, typ = OF.g(r, "policy.name", "") or "", OF.g(r, "policy.type", "") or "", OF.g(r, "policy.type", "") or ""
+        src_svm, dst_svm = OF.g(r, "source.svm.name", "") or "", OF.g(r, "destination.svm.name", "") or ""
+        src_cl, dst_cl = OF.g(r, "source.cluster.name", "") or "", OF.g(r, "destination.cluster.name", "") or ""
+        last_size, last_dur = _num(OF.g(r, "transfer.bytes_transferred")), OF.duration_seconds(OF.g(r, "transfer.total_duration"))
+        total_bytes, total_secs, last_type = _num(r.get("total_transfer_bytes")), OF.duration_seconds(r.get("total_transfer_duration")), r.get("last_transfer_type") or ""
+    pc_s, ps, pv = _split_path(src)
+    pc_d, pd, pvd = _split_path(dst)
+    src_svm, dst_svm = src_svm or ps, dst_svm or pd
+    src_cl = src_cl or pc_s or ("" if cli else c["_name"])     # REST leaves the local side's cluster out: it is the reader; the CLI never says
+    dst_cl = dst_cl or pc_d or c["_name"]                      # read on the destination cluster
+    per = scheds.get(sched) if sched else None
+    st, word = sm_judge(state, healthy, lag, status, per, lw, lc)
+    transferring = word == "Transferring"
+    ptxt = ""
+    if transferring and prog not in (None, ""):
+        ptxt = "%s moved so far" % OF.human_bytes(prog) if str(prog).isdigit() else str(prog)
+    return {"st": st, "word": word, "src": src or "", "dst": dst or "", "dc": c["_name"], "addr": c.get("address") or "", "state": str(state), "why": str(why)[:300] or ptxt,
+            "lag": lag, "sched": sched, "per": per, "last": _iso(OF.parse_time(last)),
+            # 1.157.0: the SnapMirror page's fields
+            "healthy": healthy, "policy": str(policy), "ptype": str(ptype), "type": str(typ).upper() if cli else str(typ), "kind": sm_kind(src, dst, typ, ptype),
+            "src_cluster": src_cl, "src_svm": src_svm, "src_vol": pv, "dst_cluster": dst_cl, "dst_svm": dst_svm, "dst_vol": pvd,
+            "status": str(status), "prog": _num(prog), "last_size": last_size, "last_dur": last_dur,
+            "total_bytes": total_bytes, "total_secs": total_secs, "last_type": str(last_type), "seen": "destination"}
+
+
+def _sm_src_row(r, cli, c):
+    """a relationship listed on its SOURCE cluster (snapmirror list-destinations): what the source knows - no health or lag"""
+    if cli:
+        src, dst = r.get("source_path"), r.get("destination_path")
+        typ, ptype, status = r.get("relationship_type") or "", r.get("policy_type") or "", r.get("relationship_status") or ""
+        src_svm, dst_svm, prog = r.get("source_vserver") or "", r.get("destination_vserver") or "", r.get("transfer_progress")
+        src_cl = dst_cl = ""
+    else:
+        src, dst = OF.g(r, "source.path"), OF.g(r, "destination.path")
+        typ = ptype = OF.g(r, "policy.type", "") or ""
+        status, prog = "", None
+        src_svm, dst_svm = OF.g(r, "source.svm.name", "") or "", OF.g(r, "destination.svm.name", "") or ""
+        src_cl, dst_cl = OF.g(r, "source.cluster.name", "") or "", OF.g(r, "destination.cluster.name", "") or ""
+    pc_s, ps, pv = _split_path(src)
+    pc_d, pd, pvd = _split_path(dst)
+    transferring = "transferring" in str(status).lower()
+    return {"st": "unknown", "word": "Transferring" if transferring else "Unknown", "src": src or "", "dst": dst or "", "dc": c["_name"], "addr": c.get("address") or "",
+            "state": "", "why": "seen from the source only (destination cluster not read)", "lag": None, "sched": "", "per": None, "last": "",
+            "policy": "", "ptype": str(ptype), "type": str(typ).upper() if cli else str(typ), "kind": sm_kind(src, dst, typ, ptype),
+            "src_cluster": src_cl or pc_s or c["_name"], "src_svm": src_svm or ps, "src_vol": pv, "dst_cluster": dst_cl or pc_d, "dst_svm": dst_svm or pd, "dst_vol": pvd,
+            "status": str(status), "prog": _num(prog), "last_size": None, "last_dur": None, "total_bytes": None, "total_secs": None, "last_type": "",
+            "seen": "source"}
+
+
 def _snapmirror(up, o):
     lw, lc = float(o.get("lag_warn_hours", 24)) * 3600, float(o.get("lag_crit_hours", 48)) * 3600
-    rows, errs, n = [], [], 0
+    rows, errs, n, src_rows, truncated = [], [], 0, [], False
     for c in up:
         cli = _recs(c, "snapmirror_cli")
         recs = cli or _recs(c, "snapmirror")
         errs += _err(c, ["snapmirror_cli"] if cli else ["snapmirror_cli", "snapmirror"])
+        for k in ("snapmirror_cli", "snapmirror", "snapmirror_src_cli", "snapmirror_src"):
+            if ((c.get("data") or {}).get(k) or {}).get("truncated"):
+                truncated = True                               # a page left unread: the list is incomplete, never silently whole
         scheds = dict((s.get("name"), period_seconds(s)) for s in _recs(c, "schedules"))
         for r in recs:
             n += 1
-            if cli:
-                src, dst, state, status = r.get("source_path"), r.get("destination_path"), r.get("state", ""), r.get("status", "")
-                healthy, lag = OF.as_bool(r.get("healthy")), OF.duration_seconds(r.get("lag_time"))
-                last, why, sched = r.get("last_transfer_end_timestamp"), r.get("unhealthy_reason") or r.get("last_transfer_error") or "", r.get("schedule") or ""
-                prog = r.get("total_progress")
-            else:
-                src, dst, state = OF.g(r, "source.path"), OF.g(r, "destination.path"), r.get("state", "")
-                status = OF.g(r, "transfer.state", "") or ""
-                healthy, lag = OF.as_bool(r.get("healthy")), OF.duration_seconds(r.get("lag_time"))
-                last, prog, sched = OF.g(r, "transfer.end_time"), OF.g(r, "transfer.bytes_transferred"), ""
-                why = "; ".join(x.get("message", "") for x in (r.get("unhealthy_reason") or []) if isinstance(x, dict))
-            st_l, status_l = str(state).lower().replace("-", "_"), str(status).lower()
-            per = scheds.get(sched) if sched else None
-            transferring = "transferring" in status_l
-            if healthy is False or st_l == "broken_off" or (lag is not None and lag >= lc):
-                st, word = "critical", "Broken off" if st_l == "broken_off" else ("Unhealthy" if healthy is False else "Lagging")
-            elif (lag is not None and (lag >= lw or (per and lag > 2 * per))) or st_l in ("paused", "quiesced", "uninitialized", "out_of_sync"):
-                st, word = "warning", "Lagging" if lag is not None and (lag >= lw or (per and lag > 2 * per)) else st_l.replace("_", " ").capitalize()
-            elif transferring:
-                st, word = "ok", "Transferring"
-            else:
-                st, word = "ok", "Healthy"
-            ptxt = ""
-            if transferring and prog not in (None, ""):
-                ptxt = "%s moved so far" % OF.human_bytes(prog) if str(prog).isdigit() else str(prog)
-            rows.append({"st": st, "word": word, "src": src or "", "dst": dst or "", "dc": c["_name"], "addr": c.get("address") or "", "state": str(state), "why": str(why)[:300] or ptxt,
-                         "lag": lag, "sched": sched, "per": per, "last": _iso(OF.parse_time(last))})
-    rank = {"critical": 0, "warning": 1}
-    rows.sort(key=lambda x: (rank.get(x["st"], 2), 0 if x["word"] == "Transferring" else 1, -(x["lag"] or 0)))
-    counts = {"all": n, "broken": sum(1 for x in rows if x["st"] == "critical"), "lagging": sum(1 for x in rows if x["st"] == "warning"),
-              "transferring": sum(1 for x in rows if x["word"] == "Transferring")}
-    return {"rows": rows[:ROWS_MAX], "counts": counts, "errors": errs}
+            rows.append(_sm_row(r, bool(cli), c, scheds, lw, lc))
+        # 1.157.0: the source side (list-destinations) - only what no destination cluster showed
+        scli = _recs(c, "snapmirror_src_cli")
+        for r in scli or _recs(c, "snapmirror_src"):
+            src_rows.append(_sm_src_row(r, bool(scli), c))
+    seen = set((_norm_path(x["src"]), _norm_path(x["dst"])) for x in rows)
+    src_only = 0
+    for x in src_rows:
+        k = (_norm_path(x["src"]), _norm_path(x["dst"]))
+        if k in seen:
+            continue
+        seen.add(k)
+        rows.append(x)
+        src_only += 1
+    rank = {"critical": 0, "warning": 1, "unknown": 2}
+    rows.sort(key=lambda x: (rank.get(x["st"], 3), 0 if x["word"] == "Transferring" else 1, -(x["lag"] or 0), x["dst"]))
+    counts = {"all": len(rows), "broken": sum(1 for x in rows if x["st"] == "critical"), "lagging": sum(1 for x in rows if x["st"] == "warning"),
+              "transferring": sum(1 for x in rows if x["word"] == "Transferring"), "source_only": src_only,
+              "unknown": sum(1 for x in rows if x["st"] == "unknown"), "healthy": sum(1 for x in rows if x["st"] == "ok" and x["word"] != "Transferring")}
+    if truncated:
+        errs.append("SnapMirror list incomplete: %d+ relationships (a cluster's answer had more pages than were read)" % len(rows))
+    counts["incomplete"] = truncated
+    return {"rows": rows[:ROWS_MAX], "counts": counts, "errors": errs}     # the report database keeps the capped rows only (the page reads live)
 
 
 def _nodes(up, o):

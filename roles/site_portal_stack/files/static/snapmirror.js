@@ -1,0 +1,237 @@
+/* 1.157.0: Operations > SnapMirror - every relationship of the live ONTAP reads, table first with a slim map strip (mockup A), built with ops-kit.js
+   (its header says how). This file is only: the fetch (/portal/api/ops/snapmirror, again every 45 s), the tile and column
+   configs, the page's filters (system, type, mirror state, seen side, search) and the map's node/edge mapping. Read-only. */
+(function () {
+  "use strict";
+  var root = document.getElementById("snapmirror"), K = window.OpsKit;
+  if (!root || !K) { return; }
+  var SRC = root.getAttribute("data-src") || "", BASE = root.getAttribute("data-base") || "/portal/", OPS = root.getAttribute("data-ops") || (BASE + "ops");
+  var REFRESH = parseInt(root.getAttribute("data-refresh") || "45", 10) || 45, TEST = root.getAttribute("data-test") === "1";
+  var QS = new URLSearchParams(window.location.search || "");
+  var S = {q: (QS.get("q") || "").trim(), f: "all", sys: QS.get("system") || "all", kind: "all", state: "all", seen: "all",
+           t: {sort: "health", dir: 1, cols: {}}, doc: null, left: REFRESH};
+  var KIND_OPTS = ["Mirror", "Vault", "Mirror-vault", "Synchronous", "SVM-DR", "Consistency group", "Load-sharing"];
+  var esc = K.esc, fmt = K.fmt, map = null, cross = null;
+  try { S.t.cols = JSON.parse(K.lsGet("sm.cols") || "{}") || {}; } catch (e) { S.t.cols = {}; }
+
+  function wordOf(r) { return r.word || (r.st === "ok" ? "Healthy" : r.st === "unknown" ? "Not read" : r.st); }
+  function volLink(svm, vol) { return OPS + "?q=" + encodeURIComponent([vol, svm].filter(Boolean).join(" ")) + "#netapp"; }
+  function lagClass(r) { var L = S.doc.limits; return r.lag == null ? "unknown" : r.lag >= L.crit_h * 3600 ? "critical" : r.lag >= L.warn_h * 3600 ? "warning" : "ok"; }
+  function lims() { return S.doc.limits; }
+
+  // ---------- the columns (ops-kit COLUMN config) ----------
+  var COLS = [
+    {key: "health", label: "Health", kind: "html", width: "8%", prio: 1, sort: function (r) { return K.RANK[r.st] * 1e9 + (r.transferring ? 0 : 1e8) - (r.lag || 0); },
+     cell: function (r) {
+       return '<span class="ok-hb ' + esc(r.st) + '" title="' + esc(wordOf(r) + (r.stale ? " · stale read" : "")) + '"><span class="ok-dot ' + esc(r.st) + '"></span><span class="w">' + esc(wordOf(r)) + '</span></span>' +
+         (r.stale ? '<span class="ok-sub ok-stale' + (r.retained ? " retained" : "") + '" title="' + esc((r.retained ? "the live read failed: last snapshot, read " : "stale read: ") + fmt.time(r.read_at, S.doc.zone) + (r.age_s != null ? " (" + fmt.ago(r.age_s) + ")" : "")) + '">stale · ' + esc(fmt.time(r.read_at, S.doc.zone)) + (r.age_s != null ? " (" + esc(fmt.ago(r.age_s)) + ")" : "") + '</span>' : "") + (r.both ? '<span class="ok-sub" title="' + esc(r.both) + '">' + esc(r.both) + '</span>' : "") +
+         (r.seen === "source" ? K.chip("src", "source only", "listed by the source cluster only - its destination cluster is not read") : "");
+     }},
+    {key: "type", label: "Type", kind: "name", width: "7%", prio: 2, sort: function (r) { return r.kind + " " + r.type; },
+     cell: function (r) { return {main: r.kind, sub: r.type || r.ptype || "", title: r.kind + (r.type ? " · " + r.type : "") + (r.ptype ? " · policy type " + r.ptype : "")}; }},
+    {key: "src", label: "Source", kind: "name", width: "14%", prio: 1, lim: "volume · cluster", sort: function (r) { return r.src_vol + " " + r.src_cluster; }, cell: function (r) { return nameOf(r, "src"); }},
+    {key: "dst", label: "Target", kind: "name", width: "14%", prio: 1, lim: "volume · cluster", sort: function (r) { return r.dst_vol + " " + r.dst_cluster; }, cell: function (r) { return nameOf(r, "dst"); }},
+    {key: "state", label: "Mirror state", kind: "chip", width: "9%", prio: 1, sort: function (r) { return r.state; },
+     cell: function (r) { return {st: String(r.state || "").toLowerCase().replace(/-/g, "_"), text: r.state || "?", title: r.state || "state not read"}; }},
+    {key: "status", label: "Status", kind: "html", width: "8%", prio: 1, sort: function (r) { return (r.transferring ? "0" : "1") + r.status; },
+     cell: function (r) {
+       var s = String(r.status || "").toLowerCase() || (r.seen === "source" ? "?" : "idle");
+       if (!r.transferring) { return '<span class="ok-xs ' + esc(s.replace(/[^a-z_]/g, "")) + '" title="' + esc(s) + '">' + esc(s) + '</span>'; }
+       return '<span class="ok-xs transferring" title="A transfer is running">transferring</span><div class="ok-pbar" title="running - size so far ' + esc(r.prog != null ? fmt.bytes(r.prog) : "not read") + '"><i></i></div>' +
+         '<span class="ok-sub ok-num">' + (r.prog != null ? esc(fmt.bytes(r.prog)) + " so far" : "size not read") + '</span>';
+     }},
+    {key: "last", label: "Last transfer", kind: "name", width: "10%", prio: 1, lim: "time · size", sort: function (r) { return r.last || null; },
+     cell: function (r) { return {main: fmt.time(r.last, S.doc.zone), sub: (r.last_size != null ? fmt.bytes(r.last_size) : "size ?") + (r.last_type ? " · " + r.last_type : ""), title: r.last || "never"}; }},
+    {key: "time", label: "Transfer time", kind: "name", width: "7%", prio: 2, sort: function (r) { return r.last_dur; },
+     cell: function (r) { return {main: fmt.dur(r.last_dur), sub: "total " + fmt.dur(r.total_secs), title: "last transfer took " + fmt.dur(r.last_dur), subTitle: "total transfer time " + fmt.dur(r.total_secs) + (r.total_bytes != null ? " · " + fmt.bytes(r.total_bytes) : "")}; }},
+    {key: "lag", label: "Lag", kind: "html", width: "9%", prio: 1, sort: function (r) { return r.lag; },
+     cell: function (r) {
+       var L = lims();
+       if (r.lag == null) { return '<span class="ok-lagv unknown" title="Lag not read">?</span><div class="ok-lag" title="warn ' + L.warn_h + 'h, crit ' + L.crit_h + 'h"><span class="tk w"></span><span class="tk c"></span></div><span class="ok-sub">not read</span>'; }
+       var c = lagClass(r), w = Math.min(100, r.lag / (L.crit_h * 1.5 * 3600) * 100), sub = r.per ? "schedule every " + fmt.dur(r.per) : (r.sched ? "schedule " + r.sched : "");
+       return '<span class="ok-lagv ' + c + '">' + esc(fmt.dur(r.lag)) + '</span><div class="ok-lag" title="lag ' + esc(fmt.dur(r.lag)) + ' · warn ' + L.warn_h + 'h · crit ' + L.crit_h + 'h"><i class="' + c + '" data-w="' + w.toFixed(1) + '"></i><span class="tk w"></span><span class="tk c"></span></div>' +
+         (sub ? '<span class="ok-sub" title="' + esc(sub) + '">' + esc(sub) + '</span>' : "");
+     }},
+    {key: "pol", label: "Policy", kind: "name", width: "14%", prio: 2, lim: "schedule", sort: function (r) { return r.policy + " " + r.sched; },
+     cell: function (r) { return {main: r.policy || "?", sub: r.sched || "—", title: r.policy || "policy not read", subTitle: r.sched ? "schedule " + r.sched : "no schedule read"}; }}
+  ];
+  function nameOf(r, side) {
+    var vol = r[side + "_vol"], cl = r[side + "_cluster"], svm = r[side + "_svm"], site = r[side + "_site"];
+    return {main: vol || (svm ? "(SVM)" : "?"), href: vol ? volLink(svm, vol) : "", linkTitle: "Open " + (vol || "") + " on the VI & NetApp page (information)",
+            title: (cl ? cl + "://" : "") + (svm || "?") + ":" + (vol || ""),
+            sub: (cl || "cluster ?") + (svm ? " · " + svm : "") + (site ? " · " + site : ""), subTitle: [cl || "cluster not read", svm, site].filter(Boolean).join(" · ")};
+  }
+
+  // ---------- filters ----------
+  function matchSys(r) { return S.sys === "all" || r.src_cluster === S.sys || r.dst_cluster === S.sys || r.src_site === S.sys || r.dst_site === S.sys; }
+  function matchF(r) {
+    return S.f === "all" || (S.f === "ok" && r.st === "ok" && !r.transferring) || (S.f === "crit" && r.st === "critical") || (S.f === "warn" && r.st === "warning") ||
+      (S.f === "unk" && r.st === "unknown") || (S.f === "lag" && r.word === "Lagging") || (S.f === "xfer" && !!r.transferring);
+  }
+  function matchCol(r) {
+    return (S.kind === "all" || r.kind === S.kind) && (S.state === "all" || String(r.state || "").toLowerCase().replace(/-/g, "_") === S.state) && (S.seen === "all" || r.seen === S.seen);
+  }
+  var Q_FIELDS = ["src", "dst", "src_cluster", "dst_cluster", "src_svm", "dst_svm", "src_site", "dst_site", "state", "status", "policy", "sched", "why", "kind", "type", wordOf];
+  function rows() { return K.search(S.doc.rows.filter(function (r) { return matchSys(r) && matchF(r) && matchCol(r); }), S.q, Q_FIELDS); }
+
+  // ---------- shell ----------
+  function shell() {
+    root.innerHTML =
+      '<div class="sm-hd"><h1>SnapMirror relationships</h1><span class="sm-scope" id="sm-scope"></span>' +
+      '<span class="ok-live" id="sm-live" title="Read from ONTAP live - the VI & NetApp dashboard\'s reads; the page asks again every ' + REFRESH + ' s"><b></b><span id="sm-live-t">reading…</span></span>' +
+      '<button type="button" class="ok-btn" id="sm-mot" aria-pressed="true" title="Moving dashes and stripes show transfers; off with the system\'s reduced-motion setting">▶ Motion on</button></div>' +
+      '<div class="ok-tiles" id="sm-tiles" role="group" aria-label="Summary - click a tile to filter"></div>' +
+      '<div class="ok-card" id="sm-mapcard"><div class="ok-card-hd"><h2>Clusters and sites</h2><span class="ok-hint">source → destination lines: count · worst state · hover a row or a line to match them · click a line to pin its list · click a cluster to filter</span>' +
+      '<span class="ok-legend"><span><i class="ok-sw ok"></i>healthy</span><span><i class="ok-sw warn"></i>warning</span><span><i class="ok-sw crit"></i>failed</span><span><i class="ok-sw unk"></i>not read</span><span><i class="ok-sw flow"></i>transferring</span></span></div>' +
+      '<div class="ok-mapbox"><svg class="ok-map" id="sm-map" role="img" aria-label="Clusters with SnapMirror lines"></svg><div class="ok-pop" id="sm-pop" hidden></div></div>' +
+      '<div class="sm-mstat" id="sm-mstat"></div></div>' +
+      '<div class="ok-card"><div class="ok-bar">' +
+      '<input class="ok-search" id="sm-q" type="search" placeholder="Search volume, SVM, cluster, site, policy, reason…" aria-label="Search relationships">' +
+      '<select class="ok-chip" id="sm-sys" aria-label="Filter by system or site" title="Source or destination system / site"></select>' +
+      '<select class="ok-chip" id="sm-kind" aria-label="Filter by type" title="Relationship type"></select>' +
+      '<select class="ok-chip" id="sm-state" aria-label="Filter by mirror state" title="Mirror state"></select>' +
+      '<select class="ok-chip" id="sm-seen" aria-label="Filter by where it was seen" title="Read on the destination cluster, or only listed by the source"></select>' +
+      '<span class="ok-cols"><button type="button" class="ok-btn" id="sm-colsbtn" aria-expanded="false" aria-haspopup="true" title="Show or hide columns">Columns ▾</button><div class="ok-cols-menu" id="sm-colsmenu" hidden></div></span>' +
+      '<span class="ok-count" id="sm-count"></span></div>' +
+      '<p class="sm-narrow-note">Narrow screen: Type, Transfer time and Policy are hidden (Columns brings one back).</p>' +
+      '<div class="ok-tw"><table class="ok-t" id="sm-t"></table></div><div class="ok-foot" id="sm-foot"></div></div>' +
+      '<details class="sm-reads" id="sm-reads"><summary></summary><ul></ul></details>';
+    var q = document.getElementById("sm-q");
+    q.value = S.q;
+    q.addEventListener("input", function (e) { S.q = e.target.value; renderTable(); renderScope(); });
+    document.getElementById("sm-sys").addEventListener("change", function (e) { S.sys = e.target.value; render(); });
+    document.getElementById("sm-kind").addEventListener("change", function (e) { S.kind = e.target.value; renderTable(); renderScope(); });
+    document.getElementById("sm-state").addEventListener("change", function (e) { S.state = e.target.value; renderTable(); renderScope(); });
+    document.getElementById("sm-seen").addEventListener("change", function (e) { S.seen = e.target.value; renderTable(); renderScope(); });
+    K.motion(document.getElementById("sm-mot"), root, "sm.motion");
+    K.columnsMenu(document.getElementById("sm-colsbtn"), document.getElementById("sm-colsmenu"), COLS, S.t, function () { K.lsSet("sm.cols", JSON.stringify(S.t.cols)); K.applyCols(root, COLS, S.t); });
+    K.applyCols(root, COLS, S.t);
+    mapCard = K.collapsible(document.getElementById("sm-mapcard"), {key: "sm.map", what: "map", summary: mapSummary});
+  }
+  var mapCard = null;
+  function mapSummary() {
+    if (!S.doc) { return ""; }
+    var sites = {}; S.doc.clusters.forEach(function (c) { if (c.site) { sites[c.site] = 1; } });
+    var c = S.doc.counts;
+    return S.doc.clusters.length + " clusters \u00B7 " + Object.keys(sites).length + " sites \u00B7 " + S.doc.edges.length + " lines" + (c.critical ? " \u00B7 " + c.critical + " failed" : "") + (c.warning ? " \u00B7 " + c.warning + " warning" : "") + (c.clusters_not_read ? " \u00B7 " + c.clusters_not_read + " not read" : "");
+  }
+
+  // ---------- tiles ----------
+  function renderTiles() {
+    var base = S.doc.rows.filter(matchSys), n = base.length, L = lims(), cap = S.doc.capacity || {}, basis = cap.basis, capSum = null;
+    var c = function (fn) { return base.filter(fn).length; };
+    var ok = c(function (r) { return r.st === "ok" && !r.transferring; }), crit = c(function (r) { return r.st === "critical"; }), lag = c(function (r) { return r.word === "Lagging"; });
+    var xfer = c(function (r) { return r.transferring; }), unk = c(function (r) { return r.st === "unknown"; });
+    var withV = 0, withoutV = 0;
+    if (basis === "total_bytes" || basis === "last_size") {
+      capSum = base.reduce(function (s, r) { if (r[basis] != null) { withV += 1; return s + r[basis]; } withoutV += 1; return s; }, 0);
+      if (!withV) { capSum = null; }                 // no shown row has a size: "?", never 0 B
+    }
+    K.tiles(document.getElementById("sm-tiles"), [
+      {key: "all", tone: "blue", label: "Relationships", value: n, sub: (unk ? unk + " unknown" : "every type") + (S.doc.counts.clusters_not_read ? " \u00B7 " + S.doc.counts.clusters_not_read + " cluster(s) not read" : ""), foot: "click: show all", title: "Every relationship the live ONTAP reads know" + (S.doc.not_read.length ? " - not read: " + S.doc.not_read.join(", ") : "")},
+      {key: "cap", tone: "violet", static: true, label: "Replicated capacity", value: capSum == null ? "?" : (withoutV ? "\u2265 " : "") + fmt.bytes(capSum),
+       sub: capSum == null ? "no size read" : (withoutV ? withoutV + " without size \u00B7 " : "") + (basis === "total_bytes" ? "total bytes transferred" : "sum of last transfer sizes"),
+       foot: basis === "total_bytes" ? "ONTAP total bytes" : basis === "last_size" ? "total bytes not read" : "older ONTAP", title: (cap.label || "") + (withoutV ? " - " + withoutV + " shown relationship(s) have no size" : "")},
+      {key: "xfer", tone: "teal", label: "Transferring now", value: xfer, sub: "live · refresh " + REFRESH + " s", foot: "click to filter", title: "Relationships with a transfer running"},
+      {key: "ok", tone: "ok", label: "Healthy", value: ok, sub: (n ? Math.round(ok / n * 100) + "%" : "-") + " of relationships", foot: "click to filter", title: "Healthy, idle, inside the lag limits"},
+      {key: "crit", tone: "red", label: "Failed / unhealthy", value: crit, sub: "broken off, unhealthy", foot: "click to filter", title: "Critical relationships"},
+      {key: "lag", tone: "amber", label: "Lagging", value: lag, sub: "≥" + L.warn_h + "h · crit " + L.crit_h + "h", foot: "click to filter", title: "Behind their schedule or the lag limits"}
+    ], S.f, function (key) { S.f = (S.f === key || key === "all") ? "all" : key; render(); });
+  }
+
+  // ---------- selects ----------
+  function fillSelects() {
+    var sites = {}, cls = {};
+    S.doc.clusters.forEach(function (c) { cls[c.name] = c.site; if (c.site) { sites[c.site] = 1; } });
+    S.doc.rows.forEach(function (r) { [r.src_cluster, r.dst_cluster].forEach(function (c) { if (c && !(c in cls)) { cls[c] = ""; } }); });
+    S.sys = K.select(document.getElementById("sm-sys"), Object.keys(sites).sort().map(function (s) { return {value: s, label: "Site " + s}; })
+      .concat(Object.keys(cls).sort().map(function (c) { return {value: c, label: c + (cls[c] ? " · " + cls[c] : "")}; })), S.sys, "All systems");
+    var kinds = {}; S.doc.rows.forEach(function (r) { kinds[r.kind] = (kinds[r.kind] || 0) + 1; });
+    S.kind = K.select(document.getElementById("sm-kind"), KIND_OPTS.concat(Object.keys(kinds).filter(function (k) { return KIND_OPTS.indexOf(k) < 0; })).map(function (k) { return {value: k, label: k + " (" + (kinds[k] || 0) + ")"}; }), S.kind, "All types");
+    var states = {}; S.doc.rows.forEach(function (r) { var k = String(r.state || "").toLowerCase().replace(/-/g, "_"); if (k) { states[k] = (states[k] || 0) + 1; } });
+    S.state = K.select(document.getElementById("sm-state"), Object.keys(states).sort().map(function (k) { return {value: k, label: k.replace(/_/g, " ") + " (" + states[k] + ")"}; }), S.state, "All mirror states");
+    S.seen = K.select(document.getElementById("sm-seen"), [{value: "destination", label: "Seen on destination"}, {value: "source", label: "Source only"}], S.seen, "Seen: any side");
+  }
+
+  // ---------- table ----------
+  function renderTable() {
+    var list = K.table(document.getElementById("sm-t"), {
+      cols: COLS, rows: rows(), state: S.t, onSort: renderTable, edgeOf: function (r) { return r.edge; },
+      whyOf: function (r) { return {st: r.st, text: r.why || ""}; },
+      empty: S.doc.rows.length ? "No relationships match these filters." : "No SnapMirror relationships were read.",
+      onHover: function (edge, id) { if (cross) { cross.fromTable(edge, id); } }
+    });
+    document.getElementById("sm-count").textContent = list.length + " of " + S.doc.rows.length + " relationships";
+    var L = lims(), foot = ["<span>Lag limits: warn " + L.warn_h + " h · crit " + L.crit_h + " h · or over twice the schedule</span><span class=\"wrap\">Limits from " + esc(L.source || "the dashboard's setting") + "</span>"];
+    if (S.doc.counts.source_only) { foot.push("<span>" + S.doc.counts.source_only + " seen from the source only</span>"); }
+    if (S.doc.counts.both) { foot.push("<span>" + S.doc.counts.both + " reported by both sides</span>"); }
+    S.doc.not_read.forEach(function (c) { var rd = S.doc.reads.filter(function (x) { return x.cluster === c; })[0] || {}; foot.push('<span class="ok-lagv warning">cluster ' + esc(c) + " not read (last live read " + (rd.at ? esc(fmt.time(rd.at, S.doc.zone)) : "never") + ")</span>"); });
+    S.doc.reads.filter(function (x) { return x.retained; }).forEach(function (x) { foot.push('<span class="ok-lagv warning">cluster ' + esc(x.cluster) + " read failed: last snapshot shown, read " + esc(fmt.time(x.at, S.doc.zone)) + " (" + esc(fmt.ago(x.age_s)) + ")</span>"); });
+    if (S.doc.counts.incomplete) { foot.push('<span class="ok-lagv warning">list incomplete: ' + S.doc.rows.length + "+ relationships</span>"); }
+    if (S.doc.capped) { foot.push('<span class="ok-lagv critical">List cut at ' + S.doc.max_rows + " relationships</span>"); }
+    foot.push("<span>Read-only: this board is for information</span>");
+    document.getElementById("sm-foot").innerHTML = foot.join("");
+  }
+
+  // ---------- map ----------
+  function renderMap() {
+    var svg = document.getElementById("sm-map"), pop = document.getElementById("sm-pop");
+    map = K.flowMap(svg, pop, {
+      nodes: S.doc.clusters.map(function (c) { return c.read === false ? {name: c.name, site: c.site, sub: "not read", cls: "unread"} : c.retained ? {name: c.name, site: c.site, sub: "read failed · last snapshot", cls: "db stale"} : c; }),
+      edges: S.doc.edges, selected: S.sys, nodeWord: "cluster", unknownLabel: "Destination not read", unknownSub: "destination", unknownTitle: "destination cluster not read",
+      onPick: function (c) { S.sys = S.sys === c ? "all" : c; render(); },
+      onHover: function (edge) { if (cross) { cross.fromMap(edge); } },
+      popHtml: function (e, pinned) {
+        var list = S.doc.rows.filter(function (r) { return r.edge === e.id; });
+        return '<div class="ok-pop-hd"><span class="ok-dot ' + esc(e.worst) + '"></span><span class="t" title="' + esc(e.src + " → " + e.dst) + '">' + esc(e.src) + ' → ' + esc(e.dst) + ' <span class="ok-sub">(' + list.length + ')</span></span><button type="button" class="x" title="Close">×</button></div><ul>' +
+          list.slice(0, 200).map(function (r) {
+            return '<li><span class="ok-dot ' + esc(r.st) + '"></span><span><span class="ok-name" title="' + esc(r.src + " → " + r.dst) + '">' + esc(r.src_vol || r.src) + ' → ' + esc(r.dst_vol || r.dst) + '</span>' +
+              '<span class="m">' + esc(r.state || "state ?") + ' · ' + esc(r.transferring ? "transferring" : (r.status || "idle")) + ' · lag ' + esc(fmt.dur(r.lag)) + '</span></span>' +
+              (r.dst_vol ? '<a class="ok-pill src" href="' + esc(volLink(r.dst_svm, r.dst_vol)) + '" title="Open the destination volume on the VI &amp; NetApp page (information)">Volume ↗</a>' : "<span></span>") + '</li>';
+          }).join("") + (list.length > 200 ? '<li><span></span><span class="m">… ' + (list.length - 200) + " more: filter the table by this system</span><span></span></li>" : "") +
+          '</ul><div class="ft">' + (pinned ? "Pinned · × to close" : "Click the line to pin this list") + '</div>';
+      }
+    });
+    cross = K.crossHighlight(document.getElementById("sm-t"), map);
+    var sites = {}; S.doc.clusters.forEach(function (c) { if (c.site) { sites[c.site] = 1; } });
+    if (mapCard) { mapCard.refresh(); }
+    document.getElementById("sm-mstat").innerHTML = '<div title="clusters with relationships">Clusters<b>' + S.doc.clusters.length + '</b></div><div title="sites by the wall\'s site pattern">Sites<b>' + Object.keys(sites).length + '</b></div><div title="source → destination lines">Lines<b>' + S.doc.edges.length + '</b></div>';
+  }
+  function renderScope() {
+    var tot = S.doc.rows.length, vis = rows().length, live = S.doc.reads.filter(function (x) { return x.source === "live" && x.state === "ok"; }).length;
+    document.getElementById("sm-scope").textContent = (S.doc.source === "live" ? "Live from ONTAP (" + live + " clusters read)" : "No ONTAP cluster read") +
+      " · " + tot + " relationships · showing " + vis + (S.sys !== "all" ? " · system " + S.sys : "");
+  }
+  function renderReads() {
+    K.live(document.getElementById("sm-live"), {reads: S.doc.reads, left: S.left, zone: S.doc.zone});
+    var d = document.getElementById("sm-reads"), errs = S.doc.errors || [];
+    d.querySelector("summary").textContent = "Sources: " + S.doc.reads.length + " read" + (errs.length ? " · " + errs.length + " note(s)" : "") + " · details";
+    d.querySelector("ul").innerHTML = S.doc.reads.map(function (x) {
+      return "<li><b>" + esc(x.name) + "</b> · " + esc(x.state) + (x.at ? " · " + esc(fmt.time(x.at, S.doc.zone)) + " (" + esc(fmt.ago(x.age_s)) + ")" : "") + (x.fresh === "stale" ? " · stale" : "") +
+        (x.retained ? " · read failed, last snapshot shown" : "") + (x.why ? " · " + esc(x.why) : "") + "</li>";
+    }).join("") + errs.map(function (e) { return '<li class="ok-lagv warning">' + esc(e) + "</li>"; }).join("");
+  }
+  function render() { fillSelects(); renderTiles(); renderMap(); renderTable(); renderScope(); renderReads(); }
+
+  // ---------- load + refresh ----------
+  function load() {
+    return fetch(SRC, {credentials: "same-origin", cache: "no-store"}).then(function (r) { if (!r.ok) { throw new Error("HTTP " + r.status); } return r.json(); }).then(function (doc) {
+      if (!doc || !Array.isArray(doc.rows)) { throw new Error("odd answer"); }
+      var first = !S.doc;
+      S.doc = doc; S.left = REFRESH;
+      if (first) { root.classList.add("ok-root"); shell(); }
+      render();
+    }).catch(function (e) {
+      var why = e && e.message ? e.message : "no answer", w = document.getElementById("sm-wait"), t = document.getElementById("sm-live-t");
+      if (w) { w.className = "note bad"; w.textContent = "SA-OPS-04: the SnapMirror page could not read " + SRC + " (" + why + "). Cause: the portal did not answer or you are not allowed. See docs/SITE_PORTAL.md#sa-ops-04"; }
+      if (t) { t.textContent = "NOT READ · " + why + " · retry in " + S.left + " s"; document.getElementById("sm-live").className = "ok-live bad"; }
+    });
+  }
+  function tick() {
+    S.left -= 1;
+    if (S.left <= 0) { S.left = REFRESH; load(); return; }
+    if (S.doc) { K.liveTick(document.getElementById("sm-live"), S.left); }
+  }
+  load().then(function () { if (!TEST) { setInterval(tick, 1000); } });
+  window.__smState = S;
+})();
