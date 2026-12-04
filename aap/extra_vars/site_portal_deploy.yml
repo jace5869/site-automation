@@ -573,11 +573,13 @@ portal_public_url: https://stigman.example.mil/portal/
 ## 720)
 # portal_ops_unmanage_flag_hours: 8
 
-## 1.157.0: maximum snooze length in days for VI & NetApp alert snooze (1 to 7)
-# portal_ops_alert_max_snooze_days: 7
+## 1.157.0: vCenter / host alarms the site expects (name patterns, * and ?, any case) show as info
+## "expected" on VI & NetApp - never P1/P2, never a tile colour. Same list as the VMware health
+## report (vm_health_alarm_info, 1.156.1).
+# portal_ops_alarm_info: "{{ vm_health_alarm_info | default(['When ESXi Certificate Mode is set to custom*']) }}"
 
-## 1.157.0: per-user rate limit per minute for VI & NetApp alert acknowledge/snooze/undo requests (1
-## to 120)
+## 1.157.0: per-user rate limit per minute for VI & NetApp alert acknowledge/undo requests (1 to
+## 120)
 # portal_ops_alert_rate_per_minute: 20
 
 ## shown beside the title; one portal serves one enclave
@@ -1029,6 +1031,12 @@ portal_public_url: https://stigman.example.mil/portal/
 ## The same vCenter under two names is read once. docs/VMWARE.md, "Several vCenters". e.g.
 ## [vc01.yoursite.mil, vc02.yoursite.mil]
 # vmware_vcenters: []
+
+## 1.156.1: vCenter alarms the site expects, shown as info "expected" (not critical / warning) and
+## not turning the host or cluster red in the report - name patterns, * and ?, any case. Certificate
+## mode custom is set on purpose for DoD PKI and the site's certificate jobs; vCenter's built-in
+## reminder alarm for it stays red in vCenter. [] = every alarm by its colour.
+# vm_health_alarm_info: ["When ESXi Certificate Mode is set to custom*"]
 
 ## What your site calls its operations center in the outage review.
 # outage_ops_center: "NOC"
