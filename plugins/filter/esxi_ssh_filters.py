@@ -146,7 +146,8 @@ UUID_CHECK = ('U=$(esxcli system uuid get 2>/dev/null | tr -d " \\r" | tr "A-Z" 
 # SSH turned off on the host itself as the very last thing (vim-cmd, else the SSH service script), detached so the session ends
 # cleanly first: the fallback when vCenter's service API cannot stop TSM-SSH (the host disconnected after its certificate changed)
 SSH_OFF = ('echo "SA-ESXSSH ssh_off=host"\n'
-           'nohup sh -c "sleep 2; vim-cmd hostsvc/disable_ssh >/dev/null 2>&1 || /etc/init.d/SSH stop >/dev/null 2>&1" >/dev/null 2>&1 </dev/null &')
+           'nohup sh -c "sleep 2; vim-cmd hostsvc/disable_ssh >/dev/null 2>&1; vim-cmd hostsvc/stop_ssh >/dev/null 2>&1 || /etc/init.d/SSH stop >/dev/null 2>&1" >/dev/null 2>&1 </dev/null &')
+# (1.157.0 final check: disable_ssh only turns autostart off - the service is STOPPED as well, always)
 AUTO_BACKUP = ('if [ -x /sbin/auto-backup.sh ]; then /sbin/auto-backup.sh >/dev/null 2>&1 && echo "SA-ESXSSH persisted=yes" '
                '|| echo "SA-ESXSSH persisted=failed"; else echo "SA-ESXSSH persisted=no_auto_backup"; fi')
 AUTO_BACKUP_RC = 'if [ -x /sbin/auto-backup.sh ]; then /sbin/auto-backup.sh >/dev/null 2>&1; AB=$?; else AB=1; fi'   # missing = NOT saved'
@@ -171,7 +172,11 @@ PUT_BACK = "\n".join([
     '  echo "SA-ESXSSH status=put_back_failed stamp=$S files=$D/rui.crt,$D/rui.key backups=$D/rui.crt.$S.bak,$D/rui.key.$S.bak"',
     'fi'])
 # the live pair and port 443 on the host itself (an inspection after a lost session): what 443 serves right now
-PROBE_443 = ('SV=$(echo | openssl s_client -connect 127.0.0.1:443 2>/dev/null | openssl x509 -outform DER 2>/dev/null | openssl dgst -sha256 -r 2>/dev/null | cut -d" " -f1)')
+# a handshake deadline (busybox timeout when the host has it) so a listener that stalls never blocks put-back or SSH off
+PROBE_443 = ('T10=""; command -v timeout >/dev/null 2>&1 && T10="timeout 10"; '
+             'SV=$(echo | $T10 openssl s_client -connect 127.0.0.1:443 2>/dev/null | openssl x509 -outform DER 2>/dev/null | openssl dgst -sha256 -r 2>/dev/null | cut -d" " -f1)')
+# after a restart the proxy may take a while: up to 12 probes 5 s apart before 443 counts as not serving the new pair
+PROBE_443_WAIT = ('N=0; while [ "$N" -lt 12 ]; do ' + PROBE_443 + '; [ "$SV" = "$CS" ] && break; N=$((N+1)); sleep 5; done')
 
 
 def esxi_ssh_csr_script(item, key_bits=2048, key_dir=KEY_DIR, replace=False, ssh_off=False):
@@ -323,7 +328,7 @@ def esxi_ssh_finish_script(item, ssl_dir=KEY_DIR):
             'if [ -n "$CP" ] && [ "$CP" = "$KP" ]; then',
             # the pair matches: port 443 must serve it - rhttpproxy may have been left stopped by the lost session
             '  ' + PROBE_443,
-            '  if [ "$SV" != "$CS" ]; then /etc/init.d/rhttpproxy restart >/dev/null 2>&1; sleep 2; ' + PROBE_443 + '; fi',
+            '  if [ "$SV" != "$CS" ]; then /etc/init.d/rhttpproxy restart >/dev/null 2>&1; ' + PROBE_443_WAIT + '; fi',
             '  if [ "$SV" = "$CS" ]; then echo "SA-ESXSSH status=consistent cert_sha256=$CS served_sha256=$SV"; exit 0; fi',
             '  if [ "$CS" != "$NEW" ] || [ ! -f "$D/rui.crt.$S.bak" ]; then echo "SA-ESXSSH status=not_serving cert_sha256=$CS served_sha256=${SV:-none}"; exit 0; fi',
             '  echo "SA-ESXSSH note=new_pair_not_served_put_back served_sha256=${SV:-none}"',

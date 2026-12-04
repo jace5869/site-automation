@@ -286,7 +286,8 @@ class Scripts(unittest.TestCase):
         """Re-gate New-5 / #12: SSH turned off on the host itself as the last command when told (vim-cmd, else the SSH service
         script), said as ssh_off=host; a root is self-signed by SIGNATURE - a rollover intermediate (same name as issuer) stays in rui.crt."""
         sc = f.esxi_ssh_csr_script(self.item, 2048, ssh_off=True)
-        self.assertTrue(sc.rstrip().endswith('nohup sh -c "sleep 2; vim-cmd hostsvc/disable_ssh >/dev/null 2>&1 || /etc/init.d/SSH stop >/dev/null 2>&1" >/dev/null 2>&1 </dev/null &'))
+        # final check: autostart off AND the service stopped (disable_ssh alone leaves a running SSH)
+        self.assertTrue(sc.rstrip().endswith('nohup sh -c "sleep 2; vim-cmd hostsvc/disable_ssh >/dev/null 2>&1; vim-cmd hostsvc/stop_ssh >/dev/null 2>&1 || /etc/init.d/SSH stop >/dev/null 2>&1" >/dev/null 2>&1 </dev/null &'))
         self.assertIn('echo "SA-ESXSSH ssh_off=host"', sc)
         self.assertNotIn("vim-cmd", f.esxi_ssh_csr_script(self.item, 2048))
         for action, extra in (("clean", {"key_path": "/etc/vmware/ssl/rui-pending-%s.key" % RUN}), ("put_back", {"stamp": "s1"}), ("ssh_off", {})):
