@@ -529,12 +529,12 @@ if echo "$r" | grep -q 'id=\\"ad\\" data-src=\\"/portal/api/ad\\"' && echo "$a" 
     pass "the Active Directory page and its answer, from the container (the database login on, no SolarWinds login)"
 else fail "the Active Directory page" "$(echo "$r" | head -c 600)
 $a"; fi
-# 1.153.0 / 1.157.0: Operations VI & NetApp page (/portal/ops) replaces retired /portal/wall (302 redirect; retired wall-page.js -> 404; no ANCC; no wall-share.js; alert ack/snooze API gated)
+# 1.153.0 / 1.157.0: Operations VI & NetApp page (/portal/ops) replaces retired /portal/wall (302 redirect; retired wall-page.js -> 404; no ANCC; no wall-share.js; alert ack API gated, no snooze)
 rw="$(c "$k/jdoe" get /portal/wall)"; r="$(c "$k/jdoe" get /portal/ops)"; a="$(c "$k/jdoe" get /portal/api/ops)"
 js="$(c "$k/jdoe" get /portal/static/vi-netapp.js)"; oldjs="$(c "$k/jdoe" get /portal/static/wall-page.js)"; land="$(c "$k/jdoe" get /portal/static/wall-land.js)"
-al_csrf="$(c "$k/jdoe" post_json /portal/api/ops/alerts '' '{"action":"ack","items":[{"key":"vcenter|vc1:h1|host_down","sev":"P1"}]}')"
-al_view="$(c "$k/rroe" post_json /portal/api/ops/alerts /portal/ops '{"action":"ack","items":[{"key":"vcenter|vc1:h1|host_down","sev":"P1"}]}')"
-al_run="$(c "$k/jdoe" post_json /portal/api/ops/alerts /portal/ops '{"action":"ack","items":[{"key":"vcenter|vc1:h1|host_down","sev":"P1"}],"note":"e2e"}')"
+al_csrf="$(c "$k/jdoe" post_json /portal/api/ops/alerts '' '{"action":"ack","items":[{"key":"vcenter|vc1:h1|host_down","sev":"P1","first_seen":1}]}')"
+al_view="$(c "$k/rroe" post_json /portal/api/ops/alerts /portal/ops '{"action":"ack","items":[{"key":"vcenter|vc1:h1|host_down","sev":"P1","first_seen":1}]}')"
+al_run="$(c "$k/jdoe" post_json /portal/api/ops/alerts /portal/ops '{"action":"ack","items":[{"key":"vcenter|vc1:h1|host_down","sev":"P1","first_seen":1}],"note":"e2e"}')"
 if [ "$(echo "$rw" | jq_ 'd["code"], d["location"]')" = "302 /portal/ops" ] \
     && echo "$r" | grep -q 'id=\\"vi-netapp\\"' && ! echo "$r" | grep -q 'ANCC' && ! echo "$r" | grep -q 'wall-share.js' \
     && echo "$a" | jq_ '"netapp" in d["json"] and "vcenters" in d["json"] and "alerts" in d["json"] and "expand_url" in d["json"]["netapp"] and d["json"].get("model_version") == 1' | grep -q True \

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """1.157.0: Comprehensive tests for VI & NetApp gate cuts (A1-A9), ANCC removal (B),
-in-place keyed refresh + portalResponseJson (C), and Alert Acknowledge + Snooze (D).
+in-place keyed refresh + portalResponseJson (C), Alert Acknowledge (D, no snooze) and the gate-2 cut (Gate2CutTests).
 
 Placeholder data only (SITEA, SITEB, corp.example.mil, 192.0.2.x, 198.51.100.x).
 """
@@ -64,6 +64,16 @@ from test_portal_vinetapp_153 import (  # noqa: E402
 )
 
 RUNNER_CN = "OPS.RUNNER.C.1000000003"
+
+
+def live_of(pri, title, first_seen):
+    """A live alert as the server's live map holds it (the model's alert item)."""
+    return {"pri": pri, "title": title, "first_seen": first_seen}
+
+
+def item_of(key, sev, first_seen):
+    """An item as the browser sends it: the alert INSTANCE the operator saw."""
+    return {"key": key, "sev": sev, "first_seen": first_seen}
 
 
 class GateCutsAndAnccTests(unittest.TestCase):
@@ -341,15 +351,15 @@ class GateCutsAndAnccTests(unittest.TestCase):
         self.assertNotIn("setAttribute(\"style\"", js)
 
 
-class AlertAckSnoozeStoreAndApiTests(unittest.TestCase):
-    """Tests for D: durable store, atomic save + error reload, audit JSONL, expiry prune,
-    worsening re-open, role gating, CSRF, rate limit, and server-authoritative severity."""
+class AlertAckStoreAndApiTests(unittest.TestCase):
+    """Tests for D: durable store, atomic save + error reload, audit JSONL, worsening re-open,
+    role gating, CSRF, rate limit, and server-authoritative alert instance (key + severity + first_seen)."""
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="alert-1570-", dir=os.environ.get("TMPDIR"))
         self.addCleanup(shutil.rmtree, self.tmp, True)
 
-    def test_store_startup_read_only_atomic_save_audit_prune_and_error_reload(self):
+    def test_store_startup_read_only_atomic_save_audit_and_error_reload(self):
         # Startup never writes ops-alert-state.json
         store = ops_model.OpsAlertStore(self.tmp)
         self.assertFalse(os.path.exists(store.path))
@@ -358,75 +368,44 @@ class AlertAckSnoozeStoreAndApiTests(unittest.TestCase):
         t0 = 1764500000.0
         k1 = ops_model._alert_key("vcenter", "vc1:esx01", "host_down")
         k2 = ops_model._alert_key("ontap", "aggr1", "aggr_capacity")
-        res = store.apply(
-            RUNNER_CN, "ack", [{"key": k1, "sev": "P1"}], note="Checking PSU",
-            live_severities={k1: ("P1", "esx01 DOWN", t0)}, now=t0,
-        )
+        live = {k1: live_of("P1", "esx01 DOWN", t0), k2: live_of("P2", "aggr1 88%", t0)}
+        res = store.apply(RUNNER_CN, "ack", [item_of(k1, "P1", t0)], note="Checking PSU", live_alerts=live, now=t0)
         self.assertTrue(res["ok"])
         self.assertTrue(os.path.isfile(store.path))
         self.assertEqual(os.stat(store.path).st_mode & 0o777, 0o600)
         self.assertTrue(os.path.isfile(store.audit.path))
-
-        # Snooze k2 for 15 minutes
-        store.apply(
-            ADMIN_CN, "snooze", [{"key": k2, "sev": "P2"}], minutes=15, note="Waiting for cleanup",
-            live_severities={k2: ("P2", "aggr1 88%", t0)}, now=t0,
-        )
+        store.apply(ADMIN_CN, "ack", [item_of(k2, "P2", t0)], note="Waiting for cleanup", live_alerts=live, now=t0 + 1)
 
         # Fresh instance reads disk truth identically
         store2 = ops_model.OpsAlertStore(self.tmp)
         states, hist = store2.snapshot(now=t0 + 60)
         self.assertEqual(states[k1]["action"], "ack")
         self.assertEqual(states[k1]["note"], "Checking PSU")
-        self.assertEqual(states[k2]["action"], "snooze")
-        self.assertEqual(states[k2]["minutes"], 15)
+        self.assertEqual(states[k2]["first_seen"], t0)
         self.assertEqual(len(hist[k1]), 1)
         self.assertEqual(len(hist[k2]), 1)
 
         # Audit file is one JSON line per action
         with open(store.audit.path, encoding="utf-8") as fh:
             audit_lines = [json.loads(ln) for ln in fh if ln.strip()]
-        self.assertEqual(len(audit_lines), 2)
-        self.assertEqual([r["action"] for r in audit_lines], ["ack", "snooze"])
-
-        # Expired snooze is pruned on next save
-        k3 = ops_model._alert_key("vcenter", "vc1:ds01", "ds_capacity")
-        res3 = store2.apply(
-            RUNNER_CN, "ack", [{"key": k3, "sev": "P2"}],
-            live_severities={k3: ("P2", "ds01 86%", t0)}, now=t0 + 16 * 60,
-        )
-        self.assertEqual(res3["pruned"], 1)
-        with open(store2.path, encoding="utf-8") as fh:
-            on_disk = json.load(fh)
-        self.assertNotIn(k2, on_disk["alerts"])
-        self.assertIn(k1, on_disk["alerts"])
-        self.assertIn(k3, on_disk["alerts"])
+        self.assertEqual([r["action"] for r in audit_lines], ["ack", "ack"])
 
         # Simulated save error raises AlertStateSaveError ("Not saved - check again") AND reloads disk truth
         with mock.patch("os.replace", side_effect=OSError("disk full")):
             with self.assertRaises(ops_model.AlertStateSaveError) as ctx:
-                store2.apply(
-                    ADMIN_CN, "undo", [{"key": k1, "sev": "P1"}],
-                    live_severities={k1: ("P1", "esx01 DOWN", t0)}, now=t0 + 17 * 60,
-                )
+                store2.apply(ADMIN_CN, "undo", [item_of(k1, "P1", t0)], live_alerts=live, now=t0 + 17 * 60)
         self.assertIn("Not saved - check again", str(ctx.exception))
-        # In-memory state reloaded from disk still has k1 acknowledged!
         states_after, _ = store2.snapshot(now=t0 + 17 * 60)
-        self.assertIn(k1, states_after)
         self.assertEqual(states_after[k1]["action"], "ack")
 
-        # Custom snooze max 7 days (10080 min) enforced
+        # Snooze is gone: the action is refused, and an item without first_seen is refused
         with self.assertRaises(ValueError):
-            store2.apply(ADMIN_CN, "snooze", [{"key": k1, "sev": "P1"}], minutes=0, live_severities={k1: ("P1", "esx01 DOWN", t0)}, now=t0 + 18 * 60)
+            store2.apply(ADMIN_CN, "snooze", [item_of(k1, "P1", t0)], live_alerts=live, now=t0 + 18 * 60)
         with self.assertRaises(ValueError):
-            store2.apply(ADMIN_CN, "snooze", [{"key": k1, "sev": "P1"}], minutes=7 * 1440 + 1, live_severities={k1: ("P1", "esx01 DOWN", t0)}, now=t0 + 18 * 60)
-        res_7d = store2.apply(ADMIN_CN, "snooze", [{"key": k1, "sev": "P1"}], minutes=7 * 1440, live_severities={k1: ("P1", "esx01 DOWN", t0)}, now=t0 + 18 * 60)
-        self.assertTrue(res_7d["ok"])
+            store2.apply(ADMIN_CN, "ack", [{"key": k1, "sev": "P1"}], live_alerts=live, now=t0 + 18 * 60)
 
-    def test_worsening_reopens_ack_and_snooze_and_tile_colors_follow_unhandled(self):
+    def test_worsening_reopens_ack_and_tile_colors_follow_unhandled(self):
         store = ops_model.OpsAlertStore(self.tmp)
-        view, fleet, nal = make_rich_fixture()
-        # Keep only one aggregate in P2 warning (88%) to cleanly trace P2 -> ack/snooze -> P1 worsening
         simple_view = {
             "sources": {
                 "ontap:na-sitea-01": {
@@ -448,11 +427,9 @@ class AlertAckSnoozeStoreAndApiTests(unittest.TestCase):
         key = alert["key"]
         self.assertTrue(key.startswith("ontap|") and key.endswith("|aggr_capacity"))
 
-        # Acknowledge at P2 -> excluded from P2 count & tile turns green/teal!
-        store.apply(
-            RUNNER_CN, "ack", [{"key": key, "sev": "P2"}], note="Monitoring",
-            live_severities={key: ("P2", alert["title"], alert["first_seen"])}, now=NOW + 10,
-        )
+        # Acknowledge at P2 -> excluded from P2 count & tile turns green/teal; the alert stays in the list
+        store.apply(RUNNER_CN, "ack", [item_of(key, "P2", alert["first_seen"])], note="Monitoring",
+                    live_alerts={key: alert}, now=NOW + 10)
         doc1 = ops_model.build_ops_model(simple_view, now=NOW + 20, alert_store=store)
         self.assertEqual(doc1["summary"]["p2"], 0)
         self.assertEqual(doc1["summary"]["alerts_acked"], 1)
@@ -461,48 +438,19 @@ class AlertAckSnoozeStoreAndApiTests(unittest.TestCase):
         self.assertEqual(a1["state"], "ack")
         self.assertTrue(a1["handled"])
         self.assertIn("Acknowledged by", a1["state_label"])
+        self.assertNotIn("snooze", json.dumps(doc1["alerts"]).lower())
 
-        # Severity worsens P2 (88%) -> P1 (98%) -> MUST come back un-acknowledged ("reopened")!
+        # Severity worsens P2 (88%) -> P1 (98%) -> comes back un-acknowledged ("reopened") with history
         simple_view["sources"]["ontap:na-sitea-01"]["snap"]["aggrs"][0]["used"] = 98 * TB
         doc2 = ops_model.build_ops_model(simple_view, now=NOW + 30, alert_store=store)
         self.assertEqual(doc2["summary"]["p1"], 1)
         self.assertEqual(doc2["summary"]["alerts_reopened"], 1)
         self.assertEqual(doc2["tiles"]["split"][0]["color"], "t-red")
         a2 = doc2["alerts"]["p1"][0]
-        self.assertEqual(a2["key"], key)  # exact same stable key!
+        self.assertEqual(a2["key"], key)
         self.assertEqual(a2["state"], "reopened")
         self.assertFalse(a2["handled"])
         self.assertTrue(any(h["kind"] == "reopened" for h in a2["history"]))
-
-        # Snooze at P2, check active snooze, then advance past expiry (without worsening) -> returns to open with expired history
-        simple_view["sources"]["ontap:na-sitea-01"]["snap"]["aggrs"][0]["used"] = 88 * TB
-        store.apply(
-            ADMIN_CN, "snooze", [{"key": key, "sev": "P2"}], minutes=30, note="Maintenance window",
-            live_severities={key: ("P2", alert["title"], alert["first_seen"])}, now=NOW + 40,
-        )
-        doc_snz = ops_model.build_ops_model(simple_view, now=NOW + 100, alert_store=store)
-        self.assertEqual(doc_snz["summary"]["p2"], 0)
-        self.assertEqual(doc_snz["summary"]["alerts_snoozed"], 1)
-        self.assertEqual(doc_snz["alerts"]["p2"][0]["state"], "snoozed")
-        self.assertGreater(doc_snz["alerts"]["p2"][0]["snooze"]["remaining_s"], 0)
-
-        t_exp = NOW + 40 + 31 * 60
-        simple_view["sources"]["ontap:na-sitea-01"]["at"] = t_exp - 10
-        doc_exp = ops_model.build_ops_model(simple_view, now=t_exp, alert_store=store)
-        self.assertEqual(doc_exp["summary"]["p2"], 1)
-        self.assertEqual(doc_exp["alerts"]["p2"][0]["state"], "open")
-        self.assertTrue(any(h["kind"] == "expired" for h in doc_exp["alerts"]["p2"][0]["history"]))
-
-        # Snooze again at P2, then worsen while snoozed -> returns immediately as reopened and deletes snooze permanently!
-        store.apply(
-            ADMIN_CN, "snooze", [{"key": key, "sev": "P2"}], minutes=30, note="Second snooze",
-            live_severities={key: ("P2", alert["title"], alert["first_seen"])}, now=t_exp + 10,
-        )
-        simple_view["sources"]["ontap:na-sitea-01"]["at"] = t_exp + 20
-        simple_view["sources"]["ontap:na-sitea-01"]["snap"]["aggrs"][0]["used"] = 98 * TB
-        doc_snz_worse = ops_model.build_ops_model(simple_view, now=t_exp + 30, alert_store=store)
-        self.assertEqual(doc_snz_worse["summary"]["p1"], 1)
-        self.assertEqual(doc_snz_worse["alerts"]["p1"][0]["state"], "reopened")
 
     def test_api_roles_csrf_rate_limit_bulk_and_server_authoritative_sev(self):
         act_path = os.path.join(self.tmp, "actions.json")
@@ -579,21 +527,22 @@ class AlertAckSnoozeStoreAndApiTests(unittest.TestCase):
         p1_item = next(a for a in alerts if a["pri"] == "P1")
 
         # 1. View-only user -> 403 Forbidden
-        code_v, _, body_v = call("POST", "/api/ops/alerts", VIEWER_CN, {"action": "ack", "items": [p1_item["key"]]})
+        code_v, _, body_v = call("POST", "/api/ops/alerts", VIEWER_CN, {"action": "ack", "items": [item_of(p1_item["key"], "P1", p1_item["first_seen"])]})
         self.assertEqual(code_v, 403)
         self.assertIn("Run or Admin", body_v["error"])
 
         # 2. CSRF checks (missing token, wrong origin, wrong content-type -> 403)
-        self.assertEqual(call("POST", "/api/ops/alerts", ADMIN_CN, {"action": "ack", "items": [p1_item["key"]]}, token="")[0], 403)
-        self.assertEqual(call("POST", "/api/ops/alerts", ADMIN_CN, {"action": "ack", "items": [p1_item["key"]]}, origin="https://evil.example")[0], 403)
-        self.assertEqual(call("POST", "/api/ops/alerts", ADMIN_CN, {"action": "ack", "items": [p1_item["key"]]}, ctype="text/plain")[0], 403)
+        p1_it = item_of(p1_item["key"], "P1", p1_item["first_seen"])
+        self.assertEqual(call("POST", "/api/ops/alerts", ADMIN_CN, {"action": "ack", "items": [p1_it]}, token="")[0], 403)
+        self.assertEqual(call("POST", "/api/ops/alerts", ADMIN_CN, {"action": "ack", "items": [p1_it]}, origin="https://evil.example")[0], 403)
+        self.assertEqual(call("POST", "/api/ops/alerts", ADMIN_CN, {"action": "ack", "items": [p1_it]}, ctype="text/plain")[0], 403)
 
         # 3. Mismatched client severity (e.g. spoof/stale P1 on live P2) -> 409 "alert changed - reload", nothing saved!
         code_mismatch, _, body_mismatch = call("POST", "/api/ops/alerts", RUNNER_CN, {
             "action": "ack",
             "items": [
-                {"key": p1_item["key"], "sev": "P1"},
-                {"key": p2_item["key"], "sev": "P1"},  # differs from live P2 -> 409
+                item_of(p1_item["key"], "P1", p1_item["first_seen"]),
+                item_of(p2_item["key"], "P1", p2_item["first_seen"]),  # differs from live P2 -> 409
             ],
             "note": "Mismatch attempt",
         })
@@ -601,12 +550,22 @@ class AlertAckSnoozeStoreAndApiTests(unittest.TestCase):
         self.assertIn("alert changed - reload", body_mismatch["error"])
         self.assertFalse(os.path.exists(os.path.join(self.tmp, "ops-alert-state.json")))
 
-        # Matching client severities -> 200 OK
+        # Gate-2 a: the alert the operator SAW (older first_seen) is not the live instance -> 409, nothing saved
+        code_inst, _, body_inst = call("POST", "/api/ops/alerts", RUNNER_CN, {
+            "action": "ack", "items": [item_of(p1_item["key"], "P1", p1_item["first_seen"] - 3600)],
+        })
+        self.assertEqual(code_inst, 409)
+        self.assertIn("alert changed - reload", body_inst["error"])
+        # An item without first_seen is a bad request (400), never saved
+        self.assertEqual(call("POST", "/api/ops/alerts", RUNNER_CN, {"action": "ack", "items": [{"key": p1_item["key"], "sev": "P1"}]})[0], 400)
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "ops-alert-state.json")))
+
+        # Matching client severities + first_seen -> 200 OK
         code_b, _, body_b = call("POST", "/api/ops/alerts", RUNNER_CN, {
             "action": "ack",
             "items": [
-                {"key": p1_item["key"], "sev": "P1"},
-                {"key": p2_item["key"], "sev": "P2"},
+                item_of(p1_item["key"], "P1", p1_item["first_seen"]),
+                item_of(p2_item["key"], "P2", p2_item["first_seen"]),
             ],
             "note": "Bulk triage",
         })
@@ -622,23 +581,22 @@ class AlertAckSnoozeStoreAndApiTests(unittest.TestCase):
         self.assertEqual(seen_p1["state"], "ack")
         self.assertIn("OPS.RUNNER", seen_p1["state_label"])
 
-        # 4. Admin user snooze & undo
-        code_s, _, _ = call("POST", "/api/ops/alerts", ADMIN_CN, {"action": "snooze", "items": [{"key": p1_item["key"], "sev": "P1"}], "minutes": 60, "note": "Snoozed 1h"})
-        self.assertEqual(code_s, 200)
-        code_u, _, _ = call("POST", "/api/ops/alerts", ADMIN_CN, {"action": "undo", "items": [{"key": p1_item["key"], "sev": "P1"}]})
+        # 4. Admin user undo, then ack again
+        code_u, _, _ = call("POST", "/api/ops/alerts", ADMIN_CN, {"action": "undo", "items": [p1_it]})
         self.assertEqual(code_u, 200)
+        self.assertEqual(call("POST", "/api/ops/alerts", ADMIN_CN, {"action": "ack", "items": [p1_it]})[0], 200)
 
         # 5. Rate limiter triggers HTTP 429 + Retry-After (limit=4/min for ADMIN_CN; 2 used above -> 2 more succeed, 5th returns 429)
-        self.assertEqual(call("POST", "/api/ops/alerts", ADMIN_CN, {"action": "ack", "items": [{"key": p1_item["key"], "sev": "P1"}]})[0], 200)
-        self.assertEqual(call("POST", "/api/ops/alerts", ADMIN_CN, {"action": "undo", "items": [{"key": p1_item["key"], "sev": "P1"}]})[0], 200)
-        code_429, hdrs_429, body_429 = call("POST", "/api/ops/alerts", ADMIN_CN, {"action": "ack", "items": [{"key": p1_item["key"], "sev": "P1"}]})
+        self.assertEqual(call("POST", "/api/ops/alerts", ADMIN_CN, {"action": "undo", "items": [p1_it]})[0], 200)
+        self.assertEqual(call("POST", "/api/ops/alerts", ADMIN_CN, {"action": "ack", "items": [p1_it]})[0], 200)
+        code_429, hdrs_429, body_429 = call("POST", "/api/ops/alerts", ADMIN_CN, {"action": "undo", "items": [p1_it]})
         self.assertEqual(code_429, 429)
         self.assertIn("retry-after", hdrs_429)
         self.assertIn("wait", body_429["error"].lower())
 
 
 class InPlaceRefreshAndAlertUiChromeTests(unittest.TestCase):
-    """Headless Chrome tests for C (marked DOM node survives refresh) and D (Ack/Snooze/Undo/Bulk/Drawer/Viewer)."""
+    """Headless Chrome tests for C (marked DOM node survives refresh) and D (Ack/Undo/Bulk/Drawer/Viewer)."""
 
     def _start_server(self, cn_box, view, fleet, nal, tmp):
         act_path = os.path.join(tmp, "actions.json")
@@ -796,22 +754,11 @@ class InPlaceRefreshAndAlertUiChromeTests(unittest.TestCase):
         cdp.js("document.querySelector('#vn-alert-drawer [data-act=\"alert-undo\"]').click()")
         self.assertTrue(cdp.wait_js("document.querySelectorAll('#vn-alert-workspace .vn-aw-row.is-acked').length === 1", timeout=10))
 
-        # Snooze an open alert -> hidden from default list, "1 snoozed" chip reveals it with live countdown
-        cdp.js("document.querySelector('#vn-alert-workspace .vn-aw-row:not(.is-acked) .vn-aw-drbtn').click()")
-        self.assertTrue(cdp.wait_js("!!document.querySelector('#vn-alert-drawer [data-act=\"alert-snooze\"]')", timeout=5))
-        cdp.js("document.querySelector('#vn-alert-drawer [data-act=\"alert-snooze\"]').click()")
-        self.assertTrue(cdp.wait_js("!document.getElementById('vn-alert-modal').hidden", timeout=5))
-        # Verify custom option reveals custom minutes input
-        cdp.js("var s=document.getElementById('vn-aw-duration'); s.value='custom'; s.dispatchEvent(new Event('change',{bubbles:true}));")
-        self.assertFalse(cdp.js("document.getElementById('vn-aw-custom-wrap').classList.contains('vn-hidden')"))
-        cdp.js("var s=document.getElementById('vn-aw-duration'); s.value='30'; s.dispatchEvent(new Event('change',{bubbles:true})); document.querySelector('#vn-aw-pop-form button[type=\"submit\"]').click()")
-        self.assertTrue(cdp.wait_js("document.getElementById('vn-snoozed-chip').innerText.includes('1 snoozed')", timeout=10))
-        self.assertEqual(cdp.js("document.querySelectorAll('#vn-alert-workspace .vn-aw-row.is-snoozed').length"), 0)
-        cdp.js("document.getElementById('vn-snoozed-chip').click()")
-        self.assertTrue(cdp.wait_js("document.querySelectorAll('#vn-alert-workspace .vn-aw-row.is-snoozed').length === 1", timeout=5))
-        self.assertTrue(cdp.js("!!document.querySelector('#vn-alert-workspace [data-snooze-until]')"))
+        # No snooze anywhere: no button, no chip, no countdown
+        self.assertEqual(cdp.js("document.querySelectorAll('#vn-alert-workspace [data-act=\"alert-snooze\"], #vn-snoozed-chip, [data-snooze-until]').length"), 0)
+        self.assertNotIn("Snooze", cdp.js("document.getElementById('vn-alert-workspace').innerText"))
 
-        # View-only user sees who acked/snoozed, can open drawer, sees NO triage strip or action buttons
+        # View-only user sees who acked, can open drawer, sees NO triage strip or action buttons
         cn_box[0] = VIEWER_CN
         cdp.go(base + "/portal/ops?freeze=1&as=viewer#overview")
         self.assertTrue(cdp.wait_js("document.querySelectorAll('#vn-alert-workspace .vn-aw-row.is-acked').length === 1 && !document.getElementById('vn-triage-strip')", timeout=15))
@@ -935,9 +882,7 @@ class Gate1SafetyRulesTests(unittest.TestCase):
         doc1 = ops_model.build_ops_model(v_down, now=NOW, alert_store=store)
         a1 = doc1["alerts"]["p1"][0]
         key = a1["key"]
-        store.apply(
-            RUNNER_CN, "ack", [{"key": key, "sev": "P1"}], note="Rebooting host",
-            live_severities={key: ("P1", a1["title"], a1["first_seen"])}, now=NOW + 10,
+        store.apply(RUNNER_CN, "ack", [item_of(key, "P1", a1["first_seen"])], note="Rebooting host", live_alerts={key: live_of("P1", a1["title"], a1["first_seen"])}, now=NOW + 10,
         )
         doc_acked = ops_model.build_ops_model(v_down, now=NOW + 20, alert_store=store)
         self.assertEqual(doc_acked["summary"]["p1"], 0)
@@ -963,9 +908,7 @@ class Gate1SafetyRulesTests(unittest.TestCase):
 
         # Even if recovery poll was missed, a newer onset timestamp (first_seen) invalidates the old ack!
         a2 = doc2["alerts"]["p1"][0]
-        store.apply(
-            RUNNER_CN, "ack", [{"key": key, "sev": "P1"}], note="Second ack",
-            live_severities={key: ("P1", a2["title"], a2["first_seen"])}, now=NOW + 70,
+        store.apply(RUNNER_CN, "ack", [item_of(key, "P1", a2["first_seen"])], note="Second ack", live_alerts={key: live_of("P1", a2["title"], a2["first_seen"])}, now=NOW + 70,
         )
         v_down3 = copy.deepcopy(v_down2)
         v_down3["sources"]["vc:vc01.sitea.corp.example.mil"]["at"] = NOW + 115
@@ -1033,7 +976,7 @@ class Gate1SafetyRulesTests(unittest.TestCase):
             return int(head.splitlines()[0].split()[1]), json.loads(rbody.decode("utf-8") or "{}")
 
         # 1. Absent alert key -> 409 "alert changed - reload", nothing saved
-        c_abs, b_abs = call("POST", "/api/ops/alerts", RUNNER_CN, {"action": "ack", "items": [{"key": ops_model._alert_key("vcenter", "ghost", "host_down"), "sev": "P1"}]})
+        c_abs, b_abs = call("POST", "/api/ops/alerts", RUNNER_CN, {"action": "ack", "items": [item_of(ops_model._alert_key("vcenter", "ghost", "host_down"), "P1", NOW)]})
         self.assertEqual(c_abs, 409)
         self.assertEqual(b_abs["error"], "alert changed - reload")
         self.assertFalse(os.path.exists(os.path.join(self.tmp, "ops-alert-state.json")))
@@ -1042,16 +985,16 @@ class Gate1SafetyRulesTests(unittest.TestCase):
         _, doc_get = call("GET", "/api/ops", RUNNER_CN)
         um_alert = next(a for a in doc_get["alerts"]["items"] if a["condition"] == "unmanaged")
         self.assertEqual(um_alert["pri"], "P3")
-        c_ok, _ = call("POST", "/api/ops/alerts", RUNNER_CN, {"action": "ack", "items": [{"key": um_alert["key"], "sev": "P3"}]})
+        c_ok, _ = call("POST", "/api/ops/alerts", RUNNER_CN, {"action": "ack", "items": [item_of(um_alert["key"], "P3", um_alert["first_seen"])]})
         self.assertEqual(c_ok, 200)
         with open(os.path.join(self.tmp, "ops-alert-state.json"), encoding="utf-8") as fh:
             self.assertEqual(json.load(fh)["alerts"][um_alert["key"]]["sev"], "P3")
 
-        # 3. Datastore escalates to P1 after operator saw P2 -> submitting P2 returns 409 and does NOT snooze the P1!
+        # 3. Datastore escalates to P1 after operator saw P2 -> submitting P2 returns 409 and does NOT acknowledge the P1!
         view["sources"]["vc:vc01.sitea.corp.example.mil"]["snap"]["datastores"][0]["free"] = int(0.02 * 10 * TB)  # 98% -> P1
         _, doc_p1 = call("GET", "/api/ops", RUNNER_CN)
         ds_p1 = next(a for a in doc_p1["alerts"]["p1"] if a["condition"] == "ds_capacity")
-        c_esc, b_esc = call("POST", "/api/ops/alerts", RUNNER_CN, {"action": "snooze", "minutes": 60, "items": [{"key": ds_p1["key"], "sev": "P2"}]})
+        c_esc, b_esc = call("POST", "/api/ops/alerts", RUNNER_CN, {"action": "ack", "items": [item_of(ds_p1["key"], "P2", ds_p1["first_seen"])]})
         self.assertEqual(c_esc, 409)
         self.assertEqual(b_esc["error"], "alert changed - reload")
         with open(os.path.join(self.tmp, "ops-alert-state.json"), encoding="utf-8") as fh:
@@ -1070,10 +1013,10 @@ class Gate1SafetyRulesTests(unittest.TestCase):
         }
         doc0 = ops_model.build_ops_model(view, now=NOW, alert_store=store)
         p1 = doc0["alerts"]["p1"][0]
-        store.apply(ADMIN_CN, "snooze", [{"key": p1["key"], "sev": "P1"}], minutes=60, live_severities={p1["key"]: ("P1", p1["title"], p1["first_seen"])}, now=NOW + 5)
-        doc_snz = ops_model.build_ops_model(view, now=NOW + 10, alert_store=store)
-        self.assertEqual(doc_snz["summary"]["p1"], 0)
-        self.assertFalse(doc_snz["alerts"]["state_unreadable"])
+        store.apply(ADMIN_CN, "ack", [item_of(p1["key"], "P1", p1["first_seen"])], live_alerts={p1["key"]: live_of("P1", p1["title"], p1["first_seen"])}, now=NOW + 5)
+        doc_ack = ops_model.build_ops_model(view, now=NOW + 10, alert_store=store)
+        self.assertEqual(doc_ack["summary"]["p1"], 0)
+        self.assertFalse(doc_ack["alerts"]["state_unreadable"])
 
         # Corrupt the state file -> cache cleared, NOTHING suppressed, P1 shown open + banner set!
         with open(store.path, "w", encoding="utf-8") as fh:
@@ -1082,7 +1025,8 @@ class Gate1SafetyRulesTests(unittest.TestCase):
         self.assertEqual(doc_bad["summary"]["p1"], 1)
         self.assertEqual(doc_bad["alerts"]["p1"][0]["state"], "open")
         self.assertTrue(doc_bad["alerts"]["state_unreadable"])
-        self.assertEqual(doc_bad["alerts"]["state_banner"], "acknowledge/snooze state not readable")
+        self.assertEqual(doc_bad["alerts"]["state_banner"], ops_model.ALERT_STATE_UNREADABLE_BANNER)
+        self.assertIn("nothing is hidden", doc_bad["alerts"]["state_banner"])
 
     def test_gate1_d_full_sha256_keys_and_vm_moref_uniqueness(self):
         # Two datastore IDs sharing their first 145 characters get distinct sha256 keys
@@ -1117,7 +1061,7 @@ class Gate1SafetyRulesTests(unittest.TestCase):
         self.assertEqual(len(locked), 2)
         self.assertNotEqual(locked[0]["key"], locked[1]["key"])
         # Acking first leaves second open
-        store.apply(RUNNER_CN, "ack", [{"key": locked[0]["key"], "sev": "P1"}], live_severities={locked[0]["key"]: ("P1", locked[0]["title"], locked[0]["first_seen"])}, now=NOW + 5)
+        store.apply(RUNNER_CN, "ack", [item_of(locked[0]["key"], "P1", locked[0]["first_seen"])], live_alerts={locked[0]["key"]: live_of("P1", locked[0]["title"], locked[0]["first_seen"])}, now=NOW + 5)
         doc2 = ops_model.build_ops_model(view, now=NOW + 10, alert_store=store)
         self.assertEqual(doc2["summary"]["p1"], 1)
 
@@ -1135,8 +1079,8 @@ class Gate1SafetyRulesTests(unittest.TestCase):
         doc0 = ops_model.build_ops_model(view, now=NOW, alert_store=store)
         a0 = doc0["alerts"]["p2"][0]
         key = a0["key"]
-        store.apply(ADMIN_CN, "snooze", [{"key": key, "sev": "P2"}], minutes=60, live_severities={key: ("P2", a0["title"], a0["first_seen"])}, now=NOW + 10)
-        self.assertEqual(ops_model.build_ops_model(view, now=NOW + 20, alert_store=store)["summary"]["alerts_snoozed"], 1)
+        store.apply(ADMIN_CN, "ack", [item_of(key, "P2", a0["first_seen"])], live_alerts={key: live_of("P2", a0["title"], a0["first_seen"])}, now=NOW + 10)
+        self.assertEqual(ops_model.build_ops_model(view, now=NOW + 20, alert_store=store)["summary"]["alerts_acked"], 1)
 
         # Worsens to P1 -> entry DELETED from ops-alert-state.json + "reopened: worse" saved in audit history
         view["sources"]["ontap:na-sitea-01"]["snap"]["aggrs"][0]["used"] = 99 * TB
@@ -1146,11 +1090,11 @@ class Gate1SafetyRulesTests(unittest.TestCase):
         with open(store.path, encoding="utf-8") as fh:
             self.assertNotIn(key, json.load(fh)["alerts"])
 
-        # Returns to P2 BEFORE old snooze expiry -> stays OPEN (snooze never comes back) and keeps "reopened: worse" in history!
+        # Returns to P2 -> stays OPEN (the ack never comes back) and keeps "reopened: worse" in history!
         view["sources"]["ontap:na-sitea-01"]["snap"]["aggrs"][0]["used"] = 88 * TB
         doc_back = ops_model.build_ops_model(view, now=NOW + 60, alert_store=store)
         self.assertEqual(doc_back["summary"]["p2"], 1)
-        self.assertEqual(doc_back["summary"]["alerts_snoozed"], 0)
+        self.assertEqual(doc_back["summary"]["alerts_acked"], 0)
         a_back = doc_back["alerts"]["p2"][0]
         self.assertEqual(a_back["state"], "open")
         self.assertTrue(any("reopened: worse" in (h.get("detail") or "").lower() or "re-opened: worse" in (h.get("title") or "").lower() for h in a_back["history"]))
@@ -1172,14 +1116,14 @@ class Gate1SafetyRulesTests(unittest.TestCase):
 
         with mock.patch.object(store.audit, "append_many", side_effect=track_append), \
              mock.patch.object(store, "_write_state", side_effect=track_write):
-            store.apply(RUNNER_CN, "ack", [{"key": k1, "sev": "P1"}], live_severities={k1: ("P1", "esx01 DOWN", NOW)}, now=NOW)
+            store.apply(RUNNER_CN, "ack", [item_of(k1, "P1", NOW)], live_alerts={k1: live_of("P1", "esx01 DOWN", NOW)}, now=NOW)
         self.assertEqual(order, ["audit", "state"])
 
         # Audit failure -> AlertStateSaveError and state NOT modified
         k2 = ops_model._alert_key("vcenter", "vc1:esx02", "host_down")
         with mock.patch.object(store.audit, "append_many", side_effect=OSError("audit write failed")):
             with self.assertRaises(ops_model.AlertStateSaveError):
-                store.apply(RUNNER_CN, "ack", [{"key": k2, "sev": "P1"}], live_severities={k2: ("P1", "esx02 DOWN", NOW)}, now=NOW + 5)
+                store.apply(RUNNER_CN, "ack", [item_of(k2, "P1", NOW)], live_alerts={k2: live_of("P1", "esx02 DOWN", NOW)}, now=NOW + 5)
         with open(store.path, encoding="utf-8") as fh:
             self.assertNotIn(k2, json.load(fh)["alerts"])
 
@@ -1222,7 +1166,7 @@ class Gate1SafetyRulesTests(unittest.TestCase):
                 summary: {p1: 1, p2: 0, p3: 0, hosts_total: 0, hosts_online: 0, hosts_down: 0, hosts_maint: 0, clusters: 0, datastores: 0, aggregates: 0, volumes: 0},
                 vcenters: [], vmware: {}, datastores: [], netapp: {configured: false, aggregates: [], volumes: [], snapmirror: [], nodes: [], disks: {rows: []}, ems: {rows: []}, versions: [], perf: {rows: []}},
                 what_breaks: {hottest: null, sites: []},
-                alerts: {p1: [{key: 'vcenter|abc|host_down', pri: 'P1', state: 'open', handled: false, title: 'NEW P1 HOST DOWN', desc: 'live', asset: 'esx99', history: []}], p2: [], p3: [], items: [{key: 'vcenter|abc|host_down', pri: 'P1', state: 'open', handled: false, title: 'NEW P1 HOST DOWN', desc: 'live', asset: 'esx99', history: []}], counts: {open: 1}},
+                alerts: {p1: [{key: 'vcenter|abc|host_down', pri: 'P1', state: 'open', handled: false, first_seen: 1764500100, title: 'NEW P1 HOST DOWN', desc: 'live', asset: 'esx99', history: []}], p2: [], p3: [], items: [{key: 'vcenter|abc|host_down', pri: 'P1', state: 'open', handled: false, first_seen: 1764500100, title: 'NEW P1 HOST DOWN', desc: 'live', asset: 'esx99', history: []}], counts: {open: 1}},
                 me: {can_act_alerts: true}
               }), {status: 200, headers: {'Content-Type': 'application/json'}}));
             }
@@ -1262,7 +1206,10 @@ class Gate1SafetyRulesTests(unittest.TestCase):
         cdp.js("document.getElementById('vn-now-btn').click()")
         self.assertTrue(cdp.wait_js("!!document.getElementById('vn-refresh-err')", timeout=10))
         self.assertEqual(cdp.js("document.querySelector('.vn-tile[data-tile-id=\"t-p1\"] .vn-tile-big').textContent"), p1_before)
-        self.assertNotIn("All clear", cdp.js("document.querySelector('.vn-tile[data-tile-id=\"t-p1\"]').innerText"))
+        p1_tile_txt = cdp.js("document.querySelector('.vn-tile[data-tile-id=\"t-p1\"]').innerText")
+        self.assertNotIn("All clear", p1_tile_txt)
+        self.assertIn("Stale", p1_tile_txt)
+        self.assertRegex(cdp.js("document.getElementById('vn-refresh-err').innerText"), r"Refresh failed \d\d:\d\d - showing data from \d\d:\d\d")
         self.assertIn("last read", cdp.js("document.getElementById('vn-feeds').innerText").lower())
 
     def test_gate1_i_keyed_patch_replaces_changed_tag_and_preserves_focus_on_reorder(self):
@@ -1475,6 +1422,8 @@ class Gate1SafetyRulesTests(unittest.TestCase):
                         "datastores": [
                             {"name": "ds_sitea_ok", "type": "VMFS", "capacity": 10 * TB, "free": 2 * TB, "accessible": True, "hosts": ["esx01-sitea.corp.example.mil"], "vm_names": ["vm_sitea_1"], "vmfs_extents": [naa_a]},
                             {"name": "ds_siteb_hot", "type": "VMFS", "capacity": 10 * TB, "free": int(0.2 * TB), "accessible": True, "hosts": ["esx01-siteb.corp.example.mil"], "vm_names": ["vm_siteb_1", "vm_siteb_2"], "vmfs_extents": [naa_b]},
+                            # gate-2 o: no site code and the vCenter carries none either -> labelled "VI", hotter than every site datastore
+                            {"name": "sharedds01", "type": "NFS", "capacity": 10 * TB, "free": int(0.1 * TB), "accessible": True, "hosts": ["esx01-sitea.corp.example.mil"], "vm_names": ["vm_sitea_1"]},
                         ],
                         "vms": [
                             {"id": "vm-a1", "name": "vm_sitea_1", "host": "esx01-sitea.corp.example.mil", "power": "poweredOn", "conn": "connected"},
@@ -1503,7 +1452,7 @@ class Gate1SafetyRulesTests(unittest.TestCase):
             "history": {}, "cap_history": {},
         }
         # Use custom site_pattern via config? Make host/ds names match default site_code_of (chars 3-6 = xa01 / xb02)
-        view_str = json.dumps(view).replace("esx01-sitea", "npxa01esx01").replace("esx01-siteb", "npxb02esx01").replace("ds_sitea_ok", "npxa01ds01").replace("ds_siteb_hot", "npxb02ds01").replace("vol_sitea", "npxa01vol01").replace("vol_siteb", "npxb02vol01").replace("svm_sitea", "npxa01svm").replace("svm_siteb", "npxb02svm").replace("aggr_a", "npxa01aggr").replace("SITEA", "XA01")
+        view_str = json.dumps(view).replace("esx01-sitea", "npxa01esx01").replace("esx01-siteb", "npxb02esx01").replace("ds_sitea_ok", "npxa01ds01").replace("ds_siteb_hot", "npxb02ds01").replace("vol_sitea", "npxa01vol01").replace("vol_siteb", "npxb02vol01").replace("svm_sitea", "npxa01svm").replace("svm_siteb", "npxb02svm").replace("aggr_a", "npxa01aggr").replace('"site": "SITEA"', '"site": ""')
         view_box = [json.loads(view_str)]
         base = self._start_chrome_server([RUNNER_CN], view_box, [None], [None], self.tmp)
         cdp = rf.CdpClient(browser, width=1280, height=900)
@@ -1516,6 +1465,13 @@ class Gate1SafetyRulesTests(unittest.TestCase):
         self.assertTrue(cdp.wait_js("document.querySelector('[data-vn-key=\"panel:wb-prev\"]').innerText.includes('npxa01ds01')", timeout=5))
         prev_txt = cdp.js("document.querySelector('[data-vn-key=\"panel:wb-prev\"]').innerText")
         self.assertNotIn("npxb02ds01", prev_txt)
+        # gate-2 o: the hotter "VI"-labelled (unassigned) datastore is NOT admitted to XA01's preview or its DATASTORES tile
+        self.assertNotIn("sharedds01", prev_txt)
+        self.assertNotIn("sharedds01", cdp.js("document.querySelector('.vn-tile[data-tile-id=\"t-ds\"]').innerText"))
+        cdp.js("document.querySelector('#vn-site-filter button[data-site=\"ALL\"]').click()")
+        self.assertTrue(cdp.wait_js("document.querySelector('.vn-tile[data-tile-id=\"t-ds\"]').innerText.includes('sharedds01')", timeout=5))
+        cdp.js("document.querySelector('#vn-site-filter button[data-site=\"XA01\"]').click()")
+        self.assertTrue(cdp.wait_js("!document.querySelector('.vn-tile[data-tile-id=\"t-ds\"]').innerText.includes('sharedds01')", timeout=5))
 
         # Now XA01 disappears, leaving only XB02 -> refresh resets to All sites, says so, and shows XB02's P1!
         snap = view_box[0]["sources"]["vc:vc01.corp.example.mil"]["snap"]
@@ -1637,6 +1593,398 @@ class Gate1SafetyRulesTests(unittest.TestCase):
             doc_txt = fh.read()
         self.assertIn("### SA-ONTAPDB-01", doc_txt)
         self.assertIn("ALTER TABLE ontap_live_volume MODIFY COLUMN used_b BIGINT NULL;", doc_txt)
+
+
+
+class Gate2CutTests(unittest.TestCase):
+    """1.157.0 gate-2 cut: one regression per finding (a, c, d, e, h, j, k, m, o, p) + the 3 new P1s, and the snooze cut."""
+
+    _start_chrome_server = Gate1SafetyRulesTests.__dict__["_start_chrome_server"]
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="gate2-1570-", dir=os.environ.get("TMPDIR"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    @staticmethod
+    def _ontap_view(aggr_used_tb=99, state="ok", at=None, extra=None):
+        snap = {"cluster": "na-sitea-01", "aggrs": [{"name": "aggr1", "node": "n1", "size": 100 * TB, "used": aggr_used_tb * TB, "is_root": False}]}
+        snap.update(extra or {})
+        return {
+            "sources": {"ontap:na-sitea-01": {"kind": "ontap", "name": "na-sitea-01", "state": state, "at": NOW - 5 if at is None else at,
+                                              "why": "" if state == "ok" else "connection refused", "fail_since": None if state == "ok" else NOW - 60,
+                                              "snap": snap}},
+            "history": {}, "cap_history": {},
+        }
+
+    def test_gate2_a_ack_bound_to_the_alert_instance_key_first_seen_severity(self):
+        store = ops_model.OpsAlertStore(self.tmp)
+        view = self._ontap_view(99)
+        doc = ops_model.build_ops_model(view, now=NOW, alert_store=store)
+        a = doc["alerts"]["p1"][0]
+        live = {a["key"]: a}
+        # The dialog was opened on an OLDER instance (first_seen differs) -> refused, nothing saved
+        with self.assertRaises(ops_model.AlertChangedError):
+            store.apply(RUNNER_CN, "ack", [item_of(a["key"], "P1", a["first_seen"] - 120)], live_alerts=live, now=NOW + 1)
+        # Severity the operator saw differs -> refused
+        with self.assertRaises(ops_model.AlertChangedError):
+            store.apply(RUNNER_CN, "ack", [item_of(a["key"], "P2", a["first_seen"])], live_alerts=live, now=NOW + 1)
+        # Key not live -> refused; a bare key string (old client) -> bad request
+        with self.assertRaises(ops_model.AlertChangedError):
+            store.apply(RUNNER_CN, "ack", [item_of(ops_model._alert_key("ontap", "ghost", "aggr_capacity"), "P1", NOW)], live_alerts=live, now=NOW + 1)
+        with self.assertRaises(ValueError):
+            store.apply(RUNNER_CN, "ack", [a["key"]], live_alerts=live, now=NOW + 1)
+        self.assertFalse(os.path.exists(store.path))
+        # The instance the operator saw -> saved, bound to that first_seen
+        store.apply(RUNNER_CN, "ack", [item_of(a["key"], "P1", a["first_seen"] + 0.5)], live_alerts=live, now=NOW + 2)
+        with open(store.path, encoding="utf-8") as fh:
+            self.assertEqual(json.load(fh)["alerts"][a["key"]]["first_seen"], a["first_seen"])
+        self.assertEqual(ops_model.build_ops_model(view, now=NOW + 3, alert_store=store)["summary"]["p1"], 0)
+
+    def test_gate2_c_one_bad_entry_makes_the_whole_file_unreadable_and_hides_nothing(self):
+        store = ops_model.OpsAlertStore(self.tmp)
+        view = self._ontap_view(99)
+        doc = ops_model.build_ops_model(view, now=NOW, alert_store=store)
+        a = doc["alerts"]["p1"][0]
+        store.apply(RUNNER_CN, "ack", [item_of(a["key"], "P1", a["first_seen"])], live_alerts={a["key"]: a}, now=NOW + 1)
+        self.assertEqual(ops_model.build_ops_model(view, now=NOW + 2, alert_store=store)["summary"]["p1"], 0)
+        with open(store.path, encoding="utf-8") as fh:
+            good = json.load(fh)
+
+        # One entry that does not parse (a list instead of a record) -> the WHOLE file is unreadable: banner on, the good ack ignored
+        bad = copy.deepcopy(good)
+        bad["alerts"][ops_model._alert_key("vcenter", "x", "host_down")] = ["garbage"]
+        with open(store.path, "w", encoding="utf-8") as fh:
+            json.dump(bad, fh)
+        doc_bad = ops_model.build_ops_model(view, now=NOW + 3, alert_store=store)
+        self.assertTrue(doc_bad["alerts"]["state_unreadable"])
+        self.assertEqual(doc_bad["summary"]["p1"], 1)
+        self.assertEqual(doc_bad["alerts"]["p1"][0]["state"], "open")
+        self.assertIn("nothing is hidden", doc_bad["alerts"]["state_banner"])
+        # An ack record missing first_seen is also unreadable (it cannot be bound to an instance)
+        bad2 = copy.deepcopy(good)
+        bad2["alerts"][a["key"]].pop("first_seen")
+        with open(store.path, "w", encoding="utf-8") as fh:
+            json.dump(bad2, fh)
+        self.assertTrue(ops_model.build_ops_model(view, now=NOW + 4, alert_store=store)["alerts"]["state_unreadable"])
+
+        # An OLD snooze entry is ignored (read as not snoozed), never an error; the good ack beside it still counts
+        old = copy.deepcopy(good)
+        old["alerts"][ops_model._alert_key("vcenter", "y", "host_down")] = {"action": "snooze", "who": "x", "at": NOW, "until": NOW + 999, "sev": "P1", "first_seen": NOW}
+        with open(store.path, "w", encoding="utf-8") as fh:
+            json.dump(old, fh)
+        doc_old = ops_model.build_ops_model(view, now=NOW + 5, alert_store=store)
+        self.assertFalse(doc_old["alerts"]["state_unreadable"])
+        self.assertEqual(doc_old["summary"]["p1"], 0)
+        self.assertEqual(doc_old["alerts"]["p1"][0]["state"], "ack")
+        self.assertNotIn("snooze", json.dumps(doc_old["alerts"]).lower())
+        # Fixed file -> banner off again
+        with open(store.path, "w", encoding="utf-8") as fh:
+            json.dump(good, fh)
+        self.assertFalse(ops_model.build_ops_model(view, now=NOW + 6, alert_store=store)["alerts"]["state_unreadable"])
+
+    def test_gate2_d_lun_key_is_the_full_path_two_same_named_luns_two_p1(self):
+        view = self._ontap_view(40, extra={
+            "volumes": [{"name": "vol1", "svm": "svm1", "aggr": "aggr1", "size": 10 * TB, "used": 4 * TB}],
+            "luns": [
+                {"name": "lun1", "path": "/vol/vol1/qtree_a/lun1", "svm": "svm1", "volume": "vol1", "state": "offline"},
+                {"name": "lun1", "path": "/vol/vol1/qtree_b/lun1", "svm": "svm1", "volume": "vol1", "state": "offline"},
+            ],
+        })
+        doc = ops_model.build_ops_model(view, now=NOW)
+        luns = [a for a in doc["alerts"]["p1"] if a["condition"] == "lun_state"]
+        self.assertEqual(len(luns), 2)
+        self.assertNotEqual(luns[0]["key"], luns[1]["key"])
+        self.assertTrue(all("qtree_" in a["desc"] for a in luns))
+        vol = doc["netapp"]["volumes"][0]
+        self.assertEqual(vol["lun_count"], 2)
+        self.assertEqual(vol["sev"], "crit")
+
+    def test_gate2_e_one_reconcile_on_every_refresh_path(self):
+        store = ops_model.OpsAlertStore(self.tmp)
+        view = self._ontap_view(88)
+        doc = ops_model.build_ops_model(view, now=NOW, alert_store=store)
+        a = doc["alerts"]["p2"][0]
+        store.apply(RUNNER_CN, "ack", [item_of(a["key"], "P2", a["first_seen"])], live_alerts={a["key"]: a}, now=NOW + 1)
+        # A VI ack from another instance is in the file too (its alert is not part of a NetApp-only build)
+        vi_key = ops_model._alert_key("vcenter", "vc01:esx01", "host_down")
+        with open(store.path, encoding="utf-8") as fh:
+            st = json.load(fh)
+        st["alerts"][vi_key] = dict(st["alerts"][a["key"]], key=vi_key, sev="P1", sev_rank=3, first_seen=NOW - 50)
+        with open(store.path, "w", encoding="utf-8") as fh:
+            json.dump(st, fh)
+
+        # NetApp-only refresh (drop_absent_alerts=False): the worsened ack is dropped + reopened, the absent VI ack is kept
+        view["sources"]["ontap:na-sitea-01"]["snap"]["aggrs"][0]["used"] = 99 * TB
+        doc_na = ops_model.build_ops_model(view, now=NOW + 10, alert_store=store, drop_absent_alerts=False)
+        self.assertEqual(doc_na["summary"]["p1"], 1)
+        self.assertEqual(doc_na["alerts"]["p1"][0]["state"], "reopened")
+        with open(store.path, encoding="utf-8") as fh:
+            left = json.load(fh)["alerts"]
+        self.assertNotIn(a["key"], left)
+        self.assertIn(vi_key, left)
+        # Back at P2 the ack does not resume
+        view["sources"]["ontap:na-sitea-01"]["snap"]["aggrs"][0]["used"] = 88 * TB
+        self.assertEqual(ops_model.build_ops_model(view, now=NOW + 20, alert_store=store, drop_absent_alerts=False)["alerts"]["p2"][0]["state"], "open")
+        # Instance changed on a partial refresh (explicit onset moves) -> dropped as well
+        store.apply(RUNNER_CN, "ack", [item_of(a["key"], "P2", a["first_seen"])], live_alerts={a["key"]: a}, now=NOW + 21)
+        store.seen_first_seen[a["key"]] = NOW + 30      # the alert cleared and came back (new onset)
+        doc_new = ops_model.build_ops_model(view, now=NOW + 31, alert_store=store, drop_absent_alerts=False)
+        self.assertEqual(doc_new["alerts"]["p2"][0]["state"], "open")
+        with open(store.path, encoding="utf-8") as fh:
+            self.assertNotIn(a["key"], json.load(fh)["alerts"])
+
+    def test_gate2_j_failed_ontap_poll_keeps_last_capacity_samples_stale_with_age(self):
+        view = self._ontap_view(99, state="error", at=NOW - 300)
+        doc = ops_model.build_ops_model(view, opts={"stale": 600}, now=NOW)
+        conds = sorted(a["condition"] for a in doc["alerts"]["p1"])
+        self.assertEqual(conds, ["aggr_capacity", "unreachable"])
+        ag = doc["netapp"]["aggregates"][0]
+        self.assertEqual(ag["sev"], "crit")
+        self.assertTrue(ag["stale"])
+        self.assertIn("stale, last read", ag["stale_label"])
+        self.assertIn("ago)", ag["stale_label"])
+        self.assertEqual(ag["pct"], 99.0)
+        feed = next(f for f in doc["feeds"] if f["kind"] == "ontap")
+        self.assertEqual((feed["state"], feed["fresh"]), ("error", "stale"))
+        # A failed poll that never had a snapshot: only the unreachable P1
+        v0 = self._ontap_view(99, state="error", at=None)
+        v0["sources"]["ontap:na-sitea-01"]["snap"] = None
+        v0["sources"]["ontap:na-sitea-01"]["at"] = None
+        self.assertEqual([a["condition"] for a in ops_model.build_ops_model(v0, now=NOW)["alerts"]["p1"]], ["unreachable"])
+
+    def _check_rows_and_alerts_agree(self, doc):
+        """ONE list: every crit/warn NetApp row has its P1/P2 alert and the tiles count that list."""
+        alerts = doc["alerts"]["items"]
+        by_cond = {}
+        for a in alerts:
+            by_cond.setdefault(a["condition"], []).append(a)
+        for row, cond in [(r, "aggr_capacity") for r in doc["netapp"]["aggregates"]] + [(r, "vol_health") for r in doc["netapp"]["volumes"]] + [(r, "node_health") for r in doc["netapp"]["nodes"]]:
+            if row["sev"] in ("crit", "warn"):
+                want = "P1" if row["sev"] == "crit" else "P2"
+                hits = [a for a in by_cond.get(cond, ()) if (row.get("name") or row.get("node")) in a["title"] and a["pri"] == want]
+                self.assertTrue(hits, (cond, row.get("name") or row.get("node"), row["sev"]))
+        self.assertEqual(doc["summary"]["p1"], len([a for a in alerts if a["pri"] == "P1" and not a["handled"]]))
+        self.assertEqual(doc["tiles"]["split"][0]["color"], "t-red" if doc["summary"]["p1"] else ("t-amber" if doc["summary"]["p2"] else "t-teal"))
+
+    def test_gate2_k_db_lun_readings_count_and_row_colour_tiles_alerts_agree(self):
+        db_lun = {"c": "na-sitea-01", "svm": "svm1", "v": "vol_lun", "lun": "lun_hot", "site": "SITEA",
+                  "vol_size": 10 * TB, "vol_used": 2 * TB, "size": 5 * TB, "used": int(4.95 * TB), "pct": 99.0, "st": "critical"}
+        nal = {"run": {"as_of": "2026-11-30 11:55 UTC", "read_at": "2026-11-30T11:55:00Z", "job": 1, "old": False, "opts": {}},
+               "aggrs": [], "volumes": [db_lun], "parts": {}}
+        # 1 (new P1 #1): live volume inventory present, live LUN inventory NOT read, DB LUN 99% -> P1, row critical
+        view = self._ontap_view(40, extra={"volumes": [{"name": "vol_lun", "svm": "svm1", "aggr": "aggr1", "size": 10 * TB, "used": 2 * TB}], "luns": None})
+        doc1 = ops_model.build_ops_model(view, nal_shown=nal, now=NOW)
+        vol1 = next(v for v in doc1["netapp"]["volumes"] if v["name"] == "vol_lun")
+        self.assertEqual(vol1["lun_sev"], "crit")
+        self.assertEqual(vol1["sev"], "crit")
+        self.assertTrue(any(a["condition"] == "vol_health" and "vol_lun" in a["title"] for a in doc1["alerts"]["p1"]), doc1["alerts"]["p1"])
+        self.assertEqual(doc1["summary"]["p1"], 1)
+        self._check_rows_and_alerts_agree(doc1)
+        # 2 (k): DB-only - a 99% LUN in a 20% volume: NetApp row critical AND Overview has the P1
+        doc2 = ops_model.build_ops_model({}, nal_shown=nal, now=NOW)
+        vol2 = doc2["netapp"]["volumes"][0]
+        self.assertEqual(vol2["sev"], "crit")
+        self.assertEqual(vol2["pct"], 20.0)
+        self.assertEqual(doc2["summary"]["p1"], 1)
+        self.assertEqual(doc2["alerts"]["p1"][0]["condition"], "vol_health")
+        self.assertIn("lun", doc2["alerts"]["p1"][0]["desc"].lower())
+        self.assertEqual(doc2["tiles"]["split"][0]["color"], "t-red")
+        self._check_rows_and_alerts_agree(doc2)
+        # 3: the rich fixture keeps the invariant too
+        view_r, _fleet, nal_r = make_rich_fixture()
+        self._check_rows_and_alerts_agree(ops_model.build_ops_model(view_r, nal_shown=nal_r, now=NOW))
+
+    def test_gate2_m_live_collector_carries_the_datacenter(self):
+        types = [t for t, _p in wall_live.SPECS]
+        self.assertIn("Datacenter", types)
+        self.assertEqual(types[-1], "VirtualMachine")       # the fleet spec swaps the last entry
+        self.assertEqual(wall_live.DC_PATHS, ("name", "datastore"))
+        objs = [
+            ("Datacenter", "dc-1", {"name": "DC1", "datastore": [("Datastore", "ds-1")]}),
+            ("Datacenter", "dc-2", {"name": "DC2", "datastore": [("Datastore", "ds-2")]}),
+            ("Datastore", "ds-1", {"name": "ds_shared", "summary.capacity": "100", "summary.freeSpace": "50", "summary.accessible": "true", "summary.type": "VMFS"}),
+            ("Datastore", "ds-2", {"name": "ds_shared", "summary.capacity": "100", "summary.freeSpace": "10", "summary.accessible": "true", "summary.type": "VMFS"}),
+            ("Datastore", "ds-3", {"name": "ds_orphan", "summary.capacity": "100", "summary.freeSpace": "10", "summary.accessible": "true", "summary.type": "NFS"}),
+        ]
+        snap = wall_live.shape(objs)
+        dcs = sorted((d["name"], d["datacenter"]) for d in snap["datastores"])
+        self.assertEqual(dcs, [("ds_orphan", ""), ("ds_shared", "DC1"), ("ds_shared", "DC2")])
+        # ops_match keys on (vc, datacenter, name): both same-named datastores keep their own backing
+        res, _ = ops_match.match_all(
+            [dict(d, vc="vc01") for d in snap["datastores"] if d["name"] == "ds_shared"], [], [], [])
+        self.assertIn(("vc01", "DC1", "ds_shared"), res)
+        self.assertIn(("vc01", "DC2", "ds_shared"), res)
+
+    def test_gate2_p_last_group_removed_but_reader_still_grants_is_warn(self):
+        with open(os.path.join(REPO, "roles/site_portal_stack/tasks/check_after.yml"), encoding="utf-8") as fh:
+            facts = yaml.safe_load(fh)[-1]["block"][-1]["ansible.builtin.set_fact"]
+        env = NativeEnvironment(undefined=StrictUndefined)
+        env.filters["bool"] = bool
+        tpl = env.from_string(facts["_portal_after_checks"])
+        base = dict(_portal_after_healthz={"rc": 0}, _portal_after_proxy={"checks": []}, _portal_after_aap={"pick": {"on": False}}, portal_check_jinja=False, _portal_all_ad_groups=[])
+        # No groups configured any more, but the running reader still reports a Run group -> WARN naming it
+        rows = tpl.render(_portal_after_ad={"ok": True, "fresh": True, "age": 10, "ttl": 420, "configured_groups": ["SG_Run"], "missing_groups": []}, **base)
+        c47 = {r["code"]: r for r in rows}["SA-PORTAL-47"]
+        self.assertEqual(c47["status"], "warn")
+        self.assertIn("SG_Run", c47["cause"])
+        self.assertIn("deploy", c47["fix"])
+        # Reader reports groups as a mapping of rows -> WARN too
+        rows2 = tpl.render(_portal_after_ad={"ok": True, "groups": {"requesters": [{"setting": "SG_Run", "found": True}]}}, **base)
+        self.assertEqual({r["code"]: r for r in rows2}["SA-PORTAL-47"]["status"], "warn")
+        # Nothing configured and the reader has nothing either -> SKIP
+        rows3 = tpl.render(_portal_after_ad={"ok": True, "fresh": True, "age": 10, "ttl": 420, "configured_groups": [], "missing_groups": []}, **base)
+        self.assertEqual({r["code"]: r for r in rows3}["SA-PORTAL-47"]["status"], "skip")
+        rows4 = tpl.render(_portal_after_ad={}, **base)
+        self.assertEqual({r["code"]: r for r in rows4}["SA-PORTAL-47"]["status"], "skip")
+
+    def test_gate2_expected_alarms_are_info_never_p1_p2_never_a_tile_colour(self):
+        pat = "When ESXi Certificate Mode is set to custom*"
+        view = {
+            "sources": {
+                "vc:vc01.sitea.corp.example.mil": {
+                    "kind": "vcenter", "name": "vc01.sitea.corp.example.mil", "state": "ok", "at": NOW - 5,
+                    "snap": {
+                        "site": "SITEA", "clusters": [{"name": "cl01", "ha": True}],
+                        "vc_alarms": [{"name": "When ESXi Certificate Mode is set to custom (vc)", "color": "red"}, {"name": "Datastore usage on disk", "color": "yellow"}],
+                        "hosts": [{"name": "esx01.sitea.corp.example.mil", "cluster": "cl01", "state": "connected", "maint": False,
+                                   "triggered": [["When ESXi Certificate Mode is set to custom", "red"], ["Host memory usage", "yellow"]]}],
+                        "datastores": [], "vms": [],
+                    },
+                },
+            },
+            "history": {}, "cap_history": {},
+        }
+        doc = ops_model.build_ops_model(view, opts={"alarm_info": [pat]}, now=NOW)
+        titles = [a["title"] for a in doc["alerts"]["p1"] + doc["alerts"]["p2"]]
+        self.assertFalse(any("Certificate Mode" in t for t in titles), titles)
+        self.assertTrue(any("Datastore usage" in t for t in titles))
+        self.assertTrue(any("memory usage" in t for t in titles))
+        self.assertEqual(doc["summary"]["p1"], 0)
+        self.assertNotEqual(doc["tiles"]["split"][0]["color"], "t-red")
+        vc_al = {a["name"]: a for a in doc["vcenters"][0]["alarms"]}
+        self.assertEqual(vc_al["When ESXi Certificate Mode is set to custom (vc)"]["sev"], "info")
+        self.assertTrue(vc_al["When ESXi Certificate Mode is set to custom (vc)"]["expected"])
+        ha = {a["alarm"]: a for a in doc["vmware"]["host_alarms"]}
+        self.assertEqual((ha["When ESXi Certificate Mode is set to custom"]["sev"], ha["When ESXi Certificate Mode is set to custom"]["expected"]), ("info", True))
+        self.assertEqual(ha["Host memory usage"]["sev"], "warn")
+        host = doc["vmware"]["clusters"][0]["hosts"][0] if doc["vmware"]["clusters"] and doc["vmware"]["clusters"][0].get("hosts") else None
+        if host is not None:
+            self.assertEqual(host["state"], "warn")        # the real yellow alarm, not the expected red one
+        # Without the pattern the same alarm is a P1 (the setting decides)
+        doc0 = ops_model.build_ops_model(view, now=NOW)
+        self.assertTrue(any("Certificate Mode" in a["title"] for a in doc0["alerts"]["p1"]))
+        # The portal reads the list from PORTAL_OPS_ALARM_INFO
+        cfg = sp.Config({"PORTAL_DATA": self.tmp, "PORTAL_REPORTS": self.tmp, "PORTAL_AAP_URL": "http://127.0.0.1:9", "PORTAL_AAP_TOKEN": "tok",
+                         "PORTAL_PATH": "/portal/", "PORTAL_OPS_ALARM_INFO": json.dumps([pat, " "])})
+        self.assertEqual(cfg.ops_alarm_info, [pat])
+        self.assertEqual(sp.Config({"PORTAL_DATA": self.tmp, "PORTAL_REPORTS": self.tmp, "PORTAL_AAP_URL": "http://127.0.0.1:9", "PORTAL_AAP_TOKEN": "tok",
+                                    "PORTAL_PATH": "/portal/", "PORTAL_OPS_ALARM_INFO": "not json"}).ops_alarm_info, [])
+
+    def test_gate2_no_snooze_left_anywhere(self):
+        for rel in ("roles/site_portal_stack/files/static/vi-netapp.js", "roles/site_portal_stack/files/static/vi-netapp.css",
+                    "roles/site_portal_stack/files/site_portal.py", "roles/site_portal_stack/defaults/main.yml",
+                    "roles/site_portal_stack/tasks/main.yml", "docs/SITE_PORTAL.md", "CHANGELOG.md"):
+            with open(os.path.join(REPO, rel), encoding="utf-8") as fh:
+                txt = fh.read().lower()
+            if rel == "CHANGELOG.md":
+                txt = txt.split("## 1.156.1")[0]
+            if rel in ("docs/SITE_PORTAL.md", "CHANGELOG.md"):
+                self.assertEqual(txt.count("snooze"), 1, rel)      # only "old snooze entries are ignored" / "(No snooze.)"
+            else:
+                self.assertNotIn("snooze", txt, rel)
+        self.assertEqual(ops_model.ALERT_ACTIONS, ("ack", "undo"))
+        self.assertFalse(hasattr(ops_model.OpsAlertStore(self.tmp), "max_snooze_days"))
+
+    # ---- browser: the one refresh rule (new P1 #2, #3) ----
+    _OLD_BOARD = ("model_version: 1, now: 1764500100, as_of: 'old-time', zone: 'UTC', feeds: [], "
+                  "summary: {p1: 1, p2: 0, p3: 0, hosts_total: 0, hosts_online: 0, hosts_down: 0, hosts_maint: 0, clusters: 0, datastores: 0, aggregates: 0, volumes: 0}, "
+                  "vcenters: [], vmware: {}, datastores: [], netapp: {configured: false, aggregates: [], volumes: [], snapmirror: [], nodes: [], disks: {rows: []}, ems: {rows: []}, versions: [], perf: {rows: []}}, "
+                  "what_breaks: {hottest: null, sites: []}, me: {can_act_alerts: true}")
+    _P1 = "{key: 'vcenter|abc|host_down', pri: 'P1', state: 'open', handled: false, first_seen: 1764500100, title: 'NEW P1 HOST DOWN', desc: 'live', asset: 'esx99', history: []}"
+
+    def _board(self, alerts_js, extra=""):
+        return "{" + self._OLD_BOARD + ", alerts: " + alerts_js + extra + "}"
+
+    def test_gate2_new_p1_2_failed_newer_refresh_does_not_advance_applied_seq(self):
+        browser = rf.find_browser()
+        if not browser:
+            self.skipTest("no headless Chrome found")
+        view, fleet, nal = make_rich_fixture()
+        base = self._start_chrome_server([RUNNER_CN], [view], [fleet], [nal], self.tmp)
+        cdp = rf.CdpClient(browser, width=1280, height=900)
+        self.addCleanup(cdp.close)
+        cdp.go(base + "/portal/ops?freeze=1#overview")
+        self.assertTrue(cdp.wait_js("document.querySelectorAll('#vi-netapp .vn-tile').length === 6", timeout=15))
+        valid = self._board("{p1: [" + self._P1 + "], p2: [], p3: [], items: [" + self._P1 + "], counts: {open: 1}}")
+        # Request #1 (valid, 1 P1) is slow; request #2 fails (500) at once
+        cdp.js("""(function(){
+          var orig = window.fetch, calls = 0, hold = null;
+          window.__releaseSlow = function(){ if (hold) hold(); };
+          window.fetch = function(url, opts){
+            if (String(url).indexOf('/api/ops') >= 0 && (!opts || !opts.method || opts.method === 'GET')) {
+              calls++;
+              if (calls === 1) return new Promise(function(res){ hold = function(){ res(new Response(JSON.stringify(%s), {status: 200, headers: {'Content-Type': 'application/json'}})); }; });
+              return Promise.resolve(new Response(JSON.stringify({error: 'boom'}), {status: 500, headers: {'Content-Type': 'application/json'}}));
+            }
+            return orig.apply(this, arguments);
+          };
+          document.getElementById('vn-now-btn').click();
+          document.getElementById('vn-now-btn').click();
+        })()""" % valid)
+        self.assertTrue(cdp.wait_js("!!document.getElementById('vn-refresh-err')", timeout=10))
+        self.assertIn("Stale", cdp.js("document.querySelector('.vn-tile[data-tile-id=\"t-p1\"]').innerText"))
+        # The earlier in-flight VALID answer still lands: the failed refresh did not advance appliedSeq
+        cdp.js("window.__releaseSlow()")
+        self.assertTrue(cdp.wait_js("document.getElementById('vn-alert-workspace').innerText.includes('NEW P1 HOST DOWN')", timeout=10))
+        self.assertFalse(cdp.js("!!document.getElementById('vn-refresh-err')"))
+        self.assertIn("1 P1", cdp.js("document.querySelector('.vn-tile[data-tile-id=\"t-p1\"] .vn-tile-big').textContent"))
+
+    def test_gate2_new_p1_3_null_alert_or_render_throw_keeps_old_board_with_banner(self):
+        browser = rf.find_browser()
+        if not browser:
+            self.skipTest("no headless Chrome found")
+        view, fleet, nal = make_rich_fixture()
+        null_alert = self._board("{p1: [" + self._P1 + "], p2: [], p3: [], items: [null, " + self._P1 + "], counts: {open: 1}}")
+        throwing = self._board("{p1: [], p2: [], p3: [], items: [], counts: {open: 0}}").replace("datastores: []", "datastores: [{name: 'ds_bad', used_pct: 'not-a-number', site: 'SITEA'}]")
+
+        base = self._start_chrome_server([RUNNER_CN], [view], [fleet], [nal], self.tmp)
+        cdp = rf.CdpClient(browser, width=1280, height=900)
+        self.addCleanup(cdp.close)
+        cdp.go(base + "/portal/ops?freeze=1#overview")
+        self.assertTrue(cdp.wait_js("document.querySelectorAll('#vn-alert-workspace .vn-aw-row[data-alert-key]').length >= 2", timeout=15))
+        rows_before = cdp.js("document.querySelectorAll('#vn-alert-workspace .vn-aw-row[data-alert-key]').length")
+        p1_before = cdp.js("document.querySelector('.vn-tile[data-tile-id=\"t-p1\"] .vn-tile-big').textContent")
+        cdp.js("""(function(){
+          var orig = window.fetch;
+          window.__mode = null;
+          window.fetch = function(url, opts){
+            if (window.__mode && String(url).indexOf('/api/ops') >= 0 && (!opts || !opts.method || opts.method === 'GET')) {
+              return Promise.resolve(new Response(JSON.stringify(window.__mode), {status: 200, headers: {'Content-Type': 'application/json'}}));
+            }
+            return orig.apply(this, arguments);
+          };
+        })()""")
+        # 1. A 200 with a null alert beside a real P1 -> invalid as a whole: old board kept, banner, P1 tile Stale
+        cdp.js("window.__mode = %s; document.getElementById('vn-now-btn').click();" % null_alert)
+        self.assertTrue(cdp.wait_js("!!document.getElementById('vn-refresh-err')", timeout=10))
+        self.assertEqual(cdp.js("document.querySelectorAll('#vn-alert-workspace .vn-aw-row[data-alert-key]').length"), rows_before)
+        self.assertNotIn("NEW P1 HOST DOWN", cdp.js("document.getElementById('vn-alert-workspace').innerText"))
+        self.assertEqual(cdp.js("document.querySelector('.vn-tile[data-tile-id=\"t-p1\"] .vn-tile-big').textContent"), p1_before)
+        tile_txt = cdp.js("document.querySelector('.vn-tile[data-tile-id=\"t-p1\"]').innerText")
+        self.assertIn("Stale", tile_txt)
+        self.assertNotIn("All clear", tile_txt)
+        self.assertRegex(cdp.js("document.getElementById('vn-refresh-err').innerText"), r"Refresh failed \d\d:\d\d - showing data from \d\d:\d\d")
+        # 2. A response that validates but throws while drawing -> same outcome (old board, banner), nothing half-drawn
+        cdp.js("window.__mode = %s; document.getElementById('vn-now-btn').click();" % throwing)
+        time.sleep(0.8)
+        self.assertTrue(cdp.js("!!document.getElementById('vn-refresh-err')"))
+        self.assertEqual(cdp.js("document.querySelectorAll('#vn-alert-workspace .vn-aw-row[data-alert-key]').length"), rows_before)
+        self.assertEqual(cdp.js("document.querySelector('.vn-tile[data-tile-id=\"t-p1\"] .vn-tile-big').textContent"), p1_before)
+        self.assertNotIn("ds_bad", cdp.js("document.getElementById('vi-netapp').innerText"))
+        # 3. A good answer again -> banner gone, appliedSeq moves on
+        cdp.js("window.__mode = null; document.getElementById('vn-now-btn').click();")
+        self.assertTrue(cdp.wait_js("!document.getElementById('vn-refresh-err')", timeout=10))
+        self.assertNotIn("Stale", cdp.js("document.querySelector('.vn-tile[data-tile-id=\"t-p1\"]').innerText"))
 
 
 if __name__ == "__main__":
