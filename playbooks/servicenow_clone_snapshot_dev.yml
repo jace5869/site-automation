@@ -1,0 +1,22 @@
+---
+# SERVICENOW CLONE - SNAPSHOT DEV (1.157.0).
+# The workflow "ServiceNow - clone PROD to DEV" runs it twice: snclone_snapshot_kind pre (after 02 PROD dump, before the
+# first approval) and post (after 08 restore PROD, before the third). A disk-only snapshot (no memory) of the DEV database
+# VM snclone_dev_vm_name, named snclone-<run_id>-pre / -post; PROD is only read, never snapshotted.
+# Runs on the AAP side against vCenter (VMware vCenter credential); reads the run's preflight marker on the DEV DB host
+# (Machine credential). Refusals: SA-SNCL-26. Check mode takes nothing. docs/SERVICENOW_CLONE.md
+- name: ServiceNow clone - snapshot DEV
+  hosts: localhost
+  gather_facts: false
+  become: false
+  tasks:
+    # first: the VMware vCenter credential (and roles/vmware_vm's modules and settings the snapshot steps use)
+    - name: A vCenter credential is attached
+      ansible.builtin.import_role:
+        name: vmware_vm
+        tasks_from: credential.yml
+
+    - name: ServiceNow clone snapshot DEV
+      ansible.builtin.import_role:
+        name: servicenow_clone
+        tasks_from: snapshot_dev.yml

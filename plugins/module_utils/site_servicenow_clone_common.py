@@ -2160,6 +2160,7 @@ def evaluate_preflight_plan(
         ),
         "02 PROD dump: dump %s with --hex-blob --single-transaction --default-character-set=utf8mb4 | gzip, verify gzip -t + trailer + sha256"
         % prod_info.get("db"),
+        "02a Snapshot DEV (pre): the workflow takes a disk-only snapshot of the DEV database VM in vCenter",
         "03 Approval (manual): DEV pre-restore snapshot taken (no memory)",
         "04 Stop DEV: stop systemd unit(s) on %d DEV app host(s) and verify inactive"
         % int((units_info or {}).get("hosts_checked", 0)),
@@ -2172,6 +2173,7 @@ def evaluate_preflight_plan(
         "06 Approval (destructive): drop DEV database",
         "07 Drop + create DEV: recheck target identity, DROP + CREATE %s with saved charset/collation" % dev_info.get("db"),
         "08 Restore PROD: gzip -dc | mysql --default-character-set=utf8mb4 %s, verify base table count" % dev_info.get("db"),
+        "08a Snapshot DEV (post): the workflow takes a disk-only snapshot of the DEV database VM in vCenter",
         "09 Approval (manual): post-restore snapshot taken",
         "10 Re-import DEV: import %d keep tables fail-fast, verify COUNT(*) and sys_id sha256 match DEV export" % len(kt["tables"]),
         "11 Apply property updates: %s"
@@ -2195,7 +2197,7 @@ def evaluate_preflight_plan(
     }
 
 
-def build_clone_report(run_id, site_label, prod_ref, dev_ref, stages, warnings=(), check_mode=False):
+def build_clone_report(run_id, site_label, prod_ref, dev_ref, stages, warnings=(), check_mode=False, snapshots=()):
     """Build a house-rules-compliant report dict for roles/site_email.
 
     Fixed layout: At a glance KPIs + per-stage table rows + Notes. Never includes secrets or property values.
@@ -2281,6 +2283,14 @@ def build_clone_report(run_id, site_label, prod_ref, dev_ref, stages, warnings=(
             "status": "warning",
             "lines": [redact_text(w) for w in list(warnings)[:5]],
         })
+    snaps = [str(n) for n in snapshots or () if str(n or "").strip()]
+    if snaps:
+        # 1.157.0: the workflow took these of DEV (pre-restore, post-restore) - they grow until deleted
+        sections.append({
+            "title": "DEV snapshots",
+            "status": "warning",
+            "lines": ["The workflow took snapshots %s of DEV in vCenter: delete them once DEV is confirmed." % ", ".join(snaps)],
+        })
     sections.append({
         "title": "Notes",
         "lines": [
@@ -2297,6 +2307,91 @@ def build_clone_report(run_id, site_label, prod_ref, dev_ref, stages, warnings=(
         "sections": sections,
         "footer": "ServiceNow clone-down (%s)" % (site_label or "SITEA"),
     }
+
+
+SNAPSHOT_KINDS = ("pre", "post")
+IPV4_RE = re.compile(r"^\d{1,3}(\.\d{1,3}){3}$")
+
+
+def dev_snapshot_name(run_id, kind):
+    """The name of the DEV snapshot the workflow takes (1.157.0): snclone-<run_id>-pre / snclone-<run_id>-post."""
+    return "snclone-%s-%s" % (str(run_id or "").strip(), str(kind or "").strip().lower())
+
+
+def _host_norm(name):
+    return str(name or "").strip().rstrip(".").lower()
+
+
+def guest_host_matches(guest_hostname, dev_hosts):
+    """True when VMware Tools' guest host name names one of dev_hosts (snclone_dev_host and its ansible_host).
+
+    Any case, a trailing dot ignored. A short name on either side is compared with the other's short part
+    (dev-db-01 == DEV-DB-01.corp.example.mil); two full names (with a domain) must be equal. IP addresses are
+    never compared. An unknown guest host name (Tools not running) is not a mismatch: True.
+    """
+    g = _host_norm(guest_hostname)
+    if not g:
+        return True
+    for h in dev_hosts or ():
+        h = _host_norm(h)
+        if not h or IPV4_RE.match(h):
+            continue
+        if g == h:
+            return True
+        if ("." not in g or "." not in h) and g.split(".")[0] == h.split(".")[0]:
+            return True
+    return False
+
+
+def evaluate_dev_snapshot(kind, run_id, vm_name, vms, dev_hosts, existing_names=()):
+    """Decide whether "ServiceNow clone - snapshot DEV" may take its snapshot (SA-SNCL-26).
+
+    vms: what vCenter returned for the name snclone_dev_vm_name ([{name, hostname}]); existing_names: the snapshot
+    names that VM already has. Returns {ok, name, what, fix, cause} - what/fix/cause empty when ok.
+    """
+    k = str(kind or "").strip().lower()
+    vm = str(vm_name or "").strip()
+    out = {"ok": False, "name": "", "what": "", "fix": "", "cause": ""}
+
+    def refuse(what, fix, cause):
+        out.update({"what": what, "fix": fix, "cause": cause})
+        return out
+
+    if k not in SNAPSHOT_KINDS:
+        return refuse("No snapshot taken: snclone_snapshot_kind must be pre or post",
+                      "Launch it from the workflow, or answer the survey with pre or post", "snclone_snapshot_kind=%r" % kind)
+    ok_r, rid = validate_run_id(run_id)
+    if not ok_r:
+        return refuse("No snapshot taken: no valid run ID", "Pass the run's snclone_run_id (the workflow hands it on)", rid)
+    if not vm:
+        return refuse("No snapshot taken: snclone_dev_vm_name is not set",
+                      "Set snclone_dev_vm_name in group_vars/all.yml to the DEV database VM's exact name in vCenter",
+                      "snclone_dev_vm_name empty")
+    if "*" in vm or "?" in vm:
+        return refuse("No snapshot taken: snclone_dev_vm_name has a wildcard",
+                      "Set snclone_dev_vm_name to the DEV database VM's exact name in vCenter", "snclone_dev_vm_name=%s" % vm)
+    name = dev_snapshot_name(rid, k)
+    out["name"] = name
+    found = list(vms or ())
+    if not found:
+        return refuse("No snapshot taken: no VM is named %s in vCenter" % vm,
+                      "Set snclone_dev_vm_name to the DEV database VM's exact name (upper/lower case included)",
+                      "vm_matches=0")
+    if len(found) > 1:
+        return refuse("No snapshot taken: %d VMs are named %s" % (len(found), vm),
+                      "Rename one in vCenter, or set vmware_datacenter when they are in different datacenters",
+                      "vm_matches=%d" % len(found))
+    guest = str((found[0] or {}).get("hostname") or "").strip()
+    if not guest_host_matches(guest, dev_hosts):
+        return refuse("No snapshot taken: VM %s is not the DEV database host (its guest host name is %s)" % (vm, guest),
+                      "Set snclone_dev_vm_name to the VM of snclone_dev_host (%s)" % ", ".join(str(h) for h in dev_hosts or () if h),
+                      "guest_hostname=%s dev_host=%s" % (guest, ",".join(str(h) for h in dev_hosts or () if h)))
+    if name in [str(n) for n in existing_names or ()]:
+        return refuse("No snapshot taken: VM %s already has a snapshot named %s" % (vm, name),
+                      "Check it in vCenter: delete it if it is old, or start a new run (empty Run ID)",
+                      "existing_snapshot=%s" % name)
+    out["ok"] = True
+    return out
 
 
 def evaluate_check_access(

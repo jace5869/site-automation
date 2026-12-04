@@ -165,7 +165,7 @@ class PreflightAndIdentityTests(unittest.TestCase):
         self.assertTrue(res["ok"], res["errors"])
         self.assertEqual(res["warnings"], [])
         self.assertEqual(len(res["keep_tables"]), 39)
-        self.assertEqual(len(res["actions"]), 15)
+        self.assertEqual(len(res["actions"]), 17)    # 1.157.0: + 02a / 08a snapshot DEV
 
     def test_non_10_6_mariadb_warns_not_fails(self):
         p = self._base_payload()
@@ -976,16 +976,144 @@ class ResetAndFinalVerifyTests(unittest.TestCase):
         self.assertTrue(any("sys_properties" in f for f in res_kept["failures"]))
 
 
+class DevSnapshotTests(unittest.TestCase):
+    """1.157.0: ServiceNow clone - snapshot DEV (the workflow takes the two DEV snapshots itself)."""
+
+    def _ev(self, **kw):
+        p = {"kind": "pre", "run_id": "snclone-20261204-101500", "vm_name": "SNDB-DEV01",
+             "vms": [{"name": "SNDB-DEV01", "hostname": "sndb-dev01.corp.example.mil"}],
+             "dev_hosts": ["sndb-dev01"], "existing_names": []}
+        p.update(kw)
+        return F.snclone_evaluate_snapshot(p)
+
+    def test_names(self):
+        self.assertEqual(C.dev_snapshot_name("r1", "pre"), "snclone-r1-pre")
+        self.assertEqual(F.snclone_snapshot_name("r1", "POST"), "snclone-r1-post")
+
+    def test_guest_hostname_short_or_fqdn_any_case(self):
+        m = C.guest_host_matches
+        self.assertTrue(m("SNDB-DEV01.corp.example.mil", ["sndb-dev01"]))
+        self.assertTrue(m("sndb-dev01", ["SNDB-DEV01.corp.example.mil"]))
+        self.assertTrue(m("sndb-dev01.corp.example.mil.", ["SNDB-DEV01.CORP.EXAMPLE.MIL"]))
+        self.assertTrue(m("", ["sndb-dev01"]), "unknown guest host name (Tools not running) is no mismatch")
+        self.assertTrue(m("sndb-dev01", ["192.0.2.10", "sndb-dev01.corp.example.mil"]))
+        self.assertFalse(m("sndb-prod01.corp.example.mil", ["sndb-dev01"]))
+        self.assertFalse(m("sndb-dev01.other.example.mil", ["sndb-dev01.corp.example.mil"]), "two FQDNs must be equal")
+        self.assertFalse(m("sndb-dev01", ["192.0.2.10"]), "an IP is never compared")
+        self.assertFalse(m("sndb-dev011", ["sndb-dev01"]))
+
+    def test_ok(self):
+        r = self._ev()
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["name"], "snclone-snclone-20261204-101500-pre")
+        r = self._ev(kind="post", vms=[{"name": "SNDB-DEV01", "hostname": ""}])
+        self.assertTrue(r["ok"], r)
+        self.assertTrue(r["name"].endswith("-post"))
+
+    def test_refusals(self):
+        for kw, words in (
+            ({"kind": ""}, "pre or post"),
+            ({"kind": "during"}, "pre or post"),
+            ({"run_id": ""}, "no valid run ID"),
+            ({"run_id": "../x"}, "no valid run ID"),
+            ({"vm_name": ""}, "snclone_dev_vm_name is not set"),
+            ({"vm_name": "SNDB-*"}, "wildcard"),
+            ({"vms": []}, "no VM is named SNDB-DEV01"),
+            ({"vms": [{"name": "SNDB-DEV01", "hostname": ""}, {"name": "SNDB-DEV01", "hostname": ""}]}, "2 VMs are named SNDB-DEV01"),
+            ({"vms": [{"name": "SNDB-DEV01", "hostname": "sndb-prod01.corp.example.mil"}]}, "is not the DEV database host"),
+            ({"existing_names": ["baseline", "snclone-snclone-20261204-101500-pre"]}, "already has a snapshot named"),
+        ):
+            r = self._ev(**kw)
+            self.assertFalse(r["ok"], kw)
+            self.assertIn("No snapshot taken", r["what"], kw)
+            self.assertIn(words, r["what"], kw)
+            self.assertTrue(r["fix"], kw)
+            msg = F.snclone_format_error("SA-SNCL-26", r["what"], r["fix"], r["cause"])
+            self.assertTrue(msg.startswith("SA-SNCL-26: No snapshot taken"), msg)
+            self.assertIn("docs/SERVICENOW_CLONE.md#sa-sncl-26", msg)
+        # another snapshot name on the VM does not block
+        self.assertTrue(self._ev(existing_names=["snclone-snclone-20261204-101500-post"])["ok"])
+
+    def test_step15_report_lists_both_snapshots(self):
+        rep = F.snclone_build_report({"run_id": "r1", "stages": {}, "snapshots": ["snclone-r1-pre", "snclone-r1-post"]})
+        sec = next(x for x in rep["sections"] if x["title"] == "DEV snapshots")
+        self.assertIn("snclone-r1-pre, snclone-r1-post", sec["lines"][0])
+        self.assertIn("delete them once DEV is confirmed", sec["lines"][0])
+        rep = F.snclone_build_report({"run_id": "r1", "stages": {}})
+        self.assertNotIn("DEV snapshots", [x["title"] for x in rep["sections"]])
+        with open(os.path.join(REPO, "roles", "servicenow_clone", "tasks", "start_dev.yml"), encoding="utf-8") as fh:
+            sd = fh.read()
+        self.assertIn("_snc_report_snapshots", sd)
+        self.assertIn("delete them once DEV is confirmed", sd)
+
+    def test_workflow_shape_snapshot_nodes_and_unchanged_approvals(self):
+        with open(os.path.join(REPO, "aap", "job_templates.yml"), encoding="utf-8") as fh:
+            cat = yaml.safe_load(fh)
+        wf = next(w for w in cat["workflows"] if w["name"] == "ServiceNow - clone PROD to DEV")
+        nodes = {n["id"]: n for n in wf["nodes"]}
+        self.assertEqual([n["id"] for n in wf["nodes"]], [
+            "check_access", "preflight", "prod_dump", "snapshot_pre", "approve_pre_snap", "stop_dev", "dev_export",
+            "approve_drop", "drop_create", "restore_prod", "snapshot_post", "approve_post_snap", "reimport_dev",
+            "apply_props", "resets", "sso", "saml", "approve_start", "start_dev"])
+        # success edges only: a failed snapshot stops the workflow before anything is dropped
+        for n in wf["nodes"]:
+            self.assertFalse(n.get("failure") or n.get("always"), n["id"])
+        self.assertEqual(nodes["prod_dump"]["success"], ["snapshot_pre"])
+        self.assertEqual(nodes["snapshot_pre"]["success"], ["approve_pre_snap"])
+        self.assertEqual(nodes["restore_prod"]["success"], ["snapshot_post"])
+        self.assertEqual(nodes["snapshot_post"]["success"], ["approve_post_snap"])
+        for nid, kind in (("snapshot_pre", "pre"), ("snapshot_post", "post")):
+            self.assertEqual(nodes[nid]["template"], "ServiceNow clone - snapshot DEV")
+            self.assertEqual(nodes[nid]["extra_data"], {"snclone_snapshot_kind": kind})
+        # the SA-SNCL-25 gate matches these identifiers: unchanged, and each still straight before its gated stage
+        for stage, (ident, name) in C.STAGE_REQUIRED_APPROVAL.items():
+            self.assertIn(ident, nodes, stage)
+            self.assertEqual(nodes[ident]["approval"]["name"], name, stage)
+        self.assertEqual(nodes["approve_pre_snap"]["success"], ["stop_dev"])
+        self.assertEqual(nodes["approve_drop"]["success"], ["drop_create"])
+        self.assertEqual(nodes["approve_post_snap"]["success"], ["reimport_dev"])
+        self.assertEqual(nodes["approve_start"]["success"], ["start_dev"])
+        self.assertEqual(sorted(i for i, n in nodes.items() if n.get("approval")),
+                         ["approve_drop", "approve_post_snap", "approve_pre_snap", "approve_start"])
+        self.assertIn("snclone-<run>-pre: check it in vCenter, then approve", nodes["approve_pre_snap"]["approval"]["description"])
+        self.assertIn("snclone-<run>-post: check it in vCenter, then approve", nodes["approve_post_snap"]["approval"]["description"])
+        self.assertEqual(wf["playbooks"].count("playbooks/servicenow_clone_snapshot_dev.yml"), 2)
+        tpl = next(t for t in cat["job_templates"] if t["name"] == "ServiceNow clone - snapshot DEV")
+        self.assertEqual(tpl["playbook"], "playbooks/servicenow_clone_snapshot_dev.yml")
+        self.assertEqual(set(tpl["credentials"]), {"machine", "vmware"})
+        q = {x["variable"]: x for x in tpl["survey"]}
+        self.assertEqual(q["snclone_snapshot_kind"]["choices"], ["pre", "post"])
+        self.assertIn("snclone_run_id", q)
+        self.assertFalse(tpl["allow_simultaneous"])
+
+    def test_snapshot_task_refuses_before_taking_and_reuses_snapshot_create(self):
+        with open(os.path.join(REPO, "roles", "servicenow_clone", "tasks", "snapshot_dev.yml"), encoding="utf-8") as fh:
+            t = yaml.safe_load(fh)
+        names = [x["name"] for x in t]
+        take = next(i for i, x in enumerate(t) if (x.get("ansible.builtin.include_role") or {}).get("tasks_from") == "snapshot_create.yml")
+        for i, x in enumerate(t):
+            if "ansible.builtin.fail" in x and "refuse" in x["name"].lower():
+                self.assertLess(i, take, x["name"])
+        self.assertEqual(t[take]["vars"]["vm_snapshot_name"], "{{ _snc_snap.name }}")
+        self.assertIn("{{ snclone_run_id }}", t[take]["vars"]["vm_snapshot_description"])
+        self.assertTrue(any("preflight marker" in n for n in names))
+        with open(os.path.join(REPO, "roles", "vmware_vm", "tasks", "snapshot_create.yml"), encoding="utf-8") as fh:
+            self.assertIn("memory_dump: false", fh.read())
+        defs = yaml.safe_load(open(os.path.join(REPO, "roles", "servicenow_clone", "defaults", "main.yml"), encoding="utf-8"))
+        self.assertEqual(defs["snclone_dev_vm_name"], "")
+        self.assertIs(defs["snclone_dev_vm_quiesce"], False)
+
+
 class DocsAndCredentialsTests(unittest.TestCase):
     def test_all_error_codes_documented_in_runbook(self):
         with open(os.path.join(REPO, "docs", "SERVICENOW_CLONE.md"), encoding="utf-8") as fh:
             doc = fh.read()
-        for n in range(1, 26):
+        for n in range(1, 27):
             code = "SA-SNCL-%02d" % n
             self.assertIn("### %s" % code, doc, "Missing troubleshooting section for %s" % code)
         with open(os.path.join(REPO, "docs", "SERVICENOW_CLONE_ACCESS.md"), encoding="utf-8") as fh:
             adoc = fh.read()
-        for n in range(19, 26):
+        for n in range(19, 27):
             code = "SA-SNCL-%02d" % n
             self.assertIn(code, adoc, "Missing %s in SERVICENOW_CLONE_ACCESS.md" % code)
         self.assertNotIn("/usr/bin/podman cp", adoc)
@@ -1080,6 +1208,8 @@ class DocsAndCredentialsTests(unittest.TestCase):
             "snclone_escape_grant_db",
             "snclone_check_distinct",
             "snclone_validate_reset_tables",
+            "snclone_snapshot_name",
+            "snclone_evaluate_snapshot",
         ):
             self.assertIn(name, fm)
 

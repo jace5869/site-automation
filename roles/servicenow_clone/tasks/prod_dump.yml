@@ -118,8 +118,8 @@
         what: "PROD dump {{ _snc_dump.dump_filename }} verified (sha256={{ (_snc_dump.sha256 | default('check-mode'))[:16] }}, {{ _snc_dump.create_table_count | default(0) }} tables)"
         level: info
       - host: "{{ snclone_dev_host }}"
-        what: "Take a disk-only (no memory) pre-restore snapshot of DEV before approving stop/export"
-        level: warning
+        what: "Next the workflow takes snapshot snclone-{{ snclone_run_id }}-pre of DEV (disk only, no memory) before approval 1"
+        level: info
   when: not ansible_check_mode
 
 - name: PROD dump | carry run_id forward

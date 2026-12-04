@@ -140,10 +140,12 @@
       - "Run ID: {{ snclone_run_id }} (check_mode={{ ansible_check_mode | bool }})"
       - "DEV units started and active: {{ snclone_dev_app_units | join(', ') }} on {{ snclone_dev_app_hosts | join(', ') }}"
       - "Final read: mail_off={{ _snc_final.mail_off }}, redirect_ok={{ _snc_final.redirect_ok }}, kept_tables={{ _snc_final.kept_table_counts | length }}"
+      - "DEV snapshots the workflow took: {{ snclone_run_id | snclone_snapshot_name('pre') }}, {{ snclone_run_id | snclone_snapshot_name('post') }} - delete them once DEV is confirmed"
 
 - name: Start DEV | build stage map for final house-rules report
   ansible.builtin.set_fact:
     _snc_effective_run_id: "{{ snclone_run_id }}"
+    _snc_report_snapshots: "{{ [snclone_run_id | snclone_snapshot_name('pre'), snclone_run_id | snclone_snapshot_name('post')] }}"
     _snc_report_stages: >-
       {%- set m = _snc_final.all_markers | default({}) -%}
       {%- set out = {} -%}

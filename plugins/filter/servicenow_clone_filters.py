@@ -63,6 +63,7 @@ def snclone_build_report(payload):
         stages=p.get("stages") or {},
         warnings=p.get("warnings") or [],
         check_mode=bool(p.get("check_mode", False)),
+        snapshots=p.get("snapshots") or [],
     )
 
 
@@ -135,6 +136,22 @@ def snclone_validate_reset_tables(reset_tables, keep_tables=None):
     return C.validate_reset_tables(reset_tables, keep_tables=keep_tables)
 
 
+def snclone_snapshot_name(run_id, kind):
+    return C.dev_snapshot_name(run_id, kind)
+
+
+def snclone_evaluate_snapshot(payload):
+    p = payload or {}
+    return C.evaluate_dev_snapshot(
+        kind=p.get("kind"),
+        run_id=p.get("run_id"),
+        vm_name=p.get("vm_name"),
+        vms=p.get("vms") or [],
+        dev_hosts=p.get("dev_hosts") or [],
+        existing_names=p.get("existing_names") or [],
+    )
+
+
 class FilterModule(object):
     def filters(self):
         return {
@@ -145,6 +162,8 @@ class FilterModule(object):
             "snclone_evaluate_preflight": snclone_evaluate_preflight,
             "snclone_evaluate_space": snclone_evaluate_space,
             "snclone_build_report": snclone_build_report,
+            "snclone_snapshot_name": snclone_snapshot_name,
+            "snclone_evaluate_snapshot": snclone_evaluate_snapshot,
             "snclone_analyze_prop_sql": snclone_analyze_prop_sql,
             "snclone_compare_tables": snclone_compare_tables,
             "snclone_validate_saml": snclone_validate_saml,
