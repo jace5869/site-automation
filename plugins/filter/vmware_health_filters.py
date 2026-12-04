@@ -22,6 +22,7 @@ from __future__ import absolute_import, division, print_function
 __metaclass__ = type
 
 import datetime
+import fnmatch
 
 try:
     import zoneinfo
@@ -155,7 +156,8 @@ def _opts(o):
             "tz": tz, "tz_note": tz_note,
             "cpu_warn": float(o.get("cpu_warn_pct", 85) or 0), "cpu_crit": float(o.get("cpu_crit_pct", 95) or 0),
             "mem_warn": float(o.get("mem_warn_pct", 90) or 0), "mem_crit": float(o.get("mem_crit_pct", 95) or 0),
-            "max_rows": int(o.get("max_rows", 500) or 0), "datacenter": o.get("datacenter") or ""}
+            "max_rows": int(o.get("max_rows", 500) or 0), "datacenter": o.get("datacenter") or "",
+            "alarm_info": [str(x).lower() for x in (o.get("alarm_info") or []) if str(x).strip()]}
 
 
 def _up(h):
@@ -164,19 +166,40 @@ def _up(h):
             and not h.get("maintenance") and h.get("standby", "none") in ("none", "", "exiting"))
 
 
-def _alarm_problems(alarms, what, tz=None):
+EXPECTED_FIX = ("Expected (1.156.1, vm_health_alarm_info): set on purpose, e.g. certificate mode custom for DoD PKI. Check the "
+                "CA chain is in vCenter's trusted roots: VMware - trust store report (the certificate install adds it).")
+
+
+def _expected(a, o):
+    """1.156.1: an alarm the site expects (vm_health_alarm_info name patterns, * and ?, any case) is info, not red/yellow."""
+    name = str(a.get("alarm", "")).lower()
+    return bool(o) and any(fnmatch.fnmatchcase(name, p) for p in o.get("alarm_info") or [])
+
+
+def _alarm_problems(alarms, what, tz=None, o=None):
     out = []
     for a in alarms or []:
         sev = ALARM_SEV.get(a.get("status"))
         if sev:
-            out.append((sev, "Alarm: %s%s (since %s)" % (a.get("alarm", ""), ", acknowledged" if a.get("acknowledged") else "",
-                                                        _when(a.get("time"), tz)),
-                        "Monitor > Issues and Alarms > Triggered Alarms on the %s: the alarm says what to look at." % what))
+            line = "Alarm: %s%s (since %s)" % (a.get("alarm", ""), ", acknowledged" if a.get("acknowledged") else "",
+                                               _when(a.get("time"), tz))
+            if _expected(a, o):
+                out.append(("info", line + " - expected", EXPECTED_FIX))
+                continue
+            out.append((sev, line, "Monitor > Issues and Alarms > Triggered Alarms on the %s: the alarm says what to look at." % what))
     return out
 
 
-def _status_problem(status, problems, what):
-    """vCenter's own red / yellow when nothing listed explains it."""
+def _only_expected(alarms, status, o):
+    """vCenter's red / yellow comes from expected alarms only (none of that colour is unexpected)."""
+    hits = [a for a in alarms or [] if a.get("status") == status]
+    return bool(hits) and all(_expected(a, o) for a in hits)
+
+
+def _status_problem(status, problems, what, alarms=None, o=None):
+    """vCenter's own red / yellow when nothing listed explains it (an expected alarm of that colour explains it)."""
+    if _only_expected(alarms, status, o):
+        return []
     sev = STATUS_SEV.get(status)
     if sev and not any(p[0] == sev or (sev == "warning" and p[0] == "critical") for p in problems):
         return [(sev, "vCenter shows the %s %s" % (what, status), "Look at its Summary and Monitor > Issues and Alarms in vCenter.")]
@@ -223,7 +246,7 @@ def host_problems(h, cluster, o):
     for i in h.get("config_issues") or []:
         out.append(("warning", i, "Host > Summary in vCenter (the issue is shown there)."))
     out += _clock_problems(h, o)
-    out += _alarm_problems(h.get("alarms"), "host", o["tz"])
+    out += _alarm_problems(h.get("alarms"), "host", o["tz"], o)
     if _up(h):
         cpu = _pct(h.get("cpu_used_mhz"), h.get("cpu_mhz"))
         mem = _pct(h.get("mem_used_mb"), h.get("mem_mb"))
@@ -232,7 +255,7 @@ def host_problems(h, cluster, o):
             if sev:
                 out.append((sev, "%s %s used" % (label, _pct_text(p)),
                             "DRS should spread the load; if it cannot, move or power off VMs (see the capacity report)."))
-    out += _status_problem(h.get("status"), out, "host")
+    out += _status_problem(h.get("status"), out, "host", h.get("alarms"), o)
     return out
 
 
@@ -315,7 +338,7 @@ def cluster_problems(c, hosts, o):
                         "Cluster > Monitor > vSphere DRS > Faults: each says why (affinity rules, a VM that cannot move ...)."))
     for i in c.get("config_issues") or []:
         out.append(("warning", i, "Cluster > Summary in vCenter (the issue is shown there)."))
-    out += _alarm_problems(c.get("alarms"), "cluster", o["tz"])
+    out += _alarm_problems(c.get("alarms"), "cluster", o["tz"], o)
     up = [h for h in hosts if _up(h)]
     cpu = _pct(sum(h.get("cpu_used_mhz") or 0 for h in up), sum(h.get("cpu_mhz") or 0 for h in up)) if up else None
     mem = _pct(sum(h.get("mem_used_mb") or 0 for h in up), sum(h.get("mem_mb") or 0 for h in up)) if up else None
@@ -324,7 +347,7 @@ def cluster_problems(c, hosts, o):
         if sev:
             out.append((sev, "%s %s used across the cluster's hosts" % (label, _pct_text(p)),
                         "Add capacity or power off / move VMs (see the capacity report)."))
-    out += _status_problem(c.get("status"), out, "cluster")
+    out += _status_problem(c.get("status"), out, "cluster", c.get("alarms"), o)
     return out
 
 
@@ -347,11 +370,11 @@ def _evaluate(data, opts):
     dres = []
     for dc in d.get("datacenters") or []:
         ps = [("warning", i, "Datacenter > Summary in vCenter.") for i in dc.get("config_issues") or []]
-        ps += _alarm_problems(dc.get("alarms"), "datacenter", o["tz"])
+        ps += _alarm_problems(dc.get("alarms"), "datacenter", o["tz"], o)
         dres.append((dc, ps))
     vres = []
     for v in d.get("vcenter_info") or []:
-        ps = _alarm_problems(v.get("alarms"), "vCenter", o["tz"])
+        ps = _alarm_problems(v.get("alarms"), "vCenter", o["tz"], o)
         x = v.get("clock_offset_s")
         if x is not None and o["clock_warn"] and abs(x) >= o["clock_warn"]:
             ps.append(("warning", "vCenter's clock and the AAP job's differ: vCenter's is %s, so its event and alarm times are off "

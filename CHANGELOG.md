@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.156.1 — 2026-12-04
+- VMware health report: vCenter's reminder alarm "When ESXi Certificate Mode is set to custom ..." is shown as info "expected", not critical, and no longer turns the host red in the report. Certificate mode custom is set on purpose for DoD PKI and the certificate jobs. The line points to VMware - trust store report, to check that the CA chain is in vCenter's trusted roots. Other alarms keep their colour.
+- New setting `vm_health_alarm_info` (alarm name patterns, `*` and `?`, any case) for other alarms the site expects; `[]` turns it off.
+
 ## 1.156.0 — 2026-12-04
 - **ServiceNow - clone PROD to DEV (`roles/servicenow_clone`, `playbooks/servicenow_clone_*.yml`, `plugins/module_utils/site_servicenow_clone_common.py`, `plugins/filter/servicenow_clone_filters.py`, `roles/servicenow_clone/library/site_servicenow_clone.py`, `roles/servicenow_clone/library/site_servicenow_clone_gate.py`):**
   - Added 12 serialized stage playbooks, 2 access management playbooks (**`ServiceNow clone - set up access`** and **`ServiceNow clone - check access`**), and the gated AAP workflow **`ServiceNow - clone PROD to DEV`** (starting with **`ServiceNow clone - check access`** before stage 01 preflight, with 4 approvals: `DEV pre-restore snapshot taken (no memory)`, destructive `drop DEV database`, `post-restore snapshot taken`, and `start DEV`) to clone a self-hosted ServiceNow MariaDB 10.6 database in Podman containers from PROD to DEV while preserving DEV's 39 keep-tables and original DEV `sys_id`s.

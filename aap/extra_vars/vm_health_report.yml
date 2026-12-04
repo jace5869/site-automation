@@ -76,6 +76,12 @@
 ## -> critical (Active Directory logins fail from 5 minutes off)
 # vm_health_clock_crit_seconds: 300
 
+## 1.156.1: vCenter alarms the site expects, shown as info "expected" (not critical / warning) and
+## not turning the host or cluster red in the report - name patterns, * and ?, any case. Certificate
+## mode custom is set on purpose for DoD PKI and the site's certificate jobs; vCenter's built-in
+## reminder alarm for it stays red in vCenter. [] = every alarm by its colour.
+# vm_health_alarm_info: ["When ESXi Certificate Mode is set to custom*"]
+
 ## Read speed (1.33.0): each host's clock, and when a host not connected lost vCenter, are asked a
 ## few hosts at a time, and one host's answer is waited for at most vm_health_host_timeout seconds -
 ## a slow host is said as not read, the others go on. The job's output says how long each stage
