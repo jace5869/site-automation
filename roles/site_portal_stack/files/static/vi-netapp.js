@@ -1,6 +1,6 @@
 /* 1.153.0 / 1.157.0: Operations VI & NetApp tabbed workspace
    Tabs: Overview (with v2+v3 Alert Workspace), VMware, NetApp, What breaks.
-   Feeds: /portal/api/ops (live vCenter, ONTAP, SolarWinds & NetApp DB data) + /portal/api/ops/alerts.
+   Feeds: /portal/api/ops (live vCenter, ONTAP, SolarWinds & NetApp DB data) + /portal/api/ops/alerts (acknowledge / undo).
    In-place keyed DOM refresh (45s), window.portalResponseJson for every fetch.
    Strict CSP: pure DOM/SVG APIs only (no HTML string injection, no inline style attributes). */
 (function () {
@@ -15,7 +15,6 @@
   var FB_LIST = ROOT.getAttribute("data-feedback-list") || "/portal/ops/feedback";
   var BASE = ROOT.getAttribute("data-base") || "/portal/";
   var ENCLAVE = ROOT.getAttribute("data-enclave") || "";
-  var MAX_SNOOZE_DAYS = Math.max(1, Math.min(7, parseInt(ROOT.getAttribute("data-max-snooze-days") || "7", 10) || 7));
   var ONLY_TAB = (ROOT.getAttribute("data-only-tab") || "").trim().toLowerCase();
   var SVG_NS = "http://www.w3.org/2000/svg";
   var TABS = ["overview", "vmware", "netapp", "whatbreaks"];
@@ -86,7 +85,7 @@
     alertDrawerKey: null,
     alertDrawerAutoInit: false,
     alertPicks: {},
-    showSnoozed: false,
+    dataAtHm: "",
     alertModal: null,
     alertErr: "",
     alertBusy: false,
@@ -237,8 +236,23 @@
     return cur;
   }
 
-  function isValidOpsModel(doc) {
+  /* One rule for a refresh: the response is applied only if EVERY alert is an object with the required fields
+     (null / garbage anywhere = the whole response is invalid) and it renders without throwing. */
+  function isValidAlert(a) {
     return !!(
+      a && typeof a === "object" && !Array.isArray(a) &&
+      typeof a.key === "string" && a.key &&
+      (a.pri === "P1" || a.pri === "P2" || a.pri === "P3") &&
+      typeof a.title === "string" &&
+      typeof a.state === "string" &&
+      typeof a.handled === "boolean" &&
+      typeof a.first_seen === "number" &&
+      Array.isArray(a.history)
+    );
+  }
+
+  function isValidOpsModel(doc) {
+    if (!(
       doc && typeof doc === "object" && !Array.isArray(doc) &&
       doc.model_version === 1 &&
       typeof doc.now === "number" &&
@@ -247,7 +261,12 @@
       Array.isArray(doc.vcenters) &&
       Array.isArray(doc.datastores) &&
       doc.netapp && typeof doc.netapp === "object"
-    );
+    )) return false;
+    var lists = [doc.alerts.items, doc.alerts.p1 || [], doc.alerts.p2 || [], doc.alerts.p3 || []];
+    for (var i = 0; i < lists.length; i++) {
+      if (!Array.isArray(lists[i]) || !lists[i].every(isValidAlert)) return false;
+    }
+    return true;
   }
 
   function patchChildrenByKey(curParent, nextParent, highlight) {
@@ -319,22 +338,6 @@
     return el("span", "vn-sub2", text);
   }
 
-  function fmtRemaining(sec) {
-    var s = Math.max(0, Math.floor(Number(sec) || 0));
-    if (s <= 0) return "0m";
-    if (s < 60) return s + "s";
-    var m = Math.floor(s / 60);
-    if (m < 60) return m + "m";
-    if (m < 1440) {
-      var h = Math.floor(m / 60);
-      var rm = m % 60;
-      return rm ? (h + "h " + rm + "m") : (h + "h");
-    }
-    var d = Math.floor(m / 1440);
-    var rh = Math.floor((m % 1440) / 60);
-    return rh ? (d + "d " + rh + "h") : (d + "d");
-  }
-
   var toastEl = null, toastTimer = 0;
   function showToast(msg) {
     if (!toastEl) {
@@ -393,6 +396,13 @@
     if (!ST.site || ST.site === "ALL") return true;
     var s = obj && obj.site ? String(obj.site).toUpperCase() : "";
     return !s || s === "VI" || s === ST.site;
+  }
+
+  /* The site preview (Overview tiles + blast-radius) admits only datastores ASSIGNED to the selected site:
+     unassigned and VI-labelled ones are left out. */
+  function matchesSiteStrict(obj) {
+    if (!ST.site || ST.site === "ALL") return true;
+    return !!(obj && obj.site && String(obj.site).toUpperCase() === ST.site);
   }
 
   function matchesFilter(obj, extraHay) {
@@ -551,26 +561,26 @@
     });
   }
 
-  /* ---- Alert Acknowledge / Snooze / Undo POST (/portal/api/ops/alerts) ---- */
+  /* ---- Alert Acknowledge / Undo POST (/portal/api/ops/alerts) ----
+     Each item names the alert INSTANCE the operator saw (key + severity + first_seen): the server refuses (409)
+     when the live alert differs in any of them. */
+  function alertItem(a, k) {
+    return {key: k, sev: a ? a.pri : "", first_seen: a ? a.first_seen : null, title: a ? a.title : k};
+  }
+
   function submitAlertAction(action, keys, opts) {
     if (!canActAlerts() || !keys || !keys.length || ST.alertBusy) return;
     opts = opts || {};
     var items;
     if (Array.isArray(opts.items) && opts.items.length) {
-      items = opts.items.map(function (it) {
-        return {key: it.key, sev: it.sev || "", title: it.title || it.key};
-      });
+      items = opts.items;
     } else {
       var byKey = {};
       allAlertsList().forEach(function (a) { byKey[a.key] = a; });
-      items = keys.map(function (k) {
-        var a = byKey[k];
-        return {key: k, sev: a ? a.pri : "", title: a ? a.title : k};
-      });
+      items = keys.map(function (k) { return alertItem(byKey[k], k); });
     }
     var payload = {action: action, items: items};
     if (opts.note) payload.note = String(opts.note).trim();
-    if (action === "snooze") payload.minutes = Number(opts.minutes);
 
     ST.alertBusy = true;
     ST.alertErr = "";
@@ -589,7 +599,7 @@
         ST.alertModal = null;
         ST.alertErr = "";
         if (opts.clearPicks) ST.alertPicks = {};
-        var verb = action === "ack" ? "Acknowledged" : action === "snooze" ? "Snoozed" : "Undone";
+        var verb = action === "ack" ? "Acknowledged" : "Undone";
         showToast(verb + " " + items.length + " alert" + (items.length === 1 ? "" : "s"));
         renderAlertModal();
         fetchData(false);
@@ -621,10 +631,7 @@
     allAlertsList().forEach(function (a) { byKey[a.key] = a; });
     var first = byKey[keys[0]];
     var label = keys.length === 1 ? ((first && first.title) || keys[0]) : (keys.length + " selected alerts");
-    var snapItems = keys.map(function (k) {
-      var a = byKey[k];
-      return {key: k, sev: a ? a.pri : "", title: a ? a.title : k};
-    });
+    var snapItems = keys.map(function (k) { return alertItem(byKey[k], k); });
     ST.alertModal = {
       mode: mode,
       keys: keys.slice(),
@@ -633,8 +640,7 @@
       clearPicks: !!clearPicks
     };
     renderAlertModal();
-    var focusId = mode === "snooze" ? "vn-aw-duration" : "vn-aw-note";
-    var target = document.getElementById(focusId);
+    var target = document.getElementById("vn-aw-note");
     if (target) target.focus();
   }
 
@@ -651,10 +657,7 @@
       UI.modalHost.hidden = true;
       return;
     }
-    var isSnooze = m.mode === "snooze";
-    var maxDays = (ST.data && ST.data.me && ST.data.me.max_snooze_days) || MAX_SNOOZE_DAYS;
-    var maxMins = maxDays * 1440;
-    var titleTxt = (isSnooze ? "Snooze " : "Acknowledge ") + (m.keys.length === 1 ? "alert" : (m.keys.length + " alerts"));
+    var titleTxt = "Acknowledge " + (m.keys.length === 1 ? "alert" : (m.keys.length + " alerts"));
 
     var formKids = [
       el("div", "vn-modal-hd", [
@@ -663,40 +666,20 @@
       ]),
       el("div", "vn-modal-bd", [
         el("div", "vn-aw-pop-sub", m.label),
-        isSnooze ? el("div", "vn-aw-field", [
-          el("label", "", "Snooze duration", {"for": "vn-aw-duration"}),
-          el("select", "vn-aw-input", [
-            el("option", "", "15 minutes", {value: "15"}),
-            el("option", "", "30 minutes", {value: "30"}),
-            el("option", "", "60 minutes (1 hour)", {value: "60"}),
-            el("option", "", "240 minutes (4 hours)", {value: "240"}),
-            el("option", "", "Custom minutes (max " + maxDays + " days)", {value: "custom"})
-          ], {id: "vn-aw-duration", name: "duration", "aria-label": "Snooze duration"})
-        ]) : null,
-        isSnooze ? el("div", "vn-aw-field vn-hidden", [
-          el("label", "", "Custom minutes (1 – " + maxMins + ")", {"for": "vn-aw-custom-mins"}),
-          el("input", "vn-aw-input", null, {
-            id: "vn-aw-custom-mins", name: "custom_minutes", type: "number",
-            min: "1", max: String(maxMins), step: "1", value: "90", disabled: true,
-            "aria-label": "Custom snooze minutes"
-          })
-        ], {id: "vn-aw-custom-wrap"}) : null,
         el("div", "vn-aw-field", [
           el("label", "", "Note (optional)", {"for": "vn-aw-note"}),
           el("input", "vn-aw-input", null, {
             id: "vn-aw-note", name: "note", type: "text", maxlength: "300",
-            placeholder: isSnooze ? "e.g. Waiting for scheduled maintenance…" : "e.g. Checking management interface…",
+            placeholder: "e.g. Checking management interface…",
             "aria-label": "Optional note"
           })
         ]),
-        el("div", "vn-aw-pop-hint", isSnooze
-          ? ("Hidden from the default list until expiry (max " + maxDays + " days) or if severity worsens.")
-          : "Stays visible and greyed out in the list; excluded from P1/P2 counts and tile colour; re-opens if severity worsens."),
+        el("div", "vn-aw-pop-hint", "Stays visible and greyed out in the list; excluded from P1/P2 counts and tile colour; re-opens if severity worsens or the alert comes back."),
         el("div", "vn-aw-pop-acts", [
           el("button", "vn-btn", "Cancel", {type: "button", "data-act": "modal-cancel", title: "Cancel"}),
-          el("button", "vn-btn pri", ST.alertBusy ? "Saving…" : (isSnooze ? "Snooze" : "Acknowledge"), {
+          el("button", "vn-btn pri", ST.alertBusy ? "Saving…" : "Acknowledge", {
             type: "submit", disabled: ST.alertBusy ? true : false,
-            title: isSnooze ? "Confirm snooze" : "Confirm acknowledge"
+            title: "Confirm acknowledge"
           })
         ])
       ])
@@ -906,11 +889,6 @@
           renderContent(false);
           return;
         }
-        if (act === "toggle-snoozed") {
-          ST.showSnoozed = !ST.showSnoozed;
-          renderContent(false);
-          return;
-        }
         if (act === "dismiss-alert-err") {
           ST.alertErr = "";
           renderContent(false);
@@ -946,7 +924,7 @@
           }
           return;
         }
-        if (act === "alert-ack" || act === "alert-snooze" || act === "alert-undo") {
+        if (act === "alert-ack" || act === "alert-undo") {
           ev.stopPropagation();
           if (!canActAlerts()) return;
           var tgt = actEl.getAttribute("data-target");
@@ -962,7 +940,7 @@
           } else {
             var openKeys = keys.filter(function (k) { return !byK[k] || !byK[k].handled; });
             if (!openKeys.length) openKeys = keys;
-            openAlertModal(act === "alert-ack" ? "ack" : "snooze", openKeys, tgt === "bulk");
+            openAlertModal("ack", openKeys, tgt === "bulk");
           }
           return;
         }
@@ -1061,21 +1039,7 @@
       if (!m || !canActAlerts()) return;
       var noteEl = document.getElementById("vn-aw-note");
       var note = noteEl ? noteEl.value.trim() : "";
-      if (m.mode === "snooze") {
-        var durEl = document.getElementById("vn-aw-duration");
-        var custEl = document.getElementById("vn-aw-custom-mins");
-        var rawM = (durEl && durEl.value === "custom") ? (custEl ? custEl.value : "") : (durEl ? durEl.value : "60");
-        var mins = parseInt(String(rawM), 10);
-        var maxDays = (ST.data && ST.data.me && ST.data.me.max_snooze_days) || MAX_SNOOZE_DAYS;
-        var maxMins = maxDays * 1440;
-        if (!isFinite(mins) || mins < 1 || mins > maxMins) {
-          showToast("Enter snooze minutes between 1 and " + maxMins + " (" + maxDays + " days max)");
-          return;
-        }
-        submitAlertAction("snooze", m.keys, {minutes: mins, note: note, clearPicks: m.clearPicks, items: m.items});
-      } else {
-        submitAlertAction("ack", m.keys, {note: note, clearPicks: m.clearPicks, items: m.items});
-      }
+      submitAlertAction("ack", m.keys, {note: note, clearPicks: m.clearPicks, items: m.items});
     });
 
     ROOT.append(cmdBar, tabsBar, searchBanner, bodyHost, modalHost);
@@ -1098,28 +1062,6 @@
       UI.clockChip.textContent = new Intl.DateTimeFormat("en-GB", {hour: "2-digit", minute: "2-digit", second: "2-digit", timeZone: z, timeZoneName: "short"}).format(new Date());
     } catch (e) {
       UI.clockChip.textContent = new Date().toISOString().slice(11, 19) + " UTC";
-    }
-  }
-
-  function tickSnoozeCountdowns() {
-    var nodes = ROOT.querySelectorAll("[data-snooze-until]");
-    if (!nodes.length) return;
-    var nowSec = Date.now() / 1000;
-    var anyExpired = false;
-    for (var i = 0; i < nodes.length; i++) {
-      var u = parseFloat(nodes[i].getAttribute("data-snooze-until") || "0");
-      if (!u) continue;
-      var rem = u - nowSec;
-      if (rem <= 0) {
-        nodes[i].textContent = "Expiring…";
-        anyExpired = true;
-      } else {
-        var nextTxt = fmtRemaining(rem) + " left";
-        if (nodes[i].textContent !== nextTxt) nodes[i].textContent = nextTxt;
-      }
-    }
-    if (anyExpired && !ST.fetching) {
-      fetchData(false);
     }
   }
 
@@ -1172,7 +1114,7 @@
     var siteAlerts = allAlertsList().filter(function (a) { return matchesSiteOnly(a); });
     var siteP1 = siteAlerts.filter(function (a) { return a.pri === "P1" && !a.handled; }).length;
     var siteP2 = siteAlerts.filter(function (a) { return a.pri === "P2" && !a.handled; }).length;
-    var siteDss = ((d && d.datastores) || []).filter(function (x) { return matchesSiteOnly(x); });
+    var siteDss = ((d && d.datastores) || []).filter(function (x) { return matchesSiteStrict(x); });
     var siteHot = siteDss.find(function (ds) { return ds.backed_by && ds.backed_by.matched; }) || siteDss[0] || null;
     var tabSpecs = {
       overview: ["⊞ Overview", [
@@ -1242,15 +1184,6 @@
       if (a.ack.note) {
         kids.push(el("div", "vn-aw-issuer vn-aw-note", "“" + a.ack.note + "”"));
       }
-    } else if (st === "snoozed" && a.snooze) {
-      var remTxt = (a.snooze.countdown || fmtRemaining(a.snooze.remaining_s)) + " left";
-      kids.push(el("span", "vn-aw-state sleep", [
-        "◷ Snoozed · ",
-        el("span", "vn-mono", remTxt, {"data-snooze-until": a.snooze.until ? String(a.snooze.until) : null})
-      ]));
-      var untilMeta = [(a.snooze.until_hm ? ("until " + a.snooze.until_hm) : ""), a.snooze.who_short || ""].filter(Boolean).join(" · ");
-      if (untilMeta) kids.push(el("div", "vn-aw-issuer", untilMeta));
-      if (a.snooze.note) kids.push(el("div", "vn-aw-issuer vn-aw-note", "“" + a.snooze.note + "”"));
     } else if (st === "reopened") {
       kids.push(el("span", "vn-aw-state reopened", "↗ Re-opened"));
       if (a.reopen_reason) kids.push(el("div", "vn-aw-issuer", a.reopen_reason));
@@ -1277,13 +1210,6 @@
         "data-vn-key": "act-ack:" + targetAttr,
         title: "Acknowledge alert(s) with an optional note"
       }));
-      btns.push(el("button", clsBase, "Snooze ▾", {
-        type: "button",
-        "data-act": "alert-snooze",
-        "data-target": targetAttr,
-        "data-vn-key": "act-snooze:" + targetAttr,
-        title: "Snooze alert(s) for 15m, 30m, 60m, 240m, or custom (max 7 days)"
-      }));
     }
     if (hasHandled) {
       btns.push(el("button", clsBase, "↶ Undo", {
@@ -1291,7 +1217,7 @@
         "data-act": "alert-undo",
         "data-target": targetAttr,
         "data-vn-key": "act-undo:" + targetAttr,
-        title: "Return acknowledged or snoozed alert(s) to open"
+        title: "Return acknowledged alert(s) to open"
       }));
     }
     return btns;
@@ -1304,12 +1230,7 @@
     var openP2 = filteredAlerts.filter(function (a) { return a.pri === "P2" && !a.handled; });
     var openP3 = filteredAlerts.filter(function (a) { return a.pri === "P3" && !a.handled; });
     var ackedList = filteredAlerts.filter(function (a) { return a.state === "ack"; });
-    var snoozedList = filteredAlerts.filter(function (a) { return a.state === "snoozed"; });
-
-    /* Snoozed alerts are hidden from the default list; clicking the "N snoozed" chip reveals them */
-    var visibleAlerts = filteredAlerts.filter(function (a) {
-      return ST.showSnoozed || a.state !== "snoozed";
-    });
+    var visibleAlerts = filteredAlerts;      /* nothing is ever hidden: acknowledged alerts stay in the list, greyed */
 
     /* Keep picks synced strictly to currently visible alerts */
     var visKeySet = {};
@@ -1340,16 +1261,6 @@
     }
 
     /* Queue Header */
-    var snoozedChipLbl = "◷ " + snoozedList.length + " snoozed" + (ST.showSnoozed ? " (shown)" : "");
-    var snoozedChip = el("button", "vn-btn sm vn-aw-snooze-chip" + (snoozedList.length ? " has-snoozed" : ""), snoozedChipLbl, {
-      type: "button",
-      id: "vn-snoozed-chip",
-      "data-act": "toggle-snoozed",
-      "aria-pressed": ST.showSnoozed ? "true" : "false",
-      "data-vn-key": "aw:snoozed-chip",
-      title: ST.showSnoozed ? "Hide snoozed alerts from list" : "Show snoozed alerts and live countdowns"
-    });
-
     var legendKids = [
       el("span", "vn-aw-leg-it", [el("i", "vn-aw-dot crit", "", {"aria-hidden": "true"}), openP1.length + " critical"], {"data-vn-key": "leg:p1", "data-vn-flash": "1"}),
       el("span", "vn-aw-leg-it", [el("i", "vn-aw-dot warn", "", {"aria-hidden": "true"}), openP2.length + " warning"], {"data-vn-key": "leg:p2", "data-vn-flash": "1"}),
@@ -1369,8 +1280,7 @@
           })
         ]),
         el("div", "vn-aw-legend", legendKids)
-      ]),
-      el("div", "vn-aw-tools", [snoozedChip])
+      ])
     ], {"data-vn-key": "aw:head"});
 
     /* v3 Bulk Triage Strip (Run & Admin users) */
@@ -1380,7 +1290,7 @@
       var partial = pickedKeys.length > 0 && pickedKeys.length < visibleAlerts.length;
       var bulkBtns = pickedKeys.length
         ? alertActionButtons(pickedKeys, "bulk", visibleAlerts, true)
-        : [el("span", "vn-aw-strip-hint", "Select alerts for bulk acknowledge, snooze, or undo", {"data-vn-key": "strip-hint"})];
+        : [el("span", "vn-aw-strip-hint", "Select alerts for bulk acknowledge or undo", {"data-vn-key": "strip-hint"})];
       stripNode = el("div", "vn-aw-strip" + (pickedKeys.length ? " has-picks" : ""), [
         el("label", "vn-aw-selall", [
           el("input", "vn-aw-all", null, {
@@ -1421,8 +1331,7 @@
         var rowCls = "vn-aw-row"
           + (isSel ? " is-selected" : "")
           + (isPicked ? " is-picked" : "")
-          + (a.state === "ack" ? " is-acked" : "")
-          + (a.state === "snoozed" ? " is-snoozed" : "");
+          + (a.state === "ack" ? " is-acked" : "");
         var metaTxt = [a.asset, a.desc].filter(Boolean).join(" · ");
         listKids.push(el("article", rowCls, [
           canAct ? el("span", "vn-aw-pickwrap", [
@@ -1454,10 +1363,7 @@
         ], {"data-vn-key": "aw-row:" + a.key, "data-alert-key": a.key}));
       });
     } else {
-      var emptyMsg = snoozedList.length
-        ? ("All " + snoozedList.length + " alert" + (snoozedList.length === 1 ? " is" : "s are") + " snoozed. Click the snoozed chip above to view or undo.")
-        : "No active alerts match the current filter.";
-      listKids.push(el("div", "vn-aw-empty", emptyMsg, {"data-vn-key": "aw:empty"}));
+      listKids.push(el("div", "vn-aw-empty", "No active alerts match the current filter.", {"data-vn-key": "aw:empty"}));
     }
 
     var listEl = el("div", "vn-aw-list", listKids, {id: "vn-alert-list", "data-vn-key": "aw:list"});
@@ -1498,24 +1404,18 @@
         ], {"data-vn-key": "dr:top"}),
         el("div", "vn-row", [
           alertSevBadge(drawerAlert),
-          chip(drawerAlert.state === "reopened" ? "crit" : drawerAlert.state === "ack" ? "ok" : drawerAlert.state === "snoozed" ? "info" : "maint", drawerAlert.state_label || "Open")
+          chip(drawerAlert.state === "reopened" ? "crit" : drawerAlert.state === "ack" ? "ok" : "maint", drawerAlert.state_label || "Open")
         ], {"data-vn-key": "dr:badges"}),
         el("h3", "vn-aw-dr-title", drawerAlert.title, {"data-vn-key": "dr:title"}),
         el("div", "vn-aw-meta", drawerAlert.asset || "", {"data-vn-key": "dr:asset"}),
         drawerAlert.desc ? el("p", "vn-aw-dr-desc", drawerAlert.desc, {"data-vn-key": "dr:desc"}) : null,
-        (drawerAlert.state === "snoozed" && drawerAlert.snooze) ? el("div", "vn-aw-dr-state", [
-          "Snoozed by ", el("strong", "", drawerAlert.snooze.who_short || "operator"),
-          " · ", el("span", "vn-mono", (drawerAlert.snooze.countdown || fmtRemaining(drawerAlert.snooze.remaining_s)) + " left", {"data-snooze-until": drawerAlert.snooze.until ? String(drawerAlert.snooze.until) : null}),
-          drawerAlert.snooze.until_text ? (" (until " + drawerAlert.snooze.until_text + ")") : "",
-          drawerAlert.snooze.note ? (" — “" + drawerAlert.snooze.note + "”") : ""
-        ], {"data-vn-key": "dr:state"}) : null,
         (drawerAlert.state === "ack" && drawerAlert.ack) ? el("div", "vn-aw-dr-state", [
           "Acknowledged by ", el("strong", "", drawerAlert.ack.who_short || "operator"),
           drawerAlert.ack.at_text ? (" at " + drawerAlert.ack.at_text) : "",
           drawerAlert.ack.note ? (" — “" + drawerAlert.ack.note + "”") : ""
         ], {"data-vn-key": "dr:state"}) : null,
         el("div", "vn-aw-actions", drawerBtns, {"data-vn-key": "dr:acts"}),
-        !canAct ? el("div", "vn-aw-ro-note", "View only — Run users and admins can acknowledge or snooze alerts.", {"data-vn-key": "dr:ro"}) : null,
+        !canAct ? el("div", "vn-aw-ro-note", "View only — Run users and admins can acknowledge alerts.", {"data-vn-key": "dr:ro"}) : null,
         fbControl(drawerAlert.key, "alert", drawerAlert.title, true),
         el("div", "vn-aw-hist", [
           el("h4", "", "Alert history"),
@@ -1539,7 +1439,7 @@
         "  Run users and admins can act. Viewers see alert state only. ",
         chip(canAct ? "info" : "maint", "Role: " + roleLbl, {title: "Your current portal role for alert actions"})
       ]),
-      el("span", "vn-muted", "Re-opens automatically if severity worsens · Refreshes in place every 45s")
+      el("span", "vn-muted", "Re-opens automatically if severity worsens or the alert comes back · Refreshes in place every 45s")
     ], {"data-vn-key": "aw:foot"});
 
     return el("section", "vn-panel vn-aw-panel", [qHead, stripNode, errNode, workspaceEl, footEl].filter(Boolean), {
@@ -1554,7 +1454,7 @@
     var d = ST.data;
     var sum = d.summary || {};
     var hosts = allHosts().filter(function (h) { return matchesFilter(h); });
-    var dss = (d.datastores || []).filter(function (x) { return matchesFilter(x); });
+    var dss = (d.datastores || []).filter(function (x) { return matchesSiteStrict(x) && matchesFilter(x); });
     var na = d.netapp || {};
     var aggrs = (na.aggregates || []).filter(function (x) { return matchesFilter(x); });
     var sm = (na.snapmirror || []).filter(function (x) { return matchesFilter(x); });
@@ -1563,9 +1463,8 @@
     var openP2 = filteredAlerts.filter(function (x) { return x.pri === "P2" && !x.handled; });
     var openP3 = filteredAlerts.filter(function (x) { return x.pri === "P3" && !x.handled; });
     var ackCnt = filteredAlerts.filter(function (x) { return x.state === "ack"; }).length;
-    var snzCnt = filteredAlerts.filter(function (x) { return x.state === "snoozed"; }).length;
 
-    /* 6 Metro Live Tiles (P1 tile count & colour exclude acked/snoozed alerts; Overview preview uses selected site(s) only) */
+    /* 6 Metro Live Tiles (P1 tile count & colour exclude acknowledged alerts; Overview preview uses the selected site only) */
     var topDs = dss[0] || null;
     var topAg = aggrs[0] || null;
     var hotDs = dss.find(function (ds) { return ds.backed_by && ds.backed_by.matched; }) || dss[0] || null;
@@ -1589,8 +1488,10 @@
     var smBad = sm.filter(function (s) { return s.sev === "crit" || s.sev === "warn"; }).length;
     var adP1 = openP1.find(function (a) { return a.ad_impact; });
     var p1Cls = openP1.length ? "t-red" : (openP2.length ? "t-amber" : "t-teal");
-    var handledTxt = [ackCnt ? (ackCnt + " ack") : "", snzCnt ? (snzCnt + " snoozed") : ""].filter(Boolean).join(" · ");
-    var p1Foot = adP1 ? ("AD: " + adP1.ad_dc + " · Alert workspace ↓")
+    var handledTxt = ackCnt ? (ackCnt + " ack") : "";
+    /* After a failed refresh the tile shows the OLD count marked Stale - never "All clear" */
+    var p1Foot = ST.err ? ("Stale · refresh failed · data from " + (ST.dataAtHm || "earlier"))
+      : adP1 ? ("AD: " + adP1.ad_dc + " · Alert workspace ↓")
       : (openP1.length ? "See alert workspace ↓" : (handledTxt ? ("Handled: " + handledTxt) : "All clear"));
 
     var tileDefs = [
@@ -2633,13 +2534,13 @@
     } else {
       if (ST.err) {
         bodyItems.push(el("div", "vn-err-banner", [
-          el("span", "", "Live refresh failed — showing last known data (" + ((ST.data && ST.data.as_of) || "earlier") + "). " + ST.err),
+          el("span", "", ST.err),
           el("button", "vn-btn sm", "↻ Retry now", {type: "button", "data-act": "retry-fetch", title: "Retry refreshing telemetry now"})
         ], {role: "alert", id: "vn-refresh-err", "data-vn-key": "body:err"}));
       }
       if (ST.data.alerts && ST.data.alerts.state_unreadable) {
         bodyItems.push(el("div", "vn-err-banner", [
-          el("span", "", ST.data.alerts.state_banner || "acknowledge/snooze state not readable")
+          el("span", "", ST.data.alerts.state_banner || "acknowledge state not readable - nothing is hidden until the file is fixed")
         ], {role: "alert", id: "vn-alert-state-err", "data-vn-key": "body:alert-state-err"}));
       }
       if (ST.siteResetNote) {
@@ -2661,10 +2562,27 @@
     if (ST.data) ST.hasRendered = true;
   }
 
+  function hmNow() {
+    var z = (ST.data && ST.data.zone) || "UTC";
+    try {
+      return new Intl.DateTimeFormat("en-GB", {hour: "2-digit", minute: "2-digit", timeZone: z}).format(new Date());
+    } catch (e) {
+      return new Date().toISOString().slice(11, 16);
+    }
+  }
+
+  /* ONE rule: a response is applied (and appliedSeq advances) only if it fully validates AND renders without throwing.
+     Anything else (error, empty 200, invalid shape, render throw) keeps the old board, shows the red
+     "Refresh failed HH:MM - showing data from HH:MM" banner and marks the P1 tile Stale; appliedSeq does NOT advance,
+     so an older in-flight response that is valid may still land. */
   function fetchData(manual) {
     var seq = ++ST.reqSeq;
     ST.inflight += 1;
     ST.fetching = true;
+    function done() {
+      ST.inflight = Math.max(0, ST.inflight - 1);
+      ST.fetching = ST.inflight > 0;
+    }
     fetch(SRC, {credentials: "same-origin"})
       .then(function (r) {
         return readResponseJson(r).then(function (doc) {
@@ -2674,25 +2592,33 @@
         });
       })
       .then(function (doc) {
-        ST.inflight = Math.max(0, ST.inflight - 1);
-        ST.fetching = ST.inflight > 0;
-        if (seq <= ST.appliedSeq) return;
-        ST.appliedSeq = seq;
+        if (seq <= ST.appliedSeq) { done(); return; }
+        var prevData = ST.data, prevErr = ST.err, prevAt = ST.dataAtHm;
         var isLive = ST.hasRendered;
         ST.data = doc;
         ST.err = "";
-        renderShellState(isLive);
-        renderContent(isLive);
+        ST.dataAtHm = hmNow();
+        try {
+          renderShellState(isLive);
+          renderContent(isLive);
+        } catch (e) {
+          ST.data = prevData;
+          ST.err = prevErr;
+          ST.dataAtHm = prevAt;
+          throw e;
+        }
+        ST.appliedSeq = seq;
+        done();
         if (manual) showToast("Refreshed VI & NetApp telemetry");
       })
       .catch(function (err) {
-        ST.inflight = Math.max(0, ST.inflight - 1);
-        ST.fetching = ST.inflight > 0;
+        done();
         if (seq <= ST.appliedSeq) return;
-        ST.appliedSeq = seq;
-        ST.err = "Could not load /portal/api/ops (" + String((err && err.message) || err) + ").";
-        renderShellState(false);
-        renderContent(false);
+        ST.err = "Refresh failed " + hmNow() + " - showing data from " + (ST.dataAtHm || "earlier") + " (" + String((err && err.message) || err) + ")";
+        try {
+          renderShellState(false);
+          renderContent(false);
+        } catch (e2) {}
       });
   }
 
@@ -2710,7 +2636,6 @@
 
   if (!FREEZE) {
     setInterval(function () {
-      tickSnoozeCountdowns();
       if (!ST.paused) {
         ST.countdown = ST.countdown <= 1 ? 45 : (ST.countdown - 1);
         if (ST.countdown === 45) fetchData(false);
