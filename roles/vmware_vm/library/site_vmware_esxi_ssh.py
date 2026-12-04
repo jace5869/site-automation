@@ -118,6 +118,8 @@ ROOTS_PATH = "/vcenter/certificate-management/vcenter/trusted-root-chains"
 SSH_SERVICE = "TSM-SSH"
 REQUEST_SAN = ("fqdn", "short", "ip")
 LOCKDOWN = {"lockdownDisabled": "disabled", "lockdownNormal": "normal", "lockdownStrict": "strict"}
+ZERO_UUID = "00000000-0000-0000-0000-000000000000"
+UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 POLL = 5
 CODE_RE = re.compile(r"SA-VMCERT-\d\d")
 
@@ -390,6 +392,16 @@ class Inventory(object):
                 len(found), name, ", ".join(sorted(set(v for v, _ in found))))))
         return found[0]
 
+    def hosts_with_uuid(self, vc_name, uuid):
+        """Every host of that vCenter with this UUID (read once per vCenter) - two means the identity cannot be told apart."""
+        rec = self.vc[vc_name]
+        if "uuids" not in rec:
+            rec["uuids"] = {}
+            for hosts in rec["hosts"].values():
+                for h in hosts:
+                    rec["uuids"].setdefault(host_uuid(h, rec["content"]), []).append(h)
+        return rec["uuids"].get(uuid, [])
+
     def mode(self, vc_name):
         rec = self.vc[vc_name]
         if not rec["mode"]:
@@ -458,14 +470,18 @@ def check_host(inv, vc_name, host, manage_ssh):
         raise RuntimeError(coded_error("SA-VMCERT-25", "vCenter %s did not say whether %s is in lockdown mode (%s): refused, nothing changed"
                                        % (vc_name, host.name, lock)))
     uuid = host_uuid(host, content)
-    if not uuid:
-        raise RuntimeError(coded_error("SA-VMCERT-33", "vCenter %s did not give the UUID of %s (hardware.systemInfo.uuid): the host's identity "
-                                                       "cannot be checked over SSH" % (vc_name, host.name)))
+    if not uuid or uuid == ZERO_UUID or not UUID_RE.match(uuid):
+        raise RuntimeError(coded_error("SA-VMCERT-33", "vCenter %s gives %s for the UUID of %s (hardware.systemInfo.uuid): the host's identity "
+                                                       "cannot be checked over SSH" % (vc_name, uuid or "nothing", host.name)))
+    others = [h.name for h in inv.hosts_with_uuid(vc_name, uuid) if h is not host]
+    if others:
+        raise RuntimeError(coded_error("SA-VMCERT-33", "the UUID of %s (%s) is shared by %s in vCenter %s: the host's identity cannot be told apart "
+                                                       "over SSH" % (host.name, uuid, ", ".join(sorted(others)), vc_name)))
     running, policy = ssh_state(host)
     if running is None and manage_ssh:
         raise RuntimeError(coded_error("SA-VMCERT-26", "vCenter %s did not give the SSH service's state on %s (vmware_esxi_ssh_manage: "
                                                        "false when SSH is managed elsewhere)" % (vc_name, host.name)))
-    return {"lockdown": lock, "ssh_running": running, "ssh_policy": policy, "connection": state, "host_uuid": uuid,
+    return {"lockdown": lock, "ssh_running": running, "ssh_policy": policy, "connection": state, "host_uuid": uuid, "vc_name": str(host.name),
             "version": str(prop(host, content, "config.product.version") or _safe_attr(host, "summary", "config", "product", "version", default="") or "")}
 
 
@@ -475,7 +491,7 @@ def run_prepare(module, inv, items, p):
         name = str(it.get("name", "")).strip()
         r = {"name": name, "vcenter": "", "status": "ready", "code": "", "reason": "", "cn": "", "sans": [],
              "lockdown": "", "ssh_running": None, "ssh_policy": "", "version": "", "domain_note": "", "domain_changed": False,
-             "old_cert_sha256": "", "old_cert_expires": "", "host_uuid": ""}
+             "old_cert_sha256": "", "old_cert_expires": "", "host_uuid": "", "vc_name": ""}
         out.append(r)
         try:
             vc_name, host = inv.find(name)

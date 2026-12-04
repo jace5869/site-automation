@@ -67,7 +67,7 @@
       {%-   elif st in ['key_mismatch', 'cert_mismatch'] -%}
       {%-     set _ = out.update({r.name: {'action': 'none', 'status': 'refused', 'code': 'SA-VMCERT-28', 'reason': 'SA-VMCERT-28: the staged key ' ~ r.key_path ~ ' is not the key of this certificate (' ~ st ~ ': ' ~ (r.result.vars.key_pubkey_sha256 | default(r.result.vars.cert_pubkey_sha256 | default('?'))) ~ ' vs ' ~ r.cert.public_key_sha256 ~ '; nothing was changed). Fix: run VMware - ESXi CSR over SSH again', 'done': []}}) -%}
       {%-   elif st == 'wrong_host' -%}
-      {%-     set _ = out.update({r.name: {'action': 'none', 'status': 'refused', 'code': 'SA-VMCERT-33', 'reason': 'SA-VMCERT-33: the host reached over SSH has UUID ' ~ (r.result.vars.uuid | default('?')) ~ ', vCenter names ' ~ r.name ~ ' with UUID ' ~ r.host_uuid ~ ' - not the same host (vmware_esxi_ssh_address_map, DNS); nothing was written', 'done': []}}) -%}
+      {%-     set _ = out.update({r.name: {'action': 'none', 'status': 'refused', 'code': 'SA-VMCERT-33', 'reason': 'SA-VMCERT-33: the host reached over SSH has UUID ' ~ (r.result.vars.uuid | default('?')) ~ ((' and name fqdn=' ~ r.result.vars.fqdn ~ ' expected_name=' ~ r.result.vars.expected_name) if r.result.vars.fqdn is defined else '') ~ ', vCenter names ' ~ r.name ~ ' with UUID ' ~ r.host_uuid ~ ' - not the same host (vmware_esxi_ssh_address_map, DNS); nothing was written', 'done': []}}) -%}
       {%-   elif st in ['unreachable', 'error'] -%}
       {%-     set _ = out.update({r.name: {'action': 'inspect', 'status': 'unknown', 'code': 'SA-VMCERT-26', 'reason': 'SA-VMCERT-26: the SSH step on ' ~ r.name ~ ' ended without a status (' ~ (r.result.detail or st) ~ '): the live pair is inspected and put back when it does not match', 'done': []}}) -%}
       {%-   else -%}
@@ -76,14 +76,22 @@
       {%- endfor -%}
       {{ out | to_json | from_json }}
 
+# SSH turned off on the host itself as the last command of play 4 when the job turned it on: the fallback for a host vCenter
+# cannot reach after its certificate changed (play 5's vCenter stop then finds it off already and says so)
 - name: ESXi SSH install | tell each host what play 4 does on it
   ansible.builtin.add_host:
     name: "{{ item.name }}"
-    _esx_finish_action: "{{ _esx_outcome[item.name].action }}"
+    _esx_finish_action: "{{ 'ssh_off' if (_esx_outcome[item.name].action == 'none' and _esx_ssh_off_host and item.result.status != 'skipped') else _esx_outcome[item.name].action }}"
     _esx_finish:
-      action: "{{ _esx_outcome[item.name].action }}"
+      action: "{{ 'ssh_off' if (_esx_outcome[item.name].action == 'none' and _esx_ssh_off_host and item.result.status != 'skipped') else _esx_outcome[item.name].action }}"
       stamp: "{{ item.result.vars.backup | default(_esx_stamp) }}"
       key_path: "{{ item.key_path }}"
+      host_uuid: "{{ item.host_uuid }}"
+      vc_name: "{{ item.vc_name }}"
+      new_sha256: "{{ item.cert.sha256 }}"
+      ssh_off: "{{ _esx_ssh_off_host }}"
+  vars:
+    _esx_ssh_off_host: "{{ (item.ssh_running is sameas false) and _esx_manage and _esx_off_after }}"
   loop: "{{ _esx_results }}"
   loop_control:
     label: "{{ item.name }}: {{ _esx_outcome[item.name].action }}"

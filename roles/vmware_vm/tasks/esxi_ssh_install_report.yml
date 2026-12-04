@@ -53,11 +53,11 @@
           {%-   set manual = 'on the host: copy /etc/vmware/ssl/rui.crt.' ~ stamp ~ '.bak and rui.key.' ~ stamp ~ '.bak over rui.crt and rui.key, /sbin/auto-backup.sh, /etc/init.d/hostd restart; /etc/init.d/vpxa restart; /etc/init.d/rhttpproxy restart, then reconnect the host in vCenter' -%}
           {%-   if o.action == 'clean' -%}
           {%-     set _ = out.update({r.name: {'status': 'installed', 'code': '', 'line': 'INSTALLED | ' ~ r.name ~ ' | serial ' ~ r.cert.serial ~ ', expires ' ~ r.cert.not_after ~ ', sha256 ' ~ r.cert.sha256 ~ ' | ' ~ (o.done | join('; ')) ~ ' | backup rui.crt/rui.key.' ~ stamp ~ '.bak kept on the host | ' ~ ('staged key removed' if f.status == 'cleaned' else 'staged key NOT removed (' ~ (f.detail or f.status) ~ '): remove ' ~ r.key_path ~ ' by hand')}}) -%}
-          {%-   elif o.action == 'put_back' or (o.action == 'inspect' and f.status in ['put_back', 'put_back_unsaved', 'put_back_failed', 'no_backup', 'inconsistent_no_backup', 'unreachable', 'error']) -%}
+          {%-   elif o.action == 'put_back' or (o.action == 'inspect' and f.status in ['put_back', 'put_back_unsaved', 'put_back_failed', 'no_backup', 'inconsistent_no_backup', 'not_serving', 'wrong_host', 'unreachable', 'error']) -%}
           {%-     if f.status == 'put_back' and b.status | default('') == 'verified' -%}
           {%-       set _ = out.update({r.name: {'status': 'failed', 'code': 'SA-VMCERT-29', 'line': 'PUT BACK | ' ~ r.name ~ ' | ' ~ o.reason ~ ' | the old certificate is back (' ~ (b.done | join('; ')) ~ ') | the staged key stays for another try [SA-VMCERT-29]'}}) -%}
           {%-     else -%}
-          {%-       set why = ('auto-backup.sh failed during the put-back: a reboot brings the failed pair back' if f.status == 'put_back_unsaved' else ('the put-back ran, but ' ~ (b.reason | default('the host did not come back'))) if f.status == 'put_back' else 'the put-back: ' ~ (f.detail or f.status)) -%}
+          {%-       set why = ('auto-backup.sh failed or is missing during the put-back: a reboot brings the failed pair back' if f.status == 'put_back_unsaved' else ('the put-back ran, but ' ~ (b.reason | default('the host did not come back'))) if f.status == 'put_back' else ('a rename failed during the put-back: ' ~ (f.vars.files | default('rui.crt/rui.key')) ~ ' left as they are, nothing restarted' if f.status == 'put_back_failed' else ('the live pair matches but port 443 does not serve it (' ~ (f.vars.served_sha256 | default('nothing')) ~ ') and it is not the new pair: nothing put back' if f.status == 'not_serving' else 'the put-back: ' ~ (f.detail or f.status)))) -%}
           {%-       set _ = out.update({r.name: {'status': 'failed', 'code': 'SA-VMCERT-30', 'line': 'FAILED | ' ~ r.name ~ ' | ' ~ o.reason ~ ' | ' ~ why ~ ' | ' ~ manual ~ ' [SA-VMCERT-30]'}}) -%}
           {%-     endif -%}
           {%-   elif o.action == 'inspect' and f.status == 'consistent' and (f.vars.cert_sha256 | default('')) == r.cert.sha256 and b.status | default('') == 'verified' -%}
@@ -133,7 +133,11 @@
       {%-   set _ = out.append('SSH STILL ON | ' ~ s.name ~ ' | ' ~ s.error) -%}
       {%- endfor -%}
       {%- for s in _esx_ssh_off.ssh | default([]) if s.status != 'failed' -%}
-      {%-   set _ = out.append('SSH | ' ~ s.name ~ ' | ' ~ s.status) -%}
+      {%-   set host_off = (_esx_finished | default({}))[s.name].vars.ssh_off | default('') == 'host' -%}
+      {%-   set _ = out.append('SSH | ' ~ s.name ~ ' | ' ~ s.status ~ (' (turned off on the host itself at the end of play 4; vCenter confirms)' if host_off else ' (through vCenter)')) -%}
+      {%- endfor -%}
+      {%- for s in _esx_ssh_off.ssh | default([]) if s.status == 'failed' and (_esx_finished | default({}))[s.name].vars.ssh_off | default('') == 'host' -%}
+      {%-   set _ = out.append('SSH | ' ~ s.name ~ ' | vCenter could not confirm; the host was told to turn SSH off itself (vim-cmd hostsvc/disable_ssh) as its last command') -%}
       {%- endfor -%}
       {%- if _esx_report_error | default('') -%}
       {%-   set _ = out.append('FAILED | the verification or the share step: ' ~ _esx_report_error) -%}

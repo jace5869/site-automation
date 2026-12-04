@@ -1,0 +1,4 @@
+#!/bin/sh
+# The fake vim-cmd: "hostsvc/disable_ssh" leaves a marker (the real one stops the SSH service; here sshd stays, so the test goes on).
+if [ "$1" = "hostsvc/disable_ssh" ]; then date > /etc/vmware/ssh-disabled-by-host; exit 0; fi
+echo "fake vim-cmd: only hostsvc/disable_ssh" >&2; exit 2

@@ -25,7 +25,7 @@
           {%-   set st = m.result.status -%}
           {%-   set why = {'unreachable': 'SSH to the host failed: ' ~ m.result.detail,
                            'pending_key': 'the host holds a pending key of another run (' ~ (m.result.vars.other | default('')) ~ '): install that certificate or set vmware_cert_request_replace_pending: true',
-                           'wrong_host': 'the host reached over SSH has UUID ' ~ (m.result.vars.uuid | default('?')) ~ ', vCenter names ' ~ m.name ~ ' with UUID ' ~ m.host_uuid ~ ' - not the same host (vmware_esxi_ssh_address_map, DNS); nothing was made',
+                           'wrong_host': 'the host reached over SSH has UUID ' ~ (m.result.vars.uuid | default('?')) ~ ((' and name fqdn=' ~ m.result.vars.fqdn ~ ' expected_name=' ~ m.result.vars.expected_name) if m.result.vars.fqdn is defined else '') ~ ', vCenter names ' ~ m.name ~ ' with UUID ' ~ m.host_uuid ~ ' - not the same host (vmware_esxi_ssh_address_map, DNS); nothing was made',
                            'error': 'the CSR step failed on the host: ' ~ m.result.detail}[st] | default('the host said ' ~ st ~ ' ' ~ (m.result.detail or '')) -%}
           {%-   set code = {'pending_key': 'SA-VMCERT-19', 'wrong_host': 'SA-VMCERT-33'}[st] | default('SA-VMCERT-26') -%}
           {%-   set _ = out.append({'name': m.name, 'code': code, 'reason': code ~ ': ' ~ m.name ~ ': ' ~ why}) -%}
@@ -104,7 +104,9 @@
       {%-   set _ = out.append('SSH STILL ON | ' ~ s.name ~ ' | ' ~ s.error) -%}
       {%- endfor -%}
       {%- for s in _esx_ssh_off.ssh | default([]) if s.status != 'failed' -%}
-      {%-   set _ = out.append('SSH | ' ~ s.name ~ ' | ' ~ s.status) -%}
+      {%-   set m = _esx_made | default([]) | selectattr('name', 'equalto', s.name) | first | default({}) -%}
+      {%-   set host_off = (m.result.vars.ssh_off | default('')) == 'host' -%}
+      {%-   set _ = out.append('SSH | ' ~ s.name ~ ' | ' ~ s.status ~ (' (turned off on the host itself as the CSR script ended; vCenter confirms)' if host_off else ' (through vCenter)')) -%}
       {%- endfor -%}
       {%- if _esx_written.zip | default('') -%}
       {%-   set _ = out.append('ZIP | ' ~ _esx_written.zip ~ ' | the CSRs and request.json for the PKI') -%}
