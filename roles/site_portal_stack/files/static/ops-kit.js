@@ -7,10 +7,11 @@
         OpsKit.tiles(el, defs, activeKey, onPick)            KPI tiles: click one to filter (tone: blue|violet|teal|ok|red|amber|slate)
         OpsKit.live(el, {reads, left, refresh, zone})         the LIVE / STALE / REPORT DB / NOT READ pill with read time, age and the countdown
         OpsKit.table(el, {cols, rows, state, ...})            the data table from a column config (see COLUMN below)
-        OpsKit.flowMap(svg, popEl, {nodes, edges, ...})       source -> destination strip: nodes by site, lines with count + worst state, moving dashes
+        OpsKit.flowMap(svg, popEl, {nodes, edges, ...})       source -> destination strip: nodes by site (node: {name, site, sub?, cls?}), lines with count + worst state, moving dashes
         OpsKit.crossHighlight(tableEl, map)                   hover a row: its line lights; hover a line: its rows light
         OpsKit.columnsMenu(btn, menu, cols, state, onChange)  the Columns show/hide menu (remembered in localStorage)
         OpsKit.motion(btn, root, key)                         the Motion on/off button (off with prefers-reduced-motion)
+        OpsKit.collapsible(card, {key, what, summary})       a card folds to its header line + a one-line summary (remembered per browser)
         OpsKit.search(rows, q, fields)                        every word of q must match one of the row's fields
         OpsKit.select(el, options, value, allLabel)           a filter select (chip look) from [{value, label}]
         OpsKit.chip(st, text, title)                          a status chip (ok | warning | critical | unknown | info | src)
@@ -275,12 +276,12 @@
       var label = b.site === "?" ? (o.unknownLabel || "Not read") : b.site === "No site" ? (o.noSiteLabel || "Systems") : (o.siteLabel || "Site ") + b.site;
       s += '<rect class="ok-site" x="' + b.x + '" y="' + b.y + '" width="' + b.w + '" height="' + b.h + '" rx="10"/><text class="ok-site-l" x="' + (b.x + 10) + '" y="' + (b.y + 17) + '">' + K.esc(label) + " · " + b.n + '</text>';
     });
-    o.nodes.map(function (c) { return [c.name, c.site || "No site"]; }).concat(nodes["?"] ? [["?", "?"]] : []).forEach(function (pair) {
-      var name = pair[0], site = pair[1], p = nodes[name], cx = p[0], cy = p[1];
+    o.nodes.map(function (c) { return [c.name, c.site || "No site", c]; }).concat(nodes["?"] ? [["?", "?", {}]] : []).forEach(function (pair) {
+      var name = pair[0], site = pair[1], cfg = pair[2] || {}, p = nodes[name], cx = p[0], cy = p[1];
       var short = name.length > 18 ? name.slice(0, 17) + "…" : name;
-      s += '<g class="ok-node' + (o.selected === name ? " sel" : "") + '" data-node="' + K.esc(name) + '" tabindex="0" role="button" aria-label="Filter by ' + K.esc(name) + '"><title>' + K.esc(name === "?" ? (o.unknownTitle || "not read") : name + " · click to filter") + '</title>' +
+      s += '<g class="ok-node' + (o.selected === name ? " sel" : "") + (cfg.cls ? " " + K.esc(cfg.cls) : "") + '" data-node="' + K.esc(name) + '" tabindex="0" role="button" aria-label="Filter by ' + K.esc(name) + '"><title>' + K.esc(name === "?" ? (o.unknownTitle || "not read") : name + " · click to filter") + '</title>' +
         '<rect x="' + (cx - NODE_W / 2) + '" y="' + (cy - NODE_H / 2) + '" width="' + NODE_W + '" height="' + NODE_H + '" rx="8"/><text x="' + cx + '" y="' + (cy - 2) + '" text-anchor="middle">' + K.esc(name === "?" ? "not read" : short) + '</text>' +
-        '<text class="nsub" x="' + cx + '" y="' + (cy + 12) + '" text-anchor="middle">' + K.esc(name === "?" ? (o.unknownSub || "") : (site === "No site" ? (o.nodeWord || "") : site)) + '</text></g>';
+        '<text class="nsub" x="' + cx + '" y="' + (cy + 12) + '" text-anchor="middle">' + K.esc(name === "?" ? (o.unknownSub || "") : cfg.sub ? cfg.sub : (site === "No site" ? (o.nodeWord || "") : site)) + '</text></g>';
     });
     var lines = "", seenPair = {}, placed = [];
     var nodeBoxes = Object.keys(nodes).map(function (n) { return [nodes[n][0] - NODE_W / 2, nodes[n][1] - NODE_H / 2, nodes[n][0] + NODE_W / 2, nodes[n][1] + NODE_H / 2]; });
@@ -350,6 +351,36 @@
       fromTable: function (edge, id) { map.highlight(edge); K.tableHighlight(tableEl, edge, id); },
       fromMap: function (edge) { K.tableHighlight(tableEl, edge); }
     };
+  };
+
+  // ---------- a collapsible card ----------
+  // K.collapsible(card, {key, summary}) - the card's header (.ok-card-hd) gets a chevron button "Hide <what>" / "Show <what>"
+  // (aria-expanded); collapsed = the header line only, with summary() (one line of text) next to the title; the state is
+  // remembered per browser under key (localStorage, try/catch), open by default. Returns {set(open), refresh()} - call
+  // refresh() after a render to update the summary text.
+  K.collapsible = function (card, o) {
+    var hd = card.querySelector(".ok-card-hd"), body = Array.prototype.filter.call(card.children, function (c) { return c !== hd; });
+    var what = o.what || "details", open = K.lsGet(o.key) !== "0";
+    var btn = document.createElement("button"), sum = document.createElement("span");
+    btn.type = "button"; btn.className = "ok-btn ok-collapse"; btn.setAttribute("aria-controls", o.key);
+    sum.className = "ok-collapse-sum";
+    hd.insertBefore(sum, hd.children[1] || null);
+    hd.appendChild(btn);
+    var api = {};
+    api.refresh = function () {
+      body.forEach(function (el) { el.hidden = !open; });
+      Array.prototype.forEach.call(hd.querySelectorAll(".ok-hint, .ok-legend"), function (el) { el.hidden = !open; });
+      card.classList.toggle("ok-collapsed", !open);
+      btn.setAttribute("aria-expanded", open ? "true" : "false");
+      btn.textContent = (open ? "\u25B4 Hide " : "\u25BE Show ") + what;
+      btn.title = open ? "Fold the " + what + " away (remembered in this browser)" : "Show the " + what;
+      sum.textContent = open ? "" : (o.summary ? o.summary() : "");
+      sum.hidden = open;
+    };
+    api.set = function (v) { open = !!v; K.lsSet(o.key, open ? "1" : "0"); api.refresh(); };
+    btn.addEventListener("click", function () { api.set(!open); });
+    api.refresh();
+    return api;
   };
 
   window.OpsKit = K;

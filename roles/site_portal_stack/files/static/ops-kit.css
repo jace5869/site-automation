@@ -154,3 +154,11 @@ table.ok-t { width: 100%; border-collapse: collapse; table-layout: fixed; font-s
 .ok-root.ok-colhide-lag .ok-c-lag, .ok-root.ok-colhide-pol .ok-c-pol, .ok-root.ok-colhide-kind .ok-c-kind, .ok-root.ok-colhide-name .ok-c-name,
 .ok-root.ok-colhide-site .ok-c-site, .ok-root.ok-colhide-size .ok-c-size, .ok-root.ok-colhide-used .ok-c-used, .ok-root.ok-colhide-note .ok-c-note { display: none; }
 
+.ok-collapse { margin-left: auto; }
+.ok-collapse-sum { font: 600 12px var(--ok-sans); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.ok-card.ok-collapsed .ok-card-hd { border-bottom: 0; }
+.ok-dbmark { color: var(--ok-unk); }
+.ok-dbmark.stale { color: var(--ok-warn); }
+.ok-node.db rect { stroke-dasharray: 5 3; stroke: var(--ok-unk); }
+.ok-node.db.stale rect { stroke: var(--ok-warn-bar); }
+.ok-node.unread rect { stroke-dasharray: 3 3; stroke: var(--ok-crit); fill: var(--ok-crit-bg); }

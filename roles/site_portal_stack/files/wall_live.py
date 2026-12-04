@@ -648,15 +648,43 @@ ONTAP_GETS = (
     ("snapmirror", "/api/snapmirror/relationships", "source.path,destination.path,state,healthy,lag_time,unhealthy_reason,"
                                                      "source.svm.name,source.cluster.name,destination.svm.name,destination.cluster.name,"
                                                      "policy.name,policy.type,transfer.state,transfer.bytes_transferred,transfer.end_time", ""),
-    # 1.157.0: the source side for the SnapMirror page - a destination cluster not read is seen from here
+)
+# 1.157.0: the SnapMirror page's extra reads, BEST-EFFORT and ISOLATED (any failure - HTTP 4xx/5xx, timeout, an older ONTAP -
+# only marks that one as not read; the destination read, the other parts and the wall's logins are never touched):
+# the source side (a destination cluster not configured here is still listed) and the cluster schedules (the lag check)
+ONTAP_EXTRA_GETS = (
     ("snapmirror_src", "/api/snapmirror/relationships", "source.path,destination.path,source.svm.name,source.cluster.name,"
                                                          "destination.svm.name,destination.cluster.name,policy.type", "list_destinations_only=true"),
+    ("schedules", "/api/cluster/schedules", "name,type,cron,interval", ""),
 )
 # 1.157.0: fields ONTAP 9.11+ has (an older ONTAP refuses a field it does not know - never asked there)
 SNAPMIRROR_FIELDS_911 = ",transfer_schedule.name,transfer.total_duration,total_transfer_bytes,total_transfer_duration,last_transfer_type"
 BAD_STATES = ("offline", "restricted", "error", "mixed", "nvfail", "space_error", "foreign_lun_error", "aggregate_offline", "volume_offline")
 ONTAP_PAGE = 1000
 ONTAP_MAX_PAGES = 1000                  # pages one collection may take; a next link still there after them: the collection failed
+
+
+def schedule_seconds(sch):
+    """a cluster schedule ({name, type, cron, interval}) -> about how often it runs (seconds), None when not known
+    (the report's plugins/filter/ontap_live_filters.period_seconds, kept in step)"""
+    if not isinstance(sch, dict):
+        return None
+    if sch.get("interval"):
+        return iso_seconds(sch["interval"])
+    cron = sch.get("cron")
+    if not isinstance(cron, dict) or not cron:
+        return None
+    mins, hours = cron.get("minutes") or [], cron.get("hours") or []
+    days, wdays, months = cron.get("days") or [], cron.get("weekdays") or [], cron.get("months") or []
+    if months:
+        return 365 * 86400 // max(1, len(months))
+    if days:
+        return 30 * 86400 // max(1, len(days))
+    if wdays:
+        return 7 * 86400 // max(1, len(wdays))
+    if hours:
+        return 86400 // max(1, len(hours))
+    return 3600 // max(1, len(mins)) if mins else 60
 
 
 def iso_seconds(text):
@@ -783,6 +811,14 @@ class OntapSource(object):
             if k == "snapmirror" and version >= (9, 11):
                 f += SNAPMIRROR_FIELDS_911
             got[k] = one(k, lambda path=path, f=f, x=x: self.records(path, f, x))
+        for k, path, f, x in ONTAP_EXTRA_GETS:
+            try:
+                got[k] = self.records(path, f, x)
+            except NotSent:
+                raise
+            except Exception as e:  # pylint: disable=broad-except  - best effort (a 4xx/5xx too): never the poll's result or the login's state
+                failed[k] = short(e)
+                got[k] = None
         vols = got.get("volumes") or []
         if any(_g(v, "nas.path") for v in vols):
             try:
@@ -864,6 +900,7 @@ class OntapSource(object):
                                                        "sched": _g(m, "transfer_schedule.name", "") or "",
                                                        "total_bytes": _int(m.get("total_transfer_bytes"), None), "total_secs": iso_seconds(m.get("total_transfer_duration")),
                                                        "last_type": str(m.get("last_transfer_type") or "")}),
+            "schedules": None if got.get("schedules") is None else dict((str(x.get("name") or ""), schedule_seconds(x)) for x in got["schedules"] if isinstance(x, dict)),
             "snapmirror_src": rows("snapmirror_src", lambda m: {"src": _g(m, "source.path", "") or "", "dst": _g(m, "destination.path", "") or "",
                                                                "src_svm": _g(m, "source.svm.name", "") or "", "src_cluster": _g(m, "source.cluster.name", "") or "",
                                                                "dst_svm": _g(m, "destination.svm.name", "") or "", "dst_cluster": _g(m, "destination.cluster.name", "") or "",

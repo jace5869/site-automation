@@ -1,4 +1,4 @@
-/* 1.157.0: Operations > SnapMirror - every relationship, table first with a slim map strip (mockup A), built with ops-kit.js
+/* 1.157.0: Operations > SnapMirror - every relationship of the live ONTAP reads, table first with a slim map strip (mockup A), built with ops-kit.js
    (its header says how). This file is only: the fetch (/portal/api/ops/snapmirror, again every 45 s), the tile and column
    configs, the page's filters (system, type, mirror state, seen side, search) and the map's node/edge mapping. Read-only. */
 (function () {
@@ -24,7 +24,8 @@
     {key: "health", label: "Health", kind: "html", width: "8%", prio: 1, sort: function (r) { return K.RANK[r.st] * 1e9 + (r.transferring ? 0 : 1e8) - (r.lag || 0); },
      cell: function (r) {
        return '<span class="ok-hb ' + esc(r.st) + '" title="' + esc(wordOf(r) + (r.stale ? " · stale read" : "")) + '"><span class="ok-dot ' + esc(r.st) + '"></span><span class="w">' + esc(wordOf(r)) + '</span></span>' +
-         (r.stale ? '<span class="ok-sub" title="the read is stale">stale</span>' : "") +
+         (r.from === "report_db" ? '<span class="ok-sub ok-dbmark' + (r.stale ? " stale" : "") + '" title="no live read of this cluster: from the report database, read ' + esc(fmt.time(r.read_at, S.doc.zone)) + (r.age_s != null ? " (" + esc(fmt.ago(r.age_s)) + ")" : "") + (r.stale ? " - stale" : "") + '">report DB · ' + esc(fmt.time(r.read_at, S.doc.zone)) + (r.age_s != null ? " (" + esc(fmt.ago(r.age_s)) + ")" : "") + '</span>' :
+           (r.stale ? '<span class="ok-sub" title="the read is stale">stale</span>' : "")) + (r.both ? '<span class="ok-sub" title="' + esc(r.both) + '">' + esc(r.both) + '</span>' : "") +
          (r.seen === "source" ? K.chip("src", "source only", "listed by the source cluster only - its destination cluster is not read") : "");
      }},
     {key: "type", label: "Type", kind: "name", width: "7%", prio: 2, sort: function (r) { return r.kind + " " + r.type; },
@@ -78,10 +79,10 @@
   function shell() {
     root.innerHTML =
       '<div class="sm-hd"><h1>SnapMirror relationships</h1><span class="sm-scope" id="sm-scope"></span>' +
-      '<span class="ok-live" id="sm-live" title="Read from ONTAP live (then the report database); the page asks again every ' + REFRESH + ' s"><b></b><span id="sm-live-t">reading…</span></span>' +
+      '<span class="ok-live" id="sm-live" title="Read from ONTAP live - the VI & NetApp dashboard\'s reads; the page asks again every ' + REFRESH + ' s"><b></b><span id="sm-live-t">reading…</span></span>' +
       '<button type="button" class="ok-btn" id="sm-mot" aria-pressed="true" title="Moving dashes and stripes show transfers; off with the system\'s reduced-motion setting">▶ Motion on</button></div>' +
       '<div class="ok-tiles" id="sm-tiles" role="group" aria-label="Summary - click a tile to filter"></div>' +
-      '<div class="ok-card"><div class="ok-card-hd"><h2>Clusters and sites</h2><span class="ok-hint">source → destination lines: count · worst state · hover a row or a line to match them · click a line to pin its list · click a cluster to filter</span>' +
+      '<div class="ok-card" id="sm-mapcard"><div class="ok-card-hd"><h2>Clusters and sites</h2><span class="ok-hint">source → destination lines: count · worst state · hover a row or a line to match them · click a line to pin its list · click a cluster to filter</span>' +
       '<span class="ok-legend"><span><i class="ok-sw ok"></i>healthy</span><span><i class="ok-sw warn"></i>warning</span><span><i class="ok-sw crit"></i>failed</span><span><i class="ok-sw unk"></i>not read</span><span><i class="ok-sw flow"></i>transferring</span></span></div>' +
       '<div class="ok-mapbox"><svg class="ok-map" id="sm-map" role="img" aria-label="Clusters with SnapMirror lines"></svg><div class="ok-pop" id="sm-pop" hidden></div></div>' +
       '<div class="sm-mstat" id="sm-mstat"></div></div>' +
@@ -106,6 +107,14 @@
     K.motion(document.getElementById("sm-mot"), root, "sm.motion");
     K.columnsMenu(document.getElementById("sm-colsbtn"), document.getElementById("sm-colsmenu"), COLS, S.t, function () { K.lsSet("sm.cols", JSON.stringify(S.t.cols)); K.applyCols(root, COLS, S.t); });
     K.applyCols(root, COLS, S.t);
+    mapCard = K.collapsible(document.getElementById("sm-mapcard"), {key: "sm.map", what: "map", summary: mapSummary});
+  }
+  var mapCard = null;
+  function mapSummary() {
+    if (!S.doc) { return ""; }
+    var sites = {}; S.doc.clusters.forEach(function (c) { if (c.site) { sites[c.site] = 1; } });
+    var c = S.doc.counts;
+    return S.doc.clusters.length + " clusters \u00B7 " + Object.keys(sites).length + " sites \u00B7 " + S.doc.edges.length + " lines" + (c.critical ? " \u00B7 " + c.critical + " failed" : "") + (c.warning ? " \u00B7 " + c.warning + " warning" : "") + (c.clusters_not_read ? " \u00B7 " + c.clusters_not_read + " not read" : "");
   }
 
   // ---------- tiles ----------
@@ -114,11 +123,16 @@
     var c = function (fn) { return base.filter(fn).length; };
     var ok = c(function (r) { return r.st === "ok" && !r.transferring; }), crit = c(function (r) { return r.st === "critical"; }), lag = c(function (r) { return r.word === "Lagging"; });
     var xfer = c(function (r) { return r.transferring; }), unk = c(function (r) { return r.st === "unknown"; });
-    if (basis === "total_bytes" || basis === "last_size") { capSum = base.reduce(function (s, r) { return r[basis] != null ? s + r[basis] : s; }, 0); }
+    var withV = 0, withoutV = 0;
+    if (basis === "total_bytes" || basis === "last_size") {
+      capSum = base.reduce(function (s, r) { if (r[basis] != null) { withV += 1; return s + r[basis]; } withoutV += 1; return s; }, 0);
+      if (!withV) { capSum = null; }                 // no shown row has a size: "?", never 0 B
+    }
     K.tiles(document.getElementById("sm-tiles"), [
-      {key: "all", tone: "blue", label: "Relationships", value: n, sub: unk ? unk + " not read" : "every type", foot: "click: show all", title: "Every relationship the live reads and the report database know"},
-      {key: "cap", tone: "violet", static: true, label: "Replicated capacity", value: capSum == null ? "?" : fmt.bytes(capSum), sub: basis === "total_bytes" ? "total bytes transferred" : basis === "last_size" ? "sum of last transfer sizes" : "not read",
-       foot: basis === "total_bytes" ? "ONTAP total bytes" : basis === "last_size" ? "total bytes not read" : "older ONTAP or run", title: cap.label || ""},
+      {key: "all", tone: "blue", label: "Relationships", value: n, sub: (unk ? unk + " unknown" : "every type") + (S.doc.counts.clusters_not_read ? " \u00B7 " + S.doc.counts.clusters_not_read + " cluster(s) not read" : ""), foot: "click: show all", title: "Every relationship the live ONTAP reads know" + (S.doc.not_read.length ? " - not read: " + S.doc.not_read.join(", ") : "")},
+      {key: "cap", tone: "violet", static: true, label: "Replicated capacity", value: capSum == null ? "?" : (withoutV ? "\u2265 " : "") + fmt.bytes(capSum),
+       sub: capSum == null ? "no size read" : (withoutV ? withoutV + " without size \u00B7 " : "") + (basis === "total_bytes" ? "total bytes transferred" : "sum of last transfer sizes"),
+       foot: basis === "total_bytes" ? "ONTAP total bytes" : basis === "last_size" ? "total bytes not read" : "older ONTAP", title: (cap.label || "") + (withoutV ? " - " + withoutV + " shown relationship(s) have no size" : "")},
       {key: "xfer", tone: "teal", label: "Transferring now", value: xfer, sub: "live · refresh " + REFRESH + " s", foot: "click to filter", title: "Relationships with a transfer running"},
       {key: "ok", tone: "ok", label: "Healthy", value: ok, sub: (n ? Math.round(ok / n * 100) + "%" : "-") + " of relationships", foot: "click to filter", title: "Healthy, idle, inside the lag limits"},
       {key: "crit", tone: "red", label: "Failed / unhealthy", value: crit, sub: "broken off, unhealthy", foot: "click to filter", title: "Critical relationships"},
@@ -151,6 +165,10 @@
     document.getElementById("sm-count").textContent = list.length + " of " + S.doc.rows.length + " relationships";
     var L = lims(), foot = ["<span>Lag limits: warn " + L.warn_h + " h · crit " + L.crit_h + " h · or over twice the schedule</span><span class=\"wrap\">Limits from " + esc(L.source || "the dashboard's setting") + "</span>"];
     if (S.doc.counts.source_only) { foot.push("<span>" + S.doc.counts.source_only + " seen from the source only</span>"); }
+    if (S.doc.counts.both) { foot.push("<span>" + S.doc.counts.both + " reported by both sides</span>"); }
+    S.doc.not_read.forEach(function (c) { var rd = S.doc.reads.filter(function (x) { return x.cluster === c; })[0] || {}; foot.push('<span class="ok-lagv warning">cluster ' + esc(c) + " not read" + (rd.at ? " (last good read " + esc(fmt.time(rd.at, S.doc.zone)) + ")" : "") + "</span>"); });
+    if (S.doc.counts.db_rows) { foot.push('<span class="ok-dbmark">' + S.doc.counts.db_clusters + " cluster(s) without a live read: " + S.doc.counts.db_rows + " row(s) from the report database</span>"); }
+    if (S.doc.counts.incomplete) { foot.push('<span class="ok-lagv warning">list incomplete: ' + S.doc.rows.length + "+ relationships</span>"); }
     if (S.doc.capped) { foot.push('<span class="ok-lagv critical">List cut at ' + S.doc.max_rows + " relationships</span>"); }
     foot.push("<span>Read-only: this board is for information</span>");
     document.getElementById("sm-foot").innerHTML = foot.join("");
@@ -160,7 +178,8 @@
   function renderMap() {
     var svg = document.getElementById("sm-map"), pop = document.getElementById("sm-pop");
     map = K.flowMap(svg, pop, {
-      nodes: S.doc.clusters, edges: S.doc.edges, selected: S.sys, nodeWord: "cluster", unknownLabel: "Destination not read", unknownSub: "destination", unknownTitle: "destination cluster not read",
+      nodes: S.doc.clusters.map(function (c) { return c.from === "report_db" ? {name: c.name, site: c.site, sub: "report DB " + fmt.time(c.read_at, S.doc.zone) + (c.stale ? " stale" : ""), cls: "db" + (c.stale ? " stale" : "")} : (c.read === false ? {name: c.name, site: c.site, sub: "not read", cls: "unread"} : c); }),
+      edges: S.doc.edges, selected: S.sys, nodeWord: "cluster", unknownLabel: "Destination not read", unknownSub: "destination", unknownTitle: "destination cluster not read",
       onPick: function (c) { S.sys = S.sys === c ? "all" : c; render(); },
       onHover: function (edge) { if (cross) { cross.fromMap(edge); } },
       popHtml: function (e, pinned) {
@@ -176,11 +195,12 @@
     });
     cross = K.crossHighlight(document.getElementById("sm-t"), map);
     var sites = {}; S.doc.clusters.forEach(function (c) { if (c.site) { sites[c.site] = 1; } });
+    if (mapCard) { mapCard.refresh(); }
     document.getElementById("sm-mstat").innerHTML = '<div title="clusters with relationships">Clusters<b>' + S.doc.clusters.length + '</b></div><div title="sites by the wall\'s site pattern">Sites<b>' + Object.keys(sites).length + '</b></div><div title="source → destination lines">Lines<b>' + S.doc.edges.length + '</b></div>';
   }
   function renderScope() {
     var tot = S.doc.rows.length, vis = rows().length, live = S.doc.reads.filter(function (x) { return x.source === "live" && x.state === "ok"; }).length;
-    document.getElementById("sm-scope").textContent = (S.doc.source === "live" ? "Live from ONTAP (" + live + " clusters)" : S.doc.source === "report_db" ? "From the report database (no live ONTAP source)" : "No source read") +
+    document.getElementById("sm-scope").textContent = (S.doc.source === "live" ? "Live from ONTAP (" + live + " clusters read)" : "No ONTAP cluster read") +
       " · " + tot + " relationships · showing " + vis + (S.sys !== "all" ? " · system " + S.sys : "");
   }
   function renderReads() {
@@ -189,7 +209,7 @@
     d.querySelector("summary").textContent = "Sources: " + S.doc.reads.length + " read" + (errs.length ? " · " + errs.length + " note(s)" : "") + " · details";
     d.querySelector("ul").innerHTML = S.doc.reads.map(function (x) {
       return "<li><b>" + esc(x.name) + "</b> · " + esc(x.state) + (x.at ? " · " + esc(fmt.time(x.at, S.doc.zone)) + " (" + esc(fmt.ago(x.age_s)) + ")" : "") + (x.fresh === "stale" ? " · stale" : "") +
-        (x.rows_added != null ? " · " + x.rows_added + " row(s) only here" : "") + (x.why ? " · " + esc(x.why) : "") + "</li>";
+        (x.rows_added != null ? " · " + x.rows_added + " row(s) for " + (x.clusters || []).length + " cluster(s) without a live read" + (x.setting ? " · stale after " + x.old_minutes + " min (" + esc(x.setting) + ")" : "") : "") + (x.why ? " · " + esc(x.why) : "") + "</li>";
     }).join("") + errs.map(function (e) { return '<li class="ok-lagv warning">' + esc(e) + "</li>"; }).join("");
   }
   function render() { fillSelects(); renderTiles(); renderMap(); renderTable(); renderScope(); renderReads(); }

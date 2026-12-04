@@ -80,18 +80,23 @@ def period_seconds(s):
     return 3600 // max(1, len(mins)) if mins else 60
 
 
-SM_ALL_MAX = 20000                      # relationships the SnapMirror page's own list keeps (every one, problems first)
-
-
 def _split_path(path):
-    """'svm1:vol1', 'svm1:' (SVM-DR), 'cluster-a://svm1/vol1' -> (cluster, svm, volume)"""
+    """'svm1:vol1', 'svm1:' (SVM-DR), 'cluster-a://svm1/vol1', 'cluster-a:svm1:vol1' -> (cluster, svm, volume)"""
     p = str(path or "").strip()
     cl = ""
     if "://" in p:
         cl, p = p.split("://", 1)
         p = p.replace("/", ":", 1)
-    svm, _, vol = p.partition(":")
-    return cl, svm, vol
+    parts = p.split(":")
+    if len(parts) > 2:                                         # a cluster name in front: the last two parts are the path
+        cl, parts = cl or parts[0], parts[-2:]
+    return cl, parts[0], parts[1] if len(parts) > 1 else ""
+
+
+def _norm_path(path):
+    """the dedupe form: svm:volume, no cluster, case folded"""
+    _, svm, vol = _split_path(path)
+    return "%s:%s" % (svm.casefold(), vol.casefold())
 
 
 def _num(v):
@@ -129,6 +134,28 @@ def sm_kind(path_src, path_dst, typ, ptype):
     return "Mirror"
 
 
+def sm_judge(state, healthy, lag_s, status, per_s, warn_s, crit_s):
+    """THE SnapMirror health rule - the same text as the portal's snapmirror_page.judge (the SnapMirror page and the VI & NetApp
+    dashboard's live rows; the portal cannot import a filter plugin, tests/test_snapmirror_page.py keeps the two equal):
+    broken off, healthy false, or lag >= the critical limit = critical; lag >= the warning limit or over twice the schedule
+    period, paused, quiesced, uninitialized, out of sync = warning; health and lag both not read = unknown (grey, never green -
+    a running transfer alone is "Transferring" but still unknown); a running transfer = ok "Transferring"; else ok "Healthy"."""
+    st_l = str(state or "").lower().replace("-", "_")
+    status_l = str(status or "").lower()
+    transferring = "transferring" in status_l or status_l in ("finalizing", "preparing")
+    lag = float(lag_s) if isinstance(lag_s, (int, float)) and not isinstance(lag_s, bool) else None
+    behind = lag is not None and (lag >= warn_s or (per_s and lag > 2 * per_s))
+    if healthy is False or st_l == "broken_off" or (lag is not None and lag >= crit_s):
+        return "critical", "Broken off" if st_l == "broken_off" else ("Unhealthy" if healthy is False else "Lagging")
+    if behind or st_l in ("paused", "quiesced", "uninitialized", "out_of_sync"):
+        return "warning", "Lagging" if behind else st_l.replace("_", " ").capitalize()
+    if healthy is None and lag is None:
+        return "unknown", "Transferring" if transferring else "Unknown"
+    if transferring:
+        return "ok", "Transferring"
+    return "ok", "Healthy"
+
+
 def _sm_row(r, cli, c, scheds, lw, lc):
     """one SnapMirror record (CLI or REST) read on its destination cluster c -> the page's row"""
     if cli:
@@ -156,26 +183,16 @@ def _sm_row(r, cli, c, scheds, lw, lc):
     src_svm, dst_svm = src_svm or ps, dst_svm or pd
     src_cl = src_cl or pc_s or ("" if cli else c["_name"])     # REST leaves the local side's cluster out: it is the reader; the CLI never says
     dst_cl = dst_cl or pc_d or c["_name"]                      # read on the destination cluster
-    st_l, status_l = str(state).lower().replace("-", "_"), str(status).lower()
     per = scheds.get(sched) if sched else None
-    transferring = "transferring" in status_l or status_l in ("finalizing", "preparing")
-    if healthy is False or st_l == "broken_off" or (lag is not None and lag >= lc):
-        st, word = "critical", "Broken off" if st_l == "broken_off" else ("Unhealthy" if healthy is False else "Lagging")
-    elif (lag is not None and (lag >= lw or (per and lag > 2 * per))) or st_l in ("paused", "quiesced", "uninitialized", "out_of_sync"):
-        st, word = "warning", "Lagging" if lag is not None and (lag >= lw or (per and lag > 2 * per)) else st_l.replace("_", " ").capitalize()
-    elif transferring:
-        st, word = "ok", "Transferring"
-    elif healthy is None and lag is None and not state:
-        st, word = "unknown", "Not read"                     # nothing of its health read: never green
-    else:
-        st, word = "ok", "Healthy"
+    st, word = sm_judge(state, healthy, lag, status, per, lw, lc)
+    transferring = word == "Transferring"
     ptxt = ""
     if transferring and prog not in (None, ""):
         ptxt = "%s moved so far" % OF.human_bytes(prog) if str(prog).isdigit() else str(prog)
     return {"st": st, "word": word, "src": src or "", "dst": dst or "", "dc": c["_name"], "addr": c.get("address") or "", "state": str(state), "why": str(why)[:300] or ptxt,
             "lag": lag, "sched": sched, "per": per, "last": _iso(OF.parse_time(last)),
             # 1.157.0: the SnapMirror page's fields
-            "policy": str(policy), "ptype": str(ptype), "type": str(typ).upper() if cli else str(typ), "kind": sm_kind(src, dst, typ, ptype),
+            "healthy": healthy, "policy": str(policy), "ptype": str(ptype), "type": str(typ).upper() if cli else str(typ), "kind": sm_kind(src, dst, typ, ptype),
             "src_cluster": src_cl, "src_svm": src_svm, "src_vol": pv, "dst_cluster": dst_cl, "dst_svm": dst_svm, "dst_vol": pvd,
             "status": str(status), "prog": _num(prog), "last_size": last_size, "last_dur": last_dur,
             "total_bytes": total_bytes, "total_secs": total_secs, "last_type": str(last_type), "seen": "destination"}
@@ -197,7 +214,7 @@ def _sm_src_row(r, cli, c):
     pc_s, ps, pv = _split_path(src)
     pc_d, pd, pvd = _split_path(dst)
     transferring = "transferring" in str(status).lower()
-    return {"st": "unknown", "word": "Transferring" if transferring else "Not read", "src": src or "", "dst": dst or "", "dc": c["_name"], "addr": c.get("address") or "",
+    return {"st": "unknown", "word": "Transferring" if transferring else "Unknown", "src": src or "", "dst": dst or "", "dc": c["_name"], "addr": c.get("address") or "",
             "state": "", "why": "seen from the source only (destination cluster not read)", "lag": None, "sched": "", "per": None, "last": "",
             "policy": "", "ptype": str(ptype), "type": str(typ).upper() if cli else str(typ), "kind": sm_kind(src, dst, typ, ptype),
             "src_cluster": src_cl or pc_s or c["_name"], "src_svm": src_svm or ps, "src_vol": pv, "dst_cluster": dst_cl or pc_d, "dst_svm": dst_svm or pd, "dst_vol": pvd,
@@ -207,11 +224,14 @@ def _sm_src_row(r, cli, c):
 
 def _snapmirror(up, o):
     lw, lc = float(o.get("lag_warn_hours", 24)) * 3600, float(o.get("lag_crit_hours", 48)) * 3600
-    rows, errs, n, src_rows = [], [], 0, []
+    rows, errs, n, src_rows, truncated = [], [], 0, [], False
     for c in up:
         cli = _recs(c, "snapmirror_cli")
         recs = cli or _recs(c, "snapmirror")
         errs += _err(c, ["snapmirror_cli"] if cli else ["snapmirror_cli", "snapmirror"])
+        for k in ("snapmirror_cli", "snapmirror", "snapmirror_src_cli", "snapmirror_src"):
+            if ((c.get("data") or {}).get(k) or {}).get("truncated"):
+                truncated = True                               # a page left unread: the list is incomplete, never silently whole
         scheds = dict((s.get("name"), period_seconds(s)) for s in _recs(c, "schedules"))
         for r in recs:
             n += 1
@@ -220,10 +240,10 @@ def _snapmirror(up, o):
         scli = _recs(c, "snapmirror_src_cli")
         for r in scli or _recs(c, "snapmirror_src"):
             src_rows.append(_sm_src_row(r, bool(scli), c))
-    seen = set((x["src"].lower(), x["dst"].lower()) for x in rows)
+    seen = set((_norm_path(x["src"]), _norm_path(x["dst"])) for x in rows)
     src_only = 0
     for x in src_rows:
-        k = (x["src"].lower(), x["dst"].lower())
+        k = (_norm_path(x["src"]), _norm_path(x["dst"]))
         if k in seen:
             continue
         seen.add(k)
@@ -234,7 +254,10 @@ def _snapmirror(up, o):
     counts = {"all": len(rows), "broken": sum(1 for x in rows if x["st"] == "critical"), "lagging": sum(1 for x in rows if x["st"] == "warning"),
               "transferring": sum(1 for x in rows if x["word"] == "Transferring"), "source_only": src_only,
               "unknown": sum(1 for x in rows if x["st"] == "unknown"), "healthy": sum(1 for x in rows if x["st"] == "ok" and x["word"] != "Transferring")}
-    return {"rows": rows[:ROWS_MAX], "all": rows[:SM_ALL_MAX], "all_capped": len(rows) > SM_ALL_MAX, "counts": counts, "errors": errs}
+    if truncated:
+        errs.append("SnapMirror list incomplete: %d+ relationships (a cluster's answer had more pages than were read)" % len(rows))
+    counts["incomplete"] = truncated
+    return {"rows": rows[:ROWS_MAX], "counts": counts, "errors": errs}     # the report database keeps the capped rows only (the page reads live)
 
 
 def _nodes(up, o):

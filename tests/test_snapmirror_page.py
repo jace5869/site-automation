@@ -8,6 +8,7 @@ import shutil
 import sys
 import tempfile
 import threading
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -59,44 +60,46 @@ def cluster(**data):
 class FilterTests(unittest.TestCase):
     def test_cli_shape_carries_every_field(self):
         p = L._snapmirror([cluster(snapmirror_cli=[cli_rec()], schedules=[{"name": "hourly", "interval": "PT1H"}])], OPTS)
-        r = p["all"][0]
+        r = p["rows"][0]
         self.assertEqual((r["st"], r["word"], r["type"], r["kind"], r["policy"], r["sched"]), ("ok", "Healthy", "XDP", "Mirror-vault", "MirrorAndVault", "hourly"))
         self.assertEqual((r["src_svm"], r["src_vol"], r["dst_svm"], r["dst_vol"], r["dst_cluster"]), ("svm01", "vol_ds01", "svm_dr", "vol_ds01_dr", "cluster-b01"))
         self.assertEqual((r["last_size"], r["last_dur"], r["total_bytes"], r["total_secs"], r["last_type"]), (734003200, 42, 98765432100, 86400, "update"))
         self.assertEqual((r["lag"], r["per"], r["seen"]), (723, 3600, "destination"))
-        self.assertEqual(p["counts"], {"all": 1, "broken": 0, "lagging": 0, "transferring": 0, "source_only": 0, "unknown": 0, "healthy": 1})
+        self.assertEqual(p["counts"], {"all": 1, "broken": 0, "lagging": 0, "transferring": 0, "source_only": 0, "unknown": 0, "healthy": 1, "incomplete": False})
         # the rows the VI & NetApp dashboard uses keep their meaning
         for k in ("st", "word", "src", "dst", "dc", "addr", "state", "why", "lag", "sched", "per", "last"):
             self.assertIn(k, p["rows"][0])
 
     def test_rest_shape(self):
         p = L._snapmirror([cluster(snapmirror=[rest_rec()])], OPTS)
-        r = p["all"][0]
+        r = p["rows"][0]
         self.assertEqual((r["word"], r["kind"], r["src_cluster"], r["dst_cluster"], r["sched"], r["policy"]), ("Transferring", "Mirror", "cluster-a01", "cluster-b01", "hourly", "MirrorAllSnapshots"))
         self.assertEqual((r["prog"], r["last_size"], r["last_dur"], r["total_bytes"], r["total_secs"]), (1048576, 1048576, 65, 5000, 600))
         self.assertEqual(p["counts"]["transferring"], 1)
 
     def test_schedule_lag_check_uses_the_fetched_schedule(self):
         c = cluster(snapmirror_cli=[cli_rec(lag_time="3:00:00", schedule="hourly")], schedules=[{"name": "hourly", "interval": "PT1H"}])
-        r = L._snapmirror([c], OPTS)["all"][0]
+        r = L._snapmirror([c], OPTS)["rows"][0]
         self.assertEqual((r["st"], r["word"], r["per"]), ("warning", "Lagging", 3600))        # 3 h behind an hourly schedule: lagging under 24 h
         c = cluster(snapmirror_cli=[cli_rec(lag_time="3:00:00", schedule="daily")], schedules=[{"name": "daily", "cron": {"hours": [1], "minutes": [0]}}])
-        self.assertEqual(L._snapmirror([c], OPTS)["all"][0]["st"], "ok")
+        self.assertEqual(L._snapmirror([c], OPTS)["rows"][0]["st"], "ok")
         c = cluster(snapmirror_cli=[cli_rec(lag_time="3:00:00", schedule="hourly")])        # schedule named but not read: the hour limits only
-        self.assertEqual(L._snapmirror([c], OPTS)["all"][0]["st"], "ok")
+        self.assertEqual(L._snapmirror([c], OPTS)["rows"][0]["st"], "ok")
 
     def test_missing_fields_are_unknown_never_zero_or_green(self):
         p = L._snapmirror([cluster(snapmirror_cli=[{"source_path": "svm01:v1", "destination_path": "svm_dr:v1_dr"}])], OPTS)
-        r = p["all"][0]
-        self.assertEqual((r["st"], r["word"]), ("unknown", "Not read"))
+        r = p["rows"][0]
+        self.assertEqual((r["st"], r["word"]), ("unknown", "Unknown"))
         for k in ("lag", "last_size", "last_dur", "total_bytes", "total_secs", "prog", "per"):
             self.assertIsNone(r[k], k)
         self.assertEqual((r["sched"], r["policy"], r["last"]), ("", "", ""))
         self.assertEqual(p["counts"]["unknown"], 1)
         self.assertEqual(p["counts"]["healthy"], 0)
         p = L._snapmirror([cluster(snapmirror=[{"source": {"path": "a:b"}, "destination": {"path": "c:d"}, "state": "snapmirrored"}])], OPTS)
-        self.assertEqual(p["all"][0]["st"], "ok")                     # a state read without health or lag stays as before (the dashboard's rule)
-        self.assertIsNone(p["all"][0]["last_size"])
+        self.assertEqual((p["rows"][0]["st"], p["rows"][0]["word"]), ("unknown", "Unknown"))       # a state alone, no health or lag: never green
+        self.assertIsNone(p["rows"][0]["last_size"])
+        p = L._snapmirror([cluster(snapmirror=[{"source": {"path": "a:b"}, "destination": {"path": "c:d"}, "state": "snapmirrored", "transfer": {"state": "transferring"}}])], OPTS)
+        self.assertEqual((p["rows"][0]["st"], p["rows"][0]["word"]), ("unknown", "Transferring"))  # a transfer alone: not green
 
     def test_kinds_and_states(self):
         k = L.sm_kind
@@ -109,11 +112,11 @@ class FilterTests(unittest.TestCase):
         self.assertEqual(k("a:b", "c:d", "sync", "sync"), "Synchronous")
         p = L._snapmirror([cluster(snapmirror_cli=[cli_rec(state="broken-off", destination_path="svm_dr:v9"), cli_rec(healthy=False, unhealthy_reason="Transfer failed.", destination_path="svm_dr:v8"),
                                                    cli_rec(lag_time="2:01:00:00", destination_path="svm_dr:v7"), cli_rec(status="Transferring", total_progress="52428800", destination_path="svm_dr:v6")])], OPTS)
-        words = dict((r["dst_vol"], (r["st"], r["word"])) for r in p["all"])
+        words = dict((r["dst_vol"], (r["st"], r["word"])) for r in p["rows"])
         self.assertEqual(words, {"v9": ("critical", "Broken off"), "v8": ("critical", "Unhealthy"), "v7": ("critical", "Lagging"), "v6": ("ok", "Transferring")})
-        self.assertEqual([r["dst_vol"] for r in p["all"]], ["v7", "v8", "v9", "v6"])        # problems first, the biggest lag first
-        self.assertEqual(p["all"][3]["why"], "50.0 MB moved so far")
-        self.assertEqual(p["counts"], {"all": 4, "broken": 3, "lagging": 0, "transferring": 1, "source_only": 0, "unknown": 0, "healthy": 0})
+        self.assertEqual([r["dst_vol"] for r in p["rows"]], ["v7", "v8", "v9", "v6"])        # problems first, the biggest lag first
+        self.assertEqual(p["rows"][3]["why"], "50.0 MB moved so far")
+        self.assertEqual(p["counts"], {"all": 4, "broken": 3, "lagging": 0, "transferring": 1, "source_only": 0, "unknown": 0, "healthy": 0, "incomplete": False})
 
     def test_source_side_merged_and_deduped(self):
         a = cluster(snapmirror_src_cli=[{"source_path": "svm01:vol_ds01", "destination_path": "svm_dr:vol_ds01_dr", "relationship_type": "XDP"},
@@ -124,24 +127,31 @@ class FilterTests(unittest.TestCase):
         p = L._snapmirror([a, b], OPTS)
         self.assertEqual(p["counts"]["all"], 2)
         self.assertEqual(p["counts"]["source_only"], 1)
-        far = [r for r in p["all"] if r["dst_vol"] == "vol_far_dr"][0]
+        far = [r for r in p["rows"] if r["dst_vol"] == "vol_far_dr"][0]
         self.assertEqual((far["seen"], far["st"], far["word"], far["kind"], far["src_cluster"], far["dst_cluster"]), ("source", "unknown", "Transferring", "Vault", "cluster-a01", ""))
         self.assertIn("seen from the source only", far["why"])
         self.assertIsNone(far["lag"])
-        both = [r for r in p["all"] if r["dst_vol"] == "vol_ds01_dr"][0]
+        both = [r for r in p["rows"] if r["dst_vol"] == "vol_ds01_dr"][0]
         self.assertEqual(both["seen"], "destination")
         # REST shape of the source side
         a2 = cluster(snapmirror_src=[{"source": {"path": "svm01:v", "cluster": {"name": "cluster-a01"}}, "destination": {"path": "svm_y:v_dr", "cluster": {"name": "cluster-y"}}, "policy": {"type": "sync"}}])
-        r = L._snapmirror([a2], OPTS)["all"][0]
+        r = L._snapmirror([a2], OPTS)["rows"][0]
         self.assertEqual((r["seen"], r["kind"], r["src_cluster"], r["dst_cluster"]), ("source", "Synchronous", "cluster-a01", "cluster-y"))
 
-    def test_all_list_beyond_rows_max(self):
+    def test_rows_capped_for_the_report_db_and_truncation_said(self):
+        """gate item 5: the report database part keeps ROWS_MAX rows (no uncapped list - the page reads live); a collection the
+        reader left pages of is said as incomplete, never silently whole"""
         recs = [cli_rec(destination_path="svm_dr:vol_%04d" % i) for i in range(L.ROWS_MAX + 7)]
         p = L._snapmirror([cluster(snapmirror_cli=recs)], OPTS)
         self.assertEqual(len(p["rows"]), L.ROWS_MAX)
-        self.assertEqual(len(p["all"]), L.ROWS_MAX + 7)
-        self.assertFalse(p["all_capped"])
-        self.assertEqual(p["counts"]["all"], L.ROWS_MAX + 7)
+        self.assertNotIn("all", p)
+        self.assertEqual((p["counts"]["all"], p["counts"]["incomplete"]), (L.ROWS_MAX + 7, False))
+        c = cluster(snapmirror_cli=recs[:3])
+        c["data"]["snapmirror_cli"]["truncated"] = True
+        p = L._snapmirror([c], OPTS)
+        self.assertTrue(p["counts"]["incomplete"])
+        self.assertTrue(any("list incomplete: 3+" in e for e in p["errors"]))
+        self.assertTrue(any("only the first 3 records" in e for e in p["errors"]))
 
     def test_split_path(self):
         self.assertEqual(L._split_path("svm01:vol1"), ("", "svm01", "vol1"))
@@ -156,8 +166,9 @@ def iso(ts):
 
 
 def live_fixture(now=NOW):
-    """three clusters read live (SITEA x2, SITEB), one source-only relationship to a cluster that is not read, long names"""
-    a01 = {"cluster": "cluster-a01", "snapmirror": [
+    """three clusters read live (SITEA x2, SITEB), one not reached (SITEC, a last good read), one source-only relationship to a
+    cluster that is not configured, the schedules, long names"""
+    a01 = {"cluster": "cluster-a01", "failed": {}, "schedules": {"hourly": 3600, "daily": 86400, "5min": 300}, "snapmirror": [
         {"src": "svm01:vol_ds01", "dst": "svm01_dr:vol_ds01_dr", "state": "snapmirrored", "healthy": True, "lag_s": 48 * 60, "why": "", "src_svm": "svm01", "dst_svm": "svm01_dr",
          "src_cluster": "", "dst_cluster": "cluster-b01", "policy": "MirrorAllSnapshots", "ptype": "async", "status": "idle", "prog": None, "last": iso(now - 2900),
          "last_dur_s": 360, "sched": "hourly", "total_bytes": 4 * 10 ** 12, "total_secs": 312 * 3600, "last_type": "update"},
@@ -181,7 +192,7 @@ def live_fixture(now=NOW):
         {"src": "svm01:vol_far", "dst": "svm_x:vol_far_dr", "src_svm": "svm01", "src_cluster": "", "dst_svm": "svm_x", "dst_cluster": "cluster-x99", "ptype": "async"},
         {"src": "svm01:vol_ds01", "dst": "svm01_dr:vol_ds01_dr", "src_svm": "svm01", "src_cluster": "", "dst_svm": "svm01_dr", "dst_cluster": "cluster-b01", "ptype": "async"},
     ]}
-    a02 = {"cluster": "cluster-a02", "snapmirror": [
+    a02 = {"cluster": "cluster-a02", "failed": {"snapmirror_src": "HTTP 400 list_destinations_only", "schedules": "HTTP 404"}, "schedules": None, "snapmirror": [
         {"src": "svm11:vol_ds11", "dst": "svm11_dr:vol_ds11_dr", "state": "snapmirrored", "healthy": True, "lag_s": 54 * 60, "why": "", "src_svm": "svm11", "dst_svm": "svm11_dr",
          "src_cluster": "", "dst_cluster": "cluster-b01", "policy": "MirrorAllSnapshots", "ptype": "async", "status": "idle", "prog": None, "last": iso(now - 3240),
          "last_dur_s": 400, "sched": "hourly", "total_bytes": 10 ** 12, "total_secs": 260 * 3600, "last_type": "update"},
@@ -191,8 +202,8 @@ def live_fixture(now=NOW):
         {"src": "svm11:/cg/cg_sql", "dst": "svm11_dr:/cg/cg_sql_dr", "state": "in_sync", "healthy": True, "lag_s": 0, "why": "", "src_svm": "svm11", "dst_svm": "svm11_dr",
          "src_cluster": "", "dst_cluster": "cluster-b01", "policy": "Sync", "ptype": "sync", "status": "idle", "prog": None, "last": "", "last_dur_s": None, "sched": "",
          "total_bytes": None, "total_secs": None, "last_type": ""},
-    ], "snapmirror_src": []}
-    b01 = {"cluster": "cluster-b01", "snapmirror": [
+    ], "snapmirror_src": None}
+    b01 = {"cluster": "cluster-b01", "failed": {}, "schedules": {"hourly": 3600}, "snapmirror": [
         {"src": "svm21:vol_new23", "dst": "svm21_dr:vol_new23_dr", "state": "uninitialized", "healthy": True, "lag_s": None, "why": "", "src_svm": "svm21", "dst_svm": "svm21_dr",
          "src_cluster": "cluster-b01", "dst_cluster": "cluster-a01", "policy": "MirrorAllSnapshots", "ptype": "async", "status": "idle", "prog": None, "last": "",
          "last_dur_s": None, "sched": "hourly", "total_bytes": None, "total_secs": None, "last_type": ""},
@@ -200,95 +211,205 @@ def live_fixture(now=NOW):
          "src_cluster": "cluster-b01", "dst_cluster": "cluster-a01", "policy": "MirrorAllSnapshots", "ptype": "async", "status": "idle", "prog": None, "last": iso(now - 2400),
          "last_dur_s": 200, "sched": "hourly", "total_bytes": 10 ** 12, "total_secs": 150 * 3600, "last_type": "update"},
     ], "snapmirror_src": []}
-    # the destination of the a01 rows reads them too (b01 is their destination cluster): same (src, dst) - deduped
-    b01["snapmirror"] = b01["snapmirror"] + [dict(a01["snapmirror"][0], src_cluster="cluster-a01", dst_cluster="")]
+    # the destination of the a01 rows reads them too (b01 is their destination cluster): one relationship, written both ways
+    b01["snapmirror"] = b01["snapmirror"] + [dict(a01["snapmirror"][0], src="cluster-a01://svm01/vol_ds01", dst="SVM01_DR:vol_ds01_dr", src_cluster="cluster-a01", dst_cluster="")]
     srcs = {}
     for k, snap in (("ontap:192.0.2.11", a01), ("ontap:192.0.2.12", a02), ("ontap:192.0.2.21", b01)):
         srcs[k] = {"kind": "ontap", "name": snap["cluster"], "state": "ok", "why": "", "at": now - 20, "tried": now - 20, "next_try": None, "snap": snap, "fail_since": None}
-    srcs["ontap:192.0.2.31"] = {"kind": "ontap", "name": "cluster-c01", "state": "error", "why": "ONTAP cluster-c01: connection refused", "at": None, "snap": None, "fail_since": now - 900}
+    srcs["ontap:192.0.2.31"] = {"kind": "ontap", "name": "cluster-c01", "state": "error", "why": "ONTAP cluster-c01: connection refused", "at": now - 900, "snap": None, "fail_since": now - 600}
     return {"sources": srcs, "history": {}, "cap_history": {}}
 
 
-def db_fixture(now=NOW):
-    """the report database's run: one relationship the live reads do not show (the vault cluster c01 is not reachable live)"""
-    rows = [{"st": "warning", "word": "Lagging", "src": "svm02:vol_sql01", "dst": "svm_vault:vol_sql01_vlt", "dc": "cluster-c01", "addr": "192.0.2.31", "state": "snapmirrored",
-             "why": "", "lag": 40 * 3600, "sched": "daily", "per": 86400, "last": iso(now - 40 * 3600), "policy": "XDPDefault", "ptype": "vault", "type": "XDP", "kind": "Vault",
-             "src_cluster": "cluster-a01", "src_svm": "svm02", "src_vol": "vol_sql01", "dst_cluster": "cluster-c01", "dst_svm": "svm_vault", "dst_vol": "vol_sql01_vlt",
-             "status": "idle", "prog": None, "last_size": 90 * 10 ** 9, "last_dur": 95 * 60, "total_bytes": 2 * 10 ** 12, "total_secs": 402 * 3600, "last_type": "update", "seen": "destination"},
-            {"st": "ok", "word": "Healthy", "src": "svm01:vol_ds01", "dst": "svm01_dr:vol_ds01_dr", "dc": "cluster-b01", "addr": "192.0.2.21", "state": "snapmirrored", "why": "",
-             "lag": 3000, "sched": "hourly", "per": 3600, "last": iso(now - 3000), "policy": "MirrorAllSnapshots", "ptype": "async", "type": "XDP", "kind": "Mirror",
-             "src_cluster": "cluster-a01", "src_svm": "svm01", "src_vol": "vol_ds01", "dst_cluster": "cluster-b01", "dst_svm": "svm01_dr", "dst_vol": "vol_ds01_dr",
-             "status": "idle", "prog": None, "last_size": 10 ** 9, "last_dur": 300, "total_bytes": 4 * 10 ** 12, "total_secs": 312 * 3600, "last_type": "update", "seen": "destination"}]
-    return {"run": {"run_id": 7, "read_at": iso(now - 1800), "opts": {"site_pattern": r"cluster-([a-z])"}, "clusters": [], "old": False},
-            "volumes": [], "aggrs": [], "parts": {"snapmirror": {"rows": rows, "all": rows, "all_capped": False, "counts": {}, "errors": []}}, "sites": []}
+N_ROWS = 12          # 6 + 3 + 2 read on their destination clusters, 1 seen from its source only; the duplicate (ds01 twice) folded
+OPTS = {"site_pattern": r"cluster-([a-z])", "snapmirror_lag_warn_hours": 24, "snapmirror_lag_crit_hours": 72}
 
 
 class BuildDocTests(unittest.TestCase):
-    def test_merge_live_then_db_dedupe_sites_edges_counts(self):
-        d = SM.build_doc(view=live_fixture(), nal_model=db_fixture(), opts={"site_pattern": r"cluster-([a-z])"}, now=NOW, base="/portal/")
-        by = dict(((r["src"], r["dst"]), r) for r in d["rows"])
-        self.assertEqual(len(d["rows"]), 13)                                  # 6 + 3 + 2 live, 1 source-only, 1 DB-only; the duplicates deduped
+    def test_live_only_dedupe_sites_edges_counts(self):
+        d = SM.build_doc(view=live_fixture(), opts=OPTS, now=NOW, base="/portal/")
+        by = dict(((r["src_vol"] or r["src_svm"], r["dst_vol"] or r["dst_svm"]), r) for r in d["rows"])
+        by.update(dict(((r["src"], r["dst"]), r) for r in d["rows"]))
+        self.assertEqual(len(d["rows"]), N_ROWS)
+        self.assertTrue(all(r["from"] == "live" for r in d["rows"]))
         self.assertEqual(d["counts"]["source_only"], 1)
-        far = by[("svm01:vol_far", "svm_x:vol_far_dr")]
-        self.assertEqual((far["seen"], far["st"], far["dst_cluster"], far["src_cluster"]), ("source", "unknown", "cluster-x99", "cluster-a01"))
-        ds01 = by[("svm01:vol_ds01", "svm01_dr:vol_ds01_dr")]
-        self.assertEqual((ds01["from"], ds01["seen"], ds01["src_cluster"], ds01["dst_cluster"]), ("live", "destination", "cluster-a01", "cluster-b01"))
-        vlt = by[("svm02:vol_sql01", "svm_vault:vol_sql01_vlt")]
-        self.assertEqual((vlt["from"], vlt["st"], vlt["kind"], vlt["dst_site"]), ("report_db", "warning", "Vault", "C"))
-        self.assertEqual(by[("svm01:", "svm01_dr:")]["kind"], "SVM-DR")
+        far = by[("vol_far", "vol_far_dr")]
+        self.assertEqual((far["seen"], far["st"], far["word"], far["dst_cluster"], far["src_cluster"]), ("source", "unknown", "Unknown", "cluster-x99", "cluster-a01"))
+        ds01 = by[("vol_ds01", "vol_ds01_dr")]
+        self.assertEqual((ds01["seen"], ds01["src_cluster"], ds01["dst_cluster"], ds01["reported_by"]), ("destination", "cluster-a01", "cluster-b01", ["cluster-a01", "cluster-b01"]))
+        self.assertIn("reported by both cluster-a01 and cluster-b01", ds01["both"])
+        self.assertEqual(by[("svm01", "svm01_dr")]["kind"], "SVM-DR")
         self.assertEqual(by[("svm11:/cg/cg_sql", "svm11_dr:/cg/cg_sql_dr")]["kind"], "Consistency group")
         self.assertEqual([c["name"] for c in d["clusters"]], ["cluster-a01", "cluster-a02", "cluster-b01", "cluster-c01", "cluster-x99"])
-        self.assertEqual(d["clusters"][0]["site"], "A")
+        self.assertEqual((d["clusters"][0]["site"], d["clusters"][3]["read"]), ("A", False))
         edges = dict((e["id"], e) for e in d["edges"])
-        self.assertEqual(edges["cluster-a01>cluster-b01"]["n"], 5)
-        self.assertEqual(edges["cluster-a01>cluster-b01"]["worst"], "critical")
-        self.assertEqual(edges["cluster-a01>cluster-b01"]["transferring"], 1)
+        self.assertEqual((edges["cluster-a01>cluster-b01"]["n"], edges["cluster-a01>cluster-b01"]["worst"], edges["cluster-a01>cluster-b01"]["transferring"]), (5, "critical", 1))
         self.assertEqual(edges["cluster-a01>cluster-x99"]["worst"], "unknown")
-        self.assertEqual(d["counts"]["critical"], 2)                         # broken off + unhealthy (out of space)
-        self.assertEqual(d["counts"]["warning"], 3)                          # 30 h lag, uninitialized, the vault's 40 h lag
-        self.assertEqual(d["counts"]["transferring"], 1)
-        self.assertEqual(d["counts"]["unknown"], 1)
-        self.assertEqual(d["capacity"]["basis"], "total_bytes")
+        self.assertEqual((d["counts"]["critical"], d["counts"]["warning"], d["counts"]["transferring"], d["counts"]["unknown"], d["counts"]["healthy"]), (2, 2, 1, 1, 6))
+        self.assertEqual((d["counts"]["clusters_not_read"], d["not_read"]), (1, ["cluster-c01"]))
         self.assertEqual(d["source"], "live")
         self.assertEqual(d["rows"][0]["st"], "critical")                      # problems first
-        self.assertEqual(len([x for x in d["reads"] if x["source"] == "live"]), 4)
-        self.assertTrue(any("cluster-c01" in e for e in d["errors"]))
-        self.assertEqual((d["limits"]["warn_h"], d["limits"]["crit_h"]), (24.0, 48.0))
+        self.assertEqual(len(d["reads"]), 4)
+        self.assertEqual((d["limits"]["warn_h"], d["limits"]["crit_h"]), (24.0, 72.0))
         self.assertIn("portal_wall_snapmirror_lag", d["limits"]["source"])
         for r in d["rows"]:
-            for k in ("id", "edge", "lag_text", "transferring", "src_site", "dst_site", "read_at"):
+            for k in ("id", "edge", "lag_text", "transferring", "src_site", "dst_site", "read_at", "stale"):
                 self.assertIn(k, r)
 
-    def test_db_only_and_nothing(self):
-        d = SM.build_doc(view={"sources": {}}, nal_model=db_fixture(), nal_stale="", now=NOW)
-        self.assertEqual((d["source"], len(d["rows"]), d["rows"][0]["from"]), ("report_db", 2, "report_db"))
-        self.assertEqual(d["reads"][0]["rows_added"], 2)
-        d = SM.build_doc(view=None, nal_model={"empty": "no run"}, now=NOW)
-        self.assertEqual((d["source"], d["rows"], d["reads"][0]["state"]), ("none", [], "never"))
-        d = SM.build_doc(view=None, nal_model=None, nal_stale="DB down", now=NOW)
-        self.assertEqual(d["reads"][0]["why"], "DB down")
+    def test_cluster_not_read_is_said_with_its_last_good_read(self):
+        """gate item 1: ONE source - a cluster not read live: a line with its last good read, the count; nothing shown as healthy for it"""
+        d = SM.build_doc(view=live_fixture(), opts=OPTS, now=NOW)
+        line = [e for e in d["errors"] if e.startswith("cluster cluster-c01 not read")]
+        self.assertEqual(len(line), 1)
+        self.assertIn("connection refused", line[0])
+        self.assertIn("last good read " + iso(NOW - 900), line[0])
+        self.assertFalse(any(r["st"] == "ok" and r["reported_by"] == ["cluster-c01"] for r in d["rows"]))
+        d = SM.build_doc(view={"sources": {}}, opts=OPTS, now=NOW)
+        self.assertEqual((d["source"], d["rows"], d["reads"]), ("none", [], []))
 
-    def test_old_db_run_without_all_list_says_so(self):
-        m = db_fixture()
-        del m["parts"]["snapmirror"]["all"]
-        d = SM.build_doc(view=None, nal_model=m, now=NOW)
-        self.assertEqual(len(d["rows"]), 2)
-        self.assertTrue(any("first 2 rows only" in e for e in d["errors"]))
-
-    def test_judge_never_green_without_data(self):
-        self.assertEqual(SM.judge(None, None, None, None, None, 86400, 172800), ("unknown", "Not read"))
-        self.assertEqual(SM.judge("snapmirrored", True, 3600, "idle", None, 86400, 172800), ("ok", "Healthy"))
-        self.assertEqual(SM.judge("snapmirrored", True, 3 * 3600, "idle", 3600, 86400, 172800), ("warning", "Lagging"))
-        self.assertEqual(SM.judge("snapmirrored", True, 49 * 3600, "idle", None, 86400, 172800), ("critical", "Lagging"))
+    def test_one_judge_everywhere(self):
+        """gate item 2: the page, the VI dashboard's live rows (ops_model) and the report rows (the filter) judge the same"""
+        import ops_model
+        cases = [("snapmirrored", True, 3600, "idle", None), ("snapmirrored", None, None, "idle", None), ("snapmirrored", None, None, "transferring", None),
+                 ("snapmirrored", True, 3 * 3600, "idle", 3600), ("snapmirrored", True, 3 * 3600, "idle", 86400), ("snapmirrored", True, 49 * 3600, "idle", None),
+                 ("broken-off", True, 60, "idle", None), ("snapmirrored", False, 60, "idle", None), ("quiesced", True, 60, "idle", None), ("uninitialized", True, None, "idle", None),
+                 ("snapmirrored", True, 60, "Transferring", None), ("", None, None, "", None), ("snapmirrored", True, 73 * 3600, "idle", None), ("snapmirrored", None, 100, "idle", None)]
+        for c in cases:
+            a = SM.judge(c[0], c[1], c[2], c[3], c[4], 86400, 172800)
+            self.assertEqual(a, L.sm_judge(c[0], c[1], c[2], c[3], c[4], 86400, 172800), c)
+            self.assertEqual(a, ops_model._sm_judge(c[0], c[1], c[2], c[3], c[4], 86400, 172800), c)
+        self.assertEqual(SM.judge("snapmirrored", None, None, "idle", None, 86400, 172800), ("unknown", "Unknown"))              # health and lag absent: never green
+        self.assertEqual(SM.judge("snapmirrored", None, None, "transferring", None, 86400, 172800), ("unknown", "Transferring"))  # a transfer alone: not green
+        self.assertEqual(SM.judge("snapmirrored", True, 3 * 3600, "idle", 3600, 86400, 172800), ("warning", "Lagging"))           # 3 h behind an hourly schedule
+        self.assertEqual(SM.judge("snapmirrored", True, 3 * 3600, "idle", None, 86400, 172800), ("ok", "Healthy"))
+        self.assertEqual(SM.judge("snapmirrored", True, 49 * 3600, "idle", None, 86400, 72 * 3600), ("warning", "Lagging"))
+        self.assertEqual(SM.judge("snapmirrored", True, 49 * 3600, "idle", None, 86400, 48 * 3600), ("critical", "Lagging"))
         self.assertEqual(SM.judge("broken-off", True, 60, "idle", None, 86400, 172800), ("critical", "Broken off"))
-        self.assertEqual(SM.judge("snapmirrored", True, 60, "Transferring", None, 86400, 172800), ("ok", "Transferring"))
         self.assertEqual(SM.judge("quiesced", True, 60, "idle", None, 86400, 172800), ("warning", "Quiesced"))
+        self.assertEqual(SM.judge("snapmirrored", True, 60, "Transferring", None, 86400, 172800), ("ok", "Transferring"))
+
+    def test_live_rows_judged_with_schedule_and_portal_limits(self):
+        """gate items 2/3: 3 h lag on an hourly schedule is lagging on the live row too; portal limits of 2 h / 4 h apply to live rows"""
+        v = live_fixture()
+        snap = v["sources"]["ontap:192.0.2.11"]["snap"]
+        snap["snapmirror"] = [dict(snap["snapmirror"][0], lag_s=3 * 3600, sched="hourly"), dict(snap["snapmirror"][1], lag_s=5 * 3600, sched="", status="idle", dst="svm01_dr:v5h")]
+        d = SM.build_doc(view={"sources": {"ontap:192.0.2.11": v["sources"]["ontap:192.0.2.11"]}}, opts=OPTS, now=NOW)
+        by = dict((r["dst"], r) for r in d["rows"])
+        self.assertEqual((by["svm01_dr:vol_ds01_dr"]["st"], by["svm01_dr:vol_ds01_dr"]["word"], by["svm01_dr:vol_ds01_dr"]["per"]), ("warning", "Lagging", 3600.0))
+        self.assertEqual(by["svm01_dr:v5h"]["st"], "ok")
+        d = SM.build_doc(view={"sources": {"ontap:192.0.2.11": v["sources"]["ontap:192.0.2.11"]}}, opts=dict(OPTS, snapmirror_lag_warn_hours=2, snapmirror_lag_crit_hours=4), now=NOW)
+        by = dict((r["dst"], r) for r in d["rows"])
+        self.assertEqual((by["svm01_dr:v5h"]["st"], by["svm01_dr:v5h"]["word"]), ("critical", "Lagging"))
+        # a01 reads its schedules, a02 did not: the page says so, the lag is judged by the hour limits there
+        d = SM.build_doc(view=live_fixture(), opts=OPTS, now=NOW)
+        self.assertTrue(any(e.startswith("schedules not read on cluster-a02") for e in d["errors"]))
+        self.assertTrue(any(e.startswith("source side not read on cluster-a02") for e in d["errors"]))
+
+    def test_dedupe_normalized_worst_state_wins(self):
+        """gate item 4: 'A://s/v' and 's:v' (any case) are one relationship; two reports that disagree keep the WORST and say both"""
+        now = NOW
+        def src(name, rows, src_rows=None):
+            return {"kind": "ontap", "name": name, "state": "ok", "why": "", "at": now - 10, "snap": {"cluster": name, "failed": {}, "schedules": {}, "snapmirror": rows, "snapmirror_src": src_rows or []}}
+        healthy = {"src": "cluster-a://s/v", "dst": "cluster-b://d/v", "state": "snapmirrored", "healthy": True, "lag_s": 60, "why": "", "src_cluster": "cluster-a", "dst_cluster": "cluster-b"}
+        broken = {"src": "S:V", "dst": "D:V", "state": "broken_off", "healthy": False, "lag_s": 99999, "why": "writable", "src_cluster": "cluster-a", "dst_cluster": ""}
+        d = SM.build_doc(view={"sources": {"ontap:1": src("cluster-a", [healthy]), "ontap:2": src("cluster-b", [broken])}}, opts=OPTS, now=now)
+        self.assertEqual(len(d["rows"]), 1)
+        r = d["rows"][0]
+        self.assertEqual((r["st"], r["word"], r["reported_by"]), ("critical", "Broken off", ["cluster-a", "cluster-b"]))
+        self.assertIn("reported by both cluster-a and cluster-b (the other says Healthy)", r["both"])
+        self.assertEqual(d["counts"]["critical"], 1)
+        # the other order: the healthy report second never replaces the broken one
+        d = SM.build_doc(view={"sources": {"ontap:1": src("cluster-b", [broken]), "ontap:2": src("cluster-a", [healthy])}}, opts=OPTS, now=now)
+        self.assertEqual((len(d["rows"]), d["rows"][0]["st"]), (1, "critical"))
+        # a source-only listing and a destination's broken view: the destination's (worst) view, seen on the destination
+        d = SM.build_doc(view={"sources": {"ontap:1": src("cluster-a", [], [{"src": "s:v", "dst": "d:v", "dst_cluster": "cluster-b"}]), "ontap:2": src("cluster-b", [broken])}}, opts=OPTS, now=now)
+        self.assertEqual((len(d["rows"]), d["rows"][0]["st"], d["rows"][0]["seen"], d["counts"]["source_only"]), (1, "critical", "destination", 0))
+        self.assertEqual(SM.norm_path("Cluster-A://SVM01/Vol1"), "svm01:vol1")
+        self.assertEqual(SM.norm_path("cluster-a:svm01:vol1"), "svm01:vol1")
+        self.assertEqual(SM.norm_path("svm01:"), "svm01:")
+
+    def test_stale_destination_never_turns_a_source_listing_green_without_marks(self):
+        now = NOW
+        srcl = {"kind": "ontap", "name": "cluster-a", "state": "ok", "why": "", "at": now - 10,
+                "snap": {"cluster": "cluster-a", "failed": {}, "schedules": {}, "snapmirror": [], "snapmirror_src": [{"src": "s:v", "dst": "d:v", "dst_cluster": "cluster-b"}]}}
+        dst = {"kind": "ontap", "name": "cluster-b", "state": "ok", "why": "", "at": now - 3000,
+               "snap": {"cluster": "cluster-b", "failed": {}, "schedules": {}, "snapmirror": [{"src": "s:v", "dst": "d:v", "state": "snapmirrored", "healthy": True, "lag_s": 60, "why": ""}], "snapmirror_src": []}}
+        d = SM.build_doc(view={"sources": {"ontap:1": srcl, "ontap:2": dst}}, opts=OPTS, now=now)
+        r = d["rows"][0]
+        self.assertEqual((len(d["rows"]), r["st"], r["stale"], r["read_at"], r["seen"]), (1, "ok", True, iso(now - 3000), "destination"))
+        self.assertEqual(d["counts"]["stale"], 1)
+
+    def test_capacity_sum_with_and_without(self):
+        """gate item 6: only rows with a byte value are summed; the rows without are counted; nothing read -> None, never 0"""
+        c = SM.capacity([{"total_bytes": 10.0, "last_size": 1.0}, {"total_bytes": None, "last_size": 5.0}, {"total_bytes": None, "last_size": None}])
+        self.assertEqual((c["bytes"], c["basis"], c["with"], c["without"]), (10.0, "total_bytes", 1, 2))
+        c = SM.capacity([{"total_bytes": None, "last_size": 5.0}, {"total_bytes": None, "last_size": None}])
+        self.assertEqual((c["bytes"], c["basis"], c["with"], c["without"]), (5.0, "last_size", 1, 1))
+        c = SM.capacity([{"total_bytes": None, "last_size": None}])
+        self.assertEqual((c["bytes"], c["basis"], c["without"]), (None, "none", 1))
+        self.assertEqual(SM.capacity([])["bytes"], None)
+
+    def test_list_not_read_whole_is_said(self):
+        """gate item 5: a cluster whose SnapMirror collection was not read whole (more pages than taken): list incomplete, never silent"""
+        v = live_fixture()
+        v["sources"]["ontap:192.0.2.12"]["snap"]["snapmirror"] = None
+        v["sources"]["ontap:192.0.2.12"]["snap"]["failed"]["snapmirror"] = "/api/snapmirror/relationships: more pages than the reader takes"
+        d = SM.build_doc(view=v, opts=OPTS, now=NOW)
+        self.assertEqual(d["counts"]["incomplete"], 1)
+        self.assertIn("cluster-a02", d["not_read"])
+        self.assertTrue(any("list incomplete" in e and "more pages" in e for e in d["errors"]))
+
+    def test_report_db_only_for_clusters_without_a_live_read(self):
+        """cluster level: a cluster read live -> live rows only; a cluster with NO live read -> the newest report run's rows for it,
+        judged by the one judge with the portal's limits, marked from the report database with the read time, stale after
+        portal_netapp_old_minutes; never both sources for one cluster"""
+        v = live_fixture()
+        v["sources"] = {"ontap:192.0.2.11": v["sources"]["ontap:192.0.2.11"]}          # cluster-a01 live only
+        db_rows = [
+            {"st": "ok", "word": "Healthy", "src": "svm91:vol_r1", "dst": "svm91_dr:vol_r1_dr", "dc": "cluster-b99", "state": "snapmirrored", "healthy": True, "lag": 5 * 3600, "sched": "hourly", "per": 3600,
+             "last": iso(NOW - 5 * 3600), "policy": "MirrorAllSnapshots", "ptype": "async", "type": "XDP", "kind": "Mirror", "src_cluster": "cluster-a91", "src_svm": "svm91", "src_vol": "vol_r1",
+             "dst_cluster": "cluster-b99", "dst_svm": "svm91_dr", "dst_vol": "vol_r1_dr", "status": "idle", "prog": None, "last_size": 10 ** 9, "last_dur": 60, "total_bytes": 10 ** 11, "total_secs": 3600, "last_type": "update", "seen": "destination"},
+            {"st": "ok", "word": "Healthy", "src": "svm92:vol_r2", "dst": "svm92_dr:vol_r2_dr", "dc": "cluster-b99", "state": "snapmirrored", "healthy": True, "lag": 600, "sched": "", "per": None,
+             "last": iso(NOW - 600), "policy": "MirrorAllSnapshots", "ptype": "async", "type": "XDP", "kind": "Mirror", "src_cluster": "", "src_svm": "svm92", "src_vol": "vol_r2",
+             "dst_cluster": "cluster-b99", "dst_svm": "svm92_dr", "dst_vol": "vol_r2_dr", "status": "idle", "prog": None, "last_size": None, "last_dur": None, "total_bytes": None, "total_secs": None, "last_type": "", "seen": "destination"},
+            {"st": "ok", "word": "Healthy", "src": "svm01:vol_ds01", "dst": "svm01_dr:vol_ds01_dr", "dc": "cluster-a01", "state": "snapmirrored", "healthy": True, "lag": 60, "sched": "hourly", "per": 3600,
+             "last": iso(NOW - 60), "policy": "MirrorAllSnapshots", "ptype": "async", "type": "XDP", "kind": "Mirror", "src_cluster": "", "src_svm": "svm01", "src_vol": "vol_ds01",
+             "dst_cluster": "cluster-a01", "dst_svm": "svm01_dr", "dst_vol": "vol_ds01_dr", "status": "idle", "prog": None, "last_size": None, "last_dur": None, "total_bytes": None, "total_secs": None, "last_type": "", "seen": "destination"},
+        ]
+        db = {"rows": db_rows, "read_at": iso(NOW - 1800), "old_minutes": 60, "setting": "portal_netapp_old_minutes", "why": ""}
+        d = SM.build_doc(view=v, opts=OPTS, now=NOW, db=db)
+        live_n = len([r for r in d["rows"] if r["from"] == "live"])
+        dbr = [r for r in d["rows"] if r["from"] == "report_db"]
+        self.assertEqual((live_n, len(dbr)), (7, 2))                                    # a01: its 6 + the source-only one; b99: 2 from the DB; a01's DB row ignored
+        self.assertTrue(all(r["reported_by"] == ["cluster-b99"] for r in dbr))
+        self.assertTrue(all(r["read_at"] == iso(NOW - 1800) and r["age_s"] == 1800.0 and r["stale"] is False for r in dbr))
+        by = dict((r["dst"], r) for r in d["rows"])
+        self.assertEqual((by["svm91_dr:vol_r1_dr"]["st"], by["svm91_dr:vol_r1_dr"]["word"]), ("warning", "Lagging"))  # 5 h on an hourly schedule: lagging here (the report said Healthy)
+        self.assertEqual(by["svm92_dr:vol_r2_dr"]["st"], "ok")
+        self.assertEqual(by["svm01_dr:vol_ds01_dr"]["from"], "live")
+        cl = dict((c["name"], c) for c in d["clusters"])
+        self.assertEqual((cl["cluster-b99"]["from"], cl["cluster-b99"]["read_at"], cl["cluster-b99"]["stale"], cl["cluster-a01"]["from"]), ("report_db", iso(NOW - 1800), False, "live"))
+        self.assertTrue(any(e.startswith("cluster cluster-b99: no live read - 2 relationship(s) from the report database") for e in d["errors"]))
+        self.assertEqual((d["counts"]["db_rows"], d["counts"]["db_clusters"], d["source"]), (2, 1, "live"))
+        rd = [x for x in d["reads"] if x["source"] == "report_db"][0]
+        self.assertEqual((rd["clusters"], rd["rows_added"], rd["setting"], rd["old_minutes"]), (["cluster-b99"], 2, "portal_netapp_old_minutes", 60))
+        # with the portal's limits at 2 h / 4 h the 5 h row is critical; an old run is stale and said so
+        d = SM.build_doc(view=v, opts=dict(OPTS, snapmirror_lag_warn_hours=2, snapmirror_lag_crit_hours=4), now=NOW, db=dict(db, read_at=iso(NOW - 2 * 3600)))
+        by = dict((r["dst"], r) for r in d["rows"])
+        self.assertEqual((by["svm91_dr:vol_r1_dr"]["st"], by["svm91_dr:vol_r1_dr"]["stale"]), ("critical", True))
+        self.assertTrue(any("stale: older than 60 min, portal_netapp_old_minutes" in e for e in d["errors"]))
+        # a cluster with a live read: its DB rows never mix in, even when the DB has more of them
+        d = SM.build_doc(view=live_fixture(), opts=OPTS, now=NOW, db=db)
+        self.assertEqual(len([r for r in d["rows"] if r["from"] == "report_db"]), 2)        # b99 only (a01, a02, b01 are live)
+        self.assertEqual(len(d["rows"]), N_ROWS + 2)
+        # no live source at all: everything from the DB, said so
+        d = SM.build_doc(view={"sources": {}}, opts=OPTS, now=NOW, db=db)
+        self.assertEqual((d["source"], len(d["rows"]), d["counts"]["db_clusters"]), ("report_db", 3, 2))
 
     def test_capped(self):
         old = SM.MAX_ROWS
         SM.MAX_ROWS = 3
         try:
-            d = SM.build_doc(view=live_fixture(), nal_model=None, now=NOW)
+            d = SM.build_doc(view=live_fixture(), opts=OPTS, now=NOW)
             self.assertTrue(d["capped"])
             self.assertEqual(len(d["rows"]), 3)
             self.assertTrue(any("first 3" in e for e in d["errors"]))
@@ -296,7 +417,44 @@ class BuildDocTests(unittest.TestCase):
             SM.MAX_ROWS = old
 
 
-def make_portal(tmp, operations="1", nal_model=None, view=None):
+class LiveCollectorTests(unittest.TestCase):
+    """gate item 3: the source-side and schedule reads are best effort - a 400 there never discards the destination read or
+    touches the login (an in-memory ONTAP: the destination read gives a broken mirror, list_destinations_only answers 400)"""
+
+    def test_source_side_400_isolated(self):
+        import test_wall_live as TW
+        import wall_live as W
+        o = TW.Ontap()
+        base_h = TW.ontap_handler(o)
+
+        class H(base_h):
+            def go(self, verb):
+                if "list_destinations_only" in self.path:
+                    o.paths.append(self.path)
+                    return self.out(400, {"error": {"message": "Unexpected argument \"list_destinations_only\"."}})
+                return base_h.go(self, verb)
+        srv, port = TW.serve(H)
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        src = W.OntapSource("127.0.0.1:%d" % port, "wall-reader", "pw", verify=False)
+        snap = src.poll()
+        self.assertEqual(snap["snapmirror"][0]["state"], "broken_off")               # the destination read survives
+        self.assertIsNone(snap["snapmirror_src"])
+        self.assertIn("400", snap["failed"]["snapmirror_src"])
+        self.assertIsNone(snap["schedules"])                                         # /api/cluster/schedules: 404 on this stub - isolated too
+        self.assertIn("404", snap["failed"]["schedules"])
+        self.assertTrue(src.login_ok)
+        self.assertFalse(getattr(src.gate, "bad", False))
+        self.assertTrue(any("list_destinations_only" in p for p in o.paths))
+        d = SM.build_doc(view={"sources": {"ontap:x": {"kind": "ontap", "name": "cluster-sita01", "state": "ok", "why": "", "at": time.time(), "snap": snap}}}, opts=OPTS)
+        self.assertEqual((len(d["rows"]), d["rows"][0]["st"]), (1, "critical"))
+        self.assertTrue(any(e.startswith("source side not read on cluster-sita01") for e in d["errors"]))
+        self.assertEqual(W.schedule_seconds({"name": "hourly", "interval": "PT1H"}), 3600)
+        self.assertEqual(W.schedule_seconds({"name": "daily", "cron": {"hours": [1], "minutes": [0]}}), 86400)
+        self.assertIsNone(W.schedule_seconds({"name": "odd"}))
+
+
+def make_portal(tmp, operations="1", view=None):
     act_path = os.path.join(tmp, "actions.json")
     with open(act_path, "w", encoding="utf-8") as fh:
         json.dump({"actions": {}}, fh)
@@ -306,9 +464,7 @@ def make_portal(tmp, operations="1", nal_model=None, view=None):
            "PORTAL_ADMINS": json.dumps([ADMIN_CN]), "PORTAL_READERS": json.dumps([ADMIN_CN, VIEWER_CN])}
     cfg = sp.Config(env)
     portal = sp.Portal(cfg, log=sp.Log(""), cache_catalog=False, start_ad=False)
-    import time
     view = view if view is not None else live_fixture(now=time.time())        # the route judges freshness by the clock
-    nal_model = nal_model if nal_model is not None else db_fixture(now=time.time())
 
     class _Col(object):
         def view(self_inner):
@@ -318,7 +474,7 @@ def make_portal(tmp, operations="1", nal_model=None, view=None):
         def __init__(self_inner):
             self_inner.lock = threading.Condition()
             self_inner.reading = False
-            self_inner.model = nal_model
+            self_inner.model = None
             self_inner.stale = ""
             self_inner.read_at = NOW - 1800
         def viewed(self_inner): pass
@@ -360,7 +516,7 @@ class RouteTests(unittest.TestCase):
         for k in ("rows", "clusters", "edges", "counts", "capacity", "reads", "errors", "limits", "refresh_s", "source", "capped", "max_rows"):
             self.assertIn(k, d)
         self.assertEqual(d["refresh_s"], 45)
-        self.assertEqual(len(d["rows"]), 13)
+        self.assertEqual(len(d["rows"]), N_ROWS)
         self.assertEqual(d["source"], "live")
         self.assertEqual(d["rows"][0]["src_site"], "A")
         code, body = request(self.portal, self.handler, "GET", "/ops/snapmirror")
@@ -512,6 +668,7 @@ class ChromeTests(unittest.TestCase):
       out.hiddenType = document.querySelector('#sm-t th.ok-c-type').offsetParent === null;
       out.hiddenTime = document.querySelector('#sm-t th.ok-c-time').offsetParent === null;
       out.hiddenPol = document.querySelector('#sm-t th.ok-c-pol').offsetParent === null;
+      var det = document.getElementById('sm-reads'); if (det) { det.open = true; }
       out.text = root.innerText;
       return JSON.stringify(out);
     } catch (e) { return JSON.stringify({bad: ["JS error: " + e.message + " " + String(e.stack).slice(0, 300)], rows: -1}); } })()"""
@@ -533,12 +690,12 @@ class ChromeTests(unittest.TestCase):
             for w in (1280, 800):
                 cdp.set_viewport(w, 800)
                 cdp.go(base + "/portal/ops/snapmirror")
-                self.assertTrue(cdp.wait_js("document.querySelectorAll('#sm-t tbody[data-edge]').length === 13", timeout=20), "%s %d: rows" % (scheme, w))
+                self.assertTrue(cdp.wait_js("document.querySelectorAll('#sm-t tbody[data-edge]').length === %d" % N_ROWS + "", timeout=20), "%s %d: rows" % (scheme, w))
                 raw = cdp.js(self.CHECK_JS)
                 self.assertIsNotNone(raw, cdp.console_errors[-3:])
                 out = json.loads(raw)
                 self.assertEqual(out["bad"], [], "%s %d: %s" % (scheme, w, out["bad"][:12]))
-                self.assertEqual((out["rows"], out["tiles"], out["actions"]), (13, 6, 0), "%s %d" % (scheme, w))
+                self.assertEqual((out["rows"], out["tiles"], out["actions"]), (N_ROWS, 6, 0), "%s %d" % (scheme, w))
                 self.assertEqual(out["lines"], 5, "%s %d: map lines" % (scheme, w))          # a01>b01, a01>c01, a01>x99, a02>b01, b01>a01
                 self.assertGreaterEqual(out["flows"], 1)                                   # the transferring line has moving dashes
                 self.assertGreaterEqual(out["mapText"], 9.4, "%s %d: map text too small" % (scheme, w))
@@ -546,8 +703,12 @@ class ChromeTests(unittest.TestCase):
                 self.assertTrue(out["live"].startswith("LIVE"), out["live"])
                 self.assertIn("next 45 s", out["live"])
                 low = out["text"].lower()
-                for want in ("source only", "relationships", "replicated capacity", "total bytes transferred", "svm-dr", "consistency group", "transferring now", "lagging", "warn"):
+                for want in ("source only", "relationships", "replicated capacity", "total bytes transferred", "svm-dr", "consistency group", "transferring now", "lagging", "warn",
+                             "cluster-c01 not read", "reported by both", "portal_wall_snapmirror_lag"):
                     self.assertIn(want, low, "%s %d" % (scheme, w))
+                reads_txt = cdp.js("document.getElementById('sm-reads').querySelector('ul').textContent")
+                self.assertIn("source side not read on cluster-a02", reads_txt)
+                self.assertIn("cluster cluster-c01 not read", reads_txt)
                 self.assertNotIn("expand", low)
                 self.assertEqual((out["hiddenType"], out["hiddenTime"], out["hiddenPol"]), (w == 800,) * 3, "%s %d: narrow columns" % (scheme, w))
                 png = os.path.join(shots_dir, "sm-%s-%d.png" % (scheme, w))
@@ -569,15 +730,37 @@ class ChromeTests(unittest.TestCase):
                     self.assertEqual(cdp.js("document.querySelectorAll('#sm-t tbody[data-edge]').length"), 3)
                     cdp.js("var s=document.getElementById('sm-sys'); s.value='B'; s.dispatchEvent(new Event('change'))")
                     self.assertEqual(cdp.js("document.querySelectorAll('#sm-t tbody[data-edge]').length"), 10)
+                    # cluster-a02 filtered: two of its three rows have no size - the capacity says ">=" and the count, never 0 B
+                    cdp.js("var s=document.getElementById('sm-sys'); s.value='cluster-a02'; s.dispatchEvent(new Event('change'))")
+                    cap_txt = cdp.js("document.querySelector('.ok-tile[data-f=\"cap\"]').innerText")
+                    self.assertIn("\u2265 1.0 TB", cap_txt)
+                    self.assertIn("2 without size", cap_txt)
+                    self.assertNotIn("0 B", cap_txt)
+                    # the collapsible map: fold, summary, remembered, unfold
+                    self.assertEqual(cdp.js("document.querySelector('#sm-mapcard .ok-collapse').getAttribute('aria-expanded')"), "true")
+                    cdp.js("document.querySelector('#sm-mapcard .ok-collapse').click()")
+                    self.assertEqual(cdp.js("document.querySelector('#sm-mapcard .ok-collapse').getAttribute('aria-expanded')"), "false")
+                    self.assertTrue(cdp.js("document.getElementById('sm-map').closest('[hidden]') !== null"))
+                    self.assertIn("5 clusters", cdp.js("document.querySelector('#sm-mapcard .ok-collapse-sum').textContent"))
+                    self.assertIn("2 failed", cdp.js("document.querySelector('#sm-mapcard .ok-collapse-sum').textContent"))
+                    self.assertIn("Show map", cdp.js("document.querySelector('#sm-mapcard .ok-collapse').textContent"))
+                    self.assertLessEqual(cdp.js("document.documentElement.scrollWidth"), w + 1)
+                    self.assertLessEqual(cdp.js("document.getElementById('sm-mapcard').scrollWidth"), cdp.js("document.getElementById('sm-mapcard').clientWidth") + 1)
+                    cdp.go(base + "/portal/ops/snapmirror")
+                    self.assertTrue(cdp.wait_js("document.querySelectorAll('#sm-t tbody[data-edge]').length === %d" % N_ROWS, timeout=20))
+                    self.assertEqual(cdp.js("document.querySelector('#sm-mapcard .ok-collapse').getAttribute('aria-expanded')"), "false")   # remembered
+                    cdp.js("document.querySelector('#sm-mapcard .ok-collapse').click()")
+                    self.assertEqual(cdp.js("document.querySelector('#sm-mapcard .ok-collapse').getAttribute('aria-expanded')"), "true")
+                    self.assertEqual(cdp.js("document.querySelectorAll('#sm-map .ok-lgrp').length"), 5)
                     cdp.js("var s=document.getElementById('sm-sys'); s.value='all'; s.dispatchEvent(new Event('change'))")
                     # the type filter and the tiles
                     cdp.js("var s=document.getElementById('sm-kind'); s.value='Vault'; s.dispatchEvent(new Event('change'))")
-                    self.assertEqual(cdp.js("document.querySelectorAll('#sm-t tbody[data-edge]').length"), 2)
+                    self.assertEqual(cdp.js("document.querySelectorAll('#sm-t tbody[data-edge]').length"), 1)
                     cdp.js("var s=document.getElementById('sm-kind'); s.value='all'; s.dispatchEvent(new Event('change'))")
                     cdp.js("document.querySelector('.ok-tile[data-f=\"crit\"]').click()")
                     self.assertEqual(cdp.js("document.querySelectorAll('#sm-t tbody[data-edge]').length"), 2)
                     cdp.js("document.querySelector('.ok-tile[data-f=\"all\"]').click()")
-                    self.assertEqual(cdp.js("document.querySelectorAll('#sm-t tbody[data-edge]').length"), 13)
+                    self.assertEqual(cdp.js("document.querySelectorAll('#sm-t tbody[data-edge]').length"), N_ROWS)
                     # the search
                     cdp.js("var i=document.getElementById('sm-q'); i.value='vol_far'; i.dispatchEvent(new Event('input'))")
                     self.assertEqual(cdp.js("document.querySelectorAll('#sm-t tbody[data-edge]').length"), 1)

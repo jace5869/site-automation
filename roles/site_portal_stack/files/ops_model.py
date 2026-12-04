@@ -688,6 +688,29 @@ def _site_of_name(name, site_pattern="", fallback=""):
     return fallback
 
 
+def _sm_judge(state, healthy, lag_s, status, per_s, warn_s, crit_s):
+    """1.157.0: snapmirror_page.judge when it is there (the SnapMirror page's rule, one for both); else the same rule inline"""
+    try:
+        import snapmirror_page  # noqa: E402  pylint: disable=import-outside-toplevel
+        return snapmirror_page.judge(state, healthy, lag_s, status, per_s, warn_s, crit_s)
+    except ImportError:
+        pass
+    st_l = str(state or "").lower().replace("-", "_")
+    status_l = str(status or "").lower()
+    transferring = "transferring" in status_l or status_l in ("finalizing", "preparing")
+    lag = float(lag_s) if isinstance(lag_s, (int, float)) and not isinstance(lag_s, bool) else None
+    behind = lag is not None and (lag >= warn_s or (per_s and lag > 2 * per_s))
+    if healthy is False or st_l == "broken_off" or (lag is not None and lag >= crit_s):
+        return "critical", "Broken off" if st_l == "broken_off" else ("Unhealthy" if healthy is False else "Lagging")
+    if behind or st_l in ("paused", "quiesced", "uninitialized", "out_of_sync"):
+        return "warning", "Lagging" if behind else st_l.replace("_", " ").capitalize()
+    if healthy is None and lag is None:
+        return "unknown", "Transferring" if transferring else "Unknown"
+    if transferring:
+        return "ok", "Transferring"
+    return "ok", "Healthy"
+
+
 def build_ops_model(
     view,
     wall_m=None,
@@ -1883,20 +1906,14 @@ def build_ops_model(
                 healthy = sm.get("healthy")
                 st_s = str(sm.get("state") or "Unknown")
                 st_l = st_s.lower().replace("-", "_")
-                if st_l == "broken_off":
-                    sm_sev, sm_health = "crit", "Broken off"
-                elif healthy is False:
-                    sm_sev, sm_health = "crit", "Unhealthy"
-                elif isinstance(lag_s, (int, float)) and lag_s > sm_crit_h * 3600.0:
-                    sm_sev, sm_health = "crit", "Lagging (crit)"
-                elif isinstance(lag_s, (int, float)) and lag_s > sm_warn_h * 3600.0:
-                    sm_sev, sm_health = "warn", "Lagging"
-                elif st_l in ("paused", "quiesced", "uninitialized", "out_of_sync"):
-                    sm_sev, sm_health = "warn", st_l.replace("_", " ").capitalize()
-                elif fresh == "stale" or healthy is not True:
+                # 1.157.0: the one SnapMirror judge (snapmirror_page.judge, the SnapMirror page's too): the schedule period counts
+                sm_scheds = snap.get("schedules") if isinstance(snap.get("schedules"), dict) else {}
+                sm_per = sm_scheds.get(str(sm.get("sched") or "")) if sm.get("sched") else None
+                _st, _word = _sm_judge(st_s, healthy, lag_s, sm.get("status"), sm_per, sm_warn_h * 3600.0, sm_crit_h * 3600.0)
+                sm_sev = {"critical": "crit", "warning": "warn", "ok": "ok"}.get(_st, "unknown")
+                sm_health = "Lagging (crit)" if (_st, _word) == ("critical", "Lagging") else ("Not read" if _word == "Unknown" else _word)   # the dashboard's words
+                if fresh == "stale" and sm_sev == "ok":
                     sm_sev, sm_health = "unknown", "Not read"
-                else:
-                    sm_sev, sm_health = "ok", "Healthy"
                 lag_txt = _fmt_dur(lag_s) if isinstance(lag_s, (int, float)) else "Unknown"
                 sm_id = _slug("sm-%s-%s" % (cl, dst_p), "sm")
                 sm_obj = {
