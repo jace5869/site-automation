@@ -272,6 +272,15 @@ class ZtaUnitTests(unittest.TestCase):
         )
         return self.store.snapshot()["items"][0]
 
+    def test_appss_icam_header_is_appss_cam(self):
+        # 1.156.1: the field workbook names the column "Thunderdome Component (AppSS-ICAM)"
+        headers = ["Pillar", "Operational Activity", "Expected Outcome", "Thunderdome Component (AppSS-ICAM)"]
+        raw = zt.write_xlsx([("All Pillars", headers, [["Users", "Activity", "Outcome", "x"]])])
+        _, preview = self.store.preview_import(raw, "tracker.xlsx")
+        self.assertEqual(preview["sheets"][0]["unmatched_columns"], [])
+        self.import_file(raw, "tracker.xlsx")
+        self.assertEqual(self.store.snapshot()["items"][0]["components"], ["AppSS-CAM"])
+
     def test_thunderdome_workbook_round_trip(self):
         tags = ["ZTR", "ZT Edge", "AppSS-CAM", "DCO", "ZTDX", "Endpoint", "DoD Policy", "DevSecOps"]
         columns = ["Thunderdome Component (%s)" % tag for tag in tags]
