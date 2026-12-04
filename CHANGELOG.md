@@ -36,6 +36,7 @@
   - **Preview:** the banner is red when 0 outcomes would be saved and amber when rows are left out (green only when everything goes in); "Not imported" sheets and every row error grouped by reason (count, up to 3 example values or rows, the most first) are at the top in red, before Apply.
   - **Apply:** the answer carries per-sheet counts and one line per skipped-row reason (missing required columns, half-filled row, unknown pillar, invalid status or target level with up to 3 example values); 0 outcomes saved or rows left out -> a red/amber panel stays open instead of the green toast.
   - **Overview:** "No outcomes imported yet" with an Import button, or "0 of N outcomes match this scope" with Clear scope.
+  - **A chosen file is always picked up:** the file input is now one element of the page, outside the dialog, so a redraw of the dialog while the browser's file dialog is open can no longer drop the file; the same file picked again counts too; a dialog that fails to draw says so instead of going blank.
   - **Apply no longer silently off:** with the pillar and level fixes, rows reach the status check, and a row with an invalid status (`In Progress`, `Met`, ...) turned **Apply import** off with no word why (1.156.1 never got that far: the pillar failed first). The footer now says why, and **Apply without the N invalid row(s)** imports the rest (those rows are listed in the result panel).
   - **To set up:** run **Site portal - deploy**, then import the workbook again (Spreadsheet -> Import): the rows skipped before are imported now.
 

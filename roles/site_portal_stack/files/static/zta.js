@@ -1805,42 +1805,19 @@
   }
 
   // --- Import Modal (.xlsx / .csv) ---
-  function renderImportModal() {
-    var back = document.getElementById("zta-imp-back");
-    if (!back) {
-      back = h("div", "zta-modal-back", "", { id: "zta-imp-back" });
-      back.addEventListener("click", function (ev) {
-        if (ev.target === back) { STATE.importModal.open = false; renderImportModal(); }
-      });
-      document.body.appendChild(back);
-    }
-    if (!STATE.importModal.open) {
-      back.hidden = true;
-      back.textContent = "";
-      return;
-    }
-    back.hidden = false;
-    back.textContent = "";
-
-    var m = h("div", "zta-modal", "", { role: "dialog", "aria-modal": "true", "aria-label": "Import workbook" });
-    var mh = h("div", "zta-modal-head");
-    mh.appendChild(h("h2", "", "Import Zero Trust workbook (.xlsx / .csv)"));
-    var xb = h("button", "zta-drw-x", "\u00D7", { type: "button", "aria-label": "Close import dialog" });
-    xb.addEventListener("click", function () { STATE.importModal.open = false; renderImportModal(); });
-    mh.appendChild(xb);
-    m.appendChild(mh);
-
-    var mb = h("div", "zta-modal-body");
-    mb.appendChild(h("p", "zta-sub", "Matches outcomes by normalized Operational Activity + Expected Outcome. Import never overwrites validation sign-offs or notes."));
-
-    var ff = h("div", "zta-field");
-    ff.appendChild(h("label", "", "Choose .xlsx or .csv file", { for: "zta-imp-file" }));
-    var finp = h("input", "zta-input", "", { id: "zta-imp-file", type: "file", accept: ".xlsx,.csv" });
-    var modal = STATE.importModal;
-    finp.disabled = !!modal.applying;
-    finp.addEventListener("change", function () {
-      var file = finp.files && finp.files[0];
-      if (!file) return;
+  // 1.157.0: ONE file input for the page, outside the modal (never rebuilt): a re-render of the modal while the browser's
+  // file dialog is open can no longer drop the file chosen (a removed input loses its dialog), and its change listener
+  // reads the import state when the file arrives, not the state of the render that made it
+  var importInput = null;
+  function importFileInput() {
+    if (importInput) return importInput;
+    var inp = h("input", "zta-imp-file", "", { id: "zta-imp-file", type: "file", accept: ".xlsx,.csv", "aria-label": "Workbook file" });
+    inp.hidden = true;
+    inp.addEventListener("change", function () {
+      var modal = STATE.importModal;
+      var file = inp.files && inp.files[0];
+      inp.value = "";                          // the same file picked again is a change too
+      if (!file || !modal.open || modal.applying) return;
       var requestId = ++importRequestId;
       function isCurrent() {
         return STATE.importModal === modal && modal.open && requestId === importRequestId;
@@ -1882,7 +1859,70 @@
       };
       rd.readAsArrayBuffer(file);
     });
-    ff.appendChild(finp);
+    document.body.appendChild(inp);
+    importInput = inp;
+    return inp;
+  }
+
+  function renderImportModal() {
+    try {
+      renderImportModalInner();
+    } catch (e) {
+      // never a blank or silent dialog: say what broke, keep Close
+      var back = document.getElementById("zta-imp-back");
+      if (!back) return;
+      back.hidden = false;
+      back.textContent = "";
+      var m = h("div", "zta-modal", "", { role: "dialog", "aria-modal": "true", "aria-label": "Import workbook" });
+      var mb = h("div", "zta-modal-body");
+      mb.appendChild(h("div", "zta-alert err", "The import dialog failed: " + (e && e.message ? e.message : String(e)) + " - reload the page and try again."));
+      var mf = h("div", "zta-modal-foot");
+      var cb = h("button", "zta-btn", "Close", { type: "button" });
+      cb.addEventListener("click", function () { STATE.importModal.open = false; renderImportModal(); });
+      mf.appendChild(cb);
+      m.appendChild(mb);
+      m.appendChild(mf);
+      back.appendChild(m);
+      if (window.console) console.error(e);
+    }
+  }
+
+  function renderImportModalInner() {
+    var back = document.getElementById("zta-imp-back");
+    if (!back) {
+      back = h("div", "zta-modal-back", "", { id: "zta-imp-back" });
+      back.addEventListener("click", function (ev) {
+        if (ev.target === back) { STATE.importModal.open = false; renderImportModal(); }
+      });
+      document.body.appendChild(back);
+    }
+    if (!STATE.importModal.open) {
+      back.hidden = true;
+      back.textContent = "";
+      return;
+    }
+    back.hidden = false;
+    back.textContent = "";
+
+    var m = h("div", "zta-modal", "", { role: "dialog", "aria-modal": "true", "aria-label": "Import workbook" });
+    var mh = h("div", "zta-modal-head");
+    mh.appendChild(h("h2", "", "Import Zero Trust workbook (.xlsx / .csv)"));
+    var xb = h("button", "zta-drw-x", "\u00D7", { type: "button", "aria-label": "Close import dialog" });
+    xb.addEventListener("click", function () { STATE.importModal.open = false; renderImportModal(); });
+    mh.appendChild(xb);
+    m.appendChild(mh);
+
+    var mb = h("div", "zta-modal-body");
+    mb.appendChild(h("p", "zta-sub", "Matches outcomes by normalized Operational Activity + Expected Outcome. Import never overwrites validation sign-offs or notes."));
+
+    var modal = STATE.importModal;
+    var ff = h("div", "zta-field");
+    var inp = importFileInput();
+    var pick = h("button", "zta-btn", "Choose .xlsx or .csv file\u2026", { type: "button", id: "zta-imp-pick", "aria-controls": "zta-imp-file" });
+    pick.disabled = !!modal.applying;
+    pick.addEventListener("click", function () { inp.click(); });
+    ff.appendChild(pick);
+    ff.appendChild(h("span", "zta-imp-name", modal.filename || "No file chosen"));
     mb.appendChild(ff);
 
     if (STATE.importModal.loading) {

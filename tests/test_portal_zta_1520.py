@@ -856,18 +856,26 @@ class ZtaImportBrowser1570(unittest.TestCase):
             pass
         shutil.rmtree(self.c.prof, ignore_errors=True)
 
-    def pick(self, raw):
+    def pick(self, raw, rerender=False, again=False):
         path = os.path.join(self.tmp, "field.xlsx")
         with open(path, "wb") as f:
             f.write(raw)
         c = self.c
-        c.call("Page.enable")
-        c.call("Page.addScriptToEvaluateOnNewDocument", source="window.__errs=[];window.addEventListener('error',function(e){__errs.push(String(e.message))});")
-        c.go(self.url)
-        c.wait_js("!!document.querySelector('.zta-menu-wrap > button')")
-        c.js("document.querySelector('.zta-menu-wrap > button').click()")
-        c.js("Array.from(document.querySelectorAll('.zta-menu-item')).find(function(b){return /Import/.test(b.textContent)}).click()")
-        c.wait_js("!!document.getElementById('zta-imp-file')")
+        if not again:
+            c.call("Page.enable")
+            c.call("Page.addScriptToEvaluateOnNewDocument", source="window.__errs=[];window.addEventListener('error',function(e){__errs.push(String(e.message))});")
+            c.go(self.url)
+            c.wait_js("!!document.querySelector('.zta-menu-wrap > button')")
+            c.js("document.querySelector('.zta-menu-wrap > button').click()")
+            c.js("Array.from(document.querySelectorAll('.zta-menu-item')).find(function(b){return /Import/.test(b.textContent)}).click()")
+            c.wait_js("!!document.getElementById('zta-imp-pick')")
+        c.js("window.__inp = document.getElementById('zta-imp-file'); "
+             "document.querySelectorAll('[data-zta-preview]').forEach(function (x) { x.removeAttribute('data-zta-preview'); })")
+        if rerender:
+            # the field case: the page renders again while the browser's file dialog is open - the input must survive it
+            c.js("window.dispatchEvent(new PopStateEvent('popstate'))")
+            c.wait_js("!!document.getElementById('zta-imp-pick')")
+            self.assertTrue(c.js("document.getElementById('zta-imp-file') === window.__inp && document.body.contains(window.__inp)"))
         doc = c.call("DOM.getDocument", depth=-1)
         node = c.call("DOM.querySelector", nodeId=doc["root"]["nodeId"], selector="#zta-imp-file")["nodeId"]
         c.call("DOM.setFileInputFiles", files=[path], nodeId=node)
@@ -897,6 +905,12 @@ class ZtaImportBrowser1570(unittest.TestCase):
         self.c.js("Array.from(document.querySelectorAll('.zta-modal-foot button')).filter(function (x) { return x.textContent === 'Apply import'; })[0].click()")
         self.c.wait_js("document.getElementById('zta-toast') && !document.getElementById('zta-toast').hidden", 20)
         self.assertEqual(len(self.store.snapshot()["items"]), 30)
+
+    def test_a_render_while_the_dialog_is_open_keeps_the_file(self):
+        st = self.pick(self.field_book(), rerender=True)
+        self.assertEqual((st["banner"], st["apply"], st["errs"]), ("ok", True, []), st)
+        st = self.pick(self.field_book(), again=True)                     # the same file once more: picked up again
+        self.assertEqual((st["banner"], st["apply"]), ("ok", True), st)
 
     def test_invalid_statuses_say_why_and_apply_without_them(self):
         st = self.pick(self.field_book(bad_status=True))
