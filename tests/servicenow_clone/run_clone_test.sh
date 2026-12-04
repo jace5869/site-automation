@@ -931,7 +931,11 @@ for entry in "${STAGES[@]}"; do
           tail -n 25 "$WORK/logs/snap_check.log" | cut -c1-400 || true
         fi
       fi
-      if run_snap "$sname" -e "snclone_run_id=$RUN_ID" -e "snclone_snapshot_kind=$kind" -e awx_workflow_job_id=42 -e "awx_job_id=$jid"; then
+      # in AAP the step before (02 / 08) hands on its site_approval_summary artifact: the snapshot step keeps its items
+      printf '%s\n' '{"site_approval_summary": {"title": "earlier step", "counts": {"changes": 1, "hosts": 1, "critical": 0, "warning": 0},' \
+        '"items": [{"host": "dev-db-01", "what": "EARLIER_STEP_ITEM_'"$kind"'", "level": "info"}]}}' > "$WORK/prior_summary_$kind.json"
+      if run_snap "$sname" -e "snclone_run_id=$RUN_ID" -e "snclone_snapshot_kind=$kind" -e awx_workflow_job_id=42 -e "awx_job_id=$jid" \
+         -e "@$WORK/prior_summary_$kind.json"; then
         got="$(vc_snaps DC0_C0_RP0_VM1)"
         desc="$(vc_snap_desc DC0_C0_RP0_VM1 "snclone-$RUN_ID-$kind")"
         if printf '%s' "$got" | tr ',' '\n' | grep -qx "snclone-$RUN_ID-$kind" \
@@ -941,8 +945,9 @@ for entry in "${STAGES[@]}"; do
         else
           bad "Stage $sname: snapshot missing or description wrong (snapshots=$got desc=$desc)"
         fi
-        if grep -qF "check it in vCenter, then approve" "$WORK/logs/$sname.log"; then
-          ok "  ...its approval summary says: the workflow took snapshot snclone-$RUN_ID-$kind: check it in vCenter, then approve"
+        if grep -qF "the workflow took snapshot snclone-$RUN_ID-$kind: check it in vCenter, then approve" "$WORK/logs/$sname.log" \
+           && grep -qF "EARLIER_STEP_ITEM_$kind" "$WORK/logs/$sname.log"; then
+          ok "  ...its approval summary keeps the earlier step's item and says: the workflow took snapshot snclone-$RUN_ID-$kind: check it in vCenter, then approve"
         else
           bad "Stage $sname: no approval summary line"
         fi
