@@ -3,14 +3,16 @@
 # play group esxi_ssh_install, over SSH: after a verified install the staged key is removed (clean; the .bak files stay
 # for a person); after a failed one the backup is put back over rui.crt/rui.key and hostd and vpxa restarted again
 # (put_back); a host whose install script gave no status (the session dropped) is inspected: a live certificate and key that
-# do not match are put back from the backup (inspect). A host where nothing was written is left alone.
+# do not match are put back from the backup, port 443 probed on the host and rhttpproxy started when it serves nothing (inspect).
+# Every script checks the host's UUID and name first. SSH is turned off on the host itself as the last command when the job
+# turned it on (ssh_off, also alone) - the fallback for a host vCenter cannot reach.
 - name: "ESXi SSH install | {{ _esx_finish_action }} on the host"
   ansible.builtin.raw: "{{ _esx_finish | esxi_ssh_finish_script }}"
   register: _esx_raw_finish
   failed_when: false
   changed_when: "'status=put_back' in (_esx_raw_finish.stdout | default('')) or 'status=cleaned' in (_esx_raw_finish.stdout | default(''))"
   ignore_unreachable: true
-  when: _esx_finish_action in ['put_back', 'clean', 'inspect']
+  when: _esx_finish_action in ['put_back', 'clean', 'inspect', 'ssh_off']
 
 - name: ESXi SSH install | what the host said
   ansible.builtin.set_fact:

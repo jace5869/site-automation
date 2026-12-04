@@ -46,7 +46,7 @@ bad() { echo "FAIL - $1"; fails=$((fails + 1)); }
 "$py" -c 'import pyVmomi, cryptography' 2>/dev/null || { echo "ABORT - $py has no pyVmomi / cryptography"; exit 1; }
 command -v sshpass >/dev/null || { echo "ABORT - sshpass is needed for the password login of the fake host"; exit 1; }
 "$engine" build -q -t "$esxi_image" "$here" >/dev/null 2>"$work/build.log" || { echo "ABORT - the fake ESXi image did not build: $(tail -3 "$work/build.log")"; exit 1; }
-"$engine" run -d --name "$esxi_name" -p "127.0.0.1:$ssh_port:22" -p "127.0.0.1:$tls_port:443" "$esxi_image" >/dev/null || { echo "ABORT - the fake ESXi did not start"; exit 1; }
+"$engine" run -d --name "$esxi_name" --hostname DC0_H0 -p "127.0.0.1:$ssh_port:22" -p "127.0.0.1:$tls_port:443" "$esxi_image" >/dev/null || { echo "ABORT - the fake ESXi did not start"; exit 1; }
 "$engine" run -d --name "$vc_name" -p "127.0.0.1:$vc_port:8989" "$vcsim_image" -l 0.0.0.0:8989 -api-version 8.0 >/dev/null || { echo "ABORT - vcsim did not start"; exit 1; }
 for _ in $(seq 1 60); do (exec 3<>"/dev/tcp/127.0.0.1/$tls_port") 2>/dev/null && (exec 3<>"/dev/tcp/127.0.0.1/$vc_port") 2>/dev/null && break; sleep 1; done
 sleep 2
@@ -134,6 +134,15 @@ run "CSR: the SSH address leads to another host (its UUID is not vCenter's) - RE
 [ -z "$(esx 'ls /etc/vmware/ssl/rui-pending-*.key 2>/dev/null')" ] && ok "  ...no key on the wrong host" || bad "  ...a key was made on the wrong host"
 [ -z "$(ls "$share" | grep esxi-ssh)" ] && ok "  ...nothing on the share" || bad "  ...the wrong host's run on the share"
 esx "echo $uuid > /etc/vmware/fake-uuid"
+esx 'cat > /bin/hostname <<"EOH"
+#!/bin/sh
+echo esx99.example.mil
+EOH
+chmod 755 /bin/hostname'
+run "CSR: the right UUID but another name on the host (hostname -f) - REFUSED SA-VMCERT-33, nothing made" fail vmware_esxi_ssh_csr.yml \
+    -e '{"vmware_cert_request_for": ["DC0_H0"]}' -- "REFUSED | DC0_H0 | SA-VMCERT-33" "fqdn=esx99.example.mil expected_name=dc0_h0"
+[ -z "$(esx 'ls /etc/vmware/ssl/rui-pending-*.key 2>/dev/null')" ] && ok "  ...no key made" || bad "  ...a key was made despite the name"
+esx 'rm -f /bin/hostname'
 run "CSR: the host and the vCenter's own name - the host's CSR made, the vCenter refused (SA-VMCERT-31), the job fails" fail vmware_esxi_ssh_csr.yml \
     -e '{"vmware_cert_request_for": ["DC0_H0", "127.0.0.1"]}' \
     -- "MADE | DC0_H0 | CN=DC0_H0 | SAN dns:DC0_H0 | key /etc/vmware/ssl/rui-pending-esxi-ssh-" "2048 bits, saved by auto-backup.sh" "| host UUID $uuid |" \

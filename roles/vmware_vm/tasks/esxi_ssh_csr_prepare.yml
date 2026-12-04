@@ -154,6 +154,8 @@
       fields: "{{ _esx_fields }}"
       replace: "{{ _esx_replace }}"
       host_uuid: "{{ item.host_uuid }}"
+      vc_name: "{{ item.vc_name }}"
+      ssh_off: "{{ (item.ssh_running is sameas false) and _esx_manage and _esx_off_after }}"
   loop: "{{ _esx_ready }}"
   loop_control:
     label: "{{ item.name }}"

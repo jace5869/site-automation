@@ -135,6 +135,7 @@
       cert_pubkey_sha256: "{{ item.cert.public_key_sha256 }}"
       stamp: "{{ _esx_stamp }}"
       host_uuid: "{{ item.host_uuid }}"
+      vc_name: "{{ item.vc_name }}"
     _esx_finish_action: none
   loop: "{{ _esx_ready }}"
   loop_control:

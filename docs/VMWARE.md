@@ -2115,8 +2115,11 @@ CN = FQDN and SAN = FQDN, short name, IP - the host answers a CSR without the na
   the DNS domain fix, the share, replace) plus **Turn SSH off when done**;
 - the job turns SSH on through vCenter for the run and off again when done - a host whose SSH was already on stays on;
 - lockdown mode on, or not reported by vCenter: the host is refused (`SA-VMCERT-25`) - the job never changes lockdown;
-- the host's identity is checked on the host itself before anything is made or written: `esxcli system uuid get` must give the
-  UUID vCenter has for the host (`SA-VMCERT-33` otherwise) - an SSH address that leads to another host changes nothing there.
+- the host's identity is checked on the host itself before anything is made, written or removed - by every script (the CSR,
+  the install, the inspection, the finish): `esxcli system uuid get` must give the UUID vCenter has for the host (never blank,
+  all zero, or shared by another host of that vCenter) AND `hostname -f` must be vCenter's name of the host (a short name on
+  either side is compared label to label; vCenter naming the host by IP address: the UUID alone) - `SA-VMCERT-33` otherwise;
+  an SSH address that leads to another host changes nothing there.
 
 ```workflow
 [VMware - ESXi CSR over SSH]  the CSRs and the zip on the share
@@ -2196,11 +2199,13 @@ chain added to vCenter's trusted roots when missing; SSH on. Then, per host, ONE
 again on the host; the staged key must be there (`SA-VMCERT-27`) and match the certificate's public key (`SA-VMCERT-28`) -
 nothing is written otherwise; `rui.crt` and `rui.key` backed up as `rui.crt.<stamp>.bak` / `rui.key.<stamp>.bak` (0400 +
 sticky, kept for a person; the pre-install certificate's fingerprint noted); the new pair written beside the old one and
-renamed into place - `rui.crt` = the leaf **and its intermediate CAs** in chain order, never the root (ESXi serves the
-file as the TLS chain), `rui.key` = the staged key; `/sbin/auto-backup.sh`; `hostd`, `vpxa` **and `rhttpproxy`**
+renamed into place - `rui.crt` = the leaf **and every supplied certificate that is not a root** in chain order (a root =
+self-signed by signature, so a rollover intermediate with its own name as issuer stays in; ESXi serves the file as the TLS chain), `rui.key` = the staged key; `/sbin/auto-backup.sh`; `hostd`, `vpxa` **and `rhttpproxy`**
 restarted (on ESXi 8 it is `rhttpproxy` that serves port 443 - Broadcom KB 377969; without its restart the old
 certificate stays on 443). From the first rename on, any failure or a lost SSH session puts the backup back inside the
-same script (a trap). Then port 443 must serve the new certificate (`vmware_cert_install_host_port`,
+same script (a trap). A rename that fails during a put-back stops it there: nothing is saved to the bootbank and no service is
+restarted on a mismatched pair - the line names the files (`SA-VMCERT-30`). `/sbin/auto-backup.sh` missing or not executable
+during a put-back counts as not saved (`SA-VMCERT-30`). Then port 443 must serve the new certificate (`vmware_cert_install_host_port`,
 `vmware_cert_install_host_tls_map`) - checked on its own, vCenter reachable or not; vCenter must show the host connected
 (reconnected with the new thumbprint - vSphere's colon-separated SHA-1 - when it dropped) and show the certificate
 (`vmware_esxi_ssh_vcenter_shows`). `INSTALLED` needs all three. Port 443 not serving it: the backup is **put back** over
@@ -2209,10 +2214,13 @@ fingerprint, and the line says `PUT BACK` (`SA-VMCERT-29`; `FAILED` with `SA-VMC
 `auto-backup.sh` failed during it - a reboot would bring the failed pair back; what to do by hand is in the line). The
 certificate live but vCenter not showing the host connected with it (a reconnect that failed): `FAILED` with the step to
 take in the vSphere Client - the certificate stays, the staged key stays, nothing is recorded as installed. A script that
-ended without a status (the session dropped): the live pair is inspected and put back from the backup when certificate
-and key do not match. After a verified install the staged key is removed and the run's `request.json` says `installed`.
+ended without a status (the session dropped): the live pair is inspected on the host - certificate and key that do not
+match are put back from the backup; a matching pair that port 443 does not serve gets `rhttpproxy` started, and when it
+still does not serve the new pair, the backup is put back. After a verified install the staged key is removed and the run's `request.json` says `installed`.
 SSH off again where the job turned it on - whatever happened before (an always path; a start call that timed out counts
-as turned on). **No maintenance mode**: the host stays in use and its VMs keep running; the restarts show the host
+as turned on): the host's own last command turns it off (`vim-cmd hostsvc/disable_ssh`, else `/etc/init.d/SSH stop`) - the
+way that still works when vCenter cannot reach the host after its certificate changed - and vCenter's service API is asked
+afterwards; the line says which way it went. **No maintenance mode**: the host stays in use and its VMs keep running; the restarts show the host
 disconnected in vCenter for a moment (vCenter's own agent reconnects; the job reconnects it when it does not).
 
 ```text
@@ -2290,7 +2298,7 @@ PUT BACK | esx02.corp.example.mil | installed, but after 300 s port 443 does not
 | `SA-VMCERT-30` | The install failed and the put-back failed too, or `auto-backup.sh` failed during the put-back (a reboot would bring the failed pair back) | On the host (SSH or the DCUI): copy `/etc/vmware/ssl/rui.crt.<stamp>.bak` and `rui.key.<stamp>.bak` over `rui.crt` / `rui.key`, `/sbin/auto-backup.sh`, `/etc/init.d/hostd restart; /etc/init.d/vpxa restart; /etc/init.d/rhttpproxy restart`, reconnect the host in vCenter |
 | `SA-VMCERT-31` | A picked name is a vCenter, not an ESXi host | Pick ESXi hosts only; vCenter's own certificate goes through *VMware - certificate request* and its install workflow |
 | `SA-VMCERT-32` | A certificate in the inbox matches no pending CSR key | Listed, never installed: remove it from the inbox, or run the CSR job for its host first |
-| `SA-VMCERT-33` | The host reached over SSH is not the host vCenter names (its UUID differs; or vCenter gave no UUID, or the run's `request.json` lacks it) | `vmware_esxi_ssh_address_map`, DNS: the address must lead to that host; nothing was made or written |
+| `SA-VMCERT-33` | The host reached over SSH is not the host vCenter names (its UUID or its `hostname -f` differs; or vCenter gave no, an all-zero or a shared UUID, or the run's `request.json` lacks it) | `vmware_esxi_ssh_address_map`, DNS: the address must lead to that host; nothing was made or written |
 | `SA-VMCERT-01` / `-02` | No host picked / no share | Pick the hosts; set `vmware_cert_request_dir` |
 | `SA-VMCERT-04` / `-20` | No such connected host / several of the name | The exact name as vCenter has it; `vmware_vcenters` |
 | `SA-VMCERT-09` / `-21` | The share cannot be written / is not persistent | The path, the *Windows file share* credential, Modify rights; an SMB share or a persistent mount |
