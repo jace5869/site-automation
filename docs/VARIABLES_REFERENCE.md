@@ -2464,7 +2464,6 @@ File: `roles/site_portal_stack/defaults/main.yml`
 | `portal_ops_maint_template` | `"VMware - host maintenance mode"` | AAP job template for future Operations ESXi maintenance actions |
 | `portal_ops_unmanage_flag_hours` | `8` | hours after which an unmanaged host is flagged as a P2 governance warning on VI & NetApp (1 to 720) |
 | `portal_ops_alarm_info` | `"{{ vm_health_alarm_info \| default(['When ESXi Certificate Mode is set to custom*']) }}"` | 1.157.0: vCenter / host alarms the site expects (name patterns, * and ?, any case) show as info "expected" on VI & NetApp - never P1/P2, never a tile colour. Same list as the VMware health report (vm_health_alarm_info, 1.156.1). |
-| `portal_ops_alert_rate_per_minute` | `20` | 1.157.0: per-user rate limit per minute for VI & NetApp alert acknowledge/undo requests (1 to 120) |
 | `portal_wall_enclave` | `"{{ site_enclave \| default('', true) }}"` | shown beside the title; one portal serves one enclave |
 | `portal_wall_seconds` | `60` | the collector reads vCenter (and ONTAP) every this many seconds (30 to 3600), whether or not anyone looks |
 | `portal_wall_auth_retry_minutes` | `15` | kept for the settings check (5 to 1440); 1.130.0: any unclear or refused login answer STOPS every wall login until the next Site portal - deploy |

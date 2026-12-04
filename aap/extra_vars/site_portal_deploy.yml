@@ -578,10 +578,6 @@ portal_public_url: https://stigman.example.mil/portal/
 ## report (vm_health_alarm_info, 1.156.1).
 # portal_ops_alarm_info: "{{ vm_health_alarm_info | default(['When ESXi Certificate Mode is set to custom*']) }}"
 
-## 1.157.0: per-user rate limit per minute for VI & NetApp alert acknowledge/undo requests (1 to
-## 120)
-# portal_ops_alert_rate_per_minute: 20
-
 ## shown beside the title; one portal serves one enclave
 # portal_wall_enclave: "{{ site_enclave | default('', true) }}"
 
