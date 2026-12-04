@@ -1045,7 +1045,8 @@ class GrantStore(object):
         # Accept selector + search-picked objectGUID & optional shown name; all canonical fields come from AD.
         raw_guid = str(target.get("object_guid") or "").strip()
         if not raw_guid:
-            raise ValueError("Missing AD objectGUID; pick the account from the search list again.")
+            raise ValueError("Missing AD objectGUID; pick the account from the search list again "
+                             "(a row from all.yml has none: search its name above and pick the AD result).")
         target_guid = _guid_str(raw_guid)
         if not target_guid:
             raise ValueError("Invalid AD objectGUID.")
@@ -1623,6 +1624,23 @@ def _fetch_group_members_bounded(reader, c, member_bases, group_dn, forest="", m
     return out
 
 
+def _incomplete_reason(reader, exc):
+    """1.156.1: why a strict AD read stopped, in a few words for the Access tab (password scrubbed)."""
+    text = str(getattr(reader, "scrub", lambda t: t)(str(exc)))
+    low = text.lower()
+    if "reference it does not follow" in low or "referral" in low:
+        return "AD answered with a referral the portal does not follow: " + text[:300]
+    if "end marker" in low:
+        return "AD's paged answer had no end marker"
+    if "timelimit" in low or "time limit" in low:
+        return "AD time limit reached (reading the group's nested members took too long)"
+    if "adminlimit" in low:
+        return "AD admin limit reached"
+    if "sizelimit" in low or "size limit" in low:
+        return "AD size limit reached"
+    return text[:300] or "not complete"
+
+
 def _name_matches_resolved(expected, candidates):
     """Case-insensitive exact match of a shown/submitted target name against AD-resolved identity values."""
     exp = str(expected or "").strip()
@@ -1947,8 +1965,9 @@ def _resolve_grant_target(cfg, target_type, selector, actor_cn="", limiter=None,
         if isinstance(exc, LookupError) and any(
             k in exc_l for k in ("sizelimit", "size limit", "timelimit", "time limit", "adminlimit", "not complete")
         ):
+            # 1.156.1: say which - a referral, a missing page end marker or an AD limit - not one word for all
             raise AmbiguousAccountError(
-                "AD search for '%s' was size-limited or incomplete (ambiguous); refusing grant." % q
+                "AD search for '%s' did not complete (%s); refusing grant." % (q, _incomplete_reason(reader, exc))
             )
         reason = site_ad_groups.short_reason(reader.scrub(str(exc))) if site_ad_groups else "AD lookup failed"
         raise ValueError("Could not resolve target '%s' in AD (%s)." % (q, reason or "lookup failed"))

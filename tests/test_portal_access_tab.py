@@ -1984,6 +1984,7 @@ class AccessTabTests(unittest.TestCase):
                     })
                     self.assertEqual(code, 400)
                     self.assertIn("pick the account from the search list again", page)
+                    self.assertIn("search its name above", page)
             resolve.assert_not_called()
         self.assertEqual(self.cfg.grant_store.active_grants(), [])
 
