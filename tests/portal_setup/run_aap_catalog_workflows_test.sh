@@ -348,6 +348,13 @@ run --check -e '{"awx_job_id": 64, "awx_job_template_id": 7}'; rc=$?
 # site_aap_template_workflows.py "has its own Limit")
 del_wf "'Auditd tuning, with an approval'"
 setst "[j.update(limit='all') for j in s['job_templates'] if j['name'] == 'Workflow gate - has a plan']"
+# the gate not in this run's aap_templates_only: not fixed here, so refused (1.107.0) - the workflow never wired, nothing written
+before="$(writes)"
+run -e '{"awx_job_id": 69, "awx_job_template_id": 7, "aap_templates_only": ["Auditd tuning, with an approval"]}'; rc=$?
+[ "$(writes)" = "$before" ] && has "'Workflow gate - has a plan' has its own Limit 'all', which leaves out localhost" \
+    && ! has "created - workflow 'Auditd tuning, with an approval'" \
+    && pass "codex: a gate whose own Limit leaves out localhost, not set up in this run - refused, the workflow not made" \
+    || fail "gate limit, refused" "rc $rc; $(writes) vs $before; $(grep -E "Auditd|gate|fatal" "$work/out.txt" | head -5)"
 run -e '{"awx_job_id": 70, "awx_job_template_id": 7, "aap_templates_only": ["Auditd tuning, with an approval", "Workflow gate - has a plan"]}'; rc=$?
 [ $rc = 0 ] && has "cleared Limit 'all' on Workflow gate - has a plan" \
     && has "created - workflow 'Auditd tuning, with an approval'" \
