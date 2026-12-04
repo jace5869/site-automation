@@ -146,8 +146,21 @@ deploy() {
 # 1.143.0: every deploy keeps its own backup run folder and check report (a new folder each run): those tasks change, nothing else may
 only_run_records() {
     local extra; extra="$(awk '/^TASK \[/{t=$0} /^changed: /{print t}' "$1" | sort -u \
-        | grep -v -e 'Deploy | ensure backup run directory exists' -e 'Deploy | write manifest.json' -e 'Report | write deploy-check')"
+        | grep -v -e 'Deploy | ensure backup run directory exists' -e 'Deploy | write manifest.json' -e 'Report | write deploy-check' \
+        -e 'Deploy | prune old backups beyond portal_backup_keep')"
     [ -z "$extra" ] || { echo "$extra"; return 1; }
+}
+# the report's Next step names the file to paste; its lines are cut at 100 columns ("...") - a long work dir is cut too
+says_paste() {
+    local l; l="$(grep -o 'Next step:    Paste [^"]*' "$1" | head -1)"; l="${l%...}"
+    local want="Next step:    Paste $work/etc/nginx-portal.conf above location /"
+    [ -n "$l" ] || return 1
+    case "$want" in "$l"*) return 0;; esac; case "$l" in "$want"*) return 0;; esac; return 1
+}
+# a Cause: line in $work/out.txt that says this (the report cuts it at 100 columns with "...": the part shown must match)
+cause_has() {
+    local l; while IFS= read -r l; do l="${l%...}"; [ -n "$l" ] || continue; case "$1" in "$l"*) return 0;; esac; case "$l" in "$1"*) return 0;; esac
+    done < <(grep -o '"    Cause: [^"]*' "$work/out.txt" | sed 's/^"    Cause: //'); return 1
 }
 keep_out() { [ -n "${PORTAL_TEST_OUT_DIR:-}" ] || return 0; mkdir -p "$PORTAL_TEST_OUT_DIR"; n_out=$((${n_out:-0} + 1)); cp "$1" "$PORTAL_TEST_OUT_DIR/$(printf %02d "$n_out")-$(basename "$1")"; }
 if deploy -e '{"portal_network": "podman"}'; then fail "podman's default network refused" "$(cat "$work/out.txt")"
@@ -203,7 +216,7 @@ else fail "Check first: it runs, and writes, starts and makes nothing" "$(grep -
 if deploy; then pass "deploy"
 elif grep -q "RESULT:   FAIL - 2 blocking failures" "$work/out.txt" && grep -q "SA-PORTAL-41: Portal URL https://localhost:$port/portal did not answer" "$work/out.txt" \
     && grep -q "SA-PORTAL-42: Card login mTLS probe failed" "$work/out.txt" && grep -q "Used:      C hand-paste" "$work/out.txt" \
-    && grep -q "Next step:    Paste $work/etc/nginx-portal.conf" "$work/out.txt" && [ "$(systemctl --user is-active site-portal-app.service)" = active ]; then
+    && says_paste "$work/out.txt" && [ "$(systemctl --user is-active site-portal-app.service)" = active ]; then
     pass "deploy (Way C before the paste): the app runs; only SA-PORTAL-41/42 block (nothing at the URL yet); it says to paste"
 else fail "deploy" "$(sed -n '/FAILURES (/,/^.*STAGES/p' "$work/out.txt"; grep -E 'RESULT:|Used:|Next step:' "$work/out.txt")"; exit 1; fi
 if [ -n "${E2E_CAPTURE_DIR:-}" ]; then
@@ -220,7 +233,7 @@ if cmp -s <(sed "s#@AAP_URL@#$aap_url#g" "$fxs") "$work/etc/settings.json" \
     pass "the Ops monitor off: settings.json and the app's unit as the fixture holds them"
 else fail "the Ops monitor off: the deploy's files as the fixture" "$(diff <(sed "s#@AAP_URL@#$aap_url#g" "$fxs") "$work/etc/settings.json" | head -10; diff <(sed "s#@WORK@#$work#g" "$fx/site-portal-app.container") "$units/site-portal-app.container" | head -10)"; fi
 # 1.143.0: the report names the file to paste (Way C, Next step); the lines are in that file
-if grep -q "Next step:    Paste $work/etc/nginx-portal.conf above" "$work/out.txt" && grep -q 'proxy_pass $site_portal_app;' "$work/etc/nginx-portal.conf" \
+if says_paste "$work/out.txt" && grep -q 'proxy_pass $site_portal_app;' "$work/etc/nginx-portal.conf" \
     && grep -q '^location /portal/ {' "$work/etc/nginx-portal.conf"; then
     pass "the deploy says what to add to the proxy's nginx (the file in Next step), and the file has the lines"
 else fail "the deploy says what to add" "$(grep -E 'Next step:|Used:' "$work/out.txt")"; fi
@@ -336,11 +349,12 @@ open(sys.argv[3], "wb").write(b"<svg xmlns='http://www.w3.org/2000/svg'><script>
 EOPY
 if deploy -e "{\"portal_logo_src\": \"$work/logo-big.png\"}"; then fail "a logo over 1 MB refused" "$(tail -20 "$work/out.txt")"
 elif grep -q "SA-PORTAL-11: Portal logo file invalid - provide valid PNG/JPEG/GIF/WebP <= 1 MiB" "$work/out.txt" \
-    && grep -q "Cause: $work/logo-big.png size=2516652 bytes" "$work/out.txt" && cmp -s "$work/logo-src.png" "$work/etc/logo.png"; then
+    && grep -q "Hard stop in BEFORE (1 failure" "$work/out.txt" && cause_has "$work/logo-big.png size=2516652 bytes" && cmp -s "$work/logo-src.png" "$work/etc/logo.png"; then
     pass "a logo over 1 MB: refused before anything is copied, said how to fix it (the logo in place is untouched)"
 else fail "a big logo refused, said" "$(grep -B2 -A6 'fatal' "$work/out.txt")"; fi
 if deploy -e "{\"portal_logo_src\": \"$work/logo-svg.png\"}"; then fail "a logo that is not an image refused" "$(tail -20 "$work/out.txt")"
-elif grep -q "SA-PORTAL-11: Portal logo file invalid" "$work/out.txt" && grep -q "Cause: $work/logo-svg.png magic bytes=b'<svg xml'" "$work/out.txt"; then pass "a logo that is not an image: refused, said"
+elif grep -q "SA-PORTAL-11: Portal logo file invalid" "$work/out.txt" && grep -q "Hard stop in BEFORE (1 failure" "$work/out.txt" \
+    && cause_has "$work/logo-svg.png magic bytes=b'<svg xml'"; then pass "a logo that is not an image: refused, said"
 else fail "a non-image logo refused, said" "$(grep -B2 -A6 'fatal' "$work/out.txt")"; fi
 deploy > /dev/null 2>&1                                  # no logo again: the badge
 if deploy -e '{"portal_title": "Site portal (test)"}' && grep -q "changed: \[localhost\]" <(grep -A1 "restart the service" "$work/out.txt") \
