@@ -253,7 +253,8 @@ class BuildDocTests(unittest.TestCase):
         self.assertEqual(d["rows"][0]["st"], "critical")                      # problems first
         self.assertEqual(len([x for x in d["reads"] if x["source"] == "live"]), 4)
         self.assertTrue(any("cluster-c01" in e for e in d["errors"]))
-        self.assertEqual(d["limits"], {"warn_h": 24.0, "crit_h": 48.0})
+        self.assertEqual((d["limits"]["warn_h"], d["limits"]["crit_h"]), (24.0, 48.0))
+        self.assertIn("portal_wall_snapmirror_lag", d["limits"]["source"])
         for r in d["rows"]:
             for k in ("id", "edge", "lag_text", "transferring", "src_site", "dst_site", "read_at"):
                 self.assertIn(k, r)
@@ -479,6 +480,30 @@ class ChromeTests(unittest.TestCase):
         if (el.offsetParent !== null && cs.whiteSpace !== 'nowrap') { out.bad.push('name may wrap: ' + el.textContent.trim().slice(0, 30)); }
         if (el.offsetParent !== null && el.scrollWidth > el.clientWidth + 1 && !el.getAttribute('title') && !el.querySelector('[title]')) { out.bad.push('truncated name without a tooltip: ' + el.textContent.trim().slice(0, 30)); }
       });
+      Array.prototype.forEach.call(document.querySelectorAll('#sm-t th'), function (th) {
+        if (th.offsetParent === null) { return; }
+        if (th.scrollWidth > th.clientWidth + 1) { out.bad.push('header cut: ' + th.textContent.trim()); }
+        var lim = th.querySelector('.lim');
+        if (lim && lim.scrollWidth > lim.clientWidth + 1) { out.bad.push('header sub-line cut: ' + lim.textContent); }
+      });
+      Array.prototype.forEach.call(document.querySelectorAll('.ok-tile, .ok-tile span'), function (el) {
+        if (el.scrollWidth > el.clientWidth + 1) { out.bad.push('tile text does not fit: "' + el.textContent.trim().slice(0, 40) + '"'); }
+      });
+      var svg = document.getElementById('sm-map'), sb = svg.getBoundingClientRect();
+      if (sb.width > svg.parentNode.clientWidth + 1) { out.bad.push('map wider than its box'); }
+      var nodeR = Array.prototype.map.call(svg.querySelectorAll('.ok-node rect'), function (r) { return r.getBoundingClientRect(); });
+      var siteR = Array.prototype.map.call(svg.querySelectorAll('.ok-site'), function (r) { return r.getBoundingClientRect(); });
+      var lblR = Array.prototype.map.call(svg.querySelectorAll('.ok-lbl rect'), function (r) { return r.getBoundingClientRect(); });
+      var inter = function (a, b) { return a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1; };
+      nodeR.forEach(function (a, i) {
+        nodeR.forEach(function (b, j) { if (j > i && inter(a, b)) { out.bad.push('map nodes overlap'); } });
+        var inside = siteR.some(function (s) { return a.left >= s.left - 1 && a.right <= s.right + 1 && a.top >= s.top - 1 && a.bottom <= s.bottom + 1; });
+        if (!inside) { out.bad.push('map node outside its site box'); }
+        if (a.right > sb.right + 1 || a.bottom > sb.bottom + 1) { out.bad.push('map node clipped'); }
+        lblR.forEach(function (l) { if (inter(a, l)) { out.bad.push('map label on a node'); } });
+      });
+      lblR.forEach(function (a, i) { lblR.forEach(function (b, j) { if (j > i && inter(a, b)) { out.bad.push('map labels overlap'); } }); });
+      out.mapText = Math.min.apply(null, Array.prototype.map.call(svg.querySelectorAll('text'), function (t) { return parseFloat(getComputedStyle(t).fontSize) * (sb.width / (svg.viewBox.baseVal.width || sb.width)); }));
       var acts = Array.prototype.filter.call(root.querySelectorAll('a, button'), function (el) {
         var t = (el.textContent + ' ' + (el.getAttribute('href') || '')).toLowerCase();
         return /expand|launch|\brun\b|share|actions[/]/.test(t);
@@ -516,6 +541,7 @@ class ChromeTests(unittest.TestCase):
                 self.assertEqual((out["rows"], out["tiles"], out["actions"]), (13, 6, 0), "%s %d" % (scheme, w))
                 self.assertEqual(out["lines"], 5, "%s %d: map lines" % (scheme, w))          # a01>b01, a01>c01, a01>x99, a02>b01, b01>a01
                 self.assertGreaterEqual(out["flows"], 1)                                   # the transferring line has moving dashes
+                self.assertGreaterEqual(out["mapText"], 9.4, "%s %d: map text too small" % (scheme, w))
                 self.assertLessEqual(out["pageScroll"], w + 1, "%s %d: side scroll" % (scheme, w))
                 self.assertTrue(out["live"].startswith("LIVE"), out["live"])
                 self.assertIn("next 45 s", out["live"])

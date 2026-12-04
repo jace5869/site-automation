@@ -50,8 +50,8 @@
 .ok-sw { width: 18px; height: 4px; border-radius: 2px; display: inline-block; }
 .ok-sw.ok { background: #3f9b62; } .ok-sw.warn { background: var(--ok-warn-bar); } .ok-sw.crit { background: var(--ok-crit); } .ok-sw.unk { background: var(--ok-unk); }
 .ok-sw.flow { background: repeating-linear-gradient(90deg, var(--ok-live) 0 3px, transparent 3px 6px); }
-.ok-mapbox { position: relative; padding: 4px 8px; }
-.ok-map { display: block; width: 100%; height: auto; max-height: 260px; }
+.ok-mapbox { position: relative; padding: 6px 8px; overflow: hidden; }
+.ok-map { display: block; max-width: 100%; height: auto; overflow: visible; }
 .ok-site { fill: var(--card-strong); stroke: var(--edge); stroke-dasharray: 4 3; }
 .ok-site-l { font: 700 11px var(--ok-mono); fill: var(--label); letter-spacing: .06em; }
 .ok-node rect { fill: var(--card); stroke: #94a3b8; stroke-width: 1.5; }
@@ -101,7 +101,7 @@ select.ok-chip.on { background: var(--accent-soft); color: var(--accent); border
 .ok-tw { width: 100%; overflow: hidden; }
 table.ok-t { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 12px; }
 .ok-t th { text-align: left; font: 700 10px/1.25 var(--ok-mono); text-transform: uppercase; letter-spacing: .04em; color: var(--label); background: var(--th, var(--card-strong));
-  padding: 6px; border-bottom: 1px solid var(--edge); cursor: pointer; user-select: none; vertical-align: bottom; overflow: hidden; }
+  padding: 6px; border-bottom: 1px solid var(--edge); cursor: pointer; user-select: none; vertical-align: bottom; overflow: hidden; overflow-wrap: normal; word-break: normal; }
 .ok-t th:hover { color: var(--accent); }
 .ok-t th .ar { opacity: .45; margin-left: 2px; }
 .ok-t th.sorted .ar { opacity: 1; color: var(--accent); }
@@ -144,9 +144,9 @@ table.ok-t { width: 100%; border-collapse: collapse; table-layout: fixed; font-s
 .ok-empty td { color: var(--muted); text-align: center; padding: 18px; }
 .ok-foot { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 11px; color: var(--muted); padding: 6px 12px; border-top: 1px solid var(--line); }
 .ok-foot span { white-space: nowrap; }
+.ok-foot span.wrap { white-space: normal; overflow-wrap: normal; }   /* a long note may wrap at spaces */
 @media (max-width: 900px) {
   .ok-root:not(.ok-cols-forced) .ok-prio2 { display: none; }     /* a column with prio 2: hidden instead of squeezed */
-  .ok-map { max-height: 220px; }
 }
 /* a column hidden from the Columns menu: the page's root carries ok-colhide-<key> */
 .ok-root.ok-colhide-health .ok-c-health, .ok-root.ok-colhide-type .ok-c-type, .ok-root.ok-colhide-src .ok-c-src, .ok-root.ok-colhide-dst .ok-c-dst,

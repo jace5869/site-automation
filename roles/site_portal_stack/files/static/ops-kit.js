@@ -240,51 +240,78 @@
   };
 
   // ---------- the flow map strip ----------
-  K.flowMap = function (svg, pop, o) {
+  // Nodes on a grid inside each site box (fixed node size and spacing, the box sized to its count); the boxes flow left to right
+  // and wrap to the next row when the strip is narrow, at a 1:1 scale (text stays 11 px, nothing clipped). Lines are quadratic
+  // curves between node edges, bent to one side by direction (a pair's two directions never share a path), the label a pill at the
+  // curve's midpoint. Drawn again on resize.
+  var NODE_W = 150, NODE_H = 38, GAP_X = 14, GAP_Y = 16, BOX_PAD = 12, BOX_HEAD = 26, BOX_GAP = 18, MAX_COLS = 3, LINE_ROOM = 64;   // LINE_ROOM: space under the boxes for the curves and their labels
+  function mapLayout(o, width) {
     var bySite = {}, order = [];
     o.nodes.forEach(function (c) { var s = c.site || "No site"; if (!bySite[s]) { bySite[s] = []; order.push(s); } bySite[s].push(c.name); });
-    var hasUnknown = o.edges.some(function (e) { return e.dst === "?" || e.src === "?"; });
-    if (hasUnknown) { bySite["?"] = ["?"]; order.push("?"); }
+    if (o.edges.some(function (e) { return e.dst === "?" || e.src === "?"; })) { bySite["?"] = ["?"]; order.push("?"); }
     order.sort(function (a, b) { return (a === "?") - (b === "?") || (a === "No site") - (b === "No site") || a.localeCompare(b); });
-    var nSites = order.length || 1, maxRows = 1;
-    order.forEach(function (s) { maxRows = Math.max(maxRows, bySite[s].length); });
-    var W = Math.max(640, Math.min(1240, nSites * 300)), colW = W / nSites, r = Math.min(78, colW * 0.36), rowH = 56, pad = 30;
-    var H = pad + Math.min(maxRows, 4) * rowH + 16, nodes = {}, s = "", gid = Math.random().toString(36).slice(2, 8);
+    var W = Math.max(360, width || 1200), boxes = [], x = 8, y = 6, rowH = 0, nodes = {};
+    order.forEach(function (site) {
+      var list = bySite[site], n = list.length, cols = Math.min(MAX_COLS, n), rows = Math.ceil(n / cols);
+      var bw = BOX_PAD * 2 + cols * NODE_W + (cols - 1) * GAP_X, bh = BOX_HEAD + BOX_PAD + rows * NODE_H + (rows - 1) * GAP_Y;
+      if (x + bw > W - 8 && x > 8) { x = 8; y += rowH + BOX_GAP + LINE_ROOM; rowH = 0; }     // a second row: room for the lines between
+      boxes.push({site: site, x: x, y: y, w: bw, h: bh, n: n});
+      list.forEach(function (name, j) {
+        var ci = j % cols, ri = Math.floor(j / cols);
+        nodes[name] = [x + BOX_PAD + ci * (NODE_W + GAP_X) + NODE_W / 2, y + BOX_HEAD + ri * (NODE_H + GAP_Y) + NODE_H / 2];
+      });
+      rowH = Math.max(rowH, bh); x += bw + BOX_GAP;
+    });
+    return {boxes: boxes, nodes: nodes, w: W, h: y + rowH + 8 + LINE_ROOM};
+  }
+  K.flowMap = function (svg, pop, o) {
+    var width = (svg.parentNode && svg.parentNode.clientWidth) || 1200;
+    var L = mapLayout(o, width - 16), nodes = L.nodes, s = "", gid = Math.random().toString(36).slice(2, 8);
     s += "<defs>" + ["ok", "warning", "critical", "unknown"].map(function (c) {
       var col = {ok: "#3f9b62", warning: "#d97706", critical: "#c0262d", unknown: "#566079"}[c];
       return '<marker id="ok-ar-' + c + '-' + gid + '" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="' + col + '"/></marker>';
     }).join("") + "</defs>";
-    order.forEach(function (site, i) {
-      var x = i * colW + 8, list = bySite[site], n = list.length, perCol = Math.min(n, 4), cols = Math.ceil(n / 4);
-      var label = site === "?" ? (o.unknownLabel || "Not read") : site === "No site" ? (o.noSiteLabel || "Systems") : (o.siteLabel || "Site ") + site;
-      s += '<rect class="ok-site" x="' + x + '" y="6" width="' + (colW - 16) + '" height="' + (H - 12) + '" rx="10"/><text class="ok-site-l" x="' + (x + 10) + '" y="22">' + K.esc(label) + " · " + n + '</text>';
-      list.forEach(function (name, j) {
-        var ci = Math.floor(j / 4), ri = j % 4, cx = x + (colW - 16) / (cols + 1) * (ci + 1), cy = pad + 20 + ri * rowH + (perCol < 4 ? (4 - perCol) * rowH / 2 : 0);
-        nodes[name] = [cx, cy];
-        var short = name.length > 16 ? name.slice(0, 15) + "…" : name;
-        s += '<g class="ok-node' + (o.selected === name ? " sel" : "") + '" data-node="' + K.esc(name) + '" tabindex="0" role="button" aria-label="Filter by ' + K.esc(name) + '"><title>' + K.esc(name === "?" ? (o.unknownTitle || "not read") : name + " · click to filter") + '</title>' +
-          '<rect x="' + (cx - r) + '" y="' + (cy - 19) + '" width="' + (r * 2) + '" height="38" rx="8"/><text x="' + cx + '" y="' + (cy - 2) + '" text-anchor="middle">' + K.esc(name === "?" ? "not read" : short) + '</text>' +
-          '<text class="nsub" x="' + cx + '" y="' + (cy + 12) + '" text-anchor="middle">' + K.esc(name === "?" ? (o.unknownSub || "") : (site === "No site" ? (o.nodeWord || "") : site)) + '</text></g>';
-      });
+    L.boxes.forEach(function (b) {
+      var label = b.site === "?" ? (o.unknownLabel || "Not read") : b.site === "No site" ? (o.noSiteLabel || "Systems") : (o.siteLabel || "Site ") + b.site;
+      s += '<rect class="ok-site" x="' + b.x + '" y="' + b.y + '" width="' + b.w + '" height="' + b.h + '" rx="10"/><text class="ok-site-l" x="' + (b.x + 10) + '" y="' + (b.y + 17) + '">' + K.esc(label) + " · " + b.n + '</text>';
     });
-    var lines = "";
-    o.edges.forEach(function (e, idx) {
+    o.nodes.map(function (c) { return [c.name, c.site || "No site"]; }).concat(nodes["?"] ? [["?", "?"]] : []).forEach(function (pair) {
+      var name = pair[0], site = pair[1], p = nodes[name], cx = p[0], cy = p[1];
+      var short = name.length > 18 ? name.slice(0, 17) + "…" : name;
+      s += '<g class="ok-node' + (o.selected === name ? " sel" : "") + '" data-node="' + K.esc(name) + '" tabindex="0" role="button" aria-label="Filter by ' + K.esc(name) + '"><title>' + K.esc(name === "?" ? (o.unknownTitle || "not read") : name + " · click to filter") + '</title>' +
+        '<rect x="' + (cx - NODE_W / 2) + '" y="' + (cy - NODE_H / 2) + '" width="' + NODE_W + '" height="' + NODE_H + '" rx="8"/><text x="' + cx + '" y="' + (cy - 2) + '" text-anchor="middle">' + K.esc(name === "?" ? "not read" : short) + '</text>' +
+        '<text class="nsub" x="' + cx + '" y="' + (cy + 12) + '" text-anchor="middle">' + K.esc(name === "?" ? (o.unknownSub || "") : (site === "No site" ? (o.nodeWord || "") : site)) + '</text></g>';
+    });
+    var lines = "", seenPair = {}, placed = [];
+    var nodeBoxes = Object.keys(nodes).map(function (n) { return [nodes[n][0] - NODE_W / 2, nodes[n][1] - NODE_H / 2, nodes[n][0] + NODE_W / 2, nodes[n][1] + NODE_H / 2]; });
+    L.boxes.forEach(function (b) { nodeBoxes.push([b.x, b.y, b.x + b.w, b.y + BOX_HEAD]); });     // the site labels are kept clear too
+    var hits = function (b) { return placed.concat(nodeBoxes).some(function (p) { return b[0] < p[2] - 1 && p[0] < b[2] - 1 && b[1] < p[3] - 1 && p[1] < b[3] - 1; }); };
+    o.edges.forEach(function (e) {
       var A = nodes[e.src] || nodes["?"], B = nodes[e.dst] || nodes["?"];
       if (!A || !B) { return; }
-      var same = A === B, dx = B[0] - A[0], dy = B[1] - A[1], L = Math.hypot(dx, dy) || 1, nx = -dy / L, ny = dx / L, off = 28 * (L / 300 + .4) * ((idx % 2) ? -1 : 1);
+      var pk = [e.src, e.dst].sort().join("|"), k = (seenPair[pk] = (seenPair[pk] || 0) + 1);
+      var same = A === B, dx = B[0] - A[0], dy = B[1] - A[1], len = Math.hypot(dx, dy) || 1, nx = -dy / len, ny = dx / len;
+      var sign = e.src < e.dst ? 1 : -1, off = sign * (44 + 26 * (k - 1) + len * 0.12);
       var cx = (A[0] + B[0]) / 2 + nx * off, cy = (A[1] + B[1]) / 2 + ny * off;
-      if (same) { cx = A[0]; cy = A[1] - 60; }
-      var clip = function (P, Q) { var ux = Q[0] - P[0], uy = Q[1] - P[1], f = Math.min((r + 3) / Math.abs(ux || 1e-9), 23 / Math.abs(uy || 1e-9)); return [P[0] + ux * f, P[1] + uy * f]; };
+      if (same) { cx = A[0]; cy = A[1] - NODE_H - 30; }
+      var clip = function (P, Q) { var ux = Q[0] - P[0], uy = Q[1] - P[1], f = Math.min((NODE_W / 2 + 3) / Math.abs(ux || 1e-9), (NODE_H / 2 + 4) / Math.abs(uy || 1e-9)); return [P[0] + ux * f, P[1] + uy * f]; };
       var se = clip(A, [cx, cy]), ee = clip(B, [cx, cy]);
       var d = "M" + se[0].toFixed(1) + " " + se[1].toFixed(1) + " Q" + cx.toFixed(1) + " " + cy.toFixed(1) + " " + ee[0].toFixed(1) + " " + ee[1].toFixed(1);
       var mx = .25 * se[0] + .5 * cx + .25 * ee[0], my = .25 * se[1] + .5 * cy + .25 * ee[1];
       var txt = e.label || (e.n + (e.critical ? " · " + e.critical + " failed" : e.warning ? " · " + e.warning + " warn" : e.unknown === e.n ? " · not read" : " · ok") + (e.transferring ? " · " + e.transferring + "⇄" : ""));
       var tw = txt.length * 6.6 + 14;
+      // the label: a pill at the curve's midpoint, moved off a node or another label (up and down by turns) until it is clear
+      var box = function (yy) { return [mx - tw / 2, yy - 10, mx + tw / 2, yy + 10]; }, step = 0;
+      while (hits(box(my)) && step < 12) { step += 1; my += (step % 2 ? 1 : -1) * step * 12; }
+      my = Math.max(12, Math.min(L.h - 12, my));
+      placed.push(box(my));
       lines += '<g class="ok-lgrp" data-edge="' + K.esc(e.id) + '" tabindex="0" role="button" aria-label="' + K.esc(e.src + " to " + e.dst + ": " + txt) + '"><title>' + K.esc(e.src + " → " + e.dst + " · " + txt + " · click to pin the list") + '</title>' +
         '<path class="ok-ln ' + K.esc(e.worst) + '" d="' + d + '" marker-end="url(#ok-ar-' + K.esc(e.worst) + '-' + gid + ')"/>' + (e.transferring ? '<path class="ok-flow" d="' + d + '"/>' : "") + '<path class="ok-ln-hit" d="' + d + '"/>' +
         '<g class="ok-lbl ' + K.esc(e.worst) + '"><rect x="' + (mx - tw / 2).toFixed(1) + '" y="' + (my - 10).toFixed(1) + '" width="' + tw.toFixed(1) + '" height="20" rx="10"/><text x="' + mx.toFixed(1) + '" y="' + (my + 4).toFixed(1) + '" text-anchor="middle">' + K.esc(txt) + '</text></g></g>';
     });
-    svg.setAttribute("viewBox", "0 0 " + W + " " + H);
+    svg.setAttribute("viewBox", "0 0 " + L.w + " " + L.h);
+    svg.setAttribute("width", L.w);
+    svg.setAttribute("height", L.h);
     svg.innerHTML = s + lines;
     var api = {pinned: false};
     api.highlight = function (edge) {
@@ -314,6 +341,8 @@
       g.addEventListener("keydown", function (e) { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); act(); } });
     });
     if (pop) { pop.addEventListener("click", function (e) { if (e.target.closest(".x")) { api.hidePop(); api.highlight(null); if (o.onHover) { o.onHover(null); } } }); }
+    if (!svg.__okRedraw) { svg.__okRedraw = true; var last = width; window.addEventListener("resize", function () { var w = svg.parentNode && svg.parentNode.clientWidth; if (w && Math.abs(w - last) > 40 && svg.__okDraw) { last = w; svg.__okDraw(); } }); }
+    svg.__okDraw = function () { K.flowMap(svg, pop, o); };
     return api;
   };
   K.crossHighlight = function (tableEl, map) {

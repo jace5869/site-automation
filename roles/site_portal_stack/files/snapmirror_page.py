@@ -288,7 +288,7 @@ def build_doc(view=None, nal_model=None, nal_stale="", nal_read_at=None, nal_rea
     src_kind = "live" if live_ok else ("report_db" if db_added else "none")
     return {"rows": rows, "clusters": sorted(clusters.values(), key=lambda c: (c["site"], c["name"])), "edges": sorted(edges.values(), key=lambda e: e["id"]),
             "counts": counts, "capacity": cap, "reads": reads, "errors": errors, "capped": capped, "max_rows": MAX_ROWS,
-            "source": src_kind, "limits": {"warn_h": warn_h, "crit_h": crit_h}, "refresh_s": REFRESH_S, "now": _iso(now), "zone": zone,
+            "source": src_kind, "limits": {"warn_h": warn_h, "crit_h": crit_h, "source": "portal_wall_snapmirror_lag_warn_hours / portal_wall_snapmirror_lag_crit_hours - the VI & NetApp dashboard's"}, "refresh_s": REFRESH_S, "now": _iso(now), "zone": zone,
             "links": {"ops": base + "ops"}}
 
 

@@ -21,28 +21,28 @@
 
   // ---------- the columns (ops-kit COLUMN config) ----------
   var COLS = [
-    {key: "health", label: "Health", kind: "html", width: "9%", prio: 1, sort: function (r) { return K.RANK[r.st] * 1e9 + (r.transferring ? 0 : 1e8) - (r.lag || 0); },
+    {key: "health", label: "Health", kind: "html", width: "8%", prio: 1, sort: function (r) { return K.RANK[r.st] * 1e9 + (r.transferring ? 0 : 1e8) - (r.lag || 0); },
      cell: function (r) {
        return '<span class="ok-hb ' + esc(r.st) + '" title="' + esc(wordOf(r) + (r.stale ? " · stale read" : "")) + '"><span class="ok-dot ' + esc(r.st) + '"></span><span class="w">' + esc(wordOf(r)) + '</span></span>' +
          (r.stale ? '<span class="ok-sub" title="the read is stale">stale</span>' : "") +
          (r.seen === "source" ? K.chip("src", "source only", "listed by the source cluster only - its destination cluster is not read") : "");
      }},
-    {key: "type", label: "Type", kind: "name", width: "8%", prio: 2, lim: "kind · ONTAP type", sort: function (r) { return r.kind + " " + r.type; },
+    {key: "type", label: "Type", kind: "name", width: "7%", prio: 2, sort: function (r) { return r.kind + " " + r.type; },
      cell: function (r) { return {main: r.kind, sub: r.type || r.ptype || "", title: r.kind + (r.type ? " · " + r.type : "") + (r.ptype ? " · policy type " + r.ptype : "")}; }},
-    {key: "src", label: "Source", kind: "name", width: "15%", prio: 1, lim: "volume · cluster · SVM", sort: function (r) { return r.src_vol + " " + r.src_cluster; }, cell: function (r) { return nameOf(r, "src"); }},
-    {key: "dst", label: "Target", kind: "name", width: "15%", prio: 1, lim: "volume · cluster · SVM", sort: function (r) { return r.dst_vol + " " + r.dst_cluster; }, cell: function (r) { return nameOf(r, "dst"); }},
+    {key: "src", label: "Source", kind: "name", width: "14%", prio: 1, lim: "volume · cluster", sort: function (r) { return r.src_vol + " " + r.src_cluster; }, cell: function (r) { return nameOf(r, "src"); }},
+    {key: "dst", label: "Target", kind: "name", width: "14%", prio: 1, lim: "volume · cluster", sort: function (r) { return r.dst_vol + " " + r.dst_cluster; }, cell: function (r) { return nameOf(r, "dst"); }},
     {key: "state", label: "Mirror state", kind: "chip", width: "9%", prio: 1, sort: function (r) { return r.state; },
      cell: function (r) { return {st: String(r.state || "").toLowerCase().replace(/-/g, "_"), text: r.state || "?", title: r.state || "state not read"}; }},
-    {key: "status", label: "Status", kind: "html", width: "9%", prio: 1, lim: "idle / transferring", sort: function (r) { return (r.transferring ? "0" : "1") + r.status; },
+    {key: "status", label: "Status", kind: "html", width: "8%", prio: 1, sort: function (r) { return (r.transferring ? "0" : "1") + r.status; },
      cell: function (r) {
        var s = String(r.status || "").toLowerCase() || (r.seen === "source" ? "?" : "idle");
        if (!r.transferring) { return '<span class="ok-xs ' + esc(s.replace(/[^a-z_]/g, "")) + '" title="' + esc(s) + '">' + esc(s) + '</span>'; }
        return '<span class="ok-xs transferring" title="A transfer is running">transferring</span><div class="ok-pbar" title="running - size so far ' + esc(r.prog != null ? fmt.bytes(r.prog) : "not read") + '"><i></i></div>' +
          '<span class="ok-sub ok-num">' + (r.prog != null ? esc(fmt.bytes(r.prog)) + " so far" : "size not read") + '</span>';
      }},
-    {key: "last", label: "Last transfer", kind: "name", width: "11%", prio: 1, lim: "time · size", sort: function (r) { return r.last || null; },
+    {key: "last", label: "Last transfer", kind: "name", width: "10%", prio: 1, lim: "time · size", sort: function (r) { return r.last || null; },
      cell: function (r) { return {main: fmt.time(r.last, S.doc.zone), sub: (r.last_size != null ? fmt.bytes(r.last_size) : "size ?") + (r.last_type ? " · " + r.last_type : ""), title: r.last || "never"}; }},
-    {key: "time", label: "Transfer time", kind: "name", width: "7%", prio: 2, lim: "last · total", sort: function (r) { return r.last_dur; },
+    {key: "time", label: "Transfer time", kind: "name", width: "7%", prio: 2, sort: function (r) { return r.last_dur; },
      cell: function (r) { return {main: fmt.dur(r.last_dur), sub: "total " + fmt.dur(r.total_secs), title: "last transfer took " + fmt.dur(r.last_dur), subTitle: "total transfer time " + fmt.dur(r.total_secs) + (r.total_bytes != null ? " · " + fmt.bytes(r.total_bytes) : "")}; }},
     {key: "lag", label: "Lag", kind: "html", width: "9%", prio: 1, sort: function (r) { return r.lag; },
      cell: function (r) {
@@ -52,7 +52,7 @@
        return '<span class="ok-lagv ' + c + '">' + esc(fmt.dur(r.lag)) + '</span><div class="ok-lag" title="lag ' + esc(fmt.dur(r.lag)) + ' · warn ' + L.warn_h + 'h · crit ' + L.crit_h + 'h"><i class="' + c + '" data-w="' + w.toFixed(1) + '"></i><span class="tk w"></span><span class="tk c"></span></div>' +
          (sub ? '<span class="ok-sub" title="' + esc(sub) + '">' + esc(sub) + '</span>' : "");
      }},
-    {key: "pol", label: "Policy / schedule", kind: "name", width: "8%", prio: 2, sort: function (r) { return r.policy + " " + r.sched; },
+    {key: "pol", label: "Policy", kind: "name", width: "14%", prio: 2, lim: "schedule", sort: function (r) { return r.policy + " " + r.sched; },
      cell: function (r) { return {main: r.policy || "?", sub: r.sched || "—", title: r.policy || "policy not read", subTitle: r.sched ? "schedule " + r.sched : "no schedule read"}; }}
   ];
   function nameOf(r, side) {
@@ -93,7 +93,7 @@
       '<select class="ok-chip" id="sm-seen" aria-label="Filter by where it was seen" title="Read on the destination cluster, or only listed by the source"></select>' +
       '<span class="ok-cols"><button type="button" class="ok-btn" id="sm-colsbtn" aria-expanded="false" aria-haspopup="true" title="Show or hide columns">Columns ▾</button><div class="ok-cols-menu" id="sm-colsmenu" hidden></div></span>' +
       '<span class="ok-count" id="sm-count"></span></div>' +
-      '<p class="sm-narrow-note">Narrow screen: Type, Transfer time and Policy / schedule are hidden (Columns brings one back).</p>' +
+      '<p class="sm-narrow-note">Narrow screen: Type, Transfer time and Policy are hidden (Columns brings one back).</p>' +
       '<div class="ok-tw"><table class="ok-t" id="sm-t"></table></div><div class="ok-foot" id="sm-foot"></div></div>' +
       '<details class="sm-reads" id="sm-reads"><summary></summary><ul></ul></details>';
     var q = document.getElementById("sm-q");
@@ -116,13 +116,13 @@
     var xfer = c(function (r) { return r.transferring; }), unk = c(function (r) { return r.st === "unknown"; });
     if (basis === "total_bytes" || basis === "last_size") { capSum = base.reduce(function (s, r) { return r[basis] != null ? s + r[basis] : s; }, 0); }
     K.tiles(document.getElementById("sm-tiles"), [
-      {key: "all", tone: "blue", label: "Relationships", value: n, sub: unk ? unk + " not read" : "every type, both sides", foot: "click: show all", title: "Every relationship the live reads and the report database know"},
+      {key: "all", tone: "blue", label: "Relationships", value: n, sub: unk ? unk + " not read" : "every type", foot: "click: show all", title: "Every relationship the live reads and the report database know"},
       {key: "cap", tone: "violet", static: true, label: "Replicated capacity", value: capSum == null ? "?" : fmt.bytes(capSum), sub: basis === "total_bytes" ? "total bytes transferred" : basis === "last_size" ? "sum of last transfer sizes" : "not read",
-       foot: basis === "total_bytes" ? "ONTAP total-transfer-bytes" : basis === "last_size" ? "total bytes not read" : "older ONTAP or run", title: cap.label || ""},
+       foot: basis === "total_bytes" ? "ONTAP total bytes" : basis === "last_size" ? "total bytes not read" : "older ONTAP or run", title: cap.label || ""},
       {key: "xfer", tone: "teal", label: "Transferring now", value: xfer, sub: "live · refresh " + REFRESH + " s", foot: "click to filter", title: "Relationships with a transfer running"},
       {key: "ok", tone: "ok", label: "Healthy", value: ok, sub: (n ? Math.round(ok / n * 100) + "%" : "-") + " of relationships", foot: "click to filter", title: "Healthy, idle, inside the lag limits"},
-      {key: "crit", tone: "red", label: "Failed / unhealthy", value: crit, sub: "broken off, unhealthy, lag ≥ " + L.crit_h + "h", foot: "click to filter", title: "Critical relationships"},
-      {key: "lag", tone: "amber", label: "Lagging", value: lag, sub: "lag ≥ " + L.warn_h + "h warn · " + L.crit_h + "h crit · or 2× schedule", foot: "click to filter", title: "Behind their schedule or the lag limits"}
+      {key: "crit", tone: "red", label: "Failed / unhealthy", value: crit, sub: "broken off, unhealthy", foot: "click to filter", title: "Critical relationships"},
+      {key: "lag", tone: "amber", label: "Lagging", value: lag, sub: "≥" + L.warn_h + "h · crit " + L.crit_h + "h", foot: "click to filter", title: "Behind their schedule or the lag limits"}
     ], S.f, function (key) { S.f = (S.f === key || key === "all") ? "all" : key; render(); });
   }
 
@@ -149,7 +149,7 @@
       onHover: function (edge, id) { if (cross) { cross.fromTable(edge, id); } }
     });
     document.getElementById("sm-count").textContent = list.length + " of " + S.doc.rows.length + " relationships";
-    var L = lims(), foot = ["<span>Lag limits: warn " + L.warn_h + " h · crit " + L.crit_h + " h · or over twice the schedule</span>"];
+    var L = lims(), foot = ["<span>Lag limits: warn " + L.warn_h + " h · crit " + L.crit_h + " h · or over twice the schedule</span><span class=\"wrap\">Limits from " + esc(L.source || "the dashboard's setting") + "</span>"];
     if (S.doc.counts.source_only) { foot.push("<span>" + S.doc.counts.source_only + " seen from the source only</span>"); }
     if (S.doc.capped) { foot.push('<span class="ok-lagv critical">List cut at ' + S.doc.max_rows + " relationships</span>"); }
     foot.push("<span>Read-only: this board is for information</span>");
