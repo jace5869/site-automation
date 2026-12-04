@@ -47,6 +47,15 @@ ERROR_CODES = {
     "SA-VMCERT-23": "Upgrade to a vSphere version that honours the CSR spec, or set vmware_cert_request_san to the names the host gives",
     "SA-VMCERT-24": "Set the ESXi host name and DNS domain manually with esxcli system hostname set --host=<host> --domain=<domain> (or disable DHCP DNS first)",
     "SA-VMCERT-22": "Grant Host.Config.Maintenance on the target ESXi host to the vCenter credential",
+    # 1.157.0: the ESXi certificate over SSH (the CSR made with the host's own openssl, the issued certificate written as rui.crt)
+    "SA-VMCERT-25": "Lockdown mode is on (or could not be read): add the SSH account to the host's Exception Users, or turn lockdown off for the run - the job never changes lockdown",
+    "SA-VMCERT-26": "The SSH step failed: attach a Machine credential with the host's local administrator (root), keep vmware_esxi_ssh_manage on (or SSH on), open TCP 22 from the execution node, set vmware_esxi_ssh_address_map when the host's vCenter name does not resolve",
+    "SA-VMCERT-27": "The staged private key is gone from the host (removed, or lost at a reboot before /sbin/auto-backup.sh ran): run VMware - ESXi CSR over SSH again and have the PKI issue a new certificate",
+    "SA-VMCERT-28": "The staged key does not match the certificate's public key: run VMware - ESXi CSR over SSH again (or install the certificate issued for this key)",
+    "SA-VMCERT-29": "The install failed and the old certificate was PUT BACK (rui.crt/rui.key.<stamp>.bak): look at hostd and vpxa on the host (/var/log/hostd.log), then run the install workflow again",
+    "SA-VMCERT-30": "The install failed and the put-back failed too: the host may serve no working certificate - restore /etc/vmware/ssl/rui.crt.<stamp>.bak and rui.key.<stamp>.bak over SSH or the DCUI, then /etc/init.d/hostd restart; /etc/init.d/vpxa restart",
+    "SA-VMCERT-31": "Pick ESXi hosts only: a vCenter's own certificate is requested and installed with VMware - certificate request and its install workflow",
+    "SA-VMCERT-32": "A certificate in the inbox matches no pending CSR key: it is listed, never installed - remove it from the inbox, or run the CSR job for its host first",
 }
 
 PEM_BLOCK = re.compile(

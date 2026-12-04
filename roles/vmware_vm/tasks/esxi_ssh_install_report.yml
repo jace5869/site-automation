@@ -1,0 +1,132 @@
+---
+# ESXi CERTIFICATE INSTALL OVER SSH - play 5 of 5 (playbooks/vmware_esxi_ssh_install_approved.yml), on the AAP side:
+# after a put-back the host must be back (port 443 answers, vCenter shows it connected - SA-VMCERT-30 when not); the
+# installed ones recorded in their run's request.json; SSH turned off again where the job turned it on; the report, one
+# line per host. The job fails when a host was refused, failed, or was put back.
+- name: ESXi SSH install | what play 4 did on each host
+  ansible.builtin.set_fact:
+    _esx_finished: >-
+      {%- set out = {} -%}
+      {%- for r in _esx_results -%}
+      {%-   set _ = out.update({r.name: hostvars[r.name]._esx_finish_result | default({'status': 'unreachable', 'vars': {}, 'detail': 'the host could not be reached'})}) -%}
+      {%- endfor -%}
+      {{ out | to_json | from_json }}
+
+- name: "ESXi SSH install | after a put-back: the host is back (port 443 answers, vCenter shows it connected)"
+  site_vmware_esxi_ssh:
+    action: verify
+    items: "{{ _esx_back_items }}"
+    vcenters: "{{ (vmware_vcenters | replace(',', ' ')).split() if vmware_vcenters is string else vmware_vcenters }}"
+    host_wait: "{{ vmware_cert_install_host_wait | int }}"
+    host_port: "{{ vmware_cert_install_host_port | int }}"
+    host_tls_map: "{{ vmware_cert_install_host_tls_map | default({}, true) }}"
+    vcenter_shows: false
+    validate_certs: "{{ vmware_validate_certs | bool }}"
+  register: _esx_back
+  when: _esx_back_items | length > 0
+  vars:
+    _esx_back_items: >-
+      {%- set out = [] -%}
+      {%- for r in _esx_results if _esx_outcome[r.name].action == 'put_back' and _esx_finished[r.name].status == 'put_back' -%}
+      {%-   set _ = out.append({'name': r.name, 'vcenter': r.vcenter, 'sha256': r.old_cert_sha256 | default(''), 'sha1': ''}) -%}
+      {%- endfor -%}
+      {{ out }}
+
+- name: ESXi SSH install | the installed ones recorded in their run's request.json
+  site_vmware_esxi_ssh_share:
+    action: mark
+    dest: "{{ _esx_dir }}"
+    auth: "{{ vmware_cert_dir_auth }}"
+    encrypt: "{{ vmware_cert_dir_encrypt | bool }}"
+    port: "{{ vmware_cert_dir_port | int }}"
+    items: "{{ _esx_mark_items }}"
+  register: _esx_marked
+  when: _esx_mark_items | length > 0 and not ansible_check_mode
+  vars:
+    _esx_mark_items: >-
+      {%- set out = [] -%}
+      {%- for r in _esx_results if _esx_outcome[r.name].status == 'installed' -%}
+      {%-   set _ = out.append({'run': r.run, 'host': r.name, 'status': 'installed', 'installed_sha256': r.cert.sha256,
+                                'note': 'installed by AAP job ' ~ (awx_job_id | default('')) ~ ' (serial ' ~ r.cert.serial ~ ', expires ' ~ r.cert.not_after ~ ')'}) -%}
+      {%- endfor -%}
+      {{ out }}
+
+- name: "ESXi SSH install | SSH turned off again where the job turned it on{{ ' - DRY RUN' if ansible_check_mode else '' }}"
+  site_vmware_esxi_ssh:
+    action: ssh
+    items: "{{ _esx_off_items }}"
+    vcenters: "{{ (vmware_vcenters | replace(',', ' ')).split() if vmware_vcenters is string else vmware_vcenters }}"
+    validate_certs: "{{ vmware_validate_certs | bool }}"
+  register: _esx_ssh_off
+  when: _esx_manage and _esx_off_after and _esx_off_items | length > 0
+  vars:
+    _esx_off_items: >-
+      {%- set out = [] -%}
+      {%- for n in _esx_ssh_started -%}{%- set _ = out.append({'name': n, 'on': false}) -%}{%- endfor -%}
+      {{ out }}
+
+- name: ESXi SSH install | the result, one line per host
+  ansible.builtin.debug:
+    msg: "{{ _esx_lines }}"
+  vars:
+    _esx_back_by: >-
+      {%- set out = {} -%}
+      {%- for v in _esx_back.verified | default([]) -%}{%- set _ = out.update({v.name: v}) -%}{%- endfor -%}
+      {{ out }}
+    _esx_lines: >-
+      {%- set out = [] -%}
+      {%- for r in _esx_results -%}
+      {%-   set o = _esx_outcome[r.name] -%}
+      {%-   set f = _esx_finished[r.name] -%}
+      {%-   set new = 'serial ' ~ r.cert.serial ~ ', expires ' ~ r.cert.not_after ~ ', sha256 ' ~ r.cert.sha256 -%}
+      {%-   if o.status == 'installed' -%}
+      {%-     set key = 'staged key removed' if f.status == 'cleaned' else 'staged key NOT removed (' ~ (f.detail or f.status) ~ '): remove ' ~ r.key_path ~ ' by hand' -%}
+      {%-     set _ = out.append('INSTALLED | ' ~ r.name ~ ' | ' ~ new ~ ' | ' ~ (o.done | join('; ')) ~ ' | backup rui.crt/rui.key.' ~ (r.result.vars.backup | default(_esx_stamp)) ~ '.bak kept on the host | ' ~ key) -%}
+      {%-   elif o.status == 'would install' -%}
+      {%-     set _ = out.append('WOULD INSTALL | ' ~ r.name ~ ' | ' ~ new ~ ' | ' ~ (r.steps | join(' ; '))) -%}
+      {%-   elif o.status == 'failed' -%}
+      {%-     set b = _esx_back_by[r.name] | default({}) -%}
+      {%-     if f.status == 'put_back' and b.status | default('') == 'verified' -%}
+      {%-       set _ = out.append('PUT BACK | ' ~ r.name ~ ' | ' ~ o.reason ~ ' | the old certificate is back and the host answers (' ~ (b.done | join('; ')) ~ ') | the staged key stays for another try [SA-VMCERT-29]') -%}
+      {%-     else -%}
+      {%-       set why = (f.detail or f.status) if f.status != 'put_back' else (b.reason | default('the host did not come back')) -%}
+      {%-       set _ = out.append('FAILED | ' ~ r.name ~ ' | ' ~ o.reason ~ ' | the put-back: ' ~ why ~ ' | restore ' ~ vmware_esxi_ssh_key_dir ~ '/rui.crt.' ~ (r.result.vars.backup | default(_esx_stamp)) ~ '.bak and rui.key.' ~ (r.result.vars.backup | default(_esx_stamp)) ~ '.bak on the host, then /etc/init.d/hostd restart; /etc/init.d/vpxa restart [SA-VMCERT-30]') -%}
+      {%-     endif -%}
+      {%-   else -%}
+      {%-     set _ = out.append('REFUSED | ' ~ r.name ~ ' | ' ~ o.reason) -%}
+      {%-   endif -%}
+      {%- endfor -%}
+      {%- for r in _esx_refused -%}
+      {%-   set code = (' [' ~ r.code ~ ']') if (r.code | default('') and r.code not in (r.reason | default(''))) else '' -%}
+      {%-   set _ = out.append('REFUSED | ' ~ r.name ~ ' | ' ~ r.reason ~ code) -%}
+      {%- endfor -%}
+      {%- for d in _esx_done_already | default([]) -%}
+      {%-   set _ = out.append('INSTALLED ALREADY | ' ~ d.name ~ ' | ' ~ d.reason) -%}
+      {%- endfor -%}
+      {%- for s in _esx_ssh_off.ssh | default([]) if s.status == 'failed' -%}
+      {%-   set _ = out.append('SSH STILL ON | ' ~ s.name ~ ' | ' ~ s.error) -%}
+      {%- endfor -%}
+      {{ out }}
+
+- name: ESXi SSH install | fail when a host was refused, failed or put back
+  ansible.builtin.fail:
+    msg: >-
+      {{ _esx_bad | length }} not installed: {{ _esx_bad | join(' || ') }}
+  vars:
+    _esx_bad: >-
+      {%- set out = [] -%}
+      {%- for r in _esx_results if _esx_outcome[r.name].status in ['failed', 'refused'] -%}
+      {%-   set o = _esx_outcome[r.name] -%}
+      {%-   set f = _esx_finished[r.name] -%}
+      {%-   set back = _esx_back.verified | default([]) | selectattr('name', 'equalto', r.name) | first | default({}) -%}
+      {%-   set code = o.code if o.status == 'refused' else ('SA-VMCERT-29' if (f.status == 'put_back' and back.status | default('') == 'verified') else 'SA-VMCERT-30') -%}
+      {%-   set _ = out.append(r.name ~ ': ' ~ o.reason ~ ((' [' ~ code ~ ']') if code not in o.reason else '')) -%}
+      {%- endfor -%}
+      {%- for r in _esx_refused -%}
+      {%-   set _ = out.append(r.name ~ ': ' ~ r.reason) -%}
+      {%- endfor -%}
+      {%- for s in _esx_ssh_off.ssh | default([]) if s.status == 'failed' -%}
+      {%-   set _ = out.append(s.name ~ ': SSH still on - ' ~ s.error) -%}
+      {%- endfor -%}
+      {{ out }}
+  when: _esx_bad | length > 0

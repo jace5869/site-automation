@@ -476,9 +476,10 @@ class CertificatePickLists(unittest.TestCase):
         for certs in ([], [self.host]):
             variables["_vm_pr_certs"] = self.filters.vmware_cert_pick_choices(certs)
             surveys = Templar(loader=DataLoader(), variables=variables).template(trust_as_template(spec))
-            self.assertEqual(surveys[0]["template"], "VMware - certificate request")
+            # 1.157.0: the default vm_pick_cert_request_templates has the ESXi CSR over SSH template too (the same host question)
+            self.assertEqual([t["template"] for t in surveys[:2]], ["VMware - certificate request", "VMware - ESXi CSR over SSH"])
             self.assertEqual([(t["question"], t["kind"], t["required"]) for t in surveys], [
-                ("vmware_cert_request_for", "", False), ("vmware_cert_install_for", "", False),
+                ("vmware_cert_request_for", "", False), ("vmware_cert_request_for", "", False), ("vmware_cert_install_for", "", False),
                 ("vmware_cert_install_for", "workflow", False)])
             for survey in surveys:
                 self.assertEqual(survey["choices"], variables["_vm_pr_certs"]["choices"])

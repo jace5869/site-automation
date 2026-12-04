@@ -233,6 +233,7 @@ aap_gates_workflows: ["Linux - fapolicyd*", "STIG Manager*"]   # names, ids or p
 | 36. fapolicyd | `fapolicyd_workflow_plan` |
 | 37. STIG Manager updated (Linux and Windows) | `stigman_update_plan` |
 | 39. vCenter and ESXi certificate install | `vmware_cert_install_plan` |
+| 53. ESXi certificate install over SSH | `vmware_esxi_ssh_install_plan` |
 | 40. Checklists imported into STIG Manager | `stigman_update_plan` |
 | 11. Service watch (its approval) | `service_watch_fix` |
 | 52. Auditd tuning | `auditd_tuning_workflow_plan` |
@@ -1392,6 +1393,33 @@ For an existing 1.148.4 workflow, follow the [manual survey migration](VMWARE.md
 
 **Survey** on the workflow: `Certificate source (servicenow or directory)` -> `vmware_cert_install_source` (default `servicenow`), `Request (RITM) with the issued certificate (for servicenow source)` -> `vmware_cert_install_ritm` (Text), `Target ESXi host or vCenter names (exact, for directory source)` -> `vmware_cert_install_for`, `Directory or SMB share path (for directory source)` -> `vmware_cert_install_dir`, and `Exit maintenance mode after install?` -> `vmware_cert_install_exit_maintenance` (default `true`). Launch it with the RITM that *VMware - certificate request* printed (or `source=directory` pointing at the `<dir>/<host>/` folder), once the PKI has issued the certificate. **Schedule** (later, when you want it automatic): `vmware_cert_install_search: true` on the check template, the question not required, every day e.g. 07:30 - with the weekly renewal ordering from the catalog (`cert_renew_servicenow: catalog`).
 The check verifies the certificate (public key vs CSR, SANs/CN, validity, and DoD CA chain) and fails on purpose when one is ready (`NEEDS APPROVAL`); the install puts the hosts' certificates in place, verifies the served TLS fingerprint, and exits maintenance mode when connected and healthy (when the request job entered maintenance mode), then vCenter's own - before vCenter 8.0 Update 2 its services restart, so approve that one when vCenter may be away 10 to 20 minutes. Everything else: [VMWARE.md](VMWARE.md#installing-the-issued-certificates-of-vcenter-and-the-esxi-hosts-with-an-approval).
+
+### 53. ESXi certificate install over SSH, with an approval
+
+```workflow
+[VMware - ESXi certificate install over SSH - check]
+   |  Run on fail
+   v
+[Workflow gate - has a plan]  workflow_gate_var: vmware_esxi_ssh_install_plan
+   |  Run on success
+   v
+[Approval]
+   |  Run on success
+   v
+[VMware - ESXi certificate install over SSH - approved]
+```
+
+| Step | Template | Link |
+|---|---|---|
+| 1 | VMware - ESXi certificate install over SSH - check | (start) |
+| 2 | Workflow gate - has a plan (`playbooks/workflow_gate.yml`, no credential, **Prompt on launch** for **Variables**): this step's Variables `workflow_gate_var: vmware_esxi_ssh_install_plan` | **Run on fail**, from 1 |
+| 3 | *Approval*: `Install the ESXi certificates the check listed (over SSH)?`, **Timeout** 8 hours. Description: `Open the check job: its READY lines say what each host gets - hostd and vpxa restart; a failure puts the old certificate back.` | **Run on success**, from 2 |
+| 4 | VMware - ESXi certificate install over SSH - approved | **Run on success**, from 3 |
+
+**Survey** on the workflow: `Turn SSH off when done?` -> `vmware_esxi_ssh_off_after` (`true`, `false`; default `true`). The
+certificates come from the share's inbox, matched to the hosts by public key - nothing to name. The CSRs were made by
+*VMware - ESXi CSR over SSH*; the whole flow: [VMWARE.md](VMWARE.md#esxi-certificates-over-ssh-the-csr-on-the-host-the-install-after-an-approval).
+**AAP - set up job templates** makes the workflow with the gate and the survey.
 
 ### 21. NetApp ONTAP health (daily)
 

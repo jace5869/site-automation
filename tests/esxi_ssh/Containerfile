@@ -1,0 +1,19 @@
+# A FAKE ESXi host for tests/esxi_ssh/run_esxi_ssh_test.sh: sshd (root with a password, as an ESXi local administrator),
+# openssl, /etc/vmware/ssl/rui.crt + rui.key (sticky bits, as ESXi keeps them), /etc/init.d/hostd and vpxa (hostd = a
+# python https server on 443 serving rui.crt/rui.key), /sbin/auto-backup.sh (the sticky-bit files of /etc tarred into
+# /bootbank/state.tgz) and vmware -v. Nothing of a real site: test only.
+FROM registry.access.redhat.com/ubi9/ubi:latest
+RUN dnf -y install openssh-server openssl python3 procps-ng >/dev/null && dnf clean all && ssh-keygen -A && mkdir -p /run/sshd /etc/vmware/ssl /bootbank /etc/init.d \
+    && sed -i 's/^#\?PermitRootLogin.*/PermitRootLogin yes/; s/^#\?PasswordAuthentication.*/PasswordAuthentication yes/' /etc/ssh/sshd_config \
+    && echo 'root:Esx1TestPw' | chpasswd \
+    && openssl req -x509 -newkey rsa:2048 -nodes -keyout /etc/vmware/ssl/rui.key -out /etc/vmware/ssl/rui.crt -days 30 \
+       -subj "/CN=localhost.localdomain/O=VMware Installer" >/dev/null 2>&1 \
+    && chmod 1444 /etc/vmware/ssl/rui.crt && chmod 1400 /etc/vmware/ssl/rui.key
+COPY fake-esxi/hostd fake-esxi/vpxa /etc/init.d/
+COPY fake-esxi/auto-backup.sh /sbin/auto-backup.sh
+COPY fake-esxi/vmware /bin/vmware
+COPY fake-esxi/fake_https.py /usr/local/bin/fake_https.py
+COPY fake-esxi/entrypoint.sh /entrypoint.sh
+RUN chmod 755 /etc/init.d/hostd /etc/init.d/vpxa /sbin/auto-backup.sh /bin/vmware /usr/local/bin/fake_https.py /entrypoint.sh
+EXPOSE 22 443
+CMD ["/entrypoint.sh"]

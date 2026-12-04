@@ -1933,6 +1933,101 @@ job_templates:
       targets: vCenter and ESXi hosts via vCenter API from AAP side (VMware vCenter; ServiceNow API optional)
       produces: Install and TLS verification output, maintenance mode exit, and ServiceNow work notes
       supports: Run constraint=Changes vCenter/ESXi certs, trusted roots, maintenance mode; writes ServiceNow work notes
+  - name: VMware - ESXi CSR over SSH
+    playbook: playbooks/vmware_esxi_ssh_csr.yml
+    credentials: [vmware, machine]
+    optional_credentials: [windows_share]
+    ask_limit: false
+    ask_variables: false
+    ask_inventory: false
+    ee: all
+    variables_file: aap/extra_vars/vmware_esxi_ssh_csr.yml
+    area: VMware
+    ask_job_type: true
+    survey:
+      - question_name: Which ESXi hosts need a certificate?
+        variable: vmware_cert_request_for
+        type: multiselect
+        choices:
+          - (no VMware certificate targets available; run VM - refresh the pick lists)
+        required: false
+      - question_name: Fix a missing ESXi DNS domain before the CSR?
+        variable: vmware_cert_fix_host_domain
+        type: multiplechoice
+        choices:
+          - 'yes'
+          - 'no'
+        default: 'yes'
+        required: false
+      - question_name: Save the CSRs, request.json and the zip to directory or SMB share
+        variable: vmware_cert_request_dir
+        type: text
+        required: false
+      - question_name: Replace existing pending CSR if one is open?
+        variable: vmware_cert_request_replace_pending
+        type: multiplechoice
+        choices:
+          - 'false'
+          - 'true'
+        default: 'false'
+        required: false
+      - question_name: Turn SSH off when done?
+        variable: vmware_esxi_ssh_off_after
+        type: multiplechoice
+        choices:
+          - 'true'
+          - 'false'
+        default: 'true'
+        required: false
+        question_description: The job turns SSH on through vCenter for the run; a host whose SSH was on before stays on either
+          way.
+    description:
+      does: 'On demand: makes the key and CSR ON each picked ESXi host with its openssl over SSH (CN = FQDN; SAN = FQDN, short,
+        IP); CSRs + one zip to the share.'
+      targets: 'vCenter via API from the AAP side (VMware vCenter), then each picked ESXi host over SSH (Machine: root); Windows
+        file share optional; no Limit'
+      produces: <run>/<host>.csr, request.json and one zip for the PKI on the share; the key staged on the host (0400, kept
+        across a reboot)
+      supports: Run constraint=Stages a key on the hosts and turns SSH on for the run (lockdown never changed); writes the
+        share; no ServiceNow
+  - name: VMware - ESXi certificate install over SSH - check
+    playbook: playbooks/vmware_esxi_ssh_install_check.yml
+    credentials: [vmware]
+    optional_credentials: [windows_share]
+    ask_limit: false
+    ask_variables: false
+    ask_inventory: false
+    ee: all
+    variables_file: aap/extra_vars/vmware_esxi_ssh_install_check.yml
+    area: Certificates
+    skip_areas: [VMware, Certificates]
+    description:
+      does: 'Workflow 53 step 1: matches each certificate in the share''s inbox to its host by public key, checks it, plans
+        the install for approval.'
+      targets: The share's inbox and vCenter via API from the AAP side (VMware vCenter; Windows file share optional); no Limit
+      produces: Install plan as job artifacts (vmware_esxi_ssh_install_plan) with key, names, expiry and chain checks; unmatched
+        ones listed
+      supports: Run constraint=Reads only (no hosts); reads the share and vCenter; writes nothing
+  - name: VMware - ESXi certificate install over SSH - approved
+    playbook: playbooks/vmware_esxi_ssh_install_approved.yml
+    credentials: [vmware, machine]
+    optional_credentials: [windows_share]
+    ask_limit: false
+    ask_variables: false
+    ask_inventory: false
+    ee: all
+    variables_file: aap/extra_vars/vmware_esxi_ssh_install_approved.yml
+    area: Certificates
+    skip_areas: [VMware, Certificates]
+    description:
+      does: 'After the approval: writes each certificate over SSH as rui.crt with its staged key, restarts hostd/vpxa, verifies;
+        puts the backup back on failure.'
+      targets: 'vCenter via API and each approved ESXi host over SSH (Machine: root) from the AAP side; the share for the
+        run''s record'
+      produces: Installed certificates (rui.crt/rui.key.<stamp>.bak kept on the host), the verification, the run's request.json
+        marked installed
+      supports: Run constraint=Changes ESXi hosts (rui.crt, rui.key, hostd/vpxa restarted) and vCenter's trusted roots, only
+        with an approved plan
   - name: VMware - version report
     playbook: playbooks/vmware_version_report.yml
     credentials: [vmware]
@@ -5755,6 +5850,45 @@ workflows:
           description: 'Open the check job: its READY lines say what each one changes - vCenter''s own may restart its services.'
         success: [install]
       - {id: install, template: VMware - certificate install - approved}
+  - name: ESXi certificate install over SSH, with an approval
+    playbooks:
+      - playbooks/vmware_esxi_ssh_install_check.yml
+      - playbooks/workflow_gate.yml
+      - playbooks/vmware_esxi_ssh_install_approved.yml
+    area: Certificates
+    description:
+      does: Matches the inbox's certificates to ESXi hosts by public key, installs them over SSH after an approval, verifies;
+        backup put back on failure.
+      targets: 'The share''s inbox, vCenter and the ESXi hosts over SSH (Machine credential: root), from the AAP side.'
+      produces: Check output (READY/HELD/UNMATCHED lines), approval, the install and its verification, request.json marked
+        installed.
+      supports: Run constraint=Writes ESXi hosts' rui.crt/rui.key (hostd, vpxa restarted) and vCenter's trusted roots after
+        approval; no ServiceNow.
+    survey:
+      - question_name: Turn SSH off when done?
+        variable: vmware_esxi_ssh_off_after
+        type: multiplechoice
+        choices:
+          - 'true'
+          - 'false'
+        default: 'true'
+        required: false
+    nodes:
+      - id: check
+        template: VMware - ESXi certificate install over SSH - check
+        failure: [gate]
+      - id: gate
+        template: Workflow gate - has a plan
+        extra_data: {workflow_gate_var: vmware_esxi_ssh_install_plan}
+        success: [approve]
+      - id: approve
+        approval:
+          name: Install the ESXi certificates the check listed (over SSH)?
+          timeout: 28800
+          description: 'Open the check job: its READY lines say what each host gets - hostd and vpxa restart; a failure puts
+            the old certificate back.'
+        success: [install]
+      - {id: install, template: VMware - ESXi certificate install over SSH - approved}
   - name: ServiceNow - clone PROD to DEV
     playbooks:
       - playbooks/servicenow_clone_check_access.yml

@@ -2102,6 +2102,186 @@ It takes only the plan of **its own workflow's** check step (`vmware_cert_instal
 | `vmware_cert_install_vcenter_wait` | `1800` | seconds until vCenter's port must serve its new certificate |
 | `vmware_cert_only` | `[]` (all) | only these vCenters and hosts |
 
+## ESXi certificates over SSH: the CSR on the host, the install after an approval
+
+**Why.** ESXi 8.0 Update 3's certificate API takes a CSR's subject alternative names only from vSphere API 9.0 on.
+Through vCenter, *VMware - certificate request* can therefore not give an 8.0 U3 host a certificate with
+CN = FQDN and SAN = FQDN, short name, IP - the host answers a CSR without the names and the job refuses it
+(`SA-VMCERT-23`). These three templates make the CSR **on the host itself**, with the host's own `openssl`, over SSH:
+
+- the private key is made on the host and never leaves it (staged in `/etc/vmware/ssl`, 0400 root, kept across a reboot);
+- the CSRs go to a file share you provide (`vmware_cert_request_dir`): `<run>/<host>.csr`, `request.json`, **one zip** for the PKI;
+- no ServiceNow, no maintenance mode; the same survey questions as *VMware - certificate request* (the host pick list,
+  the DNS domain fix, the share, replace) plus **Turn SSH off when done**;
+- the job turns SSH on through vCenter for the run and off again when done - a host whose SSH was already on stays on;
+- lockdown mode on: the host is refused (`SA-VMCERT-25`) - the job never changes lockdown.
+
+```workflow
+[VMware - ESXi CSR over SSH]  the CSRs and the zip on the share
+   |  you give the PKI the zip; it drops the certificates in the share's inbox
+   v
+[VMware - ESXi certificate install over SSH - check]  matches by PUBLIC KEY, checks, red ("NEEDS APPROVAL") when ready
+   |  Run on fail
+   v
+[Workflow gate - has a plan]  workflow_gate_var: vmware_esxi_ssh_install_plan
+   |  Run on success
+   v
+[Approval]  "Install these?"
+   |  Run on success
+   v
+[VMware - ESXi certificate install over SSH - approved]  over SSH: rui.crt + rui.key, hostd and vpxa restarted, verified; a failure puts the backup back
+```
+
+### What the CSR job does (`playbooks/vmware_esxi_ssh_csr.yml`)
+
+Three plays. 1 (on the AAP side): the share can be written (`SA-VMCERT-09`); each picked host is one connected ESXi host
+of the job's vCenters (`SA-VMCERT-04`, `SA-VMCERT-20`; a vCenter's own name is refused, `SA-VMCERT-31`), lockdown off
+(`SA-VMCERT-25`), no earlier run with a pending CSR for it (`SA-VMCERT-19`, unless *Replace existing pending CSR* is
+`true`); the names its certificate must carry (CN = its FQDN; SAN = FQDN, short name, management IP -
+`vmware_cert_request_san`, the DNS domain fixed as the request job does, `vmware_cert_fix_host_domain`); SSH turned on
+through vCenter where it is off. 2 (on each host, over SSH with the **Machine** credential - the host's local administrator,
+`root`): one command with the host's `openssl`: a new RSA key (`vmware_esxi_ssh_key_bits`, 2048 default; 3072 or 4096)
+written as `/etc/vmware/ssl/rui-pending-<run>.key` (0400 root + the sticky bit), `/sbin/auto-backup.sh` run, the CSR
+printed back - the key stays. 3 (AAP side): each CSR checked (its CN and SANs as planned, `SA-VMCERT-23`; the key's
+public key the CSR's, `SA-VMCERT-12`) and written to the share; SSH off again where the job turned it on; one line per host:
+
+```text
+MADE | esx01.corp.example.mil | CN=esx01.corp.example.mil | SAN dns:esx01.corp.example.mil, dns:esx01, ip:192.0.2.10 | key /etc/vmware/ssl/rui-pending-esxi-ssh-20261204-1015-job4711.key (2048 bits, saved by auto-backup.sh) | public key sha256 3f9a... | esxi-ssh-20261204-1015-job4711/esx01.corp.example.mil.csr
+ZIP | \\fileserver.corp.example.mil\pki\esxi\esxi-ssh-20261204-1015-job4711\esxi-ssh-20261204-1015-job4711.zip | the CSRs and request.json for the PKI
+```
+
+**Check** (a dry run) reads vCenter and the share, turns nothing on, makes and writes nothing: `WOULD MAKE | host | ...`.
+
+**Where the key waits, and why it survives a reboot.** ESXi runs from a RAM disk; a file written anywhere under `/etc`
+is gone at the next boot unless the host's configuration backup carries it. ESXi backs up the files of `/etc` that have
+the **sticky bit** set: `/sbin/auto-backup.sh` (run every hour and at shutdown) tars them into `local.tgz` inside
+`state.tgz` in the bootbank, and the boot restores them - that is how ESXi's own `rui.crt` and `rui.key` (both with the
+sticky bit, `-r--r--r-T` / `-r--------T`) persist, and how VMware's own procedure for a custom certificate works ("replace
+`/etc/vmware/ssl/rui.crt` and `rui.key`, then `/sbin/auto-backup.sh` or a graceful restart"). The staged key therefore
+goes next to them, `chmod 1400` (0400 + sticky), and the job runs `/sbin/auto-backup.sh` itself right after - a host
+that loses power before the next hourly backup still keeps the key. A key lost all the same (a backup that failed, a
+host reinstalled, a person removed it) is caught by the install (`SA-VMCERT-27`): run the CSR job again. Sources:
+Broadcom KB 2042141 *How to back up ESXi host configuration* (the `/sbin/auto-backup.sh` / `state.tgz` mechanism), Broadcom
+KB 2001780 *Replacing default certificates with CA signed SSL certificates on ESXi* (`rui.crt` / `rui.key` in
+`/etc/vmware/ssl`, the services restarted), the vSphere documentation *Back Up and Restore the ESXi Host Configuration*
+and the ESXi file-system documentation on `/etc` persistence (files with the sticky bit are included in `local.tgz`).
+A datastore path was not chosen: shared datastores are read by every host, and a key must stay on its own host.
+
+**The share.** One folder per run: `<share>/esxi-ssh-<YYYYmmdd-HHMM>-job<id>/` with `<host>.csr` per host,
+`request.json` (the run, the time, the AAP job, the vCenters; per host: `host`, `vcenter`, `cn`, `sans`, `csr_file`,
+`csr_sha256`, `public_key_sha256`, `key_path`, `key_bits`, `ssh_was_on`, `old_cert_sha256`, `old_cert_expires`,
+`status` pending / installed / replaced), and `esxi-ssh-<...>.zip` (the CSRs and `request.json` - what you give the PKI).
+The PKI's certificates go into the share's **inbox** (`vmware_esxi_ssh_inbox`, default the folder `inbox` under the
+share): any file name, `.cer` / `.crt` / `.pem` / `.p7b` / `.der` / `.zip`, DER or PEM, a leaf alone or with its chain.
+The request job's own `<host>/` folders may live on the same share; neither job touches the other's folders.
+
+### The install workflow (`ESXi certificate install over SSH, with an approval`, workflow 53)
+
+**The check** (`playbooks/vmware_esxi_ssh_install_check.yml`, reads only): every certificate in the inbox is matched to
+its host **by public key** against the runs' `request.json` - never by file name. A match is checked (names, validity,
+`cert_install_min_days` - `SA-VMCERT-13`, `SA-VMCERT-14`) and planned against vCenter: the host connected and out of
+lockdown, `vpxd.certmgmt.mode` = `custom` (`SA-VMCERT-16` - else vCenter would put its own certificate back), the CA chain
+trusted (`cert_install_ca_bundle` or vCenter's trusted roots, `SA-VMCERT-15`; a chain in the bundle but not yet in
+vCenter is added by the install). One line per certificate: `READY` (the steps), `HELD` (why, with its code),
+`UNMATCHED` (a certificate matching no pending key - listed, never installed, `SA-VMCERT-32`), `INSTALLED ALREADY`,
+`WAITING` (a run with nothing in the inbox yet). Ready ones go to the approval (`vmware_esxi_ssh_install_plan`) and the
+job fails on purpose: `NEEDS APPROVAL`.
+
+**The approved install** (`playbooks/vmware_esxi_ssh_install_approved.yml`): each certificate planned again (the same
+checks - still ready, or `REFUSED`); the CA chain added to vCenter's trusted roots when missing; SSH on. Then, per host,
+over SSH: the staged key must be there (`SA-VMCERT-27`) and match the certificate's public key (`SA-VMCERT-28`) - nothing
+is written otherwise; `rui.crt` and `rui.key` backed up as `rui.crt.<stamp>.bak` / `rui.key.<stamp>.bak` (0400 + sticky,
+kept for a person); the certificate written as `rui.crt` (the leaf, as ESXi expects) and the staged key as `rui.key`;
+`/sbin/auto-backup.sh`; `hostd` and `vpxa` restarted. Then port 443 must serve the new certificate
+(`vmware_cert_install_host_port`, `vmware_cert_install_host_tls_map`), vCenter must show the host connected (reconnected
+with the new thumbprint when it dropped) and show the certificate (`vmware_esxi_ssh_vcenter_shows`). On a failure the
+backup is **put back**, `hostd` and `vpxa` restarted again, the host reconnected, and the line says `PUT BACK`
+(`SA-VMCERT-29`; `FAILED` with `SA-VMCERT-30` when the put-back failed too - what to restore by hand is in the line). After
+a verified install the staged key is removed and the run's `request.json` says `installed`. SSH off again where the job
+turned it on. **No maintenance mode**: the host stays in use and its VMs keep running; `hostd` restarting shows the host
+disconnected in vCenter for a moment (vCenter's own agent reconnects; the job reconnects it when it does not).
+
+```text
+INSTALLED | esx01.corp.example.mil | serial 5A17, expires 2027-12-04 10:15 UTC, sha256 6e22... | port 443 serves it; vCenter vc01.corp.example.mil shows it | backup rui.crt/rui.key.20261204-101500.bak kept on the host | staged key removed
+PUT BACK | esx02.corp.example.mil | installed, but after 300 s port 443 does not answer (...): hostd did not come back with the certificate | the old certificate is back and the host answers (...) | the staged key stays for another try [SA-VMCERT-29]
+```
+
+### Set it up
+
+1. **The share** (`vmware_cert_request_dir`, in `group_vars/all.yml` or the survey): a folder on a Windows file share
+   (`\\fileserver.corp.example.mil\pki\esxi`, the **Windows file share** credential - see *Shared pending requests and
+   directory access* above) or a persistent path on the execution nodes. Make the folder `inbox` in it once (the PKI
+   drops the issued certificates there; `vmware_esxi_ssh_inbox` names another folder or path).
+2. **The credentials**: *VMware vCenter* (reads the hosts, starts and stops the SSH service - `Host.Config.Settings`;
+   reconnects the host - `Host.Config.Connection`; reads and adds trusted roots - CAAdmins or Certificate Management), a
+   **Machine** credential with the ESXi local administrator (`root`) and its password or SSH key - the same account on
+   every host of a run; *Windows file share* when the share is SMB. Lockdown mode: add that account to the hosts'
+   Exception Users, or turn lockdown off for the run - the job refuses a host in lockdown and changes nothing.
+3. **The templates and the workflow**: run **AAP - set up job templates** with
+   `aap_templates_only: ["VMware - ESXi CSR over SSH", "VMware - ESXi certificate install over SSH - check", "VMware - ESXi certificate install over SSH - approved", "ESXi certificate install over SSH, with an approval"]`
+   (the settings files: [aap/extra_vars/vmware_esxi_ssh_csr.yml](../aap/extra_vars/vmware_esxi_ssh_csr.yml),
+   [vmware_esxi_ssh_install_check.yml](../aap/extra_vars/vmware_esxi_ssh_install_check.yml),
+   [vmware_esxi_ssh_install_approved.yml](../aap/extra_vars/vmware_esxi_ssh_install_approved.yml)). No Limit on any of
+   them; **Job type** prompted on the CSR template (try it as Check). By hand: workflow 53 in
+   [WORKFLOWS_AND_SCHEDULES.md](WORKFLOWS_AND_SCHEDULES.md#53-esxi-certificate-install-over-ssh-with-an-approval).
+4. **The pick list**: *VM - refresh the pick lists* fills the CSR template's host question too
+   (`vm_pick_cert_request_templates` has it by default) - run it once after step 3.
+5. **`vpxd.certmgmt.mode` = `custom`** on each vCenter whose hosts get PKI certificates (as for the install workflow above).
+6. **The execution environment** needs `sshpass` for a password Machine credential (every site EE has it) and TCP 22 open
+   from the execution nodes to the hosts. A host whose vCenter name does not resolve there: `vmware_esxi_ssh_address_map`.
+7. **Try it**: the CSR template as **Check** for one host (`WOULD MAKE | ...`), then for real; give the PKI the zip; put
+   the certificate in the inbox; the workflow (`READY`, approve, `INSTALLED`).
+
+### Step by step: request -> PKI -> install
+
+1. Launch **VMware - ESXi CSR over SSH**: pick the hosts, keep *Turn SSH off when done* = `true`, run (Check first).
+   Note the `ZIP` line: `<share>/<run>/<run>.zip`.
+2. Give the PKI the zip (its CSRs are the hosts'; `request.json` says which is which). Ask for the certificate as
+   `.cer`/`.p7b` with the chain, or keep the DoD CA bundle in `cert_install_ca_bundle`.
+3. Put what the PKI returns into the share's `inbox` - any name; a zip of several is fine.
+4. Launch the workflow **ESXi certificate install over SSH, with an approval**: the check's lines say `READY | host |
+   ...` for each certificate that matched a pending key; approve.
+5. Read the install's lines: `INSTALLED` with the new serial and expiry, or `PUT BACK` / `REFUSED` with the code and what
+   to do. The backups `rui.crt.<stamp>.bak` / `rui.key.<stamp>.bak` stay in `/etc/vmware/ssl` on the host - remove them
+   when you are sure.
+6. The inbox: remove the installed certificates (the check says `INSTALLED ALREADY` for them until you do).
+
+| Setting | Default | What it does |
+|---|---|---|
+| `vmware_cert_request_for` | `[]` | the CSR job: the ESXi hosts (the survey's pick list; exact names) |
+| `vmware_cert_request_dir` | `""` | the share: `<run>/<host>.csr`, `request.json`, the zip; the inbox under it |
+| `vmware_cert_request_replace_pending` | `false` | `true` = a new CSR for a host with a pending one (the earlier run marked replaced, its key removed from the host) |
+| `vmware_cert_request_san` / `vmware_cert_fix_host_domain` / `vmware_cert_csr_fields` | as the request job | the names and subject fields of the CSR (`[host]` = the names the host gives, unchecked - a lab) |
+| `vmware_esxi_ssh_key_bits` | `2048` | the RSA key the host makes: 2048, 3072 or 4096 |
+| `vmware_esxi_ssh_manage` | `true` | SSH started through vCenter for the run and stopped when done; `false` = SSH is managed elsewhere (assumed on, never touched; a lockdown mode vCenter does not report is accepted) |
+| `vmware_esxi_ssh_off_after` | `true` | the survey's *Turn SSH off when done*; a host whose SSH was on stays on either way |
+| `vmware_esxi_ssh_address_map` | `{}` | `{name: address or address:port}` to SSH to when the host's vCenter name does not resolve |
+| `vmware_esxi_ssh_key_dir` | `/etc/vmware/ssl` | where the staged key waits (saved by `/sbin/auto-backup.sh`) |
+| `vmware_esxi_ssh_inbox` | `inbox` | the PKI's inbox: a folder under the share, or a path / UNC of its own |
+| `vmware_esxi_ssh_vcenter_shows` | `true` | the install: vCenter must show the new certificate (`false` = connected is enough; what it shows is reported) |
+| `vmware_cert_install_dir` | the request share | the install: the share with the runs and the inbox |
+| `vmware_cert_install_host_wait` / `host_port` / `host_tls_map` | `300` / `443` / `{}` | the verification: seconds, the port, where to read it instead (a NAT, a lab) |
+| `vmware_cert_install_trust_check` / `cert_install_ca_bundle` / `cert_install_min_days` / `cert_install_fewer_names` / `vmware_cert_install_verify_name` | as the install workflow | the certificate checks |
+
+### Troubleshooting (`SA-VMCERT-25`..`SA-VMCERT-32`, and the codes shared with the other certificate jobs)
+
+| Code | Meaning | One-line fix |
+|---|---|---|
+| `SA-VMCERT-25` | The host is in lockdown mode (normal or strict), or vCenter did not say | Add the Machine credential's account to the host's Exception Users, or turn lockdown off for the run; the job never changes lockdown |
+| `SA-VMCERT-26` | The SSH step failed: the login, the connection, or vCenter gave no SSH service state | Attach the Machine credential (root, its password or key); keep `vmware_esxi_ssh_manage` on (or SSH on); open TCP 22 from the execution nodes; `vmware_esxi_ssh_address_map` when the name does not resolve |
+| `SA-VMCERT-27` | The staged key is gone from the host (removed, or lost at a reboot before `auto-backup.sh` ran) | Run **VMware - ESXi CSR over SSH** again and have the PKI issue a new certificate; nothing was changed on the host |
+| `SA-VMCERT-28` | The staged key does not match the certificate's public key | Run the CSR job again (or install the certificate issued for this key); nothing was changed on the host |
+| `SA-VMCERT-29` | The install failed (hostd did not come back, port 443 or vCenter did not show the certificate) and the backup was put back | Look at `/var/log/hostd.log` on the host, then run the workflow again - the staged key is still there |
+| `SA-VMCERT-30` | The install failed and the put-back failed too | On the host (SSH or the DCUI): copy `/etc/vmware/ssl/rui.crt.<stamp>.bak` and `rui.key.<stamp>.bak` over `rui.crt` / `rui.key`, `/sbin/auto-backup.sh`, `/etc/init.d/hostd restart; /etc/init.d/vpxa restart`, reconnect the host in vCenter |
+| `SA-VMCERT-31` | A picked name is a vCenter, not an ESXi host | Pick ESXi hosts only; vCenter's own certificate goes through *VMware - certificate request* and its install workflow |
+| `SA-VMCERT-32` | A certificate in the inbox matches no pending CSR key | Listed, never installed: remove it from the inbox, or run the CSR job for its host first |
+| `SA-VMCERT-01` / `-02` | No host picked / no share | Pick the hosts; set `vmware_cert_request_dir` |
+| `SA-VMCERT-04` / `-20` | No such connected host / several of the name | The exact name as vCenter has it; `vmware_vcenters` |
+| `SA-VMCERT-09` / `-21` | The share cannot be written / is not persistent | The path, the *Windows file share* credential, Modify rights; an SMB share or a persistent mount |
+| `SA-VMCERT-12` / `-13` / `-14` / `-15` / `-16` | Key, names, validity, chain, `vpxd.certmgmt.mode` | As in the table above (*Troubleshooting `SA-VMCERT-xx`*) |
+| `SA-VMCERT-19` | A pending CSR of an earlier run for the host | Install that certificate, or *Replace existing pending CSR* = `true` (the earlier CSR is dead then) |
+| `SA-VMCERT-23` | The CSR the host made lacks a planned name, or the host has no FQDN / management IP | The DNS and management network settings of the host; `vmware_cert_request_san` |
+
 ## Certificate mode history
 
 **VMware - certificate mode history** (`playbooks/vmware_cert_mode_history.yml`) is a read-only audit job for answering

@@ -1,0 +1,41 @@
+---
+# ESXi CERTIFICATE INSTALL OVER SSH - THE CHECK (job 1 of the workflow "ESXi certificate install over SSH, with an
+# approval", 1.157.0). The CSR job (playbooks/vmware_esxi_ssh_csr.yml) put the runs on the share; the PKI put the issued
+# certificates in the share's inbox (vmware_esxi_ssh_inbox, any name - .cer/.crt/.pem/.p7b, DER or PEM, a leaf or a chain).
+# This job matches every certificate to its host BY PUBLIC KEY against the runs' request.json (never by file name; one that
+# matches no pending key is listed, never installed - SA-VMCERT-32), checks it (names, validity, chain - SA-VMCERT-13/14/15)
+# and plans the install (the host connected and out of lockdown, vpxd.certmgmt.mode custom - SA-VMCERT-16, the CA chain in
+# vCenter's trusted roots). Reads only, on the share and in vCenter.
+#
+# Something to install: the plan goes to the approval and the install job (set_stats vmware_esxi_ssh_install_plan) and
+# this job FAILS on purpose - "NEEDS APPROVAL" - so the workflow takes its "Run on fail" path:
+#
+#   [VMware - ESXi certificate install over SSH - check] --Run on fail--> [Workflow gate] --> [Approval] --Run on success--> [... - approved]
+#
+# Credentials: "VMware vCenter" (reads the hosts and vCenter's trusted roots: CAAdmins or Certificate Management), and
+# "Windows file share" when the share is SMB. Runs on the AAP side; no Limit. docs/VMWARE.md, "ESXi certificates over SSH".
+#   ansible-playbook playbooks/vmware_esxi_ssh_install_check.yml -e vmware_cert_install_dir=/srv/pki/esxi
+- name: Guard - no Limit excluding localhost (SA-LIMIT-01)
+  hosts: "{{ 'localhost' if ansible_limit | default('', true) | length == 0 else 'all:localhost' }}"
+  connection: local
+  become: false
+  gather_facts: false
+  run_once: true
+  vars:
+    ansible_connection: local
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+  tasks:
+    - name: Refuse a Limit that excludes localhost (SA-LIMIT-01)
+      ansible.builtin.fail:
+        msg: "SA-VMCERT-01 / SA-LIMIT-01: this job runs on the AAP side and ignores no Limit - clear the Limit and run again"
+      when: ansible_limit | default('', true) | length > 0 and 'localhost' not in ansible_play_hosts_all
+
+- name: ESXi certificate install over SSH - the check
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: The certificates in the inbox, matched to their hosts by public key, and what installing each would do
+      ansible.builtin.include_role:
+        name: vmware_vm
+        tasks_from: esxi_ssh_install_check.yml

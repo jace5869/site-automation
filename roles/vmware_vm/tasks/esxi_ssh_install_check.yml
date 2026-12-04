@@ -1,0 +1,118 @@
+---
+# ESXi CERTIFICATE INSTALL OVER SSH - THE CHECK (playbooks/vmware_esxi_ssh_install_check.yml), on the AAP side against
+# the share and vCenter. Reads only. The PKI dropped the issued certificates in the share's inbox (any name, DER or PEM,
+# a leaf or a chain): each is matched to its host BY PUBLIC KEY against the runs' request.json - never by file name -
+# then checked (names, validity, chain) and planned (vpxd.certmgmt.mode custom, the chain in vCenter's trusted roots,
+# the host connected and out of lockdown). A certificate matching no pending key is listed, never installed.
+# Ready ones go to the approval and the install job (set_stats vmware_esxi_ssh_install_plan) and this job FAILS on
+# purpose ("NEEDS APPROVAL") so the workflow takes its "Run on fail" path.
+- name: ESXi SSH install | the settings
+  ansible.builtin.set_fact:
+    _esx_dir: "{{ (vmware_cert_install_dir | default('', true) or vmware_cert_request_dir | default('', true)) | string | trim }}"
+    _esx_inbox: "{{ vmware_esxi_ssh_inbox | default('inbox', true) | string | trim }}"
+    _esx_manage: "{{ vmware_esxi_ssh_manage | bool }}"
+    _esx_ca_bundle: >-
+      {%- set f = cert_install_ca_bundle | default('') | string | trim -%}
+      {{ '' if not f else (f if f.startswith('/') else playbook_dir ~ '/' ~ (f[10:] if f.startswith('playbooks/') else f)) }}
+
+- name: ESXi SSH install | a share to read (SA-VMCERT-18)
+  ansible.builtin.assert:
+    that: _esx_dir | length > 0
+    fail_msg: >-
+      SA-VMCERT-18: No share: set vmware_cert_install_dir (or vmware_cert_request_dir) - the share the CSR job wrote the
+      runs to; the PKI's certificates are read from its inbox ({{ _esx_inbox }}). Nothing was read.
+    quiet: true
+
+- name: VMware | a vCenter credential is attached
+  ansible.builtin.include_tasks: credential.yml
+
+- name: ESXi SSH install | the issued certificates in the inbox, each matched to its host by public key
+  site_vmware_esxi_ssh_share:
+    action: read_inbox
+    dest: "{{ _esx_dir }}"
+    inbox: "{{ _esx_inbox }}"
+    auth: "{{ vmware_cert_dir_auth }}"
+    encrypt: "{{ vmware_cert_dir_encrypt | bool }}"
+    port: "{{ vmware_cert_dir_port | int }}"
+    exts: "{{ cert_install_attachment_exts | default(['cer', 'crt', 'pem', 'der', 'p7b', 'p7c', 'p7', 'cert', 'zip', 'txt']) }}"
+    max_bytes: "{{ cert_install_max_bytes | default(1048576) | int }}"
+    ca_bundle: "{{ _esx_ca_bundle }}"
+    trust_check: false        # the key, names and validity here; the chain against cert_install_ca_bundle and vCenter's roots in the plan
+    min_days: "{{ cert_install_min_days | default(30) | int }}"
+    fewer_names: "{{ cert_install_fewer_names | default(false) | bool }}"
+    verify_name: "{{ vmware_cert_install_verify_name | bool }}"
+  register: _esx_inbox_read
+  check_mode: false
+
+- name: ESXi SSH install | what installing each matched certificate would do (vCenter is read, nothing changes)
+  site_vmware_esxi_ssh:
+    action: plan
+    items: "{{ _esx_inbox_read.matched | selectattr('ok') | list }}"
+    vcenters: "{{ (vmware_vcenters | replace(',', ' ')).split() if vmware_vcenters is string else vmware_vcenters }}"
+    manage_ssh: "{{ _esx_manage }}"
+    trust_check: "{{ vmware_cert_install_trust_check | bool }}"
+    ca_bundle: "{{ _esx_ca_bundle }}"
+    min_days: "{{ cert_install_min_days | default(30) | int }}"
+    fewer_names: "{{ cert_install_fewer_names | default(false) | bool }}"
+    verify_name: "{{ vmware_cert_install_verify_name | bool }}"
+    host_port: "{{ vmware_cert_install_host_port | int }}"
+    validate_certs: "{{ vmware_validate_certs | bool }}"
+  register: _esx_plan
+  check_mode: false
+  when: _esx_inbox_read.matched | selectattr('ok') | list | length > 0
+
+- name: ESXi SSH install | every certificate in the inbox, and what becomes of it
+  ansible.builtin.set_fact:
+    _esx_ready: "{{ _esx_plan.plan | default([]) | selectattr('status', 'equalto', 'ready') | list }}"
+    _esx_lines: >-
+      {%- set out = [] -%}
+      {%- for p in _esx_plan.plan | default([]) -%}
+      {%-   set head = p.name ~ ' | ESXi host | ' ~ p.run -%}
+      {%-   if p.status == 'ready' -%}
+      {%-     set _ = out.append('READY | ' ~ head ~ ' | ' ~ (p.steps | join(' ; ')) ~ ' | the new one: serial ' ~ p.cert.serial ~ ', expires ' ~ p.cert.not_after
+                                 ~ ', ' ~ (p.cert.names | join(', ')) ~ ' (from ' ~ p.source ~ ')' ~ ((' | ' ~ (p.notes | join('; '))) if p.notes else '')) -%}
+      {%-   else -%}
+      {%-     set code = (' [' ~ p.code ~ ']') if (p.code | default('') and p.code not in (p.reason | default(''))) else '' -%}
+      {%-     set _ = out.append(p.status | upper ~ ' | ' ~ head ~ ' | ' ~ p.reason ~ code) -%}
+      {%-   endif -%}
+      {%- endfor -%}
+      {%- for m in _esx_inbox_read.matched if not m.ok -%}
+      {%-   set _ = out.append('HELD | ' ~ m.name ~ ' | ESXi host | ' ~ m.run ~ ' | ' ~ m.reason ~ ' (from ' ~ m.source ~ ')') -%}
+      {%- endfor -%}
+      {%- for u in _esx_inbox_read.unmatched -%}
+      {%-   set _ = out.append('UNMATCHED | ' ~ u.file ~ ' | ' ~ u.subject ~ ' | expires ' ~ u.not_after ~ ' | ' ~ u.reason) -%}
+      {%- endfor -%}
+      {%- for d in _esx_inbox_read.installed | default([]) -%}
+      {%-   set _ = out.append('INSTALLED ALREADY | ' ~ d.host ~ ' | ESXi host | ' ~ d.run ~ ' | ' ~ d.reason ~ ' (' ~ d.file ~ ')') -%}
+      {%- endfor -%}
+      {%- for w in _esx_inbox_read.waiting -%}
+      {%-   set _ = out.append('WAITING | ' ~ w.host ~ ' | ESXi host | ' ~ w.run ~ ' | no certificate for its key in the inbox yet (the CSR of ' ~ w.time ~ ', its key ' ~ w.key_path ~ ')') -%}
+      {%- endfor -%}
+      {{ out }}
+
+- name: ESXi SSH install | what the PKI put in the inbox, and what installing it would do
+  ansible.builtin.debug:
+    msg: >-
+      {{ _esx_lines if _esx_lines else ['Nothing waits: no pending CSR run on ' ~ _esx_dir ~ ' and no certificate in ' ~ _esx_inbox_read.inbox ~ '.'] }}
+
+- name: ESXi SSH install | the files read
+  ansible.builtin.debug:
+    msg: "{{ _esx_inbox_read.read }}"
+  when: _esx_inbox_read.read | length > 0
+
+- name: ESXi SSH install | hand the plan to the approval step and the install job (set_stats)
+  ansible.builtin.set_stats:
+    data:
+      vmware_esxi_ssh_install_plan: "{{ _esx_ready }}"
+      vmware_esxi_ssh_install_plan_workflow: "{{ awx_workflow_job_id | default('') | string }}"
+    per_host: false
+    aggregate: false
+  when: _esx_ready | length > 0
+
+- name: ESXi SSH install | NEEDS APPROVAL
+  ansible.builtin.fail:
+    msg: >-
+      NEEDS APPROVAL: {{ _esx_ready | length }} certificate(s) to install over SSH - {{ _esx_ready | map(attribute='name') | join('; ') }}.
+      Approve to install exactly these (each is planned again first; the host stays in use, hostd and vpxa restart; a failure puts
+      the old certificate back); deny to leave them for the next run. The lines above say what each one changes.
+  when: _esx_ready | length > 0
