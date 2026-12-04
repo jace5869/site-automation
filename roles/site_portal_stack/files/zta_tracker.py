@@ -474,7 +474,7 @@ def _skipped_rows(sheet):
 def import_skip_lines(sheets):
     """1.157.0: an import's left-out rows, one line per sheet and reason - shown before Apply and after it."""
     def ex(values):
-        return ", ".join(v if v.startswith("row ") else ("'%s'" % v if v else "(blank)") for v in values)
+        return ", ".join(v if v.startswith("row ") else ("'%s'" % v if v else "blank") for v in values)
     out = []
     for s in sheets:
         name = s.get("name", "")
@@ -529,7 +529,7 @@ def import_skip_top(sheets):
                         x["ex"].append(v)
     out = []
     for label, x in sorted(agg.items(), key=lambda kv: (-kv[1]["n"], kv[0])):
-        ex = (" (%s)" % ", ".join(v if v.startswith("row ") else ("'%s'" % v if v else "(blank)") for v in x["ex"])) if x["ex"] else ""
+        ex = (" (%s)" % ", ".join(v if v.startswith("row ") else ("'%s'" % v if v else "blank") for v in x["ex"])) if x["ex"] else ""
         names = x["sheets"][:4] + (["+%d more" % (len(x["sheets"]) - 4)] if len(x["sheets"]) > 4 else [])
         out.append("%d row(s): %s%s - %d sheet(s): %s" % (x["n"], label, ex, len(x["sheets"]), ", ".join(names)))
     return out

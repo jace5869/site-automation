@@ -697,7 +697,7 @@ class ZtaImportVisibility1570(unittest.TestCase):
         self.assertEqual(prev["summary"]["new"], 0)
         self.assertEqual(prev["skipped_rows"], 3)
         self.assertTrue(prev["can_apply"])                  # the tech sheet alone makes it appliable: the field case
-        self.assertIn("All Pillars: 2 row(s) with an unknown or missing pillar ((blank))", "\n".join(prev["skip_lines"]))
+        self.assertIn("All Pillars: 2 row(s) with an unknown or missing pillar (blank)", "\n".join(prev["skip_lines"]))
         self.assertIn("All Pillars: 1 row(s) half-filled", "\n".join(prev["skip_lines"]))
         self.assertTrue(prev["skip_top"][0].startswith("2 row(s): unknown or missing pillar"))
         code, res = self.store.apply_import(raw, "field.xlsx", "Importer", revision=prev["revision"])
