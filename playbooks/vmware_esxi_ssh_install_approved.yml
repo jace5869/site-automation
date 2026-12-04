@@ -1,0 +1,84 @@
+---
+# ESXi CERTIFICATE INSTALL OVER SSH - THE APPROVED ONES (job 2 of the workflow "ESXi certificate install over SSH, with
+# an approval", 1.157.0, after the approval). AAP hands it the check job's plan (vmware_esxi_ssh_install_plan); each
+# certificate is planned again first - the same checks, still ready, or it is refused. Then, per host, in use (no
+# maintenance mode): the CA chain added to vCenter's trusted roots when missing; SSH on; over SSH the staged key checked
+# against the certificate (gone: SA-VMCERT-27; another key: SA-VMCERT-28 - nothing written), rui.crt and rui.key backed up
+# (.<stamp>.bak), the certificate written as rui.crt and the staged key as rui.key, /sbin/auto-backup.sh, hostd and vpxa
+# restarted; then port 443 must serve the new certificate and vCenter must show the host connected (reconnected with the
+# new thumbprint when it dropped) and the certificate. On a failure the backup is PUT BACK, hostd and vpxa restarted, the
+# host reconnected, and the job says so (SA-VMCERT-29; SA-VMCERT-30 when the put-back failed too). After a verified install
+# the staged key is removed. SSH off again where the job turned it on. It refuses to run on its own (outside the workflow
+# nothing was approved). Do not tick "Prompt on launch" for Variables on its template.
+#
+# Five plays: 1 (AAP side) planned again, the chain, SSH on; 2 (each host, over SSH with the Machine credential) written
+# and restarted; 3 (AAP side) verified; 4 (each host) the staged key removed, or the backup put back; 5 (AAP side) the
+# put-back verified, the run's request.json updated, SSH off, the report.
+#
+# Credentials: "VMware vCenter" (CAAdmins or Certificate Management: trusted roots; Host.Config.Settings: the SSH service;
+# Host.Config.Connection: the reconnect), a Machine credential with the ESXi local administrator (root), and "Windows file
+# share" when the share is SMB. Check (a dry run) from the workflow says WOULD INSTALL and changes nothing.
+- name: Guard - no Limit excluding localhost (SA-LIMIT-01)
+  hosts: "{{ 'localhost' if ansible_limit | default('', true) | length == 0 else 'all:localhost' }}"
+  connection: local
+  become: false
+  gather_facts: false
+  run_once: true
+  vars:
+    ansible_connection: local
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+  tasks:
+    - name: Refuse a Limit that excludes localhost (SA-LIMIT-01)
+      ansible.builtin.fail:
+        msg: "SA-VMCERT-01 / SA-LIMIT-01: this job runs on the AAP side and ignores no Limit - clear the Limit and run again"
+      when: ansible_limit | default('', true) | length > 0 and 'localhost' not in ansible_play_hosts_all
+
+- name: ESXi certificate install over SSH - planned again, the chain, SSH on
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: The approved certificates planned again; the CA chain to vCenter; SSH on; the hosts added to the play
+      ansible.builtin.include_role:
+        name: vmware_vm
+        tasks_from: esxi_ssh_install_prepare.yml
+
+- name: ESXi certificate install over SSH - written on each host
+  hosts: "{{ groups['esxi_ssh_install'] | default([]) }}"
+  gather_facts: false
+  become: false
+  tasks:
+    - name: The staged key checked, rui.crt/rui.key backed up and written, hostd and vpxa restarted
+      ansible.builtin.include_role:
+        name: vmware_vm
+        tasks_from: esxi_ssh_install_host.yml
+
+- name: ESXi certificate install over SSH - verified
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Port 443 serves the new certificate; vCenter shows the host connected and the certificate
+      ansible.builtin.include_role:
+        name: vmware_vm
+        tasks_from: esxi_ssh_install_verify.yml
+
+- name: ESXi certificate install over SSH - the staged key removed, or the backup put back
+  hosts: "{{ groups['esxi_ssh_install'] | default([]) }}"
+  gather_facts: false
+  become: false
+  tasks:
+    - name: After a verified install the staged key removed; after a failed one the backup put back
+      ansible.builtin.include_role:
+        name: vmware_vm
+        tasks_from: esxi_ssh_install_finish_host.yml
+
+- name: ESXi certificate install over SSH - the report
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: The put-back verified, the runs updated, SSH off, one line per host
+      ansible.builtin.include_role:
+        name: vmware_vm
+        tasks_from: esxi_ssh_install_report.yml

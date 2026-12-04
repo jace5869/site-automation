@@ -1,0 +1,150 @@
+---
+# ESXi CERTIFICATE INSTALL OVER SSH - THE APPROVED ONES, play 1 of 5 (playbooks/vmware_esxi_ssh_install_approved.yml).
+# AAP hands it the check job's plan (vmware_esxi_ssh_install_plan): each certificate is planned again first (the same
+# checks - still ready, or it is refused), the CA chain added to vCenter's trusted roots when missing, SSH turned on
+# through vCenter where it is off, and the host added to the play group esxi_ssh_install for play 2. It refuses to run
+# on its own (outside the workflow nothing was approved).
+- name: ESXi SSH install | the check job's plan reached this job
+  ansible.builtin.assert:
+    that:
+      - vmware_esxi_ssh_install_plan is defined
+      - vmware_esxi_ssh_install_plan is sequence
+      - vmware_esxi_ssh_install_plan is not string
+      - vmware_esxi_ssh_install_plan | length > 0
+    fail_msg: >-
+      Nothing to install: no approved plan (vmware_esxi_ssh_install_plan) reached this job. It runs only in the workflow
+      "ESXi certificate install over SSH, with an approval", after "VMware - ESXi certificate install over SSH - check" and
+      the approval step: docs/VMWARE.md. Do not tick "Prompt on launch" for Variables on this template. [SA-VMCERT-18]
+    quiet: true
+
+- name: ESXi SSH install | the approved plan is this workflow's own
+  ansible.builtin.assert:
+    that:
+      - awx_workflow_job_id is defined
+      - (vmware_esxi_ssh_install_plan_workflow | default('') | string) == (awx_workflow_job_id | string)
+    fail_msg: >-
+      Refused: vmware_esxi_ssh_install_plan did not come from this workflow's own check step (it is from
+      {{ ('workflow job ' ~ vmware_esxi_ssh_install_plan_workflow) if vmware_esxi_ssh_install_plan_workflow | default('') | string else 'no workflow' }}, this is
+      {{ ('workflow job ' ~ awx_workflow_job_id) if awx_workflow_job_id is defined else 'no workflow' }}). Nothing was installed.
+      Launch the workflow, and do not tick "Prompt on launch" for Variables on this template. [SA-VMCERT-18]
+    quiet: true
+
+- name: ESXi SSH install | the settings
+  ansible.builtin.set_fact:
+    _esx_dir: "{{ (vmware_cert_install_dir | default('', true) or vmware_cert_request_dir | default('', true)) | string | trim }}"
+    _esx_manage: "{{ vmware_esxi_ssh_manage | bool }}"
+    _esx_off_after: "{{ vmware_esxi_ssh_off_after | bool }}"
+    _esx_stamp: "{{ now(utc=true).strftime('%Y%m%d-%H%M%S') }}"
+    _esx_refused: []
+    _esx_ssh_started: []
+    _esx_ca_bundle: >-
+      {%- set f = cert_install_ca_bundle | default('') | string | trim -%}
+      {{ '' if not f else (f if f.startswith('/') else playbook_dir ~ '/' ~ (f[10:] if f.startswith('playbooks/') else f)) }}
+
+- name: VMware | a vCenter credential is attached
+  ansible.builtin.include_tasks: credential.yml
+
+- name: ESXi SSH install | the approved certificates planned again (the same checks - still ready, or refused)
+  site_vmware_esxi_ssh:
+    action: plan
+    items: "{{ vmware_esxi_ssh_install_plan }}"
+    vcenters: "{{ (vmware_vcenters | replace(',', ' ')).split() if vmware_vcenters is string else vmware_vcenters }}"
+    manage_ssh: "{{ _esx_manage }}"
+    trust_check: "{{ vmware_cert_install_trust_check | bool }}"
+    ca_bundle: "{{ _esx_ca_bundle }}"
+    min_days: "{{ cert_install_min_days | default(30) | int }}"
+    fewer_names: "{{ cert_install_fewer_names | default(false) | bool }}"
+    verify_name: "{{ vmware_cert_install_verify_name | bool }}"
+    host_port: "{{ vmware_cert_install_host_port | int }}"
+    validate_certs: "{{ vmware_validate_certs | bool }}"
+  register: _esx_replan
+  check_mode: false
+
+- name: ESXi SSH install | the ones still ready, and the ones refused
+  ansible.builtin.set_fact:
+    _esx_ready: "{{ _esx_replan.plan | selectattr('status', 'equalto', 'ready') | list }}"
+    _esx_done_already: "{{ _esx_replan.plan | selectattr('status', 'equalto', 'installed already') | list }}"
+    _esx_refused: >-
+      {%- set out = [] -%}
+      {%- for p in _esx_replan.plan if p.status not in ['ready', 'installed already'] -%}
+      {%-   set _ = out.append({'name': p.name, 'code': p.code, 'reason': 'planned again, it is no longer ready - ' ~ p.status ~ ': ' ~ p.reason}) -%}
+      {%- endfor -%}
+      {{ out }}
+
+- name: "ESXi SSH install | the CA chain added to vCenter's trusted roots where missing{{ ' - DRY RUN' if ansible_check_mode else '' }}"
+  site_vmware_esxi_ssh:
+    action: add_roots
+    items: "{{ _esx_ready | selectattr('add_chain') | list }}"
+    vcenters: "{{ (vmware_vcenters | replace(',', ' ')).split() if vmware_vcenters is string else vmware_vcenters }}"
+    validate_certs: "{{ vmware_validate_certs | bool }}"
+  register: _esx_roots
+  when: _esx_ready | selectattr('add_chain') | list | length > 0
+
+- name: ESXi SSH install | a host whose chain could not be added is refused (nothing was changed on it)
+  ansible.builtin.set_fact:
+    _esx_refused: "{{ _esx_refused + _esx_roots_failed }}"
+    _esx_ready: "{{ _esx_ready | rejectattr('name', 'in', _esx_roots_failed | map(attribute='name') | list) | list }}"
+  vars:
+    _esx_roots_failed: >-
+      {%- set out = [] -%}
+      {%- for r in _esx_roots.roots | default([]) if r.status == 'failed' -%}
+      {%-   set _ = out.append({'name': r.name, 'code': 'SA-VMCERT-15', 'reason': r.error ~ ' - nothing was changed on the host'}) -%}
+      {%- endfor -%}
+      {{ out }}
+
+- name: "ESXi SSH install | SSH turned on through vCenter where it is off{{ ' - DRY RUN' if ansible_check_mode else '' }}"
+  site_vmware_esxi_ssh:
+    action: ssh
+    items: "{{ _esx_ssh_items }}"
+    vcenters: "{{ (vmware_vcenters | replace(',', ' ')).split() if vmware_vcenters is string else vmware_vcenters }}"
+    validate_certs: "{{ vmware_validate_certs | bool }}"
+  register: _esx_ssh_on
+  when: _esx_manage and _esx_ssh_items | length > 0
+  vars:
+    _esx_ssh_items: >-
+      {%- set out = [] -%}
+      {%- for h in _esx_ready if h.ssh_running is sameas false -%}{%- set _ = out.append({'name': h.name, 'on': true}) -%}{%- endfor -%}
+      {{ out }}
+
+- name: ESXi SSH install | which hosts SSH was turned on for, and the ones it failed on
+  ansible.builtin.set_fact:
+    _esx_ssh_started: "{{ _esx_ssh_on.ssh | default([]) | rejectattr('status', 'equalto', 'failed') | map(attribute='name') | list }}"
+    _esx_refused: "{{ _esx_refused + _esx_ssh_failed }}"
+    _esx_ready: "{{ _esx_ready | rejectattr('name', 'in', _esx_ssh_failed | map(attribute='name') | list) | list }}"
+  vars:
+    _esx_ssh_failed: >-
+      {%- set out = [] -%}
+      {%- for s in _esx_ssh_on.ssh | default([]) if s.status == 'failed' -%}
+      {%-   set _ = out.append({'name': s.name, 'code': 'SA-VMCERT-26', 'reason': s.error}) -%}
+      {%- endfor -%}
+      {{ out }}
+
+- name: ESXi SSH install | the hosts of play 2 (the certificate written on each over SSH with the Machine credential)
+  ansible.builtin.add_host:
+    name: "{{ item.name }}"
+    groups: esxi_ssh_install
+    ansible_host: "{{ (item.name | esxi_ssh_hostvars(vmware_esxi_ssh_address_map | default({}, true))).ansible_host }}"
+    ansible_port: "{{ (item.name | esxi_ssh_hostvars(vmware_esxi_ssh_address_map | default({}, true))).ansible_port }}"
+    ansible_connection: ssh
+    _esx_item:
+      name: "{{ item.name }}"
+      vcenter: "{{ item.vcenter }}"
+      run: "{{ item.run }}"
+      key_path: "{{ item.key_path }}"
+      cert_pem: "{{ item.cert.pem }}"
+      cert_pubkey_sha256: "{{ item.cert.public_key_sha256 }}"
+      stamp: "{{ _esx_stamp }}"
+    _esx_finish_action: none
+  loop: "{{ _esx_ready }}"
+  loop_control:
+    label: "{{ item.name }}"
+  changed_when: false
+
+- name: ESXi SSH install | what play 2 does
+  ansible.builtin.debug:
+    msg: >-
+      {{ _esx_ready | length }} host(s): over SSH the staged key is checked against the certificate, rui.crt and rui.key
+      backed up as rui.crt.{{ _esx_stamp }}.bak / rui.key.{{ _esx_stamp }}.bak, the certificate and the key written,
+      /sbin/auto-backup.sh run, hostd and vpxa restarted{{ ' - DRY RUN: nothing is written' if ansible_check_mode else '' }}.
+      {{ ('Refused: ' ~ (_esx_refused | map(attribute='name') | join(', '))) if _esx_refused else '' }}
+      {{ ('Installed already: ' ~ (_esx_done_already | map(attribute='name') | join(', '))) if _esx_done_already else '' }}

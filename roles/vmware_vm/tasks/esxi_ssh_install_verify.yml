@@ -1,0 +1,76 @@
+---
+# ESXi CERTIFICATE INSTALL OVER SSH - play 3 of 5 (playbooks/vmware_esxi_ssh_install_approved.yml), on the AAP side:
+# what each host said, then for the hosts that wrote the certificate: port 443 must serve it, vCenter must show the host
+# connected (reconnected with the new thumbprint when it dropped) and show the certificate (vmware_esxi_ssh_vcenter_shows).
+# Decides what play 4 does on each host: clean (the staged key removed) after a verified install, put_back (the backup
+# over rui.crt/rui.key, hostd and vpxa restarted) after a failed one, nothing when nothing was written.
+- name: ESXi SSH install | what each host printed back
+  ansible.builtin.set_fact:
+    _esx_results: >-
+      {%- set out = [] -%}
+      {%- for h in _esx_ready -%}
+      {%-   set r = hostvars[h.name]._esx_result | default({'status': 'unreachable', 'vars': {}, 'detail': 'the SSH step did not run (the host could not be reached)', 'reachable': false}) -%}
+      {%-   set _ = out.append(h | combine({'result': r})) -%}
+      {%- endfor -%}
+      {{ out }}
+
+- name: "ESXi SSH install | port 443 serves the new certificate, vCenter shows the host connected and the certificate (up to {{ vmware_cert_install_host_wait }} s)"
+  site_vmware_esxi_ssh:
+    action: verify
+    items: "{{ _esx_verify_items }}"
+    vcenters: "{{ (vmware_vcenters | replace(',', ' ')).split() if vmware_vcenters is string else vmware_vcenters }}"
+    host_wait: "{{ vmware_cert_install_host_wait | int }}"
+    host_port: "{{ vmware_cert_install_host_port | int }}"
+    host_tls_map: "{{ vmware_cert_install_host_tls_map | default({}, true) }}"
+    vcenter_shows: "{{ vmware_esxi_ssh_vcenter_shows | bool }}"
+    validate_certs: "{{ vmware_validate_certs | bool }}"
+  register: _esx_verified
+  when: _esx_verify_items | length > 0
+  vars:
+    _esx_verify_items: >-
+      {%- set out = [] -%}
+      {%- for r in _esx_results if r.result.status == 'installed' -%}
+      {%-   set _ = out.append({'name': r.name, 'vcenter': r.vcenter, 'sha256': r.cert.sha256, 'sha1': r.cert.sha1}) -%}
+      {%- endfor -%}
+      {{ out }}
+
+- name: ESXi SSH install | what play 4 does on each host
+  ansible.builtin.set_fact:
+    _esx_outcome: >-
+      {%- set out = {} -%}
+      {%- set ver = {} -%}
+      {%- for v in _esx_verified.verified | default([]) -%}{%- set _ = ver.update({v.name: v}) -%}{%- endfor -%}
+      {%- for r in _esx_results -%}
+      {%-   set st = r.result.status -%}
+      {%-   if st == 'installed' and ver[r.name].status | default('') == 'verified' -%}
+      {%-     set _ = out.update({r.name: {'action': 'clean', 'status': 'installed', 'code': '', 'reason': '', 'done': ver[r.name].done}}) -%}
+      {%-   elif st == 'installed' -%}
+      {%-     set v = ver[r.name] | default({'reason': 'not verified', 'code': 'SA-VMCERT-17', 'done': []}) -%}
+      {%-     set _ = out.update({r.name: {'action': 'put_back', 'status': 'failed', 'code': 'SA-VMCERT-29',
+                                           'reason': 'installed, but ' ~ v.reason ~ ((' (hostd restart exit ' ~ r.result.vars.hostd_rc ~ ')') if (r.result.vars.hostd_rc | default('0')) != '0' else ''), 'done': v.done}}) -%}
+      {%-   elif st == 'write_failed' -%}
+      {%-     set _ = out.update({r.name: {'action': 'put_back', 'status': 'failed', 'code': 'SA-VMCERT-29', 'reason': 'rui.crt/rui.key could not be written after the backup', 'done': []}}) -%}
+      {%-   elif st == 'skipped' -%}
+      {%-     set _ = out.update({r.name: {'action': 'none', 'status': 'would install', 'code': '', 'reason': '', 'done': []}}) -%}
+      {%-   elif st == 'no_key' -%}
+      {%-     set _ = out.update({r.name: {'action': 'none', 'status': 'refused', 'code': 'SA-VMCERT-27', 'reason': 'SA-VMCERT-27: the staged key ' ~ r.key_path ~ ' is not on the host (nothing was changed). Fix: run VMware - ESXi CSR over SSH again and have the PKI issue a new certificate', 'done': []}}) -%}
+      {%-   elif st in ['key_mismatch', 'cert_mismatch'] -%}
+      {%-     set _ = out.update({r.name: {'action': 'none', 'status': 'refused', 'code': 'SA-VMCERT-28', 'reason': 'SA-VMCERT-28: the staged key ' ~ r.key_path ~ ' is not the key of this certificate (' ~ st ~ ': ' ~ (r.result.vars.key_pubkey_sha256 | default(r.result.vars.cert_pubkey_sha256 | default('?'))) ~ ' vs ' ~ r.cert.public_key_sha256 ~ '; nothing was changed). Fix: run VMware - ESXi CSR over SSH again', 'done': []}}) -%}
+      {%-   else -%}
+      {%-     set _ = out.update({r.name: {'action': 'none', 'status': 'refused', 'code': 'SA-VMCERT-26', 'reason': 'SA-VMCERT-26: the SSH step on ' ~ r.name ~ ' ' ~ ('failed: ' ~ r.result.detail if st in ['unreachable', 'error'] else 'said ' ~ st ~ ' ' ~ (r.result.detail or '')) ~ ' (nothing was changed on the host)', 'done': []}}) -%}
+      {%-   endif -%}
+      {%- endfor -%}
+      {{ out | to_json | from_json }}
+
+- name: ESXi SSH install | tell each host what play 4 does on it
+  ansible.builtin.add_host:
+    name: "{{ item.name }}"
+    _esx_finish_action: "{{ _esx_outcome[item.name].action }}"
+    _esx_finish:
+      action: "{{ _esx_outcome[item.name].action }}"
+      stamp: "{{ item.result.vars.backup | default(_esx_stamp) }}"
+      key_path: "{{ item.key_path }}"
+  loop: "{{ _esx_results }}"
+  loop_control:
+    label: "{{ item.name }}: {{ _esx_outcome[item.name].action }}"
+  changed_when: false

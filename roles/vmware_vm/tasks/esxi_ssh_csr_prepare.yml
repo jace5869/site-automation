@@ -1,0 +1,167 @@
+---
+# ESXi CSR OVER SSH - play 1 of 3 (playbooks/vmware_esxi_ssh_csr.yml), on the AAP side against vCenter and the share.
+# For the ESXi hosts picked (vmware_cert_request_for): the share is reachable (SA-VMCERT-09), each host is one connected
+# host of the job's vCenters (SA-VMCERT-04/20/31) with lockdown off (SA-VMCERT-25), no earlier run has a pending CSR for it
+# (SA-VMCERT-19, unless vmware_cert_request_replace_pending), the names its certificate must carry are known
+# (SA-VMCERT-23), SSH is turned on through vCenter where it was off (a host whose SSH was on stays on) - and the host is
+# added to the play group esxi_ssh_csr for play 2 (the CSR made on the host with ansible.builtin.raw and the Machine
+# credential). Reads only, but for the SSH service and (vmware_cert_fix_host_domain) a missing DNS domain. A dry run
+# turns nothing on.
+- name: ESXi SSH CSR | the settings
+  ansible.builtin.set_fact:
+    _esx_for: "{{ vmware_cert_request_for | vmware_cert_target_inputs }}"
+    _esx_dir: "{{ vmware_cert_request_dir | default('', true) | string | trim }}"
+    _esx_replace: "{{ vmware_cert_request_replace_pending | default(false) | bool }}"
+    _esx_manage: "{{ vmware_esxi_ssh_manage | bool }}"
+    _esx_off_after: "{{ vmware_esxi_ssh_off_after | bool }}"
+    _esx_stamp: "{{ now(utc=true).strftime('%Y%m%d-%H%M') }}"
+    _esx_fields: "{{ vmware_cert_csr_fields | default({}, true) }}"
+    _esx_refused: []
+    _esx_ssh_started: []
+
+- name: ESXi SSH CSR | the run's name (the folder on the share, the key file on the host)
+  ansible.builtin.set_fact:
+    _esx_run: "{{ _esx_stamp | esxi_ssh_run_id(awx_job_id | default('')) }}"
+
+- name: ESXi SSH CSR | hosts named exactly - one or a few, never all (SA-VMCERT-01)
+  ansible.builtin.assert:
+    that: _esx_for | length > 0
+    fail_msg: >-
+      SA-VMCERT-01: Pick the ESXi hosts in the survey or set vmware_cert_request_for to exact host names
+      (for example esx01.example.mil). Nothing was read or changed.
+    quiet: true
+
+- name: ESXi SSH CSR | a share for the CSRs (SA-VMCERT-02)
+  ansible.builtin.assert:
+    that: _esx_dir | length > 0
+    fail_msg: >-
+      SA-VMCERT-02: No share for the CSRs: set vmware_cert_request_dir (the survey asks it) - a directory on the AAP
+      side or \\server\share\folder with the "Windows file share" credential. The CSRs, request.json and the zip go there,
+      the PKI's certificates come back in its inbox. Nothing was read or changed.
+    quiet: true
+
+- name: ESXi SSH CSR | the key size is 2048, 3072 or 4096
+  ansible.builtin.assert:
+    that: vmware_esxi_ssh_key_bits | int in [2048, 3072, 4096]
+    fail_msg: "vmware_esxi_ssh_key_bits is {{ vmware_esxi_ssh_key_bits }}: the host makes an RSA key of 2048, 3072 or 4096 bits. Nothing was changed."
+    quiet: true
+
+- name: VMware | a vCenter credential is attached
+  ansible.builtin.include_tasks: credential.yml
+
+- name: ESXi SSH CSR | the share can be written before anything is made (SA-VMCERT-09)
+  site_vmware_esxi_ssh_share:
+    action: check_access
+    dest: "{{ _esx_dir }}"
+    auth: "{{ vmware_cert_dir_auth }}"
+    encrypt: "{{ vmware_cert_dir_encrypt | bool }}"
+    port: "{{ vmware_cert_dir_port | int }}"
+
+- name: "ESXi SSH CSR | each host in vCenter: connected, lockdown off, the SSH service, the names its certificate must carry{{ ' - DRY RUN' if ansible_check_mode else '' }}"
+  site_vmware_esxi_ssh:
+    action: prepare
+    items: "{{ _esx_items }}"
+    vcenters: "{{ (vmware_vcenters | replace(',', ' ')).split() if vmware_vcenters is string else vmware_vcenters }}"
+    manage_ssh: "{{ _esx_manage }}"
+    request_san: "{{ vmware_cert_request_san }}"
+    fix_host_domain: "{{ vmware_cert_fix_host_domain | default(true) | bool }}"
+    validate_certs: "{{ vmware_validate_certs | bool }}"
+  register: _esx_prep
+  vars:
+    _esx_items: >-
+      {%- set out = [] -%}
+      {%- for n in _esx_for -%}{%- set _ = out.append({'name': n}) -%}{%- endfor -%}
+      {{ out }}
+
+- name: ESXi SSH CSR | a pending CSR of an earlier run for any of these hosts?
+  site_vmware_esxi_ssh_share:
+    action: pending
+    dest: "{{ _esx_dir }}"
+    auth: "{{ vmware_cert_dir_auth }}"
+    encrypt: "{{ vmware_cert_dir_encrypt | bool }}"
+    port: "{{ vmware_cert_dir_port | int }}"
+    items: "{{ _esx_prep.hosts | selectattr('status', 'equalto', 'ready') | list }}"
+  register: _esx_pending
+
+- name: ESXi SSH CSR | the hosts that go on, and the ones refused
+  ansible.builtin.set_fact:
+    _esx_ready: >-
+      {%- set pend = _esx_pending.pending | default({}) -%}
+      {%- set out = [] -%}
+      {%- for h in _esx_prep.hosts if h.status == 'ready' and (h.name not in pend or _esx_replace) -%}
+      {%-   set _ = out.append(h) -%}
+      {%- endfor -%}
+      {{ out }}
+    _esx_refused: >-
+      {%- set pend = _esx_pending.pending | default({}) -%}
+      {%- set out = [] -%}
+      {%- for h in _esx_prep.hosts if h.status != 'ready' -%}
+      {%-   set _ = out.append({'name': h.name, 'code': h.code, 'reason': h.reason}) -%}
+      {%- endfor -%}
+      {%- for h in _esx_prep.hosts if h.status == 'ready' and h.name in pend and not _esx_replace -%}
+      {%-   set runs = pend[h.name] | map(attribute='run') | list -%}
+      {%-   set _ = out.append({'name': h.name, 'code': 'SA-VMCERT-19', 'reason': 'SA-VMCERT-19: ' ~ h.name ~ ' has a pending CSR from '
+                                ~ (runs | join(', ')) ~ ' (its key waits on the host for the PKI). Fix: install that certificate, or set '
+                                ~ 'vmware_cert_request_replace_pending: true to replace the pending key (the earlier CSR is dead then)'}) -%}
+      {%- endfor -%}
+      {{ out }}
+
+- name: ESXi SSH CSR | the DNS domain notes (vmware_cert_fix_host_domain)
+  ansible.builtin.debug:
+    msg: "{{ item }}"
+  loop: "{{ _esx_prep.hosts | map(attribute='domain_note') | select | list }}"
+
+- name: "ESXi SSH CSR | SSH turned on through vCenter where it is off{{ ' - DRY RUN' if ansible_check_mode else '' }}"
+  site_vmware_esxi_ssh:
+    action: ssh
+    items: "{{ _esx_ssh_items }}"
+    vcenters: "{{ (vmware_vcenters | replace(',', ' ')).split() if vmware_vcenters is string else vmware_vcenters }}"
+    validate_certs: "{{ vmware_validate_certs | bool }}"
+  register: _esx_ssh_on
+  when: _esx_manage and _esx_ssh_items | length > 0
+  vars:
+    _esx_ssh_items: >-
+      {%- set out = [] -%}
+      {%- for h in _esx_ready if h.ssh_running is sameas false -%}{%- set _ = out.append({'name': h.name, 'on': true}) -%}{%- endfor -%}
+      {{ out }}
+
+- name: ESXi SSH CSR | which hosts SSH was turned on for (off again at the end), and the ones it failed on
+  ansible.builtin.set_fact:
+    _esx_ssh_started: "{{ _esx_ssh_on.ssh | default([]) | rejectattr('status', 'equalto', 'failed') | map(attribute='name') | list }}"
+    _esx_refused: "{{ _esx_refused + _esx_ssh_failed }}"
+    _esx_ready: "{{ _esx_ready | rejectattr('name', 'in', _esx_ssh_on.ssh | default([]) | selectattr('status', 'equalto', 'failed') | map(attribute='name') | list) | list }}"
+  vars:
+    _esx_ssh_failed: >-
+      {%- set out = [] -%}
+      {%- for s in _esx_ssh_on.ssh | default([]) if s.status == 'failed' -%}
+      {%-   set _ = out.append({'name': s.name, 'code': 'SA-VMCERT-26', 'reason': s.error}) -%}
+      {%- endfor -%}
+      {{ out }}
+
+- name: ESXi SSH CSR | the hosts of play 2 (the CSR made on each over SSH with the Machine credential)
+  ansible.builtin.add_host:
+    name: "{{ item.name }}"
+    groups: esxi_ssh_csr
+    ansible_host: "{{ (item.name | esxi_ssh_hostvars(vmware_esxi_ssh_address_map | default({}, true))).ansible_host }}"
+    ansible_port: "{{ (item.name | esxi_ssh_hostvars(vmware_esxi_ssh_address_map | default({}, true))).ansible_port }}"
+    ansible_connection: ssh
+    _esx_item:
+      name: "{{ item.name }}"
+      vcenter: "{{ item.vcenter }}"
+      run: "{{ _esx_run }}"
+      cn: "{{ item.cn }}"
+      sans: "{{ item.sans }}"
+      fields: "{{ _esx_fields }}"
+      replace: "{{ _esx_replace }}"
+  loop: "{{ _esx_ready }}"
+  loop_control:
+    label: "{{ item.name }}"
+  changed_when: false
+
+- name: ESXi SSH CSR | what play 2 does
+  ansible.builtin.debug:
+    msg: >-
+      {{ _esx_ready | length }} host(s): a {{ vmware_esxi_ssh_key_bits }}-bit RSA key made ON the host as
+      {{ vmware_esxi_ssh_key_dir }}/rui-pending-{{ _esx_run }}.key (0400 root, sticky bit, /sbin/auto-backup.sh - it
+      survives a reboot) and its CSR printed back{{ ' - DRY RUN: nothing is made' if ansible_check_mode else '' }}.
+      {{ ('Refused: ' ~ (_esx_refused | map(attribute='name') | join(', '))) if _esx_refused else '' }}

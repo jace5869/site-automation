@@ -3047,7 +3047,7 @@ File: `roles/vmware_vm/defaults/main.yml`
 | `vm_pick_snapshot_question` | `vm_snapshot_picks` | the question's Answer variable name |
 | `vm_pick_reboot_templates` | `[]` | e.g. ["VM - restart picked VMs (workflow)"] |
 | `vm_pick_reboot_question` | `vm_reboot_picks` | the question's Answer variable name |
-| `vm_pick_cert_request_templates` | `["VMware - certificate request"]` | Refresh the request survey by default. Set the install list to refresh directory install surveys too. |
+| `vm_pick_cert_request_templates` | `["VMware - certificate request", "VMware - ESXi CSR over SSH"]` | Refresh the request survey by default. Set the install list to refresh directory install surveys too. |
 | `vm_pick_cert_install_templates` | `[]` | Install templates whose target survey choices are refreshed ([] disables refresh). |
 | `vm_pick_max_choices` | `200` | a list never has more choices than this (the rest is counted in the job's output) |
 | `vm_pick_snapshot_min_age_days` | `0` | The snapshots offered: at least this many days old (0 = any age) - those the snapshot cleanup could delete, and (vm_pick_snapshot_offer_held) the ones it holds back, each saying why. |
@@ -3236,6 +3236,13 @@ File: `roles/vmware_vm/defaults/main.yml`
 | `vmware_cert_dir_port` | `445` | SMB TCP port |
 | `vmware_cert_install_host_wait` | `300` | Seconds a host may take, after the install, until vCenter shows its new certificate (reconnected if vCenter lost it). |
 | `vmware_cert_install_vcenter_wait` | `1800` | Seconds vCenter may take to serve its new certificate on its port: before vCenter 8.0 Update 2 its services restart. |
+| `vmware_esxi_ssh_key_bits` | `2048` | ---- ESXi certificate over SSH (playbooks/vmware_esxi_ssh_csr.yml -> the PKI -> vmware_esxi_ssh_install_check.yml -> approval ---- ---- -> vmware_esxi_ssh_install_approved.yml), 1.157.0 ---- ESXi 8.0 U3's API ignores the SAN list of a CSR, so a certificate with CN = FQDN and SAN = FQDN, short name, IP cannot be made t… (all of it: the role file) |
+| `vmware_esxi_ssh_manage` | `true` | The SSH service (TSM-SSH) started through vCenter for the run and stopped when done - a host whose SSH was on stays on. false = SSH is managed elsewhere (assumed on: the job neither starts nor stops it, and a lockdown mode vCenter does not report is accepted - in lockdown the SSH login itself fails, SA-VMCERT-26). |
+| `vmware_esxi_ssh_off_after` | `true` | the survey's "Turn SSH off when done": false = leave SSH on after the run |
+| `vmware_esxi_ssh_address_map` | `{}` | Where to SSH to when a host's vCenter name does not resolve from the execution node: {name: address or address:port}. |
+| `vmware_esxi_ssh_key_dir` | `/etc/vmware/ssl` | The staged key's folder on the host: /etc/vmware/ssl is saved by /sbin/auto-backup.sh (files with the sticky bit), so the key - rui-pending-<run>.key, 0400 root - survives a reboot until the certificate is installed. |
+| `vmware_esxi_ssh_inbox` | `inbox` | The inbox the PKI drops the issued certificates in (any name; .cer/.crt/.pem/.p7b/.der/.zip, DER or PEM, a chain or a leaf): a folder name under the share (vmware_cert_install_dir), or a path / \\server\share\folder of its own. |
+| `vmware_esxi_ssh_vcenter_shows` | `true` | The install's verification: port 443 (vmware_cert_install_host_port / host_tls_map) must serve the new certificate and vCenter must show the host connected - and show the certificate itself (false = what vCenter shows is reported, not required: a vCenter that keeps its copy a while, a lab). |
 | `vmware_cert_mode_vcenters` | `[]` | ---- VMware certificate mode history (playbooks/vmware_cert_mode_history.yml, read-only) ---- Optional list (or comma/newline-separated survey text) of vCenters to inspect; [] = VMWARE_HOST + vmware_vcenters. |
 | `vmware_cert_mode_hours` | `720` | Lookback window in hours for vCenter task/event history and vpxd logs (default 720 = 30 days, vCenter's default retention). |
 | `vmware_cert_mode_log_match` | `"certmgmt"` | Case-insensitive regex matched on vpxd logs via DiagnosticManager (no SSH; loose match because vpxd formats vary). |

@@ -926,6 +926,26 @@ servicenow_assignment_group: YOUR GROUP NAME   # who gets the incidents (exactly
 ## Only in the workflow, after the approval: the check job hands it vmware_cert_install_plan. Do not tick
 ## "Prompt on launch" for Variables on this template. Verifies TLS handshake and exits maintenance mode when healthy.
 """),
+    "vmware_esxi_ssh_csr.yml": ("VMware - ESXi CSR over SSH", "VMware vCenter, Machine (the ESXi local administrator, root; Windows file share with an SMB vmware_cert_request_dir)", "", """\
+## 1.157.0: the CSR made ON each picked ESXi host with its own openssl, over SSH (ESXi 8.0 U3's API ignores a CSR's SAN list):
+## the key stays staged on the host; <run>/<host>.csr + request.json + one zip for the PKI on the share. No ServiceNow, no
+## maintenance mode. docs/VMWARE.md, "ESXi certificates over SSH". The survey asks the hosts (the same pick list as VMware -
+## certificate request), the share, replace, "Turn SSH off when done". Run VM - refresh the pick lists for the choices.
+# vmware_cert_request_for: [esx01.example.mil]
+# vmware_cert_request_dir: ""
+"""),
+    "vmware_esxi_ssh_install_check.yml": ("VMware - ESXi certificate install over SSH - check", "VMware vCenter (Windows file share with an SMB vmware_cert_install_dir)", "", """\
+## The workflow: this job --Run on fail--> gate --> Approval --Run on success--> VMware - ESXi certificate install over SSH - approved
+## (docs/VMWARE.md, "ESXi certificates over SSH"). Reads the share's inbox and vCenter only; fails on purpose when ready.
+## The certificates are matched to their hosts by public key against the runs' request.json - never by file name.
+# vmware_cert_install_dir: ""
+# vmware_esxi_ssh_inbox: inbox
+"""),
+    "vmware_esxi_ssh_install_approved.yml": ("VMware - ESXi certificate install over SSH - approved", "VMware vCenter, Machine (the ESXi local administrator, root; Windows file share with an SMB vmware_cert_install_dir)", "", """\
+## Only in the workflow, after the approval: the check job hands it vmware_esxi_ssh_install_plan. Do not tick "Prompt on
+## launch" for Variables on this template. Over SSH: the staged key checked, rui.crt/rui.key backed up and written, hostd
+## and vpxa restarted; port 443 and vCenter verified; the backup put back on a failure (SA-VMCERT-29).
+"""),
     "pki_bundle_check.yml": ("PKI - DoD bundle check", "none (the email goes through the relay in all.yml)", "", """\
 ## Weekly: the DoD PKI's CA bundle downloaded, checked and compared with yours (cert_install_ca_bundle, in all.yml);
 ## a newer one is emailed with the checked .p7b attached - you put it in your repository (docs/CERT_INSTALL.md).
@@ -1187,7 +1207,7 @@ ONLY["solarwinds_db_max_age"] = ("ad_health_report.yml", "netmap_report.yml", "s
 # (name -> (the one task file, the words))
 for setting in ("cert_request_team_hosts", "cert_request_one_ritm", "cert_request_task_wait", "cert_request_assign_recheck", "cert_request_csr_in_work_note"):
     ONLY[setting] = ("cert_renew_csr.yml", "win_cert_renew_csr.yml", "vmware_cert_request.yml")
-ONLY["vmware_cert_request_san"] = ("vmware_cert_request.yml", "vmware_cert_renew.yml")
+ONLY["vmware_cert_request_san"] = ("vmware_cert_request.yml", "vmware_cert_renew.yml", "vmware_esxi_ssh_csr.yml")
 
 NARROW = {"vmware_vcenters": ("protected_check.yml",
                               "Several vCenters: this job acts on the credential's vCenter only. The list is used here "

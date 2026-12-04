@@ -435,6 +435,21 @@ templates:
     targets: "vCenter and ESXi hosts via vCenter API from AAP side (VMware vCenter; ServiceNow API optional)"
     produces: "Install and TLS verification output, maintenance mode exit, and ServiceNow work notes"
     supports: "Run constraint=Changes vCenter/ESXi certs, trusted roots, maintenance mode; writes ServiceNow work notes"
+  "VMware - ESXi CSR over SSH":
+    does: "On demand: makes the key and CSR ON each picked ESXi host with its openssl over SSH (CN = FQDN; SAN = FQDN, short, IP); CSRs + one zip to the share."
+    targets: "vCenter via API from the AAP side (VMware vCenter), then each picked ESXi host over SSH (Machine: root); Windows file share optional; no Limit"
+    produces: "<run>/<host>.csr, request.json and one zip for the PKI on the share; the key staged on the host (0400, kept across a reboot)"
+    supports: "Run constraint=Stages a key on the hosts and turns SSH on for the run (lockdown never changed); writes the share; no ServiceNow"
+  "VMware - ESXi certificate install over SSH - check":
+    does: "Workflow 53 step 1: matches each certificate in the share's inbox to its host by public key, checks it, plans the install for approval."
+    targets: "The share's inbox and vCenter via API from the AAP side (VMware vCenter; Windows file share optional); no Limit"
+    produces: "Install plan as job artifacts (vmware_esxi_ssh_install_plan) with key, names, expiry and chain checks; unmatched ones listed"
+    supports: "Run constraint=Reads only (no hosts); reads the share and vCenter; writes nothing"
+  "VMware - ESXi certificate install over SSH - approved":
+    does: "After the approval: writes each certificate over SSH as rui.crt with its staged key, restarts hostd/vpxa, verifies; puts the backup back on failure."
+    targets: "vCenter via API and each approved ESXi host over SSH (Machine: root) from the AAP side; the share for the run's record"
+    produces: "Installed certificates (rui.crt/rui.key.<stamp>.bak kept on the host), the verification, the run's request.json marked installed"
+    supports: "Run constraint=Changes ESXi hosts (rui.crt, rui.key, hostd/vpxa restarted) and vCenter's trusted roots, only with an approved plan"
   "VMware - version report":
     does: "Lists the version and build of each vCenter and every ESXi host, by datacenter and cluster, and flags hosts newer than their vCenter."
     targets: "vCenter via its API from the AAP side (VMware vCenter credential); no Limit"
@@ -1788,6 +1803,26 @@ workflows:
     targets: "vCenter and ESXi hosts from AAP side; ServiceNow or directory/SMB share."
     produces: "Check output (READY lines), approval, install + TLS check, maintenance exit, ServiceNow work notes."
     supports: "Run constraint=Writes vCenter/ESXi certs, trusted roots, maintenance mode after approval; writes ServiceNow notes."
+  - name: "ESXi certificate install over SSH, with an approval"
+    source: "docs/WORKFLOWS_AND_SCHEDULES.md 53; docs/VMWARE.md ESXi certificates over SSH"
+    playbooks: [playbooks/vmware_esxi_ssh_install_check.yml, playbooks/workflow_gate.yml, playbooks/vmware_esxi_ssh_install_approved.yml]
+    survey:
+      - {question_name: "Turn SSH off when done?", variable: vmware_esxi_ssh_off_after,
+         type: multiplechoice, choices: ["true", "false"], default: "true", required: false}
+    nodes:
+      - {id: check, template: "VMware - ESXi certificate install over SSH - check", failure: [gate]}
+      - {id: gate, template: "Workflow gate - has a plan", extra_data: {workflow_gate_var: vmware_esxi_ssh_install_plan}, success: [approve]}
+      - id: approve
+        approval:
+          name: "Install the ESXi certificates the check listed (over SSH)?"
+          timeout: 28800
+          description: "Open the check job: its READY lines say what each host gets - hostd and vpxa restart; a failure puts the old certificate back."
+        success: [install]
+      - {id: install, template: "VMware - ESXi certificate install over SSH - approved"}
+    does: "Matches the inbox's certificates to ESXi hosts by public key, installs them over SSH after an approval, verifies; backup put back on failure."
+    targets: "The share's inbox, vCenter and the ESXi hosts over SSH (Machine credential: root), from the AAP side."
+    produces: "Check output (READY/HELD/UNMATCHED lines), approval, the install and its verification, request.json marked installed."
+    supports: "Run constraint=Writes ESXi hosts' rui.crt/rui.key (hostd, vpxa restarted) and vCenter's trusted roots after approval; no ServiceNow."
   - name: "ServiceNow - clone PROD to DEV"
     source: "docs/SERVICENOW_CLONE.md"
     playbooks:

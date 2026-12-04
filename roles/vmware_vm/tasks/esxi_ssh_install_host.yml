@@ -1,0 +1,17 @@
+---
+# ESXi CERTIFICATE INSTALL OVER SSH - play 2 of 5 (playbooks/vmware_esxi_ssh_install_approved.yml), on each host of the
+# play group esxi_ssh_install, over SSH with the Machine credential. One raw command: the staged key must match the
+# certificate's public key (SA-VMCERT-27 when it is gone, SA-VMCERT-28 when it is another key - nothing is written then),
+# rui.crt and rui.key backed up (.<stamp>.bak, 0400 + sticky), the certificate written as rui.crt and the staged key as
+# rui.key, /sbin/auto-backup.sh, hostd and vpxa restarted. A dry run runs nothing. Play 3 verifies; play 4 puts the
+# backup back when it has to.
+- name: "ESXi SSH install | the certificate and the staged key written on the host, hostd and vpxa restarted"
+  ansible.builtin.raw: "{{ _esx_item | esxi_ssh_install_script(vmware_esxi_ssh_key_dir) }}"
+  register: _esx_raw
+  failed_when: false
+  changed_when: "'status=installed' in (_esx_raw.stdout | default('')) or 'status=write_failed' in (_esx_raw.stdout | default(''))"
+  ignore_unreachable: true
+
+- name: ESXi SSH install | what the host said
+  ansible.builtin.set_fact:
+    _esx_result: "{{ _esx_raw | default({'skipped': true}) | esxi_ssh_script_result }}"

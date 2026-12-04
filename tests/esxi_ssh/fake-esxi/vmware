@@ -1,0 +1,2 @@
+#!/bin/sh
+echo "VMware ESXi 8.0.3 build-24022510"

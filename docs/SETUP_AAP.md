@@ -474,6 +474,9 @@ When CSRs are ordered from the PKI's catalog item, issued certificates are insta
 4. Create **Certificate restore** (`playbooks/cert_restore.yml`) to roll back an installed certificate.
 5. **Windows:** create the same three templates with `playbooks/win_cert_install_check.yml`, `playbooks/win_cert_install_approved.yml` and `playbooks/win_cert_restore.yml`, using the Windows machine credential.
 6. **vCenter and ESXi:** create **VMware - certificate request** (`playbooks/vmware_cert_request.yml`, on demand) and **VMware - certificate install - check / approved** (`playbooks/vmware_cert_install_check.yml`, `vmware_cert_install_approved.yml`; credentials: `VMware vCenter`, `ServiceNow API`), workflow 39 ([VMWARE.md](VMWARE.md#installing-the-issued-certificates-of-vcenter-and-the-esxi-hosts-with-an-approval)).
+   ESXi 8.0 U3 hosts that need CN = FQDN + SAN (FQDN, short name, IP): the three **ESXi ... over SSH** templates and the workflow
+   *ESXi certificate install over SSH, with an approval* instead - **AAP - set up job templates** makes them; they need a **Machine**
+   credential with the ESXi local administrator (root) besides **VMware vCenter** ([VMWARE.md](VMWARE.md#esxi-certificates-over-ssh-the-csr-on-the-host-the-install-after-an-approval)).
 7. **PKI sends only `.cer`:** keep the DoD PKI CA bundle at `playbooks/files/dod_pki_bundle.p7b` and set `cert_install_ca_bundle: files/dod_pki_bundle.p7b` in `all.yml`. Run **PKI - DoD bundle check** (`playbooks/pki_bundle_check.yml`, no credential, weekly) to email newer bundles. Details: [CERT_INSTALL.md](CERT_INSTALL.md).
 
 ### Network device certificate report / renewal

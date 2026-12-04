@@ -100,6 +100,10 @@ LAUNCH_DOCS = {
     # docs/VM_DEPLOY_GUIDE.md, 6: Job type for the dry run
     "VM - deploy placement change": {"ask_variables": True, "portal": True},
     "VM - deploy from ServiceNow ticket": {"ask_job_type": True},
+    # 1.157.0: docs/VMWARE.md, ESXi certificates over SSH: try it as Check first (nothing made, nothing turned on); the hosts come
+    # from the survey and vCenter, never a Limit (the Machine credential is for the SSH step: SA-LIMIT-01 refuses a Limit)
+    "VMware - ESXi CSR over SSH": {"ask_job_type": True, "ask_limit": False},
+    "VMware - ESXi certificate install over SSH - approved": {"ask_limit": False},
     # docs/NETAPP.md, Expand a volume: Check = the plan only; one run at a time (Codex 1.128.0: two could both grow into one
     # aggregate's room - Concurrent jobs off, and the run asks AAP too)
     "NetApp - expand a volume": {"ask_job_type": True, "allow_simultaneous": False},
@@ -255,6 +259,17 @@ SURVEYS = {
          "type": "text", "required": False},
         {"question_name": "Replace existing pending CSR if one is open?", "variable": "vmware_cert_request_replace_pending",
          "type": "multiplechoice", "choices": ["false", "true"], "default": "false", "required": False}],
+    "VMware - ESXi CSR over SSH": [   # docs/VMWARE.md, ESXi certificates over SSH (1.157.0): the request job's questions, no ServiceNow
+        {"question_name": "Which ESXi hosts need a certificate?", "variable": "vmware_cert_request_for",
+         "type": "multiselect", "choices": [CERT_PICK_EMPTY], "required": False},
+        dict(VMWARE_FIX_DOMAIN_QUESTION),
+        {"question_name": "Save the CSRs, request.json and the zip to directory or SMB share", "variable": "vmware_cert_request_dir",
+         "type": "text", "required": False},
+        {"question_name": "Replace existing pending CSR if one is open?", "variable": "vmware_cert_request_replace_pending",
+         "type": "multiplechoice", "choices": ["false", "true"], "default": "false", "required": False},
+        {"question_name": "Turn SSH off when done?", "variable": "vmware_esxi_ssh_off_after",
+         "type": "multiplechoice", "choices": ["true", "false"], "default": "true", "required": False,
+         "question_description": "The job turns SSH on through vCenter for the run; a host whose SSH was on before stays on either way."}],
     "VMware - certificate install - check": [CERT_INSTALL_PICK],
     "Certificate renewal - CSRs": CERT_REQUEST_SURVEY,
     "Windows certificate renewal - CSRs": CERT_REQUEST_SURVEY,

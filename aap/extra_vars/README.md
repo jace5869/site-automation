@@ -179,6 +179,9 @@ the checks' common settings) apply to every job: set them once in `all.yml`.
 | VMware - certificate renewal | `playbooks/vmware_cert_renew.yml` | [vmware_cert_renew.yml](vmware_cert_renew.yml) |
 | VMware - certificate report | `playbooks/vmware_cert_report.yml` | [vmware_cert_report.yml](vmware_cert_report.yml) |
 | VMware - certificate request | `playbooks/vmware_cert_request.yml` | [vmware_cert_request.yml](vmware_cert_request.yml) |
+| VMware - ESXi certificate install over SSH - approved | `playbooks/vmware_esxi_ssh_install_approved.yml` | [vmware_esxi_ssh_install_approved.yml](vmware_esxi_ssh_install_approved.yml) |
+| VMware - ESXi certificate install over SSH - check | `playbooks/vmware_esxi_ssh_install_check.yml` | [vmware_esxi_ssh_install_check.yml](vmware_esxi_ssh_install_check.yml) |
+| VMware - ESXi CSR over SSH | `playbooks/vmware_esxi_ssh_csr.yml` | [vmware_esxi_ssh_csr.yml](vmware_esxi_ssh_csr.yml) |
 | VMware - hardware inventory | `playbooks/vmware_hardware_report.yml` | [vmware_hardware_report.yml](vmware_hardware_report.yml) |
 | VMware - host maintenance mode | `playbooks/vmware_host_maintenance.yml` | [vmware_host_maintenance.yml](vmware_host_maintenance.yml) |
 | VMware - trust store report | `playbooks/vmware_trust_report.yml` | [vmware_trust_report.yml](vmware_trust_report.yml) |

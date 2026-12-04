@@ -117,6 +117,9 @@ you change ([SETUP_AAP.md](SETUP_AAP.md#step-9-the-other-job-templates)).
 | VMware - certificate request | `playbooks/vmware_cert_request.yml` | On demand | [VMWARE.md](VMWARE.md#request-a-certificate-now) |
 | VMware - certificate install - check | `playbooks/vmware_cert_install_check.yml` | Workflow step | [VMWARE.md](VMWARE.md#set-it-up-3), workflow 39: [WORKFLOWS_AND_SCHEDULES.md](WORKFLOWS_AND_SCHEDULES.md#39-vcenter-and-esxi-certificate-install-with-an-approval) |
 | VMware - certificate install - approved | `playbooks/vmware_cert_install_approved.yml` | After an approval | [VMWARE.md](VMWARE.md#the-approved-install-after-the-approval) |
+| VMware - ESXi CSR over SSH | `playbooks/vmware_esxi_ssh_csr.yml` | On demand | [VMWARE.md](VMWARE.md#esxi-certificates-over-ssh-the-csr-on-the-host-the-install-after-an-approval) |
+| VMware - ESXi certificate install over SSH - check | `playbooks/vmware_esxi_ssh_install_check.yml` | Workflow step | [VMWARE.md](VMWARE.md#esxi-certificates-over-ssh-the-csr-on-the-host-the-install-after-an-approval), workflow 53: [WORKFLOWS_AND_SCHEDULES.md](WORKFLOWS_AND_SCHEDULES.md#53-esxi-certificate-install-over-ssh-with-an-approval) |
+| VMware - ESXi certificate install over SSH - approved | `playbooks/vmware_esxi_ssh_install_approved.yml` | After an approval | [VMWARE.md](VMWARE.md#esxi-certificates-over-ssh-the-csr-on-the-host-the-install-after-an-approval) |
 | VMware - version report | `playbooks/vmware_version_report.yml` | Report | [VMWARE.md](VMWARE.md#the-vmware-version-report) |
 | VMware - hardware inventory | `playbooks/vmware_hardware_report.yml` | Report | [VMWARE.md](VMWARE.md#the-vmware-hardware-inventory) |
 | VMware - VM placement snapshot | `playbooks/vmware_placement_snapshot.yml` | Watch (every 60 minutes) | [VM_OUTAGE_WATCH.md](VM_OUTAGE_WATCH.md#the-vms-of-a-past-outage) |
