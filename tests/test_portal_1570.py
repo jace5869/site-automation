@@ -1456,6 +1456,54 @@ class Gate2CutTests(unittest.TestCase):
         self.assertEqual(len(lun_p1), 1)
         self.assertIn("lun_db", lun_p1[0]["desc"])
 
+    def test_gate6_retained_online_lun_usage_is_judged_and_runway_is_live_only(self):
+        read_at = datetime.datetime.fromtimestamp(NOW - 100, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        run = {"as_of": "2026-11-30 11:55 UTC", "read_at": read_at, "job": 1, "old": False, "opts": {}}
+        # 1. failed poll, retained ONLINE LUN at 99% used in a 20% volume (DB critical too) -> capacity P1 from the retained live usage, stale-marked
+        nal = {"run": run, "aggrs": [], "parts": {}, "volumes": [
+            {"c": "na-sitea-01", "svm": "svm1", "v": "vol1", "lun": "/vol/vol1/lun1", "site": "SITEA", "vol_size": 10 * TB, "vol_used": 2 * TB,
+             "size": 5 * TB, "used": int(4.95 * TB), "pct": 99.0, "st": "critical", "state": "online"}]}
+        view = self._ontap_view(20, state="error", at=NOW - 300, extra={
+            "volumes": [{"name": "vol1", "svm": "svm1", "aggr": "aggr1", "size": 10 * TB, "used": 2 * TB}],
+            "luns": [{"name": "lun1", "path": "/vol/vol1/lun1", "svm": "svm1", "volume": "vol1", "state": "online", "size": 5 * TB, "used": int(4.95 * TB)}],
+        })
+        doc = ops_model.build_ops_model(view, nal_shown=nal, opts={"stale": 600}, now=NOW)
+        vol = next(v for v in doc["netapp"]["volumes"] if v["name"] == "vol1")
+        self.assertEqual([(x["name"], x["sev"]) for x in vol["lun_states"]], [("lun1", "crit")])
+        self.assertIn("99%", vol["lun_state"])
+        self.assertEqual((vol["pct"], vol["sev"], vol["alert_sev"]), (20.0, "crit", "crit"))
+        self.assertIn("stale, last read", vol["stale_label"])
+        self.assertEqual(sorted(a["condition"] for a in doc["alerts"]["p1"]), ["unreachable", "vol_health"])
+        vol_alert = next(a for a in doc["alerts"]["p1"] if a["condition"] == "vol_health")
+        self.assertIn("stale, last read", vol_alert["desc"])
+        self.assertNotIn("20% (CRIT)", vol_alert["title"])
+        # the same LUN at 20% used -> no capacity alert (state unknown while stale, usage fine)
+        view["sources"]["ontap:na-sitea-01"]["snap"]["luns"][0]["used"] = 1 * TB
+        doc_ok = ops_model.build_ops_model(view, nal_shown=nal, opts={"stale": 600}, now=NOW)
+        self.assertEqual([a["condition"] for a in doc_ok["alerts"]["p1"]], ["unreachable"])
+
+        # 2. failed poll, retained 100 GiB volume with used=None, live history growing 1 GiB/day, DB 30 GiB used with a 2-day estimate
+        #    -> runway unknown, no runway P1 (never a DB estimate); only the outage P1
+        view_r = self._ontap_view(20, state="error", at=NOW - 300, extra={
+            "volumes": [{"name": "vol_r", "svm": "svm1", "aggr": "aggr1", "size": 100 * GB, "used": None}]})
+        view_r["cap_history"] = {("vol", "ontap:na-sitea-01", "svm1", "vol_r"): [(NOW - 86400 * (6 - i), (20 + i) * GB, 100 * GB) for i in range(7)]}
+        nal_r = {"run": run, "aggrs": [], "parts": {}, "volumes": [
+            {"c": "na-sitea-01", "svm": "svm1", "v": "vol_r", "site": "SITEA", "aggr": "aggr1", "size": 100 * GB, "used": 30 * GB, "free": 70 * GB, "pct": 30.0,
+             "st": "critical", "days": 2.0, "g": 35.0, "src": "volume used"}]}
+        doc_r = ops_model.build_ops_model(view_r, nal_shown=nal_r, opts={"stale": 600}, now=NOW)
+        vol_r = next(v for v in doc_r["netapp"]["volumes"] if v["name"] == "vol_r")
+        self.assertIsNone(vol_r["pct"])
+        self.assertIsNone(vol_r["days"])
+        self.assertEqual(vol_r["days_sev"], "unknown")
+        self.assertEqual(vol_r["sev"], "unknown")
+        self.assertEqual([a["condition"] for a in doc_r["alerts"]["p1"]], ["unreachable"])
+        self.assertEqual(doc_r["alerts"]["p2"], [])
+        # with a retained used value the live history (1 GiB/day, 74 GiB free) gives a long runway - still no DB 2-day estimate
+        view_r["sources"]["ontap:na-sitea-01"]["snap"]["volumes"][0]["used"] = 26 * GB
+        vol_r2 = next(v for v in ops_model.build_ops_model(view_r, nal_shown=nal_r, opts={"stale": 600}, now=NOW)["netapp"]["volumes"] if v["name"] == "vol_r")
+        self.assertTrue(vol_r2["days"] is None or vol_r2["days"] > 30, vol_r2["days"])
+        self.assertNotIn(vol_r2["days_sev"], ("crit", "warn"))
+
     def test_gate5_lun_rel_standalone_module_imports_without_ops_model(self):
         import subprocess
         self.assertEqual(ops_model.lun_rel, ops_match.lun_rel)

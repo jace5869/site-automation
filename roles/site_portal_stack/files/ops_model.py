@@ -1597,10 +1597,16 @@ def build_ops_model(
             lname = lun_rel(li.get("path") or li["name"], li.get("volume")) or str(li["name"])    # qtree/lun: two LUNs of one basename stay two
             st_raw = str(li.get("state") or "").strip().lower()
             cst_raw = str(li.get("container_state") or "").strip().lower()
+            # a retained (stale) live sample is judged in full: its own usage counts like any retained live value
+            l_sz, l_used = li.get("size"), li.get("used")
+            l_pct = (100.0 * float(l_used) / float(l_sz)) if (stale and isinstance(l_sz, (int, float)) and l_sz > 0 and isinstance(l_used, (int, float)) and not isinstance(l_used, bool) and l_used >= 0) else None
+            use_sev = "" if l_pct is None else ("crit" if l_pct >= vol_crit else ("warn" if l_pct >= vol_warn else ""))
             if st_raw in LUN_BAD_STATES:
                 lsev, lstate = "crit", st_raw
             elif cst_raw in LUN_BAD_STATES:
                 lsev, lstate = "crit", cst_raw
+            elif use_sev and st_raw == "online":
+                lsev, lstate = use_sev, "online (%.0f%% used)" % l_pct
             elif stale:
                 lsev, lstate = "unknown", st_raw or "state unknown"
             elif st_raw == "online":
@@ -1829,11 +1835,10 @@ def build_ops_model(
                 db_v = nal_by_vol.get(key) or {}
                 vid = _vol_id(cl, svm, vname)
                 v_samples = _cap_samples(cap_hist, ("vol", src_key, svm, vname), ("vol", addr, svm, vname), ("vol", cl, svm, vname))
+                # the runway of a live-seen volume comes from its live history and used only: a retained sample without
+                # a used value has no runway (never a DB estimate labelled with the live read time)
                 v_days, v_days_txt, v_days_sev, v_g, v_g_txt = _calc_runway(
-                    v_samples, sz, free_b, max_days=cap_trend_days, anchor=at,
-                    db_days=db_v.get("days") if db_v.get("src") != "datastore used" else None,
-                    db_growth=db_v.get("g") if db_v.get("src") != "datastore used" else None,
-                    db_rate_why=db_v.get("rate_why") or "",
+                    v_samples if free_b is not None else (), sz, free_b, max_days=cap_trend_days, anchor=at,
                     days_warn=db_days_warn, days_crit=db_days_crit,
                 )
                 if v_days_sev in ("crit", "warn"):
@@ -2304,7 +2309,9 @@ def build_ops_model(
             is_c = vol["alert_sev"] == "crit"
             k_vl = _alert_key("ontap", vol["id"], "vol_health")
             st_suf = (" · " + vol["stale_label"]) if vol.get("stale_label") else ""
-            v_pct_s = ("at %.0f%%" % vol["pct"]) if vol["pct"] is not None else ("overflow" if vol.get("snap_overflow") else "critical" if is_c else "warning")
+            lun_driven = vol.get("lun_sev") in ("crit", "warn") and (vol["pct"] is None or vol["pct"] < vol["warn"])
+            v_pct_s = ("LUN %s" % (vol.get("lun_state") or vol["lun_sev"])) if lun_driven else (
+                ("at %.0f%%" % vol["pct"]) if vol["pct"] is not None else ("overflow" if vol.get("snap_overflow") else "critical" if is_c else "warning"))
             v_bits = [vol["cap_text"]]
             if vol.get("snap_overflow"):
                 v_bits.append(vol.get("snap_note") or "snapshot overflow")
