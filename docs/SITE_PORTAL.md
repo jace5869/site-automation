@@ -2498,6 +2498,15 @@ Operators on **Operations → VI & NetApp** (`#overview`) can acknowledge or sno
   - `portal_ops_alert_max_snooze_days`: maximum custom snooze duration in days (`1`–`30`; default `7`).
   - `portal_ops_alert_rate_per_minute`: per-user write limit on `/portal/api/ops/alerts` (`1`–`600`; default `20`).
 
+### Operations — SnapMirror (1.157.0)
+
+`/portal/ops/snapmirror` (menu **Operations → SnapMirror**; JSON at `/portal/api/ops/snapmirror`) lists **every SnapMirror relationship** the portal knows, like ONTAP's "Volume Relationships" view, for information only: no Expand, no Run, no template link - the volume names link to the VI & NetApp page's NetApp tab (a search).
+
+- **Sources, in this order (the same as the VI & NetApp dashboard):** the live ONTAP reads of the wall collector (`wall_live.py`, `/api/snapmirror/relationships` on each configured cluster - the destination side - plus the source side with `list_destinations_only=true`, so a relationship whose destination cluster is not configured is still listed, marked **source only**; ONTAP 9.11+ also gives the schedule, total transferred bytes and times), then the report database's newest **NetApp - refresh volume list** run (`ontap_live_part` part `snapmirror`, its uncapped `all` list) for whatever the live reads did not show. Rows are deduplicated by source + destination path; each row carries where it came from, its read time and whether that read is stale. The **LIVE / STALE / REPORT DB / NOT READ** pill shows the newest read and the 45 s countdown; **Sources … details** under the table lists every read with its age and notes (a cluster not reached, an older run that only kept the first rows, the 20000-row safety cut).
+- **Health rule (the dashboard's):** broken off, `healthy: false` or lag ≥ the critical limit = **critical**; lag ≥ the warning limit or over twice the schedule, paused, quiesced, uninitialized, out of sync = **warning**; a running transfer = **Transferring**; nothing read = **Not read** (grey, never green, never 0). The limits are `snapmirror_lag_warn_hours` / `snapmirror_lag_crit_hours` of the wall options (`portal_wall_opts`; default 24 h / 72 h) and are drawn as marks on each lag bar.
+- **The page:** six tiles (click to filter), a filter by system or site that matches the **source or the destination**, type (Mirror, Vault, Mirror-vault, Synchronous, SVM-DR, Consistency group, Load-sharing), mirror state, seen side, search, sortable headers, a **Columns** menu (remembered in the browser), the map strip (clusters grouped by the wall's site pattern, source → destination lines with count and worst state, moving dashes while a transfer runs - the **Motion** button or the system's reduced-motion setting turns them off -, hover a row to light its line and a line to list its relationships, click a line to pin that list, click a cluster to filter), and the reason under its row. No side scroll at 1280 or 800 px: under 900 px the Type, Transfer time and Policy / schedule columns are hidden, not squeezed (the Columns menu brings one back). Long names never break mid-word: they truncate with "…" and carry the full text as a tooltip.
+- **Files:** `snapmirror_page.py` (the JSON builder and the page body), `static/snapmirror.js` (fetch, tile and column config, map mapping), `static/snapmirror.css`, on the shared **ops-kit** (`static/ops-kit.js`, `static/ops-kit.css`: tiles, live pill, config-driven table with the no-bad-wrap rules, flow map strip, chips - its header says how to build the next page with it). Tests: `tests/test_snapmirror_page.py` (filter rows for the CLI and REST shapes, the schedule lag check, fields not read, the source side merge, the JSON builder, the routes, and the real page in headless Chrome at 1280 and 800 in light and dark: rows, tiles, lines, hover, no side scroll, no wrapped numbers or broken names, no action buttons).
+
 ### Coded ANCC & Operations errors
 
 ### SA-ANCC-01
@@ -2527,6 +2536,10 @@ Operators on **Operations → VI & NetApp** (`#overview`) can acknowledge or sno
 ### SA-OPS-03
 **Cause:** The Operations VI & NetApp model module (`ops_model.py`) is missing from the portal container files.  
 **Fix:** Re-run **Site portal - deploy** so `ops_model.py`, `static/vi-netapp.js`, and `static/vi-netapp.css` are copied into `portal_config_dir/app`.
+
+### SA-OPS-04
+**Cause:** The SnapMirror page module (`snapmirror_page.py`) is missing from the portal container files, or the page could not read `/portal/api/ops/snapmirror` (the portal did not answer, or the login is not a reader).  
+**Fix:** Re-run **Site portal - deploy** so `snapmirror_page.py`, `static/ops-kit.js`, `static/ops-kit.css`, `static/snapmirror.js` and `static/snapmirror.css` are copied into `portal_config_dir/app`; open the page with the card and check the portal's log.
 
 ## Taking it out
 
