@@ -645,8 +645,15 @@ ONTAP_GETS = (
     ("volumes", "/api/storage/volumes", "name,svm.name,state,type,is_svm_root,space.size,space.used,aggregates.name,autosize.mode,"
                                          "space.snapshot.reserve_size,space.snapshot.used,nas.path", "is_constituent=false"),
     ("luns", "/api/storage/luns", "name,svm.name,location.volume.name,space.size,space.used,status.state,status.container_state,serial_number", ""),
-    ("snapmirror", "/api/snapmirror/relationships", "source.path,destination.path,state,healthy,lag_time,unhealthy_reason", ""),
+    ("snapmirror", "/api/snapmirror/relationships", "source.path,destination.path,state,healthy,lag_time,unhealthy_reason,"
+                                                     "source.svm.name,source.cluster.name,destination.svm.name,destination.cluster.name,"
+                                                     "policy.name,policy.type,transfer.state,transfer.bytes_transferred,transfer.end_time", ""),
+    # 1.157.0: the source side for the SnapMirror page - a destination cluster not read is seen from here
+    ("snapmirror_src", "/api/snapmirror/relationships", "source.path,destination.path,source.svm.name,source.cluster.name,"
+                                                         "destination.svm.name,destination.cluster.name,policy.type", "list_destinations_only=true"),
 )
+# 1.157.0: fields ONTAP 9.11+ has (an older ONTAP refuses a field it does not know - never asked there)
+SNAPMIRROR_FIELDS_911 = ",transfer_schedule.name,transfer.total_duration,total_transfer_bytes,total_transfer_duration,last_transfer_type"
 BAD_STATES = ("offline", "restricted", "error", "mixed", "nvfail", "space_error", "foreign_lun_error", "aggregate_offline", "volume_offline")
 ONTAP_PAGE = 1000
 ONTAP_MAX_PAGES = 1000                  # pages one collection may take; a next link still there after them: the collection failed
@@ -773,6 +780,8 @@ class OntapSource(object):
         for k, path, f, x in ONTAP_GETS:
             if k == "volumes" and version < (9, 7):
                 f = f.replace("is_svm_root,", "")    # added in ONTAP 9.7
+            if k == "snapmirror" and version >= (9, 11):
+                f += SNAPMIRROR_FIELDS_911
             got[k] = one(k, lambda path=path, f=f, x=x: self.records(path, f, x))
         vols = got.get("volumes") or []
         if any(_g(v, "nas.path") for v in vols):
@@ -845,7 +854,20 @@ class OntapSource(object):
                                                        "state": txt(m.get("state")), "healthy": m.get("healthy") if isinstance(m.get("healthy"), bool) else None,
                                                        "lag_s": iso_seconds(m.get("lag_time")),
                                                        "why": "; ".join(str(u.get("message") or "") for u in (m.get("unhealthy_reason") or [])
-                                                                        if isinstance(u, dict))[:300]}),
+                                                                        if isinstance(u, dict))[:300],
+                                                       # 1.157.0: the SnapMirror page's fields (absent on an older ONTAP: None, never 0)
+                                                       "src_svm": _g(m, "source.svm.name", "") or "", "src_cluster": _g(m, "source.cluster.name", "") or "",
+                                                       "dst_svm": _g(m, "destination.svm.name", "") or "", "dst_cluster": _g(m, "destination.cluster.name", "") or "",
+                                                       "policy": _g(m, "policy.name", "") or "", "ptype": _g(m, "policy.type", "") or "",
+                                                       "status": txt(_g(m, "transfer.state")) or "", "prog": _int(_g(m, "transfer.bytes_transferred"), None),
+                                                       "last": _g(m, "transfer.end_time", "") or "", "last_dur_s": iso_seconds(_g(m, "transfer.total_duration")),
+                                                       "sched": _g(m, "transfer_schedule.name", "") or "",
+                                                       "total_bytes": _int(m.get("total_transfer_bytes"), None), "total_secs": iso_seconds(m.get("total_transfer_duration")),
+                                                       "last_type": str(m.get("last_transfer_type") or "")}),
+            "snapmirror_src": rows("snapmirror_src", lambda m: {"src": _g(m, "source.path", "") or "", "dst": _g(m, "destination.path", "") or "",
+                                                               "src_svm": _g(m, "source.svm.name", "") or "", "src_cluster": _g(m, "source.cluster.name", "") or "",
+                                                               "dst_svm": _g(m, "destination.svm.name", "") or "", "dst_cluster": _g(m, "destination.cluster.name", "") or "",
+                                                               "ptype": _g(m, "policy.type", "") or ""}),
         }
 
     def close(self):
