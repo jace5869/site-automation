@@ -923,7 +923,7 @@ for entry in "${STAGES[@]}"; do
         fi
         before_chk="$(vc_snaps DC0_C0_RP0_VM1)"
         if run_snap snap_check --check -e "snclone_run_id=$RUN_ID" -e snclone_snapshot_kind=pre \
-           && grep -qF "Would take snapshot snclone-$RUN_ID-pre" "$WORK/logs/snap_check.log" \
+           && grep -qF "Would take snapshot snclone-${RUN_ID#snclone-}-pre" "$WORK/logs/snap_check.log" \
            && [ "$(vc_snaps DC0_C0_RP0_VM1)" = "$before_chk" ]; then
           ok "Snapshot DEV in Check mode says what it would take and takes nothing"
         else
@@ -937,17 +937,17 @@ for entry in "${STAGES[@]}"; do
       if run_snap "$sname" -e "snclone_run_id=$RUN_ID" -e "snclone_snapshot_kind=$kind" -e awx_workflow_job_id=42 -e "awx_job_id=$jid" \
          -e "@$WORK/prior_summary_$kind.json"; then
         got="$(vc_snaps DC0_C0_RP0_VM1)"
-        desc="$(vc_snap_desc DC0_C0_RP0_VM1 "snclone-$RUN_ID-$kind")"
-        if printf '%s' "$got" | tr ',' '\n' | grep -qx "snclone-$RUN_ID-$kind" \
+        desc="$(vc_snap_desc DC0_C0_RP0_VM1 "snclone-${RUN_ID#snclone-}-$kind")"
+        if printf '%s' "$got" | tr ',' '\n' | grep -qx "snclone-${RUN_ID#snclone-}-$kind" \
            && printf '%s' "$desc" | grep -qF "ServiceNow clone run $RUN_ID ($kind-restore DEV snapshot)" \
            && printf '%s' "$desc" | grep -qF "AAP job $jid, operator1"; then
-          ok "Stage $sname took snclone-$RUN_ID-$kind of the DEV VM (description: run ID, AAP job, user)"
+          ok "Stage $sname took snclone-${RUN_ID#snclone-}-$kind of the DEV VM (description: run ID, AAP job, user)"
         else
           bad "Stage $sname: snapshot missing or description wrong (snapshots=$got desc=$desc)"
         fi
-        if grep -qF "the workflow took snapshot snclone-$RUN_ID-$kind: check it in vCenter, then approve" "$WORK/logs/$sname.log" \
+        if grep -qF "the workflow took snapshot snclone-${RUN_ID#snclone-}-$kind: check it in vCenter, then approve" "$WORK/logs/$sname.log" \
            && grep -qF "EARLIER_STEP_ITEM_$kind" "$WORK/logs/$sname.log"; then
-          ok "  ...its approval summary keeps the earlier step's item and says: the workflow took snapshot snclone-$RUN_ID-$kind: check it in vCenter, then approve"
+          ok "  ...its approval summary keeps the earlier step's item and says: the workflow took snapshot snclone-${RUN_ID#snclone-}-$kind: check it in vCenter, then approve"
         else
           bad "Stage $sname: no approval summary line"
         fi
@@ -958,11 +958,11 @@ for entry in "${STAGES[@]}"; do
       fi
       if [ "$kind" = "pre" ]; then
         snap_refused "Snapshot DEV refused when the snapshot is already there (rerun of pre)" snap_exists \
-          "already has a snapshot named snclone-$RUN_ID-pre" -e "snclone_run_id=$RUN_ID" -e snclone_snapshot_kind=pre
-        if [ "$(vc_snaps DC0_C0_RP0_VM1 | tr ',' '\n' | grep -cx "snclone-$RUN_ID-pre")" = "1" ]; then
-          ok "  ...still one snclone-$RUN_ID-pre"
+          "already has a snapshot named snclone-${RUN_ID#snclone-}-pre" -e "snclone_run_id=$RUN_ID" -e snclone_snapshot_kind=pre
+        if [ "$(vc_snaps DC0_C0_RP0_VM1 | tr ',' '\n' | grep -cx "snclone-${RUN_ID#snclone-}-pre")" = "1" ]; then
+          ok "  ...still one snclone-${RUN_ID#snclone-}-pre"
         else
-          bad "more than one snclone-$RUN_ID-pre: $(vc_snaps DC0_C0_RP0_VM1)"
+          bad "more than one snclone-${RUN_ID#snclone-}-pre: $(vc_snaps DC0_C0_RP0_VM1)"
         fi
       fi
       continue
@@ -1012,13 +1012,13 @@ for entry in "${STAGES[@]}"; do
   esac
 done
 
-if grep -qF "DEV snapshots the workflow took: snclone-$RUN_ID-pre, snclone-$RUN_ID-post - delete them once DEV is confirmed" "$WORK/logs/15_start_dev.log"; then
+if grep -qF "DEV snapshots the workflow took: snclone-${RUN_ID#snclone-}-pre, snclone-${RUN_ID#snclone-}-post - delete them once DEV is confirmed" "$WORK/logs/15_start_dev.log"; then
   ok "Stage 15 lists both DEV snapshots: delete them once DEV is confirmed"
 else
   bad "Stage 15 does not list both DEV snapshot names"
 fi
-if [ "$(vc_snaps DC0_C0_RP0_VM1)" = "baseline,snclone-$RUN_ID-pre,snclone-$RUN_ID-post" ]; then
-  ok "DEV VM has exactly baseline, snclone-$RUN_ID-pre, snclone-$RUN_ID-post (no other VM snapshotted)"
+if [ "$(vc_snaps DC0_C0_RP0_VM1)" = "baseline,snclone-${RUN_ID#snclone-}-pre,snclone-${RUN_ID#snclone-}-post" ]; then
+  ok "DEV VM has exactly baseline, snclone-${RUN_ID#snclone-}-pre, snclone-${RUN_ID#snclone-}-post (no other VM snapshotted)"
 else
   bad "DEV VM snapshots unexpected: $(vc_snaps DC0_C0_RP0_VM1)"
 fi

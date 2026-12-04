@@ -2315,7 +2315,10 @@ IPV4_RE = re.compile(r"^\d{1,3}(\.\d{1,3}){3}$")
 
 def dev_snapshot_name(run_id, kind):
     """The name of the DEV snapshot the workflow takes (1.157.0): snclone-<run_id>-pre / snclone-<run_id>-post."""
-    return "snclone-%s-%s" % (str(run_id or "").strip(), str(kind or "").strip().lower())
+    rid = str(run_id or "").strip()
+    if rid.lower().startswith("snclone-"):          # an automatic run ID already starts with snclone-: never snclone-snclone-
+        rid = rid[len("snclone-"):]
+    return "snclone-%s-%s" % (rid, str(kind or "").strip().lower())
 
 
 def _host_norm(name):

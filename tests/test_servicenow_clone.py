@@ -1005,7 +1005,7 @@ class DevSnapshotTests(unittest.TestCase):
     def test_ok(self):
         r = self._ev()
         self.assertTrue(r["ok"], r)
-        self.assertEqual(r["name"], "snclone-snclone-20261204-101500-pre")
+        self.assertEqual(r["name"], "snclone-20261204-101500-pre")
         r = self._ev(kind="post", vms=[{"name": "SNDB-DEV01", "hostname": ""}])
         self.assertTrue(r["ok"], r)
         self.assertTrue(r["name"].endswith("-post"))
@@ -1021,7 +1021,7 @@ class DevSnapshotTests(unittest.TestCase):
             ({"vms": []}, "no VM is named SNDB-DEV01"),
             ({"vms": [{"name": "SNDB-DEV01", "hostname": ""}, {"name": "SNDB-DEV01", "hostname": ""}]}, "2 VMs are named SNDB-DEV01"),
             ({"vms": [{"name": "SNDB-DEV01", "hostname": "sndb-prod01.corp.example.mil"}]}, "is not the DEV database host"),
-            ({"existing_names": ["baseline", "snclone-snclone-20261204-101500-pre"]}, "already has a snapshot named"),
+            ({"existing_names": ["baseline", "snclone-20261204-101500-pre"]}, "already has a snapshot named"),
         ):
             r = self._ev(**kw)
             self.assertFalse(r["ok"], kw)
@@ -1032,7 +1032,7 @@ class DevSnapshotTests(unittest.TestCase):
             self.assertTrue(msg.startswith("SA-SNCL-26: No snapshot taken"), msg)
             self.assertIn("docs/SERVICENOW_CLONE.md#sa-sncl-26", msg)
         # another snapshot name on the VM does not block
-        self.assertTrue(self._ev(existing_names=["snclone-snclone-20261204-101500-post"])["ok"])
+        self.assertTrue(self._ev(existing_names=["snclone-20261204-101500-post"])["ok"])
 
     def test_step15_report_lists_both_snapshots(self):
         rep = F.snclone_build_report({"run_id": "r1", "stages": {}, "snapshots": ["snclone-r1-pre", "snclone-r1-post"]})
@@ -1777,6 +1777,12 @@ class Gate3SecurityHardeningTests(unittest.TestCase):
             self.assertIn("700|0|0", sc)
             self.assertIn("chmod 0600", sc)
             self.assertNotIn(".tmp.$$", sc)
+
+
+class SnapshotName1570Tests(unittest.TestCase):
+    def test_auto_run_id_is_not_doubled(self):
+        self.assertEqual(C.dev_snapshot_name("snclone-20261204-1015", "pre"), "snclone-20261204-1015-pre")
+        self.assertEqual(C.dev_snapshot_name("RUN7", "POST"), "snclone-RUN7-post")
 
 
 if __name__ == "__main__":

@@ -67,7 +67,7 @@
         what: "PROD base restore loaded into {{ snclone_dev_db }} ({{ _snc_restore.restored_table_count | default(0) }} base tables verified)"
         level: info
       - host: "{{ snclone_dev_host }}"
-        what: "Next the workflow takes snapshot snclone-{{ snclone_run_id }}-post of DEV (PROD base before the keep-table re-import)"
+        what: "Next the workflow takes snapshot snclone-{{ snclone_run_id | regex_replace('^snclone-', '') }}-post of DEV (PROD base before the keep-table re-import)"
         level: info
   when: not ansible_check_mode
 
