@@ -8549,6 +8549,79 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, o
         sw_s = getattr(health_board, "swis_snap", None) if health_board is not None else None
         return wall_model.extract_network_context(view=v, ad_run=ad_r, swis_snap=sw_s)
 
+    def _ops_expand_href(run_meta=None):
+        want = []
+        if isinstance(run_meta, dict) and run_meta.get("expand_template"):
+            want.append(str(run_meta["expand_template"]).strip())
+        want.extend(("NetApp - expand a volume", "NetApp - expand volume"))
+        want_low = [w.casefold() for w in want if w]
+        for act in (getattr(portal, "actions", None) or {}).values():
+            aap_m = act.get("aap") or {}
+            if aap_m.get("type") != "job":
+                continue
+            aname = str(aap_m.get("name") or "").strip()
+            if aname.casefold() in want_low or (want and want[0].isdigit() and str(act.get("tid")) == want[0]):
+                return cfg.path + "actions/" + act["name"]
+        return cfg.path
+
+    def _build_ops_doc(who_cn, netapp_scope=False, reconcile_alerts=None):
+        ops_on_local = getattr(cfg, "operations", True)
+        now = time.time()
+        view = None
+        fleet_snap = None
+        if wall and ops_on_local and not netapp_scope:
+            with wall.lock:
+                view = wall.collector.view() if getattr(wall, "collector", None) else None
+                if getattr(wall, "fleet", None) is not None:
+                    fleet_snap = wall.fleet.model(view, now)
+        wall_m = getattr(wall, "cached", None) if (wall and ops_on_local and not netapp_scope) else None
+        wall_m = wall_m if isinstance(wall_m, dict) else None
+        nal_shown, nal_msg, nal_run_meta = None, "", {}
+        if nal is not None:
+            with nal.lock:
+                nal.lock.wait_for(lambda: not nal.reading, timeout=1)
+                m_na, stale_na, reading_na, read_at_na = nal.model, nal.stale, nal.reading, nal.read_at
+            nal_run_meta = (m_na or {}).get("run") or {}
+            if m_na and not m_na.get("empty"):
+                nal_shown = nal.shown_model(m_na, who_cn, view=view)
+                if stale_na:
+                    nal_msg = stale_na
+            else:
+                nal_msg = stale_na or ("No NetApp - refresh volume list run yet" if (m_na and m_na.get("empty")) else
+                                       ("Reading the report database…" if (reading_na or not read_at_na) else netapp_live.DB_ERROR))
+        ad_dcs = set()
+        if health_board is not None and isinstance(getattr(health_board, "ad_run", None), dict):
+            for d_item in (health_board.ad_run.get("dcs") or ()):
+                if isinstance(d_item, dict) and d_item.get("dc"):
+                    ad_dcs.add(str(d_item["dc"]))
+        ops_opts = dict(getattr(cfg, "wall_opts", None) or {})
+        ops_opts["unmanage_flag_hours"] = getattr(cfg, "ops_unmanage_flag_hours", 8)
+        can_run = cfg.ops_actions and portal.can_run_ops(who_cn)
+        is_admin = bool(cfg.admin_allowed(who_cn))
+        can_act_alerts = bool(portal.can_act_ops_alerts(who_cn))
+        me_info = {
+            "user": who_cn,
+            "can_run": can_run,
+            "actions_enabled": cfg.ops_actions,
+            "is_admin": is_admin,
+            "can_act_alerts": can_act_alerts,
+            "role_label": "Admin" if is_admin else ("Run" if can_act_alerts else "View"),
+            "max_snooze_days": getattr(cfg, "ops_alert_max_snooze_days", 7),
+            "can_feedback": bool(getattr(cfg, "wall_feedback", True)),
+            "templates": {
+                "unmanage": getattr(cfg, "ops_unmanage_template", "SolarWinds - unmanage / re-manage hosts"),
+                "maint": getattr(cfg, "ops_maint_template", "VMware - host maintenance mode"),
+            },
+        }
+        do_reconcile = (not netapp_scope) if reconcile_alerts is None else bool(reconcile_alerts)
+        return ops_model.build_ops_model(
+            view, wall_m=wall_m, fleet_snap=fleet_snap, nal_shown=nal_shown, ad_dcs=ad_dcs,
+            opts=ops_opts, now=now, zone=getattr(cfg, "tz_name", "") or "UTC",
+            enclave=getattr(cfg, "wall_enclave", ""), me=me_info,
+            expand_url=_ops_expand_href(nal_run_meta), nal_msg=nal_msg,
+            alert_store=ops_alerts, reconcile_alerts=do_reconcile,
+        )
+
     def _picker_apply_network(res, os_filter=""):
         if not isinstance(res, dict) or not res.get("items") or wall_model is None:
             return res
@@ -8779,10 +8852,11 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, o
                         else bool(last.get("ok") is True and age is not None and ttl > 0 and 0 <= age < ttl)
                     )
                     missing = []
+                    configured_groups = []
                     if ag and isinstance(last, dict):
                         grps_map = last.get("groups") if isinstance(last.get("groups"), dict) else {}
                         for role_k, want_list in (getattr(ag, "want", None) or {}).items():
-                            if role_k == "grants":
+                            if role_k in ("grants", "templates"):
                                 continue
                             rows_r = grps_map.get(role_k) if isinstance(grps_map.get(role_k), list) else []
                             found_names = {
@@ -8790,6 +8864,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, o
                                 for x in rows_r if isinstance(x, dict) and x.get("found") is True
                             }
                             for gname in (want_list or ()):
+                                if gname and gname not in configured_groups:
+                                    configured_groups.append(gname)
                                 if gname and gname not in found_names and gname not in missing:
                                     missing.append(gname)
                     health["ad_groups"] = {
@@ -8799,6 +8875,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, o
                         "ttl": ttl,
                         "age": age,
                         "fresh": fresh,
+                        "configured_groups": sorted(configured_groups),
                         "missing_groups": missing,
                     }
                 return self._send(200, health)
@@ -9061,78 +9138,6 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, o
                     return self._send(404, message_page(cfg, "Operations off", "The Operations tab is off here (portal_operations: false).", cn), "text/html; charset=utf-8")
                 dst = "ops" if (wall or nal) else "ad" if adl else "sitemap" if getattr(cfg, "site_map", False) else "netmap" if live else "ops"
                 return self._send(302, b"", "text/plain", [("Location", cfg.path + dst + (("?" + u.query) if u.query else ""))])
-            def _ops_expand_href(run_meta=None):
-                want = []
-                if isinstance(run_meta, dict) and run_meta.get("expand_template"):
-                    want.append(str(run_meta["expand_template"]).strip())
-                want.extend(("NetApp - expand a volume", "NetApp - expand volume"))
-                want_low = [w.casefold() for w in want if w]
-                for act in (getattr(portal, "actions", None) or {}).values():
-                    aap_m = act.get("aap") or {}
-                    if aap_m.get("type") != "job":
-                        continue
-                    aname = str(aap_m.get("name") or "").strip()
-                    if aname.casefold() in want_low or (want and want[0].isdigit() and str(act.get("tid")) == want[0]):
-                        return cfg.path + "actions/" + act["name"]
-                return cfg.path
-
-            def _build_ops_doc(who_cn, netapp_scope=False):
-                ops_on_local = getattr(cfg, "operations", True)
-                now = time.time()
-                view = None
-                fleet_snap = None
-                if wall and ops_on_local and not netapp_scope:
-                    with wall.lock:
-                        view = wall.collector.view() if getattr(wall, "collector", None) else None
-                        if getattr(wall, "fleet", None) is not None:
-                            fleet_snap = wall.fleet.model(view, now)
-                wall_m = getattr(wall, "cached", None) if (wall and ops_on_local and not netapp_scope) else None
-                wall_m = wall_m if isinstance(wall_m, dict) else None
-                nal_shown, nal_msg, nal_run_meta = None, "", {}
-                if nal is not None:
-                    with nal.lock:
-                        nal.lock.wait_for(lambda: not nal.reading, timeout=1)
-                        m_na, stale_na, reading_na, read_at_na = nal.model, nal.stale, nal.reading, nal.read_at
-                    nal_run_meta = (m_na or {}).get("run") or {}
-                    if m_na and not m_na.get("empty"):
-                        nal_shown = nal.shown_model(m_na, who_cn, view=view)
-                        if stale_na:
-                            nal_msg = stale_na
-                    else:
-                        nal_msg = stale_na or ("No NetApp - refresh volume list run yet" if (m_na and m_na.get("empty")) else
-                                               ("Reading the report database…" if (reading_na or not read_at_na) else netapp_live.DB_ERROR))
-                ad_dcs = set()
-                if health_board is not None and isinstance(getattr(health_board, "ad_run", None), dict):
-                    for d_item in (health_board.ad_run.get("dcs") or ()):
-                        if isinstance(d_item, dict) and d_item.get("dc"):
-                            ad_dcs.add(str(d_item["dc"]))
-                ops_opts = dict(getattr(cfg, "wall_opts", None) or {})
-                ops_opts["unmanage_flag_hours"] = getattr(cfg, "ops_unmanage_flag_hours", 8)
-                can_run = cfg.ops_actions and portal.can_run_ops(who_cn)
-                is_admin = bool(cfg.admin_allowed(who_cn))
-                can_act_alerts = bool(portal.can_act_ops_alerts(who_cn))
-                me_info = {
-                    "user": who_cn,
-                    "can_run": can_run,
-                    "actions_enabled": cfg.ops_actions,
-                    "is_admin": is_admin,
-                    "can_act_alerts": can_act_alerts,
-                    "role_label": "Admin" if is_admin else ("Run" if can_act_alerts else "View"),
-                    "max_snooze_days": getattr(cfg, "ops_alert_max_snooze_days", 7),
-                    "can_feedback": bool(getattr(cfg, "wall_feedback", True)),
-                    "templates": {
-                        "unmanage": getattr(cfg, "ops_unmanage_template", "SolarWinds - unmanage / re-manage hosts"),
-                        "maint": getattr(cfg, "ops_maint_template", "VMware - host maintenance mode"),
-                    },
-                }
-                return ops_model.build_ops_model(
-                    view, wall_m=wall_m, fleet_snap=fleet_snap, nal_shown=nal_shown, ad_dcs=ad_dcs,
-                    opts=ops_opts, now=now, zone=getattr(cfg, "tz_name", "") or "UTC",
-                    enclave=getattr(cfg, "wall_enclave", ""), me=me_info,
-                    expand_url=_ops_expand_href(nal_run_meta), nal_msg=nal_msg,
-                    alert_store=ops_alerts,
-                )
-
             if path in ("/ops", "/api/ops"):
                 q_ops = urllib.parse.parse_qs(u.query)
                 netapp_scope = (path == "/api/ops" and (q_ops.get("scope") or [""])[-1].strip().lower() == "netapp")
@@ -9683,33 +9688,16 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, o
                     raw_items = [{"key": body.get("key"), "sev": body.get("sev"), "title": body.get("title")}]
                 live_severities = {}
                 try:
-                    cur_view = None
-                    cur_fleet = None
-                    if wall:
-                        with wall.lock:
-                            cur_view = wall.collector.view() if getattr(wall, "collector", None) else None
-                            if getattr(wall, "fleet", None) is not None:
-                                cur_fleet = wall.fleet.model(cur_view, time.time())
-                    cur_nal = None
-                    if nal is not None:
-                        with nal.lock:
-                            m_cur = nal.model
-                        if m_cur and not m_cur.get("empty"):
-                            cur_nal = nal.shown_model(m_cur, cn, view=cur_view)
-                    cur_doc = ops_model.build_ops_model(
-                        cur_view,
-                        wall_m=getattr(wall, "cached", None) if wall else None,
-                        fleet_snap=cur_fleet,
-                        nal_shown=cur_nal,
-                        opts=dict(getattr(cfg, "wall_opts", None) or {}),
-                        now=time.time(),
-                        zone=getattr(cfg, "tz_name", "") or "UTC",
-                    )
+                    cur_doc = _build_ops_doc(cn, netapp_scope=False)
                     for a_it in (cur_doc.get("alerts") or {}).get("items") or ():
                         if isinstance(a_it, dict) and a_it.get("key"):
-                            live_severities[a_it["key"]] = (a_it.get("pri") or "P2", a_it.get("title") or "")
+                            live_severities[a_it["key"]] = (
+                                a_it.get("pri") or "",
+                                a_it.get("title") or "",
+                                a_it.get("first_seen"),
+                            )
                 except Exception:  # pylint: disable=broad-except
-                    live_severities = {}
+                    return self._send(503, {"error": "Live telemetry unavailable - check again.", "reload": True}, cache="no-store")
                 try:
                     res = ops_alerts.apply(
                         cn,
@@ -9719,6 +9707,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, o
                         note=body.get("note", ""),
                         live_severities=live_severities,
                     )
+                except ops_model.AlertChangedError as exc:
+                    return self._send(409, {"error": str(exc) or "alert changed - reload", "reload": True}, cache="no-store")
                 except (ops_model.AlertStateSaveError, OSError):
                     try:
                         ops_alerts.reload()

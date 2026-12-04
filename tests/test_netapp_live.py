@@ -240,8 +240,8 @@ class Payload(unittest.TestCase):
         self.assertEqual((c201["st"], c201["failed"], c201["rebuild"], c201["spares"]), ("critical", 1, 1, 0))
         self.assertIn("no spare disk left", c201["why"])
         ems = p["parts"]["ems"]
-        self.assertEqual(ems["rows"][0]["ev"], "wafl.vol.autoSize.fail")                  # newest first
-        self.assertEqual(ems["rows"][0]["n"], 2)                                           # the same event on the same node once
+        self.assertEqual(ems["rows"][0]["ev"], "monitor.volume.nearlyFull")                # worst severity first, then newest
+        self.assertEqual({r["ev"]: r["n"] for r in ems["rows"]}["wafl.vol.autoSize.fail"], 2)  # the same event on the same node once
         self.assertNotIn("old.event", [r["ev"] for r in ems["rows"]])                      # older than ontap_ems_hours
         self.assertNotIn("secd.ldap.noServers", [r["ev"] for r in ems["rows"]])            # no SVM has an LDAP client there
         self.assertEqual(ems["counts"]["left_out"], 1)

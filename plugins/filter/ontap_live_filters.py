@@ -214,7 +214,9 @@ def _ems(up, o, now):
                 x["sev"] = sev if x["sev"] == "error" or sev == "emergency" else x["sev"]
     rows = [{"t": _iso(x["t"]), "cluster": k[0], "node": k[1], "ev": k[2], "n": x["n"], "st": SEV[x["sev"]][0], "sev": SEV[x["sev"]][1],
              "msg": x["msg"][:400]} for k, x in groups.items()]
+    sev_ord = {"Emergency": 0, "Alert": 1, "Error": 2}
     rows.sort(key=lambda r: r["t"], reverse=True)
+    rows.sort(key=lambda r: (0 if r["st"] == "critical" else 1, sev_ord.get(r["sev"], 9)))
     return {"rows": rows[:ROWS_MAX], "counts": {"events": sum(x["n"] for x in groups.values()), "kinds": len(groups), "left_out": left,
                                                  "hours": float(o.get("ems_hours", 24))}, "errors": errs}
 

@@ -238,22 +238,33 @@ def match_datastore(ds, ontap_volumes, ontap_luns, ontap_lifs, resolve=None):
 
 def match_all(vc_datastores, ontap_volumes, ontap_luns, ontap_lifs, resolve=None):
     """Match all datastores against live ONTAP inventories.
-    Returns (ds_to_backing, vol_to_ds)."""
+    Returns (ds_to_backing, vol_to_ds). Primary lookup key is (vc, datacenter, name)."""
     ds_to_backing = {}
     vol_to_ds = {}
-    for ds in vc_datastores or ():
-        if not isinstance(ds, dict) or not ds.get("name"):
-            continue
+    raw_list = [ds for ds in (vc_datastores or ()) if isinstance(ds, dict) and ds.get("name")]
+    name_counts = {}
+    vc_name_counts = {}
+    for ds in raw_list:
+        nm = str(ds["name"])
+        vc = str(ds.get("vc") or "")
+        name_counts[nm] = name_counts.get(nm, 0) + 1
+        if vc:
+            vc_name_counts[(vc, nm)] = vc_name_counts.get((vc, nm), 0) + 1
+    for ds in raw_list:
         name = str(ds["name"])
         vc = str(ds.get("vc") or "")
+        dc = str(ds.get("datacenter") or ds.get("dc") or "")
         res = match_datastore(ds, ontap_volumes, ontap_luns, ontap_lifs, resolve=resolve)
-        ds_to_backing[name] = res
-        if vc:
+        ds_to_backing[(vc, dc, name)] = res
+        if name_counts.get(name, 0) == 1:
+            ds_to_backing[name] = res
+        if vc and vc_name_counts.get((vc, name), 0) == 1:
             ds_to_backing[(vc, name)] = res
         if res.get("matched"):
             entry = {
                 "ds": name,
                 "vc": vc,
+                "datacenter": dc,
                 "protocol": res["protocol"],
                 "is_san": res["is_san"],
                 "hosts": list(ds.get("hosts") or []),
@@ -263,8 +274,9 @@ def match_all(vc_datastores, ontap_volumes, ontap_luns, ontap_lifs, resolve=None
     return ds_to_backing, vol_to_ds
 
 
-def collect_ontap_from_view(view, now=None, stale_s=600):
-    """Extract live ONTAP volumes, LUNs, LIFs, aggregates, and feed status from collector view."""
+def collect_ontap_from_view(view, now=None, stale_s=600, fresh_only=True):
+    """Extract live ONTAP volumes, LUNs, LIFs, aggregates, and feed status from collector view.
+    When fresh_only is True (default), expired/stale ONTAP snapshots are never returned for Backed by verification."""
     sources = (view or {}).get("sources") or {}
     on_srcs = [dict(s, key=k) for k, s in sources.items() if isinstance(s, dict) and s.get("kind") == "ontap"]
     if not on_srcs:
@@ -282,7 +294,7 @@ def collect_ontap_from_view(view, now=None, stale_s=600):
         age = max(0, int(float(now) - float(at))) if (now is not None and at is not None) else None
         snap = src.get("snap") if isinstance(src.get("snap"), dict) else None
         cl = str((snap or {}).get("cluster") or addr)
-        is_fresh = (src.get("state") == "ok" and bool(snap) and (now is None or (age is not None and age <= float(stale_s))))
+        is_fresh = (src.get("state") == "ok" and bool(snap) and (now is None or (age is not None and age < float(stale_s))))
         fresh_by_cluster[cl] = "ok" if is_fresh else "stale"
         feeds.append({
             "name": addr, "kind": "ontap", "state": src.get("state") or "never",
@@ -296,6 +308,8 @@ def collect_ontap_from_view(view, now=None, stale_s=600):
             continue
         if not is_fresh:
             why_by_cluster[cl] = "ONTAP %s data stale (%s)" % (cl, _fmt_age(age))
+            if fresh_only:
+                continue
         else:
             why_by_cluster[cl] = ""
         for a in snap.get("aggrs") or ():
@@ -518,12 +532,18 @@ def build_esxi_operations(view, wall_m, nal_shown, opts, now, zone="UTC", enclav
             })
             continue
 
-        ds_by_name = {str(d.get("name") or ""): dict(d, vc=vc_name) for d in snap.get("datastores") or () if isinstance(d, dict) and d.get("name")}
+        raw_dss_vc = [dict(d, vc=vc_name) for d in snap.get("datastores") or () if isinstance(d, dict) and d.get("name")]
+        ds_by_name = {str(d.get("name") or ""): d for d in raw_dss_vc}
         vm_by_name = {str(v.get("name") or ""): v for v in snap.get("vms") or () if isinstance(v, dict) and v.get("name")}
-        ds_backing, _ = match_all(list(ds_by_name.values()), on_vols, on_luns, on_lifs)
+        if fresh == "ok":
+            ds_backing, _ = match_all(raw_dss_vc, on_vols, on_luns, on_lifs)
+        else:
+            ds_backing = {}
+        stale_ontap_whys = [w for w in (on_status.get("why_by_cluster") or {}).values() if w and "stale" in w.lower()]
 
-        for d in ds_by_name.values():
-            all_ds_objs.append((d, ds_backing.get(d["name"])))
+        for d in raw_dss_vc:
+            d_dc = str(d.get("datacenter") or d.get("dc") or "")
+            all_ds_objs.append((d, ds_backing.get((vc_name, d_dc, d["name"]))))
 
         # Map down hosts' affected VMs from esxi_card if available
         outage_vms_by_host = {}
@@ -580,7 +600,13 @@ def build_esxi_operations(view, wall_m, nal_shown, opts, now, zone="UTC", enclav
                 else:
                     dsev = "ok"
 
-                backing = ds_backing.get(dname) or {"matched": False, "reason": "Not matched"}
+                d_dc = str(d.get("datacenter") or d.get("dc") or "")
+                if fresh != "ok":
+                    backing = {"matched": False, "reason": "vCenter feed stale (%s)" % _fmt_age(age)}
+                else:
+                    backing = ds_backing.get((vc_name, d_dc, dname)) or {"matched": False, "reason": "Not matched"}
+                    if not backing.get("matched") and stale_ontap_whys and "stale" not in str(backing.get("reason") or "").lower():
+                        backing = dict(backing, reason="Not verified: %s" % stale_ontap_whys[0])
                 if fresh != "ok":
                     stale_why = "vCenter feed stale (%s)" % _fmt_age(age)
                 elif backing.get("matched"):
@@ -721,7 +747,7 @@ def build_esxi_operations(view, wall_m, nal_shown, opts, now, zone="UTC", enclav
     # Deduplicated datastore counts for At a glance
     uniq_ds = {}
     for d, b in all_ds_objs:
-        uniq_ds.setdefault((d.get("vc") or "", d["name"]), (d, b))
+        uniq_ds.setdefault((d.get("vc") or "", str(d.get("datacenter") or d.get("dc") or ""), d["name"]), (d, b))
     ds_matched = sum(1 for _, b in uniq_ds.values() if b and b.get("matched"))
     ds_crit_n = sum(1 for h in hosts_out for d in h["datastores"] if d["sev"] == "critical")
     ds_warn_n = sum(1 for h in hosts_out for d in h["datastores"] if d["sev"] == "warning")

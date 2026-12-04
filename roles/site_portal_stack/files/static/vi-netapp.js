@@ -91,7 +91,11 @@
     alertErr: "",
     alertBusy: false,
     hasRendered: false,
-    fetching: false
+    fetching: false,
+    reqSeq: 0,
+    appliedSeq: 0,
+    inflight: 0,
+    siteResetNote: ""
   };
 
   if (ST.tv) document.documentElement.classList.add("vn-tv-mode");
@@ -233,7 +237,29 @@
     return cur;
   }
 
+  function isValidOpsModel(doc) {
+    return !!(
+      doc && typeof doc === "object" && !Array.isArray(doc) &&
+      doc.model_version === 1 &&
+      typeof doc.now === "number" &&
+      doc.summary && typeof doc.summary === "object" &&
+      doc.alerts && typeof doc.alerts === "object" && Array.isArray(doc.alerts.items) &&
+      Array.isArray(doc.vcenters) &&
+      Array.isArray(doc.datastores) &&
+      doc.netapp && typeof doc.netapp === "object"
+    );
+  }
+
   function patchChildrenByKey(curParent, nextParent, highlight) {
+    var activeEl = document.activeElement;
+    var keepFocus = (activeEl && activeEl !== document.body && curParent.contains(activeEl)) ? activeEl : null;
+    var selStart = null, selEnd = null;
+    if (keepFocus && (keepFocus.tagName === "INPUT" || keepFocus.tagName === "TEXTAREA")) {
+      try {
+        selStart = keepFocus.selectionStart;
+        selEnd = keepFocus.selectionEnd;
+      } catch (e) {}
+    }
     var existingKeyed = {};
     var i, ch, key;
     for (i = 0; i < curParent.childNodes.length; i++) {
@@ -251,8 +277,15 @@
       if (nKey && existingKeyed[nKey]) {
         var matched = existingKeyed[nKey];
         delete existingKeyed[nKey];
-        patchNode(matched, nChild, highlight);
-        if (curAtPos !== matched) {
+        var patched = patchNode(matched, nChild, highlight);
+        if (patched !== matched) {
+          if (curAtPos === matched) {
+            curParent.replaceChild(patched, matched);
+          } else {
+            if (matched.parentNode === curParent) curParent.removeChild(matched);
+            curParent.insertBefore(patched, curAtPos);
+          }
+        } else if (curAtPos !== matched) {
           curParent.insertBefore(matched, curAtPos);
         }
       } else if (!nKey && curAtPos && !(curAtPos.nodeType === 1 && curAtPos.hasAttribute("data-vn-key")) &&
@@ -265,6 +298,16 @@
     }
     while (curParent.childNodes.length > desired.length) {
       curParent.removeChild(curParent.lastChild);
+    }
+    if (keepFocus && keepFocus.isConnected && curParent.contains(keepFocus) && document.activeElement !== keepFocus) {
+      try {
+        keepFocus.focus({preventScroll: true});
+        if (selStart != null && selEnd != null && typeof keepFocus.setSelectionRange === "function") {
+          keepFocus.setSelectionRange(selStart, selEnd);
+        }
+      } catch (e) {
+        try { keepFocus.focus(); } catch (e2) {}
+      }
     }
   }
 
@@ -512,12 +555,19 @@
   function submitAlertAction(action, keys, opts) {
     if (!canActAlerts() || !keys || !keys.length || ST.alertBusy) return;
     opts = opts || {};
-    var byKey = {};
-    allAlertsList().forEach(function (a) { byKey[a.key] = a; });
-    var items = keys.map(function (k) {
-      var a = byKey[k];
-      return {key: k, sev: a ? a.pri : "P2", title: a ? a.title : k};
-    });
+    var items;
+    if (Array.isArray(opts.items) && opts.items.length) {
+      items = opts.items.map(function (it) {
+        return {key: it.key, sev: it.sev || "", title: it.title || it.key};
+      });
+    } else {
+      var byKey = {};
+      allAlertsList().forEach(function (a) { byKey[a.key] = a; });
+      items = keys.map(function (k) {
+        var a = byKey[k];
+        return {key: k, sev: a ? a.pri : "", title: a ? a.title : k};
+      });
+    }
     var payload = {action: action, items: items};
     if (opts.note) payload.note = String(opts.note).trim();
     if (action === "snooze") payload.minutes = Number(opts.minutes);
@@ -544,7 +594,11 @@
         renderAlertModal();
         fetchData(false);
       } else {
-        var msg = (res.d && res.d.error) || (res.status === 403 ? "Not permitted: Run or Admin role required." : "Not saved - check again.");
+        var msg = (res.d && res.d.error) || (
+          res.status === 409 ? "alert changed - reload" :
+          res.status === 403 ? "Not permitted: Run or Admin role required." :
+          "Not saved - check again."
+        );
         ST.alertErr = msg;
         ST.alertModal = null;
         renderAlertModal();
@@ -567,9 +621,14 @@
     allAlertsList().forEach(function (a) { byKey[a.key] = a; });
     var first = byKey[keys[0]];
     var label = keys.length === 1 ? ((first && first.title) || keys[0]) : (keys.length + " selected alerts");
+    var snapItems = keys.map(function (k) {
+      var a = byKey[k];
+      return {key: k, sev: a ? a.pri : "", title: a ? a.title : k};
+    });
     ST.alertModal = {
       mode: mode,
       keys: keys.slice(),
+      items: snapItems,
       label: label,
       clearPicks: !!clearPicks
     };
@@ -789,6 +848,7 @@
       var btn = ev.target.closest("button[data-site]");
       if (!btn) return;
       ST.site = btn.getAttribute("data-site") || "ALL";
+      ST.siteResetNote = "";
       renderShellState(false);
       renderContent(false);
     });
@@ -853,6 +913,11 @@
         }
         if (act === "dismiss-alert-err") {
           ST.alertErr = "";
+          renderContent(false);
+          return;
+        }
+        if (act === "dismiss-site-reset") {
+          ST.siteResetNote = "";
           renderContent(false);
           return;
         }
@@ -1007,9 +1072,9 @@
           showToast("Enter snooze minutes between 1 and " + maxMins + " (" + maxDays + " days max)");
           return;
         }
-        submitAlertAction("snooze", m.keys, {minutes: mins, note: note, clearPicks: m.clearPicks});
+        submitAlertAction("snooze", m.keys, {minutes: mins, note: note, clearPicks: m.clearPicks, items: m.items});
       } else {
-        submitAlertAction("ack", m.keys, {note: note, clearPicks: m.clearPicks});
+        submitAlertAction("ack", m.keys, {note: note, clearPicks: m.clearPicks, items: m.items});
       }
     });
 
@@ -1074,38 +1139,19 @@
     if (d && d.me && d.me.is_admin && !ONLY_TAB) UI.fbLink.classList.remove("vn-hidden");
     else UI.fbLink.classList.add("vn-hidden");
 
-    /* Patch Tab Badges In Place (unhandled P1/P2 counts) */
-    var sum = (d && d.summary) || {};
+    /* Patch Site Filter Buttons In Place (if a selected site disappears, reset to All and tell the operator) */
     var wb = (d && d.what_breaks) || {};
-    var hot = wb.hottest;
-    var tabSpecs = {
-      overview: ["⊞ Overview", [
-        sum.p1 ? el("span", "vn-tab-cnt c", sum.p1 + " P1", {"data-vn-key": "tab-cnt:p1", "data-vn-flash": "1"}) : null,
-        sum.p2 ? el("span", "vn-tab-cnt w", sum.p2 + " P2", {"data-vn-key": "tab-cnt:p2", "data-vn-flash": "1"}) : null
-      ]],
-      vmware: ["🖥 VMware", [el("span", "vn-tab-cnt", (sum.hosts_total || 0) + " hosts · " + (sum.datastores || 0) + " DS", {"data-vn-key": "tab-cnt:vi"})]],
-      netapp: ["💾 NetApp", [el("span", "vn-tab-cnt", (sum.aggregates || 0) + " aggr · " + (sum.volumes || 0) + " vol", {"data-vn-key": "tab-cnt:na"})]],
-      whatbreaks: ["⚡ What breaks", [
-        (hot && hot.ad_dcs && hot.ad_dcs.length)
-          ? el("span", "vn-tab-cnt c", "AD Impact", {"data-vn-key": "tab-cnt:wb"})
-          : el("span", "vn-tab-cnt", (sum.datastores || 0) + " chains", {"data-vn-key": "tab-cnt:wb"})
-      ]]
-    };
-    TABS.forEach(function (t) {
-      var b = UI.tabBtns[t];
-      if (!b) return;
-      var spec = tabSpecs[t];
-      b.setAttribute("aria-selected", ST.tab === t ? "true" : "false");
-      var desiredBtn = el("button", "", [el("span", "", spec[0], {"data-vn-key": "tab-lbl:" + t})].concat(spec[1].filter(Boolean)));
-      patchChildrenByKey(b, desiredBtn, !!highlight);
-    });
-
-    /* Patch Site Filter Buttons In Place */
     var sites = (wb && wb.sites) || [];
+    var siteGone = false;
+    if (d && ST.site && ST.site !== "ALL" && sites.indexOf(ST.site) < 0) {
+      var prevSite = ST.site;
+      ST.site = "ALL";
+      ST.siteResetNote = "Selected site " + prevSite + " is no longer present — showing all sites.";
+      siteGone = true;
+    }
     if (sites.length >= 2) {
       UI.siteSeg.classList.remove("vn-hidden");
       var opts = ["ALL"].concat(sites);
-      if (opts.indexOf(ST.site) < 0) ST.site = "ALL";
       var nextSites = el("div", "", opts.map(function (sc) {
         return el("button", "", sc === "ALL" ? "All" : sc, {
           type: "button",
@@ -1119,12 +1165,43 @@
     } else {
       UI.siteSeg.classList.add("vn-hidden");
     }
+    if (siteGone) showToast(ST.siteResetNote);
+
+    /* Patch Tab Badges In Place (unhandled P1/P2 counts; site-scoped) */
+    var sum = (d && d.summary) || {};
+    var siteAlerts = allAlertsList().filter(function (a) { return matchesSiteOnly(a); });
+    var siteP1 = siteAlerts.filter(function (a) { return a.pri === "P1" && !a.handled; }).length;
+    var siteP2 = siteAlerts.filter(function (a) { return a.pri === "P2" && !a.handled; }).length;
+    var siteDss = ((d && d.datastores) || []).filter(function (x) { return matchesSiteOnly(x); });
+    var siteHot = siteDss.find(function (ds) { return ds.backed_by && ds.backed_by.matched; }) || siteDss[0] || null;
+    var tabSpecs = {
+      overview: ["⊞ Overview", [
+        siteP1 ? el("span", "vn-tab-cnt c", siteP1 + " P1", {"data-vn-key": "tab-cnt:p1", "data-vn-flash": "1"}) : null,
+        siteP2 ? el("span", "vn-tab-cnt w", siteP2 + " P2", {"data-vn-key": "tab-cnt:p2", "data-vn-flash": "1"}) : null
+      ]],
+      vmware: ["🖥 VMware", [el("span", "vn-tab-cnt", (sum.hosts_total || 0) + " hosts · " + siteDss.length + " DS", {"data-vn-key": "tab-cnt:vi"})]],
+      netapp: ["💾 NetApp", [el("span", "vn-tab-cnt", (sum.aggregates || 0) + " aggr · " + (sum.volumes || 0) + " vol", {"data-vn-key": "tab-cnt:na"})]],
+      whatbreaks: ["⚡ What breaks", [
+        (siteHot && siteHot.ad_dcs && siteHot.ad_dcs.length)
+          ? el("span", "vn-tab-cnt c", "AD Impact", {"data-vn-key": "tab-cnt:wb"})
+          : el("span", "vn-tab-cnt", siteDss.length + " chains", {"data-vn-key": "tab-cnt:wb"})
+      ]]
+    };
+    TABS.forEach(function (t) {
+      var b = UI.tabBtns[t];
+      if (!b) return;
+      var spec = tabSpecs[t];
+      b.setAttribute("aria-selected", ST.tab === t ? "true" : "false");
+      var desiredBtn = el("button", "", [el("span", "", spec[0], {"data-vn-key": "tab-lbl:" + t})].concat(spec[1].filter(Boolean)));
+      patchChildrenByKey(b, desiredBtn, !!highlight);
+    });
 
     /* Patch Per-Source Freshness Chips In Place */
     var feeds = (d && d.feeds) || [];
     var feedChildren;
     if (ST.err) {
-      feedChildren = [el("span", "vn-age stale", "Refresh failed · last data stale", {title: ST.err, "data-vn-key": "feed:err"})];
+      var staleAt = (d && d.as_of) ? (" · last read " + d.as_of) : "";
+      feedChildren = [el("span", "vn-age stale", "Refresh failed · last data stale" + staleAt, {title: ST.err, "data-vn-key": "feed:err"})];
       feeds.forEach(function (f) {
         feedChildren.push(el("span", "vn-age stale", f.name + ": stale (" + (f.age_text || "Not read") + ")", {title: ST.err, "data-vn-key": "feed:" + (f.key || f.name)}));
       });
@@ -1488,10 +1565,27 @@
     var ackCnt = filteredAlerts.filter(function (x) { return x.state === "ack"; }).length;
     var snzCnt = filteredAlerts.filter(function (x) { return x.state === "snoozed"; }).length;
 
-    /* 6 Metro Live Tiles (P1 tile count & colour exclude acked/snoozed alerts) */
+    /* 6 Metro Live Tiles (P1 tile count & colour exclude acked/snoozed alerts; Overview preview uses selected site(s) only) */
     var topDs = dss[0] || null;
     var topAg = aggrs[0] || null;
-    var hot = (d.what_breaks && d.what_breaks.hottest) || null;
+    var hotDs = dss.find(function (ds) { return ds.backed_by && ds.backed_by.matched; }) || dss[0] || null;
+    var hot = hotDs ? {
+      ds_id: hotDs.id,
+      ds_name: hotDs.name,
+      ds_pct: hotDs.used_pct,
+      vol_id: hotDs.vol_id,
+      vol_name: (hotDs.backed_by && hotDs.backed_by.volume) || hotDs.vol_name,
+      aggr_id: hotDs.aggr_id,
+      aggr_name: hotDs.aggr_name,
+      vm_count: hotDs.vm_count || 0,
+      p1_count: hotDs.p1_count || 0,
+      ad_dcs: hotDs.ad_dcs || [],
+      services: hotDs.services || [],
+      sev: hotDs.sev
+    } : null;
+    var hostsDown = hosts.filter(function (h) { return h.state === "down"; }).length;
+    var hostsOnline = hosts.filter(function (h) { return h.state === "ok" || h.state === "warn"; }).length;
+    var hostsMaint = hosts.filter(function (h) { return h.state === "maint"; }).length;
     var smBad = sm.filter(function (s) { return s.sev === "crit" || s.sev === "warn"; }).length;
     var adP1 = openP1.find(function (a) { return a.ad_impact; });
     var p1Cls = openP1.length ? "t-red" : (openP2.length ? "t-amber" : "t-teal");
@@ -1503,13 +1597,13 @@
       {
         id: "t-p1", cls: p1Cls, lbl: "P1 CRITICAL", tab: "overview",
         big: openP1.length + " P1",
-        sub: (sum.hosts_down || 0) + " host down · " + openP2.length + " P2 · " + openP3.length + " P3",
+        sub: hostsDown + " host down · " + openP2.length + " P2 · " + openP3.length + " P3",
         foot: p1Foot
       },
       {
         id: "t-vi", cls: "t-blue", lbl: "VI FLEET", tab: "vmware",
-        big: (sum.hosts_online || 0) + "/" + (sum.hosts_total || 0) + " UP",
-        sub: (sum.hosts_down || 0) + " down · " + (sum.hosts_maint || 0) + " grey maint · " + (sum.clusters || 0) + " clusters",
+        big: hostsOnline + "/" + hosts.length + " UP",
+        sub: hostsDown + " down · " + hostsMaint + " grey maint · " + (sum.clusters || 0) + " clusters",
         foot: "Open VMware →"
       },
       {
@@ -2002,7 +2096,7 @@
                 var aCrit = a.crit != null ? a.crit : (na.aggr_crit || na.aggr_max_pct || 97);
                 var aMax = a.expand_max_pct != null ? a.expand_max_pct : (na.aggr_max_pct || 97);
                 return el("tr", "r-" + (a.sev || "unknown"), [
-                  el("td", "", [el("strong", "vn-mono", a.name), sub2(a.node + " · " + a.cluster)]),
+                  el("td", "", [el("strong", "vn-mono", a.name), sub2(a.node + " · " + a.cluster), a.stale_label ? sub2(a.stale_label) : null]),
                   el("td", "", meterBox(a.pct, aWarn, aCrit, a.sev, "lim " + Math.round(aWarn) + "/" + Math.round(aCrit) + "%")),
                   el("td", "num", [a.free_text, sub2("of " + a.size_text)]),
                   el("td", "num vn-hide-800", a.growth_text || "—"),
@@ -2080,7 +2174,7 @@
                 var vWarn = v.warn != null ? v.warn : (na.vol_warn || 85);
                 var vCrit = v.crit != null ? v.crit : (na.vol_crit || 95);
                 return el("tr", "r-" + (v.sev || "unknown"), [
-                  el("td", "", [el("strong", "vn-mono", v.name), sub2([v.svm, v.proto].filter(Boolean).join(" · "))]),
+                  el("td", "", [el("strong", "vn-mono", v.name), sub2([v.svm, v.proto].filter(Boolean).join(" · ")), v.stale_label ? sub2(v.stale_label) : null]),
                   el("td", "", meterBox(v.pct, vWarn, vCrit, v.sev, (v.days_text || "—") + (v.growth_text && v.growth_text !== "—" ? " · " + v.growth_text : ""))),
                   el("td", "", lunCell),
                   el("td", "", [chip(v.snap_sev || "unknown", snapTxt), sub2(v.snap_note || "")]),
@@ -2543,6 +2637,17 @@
           el("button", "vn-btn sm", "↻ Retry now", {type: "button", "data-act": "retry-fetch", title: "Retry refreshing telemetry now"})
         ], {role: "alert", id: "vn-refresh-err", "data-vn-key": "body:err"}));
       }
+      if (ST.data.alerts && ST.data.alerts.state_unreadable) {
+        bodyItems.push(el("div", "vn-err-banner", [
+          el("span", "", ST.data.alerts.state_banner || "acknowledge/snooze state not readable")
+        ], {role: "alert", id: "vn-alert-state-err", "data-vn-key": "body:alert-state-err"}));
+      }
+      if (ST.siteResetNote) {
+        bodyItems.push(el("div", "vn-wb-summary", [
+          el("span", "", ST.siteResetNote),
+          el("button", "vn-btn sm", "Dismiss", {type: "button", "data-act": "dismiss-site-reset", title: "Dismiss site reset notice"})
+        ], {role: "status", id: "vn-site-reset-note", "data-vn-key": "body:site-reset"}));
+      }
       var content;
       if (ST.tab === "vmware") content = renderVmware();
       else if (ST.tab === "netapp") content = renderNetApp();
@@ -2557,16 +2662,22 @@
   }
 
   function fetchData(manual) {
+    var seq = ++ST.reqSeq;
+    ST.inflight += 1;
     ST.fetching = true;
     fetch(SRC, {credentials: "same-origin"})
       .then(function (r) {
         return readResponseJson(r).then(function (doc) {
           if (!r.ok) throw new Error((doc && doc.error) || ("HTTP " + r.status));
+          if (!isValidOpsModel(doc)) throw new Error("Empty or invalid ops model response");
           return doc;
         });
       })
       .then(function (doc) {
-        ST.fetching = false;
+        ST.inflight = Math.max(0, ST.inflight - 1);
+        ST.fetching = ST.inflight > 0;
+        if (seq <= ST.appliedSeq) return;
+        ST.appliedSeq = seq;
         var isLive = ST.hasRendered;
         ST.data = doc;
         ST.err = "";
@@ -2575,7 +2686,10 @@
         if (manual) showToast("Refreshed VI & NetApp telemetry");
       })
       .catch(function (err) {
-        ST.fetching = false;
+        ST.inflight = Math.max(0, ST.inflight - 1);
+        ST.fetching = ST.inflight > 0;
+        if (seq <= ST.appliedSeq) return;
+        ST.appliedSeq = seq;
         ST.err = "Could not load /portal/api/ops (" + String((err && err.message) || err) + ").";
         renderShellState(false);
         renderContent(false);

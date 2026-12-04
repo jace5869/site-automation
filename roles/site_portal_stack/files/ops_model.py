@@ -52,6 +52,8 @@ ALERT_SEV_CSS = {"P3": "info", "P2": "warn", "P1": "crit"}
 ALERT_NOTE_MAX = 300
 ALERT_BULK_MAX = 100
 ALERT_STATE_MAX_BYTES = 1024 * 1024
+OPS_MODEL_VERSION = 1
+ALERT_STATE_UNREADABLE_BANNER = "acknowledge/snooze state not readable"
 TB = float(1024 ** 4)
 GB = float(1024 ** 3)
 
@@ -159,12 +161,22 @@ def _short_actor(cn):
 
 
 def _alert_key(source, object_id, condition):
-    """Stable alert key across refreshes and severity changes: source|object_id|condition."""
-    return "%s|%s|%s" % (
-        _clean(source, 40).lower().replace("|", "_"),
-        _clean(object_id, 140).replace("|", "_"),
-        _clean(condition, 60).lower().replace("|", "_"),
-    )
+    """Stable collision-free alert key: source|sha256(full_object_id)|condition (never truncates object_id)."""
+    src = _clean(source, 40).lower().replace("|", "_") or "ops"
+    obj_hash = hashlib.sha256(str(object_id or "").encode("utf-8")).hexdigest()
+    raw_cond = re.sub(r"[\r\n\t\x00-\x1f\x7f]+", " ", str(condition or "")).strip().lower().replace("|", "_")
+    if len(raw_cond) > 60:
+        cond = "%s:%s" % (raw_cond[:20], hashlib.sha256(raw_cond.encode("utf-8")).hexdigest()[:32])
+    else:
+        cond = raw_cond or "alert"
+    return "%s|%s|%s" % (src, obj_hash, cond)
+
+
+def _stale_sev(raw_sev, is_stale):
+    """Stale never improves: an aged crit/warn sample keeps its severity; only ok becomes unknown."""
+    if is_stale and raw_sev == "ok":
+        return "unknown"
+    return raw_sev
 
 
 def _unread_clusters_label(count):
@@ -692,6 +704,7 @@ def build_ops_model(
     alert_store=None,
     alert_states=None,
     alert_history=None,
+    reconcile_alerts=True,
 ):
     """Build the unified Operations VI & NetApp model (Overview, VMware, NetApp, What breaks)."""
     now = float(now if now is not None else time.time())
@@ -735,9 +748,11 @@ def build_ops_model(
             dc_names.add(ds)
             dc_names.add(_short(ds))
 
-    # Collect ONTAP live data via ops_match if available
+    # Collect ONTAP live data via ops_match if available (fresh current-cycle reads only for Backed by)
     if ops_match is not None:
-        on_vols, on_luns, on_lifs, live_aggr_pct, on_status = ops_match.collect_ontap_from_view(view, now=now, stale_s=stale_s)
+        on_vols, on_luns, on_lifs, live_aggr_pct, on_status = ops_match.collect_ontap_from_view(
+            view, now=now, stale_s=stale_s, fresh_only=True,
+        )
         nal_by_vol, nal_by_lun, nal_aggrs, aggr_max_pct = ops_match._build_nal_indexes(nal_shown, default_aggr_max=aggr_crit)
     else:
         on_vols, on_luns, on_lifs, live_aggr_pct, on_status = None, None, None, {}, {"configured": False, "any_ok": False, "unread": [], "fresh_by_cluster": {}, "why_by_cluster": {}}
@@ -789,6 +804,7 @@ def build_ops_model(
         at = src.get("at")
         age_s = max(0.0, now - float(at)) if isinstance(at, (int, float)) else None
         fresh = _fresh_state(age_s, late_s, stale_s) if state == "ok" else "stale"
+        vc_stale_lbl = ("stale, last read %s" % _fmt_utc(at, zone)) if fresh == "stale" else ""
         why = str(src.get("why") or "").strip()
         feeds_out.append({
             "key": src_key, "kind": "vcenter", "name": "vCenter " + vc_name,
@@ -807,7 +823,8 @@ def build_ops_model(
             site_lbl = site_lbl.upper() or _site_of_name(vc_name, site_pat, "VI" if up else "unknown")
 
         if not up:
-            fail_since = src.get("fail_since") or now
+            fail_since_raw = _iso_epoch(src.get("fail_since"))
+            fail_since = fail_since_raw or now
             k_vc = _alert_key("vcenter", vc_id, "unreachable")
             p1_alerts.append({
                 "id": k_vc, "key": k_vc, "source": "vcenter", "object_id": vc_id, "condition": "unreachable",
@@ -815,7 +832,7 @@ def build_ops_model(
                 "title": "%s vCenter unreachable" % _short(vc_name),
                 "desc": why or "vCenter collector login/connection error",
                 "age": _fmt_dur(max(0.0, now - float(fail_since))) or "Now",
-                "since": fail_since,
+                "since": fail_since, "onset": fail_since_raw,
                 "ad_impact": False, "ad_dc": "",
                 "target_slide": 0, "item_type": "alert",
             })
@@ -827,8 +844,9 @@ def build_ops_model(
                     "id": k_cert, "key": k_cert, "source": "vcenter", "object_id": vc_id, "condition": "cert_expiry",
                     "pri": "P1" if is_c else "P2", "site": site_lbl, "asset": vc_name,
                     "title": "%s SSL Cert: %dd left" % (_short(vc_name), cert_days),
-                    "desc": "%s · %s" % (vc_name, cert_note),
+                    "desc": "%s · %s%s" % (vc_name, cert_note, (" · " + vc_stale_lbl) if vc_stale_lbl else ""),
                     "age": "%dd" % cert_days, "since": now, "ad_impact": False, "ad_dc": "",
+                    "stale": fresh == "stale", "stale_label": vc_stale_lbl,
                     "target_slide": 0, "item_type": "alert",
                 })
             if svc_state in ("crit", "warn"):
@@ -838,8 +856,9 @@ def build_ops_model(
                     "id": k_svc, "key": k_svc, "source": "vcenter", "object_id": vc_id, "condition": "services",
                     "pri": "P1" if is_c else "P2", "site": site_lbl, "asset": vc_name,
                     "title": "%s Services %s (%s)" % (_short(vc_name), "Critical" if is_c else "Degraded", svc_health),
-                    "desc": "%s · %s" % (vc_name, svc_note),
+                    "desc": "%s · %s%s" % (vc_name, svc_note, (" · " + vc_stale_lbl) if vc_stale_lbl else ""),
                     "age": "Active", "since": now, "ad_impact": False, "ad_dc": "",
+                    "stale": fresh == "stale", "stale_label": vc_stale_lbl,
                     "target_slide": 0, "item_type": "alert",
                 })
 
@@ -850,18 +869,21 @@ def build_ops_model(
             aname = _clean(al.get("name") or "vCenter alarm", 120)
             acol = str(al.get("color") or al.get("sev") or "yellow").lower()
             asev = "crit" if acol in ("red", "crit", "critical") else "warn"
-            asince = _iso_epoch(al.get("since")) or now
+            asince_raw = _iso_epoch(al.get("since"))
+            asince = asince_raw or now
             aage = str(al.get("age") or _fmt_dur(max(0.0, now - asince)) or "Active")
             vc_alarms.append({"name": aname, "sev": asev, "age": aage})
             target_list = p1_alerts if asev == "crit" else p2_alerts
-            k_vca = _alert_key("vcenter", vc_id, "alarm:" + _slug(aname))
+            al_cond = "alarm:" + aname
+            k_vca = _alert_key("vcenter", vc_id, al_cond)
             target_list.append({
-                "id": k_vca, "key": k_vca, "source": "vcenter", "object_id": vc_id, "condition": "alarm:" + _slug(aname),
+                "id": k_vca, "key": k_vca, "source": "vcenter", "object_id": vc_id, "condition": al_cond,
                 "pri": "P1" if asev == "crit" else "P2",
                 "site": site_lbl, "asset": vc_name,
                 "title": "%s: %s" % (_short(vc_name), aname),
-                "desc": "vCenter triggered alarm on %s" % vc_name,
-                "age": aage, "since": asince, "ad_impact": False, "ad_dc": "",
+                "desc": "vCenter triggered alarm on %s%s" % (vc_name, (" · " + vc_stale_lbl) if vc_stale_lbl else ""),
+                "age": aage, "since": asince, "onset": asince_raw, "ad_impact": False, "ad_dc": "",
+                "stale": fresh == "stale", "stale_label": vc_stale_lbl,
                 "target_slide": 0, "item_type": "alert",
             })
 
@@ -879,9 +901,10 @@ def build_ops_model(
             if vh:
                 vms_by_host.setdefault(vh, []).append(v)
 
-        # Live-only match of datastores to ONTAP (VMFS by LUN serial for shared & single-host; NFS by export path + LIF IP)
+        # Live-only match of datastores to ONTAP: verified ONLY when both vCenter and ONTAP succeeded fresh in current cycle
         raw_dss = [dict(d, vc=vc_name) for d in (snap.get("datastores") or ()) if isinstance(d, dict) and d.get("name")]
-        if ops_match is not None and raw_dss:
+        vc_current_ok = bool(up and fresh != "stale")
+        if ops_match is not None and raw_dss and vc_current_ok:
             cand_dss = [d for d in raw_dss if str(d.get("type") or "").lower() not in ("vsan", "local")]
             ds_backing_map, _ = ops_match.match_all(cand_dss, on_vols, on_luns, on_lifs)
         else:
@@ -946,6 +969,7 @@ def build_ops_model(
                 if is_dc:
                     host_ad_dcs.append(vname)
                 vm_rec = {
+                    "id": str(v.get("id") or ""),
                     "name": vname,
                     "short": vshort,
                     "svc": svc_lbl,
@@ -1016,13 +1040,11 @@ def build_ops_model(
                         c_age = _fmt_dur(max(0.0, now - float(c_start))) if isinstance(c_start, (int, float)) else "Active"
                         host_alarms.append({"name": t_str, "sev": csev, "age": c_age, "since": float(c_start) if isinstance(c_start, (int, float)) else None})
 
-            # Host state: Maintenance is ALWAYS grey planned (never alarm!)
+            # Host state: Maintenance is ALWAYS grey planned (never alarm!); stale never lowers down/warn
             if maint:
                 h_state = "maint"
             elif down:
                 h_state = "down"
-            elif fresh == "stale" or raw_state != "connected":
-                h_state = "unknown"
             elif (
                 any(a["sev"] in ("crit", "warn") for a in host_alarms)
                 or (cpu_val is not None and cpu_val >= cpu_warn)
@@ -1032,6 +1054,8 @@ def build_ops_model(
                 or bool(locked_vms)
             ):
                 h_state = "warn"
+            elif fresh == "stale" or raw_state != "connected":
+                h_state = "unknown"
             else:
                 h_state = "ok"
 
@@ -1097,6 +1121,8 @@ def build_ops_model(
                 "alarms": host_alarms,
                 "ad_impact": ad_impact,
                 "ad_dc": ad_dc_name,
+                "stale": fresh == "stale",
+                "stale_label": vc_stale_lbl,
             }
             all_hosts_flat.append(host_obj)
             clusters_map.setdefault(cl_name, []).append(host_obj)
@@ -1125,9 +1151,14 @@ def build_ops_model(
                         "id": k_dn, "key": k_dn, "source": "vcenter", "object_id": hid, "condition": "host_down",
                         "pri": "P1", "site": h_site, "asset": hname,
                         "title": "%s HOST DOWN" % hshort,
-                        "desc": "%s/%s · %d VMs impacted%s" % (_short(vc_name), cl_name, vm_cnt, (" (" + down_age + ")") if down_age else ""),
+                        "desc": "%s/%s · %d VMs impacted%s%s" % (
+                            _short(vc_name), cl_name, vm_cnt,
+                            (" (" + down_age + ")") if down_age else "",
+                            (" · " + vc_stale_lbl) if vc_stale_lbl else "",
+                        ),
                         "age": down_age or "Active",
-                        "since": down_since or now,
+                        "since": down_since or now, "onset": down_since,
+                        "stale": fresh == "stale", "stale_label": vc_stale_lbl,
                         "ad_impact": bool(host_ad_dcs),
                         "ad_dc": ad_dc_name,
                         "share_host": hid,
@@ -1135,15 +1166,17 @@ def build_ops_model(
                         "item_type": "alert",
                     })
                 for lv in locked_vms:
-                    lv_obj = "%s/%s" % (hid, _slug(lv["short"]))
+                    lv_moref = str(lv.get("id") or "")
+                    lv_obj = "%s/%s/%s" % (hid, lv_moref, lv["name"])
                     k_lv = _alert_key("vcenter", lv_obj, "vm_locked")
                     p1_alerts.append({
                         "id": k_lv, "key": k_lv, "source": "vcenter", "object_id": lv_obj, "condition": "vm_locked",
                         "pri": "P1", "site": h_site, "asset": "%s · %s" % (lv["name"], hshort),
                         "title": "%s %s" % (lv["short"], lv["power"].upper()),
-                        "desc": "%s on %s · Possible locked-up VM" % (lv["svc"], hshort),
+                        "desc": "%s on %s · Possible locked-up VM%s" % (lv["svc"], hshort, (" · " + vc_stale_lbl) if vc_stale_lbl else ""),
                         "age": "Active",
                         "since": now,
+                        "stale": fresh == "stale", "stale_label": vc_stale_lbl,
                         "ad_impact": bool(lv["ad_dc"]),
                         "ad_dc": lv["name"] if lv["ad_dc"] else "",
                         "share_host": hid,
@@ -1154,15 +1187,16 @@ def build_ops_model(
                     if down and ("not responding" in ha["name"].lower() or "disconnected" in ha["name"].lower()):
                         continue
                     is_p1 = ha["sev"] == "crit"
-                    cond_ha = "host_alarm:" + _slug(ha["name"])
+                    cond_ha = "host_alarm:" + ha["name"]
                     k_ha = _alert_key("vcenter", hid, cond_ha)
                     (p1_alerts if is_p1 else p2_alerts).append({
                         "id": k_ha, "key": k_ha, "source": "vcenter", "object_id": hid, "condition": cond_ha,
                         "pri": "P1" if is_p1 else "P2",
                         "site": h_site, "asset": "%s · %s" % (hname, cl_name),
                         "title": "%s: %s" % (hshort, ha["name"]),
-                        "desc": "%s/%s · Host alarm" % (_short(vc_name), cl_name),
-                        "age": ha["age"], "since": ha.get("since") or now,
+                        "desc": "%s/%s · Host alarm%s" % (_short(vc_name), cl_name, (" · " + vc_stale_lbl) if vc_stale_lbl else ""),
+                        "age": ha["age"], "since": ha.get("since") or now, "onset": ha.get("since"),
+                        "stale": fresh == "stale", "stale_label": vc_stale_lbl,
                         "ad_impact": bool(host_ad_dcs) if is_p1 else False,
                         "ad_dc": ad_dc_name if is_p1 else "",
                         "share_host": hid if is_p1 else "",
@@ -1185,8 +1219,9 @@ def build_ops_model(
                         "id": k_ld, "key": k_ld, "source": "vcenter", "object_id": hid, "condition": "host_load",
                         "pri": "P2", "site": h_site, "asset": "%s · %s" % (hname, cl_name),
                         "title": "%s %s" % (hshort, " / ".join(parts)),
-                        "desc": "%s · High host utilization" % cl_name,
+                        "desc": "%s · High host utilization%s" % (cl_name, (" · " + vc_stale_lbl) if vc_stale_lbl else ""),
                         "age": "Active", "since": now, "ad_impact": False, "ad_dc": "",
+                        "stale": fresh == "stale", "stale_label": vc_stale_lbl,
                         "target_slide": 0, "item_type": "alert",
                     })
                 if snaps["count"] > 0:
@@ -1196,8 +1231,9 @@ def build_ops_model(
                             "id": k_sn, "key": k_sn, "source": "vcenter", "object_id": hid, "condition": "snapshots",
                             "pri": "P2", "site": h_site, "asset": hname,
                             "title": "%s Snapshots (%dd / %.0f GB)" % (hshort, snaps["oldest_days"], snaps["size_gb"]),
-                            "desc": "%d snapshot(s) exceeding policy threshold" % snaps["count"],
+                            "desc": "%d snapshot(s) exceeding policy threshold%s" % (snaps["count"], (" · " + vc_stale_lbl) if vc_stale_lbl else ""),
                             "age": "%dd" % snaps["oldest_days"], "since": now, "ad_impact": False, "ad_dc": "",
+                            "stale": fresh == "stale", "stale_label": vc_stale_lbl,
                             "target_slide": 0, "item_type": "alert",
                         })
                     else:
@@ -1217,7 +1253,7 @@ def build_ops_model(
                             "pri": "P2", "site": h_site, "asset": hname,
                             "title": "%s Unmanaged >%gh FLAG" % (hshort, unmanage_flag_hours),
                             "desc": "%s · %s" % (unmanaged["left_text"], unmanaged["reason"]),
-                            "age": "%.0fh" % unmanaged["elapsed_hrs"], "since": unmanaged["since"] or now,
+                            "age": "%.0fh" % unmanaged["elapsed_hrs"], "since": unmanaged["since"] or now, "onset": unmanaged["since"],
                             "ad_impact": False, "ad_dc": "", "target_slide": 0, "item_type": "alert",
                         })
                     else:
@@ -1226,7 +1262,7 @@ def build_ops_model(
                             "pri": "P3", "site": h_site, "asset": hname,
                             "title": "%s unmanaged (active window)" % hshort,
                             "desc": "%s (%s)" % (unmanaged["left_text"], unmanaged["reason"]),
-                            "age": _fmt_dur(unmanaged["elapsed_hrs"] * 3600.0) or "Active", "since": unmanaged["since"] or now,
+                            "age": _fmt_dur(unmanaged["elapsed_hrs"] * 3600.0) or "Active", "since": unmanaged["since"] or now, "onset": unmanaged["since"],
                             "ad_impact": False, "ad_dc": "", "target_slide": 0, "item_type": "alert",
                         })
 
@@ -1258,11 +1294,12 @@ def build_ops_model(
             cl_unk = sum(1 for h in cl_hosts if h["state"] == "unknown")
             cpus = [h["cpu"] for h in cl_hosts if h["state"] in ("ok", "warn") and isinstance(h["cpu"], (int, float))]
             mems = [h["mem"] for h in cl_hosts if h["state"] in ("ok", "warn") and isinstance(h["mem"], (int, float))]
-            cl_sev = "unknown" if (fresh == "stale" or not cl_hosts) else (
+            raw_cl_sev = "unknown" if not cl_hosts else (
                 "crit" if (cl_down > 0 or raw_ha is False) else (
                     "warn" if (cl_maint > 0 or cl_unk > 0 or any(h["state"] == "warn" for h in cl_hosts)) else "ok"
                 )
             )
+            cl_sev = _stale_sev(raw_cl_sev, fresh == "stale")
             cl_site = _site_of_name(cl_name, site_pat, site_lbl)
             vmware_clusters_out.append({
                 "id": cl_id,
@@ -1328,24 +1365,37 @@ def build_ops_model(
         })
 
         # Datastores ("What Breaks")
+        stale_ontap_whys = [w for w in (on_status.get("why_by_cluster") or {}).values() if w and "stale" in w.lower()]
         for d in raw_dss:
             dname = str(d["name"])
-            ds_id = "%s:%s" % (vc_id, quote(dname, safe=""))
+            ds_dc = str(d.get("datacenter") or d.get("dc") or "")
+            ds_id = (
+                "%s:%s:%s" % (vc_id, quote(ds_dc, safe=""), quote(dname, safe=""))
+                if ds_dc else ("%s:%s" % (vc_id, quote(dname, safe="")))
+            )
             cap = d.get("capacity")
             free = d.get("free")
             used = (cap - free) if (isinstance(cap, (int, float)) and isinstance(free, (int, float)) and cap > 0 and 0 <= free <= cap) else None
             used_pct = round(100.0 * float(used) / float(cap), 1) if (used is not None and cap) else None
             acc = d.get("accessible")
-            if fresh == "stale" or used_pct is None:
-                dsev = "unknown"
-            elif acc is False or used_pct >= ds_crit:
-                dsev = "crit"
+            if acc is False:
+                raw_dsev = "crit"
+            elif used_pct is None:
+                raw_dsev = "unknown"
+            elif used_pct >= ds_crit:
+                raw_dsev = "crit"
             elif used_pct >= ds_warn:
-                dsev = "warn"
+                raw_dsev = "warn"
             else:
-                dsev = "ok"
+                raw_dsev = "ok"
+            dsev = _stale_sev(raw_dsev, fresh == "stale")
 
-            backing = ds_backing_map.get((vc_name, dname)) or ds_backing_map.get(dname) or {"matched": False, "reason": "Not verified"}
+            if not vc_current_ok:
+                backing = {"matched": False, "reason": "Not verified (vCenter %s)" % ("read failed" if not up else "data stale")}
+            else:
+                backing = ds_backing_map.get((vc_name, ds_dc, dname)) or {"matched": False, "reason": "Not verified"}
+                if not backing.get("matched") and stale_ontap_whys and "stale" not in str(backing.get("reason") or "").lower():
+                    backing = dict(backing, reason="Not verified (%s)" % stale_ontap_whys[0])
             vol_name = ""
             vol_id = ""
             aggr_name = ""
@@ -1437,6 +1487,7 @@ def build_ops_model(
                 "name": dname,
                 "vc": vc_name,
                 "vc_id": vc_id,
+                "datacenter": ds_dc,
                 "site": ds_site,
                 "type": str(d.get("type") or "—"),
                 "mount_or_extent": ds_mount,
@@ -1456,6 +1507,8 @@ def build_ops_model(
                 "crit": ds_crit,
                 "accessible": acc,
                 "sev": dsev,
+                "stale": fresh == "stale",
+                "stale_label": vc_stale_lbl,
                 "vol_id": vol_id,
                 "vol_name": vol_name or "Not verified",
                 "aggr_id": aggr_id,
@@ -1477,8 +1530,9 @@ def build_ops_model(
                     "id": k_dsi, "key": k_dsi, "source": "vcenter", "object_id": ds_id, "condition": "ds_inaccessible",
                     "pri": "P1", "site": ds_site, "asset": "%s · %s" % (dname, _short(vc_name)),
                     "title": "%s INACCESSIBLE" % dname,
-                    "desc": "%s · %d VMs (%d P1) affected" % (vol_name or vc_name, ds_obj["vm_count"], ds_obj["p1_count"]),
+                    "desc": "%s · %d VMs (%d P1) affected%s" % (vol_name or vc_name, ds_obj["vm_count"], ds_obj["p1_count"], (" · " + vc_stale_lbl) if vc_stale_lbl else ""),
                     "age": "Active", "since": now,
+                    "stale": fresh == "stale", "stale_label": vc_stale_lbl,
                     "ad_impact": any(v["ad_dc"] for v in ds_vms),
                     "ad_dc": next((v["name"] for v in ds_vms if v["ad_dc"]), ""),
                     "share_ds": ds_id, "target_slide": 2, "item_type": "alert",
@@ -1490,9 +1544,11 @@ def build_ops_model(
                     "id": k_ds, "key": k_ds, "source": "vcenter", "object_id": ds_id, "condition": "ds_capacity",
                     "pri": "P1" if is_c else "P2", "site": ds_site, "asset": "%s · %s" % (dname, _short(vc_name)),
                     "title": ("%s at %.0f%% (CRIT)" if is_c else "%s at %.0f%%") % (dname, used_pct),
-                    "desc": ("%s · %d VMs (%d P1) · %s" % (vol_name or vc_name, ds_obj["vm_count"], ds_obj["p1_count"], ds_obj["cap_text"])) if is_c
-                    else ("%s · >%.0f%% warn (%s)" % (vol_name or vc_name, ds_warn, ds_obj["cap_text"])),
+                    "desc": (("%s · %d VMs (%d P1) · %s" % (vol_name or vc_name, ds_obj["vm_count"], ds_obj["p1_count"], ds_obj["cap_text"])) if is_c
+                             else ("%s · >%.0f%% warn (%s)" % (vol_name or vc_name, ds_warn, ds_obj["cap_text"])))
+                    + ((" · " + vc_stale_lbl) if vc_stale_lbl else ""),
                     "age": "Active", "since": now,
+                    "stale": fresh == "stale", "stale_label": vc_stale_lbl,
                     "ad_impact": any(v["ad_dc"] for v in ds_vms) if is_c else False,
                     "ad_dc": next((v["name"] for v in ds_vms if v["ad_dc"]), "") if is_c else "",
                     "share_ds": ds_id, "target_slide": 2, "item_type": "alert",
@@ -1566,11 +1622,11 @@ def build_ops_model(
             elif cst_raw in LUN_BAD_STATES:
                 lsev, lstate = "crit", cst_raw
             elif stale:
-                lsev, lstate = "unknown", st_raw or "unknown"
+                lsev, lstate = "unknown", st_raw or "state unknown"
             elif st_raw == "online":
                 lsev, lstate = "ok", "online"
             else:
-                lsev, lstate = "unknown", st_raw or "unknown"
+                lsev, lstate = "unknown", st_raw or "state unknown"
             lun_map[lname] = {"state": lstate, "sev": lsev, "live": True}
         for lname, db_r in (db_luns or ()):
             if lname in lun_map:
@@ -1583,11 +1639,10 @@ def build_ops_model(
                 lsev = rep_sev if rep_sev in ("crit", "warn", "ok") else "ok"
                 lstate = "online"
             elif rep_sev in ("crit", "warn"):
-                lsev, lstate = rep_sev, db_st or rep_sev
-            elif rep_sev == "ok":
-                lsev, lstate = "ok", db_st or "ok"
+                lsev, lstate = rep_sev, db_st or "state unknown"
             else:
-                lsev, lstate = "unknown", db_st or "unknown"
+                # LUN online/offline state was not read: NEVER mark healthy from DB capacity "ok"
+                lsev, lstate = "unknown", db_st or "state unknown"
             lun_map[lname] = {"state": lstate, "sev": lsev, "live": False}
         names = sorted(lun_map.keys())
         cnt = len(names)
@@ -1595,7 +1650,7 @@ def build_ops_model(
             return [], 0, "", "", "", []
         label = "1 LUN" if cnt == 1 else "%d LUNs" % cnt
         worst_sev = _worst_sev(*(lun_map[n]["sev"] for n in names))
-        worst_state = "online"
+        worst_state = "state unknown"
         for want_sev in ("crit", "warn", "unknown", "ok"):
             hit = next((lun_map[n]["state"] for n in names if lun_map[n]["sev"] == want_sev), None)
             if hit is not None:
@@ -1606,12 +1661,18 @@ def build_ops_model(
 
     seen_aggrs = set()
     seen_vols = set()
+    seen_luns = set()
     seen_sm = set()
     seen_nodes = set()
     seen_clusters_ver = set()
     db_lun_rows = collections.defaultdict(list)
     for (cl, svm, vol, lun), db_lr in nal_by_lun.items():
         db_lun_rows[(cl, svm, vol)].append((lun, db_lr))
+
+    db_stale_lbl = (
+        "stale, last read %s" % (str(nal_run.get("as_of") or _fmt_utc(db_read_at, zone)))
+        if db_stale else ""
+    )
 
     if ontap_srcs:
         na_source = "live"
@@ -1621,6 +1682,7 @@ def build_ops_model(
             at = src.get("at")
             age_s = max(0.0, now - float(at)) if isinstance(at, (int, float)) else None
             fresh = _fresh_state(age_s, late_s, stale_s) if state == "ok" else "stale"
+            na_stale_lbl = ("stale, last read %s" % _fmt_utc(at, zone)) if fresh == "stale" else ""
             why = str(src.get("why") or "").strip()
             feeds_out.append({
                 "key": src_key, "kind": "ontap", "name": "ONTAP " + addr,
@@ -1633,12 +1695,13 @@ def build_ops_model(
             cl_site = _site_of_name(cl, site_pat, "")
             if state != "ok" or not snap:
                 na_why = why or "ONTAP %s not read" % addr
-                k_on = _alert_key("ontap", _slug(addr), "unreachable")
+                fail_since_raw = _iso_epoch(src.get("fail_since"))
+                k_on = _alert_key("ontap", addr.casefold(), "unreachable")
                 p1_alerts.append({
-                    "id": k_on, "key": k_on, "source": "ontap", "object_id": _slug(addr), "condition": "unreachable",
+                    "id": k_on, "key": k_on, "source": "ontap", "object_id": addr.casefold(), "condition": "unreachable",
                     "pri": "P1", "site": cl_site, "asset": _short(addr),
                     "title": "ONTAP %s unreachable" % _short(addr),
-                    "desc": na_why, "age": "Active", "since": src.get("fail_since") or now,
+                    "desc": na_why, "age": "Active", "since": fail_since_raw or now, "onset": fail_since_raw,
                     "ad_impact": False, "ad_dc": "", "target_slide": 1, "item_type": "alert",
                 })
                 continue
@@ -1654,21 +1717,20 @@ def build_ops_model(
                     "version": cl_ver,
                 })
 
-            # Live HA nodes (enriched with DB partner/model/uptime if present)
+            # Live HA nodes (enriched with DB partner/model/uptime if present; stale never improves crit/warn)
             for n in live_nodes:
                 nname = str(n.get("name") or "")
                 seen_nodes.add((cl, nname))
                 db_n = db_nodes_by_key.get((cl, nname)) or db_nodes_by_key.get(("", nname)) or {}
                 nst = str(n.get("state") or db_n.get("state") or "unknown").strip()
                 tk_txt, tk_ok, tk_bad = _takeover_info(n.get("takeover"), db_n.get("takeover"), db_n.get("st"))
-                if fresh == "stale":
-                    nsev = "unknown"
-                elif nst.lower() != "up":
-                    nsev = "crit"
+                if nst.lower() != "up":
+                    raw_nsev = "crit" if nst.lower() not in ("", "unknown") else "unknown"
                 elif tk_bad:
-                    nsev = "warn"
+                    raw_nsev = "warn"
                 else:
-                    nsev = "ok"
+                    raw_nsev = "ok"
+                nsev = _stale_sev(raw_nsev, fresh == "stale")
                 up_s = db_n.get("up_s")
                 na_nodes_out.append({
                     "node": nname, "cluster": cl, "site": cl_site or _site_of_name(nname, site_pat, ""),
@@ -1677,7 +1739,7 @@ def build_ops_model(
                     "state": nst.capitalize() if nst else "Unknown",
                     "takeover": tk_txt, "takeover_ok": tk_ok,
                     "up_days": int(round(float(up_s) / 86400.0)) if isinstance(up_s, (int, float)) else None,
-                    "sev": nsev,
+                    "sev": nsev, "stale": fresh == "stale", "stale_label": na_stale_lbl,
                 })
 
             for a in (snap.get("aggrs") or ()):
@@ -1688,7 +1750,8 @@ def build_ops_model(
                 sz, used = a.get("size"), a.get("used")
                 free_b = (sz - used) if (isinstance(sz, (int, float)) and isinstance(used, (int, float)) and sz > 0 and 0 <= used <= sz) else None
                 pct = round(100.0 * float(used) / float(sz), 1) if (isinstance(sz, (int, float)) and sz > 0 and isinstance(used, (int, float)) and 0 <= used <= sz) else None
-                asev = "unknown" if (fresh == "stale" or pct is None) else ("crit" if pct >= aggr_crit else ("warn" if pct >= aggr_warn else "ok"))
+                raw_asev = "unknown" if pct is None else ("crit" if pct >= aggr_crit else ("warn" if pct >= aggr_warn else "ok"))
+                asev = _stale_sev(raw_asev, fresh == "stale")
                 db_ag = nal_aggrs.get((cl, aname)) or {}
                 ag_g = db_ag.get("g")
                 ag_days = db_ag.get("full")
@@ -1708,41 +1771,38 @@ def build_ops_model(
                     "d97": round(float(ag_d97), 1) if isinstance(ag_d97, (int, float)) else None,
                     "days_text": ag_days_txt,
                     "expand_blocked": bool(pct is not None and pct > aggr_max_pct),
-                    "warn": aggr_warn, "crit": aggr_crit, "expand_max_pct": aggr_max_pct, "sev": asev,
+                    "warn": aggr_warn, "crit": aggr_crit, "expand_max_pct": aggr_max_pct,
+                    "sev": asev, "stale": fresh == "stale", "stale_label": na_stale_lbl,
                 })
-                k_ag = _alert_key("ontap", ag_id, "aggr_capacity")
-                if asev == "crit":
-                    p1_alerts.append({
-                        "id": k_ag, "key": k_ag, "source": "ontap", "object_id": ag_id, "condition": "aggr_capacity",
-                        "pri": "P1", "site": ag_site, "asset": "%s · %s" % (aname, cl),
-                        "title": "%s at %.0f%% (CRIT)" % (aname, pct),
-                        "desc": "ONTAP %s · %s (crit %.0f%%)" % (cl, _fmt_tb(used) + " / " + _fmt_tb(sz), aggr_crit),
-                        "age": "Active", "since": now, "ad_impact": False, "ad_dc": "",
-                        "target_slide": 1, "item_type": "alert",
-                    })
-                elif asev == "warn":
-                    p2_alerts.append({
-                        "id": k_ag, "key": k_ag, "source": "ontap", "object_id": ag_id, "condition": "aggr_capacity",
-                        "pri": "P2", "site": ag_site, "asset": "%s · %s" % (aname, cl),
-                        "title": "%s at %.0f%%" % (aname, pct),
-                        "desc": "ONTAP %s · %s (warn %.0f%%)" % (cl, _fmt_tb(used) + " / " + _fmt_tb(sz), aggr_warn),
-                        "age": "Active", "since": now, "ad_impact": False, "ad_dc": "",
-                        "target_slide": 1, "item_type": "alert",
-                    })
-                elif pct is not None and pct >= max(70.0, aggr_warn - 10.0):
-                    p3_alerts.append({
-                        "id": k_ag, "key": k_ag, "source": "ontap", "object_id": ag_id, "condition": "aggr_capacity",
-                        "pri": "P3", "site": ag_site, "asset": "%s · %s" % (aname, cl),
-                        "title": "%s capacity watch" % aname,
-                        "desc": "%s · %.0f%% used (%s)" % (cl, pct, _fmt_tb(used) + " / " + _fmt_tb(sz)),
-                        "age": "Watch", "since": now, "ad_impact": False, "ad_dc": "",
-                        "target_slide": 1, "item_type": "alert",
-                    })
 
             luns_by_vol = {}
             for l_item in (snap.get("luns") or ()):
-                if isinstance(l_item, dict) and l_item.get("volume"):
-                    luns_by_vol.setdefault((str(l_item.get("svm") or ""), str(l_item["volume"])), []).append(l_item)
+                if not isinstance(l_item, dict):
+                    continue
+                l_svm = str(l_item.get("svm") or "")
+                l_vol = str(l_item.get("volume") or "")
+                l_name = str(l_item.get("name") or l_item.get("path") or "").rsplit("/", 1)[-1]
+                if l_vol:
+                    luns_by_vol.setdefault((l_svm, l_vol), []).append(l_item)
+                if l_name:
+                    seen_luns.add((cl, l_svm, l_vol, l_name))
+                # Offline/bad LUN P1 alert comes directly from the LUN list, independent of volume inventory
+                st_raw = str(l_item.get("state") or "").strip().lower()
+                cst_raw = str(l_item.get("container_state") or "").strip().lower()
+                bad_st = st_raw if st_raw in LUN_BAD_STATES else (cst_raw if cst_raw in LUN_BAD_STATES else "")
+                if bad_st:
+                    l_site = cl_site or _site_of_name(l_svm or l_vol or l_name, site_pat, "")
+                    l_obj = _vol_id(cl, l_svm, l_vol or l_name, l_name)
+                    k_lun = _alert_key("ontap", l_obj, "lun_state")
+                    p1_alerts.append({
+                        "id": k_lun, "key": k_lun, "source": "ontap", "object_id": l_obj, "condition": "lun_state",
+                        "pri": "P1", "site": l_site, "asset": "%s · %s" % (l_vol or l_name, cl),
+                        "title": "%s LUN %s" % (l_vol or l_name, bad_st.upper()),
+                        "desc": "%s/%s · LUN %s (%s)%s" % (cl, l_svm, l_name or l_vol, bad_st, (" · " + na_stale_lbl) if na_stale_lbl else ""),
+                        "age": "Active", "since": now,
+                        "stale": fresh == "stale", "stale_label": na_stale_lbl,
+                        "ad_impact": False, "ad_dc": "", "target_slide": 1, "item_type": "alert",
+                    })
 
             for v in (snap.get("volumes") or ()):
                 if not isinstance(v, dict) or v.get("is_svm_root") is True or v.get("is_node_root") is True:
@@ -1760,16 +1820,15 @@ def build_ops_model(
                 )
                 free_b = max(0, sz - used) if (isinstance(sz, (int, float)) and isinstance(used, (int, float)) and sz > 0) else None
                 pct = round(100.0 * float(used) / float(sz), 1) if (isinstance(sz, (int, float)) and sz > 0 and isinstance(used, (int, float)) and used >= 0) else None
-                cap_sev = "unknown" if (fresh == "stale" or pct is None) else ("crit" if pct >= vol_crit else ("warn" if pct >= vol_warn else "ok"))
-                vsev = cap_sev
+                raw_cap_sev = "unknown" if pct is None else ("crit" if pct >= vol_crit else ("warn" if pct >= vol_warn else "ok"))
+                cap_sev = _stale_sev(raw_cap_sev, fresh == "stale")
+                vol_own_sev = cap_sev
                 if snap_overflow:
-                    vsev = _worst_sev(vsev, "crit")
+                    vol_own_sev = _worst_sev(vol_own_sev, "crit")
                 elif snap_sev == "warn":
-                    vsev = _worst_sev(vsev, "warn")
+                    vol_own_sev = _worst_sev(vol_own_sev, "warn")
                 if str(v.get("state") or "").lower() in ("offline", "restricted", "error"):
-                    vsev = "crit"
-                if lun_sev in ("crit", "warn"):
-                    vsev = _worst_sev(vsev, lun_sev)
+                    vol_own_sev = "crit"
                 linked_dss = ds_by_vol_key.get(key) or []
                 linked_ds = linked_dss[0] if linked_dss else None
                 v_vms, v_p1 = _dedup_ds_vm_totals(linked_dss)
@@ -1784,7 +1843,8 @@ def build_ops_model(
                     days_warn=db_days_warn, days_crit=db_days_crit,
                 )
                 if v_days_sev in ("crit", "warn"):
-                    vsev = _worst_sev(vsev, v_days_sev)
+                    vol_own_sev = _worst_sev(vol_own_sev, v_days_sev)
+                vsev = _worst_sev(vol_own_sev, lun_sev) if lun_sev in ("crit", "warn") else vol_own_sev
                 proto = "VMFS LUN" if (lun_names or any((ld.get("backed_by") or {}).get("is_san") for ld in linked_dss)) else ("NFS" if (v.get("junction") or linked_dss) else "Volume")
                 v_site = str(db_v.get("site") or "") or cl_site or _site_of_name(svm or vname, site_pat, "")
                 vols_out.append({
@@ -1808,19 +1868,9 @@ def build_ops_model(
                     "ds_name": ", ".join(ld["name"] for ld in linked_dss) if linked_dss else "—",
                     "vm_count": v_vms,
                     "p1_count": v_p1,
-                    "sev": vsev,
+                    "sev": vsev, "_vol_own_sev": vol_own_sev,
+                    "stale": fresh == "stale", "stale_label": na_stale_lbl,
                 })
-                if lun_sev == "crit":
-                    bad_luns = [ls["name"] for ls in lun_states if ls["sev"] == "crit"]
-                    k_lun = _alert_key("ontap", vid, "lun_state")
-                    p1_alerts.append({
-                        "id": k_lun, "key": k_lun, "source": "ontap", "object_id": vid, "condition": "lun_state",
-                        "pri": "P1", "site": v_site, "asset": "%s · %s" % (vname, cl),
-                        "title": "%s LUN %s" % (vname, lun_state.upper()),
-                        "desc": "%s/%s · %s (%s)" % (cl, svm, lun_label, ", ".join(bad_luns)[:80]),
-                        "age": "Active", "since": now, "ad_impact": False, "ad_dc": "",
-                        "target_slide": 1, "item_type": "alert",
-                    })
 
             for sm in (snap.get("snapmirror") or ()):
                 if not isinstance(sm, dict):
@@ -1857,24 +1907,45 @@ def build_ops_model(
                     "limit_text": "%gh" % sm_warn_h,
                     "state": st_s, "healthy": healthy, "health_label": sm_health, "sev": sm_sev,
                     "why": str(sm.get("why") or ""),
+                    "stale": fresh == "stale", "stale_label": na_stale_lbl,
                 }
                 sm_out.append(sm_obj)
                 if sm_sev in ("crit", "warn"):
                     is_p1 = sm_sev == "crit"
-                    k_sm = _alert_key("ontap", sm_id, "snapmirror")
+                    sm_full_obj = "%s|%s" % (cl.casefold(), dst_p)
+                    k_sm = _alert_key("ontap", sm_full_obj, "snapmirror")
                     (p1_alerts if is_p1 else p2_alerts).append({
-                        "id": k_sm, "key": k_sm, "source": "ontap", "object_id": sm_id, "condition": "snapmirror",
+                        "id": k_sm, "key": k_sm, "source": "ontap", "object_id": sm_full_obj, "condition": "snapmirror",
                         "pri": "P1" if is_p1 else "P2", "site": cl_site, "asset": dst_p or cl,
                         "title": "SnapMirror %s %s (%s)" % (sm_health, lag_txt, dst_p.split(":")[-1] if ":" in dst_p else dst_p),
-                        "desc": "%s → %s · %s" % (src_p, dst_p, sm_obj["why"] or st_s),
-                        "age": lag_txt, "since": now, "ad_impact": False, "ad_dc": "",
-                        "target_slide": 1, "item_type": "alert",
+                        "desc": "%s → %s · %s%s" % (src_p, dst_p, sm_obj["why"] or st_s, (" · " + na_stale_lbl) if na_stale_lbl else ""),
+                        "age": lag_txt, "since": now,
+                        "stale": fresh == "stale", "stale_label": na_stale_lbl,
+                        "ad_impact": False, "ad_dc": "", "target_slide": 1, "item_type": "alert",
                     })
 
-    # Merge any NetApp DB aggregates, volumes, SnapMirror, HA nodes, cluster versions not covered by live ONTAP
+    # Merge any NetApp DB aggregates, volumes, LUNs, SnapMirror, HA nodes, cluster versions not covered by live ONTAP
     if isinstance(nal_shown, dict) and (nal_shown.get("aggrs") or nal_shown.get("volumes") or nal_parts):
         if na_source == "none":
             na_source = "report_db"
+        for (l_cl, l_svm, l_vol, l_name), db_lr in nal_by_lun.items():
+            if (l_cl, l_svm, l_vol, l_name) in seen_luns:
+                continue
+            db_lst = str((db_lr or {}).get("state") or "").strip().lower()
+            if db_lst in LUN_BAD_STATES:
+                seen_luns.add((l_cl, l_svm, l_vol, l_name))
+                l_site = str((db_lr or {}).get("site") or "") or _site_of_name(l_cl or l_svm, site_pat, "")
+                l_obj = _vol_id(l_cl, l_svm, l_vol or l_name, l_name)
+                k_lun = _alert_key("ontap", l_obj, "lun_state")
+                p1_alerts.append({
+                    "id": k_lun, "key": k_lun, "source": "ontap", "object_id": l_obj, "condition": "lun_state",
+                    "pri": "P1", "site": l_site, "asset": "%s · %s" % (l_vol or l_name, l_cl),
+                    "title": "%s LUN %s" % (l_vol or l_name, db_lst.upper()),
+                    "desc": "%s/%s · LUN %s (%s)%s" % (l_cl, l_svm, l_name, db_lst, (" · " + db_stale_lbl) if db_stale_lbl else ""),
+                    "age": "Active", "since": now,
+                    "stale": db_stale, "stale_label": db_stale_lbl,
+                    "ad_impact": False, "ad_dc": "", "target_slide": 1, "item_type": "alert",
+                })
         for a in (nal_shown.get("aggrs") or ()):
             if not isinstance(a, dict):
                 continue
@@ -1899,7 +1970,8 @@ def build_ops_model(
                 "d97": round(float(a["d97"]), 1) if isinstance(a.get("d97"), (int, float)) else None,
                 "days_text": _fmt_days(a.get("full")) if a.get("full") is not None else (a.get("rate_why") or "—"),
                 "expand_blocked": bool(pct is not None and pct > aggr_max_pct),
-                "warn": db_aggr_warn, "crit": db_aggr_crit, "expand_max_pct": aggr_max_pct, "sev": asev,
+                "warn": db_aggr_warn, "crit": db_aggr_crit, "expand_max_pct": aggr_max_pct,
+                "sev": asev, "stale": db_stale, "stale_label": db_stale_lbl,
             })
         for v in (nal_shown.get("volumes") or ()):
             if not isinstance(v, dict):
@@ -1923,16 +1995,15 @@ def build_ops_model(
             pct_sev = "unknown" if pct is None else ("crit" if pct >= db_vol_crit else ("warn" if pct >= db_vol_warn else "ok"))
             rep_sev = st_map_rep.get(str(v.get("st") or "").lower(), "")
             lun_names, lun_count, lun_label, lun_sev, lun_state, lun_states = _lun_summary((), db_lun_rows.get(key), stale=False)
-            sevs = [pct_sev]
+            own_sevs = [pct_sev]
             if d_sev in ("crit", "warn"):
-                sevs.append(d_sev)
+                own_sevs.append(d_sev)
             if rep_sev in ("crit", "warn"):
-                sevs.append(rep_sev)
+                own_sevs.append(rep_sev)
             elif rep_sev == "unknown" and pct is None:
-                sevs.append("unknown")
-            if lun_sev in ("crit", "warn"):
-                sevs.append(lun_sev)
-            vsev = _worst_sev(*sevs)
+                own_sevs.append("unknown")
+            vol_own_sev = _worst_sev(*own_sevs)
+            vsev = _worst_sev(vol_own_sev, lun_sev) if lun_sev in ("crit", "warn") else vol_own_sev
             linked_dss = ds_by_vol_key.get(key) or []
             linked_ds = linked_dss[0] if linked_dss else None
             v_vms, v_p1 = _dedup_ds_vm_totals(linked_dss)
@@ -1963,7 +2034,8 @@ def build_ops_model(
                 "ds_name": ", ".join(ld["name"] for ld in linked_dss) if linked_dss else "—",
                 "vm_count": v_vms,
                 "p1_count": v_p1,
-                "sev": vsev,
+                "sev": vsev, "_vol_own_sev": vol_own_sev,
+                "stale": db_stale, "stale_label": db_stale_lbl,
             })
         if isinstance(nal_parts.get("snapmirror"), dict):
             for s in (nal_parts["snapmirror"].get("rows") or ()):
@@ -2010,18 +2082,21 @@ def build_ops_model(
                     "healthy": sm_healthy,
                     "health_label": sm_word,
                     "sev": sm_sev, "why": str(s.get("why") or ""),
+                    "stale": db_stale, "stale_label": db_stale_lbl,
                 }
                 sm_out.append(sm_obj)
                 if sm_sev in ("crit", "warn"):
                     is_p1 = sm_sev == "crit"
-                    k_sm = _alert_key("ontap", sm_id, "snapmirror")
+                    sm_full_obj = "%s|%s" % (sm_cl.casefold(), sm_dst)
+                    k_sm = _alert_key("ontap", sm_full_obj, "snapmirror")
                     (p1_alerts if is_p1 else p2_alerts).append({
-                        "id": k_sm, "key": k_sm, "source": "ontap", "object_id": sm_id, "condition": "snapmirror",
+                        "id": k_sm, "key": k_sm, "source": "ontap", "object_id": sm_full_obj, "condition": "snapmirror",
                         "pri": "P1" if is_p1 else "P2", "site": sm_site, "asset": sm_dst or sm_cl,
                         "title": "SnapMirror %s %s (%s)" % (sm_word, lag_txt, sm_dst.split(":")[-1] if ":" in sm_dst else sm_dst),
-                        "desc": "%s → %s · %s" % (sm_obj["src"], sm_dst, sm_obj["why"] or sm_st_s),
-                        "age": lag_txt, "since": now, "ad_impact": False, "ad_dc": "",
-                        "target_slide": 1, "item_type": "alert",
+                        "desc": "%s → %s · %s%s" % (sm_obj["src"], sm_dst, sm_obj["why"] or sm_st_s, (" · " + db_stale_lbl) if db_stale_lbl else ""),
+                        "age": lag_txt, "since": now,
+                        "stale": db_stale, "stale_label": db_stale_lbl,
+                        "ad_impact": False, "ad_dc": "", "target_slide": 1, "item_type": "alert",
                     })
         for nr in (db_nodes_part.get("rows") or ()):
             if not isinstance(nr, dict) or not nr.get("node"):
@@ -2042,7 +2117,7 @@ def build_ops_model(
                 "takeover": tk_txt,
                 "takeover_ok": tk_ok,
                 "up_days": int(round(float(up_s) / 86400.0)) if isinstance(up_s, (int, float)) else None,
-                "sev": n_sev,
+                "sev": n_sev, "stale": db_stale, "stale_label": db_stale_lbl,
             })
         db_cl_part = nal_parts.get("clusters") if isinstance(nal_parts.get("clusters"), dict) else {}
         for cr in (db_cl_part.get("rows") or ()):
@@ -2194,6 +2269,135 @@ def build_ops_model(
     na_nodes_out.sort(key=lambda n: ({"crit": 0, "warn": 1, "unknown": 2, "ok": 3}.get(n["sev"], 4), n["node"].lower()))
     snap_overflow_cnt = sum(1 for v in vols_out if v.get("snap_overflow"))
 
+    # One alert source for NetApp: every crit/warn the NetApp tab shows (live AND DB-only) appears in Overview alerts
+    for ag in aggrs_out:
+        k_ag = _alert_key("ontap", ag["id"], "aggr_capacity")
+        st_suf = (" · " + ag["stale_label"]) if ag.get("stale_label") else ""
+        if ag["sev"] == "crit":
+            pct_s = ("at %.0f%% (CRIT)" % ag["pct"]) if ag["pct"] is not None else "CRITICAL"
+            p1_alerts.append({
+                "id": k_ag, "key": k_ag, "source": "ontap", "object_id": ag["id"], "condition": "aggr_capacity",
+                "pri": "P1", "site": ag["site"], "asset": "%s · %s" % (ag["name"], ag["cluster"]),
+                "title": "%s %s" % (ag["name"], pct_s),
+                "desc": "ONTAP %s · %s (crit %.0f%%)%s" % (ag["cluster"], ag["cap_text"], ag["crit"], st_suf),
+                "age": "Active", "since": now, "stale": bool(ag.get("stale")), "stale_label": ag.get("stale_label", ""),
+                "ad_impact": False, "ad_dc": "", "target_slide": 1, "item_type": "alert",
+            })
+        elif ag["sev"] == "warn":
+            pct_s = ("at %.0f%%" % ag["pct"]) if ag["pct"] is not None else "WARNING"
+            p2_alerts.append({
+                "id": k_ag, "key": k_ag, "source": "ontap", "object_id": ag["id"], "condition": "aggr_capacity",
+                "pri": "P2", "site": ag["site"], "asset": "%s · %s" % (ag["name"], ag["cluster"]),
+                "title": "%s %s" % (ag["name"], pct_s),
+                "desc": "ONTAP %s · %s (warn %.0f%%)%s" % (ag["cluster"], ag["cap_text"], ag["warn"], st_suf),
+                "age": "Active", "since": now, "stale": bool(ag.get("stale")), "stale_label": ag.get("stale_label", ""),
+                "ad_impact": False, "ad_dc": "", "target_slide": 1, "item_type": "alert",
+            })
+        elif ag["sev"] == "ok" and ag["pct"] is not None and not ag.get("stale") and ag["pct"] >= max(70.0, ag["warn"] - 10.0):
+            p3_alerts.append({
+                "id": k_ag, "key": k_ag, "source": "ontap", "object_id": ag["id"], "condition": "aggr_capacity",
+                "pri": "P3", "site": ag["site"], "asset": "%s · %s" % (ag["name"], ag["cluster"]),
+                "title": "%s capacity watch" % ag["name"],
+                "desc": "%s · %.0f%% used (%s)" % (ag["cluster"], ag["pct"], ag["cap_text"]),
+                "age": "Watch", "since": now, "ad_impact": False, "ad_dc": "",
+                "target_slide": 1, "item_type": "alert",
+            })
+
+    for vol in vols_out:
+        v_own = vol.pop("_vol_own_sev", vol.get("sev"))
+        v_emit_sev = v_own if v_own in ("crit", "warn") else (vol["sev"] if (vol["sev"] == "warn" and vol.get("lun_sev") == "warn") else "")
+        if v_emit_sev in ("crit", "warn"):
+            is_c = v_emit_sev == "crit"
+            k_vl = _alert_key("ontap", vol["id"], "vol_health")
+            st_suf = (" · " + vol["stale_label"]) if vol.get("stale_label") else ""
+            v_pct_s = ("at %.0f%%" % vol["pct"]) if vol["pct"] is not None else ("overflow" if vol.get("snap_overflow") else "critical" if is_c else "warning")
+            v_bits = [vol["cap_text"]]
+            if vol.get("snap_overflow"):
+                v_bits.append(vol.get("snap_note") or "snapshot overflow")
+            if vol.get("days_sev") in ("crit", "warn") and vol.get("days_text"):
+                v_bits.append("runway " + vol["days_text"])
+            (p1_alerts if is_c else p2_alerts).append({
+                "id": k_vl, "key": k_vl, "source": "ontap", "object_id": vol["id"], "condition": "vol_health",
+                "pri": "P1" if is_c else "P2", "site": vol["site"], "asset": "%s · %s" % (vol["name"], vol["cluster"]),
+                "title": "%s %s%s" % (vol["name"], v_pct_s, " (CRIT)" if is_c else ""),
+                "desc": "%s/%s · %s%s" % (vol["cluster"], vol["svm"], " · ".join(v_bits), st_suf),
+                "age": "Active", "since": now, "stale": bool(vol.get("stale")), "stale_label": vol.get("stale_label", ""),
+                "ad_impact": False, "ad_dc": "", "target_slide": 1, "item_type": "alert",
+            })
+
+    for nd in na_nodes_out:
+        if nd["sev"] in ("crit", "warn"):
+            is_c = nd["sev"] == "crit"
+            nd_id = _chain_id(nd["cluster"], nd["node"])
+            k_nd = _alert_key("ontap", nd_id, "node_health")
+            st_suf = (" · " + nd["stale_label"]) if nd.get("stale_label") else ""
+            (p1_alerts if is_c else p2_alerts).append({
+                "id": k_nd, "key": k_nd, "source": "ontap", "object_id": nd_id, "condition": "node_health",
+                "pri": "P1" if is_c else "P2", "site": nd["site"], "asset": "%s · %s" % (nd["node"], nd["cluster"]),
+                "title": "%s HA %s" % (nd["node"], nd["state"] if is_c else ("takeover " + nd["takeover"])),
+                "desc": "ONTAP %s · state %s · takeover %s%s" % (nd["cluster"], nd["state"], nd["takeover"], st_suf),
+                "age": "Active", "since": now, "stale": bool(nd.get("stale")), "stale_label": nd.get("stale_label", ""),
+                "ad_impact": False, "ad_dc": "", "target_slide": 1, "item_type": "alert",
+            })
+
+    for dr in disk_rows_out:
+        if dr["sev"] in ("crit", "warn"):
+            is_c = dr["sev"] == "crit"
+            dk_id = _chain_id(dr["cluster"], dr["node"])
+            k_dk = _alert_key("ontap", dk_id, "disk_health")
+            st_suf = (" · " + db_stale_lbl) if db_stale_lbl else ""
+            (p1_alerts if is_c else p2_alerts).append({
+                "id": k_dk, "key": k_dk, "source": "ontap", "object_id": dk_id, "condition": "disk_health",
+                "pri": "P1" if is_c else "P2", "site": dr["site"], "asset": "%s · %s" % (dr["node"], dr["cluster"]),
+                "title": "%s disks: %d failed, %d spares" % (dr["node"], dr["failed"], dr["spares"]),
+                "desc": "ONTAP %s · %s%s" % (dr["cluster"], dr["why"] or "Disk/spare warning", st_suf),
+                "age": "Active", "since": now, "stale": db_stale, "stale_label": db_stale_lbl,
+                "ad_impact": False, "ad_dc": "", "target_slide": 1, "item_type": "alert",
+            })
+
+    for er in ems_rows_out:
+        if er["sev"] in ("crit", "warn"):
+            is_c = er["sev"] == "crit"
+            em_id = _chain_id(er["cluster"], er["node"], er["ev"])
+            k_em = _alert_key("ontap", em_id, "ems")
+            st_suf = (" · " + db_stale_lbl) if db_stale_lbl else ""
+            (p1_alerts if is_c else p2_alerts).append({
+                "id": k_em, "key": k_em, "source": "ontap", "object_id": em_id, "condition": "ems",
+                "pri": "P1" if is_c else "P2", "site": er["site"], "asset": "%s · %s" % (er["node"] or er["cluster"], er["cluster"]),
+                "title": "EMS %s: %s (%dx)" % (er["sev_label"], er["ev"], er["n"]),
+                "desc": "%s · %s%s" % (er["cluster"], _clean(er["msg"], 160) or er["ev"], st_suf),
+                "age": er["shown"] or "Active", "since": _iso_epoch(er.get("t")) or now,
+                "stale": db_stale, "stale_label": db_stale_lbl,
+                "ad_impact": False, "ad_dc": "", "target_slide": 1, "item_type": "alert",
+            })
+
+    for vr in na_versions_out:
+        if vr["sev"] == "warn":
+            k_vr = _alert_key("ontap", vr["cluster"], "version_drift")
+            p2_alerts.append({
+                "id": k_vr, "key": k_vr, "source": "ontap", "object_id": vr["cluster"], "condition": "version_drift",
+                "pri": "P2", "site": vr["site"], "asset": vr["cluster"],
+                "title": "%s ONTAP version drift (%s)" % (vr["cluster"], vr["version"]),
+                "desc": vr["note"], "age": "Active", "since": now,
+                "ad_impact": False, "ad_dc": "", "target_slide": 1, "item_type": "alert",
+            })
+
+    for pr in perf_rows_out:
+        if pr["sev"] in ("crit", "warn"):
+            is_c = pr["sev"] == "crit"
+            pr_id = _chain_id(pr["cluster"], pr["svm"], pr["vol"])
+            k_pr = _alert_key("ontap", pr_id, "perf_latency")
+            st_suf = (" · " + db_stale_lbl) if db_stale_lbl else ""
+            lat_txt = ("%.1f ms" % pr["lat"]) if pr["lat"] is not None else "high latency"
+            (p1_alerts if is_c else p2_alerts).append({
+                "id": k_pr, "key": k_pr, "source": "ontap", "object_id": pr_id, "condition": "perf_latency",
+                "pri": "P1" if is_c else "P2", "site": pr["site"], "asset": "%s · %s" % (pr["vol"], pr["cluster"]),
+                "title": "%s latency %s" % (pr["vol"], lat_txt),
+                "desc": "%s/%s · %s IOPS%s" % (pr["cluster"], pr["svm"], pr["iops"] if pr["iops"] is not None else "—", st_suf),
+                "age": "Active", "since": now, "stale": db_stale, "stale_label": db_stale_lbl,
+                "ad_impact": False, "ad_dc": "", "target_slide": 1, "item_type": "alert",
+            })
+
     # Collect distinct sites across VI & NetApp for the site filter bar
     all_sites = sorted({
         s for s in (
@@ -2261,11 +2465,41 @@ def build_ops_model(
 
     p1_alerts, p2_alerts, p3_alerts = _dedup_alerts(p1_alerts, p2_alerts, p3_alerts)
 
-    # Apply persisted Acknowledge / Snooze state (read-only snapshot; never writes on read)
+    # Bind each active alert to its instance onset time (first_seen) and reconcile persisted Ack/Snooze state
+    active_by_key = {}
+    for _a in p1_alerts + p2_alerts + p3_alerts:
+        explicit_onset = _a.pop("onset", None)
+        if isinstance(explicit_onset, (int, float)) and math.isfinite(float(explicit_onset)) and float(explicit_onset) > 0:
+            fs = float(explicit_onset)
+        elif alert_store is not None:
+            fs = alert_store.track_first_seen(_a["key"], now)
+        else:
+            fs = float(_a.get("since") or now)
+        _a["first_seen"] = fs
+        if explicit_onset is None:
+            _a["since"] = fs
+        active_by_key[_a["key"]] = _a
+
     raw_states = alert_states if isinstance(alert_states, dict) else {}
     raw_history = alert_history if isinstance(alert_history, dict) else {}
+    alert_state_unreadable = False
+    reopened_now = {}
     if alert_store is not None and alert_states is None:
         raw_states, store_hist = alert_store.snapshot(now=now)
+        alert_state_unreadable = bool(alert_store.unreadable)
+        if alert_state_unreadable:
+            raw_states = {}
+        elif reconcile_alerts:
+            build_succeeded = any(f.get("state") == "ok" for f in feeds_out) or (
+                isinstance(nal_shown, dict) and not nal_msg
+                and bool(nal_shown.get("aggrs") or nal_shown.get("volumes") or nal_parts)
+            )
+            raw_states, store_hist, reopened_now = alert_store.reconcile(
+                active_by_key, now=now, drop_absent=build_succeeded,
+            )
+            alert_state_unreadable = bool(alert_store.unreadable)
+            if alert_state_unreadable:
+                raw_states = {}
         if alert_history is None:
             raw_history = store_hist
 
@@ -2277,7 +2511,8 @@ def build_ops_model(
         a["sev_css"] = ALERT_SEV_CSS.get(pri, "info")
         a.setdefault("asset", a.get("site") or "")
         key = a["key"]
-        rec = raw_states.get(key) if isinstance(raw_states, dict) else None
+        cur_fs = float(a.get("first_seen") or a.get("since") or now)
+        rec = raw_states.get(key) if (isinstance(raw_states, dict) and not alert_state_unreadable) else None
         hist_rows = list(raw_history.get(key) or ()) if isinstance(raw_history, dict) else []
 
         state = "open"
@@ -2288,59 +2523,71 @@ def build_ops_model(
         snooze_info = None
         expired_at = None
 
-        if isinstance(rec, dict) and rec.get("action") in ("ack", "snooze"):
-            rec_act = rec["action"]
-            rec_who = str(rec.get("who") or "")
-            rec_who_short = _short_actor(rec_who)
-            rec_at = float(rec.get("at") or 0)
-            rec_note = str(rec.get("note") or "")
-            saved_sev = str(rec.get("sev") or "")
-            saved_rank = int(rec.get("sev_rank") or ALERT_SEV_RANK.get(saved_sev, 0))
-            rec_until = rec.get("until")
-            is_expired = (
-                rec_act == "snooze"
-                and isinstance(rec_until, (int, float))
-                and float(rec_until) <= now
+        if key in reopened_now:
+            state = "reopened"
+            handled = False
+            reopened = True
+            reopen_reason = reopened_now[key]["reason"]
+        elif isinstance(rec, dict) and rec.get("action") in ("ack", "snooze"):
+            rec_fs = rec.get("first_seen")
+            same_instance = (
+                isinstance(rec_fs, (int, float))
+                and math.isfinite(float(rec_fs))
+                and abs(float(rec_fs) - cur_fs) <= 1.0
             )
-            if is_expired:
-                expired_at = float(rec_until)
-                state = "open"
-                handled = False
-            elif saved_rank > 0 and cur_rank > saved_rank:
-                state = "reopened"
-                handled = False
-                reopened = True
-                reopen_reason = "Severity worsened (%s → %s)" % (saved_sev or "lower", pri)
-            elif rec_act == "snooze" and isinstance(rec_until, (int, float)) and float(rec_until) > now:
-                rem_s = max(0, int(round(float(rec_until) - now)))
-                state = "snoozed"
-                handled = True
-                snooze_info = {
-                    "who": rec_who,
-                    "who_short": rec_who_short,
-                    "at": rec_at,
-                    "at_text": _fmt_utc(rec_at, zone),
-                    "at_hm": _fmt_hm(rec_at, zone),
-                    "until": float(rec_until),
-                    "until_text": _fmt_utc(rec_until, zone),
-                    "until_hm": _fmt_hm(rec_until, zone),
-                    "remaining_s": rem_s,
-                    "countdown": _fmt_dur(rem_s) or "<1m",
-                    "note": rec_note,
-                    "sev": saved_sev,
-                }
-            elif rec_act == "ack":
-                state = "ack"
-                handled = True
-                ack_info = {
-                    "who": rec_who,
-                    "who_short": rec_who_short,
-                    "at": rec_at,
-                    "at_text": _fmt_utc(rec_at, zone),
-                    "at_hm": _fmt_hm(rec_at, zone),
-                    "note": rec_note,
-                    "sev": saved_sev,
-                }
+            if same_instance:
+                rec_act = rec["action"]
+                rec_who = str(rec.get("who") or "")
+                rec_who_short = _short_actor(rec_who)
+                rec_at = float(rec.get("at") or 0)
+                rec_note = str(rec.get("note") or "")
+                saved_sev = str(rec.get("sev") or "")
+                saved_rank = int(rec.get("sev_rank") or ALERT_SEV_RANK.get(saved_sev, 0))
+                rec_until = rec.get("until")
+                is_expired = (
+                    rec_act == "snooze"
+                    and isinstance(rec_until, (int, float))
+                    and float(rec_until) <= now
+                )
+                if is_expired:
+                    expired_at = float(rec_until)
+                    state = "open"
+                    handled = False
+                elif saved_rank > 0 and cur_rank > saved_rank:
+                    state = "reopened"
+                    handled = False
+                    reopened = True
+                    reopen_reason = "reopened: worse (%s -> %s)" % (saved_sev or "lower", pri)
+                elif rec_act == "snooze" and isinstance(rec_until, (int, float)) and float(rec_until) > now:
+                    rem_s = max(0, int(round(float(rec_until) - now)))
+                    state = "snoozed"
+                    handled = True
+                    snooze_info = {
+                        "who": rec_who,
+                        "who_short": rec_who_short,
+                        "at": rec_at,
+                        "at_text": _fmt_utc(rec_at, zone),
+                        "at_hm": _fmt_hm(rec_at, zone),
+                        "until": float(rec_until),
+                        "until_text": _fmt_utc(rec_until, zone),
+                        "until_hm": _fmt_hm(rec_until, zone),
+                        "remaining_s": rem_s,
+                        "countdown": _fmt_dur(rem_s) or "<1m",
+                        "note": rec_note,
+                        "sev": saved_sev,
+                    }
+                elif rec_act == "ack":
+                    state = "ack"
+                    handled = True
+                    ack_info = {
+                        "who": rec_who,
+                        "who_short": rec_who_short,
+                        "at": rec_at,
+                        "at_text": _fmt_utc(rec_at, zone),
+                        "at_hm": _fmt_hm(rec_at, zone),
+                        "note": rec_note,
+                        "sev": saved_sev,
+                    }
 
         timeline = []
         for hr in hist_rows:
@@ -2363,23 +2610,27 @@ def build_ops_model(
             elif hact == "undo":
                 htitle = "Undone by %s" % hwho
                 hdet = hnote or "Returned to open list"
+            elif hact == "reopened":
+                htitle = "Re-opened: worse"
+                hdet = hnote or str(hr.get("reason") or "reopened: worse")
             else:
                 continue
             timeline.append({
-                "at": hts, "ord": 2,
+                "at": hts, "ord": 4 if hact == "reopened" else 2,
                 "time_hm": _fmt_hm(hts, zone), "time_text": _fmt_utc(hts, zone),
                 "kind": hact, "title": htitle, "detail": hdet, "who": hwho, "note": hnote,
             })
 
-        if reopened and isinstance(rec, dict):
-            prev_word = "acknowledged" if rec.get("action") == "ack" else "snoozed"
+        if reopened and not any(e["kind"] == "reopened" and abs(e["at"] - now) < 2.0 for e in timeline):
+            prev_src = reopened_now.get(key) or (rec if isinstance(rec, dict) else {})
+            prev_word = "acknowledged" if prev_src.get("prev_action", prev_src.get("action")) == "ack" else "snoozed"
             timeline.append({
                 "at": now, "ord": 4,
                 "time_hm": _fmt_hm(now, zone), "time_text": _fmt_utc(now, zone),
                 "kind": "reopened",
-                "title": "Re-opened automatically",
-                "detail": "%s (was %s by %s)" % (reopen_reason, prev_word, _short_actor(rec.get("who") or "")),
-                "who": "system", "note": "",
+                "title": "Re-opened: worse",
+                "detail": "%s (was %s by %s)" % (reopen_reason, prev_word, _short_actor(prev_src.get("prev_who", prev_src.get("who")) or "")),
+                "who": "system", "note": reopen_reason,
             })
         elif expired_at is not None:
             timeline.append({
@@ -2602,6 +2853,7 @@ def build_ops_model(
     ]
 
     return {
+        "model_version": OPS_MODEL_VERSION,
         "now": now,
         "as_of": _fmt_utc(now, zone),
         "zone": zone,
@@ -2690,6 +2942,8 @@ def build_ops_model(
             "p2": p2_alerts,
             "p3": p3_alerts,
             "items": all_alerts,
+            "state_unreadable": alert_state_unreadable,
+            "state_banner": ALERT_STATE_UNREADABLE_BANNER if alert_state_unreadable else "",
             "counts": {
                 "open": len(active_p1) + len(active_p2) + len(active_p3),
                 "p1": len(active_p1),
@@ -2860,7 +3114,15 @@ class OpsFeedback(object):
 
 
 class AlertStateSaveError(OSError):
-    """Raised when saving ops-alert-state.json fails (temp write, fsync, replace, or directory fsync)."""
+    """Raised when saving ops-alert-state.json or ops-alert-audit.jsonl fails."""
+
+
+class AlertStateUnreadableError(AlertStateSaveError):
+    """Raised when ops-alert-state.json exists but cannot be read or validated."""
+
+
+class AlertChangedError(ValueError):
+    """Raised when a target alert is absent from the live model or its severity differs from what the client saw."""
 
 
 class AlertRateLimiter(object):
@@ -3029,6 +3291,9 @@ class OpsAlertStore(object):
         self.audit = OpsAlertAuditLog(os.path.join(folder, "ops-alert-audit.jsonl"), portal_log=portal_log)
         self.stamp = object()
         self.state = self._empty_state()
+        self.unreadable = False
+        self.unreadable_error = ""
+        self.seen_first_seen = {}
         try:
             self.reload()
         except (OSError, ValueError):
@@ -3063,12 +3328,15 @@ class OpsAlertStore(object):
             else:
                 until = None
             at_val = float(v.get("at") or 0)
+            fs_raw = v.get("first_seen")
+            fs_val = float(fs_raw) if (isinstance(fs_raw, (int, float)) and not isinstance(fs_raw, bool) and math.isfinite(float(fs_raw)) and float(fs_raw) > 0) else None
             clean[key] = {
                 "key": key,
                 "action": act,
                 "who": _clean(v.get("who") or "", 160),
                 "at": at_val,
                 "at_iso": _clean(v.get("at_iso") or (_iso_utc_ts(at_val) if at_val > 0 else ""), 40),
+                "first_seen": fs_val,
                 "note": _clean(v.get("note") or "", ALERT_NOTE_MAX),
                 "sev": sev,
                 "sev_rank": ALERT_SEV_RANK[sev],
@@ -3089,15 +3357,26 @@ class OpsAlertStore(object):
             if not stat.S_ISREG(st.st_mode):
                 raise ValueError("ops-alert-state.json is not a regular file")
             stamp = (st.st_ino, st.st_ctime_ns, st.st_size)
-            if stamp == self.stamp:
+            if stamp == self.stamp and not self.unreadable:
                 return
             with open(self.path, "rb") as fh:
                 raw = fh.read()
             self.state = self._validate_state(json.loads(raw.decode("utf-8")))
             self.stamp = stamp
+            self.unreadable = False
+            self.unreadable_error = ""
         except FileNotFoundError:
             self.stamp = None
             self.state = self._empty_state()
+            self.unreadable = False
+            self.unreadable_error = ""
+        except (OSError, ValueError) as exc:
+            # Store unreadable/corrupt: clear cache so NOTHING is suppressed
+            self.stamp = object()
+            self.state = self._empty_state()
+            self.unreadable = True
+            self.unreadable_error = str(exc)
+            raise AlertStateUnreadableError("%s (%s)" % (ALERT_STATE_UNREADABLE_BANNER, exc)) from exc
 
     def reload(self):
         """Force a read-only reload of ops-alert-state.json from disk (never writes)."""
@@ -3106,15 +3385,126 @@ class OpsAlertStore(object):
             self._reload_locked()
             return dict(self.state["alerts"])
 
+    def track_first_seen(self, key, now):
+        """Return stable onset timestamp (first_seen) for an active alert without an explicit source onset."""
+        with self.lock:
+            if key in self.seen_first_seen:
+                return self.seen_first_seen[key]
+            if not self.unreadable:
+                rec = self.state["alerts"].get(key)
+                if isinstance(rec, dict) and isinstance(rec.get("first_seen"), (int, float)) and float(rec["first_seen"]) > 0:
+                    fs = float(rec["first_seen"])
+                    self.seen_first_seen[key] = fs
+                    return fs
+            fs = float(now)
+            self.seen_first_seen[key] = fs
+            return fs
+
     def snapshot(self, now=None):
-        """Read current alert state map and per-key audit history without writing to disk."""
+        """Read current alert state map and per-key audit history without writing to disk.
+        If the store file is unreadable or corrupt, clears cache and suppresses NOTHING."""
         with self.lock:
             try:
                 self._reload_locked()
             except (OSError, ValueError):
-                pass
+                return {}, self.audit.history_by_key()
             states = {k: dict(v) for k, v in self.state["alerts"].items()}
         return states, self.audit.history_by_key()
+
+    def reconcile(self, active_by_key, now=None, drop_absent=True):
+        """Drop entries absent from a successful build or from a prior outage instance,
+        and permanently delete worsened entries (writing 'reopened: worse' audit line BEFORE rename)."""
+        cur = float(self.now_fn() if now is None else now)
+        reopened_now = {}
+        with self.lock:
+            try:
+                self._reload_locked()
+            except (OSError, ValueError):
+                return {}, self.audit.history_by_key(), {}
+
+            new_alerts = {}
+            audit_rows = []
+            changed = False
+            at_iso = _iso_utc_ts(cur)
+
+            for ek, ev in self.state["alerts"].items():
+                if ek not in active_by_key:
+                    if drop_absent:
+                        changed = True
+                        self.seen_first_seen.pop(ek, None)
+                        continue
+                    new_alerts[ek] = dict(ev)
+                    continue
+
+                cur_a = active_by_key[ek]
+                cur_fs = float(cur_a.get("first_seen") or cur)
+                ev_fs = ev.get("first_seen")
+                if not isinstance(ev_fs, (int, float)) or not math.isfinite(float(ev_fs)) or abs(float(ev_fs) - cur_fs) > 1.0:
+                    changed = True
+                    continue
+
+                is_expired = (
+                    ev.get("action") == "snooze"
+                    and isinstance(ev.get("until"), (int, float))
+                    and float(ev["until"]) <= cur
+                )
+                if is_expired:
+                    new_alerts[ek] = dict(ev)
+                    continue
+
+                cur_pri = str(cur_a.get("pri") or "P3")
+                cur_rank = ALERT_SEV_RANK.get(cur_pri, 1)
+                saved_sev = str(ev.get("sev") or "")
+                saved_rank = int(ev.get("sev_rank") or ALERT_SEV_RANK.get(saved_sev, 0))
+                if saved_rank > 0 and cur_rank > saved_rank:
+                    changed = True
+                    reopen_note = "reopened: worse (%s -> %s)" % (saved_sev or "lower", cur_pri)
+                    reopened_now[ek] = {
+                        "prev_action": ev.get("action", ""),
+                        "prev_who": ev.get("who", ""),
+                        "prev_sev": saved_sev,
+                        "sev": cur_pri,
+                        "reason": reopen_note,
+                    }
+                    audit_rows.append({
+                        "action": "reopened",
+                        "reason": "reopened: worse",
+                        "key": ek,
+                        "who": "system",
+                        "at": cur,
+                        "at_iso": at_iso,
+                        "sev": cur_pri,
+                        "prev_sev": saved_sev,
+                        "prev_action": ev.get("action", ""),
+                        "prev_who": ev.get("who", ""),
+                        "first_seen": cur_fs,
+                        "note": reopen_note,
+                        "title": _clean(cur_a.get("title") or ev.get("title") or "", 160),
+                    })
+                    continue
+
+                new_alerts[ek] = dict(ev)
+
+            if drop_absent:
+                for sk in list(self.seen_first_seen.keys()):
+                    if sk not in active_by_key:
+                        self.seen_first_seen.pop(sk, None)
+
+            if changed:
+                new_state = {
+                    "schema_version": 1,
+                    "saves": int(self.state.get("saves") or 0) + 1,
+                    "alerts": new_alerts,
+                }
+                try:
+                    if audit_rows:
+                        self.audit.append_many(audit_rows)
+                    self._write_state(new_state)
+                except (AlertStateSaveError, OSError):
+                    return {k: dict(v) for k, v in new_alerts.items()}, self.audit.history_by_key(), reopened_now
+
+            states = {k: dict(v) for k, v in self.state["alerts"].items()}
+        return states, self.audit.history_by_key(), reopened_now
 
     def _write_state(self, new_state):
         raw = json.dumps(new_state, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
@@ -3150,9 +3540,12 @@ class OpsAlertStore(object):
                     pass
         self.stamp = (st.st_ino, st.st_ctime_ns, st.st_size)
         self.state = new_state
+        self.unreadable = False
+        self.unreadable_error = ""
 
     def apply(self, actor_cn, action, items, minutes=None, note="", live_severities=None, now=None):
-        """Apply ack / snooze / undo for one or many alerts, pruning expired snoozes on save."""
+        """Apply ack / snooze / undo strictly against LIVE model alerts (matching key + severity),
+        writing audit BEFORE renaming state (audit failure = nothing saved)."""
         act = str(action or "").strip().lower()
         if act not in ALERT_ACTIONS:
             raise ValueError("Action must be ack, snooze, or undo.")
@@ -3217,18 +3610,33 @@ class OpsAlertStore(object):
             is_bulk = len(targets) > 1
 
             for k, req_sev, req_title in targets:
-                live_entry = live_map.get(k)
-                if isinstance(live_entry, (tuple, list)) and len(live_entry) >= 1:
-                    sev = str(live_entry[0] or "").upper()
+                if k not in live_map:
+                    raise AlertChangedError("alert changed - reload")
+                live_entry = live_map[k]
+                live_fs = None
+                if isinstance(live_entry, dict):
+                    sev = str(live_entry.get("pri") or live_entry.get("sev") or "").strip().upper()
+                    title = _clean(live_entry.get("title") or req_title, 160) or req_title
+                    fs_c = live_entry.get("first_seen")
+                    if isinstance(fs_c, (int, float)) and math.isfinite(float(fs_c)) and float(fs_c) > 0:
+                        live_fs = float(fs_c)
+                elif isinstance(live_entry, (tuple, list)) and len(live_entry) >= 1:
+                    sev = str(live_entry[0] or "").strip().upper()
                     title = _clean(live_entry[1] if len(live_entry) > 1 else req_title, 160) or req_title
+                    if len(live_entry) > 2 and isinstance(live_entry[2], (int, float)) and math.isfinite(float(live_entry[2])) and float(live_entry[2]) > 0:
+                        live_fs = float(live_entry[2])
                 elif isinstance(live_entry, str) and live_entry:
-                    sev = live_entry.upper()
+                    sev = live_entry.strip().upper()
                     title = req_title
                 else:
-                    sev = req_sev if req_sev in ALERT_SEV_RANK else "P2"
-                    title = req_title
+                    raise AlertChangedError("alert changed - reload")
                 if sev not in ALERT_SEV_RANK:
-                    sev = "P2"
+                    raise AlertChangedError("alert changed - reload")
+                if req_sev != sev:
+                    raise AlertChangedError("alert changed - reload")
+                if live_fs is None:
+                    live_fs = self.seen_first_seen.get(k, cur)
+                self.seen_first_seen[k] = live_fs
 
                 prev = new_alerts.get(k)
                 if act == "undo":
@@ -3240,6 +3648,7 @@ class OpsAlertStore(object):
                         "at": cur,
                         "at_iso": at_iso,
                         "sev": sev,
+                        "first_seen": live_fs,
                         "note": clean_note,
                         "prev_action": prev.get("action", "") if isinstance(prev, dict) else "",
                         "title": title or (prev.get("title", "") if isinstance(prev, dict) else ""),
@@ -3252,6 +3661,7 @@ class OpsAlertStore(object):
                         "who": actor,
                         "at": cur,
                         "at_iso": at_iso,
+                        "first_seen": live_fs,
                         "note": clean_note,
                         "sev": sev,
                         "sev_rank": ALERT_SEV_RANK[sev],
@@ -3267,6 +3677,7 @@ class OpsAlertStore(object):
                         "at": cur,
                         "at_iso": at_iso,
                         "sev": sev,
+                        "first_seen": live_fs,
                         "note": clean_note,
                         "minutes": snooze_mins,
                         "until": until_ts,
@@ -3280,9 +3691,16 @@ class OpsAlertStore(object):
                 "saves": int(self.state.get("saves") or 0) + 1,
                 "alerts": new_alerts,
             }
+            raw_check = json.dumps(new_state, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            if len(raw_check) > self.max_bytes:
+                raise ValueError("Alert state store exceeds %d-byte limit." % self.max_bytes)
+            # Audit line MUST be written and fsynced BEFORE state rename; audit failure = not saved
+            try:
+                saved_audit = self.audit.append_many(audit_rows)
+            except OSError as exc:
+                raise AlertStateSaveError("Not saved - check again (%s)" % exc) from exc
             self._write_state(new_state)
 
-        saved_audit = self.audit.append_many(audit_rows)
         return {
             "ok": True,
             "action": act,

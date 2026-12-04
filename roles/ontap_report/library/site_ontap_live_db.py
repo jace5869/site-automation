@@ -166,6 +166,7 @@ def add_missing(conn, create):
     names them."""
     cur = conn.cursor()
     added = []
+    alters = []
     for c in CREATE:
         table, cols = columns(c)
         cur.execute("SELECT column_name, is_nullable FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = %s", (table,))
@@ -180,11 +181,22 @@ def add_missing(conn, create):
             cur.execute("ALTER TABLE %s ADD COLUMN %s" % (table, d))
             added.append("%s.%s" % (table, n))
         # 1.157.0: allow NULL on used_b/full_used_b so unknown usage is stored as NULL, never 0
-        if create and not_null:
-            for n, d in cols:
-                if n.lower() in ("used_b", "full_used_b") and " NULL" in d and "NOT NULL" not in d and n.lower() in not_null:
+        need_null = [
+            (n, d) for n, d in cols
+            if n.lower() in ("used_b", "full_used_b") and " NULL" in d and "NOT NULL" not in d and n.lower() in not_null
+        ]
+        if need_null:
+            if not create:
+                alters.extend("ALTER TABLE %s MODIFY COLUMN %s;" % (table, d) for _n, d in need_null)
+            else:
+                for n, d in need_null:
                     cur.execute("ALTER TABLE %s MODIFY COLUMN %s" % (table, d))
                     added.append("%s.%s" % (table, n))
+    if alters:
+        raise RuntimeError(
+            "SA-ONTAPDB-01: old NOT NULL usage columns with ontap_live_db_create: false - run: %s "
+            "See docs/REPORT_DATABASE.md#sa-ontapdb-01" % " ".join(alters)
+        )
     return added
 
 

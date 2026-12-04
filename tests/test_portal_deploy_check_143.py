@@ -101,11 +101,13 @@ class SyntaxAndSchema(unittest.TestCase):
         cases = (
             ({}, "warn", "readers"),
             ({"ok": True}, "warn", "expired"),
-            ({"ok": True, "fresh": False, "age": 500, "ttl": 420, "missing_groups": []}, "warn", "stale"),
-            ({"ok": True, "fresh": True, "age": 420, "ttl": 420, "missing_groups": []}, "warn", "stale"),
-            ({"ok": True, "fresh": True, "age": 12, "ttl": 420, "missing_groups": ["SG_Missing"]}, "warn", "SG_Missing"),
+            ({"ok": True, "fresh": False, "age": 500, "ttl": 420, "configured_groups": ["readers"], "missing_groups": []}, "warn", "stale"),
+            ({"ok": True, "fresh": True, "age": 420, "ttl": 420, "configured_groups": ["readers"], "missing_groups": []}, "warn", "stale"),
+            ({"ok": True, "fresh": True, "age": 12, "ttl": 420, "configured_groups": ["readers"], "missing_groups": ["SG_Missing"]}, "warn", "SG_Missing"),
             ({"ok": True, "fresh": True, "age": 12, "ttl": 420, "groups": {"readers": [{"setting": "readers", "found": False}]}}, "warn", "readers"),
-            ({"ok": True, "fresh": True, "age": 12, "ttl": 420, "missing_groups": []}, "pass", ""),
+            ({"ok": True, "fresh": True, "age": 12, "ttl": 420, "missing_groups": []}, "warn", "reader group list"),
+            ({"ok": True, "fresh": True, "age": 12, "ttl": 420, "configured_groups": ["old_readers"], "missing_groups": []}, "warn", "differ"),
+            ({"ok": True, "fresh": True, "age": 12, "ttl": 420, "configured_groups": ["readers"], "missing_groups": []}, "pass", ""),
             ({"ok": False, "error": "LDAP failed"}, "fail", "LDAP failed"),
         )
         for refresh, expected, want_substr in cases:

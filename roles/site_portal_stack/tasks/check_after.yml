@@ -126,14 +126,49 @@
             {%- for mg in (_portal_after_ad.get('missing_groups') or []) -%}
               {%- if mg not in ad_missing -%}{%- set _ = ad_missing.append(mg) -%}{%- endif -%}
             {%- endfor -%}
+            {%- set ad_want = [] -%}
+            {%- for _cg in (_portal_all_ad_groups | default([])) -%}
+              {%- set _cgt = _cg | string | trim -%}
+              {%- if _cgt and _cgt not in ad_want -%}{%- set _ = ad_want.append(_cgt) -%}{%- endif -%}
+            {%- endfor -%}
             {%- set ad_grps = _portal_after_ad.get('groups') -%}
-            {%- set ad_groups_checked = ('missing_groups' in _portal_after_ad and _portal_after_ad.get('missing_groups') is sequence and _portal_after_ad.get('missing_groups') is not string) or (ad_grps is mapping) -%}
+            {%- set ad_cfg_raw = _portal_after_ad.get('configured_groups') -%}
+            {%- set ad_has_cfg = ('configured_groups' in _portal_after_ad) and (ad_cfg_raw is sequence) and (ad_cfg_raw is not string) -%}
+            {%- set ad_reader_groups = [] -%}
+            {%- if ad_has_cfg -%}
+              {%- for _rg in ad_cfg_raw -%}
+                {%- set _rgt = _rg | string | trim -%}
+                {%- if _rgt and _rgt not in ad_reader_groups -%}{%- set _ = ad_reader_groups.append(_rgt) -%}{%- endif -%}
+              {%- endfor -%}
+            {%- elif ad_grps is mapping -%}
+              {%- for _r, _rows in ad_grps.items() -%}
+                {%- for _g in (_rows or []) -%}
+                  {%- if _g is mapping -%}
+                    {%- set _gn = (_g.get('setting') or _g.get('name') or '') | string | trim -%}
+                    {%- if _gn and _gn not in ad_reader_groups -%}{%- set _ = ad_reader_groups.append(_gn) -%}{%- endif -%}
+                  {%- endif -%}
+                {%- endfor -%}
+              {%- endfor -%}
+            {%- endif -%}
+            {%- set ad_groups_reported = ad_has_cfg or (ad_grps is mapping) -%}
+            {%- set ad_groups_checked = ad_groups_reported and (('missing_groups' in _portal_after_ad and _portal_after_ad.get('missing_groups') is sequence and _portal_after_ad.get('missing_groups') is not string) or (ad_grps is mapping)) -%}
+            {%- set ad_not_in_reader = [] -%}
+            {%- set ad_extra_in_reader = [] -%}
+            {%- if ad_groups_reported -%}
+              {%- for _wg in ad_want -%}
+                {%- if _wg not in ad_reader_groups -%}{%- set _ = ad_not_in_reader.append(_wg) -%}{%- endif -%}
+              {%- endfor -%}
+              {%- for _rg in ad_reader_groups -%}
+                {%- if _rg not in ad_want -%}{%- set _ = ad_extra_in_reader.append(_rg) -%}{%- endif -%}
+              {%- endfor -%}
+            {%- endif -%}
+            {%- set ad_groups_match = ad_groups_reported and ((ad_not_in_reader | length) == 0) and ((ad_extra_in_reader | length) == 0) -%}
             {%- if ad_grps is mapping -%}
               {%- set found_set = [] -%}
               {%- for _r, _rows in ad_grps.items() -%}
                 {%- for _g in (_rows or []) -%}
                   {%- if _g is mapping -%}
-                    {%- set _gn = _g.get('setting') or _g.get('name') or '' -%}
+                    {%- set _gn = (_g.get('setting') or _g.get('name') or '') | string | trim -%}
                     {%- if _g.get('found') is sameas true -%}
                       {%- if _gn and _gn not in found_set -%}{%- set _ = found_set.append(_gn) -%}{%- endif -%}
                     {%- elif _gn and _gn not in ad_missing -%}
@@ -142,13 +177,13 @@
                   {%- endif -%}
                 {%- endfor -%}
               {%- endfor -%}
-              {%- for _cg in (_portal_all_ad_groups | default([])) -%}
+              {%- for _cg in ad_want -%}
                 {%- if _cg not in found_set and _cg not in ad_missing -%}
                   {%- set _ = ad_missing.append(_cg) -%}
                 {%- endif -%}
               {%- endfor -%}
             {%- endif -%}
-            {%- if ad_fresh and ad_groups_checked and (ad_missing | length) == 0 -%}
+            {%- if ad_fresh and ad_groups_checked and ad_groups_match and (ad_missing | length) == 0 -%}
               {%- set _ = out.append({'code': 'SA-PORTAL-47', 'phase': 'after', 'status': 'pass', 'blocking': false, 'observed': 'AD group refresh succeeded'}) -%}
             {%- else -%}
               {%- set ad_reasons = [] -%}
@@ -160,13 +195,15 @@
                 {%- endif -%}
               {%- endif -%}
               {%- if not ad_groups_checked -%}
-                {%- set _ = ad_reasons.append('per-group lookup results unavailable') -%}
+                {%- set _ = ad_reasons.append('per-group lookup results or reader group list unavailable') -%}
+              {%- elif not ad_groups_match -%}
+                {%- set _ = ad_reasons.append('reader group names differ from configured groups (missing in app: ' ~ ((ad_not_in_reader | join(', ')) or 'none') ~ '; extra in app: ' ~ ((ad_extra_in_reader | join(', ')) or 'none') ~ ')') -%}
               {%- endif -%}
               {%- if (ad_missing | length) > 0 -%}
                 {%- set _ = ad_reasons.append('groups not found: ' ~ (ad_missing | join(', '))) -%}
               {%- endif -%}
               {%- set _ = out.append({'code': 'SA-PORTAL-47', 'phase': 'after', 'status': 'warn', 'blocking': false,
-                                      'what': 'AD groups cache stale or group missing', 'fix': 'check AD group names, base DN, and wait for a fresh AD sync',
+                                      'what': 'AD groups cache stale, mismatched, or group missing', 'fix': 'check AD group names, redeploy if groups changed, and wait for a fresh AD sync',
                                       'cause': ad_reasons | join('; '), 'observed': ad_reasons | join('; ')}) -%}
             {%- endif -%}
           {%- else -%}
@@ -183,10 +220,26 @@
               SKIP  no *_groups configured
             {%- elif _portal_after_ad.get('ok') is sameas false -%}
               FAIL  AD groups sync error
-            {%- elif _portal_after_ad.get('ok') is sameas true and (_portal_after_ad.get('fresh') is sameas true) and (_portal_after_ad.get('age') is number) and (_portal_after_ad.get('ttl') is number) and (_portal_after_ad.get('ttl') > 0) and (_portal_after_ad.get('age') >= 0) and (_portal_after_ad.get('age') < _portal_after_ad.get('ttl')) and ('missing_groups' in _portal_after_ad) and ((_portal_after_ad.get('missing_groups') or []) | length == 0) -%}
-              PASS  AD refresh ok
             {%- else -%}
-              WARN  AD cache stale or group missing
+              {%- set _ad_want = [] -%}
+              {%- for _cg in (_portal_all_ad_groups | default([])) -%}
+                {%- set _cgt = _cg | string | trim -%}
+                {%- if _cgt and _cgt not in _ad_want -%}{%- set _ = _ad_want.append(_cgt) -%}{%- endif -%}
+              {%- endfor -%}
+              {%- set _ad_cfg = _portal_after_ad.get('configured_groups') -%}
+              {%- set _ad_has = ('configured_groups' in _portal_after_ad) and (_ad_cfg is sequence) and (_ad_cfg is not string) -%}
+              {%- set _ad_rdr = [] -%}
+              {%- if _ad_has -%}
+                {%- for _rg in _ad_cfg -%}
+                  {%- set _rgt = _rg | string | trim -%}
+                  {%- if _rgt and _rgt not in _ad_rdr -%}{%- set _ = _ad_rdr.append(_rgt) -%}{%- endif -%}
+                {%- endfor -%}
+              {%- endif -%}
+              {%- if _portal_after_ad.get('ok') is sameas true and (_portal_after_ad.get('fresh') is sameas true) and (_portal_after_ad.get('age') is number) and (_portal_after_ad.get('ttl') is number) and (_portal_after_ad.get('ttl') > 0) and (_portal_after_ad.get('age') >= 0) and (_portal_after_ad.get('age') < _portal_after_ad.get('ttl')) and _ad_has and ((_ad_rdr | sort) == (_ad_want | sort)) and ('missing_groups' in _portal_after_ad) and ((_portal_after_ad.get('missing_groups') or []) | length == 0) -%}
+                PASS  AD refresh ok
+              {%- else -%}
+                WARN  AD cache stale, mismatched, or group missing
+              {%- endif -%}
             {%- endif -%}
           wall_reports: "{{ (_portal_after_proxy.checks | selectattr('code', 'equalto', 'SA-PORTAL-48') | map(attribute='status') | first | default('skip') | upper) ~ '  ' ~ (_portal_after_proxy.checks | selectattr('code', 'equalto', 'SA-PORTAL-48') | map(attribute='observed') | first | default('')) }}"
           aap_stig: "{{ ('PASS  ' ~ (_portal_after_aap.account | default('ok')) ~ ' (Jinja=' ~ (_portal_after_aap.jinja | default('ok')) ~ ')') if (_portal_after_aap.aap | default('') == 'ok') else ('FAIL  ' ~ (_portal_after_aap.aap | default('AAP unreachable'))) }}"

@@ -1331,6 +1331,10 @@ adds it, e.g.:
 ALTER TABLE ontap_live_volume ADD COLUMN pt_obj CHAR(40) NOT NULL DEFAULT '';
 ```
 
+### SA-ONTAPDB-01
+
+With `ontap_live_db_create: false` on a pre-1.157.0 database whose `used_b` / `full_used_b` columns are still `NOT NULL`, run: `ALTER TABLE ontap_live_volume MODIFY COLUMN used_b BIGINT NULL; ALTER TABLE ontap_live_volume MODIFY COLUMN full_used_b BIGINT NULL; ALTER TABLE ontap_live_aggr MODIFY COLUMN used_b BIGINT NULL;`
+
 Or drop the five tables and the `schema_version` row (*Removing it* above): the next run makes them again.
 
 <!-- the statements: site_ontap_live_db.ddl(), word for word (tests/test_netapp_live.py checks it) -->
