@@ -26,6 +26,12 @@ nginx_image="${PORTAL_TEST_NGINX:-docker.io/library/nginx:stable}"
 port="${PORTAL_TEST_PORT:-18543}"          # the stand-in STIG Manager nginx (mTLS)
 shot_port=$((port + 1))                    # a test-only server for the screenshots (a fixed person, no card)
 own_port=$((port + 2))                     # portal_own_nginx
+aap_port=$((port + 3))                     # the stand-in AAP, same port inside its network and on the host's 127.0.0.1
+# 1.143.0's preflight (SA-PORTAL-25) calls AAP from the deploy host itself, the portal container calls the same
+# portal_aap_url from its podman network: one name both resolve - *.localhost is 127.0.0.1 on the host (nss-myhostname /
+# systemd-resolved) and a network alias of the stand-in for aardvark-dns inside the network
+aap_name=portal-test-aap.localhost
+aap_url="http://$aap_name:$aap_port"
 net=portal-test-proxy
 units="$HOME/.config/containers/systemd"
 work="$(mktemp -d)"
@@ -66,9 +72,9 @@ jq_() { "$py" -c "import json,sys; d=json.load(sys.stdin); print($1)"; }
 # ---- the stand-in AAP, on the proxy's network ---------------------------------------------------------------------------
 podman network create "$net" >/dev/null
 mkdir -p "$work/aap" "$work/pki" "$work/nginx" "$work/reports/linux-health"
-podman run -d --name portal-test-aap --network "$net" -v "$here/fake_aap.py:/t/fake_aap.py:ro,Z" -v "$work/aap:/log:Z" \
+podman run -d --name portal-test-aap --network "$net" --network-alias "$aap_name" -p "127.0.0.1:$aap_port:$aap_port" -v "$here/fake_aap.py:/t/fake_aap.py:ro,Z" -v "$work/aap:/log:Z" \
     -e FAKE_AAP_LOG=/log/aap.jsonl -e FAKE_AAP_SEED_REPORTS=1 -e FAKE_AAP_SEED_FOUND=1 -e FAKE_AAP_RUN_SECONDS=4 -e FAKE_AAP_JINJA=always -e FAKE_AAP_TOKEN=test-token-1670 \
-    "$aap_image" python3 /t/fake_aap.py 8000 >/dev/null || { echo "ABORT - could not start the stand-in AAP"; exit 1; }
+    "$aap_image" python3 /t/fake_aap.py "$aap_port" >/dev/null || { echo "ABORT - could not start the stand-in AAP"; exit 1; }
 printf '<!doctype html><meta charset=utf-8><title>Reports</title><h1>The report website</h1>\n' > "$work/reports/index.html"
 printf '<!doctype html><meta charset=utf-8><title>Linux health</title><p>linux health\n' > "$work/reports/linux-health/index.html"
 
@@ -97,7 +103,7 @@ chmod 0644 "$k"/*.key
 printf 'all:\n  hosts:\n    localhost: {ansible_connection: local, ansible_python_interpreter: %s}\n' "$py" > "$work/inv.yml"
 cat > "$work/vars.json" <<EOF
 {"target": "localhost", "ansible_become": false, "portal_scope": "user", "portal_config_dir": "$work/etc",
- "portal_wall_monitor": false,
+ "portal_wall_monitor": false, "portal_backup_dir": "$work/backups", "portal_report_dest": "$work/check-out/deploy-check.html",
  "report_banner": true, "report_banner_text": "CUI", "report_time_zone": "America/New_York",
  "portal_image": "$image", "portal_network": "$net", "portal_server_name": "localhost",
  "portal_public_url": "https://localhost:$port/portal/", "portal_reports_dir": "$work/reports",
@@ -129,13 +135,17 @@ cat > "$work/vars.json" <<EOF
 EOF
 deploy() {
     # 1.101.2: a "Report database" credential on the deploy - nothing listens on port 9: its check says so, never a failure
-    (cd "$repo" && CONTROLLER_HOST=http://portal-test-aap:8000 CONTROLLER_OAUTH_TOKEN=test-token-1670 ANSIBLE_NOCOLOR=1 \
+    (cd "$repo" && CONTROLLER_HOST="$aap_url" CONTROLLER_OAUTH_TOKEN=test-token-1670 ANSIBLE_NOCOLOR=1 \
         REPORT_DB_HOST=127.0.0.1 REPORT_DB_PORT=9 REPORT_DB_NAME=site_reports REPORT_DB_USER=report_reader REPORT_DB_PASSWORD=Test-Only-dbpw-1012 \
         MICROSOFT_AD_LDAP_USERNAME=svc_aap_adreader@corp.example.mil MICROSOFT_AD_LDAP_PASSWORD=Test-Only-ldappw-1120 \
         "$ap" -i "$work/inv.yml" playbooks/site_portal_deploy.yml -e "@$work/vars.json" "$@") > "$work/out.txt" 2>&1
+    local rc=$?; keep_out "$work/out.txt"; return $rc
 }
+keep_out() { [ -n "${PORTAL_TEST_OUT_DIR:-}" ] || return 0; mkdir -p "$PORTAL_TEST_OUT_DIR"; n_out=$((${n_out:-0} + 1)); cp "$1" "$PORTAL_TEST_OUT_DIR/$(printf %02d "$n_out")-$(basename "$1")"; }
 if deploy -e '{"portal_network": "podman"}'; then fail "podman's default network refused" "$(cat "$work/out.txt")"
-elif grep -q "portal_network = that nginx container's podman network" "$work/out.txt"; then pass "podman's default network: refused, said"
+# 1.143.0: refused by the BEFORE checks (short coded line + Cause), not by the settings assert any more
+elif grep -q "SA-PORTAL-12: Proxy Podman network missing or default - set portal_network to nginx Podman" "$work/out.txt" \
+    && grep -q "Cause: portal_network='podman' (cannot be empty, podman, or host)" "$work/out.txt" && [ ! -e "$work/etc" ]; then pass "podman's default network: refused before anything is written, said (SA-PORTAL-12)"
 else fail "podman's default network refused, said" "$(tail -20 "$work/out.txt")"; fi
 if deploy -e '{"portal_actions_extra": {"stig_recheck": {"title": "x", "aap": {"type": "job", "name": "x"}}}}'; then fail "an extra action with a built-in's name refused" "$(tail -20 "$work/out.txt")"
 elif grep -q "portal_actions_extra: 'stig_recheck' is already an action here" "$work/out.txt" && [ ! -e "$work/etc" ]; then
@@ -150,7 +160,8 @@ elif grep -q "portal_aap_names: 'no_such_action' is not one of the actions" "$wo
     pass "portal_aap_names with a name that is no action: refused before anything is written, said"
 else fail "portal_aap_names refused, said" "$(grep -B2 -A6 'fatal' "$work/out.txt")"; fi
 if deploy -e '{"portal_aap_names": {"ckl_import": {"type": "job", "name": "Our job"}}}'; then fail "an approval action on a job template refused" "$(tail -20 "$work/out.txt")"
-elif grep -q "needs an approval, and only a workflow has an approval step" "$work/out.txt" && [ ! -e "$work/etc" ]; then
+elif grep -q "SA-PORTAL-10: Portal actions or titles invalid" "$work/out.txt" \
+    && grep -q "Cause: portal_aap_names: 'ckl_import' needs an approval, and only a workflow has an approval" "$work/out.txt" && [ ! -e "$work/etc" ]; then
     pass "portal_aap_names: an action with an approval on a job template: refused, said"
 else fail "portal_aap_names approval refused, said" "$(grep -B2 -A6 'fatal' "$work/out.txt")"; fi
 if deploy -e '{"portal_aap_names": {"stig_recheck": {"type": "job", "name": "Same"}, "act_triage": {"type": "job", "name": "Same"}}}'; then fail "two actions on one template refused" "$(tail -20 "$work/out.txt")"
@@ -158,11 +169,13 @@ elif grep -q "would all run the job template 'Same'" "$work/out.txt" && [ ! -e "
     pass "portal_aap_names: two actions on one template: refused, said"
 else fail "portal_aap_names clash refused, said" "$(grep -B2 -A6 'fatal' "$work/out.txt")"; fi
 if deploy -e '{"portal_actions": {"bad": {"title": "", "aap": {"type": "job", "name": "x"}}}}'; then fail "a wrong action refused" "$(tail -20 "$work/out.txt")"
-elif grep -q "The actions are not right - nothing was changed: action bad: title is required" "$work/out.txt" && [ ! -e "$work/etc" ]; then
+elif grep -q "SA-PORTAL-10: Portal actions or titles invalid" "$work/out.txt" && grep -q "Cause: action bad: title is required" "$work/out.txt" \
+    && [ ! -e "$work/etc" ]; then
     pass "a wrong action: refused before anything is written, said"
 else fail "a wrong action refused, said" "$(grep -B2 -A6 'fatal' "$work/out.txt")"; fi
 if deploy -e '{"portal_motion": "sometimes"}'; then fail "portal_motion sometimes refused" "$(tail -20 "$work/out.txt")"
-elif grep -q "portal_motion is sometimes; it must be auto, always or off - nothing was changed" "$work/out.txt" && [ ! -e "$work/etc" ]; then pass "portal_motion: a wrong value is refused before anything is written, said"
+elif grep -q "SA-PORTAL-09: Core portal setting invalid" "$work/out.txt" && grep -q "Cause: portal_motion must be auto|always|off" "$work/out.txt" \
+    && [ ! -e "$work/etc" ]; then pass "portal_motion: a wrong value is refused before anything is written, said"
 else fail "portal_motion refused, said" "$(grep -B2 -A6 'fatal' "$work/out.txt")"; fi
 for kv in 'portal_pick_max_hosts": 0|1 to 500' 'portal_action_max_hosts": 501|1 to 500' 'portal_pick_max_launches": 201|1 to 200' 'portal_limit_max": 0|1 to 500'; do
     nm="${kv%%\"*}"; val="${kv#*: }"; val="${val%%|*}"
@@ -176,7 +189,15 @@ if deploy --check -e "{\"portal_config_dir\": \"$work/etc-check\"}" && [ ! -e "$
     && ! podman secret inspect site-portal-aap-token >/dev/null 2>&1; then
     pass "Check first: it runs, and writes, starts and makes nothing"
 else fail "Check first: it runs, and writes, starts and makes nothing" "$(grep -E "fatal:|FAILED|PLAY RECAP" -A3 "$work/out.txt" | head -30)"; fi
-if deploy; then pass "deploy"; else fail "deploy" "$(cat "$work/out.txt")"; exit 1; fi
+# 1.143.0: the first deploy runs before the lines are in STIG Manager's nginx (Way C, hand-paste): the After checks find
+# nothing at portal_public_url yet - SA-PORTAL-41/42 fail, blocking, and the deploy says to paste and re-run the check
+# (docs/SITE_PORTAL.md "Three proxy ways"). Anything else blocking is a failure. A green first deploy passes too.
+if deploy; then pass "deploy"
+elif grep -q "RESULT:   FAIL - 2 blocking failures" "$work/out.txt" && grep -q "SA-PORTAL-41: Portal URL https://localhost:$port/portal did not answer" "$work/out.txt" \
+    && grep -q "SA-PORTAL-42: Card login mTLS probe failed" "$work/out.txt" && grep -q "Used:      C hand-paste" "$work/out.txt" \
+    && grep -q "Next step:    Paste $work/etc/nginx-portal.conf" "$work/out.txt" && [ "$(systemctl --user is-active site-portal-app.service)" = active ]; then
+    pass "deploy (Way C before the paste): the app runs; only SA-PORTAL-41/42 block (nothing at the URL yet); it says to paste"
+else fail "deploy" "$(sed -n '/FAILURES (/,/^.*STAGES/p' "$work/out.txt"; grep -E 'RESULT:|Used:|Next step:' "$work/out.txt")"; exit 1; fi
 if [ -n "${E2E_CAPTURE_DIR:-}" ]; then
     mkdir -p "$E2E_CAPTURE_DIR"
     cp "$work/etc/settings.json" "$units"/*.container "$E2E_CAPTURE_DIR/"
@@ -246,6 +267,17 @@ podman run -d --name portal-test-nginx --network "$net" -p "127.0.0.1:$port:443"
 sleep 1
 t="$(podman exec portal-test-nginx nginx -t 2>&1)"
 case "$t" in *"test is successful"*) pass "nginx -t: the lines inside STIG Manager's server block";; *) fail "nginx -t" "$t";; esac
+# 1.143.0: after the paste, Site portal - check (read-only): the URL answers, the card is asked, nothing blocks, 0 changes
+check_run() {
+    (cd "$repo" && CONTROLLER_HOST="$aap_url" CONTROLLER_OAUTH_TOKEN=test-token-1670 ANSIBLE_NOCOLOR=1 \
+        REPORT_DB_HOST=127.0.0.1 REPORT_DB_PORT=9 REPORT_DB_NAME=site_reports REPORT_DB_USER=report_reader REPORT_DB_PASSWORD=Test-Only-dbpw-1012 \
+        MICROSOFT_AD_LDAP_USERNAME=svc_aap_adreader@corp.example.mil MICROSOFT_AD_LDAP_PASSWORD=Test-Only-ldappw-1120 \
+        "$ap" -i "$work/inv.yml" playbooks/site_portal_check.yml -e "@$work/vars.json" "$@") > "$work/out-check.txt" 2>&1
+    local rc=$?; keep_out "$work/out-check.txt"; return $rc
+}
+if check_run && grep -q "changed=0 " "$work/out-check.txt" && ! grep -qE "SA-PORTAL-4[0-3]:|SA-PORTAL-48:" "$work/out-check.txt"; then
+    pass "Site portal - check after the paste: the URL answers, the card is asked, nothing blocks, changes nothing"
+else fail "Site portal - check after the paste" "$(sed -n '/FAILURES (/,/^.*STAGES/p' "$work/out-check.txt"; grep -E 'RESULT:|PLAY RECAP' -A1 "$work/out-check.txt")"; fi
 started() { podman inspect portal-test-nginx --format '{{.State.StartedAt}}'; }
 before="$(started)"
 if deploy && grep -q "changed=0 " "$work/out.txt"; then pass "a second deploy changes nothing"
@@ -567,12 +599,13 @@ $t"; fi
 # token with a one-off container and creates the login secret; the RUNNING portal must still serve its files and write its
 # log afterwards (1.130.2: a :Z on that container relabelled /app and /data - an unstyled portal, PermissionError)
 deploy_vc() {
-    (cd "$repo" && CONTROLLER_HOST=http://portal-test-aap:8000 CONTROLLER_OAUTH_TOKEN=test-token-1670 ANSIBLE_NOCOLOR=1 \
+    (cd "$repo" && CONTROLLER_HOST="$aap_url" CONTROLLER_OAUTH_TOKEN=test-token-1670 ANSIBLE_NOCOLOR=1 \
         REPORT_DB_HOST=127.0.0.1 REPORT_DB_PORT=9 REPORT_DB_NAME=site_reports REPORT_DB_USER=report_reader REPORT_DB_PASSWORD=Test-Only-dbpw-1012 \
         MICROSOFT_AD_LDAP_USERNAME=svc_aap_adreader@corp.example.mil MICROSOFT_AD_LDAP_PASSWORD=Test-Only-ldappw-1120 \
         VMWARE_HOST=vc-none.invalid VMWARE_USER=svc_wall@corp.example.mil VMWARE_PASSWORD=Test-Only-vcpw-1311 \
         SOLARWINDS_URL=https://swis-none.invalid:17774 SOLARWINDS_USERNAME=svc_swis_ro SOLARWINDS_PASSWORD=Test-Only-swpw-1380 \
         "$ap" -i "$work/inv.yml" playbooks/site_portal_deploy.yml -e "@$work/vars.json" -e portal_wall_monitor=true "$@") > "$work/out-vc.txt" 2>&1
+    local rc=$?; keep_out "$work/out-vc.txt"; return $rc
 }
 if deploy_vc && podman secret inspect site-portal-vcenter >/dev/null 2>&1 && grep -q "Wall: VMware on" "$work/out-vc.txt"; then
     pass "a vCenter credential: the deploy runs the wall's token step, makes its login secret, says VMware on"
@@ -638,7 +671,7 @@ else fail "deploy with portal_own_nginx" "$(grep -v RETRYING "$work/out.txt" | g
 # the portal is on its own network now, where AAP is not (yet): said, not a failure; then AAP joins it
 grep -q "AAP: NOT REACHED" "$work/out.txt" && pass "AAP not reachable: the deploy says so and goes on" \
     || fail "AAP not reachable: said" "$(grep -A8 'Verify | summary' "$work/out.txt")"
-podman network connect site-portal portal-test-aap
+podman network connect --alias "$aap_name" site-portal portal-test-aap
 O="https://localhost:$own_port"
 o() { "$py" "$here/client.py" "$O" "$@"; }
 for _ in $(seq 1 20); do [ "$(o "$k/jdoe" get /portal/ | jq_ 'd["code"]')" = 200 ] && break; sleep 1; done
