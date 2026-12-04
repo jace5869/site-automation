@@ -647,6 +647,8 @@ class ZtaUnitTests(unittest.TestCase):
 
 
 class ZtaImportVisibility1570(unittest.TestCase):
+    import_file = ZtaUnitTests.import_file
+
     """1.157.0: field import saved 0 outcomes - every row "Unknown or missing pillar" (sheets named 'Users Pillar', Excel's
     31-char cut 'Automation & Orchestrat Pillar'); the preview/apply now say which rows were left out and why."""
     SHEETS = ["Users Pillar", "Device Pillar", "Application & Workload Pillar", "Data Pillar", "Network & Environment Pillar",
@@ -733,6 +735,21 @@ class ZtaImportVisibility1570(unittest.TestCase):
                          ["Partially Met", "Partially Met", "Fully Met", "Fully Met", "Not Applicable"])
         for v in ("Met", "Not started", "In Progress"):                 # could be two statuses: listed, not guessed
             self.assertTrue(st(v)[2], v)
+
+    def test_field_level_activities(self):
+        """1.157.0 field: the Target level column holds 'Advanced Level Activities' / 'Target Level Activities'."""
+        for v, want in (("Advanced Level Activities", "Advanced"), ("Target Level Activities", "Target"),
+                        ("target level activities", "Target"), ("target level", "Target"), ("target activities", "Target"),
+                        ("advanced level activities", "Advanced"), ("advanced level", "Advanced"), ("advanced activities", "Advanced"),
+                        ("ADVANCED  LEVEL   ACTIVITIES ", "Advanced"), ("Target", "Target"), ("advanced", "Advanced")):
+            self.assertEqual(zt.normalize_target_level(v), (want, ""), v)
+        hdr = ["Operational Activity", "Expected Outcome", "Status", "Zero trust Target Level"]
+        raw = zt.write_xlsx([("Users", hdr, [["A1", "O1", "Not Implemented", "Advanced Level Activities"],
+                                              ["A2", "O2", "Fully Met", "Target Level Activities"]])])
+        _, prev = self.store.preview_import(raw, "field.xlsx")
+        self.assertEqual((prev["summary"]["new"], prev["summary"]["errors"], prev["skip_lines"]), (2, 0, []))
+        self.import_file(raw, "field.xlsx")
+        self.assertEqual(sorted(it["target_level"] for it in self.store.snapshot()["items"]), ["Advanced", "Target"])
 
     def test_half_filled_rows_named(self):
         hdr = ["Pillar", "Operational Activity", "Expected Outcome"]
