@@ -220,6 +220,42 @@ def live_fixture(now=NOW):
     return {"sources": srcs, "history": {}, "cap_history": {}}
 
 
+def field_fixture(now=NOW):
+    """shaped like the field: 3 sites, 7 clusters in one, 12 lines (ok, failed, warning, not read, transferring), 43 relationships,
+    long cluster names; one destination cluster is never read (its lines come from the source side only)"""
+    A = ["ntap-sitea-prod-cluster-%02d" % i for i in range(1, 8)]
+    B = ["ntap-siteb-dr-cluster-%02d" % i for i in range(1, 4)]
+    C = ["ntap-sitec-vault-cluster-%02d" % i for i in range(1, 3)]
+    edges = [(A[0], B[0], 11, "ok"), (A[1], B[0], 8, "critical"), (A[2], B[1], 4, "ok"), (A[3], B[1], 3, "warning"), (A[4], B[2], 2, "ok"), (A[5], C[0], 5, "ok"),
+             (A[6], C[0], 3, "critical"), (A[0], C[1], 2, "unread"), (B[0], A[0], 1, "ok"), (B[1], A[2], 2, "ok"), (A[1], C[1], 1, "unread"), (B[2], C[0], 1, "xfer")]
+    snaps = dict((c, {"cluster": c, "failed": {}, "schedules": {"hourly": 3600}, "snapmirror": [], "snapmirror_src": []}) for c in A + B + C if c != C[1])
+    k = 0
+    for src, dst, n, kind in edges:
+        for i in range(n):
+            k += 1
+            row = {"src": "svm_%s:vol_%03d" % (src[-2:], k), "dst": "svm_%s_dr:vol_%03d_dr" % (dst[-2:], k), "state": "snapmirrored", "healthy": True, "lag_s": 1800, "why": "",
+                   "src_svm": "svm_" + src[-2:], "dst_svm": "svm_%s_dr" % dst[-2:], "src_cluster": src, "dst_cluster": "", "policy": "MirrorAllSnapshots", "ptype": "async",
+                   "status": "idle", "prog": None, "last": iso(now - 1800), "last_dur_s": 120, "sched": "hourly", "total_bytes": 10 ** 11, "total_secs": 7200, "last_type": "update"}
+            if kind == "critical" and i == 0:
+                row.update(state="broken_off", healthy=False, lag_s=90 * 3600, why="destination is writable")
+            if kind == "warning" and i == 0:
+                row.update(lag_s=26 * 3600)
+            if kind == "xfer":
+                row.update(status="transferring", prog=10 ** 9)
+            if kind == "unread":
+                snaps[src]["snapmirror_src"].append({"src": row["src"], "dst": row["dst"], "src_svm": row["src_svm"], "src_cluster": "", "dst_svm": row["dst_svm"], "dst_cluster": dst, "ptype": "async"})
+            else:
+                snaps[dst]["snapmirror"].append(row)
+    srcs = {}
+    for i, c in enumerate(A + B + C):
+        if c == C[1]:
+            srcs["ontap:192.0.2.%d" % (100 + i)] = {"kind": "ontap", "name": c, "state": "error", "why": "ONTAP %s: connection refused" % c, "at": None, "snap": None, "fail_since": now - 600}
+        else:
+            srcs["ontap:192.0.2.%d" % (100 + i)] = {"kind": "ontap", "name": c, "state": "ok", "why": "", "at": now - 20, "tried": now - 20, "next_try": None, "snap": snaps[c], "fail_since": None}
+    return {"sources": srcs, "history": {}, "cap_history": {}}
+
+
+FIELD_ROWS = 43
 N_ROWS = 12          # 6 + 3 + 2 read on their destination clusters, 1 seen from its source only; the duplicate (ds01 twice) folded
 OPTS = {"site_pattern": r"cluster-([a-z])", "snapmirror_lag_warn_hours": 24, "snapmirror_lag_crit_hours": 72}
 
@@ -499,13 +535,13 @@ class LiveCollectorTests(unittest.TestCase):
         self.assertIsNone(W.schedule_seconds({"name": "odd"}))
 
 
-def make_portal(tmp, operations="1", view=None):
+def make_portal(tmp, operations="1", view=None, site_pattern=None):
     act_path = os.path.join(tmp, "actions.json")
     with open(act_path, "w", encoding="utf-8") as fh:
         json.dump({"actions": {}}, fh)
     env = {"PORTAL_DATA": tmp, "PORTAL_REPORTS": tmp, "PORTAL_ACTIONS": act_path, "PORTAL_AAP_URL": "https://aap.corp.example.mil", "PORTAL_AAP_TOKEN": "tok",
            "PORTAL_PATH": "/portal/", "PORTAL_WALL": "1", "PORTAL_OPERATIONS": operations, "PORTAL_NETAPP": "1", "PORTAL_WALL_TEST": "1",
-           "PORTAL_WALL_OPTS": json.dumps({"site_pattern": r"cluster-([a-z])"}),
+           "PORTAL_WALL_OPTS": json.dumps({"site_pattern": site_pattern or r"cluster-([a-z])"}),
            "PORTAL_ADMINS": json.dumps([ADMIN_CN]), "PORTAL_READERS": json.dumps([ADMIN_CN, VIEWER_CN])}
     cfg = sp.Config(env)
     portal = sp.Portal(cfg, log=sp.Log(""), cache_catalog=False, start_ad=False)
@@ -601,12 +637,12 @@ class RouteTests(unittest.TestCase):
 class ChromeTests(unittest.TestCase):
     """the real page at 1280 and 800, light and dark: rows, tiles, map lines, hover, no side scroll, no bad wrapping, no action"""
 
-    def _serve(self):
+    def _serve(self, view=None, site_pattern=None):
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
         import urllib.request
         tmp = tempfile.mkdtemp(prefix="sm-chrome-", dir=os.environ.get("TMPDIR"))
         self.addCleanup(shutil.rmtree, tmp, True)
-        cfg, portal, h_cls = make_portal(tmp)
+        cfg, portal, h_cls = make_portal(tmp, view=view, site_pattern=site_pattern)
         srv = sp.PortalServer(("127.0.0.1", 0), h_cls)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         inner = "http://127.0.0.1:%d" % srv.server_address[1]
@@ -704,6 +740,19 @@ class ChromeTests(unittest.TestCase):
         lblR.forEach(function (l) { if (inter(a, l)) { out.bad.push('map label on a node'); } });
       });
       lblR.forEach(function (a, i) { lblR.forEach(function (b, j) { if (j > i && inter(a, b)) { out.bad.push('map labels overlap'); } }); });
+      var mapCard = svg.closest('.ok-card'), mcR = mapCard.getBoundingClientRect();
+      lblR.forEach(function (l) { if (l.left < mcR.left - 1 || l.right > mcR.right + 1 || l.top < sb.top - 1 || l.bottom > sb.bottom + 1) { out.bad.push('map label outside the card'); } });
+      Array.prototype.forEach.call(svg.querySelectorAll('.ok-site-l'), function (t) { var r = t.getBoundingClientRect(); nodeR.concat(lblR).forEach(function (n) { if (inter(r, n)) { out.bad.push('site title overdrawn'); } }); });
+      Array.prototype.forEach.call(svg.querySelectorAll('.ok-ln'), function (path) {
+        var L = path.getTotalLength(), n = 60;
+        for (var i = 1; i < n; i++) {
+          var pt = path.getPointAtLength(L * i / n), px = sb.left + pt.x, py = sb.top + pt.y;
+          if (L * i / n < 10 || L * (1 - i / n) < 10) { continue; }
+          nodeR.forEach(function (r) { if (px > r.left + 1 && px < r.right - 1 && py > r.top + 1 && py < r.bottom - 1) { out.bad.push('line through a node: ' + path.parentNode.getAttribute('data-edge')); } });
+        }
+      });
+      out.hiddenLabels = svg.querySelectorAll('.ok-lgrp.nolabel').length;
+      out.nodesN = nodeR.length; out.mapH = sb.height;
       out.mapText = Math.min.apply(null, Array.prototype.map.call(svg.querySelectorAll('text'), function (t) { return parseFloat(getComputedStyle(t).fontSize) * (sb.width / (svg.viewBox.baseVal.width || sb.width)); }));
       var acts = Array.prototype.filter.call(root.querySelectorAll('a, button'), function (el) {
         var t = (el.textContent + ' ' + (el.getAttribute('href') || '')).toLowerCase();
@@ -717,6 +766,61 @@ class ChromeTests(unittest.TestCase):
       out.text = root.innerText;
       return JSON.stringify(out);
     } catch (e) { return JSON.stringify({bad: ["JS error: " + e.message + " " + String(e.stack).slice(0, 300)], rows: -1}); } })()"""
+
+    def test_field_shaped_map_legible_and_pinnable(self):
+        """the field's shape (3 sites, 7 clusters in one, 12 lines, 43 relationships, long names) at 1280 and 800, light and dark:
+        no badge on a node, another badge or outside the card; no line through a node; site titles readable; the pinned map stays
+        in view after a 2000 px scroll; no side scroll"""
+        browser = rf.find_browser()
+        if not browser:
+            self.skipTest("no headless Chrome found")
+        base, tmp = self._serve(view=field_fixture(now=time.time()), site_pattern=r"ntap-site([a-z])")
+        shots_dir = os.environ.get("SM_SHOTS2") or tmp
+        os.makedirs(shots_dir, exist_ok=True)
+        cdp = rf.CdpClient(browser, width=1280, height=800)
+        self.addCleanup(cdp.close)
+        cdp.call("Runtime.enable")
+        shots = []
+        for scheme in ("light", "dark"):
+            cdp.call("Emulation.setEmulatedMedia", features=[{"name": "prefers-color-scheme", "value": scheme}])
+            for w in (1280, 800):
+                cdp.set_viewport(w, 800)
+                cdp.go(base + "/portal/ops/snapmirror")
+                self.assertTrue(cdp.wait_js("document.querySelectorAll('#sm-t tbody[data-edge]').length === %d" % FIELD_ROWS, timeout=20), "%s %d" % (scheme, w))
+                out = json.loads(cdp.js(self.CHECK_JS))
+                self.assertEqual(out["bad"], [], "%s %d: %s" % (scheme, w, out["bad"][:12]))
+                self.assertEqual((out["lines"], out["nodesN"]), (12, 10 + 7), "%s %d" % (scheme, w))     # 12 lines; 17 nodes: sources (A x7 + B x3) + destinations (B x3 + C x2 + A x2)
+                self.assertLessEqual(out["pageScroll"], w + 1)
+                self.assertGreaterEqual(out["mapText"], 9.4)
+                self.assertEqual(out["hiddenLabels"], 0, "%s %d: every badge found room" % (scheme, w))
+                self.assertGreater(out["mapH"], 400)                                                  # the card grew with the count
+                png = os.path.join(shots_dir, "map2-%s-%d.png" % (scheme, w))
+                cdp.screenshot(png)
+                shots.append(png)
+                if scheme == "light" and w == 1280:
+                    # pin: the card sticks while the table scrolls, remembered; unpin frees it
+                    self.assertEqual(cdp.js("document.querySelector('#sm-mapcard .ok-pin').getAttribute('aria-pressed')"), "false")
+                    cdp.js("document.querySelector('#sm-mapcard .ok-pin').click()")
+                    self.assertEqual(cdp.js("document.querySelector('#sm-mapcard .ok-pin').getAttribute('aria-pressed')"), "true")
+                    self.assertIn("Pinned", cdp.js("document.querySelector('#sm-mapcard .ok-pin').textContent"))
+                    cdp.js("window.scrollTo(0, 2000)")
+                    top = cdp.js("document.getElementById('sm-mapcard').getBoundingClientRect().top")
+                    self.assertTrue(0 <= top <= 60, "pinned card top %s" % top)
+                    self.assertLessEqual(cdp.js("document.getElementById('sm-mapcard').getBoundingClientRect().height"), 800 * 0.45 + 2)
+                    self.assertLessEqual(cdp.js("document.documentElement.scrollWidth"), w + 1)
+                    cdp.screenshot(os.path.join(shots_dir, "map2-pinned-scrolled.png"))
+                    cdp.go(base + "/portal/ops/snapmirror")
+                    self.assertTrue(cdp.wait_js("document.querySelectorAll('#sm-t tbody[data-edge]').length === %d" % FIELD_ROWS, timeout=20))
+                    self.assertEqual(cdp.js("document.querySelector('#sm-mapcard .ok-pin').getAttribute('aria-pressed')"), "true")     # remembered
+                    cdp.js("document.querySelector('#sm-mapcard .ok-pin').click()")
+                    cdp.js("window.scrollTo(0, 2000)")
+                    self.assertLess(cdp.js("document.getElementById('sm-mapcard').getBoundingClientRect().top"), 0)
+                    cdp.js("window.scrollTo(0, 0)")
+        errs = [e for e in cdp.console_errors if "favicon" not in str(e).lower() and not str(e).startswith("eval-exc")]
+        self.assertEqual(errs, [], errs)
+        if shutil.which("magick"):
+            import subprocess
+            subprocess.run(["magick", "montage"] + shots + ["-tile", "2x2", "-geometry", "640x400+6+6", "-background", "#888", "-quality", "80", os.path.join(shots_dir, "montage.jpg")], check=False, timeout=120)
 
     def test_page_1280_800_light_dark(self):
         browser = rf.find_browser()

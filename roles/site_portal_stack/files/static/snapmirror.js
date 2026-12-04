@@ -106,14 +106,15 @@
     K.motion(document.getElementById("sm-mot"), root, "sm.motion");
     K.columnsMenu(document.getElementById("sm-colsbtn"), document.getElementById("sm-colsmenu"), COLS, S.t, function () { K.lsSet("sm.cols", JSON.stringify(S.t.cols)); K.applyCols(root, COLS, S.t); });
     K.applyCols(root, COLS, S.t);
-    mapCard = K.collapsible(document.getElementById("sm-mapcard"), {key: "sm.map", what: "map", summary: mapSummary});
+    mapCard = K.collapsible(document.getElementById("sm-mapcard"), {key: "sm.map", what: "map", summary: mapSummary, pinKey: "sm.map.pin"});
   }
   var mapCard = null;
   function mapSummary() {
     if (!S.doc) { return ""; }
     var sites = {}; S.doc.clusters.forEach(function (c) { if (c.site) { sites[c.site] = 1; } });
     var c = S.doc.counts;
-    return S.doc.clusters.length + " clusters \u00B7 " + Object.keys(sites).length + " sites \u00B7 " + S.doc.edges.length + " lines" + (c.critical ? " \u00B7 " + c.critical + " failed" : "") + (c.warning ? " \u00B7 " + c.warning + " warning" : "") + (c.clusters_not_read ? " \u00B7 " + c.clusters_not_read + " not read" : "");
+    var hid = map && map.hiddenLabels && map.hiddenLabels.length ? " \u00B7 " + map.hiddenLabels.length + " line label(s) on hover only: " + map.hiddenLabels.join("; ") : "";
+    return S.doc.clusters.length + " clusters \u00B7 " + Object.keys(sites).length + " sites \u00B7 " + S.doc.edges.length + " lines" + (c.critical ? " \u00B7 " + c.critical + " failed" : "") + (c.warning ? " \u00B7 " + c.warning + " warning" : "") + (c.clusters_not_read ? " \u00B7 " + c.clusters_not_read + " not read" : "") + hid;
   }
 
   // ---------- tiles ----------
@@ -195,7 +196,8 @@
     cross = K.crossHighlight(document.getElementById("sm-t"), map);
     var sites = {}; S.doc.clusters.forEach(function (c) { if (c.site) { sites[c.site] = 1; } });
     if (mapCard) { mapCard.refresh(); }
-    document.getElementById("sm-mstat").innerHTML = '<div title="clusters with relationships">Clusters<b>' + S.doc.clusters.length + '</b></div><div title="sites by the wall\'s site pattern">Sites<b>' + Object.keys(sites).length + '</b></div><div title="source → destination lines">Lines<b>' + S.doc.edges.length + '</b></div>';
+    var hid = map.hiddenLabels || [];
+    document.getElementById("sm-mstat").innerHTML = '<div title="clusters with relationships">Clusters<b>' + S.doc.clusters.length + '</b></div><div title="sites by the wall\'s site pattern">Sites<b>' + Object.keys(sites).length + '</b></div><div title="source \u2192 destination lines' + (hid.length ? " - " + hid.length + " label(s) shown on hover only: " + esc(hid.join("; ")) : "") + '">Lines<b>' + S.doc.edges.length + (hid.length ? ' <span class="ok-sub">' + hid.length + " label(s) on hover</span>" : "") + '</b></div>';
   }
   function renderScope() {
     var tot = S.doc.rows.length, vis = rows().length, live = S.doc.reads.filter(function (x) { return x.source === "live" && x.state === "ok"; }).length;
