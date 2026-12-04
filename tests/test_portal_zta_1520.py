@@ -664,6 +664,7 @@ class ZtaImportVisibility1570(unittest.TestCase):
         self.assertEqual([zt.normalize_pillar(n) for n in self.SHEETS], want)
         self.assertEqual(zt.normalize_pillar("Users Pillar"), "Users")
         self.assertEqual(zt.normalize_pillar("Automation & Orchestrat Pillar"), "Automation & Orchestration")
+        self.assertEqual(zt.normalize_pillar("Automation & Orchestrat"), "Automation & Orchestration")   # the field sheet, renamed, still cut
         self.assertEqual(zt.normalize_pillar("All Pillars"), "")          # not a pillar: rows need a Pillar column
         self.assertEqual(zt.normalize_pillar("Pillar"), "")
         self.assertEqual(zt.normalize_pillar("Dat"), "")                  # too short to count as a cut name

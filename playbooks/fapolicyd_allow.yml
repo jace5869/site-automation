@@ -87,6 +87,7 @@
         fapolicyd_rules_since: "{{ fapolicyd_since | default('today') }}"
         fapolicyd_rules_dir: "{{ fapolicyd_dir | default('/etc/fapolicyd') }}"
 
+    # 1.157.0: a program run from memory is named "/ (run from memory: /usr/bin/conmon)" - matched by that name (exe is /)
     - name: Allow this | the block of that program and path, and its change
       ansible.builtin.set_fact:
         _fal_blocks: >-
@@ -94,7 +95,9 @@
              | selectattr('path', 'equalto', _fal_path)
              | selectattr('exe', 'in', [_fal_prog] + ([] if _fal_prog.startswith('/') else ['/usr/bin/' ~ _fal_prog, '/usr/sbin/' ~ _fal_prog]))
              | list
-             if _fal_prog else [] }}
+             if _fal_prog and not _fal_prog.endswith(')') else
+             (_fr.blocks | default([]) | selectattr('path', 'equalto', _fal_path) | selectattr('program', 'defined')
+              | selectattr('program', 'equalto', _fal_prog) | list) if _fal_prog else [] }}
         _fal_blocks_by_name: >-
           {{ _fr.blocks | default([]) | selectattr('path', 'equalto', _fal_path)
              | selectattr('exe', 'search', '(^|/)' ~ (_fal_prog | regex_escape) ~ '$') | list if _fal_prog else [] }}

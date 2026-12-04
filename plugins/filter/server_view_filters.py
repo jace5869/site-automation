@@ -1989,6 +1989,10 @@ def fapolicyd_server_view(hostvars_list, names, opts=None):
                 if host["count"] and not blocks:
                     fs.append({"check": "fapolicyd", "severity": "warning",
                                "summary": "%d denials in the audit log" % host["count"]})
+                elif not host["count"] and not fa_mod._denials_read(hv):
+                    # 1.157.0: the audit log's denials did not come back - never a clean row
+                    fs.append({"check": "fapolicyd", "severity": "warning",
+                               "summary": "denials not read: ausearch did not come back - look at the host's job output"})
                 for service in ("active", "auditd"):
                     if host[service] != "active":
                         fs.append({"check": "fapolicyd", "severity": "critical" if service == "active" else "warning",
