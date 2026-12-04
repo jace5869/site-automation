@@ -233,7 +233,11 @@ app = [n["body"]["work_notes"] for n in notes if "Certificate: CN=app01" in n["b
 if not app or "3. APP: deploy it with the app job." not in app[0]: errs.append("app01 note: not its own step 3 (cert_renew_install_notes)")
 # the expired one: a critical ticket that says so, and a note
 old = [r["body"] for r in inc if "old01" in r["body"].get("short_description", "")]
-if not old or "EXPIRED 5 days ago" not in old[0]["short_description"] or old[0].get("urgency") != "1": errs.append("old01 ticket: %s" % old)
+# the short description is cut at 158 characters (ServiceNow's 160): a long work folder path pushes "EXPIRED" past it,
+# so the full words are wanted in the description - and in the short one when it was not cut
+if not old or "EXPIRED 5 days ago" not in old[0].get("description", "") or old[0].get("urgency") != "1" \
+        or ("EXPIRED 5 days ago" not in old[0]["short_description"] and not old[0]["short_description"].endswith("...")):
+    errs.append("old01 ticket: %s" % old)
 if not [n for n in notes if "Certificate: CN=old01.example.mil" in n["body"]["work_notes"] and "(EXPIRED 5 days ago)" in n["body"]["work_notes"]]:
     errs.append("no old01 note saying EXPIRED")
 # web01's attachment went to the watch ticket (the first incident), not a new one
@@ -513,6 +517,7 @@ run extra2.txt none playbooks/cert_renew_csr.yml --check -e "$extra" -e cert_ren
 vars="$vars_all"
 
 # ---- 12. cert_renew_servicenow: catalog - each CSR ordered from the PKI's catalog item, no incident ----
+# (cert_request_one_ritm: false - one RITM per CSR; the default, one RITM per run, is in tests/test_cert_request_1493.py)
 start_mock $((port + 8))
 start_mock $((port + 9)) SNMOCK_SC_KEEP_ATTACHMENT=1
 start_mock $((port + 12)) SNMOCK_SC_REFUSE=1
@@ -521,7 +526,7 @@ for p in $((port + 8)) $((port + 9)) $((port + 12)) $((port + 13)); do for _ in 
 cat_ok='{"cert_renew_servicenow": "catalog", "cert_renew_catalog_item": "dod pki certificate request",
          "cert_renew_catalog_variables": {"requested_for": "jdoe", "contact_method": "Email", "location": "Building 100", "title_rank": "CTR",
                                           "dsn": "{host}"},
-         "cert_renew_catalog_names_variable": "additional_sans"}'
+         "cert_renew_catalog_names_variable": "additional_sans", "cert_request_one_ritm": false}'
 cp=$((port + 8))
 run cat_dry.txt "$cp" playbooks/cert_renew_csr.yml --check -e "$cat_ok"; rc=$?
 [ $rc -eq 0 ] && [ "$(writes "$cp")" = 0 ] && has "catalog, dry run: says what it would order, sends nothing" cat_dry.txt \

@@ -76,7 +76,8 @@ FIND = [f("stig_rule_fail", "SV-257883r1044925_rule", "CAT II", "RHEL 9 must aut
         f("stig_fixed_open", "SV-257883r1044925_rule", "CAT II", "RHEL 9 must automatically exit interactive sessions after 10 minutes."),
         {"id": "stig_no_asset:localhost:RHEL_9_STIG", "kind": "stig_no_asset", "host": "localhost", "title": "localhost is not in STIG Manager",
          "severity": "warning", "data": {"collection": "RHEL Servers", "asset": "localhost", "stig": "RHEL_9_STIG", "why": "no asset", "os": "linux"}}]
-JOB = {"id": 4711, "name": "STIG drift report", "status": "successful", "playbook": "playbooks/stig_drift_report.yml", "finished": "2026-11-16T06:00:00Z",
+# the report job finished 2 hours ago: a fixed date went past finding_ref_max_age_days (14) and every fix was refused
+JOB = {"id": 4711, "name": "STIG drift report", "status": "successful", "playbook": "playbooks/stig_drift_report.yml", "finished": (__import__("datetime").datetime.now(__import__("datetime").timezone.utc) - __import__("datetime").timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ"),
        "artifacts": {"site_findings": {"localhost": FIND}}}
 class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a):

@@ -53,7 +53,10 @@ import sys, yaml
 tasks = [t for t in yaml.safe_load(open(sys.argv[1])) if str(t.get("name", "")).startswith(sys.argv[3])]
 yaml.safe_dump(tasks, open(sys.argv[2], "w"), sort_keys=False)
 PY
-    printf -- '- hosts: localhost\n  connection: local\n  gather_facts: false\n  tasks:\n    - ansible.builtin.include_tasks: %s\n' "$work/$1.yml" > "$work/$1-play.yml"
+    # the role's defaults as the role would have them (1.130.0's wall logins read portal_wall_* from there); the
+    # wall's on/off facts come from the role's "Settings |" tasks, not part of these tasks - off here
+    printf -- '- hosts: localhost\n  connection: local\n  gather_facts: false\n  vars_files: [%s]\n  vars: {_portal_wall_vc: false, _portal_wall_ontap: false}\n  tasks:\n    - ansible.builtin.include_tasks: %s\n' \
+        "$repo/roles/$1/defaults/main.yml" "$work/$1.yml" > "$work/$1-play.yml"
 }
 tasks site_portal_stack "Secret |"
 tasks stigman_stack "Secrets |"
@@ -94,7 +97,8 @@ check "portal, podman refuses: the job stops with podman's reason, never the tok
     '[ $rc != 0 ] && grep -q "podman secret create site-portal-aap-token failed (rc 125): Error: creating secret: disk quota exceeded" "$work/out.txt" && ! grep -qE "tok-four-0004|$(sha tok-four-0004)" "$work/out.txt"'
 
 # ---- 1.85.0: the portal's second secret, SolarWinds' login (the live Network map): {user, password} as JSON
-W() { printf '{"_portal_podman": {"stdout": "%s"}, "portal_aap_token": "tok-three-0003", "_portal_ldap_on": false, "_portal_netmap": %s, "portal_solarwinds_username": "svc_swis_ro", "portal_solarwinds_password": "%s"}' "$1" "$2" "$3"; }
+# _portal_swis: set by the role's "Settings |" task from the Network map (_portal_netmap), the wall's monitor or health, the site map
+W() { printf '{"_portal_podman": {"stdout": "%s"}, "portal_aap_token": "tok-three-0003", "_portal_ldap_on": false, "_portal_swis": %s, "portal_solarwinds_username": "svc_swis_ro", "portal_solarwinds_password": "%s"}' "$1" "$2" "$3"; }
 login() { printf '{"user": "svc_swis_ro", "password": "%s"}' "$1"; }
 clean
 run site_portal_stack 4.9.4-rhel "$(W 4.9.4-rhel true 'sw-pw&0001')"
