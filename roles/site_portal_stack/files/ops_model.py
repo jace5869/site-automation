@@ -574,6 +574,16 @@ def _chain_id(*parts):
     return ":".join(quote(str(part), safe="") for part in parts)
 
 
+def lun_rel(path, volume=""):
+    """1.157.0: a LUN's identity inside its volume - the ONTAP path without /vol/<volume>/ (qtree/lun), so two LUNs of one
+    basename in two qtrees stay two. The one rule for the live inventory, the report-DB reader and the datastore match."""
+    p = str(path or "").strip().strip("/")
+    vol = str(volume or "").strip("/")
+    if vol and p.startswith("vol/" + vol + "/"):
+        p = p[len("vol/" + vol + "/"):]
+    return p
+
+
 def _vol_id(cl, svm, vname, lun=""):
     return _chain_id(cl, svm, vname, lun) if lun else _chain_id(cl, svm, vname)
 
@@ -1592,7 +1602,7 @@ def build_ops_model(
         for li in (live_luns or ()):
             if not isinstance(li, dict) or not (li.get("name") or li.get("path")):
                 continue
-            lname = ops_match.lun_rel(li.get("path") or li["name"], li.get("volume")) or str(li["name"])    # qtree/lun: two LUNs of one basename stay two
+            lname = lun_rel(li.get("path") or li["name"], li.get("volume")) or str(li["name"])    # qtree/lun: two LUNs of one basename stay two
             st_raw = str(li.get("state") or "").strip().lower()
             cst_raw = str(li.get("container_state") or "").strip().lower()
             if st_raw in LUN_BAD_STATES:
@@ -1607,10 +1617,19 @@ def build_ops_model(
                 lsev, lstate = "unknown", st_raw or "state unknown"
             lun_map[lname] = {"state": lstate, "sev": lsev, "live": True}
         for lname, db_r in (db_luns or ()):
-            if lname in lun_map:
-                continue
             db_st = str((db_r or {}).get("state") or "").strip().lower()
             rep_sev = st_map_rep.get(str((db_r or {}).get("st") or "").lower(), "")
+            if lname in lun_map:
+                # WORST-OF when the poll failed: the retained reading stays unless the DB reading of the same LUN is worse
+                # (a missing DB value never overrides); a fresh live reading is never raised by an older DB row
+                have = lun_map[lname]
+                if not stale:
+                    continue
+                if db_st in LUN_BAD_STATES and have["sev"] != "crit":
+                    lun_map[lname] = {"state": db_st, "sev": "crit", "live": False}
+                elif rep_sev in ("crit", "warn") and _worst_sev(have["sev"], rep_sev) != have["sev"]:
+                    lun_map[lname] = {"state": have["state"], "sev": rep_sev, "live": False}
+                continue
             if db_st in LUN_BAD_STATES:
                 lsev, lstate = "crit", db_st
             elif db_st == "online":
@@ -1636,6 +1655,12 @@ def build_ops_model(
                 break
         states_list = [{"name": n, "state": lun_map[n]["state"], "sev": lun_map[n]["sev"]} for n in names]
         return names, cnt, label, worst_sev, worst_state, states_list
+
+    def _vol_alert_sev(own_sev, lun_states):
+        """The volume's own alert severity: its own checks plus LUN capacity readings. An offline LUN has its own P1
+        (lun_state) and never makes a second one for the volume."""
+        cap = [x["sev"] for x in (lun_states or ()) if x.get("sev") in ("crit", "warn") and str(x.get("state") or "") not in LUN_BAD_STATES]
+        return _worst_sev(own_sev, *cap) if cap else own_sev
 
     seen_aggrs = set()
     seen_vols = set()
@@ -1673,8 +1698,9 @@ def build_ops_model(
             snap = src.get("snap") if isinstance(src.get("snap"), dict) else {}
             cl = str(snap.get("cluster") or addr)
             cl_site = _site_of_name(cl, site_pat, "")
-            # A failed poll keeps the last sample; when the report DB read the object AFTER that sample, the DB reading is newer and wins
-            db_newer = fresh == "stale" and db_read_at is not None and isinstance(at, (int, float)) and db_read_at > float(at)
+            # A failed poll keeps the last sample; a report-DB reading of the same object may only make it WORSE (never better,
+            # never from a missing value) - the "read at" shown is the reading that produced the worst state
+            db_read_lbl = "report DB read %s" % (str(nal_run.get("as_of") or _fmt_utc(db_read_at, zone)) if isinstance(nal_run, dict) else "unknown")
             if state != "ok":
                 na_why = why or "ONTAP %s not read" % addr
                 fail_since_raw = _iso_epoch(src.get("fail_since"))
@@ -1730,15 +1756,22 @@ def build_ops_model(
                 if not isinstance(a, dict) or a.get("is_root") is True:
                     continue
                 aname = str(a.get("name") or "")
-                if db_newer and (cl, aname) in nal_aggrs:
-                    continue        # the DB merge below carries the newer reading
                 seen_aggrs.add((cl, aname))
                 sz, used = a.get("size"), a.get("used")
                 free_b = (sz - used) if (isinstance(sz, (int, float)) and isinstance(used, (int, float)) and sz > 0 and 0 <= used <= sz) else None
                 pct = round(100.0 * float(used) / float(sz), 1) if (isinstance(sz, (int, float)) and sz > 0 and isinstance(used, (int, float)) and 0 <= used <= sz) else None
+                db_ag = nal_aggrs.get((cl, aname)) or {}
+                ag_stale_lbl = na_stale_lbl
+                db_pct = db_ag.get("pct") if isinstance(db_ag.get("pct"), (int, float)) and not isinstance(db_ag.get("pct"), bool) else None
+                if fresh == "stale" and db_pct is not None and (pct is None or float(db_pct) > pct):
+                    # WORST-OF: the DB reading is worse than the retained sample -> it is the reading shown
+                    pct = round(float(db_pct), 1)
+                    free_b = int(db_ag["free"]) if isinstance(db_ag.get("free"), (int, float)) else None
+                    sz = db_ag.get("size") if isinstance(db_ag.get("size"), (int, float)) else sz
+                    used = (sz - free_b) if (isinstance(sz, (int, float)) and free_b is not None) else None
+                    ag_stale_lbl = db_read_lbl
                 raw_asev = "unknown" if pct is None else ("crit" if pct >= aggr_crit else ("warn" if pct >= aggr_warn else "ok"))
                 asev = _stale_sev(raw_asev, fresh == "stale")
-                db_ag = nal_aggrs.get((cl, aname)) or {}
                 ag_g = db_ag.get("g")
                 ag_days = db_ag.get("full")
                 ag_d97 = db_ag.get("d97")
@@ -1748,7 +1781,7 @@ def build_ops_model(
                 aggrs_out.append({
                     "id": ag_id,
                     "name": aname, "node": str(a.get("node") or cl), "cluster": cl, "site": ag_site,
-                    "pct": pct, "cap_text": ("%s / %s" % (_fmt_tb(used), _fmt_tb(sz))) if pct is not None else "Unknown",
+                    "pct": pct, "cap_text": (("%s / %s" % (_fmt_tb(used), _fmt_tb(sz))) if used is not None else ("%s free" % _fmt_tb(free_b) if free_b is not None else "%.0f%% used" % pct)) if pct is not None else "Unknown",
                     "free_text": _fmt_tb(free_b) if free_b is not None else "Unknown",
                     "size_text": _fmt_tb(sz) if isinstance(sz, (int, float)) and sz > 0 else "Unknown",
                     "growth_gb_day": round(float(ag_g), 1) if isinstance(ag_g, (int, float)) else None,
@@ -1758,7 +1791,7 @@ def build_ops_model(
                     "days_text": ag_days_txt,
                     "expand_blocked": bool(pct is not None and pct > aggr_max_pct),
                     "warn": aggr_warn, "crit": aggr_crit, "expand_max_pct": aggr_max_pct,
-                    "sev": asev, "stale": fresh == "stale", "stale_label": na_stale_lbl,
+                    "sev": asev, "stale": fresh == "stale", "stale_label": ag_stale_lbl,
                 })
 
             luns_by_vol = {}
@@ -1769,15 +1802,16 @@ def build_ops_model(
                 l_vol = str(l_item.get("volume") or "")
                 l_path = str(l_item.get("path") or l_item.get("name") or "").strip()
                 l_name = l_path.rsplit("/", 1)[-1]
-                l_full = ops_match.lun_rel(l_path, l_vol) or l_name          # qtree/lun inside its volume: the alert object
+                l_full = lun_rel(l_path, l_vol) or l_name          # qtree/lun inside its volume: the alert object
                 if l_vol:
                     luns_by_vol.setdefault((l_svm, l_vol), []).append(l_item)
-                if l_name:
-                    seen_luns.add((cl, l_svm, l_vol, l_name))
                 # Offline/bad LUN P1 alert comes directly from the LUN list, independent of volume inventory
                 st_raw = str(l_item.get("state") or "").strip().lower()
                 cst_raw = str(l_item.get("container_state") or "").strip().lower()
                 bad_st = st_raw if st_raw in LUN_BAD_STATES else (cst_raw if cst_raw in LUN_BAD_STATES else "")
+                if l_full and (bad_st or fresh != "stale"):
+                    # the same LUN's DB reading is covered here - unless the poll failed and the DB may know worse (worst-of)
+                    seen_luns.add((cl, l_svm, l_vol, l_full))
                 if bad_st:
                     l_site = cl_site or _site_of_name(l_svm or l_vol or l_name, site_pat, "")
                     l_obj = _vol_id(cl, l_svm, l_vol or l_name, l_full)
@@ -1801,8 +1835,6 @@ def build_ops_model(
                 sz, used = v.get("size"), v.get("used")
                 snap_pct, snap_overflow, snap_note, snap_sev = _snap_reserve_info(v.get("snap_reserve"), v.get("snap_used"))
                 key = (cl, svm, vname)
-                if db_newer and key in nal_by_vol:
-                    continue        # the DB merge below carries the newer reading
                 seen_vols.add(key)
                 live_luns_for_vol = luns_by_vol.get((svm, vname), ())
                 lun_names, lun_count, lun_label, lun_sev, lun_state, lun_states = _lun_summary(
@@ -1810,6 +1842,15 @@ def build_ops_model(
                 )
                 free_b = max(0, sz - used) if (isinstance(sz, (int, float)) and isinstance(used, (int, float)) and sz > 0) else None
                 pct = round(100.0 * float(used) / float(sz), 1) if (isinstance(sz, (int, float)) and sz > 0 and isinstance(used, (int, float)) and used >= 0) else None
+                v_stale_lbl = na_stale_lbl
+                db_v0 = nal_by_vol.get(key) or {}
+                db_vsz, db_vused = (db_v0.get("vol_size"), db_v0.get("vol_used")) if db_v0.get("lun") else (db_v0.get("size"), db_v0.get("used"))
+                db_vpct = round(100.0 * float(db_vused) / float(db_vsz), 1) if (isinstance(db_vsz, (int, float)) and db_vsz > 0 and isinstance(db_vused, (int, float)) and not isinstance(db_vused, bool) and db_vused >= 0) else None
+                if fresh == "stale" and db_vpct is not None and (pct is None or db_vpct > pct):
+                    # WORST-OF: the DB capacity reading is worse than the retained sample (snapshot and state stay from the sample)
+                    sz, used, pct = db_vsz, db_vused, db_vpct
+                    free_b = max(0, sz - used)
+                    v_stale_lbl = db_read_lbl
                 raw_cap_sev = "unknown" if pct is None else ("crit" if pct >= vol_crit else ("warn" if pct >= vol_warn else "ok"))
                 cap_sev = _stale_sev(raw_cap_sev, fresh == "stale")
                 vol_own_sev = cap_sev
@@ -1858,8 +1899,8 @@ def build_ops_model(
                     "ds_name": ", ".join(ld["name"] for ld in linked_dss) if linked_dss else "—",
                     "vm_count": v_vms,
                     "p1_count": v_p1,
-                    "sev": vsev,
-                    "stale": fresh == "stale", "stale_label": na_stale_lbl,
+                    "sev": vsev, "alert_sev": _vol_alert_sev(vol_own_sev, lun_states),
+                    "stale": fresh == "stale", "stale_label": v_stale_lbl,
                 })
 
             for sm in (snap.get("snapmirror") or ()):
@@ -2024,7 +2065,7 @@ def build_ops_model(
                 "ds_name": ", ".join(ld["name"] for ld in linked_dss) if linked_dss else "—",
                 "vm_count": v_vms,
                 "p1_count": v_p1,
-                "sev": vsev,
+                "sev": vsev, "alert_sev": _vol_alert_sev(vol_own_sev, lun_states),
                 "stale": db_stale, "stale_label": db_stale_lbl,
             })
         if isinstance(nal_parts.get("snapmirror"), dict):
@@ -2294,9 +2335,10 @@ def build_ops_model(
             })
 
     for vol in vols_out:
-        # The row colour (vol["sev"], LUN readings included - live or DB-only) IS the alert severity: one source
-        if vol["sev"] in ("crit", "warn"):
-            is_c = vol["sev"] == "crit"
+        # The volume's alert = its own checks + LUN capacity readings (live or DB). A row red only because of an offline LUN
+        # has that LUN's P1 already (lun_state) - no second alert for the volume.
+        if vol["alert_sev"] in ("crit", "warn"):
+            is_c = vol["alert_sev"] == "crit"
             k_vl = _alert_key("ontap", vol["id"], "vol_health")
             st_suf = (" · " + vol["stale_label"]) if vol.get("stale_label") else ""
             v_pct_s = ("at %.0f%%" % vol["pct"]) if vol["pct"] is not None else ("overflow" if vol.get("snap_overflow") else "critical" if is_c else "warning")

@@ -5,6 +5,8 @@ Standard library only."""
 import datetime
 import re
 
+import ops_model        # 1.157.0: lun_rel - the one LUN identity rule (ops_model never needs ops_match for it)
+
 NETAPP_NAA = "naa.600a0980"
 SEV_RANK = {"critical": 0, "warning": 1, "unknown": 2, "ok": 3}
 
@@ -201,7 +203,7 @@ def match_datastore(ds, ontap_volumes, ontap_luns, ontap_lifs, resolve=None):
             return {"matched": False, "reason": "No ONTAP LUN matches extent serial %s" % (ser or netapp_ext[0])}
         uniq = {}
         for ext, l_ in hits:
-            lname = lun_rel(l_.get("path") or l_.get("lun") or l_.get("name"), l_.get("volume"))      # qtree/lun inside its volume
+            lname = ops_model.lun_rel(l_.get("path") or l_.get("lun") or l_.get("name"), l_.get("volume"))      # qtree/lun inside its volume
             key = (str(l_.get("cluster") or ""), str(l_.get("svm") or ""), str(l_.get("volume") or ""), lname)
             uniq.setdefault(key, (ext, l_, lname))
         if len(uniq) > 1:
@@ -392,16 +394,6 @@ def _site_of(name, pattern=""):
     return m.group(1).upper() if m and m.groups() and m.group(1) else ""
 
 
-def lun_rel(path, volume=""):
-    """1.157.0: a LUN's identity inside its volume - the ONTAP path without /vol/<volume>/ (qtree/lun), so two LUNs of one
-    basename in two qtrees stay two; the same rule keys the live inventory and the report-DB fallback."""
-    p = str(path or "").strip().strip("/")
-    vol = str(volume or "").strip("/")
-    if vol and p.startswith("vol/" + vol + "/"):
-        p = p[len("vol/" + vol + "/"):]
-    return p
-
-
 def _build_nal_indexes(nal_shown, default_aggr_max=97.0):
     """Index NetappLive.shown_model volumes and aggregates for Expand... lookup (exact cluster only)."""
     by_vol = {}
@@ -424,7 +416,7 @@ def _build_nal_indexes(nal_shown, default_aggr_max=97.0):
             continue
         svm = str(v.get("svm") or "")
         vol = str(v.get("v") or "")
-        lun = lun_rel(v.get("lun"), vol)       # qtree/lun, same key as the live inventory
+        lun = ops_model.lun_rel(v.get("lun"), vol)       # qtree/lun, same key as the live inventory
         cl = str(v.get("c") or "")
         if lun:
             by_lun[(cl, svm, vol, lun)] = v

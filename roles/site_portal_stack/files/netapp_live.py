@@ -8,6 +8,8 @@ import datetime
 import json
 import re
 
+import ops_model        # 1.157.0: lun_rel - the one LUN identity rule
+
 NO_LOGIN = ('The NetApp page needs the "Report database" credential (report_reader) on Site portal - deploy. '
             'Run the deploy with that credential.')
 NO_TABLES = ('No NetApp data in the report database yet: attach the "Report database" credential to NetApp - refresh volume '
@@ -127,9 +129,7 @@ def model(run, vrows, arows, prow):
         raw_fused = fused if fused is not None else used
         unknown = (fsrc == "unknown") or (raw_fused is None) or (fsize <= 0)
         fused_i = None if unknown else int(raw_fused)
-        lname = (lun or "").strip("/")          # 1.157.0: the LUN path inside its volume (qtree/lun) - two LUNs of one name stay two
-        if lname.startswith("vol/" + vol + "/"):
-            lname = lname[len("vol/" + vol + "/"):]
+        lname = ops_model.lun_rel(lun, vol)          # 1.157.0: the LUN path inside its volume (qtree/lun) - two LUNs of one name stay two
         pct = round(100.0 * fused_i / fsize, 1) if (not unknown and fsize) else None
         vols.append({"k": "%s|%s|%s|%s" % (str(addr).lower(), svm, vol, lun or ""), "addr": addr, "c": cl, "svm": svm, "v": vol, "lun": lname,
                      "name": vol + (("/" + lname) if lun and int(luns or 0) > 1 else ""), "luns": int(luns or 0), "aggr": aggr,

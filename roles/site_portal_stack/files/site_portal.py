@@ -7944,7 +7944,7 @@ class NetappLive(object):
             v["x"] = []
             svm = str(v.get("svm") or "")
             vol = str(v.get("v") or "")
-            lun = str(v.get("lun") or "").rsplit("/", 1)[-1]
+            lun = str(v.get("lun") or "")          # qtree/lun inside its volume - the same key the datastore match uses
             ub_raw = vol_used_by.get((str(v.get("c") or ""), svm, vol, lun))
             v["used_by"] = [dict(ub_raw, datastore=ub_raw["ds"])] if isinstance(ub_raw, dict) and ub_raw.get("ds") else []
             v["used_by_state"] = used_by_state
