@@ -24,9 +24,9 @@ ap="${ANSIBLE_PLAYBOOK:-ansible-playbook}"
 py="${CERTS_TEST_PYTHON:-$(command -v python3)}"
 port="${CERT_RENEW_TEST_PORT:-18290}"
 tls1=$((port + 10)); tls2=$((port + 11))
-# a short work folder under /tmp: the ticket's short description (cut at 158) names the certificate's path before its
-# state, so a long TMPDIR (~/.cache/...) pushes "EXPIRED" out of it (a known product issue, HANDBACK-red-e2e.md)
-work="$(mktemp -d -p /tmp sa-cr.XXXXXX)"
+# 1.157.0: a deliberately LONG work folder - the ticket's short description (cut at 158) leads with the state, so
+# "EXPIRED" stays in it however long the certificate's path is (it was cut off before)
+work="$(mktemp -d -p /tmp sa-cr-a-very-long-folder-name-so-the-certificate-path-runs-past-the-cut.XXXXXX)"
 pids=()
 cleanup() {
     for p in "${pids[@]}"; do kill "$p" 2>/dev/null; done

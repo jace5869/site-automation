@@ -125,7 +125,7 @@
         body: >-
           {%- set i = r.item -%}
           {%- set b = {
-                'short_description': ('[' ~ servicenow_correlation_prefix ~ '] ' ~ i.host ~ ': ' ~ _csr_summary) | truncate(158),
+                'short_description': ('[' ~ servicenow_correlation_prefix ~ '] ' ~ i.host ~ ': ' ~ _csr_state ~ ' - certificate ' ~ i.subject ~ ' in ' ~ i.wheres[0]) | truncate(158),
                 'description': 'Found by an automated check (Ansible Automation Platform' ~ ((', job ' ~ awx_job_id) if awx_job_id is defined else '')
                                ~ ', ' ~ _sn_now ~ ').' ~ _sn_nl ~ _sn_nl ~ 'Host: ' ~ i.host ~ _sn_nl ~ 'Check: ' ~ i.check ~ _sn_nl
                                ~ 'Severity: ' ~ i.severity ~ _sn_nl ~ 'Finding: ' ~ _csr_summary ~ _sn_nl ~ _sn_nl
@@ -144,6 +144,10 @@
         ca_path: "{{ servicenow_ca_path | default(omit, true) }}"
         timeout: "{{ servicenow_timeout }}"
       vars:
+        # 1.157.0: the state leads the ticket's short description, so a long subject or path never cuts it off
+        _csr_state: >-
+          {{ (('EXPIRED ' ~ (r.item.days | int | abs) ~ ' days ago') if r.item.days | int < 0 else ('expires in ' ~ r.item.days ~ ' days'))
+             ~ ' (' ~ r.item.expires ~ ')' }}
         _csr_summary: >-
           {{ 'certificate ' ~ r.item.subject ~ ' in ' ~ r.item.wheres[0] ~ ' '
              ~ (('EXPIRED ' ~ (r.item.days | int | abs) ~ ' days ago') if r.item.days | int < 0 else ('expires in ' ~ r.item.days ~ ' days'))
