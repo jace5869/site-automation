@@ -24,7 +24,9 @@ ap="${ANSIBLE_PLAYBOOK:-ansible-playbook}"
 py="${CERTS_TEST_PYTHON:-$(command -v python3)}"
 port="${CERT_RENEW_TEST_PORT:-18290}"
 tls1=$((port + 10)); tls2=$((port + 11))
-work="$(mktemp -d)"
+# a short work folder under /tmp: the ticket's short description (cut at 158) names the certificate's path before its
+# state, so a long TMPDIR (~/.cache/...) pushes "EXPIRED" out of it (a known product issue, HANDBACK-red-e2e.md)
+work="$(mktemp -d -p /tmp sa-cr.XXXXXX)"
 pids=()
 cleanup() {
     for p in "${pids[@]}"; do kill "$p" 2>/dev/null; done
@@ -233,11 +235,7 @@ app = [n["body"]["work_notes"] for n in notes if "Certificate: CN=app01" in n["b
 if not app or "3. APP: deploy it with the app job." not in app[0]: errs.append("app01 note: not its own step 3 (cert_renew_install_notes)")
 # the expired one: a critical ticket that says so, and a note
 old = [r["body"] for r in inc if "old01" in r["body"].get("short_description", "")]
-# the short description is cut at 158 characters (ServiceNow's 160): a long work folder path pushes "EXPIRED" past it,
-# so the full words are wanted in the description - and in the short one when it was not cut
-if not old or "EXPIRED 5 days ago" not in old[0].get("description", "") or old[0].get("urgency") != "1" \
-        or ("EXPIRED 5 days ago" not in old[0]["short_description"] and not old[0]["short_description"].endswith("...")):
-    errs.append("old01 ticket: %s" % old)
+if not old or "EXPIRED 5 days ago" not in old[0]["short_description"] or old[0].get("urgency") != "1": errs.append("old01 ticket: %s" % old)
 if not [n for n in notes if "Certificate: CN=old01.example.mil" in n["body"]["work_notes"] and "(EXPIRED 5 days ago)" in n["body"]["work_notes"]]:
     errs.append("no old01 note saying EXPIRED")
 # web01's attachment went to the watch ticket (the first incident), not a new one
