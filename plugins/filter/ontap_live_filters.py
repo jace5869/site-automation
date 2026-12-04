@@ -154,7 +154,7 @@ def _sm_row(r, cli, c, scheds, lw, lc):
     pc_s, ps, pv = _split_path(src)
     pc_d, pd, pvd = _split_path(dst)
     src_svm, dst_svm = src_svm or ps, dst_svm or pd
-    src_cl = src_cl or pc_s                                    # a local source (same cluster) has no cluster in REST's answer
+    src_cl = src_cl or pc_s or ("" if cli else c["_name"])     # REST leaves the local side's cluster out: it is the reader; the CLI never says
     dst_cl = dst_cl or pc_d or c["_name"]                      # read on the destination cluster
     st_l, status_l = str(state).lower().replace("-", "_"), str(status).lower()
     per = scheds.get(sched) if sched else None
