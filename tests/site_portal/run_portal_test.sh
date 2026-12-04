@@ -81,8 +81,10 @@ printf '<!doctype html><meta charset=utf-8><title>Linux health</title><p>linux h
 # ---- a test CA, the server's certificate, the cards ------------------------------------------------------------------------
 k="$work/pki"
 ossl() { openssl "$@" >/dev/null 2>&1; }
+# 1.143.0: the After checks verify the URL with Python's default context (3.13+: VERIFY_X509_STRICT) - a CA needs key usage
 for ca in ca other-ca; do
-    ossl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/C=US/O=Test Government/CN=Test $ca" -keyout "$k/$ca.key" -out "$k/$ca.pem"
+    ossl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/C=US/O=Test Government/CN=Test $ca" -keyout "$k/$ca.key" -out "$k/$ca.pem" \
+        -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign"
 done
 printf 'subjectAltName=DNS:localhost,DNS:portal.example.mil,IP:127.0.0.1\nextendedKeyUsage=serverAuth\n' > "$k/server.ext"
 ossl req -newkey rsa:2048 -nodes -subj "/C=US/O=Test Government/CN=localhost" -keyout "$k/server.key" -out "$k/server.csr"
@@ -97,13 +99,13 @@ person rroe "/C=US/O=Test Government/OU=PKI/OU=USN/CN=ROE.RICHARD.A.2345678901" 
 person appr "/C=US/O=Test Government/OU=PKI/OU=USA/CN=APPROVER.ALEX.B.3456789012" ca
 person ppoe "/C=US/O=Test Government/OU=PKI/OU=USAF/CN=POE.PAT.C.4567890123" ca
 person stranger "/C=US/O=Elsewhere/CN=STRANGER.SAM.0000000001" other-ca
-chmod 0644 "$k"/*.key
+chmod 0640 "$k"/*.key                       # 1.143.0: SA-PORTAL-21 refuses a private key readable by all (Way B)
 
 # ---- the deploy -----------------------------------------------------------------------------------------------------
 printf 'all:\n  hosts:\n    localhost: {ansible_connection: local, ansible_python_interpreter: %s}\n' "$py" > "$work/inv.yml"
 cat > "$work/vars.json" <<EOF
 {"target": "localhost", "ansible_become": false, "portal_scope": "user", "portal_config_dir": "$work/etc",
- "portal_wall_monitor": false, "portal_backup_dir": "$work/backups", "portal_report_dest": "$work/check-out/deploy-check.html",
+ "portal_wall_monitor": false, "portal_backup_dir": "$work/backups", "portal_after_check_ca": "$k/ca.pem", "portal_report_dest": "$work/check-out/deploy-check.html",
  "report_banner": true, "report_banner_text": "CUI", "report_time_zone": "America/New_York",
  "portal_image": "$image", "portal_network": "$net", "portal_server_name": "localhost",
  "portal_public_url": "https://localhost:$port/portal/", "portal_reports_dir": "$work/reports",
@@ -140,6 +142,12 @@ deploy() {
         MICROSOFT_AD_LDAP_USERNAME=svc_aap_adreader@corp.example.mil MICROSOFT_AD_LDAP_PASSWORD=Test-Only-ldappw-1120 \
         "$ap" -i "$work/inv.yml" playbooks/site_portal_deploy.yml -e "@$work/vars.json" "$@") > "$work/out.txt" 2>&1
     local rc=$?; keep_out "$work/out.txt"; return $rc
+}
+# 1.143.0: every deploy keeps its own backup run folder and check report (a new folder each run): those tasks change, nothing else may
+only_run_records() {
+    local extra; extra="$(awk '/^TASK \[/{t=$0} /^changed: /{print t}' "$1" | sort -u \
+        | grep -v -e 'Deploy | ensure backup run directory exists' -e 'Deploy | write manifest.json' -e 'Report | write deploy-check')"
+    [ -z "$extra" ] || { echo "$extra"; return 1; }
 }
 keep_out() { [ -n "${PORTAL_TEST_OUT_DIR:-}" ] || return 0; mkdir -p "$PORTAL_TEST_OUT_DIR"; n_out=$((${n_out:-0} + 1)); cp "$1" "$PORTAL_TEST_OUT_DIR/$(printf %02d "$n_out")-$(basename "$1")"; }
 if deploy -e '{"portal_network": "podman"}'; then fail "podman's default network refused" "$(cat "$work/out.txt")"
@@ -203,17 +211,19 @@ if [ -n "${E2E_CAPTURE_DIR:-}" ]; then
     cp "$work/etc/settings.json" "$units"/*.container "$E2E_CAPTURE_DIR/"
     grep -o 'Wall: [^"]*' "$work/out.txt" | head -1 > "$E2E_CAPTURE_DIR/wall-summary.txt"
 fi
-# 1.136.0: the Ops monitor off (the default) - the deploy writes what 1.135.1 wrote (tests/fixtures/wall_v1351_deploy)
+# 1.136.0: the Ops monitor off (the default) - the deploy writes what the fixture holds (tests/fixtures/wall_v1351_deploy, made
+# by 1.135.1, renewed at 1.157.0 with the settings 1.136.1-1.156.0 added; the AAP address is @AAP_URL@). The Wall: line: below.
 fx="$repo/tests/fixtures/wall_v1351_deploy"
 fxs="$fx/settings.json"; "$ap" --version 2>/dev/null | head -1 | grep -q 'core 2\.16' && fxs="$fx/settings-2.16.json"   # 2.16 writes some numbers as strings
-if cmp -s "$fxs" "$work/etc/settings.json" \
-    && cmp -s <(sed "s#@WORK@#$work#g" "$fx/site-portal-app.container") "$units/site-portal-app.container" \
-    && [ "$(grep -o 'Wall: [^"]*' "$work/out.txt" | head -1)" = "$(cat "$fx/wall-summary.txt")" ]; then
-    pass "the Ops monitor off: settings.json, the app's unit and the Wall: summary line as 1.135.1 wrote them"
-else fail "the Ops monitor off: the deploy's files as 1.135.1" "$(diff "$fxs" "$work/etc/settings.json" | head -10; diff <(sed "s#@WORK@#$work#g" "$fx/site-portal-app.container") "$units/site-portal-app.container" | head -10)"; fi
-if grep -q "read the lines of $work/etc/nginx-portal.conf" "$work/out.txt" && grep -q 'proxy_pass $site_portal_app;' "$work/out.txt"; then
-    pass "the deploy says what to add to the proxy's nginx, and shows the lines"
-else fail "the deploy says what to add" "$(grep -A30 'Verify | summary' "$work/out.txt")"; fi
+if cmp -s <(sed "s#@AAP_URL@#$aap_url#g" "$fxs") "$work/etc/settings.json" \
+    && cmp -s <(sed "s#@WORK@#$work#g" "$fx/site-portal-app.container") "$units/site-portal-app.container"; then
+    pass "the Ops monitor off: settings.json and the app's unit as the fixture holds them"
+else fail "the Ops monitor off: the deploy's files as the fixture" "$(diff <(sed "s#@AAP_URL@#$aap_url#g" "$fxs") "$work/etc/settings.json" | head -10; diff <(sed "s#@WORK@#$work#g" "$fx/site-portal-app.container") "$units/site-portal-app.container" | head -10)"; fi
+# 1.143.0: the report names the file to paste (Way C, Next step); the lines are in that file
+if grep -q "Next step:    Paste $work/etc/nginx-portal.conf above" "$work/out.txt" && grep -q 'proxy_pass $site_portal_app;' "$work/etc/nginx-portal.conf" \
+    && grep -q '^location /portal/ {' "$work/etc/nginx-portal.conf"; then
+    pass "the deploy says what to add to the proxy's nginx (the file in Next step), and the file has the lines"
+else fail "the deploy says what to add" "$(grep -E 'Next step:|Used:' "$work/out.txt")"; fi
 # 1.131.0: the summary ends with the wall's line (VMware / Storage on or off and why, the Map's places from netmap_sites)
 if grep -qE "Wall: (VMware (on|off)[^,]*, Storage (on|off)[^,]*, Map places from netmap_sites: [0-9]+|off \(portal_wall: false\))" "$work/out.txt"; then
     pass "the deploy summary says the wall's state"
@@ -221,10 +231,14 @@ else fail "the deploy summary says the wall's state" "$(grep -A40 'Verify | summ
 if grep -q "Wall: VMware off (no vCenter credential attached (VMWARE_HOST empty))" "$work/out.txt"; then
     pass "the summary says why VMware is off (no vCenter credential attached)"
 else fail "the summary says why VMware is off" "$(grep -o 'Wall: [^"]*' "$work/out.txt" | head -3)"; fi
-if grep -q "AAP: answered (the account svc_portal)" "$work/out.txt" && grep -q "stig_recheck - ok" "$work/out.txt" \
-    && grep -q 'WARNING: AAP.s ALLOW_JINJA_IN_EXTRA_VARS is \\\?"always\\\?"' "$work/out.txt"; then
-    pass "the deploy asks AAP from the portal: the account, each action ok, ALLOW_JINJA_IN_EXTRA_VARS always warned"
-else fail "the deploy's AAP check" "$(grep -E -A6 'Verify \| (summary|WARNING)' "$work/out.txt")"; fi
+# 1.143.0: the After checks ask AAP from inside the portal (SA-PORTAL-44..46): the account, ALLOW_JINJA_IN_EXTRA_VARS "always" flagged
+if grep -q "AAP / STIG:   PASS  svc_portal (Jinja=always)" "$work/out.txt" \
+    && grep -q "SA-PORTAL-45: AAP ALLOW_JINJA_IN_EXTRA_VARS is always" "$work/out.txt"; then
+    pass "the deploy asks AAP from the portal: the account, ALLOW_JINJA_IN_EXTRA_VARS always flagged (SA-PORTAL-45)"
+else fail "the deploy's AAP check" "$(grep -E 'AAP / STIG:|SA-PORTAL-4[456]:' "$work/out.txt")"; fi
+# each action's state in AAP (was "Actions and their state in AAP: ... stig_recheck - ok" in the deploy summary up to 1.142)
+if grep -q "stig_recheck - ok" "$work/out.txt"; then pass "the deploy says each action's state in AAP"
+else fail "the deploy says each action's state in AAP" "no line names stig_recheck: since 1.143.0 the Verify summary (main.yml) never runs on a deploy"; fi
 
 # ---- the stand-in of STIG Manager's nginx, with the lines the role wrote ----------------------------------------------
 cat > "$work/nginx/default.conf" <<'EOF'
@@ -253,6 +267,7 @@ server {
         resolver $(podman network inspect "$net" --format '{{range .Subnets}}{{.Gateway}} {{end}}' | awk '{print $1}') valid=30s ipv6=off;
         set \$site_portal_app http://site-portal-app:8080;
         rewrite ^/portal/(.*)\$ /\$1 break;
+        client_max_body_size 25m;                          # 1.143.0 SA-PORTAL-49: the Zero Trust import passes here too
         proxy_pass \$site_portal_app;
         proxy_set_header Host \$http_host;
         proxy_set_header X-SSL-Client-Verify SUCCESS;
@@ -275,13 +290,16 @@ check_run() {
         "$ap" -i "$work/inv.yml" playbooks/site_portal_check.yml -e "@$work/vars.json" "$@") > "$work/out-check.txt" 2>&1
     local rc=$?; keep_out "$work/out-check.txt"; return $rc
 }
-if check_run && grep -q "changed=0 " "$work/out-check.txt" && ! grep -qE "SA-PORTAL-4[0-3]:|SA-PORTAL-48:" "$work/out-check.txt"; then
-    pass "Site portal - check after the paste: the URL answers, the card is asked, nothing blocks, changes nothing"
+# what fails here is this test's own setup, on purpose or for want: SA-PORTAL-45 (the stand-in AAP runs Jinja "always") and
+# SA-PORTAL-47 (no ldap3 in the test image) - the check counts them, so it ends red; any other code is a failure of the test
+check_run; chk_codes="$(sed -n '/"FAILURES (/,/"WARNINGS (\|STAGES/p' "$work/out-check.txt" | grep -o '"  SA-PORTAL-[0-9]*:' | grep -o '[0-9]*' | sort -u | tr '\n' ' ')"
+if grep -q "changed=0 " "$work/out-check.txt" && [ "$chk_codes" = "45 47 " ] && grep -q "Card login:   PASS" "$work/out-check.txt"; then
+    pass "Site portal - check after the paste: the URL answers, the card is asked, only 45/47 (this test's AAP and image), changes nothing"
 else fail "Site portal - check after the paste" "$(sed -n '/FAILURES (/,/^.*STAGES/p' "$work/out-check.txt"; grep -E 'RESULT:|PLAY RECAP' -A1 "$work/out-check.txt")"; fi
 started() { podman inspect portal-test-nginx --format '{{.State.StartedAt}}'; }
 before="$(started)"
-if deploy && grep -q "changed=0 " "$work/out.txt"; then pass "a second deploy changes nothing"
-else fail "a second deploy changes nothing" "$(grep -E 'changed:|PLAY RECAP' -A1 "$work/out.txt")"; fi
+if deploy && only_run_records "$work/out.txt" >/dev/null; then pass "a second deploy changes nothing (but its own run record)"
+else fail "a second deploy changes nothing" "$(only_run_records "$work/out.txt"; grep -E 'RESULT:|PLAY RECAP' -A1 "$work/out.txt")"; fi
 if deploy -e '{"portal_aap_names": {"stig_recheck": "Our STIG recheck", "ckl_import": {"type": "workflow", "name": "Our checklist import"}}}' \
     && grep -q 'stig_recheck points at .*Our STIG recheck.* (job) - AAP: ' "$work/out.txt" && grep -q 'ckl_import points at .*Our checklist import.* (workflow)' "$work/out.txt" \
     && grep -q "Job template 'Our STIG recheck' is not there in AAP" "$work/out.txt"; then
@@ -297,18 +315,19 @@ open(sys.argv[1], "wb").write(b"\x89PNG\r\n\x1a\n" + ch(b"IHDR", struct.pack(">I
 EOPY
 if deploy -e "{\"portal_logo_src\": \"$work/logo-src.png\", \"portal_publish_organization\": \"platforms-org\"}" && cmp -s "$work/logo-src.png" "$work/etc/logo.png" \
     && grep -q "portal_publish_\* is applied by the job AAP - set up portal actions (Check first, then Run), not by this deploy" "$work/out.txt" \
-    && grep -q "The logo: on ($work/etc/logo.png)" "$work/out.txt" \
     && grep -q '"PORTAL_LOGO": "/etc/site-portal/logo"' "$work/etc/settings.json" && grep -q "Volume=$work/etc/logo.png:/etc/site-portal/logo:ro,Z" "$units/site-portal-app.container"; then
     pass "portal_logo_src alone: copied to portal_config_dir/logo.png, handed to the service, mounted read-only; the deploy says where portal_publish_* is applied"
 else fail "the logo deploy" "$(grep -E "Logo|logo|fatal" "$work/out.txt" | head -8)"; fi
+if grep -q "The logo: on ($work/etc/logo.png)" "$work/out.txt"; then pass "the deploy says the logo is on"
+else fail "the deploy says the logo is on" "no 'The logo:' line: since 1.143.0 the Verify summary (main.yml) never runs on a deploy"; fi
 for _ in $(seq 1 30); do
     podman exec site-portal-app python3 -c 'import urllib.request; urllib.request.urlopen("http://127.0.0.1:8080/healthz")' 2>/dev/null && break
     sleep 1
 done
 r="$(podman exec site-portal-app python3 -c 'import urllib.request; r = urllib.request.urlopen("http://127.0.0.1:8080/static/logo"); print(r.status, r.headers["Content-Type"], r.headers["X-Content-Type-Options"], r.read()[:4])' 2>&1)"
 if [ "$r" = "200 image/png nosniff b'\\x89PNG'" ]; then pass "the logo is served from the portal's own static path (image/png, nosniff)"; else fail "the logo is served" "$r"; fi
-if deploy -e "{\"portal_logo_src\": \"$work/logo-src.png\", \"portal_publish_organization\": \"platforms-org\"}" && grep -q "changed=0 " "$work/out.txt"; then pass "the logo: a second deploy changes nothing"
-else fail "the logo: a second deploy" "$(grep -E 'changed:|PLAY RECAP' -A1 "$work/out.txt")"; fi
+if deploy -e "{\"portal_logo_src\": \"$work/logo-src.png\", \"portal_publish_organization\": \"platforms-org\"}" && only_run_records "$work/out.txt" >/dev/null; then pass "the logo: a second deploy changes nothing (but its own run record)"
+else fail "the logo: a second deploy" "$(only_run_records "$work/out.txt"; grep -E 'RESULT:|PLAY RECAP' -A1 "$work/out.txt")"; fi
 "$py" - "$work/logo-src.png" "$work/logo-big.png" "$work/logo-svg.png" <<'EOPY'
 import sys
 png = open(sys.argv[1], "rb").read()
@@ -316,11 +335,12 @@ open(sys.argv[2], "wb").write(png + b"0" * int(2.4 * 1048576))
 open(sys.argv[3], "wb").write(b"<svg xmlns='http://www.w3.org/2000/svg'><script>x</script></svg>")
 EOPY
 if deploy -e "{\"portal_logo_src\": \"$work/logo-big.png\"}"; then fail "a logo over 1 MB refused" "$(tail -20 "$work/out.txt")"
-elif grep -q "portal_logo_src logo-big.png: 2.4 MB, over 1 MB - save a smaller copy (about 200 px wide)" "$work/out.txt" && cmp -s "$work/logo-src.png" "$work/etc/logo.png"; then
+elif grep -q "SA-PORTAL-11: Portal logo file invalid - provide valid PNG/JPEG/GIF/WebP <= 1 MiB" "$work/out.txt" \
+    && grep -q "Cause: $work/logo-big.png size=2516652 bytes" "$work/out.txt" && cmp -s "$work/logo-src.png" "$work/etc/logo.png"; then
     pass "a logo over 1 MB: refused before anything is copied, said how to fix it (the logo in place is untouched)"
 else fail "a big logo refused, said" "$(grep -B2 -A6 'fatal' "$work/out.txt")"; fi
 if deploy -e "{\"portal_logo_src\": \"$work/logo-svg.png\"}"; then fail "a logo that is not an image refused" "$(tail -20 "$work/out.txt")"
-elif grep -q "portal_logo_src logo-svg.png: not a PNG, JPEG, GIF or WebP image" "$work/out.txt"; then pass "a logo that is not an image: refused, said"
+elif grep -q "SA-PORTAL-11: Portal logo file invalid" "$work/out.txt" && grep -q "Cause: $work/logo-svg.png magic bytes=b'<svg xml'" "$work/out.txt"; then pass "a logo that is not an image: refused, said"
 else fail "a non-image logo refused, said" "$(grep -B2 -A6 'fatal' "$work/out.txt")"; fi
 deploy > /dev/null 2>&1                                  # no logo again: the badge
 if deploy -e '{"portal_title": "Site portal (test)"}' && grep -q "changed: \[localhost\]" <(grep -A1 "restart the service" "$work/out.txt") \
@@ -607,9 +627,12 @@ deploy_vc() {
         "$ap" -i "$work/inv.yml" playbooks/site_portal_deploy.yml -e "@$work/vars.json" -e portal_wall_monitor=true "$@") > "$work/out-vc.txt" 2>&1
     local rc=$?; keep_out "$work/out-vc.txt"; return $rc
 }
-if deploy_vc && podman secret inspect site-portal-vcenter >/dev/null 2>&1 && grep -q "Wall: VMware on" "$work/out-vc.txt"; then
-    pass "a vCenter credential: the deploy runs the wall's token step, makes its login secret, says VMware on"
+if deploy_vc && podman secret inspect site-portal-vcenter >/dev/null 2>&1; then
+    pass "a vCenter credential: the deploy runs the wall's token step, makes its login secret"
 else fail "the deploy with a vCenter credential" "$(grep -B2 -A8 'fatal\|failed:' "$work/out-vc.txt" | head -40; grep -o 'Wall: [^"]*' "$work/out-vc.txt" | head -2)"; fi
+if grep -q "Wall: VMware on" "$work/out-vc.txt" && grep -q "Ops monitor on (by groups)" "$work/out-vc.txt"; then
+    pass "the deploy with a vCenter and a SolarWinds credential says VMware on, Ops monitor on (by groups)"
+else fail "the deploy says VMware on, Ops monitor on" "no 'Wall:' line: since 1.143.0 the Verify summary (main.yml) never runs on a deploy"; fi
 for _ in $(seq 1 30); do [ "$(c "$k/jdoe" get /portal/ | jq_ 'd["code"]')" = 200 ] && break; sleep 1; done
 css="$(c "$k/jdoe" get /portal/static/portal.css)"
 before="$(podman exec site-portal-app wc -l /data/portal-log.jsonl 2>/dev/null | cut -d' ' -f1)"
@@ -630,12 +653,11 @@ for _ in $(seq 1 60); do
     podman exec site-portal-app grep -q '"source": "solarwinds-monitor", "state": "not read"' /data/portal-log.jsonl 2>/dev/null && break; sleep 2
     ops="$(c "$k/jdoe" get /portal/api/ops)"
 done
-if grep -q "Ops monitor on (by groups)" "$work/out-vc.txt"; then fsum=1; else fsum=0; fi
-if [ "$fsum" = 1 ] && podman secret inspect site-portal-swis >/dev/null 2>&1 && echo "$ops" | jq_ 'd["code"]' | grep -q 200 \
+if podman secret inspect site-portal-swis >/dev/null 2>&1 && echo "$ops" | jq_ 'd["code"]' | grep -q 200 \
     && echo "$oldfl" | jq_ 'd["code"]' | grep -q 404 \
     && podman exec site-portal-app grep -q '"source": "solarwinds-monitor", "state": "not read"' /data/portal-log.jsonl; then
     pass "SolarWinds monitor collector (1.153.0): secret made, /api/ops polls it, retired /api/wall/fleet 404, unreachable logged"
-else fail "Ops monitor" "summary: $(grep -o 'Ops monitor [a-z]*[^,\"]*' "$work/out-vc.txt" | head -2) | ops: $(echo "$ops" | head -c 400) | oldfl: $(echo "$oldfl" | head -c 100) | log: $(podman exec site-portal-app grep 'solarwinds-monitor' /data/portal-log.jsonl 2>&1 | tail -2)"; fi
+else fail "Ops monitor" "ops: $(echo "$ops" | head -c 400) | oldfl: $(echo "$oldfl" | head -c 100) | log: $(podman exec site-portal-app grep 'solarwinds-monitor' /data/portal-log.jsonl 2>&1 | tail -2)"; fi
 denied="$(journalctl --user -u site-portal-app --since "-5min" --no-pager 2>/dev/null | grep -c 'PermissionError')"
 if echo "$css" | jq_ 'd["code"]' | grep -q 200 && echo "$css" | grep -q -- '--' && [ "${after:-0}" -gt "${before:-0}" ] && [ "$denied" = 0 ]; then
     pass "after the wall's token step the running portal still serves portal.css and writes its log (the 1.130.2 regression)"
@@ -643,6 +665,9 @@ else fail "the portal after the wall's token step" "css: $(echo "$css" | head -c
 
 # ---- the screenshots (a test-only server: one fixed person, the approver) ------------------------------------------------
 if [ -n "$(command -v google-chrome chromium chromium-browser 2>/dev/null | head -1)" ]; then
+    # 1.140.0: the looks are the product's SKIN_KEYS (relay, chroma, press, tower are gone) - read, never listed here again
+    looks="$("$py" -c 'import ast, re, sys; t = open(sys.argv[1]).read(); print(" ".join(ast.literal_eval(re.search(r"^SKIN_KEYS = (\(.*\))$", t, re.M).group(1))))' \
+        "$repo/plugins/module_utils/site_portal_looks.py")"
     r="$(c "$k/jdoe" launch ckl_import '{"stigman_ckl_import_mode": "scorecard"}')"          # one waiting, for the page
     r="$(c "$k/jdoe" launch disk_cleanup '{"target": "web01.example.mil", "report_job": "907", "finding_id": "disk_full:web01.example.mil:/var"}')"
     fix="$(echo "$r" | jq_ 'd["body"].get("job_id", "")')"                                 # a fix: its page says Fixed
@@ -652,25 +677,27 @@ if [ -n "$(command -v google-chrome chromium chromium-browser 2>/dev/null | head
             "confirm=actions/act_triage?target=web01.example.mil&report_job=907&finding_id=eventlog%3Adisk-errors" "home=" "jobs-index=jobs" "details=actions/disk_cleanup/details" \
             "pick-host=actions/disk_cleanup" "pick-finding=actions/disk_cleanup?hosts=web01.example.mil" \
             "pick-many=actions/disk_cleanup?hosts=web01.example.mil,web03.example.mil&pick0=9001~disk_full%3Aweb01.example.mil%3A%2Fvar&pick0=9001~disk_full%3Aweb01.example.mil%3A%2Fhome&pick1=9001~disk_full%3Aweb03.example.mil%3A%2Fsrv" \
-            "look-strata=?look=strata" "look-metro=?look=metro" "look-relay=?look=relay" "look-chroma=?look=chroma" "look-press=?look=press" \
-            "look-atlas=?look=atlas" "look-tower=?look=tower" "jobs-look-press=jobs?look=press" "approvals-look-metro=approvals?look=metro" \
+            $(for k in $looks; do printf '%s ' "look-$k=?look=$k"; done) "jobs-look-strata=jobs?look=strata" "approvals-look-metro=approvals?look=metro" \
             "ops-overview=ops?freeze=1#overview" "ops-vmware=ops?freeze=1#vmware" \
             "ops-netapp=ops?freeze=1#netapp" "ops-whatbreaks=ops?freeze=1#whatbreaks" \
             "ops-tv=ops?freeze=1&tv=1#overview@1920x1080" "sitemap=sitemap") > "$work/shots.txt" 2>&1 \
-        && (for k in strata metro relay chroma press atlas tower; do grep -q "look-$k-800-light.png.*\"look\": \"$k\"" "$work/shots.txt" || exit 1; done); then
-        pass "screenshots: jobs, approvals, the confirm page, home, the seven looks, and VI & NetApp tabs (1.153.0) - 1280 and 800, light and dark - no script error, no CSP violation, no side scroll ($shots)"
-    else fail "screenshots" "$(cat "$work/shots.txt")"; fi
+        && [ -n "$looks" ] && (for k in $looks; do grep -q "look-$k-800-light.png.*\"look\": \"$k\"" "$work/shots.txt" || exit 1; done); then
+        pass "screenshots: jobs, approvals, the confirm page, home, every look ($looks), and VI & NetApp tabs (1.153.0) - 1280 and 800, light and dark - no script error, no CSP violation, no side scroll ($shots)"
+    else fail "screenshots" "looks: $looks; $(grep -v '"ok": true' "$work/shots.txt"; grep -o '/look-[a-z-]*-800-light.png.*"look": "[^"]*"' "$work/shots.txt" | sed 's/"errors".*"look"/look/')"; fi
+    keep_out "$work/shots.txt"
 else echo "SKIP  screenshots: no Chrome or Chromium here"; fi
 
 # ---- the second way: its own nginx (TLS, the cards) -------------------------------------------------------------------------
 if deploy -e "{\"portal_own_nginx\": true, \"portal_port\": $own_port, \"portal_cert_file\": \"$k/server.pem\",
-               \"portal_key_file\": \"$k/server.key\", \"portal_ca_file\": \"$k/ca.pem\", \"portal_firewall\": false}"; then
+               \"portal_key_file\": \"$k/server.key\", \"portal_ca_file\": \"$k/ca.pem\", \"portal_firewall\": false,
+               \"portal_public_url\": \"https://localhost:$own_port/portal/\"}"; then
     pass "deploy with portal_own_nginx"
 else fail "deploy with portal_own_nginx" "$(grep -v RETRYING "$work/out.txt" | grep -A3 'fatal\|failed:'; podman network ls --format '{{.Name}}';
                                               journalctl --user -u site-portal-nginx -u site-portal-network -n 30 --no-pager 2>&1 | grep -v '^--')"; fi
-# the portal is on its own network now, where AAP is not (yet): said, not a failure; then AAP joins it
-grep -q "AAP: NOT REACHED" "$work/out.txt" && pass "AAP not reachable: the deploy says so and goes on" \
-    || fail "AAP not reachable: said" "$(grep -A8 'Verify | summary' "$work/out.txt")"
+# the portal is on its own network now, where AAP is not (yet): said (SA-PORTAL-44, advisory), not a failure; then AAP joins it
+grep -q "SA-PORTAL-44: Live AAP API check failed" "$work/out.txt" && grep -q "Cause: aap=AAP did not answer at $aap_url" "$work/out.txt" \
+    && pass "AAP not reachable: the deploy says so (SA-PORTAL-44) and goes on" \
+    || fail "AAP not reachable: said" "$(grep -E 'SA-PORTAL-44|AAP / STIG:|RESULT:' -A1 "$work/out.txt")"
 podman network connect --alias "$aap_name" site-portal portal-test-aap
 O="https://localhost:$own_port"
 o() { "$py" "$here/client.py" "$O" "$@"; }
@@ -683,9 +710,10 @@ else fail "its own nginx: the cards" "$r $r2 $r3"; fi
 r="$(o "$k/jdoe" launch stig_recheck '{"target": "web03.example.mil"}')"
 [ "$(echo "$r" | jq_ 'd["code"]')" = 201 ] && pass "its own nginx: a launch" || fail "its own nginx: a launch" "$r"
 if deploy -e "{\"portal_own_nginx\": true, \"portal_port\": $own_port, \"portal_cert_file\": \"$k/server.pem\",
-               \"portal_key_file\": \"$k/server.key\", \"portal_ca_file\": \"$k/ca.pem\", \"portal_firewall\": false}" \
-    && grep -q "changed=0 " "$work/out.txt" && grep -q "AAP: answered" "$work/out.txt"; then pass "its own nginx: a second deploy changes nothing, AAP answers"
-else fail "its own nginx: a second deploy changes nothing" "$(grep -E 'changed:|PLAY RECAP' -A1 "$work/out.txt")"; fi
+               \"portal_key_file\": \"$k/server.key\", \"portal_ca_file\": \"$k/ca.pem\", \"portal_firewall\": false,
+               \"portal_public_url\": \"https://localhost:$own_port/portal/\"}" \
+    && only_run_records "$work/out.txt" >/dev/null && grep -q "AAP / STIG:   PASS  svc_portal" "$work/out.txt"; then pass "its own nginx: a second deploy changes nothing (but its own run record), AAP answers"
+else fail "its own nginx: a second deploy changes nothing" "$(only_run_records "$work/out.txt"; grep -E 'RESULT:|PLAY RECAP' -A1 "$work/out.txt")"; fi
 
 echo
 [ "$fails" = 0 ] && echo "ALL PASSED" || echo "$fails FAILED"
