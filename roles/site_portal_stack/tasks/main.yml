@@ -775,6 +775,7 @@
     - {src: static/my-access.js, dest: static/my-access.js}
     - {src: static/my-access.css, dest: static/my-access.css}
     # 1.153.0: Operations VI & NetApp tabbed workspace (replaces ANCC wall, ESXi, and NetApp pages)
+    - {src: ontap_keys.py, dest: ontap_keys.py}
     - {src: ops_match.py, dest: ops_match.py}
     - {src: ops_model.py, dest: ops_model.py}
     - {src: static/ops-common.css, dest: static/ops-common.css}

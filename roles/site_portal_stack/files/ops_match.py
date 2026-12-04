@@ -5,7 +5,7 @@ Standard library only."""
 import datetime
 import re
 
-import ops_model        # 1.157.0: lun_rel - the one LUN identity rule (ops_model never needs ops_match for it)
+from ontap_keys import lun_rel      # 1.157.0: the one LUN identity rule
 
 NETAPP_NAA = "naa.600a0980"
 SEV_RANK = {"critical": 0, "warning": 1, "unknown": 2, "ok": 3}
@@ -203,7 +203,7 @@ def match_datastore(ds, ontap_volumes, ontap_luns, ontap_lifs, resolve=None):
             return {"matched": False, "reason": "No ONTAP LUN matches extent serial %s" % (ser or netapp_ext[0])}
         uniq = {}
         for ext, l_ in hits:
-            lname = ops_model.lun_rel(l_.get("path") or l_.get("lun") or l_.get("name"), l_.get("volume"))      # qtree/lun inside its volume
+            lname = lun_rel(l_.get("path") or l_.get("lun") or l_.get("name"), l_.get("volume"))      # qtree/lun inside its volume
             key = (str(l_.get("cluster") or ""), str(l_.get("svm") or ""), str(l_.get("volume") or ""), lname)
             uniq.setdefault(key, (ext, l_, lname))
         if len(uniq) > 1:
@@ -416,7 +416,7 @@ def _build_nal_indexes(nal_shown, default_aggr_max=97.0):
             continue
         svm = str(v.get("svm") or "")
         vol = str(v.get("v") or "")
-        lun = ops_model.lun_rel(v.get("lun"), vol)       # qtree/lun, same key as the live inventory
+        lun = lun_rel(v.get("lun"), vol)       # qtree/lun, same key as the live inventory
         cl = str(v.get("c") or "")
         if lun:
             by_lun[(cl, svm, vol, lun)] = v

@@ -1406,64 +1406,70 @@ class Gate2CutTests(unittest.TestCase):
         self.assertEqual(ops_model.lun_rel("/vol/vol1/lun", "vol1"), "lun")
         self.assertEqual(ops_model.lun_rel("lun", "vol1"), "lun")
 
-    def test_gate4_1_worst_of_retained_sample_and_db_reading(self):
+    def test_gate5_outage_shows_retained_live_values_only_db_fills_unseen_objects(self):
         read_at = datetime.datetime.fromtimestamp(NOW - 100, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         run = {"as_of": "2026-11-30 11:55 UTC", "read_at": read_at, "job": 1, "old": False, "opts": {}}
 
-        def db_aggr(pct, free=1 * TB):
-            return {"run": run, "aggrs": [{"c": "na-sitea-01", "a": "aggr1", "node": "n1", "site": "SITEA", "pct": pct, "size": 100 * TB, "free": free, "st": "critical" if (pct or 0) >= 97 else "ok"}],
-                    "volumes": [], "parts": {}}
-        # (gate3 #1) retained 20% + DB 99% -> the worse reading shows, read-at names the DB reading, capacity P1 + outage P1
-        doc = ops_model.build_ops_model(self._ontap_view(20, state="error", at=NOW - 300), nal_shown=db_aggr(99.0), opts={"stale": 600}, now=NOW)
+        def db(aggr_pct, extra_vols=(), aggr_name="aggr1"):
+            return {"run": run, "aggrs": [{"c": "na-sitea-01", "a": aggr_name, "node": "n1", "site": "SITEA", "pct": aggr_pct, "size": 100 * TB, "free": 1 * TB, "st": "critical" if (aggr_pct or 0) >= 97 else "ok"}],
+                    "volumes": list(extra_vols), "parts": {}}
+        # retained 99% stays a P1 (its own threshold, its read time) beside the outage P1; a DB 50% row never lowers it
+        doc = ops_model.build_ops_model(self._ontap_view(99, state="error", at=NOW - 300), nal_shown=db(50.0), opts={"stale": 600}, now=NOW)
         ag = doc["netapp"]["aggregates"][0]
-        self.assertEqual((ag["pct"], ag["sev"]), (99.0, "crit"))
-        self.assertIn("report DB read", ag["stale_label"])
+        self.assertEqual((ag["pct"], ag["sev"], len(doc["netapp"]["aggregates"])), (99.0, "crit", 1))
+        self.assertIn("stale, last read", ag["stale_label"])
         self.assertEqual(sorted(a["condition"] for a in doc["alerts"]["p1"]), ["aggr_capacity", "unreachable"])
-        self.assertEqual(len(doc["netapp"]["aggregates"]), 1)
-        # (gate4 #1) retained 99% + DB row with used=NULL -> the retained 99% stays, its P1 stays, read-at is the sample's
-        doc_null = ops_model.build_ops_model(self._ontap_view(99, state="error", at=NOW - 300), nal_shown=db_aggr(None, free=None), opts={"stale": 600}, now=NOW)
-        ag_n = doc_null["netapp"]["aggregates"][0]
-        self.assertEqual((ag_n["pct"], ag_n["sev"]), (99.0, "crit"))
-        self.assertIn("stale, last read", ag_n["stale_label"])
-        self.assertEqual(sorted(a["condition"] for a in doc_null["alerts"]["p1"]), ["aggr_capacity", "unreachable"])
-        # retained 99% + DB 50% -> worst-of keeps 99%
-        ag_b = ops_model.build_ops_model(self._ontap_view(99, state="error", at=NOW - 300), nal_shown=db_aggr(50.0, free=50 * TB), opts={"stale": 600}, now=NOW)["netapp"]["aggregates"][0]
-        self.assertEqual((ag_b["pct"], ag_b["sev"]), (99.0, "crit"))
-        # a healthy poll: the live reading is shown as is (the DB never raises a fresh sample)
-        ag_ok = ops_model.build_ops_model(self._ontap_view(20), nal_shown=db_aggr(99.0), now=NOW)["netapp"]["aggregates"][0]
-        self.assertEqual((ag_ok["pct"], ag_ok["sev"]), (20.0, "ok"))
-
-        # (gate4 #2) volumes: retained 20% with snapshot reserve overflow + DB 20% -> still critical (snapshot stays from the sample)
-        vol_live = {"name": "vol1", "svm": "svm1", "aggr": "aggr1", "size": 10 * TB, "used": 2 * TB, "snap_reserve": 1 * GB, "snap_used": 2 * GB}
-        db_vol = {"c": "na-sitea-01", "svm": "svm1", "v": "vol1", "site": "SITEA", "aggr": "aggr1", "size": 10 * TB, "used": 2 * TB, "free": 8 * TB, "pct": 20.0, "st": "ok"}
-        nal_v = {"run": run, "aggrs": [], "parts": {}, "volumes": [db_vol]}
-        view_v = self._ontap_view(20, state="error", at=NOW - 300, extra={"volumes": [vol_live]})
-        doc_v = ops_model.build_ops_model(view_v, nal_shown=nal_v, opts={"stale": 600}, now=NOW)
-        vol = next(v for v in doc_v["netapp"]["volumes"] if v["name"] == "vol1")
-        self.assertTrue(vol["snap_overflow"])
-        self.assertEqual(vol["sev"], "crit")
-        self.assertTrue(any(a["condition"] == "vol_health" and "vol1" in a["title"] for a in doc_v["alerts"]["p1"]))
-        # a retained offline volume + DB 20% -> still critical
-        view_off = self._ontap_view(20, state="error", at=NOW - 300, extra={"volumes": [dict(vol_live, snap_reserve=None, snap_used=None, state="offline")]})
-        doc_off = ops_model.build_ops_model(view_off, nal_shown=nal_v, opts={"stale": 600}, now=NOW)
-        self.assertEqual(next(v for v in doc_off["netapp"]["volumes"] if v["name"] == "vol1")["sev"], "crit")
-        self.assertTrue(any(a["condition"] == "vol_health" for a in doc_off["alerts"]["p1"]))
-        # retained 20% + DB 99% -> the DB capacity reading (worse) shows, with its read-at
-        nal_99 = {"run": run, "aggrs": [], "parts": {}, "volumes": [dict(db_vol, used=int(9.9 * TB), free=int(0.1 * TB), pct=99.0, st="critical")]}
-        doc_99 = ops_model.build_ops_model(self._ontap_view(20, state="error", at=NOW - 300, extra={"volumes": [dict(vol_live, snap_reserve=None, snap_used=None)]}), nal_shown=nal_99, opts={"stale": 600}, now=NOW)
-        vol_99 = next(v for v in doc_99["netapp"]["volumes"] if v["name"] == "vol1")
-        self.assertEqual((vol_99["pct"], vol_99["sev"]), (99.0, "crit"))
-        self.assertIn("report DB read", vol_99["stale_label"])
-        self.assertEqual(len([v for v in doc_99["netapp"]["volumes"] if v["name"] == "vol1"]), 1)
-        # LUN: a retained online LUN + DB reading of the same LUN "offline" -> offline (worst-of), one P1 for the LUN
-        nal_lun = {"run": run, "aggrs": [], "parts": {}, "volumes": [{"c": "na-sitea-01", "svm": "svm1", "v": "vol1", "lun": "/vol/vol1/lun1", "site": "SITEA",
-                                                                        "vol_size": 10 * TB, "vol_used": 2 * TB, "size": 5 * TB, "used": 1 * TB, "pct": 20.0, "st": "ok", "state": "offline"}]}
-        view_l = self._ontap_view(20, state="error", at=NOW - 300, extra={"volumes": [dict(vol_live, snap_reserve=None, snap_used=None)],
-                                                                        "luns": [{"name": "lun1", "path": "/vol/vol1/lun1", "svm": "svm1", "volume": "vol1", "state": "online"}]})
-        doc_l = ops_model.build_ops_model(view_l, nal_shown=nal_lun, opts={"stale": 600}, now=NOW)
+        # a DB row never changes a live-seen object: retained 20% + DB 99% stays 20% (the live sample, stale), no capacity P1
+        doc2 = ops_model.build_ops_model(self._ontap_view(20, state="error", at=NOW - 300), nal_shown=db(99.0), opts={"stale": 600}, now=NOW)
+        ag2 = doc2["netapp"]["aggregates"][0]
+        self.assertEqual((ag2["pct"], ag2["sev"], len(doc2["netapp"]["aggregates"])), (20.0, "unknown", 1))
+        self.assertEqual([a["condition"] for a in doc2["alerts"]["p1"]], ["unreachable"])
+        # a DB-only object (live never saw it) still raises its P1 during the outage
+        doc3 = ops_model.build_ops_model(self._ontap_view(20, state="error", at=NOW - 300), nal_shown=db(99.0, aggr_name="aggr_db_only"), opts={"stale": 600}, now=NOW)
+        self.assertEqual(sorted((a["name"], a["sev"]) for a in doc3["netapp"]["aggregates"]), [("aggr1", "unknown"), ("aggr_db_only", "crit")])
+        self.assertEqual(sorted(a["condition"] for a in doc3["alerts"]["p1"]), ["aggr_capacity", "unreachable"])
+        self.assertIn("aggr_db_only", next(a["title"] for a in doc3["alerts"]["p1"] if a["condition"] == "aggr_capacity"))
+        # volumes: retained offline stays P1; retained snapshot overflow stays P1; a DB 99% row never raises a retained 20%
+        vol_live = {"name": "vol1", "svm": "svm1", "aggr": "aggr1", "size": 10 * TB, "used": 2 * TB}
+        db_vol99 = {"c": "na-sitea-01", "svm": "svm1", "v": "vol1", "site": "SITEA", "aggr": "aggr1", "size": 10 * TB, "used": int(9.9 * TB), "free": int(0.1 * TB), "pct": 99.0, "st": "critical"}
+        for live_v, want_sev, want_p1 in (
+            (dict(vol_live, state="offline"), "crit", ["unreachable", "vol_health"]),
+            (dict(vol_live, snap_reserve=1 * GB, snap_used=2 * GB), "crit", ["unreachable", "vol_health"]),
+            (vol_live, "unknown", ["unreachable"]),
+        ):
+            view_v = self._ontap_view(20, state="error", at=NOW - 300, extra={"volumes": [live_v]})
+            doc_v = ops_model.build_ops_model(view_v, nal_shown=db(50.0, extra_vols=[db_vol99]), opts={"stale": 600}, now=NOW)
+            vols = [v for v in doc_v["netapp"]["volumes"] if v["name"] == "vol1"]
+            self.assertEqual(len(vols), 1)
+            self.assertEqual((vols[0]["pct"], vols[0]["sev"]), (20.0, want_sev))
+            self.assertIn("stale, last read", vols[0]["stale_label"])
+            self.assertEqual(sorted(a["condition"] for a in doc_v["alerts"]["p1"]), want_p1)
+        # LUNs: a LUN live has seen keeps its live reading during the outage (a DB "offline" row for it adds nothing); unseen DB LUNs count
+        nal_l = {"run": run, "aggrs": [], "parts": {}, "volumes": [
+            {"c": "na-sitea-01", "svm": "svm1", "v": "vol1", "lun": "/vol/vol1/lun1", "site": "SITEA", "vol_size": 10 * TB, "vol_used": 2 * TB, "size": 5 * TB, "used": 1 * TB, "pct": 20.0, "st": "ok", "state": "offline"},
+            {"c": "na-sitea-01", "svm": "svm1", "v": "vol1", "lun": "/vol/vol1/lun_db", "site": "SITEA", "vol_size": 10 * TB, "vol_used": 2 * TB, "size": 5 * TB, "used": 1 * TB, "pct": 20.0, "st": "ok", "state": "offline"}]}
+        view_l = self._ontap_view(20, state="error", at=NOW - 300, extra={"volumes": [vol_live], "luns": [{"name": "lun1", "path": "/vol/vol1/lun1", "svm": "svm1", "volume": "vol1", "state": "online"}]})
+        doc_l = ops_model.build_ops_model(view_l, nal_shown=nal_l, opts={"stale": 600}, now=NOW)
         vol_l = next(v for v in doc_l["netapp"]["volumes"] if v["name"] == "vol1")
-        self.assertEqual([(x["name"], x["state"], x["sev"]) for x in vol_l["lun_states"]], [("lun1", "offline", "crit")])
-        self.assertEqual(sorted(a["condition"] for a in doc_l["alerts"]["p1"]), ["lun_state", "unreachable"])
+        self.assertEqual(sorted((x["name"], x["state"]) for x in vol_l["lun_states"]), [("lun1", "online"), ("lun_db", "offline")])
+        lun_p1 = [a for a in doc_l["alerts"]["p1"] if a["condition"] == "lun_state"]
+        self.assertEqual(len(lun_p1), 1)
+        self.assertIn("lun_db", lun_p1[0]["desc"])
+
+    def test_gate5_lun_rel_standalone_module_imports_without_ops_model(self):
+        import subprocess
+        self.assertEqual(ops_model.lun_rel, ops_match.lun_rel)
+        with open(os.path.join(REPO, "roles/site_portal_stack/tasks/main.yml"), encoding="utf-8") as fh:
+            self.assertIn("{src: ontap_keys.py, dest: ontap_keys.py}", fh.read())
+        iso = os.path.join(self.tmp, "iso")
+        os.makedirs(iso)
+        for name in ("netapp_live.py", "ontap_keys.py"):
+            shutil.copy(os.path.join(FILES, name), iso)
+        code = "import sys; sys.path[:] = [%r] + [p for p in sys.path if 'site_portal_stack' not in p]; import netapp_live, ontap_keys; " \
+               "assert 'ops_model' not in sys.modules and 'ops_match' not in sys.modules; print(ontap_keys.lun_rel('/vol/v/q/l', 'v'))" % iso
+        out = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, timeout=60)
+        self.assertEqual(out.returncode, 0, out.stderr[-600:])
+        self.assertEqual(out.stdout.strip(), "q/l")
 
     def test_gate4_3_offline_lun_p1_without_the_optional_ops_match_module(self):
         view = self._ontap_view(40, extra={
@@ -1475,6 +1481,7 @@ class Gate2CutTests(unittest.TestCase):
         self.assertEqual([a["condition"] for a in doc["alerts"]["p1"]], ["lun_state"])
         self.assertIn("q1/lun1", doc["alerts"]["p1"][0]["desc"])
         self.assertEqual(ops_model.lun_rel("/vol/vol1/q1/lun1", "vol1"), "q1/lun1")
+        self.assertIs(ops_model.lun_rel, ops_match.lun_rel)
 
     def test_gate4_2_offline_lun_in_a_healthy_volume_is_one_p1(self):
         # live: one offline LUN in a 20%-used volume -> ONE P1 (the LUN); the row is red and says offline, no "vol1 at 20% (CRIT)"
