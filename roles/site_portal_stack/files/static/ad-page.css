@@ -8,8 +8,8 @@ html.moves .adp-dot:not(.off){animation:adppulse 2.4s ease-in-out infinite}
 .adp-tiles{grid-template-columns:repeat(4,minmax(0,1fr))}
 .adp-tiles .tile:nth-child(n+5){border-top:1px solid var(--line)}
 .adp-tiles .tile:nth-child(5){border-left:0}
-.adp-trend{display:inline-flex;gap:1px;vertical-align:middle;padding:2px 0;width:239px}
-.adp-trend i{flex:1 1 0;min-width:1px}
+.adp-trend{display:inline-flex;gap:0;vertical-align:middle;padding:2px 0;width:239px;max-width:100%;box-sizing:border-box;overflow:hidden}
+.adp-trend i{flex:1 1 0;min-width:0;padding-right:1px;background-clip:content-box;box-sizing:border-box}
 .adp-trend i,.adp-leg i{display:inline-block;width:4px;height:16px;border-radius:1px;background:var(--ok);opacity:.55}
 .adp-trend i.k-warning,.adp-leg i.k-warning,.adp-trend i.k-low{background:var(--warning);opacity:1}
 .adp-trend i.k-critical,.adp-leg i.k-critical{background:var(--critical);opacity:1}
