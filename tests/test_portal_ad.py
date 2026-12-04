@@ -956,6 +956,29 @@ class Browser1012(unittest.TestCase):
                 self.assertIn("8524", r["links"][0])
                 self.assertEqual(r["side"], 0, (look, w))                    # no sideways scroll
 
+    def test_96_run_strip_stays_in_its_cell(self):
+        # 1.157.0 (field): 96 runs drew the strip into the SolarWinds cell - it shrinks and clips to its own cell
+        a = self.answer()
+        n = 96
+        m = a["db"]["model"]
+        m["times"] = ["t%d" % i for i in range(n)]
+        for d in m["dcs"]:
+            d["trend"] = (["ok"] * (n - 4)) + ["critical"] * 4
+        js = ("r.n=document.querySelectorAll('.adp-dcs tbody tr:first-child .adp-trend i').length;"
+              "r.spill=[].filter.call(document.querySelectorAll('.adp-dcs .adp-trend'),function(s){"
+              "var td=s.closest('td').getBoundingClientRect(),i=s.lastElementChild,e=i?i.getBoundingClientRect():s.getBoundingClientRect();"
+              "return Math.min(e.right,s.getBoundingClientRect().right)>td.right+0.5||(i&&e.right>s.getBoundingClientRect().right+0.5&&getComputedStyle(s).overflow!=='hidden')}).length;"
+              "r.cut=[].filter.call(document.querySelectorAll('.adp-dcs .adp-trend'),function(s){var i=s.lastElementChild;"
+              "return i&&i.getBoundingClientRect().right>s.getBoundingClientRect().right+0.5}).length;"
+              "r.side=document.documentElement.scrollWidth-document.documentElement.clientWidth;")
+        for w in (1280, 800):
+            r = self.page([a], js, "atlas", w)
+            self.assertNotIn("err", r, w)
+            self.assertEqual(r["n"], n, w)
+            self.assertEqual(r["spill"], 0, w)
+            self.assertEqual(r["cut"], 0, w)                             # the newest run (right end) is never clipped
+            self.assertEqual(r["side"], 0, w)
+
     def test_replication_controls_and_map(self):
         a = self.answer()
         a["db"]["model"]["dcs"][0]["problem_texts"] = ["DC check <em>saved text</em>"]
