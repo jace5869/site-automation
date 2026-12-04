@@ -223,7 +223,7 @@
       render();
     }).catch(function (e) {
       var why = e && e.message ? e.message : "no answer", w = document.getElementById("sm-wait"), t = document.getElementById("sm-live-t");
-      if (w) { w.className = "note bad"; w.textContent = "SA-OPS-04: the SnapMirror page could not read " + SRC + " (" + why + "). Cause: the portal did not answer or you are not allowed. See docs/SITE_PORTAL.md#sa-ops-04"; }
+      if (w) { w.className = "note bad"; w.textContent = "SA-OPS-05: the SnapMirror page could not read " + SRC + " (" + why + "). Cause: the portal did not answer or you are not allowed. See docs/SITE_PORTAL.md#sa-ops-05"; }
       if (t) { t.textContent = "NOT READ · " + why + " · retry in " + S.left + " s"; document.getElementById("sm-live").className = "ok-live bad"; }
     });
   }

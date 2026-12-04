@@ -9125,7 +9125,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None):
                     msg = "Operations SnapMirror page is off here (portal_operations: false)."
                     return self._send(404, {"error": msg}) if is_api else self._send(404, message_page(cfg, "Operations off", msg, cn), "text/html; charset=utf-8")
                 if snapmirror_page is None:
-                    msg = "SA-OPS-04: SnapMirror page unavailable. Cause: snapmirror_page.py missing. See docs/SITE_PORTAL.md#sa-ops-04"
+                    msg = "SA-OPS-05: SnapMirror page unavailable. Cause: snapmirror_page.py missing. See docs/SITE_PORTAL.md#sa-ops-05"
                     return self._send(503, {"error": msg}) if is_api else self._send(503, message_page(cfg, "SnapMirror", msg, cn, kind="bad"), "text/html; charset=utf-8")
                 portal.refresh_soon()
                 if wall:

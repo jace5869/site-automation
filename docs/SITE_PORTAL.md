@@ -2533,7 +2533,7 @@ The alert list on **Operations → VI & NetApp** (`#overview`) is read-only in t
 **Cause:** The Operations VI & NetApp model module (`ops_model.py`) is missing from the portal container files.  
 **Fix:** Re-run **Site portal - deploy** so `ops_model.py`, `static/vi-netapp.js`, and `static/vi-netapp.css` are copied into `portal_config_dir/app`.
 
-### SA-OPS-04
+### SA-OPS-05
 **Cause:** The SnapMirror page module (`snapmirror_page.py`) is missing from the portal container files, or the page could not read `/portal/api/ops/snapmirror` (the portal did not answer, or the login is not a reader).  
 **Fix:** Re-run **Site portal - deploy** so `snapmirror_page.py`, `static/ops-kit.js`, `static/ops-kit.css`, `static/snapmirror.js` and `static/snapmirror.css` are copied into `portal_config_dir/app`; open the page with the card and check the portal's log.
 

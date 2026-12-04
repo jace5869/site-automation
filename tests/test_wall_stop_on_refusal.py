@@ -312,7 +312,8 @@ class Lifecycle(Base):
         self.wire.on["on1"]["pages"]["/api/storage/aggregates"] = 2
         col = self.coll(self.ontap())
         col.cycle()
-        self.assertEqual(self.wire.logins(), 7)
+        # 1.157.0: + 2 SnapMirror reads per poll (the source side's list-destinations and the transfer schedules)
+        self.assertEqual(self.wire.logins(), 9)
         self.assertEqual(self.journal()["inflight"], [])
 
     def test_n04_no_lock_no_logins(self):
