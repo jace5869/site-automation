@@ -77,15 +77,15 @@ CREATE = (
     "PRIMARY KEY (run_id), KEY ontap_live_run_read_at (read_at)) " + db.TABLE_OPTS,
     "CREATE TABLE IF NOT EXISTS ontap_live_volume (run_id BIGINT NOT NULL, row_key CHAR(40) NOT NULL, address VARCHAR(191) NOT NULL, "
     "cluster VARCHAR(191) NOT NULL DEFAULT '', svm VARCHAR(191) NOT NULL DEFAULT '', volume VARCHAR(191) NOT NULL, "
-    "lun VARCHAR(255) NOT NULL DEFAULT '', luns INT NOT NULL DEFAULT 0, size_b BIGINT NOT NULL DEFAULT 0, used_b BIGINT NOT NULL DEFAULT 0, "
+    "lun VARCHAR(255) NOT NULL DEFAULT '', luns INT NOT NULL DEFAULT 0, size_b BIGINT NOT NULL DEFAULT 0, used_b BIGINT NULL, "
     "aggr VARCHAR(191) NOT NULL DEFAULT '', aggr_free_b BIGINT NOT NULL DEFAULT 0, datastore VARCHAR(255) NOT NULL DEFAULT '', "
     "ds_kind VARCHAR(8) NOT NULL DEFAULT '', offered TINYINT NOT NULL DEFAULT 0, why VARCHAR(300) NOT NULL DEFAULT '', "
-    "choice TEXT NULL, root TINYINT NOT NULL DEFAULT 0, full_size_b BIGINT NOT NULL DEFAULT 0, full_used_b BIGINT NOT NULL DEFAULT 0, "
+    "choice TEXT NULL, root TINYINT NOT NULL DEFAULT 0, full_size_b BIGINT NOT NULL DEFAULT 0, full_used_b BIGINT NULL, "
     "full_src VARCHAR(16) NOT NULL DEFAULT '', thick TINYINT NOT NULL DEFAULT 0, pt_obj CHAR(40) NOT NULL DEFAULT '', growth_gb_day DOUBLE NULL, days_full DOUBLE NULL, "
     "rate_why VARCHAR(120) NOT NULL DEFAULT '', status VARCHAR(16) NOT NULL DEFAULT '', PRIMARY KEY (run_id, row_key)) " + db.TABLE_OPTS,
     "CREATE TABLE IF NOT EXISTS ontap_live_aggr (run_id BIGINT NOT NULL, address VARCHAR(191) NOT NULL, aggr VARCHAR(191) NOT NULL, "
     "cluster VARCHAR(191) NOT NULL DEFAULT '', node VARCHAR(191) NOT NULL DEFAULT '', size_b BIGINT NOT NULL DEFAULT 0, "
-    "used_b BIGINT NOT NULL DEFAULT 0, growth_gb_day DOUBLE NULL, days_limit DOUBLE NULL, days_full DOUBLE NULL, "
+    "used_b BIGINT NULL, growth_gb_day DOUBLE NULL, days_limit DOUBLE NULL, days_full DOUBLE NULL, "
     "rate_why VARCHAR(120) NOT NULL DEFAULT '', status VARCHAR(16) NOT NULL DEFAULT '', PRIMARY KEY (run_id, address, aggr)) " + db.TABLE_OPTS,
     "CREATE TABLE IF NOT EXISTS ontap_live_point (address VARCHAR(191) NOT NULL, kind VARCHAR(8) NOT NULL, obj VARCHAR(255) NOT NULL, "
     "at_s BIGINT NOT NULL, read_at DATETIME NOT NULL, size_b BIGINT NOT NULL DEFAULT 0, used_b BIGINT NOT NULL DEFAULT 0, "
@@ -168,8 +168,10 @@ def add_missing(conn, create):
     added = []
     for c in CREATE:
         table, cols = columns(c)
-        cur.execute("SELECT column_name FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = %s", (table,))
-        have = set(str(r[0]).lower() for r in cur.fetchall())
+        cur.execute("SELECT column_name, is_nullable FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = %s", (table,))
+        fetched = cur.fetchall()
+        have = set(str(r[0]).lower() for r in fetched)
+        not_null = set(str(r[0]).lower() for r in fetched if len(r) >= 2 and str(r[1]).upper() == "NO")
         missing = [(n, d) for n, d in cols if n.lower() not in have]
         if missing and not create:
             raise RuntimeError("%s lacks %s (a table from a build before this one) - add them as docs/REPORT_DATABASE.md shows, or set "
@@ -177,6 +179,12 @@ def add_missing(conn, create):
         for n, d in missing:
             cur.execute("ALTER TABLE %s ADD COLUMN %s" % (table, d))
             added.append("%s.%s" % (table, n))
+        # 1.157.0: allow NULL on used_b/full_used_b so unknown usage is stored as NULL, never 0
+        if create and not_null:
+            for n, d in cols:
+                if n.lower() in ("used_b", "full_used_b") and " NULL" in d and "NOT NULL" not in d and n.lower() in not_null:
+                    cur.execute("ALTER TABLE %s MODIFY COLUMN %s" % (table, d))
+                    added.append("%s.%s" % (table, n))
     return added
 
 
@@ -223,30 +231,40 @@ def write(conn, now, job, template_id, run, expand_template="", expand_question=
                              str(expand_question or "")[:128], json.dumps(o, separators=(",", ":"), sort_keys=True), len(vols),
                              sum(1 for v in vols if v.get("offered"))))
     rid = int(cur.lastrowid or 0)
+    def _vol_used(v):
+        return None if v.get("used") is None else int(v["used"])
+
+    def _vol_full_used(v):
+        if v.get("full_src") == "unknown":
+            return None
+        if v.get("full_used") is not None:
+            return int(v["full_used"])
+        return None if v.get("used") is None else int(v["used"])
+
     rows = [(rid, L.row_key(v["address"].lower(), v.get("svm"), v["volume"], v.get("lun")), str(v["address"])[:191], str(v.get("cluster") or "")[:191],
              str(v.get("svm") or "")[:191], str(v["volume"])[:191], str(v.get("lun") or "")[:255], int(v.get("luns") or 0), int(v.get("size") or 0),
-             int(v.get("used") or 0), str(v.get("aggr") or "")[:191], -1 if v.get("aggr_free") is None else int(v["aggr_free"]),     # -1: not read
+             _vol_used(v), str(v.get("aggr") or "")[:191], -1 if v.get("aggr_free") is None else int(v["aggr_free"]),     # -1: not read
              str(v.get("datastore") or "")[:255],
              str(v.get("ds_kind") or "")[:8], 1 if v.get("offered") else 0, str(v.get("why") or "")[:300], str(v.get("choice") or ""),
-             1 if v.get("root") else 0, int(v.get("full_size") or v.get("size") or 0), int(v.get("full_used") if v.get("full_used") is not None else v.get("used") or 0),
-             str(v.get("full_src") or "volume")[:16], 1 if v.get("thick") else 0, _vol_obj(v)) for v in vols]
+             1 if v.get("root") else 0, int(v.get("full_size") or v.get("size") or 0), _vol_full_used(v),
+             str(v.get("full_src") or ("volume" if _vol_full_used(v) is not None else "unknown"))[:16], 1 if v.get("thick") else 0, _vol_obj(v)) for v in vols]
     for i in range(0, len(rows), CHUNK):
         cur.executemany(INSERT_VOL, rows[i:i + CHUNK])
     arows = [(rid, str(a["address"])[:191], str(a["name"])[:191], str(a.get("cluster") or "")[:191], str(a.get("node") or "")[:191],
-              # 1.130.0: an aggregate whose use was not read is written with size 0 - the readers show it as unknown ("?"), never 0 %
-              int(a.get("size") or 0) if a.get("used") is not None else 0, int(a.get("used") or 0)) for a in aggrs]
+              # 1.130.0 / 1.157.0: an aggregate whose use was not read is written with size 0 and used_b NULL - never 0 %
+              int(a.get("size") or 0) if a.get("used") is not None else 0, None if a.get("used") is None else int(a["used"])) for a in aggrs]
     if arows:
         cur.executemany(INSERT_AGGR, arows)
     at = epoch(now)
     pts, seen = [], set()
     for v in vols:                                     # one point a row: each LUN its own (its datastore's or its own fullness)
         k = (v["address"].lower(), "volume", _vol_obj(v))
-        if v.get("full_src") == "unknown":
-            continue                                   # 1.130.0: a LUN's use not read - no point for its growth
+        f_used = _vol_full_used(v)
+        if v.get("full_src") == "unknown" or f_used is None:
+            continue                                   # 1.130.0 / 1.157.0: usage not read - no point for its growth
         if k not in seen:
             seen.add(k)
-            pts.append((k[0][:191], "volume", k[2][:255], at, now, int(v.get("full_size") or v.get("size") or 0),
-                        int(v.get("full_used") if v.get("full_used") is not None else v.get("used") or 0)))
+            pts.append((k[0][:191], "volume", k[2][:255], at, now, int(v.get("full_size") or v.get("size") or 0), f_used))
     for a in aggrs:
         if a.get("used") is None:
             continue                                            # no point for the growth from a use that was not read
@@ -270,14 +288,17 @@ def rate_all(conn, now, rid, opts=None):
     cur.execute(SUMS, (at, at - int(float(o.get("growth_days", 7)) * 86400), at))
     sums = dict(((str(k), str(a), str(ob)), row) for (k, a, ob), row in ((x[:3], x[3:]) for x in cur.fetchall()))
     mp, mh = int(o.get("min_points", 3)), float(o.get("min_hours", 6))
-    cur.execute("SELECT row_key, address, pt_obj, full_size_b, full_used_b FROM ontap_live_volume WHERE run_id = %s", (rid,))
+    cur.execute("SELECT row_key, address, pt_obj, full_size_b, full_used_b, full_src FROM ontap_live_volume WHERE run_id = %s", (rid,))
     vrows, rated = [], 0
-    for key, addr, obj, size, used in cur.fetchall():
+    for key, addr, obj, size, used, fsrc in cur.fetchall():
+        if used is None or fsrc == "unknown" or not int(size or 0):
+            vrows.append((None, None, "usage not read", "unknown", rid, key))
+            continue
         s = sums.get(("volume", str(addr).lower(), str(obj)))
         g, why = L.rate(*s, min_points=mp, min_hours=mh) if s else (None, "no point yet")
         days = L.days_until(max(0, int(size) - int(used)), g) if g is not None else None
         rated += g is not None
-        st = L.volume_status(100.0 * int(used) / int(size) if int(size) else 0.0, days, o)
+        st = L.volume_status(100.0 * int(used) / int(size), days, o)
         vrows.append((g, days, why[:120], st, rid, key))
     for i in range(0, len(vrows), CHUNK):
         cur.executemany("UPDATE ontap_live_volume SET growth_gb_day = %s, days_full = %s, rate_why = %s, status = %s WHERE run_id = %s AND row_key = %s",
@@ -286,12 +307,15 @@ def rate_all(conn, now, rid, opts=None):
     arows = []
     lim = float(o.get("aggr_max_pct", 97))
     for addr, aggr, size, used in cur.fetchall():
+        if used is None or not int(size or 0):
+            arows.append((None, None, None, "usage not read", "unknown", rid, addr, aggr))
+            continue
         s = sums.get(("aggr", str(addr).lower(), str(aggr)))
         g, why = L.rate(*s, min_points=mp, min_hours=mh) if s else (None, "no point yet")
         size, used = int(size), int(used)
         dfull = L.days_until(max(0, size - used), g) if g is not None else None
         dlim = L.days_until(max(0, size * lim / 100.0 - used), g) if g is not None else None
-        pctu = 100.0 * used / size if size else 0.0
+        pctu = 100.0 * used / size
         if pctu >= lim:
             dlim = 0.0
         arows.append((g, dlim, dfull, why[:120], L.aggr_status(pctu, o), rid, addr, aggr))

@@ -433,7 +433,7 @@ class OpsEndpointRoleGatingTests(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertIn("vi-netapp.js", html)
         self.assertIn("vi-netapp.css", html)
-        self.assertIn("wall-share.js", html)
+        self.assertNotIn("wall-share.js", html)
         self.assertNotIn("<script>", html)
 
         # Runner gets can_run=True; Viewer gets can_run=False; Admin gets is_admin=True

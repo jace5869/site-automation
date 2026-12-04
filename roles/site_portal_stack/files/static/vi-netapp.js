@@ -1,6 +1,7 @@
-/* 1.153.0: Operations VI & NetApp tabbed workspace (Neon v1)
-   Tabs: Overview, VMware, NetApp, What breaks (URL hash + localStorage remembered).
-   Feeds: /portal/api/ops (existing live vCenter, ONTAP, SolarWinds & NetApp DB data only).
+/* 1.153.0 / 1.157.0: Operations VI & NetApp tabbed workspace
+   Tabs: Overview (with v2+v3 Alert Workspace), VMware, NetApp, What breaks.
+   Feeds: /portal/api/ops (live vCenter, ONTAP, SolarWinds & NetApp DB data) + /portal/api/ops/alerts.
+   In-place keyed DOM refresh (45s), window.portalResponseJson for every fetch.
    Strict CSP: pure DOM/SVG APIs only (no HTML string injection, no inline style attributes). */
 (function () {
   "use strict";
@@ -9,9 +10,12 @@
   if (!ROOT) return;
 
   var SRC = ROOT.getAttribute("data-src") || "/portal/api/ops";
+  var ALERTS_SRC = ROOT.getAttribute("data-alerts-src") || "/portal/api/ops/alerts";
   var FB_SRC = ROOT.getAttribute("data-feedback-src") || "/portal/api/ops/feedback";
   var FB_LIST = ROOT.getAttribute("data-feedback-list") || "/portal/ops/feedback";
+  var BASE = ROOT.getAttribute("data-base") || "/portal/";
   var ENCLAVE = ROOT.getAttribute("data-enclave") || "";
+  var MAX_SNOOZE_DAYS = Math.max(1, Math.min(7, parseInt(ROOT.getAttribute("data-max-snooze-days") || "7", 10) || 7));
   var ONLY_TAB = (ROOT.getAttribute("data-only-tab") || "").trim().toLowerCase();
   var SVG_NS = "http://www.w3.org/2000/svg";
   var TABS = ["overview", "vmware", "netapp", "whatbreaks"];
@@ -79,7 +83,15 @@
     showAllVols: false,
     perfMode: "lat",
     wbSel: null,
-    teamsModal: null
+    alertDrawerKey: null,
+    alertDrawerAutoInit: false,
+    alertPicks: {},
+    showSnoozed: false,
+    alertModal: null,
+    alertErr: "",
+    alertBusy: false,
+    hasRendered: false,
+    fetching: false
   };
 
   if (ST.tv) document.documentElement.classList.add("vn-tv-mode");
@@ -89,6 +101,20 @@
     return m ? (m.getAttribute("content") || "") : "";
   }
 
+  /* Every fetch response is decoded via the shared portal helper (window.portalResponseJson) */
+  function readResponseJson(r) {
+    if (typeof window.portalResponseJson === "function") {
+      return window.portalResponseJson(r);
+    }
+    return r.text().then(function (txt) {
+      if (!txt || !txt.trim()) {
+        if (r.ok) return {};
+        throw new Error("HTTP " + r.status);
+      }
+      return JSON.parse(txt);
+    });
+  }
+
   function el(tag, cls, kids, attrs) {
     var n = document.createElement(tag);
     if (cls) n.className = cls;
@@ -96,8 +122,12 @@
       var ks = Object.keys(attrs);
       for (var i = 0; i < ks.length; i++) {
         var k = ks[i];
-        if (attrs[k] != null && attrs[k] !== false) {
-          n.setAttribute(k, attrs[k] === true ? "" : String(attrs[k]));
+        var v = attrs[k];
+        if (v != null && v !== false) {
+          if (k === "checked") { n.checked = !!v; }
+          else if (k === "indeterminate") { n.indeterminate = !!v; }
+          else if (k === "value" && (tag === "input" || tag === "select" || tag === "textarea")) { n.value = String(v); n.setAttribute("value", String(v)); }
+          else { n.setAttribute(k, v === true ? "" : String(v)); }
         }
       }
     }
@@ -127,12 +157,139 @@
     return n;
   }
 
-  function chip(cls, text) {
-    return el("span", "vn-chip" + (cls ? " " + cls : ""), text);
+  /* ---- Keyed In-Place DOM Reconciler (preserves DOM identity, scroll, expanded rows, drawer, selection, focus) ---- */
+  function flashSoft(node) {
+    if (!node || node.nodeType !== 1) return;
+    node.classList.remove("vn-soft");
+    if (node._vnSoftTimer) clearTimeout(node._vnSoftTimer);
+    void node.offsetWidth;
+    node.classList.add("vn-soft");
+    node._vnSoftTimer = setTimeout(function () {
+      node.classList.remove("vn-soft");
+      node._vnSoftTimer = 0;
+    }, 2000);
+  }
+
+  function isPreservedAttr(node, name) {
+    if (name === "open" && node.tagName === "DETAILS") return true;
+    if (name.indexOf("data-probe") === 0 || name.indexOf("data-test") === 0 || name.indexOf("data-mark") === 0) return true;
+    return false;
+  }
+
+  function syncAttributes(cur, next) {
+    var curAttrs = cur.attributes;
+    var nextAttrs = next.attributes;
+    var i, a, name, val;
+    for (i = curAttrs.length - 1; i >= 0; i--) {
+      name = curAttrs[i].name;
+      if (isPreservedAttr(cur, name)) continue;
+      if (!next.hasAttribute(name)) {
+        if (name === "class" && cur.classList.contains("vn-soft")) {
+          cur.setAttribute("class", "vn-soft");
+        } else {
+          cur.removeAttribute(name);
+        }
+      }
+    }
+    for (i = 0; i < nextAttrs.length; i++) {
+      a = nextAttrs[i];
+      name = a.name;
+      val = a.value;
+      if (name === "class" && cur.classList.contains("vn-soft")) {
+        var merged = val ? (val + " vn-soft") : "vn-soft";
+        if (cur.getAttribute("class") !== merged) cur.setAttribute("class", merged);
+      } else if (cur.getAttribute(name) !== val) {
+        cur.setAttribute(name, val);
+      }
+    }
+    if (cur.tagName === "INPUT") {
+      if (cur.type === "checkbox" || cur.type === "radio") {
+        if (cur.checked !== next.checked) cur.checked = next.checked;
+        if (cur.indeterminate !== next.indeterminate) cur.indeterminate = next.indeterminate;
+      } else if (cur !== document.activeElement && cur.value !== next.value && next.hasAttribute("value")) {
+        cur.value = next.value;
+      }
+    } else if (cur.tagName === "SELECT" && cur !== document.activeElement && next.hasAttribute("value")) {
+      if (cur.value !== next.value) cur.value = next.value;
+    }
+  }
+
+  function patchNode(cur, next, highlight) {
+    if (!cur || !next) return next;
+    if (cur.nodeType === 3 && next.nodeType === 3) {
+      if (cur.nodeValue !== next.nodeValue) {
+        cur.nodeValue = next.nodeValue;
+        if (highlight && cur.parentElement && cur.parentElement.hasAttribute("data-vn-flash")) {
+          flashSoft(cur.parentElement);
+        }
+      }
+      return cur;
+    }
+    if (cur.nodeType !== 1 || next.nodeType !== 1 || cur.tagName !== next.tagName || cur.namespaceURI !== next.namespaceURI) {
+      return next;
+    }
+    syncAttributes(cur, next);
+    patchChildrenByKey(cur, next, highlight);
+    return cur;
+  }
+
+  function patchChildrenByKey(curParent, nextParent, highlight) {
+    var existingKeyed = {};
+    var i, ch, key;
+    for (i = 0; i < curParent.childNodes.length; i++) {
+      ch = curParent.childNodes[i];
+      if (ch.nodeType === 1) {
+        key = ch.getAttribute("data-vn-key");
+        if (key) existingKeyed[key] = ch;
+      }
+    }
+    var desired = Array.prototype.slice.call(nextParent.childNodes);
+    for (i = 0; i < desired.length; i++) {
+      var nChild = desired[i];
+      var curAtPos = curParent.childNodes[i] || null;
+      var nKey = (nChild.nodeType === 1) ? nChild.getAttribute("data-vn-key") : null;
+      if (nKey && existingKeyed[nKey]) {
+        var matched = existingKeyed[nKey];
+        delete existingKeyed[nKey];
+        patchNode(matched, nChild, highlight);
+        if (curAtPos !== matched) {
+          curParent.insertBefore(matched, curAtPos);
+        }
+      } else if (!nKey && curAtPos && !(curAtPos.nodeType === 1 && curAtPos.hasAttribute("data-vn-key")) &&
+                 curAtPos.nodeType === nChild.nodeType &&
+                 (curAtPos.nodeType === 3 || (curAtPos.tagName === nChild.tagName && curAtPos.namespaceURI === nChild.namespaceURI))) {
+        patchNode(curAtPos, nChild, highlight);
+      } else {
+        curParent.insertBefore(nChild, curAtPos);
+      }
+    }
+    while (curParent.childNodes.length > desired.length) {
+      curParent.removeChild(curParent.lastChild);
+    }
+  }
+
+  function chip(cls, text, attrs) {
+    return el("span", "vn-chip" + (cls ? " " + cls : ""), text, attrs);
   }
 
   function sub2(text) {
     return el("span", "vn-sub2", text);
+  }
+
+  function fmtRemaining(sec) {
+    var s = Math.max(0, Math.floor(Number(sec) || 0));
+    if (s <= 0) return "0m";
+    if (s < 60) return s + "s";
+    var m = Math.floor(s / 60);
+    if (m < 60) return m + "m";
+    if (m < 1440) {
+      var h = Math.floor(m / 60);
+      var rm = m % 60;
+      return rm ? (h + "h " + rm + "m") : (h + "h");
+    }
+    var d = Math.floor(m / 1440);
+    var rh = Math.floor((m % 1440) / 60);
+    return rh ? (d + "d " + rh + "h") : (d + "d");
   }
 
   var toastEl = null, toastTimer = 0;
@@ -144,7 +301,7 @@
     toastEl.textContent = msg;
     toastEl.hidden = false;
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(function () { toastEl.hidden = true; }, 2800);
+    toastTimer = setTimeout(function () { toastEl.hidden = true; }, 3200);
   }
 
   function allHosts() {
@@ -160,11 +317,43 @@
     return out;
   }
 
+  function allAlertsList() {
+    var al = (ST.data && ST.data.alerts) || {};
+    if (Array.isArray(al.items)) return al.items;
+    return [].concat(al.p1 || [], al.p2 || [], al.p3 || []);
+  }
+
+  function canActAlerts() {
+    return !!(ST.data && ST.data.me && ST.data.me.can_act_alerts);
+  }
+
+  function expandHref() {
+    var na = (ST.data && ST.data.netapp) || {};
+    return na.expand_url || BASE;
+  }
+
+  function expandLabel() {
+    var na = (ST.data && ST.data.netapp) || {};
+    return na.expand_label || "Expand: run NetApp - expand volume";
+  }
+
+  function makeExpandLink(keySuffix) {
+    return el("a", "vn-btn sm vn-expand-link", expandLabel(), {
+      href: expandHref(),
+      "data-expand-link": "1",
+      "data-vn-key": "expand-link:" + keySuffix,
+      title: "Open the NetApp volume expand template page (no prefill)"
+    });
+  }
+
+  function matchesSiteOnly(obj) {
+    if (!ST.site || ST.site === "ALL") return true;
+    var s = obj && obj.site ? String(obj.site).toUpperCase() : "";
+    return !s || s === "VI" || s === ST.site;
+  }
+
   function matchesFilter(obj, extraHay) {
-    if (ST.site && ST.site !== "ALL") {
-      var s = obj && obj.site ? String(obj.site).toUpperCase() : "";
-      if (s && s !== "VI" && s !== ST.site) return false;
-    }
+    if (!matchesSiteOnly(obj)) return false;
     var q = ST.q.toLowerCase();
     if (!q) return true;
     var hay = "";
@@ -189,7 +378,7 @@
       var lg = span * (f2 - f1) > 180 ? 1 : 0;
       return "M " + p1[0].toFixed(1) + " " + p1[1].toFixed(1) + " A " + r + " " + r + " 0 " + lg + " 1 " + p2[0].toFixed(1) + " " + p2[1].toFixed(1);
     }
-    var sevCls = isMaint ? "maint" : isDown ? "crit" : (has && val >= crit) ? "crit" : (has && val >= warn) ? "warn" : "ok";
+    var sevCls = isMaint ? "maint" : isDown ? "crit" : !has ? "maint" : (val >= crit) ? "crit" : (val >= warn) ? "warn" : "ok";
     var wi = pt(wP, r - 5), wo = pt(wP, r + 4);
     var ci = pt(cP, r - 5), co = pt(cP, r + 4);
     var txt = isDown ? "DOWN" : !has ? "—" : (Math.round(val) + "%");
@@ -199,13 +388,13 @@
     kids.push(
       svgEl("line", {x1: wi[0].toFixed(1), y1: wi[1].toFixed(1), x2: wo[0].toFixed(1), y2: wo[1].toFixed(1), class: "vn-svg-tick-w"}),
       svgEl("line", {x1: ci[0].toFixed(1), y1: ci[1].toFixed(1), x2: co[0].toFixed(1), y2: co[1].toFixed(1), class: "vn-svg-tick-c"}),
-      svgEl("text", {x: "40", y: "39", "text-anchor": "middle", "font-size": isDown ? "10.5" : "13", class: "vn-svg-val" + (isDown ? " crit" : isMaint ? " maint" : "")}, txt),
+      svgEl("text", {x: "40", y: "39", "text-anchor": "middle", "font-size": isDown ? "10.5" : "13", class: "vn-svg-val" + (isDown ? " crit" : (isMaint || !has) ? " maint" : "")}, txt),
       svgEl("text", {x: "40", y: "53", "text-anchor": "middle", "font-size": "8", class: "vn-svg-lim"}, limTxt)
     );
     return el("div", "vn-gbox", [
       svgEl("svg", {viewBox: "0 0 80 60", role: "img", "aria-label": label + " " + txt + " (" + limTxt + ")"}, kids),
       el("span", "vn-glbl", label)
-    ]);
+    ], {"data-vn-key": "gauge:" + label});
   }
 
   /* SVG Trend Sparkline with dashed limit reference line & real sample window label */
@@ -225,68 +414,69 @@
     return el("div", "vn-spark-box", [
       svgEl("svg", {viewBox: "0 0 100 22", preserveAspectRatio: "none", role: "img", "aria-label": label + " " + wTxt + " trend, limit " + warn + "%"}, kids),
       el("div", "vn-spark-lbl", [el("span", "", label + " · " + wTxt), el("span", "", "lim " + Math.round(warn) + "%")])
-    ]);
+    ], {"data-vn-key": "spark:" + label});
   }
 
-  /* SVG Limit Bar (100% CSP-safe, zero inline CSS) */
+  /* SVG Limit Bar (100% CSP-safe, zero inline CSS; unknown stays grey "Unknown", never 0% / green) */
   function meterBox(pct, warn, crit, sev, legendRight) {
     var has = typeof pct === "number" && isFinite(pct);
     var p = has ? Math.max(0, Math.min(100, pct)) : 0;
     var w = Math.max(0, Math.min(100, warn));
     var c = Math.max(0, Math.min(100, crit));
+    var effSev = has ? (sev || "ok") : "unknown";
     var kids = [svgEl("rect", {x: "0", y: "2", width: "100", height: "8", rx: "2", class: "vn-meter-bg"})];
     if (has && p > 0) {
-      kids.push(svgEl("rect", {x: "0", y: "2", width: p.toFixed(1), height: "8", rx: "2", class: "vn-meter-fill " + (sev || "ok")}));
+      kids.push(svgEl("rect", {x: "0", y: "2", width: p.toFixed(1), height: "8", rx: "2", class: "vn-meter-fill " + effSev}));
     }
     kids.push(
       svgEl("line", {x1: w.toFixed(1), y1: "0", x2: w.toFixed(1), y2: "12", class: "vn-meter-mw"}),
       svgEl("line", {x1: c.toFixed(1), y1: "0", x2: c.toFixed(1), y2: "12", class: "vn-meter-mc"})
     );
-    var pctTxt = has ? p.toFixed(1) + "%" : "Not read";
+    var pctTxt = has ? p.toFixed(1) + "%" : "Unknown";
     var limTxt = legendRight || ("lim " + Math.round(warn) + "/" + Math.round(crit) + "%");
-    return el("div", "vn-meter-wrap", [
+    return el("div", "vn-meter-wrap" + (has ? "" : " is-unknown"), [
       svgEl("svg", {viewBox: "0 0 100 12", preserveAspectRatio: "none", class: "vn-meter-svg", role: "img", "aria-label": pctTxt + " (" + limTxt + ")"}, kids),
-      el("div", "vn-meter-legend", [el("span", "", pctTxt), el("span", "", limTxt)])
+      el("div", "vn-meter-legend", [
+        el("span", has ? "" : "vn-unk-txt", pctTxt, {"data-vn-flash": "1"}),
+        el("span", "", limTxt)
+      ])
     ]);
   }
 
-  /* Feedback Bar (Useful / Wrong / Noisy -> POST /portal/api/ops/feedback) */
+  /* Feedback Bar (Useful / Wrong / Noisy -> POST /portal/api/ops/feedback, delegated) */
   function fbControl(itemId, itemType, title, light) {
     var me = (ST.data && ST.data.me) || {};
     if (me.can_feedback === false) return null;
     var sent = ST.fbSent[itemId] || "";
     var isOpen = ST.fbOpen && ST.fbOpen.id === itemId;
-    var bar = el("div", "vn-fb-bar" + (light ? " light" : ""));
-    bar.addEventListener("click", function (ev) { ev.stopPropagation(); });
-    [["useful", "Useful"], ["wrong", "Wrong"], ["noisy", "Noisy"]].forEach(function (pair) {
+    var bar = el("div", "vn-fb-bar" + (light ? " light" : ""), [
+      ["useful", "Useful"], ["wrong", "Wrong"], ["noisy", "Noisy"]
+    ].map(function (pair) {
       var active = (isOpen && ST.fbOpen.rating === pair[0]) || (!isOpen && sent === pair[0]);
-      var b = el("button", "vn-fb-btn", pair[1], {type: "button", "aria-pressed": active ? "true" : "false", "data-fb-rating": pair[0]});
-      b.addEventListener("click", function (ev) {
-        ev.stopPropagation();
-        ST.fbOpen = {id: itemId, itemType: itemType, title: title, rating: pair[0]};
-        renderContent();
+      return el("button", "vn-fb-btn", pair[1], {
+        type: "button",
+        "aria-pressed": active ? "true" : "false",
+        "data-act": "fb-open",
+        "data-fb-id": itemId,
+        "data-fb-type": itemType,
+        "data-fb-title": title,
+        "data-fb-rating": pair[0],
+        title: "Mark " + title + " as " + pair[0]
       });
-      bar.appendChild(b);
-    });
-    var wrap = el("div", "", [bar]);
+    }));
+    var kids = [bar];
     if (isOpen) {
-      var inp = el("input", "", null, {type: "text", placeholder: "Optional note (" + ST.fbOpen.rating + ")…", "aria-label": "Feedback comment", maxlength: "500"});
-      var sendBtn = el("button", "vn-btn sm pri", "Send", {type: "button"});
-      var cancelBtn = el("button", "vn-btn sm", "Cancel", {type: "button"});
-      sendBtn.addEventListener("click", function (ev) {
-        ev.stopPropagation();
-        submitFeedback(ST.fbOpen, inp.value.trim());
-      });
-      cancelBtn.addEventListener("click", function (ev) {
-        ev.stopPropagation();
-        ST.fbOpen = null;
-        renderContent();
-      });
-      var pop = el("div", "vn-fb-pop", [inp, sendBtn, cancelBtn]);
-      pop.addEventListener("click", function (ev) { ev.stopPropagation(); });
-      wrap.appendChild(pop);
+      kids.push(el("div", "vn-fb-pop", [
+        el("input", "", null, {
+          type: "text", id: "vn-fb-comment",
+          placeholder: "Optional note (" + ST.fbOpen.rating + ")…",
+          "aria-label": "Feedback comment", maxlength: "500"
+        }),
+        el("button", "vn-btn sm pri", "Send", {type: "button", "data-act": "fb-send", title: "Submit feedback"}),
+        el("button", "vn-btn sm", "Cancel", {type: "button", "data-act": "fb-cancel", title: "Cancel feedback"})
+      ], {"data-vn-key": "fb-pop:" + itemId}));
     }
-    return wrap;
+    return el("div", "vn-fb-wrap", kids, {"data-vn-key": "fb:" + itemId});
   }
 
   function submitFeedback(fb, comment) {
@@ -302,72 +492,162 @@
         comment: comment,
         layout: ST.tab
       })
-    }).then(function (r) { return r.json().then(function (d) { return {ok: r.ok, d: d}; }); })
-      .then(function (res) {
-        if (res.ok) {
-          ST.fbSent[fb.id] = fb.rating;
-          ST.fbOpen = null;
-          showToast("Feedback saved (" + fb.rating + ") for " + fb.title);
-          renderContent();
-        } else {
-          showToast((res.d && res.d.error) || "Could not save feedback");
-        }
-      }).catch(function () {
-        showToast("Network error saving feedback");
-      });
+    }).then(function (r) {
+      return readResponseJson(r).then(function (d) { return {ok: r.ok, d: d}; });
+    }).then(function (res) {
+      if (res.ok) {
+        ST.fbSent[fb.id] = fb.rating;
+        ST.fbOpen = null;
+        showToast("Feedback saved (" + fb.rating + ") for " + fb.title);
+        renderContent(false);
+      } else {
+        showToast((res.d && res.d.error) || "Could not save feedback");
+      }
+    }).catch(function (err) {
+      showToast((err && err.message) || "Network error saving feedback");
+    });
   }
 
-  /* Native Expand... Dialog (reuses portal's existing Run form in Check mode via portal.js fetchFrag) */
-  function openExpandDialog(href, ctxInfo) {
-    var dlg = document.getElementById("dlg");
-    if (!dlg || !dlg.showModal || typeof window.fetchFrag !== "function") {
-      window.location.assign(href);
+  /* ---- Alert Acknowledge / Snooze / Undo POST (/portal/api/ops/alerts) ---- */
+  function submitAlertAction(action, keys, opts) {
+    if (!canActAlerts() || !keys || !keys.length || ST.alertBusy) return;
+    opts = opts || {};
+    var byKey = {};
+    allAlertsList().forEach(function (a) { byKey[a.key] = a; });
+    var items = keys.map(function (k) {
+      var a = byKey[k];
+      return {key: k, sev: a ? a.pri : "P2", title: a ? a.title : k};
+    });
+    var payload = {action: action, items: items};
+    if (opts.note) payload.note = String(opts.note).trim();
+    if (action === "snooze") payload.minutes = Number(opts.minutes);
+
+    ST.alertBusy = true;
+    ST.alertErr = "";
+    renderAlertModal();
+
+    fetch(ALERTS_SRC, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: {"Content-Type": "application/json", "X-Portal-Token": csrfToken()},
+      body: JSON.stringify(payload)
+    }).then(function (r) {
+      return readResponseJson(r).then(function (d) { return {ok: r.ok, status: r.status, d: d}; });
+    }).then(function (res) {
+      ST.alertBusy = false;
+      if (res.ok) {
+        ST.alertModal = null;
+        ST.alertErr = "";
+        if (opts.clearPicks) ST.alertPicks = {};
+        var verb = action === "ack" ? "Acknowledged" : action === "snooze" ? "Snoozed" : "Undone";
+        showToast(verb + " " + items.length + " alert" + (items.length === 1 ? "" : "s"));
+        renderAlertModal();
+        fetchData(false);
+      } else {
+        var msg = (res.d && res.d.error) || (res.status === 403 ? "Not permitted: Run or Admin role required." : "Not saved - check again.");
+        ST.alertErr = msg;
+        ST.alertModal = null;
+        renderAlertModal();
+        showToast(msg);
+        fetchData(false);
+      }
+    }).catch(function () {
+      ST.alertBusy = false;
+      ST.alertErr = "Not saved - check again.";
+      ST.alertModal = null;
+      renderAlertModal();
+      showToast("Not saved - check again.");
+      fetchData(false);
+    });
+  }
+
+  function openAlertModal(mode, keys, clearPicks) {
+    if (!canActAlerts() || !keys || !keys.length) return;
+    var byKey = {};
+    allAlertsList().forEach(function (a) { byKey[a.key] = a; });
+    var first = byKey[keys[0]];
+    var label = keys.length === 1 ? ((first && first.title) || keys[0]) : (keys.length + " selected alerts");
+    ST.alertModal = {
+      mode: mode,
+      keys: keys.slice(),
+      label: label,
+      clearPicks: !!clearPicks
+    };
+    renderAlertModal();
+    var focusId = mode === "snooze" ? "vn-aw-duration" : "vn-aw-note";
+    var target = document.getElementById(focusId);
+    if (target) target.focus();
+  }
+
+  function closeAlertModal() {
+    if (!ST.alertModal) return;
+    ST.alertModal = null;
+    renderAlertModal();
+  }
+
+  function renderAlertModal() {
+    if (!UI.modalHost) return;
+    var m = ST.alertModal;
+    if (!m) {
+      UI.modalHost.hidden = true;
       return;
     }
-    var embedHref = href + (href.indexOf("?") < 0 ? "?embed=1" : "&embed=1");
-    window.fetchFrag(embedHref)
-      .then(function (frag) {
-        var form = frag.querySelector("#run") || frag.querySelector("#f") || frag.querySelector("form");
-        var h1 = frag.querySelector("h1, h2");
-        if (!form) throw new Error("Form missing");
-        var closeBtn = el("button", "dlg-x", "×", {type: "button", "aria-label": "Close"});
-        closeBtn.addEventListener("click", function () { dlg.close(); });
-        var hd = el("div", "dlg-h", [el("h2", "", (h1 && h1.textContent) || "NetApp - expand a volume", {id: "dlg-t"}), closeBtn]);
-        dlg.replaceChildren(hd, frag);
-        if (typeof window.initRun === "function") window.initRun(form);
-        if (ctxInfo) {
-          var btns = form.querySelector(".btns");
-          if (btns) btns.before(el("p", "muted-line", ctxInfo));
-        }
-        dlg.showModal();
-      }).catch(function () {
-        window.location.assign(href);
-      });
-  }
+    var isSnooze = m.mode === "snooze";
+    var maxDays = (ST.data && ST.data.me && ST.data.me.max_snooze_days) || MAX_SNOOZE_DAYS;
+    var maxMins = maxDays * 1440;
+    var titleTxt = (isSnooze ? "Snooze " : "Acknowledge ") + (m.keys.length === 1 ? "alert" : (m.keys.length + " alerts"));
 
-  /* Share to Teams Modal (restores SAWallShare incident picture card + Save picture fallback) */
-  function openTeamsModal(title, badgeText, summaryText, extra) {
-    ST.teamsModal = {title: title, badge: badgeText || "ALERT", summary: summaryText || "", extra: extra || {}};
-    renderModal();
-  }
+    var formKids = [
+      el("div", "vn-modal-hd", [
+        el("h3", "", titleTxt, {id: "vn-aw-pop-title"}),
+        el("button", "vn-btn sm", "×", {type: "button", "data-act": "modal-cancel", "aria-label": "Close dialog", title: "Close dialog"})
+      ]),
+      el("div", "vn-modal-bd", [
+        el("div", "vn-aw-pop-sub", m.label),
+        isSnooze ? el("div", "vn-aw-field", [
+          el("label", "", "Snooze duration", {"for": "vn-aw-duration"}),
+          el("select", "vn-aw-input", [
+            el("option", "", "15 minutes", {value: "15"}),
+            el("option", "", "30 minutes", {value: "30"}),
+            el("option", "", "60 minutes (1 hour)", {value: "60"}),
+            el("option", "", "240 minutes (4 hours)", {value: "240"}),
+            el("option", "", "Custom minutes (max " + maxDays + " days)", {value: "custom"})
+          ], {id: "vn-aw-duration", name: "duration", "aria-label": "Snooze duration"})
+        ]) : null,
+        isSnooze ? el("div", "vn-aw-field vn-hidden", [
+          el("label", "", "Custom minutes (1 – " + maxMins + ")", {"for": "vn-aw-custom-mins"}),
+          el("input", "vn-aw-input", null, {
+            id: "vn-aw-custom-mins", name: "custom_minutes", type: "number",
+            min: "1", max: String(maxMins), step: "1", value: "90", disabled: true,
+            "aria-label": "Custom snooze minutes"
+          })
+        ], {id: "vn-aw-custom-wrap"}) : null,
+        el("div", "vn-aw-field", [
+          el("label", "", "Note (optional)", {"for": "vn-aw-note"}),
+          el("input", "vn-aw-input", null, {
+            id: "vn-aw-note", name: "note", type: "text", maxlength: "300",
+            placeholder: isSnooze ? "e.g. Waiting for scheduled maintenance…" : "e.g. Checking management interface…",
+            "aria-label": "Optional note"
+          })
+        ]),
+        el("div", "vn-aw-pop-hint", isSnooze
+          ? ("Hidden from the default list until expiry (max " + maxDays + " days) or if severity worsens.")
+          : "Stays visible and greyed out in the list; excluded from P1/P2 counts and tile colour; re-opens if severity worsens."),
+        el("div", "vn-aw-pop-acts", [
+          el("button", "vn-btn", "Cancel", {type: "button", "data-act": "modal-cancel", title: "Cancel"}),
+          el("button", "vn-btn pri", ST.alertBusy ? "Saving…" : (isSnooze ? "Snooze" : "Acknowledge"), {
+            type: "submit", disabled: ST.alertBusy ? true : false,
+            title: isSnooze ? "Confirm snooze" : "Confirm acknowledge"
+          })
+        ])
+      ])
+    ];
 
-  function closeTeamsModal() {
-    ST.teamsModal = null;
-    renderModal();
-  }
-
-  function copyTeamsText(title, summary) {
-    var plain = title + "\n" + summary + "\nAs of: " + ((ST.data && ST.data.as_of) || "") + "\n" + window.location.href;
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(plain).then(function () {
-        showToast("Copied Teams summary to clipboard");
-        closeTeamsModal();
-      }).catch(function () {
-        showToast("Copy blocked by browser; select text in the preview box");
-      });
-    } else {
-      showToast("Select and copy the preview text for Microsoft Teams");
-    }
+    var form = el("form", "vn-modal vn-aw-pop", formKids, {
+      id: "vn-aw-pop-form", "data-vn-key": "modal:" + m.mode + ":" + m.keys.join(",")
+    });
+    UI.modalHost.replaceChildren(form);
+    UI.modalHost.hidden = false;
   }
 
   /* Tab Switching (URL hash + localStorage remembered) */
@@ -384,17 +664,17 @@
         window.location.hash = tab;
       }
     }
-    renderShellState();
-    renderContent();
+    renderShellState(false);
+    renderContent(false);
   }
 
   function selectWhatBreaks(kind, id) {
     ST.wbSel = {kind: kind, id: id};
     if (ST.tab !== "whatbreaks") switchTab("whatbreaks");
-    else renderContent();
+    else renderContent(false);
   }
 
-  /* Build Persistent Shell Once (so search input never loses focus) */
+  /* Build Persistent Shell Once (delegated listeners keep every DOM node alive across refreshes) */
   var UI = {};
   function mountShell() {
     ROOT.replaceChildren();
@@ -407,18 +687,18 @@
       placeholder: "Search host, VM, datastore, volume, aggregate…",
       "aria-label": "Search hosts, VMs, datastores, volumes, aggregates"
     });
-    var searchClr = el("button", "vn-search-clr" + (ST.q ? "" : " vn-hidden"), "×", {type: "button", "aria-label": "Clear search"});
+    var searchClr = el("button", "vn-search-clr" + (ST.q ? "" : " vn-hidden"), "×", {type: "button", "aria-label": "Clear search", title: "Clear search"});
     searchInp.addEventListener("input", function () {
       ST.q = searchInp.value.trim();
       if (ST.tab !== "whatbreaks") ST.wbSel = null;
       searchClr.classList.toggle("vn-hidden", !ST.q);
-      renderContent();
+      renderContent(false);
     });
     searchClr.addEventListener("click", function () {
       ST.q = "";
       searchInp.value = "";
       searchClr.classList.add("vn-hidden");
-      renderContent();
+      renderContent(false);
       searchInp.focus();
     });
     var searchBox = el("div", "vn-search", [el("span", "vn-search-ico", "⌕", {"aria-hidden": "true"}), searchInp, searchClr]);
@@ -427,27 +707,31 @@
     var roChip = el("span", "vn-chip maint", "Read-only", {title: "portal_ops_actions is off; no maintenance or unmanage launch buttons"});
     var pulseDot = el("span", "vn-pulse" + (ST.paused ? " paused" : ""), "", {"aria-hidden": "true"});
     var refreshTxt = el("span", "", ST.paused ? "Auto-refresh PAUSED" : ("Auto-refresh " + ST.countdown + "s"));
-    var refreshChip = el("span", "vn-chip auto", [pulseDot, refreshTxt], {title: "Automatic background telemetry polling"});
+    var refreshChip = el("span", "vn-chip auto", [pulseDot, refreshTxt], {title: "In-place background refresh every 45 seconds"});
 
-    var pauseBtn = el("button", "vn-btn sm", ST.paused ? "▶ Resume" : "❚❚ Pause", {type: "button", "aria-pressed": ST.paused ? "true" : "false"});
+    var pauseBtn = el("button", "vn-btn sm", ST.paused ? "▶ Resume" : "❚❚ Pause", {
+      type: "button", "aria-pressed": ST.paused ? "true" : "false", title: "Pause or resume automatic refresh"
+    });
     pauseBtn.addEventListener("click", function () {
       ST.paused = !ST.paused;
-      renderShellState();
+      renderShellState(false);
     });
-    var nowBtn = el("button", "vn-btn sm", "↻ Now", {type: "button", title: "Refresh live feeds now"});
+    var nowBtn = el("button", "vn-btn sm", "↻ Now", {type: "button", id: "vn-now-btn", title: "Refresh live feeds in place now"});
     nowBtn.addEventListener("click", function () {
       ST.countdown = 45;
       fetchData(true);
     });
-    var tvBtn = el("button", "vn-btn sm", ST.tv ? "■ Exit TV" : "▣ TV Mode", {type: "button", "aria-pressed": ST.tv ? "true" : "false"});
+    var tvBtn = el("button", "vn-btn sm", ST.tv ? "■ Exit TV" : "▣ TV Mode", {
+      type: "button", "aria-pressed": ST.tv ? "true" : "false", title: "Toggle TV wall display mode"
+    });
     tvBtn.addEventListener("click", function () {
       ST.tv = !ST.tv;
       document.documentElement.classList.toggle("vn-tv-mode", ST.tv);
-      renderShellState();
+      renderShellState(false);
       showToast(ST.tv ? "TV Wall Mode ON" : "TV Wall Mode OFF");
     });
-    var clockChip = el("span", "vn-chip vn-mono", "", {id: "vn-clock"});
-    var fbLink = el("a", "vn-btn sm vn-hide-tv vn-hidden", "Feedback log", {href: FB_LIST});
+    var clockChip = el("span", "vn-chip vn-mono", "", {id: "vn-clock", title: "Current dashboard clock"});
+    var fbLink = el("a", "vn-btn sm vn-hide-tv vn-hidden", "Feedback log", {href: FB_LIST, title: "View submitted feedback log"});
 
     var cmdRight = el("div", "vn-cmd-right", [siteSeg, roChip, refreshChip, pauseBtn, nowBtn, tvBtn, fbLink, clockChip]);
     var cmdBar = el("section", "vn-cmdbar", [titleGrp, searchBox, cmdRight], {"aria-label": "VI and NetApp command controls"});
@@ -463,9 +747,10 @@
     var visibleTabs = ONLY_TAB ? tabDefs.filter(function (td) { return td[0] === ONLY_TAB; }) : tabDefs;
     var tabBtns = {};
     visibleTabs.forEach(function (td) {
-      var b = el("button", "vn-tab-btn", [el("span", "", td[1])], {
+      var b = el("button", "vn-tab-btn", [el("span", "", td[1], {"data-vn-key": "tab-lbl:" + td[0]})], {
         type: "button", role: "tab", "data-tab": td[0],
-        "aria-selected": ST.tab === td[0] ? "true" : "false"
+        "aria-selected": ST.tab === td[0] ? "true" : "false",
+        title: "Open " + td[1].replace(/^[^\s]+\s*/, "") + " tab"
       });
       b.addEventListener("click", function () { switchTab(td[0]); });
       tabBtns[td[0]] = b;
@@ -487,15 +772,246 @@
         writeLs(LS_PIN_TAB, ST.tab);
         showToast("Pinned " + ST.tab + " tab");
       }
-      renderShellState();
+      renderShellState(false);
     });
     var freshRight = el("div", "vn-fresh-bar", [freshDots, pinTabBtn]);
     var tabsBar = el("section", "vn-tabs-bar", [tabsList, freshRight], {"aria-label": "Dashboard sections"});
 
     var searchBanner = el("div", "vn-wb-summary vn-hidden", null, {id: "vn-search-banner"});
     var bodyHost = el("div", "vn-stack", null, {id: "vn-body"});
-    var modalHost = el("div", "vn-modal-bg", null, {id: "vn-teams-modal", role: "dialog", "aria-modal": "true", "aria-label": "Share to Microsoft Teams", hidden: true});
-    modalHost.addEventListener("click", function (ev) { if (ev.target === modalHost) closeTeamsModal(); });
+    var modalHost = el("div", "vn-modal-bg", null, {
+      id: "vn-alert-modal", role: "dialog", "aria-modal": "true",
+      "aria-labelledby": "vn-aw-pop-title", hidden: true
+    });
+
+    /* Delegated interactions on ROOT & modalHost (survive in-place DOM patching) */
+    siteSeg.addEventListener("click", function (ev) {
+      var btn = ev.target.closest("button[data-site]");
+      if (!btn) return;
+      ST.site = btn.getAttribute("data-site") || "ALL";
+      renderShellState(false);
+      renderContent(false);
+    });
+
+    searchBanner.addEventListener("click", function (ev) {
+      if (!ev.target.closest('[data-act="clear-search"]')) return;
+      ST.q = "";
+      UI.searchInp.value = "";
+      UI.searchClr.classList.add("vn-hidden");
+      renderContent(false);
+    });
+
+    bodyHost.addEventListener("click", function (ev) {
+      var target = ev.target;
+      var actEl = target.closest("[data-act]");
+      if (actEl) {
+        var act = actEl.getAttribute("data-act");
+        if (act === "retry-fetch") { fetchData(true); return; }
+        if (act === "goto-tab") {
+          var t = actEl.getAttribute("data-goto-tab");
+          if (t && t !== ST.tab) switchTab(t);
+          return;
+        }
+        if (act === "pin-tile") {
+          ev.stopPropagation();
+          var tid = actEl.getAttribute("data-tile-id");
+          if (tid) {
+            ST.tilePinned[tid] = !ST.tilePinned[tid];
+            writeLs(LS_PIN_TILES, ST.tilePinned);
+            showToast(ST.tilePinned[tid] ? "Tile pinned" : "Tile unpinned");
+            renderContent(false);
+          }
+          return;
+        }
+        if (act === "fb-open") {
+          ev.stopPropagation();
+          ST.fbOpen = {
+            id: actEl.getAttribute("data-fb-id"),
+            itemType: actEl.getAttribute("data-fb-type"),
+            title: actEl.getAttribute("data-fb-title"),
+            rating: actEl.getAttribute("data-fb-rating")
+          };
+          renderContent(false);
+          return;
+        }
+        if (act === "fb-send") {
+          ev.stopPropagation();
+          var fbInp = document.getElementById("vn-fb-comment");
+          if (ST.fbOpen) submitFeedback(ST.fbOpen, fbInp ? fbInp.value.trim() : "");
+          return;
+        }
+        if (act === "fb-cancel") {
+          ev.stopPropagation();
+          ST.fbOpen = null;
+          renderContent(false);
+          return;
+        }
+        if (act === "toggle-snoozed") {
+          ST.showSnoozed = !ST.showSnoozed;
+          renderContent(false);
+          return;
+        }
+        if (act === "dismiss-alert-err") {
+          ST.alertErr = "";
+          renderContent(false);
+          return;
+        }
+        if (act === "inspect-alert") {
+          ev.stopPropagation();
+          var ak = actEl.getAttribute("data-alert-key");
+          if (ak) {
+            ST.alertDrawerKey = ak;
+            renderContent(false);
+          }
+          return;
+        }
+        if (act === "close-drawer") {
+          ST.alertDrawerKey = null;
+          renderContent(false);
+          return;
+        }
+        if (act === "alert-jump") {
+          var jTab = actEl.getAttribute("data-jump-tab");
+          var jDs = actEl.getAttribute("data-jump-ds");
+          var jHost = actEl.getAttribute("data-jump-host");
+          if (jDs && jTab === "whatbreaks") selectWhatBreaks("ds", jDs);
+          else {
+            if (jHost && jTab === "vmware") ST.openHosts[jHost] = true;
+            if (jTab) switchTab(jTab);
+          }
+          return;
+        }
+        if (act === "alert-ack" || act === "alert-snooze" || act === "alert-undo") {
+          ev.stopPropagation();
+          if (!canActAlerts()) return;
+          var tgt = actEl.getAttribute("data-target");
+          var keys = tgt === "bulk" ? Object.keys(ST.alertPicks).filter(function (k) { return !!ST.alertPicks[k]; }) : [tgt];
+          keys = keys.filter(Boolean);
+          if (!keys.length) return;
+          var byK = {};
+          allAlertsList().forEach(function (a) { byK[a.key] = a; });
+          if (act === "alert-undo") {
+            var undoKeys = keys.filter(function (k) { return byK[k] && byK[k].handled; });
+            if (!undoKeys.length) undoKeys = keys;
+            submitAlertAction("undo", undoKeys, {clearPicks: tgt === "bulk"});
+          } else {
+            var openKeys = keys.filter(function (k) { return !byK[k] || !byK[k].handled; });
+            if (!openKeys.length) openKeys = keys;
+            openAlertModal(act === "alert-ack" ? "ack" : "snooze", openKeys, tgt === "bulk");
+          }
+          return;
+        }
+        if (act === "wb") {
+          var wk = actEl.getAttribute("data-wb-kind");
+          var wi = actEl.getAttribute("data-wb-id");
+          if (wk && wi) selectWhatBreaks(wk, wi);
+          return;
+        }
+        if (act === "toggle-all-hosts") {
+          var hs = allHosts().filter(function (h) { return matchesFilter(h); });
+          var anyOpen = hs.some(function (h) { return !!ST.openHosts[h.id]; });
+          hs.forEach(function (h) { ST.openHosts[h.id] = !anyOpen; });
+          renderContent(false);
+          return;
+        }
+        if (act === "toggle-host") {
+          var hid = actEl.getAttribute("data-host-id");
+          if (hid) { ST.openHosts[hid] = !ST.openHosts[hid]; renderContent(false); }
+          return;
+        }
+        if (act === "toggle-ds") {
+          var dsk = actEl.getAttribute("data-ds-key");
+          if (dsk) { ST.openDs[dsk] = !ST.openDs[dsk]; renderContent(false); }
+          return;
+        }
+        if (act === "toggle-all-vols") {
+          ST.showAllVols = !ST.showAllVols;
+          renderContent(false);
+          return;
+        }
+        if (act === "perf-mode") {
+          var pm = actEl.getAttribute("data-perf-mode");
+          if (pm) { ST.perfMode = pm; renderContent(false); }
+          return;
+        }
+      }
+      if (target.closest(".vn-fb-wrap") || target.closest("input") || target.closest("button") || target.closest("a")) return;
+      var awRow = target.closest(".vn-aw-row[data-alert-key]");
+      if (awRow) {
+        ST.alertDrawerKey = awRow.getAttribute("data-alert-key");
+        renderContent(false);
+        return;
+      }
+      var tile = target.closest(".vn-tile[data-goto-tab]");
+      if (tile) {
+        var tt = tile.getAttribute("data-goto-tab");
+        if (tt && tt !== ST.tab) switchTab(tt);
+      }
+    });
+
+    bodyHost.addEventListener("change", function (ev) {
+      var t = ev.target;
+      if (!t) return;
+      if (t.classList && t.classList.contains("vn-aw-all")) {
+        var visKeys = (t.getAttribute("data-visible-keys") || "").split("\n").filter(Boolean);
+        if (t.checked) {
+          visKeys.forEach(function (k) { ST.alertPicks[k] = true; });
+        } else {
+          visKeys.forEach(function (k) { delete ST.alertPicks[k]; });
+        }
+        renderContent(false);
+        return;
+      }
+      if (t.classList && t.classList.contains("vn-aw-pick")) {
+        var pk = t.getAttribute("data-pick-key");
+        if (pk) {
+          if (t.checked) ST.alertPicks[pk] = true;
+          else delete ST.alertPicks[pk];
+          renderContent(false);
+        }
+      }
+    });
+
+    modalHost.addEventListener("click", function (ev) {
+      if (ev.target === modalHost || ev.target.closest('[data-act="modal-cancel"]')) {
+        closeAlertModal();
+      }
+    });
+    modalHost.addEventListener("change", function (ev) {
+      if (ev.target && ev.target.id === "vn-aw-duration") {
+        var isCustom = ev.target.value === "custom";
+        var wrap = document.getElementById("vn-aw-custom-wrap");
+        var inp = document.getElementById("vn-aw-custom-mins");
+        if (wrap) wrap.classList.toggle("vn-hidden", !isCustom);
+        if (inp) {
+          inp.disabled = !isCustom;
+          inp.required = isCustom;
+          if (isCustom) inp.focus();
+        }
+      }
+    });
+    modalHost.addEventListener("submit", function (ev) {
+      ev.preventDefault();
+      var m = ST.alertModal;
+      if (!m || !canActAlerts()) return;
+      var noteEl = document.getElementById("vn-aw-note");
+      var note = noteEl ? noteEl.value.trim() : "";
+      if (m.mode === "snooze") {
+        var durEl = document.getElementById("vn-aw-duration");
+        var custEl = document.getElementById("vn-aw-custom-mins");
+        var rawM = (durEl && durEl.value === "custom") ? (custEl ? custEl.value : "") : (durEl ? durEl.value : "60");
+        var mins = parseInt(String(rawM), 10);
+        var maxDays = (ST.data && ST.data.me && ST.data.me.max_snooze_days) || MAX_SNOOZE_DAYS;
+        var maxMins = maxDays * 1440;
+        if (!isFinite(mins) || mins < 1 || mins > maxMins) {
+          showToast("Enter snooze minutes between 1 and " + maxMins + " (" + maxDays + " days max)");
+          return;
+        }
+        submitAlertAction("snooze", m.keys, {minutes: mins, note: note, clearPicks: m.clearPicks});
+      } else {
+        submitAlertAction("ack", m.keys, {note: note, clearPicks: m.clearPicks});
+      }
+    });
 
     ROOT.append(cmdBar, tabsBar, searchBanner, bodyHost, modalHost);
     UI = {
@@ -520,7 +1036,29 @@
     }
   }
 
-  function renderShellState() {
+  function tickSnoozeCountdowns() {
+    var nodes = ROOT.querySelectorAll("[data-snooze-until]");
+    if (!nodes.length) return;
+    var nowSec = Date.now() / 1000;
+    var anyExpired = false;
+    for (var i = 0; i < nodes.length; i++) {
+      var u = parseFloat(nodes[i].getAttribute("data-snooze-until") || "0");
+      if (!u) continue;
+      var rem = u - nowSec;
+      if (rem <= 0) {
+        nodes[i].textContent = "Expiring…";
+        anyExpired = true;
+      } else {
+        var nextTxt = fmtRemaining(rem) + " left";
+        if (nodes[i].textContent !== nextTxt) nodes[i].textContent = nextTxt;
+      }
+    }
+    if (anyExpired && !ST.fetching) {
+      fetchData(false);
+    }
+  }
+
+  function renderShellState(highlight) {
     if (!UI.tabBtns) return;
     UI.pulseDot.classList.toggle("paused", ST.paused);
     UI.refreshTxt.textContent = ST.paused ? "Auto-refresh PAUSED" : ("Auto-refresh " + ST.countdown + "s");
@@ -536,21 +1074,21 @@
     if (d && d.me && d.me.is_admin && !ONLY_TAB) UI.fbLink.classList.remove("vn-hidden");
     else UI.fbLink.classList.add("vn-hidden");
 
-    /* Update Tab Badges & Selection */
+    /* Patch Tab Badges In Place (unhandled P1/P2 counts) */
     var sum = (d && d.summary) || {};
     var wb = (d && d.what_breaks) || {};
     var hot = wb.hottest;
     var tabSpecs = {
       overview: ["⊞ Overview", [
-        sum.p1 ? el("span", "vn-tab-cnt c", sum.p1 + " P1") : null,
-        sum.p2 ? el("span", "vn-tab-cnt w", sum.p2 + " P2") : null
+        sum.p1 ? el("span", "vn-tab-cnt c", sum.p1 + " P1", {"data-vn-key": "tab-cnt:p1", "data-vn-flash": "1"}) : null,
+        sum.p2 ? el("span", "vn-tab-cnt w", sum.p2 + " P2", {"data-vn-key": "tab-cnt:p2", "data-vn-flash": "1"}) : null
       ]],
-      vmware: ["🖥 VMware", [el("span", "vn-tab-cnt", (sum.hosts_total || 0) + " hosts · " + (sum.datastores || 0) + " DS")]],
-      netapp: ["💾 NetApp", [el("span", "vn-tab-cnt", (sum.aggregates || 0) + " aggr · " + (sum.volumes || 0) + " vol")]],
+      vmware: ["🖥 VMware", [el("span", "vn-tab-cnt", (sum.hosts_total || 0) + " hosts · " + (sum.datastores || 0) + " DS", {"data-vn-key": "tab-cnt:vi"})]],
+      netapp: ["💾 NetApp", [el("span", "vn-tab-cnt", (sum.aggregates || 0) + " aggr · " + (sum.volumes || 0) + " vol", {"data-vn-key": "tab-cnt:na"})]],
       whatbreaks: ["⚡ What breaks", [
         (hot && hot.ad_dcs && hot.ad_dcs.length)
-          ? el("span", "vn-tab-cnt c", "AD Impact")
-          : el("span", "vn-tab-cnt", (sum.datastores || 0) + " chains")
+          ? el("span", "vn-tab-cnt c", "AD Impact", {"data-vn-key": "tab-cnt:wb"})
+          : el("span", "vn-tab-cnt", (sum.datastores || 0) + " chains", {"data-vn-key": "tab-cnt:wb"})
       ]]
     };
     TABS.forEach(function (t) {
@@ -558,46 +1096,380 @@
       if (!b) return;
       var spec = tabSpecs[t];
       b.setAttribute("aria-selected", ST.tab === t ? "true" : "false");
-      b.replaceChildren.apply(b, [el("span", "", spec[0])].concat(spec[1].filter(Boolean)));
+      var desiredBtn = el("button", "", [el("span", "", spec[0], {"data-vn-key": "tab-lbl:" + t})].concat(spec[1].filter(Boolean)));
+      patchChildrenByKey(b, desiredBtn, !!highlight);
     });
 
-    /* Site filter buttons */
+    /* Patch Site Filter Buttons In Place */
     var sites = (wb && wb.sites) || [];
     if (sites.length >= 2) {
       UI.siteSeg.classList.remove("vn-hidden");
       var opts = ["ALL"].concat(sites);
       if (opts.indexOf(ST.site) < 0) ST.site = "ALL";
-      UI.siteSeg.replaceChildren.apply(UI.siteSeg, opts.map(function (sc) {
-        var sb = el("button", "", sc === "ALL" ? "All" : sc, {type: "button", "aria-pressed": ST.site === sc ? "true" : "false", "data-site": sc});
-        sb.addEventListener("click", function () {
-          ST.site = sc;
-          renderShellState();
-          renderContent();
+      var nextSites = el("div", "", opts.map(function (sc) {
+        return el("button", "", sc === "ALL" ? "All" : sc, {
+          type: "button",
+          "aria-pressed": ST.site === sc ? "true" : "false",
+          "data-site": sc,
+          "data-vn-key": "site:" + sc,
+          title: sc === "ALL" ? "Show all sites" : ("Filter to site " + sc)
         });
-        return sb;
       }));
+      patchChildrenByKey(UI.siteSeg, nextSites, false);
     } else {
       UI.siteSeg.classList.add("vn-hidden");
     }
 
-    /* Per-source freshness tags (never leave green badges when a refresh error is active!) */
+    /* Patch Per-Source Freshness Chips In Place */
     var feeds = (d && d.feeds) || [];
+    var feedChildren;
     if (ST.err) {
-      var errNodes = [el("span", "vn-age stale", "Refresh failed · last data stale", {title: ST.err})];
+      feedChildren = [el("span", "vn-age stale", "Refresh failed · last data stale", {title: ST.err, "data-vn-key": "feed:err"})];
       feeds.forEach(function (f) {
-        errNodes.push(el("span", "vn-age stale", f.name + ": stale (" + (f.age_text || "Not read") + ")", {title: ST.err}));
+        feedChildren.push(el("span", "vn-age stale", f.name + ": stale (" + (f.age_text || "Not read") + ")", {title: ST.err, "data-vn-key": "feed:" + (f.key || f.name)}));
       });
-      UI.freshDots.replaceChildren.apply(UI.freshDots, errNodes);
     } else if (feeds.length) {
-      UI.freshDots.replaceChildren.apply(UI.freshDots, feeds.map(function (f) {
+      feedChildren = feeds.map(function (f) {
         var cls = f.kind === "ontap_db" ? (f.fresh === "ok" ? "db" : "stale") : (f.fresh || "stale");
         var lbl = f.name + ": " + (f.age_text || "Not read");
-        return el("span", "vn-age " + cls, lbl, {title: (f.as_of || "") + (f.why ? " · " + f.why : "")});
-      }));
+        return el("span", "vn-age " + cls, lbl, {
+          title: (f.as_of || "") + (f.why ? " · " + f.why : ""),
+          "data-vn-key": "feed:" + (f.key || f.name)
+        });
+      });
     } else {
-      UI.freshDots.replaceChildren(el("span", "vn-age stale", "No telemetry feeds configured"));
+      feedChildren = [el("span", "vn-age stale", "No telemetry feeds configured", {"data-vn-key": "feed:none"})];
     }
+    patchChildrenByKey(UI.freshDots, el("div", "", feedChildren), false);
     updateClock();
+  }
+
+  /* ---- Alert Workspace (Combined v2 Side Drawer + v3 Bulk Triage Strip) ---- */
+  function alertSevBadge(a) {
+    var css = a.sev_css || (a.pri === "P1" ? "crit" : a.pri === "P2" ? "warn" : "info");
+    var word = a.sev_word || (a.pri === "P1" ? "Critical" : a.pri === "P2" ? "Warning" : "Info");
+    return el("span", "vn-aw-sev " + css, [
+      el("i", "vn-aw-dot", "", {"aria-hidden": "true"}),
+      word
+    ]);
+  }
+
+  function alertStateCol(a) {
+    var st = a.state || "open";
+    var kids = [];
+    if (st === "ack" && a.ack) {
+      kids.push(el("span", "vn-aw-state ack", "✓ Acknowledged by " + (a.ack.who_short || "operator")));
+      if (a.ack.at_hm || a.ack.at_text) {
+        kids.push(el("div", "vn-aw-issuer", a.ack.at_hm || a.ack.at_text));
+      }
+      if (a.ack.note) {
+        kids.push(el("div", "vn-aw-issuer vn-aw-note", "“" + a.ack.note + "”"));
+      }
+    } else if (st === "snoozed" && a.snooze) {
+      var remTxt = (a.snooze.countdown || fmtRemaining(a.snooze.remaining_s)) + " left";
+      kids.push(el("span", "vn-aw-state sleep", [
+        "◷ Snoozed · ",
+        el("span", "vn-mono", remTxt, {"data-snooze-until": a.snooze.until ? String(a.snooze.until) : null})
+      ]));
+      var untilMeta = [(a.snooze.until_hm ? ("until " + a.snooze.until_hm) : ""), a.snooze.who_short || ""].filter(Boolean).join(" · ");
+      if (untilMeta) kids.push(el("div", "vn-aw-issuer", untilMeta));
+      if (a.snooze.note) kids.push(el("div", "vn-aw-issuer vn-aw-note", "“" + a.snooze.note + "”"));
+    } else if (st === "reopened") {
+      kids.push(el("span", "vn-aw-state reopened", "↗ Re-opened"));
+      if (a.reopen_reason) kids.push(el("div", "vn-aw-issuer", a.reopen_reason));
+    } else {
+      kids.push(el("span", "vn-aw-state open", "○ Open"));
+      if (a.age && a.age !== "Active") kids.push(el("div", "vn-aw-issuer", a.age));
+    }
+    return el("div", "vn-aw-statecol", kids);
+  }
+
+  function alertActionButtons(keys, targetAttr, alertList, compact) {
+    if (!canActAlerts() || !keys.length) return [];
+    var byK = {};
+    alertList.forEach(function (a) { byK[a.key] = a; });
+    var hasOpen = keys.some(function (k) { return byK[k] && !byK[k].handled; });
+    var hasHandled = keys.some(function (k) { return byK[k] && byK[k].handled; });
+    var clsBase = compact ? "vn-btn sm" : "vn-btn sm";
+    var btns = [];
+    if (hasOpen) {
+      btns.push(el("button", clsBase + " pri", "Acknowledge", {
+        type: "button",
+        "data-act": "alert-ack",
+        "data-target": targetAttr,
+        "data-vn-key": "act-ack:" + targetAttr,
+        title: "Acknowledge alert(s) with an optional note"
+      }));
+      btns.push(el("button", clsBase, "Snooze ▾", {
+        type: "button",
+        "data-act": "alert-snooze",
+        "data-target": targetAttr,
+        "data-vn-key": "act-snooze:" + targetAttr,
+        title: "Snooze alert(s) for 15m, 30m, 60m, 240m, or custom (max 7 days)"
+      }));
+    }
+    if (hasHandled) {
+      btns.push(el("button", clsBase, "↶ Undo", {
+        type: "button",
+        "data-act": "alert-undo",
+        "data-target": targetAttr,
+        "data-vn-key": "act-undo:" + targetAttr,
+        title: "Return acknowledged or snoozed alert(s) to open"
+      }));
+    }
+    return btns;
+  }
+
+  function buildAlertWorkspace(filteredAlerts) {
+    var canAct = canActAlerts();
+    var roleLbl = (ST.data && ST.data.me && ST.data.me.role_label) || (canAct ? "Run" : "View");
+    var openP1 = filteredAlerts.filter(function (a) { return a.pri === "P1" && !a.handled; });
+    var openP2 = filteredAlerts.filter(function (a) { return a.pri === "P2" && !a.handled; });
+    var openP3 = filteredAlerts.filter(function (a) { return a.pri === "P3" && !a.handled; });
+    var ackedList = filteredAlerts.filter(function (a) { return a.state === "ack"; });
+    var snoozedList = filteredAlerts.filter(function (a) { return a.state === "snoozed"; });
+
+    /* Snoozed alerts are hidden from the default list; clicking the "N snoozed" chip reveals them */
+    var visibleAlerts = filteredAlerts.filter(function (a) {
+      return ST.showSnoozed || a.state !== "snoozed";
+    });
+
+    /* Keep picks synced strictly to currently visible alerts */
+    var visKeySet = {};
+    visibleAlerts.forEach(function (a) { visKeySet[a.key] = true; });
+    Object.keys(ST.alertPicks).forEach(function (k) {
+      if (!visKeySet[k]) delete ST.alertPicks[k];
+    });
+    var pickedKeys = visibleAlerts.filter(function (a) { return !!ST.alertPicks[a.key]; }).map(function (a) { return a.key; });
+
+    /* Optional deep-link ?drawer=1 opens first alert once; otherwise preserve user's open/closed choice */
+    if (!ST.alertDrawerAutoInit) {
+      ST.alertDrawerAutoInit = true;
+      if (QS.get("drawer") === "1" && visibleAlerts.length) {
+        ST.alertDrawerKey = visibleAlerts[0].key;
+      }
+      var pickParam = parseInt(QS.get("pick") || "0", 10);
+      if (pickParam > 0 && canAct && visibleAlerts.length) {
+        visibleAlerts.slice(0, pickParam).forEach(function (a) { ST.alertPicks[a.key] = true; });
+        pickedKeys = visibleAlerts.filter(function (a) { return !!ST.alertPicks[a.key]; }).map(function (a) { return a.key; });
+      }
+    }
+
+    var drawerAlert = ST.alertDrawerKey
+      ? (visibleAlerts.find(function (a) { return a.key === ST.alertDrawerKey; }) || null)
+      : null;
+    if (ST.alertDrawerKey && !drawerAlert) {
+      ST.alertDrawerKey = null;
+    }
+
+    /* Queue Header */
+    var snoozedChipLbl = "◷ " + snoozedList.length + " snoozed" + (ST.showSnoozed ? " (shown)" : "");
+    var snoozedChip = el("button", "vn-btn sm vn-aw-snooze-chip" + (snoozedList.length ? " has-snoozed" : ""), snoozedChipLbl, {
+      type: "button",
+      id: "vn-snoozed-chip",
+      "data-act": "toggle-snoozed",
+      "aria-pressed": ST.showSnoozed ? "true" : "false",
+      "data-vn-key": "aw:snoozed-chip",
+      title: ST.showSnoozed ? "Hide snoozed alerts from list" : "Show snoozed alerts and live countdowns"
+    });
+
+    var legendKids = [
+      el("span", "vn-aw-leg-it", [el("i", "vn-aw-dot crit", "", {"aria-hidden": "true"}), openP1.length + " critical"], {"data-vn-key": "leg:p1", "data-vn-flash": "1"}),
+      el("span", "vn-aw-leg-it", [el("i", "vn-aw-dot warn", "", {"aria-hidden": "true"}), openP2.length + " warning"], {"data-vn-key": "leg:p2", "data-vn-flash": "1"}),
+      el("span", "vn-aw-leg-it", [el("i", "vn-aw-dot info", "", {"aria-hidden": "true"}), openP3.length + " info"], {"data-vn-key": "leg:p3", "data-vn-flash": "1"})
+    ];
+    if (ackedList.length) {
+      legendKids.push(el("span", "vn-aw-leg-it vn-muted", "✓ " + ackedList.length + " acknowledged", {"data-vn-key": "leg:ack"}));
+    }
+
+    var qHead = el("div", "vn-aw-head", [
+      el("div", "vn-aw-head-left", [
+        el("h2", "", [
+          "Alert workspace ",
+          el("span", "vn-aw-count", String(visibleAlerts.length), {
+            id: "vn-aw-count", "data-vn-flash": "1",
+            title: "Alerts currently shown in the workspace"
+          })
+        ]),
+        el("div", "vn-aw-legend", legendKids)
+      ]),
+      el("div", "vn-aw-tools", [snoozedChip])
+    ], {"data-vn-key": "aw:head"});
+
+    /* v3 Bulk Triage Strip (Run & Admin users) */
+    var stripNode = null;
+    if (canAct) {
+      var allChecked = visibleAlerts.length > 0 && pickedKeys.length === visibleAlerts.length;
+      var partial = pickedKeys.length > 0 && pickedKeys.length < visibleAlerts.length;
+      var bulkBtns = pickedKeys.length
+        ? alertActionButtons(pickedKeys, "bulk", visibleAlerts, true)
+        : [el("span", "vn-aw-strip-hint", "Select alerts for bulk acknowledge, snooze, or undo", {"data-vn-key": "strip-hint"})];
+      stripNode = el("div", "vn-aw-strip" + (pickedKeys.length ? " has-picks" : ""), [
+        el("label", "vn-aw-selall", [
+          el("input", "vn-aw-all", null, {
+            type: "checkbox",
+            id: "vn-aw-select-all",
+            checked: allChecked,
+            indeterminate: partial,
+            "data-visible-keys": visibleAlerts.map(function (a) { return a.key; }).join("\n"),
+            "aria-label": "Select all visible alerts"
+          }),
+          el("span", "vn-aw-selcnt", pickedKeys.length + " selected", {"data-vn-key": "selcnt"})
+        ], {title: "Select or clear all visible alerts"}),
+        el("div", "vn-aw-actions", bulkBtns, {"data-vn-key": "strip-acts"})
+      ], {id: "vn-triage-strip", "data-vn-key": "aw:strip"});
+    }
+
+    /* Save Error Banner (e.g. "Not saved - check again.") */
+    var errNode = ST.alertErr ? el("div", "vn-err-banner vn-aw-err", [
+      el("span", "", ST.alertErr),
+      el("button", "vn-btn sm", "Dismiss", {type: "button", "data-act": "dismiss-alert-err", title: "Dismiss error"})
+    ], {role: "alert", id: "vn-alert-err", "data-vn-key": "aw:err"}) : null;
+
+    /* Alert List (v2 + v3 rows) */
+    var listKids = [
+      el("div", "vn-aw-row vn-aw-coltitle", [
+        canAct ? el("span", "vn-aw-pickwrap", "") : null,
+        el("span", "vn-aw-sevcol", "SEVERITY"),
+        el("span", "vn-aw-titlecol", "ALERT / RESOURCE"),
+        el("span", "vn-aw-statecol", "STATE"),
+        el("span", "vn-aw-drcol", "")
+      ], {"data-vn-key": "aw:coltitle"})
+    ];
+
+    if (visibleAlerts.length) {
+      visibleAlerts.forEach(function (a) {
+        var isSel = ST.alertDrawerKey === a.key;
+        var isPicked = !!ST.alertPicks[a.key];
+        var rowCls = "vn-aw-row"
+          + (isSel ? " is-selected" : "")
+          + (isPicked ? " is-picked" : "")
+          + (a.state === "ack" ? " is-acked" : "")
+          + (a.state === "snoozed" ? " is-snoozed" : "");
+        var metaTxt = [a.asset, a.desc].filter(Boolean).join(" · ");
+        listKids.push(el("article", rowCls, [
+          canAct ? el("span", "vn-aw-pickwrap", [
+            el("input", "vn-aw-pick", null, {
+              type: "checkbox",
+              checked: isPicked,
+              "data-pick-key": a.key,
+              "aria-label": "Select " + a.title,
+              title: "Select for bulk action"
+            })
+          ]) : null,
+          el("div", "vn-aw-sevcol", [alertSevBadge(a)]),
+          el("div", "vn-aw-titlecol", [
+            el("h3", "", [
+              a.title,
+              (a.ad_impact && !a.handled) ? el("span", "", [" ", chip("ad", "AD IMPACT")]) : null
+            ]),
+            el("div", "vn-aw-meta", metaTxt)
+          ]),
+          alertStateCol(a),
+          el("button", "vn-btn sm vn-aw-drbtn", "›", {
+            type: "button",
+            "data-act": "inspect-alert",
+            "data-alert-key": a.key,
+            "aria-label": "Inspect " + a.title,
+            "aria-expanded": isSel ? "true" : "false",
+            title: "Open alert details and history"
+          })
+        ], {"data-vn-key": "aw-row:" + a.key, "data-alert-key": a.key}));
+      });
+    } else {
+      var emptyMsg = snoozedList.length
+        ? ("All " + snoozedList.length + " alert" + (snoozedList.length === 1 ? " is" : "s are") + " snoozed. Click the snoozed chip above to view or undo.")
+        : "No active alerts match the current filter.";
+      listKids.push(el("div", "vn-aw-empty", emptyMsg, {"data-vn-key": "aw:empty"}));
+    }
+
+    var listEl = el("div", "vn-aw-list", listKids, {id: "vn-alert-list", "data-vn-key": "aw:list"});
+
+    /* v2 Side Drawer (Alert details + actions + timestamped history) */
+    var drawerKids = [];
+    if (drawerAlert) {
+      var targetTab = drawerAlert.target_slide === 1 ? "netapp" : (drawerAlert.target_slide === 2 ? "whatbreaks" : "vmware");
+      var jumpLabel = targetTab === "netapp" ? "Open in NetApp →" : (targetTab === "whatbreaks" ? "Trace What breaks →" : "Open in VMware →");
+      var drawerBtns = alertActionButtons([drawerAlert.key], drawerAlert.key, visibleAlerts, false);
+      drawerBtns.push(el("button", "vn-btn sm", jumpLabel, {
+        type: "button",
+        "data-act": "alert-jump",
+        "data-jump-tab": targetTab,
+        "data-jump-ds": drawerAlert.share_ds || "",
+        "data-jump-host": drawerAlert.share_host || "",
+        "data-vn-key": "dr-jump:" + drawerAlert.key,
+        title: "Jump to the affected infrastructure tab"
+      }));
+
+      var histEntries = (drawerAlert.history || []).map(function (h, idx) {
+        return el("div", "vn-aw-log kind-" + (h.kind || "detected"), [
+          el("span", "vn-aw-time", h.time_hm || h.time_text || "—", {title: h.time_text || ""}),
+          el("b", "", h.title || ""),
+          h.detail ? el("div", "vn-aw-log-det", h.detail) : null
+        ], {"data-vn-key": "hist:" + idx + ":" + (h.at || 0) + ":" + (h.kind || "")});
+      });
+
+      drawerKids = [
+        el("div", "vn-aw-dr-top", [
+          el("span", "vn-aw-eyebrow", "ALERT DETAILS"),
+          el("button", "vn-btn sm vn-aw-close", "×", {
+            type: "button",
+            "data-act": "close-drawer",
+            "aria-label": "Close details",
+            title: "Close alert details drawer"
+          })
+        ], {"data-vn-key": "dr:top"}),
+        el("div", "vn-row", [
+          alertSevBadge(drawerAlert),
+          chip(drawerAlert.state === "reopened" ? "crit" : drawerAlert.state === "ack" ? "ok" : drawerAlert.state === "snoozed" ? "info" : "maint", drawerAlert.state_label || "Open")
+        ], {"data-vn-key": "dr:badges"}),
+        el("h3", "vn-aw-dr-title", drawerAlert.title, {"data-vn-key": "dr:title"}),
+        el("div", "vn-aw-meta", drawerAlert.asset || "", {"data-vn-key": "dr:asset"}),
+        drawerAlert.desc ? el("p", "vn-aw-dr-desc", drawerAlert.desc, {"data-vn-key": "dr:desc"}) : null,
+        (drawerAlert.state === "snoozed" && drawerAlert.snooze) ? el("div", "vn-aw-dr-state", [
+          "Snoozed by ", el("strong", "", drawerAlert.snooze.who_short || "operator"),
+          " · ", el("span", "vn-mono", (drawerAlert.snooze.countdown || fmtRemaining(drawerAlert.snooze.remaining_s)) + " left", {"data-snooze-until": drawerAlert.snooze.until ? String(drawerAlert.snooze.until) : null}),
+          drawerAlert.snooze.until_text ? (" (until " + drawerAlert.snooze.until_text + ")") : "",
+          drawerAlert.snooze.note ? (" — “" + drawerAlert.snooze.note + "”") : ""
+        ], {"data-vn-key": "dr:state"}) : null,
+        (drawerAlert.state === "ack" && drawerAlert.ack) ? el("div", "vn-aw-dr-state", [
+          "Acknowledged by ", el("strong", "", drawerAlert.ack.who_short || "operator"),
+          drawerAlert.ack.at_text ? (" at " + drawerAlert.ack.at_text) : "",
+          drawerAlert.ack.note ? (" — “" + drawerAlert.ack.note + "”") : ""
+        ], {"data-vn-key": "dr:state"}) : null,
+        el("div", "vn-aw-actions", drawerBtns, {"data-vn-key": "dr:acts"}),
+        !canAct ? el("div", "vn-aw-ro-note", "View only — Run users and admins can acknowledge or snooze alerts.", {"data-vn-key": "dr:ro"}) : null,
+        fbControl(drawerAlert.key, "alert", drawerAlert.title, true),
+        el("div", "vn-aw-hist", [
+          el("h4", "", "Alert history"),
+          el("div", "vn-aw-hist-list", histEntries.length ? histEntries : [el("div", "vn-muted", "No history yet.")])
+        ], {"data-vn-key": "dr:hist"})
+      ].filter(Boolean);
+    }
+
+    var drawerEl = el("aside", "vn-aw-drawer", drawerKids, {
+      id: "vn-alert-drawer",
+      "aria-label": "Alert details and history",
+      "data-vn-key": "aw:drawer",
+      hidden: !drawerAlert
+    });
+
+    var workspaceEl = el("div", "vn-aw-workspace" + (drawerAlert ? " has-drawer" : ""), [listEl, drawerEl], {"data-vn-key": "aw:ws"});
+
+    var footEl = el("div", "vn-aw-foot", [
+      el("span", "", [
+        el("strong", "", "Action access"),
+        "  Run users and admins can act. Viewers see alert state only. ",
+        chip(canAct ? "info" : "maint", "Role: " + roleLbl, {title: "Your current portal role for alert actions"})
+      ]),
+      el("span", "vn-muted", "Re-opens automatically if severity worsens · Refreshes in place every 45s")
+    ], {"data-vn-key": "aw:foot"});
+
+    return el("section", "vn-panel vn-aw-panel", [qHead, stripNode, errNode, workspaceEl, footEl].filter(Boolean), {
+      id: "vn-alert-workspace",
+      "aria-label": "Alert workspace",
+      "data-vn-key": "panel:alerts"
+    });
   }
 
   /* ---------------- TAB 1: OVERVIEW ---------------- */
@@ -609,23 +1481,30 @@
     var na = d.netapp || {};
     var aggrs = (na.aggregates || []).filter(function (x) { return matchesFilter(x); });
     var sm = (na.snapmirror || []).filter(function (x) { return matchesFilter(x); });
-    var alerts = d.alerts || {p1: [], p2: [], p3: []};
-    var p1 = (alerts.p1 || []).filter(function (x) { return matchesFilter(x); });
-    var p2 = (alerts.p2 || []).filter(function (x) { return matchesFilter(x); });
-    var p3 = (alerts.p3 || []).filter(function (x) { return matchesFilter(x); });
+    var filteredAlerts = allAlertsList().filter(function (x) { return matchesFilter(x); });
+    var openP1 = filteredAlerts.filter(function (x) { return x.pri === "P1" && !x.handled; });
+    var openP2 = filteredAlerts.filter(function (x) { return x.pri === "P2" && !x.handled; });
+    var openP3 = filteredAlerts.filter(function (x) { return x.pri === "P3" && !x.handled; });
+    var ackCnt = filteredAlerts.filter(function (x) { return x.state === "ack"; }).length;
+    var snzCnt = filteredAlerts.filter(function (x) { return x.state === "snoozed"; }).length;
 
-    /* 6 Metro Live Tiles */
+    /* 6 Metro Live Tiles (P1 tile count & colour exclude acked/snoozed alerts) */
     var topDs = dss[0] || null;
     var topAg = aggrs[0] || null;
     var hot = (d.what_breaks && d.what_breaks.hottest) || null;
     var smBad = sm.filter(function (s) { return s.sev === "crit" || s.sev === "warn"; }).length;
-    var adP1 = p1.find(function (a) { return a.ad_impact; });
+    var adP1 = openP1.find(function (a) { return a.ad_impact; });
+    var p1Cls = openP1.length ? "t-red" : (openP2.length ? "t-amber" : "t-teal");
+    var handledTxt = [ackCnt ? (ackCnt + " ack") : "", snzCnt ? (snzCnt + " snoozed") : ""].filter(Boolean).join(" · ");
+    var p1Foot = adP1 ? ("AD: " + adP1.ad_dc + " · Alert workspace ↓")
+      : (openP1.length ? "See alert workspace ↓" : (handledTxt ? ("Handled: " + handledTxt) : "All clear"));
+
     var tileDefs = [
       {
-        id: "t-p1", cls: "t-red", lbl: "P1 CRITICAL", tab: "overview",
-        big: p1.length + " P1",
-        sub: (sum.hosts_down || 0) + " host down · " + p2.length + " P2 · " + p3.length + " P3",
-        foot: adP1 ? ("AD: " + adP1.ad_dc + " · Alert rail ↓") : (p1.length ? "See alert rail ↓" : "All clear")
+        id: "t-p1", cls: p1Cls, lbl: "P1 CRITICAL", tab: "overview",
+        big: openP1.length + " P1",
+        sub: (sum.hosts_down || 0) + " host down · " + openP2.length + " P2 · " + openP3.length + " P3",
+        foot: p1Foot
       },
       {
         id: "t-vi", cls: "t-blue", lbl: "VI FLEET", tab: "vmware",
@@ -635,13 +1514,13 @@
       },
       {
         id: "t-ds", cls: "t-amber", lbl: "DATASTORES", tab: "vmware",
-        big: (topDs && topDs.used_pct != null) ? topDs.used_pct.toFixed(1) + "%" : (dss.length + " DS"),
+        big: (topDs && topDs.used_pct != null) ? topDs.used_pct.toFixed(1) + "%" : (dss.length ? "Unknown" : "0 DS"),
         sub: topDs ? (topDs.name + " (" + (topDs.days_text || "—") + ")") : "No datastores read",
         foot: "Lim " + Math.round((d.vmware && d.vmware.ds_warn) || 85) + "/" + Math.round((d.vmware && d.vmware.ds_crit) || 95) + "% · VMware →"
       },
       {
         id: "t-na", cls: "t-teal", lbl: "NETAPP RUNWAY", tab: "netapp",
-        big: (topAg && topAg.pct != null) ? topAg.pct.toFixed(1) + "%" : (na.configured ? "—" : "OFF"),
+        big: (topAg && topAg.pct != null) ? topAg.pct.toFixed(1) + "%" : (na.configured ? "Unknown" : "OFF"),
         sub: topAg ? (topAg.name + " · " + (na.snap_overflow_count || 0) + " snap overflow" + (smBad ? " · " + smBad + " SM issue" : "")) : (na.why || "No aggregates read"),
         foot: "Lim " + Math.round(na.aggr_warn || 85) + "/" + Math.round(na.aggr_max_pct || 97) + "% · NetApp →"
       },
@@ -661,126 +1540,40 @@
 
     var metro = el("div", "vn-metro", tileDefs.map(function (t) {
       var pinned = !!ST.tilePinned[t.id];
-      var pinBtn = el("button", "vn-pin-btn", pinned ? "◆ PINNED" : "◇ Pin", {type: "button", "aria-pressed": pinned ? "true" : "false"});
-      pinBtn.addEventListener("click", function (ev) {
-        ev.stopPropagation();
-        ST.tilePinned[t.id] = !ST.tilePinned[t.id];
-        writeLs(LS_PIN_TILES, ST.tilePinned);
-        showToast(ST.tilePinned[t.id] ? "Tile pinned" : "Tile unpinned");
-        renderContent();
-      });
-      var art = el("article", "vn-tile " + t.cls + (pinned ? " pinned" : ""), [
-        el("div", "vn-tile-hd", [el("span", "", t.lbl), pinBtn]),
-        el("div", "vn-tile-big", t.big),
+      return el("article", "vn-tile " + t.cls + (pinned ? " pinned" : ""), [
+        el("div", "vn-tile-hd", [
+          el("span", "", t.lbl),
+          el("button", "vn-pin-btn", pinned ? "◆ PINNED" : "◇ Pin", {
+            type: "button",
+            "aria-pressed": pinned ? "true" : "false",
+            "data-act": "pin-tile",
+            "data-tile-id": t.id,
+            title: pinned ? "Unpin tile" : "Pin tile"
+          })
+        ]),
+        el("div", "vn-tile-big", t.big, {"data-vn-flash": "1"}),
         el("div", "vn-tile-sub", t.sub),
         fbControl(t.id, "tile", t.lbl, false),
         el("div", "vn-tile-foot", [el("span", "", t.foot)])
-      ], {"data-tile-id": t.id});
-      art.addEventListener("click", function () {
-        if (t.tab !== ST.tab) switchTab(t.tab);
-      });
-      return art;
-    }));
+      ], {"data-tile-id": t.id, "data-goto-tab": t.tab, "data-vn-key": "tile:" + t.id});
+    }), {"data-vn-key": "ov:metro"});
 
-    /* Left: Priority Alert Rail */
-    var shareOverviewBtn = el("button", "vn-btn sm", "↗ Share", {type: "button"});
-    shareOverviewBtn.addEventListener("click", function () {
-      var lines = [];
-      p1.slice(0, 5).forEach(function (a) { lines.push("[P1] " + a.title + " — " + a.desc); });
-      p2.slice(0, 5).forEach(function (a) { lines.push("[P2] " + a.title + " — " + a.desc); });
-      p3.slice(0, 5).forEach(function (a) { lines.push("[P3] " + a.title + " — " + a.desc); });
-      openTeamsModal("VI & NetApp Priority Summary", p1.length + " P1 · " + p2.length + " P2", lines.join("\n") || "All clear — no active alerts.",
-        {sev: p1.length ? "crit" : p2.length ? "warn" : p3.length ? "info" : "ok"});
-    });
+    /* Combined v2 + v3 Alert Workspace */
+    var alertPanel = buildAlertWorkspace(filteredAlerts);
 
-    var railBody = el("div", "vn-panel-bd", null, {id: "vn-alert-rail"});
-    railBody.appendChild(el("div", "vn-prio-hd p1", [el("span", "", "P1 — IMMEDIATE ACTION"), el("span", "", p1.length + " LOUD")]));
-    if (p1.length) {
-      p1.forEach(function (a) {
-        var targetTab = a.target_slide === 1 ? "netapp" : (a.target_slide === 2 ? "whatbreaks" : "vmware");
-        var actRow = el("div", "vn-row", [
-          a.ad_impact ? chip("ad", "AD IMPACT · " + (a.ad_dc || "DC")) : null
-        ]);
-        var shB = el("button", "vn-btn sm", "↗ Share Teams", {type: "button"});
-        shB.addEventListener("click", function () {
-          openTeamsModal("P1 Alert: " + a.title, a.ad_impact ? "P1 · AD IMPACT" : "P1 CRITICAL", a.title + "\n" + a.desc + "\nAge: " + (a.age || "Active"), {sev: "crit", age: a.age || "Active", site: a.site || ""});
-        });
-        var goB = el("button", "vn-btn sm", "Inspect →", {type: "button"});
-        goB.addEventListener("click", function () {
-          if (a.share_ds && targetTab === "whatbreaks") {
-            selectWhatBreaks("ds", a.share_ds);
-          } else {
-            if (a.share_host && targetTab === "vmware") ST.openHosts[a.share_host] = true;
-            switchTab(targetTab);
-          }
-        });
-        actRow.append(shB, goB);
-        railBody.appendChild(el("article", "vn-alert-p1", [
-          el("div", "vn-alert-p1-top", [el("span", "", "● P1 CRITICAL"), el("span", "vn-mono", a.age || "Active")]),
-          el("div", "vn-alert-p1-title", a.title),
-          el("div", "vn-alert-p1-desc", a.desc),
-          actRow,
-          fbControl(a.id, "alert", a.title, false)
-        ]));
-      });
-    } else {
-      railBody.appendChild(el("div", "vn-muted", "No active P1 alerts."));
-    }
-
-    railBody.appendChild(el("div", "vn-prio-hd p2", [el("span", "", "P2 — WARNINGS & FLAGS"), el("span", "", String(p2.length))]));
-    if (p2.length) {
-      p2.forEach(function (a) {
-        railBody.appendChild(el("article", "vn-alert-p2", [
-          el("div", "vn-between", [chip("warn", "P2"), el("span", "vn-mono vn-muted", a.age || "Active")]),
-          el("div", "vn-alert-p2-title", a.title),
-          el("div", "vn-alert-p2-desc", a.desc),
-          fbControl(a.id, "alert", a.title, true)
-        ]));
-      });
-    } else {
-      railBody.appendChild(el("div", "vn-muted", "No active P2 warnings."));
-    }
-
-    var p3List = el("div", "vn-p3-list", p3.length ? p3.map(function (a) {
-      return el("div", "vn-p3-row", [el("strong", "", a.title), " — " + a.desc, fbControl(a.id, "alert", a.title, true)]);
-    }) : [el("div", "vn-p3-row", "No P3 advisory items.")]);
-    railBody.appendChild(el("details", "vn-p3", [
-      el("summary", "", [el("span", "", "▸ P3 — Advisory & Planned Maint (" + p3.length + ")"), el("span", "", "Expand")]),
-      p3List
-    ]));
-
-    var railAside = el("aside", "vn-panel", [
-      el("div", "vn-panel-hd", [
-        el("h2", "", "⚠ Priority Alert Rail"),
-        el("div", "vn-panel-meta", [shareOverviewBtn])
-      ]),
-      railBody
-    ], {"aria-label": "Priority alerts"});
-
-    /* Right: ESXi Host Gauges + 24h Sparklines (Read-Only, NO maintenance/unmanage buttons) */
-    var fullViBtn = el("button", "vn-btn sm", "Full VMware View →", {type: "button"});
-    fullViBtn.addEventListener("click", function () { switchTab("vmware"); });
-
+    /* ESXi Fleet Gauges & Sparklines (Read-Only) */
     var hostCards = hosts.length ? hosts.map(function (h) {
       var stChip = h.maint ? chip("maint", "◆ PLANNED MAINT (GREY)") :
         h.state === "down" ? chip("crit", "● DOWN" + (h.down_age ? " (" + h.down_age + ")" : "")) :
         h.state === "warn" ? chip("warn", "! WARN") :
         h.state === "ok" ? chip("ok", "✓ ONLINE") : chip("unknown", "? NOT READ");
       var lim = h.limits || {cpu: [80, 92], mem: [85, 95]};
-      var flags = el("div", "vn-row", [
+      var flagKids = [
         h.ad_impact ? chip("ad", "AD: " + (h.ad_dc || "DC")) : null,
         h.build_drift ? chip("warn", "Build Drift") : null,
         h.maint && h.maint_reason ? chip("maint", h.maint_reason + " (0 alarms)") : null,
         h.unmanaged ? chip(h.unmanaged.flagged ? "warn" : "maint", "Unmanaged " + (h.unmanaged.left_text || "")) : null
-      ]);
-      var shHost = el("button", "vn-btn sm", "↗ Teams", {type: "button"});
-      shHost.addEventListener("click", function () {
-        var msg = h.name + " (" + h.cluster + ")\nState: " + h.state + (h.maint ? " (Planned Maint)" : "") +
-          "\nCPU: " + (h.cpu != null ? h.cpu + "%" : "—") + " · MEM: " + (h.mem != null ? h.mem + "%" : "—") +
-          "\nVMs: " + h.vm_count + " · Build: " + (h.build || "—");
-        openTeamsModal("ESXi Host: " + h.short, h.state.toUpperCase(), msg,
-          {sev: {down: "crit", warn: "warn", ok: "ok", maint: "info"}[h.state] || "stale"});
-      });
+      ].filter(Boolean);
       return el("article", "vn-host-card st-" + (h.state || "unknown"), [
         el("div", "vn-between", [
           el("div", "", [
@@ -796,13 +1589,19 @@
           sparkBox(h.cpu_24h, lim.cpu[0], "vn-spark-line-cpu", "CPU", h.cpu_window),
           sparkBox(h.mem_24h, lim.mem[0], "vn-spark-line-mem", "MEM", h.mem_window)
         ]),
-        flags.childNodes.length ? flags : null,
+        flagKids.length ? el("div", "vn-row", flagKids) : null,
         el("div", "vn-host-foot", [
           el("span", "vn-muted", (h.datastores || []).length + " datastore" + ((h.datastores || []).length === 1 ? "" : "s") + (h.alarms && h.alarms.length ? " · " + h.alarms.length + " alarm(s)" : "")),
-          shHost
+          el("button", "vn-btn sm", "Details →", {
+            type: "button",
+            "data-act": "alert-jump",
+            "data-jump-tab": "vmware",
+            "data-jump-host": h.id,
+            title: "Inspect host in VMware tab"
+          })
         ])
-      ]);
-    }) : [el("p", "vn-muted", "No ESXi hosts match the current filter.")];
+      ], {"data-vn-key": "host-card:" + h.id});
+    }) : [el("p", "vn-muted", "No ESXi hosts match the current filter.", {"data-vn-key": "host:empty"})];
 
     var vmwLim = (d.vmware && d.vmware.limits) || (hosts[0] && hosts[0].limits) || {cpu: [80, 92], mem: [85, 95]};
     var sparkWinHdr = (d.vmware && d.vmware.spark_window) ? (" (" + d.vmware.spark_window + ")") : "";
@@ -811,11 +1610,11 @@
         el("h2", "", "ESXi Fleet Gauges & Sparklines" + sparkWinHdr),
         el("div", "vn-panel-meta", [
           chip("", "CPU " + Math.round(vmwLim.cpu[0]) + "/" + Math.round(vmwLim.cpu[1]) + "% · Mem " + Math.round(vmwLim.mem[0]) + "/" + Math.round(vmwLim.mem[1]) + "%"),
-          fullViBtn
+          el("button", "vn-btn sm", "Full VMware View →", {type: "button", "data-act": "goto-tab", "data-goto-tab": "vmware", title: "Open VMware tab"})
         ])
       ]),
-      el("div", "vn-panel-bd", [el("div", "vn-host-grid", hostCards)])
-    ]);
+      el("div", "vn-panel-bd", [el("div", "vn-host-grid", hostCards, {"data-vn-key": "ov:host-grid"})])
+    ], {"data-vn-key": "panel:hosts"});
 
     /* Bottom Preview: Hot Datastores & Aggregates + Top Blast Radius */
     var capItems = dss.slice(0, 3).map(function (ds) {
@@ -825,7 +1624,7 @@
           chip(ds.sev, (ds.days_text || "—") + (ds.growth_text && ds.growth_text !== "—" ? " · " + ds.growth_text : ""))
         ]),
         meterBox(ds.used_pct, ds.warn || 85, ds.crit || 95, ds.sev, ds.free_text + " free · lim " + Math.round(ds.warn || 85) + "/" + Math.round(ds.crit || 95) + "%")
-      ]);
+      ], {"data-vn-key": "cap-ds:" + ds.id});
     });
     if (topAg) {
       capItems.push(el("div", "vn-cap-item", [
@@ -834,17 +1633,16 @@
           chip(topAg.sev, (topAg.days_text || "—") + (topAg.expand_blocked ? " · Expand BLOCKED" : ""))
         ]),
         meterBox(topAg.pct, topAg.warn || 85, topAg.crit || 97, topAg.sev, topAg.free_text + " free · lim " + Math.round(topAg.warn || 85) + "/" + Math.round(topAg.crit || 97) + "%")
-      ]));
+      ], {"data-vn-key": "cap-ag:" + topAg.id}));
     }
-    var goNaBtn = el("button", "vn-btn sm", "NetApp →", {type: "button"});
-    goNaBtn.addEventListener("click", function () { switchTab("netapp"); });
     var capPanel = el("div", "vn-panel", [
-      el("div", "vn-panel-hd", [el("h2", "", "Hot Datastores & Aggregates"), el("div", "vn-panel-meta", [goNaBtn])]),
+      el("div", "vn-panel-hd", [
+        el("h2", "", "Hot Datastores & Aggregates"),
+        el("div", "vn-panel-meta", [el("button", "vn-btn sm", "NetApp →", {type: "button", "data-act": "goto-tab", "data-goto-tab": "netapp", title: "Open NetApp tab"})])
+      ]),
       el("div", "vn-panel-bd", capItems.length ? capItems : [el("p", "vn-muted", "No datastore or aggregate capacity data read yet.")])
-    ]);
+    ], {"data-vn-key": "panel:cap"});
 
-    var goWbBtn = el("button", "vn-btn sm", "Open Chain →", {type: "button"});
-    goWbBtn.addEventListener("click", function () { switchTab("whatbreaks"); });
     var wbKids = [];
     if (hot) {
       var hasAd = hot.ad_dcs && hot.ad_dcs.length > 0;
@@ -855,32 +1653,32 @@
           " → ",
           el("strong", "", hot.vm_count + " VMs (" + hot.p1_count + " P1" + (hasAd ? ", AD DC: " + hot.ad_dcs.join(", ") : "") + ")")
         ])
-      ]));
-      var traceRow = el("div", "vn-row");
-      dss.slice(0, 2).forEach(function (ds, idx) {
-        var tb = el("button", "vn-btn sm" + (idx === 0 ? " pri" : ""), "Trace " + ds.name + " →", {type: "button"});
-        tb.addEventListener("click", function () { selectWhatBreaks("ds", ds.id); });
-        traceRow.appendChild(tb);
-      });
-      var shWb = el("button", "vn-btn sm", "↗ Share Blast Radius", {type: "button"});
-      shWb.addEventListener("click", function () {
-        openTeamsModal("Blast Radius: " + hot.ds_name, hasAd ? "P1 · AD IMPACT" : "BLAST RADIUS",
-          "Chain: " + (hot.aggr_name || "?") + " -> " + (hot.vol_name || "?") + " -> " + hot.ds_name +
-          "\nImpacted VMs: " + hot.vm_count + " (" + hot.p1_count + " P1)\nServices: " + ((hot.services || []).join(", ") || "VMware Workload"),
-          {sev: hasAd ? "crit" : hot.sev});
-      });
-      traceRow.appendChild(shWb);
-      wbKids.push(traceRow);
+      ], {"data-vn-key": "wb-prev:sum"}));
+      wbKids.push(el("div", "vn-row", dss.slice(0, 2).map(function (ds, idx) {
+        return el("button", "vn-btn sm" + (idx === 0 ? " pri" : ""), "Trace " + ds.name + " →", {
+          type: "button",
+          "data-act": "wb", "data-wb-kind": "ds", "data-wb-id": ds.id,
+          "data-vn-key": "wb-btn:" + ds.id,
+          title: "Open blast-radius chain for " + ds.name
+        });
+      }), {"data-vn-key": "wb-prev:btns"}));
     } else {
-      wbKids.push(el("p", "vn-muted", "No matched NetApp-to-VMware datastore chain available yet."));
+      wbKids.push(el("p", "vn-muted", "No verified NetApp-to-VMware datastore chain available yet.", {"data-vn-key": "wb-prev:none"}));
     }
     var wbPanel = el("div", "vn-panel", [
-      el("div", "vn-panel-hd", [el("h2", "", 'Top Blast Radius ("What Breaks")'), el("div", "vn-panel-meta", [goWbBtn])]),
+      el("div", "vn-panel-hd", [
+        el("h2", "", 'Top Blast Radius ("What Breaks")'),
+        el("div", "vn-panel-meta", [el("button", "vn-btn sm", "Open Chain →", {type: "button", "data-act": "goto-tab", "data-goto-tab": "whatbreaks", title: "Open What breaks tab"})])
+      ]),
       el("div", "vn-panel-bd", wbKids)
-    ]);
+    ], {"data-vn-key": "panel:wb-prev"});
 
-    var rightCol = el("div", "vn-stack", [hostsPanel, el("div", "vn-grid2", [capPanel, wbPanel])]);
-    return el("div", "vn-stack", [metro, el("div", "vn-split", [railAside, rightCol])]);
+    return el("div", "vn-stack", [
+      metro,
+      alertPanel,
+      hostsPanel,
+      el("div", "vn-grid2", [capPanel, wbPanel], {"data-vn-key": "ov:bot2"})
+    ], {"data-vn-key": "tab:overview"});
   }
 
   /* ---------------- TAB 2: VMWARE ---------------- */
@@ -921,25 +1719,18 @@
           c.cpu_avg != null ? ("Avg CPU " + c.cpu_avg + "%") : null,
           c.mem_avg != null ? ("Avg Mem " + c.mem_avg + "%") : null
         ].filter(Boolean).join(" · "))
-      ]);
-    }) : [el("p", "vn-muted", "No VMware clusters read.")];
+      ], {"data-vn-key": "cl:" + c.vc + ":" + c.name});
+    }) : [el("p", "vn-muted", "No VMware clusters read.", {"data-vn-key": "cl:none"})];
     var clPanel = el("div", "vn-panel", [
       el("div", "vn-panel-hd", [
         el("h2", "", "Clusters & vSphere HA State"),
         el("div", "vn-panel-meta", [chip("", clusters.length + " cluster" + (clusters.length === 1 ? "" : "s"))])
       ]),
       el("div", "vn-panel-bd", [el("div", "vn-grid3", clCards)])
-    ]);
+    ], {"data-vn-key": "vi:clusters"});
 
-    /* 2. ESXi Hosts -> Datastores -> VMs with ONTAP "Backed by" */
-    var toggleAllBtn = el("button", "vn-btn sm", "Expand / Collapse All", {type: "button"});
-    toggleAllBtn.addEventListener("click", function () {
-      var anyOpen = hosts.some(function (h) { return !!ST.openHosts[h.id]; });
-      hosts.forEach(function (h) { ST.openHosts[h.id] = !anyOpen; });
-      renderContent();
-    });
-
-    var hierTbody = el("tbody");
+    /* 2. ESXi Hosts -> Datastores -> VMs with LIVE-ONLY ONTAP "Backed by" (A1: plain expand link, A2: "Not verified") */
+    var hierRows = [];
     hosts.forEach(function (h) {
       var isOpen = !!ST.openHosts[h.id] || !!ST.q;
       var stChip = h.maint ? chip("maint", "Planned Maint") :
@@ -947,14 +1738,7 @@
         h.state === "warn" ? chip("warn", "Warn") :
         h.state === "ok" ? chip("ok", "Connected") : chip("unknown", "Not read");
       var dsNames = h.datastores || [];
-      var discBtn = el("button", "vn-disc-btn", (isOpen ? "▾ " : "▸ ") + dsNames.length + " DS · " + h.vm_count + " VMs", {
-        type: "button", "aria-expanded": isOpen ? "true" : "false"
-      });
-      discBtn.addEventListener("click", function () {
-        ST.openHosts[h.id] = !ST.openHosts[h.id];
-        renderContent();
-      });
-      hierTbody.appendChild(el("tr", "r-" + (h.state || "ok"), [
+      hierRows.push(el("tr", "r-" + (h.state || "ok"), [
         el("td", "", [stChip, h.unmanaged ? sub2("Unmgd: " + h.unmanaged.left_text) : null]),
         el("td", "", [
           el("strong", "vn-mono", h.name),
@@ -962,13 +1746,21 @@
           sub2([h.cluster, h.ip, h.build].filter(Boolean).join(" · "))
         ]),
         el("td", "num", [
-          h.state === "down" ? "DOWN" : ((h.cpu != null ? Math.round(h.cpu) + "%" : "—") + " / " + (h.mem != null ? Math.round(h.mem) + "%" : "—")),
+          el("span", "", h.state === "down" ? "DOWN" : ((h.cpu != null ? Math.round(h.cpu) + "%" : "—") + " / " + (h.mem != null ? Math.round(h.mem) + "%" : "—")), {"data-vn-flash": "1"}),
           sub2(h.alarms && h.alarms.length ? (h.alarms.length + " alarm(s)") : "0 alarms")
         ]),
-        el("td", "", [discBtn])
-      ]));
+        el("td", "", [
+          el("button", "vn-disc-btn", (isOpen ? "▾ " : "▸ ") + dsNames.length + " DS · " + h.vm_count + " VMs", {
+            type: "button",
+            "aria-expanded": isOpen ? "true" : "false",
+            "data-act": "toggle-host",
+            "data-host-id": h.id,
+            title: isOpen ? "Collapse host datastores" : "Expand host datastores"
+          })
+        ])
+      ], {"data-vn-key": "hrow:" + h.id}));
       if (isOpen) {
-        var dsSubTbody = el("tbody");
+        var dsSubRows = [];
         dsNames.forEach(function (dn) {
           var ds = allDsByVcName[JSON.stringify([h.vc, dn])];
           if (!ds) return;
@@ -981,66 +1773,61 @@
                 el("strong", "vn-mono", [bk.cluster, bk.svm, bk.volume, bk.lun].filter(Boolean).join(" / ")),
                 sub2(ds.proof || bk.proof || "")
               ])
-            : el("div", "", [chip("unknown", "Not matched"), sub2(bk.reason || "No ONTAP backing matched")]);
-          var vmToggle = el("button", "vn-disc-btn", (dsOpen ? "▾ " : "▸ ") + ds.vm_count + " VMs", {
-            type: "button", "aria-expanded": dsOpen ? "true" : "false"
-          });
-          vmToggle.addEventListener("click", function () {
-            ST.openDs[dk] = !ST.openDs[dk];
-            renderContent();
-          });
-          var chainBtn = el("button", "vn-btn sm", "Chain →", {type: "button"});
-          chainBtn.addEventListener("click", function () { selectWhatBreaks("ds", ds.id); });
-          var ex = ds.expand || {};
-          var expNode;
-          if (ex.enabled && ex.href) {
-            expNode = el("a", "vn-btn sm pri", "Expand…", {href: ex.href, "data-expand-ds": ds.name});
-            expNode.addEventListener("click", function (ev) {
-              ev.preventDefault();
-              openExpandDialog(ex.href, "Datastore " + ds.name + " backed by " + (bk.volume || ds.vol_name));
-            });
-          } else {
-            expNode = el("div", "", [
-              el("button", "vn-btn sm", "Expand…", {type: "button", disabled: true, title: ex.why || "Unavailable"}),
-              ex.why ? sub2(ex.why) : null
-            ]);
-          }
-          dsSubTbody.appendChild(el("tr", "r-" + (ds.sev || "ok"), [
-            el("td", "", [chip(ds.sev, ds.used_pct != null ? ds.used_pct.toFixed(1) + "%" : "Not read"), sub2(ds.days_text || "—")]),
+            : el("div", "", [
+                chip("unknown", "Not verified", {title: bk.reason || "No live ONTAP backing match"}),
+                sub2(bk.reason || "No live ONTAP match")
+              ]);
+          dsSubRows.push(el("tr", "r-" + (ds.sev || "unknown"), [
+            el("td", "", [
+              chip(ds.sev || "unknown", ds.used_pct != null ? ds.used_pct.toFixed(1) + "%" : "Unknown"),
+              sub2(ds.days_text || "—")
+            ]),
             el("td", "", [el("strong", "vn-mono", ds.name), sub2(ds.free_text + " free / " + ds.size_text)]),
             el("td", "", [bkNode]),
-            el("td", "", [el("div", "vn-row", [vmToggle, chainBtn])]),
-            el("td", "vn-hide-800", [expNode])
-          ]));
+            el("td", "", [el("div", "vn-row", [
+              el("button", "vn-disc-btn", (dsOpen ? "▾ " : "▸ ") + ds.vm_count + " VMs", {
+                type: "button", "aria-expanded": dsOpen ? "true" : "false",
+                "data-act": "toggle-ds", "data-ds-key": dk,
+                title: dsOpen ? "Hide VMs on datastore" : "Show VMs on datastore"
+              }),
+              el("button", "vn-btn sm", "Chain →", {
+                type: "button", "data-act": "wb", "data-wb-kind": "ds", "data-wb-id": ds.id,
+                title: "Trace blast radius for " + ds.name
+              })
+            ])])
+          ], {"data-vn-key": "dsrow:" + dk}));
           if (dsOpen) {
             var vmChips = (ds.vms || []).length ? (ds.vms || []).map(function (v) {
               return chip(v.ad_dc ? "ad" : (v.pri === "P1" ? "crit" : "info"), v.name + " [" + v.pri + " · " + v.svc + " · " + v.power + "]");
-            }) : [el("span", "vn-muted", "0 VMs recorded on this datastore.")];
-            dsSubTbody.appendChild(el("tr", "vn-sub-row", [
-              el("td", "", [el("div", "vn-row", [el("strong", "", "VMs on " + ds.name + ":")].concat(vmChips))], {colSpan: "5"})
-            ]));
+            }) : [el("span", "vn-muted", "0 workloads recorded on this datastore.")];
+            dsSubRows.push(el("tr", "vn-sub-row", [
+              el("td", "", [el("div", "vn-row", [el("strong", "", "Workloads on " + ds.name + ":")].concat(vmChips))], {colSpan: "4"})
+            ], {"data-vn-key": "dsvms:" + dk}));
           }
         });
         var subTbl = dsNames.length
           ? el("table", "vn-tbl", [
               el("thead", "", el("tr", "", [
                 el("th", "vn-w-14", "Used"),
-                el("th", "vn-w-22", "Datastore"),
-                el("th", "vn-w-32", "Backed by (ONTAP)"),
-                el("th", "vn-w-18", "VMs & Trace"),
-                el("th", "vn-w-14 vn-hide-800", "Expand")
+                el("th", "vn-w-26", "Datastore"),
+                el("th", "vn-w-36", "Backed by (ONTAP live)"),
+                el("th", "vn-w-24", "VMs & Trace")
               ])),
-              dsSubTbody
+              el("tbody", "", dsSubRows)
             ])
           : el("span", "vn-muted", "No datastores mounted on this host.");
-        hierTbody.appendChild(el("tr", "vn-sub-row", [el("td", "", [subTbl], {colSpan: "4"})]));
+        hierRows.push(el("tr", "vn-sub-row", [el("td", "", [subTbl], {colSpan: "4"})], {"data-vn-key": "hsub:" + h.id}));
       }
     });
 
     var hierPanel = el("div", "vn-panel", [
       el("div", "vn-panel-hd", [
-        el("h2", "", 'ESXi Hosts → Datastores → VMs (with ONTAP "Backed by")'),
-        el("div", "vn-panel-meta", [chip("", "Click ▸ to expand"), toggleAllBtn])
+        el("h2", "", 'ESXi Hosts → Datastores → VMs (with live ONTAP "Backed by")'),
+        el("div", "vn-panel-meta", [
+          makeExpandLink("vi"),
+          chip("", "Click ▸ to expand"),
+          el("button", "vn-btn sm", "Expand / Collapse All", {type: "button", "data-act": "toggle-all-hosts", title: "Expand or collapse all ESXi host rows"})
+        ])
       ]),
       el("div", "vn-panel-bd", [
         hosts.length
@@ -1051,11 +1838,11 @@
                 el("th", "vn-w-18 num", "CPU / Mem"),
                 el("th", "vn-w-24", "Datastores / VMs")
               ])),
-              hierTbody
+              el("tbody", "", hierRows)
             ])
           : el("p", "vn-muted", "No ESXi hosts read.")
       ])
-    ]);
+    ], {"data-vn-key": "vi:hier"});
 
     /* 3. Datastores Days-to-Full + ESXi Build Drift vs Majority */
     var dsForecastPanel = el("div", "vn-panel", [
@@ -1070,9 +1857,9 @@
             chip(ds.sev, (ds.days_text || "—") + (ds.growth_text && ds.growth_text !== "—" ? " · " + ds.growth_text : ""))
           ]),
           meterBox(ds.used_pct, ds.warn || 85, ds.crit || 95, ds.sev, ds.free_text + " free of " + ds.size_text + " · lim " + Math.round(ds.warn || 85) + "/" + Math.round(ds.crit || 95) + "%")
-        ]);
+        ], {"data-vn-key": "vi-dsf:" + ds.id});
       }) : [el("p", "vn-muted", "No datastores read.")])
-    ]);
+    ], {"data-vn-key": "vi:dsf"});
 
     var buildBaseTxt = vmw.build_baseline ? ("Majority: " + vmw.build_baseline + " (" + vmw.build_majority_count + "/" + vmw.build_total_with_ver + ")") : "No build baseline read";
     var driftPanel = el("div", "vn-panel", [
@@ -1093,12 +1880,12 @@
                   el("td", "", [el("strong", "vn-mono", h.short), sub2(h.cluster)]),
                   el("td", "vn-mono", h.build || "—"),
                   el("td", "", chip(h.build_drift ? "warn" : (vmw.build_baseline ? "ok" : "unknown"), h.build_drift ? "DRIFT" : (vmw.build_baseline ? "Majority" : "Not read")))
-                ]);
+                ], {"data-vn-key": "drift:" + h.id});
               }))
             ])
           : el("p", "vn-muted", "No hosts read.")
       ])
-    ]);
+    ], {"data-vn-key": "vi:drift"});
 
     /* 4. Host Alarms + Orphaned VMs */
     var alarmsPanel = el("div", "vn-panel", [
@@ -1115,18 +1902,18 @@
                 el("th", "vn-w-40", "Triggered Alarm"),
                 el("th", "vn-w-14 num", "Age")
               ])),
-              el("tbody", "", hostAlarms.map(function (a) {
+              el("tbody", "", hostAlarms.map(function (a, i) {
                 return el("tr", "r-" + a.sev, [
                   el("td", "", chip(a.sev, a.sev === "crit" ? "RED" : "YELLOW")),
                   el("td", "", [el("strong", "vn-mono", a.short), sub2(a.cluster)]),
                   el("td", "", a.alarm),
                   el("td", "num", a.age || "Active")
-                ]);
+                ], {"data-vn-key": "halm:" + a.host + ":" + a.alarm + ":" + i});
               }))
             ])
           : el("p", "vn-muted", "No active host alarms.")
       ])
-    ]);
+    ], {"data-vn-key": "vi:alarms"});
 
     var orphanPanel = el("div", "vn-panel", [
       el("div", "vn-panel-hd", [
@@ -1148,22 +1935,29 @@
                   el("td", "", chip("crit", v.conn_label || v.conn)),
                   el("td", "vn-mono", v.host || "—"),
                   el("td", "vn-mono", (v.datastores || []).join(", ") || "—")
-                ]);
+                ], {"data-vn-key": "orph:" + v.vc + ":" + v.name});
               }))
             ])
           : el("p", "vn-muted", "No orphaned or inaccessible VMs detected.")
       ])
-    ]);
+    ], {"data-vn-key": "vi:orphans"});
 
     return el("div", "vn-stack", [
       clPanel,
       hierPanel,
-      el("div", "vn-grid2", [dsForecastPanel, driftPanel]),
-      el("div", "vn-grid2", [alarmsPanel, orphanPanel])
-    ]);
+      el("div", "vn-grid2", [dsForecastPanel, driftPanel], {"data-vn-key": "vi:g1"}),
+      el("div", "vn-grid2", [alarmsPanel, orphanPanel], {"data-vn-key": "vi:g2"})
+    ], {"data-vn-key": "tab:vmware"});
   }
 
   /* ---------------- TAB 3: NETAPP ---------------- */
+  function unreadBadge(errors, unreadLabel) {
+    var n = Array.isArray(errors) ? errors.length : 0;
+    if (!n) return null;
+    var lbl = unreadLabel || (n === 1 ? "1 cluster not read" : (n + " clusters not read"));
+    return chip("unknown", lbl, {title: errors.join("; ")});
+  }
+
   function renderNetApp() {
     var d = ST.data;
     var na = d.netapp || {};
@@ -1171,19 +1965,19 @@
     var allVols = (na.volumes || []).filter(function (v) { return matchesFilter(v); });
     var sm = (na.snapmirror || []).filter(function (s) { return matchesFilter(s); });
     var nodes = (na.nodes || []).filter(function (n) { return matchesFilter(n); });
-    var disks = na.disks || {available: false, rows: [], min_spares: 2};
+    var disks = na.disks || {available: false, rows: [], min_spares: 2, errors: []};
     var diskRows = (disks.rows || []).filter(function (r) { return matchesFilter(r); });
     var ems = na.ems || {available: false, rows: [], counts: {events: 0, kinds: 0, hours: 24}, errors: []};
     var emsRows = (ems.rows || []).filter(function (e) { return matchesFilter(e); });
     var vers = (na.versions || []).filter(function (v) { return matchesFilter(v); });
-    var perf = na.perf || {available: false, rows: []};
+    var perf = na.perf || {available: false, rows: [], errors: []};
     var perfRows = (perf.rows || []).filter(function (p) { return matchesFilter(p); });
 
     if (!na.configured && !aggrs.length && !allVols.length && !emsRows.length) {
       return el("div", "vn-panel", [
         el("div", "vn-panel-hd", [el("h2", "", "NetApp ONTAP Storage")]),
         el("div", "vn-panel-bd", [el("p", "vn-muted", na.why || "No NetApp ONTAP live feed or report database configured.")])
-      ]);
+      ], {"data-vn-key": "tab:netapp"});
     }
 
     /* 1. Aggregates Capacity & Days-to-Full */
@@ -1191,9 +1985,7 @@
     var aggrPanel = el("div", "vn-panel", [
       el("div", "vn-panel-hd", [
         el("h2", "", "Aggregates Capacity & Days-to-Full"),
-        el("div", "vn-panel-meta", [
-          chip("", aggrLimHdr)
-        ])
+        el("div", "vn-panel-meta", [chip("", aggrLimHdr)])
       ]),
       el("div", "vn-panel-bd", [
         aggrs.length
@@ -1209,37 +2001,37 @@
                 var aWarn = a.warn != null ? a.warn : (na.aggr_warn || 85);
                 var aCrit = a.crit != null ? a.crit : (na.aggr_crit || na.aggr_max_pct || 97);
                 var aMax = a.expand_max_pct != null ? a.expand_max_pct : (na.aggr_max_pct || 97);
-                return el("tr", "r-" + a.sev, [
+                return el("tr", "r-" + (a.sev || "unknown"), [
                   el("td", "", [el("strong", "vn-mono", a.name), sub2(a.node + " · " + a.cluster)]),
                   el("td", "", meterBox(a.pct, aWarn, aCrit, a.sev, "lim " + Math.round(aWarn) + "/" + Math.round(aCrit) + "%")),
                   el("td", "num", [a.free_text, sub2("of " + a.size_text)]),
                   el("td", "num vn-hide-800", a.growth_text || "—"),
                   el("td", "", [
-                    chip(a.sev, a.days_text || "—"),
+                    chip(a.sev || "unknown", a.pct == null ? "Unknown" : (a.days_text || "—")),
                     a.expand_blocked ? sub2("Past " + Math.round(aMax) + "% expand limit")
                       : (a.d97 != null ? sub2(Math.round(a.d97) + "d to " + Math.round(aMax) + "%") : null)
                   ])
-                ]);
+                ], {"data-vn-key": "aggr:" + a.id});
               }))
             ])
           : el("p", "vn-muted", "No NetApp aggregates read.")
       ])
-    ]);
+    ], {"data-vn-key": "na:aggrs"});
 
-    /* 2. Volumes & LUNs (Days-to-Full, Snapshot Reserve Overflow, Datastore Match, Expand...) */
-    var focusVols = allVols.filter(function (v) { return v.ds_id || v.sev !== "ok" || v.snap_overflow || (v.days != null && v.days <= 90); });
+    /* 2. Volumes & LUNs (A1 plain link, A3 ALL verified datastores, A4 worst LUN state + "N LUNs", A6 Unknown) */
+    var focusVols = allVols.filter(function (v) { return v.ds_id || v.sev !== "ok" || v.snap_overflow || v.lun_sev === "crit" || (v.days != null && v.days <= 90); });
     var shownVols = (ST.showAllVols || ST.q || !focusVols.length) ? allVols : focusVols;
     var toggleVolsBtn = allVols.length > focusVols.length && focusVols.length > 0
-      ? el("button", "vn-btn sm", ST.showAllVols ? ("Show focus (" + focusVols.length + ")") : ("Show all " + allVols.length), {type: "button"})
+      ? el("button", "vn-btn sm", ST.showAllVols ? ("Show focus (" + focusVols.length + ")") : ("Show all " + allVols.length), {
+          type: "button", "data-act": "toggle-all-vols", title: "Toggle between focus volumes and all volumes"
+        })
       : null;
-    if (toggleVolsBtn) {
-      toggleVolsBtn.addEventListener("click", function () { ST.showAllVols = !ST.showAllVols; renderContent(); });
-    }
 
     var volPanel = el("div", "vn-panel", [
       el("div", "vn-panel-hd", [
-        el("h2", "", "Volumes: Runway, Snapshot Reserve Overflow & Expand"),
+        el("h2", "", "Volumes & LUNs: Runway & Snapshot Reserve"),
         el("div", "vn-panel-meta", [
+          makeExpandLink("na"),
           na.snap_overflow_count > 0 ? chip("crit", na.snap_overflow_count + " Snap Reserve Overflow" + (na.snap_overflow_count === 1 ? "" : "s")) : chip("ok", "0 Snap Overflows"),
           toggleVolsBtn
         ])
@@ -1250,51 +2042,57 @@
               el("thead", "", el("tr", "", [
                 el("th", "vn-w-22", "Volume / SVM"),
                 el("th", "vn-w-24", "Used % & Runway"),
-                el("th", "vn-w-18", "Snap Reserve"),
-                el("th", "vn-w-20", "Datastore / Aggr"),
-                el("th", "vn-w-16", "Expand")
+                el("th", "vn-w-16", "LUNs"),
+                el("th", "vn-w-16", "Snap Reserve"),
+                el("th", "vn-w-22", "Verified Datastores / Aggr")
               ])),
               el("tbody", "", shownVols.map(function (v) {
+                var vDss = (Array.isArray(v.datastores) && v.datastores.length)
+                  ? v.datastores
+                  : (v.ds_id ? [{id: v.ds_id, name: v.ds_name}] : []);
                 var dsCell;
-                if (v.ds_id) {
-                  var dBtn = el("button", "vn-disc-btn", v.ds_name + " →", {type: "button"});
-                  dBtn.addEventListener("click", function () { selectWhatBreaks("ds", v.ds_id); });
-                  dsCell = [dBtn, sub2(v.aggr || "—")];
-                } else {
-                  dsCell = [el("span", "vn-muted", v.ds_name && v.ds_name !== "—" ? v.ds_name : "No datastore"), sub2(v.aggr || "—")];
-                }
-                var ex = v.expand || {};
-                var expCell;
-                if (ex.enabled && ex.href) {
-                  var aEx = el("a", "vn-btn sm pri", "Expand…", {href: ex.href, "data-expand-vol": v.name});
-                  aEx.addEventListener("click", function (ev) {
-                    ev.preventDefault();
-                    openExpandDialog(ex.href, "Volume " + v.name + " on aggregate " + (v.aggr || "?") + " (hard limit " + Math.round(na.aggr_max_pct || 97) + "%).");
+                if (vDss.length) {
+                  var dsBtns = vDss.map(function (ld) {
+                    return el("button", "vn-disc-btn", ld.name + " →", {
+                      type: "button",
+                      "data-act": "wb", "data-wb-kind": "ds", "data-wb-id": ld.id,
+                      "data-vn-key": "vds:" + ld.id,
+                      title: "Trace blast radius for " + ld.name
+                    });
                   });
-                  expCell = [aEx];
+                  dsCell = [el("div", "vn-row", dsBtns), sub2(v.aggr || "—")];
                 } else {
-                  expCell = [
-                    el("button", "vn-btn sm", "Expand…", {type: "button", disabled: true, title: ex.why || "Unavailable"}),
-                    ex.why ? sub2(ex.why) : null
+                  dsCell = [el("span", "vn-muted", "No verified datastore"), sub2(v.aggr || "—")];
+                }
+                var lunCount = v.lun_count != null ? v.lun_count : ((v.luns || []).length);
+                var lunCell;
+                if (lunCount > 0) {
+                  var lunLbl = v.lun_label || (lunCount === 1 ? "1 LUN" : (lunCount + " LUNs"));
+                  var lunBadgeTxt = v.lun_state ? (lunLbl + " · " + v.lun_state) : lunLbl;
+                  lunCell = [
+                    chip(v.lun_sev || "unknown", lunBadgeTxt, {title: (v.lun_states || []).map(function (ls) { return ls.name + ": " + ls.state; }).join(", ") || lunBadgeTxt}),
+                    sub2((v.luns || []).join(", "))
                   ];
+                } else {
+                  lunCell = [el("span", "vn-muted", "—")];
                 }
                 var snapTxt = v.snap_pct != null ? (v.snap_pct.toFixed(0) + "%") : "Not read";
                 var vWarn = v.warn != null ? v.warn : (na.vol_warn || 85);
                 var vCrit = v.crit != null ? v.crit : (na.vol_crit || 95);
-                return el("tr", "r-" + v.sev, [
-                  el("td", "", [el("strong", "vn-mono", v.name), sub2([v.svm, v.proto].filter(Boolean).join(" · ")), sub2((v.luns || []).join(", "))]),
+                return el("tr", "r-" + (v.sev || "unknown"), [
+                  el("td", "", [el("strong", "vn-mono", v.name), sub2([v.svm, v.proto].filter(Boolean).join(" · "))]),
                   el("td", "", meterBox(v.pct, vWarn, vCrit, v.sev, (v.days_text || "—") + (v.growth_text && v.growth_text !== "—" ? " · " + v.growth_text : ""))),
+                  el("td", "", lunCell),
                   el("td", "", [chip(v.snap_sev || "unknown", snapTxt), sub2(v.snap_note || "")]),
-                  el("td", "", dsCell),
-                  el("td", "", expCell)
-                ]);
+                  el("td", "", dsCell)
+                ], {"data-vn-key": "vol:" + v.id});
               }))
             ])
           : el("p", "vn-muted", "No volumes match the current filter.")
       ])
-    ]);
+    ], {"data-vn-key": "na:vols"});
 
-    /* 3. SnapMirror Lag & Health + Top-10 Latency/IOPS (ONLY when perf data exists!) */
+    /* 3. SnapMirror Lag & Health + Top-10 Latency/IOPS */
     var smPanel = el("div", "vn-panel", [
       el("div", "vn-panel-hd", [
         el("h2", "", "SnapMirror Lag & Health"),
@@ -1314,22 +2112,22 @@
                   s.healthy === false || /broken/i.test(s.state || "") ? "BROKEN" :
                   s.sev === "crit" ? "Lagging (crit)" :
                   s.sev === "warn" ? "Lagging" :
-                  (s.sev === "ok" && s.healthy === true) ? "Healthy" : "Not read"
+                  (s.sev === "ok" && s.healthy === true) ? "Healthy" : "Unknown"
                 );
-                return el("tr", "r-" + s.sev, [
+                return el("tr", "r-" + (s.sev || "unknown"), [
                   el("td", "vn-mono", [s.src, sub2("→ " + s.dst)]),
                   el("td", "", [s.state, s.why ? sub2(s.why) : null]),
-                  el("td", "num", [el("strong", "", s.lag_text || "—"), sub2("lim " + (s.limit_text || "24h"))]),
-                  el("td", "", chip(s.sev, smHealthLbl))
-                ]);
+                  el("td", "num", [el("strong", "", s.lag_text || "—", {"data-vn-flash": "1"}), sub2("lim " + (s.limit_text || "24h"))]),
+                  el("td", "", chip(s.sev || "unknown", smHealthLbl))
+                ], {"data-vn-key": "sm:" + s.id});
               }))
             ])
           : el("p", "vn-muted", "No SnapMirror relationships reported.")
       ])
-    ]);
+    ], {"data-vn-key": "na:sm"});
 
     var perfPanel = null;
-    if (perf.available && perfRows.length) {
+    if (perf.available && (perfRows.length || (perf.errors && perf.errors.length))) {
       var isLat = ST.perfMode === "lat";
       var latW = perf.lat_warn_ms || 15;
       var latC = perf.lat_crit_ms || 25;
@@ -1341,53 +2139,60 @@
       var maxIops = Math.max(1000, sortedP.reduce(function (m, r) { return Math.max(m, r.iops != null ? r.iops : 0); }, 0));
       var maxLat = Math.max(latC + 10, sortedP.reduce(function (m, r) { return Math.max(m, r.lat != null ? r.lat : 0); }, 0));
       var pSeg = el("div", "vn-seg", [["lat", "Latency (ms)"], ["iops", "IOPS"]].map(function (pair) {
-        var b = el("button", "", pair[1], {type: "button", "aria-pressed": ST.perfMode === pair[0] ? "true" : "false"});
-        b.addEventListener("click", function () { ST.perfMode = pair[0]; renderContent(); });
-        return b;
+        return el("button", "", pair[1], {
+          type: "button",
+          "aria-pressed": ST.perfMode === pair[0] ? "true" : "false",
+          "data-act": "perf-mode", "data-perf-mode": pair[0],
+          title: "Sort top volumes by " + pair[1]
+        });
       }));
-      var pRowsEls = [
-        el("div", "vn-muted", isLat
+      var pRowsEls = [];
+      if (sortedP.length) {
+        pRowsEls.push(el("div", "vn-muted", isLat
           ? ("Threshold markers: " + latW + " ms warn / " + latC + " ms crit (scale 0–" + Math.ceil(maxLat) + " ms)")
-          : ("Top " + sortedP.length + " by IOPS (scale 0–" + maxIops.toLocaleString() + " IOPS)"))
-      ].concat(sortedP.map(function (p) {
-        var hasVal = isLat ? (p.lat != null) : (p.iops != null);
-        var pctVal = !hasVal ? 0 : (isLat ? Math.min(100, (p.lat / maxLat) * 100) : Math.min(100, (p.iops / maxIops) * 100));
-        var wPos = (latW / maxLat) * 100;
-        var cPos = (latC / maxLat) * 100;
-        var svgKids = [
-          svgEl("rect", {x: "0", y: "2", width: "100", height: "8", rx: "2", class: "vn-meter-bg"})
-        ];
-        if (hasVal && pctVal > 0) {
-          svgKids.push(svgEl("rect", {x: "0", y: "2", width: pctVal.toFixed(1), height: "8", rx: "2", class: "vn-meter-fill " + (isLat ? p.sev : "ok")}));
-        }
-        if (isLat) {
-          svgKids.push(
-            svgEl("line", {x1: wPos.toFixed(1), y1: "0", x2: wPos.toFixed(1), y2: "12", class: "vn-meter-mw"}),
-            svgEl("line", {x1: cPos.toFixed(1), y1: "0", x2: cPos.toFixed(1), y2: "12", class: "vn-meter-mc"})
-          );
-        }
-        var mainTxt = isLat ? (p.lat != null ? (p.lat.toFixed(1) + " ms") : "Not read") : (p.iops != null ? p.iops.toLocaleString() : "Not read");
-        var subTxt = isLat ? (p.iops != null ? (p.iops.toLocaleString() + " IOPS") : "—") : (p.mbs != null ? (p.mbs + " MB/s") : "—");
-        return el("div", "vn-perf-row", [
-          el("div", "", [el("strong", "vn-mono", p.vol), sub2(p.ds || "—")]),
-          svgEl("svg", {viewBox: "0 0 100 12", preserveAspectRatio: "none", class: "vn-meter-svg"}, svgKids),
-          el("div", "num", [
-            el("strong", "", mainTxt),
-            sub2(subTxt)
-          ])
-        ]);
-      }));
+          : ("Top " + sortedP.length + " by IOPS (scale 0–" + maxIops.toLocaleString() + " IOPS)")));
+        sortedP.forEach(function (p) {
+          var hasVal = isLat ? (p.lat != null) : (p.iops != null);
+          var pctVal = !hasVal ? 0 : (isLat ? Math.min(100, (p.lat / maxLat) * 100) : Math.min(100, (p.iops / maxIops) * 100));
+          var wPos = (latW / maxLat) * 100;
+          var cPos = (latC / maxLat) * 100;
+          var svgKids = [svgEl("rect", {x: "0", y: "2", width: "100", height: "8", rx: "2", class: "vn-meter-bg"})];
+          if (hasVal && pctVal > 0) {
+            svgKids.push(svgEl("rect", {x: "0", y: "2", width: pctVal.toFixed(1), height: "8", rx: "2", class: "vn-meter-fill " + (isLat ? p.sev : "ok")}));
+          }
+          if (isLat) {
+            svgKids.push(
+              svgEl("line", {x1: wPos.toFixed(1), y1: "0", x2: wPos.toFixed(1), y2: "12", class: "vn-meter-mw"}),
+              svgEl("line", {x1: cPos.toFixed(1), y1: "0", x2: cPos.toFixed(1), y2: "12", class: "vn-meter-mc"})
+            );
+          }
+          var mainTxt = isLat ? (p.lat != null ? (p.lat.toFixed(1) + " ms") : "Unknown") : (p.iops != null ? p.iops.toLocaleString() : "Unknown");
+          var subTxt = isLat ? (p.iops != null ? (p.iops.toLocaleString() + " IOPS") : "—") : (p.mbs != null ? (p.mbs + " MB/s") : "—");
+          pRowsEls.push(el("div", "vn-perf-row", [
+            el("div", "", [el("strong", "vn-mono", p.vol), sub2(p.ds || "—")]),
+            svgEl("svg", {viewBox: "0 0 100 12", preserveAspectRatio: "none", class: "vn-meter-svg"}, svgKids),
+            el("div", "num", [el("strong", "", mainTxt), sub2(subTxt)])
+          ], {"data-vn-key": "perf:" + p.cluster + ":" + p.svm + ":" + p.vol}));
+        });
+      }
+      if (perf.errors && perf.errors.length) {
+        pRowsEls.push(el("p", "vn-muted", "Not read: " + perf.errors.join("; ")));
+      }
       perfPanel = el("div", "vn-panel", [
-        el("div", "vn-panel-hd", [el("h2", "", "Top-10 Volume Latency & IOPS"), el("div", "vn-panel-meta", [pSeg])]),
+        el("div", "vn-panel-hd", [
+          el("h2", "", "Top-10 Volume Latency & IOPS"),
+          el("div", "vn-panel-meta", [unreadBadge(perf.errors, perf.unread_label), pSeg])
+        ]),
         el("div", "vn-panel-bd", pRowsEls)
-      ]);
+      ], {"data-vn-key": "na:perf"});
     }
 
     /* 4. HA Readiness + Failed Disks / Spares + ONTAP Version Drift */
+    var diskUnread = unreadBadge(disks.errors, disks.unread_label);
     var haPanel = el("div", "vn-panel", [
       el("div", "vn-panel-hd", [
         el("h2", "", "HA Readiness & Failed Disks / Spares"),
-        el("div", "vn-panel-meta", [chip("", "Min spares: " + (disks.min_spares || 2))])
+        el("div", "vn-panel-meta", [chip("", "Min spares: " + (disks.min_spares || 2)), diskUnread])
       ]),
       el("div", "vn-panel-bd", [
         nodes.length
@@ -1399,16 +2204,16 @@
                 el("th", "vn-w-18", "Status")
               ])),
               el("tbody", "", nodes.map(function (n) {
-                return el("tr", "r-" + n.sev, [
+                return el("tr", "r-" + (n.sev || "unknown"), [
                   el("td", "", [el("strong", "vn-mono", n.node), sub2("↔ " + (n.partner || "—") + " · " + n.cluster)]),
                   el("td", "", [n.state, n.up_days != null ? sub2("Up " + n.up_days + "d") : null]),
                   el("td", "", n.takeover || "Not read"),
-                  el("td", "", chip(n.sev, n.sev === "ok" ? "OK" : n.sev.toUpperCase()))
-                ]);
+                  el("td", "", chip(n.sev || "unknown", n.sev === "ok" ? "OK" : (n.sev || "unknown").toUpperCase()))
+                ], {"data-vn-key": "node:" + n.cluster + ":" + n.node});
               }))
             ])
           : el("p", "vn-muted", "No ONTAP nodes read."),
-        disks.available
+        disks.available && diskRows.length
           ? el("table", "vn-tbl", [
               el("thead", "", el("tr", "", [
                 el("th", "vn-w-36", "Disks by Node"),
@@ -1418,18 +2223,20 @@
                 el("th", "vn-w-14", "State")
               ])),
               el("tbody", "", diskRows.map(function (dk) {
-                return el("tr", "r-" + dk.sev, [
+                return el("tr", "r-" + (dk.sev || "unknown"), [
                   el("td", "", [el("strong", "vn-mono", dk.node), dk.why ? sub2(dk.why) : sub2(dk.cluster)]),
                   el("td", "num", dk.failed > 0 ? chip("crit", String(dk.failed)) : "0"),
                   el("td", "num", String(dk.rebuild)),
                   el("td", "num", dk.spares < (disks.min_spares || 2) ? chip("warn", String(dk.spares)) : String(dk.spares)),
-                  el("td", "", chip(dk.sev, dk.sev === "ok" ? "OK" : dk.sev.toUpperCase()))
-                ]);
+                  el("td", "", chip(dk.sev || "unknown", dk.sev === "ok" ? "OK" : (dk.sev || "unknown").toUpperCase()))
+                ], {"data-vn-key": "disk:" + dk.cluster + ":" + dk.node});
               }))
             ])
-          : el("p", "vn-muted", "Disks & spares require NetApp - refresh volume list with ontap_live_health enabled in the report DB.")
+          : el("p", "vn-muted", (disks.errors && disks.errors.length)
+              ? ("Not read: " + disks.errors.join("; "))
+              : "Disks & spares require NetApp - refresh volume list with ontap_live_health enabled in the report DB.")
       ])
-    ]);
+    ], {"data-vn-key": "na:ha"});
 
     var verBaseTxt = na.version_baseline ? ("Baseline: " + na.version_baseline) : "No version baseline";
     var verPanel = el("div", "vn-panel", [
@@ -1450,20 +2257,22 @@
                   el("td", "", [el("strong", "vn-mono", v.cluster), sub2(v.nodes || "")]),
                   el("td", "vn-mono", v.version),
                   el("td", "", [chip(v.sev, v.drift ? "DRIFT" : "Baseline"), " ", v.note || ""])
-                ]);
+                ], {"data-vn-key": "ver:" + v.cluster});
               }))
             ])
           : el("p", "vn-muted", "No ONTAP cluster versions reported.")
       ])
-    ]);
+    ], {"data-vn-key": "na:ver"});
 
-    /* 5. ONTAP EMS Events (Emergency / Alert / Error from report DB) */
+    /* 5. ONTAP EMS Events (A8: severity = worst KNOWN; unread clusters shown separately and NEVER lower it) */
     var emsHours = Math.round((ems.counts && ems.counts.hours) || 24);
     var emsEventsCnt = (ems.counts && ems.counts.events) || emsRows.length;
     var emsHasCrit = emsRows.some(function (e) { return e.sev === "crit"; });
-    var emsFailed = ems.errors && ems.errors.length;
-    var emsBadgeCls = emsFailed || !ems.available ? "unknown" : (emsHasCrit ? "crit" : (emsRows.length ? "warn" : "ok"));
-    var emsBadgeTxt = emsFailed ? "Read error" : !ems.available ? "Not read" : (emsRows.length ? (emsEventsCnt + " event" + (emsEventsCnt === 1 ? "" : "s")) : "0 errors");
+    var emsFailed = ems.errors ? ems.errors.length : 0;
+    var emsKnownSev = emsHasCrit ? "crit" : (emsRows.length ? "warn" : ((!ems.available || emsFailed) ? "unknown" : "ok"));
+    var emsBadgeTxt = !ems.available ? "Not read" : (emsRows.length ? (emsEventsCnt + " event" + (emsEventsCnt === 1 ? "" : "s")) : (emsFailed ? "Unknown" : "0 errors"));
+    var emsUnread = unreadBadge(ems.errors, ems.unread_label);
+
     var emsKids = [];
     if (ems.available) {
       if (emsRows.length) {
@@ -1474,7 +2283,7 @@
             el("th", "vn-w-14", "Severity"),
             el("th", "vn-w-42", "What ONTAP said")
           ])),
-          el("tbody", "", emsRows.map(function (e) {
+          el("tbody", "", emsRows.map(function (e, idx) {
             var metaParts = [e.node || e.cluster];
             if (e.n > 1) metaParts.push(e.n + "×");
             if (e.cluster && e.node && e.cluster !== e.node) metaParts.push(e.cluster);
@@ -1483,13 +2292,13 @@
               el("td", "", [el("strong", "vn-mono", e.ev || "—"), sub2(metaParts.filter(Boolean).join(" · "))]),
               el("td", "", chip(e.sev || "warn", e.sev_label || "Error")),
               el("td", "", e.msg || "—")
-            ]);
+            ], {"data-vn-key": "ems:" + (e.cluster || "") + ":" + (e.node || "") + ":" + (e.ev || "") + ":" + idx});
           }))
         ]));
       } else if (!emsFailed) {
         emsKids.push(el("p", "vn-muted", "No emergency, alert or error events in the last " + emsHours + "h."));
       }
-      if (ems.errors && ems.errors.length) {
+      if (emsFailed) {
         emsKids.push(el("p", "vn-muted", "Not read: " + ems.errors.join("; ")));
       }
       emsKids.push(el("div", "vn-sub2", "Emergency, alert and error events (ontap_ems_hours); same event on the same node grouped."));
@@ -1499,39 +2308,35 @@
     var emsPanel = el("div", "vn-panel", [
       el("div", "vn-panel-hd", [
         el("h2", "", "ONTAP Errors (EMS, last " + emsHours + "h)"),
-        el("div", "vn-panel-meta", [chip(emsBadgeCls, emsBadgeTxt)])
+        el("div", "vn-panel-meta", [
+          chip(emsKnownSev, emsBadgeTxt, {"data-ems-sev": emsKnownSev, title: "Worst known EMS severity across read clusters"}),
+          emsUnread
+        ])
       ]),
       el("div", "vn-panel-bd", emsKids)
-    ], {id: "vn-ems-panel"});
+    ], {id: "vn-ems-panel", "data-vn-key": "na:ems"});
 
-    var midSection = perfPanel ? el("div", "vn-grid2", [smPanel, perfPanel]) : smPanel;
+    var midSection = perfPanel ? el("div", "vn-grid2", [smPanel, perfPanel], {"data-vn-key": "na:mid"}) : smPanel;
     return el("div", "vn-stack", [
       aggrPanel,
       volPanel,
       midSection,
-      el("div", "vn-grid2", [haPanel, verPanel]),
+      el("div", "vn-grid2", [haPanel, verPanel], {"data-vn-key": "na:bot"}),
       emsPanel
-    ]);
+    ], {"data-vn-key": "tab:netapp"});
   }
 
-  /* ---------------- TAB 4: WHAT BREAKS ---------------- */
+  /* ---------------- TAB 4: WHAT BREAKS (A3 multi-ds, A7 site-scoped totals & zero Teams share) ---------------- */
   function renderWhatBreaks() {
     var d = ST.data;
     var rawAggrs = (d.netapp && d.netapp.aggregates) || [];
     var rawVols = (d.netapp && d.netapp.volumes) || [];
     var rawDss = d.datastores || [];
-    var hosts = allHosts();
-
-    function matchesSiteOnly(obj) {
-      if (!ST.site || ST.site === "ALL") return true;
-      var s = obj && obj.site ? String(obj.site).toUpperCase() : "";
-      return !s || s === "VI" || s === ST.site;
-    }
+    var hosts = allHosts().filter(matchesSiteOnly);
 
     var aggrs = rawAggrs.filter(matchesSiteOnly);
     var vols = rawVols.filter(matchesSiteOnly);
     var dss = rawDss.filter(matchesSiteOnly);
-    hosts = hosts.filter(matchesSiteOnly);
 
     if (!aggrs.length && !vols.length && !dss.length) {
       return el("div", "vn-panel", [
@@ -1539,7 +2344,7 @@
         el("div", "vn-panel-bd", [el("p", "vn-muted", (ST.q || (ST.site && ST.site !== "ALL"))
           ? "No dependency chains match the current site or search filter."
           : "No VMware datastores or NetApp volumes read yet to build the chain.")])
-      ]);
+      ], {"data-vn-key": "tab:whatbreaks"});
     }
 
     var selValid = ST.wbSel && (
@@ -1556,7 +2361,7 @@
         if (matchDs) ST.wbSel = {kind: "ds", id: matchDs.id};
         else if (matchVol) ST.wbSel = {kind: "vol", id: matchVol.id};
         else if (matchAg) ST.wbSel = {kind: "aggr", id: matchAg.id};
-        else return el("p", "vn-muted", "No dependency chains match the current search.");
+        else return el("p", "vn-muted", "No dependency chains match the current search.", {"data-vn-key": "tab:whatbreaks"});
       } else if (hot && hot.ds_id && dss.some(function (x) { return x.id === hot.ds_id; })) ST.wbSel = {kind: "ds", id: hot.ds_id};
       else if (dss.length) ST.wbSel = {kind: "ds", id: dss[0].id};
       else if (vols.length) ST.wbSel = {kind: "vol", id: vols[0].id};
@@ -1565,16 +2370,20 @@
 
     var sel = ST.wbSel;
     var activeAggrs = {}, activeVols = {}, activeDs = {};
+    function markVolDatastores(v) {
+      if (v.ds_id) activeDs[v.ds_id] = true;
+      (v.ds_ids || []).forEach(function (id) { if (id) activeDs[id] = true; });
+    }
     if (sel.kind === "aggr") {
       activeAggrs[sel.id] = true;
-      var agObj = rawAggrs.find(function (a) { return a.id === sel.id; });
-      rawVols.forEach(function (v) {
+      var agObj = aggrs.find(function (a) { return a.id === sel.id; });
+      vols.forEach(function (v) {
         if (v.aggr_id === sel.id || (agObj && v.aggr === agObj.name && v.cluster === agObj.cluster)) {
           activeVols[v.id] = true;
-          if (v.ds_id) activeDs[v.ds_id] = true;
+          markVolDatastores(v);
         }
       });
-      rawDss.forEach(function (ds) {
+      dss.forEach(function (ds) {
         var dsCl = (ds.backed_by && ds.backed_by.cluster) || "";
         if (ds.aggr_id === sel.id || (agObj && ds.aggr_name === agObj.name && dsCl && dsCl === agObj.cluster)) activeDs[ds.id] = true;
       });
@@ -1583,8 +2392,8 @@
       if (vObj) {
         activeVols[vObj.id] = true;
         if (vObj.aggr_id) activeAggrs[vObj.aggr_id] = true;
-        if (vObj.ds_id) activeDs[vObj.ds_id] = true;
-        rawDss.forEach(function (ds) { if (ds.vol_id === vObj.id) activeDs[ds.id] = true; });
+        markVolDatastores(vObj);
+        dss.forEach(function (ds) { if (ds.vol_id === vObj.id) activeDs[ds.id] = true; });
       }
     } else {
       var dObj = dss.find(function (ds) { return ds.id === sel.id; }) || dss[0];
@@ -1597,7 +2406,8 @@
       }
     }
 
-    var linkedDsList = rawDss.filter(function (ds) { return !!activeDs[ds.id]; });
+    /* Totals strictly match the site-filtered datastores displayed in column 4 */
+    var linkedDsList = dss.filter(function (ds) { return !!activeDs[ds.id]; });
     var uniqVms = new Map();
     var maxVms = 0, maxP1 = 0, incomplete = false;
     linkedDsList.forEach(function (ds) {
@@ -1627,38 +2437,26 @@
     if (sel.kind === "vol") { var v0 = vols.find(function (x) { return x.id === sel.id; }); if (v0) selLabel = v0.name; }
     if (sel.kind === "ds") { var d0 = dss.find(function (x) { return x.id === sel.id; }); if (d0) selLabel = d0.name; }
 
-    var shChainBtn = el("button", "vn-btn sm pri", "↗ Share Chain to Teams", {type: "button"});
-    shChainBtn.addEventListener("click", function () {
-      var agNames = rawAggrs.filter(function (a) { return activeAggrs[a.id]; }).map(function (a) { return a.name + " (" + (a.pct != null ? a.pct + "%" : "?") + ")"; });
-      var volNames = rawVols.filter(function (v) { return activeVols[v.id]; }).map(function (v) { return v.name + " (" + (v.pct != null ? v.pct + "%" : "?") + ")"; });
-      var dsNames = linkedDsList.map(function (ds) { return ds.name + " (" + (ds.used_pct != null ? ds.used_pct + "%" : "?") + ")"; });
-      var txt = "Aggregate: " + (agNames.join(", ") || "—") + "\nVolume: " + (volNames.join(", ") || "—") +
-        "\nDatastore: " + (dsNames.join(", ") || "—") + "\nImpacted VMs: " + totVms + " (" + totP1 + " P1)" +
-        "\nServices: " + (svcs.join(", ") || "Non-VMware / Unmatched") + (adHit.length ? ("\nAD IMPACT: " + adHit.join(", ")) : "");
-      var chainSevs = rawAggrs.filter(function (a) { return activeAggrs[a.id]; })
-        .concat(rawVols.filter(function (v) { return activeVols[v.id]; }), linkedDsList)
-        .map(function (item) { return item.sev; });
-      var worst = ["crit", "warn", "unknown", "ok"].find(function (sev) { return chainSevs.includes(sev); });
-      openTeamsModal("What Breaks Chain: " + selLabel, adHit.length ? "P1 · AD IMPACT" : "BLAST RADIUS", txt, {sev: adHit.length ? "crit" : worst});
-    });
-
+    var siteTag = (ST.site && ST.site !== "ALL") ? (" [" + ST.site + "]") : "";
     var banner = el("div", "vn-wb-summary" + (adHit.length ? " has-ad" : ""), [
       el("div", "", [
-        el("strong", "", "Blast Radius for "),
+        el("strong", "", "Blast Radius" + siteTag + " for "),
         el("span", "vn-mono", selLabel),
         ": " + totVms + " VMs (" + totP1 + " P1) · Services: " + (svcs.join(", ") || "Non-VMware / Unmatched"),
         adHit.length ? el("span", "", [" ", chip("ad", "AD IMPACT: " + adHit.join(", "))]) : null
-      ]),
-      shChainBtn
-    ]);
+      ])
+    ], {"data-vn-key": "wb:banner"});
 
     function nodeBtn(kind, item, topRight, subText, isSel, isLink) {
-      var b = el("button", "vn-wb-node" + (item.sev === "crit" ? " crit-node" : "") + (isSel ? " selected" : isLink ? " linked" : " dim"), [
-        el("div", "vn-between", [el("strong", "vn-mono", item.name), chip(item.sev, topRight)]),
+      return el("button", "vn-wb-node" + (item.sev === "crit" ? " crit-node" : "") + (isSel ? " selected" : isLink ? " linked" : " dim"), [
+        el("div", "vn-between", [el("strong", "vn-mono", item.name), chip(item.sev || "unknown", topRight)]),
         sub2(subText)
-      ], {type: "button"});
-      b.addEventListener("click", function () { selectWhatBreaks(kind, item.id); });
-      return b;
+      ], {
+        type: "button",
+        "data-act": "wb", "data-wb-kind": kind, "data-wb-id": item.id,
+        "data-vn-key": "wbn:" + kind + ":" + item.id,
+        title: "Trace dependencies for " + item.name
+      });
     }
 
     if (ST.q) {
@@ -1670,25 +2468,25 @@
     var col1 = el("div", "vn-wb-col", [
       el("div", "vn-wb-col-hd", [el("span", "", "1. NetApp Aggregate"), el("span", "", String(aggrs.length))])
     ].concat(aggrs.length ? aggrs.map(function (a) {
-      return nodeBtn("aggr", a, a.pct != null ? a.pct.toFixed(1) + "%" : "—", a.node + " · " + (a.days_text || "—"), sel.kind === "aggr" && sel.id === a.id, !!activeAggrs[a.id]);
-    }) : [el("div", "vn-muted", "No aggregates read.")]));
+      return nodeBtn("aggr", a, a.pct != null ? a.pct.toFixed(1) + "%" : "Unknown", a.node + " · " + (a.days_text || "—"), sel.kind === "aggr" && sel.id === a.id, !!activeAggrs[a.id]);
+    }) : [el("div", "vn-muted", "No aggregates read.")]), {"data-vn-key": "wb:c1"});
 
     var col2 = el("div", "vn-wb-col", [
       el("div", "vn-wb-col-hd", [el("span", "", "2. Volume"), el("span", "", String(vols.length))])
     ].concat(vols.length ? vols.map(function (v) {
-      var sub = [v.proto, v.snap_pct != null ? ("Snap " + Math.round(v.snap_pct) + "%") : null, v.days_text].filter(Boolean).join(" · ");
-      return nodeBtn("vol", v, v.pct != null ? v.pct.toFixed(1) + "%" : "—", sub, sel.kind === "vol" && sel.id === v.id, !!activeVols[v.id]);
-    }) : [el("div", "vn-muted", "No volumes read.")]));
+      var sub = [v.proto, v.lun_label || null, v.snap_pct != null ? ("Snap " + Math.round(v.snap_pct) + "%") : null, v.days_text].filter(Boolean).join(" · ");
+      return nodeBtn("vol", v, v.pct != null ? v.pct.toFixed(1) + "%" : "Unknown", sub, sel.kind === "vol" && sel.id === v.id, !!activeVols[v.id]);
+    }) : [el("div", "vn-muted", "No volumes read.")]), {"data-vn-key": "wb:c2"});
 
     var col3 = el("div", "vn-wb-col", [
       el("div", "vn-wb-col-hd", [el("span", "", "3. VMware Datastore"), el("span", "", String(dss.length))])
     ].concat(dss.length ? dss.map(function (ds) {
-      return nodeBtn("ds", ds, ds.used_pct != null ? ds.used_pct.toFixed(1) + "%" : "—", ds.vm_count + " VMs (" + ds.p1_count + " P1) · " + (ds.days_text || "—"), sel.kind === "ds" && sel.id === ds.id, !!activeDs[ds.id]);
-    }) : [el("div", "vn-muted", "No datastores read.")]));
+      return nodeBtn("ds", ds, ds.used_pct != null ? ds.used_pct.toFixed(1) + "%" : "Unknown", ds.vm_count + " VMs (" + ds.p1_count + " P1) · " + (ds.days_text || "—"), sel.kind === "ds" && sel.id === ds.id, !!activeDs[ds.id]);
+    }) : [el("div", "vn-muted", "No datastores read.")]), {"data-vn-key": "wb:c3"});
 
     var col4Kids = [el("div", "vn-wb-col-hd", [el("span", "", "4. Impacted VMs & Services"), el("span", "", totVms + " VMs")])];
     if (linkedDsList.length) {
-      linkedDsList.filter(matchesSiteOnly).forEach(function (ds) {
+      linkedDsList.forEach(function (ds) {
         var mounted = hosts.filter(function (h) { return h.vc === ds.vc && (h.datastores || []).indexOf(ds.name) >= 0; }).map(function (h) { return h.short; });
         var svcRow = el("div", "vn-row", (ds.services || []).map(function (s) {
           return chip(s.indexOf("P1") >= 0 ? "crit" : "info", s);
@@ -1701,12 +2499,12 @@
           svcRow.childNodes.length ? svcRow : null,
           vmRow.childNodes.length ? vmRow : sub2("No VM list recorded"),
           sub2("Mounted on: " + (mounted.join(", ") || (ds.hosts || []).join(", ") || "—"))
-        ]));
+        ], {"data-vn-key": "wb4:" + ds.id}));
       });
     } else {
-      col4Kids.push(el("div", "vn-muted", "No VMware datastore matched to this volume (CIFS / SMB or unmatched)."));
+      col4Kids.push(el("div", "vn-muted", "No verified VMware datastore matched to this volume (CIFS / SMB or not verified)."));
     }
-    var col4 = el("div", "vn-wb-col", col4Kids);
+    var col4 = el("div", "vn-wb-col", col4Kids, {"data-vn-key": "wb:c4"});
 
     return el("div", "vn-panel", [
       el("div", "vn-panel-hd", [
@@ -1714,154 +2512,78 @@
         el("div", "vn-panel-meta", [chip("info", "Click any card to trace upstream & downstream")])
       ]),
       el("div", "vn-panel-bd", [banner, el("div", "vn-wb-grid", [col1, col2, col3, col4])])
-    ]);
+    ], {"data-vn-key": "tab:whatbreaks"});
   }
 
-  function renderModal() {
-    if (!UI.modalHost) return;
-    var m = ST.teamsModal;
-    if (!m) {
-      UI.modalHost.hidden = true;
-      UI.modalHost.replaceChildren();
-      return;
-    }
-    var closeBtn = el("button", "vn-btn sm", "× Close", {type: "button"});
-    closeBtn.addEventListener("click", closeTeamsModal);
-    var bodyDiv = el("div", "vn-modal-bd");
-    var box = el("div", "vn-modal", [
-      el("div", "vn-modal-hd", [el("h3", "", "↗ Share to Microsoft Teams"), closeBtn]),
-      bodyDiv
-    ]);
-    UI.modalHost.replaceChildren(box);
-    UI.modalHost.hidden = false;
-    var sh = typeof window !== "undefined" ? window.SAWallShare : null;
-    if (sh && typeof sh.open === "function") {
-      var ex = m.extra || {};
-      var sevVal = ex.sev === "unknown" ? "stale" : (ex.sev || "stale");
-      var asOf = (ST.data && ST.data.as_of) || "";
-      var payload = {
-        sev: sevVal,
-        area: "VI & NetApp Operations",
-        title: m.title || "VI & NetApp Alert",
-        obj: String(m.summary || "").replace(/\n+/g, " · "),
-        since: ex.since || asOf || "Active",
-        age: ex.age || "Active",
-        site: ex.site || ENCLAVE || "",
-        stamp: asOf.replace(/[^0-9]/g, "").slice(0, 12) || "",
-        zone: (ST.data && ST.data.zone) || "UTC",
-        src: "VI & NetApp (vCenter / ONTAP / SolarWinds)",
-        asof: asOf,
-        check: ex.check || "Open VI & NetApp Operations tab",
-        link: window.location.href
-      };
-      var panel = sh.open(bodyDiv, payload, closeTeamsModal);
-      if (panel) {
-        var btnsRow = panel.querySelector(".btns");
-        var imgEl = panel.querySelector("img.shi");
-        if (btnsRow && imgEl) {
-          var savePicBtn = el("button", "vn-btn sm", "Save picture", {type: "button", title: "Download incident picture card PNG"});
-          savePicBtn.addEventListener("click", function () {
-            var u = imgEl.getAttribute("src") || "";
-            if (!u) return;
-            var a = document.createElement("a");
-            a.download = "vi-netapp-card-" + (payload.stamp || "now") + ".png";
-            a.href = u;
-            document.body.appendChild(a);
-            a.click();
-            document.body.removeChild(a);
-            showToast("Saved incident picture card");
-          });
-          btnsRow.insertBefore(savePicBtn, btnsRow.lastChild);
-        }
-      }
-    } else {
-      var copyBtn = el("button", "vn-btn pri", "Copy for Microsoft Teams", {type: "button"});
-      copyBtn.addEventListener("click", function () { copyTeamsText(m.title, m.summary); });
-      var close2 = el("button", "vn-btn", "Close", {type: "button"});
-      close2.addEventListener("click", closeTeamsModal);
-      bodyDiv.append(
-        el("div", "vn-teams-preview", [
-          el("div", "vn-between", [el("strong", "", m.title), chip(m.badge.indexOf("AD") >= 0 ? "ad" : "crit", m.badge)]),
-          el("div", "vn-muted", "As of " + ((ST.data && ST.data.as_of) || "") + " · VI & NetApp Operations"),
-          el("pre", "vn-teams-pre", m.summary)
-        ]),
-        el("div", "vn-row", [copyBtn, close2])
-      );
-    }
-  }
-
-  function renderContent() {
+  function renderContent(isLiveRefresh) {
     if (!UI.bodyHost) return;
     if (ST.q) {
-      var clr = el("button", "vn-btn sm", "Clear Filter", {type: "button"});
-      clr.addEventListener("click", function () {
-        ST.q = "";
-        UI.searchInp.value = "";
-        UI.searchClr.classList.add("vn-hidden");
-        renderContent();
-      });
-      UI.searchBanner.replaceChildren(
-        el("span", "", 'Search active: "' + ST.q + '" (filtering hosts, VMs, datastores, volumes, aggregates across tabs)'),
-        clr
-      );
+      var sbDesired = el("div", "", [
+        el("span", "", 'Search active: "' + ST.q + '" (filtering hosts, VMs, datastores, volumes, aggregates across tabs)', {"data-vn-key": "sb:txt"}),
+        el("button", "vn-btn sm", "Clear Filter", {type: "button", "data-act": "clear-search", "data-vn-key": "sb:clr", title: "Clear active search filter"})
+      ]);
+      patchChildrenByKey(UI.searchBanner, sbDesired, false);
       UI.searchBanner.classList.remove("vn-hidden");
     } else {
       UI.searchBanner.classList.add("vn-hidden");
     }
 
+    var bodyItems = [];
     if (ST.err && !ST.data) {
-      UI.bodyHost.replaceChildren(el("div", "vn-panel", [
+      bodyItems.push(el("div", "vn-panel", [
         el("div", "vn-panel-hd", [el("h2", "", "Telemetry unavailable")]),
         el("div", "vn-panel-bd", [el("p", "vn-muted", ST.err)])
-      ]));
-      return;
-    }
-    if (!ST.data) {
-      UI.bodyHost.replaceChildren(el("p", "vn-muted", "Reading live VMware vCenter, NetApp ONTAP, and SolarWinds feeds…"));
-      return;
-    }
-
-    var content;
-    if (ST.tab === "vmware") content = renderVmware();
-    else if (ST.tab === "netapp") content = renderNetApp();
-    else if (ST.tab === "whatbreaks") content = renderWhatBreaks();
-    else content = renderOverview();
-
-    if (ST.err) {
-      var retryBtn = el("button", "vn-btn sm", "↻ Retry now", {type: "button"});
-      retryBtn.addEventListener("click", function () { fetchData(true); });
-      var errBan = el("div", "vn-err-banner", [
-        el("span", "", "Live refresh failed — showing last known data (" + ((ST.data && ST.data.as_of) || "earlier") + "). " + ST.err),
-        retryBtn
-      ], {role: "alert", id: "vn-refresh-err"});
-      UI.bodyHost.replaceChildren(errBan, content);
+      ], {"data-vn-key": "body:unavail"}));
+    } else if (!ST.data) {
+      bodyItems.push(el("p", "vn-muted", "Reading live VMware vCenter, NetApp ONTAP, and SolarWinds feeds…", {"data-vn-key": "body:wait"}));
     } else {
-      UI.bodyHost.replaceChildren(content);
+      if (ST.err) {
+        bodyItems.push(el("div", "vn-err-banner", [
+          el("span", "", "Live refresh failed — showing last known data (" + ((ST.data && ST.data.as_of) || "earlier") + "). " + ST.err),
+          el("button", "vn-btn sm", "↻ Retry now", {type: "button", "data-act": "retry-fetch", title: "Retry refreshing telemetry now"})
+        ], {role: "alert", id: "vn-refresh-err", "data-vn-key": "body:err"}));
+      }
+      var content;
+      if (ST.tab === "vmware") content = renderVmware();
+      else if (ST.tab === "netapp") content = renderNetApp();
+      else if (ST.tab === "whatbreaks") content = renderWhatBreaks();
+      else content = renderOverview();
+      bodyItems.push(content);
     }
+
+    var highlight = !!(isLiveRefresh && ST.hasRendered);
+    patchChildrenByKey(UI.bodyHost, el("div", "", bodyItems), highlight);
+    if (ST.data) ST.hasRendered = true;
   }
 
   function fetchData(manual) {
+    ST.fetching = true;
     fetch(SRC, {credentials: "same-origin"})
       .then(function (r) {
-        if (!r.ok) throw new Error("HTTP " + r.status);
-        return r.json();
+        return readResponseJson(r).then(function (doc) {
+          if (!r.ok) throw new Error((doc && doc.error) || ("HTTP " + r.status));
+          return doc;
+        });
       })
       .then(function (doc) {
+        ST.fetching = false;
+        var isLive = ST.hasRendered;
         ST.data = doc;
         ST.err = "";
-        renderShellState();
-        renderContent();
+        renderShellState(isLive);
+        renderContent(isLive);
         if (manual) showToast("Refreshed VI & NetApp telemetry");
       })
       .catch(function (err) {
-        ST.err = "Could not load /portal/api/ops (" + String(err.message || err) + ").";
-        renderShellState();
-        renderContent();
+        ST.fetching = false;
+        ST.err = "Could not load /portal/api/ops (" + String((err && err.message) || err) + ").";
+        renderShellState(false);
+        renderContent(false);
       });
   }
 
   document.addEventListener("keydown", function (ev) {
-    if (ev.key === "Escape") closeTeamsModal();
+    if (ev.key === "Escape") closeAlertModal();
   });
   window.addEventListener("hashchange", function () {
     var ht = hashTab();
@@ -1869,15 +2591,16 @@
   });
 
   mountShell();
-  renderShellState();
+  renderShellState(false);
   fetchData(false);
 
   if (!FREEZE) {
     setInterval(function () {
+      tickSnoozeCountdowns();
       if (!ST.paused) {
         ST.countdown = ST.countdown <= 1 ? 45 : (ST.countdown - 1);
         if (ST.countdown === 45) fetchData(false);
-        renderShellState();
+        renderShellState(false);
       } else {
         updateClock();
       }

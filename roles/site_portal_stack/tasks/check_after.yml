@@ -114,20 +114,80 @@
           {%- endif -%}
           {%- if (_portal_all_ad_groups | default([]) | length) == 0 -%}
             {%- set _ = out.append({'code': 'SA-PORTAL-47', 'phase': 'after', 'status': 'skip', 'blocking': false, 'observed': 'no AD *_groups configured'}) -%}
-          {%- elif _portal_after_ad.ok | default(none) is sameas true -%}
-            {%- set _ = out.append({'code': 'SA-PORTAL-47', 'phase': 'after', 'status': 'pass', 'blocking': false, 'observed': 'AD group refresh succeeded'}) -%}
-          {%- elif _portal_after_ad.ok | default(none) is sameas false -%}
+          {%- elif _portal_after_ad.get('ok') is sameas false -%}
             {%- set _ = out.append({'code': 'SA-PORTAL-47', 'phase': 'after', 'status': 'fail', 'blocking': false,
                                     'what': 'Live AD groups sync failed', 'fix': 'fix LDAP bind/CA and re-run deploy',
-                                    'cause': _portal_after_ad.error | default('AD refresh failed', true), 'observed': 'AD sync failed'}) -%}
+                                    'cause': _portal_after_ad.get('error') or 'AD refresh failed', 'observed': 'AD sync failed'}) -%}
+          {%- elif _portal_after_ad.get('ok') is sameas true -%}
+            {%- set ad_ttl = _portal_after_ad.get('ttl') -%}
+            {%- set ad_age = _portal_after_ad.get('age') -%}
+            {%- set ad_fresh = (_portal_after_ad.get('fresh') is sameas true) and (ad_age is number) and (ad_ttl is number) and (ad_ttl > 0) and (ad_age >= 0) and (ad_age < ad_ttl) -%}
+            {%- set ad_missing = [] -%}
+            {%- for mg in (_portal_after_ad.get('missing_groups') or []) -%}
+              {%- if mg not in ad_missing -%}{%- set _ = ad_missing.append(mg) -%}{%- endif -%}
+            {%- endfor -%}
+            {%- set ad_grps = _portal_after_ad.get('groups') -%}
+            {%- set ad_groups_checked = ('missing_groups' in _portal_after_ad and _portal_after_ad.get('missing_groups') is sequence and _portal_after_ad.get('missing_groups') is not string) or (ad_grps is mapping) -%}
+            {%- if ad_grps is mapping -%}
+              {%- set found_set = [] -%}
+              {%- for _r, _rows in ad_grps.items() -%}
+                {%- for _g in (_rows or []) -%}
+                  {%- if _g is mapping -%}
+                    {%- set _gn = _g.get('setting') or _g.get('name') or '' -%}
+                    {%- if _g.get('found') is sameas true -%}
+                      {%- if _gn and _gn not in found_set -%}{%- set _ = found_set.append(_gn) -%}{%- endif -%}
+                    {%- elif _gn and _gn not in ad_missing -%}
+                      {%- set _ = ad_missing.append(_gn) -%}
+                    {%- endif -%}
+                  {%- endif -%}
+                {%- endfor -%}
+              {%- endfor -%}
+              {%- for _cg in (_portal_all_ad_groups | default([])) -%}
+                {%- if _cg not in found_set and _cg not in ad_missing -%}
+                  {%- set _ = ad_missing.append(_cg) -%}
+                {%- endif -%}
+              {%- endfor -%}
+            {%- endif -%}
+            {%- if ad_fresh and ad_groups_checked and (ad_missing | length) == 0 -%}
+              {%- set _ = out.append({'code': 'SA-PORTAL-47', 'phase': 'after', 'status': 'pass', 'blocking': false, 'observed': 'AD group refresh succeeded'}) -%}
+            {%- else -%}
+              {%- set ad_reasons = [] -%}
+              {%- if not ad_fresh -%}
+                {%- if (ad_age is number) and (ad_ttl is number) and (ad_ttl > 0) -%}
+                  {%- set _ = ad_reasons.append('cache stale (age ' ~ ad_age ~ 's >= TTL ' ~ ad_ttl ~ 's)') -%}
+                {%- else -%}
+                  {%- set _ = ad_reasons.append('reader cache expired or age/TTL unavailable') -%}
+                {%- endif -%}
+              {%- endif -%}
+              {%- if not ad_groups_checked -%}
+                {%- set _ = ad_reasons.append('per-group lookup results unavailable') -%}
+              {%- endif -%}
+              {%- if (ad_missing | length) > 0 -%}
+                {%- set _ = ad_reasons.append('groups not found: ' ~ (ad_missing | join(', '))) -%}
+              {%- endif -%}
+              {%- set _ = out.append({'code': 'SA-PORTAL-47', 'phase': 'after', 'status': 'warn', 'blocking': false,
+                                      'what': 'AD groups cache stale or group missing', 'fix': 'check AD group names, base DN, and wait for a fresh AD sync',
+                                      'cause': ad_reasons | join('; '), 'observed': ad_reasons | join('; ')}) -%}
+            {%- endif -%}
           {%- else -%}
-            {%- set _ = out.append({'code': 'SA-PORTAL-47', 'phase': 'after', 'status': 'skip', 'blocking': false, 'observed': 'AD refresh status unavailable'}) -%}
+            {%- set _ = out.append({'code': 'SA-PORTAL-47', 'phase': 'after', 'status': 'warn', 'blocking': false,
+                                    'what': 'AD groups reader cache not ready', 'fix': 'check journalctl -u site-portal-app and re-run check',
+                                    'cause': 'AD refresh status unavailable (configured: ' ~ (_portal_all_ad_groups | join(', ')) ~ ')', 'observed': 'AD refresh status unavailable'}) -%}
           {%- endif -%}
           {{ out }}
         _portal_after_summary:
           url: "{{ 'PASS  ' ~ portal_public_url ~ ' (healthz/TLS probed)' if ((_portal_after_healthz.rc | default(1)) == 0) else 'FAIL  /healthz failed' }}"
           card: "{{ (_portal_after_proxy.checks | selectattr('code', 'equalto', 'SA-PORTAL-42') | map(attribute='status') | first | default('skip') | upper) ~ '  ' ~ (_portal_after_proxy.checks | selectattr('code', 'equalto', 'SA-PORTAL-42') | map(attribute='observed') | first | default('')) }}"
-          ad: "{{ 'SKIP  no *_groups configured' if ((_portal_all_ad_groups | default([]) | length) == 0) else ('PASS  AD refresh ok' if _portal_after_ad.ok | default(none) is sameas true else ('FAIL  AD groups sync error' if _portal_after_ad.ok | default(none) is sameas false else 'SKIP  AD refresh status unavailable')) }}"
+          ad: >-
+            {%- if (_portal_all_ad_groups | default([]) | length) == 0 -%}
+              SKIP  no *_groups configured
+            {%- elif _portal_after_ad.get('ok') is sameas false -%}
+              FAIL  AD groups sync error
+            {%- elif _portal_after_ad.get('ok') is sameas true and (_portal_after_ad.get('fresh') is sameas true) and (_portal_after_ad.get('age') is number) and (_portal_after_ad.get('ttl') is number) and (_portal_after_ad.get('ttl') > 0) and (_portal_after_ad.get('age') >= 0) and (_portal_after_ad.get('age') < _portal_after_ad.get('ttl')) and ('missing_groups' in _portal_after_ad) and ((_portal_after_ad.get('missing_groups') or []) | length == 0) -%}
+              PASS  AD refresh ok
+            {%- else -%}
+              WARN  AD cache stale or group missing
+            {%- endif -%}
           wall_reports: "{{ (_portal_after_proxy.checks | selectattr('code', 'equalto', 'SA-PORTAL-48') | map(attribute='status') | first | default('skip') | upper) ~ '  ' ~ (_portal_after_proxy.checks | selectattr('code', 'equalto', 'SA-PORTAL-48') | map(attribute='observed') | first | default('')) }}"
           aap_stig: "{{ ('PASS  ' ~ (_portal_after_aap.account | default('ok')) ~ ' (Jinja=' ~ (_portal_after_aap.jinja | default('ok')) ~ ')') if (_portal_after_aap.aap | default('') == 'ok') else ('FAIL  ' ~ (_portal_after_aap.aap | default('AAP unreachable'))) }}"
           next_step: "{{ '' if (_portal_proxy_decision.existing_kept | default(false) | bool) else (('Paste ' ~ portal_config_dir ~ '/nginx-portal.conf above location /, reload nginx, then run Site portal - check.') if ((_portal_effective_way | default('A')) == 'C') else '') }}"

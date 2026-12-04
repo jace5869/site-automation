@@ -318,7 +318,7 @@ def ontap_live_payload(r):
         # a LUN volume is judged by its LUN (its datastore's used space, else the LUN's blocks written) - X.lun_fullness
         fsize, fused, src = X.lun_fullness(dict(e, ds_capacity=f.get("capacity"), ds_free=f.get("free")))
         vols.append({"address": e.get("address") or "", "cluster": e.get("cluster") or "", "svm": e.get("svm") or "", "volume": e.get("volume") or "",
-                     "lun": e.get("lun") or "", "luns": int(e.get("luns") or 0), "size": int(e.get("size") or 0), "used": int(e.get("used") or 0),
+                     "lun": e.get("lun") or "", "luns": int(e.get("luns") or 0), "size": int(e.get("size") or 0), "used": _opt(e.get("used")),
                      "aggr": e.get("aggr") or "", "aggr_free": _opt(e.get("aggr_free")), "datastore": ds, "ds_kind": f.get("kind") or "",
                      "full_size": int(fsize or 0), "full_used": None if fused is None else int(fused), "full_src": src if fused is not None else "unknown",
                      "thick": bool(e.get("lun_thick")),
@@ -326,7 +326,7 @@ def ontap_live_payload(r):
                      "offered": bool(t), "why": "" if t else "not in the survey's list (ontap_expand_max_choices)", "choice": t, "root": False})
     for x in lst.get("excluded") or []:
         vols.append({"address": x.get("address") or "", "cluster": x.get("cluster") or "", "svm": "" if x.get("svm") == "(node)" else x.get("svm") or "",
-                     "volume": x.get("volume") or "", "lun": "", "luns": 0, "size": int(x.get("size") or 0), "used": int(x.get("used") or 0),
+                     "volume": x.get("volume") or "", "lun": "", "luns": 0, "size": int(x.get("size") or 0), "used": _opt(x.get("used")),
                      "aggr": x.get("aggr") or "", "aggr_free": _opt(x.get("aggr_free")), "datastore": "", "ds_kind": "", "offered": False,
                      "full_size": int(x.get("size") or 0), "full_used": _opt(x.get("used")),
                      "full_src": "volume" if x.get("used") is not None else "unknown", "thick": False,

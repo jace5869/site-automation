@@ -2527,7 +2527,7 @@ window.SAOpenDownModal = function (wallData) {
     ov.setAttribute("aria-label", "Report nodes down to Teams");
     document.body.appendChild(ov);
   }
-  const title = (wallData.title || "ANCC") + (wallData.enclave ? " (" + wallData.enclave + ")" : "");
+  const title = (wallData.title || "Operations") + (wallData.enclave ? " (" + wallData.enclave + ")" : "");
   const totalVms = ds.vms_affected || nodes.reduce((a, n) => a + ((n.affected_vms || []).length), 0);
   const plainLines = [title + " \u2014 " + nodes.length + " node" + (nodes.length === 1 ? "" : "s") + " down" + (totalVms ? " (" + totalVms + " VMs affected)" : "")];
   const htmlParts = ["<p><strong>" + escapeHtml(title) + " &mdash; " + nodes.length + " node" + (nodes.length === 1 ? "" : "s") + " down" + (totalVms ? " (" + totalVms + " VMs affected)" : "") + "</strong></p><ul>"];
@@ -2587,7 +2587,7 @@ window.SAOpenDownModal = function (wallData) {
       cls: "pri", scope: "all",
       title: "Share all-down summary to Teams (picture card + text)",
       onShare: (btn, finish) => window.SAPortalCopy.shareToTeams({
-        plain, html: htmlStr, canvas: cv, filename: "ancc-nodes-down.png",
+        plain, html: htmlStr, canvas: cv, filename: "ops-nodes-down.png",
         button: btn, bar: fb, itemName: nodes.length + " down nodes", onDone: finish
       })
     });

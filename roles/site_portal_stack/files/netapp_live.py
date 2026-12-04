@@ -122,15 +122,18 @@ def model(run, vrows, arows, prow):
             roots += 1
             continue
         # 1.127.1: every volume and LUN the list read is on the page, however small (ontap_volume_min_gb is the health report's)
-        unknown = fsrc == "unknown"            # 1.130.0: a LUN whose use was not read - unknown, never the volume's numbers
-        fsize, fused = int(fsize or size or 0), int(fused if fused is not None else used or 0)
+        # 1.130.0 / 1.157.0: unknown usage (NULL or full_src == 'unknown') stays unknown, never 0% / ok
+        fsize = int(fsize or size or 0)
+        raw_fused = fused if fused is not None else used
+        unknown = (fsrc == "unknown") or (raw_fused is None) or (fsize <= 0)
+        fused_i = None if unknown else int(raw_fused)
         lname = (lun or "").rsplit("/", 1)[-1]
-        pct = round(100.0 * fused / fsize, 1) if fsize else 0.0
+        pct = round(100.0 * fused_i / fsize, 1) if (not unknown and fsize) else None
         vols.append({"k": "%s|%s|%s|%s" % (str(addr).lower(), svm, vol, lun or ""), "addr": addr, "c": cl, "svm": svm, "v": vol, "lun": lname,
                      "name": vol + (("/" + lname) if lun and int(luns or 0) > 1 else ""), "luns": int(luns or 0), "aggr": aggr,
                      "aggr_free": None if afree is None or int(afree) < 0 else int(afree), "ds": ds or "", "kind": kind or "", "thick": bool(int(thick or 0)),
-                     "vol_size": int(size or 0), "vol_used": int(used) if used is not None else None, "size": fsize, "used": None if unknown else fused, "pct": None if unknown else pct,
-                     "free": None if unknown else max(0, fsize - fused),
+                     "vol_size": int(size or 0), "vol_used": int(used) if used is not None else None, "size": fsize, "used": None if unknown else fused_i, "pct": None if unknown else pct,
+                     "free": None if unknown else max(0, fsize - fused_i),
                      "src": "use unknown" if unknown else SRC_WORD.get(fsrc or "volume", "volume used"),
                      "full_text": ("LUN" if lun else "volume") + " use unknown" if unknown else "%s %d%% %s" % ((fsrc or "volume"), int(round(pct)), "written" if fsrc == "LUN" else "used"),
                      "g": _f(g), "days": _f(days), "rate_why": rwhy or "", "st": "unknown" if unknown else (st or "ok"), "offered": bool(int(offered or 0)) and bool(choice),
@@ -140,10 +143,11 @@ def model(run, vrows, arows, prow):
     vols.sort(key=lambda v: (0 if v["ds"] else 1, -(2.0 if v["used"] is None else float(v["used"]) / v["size"] if v["size"] else 0.0), v["name"]))
     aggrs = []
     for (addr, name, cl, node, size, used, g, dlim, dfull, rwhy, st) in arows:
-        size, used = int(size or 0), int(used or 0)
-        known = size > 0                       # 1.130.0: size 0 = its use was not read (the writer's mark): unknown, never 0 %
-        aggrs.append({"addr": addr, "a": name, "c": cl, "node": node, "size": size, "used": used if known else None,
-                      "pct": round(100.0 * used / size, 1) if known else None, "free": size - used if known else None, "g": _f(g), "d97": _f(dlim),
+        size_i = int(size or 0)
+        known = size_i > 0 and used is not None  # 1.130.0 / 1.157.0: size 0 or used NULL = unknown, never 0 % / ok
+        used_i = int(used) if known else None
+        aggrs.append({"addr": addr, "a": name, "c": cl, "node": node, "size": size_i, "used": used_i,
+                      "pct": round(100.0 * used_i / size_i, 1) if known else None, "free": size_i - used_i if known else None, "g": _f(g), "d97": _f(dlim),
                       "full": _f(dfull), "rate_why": rwhy or "", "st": (st or "ok") if known else "unknown"})
     # 1.128.0 (user): an aggregate's status from its used % only (ontap_aggr_warn_pct / _crit_pct; the days until a limit
     # were always a guess) - worked out here too, so a run written by an older release reads the same; fullest first.

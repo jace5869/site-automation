@@ -548,6 +548,12 @@ def shape(objs, fleet=False):
                  "state": v.get("info.state") or "", "start": v.get("info.startTime") or "",
                  "end": v.get("info.completeTime") or ""}
              for t, i, v in objs if t == "Task"}
+    excluded_vms = set()
+    for t, i, v in objs:
+        if t == "VirtualMachine":
+            managed = (v.get("config.managedBy.extensionKey"), v.get("config.managedBy.type"))
+            if _bool(v.get("config.template")) or managed in (("VirtualCenter", "vcls-entity"), ("com.vmware.vim.eam", "cluster-agent")):
+                excluded_vms.add(("VirtualMachine", i))
     hosts, clusters, dss, vms = [], [], [], []
     for t, i, v in objs:
         if t == "HostSystem":
@@ -555,6 +561,7 @@ def shape(objs, fleet=False):
             par = v.get("parent")
             state = v.get("runtime.connectionState") or ""
             ok = state == "connected"
+            h_vm_refs = [r for r in v.get("vm") or [] if isinstance(r, tuple) and tuple(r) not in excluded_vms]
             row = {"name": v.get("name", i), "cluster": nm(par) if isinstance(par, tuple) and par[0] == "ClusterComputeResource" else "",
                    "version": str(v.get("config.product.fullName") or ""),
                    "overall": v.get("overallStatus"),
@@ -568,7 +575,7 @@ def shape(objs, fleet=False):
                    "tasks": [tasks[ref[1]] for ref in v.get("recentTask") or [] if isinstance(ref, tuple) and ref[0] == "Task" and ref[1] in tasks],
                    "cpu_pct": _pct(v.get("summary.quickStats.overallCpuUsage"), mhz * cores) if ok else None,
                    "mem_pct": _pct(v.get("summary.quickStats.overallMemoryUsage"), mem / 1048576.0) if ok else None,
-                   "vms": sorted(nm(r) for r in v.get("vm") or [] if isinstance(r, tuple)),
+                   "vms": sorted(nm(r) for r in h_vm_refs),
                    "datastores": sorted(nm(r) for r in v.get("datastore") or [] if isinstance(r, tuple))}
             hosts.append(row)
         elif t == "ClusterComputeResource":
@@ -591,12 +598,13 @@ def shape(objs, fleet=False):
                 es = str(ext or "").strip().lower()
                 if es and es not in vmfs_ext:
                     vmfs_ext.append(es)
+            ds_vm_refs = [r for r in v.get("vm") or [] if isinstance(r, tuple) and tuple(r) not in excluded_vms]
             dss.append({"name": v.get("name", i), "type": v.get("summary.type") or "", "capacity": _int(v.get("summary.capacity"), None),
                         "shared": _bool(v.get("summary.multipleHostAccess")),
                         "free": _int(v.get("summary.freeSpace"), None), "accessible": _bool(v.get("summary.accessible")),
-                        "hosts": sorted(nm(r) for r in v.get("host") or [] if isinstance(r, tuple)), "vms": len(v.get("vm") or []),
-                        "vm_ids": [r[1] for r in v.get("vm") or [] if isinstance(r, tuple)],
-                        "vm_names": sorted(nm(r) for r in v.get("vm") or [] if isinstance(r, tuple)),
+                        "hosts": sorted(nm(r) for r in v.get("host") or [] if isinstance(r, tuple)), "vms": len(ds_vm_refs),
+                        "vm_ids": [r[1] for r in ds_vm_refs],
+                        "vm_names": sorted(nm(r) for r in ds_vm_refs),
                         "nas_hosts": nas_hosts, "nas_path": str(info.get("nas_path") or v.get("info.nas.remotePath") or "").strip(),
                         "vmfs_extents": vmfs_ext})
         elif t == "VirtualMachine":

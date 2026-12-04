@@ -600,11 +600,11 @@ class FieldBugAndUnifiedShareChromeTests(unittest.TestCase):
         self.assertIn("srv01.corp.example.mil", row_clip[0].get("plain", ""), row_clip)
         self.assertEqual(cdp.js("window.__saJsErrors"), [])
 
-        # (2) Operations VI & NetApp page (/portal/ops Share modal)
+        # (2) Operations VI & NetApp page (1.157.0: Teams Share removed from dashboard; loads with zero JS errors)
         cdp.go(base + "/portal/ops?freeze=1")
         cdp.wait_js("document.querySelectorAll('#vi-netapp .vn-tile').length === 6")
-        cdp.js("Array.from(document.querySelectorAll('#vi-netapp button')).find(b => b.textContent.includes('Share')).click()")
-        cdp.wait_js("!document.getElementById('vn-teams-modal').hidden")
+        self.assertIsNone(cdp.js("document.getElementById('vn-teams-modal')"))
+        self.assertFalse(cdp.js("Array.from(document.querySelectorAll('#vi-netapp button')).some(b => b.textContent.includes('Share'))"))
         self.assertEqual(cdp.js("window.__saJsErrors"), [])
 
 

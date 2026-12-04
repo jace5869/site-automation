@@ -817,7 +817,7 @@ class Page(unittest.TestCase):
         self.assertNotIn("<script>", page)
         self.assertNotIn(" style=", page)
         self.assertRegex(page, r'<script src="/portal/static/vi-netapp.js\?v=[0-9a-f]{10}" defer></script>')
-        self.assertIn('<dialog class="dlg" id="dlg"', page)
+        self.assertNotIn('<dialog class="dlg" id="dlg"', page)
         for n in ("vi-netapp.js", "vi-netapp.css"):
             code, body, _h = get("/static/" + n)
             self.assertEqual(code, 200, n)
@@ -944,6 +944,46 @@ class DialogSubmit(unittest.TestCase):
         r, _t = self.submit("run")
         self.assertEqual(r["sent"]["job_type"], "run", r)
         self.assertEqual(r["label"], "Launch job")
+
+
+class UnknownUsageStaysUnknownTest(unittest.TestCase):
+    """1.157.0 A6: NULL / unread usage in DB writer and netapp_live stays unknown, never 0% / ok."""
+
+    def test_null_usage_stays_unknown_in_db_and_model(self):
+        # 1. site_ontap_live_db DDL allows NULL on used_b / full_used_b
+        ddl = ldb.ddl()
+        self.assertIn("used_b BIGINT NULL", ddl)
+        self.assertIn("full_used_b BIGINT NULL", ddl)
+
+        # 2. Full DB write -> rate_all -> netapp_live.read -> netapp_live.model preserves NULL & "unknown"
+        conn = Lite()
+        now = fx.at(0)
+        p, _t = payload(0.0, new=False, health=False, perf=False)
+        # Inject an aggregate and volume whose usage was NOT read (used=None)
+        p["aggrs"] = [dict(p["aggrs"][0], name="aggr_unk", used=None)]
+        p["volumes"] = [dict(p["volumes"][0], volume="vol_unk", lun="", used=None, full_used=None, full_source="unknown", expand_ok=False)]
+        rid, _v, _a, _pts, _parts = ldb.write(conn, now, 9999, 58, p, "NetApp - expand a volume", "ontap_expand_volume", fx.OPTS)
+        ldb.rate_all(conn, now, rid, fx.OPTS)
+        conn.commit()
+
+        cur = conn.cursor()
+        cur.execute("SELECT used_b, status FROM ontap_live_aggr WHERE aggr = ?", ("aggr_unk",))
+        ag_u, ag_st = cur.fetchone()
+        self.assertIsNone(ag_u)
+        self.assertEqual(ag_st, "unknown")
+        cur.execute("SELECT used_b, full_used_b, status FROM ontap_live_volume WHERE volume = ?", ("vol_unk",))
+        v_u, v_fu, v_st = cur.fetchone()
+        self.assertIsNone(v_u)
+        self.assertIsNone(v_fu)
+        self.assertEqual(v_st, "unknown")
+
+        m = nl.Database(lambda: conn, mark="?").read()
+        ag_m = next(a for a in m["aggrs"] if a["a"] == "aggr_unk")
+        self.assertIsNone(ag_m["pct"])
+        self.assertEqual(ag_m["st"], "unknown")
+        vol_m = next(v for v in m["volumes"] if v["v"] == "vol_unk")
+        self.assertIsNone(vol_m["pct"])
+        self.assertEqual(vol_m["st"], "unknown")
 
 
 if __name__ == "__main__":

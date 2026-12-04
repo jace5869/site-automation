@@ -86,6 +86,10 @@ elif step == "launch_raw":
 elif step == "decide":
     tok = token("/portal/approvals")
     out = post("/portal/api/approvals/%s/%s" % (args[0], args[1]), {}, tok, "https://" + host)
+elif step == "post_json":
+    tok = token(args[1]) if args[1] else ""
+    origin = args[3] if len(args) > 3 else "https://" + host
+    out = post(args[0], json.loads(args[2]), tok, origin)
 elif step == "wait":
     via = ("?via=" + args[1]) if len(args) > 1 else ""
     end, out = time.time() + 90, {}

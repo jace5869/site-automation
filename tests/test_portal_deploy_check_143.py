@@ -92,15 +92,31 @@ class SyntaxAndSchema(unittest.TestCase):
         env = NativeEnvironment(undefined=StrictUndefined)
         env.filters["bool"] = bool
         template = env.from_string(facts["_portal_after_checks"])
-        for refresh, expected in (({}, "skip"), ({"ok": True}, "pass"), ({"ok": False, "error": "LDAP failed"}, "fail")):
+        # No AD *_groups configured -> skip
+        rows_skip = template.render(_portal_after_healthz={"rc": 0}, _portal_after_proxy={"checks": []},
+                                    _portal_after_aap={"pick": {"on": True, "is_superuser": True}}, portal_check_jinja=False,
+                                    _portal_after_ad={}, _portal_all_ad_groups=[])
+        self.assertEqual({r["code"]: r for r in rows_skip}["SA-PORTAL-47"]["status"], "skip")
+
+        cases = (
+            ({}, "warn", "readers"),
+            ({"ok": True}, "warn", "expired"),
+            ({"ok": True, "fresh": False, "age": 500, "ttl": 420, "missing_groups": []}, "warn", "stale"),
+            ({"ok": True, "fresh": True, "age": 420, "ttl": 420, "missing_groups": []}, "warn", "stale"),
+            ({"ok": True, "fresh": True, "age": 12, "ttl": 420, "missing_groups": ["SG_Missing"]}, "warn", "SG_Missing"),
+            ({"ok": True, "fresh": True, "age": 12, "ttl": 420, "groups": {"readers": [{"setting": "readers", "found": False}]}}, "warn", "readers"),
+            ({"ok": True, "fresh": True, "age": 12, "ttl": 420, "missing_groups": []}, "pass", ""),
+            ({"ok": False, "error": "LDAP failed"}, "fail", "LDAP failed"),
+        )
+        for refresh, expected, want_substr in cases:
             rows = template.render(_portal_after_healthz={"rc": 0}, _portal_after_proxy={"checks": []},
                                    _portal_after_aap={"pick": {"on": True, "is_superuser": True}}, portal_check_jinja=False,
                                    _portal_after_ad=refresh, _portal_all_ad_groups=["readers"])
             checks = {r["code"]: r for r in rows}
             self.assertEqual(checks["SA-PORTAL-46"]["status"], "pass")
-            self.assertEqual(checks["SA-PORTAL-47"]["status"], expected)
-            if expected == "fail":
-                self.assertEqual(checks["SA-PORTAL-47"]["cause"], "LDAP failed")
+            self.assertEqual(checks["SA-PORTAL-47"]["status"], expected, "Failed for %r -> %r" % (refresh, checks["SA-PORTAL-47"]))
+            if want_substr:
+                self.assertIn(want_substr, checks["SA-PORTAL-47"].get("cause", ""))
 
     def test_error_line_redaction_and_cause(self):
         line = cf.format_error_line("SA-PORTAL-25")

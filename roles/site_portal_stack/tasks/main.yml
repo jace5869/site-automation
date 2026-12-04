@@ -510,6 +510,8 @@
       - (portal_wall_tile_shape | default('square') | string | lower | trim) in ['square', 'hex']
       - (portal_ops_board_area | default('country') | string | lower | trim) in ['country', 'site']
       - (portal_ops_board_owner_property | default('Owner') | string | trim) == '' or (portal_ops_board_owner_property | default('Owner') | string | trim) is match('^[A-Za-z_][A-Za-z0-9_]{0,63}$')
+      - portal_ops_alert_max_snooze_days | default(7) | int >= 1 and portal_ops_alert_max_snooze_days | default(7) | int <= 7
+      - portal_ops_alert_rate_per_minute | default(20) | int >= 1 and portal_ops_alert_rate_per_minute | default(20) | int <= 120
       - portal_wall_network_force is sequence and portal_wall_network_force is not string and portal_wall_network_force is not mapping
       - portal_wall_network_never is sequence and portal_wall_network_never is not string and portal_wall_network_never is not mapping
       - portal_wall_network_class is mapping
@@ -1340,6 +1342,8 @@
       PORTAL_OPS_ACTIONS: "{{ portal_ops_actions | bool | ternary('1', '0') }}"                                                          # 1.150.0
       PORTAL_OPS_MAINT_TEMPLATE: "{{ portal_ops_maint_template | default('VMware - host maintenance mode', true) | string | trim }}"                  # 1.150.0
       PORTAL_OPS_UNMANAGE_FLAG_HOURS: "{{ portal_ops_unmanage_flag_hours | default(8) | int | string }}"                                              # 1.150.0
+      PORTAL_OPS_ALERT_MAX_SNOOZE_DAYS: "{{ portal_ops_alert_max_snooze_days | default(7) | int | string }}"                                          # 1.157.0
+      PORTAL_OPS_ALERT_RATE_PER_MINUTE: "{{ portal_ops_alert_rate_per_minute | default(20) | int | string }}"                                         # 1.157.0
       PORTAL_WALL_ENCLAVE: "{{ portal_wall_enclave | default('', true) | string | trim }}"
       PORTAL_WALL_AUTH_RETRY_SECONDS: "{{ (portal_wall_auth_retry_minutes | int * 60) | string }}"
       PORTAL_WALL_FEEDBACK: "{{ '1' if portal_wall_feedback | bool else '0' }}"

@@ -131,12 +131,12 @@ class Settings(unittest.TestCase):
                     self.assertIn("static/%s?v=%s" % (name, sp.static_version(name)), page)
 
     def test_the_wall_page_carries_its_default_style_and_files(self):
-        # 1.153.0: VI & NetApp page replaces wall_page; Share loads before vi-netapp.js.
+        # 1.157.0: VI & NetApp page drops wall-share.js (Teams Share cut from dashboard); keeps vi-netapp assets.
         cfg = self.cfg(PORTAL_WALL_STYLE="map")
         page = sp.vi_netapp_page(cfg, "DOE.JANE", {"wall-share.js": "b" * 10})
-        for n in ("wall-share.js", "vi-netapp.js", "vi-netapp.css"):
+        for n in ("vi-netapp.js", "vi-netapp.css"):
             self.assertIn("static/" + n, page)
-        self.assertLess(page.index("wall-share.js"), page.index("vi-netapp.js"))                   # Share is there before the page draws
+        self.assertNotIn("wall-share.js", page)
         self.assertIn("wall-share.js", sp.WALL_STATIC)
         for n in ("wall-styles.js", "wall-styles.css"):
             self.assertNotIn(n, page)
@@ -225,11 +225,11 @@ class LookFiles(unittest.TestCase):
             self.assertNotIn("eval(", js, n)
 
     def test_cues_say_what_things_do(self):
-        # 1.153.0: VI & NetApp replaces wall-page.js; cues remain clear and offline
+        # 1.157.0: VI & NetApp keeps clear offline cues (Teams Share cut from dashboard).
         js = read(STATIC, "vi-netapp.js")
-        for cue in ("Share", "Read-only"):
+        for cue in ("Read-only", "Acknowledge", "Snooze"):
             self.assertIn(cue, js, cue)
-        for gone in ("Click: on stage", "Tiles turn over every", "click a row for its detail card"):       # Strata/Metro cues
+        for gone in ("Click: on stage", "Tiles turn over every", "click a row for its detail card", "Share to Teams"):
             self.assertNotIn(gone, js, gone)
         share = read(STATIC, "wall-share.js")
         self.assertIn("Share to Teams", share)

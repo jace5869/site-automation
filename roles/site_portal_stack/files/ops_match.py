@@ -11,8 +11,8 @@ SEV_RANK = {"critical": 0, "warning": 1, "unknown": 2, "ok": 3}
 ERRORS = {
     "SA-ANCC-01": ("Wall model unavailable", "The ops-center wall collector or model could not be read."),
     "SA-ANCC-02": ("Network map feed unavailable", "SolarWinds network map data is disabled, missing, or not yet read."),
-    "SA-ANCC-03": ("Invalid ANCC service/site source rule", "portal_wall_service_from and portal_wall_site_from must be group:<glob> or property:<name>."),
-    "SA-ANCC-04": ("Invalid ANCC service priority setting", "portal_wall_service_priority values must be 1, 2, or 3."),
+    "SA-ANCC-03": ("Invalid service/site source rule", "portal_wall_service_from and portal_wall_site_from must be group:<glob> or property:<name>."),
+    "SA-ANCC-04": ("Invalid service priority setting", "portal_wall_service_priority values must be 1, 2, or 3."),
     "SA-OPS-01": ("vCenter live inventory not read", "No current vCenter collector feed is available; ESXi hosts and datastores stay grey."),
     "SA-OPS-02": ("ONTAP live inventory not read", "No current ONTAP collector feed is available; datastore backing stays unmatched."),
 }

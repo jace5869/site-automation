@@ -18,6 +18,7 @@ Verifies:
 
 Placeholder data only (SITEA, SITEB, corp.example.mil, 192.0.2.x, 198.51.100.x).
 """
+import copy
 import io
 import json
 import os
@@ -439,7 +440,8 @@ class ViNetAppModelAndRoutesTests(unittest.TestCase):
         self.assertIn('data-nav-dd="ops"', html)
         self.assertIn("vi-netapp.js", html)
         self.assertIn("vi-netapp.css", html)
-        self.assertIn("wall-share.js", html)
+        self.assertNotIn("wall-share.js", html)
+        self.assertNotIn("ANCC", html)
         self.assertNotIn("<script>", html)
         # Menu order: VI & NetApp | Active Directory | Site map | Network map
         idx_vn = html.index(">VI &amp; NetApp<")
@@ -453,11 +455,47 @@ class ViNetAppModelAndRoutesTests(unittest.TestCase):
         self.assertIn('data-ops-url="/portal/ops"', html)
 
     def test_internal_health_reports_last_ad_refresh(self):
-        for last in (None, {"ok": True, "at": NOW}, {"ok": False, "at": NOW, "error": "LDAP read failed"}):
-            self.cfg.ad_groups = SimpleNamespace(last=last)
+        now_t = time.time()
+        cases = (
+            (SimpleNamespace(last=None, seconds=300, want={"readers": ["SG_Read"]}), None, False, ["SG_Read"]),
+            (
+                SimpleNamespace(
+                    last={"ok": True, "at": now_t - 10, "groups": {"readers": [{"setting": "SG_Read", "found": True}]}},
+                    seconds=300, want={"readers": ["SG_Read"]},
+                ),
+                True, True, [],
+            ),
+            (
+                SimpleNamespace(
+                    last={"ok": True, "at": now_t - 900, "groups": {"readers": [{"setting": "SG_Read", "found": True}]}},
+                    seconds=300, want={"readers": ["SG_Read"]},
+                ),
+                True, False, [],
+            ),
+            (
+                SimpleNamespace(
+                    last={"ok": True, "at": now_t - 10, "groups": {"readers": [{"setting": "SG_Read", "found": False}]}},
+                    seconds=300, want={"readers": ["SG_Read"]},
+                ),
+                True, True, ["SG_Read"],
+            ),
+            (
+                SimpleNamespace(
+                    last={"ok": False, "at": now_t - 5, "error": "LDAP read failed"},
+                    seconds=300, want={"readers": ["SG_Read"]},
+                ),
+                False, False, ["SG_Read"],
+            ),
+        )
+        for ag_obj, want_ok, want_fresh, want_missing in cases:
+            self.cfg.ad_groups = ag_obj
             code, _, body = self._req("GET", "/healthz", cn=None, address="127.0.0.1")
             self.assertEqual(code, 200)
-            self.assertEqual(json.loads(body)["ad_groups"], {k: (last or {}).get(k) for k in ("ok", "at", "error")})
+            ad_g = json.loads(body)["ad_groups"]
+            self.assertEqual(ad_g["ok"], want_ok)
+            self.assertEqual(ad_g["fresh"], want_fresh)
+            self.assertEqual(ad_g["missing_groups"], want_missing)
+            self.assertGreater(ad_g["ttl"], 0)
         self.assertEqual(self._req("GET", "/healthz", cn=None)[0], 403)
 
     def test_picker_reports_platform_admin(self):
@@ -493,23 +531,39 @@ class ViNetAppModelAndRoutesTests(unittest.TestCase):
                                             opts={"site_pattern": "^(SITE[A-Z])-"}, now=NOW)
             self.assertEqual(doc["alerts"]["p1"][0]["site"], site)
 
-    def test_fallback_requires_live_pair_and_network_backing(self):
+    def test_backed_by_live_only_shared_and_single_host(self):
+        # A2: "Backed by" strictly from LIVE LUN serial (shared OR single-host VMFS) or live NFS export+LIF IP; zero DB name fallback.
         view, _, nal = make_rich_fixture()
-        sources = view["sources"]
-        vc = sources["vc:vc01.sitea.corp.example.mil"]
-        sources = {"vc": vc, "na": sources["ontap:na-sitea-01"]}
-        del sources["na"]["snap"]["luns"]
+        vc = view["sources"]["vc:vc01.sitea.corp.example.mil"]
+        na = view["sources"]["ontap:na-sitea-01"]
         ds = next(d for d in vc["snap"]["datastores"] if d["name"] == "ds_sitea_app02")
-        for kind, cluster, shared, matched in (("VMFS", "na-sitea-01", True, True), ("VMFS", "other", True, False),
-                                               ("vsan", "na-sitea-01", True, False), ("VMFS", "na-sitea-01", False, False)):
-            ds.update(type=kind, shared=shared)
-            next(v for v in nal["volumes"] if v["ds"] == ds["name"])["c"] = cluster
-            doc = ops_model.build_ops_model({"sources": sources}, nal_shown=nal, now=NOW)
+
+        # Live LUNs present: BOTH shared=True and single-host shared=False VMFS match by LUN serial!
+        for shared in (True, False):
+            ds.update(type="VMFS", shared=shared)
+            doc = ops_model.build_ops_model({"sources": {"vc": vc, "na": na}}, nal_shown=nal, now=NOW)
             row = next(d for d in doc["datastores"] if d["name"] == ds["name"])
-            self.assertEqual(row["backed_by"]["matched"], matched)
-            if not matched:
-                self.assertFalse(row["expand"]["enabled"])
-                self.assertFalse(any(v["ds_id"] == row["id"] for v in doc["netapp"]["volumes"]))
+            self.assertTrue(row["backed_by"]["matched"], "shared=%s should match via live LUN serial" % shared)
+            self.assertEqual(row["backed_by"]["volume"], "vol_app_lun02")
+            self.assertNotIn("expand", row)
+
+        # vSAN / local never match even with DB rows
+        for kind in ("vsan", "local"):
+            ds.update(type=kind, shared=True)
+            doc = ops_model.build_ops_model({"sources": {"vc": vc, "na": na}}, nal_shown=nal, now=NOW)
+            row = next(d for d in doc["datastores"] if d["name"] == ds["name"])
+            self.assertFalse(row["backed_by"]["matched"])
+            self.assertEqual(row["vol_name"], "Not verified")
+
+        # Remove live LUNs -> NO cached DB name match fallback allowed (shows "Not verified")
+        ds.update(type="VMFS", shared=True)
+        na_no_luns = copy.deepcopy(na)
+        del na_no_luns["snap"]["luns"]
+        doc = ops_model.build_ops_model({"sources": {"vc": vc, "na": na_no_luns}}, nal_shown=nal, now=NOW)
+        row = next(d for d in doc["datastores"] if d["name"] == ds["name"])
+        self.assertFalse(row["backed_by"]["matched"])
+        self.assertEqual(row["vol_name"], "Not verified")
+        self.assertFalse(any(row["id"] in (v.get("ds_ids") or ()) for v in doc["netapp"]["volumes"]))
 
     def test_retired_urls_redirect_302_never_404(self):
         cases = [
@@ -552,7 +606,7 @@ class ViNetAppModelAndRoutesTests(unittest.TestCase):
             opts={"unmanage_flag_hours": 8, "ds_warn": 85, "ds_crit": 95, "aggr_warn": 85, "aggr_crit": 97},
             now=NOW, zone="Europe/Berlin", enclave="ENCLAVE-A",
             me={"can_run": False, "actions_enabled": False, "is_admin": False, "can_feedback": True},
-            expand_meta=nal_shown["expand"],
+            expand_url="/portal/actions/netapp_expand",
         )
 
         # Per-source data ages include vCenter, ONTAP live, ONTAP DB, SolarWinds
@@ -582,19 +636,25 @@ class ViNetAppModelAndRoutesTests(unittest.TestCase):
         ds_map = {d["name"]: d for d in doc["datastores"]}
         self.assertTrue(ds_map["ds_sitea_prod01"]["backed_by"]["matched"])
         self.assertIsNotNone(ds_map["ds_sitea_prod01"]["days"])
-        self.assertFalse(ds_map["ds_sitea_prod01"]["expand"]["enabled"])  # aggr1 > 97%
+        self.assertNotIn("expand", ds_map["ds_sitea_prod01"])
         self.assertTrue(ds_map["ds_sitea_app02"]["backed_by"]["matched"])
-        self.assertTrue(ds_map["ds_sitea_app02"]["expand"]["enabled"])
+        self.assertNotIn("expand", ds_map["ds_sitea_app02"])
         self.assertFalse(ds_map["ds_sitea_local"]["backed_by"]["matched"])
+        self.assertEqual(ds_map["ds_sitea_local"]["vol_name"], "Not verified")
 
-        # NetApp: aggrs + vols days-to-full, snap reserve overflow, Expand, SnapMirror, HA nodes, disks/spares, ONTAP drift, top-10 perf
+        # NetApp: aggrs + vols days-to-full, snap reserve overflow, plain expand link, SnapMirror, HA nodes, disks/spares, ONTAP drift, top-10 perf
         na = doc["netapp"]
+        self.assertEqual(na["expand_url"], "/portal/actions/netapp_expand")
+        self.assertEqual(na["expand_label"], "Expand: run NetApp - expand volume")
         self.assertEqual(na["snap_overflow_count"], 2)
         vol_map = {v["name"]: v for v in na["volumes"]}
         self.assertTrue(vol_map["vol_prod_sql01"]["snap_overflow"])
         self.assertGreater(vol_map["vol_prod_sql01"]["snap_pct"], 100)
-        self.assertFalse(vol_map["vol_prod_sql01"]["expand"]["enabled"])
-        self.assertFalse(vol_map["vol_app_lun02"]["expand"]["enabled"])
+        self.assertNotIn("expand", vol_map["vol_prod_sql01"])
+        self.assertNotIn("expand", vol_map["vol_app_lun02"])
+        self.assertEqual(vol_map["vol_app_lun02"]["lun_count"], 1)
+        self.assertEqual(vol_map["vol_app_lun02"]["lun_label"], "1 LUN")
+        self.assertEqual(vol_map["vol_app_lun02"]["lun_sev"], "ok")
         self.assertEqual(na["version_baseline"], "NetApp Release 9.14.1P6")
         self.assertEqual(na["version_drift_count"], 1)
         self.assertTrue(na["disks"]["available"])
@@ -652,10 +712,11 @@ class ViNetAppModelAndRoutesTests(unittest.TestCase):
             "g": 10.0, "days": 90.0, "st": "ok",
             "x": [{"lun": "lun_old", "href": "/portal/actions/expand?vol=vol_old"}], "off": "", "site": "SITEA",
         })
-        doc = ops_model.build_ops_model(view, fleet_snap=fleet, nal_shown=nal, now=NOW, expand_meta=nal["expand"])
+        doc = ops_model.build_ops_model(view, fleet_snap=fleet, nal_shown=nal, now=NOW)
         ds = next(d for d in doc["datastores"] if d["name"] == "ds_sitea_app02_collision")
         self.assertFalse(ds["backed_by"]["matched"])
-        self.assertFalse(ds["expand"]["enabled"])
+        self.assertEqual(ds["vol_name"], "Not verified")
+        self.assertNotIn("expand", ds)
         self.assertIsNone(ds["days"])
 
     def test_p1_02_ha_readiness_handles_report_db_no_takeover(self):
@@ -713,27 +774,22 @@ class ViNetAppModelAndRoutesTests(unittest.TestCase):
              "ds": "ds_lun_b", "size": 4 * TB, "used": 3.5 * TB, "pct": 87.5, "free": 0.5 * TB, "g": 40.0, "days": 12.0,
              "st": "warning", "x": [{"lun": "lun_b", "href": "/portal/actions/expand?lun=lun_b"}], "off": "", "site": "SITEA"},
         ])
-        doc = ops_model.build_ops_model(view, fleet_snap=fleet, nal_shown=nal, now=NOW, expand_meta=nal["expand"])
+        doc = ops_model.build_ops_model(view, fleet_snap=fleet, nal_shown=nal, now=NOW)
         rows = [v for v in doc["netapp"]["volumes"] if v["name"] == "vol_multi_lun"]
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["luns"], ["lun_a", "lun_b"])
+        self.assertEqual(rows[0]["lun_count"], 2)
+        self.assertEqual(rows[0]["lun_label"], "2 LUNs")
         self.assertEqual(rows[0]["pct"], 60.0)
         self.assertIsNone(rows[0]["days"])
-        self.assertFalse(rows[0]["expand"]["enabled"])
+        self.assertNotIn("expand", rows[0])
 
         for row in nal["volumes"][-2:]:
             row.update(vol_size=10 * TB, vol_used=10 * TB)
         doc = ops_model.build_ops_model({}, nal_shown=nal, now=NOW)
         db_vol = next(v for v in doc["netapp"]["volumes"] if v["name"] == "vol_multi_lun")
         self.assertEqual((db_vol["pct"], db_vol["days"], db_vol["sev"], db_vol["luns"]), (100, 0, "crit", ["lun_a", "lun_b"]))
-
-        # A cached volume-level choice still obeys the current aggregate limit.
-        nal["volumes"].append(dict(nal["volumes"][-1], lun="", x=[{"href": "/portal/actions/expand?vol=vol_multi_lun"}]))
-        for limit, enabled in ((97, True), (70, False)):
-            nal["run"]["opts"]["aggr_max_pct"] = limit
-            doc = ops_model.build_ops_model({}, nal_shown=nal, now=NOW)
-            vol = next(v for v in doc["netapp"]["volumes"] if v["name"] == "vol_multi_lun")
-            self.assertEqual(vol["expand"]["enabled"], enabled)
+        self.assertNotIn("expand", db_vol)
 
     def test_p1_06_db_volume_severity_includes_days_to_full(self):
         _, _, nal = make_rich_fixture()
@@ -996,11 +1052,16 @@ class ViNetAppChromeTests(unittest.TestCase):
         self.assertIn("sitea-legacy-db01", vm_txt)
         self.assertIn("vol_prod_sql01", vm_txt)
 
+        # A1: Plain expand link on VMware tab (no prefill, no Expand... button)
+        self.assertIn("Expand: run NetApp - expand volume", vm_txt)
+        self.assertFalse(cdp.js("!!document.querySelector('a[data-expand-ds]')"))
+        self.assertFalse(cdp.js("(document.querySelector('a[data-expand-link]').getAttribute('href') || '').includes('?')"))
+
         # 3. Reload without hash -> remembered #vmware tab stays selected!
         cdp.go(base + "/portal/ops?freeze=1")
         self.assertTrue(cdp.wait_js("document.querySelector('button[data-tab=\"vmware\"]').getAttribute('aria-selected') === 'true'", timeout=15))
 
-        # 4. NetApp tab via hash -> aggrs, snap overflow, SnapMirror, HA, disks, ONTAP drift, top-10 perf, Expand...
+        # 4. NetApp tab via hash -> aggrs, snap overflow, SnapMirror, HA, disks, ONTAP drift, top-10 perf, plain expand link
         cdp.go(base + "/portal/ops?freeze=1#netapp")
         self.assertTrue(cdp.wait_js("document.getElementById('vi-netapp').innerText.includes('Top-10 Volume Latency')", timeout=15))
         na_txt = cdp.js("document.getElementById('vi-netapp').innerText")
@@ -1008,7 +1069,9 @@ class ViNetAppChromeTests(unittest.TestCase):
         self.assertIn("Overflow", na_txt)
         self.assertIn("9.13.1P9", na_txt)
         self.assertIn("DRIFT", na_txt)
-        self.assertFalse(cdp.js("!!document.querySelector('a[data-expand-vol=\"vol_app_lun02\"]')"))
+        self.assertIn("Expand: run NetApp - expand volume", na_txt)
+        self.assertFalse(cdp.js("!!document.querySelector('a[data-expand-vol]')"))
+        self.assertFalse(cdp.js("(document.querySelector('a[data-expand-link]').getAttribute('href') || '').includes('?')"))
 
         # 5. What breaks tab -> 4 columns & interactive click
         cdp.go(base + "/portal/ops?freeze=1#whatbreaks")
@@ -1018,7 +1081,7 @@ class ViNetAppChromeTests(unittest.TestCase):
         self.assertIn("ds_sitea_prod01", wb_txt)
         self.assertIn("AD IMPACT", wb_txt)
 
-        # 6. Global search, Pin, Share to Teams modal, Feedback POST, TV mode
+        # 6. Global search, Pin, Feedback POST, NO Teams Share (A7), TV mode
         cdp.js("const i=document.getElementById('vn-global-q'); i.value='esx03'; i.dispatchEvent(new Event('input'));")
         self.assertTrue(cdp.wait_js("!document.getElementById('vn-search-banner').classList.contains('vn-hidden')", timeout=5))
         cdp.js("document.querySelector('button[data-tab=\"overview\"]').click()")
@@ -1034,25 +1097,22 @@ class ViNetAppChromeTests(unittest.TestCase):
         with open(fb_log, encoding="utf-8") as fh:
             fb_rows = [json.loads(ln) for ln in fh if ln.strip()]
         self.assertTrue(any(r.get("rating") == "useful" for r in fb_rows), fb_rows)
-        cdp.js("Array.from(document.querySelectorAll('button')).find(b => b.textContent.includes('Share')).click()")
-        self.assertTrue(cdp.wait_js("!document.getElementById('vn-teams-modal').hidden", timeout=5))
-        # P2 #27: Teams modal shows SAWallShare incident picture card + Save picture fallback
-        self.assertTrue(cdp.wait_js("!!document.querySelector('#vn-teams-modal img.shi')", timeout=5))
-        self.assertIn("Save picture", cdp.js("document.getElementById('vn-teams-modal').innerText"))
-        cdp.js("document.querySelector('#vn-teams-modal button').click()")
-        self.assertTrue(cdp.wait_js("document.getElementById('vn-teams-modal').hidden", timeout=5))
+        # A7: Teams Share completely removed from VI & NetApp dashboard
+        self.assertFalse(cdp.js("!!document.getElementById('vn-teams-modal')"))
+        self.assertFalse(cdp.js("Array.from(document.querySelectorAll('#vi-netapp button')).some(b => /share|teams/i.test(b.textContent))"))
         cdp.js("Array.from(document.querySelectorAll('button')).find(b => b.textContent.includes('TV Mode')).click()")
         self.assertTrue(cdp.js("document.documentElement.classList.contains('vn-tv-mode')"))
         cdp.js("Array.from(document.querySelectorAll('button')).find(b => b.textContent.includes('Exit TV')).click()")
         self.assertFalse(cdp.js("document.documentElement.classList.contains('vn-tv-mode')"))
 
-        # P2 #21: EMS events panel visible on NetApp tab
+        # A8: EMS events panel keeps worst KNOWN critical severity AND shows "1 cluster not read" separately
         cdp.js("document.querySelector('#vn-global-q').value=''; document.querySelector('#vn-global-q').dispatchEvent(new Event('input'));")
         cdp.js("document.querySelector('button[data-tab=\"netapp\"]').click()")
         self.assertTrue(cdp.wait_js("!!document.getElementById('vn-ems-panel')", timeout=5))
-        self.assertIn("disk.fail.reported", cdp.js("document.getElementById('vn-ems-panel').innerText"))
-
-        self.assertIn("Read error", cdp.js("document.getElementById('vn-ems-panel').innerText"))
+        ems_txt = cdp.js("document.getElementById('vn-ems-panel').innerText")
+        self.assertIn("disk.fail.reported", ems_txt)
+        self.assertIn("1 cluster not read", ems_txt)
+        self.assertEqual(cdp.js("document.querySelector('#vn-ems-panel [data-ems-sev]').getAttribute('data-ems-sev')"), "crit")
         self.assertIn("lun_app02", cdp.js("document.getElementById('vn-body').innerText"))
 
         # P2 #28: Pin Tab per tab (pin VMware, visit NetApp -> NetApp NOT pinned, reload restores VMware)
@@ -1233,23 +1293,20 @@ class ViNetAppChromeTests(unittest.TestCase):
         wb_txt = cdp.js("document.querySelector('#vn-body .vn-wb-summary').innerText")
         self.assertNotIn("WebB", wb_txt)
 
-        # P2 #30: Inspect on second inaccessible datastore (ds_a2) selects ds_a2 in What breaks
+        # P2 #30: Inspect on second inaccessible datastore (ds_a2) via Alert Workspace drawer jumps to ds_a2 in What breaks
         cdp.go(base + "/portal/ops?freeze=1#overview")
-        self.assertTrue(cdp.wait_js("document.querySelectorAll('.vn-alert-p1').length >= 2", timeout=10))
+        self.assertTrue(cdp.wait_js("document.querySelectorAll('.vn-aw-row[data-alert-key]').length >= 2", timeout=10))
         cdp.js("var q=document.getElementById('vn-global-q'); q.value='INACCESSIBLE'; q.dispatchEvent(new Event('input'))")
-        cdp.js("Array.from(document.querySelectorAll('.vn-alert-p1')).find(c => c.innerText.includes('ds_a2')).querySelectorAll('button')[1].click()")
+        cdp.js("Array.from(document.querySelectorAll('.vn-aw-row[data-alert-key]')).find(c => c.innerText.includes('ds_a2')).querySelector('.vn-aw-drbtn').click()")
+        self.assertTrue(cdp.wait_js("!document.getElementById('vn-alert-drawer').hidden && document.getElementById('vn-alert-drawer').innerText.includes('ds_a2')", timeout=5))
+        cdp.js("document.querySelector('#vn-alert-drawer [data-act=\"alert-jump\"]').click()")
         self.assertTrue(cdp.wait_js("location.hash === '#whatbreaks' && document.querySelector('#vn-body .vn-wb-summary').innerText.includes('ds_a2')", timeout=5))
 
-        # Summary of a search with no matching alerts is an OK card.
-        cdp.js("document.querySelector('button[data-tab=\"overview\"]').click(); q.value='absent-item'; q.dispatchEvent(new Event('input'))")
-        cdp.js("window.SAWallShare.open = function(host, payload){ window.sentSeverity = payload.sev; };"
-               "Array.from(document.querySelectorAll('button')).find(b => b.textContent.includes('Share')).click()")
-        self.assertEqual(cdp.js("window.sentSeverity"), "ok")
-        cdp.js("document.querySelector('#vn-teams-modal button').click()")
-
         # P1 #16: Refresh error after initial load shows alert banner and marks all feed badges stale (zero green badges)
+        cdp.js("document.querySelector('button[data-tab=\"overview\"]').click()")
+        self.assertTrue(cdp.wait_js("document.querySelectorAll('#vi-netapp .vn-tile').length === 6", timeout=5))
         fail_api[0] = True
-        cdp.js("Array.from(document.querySelectorAll('button')).find(b => b.textContent.includes('Now')).click()")
+        cdp.js("document.getElementById('vn-now-btn').click()")
         self.assertTrue(cdp.wait_js("!!document.getElementById('vn-refresh-err')", timeout=5))
         self.assertEqual(cdp.js("document.querySelectorAll('#vn-feeds .vn-age.ok').length"), 0)
         self.assertGreater(cdp.js("document.querySelectorAll('#vn-feeds .vn-age.stale').length"), 0)
