@@ -646,6 +646,110 @@ class ZtaUnitTests(unittest.TestCase):
             self.assertIn("Activity", rows[1])
 
 
+class ZtaImportVisibility1570(unittest.TestCase):
+    """1.157.0: field import saved 0 outcomes - every row "Unknown or missing pillar" (sheets named 'Users Pillar', Excel's
+    31-char cut 'Automation & Orchestrat Pillar'); the preview/apply now say which rows were left out and why."""
+    SHEETS = ["Users Pillar", "Device Pillar", "Application & Workload Pillar", "Data Pillar", "Network & Environment Pillar",
+              "Automation & Orchestrat Pillar", "Visibility & Analytics Pillar"]
+
+    def setUp(self):
+        self.mem = _MemSqlite()
+        self.store = zt.ZtaStore(lambda: self.mem)
+
+    def test_pillar_sheet_names_and_values(self):
+        want = ["Users", "Device", "Application & Workload", "Data", "Network & Environment", "Automation & Orchestration",
+                "Visibility & Analytics"]
+        self.assertEqual([zt.normalize_pillar(n) for n in self.SHEETS], want)
+        self.assertEqual(zt.normalize_pillar("Users Pillar"), "Users")
+        self.assertEqual(zt.normalize_pillar("Automation & Orchestrat Pillar"), "Automation & Orchestration")
+        self.assertEqual(zt.normalize_pillar("All Pillars"), "")          # not a pillar: rows need a Pillar column
+        self.assertEqual(zt.normalize_pillar("Pillar"), "")
+        self.assertEqual(zt.normalize_pillar("Dat"), "")                  # too short to count as a cut name
+        self.assertEqual(zt.normalize_pillar("Technology Owners"), "")
+
+    def test_field_workbook_imports_every_pillar_sheet(self):
+        hdr = ["Operational Activity", "Expected Outcome", "Status"]
+        sheets = [(n, hdr, [["Act %d" % i, "Out %d" % i, "Planned"]]) for i, n in enumerate(self.SHEETS)]
+        sheets.append(("All Pillars", ["Pillar"] + hdr,
+                       [["Users Pillar", "Act 0", "Out 0", "Planned"], ["Automation & Orchestrat Pillar", "Act 5", "Out 5", "Planned"]]))
+        sheets.append(("Technology Owners", ["Technology", "Service Owner"], [["Tool A", "Owner A"]]))
+        raw = zt.write_xlsx(sheets)
+        code, prev = self.store.preview_import(raw, "field.xlsx")
+        self.assertEqual(code, 200, prev)
+        self.assertEqual(prev["summary"]["errors"], 0, prev["skip_lines"])
+        self.assertEqual(prev["summary"]["new"], 7)
+        self.assertEqual(prev["skipped_rows"], 0)
+        code, res = self.store.apply_import(raw, "field.xlsx", "Importer", revision=prev["revision"])
+        self.assertEqual((code, res["new"], res["skipped_rows"], res["skip_lines"]), (200, 7, 0, []))
+        pillars = sorted(set(it["pillar"] for it in self.store.snapshot()["items"]))
+        self.assertIn("Automation & Orchestration", pillars)
+
+    def test_all_pillars_without_pillar_column_says_why(self):
+        hdr = ["Operational Activity", "Expected Outcome", "Status", "Target Level"]
+        raw = zt.write_xlsx([
+            ("All Pillars", hdr, [["A1", "O1", "Planned", "Target"], ["A2", "O2", "", ""], ["A3", "", "", ""]]),
+            ("Technology Owners", ["Technology", "Service Owner"], [["Tool A", "Owner A"]]),
+        ])
+        code, prev = self.store.preview_import(raw, "field.xlsx")
+        self.assertEqual(code, 200, prev)
+        self.assertEqual(prev["summary"]["new"], 0)
+        self.assertEqual(prev["skipped_rows"], 3)
+        self.assertTrue(prev["can_apply"])                  # the tech sheet alone makes it appliable: the field case
+        self.assertIn("All Pillars: 2 row(s) with an unknown or missing pillar ((blank))", "\n".join(prev["skip_lines"]))
+        self.assertIn("All Pillars: 1 row(s) half-filled", "\n".join(prev["skip_lines"]))
+        self.assertTrue(prev["skip_top"][0].startswith("2 row(s): unknown or missing pillar"))
+        code, res = self.store.apply_import(raw, "field.xlsx", "Importer", revision=prev["revision"])
+        self.assertEqual(code, 200, res)
+        self.assertEqual((res["new"], res["changed"], res["unchanged"], res["tech_new"]), (0, 0, 0, 1))
+        self.assertEqual(res["skipped_rows"], 3)
+        by = dict((s["name"], s) for s in res["sheets"])
+        self.assertEqual((by["All Pillars"]["total_rows"], by["All Pillars"]["skipped"]), (3, 3))
+        self.assertEqual(by["Technology Owners"]["new"], 1)
+        self.assertTrue(any("unknown or missing pillar" in l for l in res["skip_lines"]))
+
+    def test_invalid_status_and_level_examples(self):
+        hdr = ["Pillar", "Operational Activity", "Expected Outcome", "Status", "Target Level"]
+        rows = [["Users", "A%d" % i, "O%d" % i, "In Progress", "Target"] for i in range(5)]
+        rows += [["Users", "B1", "P1", "Planned", "Initial"], ["Users", "B2", "P2", "Done", ""], ["Users", "B3", "P3", "", ""]]
+        raw = zt.write_xlsx([("All Pillars", hdr, rows), ("Data", ["Operational Activity"], [["x"]])])
+        code, prev = self.store.preview_import(raw, "bad.xlsx")
+        self.assertEqual(code, 200, prev)
+        lines = "\n".join(prev["skip_lines"])
+        self.assertIn("All Pillars: 6 row(s) with an invalid status ('In Progress', 'Done')", lines)
+        self.assertIn("All Pillars: 1 row(s) with an invalid target level ('Initial')", lines)
+        self.assertIn("Data: not imported - missing required columns: Expected Outcome (1 row(s))", lines)
+        self.assertEqual(prev["skipped_rows"], 8)
+        self.assertFalse(prev["can_apply"])                 # a bad status still blocks Apply
+        self.assertEqual(prev["summary"]["new"], 1)
+
+    def test_status_examples_capped_at_three(self):
+        hdr = ["Pillar", "Operational Activity", "Expected Outcome", "Status"]
+        rows = [["Users", "A%d" % i, "O%d" % i, "S%d" % i] for i in range(6)]
+        _, prev = self.store.preview_import(zt.write_xlsx([("X", hdr, rows)]), "x.xlsx")
+        self.assertIn("6 row(s) with an invalid status ('S0', 'S1', 'S2') -", "\n".join(prev["skip_lines"]))
+
+
+@unittest.skipUnless(shutil.which("node"), "node required")
+class ZtaJsResult1570(unittest.TestCase):
+    """1.157.0: zta.js - the result panel (red: nothing saved, amber: rows left out) and the empty overview."""
+
+    def test_js_has_result_panel_and_empty_states(self):
+        js = open(os.path.join(FILES, "static", "zta.js")).read()
+        self.assertEqual(subprocess.run(["node", "--check", os.path.join(FILES, "static", "zta.js")]).returncode, 0)
+        for needle in ("function importResultLevel", "data-zta-result", "data-zta-empty", "0 of \" + total + \" outcomes match this scope",
+                       "No outcomes imported yet", "data-zta-skips", "Not imported: "):
+            self.assertIn(needle, js)
+        start = js.index("function importResultLevel")
+        fn = js[start:js.index("\n  }\n", start) + 4]
+        script = fn + """
+var r = [importResultLevel({new: 0, changed: 0, unchanged: 0, tech_new: 1, skipped_rows: 304}),
+         importResultLevel({new: 3, changed: 0, unchanged: 0, skipped_rows: 2}),
+         importResultLevel({new: 3, changed: 1, unchanged: 5, skipped_rows: 0})];
+process.stdout.write(r.join(","));"""
+        out = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(out.stdout, "err,warn,ok", out.stderr)
+
+
 class ZtaPortalHttpTests(unittest.TestCase):
     """End-to-end HTTP tests against site_portal.make_handler for roles, CSRF, audit, revoke, export, and escaping."""
 

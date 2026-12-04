@@ -67,12 +67,14 @@ Every edit, note, validation, revocation, and import writes one or more immutabl
    - Per-sheet counts of **New**, **Changed**, **Unchanged**, and **Errors**.
    - **Unmatched columns** (ignored safely).
    - **Bad statuses** with sheet name and row number (must be fixed before applying).
-3. Click **Apply import** to commit changes transactionally.
+   - 1.157.0: the banner is **red** when 0 outcomes would be saved and **amber** when rows are left out; **Not imported** sheets and the reasons rows are left out (with counts, the most first) are at the top.
+3. Click **Apply import** to commit changes transactionally. When no outcome was saved or rows were left out, a red/amber panel stays open with each sheet's counts and one line per reason (missing required columns, half-filled row, unknown pillar, invalid status or target level with example values).
+4. An empty **Overview** says why: **No outcomes imported yet** (with an Import button) or **0 of N outcomes match this scope** (with Clear scope).
 
 ### Matching, status normalization, and preservation rules
 
 - **Match key:** normalized `Operational Activity` + `Expected Outcome` (case-insensitive, collapsed whitespace). Re-importing the same file is idempotent (`0` new, `0` changed).
-- **Sheets recognized:** `All_Pillars`, one sheet per pillar (`Users`, `Application & Workload`, `Device`, `Data`, `Automation & Orchestration`, `Network & Environment`, `Visibility & Analytics`), and `Technology_Owners`.
+- **Sheets recognized:** `All_Pillars`, one sheet per pillar (`Users`, `Application & Workload`, `Device`, `Data`, `Automation & Orchestration`, `Network & Environment`, `Visibility & Analytics`), and `Technology_Owners`. A sheet or Pillar cell may add the word "Pillar" (`Users Pillar`), and a name Excel cut to 31 characters (`Automation & Orchestrat Pillar`) counts when it is the start of exactly one pillar's name. An `All Pillars` sheet needs a **Pillar** column.
 - **Status normalization:** splits embedded target dates from base statuses — for example, `Planned (Q2 FY27)` becomes status `Planned` and target date `Q2 FY27`. Valid base statuses are `Fully Met`, `Partially Met`, `Planned`, `Not Implemented`, `Not Applicable`, or blank (`Unpopulated`).
 - **Never overwritten by import:** `validated`, `validated_by`, `validated_at`, `validation_note`, and `zta_item_notes` are never altered by spreadsheet imports.
 

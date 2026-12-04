@@ -1556,6 +1556,16 @@ button.zta-kpi:hover {
   color: var(--critical);
 }
 
+/* 1.157.0: rows an import leaves out, its result, an empty overview */
+.zta-skip-list { margin: 6px 0 0; padding-left: 18px; overflow-wrap: anywhere; }
+.zta-skip-list li { margin: 2px 0; }
+.zta-skip-list li.zta-skip-why { font-weight: 600; }
+.zta-result strong, .zta-skips strong { display: block; }
+.zta-empty { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 12px 0; }
+.zta-empty .zta-btn { margin-left: auto; }
+.zta-tbl tr.zta-row-skipped td { color: var(--critical); }
+.zta-tbl td.zta-cell-err { color: var(--critical); font-weight: 600; }
+
 .zta-toast {
   position: fixed;
   bottom: 18px;

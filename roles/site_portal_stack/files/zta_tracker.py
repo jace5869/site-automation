@@ -296,8 +296,20 @@ _ITEM_HEADERS = {
 
 
 def normalize_pillar(raw):
+    """A pillar name as a workbook writes it -> the pillar ('' = none). 1.157.0: a trailing 'Pillar'/'Pillars' word is
+    dropped ('Users Pillar', a sheet 'Device Pillar'), and a name Excel cut to 31 characters ('Automation & Orchestrat
+    Pillar') counts when it is the start (6+ letters) of exactly one pillar's name."""
     t = norm_key_token(raw)
-    return _PILLAR_MAP.get(t, "")
+    if t in _PILLAR_MAP:
+        return _PILLAR_MAP[t]
+    t = re.sub(r"pillars?$", "", t)
+    if t in _PILLAR_MAP:
+        return _PILLAR_MAP[t]
+    if len(t) >= 6:
+        hits = set(p for k, p in _PILLAR_MAP.items() if k.startswith(t))
+        if len(hits) == 1:
+            return hits.pop()
+    return ""
 
 
 def normalize_status(raw_status, raw_target_date=""):
@@ -405,6 +417,90 @@ def normalize_pillar_list(raw):
         if p and p not in seen:
             seen.add(p)
             out.append(p)
+    return out
+
+
+def _new_skips():
+    """1.157.0: the rows of one sheet left out by an import, by reason (examples: up to 3 distinct values)."""
+    return {"half": 0, "technology": 0, "pillar": 0, "pillar_examples": [], "status": 0, "status_examples": [],
+            "level": 0, "level_examples": []}
+
+
+def _skip_example(skips, kind, value):
+    skips[kind] += 1
+    ex = skips[kind + "_examples"]
+    if len(ex) < 3 and value not in ex:
+        ex.append(value)
+
+
+def _skipped_rows(sheet):
+    """Rows of a sheet the import leaves out: all of them when the sheet is not imported."""
+    if sheet.get("kind") == "skipped":
+        return sheet.get("total_rows", 0)
+    sk = sheet.get("skips") or {}
+    return sum(sk.get(k, 0) for k in ("half", "technology", "pillar", "status", "level"))
+
+
+def import_skip_lines(sheets):
+    """1.157.0: an import's left-out rows, one line per sheet and reason - shown before Apply and after it."""
+    def ex(values):
+        return ", ".join("'%s'" % v if v else "(blank)" for v in values)
+    out = []
+    for s in sheets:
+        name = s.get("name", "")
+        if s.get("kind") == "skipped":
+            out.append("%s: not imported - missing required columns: %s (%d row(s))" % (
+                name, ", ".join(s.get("missing_columns") or []), s.get("total_rows", 0)))
+            continue
+        sk = s.get("skips") or {}
+        if sk.get("half"):
+            out.append("%s: %d row(s) half-filled - Operational Activity and Expected Outcome both needed" % (name, sk["half"]))
+        if sk.get("technology"):
+            out.append("%s: %d row(s) without a technology name" % (name, sk["technology"]))
+        if sk.get("pillar"):
+            out.append("%s: %d row(s) with an unknown or missing pillar (%s) - add a Pillar column or name the sheet after "
+                       "the pillar" % (name, sk["pillar"], ex(sk.get("pillar_examples") or [])))
+        if sk.get("status"):
+            out.append("%s: %d row(s) with an invalid status (%s) - expected Fully Met, Partially Met, Planned, Not "
+                       "Implemented, Not Applicable or blank" % (name, sk["status"], ex(sk.get("status_examples") or [])))
+        if sk.get("level"):
+            out.append("%s: %d row(s) with an invalid target level (%s) - expected Target or Advanced"
+                       % (name, sk["level"], ex(sk.get("level_examples") or [])))
+    return out
+
+
+_SKIP_REASONS = (("half", "half-filled (Operational Activity and Expected Outcome both needed)"),
+                 ("technology", "no technology name"),
+                 ("pillar", "unknown or missing pillar"),
+                 ("status", "invalid status"),
+                 ("level", "invalid target level"))
+
+
+def import_skip_top(sheets):
+    """1.157.0: the reasons rows are left out over all sheets, the most first: ['304 row(s): unknown or missing pillar
+    ('', 'Users Pillar') - 8 sheet(s): ...']."""
+    agg = {}
+    for s in sheets:
+        if s.get("kind") == "skipped":
+            key = "sheet not imported (missing required columns: %s)" % ", ".join(s.get("missing_columns") or [])
+            x = agg.setdefault(key, {"n": 0, "sheets": [], "ex": []})
+            x["n"] += s.get("total_rows", 0)
+            x["sheets"].append(s.get("name", ""))
+            continue
+        sk = s.get("skips") or {}
+        for k, label in _SKIP_REASONS:
+            if sk.get(k):
+                x = agg.setdefault(label, {"n": 0, "sheets": [], "ex": []})
+                x["n"] += sk[k]
+                x["sheets"].append(s.get("name", ""))
+                for v in sk.get(k + "_examples") or []:
+                    if len(x["ex"]) < 3 and v not in x["ex"]:
+                        x["ex"].append(v)
+    out = []
+    for label, x in sorted(agg.items(), key=lambda kv: (-kv[1]["n"], kv[0])):
+        ex = (" (%s)" % ", ".join("'%s'" % v if v else "(blank)" for v in x["ex"])) if x["ex"] else ""
+        names = x["sheets"][:4] + (["+%d more" % (len(x["sheets"]) - 4)] if len(x["sheets"]) > 4 else [])
+        out.append("%d row(s): %s%s - %d sheet(s): %s" % (x["n"], label, ex, len(x["sheets"]), ", ".join(names)))
     return out
 
 
@@ -1847,6 +1943,7 @@ class ZtaStore(object):
                     **report, "kind": "skipped", "new_count": 0, "changed_count": 0, "unchanged_count": 0,
                     "error_count": 1, "bad_statuses": [], "missing_columns": missing,
                     "errors": [{"row": 1, "error": "Missing required columns: " + ", ".join(missing)}],
+                    "skips": _new_skips(),
                 })
                 continue
 
@@ -1888,6 +1985,7 @@ class ZtaStore(object):
                                         (cut_columns[idx], sname, r_no, _idx_to_col_letters(idx)))
                 return values
 
+            skips = _new_skips()
             if is_tech_sheet:
                 new_c = chg_c = unc_c = err_c = 0
                 errs = []
@@ -1898,6 +1996,7 @@ class ZtaStore(object):
                     if not rec.get("technology"):
                         err_c += 1
                         errs.append({"row": r_no, "error": "Missing technology name"})
+                        skips["technology"] += 1
                         continue
                     tk = rec["technology"].casefold()
                     prev = existing_tech_by_name.get(tk)
@@ -1916,7 +2015,7 @@ class ZtaStore(object):
                 sheet_reports.append({
                     **report, "kind": "technology_owners",
                     "new_count": new_c, "changed_count": chg_c, "unchanged_count": unc_c, "error_count": err_c,
-                    "bad_statuses": [], "errors": errs[:30],
+                    "bad_statuses": [], "errors": errs[:30], "skips": skips,
                 })
                 continue
 
@@ -1936,6 +2035,7 @@ class ZtaStore(object):
                 if not op_act or not exp_out:
                     err_c += 1
                     errs.append({"row": r_no, "error": "Both Operational Activity and Expected Outcome are required"})
+                    skips["half"] += 1
                     continue
 
                 mk = match_key_for(op_act, exp_out)
@@ -1946,6 +2046,7 @@ class ZtaStore(object):
                 if not pillar:
                     err_c += 1
                     errs.append({"row": r_no, "error": "Unknown or missing pillar '%s'" % clean_str(raw.get("pillar", ""), 64)})
+                    _skip_example(skips, "pillar", clean_str(raw.get("pillar", ""), 64))
                     continue
 
                 status, target_date, st_err = normalize_status(raw.get("status", ""), raw.get("target_date", ""))
@@ -1954,12 +2055,14 @@ class ZtaStore(object):
                     bs = {"sheet": sname, "row": r_no, "activity": op_act[:80], "raw_status": clean_str(raw.get("status", ""), 80), "error": st_err}
                     bad_statuses.append(bs)
                     bad_statuses_all.append(bs)
+                    _skip_example(skips, "status", clean_str(raw.get("status", ""), 80))
                     continue
 
                 level, lv_err = normalize_target_level(raw.get("target_level", ""))
                 if lv_err:
                     err_c += 1
                     errs.append({"row": r_no, "error": lv_err})
+                    _skip_example(skips, "level", clean_str(raw.get("target_level", ""), 64))
                     continue
 
                 comps = normalize_components(raw.get("components", ""))
@@ -2043,7 +2146,7 @@ class ZtaStore(object):
             sheet_reports.append({
                 **report, "kind": "items",
                 "new_count": new_c, "changed_count": chg_c, "unchanged_count": unc_c, "error_count": err_c,
-                "bad_statuses": bad_statuses[:50], "errors": errs[:30],
+                "bad_statuses": bad_statuses[:50], "errors": errs[:30], "skips": skips,
             })
 
         # Deduplicated summary across all item sheets
@@ -2084,6 +2187,9 @@ class ZtaStore(object):
             "column_warning": _MISSING_COLUMN_WARNING if any(s["no_field_columns"] for s in sheet_reports) else "",
             "bad_statuses": bad_statuses_all[:50],
             "sample_changes": sample_changes,
+            "skip_lines": import_skip_lines(sheet_reports),
+            "skip_top": import_skip_top(sheet_reports),
+            "skipped_rows": sum(_skipped_rows(s) for s in sheet_reports),
             "can_apply": (dedup_new + dedup_chg + dedup_unc + tech_new + tech_chg + tech_unc) > 0 and len(bad_statuses_all) == 0,
             "_parsed_items": parsed_items,
             "_parsed_tech": parsed_tech,
@@ -2235,6 +2341,13 @@ class ZtaStore(object):
                     "tech_new": tech_ins,
                     "tech_changed": tech_upd,
                     "errors": plan["summary"]["errors"],
+                    # 1.157.0: what each sheet came to, and every row left out, one line per reason
+                    "sheets": [{"name": s["name"], "kind": s["kind"], "total_rows": s["total_rows"], "new": s["new_count"],
+                                "changed": s["changed_count"], "unchanged": s["unchanged_count"], "skipped": _skipped_rows(s)}
+                               for s in plan["sheets"]],
+                    "skip_lines": plan["skip_lines"],
+                    "skip_top": plan["skip_top"],
+                    "skipped_rows": plan["skipped_rows"],
                 }
             finally:
                 self._close(conn, is_sqlite, rollback=True)
