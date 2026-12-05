@@ -169,6 +169,8 @@ class Catalog(unittest.TestCase):
                 for p, k in parents:
                     if (w["name"], k) == ("Fix with approval (ACT)", "failure"):
                         continue                  # ACT's fix: no gate (its check hands on an analysis for every host)
+                    if (w["name"], n["id"], k) == ("Horizon - host maintenance (workflow)", "back", "always"):
+                        continue                  # 1.157.2: after the acting start (not a check), always - the end brings back what it took
                     self.assertEqual(k, "success", "%s: approval %s after a %s link" % (w["name"], n["id"], k))
                 # only an approved step after it (on success = approved)
                 for k in ("failure", "always"):

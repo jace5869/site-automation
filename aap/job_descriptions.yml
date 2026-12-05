@@ -1212,7 +1212,8 @@ workflows:
       - id: approve
         approval: {name: "Start the host maintenance?", timeout: 28800, description: ""}
         success: [start]
-      - {id: start, template: "Horizon - host maintenance start", success: [back]}
+      # always (1.157.2): a start that failed part way still reaches the end, which brings back exactly the desktops it took
+      - {id: start, template: "Horizon - host maintenance start", always: [back]}
       - id: back
         approval: {name: "Is the host back?", timeout: 0, description: ""}
         success: [end]

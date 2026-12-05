@@ -97,13 +97,27 @@ your rotation. Then, in Horizon Console, **Settings → Administrators**:
     **Manage Machine** puts desktops into and out of maintenance mode
 
   Give it on the access group of the pools the jobs may change, or on `/` for all of them.
-  Privilege names differ a little between releases: pick the closest ones your Console lists.
+  Privilege names differ a little between releases: pick the closest ones your Console lists. The API's own
+  privilege keys (the swagger), to compare with what your Console calls them:
+
+  | Job | API privilege key |
+  |---|---|
+  | host maintenance start / end (maintenance mode) | `MACHINE_MAINTENANCE` |
+  | image push | `POOL_SVI_IMAGE_MANAGEMENT` |
+  | fix: remove a desktop | `MACHINE_MANAGEMENT` (and `POOL_MANAGEMENT`) |
+  | session cleanup, user help (log off, disconnect), messages | `MACHINE_MANAGE_VDI_SESSION` |
+
+  The API test runs with the account of its credential: the counts it prints are what that account sees
+  (its access groups) - compare them with Horizon Console.
 
 Two accounts, each with one credential, keep the reports read-only: a read-only one for the reports
 and the API test, the other for the jobs that act. One account with the second role also works.
 
 From the execution environment, the Connection Server (or the load balancer in front of the
-Connection Servers) must answer on **443**. Its certificate must be trusted by the execution
+Connection Servers) must answer on **443**, over **https** (an `http://` address is refused, `SA-HZ-01`). Behind
+a load balancer, give one Connection Server's name, or a VIP with persistence (sticky sessions): a job keeps the
+load balancer's cookie and logs in again once when another Connection Server does not take its token. One
+credential reads one pod: with Cloud Pod Architecture, the jobs see the local pod's sessions, not the global ones. Its certificate must be trusted by the execution
 environment (your DoD CA in the EE, docs/EXECUTION_ENVIRONMENT.md), or set `horizon_ca_path`.
 
 ## Step 2. The credential type and the credentials
@@ -208,7 +222,10 @@ path. Its approval then shows no NEEDS APPROVAL line, and the fix job refuses wi
   (`missing_in_vcenter`). Its record is removed (`horizon_fix_ghost_action`; `""` leaves it for a
   person).
 - **Stuck**: in a passing state (being made, customized, deleted, maintenance, waiting for the agent)
-  for `horizon_stuck_hours` (4) or more, counted from when it was made or its last maintenance.
+  for `horizon_stuck_hours` (4) or more, counted from when it was made or its last maintenance (its
+  age, not the time in that state: Horizon gives no time a state began - an old desktop that has just
+  started customizing counts as stuck at once, so keep `horizon_fix_stuck_actions` empty unless you
+  want that).
   Listed for a person unless `horizon_fix_stuck_actions` names an action for that state, e.g.
   `{CUSTOMIZING: recover}`.
 
@@ -216,7 +233,11 @@ path. Its approval then shows no NEEDS APPROVAL line, and the fix job refuses wi
 - **Recover** (`horizon_fix_default_action`): the instant clone is deleted and made again from the
   pool's image.
 - **By state** (`horizon_fix_actions`): another action for some states, `restart` for
-  `AGENT_ERR_NEED_REBOOT` by default.
+  `AGENT_ERROR_NEEDS_REBOOT` by default. The states are Horizon's own names (`AGENT_ERROR_*`, 1.157.2); an
+  older `AGENT_ERR_*` name in your settings still works.
+- **Remove** takes Horizon's record of the desktop away. For instant and linked clones Horizon deletes the
+  VM with it (it must); for a full clone or a manual pool the VM stays in vCenter (record only) - delete it
+  there by hand if it should go. One request per pool.
 - **Held back for a person**:
   - a desktop with a session on it
   - one in a protected pool
@@ -232,6 +253,11 @@ path. Its approval then shows no NEEDS APPROVAL line, and the fix job refuses wi
     `horizon_clone_error_kinds`, e.g. `{security_agent: "carbon black|tanium"}`.
   - one in a pool that is not instant clones (recover is for instant clones)
   - `remove` of a desktop assigned to a user
+  - `rebuild` of a desktop assigned to a user in a **dedicated** pool (a full clone's rebuild deletes its
+    disk and the user's data on it)
+  - `rebuild` or `remove` when Horizon did not say the pool's source or user assignment (`SA-HZ-05`)
+  - **AD status unknown**: when the AD domains could not be read, or gave no status, every recover and
+    rebuild waits as if AD were down (`SA-HZ-04`)
   - anything over `horizon_fix_max` (20 per run)
 
 The fix job after the approval makes every one of these checks again on what Horizon says then: if
@@ -319,7 +345,13 @@ It also prints any warnings, such as Horizon flagging the VM or the same image b
 
 The plan reaches the push job as the job artifact `horizon_push_plan` (on the plan job: **Details** >
 **Artifacts**). The push job reads each pool again and schedules exactly the approved push. A start time that has
-passed by the approval starts in a minute. Progress is in Horizon Console (the pool's **Summary**),
+passed more than 5 minutes before the push job runs schedules **nothing** (`SA-HZ-02`): plan it again with a
+new `horizon_push_start` (with `FORCE_LOGOFF`, a late approval would otherwise log every user off in the
+day). No start: as soon as the push job runs. Each pool keeps its own vTPM setting: the plan reads it
+(`provisioning_settings.add_virtual_tpm`, the *vTPM (kept)* column) and the push sends it; a pool whose
+setting Horizon does not give stops the plan (`SA-HZ-03`). The datastores' free space is checked only on
+Horizon 2609 and later (its monitor gives datastore IDs); before, the plan says it was not checked.
+Progress is in Horizon Console (the pool's **Summary**),
 and the next health report shows a failed push in red.
 
 ## User help (the service desk)
@@ -334,14 +366,18 @@ Desktop: w11-002 (pool IC-Win11) is CONNECTED
 ```
 
 Then, with `horizon_user_action`:
-- **logoff**: all their sessions; a locked one too, `horizon_session_forced_logoff`
+- **logoff**: all their sessions; a locked one too, `horizon_session_forced_logoff` (Horizon's `forced=true`:
+  a disconnected session is usually locked, and without it Horizon refuses the logoff)
 - **disconnect**: their connected sessions
 - **reset**: their desktops, like the power button
 - **restart**: their desktops; the OS shuts down first
 - **recover**: their instant-clone desktops, made again from the image
 
 It never acts on a desktop another user has a session on, nor on a desktop or session in a
-protected pool. The domain counts: `LAB\jdoe` is never `CORP\jdoe` - when Horizon knows no such
+protected pool. An application session has no pool, only a farm: the farm's name counts against
+`horizon_protected_pools` too. On Horizon 2512 and later a restart's request is `{machineIds}` (before, a
+list): the job tells the release from the API versions it answers, and sends nothing when it cannot
+(`SA-HZ-10`). The domain counts: `LAB\jdoe` is never `CORP\jdoe` - when Horizon knows no such
 user in that domain, the job says which domains have one. When Horizon's AD user search does not
 answer, the job stops rather than guess by the name a session carries. A user with no session and
 no desktop is usually not entitled to a pool: the job says where to look.
@@ -358,8 +394,11 @@ It never logs off sessions in these:
 - `horizon_session_cleanup_exclude_pools`
 - `horizon_session_cleanup_exclude_users`, given as login names or SIDs
 
-Nor a session whose disconnect time Horizon does not give. It sends no message first: no one sees a
-message in a disconnected session.
+Nor a session whose disconnect time Horizon does not give, nor one in neither a pool nor a farm. An
+application session's farm counts against both pool lists. Right before the logoff the sessions are read
+again: a user who reconnected meanwhile is left alone (*reconnected since the first look*). It sends no
+message first: no one sees a message in a disconnected session. `Limit` has no effect on the Horizon
+templates (they talk to the API from the controller); `site_exclude_hosts` counts in the desktops check only.
 
 Run it as Check first. Then schedule it, e.g. every night at 02:00. For a list only, set
 `horizon_session_cleanup_report_only: true`.
@@ -505,7 +544,7 @@ host back?* has no timeout. The steps below are the manual way.
    |  Run on success
    v
 [Horizon - host maintenance start]
-   |  Run on success
+   |  Always (1.157.2)
    v
 [Approval]  "Is the host back?"
    |  Run on success
@@ -520,7 +559,7 @@ Before you put an ESXi host into maintenance mode in vCenter:
    - `horizon_maint_message`: textarea, optional. What the users on its desktops read; empty = no
      message. The default asks them to save their work and log off in 15 minutes.
 2. Nodes: *Horizon - host maintenance plan* → **Run on success** → **Approval** (`Start the host
-   maintenance?`) → **Run on success** → *Horizon - host maintenance start* → **Run on success** →
+   maintenance?`) → **Run on success** → *Horizon - host maintenance start* → **Always** →
    **Approval** (`Is the host back?`, no timeout) → **Run on success** → *Horizon - host maintenance end*.
 
 The plan lists the host's desktops (as Horizon has them: each desktop's ESXi host), the free ones that
@@ -529,8 +568,12 @@ and what is held back: a desktop in a protected pool, a desktop with a session o
 message; run the whole workflow again (plan, approval, start) to put it in maintenance once free - the start job alone only takes the planned desktops). A host Horizon has no
 desktop on stops the plan.
 
-After the approval the start job reads the desktops again, sends the message to the sessions on the
-host's desktops now, and puts the planned desktops still free into maintenance mode. Then put the
+After the approval the start job reads the desktops again, puts the planned desktops still free into
+maintenance mode (Horizon's `machines/action/enter-maintenance`), and only then sends the message to the
+sessions on the host's desktops now - when Horizon took none of the desktops, no message goes out
+(`SA-HZ-07`); a refused message is a warning, not a failure. The list of the desktops Horizon took is
+handed on before the report, and the workflow goes on to *Is the host back?* even when the start job
+failed part way (**Always**), so the end job brings back exactly those. Then put the
 host into maintenance in vCenter (DRS moves the running desktops). When the host is back, approve
 `Is the host back?`: the end job brings out of maintenance mode only the desktops the start job put there
 (the start job hands their list on, `horizon_maint_done`), wherever DRS moved them; a desktop someone put in
@@ -557,6 +600,48 @@ the host's maintenance mode: run `IcMaint.cmd -vc <vcenter> -uid <user> -hostNam
 
 They stay green when they find problems: the report says what. With `horizon_health_fail: true` the job turns **red** when it finds a problem: put a notification on the template (its **Notifications** tab: on failure) to hear about it. The *ServiceNow tickets* job does not take this report's results - it only works after the checks that hand it findings ([JOB_TEMPLATES.md](JOB_TEMPLATES.md), "What one job hands to the next"). To email them, set `report_email_to`
 on the template ([EMAIL_REPORTS.md](EMAIL_REPORTS.md)).
+
+## Try in Check mode first
+
+The Horizon jobs were built against a fake Horizon (`tests/horizon/hzmock.py`) that follows the public API
+(the swagger of Horizon 2012 to 2609), not against a real pod. Before the first real run, run these in your
+enclave as they are (read-only) or with Job type **Check**, and compare with Horizon Console:
+
+1. *Horizon - API test*: which version each path answers (expect monitor v4 on 2512 and later, inventory
+   v9 machines).
+2. *Horizon - sessions report* with `horizon_page_size: 5`: the session count equals Console's (the pages
+   survive the proxy).
+3. *Horizon - health report*: the AD domain and ESXi host rows show real statuses, not empty or "OK".
+4. *Horizon - desktops check*, the *Desktops by state* table: the state names on your build (`AGENT_ERROR_*`).
+5. *Horizon - image push plan* in Check: each pool's vTPM and datacenter in the artifacts; in swagger-ui on
+   your build, the push-image description of the vTPM default.
+6. *Horizon - logon times report*: the timing rows come back.
+7. *Horizon - sessions report* artifacts: `user_name` and `disconnected_time` are there.
+8. Swagger-ui (`https://<connection-server>/rest/swagger-ui.html`): `machines/action/enter-maintenance`,
+   logoff's `forced`, the `machines/action/restart` body (a list, or `{machineIds}` on 2512 and later),
+   whether `ad-users-or-groups` v4 lists take `filter`, and whether you have `global-sessions` (Cloud Pod).
+9. Behind a load balancer: a token from one Connection Server used at another (or through the VIP).
+10. A DELETE with a JSON body passes your proxy/WAF: try *fix the approved desktops* on a test desktop.
+11. The classified AAP: `site_enclave: classified` is set in its `all.yml` (docs/ENCLAVES.md).
+12. *Horizon - health report*: any Connection Server service `NOT_IN_USE` is listed as not in use, not red.
+
+## Troubleshooting
+
+Each coded stop is one line in the job's output; the causes and the fix:
+
+| Code | What it means | What to do |
+|---|---|---|
+| `SA-HZ-01` | the credential's Connection Server URL is `http://` (not to this machine), or carries `user:password@` | write it `https://<connection-server>`, the login in the credential's own fields |
+| `SA-HZ-02` | the approved push window (`horizon_push_start`) passed more than 5 minutes before the push job ran: nothing was scheduled | run the image push workflow again with a new start |
+| `SA-HZ-03` | Horizon did not give a pool's vTPM setting (`provisioning_settings.add_virtual_tpm`): the push would have to guess, so the plan stops | push that pool in Horizon Console, or check the API version that answers (API test) |
+| `SA-HZ-04` | the AD domains' status could not be read, or gave no per-server status: every recover and rebuild waits | give the account read on the AD domains monitor (Step 1); the API test shows the answer |
+| `SA-HZ-05` | Horizon did not say a pool's source or user assignment: rebuild and remove are held | fix the desktop by hand; the API test shows which pool version answered |
+| `SA-HZ-06` | Horizon gave no result for a desktop or session (no answer, or the answer left the ID out): whether it was done is not known | look in Horizon Console before running the job again; it is never recorded as done |
+| `SA-HZ-07` | the host maintenance start: Horizon took none of the desktops into maintenance mode, so no message went to the users | the report has Horizon's reason per desktop; fix it and run the workflow again |
+| `SA-HZ-08` | a list answered with one record: a proxy or another API in the way | the credential's URL must be the Connection Server (or its load balancer) |
+| `SA-HZ-09` | `horizon_message_pools` matches every pool while `horizon_message_all` is false | to message everyone set `horizon_message_all: true`, else name fewer pools |
+| `SA-HZ-10` | the release could not be told (machines did not answer), so restart's request shape is unknown: nothing sent | give the account read on machines (Step 1); the API test shows it |
+| `SA-HZ-11` | `horizon_ca_path` is not a PEM certificate | give the CA's certificate in PEM |
 
 ## Messages and what to do
 

@@ -39,18 +39,19 @@
 ## ---- Broken desktops (the desktops check -> approval -> the fix job) ----------------------------
 ## A desktop in one of these states takes no user until it is fixed. Left out on purpose: states
 ## that pass by themselves (being made, customized, deleted, waiting for the agent at start-up,
-## maintenance).
-# horizon_broken_states: [AGENT_UNREACHABLE, AGENT_ERR_DISABLED, AGENT_ERR_INVALID_IP, AGENT_ERR_NEED_REBOOT,
-#                         AGENT_ERR_PROTOCOL_FAILURE, AGENT_ERR_DOMAIN_FAILURE, AGENT_CONFIG_ERROR, ALREADY_USED, ERROR,
+## maintenance). Horizon's own names (1.157.2: AGENT_ERROR_*; an older AGENT_ERR_* name here still
+## works).
+# horizon_broken_states: [AGENT_UNREACHABLE, AGENT_ERROR_DISABLED, AGENT_ERROR_INVALID_IP, AGENT_ERROR_NEEDS_REBOOT,
+#                         AGENT_ERROR_PROTOCOL_FAILURE, AGENT_ERROR_DOMAIN_FAILURE, AGENT_CONFIG_ERROR, ALREADY_USED, ERROR,
 #                         PROVISIONING_ERROR, UNKNOWN]
 
 ## what fixes a broken desktop: recover (instant clones: deleted and made again from the image),
 ## reset, restart, remove, rebuild
 # horizon_fix_default_action: recover
 
-## By state, when another action fits better (e.g. {AGENT_ERR_NEED_REBOOT: restart,
+## By state, when another action fits better (e.g. {AGENT_ERROR_NEEDS_REBOOT: restart,
 ## PROVISIONING_ERROR: remove}).
-# horizon_fix_actions: {AGENT_ERR_NEED_REBOOT: restart}
+# horizon_fix_actions: {AGENT_ERROR_NEEDS_REBOOT: restart}
 
 ## pools whose sessions are never logged off: names, * and ? allowed
 # horizon_session_cleanup_exclude_pools: []
