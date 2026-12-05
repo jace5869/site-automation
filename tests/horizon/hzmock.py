@@ -24,6 +24,12 @@ unless ?forced=true; DELETE machines refuses machines of two pools in one reques
 instant clone; the monitor answers change their field names by version (v3: hosts_v2; v4: connection_servers_v3,
 hosts_v3; v5: datastores_v2, hosts_v4) and datastores carry no id before v5; helpdesk logon-segment v2+ wants
 internal_session_id. Pool source is the real enum (VIRTUAL_CENTER for full clones) with user_assignment.
+HZMOCK_EXPIRE=2: as 1, and the refresh is refused too (another Connection Server behind a load balancer): the job
+logs in again. HZMOCK_LOGON_404=<session id>: Help Desk has no logon timing for that session (404). Machine restart's
+body is an object {machineIds} from machines v6 (Horizon 2512) on, a bare list before - the other shape is refused (400).
+external/ad-users-or-groups v4+ (2512) lists take no filter, page or size: the whole directory comes back. The first
+Connection Server has a service NOT_IN_USE (a gateway component switched off - not a fault). HZMOCK_REFUSE takes
+session IDs too (send-message refused for them).
 HZMOCK_IC_IMAGE=<vm id>:<snapshot id>: every instant-clone pool's golden image VM and snapshot (vCenter's IDs - the
 internal VMs report against vcsim, tests/vmware/run_vmware_test.sh); HZMOCK_VC_NAME: the vCenter's name as Horizon has it.
 Each action is appended to $HZMOCK_LOG as a JSON line. State is kept while the fake runs.
@@ -205,7 +211,8 @@ SNAPS = {"bvm-1": [{"id": "snap-1", "name": "v2026-10", "path": "/v2026-10"},
 def monitor(ver=1):
     good = {"valid": True, "valid_from": NOW - 100 * D, "valid_to": NOW + 200 * D}
     svc = [{"service_name": "VMware Horizon Connection Server", "status": "UP"},
-           {"service_name": "VMware Horizon Security Gateway Component", "status": "UP"}]
+           {"service_name": "VMware Horizon Security Gateway Component", "status": "UP"},
+           {"service_name": "VMware Horizon Blast Secure Gateway", "status": "NOT_IN_USE"}]
     cs = [{"id": "cs1", "name": "cs01", "status": "OK", "details": {"version": "8.12.0", "build": "1"}, "services": svc,
            "certificate": good, "connection_count": 6, "tunnel_connection_count": 0, "cs_replications": [{"server_name": "cs02", "status": "OK"}]},
           {"id": "cs2", "name": "cs02", "status": "OK", "details": {"version": "8.12.0"}, "services": svc, "certificate": good,
@@ -290,7 +297,7 @@ class H_(BaseHTTPRequestHandler):
         if tok not in TOKENS["calls"] or tok in TOKENS["expired"]:
             return False
         TOKENS["calls"][tok] += 1
-        if os.environ.get("HZMOCK_EXPIRE") == "1" and TOKENS["calls"][tok] > 3:
+        if os.environ.get("HZMOCK_EXPIRE") in ("1", "2") and TOKENS["calls"][tok] > 3 and tok == "tok-1":
             TOKENS["expired"].add(tok)
             return False
         return True
@@ -311,10 +318,11 @@ class H_(BaseHTTPRequestHandler):
             b = self.body() or {}
             if (b.get("domain", "").upper(), b.get("username"), b.get("password")) != ("CORP", "svc-horizon", "goodpw"):
                 return self.send(401, {"error_message": "Invalid user name, password or domain"})
+            log({"login": True})
             return self.send(200, {"access_token": self.token(), "refresh_token": "ref-1"})
         if parts[1:] == ["refresh"] and method == "POST":
             b = self.body() or {}
-            if b.get("refresh_token") != "ref-1":
+            if b.get("refresh_token") != "ref-1" or os.environ.get("HZMOCK_EXPIRE") == "2":
                 return self.send(400, {"error_message": "bad refresh token"})
             log({"refresh": True})
             return self.send(200, {"access_token": self.token()})
@@ -334,7 +342,7 @@ class H_(BaseHTTPRequestHandler):
             return self.send(403, {"error_message": "Not authorized"})
         if method == "GET":
             return self.get(area, rest, q, ver)
-        return self.post(method, area, rest, q, self.body())
+        return self.post(method, area, rest, q, self.body(), ver)
 
     def page(self, rows, q):
         if "page" not in q:
@@ -363,6 +371,8 @@ class H_(BaseHTTPRequestHandler):
         if rest == ["logon-timing", "logon-segment"]:
             if ver >= 2 and not q.get("internal_session_id"):          # helpdesk v2 (2406) and v3 (2512): internal_session_id
                 return self.send(400, {"error_message": "internal_session_id is required"})
+            if q.get("session_id") and q.get("session_id") == os.environ.get("HZMOCK_LOGON_404"):
+                return self.send(404, {"error_message": "no logon timing for this session"})
             if q.get("session_id") in LOGON:
                 return self.send(200, {"session_id": q["session_id"], "logon_segment_data": LOGON[q["session_id"]]})
             return self.send(200, {})
@@ -399,6 +409,9 @@ class H_(BaseHTTPRequestHandler):
             if len(rest) == 2:
                 u = [x for x in USERS if x["id"] == rest[1]]
                 return self.send(200, u[0]) if u else self.send(404, {"error_message": "no such user"})
+            if ver >= 4:                                               # v4 (2512): no filter, page or size - everything
+                log({"ad_list_unbounded": True, "query": q})
+                return self.send(200, USERS)
             f = json.loads(q.get("filter") or "{}")
             if not f and "size" not in q:                              # a whole-directory list: logged, the tests forbid it
                 log({"ad_list_unbounded": True, "query": q})
@@ -408,12 +421,17 @@ class H_(BaseHTTPRequestHandler):
             return self.page(rows, q)
         return self.send(404, {"error_message": "not found"})
 
-    def post(self, method, area, rest, q, body):
+    def post(self, method, area, rest, q, body, ver=1):
         log({"method": method, "path": "/".join([area] + rest), "query": q, "body": body})
         if rest[0] == "machines":
             if method == "DELETE" and rest != ["machines"] or method == "POST" and (len(rest) != 3 or rest[1] != "action"
                                                                                    or rest[2] not in MACHINE_ROUTES):
                 return self.send(404, {"error_message": "not found"})
+            if method == "POST" and rest[2] == "restart":                 # 2512: {machineIds, forceOperation}; before: [ids]
+                new = ver >= 6
+                if new != isinstance(body, dict):
+                    return self.send(400, {"error_message": "the request body is not what restart takes at this release"})
+                body = body.get("machineIds") if new else body
             ids = body.get("machine_ids") if isinstance(body, dict) else body
             mdd = (body.get("machine_delete_data") or {}) if isinstance(body, dict) else {}
             if method == "DELETE":
@@ -450,6 +468,9 @@ class H_(BaseHTTPRequestHandler):
                 ss = [x for x in SESSIONS if x["id"] == i]
                 if not ss:
                     out.append({"id": i, "status_code": 404, "errors": [{"error_message": "no such session"}]})
+                    continue
+                if rest[-1] == "send-message" and i in REFUSE:
+                    out.append({"id": i, "status_code": 400, "errors": [{"error_message": "the message could not be delivered"}]})
                     continue
                 if rest[-1] == "logoff" and ss[0]["session_state"] == "DISCONNECTED" and q.get("forced") != "true":
                     out.append({"id": i, "status_code": 400, "errors": [{"error_message": "the session is locked"}]})

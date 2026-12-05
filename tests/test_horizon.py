@@ -827,5 +827,105 @@ class QaModule(unittest.TestCase):
         self.assertIn("POST /inventory/v1/machines/action/enter-maintenance", built)
 
 
+
+class QaNeon(unittest.TestCase):
+    """1.157.2, ~/relpub/review-vdi/verified-neon.md "add to 1.157.2"."""
+    def setUp(self):
+        try:
+            import site_horizon
+        except ImportError:
+            self.skipTest("ansible-core is not importable")
+        self.m = site_horizon
+
+    def fake(self, answers=None):
+        return QaModule.fake(self, answers)
+
+    def test_n3_restart_body_by_release(self):
+        api = self.fake({"rest/inventory/v9/machines": (200, [], {})})          # machines v9: Horizon 2512+
+        self.m.act(api, "machines", "restart", ["a", "a", "b"], {}, {}, "v1", False)
+        self.assertEqual(api.calls[-1][2], {"machineIds": ["a", "b"]})            # 23: an ID once
+        api = self.fake({"rest/inventory/v9/": (404, {}, {}), "rest/inventory/v8/": (404, {}, {}), "rest/inventory/v7/": (404, {}, {}),
+                         "rest/inventory/v6/": (404, {}, {})})                    # machines v5 at most: 2406 and before
+        self.m.act(api, "machines", "restart", ["a"], {}, {}, "v1", False)
+        self.assertEqual(api.calls[-1][2], ["a"])
+        api = self.fake({"rest/inventory/": (403, {}, {})})                       # cannot tell: refused, nothing sent
+        r = self.m.act(api, "machines", "restart", ["a"], {}, {}, "v1", False)
+        self.assertIn("SA-HZ-10", r[0]["error"])
+        self.assertFalse([c for c in api.calls if c[0] == "POST"])
+
+    def test_n4_ad_users_pinned_to_v1(self):
+        api = self.fake()
+        self.m.read(api, [{"name": "ad_users", "query": {"filter": {"type": "Equals", "name": "login_name", "value": "jdoe"}}}])
+        self.assertTrue(api.calls and all("/external/v1/ad-users-or-groups" in p for _, p, _ in api.calls), api.calls)
+
+    def test_02_no_negative_cache_for_one_item(self):
+        api = self.fake({"rest/helpdesk/v1/logon-timing/logon-segment?session_id=s1": (404, {"error_message": "none"}, {})})
+        data, _, errors = self.m.read(api, [{"name": "logon_segment", "key": "logon:s1", "query": {"session_id": "s1"}},
+                                            {"name": "logon_segment", "key": "logon:s2", "query": {"session_id": "s2"}}])
+        self.assertIn("logon:s1", errors)
+        self.assertNotIn("logon:s2", errors)
+
+    def test_26_scheme_case_and_bad_ca(self):
+        self.assertEqual(self.m.connection({"HORIZON_URL": "HTTPS://cs.example.mil"})["url"], "https://cs.example.mil")
+        import tempfile
+        with tempfile.NamedTemporaryFile("w", suffix=".pem", delete=False) as fh:
+            fh.write("not a certificate")
+        try:
+            api = self.m.Api(self.m.connection({"HORIZON_URL": "https://cs.example.mil", "HORIZON_USERNAME": "CORP\\s", "HORIZON_PASSWORD": "p"}),
+                             ca_path=fh.name)
+            self.assertIn("SA-HZ-11", api.login())
+        finally:
+            os.unlink(fh.name)
+
+    def test_37_cut_reply_is_no_answer(self):
+        import http.client
+        api = self.m.Api(self.m.connection({"HORIZON_URL": "https://cs.example.mil"}))
+        def cut(*a, **k):
+            raise http.client.IncompleteRead(b"{")
+        api.opener.open = cut
+        code, data, _ = api.raw("GET", "rest/x")
+        self.assertEqual(code, -1)
+
+    def test_04_relogin_once(self):
+        m = self.m
+        api = m.Api(m.connection({"HORIZON_URL": "https://cs.example.mil", "HORIZON_USERNAME": "CORP\\s", "HORIZON_PASSWORD": "p"}))
+        seen = []
+
+        def raw(method, path, body=None, auth=True):
+            seen.append(path)
+            if path == "rest/login":
+                return 200, {"access_token": "t%d" % len(seen), "refresh_token": "r"}, {}
+            if path == "rest/refresh":
+                return 400, {}, {}
+            return (401, {}, {}) if api.token == "t1" else (200, [], {})
+        api.raw = raw
+        self.assertEqual(api.login(), "")
+        self.assertEqual(api.call("GET", "rest/x")[0], 200)
+        self.assertEqual(seen.count("rest/login"), 2)
+
+
+class QaNeonFilters(unittest.TestCase):
+    def test_15b_application_sessions_on_a_protected_farm(self):
+        ss = [{"id": "s8", "user_id": "u1", "machine_id": "", "desktop_pool_id": "", "farm_id": "f1", "session_state": "DISCONNECTED",
+               "disconnected_time": NOW - 30 * H},
+              {"id": "s9", "user_id": "u2", "machine_id": "", "desktop_pool_id": "", "farm_id": "", "session_state": "DISCONNECTED",
+               "disconnected_time": NOW - 30 * H}]
+        d = f.hz_data({"data": {"desktop_pools": [IC], "machines": [], "sessions": ss, "farms": [{"id": "f1", "name": "RDS-Farm"}]}})
+        r = f.hz_sessions_old(d, {"now": NOW, "protected_pools": ["RDS-*"]})
+        why = dict((x["id"], x["reason"]) for x in r["held"])
+        self.assertIn("farm RDS-Farm is protected", why["s8"])
+        self.assertIn("neither a pool nor a farm", why["s9"])
+        r = f.hz_sessions_old(d, {"now": NOW, "exclude_pools": ["RDS-Farm"]})
+        self.assertIn("s8", [x["id"] for x in r["held"]])
+        u = f.hz_user(d, "S-1-5-21-0")
+        u["sessions"] = [{"id": "s8", "machine_id": "", "machine": "(an RDS host)", "pool_id": "", "farm_id": "f1", "state": "DISCONNECTED"}]
+        t = f.hz_user_targets(u, "logoff", d, {"protected_pools": ["RDS-Farm"]})
+        self.assertEqual(t["ids"], [])
+
+    def test_31f_not_in_use_is_not_red(self):
+        d = data([], [], connection_servers=[{"name": "cs1", "status": "OK", "services": [{"service_name": "Blast", "status": "NOT_IN_USE"}]}])
+        self.assertEqual(f.hz_health(d, {"now": NOW})["problems"], [])
+
+
 if __name__ == "__main__":
     unittest.main()

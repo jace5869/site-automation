@@ -106,7 +106,7 @@ mock
 run "health: a pool that stopped provisioning (red), the broken desktops (amber), the job green" ok horizon_health_report.yml '{}' \
     'Horizon health report: 1 critical, 1 warning' 'provisioning STOPPED: Insufficient disk space on datastore DS2' \
     '7 broken: 1 AGENT_ERROR_NEEDS_REBOOT, 3 AGENT_UNREACHABLE, 1 ALREADY_USED, 1 ERROR, 1 PROVISIONING_ERROR' \
-    'Read from http://127.0.0.1:' 'connection_servers: rest/monitor/v2/connection-servers' '!emailed'
+    'Read from http://127.0.0.1:' 'connection_servers: rest/monitor/v2/connection-servers' '!emailed' '!NOT_IN_USE'
 mock HZMOCK_BAD=1 HZMOCK_EXPIRE=1 HZMOCK_VERSIONS=license=0
 run "health: an unhealthy pod, an expired token refreshed, horizon_health_fail" fail horizon_health_report.yml '{"horizon_health_fail": true}' \
     'status ERROR' 'service VMware Horizon Security Gateway Component is DOWN' 'its certificate expires in 4 days' \
@@ -117,6 +117,11 @@ run "health: an unhealthy pod, an expired token refreshed, horizon_health_fail" 
 mock HZMOCK_BAD=1 HZMOCK_NEWEST=4
 run "health on Horizon 2512+ (monitor v4: connection_servers_v3, hosts_v3): the bad rows still reported" ok horizon_health_report.yml '{}' \
     'from Connection Server cs02: CANNOT_LOGIN' 'DISCONNECTED (vCenter vcsa01.example.mil)'
+mock HZMOCK_EXPIRE=2
+run "a token another Connection Server does not take, its refresh refused too: the job logs in again once" ok horizon_desktops_check.yml '{}' \
+    'Horizon desktops: 7 broken, 4 to fix'
+mock HZMOCK_FORBID=sessions
+run "capacity: the sessions not readable - the report still comes, with the gap" ok horizon_capacity_report.yml '{}' 'Horizon capacity'
 mkdir -p "$work/mail"
 "$py" "$repo/tests/email/fake_smtp.py" "$smtp" "$work/mail" --no-starttls 2>"$work/relay.err" &
 spid=$!
@@ -231,6 +236,13 @@ run "user help: recover refused on full clones, by user@domain" ok horizon_user_
     '!machines/action'
 run "user help: reset a user's desktops, by SID" ok horizon_user_help.yml '{"horizon_user": "S-1-5-21-1-2-3-1001", "horizon_user_action": "reset"}' \
     '"path": "inventory/machines/action/reset", "query": {}, "body": ["m-w02", "m-f01"]'
+mock HZMOCK_NEWEST=10
+run "user help: restart on Horizon 2512+ (machines v6+: the body is {machineIds})" ok horizon_user_help.yml \
+    '{"horizon_user": "S-1-5-21-1-2-3-1001", "horizon_user_action": "restart"}' \
+    '"path": "inventory/machines/action/restart", "query": {}, "body": {"machineIds": ["m-w02", "m-f01"]}'
+mock HZMOCK_NEWEST=4
+run "user help on Horizon 2512+ (AD users v4 take no filter): the v1 search, never the whole directory" ok horizon_user_help.yml \
+    '{"horizon_user": "jdoe"}' 'CORP\\jdoe (Jane Doe)' '!ad_list_unbounded'
 mock HZMOCK_NO_LOGIN_FILTER=1
 run "user help: an API that searches by name only" ok horizon_user_help.yml '{"horizon_user": "bwayne"}' 'CORP\\bwayne (Bo Wayne)'
 run "user help: a user Horizon does not know" fail horizon_user_help.yml '{"horizon_user": "nobody"}' \
@@ -250,6 +262,12 @@ mock HZMOCK_RECONNECT=s8
 run "session cleanup: a user who reconnects before the logoff is left alone" ok horizon_session_cleanup.yml '{"horizon_session_cleanup_exclude_users": ["asmith"]}' \
     'reconnected since the first look: left alone' '!"body": ["s8"]' '!ad_list_unbounded'
 mock
+CHECK=1 run "session cleanup (dry run): an application session on a protected farm is held" ok horizon_session_cleanup.yml \
+    '{"horizon_protected_pools": ["IC-Prot*", "RDS-Farm"]}' 'farm RDS-Farm is protected' '!(an RDS host): would log off'
+mock HZMOCK_NEWEST=4
+CHECK=1 run "session cleanup on Horizon 2512+: the users' names read by ID at v1, never the whole directory" ok horizon_session_cleanup.yml '{}' \
+    'Horizon disconnected sessions: 3 to log off' '!ad_list_unbounded'
+mock
 run "session cleanup: report only" ok horizon_session_cleanup.yml '{"horizon_session_cleanup_report_only": true, "horizon_session_max_disconnected_hours": 24}' \
     'Horizon disconnected sessions: 1 to log off' 'Nothing logged off: horizon_session_cleanup_report_only is true.' '!sessions/action'
 
@@ -265,6 +283,10 @@ run "sessions: no baseline - the versions in use, still green" ok horizon_sessio
 run "logon times: per pool, the slowest phase, a slow pool red with horizon_health_fail" fail horizon_logon_report.yml '{"horizon_health_fail": true}' \
     'Horizon logon times: 1 pool(s) slow' 'IC-Finance  2       95      130   130      userGpo (56 s on average)' \
     'CORP\\bwayne  fin-002  IC-Finance' 'userProfile 70 s' '5 session(s) without timing' 'pool(s) with slow logons'
+mock HZMOCK_LOGON_404=s4
+run "logon times: one session without timing (404) does not blank the others" ok horizon_logon_report.yml '{}' \
+    'CORP\\bwayne  fin-002  IC-Finance' 'Horizon refused the timing read of 1 session(s)'
+mock
 CHECK=1 run "message (dry run): who would get it, nothing sent" ok horizon_message_users.yml \
     '{"horizon_message": "Back at 17:00", "horizon_message_pools": ["IC-Fin*"]}' \
     'Horizon message: 4 of 4 session(s) (a dry run)' 'on fin-001: would message (a dry run)' '!"path": "inventory/sessions/action/send-message"'
@@ -302,6 +324,12 @@ run "host maintenance start: Horizon refuses every desktop - no message goes out
 mdone="$(stats horizon_maint_done)"
 case "$mdone" in *'"ids": []'*) echo "ok   - ... a refused desktop is not handed on as ours";;
     *) echo "FAIL - horizon_maint_done after refusals: $mdone"; fails=$((fails + 1));; esac
+mock HZMOCK_REFUSE=s4
+run "host maintenance start: a message Horizon refuses is a warning - the desktops still go in, the job green" ok horizon_host_maintenance_start.yml "$mplan" \
+    'REFUSED - send-message refused' '"body": ["m-w05", "m-w08"]'
+mdone="$(stats horizon_maint_done)"
+case "$mdone" in *'"ids": ["m-w05", "m-w08"]'*) echo "ok   - ... both desktops handed on after a refused message";;
+    *) echo "FAIL - horizon_maint_done after a refused message: $mdone"; fails=$((fails + 1));; esac
 mock HZMOCK_REFUSE=m-w08
 run "host maintenance start: one refused - the other is handed on, the workflow goes on to the end (Always)" fail horizon_host_maintenance_start.yml "$mplan" \
     'w11-008: REFUSED' '"path": "inventory/sessions/action/send-message"'
