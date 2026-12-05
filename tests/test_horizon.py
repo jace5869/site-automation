@@ -724,10 +724,10 @@ class QaFilters(unittest.TestCase):
         self.assertEqual(f.hz_unnamed(["a", "b", "c"], {"a": "CORP\\a"}), ["b", "c"])
 
     def test_02_reconnected_session_left_alone(self):
-        ss = [{"id": "s1", "user_id": "u1", "session_state": "DISCONNECTED", "disconnected_time": NOW - 20 * H},
-              {"id": "s2", "user_id": "u2", "session_state": "DISCONNECTED", "disconnected_time": NOW - 20 * H}]
-        first = f.hz_sessions_old(data([], [], ss), {"now": NOW})
-        now = data([], [], [ss[0], dict(ss[1], session_state="CONNECTED", disconnected_time=None)])
+        ss = [{"id": "s1", "user_id": "u1", "desktop_pool_id": "p1", "session_state": "DISCONNECTED", "disconnected_time": NOW - 20 * H},
+              {"id": "s2", "user_id": "u2", "desktop_pool_id": "p1", "session_state": "DISCONNECTED", "disconnected_time": NOW - 20 * H}]
+        first = f.hz_sessions_old(data([IC], [], ss), {"now": NOW})
+        now = data([IC], [], [ss[0], dict(ss[1], session_state="CONNECTED", disconnected_time=None)])
         r = f.hz_sessions_still(first, now)
         self.assertEqual([x["id"] for x in r["logoff"]], ["s1"])
         self.assertIn("reconnected since the first look", r["held"][0]["reason"])
@@ -791,8 +791,11 @@ class QaModule(unittest.TestCase):
     def test_19_read_by_id_probes_one_record(self):
         api = self.fake()
         self.m.read(api, [{"name": "ad_users", "key": "user:S-1", "id": "S-1"}])
-        probes = [p for _, p, _ in api.calls if p.startswith("rest/external/") and "/ad-users-or-groups/" not in p]
-        self.assertTrue(probes and all("size=1" in p for p in probes), probes)
+        # never a whole-directory list to find the path (1.157.2 + N4: ad_users is v1, read by /{id}, no probe)
+        self.assertEqual([p for _, p, _ in api.calls], ["rest/external/v1/ad-users-or-groups/S-1"])
+        api = self.fake()
+        self.m.read(api, ["machines"])
+        self.assertIn("size=1", api.calls[0][1])                                     # a probe asks one record
 
     def test_20_logon_segment_pinned_to_v1(self):
         api = self.fake({"rest/helpdesk/v1/": (200, {}, {}), "rest/helpdesk/": (400, {"error_message": "internal_session_id"}, {})})
@@ -811,7 +814,7 @@ class QaModule(unittest.TestCase):
                     {"message": "x"} if verb == "send-message" else {})
                 query = {"forced": True} if verb == "logoff" else {}
                 self.m.act(api, target, verb, ["id1"], body, query, "v1", False)
-                for method, path, b in api.calls:
+                for method, path, b in [c for c in api.calls if c[0] != "GET"]:      # a GET: restart asks which release
                     route, _, q = path.partition("?")
                     key = "%s /%s" % (method, re.sub(r"desktop-pools/[^/]+/", "desktop-pools/{id}/", route[len("rest/"):]))
                     built.append(key)

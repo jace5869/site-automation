@@ -77,10 +77,10 @@
   ansible.builtin.include_tasks: report.yml
   vars:
     _hz_doc: >-
-      {%- set bad = (_hz_all_results + _hz_msg_results) | rejectattr('ok') | list | length -%}
+      {%- set bad = _hz_all_results | rejectattr('ok') | list | length -%}
       {{ {'title': 'Horizon host maintenance: ' ~ horizon_maint_plan.host ~ ' - ' ~ _hz_mr.act | length ~ ' desktop(s) into maintenance'
                    ~ (' (a dry run)' if ansible_check_mode else ''),
-          'status': 'critical' if bad or _hz_msg_hold else 'ok',
+          'status': 'critical' if bad or _hz_msg_hold else ('warning' if _hz_msg_results | rejectattr('ok') | list else 'ok'),
           'subtitle': 'Next: put the host into maintenance mode in vCenter; then "Horizon - host maintenance end" brings the desktops back.',
           'sections': [{'title': 'Desktops', 'lines': (_hz_all_results | hz_act_lines(_hz_mr.act, 'maintenance mode', ansible_check_mode)) or ['None.']},
                        {'title': 'Messages', 'lines': ([_hz_msg_hold] if _hz_msg_hold else [])
@@ -90,8 +90,14 @@
                                                                              _hz_mr.skipped | map(attribute='reason')) | map('list') | list}]} }}
     _hz_footer: "The approved plan of the plan job {{ horizon_maint_plan.job | default('') }}; each desktop was read again first."
 
-- name: Horizon | Horizon took every action
+# a refused message is a warning (the report says it): the desktops are what the host's maintenance needs
+- name: Horizon | a message Horizon refused (a warning)
+  ansible.builtin.debug:
+    msg: "Horizon refused the message to {{ _hz_msg_results | rejectattr('ok') | list | length }} session(s): the report above says which."
+  when: _hz_msg_results | rejectattr('ok') | list | length > 0
+
+- name: Horizon | Horizon took every desktop
   ansible.builtin.assert:
-    that: (_hz_all_results + _hz_msg_results) | rejectattr('ok') | list | length == 0
-    fail_msg: "{{ (_hz_msg_hold ~ '. ') if _hz_msg_hold else '' }}Horizon refused {{ (_hz_all_results + _hz_msg_results) | rejectattr('ok') | list | length }} action(s): the report above says why."
+    that: _hz_all_results | rejectattr('ok') | list | length == 0
+    fail_msg: "{{ (_hz_msg_hold ~ '. ') if _hz_msg_hold else '' }}Horizon refused {{ _hz_all_results | rejectattr('ok') | list | length }} desktop(s): the report above says why."
     quiet: true

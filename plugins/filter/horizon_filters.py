@@ -262,6 +262,27 @@ def _pool_hold(pool, pool_id, opts):
     return ""
 
 
+def _session_hold(s, pool, data, opts, exclude=None):
+    """Why a session is left alone for its pool or farm (1.157.2: an application session has no pool, only a farm - the
+    farm's name counts against horizon_protected_pools and the exclude list too); '' = it may be acted on."""
+    if s.get("pool_id") or pool:
+        hold = _pool_hold(pool, s.get("pool_id"), opts)
+        if not hold and pool and exclude and _match(pool["name"], exclude):
+            hold = "pool %s is excluded" % pool["name"]
+        return hold
+    fid = str(s.get("farm_id") or "")
+    if not fid:
+        return "it is in neither a pool nor a farm Horizon gave: whether it is protected is not known"
+    farm = (data.get("farm_names") or {}).get(fid)
+    if not farm:
+        return "its farm %s is not among the farms Horizon gave: whether it is protected is not known" % fid
+    if _match(farm, opts.get("protected_pools")):
+        return "farm %s is protected (horizon_protected_pools)" % farm
+    if exclude and _match(farm, exclude):
+        return "farm %s is excluded" % farm
+    return ""
+
+
 def _same_domain(a, b):
     """CORP, corp.example.mil and CORP.EXAMPLE.MIL name the same domain; two DNS names only when they are equal
     (corp.example.mil is not corp.yoursite.mil)."""
@@ -551,12 +572,12 @@ def hz_sessions_old(data, opts=None):
             recent += 1
             continue
         short = user.split("\\")[-1].lower()
-        hold = _pool_hold(pool, s["pool_id"], o)
+        hold = _session_hold(s, pool, data, o, o.get("exclude_pools"))
         if h is None:
             item["reason"] = "when it was disconnected is not known"
         elif hold and not pool:
-            item["reason"] = hold
-        elif hold or (pool and _match(pool["name"], o.get("exclude_pools"))):
+            item["reason"] = hold + ("" if "Horizon gave" in hold else " (horizon_protected_pools, horizon_session_cleanup_exclude_pools)")
+        elif hold:
             item["reason"] = "pool %s is excluded (horizon_protected_pools, horizon_session_cleanup_exclude_pools)" % item["pool"]
         elif s["user_id"].lower() in excl_user or user.lower() in excl_user or short in excl_user:
             item["reason"] = "the user is excluded (horizon_session_cleanup_exclude_users)"
@@ -673,7 +694,7 @@ def hz_user(data, who):
     for s in sess:
         m = mach.get(s["machine_id"]) or {}
         sessions.append({"id": s["id"], "machine_id": s["machine_id"], "machine": m.get("name") or s["machine_id"] or "(an RDS host)",
-                         "pool_id": s["pool_id"], "pool": (pools.get(s["pool_id"]) or {}).get("name", s["pool_id"] or (
+                         "pool_id": s["pool_id"], "farm_id": s["farm_id"], "pool": (pools.get(s["pool_id"]) or {}).get("name", s["pool_id"] or (
                              "farm " + (data.get("farm_names") or {}).get(s["farm_id"], s["farm_id"]))),
                          "state": s["state"], "type": s["type"] or "DESKTOP", "protocol": s["protocol"], "client": s["client"],
                          "started": _when(s["start_ms"]), "disconnected": _when(s["disconnected_ms"]) if s["state"] == "DISCONNECTED" else ""})
@@ -704,7 +725,7 @@ def hz_user_targets(user, action, data, opts=None):
     if a in ("logoff", "disconnect"):
         out.update(target="sessions", verb=a)
         for s in user.get("sessions") or []:
-            hold = _pool_hold(pools.get(s["pool_id"]), s["pool_id"], o)
+            hold = _session_hold(s, pools.get(s["pool_id"]), data, o)
             if hold:
                 out["held"].append({"name": "%s session on %s" % (s["state"].lower(), s["machine"]), "reason": hold})
                 continue
@@ -984,7 +1005,8 @@ def hz_health(data, opts=None):
         if not _ok(st):
             add("critical", "Connection Server", name, "status %s" % st)
         for s in _g(c, "services", default=[]) or []:
-            if isinstance(s, dict) and not _ok(s.get("status")):
+            # NOT_IN_USE (ConnectionServerMonitorServiceStatus, 2512): a component switched off on purpose - not a fault
+            if isinstance(s, dict) and not _ok(s.get("status")) and str(s.get("status") or "").upper() != "NOT_IN_USE":
                 add("critical", "Connection Server", name, "service %s is %s" % (s.get("service_name", "?"), s.get("status", "?")))
         cert = _cert(c, now, warn, crit, tz)
         if cert:
@@ -1223,6 +1245,11 @@ def hz_capacity(data, opts=None):
                             "rows": rows, "row_status": stat,
                             "text": "Full = desktops in use (connected or disconnected) against the pool's maximum; amber at %g%%, red at %g%%. "
                                     "Other = being made, customized, deleted or in maintenance." % (warn, crit)}]}
+    errs = data.get("errors") or {}
+    if errs:          # 1.157.2: a part Horizon did not give is said, never taken as zero
+        report["status"] = "critical" if nc else "warning"
+        report["sections"].insert(0, {"title": "Not read - the numbers below are short", "status": "warning",
+                                      "lines": ["%s: %s" % (k, v) for k, v in sorted(errs.items())]})
     return {"report": report, "pools": out, "critical": nc, "warning": nw}
 
 
@@ -1697,7 +1724,7 @@ def hz_host_plan(data, host, opts=None):
         if hold:
             held.append(dict(item, reason=hold))
         elif on or m["session_id"]:
-            held.append(dict(item, reason="a user's session is on it: it gets the message, and goes into maintenance once free (run the start job again)"))
+            held.append(dict(item, reason="a user's session is on it: it gets the message, and goes into maintenance once free (run the host maintenance workflow again: plan, approval, start)"))
         elif m["state"] == "MAINTENANCE":
             held.append(dict(item, reason="already in maintenance mode"))
         else:

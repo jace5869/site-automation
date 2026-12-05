@@ -55,13 +55,15 @@ results: {description: "C(act): [{id, ok, status, error, note}] - status: done, 
 user: {description: The login that was used (DOMAIN\\user)., type: str}
 '''
 
+import http.client
 import json
 import os
 import socket
 import ssl
+from http.cookiejar import CookieJar
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode, urlparse
-from urllib.request import Request, urlopen
+from urllib.request import HTTPCookieProcessor, HTTPSHandler, Request, build_opener
 
 from ansible.module_utils.basic import AnsibleModule
 
@@ -108,7 +110,8 @@ SESSION_VERBS = ("logoff", "disconnect", "reset", "restart", "send-message")
 NOT_HERE = (404, 405)
 # resources asked at these API versions only: helpdesk logon-segment v2 (2406) and v3 (2512) want internal_session_id, not the
 # session's id - v1 (2312 to 2609) takes it
-PINNED = {"logon_segment": 1}
+# external ad-users-or-groups v4 (2512) lists take no filter, page or size: v1 (every release) does, and has /{id}
+PINNED = {"logon_segment": 1, "ad_users": 1}
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
 
 
@@ -121,7 +124,8 @@ def connection(env=None):
         c[k] = next(((str(env.get(n)) if k == "password" else str(env.get(n)).strip()) for n in names if str(env.get(n) or "").strip()), "")
     u = c["url"]
     if u:
-        u = (u if u.startswith("http") else "https://" + u).rstrip("/")
+        low = u.lower()
+        u = (low[:low.index("://")] + u[low.index("://"):] if low.startswith(("http://", "https://")) else "https://" + u).rstrip("/")
         if u.endswith("/rest"):
             u = u[:-5]
     c["url"] = u
@@ -197,16 +201,23 @@ def bulk_results(ids, code, data, verb):
 class Api(object):
     def __init__(self, conn, ca_path="", timeout=60, newest=9, page_size=500):
         self.conn, self.timeout, self.newest, self.size = conn, timeout, max(1, newest), max(1, min(page_size, 1000))
-        self.token, self.refresh, self.found, self.ca_error = "", "", {}, ""
+        self.token, self.refresh, self.found, self.ca_error, self.relogged = "", "", {}, "", False
         if ca_path and conn["verify"] and not os.path.isfile(ca_path):
             self.ca_error = "the CA file %s (horizon_ca_path) is not there" % ca_path
             ca_path = ""
         if not conn["verify"]:
             self.ctx = ssl._create_unverified_context()   # noqa: S323 - the credential says so
         elif ca_path:
-            self.ctx = ssl.create_default_context(cafile=ca_path)
+            try:
+                self.ctx = ssl.create_default_context(cafile=ca_path)
+            except (ssl.SSLError, OSError, ValueError) as e:
+                self.ca_error = ("SA-HZ-11: the CA file %s (horizon_ca_path) is not a PEM certificate it can use (%s): give the CA's "
+                                 "certificate in PEM (docs/HORIZON.md, Troubleshooting)" % (ca_path, e))
+                self.ctx = ssl.create_default_context()
         else:
             self.ctx = ssl.create_default_context()
+        # one opener per job: a load balancer's persistence cookie comes back on every call
+        self.opener = build_opener(HTTPSHandler(context=self.ctx), HTTPCookieProcessor(CookieJar()))
 
     def raw(self, method, path, body=None, auth=True):
         """(HTTP status, JSON answer, headers); status -1 = no answer (the address, a firewall, the certificate)."""
@@ -218,7 +229,7 @@ class Api(object):
         if auth and self.token:
             req.add_header("Authorization", "Bearer " + self.token)
         try:
-            r = urlopen(req, timeout=self.timeout, context=self.ctx if self.conn["url"].startswith("https") else None)
+            r = self.opener.open(req, timeout=self.timeout)
             raw = r.read()
             headers = dict((k.upper(), v) for k, v in r.headers.items())
             try:
@@ -234,17 +245,23 @@ class Api(object):
                 return e.code, {"error_message": "HTTP %d" % e.code}, {}
             finally:
                 e.close()
-        except (URLError, socket.timeout, ssl.SSLError, OSError) as e:
-            return -1, {"error_message": str(getattr(e, "reason", e))}, {}
+        except (URLError, socket.timeout, ssl.SSLError, OSError, http.client.HTTPException) as e:
+            # HTTPException: an answer cut short (IncompleteRead) or not HTTP - no answer, never a traceback
+            return -1, {"error_message": str(getattr(e, "reason", e)) or e.__class__.__name__}, {}
 
     def call(self, method, path, body=None):
-        """A call with the login; an expired access token is refreshed once."""
+        """A call with the login; an expired access token is refreshed once - and when the refresh is refused too (another
+        Connection Server behind a load balancer), logged in again once per job."""
         code, data, headers = self.raw(method, path, body)
         if code == 401 and self.refresh:
             c2, d2, _ = self.raw("POST", "rest/refresh", {"refresh_token": self.refresh}, auth=False)
             if c2 == 200 and isinstance(d2, dict) and d2.get("access_token"):
                 self.token = d2["access_token"]
-                code, data, headers = self.raw(method, path, body)
+                return self.raw(method, path, body)
+            if not self.relogged:
+                self.relogged = True
+                if not self.login():
+                    code, data, headers = self.raw(method, path, body)
         return code, data, headers
 
     def login(self):
@@ -293,6 +310,11 @@ class Api(object):
         if name in self.found:
             return self.found[name]
         pinned = PINNED.get(name)
+        if pinned:
+            # a fixed version: no probe - a probe's 404 (one session without logon timing) would mark the path gone for all
+            area, path = RESOURCES[name][0]
+            self.found[name] = ("rest/%s/v%d/%s" % (area, pinned, path), "")
+            return self.found[name]
         for area, path in RESOURCES[name]:
             for v in (["v%d" % pinned] if pinned else self.versions()):
                 p = "rest/%s/%s%s" % (area, (v + "/") if v else "", path)
@@ -389,8 +411,21 @@ def test(api):
     return out
 
 
+def restart_body(api, ids):
+    """machines/action/restart's body: [ids] up to 2406, {machineIds: ids} from 2512 (machines v6+ is only there); None when
+    the release cannot be told (nothing is sent)."""
+    path, why = api.find("machines")
+    if why or not path:
+        return None
+    try:
+        v = int(path.split("/")[2][1:])
+    except (IndexError, ValueError):
+        return None
+    return {"machineIds": ids} if v >= 6 else ids
+
+
 def act(api, target, verb, ids, body, query, version, check_mode):
-    ids = [str(i) for i in ids if str(i).strip()]
+    ids = list(dict.fromkeys(str(i) for i in ids if str(i).strip()))     # once each: Horizon refuses a list with an ID twice
     if not ids:
         return []
     v = version.strip("/") or "v1"
@@ -427,7 +462,14 @@ def act(api, target, verb, ids, body, query, version, check_mode):
         b["session_ids"] = ids
         code, data, _ = api.call("POST", "rest/inventory/%s/sessions/action/send-message%s" % (v, q), b)
         return bulk_results(ids, code, data, verb)
-    code, data, _ = api.call("POST", "rest/inventory/%s/%s/action/%s%s" % (v, target, verb, q), ids)
+    payload = ids
+    if target == "machines" and verb == "restart":
+        payload = restart_body(api, ids)
+        if payload is None:
+            why = ("SA-HZ-10: the Horizon release could not be told (machines did not answer), so the shape of restart's request is "
+                   "not known: nothing was sent (docs/HORIZON.md, Troubleshooting)")
+            return [{"id": i, "ok": False, "status": "refused", "error": why} for i in ids]
+    code, data, _ = api.call("POST", "rest/inventory/%s/%s/action/%s%s" % (v, target, verb, q), payload)
     return bulk_results(ids, code, data, verb)
 
 

@@ -526,7 +526,7 @@ Before you put an ESXi host into maintenance mode in vCenter:
 The plan lists the host's desktops (as Horizon has them: each desktop's ESXi host), the free ones that
 go into **Horizon maintenance mode** (no new user is given them), the sessions that get the message,
 and what is held back: a desktop in a protected pool, a desktop with a session on it (it gets the
-message; run the start job again later to put it in maintenance once free). A host Horizon has no
+message; run the whole workflow again (plan, approval, start) to put it in maintenance once free - the start job alone only takes the planned desktops). A host Horizon has no
 desktop on stops the plan.
 
 After the approval the start job reads the desktops again, sends the message to the sessions on the

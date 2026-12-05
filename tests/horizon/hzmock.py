@@ -428,7 +428,7 @@ class H_(BaseHTTPRequestHandler):
                                                                                    or rest[2] not in MACHINE_ROUTES):
                 return self.send(404, {"error_message": "not found"})
             if method == "POST" and rest[2] == "restart":                 # 2512: {machineIds, forceOperation}; before: [ids]
-                new = ver >= 6
+                new = VERS.get("machines", NEWEST) >= 6                  # the release (its newest machines list), not the route's v1
                 if new != isinstance(body, dict):
                     return self.send(400, {"error_message": "the request body is not what restart takes at this release"})
                 body = body.get("machineIds") if new else body

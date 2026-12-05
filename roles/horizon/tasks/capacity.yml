@@ -9,6 +9,7 @@
   vars:
     _hz_what: the pools, desktops and sessions
     _hz_resources: [desktop_pools, machines, sessions]
+    _hz_tolerate: true          # a read-only report: it says what Horizon did not give (1.157.2)
 
 - name: Horizon | the capacity report
   ansible.builtin.set_fact:
