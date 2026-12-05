@@ -60,6 +60,7 @@ import json
 import os
 import socket
 import ssl
+import time
 from http.cookiejar import CookieJar
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode, urlparse
@@ -196,7 +197,10 @@ def bulk_results(ids, code, data, verb):
             out.append({"id": i, "ok": False, "status": "unknown", "error": UNKNOWN % ("status_code %r" % (sc,), verb)})
             continue
         why = error_text(r) if (r.get("errors") or r.get("error_message") or r.get("error_messages")) else ""
-        ok = sc < 300 and not why
+        if sc < 200 and not why:
+            out.append({"id": i, "ok": False, "status": "unknown", "error": UNKNOWN % ("status_code %d" % sc, verb)})
+            continue
+        ok = 200 <= sc < 300 and not why
         out.append({"id": i, "ok": ok, "status": "done" if ok else "refused",
                     "error": "" if ok else ("%s refused (HTTP %d): %s" % (verb, sc, why or "no reason given"))})
     return out
@@ -452,8 +456,15 @@ def act(api, target, verb, ids, body, query, version, check_mode):
     q = ("?" + urlencode(dict((k, str(x).lower() if isinstance(x, bool) else x) for k, x in (query or {}).items()))) if query else ""
     if target == "pool":
         out = []
+        b = dict(body or {})
+        end = int(b.pop("window_end_ms", 0) or 0)
         for i in ids:
-            code, data, _ = api.call("POST", "rest/inventory/%s/desktop-pools/%s/action/schedule-push-image%s" % (v, quote(i, safe=""), q), body)
+            # the approved window on this machine's clock, right before each POST (a past start_time = Horizon starts at once)
+            if end and time.time() * 1000 > end:
+                out.append({"id": i, "ok": False, "status": "refused", "error": "SA-HZ-02: the approved window has passed (now, before this "
+                            "pool): nothing was scheduled for it - plan the push again (docs/HORIZON.md, Troubleshooting)"})
+                continue
+            code, data, _ = api.call("POST", "rest/inventory/%s/desktop-pools/%s/action/schedule-push-image%s" % (v, quote(i, safe=""), q), b)
             ok = 200 <= code < 300
             out.append({"id": i, "ok": ok, "status": "done" if ok else "refused",
                         "error": "" if ok else "the push was refused (%s)" % why_not(code, data, "schedule-push-image")})
@@ -465,7 +476,13 @@ def act(api, target, verb, ids, body, query, version, check_mode):
         mdd = {"delete_from_disk": False, "force_logoff_session": False, "allow_delete_from_multi_desktop_pools": False}
         mdd.update(body or {})
         code, data, _ = api.call("DELETE", "rest/inventory/%s/machines%s" % (v, q), {"machine_ids": ids, "machine_delete_data": mdd})
-        return bulk_results(ids, code, data, verb)
+        res = bulk_results(ids, code, data, verb)
+        for r in res:
+            if r.get("note"):            # "No Content": each record looked up - gone (404) = done, else not known
+                c2, _, _ = api.call("GET", "rest/inventory/v1/machines/%s" % quote(r["id"], safe=""))
+                if c2 != 404:
+                    r.update(ok=False, status="unknown", error=UNKNOWN % ("the record is still there after an empty answer (HTTP %d)" % c2, verb))
+        return res
     if target == "sessions" and verb == "send-message":
         b = {"message": "", "message_type": "INFO"}
         b.update(body or {})

@@ -190,7 +190,8 @@ def _pool(p):
 
 def _machine(m):
     users = _g(m, "user_ids", default=None) or ([m["user_id"]] if m.get("user_id") else [])
-    return {"users_known": "user_ids" in m or "user_id" in m,"id": str(_g(m, "id", default="")), "name": str(_g(m, "name", "dns_name", default="")),
+    # known only from a list (user_ids) or one ID (user_id): absent, null or another shape = not known (held for rebuild/remove)
+    return {"users_known": isinstance(m.get("user_ids"), list) or bool(isinstance(m.get("user_id"), str) and m.get("user_id")),"id": str(_g(m, "id", default="")), "name": str(_g(m, "name", "dns_name", default="")),
             "dns": str(_g(m, "dns_name", default="")), "pool_id": str(_g(m, "desktop_pool_id", "pool_id", default="")),
             "state": _state(_g(m, "state", default="UNKNOWN")), "users": [str(u) for u in users],
             "session_id": str(_g(m, "session_id", default="")), "os": str(_g(m, "operating_system", default="")),
@@ -317,7 +318,8 @@ def _classify(message, kinds=None):
 
 def _ad_servers(a):
     """An AD domain's per-Connection Server rows: connection_servers (monitor v1-v3), connection_servers_v3 (v4, 2512+)."""
-    return [c for c in _g(a, "connection_servers_v3", "connection_servers", default=[]) or [] if isinstance(c, dict)]
+    # a null or odd row stays in as {} - a Connection Server without a status (the AD gate closes on it)
+    return [c if isinstance(c, dict) else {} for c in _g(a, "connection_servers_v3", "connection_servers", default=[]) or []]
 
 
 def _ad_problem(data):

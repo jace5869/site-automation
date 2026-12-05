@@ -1020,5 +1020,47 @@ class QaGateModule(unittest.TestCase):
         self.assertNotIn("s:y", errors)
 
 
+
+class QaGate2(unittest.TestCase):
+    """1.157.2 focused re-gate (~/relpub/review-15702/gate2.log)."""
+    def test_assignment_null_or_odd_is_unknown(self):
+        for bad in (None, {}):
+            m = {"id": "1", "name": "d-1", "desktop_pool_id": "p2", "state": "ERROR", "user_ids": bad}
+            r = f.hz_desktops(data([FC], [m], ad_domains=AD_OK), {"actions": {"ERROR": "rebuild"}})
+            self.assertEqual(r["fix"], [], bad)
+
+    def test_ad_null_row_closes(self):
+        ad = [{"dns_name": "corp.example.mil", "connection_servers": [{"name": "cs1", "status": "FULLY_ACCESSIBLE"}, None]}]
+        self.assertIn("SA-HZ-04", f._ad_problem(data([IC], [], ad_domains=ad)))
+
+    def test_bulk_status_below_200_unknown_and_delete_confirmed(self):
+        try:
+            import site_horizon as m
+        except ImportError:
+            self.skipTest("ansible-core is not importable")
+        self.m = m
+        r = m.bulk_results(["a"], 200, [{"id": "a", "status_code": 100}], "enter-maintenance")
+        self.assertEqual(r[0]["status"], "unknown")
+        api = QaModule.fake(self, {"rest/inventory/v1/machines/a": (404, {}, {}), "rest/inventory/v1/machines/b": (200, {"id": "b"}, {}),
+                                   "rest/inventory/v1/machines": (200, {}, {})})
+        r = m.act(api, "machines", "remove", ["a", "b"], {}, {}, "v1", False)
+        self.assertEqual([x["status"] for x in r], ["done", "unknown"])            # an empty answer: each record looked up
+
+    def test_push_window_on_the_wall_clock(self):
+        try:
+            import site_horizon as m
+        except ImportError:
+            self.skipTest("ansible-core is not importable")
+        import time
+        self.m = m
+        api = QaModule.fake(self)
+        r = m.act(api, "pool", "push-image", ["p1"], {"logoff_policy": "FORCE_LOGOFF", "window_end_ms": int(time.time() * 1000) - 1000},
+                  {}, "v1", False)
+        self.assertIn("SA-HZ-02", r[0]["error"])
+        self.assertEqual(api.calls, [])
+        m.act(api, "pool", "push-image", ["p1"], {"logoff_policy": "FORCE_LOGOFF", "window_end_ms": 0}, {}, "v1", False)
+        self.assertNotIn("window_end_ms", api.calls[-1][2])
+
+
 if __name__ == "__main__":
     unittest.main()

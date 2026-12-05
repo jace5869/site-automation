@@ -42,8 +42,10 @@
     _hz_target: pool
     _hz_verb: push-image
     _hz_ids: "{{ [_hz_pool.id] }}"
+    # window_end_ms: the module checks the approved window on its own clock right before each POST (never sent to Horizon)
     _hz_body: >-
       {{ {'add_virtual_tpm': _hz_pool.add_virtual_tpm | bool} | combine(_hz_push_body)
+         | combine({'window_end_ms': (horizon_push_plan.start_ms | default(0) | int + 300000) if horizon_push_plan.start_ms | default(0) | int else 0})
          | combine({'parent_vm_id': _hz_pool.parent_vm_id, 'snapshot_id': _hz_pool.snapshot_id}) }}
   # the window again right before each pool (the clock now): a slow earlier pool never pushes a later one out of it
   when: (horizon_push_plan | hz_push_window(horizon_now | default(''))) | length == 0
