@@ -374,7 +374,8 @@ Then, with `horizon_user_action`:
 - **recover**: their instant-clone desktops, made again from the image
 
 It never acts on a desktop another user has a session on, nor on a desktop or session in a
-protected pool. An application session has no pool, only a farm: the farm's name counts against
+protected pool. A recover waits while AD is down or its status unknown, as in the fix job (`SA-HZ-04`).
+An application session has no pool, only a farm: the farm's name counts against
 `horizon_protected_pools` too. On Horizon 2512 and later a restart's request is `{machineIds}` (before, a
 list): the job tells the release from the API versions it answers, and sends nothing when it cannot
 (`SA-HZ-10`). The domain counts: `LAB\jdoe` is never `CORP\jdoe` - when Horizon knows no such
