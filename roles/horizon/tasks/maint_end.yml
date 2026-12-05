@@ -53,7 +53,7 @@
   ansible.builtin.include_tasks: act.yml
   vars:
     _hz_target: machines
-    _hz_verb: exit-maintenance-mode
+    _hz_verb: exit-maintenance
     _hz_ids: "{{ _hz_me.act | map(attribute='id') | list }}"
   when: _hz_me.act | length > 0
 

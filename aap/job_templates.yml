@@ -4749,7 +4749,8 @@ workflows:
         success: [start]
       - id: start
         template: Horizon - host maintenance start
-        success: [back]
+        # always (1.157.2): a start that failed part way still reaches the end, which brings back exactly the desktops it took
+        always: [back]
       - id: back
         approval:
           name: Is the host back?

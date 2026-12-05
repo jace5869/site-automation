@@ -2,7 +2,9 @@
 # Job 2 of the image push workflow (playbooks/horizon_image_push_approved.yml), after the approval. AAP hands
 # it the plan job's plan (horizon_push_plan, set_stats in image_push_plan.yml). Each pool is read again first
 # and pushed to only when it is still there, not protected and has no push already scheduled or running -
-# with exactly the approved image, snapshot, start (a time that has passed: in a minute) and log-off policy.
+# with exactly the approved image, snapshot, start and log-off policy, and each pool's own vTPM setting (add_virtual_tpm,
+# as the plan read it). An approved start that passed more than 5 minutes ago schedules nothing (SA-HZ-02): plan again.
+# No start: as soon as approved (in a minute).
 # It refuses to run on its own (outside the workflow nothing was approved). A dry run (Check) schedules nothing.
 - name: Horizon | the approved plan came from the plan job
   ansible.builtin.assert:
@@ -26,7 +28,13 @@
   ansible.builtin.set_fact:
     _hz_pr: "{{ horizon_push_plan | hz_push_recheck(_hz, {'protected_pools': horizon_protected_pools}) }}"
     _hz_push_body: "{{ horizon_push_plan | hz_push_body(horizon_now | default('')) }}"
+    _hz_push_late: "{{ horizon_push_plan | hz_push_window(horizon_now | default('')) }}"
     _hz_all_results: []
+
+- name: Horizon | the approved window has not passed
+  ansible.builtin.fail:
+    msg: "{{ _hz_push_late }}"
+  when: _hz_push_late | length > 0
 
 - name: Horizon | schedule the push
   ansible.builtin.include_tasks: act.yml
@@ -34,7 +42,9 @@
     _hz_target: pool
     _hz_verb: push-image
     _hz_ids: "{{ [_hz_pool.id] }}"
-    _hz_body: "{{ _hz_push_body | combine({'parent_vm_id': _hz_pool.parent_vm_id, 'snapshot_id': _hz_pool.snapshot_id}) }}"
+    _hz_body: >-
+      {{ {'add_virtual_tpm': _hz_pool.add_virtual_tpm | bool} | combine(_hz_push_body)
+         | combine({'parent_vm_id': _hz_pool.parent_vm_id, 'snapshot_id': _hz_pool.snapshot_id}) }}
   loop: "{{ _hz_pr.push }}"
   loop_control:
     loop_var: _hz_pool

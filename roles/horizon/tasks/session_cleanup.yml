@@ -4,7 +4,8 @@
 # clone is only made fresh at log off. Held back: protected pools and horizon_session_cleanup_exclude_pools,
 # horizon_session_cleanup_exclude_users, a session whose disconnect time Horizon does not give, over
 # horizon_session_cleanup_max. No message is sent first: no one sees a message in a disconnected session.
-# A dry run (Check) or horizon_session_cleanup_report_only: true lists them and logs off none.
+# A dry run (Check) or horizon_session_cleanup_report_only: true lists them and logs off none. Right before the logoff
+# the sessions are read again (1.157.2): one that reconnected since the first look is left alone.
 - name: Horizon | read the pools, desktops and sessions
   ansible.builtin.include_tasks: read.yml
   vars:
@@ -47,10 +48,23 @@
   ansible.builtin.set_fact:
     _hz_so: >-
       {{ _hz_main | hz_sessions_old(_hz_session_opts | combine({'names': _hz.user_names if _hz_sids | length > 0 else {},
-                                                                 'unnamed': (_hz.errors | dict2items | map(attribute='key') | select('match', '^user:')
-                                                                             | map('regex_replace', '^user:', '') | list) if _hz_sids | length > 0 else []})) }}
+                                                                 'unnamed': (_hz_sids | hz_unnamed(_hz.user_names)) if _hz_sids | length > 0 else []})) }}
     _hz: "{{ _hz_main }}"
     _hz_all_results: []
+
+# a user who reconnected while the names were read is left alone: the sessions again, right before the logoff
+- name: Horizon | the sessions again, right before the logoff
+  ansible.builtin.include_tasks: read.yml
+  vars:
+    _hz_what: the sessions, right before the logoff
+    _hz_resources: [sessions]
+  when: _hz_so.logoff | length > 0 and not horizon_session_cleanup_report_only | bool and not ansible_check_mode
+
+- name: Horizon | only the sessions still disconnected since the same time
+  ansible.builtin.set_fact:
+    _hz_so: "{{ _hz_so | hz_sessions_still(_hz) }}"
+    _hz: "{{ _hz_main }}"
+  when: _hz_so.logoff | length > 0 and not horizon_session_cleanup_report_only | bool and not ansible_check_mode
 
 - name: Horizon | log off {{ _hz_so.logoff | length }} session(s)
   ansible.builtin.include_tasks: act.yml
@@ -58,7 +72,7 @@
     _hz_target: sessions
     _hz_verb: logoff
     _hz_ids: "{{ _hz_so.logoff | map(attribute='id') | list }}"
-    _hz_query: "{{ {'forced_logoff': horizon_session_forced_logoff | bool} }}"
+    _hz_query: "{{ {'forced': horizon_session_forced_logoff | bool} }}"
   when: _hz_so.logoff | length > 0 and not horizon_session_cleanup_report_only | bool
 
 - name: Horizon | report

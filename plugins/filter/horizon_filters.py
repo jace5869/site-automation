@@ -22,17 +22,27 @@ _tm = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_tm)
 
 # a desktop's state that is a problem: it takes no user until someone fixes it
-BROKEN_STATES = ["AGENT_UNREACHABLE", "AGENT_ERR_DISABLED", "AGENT_ERR_INVALID_IP", "AGENT_ERR_NEED_REBOOT",
-                 "AGENT_ERR_PROTOCOL_FAILURE", "AGENT_ERR_DOMAIN_FAILURE", "AGENT_CONFIG_ERROR", "ALREADY_USED", "ERROR",
+# (1.157.2: Horizon's own names, MachineInfo.state 2012-2609 - AGENT_ERROR_*, not AGENT_ERR_*)
+BROKEN_STATES = ["AGENT_UNREACHABLE", "AGENT_ERROR_DISABLED", "AGENT_ERROR_INVALID_IP", "AGENT_ERROR_NEEDS_REBOOT",
+                 "AGENT_ERROR_PROTOCOL_FAILURE", "AGENT_ERROR_DOMAIN_FAILURE", "AGENT_CONFIG_ERROR", "ALREADY_USED", "ERROR",
                  "PROVISIONING_ERROR", "UNKNOWN"]
+# the spellings before 1.157.2, still taken in the settings (horizon_broken_states, horizon_fix_actions ...)
+OLD_STATES = {"AGENT_ERR_DISABLED": "AGENT_ERROR_DISABLED", "AGENT_ERR_INVALID_IP": "AGENT_ERROR_INVALID_IP",
+              "AGENT_ERR_NEED_REBOOT": "AGENT_ERROR_NEEDS_REBOOT", "AGENT_ERR_NEEDS_REBOOT": "AGENT_ERROR_NEEDS_REBOOT",
+              "AGENT_ERR_PROTOCOL_FAILURE": "AGENT_ERROR_PROTOCOL_FAILURE", "AGENT_ERR_DOMAIN_FAILURE": "AGENT_ERROR_DOMAIN_FAILURE",
+              "AGENT_ERR_STARTUP_IN_PROGRESS": "AGENT_ERROR_STARTUP_IN_PROGRESS"}
 IN_USE = ("CONNECTED", "DISCONNECTED", "UNASSIGNED_USER_CONNECTED", "UNASSIGNED_USER_DISCONNECTED")
 OK_STATUS = ("OK", "UP", "RUNNING", "CONNECTED", "FULLY_ACCESSIBLE", "AVAILABLE", "GREEN", "VALID", "ACTIVE", "ACCESSIBLE")
 MACHINE_ACTIONS = ("recover", "reset", "restart", "remove", "rebuild")
 INSTANT = ("INSTANT_CLONE", "INSTANT_CLONE_ENGINE")
+CLONES = INSTANT + ("LINKED_CLONE",)     # Horizon deletes their VM with the record (delete_from_disk must be true)
+# a pool's source as people say it (DesktopPoolInfo.source: VIRTUAL_CENTER = full clones, or a manual pool of vCenter VMs)
+SOURCE_TEXT = {"INSTANT_CLONE": "instant clone", "LINKED_CLONE": "linked clone", "VIRTUAL_CENTER": "full clone", "RDS": "rds",
+               "UNMANAGED": "unmanaged"}
 SEV = {"critical": 0, "warning": 1, "low": 2, "info": 3, "ok": 4}   # 1.56.0 low: worth knowing, nothing to do now
 # states a desktop passes through by itself - a problem only when it stays in one (horizon_stuck_hours)
 STUCK_STATES = ["PROVISIONING", "CUSTOMIZING", "DELETING", "MAINTENANCE", "WAITING_FOR_AGENT", "VALIDATING", "IN_PROGRESS",
-                "AGENT_ERR_STARTUP_IN_PROGRESS", "AGENT_ERROR_STARTUP_IN_PROGRESS", "DISABLE_IN_PROGRESS"]
+                "AGENT_ERROR_STARTUP_IN_PROGRESS", "DISABLE_IN_PROGRESS"]
 # what a clone error says its cause is: (kind, pattern), the first that matches
 ERROR_KINDS = [("domain", r"domain|trust relationship|\bjoin|netlogon|computer account|kerberos"),
                ("network", r"\bip\b|ip address|dhcp|apipa|169\.254\.|network|\bnic\b"),
@@ -130,6 +140,20 @@ def _ok(status):
     return str(status or "").upper() in OK_STATUS
 
 
+def _state(s):
+    """A desktop state in Horizon's spelling (an older AGENT_ERR_* setting is taken as its AGENT_ERROR_* name)."""
+    s = str(s or "").strip().upper()
+    return OLD_STATES.get(s, s)
+
+
+def _source_text(p):
+    """A pool's source in words: full clone, instant clone, manual (a manual pool of vCenter VMs) ..."""
+    p = p or {}
+    if p.get("source") == "VIRTUAL_CENTER" and p.get("type") == "MANUAL":
+        return "manual"
+    return SOURCE_TEXT.get(p.get("source"), (p.get("source") or "?").lower().replace("_", " "))
+
+
 def _pool(p):
     psd = p.get("provisioning_status_data") or {}
     return {"id": str(_g(p, "id", default="")), "name": str(_g(p, "name", "display_name", default="")),
@@ -154,14 +178,19 @@ def _pool(p):
             "vgpu": str(_g(p, "display_protocol_settings.vgpu_grid_profile", "display_protocol_settings.grid_vgpu_profile",
                            "vgpu_grid_profile", default="")),
             "datastores": [str(_g(d, "datastore_id", "id", default="")) for d in
-                           _g(p, "storage_settings.datastores", "provisioning_settings.datastores", default=[]) or [] if isinstance(d, dict)]}
+                           _g(p, "storage_settings.datastores", "provisioning_settings.datastores", default=[]) or [] if isinstance(d, dict)],
+            # DEDICATED or FLOATING; "" when Horizon did not say (DesktopPoolInfo v1, RDS)
+            "assignment": str(_g(p, "user_assignment", default="")).upper(),
+            # the pool's vTPM (provisioning_settings.add_virtual_tpm); None when Horizon did not give it
+            "vtpm": (p.get("provisioning_settings") or {}).get("add_virtual_tpm") if isinstance(
+                (p.get("provisioning_settings") or {}).get("add_virtual_tpm"), bool) else None}
 
 
 def _machine(m):
     users = _g(m, "user_ids", default=None) or ([m["user_id"]] if m.get("user_id") else [])
     return {"id": str(_g(m, "id", default="")), "name": str(_g(m, "name", "dns_name", default="")),
             "dns": str(_g(m, "dns_name", default="")), "pool_id": str(_g(m, "desktop_pool_id", "pool_id", default="")),
-            "state": str(_g(m, "state", default="UNKNOWN")).upper(), "users": [str(u) for u in users],
+            "state": _state(_g(m, "state", default="UNKNOWN")), "users": [str(u) for u in users],
             "session_id": str(_g(m, "session_id", default="")), "os": str(_g(m, "operating_system", default="")),
             "agent": str(_g(m, "agent_version", default="")),
             "host": str(_g(m, "managed_machine_data.host_name", "host_name", default="")),
@@ -261,17 +290,36 @@ def _classify(message, kinds=None):
     return "other"
 
 
+def _ad_servers(a):
+    """An AD domain's per-Connection Server rows: connection_servers (monitor v1-v3), connection_servers_v3 (v4, 2512+)."""
+    return [c for c in _g(a, "connection_servers_v3", "connection_servers", default=[]) or [] if isinstance(c, dict)]
+
+
 def _ad_problem(data):
     """'' or why a new clone could not join its domain now: a Connection Server that cannot reach or bind to an AD
-    domain (monitor/ad-domains, as the health report reads it)."""
-    bad = []
-    for a in (data.get("raw") or {}).get("ad_domains") or []:
+    domain (monitor/ad-domains, as the health report reads it). Closed when it cannot be told (1.157.2): the read
+    failed, or it gave no per-server status. Not asked at all (no ad_domains in the read): ''."""
+    raw, errors = data.get("raw") or {}, data.get("errors") or {}
+    if "ad_domains" in errors:
+        return ("SA-HZ-04: the AD domains' status could not be read (%s) - whether a new clone can join its domain is not known"
+                % str(errors["ad_domains"])[:200])
+    if "ad_domains" not in raw:
+        return ""
+    bad, seen = [], 0
+    for a in raw.get("ad_domains") or []:
         if not isinstance(a, dict):
             continue
         name = str(_g(a, "dns_name", "netbios_name", "name", default="?"))
-        for c in _g(a, "connection_servers", default=[]) or []:
-            if isinstance(c, dict) and c.get("status") not in (None, "") and not _ok(c.get("status")):
-                bad.append("AD domain %s from Connection Server %s: %s" % (name, c.get("name") or c.get("id") or "?", c.get("status")))
+        for c in _ad_servers(a):
+            st = str(c.get("status") or c.get("connection_status") or "")
+            if not st:
+                continue
+            seen += 1
+            if not _ok(st) or (c.get("connection_status") not in (None, "") and not _ok(c.get("connection_status"))):
+                bad.append("AD domain %s from Connection Server %s: %s" % (name, c.get("name") or c.get("id") or "?", st))
+    if not bad and not seen:
+        return ("SA-HZ-04: Horizon gave no AD domain status for any Connection Server - whether a new clone can join its "
+                "domain is not known")
     return "; ".join(bad)
 
 
@@ -293,10 +341,10 @@ def _stuck_hours(m, now):
 
 def _desktop_opts(data, o):
     """What every desktop is checked against: the states, the gates (AD, failed hosts) and the settings."""
-    broken = [str(s).upper() for s in (_list(o.get("broken_states")) or BROKEN_STATES)]
-    return {"broken": broken, "stuck_states": [str(s).upper() for s in (_list(o.get("stuck_states")) or STUCK_STATES)],
+    broken = [_state(s) for s in (_list(o.get("broken_states")) or BROKEN_STATES)]
+    return {"broken": broken, "stuck_states": [_state(s) for s in (_list(o.get("stuck_states")) or STUCK_STATES)],
             "stuck_hours": float(o.get("stuck_hours") if o.get("stuck_hours") not in (None, "") else 4),
-            "stuck_actions": dict((str(k).upper(), str(v or "").lower()) for k, v in (o.get("stuck_actions") or {}).items()),
+            "stuck_actions": dict((_state(k), str(v or "").lower()) for k, v in (o.get("stuck_actions") or {}).items()),
             "ghost_action": str(o.get("ghost_action") if o.get("ghost_action") is not None else "remove").lower(),
             "hold_kinds": [str(k).lower() for k in (_list(o.get("hold_error_kinds")) if o.get("hold_error_kinds") is not None else HOLD_KINDS)],
             "kinds": o.get("error_kinds") or {},
@@ -356,7 +404,13 @@ def _hold(m, pool, action, kind, data, o, g, after=False):
         return "recover is for instant clones, and pool %s is not" % (pool["name"] if pool else m["pool_id"])
     if action == "recover" and not (pool and pool["source"] in INSTANT):
         return ("recover is for instant clones, and pool %s is %s: fix it by hand"
-                % (pool["name"] if pool else m["pool_id"], ((pool or {}).get("source") or "not instant clones").lower().replace("_", " ")))
+                % (pool["name"] if pool else m["pool_id"], _source_text(pool) if pool and pool.get("source") else "not instant clones"))
+    if action in ("rebuild", "remove") and (not pool or not pool.get("source") or pool.get("assignment") not in ("DEDICATED", "FLOATING")):
+        return ("SA-HZ-05: Horizon did not say pool %s's %s - a %s could lose a user's desktop: fix it by hand"
+                % (pool["name"] if pool else m["pool_id"], "source" if not (pool and pool.get("source")) else "user assignment", action))
+    if action == "rebuild" and pool["assignment"] == "DEDICATED" and m["users"]:
+        return ("it is assigned to a user in a dedicated pool (%s): a rebuild deletes its disk and the user's data on it - fix it "
+                "by hand" % _source_text(pool))
     if action == "remove" and m["users"] and after:
         return "it is assigned to a user now - remove would take their desktop away"
     if action == "remove" and m["users"]:
@@ -378,7 +432,7 @@ def hz_desktops(data, opts=None):
     remove of an assigned desktop, or it is over the cap per run."""
     o = opts or {}
     g = _desktop_opts(data, o)
-    actions = dict((str(k).upper(), str(v).lower()) for k, v in (o.get("actions") or {}).items())
+    actions = dict((_state(k), str(v).lower()) for k, v in (o.get("actions") or {}).items())
     default = str(o.get("default_action") or "recover").lower()
     cap = _int(o.get("max"), 20)
     pools = dict((p["id"], p) for p in data.get("pools") or [])
@@ -459,6 +513,9 @@ def hz_desktops_recheck(approved, data, opts=None):
             item["state"] = m["state"]
             if pool:
                 item["pool"], item["pool_id"] = pool["name"], m["pool_id"]
+            if action == "remove":
+                # instant and linked clones: Horizon deletes the VM with the record (it must); any other: the record only
+                item["delete_from_disk"] = bool(pool and pool["source"] in CLONES)
         (skipped if item.get("reason") else act).append(item)
     return {"act": act, "skipped": skipped}
 
@@ -485,7 +542,7 @@ def hz_sessions_old(data, opts=None):
         user = names.get(s["user_id"]) or s["user"] or s["user_id"]
         h = round((now - s["disconnected_ms"]) / 3600000.0, 1) if s["disconnected_ms"] else None
         farm = (data.get("farm_names") or {}).get(s["farm_id"], s["farm_id"])
-        item = {"id": s["id"], "user_id": s["user_id"], "user": user,
+        item = {"id": s["id"], "user_id": s["user_id"], "user": user, "disconnected_ms": s["disconnected_ms"],
                 "machine": machines.get(s["machine_id"], s["machine_id"]) or "(an RDS host)",
                 "pool": pool["name"] if pool else (s["pool_id"] or ("farm " + farm if farm else "")), "hours": h,
                 "since": _when(s["disconnected_ms"]), "reason": ""}
@@ -520,6 +577,39 @@ def hz_sessions_old(data, opts=None):
                            {"title": "Held back", "columns": ["User", "Desktop", "Pool", "Why not"],
                             "rows": [[x["user"], x["machine"], x["pool"], x["reason"]] for x in held]}]}
     return {"logoff": out, "held": held, "recent": recent, "report": report}
+
+
+def hz_sessions_still(so, data):
+    """Right before the logoff: hz_sessions_old's answer with each session to log off read again -> the same answer, its
+    lists and report tables updated. Only a session still disconnected since the same time, of the same user, is logged
+    off; one that reconnected (or ended) is held back."""
+    now = dict((s["id"], s) for s in data.get("sessions") or [])
+    out, held = [], list(so.get("held") or [])
+    for x in so.get("logoff") or []:
+        s = now.get(str(x.get("id")))
+        item = dict(x)
+        if not s:
+            item["reason"] = "it ended since the first look"
+        elif s["state"] != "DISCONNECTED" or s["user_id"] != x.get("user_id") or s["disconnected_ms"] != x.get("disconnected_ms"):
+            item["reason"] = "reconnected since the first look: left alone (it is %s now)" % (s["state"].lower() or "?")
+        (held if item.get("reason") else out).append(item)
+    r = dict(so.get("report") or {})
+    if r.get("sections"):
+        secs = [dict(x) for x in r["sections"]]
+        keep = set(x["id"] for x in out)
+        secs[0]["rows"] = [row for row, x in zip(secs[0]["rows"], so.get("logoff") or []) if x["id"] in keep]
+        secs[1]["rows"] = [[x["user"], x["machine"], x["pool"], x["reason"]] for x in held]
+        r["sections"] = secs
+        r["title"] = "Horizon disconnected sessions: %s" % (("%d to log off" % len(out)) if out else "none to log off")
+        r["summary"] = [dict(x, value=len(out)) if x.get("label") == "To log off" else (dict(x, value=len(held)) if x.get("label") == "Held back"
+                        else x) for x in r.get("summary") or []]
+    return dict(so, logoff=out, held=held, report=r)
+
+
+def hz_unnamed(sids, names):
+    """The SIDs whose name was not read: every one asked for or not (over the cap) and not answered."""
+    have = dict(names or {})
+    return [x for x in sids or [] if not have.get(x)]
 
 
 def _norm_user(text):
@@ -664,7 +754,7 @@ def hz_push_pools(data, names, opts=None):
         p = found[0]
         if p["source"] not in INSTANT:
             problems.append("pool %s is not instant clones (%s): an image push is only for instant-clone pools"
-                            % (p["name"], (p["source"] or "?").lower().replace("_", " ")))
+                            % (p["name"], _source_text(p)))
         elif _protected(p, o):
             problems.append("pool %s is protected (horizon_protected_pools)" % p["name"])
         elif _pending(p):
@@ -673,9 +763,13 @@ def hz_push_pools(data, names, opts=None):
                                                        (", " + p["pending_error"]) if p["pending_error"] else ""))
         elif not p["vcenter_id"]:
             problems.append("pool %s: Horizon did not say which vCenter it is in" % p["name"])
+        elif p["vtpm"] is None:
+            # the push sends add_virtual_tpm (Horizon's default false would take a vTPM off the new desktops): never a guess
+            problems.append("SA-HZ-03: pool %s - Horizon did not say whether it has a vTPM (provisioning_settings.add_virtual_tpm): "
+                            "the push would have to guess - push it in Horizon Console" % p["name"])
         elif p["id"] not in [x["id"] for x in out]:
             out.append({"id": p["id"], "name": p["name"], "vcenter_id": p["vcenter_id"], "parent_vm_id": p["parent_vm_id"],
-                        "snapshot_id": p["snapshot_id"], "vgpu": p["vgpu"], "datastores": p["datastores"]})
+                        "snapshot_id": p["snapshot_id"], "vgpu": p["vgpu"], "datastores": p["datastores"], "add_virtual_tpm": p["vtpm"]})
     return {"pools": out, "problems": problems}
 
 
@@ -711,12 +805,18 @@ def hz_pick(rows, name, kind="golden image VM"):
     return out
 
 
+def _vc_list(v, *names):
+    """A vCenter monitor list under its name of any API version (hosts, hosts_v2 ...): the newest given."""
+    return [x for x in _g(v, *names, default=[]) or [] if isinstance(x, dict)]
+
+
 def hz_datastores(data):
-    """{datastore ID: {name, free_mb, capacity_mb}} from the vCenters as Horizon monitors them (monitor/virtual-centers)."""
+    """{datastore ID: {name, free_mb, capacity_mb}} from the vCenters as Horizon monitors them (monitor/virtual-centers).
+    Only monitor v5 (datastores_v2, Horizon 2609) gives a datastore's ID; before, nothing can be joined to a pool: {}."""
     out = {}
     for v in (data.get("raw") or {}).get("virtual_centers") or []:
-        for d in _g(v, "datastores", default=[]) or []:
-            if isinstance(d, dict) and d.get("id"):
+        for d in _vc_list(v, "datastores_v2", "datastores"):
+            if d.get("id"):
                 out[str(d["id"])] = {"name": str(_g(d, "details.name", "name", default=d["id"])),
                                      "free_mb": _int(_g(d, "free_space_mb", "details.free_space_mb", default=0)),
                                      "capacity_mb": _int(_g(d, "details.capacity_mb", "capacity_mb", default=0))}
@@ -761,6 +861,11 @@ def hz_push_plan(pools, vm_picks, snap_picks, start, opts=None):
         if (sn.get("vgpu") or p.get("vgpu")) and str(sn.get("vgpu") or "").lower() != str(p.get("vgpu") or "").lower():
             warnings.append("pool %s: the snapshot's vGPU profile (%s) is not the pool's (%s) - the new desktops may not start" % (
                 p["name"], sn.get("vgpu") or "none", p.get("vgpu") or "none"))
+        if p.get("datastores") and not any(ds in (o.get("datastores") or {}) for ds in p["datastores"]):
+            note = ("the datastores' free space was not checked: Horizon's monitor gives no datastore ID before API v5 (2609) - "
+                    "look at it in vCenter before you approve")
+            if note not in warnings:
+                warnings.append(note)
         for ds in p.get("datastores") or []:
             d = (o.get("datastores") or {}).get(ds)
             if d and sn.get("disk_mb") and _int(d.get("free_mb")) < sn["disk_mb"]:
@@ -768,7 +873,7 @@ def hz_push_plan(pools, vm_picks, snap_picks, start, opts=None):
                     p["name"], d.get("name") or ds, _int(d.get("free_mb")) / 1024.0, sn["disk_mb"] / 1024.0))
         warnings += [w for w in vm.get("warnings", []) + sn.get("warnings", []) if w not in warnings]
         out.append({"id": p["id"], "name": p["name"], "vcenter_id": p["vcenter_id"], "parent_vm_id": vm["id"], "parent_vm": vm["name"],
-                    "snapshot_id": sn["id"], "snapshot": sn["path"] or sn["name"]})
+                    "snapshot_id": sn["id"], "snapshot": sn["path"] or sn["name"], "add_virtual_tpm": p.get("add_virtual_tpm")})
     policy = str(o.get("logoff_policy") or "WAIT_FOR_LOGOFF").upper()
     if policy not in ("WAIT_FOR_LOGOFF", "FORCE_LOGOFF"):
         problems.append("horizon_push_logoff_policy %s: WAIT_FOR_LOGOFF or FORCE_LOGOFF" % policy)
@@ -796,12 +901,29 @@ def hz_push_recheck(plan, data, opts=None):
             item["reason"] = "pool %s is protected now (horizon_protected_pools)" % p["name"]
         elif _pending(p):
             item["reason"] = "a push is already scheduled or running on it (pending image %s)" % (p["pending_state"] or p["operation"]).lower()
+        elif not isinstance(x.get("add_virtual_tpm"), bool) or p["vtpm"] != x.get("add_virtual_tpm"):
+            item["reason"] = ("its vTPM setting is %s now, the plan's %s: plan again" % (p["vtpm"], x.get("add_virtual_tpm")))
         (skipped if item.get("reason") else push).append(item)
     return {"push": push, "skipped": skipped}
 
 
+PUSH_GRACE_MS = 5 * 60000      # a window approved a few minutes late still starts (Horizon begins at once)
+
+
+def hz_push_window(plan, now=None):
+    """'' or why the approved push must not be scheduled now: an explicit start (horizon_push_start) that passed more than
+    5 minutes ago - Horizon would begin at once, in the day (with FORCE_LOGOFF: every user logged off). No start = as soon
+    as approved."""
+    start = _int((plan or {}).get("start_ms"), 0)
+    now = _now_ms(now)
+    if start and start + PUSH_GRACE_MS < now:
+        return ("SA-HZ-02: the approved window began %s and has passed (now %s): nothing was scheduled - plan the push again "
+                "with a new horizon_push_start" % (_when(start), _when(now)))
+    return ""
+
+
 def hz_push_body(plan, now=None):
-    """The schedule-push-image request: the start time (a time already passed, or none: in 1 minute)."""
+    """The schedule-push-image request: the start time (none, or within its 5 minutes' grace: in 1 minute)."""
     start = _int((plan or {}).get("start_ms"), 0)
     floor = _now_ms(now) + 60000
     return {"start_time": max(start, floor), "logoff_policy": (plan or {}).get("logoff_policy") or "WAIT_FOR_LOGOFF",
@@ -907,16 +1029,14 @@ def hz_health(data, opts=None):
     for v in raw.get("virtual_centers") or []:
         name = str(_g(v, "name", "details.name", default="?"))
         bad = []
-        for c in _g(v, "connection_servers", default=[]) or []:
-            if isinstance(c, dict) and not _ok(c.get("status")):
+        for c in _vc_list(v, "connection_servers_v3", "connection_servers"):
+            if not _ok(c.get("status")):
                 bad.append("%s: %s" % (c.get("name") or c.get("id") or "?", c.get("status")))
                 add("critical", "vCenter", name, "from Connection Server %s: %s" % (c.get("name") or c.get("id") or "?", c.get("status")))
         cert = _cert(v, now, warn, crit, tz)
         if cert:
             add(cert[0], "vCenter", name, cert[1])
-        for d in _g(v, "datastores", default=[]) or []:
-            if not isinstance(d, dict):
-                continue
+        for d in _vc_list(v, "datastores_v2", "datastores"):
             dn = str(_g(d, "details.name", "name", "datastore_name", default="?"))
             cap = _int(_g(d, "details.capacity_mb", "capacity_mb", default=0))
             free = _int(_g(d, "free_space_mb", "details.free_space_mb", default=0))
@@ -930,8 +1050,8 @@ def hz_health(data, opts=None):
                 add("warning", "Datastore", dn, "%.0f GB free of %.0f GB (%.0f%%)" % (free / 1024.0, cap / 1024.0, pct))
             ds_rows.append([name, dn, "%.0f" % (free / 1024.0) if cap else "", "%.0f" % (cap / 1024.0) if cap else "",
                             ("%.0f%%" % pct) if pct is not None else "", dst])
-        for h in _g(v, "hosts", default=[]) or []:
-            hst = str(_g(h, "status", default="")) if isinstance(h, dict) else ""
+        for h in _vc_list(v, "hosts_v4", "hosts_v3", "hosts_v2", "hosts"):
+            hst = str(_g(h, "status", default=""))
             if hst and not _ok(hst):
                 add("warning", "ESXi host", str(_g(h, "details.name", "name", default="?")), "%s (vCenter %s): its desktops "
                     "cannot run - a recover will not help them" % (hst, name))
@@ -940,8 +1060,8 @@ def hz_health(data, opts=None):
     for a in raw.get("ad_domains") or []:
         name = str(_g(a, "dns_name", "netbios_name", "name", default="?"))
         bad = []
-        for c in _g(a, "connection_servers", default=[]) or []:
-            if isinstance(c, dict) and not _ok(c.get("status")):
+        for c in _ad_servers(a):
+            if not _ok(c.get("status")):
                 bad.append("%s: %s" % (c.get("name") or c.get("id") or "?", c.get("status")))
                 add("warning", "AD domain", name, "from Connection Server %s: %s" % (c.get("name") or c.get("id") or "?", c.get("status")))
         ad_rows.append([name, "; ".join(bad) or "OK"])
@@ -1084,7 +1204,7 @@ def hz_capacity(data, opts=None):
         rec = {"name": p["name"], "source": p["source"], "max": mx, "spare": p["spare"], "desktops": len(ms), "available": avail,
                "in_use": use, "broken": broke, "other": other, "sessions": len(ss), "pct": pct, "status": st, "why": why}
         out.append(rec)
-        rows.append([p["name"], (p["source"] or p["type"]).lower().replace("_", " "), mx or "-", len(ms), avail, use, broke, other,
+        rows.append([p["name"], _source_text(p) if p["source"] else p["type"].lower().replace("_", " "), mx or "-", len(ms), avail, use, broke, other,
                      len(ss), "-" if st == "info" else "%.0f%%" % pct, why or ("sessions on RDS hosts: the farm's size is in Horizon" if st == "info" else "")])
         stat.append(st if st in ("critical", "warning") else "")
     nc = len([x for x in out if x["status"] == "critical"])
@@ -1519,6 +1639,9 @@ def hz_logon(data, opts=None):
                 "(vdmadmin -I -timingProfiler -enable) and keep it (the event database's timing_profiler_data_longevity_days)." % missing)
     else:
         text = "%d session(s) without timing (started before the profiler, or an older agent)." % missing if missing else ""
+    errs = [str(v) for k, v in sorted((data.get("errors") or {}).items()) if k.startswith("logon:")]
+    if errs:          # 1.157.2: a refused read is said, not counted as "no timing" alone
+        text = ("Horizon refused the timing read of %d session(s): %s. " % (len(errs), errs[0][:200])) + text
     report = {"title": "Horizon logon times: %s" % (("%d pool(s) slow" % (nc + nw)) if nc or nw else ("%d logon(s)" % len(rows))),
               "subtitle": "%d logon(s) timed; red when a pool's 95th percentile is %g s or more, amber at %g s" % (len(rows), crit, warn),
               "status": "critical" if nc else ("warning" if nw or (missing and not rows) else "ok"),
@@ -1655,6 +1778,10 @@ def hz_msg_targets(data, opts=None):
         problems.append("Nobody to message: set horizon_message_pools, horizon_message_host, horizon_message_users or horizon_message_all")
     if not str(o.get("message") or "").strip():
         problems.append("No message: set horizon_message")
+    named = [p for p in pools.values() if _match(p["name"], want_pools)]
+    if want_pools and not everyone and pools and len(named) == len(pools):
+        problems.append("SA-HZ-09: horizon_message_pools %s matches every pool - to message everyone, set horizon_message_all: true "
+                        "(docs/HORIZON.md, Troubleshooting)" % ", ".join(want_pools))
     out = []
     for s in data.get("sessions") or []:
         pool = pools.get(s["pool_id"])
@@ -1740,11 +1867,11 @@ def hz_settings_check(data, settings):
                     key, pat, ", ".join(sorted(set(p["name"] for p in pools))[:20]) or "none"))
             else:
                 lines.append("%s: %s matches %s" % (key, pat, ", ".join(sorted(set(hit))[:10])))
-    known = set(BROKEN_STATES) | set(IN_USE) | {"AVAILABLE", "PROVISIONING", "PROVISIONED", "CUSTOMIZING", "DELETING", "MAINTENANCE",
-                                                "IN_PROGRESS", "VALIDATING", "WAITING_FOR_AGENT", "WAIT_FOR_MASTER",
-                                                "AGENT_ERR_STARTUP_IN_PROGRESS"}
+    known = set(BROKEN_STATES) | set(IN_USE) | set(STUCK_STATES) | {
+        "AVAILABLE", "PROVISIONED", "WAIT_FOR_MASTER", "AGENT_DRAIN_MODE", "AGENT_DRAIN_UNTIL_RESTART", "BLOCKED_AGENT_VERSION",
+        "AGENT_ERROR_WAIT_FOR_HYBRID_JOIN"}
     for s in _list(st.get("horizon_broken_states")):
-        if str(s).upper() not in known:
+        if _state(s) not in known:
             warnings.append("horizon_broken_states: %s is not a desktop state this job knows (a typing mistake?)" % s)
     acts = dict(st.get("horizon_fix_actions") or {})
     acts["(default)"] = st.get("horizon_fix_default_action") or "recover"
@@ -1759,9 +1886,9 @@ def hz_settings_check(data, settings):
 class FilterModule(object):
     def filters(self):
         return {"hz_data": hz_data, "hz_desktops": hz_desktops, "hz_desktops_recheck": hz_desktops_recheck,
-                "hz_sessions_old": hz_sessions_old, "hz_user": hz_user, "hz_user_targets": hz_user_targets,
+                "hz_sessions_old": hz_sessions_old, "hz_sessions_still": hz_sessions_still, "hz_unnamed": hz_unnamed, "hz_user": hz_user, "hz_user_targets": hz_user_targets,
                 "hz_push_pools": hz_push_pools, "hz_pick": hz_pick, "hz_push_start": hz_push_start, "hz_push_plan": hz_push_plan,
-                "hz_push_recheck": hz_push_recheck, "hz_datastores": hz_datastores, "hz_push_body": hz_push_body, "hz_health": hz_health,
+                "hz_push_recheck": hz_push_recheck, "hz_datastores": hz_datastores, "hz_push_body": hz_push_body, "hz_push_window": hz_push_window, "hz_health": hz_health,
                 "hz_capacity": hz_capacity, "hz_events": hz_events, "hz_events_filter": hz_events_filter, "hz_settings": hz_settings, "hz_sessions_report": hz_sessions_report, "hz_logon": hz_logon,
                 "hz_host_plan": hz_host_plan, "hz_host_recheck": hz_host_recheck, "hz_host_in_maintenance": hz_host_in_maintenance,
                 "hz_msg_targets": hz_msg_targets, "hz_recent_sessions": hz_recent_sessions, "hz_test_lines": hz_test_lines, "hz_act_lines": hz_act_lines, "hz_ago": hz_ago,

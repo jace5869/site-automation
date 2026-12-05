@@ -30,7 +30,7 @@
 
 - name: Horizon | the AD gate could not look
   ansible.builtin.debug:
-    msg: "Horizon did not give the AD domains ({{ _hz.errors.ad_domains }}): fixes that make a new clone were not held for AD."
+    msg: "SA-HZ-04: Horizon did not give the AD domains ({{ _hz.errors.ad_domains }}): every fix that makes a new clone (recover, rebuild) is held back."
   when: "'ad_domains' in _hz.errors and horizon_fix_ad_gate | bool"
 
 - name: Horizon | report

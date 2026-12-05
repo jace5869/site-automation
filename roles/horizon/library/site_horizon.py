@@ -17,9 +17,12 @@ description:
   - C(test) asks every resource it knows, one page each, and says which path answered, how many records,
     or why not - the first look at a new Horizon (playbooks/horizon_api_test.yml).
   - C(act) runs one action on a list of IDs - machines (reset, restart, recover, rebuild, remove,
-    enter-maintenance-mode, exit-maintenance-mode), sessions (logoff, disconnect, reset, restart,
-    send-message), or a pool's image push (push-image). In check mode nothing is sent: each ID says what
-    would happen.
+    enter-maintenance, exit-maintenance), sessions (logoff, disconnect, reset, restart, send-message), or
+    a pool's image push (push-image). Each is the route of the same name in Horizon's API
+    (tests/horizon/routes.json lists them). In check mode nothing is sent: each ID says what would happen.
+  - "1.157.2: the address must be https:// (http:// only to this machine, for the tests) and carry no
+    user:password@ - SA-HZ-01. remove sends delete_from_disk false (Horizon's record only) unless the
+    body says true (instant and linked clones: the fix job does)."
   - Horizon's address and login come from the environment, as the "Horizon API" credential sets them -
     HORIZON_URL, HORIZON_DOMAIN, HORIZON_USERNAME, HORIZON_PASSWORD, HORIZON_VERIFY_SSL. A user name
     written DOMAIN\\user or user@domain needs no domain. It logs out at the end.
@@ -35,7 +38,7 @@ options:
   verb: {description: "C(act): the action (see above).", type: str, default: ''}
   ids: {description: "C(act): the machine, session or pool IDs.", type: list, elements: str, default: []}
   body: {description: "C(act): more of the request - send-message: {message, message_type}; push-image: its settings; remove: machine_delete_data.", type: dict, default: {}}
-  query: {description: "C(act): URL parameters, e.g. {forced_logoff: true} for logoff.", type: dict, default: {}}
+  query: {description: "C(act): URL parameters, e.g. {forced: true} for logoff (a locked session too).", type: dict, default: {}}
   newest: {description: The newest API version to try (vN down to v1)., type: int, default: 9}
   action_version: {description: The API version of the actions., type: str, default: v1}
   page_size: {description: Records per page., type: int, default: 500}
@@ -48,7 +51,7 @@ data: {description: "C(read): {key: [records]} - a resource with one record (eve
 api: {description: "The path that answered, per key (e.g. rest/monitor/v3/connection-servers).", type: dict}
 errors: {description: "Why a key could not be read: {key: reason}.", type: dict}
 tests: {description: "C(test): [{name, path, status, count, more, error}].", type: list}
-results: {description: "C(act): [{id, ok, status, error}] - status: done, would, refused.", type: list}
+results: {description: "C(act): [{id, ok, status, error, note}] - status: done, would, refused, unknown (no answer for it: check Horizon Console).", type: list}
 user: {description: The login that was used (DOMAIN\\user)., type: str}
 '''
 
@@ -57,7 +60,7 @@ import os
 import socket
 import ssl
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote, urlencode
+from urllib.parse import quote, urlencode, urlparse
 from urllib.request import Request, urlopen
 
 from ansible.module_utils.basic import AnsibleModule
@@ -99,9 +102,14 @@ SINGLE = ("event_database", "license", "settings_general", "settings_security", 
 TESTED = ["connection_servers", "gateways", "virtual_centers", "ad_domains", "event_database", "saml_authenticators", "true_sso",
           "license", "desktop_pools", "machines", "sessions", "farms", "vcenters", "audit_events", "cs_config", "settings_general",
           "settings_security", "pre_logon"]
-MACHINE_VERBS = ("reset", "restart", "recover", "rebuild", "remove", "enter-maintenance-mode", "exit-maintenance-mode")
+# the verbs are Horizon's route names (POST rest/inventory/v1/machines/action/<verb>; remove = DELETE machines)
+MACHINE_VERBS = ("reset", "restart", "recover", "rebuild", "remove", "enter-maintenance", "exit-maintenance")
 SESSION_VERBS = ("logoff", "disconnect", "reset", "restart", "send-message")
 NOT_HERE = (404, 405)
+# resources asked at these API versions only: helpdesk logon-segment v2 (2406) and v3 (2512) want internal_session_id, not the
+# session's id - v1 (2312 to 2609) takes it
+PINNED = {"logon_segment": 1}
+LOOPBACK = ("127.0.0.1", "localhost", "::1")
 
 
 def connection(env=None):
@@ -109,7 +117,8 @@ def connection(env=None):
     env = os.environ if env is None else env
     c = {}
     for k, names in VARS.items():
-        c[k] = next((str(env.get(n)).strip() for n in names if str(env.get(n) or "").strip()), "")
+        # the password as typed: a space in it is part of it
+        c[k] = next(((str(env.get(n)) if k == "password" else str(env.get(n)).strip()) for n in names if str(env.get(n) or "").strip()), "")
     u = c["url"]
     if u:
         u = (u if u.startswith("http") else "https://" + u).rstrip("/")
@@ -136,16 +145,27 @@ def error_text(data):
     for e in data.get("errors") or []:
         if isinstance(e, dict):
             msgs.append(str(e.get("error_message") or e.get("message") or e.get("error_key") or e))
+    for e in data.get("error_messages") or []:          # Horizon 2012's BulkItemResponseInfo: a list of texts
+        msgs.append(str(e.get("error_message") or e) if isinstance(e, dict) else str(e))
     for k in ("error_message", "message", "detail", "error"):
         if data.get(k) and not msgs:
             msgs.append(str(data[k]))
     return "; ".join(msgs)[:300] or ""
 
 
+UNKNOWN = ("SA-HZ-06: Horizon gave no result for it (%s): whether %s was done is not known - check Horizon Console before "
+           "running it again (docs/HORIZON.md, Troubleshooting)")
+
+
 def bulk_results(ids, code, data, verb):
-    """One result per ID from a bulk action's answer: [{id, status_code, errors}] - or the whole answer for all."""
-    if code < 0 or code >= 300:
-        why = "HTTP %d: %s" % (code, error_text(data) or "no reason given") if code > 0 else error_text(data)
+    """One result per ID from a bulk action's answer: [{id, status_code, errors}] - or the whole answer for all.
+    No answer at all (-1: a timeout, the connection) and an ID the answer leaves out are unknown, never done; an empty
+    2xx answer (DELETE machines is documented "No Content") is done, with a note."""
+    if code < 0:
+        why = UNKNOWN % ("no answer: " + (error_text(data) or "?"), verb)
+        return [{"id": i, "ok": False, "status": "unknown", "error": why} for i in ids]
+    if code >= 300:
+        why = "HTTP %d: %s" % (code, error_text(data) or "no reason given")
         return [{"id": i, "ok": False, "status": "refused", "error": why} for i in ids]
     rows = data if isinstance(data, list) else (data.get("results") if isinstance(data, dict) else None)
     by = {}
@@ -155,15 +175,19 @@ def bulk_results(ids, code, data, verb):
     out = []
     for i in ids:
         r = by.get(str(i))
+        if r is None and not by:
+            out.append({"id": i, "ok": True, "status": "done", "error": "", "note": "Horizon took the request (no per-ID result)"})
+            continue
         if r is None:
-            out.append({"id": i, "ok": True, "status": "done", "error": ""})
+            out.append({"id": i, "ok": False, "status": "unknown", "error": UNKNOWN % ("its answer left this ID out", verb)})
             continue
         sc = r.get("status_code")
         try:
             sc = int(sc) if sc is not None else 200
         except (TypeError, ValueError):
-            sc = 200
-        why = error_text(r) if (r.get("errors") or r.get("error_message")) else ""
+            out.append({"id": i, "ok": False, "status": "unknown", "error": UNKNOWN % ("status_code %r" % (sc,), verb)})
+            continue
+        why = error_text(r) if (r.get("errors") or r.get("error_message") or r.get("error_messages")) else ""
         ok = sc < 300 and not why
         out.append({"id": i, "ok": ok, "status": "done" if ok else "refused",
                     "error": "" if ok else ("%s refused (HTTP %d): %s" % (verb, sc, why or "no reason given"))})
@@ -230,6 +254,13 @@ class Api(object):
             return NO_CREDENTIAL
         if not c["domain"]:
             return 'No domain for the Horizon login: fill in the credential\'s domain (e.g. CORP), or write the user name as DOMAIN\\user'
+        u = urlparse(c["url"])
+        if "@" in u.netloc:
+            return ("SA-HZ-01: the Horizon address carries a user name or password (user:password@): put the address alone in the "
+                    "credential's URL - the login goes in its own fields (docs/HORIZON.md, Troubleshooting)")
+        if u.scheme != "https" and (u.hostname or "") not in LOOPBACK:
+            return ("SA-HZ-01: the Horizon address %s is not https:// - the password would cross the network in clear text. Write "
+                    "it https://<connection-server> (docs/HORIZON.md, Troubleshooting)" % c["url"])
         if self.ca_error:
             return self.ca_error
         code, data, _ = self.raw("POST", "rest/login", {"domain": c["domain"], "username": c["user"], "password": c["password"]}, auth=False)
@@ -254,12 +285,16 @@ class Api(object):
     def versions(self):
         return ["v%d" % n for n in range(self.newest, 0, -1)] + [""]
 
-    def find(self, name, probe_query=""):
-        """The path of a resource that answers (rest/area/vN/path), asked newest first; (path, '') or ('', why)."""
+    def find(self, name, probe_query=None):
+        """The path of a resource that answers (rest/area/vN/path), asked newest first; (path, '') or ('', why). The probe
+        asks one record of a list (page=1&size=1) unless the caller gives its own query."""
+        if probe_query is None:
+            probe_query = "" if name in SINGLE else "?" + urlencode({"page": 1, "size": 1})
         if name in self.found:
             return self.found[name]
+        pinned = PINNED.get(name)
         for area, path in RESOURCES[name]:
-            for v in self.versions():
+            for v in (["v%d" % pinned] if pinned else self.versions()):
                 p = "rest/%s/%s%s" % (area, (v + "/") if v else "", path)
                 code, data, _ = self.call("GET", p + probe_query)
                 if code in NOT_HERE:
@@ -267,7 +302,8 @@ class Api(object):
                 # 400: the path is there, the question is not what it wants (the read says why)
                 self.found[name] = (p, "") if 200 <= code < 300 or code == 400 else ("", why_not(code, data, p))
                 return self.found[name]
-        self.found[name] = ("", "not in this Horizon (HTTP 404 at every API version, v%d to v1)" % self.newest)
+        self.found[name] = ("", ("not in this Horizon (HTTP 404 at API version v%d)" % PINNED[name]) if name in PINNED else
+                            "not in this Horizon (HTTP 404 at every API version, v%d to v1)" % self.newest)
         return self.found[name]
 
     def get_all(self, path, query=None, one=False, max_pages=200):
@@ -282,8 +318,11 @@ class Api(object):
                 return out, why_not(code, data, path)
             if isinstance(data, dict) and not one and isinstance(data.get("results"), list):
                 data = data["results"]
-            if not isinstance(data, list):
+            if not isinstance(data, list) and one:
                 return out + ([data] if isinstance(data, dict) and data else []), ""
+            if not isinstance(data, list):
+                return out, ("SA-HZ-08: %s answered one record, not a list (HTTP %d): a proxy or a different API in the way? "
+                             "(docs/HORIZON.md, Troubleshooting)" % (path, code))
             out += data
             more = str(headers.get("HAS_MORE_RECORDS", "")).strip().lower() == "true"
             if not more or not data or one:
@@ -314,8 +353,9 @@ def read(api, resources):
         # a filter given as a mapping (ansible-core 2.16 turns JSON text back into one) goes as Horizon's JSON text
         query = dict((k, json.dumps(v, separators=(",", ":")) if isinstance(v, (dict, list)) else v)
                      for k, v in (r.get("query") or {}).items() if v not in (None, ""))
-        probe = ("?" + urlencode(query)) if query else ""
-        if r.get("id"):
+        # the probe asks for one record: never a whole list (the AD users of a directory) only to find the path
+        probe = "?" + urlencode(dict(({} if r.get("id") else query), **({} if name in SINGLE else {"page": 1, "size": 1})))
+        if probe == "?":
             probe = ""
         path, why = api.find(name, probe)
         if why:
@@ -374,8 +414,10 @@ def act(api, target, verb, ids, body, query, version, check_mode):
                         "error": "" if ok else "the push was refused (%s)" % why_not(code, data, "schedule-push-image")})
         return out
     if target == "machines" and verb == "remove":
-        mdd = {"delete_from_disk": True, "archive_persistent_disk": False, "force_logoff_session": False,
-               "allow_delete_from_multi_desktop_pools": False}
+        # Horizon's record only, unless the caller says delete_from_disk: true (instant and linked clones must have it -
+        # Horizon refuses them otherwise; for a full clone it would delete the VM and its disks from vCenter). No
+        # archive_persistent_disk: Horizon's own default stays.
+        mdd = {"delete_from_disk": False, "force_logoff_session": False, "allow_delete_from_multi_desktop_pools": False}
         mdd.update(body or {})
         code, data, _ = api.call("DELETE", "rest/inventory/%s/machines%s" % (v, q), {"machine_ids": ids, "machine_delete_data": mdd})
         return bulk_results(ids, code, data, verb)

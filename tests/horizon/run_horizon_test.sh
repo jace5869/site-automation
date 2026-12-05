@@ -54,7 +54,8 @@ run() {
                 echo "FAIL - $name: has: ${t:1}"; fails=$((fails + 1)); return 1
             fi
         elif ! grep -qF -- "$t" "$work/out.txt" "$work/log.jsonl" "$work"/mail/*.eml 2>/dev/null; then
-            echo "FAIL - $name: lacks: $t"; grep -E '"msg"|fatal' "$work/out.txt" | head -5 | cut -c1-300; fails=$((fails + 1)); return 1
+            echo "FAIL - $name: lacks: $t"; grep -E '"msg"|fatal' "$work/out.txt" | head -5 | cut -c1-300
+            grep -F -- "${t:0:12}" "$work/out.txt" | head -3 | sed 's/^/    near: /' | cut -c1-300; fails=$((fails + 1)); return 1
         fi
     done
     echo "ok   - $name"
@@ -338,8 +339,7 @@ run "push (approved): scheduled on each pool, exactly the plan" ok horizon_image
     'Horizon image push: 2 of 2 pool(s) scheduled' 'IC-Win11: push the image requested - Horizon took it' \
     '"path": "inventory/desktop-pools/pool-ic1/action/schedule-push-image"' '"parent_vm_id": "bvm-1", "snapshot_id": "snap-2"' \
     '"logoff_policy": "WAIT_FOR_LOGOFF", "stop_on_first_error": true' \
-    '"pool-ic1/action/schedule-push-image", "query": {}, "body": {"add_virtual_tpm": true' \
-    '"pool-ic2/action/schedule-push-image", "query": {}, "body": {"add_virtual_tpm": false'
+    '{"push": "pool-ic1", "add_virtual_tpm": true}' '{"push": "pool-ic2", "add_virtual_tpm": false}'
 run "push again: the pools have a push pending now - nothing scheduled" fail horizon_image_push_approved.yml "$plan" \
     'a push is already scheduled or running on it (pending image pending)' 'every pool of the plan changed since the approval'
 mock

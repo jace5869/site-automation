@@ -3,7 +3,7 @@
 # sessions (desktop, pool, connected or disconnected, since when, from which client) and their desktops
 # (state, assigned or not) - then, when horizon_user_action asks, does one thing for them:
 #   look        only show (the default)
-#   logoff      log off all their sessions (horizon_session_forced_logoff: a locked one too)
+#   logoff      log off all their sessions (horizon_session_forced_logoff: a locked one too - Horizon's ?forced=true)
 #   disconnect  disconnect their connected sessions
 #   reset       reset their desktops (like the power button)      restart  restart them (the OS shuts down)
 #   recover     their instant-clone desktops: deleted and made again from the image
@@ -51,7 +51,7 @@
     _hz_target: "{{ _hz_tg.target }}"
     _hz_verb: "{{ _hz_tg.verb }}"
     _hz_ids: "{{ _hz_tg.ids }}"
-    _hz_query: "{{ {'forced_logoff': horizon_session_forced_logoff | bool} if _hz_tg.verb == 'logoff' else {} }}"
+    _hz_query: "{{ {'forced': horizon_session_forced_logoff | bool} if _hz_tg.verb == 'logoff' else {} }}"
   when: _hz_tg.ids | length > 0
 
 - name: Horizon | done

@@ -22,6 +22,7 @@
   vars:
     _hz_what: the pools, desktops, sessions and AD domains, as they are now
     _hz_resources: [desktop_pools, machines, sessions, ad_domains]
+    # a failed AD read does not stop the restarts and resets: the AD gate holds every recover and rebuild then (SA-HZ-04)
     _hz_optional: [ad_domains]
 
 - name: Horizon | the settings each desktop is checked against
@@ -32,15 +33,29 @@
     _hz_rc: "{{ horizon_desktops_fix | hz_desktops_recheck(_hz, _hz_desktop_opts) }}"
     _hz_all_results: []
 
+# one request per action - a remove one per pool (Horizon deletes machines of one pool per request), with
+# delete_from_disk true only for instant and linked clones (a full clone's VM stays in vCenter: Horizon's record only)
 - name: Horizon | fix them, one action at a time
   ansible.builtin.include_tasks: act.yml
   vars:
     _hz_target: machines
-    _hz_verb: "{{ _hz_action }}"
-    _hz_ids: "{{ _hz_rc.act | selectattr('action', 'equalto', _hz_action) | map(attribute='id') | list }}"
-  loop: "{{ _hz_rc.act | map(attribute='action') | unique | list }}"
+    _hz_verb: "{{ _hz_action.action }}"
+    _hz_ids: >-
+      {{ _hz_rc.act | selectattr('action', 'equalto', _hz_action.action) | selectattr('pool_id', 'equalto', _hz_action.pool_id)
+         | map(attribute='id') | list if _hz_action.action == 'remove' else
+         _hz_rc.act | selectattr('action', 'equalto', _hz_action.action) | map(attribute='id') | list }}
+    _hz_body: "{{ {'delete_from_disk': _hz_action.disk | bool} if _hz_action.action == 'remove' else {} }}"
+  loop: >-
+    {%- set out = [] -%}
+    {%- for x in _hz_rc.act -%}
+    {%-   set k = {'action': x.action, 'pool_id': x.pool_id if x.action == 'remove' else '',
+                   'disk': x.delete_from_disk | default(false) if x.action == 'remove' else false} -%}
+    {%-   if k not in out -%}{%- set _ = out.append(k) -%}{%- endif -%}
+    {%- endfor -%}
+    {{ out }}
   loop_control:
     loop_var: _hz_action
+    label: "{{ _hz_action.action }} {{ _hz_action.pool_id }}"
 
 - name: Horizon | the report
   ansible.builtin.set_fact:

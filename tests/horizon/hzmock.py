@@ -378,7 +378,7 @@ class H_(BaseHTTPRequestHandler):
             return self.page(MACHINES, q)
         if rest == ["sessions"]:
             rows = [dict(x) for x in SESSIONS]
-            STATE["session_reads"] += 1
+            STATE["session_reads"] += q.get("size") != "1"             # a probe for the path (one record) is not a read
             if RECONNECT and STATE["session_reads"] == 1:             # the user comes back right after the first read
                 for x in SESSIONS:
                     if x["id"] == RECONNECT:
@@ -465,6 +465,7 @@ class H_(BaseHTTPRequestHandler):
             return self.send(200, out)
         if rest[0] == "desktop-pools" and len(rest) == 4 and rest[2] == "action" and rest[3] == "schedule-push-image":
             pp = [x for x in POOLS if x["id"] == rest[1]]
+            log({"push": rest[1], "add_virtual_tpm": (body or {}).get("add_virtual_tpm", "not sent")})
             if not pp or pp[0]["source"] != "INSTANT_CLONE":
                 return self.send(400, {"error_message": "not an instant clone pool"})
             pp[0]["provisioning_status_data"].update(instant_clone_pending_image_state="PENDING", instant_clone_operation="PUSH_IMAGE")

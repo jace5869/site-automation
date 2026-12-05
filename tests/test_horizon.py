@@ -23,7 +23,8 @@ def data(pools=(), machines=(), sessions=(), **raw):
     return f.hz_data(r)
 
 
-IC = {"id": "p1", "name": "IC-Win11", "source": "INSTANT_CLONE", "type": "AUTOMATED", "vcenter_id": "vc1",
+IC = {"id": "p1", "name": "IC-Win11", "source": "INSTANT_CLONE", "type": "AUTOMATED", "vcenter_id": "vc1", "user_assignment": "FLOATING",
+      "provisioning_settings": {"add_virtual_tpm": False},
       "pattern_naming_settings": {"max_number_of_machines": 4, "number_of_spare_machines": 1}}
 FC = {"id": "p2", "name": "FC-Old", "source": "VIRTUAL_CENTER", "type": "AUTOMATED", "user_assignment": "DEDICATED",
       "pattern_naming_settings": {"max_number_of_machines": 2}}
@@ -244,7 +245,7 @@ class Push(unittest.TestCase):
         plan = f.hz_push_plan(pp, {"vc1": f.hz_pick(vms, "Gold")}, {"vc1": {"id": "sn", "name": "s1", "path": "/s1", "warnings": []}}, start,
                               {"logoff_policy": "force_logoff"})
         self.assertEqual(plan["pools"], [{"id": "p1", "name": "IC-Win11", "vcenter_id": "vc1", "parent_vm_id": "v1", "parent_vm": "Gold",
-                                          "snapshot_id": "sn", "snapshot": "/s1"}])
+                                          "snapshot_id": "sn", "snapshot": "/s1", "add_virtual_tpm": False}])
         self.assertIn("LOGGED OFF (FORCE_LOGOFF)", plan["lines"][0])
         self.assertEqual(plan["logoff_policy"], "FORCE_LOGOFF")
         self.assertIn("is in the past", f.hz_push_start("2020-01-01 00:00", NOW)["problem"])
@@ -591,7 +592,7 @@ class Module(unittest.TestCase):
     def test_bulk(self):
         r = self.m.bulk_results(["a", "b", "c"], 200, [{"id": "a", "status_code": 200}, {"id": "b", "status_code": 400,
                                                         "errors": [{"error_message": "in use"}]}], "reset")
-        self.assertEqual([(x["id"], x["ok"]) for x in r], [("a", True), ("b", False), ("c", True)])
+        self.assertEqual([(x["id"], x["ok"]) for x in r], [("a", True), ("b", False), ("c", False)])   # 1.157.2: left out = unknown
         self.assertEqual(r[1]["error"], "reset refused (HTTP 400): in use")
         r = self.m.bulk_results(["a"], 403, {"error_message": "Not authorized"}, "reset")
         self.assertEqual(r[0]["error"], "HTTP 403: Not authorized")
@@ -713,7 +714,7 @@ class QaFilters(unittest.TestCase):
         self.assertTrue(any("free space was not checked" in w for w in plan["warnings"]))
 
     def test_25_all_pools_needs_message_all(self):
-        d = data([IC], [], [{"id": "s1", "user_id": "u", "machine_id": "", "desktop_pool_id": "p1", "session_state": "CONNECTED"}])
+        d = data([IC, FC], [], [{"id": "s1", "user_id": "u", "machine_id": "", "desktop_pool_id": "p1", "session_state": "CONNECTED"}])
         r = f.hz_msg_targets(d, {"pools": ["*"], "message": "x"})
         self.assertTrue(any("SA-HZ-09" in p for p in r["problems"]))
         self.assertEqual(f.hz_msg_targets(d, {"pools": ["*"], "all": True, "message": "x"})["problems"], [])
@@ -727,7 +728,7 @@ class QaFilters(unittest.TestCase):
               {"id": "s2", "user_id": "u2", "session_state": "DISCONNECTED", "disconnected_time": NOW - 20 * H}]
         first = f.hz_sessions_old(data([], [], ss), {"now": NOW})
         now = data([], [], [ss[0], dict(ss[1], session_state="CONNECTED", disconnected_time=None)])
-        r = f.hz_sessions_still(first["logoff"], now)
+        r = f.hz_sessions_still(first, now)
         self.assertEqual([x["id"] for x in r["logoff"]], ["s1"])
         self.assertIn("reconnected since the first look", r["held"][0]["reason"])
 
