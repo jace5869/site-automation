@@ -364,7 +364,7 @@ run "push plan: two pools, the golden image and its snapshot found, handed on" o
     "the snapshot's vGPU profile (grid_a40-2q) is not the pool's (none)" 'datastore DS2 has 500 GB free; the new image'"'"'s replica needs about 586 GB'
 plan="$(stats horizon_push_plan)"
 run "push (approved): scheduled on each pool, exactly the plan" ok horizon_image_push_approved.yml "$plan" \
-    'Horizon image push: 2 of 2 pool(s) scheduled' 'IC-Win11: push the image requested - Horizon took it' \
+    'Horizon image push: 2 of 2 approved pool(s) scheduled' 'IC-Win11: push the image requested - Horizon took it' \
     '"path": "inventory/desktop-pools/pool-ic1/action/schedule-push-image"' '"parent_vm_id": "bvm-1", "snapshot_id": "snap-2"' \
     '"logoff_policy": "WAIT_FOR_LOGOFF", "stop_on_first_error": true' \
     '{"push": "pool-ic1", "add_virtual_tpm": true}' '{"push": "pool-ic2", "add_virtual_tpm": false}'

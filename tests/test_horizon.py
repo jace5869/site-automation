@@ -618,7 +618,7 @@ class QaFilters(unittest.TestCase):
         ic = dict(IC, user_assignment="FLOATING")
         d = data([ic, FC, {"id": "p9", "name": "Odd"}],
                  [mach("1", "p1", "ERROR", managed_machine_data={"missing_in_vcenter": True}),
-                  mach("2", "p2", "ERROR", managed_machine_data={"missing_in_vcenter": True}),
+                  mach("2", "p2", "ERROR", user_ids=[], managed_machine_data={"missing_in_vcenter": True}),
                   mach("3", "p9", "ERROR", managed_machine_data={"missing_in_vcenter": True})], ad_domains=AD_OK)
         ok = {"desktops": [{"id": i, "action": "remove", "ghost": True} for i in ("1", "2", "3")]}
         rc = f.hz_desktops_recheck(ok, d, {})
@@ -628,7 +628,8 @@ class QaFilters(unittest.TestCase):
 
     def test_07_rebuild_held_on_assigned_dedicated(self):
         d = data([FC, dict(FC, id="p4", user_assignment=None)],
-                 [mach("1", "p2", "ERROR", user_ids=["S-1-5-21-9"]), mach("2", "p2", "ERROR"), mach("3", "p4", "ERROR")], ad_domains=AD_OK)
+                 [mach("1", "p2", "ERROR", user_ids=["S-1-5-21-9"]), mach("2", "p2", "ERROR", user_ids=[]), mach("3", "p4", "ERROR")],
+                 ad_domains=AD_OK)
         r = f.hz_desktops(d, {"actions": {"ERROR": "rebuild"}})
         why = dict((x["id"], x["reason"]) for x in r["held"])
         self.assertIn("it is assigned to a user in a dedicated pool", why["1"])
@@ -928,6 +929,95 @@ class QaNeonFilters(unittest.TestCase):
     def test_31f_not_in_use_is_not_red(self):
         d = data([], [], connection_servers=[{"name": "cs1", "status": "OK", "services": [{"service_name": "Blast", "status": "NOT_IN_USE"}]}])
         self.assertEqual(f.hz_health(d, {"now": NOW})["problems"], [])
+
+
+
+class QaGate(unittest.TestCase):
+    """1.157.2 gate review (~/relpub/review-15702/gate.log): each failed before its fix."""
+    def test_p1_unknown_or_odd_source_held_and_disk_only_for_two(self):
+        odd = dict(FC, id="p7", source="UNKNOWN", user_assignment="FLOATING")
+        ice = dict(IC, id="p8", source="INSTANT_CLONE_ENGINE")
+        d = data([odd, ice], [mach("1", "p7", "ERROR", managed_machine_data={"missing_in_vcenter": True}),
+                              mach("2", "p8", "ERROR", managed_machine_data={"missing_in_vcenter": True})], ad_domains=AD_OK)
+        rc = f.hz_desktops_recheck({"desktops": [{"id": "1", "action": "remove", "ghost": True},
+                                                 {"id": "2", "action": "remove", "ghost": True}]}, d, {})
+        why = dict((x["id"], x["reason"]) for x in rc["skipped"])
+        self.assertIn("SA-HZ-05", why["1"])
+        self.assertIn("SA-HZ-05", why["2"])                                    # not a source Horizon documents: held
+        self.assertEqual(f.CLONES, ("INSTANT_CLONE", "LINKED_CLONE"))
+
+    def test_p1_dedicated_without_assignment_field_held(self):
+        m = {"id": "1", "name": "d-1", "desktop_pool_id": "p2", "state": "ERROR"}              # no user_ids, no user_id
+        r = f.hz_desktops(data([FC], [m], ad_domains=AD_OK), {"actions": {"ERROR": "rebuild"}})
+        self.assertEqual(r["fix"], [])
+        self.assertIn("SA-HZ-05", r["held"][0]["reason"])
+
+    def test_p1_ad_one_server_without_status(self):
+        ad = [{"dns_name": "corp.example.mil", "connection_servers": [{"name": "cs1", "status": "FULLY_ACCESSIBLE"}, {"name": "cs2"}]}]
+        self.assertIn("SA-HZ-04", f._ad_problem(data([IC], [], ad_domains=ad)))
+
+    def test_p1_user_help_recover_waits_for_ad(self):
+        ad = [{"dns_name": "corp.example.mil", "connection_servers": [{"name": "cs1", "status": "CANNOT_BIND"}]}]
+        d = data([IC], [mach("1", "p1", "AGENT_UNREACHABLE")], ad_domains=ad)
+        u = {"machines": [{"id": "1", "name": "d-1", "pool_id": "p1", "pool": "IC-Win11", "others": 0}], "sessions": []}
+        t = f.hz_user_targets(u, "recover", d, {})
+        self.assertEqual(t["ids"], [])
+        self.assertIn("CANNOT_BIND", t["held"][0]["reason"])
+        self.assertEqual(f.hz_user_targets(u, "restart", d, {})["ids"], ["1"])
+
+    def test_p2_farm_checked_with_a_pool(self):
+        rds = {"id": "p9", "name": "RDS-Desk", "source": "RDS", "type": "RDS"}
+        ss = [{"id": "s1", "user_id": "u", "desktop_pool_id": "p9", "farm_id": "f1", "session_state": "DISCONNECTED",
+               "disconnected_time": NOW - 30 * H}]
+        d = f.hz_data({"data": {"desktop_pools": [rds], "machines": [], "sessions": ss, "farms": [{"id": "f1", "name": "Farm-Prot"}]}})
+        r = f.hz_sessions_old(d, {"now": NOW, "protected_pools": ["Farm-Prot"]})
+        self.assertEqual(r["logoff"], [])
+
+    def test_p3_reconnect_status_recomputed(self):
+        ss = [{"id": "s1", "user_id": "u1", "desktop_pool_id": "p1", "session_state": "DISCONNECTED", "disconnected_time": NOW - 20 * H}]
+        first = f.hz_sessions_old(data([IC], [], ss), {"now": NOW})
+        r = f.hz_sessions_still(first, data([IC], [], [dict(ss[0], session_state="CONNECTED", disconnected_time=None)]))
+        self.assertEqual(r["report"]["status"], "ok")
+
+    def test_p2_capacity_title_says_not_read(self):
+        res = f.hz_data({"data": {"desktop_pools": [IC], "machines": [], "sessions": []}, "errors": {"machines": "HTTP 403"}})
+        r = f.hz_capacity(res, {})
+        self.assertIn("not read in full", r["report"]["title"])
+
+
+class QaGateModule(unittest.TestCase):
+    def setUp(self):
+        try:
+            import site_horizon
+        except ImportError:
+            self.skipTest("ansible-core is not importable")
+        self.m = site_horizon
+
+    def test_p1_bulk_rows_without_id_or_status(self):
+        r = self.m.bulk_results(["a", "b"], 200, [{"status_code": 400}], "enter-maintenance")
+        self.assertEqual([x["status"] for x in r], ["unknown", "unknown"])
+        r = self.m.bulk_results(["a"], 200, [{"id": "a"}], "enter-maintenance")
+        self.assertEqual(r[0]["status"], "unknown")
+        r = self.m.bulk_results(["a"], 200, [], "enter-maintenance")       # documented per-ID answer: empty is not proof
+        self.assertEqual(r[0]["status"], "unknown")
+        r = self.m.bulk_results(["a"], 200, {}, "remove")                  # DELETE machines: "No Content"
+        self.assertEqual(r[0]["status"], "done")
+
+    def test_p2_restart_ambiguous_under_a_low_ceiling(self):
+        api = QaModule.fake(self, {"rest/inventory/v5/machines": (200, [], {})})
+        api.newest = 5
+        r = self.m.act(api, "machines", "restart", ["a"], {}, {}, "v1", False)
+        self.assertIn("SA-HZ-10", r[0]["error"])
+
+    def test_p2_item_404_not_cached(self):
+        api = QaModule.fake(self)
+        def call(method, path, body=None):
+            api.calls.append((method, path, body))
+            return (404, {}, {}) if "base_vm_id=x" in path else (200, [], {})
+        api.call = call
+        data, _, errors = self.m.read(api, [{"name": "base_snapshots", "key": "s:x", "query": {"vcenter_id": "v", "base_vm_id": "x"}},
+                                            {"name": "base_snapshots", "key": "s:y", "query": {"vcenter_id": "v", "base_vm_id": "y"}}])
+        self.assertNotIn("s:y", errors)
 
 
 if __name__ == "__main__":

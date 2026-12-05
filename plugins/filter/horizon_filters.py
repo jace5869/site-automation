@@ -35,7 +35,9 @@ IN_USE = ("CONNECTED", "DISCONNECTED", "UNASSIGNED_USER_CONNECTED", "UNASSIGNED_
 OK_STATUS = ("OK", "UP", "RUNNING", "CONNECTED", "FULLY_ACCESSIBLE", "AVAILABLE", "GREEN", "VALID", "ACTIVE", "ACCESSIBLE")
 MACHINE_ACTIONS = ("recover", "reset", "restart", "remove", "rebuild")
 INSTANT = ("INSTANT_CLONE", "INSTANT_CLONE_ENGINE")
-CLONES = INSTANT + ("LINKED_CLONE",)     # Horizon deletes their VM with the record (delete_from_disk must be true)
+CLONES = ("INSTANT_CLONE", "LINKED_CLONE")     # Horizon deletes their VM with the record (delete_from_disk must be true)
+# the sources a rebuild or remove is decided for (DesktopPoolInfo.source); any other (UNKNOWN, UNMANAGED, AWS_CORE, PRISM ...) is held
+KNOWN_SOURCES = ("INSTANT_CLONE", "LINKED_CLONE", "VIRTUAL_CENTER")
 # a pool's source as people say it (DesktopPoolInfo.source: VIRTUAL_CENTER = full clones, or a manual pool of vCenter VMs)
 SOURCE_TEXT = {"INSTANT_CLONE": "instant clone", "LINKED_CLONE": "linked clone", "VIRTUAL_CENTER": "full clone", "RDS": "rds",
                "UNMANAGED": "unmanaged"}
@@ -188,7 +190,7 @@ def _pool(p):
 
 def _machine(m):
     users = _g(m, "user_ids", default=None) or ([m["user_id"]] if m.get("user_id") else [])
-    return {"id": str(_g(m, "id", default="")), "name": str(_g(m, "name", "dns_name", default="")),
+    return {"users_known": "user_ids" in m or "user_id" in m,"id": str(_g(m, "id", default="")), "name": str(_g(m, "name", "dns_name", default="")),
             "dns": str(_g(m, "dns_name", default="")), "pool_id": str(_g(m, "desktop_pool_id", "pool_id", default="")),
             "state": _state(_g(m, "state", default="UNKNOWN")), "users": [str(u) for u in users],
             "session_id": str(_g(m, "session_id", default="")), "os": str(_g(m, "operating_system", default="")),
@@ -265,12 +267,14 @@ def _pool_hold(pool, pool_id, opts):
 def _session_hold(s, pool, data, opts, exclude=None):
     """Why a session is left alone for its pool or farm (1.157.2: an application session has no pool, only a farm - the
     farm's name counts against horizon_protected_pools and the exclude list too); '' = it may be acted on."""
+    fid = str(s.get("farm_id") or "")
     if s.get("pool_id") or pool:
         hold = _pool_hold(pool, s.get("pool_id"), opts)
         if not hold and pool and exclude and _match(pool["name"], exclude):
             hold = "pool %s is excluded" % pool["name"]
-        return hold
-    fid = str(s.get("farm_id") or "")
+        if hold or not fid:
+            return hold
+        # an RDS desktop session has a pool and a farm: the farm counts too
     if not fid:
         return "it is in neither a pool nor a farm Horizon gave: whether it is protected is not known"
     farm = (data.get("farm_names") or {}).get(fid)
@@ -333,7 +337,8 @@ def _ad_problem(data):
         name = str(_g(a, "dns_name", "netbios_name", "name", default="?"))
         for c in _ad_servers(a):
             st = str(c.get("status") or c.get("connection_status") or "")
-            if not st:
+            if not st:          # one Connection Server without a status: not known for it - closed (1.157.2 gate)
+                bad.append("SA-HZ-04: AD domain %s from Connection Server %s: no status given" % (name, c.get("name") or c.get("id") or "?"))
                 continue
             seen += 1
             if not _ok(st) or (c.get("connection_status") not in (None, "") and not _ok(c.get("connection_status"))):
@@ -426,9 +431,14 @@ def _hold(m, pool, action, kind, data, o, g, after=False):
     if action == "recover" and not (pool and pool["source"] in INSTANT):
         return ("recover is for instant clones, and pool %s is %s: fix it by hand"
                 % (pool["name"] if pool else m["pool_id"], _source_text(pool) if pool and pool.get("source") else "not instant clones"))
-    if action in ("rebuild", "remove") and (not pool or not pool.get("source") or pool.get("assignment") not in ("DEDICATED", "FLOATING")):
+    if action in ("rebuild", "remove") and (not pool or pool.get("source") not in KNOWN_SOURCES
+                                             or pool.get("assignment") not in ("DEDICATED", "FLOATING")):
         return ("SA-HZ-05: Horizon did not say pool %s's %s - a %s could lose a user's desktop: fix it by hand"
-                % (pool["name"] if pool else m["pool_id"], "source" if not (pool and pool.get("source")) else "user assignment", action))
+                % (pool["name"] if pool else m["pool_id"], ("source (%s)" % (pool or {}).get("source", "none"))
+                   if not (pool and pool.get("source") in KNOWN_SOURCES) else "user assignment", action))
+    if action in ("rebuild", "remove") and pool["assignment"] == "DEDICATED" and not m.get("users_known", True):
+        return ("SA-HZ-05: Horizon did not say who desktop %s in dedicated pool %s is assigned to - a %s could lose a user's "
+                "desktop: fix it by hand" % (m["name"], pool["name"], action))
     if action == "rebuild" and pool["assignment"] == "DEDICATED" and m["users"]:
         return ("it is assigned to a user in a dedicated pool (%s): a rebuild deletes its disk and the user's data on it - fix it "
                 "by hand" % _source_text(pool))
@@ -622,6 +632,7 @@ def hz_sessions_still(so, data):
         secs[1]["rows"] = [[x["user"], x["machine"], x["pool"], x["reason"]] for x in held]
         r["sections"] = secs
         r["title"] = "Horizon disconnected sessions: %s" % (("%d to log off" % len(out)) if out else "none to log off")
+        r["status"] = "warning" if out else "ok"
         r["summary"] = [dict(x, value=len(out)) if x.get("label") == "To log off" else (dict(x, value=len(held)) if x.get("label") == "Held back"
                         else x) for x in r.get("summary") or []]
     return dict(so, logoff=out, held=held, report=r)
@@ -745,6 +756,8 @@ def hz_user_targets(user, action, data, opts=None):
             why = hold
         elif a == "recover" and not (pool and pool["source"] in INSTANT):
             why = "recover is for instant clones; pool %s is not" % m["pool"]
+        elif a == "recover" and o.get("ad_gate", True) not in (False, "false", "False", 0) and _ad_problem(data):
+            why = "%s: a new clone could not join its domain - recover waits until AD answers" % _ad_problem(data)
         else:
             why = ""
         if why:
@@ -1248,6 +1261,7 @@ def hz_capacity(data, opts=None):
     errs = data.get("errors") or {}
     if errs:          # 1.157.2: a part Horizon did not give is said, never taken as zero
         report["status"] = "critical" if nc else "warning"
+        report["title"] = "Horizon capacity: not read in full (%s) - %s" % (", ".join(sorted(errs)), report["title"].split(": ", 1)[1])
         report["sections"].insert(0, {"title": "Not read - the numbers below are short", "status": "warning",
                                       "lines": ["%s: %s" % (k, v) for k, v in sorted(errs.items())]})
     return {"report": report, "pools": out, "critical": nc, "warning": nw}

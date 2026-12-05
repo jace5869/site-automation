@@ -46,6 +46,19 @@
           ~ '(docs/HORIZON.md, Troubleshooting)') if _hz_mr.act and not ansible_check_mode
           and _hz_all_results | selectattr('ok') | list | length == 0 else '' }}
 
+# the end job brings back only these: not a desktop someone else put in maintenance mode, nor one Horizon gave no answer
+# for (unknown: look in Console). Handed on right after the desktops, before the message and the report: nothing after can lose the list.
+- name: Horizon | hand the desktops put in maintenance mode to the end job (set_stats horizon_maint_done)
+  ansible.builtin.set_stats:
+    data:
+      horizon_maint_done: >-
+        {%- set ours = [] if ansible_check_mode else _hz_maint_results | selectattr('ok') | map(attribute='id') | list -%}
+        {%- set before = horizon_maint_done.ids | default([]) if horizon_maint_done is defined and horizon_maint_done is mapping
+                         and (horizon_maint_done.host | default('') | trim | lower) == (horizon_maint_plan.host | trim | lower) else [] -%}
+        {{ {'host': horizon_maint_plan.host, 'ids': (before + ours) | unique | list, 'job': awx_job_id | default(''),
+            'unknown': _hz_maint_results | selectattr('status', 'equalto', 'unknown') | map(attribute='id') | list} }}
+    per_host: false
+
 - name: Horizon | the message to the sessions on the host
   ansible.builtin.include_tasks: act.yml
   vars:
@@ -59,19 +72,6 @@
   ansible.builtin.set_fact:
     _hz_msg_results: "{{ _hz_all_results }}"
     _hz_all_results: "{{ _hz_maint_results }}"
-
-# the end job brings back only these: not a desktop someone else put in maintenance mode, nor one Horizon gave no answer
-# for (unknown: look in Console). Handed on before the report: a report or email that fails cannot lose the list.
-- name: Horizon | hand the desktops put in maintenance mode to the end job (set_stats horizon_maint_done)
-  ansible.builtin.set_stats:
-    data:
-      horizon_maint_done: >-
-        {%- set ours = [] if ansible_check_mode else _hz_all_results | selectattr('ok') | map(attribute='id') | list -%}
-        {%- set before = horizon_maint_done.ids | default([]) if horizon_maint_done is defined and horizon_maint_done is mapping
-                         and (horizon_maint_done.host | default('') | trim | lower) == (horizon_maint_plan.host | trim | lower) else [] -%}
-        {{ {'host': horizon_maint_plan.host, 'ids': (before + ours) | unique | list, 'job': awx_job_id | default(''),
-            'unknown': _hz_all_results | selectattr('status', 'equalto', 'unknown') | map(attribute='id') | list} }}
-    per_host: false
 
 - name: Horizon | report
   ansible.builtin.include_tasks: report.yml

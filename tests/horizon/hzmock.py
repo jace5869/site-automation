@@ -423,6 +423,8 @@ class H_(BaseHTTPRequestHandler):
 
     def post(self, method, area, rest, q, body, ver=1):
         log({"method": method, "path": "/".join([area] + rest), "query": q, "body": body})
+        if ver != 1:                                                   # every action route the jobs use is v1 only
+            return self.send(404, {"error_message": "not found"})
         if rest[0] == "machines":
             if method == "DELETE" and rest != ["machines"] or method == "POST" and (len(rest) != 3 or rest[1] != "action"
                                                                                    or rest[2] not in MACHINE_ROUTES):
@@ -484,7 +486,9 @@ class H_(BaseHTTPRequestHandler):
                     ss[0]["session_state"], ss[0]["disconnected_time"] = "DISCONNECTED", NOW
                 out.append({"id": i, "status_code": 200})
             return self.send(200, out)
-        if rest[0] == "desktop-pools" and len(rest) == 4 and rest[2] == "action" and rest[3] == "schedule-push-image":
+        if rest[0] == "desktop-pools" and len(rest) == 4 and rest[2] == "action" and rest[3] == "schedule-push-image" and method == "POST":
+            if not isinstance(body, dict) or not body.get("logoff_policy") or not body.get("parent_vm_id") or not body.get("snapshot_id"):
+                return self.send(400, {"error_message": "logoff_policy, parent_vm_id and snapshot_id are required"})
             pp = [x for x in POOLS if x["id"] == rest[1]]
             log({"push": rest[1], "add_virtual_tpm": (body or {}).get("add_virtual_tpm", "not sent")})
             if not pp or pp[0]["source"] != "INSTANT_CLONE":

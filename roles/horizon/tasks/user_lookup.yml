@@ -15,9 +15,10 @@
     _hz_what: "{{ _hz_who }}, the pools, desktops and sessions"
     # Horizon's AD user search, by login name (and by name, which older API versions take instead): hz_user
     # says when neither answered - the pools, desktops and sessions must be complete
-    _hz_optional: ['ad_users:', 'user:']
+    # ad_domains: the AD gate of a recover (a failed read holds it, SA-HZ-04)
+    _hz_optional: ['ad_users:', 'user:', 'ad_domains']
     _hz_resources: >-
-      {{ [{'name': 'desktop_pools'}, {'name': 'machines'}, {'name': 'sessions'}, {'name': 'farms'}]
+      {{ [{'name': 'desktop_pools'}, {'name': 'machines'}, {'name': 'sessions'}, {'name': 'farms'}, {'name': 'ad_domains'}]
          + ([{'name': 'ad_users', 'key': 'user:' ~ _hz_who | trim, 'id': _hz_who | trim}] if _hz_is_sid | bool else
             [{'name': 'ad_users', 'key': 'ad_users:login',
               'query': {'filter': {'type': 'Equals', 'name': 'login_name', 'value': _hz_login} | to_json}},

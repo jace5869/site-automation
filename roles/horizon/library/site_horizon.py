@@ -179,15 +179,19 @@ def bulk_results(ids, code, data, verb):
     out = []
     for i in ids:
         r = by.get(str(i))
-        if r is None and not by:
+        if r is None and not by and not rows and verb == "remove":
+            # DELETE machines is documented "No Content": the request was taken
             out.append({"id": i, "ok": True, "status": "done", "error": "", "note": "Horizon took the request (no per-ID result)"})
+            continue
+        if r is None and not by:
+            out.append({"id": i, "ok": False, "status": "unknown", "error": UNKNOWN % ("no result per ID in its answer", verb)})
             continue
         if r is None:
             out.append({"id": i, "ok": False, "status": "unknown", "error": UNKNOWN % ("its answer left this ID out", verb)})
             continue
         sc = r.get("status_code")
         try:
-            sc = int(sc) if sc is not None else 200
+            sc = int(sc)
         except (TypeError, ValueError):
             out.append({"id": i, "ok": False, "status": "unknown", "error": UNKNOWN % ("status_code %r" % (sc,), verb)})
             continue
@@ -305,6 +309,7 @@ class Api(object):
     def find(self, name, probe_query=None):
         """The path of a resource that answers (rest/area/vN/path), asked newest first; (path, '') or ('', why). The probe
         asks one record of a list (page=1&size=1) unless the caller gives its own query."""
+        item = probe_query is not None and "=" in probe_query and "page=1&size=1" != probe_query.lstrip("?")
         if probe_query is None:
             probe_query = "" if name in SINGLE else "?" + urlencode({"page": 1, "size": 1})
         if name in self.found:
@@ -324,6 +329,9 @@ class Api(object):
                 # 400: the path is there, the question is not what it wants (the read says why)
                 self.found[name] = (p, "") if 200 <= code < 300 or code == 400 else ("", why_not(code, data, p))
                 return self.found[name]
+        if item:
+            # a 404 for one item's question (a base VM without snapshots) is that item's, not the path's: not kept
+            return ("", "not found for this question (HTTP 404 at every API version)")
         self.found[name] = ("", ("not in this Horizon (HTTP 404 at API version v%d)" % PINNED[name]) if name in PINNED else
                             "not in this Horizon (HTTP 404 at every API version, v%d to v1)" % self.newest)
         return self.found[name]
@@ -421,6 +429,8 @@ def restart_body(api, ids):
         v = int(path.split("/")[2][1:])
     except (IndexError, ValueError):
         return None
+    if v < 6 and v >= api.newest:
+        return None             # the ceiling (horizon_api_newest) answered: a newer release cannot be told apart
     return {"machineIds": ids} if v >= 6 else ids
 
 

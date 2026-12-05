@@ -45,6 +45,8 @@
     _hz_body: >-
       {{ {'add_virtual_tpm': _hz_pool.add_virtual_tpm | bool} | combine(_hz_push_body)
          | combine({'parent_vm_id': _hz_pool.parent_vm_id, 'snapshot_id': _hz_pool.snapshot_id}) }}
+  # the window again right before each pool (the clock now): a slow earlier pool never pushes a later one out of it
+  when: (horizon_push_plan | hz_push_window(horizon_now | default(''))) | length == 0
   loop: "{{ _hz_pr.push }}"
   loop_control:
     loop_var: _hz_pool
@@ -55,9 +57,11 @@
   vars:
     _hz_doc: >-
       {%- set bad = _hz_all_results | rejectattr('ok') | list | length -%}
-      {{ {'title': 'Horizon image push: ' ~ (((_hz_pr.push | length - bad) ~ ' of ' ~ _hz_pr.push | length ~ ' pool(s) scheduled'
+      {{ {'title': 'Horizon image push: ' ~ (((_hz_all_results | selectattr('ok') | list | length) ~ ' of ' ~ horizon_push_plan.pools | length
+                                              ~ ' approved pool(s) scheduled'
                                               ~ (' (a dry run)' if ansible_check_mode else '')) if _hz_pr.push else 'nothing scheduled'),
-          'status': 'critical' if bad or not _hz_pr.push else 'ok',
+          'status': 'critical' if bad or not _hz_pr.push else ('warning' if _hz_all_results | selectattr('ok') | list | length
+                                                                 < horizon_push_plan.pools | length else 'ok'),
           'subtitle': (horizon_push_plan.pools | first).parent_vm ~ ' / ' ~ (horizon_push_plan.pools | first).snapshot ~ ', starting '
                       ~ (_hz_push_body.start_time | int | hz_when) ~ ', ' ~ _hz_push_body.logoff_policy,
           'sections': [{'title': 'Done', 'lines': (_hz_all_results | hz_act_lines(_hz_pr.push, 'push the image', ansible_check_mode)) or ['Nothing.']},
