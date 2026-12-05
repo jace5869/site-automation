@@ -104,7 +104,7 @@ run "API test: a path the account may not read" fail horizon_api_test.yml '{}' \
 mock
 run "health: a pool that stopped provisioning (red), the broken desktops (amber), the job green" ok horizon_health_report.yml '{}' \
     'Horizon health report: 1 critical, 1 warning' 'provisioning STOPPED: Insufficient disk space on datastore DS2' \
-    '7 broken: 1 AGENT_ERR_NEED_REBOOT, 3 AGENT_UNREACHABLE, 1 ALREADY_USED, 1 ERROR, 1 PROVISIONING_ERROR' \
+    '7 broken: 1 AGENT_ERROR_NEEDS_REBOOT, 3 AGENT_UNREACHABLE, 1 ALREADY_USED, 1 ERROR, 1 PROVISIONING_ERROR' \
     'Read from http://127.0.0.1:' 'connection_servers: rest/monitor/v2/connection-servers' '!emailed'
 mock HZMOCK_BAD=1 HZMOCK_EXPIRE=1 HZMOCK_VERSIONS=license=0
 run "health: an unhealthy pod, an expired token refreshed, horizon_health_fail" fail horizon_health_report.yml '{"horizon_health_fail": true}' \
@@ -113,6 +113,9 @@ run "health: an unhealthy pod, an expired token refreshed, horizon_health_fail" 
     'status CONNECTION_ERROR' 'not in this Horizon (HTTP 404 at every API version, v9 to v1)' '"refresh": true' 'critical finding(s) (the report is above)' \
     'it serves its own self-signed certificate' '20 GB free of 1000 GB (2%)' 'DISCONNECTED (vCenter vcsa01.example.mil)' \
     'its last configuration backup was 80 hours ago'
+mock HZMOCK_BAD=1 HZMOCK_NEWEST=4
+run "health on Horizon 2512+ (monitor v4: connection_servers_v3, hosts_v3): the bad rows still reported" ok horizon_health_report.yml '{}' \
+    'from Connection Server cs02: CANNOT_LOGIN' 'DISCONNECTED (vCenter vcsa01.example.mil)'
 mkdir -p "$work/mail"
 "$py" "$repo/tests/email/fake_smtp.py" "$smtp" "$work/mail" --no-starttls 2>"$work/relay.err" &
 spid=$!
@@ -128,11 +131,11 @@ kill "$spid" 2>/dev/null; spid=""
 # ---- broken desktops: check -> approval -> fix ----------------------------------------------------
 mock
 run "desktops check (report): what to fix, what is held back and why, green" ok horizon_desktops_check.yml '{}' \
-    'Horizon desktops: 7 broken, 4 to fix' 'w11-008  IC-Win11  AGENT_ERR_NEED_REBOOT  restart' 'w11-004  IC-Win11  AGENT_UNREACHABLE      recover' \
+    'Horizon desktops: 7 broken, 4 to fix' 'w11-008  IC-Win11  AGENT_ERROR_NEEDS_REBOOT  restart' 'w11-004  IC-Win11  AGENT_UNREACHABLE         recover' \
     "w11-006   IC-Win11      AGENT_UNREACHABLE  a user's session is on it (disconnected)" \
     'recover is for instant clones, and pool FC-Legacy is full clone: fix it by hand' 'pool IC-Protected is protected' '!NEEDS APPROVAL:'
 run "desktops check (approval): the list handed on, the job fails on purpose" fail horizon_desktops_check.yml '{"horizon_desktops_mode": "approval"}' \
-    'NEEDS APPROVAL: 4 broken desktop(s) to fix - w11-008 (AGENT_ERR_NEED_REBOOT: restart), w11-004 (AGENT_UNREACHABLE: recover)' \
+    'NEEDS APPROVAL: 4 broken desktop(s) to fix - w11-008 (AGENT_ERROR_NEEDS_REBOOT: restart), w11-004 (AGENT_UNREACHABLE: recover)' \
     '3 more held back for a person' '"horizon_desktops_fix": {'
 fix="$(stats horizon_desktops_fix)"
 CHECK=1 run "fix (dry run): what it would do, nothing sent" ok horizon_desktops_fix_approved.yml "$fix" \
@@ -178,6 +181,26 @@ run "fix: AD went down after the approval - only the restart" ok horizon_desktop
     'Horizon desktops fixed: 1 of 1' 'CANNOT_BIND' '"path": "inventory/machines/action/restart"' '!machines/action/recover'
 mock HZMOCK_AD_DOWN=1
 run "desktops check: the AD gate off" ok horizon_desktops_check.yml '{"horizon_fix_ad_gate": false}' 'Horizon desktops: 7 broken, 4 to fix'
+mock HZMOCK_NEWEST=4 HZMOCK_AD_DOWN=1
+run "desktops check: AD down on Horizon 2512+ (monitor v4, connection_servers_v3) - every recover waits" ok horizon_desktops_check.yml '{}' \
+    'Horizon desktops: 7 broken, 1 to fix' 'from Connection Server cs02: CANNOT_BIND'
+mock HZMOCK_FORBID=ad_domains
+run "desktops check: the AD status could not be read - the gate stays closed, the restart goes on (SA-HZ-04)" ok horizon_desktops_check.yml '{}' \
+    'Horizon desktops: 7 broken, 1 to fix' 'SA-HZ-04'
+run "fix: the AD status could not be read after the approval - only the restart" ok horizon_desktops_fix_approved.yml "$afix" \
+    'Horizon desktops fixed: 1 of 1' 'SA-HZ-04' '"path": "inventory/machines/action/restart"' '!machines/action/recover'
+mock
+run "desktops check: rebuild on an assigned desktop of a dedicated full-clone pool is held" fail horizon_desktops_check.yml \
+    '{"horizon_desktops_mode": "approval", "horizon_fix_actions": {"ERROR": "rebuild", "AGENT_ERROR_NEEDS_REBOOT": "restart"}}' \
+    'NEEDS APPROVAL' 'it is assigned to a user in a dedicated pool' '!leg-001 ('
+mock HZMOCK_GHOSTS=1
+run "desktops check (approval): two desktops vCenter no longer has, in two pools" fail horizon_desktops_check.yml '{"horizon_desktops_mode": "approval"}' \
+    'fin-009 (ERROR: remove)' 'leg-009 (ERROR: remove)'
+kfix="$(stats horizon_desktops_fix)"
+run "fix: one remove per pool; the instant clone deleted from disk, the full clone's VM left in vCenter (record only)" ok horizon_desktops_fix_approved.yml "$kfix" \
+    '"method": "DELETE", "path": "inventory/machines", "query": {}, "body": {"machine_ids": ["m-k01"], "machine_delete_data": {"delete_from_disk": true' \
+    '"method": "DELETE", "path": "inventory/machines", "query": {}, "body": {"machine_ids": ["m-k02"], "machine_delete_data": {"delete_from_disk": false' \
+    '!vm_deleted_from_vcenter' '!archive_persistent_disk'
 
 # ---- events and settings -------------------------------------------------------------------------
 mock
@@ -201,7 +224,7 @@ run "user help (look): sessions and desktops, nothing changed" ok horizon_user_h
     'Desktop: w11-002 (pool IC-Win11) is CONNECTED' '!inventory/sessions/action'
 run "user help: log off all of a user's sessions (forced)" ok horizon_user_help.yml '{"horizon_user": "CORP\\asmith", "horizon_user_action": "logoff"}' \
     'disconnected session on w11-003: logoff requested - Horizon took it' \
-    '"path": "inventory/sessions/action/logoff", "query": {"forced_logoff": "true"}, "body": ["s2", "s6"]'
+    '"path": "inventory/sessions/action/logoff", "query": {"forced": "true"}, "body": ["s2", "s6"]'
 run "user help: recover refused on full clones, by user@domain" ok horizon_user_help.yml '{"horizon_user": "eve@corp.example.mil", "horizon_user_action": "recover"}' \
     'leg-002: left alone - recover is for instant clones; pool FC-Legacy is not' 'Desktop: leg-001 (pool FC-Legacy) is ERROR, assigned to them - BROKEN' \
     '!machines/action'
@@ -221,7 +244,10 @@ CHECK=1 run "session cleanup (dry run): the old ones, the held ones, nothing log
     'pool IC-Protected is excluded' 'when it was disconnected is not known' 'CORP\\asmith on w11-003: would log off (a dry run)' '!sessions/action'
 run "session cleanup: logged off oldest first, users excluded by name" ok horizon_session_cleanup.yml '{"horizon_session_cleanup_exclude_users": ["asmith"]}' \
     'Horizon disconnected sessions: 1 to log off' 'the user is excluded (horizon_session_cleanup_exclude_users)' \
-    '"path": "inventory/sessions/action/logoff", "query": {"forced_logoff": "true"}, "body": ["s8"]'
+    '"path": "inventory/sessions/action/logoff", "query": {"forced": "true"}, "body": ["s8"]'
+mock HZMOCK_RECONNECT=s8
+run "session cleanup: a user who reconnects before the logoff is left alone" ok horizon_session_cleanup.yml '{"horizon_session_cleanup_exclude_users": ["asmith"]}' \
+    'reconnected since the first look: left alone' '!"body": ["s8"]' '!ad_list_unbounded'
 mock
 run "session cleanup: report only" ok horizon_session_cleanup.yml '{"horizon_session_cleanup_report_only": true, "horizon_session_max_disconnected_hours": 24}' \
     'Horizon disconnected sessions: 1 to log off' 'Nothing logged off: horizon_session_cleanup_report_only is true.' '!sessions/action'
@@ -253,17 +279,34 @@ run "host maintenance plan: the free desktops into maintenance, the sessions mes
     'CORP\\jdoe    fin-001  IC-Finance' 'pool IC-Protected is protected' '"horizon_maint_plan": {'
 mplan="$(stats horizon_maint_plan)"
 run "host maintenance start: the message, then the desktops into maintenance" ok horizon_host_maintenance_start.yml "$mplan" \
-    'Horizon host maintenance: esx02 - 2 desktop(s) into maintenance' '"path": "inventory/machines/action/enter-maintenance-mode", "query": {}, "body": ["m-w05", "m-w08"]' \
+    'Horizon host maintenance: esx02 - 2 desktop(s) into maintenance' '"path": "inventory/machines/action/enter-maintenance", "query": {}, "body": ["m-w05", "m-w08"]' \
     '"path": "inventory/sessions/action/send-message"'
 mdone="$(stats horizon_maint_done)"
+order="$(grep -nE 'action/enter-maintenance|action/send-message' "$work/log.jsonl" | cut -d: -f1 | tr '\n' ' ')"
+case "$order" in [0-9]*" "[0-9]*" ") a="${order%% *}"; b="${order#* }"; b="${b%% *}"
+    if [ "$(grep -n 'action/enter-maintenance' "$work/log.jsonl" | cut -d: -f1)" = "$a" ]; then echo "ok   - ... the desktops went into maintenance before the message"
+    else echo "FAIL - the message went out before the desktops were in maintenance ($order)"; fails=$((fails + 1)); fi;;
+    *) echo "FAIL - maintenance/message order: $order"; fails=$((fails + 1));; esac
 case "$mdone" in *'"ids": ["m-w05", "m-w08"]'*) echo "ok   - ... the start job hands on the desktops it put in maintenance mode";;
     *) echo "FAIL - horizon_maint_done: $mdone"; fails=$((fails + 1));; esac
 run "host maintenance end: the desktops the start job put in maintenance mode come back" ok horizon_host_maintenance_end.yml \
     "$("$py" -c 'import json,sys; d=json.loads(sys.argv[1]); d["horizon_maint_host"]="esx02.example.mil"; print(json.dumps(d))' "$mdone")" \
-    'Horizon host maintenance end: esx02.example.mil - 2 desktop(s) back' '"path": "inventory/machines/action/exit-maintenance-mode", "query": {}, "body": ["m-w05", "m-w08"]'
+    'Horizon host maintenance end: esx02.example.mil - 2 desktop(s) back' '"path": "inventory/machines/action/exit-maintenance", "query": {}, "body": ["m-w05", "m-w08"]'
 run "host maintenance plan: a host Horizon has no desktop on" fail horizon_host_maintenance_plan.yml '{"horizon_maint_host": "esx99"}' \
     'Horizon has no desktop on host esx99 (hosts it knows: esx01.example.mil' '!horizon_maint_plan": {'
 run "host maintenance start on its own: refused" fail horizon_host_maintenance_start.yml '{}' 'Nothing to do: no approved plan (horizon_maint_plan)'
+mock HZMOCK_REFUSE=m-w05,m-w08
+run "host maintenance start: Horizon refuses every desktop - no message goes out (SA-HZ-07)" fail horizon_host_maintenance_start.yml "$mplan" \
+    'SA-HZ-07' '!action/send-message' 'w11-005: REFUSED'
+mdone="$(stats horizon_maint_done)"
+case "$mdone" in *'"ids": []'*) echo "ok   - ... a refused desktop is not handed on as ours";;
+    *) echo "FAIL - horizon_maint_done after refusals: $mdone"; fails=$((fails + 1));; esac
+mock HZMOCK_REFUSE=m-w08
+run "host maintenance start: one refused - the other is handed on, the workflow goes on to the end (Always)" fail horizon_host_maintenance_start.yml "$mplan" \
+    'w11-008: REFUSED' '"path": "inventory/sessions/action/send-message"'
+mdone="$(stats horizon_maint_done)"
+case "$mdone" in *'"ids": ["m-w05"]'*) echo "ok   - ... only the desktop Horizon took is handed on";;
+    *) echo "FAIL - horizon_maint_done after one refusal: $mdone"; fails=$((fails + 1));; esac
 # a desktop an admin parked in maintenance mode (m-f04) stays there; the start's desktops come back wherever DRS moved them
 mock HZMOCK_PARKED=m-f04 HZMOCK_DRS_TO=esx01.example.mil
 run "host maintenance plan, a desktop parked in maintenance mode by an admin" ok horizon_host_maintenance_plan.yml '{"horizon_maint_host": "esx02"}' \
@@ -273,18 +316,18 @@ run "host maintenance start (DRS then moves its desktops to esx01)" ok horizon_h
 mdone="$(stats horizon_maint_done)"
 run "host maintenance end on its own, without the start job's list: refused, nothing sent" fail horizon_host_maintenance_end.yml '{"horizon_maint_host": "esx02"}' \
     'Nothing is brought back: no list of the desktops the start job put in maintenance mode (horizon_maint_done) reached this job - run the end from the host maintenance workflow (after the start job), or put horizon_maint_end_all: true and horizon_maint_host in the Variables of this template for one run to bring back every desktop in maintenance mode on esx02, also any put there for another reason.' \
-    '!exit-maintenance-mode'
+    '!exit-maintenance'
 run "host maintenance end, the list of another host: refused" fail horizon_host_maintenance_end.yml \
     "$("$py" -c 'import json,sys; d=json.loads(sys.argv[1]); d["horizon_maint_host"]="esx03"; print(json.dumps(d))' "$mdone")" \
-    'The list of the start job is for host esx02, not esx03' '!exit-maintenance-mode'
+    'The list of the start job is for host esx02, not esx03' '!exit-maintenance'
 run "host maintenance end: only the start job's desktops (moved to esx01), not the parked one" ok horizon_host_maintenance_end.yml "$mdone" \
-    'Horizon host maintenance end: esx02 - 2 desktop(s) back' '"path": "inventory/machines/action/exit-maintenance-mode", "query": {}, "body": ["m-w05", "m-w08"]' '!m-f04'
+    'Horizon host maintenance end: esx02 - 2 desktop(s) back' '"path": "inventory/machines/action/exit-maintenance", "query": {}, "body": ["m-w05", "m-w08"]' '!m-f04'
 run "host maintenance end, horizon_maint_end_all: every desktop in maintenance mode on the host (as before)" ok horizon_host_maintenance_end.yml \
-    '{"horizon_maint_host": "esx02", "horizon_maint_end_all": true}' '"path": "inventory/machines/action/exit-maintenance-mode", "query": {}, "body": ["m-f04"]' \
+    '{"horizon_maint_host": "esx02", "horizon_maint_end_all": true}' '"path": "inventory/machines/action/exit-maintenance", "query": {}, "body": ["m-f04"]' \
     'horizon_maint_end_all: every desktop in maintenance mode on esx02 is brought back, whether the start job put it there or not.'
 
 # ---- image push: plan -> approval -> push ---------------------------------------------------------
-mock
+mock HZMOCK_VERSIONS=virtual_centers=5
 run "push plan: two pools, the golden image and its snapshot found, handed on" ok horizon_image_push_plan.yml \
     '{"horizon_push_pools": "IC-Win11, IC-Finance", "horizon_push_base_vm": "W11-Gold", "horizon_push_snapshot": "v2026-11"}' \
     'READY FOR APPROVAL: Push W11-Gold / /v2026-10/v2026-11 to IC-Win11, IC-Finance, starting as soon as the approved push job runs' \
@@ -294,9 +337,27 @@ plan="$(stats horizon_push_plan)"
 run "push (approved): scheduled on each pool, exactly the plan" ok horizon_image_push_approved.yml "$plan" \
     'Horizon image push: 2 of 2 pool(s) scheduled' 'IC-Win11: push the image requested - Horizon took it' \
     '"path": "inventory/desktop-pools/pool-ic1/action/schedule-push-image"' '"parent_vm_id": "bvm-1", "snapshot_id": "snap-2"' \
-    '"logoff_policy": "WAIT_FOR_LOGOFF", "stop_on_first_error": true'
+    '"logoff_policy": "WAIT_FOR_LOGOFF", "stop_on_first_error": true' \
+    '"pool-ic1/action/schedule-push-image", "query": {}, "body": {"add_virtual_tpm": true' \
+    '"pool-ic2/action/schedule-push-image", "query": {}, "body": {"add_virtual_tpm": false'
 run "push again: the pools have a push pending now - nothing scheduled" fail horizon_image_push_approved.yml "$plan" \
     'a push is already scheduled or running on it (pending image pending)' 'every pool of the plan changed since the approval'
+mock
+run "push plan: monitor v2 gives no datastore ID - the free space is said not checked" ok horizon_image_push_plan.yml \
+    '{"horizon_push_pools": "IC-Win11", "horizon_push_base_vm": "W11-Gold", "horizon_push_snapshot": "v2026-11"}' \
+    "the datastores' free space was not checked" '!has 500 GB free'
+soon="$(date -u -d '+1 hour' '+%Y-%m-%d %H:%M')"; later="$(date -u -d '+2 hours' '+%s')"
+run "push plan: a window in an hour" ok horizon_image_push_plan.yml \
+    '{"horizon_push_pools": "IC-Win11", "horizon_push_base_vm": "W11-Gold", "horizon_push_snapshot": "v2026-11", "horizon_push_logoff_policy": "FORCE_LOGOFF",
+      "horizon_push_start": "'"$soon"'"}' 'READY FOR APPROVAL'
+wplan="$(stats horizon_push_plan)"
+run "push approved after its window passed: nothing scheduled (SA-HZ-02)" fail horizon_image_push_approved.yml \
+    "$("$py" -c 'import json,sys; d=json.loads(sys.argv[1]); d["horizon_now"]=int(sys.argv[2]); print(json.dumps(d))' "$wplan" "$later")" \
+    'SA-HZ-02' '!schedule-push-image'
+mock HZMOCK_NO_VTPM=pool-ic2
+run "push plan: a pool whose vTPM setting Horizon did not give is refused (SA-HZ-03)" fail horizon_image_push_plan.yml \
+    '{"horizon_push_pools": "IC-Win11, IC-Finance", "horizon_push_base_vm": "W11-Gold", "horizon_push_snapshot": "v2026-11"}' \
+    'SA-HZ-03' 'IC-Finance' '!horizon_push_plan": {'
 run "push on its own (no approved plan): refused" fail horizon_image_push_approved.yml '{}' 'Nothing to push: no approved plan (horizon_push_plan)'
 mock
 run "push plan: what stops it - not instant clones, a push pending, a protected pool, two snapshots named alike, a past start" fail \

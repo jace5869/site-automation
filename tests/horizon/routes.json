@@ -1,0 +1,237 @@
+{
+ "_about": "The Horizon Server REST API action routes site_horizon may build, with their query parameters - from the public swagger files of euc-dev/horizon-apis (docs/horizon-server/versions/<ver>/), Horizon 2012, 2312, 2406, 2512 and 2609. tests/test_horizon.py checks every route act() builds against this list.",
+ "routes": {
+  "DELETE /inventory/v1/machines": {
+   "query": [],
+   "versions": [
+    "2012",
+    "2312",
+    "2406",
+    "2512",
+    "2609"
+   ]
+  },
+  "POST /inventory/v1/desktop-pools/{id}/action/schedule-push-image": {
+   "query": [],
+   "versions": [
+    "2012",
+    "2312",
+    "2406",
+    "2512",
+    "2609"
+   ]
+  },
+  "POST /inventory/v1/machines/action/archive": {
+   "query": [],
+   "versions": [
+    "2312",
+    "2406",
+    "2512",
+    "2609"
+   ]
+  },
+  "POST /inventory/v1/machines/action/cancel-agent-upgrade": {
+   "query": [],
+   "versions": [
+    "2312",
+    "2406",
+    "2512",
+    "2609"
+   ]
+  },
+  "POST /inventory/v1/machines/action/check-name-availability": {
+   "query": [],
+   "versions": [
+    "2312",
+    "2406",
+    "2512",
+    "2609"
+   ]
+  },
+  "POST /inventory/v1/machines/action/enter-maintenance": {
+   "query": [
+    "enforce"
+   ],
+   "versions": [
+    "2012",
+    "2312",
+    "2406",
+    "2512",
+    "2609"
+   ]
+  },
+  "POST /inventory/v1/machines/action/exit-maintenance": {
+   "query": [],
+   "versions": [
+    "2012",
+    "2312",
+    "2406",
+    "2512",
+    "2609"
+   ]
+  },
+  "POST /inventory/v1/machines/action/rebuild": {
+   "query": [],
+   "versions": [
+    "2012",
+    "2312",
+    "2406",
+    "2512",
+    "2609"
+   ]
+  },
+  "POST /inventory/v1/machines/action/recover": {
+   "query": [
+    "enforce"
+   ],
+   "versions": [
+    "2012",
+    "2312",
+    "2406",
+    "2512",
+    "2609"
+   ]
+  },
+  "POST /inventory/v1/machines/action/recreate-from-persistent-disk": {
+   "query": [],
+   "versions": [
+    "2312",
+    "2406",
+    "2512",
+    "2609"
+   ]
+  },
+  "POST /inventory/v1/machines/action/reset": {
+   "query": [
+    "enforce"
+   ],
+   "versions": [
+    "2012",
+    "2312",
+    "2406",
+    "2512",
+    "2609"
+   ]
+  },
+  "POST /inventory/v1/machines/action/restart": {
+   "query": [
+    "enforce"
+   ],
+   "versions": [
+    "2012",
+    "2312",
+    "2406",
+    "2512",
+    "2609"
+   ]
+  },
+  "POST /inventory/v1/machines/action/schedule-agent-upgrade": {
+   "query": [],
+   "versions": [
+    "2312",
+    "2406",
+    "2512",
+    "2609"
+   ]
+  },
+  "POST /inventory/v1/machines/action/set-golden-image": {
+   "query": [],
+   "versions": [
+    "2406",
+    "2512",
+    "2609"
+   ]
+  },
+  "POST /inventory/v1/machines/action/shutdown": {
+   "query": [
+    "enforce"
+   ],
+   "versions": [
+    "2406",
+    "2512",
+    "2609"
+   ]
+  },
+  "POST /inventory/v1/sessions/action/disconnect": {
+   "query": [],
+   "versions": [
+    "2012",
+    "2312",
+    "2406",
+    "2512",
+    "2609"
+   ]
+  },
+  "POST /inventory/v1/sessions/action/logoff": {
+   "query": [
+    "forced"
+   ],
+   "versions": [
+    "2012",
+    "2312",
+    "2406",
+    "2512",
+    "2609"
+   ]
+  },
+  "POST /inventory/v1/sessions/action/reset": {
+   "query": [],
+   "versions": [
+    "2012",
+    "2312",
+    "2406",
+    "2512",
+    "2609"
+   ]
+  },
+  "POST /inventory/v1/sessions/action/restart": {
+   "query": [],
+   "versions": [
+    "2012",
+    "2312",
+    "2406",
+    "2512",
+    "2609"
+   ]
+  },
+  "POST /inventory/v1/sessions/action/send-message": {
+   "query": [],
+   "versions": [
+    "2012",
+    "2312",
+    "2406",
+    "2512",
+    "2609"
+   ]
+  }
+ },
+ "bodies": {
+  "DesktopPoolPushImageSpec": [
+   "add_virtual_tpm",
+   "im_stream_id",
+   "im_tag_id",
+   "logoff_policy",
+   "parent_vm_id",
+   "snapshot_id",
+   "start_time",
+   "stop_on_first_error"
+  ],
+  "MachineDeleteData": [
+   "allow_delete_from_multi_desktop_pools",
+   "archive_datastore_id",
+   "archive_datastore_path_id",
+   "archive_persistent_disk",
+   "delete_from_disk",
+   "force_logoff_session"
+  ],
+  "MachineDeleteSpec": [
+   "machine_delete_data",
+   "machine_ids"
+  ],
+  "SessionSendMessageSpec": [
+   "message",
+   "message_type",
+   "session_ids"
+  ]
+ }
+}

@@ -4,6 +4,7 @@ roles/horizon/library/site_horizon.py (the login from the credential, Horizon's 
 module part needs ansible-core importable; the filters need the standard library only.
     python3 tests/test_horizon.py"""
 import os
+import re
 import sys
 import unittest
 
@@ -24,7 +25,8 @@ def data(pools=(), machines=(), sessions=(), **raw):
 
 IC = {"id": "p1", "name": "IC-Win11", "source": "INSTANT_CLONE", "type": "AUTOMATED", "vcenter_id": "vc1",
       "pattern_naming_settings": {"max_number_of_machines": 4, "number_of_spare_machines": 1}}
-FC = {"id": "p2", "name": "FC-Old", "source": "FULL_CLONE", "type": "AUTOMATED", "pattern_naming_settings": {"max_number_of_machines": 2}}
+FC = {"id": "p2", "name": "FC-Old", "source": "VIRTUAL_CENTER", "type": "AUTOMATED", "user_assignment": "DEDICATED",
+      "pattern_naming_settings": {"max_number_of_machines": 2}}
 PROT = {"id": "p3", "name": "VIP-Desk", "source": "INSTANT_CLONE", "vcenter_id": "vc1"}
 
 
@@ -603,6 +605,225 @@ class Module(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.m.act(api, "pool", "delete", ["1"], {}, {}, "v1", True)
         self.assertEqual(self.m.act(api, "sessions", "logoff", [" "], {}, {}, "v1", False), [])
+
+
+
+# ---- 1.157.2 Horizon QA fixes (~/relpub/review-vdi/verified.md): each test failed on v1.157.0 -------------------
+AD_OK = [{"dns_name": "corp.example.mil", "connection_servers": [{"name": "cs1", "status": "FULLY_ACCESSIBLE"}]}]
+
+
+class QaFilters(unittest.TestCase):
+    def test_01_remove_deletes_from_disk_only_for_clones(self):
+        ic = dict(IC, user_assignment="FLOATING")
+        d = data([ic, FC, {"id": "p9", "name": "Odd"}],
+                 [mach("1", "p1", "ERROR", managed_machine_data={"missing_in_vcenter": True}),
+                  mach("2", "p2", "ERROR", managed_machine_data={"missing_in_vcenter": True}),
+                  mach("3", "p9", "ERROR", managed_machine_data={"missing_in_vcenter": True})], ad_domains=AD_OK)
+        ok = {"desktops": [{"id": i, "action": "remove", "ghost": True} for i in ("1", "2", "3")]}
+        rc = f.hz_desktops_recheck(ok, d, {})
+        disk = dict((x["id"], x.get("delete_from_disk")) for x in rc["act"])
+        self.assertEqual(disk, {"1": True, "2": False})                       # the full clone: its record only
+        self.assertIn("SA-HZ-05", rc["skipped"][0]["reason"])                 # pool type not known: held
+
+    def test_07_rebuild_held_on_assigned_dedicated(self):
+        d = data([FC, dict(FC, id="p4", user_assignment=None)],
+                 [mach("1", "p2", "ERROR", user_ids=["S-1-5-21-9"]), mach("2", "p2", "ERROR"), mach("3", "p4", "ERROR")], ad_domains=AD_OK)
+        r = f.hz_desktops(d, {"actions": {"ERROR": "rebuild"}})
+        why = dict((x["id"], x["reason"]) for x in r["held"])
+        self.assertIn("it is assigned to a user in a dedicated pool", why["1"])
+        self.assertIn("SA-HZ-05", why["3"])                                    # user_assignment not given
+        self.assertEqual([x["id"] for x in r["fix"]], ["2"])
+        rc = f.hz_desktops_recheck({"desktops": [{"id": "1", "action": "rebuild"}]}, d, {})
+        self.assertEqual(rc["act"], [])
+
+    def test_05_ad_gate_fails_closed_and_reads_v3_field(self):
+        ms = [mach("1", "p1", "AGENT_UNREACHABLE"), mach("2", "p1", "AGENT_ERROR_NEEDS_REBOOT")]
+        v4 = [{"dns_name": "corp.example.mil", "connection_servers_v3": [{"name": "cs2", "status": "CANNOT_BIND", "connection_status": "ERROR"}]}]
+        r = f.hz_desktops(data([IC], ms, ad_domains=v4), {"actions": {"AGENT_ERROR_NEEDS_REBOOT": "restart"}})
+        self.assertEqual([x["id"] for x in r["fix"]], ["2"])
+        self.assertIn("CANNOT_BIND", r["held"][0]["reason"])
+        res = f.hz_data({"data": {"desktop_pools": [IC], "machines": ms, "sessions": [], "ad_domains": []},
+                         "errors": {"ad_domains": "the account may not read rest/monitor/v2/ad-domains (HTTP 403)"}})
+        r = f.hz_desktops(res, {"actions": {"AGENT_ERROR_NEEDS_REBOOT": "restart"}})
+        self.assertEqual([x["id"] for x in r["fix"]], ["2"])
+        self.assertIn("SA-HZ-04", r["held"][0]["reason"])
+        nostatus = [{"dns_name": "corp.example.mil", "connection_servers": []}]
+        self.assertIn("SA-HZ-04", f._ad_problem(data([IC], ms, ad_domains=nostatus)))
+        unknown = [{"dns_name": "corp.example.mil", "connection_servers_v3": [{"name": "cs1", "status": "UNKNOWN"}]}]
+        self.assertIn("UNKNOWN", f._ad_problem(data([IC], ms, ad_domains=unknown)))
+        self.assertEqual(f._ad_problem(data([IC], ms, ad_domains=AD_OK)), "")
+
+    def test_08_passed_window_refuses(self):
+        plan = {"start_ms": NOW - 30 * 60000, "logoff_policy": "FORCE_LOGOFF"}
+        self.assertIn("SA-HZ-02", f.hz_push_window(plan, NOW))
+        self.assertEqual(f.hz_push_window({"start_ms": NOW - 2 * 60000}, NOW), "")       # a few minutes late: still its window
+        self.assertEqual(f.hz_push_window({"start_ms": 0}, NOW), "")                     # as soon as approved
+        self.assertEqual(f.hz_push_body({"start_ms": 0}, NOW)["start_time"], NOW + 60000)
+        self.assertEqual(f.hz_push_body({"start_ms": NOW + H}, NOW)["start_time"], NOW + H)
+
+    def test_09_vtpm_kept_per_pool(self):
+        p1 = dict(IC, provisioning_settings={"add_virtual_tpm": True})
+        p2 = dict(IC, id="p5", name="IC-B", provisioning_settings={"add_virtual_tpm": False})
+        p3 = dict(IC, id="p6", name="IC-C", provisioning_settings={})
+        r = f.hz_push_pools(data([p1, p2, p3]), ["IC-Win11", "IC-B", "IC-C"])
+        self.assertEqual([(x["name"], x["add_virtual_tpm"]) for x in r["pools"]], [("IC-Win11", True), ("IC-B", False)])
+        self.assertTrue(any("SA-HZ-03" in x and "IC-C" in x for x in r["problems"]))
+        pick = {"vc1": {"id": "vm", "name": "G", "path": "/G"}}
+        plan = f.hz_push_plan(r, pick, {"vc1": {"id": "s", "name": "s", "path": "/s"}}, {"ms": 0, "text": "now"})
+        self.assertEqual([x["add_virtual_tpm"] for x in plan["pools"]], [True, False])
+        # the pool's vTPM changed after the approval: left alone
+        later = data([dict(p1, provisioning_settings={"add_virtual_tpm": False})])
+        rc = f.hz_push_recheck({"pools": [plan["pools"][0]]}, later, {})
+        self.assertIn("vTPM", rc["skipped"][0]["reason"])
+
+    def test_15_real_state_names_and_old_spelling(self):
+        d = data([IC], [mach("1", "p1", "AGENT_ERROR_NEEDS_REBOOT"), mach("2", "p1", "AGENT_ERROR_DOMAIN_FAILURE")], ad_domains=AD_OK)
+        r = f.hz_desktops(d, {"actions": {"AGENT_ERROR_NEEDS_REBOOT": "restart"}})
+        self.assertEqual(sorted((x["id"], x["action"]) for x in r["fix"]), [("1", "restart"), ("2", "recover")])
+        r = f.hz_desktops(d, {"broken_states": ["AGENT_ERR_NEED_REBOOT"], "actions": {"AGENT_ERR_NEED_REBOOT": "restart"}})
+        self.assertEqual([(x["id"], x["action"]) for x in r["fix"]], [("1", "restart")])
+        chk = f.hz_settings_check(d, {"horizon_broken_states": ["AGENT_ERROR_NEEDS_REBOOT", "AGENT_ERR_NEED_REBOOT"]})
+        self.assertEqual(chk["warnings"], [])
+
+    def test_n1_health_reads_renamed_fields(self):
+        for ver, vc in ((3, {"name": "vc", "connection_servers": [{"name": "cs1", "status": "OK"}],
+                             "hosts_v2": [{"details": {"name": "esx1"}, "status": "DISCONNECTED"}]}),
+                        (4, {"name": "vc", "connection_servers_v3": [{"name": "cs1", "status": "CANNOT_LOGIN"}],
+                             "hosts_v3": [{"details": {"name": "esx1"}, "status": "DISCONNECTED"}]}),
+                        (5, {"name": "vc", "connection_servers_v3": [{"name": "cs1", "status": "CANNOT_LOGIN"}],
+                             "hosts_v4": [{"details": {"name": "esx1"}, "status": "NOT_RESPONDING"}],
+                             "datastores_v2": [{"id": "ds1", "details": {"name": "DS1"}, "capacity_mb": 1000, "free_space_mb": 10}]})):
+            d = data([], [], virtual_centers=[vc], connection_servers=[{"name": "cs1", "status": "OK"}],
+                     ad_domains=[{"dns_name": "corp.example.mil", "connection_servers_v3": [{"name": "cs1", "status": "CANNOT_BIND"}]}])
+            text = str(f.hz_health(d, {"now": NOW})["problems"])
+            self.assertIn("esx1", text, ver)
+            self.assertIn("CANNOT_BIND", text, ver)
+            if ver >= 4:
+                self.assertIn("CANNOT_LOGIN", text, ver)
+            if ver == 5:
+                self.assertIn("DS1", text)
+                self.assertEqual(f.hz_datastores(d)["ds1"]["free_mb"], 10)
+
+    def test_27_datastores_without_id(self):
+        d = data([], [], virtual_centers=[{"name": "vc", "datastores": [{"details": {"name": "DS1"}, "capacity_mb": 9, "free_space_mb": 1}]}])
+        self.assertEqual(f.hz_datastores(d), {})
+        pools = {"pools": [{"id": "p1", "name": "IC-Win11", "vcenter_id": "vc1", "datastores": ["ds1"]}], "problems": []}
+        plan = f.hz_push_plan(pools, {"vc1": {"id": "vm", "name": "G", "path": "/G"}}, {"vc1": {"id": "s", "name": "s", "path": "/s", "disk_mb": 5}},
+                              {"ms": 0, "text": "now"}, {"datastores": {}})
+        self.assertTrue(any("free space was not checked" in w for w in plan["warnings"]))
+
+    def test_25_all_pools_needs_message_all(self):
+        d = data([IC], [], [{"id": "s1", "user_id": "u", "machine_id": "", "desktop_pool_id": "p1", "session_state": "CONNECTED"}])
+        r = f.hz_msg_targets(d, {"pools": ["*"], "message": "x"})
+        self.assertTrue(any("SA-HZ-09" in p for p in r["problems"]))
+        self.assertEqual(f.hz_msg_targets(d, {"pools": ["*"], "all": True, "message": "x"})["problems"], [])
+        self.assertEqual(f.hz_msg_targets(d, {"pools": ["IC-*"], "message": "x"})["problems"], [])
+
+    def test_28_unnamed_counts_sids_not_looked_up(self):
+        self.assertEqual(f.hz_unnamed(["a", "b", "c"], {"a": "CORP\\a"}), ["b", "c"])
+
+    def test_02_reconnected_session_left_alone(self):
+        ss = [{"id": "s1", "user_id": "u1", "session_state": "DISCONNECTED", "disconnected_time": NOW - 20 * H},
+              {"id": "s2", "user_id": "u2", "session_state": "DISCONNECTED", "disconnected_time": NOW - 20 * H}]
+        first = f.hz_sessions_old(data([], [], ss), {"now": NOW})
+        now = data([], [], [ss[0], dict(ss[1], session_state="CONNECTED", disconnected_time=None)])
+        r = f.hz_sessions_still(first["logoff"], now)
+        self.assertEqual([x["id"] for x in r["logoff"]], ["s1"])
+        self.assertIn("reconnected since the first look", r["held"][0]["reason"])
+
+
+class QaModule(unittest.TestCase):
+    def setUp(self):
+        try:
+            import site_horizon
+        except ImportError:
+            self.skipTest("ansible-core is not importable")
+        self.m = site_horizon
+
+    def fake(self, answers=None):
+        """An Api whose calls are recorded and answered from {path prefix: (code, data, headers)} (default 200 [])."""
+        m = self.m
+
+        class Fake(m.Api):
+            def __init__(self):
+                m.Api.__init__(self, m.connection({"HORIZON_URL": "https://h.example.mil", "HORIZON_USERNAME": "CORP\\s", "HORIZON_PASSWORD": "p"}))
+                self.calls = []
+
+            def call(self, method, path, body=None):
+                self.calls.append((method, path, body))
+                for k, v in (answers or {}).items():
+                    if path.startswith(k):
+                        return v
+                return 200, [], {}
+        return Fake()
+
+    def test_03_21_bulk_results_unknown(self):
+        r = self.m.bulk_results(["a", "b"], 200, [{"id": "a", "status_code": 200}], "enter-maintenance")
+        self.assertEqual([(x["id"], x["ok"], x["status"]) for x in r], [("a", True, "done"), ("b", False, "unknown")])
+        self.assertIn("SA-HZ-06", r[1]["error"])
+        r = self.m.bulk_results(["a"], 200, [], "remove")
+        self.assertEqual((r[0]["ok"], r[0]["status"]), (True, "done"))
+        self.assertIn("no per-ID result", r[0]["note"])
+        r = self.m.bulk_results(["a"], 200, [{"id": "a", "status_code": 400, "error_messages": ["in use by a task"]}], "reset")
+        self.assertIn("in use by a task", r[0]["error"])
+        r = self.m.bulk_results(["a"], -1, {"error_message": "timed out"}, "remove")
+        self.assertEqual(r[0]["status"], "unknown")
+        self.assertIn("check Horizon Console", r[0]["error"])
+
+    def test_31_password_kept(self):
+        self.assertEqual(self.m.connection({"HORIZON_PASSWORD": " pw "})["password"], " pw ")
+
+    def test_06_https_only(self):
+        for url in ("http://192.0.2.10", "https://svc:pw@h.example.mil"):
+            api = self.m.Api(self.m.connection({"HORIZON_URL": url, "HORIZON_USERNAME": "CORP\\svc", "HORIZON_PASSWORD": "p"}))
+            api.raw = lambda *a, **k: self.fail("connected to " + url)
+            self.assertIn("SA-HZ-01", api.login())
+        api = self.m.Api(self.m.connection({"HORIZON_URL": "http://127.0.0.1:1", "HORIZON_USERNAME": "CORP\\svc", "HORIZON_PASSWORD": "p"}))
+        api.raw = lambda *a, **k: (401, {}, {})
+        self.assertNotIn("SA-HZ-01", api.login())
+
+    def test_18_list_answered_with_one_record(self):
+        api = self.fake({"rest/inventory/v1/machines": (200, {"id": "x"}, {})})
+        rows, why = api.get_all("rest/inventory/v1/machines")
+        self.assertIn("SA-HZ-08", why)
+
+    def test_19_read_by_id_probes_one_record(self):
+        api = self.fake()
+        self.m.read(api, [{"name": "ad_users", "key": "user:S-1", "id": "S-1"}])
+        probes = [p for _, p, _ in api.calls if p.startswith("rest/external/") and "/ad-users-or-groups/" not in p]
+        self.assertTrue(probes and all("size=1" in p for p in probes), probes)
+
+    def test_20_logon_segment_pinned_to_v1(self):
+        api = self.fake({"rest/helpdesk/v1/": (200, {}, {}), "rest/helpdesk/": (400, {"error_message": "internal_session_id"}, {})})
+        path, why = api.find("logon_segment", "?session_id=s1")
+        self.assertEqual((path, why), ("rest/helpdesk/v1/logon-timing/logon-segment", ""))
+
+    def test_29_every_route_is_in_the_api(self):
+        import json
+        routes = json.load(open(os.path.join(HERE, "horizon", "routes.json")))
+        known, bodies = routes["routes"], routes["bodies"]
+        built = []
+        for target, verbs in (("machines", self.m.MACHINE_VERBS), ("sessions", self.m.SESSION_VERBS), ("pool", ("push-image",))):
+            for verb in verbs:
+                api = self.fake()
+                body = {"add_virtual_tpm": True, "parent_vm_id": "v", "snapshot_id": "s"} if target == "pool" else (
+                    {"message": "x"} if verb == "send-message" else {})
+                query = {"forced": True} if verb == "logoff" else {}
+                self.m.act(api, target, verb, ["id1"], body, query, "v1", False)
+                for method, path, b in api.calls:
+                    route, _, q = path.partition("?")
+                    key = "%s /%s" % (method, re.sub(r"desktop-pools/[^/]+/", "desktop-pools/{id}/", route[len("rest/"):]))
+                    built.append(key)
+                    self.assertIn(key, known, "%s %s builds a route Horizon does not have" % (target, verb))
+                    for name in [kv.split("=")[0] for kv in q.split("&") if kv]:
+                        self.assertIn(name, known[key]["query"], "%s: query %s" % (key, name))
+                    if verb == "remove":
+                        self.assertLessEqual(set(b), set(bodies["MachineDeleteSpec"]))
+                        self.assertLessEqual(set(b["machine_delete_data"]), set(bodies["MachineDeleteData"]))
+                        self.assertIs(b["machine_delete_data"]["delete_from_disk"], False)      # record only unless told
+                    if target == "pool":
+                        self.assertLessEqual(set(b), set(bodies["DesktopPoolPushImageSpec"]))
+        self.assertIn("POST /inventory/v1/machines/action/enter-maintenance", built)
 
 
 if __name__ == "__main__":

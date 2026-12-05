@@ -14,6 +14,16 @@ HZMOCK_GAPS=1: more desktops - stuck customizing, a domain clone error, one vCen
 ESXi host, a 169.254 address, two with the same address, an older agent and an older image. HZMOCK_AD_DOWN=1: cs02
 cannot bind to AD. The event database (external/audit-events, filtered by time) and the settings (config/settings/
 general and security, pre-logon-settings, config/connection-servers - the backup only per server) are there too.
+HZMOCK_NO_VTPM=<pool id>: that pool's answer leaves out provisioning_settings.add_virtual_tpm. HZMOCK_GHOSTS=1: two
+more desktops vCenter no longer has, one in IC-Finance, one (unassigned) in the full-clone pool FC-Legacy.
+HZMOCK_RECONNECT=<session id>: that disconnected session reconnects right after the first read of the sessions.
+As the real API (1.157.2): only the documented action routes (machines/action/enter-maintenance, exit-maintenance,
+reset, restart, recover, rebuild; sessions/action/logoff, disconnect, reset, restart, send-message; DELETE machines;
+desktop-pools/<id>/action/schedule-push-image) - any other is 404; a disconnected session is locked: logoff refuses it
+unless ?forced=true; DELETE machines refuses machines of two pools in one request, and delete_from_disk false on an
+instant clone; the monitor answers change their field names by version (v3: hosts_v2; v4: connection_servers_v3,
+hosts_v3; v5: datastores_v2, hosts_v4) and datastores carry no id before v5; helpdesk logon-segment v2+ wants
+internal_session_id. Pool source is the real enum (VIRTUAL_CENTER for full clones) with user_assignment.
 HZMOCK_IC_IMAGE=<vm id>:<snapshot id>: every instant-clone pool's golden image VM and snapshot (vCenter's IDs - the
 internal VMs report against vcsim, tests/vmware/run_vmware_test.sh); HZMOCK_VC_NAME: the vCenter's name as Horizon has it.
 Each action is appended to $HZMOCK_LOG as a JSON line. State is kept while the fake runs.
@@ -34,7 +44,11 @@ NEWEST = int(os.environ.get("HZMOCK_NEWEST", "2"))
 VERS = dict((kv.split("=")[0], int(kv.split("=")[1])) for kv in os.environ.get("HZMOCK_VERSIONS", "").split(",") if "=" in kv)
 BAD = os.environ.get("HZMOCK_BAD") == "1"
 FORBID = set(x for x in os.environ.get("HZMOCK_FORBID", "").split(",") if x)
-REFUSE = os.environ.get("HZMOCK_REFUSE", "")
+REFUSE = set(x for x in os.environ.get("HZMOCK_REFUSE", "").split(",") if x)
+RECONNECT = os.environ.get("HZMOCK_RECONNECT", "")
+STATE = {"session_reads": 0}
+MACHINE_ROUTES = ("reset", "restart", "recover", "rebuild", "enter-maintenance", "exit-maintenance")
+SESSION_ROUTES = ("logoff", "disconnect", "reset", "restart", "send-message")
 GAPS = os.environ.get("HZMOCK_GAPS") == "1"
 AD_DOWN = os.environ.get("HZMOCK_AD_DOWN") == "1"
 TOKENS = {"n": 0, "calls": {}, "expired": set()}   # every token: how many calls it made
@@ -56,17 +70,17 @@ USERS = [{"id": sid(1001), "login_name": "jdoe", "name": "jdoe", "display_name":
          {"id": sid(2000), "login_name": "Horizon Users", "name": "Horizon Users", "domain": "CORP", "group": True}]
 
 
-def pool(i, name, source, mx, spare, typ="AUTOMATED", **psd):
+def pool(i, name, source, mx, spare, typ="AUTOMATED", assign="FLOATING", vtpm=False, **psd):
     p = {"id": i, "name": name, "display_name": name, "type": typ, "source": source, "enabled": True, "vcenter_id": "vc1",
-         "pattern_naming_settings": {"max_number_of_machines": mx, "number_of_spare_machines": spare},
-         "provisioning_settings": {"parent_vm_id": "bvm-2", "base_snapshot_id": "snap-0"}, "enable_provisioning": True,
+         "user_assignment": assign, "pattern_naming_settings": {"max_number_of_machines": mx, "number_of_spare_machines": spare},
+         "provisioning_settings": {"parent_vm_id": "bvm-2", "base_snapshot_id": "snap-0", "add_virtual_tpm": vtpm}, "enable_provisioning": True,
          "provisioning_status_data": {"instant_clone_current_image_state": "READY"} if source == "INSTANT_CLONE" else {}}
     p["provisioning_status_data"].update(psd)
     return p
 
 
-POOLS = [pool("pool-ic1", "IC-Win11", "INSTANT_CLONE", 10, 2), pool("pool-ic2", "IC-Finance", "INSTANT_CLONE", 4, 1),
-         pool("pool-fc1", "FC-Legacy", "FULL_CLONE", 5, 0), pool("pool-ic3", "IC-Protected", "INSTANT_CLONE", 3, 0),
+POOLS = [pool("pool-ic1", "IC-Win11", "INSTANT_CLONE", 10, 2, vtpm=True), pool("pool-ic2", "IC-Finance", "INSTANT_CLONE", 4, 1),
+         pool("pool-fc1", "FC-Legacy", "VIRTUAL_CENTER", 5, 0, assign="DEDICATED"), pool("pool-ic3", "IC-Protected", "INSTANT_CLONE", 3, 0),
          pool("pool-ic4", "IC-Lab", "INSTANT_CLONE", 2, 0, instant_clone_pending_image_state="PENDING",
               instant_clone_operation="PUSH_IMAGE", last_provisioning_error="Insufficient disk space on datastore DS2",
               last_provisioning_error_time=NOW - 2 * H),
@@ -77,7 +91,10 @@ if os.environ.get("HZMOCK_IC_IMAGE"):
     _vm, _snap = os.environ["HZMOCK_IC_IMAGE"].split(":", 1)
     for _p in POOLS:
         if _p["source"] == "INSTANT_CLONE":
-            _p["provisioning_settings"] = {"parent_vm_id": _vm, "base_snapshot_id": _snap}
+            _p["provisioning_settings"].update(parent_vm_id=_vm, base_snapshot_id=_snap)
+for _p in POOLS:
+    if _p["id"] == os.environ.get("HZMOCK_NO_VTPM"):
+        _p["provisioning_settings"].pop("add_virtual_tpm", None)
 VC_NAME = os.environ.get("HZMOCK_VC_NAME") or "vcsa01.example.mil"
 
 
@@ -89,7 +106,7 @@ def m(i, name, p, state, users=None, sess=""):
 MACHINES = [m("m-w01", "w11-001", "pool-ic1", "AVAILABLE"), m("m-w02", "w11-002", "pool-ic1", "CONNECTED", sess="s1"),
             m("m-w03", "w11-003", "pool-ic1", "DISCONNECTED", sess="s2"), m("m-w04", "w11-004", "pool-ic1", "AGENT_UNREACHABLE"),
             m("m-w05", "w11-005", "pool-ic1", "ALREADY_USED"), m("m-w06", "w11-006", "pool-ic1", "AGENT_UNREACHABLE", sess="s3"),
-            m("m-w07", "w11-007", "pool-ic1", "PROVISIONING_ERROR"), m("m-w08", "w11-008", "pool-ic1", "AGENT_ERR_NEED_REBOOT"),
+            m("m-w07", "w11-007", "pool-ic1", "PROVISIONING_ERROR"), m("m-w08", "w11-008", "pool-ic1", "AGENT_ERROR_NEEDS_REBOOT"),
             m("m-w09", "w11-009", "pool-ic1", "AVAILABLE"), m("m-w10", "w11-010", "pool-ic1", "PROVISIONING"),
             m("m-f01", "fin-001", "pool-ic2", "CONNECTED", sess="s4"), m("m-f02", "fin-002", "pool-ic2", "CONNECTED", sess="s5"),
             m("m-f03", "fin-003", "pool-ic2", "CONNECTED", sess="s7"), m("m-f04", "fin-004", "pool-ic2", "DISCONNECTED", sess="s6"),
@@ -102,6 +119,10 @@ for _i, _m in enumerate(MACHINES):                  # three ESXi hosts, the desk
 MACHINES[6]["managed_machine_data"] = {"clone_error_message": "Customization operation timed out", "clone_error_time": NOW - 3 * H,
                                        "create_time": NOW - 3 * H, "host_name": "esx01.example.mil"}
 MACHINES[9]["managed_machine_data"] = {"create_time": NOW - 1 * H, "host_name": "esx01.example.mil"}
+if os.environ.get("HZMOCK_GHOSTS") == "1":             # desktops vCenter no longer has, in two pools
+    MACHINES += [m("m-k01", "fin-009", "pool-ic2", "ERROR"), m("m-k02", "leg-009", "pool-fc1", "ERROR")]
+    for _m in MACHINES[-2:]:
+        _m["managed_machine_data"] = {"missing_in_vcenter": True, "host_name": "esx01.example.mil"}
 for _m in MACHINES:                                 # HZMOCK_PARKED: desktops an admin put in maintenance mode
     if _m["id"] in os.environ.get("HZMOCK_PARKED", "").split(","):
         _m["state"] = "MAINTENANCE"
@@ -181,7 +202,7 @@ SNAPS = {"bvm-1": [{"id": "snap-1", "name": "v2026-10", "path": "/v2026-10"},
                    {"id": "snap-3", "name": "dup", "path": "/dup"}, {"id": "snap-4", "name": "dup", "path": "/v2026-10/dup"}]}
 
 
-def monitor():
+def monitor(ver=1):
     good = {"valid": True, "valid_from": NOW - 100 * D, "valid_to": NOW + 200 * D}
     svc = [{"service_name": "VMware Horizon Connection Server", "status": "UP"},
            {"service_name": "VMware Horizon Security Gateway Component", "status": "UP"}]
@@ -212,6 +233,18 @@ def monitor():
         vc[0]["hosts"][1]["status"] = "DISCONNECTED"
     if AD_DOWN:
         ad[0]["connection_servers"][1]["status"] = "CANNOT_BIND"
+    for d in vc[0]["datastores"]:                    # VCMonitorDatastore has no id before VCMonitorDatastoreV2 (v5)
+        if ver < 5:
+            d.pop("id")
+    if ver >= 3:                                     # VirtualCenterMonitorInfoV3: hosts_v2; V4: hosts_v3, connection_servers_v3
+        vc[0]["hosts_v%d" % min(ver - 1, 4)] = vc[0].pop("hosts")
+    if ver >= 4:
+        vc[0]["connection_servers_v3"] = vc[0].pop("connection_servers")
+        for c in ad[0]["connection_servers"]:        # ADDomainMonitorConnectionServerV3: connection_status too
+            c["connection_status"] = "OK" if c["status"] == "FULLY_ACCESSIBLE" else "ERROR"
+        ad[0]["connection_servers_v3"] = ad[0].pop("connection_servers")
+    if ver >= 5:
+        vc[0]["datastores_v2"] = vc[0].pop("datastores")
     return {"connection-servers": cs, "gateways": gw, "virtual-centers": vc, "ad-domains": ad, "event-database": ev,
             "saml-authenticators": [], "true-sso": []}
 
@@ -300,7 +333,7 @@ class H_(BaseHTTPRequestHandler):
         if name in FORBID:
             return self.send(403, {"error_message": "Not authorized"})
         if method == "GET":
-            return self.get(area, rest, q)
+            return self.get(area, rest, q, ver)
         return self.post(method, area, rest, q, self.body())
 
     def page(self, rows, q):
@@ -310,9 +343,9 @@ class H_(BaseHTTPRequestHandler):
         chunk = rows[(p - 1) * n:p * n]
         return self.send(200, chunk, {"HAS_MORE_RECORDS": "TRUE" if p * n < len(rows) else "FALSE"})
 
-    def get(self, area, rest, q):
+    def get(self, area, rest, q, ver=1):
         if area == "monitor":
-            return self.page(monitor()[rest[0]], q) if rest[0] != "event-database" else self.send(200, monitor()["event-database"])
+            return self.page(monitor(ver)[rest[0]], q) if rest[0] != "event-database" else self.send(200, monitor(ver)["event-database"])
         if rest == ["licenses"]:
             return self.send(200, {"licensed": True, "expiration_time": NOW + 300 * D, "usage_model": "NAMED_USER", "license_edition": "ENTERPRISE"})
         if rest[0] == "connection-servers":
@@ -328,6 +361,8 @@ class H_(BaseHTTPRequestHandler):
         if "/".join(rest[:2]) in SETTINGS:
             return self.send(200, SETTINGS["/".join(rest[:2])])
         if rest == ["logon-timing", "logon-segment"]:
+            if ver >= 2 and not q.get("internal_session_id"):          # helpdesk v2 (2406) and v3 (2512): internal_session_id
+                return self.send(400, {"error_message": "internal_session_id is required"})
             if q.get("session_id") in LOGON:
                 return self.send(200, {"session_id": q["session_id"], "logon_segment_data": LOGON[q["session_id"]]})
             return self.send(200, {})
@@ -342,7 +377,14 @@ class H_(BaseHTTPRequestHandler):
         if rest == ["machines"]:
             return self.page(MACHINES, q)
         if rest == ["sessions"]:
-            return self.page(SESSIONS, q)
+            rows = [dict(x) for x in SESSIONS]
+            STATE["session_reads"] += 1
+            if RECONNECT and STATE["session_reads"] == 1:             # the user comes back right after the first read
+                for x in SESSIONS:
+                    if x["id"] == RECONNECT:
+                        x["session_state"] = "CONNECTED"
+                        x.pop("disconnected_time", None)
+            return self.page(rows, q)
         if rest == ["farms"]:
             return self.page([{"id": "farm-1", "name": "RDS-Farm"}], q)
         if rest == ["base-vms"]:
@@ -358,6 +400,8 @@ class H_(BaseHTTPRequestHandler):
                 u = [x for x in USERS if x["id"] == rest[1]]
                 return self.send(200, u[0]) if u else self.send(404, {"error_message": "no such user"})
             f = json.loads(q.get("filter") or "{}")
+            if not f and "size" not in q:                              # a whole-directory list: logged, the tests forbid it
+                log({"ad_list_unbounded": True, "query": q})
             if f.get("name") == "login_name" and os.environ.get("HZMOCK_NO_LOGIN_FILTER") == "1":
                 return self.send(400, {"error_message": "Invalid filter: login_name"})
             rows = [x for x in USERS if not f or str(x.get(f.get("name"), "")).lower() == str(f.get("value", "")).lower()]
@@ -367,29 +411,48 @@ class H_(BaseHTTPRequestHandler):
     def post(self, method, area, rest, q, body):
         log({"method": method, "path": "/".join([area] + rest), "query": q, "body": body})
         if rest[0] == "machines":
+            if method == "DELETE" and rest != ["machines"] or method == "POST" and (len(rest) != 3 or rest[1] != "action"
+                                                                                   or rest[2] not in MACHINE_ROUTES):
+                return self.send(404, {"error_message": "not found"})
             ids = body.get("machine_ids") if isinstance(body, dict) else body
+            mdd = (body.get("machine_delete_data") or {}) if isinstance(body, dict) else {}
+            if method == "DELETE":
+                pools = set(x["desktop_pool_id"] for x in MACHINES if x["id"] in (ids or []))
+                if len(pools) > 1 and not mdd.get("allow_delete_from_multi_desktop_pools"):
+                    return self.send(400, {"error_message": "only machines belonging to single desktop pool can be deleted"})
             out = []
             for i in ids or []:
                 mm = [x for x in MACHINES if x["id"] == i]
-                if not mm or i == REFUSE:
+                if not mm or i in REFUSE:
                     out.append({"id": i, "status_code": 400, "errors": [{"error_key": "x", "error_message": "the machine is busy"}]})
                     continue
                 verb = rest[-1] if method == "POST" else "remove"
+                src = next((p.get("source") for p in POOLS if p["id"] == mm[0]["desktop_pool_id"]), "")
+                if verb == "remove" and src in ("INSTANT_CLONE", "LINKED_CLONE") and mdd.get("delete_from_disk") is False:
+                    out.append({"id": i, "status_code": 400, "errors": [{"error_message": "delete_from_disk must be true for instant clones"}]})
+                    continue
                 if verb == "remove":
                     MACHINES.remove(mm[0])
+                    if mdd.get("delete_from_disk") is not False and src not in ("INSTANT_CLONE", "LINKED_CLONE"):
+                        log({"vm_deleted_from_vcenter": i})
                 else:
-                    mm[0]["state"] = {"recover": "PROVISIONING", "enter-maintenance-mode": "MAINTENANCE"}.get(verb, "AVAILABLE")
-                    if verb == "enter-maintenance-mode" and os.environ.get("HZMOCK_DRS_TO"):     # the host's maintenance: DRS moves it
+                    mm[0]["state"] = {"recover": "PROVISIONING", "enter-maintenance": "MAINTENANCE"}.get(verb, "AVAILABLE")
+                    if verb == "enter-maintenance" and os.environ.get("HZMOCK_DRS_TO"):     # the host's maintenance: DRS moves it
                         mm[0]["managed_machine_data"]["host_name"] = os.environ["HZMOCK_DRS_TO"]
                 out.append({"id": i, "status_code": 200})
             return self.send(200, out)
         if rest[0] == "sessions":
+            if method != "POST" or len(rest) != 3 or rest[1] != "action" or rest[2] not in SESSION_ROUTES:
+                return self.send(404, {"error_message": "not found"})
             ids = body.get("session_ids") if isinstance(body, dict) else body
             out = []
             for i in ids or []:
                 ss = [x for x in SESSIONS if x["id"] == i]
                 if not ss:
                     out.append({"id": i, "status_code": 404, "errors": [{"error_message": "no such session"}]})
+                    continue
+                if rest[-1] == "logoff" and ss[0]["session_state"] == "DISCONNECTED" and q.get("forced") != "true":
+                    out.append({"id": i, "status_code": 400, "errors": [{"error_message": "the session is locked"}]})
                     continue
                 if rest[-1] == "logoff":
                     SESSIONS.remove(ss[0])
@@ -400,7 +463,7 @@ class H_(BaseHTTPRequestHandler):
                     ss[0]["session_state"], ss[0]["disconnected_time"] = "DISCONNECTED", NOW
                 out.append({"id": i, "status_code": 200})
             return self.send(200, out)
-        if rest[0] == "desktop-pools" and rest[-1] == "schedule-push-image":
+        if rest[0] == "desktop-pools" and len(rest) == 4 and rest[2] == "action" and rest[3] == "schedule-push-image":
             pp = [x for x in POOLS if x["id"] == rest[1]]
             if not pp or pp[0]["source"] != "INSTANT_CLONE":
                 return self.send(400, {"error_message": "not an instant clone pool"})
