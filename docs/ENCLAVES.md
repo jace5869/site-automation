@@ -23,7 +23,7 @@ report_banner_text: SECRET          # the marking, e.g. SECRET, SECRET//NOFORN, 
 
 | Setting | Default | What it does |
 |---|---|---|
-| `site_enclave` | `""` | `classified` or `unclassified`. Empty: classified when a target host's name or address (`inventory_hostname`, `ansible_host`) ends in one of `site_enclave_classified_domains`, else unclassified. When set, it always wins |
+| `site_enclave` | `""` | `classified` or `unclassified`. Empty: classified when a target host's name or address (`inventory_hostname`, `ansible_host`) ends in one of `site_enclave_classified_domains`, else unclassified. When set, it always wins. **Set it on each AAP** (`classified` on the classified one): a job with no target host to judge (an API report run from the controller - Horizon, ONTAP, UCS, ServiceNow ...: `hosts: localhost`) is marked classified to be safe whenever `site_enclave_classified_domains` is set and `site_enclave` is empty (1.157.2) |
 | `site_enclave_classified_domains` | `[]` | the classified enclave's DNS suffixes, e.g. `[classified.example.mil]` - a suffix, any case (`web01.CLASSIFIED.example.mil` matches; `notclassified.example.mil` does not). One classified host makes the report classified |
 | `report_banner` | `auto` | the classification banner on every report: `auto` = on in the classified enclave, off in the unclassified; `true` / `false` = always / never |
 | `report_banner_text` | `SECRET` | the banner's text |
@@ -45,7 +45,8 @@ Where the banner goes, top and bottom:
   column names under it.
 
 Each job says which it used, in one line: `Banner SECRET (site_enclave: classified)` or
-`No banner (unclassified: no target host under site_enclave_classified_domains)`.
+`No banner (unclassified: no target host under site_enclave_classified_domains)`. `Banner SECRET (no target host to judge -
+classified to be safe (set site_enclave))` on the unclassified AAP means `site_enclave: unclassified` is missing there.
 
 The outage AAR and SOP (Word, [INCIDENT_DOCS.md](INCIDENT_DOCS.md)) follow the banner: `incident_docs_banner: auto`
 (the default) is the report banner's text and colour when it is on - SECRET on the classified side without setting it
@@ -100,6 +101,8 @@ Most addresses come with them, so they need no setting:
 | STIG Manager API | Keycloak's token address (`STIGMAN_TOKEN_URL`) |
 | Registry | the registry (`REGISTRY_HOST`) |
 | PAN-OS, IdM, Red Hat Ansible Automation Platform | the firewall, the IdM server (`IDM_SERVER`), AAP itself |
+| Horizon API | the Connection Server (`HORIZON_URL`, https only) |
+| Windows file share | - (the share's path is in the job's settings) |
 | Report website, mail relay login, MariaDB monitor, ACT model key, Teams webhook | - |
 
 ## 4. Paths, addresses and hosts in `all.yml` (and the group files)

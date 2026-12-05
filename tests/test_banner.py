@@ -49,6 +49,17 @@ class Enclave(unittest.TestCase):
         self.assertEqual(b.enclave_of("", ".classified.example.mil, other.example.mil", [["x.other.example.mil", ""]])[0], "classified")
         self.assertEqual(b.enclave_of("", [], [["web01.classified.example.mil", ""]]), ("unclassified", "site_enclave is not set"))
 
+    def test_no_host_to_judge_is_classified(self):
+        # 1.157.2: a localhost-only job (an API report: Horizon, ONTAP, UCS ...) with the domains set and site_enclave empty
+        # gets the banner - over-marking is the safe side; site_enclave still wins
+        why = "no target host to judge - classified to be safe (set site_enclave)"
+        self.assertEqual(b.enclave_of("", DOMAINS, []), ("classified", why))
+        self.assertEqual(b.enclave_of("", DOMAINS, [["localhost", "127.0.0.1"]]), ("classified", why))
+        self.assertTrue(b.banner({"domains": DOMAINS, "hosts": []})["on"])
+        self.assertEqual(b.enclave_of("unclassified", DOMAINS, [])[0], "unclassified")
+        self.assertEqual(b.enclave_of("", [], []), ("unclassified", "site_enclave is not set"))
+        self.assertEqual(b.enclave_of("", DOMAINS, [["web01.example.mil", ""]])[0], "unclassified")   # a host to judge: as before
+
     def test_a_wrong_enclave(self):
         with self.assertRaises(ValueError):
             b.enclave_of("secret", [], [])

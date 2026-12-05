@@ -108,6 +108,9 @@ run "found from a host's address (ansible_host, any case)" ok app01 '{}' "app01.
 check "the banner" SECRET "#c8102e"
 run "no host under them: unclassified, no banner" ok web02.example.mil '{}' "No banner (unclassified: no target host under site_enclave_classified_domains)"
 check "no banner anywhere, the subject as before" "" ""
+run "a localhost-only job (an API report), site_enclave empty: classified to be safe (1.157.2)" ok localhost '{}' \
+    "Banner SECRET (no target host to judge - classified to be safe (set site_enclave))"
+check "the banner" SECRET "#c8102e"
 run "the Limit's hosts count too (the AAP-side play on localhost)" ok localhost '{"ansible_limit": "web01.classified.example.mil"}' "Banner SECRET"
 run "site_enclave unclassified wins over a classified host" ok web01.classified.example.mil '{"site_enclave": "unclassified"}' "No banner (unclassified: site_enclave: unclassified)"
 check "no banner" "" ""

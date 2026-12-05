@@ -69,21 +69,33 @@ def _domains(v):
     return [str(d).strip().lower().strip(".") for d in (v or []) if str(d).strip().strip(".")]
 
 
+LOCAL = ("localhost", "127.0.0.1", "::1", "localhost.localdomain")
+
+
 def enclave_of(enclave, domains, hosts):
     """(enclave, why): site_enclave when set (classified or unclassified - it always wins), else classified when a host's
-    name or address (hosts: [[name, address]]) ends in one of domains (site_enclave_classified_domains), else unclassified."""
+    name or address (hosts: [[name, address]]) ends in one of domains (site_enclave_classified_domains), classified too when
+    domains are set and no host but localhost is there to judge (1.157.2), else unclassified."""
     e = str(enclave or "").strip().lower()
     if e:
         if e not in ENCLAVES:
             raise ValueError("site_enclave must be classified, unclassified or empty (found from the hosts), not %s" % enclave)
         return e, "site_enclave: %s" % e
     ds = _domains(domains)
+    judged = 0
     for h in hosts or []:
-        for name in (h if isinstance(h, (list, tuple)) else [h]):
-            n = str(name or "").strip().lower().rstrip(".")
+        names = [str(x or "").strip().lower().rstrip(".") for x in (h if isinstance(h, (list, tuple)) else [h])]
+        if not [n for n in names if n and n not in LOCAL]:
+            continue
+        judged += 1
+        for n in names:
             for d in ds:
                 if n and (n == d or n.endswith("." + d)):
                     return "classified", "%s is under %s (site_enclave_classified_domains)" % (n, d)
+    if ds and not judged:
+        # 1.157.2: a job with no target host (an API report from the controller: localhost only) cannot be judged by its hosts -
+        # with the classified domains set, it is marked classified (over-marking is the safe side); site_enclave decides it
+        return "classified", "no target host to judge - classified to be safe (set site_enclave)"
     return "unclassified", ("no target host under site_enclave_classified_domains" if ds else "site_enclave is not set")
 
 
