@@ -7,7 +7,15 @@
 restore() {
     rc=0
     back || rc=1
-    if command -v fagenrules >/dev/null 2>&1; then fagenrules >/dev/null 2>&1 || rc=1; fi
+    if command -v fagenrules >/dev/null 2>&1; then fagenrules >/dev/null 2>&1 || rc=2; fi
+    # 1.158.0 gate: the rules could not be built again - a running fapolicyd keeps the rules it runs with (never
+    # restarted onto a set that does not build); said, and the guard and the backups stay
+    # ... unless the change was to fapolicyd.conf ($2 = conf): the restored one needs the restart anyway
+    if [ "$rc" = 2 ] && [ "$1" = active ] && [ "${2:-}" != conf ] && systemctl is-active --quiet fapolicyd; then
+        echo "NOTE the rules files did not build: the running fapolicyd left as it is"
+        echo "STATE active"
+        return 1
+    fi
     if [ "$1" = active ]; then
         systemctl reset-failed fapolicyd >/dev/null 2>&1
         systemctl restart fapolicyd >/dev/null 2>&1 || rc=1

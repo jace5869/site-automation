@@ -46,6 +46,28 @@
     # the provider and model of site_act; ACT only reads here, so a plain answer (no action tools, schema or "{")
     act_triage_env: "{{ _site_act_env_all | combine(_site_act_plain_env) | combine(site_act_env | default({})) }}"
 
+# 1.158.0 (SA-FAPO-01): ACT's own read runs `ausearch` without --input-logs. With pipelining, Ansible hands the module a
+# pipe for stdin; ausearch then reads that pipe instead of the audit log, finds nothing and says "<no matches>" (rc 1) -
+# the report said "nothing denied" on hosts with denials. The job reads again from the audit log itself (--input-logs,
+# stdin closed) and the report counts that; a host where ACT's read saw fewer is listed.
+- name: Fapolicyd denials - read again from the audit log itself (ausearch --input-logs)
+  hosts: "{{ target | default('all') }}{{ hostvars['localhost']['site_exclude_not'] | default('') }}"
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Fapolicyd denials | the denials from the audit log itself (--input-logs, stdin closed)
+      ansible.builtin.shell:
+        cmd: >-
+          ausearch --input-logs -m FANOTIFY -ts {{ (fapolicyd_since | default('today') | string).split() | map('quote') | join(' ') }} -i
+          </dev/null
+      register: _fa_denials_site
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      when:
+        - not _site_act_off | default(false) | bool
+        - _fa_rpm is defined and _fa_rpm.rc | default(1) == 0
+
 # on the hosts, once on the AAP side (run_once, delegated to localhost): a Limit of hosts needs no localhost
 - name: Fapolicyd denials - the report
   hosts: "{{ target | default('all') }}{{ hostvars['localhost']['site_exclude_not'] | default('') }}"

@@ -24,9 +24,11 @@
       echo "trustdb_msg $(echo "$out" | tail -1)"
     fi
     {% endif %}
-    n=$(ausearch -m FANOTIFY -ts {{ check_fapolicyd_denials_since | quote }} 2>/dev/null | grep -c '^type=FANOTIFY')
+    # 1.158.0 (SA-FAPO-01): --input-logs and stdin closed - with pipelining the stdin of ausearch is a pipe, and without
+    # --input-logs it reads that pipe instead of the audit log: "<no matches>", every denial hidden
+    n=$(ausearch --input-logs -m FANOTIFY -ts {{ check_fapolicyd_denials_since | quote }} </dev/null 2>/dev/null | grep -c '^type=FANOTIFY')
     echo "denials ${n:-0}"
-    ausearch -m FANOTIFY -ts {{ check_fapolicyd_denials_since | quote }} -i 2>/dev/null |
+    ausearch --input-logs -m FANOTIFY -ts {{ check_fapolicyd_denials_since | quote }} -i </dev/null 2>/dev/null |
       awk 'function out() {if (e == "/" || e ~ /^\/memfd:/) e = e " (run from memory" (t != "" ? ": " t : "") ")"; print e " -> " p}
            /^----/ {if (e != "") out(); e = ""; p = ""; t = ""}
            /type=SYSCALL/ {if (match($0, /exe=[^ ]+/)) e = substr($0, RSTART + 4, RLENGTH - 4)}
@@ -34,6 +36,15 @@
            /type=PROCTITLE/ {if (match($0, /proctitle=[^ ]+/)) t = substr($0, RSTART + 10, RLENGTH - 10)}
            END {if (e != "") out()}' |
       sort | uniq -c | sort -rn | head -5 | sed -E 's/^ *([0-9]+) (.*)/denytop \2 x\1/'
+    {% if check_fapolicyd_ctr_since | length > 0 %}
+    # 1.158.0: a rootful container runtime run from memory (crun exe=/ with a number for comm, runc exe=/runc), root,
+    # denied - over a wider window: podman / docker run and exec fail. The fapolicyd job offers the container profile.
+    ausearch --input-logs -m FANOTIFY -ts {{ check_fapolicyd_ctr_since | quote }} -i </dev/null 2>/dev/null |
+      awk '/^----/ {if (d && r) n++; d = 0; r = 0}
+           /type=FANOTIFY/ && / resp=deny/ {d = 1}
+           /type=SYSCALL/ && / uid=root / && (/ exe=\/runc( |$)/ || (/ exe=\/( |$)/ && / comm=[0-9]+ /)) {r = 1}
+           END {if (d && r) n++; print "ctrdeny " n + 0}'
+    {% endif %}
     exit 0
   args:
     executable: /bin/bash
@@ -87,11 +98,17 @@
       {%-     endif -%}
       {%-   endif -%}
       {%- endif -%}
+      {%- if (v.ctrdeny | default('0') | int) > 0 -%}
+      {%-   set _ = f.append({'check': 'fapolicyd', 'id': 'fapolicyd:container-runtime', 'severity': 'warning',
+                              'summary': v.ctrdeny ~ ' container runtime denial(s) since ' ~ check_fapolicyd_ctr_since
+                                         ~ ' (crun or runc as root, run from memory: podman / docker run and exec fail) - run the fapolicyd job: it offers the container profile (SA-FAPO-02)',
+                              'hint': 'ausearch --input-logs -m FANOTIFY -ts ' ~ check_fapolicyd_ctr_since ~ ' -i | grep -E "exe=/(runc)? "'}) -%}
+      {%- endif -%}
       {%- if (v.denials | default('0') | int) >= check_fapolicyd_denials_warn | int -%}
       {%-   set _ = f.append({'check': 'fapolicyd', 'id': 'fapolicyd:denials', 'severity': 'warning',
                               'summary': v.denials ~ ' fapolicyd denial(s) since ' ~ check_fapolicyd_denials_since
                                          ~ ((' - top: ' ~ (v.denytop | join('; '))) if v.denytop else ''),
-                              'hint': 'ausearch -m FANOTIFY -ts ' ~ check_fapolicyd_denials_since ~ ' -i | tail -40',
+                              'hint': 'ausearch --input-logs -m FANOTIFY -ts ' ~ check_fapolicyd_denials_since ~ ' -i | tail -40',
                               'data': {'denials': v.denytop | fapolicyd_denials_data}}) -%}
       {%- endif -%}
       {{ f }}

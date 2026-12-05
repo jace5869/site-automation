@@ -170,6 +170,30 @@
 ## many seconds (at least 30)
 # fapolicyd_rules_guard_seconds: 600
 
+## 1.158.0 - THE CONTAINER PROFILE (docs/RUNBOOKS.md "The container profile"): a rootful container
+## runtime (podman's crun or runc, docker's / containerd's runc) runs a copy of itself from memory
+## that the stock rules deny - podman exec and run fail. Where one runs, the job offers ONE line,
+## "container profile: 04-site-container-profile.rules - ...", and, approved, writes its own file
+## (open only, for root's runtime run from memory). Rootless podman / docker only: nothing.
+# fapolicyd_rules_ctr_profile: true
+
+## where podman, dockerd, containerd, crun, runc are looked for
+# fapolicyd_rules_ctr_path: /usr/bin:/usr/sbin:/usr/local/bin:/bin:/sbin
+
+## the runtimes' own denials (ausearch -ts), wider than fapolicyd_since; "" = fapolicyd_since
+# fapolicyd_rules_ctr_since: week-ago
+
+## days of the journal read for the runtime's own error ("error while loading shared libraries"); 0
+## = not read
+# fapolicyd_rules_ctr_journal_days: 7
+
+## containers.conf files and .d folders, in podman's order (the last that sets runtime wins):
+## podman's runtime when podman info cannot say
+# fapolicyd_rules_ctr_containers_conf: [/usr/share/containers/containers.conf, /etc/containers/containers.conf, /etc/containers/containers.conf.d]
+
+## a unit there = rootful podman
+# fapolicyd_rules_ctr_quadlet_dirs: [/etc/containers/systemd, /usr/share/containers/systemd]
+
 # ---- site_portal_stack ---------------------------------------------------------------------------
 ## the portal's path on the proxy
 # portal_path: /portal/

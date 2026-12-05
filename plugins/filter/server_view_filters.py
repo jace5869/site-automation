@@ -435,7 +435,7 @@ def _copyable_hint(text):
             continue
         if name == "fapolicyd-cli" and args[1:] in (["--check-trustdb"], ["--list"]):
             continue
-        if name == "ausearch" and re.fullmatch(r"ausearch -m FANOTIFY -ts [\w-]+", command):
+        if name == "ausearch" and re.fullmatch(r"ausearch (--input-logs )?-m FANOTIFY -ts [\w-]+", command):
             continue
         if name == "reg" and args[1:2] == ["query"]:
             continue
@@ -2062,7 +2062,7 @@ def fapolicyd_server_view(hostvars_list, names, opts=None):
             e_match = art_by_key.get((prog, path))
             btns = btn_fn(e_match) if (btn_fn and e_match) else []
             ev = "%s -> %s (%d event%s%s)" % (prog, path, cnt_b, "" if cnt_b == 1 else "s", ", permissive" if b_perm else "")
-            hint_cmd = "ausearch -m FANOTIFY -ts %s | tail -n 20" % since
+            hint_cmd = "ausearch --input-logs -m FANOTIFY -ts %s | tail -n 20" % since
             fs.append({
                 "check": "fapolicyd",
                 "kind": "fapolicyd_deny",

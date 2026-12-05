@@ -672,6 +672,7 @@ File: `roles/check_fapolicyd/defaults/main.yml`
 | `check_fapolicyd_check_trustdb` | `true` | Compare the trust database with the files on disk (can take a minute on big hosts; files changed outside RPM show up here, e.g. after a manual update). |
 | `check_fapolicyd_denials_since` | `yesterday` | ausearch -ts value |
 | `check_fapolicyd_denials_warn` | `1` | this many denials or more since check_fapolicyd_denials_since -> warning |
+| `check_fapolicyd_ctr_since` | `week-ago` | 1.158.0: container runtime denials (crun / runc as root, run from memory) since; '' = not read |
 
 ## check_logging
 
@@ -1071,6 +1072,12 @@ File: `roles/fapolicyd_rules/defaults/main.yml`
 | `fapolicyd_rules_timeout` | `120` | seconds for each command the job reads with |
 | `fapolicyd_rules_storage_conf` | `/etc/containers/storage.conf` | podman's storage.conf: where root's and users' storage is |
 | `fapolicyd_rules_guard_seconds` | `600` | 1.79.15: armed on the host before fapolicyd takes an approved change - unless a new connection then runs a module, the host puts every file back and fapolicyd as it was by itself after this many seconds (at least 30) |
+| `fapolicyd_rules_ctr_profile` | `true` | 1.158.0 - THE CONTAINER PROFILE (docs/RUNBOOKS.md "The container profile"): a rootful container runtime (podman's crun or runc, docker's / containerd's runc) runs a copy of itself from memory that the stock rules deny - podman exec and run fail. Where one runs, the job offers ONE line, "container profile: 04-site-cont… (all of it: the role file) |
+| `fapolicyd_rules_ctr_path` | `/usr/bin:/usr/sbin:/usr/local/bin:/bin:/sbin` | where podman, dockerd, containerd, crun, runc are looked for |
+| `fapolicyd_rules_ctr_since` | `week-ago` | the runtimes' own denials (ausearch -ts), wider than fapolicyd_since; "" = fapolicyd_since |
+| `fapolicyd_rules_ctr_journal_days` | `7` | days of the journal read for the runtime's own error ("error while loading shared libraries"); 0 = not read |
+| `fapolicyd_rules_ctr_containers_conf` | `[/usr/share/containers/containers.conf, /etc/containers/containers.conf, /etc/containers/…` | containers.conf files and .d folders, in podman's order (the last that sets runtime wins): podman's runtime when podman info cannot say |
+| `fapolicyd_rules_ctr_quadlet_dirs` | `[/etc/containers/systemd, /usr/share/containers/systemd]` | a unit there = rootful podman |
 
 ## finding_ref
 

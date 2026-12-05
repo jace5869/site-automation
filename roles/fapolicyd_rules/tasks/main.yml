@@ -16,6 +16,12 @@
     large_mb: "{{ fapolicyd_rules_large_mb | int }}"
     offer: "{{ fapolicyd_rules_offer }}"
     storage_conf: "{{ fapolicyd_rules_storage_conf }}"
+    ctr_profile: "{{ fapolicyd_rules_ctr_profile | bool }}"
+    ctr_path: "{{ fapolicyd_rules_ctr_path }}"
+    ctr_since: "{{ fapolicyd_rules_ctr_since }}"
+    ctr_journal_days: "{{ fapolicyd_rules_ctr_journal_days | int }}"
+    ctr_containers_conf: "{{ fapolicyd_rules_ctr_containers_conf }}"
+    ctr_quadlet_dirs: "{{ fapolicyd_rules_ctr_quadlet_dirs }}"
     max_groups: "{{ fapolicyd_rules_max | int }}"
     timeout: "{{ fapolicyd_rules_timeout | int }}"
     # 1.79.15: Ansible's remote tmp - a rule that lets its module files run there is never proposed for removal
@@ -37,7 +43,8 @@
           ~ (' - ' ~ _fr.error if _fr.error | default('') else '')]
          + (_fr.changes | default([]) | map(attribute='line') | map('regex_replace', '^', 'CHANGE: ') | list)
          + (_fr.by_hand | default([]) | map('regex_replace', '^', 'FOR A PERSON: ') | list)
-         + (_fr.kept | default([]) | map('regex_replace', '^', 'KEPT: ') | list) }}
+         + (_fr.kept | default([]) | map('regex_replace', '^', 'KEPT: ') | list)
+         + (['CONTAINERS: ' ~ (_fr.containers | fapolicyd_containers_text)] if _fr.containers is defined else []) }}
 
 - name: Fapolicyd rules | the lines approved for this host (roles/fapolicyd hands them on)
   ansible.builtin.set_fact:

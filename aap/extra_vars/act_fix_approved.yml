@@ -361,6 +361,9 @@
 ## this many denials or more since check_fapolicyd_denials_since -> warning
 # check_fapolicyd_denials_warn: 1
 
+## 1.158.0: container runtime denials (crun / runc as root, run from memory) since; '' = not read
+# check_fapolicyd_ctr_since: week-ago
+
 # ---- check_logging -------------------------------------------------------------------------------
 ## the journal must survive a reboot (/var/log/journal)
 # check_logging_journal_persistent: true

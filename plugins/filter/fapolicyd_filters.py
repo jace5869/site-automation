@@ -95,6 +95,35 @@ def _out(reg):
     return str(_get(reg, "stdout", "") if hasattr(reg, "__contains__") else "").strip()
 
 
+def _site_read(hv):
+    """1.158.0: the job's own read of the audit log (_fa_denials_site: ausearch --input-logs, stdin closed) when it came
+    back - ACT's read (_fa_denials) runs ausearch without --input-logs: with pipelining its stdin is a pipe, ausearch reads
+    that instead of the audit log and says "<no matches>"."""
+    reg = _get(hv, "_fa_denials_site")
+    if not hasattr(reg, "__contains__") or "rc" not in reg or _get(reg, "skipped") or _get(reg, "unreachable"):
+        return None
+    try:
+        return reg if int(reg["rc"]) in (0, 1) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _site_ran(hv):
+    """The job's own read ran on the host (whatever it returned)."""
+    reg = _get(hv, "_fa_denials_site")
+    return hasattr(reg, "__contains__") and "rc" in reg and not _get(reg, "skipped")
+
+
+def _denial_reg(hv):
+    """The read the report counts: the job's own (_fa_denials_site) when it ran - gate: a failed one (rc 2) is "not read",
+    never ACT's empty read instead - else ACT's (_fa_denials)."""
+    return _get(hv, "_fa_denials_site") if _site_ran(hv) else _get(hv, "_fa_denials")
+
+
+def _deny_count(text):
+    return sum(1 for e in _audit.parse_events(str(text or "")) if str(e["fan"].get("resp", "")).lower() in _audit.DENY_RESP)
+
+
 def host_result(name, hv):
     """One host -> {host, state: 'not read' | 'not installed' | 'read', status, ...}."""
     rpm = _get(hv, "_fa_rpm")
@@ -107,12 +136,16 @@ def host_result(name, hv):
         count = int(_get(hv, "_fa_count", 0) or 0)
     except (TypeError, ValueError):
         count = 0
+    act_count, site = count, _site_read(hv)
+    if site is not None:                          # 1.158.0: the audit log itself, not what ACT's ausearch saw
+        count = _deny_count(_get(site, "stdout", ""))
     status = "critical" if active != "active" else ("warning" if count or auditd != "active" else "ok")
     act = _get(hv, "act_triage_result")
     act = dict(act) if hasattr(act, "keys") else None
     return {"host": name, "state": "read", "status": status, "active": active, "auditd": auditd, "count": count,
             "paths": list(_get(hv, "_fa_paths", []) or []), "exes": list(_get(hv, "_fa_exes", []) or []),
-            "findings": list(_get(hv, "_fa_findings", []) or []), "act": act}
+            "findings": list(_get(hv, "_fa_findings", []) or []), "act": act,
+            "act_missed": max(0, count - act_count) if site is not None else 0}
 
 
 def act_sections(host, a, findings=None, status=None):
@@ -166,7 +199,7 @@ def _when(stamp):
 def _groups(hv):
     """One host's denials from its ausearch -i output (_fa_denials.stdout): {(program, file): {count, last}}. A host whose
     output is not there (an older run) has none: the report then has the host's totals only."""
-    reg = _get(hv, "_fa_denials")
+    reg = _denial_reg(hv)
     text = str(_get(reg, "stdout", "") if hasattr(reg, "__contains__") else "")
     out = {}
     for e in _audit.parse_events(text):
@@ -195,7 +228,7 @@ def _prog(p):
 def _run_time(hv, run_time=""):
     """1.157.0: when the host's denials were read - its ausearch task's end (the host's clock), else the run's time given,
     else now (the controller) -> datetime."""
-    reg = _get(hv, "_fa_denials")
+    reg = _denial_reg(hv)
     for k in ("end", "start"):
         v = str(_get(reg, k, "") if hasattr(reg, "__contains__") else "")
         try:
@@ -230,7 +263,7 @@ def denial_window(since, end):
 
 def _denials_read(hv):
     """1.157.0: the host's ausearch came back (matches, rc 0, or none, rc 1) - else its denials were not read."""
-    reg = _get(hv, "_fa_denials")
+    reg = _denial_reg(hv)
     if not hasattr(reg, "__contains__") or "rc" not in reg:
         return False
     if _get(reg, "skipped") or _get(reg, "unreachable"):
@@ -503,6 +536,14 @@ def fapolicyd_denials_report(hostvars_list, names, since="today", title="", web=
         secs.append({"title": "Denials not read", "status": "warning",
                      "lines": ["not read: %s - fapolicyd and auditd running, but the audit log's denials did not come back "
                                "(ausearch failed or did not run): look at the host's job output" % ", ".join(sorted(blind))]})
+    missed = [h for h in read if h.get("act_missed")]
+    if missed:                                     # 1.158.0
+        secs.append({"title": "Denials ACT's read did not see", "status": "warning",
+                     "text": "The job read the audit log itself (ausearch --input-logs). ACT's own read runs ausearch without it: with "
+                             "pipelining its stdin is a pipe, it reads that instead of the audit log and finds nothing (SA-FAPO-01). ACT's "
+                             "analysis did not cover these denials - the counts above are the audit log's.",
+                     "lines": ["%s: %d denial(s) in the audit log that ACT's read did not see" % (h["host"], h["act_missed"])
+                               for h in sorted(missed, key=lambda h: h["host"])]})
     if missing:
         secs.append({"title": "fapolicyd not installed", "lines": ["%d host(s), not looked at: %s" % (len(missing), ", ".join(sorted(missing)))]})
     if unread:
@@ -519,8 +560,9 @@ def fapolicyd_denials_sheets(hostvars_list, names):
              "columns": ["Program", "File denied", "Denials", "Hosts", "Last seen", "ACT's verdict"],
              "rows": [[x["program"], x["file"], x["count"], ", ".join(x["hosts"]), x["last"], x["verdict"]] for x in m["rows"]]},
             {"name": "Hosts", "columns": ["Host", "fapolicyd", "auditd", "Denials", "ACT"],
-             "rows": [[h["host"], h.get("active", ""), h.get("auditd", ""), h.get("count", ""), _act_word(h.get("act"))]
-                      for h in m["hosts"] if h["state"] == "read"]}]
+             # re-gate: a host whose denials did not come back says "not read", as the web report (never 0)
+             "rows": [[h["host"], h.get("active", ""), h.get("auditd", ""), h.get("count", "") if _denials_read(hv) or h.get("count") else "not read",
+                       _act_word(h.get("act"))] for h, hv in zip(m["hosts"], hostvars_list) if h["state"] == "read"]}]
 
 
 # ---- getting fapolicyd running (a part of playbooks/fapolicyd.yml: roles/fapolicyd_fix) ----------------------------
@@ -818,8 +860,9 @@ RULES_FORM = (re.compile(r"^trust file: /\S+ size \d+ sha256 [0-9a-f]{64}$"),
               re.compile(r"^allow rule: allow\S* perm=\S+ .+ : .+$"),
               re.compile(r"^remove rule: [A-Za-z0-9._+-]+\.rules: \S.*$"),
               re.compile(r"^rename rules file: [A-Za-z0-9._+-]+\.rules -> [A-Za-z0-9._+-]+\.rules$"),
-              re.compile(r"^permissive: [01] -> [01]$"))
-RULES_ORDER = {"reinstall": 0, "trust": 1, "update": 2, "reload": 3, "rule": 4, "remove": 5, "rename": 6, "permissive": 7}
+              re.compile(r"^permissive: [01] -> [01]$"),
+              _audit.PROFILE_FORM)                          # 1.158.0: the container profile, one line for the whole file
+RULES_ORDER = {"reinstall": 0, "trust": 1, "update": 2, "reload": 3, "profile": 4, "rule": 4, "remove": 5, "rename": 6, "permissive": 7}
 
 
 def fapolicyd_rules_job_plan(fr, approved, when_enforcing=False):
@@ -836,7 +879,7 @@ def fapolicyd_rules_job_plan(fr, approved, when_enforcing=False):
         if a and a not in want:
             want.append(a)
     bad = [{"line": a, "why": "not exactly a line this job gives (trust file, trust update, reload trust database, reinstall "
-                              "package, allow rule, remove rule, rename rules file, permissive) - copied with a host name or more "
+                              "package, allow rule, container profile, remove rule, rename rules file, permissive) - copied with a host name or more "
                               "after it?"}
            for a in want if not any(f.match(a) for f in RULES_FORM)]
     badl = set(b["line"] for b in bad)
@@ -864,7 +907,7 @@ def fapolicyd_rules_job_plan(fr, approved, when_enforcing=False):
             remove.setdefault(c["file"], []).append(c["rule"])
     if "permissive" in kinds:
         action = "restart"
-    elif kinds & set(["rule", "remove", "rename"]):
+    elif kinds & set(["rule", "profile", "remove", "rename"]):
         action = "rules"
     elif kinds & set(["trust", "update", "reload", "reinstall"]):
         action = "update"
@@ -878,6 +921,9 @@ def fapolicyd_rules_job_plan(fr, approved, when_enforcing=False):
             "add": [c["rule"] for c in apply if c["kind"] == "rule" and not c.get("file")],
             # 1.157.0: a container runtime run from memory - its own rules file (05-site-container-runtime.rules)
             "add_runtime": [c["rule"] for c in apply if c["kind"] == "rule" and c.get("file")], "remove": remove,
+            # 1.158.0: the container profile - its own 04-site-container-profile.rules, as this run read the host
+            "profile": ([{"line": c["line"], "content": c.get("content", ""), "rules": c.get("rules") or []}
+                         for c in apply if c["kind"] == "profile"] + [None])[0],
             "rename": [[c["file"], c["to"]] for c in apply if c["kind"] == "rename"],
             "permissive_to": ([c["to"] for c in apply if c["kind"] == "permissive"] + [""])[0], "action": action,
             "bad": bad, "refused": refused, "not_here": [a for a in want if a not in used and a not in badl], "changed": bool(apply)}
@@ -914,6 +960,8 @@ def fapolicyd_rules_job_backups(plan, fr):
         out.append([fr["own_rules"], "own.rules"])
     if plan.get("add_runtime") and fr.get("runtime_rules_exists"):
         out.append([fr["runtime_rules"], "runtime.rules"])
+    if plan.get("profile") and fr.get("profile_rules_exists"):
+        out.append([fr["profile_rules"], "profile.rules"])
     if plan.get("trust") and fr.get("own_trust_exists"):
         out.append([fr["own_trust"], "own.trust"])
     for f in _update_files(plan, fr):
@@ -945,6 +993,8 @@ def fapolicyd_rules_job_rollback(plan, fr, backup):
         put(fr.get("own_rules"), fr.get("own_rules_exists"), "own.rules")
     if plan.get("add_runtime"):
         put(fr.get("runtime_rules"), fr.get("runtime_rules_exists"), "runtime.rules")
+    if plan.get("profile"):
+        put(fr.get("profile_rules"), fr.get("profile_rules_exists"), "profile.rules")
     if plan.get("trust"):
         put(fr.get("own_trust"), fr.get("own_trust_exists"), "own.trust")
     for f in _update_files(plan, fr):
@@ -953,6 +1003,61 @@ def fapolicyd_rules_job_rollback(plan, fr, backup):
         put(conf, True, "fapolicyd.conf")
     # a package reinstalled stays: it is the package's own file back, not a change of fapolicyd's
     return "\n".join(out + ["    return $rc", "}"]) + "\n"
+
+
+def _ctr_cells(c):
+    """1.158.0: one host's container runtimes -> (podman, docker / containerd, rootless, runtime denials, profile) for a row."""
+    c = c or {}
+    pod, dk, dn, pr = c.get("podman") or {}, c.get("docker") or {}, c.get("denials") or {}, c.get("profile") or {}
+    if not pod:
+        pc = "-"
+    elif pod.get("rootful"):
+        pc = "as root: %s, storage %s - %s" % (pod.get("runtime") or "?", pod.get("graphroot") or "?", pod.get("why") or "")
+    else:
+        pc = pod.get("why") or "not as root"
+    dc = ("as root: runc - %s" % dk.get("why")) if dk.get("rootful") else (dk.get("why") or "-") if dk else "-"
+    rl = ", ".join(c.get("rootless") or []) or "-"
+    n = int(dn.get("crun") or 0) + int(dn.get("runc") or 0)
+    dd = ("%d since %s (crun %d, runc %d), last %s" % (n, dn.get("since") or "?", dn.get("crun") or 0, dn.get("runc") or 0, dn.get("last") or "?")
+          if n else "none since %s" % (dn.get("since") or "?"))
+    if dn.get("wide_error"):
+        dd += " - the wider window not read: %s" % dn["wide_error"]
+    if dn.get("journal"):
+        dd += "; journal x%d: %s" % (dn["journal"], dn.get("journal_last") or "")
+    prof = pr.get("state") or "-"
+    if pr.get("missing") and pr.get("rules"):
+        prof += ": " + "; ".join(pr["missing"][:3]) + (" ..." if len(pr["missing"]) > 3 else "")
+    return pc, dc, rl, dd, prof
+
+
+def fapolicyd_containers_text(c):
+    """1.158.0: what runs containers on one host, in one line (the job's output)."""
+    pc, dc, rl, dd, prof = _ctr_cells(c)
+    return "podman %s | docker/containerd %s | rootless %s | runtime denials %s | profile %s" % (pc, dc, rl, dd, prof)
+
+
+def _ctr_section(read):
+    """1.158.0: the report's "Container runtimes": each host that runs containers or had a runtime denied - what was found,
+    and the container profile's state. None when no host has any."""
+    rows, rs = [], []
+    for h in read:
+        c = h.get("containers") or {}
+        pr, dn = c.get("profile") or {}, c.get("denials") or {}
+        if not (c.get("podman") or c.get("docker") or dn.get("crun") or dn.get("runc") or dn.get("journal")):
+            continue
+        pc, dc, rl, dd, prof = _ctr_cells(c)
+        rows.append([h["host"], pc, dc, rl, dd, prof])
+        rs.append("warning" if pr.get("missing") and pr.get("rules") else "ok")
+    if not rows:
+        return None
+    return {"title": "Container runtimes", "status": "warning" if "warning" in rs else "ok",
+            "text": "What runs containers on each host, read from the host itself (not only from what was denied): rootful podman "
+                    "(its runtime and storage, podman info), docker / containerd as root, users with rootless podman or docker (they "
+                    "need no rule). Runtime denials: the rootful runtime run from memory (crun exe=/, runc exe=/runc) denied over a "
+                    "wider window, and its own error in the journal. Profile: 04-site-container-profile.rules - missing lines are one "
+                    "change to approve (container profile: ...).",
+            "columns": ["Host", "Podman", "Docker / containerd", "Rootless", "Runtime denials", "Profile"],
+            "kinds": ["wrap", "wrap", "wrap", "wrap", "wrap", "wrap"], "rows": rows, "row_status": rs}
 
 
 def _update_files(plan, fr):
@@ -1105,6 +1210,9 @@ def fapolicyd_rules_job_report(hostvars_list, names, since="today", title="", ch
                              "too) can run on the host. They are never proposed for removal. With pipelining (ansible.cfg: "
                              "pipelining = True) Ansible runs its modules without those files, and the rule is no longer needed.",
                      "lines": ["%s: %s" % x for x in kept]})
+    ctr = _ctr_section(read)              # 1.158.0
+    if ctr:
+        secs.append(ctr)
     if read:
         rows, rs = [], []
         for h in read:
@@ -1212,6 +1320,8 @@ def fapolicyd_act_evidence(fr, ff=None):
         out.append("- rules file %s%s: %s - %s" % (f.get("file"), (" line %s" % f["line"]) if f.get("line") else "", f.get("rule") or "", f.get("what", "")))
     for b in (fr.get("by_hand") or []) + (ff.get("by_hand") or []):
         out.append("- for a person: %s" % b)
+    if fr.get("containers"):                       # 1.158.0
+        out.append("- containers: %s" % fapolicyd_containers_text(fr["containers"]))
     return "\n".join(out)
 
 
@@ -1421,6 +1531,9 @@ def fapolicyd_all_report(hostvars_list, names, since="today", title="", check=Fa
                 "grouped_items": kg_items,
             })
 
+        if "Container runtimes" in rs:            # 1.158.0
+            secs.append(rs["Container runtimes"])
+
         # Trust database summary (aggregated across reached hosts — NEVER per-host)
         tdb_buckets = {}
         tdb_total = 0
@@ -1571,6 +1684,8 @@ def fapolicyd_all_report(hostvars_list, names, since="today", title="", check=Fa
                          "lines": ["%s: %s - %s" % x for x in w["held"]]})
     if "What fapolicyd blocked" in rs:
         secs.append(rs["What fapolicyd blocked"])
+    if "Container runtimes" in rs:                # 1.158.0
+        secs.append(rs["Container runtimes"])
     ran = [(n, dict(_get(hv, "act_triage_result"))) for n, hv in zip(names, hostvars_list)
            if hasattr(_get(hv, "act_triage_result"), "keys") and _get(hv, "_fa_act_ran")]
     items = _block_items(hostvars_list, names)
@@ -1673,4 +1788,5 @@ class FilterModule(object):
                 "fapolicyd_rules_job_backups": fapolicyd_rules_job_backups, "fapolicyd_rules_job_report": fapolicyd_rules_job_report,
                 "fapolicyd_split": fapolicyd_split, "fapolicyd_workflow": fapolicyd_workflow, "fapolicyd_all_report": fapolicyd_all_report,
                 "fapolicyd_act_findings": fapolicyd_act_findings, "fapolicyd_act_evidence": fapolicyd_act_evidence,
-                "fapolicyd_guard_arm": fapolicyd_guard_arm, "fapolicyd_guard_disarm": fapolicyd_guard_disarm}
+                "fapolicyd_guard_arm": fapolicyd_guard_arm, "fapolicyd_guard_disarm": fapolicyd_guard_disarm,
+                "fapolicyd_containers_text": fapolicyd_containers_text}

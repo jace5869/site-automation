@@ -83,15 +83,15 @@
 #     checks: [selinux]
 #     commands:
 #       - {why: "SELinux mode and policy", cmd: "sestatus"}
-#       - {why: "Denials since {{ ts_since }}", cmd: "ausearch -m AVC,USER_AVC -ts today -i 2>/dev/null | tail -30"}
-#       - {why: "Why each denial happened (audit2why)", cmd: "ausearch -m AVC -ts today 2>/dev/null | audit2why 2>/dev/null | head -40"}
+#       - {why: "Denials since {{ ts_since }}", cmd: "ausearch --input-logs -m AVC,USER_AVC -ts today -i </dev/null 2>/dev/null | tail -30"}
+#       - {why: "Why each denial happened (audit2why)", cmd: "ausearch --input-logs -m AVC -ts today </dev/null 2>/dev/null | audit2why 2>/dev/null | head -40"}
 #       - {why: "Booleans changed from the policy default", cmd: "semanage boolean -l -C 2>/dev/null"}
 #       - {why: "File labels changed locally", cmd: "semanage fcontext -l -C 2>/dev/null | head -30"}
 #   fapolicyd:
 #     checks: [fapolicyd]
 #     commands:
 #       - {why: "Status and last log lines", cmd: "systemctl status fapolicyd --no-pager -l"}
-#       - {why: "Denials today (which program, which file)", cmd: "ausearch -m FANOTIFY -ts today -i 2>/dev/null | tail -30"}
+#       - {why: "Denials today (which program, which file)", cmd: "ausearch --input-logs -m FANOTIFY -ts today -i </dev/null 2>/dev/null | tail -30"}
 #       - {why: "Rules in effect", cmd: "fapolicyd-cli --list 2>/dev/null | tail -30"}
 #       - {why: "Is fapolicyd enforcing?", cmd: "grep -E '^[[:space:]]*(permissive|trust|integrity)' /etc/fapolicyd/fapolicyd.conf"}
 #   login:

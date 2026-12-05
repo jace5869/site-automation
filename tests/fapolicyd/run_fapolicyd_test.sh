@@ -26,10 +26,12 @@ cat > "$work/hosts.json" <<EOJ
                       "denials": [["/usr/bin/bash", "$work/opt/app/tool"], ["/usr/bin/bash", "$work/opt/app/tool"]]},
  "fa02.example.mil": {"installed": true, "fapolicyd": "active", "auditd": "active", "denials": []},
  "fa03.example.mil": {"installed": true, "fapolicyd": "inactive", "auditd": "active", "denials": []},
- "fa04.example.mil": {"installed": false}}
+ "fa04.example.mil": {"installed": false},
+ "fa05.example.mil": {"installed": true, "fapolicyd": "active", "auditd": "active", "pipelined": true,
+                      "denials": [["/usr/bin/bash", "$work/opt/app/tool"]]}}
 EOJ
 cat > "$work/bin/fake.py" <<'EOP'
-import json, os, sys
+import json, os, stat, sys
 tool, args = os.path.basename(sys.argv[1]), sys.argv[2:]
 h = json.load(open(os.environ["FAKE_FA_HOSTS"])).get(os.environ.get("FAKE_FA_HOST", ""), {})
 if args == ["--is-fake"]:
@@ -42,6 +44,10 @@ if tool == "rpm":
 if tool == "systemctl":
     state = h.get(args[-1], "inactive"); print(state); sys.exit(0 if state == "active" else 3)
 if tool == "ausearch":
+    # 1.158.0: as the real one - its stdin a pipe (Ansible with pipelining) and no --input-logs: it reads that pipe, not
+    # the audit log, and finds nothing (SA-FAPO-01)
+    if h.get("pipelined") and "--input-logs" not in args and stat.S_ISFIFO(os.fstat(0).st_mode):
+        print("<no matches>", file=sys.stderr); sys.exit(1)
     if not h.get("denials"):
         print("<no matches>", file=sys.stderr); sys.exit(1)
     for n, (exe, path) in enumerate(h["denials"]):
@@ -129,6 +135,22 @@ check "  ... and the report has those two hosts only" '[s["value"] for s in r["s
 run -e target=all -l fa01.example.mil,fa02.example.mil -e '{"fapolicyd_fail_on": ["needs_approval"]}'
 [ "$rc" = 2 ] && grep -q 'fa01.example.mil.*ACT status needs_approval' "$work/out.txt" && ok "fapolicyd_fail_on: fa01 fails (exit 2)" || bad "fail_on: rc $rc" 30
 check "  ... after the report was written" '"1 host(s) with denials" in r["title"]'
+
+# ---- 1.158.0 (SA-FAPO-01): the field's "nothing denied" - fa05's ausearch reads its stdin (a pipe, as with pipelining)
+# unless --input-logs: ACT's own read sees nothing; the job's read of the audit log itself has the denial
+printf '#!/bin/sh\nFAKE_FA_HOST=fa05.example.mil exec "%s" "$@"\n' "$py" > "$work/py-fa05"; chmod 755 "$work/py-fa05"
+printf 'all:\n  hosts:\n    fa05.example.mil: {ansible_connection: local, ansible_become: false, ansible_python_interpreter: %s}\n' "$work/py-fa05" > "$work/inv5.yml"
+[ "$(printf '' | PATH="$work/bin:$PATH" FAKE_FA_HOSTS="$work/hosts.json" FAKE_FA_HOST=fa05.example.mil ausearch -m FANOTIFY -ts today -i 2>&1)" = "<no matches>" ] \
+    && ok "fa05's fake ausearch, stdin a pipe, no --input-logs: <no matches> (as the real one)" || bad "fa05 fake ausearch"
+(cd "$repo" && PATH="$work/bin:$PATH" FAKE_FA_HOSTS="$work/hosts.json" FAKE_ACT_OUT="$work" FAKE_ACT_CONFIG="$work/act.json" \
+    ANSIBLE_STDOUT_CALLBACK=default ANSIBLE_NOCOLOR=1 ANSIBLE_LOCALHOST_WARNING=False ANSIBLE_DEPRECATION_WARNINGS=False \
+    "$ap" -i "$work/inv5.yml" playbooks/fapolicyd_denials.yml -e "@$work/vars.json" -e target=all) > "$work/out.txt" 2>&1
+rc=$?
+[ "$rc" = 0 ] && ok "the field case: the job runs" || bad "field case: rc $rc" 30
+check "  ... the report counts the audit log's denial, never 'No denials'" \
+      '[(s["label"], s["value"]) for s in r["summary"]][:2] == [("Denials", 1), ("Hosts with denials", 1)] and "No denials" not in [x["title"] for x in r["sections"]]'
+check "  ... and says ACT's read did not see it (SA-FAPO-01)" \
+      'any(x["title"] == "Denials ACT\x27s read did not see" and x["lines"] == ["fa05.example.mil: 1 denial(s) in the audit log that ACT\x27s read did not see"] for x in r["sections"])'
 
 if [ "$fails" -gt 0 ]; then echo "FAILED: $fails"; exit 1; fi
 echo "all fapolicyd denials scenarios passed"

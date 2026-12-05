@@ -68,7 +68,7 @@
       - "grep -Ev '^[[:space:]]*(#|$)' {{ (fapolicyd_dir ~ '/fapolicyd.conf') | quote }}"
       - "fapolicyd-cli --list"
       - "ls -l {{ (fapolicyd_dir ~ '/rules.d/') | quote }} {{ (fapolicyd_dir ~ '/trust.d/') | quote }} 2>&1"
-      - "ausearch -m FANOTIFY -ts {{ fapolicyd_since }} -i 2>&1 | tail -n 400"
+      - "ausearch --input-logs -m FANOTIFY -ts {{ fapolicyd_since }} -i </dev/null 2>&1 | tail -n 400"
     act_triage_evidence_text: "{{ _fr | fapolicyd_act_evidence(_ff | default({})) }}"
     act_triage_extra_instructions: "{{ _fa_act_prompt }}"
     # the provider and model of site_act; ACT only reads here, so a plain answer (no action tools, schema or "{")

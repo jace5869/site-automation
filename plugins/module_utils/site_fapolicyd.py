@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """What the fapolicyd job reads with (roles/fapolicyd_rules, roles/fapolicyd_fix): the
-audit log's fapolicyd events (ausearch -m FANOTIFY -i, or raw), the file each was about, a block told apart from an
+audit log's fapolicyd events (ausearch --input-logs -m FANOTIFY -i, or raw), the file each was about, a block told apart from an
 audited allow (permissive mode answers allow and keeps the audit bit: a would-be denial is resp=allow with a deny
 rule's number), the allow rule for a group, the review of the rules files in place, the fapolicyd package's own owner
 and modes. Standard library only."""
@@ -61,6 +61,8 @@ def parse_events(text):
                 events.append(cur)
             cur = None
             continue
+        if line.startswith("node="):                   # 1.158.0 gate: name_format=hostname (STIG) writes node=<host> first
+            line = line.split(" ", 1)[1] if " " in line else ""
         if not line.startswith("type="):
             continue
         kind = line[5:].split(" ", 1)[0]
@@ -352,6 +354,210 @@ def runtime_rule(e, path, obj, labels, programs, parent_of=None, getpwnam=None):
                                          "libraries only, in %s (before the stock rules)" % (label, ", ".join(why), uid, comm, RUNTIME_RULES))
 
 
+# ---- 1.158.0: the container profile ----------------------------------------------------------------------------------
+# A rootful container runtime runs a copy of itself from memory (CVE-2019-5736 protection): podman's crun shows exe=/ and
+# comm=3 (the memfd's fd number), docker's (containerd's) runc exe=/runc (comm 6 or 7: none in its rules). The copy has no
+# file, so it is untrusted, and the stock ld_so pattern rule (30-patterns.rules) denies every open it makes - the
+# container never starts, `podman exec` fails. The profile lets that copy OPEN (never execute) only what it needs, in
+# its own 04-site-container-profile.rules (before 30-patterns.rules: first match wins). Lab-proven on EL9 (fapolicyd 2.0.1, crun
+# 1.29, runc of containerd 2.4): 40 scenarios x 2 runs, zero denials. Rootless podman and rootless docker need none.
+PROFILE_FILE = "04-site-container-profile.rules"       # re-gate: its own file, only this job writes it (before 05-)
+CRUN_SUBJ = "allow perm=open uid=0 exe=/ comm=3 trust=0"
+RUNC_SUBJ = "allow perm=open uid=0 exe=/runc trust=0"
+LIBS = "ftype=application/x-sharedlib trust=1"
+DEFAULT_STORAGE = "/var/lib/containers/"
+PROFILE_BEFORE = "30-patterns.rules"                   # a profile line counts only in a file that sorts before this one
+PROFILE_FORM = re.compile(r"^container profile: [A-Za-z0-9._+-]+\.rules - .+ - \d+ rules?$")
+JOURNAL_RUNTIME = re.compile(r"(crun|runc|conmon|OCI runtime).*(error while loading shared libraries.*(Operation not permitted|"
+                             r"Permission denied)|can't copy bootstrap data to pipe)|error while loading shared libraries: "
+                             r"lib\S+: cannot open shared object file: Operation not permitted")
+
+
+def rules_order(name):
+    """fagenrules' order of a rules file's name (digits as numbers)."""
+    return [int(c) if c.isdigit() else c for c in re.split(r"(\d+)", os.path.basename(str(name)))]
+
+
+def norm_rule(line):
+    return " ".join(str(line or "").split())
+
+
+def runtime_of(e):
+    """1.158.0: 'crun' (exe=/ with a number for comm - podman's crun from memory), 'runc' (exe=/runc, or runc's memfd -
+    docker's or podman's runc from memory) or '' for an audit event."""
+    sc = e.get("syscall") or {}
+    exe, comm = str(sc.get("exe", "")), str(sc.get("comm", ""))
+    if exe == "/runc" or exe.startswith("/memfd:runc"):
+        return "runc"
+    if exe == "/" and comm.isdigit():
+        return "crun"
+    if from_memory(exe) and os.path.basename(proctitle_program(e)) in ("crun", "runc"):
+        return os.path.basename(proctitle_program(e))
+    return ""
+
+
+def _dir_obj(path):
+    """'dir=<path>/' for a folder a profile line may open - never a system folder, never a value a rule cannot hold."""
+    d = str(path or "").rstrip("/") + "/"
+    if not d.startswith("/") or d in SYSTEM_DIRS or not SAFE.match(d):
+        return ""
+    return "dir=" + d
+
+
+def storage_dir(graphroot):
+    """1.158.0: the folder crun reads under podman's storage: the graphroot's parent when it ends in /storage
+    (/var/lib/containers/storage -> /var/lib/containers/), else the graphroot itself; '' when neither may go in a rule."""
+    g = str(graphroot or "").rstrip("/")
+    if not g.startswith("/"):
+        return ""
+    if os.path.basename(g) == "storage":
+        d = _dir_obj(os.path.dirname(g))
+        if d:
+            return d
+    return _dir_obj(g)
+
+
+def run_dir(runroot):
+    """1.158.0: podman's runroot as a profile folder - '' when it is under /run/containers/ (in the profile already)."""
+    r = str(runroot or "").rstrip("/")
+    if r.startswith("/var/run/"):
+        r = r[4:]                                              # /var/run is /run: fapolicyd sees the real path
+    if not r or r.startswith("/run/containers/") or r == "/run/containers":
+        return ""
+    return _dir_obj(r)
+
+
+def container_profile(runtimes, graphroot="", runroot="", podman_runc=False):
+    """1.158.0: the container profile for what was found - runtimes: 'crun' and/or 'runc'; graphroot / runroot: root's
+    podman storage; podman_runc: podman runs runc (EL8) - runc then reads podman's state too. -> [(comment, [rules])]."""
+    groups = []
+    store = [d for d in (storage_dir(graphroot),) if d and d != "dir=" + DEFAULT_STORAGE]
+    runs = [d for d in (run_dir(runroot),) if d]
+    nss = ["path=/etc/passwd", "path=/etc/nsswitch.conf", "dir=/usr/share/zoneinfo/"]
+    state = ["dir=/run/containers/", "dir=" + DEFAULT_STORAGE] + store + runs
+    extra = (" - storage " + ", ".join(x[4:] for x in store + runs)) if store or runs else ""
+    if "crun" in runtimes:
+        objs = [LIBS, "path=/etc/ld.so.cache"] + nss + ["dir=/run/crun/"] + state
+        groups.append(("crun (podman, root): exe=/ comm=3 - libraries, ld.so.cache, nss files, time zones, runtime state" + extra,
+                       ["%s : %s" % (CRUN_SUBJ, o) for o in objs]))
+    if "runc" in runtimes:
+        objs = [LIBS, "path=/etc/ld.so.cache"]
+        what = "runc (docker / containerd, root): exe=/runc - libraries and ld.so.cache only"
+        if podman_runc:
+            objs += nss + ["dir=/run/runc/"] + state
+            what = "runc (podman, and docker if any, root): exe=/runc - libraries, ld.so.cache, nss files, time zones, runtime state" + extra
+        groups.append((what, ["%s : %s" % (RUNC_SUBJ, o) for o in objs]))
+    return groups
+
+
+def profile_rules(groups):
+    return [r for _, rs in groups for r in rs]
+
+
+def profile_line(found, groups, file_name=PROFILE_FILE):
+    """1.158.0: the one line a person approves for the whole profile - what it is for, so a host whose setup changed gets a
+    new line: 'container profile: 04-site-container-profile.rules - podman crun, docker runc - folders /data/containers/
+    - 11 rules'."""
+    parts = []
+    pod = found.get("podman") or {}
+    if pod.get("rootful"):
+        parts.append("podman %s" % (pod.get("runtime") or "crun"))      # its storage: in the folders (gate)
+    if (found.get("docker") or {}).get("rootful"):
+        parts.append("docker runc")
+    for rt in found.get("seen") or []:
+        if not any(rt in p for p in parts):
+            parts.append("%s seen denied" % rt)
+    n = len(profile_rules(groups))
+    # gate: every folder beyond the fixed ones is in the line - another storage or runroot is a new line to approve
+    # each runtime's own state folder is fixed only for that runtime (/run/runc/ in crun's lines is a folder to name)
+    common = ("dir=/usr/share/zoneinfo/", "dir=/run/containers/", "dir=" + DEFAULT_STORAGE)
+    extra = []
+    for r in profile_rules(groups):
+        subj, o = r.split(" : ", 1)
+        own = "dir=/run/crun/" if subj == CRUN_SUBJ else "dir=/run/runc/"
+        if o.startswith("dir=") and o not in common and o != own and o[4:] not in extra:
+            extra.append(o[4:])
+    return "container profile: %s - %s%s - %d rule%s" % (file_name, ", ".join(parts) or "?",
+                                                         (" - folders " + " ".join(extra)) if extra else "", n, "" if n == 1 else "s")
+
+
+PROFILE_HEADER = "# Managed by site-automation (playbooks/fapolicyd.yml): the container profile, approved for this host."
+
+
+def profile_file_text(groups, kept=()):
+    """1.158.0: 04-site-container-profile.rules as the job writes it - its own file, only this job writes it: a header, the
+    rules it held already (re-gate 3: the file only grows - kept first, never one taken out), then the profile's new
+    rules. Nothing else; no other file is ever rewritten."""
+    kept = [norm_rule(k) for k in kept if norm_rule(k)]
+    out = [PROFILE_HEADER,
+           "# Do not edit: approve the profile in the fapolicyd job and run it. Must sort before 30-patterns.rules.",
+           "# Rootful container runtimes run a copy of themselves from memory (exe=/ or exe=/runc), untrusted: the stock",
+           "# ld_so pattern rule denies every open it makes. These allow ONLY perm=open (never execute), for root, for that copy.",
+           "# Rootless podman and rootless docker need no rule."]
+    if kept:
+        out += ["", "# approved before (kept: the file only grows)"] + kept
+    for what, rules in groups:
+        new = [r for r in rules if norm_rule(r) not in kept]
+        if new:
+            out += ["", "# " + what] + new
+    return "\n".join(out) + "\n"
+
+
+def profile_state(rules, files, loaded=None):
+    """1.158.0: each profile rule -> (in place, missing, late, not loaded). files: [(name, text)] of rules.d in place; loaded: the
+    rule texts fapolicyd has (fapolicyd-cli --list), None when it cannot say. A rule counts in place only in a file that
+    sorts before 30-patterns.rules (first match wins) and, when fapolicyd can say, loaded."""
+    early, late = set(), {}
+    for name, text in files:
+        for x in str(text or "").splitlines():
+            x = norm_rule(x)
+            if not x or x.startswith("#"):
+                continue
+            if rules_order(name) < rules_order(PROFILE_BEFORE):
+                early.add(x)
+            else:
+                late.setdefault(x, name)
+    have = set(norm_rule(x) for x in loaded) if loaded is not None else None
+    inplace, missing, after, unloaded = [], [], [], []
+    for r in rules:
+        r = norm_rule(r)
+        if r in early and (have is None or r in have):
+            inplace.append(r)
+        else:
+            missing.append(r)
+            if r in early:
+                unloaded.append(r)
+            elif r in late:
+                after.append("%s (in %s: after %s, never reached)" % (r, late[r], PROFILE_BEFORE))
+    return inplace, missing, after, unloaded
+
+
+def containers_conf_runtime(texts):
+    """containers.conf texts, in podman's order (the last one that sets it wins) -> runtime name, '' when none sets it."""
+    rt = ""
+    for text in texts:
+        section = ""
+        for line in str(text or "").splitlines():
+            s = line.split("#", 1)[0].strip()
+            m = re.match(r"^\[(\S+)\]$", s)
+            if m:
+                section = m.group(1)
+                continue
+            m = re.match(r'^runtime\s*=\s*"?([A-Za-z0-9._/-]+)"?$', s)
+            if m and section == "engine":
+                rt = os.path.basename(m.group(1))
+    return rt
+
+
+def storage_runroot(text):
+    """podman's storage.conf -> runroot ('' when not set: /run/containers/storage, podman's default)."""
+    for line in (text or "").splitlines():
+        m = re.match(r'^\s*runroot\s*=\s*"?([^"#]*?)"?\s*(#.*)?$', line)
+        if m and m.group(1).strip():
+            return m.group(1).strip().rstrip("/")
+    return ""
+
+
 def _values(text):
     """'exe=/x dir=/y/' -> [(name, value)]; 'all' -> [('all', '')]."""
     return [(a.partition("=")[0], a.partition("=")[2]) for a in text.split()]
@@ -378,6 +584,11 @@ def review_rules(files, rpm_owned, last_before_deny=LAST_BEFORE_DENY):
             allow = decision.startswith("allow")
             sv, ov = _values(subj), _values(obj)
             findings = []
+            # 1.158.0: an untrusted subject (trust=0, a runtime run from memory: exe=/, exe=/runc) is denied by the ld_so
+            # pattern rule whatever the file's trust - "RPM-owned, trusted already" never holds for it (the container profile)
+            fileless = ("trust", "0") in sv or any(k == "exe" and (v in ("/", "/runc") or v.startswith("/memfd:")) for k, v in sv)
+            # re-gate: "adds nothing" only when the subject itself is trusted (trust=1, no exe=/ or memfd); never otherwise
+            untrusted = ("trust", "1") not in sv or fileless
             dirs = [v for k, v in ov if k == "dir"]
             if any(("*" in v or "?" in v or "[" in v) for k, v in sv + ov if k in ("dir", "path", "exe", "device")):
                 findings.append(("warning", "matches nothing: fapolicyd has no wildcards - name each folder or file"))
@@ -388,7 +599,7 @@ def review_rules(files, rpm_owned, last_before_deny=LAST_BEFORE_DENY):
                 if subj == "all":
                     findings.append(("warning", "any program may then run any untrusted file under a system folder; RPM-owned files "
                                                 "there are trusted already (trust=1) - name the file (path=) or the program (exe=)"))
-                else:
+                elif not fileless:
                     findings.append(("info", "untrusted files under a system folder, for that program; RPM-owned files there are trusted already"))
             if allow and subj == "all" and any(d.startswith(USER_ROOTS) for d in dirs):
                 findings.append(("warning", "any user who can write there may then run anything they put there"))
@@ -396,7 +607,7 @@ def review_rules(files, rpm_owned, last_before_deny=LAST_BEFORE_DENY):
                 findings.append(("info", "repeats line %d of %s" % seen[line]))
             else:
                 seen[line] = (no, name)
-            if allow and not findings:
+            if allow and not findings and not untrusted:
                 for k, v in ov:
                     if k == "path" and v.startswith("/"):
                         pkg = rpm_owned(v)

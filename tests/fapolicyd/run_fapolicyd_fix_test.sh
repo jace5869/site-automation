@@ -128,7 +128,7 @@ inv > "$work/inv.yml"
 printf 'rootless_storage_path = "%s/rootless/$USER"\n' "$work" > "$work/storage.conf"
 cat > "$work/vars.json" <<EOJ
 {"report_web_dest": "$work/site", "site_syslog": false, "fapolicyd_fix_large_mb": 1, "fapolicyd_wait": 2,
- "fapolicyd_rules_storage_conf": "$work/storage.conf"}
+ "fapolicyd_rules_storage_conf": "$work/storage.conf", "fapolicyd_rules_ctr_path": "$work/no-container-tools"}
 EOJ
 
 run() {  # run HOST|all [ansible-playbook args...] -> $work/out.txt, $rc (one host: its fakes know it in the restart script too)

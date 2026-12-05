@@ -10,3 +10,4 @@ check_fapolicyd_expect_enforcing: true   # permissive = 1 means it only logs, ne
 check_fapolicyd_check_trustdb: true
 check_fapolicyd_denials_since: yesterday # ausearch -ts value
 check_fapolicyd_denials_warn: 1          # this many denials or more since check_fapolicyd_denials_since -> warning
+check_fapolicyd_ctr_since: week-ago     # 1.158.0: container runtime denials (crun / runc as root, run from memory) since; '' = not read

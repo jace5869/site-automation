@@ -15,7 +15,7 @@
     argv: "{{ item }}"
   loop:
     - [systemctl, status, fapolicyd, --no-pager, --full, --lines, "20"]
-    - [ausearch, --message, FANOTIFY, --start, today, --interpret]
+    - [ausearch, --input-logs, --message, FANOTIFY, --start, today, --interpret]
   register: _pt_reads
   changed_when: false
   failed_when: false

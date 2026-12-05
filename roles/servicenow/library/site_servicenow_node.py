@@ -10,7 +10,7 @@ kind db - the database host: the disk of its data paths (/database) and of the d
 size (data and indexes from information_schema as the MariaDB check read them, else the data dir's files - one level,
 stat only, never a recursive du - plus InnoDB's system, undo and redo files), the largest schemas and tables, and the
 size kept in a small history file on the host (the only thing written; not in check mode) for the growth.
-Both: fapolicyd - active? its denials today (ausearch -m FANOTIFY), grouped by program and path.
+Both: fapolicyd - active? its denials today (ausearch --input-logs -m FANOTIFY), grouped by program and path.
 Standard library only (RHEL's platform Python is enough)."""
 from __future__ import absolute_import, division, print_function
 __metaclass__ = type
@@ -1178,7 +1178,7 @@ def fapolicyd(since, critical):
         return fa
     fa["active"] = run(["systemctl", "is-active", "fapolicyd"])[1].strip() or "unknown"
     fa["enabled"] = run(["systemctl", "is-enabled", "fapolicyd"])[1].strip() or "unknown"
-    rc, out, err = run(["ausearch", "-m", "FANOTIFY", "-ts", since, "-i"])
+    rc, out, err = run(["ausearch", "--input-logs", "-m", "FANOTIFY", "-ts", since, "-i"])
     if rc not in (0, 1):                 # 1: no matches
         fa["why"] = "ausearch: " + (err.strip().splitlines() or ["exit %d" % rc])[-1][:200]
     fa["groups"] = fapolicyd_groups(out, critical)

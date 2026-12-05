@@ -31,8 +31,9 @@ since=$(date '+%Y-%m-%d %H:%M:%S')
 if [ "$action" = update ]; then
     fapolicyd-cli --update >/dev/null 2>&1
 elif [ "$action" = rules ]; then
-    # the rules files changed (fagenrules builds compiled.rules, then tells fapolicyd), and maybe the trust
-    fagenrules --load >/dev/null 2>&1
+    # the rules files changed (fagenrules builds compiled.rules, then tells fapolicyd), and maybe the trust. 1.158.0 gate:
+    # a load that fails (the build, or the signal to fapolicyd) is a failure - put back, never "RESULT active"
+    fagenrules --load >/dev/null 2>&1 || loadfail=1
     fapolicyd-cli --update >/dev/null 2>&1
 else
     # a unit that failed again and again hits systemd's start limit: restart is refused until it is reset
@@ -41,17 +42,20 @@ else
 fi
 settle && applied
 sleep 1
-if works; then
+if [ -z "${loadfail:-}" ] && works; then
     echo "RESULT active"
 elif [ "$was" != active ] && ! up; then
     echo "RESULT still-$(systemctl is-active fapolicyd 2>/dev/null)"
 else
     # running before and not now - or running, but a program no longer starts: put everything back
-    if up; then why=programs-denied; else why=$(systemctl is-active fapolicyd 2>/dev/null); fi
+    if [ -n "${loadfail:-}" ]; then why=load-failed; elif up; then why=programs-denied; else why=$(systemctl is-active fapolicyd 2>/dev/null); fi
     if back >/dev/null 2>&1; then echo "BACK ok"; else echo "BACK failed"; fi
-    # the rules as they were, from the files put back (no change when only the trust or fapolicyd.conf changed)
-    command -v fagenrules >/dev/null 2>&1 && fagenrules >/dev/null 2>&1
-    if [ "$was" = active ]; then
+    # the rules as they were, from the files put back (no change when only the trust or fapolicyd.conf changed). A
+    # rebuild that fails leaves a running fapolicyd as it runs (its rules in memory) - unless this run restarted it
+    # (fapolicyd.conf changed, e.g. permissive -> enforcing): then the restored fapolicyd.conf needs the restart anyway
+    rebuilt=1
+    command -v fagenrules >/dev/null 2>&1 && { fagenrules >/dev/null 2>&1 || rebuilt=; }
+    if [ "$was" = active ] && { [ -n "$rebuilt" ] || [ "$action" = restart ] || ! up; }; then
         systemctl reset-failed fapolicyd >/dev/null 2>&1
         systemctl restart fapolicyd >/dev/null 2>&1
         settle

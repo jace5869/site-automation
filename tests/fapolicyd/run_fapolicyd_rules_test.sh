@@ -54,7 +54,7 @@ allow perm=execute exe=/usr/bin/crun : path=/srv/app/server
 allow  perm=open all : dir=/srv/data/
 allow perm=open all : dir=/srv/data/
 allow perm=execute all : dir=/home/*/bin/
-allow perm=execute all : path=/usr/bin/ls
+allow perm=execute uid=0 trust=1 : path=/usr/bin/ls
 allow perm=any all : dir=/usr/lib/
 EOR
 cp "$work/ra01/etc/rules.d/50-local.rules" "$work/ra04/etc/rules.d/50-local.rules"
@@ -206,6 +206,7 @@ inv > "$work/inv.yml"
 printf 'rootless_storage_path = "%s/rootless/$USER"\n' "$work" > "$work/storage.conf"
 cat > "$work/vars.json" <<EOJ
 {"report_web_dest": "$work/site", "site_syslog": false, "fapolicyd_wait": 2, "fapolicyd_rules_storage_conf": "$work/storage.conf",
+ "fapolicyd_rules_ctr_path": "$work/no-container-tools",
  "act_triage_script_src": "$repo/tests/containers/fake_act.py", "act_triage_dest_dir": "$work/act", "act_triage_poll": 1,
  "act_triage_python_candidates": ["$py"],
  "fapolicyd_rules_user_dirs": ["/home/", "/run/user/", "/var/tmp/", "/dev/shm/"], "fapolicyd_rules_guard_seconds": 617}
@@ -249,7 +250,7 @@ grep -qxF "$T1" "$work/lines.txt" && ok "ra01: the host file blocked gets its tr
 grep -qxF "allow rule: allow perm=any all : dir=/var/lib/containers/storage/overlay/" "$work/lines.txt" && ok "  ... the container's file inside an image: container storage's rule" || bad "no storage rule"
 grep -qxF "remove rule: 50-local.rules: allow perm=open all : dir=/srv/data/" "$work/lines.txt" \
     && grep -qxF "remove rule: 50-local.rules: allow perm=execute all : dir=/home/*/bin/" "$work/lines.txt" \
-    && grep -qxF "remove rule: 50-local.rules: allow perm=execute all : path=/usr/bin/ls" "$work/lines.txt" \
+    && grep -qxF "remove rule: 50-local.rules: allow perm=execute uid=0 trust=1 : path=/usr/bin/ls" "$work/lines.txt" \
     && grep -qxF "remove rule: 50-local.rules: allow perm=execute exe=/usr/bin/crun : path=/srv/app/server" "$work/lines.txt" \
     && ok "  ... the clean-up: a repeat (in the file, and of the containers job's file), a wildcard, an RPM-owned file's rule" || bad "clean-up: $(cat "$work/lines.txt")"
 grep -qxF "remove rule: 50-local.rules: allow perm=any all : dir=/usr/lib/" "$work/lines.txt" && grep -qxF "rename rules file: 50-local.rules -> 39-local.rules" "$work/lines.txt" \
@@ -443,10 +444,11 @@ ps -eo args= | command grep -qx "sleep 617" && bad "  ... a guard still waits on
 check "  ... the report: rolled back, Ansible could not run, it runs there again" \
       'any(row[0] == "ra05.example.mil" and row[1] == "rolled back" and "Ansible could not run a module" in row[5] and "Ansible runs there again" in row[5] for row in s["Trust and rules: what this run did"]["rows"])'
 
-# ---- 1.157.0 (ra06): a container runtime run from memory (exe=/, comm=3: podman exec) denied a trusted shared library -
-# the field's own rule offered, in 05-site-container-runtime.rules (before the stock rules), never exe=/; approved: the
-# file written and loaded; run again: "already in 05-site-container-runtime.rules", nothing offered
-FIELD_RULE="allow perm=open uid=0 trust=0 comm=3 : ftype=application/x-sharedlib trust=1"
+# ---- 1.157.0 / 1.158.0 (ra06): a container runtime run from memory (exe=/, comm=3: podman exec) denied a trusted shared
+# library - 1.158.0: the container profile offered (one line, its own 04-site-container-profile.rules, before the stock
+# rules), never an exe=/ allow rule from the generic rule maker; approved: the file written and loaded; run again: in place
+CRUN_LIBS="allow perm=open uid=0 exe=/ comm=3 trust=0 : ftype=application/x-sharedlib trust=1"
+PROFILE_LINE="container profile: 04-site-container-profile.rules - crun seen denied - 8 rules"
 d="$work/ra06/etc"; mkdir -p "$d/rules.d" "$d/trust.d"
 cp "$work/ra04/etc/fapolicyd.conf" "$d/fapolicyd.conf"
 for f in 10-languages.rules 41-shared-obj.rules 90-deny-execute.rules; do cp "$work/ra01/etc/rules.d/$f" "$d/rules.d/$f"; done
@@ -465,18 +467,18 @@ printf '#!/bin/sh\nFAKE_FA_HOST=ra06 exec "%s" "$@"\n' "$py" > "$work/py-ra06"; 
 printf 'all:\n  hosts:\n    ra06.example.mil: {ansible_connection: local, ansible_become: false, ansible_python_interpreter: %s, fapolicyd_dir: %s}\n' "$work/py-ra06" "$d" > "$work/inv6.yml"
 INV="$work/inv6.yml" run ra06
 # the job's own CHANGE: lines (its debug task), not the report's sections
-grep -qF "CHANGE: allow rule: $FIELD_RULE" "$work/out.txt" && ! grep -qF "exe=/ " "$work/out.txt" \
-    && ok "1.157.0: a container runtime run from memory: the field's rule offered, never exe=/" || bad "runtime: no offer" 30
+grep -qF "CHANGE: $PROFILE_LINE" "$work/out.txt" && ! grep -qF "CHANGE: allow rule: allow perm=open exe=/ " "$work/out.txt" \
+    && ok "1.158.0: a container runtime run from memory: the container profile offered, never an exe=/ allow rule" || bad "runtime: no offer" 30
 check "  ... the report names it: run from memory (conmon), a container runtime's own rules file" \
       'any(row[2] == "/ (run from memory: /usr/bin/conmon)" and row[8] == "container runtime run from memory" for row in s["What fapolicyd blocked"]["rows"])'
-INV="$work/inv6.yml" run ra06 -e "{\"fapolicyd_approved\": [\"allow rule: $FIELD_RULE\"]}"
-[ "$rc" = 0 ] && grep -qxF "$FIELD_RULE" "$d/rules.d/05-site-container-runtime.rules" && ! [ -e "$d/rules.d/36-site-approved.rules" ] \
-    && [ "$(command grep -v '^#' "$d/compiled.rules" | head -1)" = "$FIELD_RULE" ] \
-    && ok "  ... approved: in 05-site-container-runtime.rules (not 36-site-approved.rules), loaded before the stock rules" \
-    || bad "runtime approved: rc $rc, $(cat "$d/rules.d/05-site-container-runtime.rules" 2>&1)" 40
+INV="$work/inv6.yml" run ra06 -e "{\"fapolicyd_approved\": [\"$PROFILE_LINE\"]}"
+[ "$rc" = 0 ] && grep -qxF "$CRUN_LIBS" "$d/rules.d/04-site-container-profile.rules" && ! [ -e "$d/rules.d/36-site-approved.rules" ] \
+    && [ "$(command grep -v '^#' "$d/compiled.rules" | head -1)" = "$CRUN_LIBS" ] \
+    && ok "  ... approved: in 04-site-container-profile.rules (not 36-site-approved.rules), loaded before the stock rules" \
+    || bad "runtime approved: rc $rc, $(cat "$d/rules.d/04-site-container-profile.rules" 2>&1)" 40
 INV="$work/inv6.yml" run ra06
-! grep -qF "CHANGE: allow rule: $FIELD_RULE" "$work/out.txt" && grep -q "already in 05-site-container-runtime.rules" "$work/out.txt" \
-    && ok "  ... run again: already in 05-site-container-runtime.rules, nothing offered" || bad "runtime rerun: offered again" 30
+! grep -qF "CHANGE: container profile" "$work/out.txt" && grep -q "in place (8 rules)" "$work/out.txt" \
+    && ok "  ... run again: the profile in place, nothing offered" || bad "runtime rerun: offered again" 30
 
 # ---- 1.67.0 part E: "fapolicyd - allow this" (playbooks/fapolicyd_allow.yml): one denial, the one change for it ---------------
 # a stand-in AAP serves the report job's site_findings (the denial of /opt/app/tool by bash on ra04, as the fapolicyd job

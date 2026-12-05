@@ -309,7 +309,8 @@ class Review(unittest.TestCase):
         self.assertIn("repeats line 5 of 99-local.rules", by[("99-local.rules", 6)][0][1])
         self.assertIn("any user who can write there", by[("99-local.rules", 7)][0][1])
         self.assertEqual(by[("99-local.rules", 8)], [("info", "untrusted files under a system folder, for that program; RPM-owned files there are trusted already")])
-        self.assertIn("RPM-owned (podman-4.9.4-1.el9.x86_64)", by[("99-local.rules", 9)][0][1])
+        # 1.158.0 gate: RPM-owned, but "all" also matches an untrusted root program (a runtime run from memory): not flagged
+        self.assertNotIn(("99-local.rules", 9), by)
         self.assertEqual(by[("99-local.rules", 10)][0][0], "critical")
         self.assertIn("not a rule fapolicyd reads", by[("99-local.rules", 11)][0][1])
         self.assertIn("sorts after 41-shared-obj.rules", by[("99-local.rules", 0)][0][1])   # the file itself

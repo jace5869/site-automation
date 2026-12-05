@@ -44,8 +44,8 @@
               # as root: a STIG chrony.conf has cmdport 0, so only root reaches chronyd (its socket)
               echo "@@@ chrony"; timeout "$T" chronyc -n tracking 2>&1; echo "@@@rc $?"
               echo "@@@ selogin"; timeout "$T" semanage login -l 2>&1; echo "@@@rc $?"
-              echo "@@@ avc"; timeout "$T" ausearch -m AVC -ts today -i 2>&1 | tail -n 20000; echo "@@@rc ${PIPESTATUS[0]}"
-              echo "@@@ fanotify"; timeout "$T" ausearch -m FANOTIFY -ts today -i 2>&1 | tail -n 20000; echo "@@@rc ${PIPESTATUS[0]}"
+              echo "@@@ avc"; timeout "$T" ausearch --input-logs -m AVC -ts today -i </dev/null 2>&1 | tail -n 20000; echo "@@@rc ${PIPESTATUS[0]}"
+              echo "@@@ fanotify"; timeout "$T" ausearch --input-logs -m FANOTIFY -ts today -i </dev/null 2>&1 | tail -n 20000; echo "@@@rc ${PIPESTATUS[0]}"
               echo "@@@ fapolicyd"; systemctl is-active fapolicyd 2>&1
               echo "@@@ dnf"; timeout "$T" dnf -q history list 2>&1 | head -n 12
               exit 0

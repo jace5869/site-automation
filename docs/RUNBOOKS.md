@@ -625,6 +625,7 @@ Playbook to this one.
 | *No denials* while things are blocked | the deny rules do not audit (`deny` or `deny_syslog` instead of `deny_audit`) | `deny_audit` in the rules (the RHEL default rules use it) |
 | *No denials* | each host's window: `nothing denied from <start> to <run time> (since today)` | - |
 | *Denials not read* | fapolicyd and auditd run, but the audit log's denials did not come back (ausearch failed or did not run) - never counted as "no denials" | the host's job output |
+| *Denials ACT's read did not see* (1.158.0) | ACT's own `ausearch` read an empty stdin, not the audit log (SA-FAPO-01, with pipelining): its analysis did not cover them. The counts are the job's own read (`--input-logs`) | run **fapolicyd** for the changes |
 | *Not read* | the host could not be reached | as for any job: the inventory, the credential |
 
 ACT runs only on a host with denials or a problem; the others cost no model call. A host whose ACT status is in
@@ -665,14 +666,11 @@ made. It reads (a Check run too), proposes one line per change, and makes only t
      - that program and that file for a file bind-mounted from the host, container storage's folder (`allow perm=any all :
      dir=/var/lib/containers/storage/overlay/`) for a file inside an image, whose path in the audit log names nothing on
      the host. That rule lets anything in container storage run: prefer rootful containers (quadlet units) on a STIG host.
-   - **A container runtime run from memory** (1.157.0; `podman exec` failing): the runtime runs a copy of itself from
-     memory, so the audit record has `exe=/` (the report says `/ (run from memory: /usr/bin/conmon)`). When it is a
-     container's (container SELinux label, or its command line's or parent's program is a container program), untrusted,
-     and denied opening a trusted shared library: `allow rule: allow perm=open uid=0 trust=0 comm=3 :
-     ftype=application/x-sharedlib trust=1` (uid and comm from the record) into its own `rules.d/05-site-container-runtime.rules`
-     - it must sort before the stock rules. A host that already has that line (by hand) shows "already in
-     05-site-container-runtime.rules". Any other program run from memory is for a person: no rule ever names `exe=/`, and
-     `exe=` only names a program that is a file on the host.
+   - **A container runtime run from memory** (`podman exec` / `docker run` failing): the rootful runtime runs a copy of
+     itself from memory, so the audit record has `exe=/` (crun) or `exe=/runc` (runc) and no file path (the report says
+     `/ (run from memory: /usr/bin/crun)`). Since 1.158.0 that is the **container profile** (below): one line,
+     `container profile: 04-site-container-profile.rules - ...`. Any other program run from memory is for a person: the
+     job's own rules never name `exe=/`, and `exe=` only names a program that is a file on the host.
    - **A podman host, before anything is blocked:** a host whose podman storage has images - root's
      (`/var/lib/containers/storage`, or `graphroot` in `/etc/containers/storage.conf`), or a user's own
      (`~/.local/share/containers/storage`, or `rootless_storage_path`) - gets that same `allow rule: allow perm=any all :
@@ -762,6 +760,112 @@ would block and clean up the rules; on the first quiet day it offers `permissive
 
 **All settings**, with their defaults: [fapolicyd](VARIABLES_REFERENCE.md#fapolicyd), and the advanced ones of its two
 parts, [fapolicyd_fix](VARIABLES_REFERENCE.md#fapolicyd_fix) and [fapolicyd_rules](VARIABLES_REFERENCE.md#fapolicyd_rules).
+
+### The container profile (1.158.0)
+
+A **rootful** container runtime runs a copy of itself from memory (a protection against CVE-2019-5736). That copy has
+no file, so fapolicyd does not trust it, and the stock rule `deny_audit perm=any pattern=ld_so : all`
+(`30-patterns.rules`) denies every file it opens. The container never starts: `crun: error while loading shared
+libraries: libsystemd.so.0 ... Operation not permitted` (runc: `libresolv.so.2`, *can't copy bootstrap data to pipe*).
+
+| Runtime | Who | In the audit log | Needs |
+|---|---|---|---|
+| crun | rootful podman (EL9 default) | `exe=/ comm=3 uid=root`, no path | the 8 crun lines (+ podman's storage when it is moved) |
+| runc | docker / containerd as root | `exe=/runc comm=6` (or 7 for `exec -ti`), no path | the 2 runc lines |
+| runc | rootful podman with `runtime = "runc"` (EL8) | `exe=/runc` | the runc lines, with podman's state folders |
+| - | rootless podman, rootless docker | nothing denied | nothing |
+
+**What the job reads on each host** (never from the denials alone - a window, a lost read or a rotated log must not hide it):
+
+- **podman** (in `fapolicyd_rules_ctr_path`): rootful when root's storage has images or containers, or root has a quadlet
+  unit (`/etc/containers/systemd`), or podman is installed and nobody uses it yet. Where root uses it, `podman info` gives
+  its runtime and its storage (`graphRoot`, `runRoot`); otherwise, or when that fails, `storage.conf` and `containers.conf`. Only users' own storage:
+  *rootless only*, nothing to add.
+- **docker / containerd**: rootful when `docker.service`, `docker.socket` or `containerd.service` is enabled or running.
+- **The runtimes' own denials** over `fapolicyd_rules_ctr_since` (`week-ago`), wider than the job's window, and their
+  error in the journal (`fapolicyd_rules_ctr_journal_days`, 7). A runtime seen denied is in the profile even when no tool
+  was found.
+
+**The profile** - allow **open** only (never execute), for root, for that copy only:
+
+```
+allow perm=open uid=0 exe=/ comm=3 trust=0 : ftype=application/x-sharedlib trust=1
+allow perm=open uid=0 exe=/ comm=3 trust=0 : path=/etc/ld.so.cache
+allow perm=open uid=0 exe=/ comm=3 trust=0 : path=/etc/passwd
+allow perm=open uid=0 exe=/ comm=3 trust=0 : path=/etc/nsswitch.conf
+allow perm=open uid=0 exe=/ comm=3 trust=0 : dir=/usr/share/zoneinfo/
+allow perm=open uid=0 exe=/ comm=3 trust=0 : dir=/run/crun/
+allow perm=open uid=0 exe=/ comm=3 trust=0 : dir=/run/containers/
+allow perm=open uid=0 exe=/ comm=3 trust=0 : dir=/var/lib/containers/
+allow perm=open uid=0 exe=/ comm=3 trust=0 : dir=/data/containers/         (only when podman's graphroot is /data/containers/storage)
+allow perm=open uid=0 exe=/runc trust=0 : ftype=application/x-sharedlib trust=1
+allow perm=open uid=0 exe=/runc trust=0 : path=/etc/ld.so.cache
+```
+
+Lab-proven on EL9 (fapolicyd 2.0.1, podman 5.8 with crun 1.29, docker 29 with containerd's runc), enforcing, stock rules:
+pull, run, `exec -i` / `-ti`, health checks, build, `--init`, quadlet restart, compose, kube play, bind mounts - zero
+denials, also after a reboot. podman with runc (EL8) adds `/run/runc/` and podman's state folders to the runc lines (not
+lab-run). A moved graphroot: its parent when it ends in `/storage`, else the folder itself - never a system folder.
+
+**One line to approve:** `container profile: 04-site-container-profile.rules - podman crun - 8 rules`. It names what was
+found and every folder beyond the fixed ones (a moved storage or runroot, another runtime's state folder): a host whose
+setup changes gets a new line. Approved (workflow 36 or `fapolicyd_approved`), the job writes **its own file**
+`rules.d/04-site-container-profile.rules` - a header and the profile's rules, nothing else; only this job writes it, and it
+only grows (the rules approved before stay first, the new ones after; none is ever taken out). A file of that name without
+the job's header line is a site's own: never written over (SA-FAPO-09). The file gets
+the package's owner and group (`root:fapolicyd`), `0644`, `restorecon -F`. No other rules file is ever rewritten,
+reordered or re-encoded: the 1.157.0 line in `05-site-container-runtime.rules`, hand-made lines, a site's own sets and
+`deny` lines all stay where they are (a duplicate allow is harmless; the report says *also in 05-site-container-runtime.rules
+(kept as it is)*). Before anything is written, `fagenrules --check` must say `rules.d` is what fapolicyd has loaded
+(else refused, SA-FAPO-07); then `fagenrules --check`, `fagenrules --load` (a failed load is put back), fapolicyd and a
+program checked as for every rules change, and the file taken out again (or put back) when fapolicyd fails.
+
+**In place** means: each line in a rules file that sorts before `30-patterns.rules` (first match wins), and in
+`compiled.rules` (`fapolicyd-cli --list`). A lab or hand-made `05-site-containers.rules` with the lines counts. The same
+line in `50-local.rules` does not (SA-FAPO-03). Run again: *in place (8 rules)*, nothing offered.
+
+**The rules review and "RPM-owned":** a rule is proposed for removal as "RPM-owned: trusted already, adds nothing" only
+when its subject itself says `trust=1` (and no `exe=/` or memfd). Any other subject may match an untrusted root program
+(a runtime run from memory), which the ld_so pattern rule denies whatever the file's trust: never proposed.
+
+**Limits (known, accepted):**
+
+- SA-FAPO-07 compares `rules.d` with `compiled.rules`. A plain `fagenrules` run (without `--load`) rebuilds
+  `compiled.rules` without telling fapolicyd: such a pending change is invisible to the check and is loaded with the profile.
+- Another job or a person writing `04-site-container-profile.rules` during the same run: the job's write wins. Only this
+  job is meant to write that file.
+- **fapolicyd denials** with ACT on may update an old ACT copy on the host (`roles/site_act/tasks/old_copies.yml`, every
+  ACT job does, ACT on or off).
+
+**The report:** *Container runtimes* - each host that runs containers or had a runtime denied: podman (as root, its
+runtime and storage, or *rootless only*), docker / containerd, the users with rootless containers, the runtimes' denials
+since `week-ago`, the profile's state (*in place*, *missing N of M rules*, *not needed (rootless only)*).
+
+**Not in the profile, on purpose:**
+
+- `allow_filesystem_mark = 1` or overlay in `watch_fs`: fapolicyd then sees inside every container, and the programs in
+  the images (busybox, musl) are denied. No narrow rule exists for "whatever is in an image". Leave both at the defaults.
+- The subject `exe=/ comm=3 uid=0 trust=0` cannot tell crun from other fileless root code with fd 3. That is why the
+  profile allows only opening trusted libraries and a few runtime folders, never execute.
+- Rootless containers: nothing was denied in the lab (native overlay, pasta/slirp4netns). fuse-overlayfs, FIPS mode or
+  a site's own deny rules for `/home` can change that: the job then shows the denials as any other.
+
+Settings: `fapolicyd_rules_ctr_profile` (`false`: no profile), `fapolicyd_rules_ctr_path`, `fapolicyd_rules_ctr_since`,
+`fapolicyd_rules_ctr_journal_days`, `fapolicyd_rules_ctr_containers_conf`, `fapolicyd_rules_ctr_quadlet_dirs`. The health
+check counts the runtimes' denials too (`check_fapolicyd_ctr_since`, `week-ago`: *container runtime denial(s)*).
+
+### fapolicyd troubleshooting codes (SA-FAPO-*)
+
+| Code | You see | Cause | Fix |
+|---|---|---|---|
+| SA-FAPO-01 | *nothing denied* (or *Denials ACT's read did not see*) while programs are denied | `ausearch` without `--input-logs` reads its stdin when that is a pipe - Ansible with pipelining - finds nothing and says `<no matches>` | 1.158.0: every job's own read uses `--input-logs`; ACT's own read in **fapolicyd denials** still has it (the report counts the job's read and lists the difference) |
+| SA-FAPO-02 | `crun: error while loading shared libraries ... Operation not permitted`, `podman exec` / `docker run` fail; *container runtime denial(s)* | the rootful runtime's copy run from memory, denied by the ld_so pattern rule | approve the `container profile:` line |
+| SA-FAPO-03 | *a profile rule in a file fapolicyd reaches too late* | the line is in a file that sorts after `30-patterns.rules` | take it out there; the profile file sorts first |
+| SA-FAPO-04 | *podman's runtime is ...: the profile knows crun and runc only* | another OCI runtime (krun, youki ...) | decide by hand: `fapolicyd --debug-deny --permissive` lists what it opens |
+| SA-FAPO-05 | *rolled back* after the profile | fapolicyd did not take the rules (its journal in the report) | the journal lines; `fapolicyd-cli --check-config`; run again |
+| SA-FAPO-06 | the profile offered again while the file has the lines | the file is there but not loaded (`compiled.rules` lacks them) | review `fagenrules --check`, then `fagenrules --load` by hand (the job refuses to load while rules.d differs from what is loaded: SA-FAPO-07) |
+| SA-FAPO-09 | *04-site-container-profile.rules exists and is not this job's* | a site's own file of that name (no site-automation header line) | rename it, or merge its rules by hand; then run again |
+| SA-FAPO-07 | *refused: the rules files differ from the rules fapolicyd has loaded* | a change left in `rules.d` without loading it; the approved change would load it too | review it (`fagenrules --check`, `compiled.rules`), load or undo it, run again |
 
 ## auditd tuning (`playbooks/auditd_tuning.yml`)
 

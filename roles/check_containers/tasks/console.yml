@@ -77,7 +77,7 @@
       $T systemctl is-active fapolicyd 2>/dev/null | emit fapolicyd_active
       $T systemctl is-enabled fapolicyd 2>/dev/null | emit fapolicyd_enabled
       $T systemctl show fapolicyd -p LoadState --value 2>/dev/null | emit fapolicyd_load
-      { $T journalctl -b -u fapolicyd --no-pager -o cat 2>/dev/null | grep -i 'dec=deny'; $T ausearch -m FANOTIFY --start boot -i 2>/dev/null | grep -iE 'resp=(deny|2)'; } | tail -n 200 | emit fapolicyd_denials
+      { $T journalctl -b -u fapolicyd --no-pager -o cat 2>/dev/null | grep -i 'dec=deny'; $T ausearch --input-logs -m FANOTIFY --start boot -i </dev/null 2>/dev/null | grep -iE 'resp=(deny|2)'; } | tail -n 200 | emit fapolicyd_denials
       graph=$($T podman info --format '{% raw %}{{.Store.GraphRoot}}{% endraw %}' 2>/dev/null)
       printf '%s' "$graph" | emit graphroot
       {

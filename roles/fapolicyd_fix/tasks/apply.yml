@@ -36,7 +36,7 @@
     _ff_restore: |
       {{ _ff_back }}
       {{ lookup('ansible.builtin.file', 'fapolicyd_restore.sh') }}
-      restore {{ _ff.active | quote }}
+      restore {{ _ff.active | quote }}{{ ' conf' if (_ff_plan.db_to | length > 0 or _ff_plan.permissive_to | length > 0) else '' }}
   block:
     - name: Fapolicyd fix | a folder for the way back
       ansible.builtin.tempfile:

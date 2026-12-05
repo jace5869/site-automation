@@ -24,6 +24,38 @@
                 applied: [], not_here: "{{ _fr_plan.not_here }}"}
   when: _fr_apply is not defined and not _fr_plan.changed
 
+# 1.158.0 gate: before anything is written - the rules files as fapolicyd has them loaded (a change someone left in
+# rules.d without loading it would be loaded with this one: refused, SA-FAPO-07). Its limit: a plain `fagenrules`
+# without --load rebuilt compiled.rules too - then the check cannot see that change (docs/RUNBOOKS.md)
+- name: Fapolicyd rules | the rules files are what fapolicyd has loaded, before anything is written (fagenrules --check)
+  ansible.builtin.command:
+    argv: [fagenrules, --check]
+  register: _fr_pending
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when:
+    - _fr_apply is not defined and not ansible_check_mode
+    - (_fr_plan.add + _fr_plan.add_runtime | default([]) + _fr_plan.rename) | length > 0 or _fr_plan.remove | length > 0
+      or _fr_plan.profile | default(none) is not none
+
+- name: Fapolicyd rules | refused - rules.d has a change fapolicyd has not loaded (SA-FAPO-07)
+  ansible.builtin.set_fact:
+    _fr_apply:
+      state: refused
+      error: >-
+        {{ 'SA-FAPO-07: the rules files differ from the rules fapolicyd has loaded (' ~ (_fr_pending.stdout | default('') | trim | truncate(120))
+           ~ ') - a change someone left without loading it; review it (fagenrules --check, compare compiled.rules), load or undo it, run again' }}
+      bad: []
+      refused: []
+      applied: []
+      not_here: "{{ _fr_plan.not_here }}"
+  vars:
+    _fr_pending_bad: >-
+      {{ _fr_pending is not skipped and _fr_pending.rc is defined
+         and (_fr_pending.rc != 0 or 'No change' not in (_fr_pending.stdout | default(''))) }}
+  when: _fr_apply is not defined and _fr_pending_bad | bool
+
 # fixed before the block: its condition is checked again for each of its tasks, and "the result" sets _fr_apply
 - name: Fapolicyd rules | anything to change on this host
   ansible.builtin.set_fact:
@@ -40,8 +72,10 @@
     _fr_restore: |
       {{ _fr_back }}
       {{ lookup('ansible.builtin.file', role_path ~ '/../fapolicyd_fix/files/fapolicyd_restore.sh') }}
-      restore {{ _fr.active | quote }}
-    _fr_rules_changed: "{{ (_fr_plan.add + _fr_plan.add_runtime | default([]) + _fr_plan.rename) | length > 0 or _fr_plan.remove | length > 0 }}"
+      restore {{ _fr.active | quote }} {{ 'conf' if _fr_plan.permissive_to | length > 0 else '' }}
+    _fr_rules_changed: >-
+      {{ (_fr_plan.add + _fr_plan.add_runtime | default([]) + _fr_plan.rename) | length > 0 or _fr_plan.remove | length > 0
+         or _fr_plan.profile | default(none) is not none }}
   block:
     - name: Fapolicyd rules | a folder for the way back
       ansible.builtin.tempfile:
@@ -143,6 +177,33 @@
         mode: "0644"
       when: _fr_plan.add_runtime | default([]) | length > 0
 
+    # 1.158.0: the container profile - its own file, only this job writes it: the header and the profile's rules as this
+    # run read the host (podman's storage, the runtimes); no other file is touched
+    - name: Fapolicyd rules | the container profile approved - 04-site-container-profile.rules (root:fapolicyd 0644)
+      ansible.builtin.copy:
+        dest: "{{ _fr.profile_rules }}"
+        content: "{{ _fr_plan.profile.content }}"
+        owner: "{{ _fr.trust_ref.owner }}"
+        group: "{{ _fr.trust_ref.group }}"
+        mode: "0644"
+      register: _fr_profile_file
+      when: _fr_plan.profile | default(none) is not none
+
+    - name: Fapolicyd rules | SELinux on? (the profile file gets the policy's label)
+      ansible.builtin.command:
+        argv: [selinuxenabled]
+      register: _fr_selinux
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      when: _fr_plan.profile | default(none) is not none and not ansible_check_mode
+
+    - name: Fapolicyd rules | the profile file's SELinux label as the policy has it (restorecon)
+      ansible.builtin.command:
+        argv: [restorecon, -F, "{{ _fr.profile_rules }}"]
+      changed_when: false
+      when: _fr_plan.profile | default(none) is not none and not ansible_check_mode and _fr_selinux.rc | default(1) == 0
+
     - name: Fapolicyd rules | rules commented out, marked
       ansible.builtin.copy:
         dest: "{{ _fr_rules_d }}/{{ item.key }}"
@@ -181,6 +242,16 @@
         argv: [fagenrules]
       changed_when: true
       when: _fr_plan.action == 'restart' and _fr_rules_changed | bool and not ansible_check_mode
+
+    # 1.158.0: the rules files read as fagenrules will build them, before --load (it fails on a file it cannot read: then
+    # everything is put back, nothing loaded)
+    - name: Fapolicyd rules | the rules files written, before the load (fagenrules --check - they differ now)
+      ansible.builtin.command:
+        argv: [fagenrules, --check]
+      register: _fr_precheck
+      changed_when: false
+      failed_when: _fr_precheck.rc != 0
+      when: _fr_plan.action == 'rules' and _fr_rules_changed | bool and not ansible_check_mode
 
     # 1.79.15: before fapolicyd takes the change, the way back armed on the host: when the change keeps Ansible from
     # even logging in again, the host puts everything back by itself after fapolicyd_rules_guard_seconds
@@ -275,7 +346,8 @@
           permissive_after: >-
             {{ _fr_plan.permissive_to if (_fr_word in ['none', 'active'] or _fr_word.startswith('still-')) and not _fr_lost | bool else '' }}
           error: >-
-            {{ ([('fapolicyd ' ~ _fr_res[2] ~ ' after the change: every file put back, fapolicyd ' ~ _fr_res[-1])
+            {{ ([('fapolicyd ' ~ _fr_res[2] ~ ' after the change: every file put back, fapolicyd ' ~ _fr_res[-1]
+                  ~ (' (SA-FAPO-05: the container profile)' if _fr_plan.profile | default(none) is not none else ''))
                  if _fr_word == 'rolled-back' else '']
                 + [('Ansible could not run a module on the host after the change (' ~ _fr_lost_why ~ '): '
                     ~ (('every file put back, fapolicyd ' ~ _fr_state_now

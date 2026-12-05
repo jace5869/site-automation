@@ -256,7 +256,7 @@ class DesignCheckAndSteps9To14Tests(unittest.TestCase):
         # Proposed allow rule is in fix (prose), NOT in hint (read-only command only)
         self.assertIn("allow perm=any", a["findings"][0]["fix"])
         self.assertNotIn("allow perm=any", a["findings"][0]["hint"])
-        self.assertIn("ausearch -m FANOTIFY", a["findings"][0]["hint"])
+        self.assertIn("ausearch --input-logs -m FANOTIFY", a["findings"][0]["hint"])
         # Skipped host noted
         self.assertIn("1 left out on purpose", sec["summary_text"])
 
