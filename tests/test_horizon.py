@@ -751,7 +751,7 @@ class QaModule(unittest.TestCase):
                 m.Api.__init__(self, m.connection({"HORIZON_URL": "https://h.example.mil", "HORIZON_USERNAME": "CORP\\s", "HORIZON_PASSWORD": "p"}))
                 self.calls = []
 
-            def call(self, method, path, body=None):
+            def call(self, method, path, body=None, still_ok=None):
                 self.calls.append((method, path, body))
                 for k, v in (answers or {}).items():
                     if path.startswith(k):
@@ -1011,7 +1011,7 @@ class QaGateModule(unittest.TestCase):
 
     def test_p2_item_404_not_cached(self):
         api = QaModule.fake(self)
-        def call(method, path, body=None):
+        def call(method, path, body=None, still_ok=None):
             api.calls.append((method, path, body))
             return (404, {}, {}) if "base_vm_id=x" in path else (200, [], {})
         api.call = call
@@ -1060,6 +1060,31 @@ class QaGate2(unittest.TestCase):
         self.assertEqual(api.calls, [])
         m.act(api, "pool", "push-image", ["p1"], {"logoff_policy": "FORCE_LOGOFF", "window_end_ms": 0}, {}, "v1", False)
         self.assertNotIn("window_end_ms", api.calls[-1][2])
+
+    def test_push_window_checked_again_after_a_token_refresh(self):
+        try:
+            import site_horizon as m
+        except ImportError:
+            self.skipTest("ansible-core is not importable")
+        clock = [1000.0]
+        api = m.Api(m.connection({"HORIZON_URL": "https://cs.example.mil", "HORIZON_USERNAME": "CORP\\s", "HORIZON_PASSWORD": "p"}))
+        api.token, api.refresh, sent = "t", "r", []
+
+        def raw(method, path, body=None, auth=True):
+            sent.append(path)
+            clock[0] += 1.0                     # each answer takes a second: the refresh ends after the window
+            if path == "rest/refresh":
+                return 200, {"access_token": "t2"}, {}
+            return (401, {}, {}) if len(sent) == 1 else (200, {}, {})
+        api.raw = raw
+        real = m.time.time
+        m.time.time = lambda: clock[0]
+        try:
+            r = m.act(api, "pool", "push-image", ["p1"], {"logoff_policy": "FORCE_LOGOFF", "window_end_ms": 1001500}, {}, "v1", False)
+        finally:
+            m.time.time = real
+        self.assertEqual(sent.count("rest/inventory/v1/desktop-pools/p1/action/schedule-push-image"), 1)
+        self.assertIn("SA-HZ-02", r[0]["error"])
 
 
 if __name__ == "__main__":

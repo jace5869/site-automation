@@ -257,18 +257,19 @@ class Api(object):
             # HTTPException: an answer cut short (IncompleteRead) or not HTTP - no answer, never a traceback
             return -1, {"error_message": str(getattr(e, "reason", e)) or e.__class__.__name__}, {}
 
-    def call(self, method, path, body=None):
+    def call(self, method, path, body=None, still_ok=None):
         """A call with the login; an expired access token is refreshed once - and when the refresh is refused too (another
-        Connection Server behind a load balancer), logged in again once per job."""
+        Connection Server behind a load balancer), logged in again once per job. still_ok(): asked again before a retry -
+        False = the retry is not sent (the first answer stands)."""
         code, data, headers = self.raw(method, path, body)
         if code == 401 and self.refresh:
             c2, d2, _ = self.raw("POST", "rest/refresh", {"refresh_token": self.refresh}, auth=False)
             if c2 == 200 and isinstance(d2, dict) and d2.get("access_token"):
                 self.token = d2["access_token"]
-                return self.raw(method, path, body)
+                return self.raw(method, path, body) if still_ok is None or still_ok() else (code, data, headers)
             if not self.relogged:
                 self.relogged = True
-                if not self.login():
+                if not self.login() and (still_ok is None or still_ok()):
                     code, data, headers = self.raw(method, path, body)
         return code, data, headers
 
@@ -458,13 +459,20 @@ def act(api, target, verb, ids, body, query, version, check_mode):
         out = []
         b = dict(body or {})
         end = int(b.pop("window_end_ms", 0) or 0)
+        def in_window():
+            return not end or time.time() * 1000 <= end
         for i in ids:
-            # the approved window on this machine's clock, right before each POST (a past start_time = Horizon starts at once)
-            if end and time.time() * 1000 > end:
+            # the approved window on this machine's clock, right before each POST and its retry (a past start_time = Horizon starts at once)
+            if not in_window():
                 out.append({"id": i, "ok": False, "status": "refused", "error": "SA-HZ-02: the approved window has passed (now, before this "
                             "pool): nothing was scheduled for it - plan the push again (docs/HORIZON.md, Troubleshooting)"})
                 continue
-            code, data, _ = api.call("POST", "rest/inventory/%s/desktop-pools/%s/action/schedule-push-image%s" % (v, quote(i, safe=""), q), b)
+            code, data, _ = api.call("POST", "rest/inventory/%s/desktop-pools/%s/action/schedule-push-image%s" % (v, quote(i, safe=""), q), b,
+                                     still_ok=in_window)
+            if code == 401 and not in_window():
+                out.append({"id": i, "ok": False, "status": "refused", "error": "SA-HZ-02: the approved window passed while the login was "
+                            "renewed: nothing was scheduled for this pool - plan the push again (docs/HORIZON.md, Troubleshooting)"})
+                continue
             ok = 200 <= code < 300
             out.append({"id": i, "ok": ok, "status": "done" if ok else "refused",
                         "error": "" if ok else "the push was refused (%s)" % why_not(code, data, "schedule-push-image")})
