@@ -366,3 +366,137 @@
   .acc-au-item{grid-template-columns:minmax(0,1fr) auto;gap:4px 8px}
   .acc-au-item .acc-au-actor,.acc-au-item .acc-au-detail{grid-column:1 / -1}
 }
+
+/* 1.159.0: per-template people - Where switch, template pick list, preview, sheet, who-can-run tables (no inline style: CSP) */
+.acc-src{display:inline-flex;align-items:center;gap:4px;font:600 10.5px/1.5 var(--mono);border-radius:5px;padding:0 6px;border:1px solid var(--edge);color:var(--muted);background:var(--card-strong);white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.acc-src.yml{color:var(--label)}
+.acc-src.grp{color:var(--info);border-color:var(--info-bd);background:var(--info-bg)}
+.acc-src.per{color:var(--accent);border-color:var(--accent);background:var(--accent-soft)}
+.acc-src.who{color:var(--low);border-color:var(--low-bd);background:var(--low-bg)}
+.acc-src.stale{color:var(--warning);border-color:var(--warning-bd);background:var(--warning-bg)}
+.acc-chips{display:flex;flex-wrap:wrap;gap:4px;min-width:0}
+.acc-nowrap{white-space:nowrap}
+.acc-small{font-size:11.5px}
+.acc-cap{font:600 11px/1.45 var(--mono);color:var(--muted);margin:6px 0 0}
+.acc-tw{width:100%;overflow:hidden}
+table.acc-t{width:100%;border-collapse:collapse;table-layout:fixed;font-size:12.5px}
+.acc-t th{text-align:left;font:700 10px/1.25 var(--mono);text-transform:uppercase;letter-spacing:.04em;color:var(--label);background:var(--th);padding:7px 8px;border-bottom:1px solid var(--edge);vertical-align:bottom}
+.acc-t td{padding:7px 8px;border-bottom:1px solid var(--line);vertical-align:top;overflow:hidden}
+.acc-t tbody tr:hover td{background:var(--hover)}
+.acc-t .nm{display:block;font:700 12px var(--mono);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.acc-t .sb{display:block;color:var(--muted);font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.acc-t .ctr{text-align:center}
+.acc-t .acc-wr{white-space:normal;overflow-wrap:break-word}
+.acc-who-t col.c-who{width:34%}.acc-who-t col.c-src{width:22%}.acc-who-t col.c-until{width:18%}.acc-who-t col.c-gives{width:26%}
+.acc-sheet-t col.c-tpl{width:34%}.acc-sheet-t col.c-tick{width:10%}.acc-sheet-t col.c-until{width:18%}.acc-sheet-t col.c-from{width:28%}
+.acc-t tr.area td{background:var(--card-strong);padding:4px 8px}
+.acc-area-t{all:unset;cursor:pointer;font:700 11px var(--mono);text-transform:uppercase;letter-spacing:.05em;color:var(--label)}
+.acc-area-t:hover,.acc-area-t:focus-visible{color:var(--accent);text-decoration:underline}
+.acc-t tr.pend td{background:var(--accent-soft)}
+.acc-t tr.pend td:first-child{box-shadow:inset 3px 0 0 var(--accent)}
+.acc-ck{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;cursor:pointer;white-space:nowrap}
+.acc-ck input{accent-color:var(--accent);width:15px;height:15px;margin:0;cursor:pointer}
+.acc-ck.dis{opacity:.45;cursor:not-allowed}.acc-ck.dis input{cursor:not-allowed}
+.acc-lock{display:inline-flex;align-items:center;gap:4px;font:600 11px var(--mono);color:var(--muted);white-space:nowrap;cursor:help}
+.acc-pend{display:inline-flex;align-items:center;gap:5px;font:700 11px var(--mono);color:var(--muted);white-space:nowrap}
+.acc-pend.on{color:var(--accent)}
+.acc-pend.on::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--accent)}
+/* Where: Whole portal / Only these templates */
+.acc-where{display:inline-flex;flex-wrap:wrap;gap:2px;background:var(--card-strong);border:1px solid var(--edge);border-radius:9px;padding:2px;align-self:flex-start}
+.acc-wopt{position:relative;cursor:pointer}
+.acc-wopt input{position:absolute;opacity:0;width:1px;height:1px}
+.acc-wopt span{display:block;font-size:12.5px;font-weight:600;color:var(--muted);border-radius:7px;padding:4px 11px;white-space:nowrap}
+.acc-wopt:hover span{color:var(--ink)}
+.acc-wopt input:checked+span{background:var(--card-solid);color:var(--ink);box-shadow:0 1px 2px rgba(0,0,0,.12),inset 0 0 0 1px var(--accent)}
+.acc-wopt input:focus-visible+span{outline:2px solid var(--accent);outline-offset:1px}
+.acc-where-tpl{display:none}
+.acc-console-right.where-tpl .acc-where-tpl{display:block}
+.acc-console-right.where-tpl #acc-roles{display:none}
+/* the pick list */
+.acc-pick{border:1px solid var(--edge);border-radius:10px;overflow:hidden;background:var(--card-solid)}
+.acc-pick-hd{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:7px 9px;border-bottom:1px solid var(--edge);background:var(--card-strong)}
+.acc-pick-hd .acc-in-txt{flex:1 1 160px;width:auto;padding:5px 9px;font-size:12.5px}
+.acc-pick-hd button{white-space:nowrap;padding:4px 10px;font-size:12px}
+.acc-pick-list{max-height:340px;overflow-y:auto;overflow-x:hidden}
+.acc-pick-area{font:700 10.5px var(--mono);text-transform:uppercase;letter-spacing:.05em;color:var(--label);padding:6px 10px 3px;display:flex;justify-content:space-between;gap:8px}
+.acc-pick-n{color:var(--accent);text-transform:none;letter-spacing:0}
+.acc-pick-row{display:grid;grid-template-columns:minmax(0,1fr) 62px 84px;gap:6px;align-items:center;padding:5px 10px;border-top:1px solid var(--line)}
+.acc-pick-row:hover{background:var(--hover)}
+.acc-pick-row.on{background:var(--accent-soft)}
+.acc-pick-row .t{min-width:0}
+.acc-pick-row .t b{display:block;font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.acc-pick-row .t small{display:block;color:var(--muted);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.acc-pick-foot{padding:7px 10px;border-top:1px solid var(--edge);background:var(--card-strong);font-size:12px}
+.acc-pick-empty{padding:10px}
+.acc-until,.acc-until-note{display:none;margin-top:6px}
+.acc-until.on,.acc-until-note.on{display:block}
+.acc-eff-now{margin:0;font-size:12.5px;color:var(--ink);overflow-wrap:break-word}
+/* preview: what this person sees */
+.acc-pv{border:2px dashed var(--accent);border-radius:12px;overflow:hidden;background:var(--bg)}
+.acc-pv-bar{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:center;padding:7px 12px;background:var(--bar);border-bottom:1px solid var(--edge);font-size:12.5px}
+.acc-pv-bar .mark{width:20px;height:20px;border-radius:6px;background:var(--accent);color:var(--accent-ink);display:grid;place-items:center;font-weight:800;font-size:11px}
+.acc-pv-bar a{color:var(--muted);text-decoration:none;font-weight:600}
+.acc-pv-bar a.cur{color:var(--ink);background:var(--accent-soft);border-radius:6px;padding:1px 6px}
+.acc-pv-bar s{color:var(--muted);opacity:.6;font-weight:600}
+.acc-pv-who{font-size:11px;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.acc-pv-body{padding:10px 12px;display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:8px}
+.acc-pv-card{background:var(--card);border:1px solid var(--edge);border-radius:10px;padding:9px 10px;display:flex;flex-direction:column;gap:6px;min-width:0}
+.acc-pv-card.more{justify-content:center;color:var(--muted);font-size:12px}
+.acc-pv-card b{font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.acc-pv-card small{color:var(--muted);font-size:11px}
+.acc-pv-btns{display:flex;flex-wrap:wrap;gap:5px}
+.acc-pv-b{font-size:11.5px;font-weight:600;border:1px solid var(--edge);border-radius:7px;padding:1px 7px;white-space:nowrap}
+.acc-pv-b.pri{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
+.acc-pv-none{margin:0;font-size:12px;grid-column:1 / -1}
+.acc-pv-foot{padding:7px 12px;border-top:1px solid var(--edge);font-size:11.5px;color:var(--muted)}
+/* current grants: a template grant's templates */
+.acc-m-tpls{display:flex;flex-direction:column;gap:2px;min-width:0}
+.acc-m-tpl{font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.acc-m-tpl.stale{color:var(--warning)}
+.acc-m-row.src-tpl{border-left-color:var(--spark)}
+.acc-m-act{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+/* the person sheet */
+.acc-sheet-head{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;justify-content:space-between}
+.acc-sheet-lede{margin:4px 0 10px;font-size:12.5px}
+.acc-sheet-find{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px}
+.acc-sheet-find .acc-in-txt,.acc-sheet-find .acc-in-sel{flex:1 1 260px;width:auto;max-width:420px}
+.acc-sheet-quick{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.acc-sheet-quick .acc-qchip{text-decoration:none}
+.acc-sheet-who{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;margin-bottom:8px;min-width:0}
+.acc-sheet-who .acc-small{overflow-wrap:break-word;min-width:0}
+.acc-sheet-grid{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:14px;align-items:start}
+.acc-sheet-main{min-width:0}
+.acc-sheet-tools{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px}
+.acc-sheet-tools button{padding:4px 10px;font-size:12px}
+.acc-sheet-tools button[aria-pressed="true"]{border-color:var(--accent);color:var(--accent);background:var(--accent-soft)}
+.acc-sheet-bar{position:sticky;bottom:10px;z-index:20;display:flex;flex-wrap:wrap;gap:8px 10px;align-items:center;background:var(--card-solid);border:1.5px solid var(--edge);border-radius:12px;padding:9px 12px;margin-top:10px;box-shadow:var(--shadow)}
+.acc-sheet-bar.dirty{border-color:var(--accent)}
+.acc-sh-sum{font-size:12px;min-width:0;flex:1 1 180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.acc-sh-exp{width:auto}
+.acc-sheet-bar .acc-until{margin-top:0}
+.acc-sh-reason{flex:1 1 200px;width:auto}
+.acc-sheet-side{display:flex;flex-direction:column;gap:12px;min-width:0}
+.acc-side-card{border:1px solid var(--edge);border-radius:var(--r);padding:10px 12px;background:var(--bg2);min-width:0}
+.acc-side-card h3,.acc-sheet-h3{margin:0 0 8px;font-size:14px;display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.acc-log{list-style:none;margin:0;padding:0}
+.acc-log li{display:grid;grid-template-columns:minmax(0,1fr);gap:2px;padding:6px 0;border-top:1px solid var(--line);font-size:12px}
+.acc-log li:first-child{border-top:0}
+.acc-log time{font:600 11px var(--mono);color:var(--muted)}
+.acc-ev{min-width:0;overflow-wrap:break-word}
+/* Template access: who can run it, all sources (read-only) */
+.acc-whocan{margin-top:10px;border-top:1px solid var(--line);padding-top:8px}
+.acc-whocan summary{cursor:pointer;font:700 10.5px var(--mono);text-transform:uppercase;letter-spacing:.05em;color:var(--label)}
+.acc-whocan summary:hover{color:var(--accent)}
+.acc-whocan summary .n{font-weight:700;color:var(--accent);margin-left:4px}
+.acc-whocan .btn{margin-top:6px}
+.acc-hide{display:none}
+@media (max-width:960px){
+  .acc-sheet-grid{grid-template-columns:minmax(0,1fr)}
+  .acc-sheet-t col.c-tpl{width:36%}.acc-sheet-t col.c-tick{width:11%}.acc-sheet-t col.c-until{width:17%}.acc-sheet-t col.c-from{width:25%}
+  .acc-who-t col.c-who{width:34%}.acc-who-t col.c-src{width:24%}.acc-who-t col.c-until{width:17%}.acc-who-t col.c-gives{width:25%}
+}
+.acc-console-right:has(input[name="where"][value="templates"]:checked) .acc-where-tpl{display:block}
+.acc-console-right:has(input[name="where"][value="templates"]:checked) #acc-roles{display:none}
+.acc-console-right:has(select[name="expiry"] option[value="date"]:checked) .acc-until,
+.acc-console-right:has(select[name="expiry"] option[value="date"]:checked) .acc-until-note,
+.acc-sheet-bar:has(select[name="expiry"] option[value="date"]:checked) .acc-until{display:block}

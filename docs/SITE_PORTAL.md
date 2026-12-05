@@ -122,6 +122,20 @@ Open **Admin -> Access** (`/portal/admin?tab=grants`; restricted to portal admin
 - **Deploy-only Policy Settings (`portal_access_allow_self_grant`, `portal_allow_self_approval`):** Both settings are configured only in `playbooks/group_vars/all.yml` and applied by running **Site portal - deploy**; the Access tab shows their current state read-only (`set in all.yml + Site portal - deploy`). Self-grant restriction is enforced at **use time** using the server-side `granted_by` identity stored on each grant: when `portal_access_allow_self_grant` is `false` (default), a grant never gives **Run** or **Approve** to the admin who created it (whether direct or through an AD group grant they created, while other members of the group still receive access). An LDAP in-chain check at grant time stays as an advisory warning shown to the admin.
 - **Storage & Append-Only Audit Log:** `/data/portal-grants.json` is the single source of truth for live grants (saved atomically via temp file, `fsync`, rename, and directory `fsync`; any save error tells the admin `"Not saved - check again"` and reloads the file from disk to show what is really stored). Startup never writes `/data/portal-grants.json`. `/data/portal-grants-audit.jsonl` is strictly append-only for human review (recording grants, removals, and `SYSTEM` expiries, mirrored to **Activity**); nothing reads the audit log to decide grants.
 
+### Per-template people (`/portal/admin?tab=grants`, 1.159.0)
+
+A grant on **Admin -> Access** can now be **Whole portal** (as 1.154.0) or **Only these templates**:
+
+- **Where -> Only these templates:** pick templates from AAP's own list (by area, filter box, *All on the portal*, *Clear*; never a typed name) and tick **Run** and / or **Approve** per template. Approve is offered only on a workflow with an approval step. Expiry `8h` / `1d` / `7d` / none / **Date** (to the end of that day in `report_time_zone`, at most 366 days), a required reason, one audit line, also in **Activity**. *What X will see* shows the trimmed portal (Reports and Operations struck through).
+- **What it gives:** Run / Approve on those templates only - their form, launch, jobs and approvals. Never View, Admin, Reports, Operations, AD, the wall or any whole-portal role. On an action with an actions.yml `who` list it counts (like a template group); a whole-portal Run does not.
+- **Enforced in the server** (`site_portal.template_allowed`): the form, the JSON API, *Run again*, the approvals list and decision, the job pages. The person's identity follows the 1.154.0 rule: a person picked from AD matches by objectGUID only after an AD account read (AD down: the grant pauses, as a group grant does); an ambiguous AD account matches nothing. Self-grant off: the maker gets nothing from it.
+- **Stale:** a grant counts only while AAP's template list (read within 15 minutes) still has that template id under the saved name. Renamed or deleted: shown **stale - adds nobody**. AAP's list not current: no template grant applies, and none can be saved.
+- **Person access sheet** (Access tab, *By person*): every template with Run / Approve ticks for one person (their own template grants; tick or untick, **Save N changes** writes once with one audit line per change; **Undo**), *Until*, *Comes from* chips (person, AD group, template group, actions.yml who list, whole portal - locked ones show a lock and are changed where they come from), *What X sees* (the real checks) and this person's log. *By template* lists who can run one template, all sources.
+- **Template access cards** show **Who can run it - all sources** (read-only): all.yml defaults, the template's groups, template grants (people and groups), whole-portal grants, the who list.
+- **Storage:** `portal-grants.json` keeps them in a separate list (`template_grants`), so a 1.157.0 portal reading the file never widens them. A template grant with View/Admin, Approve on a job template or a bad key is dropped when the file is read.
+- A card CN typed by hand is still refused for new grants (an AD pick with objectGUID is needed, as in 1.154.0).
+- Limited people (in only by an admin role or template access) now also get the pages' own CSS / JS files.
+
 **Access list (`/data/access.json`):**
 
 1. Saved grants live in `/data/access.json` on the named data volume. Each save replaces the file atomically.
@@ -2492,6 +2506,16 @@ The alert list on **Operations → VI & NetApp** (`#overview`) is read-only in t
 - **Browser refresh:** a response is applied only if every alert validates and the page renders without error. Anything else (HTTP error, empty `200`, invalid or partial data, a render error) keeps the old board **and the selected site**, shows **`Refresh failed HH:MM - showing data from HH:MM`** and marks the P1 tile **`Stale`** (never `All clear`).
 - **Failed ONTAP poll:** during a NetApp read outage the board shows the last live values, marked stale with their read time and age (so a 99% full aggregate stays a `P1` beside the `ONTAP unreachable` alert); the report database fills in only objects the live read never saw.
 - **Expected alarms:** vCenter and host alarms whose name (as read from vCenter; a name that could not be read never matches) matches `portal_ops_alarm_info` (same patterns as `vm_health_alarm_info`, default `When ESXi Certificate Mode is set to custom*`) show as info **`expected`**: never `P1`/`P2`, never a host hardware light, never a tile colour.
+
+### Operations — groups on VI & NetApp (1.159.0)
+
+Hosts (Overview gauges, VMware hosts table) and datastores (Days-to-Full forecast) fold into **group bands**. The header shows the group's worst state (critical > warning > not read > ok; planned maintenance stays grey and never raises a group), its counts and where it came from. A folded group that turns critical goes red with a pulsing **NEW critical** (no motion with reduced motion).
+
+- **Groups from the settings:** `portal_ops_groups` - `{Testing: [test, tst], Backup: [bkp, backup]}` (or a list of `{name, words}`). Names are split at `-`, `_`, `.` and spaces, any case; a word with digits at the end also counts without them (`bkp01` -> `bkp`). The first rule that matches wins; the others show as an "also X" tag. A bad value is a warning on the page, never a crash.
+- **Groups made on the page:** **Select to group** -> tick hosts or datastores -> *Add to group* or *New group*. They are **shared on the portal** (`ops-groups.json` in the data volume): everyone, and the wall TV, sees the same groups; only portal admins change them; each change is one line in **Activity** ("Groups changed"). A page group wins over a word rule. Everything else is **Not grouped**.
+- **Bar:** *Group by* None / Name words / Words + your groups; *Order* Worst first / Settings order; *Edit groups...* (the numbered rules with what each matches now, **Try a name**, the groups made here with rename / delete); *Fold all*. Folds and the bar's choices are remembered per browser.
+- **TV Mode rotation:** one group open at a time, the next every 30 s (`?tv=1&every=N`, 5 to 600). A group with anything critical stays open on top and is never rotated away. A chip says *Rotating · next: X in 12 s* with a progress bar and **Pause**; mouse or keys pause it, it resumes after 20 s idle. `?freeze=1` stops it.
+- **Reusable:** `OpsKit.groupItems`, `OpsKit.groupHeader`, `OpsKit.groupRotator`, `OpsKit.groupTry` in `static/ops-kit.js` (the kit's header says how); `ops_groups.py` holds the rules and the store.
 
 ### Operations — SnapMirror (1.157.0)
 

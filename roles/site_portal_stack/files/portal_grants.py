@@ -4,6 +4,7 @@ rate-limited LDAP directory search, and effective-access provenance."""
 import collections
 import datetime
 import json
+import logging
 import os
 import re
 import stat
@@ -32,6 +33,14 @@ MAX_GROUP_DEPTH = 10
 MAX_DN_LEN = 4096
 IN_CHAIN = "1.2.840.113556.1.4.1941"
 _NOBODY = "__portal_nobody__"
+# 1.159.0: a grant may be scoped to chosen AAP templates ("Only these templates"). Such grants are kept in their own list
+# ("template_grants") that 1.157.0 never reads, give Run / Approve on those templates only (never View, Admin or any
+# portal-wide role) and match a person with exactly the same identity rules as a portal-wide grant.
+TEMPLATE_KEY_RE = re.compile(r"^(jt|wf)_[1-9][0-9]{0,11}$")
+TEMPLATE_ROLES = ("run", "approve")
+MAX_TEMPLATES_PER_GRANT = 400
+MAX_UNTIL_DAYS = 366
+MAX_CONTROLLER = 2048          # re-gate 1590 #1: a longer AAP controller id is refused / dropped, never cut
 
 
 class GrantSaveError(OSError):
@@ -588,6 +597,92 @@ def _norm_expiry(expiry):
     return key
 
 
+def clean_templates(items, strict=False):
+    """1.159.0: [{key, name, run, approve}] of a template-scoped grant -> the clean list (keys jt_<id> / wf_<id>, one entry
+    per key, Approve only on a workflow). strict=True raises on anything odd (what a person sent); a stored file is
+    cleaned quietly (an odd entry is dropped - it never widens)."""
+    if not isinstance(items, (list, tuple)):
+        if strict:
+            raise ValueError("Pick at least one template.")
+        return []
+    out, seen = [], set()
+    for it in items:
+        if not isinstance(it, dict):
+            if strict:
+                raise ValueError("Invalid template entry.")
+            continue
+        key = str(it.get("key") or "").strip()
+        name = str(it.get("name") or "").strip()
+        if not TEMPLATE_KEY_RE.match(key) or not name or len(name) > 512 or any(ord(ch) < 0x20 for ch in name):
+            if strict:
+                raise ValueError("Invalid template entry (%s)." % (key or "no key"))
+            continue
+        run = it.get("run") is True
+        approve = it.get("approve") is True
+        if approve and not key.startswith("wf_"):
+            if strict:
+                raise ValueError("Approve is only for a workflow with an approval step (%s)." % name)
+            approve = False
+        if not (run or approve):
+            if strict:
+                raise ValueError("Tick Run or Approve on %s." % name)
+            continue
+        if key in seen:
+            if strict:
+                raise ValueError("A template is listed twice (%s)." % name)
+            continue
+        seen.add(key)
+        out.append({"key": key, "name": name, "run": run, "approve": approve})
+        if len(out) > MAX_TEMPLATES_PER_GRANT:
+            if strict:
+                raise ValueError("At most %d templates on one grant." % MAX_TEMPLATES_PER_GRANT)
+            return out[:MAX_TEMPLATES_PER_GRANT]
+    if strict and not out:
+        raise ValueError("Pick at least one template, with Run or Approve.")
+    return out
+
+
+def controller_of(cfg):
+    """The normalized AAP controller this portal talks to (as access.json is bound to it), "" when not known."""
+    try:
+        import portal_access
+        return str(portal_access.controller_id(getattr(cfg, "aap_url", "") or "") or "")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def template_roles_of(templates):
+    """The roles a template grant can give (for the audit and the role filter): run / approve, in order."""
+    want = set()
+    for t in templates or ():
+        if t.get("run"):
+            want.add("run")
+        if t.get("approve"):
+            want.add("approve")
+    return [r for r in TEMPLATE_ROLES if r in want]
+
+
+def until_ts_of(date_text, tz=None, now=None):
+    """1.159.0: an expiry date (YYYY-MM-DD) -> the end of that day (23:59:59) in the portal's time zone, as a UTC
+    timestamp. Refused when it is not a date, already over, or more than MAX_UNTIL_DAYS away."""
+    raw = str(date_text or "").strip()
+    m = re.match(r"^(\d{4})-(\d{2})-(\d{2})$", raw)
+    if not m:
+        raise ValueError("Expiry date must be YYYY-MM-DD.")
+    try:
+        day = datetime.datetime(int(m.group(1)), int(m.group(2)), int(m.group(3)), 23, 59, 59,
+                                tzinfo=tz or datetime.timezone.utc)
+    except ValueError:
+        raise ValueError("Expiry date is not a real date.") from None
+    ts = day.timestamp()
+    cur = float(time.time() if now is None else now)
+    if ts <= cur:
+        raise ValueError("Expiry date is in the past.")
+    if ts - cur > MAX_UNTIL_DAYS * 86400:
+        raise ValueError("Expiry date is more than %d days away." % MAX_UNTIL_DAYS)
+    return ts
+
+
 class AuditLog(object):
     """Append-only JSONL audit log for portal access grants, removals, expiries, blocks, and policy changes."""
 
@@ -724,6 +819,16 @@ class GrantStore(object):
             "schema_version": 1,
             "saves": 0,
             "grants": [],
+            "template_grants": [],
+        }
+
+    def _next_state(self, grants=None, template_grants=None):
+        """The state to write next: both lists (each as now unless given) and saves + 1."""
+        return {
+            "schema_version": 1,
+            "saves": int(self.state.get("saves") or 0) + 1,
+            "grants": list(self.state["grants"] if grants is None else grants),
+            "template_grants": list(self.state.get("template_grants") or [] if template_grants is None else template_grants),
         }
 
     def _validate_state(self, doc):
@@ -732,52 +837,87 @@ class GrantStore(object):
         grants = doc.get("grants")
         if not isinstance(grants, list):
             raise ValueError("Invalid grants list in portal-grants.json.")
-        clean_grants = []
-        for g in grants:
+        clean_grants = [c for c in (self._clean_grant(g) for g in grants) if c is not None]
+        # 1.159.0: template-scoped grants - Run / Approve on the listed templates only. Anything odd in one is dropped
+        # (never read as a portal-wide grant); a list that is not a list drops them all.
+        tgrants = doc.get("template_grants")
+        clean_t = []
+        for g in (tgrants if isinstance(tgrants, list) else []):
             if not isinstance(g, dict):
                 continue
-            gid = str(g.get("id") or "").strip()
-            ttype = str(g.get("target_type") or "person")
-            subj = str(g.get("subject") or "").strip()
-            if not gid or ttype not in ("person", "group") or not subj:
+            try:
+                raw_roles = g.get("roles") or []
+                if not isinstance(raw_roles, list) or any(str(r).strip().lower() not in TEMPLATE_ROLES for r in raw_roles):
+                    continue
+                c = self._clean_grant(g)
+            except (TypeError, ValueError):
                 continue
-            roles = _norm_roles(g.get("roles") or [])
-            exp = _norm_expiry(g.get("expiry") or "none")
-            exp_ts = g.get("expires_at_ts")
-            if exp_ts is not None:
-                exp_ts = float(exp_ts)
-            g_clean = {
-                "id": gid[:64],
-                "target_type": ttype,
-                "account_kind": str(g.get("account_kind") or ("group" if ttype == "group" else "standard"))[:32],
-                "subject": subj[:256],
-                "display_name": str(g.get("display_name") or subj)[:256],
-                "cn": str(g.get("cn") or "")[:256],
-                "sam": str(g.get("sam") or "")[:256],
-                "upn": str(g.get("upn") or "")[:256],
-                "dn": str(g.get("dn") or "")[:MAX_DN_LEN],
-                "email": str(g.get("email") or "")[:256],
-                "object_guid": _guid_str(g.get("object_guid")),
-                "object_sid": _sid_str(g.get("object_sid")),
-                "member_count": int(g["member_count"]) if isinstance(g.get("member_count"), int) else None,
-                "roles": roles,
-                "expiry": exp,
-                "expires_at_ts": exp_ts,
-                "expires_at": str(g.get("expires_at") or "")[:64],
-                "reason": str(g.get("reason") or "")[:500],
-                "granted_by": str(g.get("granted_by") or "")[:256],
-                "granted_at": str(g.get("granted_at") or "")[:64],
-                "self_grant": bool(g.get("self_grant")),
-            }
-            g_by_guid = _guid_str(g.get("granted_by_guid"))
-            if g_by_guid:
-                g_clean["granted_by_guid"] = g_by_guid
-            clean_grants.append(g_clean)
+            if c is None or not c.get("object_guid"):
+                continue                          # gate 1590 #5: a template grant names one AD object - never a CN fallback
+            ctl = g.get("controller")
+            if not isinstance(ctl, str) or not ctl or len(ctl) > MAX_CONTROLLER:
+                logging.getLogger(__name__).warning("portal-grants.json: template grant %s dropped - no usable AAP controller id",
+                                                    str(g.get("id") or "?")[:64])
+                continue                          # gate 1590 #1: bound to the AAP controller it was made for (never truncated)
+            c["controller"] = ctl
+            tpl = clean_templates(g.get("templates"))
+            if not tpl:
+                continue
+            c["templates"] = tpl
+            c["roles"] = template_roles_of(tpl)
+            c["scope"] = "templates"
+            clean_t.append(c)
         return {
             "schema_version": 1,
             "saves": int(doc.get("saves") or 0),
             "grants": clean_grants,
+            "template_grants": clean_t,
         }
+
+    @staticmethod
+    def _clean_grant(g):
+        if not isinstance(g, dict):
+            return None
+        gid = str(g.get("id") or "").strip()
+        ttype = str(g.get("target_type") or "person")
+        subj = str(g.get("subject") or "").strip()
+        if not gid or ttype not in ("person", "group") or not subj:
+            return None
+        roles = _norm_roles(g.get("roles") or [])
+        exp = _norm_expiry(g.get("expiry") or "none")
+        exp_ts = g.get("expires_at_ts")
+        if exp_ts is not None:
+            exp_ts = float(exp_ts)
+        g_clean = {
+            "id": gid[:64],
+            "target_type": ttype,
+            "account_kind": str(g.get("account_kind") or ("group" if ttype == "group" else "standard"))[:32],
+            "subject": subj[:256],
+            "display_name": str(g.get("display_name") or subj)[:256],
+            "cn": str(g.get("cn") or "")[:256],
+            "sam": str(g.get("sam") or "")[:256],
+            "upn": str(g.get("upn") or "")[:256],
+            "dn": str(g.get("dn") or "")[:MAX_DN_LEN],
+            "email": str(g.get("email") or "")[:256],
+            "object_guid": _guid_str(g.get("object_guid")),
+            "object_sid": _sid_str(g.get("object_sid")),
+            "member_count": int(g["member_count"]) if isinstance(g.get("member_count"), int) else None,
+            "roles": roles,
+            "expiry": exp,
+            "expires_at_ts": exp_ts,
+            "expires_at": str(g.get("expires_at") or "")[:64],
+            "reason": str(g.get("reason") or "")[:500],
+            "granted_by": str(g.get("granted_by") or "")[:256],
+            "granted_at": str(g.get("granted_at") or "")[:64],
+            "self_grant": bool(g.get("self_grant")),
+        }
+        g_by_guid = _guid_str(g.get("granted_by_guid"))
+        if g_by_guid:
+            g_clean["granted_by_guid"] = g_by_guid
+        until = str(g.get("until") or "")[:10]
+        if until and exp_ts is not None:
+            g_clean["until"] = until            # 1.159.0: an expiry date (shown); expires_at_ts decides
+        return g_clean
 
     def _set_oversized_warning(self, actual_bytes):
         size = int(actual_bytes)
@@ -871,7 +1011,7 @@ class GrantStore(object):
             self.stamp = object()
             self._reload_locked()
             grants = list(self.state["grants"])
-        self._notify_groups(grants)
+        self._notify_groups()
         return grants
 
     def _group_refs_from(self, grants):
@@ -886,33 +1026,68 @@ class GrantStore(object):
                     refs.append(ref)
         return sorted(refs)
 
-    def _notify_groups(self, grants):
+    def _all_grants(self):
+        """Every stored grant, portal-wide and template-scoped (for the AD group reads only)."""
+        return list(self.state["grants"]) + list(self.state.get("template_grants") or [])
+
+    def _notify_groups(self, grants=None):
+        """Tell the AD reader which grant groups to read: those of BOTH lists (1.159.0: a template grant's group too)."""
         if callable(self.on_groups_changed):
             try:
-                self.on_groups_changed(self._group_refs_from(grants))
+                self.on_groups_changed(self._group_refs_from(self._all_grants()))
             except Exception:  # noqa: BLE001
                 pass
 
+    @staticmethod
+    def _audit_record(g, event, action, actor, at_iso, reason=None, extra=None):
+        rec = {
+            "event": event,
+            "action": action,
+            "actor": actor,
+            "at": at_iso,
+            "grant_id": g["id"],
+            "target_type": g["target_type"],
+            "account_kind": g["account_kind"],
+            "subject": g["subject"],
+            "display_name": g["display_name"],
+            "cn": g["cn"],
+            "sam": g["sam"],
+            "dn": g.get("dn") or "",
+            "object_guid": g.get("object_guid") or "",
+            "object_sid": g.get("object_sid") or "",
+            "roles": list(g["roles"]),
+            "expiry": g["expiry"],
+            "reason": g["reason"] if reason is None else reason,
+            "self_grant": bool(g.get("self_grant")),
+        }
+        if g.get("until"):
+            rec["until"] = g["until"]
+        if g.get("scope") == "templates":
+            rec["scope"] = "templates"
+            rec["templates"] = [dict(t) for t in g.get("templates") or ()]
+        if extra:
+            rec.update(extra)
+        return rec
+
     def prune_expired(self, now=None):
-        """Remove elapsed grants from portal-grants.json and append SYSTEM expiry audit records."""
+        """Remove elapsed grants (both lists) from portal-grants.json and append SYSTEM expiry audit records."""
         cur = float(self.now_fn() if now is None else now)
         expired = []
         with self.lock:
             self._reload_locked()
-            keep = []
-            for g in self.state["grants"]:
-                exp_ts = g.get("expires_at_ts")
-                if exp_ts is not None and cur >= float(exp_ts):
-                    expired.append(g)
-                else:
-                    keep.append(g)
+            kept = {}
+            for list_key in ("grants", "template_grants"):
+                keep = []
+                for g in self.state.get(list_key) or []:
+                    exp_ts = g.get("expires_at_ts")
+                    if exp_ts is not None and cur >= float(exp_ts):
+                        expired.append(g)
+                    else:
+                        keep.append(g)
+                kept[list_key] = keep
             if not expired:
                 return []
-            new_state = {
-                "schema_version": 1,
-                "saves": int(self.state.get("saves") or 0) + 1,
-                "grants": keep,
-            }
+            new_state = self._next_state(kept["grants"], kept["template_grants"])
             allow_shrink = self.disk_bytes if self.read_only else None
             try:
                 encoded = self._encode_state(new_state, allow_shrink_from=allow_shrink)
@@ -921,31 +1096,12 @@ class GrantStore(object):
                 # Keep enforcing expiry in memory (read() filters cur >= expires_at_ts).
                 return []
             at_iso = _iso_utc(cur)
-            records = [{
-                "event": "portal_grant_expired",
-                "action": "expired",
-                "actor": "SYSTEM",
-                "at": at_iso,
-                "grant_id": g["id"],
-                "target_type": g["target_type"],
-                "account_kind": g["account_kind"],
-                "subject": g["subject"],
-                "display_name": g["display_name"],
-                "cn": g["cn"],
-                "sam": g["sam"],
-                "dn": g.get("dn") or "",
-                "object_guid": g.get("object_guid") or "",
-                "object_sid": g.get("object_sid") or "",
-                "roles": list(g["roles"]),
-                "expiry": g["expiry"],
-                "reason": g["reason"],
-                "self_grant": bool(g.get("self_grant")),
-            } for g in expired]
+            records = [self._audit_record(g, "portal_grant_expired", "expired", "SYSTEM", at_iso) for g in expired]
             try:
                 self.audit.append_many(records)
             except OSError:
                 pass
-        self._notify_groups(keep)
+        self._notify_groups()
         return expired
 
     def read(self, now=None, prune=True):
@@ -954,25 +1110,35 @@ class GrantStore(object):
             self._reload_locked()
             if prune:
                 self.prune_expired(now=cur)
-            self._notify_groups(self.state["grants"])
-            active = [
-                dict(g) for g in self.state["grants"]
-                if g.get("expires_at_ts") is None or cur < float(g["expires_at_ts"])
-            ]
+            self._notify_groups()
+
+            def _live(rows):
+                return [dict(g) for g in rows if g.get("expires_at_ts") is None or cur < float(g["expires_at_ts"])]
             return {
                 "schema_version": self.state["schema_version"],
                 "saves": self.state["saves"],
-                "grants": active,
+                "grants": _live(self.state["grants"]),
+                "template_grants": _live(self.state.get("template_grants") or []),
                 "read_only": self.read_only,
                 "warning": self.warning,
                 "warning_code": self.warning_code,
             }
 
     def active_grants(self, now=None):
+        """Portal-wide grants only (View / Run / Approve / Admin on the whole portal)."""
         return self.read(now=now)["grants"]
 
+    def active_template_grants(self, now=None):
+        """1.159.0: template-scoped grants only (Run / Approve on the listed templates)."""
+        return self.read(now=now)["template_grants"]
+
+    def revision(self, now=None):
+        """The store's save counter: a sheet saved against an older one is refused (another change came first)."""
+        return int(self.read(now=now)["saves"])
+
     def active_group_refs(self, now=None):
-        return self._group_refs_from(self.active_grants(now=now))
+        doc = self.read(now=now)
+        return self._group_refs_from(doc["grants"] + doc["template_grants"])
 
     def policy_state(self, cfg):
         """Return read-only deploy policy status for self-grant and self-approval settings."""
@@ -1036,13 +1202,13 @@ class GrantStore(object):
                     return True
         return False
 
-    def add_grant(self, cfg, actor_cn, target, roles, expiry, reason, now=None):
+    def _resolve_target(self, cfg, actor_cn, target):
+        """Selector + search-picked objectGUID (+ optional shown name) -> the AD-resolved target (canonical fields from AD)."""
         if not isinstance(target, dict):
             raise ValueError("Select a person or AD group.")
         ttype = str(target.get("target_type") or "person").strip().lower()
         if ttype not in ("person", "group"):
             raise ValueError("Target type must be person or group.")
-        # Accept selector + search-picked objectGUID & optional shown name; all canonical fields come from AD.
         raw_guid = str(target.get("object_guid") or "").strip()
         if not raw_guid:
             raise ValueError("Missing AD objectGUID; pick the account from the search list again "
@@ -1054,15 +1220,6 @@ class GrantStore(object):
         if not selector:
             raise ValueError("Select a valid target CN, sAMAccountName, or AD group.")
         expected_name = _clean_text(target.get("expected_name"), MAX_DN_LEN)
-        clean_roles = _norm_roles(roles)
-        clean_expiry = _norm_expiry(expiry)
-        clean_reason = _clean_text(reason, 500)
-        if not clean_reason:
-            raise ValueError("Reason is required to grant portal access.")
-
-        cur = float(self.now_fn() if now is None else now)
-        at_iso = _iso_utc(cur)
-
         res_tuple = _resolve_grant_target(
             cfg, ttype, selector, actor_cn=actor_cn,
             object_guid=target_guid, expected_name=expected_name,
@@ -1072,17 +1229,78 @@ class GrantStore(object):
         else:
             resolved, group_members = res_tuple
             read_start = None
-        subject = resolved["subject"]
-        display_name = resolved["display_name"]
-        cn_val = resolved["cn"]
-        sam_val = resolved["sam"]
-        upn_val = resolved["upn"]
-        dn_val = resolved["dn"]
-        email_val = resolved["email"]
-        obj_guid = resolved["object_guid"]
-        obj_sid = resolved["object_sid"]
-        kind = resolved["account_kind"]
-        mcount = resolved["member_count"]
+        return ttype, resolved, group_members, read_start
+
+    def _new_record(self, ttype, resolved, roles, clean_expiry, exp_ts, until, reason, actor_cn, actor_guid, at_iso, self_hit,
+                    templates=None, controller=""):
+        grant = {
+            "id": "g_" + os.urandom(8).hex(),
+            "target_type": ttype,
+            "account_kind": resolved["account_kind"],
+            "subject": resolved["subject"],
+            "display_name": resolved["display_name"],
+            "cn": resolved["cn"],
+            "sam": resolved["sam"],
+            "upn": resolved["upn"],
+            "dn": resolved["dn"],
+            "email": resolved["email"],
+            "object_guid": resolved["object_guid"],
+            "object_sid": resolved["object_sid"],
+            "member_count": resolved["member_count"],
+            "roles": list(roles),
+            "expiry": clean_expiry,
+            "expires_at_ts": exp_ts,
+            "expires_at": _iso_utc(exp_ts) if exp_ts is not None else "",
+            "reason": reason,
+            "granted_by": str(actor_cn or "")[:256],
+            "granted_at": at_iso,
+            "self_grant": bool(self_hit),
+        }
+        if until:
+            grant["until"] = until
+        if actor_guid:
+            grant["granted_by_guid"] = actor_guid
+        if templates is not None:
+            grant["templates"] = [dict(t) for t in templates]
+            grant["scope"] = "templates"
+            grant["controller"] = controller or ""
+        return grant
+
+    @staticmethod
+    def _expiry_of(expiry, until_ts, cur):
+        """(stored expiry key, expires_at_ts, until date) - an expiry date is kept as 'none' + expires_at_ts (a 1.157.0
+        reader still stops it on time) and its date for display."""
+        if until_ts is not None:
+            ts = float(until_ts)
+            if ts <= cur:
+                raise ValueError("Expiry date is in the past.")
+            return "none", ts, _iso_utc(ts)[:10]
+        clean_expiry = _norm_expiry(expiry)
+        ttl = EXPIRY_SECONDS[clean_expiry]
+        return clean_expiry, ((cur + ttl) if ttl is not None else None), ""
+
+    def add_grant(self, cfg, actor_cn, target, roles, expiry, reason, now=None, templates=None, until_ts=None):
+        """A portal-wide grant (roles), or - with templates - a template-scoped one: Run / Approve on those templates only
+        (1.159.0; the caller checked each template against AAP's current list)."""
+        scoped = templates is not None
+        if scoped and (not controller_of(cfg) or len(controller_of(cfg)) > MAX_CONTROLLER):
+            raise ValueError("Not saved: the portal's AAP controller address (portal_aap_url) is missing or longer than %d characters." % MAX_CONTROLLER)
+        if scoped:
+            clean_tpl = clean_templates(templates, strict=True)
+            clean_roles = template_roles_of(clean_tpl)
+        else:
+            clean_tpl = None
+            clean_roles = _norm_roles(roles)
+        clean_reason = _clean_text(reason, 500)
+        if not clean_reason:
+            raise ValueError("Reason is required to grant portal access.")
+        if until_ts is None:
+            _norm_expiry(expiry)
+
+        cur = float(self.now_fn() if now is None else now)
+        at_iso = _iso_utc(cur)
+
+        ttype, resolved, group_members, read_start = self._resolve_target(cfg, actor_cn, target)
 
         # 1.154.0: LDAP in-chain check at grant time is an advisory warning only;
         # self-grant restriction (all roles) is enforced at USE time via grant_effective_roles.
@@ -1105,75 +1323,32 @@ class GrantStore(object):
             if self.read_only:
                 raise GrantStoreLimitError(max_bytes=self.max_bytes, actual_bytes=self.disk_bytes)
 
-            ttl = EXPIRY_SECONDS[clean_expiry]
-            exp_ts = (cur + ttl) if ttl is not None else None
-            exp_iso = _iso_utc(exp_ts) if exp_ts is not None else ""
-            grant = {
-                "id": "g_" + os.urandom(8).hex(),
-                "target_type": ttype,
-                "account_kind": kind,
-                "subject": subject,
-                "display_name": display_name,
-                "cn": cn_val,
-                "sam": sam_val,
-                "upn": upn_val,
-                "dn": dn_val,
-                "email": email_val,
-                "object_guid": obj_guid,
-                "object_sid": obj_sid,
-                "member_count": mcount,
-                "roles": clean_roles,
-                "expiry": clean_expiry,
-                "expires_at_ts": exp_ts,
-                "expires_at": exp_iso,
-                "reason": clean_reason,
-                "granted_by": str(actor_cn or "")[:256],
-                "granted_at": at_iso,
-                "self_grant": bool(self_hit),
-            }
-            if actor_guid:
-                grant["granted_by_guid"] = actor_guid
-            grants = [grant] + list(self.state["grants"])
-            new_state = {
-                "schema_version": 1,
-                "saves": int(self.state.get("saves") or 0) + 1,
-                "grants": grants,
-            }
+            clean_expiry, exp_ts, until = self._expiry_of(expiry, until_ts, cur)
+            grant = self._new_record(ttype, resolved, clean_roles, clean_expiry, exp_ts, until, clean_reason,
+                                     actor_cn, actor_guid, at_iso, self_hit, templates=clean_tpl, controller=controller_of(cfg))
+            if scoped:
+                new_state = self._next_state(template_grants=[grant] + list(self.state.get("template_grants") or []))
+            else:
+                new_state = self._next_state(grants=[grant] + list(self.state["grants"]))
             encoded = self._encode_state(new_state)
             try:
                 self._write_state(new_state, encoded=encoded)
             except OSError:
-                self._notify_groups(self.state["grants"])
+                self._notify_groups()
                 raise
             try:
-                self.audit.append({
-                    "event": "portal_grant_added",
-                    "action": "granted",
-                    "actor": str(actor_cn or ""),
-                    "at": at_iso,
-                    "grant_id": grant["id"],
-                    "target_type": ttype,
-                    "account_kind": kind,
-                    "subject": subject,
-                    "display_name": display_name,
-                    "cn": cn_val,
-                    "sam": sam_val,
-                    "dn": dn_val,
-                    "object_guid": obj_guid,
-                    "object_sid": obj_sid,
-                    "roles": clean_roles,
-                    "expiry": clean_expiry,
-                    "expires_at": exp_iso,
-                    "reason": clean_reason,
-                    "self_grant": bool(self_hit),
-                })
+                rec = self._audit_record(grant, "portal_grant_added", "granted", str(actor_cn or ""), at_iso,
+                                         extra={"expires_at": grant["expires_at"]})
+                self.audit.append(rec)
             except OSError:
                 pass
         if ttype == "group":
-            self._notify_groups(grants)
+            self._notify_groups()
             ad = getattr(cfg, "ad_groups", None) if cfg is not None else None
+            obj_guid = resolved["object_guid"]
             if ad is not None and group_members is not None and obj_guid and read_start is not None and hasattr(ad, "seed_grant_group"):
-                ad.seed_grant_group(obj_guid, dn_val, group_members, at=read_start, name=display_name or subject)
+                ad.seed_grant_group(obj_guid, resolved["dn"], group_members, at=read_start,
+                                    name=resolved["display_name"] or resolved["subject"])
         out = dict(grant)
         if self_warn:
             out["self_grant_warning"] = self_warn
@@ -1201,55 +1376,137 @@ class GrantStore(object):
                 actor_grant_group_hits=actor_grant_group_hits,
             ):
                 raise PermissionError("Admin access is no longer active; grant not removed.")
-            idx = next((i for i, g in enumerate(self.state["grants"]) if g.get("id") == gid), -1)
-            if idx < 0:
-                raise ValueError("Grant not found or already expired.")
             grants = list(self.state["grants"])
-            removed = grants.pop(idx)
-            new_state = {
-                "schema_version": 1,
-                "saves": int(self.state.get("saves") or 0) + 1,
-                "grants": grants,
-            }
+            tgrants = list(self.state.get("template_grants") or [])
+            idx = next((i for i, g in enumerate(grants) if g.get("id") == gid), -1)
+            if idx >= 0:
+                removed = grants.pop(idx)
+            else:
+                idx = next((i for i, g in enumerate(tgrants) if g.get("id") == gid), -1)
+                if idx < 0:
+                    raise ValueError("Grant not found or already expired.")
+                removed = tgrants.pop(idx)
+            new_state = self._next_state(grants, tgrants)
             allow_shrink = self.disk_bytes if self.read_only else None
             encoded = self._encode_state(new_state, allow_shrink_from=allow_shrink)
             try:
                 self._write_state(new_state, encoded=encoded, allow_shrink_from=allow_shrink)
             except OSError:
-                self._notify_groups(self.state["grants"])
+                self._notify_groups()
                 raise
             try:
-                self.audit.append({
-                    "event": "portal_grant_removed",
-                    "action": "removed",
-                    "actor": str(actor_cn or ""),
-                    "at": at_iso,
-                    "grant_id": removed["id"],
-                    "target_type": removed["target_type"],
-                    "account_kind": removed["account_kind"],
-                    "subject": removed["subject"],
-                    "display_name": removed["display_name"],
-                    "cn": removed["cn"],
-                    "sam": removed["sam"],
-                    "dn": removed.get("dn") or "",
-                    "object_guid": removed.get("object_guid") or "",
-                    "object_sid": removed.get("object_sid") or "",
-                    "roles": list(removed["roles"]),
-                    "expiry": removed["expiry"],
-                    "reason": clean_reason,
-                    "self_grant": bool(removed.get("self_grant")),
-                })
+                self.audit.append(self._audit_record(removed, "portal_grant_removed", "removed", str(actor_cn or ""),
+                                                     at_iso, reason=clean_reason))
             except OSError:
                 pass
         if removed.get("target_type") == "group":
-            self._notify_groups(grants)
+            self._notify_groups()
         return dict(removed)
 
-    def matching_grants(self, cfg, cn, role=None, now=None, extra_ids=(), use_ad=True,
-                        include_self_suppressed=False, acct_guid_hint=""):
-        """Return active portal grants applying to signed-in `cn` (optionally filtered to `role`).
-        When portal_access_allow_self_grant is off, a grant gives NOTHING AT ALL (View/Run/Approve/Admin)
-        to the person who made it (direct or via a group grant they made), enforced via grant_effective_roles."""
+    def save_sheet(self, cfg, actor_cn, target, adds, drops, expiry, reason, revision, now=None, until_ts=None):
+        """1.159.0: the person sheet's "Save N changes" - ONE write. adds: [{key, name, run, approve}] -> one new
+        template grant for the picked person (AD-resolved by objectGUID, as any grant); drops: [{grant_id, key, role}] ->
+        that tick taken off that person's template grant (a grant left with no tick is removed). Each change is one audit
+        line. revision: the store's save counter when the sheet was drawn - another change since: refused."""
+        clean_reason = _clean_text(reason, 500)
+        if not clean_reason:
+            raise ValueError("Reason is required to change access.")
+        adds = clean_templates(adds, strict=True) if adds else []
+        if not isinstance(drops, (list, tuple)):
+            raise ValueError("Invalid change list.")
+        clean_drops = []
+        for d in drops:
+            if not isinstance(d, dict):
+                raise ValueError("Invalid change list.")
+            gid = str(d.get("grant_id") or "").strip()
+            key = str(d.get("key") or "").strip()
+            role = str(d.get("role") or "").strip().lower()
+            if not gid or not TEMPLATE_KEY_RE.match(key) or role not in TEMPLATE_ROLES:
+                raise ValueError("Invalid change list.")
+            clean_drops.append((gid, key, role))
+        if not adds and not clean_drops:
+            raise ValueError("No changes to save.")
+        if adds and (not controller_of(cfg) or len(controller_of(cfg)) > MAX_CONTROLLER):
+            raise ValueError("Not saved: the portal's AAP controller address (portal_aap_url) is missing or longer than %d characters." % MAX_CONTROLLER)
+        if until_ts is None:
+            _norm_expiry(expiry)
+        ttype, resolved, group_members, read_start = self._resolve_target(cfg, actor_cn, target)
+        if ttype != "person":
+            raise ValueError("The person sheet is for one person.")
+        self_hit, self_warn = check_self_target_warning(cfg, actor_cn, resolved, skip_limiter=True)
+        actor_dn_cf, actor_guid, actor_ad_ambiguous, all_yml_ad_admin, actor_grant_group_hits = _issuer_ad_context(cfg, actor_cn)
+        person_guid = _guid_str(resolved.get("object_guid"))
+        with self.lock:
+            self._reload_locked()
+            cur = float(self.now_fn() if now is None else now)
+            at_iso = _iso_utc(cur)
+            self.prune_expired(now=cur)
+            if not self._issuer_is_admin_locked(
+                cfg, actor_cn, cur,
+                actor_dn_cf=actor_dn_cf, actor_guid=actor_guid,
+                actor_ad_ambiguous=actor_ad_ambiguous, all_yml_ad_admin=all_yml_ad_admin,
+                actor_grant_group_hits=actor_grant_group_hits,
+            ):
+                raise PermissionError("Admin access is no longer active; changes not saved.")
+            if self.read_only:
+                raise GrantStoreLimitError(max_bytes=self.max_bytes, actual_bytes=self.disk_bytes)
+            if str(revision) != str(int(self.state.get("saves") or 0)):
+                raise ValueError("Access changed since this sheet was drawn. Reload it and review the changes again.")
+            tgrants = [dict(g, templates=[dict(t) for t in g.get("templates") or ()]) for g in self.state.get("template_grants") or []]
+            records = []
+            for gid, key, role in clean_drops:
+                g = next((x for x in tgrants if x.get("id") == gid), None)
+                if g is None:
+                    raise ValueError("A grant on this sheet is gone (removed or expired). Reload the sheet.")
+                if g.get("target_type") != "person" or not person_guid or _guid_str(g.get("object_guid")) != person_guid:
+                    raise ValueError("That grant is not this person's.")
+                if g.get("controller") != controller_of(cfg):
+                    raise ValueError("That grant is for another AAP controller - it is not changed here.")
+                t = next((x for x in g["templates"] if x["key"] == key), None)
+                if t is None or not t.get(role):
+                    raise ValueError("That tick is not on this grant any more. Reload the sheet.")
+                before = [dict(x) for x in g["templates"]]
+                t[role] = False
+                g["templates"] = [x for x in g["templates"] if x.get("run") or x.get("approve")]
+                g["roles"] = template_roles_of(g["templates"])
+                gone = {"key": key, "name": t["name"], "role": role}
+                if g["templates"]:
+                    records.append(self._audit_record(g, "portal_grant_changed", "changed", str(actor_cn or ""), at_iso,
+                                                      reason=clean_reason, extra={"dropped": gone, "templates_before": before}))
+                else:
+                    tgrants = [x for x in tgrants if x.get("id") != gid]
+                    g_rm = dict(g, templates=before, roles=template_roles_of(before))
+                    records.append(self._audit_record(g_rm, "portal_grant_removed", "removed", str(actor_cn or ""), at_iso,
+                                                      reason=clean_reason, extra={"dropped": gone}))
+            new_grant = None
+            if adds:
+                clean_expiry, exp_ts, until = self._expiry_of(expiry, until_ts, cur)
+                new_grant = self._new_record(ttype, resolved, template_roles_of(adds), clean_expiry, exp_ts, until, clean_reason,
+                                             actor_cn, actor_guid, at_iso, self_hit, templates=adds, controller=controller_of(cfg))
+                tgrants.insert(0, new_grant)
+                records.append(self._audit_record(new_grant, "portal_grant_added", "granted", str(actor_cn or ""), at_iso,
+                                                  extra={"expires_at": new_grant["expires_at"]}))
+            new_state = self._next_state(template_grants=tgrants)
+            allow_shrink = self.disk_bytes if (self.read_only and not adds) else None
+            encoded = self._encode_state(new_state, allow_shrink_from=allow_shrink)
+            try:
+                self._write_state(new_state, encoded=encoded, allow_shrink_from=allow_shrink)
+            except OSError:
+                self._notify_groups()
+                raise
+            try:
+                self.audit.append_many(records)
+            except OSError:
+                pass
+        return {"added": dict(new_grant) if new_grant else None, "changes": len(records), "self_grant": bool(self_hit),
+                "self_grant_warning": self_warn}
+
+    def _match_pool(self, cfg, cn, grants, role=None, extra_ids=(), use_ad=True,
+                    include_self_suppressed=False, acct_guid_hint=""):
+        """The grants of `grants` that apply to signed-in `cn` - ONE identity rule for portal-wide and template grants:
+        a person grant with an objectGUID matches only after an AD account read gave that GUID (AD down: no match); one
+        without (a card CN, 1.154.0 rows) matches on the CN; an ambiguous AD account matches neither; a group grant
+        matches only through the AD group read. Self-grant off: a grant gives its maker nothing (grant_effective_roles)."""
         if not cn and not extra_ids:
             return []
         cn_str = str(cn or "").strip()
@@ -1258,7 +1515,6 @@ class GrantStore(object):
             s = str(eid or "").strip()
             if s:
                 ident_cfs.add(s.casefold())
-        grants = self.active_grants(now=now)
         want_role = str(role).strip().lower() if role else None
         if not grants or (want_role and not any(want_role in (g.get("roles") or ()) for g in grants)):
             return []
@@ -1332,6 +1588,43 @@ class GrantStore(object):
             elif not eff_roles:
                 continue
             out.append(dict(g, roles=eff_roles))
+        return out
+
+    def matching_grants(self, cfg, cn, role=None, now=None, extra_ids=(), use_ad=True,
+                        include_self_suppressed=False, acct_guid_hint=""):
+        """Return active PORTAL-WIDE grants applying to signed-in `cn` (optionally filtered to `role`). Template-scoped
+        grants (1.159.0) are never returned here - see matching_template_grants.
+        When portal_access_allow_self_grant is off, a grant gives NOTHING AT ALL (View/Run/Approve/Admin)
+        to the person who made it (direct or via a group grant they made), enforced via grant_effective_roles."""
+        if not cn and not extra_ids:
+            return []
+        return self._match_pool(cfg, cn, self.active_grants(now=now), role=role, extra_ids=extra_ids, use_ad=use_ad,
+                                include_self_suppressed=include_self_suppressed, acct_guid_hint=acct_guid_hint)
+
+    def matching_template_grants(self, cfg, cn, role=None, now=None, extra_ids=(), use_ad=True,
+                                 include_self_suppressed=False, acct_guid_hint=""):
+        """1.159.0: active template-scoped grants applying to `cn` (same identity rule as matching_grants). role: run /
+        approve - only grants with at least one template ticked for it. The caller decides WHICH template (key + name
+        against AAP's current list) - see template_grant_keys."""
+        if not cn and not extra_ids:
+            return []
+        if role and str(role).strip().lower() not in TEMPLATE_ROLES:
+            return []
+        return self._match_pool(cfg, cn, self.active_template_grants(now=now), role=role, extra_ids=extra_ids, use_ad=use_ad,
+                                include_self_suppressed=include_self_suppressed, acct_guid_hint=acct_guid_hint)
+
+    def template_grant_keys(self, cfg, cn, role, now=None):
+        """{template key: [stored template names]} that `cn` holds `role` (run / approve) on through template grants.
+        A grant whose maker is this person gives nothing (self-grant off), as any grant."""
+        role = str(role or "").strip().lower()
+        out = {}
+        here = controller_of(cfg)
+        for g in self.matching_template_grants(cfg, cn, role=role, now=now):
+            if role not in (g.get("roles") or ()) or not here or g.get("controller") != here:
+                continue                          # gate 1590 #1: made for another AAP controller - gives nothing here
+            for t in g.get("templates") or ():
+                if t.get(role):
+                    out.setdefault(t["key"], []).append(t["name"])
         return out
 
     def has_role(self, cfg, role, cn, now=None):
@@ -2317,6 +2610,21 @@ def effective_access(cfg, query, actor_cn="", now=None, limiter=None, raise_on_l
         ) if store else [])
         for r in ROLES
     }
+    # 1.159.0: template-scoped grants (Run / Approve on those templates only) - said, never counted as a portal role
+    tpl_grants = (store.matching_template_grants(cfg, check_cn, now=now, extra_ids=extra_ids, use_ad=not rate_limited,
+                                                 acct_guid_hint=eff_guid) if store is not None else [])
+
+    def _tpl_note(role):
+        names = []
+        for g in tpl_grants:
+            for t in g.get("templates") or ():
+                if t.get(role) and t.get("name") not in names:
+                    names.append(t.get("name"))
+        if not names:
+            return ""
+        shown = ", ".join(names[:5]) + (" +%d more" % (len(names) - 5) if len(names) > 5 else "")
+        return " Template grant: %s on %s only (while AAP still has that template under that name)." % (ROLE_LABELS[role], shown)
+
     suppressed_by_role = {}
     if store is not None and not bool(getattr(cfg, "access_allow_self_grant", False)):
         all_matched = {
@@ -2410,6 +2718,7 @@ def effective_access(cfg, query, actor_cn="", now=None, limiter=None, raise_on_l
                 extra_note, ad_note if getattr(cfg, "requester_groups", None) else "")
     else:
         run_why = " ".join(run_sources)
+    run_why += _tpl_note("run")
 
     # Approve check
     app_sources = []
@@ -2432,6 +2741,7 @@ def effective_access(cfg, query, actor_cn="", now=None, limiter=None, raise_on_l
                 sup_app, ad_note if getattr(cfg, "approver_groups", None) else "")
     else:
         app_why = " ".join(app_sources)
+    app_why += _tpl_note("approve")
 
     allow_self = bool(getattr(cfg, "access_allow_self_grant", False))
 
@@ -2477,4 +2787,5 @@ def effective_access(cfg, query, actor_cn="", now=None, limiter=None, raise_on_l
         },
         "summary": summary,
         "roles": role_rows,
+        "template_grants": [dict(g) for g in tpl_grants],
     }

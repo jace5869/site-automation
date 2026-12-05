@@ -573,6 +573,13 @@ portal_public_url: https://stigman.example.mil/portal/
 ## 720)
 # portal_ops_unmanage_flag_hours: 8
 
+## 1.159.0: groups on Operations > VI & NetApp: a host or datastore whose name holds one of a
+## group's words (split at - _ . , any case; esx-test01 holds test) is shown in that group's band;
+## the first group that matches wins. Example: portal_ops_groups: {Testing: [test, tst], Backup:
+## [bkp, backup]} Groups made on the page (admins) are shared on the portal (ops-groups.json, each
+## change in Activity) and win over these.
+# portal_ops_groups: {}
+
 ## 1.157.0: vCenter / host alarms the site expects (name patterns, * and ?, any case) show as info
 ## "expected" on VI & NetApp - never P1/P2, never a tile colour. Same list as the VMware health
 ## report (vm_health_alarm_info, 1.156.1).

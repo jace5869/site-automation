@@ -228,6 +228,7 @@ if (accApp) {
     if (edNote) {
       edNote.textContent = "Applies immediately and writes an append-only audit log entry.";
     }
+    accApp.dispatchEvent(new CustomEvent("acc-target", { detail: target }));   // 1.159.0: the preview and "Effective now"
     if (adRows) {
       for (const btn of adRows.querySelectorAll(".acc-ad-r")) {
         const active = btn.dataset.adId === String(target.id || "");
@@ -489,5 +490,231 @@ if (accApp) {
         row.hidden = src !== "all" && rsrc !== src;
       }
     });
+  }
+}
+
+// 1.159.0: per-template people - Where switch, the template pick list, the live preview, the expiry date, the person sheet
+if (accApp) {
+  const form = document.querySelector("#acc-grant-form");
+  const right = form;
+  const pick = document.querySelector("#acc-tpl-pick");
+  const foot = document.querySelector("#acc-pick-foot");
+  const grantBtn = document.querySelector("#acc-grant-btn");
+  const pvHost = document.querySelector("#acc-pv-host");
+  const pvName = document.querySelector("#acc-pv-name");
+  const effNow = document.querySelector("#acc-eff-now");
+  const portalPath = accApp.dataset.portalPath || "/portal/";
+  let person = (document.querySelector("#acc-ed-name") || {}).textContent || "";
+  let targetType = (form && form.querySelector('input[name="target_type"]') || {}).value || "person";
+
+  function mk(tag, cls, text) {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text !== undefined && text !== null) n.textContent = String(text);
+    return n;
+  }
+  function where() {
+    const r = form && form.querySelector('input[name="where"]:checked');
+    return r ? r.value : "portal";
+  }
+  function picked() {
+    const out = [];
+    if (!pick) return out;
+    for (const row of pick.querySelectorAll(".acc-pick-row")) {
+      const run = row.querySelector('input[data-pick-role="run"]');
+      const app = row.querySelector('input[data-pick-role="approve"]');
+      const r = Boolean(run && run.checked), a = Boolean(app && app.checked);
+      row.classList.toggle("on", r || a);
+      if (r || a) out.push({ name: row.dataset.pickName, area: row.dataset.pickArea, run: r, approve: a });
+    }
+    return out;
+  }
+  function renderPreview(list) {
+    if (!pvHost) return;
+    const tpl = where() === "templates";
+    const roles = Array.from(form ? form.querySelectorAll('input[name="roles"]:checked') : []).map(x => x.value);
+    const limited = tpl || roles.indexOf("view") < 0;
+    const box = mk("div", "acc-pv");
+    const bar = mk("div", "acc-pv-bar");
+    bar.append(mk("span", "mark", "S"), mk("b", "", "Site portal"));
+    const cur = mk("a", "cur", "Actions");
+    bar.append(cur, mk("a", "", "Jobs"), mk("a", "", "Approvals"), mk("a", "", "My access"));
+    for (const nm of ["Reports", "Operations"]) {
+      const node = mk(limited ? "s" : "a", "", nm);
+      if (limited) node.title = "Needs View on the whole portal";
+      bar.append(node);
+    }
+    bar.append(mk("span", "mono acc-muted acc-nowrap acc-pv-who", person));
+    const body = mk("div", "acc-pv-body");
+    if (tpl) {
+      for (const t of list.slice(0, 8)) {
+        const c = mk("div", "acc-pv-card");
+        const b = mk("b", "", t.name);
+        b.title = t.name;
+        c.append(b, mk("small", "", t.area + " · " + [t.run ? "Run" : "", t.approve ? "Approve" : ""].filter(Boolean).join(" + ")));
+        const btns = mk("div", "acc-pv-btns");
+        if (t.run) btns.append(mk("span", "acc-pv-b pri", "▶ Run"));
+        if (t.approve) btns.append(mk("span", "acc-pv-b", "Approvals"));
+        c.append(btns);
+        body.append(c);
+      }
+      if (list.length > 8) body.append(mk("div", "acc-pv-card more", "+" + (list.length - 8) + " more"));
+      if (!list.length) body.append(mk("p", "acc-muted acc-pv-none", "Tick Run or Approve on a template: its card shows here."));
+    } else {
+      const what = roles.length ? roles.map(r => r[0].toUpperCase() + r.slice(1)).join(", ") : "nothing ticked yet";
+      body.append(mk("p", "acc-muted acc-pv-none", "Whole portal: " + what + ". Run gives every template on the portal (actions.yml who lists excepted)."));
+    }
+    const ft = mk("div", "acc-pv-foot", "Struck-through items are hidden for this person: a template grant gives that template only (its form, launch, jobs, approvals). " +
+      "AD down: a grant picked from AD (matched by objectGUID) and a group grant pause.");
+    box.append(bar, body, ft);
+    pvHost.replaceChildren(box);
+  }
+  function refresh() {
+    const tpl = where() === "templates";
+    if (form) form.classList.toggle("where-tpl", tpl);
+    const list = picked();
+    if (pick) {
+      const counts = {};
+      for (const t of list) counts[t.area] = (counts[t.area] || 0) + 1;
+      for (const n of pick.querySelectorAll(".acc-pick-n")) {
+        const c = counts[n.dataset.areaN] || 0;
+        n.textContent = c ? c + " picked" : "";
+      }
+    }
+    const nr = list.filter(t => t.run).length, na = list.filter(t => t.approve).length;
+    if (foot) {
+      foot.replaceChildren();
+      if (list.length) {
+        foot.append(mk("b", "", list.length + " template" + (list.length === 1 ? "" : "s")), document.createTextNode(" · Run " + nr + " · Approve " + na + " · "));
+      } else {
+        foot.append(document.createTextNode("No template picked · "));
+      }
+      foot.append(mk("span", "acc-muted", "Approve only where the workflow has an approval step"));
+    }
+    if (grantBtn) {
+      grantBtn.textContent = tpl ? (list.length ? "Grant on " + list.length + " template" + (list.length === 1 ? "" : "s") + " →" : "Pick templates first")
+        : "Grant portal access →";
+      grantBtn.disabled = tpl && (!list.length || targetType !== "person" && targetType !== "group");
+    }
+    renderPreview(list);
+  }
+  if (form) {
+    form.addEventListener("change", refresh);
+    form.addEventListener("submit", ev => {
+      if (where() === "templates" && !picked().length) { ev.preventDefault(); refresh(); }
+    });
+  }
+  const pq = document.querySelector("#acc-pick-q");
+  if (pq && pick) {
+    pq.addEventListener("input", () => {
+      const q = pq.value.trim().toLowerCase();
+      for (const row of pick.querySelectorAll(".acc-pick-row")) row.hidden = Boolean(q) && (row.dataset.hay || "").indexOf(q) < 0;
+      for (const ar of pick.querySelectorAll(".acc-pick-area")) {
+        let n = ar.nextElementSibling, any = false;
+        while (n && n.classList.contains("acc-pick-row")) { if (!n.hidden) any = true; n = n.nextElementSibling; }
+        ar.hidden = !any;
+      }
+    });
+  }
+  const pAll = document.querySelector("#acc-pick-all");
+  if (pAll && pick) pAll.addEventListener("click", () => {
+    for (const row of pick.querySelectorAll('.acc-pick-row[data-published="1"]')) {
+      if (row.hidden) continue;
+      const run = row.querySelector('input[data-pick-role="run"]');
+      if (run) run.checked = true;
+    }
+    refresh();
+  });
+  const pClr = document.querySelector("#acc-pick-clear");
+  if (pClr && pick) pClr.addEventListener("click", () => {
+    for (const x of pick.querySelectorAll("input[type=checkbox]")) x.checked = false;
+    refresh();
+  });
+  // expiry date: shown only for "Date..."
+  for (const sel of accApp.querySelectorAll('select[name="expiry"]')) {
+    const scope = sel.closest("form") || accApp;
+    const sync = () => {
+      const on = sel.value === "date";
+      for (const x of scope.querySelectorAll(".acc-until, .acc-until-note")) x.classList.toggle("on", on);
+      const d = scope.querySelector('input[name="until"]');
+      if (d) d.required = on;
+    };
+    sel.addEventListener("change", sync);
+    sync();
+  }
+  accApp.addEventListener("acc-target", async ev => {
+    const t = ev.detail || {};
+    person = t.name || t.subject || "";
+    targetType = t.target_type || "person";
+    if (pvName) pvName.textContent = person;
+    refresh();
+    if (!effNow) return;
+    if (targetType !== "person") { effNow.textContent = "An AD group: each member gets this grant (AD down: it pauses)."; return; }
+    effNow.textContent = "Checking…";
+    try {
+      const q = t.cn || t.sam || t.subject || t.name || "";
+      const resp = await fetch(portalPath + "api/admin/effective-access?q=" + encodeURIComponent(q), { credentials: "same-origin" });
+      const data = await (window.portalResponseJson || function (x) { return x.json(); })(resp);
+      if (!resp.ok) { effNow.textContent = data.error || "Could not check."; return; }
+      const tg = (data.template_grants || []).length;
+      effNow.textContent = (data.summary || "") + (tg ? " Template grants: " + tg + "." : "");
+    } catch (err) {
+      effNow.textContent = "Could not check (" + (err.message || "network") + ").";
+    }
+  });
+  refresh();
+
+  // the person sheet: count the changes, Undo, fold areas, only rows with access
+  const sheet = document.querySelector("#acc-sheet-form");
+  if (sheet) {
+    const n = document.querySelector("#acc-sh-n");
+    const sum = document.querySelector("#acc-sh-sum");
+    const save = document.querySelector("#acc-sh-save");
+    const bar = document.querySelector("#acc-sheet-bar");
+    const count = () => {
+      const changes = [];
+      for (const box of sheet.querySelectorAll('input[name="tick"]')) {
+        const tr = box.closest("tr");
+        const changed = box.checked !== box.defaultChecked;
+        if (tr) tr.classList.toggle("pend", Array.from(tr.querySelectorAll('input[name="tick"]')).some(b => b.checked !== b.defaultChecked));
+        if (changed) {
+          const nm = tr ? (tr.querySelector(".nm") || {}).textContent : "";
+          const role = box.value.split("|")[1] === "approve" ? "Approve" : "Run";
+          changes.push((box.checked ? "+ " : "− ") + role + " on " + nm);
+        }
+      }
+      const k = changes.length;
+      if (n) { n.textContent = k ? k + " change" + (k === 1 ? "" : "s") : "No changes"; n.classList.toggle("on", k > 0); }
+      if (sum) { sum.textContent = k ? changes.slice(0, 3).join(" · ") + (k > 3 ? " · +" + (k - 3) + " more" : "") : "Tick or untick, then save"; sum.title = changes.join("\n"); }
+      if (save && !save.hasAttribute("data-locked")) { save.textContent = k ? "Save " + k + " change" + (k === 1 ? "" : "s") : "Save changes"; save.disabled = !k || save.dataset.ro === "1"; }
+      if (bar) bar.classList.toggle("dirty", k > 0);
+    };
+    if (save && save.disabled) save.dataset.ro = "1";
+    sheet.addEventListener("change", count);
+    sheet.addEventListener("reset", () => setTimeout(count, 0));
+    for (const t of sheet.querySelectorAll(".acc-area-t")) {
+      t.addEventListener("click", () => {
+        const body = t.closest("tbody");
+        const open = t.getAttribute("aria-expanded") !== "false";
+        t.setAttribute("aria-expanded", open ? "false" : "true");
+        t.textContent = (open ? "▸ " : "▾ ") + body.dataset.area;
+        for (const tr of body.querySelectorAll("tr[data-key]")) tr.classList.toggle("acc-hide", open);
+      });
+    }
+    const exp = document.querySelector("#acc-sh-expand");
+    if (exp) exp.addEventListener("click", () => {
+      for (const t of sheet.querySelectorAll(".acc-area-t")) {
+        t.setAttribute("aria-expanded", "true");
+        t.textContent = "▾ " + t.closest("tbody").dataset.area;
+      }
+      for (const tr of sheet.querySelectorAll("tr[data-key]")) tr.classList.remove("acc-hide");
+    });
+    const only = document.querySelector("#acc-sh-only");
+    if (only) only.addEventListener("click", () => {
+      const on = only.getAttribute("aria-pressed") !== "true";
+      only.setAttribute("aria-pressed", on ? "true" : "false");
+      for (const tr of sheet.querySelectorAll("tr[data-key]")) tr.hidden = on && tr.dataset.has !== "1" && !tr.classList.contains("pend");
+    });
+    count();
   }
 }

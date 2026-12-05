@@ -17,6 +17,19 @@
         OpsKit.select(el, options, value, allLabel)           a filter select (chip look) from [{value, label}]
         OpsKit.chip(st, text, title)                          a status chip (ok | warning | critical | unknown | info | src)
         OpsKit.fmt.bytes / dur / time(iso, zone) / ago(sec)   formatting that never gives 0 for "not read" ("?")
+        1.159.0 GROUPS (reusable on any ops-kit page; VI & NetApp is the worked example):
+        OpsKit.groupItems(items, {keyOf, nameOf, stateOf, rules, pageGroups, mode, order})
+                                                              -> [{name, key, source: page|rule|none, items, worst, counts, also, rule, group}]
+                                                              mode none | words | all (words + groups made on the page); order worst | settings.
+                                                              A page group wins over a word rule; the first word rule wins (also: the
+                                                              others it matched); stateOf -> critical | warning | unknown | ok | maint
+                                                              (maint = planned: grey, never raises a group); the rest: "Not grouped".
+        OpsKit.groupHeader(g, h, {open, key, nouns, words, isNew, canFold})  the band header's nodes (caret, name, where it came from,
+                                                              counts, NEW critical, worst chip, Fold/Open) - h(tag, cls, kids, attrs)
+        OpsKit.groupRotator({every, idle})                    TV Mode: one group open at a time, next every N s; a group with
+                                                              anything critical stays open on top, never rotated away; pause on mouse /
+                                                              key, resume after idle s. .tick() each second, .state(groups) -> open set
+        OpsKit.groupWords(name) / OpsKit.groupTry(name, rules, pageGroups, key)  the words of a name; which group a name goes to
      3. COLUMN = {key, label, kind, width, prio, lim, sort, cell, title}
           kind:  name  - cell(row) -> {main, sub, href, title}: main and sub never wrap or break mid-word (ellipsis + tooltip)
                  num | size | dur | date - row[key] formatted, nowrap, tabular numbers (null -> "?")
@@ -391,6 +404,140 @@
     btn.addEventListener("click", function () { api.set(!open); });
     api.refresh();
     return api;
+  };
+
+  // ---------- 1.159.0: groups (bands) ----------
+  var GRANK = {critical: 0, warning: 1, unknown: 2, ok: 3, maint: 4};
+  K.groupWords = function (name) {
+    var out = [];
+    String(name || "").toLowerCase().split(/[-_.\s]+/).forEach(function (w) {
+      if (!w) { return; }
+      out.push(w);
+      var stem = w.replace(/[0-9]+$/, "");
+      if (stem && stem !== w) { out.push(stem); }
+    });
+    return out;
+  };
+  function ruleHits(name, rules) {
+    var ws = K.groupWords(name), hits = [];
+    (rules || []).forEach(function (r) {
+      if ((r.words || []).some(function (w) { return ws.indexOf(w) >= 0; })) { hits.push(r); }
+    });
+    return hits;
+  }
+  K.groupTry = function (name, rules, pageGroups, key) {
+    var pg = (pageGroups || []).filter(function (g) { return key && (g.members || []).indexOf(key) >= 0; })[0];
+    if (pg) { return {group: pg.name, source: "page", also: []}; }
+    var hits = ruleHits(name, rules);
+    if (!hits.length) { return {group: "", source: "none", also: [], words: K.groupWords(name)}; }
+    return {group: hits[0].name, source: "rule", rule: hits[0], also: hits.slice(1).map(function (r) { return r.name; }), words: K.groupWords(name)};
+  };
+  K.groupItems = function (items, o) {
+    var mode = o.mode || "all", rules = o.rules || [], pgs = mode === "all" ? (o.pageGroups || []) : [];
+    if (mode === "none") { return null; }
+    var byName = {}, order = [];
+    function bucket(name, source, extra) {
+      var k = source + ":" + name;
+      if (!byName[k]) {
+        byName[k] = {name: name, key: k, source: source, items: [], counts: {critical: 0, warning: 0, unknown: 0, ok: 0, maint: 0}, also: {},
+                     rule: extra && extra.rule, group: extra && extra.group, worst: "ok", idx: order.length};
+        order.push(byName[k]);
+      }
+      return byName[k];
+    }
+    pgs.forEach(function (g) { bucket(g.name, "page", {group: g}); });
+    rules.forEach(function (r) { bucket(r.name, "rule", {rule: r}); });
+    items.forEach(function (it) {
+      var key = o.keyOf(it), name = o.nameOf(it), st = o.stateOf(it) || "unknown";
+      if (!(st in GRANK)) { st = "unknown"; }
+      var pg = pgs.filter(function (g) { return (g.members || []).indexOf(key) >= 0; })[0];
+      var b, hits = [];
+      if (pg) { b = bucket(pg.name, "page", {group: pg}); }
+      else {
+        hits = ruleHits(name, rules);
+        b = hits.length ? bucket(hits[0].name, "rule", {rule: hits[0]}) : bucket("Not grouped", "none");
+      }
+      b.items.push(it);
+      b.counts[st] += 1;
+      if (hits.length > 1) { b.also[key] = hits.slice(1).map(function (r) { return r.name; }); }
+    });
+    var out = order.filter(function (b) { return b.items.length; });
+    out.forEach(function (b) {
+      var w = "maint";
+      ["critical", "warning", "unknown", "ok"].some(function (s) { if (b.counts[s]) { w = s; return true; } return false; });
+      if (w === "maint" && !b.counts.maint) { w = "ok"; }
+      b.worst = w;
+    });
+    out.sort(function (a, b) {
+      if (a.source === "none" || b.source === "none") { return (a.source === "none") - (b.source === "none"); }    // Not grouped last
+      if ((o.order || "worst") === "worst" && GRANK[a.worst] !== GRANK[b.worst]) { return GRANK[a.worst] - GRANK[b.worst]; }
+      return a.idx - b.idx;
+    });
+    return out;
+  };
+  var WORST_TXT = {critical: "◆ ", warning: "! ", unknown: "? ", ok: "✓ ", maint: "○ "};
+  K.groupHeader = function (g, h, o) {
+    o = o || {};
+    var words = o.words || {critical: "critical", warning: "warn", unknown: "not read", ok: "ok", maint: "planned"};
+    var nouns = o.nouns || ["item", "items"], n = g.items.length;
+    var parts = [n + " " + nouns[n === 1 ? 0 : 1]];
+    ["critical", "warning", "unknown", "ok", "maint"].forEach(function (s) { if (g.counts[s]) { parts.push(g.counts[s] + " " + words[s]); } });
+    var src = g.source === "page" ? (o.sharedText || "your group · shared") :
+      g.source === "rule" ? "settings · words " + (g.rule.words || []).slice(0, 4).join(", ") + ((g.rule.words || []).length > 4 ? "…" : "") : "no rule matched";
+    var srcTitle = g.source === "page" ? "Made on this page by " + ((g.group && g.group.by) || "an admin") + " - shared: everyone (and the wall TV) sees it" :
+      g.source === "rule" ? "From the settings (portal_ops_groups): names holding " + (g.rule.words || []).join(", ") : "No settings word and no page group matched these names";
+    var worstN = g.worst === "maint" ? g.counts.maint : g.counts[g.worst];
+    var worstTxt = (WORST_TXT[g.worst] || "") + worstN + " " + (g.worst === "ok" ? "OK" : (words[g.worst] || g.worst).toUpperCase());
+    var caret = h("button", "ok-band-caret", o.open ? "▾" : "▸", {type: "button", "data-act": "grp-toggle", "data-grp": g.key,
+      "aria-expanded": o.open ? "true" : "false", title: (o.open ? "Fold " : "Open ") + g.name + (o.canFold === false ? " (TV rotation decides)" : "")});
+    var kids = [caret, h("strong", "ok-band-name", g.name, {title: g.name}),
+      h("span", "ok-band-src s-" + g.source, src, {title: srcTitle}),
+      h("span", "ok-band-cnt", parts.join(" · "))];
+    if (o.isNew) { kids.push(h("span", "ok-band-new", "NEW critical · " + o.isNew, {title: "Turned critical while folded"})); }
+    if (o.extra) { kids.push(o.extra); }
+    kids.push(h("span", "ok-band-sp", ""));
+    kids.push(h("span", "ok-pill " + (g.worst === "maint" ? "unknown" : g.worst), worstTxt, {title: "The worst state in this group (critical > warning > not read > ok; planned stays grey)"}));
+    kids.push(h("button", "ok-btn sm", o.open ? "Fold" : "Open", {type: "button", "data-act": "grp-toggle", "data-grp": g.key,
+      title: (o.open ? "Fold " : "Open ") + g.name + " (remembered in this browser)"}));
+    return kids;
+  };
+  K.groupRotator = function (o) {
+    var R = {every: Math.max(5, Math.min(600, parseInt(o.every, 10) || 30)), idle: o.idle || 20, left: 0, i: 0, paused: false, user: false,
+             idleLeft: 0, current: "", list: [], pinned: []};
+    R.left = R.every;
+    R.state = function (groups) {
+      var crit = {}, seen = {};
+      groups.forEach(function (g) { if (g.worst === "critical") { crit[g.key] = true; } });
+      R.pinned = Object.keys(crit);
+      R.list = [];
+      groups.forEach(function (g) { if (!crit[g.key] && !seen[g.key]) { seen[g.key] = true; R.list.push(g.key); } });
+      if (R.list.indexOf(R.current) < 0) { R.current = R.list[R.i % Math.max(1, R.list.length)] || ""; }
+      var open = {};
+      R.pinned.forEach(function (k) { open[k] = true; });
+      if (R.current) { open[R.current] = true; }
+      return open;
+    };
+    R.next = function () {
+      if (!R.list.length) { return ""; }
+      var at = R.list.indexOf(R.current);
+      return R.list[(at + 1) % R.list.length];
+    };
+    R.tick = function () {                       // -> true when the open group changed
+      if (R.user) {
+        R.idleLeft -= 1;
+        if (R.idleLeft <= 0) { R.user = false; }
+        return false;
+      }
+      if (R.paused || R.list.length < 2) { return false; }
+      R.left -= 1;
+      if (R.left > 0) { return false; }
+      R.left = R.every;
+      R.current = R.next();
+      R.i = R.list.indexOf(R.current);
+      return true;
+    };
+    R.touch = function () { R.user = true; R.idleLeft = R.idle; };
+    return R;
   };
 
   window.OpsKit = K;

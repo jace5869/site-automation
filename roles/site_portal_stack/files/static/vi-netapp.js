@@ -783,6 +783,7 @@
           renderContent(false);
           return;
         }
+        if (act.indexOf("grp-") === 0) { grpAct(act, actEl); return; }
         if (act === "perf-mode") {
           var pm = actEl.getAttribute("data-perf-mode");
           if (pm) { ST.perfMode = pm; renderContent(false); }
@@ -1000,6 +1001,295 @@
     });
   }
 
+  /* ---------------- 1.159.0: GROUPS (OpsKit.groupItems / groupHeader / groupRotator) ----------------
+     Hosts and datastores fold into bands: groups made on this page (SHARED on the portal - everyone and the wall TV see
+     them; admins change them, each change is in Activity) win over the settings' word rules (portal_ops_groups); the rest
+     is "Not grouped". TV Mode: one group open at a time, the next every N s (&every=, default 30); a group with anything
+     critical stays open on top and is never rotated away; pause on mouse / key, resume after 20 s idle. */
+  var KIT = window.OpsKit || null;
+  var GROUPS_SRC = ROOT.getAttribute("data-groups-src") || "";
+  var LS_GRP = "sa.vinetapp.grp";
+  var GRP = (function () {
+    var saved = readLsJson(LS_GRP, {});
+    var every = parseInt(QS.get("every") || "", 10);
+    return {
+      on: !!(KIT && GROUPS_SRC),
+      mode: ["none", "words", "all"].indexOf(saved.mode) >= 0 ? saved.mode : "all",
+      order: saved.order === "settings" ? "settings" : "worst",
+      fold: saved.fold && typeof saved.fold === "object" ? saved.fold : {},
+      rules: [], groups: [], revision: 0, canEdit: false, warnings: [], loaded: false, err: "",
+      select: false, picked: {}, newName: "", addTo: "",
+      critSeen: null, newAt: {},
+      rot: KIT ? KIT.groupRotator({every: isNaN(every) ? 30 : every, idle: 20}) : null
+    };
+  })();
+  function grpSave() { writeLs(LS_GRP, {mode: GRP.mode, order: GRP.order, fold: GRP.fold}); }
+  function grpActive() { return GRP.on && GRP.loaded && GRP.mode !== "none"; }
+  function grpRotating() { return grpActive() && ST.tv && !FREEZE && !!GRP.rot; }
+  function hostState(h) { return h.maint ? "maint" : h.state === "down" ? "critical" : h.state === "warn" ? "warning" : h.state === "ok" ? "ok" : "unknown"; }
+  function dsState(ds) { return ds.maint ? "maint" : ({crit: "critical", warn: "warning", ok: "ok"})[ds.sev] || "unknown"; }
+  function grpOf(items, kind) {
+    if (!grpActive()) return null;
+    return KIT.groupItems(items, {
+      keyOf: function (x) { return kind + ":" + x.id; },
+      nameOf: function (x) { return kind === "host" ? (x.short || x.name) : x.name; },
+      stateOf: kind === "host" ? hostState : dsState,
+      rules: GRP.rules, pageGroups: GRP.groups, mode: GRP.mode, order: GRP.order
+    });
+  }
+  var grpOpenSet = null;
+  function grpTrack(groups, stateFn) {
+    /* NEW critical: an item that turned critical since the last read, while its group is folded */
+    var now = Date.now(), seen = {};
+    groups.forEach(function (g) {
+      g.items.forEach(function (x) { if (stateFn(x) === "critical") seen[g.key + "|" + (x.id || "")] = 1; });
+    });
+    if (GRP.critSeen) {
+      Object.keys(seen).forEach(function (k) { if (!GRP.critSeen[k]) GRP.newAt[k.split("|")[0]] = now; });
+    }
+    GRP.critSeen = Object.assign(GRP.critSeen || {}, seen);
+  }
+  function grpIsOpen(g) {
+    if (grpRotating()) return !!(grpOpenSet && grpOpenSet[g.key]);
+    return !GRP.fold[g.key];
+  }
+  function grpNewText(g, open) {
+    var at = GRP.newAt[g.key];
+    if (!at || open || g.worst !== "critical") return "";
+    var m = Math.floor((Date.now() - at) / 60000);
+    return m > 60 ? "" : (m < 1 ? "now" : m + "m");
+  }
+  function grpPick(key, label) {
+    if (!GRP.select) return null;
+    var on = !!GRP.picked[key];
+    return el("label", "ok-pick", [el("input", "", null, {type: "checkbox", checked: on, "data-act": "grp-pick", "data-pick": key, "data-pick-label": label,
+      "aria-label": "Select " + label + " to group"}), "select"], {"data-vn-key": "pick:" + key + ":" + (on ? 1 : 0), title: "Select to put it in a group"});
+  }
+  function grpAlso(g, key) {
+    var also = g && g.also && g.also[key];
+    return also && also.length ? el("span", "ok-also", "also " + also.join(", "), {title: "Its name matches these settings groups too; the first rule wins"}) : null;
+  }
+  var HOST_WORDS = {critical: "down", warning: "warn", unknown: "not read", ok: "ok", maint: "planned"};
+  var DS_WORDS = {critical: "over crit", warning: "over warn", unknown: "not read", ok: "ok", maint: "planned"};
+  function grpBand(panel, g, nouns, words, body) {
+    var open = grpIsOpen(g);
+    var hdr = KIT.groupHeader(g, el, {open: open, nouns: nouns, words: words, isNew: grpNewText(g, open), canFold: !grpRotating(),
+      sharedText: "your group · shared"});
+    return el("section", "ok-band w-" + g.worst + (open ? "" : " folded"), [
+      el("div", "ok-band-hd", hdr),
+      open ? el("div", "ok-band-bd", body(g), {"data-vn-key": panel + ":bd:" + g.key}) : null
+    ], {"data-vn-key": panel + ":band:" + g.key + ":" + (open ? 1 : 0), "aria-label": g.name + " group"});
+  }
+  function grpBandRow(panel, g, nouns, words, cols) {
+    var open = grpIsOpen(g);
+    var hdr = KIT.groupHeader(g, el, {open: open, nouns: nouns, words: words, isNew: grpNewText(g, open), canFold: !grpRotating()});
+    return el("tr", "ok-band-tr w-" + g.worst + (open ? "" : " folded"), [el("td", "", [el("div", "ok-band-hd", hdr)], {colSpan: String(cols)})],
+      {"data-vn-key": panel + ":bandrow:" + g.key + ":" + (open ? 1 : 0)});
+  }
+  function grpBar() {
+    if (!GRP.on) return null;
+    var seg = function (act, cur, opts) {
+      return el("div", "ok-seg", opts.map(function (o) {
+        return el("button", "", o[1], {type: "button", "data-act": act, "data-v": o[0], "aria-pressed": cur === o[0] ? "true" : "false", title: o[2]});
+      }), {role: "group"});
+    };
+    var kids = [
+      el("span", "lb", "Group by"),
+      seg("grp-mode", GRP.mode, [["none", "None", "No groups: the page as before"], ["words", "Name words", "Only the settings' word rules (portal_ops_groups)"],
+        ["all", "Words + your groups", "Groups made on this page (shared) first, then the word rules"]]),
+      el("span", "lb", "Order"),
+      seg("grp-order", GRP.order, [["worst", "Worst first", "Groups with the worst state on top"], ["settings", "Settings order", "As listed: page groups, then the settings' rules"]]),
+      el("button", "ok-btn" + (GRP.select ? " on" : ""), (GRP.select ? "☑ " : "☐ ") + "Select to group", {type: "button", "data-act": "grp-select",
+        "aria-pressed": GRP.select ? "true" : "false", disabled: GRP.canEdit && grpActive() ? null : true,
+        title: GRP.canEdit ? "Tick hosts or datastores, then add them to a group (shared: everyone sees it)" : "Only portal admins change the shared groups"}),
+      el("button", "ok-btn", "Edit groups…", {type: "button", "data-act": "grp-edit", title: "The settings' numbered rules, Try a name, and the groups made here"}),
+      el("button", "ok-btn", "Fold all", {type: "button", "data-act": "grp-foldall", title: "Fold or open every group (remembered in this browser)", disabled: grpActive() && !grpRotating() ? null : true})
+    ];
+    if (GRP.err) kids.push(el("span", "ok-gwarn", GRP.err));
+    else if (GRP.warnings.length) kids.push(el("span", "ok-gwarn", "⚠ " + GRP.warnings[0] + (GRP.warnings.length > 1 ? " (+" + (GRP.warnings.length - 1) + ")" : ""), {title: GRP.warnings.join("\n")}));
+    if (grpRotating()) {
+      var R = GRP.rot, nxt = R.next(), nm = grpNameOf(nxt);
+      var paused = R.paused || R.user;
+      var txt = R.list.length < 2 ? "TV · " + (R.list.length ? "one group to show" : "only critical groups open") :
+        (paused ? (R.paused ? "Rotation paused" : "Paused while you use the page · resumes after " + Math.max(0, R.idleLeft) + " s idle") :
+         "Rotating · next: " + nm + " in " + R.left + " s");
+      var pct = R.list.length < 2 || paused ? 0 : Math.round(100 * (R.every - R.left) / R.every);
+      var bar = el("span", "ok-rot-bar", [el("i", "vn-w-p" + Math.max(0, Math.min(100, Math.round(pct / 5) * 5)))]);
+      kids.push(el("span", "ok-rot" + (paused ? " paused" : ""), [el("span", "", txt, {id: "vn-grp-rot-txt"}), bar,
+        el("button", "ok-btn sm", R.paused ? "▶ Resume" : "❚❚ Pause", {type: "button", "data-act": "grp-rot-pause",
+          title: "Pause or resume the group rotation (critical groups always stay open)"})], {id: "vn-grp-rot", "aria-live": "off"}));
+    }
+    return el("div", "ok-gbar", kids, {"data-vn-key": "grp:bar", role: "toolbar", "aria-label": "Groups"});
+  }
+  var grpNames = {};
+  function grpNameOf(key) { return grpNames[key] || "the next group"; }
+  function grpSelBar() {
+    if (!GRP.select) return null;
+    var keys = Object.keys(GRP.picked);
+    if (!keys.length) return el("div", "ok-selbar", [el("b", "", "Select to group"), el("span", "names", "Tick hosts or datastores (the “select” box on each)."),
+      el("button", "ok-btn", "Done", {type: "button", "data-act": "grp-cancel", title: "Stop selecting"})], {"data-vn-key": "grp:selbar:0"});
+    var names = keys.map(function (k) { return GRP.picked[k]; });
+    var pg = GRP.groups.filter(function (g) { return g.page === "vi-netapp"; });
+    var sel = el("select", "ok-btn", [el("option", "", "Add to group…", {value: ""})].concat(pg.map(function (g) {
+      return el("option", "", g.name, {value: g.id});
+    })), {"data-act-change": "grp-addto", "aria-label": "Add to an existing group", disabled: pg.length ? null : true,
+          title: pg.length ? "Move the selection into a group made here" : "No group made here yet: make a new one"});
+    return el("div", "ok-selbar", [
+      el("b", "", keys.length + " selected"), el("span", "names", names.join(", "), {title: names.join(", ")}),
+      sel, el("button", "ok-btn", "Add", {type: "button", "data-act": "grp-add", disabled: pg.length ? null : true, title: "Add the selection to the group picked"}),
+      el("input", "", null, {type: "text", id: "vn-grp-new", maxlength: "60", placeholder: "New group name", "aria-label": "New group name"}),
+      el("button", "ok-btn on", "New group…", {type: "button", "data-act": "grp-new", title: "Make a shared group of the selection (everyone sees it; in Activity)"}),
+      el("span", "vn-muted", "They move together from now on · shared on the portal"),
+      el("button", "ok-btn", "Cancel", {type: "button", "data-act": "grp-cancel", title: "Clear the selection"})
+    ], {"data-vn-key": "grp:selbar:1"});
+  }
+  function grpFetch() {
+    if (!GRP.on) return;
+    fetch(GROUPS_SRC, {credentials: "same-origin"}).then(function (r) {
+      return readResponseJson(r).then(function (d) { if (!r.ok) throw new Error((d && d.error) || ("HTTP " + r.status)); return d; });
+    }).then(function (d) {
+      GRP.rules = Array.isArray(d.rules) ? d.rules : [];
+      GRP.groups = Array.isArray(d.groups) ? d.groups : [];
+      GRP.revision = d.revision || 0;
+      GRP.canEdit = !!d.can_edit;
+      GRP.warnings = Array.isArray(d.warnings) ? d.warnings : [];
+      GRP.loaded = true;
+      GRP.err = "";
+      if (!GRP.canEdit) GRP.select = false;
+      renderContent(false);
+    }).catch(function (e) {
+      GRP.err = "Groups not read (" + String((e && e.message) || e) + ") - the page shows no groups";
+      renderContent(false);
+    });
+  }
+  function grpPost(body, done) {
+    body.revision = GRP.revision;
+    body.page = "vi-netapp";
+    fetch(GROUPS_SRC, {method: "POST", credentials: "same-origin", headers: {"Content-Type": "application/json", "X-Portal-Token": csrfToken()},
+      body: JSON.stringify(body)}).then(function (r) {
+      return readResponseJson(r).then(function (d) { return {ok: r.ok, d: d}; });
+    }).then(function (res) {
+      if (!res.ok) { showToast((res.d && res.d.error) || "Not saved"); grpFetch(); return; }
+      GRP.groups = res.d.groups || [];
+      GRP.revision = res.d.revision || 0;
+      showToast("Saved for everyone: " + (res.d.done || "groups changed"));
+      if (done) done();
+      renderContent(false);
+      if (UI.grpDlg && UI.grpDlg.open) grpDialog();
+    }).catch(function (e) { showToast("Not saved (" + String((e && e.message) || e) + ")"); });
+  }
+  function grpDialog() {
+    var dlg = UI.grpDlg;
+    if (!dlg) {
+      dlg = el("dialog", "ok-gdlg", null, {"aria-label": "Edit groups"});
+      ROOT.appendChild(dlg);
+      UI.grpDlg = dlg;
+      dlg.addEventListener("click", function (ev) {
+        var b = ev.target.closest("[data-gd]");
+        if (!b) { if (ev.target === dlg) dlg.close(); return; }
+        var a = b.getAttribute("data-gd"), id = b.getAttribute("data-id");
+        if (a === "close") dlg.close();
+        if (a === "rename") {
+          var inp = dlg.querySelector('input[data-rename="' + id + '"]');
+          if (inp && inp.value.trim()) grpPost({op: "rename", id: id, name: inp.value.trim()});
+        }
+        if (a === "delete") {
+          var g = GRP.groups.filter(function (x) { return x.id === id; })[0];
+          if (g && window.confirm("Delete the shared group " + g.name + "? Its members go back to the word rules (in Activity).")) grpPost({op: "delete", id: id});
+        }
+        if (a === "remove") grpPost({op: "remove", id: id, members: [b.getAttribute("data-m")]});
+      });
+      dlg.addEventListener("input", function (ev) {
+        if (ev.target.id !== "ok-try-in") return;
+        var out = dlg.querySelector("#ok-try-out"), v = ev.target.value.trim();
+        if (!v) { out.textContent = "Type a host or datastore name."; return; }
+        var r = KIT.groupTry(v, GRP.rules, [], "");
+        out.textContent = r.group ? "→ " + r.group + " (rule " + (GRP.rules.indexOf(r.rule) + 1) + ", word " +
+          r.rule.words.filter(function (w) { return r.words.indexOf(w) >= 0; }).join(", ") + ")" + (r.also.length ? " · also matches " + r.also.join(", ") + " (first rule wins)" : "")
+          : "→ Not grouped (words: " + (r.words || []).join(", ") + ")";
+      });
+    }
+    var items = allHosts().map(function (h) { return {k: "host", n: h.short || h.name}; }).concat(((ST.data && ST.data.datastores) || []).map(function (d) { return {k: "ds", n: d.name}; }));
+    var rules = GRP.rules.length ? el("ol", "ok-rules", GRP.rules.map(function (r) {
+      var n = items.filter(function (x) { var t = KIT.groupTry(x.n, GRP.rules, [], ""); return t.group === r.name; }).length;
+      return el("li", "", [el("span", "", [el("b", "", r.name), el("div", "w", "words: " + r.words.join(", "))]), el("span", "n", n + " match now")]);
+    })) : el("p", "vn-muted", "No word rules in the settings (portal_ops_groups). Example: {Testing: [test, tst], Backup: [bkp, backup]}.");
+    var mine = GRP.groups.length ? el("ul", "ok-mine", GRP.groups.map(function (g) {
+      return el("li", "", [
+        el("b", "", g.name), el("span", "m", g.members.length + " member" + (g.members.length === 1 ? "" : "s") + " · " + g.members.map(function (m) { return m.replace(/^(host|ds):[^:]*:/, ""); }).join(", "),
+          {title: g.members.join("\n")}),
+        GRP.canEdit ? el("input", "", null, {type: "text", maxlength: "60", value: g.name, "data-rename": g.id, "aria-label": "New name for " + g.name}) : null,
+        GRP.canEdit ? el("button", "ok-btn", "Rename", {type: "button", "data-gd": "rename", "data-id": g.id}) : null,
+        GRP.canEdit ? el("button", "ok-btn", "Delete", {type: "button", "data-gd": "delete", "data-id": g.id, title: "Delete this shared group"}) : null
+      ]);
+    })) : el("p", "vn-muted", "No group made here yet. Use “Select to group” on the page.");
+    dlg.replaceChildren(
+      el("div", "ok-gdlg-hd", [el("h2", "", "Edit groups"), el("button", "ok-btn", "Close", {type: "button", "data-gd": "close"})]),
+      el("div", "ok-gdlg-bd", [
+        el("h3", "", "1. Groups made on this page · shared on the portal" + (GRP.canEdit ? "" : " (read-only: portal admins change them)")),
+        mine,
+        el("h3", "", "2. Word rules from the settings (portal_ops_groups) · the first rule a name matches wins"),
+        rules,
+        el("h3", "", "Try a name"),
+        el("div", "ok-try", [el("input", "", null, {type: "text", id: "ok-try-in", placeholder: "e.g. esx-test-bkp01", "aria-label": "Try a name"}),
+          el("span", "ok-try-out", "Type a host or datastore name.", {id: "ok-try-out", "aria-live": "polite"})]),
+        el("p", "vn-muted", "Names split at - _ . (any case); a word with digits at the end counts without them too (bkp01 → bkp). " +
+          "Groups made on the page win over the word rules. Planned maintenance stays grey and never raises a group.")
+      ])
+    );
+    if (!dlg.open) { try { dlg.showModal(); } catch (e) { dlg.setAttribute("open", ""); } }
+  }
+  function grpPrepare(groupsList) {
+    /* one pass per render: names for the rotation chip, the NEW-critical tracking, the TV open set */
+    groupsList.forEach(function (g) { grpNames[g.key] = g.name; });
+    if (grpRotating()) grpOpenSet = GRP.rot.state(groupsList);
+  }
+  function grpTvTick() {
+    if (!grpRotating()) return;
+    if (GRP.rot.tick()) renderContent(false);
+    else {
+      var bar = grpBar();
+      var cur = document.querySelector('[data-vn-key="grp:bar"]');
+      if (bar && cur) patchNode(cur, bar, false);
+    }
+  }
+  document.addEventListener("mousemove", function () { if (grpRotating()) GRP.rot.touch(); }, {passive: true});
+  document.addEventListener("keydown", function () { if (grpRotating()) GRP.rot.touch(); });
+  document.addEventListener("pointerdown", function () { if (grpRotating()) GRP.rot.touch(); }, {passive: true});
+
+  function grpAct(act, b) {
+    var v = b.getAttribute("data-v");
+    if (act === "grp-mode" && v) { GRP.mode = v; grpSave(); if (v === "none") { GRP.select = false; GRP.picked = {}; } }
+    else if (act === "grp-order" && v) { GRP.order = v; grpSave(); }
+    else if (act === "grp-toggle") {
+      var k = b.getAttribute("data-grp");
+      if (grpRotating()) { GRP.rot.touch(); showToast("TV Mode: the rotation opens the groups (move the mouse = pause)"); return; }
+      if (k) { GRP.fold[k] = !GRP.fold[k]; if (!GRP.fold[k]) delete GRP.newAt[k]; grpSave(); }
+    } else if (act === "grp-foldall") {
+      var keys = Object.keys(grpNames), anyOpen = keys.some(function (k2) { return !GRP.fold[k2]; });
+      keys.forEach(function (k2) { GRP.fold[k2] = anyOpen; });
+      grpSave();
+    } else if (act === "grp-select") { GRP.select = !GRP.select; if (!GRP.select) GRP.picked = {}; }
+    else if (act === "grp-cancel") { GRP.select = false; GRP.picked = {}; }
+    else if (act === "grp-pick") {
+      var pk = b.getAttribute("data-pick");
+      if (b.checked) GRP.picked[pk] = b.getAttribute("data-pick-label") || pk; else delete GRP.picked[pk];
+    } else if (act === "grp-edit") { grpDialog(); return; }
+    else if (act === "grp-rot-pause") { GRP.rot.paused = !GRP.rot.paused; GRP.rot.user = false; }
+    else if (act === "grp-new") {
+      var inp = document.getElementById("vn-grp-new"), nm = inp ? inp.value.trim() : "";
+      if (!nm) { showToast("Type a name for the new group"); if (inp) inp.focus(); return; }
+      grpPost({op: "create", name: nm, members: Object.keys(GRP.picked)}, function () { GRP.picked = {}; GRP.select = false; });
+      return;
+    } else if (act === "grp-add") {
+      var sel = document.querySelector('[data-act-change="grp-addto"]');
+      if (!sel || !sel.value) { showToast("Pick a group to add to"); return; }
+      grpPost({op: "add", id: sel.value, members: Object.keys(GRP.picked)}, function () { GRP.picked = {}; GRP.select = false; });
+      return;
+    }
+    renderContent(false);
+  }
+
   /* ---------------- TAB 1: OVERVIEW ---------------- */
   function renderOverview() {
     var d = ST.data;
@@ -1105,8 +1395,15 @@
     /* Combined v2 + v3 Alert Workspace */
     var alertPanel = buildAlertWorkspace(filteredAlerts);
 
-    /* ESXi Fleet Gauges & Sparklines (Read-Only) */
-    var hostCards = hosts.length ? hosts.map(function (h) {
+    /* ESXi Fleet Gauges & Sparklines (Read-Only); 1.159.0: folded into group bands */
+    var hostGroups = grpOf(hosts, "host");
+    var hostGroupOf = {};
+    if (hostGroups) {
+      grpTrack(hostGroups, hostState);
+      grpPrepare(hostGroups);
+      hostGroups.forEach(function (g) { g.items.forEach(function (h) { hostGroupOf[h.id] = g; }); });
+    }
+    function hostCard(h) {
       var stChip = h.maint ? chip("maint", "◆ PLANNED MAINT (GREY)") :
         h.state === "down" ? chip("crit", "● DOWN" + (h.down_age ? " (" + h.down_age + ")" : "")) :
         h.state === "warn" ? chip("warn", "! WARN") :
@@ -1118,12 +1415,14 @@
         h.maint && h.maint_reason ? chip("maint", h.maint_reason + " (0 alarms)") : null,
         h.unmanaged ? chip(h.unmanaged.flagged ? "warn" : "maint", "Unmanaged " + (h.unmanaged.left_text || "")) : null
       ].filter(Boolean);
-      return el("article", "vn-host-card st-" + (h.state || "unknown"), [
+      var pk = "host:" + h.id;
+      return el("article", "vn-host-card st-" + (h.state || "unknown") + (GRP.picked[pk] ? " ok-picked" : ""), [
         el("div", "vn-between", [
           el("div", "", [
-            el("div", "vn-host-name", [el("span", "", h.short), stChip]),
+            el("div", "vn-host-name", [el("span", "", h.short), stChip, grpAlso(hostGroupOf[h.id], pk)]),
             el("div", "vn-host-sub", [h.cluster, h.ip, h.vm_count + " VMs", h.build].filter(Boolean).join(" · "))
-          ])
+          ]),
+          grpPick(pk, h.short || h.name)
         ]),
         el("div", "vn-gauges-row", [
           gaugeSvg(h.cpu, lim.cpu[0], lim.cpu[1], "CPU", h.maint, h.state === "down"),
@@ -1145,7 +1444,13 @@
           })
         ])
       ], {"data-vn-key": "host-card:" + h.id});
-    }) : [el("p", "vn-muted", "No ESXi hosts match the current filter.", {"data-vn-key": "host:empty"})];
+    }
+    var hostCards = hosts.length ? hosts.map(hostCard) : [el("p", "vn-muted", "No ESXi hosts match the current filter.", {"data-vn-key": "host:empty"})];
+    var hostBody = hostGroups && hosts.length ? hostGroups.map(function (g) {
+      return grpBand("ov-hosts", g, ["host", "hosts"], HOST_WORDS, function (gg) {
+        return el("div", "vn-host-grid", gg.items.map(hostCard), {"data-vn-key": "ov:host-grid:" + gg.key});
+      });
+    }) : [el("div", "vn-host-grid", hostCards, {"data-vn-key": "ov:host-grid"})];
 
     var vmwLim = (d.vmware && d.vmware.limits) || (hosts[0] && hosts[0].limits) || {cpu: [80, 92], mem: [85, 95]};
     var sparkWinHdr = (d.vmware && d.vmware.spark_window) ? (" (" + d.vmware.spark_window + ")") : "";
@@ -1154,10 +1459,11 @@
         el("h2", "", "ESXi Fleet Gauges & Sparklines" + sparkWinHdr),
         el("div", "vn-panel-meta", [
           chip("", "CPU " + Math.round(vmwLim.cpu[0]) + "/" + Math.round(vmwLim.cpu[1]) + "% · Mem " + Math.round(vmwLim.mem[0]) + "/" + Math.round(vmwLim.mem[1]) + "%"),
+          hostGroups ? chip("", hostGroups.length + " group" + (hostGroups.length === 1 ? "" : "s") + " · " + hosts.length + " hosts") : null,
           el("button", "vn-btn sm", "Full VMware View →", {type: "button", "data-act": "goto-tab", "data-goto-tab": "vmware", title: "Open VMware tab"})
         ])
       ]),
-      el("div", "vn-panel-bd", [el("div", "vn-host-grid", hostCards, {"data-vn-key": "ov:host-grid"})])
+      el("div", "vn-panel-bd", hostBody, {"data-vn-key": "ov:hosts-bd:" + (hostGroups ? "g" : "n")})
     ], {"data-vn-key": "panel:hosts"});
 
     /* Bottom Preview: Hot Datastores & Aggregates + Top Blast Radius */
@@ -1220,7 +1526,9 @@
     return el("div", "vn-stack", [
       metro,
       alertPanel,
+      grpBar(),
       hostsPanel,
+      grpSelBar(),
       el("div", "vn-grid2", [capPanel, wbPanel], {"data-vn-key": "ov:bot2"})
     ], {"data-vn-key": "tab:overview"});
   }
@@ -1275,7 +1583,14 @@
 
     /* 2. ESXi Hosts -> Datastores -> VMs with LIVE-ONLY ONTAP "Backed by" (A1: plain expand link, A2: "Not verified") */
     var hierRows = [];
-    hosts.forEach(function (h) {
+    var viGroups = grpOf(hosts, "host");
+    var viGroupOf = {};
+    if (viGroups) {
+      grpTrack(viGroups, hostState);
+      grpPrepare(viGroups);
+      viGroups.forEach(function (g) { g.items.forEach(function (h) { viGroupOf[h.id] = g; }); });
+    }
+    function pushHostRows(h) {
       var isOpen = !!ST.openHosts[h.id] || !!ST.q;
       var stChip = h.maint ? chip("maint", "Planned Maint") :
         h.state === "down" ? chip("crit", h.raw_state === "disconnected" ? "Disconnected" : "Not Responding") :
@@ -1287,6 +1602,7 @@
         el("td", "", [
           el("strong", "vn-mono", h.name),
           h.build_drift ? el("span", "", [" ", chip("warn", "Drift")]) : null,
+          grpAlso(viGroupOf[h.id], "host:" + h.id), GRP.select ? el("div", "", [grpPick("host:" + h.id, h.short || h.name)]) : null,
           sub2([h.cluster, h.ip, h.build].filter(Boolean).join(" · "))
         ]),
         el("td", "num", [
@@ -1362,7 +1678,15 @@
           : el("span", "vn-muted", "No datastores mounted on this host.");
         hierRows.push(el("tr", "vn-sub-row", [el("td", "", [subTbl], {colSpan: "4"})], {"data-vn-key": "hsub:" + h.id}));
       }
-    });
+    }
+    if (viGroups) {
+      viGroups.forEach(function (g) {
+        hierRows.push(grpBandRow("vi-hosts", g, ["host", "hosts"], HOST_WORDS, 4));
+        if (grpIsOpen(g)) g.items.forEach(pushHostRows);
+      });
+    } else {
+      hosts.forEach(pushHostRows);
+    }
 
     var hierPanel = el("div", "vn-panel", [
       el("div", "vn-panel-hd", [
@@ -1388,21 +1712,32 @@
       ])
     ], {"data-vn-key": "vi:hier"});
 
-    /* 3. Datastores Days-to-Full + ESXi Build Drift vs Majority */
+    /* 3. Datastores Days-to-Full + ESXi Build Drift vs Majority; 1.159.0: datastores fold into the same groups */
+    var dsGroups = grpOf(dss, "ds");
+    var dsGroupOf = {};
+    if (dsGroups) {
+      grpTrack(dsGroups, dsState);
+      grpPrepare(viGroups ? viGroups.concat(dsGroups) : dsGroups);
+      dsGroups.forEach(function (g) { g.items.forEach(function (x) { dsGroupOf[x.id] = g; }); });
+    }
+    function dsItem(ds) {
+      var pk = "ds:" + ds.id;
+      return el("div", "vn-cap-item" + (GRP.picked[pk] ? " ok-picked" : ""), [
+        el("div", "vn-between", [
+          el("span", "", [el("strong", "vn-mono", ds.name), el("span", "vn-muted", " (" + ds.type + ")"), grpAlso(dsGroupOf[ds.id], pk)]),
+          el("span", "vn-row", [chip(ds.sev, (ds.days_text || "—") + (ds.growth_text && ds.growth_text !== "—" ? " · " + ds.growth_text : "")), grpPick(pk, ds.name)])
+        ]),
+        meterBox(ds.used_pct, ds.warn || 85, ds.crit || 95, ds.sev, ds.free_text + " free of " + ds.size_text + " · lim " + Math.round(ds.warn || 85) + "/" + Math.round(ds.crit || 95) + "%")
+      ], {"data-vn-key": "vi-dsf:" + ds.id});
+    }
     var dsForecastPanel = el("div", "vn-panel", [
       el("div", "vn-panel-hd", [
         el("h2", "", "Datastores Days-to-Full Forecast"),
         el("div", "vn-panel-meta", [chip("", "Limits: " + Math.round(vmw.ds_warn || 85) + "% warn / " + Math.round(vmw.ds_crit || 95) + "% crit")])
       ]),
-      el("div", "vn-panel-bd", dss.length ? dss.map(function (ds) {
-        return el("div", "vn-cap-item", [
-          el("div", "vn-between", [
-            el("span", "", [el("strong", "vn-mono", ds.name), el("span", "vn-muted", " (" + ds.type + ")")]),
-            chip(ds.sev, (ds.days_text || "—") + (ds.growth_text && ds.growth_text !== "—" ? " · " + ds.growth_text : ""))
-          ]),
-          meterBox(ds.used_pct, ds.warn || 85, ds.crit || 95, ds.sev, ds.free_text + " free of " + ds.size_text + " · lim " + Math.round(ds.warn || 85) + "/" + Math.round(ds.crit || 95) + "%")
-        ], {"data-vn-key": "vi-dsf:" + ds.id});
-      }) : [el("p", "vn-muted", "No datastores read.")])
+      el("div", "vn-panel-bd", dss.length ? (dsGroups ? dsGroups.map(function (g) {
+        return grpBand("vi-dsf", g, ["datastore", "datastores"], DS_WORDS, function (gg) { return gg.items.map(dsItem); });
+      }) : dss.map(dsItem)) : [el("p", "vn-muted", "No datastores read.")], {"data-vn-key": "vi:dsf-bd:" + (dsGroups ? "g" : "n")})
     ], {"data-vn-key": "vi:dsf"});
 
     var buildBaseTxt = vmw.build_baseline ? ("Majority: " + vmw.build_baseline + " (" + vmw.build_majority_count + "/" + vmw.build_total_with_ver + ")") : "No build baseline read";
@@ -1488,7 +1823,9 @@
 
     return el("div", "vn-stack", [
       clPanel,
+      grpBar(),
       hierPanel,
+      grpSelBar(),
       el("div", "vn-grid2", [dsForecastPanel, driftPanel], {"data-vn-key": "vi:g1"}),
       el("div", "vn-grid2", [alarmsPanel, orphanPanel], {"data-vn-key": "vi:g2"})
     ], {"data-vn-key": "tab:vmware"});
@@ -2155,6 +2492,7 @@
         }
         ST.appliedSeq = seq;
         done();
+        grpFetch();                     /* 1.159.0: the shared groups too (the wall TV picks up a change within one refresh) */
         if (manual) showToast("Refreshed VI & NetApp telemetry");
       })
       .catch(function (err) {
@@ -2179,6 +2517,7 @@
 
   if (!FREEZE) {
     setInterval(function () {
+      grpTvTick();
       if (!ST.paused) {
         ST.countdown = ST.countdown <= 1 ? 45 : (ST.countdown - 1);
         if (ST.countdown === 45) fetchData(false);

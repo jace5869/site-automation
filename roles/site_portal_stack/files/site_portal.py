@@ -102,6 +102,10 @@ try:
 except ImportError:
     ops_match = None
 try:
+    import ops_groups  # noqa: E402  1.159.0: dashboard groups (word rules + shared page groups)
+except ImportError:
+    ops_groups = None
+try:
     import ops_model  # noqa: E402  1.150.0: ANCC Operations (VI & NetApp) model & per-tile/alert feedback store
 except ImportError:
     ops_model = None
@@ -815,6 +819,9 @@ class Config(object):
         self.wall_cockpit_seconds = max(5, min(300, _cs))
         self.operations = flag(g("PORTAL_OPERATIONS", "1"))
         self.ops_actions = flag(g("PORTAL_OPS_ACTIONS", "0"))
+        # 1.159.0: portal_ops_groups - word rules for the dashboard groups (a bad value: a warning on the page, never a crash)
+        self.ops_groups, self.ops_groups_warnings = (ops_groups.parse_rules(e.get("PORTAL_OPS_GROUPS"))
+                                                     if ops_groups is not None else ([], []))
         # 1.150.0: ANCC Operations (VI & NetApp) AAP action templates & unmanaged governance flag hours
         self.ops_unmanage_template = str(g("PORTAL_OPS_UNMANAGE_TEMPLATE", "SolarWinds - unmanage / re-manage hosts")).strip() or "SolarWinds - unmanage / re-manage hosts"
         self.ops_maint_template = str(g("PORTAL_OPS_MAINT_TEMPLATE", "VMware - host maintenance mode")).strip() or "VMware - host maintenance mode"
@@ -968,8 +975,35 @@ class Config(object):
                     for group, attribute in self.ad_groups.group_matches("templates", cn, names):
                         yield key, group, attribute
 
+    def template_grant_keys(self, cn, role):
+        """1.159.0: {template key: AAP's current name} of the templates this card holds `role` (run / approve) on through
+        a live template grant (Admin > Access, "Only these templates") - only those AAP still lists under the name the
+        grant was saved for, read within the last 15 minutes (as access.json's rows); Approve only on a workflow with an
+        approval step. AD down: a GUID-picked person or a group grant matches nobody (portal_grants)."""
+        store = self.grant_store
+        if store is None or not cn or role not in ("run", "approve"):
+            return {}
+        held = store.template_grant_keys(self, cn, role)
+        if not held:
+            return {}
+        names_ = template_catalog(self)
+        if names_ is None:
+            return {}
+        out = {}
+        for key, stored in held.items():
+            row = names_.get(key)
+            if not row or row.get("name") not in stored:
+                continue                                   # renamed or gone: stale, gives nobody anything
+            if role == "approve" and not (key.startswith("wf_") and row.get("approval")):
+                continue
+            out[key] = row["name"]
+        return out
+
     def template_member(self, cn, field=None):
-        return next(self.template_groups_for(cn, field), None) is not None
+        if next(self.template_groups_for(cn, field), None) is not None:
+            return True
+        roles = {"run_groups": ("run",), "approve_groups": ("approve",)}.get(field, ("run", "approve"))
+        return any(self.template_grant_keys(cn, r) for r in roles)
 
     @property
     def readers_restricted(self):
@@ -1009,6 +1043,10 @@ class Config(object):
                 grp = g.get("subject") if g.get("target_type") == "group" else ""
                 for role in g.get("roles") or ():
                     yield role, "portal grant", grp, exp
+            for role in ("run", "approve"):                # 1.159.0: those templates only (their form, launch, jobs, approvals)
+                keys = self.template_grant_keys(cn, role)
+                if keys:
+                    yield role, "template grant", ", ".join(sorted(keys.values())), "those templates only"
 
     def reader_match(self, cn):
         """The first list granting entry. An empty result means this card cannot view the portal."""
@@ -3352,6 +3390,59 @@ def _access_rows(cfg):
     return applied, stale, error, dict(rows)
 
 
+def template_catalog(cfg):
+    """1.159.0: AAP's template list {key: row} as the Admin catalog read it - None while it is not current (never read,
+    a failed read, or older than 15 minutes, as access.json's rows): a template grant then gives nothing."""
+    cat = getattr(cfg, "admin_catalog", None)
+    if cat is None:
+        return None
+    limit = 900
+    every = min(int(getattr(cfg, "discover_seconds", 300) or 300), limit)
+    snap = cat.snapshot() if hasattr(cat, "snapshot") else (cat.rows, cat.error, getattr(cat, "mono", None))
+    if snap[2] is None or snap[1] or time.monotonic() - snap[2] >= every:
+        try:
+            cat.read()
+        except Exception:  # pylint: disable=broad-except
+            pass
+        snap = cat.snapshot() if hasattr(cat, "snapshot") else (cat.rows, cat.error, getattr(cat, "mono", None))
+    names_, err_, mono = snap
+    if mono is None or err_ or time.monotonic() - mono > limit or not isinstance(names_, dict):
+        return None
+    return names_
+
+
+def action_key(cfg, action):
+    """The template key (jt_<id> / wf_<id>) an action runs, or "" when its AAP id is not known."""
+    aap = action.get("aap") or {}
+    if not aap.get("type"):
+        return ""
+    try:
+        tid = action.get("tid") or cfg.template_id(action.get("name"))
+    except Exception:  # pylint: disable=broad-except
+        tid = None
+    if type(tid) is not int or tid <= 0:
+        return ""
+    return ("wf_" if aap.get("type") == "workflow" else "jt_") + str(tid)
+
+
+def template_grant_allows(cfg, cn, action, permission, key=None):
+    """1.159.0: a live template grant (Admin > Access, "Only these templates") gives `permission` (run / approve) on
+    this template: its key, under the name AAP has now - and, when the caller knows it, the name the action (or the
+    waiting run) has. key "" = no template known: nothing."""
+    if not cn or permission not in ("run", "approve") or getattr(cfg, "grant_store", None) is None:
+        return False
+    if key is None:
+        key = action_key(cfg, action or {})
+    if not key or not portal_grants.TEMPLATE_KEY_RE.match(str(key)):
+        return False
+    held = cfg.template_grant_keys(cn, permission) if hasattr(cfg, "template_grant_keys") else {}
+    name = held.get(key)
+    if not name:
+        return False
+    want = str(((action or {}).get("aap") or {}).get("name") or "")
+    return bool(want) and want == name           # gate 1590 #3: the run's / action's own name must be known and the same
+
+
 def access_entry(cfg, action, key=None):
     store = getattr(cfg, "access", None)
     if not store:
@@ -3382,12 +3473,14 @@ def _template_allowed(cfg, cn, action, permission="run", key=None, entry=None):
     if not cn:
         return False
     if permission == "approve":
-        default = cfg.has_approver(cn)
+        default = cfg.has_approver(cn) or template_grant_allows(cfg, cn, action, "approve", key)
         field = "approve_groups"
     elif isinstance(action.get("who"), list):
         # 1.133.0 (Neon): an action with its own who list - ONLY that list and the template's own run groups, never the
-        # general run lists (portal_runners, portal_run_groups)
+        # general run lists (portal_runners, portal_run_groups); 1.159.0: + a template grant of this person on it
         if cn in action["who"] and cfg.viewer_133(cn):          # Codex 1340 r2 #10: as 1.133.0, only behind its portal entry
+            return True
+        if template_grant_allows(cfg, cn, action, "run", key):
             return True
         return bool(not error and row.get("run_groups") and cfg.ad_groups and any(cfg.ad_groups.group_matches("templates", cn, row["run_groups"])))
     else:
@@ -3399,6 +3492,7 @@ def _template_allowed(cfg, cn, action, permission="run", key=None, entry=None):
         # empty (People), so an AD outage never opens it.
         if not error:
             default = default or (rules.may_run(action, cn, cfg.requesters) and cfg.viewer_133(cn))
+        default = default or template_grant_allows(cfg, cn, action, "run", key)
     return default or bool(row.get(field) and cfg.ad_groups and any(cfg.ad_groups.group_matches("templates", cn, row[field])))
 
 
@@ -3467,6 +3561,7 @@ class Portal(object):
         cfg.look_store.read()
         self.admin_catalog = cfg.admin_catalog = portal_admin.Catalog(self.aap, cfg)
         cfg.access_rows = lambda: access_rows(cfg)
+        cfg.may_run_action = lambda who_cn, a, perm="run": template_allowed(cfg, who_cn, a, perm)   # 1.159.0: the person sheet's preview
         if cfg.ad_groups is not None:                     # 1.120.0: the AD groups' members, read in the background, said when it changes
             cfg.ad_groups.on_card_refused = lambda cn, why: self.log.add({"event": "ad", "card_lookup": "refused", "user": cn, "why": why})
             if start_ad:                                  # 1.122.2: never from --aap-check - one bind per deploy, not two
@@ -4414,10 +4509,13 @@ class Portal(object):
         # Codex r2 #9: a grant on that key counts for this run only when the run was that template (the same name)
         row = applied.get(rec["template_key"])
         entry = ({}, err) if row is not None and rec.get("template_name") != row.get("template") else None
-        if a is not None and template_allowed(self.cfg, cn, a, key=rec["template_key"], entry=entry):
+        # gate 1590 #3: a template grant counts for this run only under the name the run was started with
+        run_named = dict(a, aap=dict(a.get("aap") or {}, name=str(rec.get("template_name") or ""))) if a is not None else None
+        if a is not None and template_allowed(self.cfg, cn, run_named, key=rec["template_key"], entry=entry):
             return True
         # Neon r2 #5: a workflow's own approvers see its run even when its action is no longer listed (they can decide it)
-        return template_allowed(self.cfg, cn, a or {}, "approve", rec["template_key"], entry=entry)
+        return template_allowed(self.cfg, cn, run_named or {"aap": {"type": "workflow", "name": str(rec.get("template_name") or "")}},
+                                "approve", rec["template_key"], entry=entry)
 
     def _workflow_record(self, mine, wid):
         if wid in mine:
@@ -4721,7 +4819,8 @@ class Portal(object):
                 # Codex r2 new #13: the waiting run is the workflow as it was named then - a grant on a renamed (another)
                 # template of that id never decides it
                 key = ""
-            permitted = template_allowed(self.cfg, cn, {}, "approve", key)
+            permitted = template_allowed(self.cfg, cn, {"aap": {"type": "workflow", "name": str(wj.get("name") or "")}} if key else {},
+                                         "approve", key)
             if cn and not permitted:
                 # Codex r3 #17: an AAP-started run counts a saved grant only while the workflow still has the name the run was
                 # started under (a renamed template's new grant never opens an old run); Codex r4 #8: the action's own Run
@@ -4910,7 +5009,7 @@ class Portal(object):
                 return 400, {"error": reason}
             extra = {"vm_deploy_ticket": plan["ticket"], "vm_deploy_checked_job": shortlist["job"],
                      "vm_deploy_placement": vms, "vm_deploy_placement_by": cn}
-            guard, jid, error = self._launch_placement(cn, ip, extra, confirmation)
+            guard, jid, error = self._launch_placement(cn, ip, extra, confirmation, ap)
             if guard:
                 return guard
             if not jid:
@@ -4927,7 +5026,18 @@ class Portal(object):
                 self.workflow_placements[ap["workflow_job"]].append(rec)
             return 200, {"job": jid}
 
-    def _launch_placement(self, cn, ip, extra, confirmation):
+    def _legacy_approver(self, cn, ap):
+        """1.159.0: may cn approve this waiting workflow WITHOUT a template grant - portal-wide (all.yml, a portal-wide
+        Approve grant) or that workflow's own saved approve groups (under the name the run has)?"""
+        if self.cfg.has_approver(cn):
+            return True
+        key = str(ap.get("template_key") or "")
+        row = access_rows(self.cfg)[0].get(key) if key else None
+        if not row or row.get("template") != str(ap.get("workflow") or "") or not row.get("approve_groups") or not self.cfg.ad_groups:
+            return False
+        return any(self.cfg.ad_groups.group_matches("templates", cn, row["approve_groups"]))
+
+    def _launch_placement(self, cn, ip, extra, confirmation, ap=None):
         name = self.cfg.placement_template
         setting = "portal_vm_deploy_placement_template (%s)" % name
         code, data = self.aap.call("GET", "job_templates/?name=" + urllib.parse.quote(name, safe=""))
@@ -4959,7 +5069,10 @@ class Portal(object):
             saved = access_saved(self.cfg)
             # Neon r3 #3: a saved row on the helper (applied or not just now), or a damaged access file, counts as restricted
             row = (saved or {}).get(key) or {}
-            if isinstance(helper.get("who"), list) or saved is None or row.get("run_groups") or row.get("confirm_again"):
+            # gate 1590 #2: someone who approves only through a template grant runs the helper only with Run on it
+            # re-gate 1590 #2: only the approve rights on THIS workflow count (an unrelated template group never skips it)
+            grant_only = not self._legacy_approver(cn, ap or {})
+            if isinstance(helper.get("who"), list) or saved is None or row.get("run_groups") or row.get("confirm_again") or grant_only:
                 guard = self.launch_guard(cn, ip, helper, key, body, confirmation, live=True)
                 if guard:
                     return guard, None, ""
@@ -5123,7 +5236,8 @@ class Portal(object):
             if decision == "placement":
                 return refused("approval is no longer pending", reason, 404)
             return refused("approval is not pending or visible to this card", reason, 404)
-        if not template_allowed(self.cfg, cn, {}, "approve", ap.get("template_key", "")):
+        if not template_allowed(self.cfg, cn, {"aap": {"type": "workflow", "name": str(ap.get("workflow") or "")}}
+                                if ap.get("template_key") else {}, "approve", ap.get("template_key", "")):
             return refused("cannot approve this workflow", approve_refusal(self.cfg, cn))
         if ap.get("can_approve") is not True:      # Codex #8: AAP said nothing - refused, never assumed
             return refused("the portal's account has no Approve role on it", "The portal's account has no Approve role on this approval: decide it in AAP.")
@@ -5151,7 +5265,8 @@ class Portal(object):
             return self._post_decision(cn, ip, aid, decision, ap)
 
     def _post_decision(self, cn, ip, aid, decision, ap):
-        if not template_allowed(self.cfg, cn, {}, "approve", ap.get("template_key", "")):
+        if not template_allowed(self.cfg, cn, {"aap": {"type": "workflow", "name": str(ap.get("workflow") or "")}}
+                                if ap.get("template_key") else {}, "approve", ap.get("template_key", "")):
             self.log.add({"event": "refused", "user": cn, "ip": ip, "approval": aid, "decision": decision, "why": "no approval grant"})
             return 403, {"error": approve_refusal(self.cfg, cn)}
         code, data = self.aap.call("POST", "workflow_approvals/%d/%s/" % (aid, decision), {})
@@ -8036,11 +8151,12 @@ def vi_netapp_page(cfg, cn, statics, token="", netapp_only=False):
     only_attr = ' data-only-tab="netapp"' if netapp_only else ""
     wait_txt = "Reading NetApp ONTAP report database\u2026" if netapp_only else "Reading live VMware vCenter, NetApp ONTAP, and SolarWinds feeds\u2026"
     body = (
-        '<div id="vi-netapp" class="vn-root" data-src="%s" '
+        '<div id="vi-netapp" class="vn-root ok-vars" data-src="%s" '
         'data-feedback-src="%sapi/ops/feedback" data-feedback-list="%sops/feedback" '
-        'data-base="%s" data-title="%s" data-enclave="%s"%s%s>'
+        'data-base="%s" data-title="%s" data-enclave="%s"%s%s%s>'
         '<p class="note" id="ops-wait">%s</p></div>'
         '<noscript><p class="note warn">VI &amp; NetApp Operations draws with a script: turn scripts on for this site.</p></noscript>'
+        '<script src="%sstatic/ops-kit.js?v=%s" defer></script>'
         '<script src="%sstatic/vi-netapp.js?v=%s" defer></script>'
         % (
             api_src,
@@ -8049,14 +8165,17 @@ def vi_netapp_page(cfg, cn, statics, token="", netapp_only=False):
             esc(getattr(cfg, "wall_enclave", "")),
             ' data-test="1"' if getattr(cfg, "wall_test", False) else "",
             only_attr,
+            "" if netapp_only else ' data-groups-src="%sapi/ops/groups"' % cfg.path,   # 1.159.0: dashboard groups
             wait_txt,
+            cfg.path, v("ops-kit.js"),
             cfg.path, v("vi-netapp.js"),
         )
     )
     return shell(
         cfg, "NetApp" if netapp_only else "VI & NetApp", body, cn, token=token,
         page="netapp" if netapp_only else "ops",
-        head='<link rel="stylesheet" href="%sstatic/vi-netapp.css?v=%s">' % (cfg.path, v("vi-netapp.css")),
+        head='<link rel="stylesheet" href="%sstatic/ops-kit.css?v=%s"><link rel="stylesheet" href="%sstatic/vi-netapp.css?v=%s">' % (
+            cfg.path, v("ops-kit.css"), cfg.path, v("vi-netapp.css")),
     )
 
 
@@ -8499,6 +8618,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None):
     wall = wall if cfg.wall else None
     feedback = WallFeedback(os.path.join(cfg.data, "wall-feedback.jsonl"))       # 1.130.0: the wall's feedback (the portal's own volume)
     ops_feedback = ops_model.OpsFeedback(os.path.join(cfg.data, "ops-feedback.jsonl")) if ops_model is not None else None   # 1.150.0: per-tile/alert feedback
+    ops_group_store = ops_groups.GroupStore(cfg.data, log=getattr(portal, "log", None)) if ops_groups is not None else None   # 1.159.0: shared page groups
     zta = zta_store
     if zta is None and getattr(cfg, "zero_trust", False) and zta_tracker is not None and getattr(cfg, "report_db", None):
         zta = zta_tracker.ZtaStore(AdDb(cfg).connect)
@@ -8724,6 +8844,9 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None):
             """Neon 1340 r2: the pages someone in only as an admin (the Admin page) or by a template's saved group (that
             template's form and launch, its jobs and approvals) may open"""
             path = urllib.parse.urlsplit(self.path).path
+            if path.startswith("/static/") and self.command in ("GET", "HEAD"):
+                return True                              # 1.159.0: the pages' own CSS / JS (no data) - else an admin-only or
+                                                         # template-only person got their allowed pages unstyled, without script
             if path in ("/access", "/my-access", "/api/access") and getattr(cfg, "my_access", False):
                 return True                              # 1.138.0: any authenticated user may inspect their own access (read-only)
             if path in ("/admin", "/ops/feedback", "/ops/feedback.csv", "/api/ops/feedback") or path.startswith("/api/admin/"):
@@ -9137,6 +9260,14 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None):
                     return self._send(200, shell(cfg, "SnapMirror", snapmirror_page.page_body(cfg.path, statics, test=getattr(cfg, "wall_test", False)), cn,
                                                  token=portal.token(cn), page="snapmirror", head=snapmirror_page.page_head(cfg.path, statics)), "text/html; charset=utf-8")
                 return self._send(200, _build_snapmirror_doc(cn), "application/json", cache="no-store")
+            if path == "/api/ops/groups":                 # 1.159.0: the dashboard groups - word rules + the shared page groups
+                if not getattr(cfg, "operations", True) or ops_group_store is None:
+                    return self._send(404, {"error": "Operations page is off here (portal_operations: false)."})
+                gdoc = ops_group_store.read()
+                return self._send(200, {"rules": cfg.ops_groups, "groups": gdoc["groups"], "revision": gdoc["saves"], "shared": True,
+                                        "can_edit": bool(cfg.admin_allowed(cn)),
+                                        "warnings": list(cfg.ops_groups_warnings) + ([ops_group_store.error] if ops_group_store.error else [])},
+                                  "application/json", cache="no-store")
             if path in ("/ops", "/api/ops"):
                 q_ops = urllib.parse.parse_qs(u.query)
                 netapp_scope = (path == "/api/ops" and (q_ops.get("scope") or [""])[-1].strip().lower() == "netapp")
@@ -9461,6 +9592,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None):
                         location += "?tab=appearance&look_saved=applied"
                     elif op == "undo-default-look":
                         location += "?tab=appearance&look_saved=restored"
+                    elif op == "grant-sheet":
+                        location += "?" + urllib.parse.urlencode({"tab": "grants", "msg": body or op, "sheet": (form.get("subject") or [""])[-1]}) + "#acc-sheet"
                     elif op in ("grant-add", "grant-remove"):
                         location += "?tab=grants&msg=" + (body or op)
                     return self._send(303, b"", "text/plain", [("Location", location)])
@@ -9474,7 +9607,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None):
                 return self._send(400, message_page(cfg, "Access settings", str(exc), cn, "bad"), "text/html; charset=utf-8")
             except OSError:
                 op = (form.get("op") or [""])[-1]
-                if op in ("grant-add", "grant-remove") and getattr(cfg, "grant_store", None) is not None:
+                if op in ("grant-add", "grant-remove", "grant-sheet") and getattr(cfg, "grant_store", None) is not None:
                     try:
                         cfg.grant_store.reload()
                     except (OSError, ValueError):
@@ -9568,10 +9701,11 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None):
             m_fb = path == "/api/wall/feedback"                 # 1.130.0: the wall's Feedback button
             m_ops_act = path == "/api/ops/action"               # 1.150.0: Operations host actions (AAP launch)
             m_ops_fb = path == "/api/ops/feedback"              # 1.150.0: Operations per-tile/alert feedback
+            m_ops_grp = path == "/api/ops/groups"               # 1.159.0: shared dashboard groups (admins)
             m_zta_item = re.match(r"^/api/zta/items/(\d{1,12})$", path)
             m_zta_sub = re.match(r"^/api/zta/items/(\d{1,12})/(notes|validate|revoke)$", path)
             m_zta_imp = re.match(r"^/api/zta/import/(preview|apply)$", path)
-            if not m_act and not m_dec and not m_fb and not m_ops_act and not m_ops_fb and not m_zta_item and not m_zta_sub and not m_zta_imp:
+            if not m_act and not m_dec and not m_fb and not m_ops_act and not m_ops_fb and not m_ops_grp and not m_zta_item and not m_zta_sub and not m_zta_imp:
                 return self._send(404, {"error": "not found"})
             # CSRF: a page of this site sent it (same origin), with this person's token, as JSON
             if not self._same_origin() or not portal.token_ok(cn, self.headers.get("X-Portal-Token")) \
@@ -9651,6 +9785,19 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None):
                 if code == 201:
                     portal.log.add({"event": "wall_feedback", "user": cn, "area": str(body.get("area"))[:20]})
                 return self._send(code, out)
+            if m_ops_grp:
+                if not getattr(cfg, "operations", True) or ops_group_store is None:
+                    return self._send(404, {"error": "Operations page is off here (portal_operations: false)."})
+                if not cfg.admin_allowed(cn):
+                    portal.log.add({"event": "refused", "user": cn, "ip": self._ip(), "path": path, "why": "not portal admin (dashboard groups)"})
+                    return self._send(403, {"error": "Only portal admins change the shared groups (portal_admins / portal_admin_groups)."})
+                try:
+                    gdoc, line = ops_group_store.change(cn, body)
+                except ValueError as exc:
+                    return self._send(409, {"error": str(exc)})
+                except OSError:
+                    return self._send(503, {"error": "Not saved - the portal data volume could not be written."})
+                return self._send(200, {"groups": gdoc["groups"], "revision": gdoc["saves"], "done": line})
             if m_ops_fb:
                 if not getattr(cfg, "operations", True) or not getattr(cfg, "wall_feedback", True) or ops_feedback is None:
                     return self._send(404, {"error": "Operations feedback is off here."})

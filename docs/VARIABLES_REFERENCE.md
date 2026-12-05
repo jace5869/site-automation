@@ -2473,6 +2473,7 @@ File: `roles/site_portal_stack/defaults/main.yml`
 | `portal_ops_unmanage_template` | `"SolarWinds - unmanage / re-manage hosts"` | AAP job template for future Operations SolarWinds actions |
 | `portal_ops_maint_template` | `"VMware - host maintenance mode"` | AAP job template for future Operations ESXi maintenance actions |
 | `portal_ops_unmanage_flag_hours` | `8` | hours after which an unmanaged host is flagged as a P2 governance warning on VI & NetApp (1 to 720) |
+| `portal_ops_groups` | `{}` | 1.159.0: groups on Operations > VI & NetApp: a host or datastore whose name holds one of a group's words (split at - _ . , any case; esx-test01 holds test) is shown in that group's band; the first group that matches wins. Example: portal_ops_groups: {Testing: [test, tst], Backup: [bkp, backup]} Groups made on the page… (all of it: the role file) |
 | `portal_ops_alarm_info` | `"{{ vm_health_alarm_info \| default(['When ESXi Certificate Mode is set to custom*']) }}"` | 1.157.0: vCenter / host alarms the site expects (name patterns, * and ?, any case) show as info "expected" on VI & NetApp - never P1/P2, never a tile colour. Same list as the VMware health report (vm_health_alarm_info, 1.156.1). |
 | `portal_wall_enclave` | `"{{ site_enclave \| default('', true) }}"` | shown beside the title; one portal serves one enclave |
 | `portal_wall_seconds` | `60` | the collector reads vCenter (and ONTAP) every this many seconds (30 to 3600), whether or not anyone looks |
