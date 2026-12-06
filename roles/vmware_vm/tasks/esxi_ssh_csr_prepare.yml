@@ -9,7 +9,9 @@
 # turns nothing on.
 - name: ESXi SSH CSR | the settings
   ansible.builtin.set_fact:
-    # 1.159.1: a survey pick "vCenter / cluster / host (expires ...)" is cut to the host name (SA-VMCERT-04 in the field)
+    # 1.159.1: a survey pick "vCenter / cluster / host (expires ...)" -> the host, held to the vCenter it was picked under
+    # (SA-VMCERT-04 in the field: the whole line was taken as the host name)
+    _esx_picks: "{{ vmware_cert_request_for | vmware_cert_target_inputs | map('vmware_cert_target_pick') | list }}"
     _esx_for: "{{ vmware_cert_request_for | vmware_cert_target_inputs | map('vmware_cert_target_host') | unique | list }}"
     _esx_dir: "{{ vmware_cert_request_dir | default('', true) | string | trim }}"
     _esx_replace: "{{ vmware_cert_request_replace_pending | default(false) | bool }}"
@@ -19,6 +21,7 @@
     _esx_fields: "{{ vmware_cert_csr_fields | default({}, true) }}"
     _esx_refused: []
     _esx_ssh_started: []
+    _esx_ssh_vc: {}
 
 - name: ESXi SSH CSR | the run's name (the folder on the share, the key file on the host)
   ansible.builtin.set_fact:
@@ -71,7 +74,7 @@
   vars:
     _esx_items: >-
       {%- set out = [] -%}
-      {%- for n in _esx_for -%}{%- set _ = out.append({'name': n}) -%}{%- endfor -%}
+      {%- for n in _esx_picks -%}{%- if n.name not in out | map(attribute='name') | list -%}{%- set _ = out.append(n) -%}{%- endif -%}{%- endfor -%}
       {{ out }}
 
 - name: ESXi SSH CSR | a pending CSR of an earlier run for any of these hosts?
@@ -123,12 +126,13 @@
   vars:
     _esx_ssh_items: >-
       {%- set out = [] -%}
-      {%- for h in _esx_ready if h.ssh_running is sameas false -%}{%- set _ = out.append({'name': h.name, 'on': true}) -%}{%- endfor -%}
+      {%- for h in _esx_ready if h.ssh_running is sameas false -%}{%- set _ = out.append({'name': h.name, 'vcenter': h.vcenter | default(''), 'on': true}) -%}{%- endfor -%}
       {{ out }}
 
 - name: ESXi SSH CSR | which hosts SSH was turned on for (off again at the end - a start that failed or timed out too), and the ones it failed on
   ansible.builtin.set_fact:
     _esx_ssh_started: "{{ _esx_ssh_on.ssh | default([]) | map(attribute='name') | list }}"
+    _esx_ssh_vc: "{{ dict(_esx_ssh_on.ssh | default([]) | map(attribute='name') | zip(_esx_ssh_on.ssh | default([]) | map(attribute='vcenter'))) }}"
     _esx_refused: "{{ _esx_refused + _esx_ssh_failed }}"
     _esx_ready: "{{ _esx_ready | rejectattr('name', 'in', _esx_ssh_on.ssh | default([]) | selectattr('status', 'equalto', 'failed') | map(attribute='name') | list) | list }}"
   vars:

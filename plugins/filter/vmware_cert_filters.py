@@ -105,6 +105,13 @@ def vmware_cert_target_host(value):
     return pick.group(3) if pick else str(value).strip()
 
 
+def vmware_cert_target_pick(value):
+    """1.159.1: a survey pick -> {name: the host, vcenter: the vCenter it was picked under}; a typed name has no vCenter
+    (any of the job's vCenters, exactly one must have it)."""
+    pick = _CERT_PICK.fullmatch(str(value).strip())
+    return {"name": pick.group(3), "vcenter": pick.group(1).strip()} if pick else {"name": str(value).strip(), "vcenter": ""}
+
+
 def vmware_cert_pick_choices(certs, unread=(), limit=200):
     """Inventory labels with an optional expiry date. Include known hosts without expiry."""
     choices = {}
@@ -580,6 +587,7 @@ class FilterModule(object):
             "vmware_cert_request_targets": vmware_cert_request_targets,
             "vmware_cert_target_inputs": vmware_cert_target_inputs,
             "vmware_cert_target_host": vmware_cert_target_host,
+            "vmware_cert_target_pick": vmware_cert_target_pick,
             "vmware_cert_pick_choices": vmware_cert_pick_choices,
             "vmware_cert_email_deliveries": vmware_cert_email_deliveries,
             "vmware_cert_ritm": vmware_cert_ritm,

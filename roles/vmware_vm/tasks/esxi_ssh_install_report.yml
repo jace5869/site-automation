@@ -110,7 +110,7 @@
       vars:
         _esx_off_items: >-
           {%- set out = [] -%}
-          {%- for n in _esx_ssh_started | default([]) -%}{%- set _ = out.append({'name': n, 'on': false}) -%}{%- endfor -%}
+          {%- for n in _esx_ssh_started | default([]) -%}{%- set _ = out.append({'name': n, 'vcenter': (_esx_ssh_vc | default({}))[n] | default(''), 'on': false}) -%}{%- endfor -%}
           {{ out }}
 
 - name: ESXi SSH install | the result, one line per host

@@ -373,16 +373,27 @@ class Inventory(object):
     def all_failed(self):
         return bool(self.names) and all(r["error"] for r in self.vc.values())
 
-    def find(self, name):
-        """-> (vcenter name, host). Raises RuntimeError with the code."""
+    def find(self, name, vcenter=""):
+        """-> (vcenter name, host). Raises RuntimeError with the code. vcenter (1.159.1: the vCenter a survey pick names):
+        only that vCenter's host - never one of the same name under another vCenter."""
         key = str(name or "").strip().lower().rstrip(".")
         if not key:
             raise RuntimeError(coded_error("SA-VMCERT-01", "an empty host name"))
+        want = str(vcenter or "").strip().lower().rstrip(".")
+        if want:
+            match = [v for v in self.names if v.lower().rstrip(".") == want or host_port(v)[0].lower().rstrip(".") == want]
+            if not match:
+                raise RuntimeError(coded_error("SA-VMCERT-04", "%s was picked under vCenter %s, which is not one of the job's vCenters (%s)" % (
+                    name, vcenter, ", ".join(self.names) or "none")))
+            if all(self.vc.get(v, {}).get("error") for v in match):
+                raise RuntimeError(coded_error("SA-VMCERT-04", "%s was picked under vCenter %s, which could not be read: %s" % (
+                    name, vcenter, "; ".join(self.vc[v]["error"] for v in match if v in self.vc))))
         for vc_name in self.names:
             vh, _ = host_port(vc_name)
             if vh.lower() == key:
                 raise RuntimeError(coded_error("SA-VMCERT-31", "%s is a vCenter, not an ESXi host" % name))
-        found = [(vc_name, h) for vc_name, rec in self.vc.items() for h in rec["hosts"].get(key, [])]
+        found = [(vc_name, h) for vc_name, rec in self.vc.items() for h in rec["hosts"].get(key, [])
+                 if not want or vc_name.lower().rstrip(".") == want or host_port(vc_name)[0].lower().rstrip(".") == want]
         if not found:
             unread = [vc_name for vc_name, rec in self.vc.items() if rec["error"]]
             raise RuntimeError(coded_error("SA-VMCERT-04", "no vCenter of the job has an ESXi host named %s%s" % (
@@ -494,7 +505,7 @@ def run_prepare(module, inv, items, p):
              "old_cert_sha256": "", "old_cert_expires": "", "host_uuid": "", "vc_name": ""}
         out.append(r)
         try:
-            vc_name, host = inv.find(name)
+            vc_name, host = inv.find(name, it.get("vcenter", ""))
             r["vcenter"] = vc_name
             r.update(check_host(inv, vc_name, host, p["manage_ssh"]))
             cn, sans, note, changed = host_names(inv, vc_name, host, p["request_san"], p["fix_host_domain"], module.check_mode)
@@ -517,7 +528,7 @@ def run_ssh(module, inv, items):
              "status": "", "error": ""}
         out.append(r)
         try:
-            vc_name, host = inv.find(name)
+            vc_name, host = inv.find(name, it.get("vcenter", ""))
             r["vcenter"] = vc_name
             running, _ = ssh_state(host)
             r["running_before"] = running
@@ -556,7 +567,7 @@ def run_plan(inv, items, p, bundle_cas):
         try:
             if not cert.get("pem") or not cert.get("sha256"):
                 raise RuntimeError(coded_error("SA-VMCERT-11", "no issued certificate for %s" % name))
-            vc_name, host = inv.find(name)
+            vc_name, host = inv.find(name, it.get("vcenter", ""))
             r["vcenter"] = vc_name
             state = check_host(inv, vc_name, host, p["manage_ssh"])
             recorded = str(it.get("host_uuid", "")).strip().lower()
@@ -706,7 +717,7 @@ def verify_one(inv, it, p, tls=tls_der, sleep=time.sleep, clock=time.time, check
         sleep(POLL)
     # 2. vCenter's connection to the host
     try:
-        vc_name, host = inv.find(name)
+        vc_name, host = inv.find(name, it.get("vcenter", ""))
         r["vcenter"] = vc_name
     except Exception as e:                      # noqa: BLE001
         text = str(e) if isinstance(e, RuntimeError) else fault_text(e)

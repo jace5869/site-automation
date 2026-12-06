@@ -164,7 +164,7 @@ class SetupOnMariaDB(unittest.TestCase):
         self.assertIn("report_writer: there - its password kept as it is", r.stdout)
 
     def test_red_hat_images_stop_before_any_change(self):
-        for img, labels in (("registry.example.mil/rhel9/mariadb-105:1", "{}"),
+        for img, labels in (("registry.redhat.io/rhel9/mariadb-105:1", "{}"),
                             ("localhost/reportdb:1", '27 {"com.redhat.component":"mariadb-105-container"}'),
                             ("quay.io/sclorg/mysql-80-c9s", "{}")):
             r, o = self.run_script([img], IMAGE=img, FAKE_LABELS=labels)
@@ -182,6 +182,10 @@ class SetupOnMariaDB(unittest.TestCase):
         r, o = self.run_script(["localhost/rhel-mirror-mysql:8.4"], IMAGE="localhost/rhel-mirror-mysql:8.4", FAKE_LABELS="{}")
         self.assertEqual(r.returncode, 0, r.stderr)                                    # re-gate 2: "rhel" in a local name alone
         self.assertNotIn("SA-REPORTDB-01", r.stderr)
+        for img in ("localhost/sclorg-mirror/mysql:8.4", "registry.example.mil/rhel9/mysql:8.4"):   # re-gate 3: names alone never
+            r, o = self.run_script([img], IMAGE=img, FAKE_LABELS="{}")
+            self.assertEqual(r.returncode, 0, img + r.stderr)
+            self.assertNotIn("SA-REPORTDB-01", r.stderr)
 
     def test_no_password_on_a_command_line(self):
         # re-gate P2: root's and the accounts' passwords reach the client by name or stdin, never as an argument

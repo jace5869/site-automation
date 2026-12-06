@@ -987,11 +987,48 @@ class SurveyPickToHost(unittest.TestCase):
         self.assertEqual(h("esx09.example.mil"), "esx09.example.mil")
         self.assertEqual(h("  esx09  "), "esx09")
 
+    def test_pick_keeps_its_vcenter(self):
+        pk = self.f.vmware_cert_target_pick
+        self.assertEqual(pk("vc01.example.mil / CL02 / esx09.example.mil (expires 2028-02-28)"),
+                         {"name": "esx09.example.mil", "vcenter": "vc01.example.mil"})
+        self.assertEqual(pk("esx09.example.mil"), {"name": "esx09.example.mil", "vcenter": ""})
+
     def test_the_csr_job_cuts_the_pick_to_the_host(self):
         with open(os.path.join(REPO_PICK, "roles", "vmware_vm", "tasks", "esxi_ssh_csr_prepare.yml")) as fh:
             text = fh.read()
-        self.assertIn("vmware_cert_target_inputs | map('vmware_cert_target_host')", text)
+        self.assertIn("vmware_cert_target_inputs | map('vmware_cert_target_pick')", text)
         self.assertIn('"vmware_cert_target_host": vmware_cert_target_host', open(os.path.join(REPO_PICK, "plugins", "filter", "vmware_cert_filters.py")).read())
+
+
+class PickedVcenterOnly(unittest.TestCase):
+    """re-gate 3 P1: a host picked under vCenter A is never taken from vCenter B (A unreadable, B has the same name)."""
+
+    def inv(self, a_error=""):
+        i = vc.Inventory.__new__(vc.Inventory)
+        i.names = ["vc-a.example.mil", "vc-b.example.mil"]
+        i.vc = {"vc-a.example.mil": {"error": a_error, "hosts": {} if a_error else {"esx01.example.mil": ["HOST-A"]}},
+                "vc-b.example.mil": {"error": "", "hosts": {"esx01.example.mil": ["HOST-B"]}}}
+        return i
+
+    def test_picked_vcenter_is_kept(self):
+        self.assertEqual(self.inv().find("esx01.example.mil", "vc-a.example.mil"), ("vc-a.example.mil", "HOST-A"))
+        self.assertEqual(self.inv().find("esx01.example.mil", "VC-B.example.mil"), ("vc-b.example.mil", "HOST-B"))
+
+    def test_unreadable_picked_vcenter_never_falls_over_to_another(self):
+        with self.assertRaises(RuntimeError) as cm:
+            self.inv(a_error="login failed").find("esx01.example.mil", "vc-a.example.mil")
+        self.assertIn("SA-VMCERT-04", str(cm.exception))
+        self.assertIn("could not be read", str(cm.exception))
+
+    def test_unknown_picked_vcenter(self):
+        with self.assertRaises(RuntimeError) as cm:
+            self.inv().find("esx01.example.mil", "vc-z.example.mil")
+        self.assertIn("not one of the job's vCenters", str(cm.exception))
+
+    def test_typed_name_still_needs_one_match(self):
+        with self.assertRaises(RuntimeError) as cm:
+            self.inv().find("esx01.example.mil")
+        self.assertIn("SA-VMCERT-20", str(cm.exception))
 
 
 REPO_PICK = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))

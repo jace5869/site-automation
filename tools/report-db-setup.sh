@@ -53,12 +53,13 @@ engine_of() {
 }
 [ -n "$ENGINE" ] || ENGINE=$(engine_of "$IMAGE")
 # Red Hat's (sclorg) MySQL / MariaDB images run as UID 27 with their data in /var/lib/mysql/data: not supported here
-# (1.159.1 gate) - found by registry path, labels or user 27, never by a local name alone. Only the official docker.io/library/mysql and mariadb images (or copies of them under another name).
+# (1.159.1 gate) - found by its Red Hat registry (registry.redhat.io, registry.access.redhat.com, quay.io/sclorg), its labels
+# (com.redhat.component) or user 27 - never by a local name alone. Only the official docker.io/library/mysql and mariadb images (or copies of them under another name).
 unsupported() {
   local what
   what=$(podman image inspect --format '{{.Config.User}} {{json .Config.Labels}}' "$1" 2>/dev/null || true)
   case "$1 $what" in
-    *[Ss][Cc][Ll][Oo][Rr][Gg]*|*registry.redhat.io/*|*registry.access.redhat.com/*|*/rhel[0-9]/*|*/rhel[0-9][0-9]/*|"$1 27 "*|"$1 27:"*|*com.redhat.component*) return 0 ;;
+    registry.redhat.io/*|registry.access.redhat.com/*|quay.io/sclorg/*|"$1 27 "*|"$1 27:"*|*com.redhat.component*) return 0 ;;
   esac
   return 1
 }

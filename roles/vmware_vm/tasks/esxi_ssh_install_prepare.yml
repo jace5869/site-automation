@@ -37,6 +37,7 @@
     _esx_stamp: "{{ now(utc=true).strftime('%Y%m%d-%H%M%S') }}"
     _esx_refused: []
     _esx_ssh_started: []
+    _esx_ssh_vc: {}
     _esx_ca_bundle: >-
       {%- set f = cert_install_ca_bundle | default('') | string | trim -%}
       {{ '' if not f else (f if f.startswith('/') else playbook_dir ~ '/' ~ (f[10:] if f.startswith('playbooks/') else f)) }}
@@ -103,12 +104,13 @@
   vars:
     _esx_ssh_items: >-
       {%- set out = [] -%}
-      {%- for h in _esx_ready if h.ssh_running is sameas false -%}{%- set _ = out.append({'name': h.name, 'on': true}) -%}{%- endfor -%}
+      {%- for h in _esx_ready if h.ssh_running is sameas false -%}{%- set _ = out.append({'name': h.name, 'vcenter': h.vcenter | default(''), 'on': true}) -%}{%- endfor -%}
       {{ out }}
 
 - name: ESXi SSH install | which hosts SSH was turned on for (off again at the end - a start that failed or timed out too), and the ones it failed on
   ansible.builtin.set_fact:
     _esx_ssh_started: "{{ _esx_ssh_on.ssh | default([]) | map(attribute='name') | list }}"
+    _esx_ssh_vc: "{{ dict(_esx_ssh_on.ssh | default([]) | map(attribute='name') | zip(_esx_ssh_on.ssh | default([]) | map(attribute='vcenter'))) }}"
     _esx_refused: "{{ _esx_refused + _esx_ssh_failed }}"
     _esx_ready: "{{ _esx_ready | rejectattr('name', 'in', _esx_ssh_failed | map(attribute='name') | list) | list }}"
   vars:
