@@ -396,6 +396,10 @@ class Sync(object):
                 raise RuntimeError("its survey could not be read (HTTP %d): %s" % (code, error_text(have)))
             enabled = bool(((self.by_name("workflow_job_templates", w["name"]) or [{}])[0]).get("survey_enabled"))
             if (have or {}).get("spec"):
+                if not self.check and pending in self.out:
+                    # 1.159.3 gate 3: the marker is judged on THIS workflow (its id) - never a same-named one of another org
+                    code, row = self.api.call("GET", path)
+                    enabled = code == 200 and bool((row or {}).get("survey_enabled"))
                 got = sorted(str(q.get("variable")) for q in have.get("spec") or [])
                 # add_missing (the deferred workflow's own path, 1.107.0): every missing question as the catalog has it
                 miss = [q["variable"] for q in qs if q["variable"] not in got and (add_missing or q["variable"] in appendable)]

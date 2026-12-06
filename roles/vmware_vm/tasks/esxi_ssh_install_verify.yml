@@ -65,7 +65,7 @@
           {%-   elif st == 'installed' and not (ver[r.name].tls_ok | default(false)) -%}
           {%-     set v = ver[r.name] | default({'reason': 'not verified' ~ ((' (' ~ _esx_verify_error ~ ')') if _esx_verify_error | default('') else ''), 'code': 'SA-VMCERT-17', 'done': []}) -%}
           {%-     set _ = out.update({r.name: {'action': 'put_back', 'status': 'failed', 'code': 'SA-VMCERT-29', 'reason': 'installed, but ' ~ v.reason ~ rcs, 'done': v.done}}) -%}
-          {%-   elif st == 'installed' and (ver[r.name].connection | default('')) in ['disconnected', 'notResponding'] -%}
+          {%-   elif st == 'installed' and ((ver[r.name].connection | default('')) in ['disconnected', 'notResponding'] or ver[r.name].reconnect_refused | default(false)) -%}
           {#- 1.159.3: port 443 serves the new certificate but vCenter will not reconnect the host: the old certificate back over
               SSH (still on), the services restarted; play 5 reconnects it and puts lockdown back - SA-VMCERT-37 #}
           {%-     set v = ver[r.name] -%}

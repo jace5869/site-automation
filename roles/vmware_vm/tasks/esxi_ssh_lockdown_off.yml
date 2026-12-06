@@ -8,6 +8,11 @@
 # run that dies anywhere (a killed worker, a lost execution node) leaves the record, and the next run of any ESXi job over
 # SSH puts lockdown back (esxi_ssh_lockdown_leftover.yml). The same records in _esx_lock_changed (a list, one per host -
 # never keyed by name) are put back by esxi_ssh_lockdown_back.yml at the end of this run. Turned off host by host.
+- name: ESXi SSH | this run's own name on its lockdown records (unique without an AAP job too - time and a random part)
+  ansible.builtin.set_fact:
+    _esx_lock_run: "esxi-ssh-lock-job{{ awx_job_id | default('0') }}-{{ now(utc=true).strftime('%Y%m%d%H%M%S') }}-{{ '%010d' | format(9999999999 | random) }}"
+  when: _esx_lock_run is not defined
+
 - name: ESXi SSH | the hosts lockdown will be turned off for
   ansible.builtin.set_fact:
     _esx_lock_items: "{{ _esx_lock_want }}"
@@ -15,10 +20,10 @@
     _esx_lock_want: >-
       {%- set out = [] -%}
       {%- if _esx_lock_off | bool -%}
-      {%-   for h in _esx_ready if h.lockdown | default('') == 'normal' -%}
+      {%-   for h in _esx_ready if h.lockdown | default('') == 'normal' and h.vc_uuid | default('') and h.host_uuid | default('') -%}
       {%-     set _ = out.append({'name': h.name, 'vcenter': h.vcenter_picked | default(h.vcenter | default(''), true),
                                   'vc_uuid': h.vc_uuid | default(''), 'host_uuid': h.host_uuid | default(''), 'host_moid': h.host_moid | default(''),
-                                  'run': 'esxi-ssh-lock-job' ~ (awx_job_id | default('0')), 'job': awx_job_id | default('') | string}) -%}
+                                  'run': _esx_lock_run, 'job': awx_job_id | default('') | string}) -%}
       {%-   endfor -%}
       {%- endif -%}
       {{ out }}
@@ -58,15 +63,24 @@
       {%-   set _ = out.append('WOULD TURN LOCKDOWN OFF | ' ~ r.name ~ ' | normal -> off for the run through vCenter, back to normal at the end') -%}
       {%- endfor -%}
       {{ out }}
-    _esx_refused: "{{ _esx_refused + _esx_lock_failed }}"
+    _esx_refused: "{{ _esx_refused + _esx_lock_failed + _esx_lock_noid }}"
     _esx_ready: >-
-      {%- set bad = _esx_lock_failed | map(attribute='key') | list -%}
+      {%- set bad = (_esx_lock_failed + _esx_lock_noid) | map(attribute='key') | list -%}
       {%- set out = [] -%}
       {%- for h in _esx_ready if (h.name ~ '@' ~ (h.vcenter_picked | default(h.vcenter | default(''), true))) not in bad -%}
       {%-   set _ = out.append(h) -%}
       {%- endfor -%}
       {{ out }}
   vars:
+    _esx_lock_noid: >-
+      {%- set out = [] -%}
+      {%- if _esx_lock_off | bool -%}
+      {%-   for h in _esx_ready if h.lockdown | default('') == 'normal' and not (h.vc_uuid | default('') and h.host_uuid | default('')) -%}
+      {%-     set _ = out.append({'name': h.name, 'key': h.name ~ '@' ~ (h.vcenter_picked | default(h.vcenter | default(''), true)), 'code': 'SA-VMCERT-33',
+                                  'reason': 'SA-VMCERT-33: ' ~ h.name ~ ': vCenter gave no instance UUID or host UUID - lockdown is never turned off for a host the put-back could not tell apart (nothing changed)'}) -%}
+      {%-   endfor -%}
+      {%- endif -%}
+      {{ out }}
     _esx_lock_res: >-
       {%- set res = _esx_lock_on.results | default([]) -%}
       {%- set out = [] -%}

@@ -63,3 +63,24 @@
   register: _esx_restore_clr
   failed_when: false
   when: _esx_restore_out | selectattr('ok') | selectattr('file') | list | length > 0 and not ansible_check_mode
+
+# 1.159.3: a record that could not be removed is reported (the job fails with it): left there, a later run would put the
+# host's lockdown back again - perhaps in a person's maintenance window
+- name: ESXi SSH | a record the share would not remove - reported, never ignored
+  ansible.builtin.set_fact:
+    _esx_restore_out: >-
+      {%- set done = {} -%}
+      {%- for c in _esx_restore_clr.cleared | default([]) -%}{%- set _ = done.update({c.file: c}) -%}{%- endfor -%}
+      {%- set out = [] -%}
+      {%- for r in _esx_restore_out -%}
+      {%-   set c = done.get(r.file, {}) -%}
+      {%-   if r.ok and r.file and not (c.cleared | default(false)) -%}
+      {%-     set why = c.error | default('') or (_esx_restore_clr.msg | default('no result from the share')) -%}
+      {%-     set note = 'its lockdown record lockdown-restore/' ~ r.file ~ ' could not be removed from the share (' ~ why ~ '): remove it by hand, or a later run puts lockdown back again [SA-VMCERT-34]' -%}
+      {%-     set _ = out.append(r | combine({'error': r.name ~ ': ' ~ note, 'line': r.line ~ ' - BUT ' ~ note})) -%}
+      {%-   else -%}
+      {%-     set _ = out.append(r) -%}
+      {%-   endif -%}
+      {%- endfor -%}
+      {{ out }}
+  when: _esx_restore_out | selectattr('ok') | selectattr('file') | list | length > 0 and not ansible_check_mode

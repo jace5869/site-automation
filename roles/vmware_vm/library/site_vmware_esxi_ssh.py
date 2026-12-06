@@ -649,12 +649,16 @@ def vc_instance_uuid(inv, vc_name):
 
 def find_recorded(inv, it):
     """1.159.3: the host a lockdown record names - by its name under the picked vCenter, and only when the run's recorded
-    vCenter instance UUID and host UUID match (another vCenter behind the name, another host of the name: refused, never
+    vCenter instance UUID and host UUID (both required) match (another vCenter behind the name, another host of the name: refused, never
     "already normal" for the wrong host). When the picked name cannot be read or is not that vCenter, any vCenter of the job
     with the recorded instance UUID is searched for the host with the recorded UUID. -> (vc_name, host)."""
     name = str(it.get("name", "")).strip()
     want_vc = str(it.get("vc_uuid", "") or "").strip().lower()
     want_host = str(it.get("host_uuid", "") or "").strip().lower()
+    if not want_vc or not want_host:            # 1.159.3 gate 3: both UUIDs or nothing - never a wildcard
+        raise RuntimeError(coded_error("SA-VMCERT-33", "%s: the lockdown record lacks the %s - the host cannot be told apart from another "
+                                                       "of its name: refused, nothing changed (lockdown is never turned off without both)" % (
+                                                           name, " and ".join(x for x, v in (("vCenter instance UUID", want_vc), ("host UUID", want_host)) if not v))))
     err = None
     try:
         vc_name, host = inv.find(name, it.get("vcenter", ""))
@@ -965,12 +969,16 @@ def verify_one(inv, it, p, tls=tls_der, sleep=time.sleep, clock=time.time, check
             ok, text = reconnect(host, thumb, max(10, int(deadline - clock())), sleep, clock)
             r["done"].append("vCenter %s still showed the old certificate: disconnected and %s" % (vc_name, text))
             if not ok:
+                # 1.159.3: the state read fresh (it was "connected" before the disconnect): the task puts the old one back
+                r["connection"] = str(_safe_attr(host, "runtime", "connectionState", default="unknown"))
+                r["reconnect_refused"] = True
                 r.update(status="failed", code="SA-VMCERT-17", reason="vCenter %s could not reconnect %s after the certificate change: %s - reconnect "
                                                                        "it in the vSphere Client (Connection > Connect) and accept the new thumbprint; the "
                                                                        "certificate stays on the host, the staged key too" % (vc_name, name, text))
                 return r
             continue
         if clock() >= deadline or forced or not shown:
+            r["connection"] = str(_safe_attr(host, "runtime", "connectionState", default="unknown"))   # 1.159.3: read fresh
             r.update(status="failed", code="SA-VMCERT-17", reason="vCenter %s shows %s on %s: reconnect the host in the vSphere Client (Connection > "
                                                                    "Connect) and accept the new thumbprint; the certificate stays on the host, the staged key too"
                      % (vc_name, ("another certificate (%s...)" % shown[:16]) if shown else "no certificate", name))

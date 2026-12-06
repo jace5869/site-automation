@@ -32,11 +32,8 @@
                                ~ (vmware_esxi_lockdown_leftover_minutes | default(180)) ~ ' min - vmware_esxi_lockdown_leftover_minutes)') -%}
       {%- endfor -%}
       {%- for r in _esx_left_list.records | default([]) if r.bad -%}
-      {%-   set _ = out.append('LOCKDOWN RECORD | ' ~ r.file ~ ' | not readable - look at it on the share (lockdown-restore/)') -%}
+      {%-   set _ = out.append('WARNING | lockdown record ' ~ r.file ~ ' | not readable (' ~ (r.error | default('')) ~ '): skipped, the others put back - look at it on the share (lockdown-restore/): a host may be out of lockdown [SA-VMCERT-34]') -%}
       {%- endfor -%}
-      {%- if _esx_left_list.failed | default(false) -%}
-      {%-   set _ = out.append('LOCKDOWN RECORD | the share | could not be read for leftover lockdown records: ' ~ (_esx_left_list.msg | default(''))) -%}
-      {%- endif -%}
       {{ out }}
     _esx_restore_out: []
 
@@ -46,9 +43,12 @@
 
 - name: ESXi SSH | the leftover lines
   ansible.builtin.set_fact:
-    _esx_leftover_lines: "{{ _esx_left_lines + _esx_left_young }}"
-    _esx_leftover_errors: "{{ _esx_restore_out | selectattr('error') | map(attribute='error') | map('regex_replace', '^', 'leftover ') | list }}"
+    _esx_leftover_lines: "{{ _esx_left_lines + _esx_left_young + (_esx_left_scan_error | map('regex_replace', '^', 'FAILED | lockdown records | ') | list) }}"
+    _esx_leftover_errors: "{{ (_esx_restore_out | selectattr('error') | map(attribute='error') | map('regex_replace', '^', 'leftover ') | list) + _esx_left_scan_error }}"
   vars:
+    _esx_left_scan_error: >-
+      {{ ['SA-VMCERT-34: the share could not be read for lockdown records an earlier run left (' ~ (_esx_left_list.msg | default('no result')) ~ '): a host may still be out of lockdown - look at lockdown-restore/ on the share']
+         if _esx_left_list.failed | default(false) else [] }}
     _esx_left_lines: >-
       {%- set out = [] -%}
       {%- for r in _esx_restore_out -%}

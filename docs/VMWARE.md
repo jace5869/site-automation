@@ -2130,7 +2130,7 @@ CN = FQDN and SAN = FQDN, short name, IP - the host answers a CSR without the na
   record** (`<share>/lockdown-restore/`: the host, the vCenter it was picked under, the vCenter's instance UUID, the host's
   UUID, the run) and read back - one per host (the same host name under two vCenters: two records). The end of the run puts
   each back **host by host, with a retry** (`vmware_esxi_lockdown_back_retries`, `_delay`), acts only on the host whose
-  recorded vCenter and host UUID match (another host behind the name: refused, `SA-VMCERT-33`), and removes the record once
+  recorded vCenter and host UUID match (another host behind the name, or a record without both UUIDs: refused, `SA-VMCERT-33`; lockdown is never turned off for a host whose UUIDs vCenter does not give), and removes the record once
   the host reads back normal. A run that dies anyway (a killed worker, a lost execution node) leaves its records: **every**
   run of the three ESXi jobs over SSH starts by putting such leftovers back - `LOCKDOWN LEFTOVER | <host> | ... [SA-VMCERT-36]`
   (a record younger than `vmware_esxi_lockdown_leftover_minutes`, default 180, may belong to a run still going: left, said).

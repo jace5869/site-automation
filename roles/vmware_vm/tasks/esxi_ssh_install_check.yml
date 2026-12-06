@@ -126,3 +126,8 @@
       Approve to install exactly these (each is planned again first; the host stays in use, hostd and vpxa restart; a failure puts
       the old certificate back); deny to leave them for the next run. The lines above say what each one changes.
   when: _esx_ready | length > 0
+
+- name: ESXi SSH install | fail when lockdown an earlier run left could not be put back, or its records not read (SA-VMCERT-34)
+  ansible.builtin.fail:
+    msg: "{{ _esx_leftover_errors | join(' || ') }}"
+  when: _esx_leftover_errors | default([]) | length > 0

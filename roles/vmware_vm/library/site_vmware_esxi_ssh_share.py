@@ -215,13 +215,16 @@ def lock_list(folder, now=None):
     for entry in folder.listdir(LOCK_DIR):
         if not LOCK_FILE_RE.match(entry):
             continue
-        raw = folder.read("%s/%s" % (LOCK_DIR, entry))
-        try:
+        why = ""
+        try:                                    # 1.159.3: one unreadable record never stops the scan - it is listed as bad
+            raw = folder.read("%s/%s" % (LOCK_DIR, entry))
             rec = json.loads((raw or b"").decode("utf-8"))
-        except (ValueError, UnicodeDecodeError):
-            rec = None
+        except DirFail as e:
+            rec, why = None, str(e)
+        except (ValueError, UnicodeDecodeError) as e:
+            rec, why = None, "not valid JSON (%s)" % e
         if not isinstance(rec, dict) or not rec.get("name"):
-            out.append({"file": entry, "bad": True, "name": "", "age_minutes": 0})
+            out.append({"file": entry, "bad": True, "name": "", "age_minutes": 0, "error": why or "no host name in it"})
             continue
         try:
             t = datetime.datetime.strptime(str(rec.get("time", "")), "%Y-%m-%dT%H:%M:%SZ")

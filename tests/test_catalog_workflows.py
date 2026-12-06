@@ -445,15 +445,30 @@ class Builder(unittest.TestCase):
         s.survey(7, w)
         self.assertEqual(s.out.get("1/survey/W"), "000000000000")
         spec = (200, {"spec": [dict(self.Q)]})
-        s2, api2 = self.sync(False, [spec, self.ROW, (200, {}), (200, {"survey_enabled": False})], out=dict(s.out))
+        off = (200, {"id": 7, "survey_enabled": False})                         # the target read (a marker is there)
+        s2, api2 = self.sync(False, [spec, self.ROW, off, (200, {}), (200, {"survey_enabled": False})], out=dict(s.out))
         s2.survey(7, w, False)
         self.assertIn(("PATCH", "workflow_job_templates/7/", {"survey_enabled": True}), [c.args for c in api2.call.call_args_list])
         self.assertEqual(s2.out.get("1/survey/W"), "000000000000")               # still off when read back: kept
         self.assertIn("still off", s2.results[-1]["survey"])
-        s3, api3 = self.sync(False, [spec, self.ROW, (200, {})] + self.BACK_ON, out=dict(s2.out))
+        s3, api3 = self.sync(False, [spec, self.ROW, off, (200, {})] + self.BACK_ON, out=dict(s2.out))
         s3.survey(7, w, False)
         self.assertNotIn("1/survey/W", s3.out)
         self.assertIn("its survey turned on", s3.results[-1]["survey"])
+
+    def test_1593_marker_judged_on_the_target_workflow(self):
+        """1.159.3 re-gate 2 P2: a same-named workflow of another organization is on (by name); the target (id 7) is off: the
+        marker is NOT cleared without the PATCH - the target is turned on and read back."""
+        w = {"name": "W", "survey": [self.Q]}
+        other_on = (200, {"results": [{"id": 9, "name": "W", "organization": 2, "survey_enabled": True}]})
+        spec = (200, {"spec": [dict(self.Q)]})
+        s, api = self.sync(False, [spec, other_on, (200, {"id": 7, "survey_enabled": False}), (200, {})] + self.BACK_ON,
+                           out={"1/survey/W": "000000000000"})
+        s.survey(7, w, False)
+        calls = [c.args for c in api.call.call_args_list]
+        self.assertIn(("GET", "workflow_job_templates/7/"), [c[:2] for c in calls])
+        self.assertIn(("PATCH", "workflow_job_templates/7/", {"survey_enabled": True}), calls)
+        self.assertNotIn("1/survey/W", s.out)
 
     def test_1593_unreadable_survey_of_a_workflow_left_as_it_is_sets_no_marker(self):
         """1.159.3: a hand-edited workflow (write False) whose survey cannot be read (HTTP 500) gets no retry marker - the
