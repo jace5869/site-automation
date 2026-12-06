@@ -160,7 +160,7 @@ The units never pull (`PodmanArgs=--pull=never`), and each deploy job checks the
 
 | Image | Setting | Default name | Used by |
 |---|---|---|---|
-| Report database MySQL | `IMAGE` of `tools/report-db-setup.sh` | `localhost/mysql:8.4` (upstream `docker.io/library/mysql:8.4`) | the report database |
+| Report database MySQL | `IMAGE` of `tools/report-db-setup.sh` | `localhost/mysql:8.4` (upstream `docker.io/library/mysql:8.4`) | the report database; or MySQL 8.0, or MariaDB 10.5+, e.g. `localhost/mariadb:10.11` (1.159.1, docs/REPORT_DATABASE.md "On MariaDB, or MySQL 8.0") |
 | STIG Manager's MySQL | `stigman_images.mysql` | `docker.io/library/mysql:8.4` | *STIG Manager - deploy* |
 | STIG Manager | `stigman_images.api` | `docker.io/nuwcdivnpt/stig-manager:1.6.17` | *STIG Manager - deploy* |
 | STIG Manager's nginx | `stigman_images.nginx` | `docker.io/library/nginx:stable` | *STIG Manager - deploy* |

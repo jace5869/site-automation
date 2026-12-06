@@ -1304,6 +1304,26 @@ def canon(x):
     return re.sub(r"\s", " ", str(x or "")).strip(" ").rstrip(".").lower()
 
 
+def _v6_node_ids(conn, snap_id, v6):
+    """The nodes whose list of addresses (ips, a JSON array) holds one of these IPv6 addresses in any spelling. Read and
+    compared here, not with JSON_TABLE: MariaDB has that only from 10.6, MySQL 8.4 and MariaDB 10.5 both run this
+    (1.159.1)."""
+    want = set(normalized_ip(x) for x in v6) - {""}
+    if not want:
+        return []
+    cur = conn.cursor()
+    cur.execute("SELECT node_id, ips FROM sw_node WHERE snap_id = %s AND ips LIKE %s", (snap_id, "%:%"))
+    found = []
+    for node_id, text in cur.fetchall():
+        try:
+            listed = json.loads(text or "[]")
+        except ValueError:
+            continue
+        if isinstance(listed, list) and any(normalized_ip(x) in want for x in listed):
+            found.append(node_id)
+    return sorted(set(found))
+
+
 def nodes_for_hosts(conn, snap_id, fulls, shorts, ips):
     """Candidate node rows for one job. Include both the caption and DNS identity."""
     clauses, args = [], [snap_id]
@@ -1322,10 +1342,12 @@ def nodes_for_hosts(conn, snap_id, fulls, shorts, ips):
     v6 = [ip for ip in ips if ":" in ip]
     if v6:
         packed = ", ".join(["INET6_ATON(%s)"] * len(v6))
-        clauses.extend(["INET6_ATON(ip) IN (%s)" % packed,
-                        "EXISTS (SELECT 1 FROM JSON_TABLE(ips, '$[*]' COLUMNS(addr VARCHAR(64) PATH '$')) AS j "
-                        "WHERE INET6_ATON(j.addr) IN (%s))" % packed])
-        args.extend(v6 + v6)
+        clauses.append("INET6_ATON(ip) IN (%s)" % packed)
+        args.extend(v6)
+        also = _v6_node_ids(conn, snap_id, v6)
+        if also:
+            clauses.append("node_id IN (%s)" % _ph(len(also)))
+            args.extend(also)
     if not clauses:
         return []
     cur = conn.cursor()

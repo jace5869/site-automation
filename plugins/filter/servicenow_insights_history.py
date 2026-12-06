@@ -532,8 +532,11 @@ def servicenow_insights_db_check_lines(res, where=""):
     acc = r.get("account") or {}
     ob = r.get("objects") or {}
     cw = acc.get("can_write")
-    out = ["Report database %s: reached - MySQL %s, TLS %s, as %s (%s)" % (
-               where, r.get("version"), r.get("tls") or "none", acc.get("name"),
+    ver = str(r.get("version") or "")
+    # 1.159.1: MariaDB says its name in its version (10.6.28-MariaDB-ubu2204): "MariaDB 10.6.28", MySQL as before
+    engine = ("MariaDB %s" % ver.split("-", 1)[0]) if "mariadb" in ver.lower() else ("MySQL %s" % r.get("version"))
+    out = ["Report database %s: reached - %s, TLS %s, as %s (%s)" % (
+               where, engine, r.get("tls") or "none", acc.get("name"),
                "may write" if cw else ("reads only" if cw is False else "its grants not readable")),
            ("Tables and views: all %d there, schema version %s" % (len(ob.get("present") or []), r.get("schema_version")) if not ob.get("missing")
             else "Tables and views: %d there, missing %s" % (len(ob.get("present") or []), ", ".join(ob["missing"])))]

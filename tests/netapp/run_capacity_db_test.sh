@@ -19,6 +19,8 @@ repo="$(cd "$here/../.." && pwd)"
 ap="${ANSIBLE_PLAYBOOK:-ansible-playbook}"
 py="${CAPACITY_DB_TEST_PYTHON:-$(command -v python3)}"
 image="${CAPACITY_DB_TEST_IMAGE:-docker.io/library/mysql:8.4}"
+# MariaDB (1.159.1): no MySQL server option, its client is mariadb (11.x images have no mysql)
+case "$image" in *mariadb*) srv_opts=(); dbcli=mariadb ;; *) srv_opts=(--tls-version=); dbcli=mysql ;; esac
 dbport="${CAPACITY_DB_TEST_PORT:-18480}"
 port=$((dbport + 1))
 name="${CAPACITY_DB_TEST_NAME:-sa-capacity-db-test}"
@@ -40,7 +42,7 @@ bad() { echo "FAIL - $1"; fails=$((fails + 1)); }
 
 "${rtc[@]}" rm -f "$name" >/dev/null 2>&1
 "${rtc[@]}" run -d --name "$name" -e "MYSQL_ROOT_PASSWORD=$root" -e MYSQL_DATABASE=site_reports -p "127.0.0.1:$dbport:3306" "$image" \
-    --tls-version= >/dev/null || { echo "ABORT - MySQL did not start"; exit 1; }
+    "${srv_opts[@]}" >/dev/null || { echo "ABORT - MySQL did not start"; exit 1; }
 "$py" - "$dbport" "$root" "$wpw" "$rpw" <<'EOPY' || { echo "ABORT - MySQL not ready"; "${rtc[@]}" logs "$name" 2>&1 | tail -5; exit 1; }
 import sys, time, pymysql
 for _ in range(120):
@@ -107,7 +109,7 @@ c = pymysql.connect(host="127.0.0.1", port=int(sys.argv[1]), user=sys.argv[2], p
                     ssl_disabled=True, autocommit=True)
 cur = c.cursor(); cur.execute(sys.argv[4])
 r = cur.fetchone()
-print("" if r is None else r[0])
+print("" if r is None else (r[0].decode() if isinstance(r[0], bytes) else r[0]))   # MariaDB: CONCAT of numbers is binary
 EOPY
 }
 rows() { q report_reader "$rpw" "SELECT COUNT(*) FROM ontap_capacity_point${1:+ WHERE $1}"; }

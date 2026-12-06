@@ -5,6 +5,8 @@ repo=$(cd "$(dirname "$0")/../.." && pwd)
 py=${NETMAP_HISTORY_TEST_PYTHON:-python3}
 rt=${NETMAP_HISTORY_TEST_RUNTIME:-$(command -v podman || command -v docker || true)}
 image=${NETMAP_HISTORY_TEST_IMAGE:-docker.io/library/mysql:8.4}
+# MariaDB (1.159.1): no MySQL server option, its client is mariadb (11.x images have no mysql)
+case "$image" in *mariadb*) srv_opts=(); dbcli=mariadb ;; *) srv_opts=(--tls-version=); dbcli=mysql ;; esac
 port=${NETMAP_HISTORY_TEST_PORT:-18591}
 name=${NETMAP_HISTORY_TEST_NAME:-sa-netmap-history-$$}
 skip() { echo "skip - $*"; exit 0; }
@@ -16,7 +18,7 @@ case "$rt" in *podman) runtime=("$rt" --cgroup-manager=cgroupfs);; *) runtime=("
 export NETMAP_HISTORY_MYSQL="$port" NETMAP_HISTORY_WRITER="writer-test-$$" NETMAP_HISTORY_READER="reader-test-$$"
 export MYSQL_ROOT_PASSWORD="root-test-$$"
 id=$("${runtime[@]}" run -d --name "$name" -e MYSQL_ROOT_PASSWORD -e MYSQL_ROOT_HOST=% -e MYSQL_DATABASE=site_reports \
-     -p "127.0.0.1:$port:3306" "$image" --tls-version=)
+     -p "127.0.0.1:$port:3306" "$image" "${srv_opts[@]}")
 trap '"${runtime[@]}" rm -f "$id" >/dev/null' EXIT
 "$py" - <<'PY'
 import os, time, pymysql

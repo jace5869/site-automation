@@ -4,7 +4,7 @@ The report database keeps the ticket insights' figures from run to run. Each sit
 how they moved, month by month, in a **Trends** section. ServiceNow stays the record: the database holds numbers only.
 
 It is MySQL 8.4 LTS in its own podman container, `report-db`, on the STIG Manager host, apart from STIG Manager's own
-database.
+database. Since 1.159.1 it can be MySQL 8.0 or MariaDB 10.5 or newer instead (*On MariaDB*, below).
 Ticket insights is its first user (1.13.0). *NetApp ONTAP - capacity trends* is the second (1.52.0, optional:
 *The capacity trends' points*). Since 1.17.0 it also keeps each ticket's fields, so a run reads only what
 changed (*The ticket store and the ACT cache*). Since 1.136.0 the jobs that ask ACT in batches can keep ACT's analyses
@@ -95,6 +95,57 @@ Every name below is the one it uses:
 | The port | **3309** on the host (3306 and 3307 may be the other databases there) |
 | The database | `site_reports` |
 | The accounts | `report_writer` and `report_reader` |
+
+### On MariaDB, or MySQL 8.0 (1.159.1)
+
+MySQL 8.4 stays the default. MySQL 8.0 works the same way (`IMAGE=localhost/mysql:8.0`: the same collation and login as
+8.4; a missing image prints the `mysql:8.0` steps). MariaDB 10.5 or newer works too (10.5 is RHEL 8/9 AppStream's).
+Name its image:
+
+```bash
+IMAGE=localhost/mariadb:10.11 AAP_SOURCES="192.0.2.21 192.0.2.22" bash report-db-setup.sh
+```
+
+The image is never pulled. Bring it in once, as for MySQL. On a connected machine:
+
+```bash
+podman pull docker.io/library/mariadb:10.11
+podman save -o mariadb-10.11.tar docker.io/library/mariadb:10.11
+```
+
+Copy `mariadb-10.11.tar` to the host, then as root:
+
+```bash
+podman load -i mariadb-10.11.tar
+podman tag docker.io/library/mariadb:10.11 localhost/mariadb:10.11
+```
+
+The script finds MariaDB from the image's name (or its labels). The server's own version then decides. `ENGINE=mariadb`
+says it for an image whose name and labels do not. On MariaDB it uses:
+
+| What | MySQL 8.4 | MariaDB |
+|---|---|---|
+| Collation | `utf8mb4_0900_ai_ci` | `utf8mb4_unicode_ci` (`0900` exists only from 11.4.5) |
+| The accounts' login | `caching_sha2_password` | `mysql_native_password` (PyMySQL logs in with it, no RSA step) |
+| The root password line | `MYSQL_ROOT_PASSWORD=` | `MARIADB_ROOT_PASSWORD=` (`MYSQL_ROOT_PASSWORD=` works too) |
+| The client in the container | `mysql` | `mariadb` (11.x images have no `mysql`), else `mysql` |
+| The health check | `mysqladmin ping` | the image's `healthcheck.sh`, else `mariadb-admin ping` |
+
+It prints the engine and version in step 4 and at the end, for example `MariaDB 10.11.9`. An older MariaDB than 10.5
+stops before the accounts are made.
+
+By hand on MariaDB, the accounts are made with the login said:
+
+```sql
+CREATE USER 'report_writer'@'%' IDENTIFIED VIA mysql_native_password USING PASSWORD('A-WRITER-PASSWORD');
+CREATE USER 'report_reader'@'%' IDENTIFIED VIA mysql_native_password USING PASSWORD('A-READER-PASSWORD');
+```
+
+The grants are the same as for MySQL. In the container, the client is `mariadb`: `podman exec -it report-db mariadb -uroot -p`.
+
+What was tested (1.159.1): the script, the writers and the portal's readers on `mariadb:10.6` (10.6.28),
+`mariadb:11` (11.8.9), `mysql:8.0` (8.0.46) and `mysql:8.4`. MariaDB 10.5 was checked by reading the SQL only (no 10.5 image was at hand).
+The SolarWinds snapshot's IPv6 lookup no longer uses `JSON_TABLE` (MariaDB has it only from 10.6).
 
 The commands under each step are what the script does, for doing it by hand.
 

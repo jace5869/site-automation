@@ -15,6 +15,8 @@ repo="$(cd "$here/../.." && pwd)"
 ap="${ANSIBLE_PLAYBOOK:-ansible-playbook}"
 py="${AD_DB_TEST_PYTHON:-$(command -v python3)}"
 image="${AD_DB_TEST_IMAGE:-docker.io/library/mysql:8.4}"
+# MariaDB (1.159.1): no MySQL server option, its client is mariadb (11.x images have no mysql)
+case "$image" in *mariadb*) srv_opts=(); dbcli=mariadb ;; *) srv_opts=(--tls-version=); dbcli=mysql ;; esac
 dbport="${AD_DB_TEST_PORT:-18490}"
 name="${AD_DB_TEST_NAME:-sa-ad-db-test}"
 rt=${AD_DB_TEST_RUNTIME:-$(command -v podman || command -v docker || true)}
@@ -34,7 +36,7 @@ bad() { echo "FAIL - $1"; fails=$((fails + 1)); }
 
 "${rtc[@]}" rm -f "$name" >/dev/null 2>&1
 "${rtc[@]}" run -d --name "$name" -e "MYSQL_ROOT_PASSWORD=$root" -e MYSQL_DATABASE=site_reports -p "127.0.0.1:$dbport:3306" "$image" \
-    --tls-version= >/dev/null || { echo "ABORT - MySQL did not start"; exit 1; }
+    "${srv_opts[@]}" >/dev/null || { echo "ABORT - MySQL did not start"; exit 1; }
 "$py" - "$dbport" "$root" "$wpw" "$rpw" <<'EOPY' || { echo "ABORT - MySQL not ready"; "${rtc[@]}" logs "$name" 2>&1 | tail -5; exit 1; }
 import sys, time, pymysql
 for _ in range(300):                 # MySQL 8.4 first start: up to minutes on a busy box
@@ -223,7 +225,7 @@ play w1.json report_writer wrong ok 0
 play w2.json report_ro_writer "$wpw" ok 0
 [ "$(field w2.json ok)" = "False" ] && grep -q "INSERT command denied" "$work/w2.json" && grep -q "ok=2" "$work/w2.json.log" \
     && ok "a writer that cannot write: one warning, nothing half written" || bad "read-only writer: $(cat "$work/w2.json")"
-"${rtc[@]}" exec "$name" mysql -uroot "-p$root" site_reports -e "DROP TABLE ad_link, ad_dc, ad_run" >/dev/null 2>&1
+"${rtc[@]}" exec "$name" "$dbcli" -uroot "-p$root" site_reports -e "DROP TABLE ad_link, ad_dc, ad_run" >/dev/null 2>&1
 play w3.json report_writer "$wpw" ok 0 -e create=false
 [ "$(field w3.json ok)" = "False" ] && grep -q "ad_db_create: false" "$work/w3.json" && ok "no tables with ad_db_create false: said, nothing made" || bad "create false: $(cat "$work/w3.json")"
 
@@ -231,7 +233,7 @@ play w3.json report_writer "$wpw" ok 0 -e create=false
 play p1.json report_writer "$wpw" ok 3000
 play p2.json report_writer "$wpw" ok 0 -e keep=1
 [ "$(field p2.json pruned)" = "1" ] && ok "prune: the run 2 days old deleted (keep_days 1)" || bad "prune: $(cat "$work/p2.json")"
-left="$("${rtc[@]}" exec "$name" mysql -uroot "-p$root" site_reports -N -e "SELECT COUNT(*) FROM ad_dc" 2>/dev/null | tail -1)"
+left="$("${rtc[@]}" exec "$name" "$dbcli" -uroot "-p$root" site_reports -N -e "SELECT COUNT(*) FROM ad_dc" 2>/dev/null | tail -1)"
 [ "$left" = "3" ] && ok "prune: its DC rows too" || bad "prune DC rows: $left"
 
 echo "-- $fails failed"

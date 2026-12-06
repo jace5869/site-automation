@@ -22,6 +22,9 @@ ap="${ANSIBLE_PLAYBOOK:-ansible-playbook}"
 py="${INSIGHTS_DB_TEST_PYTHON:-$(head -1 "$(command -v "$ap")" | sed -e 's/^#! *//' -e 's/ .*//')}"
 [ -x "$py" ] || py="$(command -v python3)"
 image="${INSIGHTS_DB_TEST_IMAGE:-docker.io/library/mysql:8.4}"
+# MariaDB (1.159.1): no MySQL server option, its client is mariadb (11.x images have no mysql)
+case "$image" in *mariadb*) srv_opts=(); dbcli=mariadb ;; *) srv_opts=(--tls-version=); dbcli=mysql ;; esac
+case "$image" in *mariadb*) engine_says="MariaDB " ;; *mysql:8.0*) engine_says="MySQL 8.0" ;; *) engine_says="MySQL 8.4" ;; esac
 dbport="${INSIGHTS_DB_TEST_PORT:-18562}"
 port="${INSIGHTS_DB_TEST_SN_PORT:-18563}"
 name="${INSIGHTS_DB_TEST_NAME:-sa-insights-db-test}"
@@ -44,7 +47,7 @@ bad() { echo "FAIL - $1"; fails=$((fails + 1)); }
 
 "${rtc[@]}" rm -f "$name" >/dev/null 2>&1
 "${rtc[@]}" run -d --name "$name" -e "MYSQL_ROOT_PASSWORD=$root" -e MYSQL_DATABASE=site_reports -p "127.0.0.1:$dbport:3306" "$image" \
-    --tls-version= >/dev/null || { echo "ABORT - MySQL did not start"; exit 1; }
+    "${srv_opts[@]}" >/dev/null || { echo "ABORT - MySQL did not start"; exit 1; }
 "$py" - "$dbport" "$root" "$wpw" "$rpw" <<'EOPY' || { echo "ABORT - MySQL not ready"; "${rtc[@]}" logs "$name" 2>&1 | tail -5; exit 1; }
 import sys, time, pymysql
 for _ in range(120):
@@ -238,7 +241,7 @@ before=$(wc -l < "$work/snmock.jsonl")
 runs=$(one "SELECT COUNT(*) FROM insights_run")
 DB_ENV="$DB" run "servicenow_insights_db_check: the server, the tables and views, what is held - nothing else" ok \
     "{\"servicenow_insights_db_check\": true, \"report_web_dest\": \"$work/wc\"}" \
-    "Report database 127.0.0.1:$dbport/site_reports: reached - MySQL 8.4" 'as report_writer@% (may write)' \
+    "Report database 127.0.0.1:$dbport/site_reports: reached - $engine_says" 'as report_writer@% (may write)' \
     'Tables and views: all 15 there, schema version 1' ', period month - 7 runs, 7 months (6 complete), 2026-05 to 2026-11, newest written 20' \
     ', period 6m - ' '!Insights | read the window' '!Insights | the settings the report uses'
 [ "$(wc -l < "$work/snmock.jsonl")" = "$before" ] && ok "  ... ServiceNow not asked" || bad "  ... ServiceNow was read"
@@ -253,12 +256,17 @@ DB_ENV="${DB/REPORT_DB_PORT=$dbport/REPORT_DB_PORT=$((dbport + 9))}" run "  ... 
 DB_ENV="" run "  ... no credential: the job fails" fail "{\"servicenow_insights_db_check\": true}" 'servicenow_insights_db_check and the job template has no'
 
 # ---- 8. no cryptography, a cold cache: said in words (the module alone) ----
-"${rtc[@]}" exec "$name" mysql -uroot "-p$root" -e "FLUSH PRIVILEGES" >/dev/null 2>&1
+"${rtc[@]}" exec "$name" "$dbcli" -uroot "-p$root" -e "FLUSH PRIVILEGES" >/dev/null 2>&1
 out=$("$py" -c "import sys, runpy; sys.modules['cryptography'] = None; sys.argv = ['m', sys.argv[1]]
 runpy.run_path('$repo/roles/servicenow_insights/library/site_insights_db.py', run_name='__main__')" \
     "{\"ANSIBLE_MODULE_ARGS\": {\"mode\": \"read\", \"host\": \"127.0.0.1\", \"port\": $dbport, \"database\": \"site_reports\", \"user\": \"report_writer\", \"password\": \"$wpw\", \"month\": \"2026-10\"}}" 2>&1)
+if [ "$dbcli" = mariadb ]; then      # MariaDB: mysql_native_password, no RSA step - no cryptography needed
+case "$out" in *'"ok": true'*'"auth": "mysql_native_password"'*) ok "MariaDB without cryptography: logs in (mysql_native_password)" ;;
+    *) bad "MariaDB without cryptography: $out" ;; esac
+else
 case "$out" in *"the login needs the cryptography library"*) ok "without cryptography, a cold cache: the login says it needs cryptography" ;;
     *) bad "without cryptography: $out" ;; esac
+fi
 
 # ---- 11. records cut (1.16.0): servicenow_insights_max_records cuts the window itself - nothing of the run written (a ticket
 # opened before the cut is missing from every later month too: the tester's August), the rows already there untouched ----
@@ -373,7 +381,7 @@ echo "info -   ... full read: $(grep -o '"msg": "Time: ServiceNow reads [^,]*' "
 out13=$(same w13i w13f) && ok "  ... the pages and the workbook the same as the full read's ($out13)" || bad "  ... incremental and full differ: $out13"
 # a database restored from an older backup: rows older than ServiceNow's, one with a field ServiceNow no longer has
 stale=$(cat "$work/seed2.json.stale")
-"${rtc[@]}" exec "$name" mysql -uroot "-p$root" site_reports -e "UPDATE insights_ticket SET updated_on = '2020-01-01 00:00:00', fields = JSON_SET(fields, '\$.priority', 'STALE') WHERE sys_id = '$stale' OR sys_id IN (SELECT sys_id FROM (SELECT sys_id FROM insights_ticket ORDER BY sys_id LIMIT 40) x)" >/dev/null 2>&1
+"${rtc[@]}" exec "$name" "$dbcli" -uroot "-p$root" site_reports -e "UPDATE insights_ticket SET updated_on = '2020-01-01 00:00:00', fields = JSON_SET(fields, '\$.priority', 'STALE') WHERE sys_id = '$stale' OR sys_id IN (SELECT sys_id FROM (SELECT sys_id FROM insights_ticket ORDER BY sys_id LIMIT 40) x)" >/dev/null 2>&1
 DB_ENV="$DB" run "  ... a database restored from an older backup: its stale rows read again" ok \
     "{$NOW, \"servicenow_insights_db\": true, \"report_web_dest\": \"$work/w13s\", $MAIL}" 'from the report database'
 mailed w13s
@@ -457,7 +465,7 @@ nc=$(one "SELECT COUNT(*) FROM insights_act_class")
 # ---- 14b. the Automation backlog's drafts (1.81.0): ACT's words kept under the hash of each cluster's tickets (insights_act_text);
 # the next run asks only for new or changed clusters; no ticket number in what is kept; cache_clear asks again ----
 bq() { grep -c '^CLUSTER B' "$work/model.log"; }
-"${rtc[@]}" exec "$name" mysql -uroot "-p$root" site_reports -e "DROP TABLE IF EXISTS insights_act_text" >/dev/null 2>&1    # a cold cache: the runs above never asked backlog questions of this key
+"${rtc[@]}" exec "$name" "$dbcli" -uroot "-p$root" site_reports -e "DROP TABLE IF EXISTS insights_act_text" >/dev/null 2>&1    # a cold cache: the runs above never asked backlog questions of this key
 mkdir -p "$work/w14d" "$work/w14e" "$work/w14f"
 : > "$work/model.log"
 DB_ENV="$DB GENAI_KEY=test-key" run "the backlog's drafts: the first run asks ACT one question per cluster of the top 15" ok \
@@ -488,7 +496,7 @@ kill "$mpid" 2>/dev/null; wait "$mpid" 2>/dev/null
 env FAKE_MODEL_LOG="$work/model.log" FAKE_MODEL_LEAKY_LABEL=1 FAKE_MODEL_FAIL_FILE="$ff" "$py" "$here/fake_insights_model.py" "$mport" &
 mpid=$!
 for _ in $(seq 1 50); do (exec 3<>"/dev/tcp/127.0.0.1/$mport") 2>/dev/null && break; sleep 0.1; done
-"${rtc[@]}" exec "$name" mysql -uroot "-p$root" site_reports -e "DELETE FROM insights_act_class; DELETE FROM insights_act_issue" >/dev/null 2>&1
+"${rtc[@]}" exec "$name" "$dbcli" -uroot "-p$root" site_reports -e "DELETE FROM insights_act_class; DELETE FROM insights_act_issue" >/dev/null 2>&1
 echo 1 > "$ff"; : > "$work/model.log"
 DB_ENV="$DB GENAI_KEY=test-key" run "ACT failing after its first grouping answer, without clear: the answered batch kept" ok \
     "{$NOWA, \"servicenow_insights_db\": true, \"report_web_dest\": \"$work/w15a\"}" '!ACT cache: not cleared'
@@ -577,7 +585,7 @@ DB_ENV="${DB/REPORT_DB_PASSWORD=$wpw/REPORT_DB_PASSWORD=wrong}" run "  ... a run
 
 # ---- 10. PyMySQL 1.2.3 (1.16.0): its first login after FLUSH PRIVILEGES raises AttributeError; the module tries once more ----
 if "$py" -m pip install -q --disable-pip-version-check --target "$work/pm123" "PyMySQL==1.2.3" >/dev/null 2>&1; then
-    flush() { "${rtc[@]}" exec "$name" mysql -uroot "-p$root" -e "FLUSH PRIVILEGES" >/dev/null 2>&1; }
+    flush() { "${rtc[@]}" exec "$name" "$dbcli" -uroot "-p$root" -e "FLUSH PRIVILEGES" >/dev/null 2>&1; }
     flush
     out=$(PYTHONPATH="$work/pm123" "$py" - "$dbport" "$wpw" <<'EOPY' 2>&1
 import sys, pymysql
@@ -589,8 +597,13 @@ except AttributeError as e:
     print("the bug: %s" % e)
 EOPY
 )
+    if [ "$dbcli" = mariadb ]; then  # the bug is in caching_sha2_password only
+    case "$out" in "no bug") ok "PyMySQL 1.2.3 on MariaDB (mysql_native_password): no bug" ;;
+        *) bad "PyMySQL 1.2.3 on MariaDB: $out" ;; esac
+    else
     case "$out" in *"the bug: "*"is_auth_switch_request"*) ok "PyMySQL 1.2.3, a cold cache: the first login raises the bug (reproduced)" ;;
         *) bad "PyMySQL 1.2.3 did not show the bug: $out" ;; esac
+    fi
     flush
     out=$(PYTHONPATH="$work/pm123" "$py" -c "import sys, runpy; sys.argv = ['m', sys.argv[1]]
 runpy.run_path('$repo/roles/servicenow_insights/library/site_insights_db.py', run_name='__main__')" \

@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# report-db-setup.sh - the report history database (MySQL 8.4) for site-automation, in its own rootful podman
-# container on this host. Separate from any other database on the host (STIG Manager's stays untouched).
+# report-db-setup.sh - the report history database (MySQL 8.4 or 8.0, or MariaDB 10.5 or newer) for site-automation, in its
+# own rootful podman container on this host. Separate from any other database on the host (STIG Manager's stays untouched).
 #
 # What it does, in order (safe to run again: each step checks first and skips what is already there):
 #   1. checks: root, podman, the port is free
 #   2. the image is on this host (never pulled unless PULL=1): a missing one stops here, nothing changed, with the steps
 #   3. makes the data folder and the passwords file (/root/report-db.env, readable by root only)
-#   4. starts the container and waits until MySQL answers
+#   4. starts the container, waits until the database answers and prints its engine and version
 #   5. creates the database and two accounts: report_writer (AAP writes) and report_reader (read only)
 #   6. makes it start at boot (a Quadlet unit on podman 4.4+, else a generated systemd unit)
 #   7. opens the port in firewalld to the AAP execution nodes only
@@ -16,7 +16,10 @@
 #   AAP_SOURCES="192.0.2.21 192.0.2.22" bash report-db-setup.sh
 # Settings (environment variables, all optional except AAP_SOURCES for the firewall):
 #   IMAGE        the MySQL image, on this host (default localhost/mysql:8.4; one setting per enclave)
-#   UPSTREAM     where it comes from         (default docker.io/library/mysql:8.4; said in the steps when IMAGE is missing)
+#                MariaDB instead (1.159.1): IMAGE=localhost/mariadb:10.11 (any 10.5 or newer; found from the name or the image)
+#   ENGINE       mysql or mariadb, when the image's name and labels do not say it (default: found from the image)
+#   UPSTREAM     where it comes from         (default docker.io/library/mysql:8.4, MariaDB: docker.io/library/mariadb:<tag>;
+#                said in the steps when IMAGE is missing)
 #   PULL=1       pull IMAGE when it is missing: only for an enclave whose registry this host reaches
 #   TLS_VERIFY   with PULL=1: false for a registry whose certificate podman does not trust (default true)
 #   NAME         the container's name        (default report-db)
@@ -29,9 +32,35 @@
 set -euo pipefail
 
 IMAGE="${IMAGE:-localhost/mysql:8.4}"
-UPSTREAM="${UPSTREAM:-docker.io/library/mysql:8.4}"
+ENGINE="${ENGINE:-}"
 PULL="${PULL:-0}"
 TLS_VERIFY="${TLS_VERIFY:-true}"
+# MariaDB or MySQL: ENGINE when given, else the image's name, else (an image on this host) its labels and environment
+# (a renamed image); once the server answers, its own VERSION() decides
+case "$ENGINE" in
+  ""|mysql|mariadb) ;;
+  *) printf '\nSTOPPED: ENGINE=%s - mysql or mariadb\n' "$ENGINE" >&2; exit 1 ;;
+esac
+ENGINE_GIVEN="$ENGINE"
+engine_of() {
+  case "$1" in *[Mm][Aa][Rr][Ii][Aa][Dd][Bb]*) echo mariadb; return ;; esac
+  if [ "${2:-}" = inspect ] && podman image inspect --format '{{json .Config.Labels}} {{json .Config.Env}}' "$1" 2>/dev/null \
+       | grep -qi 'mariadb'; then
+    echo mariadb
+  else
+    echo mysql
+  fi
+}
+[ -n "$ENGINE" ] || ENGINE=$(engine_of "$IMAGE")
+if [ "$ENGINE" = mariadb ]; then
+  tag="${IMAGE##*/}"
+  case "$tag" in *:*) tag="${tag##*:}" ;; *) tag=11.4 ;; esac
+  UPSTREAM="${UPSTREAM:-docker.io/library/mariadb:$tag}"
+elif [[ "${IMAGE##*/}" == mysql:* ]]; then
+  UPSTREAM="${UPSTREAM:-docker.io/library/${IMAGE##*/}}"     # mysql:8.0 or mysql:8.4 - its own tag
+else
+  UPSTREAM="${UPSTREAM:-docker.io/library/mysql:8.4}"
+fi
 NAME="${NAME:-report-db}"
 PORT="${PORT:-3309}"
 DATA_DIR="${DATA_DIR:-/var/lib/report-db}"
@@ -80,10 +109,12 @@ UNIT_IMAGE="$IMAGE"
 if [ "$EXISTS" = 1 ]; then
   UNIT_IMAGE=$(podman ps -a --filter "name=^${NAME}\$" --format '{{.Image}}' | head -n 1)
   [ "$UNIT_IMAGE" = "$IMAGE" ] || ok "$NAME runs $UNIT_IMAGE - kept (IMAGE is $IMAGE; see step 6)"
+  [ -n "$ENGINE_GIVEN" ] || ENGINE=$(engine_of "$UNIT_IMAGE")
 else
   say "2. The image $IMAGE"
   if podman image exists "$IMAGE"; then
     ok "on this host"
+    [ -n "$ENGINE_GIVEN" ] || ENGINE=$(engine_of "$IMAGE" inspect)
   elif [ "$PULL" = 1 ]; then
     podman pull --tls-verify="$TLS_VERIFY" "$IMAGE" || no_image
     ok "pulled (PULL=1)"
@@ -117,9 +148,32 @@ else
 fi
 # shellcheck disable=SC1090
 . "$ENV_FILE"
-# the container gets only the root password (the accounts' passwords stay in $ENV_FILE)
+# the container gets only the root password (the accounts' passwords stay in $ENV_FILE). MariaDB's images read
+# MARIADB_ROOT_PASSWORD (MYSQL_ROOT_PASSWORD too); the file keeps the one name for both engines.
 CT_ENV="${ENV_FILE%.env}.container.env"
-( umask 077; echo "MYSQL_ROOT_PASSWORD=$MYSQL_ROOT_PASSWORD" > "$CT_ENV" )
+ct_env() {
+  if [ "$ENGINE" = mariadb ]; then
+    ( umask 077; echo "MARIADB_ROOT_PASSWORD=$MYSQL_ROOT_PASSWORD" > "$CT_ENV" )
+  else
+    ( umask 077; echo "MYSQL_ROOT_PASSWORD=$MYSQL_ROOT_PASSWORD" > "$CT_ENV" )
+  fi
+}
+ct_env
+# the health check: MySQL's mysqladmin; MariaDB's images have healthcheck.sh (docker.io) or only mariadb-admin (RHEL's;
+# 11.x images have no mysqladmin or mysql at all)
+health() {
+  if [ "$ENGINE" = mariadb ]; then
+    echo 'if command -v healthcheck.sh >/dev/null; then healthcheck.sh --connect --innodb_initialized; else mariadb-admin ping -h 127.0.0.1 --silent; fi'
+  else
+    echo 'mysqladmin ping -h 127.0.0.1 --silent'
+  fi
+}
+# the client in the container: mysql; MariaDB's mariadb (11.x images have no mysql), else mysql
+CLIENT=mysql
+client() {
+  [ "$ENGINE" = mariadb ] || { echo mysql; return; }
+  podman exec "$NAME" sh -c 'command -v mariadb || command -v mysql' 2>/dev/null | head -n 1
+}
 
 # ---- 4. the container -----------------------------------------------------------
 if [ "$EXISTS" = 0 ]; then
@@ -128,37 +182,66 @@ if [ "$EXISTS" = 0 ]; then
     -p "$PORT:3306" \
     -v "$DATA_DIR:/var/lib/mysql:Z" \
     --env-file "$CT_ENV" \
-    --health-cmd 'mysqladmin ping -h 127.0.0.1 --silent' --health-interval 30s \
+    --health-cmd "$(health)" --health-interval 30s \
     "$IMAGE" >/dev/null
   ok "started"
 fi
 podman start "$NAME" >/dev/null 2>&1 || true
-printf '   waiting for MySQL'
+printf '   waiting for the database'
 for _ in $(seq 1 60); do
-  if podman exec -e MYSQL_PWD="$MYSQL_ROOT_PASSWORD" "$NAME" mysql -uroot -h 127.0.0.1 -e "SELECT 1" >/dev/null 2>&1; then
+  c=$(client) || true
+  [ -z "$c" ] || CLIENT="$c"
+  if podman exec -e MYSQL_PWD="$MYSQL_ROOT_PASSWORD" "$NAME" "$CLIENT" -uroot -h 127.0.0.1 -e "SELECT 1" >/dev/null 2>&1; then
     echo " - answering"
     break
   fi
   printf '.'
   sleep 3
 done
-podman exec -e MYSQL_PWD="$MYSQL_ROOT_PASSWORD" "$NAME" mysql -uroot -h 127.0.0.1 -e "SELECT 1" >/dev/null 2>&1 \
-  || die "MySQL did not answer in 3 minutes - look at: podman logs $NAME"
+podman exec -e MYSQL_PWD="$MYSQL_ROOT_PASSWORD" "$NAME" "$CLIENT" -uroot -h 127.0.0.1 -e "SELECT 1" >/dev/null 2>&1 \
+  || die "the database did not answer in 3 minutes - look at: podman logs $NAME"
+# the engine and version the server itself says (it wins over the image's name)
+VERSION=$(podman exec -e MYSQL_PWD="$MYSQL_ROOT_PASSWORD" "$NAME" "$CLIENT" -uroot -h 127.0.0.1 -N -B -e "SELECT VERSION()" 2>/dev/null | head -n 1)
+case "$VERSION" in *[Mm]aria[Dd][Bb]*) SERVER=mariadb ;; *) SERVER=mysql ;; esac
+if [ "$SERVER" != "$ENGINE" ]; then
+  ok "the server is $SERVER, not $ENGINE as the image's name said - $SERVER from here on (ENGINE=$SERVER says it next time)"
+  ENGINE=$SERVER
+  ct_env
+fi
+if [ "$ENGINE" = mariadb ]; then
+  ok "MariaDB ${VERSION%%-*} (client $CLIENT)"
+  mv="${VERSION%%-*}"
+  printf '%s\n10.5.0\n' "$mv" | sort -V -C -r 2>/dev/null \
+    || die "MariaDB $mv is older than 10.5, the oldest the report database supports - use a 10.5 or newer image"
+else
+  ok "MySQL ${VERSION%%-*}"
+fi
 
 # ---- 5. database and accounts -----------------------------------------------------
 say "5. Database $DB_NAME and the two accounts"
-podman exec -i -e MYSQL_PWD="$MYSQL_ROOT_PASSWORD" "$NAME" mysql -uroot <<SQL
-CREATE DATABASE IF NOT EXISTS \`$DB_NAME\` CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
-CREATE USER IF NOT EXISTS 'report_writer'@'$AAP_HOSTS' IDENTIFIED BY '$REPORT_WRITER_PASSWORD';
-CREATE USER IF NOT EXISTS 'report_reader'@'$AAP_HOSTS' IDENTIFIED BY '$REPORT_READER_PASSWORD';
-ALTER USER 'report_writer'@'$AAP_HOSTS' IDENTIFIED BY '$REPORT_WRITER_PASSWORD';
-ALTER USER 'report_reader'@'$AAP_HOSTS' IDENTIFIED BY '$REPORT_READER_PASSWORD';
+# MariaDB: utf8mb4_unicode_ci (utf8mb4_0900_ai_ci only from 11.4.5) and mysql_native_password, which PyMySQL logs in
+# with; MySQL 8.4: its own defaults (caching_sha2_password)
+if [ "$ENGINE" = mariadb ]; then
+  COLLATION=utf8mb4_unicode_ci
+  W_AUTH="IDENTIFIED VIA mysql_native_password USING PASSWORD('$REPORT_WRITER_PASSWORD')"
+  R_AUTH="IDENTIFIED VIA mysql_native_password USING PASSWORD('$REPORT_READER_PASSWORD')"
+else
+  COLLATION=utf8mb4_0900_ai_ci
+  W_AUTH="IDENTIFIED BY '$REPORT_WRITER_PASSWORD'"
+  R_AUTH="IDENTIFIED BY '$REPORT_READER_PASSWORD'"
+fi
+podman exec -i -e MYSQL_PWD="$MYSQL_ROOT_PASSWORD" "$NAME" "$CLIENT" -uroot <<SQL
+CREATE DATABASE IF NOT EXISTS \`$DB_NAME\` CHARACTER SET utf8mb4 COLLATE $COLLATION;
+CREATE USER IF NOT EXISTS 'report_writer'@'$AAP_HOSTS' $W_AUTH;
+CREATE USER IF NOT EXISTS 'report_reader'@'$AAP_HOSTS' $R_AUTH;
+ALTER USER 'report_writer'@'$AAP_HOSTS' $W_AUTH;
+ALTER USER 'report_reader'@'$AAP_HOSTS' $R_AUTH;
 GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, CREATE VIEW, SHOW VIEW
   ON \`$DB_NAME\`.* TO 'report_writer'@'$AAP_HOSTS';
 GRANT SELECT, SHOW VIEW ON \`$DB_NAME\`.* TO 'report_reader'@'$AAP_HOSTS';
 FLUSH PRIVILEGES;
 SQL
-ok "database $DB_NAME, accounts report_writer and report_reader (from hosts '$AAP_HOSTS')"
+ok "database $DB_NAME ($COLLATION), accounts report_writer and report_reader (from hosts '$AAP_HOSTS')"
 
 # ---- 6. start at boot -------------------------------------------------------------
 if [ "$SKIP_SYSTEMD" = 1 ]; then
@@ -177,13 +260,15 @@ elif [ -f "/etc/containers/systemd/$NAME.container" ] || [ -f "/etc/systemd/syst
 else
   say "6. Start at boot"
   podver=$(podman --version | awk '{print $3}')
+  LABEL=MySQL
+  [ "$ENGINE" = mysql ] || LABEL=MariaDB
   if [ -d /etc/containers/systemd ] && printf '%s\n4.4.0\n' "$podver" | sort -V -C -r 2>/dev/null; then
     # Pull=never: podman 4.6 and newer know it (4.4 and 4.5 refuse the unit); the container runs --pull=never anyway
     PULL_LINE=""
     if printf '%s\n4.6.0\n' "$podver" | sort -V -C -r 2>/dev/null; then PULL_LINE=$'Pull=never\n'; fi
     cat > "/etc/containers/systemd/$NAME.container" <<UNIT
 [Unit]
-Description=Report history database (MySQL) for site-automation
+Description=Report history database ($LABEL) for site-automation
 
 [Container]
 ContainerName=$NAME
@@ -191,7 +276,7 @@ Image=$UNIT_IMAGE
 ${PULL_LINE}PublishPort=$PORT:3306
 Volume=$DATA_DIR:/var/lib/mysql:Z
 EnvironmentFile=$CT_ENV
-HealthCmd=mysqladmin ping -h 127.0.0.1 --silent
+HealthCmd=$(health)
 HealthInterval=30s
 
 [Service]
@@ -260,6 +345,7 @@ cat <<INFO
    user:      report_writer
    password:  the REPORT_WRITER_PASSWORD line of $ENV_FILE  (sudo grep WRITER $ENV_FILE)
    (report_reader / REPORT_READER_PASSWORD is for read-only use, e.g. a dashboard later)
+   engine:    $([ "$ENGINE" = mariadb ] && echo MariaDB || echo MySQL) ${VERSION%%-*}
 
    Check from an AAP node:  nc -zv $(hostname -f) $PORT
    Logs:                    podman logs $NAME

@@ -90,7 +90,7 @@ class TheImage(unittest.TestCase):
                  FAKE_IMAGES=os.path.join(d, "images"), ALLOW_NON_ROOT="1", SKIP_SYSTEMD="1", SKIP_FIREWALL="1",
                  PORT="1", DATA_DIR=os.path.join(d, "data"), ENV_FILE=os.path.join(d, "report-db.env"),
                  NAME="sa-test-db")
-        for k in ("IMAGE", "UPSTREAM", "PULL"):
+        for k in ("IMAGE", "UPSTREAM", "PULL", "ENGINE"):
             e.pop(k, None)
         e.update(env)
         r = subprocess.run(["bash", SCRIPT], capture_output=True, text=True, env=e, timeout=120, stdin=subprocess.DEVNULL)

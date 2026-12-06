@@ -19,6 +19,8 @@ ap="${ANSIBLE_PLAYBOOK:-ansible-playbook}"
 py="$(head -1 "$(command -v "$ap")" | sed -e 's/^#! *//' -e 's/ .*//')"
 [ -x "$py" ] || py="$(command -v python3)"
 image="${ACT_CACHE_TEST_IMAGE:-docker.io/library/mysql:8.4}"
+# MariaDB (1.159.1): no MySQL server option, its client is mariadb (11.x images have no mysql)
+case "$image" in *mariadb*) srv_opts=(); dbcli=mariadb ;; *) srv_opts=(--tls-version=); dbcli=mysql ;; esac
 dbport="${ACT_CACHE_TEST_PORT:-18566}"
 name="${ACT_CACHE_TEST_NAME:-sa-act-cache-test}"
 rt="${CONTAINER_ENGINE:-$(command -v podman || command -v docker || true)}"
@@ -38,7 +40,7 @@ mkdir -p "$work/bin" "$work/act" "$work/mail" "$work/site"
 
 "$rt" rm -f "$name" >/dev/null 2>&1
 "$rt" run -d --name "$name" -e "MYSQL_ROOT_PASSWORD=$root" -e MYSQL_DATABASE=site_reports -p "127.0.0.1:$dbport:3306" "$image" \
-    --tls-version= >/dev/null || { echo "ABORT - MySQL did not start"; exit 1; }
+    "${srv_opts[@]}" >/dev/null || { echo "ABORT - MySQL did not start"; exit 1; }
 "$py" - "$dbport" "$root" "$wpw" "$rpw" <<'EOPY' || { echo "ABORT - MySQL not ready"; "$rt" logs "$name" 2>&1 | tail -5; exit 1; }
 import sys, time, pymysql
 for _ in range(120):

@@ -305,7 +305,7 @@ c = pymysql.connect(host="127.0.0.1", port=int(sys.argv[1]), user="root", passwo
                     ssl_disabled=True, autocommit=True)
 cur = c.cursor(); cur.execute(sys.argv[2])
 r = cur.fetchone()
-print("" if r is None else r[0])
+print("" if r is None else (r[0].decode() if isinstance(r[0], bytes) else r[0]))   # MariaDB: CONCAT of numbers is binary
 EOPY
 }
 

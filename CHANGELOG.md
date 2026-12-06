@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.159.1 — 2026-12-06
+- **Report database on MariaDB (docs/REPORT_DATABASE.md "On MariaDB, or MySQL 8.0"):** MariaDB 10.5 or newer (RHEL 8/9 AppStream's 10.5 up to 11.x) works as well as MySQL 8.4, which stays the default and unchanged; so does MySQL 8.0 (`IMAGE=localhost/mysql:8.0`, tested 8.0.46).
+  - `tools/report-db-setup.sh` finds MariaDB from the image's name or labels (`ENGINE=mariadb` to say it), then from the server's own `VERSION()`, and prints the engine and version. On MariaDB: collation `utf8mb4_unicode_ci` (`utf8mb4_0900_ai_ci` exists only from 11.4.5), the accounts with `mysql_native_password` (PyMySQL logs in with it), `MARIADB_ROOT_PASSWORD`, the client `mariadb` (11.x images have no `mysql`) else `mysql`, the health check `healthcheck.sh` else `mariadb-admin ping`. Older than 10.5 stops before the accounts. A missing MariaDB image prints the `docker.io/library/mariadb:<tag>` pull/save/load/tag steps.
+  - The insights database check says the engine: `reached - MariaDB 10.6.28` (it said `MySQL 10.6.28-MariaDB...`).
+  - The SolarWinds snapshot's IPv6 lookup (`nodes_for_hosts`) no longer uses `JSON_TABLE` (MariaDB 10.6+ only): the IPv6-bearing nodes' address lists are read and compared in Python, any spelling.
+  - Every other writer, "make the tables" path and portal reader ran unchanged on MariaDB 10.6 and 11.8 and MySQL 8.0 (window functions, `VALUES()` upserts, `TEXT DEFAULT ('')`, `START TRANSACTION READ ONLY`).
+- Tests: `tests/test_report_db_mariadb.py` (the script's MariaDB and MySQL branches against a fake podman; no MySQL-only SQL in the report-DB code; the IPv6 lookup). The real-DB tests (`tests/*/run_*db*_test.sh`, snapshot, swreport, netmap history) take a MariaDB image in their `*_IMAGE(S)` setting.
+- **To set up:** nothing for a MySQL site. A new MariaDB report database: load and tag the image (docs/REPORT_DATABASE.md "On MariaDB, or MySQL 8.0"), then `IMAGE=localhost/mariadb:10.11 AAP_SOURCES="<AAP node addresses>" bash report-db-setup.sh` and the AAP **Report database** credential as for MySQL.
+
 ## 1.159.0 — 2026-12-05
 - **Portal - per-template people (Admin -> Who may run what -> Access):** a grant of a person (picked from AD, matched by objectGUID) or an AD group can be **Whole portal** or **Only these templates** - Run and Approve per template, picked from AAP's list (Approve only on a workflow with an approval step), expiry 8h / 1d / 7d / none / a date, a required reason, an audit line (also in Activity) and a live *what this person will see* preview.
   - **Person access sheet** (By person / By template): Run / Approve ticks per template, *Comes from* chips (person, AD group, template group, actions.yml who list, whole portal), the person's log, *What X sees*, **Save N changes** (one write) / **Undo**.
