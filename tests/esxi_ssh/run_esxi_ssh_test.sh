@@ -66,6 +66,15 @@ print(h.hardware.systemInfo.uuid.lower())
 Disconnect(si)
 EOPY
 }
+vc_uuid() {  # 1.159.3: vcsim's instance UUID (a lockdown record carries it)
+    VMWARE_PORT=$vc_port "$py" - <<'EOPY'
+import os, ssl
+from pyVim.connect import SmartConnect, Disconnect
+si = SmartConnect(host="127.0.0.1", port=int(os.environ["VMWARE_PORT"]), user="user", pwd="pass", sslContext=ssl._create_unverified_context())
+print(str(si.RetrieveContent().about.instanceUuid).lower())
+Disconnect(si)
+EOPY
+}
 served() { openssl s_client -connect "127.0.0.1:$tls_port" -servername x </dev/null 2>/dev/null | openssl x509 -noout -fingerprint -sha256 2>/dev/null | cut -d= -f2 | tr -d : | tr 'A-F' 'a-f'; }
 certmode() {  # certmode VALUE - vCenter's vpxd.certmgmt.mode
     VMWARE_PORT=$vc_port "$py" - "$1" <<'EOPY'
@@ -149,10 +158,11 @@ run "CSR: dry run with lockdown flag 'true'" ok vmware_esxi_ssh_csr.yml --check 
 # 1.159.3: a lockdown record an earlier run left on the share (it died before its end) - put back first by every run; a
 # young one (a run that may still be going) left for its run. vcsim changes no lockdown: a dry run says what it would do.
 mkdir -p "$share/lockdown-restore"
-printf '{"kind": "esxi-ssh-lockdown", "name": "DC0_H0", "vcenter": "127.0.0.1", "vc_uuid": "", "host_uuid": "", "run": "esxi-ssh-lock-job4000", "job": "4000", "time": "2026-01-01T00:00:00Z"}\n' \
+vcu="$(vc_uuid)"
+printf '{"kind": "esxi-ssh-lockdown", "name": "DC0_H0", "vcenter": "127.0.0.1", "vc_uuid": "%s", "host_uuid": "%s", "run": "esxi-ssh-lock-job4000", "job": "4000", "time": "2026-01-01T00:00:00Z"}\n' "$vcu" "$uuid" \
     > "$share/lockdown-restore/lock-esxi-ssh-lock-job4000-0123456789abcdef.json"
-printf '{"kind": "esxi-ssh-lockdown", "name": "DC0_H0", "vcenter": "127.0.0.1", "vc_uuid": "", "host_uuid": "", "run": "esxi-ssh-lock-job4001", "job": "4001", "time": "%s"}\n' \
-    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$share/lockdown-restore/lock-esxi-ssh-lock-job4001-0123456789abcdef.json"
+printf '{"kind": "esxi-ssh-lockdown", "name": "DC0_H0", "vcenter": "127.0.0.1", "vc_uuid": "%s", "host_uuid": "%s", "run": "esxi-ssh-lock-job4001", "job": "4001", "time": "%s"}\n' \
+    "$vcu" "$uuid" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$share/lockdown-restore/lock-esxi-ssh-lock-job4001-0123456789abcdef.json"
 run "CSR: a lockdown record an earlier run left - put back first (dry run: would), a young one left for its run" ok vmware_esxi_ssh_csr.yml --check \
     -e '{"vmware_cert_request_for": ["DC0_H0"]}' -- "LOCKDOWN LEFTOVER | DC0_H0 | would put lockdown back (normal) in vCenter 127.0.0.1 (left by esxi-ssh-lock-job4000" \
     "[SA-VMCERT-36]" "LOCKDOWN RECORD | DC0_H0 | of esxi-ssh-lock-job4001" "WOULD MAKE | DC0_H0"
