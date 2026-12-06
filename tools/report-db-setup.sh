@@ -53,12 +53,12 @@ engine_of() {
 }
 [ -n "$ENGINE" ] || ENGINE=$(engine_of "$IMAGE")
 # Red Hat's (sclorg) MySQL / MariaDB images run as UID 27 with their data in /var/lib/mysql/data: not supported here
-# (1.159.1 gate). Only the official docker.io/library/mysql and mariadb images (or copies of them under another name).
+# (1.159.1 gate) - found by registry path, labels or user 27, never by a local name alone. Only the official docker.io/library/mysql and mariadb images (or copies of them under another name).
 unsupported() {
   local what
   what=$(podman image inspect --format '{{.Config.User}} {{json .Config.Labels}}' "$1" 2>/dev/null || true)
   case "$1 $what" in
-    *[Ss][Cc][Ll][Oo][Rr][Gg]*|*rhel[0-9]*/*|*/rhel*|*mariadb-1[0-9][0-9]*|*mysql-[0-9][0-9]*|"$1 27 "*|"$1 27:"*|*com.redhat.component*) return 0 ;;
+    *[Ss][Cc][Ll][Oo][Rr][Gg]*|*rhel[0-9]*/*|*/rhel*|"$1 27 "*|"$1 27:"*|*com.redhat.component*) return 0 ;;
   esac
   return 1
 }
@@ -202,21 +202,23 @@ if [ "$EXISTS" = 0 ]; then
   ok "started"
 fi
 podman start "$NAME" >/dev/null 2>&1 || true
+# The root password reaches the client by name only (-e MYSQL_PWD): never on a command line a process listing shows.
+export MYSQL_PWD="$MYSQL_ROOT_PASSWORD"
 printf '   waiting for the database'
 for _ in $(seq 1 60); do
   c=$(client) || true
   [ -z "$c" ] || CLIENT="$c"
-  if podman exec -e MYSQL_PWD="$MYSQL_ROOT_PASSWORD" "$NAME" "$CLIENT" -uroot -h 127.0.0.1 -e "SELECT 1" >/dev/null 2>&1; then
+  if podman exec -e MYSQL_PWD "$NAME" "$CLIENT" -uroot -h 127.0.0.1 -e "SELECT 1" >/dev/null 2>&1; then
     echo " - answering"
     break
   fi
   printf '.'
   sleep 3
 done
-podman exec -e MYSQL_PWD="$MYSQL_ROOT_PASSWORD" "$NAME" "$CLIENT" -uroot -h 127.0.0.1 -e "SELECT 1" >/dev/null 2>&1 \
+podman exec -e MYSQL_PWD "$NAME" "$CLIENT" -uroot -h 127.0.0.1 -e "SELECT 1" >/dev/null 2>&1 \
   || die "the database did not answer in 3 minutes - look at: podman logs $NAME"
 # the engine and version the server itself says (it wins over the image's name)
-VERSION=$(podman exec -e MYSQL_PWD="$MYSQL_ROOT_PASSWORD" "$NAME" "$CLIENT" -uroot -h 127.0.0.1 -N -B -e "SELECT VERSION()" 2>/dev/null | head -n 1)
+VERSION=$(podman exec -e MYSQL_PWD "$NAME" "$CLIENT" -uroot -h 127.0.0.1 -N -B -e "SELECT VERSION()" 2>/dev/null | head -n 1)
 case "$VERSION" in *[Mm]aria[Dd][Bb]*) SERVER=mariadb ;; *) SERVER=mysql ;; esac
 if [ "$SERVER" != "$ENGINE" ]; then
   ok "the server is $SERVER, not $ENGINE as the image's name said - $SERVER from here on (ENGINE=$SERVER says it next time)"
@@ -255,7 +257,10 @@ account() {   # account <user> <password> -> new | same | diff | kept
   else
     q="SELECT plugin FROM mysql.user WHERE user = '$1' AND host = '$AAP_HOSTS'"
   fi
-  st=$(podman exec -e MYSQL_PWD="$MYSQL_ROOT_PASSWORD" "$NAME" "$CLIENT" -uroot -h 127.0.0.1 -N -B -e "$q" 2>/dev/null | head -n 1) || true
+  # The query (it holds the password on MariaDB) goes in on stdin. A lookup that fails stops here: never taken as "new".
+  st=$(printf '%s;\n' "$q" | podman exec -i -e MYSQL_PWD "$NAME" "$CLIENT" -uroot -h 127.0.0.1 -N -B 2>/dev/null) \
+    || die "SA-REPORTDB-02: could not read the account $1 in $NAME (mysql.user). Nothing was changed for it. Check: podman logs $NAME"
+  st=${st%%$'\n'*}
   case "$st" in
     "") echo new ;;
     "mysql_native_password same") echo same ;;
@@ -266,7 +271,7 @@ account() {   # account <user> <password> -> new | same | diff | kept
 ALTERS=""
 for a in "report_writer W" "report_reader R"; do
   set -- $a
-  st=$(account "$1" "$([ "$2" = W ] && echo "$REPORT_WRITER_PASSWORD" || echo "$REPORT_READER_PASSWORD")")
+  st=$(account "$1" "$([ "$2" = W ] && echo "$REPORT_WRITER_PASSWORD" || echo "$REPORT_READER_PASSWORD")") || exit 1
   auth="$([ "$2" = W ] && echo "$W_AUTH" || echo "$R_AUTH")"
   case "$st" in
     new)  ok "$1: made" ;;
@@ -275,7 +280,7 @@ for a in "report_writer W" "report_reader R"; do
     kept) ok "$1: there - its password kept as it is (to set it from $ENV_FILE: docs/REPORT_DATABASE.md, ALTER USER)" ;;
   esac
 done
-podman exec -i -e MYSQL_PWD="$MYSQL_ROOT_PASSWORD" "$NAME" "$CLIENT" -uroot <<SQL
+podman exec -i -e MYSQL_PWD "$NAME" "$CLIENT" -uroot <<SQL
 CREATE DATABASE IF NOT EXISTS \`$DB_NAME\` CHARACTER SET utf8mb4 COLLATE $COLLATION;
 CREATE USER IF NOT EXISTS 'report_writer'@'$AAP_HOSTS' $W_AUTH;
 CREATE USER IF NOT EXISTS 'report_reader'@'$AAP_HOSTS' $R_AUTH;

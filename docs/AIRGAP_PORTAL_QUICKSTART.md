@@ -177,7 +177,7 @@ Each block below is one line for the template's Variables. Change the names to y
 Use the same Variables for *Site portal - check* and *Site portal - deploy*:
 
 ```json
-{"portal_proxy_mode": "auto", "portal_network": "stigman", "portal_image": "hub.corp.example.mil/site-ee-all:1", "portal_pull_images": false, "portal_reports_dir": "/srv/reports", "portal_inventory": "Site hosts", "portal_approvers": ["DOE.JANE.Q.1234567890"], "portal_public_url": "https://stigman.corp.example.mil/portal/"}
+{"portal_proxy_mode": "auto", "portal_network": "stigman", "portal_image": "hub.corp.example.mil/site-ee-all:1", "portal_pull_images": false, "portal_reports_dir": "/srv/reports", "portal_inventory": "Site hosts", "portal_approvers": ["DOE.JANE.Q.1234567890"], "portal_admins": ["DOE.JANE.Q.1234567890"], "portal_public_url": "https://stigman.corp.example.mil/portal/"}
 ```
 
 | Setting | What it is |
@@ -185,6 +185,7 @@ Use the same Variables for *Site portal - check* and *Site portal - deploy*:
 | `portal_network` | The podman network of STIG Manager's nginx (`podman ps --format '{{.Names}} {{.Networks}}'`) |
 | `portal_reports_dir` | The folder on that server that the report jobs write their pages to |
 | `portal_approvers` | The card names (CNs) that may approve |
+| `portal_admins` | The card names (CNs) that may open **Admin** (or `portal_admin_groups`: AD groups). Set at least one: the page's Access and the shared Operations groups are changed there, and nobody is admin without it. Admin alone runs nothing: give run rights on **Admin -> Access** or with `portal_run_groups` |
 | `portal_proxy_mode` | `auto` (Way A when it can, else Way C; Way B, the portal's own nginx, only with its image and certificates: [SITE_PORTAL.md](SITE_PORTAL.md)), `include` (Way A only) or `manual` (Way C only) |
 
 Limit: the STIG Manager server. Credentials: Machine (ssh and sudo), *AAP - site portal* and

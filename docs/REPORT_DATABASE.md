@@ -2289,6 +2289,7 @@ with a few hundred groups adds a few MB a month. The ticket store holds about 2 
 | Another application on the host lost its database after the firewall step | The firewall reload dropped podman's network rules | `podman network reload --all` on the host. Nothing needs a restart |
 | `STOPPED: the image localhost/mysql:8.4 is not on this host` | The setup script found no image. Nothing was changed | Load and tag it (the steps it printed), then run the script again |
 | `STOPPED: SA-REPORTDB-01: ... is a Red Hat (sclorg) database image` | The image runs as user 27 with its data in `/var/lib/mysql/data` (for example `rhel9/mariadb-105`). The setup script does not support it. Nothing was changed | Load the official `docker.io/library/mysql:8.4`, `mysql:8.0` or `mariadb` (10.5 or newer) image, then run the script again with `IMAGE=` naming it |
+| `STOPPED: SA-REPORTDB-02: could not read the account ...` | On a rerun the script could not read `mysql.user` in the container (the database stopped, or root's password differs from the env file). Nothing was changed for that account | `podman logs <container>`; check root's password in the env file, then run the script again |
 | `kept complete: 2026-10` | A run ending inside a month met that month already complete | Nothing: the complete month is kept |
 
 `servicenow_insights_db_required: true` turns the warnings into a failed job.

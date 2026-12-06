@@ -28,7 +28,12 @@ case "$1 $2" in
   "ps -a") echo "$FAKE_CT" ; exit 0 ;;
   "image exists") grep -qxF "$3" "$FAKE_IMAGES"; exit $? ;;
   "image inspect") echo "$FAKE_LABELS" ; exit 0 ;;
-  "exec -i") cat > "$FAKE_SQL" ; exit 0 ;;
+  "exec -i") q=$(cat)
+    case "$q" in
+      *"FROM mysql.user"*) [ -z "$FAKE_USER_FAIL" ] || exit 1; echo "$FAKE_USER_STATE" ;;
+      *) printf '%s\n' "$q" > "$FAKE_SQL" ;;
+    esac
+    exit 0 ;;
 esac
 case "$*" in
   *"command -v mariadb"*) echo "$FAKE_CLIENT" ;;
@@ -78,7 +83,7 @@ class SetupOnMariaDB(unittest.TestCase):
         self.assertNotIn("mysql_native_password", o["sql"])
         self.assertTrue(o["ct_env"].startswith("MYSQL_ROOT_PASSWORD="))
         self.assertIn("--health-cmd mysqladmin ping -h 127.0.0.1 --silent", o["log"])
-        self.assertRegex(o["log"], r"(?m)^exec -i -e MYSQL_PWD=\S+ sa-test-db mysql -uroot$")
+        self.assertRegex(o["log"], r"(?m)^exec -i -e MYSQL_PWD sa-test-db mysql -uroot$")
         self.assertIn("ok: MySQL 8.4.3", r.stdout)
 
     def test_mariadb_from_the_name(self):
@@ -96,7 +101,7 @@ class SetupOnMariaDB(unittest.TestCase):
         self.assertRegex(o["ct_env"], r"^MARIADB_ROOT_PASSWORD=(\w+)\nMYSQL_ROOT_PASSWORD=\1\n$")
         self.assertNotIn("healthcheck.sh", o["log"])                   # a ping, no login of its own (gate P2)
         self.assertIn("--health-cmd mariadb-admin ping -h 127.0.0.1 --silent", o["log"])
-        self.assertRegex(o["log"], r"(?m)^exec -i -e MYSQL_PWD=\S+ sa-test-db /usr/bin/mariadb -uroot$")
+        self.assertRegex(o["log"], r"(?m)^exec -i -e MYSQL_PWD sa-test-db /usr/bin/mariadb -uroot$")
         self.assertIn("ok: MariaDB 10.11.9 (client /usr/bin/mariadb)", r.stdout)
         self.assertIn("engine:    MariaDB 10.11.9", r.stdout)
 
@@ -104,7 +109,7 @@ class SetupOnMariaDB(unittest.TestCase):
         r, o = self.run_script(["localhost/mariadb:10.5"], IMAGE="localhost/mariadb:10.5", FAKE_CLIENT="/usr/bin/mysql",
                                FAKE_VERSION="10.5.27-MariaDB")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertRegex(o["log"], r"(?m)^exec -i -e MYSQL_PWD=\S+ sa-test-db /usr/bin/mysql -uroot$")
+        self.assertRegex(o["log"], r"(?m)^exec -i -e MYSQL_PWD sa-test-db /usr/bin/mysql -uroot$")
         self.assertIn("ok: MariaDB 10.5.27", r.stdout)
 
     def test_a_renamed_image_by_its_labels(self):
@@ -169,6 +174,29 @@ class SetupOnMariaDB(unittest.TestCase):
             self.assertNotRegex(o["log"], r"(?m)^(run|exec|stop|rm) ", img)
             self.assertEqual(o["ct_env"], "")
 
+    def test_official_image_under_any_local_name(self):
+        # re-gate P2: a local copy named like an sclorg image is not refused by its name alone
+        r, o = self.run_script(["localhost/mysql-84:mirror"], IMAGE="localhost/mysql-84:mirror", FAKE_LABELS="{}")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("SA-REPORTDB-01", r.stderr)
+
+    def test_no_password_on_a_command_line(self):
+        # re-gate P2: root's and the accounts' passwords reach the client by name or stdin, never as an argument
+        r, o = self.run_script(["localhost/mariadb:11"], IMAGE="localhost/mariadb:11", FAKE_CLIENT="/usr/bin/mariadb",
+                               FAKE_VERSION="11.8.9-MariaDB", FAKE_USER_STATE="mysql_native_password diff")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("MYSQL_PWD=", o["log"])
+        self.assertNotIn("PASSWORD(", o["log"])
+
+    def test_failed_account_lookup_stops(self):
+        # re-gate P2: a lookup that fails is never taken as "no account yet"
+        r, o = self.run_script(["localhost/mariadb:11"], IMAGE="localhost/mariadb:11", FAKE_CLIENT="/usr/bin/mariadb",
+                               FAKE_VERSION="11.8.9-MariaDB", FAKE_USER_FAIL="1")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("SA-REPORTDB-02", r.stderr)
+        self.assertNotIn("report_writer: made", r.stdout)
+        self.assertEqual(o["sql"], "")
+
     def test_neutral_name_rerun_inspects_and_probes(self):
         # an existing container on a neutrally named MariaDB 11 image: inspected, the mariadb client found (gate P2)
         r, o = self.run_script([], FAKE_CT="localhost/reportdb:1", FAKE_LABELS='{"org.opencontainers.image.title":"MariaDB"}',
@@ -176,7 +204,7 @@ class SetupOnMariaDB(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("image inspect", o["log"])
         self.assertNotIn("the server is", r.stdout)
-        self.assertRegex(o["log"], r"(?m)^exec -i -e MYSQL_PWD=\S+ sa-test-db /usr/bin/mariadb -uroot$")
+        self.assertRegex(o["log"], r"(?m)^exec -i -e MYSQL_PWD sa-test-db /usr/bin/mariadb -uroot$")
 
     def test_mysql_8_0(self):
         r, o = self.run_script(["localhost/mysql:8.0"], IMAGE="localhost/mysql:8.0", FAKE_VERSION="8.0.40")
