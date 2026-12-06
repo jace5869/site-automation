@@ -427,7 +427,8 @@ class Sync(object):
                 self.out.pop(pending, None)
             last["survey"] = ("would add its survey: %s" if self.check else "survey added: %s") % names
         except RuntimeError as ex:
-            if not self.check and not appending:           # 1.159.3: a failed add is tried again every run anyway - no marker
+            if not self.check and not appending and write:  # 1.159.3: only a write this call meant (a failed add is tried
+                                                              # again every run anyway; a workflow left as it is gets no marker)
                 self.out[pending] = "0" * 12               # the next Run writes it (in the map it hands on)
             self.results.append({"kind": "survey", "name": w["name"], "action": "failed", "diff": {},
                                  "why": "the workflow is there, its survey NOT written (the next Run writes it): %s" % str(ex)[:300]})

@@ -418,6 +418,18 @@ class Builder(unittest.TestCase):
         self.assertIn("its survey is off", s2.results[-1]["survey"])
         self.assertNotIn("1/survey/W", s2.out)
 
+    def test_1593_unreadable_survey_of_a_workflow_left_as_it_is_sets_no_marker(self):
+        """1.159.3: a hand-edited workflow (write False) whose survey cannot be read (HTTP 500) gets no retry marker - the
+        next run must never write a whole survey onto it and turn it on."""
+        w = {"name": "W", "survey": [self.Q]}
+        s, api = self.sync(False, [(500, {"error": "boom"})])
+        s.survey(7, w, False)
+        self.assertEqual(s.results[-1]["action"], "failed")
+        self.assertNotIn("1/survey/W", s.out)
+        s2, api2 = self.sync(False, [(200, {}), self.ROW], out=dict(s.out))
+        s2.survey(7, w, False)
+        self.assertEqual([c.args[0] for c in api2.call.call_args_list], ["GET", "GET"])
+
     def test_review_survey_off_said_or_turned_on(self):
         """Review P2: a survey there but switched off - said (no overwrite), turned on with overwrite, changed."""
         w = {"name": "W", "survey": [self.Q]}

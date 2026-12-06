@@ -1504,6 +1504,8 @@ class LockdownAlwaysBack1593(unittest.TestCase):
         if not vc.HAS_PYVMOMI:
             self.skipTest("needs pyVmomi")
         work = tempfile.mkdtemp(prefix="esx1593-", dir=os.environ.get("TMPDIR"))
+        import shutil
+        self.addCleanup(shutil.rmtree, work, True)
         pb = os.path.join(work, "pb.yml")
         with open(pb, "w") as fh:
             fh.write("""

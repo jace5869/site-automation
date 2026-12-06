@@ -36,6 +36,9 @@
 ## TLS port checked on ESXi hosts after install
 # vmware_cert_install_host_port: 443
 
+## Override the TLS probe host and port for individual ESXi hosts during install checks.
+# vmware_cert_install_host_tls_map: {}
+
 ## The certificate the PKI put on the catalog request of a vCenter's or a host's CSR, installed
 ## where its key waits. A host's certificate: vCenter must trust its issuer, or it refuses the host
 ## after the replacement - the plan adds the CA chain (from the request) to vCenter's trusted roots
