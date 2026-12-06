@@ -2682,31 +2682,6 @@ class DeployExisting(unittest.TestCase):
         self.assertEqual((vc1.collected, vc2.collected), (1, 1))
         self.assertEqual(sum(v.reads for v in others), 0, "a VM whose name does not match is never read on its own")
 
-    def test_same_vcenter_short_name_and_fqdn_read_once(self):
-        """1.159.2: the credential's short name and vmware_vcenters' FQDN of one vCenter - its template was found twice
-        ("template ... is in vc01 / ..., vc01.example.mil / ...: name the vCenter"); now read once, an info note."""
-        tpl, other = _VM("rhel9-gold", template=True), _VM("other01")
-        content = _Content([tpl, other])
-        content.about = _NS(instanceUuid="uuid-1")
-        closed = []
-        m.disconnect = closed.append
-        os.environ["VMWARE_HOST"] = "vc01"
-        sessions = {"vc01": _NS(RetrieveContent=lambda: content), "vc01.example.mil": _NS(RetrieveContent=lambda: content)}
-        m.connect = lambda name, validate_certs=True: sessions[name]
-        _Module.args = {"name": "app01", "template": "rhel9-gold", "ticket": "INC0010001", "vcenters": ["vc01.example.mil"]}
-        saved_dc = m._datacenter
-        m._datacenter = lambda obj: _NS(name="DC1", hostFolder=None)
-        try:
-            with self.assertRaises(_Done) as cm:
-                m.main()
-        finally:
-            m._datacenter = saved_dc
-        r = cm.exception.args[0]
-        self.assertNotIn("name the vCenter", r.get("msg", ""))                     # before: "is in vc01 / DC1, vc01.example.mil / DC1"
-        self.assertIn("vc01.example.mil is the same vCenter as vc01 - read once", r.get("notes") or [])
-        self.assertEqual(content.collected, 1)                                     # its VMs read once
-        self.assertIn(sessions["vc01.example.mil"], closed)
-
     def test_customization_failed_of_any_kind(self):
         ev = _vim.event
         self.assertEqual(m.customization_result([ev.CustomizationUnknownFailure(fullFormattedMessage="the guest stopped")]),

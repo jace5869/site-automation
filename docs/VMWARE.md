@@ -146,9 +146,9 @@ vmware_vcenters: [vc01.yoursite.mil, vc02.yoursite.mil]
   fine: each vCenter is read once. vCenter's own instance UUID tells after the login, so a short
   name in the credential and the FQDN in `vmware_vcenters` are one vCenter: the name read first
   (the credential's) is kept and the job says `vc01.yoursite.mil is the same vCenter as vc01 -
-  read once`. This holds for the reports, the ESXi jobs over SSH, host maintenance and the VM
-  deploy (since 1.159.2 for the last two kinds; before, the ESXi CSR stopped with SA-VMCERT-20
-  "2 hosts named ..."). The single sign-on report and the appliance access job (REST only) still
+  read once`. This holds for the reports, the ESXi jobs over SSH and host maintenance
+  (since 1.159.2 for the last two; before, the ESXi CSR stopped with SA-VMCERT-20 "2 hosts named
+  ..."). The VM deploy, the single sign-on report and the appliance access job (REST only) still
   read such a vCenter twice: list it once there.
 - A vCenter on another port: `vc03.yoursite.mil:8443`.
 - **The report:** one email for all. The **Datacenter** column says which vCenter

@@ -212,7 +212,6 @@ def each_vcenter(module, read, extra=None, validate_certs=True, what="vCenter", 
         except Skip as e:
             st.update(ok=True, note=str(e))
         except Exception as e:                  # noqa: BLE001
-            once.forget(name)
             st["error"] = error_format.format(what=what, name=name, error=e)
         finally:
             try:

@@ -385,6 +385,7 @@ class Inventory(object):
                 st["ok"] = True
             except Exception as e:                  # noqa: BLE001
                 rec["error"] = str(e) if isinstance(e, RuntimeError) else fault_text(e)
+                rec["hosts"] = {}                      # a read cut short: none of its hosts counted
                 self.once.forget(name)                 # its hosts not read: a second name of it is read instead
                 st["error"] = rec["error"]
 
@@ -551,7 +552,7 @@ def run_ssh(module, inv, items):
         out.append(r)
         try:
             vc_name, host = inv.find(name, it.get("vcenter", ""))
-            r["vcenter"] = vc_name
+            r["vcenter"] = r["vcenter"] or vc_name     # the picked name kept: SSH off finds it under either name
             running, _ = ssh_state(host)
             r["running_before"] = running
             if running is None:

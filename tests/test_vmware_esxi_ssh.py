@@ -697,6 +697,22 @@ class SameVCenterTwoNames(unittest.TestCase):
         self.assertEqual((inv.find("esx01.example.mil"), inv.find("esx02.example.mil")), (("vc01", a), ("vc02.example.mil", b)))
         self.assertEqual((closed, inv.once.info), ([], []))
 
+    def test_first_name_read_cut_short_then_second_name_read(self):
+        # 1.159.2 gate: vc01 lists esx01, then its host read fails - none of its hosts count, the FQDN is read in its place,
+        # and a pick under either name finds the one host (no SA-VMCERT-20)
+        esx = fake_host()
+
+        def cut_short():
+            yield esx
+            raise RuntimeError("the host list broke off")
+        broken = fake_vcenter("uuid-1", [])
+        broken.RetrieveContent().viewManager.CreateContainerView = lambda root, kinds, rec: NS(view=cut_short(), Destroy=lambda: None)
+        inv, closed = self.inventory({"vc01": broken, "vc01.example.mil": fake_vcenter("uuid-1", [esx])}, ["vc01.example.mil"])
+        self.assertEqual(inv.vc["vc01"]["hosts"], {})
+        self.assertEqual(closed, [])                                                # the FQDN was read, not dropped
+        self.assertEqual(inv.find("esx01.example.mil"), ("vc01.example.mil", esx))
+        self.assertEqual(inv.find("esx01.example.mil", "vc01.example.mil"), ("vc01.example.mil", esx))
+
     def test_two_vcenters_with_the_same_host_name_still_refused(self):
         inv, _ = self.inventory({"vc01": fake_vcenter("uuid-1", [fake_host()]), "vc02.example.mil": fake_vcenter("uuid-2", [fake_host()])},
                                 ["vc02.example.mil"])

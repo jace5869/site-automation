@@ -869,6 +869,30 @@ class ChromeTests(unittest.TestCase):
         errs = [e for e in cdp.console_errors if "favicon" not in str(e).lower() and not str(e).startswith("eval-exc")]
         self.assertEqual(errs, [], errs)
 
+    def test_picked_site_keeps_its_transfers_bright(self):
+        """1.159.2 gate: a site picked in the filter focuses the site's clusters - every transfer the table lists
+        stays bright on the map (a site's name was taken for a cluster's, so all faded)."""
+        browser = rf.find_browser()
+        if not browser:
+            self.skipTest("no headless Chrome found")
+        base, tmp = self._serve(view=field_fixture(now=time.time()), site_pattern=r"ntap-site([a-z])")
+        cdp = rf.CdpClient(browser, width=1280, height=800)
+        self.addCleanup(cdp.close)
+        cdp.call("Runtime.enable")
+        cdp.go(base + "/portal/ops/snapmirror")
+        self.assertTrue(cdp.wait_js("document.querySelectorAll('#sm-t tbody[data-edge]').length === %d" % FIELD_ROWS, timeout=20))
+        site = cdp.js("(function (s) { var o = [].slice.call(s.options).filter(function (x) { return x.value !== 'all'; })[0];"
+                      " s.value = o.value; s.dispatchEvent(new Event('change', {bubbles: true})); return o.value; })(document.getElementById('sm-sys'))")
+        self.assertTrue(site)
+        time.sleep(1)
+        r = json.loads(cdp.js("JSON.stringify((function () { var ids = [].slice.call(document.querySelectorAll('#sm-t tbody[data-edge]'))"
+                              ".map(function (t) { return t.getAttribute('data-edge'); }); var lines = [].slice.call(document.querySelectorAll('#sm-map .ok-lgrp'));"
+                              " return {rows: ids.length, lines: lines.length, shown: lines.filter(function (l) { return !l.classList.contains('fade'); }).length,"
+                              " bad: lines.filter(function (l) { return l.classList.contains('fade') && ids.indexOf(l.getAttribute('data-edge')) >= 0; }).length}; })())"))
+        self.assertGreater(r["rows"], 0, r)
+        self.assertGreater(r["shown"], 0, r)
+        self.assertEqual(r["bad"], 0, r)
+
     def test_page_1280_800_light_dark(self):
         browser = rf.find_browser()
         if not browser:

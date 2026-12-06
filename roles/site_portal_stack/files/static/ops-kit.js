@@ -294,8 +294,13 @@
     }).join("") + "</defs>";
     var nodeBoxes = [];
     // 1.159.2: a picked node puts the map in focus - the nodes and lines it has no transfer with fade, the rest stays bright
+    // (a picked site: its clusters are the focus - a site's name is never taken for a cluster's)
     var focus = o.selected && o.selected !== "all" ? o.selected : null, near = {};
-    if (focus) { near[focus] = true; o.edges.forEach(function (e) { if (e.src === focus || e.dst === focus) { near[e.src] = near[e.dst] = true; if (!left.nodes[e.dst] && !right.nodes[e.dst]) { near["?"] = true; } } }); }
+    var inFocus = function (n) { return cfgOf[focus] ? n === focus : !!(cfgOf[n] && cfgOf[n].site === focus); };
+    if (focus) {
+      Object.keys(cfgOf).forEach(function (n) { if (inFocus(n)) { near[n] = true; } });
+      o.edges.forEach(function (e) { if (inFocus(e.src) || inFocus(e.dst)) { near[e.src] = near[e.dst] = true; if (!left.nodes[e.dst] && !right.nodes[e.dst]) { near["?"] = true; } } });
+    }
     [[left, "Sources"], [right, "Destinations"]].forEach(function (col) {
       col[0].bands.forEach(function (b) {
         var label = b.site === "?" ? (o.unknownLabel || "Not read") : b.site === "No site" ? (o.noSiteLabel || "Systems") : (o.siteLabel || "Site ") + b.site;
@@ -323,7 +328,7 @@
       var tw = Math.min(lane - 8, txt.length * 6.6 + 14), by = (y1 + y2) / 2, step = 0, box = [mx - tw / 2, by - BADGE_H / 2, mx + tw / 2, by + BADGE_H / 2], ok = fits(box);
       while (!ok && step < 40) { step += 1; var yy = by + (step % 2 ? 1 : -1) * Math.ceil(step / 2) * BADGE_STEP; box = [mx - tw / 2, yy - BADGE_H / 2, mx + tw / 2, yy + BADGE_H / 2]; ok = fits(box); }
       if (ok) { placed.push(box); } else { hidden.push(e.src + " → " + e.dst + ": " + txt); }
-      lines += '<g class="ok-lgrp' + (ok ? "" : " nolabel") + (focus && e.src !== focus && e.dst !== focus ? " fade" : "") + '" data-edge="' + K.esc(e.id) + '" tabindex="0" role="button" aria-label="' + K.esc(e.src + " to " + e.dst + ": " + txt) + '"><title>' + K.esc(e.src + " → " + e.dst + " · " + txt + " · click to pin the list") + '</title>' +
+      lines += '<g class="ok-lgrp' + (ok ? "" : " nolabel") + (focus && !inFocus(e.src) && !inFocus(e.dst) ? " fade" : "") + '" data-edge="' + K.esc(e.id) + '" tabindex="0" role="button" aria-label="' + K.esc(e.src + " to " + e.dst + ": " + txt) + '"><title>' + K.esc(e.src + " → " + e.dst + " · " + txt + " · click to pin the list") + '</title>' +
         '<path class="ok-ln ' + K.esc(e.worst) + '" d="' + d + '" marker-end="url(#ok-ar-' + K.esc(e.worst) + '-' + gid + ')" data-sw="' + sw + '"/>' + (e.transferring ? '<path class="ok-flow" d="' + d + '"/>' : "") + '<path class="ok-ln-hit" d="' + d + '"/>' +
         '<g class="ok-lbl ' + K.esc(e.worst) + '"><rect x="' + box[0].toFixed(1) + '" y="' + box[1].toFixed(1) + '" width="' + tw.toFixed(1) + '" height="' + BADGE_H + '" rx="10"/><text x="' + ((box[0] + box[2]) / 2).toFixed(1) + '" y="' + (box[1] + 14).toFixed(1) + '" text-anchor="middle">' + K.esc(txt) + '</text></g></g>';
     });

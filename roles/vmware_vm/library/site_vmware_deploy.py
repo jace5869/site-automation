@@ -102,7 +102,7 @@ import re
 import time
 
 from ansible.module_utils.basic import AnsibleModule
-from ansible.module_utils.site_vcenters import ReadOnce, connect, disconnect, vcenter_list, vm_properties
+from ansible.module_utils.site_vcenters import connect, disconnect, vcenter_list, vm_properties
 
 try:
     from pyVmomi import vim, vmodl
@@ -600,9 +600,6 @@ def main():
     want_vc = str(p["vcenter"] or "").strip()
     if want_vc and want_vc.lower() not in [n.lower() for n in names]:
         module.fail_json(msg="vcenter %s is not one of the vCenters of this job (%s): add it to vmware_vcenters" % (want_vc, ", ".join(names)))
-    if want_vc:                                 # the ticket's vCenter first: when it is also listed by another name, its name is kept
-        names = sorted(names, key=lambda n: n.lower() != want_vc.lower())
-    once = ReadOnce()                           # the same vCenter under two names: read once (its template found once)
     hostname = p["hostname"] or p["name"]
     vm = {"name": p["name"], "template": p["template"], "created": False}
     notes = []
@@ -625,14 +622,9 @@ def main():
                 si = connect(n, p["validate_certs"])
                 sessions[n] = si
                 content = si.RetrieveContent()
-                first = once.seen(n, content)
-                props = [] if first else vm_properties(content, ["name", "config.template", "config.annotation", "runtime.powerState"])
+                props = vm_properties(content, ["name", "config.template", "config.annotation", "runtime.powerState"])
             except Exception as e:             # the name is checked in every vCenter: the shortlist never skips one
                 module.fail_json(msg="%s - the new VM's name could not be checked there, so nothing was built" % e, vm=vm, notes=notes)
-            if first:                           # a second name of a vCenter already read: its session closed
-                notes.append(once.info[-1])
-                disconnect(sessions.pop(n))
-                continue
             # every VM's name, notes and power state in one call; a VM itself is read further only when its name matches
             for v, pr in props:
                 vname, is_t = str(pr.get("name") or ""), bool(pr.get("config.template"))
