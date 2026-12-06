@@ -105,6 +105,7 @@
 ## (SA-VMCERT-34).
 # vmware_esxi_lockdown_back_retries: 3
 
+## seconds between the put-back tries above
 # vmware_esxi_lockdown_back_delay: 10
 
 ## Where to SSH to when a host's vCenter name does not resolve from the execution node: {name:

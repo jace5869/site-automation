@@ -14,6 +14,7 @@
     encrypt: "{{ vmware_cert_dir_encrypt | bool }}"
     port: "{{ vmware_cert_dir_port | int }}"
   register: _esx_left_list
+  ignore_unreachable: true
   failed_when: false  # a failed scan has no records: the error check below keys on that, not on failed
   check_mode: false
 
