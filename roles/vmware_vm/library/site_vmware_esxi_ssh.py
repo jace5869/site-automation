@@ -66,7 +66,11 @@ verified:
   type: list
   returned: success
 vcenters:
-  description: One status per vCenter (name, ok, error).
+  description: One status per vCenter (name, ok, error, note; same_as - a second name of a vCenter already read).
+  type: list
+  returned: success
+info:
+  description: One line per vCenter given under a second name ("vc01 is the same vCenter as vc01.example.mil - read once").
   type: list
   returned: success
 '''
@@ -82,7 +86,7 @@ import sys
 import time
 
 from ansible.module_utils.basic import AnsibleModule
-from ansible.module_utils.site_vcenters import connect, disconnect, host_port, vcenter_list
+from ansible.module_utils.site_vcenters import ReadOnce, connect, disconnect, host_port, same_note, vcenter_list
 from ansible.module_utils.six.moves.urllib import error as urlerror
 from ansible.module_utils.six.moves.urllib import request as urlrequest
 
@@ -356,6 +360,7 @@ class Inventory(object):
         self.validate_certs, self.timeout = validate_certs, timeout
         self.vc = {}                                   # name -> {si, content, error, mode, roots, roots_error, hosts{}}
         self.statuses = []
+        self.once = ReadOnce()                         # the same vCenter under two names: read once (SA-VMCERT-20 before)
         self.names = vcenter_list(extra)
         for name in self.names:
             st = {"name": name, "ok": False, "error": "", "note": ""}
@@ -365,6 +370,12 @@ class Inventory(object):
             try:
                 rec["si"] = connect(name, validate_certs, timeout)
                 rec["content"] = rec["si"].RetrieveContent()
+                first = self.once.seen(name, rec["content"])
+                if first:                              # the second name's session closed, its hosts not read again
+                    disconnect(rec["si"])
+                    del self.vc[name]
+                    st.update(ok=True, note=same_note(first), same_as=first)
+                    continue
                 view = rec["content"].viewManager.CreateContainerView(rec["content"].rootFolder, [vim.HostSystem], True)
                 try:
                     for h in view.view:
@@ -432,6 +443,7 @@ class Inventory(object):
         return rec["mode"]
 
     def roots(self, vc_name):
+        vc_name = self.once.name(vc_name)
         rec = self.vc[vc_name]
         if rec["roots"] is None and not rec["roots_error"]:
             host, port = host_port(vc_name)
@@ -634,7 +646,7 @@ def run_plan(inv, items, p, bundle_cas):
 def run_add_roots(module, inv, items):
     out, added = [], {}
     for it in items:
-        vc_name = str(it.get("vcenter", ""))
+        vc_name = inv.once.name(str(it.get("vcenter", "")))      # a second name of a vCenter: its first
         pems = [c["pem"] for c in it.get("chain") or [] if c.get("pem")]
         r = {"name": it.get("name", ""), "vcenter": vc_name, "status": "", "error": "", "added": []}
         out.append(r)
@@ -849,20 +861,20 @@ def main():
     inv = Inventory(p["vcenters"], p["validate_certs"], p["timeout"])
     try:
         if inv.all_failed() and p["action"] != "verify":   # verify: the port is checked on its own, vCenter or not
-            module.fail_json(msg="; ".join(s["error"] for s in inv.statuses if s["error"]), vcenters=inv.statuses)
+            module.fail_json(msg="; ".join(s["error"] for s in inv.statuses if s["error"]), vcenters=inv.statuses, info=inv.once.info)
         if p["action"] == "prepare":
             hosts = run_prepare(module, inv, p["items"], p)
-            module.exit_json(changed=any(h["domain_changed"] for h in hosts), hosts=hosts, vcenters=inv.statuses)
+            module.exit_json(changed=any(h["domain_changed"] for h in hosts), hosts=hosts, vcenters=inv.statuses, info=inv.once.info)
         if p["action"] == "ssh":
             res = run_ssh(module, inv, p["items"])
-            module.exit_json(changed=any(r["changed"] for r in res), ssh=res, vcenters=inv.statuses)
+            module.exit_json(changed=any(r["changed"] for r in res), ssh=res, vcenters=inv.statuses, info=inv.once.info)
         if p["action"] == "plan":
-            module.exit_json(changed=False, plan=run_plan(inv, p["items"], p, bundle_cas), vcenters=inv.statuses)
+            module.exit_json(changed=False, plan=run_plan(inv, p["items"], p, bundle_cas), vcenters=inv.statuses, info=inv.once.info)
         if p["action"] == "add_roots":
             res = run_add_roots(module, inv, p["items"])
-            module.exit_json(changed=any(r["status"] == "added" for r in res), roots=res, vcenters=inv.statuses)
+            module.exit_json(changed=any(r["status"] == "added" for r in res), roots=res, vcenters=inv.statuses, info=inv.once.info)
         res = [verify_one(inv, it, p, check_mode=module.check_mode) for it in p["items"]]
-        module.exit_json(changed=False, verified=res, vcenters=inv.statuses)
+        module.exit_json(changed=False, verified=res, vcenters=inv.statuses, info=inv.once.info)
     finally:
         inv.close()
 

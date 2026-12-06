@@ -4,7 +4,9 @@ the "VMware vCenter" credential (VMWARE_HOST) and the ones in vmware_vcenters - 
 (VMWARE_USER / VMWARE_PASSWORD: in Enhanced Linked Mode the vCenters share single sign-on).
 
 The same vCenter under two names (a short name and its FQDN, or its IP) is read once: vCenter's own
-instance UUID tells. A vCenter that cannot be reached does not stop the others: it is returned with
+instance UUID (content.about.instanceUuid) tells, read after the login (ReadOnce). The name read first
+is kept - the credential's (VMWARE_HOST) comes first - and the other is said once as an info line;
+the second session is closed at once. A vCenter that cannot be reached does not stop the others: it is returned with
 its error, and the report lists it."""
 from __future__ import absolute_import, division, print_function
 __metaclass__ = type
@@ -26,9 +28,54 @@ class Skip(Exception):
     for): the vCenter is read, with nothing from it, and the message is kept."""
 
 
+def instance_uuid(content):
+    """vCenter's own instance UUID ('' when it does not say)."""
+    try:
+        return str(getattr(getattr(content, "about", None), "instanceUuid", "") or "")
+    except Exception:                           # noqa: BLE001
+        return ""
+
+
+def same_note(first):
+    """A vCenter's status note when it is an earlier name's vCenter (filters look for this start)."""
+    return "the same vCenter as %s: read once" % first
+
+
+def same_info(name, first):
+    """The info line for a vCenter given under a second name."""
+    return "%s is the same vCenter as %s - read once" % (name, first)
+
+
+class ReadOnce(object):
+    """The same vCenter under two names (a short name and its FQDN, an IP, another alias) is read once.
+    After the login: seen(name, content) -> '' for a vCenter not read yet (now recorded), else the name it
+    was read under first (its info line kept in .info). name(n) -> the kept name for a dropped alias."""
+
+    def __init__(self):
+        self.by_uuid, self.alias, self.info = {}, {}, []
+
+    def seen(self, name, content):
+        uuid = instance_uuid(content)
+        if not uuid:
+            return ""
+        first = self.by_uuid.get(uuid)
+        if first is None:
+            self.by_uuid[uuid] = name
+            return ""
+        self.alias[str(name).lower()] = first
+        self.info.append(same_info(name, first))
+        return first
+
+    def name(self, n):
+        n = str(n or "")
+        return self.alias.get(n.lower(), n)
+
+
 def vcenter_list(extra=None, env=None):
     """The vCenters to read: the credential's (VMWARE_HOST) first, then extra; each once (the name
-    compared in lower case, without https:// and a trailing /). An entry may be 'name:port'."""
+    compared in lower case, without https:// and a trailing /). An entry may be 'name:port'. Two names
+    of one vCenter (vc01 and vc01.corp.example.mil) are both listed: ReadOnce drops the second after
+    the login."""
     env = os.environ if env is None else env
     out, seen = [], set()
     for v in [env.get("VMWARE_HOST", "")] + list(extra or []):
@@ -131,7 +178,7 @@ def each_vcenter(module, read, extra=None, validate_certs=True, what="vCenter", 
     names = vcenter_list(extra)
     if not names:
         module.fail_json(msg=NO_VCENTER)
-    done, statuses, uuids = [], [], {}
+    done, statuses, once = [], [], ReadOnce()
     for name in names:
         st = {"name": name, "ok": False, "error": "", "note": ""}
         statuses.append(st)
@@ -151,12 +198,10 @@ def each_vcenter(module, read, extra=None, validate_certs=True, what="vCenter", 
             continue
         try:
             content = si.RetrieveContent()
-            uuid = getattr(content.about, "instanceUuid", None)
-            if uuid and uuid in uuids:
-                st.update(ok=True, note="the same vCenter as %s: read once" % uuids[uuid])
+            first = once.seen(name, content)
+            if first:
+                st.update(ok=True, note=same_note(first), same_as=first)
                 continue
-            if uuid:
-                uuids[uuid] = name
             done.append((name, read(si, content, name)))
             st["ok"] = True
         except Skip as e:
@@ -169,6 +214,6 @@ def each_vcenter(module, read, extra=None, validate_certs=True, what="vCenter", 
             except Exception:                   # noqa: BLE001
                 pass
     if not done:
-        notes = [s["note"] for s in statuses if s["note"] and not s["note"].startswith("the same vCenter")]
+        notes = [s["note"] for s in statuses if s["note"] and not s.get("same_as")]
         module.fail_json(msg="; ".join([s["error"] for s in statuses if s["error"]] + notes) or NO_VCENTER, vcenters=statuses)
     return done, statuses

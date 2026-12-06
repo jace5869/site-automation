@@ -61,6 +61,11 @@
   register: _esx_replan
   check_mode: false
 
+- name: ESXi SSH install | a vCenter given under two names (read once)
+  ansible.builtin.debug:
+    msg: "{{ _esx_replan.info }}"
+  when: _esx_replan.info | default([]) | length > 0
+
 - name: ESXi SSH install | the ones still ready, and the ones refused
   ansible.builtin.set_fact:
     _esx_ready: "{{ _esx_replan.plan | selectattr('status', 'equalto', 'ready') | list }}"

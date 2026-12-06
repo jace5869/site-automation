@@ -61,6 +61,11 @@
   check_mode: false
   when: _esx_inbox_read.matched | selectattr('ok') | list | length > 0
 
+- name: ESXi SSH install | a vCenter given under two names (read once)
+  ansible.builtin.debug:
+    msg: "{{ _esx_plan.info }}"
+  when: _esx_plan.info | default([]) | length > 0
+
 - name: ESXi SSH install | every certificate in the inbox, and what becomes of it
   ansible.builtin.set_fact:
     _esx_ready: "{{ _esx_plan.plan | default([]) | selectattr('status', 'equalto', 'ready') | list }}"

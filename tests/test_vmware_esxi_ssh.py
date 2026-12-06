@@ -646,7 +646,91 @@ def fake_inventory(hosts, vc_name="vc01.example.mil", mode="custom", roots=None)
     for h in hosts:
         by.setdefault(h.name.lower(), []).append(h)
     inv.vc = {vc_name: {"si": None, "content": None, "error": "", "mode": mode, "roots": roots if roots is not None else {}, "roots_error": "", "hosts": by}}
+    inv.once = sys.modules["ansible.module_utils.site_vcenters"].ReadOnce()
     return inv
+
+
+def fake_vcenter(uuid, hosts):
+    """A vCenter session as connect() returns it: its instance UUID and its ESXi hosts."""
+    view = NS(view=list(hosts), Destroy=lambda: None)
+    content = NS(about=NS(instanceUuid=uuid), rootFolder=NS(), viewManager=NS(CreateContainerView=lambda root, kinds, rec: view))
+    return NS(RetrieveContent=lambda: content)
+
+
+class SameVCenterTwoNames(unittest.TestCase):
+    """1.159.2 field bug: the credential gives the vCenter's short name (VMWARE_HOST), vmware_vcenters its FQDN - the
+    same vCenter was read twice and every host stopped with SA-VMCERT-20 "2 hosts named esx01 (vc01, vc01.example.mil)".
+    Now vCenter's instance UUID tells: read once (the first name kept), an info line, the second session closed."""
+
+    def inventory(self, sessions, extra, host="vc01"):
+        closed = []
+        with mock.patch.dict(os.environ, {"VMWARE_HOST": host}), \
+                mock.patch.object(vc, "connect", side_effect=lambda name, *a, **k: sessions[name]), \
+                mock.patch.object(vc, "disconnect", side_effect=closed.append):
+            inv = vc.Inventory(extra, False, 5)
+        return inv, closed
+
+    def test_short_name_and_fqdn_are_read_once(self):
+        esx = fake_host()
+        same = fake_vcenter("uuid-1", [esx])
+        two = {"vc01": same, "vc01.example.mil": fake_vcenter("uuid-1", [esx])}
+        inv, closed = self.inventory(two, ["vc01.example.mil"])
+        self.assertEqual(inv.find("esx01.example.mil"), ("vc01", esx))             # SA-VMCERT-20 before
+        self.assertEqual(list(inv.vc), ["vc01"])
+        self.assertEqual(closed, [two["vc01.example.mil"]])                       # the second session closed at once
+        self.assertEqual(inv.once.info, ["vc01.example.mil is the same vCenter as vc01 - read once"])
+        st = inv.statuses[1]
+        self.assertEqual((st["ok"], st["note"], st["same_as"]), (True, "the same vCenter as vc01: read once", "vc01"))
+        self.assertFalse(inv.all_failed())
+        # the second name is still a vCenter's own name, never taken for a host (SA-VMCERT-31)
+        with self.assertRaises(RuntimeError) as cm:
+            inv.find("vc01.example.mil")
+        self.assertIn("SA-VMCERT-31", str(cm.exception))
+        # a step that carries the second name (an earlier run's item) is sent to the first
+        self.assertEqual(inv.once.name("VC01.example.mil"), "vc01")
+
+    def test_two_vcenters_are_both_read(self):
+        a, b = fake_host(), fake_host(name="esx02.example.mil")
+        inv, closed = self.inventory({"vc01": fake_vcenter("uuid-1", [a]), "vc02.example.mil": fake_vcenter("uuid-2", [b])},
+                                     ["vc02.example.mil"])
+        self.assertEqual(list(inv.vc), ["vc01", "vc02.example.mil"])
+        self.assertEqual((inv.find("esx01.example.mil"), inv.find("esx02.example.mil")), (("vc01", a), ("vc02.example.mil", b)))
+        self.assertEqual((closed, inv.once.info), ([], []))
+
+    def test_two_vcenters_with_the_same_host_name_still_refused(self):
+        inv, _ = self.inventory({"vc01": fake_vcenter("uuid-1", [fake_host()]), "vc02.example.mil": fake_vcenter("uuid-2", [fake_host()])},
+                                ["vc02.example.mil"])
+        with self.assertRaises(RuntimeError) as cm:
+            inv.find("esx01.example.mil")
+        self.assertIn("SA-VMCERT-20", str(cm.exception))
+
+
+class ReadOnceShared(unittest.TestCase):
+    """The shared helper and each_vcenter (the reports): two names, one UUID -> one read and one info line."""
+
+    def test_read_once(self):
+        mu = sys.modules["ansible.module_utils.site_vcenters"]
+        once = mu.ReadOnce()
+        c = NS(about=NS(instanceUuid="u1"))
+        self.assertEqual((once.seen("vc01", c), once.seen("vc01.example.mil", c), once.seen("vc02", NS(about=NS(instanceUuid="u2")))),
+                         ("", "vc01", ""))
+        self.assertEqual(once.seen("lab", NS()), "")                                # no UUID (a fake, an odd endpoint): read
+        self.assertEqual(once.info, ["vc01.example.mil is the same vCenter as vc01 - read once"])
+
+    def test_each_vcenter_reads_once(self):
+        mu = sys.modules["ansible.module_utils.site_vcenters"]
+        if not mu.HAS_PYVMOMI:
+            self.skipTest("needs pyVmomi")
+        sessions = {"vc01": fake_vcenter("uuid-1", []), "vc01.example.mil": fake_vcenter("uuid-1", []),
+                    "vc02.example.mil": fake_vcenter("uuid-2", [])}
+        read = []
+        with mock.patch.dict(os.environ, {"VMWARE_HOST": "vc01"}), \
+                mock.patch.object(mu, "SmartConnect", side_effect=lambda host, **k: sessions[host]), \
+                mock.patch.object(mu, "Disconnect", lambda si: None):
+            done, st = mu.each_vcenter(None, lambda si, content, name: read.append(name) or name, ["vc01.example.mil", "vc02.example.mil"])
+        self.assertEqual(read, ["vc01", "vc02.example.mil"])
+        self.assertEqual([(s["name"], s["ok"], s["note"]) for s in st],
+                         [("vc01", True, ""), ("vc01.example.mil", True, "the same vCenter as vc01: read once"), ("vc02.example.mil", True, "")])
 
 
 class VCenterSide(unittest.TestCase):

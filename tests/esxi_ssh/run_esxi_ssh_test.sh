@@ -136,6 +136,11 @@ run "CSR: one host name picked under two vCenters - refused before anything is r
     -e '{"vmware_cert_request_for": ["127.0.0.1 / DC0_C0 / DC0_H0 (expires 2028-02-28)", "vc-other.example.mil / DC0_C0 / DC0_H0 (expires 2028-02-28)"]}' -- "SA-VMCERT-20" "picked under more than one vCenter"
 [ -z "$(ls "$share" | grep esxi-ssh)" ] && ok "  ...nothing on the share" || bad "  ...the dry run wrote to the share"
 [ -z "$(esx 'ls -d /tmp/sa-esxssh.* 2>/dev/null')" ] && ok "  ...no work folder left on the host" || bad "  ...a work folder left: $(esx 'ls -d /tmp/sa-esxssh.*')"
+# 1.159.2 field bug: the credential's name (127.0.0.1 here) and vmware_vcenters' other name of the same vCenter (localhost) -
+# before: "SA-VMCERT-20: 2 hosts named DC0_H0 (127.0.0.1, localhost)"; now vCenter's instance UUID tells: read once
+run "CSR: the same vCenter under two names (127.0.0.1 and localhost) - read once, no SA-VMCERT-20" ok vmware_esxi_ssh_csr.yml --check \
+    -e '{"vmware_cert_request_for": ["DC0_H0"], "vmware_vcenters": ["localhost"]}' \
+    -- "WOULD MAKE | DC0_H0 | CN=DC0_H0" "localhost is the same vCenter as 127.0.0.1 - read once" "!SA-VMCERT-20"
 esx 'echo 11111111-2222-3333-4444-555555555555 > /etc/vmware/fake-uuid'
 run "CSR: the SSH address leads to another host (its UUID is not vCenter's) - REFUSED SA-VMCERT-33 before anything is made" fail vmware_esxi_ssh_csr.yml \
     -e '{"vmware_cert_request_for": ["DC0_H0"]}' -- "REFUSED | DC0_H0 | SA-VMCERT-33: DC0_H0: the host reached over SSH has UUID 11111111-2222-3333-4444-555555555555" "nothing was made"

@@ -87,6 +87,11 @@
       {%- for n in _esx_picks -%}{%- if n.name not in out | map(attribute='name') | list -%}{%- set _ = out.append(n) -%}{%- endif -%}{%- endfor -%}
       {{ out }}
 
+- name: ESXi SSH CSR | a vCenter given under two names (read once)
+  ansible.builtin.debug:
+    msg: "{{ _esx_prep.info }}"
+  when: _esx_prep.info | default([]) | length > 0
+
 - name: ESXi SSH CSR | a pending CSR of an earlier run for any of these hosts?
   site_vmware_esxi_ssh_share:
     action: pending

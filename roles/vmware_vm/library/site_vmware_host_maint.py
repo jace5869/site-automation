@@ -25,8 +25,9 @@ class Refused(ValueError):
     pass
 
 
-def inventory(stack, p):
-    hosts, clusters, contents, seen = [], [], {}, set()
+def inventory(stack, p, once=None):
+    hosts, clusters, contents = [], [], {}
+    once = vc.ReadOnce() if once is None else once
     centers = vc.vcenter_list(p["vcenters"])
     if not vc.HAS_PYVMOMI:
         raise RuntimeError("pyVmomi is missing in the execution environment")
@@ -36,10 +37,8 @@ def inventory(stack, p):
         si = vc.connect(center, p["validate_certs"], p["conn_timeout"])
         stack.callback(vc.disconnect, si)
         content = si.RetrieveContent()
-        uuid = content.about.instanceUuid
-        if uuid and uuid in seen:
+        if once.seen(center, content):          # a second name of a vCenter already read: its hosts once
             continue
-        seen.add(uuid)
         contents[center] = content
         view = content.viewManager.CreateContainerView(content.rootFolder, [vc.vim.HostSystem, vc.vim.ClusterComputeResource], True)
         try:
@@ -166,9 +165,10 @@ def main():
         validate_certs=dict(type="bool", default=True), vcenters=dict(type="list", elements="str", default=[]),
         check=dict(type="bool", default=True)), supports_check_mode=True)
     p = module.params
+    once = vc.ReadOnce()
     try:
         with ExitStack() as stack:
-            hosts, clusters, contents = inventory(stack, p)
+            hosts, clusters, contents = inventory(stack, p, once)
             results = perform(hosts, clusters, p["hosts"], p["cluster"], p["action"], p["vsan_mode"], p["timeout"],
                               module.check_mode or p["check"], p["expected_members"],
                               privileged=lambda center, h: maint.maintenance_privilege(contents[center], h))
@@ -182,7 +182,7 @@ def main():
                         result="failed", code="SA-HOSTMM-08", detail=detail) for h in p["hosts"]]
     rows = [dict(host=r["host"], node=("maintenance" if r["in_maintenance"] else r["connection"]) or "unknown",
                  result=r["result"], why=r["detail"], code=r["code"]) for r in results]
-    module.exit_json(changed=any(r["result"] == "done" for r in rows), hosts=results, rows=rows)
+    module.exit_json(changed=any(r["result"] == "done" for r in rows), hosts=results, rows=rows, info=once.info)
 
 
 if __name__ == "__main__":
