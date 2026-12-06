@@ -1,7 +1,7 @@
 #!/usr/bin/python
 # -*- coding: utf-8 -*-
 """The vCenter side of the ESXi certificate over SSH (1.157.0): which hosts may be worked on (connected, lockdown
-off - or, asked (1.159.2), normal lockdown turned off for the run and back on - the names their certificate must
+off - or, asked (1.159.3), normal lockdown turned off for the run and back on - the names their certificate must
 carry), the SSH service turned on for the run and back off, the install
 planned (vpxd.certmgmt.mode custom, the CA chain in vCenter's trusted roots), the result verified (port 443 serves
 the new certificate; vCenter connected to the host and showing it). The SSH work itself is done by the playbook
@@ -20,7 +20,7 @@ description:
     (CN = its FQDN; vmware_cert_request_san kinds; fix_host_domain as the request job). Reads only (fix_host_domain
     may set a missing DNS domain, as the request job does; not in check mode).
   - C(ssh) - items ({vcenter, name, on}) - the SSH service (TSM-SSH) started or stopped through vCenter. Check mode changes nothing.
-  - C(lockdown) - items ({name, off}) - 1.159.2: off true = a host in NORMAL lockdown turned out of it through vCenter for the run
+  - C(lockdown) - items ({name, off}) - 1.159.3: off true = a host in NORMAL lockdown turned out of it through vCenter for the run
     (HostAccessManager.ChangeLockdownMode, privilege Host.Config.Settings; strict or unknown refused SA-VMCERT-25, a host out
     of lockdown never touched); off false = put back to normal (only from disabled), read back. SA-VMCERT-34 when the change
     does not hold. Check mode changes nothing ("would turn lockdown off for the run").
@@ -180,6 +180,40 @@ def tls_endpoint(name, default_port, host_tls_map):
             return text.rsplit(":", 1)[0], int(text.rsplit(":", 1)[1])
         return text, int(default_port or 443)
     return name, int(default_port or 443)
+
+
+def tls_map_problems(host_tls_map):
+    """1.159.3: vmware_cert_install_host_tls_map checked BEFORE anything is changed (a port 'https' stopped the install's
+    verification after the certificate was written - lockdown and SSH were left as the run had set them). An entry is an
+    address, address:port, or {host, port}; a port is a whole number 1-65535. -> list of problems ('' when fine)."""
+    out = []
+    if host_tls_map in (None, ""):
+        return out
+    if not isinstance(host_tls_map, dict):
+        return ["it is not a mapping of host name to address (%r)" % (host_tls_map,)]
+    for name, entry in host_tls_map.items():
+        port = None
+        if isinstance(entry, dict):
+            port = entry.get("port")
+            if port in (None, ""):
+                continue
+        elif isinstance(entry, str):
+            text = entry.strip()
+            if text.count(":") != 1:
+                continue                                # a name, or an IPv6 address: the default port
+            port = text.rsplit(":", 1)[1]
+        elif entry in (None, ""):
+            continue
+        else:
+            out.append("%s: %r is not an address, address:port or {host, port}" % (name, entry))
+            continue
+        try:
+            ok = not isinstance(port, bool) and str(port).strip().isdigit() and 1 <= int(str(port).strip()) <= 65535
+        except ValueError:
+            ok = False
+        if not ok:
+            out.append("%s: port %r is not a whole number 1-65535" % (name, port))
+    return out
 
 
 def error_text(d):
@@ -540,11 +574,12 @@ def run_prepare(module, inv, items, p):
         name = str(it.get("name", "")).strip()
         r = {"name": name, "vcenter": str(it.get("vcenter", "") or "").strip(), "status": "ready", "code": "", "reason": "", "cn": "", "sans": [],
              "lockdown": "", "ssh_running": None, "ssh_policy": "", "version": "", "domain_note": "", "domain_changed": False,
-             "old_cert_sha256": "", "old_cert_expires": "", "host_uuid": "", "vc_name": ""}
+             "old_cert_sha256": "", "old_cert_expires": "", "host_uuid": "", "vc_name": "", "vcenter_picked": str(it.get("vcenter", "") or "").strip()}
         out.append(r)
         try:
             vc_name, host = inv.find(name, it.get("vcenter", ""))
             r["vcenter"] = vc_name
+            r["vcenter_picked"] = str(it.get("vcenter", "") or "").strip() or vc_name   # 1.159.3: SSH and lockdown under the picked name
             r.update(check_host(inv, vc_name, host, p["manage_ssh"], bool(p.get("lockdown_off_for_run"))))
             cn, sans, note, changed = host_names(inv, vc_name, host, p["request_san"], p["fix_host_domain"], module.check_mode)
             r.update(cn=cn, sans=sans, domain_note=note, domain_changed=changed)
@@ -615,7 +650,7 @@ def run_lockdown(module, inv, items):
         out.append(r)
         try:
             vc_name, host = inv.find(name, it.get("vcenter", ""))
-            r["vcenter"] = vc_name
+            r["vcenter"] = r["vcenter"] or vc_name     # 1.159.3: the picked name kept (as run_ssh) - the restore finds it under either name
             content = inv.vc[vc_name]["content"]
             before = lockdown_mode(host, content)
             r["before"] = r["after"] = before
@@ -676,6 +711,7 @@ def run_plan(inv, items, p, bundle_cas):
                 raise RuntimeError(coded_error("SA-VMCERT-11", "no issued certificate for %s" % name))
             vc_name, host = inv.find(name, it.get("vcenter", ""))
             r["vcenter"] = vc_name
+            r["vcenter_picked"] = str(it.get("vcenter", "") or "").strip() or vc_name   # 1.159.3: SSH and lockdown under the given name
             state = check_host(inv, vc_name, host, p["manage_ssh"], bool(p.get("lockdown_off_for_run")))
             recorded = str(it.get("host_uuid", "")).strip().lower()
             if not recorded or recorded != state["host_uuid"]:
@@ -941,6 +977,11 @@ def main():
                              "execution environment without it is broken - see docs/EXECUTION_ENVIRONMENT.md)")
     if p["action"] == "prepare" and set(p["request_san"]).difference(REQUEST_SAN) and p["request_san"] != ["host"]:
         module.fail_json(msg="vmware_cert_request_san accepts fqdn, short and ip - or [host] alone (the names the host gives, unchecked)")
+    if p["action"] in ("plan", "verify"):
+        bad = tls_map_problems(p["host_tls_map"])
+        if bad:
+            module.fail_json(msg=coded_error("SA-VMCERT-35", "vmware_cert_install_host_tls_map: %s%s" % (
+                "; ".join(bad), " - nothing was changed" if p["action"] == "plan" else "")))
     bundle_cas = []
     bpath = str(p["ca_bundle"] or "").strip()
     if bpath and p["action"] == "plan":

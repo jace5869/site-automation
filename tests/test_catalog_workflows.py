@@ -327,7 +327,7 @@ class Builder(unittest.TestCase):
         self.assertIn("it has no survey (taken off by hand?): left as it is - aap_templates_overwrite: true writes it", s.results[-1]["survey"])
 
     def test_survey_there_missing_question_added_others_untouched(self):
-        """1.159.2 (no manual steps): an existing workflow's survey gets the catalog's MISSING questions added - as the job
+        """1.159.3 (no manual steps): an existing workflow's survey gets the catalog's MISSING questions added - as the job
         templates' surveys do - every question there kept as it is, never one changed or taken off; Check says would add."""
         w = {"name": "W", "survey": [self.Q, {"question_name": "Turn lockdown off for the run?", "variable": "lock", "type": "multiplechoice",
                                               "choices": ["false", "true"], "default": "false", "required": False}]}
@@ -356,7 +356,7 @@ class Builder(unittest.TestCase):
         self.assertNotIn("survey", s.results[-1])
 
     def test_esxi_ssh_workflow_gets_the_lockdown_question_on_a_rerun(self):
-        """1.159.2: the real catalog entry - an existing "ESXi certificate install over SSH, with an approval" (unchanged, or
+        """1.159.3: the real catalog entry - an existing "ESXi certificate install over SSH, with an approval" (unchanged, or
         hand-edited / not this job's: left as it is) whose survey has only the SSH question gets "Turn lockdown off for the
         run?" added; its own question untouched; never a survey written where it has none without overwrite."""
         wf = next(x for x in WFS if x["name"] == "ESXi certificate install over SSH, with an approval")
@@ -369,6 +369,10 @@ class Builder(unittest.TestCase):
             s.by_name = Mock(side_effect=lambda kind, name: on[1]["results"])
             s.workflow(dict(wf, nodes=[]), {}, {"org": 1})
             posts = [c.args for c in api.call.call_args_list if c.args[0] == "POST"]
+            if action == "not ours":
+                # 1.159.3 gate P2: the site's own workflow under the same name - never touched without overwrite
+                self.assertEqual(api.call.call_args_list, [], action)
+                continue
             self.assertEqual(len(posts), 1, action)
             spec = posts[0][2]["spec"]
             self.assertEqual(spec[0], ssh_q, action)
@@ -380,6 +384,39 @@ class Builder(unittest.TestCase):
         s.by_name = Mock(side_effect=lambda kind, name: on[1]["results"])
         s.workflow(dict(wf, nodes=[]), {}, {"org": 1})
         self.assertFalse([c for c in api.call.call_args_list if c.args[0] != "GET"])
+
+    def test_1593_added_question_is_optional_with_its_default(self):
+        """1.159.3 gate P2: a question added to a survey there is never required - an existing launch or schedule that does
+        not know it keeps working; the catalog's default answers it."""
+        w = {"name": "W", "survey": [self.Q, {"question_name": "Turn lockdown off for the run?", "variable": "vmware_esxi_lockdown_off_for_run",
+                                              "type": "multiplechoice", "choices": ["false", "true"], "default": "false", "required": True},
+                                     {"question_name": "R", "variable": "r", "type": "text", "required": True}]}
+        on = (200, {"results": [{"id": 7, "name": "W", "organization": 1, "survey_enabled": True}]})
+        s, api = self.sync(False, [(200, {"spec": [dict(self.Q)]}), on, (200, {})])
+        s.survey(7, w, False)
+        body = api.call.call_args_list[-1].args[2]
+        added = body["spec"][1:]
+        self.assertEqual([q["variable"] for q in added], ["vmware_esxi_lockdown_off_for_run", "r"])
+        self.assertEqual([q["required"] for q in added], [False, False])
+        self.assertEqual(added[0]["default"], "false")
+        self.assertEqual(body["spec"][0], dict(self.Q))         # the question there untouched
+
+    def test_1593_failed_add_sets_no_marker_and_never_turns_a_survey_on(self):
+        """1.159.3 gate P2: an add that AAP refuses (HTTP 500) on a survey switched off leaves no retry marker, and the next
+        run never turns that survey on (overwrite off); a marker left from before is cleared after a successful add."""
+        w = {"name": "W", "survey": [self.Q, {"question_name": "L", "variable": "lock", "type": "multiplechoice",
+                                              "choices": ["false", "true"], "default": "false", "required": False}]}
+        s, api = self.sync(False, [(200, {"spec": [dict(self.Q)]}), self.ROW, (500, {"error": "boom"})])
+        s.survey(7, w, False)
+        self.assertEqual(s.results[-1]["action"], "failed")
+        self.assertNotIn("1/survey/W", s.out)
+        # the next run, a marker there all the same (an older run): the question added, the survey NOT turned on, marker gone
+        s2, api2 = self.sync(False, [(200, {"spec": [dict(self.Q)]}), self.ROW, (200, {})], out={"1/survey/W": "000000000000"})
+        s2.survey(7, w, False)
+        self.assertEqual([c.args[0] for c in api2.call.call_args_list], ["GET", "GET", "POST"])
+        self.assertIn("added lock", s2.results[-1]["survey"])
+        self.assertIn("its survey is off", s2.results[-1]["survey"])
+        self.assertNotIn("1/survey/W", s2.out)
 
     def test_review_survey_off_said_or_turned_on(self):
         """Review P2: a survey there but switched off - said (no overwrite), turned on with overwrite, changed."""

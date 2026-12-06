@@ -6,14 +6,23 @@
 # do not match are put back from the backup, port 443 probed on the host and rhttpproxy started when it serves nothing (inspect).
 # Every script checks the host's UUID and name first. SSH is turned off on the host itself as the last command when the job
 # turned it on (ssh_off, also alone) - the fallback for a host vCenter cannot reach.
-- name: "ESXi SSH install | {{ _esx_finish_action }} on the host"
-  ansible.builtin.raw: "{{ _esx_finish | esxi_ssh_finish_script }}"
-  register: _esx_raw_finish
-  failed_when: false
-  changed_when: "'status=put_back' in (_esx_raw_finish.stdout | default('')) or 'status=cleaned' in (_esx_raw_finish.stdout | default(''))"
+# 1.159.3: in a block - a failure here is the host's result, never the end of the run (play 5 turns SSH off and puts
+# lockdown back).
+- name: ESXi SSH install | play 4 on the host - a failure here is this host's result, never the end of the run
   ignore_unreachable: true
-  when: _esx_finish_action in ['put_back', 'clean', 'inspect', 'ssh_off']
+  block:
+    - name: "ESXi SSH install | {{ _esx_finish_action }} on the host"
+      ansible.builtin.raw: "{{ _esx_finish | esxi_ssh_finish_script }}"
+      register: _esx_raw_finish
+      failed_when: false
+      changed_when: "'status=put_back' in (_esx_raw_finish.stdout | default('')) or 'status=cleaned' in (_esx_raw_finish.stdout | default(''))"
+      ignore_unreachable: true
+      when: _esx_finish_action in ['put_back', 'clean', 'inspect', 'ssh_off']
 
-- name: ESXi SSH install | what the host said
-  ansible.builtin.set_fact:
-    _esx_finish_result: "{{ _esx_raw_finish | default({'skipped': true}) | esxi_ssh_script_result }}"
+    - name: ESXi SSH install | what the host said
+      ansible.builtin.set_fact:
+        _esx_finish_result: "{{ _esx_raw_finish | default({'skipped': true}) | esxi_ssh_script_result }}"
+  rescue:
+    - name: ESXi SSH install | this host's play 4 step failed - recorded (SSH off and lockdown back run all the same)
+      ansible.builtin.set_fact:
+        _esx_finish_result: {status: error, vars: {}, reachable: true, detail: "{{ ansible_failed_result.msg | default('the play 4 step failed') | string | truncate(400) }}"}

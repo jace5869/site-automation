@@ -57,6 +57,7 @@
     fewer_names: "{{ cert_install_fewer_names | default(false) | bool }}"
     verify_name: "{{ vmware_cert_install_verify_name | bool }}"
     host_port: "{{ vmware_cert_install_host_port | int }}"
+    host_tls_map: "{{ vmware_cert_install_host_tls_map | default({}, true) }}"   # 1.159.3: checked here, before any change (SA-VMCERT-35)
     validate_certs: "{{ vmware_validate_certs | bool }}"
   register: _esx_plan
   check_mode: false

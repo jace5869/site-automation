@@ -18,81 +18,98 @@
       {%- endfor -%}
       {{ out }}
 
-- name: "ESXi SSH install | port 443 serves the new certificate, vCenter shows the host connected and the certificate (up to {{ vmware_cert_install_host_wait }} s)"
-  site_vmware_esxi_ssh:
-    action: verify
-    items: "{{ _esx_verify_items }}"
-    vcenters: "{{ (vmware_vcenters | replace(',', ' ')).split() if vmware_vcenters is string else vmware_vcenters }}"
-    host_wait: "{{ vmware_cert_install_host_wait | int }}"
-    host_port: "{{ vmware_cert_install_host_port | int }}"
-    host_tls_map: "{{ vmware_cert_install_host_tls_map | default({}, true) }}"
-    vcenter_shows: "{{ vmware_esxi_ssh_vcenter_shows | bool }}"
-    validate_certs: "{{ vmware_validate_certs | bool }}"
-  register: _esx_verified
-  when: _esx_verify_items | length > 0
-  vars:
-    _esx_verify_items: >-
-      {%- set out = [] -%}
-      {%- for r in _esx_results if r.result.status == 'installed' -%}
-      {%-   set _ = out.append({'name': r.name, 'vcenter': r.vcenter, 'sha256': r.cert.sha256, 'sha1': r.cert.sha1}) -%}
-      {%- endfor -%}
-      {{ out }}
+# 1.159.3: the verification in a block - when the verify step itself fails (vCenter, a setting), no host counts as
+# verified: a host that wrote the certificate gets its backup put back in play 4, and the job fails at the end with the
+# reason (_esx_verify_error). Anything else failing here is recorded too - never the end of the playbook, so play 5 turns
+# SSH off and puts lockdown back.
+- name: ESXi SSH install | the verification and what play 4 does - a failure here never ends the run before play 5
+  block:
+    - name: ESXi SSH install | the verify step - when it fails, no host counts as verified
+      block:
+        - name: "ESXi SSH install | port 443 serves the new certificate, vCenter shows the host connected and the certificate (up to {{ vmware_cert_install_host_wait }} s)"
+          site_vmware_esxi_ssh:
+            action: verify
+            items: "{{ _esx_verify_items }}"
+            vcenters: "{{ (vmware_vcenters | replace(',', ' ')).split() if vmware_vcenters is string else vmware_vcenters }}"
+            host_wait: "{{ vmware_cert_install_host_wait | int }}"
+            host_port: "{{ vmware_cert_install_host_port | int }}"
+            host_tls_map: "{{ vmware_cert_install_host_tls_map | default({}, true) }}"
+            vcenter_shows: "{{ vmware_esxi_ssh_vcenter_shows | bool }}"
+            validate_certs: "{{ vmware_validate_certs | bool }}"
+          register: _esx_verified
+          when: _esx_verify_items | length > 0
+          vars:
+            _esx_verify_items: >-
+              {%- set out = [] -%}
+              {%- for r in _esx_results if r.result.status == 'installed' -%}
+              {%-   set _ = out.append({'name': r.name, 'vcenter': r.vcenter, 'sha256': r.cert.sha256, 'sha1': r.cert.sha1}) -%}
+              {%- endfor -%}
+              {{ out }}
+      rescue:
+        - name: ESXi SSH install | the verify step failed - nothing counts as verified (a written certificate is put back in play 4)
+          ansible.builtin.set_fact:
+            _esx_verified: {verified: []}
+            _esx_verify_error: "SA-VMCERT-17: the verification failed - {{ ansible_failed_result.msg | default('no result') | string | truncate(400) }}"
 
-- name: ESXi SSH install | what play 4 does on each host
-  ansible.builtin.set_fact:
-    _esx_outcome: >-
-      {%- set out = {} -%}
-      {%- set ver = {} -%}
-      {%- for v in _esx_verified.verified | default([]) -%}{%- set _ = ver.update({v.name: v}) -%}{%- endfor -%}
-      {%- for r in _esx_results -%}
-      {%-   set st = r.result.status -%}
-      {%-   set rcs = ' (restart exit codes: hostd ' ~ (r.result.vars.hostd_rc | default('?')) ~ ', vpxa ' ~ (r.result.vars.vpxa_rc | default('?')) ~ ', rhttpproxy ' ~ (r.result.vars.rhttpproxy_rc | default('?')) ~ ')' -%}
-      {%-   if st == 'installed' and ver[r.name].status | default('') == 'verified' -%}
-      {%-     set _ = out.update({r.name: {'action': 'clean', 'status': 'installed', 'code': '', 'reason': '', 'done': ver[r.name].done}}) -%}
-      {%-   elif st == 'installed' and not (ver[r.name].tls_ok | default(false)) -%}
-      {%-     set v = ver[r.name] | default({'reason': 'not verified', 'code': 'SA-VMCERT-17', 'done': []}) -%}
-      {%-     set _ = out.update({r.name: {'action': 'put_back', 'status': 'failed', 'code': 'SA-VMCERT-29', 'reason': 'installed, but ' ~ v.reason ~ rcs, 'done': v.done}}) -%}
-      {%-   elif st == 'installed' -%}
-      {%-     set v = ver[r.name] | default({'reason': 'vCenter did not confirm it', 'code': 'SA-VMCERT-17', 'done': []}) -%}
-      {%-     set _ = out.update({r.name: {'action': 'none', 'status': 'failed', 'code': 'SA-VMCERT-17', 'reason': 'SA-VMCERT-17: the certificate is live on port 443, but ' ~ v.reason ~ ' - not recorded as installed; the staged key stays; run the workflow again once vCenter shows the host connected with it', 'done': v.done}}) -%}
-      {%-   elif st in ['put_back', 'put_back_unsaved'] -%}
-      {%-     set code = 'SA-VMCERT-29' if st == 'put_back' else 'SA-VMCERT-30' -%}
-      {%-     set _ = out.update({r.name: {'action': 'none', 'status': 'failed', 'code': code, 'reason': code ~ ': the swap failed on the host and the backup was put back by the script' ~ (' - BUT auto-backup.sh failed: a reboot brings the new pair back; on the host run /sbin/auto-backup.sh (or restore rui.crt/rui.key.' ~ (r.result.vars.backup | default(_esx_stamp)) ~ '.bak and run it)' if st == 'put_back_unsaved' else ''), 'done': []}}) -%}
-      {%-   elif st == 'write_failed' -%}
-      {%-     set _ = out.update({r.name: {'action': 'put_back', 'status': 'failed', 'code': 'SA-VMCERT-29', 'reason': 'rui.crt/rui.key could not be renamed into place after the backup', 'done': []}}) -%}
-      {%-   elif st == 'skipped' -%}
-      {%-     set _ = out.update({r.name: {'action': 'none', 'status': 'would install', 'code': '', 'reason': '', 'done': []}}) -%}
-      {%-   elif st == 'no_key' -%}
-      {%-     set _ = out.update({r.name: {'action': 'none', 'status': 'refused', 'code': 'SA-VMCERT-27', 'reason': 'SA-VMCERT-27: the staged key ' ~ r.key_path ~ ' is not on the host (nothing was changed). Fix: run VMware - ESXi CSR over SSH again and have the PKI issue a new certificate', 'done': []}}) -%}
-      {%-   elif st in ['key_mismatch', 'cert_mismatch'] -%}
-      {%-     set _ = out.update({r.name: {'action': 'none', 'status': 'refused', 'code': 'SA-VMCERT-28', 'reason': 'SA-VMCERT-28: the staged key ' ~ r.key_path ~ ' is not the key of this certificate (' ~ st ~ ': ' ~ (r.result.vars.key_pubkey_sha256 | default(r.result.vars.cert_pubkey_sha256 | default('?'))) ~ ' vs ' ~ r.cert.public_key_sha256 ~ '; nothing was changed). Fix: run VMware - ESXi CSR over SSH again', 'done': []}}) -%}
-      {%-   elif st == 'wrong_host' -%}
-      {%-     set _ = out.update({r.name: {'action': 'none', 'status': 'refused', 'code': 'SA-VMCERT-33', 'reason': 'SA-VMCERT-33: the host reached over SSH has UUID ' ~ (r.result.vars.uuid | default('?')) ~ ((' and name fqdn=' ~ r.result.vars.fqdn ~ ' expected_name=' ~ r.result.vars.expected_name) if r.result.vars.fqdn is defined else '') ~ ', vCenter names ' ~ r.name ~ ' with UUID ' ~ r.host_uuid ~ ' - not the same host (vmware_esxi_ssh_address_map, DNS); nothing was written', 'done': []}}) -%}
-      {%-   elif st in ['unreachable', 'error'] -%}
-      {%-     set _ = out.update({r.name: {'action': 'inspect', 'status': 'unknown', 'code': 'SA-VMCERT-26', 'reason': 'SA-VMCERT-26: the SSH step on ' ~ r.name ~ ' ended without a status (' ~ (r.result.detail or st) ~ '): the live pair is inspected and put back when it does not match', 'done': []}}) -%}
-      {%-   else -%}
-      {%-     set _ = out.update({r.name: {'action': 'none', 'status': 'refused', 'code': 'SA-VMCERT-26', 'reason': 'SA-VMCERT-26: the SSH step on ' ~ r.name ~ ' said ' ~ st ~ ' ' ~ (r.result.detail or '') ~ ' (nothing was changed on the host)', 'done': []}}) -%}
-      {%-   endif -%}
-      {%- endfor -%}
-      {{ out | to_json | from_json }}
+    - name: ESXi SSH install | what play 4 does on each host
+      ansible.builtin.set_fact:
+        _esx_outcome: >-
+          {%- set out = {} -%}
+          {%- set ver = {} -%}
+          {%- for v in _esx_verified.verified | default([]) -%}{%- set _ = ver.update({v.name: v}) -%}{%- endfor -%}
+          {%- for r in _esx_results -%}
+          {%-   set st = r.result.status -%}
+          {%-   set rcs = ' (restart exit codes: hostd ' ~ (r.result.vars.hostd_rc | default('?')) ~ ', vpxa ' ~ (r.result.vars.vpxa_rc | default('?')) ~ ', rhttpproxy ' ~ (r.result.vars.rhttpproxy_rc | default('?')) ~ ')' -%}
+          {%-   if st == 'installed' and ver[r.name].status | default('') == 'verified' -%}
+          {%-     set _ = out.update({r.name: {'action': 'clean', 'status': 'installed', 'code': '', 'reason': '', 'done': ver[r.name].done}}) -%}
+          {%-   elif st == 'installed' and not (ver[r.name].tls_ok | default(false)) -%}
+          {%-     set v = ver[r.name] | default({'reason': 'not verified' ~ ((' (' ~ _esx_verify_error ~ ')') if _esx_verify_error | default('') else ''), 'code': 'SA-VMCERT-17', 'done': []}) -%}
+          {%-     set _ = out.update({r.name: {'action': 'put_back', 'status': 'failed', 'code': 'SA-VMCERT-29', 'reason': 'installed, but ' ~ v.reason ~ rcs, 'done': v.done}}) -%}
+          {%-   elif st == 'installed' -%}
+          {%-     set v = ver[r.name] | default({'reason': 'vCenter did not confirm it', 'code': 'SA-VMCERT-17', 'done': []}) -%}
+          {%-     set _ = out.update({r.name: {'action': 'none', 'status': 'failed', 'code': 'SA-VMCERT-17', 'reason': 'SA-VMCERT-17: the certificate is live on port 443, but ' ~ v.reason ~ ' - not recorded as installed; the staged key stays; run the workflow again once vCenter shows the host connected with it', 'done': v.done}}) -%}
+          {%-   elif st in ['put_back', 'put_back_unsaved'] -%}
+          {%-     set code = 'SA-VMCERT-29' if st == 'put_back' else 'SA-VMCERT-30' -%}
+          {%-     set _ = out.update({r.name: {'action': 'none', 'status': 'failed', 'code': code, 'reason': code ~ ': the swap failed on the host and the backup was put back by the script' ~ (' - BUT auto-backup.sh failed: a reboot brings the new pair back; on the host run /sbin/auto-backup.sh (or restore rui.crt/rui.key.' ~ (r.result.vars.backup | default(_esx_stamp)) ~ '.bak and run it)' if st == 'put_back_unsaved' else ''), 'done': []}}) -%}
+          {%-   elif st == 'write_failed' -%}
+          {%-     set _ = out.update({r.name: {'action': 'put_back', 'status': 'failed', 'code': 'SA-VMCERT-29', 'reason': 'rui.crt/rui.key could not be renamed into place after the backup', 'done': []}}) -%}
+          {%-   elif st == 'skipped' -%}
+          {%-     set _ = out.update({r.name: {'action': 'none', 'status': 'would install', 'code': '', 'reason': '', 'done': []}}) -%}
+          {%-   elif st == 'no_key' -%}
+          {%-     set _ = out.update({r.name: {'action': 'none', 'status': 'refused', 'code': 'SA-VMCERT-27', 'reason': 'SA-VMCERT-27: the staged key ' ~ r.key_path ~ ' is not on the host (nothing was changed). Fix: run VMware - ESXi CSR over SSH again and have the PKI issue a new certificate', 'done': []}}) -%}
+          {%-   elif st in ['key_mismatch', 'cert_mismatch'] -%}
+          {%-     set _ = out.update({r.name: {'action': 'none', 'status': 'refused', 'code': 'SA-VMCERT-28', 'reason': 'SA-VMCERT-28: the staged key ' ~ r.key_path ~ ' is not the key of this certificate (' ~ st ~ ': ' ~ (r.result.vars.key_pubkey_sha256 | default(r.result.vars.cert_pubkey_sha256 | default('?'))) ~ ' vs ' ~ r.cert.public_key_sha256 ~ '; nothing was changed). Fix: run VMware - ESXi CSR over SSH again', 'done': []}}) -%}
+          {%-   elif st == 'wrong_host' -%}
+          {%-     set _ = out.update({r.name: {'action': 'none', 'status': 'refused', 'code': 'SA-VMCERT-33', 'reason': 'SA-VMCERT-33: the host reached over SSH has UUID ' ~ (r.result.vars.uuid | default('?')) ~ ((' and name fqdn=' ~ r.result.vars.fqdn ~ ' expected_name=' ~ r.result.vars.expected_name) if r.result.vars.fqdn is defined else '') ~ ', vCenter names ' ~ r.name ~ ' with UUID ' ~ r.host_uuid ~ ' - not the same host (vmware_esxi_ssh_address_map, DNS); nothing was written', 'done': []}}) -%}
+          {%-   elif st in ['unreachable', 'error'] -%}
+          {%-     set _ = out.update({r.name: {'action': 'inspect', 'status': 'unknown', 'code': 'SA-VMCERT-26', 'reason': 'SA-VMCERT-26: the SSH step on ' ~ r.name ~ ' ended without a status (' ~ (r.result.detail or st) ~ '): the live pair is inspected and put back when it does not match', 'done': []}}) -%}
+          {%-   else -%}
+          {%-     set _ = out.update({r.name: {'action': 'none', 'status': 'refused', 'code': 'SA-VMCERT-26', 'reason': 'SA-VMCERT-26: the SSH step on ' ~ r.name ~ ' said ' ~ st ~ ' ' ~ (r.result.detail or '') ~ ' (nothing was changed on the host)', 'done': []}}) -%}
+          {%-   endif -%}
+          {%- endfor -%}
+          {{ out | to_json | from_json }}
 
-# SSH turned off on the host itself as the last command of play 4 when the job turned it on: the fallback for a host vCenter
-# cannot reach after its certificate changed (play 5's vCenter stop then finds it off already and says so)
-- name: ESXi SSH install | tell each host what play 4 does on it
-  ansible.builtin.add_host:
-    name: "{{ item.name }}"
-    _esx_finish_action: "{{ 'ssh_off' if (_esx_outcome[item.name].action == 'none' and _esx_ssh_off_host and item.result.status != 'skipped') else _esx_outcome[item.name].action }}"
-    _esx_finish:
-      action: "{{ 'ssh_off' if (_esx_outcome[item.name].action == 'none' and _esx_ssh_off_host and item.result.status != 'skipped') else _esx_outcome[item.name].action }}"
-      stamp: "{{ item.result.vars.backup | default(_esx_stamp) }}"
-      key_path: "{{ item.key_path }}"
-      host_uuid: "{{ item.host_uuid }}"
-      vc_name: "{{ item.vc_name }}"
-      new_sha256: "{{ item.cert.sha256 }}"
-      ssh_off: "{{ _esx_ssh_off_host }}"
-  vars:
-    _esx_ssh_off_host: "{{ (item.ssh_running is sameas false) and _esx_manage and _esx_off_after }}"
-  loop: "{{ _esx_results }}"
-  loop_control:
-    label: "{{ item.name }}: {{ _esx_outcome[item.name].action }}"
-  changed_when: false
+    # SSH turned off on the host itself as the last command of play 4 when the job turned it on: the fallback for a host vCenter
+    # cannot reach after its certificate changed (play 5's vCenter stop then finds it off already and says so)
+    - name: ESXi SSH install | tell each host what play 4 does on it
+      ansible.builtin.add_host:
+        name: "{{ item.name }}"
+        _esx_finish_action: "{{ 'ssh_off' if (_esx_outcome[item.name].action == 'none' and _esx_ssh_off_host and item.result.status != 'skipped') else _esx_outcome[item.name].action }}"
+        _esx_finish:
+          action: "{{ 'ssh_off' if (_esx_outcome[item.name].action == 'none' and _esx_ssh_off_host and item.result.status != 'skipped') else _esx_outcome[item.name].action }}"
+          stamp: "{{ item.result.vars.backup | default(_esx_stamp) }}"
+          key_path: "{{ item.key_path }}"
+          host_uuid: "{{ item.host_uuid }}"
+          vc_name: "{{ item.vc_name }}"
+          new_sha256: "{{ item.cert.sha256 }}"
+          ssh_off: "{{ _esx_ssh_off_host }}"
+      vars:
+        _esx_ssh_off_host: "{{ (item.ssh_running is sameas false) and _esx_manage and _esx_off_after }}"
+      loop: "{{ _esx_results }}"
+      loop_control:
+        label: "{{ item.name }}: {{ _esx_outcome[item.name].action }}"
+      changed_when: false
+  rescue:
+    - name: ESXi SSH install | a step of play 3 failed - recorded (play 5 still turns SSH off and puts lockdown back)
+      ansible.builtin.set_fact:
+        _esx_verify_error: "{{ (_esx_verify_error | default('') ~ ' ; ') if _esx_verify_error | default('') else '' }}play 3 failed - {{ ansible_failed_result.msg | default('no result') | string | truncate(400) }}"

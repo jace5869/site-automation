@@ -743,7 +743,7 @@ def lock_host(mode="lockdownNormal", name="esx01.example.mil", **kw):
 
 
 class LockdownForTheRun(unittest.TestCase):
-    """1.159.2 vmware_esxi_lockdown_off_for_run: normal lockdown off through vCenter for the run and back on at the end, read
+    """1.159.3 vmware_esxi_lockdown_off_for_run: normal lockdown off through vCenter for the run and back on at the end, read
     back; strict refused; a host out of lockdown never touched; a dry run changes nothing; a restore that fails is loud."""
 
     def test_flag_false_unchanged_normal_refused(self):
@@ -832,7 +832,7 @@ class LockdownForTheRun(unittest.TestCase):
                 if "when:" in text[max(0, m.start() - 10):m.start()]:
                     self.assertIn("| bool", m.group(0))
         off = open(os.path.join(tasks, "esxi_ssh_lockdown_off.yml"), encoding="utf-8").read()
-        self.assertIn("_esx_lock_changed: \"{{ _esx_lock_on.lockdown | default([]) | selectattr('changed')", off)
+        self.assertIn("_esx_lock_changed: \"{{ [] if ansible_check_mode else _esx_lock_want }}\"", off)   # 1.159.3: recorded BEFORE
         self.assertIn("h.lockdown | default('') == 'normal'", off)
         for name in ("esxi_ssh_csr_prepare.yml", "esxi_ssh_install_prepare.yml"):
             t = yaml.safe_load(open(os.path.join(tasks, name), encoding="utf-8"))
@@ -1175,7 +1175,7 @@ class CodesAndCatalog(unittest.TestCase):
             always = blocks[0].get("always") or []
             inner = [x for t in always for x in [t] + (t.get("block") or [])]
             self.assertTrue(any("SSH turned off again" in t.get("name", "") for t in inner), "%s: SSH off not in always" % name)
-            # 1.159.2: lockdown put back after SSH off, in the always of that inner block (an SSH-off failure never skips it)
+            # 1.159.3: lockdown put back after SSH off, in the always of that inner block (an SSH-off failure never skips it)
             nested = [t for t in always if t.get("block")]
             self.assertTrue(nested and any(x.get("ansible.builtin.include_tasks") == "esxi_ssh_lockdown_back.yml"
                                            for x in nested[0].get("always") or []), "%s: lockdown not put back after SSH off" % name)
@@ -1330,6 +1330,269 @@ class PickedVcenterOnly(unittest.TestCase):
 
 
 REPO_PICK = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+
+
+# ---- 1.159.3: the 1.159.2 gate's findings on "Turn lockdown off for the run?" - lockdown is ALWAYS put back
+TASKS_1593 = os.path.join(REPO, "roles", "vmware_vm", "tasks")
+PICK_A = "vc-a.example.mil / CL01 / esx01.example.mil (expires 2027-01-31)"      # the survey's real pick label
+PICK_B = "vc-b.example.mil / CL07 / esx01.example.mil (expires 2027-03-31)"
+
+
+def _tasks_1593(name):
+    import yaml
+    with open(os.path.join(TASKS_1593, name), encoding="utf-8") as fh:
+        return yaml.safe_load(fh)
+
+
+def _render_1593(tmpl, variables):
+    os.environ.setdefault("ANSIBLE_FILTER_PLUGINS", os.path.join(REPO, "plugins", "filter"))
+    from ansible.parsing.dataloader import DataLoader
+    from ansible.template import Templar
+    try:
+        from ansible.template import trust_as_template
+    except ImportError:
+        def trust_as_template(v):
+            return v
+    return Templar(loader=DataLoader(), variables=variables).template(trust_as_template(tmpl))
+
+
+def _pick_1593(label):
+    spec = importlib.util.spec_from_file_location("vcf_pick_1593", os.path.join(REPO, "plugins", "filter", "vmware_cert_filters.py"))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m.vmware_cert_target_pick(label)
+
+
+class LockdownAlwaysBack1593(unittest.TestCase):
+    """1.159.3: the restore never depends on a result registered after the whole turn-off batch; it is a list of {name,
+    vcenter} (never a name-keyed dict); the picked vCenter name is kept; bad inputs stop the run before any change; a failing
+    step in a later play never ends the playbook before the restore."""
+
+    def off_tasks(self):
+        return _tasks_1593("esxi_ssh_lockdown_off.yml")
+
+    def record(self, ready, check=False):
+        t = self.off_tasks()[0]
+        sf = t["ansible.builtin.set_fact"]
+        want = _render_1593(t["vars"]["_esx_lock_want"], {"_esx_lock_off": "true", "_esx_ready": ready})
+        return _render_1593(sf["_esx_lock_changed"], {"_esx_lock_want": want, "ansible_check_mode": check})
+
+    def back(self, changed, results, msg=None):
+        tasks = _tasks_1593("esxi_ssh_lockdown_back.yml")
+        reg = {"lockdown": results} if results is not None else {"failed": True, "msg": msg or "vCenter vc-a.example.mil: login failed"}
+        v = {"_esx_lock_changed": changed, "_esx_lock_back": reg, "_esx_lock_lines": []}
+        sf = tasks[1]
+        for k in ("_esx_back_why", "_esx_lock_res"):
+            v[k] = _render_1593(sf["vars"][k], v)
+        return (_render_1593(sf["ansible.builtin.set_fact"]["_esx_lock_lines"], v),
+                _render_1593(sf["ansible.builtin.set_fact"]["_esx_lock_errors"], v))
+
+    # finding 1: the hosts that WILL be changed are recorded before the turn-off call
+    def test_restore_list_recorded_before_the_turn_off_call(self):
+        tasks = self.off_tasks()
+        mod = [i for i, t in enumerate(tasks) if "site_vmware_esxi_ssh" in t][0]
+        rec = [i for i, t in enumerate(tasks) if "_esx_lock_changed" in (t.get("ansible.builtin.set_fact") or {})]
+        self.assertEqual(rec, [0])
+        self.assertLess(rec[0], mod)
+        for t in tasks[mod + 1:]:                              # never rebuilt from the call's result
+            self.assertNotIn("_esx_lock_changed", t.get("ansible.builtin.set_fact") or {})
+        ready = [{"name": "esx01.example.mil", "vcenter": "vc-a", "vcenter_picked": "vc-a.example.mil", "lockdown": "normal"},
+                 {"name": "esx02.example.mil", "vcenter": "vc-a", "vcenter_picked": "vc-a", "lockdown": "disabled"},
+                 {"name": "esx03.example.mil", "vcenter": "vc-a", "lockdown": "normal"}]
+        self.assertEqual(self.record(ready), [{"name": "esx01.example.mil", "vcenter": "vc-a.example.mil"},
+                                              {"name": "esx03.example.mil", "vcenter": "vc-a"}])
+        self.assertEqual(self.record(ready, check=True), [])   # a dry run changes nothing, records nothing
+
+    def test_worker_killed_mid_batch_restore_still_runs(self):
+        # the turn-off call died after host A (no result registered): the restore has A and B all the same
+        changed = [{"name": "esx01.example.mil", "vcenter": "vc-a.example.mil"}, {"name": "esx02.example.mil", "vcenter": "vc-a.example.mil"}]
+        back_items = _render_1593(_tasks_1593("esxi_ssh_lockdown_back.yml")[0]["site_vmware_esxi_ssh"]["items"], {"_esx_lock_changed": changed})
+        self.assertEqual(back_items, [dict(c, off=False) for c in changed])
+        lines, errors = self.back(changed, [
+            {"name": "esx01.example.mil", "vcenter": "vc-a.example.mil", "status": "back on (normal)", "error": ""},
+            {"name": "esx02.example.mil", "vcenter": "vc-a.example.mil", "status": "already normal", "error": ""}])
+        self.assertEqual(lines, ["LOCKDOWN | esx01.example.mil | off for the run -> back on (normal) in vCenter vc-a.example.mil",
+                                 "LOCKDOWN | esx02.example.mil | normal (not changed by the run) in vCenter vc-a.example.mil"])
+        self.assertEqual(errors, [])
+
+    def test_restore_call_failing_as_a_whole_is_loud(self):
+        changed = [{"name": "esx01.example.mil", "vcenter": "vc-a.example.mil"}]
+        lines, errors = self.back(changed, None)
+        self.assertIn("LOCKDOWN NOT PUT BACK", lines[0])
+        self.assertIn("SA-VMCERT-34", errors[0])
+        self.assertIn("login failed", errors[0])
+
+    # finding 2: two pending runs, esx01 under vc-a and under vc-b - both restored, each through its own vCenter
+    def test_same_name_under_two_vcenters_both_restored(self):
+        a, b = _pick_1593(PICK_A), _pick_1593(PICK_B)
+        self.assertEqual((a["vcenter"], b["vcenter"]), ("vc-a.example.mil", "vc-b.example.mil"))
+        ready = [dict(a, vcenter_picked=a["vcenter"], lockdown="normal"), dict(b, vcenter_picked=b["vcenter"], lockdown="normal")]
+        changed = self.record(ready)
+        self.assertEqual(changed, [{"name": "esx01.example.mil", "vcenter": "vc-a.example.mil"},
+                                   {"name": "esx01.example.mil", "vcenter": "vc-b.example.mil"}])
+        ha, hb = lock_host("lockdownDisabled"), lock_host("lockdownDisabled")
+        inv = fake_inventory([ha], vc_name="vc-a.example.mil")
+        inv.names.append("vc-b.example.mil")
+        inv.vc["vc-b.example.mil"] = {"si": None, "content": None, "error": "", "mode": "custom", "roots": {}, "roots_error": "",
+                                      "hosts": {"esx01.example.mil": [hb]}}
+        res = vc.run_lockdown(NS(check_mode=False), inv, [dict(c, off=False) for c in changed])
+        self.assertEqual([(r["vcenter"], r["status"]) for r in res],
+                         [("vc-a.example.mil", "back on (normal)"), ("vc-b.example.mil", "back on (normal)")])
+        self.assertEqual((ha.configManager.hostAccessManager.calls, hb.configManager.hostAccessManager.calls), (["lockdownNormal"], ["lockdownNormal"]))
+        lines, errors = self.back(changed, res)
+        self.assertEqual(lines, ["LOCKDOWN | esx01.example.mil | off for the run -> back on (normal) in vCenter vc-a.example.mil",
+                                 "LOCKDOWN | esx01.example.mil | off for the run -> back on (normal) in vCenter vc-b.example.mil"])
+        self.assertEqual(errors, [])
+        for name in ("esxi_ssh_lockdown_off.yml", "esxi_ssh_lockdown_back.yml", "esxi_ssh_csr_prepare.yml", "esxi_ssh_install_prepare.yml"):
+            with open(os.path.join(TASKS_1593, name), encoding="utf-8") as fh:
+                self.assertNotIn("_esx_lock_vc", fh.read(), name)
+
+    # finding 3: inputs that would fail later are refused before any change
+    def test_tls_map_port_checked_up_front(self):
+        self.assertEqual(vc.tls_map_problems({}), [])
+        self.assertEqual(vc.tls_map_problems({"esx01.example.mil": {"host": "192.0.2.10", "port": 8443},
+                                              "esx02.example.mil": "192.0.2.11:443", "esx03.example.mil": "192.0.2.12",
+                                              "esx04.example.mil": {"host": "192.0.2.13", "port": "443"}}), [])
+        bad = vc.tls_map_problems({"esx01.example.mil": {"host": "192.0.2.10", "port": "https"}})
+        self.assertEqual(len(bad), 1)
+        self.assertIn("'https'", bad[0])
+        self.assertTrue(vc.tls_map_problems({"esx01.example.mil": "192.0.2.10:https"}))
+        self.assertTrue(vc.tls_map_problems({"esx01.example.mil": {"port": 70000}}))
+        self.assertIn("SA-VMCERT-35", vc.ERROR_CODES if hasattr(vc, "ERROR_CODES") else sys.modules["ansible.module_utils.site_vmware_cert_verify"].ERROR_CODES)
+        # the module refuses it on plan (play 1 of the install, before add_roots / lockdown / SSH) and on verify
+        captured = {}
+
+        class Stop(Exception):
+            pass
+
+        def fail(**kw):
+            captured.update(kw)
+            raise Stop()
+        params = {"action": "plan", "host_tls_map": {"esx01.example.mil": {"host": "192.0.2.10", "port": "https"}}, "request_san": [],
+                  "ca_bundle": "", "vcenters": [], "validate_certs": False, "timeout": 5, "items": []}
+        fake = NS(params=params, fail_json=fail, check_mode=False)
+        with mock.patch.object(vc, "AnsibleModule", return_value=fake), mock.patch.object(vc, "Inventory", side_effect=AssertionError("read vCenter")), \
+                mock.patch.object(vc, "HAS_PYVMOMI", True), mock.patch.object(vc, "HAS_CRYPTO", True):
+            with self.assertRaises(Stop):
+                vc.main()
+        self.assertIn("SA-VMCERT-35", captured["msg"])
+        prep = _tasks_1593("esxi_ssh_install_prepare.yml")
+        names = [t.get("name", "") for t in prep]
+        plan = [i for i, t in enumerate(prep) if (t.get("site_vmware_esxi_ssh") or {}).get("action") == "plan"][0]
+        self.assertIn("host_tls_map", prep[plan]["site_vmware_esxi_ssh"])
+        roots = [i for i, n in enumerate(names) if "CA chain added" in n][0]
+        self.assertLess(plan, roots)
+
+    def test_csr_fields_must_be_a_mapping_before_anything(self):
+        prep = _tasks_1593("esxi_ssh_csr_prepare.yml")
+        idx = [i for i, t in enumerate(prep) if "SA-VMCERT-35" in str((t.get("ansible.builtin.assert") or {}).get("fail_msg", ""))]
+        self.assertEqual(len(idx), 1)
+        first_change = [i for i, t in enumerate(prep) if "credential.yml" in str(t.get("ansible.builtin.include_tasks", ""))][0]
+        self.assertLess(idx[0], first_change)
+        that = prep[idx[0]]["ansible.builtin.assert"]["that"]
+        fields = _render_1593(prep[0]["ansible.builtin.set_fact"]["_esx_fields"], {"vmware_cert_csr_fields": "O=Example"})
+        self.assertFalse(_render_1593("{{ %s }}" % that, {"_esx_fields": fields}))
+        fields = _render_1593(prep[0]["ansible.builtin.set_fact"]["_esx_fields"], {"vmware_cert_csr_fields": {"organization": "Example"}})
+        self.assertTrue(_render_1593("{{ %s }}" % that, {"_esx_fields": fields}))
+        # each host's CSR script made once in play 1, before the block that turns lockdown off
+        blk = [i for i, t in enumerate(prep) if t.get("block") and any("esxi_ssh_lockdown_off.yml" == y.get("ansible.builtin.include_tasks") for y in t["block"])][0]
+        pre = [i for i, t in enumerate(prep) if "esxi_ssh_csr_script" in str(t.get("ansible.builtin.set_fact", ""))]
+        self.assertTrue(pre and pre[0] < blk)
+
+    # finding 4: a failing step in play 2 / 3 / 4 is a result, never the end of the playbook before the restore play
+    def test_failing_host_and_verify_steps_never_end_the_playbook(self):
+        if not vc.HAS_PYVMOMI:
+            self.skipTest("needs pyVmomi")
+        work = tempfile.mkdtemp(prefix="esx1593-", dir=os.environ.get("TMPDIR"))
+        pb = os.path.join(work, "pb.yml")
+        with open(pb, "w") as fh:
+            fh.write("""
+- hosts: localhost
+  gather_facts: false
+  tasks:
+    - add_host: {name: esx01.example.mil, groups: g, ansible_connection: local, ansible_python_interpreter: "{{ ansible_playbook_python }}",
+                 _esx_item: {name: esx01.example.mil, cn: '', sans: [], fields: 'O=Example', run: r1, host_uuid: '', vc_name: ''}}
+- hosts: g
+  gather_facts: false
+  tasks:
+    - include_role: {name: vmware_vm, tasks_from: esxi_ssh_csr_host.yml}
+    - include_role: {name: vmware_vm, tasks_from: esxi_ssh_install_host.yml}
+- hosts: localhost
+  gather_facts: false
+  vars:
+    vmware_vcenters: []
+    vmware_validate_certs: false
+    vmware_cert_install_host_wait: 1
+    vmware_cert_install_host_port: 443
+    vmware_cert_install_host_tls_map: {esx01.example.mil: {host: 192.0.2.10, port: https}}
+    vmware_esxi_ssh_vcenter_shows: true
+    _esx_manage: true
+    _esx_off_after: true
+    _esx_stamp: s1
+    _esx_ready: [{name: esx02.example.mil, vcenter: vc-a.example.mil, key_path: /k, host_uuid: u, vc_name: esx02.example.mil,
+                  ssh_running: false, cert: {sha256: aa, sha1: bb}}]
+  tasks:
+    - add_host: {name: esx02.example.mil, ansible_connection: local, _esx_result: {status: installed, vars: {}, reachable: true, detail: ''}}
+    - include_role: {name: vmware_vm, tasks_from: esxi_ssh_install_verify.yml}
+- hosts: localhost
+  gather_facts: false
+  tasks:
+    - debug: {msg: "RESTORE PLAY RAN csr={{ hostvars['esx01.example.mil']._esx_result.status }} finish={{ hostvars['esx02.example.mil']._esx_finish_action }} verr={{ _esx_verify_error | default('') }}"}
+""")
+        env = dict(os.environ, ANSIBLE_NOCOLOR="1", ANSIBLE_LOCALHOST_WARNING="False", ANSIBLE_INVENTORY_UNPARSED_WARNING="False",
+                   ANSIBLE_LOCAL_TEMP=os.path.join(work, "t"), ANSIBLE_CONFIG=os.path.join(REPO, "ansible.cfg"))
+        r = subprocess.run(["ansible-playbook", pb], cwd=REPO, capture_output=True, text=True, env=env, timeout=300)
+        out = r.stdout + r.stderr
+        self.assertIn("RESTORE PLAY RAN", out, out[-3000:])
+        self.assertIn("csr=error", out)                        # play 2: the only host's failed script is its result
+        self.assertIn("finish=put_back", out)                  # play 3: verify failed -> nothing verified -> the backup back
+        self.assertIn("SA-VMCERT-35", out)
+        self.assertEqual(r.returncode, 0, out[-3000:])
+
+    def test_install_report_fails_with_the_verify_reason(self):
+        with open(os.path.join(TASKS_1593, "esxi_ssh_install_report.yml"), encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertEqual(text.count("_esx_verify_error"), 4)  # a line and the final fail
+        for name in ("esxi_ssh_csr_host.yml", "esxi_ssh_install_host.yml", "esxi_ssh_install_finish_host.yml"):
+            t = _tasks_1593(name)
+            self.assertEqual(len(t), 1, name)
+            self.assertTrue(t[0].get("block") and t[0].get("rescue") and t[0].get("ignore_unreachable") is True, name)
+
+    def test_restore_vars_never_shadowed_by_a_registered_result(self):
+        # a task var of the restore named as a result the including play registers is overridden by it (the report's
+        # put-back verify registers _esx_back) - the restore then broke in the e2e
+        regs = set()
+        for name in os.listdir(TASKS_1593):
+            if name.startswith("esxi_ssh_"):
+                with open(os.path.join(TASKS_1593, name), encoding="utf-8") as fh:
+                    regs.update(re.findall(r"register:\s*(\w+)", fh.read()))
+        for name in ("esxi_ssh_lockdown_back.yml", "esxi_ssh_lockdown_off.yml"):
+            for t in _tasks_1593(name):
+                clash = set(t.get("vars") or {}) & regs
+                self.assertFalse(clash, "%s: %s" % (name, clash))
+
+    # finding 5: the picked vCenter name is recorded for the restore (not the name it was read once under)
+    def test_picked_vcenter_kept_for_the_restore(self):
+        pick = _pick_1593(PICK_A)
+        h = lock_host("lockdownNormal")
+        inv = fake_inventory([h], vc_name="vc-a")
+        inv.names = ["vc-a", "vc-a.example.mil"]
+        inv.once.alias["vc-a.example.mil"] = "vc-a"           # the same vCenter: read once under the credential's short name
+        r = vc.run_prepare(NS(check_mode=False), inv, [pick], dict(VCenterSide.P, lockdown_off_for_run=True))[0]
+        self.assertEqual((r["status"], r["vcenter"], r["vcenter_picked"]), ("ready", "vc-a", "vc-a.example.mil"))
+        changed = self.record([r])
+        self.assertEqual(changed, [{"name": "esx01.example.mil", "vcenter": "vc-a.example.mil"}])
+        off = vc.run_lockdown(NS(check_mode=False), inv, [dict(c, off=True) for c in changed])[0]
+        self.assertEqual((off["status"], off["vcenter"]), ("turned off for the run", "vc-a.example.mil"))
+        # at the restore the short name cannot be read; the FQDN reaches the same vCenter: put back
+        inv2 = fake_inventory([h], vc_name="vc-a.example.mil")
+        inv2.names = ["vc-a", "vc-a.example.mil"]
+        inv2.vc["vc-a"] = {"si": None, "content": None, "error": "login failed", "hosts": {}}
+        back = vc.run_lockdown(NS(check_mode=False), inv2, [dict(c, off=False) for c in changed])[0]
+        self.assertEqual((back["status"], back["vcenter"]), ("back on (normal)", "vc-a.example.mil"))
+        for name in ("esxi_ssh_csr_prepare.yml", "esxi_ssh_install_prepare.yml"):
+            with open(os.path.join(TASKS_1593, name), encoding="utf-8") as fh:
+                self.assertIn("'vcenter': h.vcenter_picked | default(", fh.read(), name)
 
 if __name__ == "__main__":
     unittest.main()

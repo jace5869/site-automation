@@ -136,11 +136,12 @@ run "CSR: one host name picked under two vCenters - refused before anything is r
     -e '{"vmware_cert_request_for": ["127.0.0.1 / DC0_C0 / DC0_H0 (expires 2028-02-28)", "vc-other.example.mil / DC0_C0 / DC0_H0 (expires 2028-02-28)"]}' -- "SA-VMCERT-20" "picked under more than one vCenter"
 [ -z "$(ls "$share" | grep esxi-ssh)" ] && ok "  ...nothing on the share" || bad "  ...the dry run wrote to the share"
 [ -z "$(esx 'ls -d /tmp/sa-esxssh.* 2>/dev/null')" ] && ok "  ...no work folder left on the host" || bad "  ...a work folder left: $(esx 'ls -d /tmp/sa-esxssh.*')"
+# (1.159.3: "!SA-VMCERT-20:" - the message; the task name "... (SA-VMCERT-20)" of 1.159.1 is in every run's output)
 # 1.159.2 field bug: the credential's name (127.0.0.1 here) and vmware_vcenters' other name of the same vCenter (localhost) -
 # before: "SA-VMCERT-20: 2 hosts named DC0_H0 (127.0.0.1, localhost)"; now vCenter's instance UUID tells: read once
 run "CSR: the same vCenter under two names (127.0.0.1 and localhost) - read once, no SA-VMCERT-20" ok vmware_esxi_ssh_csr.yml --check \
     -e '{"vmware_cert_request_for": ["DC0_H0"], "vmware_vcenters": ["localhost"]}' \
-    -- "WOULD MAKE | DC0_H0 | CN=DC0_H0" "localhost is the same vCenter as 127.0.0.1 - read once" "!SA-VMCERT-20"
+    -- "WOULD MAKE | DC0_H0 | CN=DC0_H0" "localhost is the same vCenter as 127.0.0.1 - read once" "!SA-VMCERT-20:"
 run "CSR: dry run with lockdown flag 'false' and 'true' (survey strings) - the host out of lockdown untouched" ok vmware_esxi_ssh_csr.yml --check \
     -e '{"vmware_cert_request_for": ["DC0_H0"], "vmware_esxi_lockdown_off_for_run": "false"}' -- "WOULD MAKE | DC0_H0" "!LOCKDOWN"
 run "CSR: dry run with lockdown flag 'true'" ok vmware_esxi_ssh_csr.yml --check \
@@ -269,7 +270,7 @@ run "approved: rhttpproxy fails to restart - PUT BACK (SA-VMCERT-29), the job fa
 [ "$(esx 'ls /etc/vmware/ssl/rui.crt.*.bak /etc/vmware/ssl/rui.key.*.bak | wc -l')" = 2 ] && ok "  ...the backups rui.crt/rui.key.<stamp>.bak on the host" || bad "  ...the backups: $(esx 'ls /etc/vmware/ssl/')"
 [ "$(esx 'ls /etc/vmware/ssl/rui-pending-*.key | wc -l')" = 1 ] && ok "  ...the staged key stays for another try" || bad "  ...the staged key is gone"
 grep -q '"status": "pending"' "$share/$run2/request.json" && ok "  ...$run2 still pending" || bad "  ...$run2 marked"
-# 1.159.2: "Turn lockdown off for the run?" answered 'true' as the survey sends it - vcsim's host is out of lockdown (vcsim has
+# 1.159.3: "Turn lockdown off for the run?" answered 'true' as the survey sends it - vcsim's host is out of lockdown (vcsim has
 # no HostAccessManager.ChangeLockdownMode: normal -> off -> back is covered by tests/test_vmware_esxi_ssh.py with fakes): never touched
 run "approved: for real - INSTALLED, port 443 serves it, the staged key removed (lockdown flag 'true': a host out of lockdown untouched)" ok \
     vmware_esxi_ssh_install_approved.yml -e "@$work/plan.json" -e awx_workflow_job_id=95 -e '{"vmware_esxi_lockdown_off_for_run": "true"}' \

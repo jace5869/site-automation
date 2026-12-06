@@ -44,10 +44,12 @@ launch for Limit, the workflow's Variables and its survey ([SETUP_AAP.md](SETUP_
 
 - **Left by hand for now:** *VM - deploy from ServiceNow ticket (workflow)* - the build's binding to what was approved is being reviewed.
 - **Never made:** workflow 37 and its Windows twin. *STIG - drift scan and upload* replaces them ([STIG_JOBS.md](STIG_JOBS.md)).
-- **The survey** is written when the job makes the workflow. On a workflow already there (1.159.2), a question the
+- **The survey** is written when the job makes the workflow. On a workflow already there (1.159.3), a question the
   catalog has and the survey lacks is **added** (*added <variable>*; a Check run: *would add*) - no step by hand. A
   question there is never changed or taken off: your edits stay, and so do the choices that *VM - refresh the pick
-  lists* writes.
+  lists* writes. An added question is never required (its default answers it - *Turn lockdown off for the run?*:
+  `false`), so a launch or a schedule that does not know it keeps working; a survey switched off stays off. A workflow of
+  your own under the catalog's name (*not ours*) is left as it is unless `aap_templates_overwrite: true`.
 - **The site portal's label** goes only on the two STIG jobs, never on a step. To show another workflow on the portal,
   publish it with **AAP - set up portal actions** ([SITE_PORTAL.md](SITE_PORTAL.md)).
 - **A dry-run template runs as Check only.** If launched as Run, `playbooks/workflow_dry_run.yml` stops it before it acts.
@@ -1419,7 +1421,7 @@ The check verifies the certificate (public key vs CSR, SANs/CN, validity, and Do
 | 4 | VMware - ESXi certificate install over SSH - approved | **Run on success**, from 3 |
 
 **Survey** on the workflow: `Turn SSH off when done?` -> `vmware_esxi_ssh_off_after` (`true`, `false`; default `true`);
-`Turn lockdown off for the run?` -> `vmware_esxi_lockdown_off_for_run` (`false`, `true`; default `false` - 1.159.2: normal
+`Turn lockdown off for the run?` -> `vmware_esxi_lockdown_off_for_run` (`false`, `true`; default `false` - 1.159.3: normal
 lockdown off through vCenter for the run, back to normal at the end; strict never). The
 certificates come from the share's inbox, matched to the hosts by public key - nothing to name. The CSRs were made by
 *VMware - ESXi CSR over SSH*; the whole flow: [VMWARE.md](VMWARE.md#esxi-certificates-over-ssh-the-csr-on-the-host-the-install-after-an-approval).

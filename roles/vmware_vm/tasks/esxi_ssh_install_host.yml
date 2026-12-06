@@ -6,13 +6,22 @@
 # rui.key, /sbin/auto-backup.sh, hostd, vpxa and rhttpproxy restarted - one script: from the first rename on, any failure or a
 # lost SSH session puts the backup back (trap). The host's UUID is checked first (SA-VMCERT-33). A dry run runs nothing.
 # Play 3 verifies; play 4 removes the staged key, puts the backup back, or inspects a host whose script gave no status.
-- name: "ESXi SSH install | the certificate and the staged key written on the host, hostd, vpxa and rhttpproxy restarted"
-  ansible.builtin.raw: "{{ _esx_item | esxi_ssh_install_script }}"
-  register: _esx_raw
-  failed_when: false
-  changed_when: "'status=installed' in (_esx_raw.stdout | default('')) or 'status=write_failed' in (_esx_raw.stdout | default(''))"
+# 1.159.3: in a block - a step that fails here is the host's result (status error: play 4 inspects the live pair), never a
+# failed host: with every host failed Ansible would end the playbook before play 5 turns SSH off and puts lockdown back.
+- name: ESXi SSH install | the certificate written on the host - a failure here is this host's result, never the end of the run
   ignore_unreachable: true
+  block:
+    - name: "ESXi SSH install | the certificate and the staged key written on the host, hostd, vpxa and rhttpproxy restarted"
+      ansible.builtin.raw: "{{ _esx_item | esxi_ssh_install_script }}"
+      register: _esx_raw
+      failed_when: false
+      changed_when: "'status=installed' in (_esx_raw.stdout | default('')) or 'status=write_failed' in (_esx_raw.stdout | default(''))"
+      ignore_unreachable: true
 
-- name: ESXi SSH install | what the host said
-  ansible.builtin.set_fact:
-    _esx_result: "{{ _esx_raw | default({'skipped': true}) | esxi_ssh_script_result }}"
+    - name: ESXi SSH install | what the host said
+      ansible.builtin.set_fact:
+        _esx_result: "{{ _esx_raw | default({'skipped': true}) | esxi_ssh_script_result }}"
+  rescue:
+    - name: ESXi SSH install | this host's step failed - recorded (play 4 inspects the host; SSH off and lockdown back run all the same)
+      ansible.builtin.set_fact:
+        _esx_result: {status: error, vars: {}, reachable: true, detail: "{{ ansible_failed_result.msg | default('the install step failed') | string | truncate(400) }}"}

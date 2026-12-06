@@ -6,7 +6,7 @@
 # The CSRs go to the share (vmware_cert_request_dir) as <run>/<host>.csr + request.json + ONE zip for the PKI. No ServiceNow,
 # no maintenance mode. SSH is turned on through vCenter for the run and off again when done (the survey's "Turn SSH off
 # when done"; a host whose SSH was on stays on). Lockdown mode on: the host is refused (SA-VMCERT-25) - unless "Turn lockdown
-# off for the run?" (1.159.2): normal lockdown off through vCenter before SSH, back to normal at the end (strict never).
+# off for the run?" (1.159.3): normal lockdown off through vCenter before SSH, back to normal at the end (strict never).
 #
 # Three plays: 1 (AAP side) vCenter and the share checked, SSH on, the hosts added to the play; 2 (each host, over SSH with
 # the Machine credential) the key and CSR made; 3 (AAP side) the CSRs written to the share, SSH off, the report.

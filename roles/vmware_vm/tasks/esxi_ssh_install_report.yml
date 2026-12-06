@@ -145,6 +145,9 @@
       {%-   set _ = out.append('SSH | ' ~ s.name ~ ' | vCenter could not confirm; the host was told to turn SSH off itself (vim-cmd hostsvc/disable_ssh) as its last command') -%}
       {%- endfor -%}
       {%- for l in _esx_lock_lines | default([]) -%}{%- set _ = out.append(l) -%}{%- endfor -%}
+      {%- if _esx_verify_error | default('') -%}
+      {%-   set _ = out.append('FAILED | the verification (play 3): ' ~ _esx_verify_error) -%}
+      {%- endif -%}
       {%- if _esx_report_error | default('') -%}
       {%-   set _ = out.append('FAILED | the verification or the share step: ' ~ _esx_report_error) -%}
       {%- endif -%}
@@ -167,6 +170,9 @@
       {%-   set _ = out.append(s.name ~ ': SSH still on - ' ~ s.error) -%}
       {%- endfor -%}
       {%- for e in _esx_lock_errors | default([]) -%}{%- set _ = out.append(e) -%}{%- endfor -%}
+      {%- if _esx_verify_error | default('') -%}
+      {%-   set _ = out.append(_esx_verify_error) -%}
+      {%- endif -%}
       {%- if _esx_report_error | default('') -%}
       {%-   set _ = out.append(_esx_report_error) -%}
       {%- endif -%}

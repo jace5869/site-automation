@@ -719,7 +719,7 @@ including the STIG jobs ([STIG_JOBS.md](STIG_JOBS.md)):
   (`mail_relay_action`);
 - the templates its steps need: a dry run before an approval is a template of its own with Job type **Check** on the
   template (*Patch hosts (dry run)* ...), and *Service watch - check (approval only)*;
-- its survey, when the job makes it; on a workflow already there, a missing question is added (1.159.2) - a question there is never changed or taken off;
+- its survey, when the job makes it; on a workflow already there (made by this job), a missing question is added, never required (1.159.3) - a question there is never changed or taken off, a survey switched off stays off;
 - the site portal's label on the two STIG jobs, never on a step.
 
 A step's answers come from its template's survey: *Health check*, *Troubleshoot* and *Windows health check* need the

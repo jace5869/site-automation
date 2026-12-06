@@ -5,13 +5,23 @@
 # makes the key (staged as <key_dir>/rui-pending-<run>.key, 0400 root + sticky bit, /sbin/auto-backup.sh) and the CSR,
 # and prints the CSR and the key's public-key SHA-256 back. The key never leaves the host. A dry run runs nothing (raw
 # does not run in check mode). An unreachable host is kept in the play: play 3 reports it (SA-VMCERT-26).
-- name: "ESXi SSH CSR | the key and the CSR made on the host (openssl, {{ vmware_esxi_ssh_key_bits }} bits)"
-  ansible.builtin.raw: "{{ _esx_item | esxi_ssh_csr_script(vmware_esxi_ssh_key_bits | int, replace=_esx_item.replace | bool, ssh_off=_esx_item.ssh_off | bool) }}"
-  register: _esx_raw
-  failed_when: false
-  changed_when: "'status=made' in (_esx_raw.stdout | default(''))"
+# 1.159.3: in a block - a step that fails here (a script that cannot be made) is the host's result
+# (status error), never a failed host: with every host failed Ansible would end the playbook before play 3 turns SSH off
+# and puts lockdown back.
+- name: ESXi SSH CSR | the CSR made on the host - a failure here is this host's result, never the end of the run
   ignore_unreachable: true
+  block:
+    - name: "ESXi SSH CSR | the key and the CSR made on the host (openssl, {{ vmware_esxi_ssh_key_bits }} bits)"
+      ansible.builtin.raw: "{{ _esx_item | esxi_ssh_csr_script(vmware_esxi_ssh_key_bits | int, replace=_esx_item.replace | bool, ssh_off=_esx_item.ssh_off | bool) }}"
+      register: _esx_raw
+      failed_when: false
+      changed_when: "'status=made' in (_esx_raw.stdout | default(''))"
+      ignore_unreachable: true
 
-- name: ESXi SSH CSR | what the host said
-  ansible.builtin.set_fact:
-    _esx_result: "{{ _esx_raw | default({'skipped': true}) | esxi_ssh_script_result }}"
+    - name: ESXi SSH CSR | what the host said
+      ansible.builtin.set_fact:
+        _esx_result: "{{ _esx_raw | default({'skipped': true}) | esxi_ssh_script_result }}"
+  rescue:
+    - name: ESXi SSH CSR | this host's step failed - recorded for play 3 (SSH off and lockdown back run all the same)
+      ansible.builtin.set_fact:
+        _esx_result: {status: error, vars: {}, csr: '', reachable: true, detail: "{{ ansible_failed_result.msg | default('the CSR step failed') | string | truncate(400) }}"}

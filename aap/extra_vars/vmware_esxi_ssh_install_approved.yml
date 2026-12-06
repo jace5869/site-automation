@@ -74,7 +74,7 @@
 ## the survey's "Turn SSH off when done": false = leave SSH on after the run
 # vmware_esxi_ssh_off_after: true
 
-## 1.159.2: the survey's "Turn lockdown off for the run?" (AAP sends 'true'/'false': read with |
+## 1.159.3: the survey's "Turn lockdown off for the run?" (AAP sends 'true'/'false': read with |
 ## bool). true = a host in NORMAL lockdown is taken out of it through vCenter (Host.Config.Settings)
 ## before SSH is turned on, and put back to normal at the end - after SSH off, also when the run
 ## fails, read back (SA-VMCERT-34 and the job fails when it cannot be). Strict lockdown stays

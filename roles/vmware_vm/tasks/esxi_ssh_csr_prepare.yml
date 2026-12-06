@@ -24,7 +24,6 @@
     _esx_ssh_vc: {}
     _esx_lock_off: "{{ vmware_esxi_lockdown_off_for_run | default(false) | bool }}"
     _esx_lock_changed: []
-    _esx_lock_vc: {}
     _esx_lock_lines: []
     _esx_lock_errors: []
 
@@ -63,6 +62,14 @@
   ansible.builtin.assert:
     that: vmware_esxi_ssh_key_bits | int in [2048, 3072, 4096]
     fail_msg: "vmware_esxi_ssh_key_bits is {{ vmware_esxi_ssh_key_bits }}: the host makes an RSA key of 2048, 3072 or 4096 bits. Nothing was changed."
+    quiet: true
+
+- name: ESXi SSH CSR | vmware_cert_csr_fields is a mapping - checked before anything is changed (SA-VMCERT-35)
+  ansible.builtin.assert:
+    that: _esx_fields is mapping
+    fail_msg: >-
+      SA-VMCERT-35: vmware_cert_csr_fields must be a mapping such as {organization: Example Org, country: US}, not
+      {{ _esx_fields | string | truncate(80) }} - correct it in the Variables and run again. Nothing was read or changed.
     quiet: true
 
 - name: VMware | a vCenter credential is attached
@@ -136,6 +143,16 @@
     msg: "{{ item }}"
   loop: "{{ _esx_prep.hosts | map(attribute='domain_note') | select | list }}"
 
+- name: ESXi SSH CSR | each host's CSR script made once here, before lockdown or SSH is changed (a setting it cannot use stops the run now)
+  ansible.builtin.set_fact:
+    _esx_scripts_ok: >-
+      {%- for item in _esx_ready -%}
+      {%-   set _ = {'name': item.name, 'vcenter': item.vcenter, 'run': _esx_run, 'cn': item.cn, 'sans': item.sans, 'fields': _esx_fields,
+                     'replace': _esx_replace, 'host_uuid': item.host_uuid, 'vc_name': item.vc_name}
+                    | esxi_ssh_csr_script(vmware_esxi_ssh_key_bits | int, replace=_esx_replace | bool, ssh_off=false) -%}
+      {%- endfor -%}
+      {{ _esx_ready | length }}
+
 - name: ESXi SSH CSR | lockdown off for the run (asked), SSH on, the hosts of play 2 - lockdown put back if this fails
   block:
     - name: ESXi SSH CSR | lockdown off for the run where asked (normal lockdown only)
@@ -152,7 +169,7 @@
       vars:
         _esx_ssh_items: >-
           {%- set out = [] -%}
-          {%- for h in _esx_ready if h.ssh_running is sameas false -%}{%- set _ = out.append({'name': h.name, 'vcenter': h.vcenter | default(''), 'on': true}) -%}{%- endfor -%}
+          {%- for h in _esx_ready if h.ssh_running is sameas false -%}{%- set _ = out.append({'name': h.name, 'vcenter': h.vcenter_picked | default(h.vcenter | default(''), true), 'on': true}) -%}{%- endfor -%}
           {{ out }}
 
     - name: ESXi SSH CSR | which hosts SSH was turned on for (off again at the end - a start that failed or timed out too), and the ones it failed on

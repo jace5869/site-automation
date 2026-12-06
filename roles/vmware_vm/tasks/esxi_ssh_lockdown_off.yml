@@ -1,27 +1,37 @@
 ---
-# 1.159.2: vmware_esxi_lockdown_off_for_run (the survey's "Turn lockdown off for the run?", AAP sends 'true'/'false').
+# 1.159.3: vmware_esxi_lockdown_off_for_run (the survey's "Turn lockdown off for the run?", AAP sends 'true'/'false').
 # A host in NORMAL lockdown is taken out of it THROUGH vCENTER (HostAccessManager.ChangeLockdownMode, privilege
 # Host.Config.Settings), right before SSH is turned on; strict lockdown stays refused (SA-VMCERT-25), a host out of
-# lockdown is never touched. Every host changed here is put back to normal by esxi_ssh_lockdown_back.yml at the end of
-# the run, after SSH off - also when the run fails. A dry run changes nothing: "would turn lockdown off for the run".
+# lockdown is never touched. A dry run changes nothing: "would turn lockdown off for the run".
+# The hosts it WILL change (normal lockdown when read, each with the vCenter it was picked under) are recorded in
+# _esx_lock_changed BEFORE the change - a list of {name, vcenter}, one per host, never keyed by name (esx01 of vc-a and
+# esx01 of vc-b are two hosts). esxi_ssh_lockdown_back.yml puts each of them that is still off back to normal at the end of
+# the run, after SSH off - also when this call or anything after it fails.
+- name: ESXi SSH | the hosts lockdown is turned off for, recorded BEFORE the change (each put back to normal at the end)
+  ansible.builtin.set_fact:
+    _esx_lock_changed: "{{ [] if ansible_check_mode else _esx_lock_want }}"
+    _esx_lock_items: "{{ _esx_lock_want }}"
+  vars:
+    _esx_lock_want: >-
+      {%- set out = [] -%}
+      {%- if _esx_lock_off | bool -%}
+      {%-   for h in _esx_ready if h.lockdown | default('') == 'normal' -%}
+      {%-     set _ = out.append({'name': h.name, 'vcenter': h.vcenter_picked | default(h.vcenter | default(''), true)}) -%}
+      {%-   endfor -%}
+      {%- endif -%}
+      {{ out }}
+
 - name: "ESXi SSH | lockdown turned off for the run through vCenter (normal lockdown only){{ ' - DRY RUN' if ansible_check_mode else '' }}"
   site_vmware_esxi_ssh:
     action: lockdown
-    items: "{{ _esx_lock_items }}"
+    items: "{{ _esx_lock_items | map('combine', {'off': true}) | list }}"
     vcenters: "{{ (vmware_vcenters | replace(',', ' ')).split() if vmware_vcenters is string else vmware_vcenters }}"
     validate_certs: "{{ vmware_validate_certs | bool }}"
   register: _esx_lock_on
-  when: _esx_lock_off | bool and _esx_lock_items | length > 0
-  vars:
-    _esx_lock_items: >-
-      {%- set out = [] -%}
-      {%- for h in _esx_ready if h.lockdown | default('') == 'normal' -%}{%- set _ = out.append({'name': h.name, 'vcenter': h.vcenter | default(''), 'off': true}) -%}{%- endfor -%}
-      {{ out }}
+  when: _esx_lock_items | length > 0
 
-- name: ESXi SSH | which hosts lockdown was turned off for (back to normal at the end), and the ones it failed on
+- name: ESXi SSH | the ones lockdown could not be turned off for (refused; put back at the end all the same)
   ansible.builtin.set_fact:
-    _esx_lock_changed: "{{ _esx_lock_on.lockdown | default([]) | selectattr('changed') | map(attribute='name') | list }}"
-    _esx_lock_vc: "{{ dict(_esx_lock_on.lockdown | default([]) | map(attribute='name') | zip(_esx_lock_on.lockdown | default([]) | map(attribute='vcenter'))) }}"
     _esx_lock_lines: >-
       {%- set out = [] -%}
       {%- for r in _esx_lock_on.lockdown | default([]) if r.status.startswith('would') -%}
@@ -29,11 +39,18 @@
       {%- endfor -%}
       {{ out }}
     _esx_refused: "{{ _esx_refused + _esx_lock_failed }}"
-    _esx_ready: "{{ _esx_ready | rejectattr('name', 'in', _esx_lock_failed | map(attribute='name') | list) | list }}"
+    _esx_ready: >-
+      {%- set bad = _esx_lock_failed | map(attribute='key') | list -%}
+      {%- set out = [] -%}
+      {%- for h in _esx_ready if (h.name ~ '@' ~ (h.vcenter_picked | default(h.vcenter | default(''), true))) not in bad -%}
+      {%-   set _ = out.append(h) -%}
+      {%- endfor -%}
+      {{ out }}
   vars:
     _esx_lock_failed: >-
       {%- set out = [] -%}
       {%- for r in _esx_lock_on.lockdown | default([]) if r.status == 'failed' -%}
-      {%-   set _ = out.append({'name': r.name, 'code': 'SA-VMCERT-34' if 'SA-VMCERT-34' in r.error else 'SA-VMCERT-25', 'reason': r.error}) -%}
+      {%-   set _ = out.append({'name': r.name, 'key': r.name ~ '@' ~ r.vcenter,
+                                'code': 'SA-VMCERT-34' if 'SA-VMCERT-34' in r.error else 'SA-VMCERT-25', 'reason': r.error}) -%}
       {%- endfor -%}
       {{ out }}

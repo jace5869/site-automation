@@ -40,7 +40,6 @@
     _esx_ssh_vc: {}
     _esx_lock_off: "{{ vmware_esxi_lockdown_off_for_run | default(false) | bool }}"
     _esx_lock_changed: []
-    _esx_lock_vc: {}
     _esx_lock_lines: []
     _esx_lock_errors: []
     _esx_ca_bundle: >-
@@ -63,6 +62,7 @@
     fewer_names: "{{ cert_install_fewer_names | default(false) | bool }}"
     verify_name: "{{ vmware_cert_install_verify_name | bool }}"
     host_port: "{{ vmware_cert_install_host_port | int }}"
+    host_tls_map: "{{ vmware_cert_install_host_tls_map | default({}, true) }}"   # 1.159.3: checked here, before any change (SA-VMCERT-35)
     validate_certs: "{{ vmware_validate_certs | bool }}"
   register: _esx_replan
   check_mode: false
@@ -120,7 +120,7 @@
       vars:
         _esx_ssh_items: >-
           {%- set out = [] -%}
-          {%- for h in _esx_ready if h.ssh_running is sameas false -%}{%- set _ = out.append({'name': h.name, 'vcenter': h.vcenter | default(''), 'on': true}) -%}{%- endfor -%}
+          {%- for h in _esx_ready if h.ssh_running is sameas false -%}{%- set _ = out.append({'name': h.name, 'vcenter': h.vcenter_picked | default(h.vcenter | default(''), true), 'on': true}) -%}{%- endfor -%}
           {{ out }}
 
     - name: ESXi SSH install | which hosts SSH was turned on for (off again at the end - a start that failed or timed out too), and the ones it failed on

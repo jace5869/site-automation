@@ -6,7 +6,7 @@
 # as the catalog has it, its survey and its Variables, no portal label (the STIG jobs only); the site portal's own
 # workflows are left to their job; with the templates' survey questions there every workflow is made; a second run is
 # already right; a workflow changed by hand, or made by hand under the name, is said node by node and changed only with
-# aap_templates_overwrite; a survey there is never changed (1.159.2: a missing question added); the site's own workflow with the same steps under another
+# aap_templates_overwrite; a survey there is never changed (1.159.3: a missing question added); the site's own workflow with the same steps under another
 # name is never made twice (aap_templates_create_alias makes it); aap_templates_create_missing: false makes none; a step
 # that does not prompt for the Job type its node sets: skipped, said; never a DELETE but a workflow's own nodes.
 #   bash tests/portal_setup/run_aap_catalog_workflows_test.sh        (ANSIBLE_PLAYBOOK=... for another ansible-core)
@@ -203,7 +203,7 @@ ch="$(st "[x['spec'][0]['choices'] for k, x in s['surveys'].items() if k == 'wor
     || fail "survey kept" "rc $rc; $ch; $(grep -E "picked snapshots|fatal" "$work/out.txt" | head -5)"
 [ $rc = 0 ] && seed 53
 
-# ---- 1.159.2: a question the catalog added later (an older release's survey there): added, the site's questions untouched
+# ---- 1.159.3: a question the catalog added later (an older release's survey there): added, the site's questions untouched
 setst "w = [x for x in s['workflow_job_templates'] if x['name'] == 'ESXi certificate install over SSH, with an approval'][0];
 sv = s['surveys']['workflow_job_templates/%d' % w['id']]; sv['spec'] = [q for q in sv['spec'] if q['variable'] != 'vmware_esxi_lockdown_off_for_run'];
 sv['spec'][0]['default'] = 'false'"
