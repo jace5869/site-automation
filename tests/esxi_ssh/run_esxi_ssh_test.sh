@@ -140,7 +140,11 @@ run "CSR: one host name picked under two vCenters - refused before anything is r
 # before: "SA-VMCERT-20: 2 hosts named DC0_H0 (127.0.0.1, localhost)"; now vCenter's instance UUID tells: read once
 run "CSR: the same vCenter under two names (127.0.0.1 and localhost) - read once, no SA-VMCERT-20" ok vmware_esxi_ssh_csr.yml --check \
     -e '{"vmware_cert_request_for": ["DC0_H0"], "vmware_vcenters": ["localhost"]}' \
-    -- "WOULD MAKE | DC0_H0 | CN=DC0_H0" "localhost is the same vCenter as 127.0.0.1 - read once" "!SA-VMCERT-20:"
+    -- "WOULD MAKE | DC0_H0 | CN=DC0_H0" "localhost is the same vCenter as 127.0.0.1 - read once" "!SA-VMCERT-20"
+run "CSR: dry run with lockdown flag 'false' and 'true' (survey strings) - the host out of lockdown untouched" ok vmware_esxi_ssh_csr.yml --check \
+    -e '{"vmware_cert_request_for": ["DC0_H0"], "vmware_esxi_lockdown_off_for_run": "false"}' -- "WOULD MAKE | DC0_H0" "!LOCKDOWN"
+run "CSR: dry run with lockdown flag 'true'" ok vmware_esxi_ssh_csr.yml --check \
+    -e '{"vmware_cert_request_for": ["DC0_H0"], "vmware_esxi_lockdown_off_for_run": "true"}' -- "WOULD MAKE | DC0_H0" "!WOULD TURN LOCKDOWN OFF" "!SA-VMCERT-25"
 esx 'echo 11111111-2222-3333-4444-555555555555 > /etc/vmware/fake-uuid'
 run "CSR: the SSH address leads to another host (its UUID is not vCenter's) - REFUSED SA-VMCERT-33 before anything is made" fail vmware_esxi_ssh_csr.yml \
     -e '{"vmware_cert_request_for": ["DC0_H0"]}' -- "REFUSED | DC0_H0 | SA-VMCERT-33: DC0_H0: the host reached over SSH has UUID 11111111-2222-3333-4444-555555555555" "nothing was made"
@@ -265,8 +269,12 @@ run "approved: rhttpproxy fails to restart - PUT BACK (SA-VMCERT-29), the job fa
 [ "$(esx 'ls /etc/vmware/ssl/rui.crt.*.bak /etc/vmware/ssl/rui.key.*.bak | wc -l')" = 2 ] && ok "  ...the backups rui.crt/rui.key.<stamp>.bak on the host" || bad "  ...the backups: $(esx 'ls /etc/vmware/ssl/')"
 [ "$(esx 'ls /etc/vmware/ssl/rui-pending-*.key | wc -l')" = 1 ] && ok "  ...the staged key stays for another try" || bad "  ...the staged key is gone"
 grep -q '"status": "pending"' "$share/$run2/request.json" && ok "  ...$run2 still pending" || bad "  ...$run2 marked"
-run "approved: for real - INSTALLED, port 443 serves it, the staged key removed" ok vmware_esxi_ssh_install_approved.yml -e "@$work/plan.json" -e awx_workflow_job_id=95 \
-    -- "INSTALLED | DC0_H0 | serial 5A17, expires $new_exp UTC, sha256 $new_sha | port 443 (read at 127.0.0.1:$tls_port) serves it" "staged key removed" "backup rui.crt/rui.key."
+# 1.159.2: "Turn lockdown off for the run?" answered 'true' as the survey sends it - vcsim's host is out of lockdown (vcsim has
+# no HostAccessManager.ChangeLockdownMode: normal -> off -> back is covered by tests/test_vmware_esxi_ssh.py with fakes): never touched
+run "approved: for real - INSTALLED, port 443 serves it, the staged key removed (lockdown flag 'true': a host out of lockdown untouched)" ok \
+    vmware_esxi_ssh_install_approved.yml -e "@$work/plan.json" -e awx_workflow_job_id=95 -e '{"vmware_esxi_lockdown_off_for_run": "true"}' \
+    -- "INSTALLED | DC0_H0 | serial 5A17, expires $new_exp UTC, sha256 $new_sha | port 443 (read at 127.0.0.1:$tls_port) serves it" "staged key removed" "backup rui.crt/rui.key." \
+    "!LOCKDOWN |" "!LOCKDOWN NOT PUT BACK"
 [ "$(served)" = "$new_sha" ] && ok "  ...the host serves the new certificate ($new_sha)" || bad "  ...served: $(served)"
 [ -z "$(esx 'ls /etc/vmware/ssl/rui-pending-*.key 2>/dev/null')" ] && ok "  ...no staged key left on the host" || bad "  ...a staged key left: $(esx 'ls /etc/vmware/ssl/rui-pending-*.key')"
 [ "$(esx "stat -c '%a' /etc/vmware/ssl/rui.key /etc/vmware/ssl/rui.crt" | tr '\n' ' ')" = "1400 1444 " ] && ok "  ...rui.key 0400 + sticky, rui.crt 0444 + sticky" || bad "  ...modes: $(esx "stat -c '%a' /etc/vmware/ssl/rui.key /etc/vmware/ssl/rui.crt" | tr '\n' ' ')"

@@ -1984,6 +1984,16 @@ job_templates:
         required: false
         question_description: The job turns SSH on through vCenter for the run; a host whose SSH was on before stays on either
           way.
+      - question_name: Turn lockdown off for the run?
+        variable: vmware_esxi_lockdown_off_for_run
+        type: multiplechoice
+        choices:
+          - 'false'
+          - 'true'
+        default: 'false'
+        required: false
+        question_description: 'true: a host in normal lockdown is taken out of it through vCenter for the run and put back
+          to normal at the end; strict is never changed.'
     description:
       does: 'On demand: makes the key and CSR ON each picked ESXi host with its openssl over SSH (CN = FQDN; SAN = FQDN, short,
         IP); CSRs + one zip to the share.'
@@ -5878,6 +5888,16 @@ workflows:
           - 'false'
         default: 'true'
         required: false
+      - question_name: Turn lockdown off for the run?
+        variable: vmware_esxi_lockdown_off_for_run
+        type: multiplechoice
+        choices:
+          - 'false'
+          - 'true'
+        default: 'false'
+        required: false
+        question_description: 'true: a host in normal lockdown is taken out of it through vCenter for the run and put back
+          to normal at the end; strict is never changed.'
     nodes:
       - id: check
         template: VMware - ESXi certificate install over SSH - check

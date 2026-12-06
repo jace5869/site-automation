@@ -1416,7 +1416,9 @@ The check verifies the certificate (public key vs CSR, SANs/CN, validity, and Do
 | 3 | *Approval*: `Install the ESXi certificates the check listed (over SSH)?`, **Timeout** 8 hours. Description: `Open the check job: its READY lines say what each host gets - hostd and vpxa restart; a failure puts the old certificate back.` | **Run on success**, from 2 |
 | 4 | VMware - ESXi certificate install over SSH - approved | **Run on success**, from 3 |
 
-**Survey** on the workflow: `Turn SSH off when done?` -> `vmware_esxi_ssh_off_after` (`true`, `false`; default `true`). The
+**Survey** on the workflow: `Turn SSH off when done?` -> `vmware_esxi_ssh_off_after` (`true`, `false`; default `true`);
+`Turn lockdown off for the run?` -> `vmware_esxi_lockdown_off_for_run` (`false`, `true`; default `false` - 1.159.2: normal
+lockdown off through vCenter for the run, back to normal at the end; strict never). The
 certificates come from the share's inbox, matched to the hosts by public key - nothing to name. The CSRs were made by
 *VMware - ESXi CSR over SSH*; the whole flow: [VMWARE.md](VMWARE.md#esxi-certificates-over-ssh-the-csr-on-the-host-the-install-after-an-approval).
 **AAP - set up job templates** makes the workflow with the gate and the survey.

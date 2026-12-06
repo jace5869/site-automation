@@ -62,6 +62,14 @@
 ## itself fails, SA-VMCERT-26).
 # vmware_esxi_ssh_manage: true
 
+## 1.159.2: the survey's "Turn lockdown off for the run?" (AAP sends 'true'/'false': read with |
+## bool). true = a host in NORMAL lockdown is taken out of it through vCenter (Host.Config.Settings)
+## before SSH is turned on, and put back to normal at the end - after SSH off, also when the run
+## fails, read back (SA-VMCERT-34 and the job fails when it cannot be). Strict lockdown stays
+## refused (SA-VMCERT-25); a host out of lockdown is never touched. false = a host in lockdown is
+## refused, as before.
+# vmware_esxi_lockdown_off_for_run: false
+
 # ---- servicenow ----------------------------------------------------------------------------------
 ## ---- Certificate install: the issued certificate, from its request (cert_install_check.yml,
 ## win_cert_install_check.yml) ---- The PKI puts the issued certificate on the request (RITM) that

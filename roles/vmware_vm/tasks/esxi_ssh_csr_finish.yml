@@ -64,19 +64,24 @@
         _esx_share_error: "{{ ansible_failed_result.msg | default('the share step failed') }}"
 
   always:
-    - name: "ESXi SSH CSR | SSH turned off again where the job turned it on (the state read again; a host whose SSH was on stays on){{ ' - DRY RUN' if ansible_check_mode else '' }}"
-      site_vmware_esxi_ssh:
-        action: ssh
-        items: "{{ _esx_off_items }}"
-        vcenters: "{{ (vmware_vcenters | replace(',', ' ')).split() if vmware_vcenters is string else vmware_vcenters }}"
-        validate_certs: "{{ vmware_validate_certs | bool }}"
-      register: _esx_ssh_off
-      when: _esx_manage and _esx_off_after and _esx_off_items | length > 0
-      vars:
-        _esx_off_items: >-
-          {%- set out = [] -%}
-          {%- for n in _esx_ssh_started | default([]) -%}{%- set _ = out.append({'name': n, 'vcenter': (_esx_ssh_vc | default({}))[n] | default(''), 'on': false}) -%}{%- endfor -%}
-          {{ out }}
+    - name: ESXi SSH CSR | SSH off, then lockdown put back to normal (both whatever happened)
+      block:
+        - name: "ESXi SSH CSR | SSH turned off again where the job turned it on (the state read again; a host whose SSH was on stays on){{ ' - DRY RUN' if ansible_check_mode else '' }}"
+          site_vmware_esxi_ssh:
+            action: ssh
+            items: "{{ _esx_off_items }}"
+            vcenters: "{{ (vmware_vcenters | replace(',', ' ')).split() if vmware_vcenters is string else vmware_vcenters }}"
+            validate_certs: "{{ vmware_validate_certs | bool }}"
+          register: _esx_ssh_off
+          when: _esx_manage and _esx_off_after and _esx_off_items | length > 0
+          vars:
+            _esx_off_items: >-
+              {%- set out = [] -%}
+              {%- for n in _esx_ssh_started | default([]) -%}{%- set _ = out.append({'name': n, 'vcenter': (_esx_ssh_vc | default({}))[n] | default(''), 'on': false}) -%}{%- endfor -%}
+              {{ out }}
+      always:
+        - name: ESXi SSH CSR | lockdown put back to normal where the job turned it off (after SSH off)
+          ansible.builtin.include_tasks: esxi_ssh_lockdown_back.yml
 
 - name: ESXi SSH CSR | the result, one line per host
   ansible.builtin.debug:
@@ -108,6 +113,7 @@
       {%-   set host_off = (m.result.vars.ssh_off | default('')) == 'host' -%}
       {%-   set _ = out.append('SSH | ' ~ s.name ~ ' | ' ~ s.status ~ (' (turned off on the host itself as the CSR script ended; vCenter confirms)' if host_off else ' (through vCenter)')) -%}
       {%- endfor -%}
+      {%- for l in _esx_lock_lines | default([]) -%}{%- set _ = out.append(l) -%}{%- endfor -%}
       {%- if _esx_written.zip | default('') -%}
       {%-   set _ = out.append('ZIP | ' ~ _esx_written.zip ~ ' | the CSRs and request.json for the PKI') -%}
       {%- endif -%}
@@ -131,7 +137,7 @@
       the staged key stays on the host until then. docs/VMWARE.md, "ESXi certificates over SSH".
   when: not _esx_share_error | default('')
 
-- name: ESXi SSH CSR | fail when a host was refused, failed, the share could not be written, or SSH could not be turned off
+- name: ESXi SSH CSR | fail when a host was refused, failed, the share could not be written, SSH could not be turned off or lockdown put back
   ansible.builtin.fail:
     msg: "{{ _esx_errors | join(' || ') }}"
   vars:
@@ -139,5 +145,6 @@
       {{ (_esx_refused | default([]) | map(attribute='reason') | list)
          + (_esx_written.written | default([]) | selectattr('status', 'equalto', 'failed') | map(attribute='error') | list)
          + ([_esx_share_error] if _esx_share_error | default('') else [])
-         + (_esx_ssh_off.ssh | default([]) | selectattr('status', 'equalto', 'failed') | map(attribute='error') | list) }}
+         + (_esx_ssh_off.ssh | default([]) | selectattr('status', 'equalto', 'failed') | map(attribute='error') | list)
+         + (_esx_lock_errors | default([])) }}
   when: _esx_errors | length > 0

@@ -721,6 +721,129 @@ class SameVCenterTwoNames(unittest.TestCase):
         self.assertIn("SA-VMCERT-20", str(cm.exception))
 
 
+class FakeAccess(object):
+    """HostAccessManager: ChangeLockdownMode changes lockdownMode (stick=False: vCenter says yes, the host stays as it was;
+    fail: it raises)."""
+    def __init__(self, mode, stick=True, fail=None):
+        self.lockdownMode, self.stick, self.fail, self.calls = mode, stick, fail, []
+
+    def ChangeLockdownMode(self, mode):
+        self.calls.append(mode)
+        if self.fail:
+            raise self.fail
+        if self.stick:
+            self.lockdownMode = mode
+
+
+def lock_host(mode="lockdownNormal", name="esx01.example.mil", **kw):
+    h = fake_host(name=name, lockdown=mode)
+    h.configManager.hostAccessManager = FakeAccess(mode, **kw)
+    h.config.lockdownMode = None                # the live value is the access manager's
+    return h
+
+
+class LockdownForTheRun(unittest.TestCase):
+    """1.159.2 vmware_esxi_lockdown_off_for_run: normal lockdown off through vCenter for the run and back on at the end, read
+    back; strict refused; a host out of lockdown never touched; a dry run changes nothing; a restore that fails is loud."""
+
+    def test_flag_false_unchanged_normal_refused(self):
+        h = lock_host()
+        r = vc.run_prepare(NS(check_mode=False), fake_inventory([h]), [{"name": h.name}], dict(VCenterSide.P))[0]
+        self.assertEqual((r["status"], r["code"]), ("refused", "SA-VMCERT-25"))
+        r = vc.run_prepare(NS(check_mode=False), fake_inventory([h]), [{"name": h.name}], dict(VCenterSide.P, lockdown_off_for_run=False))[0]
+        self.assertEqual(r["code"], "SA-VMCERT-25")
+        self.assertEqual(h.configManager.hostAccessManager.calls, [])
+
+    def test_flag_true_normal_let_through_strict_refused(self):
+        n, st = lock_host(), lock_host("lockdownStrict", name="esx02.example.mil")
+        out = vc.run_prepare(NS(check_mode=False), fake_inventory([n, st]), [{"name": n.name}, {"name": st.name}],
+                             dict(VCenterSide.P, lockdown_off_for_run=True))
+        self.assertEqual((out[0]["status"], out[0]["lockdown"], out[0]["lockdown_off_for_run"]), ("ready", "normal", True))
+        self.assertEqual((out[1]["status"], out[1]["code"]), ("refused", "SA-VMCERT-25"))
+        self.assertIn("strict never", out[1]["reason"])
+        self.assertEqual(n.configManager.hostAccessManager.calls, [])           # prepare reads only
+
+    def test_off_then_back_read_back(self):
+        h, free = lock_host(), lock_host("lockdownDisabled", name="esx03.example.mil")
+        inv = fake_inventory([h, free])
+        off = vc.run_lockdown(NS(check_mode=False), inv, [{"name": h.name, "off": True}, {"name": free.name, "off": True}])
+        self.assertEqual([(r["status"], r["changed"], r["after"]) for r in off],
+                         [("turned off for the run", True, "disabled"), ("already off", False, "disabled")])
+        self.assertEqual(free.configManager.hostAccessManager.calls, [])        # out of lockdown: never touched
+        back = vc.run_lockdown(NS(check_mode=False), inv, [{"name": h.name, "off": False}])
+        self.assertEqual((back[0]["status"], back[0]["after"]), ("back on (normal)", "normal"))
+        self.assertEqual(h.configManager.hostAccessManager.calls, ["lockdownDisabled", "lockdownNormal"])
+
+    def test_strict_never_changed(self):
+        h = lock_host("lockdownStrict")
+        r = vc.run_lockdown(NS(check_mode=False), fake_inventory([h]), [{"name": h.name, "off": True}])[0]
+        self.assertEqual((r["status"], r["changed"]), ("failed", False))
+        self.assertIn("SA-VMCERT-25", r["error"])
+        self.assertEqual(h.configManager.hostAccessManager.calls, [])
+
+    def test_dry_run_changes_nothing(self):
+        h = lock_host()
+        r = vc.run_lockdown(NS(check_mode=True), fake_inventory([h]), [{"name": h.name, "off": True}])[0]
+        self.assertEqual((r["status"], r["changed"]), ("would turn lockdown off for the run", False))
+        self.assertEqual(h.configManager.hostAccessManager.calls, [])
+
+    def test_restore_failure_is_loud(self):
+        # vCenter refuses the change back
+        h = lock_host("lockdownDisabled", fail=RuntimeError("NoPermission Host.Config.Settings"))
+        r = vc.run_lockdown(NS(check_mode=False), fake_inventory([h]), [{"name": h.name, "off": False}])[0]
+        self.assertEqual(r["status"], "failed")
+        self.assertIn("SA-VMCERT-34", r["error"])
+        self.assertIn("Lockdown Mode > Edit > Normal", r["error"])
+        # vCenter says yes, the host stays out of lockdown: read back, failed
+        h = lock_host("lockdownDisabled", stick=False)
+        r = vc.run_lockdown(NS(check_mode=False), fake_inventory([h]), [{"name": h.name, "off": False}])[0]
+        self.assertEqual((r["status"], r["after"]), ("failed", "disabled"))
+        self.assertIn("reads disabled after", r["error"])
+        # put back when it is normal already (the turn-off never held): nothing to do
+        h = lock_host("lockdownNormal")
+        r = vc.run_lockdown(NS(check_mode=False), fake_inventory([h]), [{"name": h.name, "off": False}])[0]
+        self.assertEqual((r["status"], h.configManager.hostAccessManager.calls), ("already normal", []))
+
+    def test_turn_off_that_raises_is_still_put_back(self):
+        h = lock_host(fail=RuntimeError("timeout"))
+        r = vc.run_lockdown(NS(check_mode=False), fake_inventory([h]), [{"name": h.name, "off": True}])[0]
+        self.assertEqual((r["status"], r["changed"]), ("failed", True))          # changed: the end of the run puts it back
+        self.assertIn("SA-VMCERT-34", r["error"])
+
+    def test_plan_says_it_would_and_does_not_refuse(self):
+        h = lock_host()
+        state = vc.check_host(fake_inventory([h]), "vc01.example.mil", h, True, True)
+        self.assertEqual((state["lockdown"], state["lockdown_off_for_run"]), ("normal", True))
+        with self.assertRaises(RuntimeError):
+            vc.check_host(fake_inventory([h]), "vc01.example.mil", h, True, False)
+
+    def test_survey_strings_and_task_wiring(self):
+        """AAP's survey sends 'true' / 'false' strings: the module's bool option and every task's | bool read them right; the
+        restore list is built only from the hosts the job changed."""
+        from ansible.module_utils.parsing.convert_bool import boolean
+        self.assertEqual((boolean("true"), boolean("false")), (True, False))
+        import yaml
+        tasks = os.path.join(REPO, "roles", "vmware_vm", "tasks")
+        for name in ("esxi_ssh_csr_prepare.yml", "esxi_ssh_install_prepare.yml", "esxi_ssh_install_check.yml", "esxi_ssh_lockdown_off.yml"):
+            text = open(os.path.join(tasks, name), encoding="utf-8").read()
+            for m in re.finditer(r"\{\{[^}]*vmware_esxi_lockdown_off_for_run[^}]*\}\}", text):
+                self.assertIn("| bool", m.group(0), "%s: %s" % (name, m.group(0)))
+            for m in re.finditer(r"_esx_lock_off\b[^}\n]*", text):
+                if "when:" in text[max(0, m.start() - 10):m.start()]:
+                    self.assertIn("| bool", m.group(0))
+        off = open(os.path.join(tasks, "esxi_ssh_lockdown_off.yml"), encoding="utf-8").read()
+        self.assertIn("_esx_lock_changed: \"{{ _esx_lock_on.lockdown | default([]) | selectattr('changed')", off)
+        self.assertIn("h.lockdown | default('') == 'normal'", off)
+        for name in ("esxi_ssh_csr_prepare.yml", "esxi_ssh_install_prepare.yml"):
+            t = yaml.safe_load(open(os.path.join(tasks, name), encoding="utf-8"))
+            blk = [x for x in t if x.get("block") and any(y.get("ansible.builtin.include_tasks") == "esxi_ssh_lockdown_off.yml" for y in x["block"])]
+            self.assertTrue(blk, name)
+            self.assertTrue(any(y.get("ansible.builtin.include_tasks") == "esxi_ssh_lockdown_back.yml" for y in blk[0].get("rescue") or []), name)
+            # lockdown off comes before SSH on
+            names = [y.get("name", "") for y in blk[0]["block"]]
+            self.assertLess([i for i, n in enumerate(names) if "lockdown off" in n][0], [i for i, n in enumerate(names) if "SSH turned on" in n][0])
+
+
 class ReadOnceShared(unittest.TestCase):
     """The shared helper and each_vcenter (the reports): two names, one UUID -> one read and one info line."""
 
@@ -1005,6 +1128,8 @@ class CodesAndCatalog(unittest.TestCase):
         for v in ("vmware_cert_request_for", "vmware_cert_fix_host_domain", "vmware_cert_request_dir", "vmware_cert_request_replace_pending", "vmware_esxi_ssh_off_after"):
             self.assertIn(v, qs, v)
         self.assertEqual(qs["vmware_esxi_ssh_off_after"]["default"], "true")
+        self.assertEqual((qs["vmware_esxi_lockdown_off_for_run"]["default"], qs["vmware_esxi_lockdown_off_for_run"]["choices"]),
+                         ("false", ["false", "true"]))
         self.assertEqual(qs["vmware_cert_request_for"]["type"], "multiselect")
         check = names["VMware - ESXi certificate install over SSH - check"]
         self.assertNotIn("machine", check["credentials"])
@@ -1018,6 +1143,7 @@ class CodesAndCatalog(unittest.TestCase):
         self.assertEqual(nodes["gate"]["extra_data"], {"workflow_gate_var": "vmware_esxi_ssh_install_plan"})
         self.assertEqual(nodes["install"]["template"], "VMware - ESXi certificate install over SSH - approved")
         self.assertIn("approval", nodes["approve"])
+        self.assertIn("vmware_esxi_lockdown_off_for_run", [q["variable"] for q in wf[0]["survey"]])
 
     def test_pick_list_refresh_covers_the_new_request_template(self):
         import yaml
@@ -1025,6 +1151,7 @@ class CodesAndCatalog(unittest.TestCase):
         self.assertIn("VMware - ESXi CSR over SSH", d["vm_pick_cert_request_templates"])
         self.assertEqual(d["vmware_esxi_ssh_key_bits"], 2048)
         self.assertTrue(d["vmware_esxi_ssh_off_after"])
+        self.assertIs(d["vmware_esxi_lockdown_off_for_run"], False)
         self.assertNotIn("vmware_esxi_ssh_key_dir", d, "the key's folder is not a setting (Gate 1)")
 
     def test_tasks_restore_ssh_always_and_inspect_unknown(self):
@@ -1036,7 +1163,12 @@ class CodesAndCatalog(unittest.TestCase):
             blocks = [t for t in tasks if "block" in t]
             self.assertTrue(blocks, name)
             always = blocks[0].get("always") or []
-            self.assertTrue(any("SSH turned off again" in t.get("name", "") for t in always), "%s: SSH off not in always" % name)
+            inner = [x for t in always for x in [t] + (t.get("block") or [])]
+            self.assertTrue(any("SSH turned off again" in t.get("name", "") for t in inner), "%s: SSH off not in always" % name)
+            # 1.159.2: lockdown put back after SSH off, in the always of that inner block (an SSH-off failure never skips it)
+            nested = [t for t in always if t.get("block")]
+            self.assertTrue(nested and any(x.get("ansible.builtin.include_tasks") == "esxi_ssh_lockdown_back.yml"
+                                           for x in nested[0].get("always") or []), "%s: lockdown not put back after SSH off" % name)
             self.assertTrue(blocks[0].get("rescue"), "%s: no rescue recording the failure" % name)
         for name in ("esxi_ssh_csr_prepare.yml", "esxi_ssh_install_prepare.yml"):
             text = open(os.path.join(REPO, "roles", "vmware_vm", "tasks", name), encoding="utf-8").read()

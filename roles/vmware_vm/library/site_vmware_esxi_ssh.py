@@ -1,7 +1,8 @@
 #!/usr/bin/python
 # -*- coding: utf-8 -*-
 """The vCenter side of the ESXi certificate over SSH (1.157.0): which hosts may be worked on (connected, lockdown
-off, the names their certificate must carry), the SSH service turned on for the run and back off, the install
+off - or, asked (1.159.2), normal lockdown turned off for the run and back on - the names their certificate must
+carry), the SSH service turned on for the run and back off, the install
 planned (vpxd.certmgmt.mode custom, the CA chain in vCenter's trusted roots), the result verified (port 443 serves
 the new certificate; vCenter connected to the host and showing it). The SSH work itself is done by the playbook
 with ansible.builtin.raw and the AAP Machine credential (plugins/filter/esxi_ssh_filters.py)."""
@@ -13,11 +14,16 @@ module: site_vmware_esxi_ssh
 short_description: vCenter's part of the ESXi certificate made and installed over SSH
 description:
   - C(prepare) - for each ESXi host named in items ({name}): found once in the job's vCenters and connected (SA-VMCERT-04,
-    SA-VMCERT-20; a vCenter's own name is refused, SA-VMCERT-31), lockdown mode off (SA-VMCERT-25 - never changed), the
+    SA-VMCERT-20; a vCenter's own name is refused, SA-VMCERT-31), lockdown mode off (SA-VMCERT-25; lockdown_off_for_run: normal
+    lockdown is let through, to be turned off by the lockdown action - strict never), the
     SSH service's state (recorded, so a host whose SSH was on stays on), the CN and SANs its certificate must carry
     (CN = its FQDN; vmware_cert_request_san kinds; fix_host_domain as the request job). Reads only (fix_host_domain
     may set a missing DNS domain, as the request job does; not in check mode).
   - C(ssh) - items ({vcenter, name, on}) - the SSH service (TSM-SSH) started or stopped through vCenter. Check mode changes nothing.
+  - C(lockdown) - items ({name, off}) - 1.159.2: off true = a host in NORMAL lockdown turned out of it through vCenter for the run
+    (HostAccessManager.ChangeLockdownMode, privilege Host.Config.Settings; strict or unknown refused SA-VMCERT-25, a host out
+    of lockdown never touched); off false = put back to normal (only from disabled), read back. SA-VMCERT-34 when the change
+    does not hold. Check mode changes nothing ("would turn lockdown off for the run").
   - C(plan) - items (the share module's matched certificates) - what installing each would do, or why not: the host's state
     as prepare reads it, vpxd.certmgmt.mode must be custom (SA-VMCERT-16), the certificate verified once more (key, names,
     validity, chain), the CA chain to add to vCenter's trusted roots when missing (SA-VMCERT-15). Reads only.
@@ -28,7 +34,8 @@ description:
   - vCenter's address and account come from VMWARE_HOST, VMWARE_USER, VMWARE_PASSWORD (and VMWARE_PORT), as a
     "VMware vCenter" credential in AAP gives them.
 options:
-  action: {description: prepare, ssh, plan, add_roots or verify., type: str, choices: [prepare, ssh, plan, add_roots, verify], default: prepare}
+  action: {description: prepare, ssh, lockdown, plan, add_roots or verify., type: str, choices: [prepare, ssh, lockdown, plan, add_roots, verify], default: prepare}
+  lockdown_off_for_run: {description: "prepare and plan: a host in normal lockdown is not refused - the job turns lockdown off for the run (vmware_esxi_lockdown_off_for_run)."., type: bool, default: false}
   items: {description: The hosts (one dict each, see the action)., type: list, elements: dict, default: []}
   vcenters: {description: More vCenters besides the credential's (same account; name or name:port)., type: list, elements: str, default: []}
   manage_ssh: {description: "prepare: the SSH service's state must be readable (false: SSH is managed elsewhere and assumed on)."., type: bool, default: true}
@@ -55,6 +62,10 @@ hosts:
   returned: success
 plan:
   description: (plan) One record per certificate - ready, held or failed, with steps and notes.
+  type: list
+  returned: success
+lockdown:
+  description: (lockdown) One record per host - name, vcenter, off, before, after, changed, status, error.
   type: list
   returned: success
 ssh:
@@ -489,18 +500,22 @@ def host_names(inv, vc_name, host, request_san, fix_host_domain, check_mode):
     return fqdn, sans, note, changed
 
 
-def check_host(inv, vc_name, host, manage_ssh):
-    """The state every action needs: connected, lockdown off (unreadable = refused, whatever manage_ssh), the host's UUID,
-    the SSH service's state. Raises with the code."""
+def check_host(inv, vc_name, host, manage_ssh, lockdown_off=False):
+    """The state every action needs: connected, lockdown off (unreadable = refused, whatever manage_ssh; lockdown_off: normal
+    lockdown let through - the job turns it off for the run, strict never), the host's UUID, the SSH service's state. Raises
+    with the code."""
     content = inv.vc[vc_name]["content"]
     state = str(_safe_attr(host, "runtime", "connectionState", default="unknown"))
     if state != "connected":
         raise RuntimeError(coded_error("SA-VMCERT-04", "%s is %s in vCenter %s" % (host.name, state, vc_name)))
     lock = lockdown_mode(host, content)
-    if lock in ("normal", "strict"):
+    if lock == "strict" and lockdown_off:
+        raise RuntimeError(coded_error("SA-VMCERT-25", "%s is in strict lockdown mode: the job turns only normal lockdown off for the run, "
+                                                       "strict never" % host.name))
+    if lock in ("normal", "strict") and not (lock == "normal" and lockdown_off):
         raise RuntimeError(coded_error("SA-VMCERT-25", "%s is in lockdown mode (%s): SSH with the Machine credential's account "
                                                        "would be refused" % (host.name, lock)))
-    if lock != "disabled":
+    if lock not in ("disabled", "normal"):
         raise RuntimeError(coded_error("SA-VMCERT-25", "vCenter %s did not say whether %s is in lockdown mode (%s): refused, nothing changed"
                                        % (vc_name, host.name, lock)))
     uuid = host_uuid(host, content)
@@ -515,7 +530,7 @@ def check_host(inv, vc_name, host, manage_ssh):
     if running is None and manage_ssh:
         raise RuntimeError(coded_error("SA-VMCERT-26", "vCenter %s did not give the SSH service's state on %s (vmware_esxi_ssh_manage: "
                                                        "false when SSH is managed elsewhere)" % (vc_name, host.name)))
-    return {"lockdown": lock, "ssh_running": running, "ssh_policy": policy, "connection": state, "host_uuid": uuid, "vc_name": str(host.name),
+    return {"lockdown": lock, "lockdown_off_for_run": lock == "normal", "ssh_running": running, "ssh_policy": policy, "connection": state, "host_uuid": uuid, "vc_name": str(host.name),
             "version": str(prop(host, content, "config.product.version") or _safe_attr(host, "summary", "config", "product", "version", default="") or "")}
 
 
@@ -530,7 +545,7 @@ def run_prepare(module, inv, items, p):
         try:
             vc_name, host = inv.find(name, it.get("vcenter", ""))
             r["vcenter"] = vc_name
-            r.update(check_host(inv, vc_name, host, p["manage_ssh"]))
+            r.update(check_host(inv, vc_name, host, p["manage_ssh"], bool(p.get("lockdown_off_for_run"))))
             cn, sans, note, changed = host_names(inv, vc_name, host, p["request_san"], p["fix_host_domain"], module.check_mode)
             r.update(cn=cn, sans=sans, domain_note=note, domain_changed=changed)
             info = _safe_attr(host, "configManager", "certificateManager", "certificateInfo", default=None)
@@ -574,6 +589,75 @@ def run_ssh(module, inv, items):
     return out
 
 
+LOCKDOWN_FIX = ("put it back by hand: vSphere Client > the host > Configure > System > Security Profile > Lockdown Mode > Edit > "
+                "Normal (the account needs Host.Config.Settings)")
+
+
+def set_lockdown(host, normal):
+    """Lockdown mode normal or off through vCenter: HostAccessManager.ChangeLockdownMode (vSphere 6.0+), else the host's own
+    EnterLockdownMode / ExitLockdownMode."""
+    ham = _safe_attr(host, "configManager", "hostAccessManager", default=None)
+    if ham is not None and hasattr(ham, "ChangeLockdownMode"):
+        ham.ChangeLockdownMode(mode="lockdownNormal" if normal else "lockdownDisabled")
+    elif normal:
+        host.EnterLockdownMode()
+    else:
+        host.ExitLockdownMode()
+
+
+def run_lockdown(module, inv, items):
+    """off: normal -> disabled for the run (strict or unknown refused; a host out of lockdown never touched). back (off false):
+    disabled -> normal, read back. Every change read back; SA-VMCERT-34 when it does not hold."""
+    out = []
+    for it in items:
+        name, off = str(it.get("name", "")).strip(), bool(it.get("off", True))
+        r = {"name": name, "vcenter": str(it.get("vcenter", "") or "").strip(), "off": off, "before": "", "after": "", "changed": False, "status": "", "error": ""}
+        out.append(r)
+        try:
+            vc_name, host = inv.find(name, it.get("vcenter", ""))
+            r["vcenter"] = vc_name
+            content = inv.vc[vc_name]["content"]
+            before = lockdown_mode(host, content)
+            r["before"] = r["after"] = before
+            if off:
+                if before == "disabled":
+                    r["status"] = "already off"
+                    continue
+                if before != "normal":
+                    raise RuntimeError(coded_error("SA-VMCERT-25", "%s is in %s lockdown mode: the job turns only normal lockdown off for "
+                                                                   "the run, strict never" % (name, before)))
+                if module.check_mode:
+                    r["status"] = "would turn lockdown off for the run"
+                    continue
+                want, what = "disabled", "off"
+            else:
+                if before == "normal":
+                    r["status"] = "already normal"
+                    continue
+                if before != "disabled":
+                    raise RuntimeError(coded_error("SA-VMCERT-34", "lockdown NOT put back on %s: vCenter %s says it is %s, not off - nothing "
+                                                                   "changed; %s" % (name, vc_name, before, LOCKDOWN_FIX)))
+                if module.check_mode:
+                    r["status"] = "would put lockdown back (normal)"
+                    continue
+                want, what = "normal", "back on (normal)"
+            try:
+                set_lockdown(host, want == "normal")
+            except Exception as e:              # noqa: BLE001
+                r["changed"] = True            # it may have changed: the end of the run puts it back (when off)
+                raise RuntimeError(coded_error("SA-VMCERT-34", "vCenter %s could not turn lockdown %s on %s (%s)%s" % (
+                    vc_name, what, name, fault_text(e), "; " + LOCKDOWN_FIX if want == "normal" else "")))
+            r["changed"] = True
+            r["after"] = lockdown_mode(host, content)
+            if r["after"] != want:
+                raise RuntimeError(coded_error("SA-VMCERT-34", "vCenter %s turned lockdown %s on %s, but it reads %s after%s" % (
+                    vc_name, what, name, r["after"], "; " + LOCKDOWN_FIX if want == "normal" else "")))
+            r["status"] = "turned off for the run" if off else "back on (normal)"
+        except Exception as e:                      # noqa: BLE001
+            r.update(status="failed", error=str(e) if isinstance(e, RuntimeError) else fault_text(e))
+    return out
+
+
 def _load_pem(pem):
     return x509.load_pem_x509_certificate(str(pem).encode("utf-8"))
 
@@ -592,7 +676,7 @@ def run_plan(inv, items, p, bundle_cas):
                 raise RuntimeError(coded_error("SA-VMCERT-11", "no issued certificate for %s" % name))
             vc_name, host = inv.find(name, it.get("vcenter", ""))
             r["vcenter"] = vc_name
-            state = check_host(inv, vc_name, host, p["manage_ssh"])
+            state = check_host(inv, vc_name, host, p["manage_ssh"], bool(p.get("lockdown_off_for_run")))
             recorded = str(it.get("host_uuid", "")).strip().lower()
             if not recorded or recorded != state["host_uuid"]:
                 raise RuntimeError(coded_error("SA-VMCERT-33", "%s: the CSR was made on a host with UUID %s, vCenter's %s has UUID %s now - not the "
@@ -629,6 +713,9 @@ def run_plan(inv, items, p, bundle_cas):
                 if missing:
                     r["add_chain"] = True
                     r["steps"].append("add the CA chain to vCenter %s's trusted roots (%s)" % (vc_name, "; ".join(c.get("subject", "?") for c in missing)))
+            if r.get("lockdown_off_for_run"):
+                r["steps"].append("would turn lockdown off for the run through vCenter (normal -> off before SSH; back to normal at the end, "
+                                  "after SSH off, read back)")
             if r.get("ssh_running") is False:
                 r["steps"].append("turn the SSH service on through vCenter (off again when done)")
             r["steps"].append("over SSH: check the staged key %s matches the certificate; back up rui.crt and rui.key (.%s.bak); write the "
@@ -826,7 +913,8 @@ def colon_thumbprint(sha1):
 
 def main():
     module = AnsibleModule(
-        argument_spec=dict(action=dict(type="str", choices=["prepare", "ssh", "plan", "add_roots", "verify"], default="prepare"),
+        argument_spec=dict(action=dict(type="str", choices=["prepare", "ssh", "lockdown", "plan", "add_roots", "verify"], default="prepare"),
+                           lockdown_off_for_run=dict(type="bool", default=False),
                            items=dict(type="list", elements="dict", default=[]),
                            vcenters=dict(type="list", elements="str", default=[]),
                            manage_ssh=dict(type="bool", default=True),
@@ -869,6 +957,9 @@ def main():
         if p["action"] == "prepare":
             hosts = run_prepare(module, inv, p["items"], p)
             module.exit_json(changed=any(h["domain_changed"] for h in hosts), hosts=hosts, vcenters=inv.statuses, info=inv.once.info)
+        if p["action"] == "lockdown":
+            res = run_lockdown(module, inv, p["items"])
+            module.exit_json(changed=any(r["changed"] for r in res), lockdown=res, vcenters=inv.statuses, info=inv.once.info)
         if p["action"] == "ssh":
             res = run_ssh(module, inv, p["items"])
             module.exit_json(changed=any(r["changed"] for r in res), ssh=res, vcenters=inv.statuses, info=inv.once.info)

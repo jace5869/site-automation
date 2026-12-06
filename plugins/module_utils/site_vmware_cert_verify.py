@@ -57,6 +57,7 @@ ERROR_CODES = {
     "SA-VMCERT-31": "Pick ESXi hosts only: a vCenter's own certificate is requested and installed with VMware - certificate request and its install workflow",
     "SA-VMCERT-32": "A certificate in the inbox matches no pending CSR key: it is listed, never installed - remove it from the inbox, or run the CSR job for its host first",
     "SA-VMCERT-33": "The host reached over SSH is not the host vCenter names (its UUID differs), or vCenter gave no UUID: check vmware_esxi_ssh_address_map and DNS; nothing was made or written",
+    "SA-VMCERT-34": "Lockdown mode could not be turned off for the run, or NOT put back to normal: put it back by hand (vSphere Client > the host > Configure > System > Security Profile > Lockdown Mode > Normal); the vCenter account needs Host.Config.Settings",
 }
 
 PEM_BLOCK = re.compile(

@@ -50,6 +50,7 @@
     items: "{{ _esx_inbox_read.matched | selectattr('ok') | list }}"
     vcenters: "{{ (vmware_vcenters | replace(',', ' ')).split() if vmware_vcenters is string else vmware_vcenters }}"
     manage_ssh: "{{ _esx_manage }}"
+    lockdown_off_for_run: "{{ vmware_esxi_lockdown_off_for_run | default(false) | bool }}"
     trust_check: "{{ vmware_cert_install_trust_check | bool }}"
     ca_bundle: "{{ _esx_ca_bundle }}"
     min_days: "{{ cert_install_min_days | default(30) | int }}"

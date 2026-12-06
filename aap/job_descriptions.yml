@@ -1810,6 +1810,9 @@ workflows:
     survey:
       - {question_name: "Turn SSH off when done?", variable: vmware_esxi_ssh_off_after,
          type: multiplechoice, choices: ["true", "false"], default: "true", required: false}
+      - {question_name: "Turn lockdown off for the run?", variable: vmware_esxi_lockdown_off_for_run,
+         type: multiplechoice, choices: ["false", "true"], default: "false", required: false,
+         question_description: "true: a host in normal lockdown is taken out of it through vCenter for the run and put back to normal at the end; strict is never changed."}
     nodes:
       - {id: check, template: "VMware - ESXi certificate install over SSH - check", failure: [gate]}
       - {id: gate, template: "Workflow gate - has a plan", extra_data: {workflow_gate_var: vmware_esxi_ssh_install_plan}, success: [approve]}
