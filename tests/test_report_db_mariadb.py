@@ -179,6 +179,9 @@ class SetupOnMariaDB(unittest.TestCase):
         r, o = self.run_script(["localhost/mysql-84:mirror"], IMAGE="localhost/mysql-84:mirror", FAKE_LABELS="{}")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertNotIn("SA-REPORTDB-01", r.stderr)
+        r, o = self.run_script(["localhost/rhel-mirror-mysql:8.4"], IMAGE="localhost/rhel-mirror-mysql:8.4", FAKE_LABELS="{}")
+        self.assertEqual(r.returncode, 0, r.stderr)                                    # re-gate 2: "rhel" in a local name alone
+        self.assertNotIn("SA-REPORTDB-01", r.stderr)
 
     def test_no_password_on_a_command_line(self):
         # re-gate P2: root's and the accounts' passwords reach the client by name or stdin, never as an argument

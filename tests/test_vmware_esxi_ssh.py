@@ -969,5 +969,32 @@ class CodesAndCatalog(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
 
+
+
+class SurveyPickToHost(unittest.TestCase):
+    """1.159.1 field bug: the ESXi CSR over SSH survey shares the certificate pick list ("vCenter / cluster / host
+    (expires ...)"); the job sent the whole label to vCenter as the host name -> SA-VMCERT-04 for every pick."""
+
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location("vcf_pick", os.path.join(REPO_PICK, "plugins", "filter", "vmware_cert_filters.py"))
+        self.f = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.f)
+
+    def test_pick_label_gives_the_host(self):
+        h = self.f.vmware_cert_target_host
+        self.assertEqual(h("vc01.example.mil / CL02 / esx09.example.mil (expires 2028-02-28)"), "esx09.example.mil")
+        self.assertEqual(h("vc01.example.mil / Site A / CL02 / esx09.example.mil"), "esx09.example.mil")
+        self.assertEqual(h("esx09.example.mil"), "esx09.example.mil")
+        self.assertEqual(h("  esx09  "), "esx09")
+
+    def test_the_csr_job_cuts_the_pick_to_the_host(self):
+        with open(os.path.join(REPO_PICK, "roles", "vmware_vm", "tasks", "esxi_ssh_csr_prepare.yml")) as fh:
+            text = fh.read()
+        self.assertIn("vmware_cert_target_inputs | map('vmware_cert_target_host')", text)
+        self.assertIn('"vmware_cert_target_host": vmware_cert_target_host', open(os.path.join(REPO_PICK, "plugins", "filter", "vmware_cert_filters.py")).read())
+
+
+REPO_PICK = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+
 if __name__ == "__main__":
     unittest.main()

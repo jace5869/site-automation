@@ -9,7 +9,8 @@
 # turns nothing on.
 - name: ESXi SSH CSR | the settings
   ansible.builtin.set_fact:
-    _esx_for: "{{ vmware_cert_request_for | vmware_cert_target_inputs }}"
+    # 1.159.1: a survey pick "vCenter / cluster / host (expires ...)" is cut to the host name (SA-VMCERT-04 in the field)
+    _esx_for: "{{ vmware_cert_request_for | vmware_cert_target_inputs | map('vmware_cert_target_host') | unique | list }}"
     _esx_dir: "{{ vmware_cert_request_dir | default('', true) | string | trim }}"
     _esx_replace: "{{ vmware_cert_request_replace_pending | default(false) | bool }}"
     _esx_manage: "{{ vmware_esxi_ssh_manage | bool }}"

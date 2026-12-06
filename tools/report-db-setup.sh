@@ -58,7 +58,7 @@ unsupported() {
   local what
   what=$(podman image inspect --format '{{.Config.User}} {{json .Config.Labels}}' "$1" 2>/dev/null || true)
   case "$1 $what" in
-    *[Ss][Cc][Ll][Oo][Rr][Gg]*|*rhel[0-9]*/*|*/rhel*|"$1 27 "*|"$1 27:"*|*com.redhat.component*) return 0 ;;
+    *[Ss][Cc][Ll][Oo][Rr][Gg]*|*registry.redhat.io/*|*registry.access.redhat.com/*|*/rhel[0-9]/*|*/rhel[0-9][0-9]/*|"$1 27 "*|"$1 27:"*|*com.redhat.component*) return 0 ;;
   esac
   return 1
 }
