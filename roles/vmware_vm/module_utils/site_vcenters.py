@@ -70,6 +70,11 @@ class ReadOnce(object):
         n = str(n or "")
         return self.alias.get(n.lower(), n)
 
+    def forget(self, name):
+        """A vCenter whose read failed after seen(): not 'read', so its next name is read in its place."""
+        for uuid in [u for u, n in self.by_uuid.items() if n == name]:
+            del self.by_uuid[uuid]
+
 
 def vcenter_list(extra=None, env=None):
     """The vCenters to read: the credential's (VMWARE_HOST) first, then extra; each once (the name
@@ -207,6 +212,7 @@ def each_vcenter(module, read, extra=None, validate_certs=True, what="vCenter", 
         except Skip as e:
             st.update(ok=True, note=str(e))
         except Exception as e:                  # noqa: BLE001
+            once.forget(name)
             st["error"] = error_format.format(what=what, name=name, error=e)
         finally:
             try:

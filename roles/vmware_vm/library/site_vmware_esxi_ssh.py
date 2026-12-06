@@ -385,6 +385,7 @@ class Inventory(object):
                 st["ok"] = True
             except Exception as e:                  # noqa: BLE001
                 rec["error"] = str(e) if isinstance(e, RuntimeError) else fault_text(e)
+                self.once.forget(name)                 # its hosts not read: a second name of it is read instead
                 st["error"] = rec["error"]
 
     def all_failed(self):
@@ -399,6 +400,8 @@ class Inventory(object):
         want = str(vcenter or "").strip().lower().rstrip(".")
         if want:
             match = [v for v in self.names if _vc_key(v) == _vc_key(want)]     # host and port together: vc-a is not vc-a:8443
+            once = getattr(self, "once", None)                                # a vCenter's second name -> the name it was read under
+            match = list(dict.fromkeys(once.name(v) if once else v for v in match))
             if not match:
                 raise RuntimeError(coded_error("SA-VMCERT-04", "%s was picked under vCenter %s, which is not one of the job's vCenters (%s)" % (
                     name, vcenter, ", ".join(self.names) or "none")))

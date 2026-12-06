@@ -1146,6 +1146,23 @@ class PickedVcenterOnly(unittest.TestCase):
         self.assertEqual(clash(p(["vc-a", ""]) + [{"name": "esx01", "vcenter": "vc-b"}]), ["esx01"])
         self.assertEqual(clash(p(["vc-a"]) + [{"name": "ESX01", "vcenter": ""}]), [])
 
+    def test_pick_under_the_second_name_of_a_vcenter_read_once(self):
+        # 1.159.2: VMWARE_HOST short name + the FQDN in vmware_vcenters, read once under the first; a pick names the FQDN
+        i = vc.Inventory.__new__(vc.Inventory)
+        i.names = ["vc-a", "vc-a.example.mil"]
+        i.vc = {"vc-a": {"error": "", "hosts": {"esx01.example.mil": ["HOST-A"]}}}
+        i.once = vc.ReadOnce()
+        i.once.alias["vc-a.example.mil"] = "vc-a"
+        self.assertEqual(i.find("esx01.example.mil", "vc-a.example.mil"), ("vc-a", "HOST-A"))
+        self.assertEqual(i.find("esx01.example.mil", "VC-A"), ("vc-a", "HOST-A"))
+
+    def test_read_once_forgets_a_failed_first_read(self):
+        # 1.159.2 gate P1: the first name's host read fails after the login - its second name is read, not skipped
+        o = vc.ReadOnce()
+        o.by_uuid["U1"] = "vc-a"
+        o.forget("vc-a")
+        self.assertEqual(o.by_uuid, {})
+
     def test_failed_ssh_lookup_keeps_the_picked_vcenter(self):
         # re-gate 4 P1: the cleanup (SSH off) must never search every vCenter after a failed lookup
         res = vc.run_ssh(NS(check_mode=False), self.inv(a_error="login failed"),
