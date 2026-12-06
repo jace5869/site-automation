@@ -822,6 +822,53 @@ class ChromeTests(unittest.TestCase):
             import subprocess
             subprocess.run(["magick", "montage"] + shots + ["-tile", "2x2", "-geometry", "640x400+6+6", "-background", "#888", "-quality", "80", os.path.join(shots_dir, "montage.jpg")], check=False, timeout=120)
 
+    FOCUS_JS = r"""(function () {
+      var svg = document.getElementById('sm-map'), n = svg.querySelector('.ok-node.sel'), pick = n ? n.getAttribute('data-node') : null;
+      var lines = Array.prototype.map.call(svg.querySelectorAll('.ok-lgrp'), function (g) {
+        var lbl = g.getAttribute('aria-label') || ''; return {fade: g.classList.contains('fade'), op: +getComputedStyle(g).opacity, mine: lbl.indexOf(pick + ' to ') === 0 || lbl.indexOf(' to ' + pick + ':') > 0}; });
+      var nodes = Array.prototype.map.call(svg.querySelectorAll('.ok-node'), function (g) { return {name: g.getAttribute('data-node'), fade: g.classList.contains('fade')}; });
+      return JSON.stringify({pick: pick, focus: svg.classList.contains('focus'), lines: lines, nodes: nodes}); })()"""
+
+    def test_picked_node_focuses_its_transfers(self):
+        """1.159.2: a click on a node fades every node and line it has no transfer with; its own lines and partners stay
+        bright; a second click shows all again. Field-shaped map, 1280 and 800, light and dark."""
+        browser = rf.find_browser()
+        if not browser:
+            self.skipTest("no headless Chrome found")
+        base, tmp = self._serve(view=field_fixture(now=time.time()), site_pattern=r"ntap-site([a-z])")
+        shots_dir = os.environ.get("SM_SHOTS3") or tmp
+        os.makedirs(shots_dir, exist_ok=True)
+        cdp = rf.CdpClient(browser, width=1280, height=800)
+        self.addCleanup(cdp.close)
+        cdp.call("Runtime.enable")
+        for scheme in ("light", "dark"):
+            cdp.call("Emulation.setEmulatedMedia", features=[{"name": "prefers-color-scheme", "value": scheme}])
+            for w in (1280, 800):
+                cdp.set_viewport(w, 800)
+                cdp.go(base + "/portal/ops/snapmirror")
+                self.assertTrue(cdp.wait_js("document.querySelectorAll('#sm-t tbody[data-edge]').length === %d" % FIELD_ROWS, timeout=20))
+                self.assertEqual(cdp.js("document.querySelectorAll('#sm-map .fade').length"), 0)          # nothing picked: nothing faded
+                cdp.js("document.querySelector('#sm-map .ok-node[data-node]:not([data-node=\"?\"])').dispatchEvent(new MouseEvent('click', {bubbles: true}))")
+                self.assertTrue(cdp.wait_js("!!document.querySelector('#sm-map .ok-node.sel')", timeout=10))
+                cdp.js("new Promise(function (r) { setTimeout(r, 400); })")
+                time.sleep(0.5)
+                f = json.loads(cdp.js(self.FOCUS_JS))
+                self.assertTrue(f["focus"], f["pick"])
+                mine = [l for l in f["lines"] if l["mine"]]
+                other = [l for l in f["lines"] if not l["mine"]]
+                self.assertTrue(mine and other, "the picked node has lines and others exist")
+                self.assertTrue(all(not l["fade"] and l["op"] > 0.9 for l in mine), mine)
+                self.assertTrue(all(l["fade"] and l["op"] < 0.3 for l in other), other)
+                self.assertFalse(any(n["fade"] for n in f["nodes"] if n["name"] == f["pick"]))
+                self.assertTrue(any(n["fade"] for n in f["nodes"]))
+                cdp.screenshot(os.path.join(shots_dir, "focus-%s-%d.png" % (scheme, w)))
+                cdp.js("document.querySelector('#sm-map .ok-node.sel').dispatchEvent(new MouseEvent('click', {bubbles: true}))")
+                self.assertTrue(cdp.wait_js("!document.querySelector('#sm-map .ok-node.sel')", timeout=10))
+                self.assertEqual(cdp.js("document.querySelectorAll('#sm-map .fade').length"), 0)          # second click: all back
+                self.assertFalse(cdp.js("document.getElementById('sm-map').classList.contains('focus')"))
+        errs = [e for e in cdp.console_errors if "favicon" not in str(e).lower() and not str(e).startswith("eval-exc")]
+        self.assertEqual(errs, [], errs)
+
     def test_page_1280_800_light_dark(self):
         browser = rf.find_browser()
         if not browser:

@@ -81,7 +81,7 @@
       '<span class="ok-live" id="sm-live" title="Read from ONTAP live - the VI & NetApp dashboard\'s reads; the page asks again every ' + REFRESH + ' s"><b></b><span id="sm-live-t">reading…</span></span>' +
       '<button type="button" class="ok-btn" id="sm-mot" aria-pressed="true" title="Moving dashes and stripes show transfers; off with the system\'s reduced-motion setting">▶ Motion on</button></div>' +
       '<div class="ok-tiles" id="sm-tiles" role="group" aria-label="Summary - click a tile to filter"></div>' +
-      '<div class="ok-card" id="sm-mapcard"><div class="ok-card-hd"><h2>Clusters and sites</h2><span class="ok-hint">source → destination lines: count · worst state · hover a row or a line to match them · click a line to pin its list · click a cluster to filter</span>' +
+      '<div class="ok-card" id="sm-mapcard"><div class="ok-card-hd"><h2>Clusters and sites</h2><span class="ok-hint">source → destination lines: count · worst state · hover a row or a line to match them · click a line to pin its list · click a cluster to focus its transfers (again: all)</span>' +
       '<span class="ok-legend"><span><i class="ok-sw ok"></i>healthy</span><span><i class="ok-sw warn"></i>warning</span><span><i class="ok-sw crit"></i>failed</span><span><i class="ok-sw unk"></i>not read</span><span><i class="ok-sw flow"></i>transferring</span></span></div>' +
       '<div class="ok-mapbox"><svg class="ok-map" id="sm-map" role="img" aria-label="Clusters with SnapMirror lines"></svg><div class="ok-pop" id="sm-pop" hidden></div></div>' +
       '<div class="sm-mstat" id="sm-mstat"></div></div>' +

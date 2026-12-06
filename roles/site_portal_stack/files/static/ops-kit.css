@@ -74,6 +74,10 @@
 .ok-lbl.critical rect { fill: var(--ok-crit-bg); stroke: var(--ok-crit-bd); } .ok-lbl.critical text { fill: var(--ok-crit); }
 .ok-lbl.unknown rect { fill: var(--ok-unk-bg); stroke: var(--ok-unk-bd); } .ok-lbl.unknown text { fill: var(--ok-unk); }
 .ok-map.dim .ok-lgrp { opacity: .18; } .ok-map.dim .ok-lgrp.hl { opacity: 1; } .ok-map .ok-lgrp.hl .ok-ln { stroke-width: 6; }
+/* 1.159.2: focus on a picked node - the others and their lines fade (a faded line still lights on hover) */
+.ok-node.fade { opacity: .22; } .ok-lgrp.fade { opacity: .1; }
+.ok-map.focus .ok-lgrp.fade.hl, .ok-map.focus .ok-lgrp.fade:hover, .ok-map.focus .ok-node.fade:hover { opacity: 1; }
+.ok-node, .ok-lgrp { transition: opacity .2s; } .ok-motion-off .ok-node, .ok-motion-off .ok-lgrp { transition: none; }
 .ok-pop { position: absolute; z-index: 20; width: min(380px, 92%); background: var(--card-solid, var(--card)); border: 1px solid var(--edge); border-radius: 8px;
   box-shadow: 0 10px 28px rgba(16, 24, 40, .22); font-size: 12px; }
 .ok-pop-hd { display: flex; align-items: center; gap: 6px; padding: 7px 10px; border-bottom: 1px solid var(--line); font-weight: 700; white-space: nowrap; overflow: hidden; }

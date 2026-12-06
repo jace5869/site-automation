@@ -293,6 +293,9 @@
       return '<marker id="ok-ar-' + c + '-' + gid + '" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="4" markerHeight="4" orient="auto"><path d="M0 0L10 5L0 10z" fill="' + col + '"/></marker>';
     }).join("") + "</defs>";
     var nodeBoxes = [];
+    // 1.159.2: a picked node puts the map in focus - the nodes and lines it has no transfer with fade, the rest stays bright
+    var focus = o.selected && o.selected !== "all" ? o.selected : null, near = {};
+    if (focus) { near[focus] = true; o.edges.forEach(function (e) { if (e.src === focus || e.dst === focus) { near[e.src] = near[e.dst] = true; if (!left.nodes[e.dst] && !right.nodes[e.dst]) { near["?"] = true; } } }); }
     [[left, "Sources"], [right, "Destinations"]].forEach(function (col) {
       col[0].bands.forEach(function (b) {
         var label = b.site === "?" ? (o.unknownLabel || "Not read") : b.site === "No site" ? (o.noSiteLabel || "Systems") : (o.siteLabel || "Site ") + b.site;
@@ -301,7 +304,7 @@
       Object.keys(col[0].nodes).forEach(function (name) {
         var p = col[0].nodes[name], cfg = cfgOf[name] || {}, maxC = Math.max(12, Math.floor((p.w - 14) / 6.8)), short = name.length > maxC ? name.slice(0, maxC - 1) + "…" : name;
         nodeBoxes.push([p.x, p.y, p.x + p.w, p.y + p.h]);
-        s += '<g class="ok-node' + (o.selected === name ? " sel" : "") + (cfg.cls ? " " + K.esc(cfg.cls) : "") + '" data-node="' + K.esc(name) + '" tabindex="0" role="button" aria-label="Filter by ' + K.esc(name) + '"><title>' + K.esc(name === "?" ? (o.unknownTitle || "not read") : name + " · click to filter") + '</title>' +
+        s += '<g class="ok-node' + (o.selected === name ? " sel" : "") + (focus && !near[name] ? " fade" : "") + (cfg.cls ? " " + K.esc(cfg.cls) : "") + '" data-node="' + K.esc(name) + '" tabindex="0" role="button" aria-label="Filter by ' + K.esc(name) + '"><title>' + K.esc(name === "?" ? (o.unknownTitle || "not read") : name + (o.selected === name ? " · click again to show all" : " · click to focus on its transfers")) + '</title>' +
           '<rect x="' + p.x + '" y="' + p.y + '" width="' + p.w + '" height="' + p.h + '" rx="8"/><text x="' + p.cx + '" y="' + (p.cy - 3) + '" text-anchor="middle">' + K.esc(name === "?" ? "not read" : short) + '</text>' +
           '<text class="nsub" x="' + p.cx + '" y="' + (p.cy + 12) + '" text-anchor="middle">' + K.esc(name === "?" ? (o.unknownSub || "") : cfg.sub ? cfg.sub : (cfg.site || o.nodeWord || "")) + '</text></g>';
       });
@@ -320,7 +323,7 @@
       var tw = Math.min(lane - 8, txt.length * 6.6 + 14), by = (y1 + y2) / 2, step = 0, box = [mx - tw / 2, by - BADGE_H / 2, mx + tw / 2, by + BADGE_H / 2], ok = fits(box);
       while (!ok && step < 40) { step += 1; var yy = by + (step % 2 ? 1 : -1) * Math.ceil(step / 2) * BADGE_STEP; box = [mx - tw / 2, yy - BADGE_H / 2, mx + tw / 2, yy + BADGE_H / 2]; ok = fits(box); }
       if (ok) { placed.push(box); } else { hidden.push(e.src + " → " + e.dst + ": " + txt); }
-      lines += '<g class="ok-lgrp' + (ok ? "" : " nolabel") + '" data-edge="' + K.esc(e.id) + '" tabindex="0" role="button" aria-label="' + K.esc(e.src + " to " + e.dst + ": " + txt) + '"><title>' + K.esc(e.src + " → " + e.dst + " · " + txt + " · click to pin the list") + '</title>' +
+      lines += '<g class="ok-lgrp' + (ok ? "" : " nolabel") + (focus && e.src !== focus && e.dst !== focus ? " fade" : "") + '" data-edge="' + K.esc(e.id) + '" tabindex="0" role="button" aria-label="' + K.esc(e.src + " to " + e.dst + ": " + txt) + '"><title>' + K.esc(e.src + " → " + e.dst + " · " + txt + " · click to pin the list") + '</title>' +
         '<path class="ok-ln ' + K.esc(e.worst) + '" d="' + d + '" marker-end="url(#ok-ar-' + K.esc(e.worst) + '-' + gid + ')" data-sw="' + sw + '"/>' + (e.transferring ? '<path class="ok-flow" d="' + d + '"/>' : "") + '<path class="ok-ln-hit" d="' + d + '"/>' +
         '<g class="ok-lbl ' + K.esc(e.worst) + '"><rect x="' + box[0].toFixed(1) + '" y="' + box[1].toFixed(1) + '" width="' + tw.toFixed(1) + '" height="' + BADGE_H + '" rx="10"/><text x="' + ((box[0] + box[2]) / 2).toFixed(1) + '" y="' + (box[1] + 14).toFixed(1) + '" text-anchor="middle">' + K.esc(txt) + '</text></g></g>';
     });
@@ -328,6 +331,7 @@
     svg.setAttribute("width", width);
     svg.setAttribute("height", H);
     svg.innerHTML = s + lines;
+    svg.classList.toggle("focus", !!focus);
     Array.prototype.forEach.call(svg.querySelectorAll(".ok-ln[data-sw]"), function (p) { p.style.strokeWidth = p.getAttribute("data-sw") + "px"; });
     var api = {pinned: false, hiddenLabels: hidden};
     api.highlight = function (edge) {
