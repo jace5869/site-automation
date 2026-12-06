@@ -684,7 +684,7 @@ vmware_esxi_lockdown_off_for_run: false
 vmware_esxi_lockdown_leftover_minutes: 180
 # The put-back of each host is tried this many times, this many seconds apart, before it is FAILED (SA-VMCERT-34).
 vmware_esxi_lockdown_back_retries: 3
-vmware_esxi_lockdown_back_delay: 10
+vmware_esxi_lockdown_back_delay: 10  # seconds between the put-back tries above
 # Where to SSH to when a host's vCenter name does not resolve from the execution node: {name: address or address:port}.
 vmware_esxi_ssh_address_map: {}
 # The staged key waits in /etc/vmware/ssl (ESXi's own certificate folder, saved by /sbin/auto-backup.sh: files with the sticky

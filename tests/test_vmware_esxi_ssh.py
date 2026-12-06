@@ -1791,6 +1791,10 @@ class LockdownGate3_1593(unittest.TestCase):
         errs = _render_1593(fin["ansible.builtin.set_fact"]["_esx_leftover_errors"], v)
         self.assertTrue(errs and "share down" in errs[0])
         self.assertIn("FAILED | lockdown records", _render_1593(fin["ansible.builtin.set_fact"]["_esx_leftover_lines"], v)[0])
+        # failed_when: false clears failed: a scan with no records is still an error; an empty scan is not
+        v2 = {"_esx_left_list": {"failed": False, "msg": "share down"}}
+        self.assertTrue(_render_1593(fin["vars"]["_esx_left_scan_error"], v2))
+        self.assertFalse(_render_1593(fin["vars"]["_esx_left_scan_error"], {"_esx_left_list": {"failed": False, "records": []}}))
         chk = _tasks_1593("esxi_ssh_install_check.yml")[-1]
         self.assertIn("_esx_leftover_errors", chk["when"])
 

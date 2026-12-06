@@ -14,7 +14,7 @@
     encrypt: "{{ vmware_cert_dir_encrypt | bool }}"
     port: "{{ vmware_cert_dir_port | int }}"
   register: _esx_left_list
-  failed_when: false
+  failed_when: false  # a failed scan has no records: the error check below keys on that, not on failed
   check_mode: false
 
 - name: ESXi SSH | the leftover records old enough to be put back (younger ones are left for their run)
@@ -48,7 +48,7 @@
   vars:
     _esx_left_scan_error: >-
       {{ ['SA-VMCERT-34: the share could not be read for lockdown records an earlier run left (' ~ (_esx_left_list.msg | default('no result')) ~ '): a host may still be out of lockdown - look at lockdown-restore/ on the share']
-         if _esx_left_list.failed | default(false) else [] }}
+         if (_esx_left_list.failed | default(false)) or (_esx_left_list.records is not defined) else [] }}
     _esx_left_lines: >-
       {%- set out = [] -%}
       {%- for r in _esx_restore_out -%}
