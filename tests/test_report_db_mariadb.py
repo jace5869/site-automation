@@ -31,8 +31,9 @@ case "$1 $2" in
   "exec -i") cat > "$FAKE_SQL" ; exit 0 ;;
 esac
 case "$*" in
-  *"command -v mariadb"*) [ -n "$FAKE_NO_MARIADB_CLIENT" ] && echo /usr/bin/mysql || echo /usr/bin/mariadb ;;
+  *"command -v mariadb"*) echo "$FAKE_CLIENT" ;;
   *"SELECT VERSION()"*) echo "$FAKE_VERSION" ;;
+  *"FROM mysql.user"*) echo "$FAKE_USER_STATE" ;;
 esac
 exit 0
 """
@@ -58,7 +59,8 @@ class SetupOnMariaDB(unittest.TestCase):
         e = dict(os.environ, PATH=bindir + os.pathsep + os.environ["PATH"], FAKE_LOG=os.path.join(d, "log"),
                  FAKE_IMAGES=os.path.join(d, "images"), FAKE_SQL=os.path.join(d, "sql"), ALLOW_NON_ROOT="1",
                  SKIP_SYSTEMD="1", SKIP_FIREWALL="1", PORT="1", DATA_DIR=os.path.join(d, "data"),
-                 ENV_FILE=os.path.join(d, "report-db.env"), NAME="sa-test-db", FAKE_VERSION="8.4.3", FAKE_LABELS="{}")
+                 ENV_FILE=os.path.join(d, "report-db.env"), NAME="sa-test-db", FAKE_VERSION="8.4.3", FAKE_LABELS="{}",
+                 FAKE_CLIENT="", FAKE_USER_STATE="")
         for k in ("IMAGE", "UPSTREAM", "PULL", "ENGINE"):
             e.pop(k, None)
         e.update(env)
@@ -80,31 +82,33 @@ class SetupOnMariaDB(unittest.TestCase):
         self.assertIn("ok: MySQL 8.4.3", r.stdout)
 
     def test_mariadb_from_the_name(self):
-        r, o = self.run_script(["localhost/mariadb:10.11"], IMAGE="localhost/mariadb:10.11",
+        r, o = self.run_script(["localhost/mariadb:10.11"], IMAGE="localhost/mariadb:10.11", FAKE_CLIENT="/usr/bin/mariadb",
                                FAKE_VERSION="10.11.9-MariaDB-ubu2204")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("COLLATE utf8mb4_unicode_ci;", o["sql"])
         self.assertNotIn("0900", o["sql"])
         for acct in ("report_writer", "report_reader"):
-            for verb in ("CREATE USER IF NOT EXISTS", "ALTER USER"):
-                self.assertRegex(o["sql"], r"%s '%s'@'%%' IDENTIFIED VIA mysql_native_password USING PASSWORD\('[A-Za-z0-9]+'\);"
-                                 % (verb, acct))
-        self.assertTrue(o["ct_env"].startswith("MARIADB_ROOT_PASSWORD="))
-        self.assertIn("healthcheck.sh --connect --innodb_initialized", o["log"])
-        self.assertIn("mariadb-admin ping -h 127.0.0.1 --silent", o["log"])
+            self.assertRegex(o["sql"], r"CREATE USER IF NOT EXISTS '%s'@'%%' IDENTIFIED VIA mysql_native_password USING "
+                                       r"PASSWORD\('[A-Za-z0-9]+'\);" % acct)
+            self.assertIn("%s: made" % acct, r.stdout)
+        self.assertNotIn("ALTER USER", o["sql"])                       # new accounts: the password set at CREATE
+        # both names: older 10.5.x images read only MYSQL_ROOT_PASSWORD (gate P1)
+        self.assertRegex(o["ct_env"], r"^MARIADB_ROOT_PASSWORD=(\w+)\nMYSQL_ROOT_PASSWORD=\1\n$")
+        self.assertNotIn("healthcheck.sh", o["log"])                   # a ping, no login of its own (gate P2)
+        self.assertIn("--health-cmd mariadb-admin ping -h 127.0.0.1 --silent", o["log"])
         self.assertRegex(o["log"], r"(?m)^exec -i -e MYSQL_PWD=\S+ sa-test-db /usr/bin/mariadb -uroot$")
         self.assertIn("ok: MariaDB 10.11.9 (client /usr/bin/mariadb)", r.stdout)
         self.assertIn("engine:    MariaDB 10.11.9", r.stdout)
 
     def test_mariadb_without_its_client_name_uses_mysql(self):
-        r, o = self.run_script(["localhost/mariadb:10.5"], IMAGE="localhost/mariadb:10.5", FAKE_NO_MARIADB_CLIENT="1",
+        r, o = self.run_script(["localhost/mariadb:10.5"], IMAGE="localhost/mariadb:10.5", FAKE_CLIENT="/usr/bin/mysql",
                                FAKE_VERSION="10.5.27-MariaDB")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertRegex(o["log"], r"(?m)^exec -i -e MYSQL_PWD=\S+ sa-test-db /usr/bin/mysql -uroot$")
         self.assertIn("ok: MariaDB 10.5.27", r.stdout)
 
     def test_a_renamed_image_by_its_labels(self):
-        r, o = self.run_script(["localhost/reportdb:1"], IMAGE="localhost/reportdb:1",
+        r, o = self.run_script(["localhost/reportdb:1"], IMAGE="localhost/reportdb:1", FAKE_CLIENT="/usr/bin/mariadb",
                                FAKE_LABELS='{"org.opencontainers.image.title":"MariaDB Database"}', FAKE_VERSION="11.4.4-MariaDB")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("COLLATE utf8mb4_unicode_ci;", o["sql"])
@@ -114,6 +118,7 @@ class SetupOnMariaDB(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("the server is mariadb, not mysql", r.stdout)
         self.assertIn("COLLATE utf8mb4_unicode_ci;", o["sql"])
+        self.assertIn("MYSQL_ROOT_PASSWORD=", o["ct_env"])
         self.assertTrue(o["ct_env"].startswith("MARIADB_ROOT_PASSWORD="))
 
     def test_engine_given(self):
@@ -138,6 +143,40 @@ class SetupOnMariaDB(unittest.TestCase):
         self.assertIn("podman save -o mariadb-10.11.tar docker.io/library/mariadb:10.11", r.stderr)
         self.assertIn("podman tag docker.io/library/mariadb:10.11 registry.enclave-a.example.mil/mariadb:10.11", r.stderr)
         self.assertNotIn("mysql", r.stderr)
+
+    def test_rerun_mariadb_password_only_when_it_differs(self):
+        for state, alter in (("mysql_native_password same", False), ("mysql_native_password diff", True),
+                             ("ed25519 diff", True)):
+            r, o = self.run_script(["localhost/mariadb:11"], IMAGE="localhost/mariadb:11", FAKE_CLIENT="/usr/bin/mariadb",
+                                   FAKE_VERSION="11.8.9-MariaDB", FAKE_USER_STATE=state)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual("ALTER USER 'report_writer'@'%' IDENTIFIED VIA mysql_native_password" in o["sql"], alter, state)
+
+    def test_rerun_mysql_keeps_the_password(self):
+        r, o = self.run_script(["localhost/mysql:8.4"], FAKE_USER_STATE="caching_sha2_password")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("ALTER USER", o["sql"])
+        self.assertIn("report_writer: there - its password kept as it is", r.stdout)
+
+    def test_red_hat_images_stop_before_any_change(self):
+        for img, labels in (("registry.example.mil/rhel9/mariadb-105:1", "{}"),
+                            ("localhost/reportdb:1", '27 {"com.redhat.component":"mariadb-105-container"}'),
+                            ("quay.io/sclorg/mysql-80-c9s", "{}")):
+            r, o = self.run_script([img], IMAGE=img, FAKE_LABELS=labels)
+            self.assertNotEqual(r.returncode, 0, img)
+            self.assertIn("SA-REPORTDB-01", r.stderr)
+            self.assertIn("docker.io/library/mysql:8.4, mysql:8.0 or mariadb:10.5 or newer", r.stderr)
+            self.assertNotRegex(o["log"], r"(?m)^(run|exec|stop|rm) ", img)
+            self.assertEqual(o["ct_env"], "")
+
+    def test_neutral_name_rerun_inspects_and_probes(self):
+        # an existing container on a neutrally named MariaDB 11 image: inspected, the mariadb client found (gate P2)
+        r, o = self.run_script([], FAKE_CT="localhost/reportdb:1", FAKE_LABELS='{"org.opencontainers.image.title":"MariaDB"}',
+                               FAKE_CLIENT="/usr/bin/mariadb", FAKE_VERSION="11.8.9-MariaDB")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("image inspect", o["log"])
+        self.assertNotIn("the server is", r.stdout)
+        self.assertRegex(o["log"], r"(?m)^exec -i -e MYSQL_PWD=\S+ sa-test-db /usr/bin/mariadb -uroot$")
 
     def test_mysql_8_0(self):
         r, o = self.run_script(["localhost/mysql:8.0"], IMAGE="localhost/mysql:8.0", FAKE_VERSION="8.0.40")
@@ -228,7 +267,17 @@ class IPv6WithoutJsonTable(unittest.TestCase):
         self.assertEqual(a1, (7, "%:%"))
         self.assertNotIn("JSON_TABLE", main)
         self.assertIn("node_id IN (%s)", main)
-        self.assertEqual(a2, [7, "2001:db8::99", '%"2001:db8::99"%', "2001:db8::99", 5])
+        self.assertEqual(a2, [7, "2001:db8::99", "2001:db8::99", 5])       # LOWER(ip) IN, INET6_ATON, node_id: no per-IPv6 LIKE (gate P2)
+        self.assertEqual(main.count("ips LIKE"), 0)
+
+    def test_ipv4_keeps_its_like(self):
+        import site_swis_db as sd
+        from test_solarwinds_snapshot import FakeConn
+        conn = FakeConn(lambda sql, args: ([], []))
+        sd.nodes_for_hosts(conn, 7, [], [], ["192.0.2.5"])
+        [(sql, args)] = conn.sql
+        self.assertIn("ips LIKE %s", sql)
+        self.assertEqual(args, [7, "192.0.2.5", '%"192.0.2.5"%'])
 
     def test_no_match_no_clause(self):
         import site_swis_db as sd

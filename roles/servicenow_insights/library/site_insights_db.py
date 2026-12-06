@@ -143,6 +143,10 @@ RUN_COLS = "r.run_id, r.source, r.period, r.window_start AS period_start, r.wind
 NODE_COLS = "n.node, n.variant, n.label, n.level, n.depth, n.parent"
 FIGURES_JOIN = ("FROM insights_run r JOIN insights_node n ON n.run_id = r.run_id LEFT JOIN insights_figure f ON f.run_id = n.run_id "
                 "AND f.variant = n.variant AND f.node = n.node AND f.label = ''")
+# 1.159.1: every column the figure views show is grouped by. MariaDB does not see that a run's and a node's columns follow
+# from their keys: with ONLY_FULL_GROUP_BY it refused the views (1055). The rows are the same as grouping by the keys.
+GROUP_COLS = ("r.run_id, r.source, r.period, r.window_start, r.window_end, r.month, r.partial, "
+              "n.run_id, n.variant, n.node, n.label, n.level, n.depth, n.parent")
 VIEWS = [
     # the newest run of each month, per instance and period: what the page's trend draws
     "CREATE VIEW insights_v_month_run AS SELECT * FROM (SELECT %s, ROW_NUMBER() OVER (PARTITION BY r.source, r.period, "
@@ -154,9 +158,9 @@ VIEWS = [
     "CREATE VIEW insights_v_labelled AS SELECT %s, %s, f.metric, f.label AS item, f.value FROM insights_run r "
     "JOIN insights_node n ON n.run_id = r.run_id JOIN insights_figure f ON f.run_id = n.run_id AND f.variant = n.variant "
     "AND f.node = n.node AND f.label <> ''" % (RUN_COLS, NODE_COLS),
-] + ["CREATE VIEW insights_v_%s AS SELECT %s, %s, %s %s GROUP BY r.run_id, n.run_id, n.variant, n.node" % (
-     name, RUN_COLS, NODE_COLS, ", ".join("MAX(CASE WHEN f.metric = '%s' THEN f.value END) AS %s" % (k, k) for k in keys), FIGURES_JOIN)
-     for name, keys in FIGURE_SETS]
+] + ["CREATE VIEW insights_v_%s AS SELECT %s, %s, %s %s GROUP BY %s" % (
+     name, RUN_COLS, NODE_COLS, ", ".join("MAX(CASE WHEN f.metric = '%s' THEN f.value END) AS %s" % (k, k) for k in keys), FIGURES_JOIN,
+     GROUP_COLS) for name, keys in FIGURE_SETS]
 # 1.17.0: the ticket store's and the ACT cache's tables. A 1.16.0 database whose writer cannot make them (no CREATE grant,
 # or servicenow_insights_db_create false) keeps its figures: the store and the cache are off until they are made.
 STORE_TABLES = ("insights_ticket", "insights_act_issue", "insights_act_class")

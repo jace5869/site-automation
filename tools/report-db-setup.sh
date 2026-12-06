@@ -52,6 +52,19 @@ engine_of() {
   fi
 }
 [ -n "$ENGINE" ] || ENGINE=$(engine_of "$IMAGE")
+# Red Hat's (sclorg) MySQL / MariaDB images run as UID 27 with their data in /var/lib/mysql/data: not supported here
+# (1.159.1 gate). Only the official docker.io/library/mysql and mariadb images (or copies of them under another name).
+unsupported() {
+  local what
+  what=$(podman image inspect --format '{{.Config.User}} {{json .Config.Labels}}' "$1" 2>/dev/null || true)
+  case "$1 $what" in
+    *[Ss][Cc][Ll][Oo][Rr][Gg]*|*rhel[0-9]*/*|*/rhel*|*mariadb-1[0-9][0-9]*|*mysql-[0-9][0-9]*|"$1 27 "*|"$1 27:"*|*com.redhat.component*) return 0 ;;
+  esac
+  return 1
+}
+stop_unsupported() {
+  die "SA-REPORTDB-01: $1 is a Red Hat (sclorg) database image (user 27, data in /var/lib/mysql/data) - not supported. Nothing was changed. Use the official image: docker.io/library/mysql:8.4, mysql:8.0 or mariadb:10.5 or newer (docs/REPORT_DATABASE.md)"
+}
 if [ "$ENGINE" = mariadb ]; then
   tag="${IMAGE##*/}"
   case "$tag" in *:*) tag="${tag##*:}" ;; *) tag=11.4 ;; esac
@@ -109,7 +122,8 @@ UNIT_IMAGE="$IMAGE"
 if [ "$EXISTS" = 1 ]; then
   UNIT_IMAGE=$(podman ps -a --filter "name=^${NAME}\$" --format '{{.Image}}' | head -n 1)
   [ "$UNIT_IMAGE" = "$IMAGE" ] || ok "$NAME runs $UNIT_IMAGE - kept (IMAGE is $IMAGE; see step 6)"
-  [ -n "$ENGINE_GIVEN" ] || ENGINE=$(engine_of "$UNIT_IMAGE")
+  [ -n "$ENGINE_GIVEN" ] || ENGINE=$(engine_of "$UNIT_IMAGE" inspect)
+  ! unsupported "$UNIT_IMAGE" || stop_unsupported "$UNIT_IMAGE"
 else
   say "2. The image $IMAGE"
   if podman image exists "$IMAGE"; then
@@ -118,9 +132,11 @@ else
   elif [ "$PULL" = 1 ]; then
     podman pull --tls-verify="$TLS_VERIFY" "$IMAGE" || no_image
     ok "pulled (PULL=1)"
+    [ -n "$ENGINE_GIVEN" ] || ENGINE=$(engine_of "$IMAGE" inspect)
   else
     no_image
   fi
+  ! unsupported "$IMAGE" || stop_unsupported "$IMAGE"
 fi
 
 # ---- 3. data folder and passwords ---------------------------------------------
@@ -148,30 +164,29 @@ else
 fi
 # shellcheck disable=SC1090
 . "$ENV_FILE"
-# the container gets only the root password (the accounts' passwords stay in $ENV_FILE). MariaDB's images read
-# MARIADB_ROOT_PASSWORD (MYSQL_ROOT_PASSWORD too); the file keeps the one name for both engines.
+# the container gets only the root password (the accounts' passwords stay in $ENV_FILE). MariaDB: both names - newer
+# images read MARIADB_ROOT_PASSWORD, older 10.5.x tags only MYSQL_ROOT_PASSWORD.
 CT_ENV="${ENV_FILE%.env}.container.env"
 ct_env() {
   if [ "$ENGINE" = mariadb ]; then
-    ( umask 077; echo "MARIADB_ROOT_PASSWORD=$MYSQL_ROOT_PASSWORD" > "$CT_ENV" )
+    ( umask 077; printf 'MARIADB_ROOT_PASSWORD=%s\nMYSQL_ROOT_PASSWORD=%s\n' "$MYSQL_ROOT_PASSWORD" "$MYSQL_ROOT_PASSWORD" > "$CT_ENV" )
   else
     ( umask 077; echo "MYSQL_ROOT_PASSWORD=$MYSQL_ROOT_PASSWORD" > "$CT_ENV" )
   fi
 }
 ct_env
-# the health check: MySQL's mysqladmin; MariaDB's images have healthcheck.sh (docker.io) or only mariadb-admin (RHEL's;
-# 11.x images have no mysqladmin or mysql at all)
+# the health check: a ping, no login needed - MySQL's mysqladmin, MariaDB's mariadb-admin (11.x images have no
+# mysqladmin; healthcheck.sh needs its own login, which a restored data folder may lack)
 health() {
   if [ "$ENGINE" = mariadb ]; then
-    echo 'if command -v healthcheck.sh >/dev/null; then healthcheck.sh --connect --innodb_initialized; else mariadb-admin ping -h 127.0.0.1 --silent; fi'
+    echo 'mariadb-admin ping -h 127.0.0.1 --silent'
   else
     echo 'mysqladmin ping -h 127.0.0.1 --silent'
   fi
 }
-# the client in the container: mysql; MariaDB's mariadb (11.x images have no mysql), else mysql
+# the client in the container, whatever the engine guess: mariadb (MariaDB 11.x images have no mysql), else mysql
 CLIENT=mysql
 client() {
-  [ "$ENGINE" = mariadb ] || { echo mysql; return; }
   podman exec "$NAME" sh -c 'command -v mariadb || command -v mysql' 2>/dev/null | head -n 1
 }
 
@@ -230,12 +245,41 @@ else
   W_AUTH="IDENTIFIED BY '$REPORT_WRITER_PASSWORD'"
   R_AUTH="IDENTIFIED BY '$REPORT_READER_PASSWORD'"
 fi
+# The password is set when the account is made. An existing account (1.159.1 gate: never the same password again,
+# which a password-history policy refuses): MariaDB - set again only when its login or password differs from
+# $ENV_FILE; MySQL - kept as it is (its stored password cannot be compared), said.
+account() {   # account <user> <password> -> new | same | diff | kept
+  local q st
+  if [ "$ENGINE" = mariadb ]; then
+    q="SELECT CONCAT(plugin, IF(authentication_string = PASSWORD('$2'), ' same', ' diff')) FROM mysql.user WHERE user = '$1' AND host = '$AAP_HOSTS'"
+  else
+    q="SELECT plugin FROM mysql.user WHERE user = '$1' AND host = '$AAP_HOSTS'"
+  fi
+  st=$(podman exec -e MYSQL_PWD="$MYSQL_ROOT_PASSWORD" "$NAME" "$CLIENT" -uroot -h 127.0.0.1 -N -B -e "$q" 2>/dev/null | head -n 1) || true
+  case "$st" in
+    "") echo new ;;
+    "mysql_native_password same") echo same ;;
+    *" same"|*" diff") echo diff ;;
+    *) echo kept ;;
+  esac
+}
+ALTERS=""
+for a in "report_writer W" "report_reader R"; do
+  set -- $a
+  st=$(account "$1" "$([ "$2" = W ] && echo "$REPORT_WRITER_PASSWORD" || echo "$REPORT_READER_PASSWORD")")
+  auth="$([ "$2" = W ] && echo "$W_AUTH" || echo "$R_AUTH")"
+  case "$st" in
+    new)  ok "$1: made" ;;
+    same) ok "$1: there, its login and password as in $ENV_FILE - unchanged" ;;
+    diff) ALTERS="$ALTERS ALTER USER '$1'@'$AAP_HOSTS' $auth;"; ok "$1: there - its login/password set again from $ENV_FILE" ;;
+    kept) ok "$1: there - its password kept as it is (to set it from $ENV_FILE: docs/REPORT_DATABASE.md, ALTER USER)" ;;
+  esac
+done
 podman exec -i -e MYSQL_PWD="$MYSQL_ROOT_PASSWORD" "$NAME" "$CLIENT" -uroot <<SQL
 CREATE DATABASE IF NOT EXISTS \`$DB_NAME\` CHARACTER SET utf8mb4 COLLATE $COLLATION;
 CREATE USER IF NOT EXISTS 'report_writer'@'$AAP_HOSTS' $W_AUTH;
 CREATE USER IF NOT EXISTS 'report_reader'@'$AAP_HOSTS' $R_AUTH;
-ALTER USER 'report_writer'@'$AAP_HOSTS' $W_AUTH;
-ALTER USER 'report_reader'@'$AAP_HOSTS' $R_AUTH;
+$ALTERS
 GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, CREATE VIEW, SHOW VIEW
   ON \`$DB_NAME\`.* TO 'report_writer'@'$AAP_HOSTS';
 GRANT SELECT, SHOW VIEW ON \`$DB_NAME\`.* TO 'report_reader'@'$AAP_HOSTS';

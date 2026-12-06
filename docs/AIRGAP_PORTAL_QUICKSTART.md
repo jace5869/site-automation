@@ -45,10 +45,13 @@ If *STIG Manager - deploy* rewrites nginx later, run *Site portal - deploy* agai
 
 ### 1a. Pick the database engine
 
+Use the official images only. Red Hat's (sclorg) images, such as `rhel9/mariadb-105`, are not supported. The script
+stops with `SA-REPORTDB-01` before it changes anything. MySQL 8.0 must be 8.0.13 or newer.
+
 | Engine | Upstream image | Name on the server (`IMAGE=`) |
 |---|---|---|
 | MySQL 8.4 (the default) | `docker.io/library/mysql:8.4` | `localhost/mysql:8.4` (the default, no `IMAGE=` needed) |
-| MySQL 8.0 | `docker.io/library/mysql:8.0` | `localhost/mysql:8.0` |
+| MySQL 8.0 (8.0.13 or newer) | `docker.io/library/mysql:8.0` | `localhost/mysql:8.0` |
 | MariaDB 10.5 or newer | `docker.io/library/mariadb:10.11` (or any tag from 10.5) | `localhost/mariadb:10.11` |
 
 ### 1b. On a machine that can get the images

@@ -98,9 +98,8 @@ Every name below is the one it uses:
 
 ### On MariaDB, or MySQL 8.0 (1.159.1)
 
-MySQL 8.4 stays the default. MySQL 8.0 works the same way (`IMAGE=localhost/mysql:8.0`: the same collation and login as
-8.4; a missing image prints the `mysql:8.0` steps). MariaDB 10.5 or newer works too (10.5 is RHEL 8/9 AppStream's).
-Name its image:
+MySQL 8.4 stays the default. MySQL 8.0.13 or newer works the same way (`IMAGE=localhost/mysql:8.0`: the same collation
+and login as 8.4; a missing image prints the `mysql:8.0` steps). MariaDB 10.5 or newer works too. Name its image:
 
 ```bash
 IMAGE=localhost/mariadb:10.11 AAP_SOURCES="192.0.2.21 192.0.2.22" bash report-db-setup.sh
@@ -120,6 +119,12 @@ podman load -i mariadb-10.11.tar
 podman tag docker.io/library/mariadb:10.11 localhost/mariadb:10.11
 ```
 
+**Supported images:** the official `docker.io/library/mysql` (8.0.13 or newer, 8.4) and `docker.io/library/mariadb`
+(10.5 or newer), also copied under another name. Red Hat's (sclorg) images, such as `rhel9/mariadb-105` or
+`rhel8/mysql-80`, run as user 27 with their data in `/var/lib/mysql/data`. They are not supported: the script stops
+before it changes anything, with `SA-REPORTDB-01`. The portal's ZTA tracker needs MySQL 8.0.13 or newer
+(`TEXT ... DEFAULT ('')`).
+
 The script finds MariaDB from the image's name (or its labels). The server's own version then decides. `ENGINE=mariadb`
 says it for an image whose name and labels do not. On MariaDB it uses:
 
@@ -127,12 +132,17 @@ says it for an image whose name and labels do not. On MariaDB it uses:
 |---|---|---|
 | Collation | `utf8mb4_0900_ai_ci` | `utf8mb4_unicode_ci` (`0900` exists only from 11.4.5) |
 | The accounts' login | `caching_sha2_password` | `mysql_native_password` (PyMySQL logs in with it, no RSA step) |
-| The root password line | `MYSQL_ROOT_PASSWORD=` | `MARIADB_ROOT_PASSWORD=` (`MYSQL_ROOT_PASSWORD=` works too) |
+| The root password lines | `MYSQL_ROOT_PASSWORD=` | `MARIADB_ROOT_PASSWORD=` and `MYSQL_ROOT_PASSWORD=` (older 10.5 images read only that) |
 | The client in the container | `mysql` | `mariadb` (11.x images have no `mysql`), else `mysql` |
-| The health check | `mysqladmin ping` | the image's `healthcheck.sh`, else `mariadb-admin ping` |
+| The health check | `mysqladmin ping` | `mariadb-admin ping` |
 
 It prints the engine and version in step 4 and at the end, for example `MariaDB 10.11.9`. An older MariaDB than 10.5
 stops before the accounts are made.
+
+Run again, the script sets an account's password only when it makes the account. On MariaDB it sets the password again
+when the login or password differs from `/root/report-db.env`. On MySQL it keeps an existing account's password, because
+the stored password cannot be compared, and says so. To set it from the file by hand:
+`ALTER USER 'report_writer'@'%' IDENTIFIED BY '<REPORT_WRITER_PASSWORD>';`
 
 By hand on MariaDB, the accounts are made with the login said:
 
@@ -843,7 +853,7 @@ CREATE VIEW insights_v_service AS SELECT r.run_id,
 FROM insights_run r
 JOIN insights_node n ON n.run_id = r.run_id
 LEFT JOIN insights_figure f ON f.run_id = n.run_id AND f.variant = n.variant AND f.node = n.node AND f.label = ''
-GROUP BY r.run_id, n.run_id, n.variant, n.node;
+GROUP BY r.run_id, r.source, r.period, r.window_start, r.window_end, r.month, r.partial, n.run_id, n.variant, n.node, n.label, n.level, n.depth, n.parent;
 ```
 
 ```sql
@@ -870,7 +880,7 @@ CREATE VIEW insights_v_volume AS SELECT r.run_id,
 FROM insights_run r
 JOIN insights_node n ON n.run_id = r.run_id
 LEFT JOIN insights_figure f ON f.run_id = n.run_id AND f.variant = n.variant AND f.node = n.node AND f.label = ''
-GROUP BY r.run_id, n.run_id, n.variant, n.node;
+GROUP BY r.run_id, r.source, r.period, r.window_start, r.window_end, r.month, r.partial, n.run_id, n.variant, n.node, n.label, n.level, n.depth, n.parent;
 ```
 
 ```sql
@@ -903,7 +913,7 @@ CREATE VIEW insights_v_process AS SELECT r.run_id,
 FROM insights_run r
 JOIN insights_node n ON n.run_id = r.run_id
 LEFT JOIN insights_figure f ON f.run_id = n.run_id AND f.variant = n.variant AND f.node = n.node AND f.label = ''
-GROUP BY r.run_id, n.run_id, n.variant, n.node;
+GROUP BY r.run_id, r.source, r.period, r.window_start, r.window_end, r.month, r.partial, n.run_id, n.variant, n.node, n.label, n.level, n.depth, n.parent;
 ```
 
 ```sql
@@ -928,7 +938,7 @@ CREATE VIEW insights_v_lifecycle AS SELECT r.run_id,
 FROM insights_run r
 JOIN insights_node n ON n.run_id = r.run_id
 LEFT JOIN insights_figure f ON f.run_id = n.run_id AND f.variant = n.variant AND f.node = n.node AND f.label = ''
-GROUP BY r.run_id, n.run_id, n.variant, n.node;
+GROUP BY r.run_id, r.source, r.period, r.window_start, r.window_end, r.month, r.partial, n.run_id, n.variant, n.node, n.label, n.level, n.depth, n.parent;
 ```
 
 ```sql
@@ -957,7 +967,7 @@ CREATE VIEW insights_v_quality AS SELECT r.run_id,
 FROM insights_run r
 JOIN insights_node n ON n.run_id = r.run_id
 LEFT JOIN insights_figure f ON f.run_id = n.run_id AND f.variant = n.variant AND f.node = n.node AND f.label = ''
-GROUP BY r.run_id, n.run_id, n.variant, n.node;
+GROUP BY r.run_id, r.source, r.period, r.window_start, r.window_end, r.month, r.partial, n.run_id, n.variant, n.node, n.label, n.level, n.depth, n.parent;
 ```
 
 ```sql
@@ -2278,6 +2288,7 @@ with a few hundred groups adds a few MB a month. The ticket store holds about 2 
 | `... 'NoneType' object has no attribute 'is_auth_switch_request'` | A bug in PyMySQL 1.2.1 to 1.2.3: the first login after the database restarts fails. Since 1.16.0 the job tries once more by itself | Launch again: it works. The lasting fix: build the EE again from the current `ee/` files (PyMySQL 1.2.4 or later) |
 | Another application on the host lost its database after the firewall step | The firewall reload dropped podman's network rules | `podman network reload --all` on the host. Nothing needs a restart |
 | `STOPPED: the image localhost/mysql:8.4 is not on this host` | The setup script found no image. Nothing was changed | Load and tag it (the steps it printed), then run the script again |
+| `STOPPED: SA-REPORTDB-01: ... is a Red Hat (sclorg) database image` | The image runs as user 27 with its data in `/var/lib/mysql/data` (for example `rhel9/mariadb-105`). The setup script does not support it. Nothing was changed | Load the official `docker.io/library/mysql:8.4`, `mysql:8.0` or `mariadb` (10.5 or newer) image, then run the script again with `IMAGE=` naming it |
 | `kept complete: 2026-10` | A run ending inside a month met that month already complete | Nothing: the complete month is kept |
 
 `servicenow_insights_db_required: true` turns the warnings into a failed job.

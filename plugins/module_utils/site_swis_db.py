@@ -1336,6 +1336,8 @@ def nodes_for_hosts(conn, snap_id, fulls, shorts, ips):
             clauses.append("%s IN (%s)" % (column, _ph(len(values))))
             args.extend(values)
     for ip in ips:
+        if ":" in ip:           # IPv6: matched by INET6_ATON and _v6_node_ids below, in any spelling (1.159.1 gate)
+            continue
         clauses.append("ips LIKE %s")
         args.append('%%"%s"%%' % ip)
     # Older snapshots can spell the same IPv6 address with different zero compression.

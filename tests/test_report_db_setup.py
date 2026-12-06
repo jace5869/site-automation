@@ -160,7 +160,7 @@ class TheImage(unittest.TestCase):
         r, log, d = self.run_script([], FAKE_CT="docker.io/library/mysql:8.4")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("runs docker.io/library/mysql:8.4 - kept (IMAGE is localhost/mysql:8.4", r.stdout)
-        self.assertNotRegex(log, r"(?m)^(pull|run|stop|rm|image) ")
+        self.assertNotRegex(log, r"(?m)^(pull|run|stop|rm|image (?!inspect))")   # 1.159.1: a read-only inspect (the engine, a Red Hat image)
 
     def test_an_old_unit_is_kept_and_the_switch_said(self):
         s = read(SCRIPT)
