@@ -57,9 +57,12 @@ engine_of() {
 # (com.redhat.component) or user 27 - never by a local name alone. Only the official docker.io/library/mysql and mariadb images (or copies of them under another name).
 unsupported() {
   local what
-  what=$(podman image inspect --format '{{.Config.User}} {{json .Config.Labels}}' "$1" 2>/dev/null || true)
-  case "$1 $what" in
-    registry.redhat.io/*|registry.access.redhat.com/*|quay.io/sclorg/*|"$1 27 "*|"$1 27:"*|*com.redhat.component*) return 0 ;;
+  what=$(podman image inspect --format '{{.Config.User}} {{range $k, $v := .Config.Labels}}{{$k}} {{end}}' "$1" 2>/dev/null || true)
+  case "$1" in
+    registry.redhat.io/*|registry.access.redhat.com/*|quay.io/sclorg/*) return 0 ;;
+  esac
+  case "$what" in
+    "27 "*|"27:"*|*" com.redhat.component "*) return 0 ;;     # the image's user and its label keys (never values, never its name)
   esac
   return 1
 }

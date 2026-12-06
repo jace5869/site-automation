@@ -1030,6 +1030,45 @@ class PickedVcenterOnly(unittest.TestCase):
             self.inv().find("esx01.example.mil")
         self.assertIn("SA-VMCERT-20", str(cm.exception))
 
+    def test_another_port_is_another_vcenter(self):
+        # re-gate 4 P1: a pick for vc-a never matches vc-a:8443 (vc-a unreadable, vc-a:8443 has the same host name)
+        i = vc.Inventory.__new__(vc.Inventory)
+        i.names = ["vc-a.example.mil", "vc-a.example.mil:8443"]
+        i.vc = {"vc-a.example.mil": {"error": "login failed", "hosts": {}},
+                "vc-a.example.mil:8443": {"error": "", "hosts": {"esx01.example.mil": ["HOST-8443"]}}}
+        with self.assertRaises(RuntimeError) as cm:
+            i.find("esx01.example.mil", "vc-a.example.mil")
+        self.assertIn("could not be read", str(cm.exception))
+        self.assertEqual(i.find("esx01.example.mil", "VC-A.example.mil.:8443"), ("vc-a.example.mil:8443", "HOST-8443"))
+
+    def test_one_vcenter_written_two_ways_is_one(self):
+        # re-gate 5 P2: VMWARE_HOST vc-a plus vc-a:443 in vmware_vcenters - one endpoint, one host, no SA-VMCERT-20
+        i = vc.Inventory.__new__(vc.Inventory)
+        i.names = ["vc-a.example.mil", "vc-a.example.mil:443"]
+        i.vc = {n: {"error": "", "hosts": {"esx01.example.mil": ["HOST-A"]}} for n in i.names}
+        self.assertEqual(i.find("esx01.example.mil", "vc-a.example.mil:443")[1], "HOST-A")
+        self.assertEqual(i.find("esx01.example.mil", "vc-a.example.mil")[1], "HOST-A")
+
+    def test_clash_guard_compares_host_and_port(self):
+        # re-gate 6 P2: the CSR guard compares vCenters like the module does
+        sys.path.insert(0, os.path.join(REPO_PICK, "plugins", "filter"))
+        from vmware_cert_filters import vmware_cert_pick_clash as clash
+        p = lambda vcs: [{"name": "esx01", "vcenter": v} for v in vcs]
+        self.assertEqual(clash(p(["vc-a", "VC-A.:443", "vc-a."])), [])
+        self.assertEqual(clash(p(["vc-a.:8443", "vc-a:8443"])), [])
+        self.assertEqual(clash(p(["vc-a", "vc-a:8443"])), ["esx01"])
+        self.assertEqual(clash(p(["vc-a", "vc-a:8443"]), 8443), [])            # VMWARE_PORT 8443: one vCenter
+        self.assertEqual(clash(p(["2001:db8::1", "2001:db8::1:443"])), ["esx01"])
+        self.assertEqual(clash(p(["vc-a", ""]) + [{"name": "esx01", "vcenter": "vc-b"}]), ["esx01"])
+        self.assertEqual(clash(p(["vc-a"]) + [{"name": "ESX01", "vcenter": ""}]), [])
+
+    def test_failed_ssh_lookup_keeps_the_picked_vcenter(self):
+        # re-gate 4 P1: the cleanup (SSH off) must never search every vCenter after a failed lookup
+        res = vc.run_ssh(NS(check_mode=False), self.inv(a_error="login failed"),
+                         [{"name": "esx01.example.mil", "vcenter": "vc-a.example.mil", "on": True}])
+        self.assertEqual(res[0]["status"], "failed")
+        self.assertEqual(res[0]["vcenter"], "vc-a.example.mil")
+
 
 REPO_PICK = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 

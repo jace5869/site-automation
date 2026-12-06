@@ -2025,7 +2025,7 @@ It takes only the plan of **its own workflow's** check step (`vmware_cert_instal
 | `SA-VMCERT-17` | Install failed or served TLS SHA-256 mismatch | Check `hostd`/`rhttpproxy`, port 443 reachability, or raise `vmware_cert_install_host_wait` |
 | `SA-VMCERT-18` | Invalid install source or missing RITM/dir/host target | Set `vmware_cert_install_source` (`servicenow` or `directory`) and target inputs |
 | `SA-VMCERT-19` | Pending CSR/request already exists | Install the existing request/CSR or set `vmware_cert_request_replace_pending: true` |
-| `SA-VMCERT-20` | Target resolves to multiple inventory objects | Use an unambiguous FQDN or narrow `vmware_vcenters`. |
+| `SA-VMCERT-20` | Target resolves to multiple inventory objects, or (ESXi CSR over SSH) one host name picked under two vCenters | Use an unambiguous FQDN or narrow `vmware_vcenters`; pick each host name once and run again for the other vCenter. |
 | `SA-VMCERT-21` | Shared pending store missing or CSR path lacks a persistent mount | Configure `vmware_cert_pending_dir` and use SMB or expose the same persistent mount to the execution nodes. |
 | `SA-VMCERT-23` | The CSR lacks a required DNS or IP SAN, or VMware has no configured value for a required name | Check the SANs in the recap and the host's DNS and management settings. Upgrade vSphere and the execution environment's pyVmomi to versions that support the CSR SAN spec, or set `vmware_cert_request_san` to the SAN types the host provides. |
 | `SA-VMCERT-24` | INFO — ESXi DNS domain could not be set automatically (DHCP DNS, name mismatch, or API error) | Run the printed `esxcli system hostname set --host=<host> --domain=<domain>` command on the host (after switching DNS from DHCP if needed), then re-run. |

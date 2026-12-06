@@ -27,7 +27,7 @@ case "$1 $2" in
   "container exists") [ -n "$FAKE_CT" ]; exit $? ;;
   "ps -a") echo "$FAKE_CT" ; exit 0 ;;
   "image exists") grep -qxF "$3" "$FAKE_IMAGES"; exit $? ;;
-  "image inspect") echo "$FAKE_LABELS" ; exit 0 ;;
+  "image inspect") case "$*" in *range*) echo "$FAKE_USERKEYS" ;; *) echo "$FAKE_LABELS" ;; esac ; exit 0 ;;
   "exec -i") q=$(cat)
     case "$q" in
       *"FROM mysql.user"*) [ -z "$FAKE_USER_FAIL" ] || exit 1; echo "$FAKE_USER_STATE" ;;
@@ -164,10 +164,12 @@ class SetupOnMariaDB(unittest.TestCase):
         self.assertIn("report_writer: there - its password kept as it is", r.stdout)
 
     def test_red_hat_images_stop_before_any_change(self):
-        for img, labels in (("registry.redhat.io/rhel9/mariadb-105:1", "{}"),
-                            ("localhost/reportdb:1", '27 {"com.redhat.component":"mariadb-105-container"}'),
-                            ("quay.io/sclorg/mysql-80-c9s", "{}")):
-            r, o = self.run_script([img], IMAGE=img, FAKE_LABELS=labels)
+        for img, keys in (("registry.redhat.io/rhel9/mariadb-105:1", " "),
+                          ("localhost/reportdb:1", "27 com.redhat.component name "),
+                          ("localhost/reportdb:2", " com.redhat.component "),
+                          ("localhost/reportdb:3", "27 "),
+                          ("quay.io/sclorg/mysql-80-c9s", " ")):
+            r, o = self.run_script([img], IMAGE=img, FAKE_USERKEYS=keys)
             self.assertNotEqual(r.returncode, 0, img)
             self.assertIn("SA-REPORTDB-01", r.stderr)
             self.assertIn("docker.io/library/mysql:8.4, mysql:8.0 or mariadb:10.5 or newer", r.stderr)
@@ -182,8 +184,9 @@ class SetupOnMariaDB(unittest.TestCase):
         r, o = self.run_script(["localhost/rhel-mirror-mysql:8.4"], IMAGE="localhost/rhel-mirror-mysql:8.4", FAKE_LABELS="{}")
         self.assertEqual(r.returncode, 0, r.stderr)                                    # re-gate 2: "rhel" in a local name alone
         self.assertNotIn("SA-REPORTDB-01", r.stderr)
-        for img in ("localhost/sclorg-mirror/mysql:8.4", "registry.example.mil/rhel9/mysql:8.4"):   # re-gate 3: names alone never
-            r, o = self.run_script([img], IMAGE=img, FAKE_LABELS="{}")
+        for img in ("localhost/sclorg-mirror/mysql:8.4", "registry.example.mil/rhel9/mysql:8.4",
+                    "localhost/com.redhat.component/mysql:8.4"):   # re-gate 3/4: names alone never; re-gate 5: a label value never
+            r, o = self.run_script([img], IMAGE=img, FAKE_LABELS="{}", FAKE_USERKEYS=" description ")
             self.assertEqual(r.returncode, 0, img + r.stderr)
             self.assertNotIn("SA-REPORTDB-01", r.stderr)
 

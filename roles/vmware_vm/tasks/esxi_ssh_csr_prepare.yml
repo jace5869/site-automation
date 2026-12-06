@@ -35,6 +35,16 @@
       (for example esx01.example.mil). Nothing was read or changed.
     quiet: true
 
+- name: ESXi SSH CSR | one host name, one vCenter - the CSR files are named by host (SA-VMCERT-20)
+  ansible.builtin.assert:
+    that: _esx_clash | length == 0
+    fail_msg: >-
+      SA-VMCERT-20: {{ _esx_clash | join(', ') }} picked under more than one vCenter. Pick each host name once and run
+      the job again for the other vCenter. Nothing was read or changed.
+    quiet: true
+  vars:
+    _esx_clash: "{{ _esx_picks | vmware_cert_pick_clash(lookup('ansible.builtin.env', 'VMWARE_PORT') | default(443, true)) }}"
+
 - name: ESXi SSH CSR | a share for the CSRs (SA-VMCERT-02)
   ansible.builtin.assert:
     that: _esx_dir | length > 0

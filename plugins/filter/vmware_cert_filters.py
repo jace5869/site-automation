@@ -112,6 +112,30 @@ def vmware_cert_target_pick(value):
     return {"name": pick.group(3), "vcenter": pick.group(1).strip()} if pick else {"name": str(value).strip(), "vcenter": ""}
 
 
+def _vc_key(v, port=443):
+    """A vCenter as (host, port), as the ESXi SSH module compares them (site_vcenters.host_port): 'vc-a.:8443' is
+    'vc-a:8443'; an IPv6 address (more than one colon) is taken as it is."""
+    v = str(v or "").strip()
+    h, p = v, int(port or 443)
+    if v.count(":") == 1 and v.split(":")[1].isdigit():
+        h, p = v.split(":")[0], int(v.split(":")[1])
+    return h.lower().rstrip("."), p
+
+
+def vmware_cert_pick_clash(picks, port=443):
+    """Host names picked under more than one vCenter (a typed name, no vCenter, never counts)."""
+    seen, out = {}, []
+    for pk in picks or []:
+        name, vc = str(pk.get("name", "")).strip().lower().rstrip("."), str(pk.get("vcenter", "")).strip()
+        if not name or not vc:
+            continue
+        keys = seen.setdefault(name, set())
+        keys.add(_vc_key(vc, port))
+        if len(keys) == 2:
+            out.append(name)
+    return out
+
+
 def vmware_cert_pick_choices(certs, unread=(), limit=200):
     """Inventory labels with an optional expiry date. Include known hosts without expiry."""
     choices = {}
@@ -588,6 +612,7 @@ class FilterModule(object):
             "vmware_cert_target_inputs": vmware_cert_target_inputs,
             "vmware_cert_target_host": vmware_cert_target_host,
             "vmware_cert_target_pick": vmware_cert_target_pick,
+            "vmware_cert_pick_clash": vmware_cert_pick_clash,
             "vmware_cert_pick_choices": vmware_cert_pick_choices,
             "vmware_cert_email_deliveries": vmware_cert_email_deliveries,
             "vmware_cert_ritm": vmware_cert_ritm,

@@ -343,6 +343,12 @@ def vc_cert_sha256(host, content=None):
         return ""
 
 
+def _vc_key(v):
+    """A vCenter as (host, port) - the same vCenter however it is written; another port is another vCenter."""
+    h, p = host_port(str(v or "").strip())
+    return h.lower().rstrip("."), p
+
+
 class Inventory(object):
     """Every vCenter of the job, logged in once; its hosts by name (several vCenters: a name must be unique)."""
 
@@ -381,19 +387,20 @@ class Inventory(object):
             raise RuntimeError(coded_error("SA-VMCERT-01", "an empty host name"))
         want = str(vcenter or "").strip().lower().rstrip(".")
         if want:
-            match = [v for v in self.names if v.lower().rstrip(".") == want or host_port(v)[0].lower().rstrip(".") == want]
+            match = [v for v in self.names if _vc_key(v) == _vc_key(want)]     # host and port together: vc-a is not vc-a:8443
             if not match:
                 raise RuntimeError(coded_error("SA-VMCERT-04", "%s was picked under vCenter %s, which is not one of the job's vCenters (%s)" % (
                     name, vcenter, ", ".join(self.names) or "none")))
             if all(self.vc.get(v, {}).get("error") for v in match):
                 raise RuntimeError(coded_error("SA-VMCERT-04", "%s was picked under vCenter %s, which could not be read: %s" % (
                     name, vcenter, "; ".join(self.vc[v]["error"] for v in match if v in self.vc))))
+            match = [v for v in match if v in self.vc and not self.vc[v]["error"]][:1]   # vc-a and vc-a:443 are one vCenter: read once
         for vc_name in self.names:
             vh, _ = host_port(vc_name)
             if vh.lower() == key:
                 raise RuntimeError(coded_error("SA-VMCERT-31", "%s is a vCenter, not an ESXi host" % name))
         found = [(vc_name, h) for vc_name, rec in self.vc.items() for h in rec["hosts"].get(key, [])
-                 if not want or vc_name.lower().rstrip(".") == want or host_port(vc_name)[0].lower().rstrip(".") == want]
+                 if not want or vc_name in match]
         if not found:
             unread = [vc_name for vc_name, rec in self.vc.items() if rec["error"]]
             raise RuntimeError(coded_error("SA-VMCERT-04", "no vCenter of the job has an ESXi host named %s%s" % (
@@ -500,7 +507,7 @@ def run_prepare(module, inv, items, p):
     out = []
     for it in items:
         name = str(it.get("name", "")).strip()
-        r = {"name": name, "vcenter": "", "status": "ready", "code": "", "reason": "", "cn": "", "sans": [],
+        r = {"name": name, "vcenter": str(it.get("vcenter", "") or "").strip(), "status": "ready", "code": "", "reason": "", "cn": "", "sans": [],
              "lockdown": "", "ssh_running": None, "ssh_policy": "", "version": "", "domain_note": "", "domain_changed": False,
              "old_cert_sha256": "", "old_cert_expires": "", "host_uuid": "", "vc_name": ""}
         out.append(r)
@@ -524,7 +531,7 @@ def run_ssh(module, inv, items):
     out = []
     for it in items:
         name, want = str(it.get("name", "")).strip(), bool(it.get("on", True))
-        r = {"name": name, "vcenter": "", "on": want, "running_before": None, "running_after": None, "changed": False,
+        r = {"name": name, "vcenter": str(it.get("vcenter", "") or "").strip(), "on": want, "running_before": None, "running_after": None, "changed": False,
              "status": "", "error": ""}
         out.append(r)
         try:

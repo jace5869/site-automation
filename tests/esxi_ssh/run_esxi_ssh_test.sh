@@ -130,6 +130,10 @@ run "CSR: a survey pick (vCenter / cluster / host (expires ...)) finds the host 
     -e '{"vmware_cert_request_for": ["127.0.0.1 / DC0_C0 / DC0_H0 (expires 2028-02-28)"]}' -- "WOULD MAKE | DC0_H0 | CN=DC0_H0" "DRY RUN"
 run "CSR: a pick under a vCenter the job does not have - refused, never another vCenter's host (re-gate P1)" fail vmware_esxi_ssh_csr.yml --check \
     -e '{"vmware_cert_request_for": ["vc-other.example.mil / DC0_C0 / DC0_H0 (expires 2028-02-28)"]}' -- "SA-VMCERT-04" "not one of the job's vCenters"
+run "CSR: one host picked twice under one vCenter written two ways (127.0.0.1 and 127.0.0.1:<its port>) - one host (re-gate 5)" ok vmware_esxi_ssh_csr.yml --check \
+    -e '{"vmware_cert_request_for": ["127.0.0.1 / DC0_C0 / DC0_H0 (expires 2028-02-28)", "127.0.0.1:'"$vc_port"' / DC0_C0 / DC0_H0 (expires 2028-02-28)"]}' -- "WOULD MAKE | DC0_H0 | CN=DC0_H0" "DRY RUN"
+run "CSR: one host name picked under two vCenters - refused before anything is read (re-gate 4 P2)" fail vmware_esxi_ssh_csr.yml --check \
+    -e '{"vmware_cert_request_for": ["127.0.0.1 / DC0_C0 / DC0_H0 (expires 2028-02-28)", "vc-other.example.mil / DC0_C0 / DC0_H0 (expires 2028-02-28)"]}' -- "SA-VMCERT-20" "picked under more than one vCenter"
 [ -z "$(ls "$share" | grep esxi-ssh)" ] && ok "  ...nothing on the share" || bad "  ...the dry run wrote to the share"
 [ -z "$(esx 'ls -d /tmp/sa-esxssh.* 2>/dev/null')" ] && ok "  ...no work folder left on the host" || bad "  ...a work folder left: $(esx 'ls -d /tmp/sa-esxssh.*')"
 esx 'echo 11111111-2222-3333-4444-555555555555 > /etc/vmware/fake-uuid'
