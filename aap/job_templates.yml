@@ -15,6 +15,9 @@
 #   skip_areas            its area before one section per platform and its area now, when they differ:
 #                         aap_templates_rename_skip_areas matches either
 #   portal_actions        the portal actions that run this one template (portal_aap_names may name yours instead)
+#   keep_attached         1.159.2: the credential kinds whose type, once on a template, stays: never taken off, never
+#                         replaced by the mapped one (even with aap_templates_overwrite); said as kept. A new template gets
+#                         the mapped one (the site portal's own AAP credential, attached by AAP - set up credentials)
 #   allow_simultaneous    Concurrent jobs, set where the catalog names it (Windows - schedule a restart, NetApp - expand a volume: false)
 #   survey                1.107.0: the survey questions its workflows' nodes answer - each added when missing, never one
 #                         changed or taken off
@@ -2517,6 +2520,7 @@ job_templates:
     variables_file: aap/extra_vars/site_portal_deploy.yml
     area: Admin
     skip_areas: [Linux, Admin]
+    keep_attached: [aap]
     description:
       does: Preflights (SA-PORTAL-01..29), deploys the site portal container, wires nginx via A include / B own / C paste
         with auto-rollback, and verifies live.
@@ -2536,6 +2540,7 @@ job_templates:
     ee: all
     variables_file: aap/extra_vars/site_portal_check.yml
     area: Linux
+    keep_attached: [aap]
     description:
       does: Runs strictly read-only Site portal Before (SA-PORTAL-01..29) and After (SA-PORTAL-40..48) checks on a working
         or new site; zero host changes.

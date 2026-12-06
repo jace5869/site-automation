@@ -960,6 +960,9 @@ deletes a credential, and it never reads a secret: only names, IDs and types.
 4. Read the list. A template that has a credential of the same type already (another *Red Hat Ansible Automation
    Platform* one, say) keeps it: *would replace 'AAP reader' - set aap_credential_replace_same_type: true*. Set that
    when the new one should take its place.
+   *AAP - set up job templates* leaves it there too: *Site portal - deploy* and *Site portal - check* keep the AAP
+   credential they have (`keep_attached: aap` in the catalog) - its output says *kept*, even with
+   `aap_templates_overwrite: true`.
 5. Launch it again with Job type **Run**. Success: each step says *done* (or *already done*).
 
 When it changes nothing at all:

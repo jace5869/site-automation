@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.159.2 — 2026-12-06
+- **SnapMirror map:** a picked cluster fades the clusters and lines it has no transfer with; a second click shows all again.
+- **Fix - AAP - set up job templates kept taking the portal's AAP credential off:** run with *Site portal - deploy* or *Site portal - check* in `aap_templates_only` (with `aap_templates_overwrite: true` or `aap_templates_match: [credentials]`), it took *AAP - site portal* (attached by *AAP - set up credentials*) off and put the mapped `aap` credential back; *Site portal - deploy* then stopped with SA-PORTAL-25 (no token). The catalog now marks both `keep_attached: [aap]` (docs/JOB_TEMPLATES.md, aap/job_templates.yml): on an existing template an AAP credential already there stays, never replaced, and the output says *credential aap: ... kept*; a new template gets the mapped one as before. Other credential kinds are unchanged. Docs: docs/SETUP_AAP.md "Rename and attach credentials", docs/AIRGAP_PORTAL_QUICKSTART.md 3c.
+- Tests: `tests/test_aap_templates_vars.py` KeepAttached (existing template with another AAP credential: kept, nothing written for it, with overwrite or match; new template: the mapped one; a template without the field: replaced as before), `tests/test_snapmirror_page.py`.
+- **To set up:** nothing.
+
 ## 1.159.1 — 2026-12-06
 - **Report database on MariaDB (docs/REPORT_DATABASE.md "On MariaDB, or MySQL 8.0"):** MariaDB 10.5 or newer (RHEL 8/9 AppStream's 10.5 up to 11.x) works as well as MySQL 8.4, which stays the default and unchanged; so does MySQL 8.0 (`IMAGE=localhost/mysql:8.0`, tested 8.0.46).
   - `tools/report-db-setup.sh` finds MariaDB from the image's name or labels (`ENGINE=mariadb` to say it), then from the server's own `VERSION()`, and prints the engine and version. On MariaDB: collation `utf8mb4_unicode_ci` (`utf8mb4_0900_ai_ci` exists only from 11.4.5), the accounts with `mysql_native_password` (PyMySQL logs in with it), `MARIADB_ROOT_PASSWORD`, the client `mariadb` (11.x images have no `mysql`) else `mysql`, the health check `healthcheck.sh` else `mariadb-admin ping`. Older than 10.5 stops before the accounts. A missing MariaDB image prints the `docker.io/library/mariadb:<tag>` pull/save/load/tag steps.

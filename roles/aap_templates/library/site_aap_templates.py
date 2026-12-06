@@ -606,14 +606,21 @@ class Templates(object):
                         mdiff[SHOW[k]] = diff[SHOW[k]]
             have = [(int(c["id"]), c.get("name"), c.get("credential_type")) for c in self.all("job_templates/%d/credentials/" % int(t["id"]))]
             cfix, mcfix, kept = [], [], []         # per type: (to attach, to take off) - a type compared as a set (Codex)
+            held = []                               # 1.159.2: keep_attached - one of that type there stays, even with overwrite
             for (ti, tn), cs in sorted(by_type.items(), key=lambda x: str(x[0])):
                 want_ids = set(c[0] for c in cs)
                 add = [c for c in cs if not any(h[0] == c[0] for h in have)]
                 if not add:
                     continue
                 drop = [] if self.multi(tn) else [h for h in have if h[2] == ti and h[0] not in want_ids]
-                cfix.append((add, drop))
                 kind = next(k for k in kinds if any(c in self.creds[k] for c in cs))
+                if drop and kind in (e.get("keep_attached") or []):
+                    # the portal's own AAP credential (AAP - set up credentials attached it): never taken off, never
+                    # replaced by the mapped one - only a new template gets the mapped one
+                    held.append("credential %s: %s kept (a %s credential is there; the catalog keeps it on this template - "
+                                "keep_attached)" % (kind, ", ".join(h[1] for h in drop), tn))
+                    continue
+                cfix.append((add, drop))
                 diff["credential %s" % kind] = [", ".join(h[1] for h in drop) or "none", ", ".join(c[1] for c in add)]
                 if "credentials" in m:
                     # 1.79.19: match only adds - one of that type there (a template takes one) stays, said
@@ -623,6 +630,8 @@ class Templates(object):
                     else:
                         mcfix.append((add, []))
                         mdiff["credential %s" % kind] = diff["credential %s" % kind]
+            if held:
+                self.left_off[name] = "; ".join(filter(None, [self.left_off.get(name)] + held))
             if name in (self.p.get("needed") or []) and (SHOW["playbook"] in diff or SHOW["project"] in diff) and not self.p["overwrite"]:
                 self.refused.append(name)        # 1.83.0 (Codex P1, final pass): a step that runs another playbook - never wired
             # 1.83.1 (P2-1): its fixed Variables (a workflow step's: the plan var, the drift scan's settings) - one missing

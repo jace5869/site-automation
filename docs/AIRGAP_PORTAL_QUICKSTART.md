@@ -166,6 +166,8 @@ Each block below is one line for the template's Variables. Change the names to y
 {"aap_credential_attach": {"AAP - site portal": ["Site portal - deploy", "Site portal - check"]}, "aap_credential_replace_same_type": true}
 ```
 
+A later run of *AAP - set up job templates* keeps *AAP - site portal* on both templates (its output says *kept*).
+
 **3d. *AAP - set up portal actions*:**
 
 ```json

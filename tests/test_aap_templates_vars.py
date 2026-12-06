@@ -271,5 +271,77 @@ class WindowsInventory(unittest.TestCase):
         self.assertEqual(self.templates[0]["inventory"], 5)
 
 
+class KeepAttached(unittest.TestCase):
+    """1.159.2: keep_attached [aap] (Site portal - deploy / check): the portal's own AAP credential, attached by AAP - set up
+    credentials, stays on an existing template - never taken off for the mapped one, even with overwrite or match;
+    a new template gets the mapped one; other kinds are brought right as before."""
+    def setUp(self):
+        WindowsInventory.setUp(self)
+        self.catalog[:] = [{"name": "Portal", "playbook": "playbooks/site_portal_deploy.yml",
+                            "credentials": ["machine", "aap"], "keep_attached": ["aap"]},
+                           {"name": "Plain", "playbook": "playbooks/health_check.yml", "credentials": ["machine", "aap"]}]
+        self.rows["credentials"] = [{"id": 7, "name": "Linux machine", "credential_type": 1, "organization": 1},
+                                    {"id": 8, "name": "AAP reader", "credential_type": 9, "organization": 1},
+                                    {"id": 9, "name": "AAP - site portal", "credential_type": 9, "organization": 1},
+                                    {"id": 6, "name": "Old machine", "credential_type": 1, "organization": 1}]
+        self.attached = {}
+        self.params.update(credentials={"machine": "Linux machine", "aap": "AAP reader"}, inventory_windows="")
+
+    def call(self, method, path, body=None):
+        p = path.split("?")[0].strip("/")
+        if p.startswith("job_templates/") and p.endswith("/credentials"):
+            tid = int(p.split("/")[1])
+            if method == "GET":
+                return 200, {"results": [c for c in self.rows["credentials"] if c["id"] in self.attached.get(tid, [])]}
+            self.writes.append((method, p, body))
+            have = self.attached.setdefault(tid, [])
+            if body.get("disassociate"):
+                have.remove(body["id"])
+            else:
+                have.append(body["id"])
+            return 204, {}
+        return WindowsInventory.call(self, method, path, body)
+
+    setup_templates = WindowsInventory.setup_templates
+
+    def test_new_template_gets_the_mapped_one(self):
+        self.setup_templates()
+        self.assertEqual(sorted(self.attached[10]), [7, 8])
+        self.assertEqual(sorted(self.attached[11]), [7, 8])
+
+    def test_existing_template_keeps_its_aap_credential(self):
+        self.setup_templates()
+        for tid in (10, 11):
+            self.attached[tid] = [6, 9]           # another Machine, and the portal's own AAP credential
+        for params in (dict(overwrite=True), dict(match=["credentials"])):
+            self.attached[10], self.attached[11] = [6, 9], [6, 9]
+            self.writes.clear()
+            rows = self.setup_templates(check=True, **params)
+            self.assertEqual(self.writes, [])
+            portal = next(r for r in rows if r["name"] == "Portal")
+            self.assertIn("credential aap: AAP - site portal kept", portal.get("also", ""))
+            self.assertNotIn("credential aap", json.dumps(portal.get("diff") or {}))
+            rows = self.setup_templates(**params)
+            portal_writes = [w for w in self.writes if w[1] == "job_templates/10/credentials"]
+            self.assertNotIn(9, [w[2]["id"] for w in portal_writes])     # never taken off
+            self.assertNotIn(8, [w[2]["id"] for w in portal_writes])     # the mapped one never put on
+            if params.get("overwrite"):
+                self.assertEqual(sorted(self.attached[10]), [7, 9])      # machine (another kind) brought right
+                self.assertEqual(sorted(self.attached[11]), [7, 8])      # no keep_attached: replaced as before
+            else:                                                         # match only adds: one of a type there stays
+                self.assertEqual(sorted(self.attached[10]), [6, 9])
+                self.assertEqual(sorted(self.attached[11]), [6, 9])
+
+    def test_kept_alone_is_already_right(self):
+        self.setup_templates()
+        self.attached[10] = [7, 9]
+        self.writes.clear()
+        rows = self.setup_templates(overwrite=True, only=["Portal"])
+        self.assertEqual(self.writes, [])
+        portal = next(r for r in rows if r["name"] == "Portal")
+        self.assertEqual(portal.get("action"), "right")
+        self.assertIn("kept", portal.get("also", ""))
+
+
 if __name__ == "__main__":
     unittest.main()
