@@ -17,6 +17,7 @@ spaces.
 | [Site-Automation-AAP-Keycloak-Guide.pdf](../../guides/Site-Automation-AAP-Keycloak-Guide.pdf) | **AAP with Keycloak (CAC) login.** Containerized AAP behind STIG Manager's nginx with a Keycloak realm of its own, Active Directory users, login maps, tests, rollback and air-gapped setup | `docs/AAP_KEYCLOAK.md` |
 | [Site-Automation-AAP-Backup-Restore-Guide.pdf](../../guides/Site-Automation-AAP-Backup-Restore-Guide.pdf) | **AAP 2.7 air-gap restore runbook (1.143.0).** Printable offline operator procedure for the classified side: verify carry-over bundle checksums, install matching AAP 2.7 installer on a different hostname, restore, load custom EEs and collections, add the class-side execution node, sync `site-automation`, run setup jobs, variables to change on the new site, and deploy Site portal on the separate STIG Manager host | `docs/AAP_BACKUP_RESTORE_RUNBOOK.md` |
 | [Site-Automation-ServiceNow-Clone-Access-Guide.pdf](../../guides/Site-Automation-ServiceNow-Clone-Access-Guide.pdf) | **ServiceNow clone access guide.** Step-by-step setup of `svc_aap` on Linux (SSH key, locked-down `/etc/sudoers.d/svc_aap`, shared NFS backup ACLs) and MariaDB 10.6 (least-privilege PROD and DEV grants with escaped underscores, AAP custom credentials, `set up access` and `check access` jobs, optional remote TLS and `unix_socket` notes, troubleshooting) | `docs/SERVICENOW_CLONE_ACCESS.md` |
+| [Site-Automation-Airgap-Portal-Quickstart.pdf](../../guides/Site-Automation-Airgap-Portal-Quickstart.pdf) | **Air-gap quick start (1.159.1).** The report database and the site portal on an air-gapped STIG Manager server: the images (MySQL 8.4, MySQL 8.0 or MariaDB 10.5+, and the EE), `tools/report-db-setup.sh`, the AAP side, check and deploy, nginx Way A or Way C, the steps table | `docs/AIRGAP_PORTAL_QUICKSTART.md` |
 | [Site-Automation-New-Site-Checklist.pdf](../../guides/Site-Automation-New-Site-Checklist.pdf) | **New site checklist — Site portal (1.143.0).** One-page printable air-gap server-room sign-off sheet covering preflight, AAP/AD setup, read-only check first, 3-way proxy deploy (A/B/C), live verification, and manual Way A rollback command | `docs/SITE_PORTAL.md` |
 | [Service-Watch-Demo-AAP-ACT.pdf](../../guides/Service-Watch-Demo-AAP-ACT.pdf) | The service-watch demo: stop `nginx`/`stigman`, ACT finds the root cause, approve the fix | `docs/SERVICE_WATCH_DEMO.md` |
 | [ACT-Automated-Triage-Guide.pdf](../../guides/ACT-Automated-Triage-Guide.pdf) | What ACT is, how it works, setup, examples, AAP integration (ACT version: see the PDF's first page) | ACT-Linux docs |
@@ -51,6 +52,7 @@ for b in "ops_guide Site-Automation-Ops-Runbooks-Guide" "how_it_fits Site-Automa
          "report_share Site-Automation-Report-Share-Guide" "aap_keycloak Site-Automation-AAP-Keycloak-Guide" \
          "aap_backup_restore Site-Automation-AAP-Backup-Restore-Guide" \
          "servicenow_clone_access Site-Automation-ServiceNow-Clone-Access-Guide" \
+         "airgap_portal_quickstart Site-Automation-Airgap-Portal-Quickstart" \
          "guide ACT-Automated-Triage-Guide" "runbook ACT-AAP-2.7-Runbook" \
          "5ws ACT-5Ws-Leadership-Brief" "5ws_act ACT-5Ws-Standalone-Brief"; do
   set -- $b; python3 build_$1.py
@@ -87,6 +89,7 @@ python3 build_report_share.py
 python3 build_aap_keycloak.py
 python3 build_aap_backup_restore.py
 python3 build_servicenow_clone_access.py
+python3 build_airgap_portal_quickstart.py
 python3 build_guide.py
 ACT_LINUX_DIR=/opt/ACT python3 build_runbook.py
 python3 build_5ws.py

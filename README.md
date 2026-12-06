@@ -287,6 +287,7 @@ The guides, in the order a new site needs them: how it works and the setup first
 | [docs/APPROVED_COMMANDS.md](docs/APPROVED_COMMANDS.md) | how to pre-approve the commands ACT may run by itself, what can never be approved, and how to verify it |
 | [docs/ADDING_ACT.md](docs/ADDING_ACT.md) | adding ACT later (explain / diagnose / self-heal), model tiers (a worker model for the bulk, 1.137.0), and writing your own check |
 | [docs/SERVICE_WATCH_DEMO.md](docs/SERVICE_WATCH_DEMO.md) | the service-watch demo |
+| [docs/AIRGAP_PORTAL_QUICKSTART.md](docs/AIRGAP_PORTAL_QUICKSTART.md) | air-gap quick start: the report database (MySQL 8.4, MySQL 8.0 or MariaDB 10.5+) and the site portal on the STIG Manager server ([guides/Site-Automation-Airgap-Portal-Quickstart.pdf](guides/Site-Automation-Airgap-Portal-Quickstart.pdf)) |
 | [guides/](guides/) | **PDFs** of the guides (built by [docs/pdf/](docs/pdf/README.md)): the runbooks setup guide, the VM deploy guide, the service-watch demo, the ACT guides and leadership briefs |
 
 ## Layout
