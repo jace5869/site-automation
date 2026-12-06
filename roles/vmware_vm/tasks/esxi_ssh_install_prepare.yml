@@ -42,12 +42,16 @@
     _esx_lock_changed: []
     _esx_lock_lines: []
     _esx_lock_errors: []
+    _esx_leftover_errors: []
     _esx_ca_bundle: >-
       {%- set f = cert_install_ca_bundle | default('') | string | trim -%}
       {{ '' if not f else (f if f.startswith('/') else playbook_dir ~ '/' ~ (f[10:] if f.startswith('playbooks/') else f)) }}
 
 - name: VMware | a vCenter credential is attached
   ansible.builtin.include_tasks: credential.yml
+
+- name: ESXi SSH | lockdown an earlier run left off put back first (lockdown records on the share - SA-VMCERT-36)
+  ansible.builtin.include_tasks: esxi_ssh_lockdown_leftover.yml
 
 - name: ESXi SSH install | the approved certificates planned again (the same checks - still ready, or refused)
   site_vmware_esxi_ssh:

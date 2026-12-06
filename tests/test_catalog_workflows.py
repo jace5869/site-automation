@@ -278,14 +278,16 @@ class Builder(unittest.TestCase):
 
     Q = {"question_name": "Q", "variable": "v", "type": "text", "required": True}
     ROW = (200, {"results": [{"id": 7, "name": "W", "organization": 1, "survey_enabled": False}]})
+    BACK_ON = [(200, {"survey_enabled": True}), (200, {"spec": [{"variable": "v"}]})]      # 1.159.3: the read-back
 
     def test_survey_written_when_there_is_none(self):
         w = {"name": "W", "survey": [self.Q]}
-        s, api = self.sync(False, [(200, {}), self.ROW, (200, {}), (200, {})])
+        s, api = self.sync(False, [(200, {}), self.ROW, (200, {}), (200, {})] + self.BACK_ON)
         s.survey(7, w)
         self.assertEqual([c.args[:2] for c in api.call.call_args_list],
                          [("GET", "workflow_job_templates/7/survey_spec/"), ("GET", "workflow_job_templates/?name=W&page_size=200"),
-                          ("POST", "workflow_job_templates/7/survey_spec/"), ("PATCH", "workflow_job_templates/7/")])
+                          ("POST", "workflow_job_templates/7/survey_spec/"), ("PATCH", "workflow_job_templates/7/"),
+                          ("GET", "workflow_job_templates/7/"), ("GET", "workflow_job_templates/7/survey_spec/")])
         self.assertEqual(s.results[-1]["survey"], "survey added: v")
         self.assertTrue(s.wrote_survey)                       # review P2: the module says changed
 
@@ -295,7 +297,7 @@ class Builder(unittest.TestCase):
         w = {"name": "W", "survey": [self.Q, {"question_name": "M", "variable": "m", "type": "multiselect", "choices": ["a", "b"],
                                               "default": ["a", "b"], "required": False},
                                      {"question_name": "N", "variable": "n", "type": "integer", "min": 1, "default": 5, "required": True}]}
-        s, api = self.sync(False, [(200, {}), self.ROW, (200, {}), (200, {})])
+        s, api = self.sync(False, [(200, {}), self.ROW, (200, {}), (200, {})] + self.BACK_ON)
         s.survey(7, w)
         body = api.call.call_args_list[2].args[2]
         self.assertEqual((body["name"], body["description"]), ("", ""))
@@ -314,7 +316,7 @@ class Builder(unittest.TestCase):
         self.assertEqual(s.results[-1]["action"], "failed")
         self.assertIn("its survey NOT written", s.results[-1]["why"])
         self.assertEqual(s.out.get("1/survey/W"), "000000000000")
-        s2, api2 = self.sync(False, [(200, {}), self.ROW, (200, {}), (200, {})], out=dict(s.out))
+        s2, api2 = self.sync(False, [(200, {}), self.ROW, (200, {}), (200, {})] + self.BACK_ON, out=dict(s.out))
         s2.survey(7, w, False)                                 # unchanged, no overwrite: written all the same
         self.assertEqual(s2.results[-1]["survey"], "survey added: v")
         self.assertNotIn("1/survey/W", s2.out)
@@ -330,7 +332,8 @@ class Builder(unittest.TestCase):
         """1.159.3 (no manual steps): an existing workflow's survey gets the catalog's MISSING questions added - as the job
         templates' surveys do - every question there kept as it is, never one changed or taken off; Check says would add."""
         w = {"name": "W", "survey": [self.Q, {"question_name": "Turn lockdown off for the run?", "variable": "lock", "type": "multiplechoice",
-                                              "choices": ["false", "true"], "default": "false", "required": False}]}
+                                              "choices": ["false", "true"], "default": "false", "required": False,
+                                              "append_to_existing": True}]}
         on = (200, {"results": [{"id": 7, "name": "W", "organization": 1, "survey_enabled": True}]})
         theirs = [{"variable": "other", "type": "text", "question_name": "Theirs"},
                   {"variable": "v", "type": "text", "question_name": "Q as the site changed it", "required": False}]
@@ -389,34 +392,68 @@ class Builder(unittest.TestCase):
         """1.159.3 gate P2: a question added to a survey there is never required - an existing launch or schedule that does
         not know it keeps working; the catalog's default answers it."""
         w = {"name": "W", "survey": [self.Q, {"question_name": "Turn lockdown off for the run?", "variable": "vmware_esxi_lockdown_off_for_run",
-                                              "type": "multiplechoice", "choices": ["false", "true"], "default": "false", "required": True},
+                                              "type": "multiplechoice", "choices": ["false", "true"], "default": "false", "required": True,
+                                              "append_to_existing": True},
                                      {"question_name": "R", "variable": "r", "type": "text", "required": True}]}
         on = (200, {"results": [{"id": 7, "name": "W", "organization": 1, "survey_enabled": True}]})
         s, api = self.sync(False, [(200, {"spec": [dict(self.Q)]}), on, (200, {})])
         s.survey(7, w, False)
         body = api.call.call_args_list[-1].args[2]
         added = body["spec"][1:]
-        self.assertEqual([q["variable"] for q in added], ["vmware_esxi_lockdown_off_for_run", "r"])
-        self.assertEqual([q["required"] for q in added], [False, False])
+        self.assertEqual([q["variable"] for q in added], ["vmware_esxi_lockdown_off_for_run"])     # r: not marked, never added
+        self.assertEqual([q["required"] for q in added], [False])
+        self.assertIn("it has no question r", s.results[-1]["survey"])
         self.assertEqual(added[0]["default"], "false")
         self.assertEqual(body["spec"][0], dict(self.Q))         # the question there untouched
 
     def test_1593_failed_add_sets_no_marker_and_never_turns_a_survey_on(self):
         """1.159.3 gate P2: an add that AAP refuses (HTTP 500) on a survey switched off leaves no retry marker, and the next
-        run never turns that survey on (overwrite off); a marker left from before is cleared after a successful add."""
+        run never turns that survey on (overwrite off)."""
         w = {"name": "W", "survey": [self.Q, {"question_name": "L", "variable": "lock", "type": "multiplechoice",
-                                              "choices": ["false", "true"], "default": "false", "required": False}]}
+                                              "choices": ["false", "true"], "default": "false", "required": False,
+                                              "append_to_existing": True}]}
         s, api = self.sync(False, [(200, {"spec": [dict(self.Q)]}), self.ROW, (500, {"error": "boom"})])
         s.survey(7, w, False)
         self.assertEqual(s.results[-1]["action"], "failed")
         self.assertNotIn("1/survey/W", s.out)
-        # the next run, a marker there all the same (an older run): the question added, the survey NOT turned on, marker gone
-        s2, api2 = self.sync(False, [(200, {"spec": [dict(self.Q)]}), self.ROW, (200, {})], out={"1/survey/W": "000000000000"})
+        s2, api2 = self.sync(False, [(200, {"spec": [dict(self.Q)]}), self.ROW, (200, {})], out=dict(s.out))
         s2.survey(7, w, False)
         self.assertEqual([c.args[0] for c in api2.call.call_args_list], ["GET", "GET", "POST"])
         self.assertIn("added lock", s2.results[-1]["survey"])
         self.assertIn("its survey is off", s2.results[-1]["survey"])
-        self.assertNotIn("1/survey/W", s2.out)
+
+    def test_1593_only_questions_marked_append_to_existing_are_added(self):
+        """1.159.3 gate 2 P2: a workflow's survey there gets only a catalog question marked append_to_existing - another
+        missing one (a retention the job templates give, default 5) is said, never added."""
+        age = {"question_name": "Older than (days)?", "variable": "vm_snapshot_cleanup_age_days", "type": "integer", "default": 5, "required": False}
+        w = {"name": "W", "survey": [self.Q, age]}
+        on = (200, {"results": [{"id": 7, "name": "W", "organization": 1, "survey_enabled": True}]})
+        s, api = self.sync(False, [(200, {"spec": [dict(self.Q)]}), on])
+        s.survey(7, w, False)
+        self.assertEqual([c.args[0] for c in api.call.call_args_list], ["GET", "GET"])
+        self.assertIn("it has no question vm_snapshot_cleanup_age_days", s.results[-1]["survey"])
+        wf = next(x for x in WFS if x["name"] == "ESXi certificate install over SSH, with an approval")
+        marked = [q["variable"] for x in WFS for q in x.get("survey") or [] if q.get("append_to_existing")]
+        self.assertEqual(marked, ["vmware_esxi_lockdown_off_for_run"])          # the catalog marks the lockdown question only
+        self.assertIn("vmware_esxi_lockdown_off_for_run", [q["variable"] for q in wf["survey"]])
+
+    def test_1593_marker_kept_until_the_survey_is_on(self):
+        """1.159.3 gate 2 P2: the survey made, its enable PATCH refused (HTTP 500): the marker stays; the next run turns it on
+        and clears the marker only once it reads back on - a read back still off keeps it."""
+        w = {"name": "W", "survey": [self.Q]}
+        s, api = self.sync(False, [(200, {}), self.ROW, (200, {}), (500, {"error": "boom"})])
+        s.survey(7, w)
+        self.assertEqual(s.out.get("1/survey/W"), "000000000000")
+        spec = (200, {"spec": [dict(self.Q)]})
+        s2, api2 = self.sync(False, [spec, self.ROW, (200, {}), (200, {"survey_enabled": False})], out=dict(s.out))
+        s2.survey(7, w, False)
+        self.assertIn(("PATCH", "workflow_job_templates/7/", {"survey_enabled": True}), [c.args for c in api2.call.call_args_list])
+        self.assertEqual(s2.out.get("1/survey/W"), "000000000000")               # still off when read back: kept
+        self.assertIn("still off", s2.results[-1]["survey"])
+        s3, api3 = self.sync(False, [spec, self.ROW, (200, {})] + self.BACK_ON, out=dict(s2.out))
+        s3.survey(7, w, False)
+        self.assertNotIn("1/survey/W", s3.out)
+        self.assertIn("its survey turned on", s3.results[-1]["survey"])
 
     def test_1593_unreadable_survey_of_a_workflow_left_as_it_is_sets_no_marker(self):
         """1.159.3: a hand-edited workflow (write False) whose survey cannot be read (HTTP 500) gets no retry marker - the
@@ -437,9 +474,9 @@ class Builder(unittest.TestCase):
         s.survey(7, w, False)
         self.assertIn("its survey is off", s.results[-1]["survey"])
         self.assertFalse(s.wrote_survey)
-        s, api = self.sync(False, [(200, {"spec": [dict(self.Q)]}), self.ROW, (200, {})], overwrite=True)
+        s, api = self.sync(False, [(200, {"spec": [dict(self.Q)]}), self.ROW, (200, {})] + self.BACK_ON, overwrite=True)
         s.survey(7, w, True)
-        self.assertEqual(api.call.call_args_list[-1].args, ("PATCH", "workflow_job_templates/7/", {"survey_enabled": True}))
+        self.assertEqual(api.call.call_args_list[2].args, ("PATCH", "workflow_job_templates/7/", {"survey_enabled": True}))
         self.assertTrue(s.wrote_survey)
 
     def test_survey_check_and_new(self):

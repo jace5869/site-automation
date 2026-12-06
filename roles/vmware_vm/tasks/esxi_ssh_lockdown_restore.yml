@@ -1,0 +1,65 @@
+---
+# 1.159.3: lockdown put back to NORMAL through vCenter, PER HOST (one module run each, retried: one that dies never takes the
+# others with it), for _esx_restore_items (lockdown records: {name, vcenter, vc_uuid, host_uuid, file, run, job}). Each host is
+# found by its name under the picked vCenter AND the recorded vCenter instance UUID and host UUID - another host of the name is
+# refused (SA-VMCERT-33), never "already normal". A record is removed from the share only after its host read back normal.
+# Out: _esx_restore_out = one {name, vcenter, file, ok, line, error} per item, in order. Never fails on its own.
+# Called by esxi_ssh_lockdown_back.yml (the run's own hosts) and esxi_ssh_lockdown_leftover.yml (an earlier run's).
+- name: "ESXi SSH | lockdown back to normal, host by host, read back (retried){{ ' - DRY RUN' if ansible_check_mode else '' }}"
+  site_vmware_esxi_ssh:
+    action: lockdown
+    items: "{{ [item | combine({'off': false})] }}"
+    vcenters: "{{ (vmware_vcenters | replace(',', ' ')).split() if vmware_vcenters is string else vmware_vcenters }}"
+    validate_certs: "{{ vmware_validate_certs | bool }}"
+  register: _esx_restore_try
+  retries: "{{ vmware_esxi_lockdown_back_retries | default(3) | int }}"
+  delay: "{{ vmware_esxi_lockdown_back_delay | default(10) | int }}"
+  until: >-
+    ((_esx_restore_try.lockdown | default([{}]))[0].status | default('')) in ['back on (normal)', 'already normal']
+    or ((_esx_restore_try.lockdown | default([{}]))[0].status | default('')).startswith('would')
+    or 'SA-VMCERT-33' in ((_esx_restore_try.lockdown | default([{}]))[0].error | default(''))
+  failed_when: false
+  loop: "{{ _esx_restore_items | default([]) }}"
+  loop_control:
+    label: "{{ item.name }} ({{ item.vcenter }})"
+
+- name: ESXi SSH | what each host said
+  ansible.builtin.set_fact:
+    _esx_restore_out: >-
+      {%- set res = _esx_restore_try.results | default([]) -%}
+      {%- set out = [] -%}
+      {%- for h in _esx_restore_items | default([]) -%}
+      {%-   set t = res[loop.index0] if loop.index0 < res | length else {} -%}
+      {%-   set r = (t.lockdown | default([{}]))[0] -%}
+      {%-   set st = r.status | default('') -%}
+      {%-   set where = ' in vCenter ' ~ (r.vcenter | default('') or h.vcenter) -%}
+      {%-   set why = r.error | default('') or (t.msg | default('no result from vCenter')) -%}
+      {%-   if st == 'back on (normal)' -%}
+      {%-     set _ = out.append({'name': h.name, 'vcenter': h.vcenter, 'file': h.file | default(''), 'ok': true, 'error': '', 'line': h.name ~ ' | off -> back on (normal)' ~ where}) -%}
+      {%-   elif st == 'already normal' -%}
+      {%-     set _ = out.append({'name': h.name, 'vcenter': h.vcenter, 'file': h.file | default(''), 'ok': true, 'error': '', 'line': h.name ~ ' | normal (not changed by the run)' ~ where}) -%}
+      {%-   elif st.startswith('would') -%}
+      {%-     set _ = out.append({'name': h.name, 'vcenter': h.vcenter, 'file': h.file | default(''), 'ok': false, 'error': '', 'line': h.name ~ ' | would put lockdown back (normal)' ~ where}) -%}
+      {%-   else -%}
+      {%-     set fix = '' if 'SA-VMCERT-' in why else ' - SA-VMCERT-34: put it back by hand: vSphere Client > the host > Configure > System > Security Profile > Lockdown Mode > Edit > Normal' -%}
+      {%-     set _ = out.append({'name': h.name, 'vcenter': h.vcenter, 'file': h.file | default(''), 'ok': false,
+                                  'error': h.name ~ ' (vCenter ' ~ h.vcenter ~ '): LOCKDOWN NOT PUT BACK - ' ~ why ~ fix,
+                                  'line': h.name ~ ' | LOCKDOWN NOT PUT BACK' ~ where ~ ' - ' ~ why ~ fix}) -%}
+      {%-   endif -%}
+      {%- endfor -%}
+      {{ out }}
+
+- name: ESXi SSH | the records of the hosts read back normal removed from the share
+  site_vmware_esxi_ssh_share:
+    action: lock_clear
+    dest: "{{ _esx_dir }}"
+    auth: "{{ vmware_cert_dir_auth }}"
+    encrypt: "{{ vmware_cert_dir_encrypt | bool }}"
+    port: "{{ vmware_cert_dir_port | int }}"
+    items: >-
+      {%- set out = [] -%}
+      {%- for r in _esx_restore_out if r.ok and r.file -%}{%- set _ = out.append({'file': r.file}) -%}{%- endfor -%}
+      {{ out }}
+  register: _esx_restore_clr
+  failed_when: false
+  when: _esx_restore_out | selectattr('ok') | selectattr('file') | list | length > 0 and not ansible_check_mode

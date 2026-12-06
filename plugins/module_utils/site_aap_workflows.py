@@ -376,15 +376,19 @@ class Sync(object):
     def survey(self, oid, w, write=True, add_missing=False):
         qs = [survey_question(q) for q in w.get("survey") or []]
         names = ", ".join(q["variable"] for q in qs)
+        # 1.159.3: only a question the catalog marks append_to_existing is added to a survey there (it is safe unanswered:
+        # the lockdown question, default 'false'); any other missing one is said, never added (a workflow's own answers -
+        # e.g. a retention its job templates give - must not get a survey default in their place)
+        appendable = set(str(q.get("variable")) for q in w.get("survey") or [] if q.get("append_to_existing"))
         last = self.results[-1]
         if oid is None or oid < 0:
             last["survey"] = "would add its survey: %s" % names
             return
         path = "workflow_job_templates/%d/" % oid
-        # a survey this job could not write before (said then) is written now, without overwrite
+        # a survey this job could not finish making before (said then: the marker) is made - and turned on - now, without
+        # overwrite; the marker stays until the survey is read back there AND on (1.159.3)
         pending = "%d/survey/%s" % (self.org_id, w["name"])
-        turn_on = write                     # 1.159.3: a survey is turned on only when the job makes it (or overwrite) - never by the
-        write = write or pending in self.out    # retry marker: a person's "off" stays off
+        write = write or pending in self.out
         appending = False
         try:
             code, have = self.api.call("GET", path + "survey_spec/")
@@ -393,26 +397,34 @@ class Sync(object):
             enabled = bool(((self.by_name("workflow_job_templates", w["name"]) or [{}])[0]).get("survey_enabled"))
             if (have or {}).get("spec"):
                 got = sorted(str(q.get("variable")) for q in have.get("spec") or [])
-                miss = [q["variable"] for q in qs if q["variable"] not in got]
+                # add_missing (the deferred workflow's own path, 1.107.0): every missing question as the catalog has it
+                miss = [q["variable"] for q in qs if q["variable"] not in got and (add_missing or q["variable"] in appendable)]
+                kept = [q["variable"] for q in qs if q["variable"] not in got and q["variable"] not in miss]
                 said = []
-                if miss:                        # 1.159.3: always (add_missing kept for the callers)
+                if miss:
                     # 1.159.3: an added question is never required (a launch or a schedule that does not know it keeps
                     # working): the catalog's default answers it - lockdown: 'false'
-                    added = [dict(q, required=False) for q in qs if q["variable"] in miss]
+                    added = [q if add_missing else dict(q, required=False) for q in qs if q["variable"] in miss]
                     appending = True
                     self.write("POST", path + "survey_spec/", dict(have, spec=have["spec"] + added))
                     appending = False
                     self.wrote_survey = not self.check
                     said.append(("would add " if self.check else "added ") + ", ".join(miss))
-                if not self.check:
-                    self.out.pop(pending, None)  # 1.159.3: a survey there (and its questions added): no retry marker left
+                if kept:
+                    said.append("its survey is yours, left as it is: it has no question %s (docs/WORKFLOWS_AND_SCHEDULES.md)" % ", ".join(kept))
                 if not enabled:
-                    if turn_on:
+                    if write:
                         self.write("PATCH", path, {"survey_enabled": True})
                         self.wrote_survey = not self.check
                         said.append(("would turn its survey on" if self.check else "its survey turned on"))
+                        enabled = self.check or self.survey_on(path)
                     else:
                         said.append("its survey is off: turn it on (the workflow > Survey), or %s: true turns it on" % self.overwrite_name)
+                if not self.check and pending in self.out:
+                    if enabled:
+                        self.out.pop(pending, None)            # made and on, read back: done
+                    else:
+                        said.append("its survey is still off (read back): the next Run turns it on")
                 if said:
                     last["survey"] = "; ".join(said)
                 return
@@ -424,6 +436,8 @@ class Sync(object):
             self.write("PATCH", path, {"survey_enabled": True})
             self.wrote_survey = not self.check
             if not self.check:
+                if not self.survey_on(path):
+                    raise RuntimeError("its survey was written but reads back off")
                 self.out.pop(pending, None)
             last["survey"] = ("would add its survey: %s" if self.check else "survey added: %s") % names
         except RuntimeError as ex:
@@ -433,6 +447,14 @@ class Sync(object):
             self.results.append({"kind": "survey", "name": w["name"], "action": "failed", "diff": {},
                                  "why": "the workflow is there, its survey NOT written (the next Run writes it): %s" % str(ex)[:300]})
             self.problems.append("workflow %r: its survey was not written: %s" % (w["name"], str(ex)[:300]))
+
+    def survey_on(self, path):
+        """1.159.3: the workflow read back - its survey on and its spec there."""
+        code, row = self.api.call("GET", path)
+        if code != 200 or not (row or {}).get("survey_enabled"):
+            return False
+        code, spec = self.api.call("GET", path + "survey_spec/")
+        return code == 200 and bool((spec or {}).get("spec"))
 
 
 def survey_question(q):

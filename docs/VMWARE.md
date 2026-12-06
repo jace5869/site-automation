@@ -2126,9 +2126,16 @@ CN = FQDN and SAN = FQDN, short name, IP - the host answers a CSR without the na
   **Host.Config.Settings** on the host - SSH itself needs Host.Config.NetService) right before SSH is turned on, and
   put back to **normal** at the end of the run - after SSH off, also when the run fails or a host cannot be reached - and
   read back. Each host says `LOCKDOWN | <host> | off for the run -> back on (normal) in vCenter <vc>`. Lockdown is
-  **always** put back (1.159.3): the hosts are recorded with the vCenter they were picked under **before** lockdown is
-  turned off (a turn-off cut short still has its restore), one entry per host (the same host name under two vCenters: each
-  through its own vCenter); a host that fails in the SSH step, or a verification step that fails, never ends the job
+  **always** put back (1.159.3): **before** lockdown is turned off, each host is written to the share as a **lockdown
+  record** (`<share>/lockdown-restore/`: the host, the vCenter it was picked under, the vCenter's instance UUID, the host's
+  UUID, the run) and read back - one per host (the same host name under two vCenters: two records). The end of the run puts
+  each back **host by host, with a retry** (`vmware_esxi_lockdown_back_retries`, `_delay`), acts only on the host whose
+  recorded vCenter and host UUID match (another host behind the name: refused, `SA-VMCERT-33`), and removes the record once
+  the host reads back normal. A run that dies anyway (a killed worker, a lost execution node) leaves its records: **every**
+  run of the three ESXi jobs over SSH starts by putting such leftovers back - `LOCKDOWN LEFTOVER | <host> | ... [SA-VMCERT-36]`
+  (a record younger than `vmware_esxi_lockdown_leftover_minutes`, default 180, may belong to a run still going: left, said).
+  When port 443 serves the new certificate but vCenter will not reconnect the host, the old certificate is put back over SSH,
+  the services restarted, the host reconnected, then lockdown put back (`SA-VMCERT-37`); a host that fails in the SSH step, or a verification step that fails, never ends the job
   before the restore - the job fails at the end with the reason. Settings the job would trip on later are checked before
   anything is changed (`SA-VMCERT-35`: `vmware_cert_csr_fields` must be a mapping; `vmware_cert_install_host_tls_map`
   ports whole numbers - `https` is refused). A host it could not put back:
@@ -2309,13 +2316,15 @@ PUT BACK | esx02.corp.example.mil | installed, but after 300 s port 443 does not
 | `vmware_cert_install_host_wait` / `host_port` / `host_tls_map` | `300` / `443` / `{}` | the verification: seconds, the port, where to read it instead (a NAT, a lab) |
 | `vmware_cert_install_trust_check` / `cert_install_ca_bundle` / `cert_install_min_days` / `cert_install_fewer_names` / `vmware_cert_install_verify_name` | as the install workflow | the certificate checks |
 
-### Troubleshooting (`SA-VMCERT-25`..`SA-VMCERT-35`, and the codes shared with the other certificate jobs)
+### Troubleshooting (`SA-VMCERT-25`..`SA-VMCERT-37`, and the codes shared with the other certificate jobs)
 
 | Code | Meaning | One-line fix |
 |---|---|---|
 | `SA-VMCERT-25` | The host is in lockdown mode (normal or strict), or vCenter did not report its lockdown state (refused either way, whatever `vmware_esxi_ssh_manage`) | Add the Machine credential's account to the host's Exception Users, or answer **Turn lockdown off for the run?** `true` (normal lockdown only; strict is never changed) |
 | `SA-VMCERT-34` | Lockdown could not be turned off for the run, or was NOT put back to normal at the end (the change did not hold when read back) | Put it back by hand at once: vSphere Client > the host > Configure > System > Security Profile > Lockdown Mode > Edit > Normal; give the VMware vCenter account Host.Config.Settings |
 | `SA-VMCERT-35` | A setting is not in the form the job needs - checked before anything is changed: `vmware_cert_csr_fields` is not a mapping (e.g. a string `O=Example`), or a `vmware_cert_install_host_tls_map` entry has a port that is not a whole number 1-65535 (e.g. `port: https`) | Correct it in the survey or the Variables (`vmware_cert_csr_fields: {organization: Example Org, country: US}`; `vmware_cert_install_host_tls_map: {esx01.corp.example.mil: {host: 192.0.2.10, port: 443}}`) and run again |
+| `SA-VMCERT-36` | Lockdown left off by an earlier run (it died before its end put lockdown back) was put back to normal at the start of this run, from its record on the share (`lockdown-restore/`) | Nothing to do for the host; look at why that run died (its AAP job number is on the line) |
+| `SA-VMCERT-37` | Port 443 served the new certificate, but vCenter would not reconnect the host with it: the old certificate was put back over SSH, the services restarted, the host reconnected, lockdown put back | Check that vCenter trusts the issuer (the CA chain in vCenter's trusted roots), then run the workflow again |
 | `SA-VMCERT-26` | The SSH step failed: the login, the connection, a script that ended without a status (the host is then inspected), or vCenter gave no SSH service state | Attach the Machine credential (root, its password or key); keep `vmware_esxi_ssh_manage` on (or SSH on); open TCP 22 from the execution nodes; `vmware_esxi_ssh_address_map` when the name does not resolve |
 | `SA-VMCERT-27` | The staged key is gone from the host (removed, or lost at a reboot before `auto-backup.sh` ran) | Run **VMware - ESXi CSR over SSH** again and have the PKI issue a new certificate; nothing was changed on the host |
 | `SA-VMCERT-28` | The staged key does not match the certificate's public key | Run the CSR job again (or install the certificate issued for this key); nothing was changed on the host |

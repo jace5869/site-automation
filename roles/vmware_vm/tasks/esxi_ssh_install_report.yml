@@ -55,7 +55,8 @@
           {%-     set _ = out.update({r.name: {'status': 'installed', 'code': '', 'line': 'INSTALLED | ' ~ r.name ~ ' | serial ' ~ r.cert.serial ~ ', expires ' ~ r.cert.not_after ~ ', sha256 ' ~ r.cert.sha256 ~ ' | ' ~ (o.done | join('; ')) ~ ' | backup rui.crt/rui.key.' ~ stamp ~ '.bak kept on the host | ' ~ ('staged key removed' if f.status == 'cleaned' else 'staged key NOT removed (' ~ (f.detail or f.status) ~ '): remove ' ~ r.key_path ~ ' by hand')}}) -%}
           {%-   elif o.action == 'put_back' or (o.action == 'inspect' and f.status in ['put_back', 'put_back_unsaved', 'put_back_failed', 'no_backup', 'inconsistent_no_backup', 'not_serving', 'wrong_host', 'unreachable', 'error']) -%}
           {%-     if f.status == 'put_back' and b.status | default('') == 'verified' -%}
-          {%-       set _ = out.update({r.name: {'status': 'failed', 'code': 'SA-VMCERT-29', 'line': 'PUT BACK | ' ~ r.name ~ ' | ' ~ o.reason ~ ' | the old certificate is back (' ~ (b.done | join('; ')) ~ ') | the staged key stays for another try [SA-VMCERT-29]'}}) -%}
+          {%-       set pcode = o.code if o.code | default('') == 'SA-VMCERT-37' else 'SA-VMCERT-29' -%}
+          {%-       set _ = out.update({r.name: {'status': 'failed', 'code': pcode, 'line': 'PUT BACK | ' ~ r.name ~ ' | ' ~ o.reason ~ ' | the old certificate is back (' ~ (b.done | join('; ')) ~ ') | the staged key stays for another try [' ~ pcode ~ ']'}}) -%}
           {%-     else -%}
           {%-       set why = ('auto-backup.sh failed or is missing during the put-back: a reboot brings the failed pair back' if f.status == 'put_back_unsaved' else ('the put-back ran, but ' ~ (b.reason | default('the host did not come back'))) if f.status == 'put_back' else ('a rename failed during the put-back: ' ~ (f.vars.files | default('rui.crt/rui.key')) ~ ' left as they are, nothing restarted' if f.status == 'put_back_failed' else ('the live pair matches but port 443 does not serve it (' ~ (f.vars.served_sha256 | default('nothing')) ~ ') and it is not the new pair: nothing put back' if f.status == 'not_serving' else 'the put-back: ' ~ (f.detail or f.status)))) -%}
           {%-       set _ = out.update({r.name: {'status': 'failed', 'code': 'SA-VMCERT-30', 'line': 'FAILED | ' ~ r.name ~ ' | ' ~ o.reason ~ ' | ' ~ why ~ ' | ' ~ manual ~ ' [SA-VMCERT-30]'}}) -%}
@@ -144,7 +145,7 @@
       {%- for s in _esx_ssh_off.ssh | default([]) if s.status == 'failed' and (_esx_finished | default({}))[s.name].vars.ssh_off | default('') == 'host' -%}
       {%-   set _ = out.append('SSH | ' ~ s.name ~ ' | vCenter could not confirm; the host was told to turn SSH off itself (vim-cmd hostsvc/disable_ssh) as its last command') -%}
       {%- endfor -%}
-      {%- for l in _esx_lock_lines | default([]) -%}{%- set _ = out.append(l) -%}{%- endfor -%}
+      {%- for l in (_esx_leftover_lines | default([])) + (_esx_lock_lines | default([])) -%}{%- set _ = out.append(l) -%}{%- endfor -%}
       {%- if _esx_verify_error | default('') -%}
       {%-   set _ = out.append('FAILED | the verification (play 3): ' ~ _esx_verify_error) -%}
       {%- endif -%}
@@ -169,7 +170,7 @@
       {%- for s in _esx_ssh_off.ssh | default([]) if s.status == 'failed' -%}
       {%-   set _ = out.append(s.name ~ ': SSH still on - ' ~ s.error) -%}
       {%- endfor -%}
-      {%- for e in _esx_lock_errors | default([]) -%}{%- set _ = out.append(e) -%}{%- endfor -%}
+      {%- for e in (_esx_lock_errors | default([])) + (_esx_leftover_errors | default([])) -%}{%- set _ = out.append(e) -%}{%- endfor -%}
       {%- if _esx_verify_error | default('') -%}
       {%-   set _ = out.append(_esx_verify_error) -%}
       {%- endif -%}

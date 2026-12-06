@@ -26,6 +26,7 @@
     _esx_lock_changed: []
     _esx_lock_lines: []
     _esx_lock_errors: []
+    _esx_leftover_errors: []
 
 - name: ESXi SSH CSR | the run's name (the folder on the share, the key file on the host)
   ansible.builtin.set_fact:
@@ -82,6 +83,9 @@
     auth: "{{ vmware_cert_dir_auth }}"
     encrypt: "{{ vmware_cert_dir_encrypt | bool }}"
     port: "{{ vmware_cert_dir_port | int }}"
+
+- name: ESXi SSH | lockdown an earlier run left off put back first (lockdown records on the share - SA-VMCERT-36)
+  ansible.builtin.include_tasks: esxi_ssh_lockdown_leftover.yml
 
 - name: "ESXi SSH CSR | each host in vCenter: connected, lockdown off, the SSH service, the names its certificate must carry{{ ' - DRY RUN' if ansible_check_mode else '' }}"
   site_vmware_esxi_ssh:

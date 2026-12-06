@@ -1,0 +1,68 @@
+---
+# 1.159.3: EVERY run of the three ESXi jobs over SSH starts here (after the share and the vCenter credential, before any
+# host is read): a lockdown record an earlier run left on the share (<share>/lockdown-restore/ - the run died before its end
+# put lockdown back) is put back now, host by host with a retry, by the recorded vCenter and host UUID; the record removed
+# once the host read back normal. Line: LOCKDOWN LEFTOVER | <host> | ... [SA-VMCERT-36]. A record younger than
+# vmware_esxi_lockdown_leftover_minutes (a run that may still be going) is left for its run, said. One it cannot put back:
+# FAILED | <host> | LOCKDOWN LEFTOVER NOT PUT BACK ... [SA-VMCERT-34] - the record stays for the next run; the CSR and install
+# jobs fail at their end with it. Never stops the run here.
+- name: ESXi SSH | lockdown records an earlier run left on the share
+  site_vmware_esxi_ssh_share:
+    action: lock_list
+    dest: "{{ _esx_dir }}"
+    auth: "{{ vmware_cert_dir_auth }}"
+    encrypt: "{{ vmware_cert_dir_encrypt | bool }}"
+    port: "{{ vmware_cert_dir_port | int }}"
+  register: _esx_left_list
+  failed_when: false
+  check_mode: false
+
+- name: ESXi SSH | the leftover records old enough to be put back (younger ones are left for their run)
+  ansible.builtin.set_fact:
+    _esx_restore_items: >-
+      {%- set out = [] -%}
+      {%- for r in _esx_left_list.records | default([]) if not r.bad and r.age_minutes | int >= vmware_esxi_lockdown_leftover_minutes | default(180) | int -%}
+      {%-   set _ = out.append(r) -%}
+      {%- endfor -%}
+      {{ out }}
+    _esx_left_young: >-
+      {%- set out = [] -%}
+      {%- for r in _esx_left_list.records | default([]) if not r.bad and r.age_minutes | int < vmware_esxi_lockdown_leftover_minutes | default(180) | int -%}
+      {%-   set _ = out.append('LOCKDOWN RECORD | ' ~ r.name ~ ' | of ' ~ r.run ~ ', ' ~ r.age_minutes ~ ' min old: left for its run (put back by a run after '
+                               ~ (vmware_esxi_lockdown_leftover_minutes | default(180)) ~ ' min - vmware_esxi_lockdown_leftover_minutes)') -%}
+      {%- endfor -%}
+      {%- for r in _esx_left_list.records | default([]) if r.bad -%}
+      {%-   set _ = out.append('LOCKDOWN RECORD | ' ~ r.file ~ ' | not readable - look at it on the share (lockdown-restore/)') -%}
+      {%- endfor -%}
+      {%- if _esx_left_list.failed | default(false) -%}
+      {%-   set _ = out.append('LOCKDOWN RECORD | the share | could not be read for leftover lockdown records: ' ~ (_esx_left_list.msg | default(''))) -%}
+      {%- endif -%}
+      {{ out }}
+    _esx_restore_out: []
+
+- name: ESXi SSH | an earlier run's leftover lockdown put back, host by host
+  ansible.builtin.include_tasks: esxi_ssh_lockdown_restore.yml
+  when: _esx_restore_items | length > 0
+
+- name: ESXi SSH | the leftover lines
+  ansible.builtin.set_fact:
+    _esx_leftover_lines: "{{ _esx_left_lines + _esx_left_young }}"
+    _esx_leftover_errors: "{{ _esx_restore_out | selectattr('error') | map(attribute='error') | map('regex_replace', '^', 'leftover ') | list }}"
+  vars:
+    _esx_left_lines: >-
+      {%- set out = [] -%}
+      {%- for r in _esx_restore_out -%}
+      {%-   set src = _esx_restore_items[loop.index0] -%}
+      {%-   set src_txt = ' (left by ' ~ src.run ~ ', AAP job ' ~ (src.job or '?') ~ ', ' ~ src.time ~ ')' -%}
+      {%-   if r.error -%}
+      {%-     set _ = out.append('FAILED | ' ~ r.line ~ ' - a LEFTOVER' ~ src_txt ~ ' [SA-VMCERT-34]') -%}
+      {%-   else -%}
+      {%-     set _ = out.append('LOCKDOWN LEFTOVER | ' ~ r.line ~ src_txt ~ ' [SA-VMCERT-36]') -%}
+      {%-   endif -%}
+      {%- endfor -%}
+      {{ out }}
+
+- name: ESXi SSH | lockdown left off by an earlier run (SA-VMCERT-36)
+  ansible.builtin.debug:
+    msg: "{{ _esx_leftover_lines }}"
+  when: _esx_leftover_lines | length > 0

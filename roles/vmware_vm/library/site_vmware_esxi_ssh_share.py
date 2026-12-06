@@ -21,8 +21,13 @@ description:
   - C(read_inbox) - every certificate in the inbox, matched by public key to a pending host; verified (key, names, validity,
     chain from the inbox files, ca_bundle); the ones matching no pending key listed (SA-VMCERT-32), never installed.
   - C(mark) - items ({run, host, status, note, installed_sha256}) - a run's host entry updated (installed, replaced, failed).
+  - C(lock_record) - 1.159.3: items ({name, vcenter, vc_uuid, host_uuid, host_moid, run, job}) - one file per host in
+    <dest>/lockdown-restore/ written BEFORE the job turns its lockdown off: a run that dies (a killed worker, a lost
+    execution node) leaves the record, and the next run of any ESXi job over SSH puts lockdown back. Check mode writes nothing.
+  - C(lock_list) - every record there, with its age in minutes.
+  - C(lock_clear) - items ({file}) - the records removed (only after the host's lockdown read back normal).
 options:
-  action: {description: check_access, pending, write_run, read_inbox or mark., type: str, choices: [check_access, pending, write_run, read_inbox, mark], required: true}
+  action: {description: check_access, pending, write_run, read_inbox or mark., type: str, choices: [check_access, pending, write_run, read_inbox, mark, lock_record, lock_list, lock_clear], required: true}
   dest: {description: The share - a directory on the AAP side or \\\\server\\share\\folder., type: str, required: true}
   inbox: {description: "The inbox: a folder name under dest (default inbox), or its own path / UNC.", type: str, default: inbox}
   items: {description: Per-host items (see the action)., type: list, elements: dict, default: []}
@@ -66,6 +71,7 @@ waiting:
 '''
 
 import datetime
+import hashlib
 import io
 import json
 import os
@@ -172,6 +178,79 @@ def mark_entries(folder, items, now=None):
             rec["error"] = "run %s has no host %s" % (run, it.get("host", ""))
     for run in sorted(changed):
         _save_doc(folder, run, docs[run])
+    return out
+
+
+LOCK_DIR = "lockdown-restore"
+LOCK_FILE_RE = re.compile(r"^lock-[A-Za-z0-9-]{1,80}-[0-9a-f]{16}\.json$")
+
+
+def _lock_file(it):
+    key = "|".join(str(it.get(k, "") or "").strip().lower() for k in ("name", "vc_uuid", "host_uuid", "vcenter"))
+    run = re.sub(r"[^A-Za-z0-9-]", "-", str(it.get("run", "") or "run"))[:80] or "run"
+    return "lock-%s-%s.json" % (run, hashlib.sha256(key.encode("utf-8")).hexdigest()[:16])
+
+
+def lock_record(folder, items, check_mode=False, now=None):
+    """1.159.3: a durable record per host, written before its lockdown is turned off. -> [item + {file}]."""
+    out = []
+    for it in items:
+        name = str(it.get("name", "")).strip()
+        if not name:
+            raise DirFail("SA-VMCERT-34", "a lockdown record without a host name")
+        rec = dict((k, str(it.get(k, "") or "")) for k in ("name", "vcenter", "vc_uuid", "host_uuid", "host_moid", "run", "job"))
+        rec.update(kind="esxi-ssh-lockdown", time=_now_iso(now), file=_lock_file(it))
+        if not check_mode:
+            folder.write("%s/%s" % (LOCK_DIR, rec["file"]), json.dumps(rec, indent=2, sort_keys=True) + "\n")
+            if folder.read("%s/%s" % (LOCK_DIR, rec["file"])) is None:      # read back: never turn lockdown off unrecorded
+                raise DirFail("SA-VMCERT-34", "the lockdown record %s could not be read back" % folder.path("%s/%s" % (LOCK_DIR, rec["file"])))
+        out.append(rec)
+    return out
+
+
+def lock_list(folder, now=None):
+    """Every lockdown record on the share, oldest first, with age_minutes. A file that is not a record is listed as bad."""
+    now = now or utcnow()
+    out = []
+    for entry in folder.listdir(LOCK_DIR):
+        if not LOCK_FILE_RE.match(entry):
+            continue
+        raw = folder.read("%s/%s" % (LOCK_DIR, entry))
+        try:
+            rec = json.loads((raw or b"").decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            rec = None
+        if not isinstance(rec, dict) or not rec.get("name"):
+            out.append({"file": entry, "bad": True, "name": "", "age_minutes": 0})
+            continue
+        try:
+            t = datetime.datetime.strptime(str(rec.get("time", "")), "%Y-%m-%dT%H:%M:%SZ")
+            age = int((now.replace(tzinfo=None) - t).total_seconds() // 60)
+        except ValueError:
+            age = 10 ** 6                       # no readable time: old
+        rec.update(file=entry, bad=False, age_minutes=age)
+        out.append(rec)
+    out.sort(key=lambda r: (str(r.get("time", "")), r["file"]))
+    return out
+
+
+def lock_clear(folder, items, check_mode=False):
+    out = []
+    for it in items:
+        f = str(it.get("file", ""))
+        r = {"file": f, "cleared": False, "error": ""}
+        out.append(r)
+        if not LOCK_FILE_RE.match(f):
+            r["error"] = "not a lockdown record name: %r" % f
+            continue
+        if check_mode:
+            continue
+        try:
+            if folder.read("%s/%s" % (LOCK_DIR, f)) is not None:
+                folder.remove("%s/%s" % (LOCK_DIR, f))
+            r["cleared"] = True
+        except DirFail as e:
+            r["error"] = str(e)
     return out
 
 
@@ -354,7 +433,8 @@ def read_inbox(folder, files, inbox, exts, max_bytes, bundle_cas, trust_check=Tr
 def main():
     m = AnsibleModule(
         argument_spec=dict(
-            action=dict(type="str", choices=["check_access", "pending", "write_run", "read_inbox", "mark"], required=True),
+            action=dict(type="str", choices=["check_access", "pending", "write_run", "read_inbox", "mark", "lock_record", "lock_list", "lock_clear"],
+                        required=True),
             dest=dict(type="str", required=True),
             inbox=dict(type="str", default="inbox"),
             items=dict(type="list", elements="dict", default=[]),
@@ -390,7 +470,7 @@ def main():
         m.fail_json(msg=coded_error("SA-VMCERT-02", "no share: set vmware_cert_request_dir (the survey asks it) - the CSRs and the zip go there"))
     folder = inbox_folder = None
     try:
-        reading = p["action"] in ("read_inbox", "pending", "mark")
+        reading = p["action"] in ("read_inbox", "pending", "mark", "lock_list", "lock_clear")
         folder = open_folder(p["dest"], auth=p["auth"], encrypt=p["encrypt"], port=p["port"], timeout=p["timeout"], require_root=reading)
         if not reading:
             require_persistent(folder)
@@ -411,6 +491,14 @@ def main():
         elif p["action"] == "write_run":
             res = write_run(folder, p["run"], p["items"], check_mode=m.check_mode, replace=p["replace"])
             m.exit_json(changed=(not m.check_mode) and any(w["status"] == "written" for w in res["written"]), dest=folder.root, **res)
+        elif p["action"] == "lock_record":
+            res = lock_record(folder, p["items"], check_mode=m.check_mode)
+            m.exit_json(changed=bool(res) and not m.check_mode, records=res, dest=folder.root)
+        elif p["action"] == "lock_list":
+            m.exit_json(changed=False, records=lock_list(folder), dest=folder.root)
+        elif p["action"] == "lock_clear":
+            res = lock_clear(folder, p["items"], check_mode=m.check_mode)
+            m.exit_json(changed=any(r["cleared"] for r in res), cleared=res, dest=folder.root)
         elif p["action"] == "mark":
             res = mark_entries(folder, p["items"]) if not m.check_mode else []
             m.exit_json(changed=any(r["updated"] for r in res), marked=res, dest=folder.root)

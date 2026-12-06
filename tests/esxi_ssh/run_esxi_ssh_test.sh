@@ -146,6 +146,18 @@ run "CSR: dry run with lockdown flag 'false' and 'true' (survey strings) - the h
     -e '{"vmware_cert_request_for": ["DC0_H0"], "vmware_esxi_lockdown_off_for_run": "false"}' -- "WOULD MAKE | DC0_H0" "!LOCKDOWN"
 run "CSR: dry run with lockdown flag 'true'" ok vmware_esxi_ssh_csr.yml --check \
     -e '{"vmware_cert_request_for": ["DC0_H0"], "vmware_esxi_lockdown_off_for_run": "true"}' -- "WOULD MAKE | DC0_H0" "!WOULD TURN LOCKDOWN OFF" "!SA-VMCERT-25"
+# 1.159.3: a lockdown record an earlier run left on the share (it died before its end) - put back first by every run; a
+# young one (a run that may still be going) left for its run. vcsim changes no lockdown: a dry run says what it would do.
+mkdir -p "$share/lockdown-restore"
+printf '{"kind": "esxi-ssh-lockdown", "name": "DC0_H0", "vcenter": "127.0.0.1", "vc_uuid": "", "host_uuid": "", "run": "esxi-ssh-lock-job4000", "job": "4000", "time": "2026-01-01T00:00:00Z"}\n' \
+    > "$share/lockdown-restore/lock-esxi-ssh-lock-job4000-0123456789abcdef.json"
+printf '{"kind": "esxi-ssh-lockdown", "name": "DC0_H0", "vcenter": "127.0.0.1", "vc_uuid": "", "host_uuid": "", "run": "esxi-ssh-lock-job4001", "job": "4001", "time": "%s"}\n' \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$share/lockdown-restore/lock-esxi-ssh-lock-job4001-0123456789abcdef.json"
+run "CSR: a lockdown record an earlier run left - put back first (dry run: would), a young one left for its run" ok vmware_esxi_ssh_csr.yml --check \
+    -e '{"vmware_cert_request_for": ["DC0_H0"]}' -- "LOCKDOWN LEFTOVER | DC0_H0 | would put lockdown back (normal) in vCenter 127.0.0.1 (left by esxi-ssh-lock-job4000" \
+    "[SA-VMCERT-36]" "LOCKDOWN RECORD | DC0_H0 | of esxi-ssh-lock-job4001" "WOULD MAKE | DC0_H0"
+[ "$(ls "$share/lockdown-restore" | wc -l)" = 2 ] && ok "  ...a dry run removes no record" || bad "  ...records: $(ls "$share/lockdown-restore")"
+rm -f -- "$share/lockdown-restore/"lock-esxi-ssh-lock-job400[01]-0123456789abcdef.json
 esx 'echo 11111111-2222-3333-4444-555555555555 > /etc/vmware/fake-uuid'
 run "CSR: the SSH address leads to another host (its UUID is not vCenter's) - REFUSED SA-VMCERT-33 before anything is made" fail vmware_esxi_ssh_csr.yml \
     -e '{"vmware_cert_request_for": ["DC0_H0"]}' -- "REFUSED | DC0_H0 | SA-VMCERT-33: DC0_H0: the host reached over SSH has UUID 11111111-2222-3333-4444-555555555555" "nothing was made"

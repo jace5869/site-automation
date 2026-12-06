@@ -678,6 +678,13 @@ vmware_esxi_ssh_off_after: true          # the survey's "Turn SSH off when done"
 # end - after SSH off, also when the run fails, read back (SA-VMCERT-34 and the job fails when it cannot be). Strict lockdown
 # stays refused (SA-VMCERT-25); a host out of lockdown is never touched. false = a host in lockdown is refused, as before.
 vmware_esxi_lockdown_off_for_run: false
+# 1.159.3: before lockdown is turned off each host is written to the share as a lockdown record (<share>/lockdown-restore/),
+# removed once the end of the run read it back normal. A record left by a run that died is put back by the next run of any
+# ESXi job over SSH once it is this many minutes old (a younger one may belong to a run still going) - SA-VMCERT-36.
+vmware_esxi_lockdown_leftover_minutes: 180
+# The put-back of each host is tried this many times, this many seconds apart, before it is FAILED (SA-VMCERT-34).
+vmware_esxi_lockdown_back_retries: 3
+vmware_esxi_lockdown_back_delay: 10
 # Where to SSH to when a host's vCenter name does not resolve from the execution node: {name: address or address:port}.
 vmware_esxi_ssh_address_map: {}
 # The staged key waits in /etc/vmware/ssl (ESXi's own certificate folder, saved by /sbin/auto-backup.sh: files with the sticky

@@ -580,6 +580,7 @@ def run_prepare(module, inv, items, p):
             vc_name, host = inv.find(name, it.get("vcenter", ""))
             r["vcenter"] = vc_name
             r["vcenter_picked"] = str(it.get("vcenter", "") or "").strip() or vc_name   # 1.159.3: SSH and lockdown under the picked name
+            r["vc_uuid"], r["host_moid"] = vc_instance_uuid(inv, vc_name), str(getattr(host, "_moId", "") or "")
             r.update(check_host(inv, vc_name, host, p["manage_ssh"], bool(p.get("lockdown_off_for_run"))))
             cn, sans, note, changed = host_names(inv, vc_name, host, p["request_san"], p["fix_host_domain"], module.check_mode)
             r.update(cn=cn, sans=sans, domain_note=note, domain_changed=changed)
@@ -640,6 +641,42 @@ def set_lockdown(host, normal):
         host.ExitLockdownMode()
 
 
+def vc_instance_uuid(inv, vc_name):
+    """vCenter's instance UUID (content.about.instanceUuid) as read in this run; '' when not given."""
+    content = (inv.vc.get(vc_name) or {}).get("content")
+    return str(_safe_attr(content, "about", "instanceUuid", default="") or "").strip().lower()
+
+
+def find_recorded(inv, it):
+    """1.159.3: the host a lockdown record names - by its name under the picked vCenter, and only when the run's recorded
+    vCenter instance UUID and host UUID match (another vCenter behind the name, another host of the name: refused, never
+    "already normal" for the wrong host). When the picked name cannot be read or is not that vCenter, any vCenter of the job
+    with the recorded instance UUID is searched for the host with the recorded UUID. -> (vc_name, host)."""
+    name = str(it.get("name", "")).strip()
+    want_vc = str(it.get("vc_uuid", "") or "").strip().lower()
+    want_host = str(it.get("host_uuid", "") or "").strip().lower()
+    err = None
+    try:
+        vc_name, host = inv.find(name, it.get("vcenter", ""))
+        got_vc, got_host = vc_instance_uuid(inv, vc_name), host_uuid(host, inv.vc[vc_name]["content"])
+        if (not want_vc or got_vc == want_vc) and (not want_host or got_host == want_host):
+            return vc_name, host
+        err = RuntimeError(coded_error("SA-VMCERT-33", "%s under vCenter %s is not the host this run changed (vCenter UUID %s, host UUID %s; "
+                                                       "recorded %s, %s) - refused, nothing changed" % (
+                                                           name, vc_name, got_vc or "unknown", got_host or "unknown", want_vc or "-", want_host or "-")))
+    except RuntimeError as e:
+        err = e
+    if want_vc and want_host:
+        key = name.lower().rstrip(".")
+        for vc_name, rec in inv.vc.items():
+            if rec.get("error") or vc_instance_uuid(inv, vc_name) != want_vc:
+                continue
+            for host in rec.get("hosts", {}).get(key, []):
+                if host_uuid(host, rec.get("content")) == want_host:
+                    return vc_name, host
+    raise err
+
+
 def run_lockdown(module, inv, items):
     """off: normal -> disabled for the run (strict or unknown refused; a host out of lockdown never touched). back (off false):
     disabled -> normal, read back. Every change read back; SA-VMCERT-34 when it does not hold."""
@@ -649,8 +686,9 @@ def run_lockdown(module, inv, items):
         r = {"name": name, "vcenter": str(it.get("vcenter", "") or "").strip(), "off": off, "before": "", "after": "", "changed": False, "status": "", "error": ""}
         out.append(r)
         try:
-            vc_name, host = inv.find(name, it.get("vcenter", ""))
+            vc_name, host = find_recorded(inv, it)     # 1.159.3: the recorded host only (vCenter and host UUID)
             r["vcenter"] = r["vcenter"] or vc_name     # 1.159.3: the picked name kept (as run_ssh) - the restore finds it under either name
+            r["vc_uuid"], r["host_uuid"] = vc_instance_uuid(inv, vc_name), host_uuid(host, inv.vc[vc_name]["content"])
             content = inv.vc[vc_name]["content"]
             before = lockdown_mode(host, content)
             r["before"] = r["after"] = before
@@ -709,9 +747,11 @@ def run_plan(inv, items, p, bundle_cas):
         try:
             if not cert.get("pem") or not cert.get("sha256"):
                 raise RuntimeError(coded_error("SA-VMCERT-11", "no issued certificate for %s" % name))
-            vc_name, host = inv.find(name, it.get("vcenter", ""))
+            picked = str(it.get("vcenter_picked", "") or it.get("vcenter", "") or "").strip()   # 1.159.3: the check plan's pick kept
+            vc_name, host = inv.find(name, picked)
             r["vcenter"] = vc_name
-            r["vcenter_picked"] = str(it.get("vcenter", "") or "").strip() or vc_name   # 1.159.3: SSH and lockdown under the given name
+            r["vcenter_picked"] = picked or vc_name   # 1.159.3: SSH and lockdown under the picked name, never the read-once name
+            r["vc_uuid"], r["host_moid"] = vc_instance_uuid(inv, vc_name), str(getattr(host, "_moId", "") or "")
             state = check_host(inv, vc_name, host, p["manage_ssh"], bool(p.get("lockdown_off_for_run")))
             recorded = str(it.get("host_uuid", "")).strip().lower()
             if not recorded or recorded != state["host_uuid"]:

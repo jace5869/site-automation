@@ -1,44 +1,27 @@
 ---
-# 1.159.3: lockdown put back to NORMAL through vCenter, read back - called after SSH off in the finishing play's always
-# path (and in play 1's rescue): for every host esxi_ssh_lockdown_off.yml recorded BEFORE its change
-# (_esx_lock_changed, a list of {name, vcenter}): one still off goes back to normal; one already normal (never changed, or
-# its turn-off failed) is left as it is. The results are matched to the hosts by position (the module gives one record per
-# item, in order) - never by name. A host it could not put back: a loud FAILED line naming the host and the vCenter fix,
-# and the job fails (SA-VMCERT-34). Never fails on its own here.
-- name: "ESXi SSH | lockdown put back to normal where the job turned it off (read back){{ ' - DRY RUN' if ansible_check_mode else '' }}"
-  site_vmware_esxi_ssh:
-    action: lockdown
-    items: "{{ _esx_lock_changed | default([]) | map('combine', {'off': false}) | list }}"
-    vcenters: "{{ (vmware_vcenters | replace(',', ' ')).split() if vmware_vcenters is string else vmware_vcenters }}"
-    validate_certs: "{{ vmware_validate_certs | bool }}"
-  register: _esx_lock_back
-  failed_when: false
-  when: _esx_lock_changed | default([]) | length > 0
+# 1.159.3: lockdown put back to NORMAL through vCenter - called after SSH off in the finishing play's always path (and in
+# play 1's rescue): for every host esxi_ssh_lockdown_off.yml recorded (on the share and in _esx_lock_changed) BEFORE its
+# change, host by host with a retry (esxi_ssh_lockdown_restore.yml): one still off goes back to normal, one already normal
+# is left as it is, another host under the name is refused (SA-VMCERT-33); each record is removed from the share once its
+# host read back normal - a record left there is put back by the next run of any ESXi job over SSH. A host it could not
+# put back: a loud FAILED line naming the host and the vCenter fix, and the job fails (SA-VMCERT-34). Never fails here.
+- name: ESXi SSH | the hosts the run turned lockdown off for
+  ansible.builtin.set_fact:
+    _esx_restore_items: "{{ _esx_lock_changed | default([]) }}"
+    _esx_restore_out: []
+
+- name: ESXi SSH | lockdown put back to normal, host by host
+  ansible.builtin.include_tasks: esxi_ssh_lockdown_restore.yml
+  when: _esx_restore_items | length > 0
 
 - name: ESXi SSH | lockdown lines, and the hosts left out of lockdown
   ansible.builtin.set_fact:
-    _esx_lock_lines: "{{ _esx_lock_lines | default([]) + (_esx_lock_res | map(attribute='line') | list) }}"
-    _esx_lock_errors: "{{ _esx_lock_res | selectattr('error') | map(attribute='error') | list }}"
+    _esx_lock_lines: "{{ _esx_lock_lines | default([]) + _esx_back_lines }}"
+    _esx_lock_errors: "{{ _esx_restore_out | selectattr('error') | map(attribute='error') | list }}"
   vars:
-    _esx_back_why: >-
-      {{ (_esx_lock_back.msg | default('no result from vCenter')) ~ ' - SA-VMCERT-34: lockdown NOT put back; put it back by hand: vSphere Client > the host > Configure > System > Security Profile > Lockdown Mode > Edit > Normal' }}
-    _esx_lock_res: >-
-      {%- set res = _esx_lock_back.lockdown | default([]) -%}
+    _esx_back_lines: >-
       {%- set out = [] -%}
-      {%- for h in _esx_lock_changed | default([]) -%}
-      {%-   set r = res[loop.index0] if loop.index0 < res | length else {} -%}
-      {%-   set st = r.status | default('') -%}
-      {%-   set where = ' in vCenter ' ~ (r.vcenter | default('') or h.vcenter) -%}
-      {%-   if st == 'back on (normal)' -%}
-      {%-     set _ = out.append({'line': 'LOCKDOWN | ' ~ h.name ~ ' | off for the run -> back on (normal)' ~ where, 'error': ''}) -%}
-      {%-   elif st == 'already normal' -%}
-      {%-     set _ = out.append({'line': 'LOCKDOWN | ' ~ h.name ~ ' | normal (not changed by the run)' ~ where, 'error': ''}) -%}
-      {%-   elif st.startswith('would') -%}
-      {%-     set _ = out.append({'line': 'WOULD PUT LOCKDOWN BACK | ' ~ h.name ~ where, 'error': ''}) -%}
-      {%-   else -%}
-      {%-     set why = (r.error | default('') or _esx_back_why) -%}
-      {%-     set _ = out.append({'line': 'FAILED | ' ~ h.name ~ ' | LOCKDOWN NOT PUT BACK' ~ where ~ ' - ' ~ why,
-                                  'error': h.name ~ ' (vCenter ' ~ h.vcenter ~ '): LOCKDOWN NOT PUT BACK - ' ~ why}) -%}
-      {%-   endif -%}
+      {%- for r in _esx_restore_out -%}
+      {%-   set _ = out.append(('FAILED | ' if r.error else ('WOULD PUT LOCKDOWN BACK | ' if not r.ok else 'LOCKDOWN | ')) ~ r.line) -%}
       {%- endfor -%}
       {{ out }}

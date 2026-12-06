@@ -3,38 +3,58 @@
 # A host in NORMAL lockdown is taken out of it THROUGH vCENTER (HostAccessManager.ChangeLockdownMode, privilege
 # Host.Config.Settings), right before SSH is turned on; strict lockdown stays refused (SA-VMCERT-25), a host out of
 # lockdown is never touched. A dry run changes nothing: "would turn lockdown off for the run".
-# The hosts it WILL change (normal lockdown when read, each with the vCenter it was picked under) are recorded in
-# _esx_lock_changed BEFORE the change - a list of {name, vcenter}, one per host, never keyed by name (esx01 of vc-a and
-# esx01 of vc-b are two hosts). esxi_ssh_lockdown_back.yml puts each of them that is still off back to normal at the end of
-# the run, after SSH off - also when this call or anything after it fails.
-- name: ESXi SSH | the hosts lockdown is turned off for, recorded BEFORE the change (each put back to normal at the end)
+# BEFORE any change every host it will change is written to the share as a lockdown record (<share>/lockdown-restore/: the
+# host, the vCenter it was picked under, the vCenter's instance UUID, the host's UUID and moid, the run) and read back - a
+# run that dies anywhere (a killed worker, a lost execution node) leaves the record, and the next run of any ESXi job over
+# SSH puts lockdown back (esxi_ssh_lockdown_leftover.yml). The same records in _esx_lock_changed (a list, one per host -
+# never keyed by name) are put back by esxi_ssh_lockdown_back.yml at the end of this run. Turned off host by host.
+- name: ESXi SSH | the hosts lockdown will be turned off for
   ansible.builtin.set_fact:
-    _esx_lock_changed: "{{ [] if ansible_check_mode else _esx_lock_want }}"
     _esx_lock_items: "{{ _esx_lock_want }}"
   vars:
     _esx_lock_want: >-
       {%- set out = [] -%}
       {%- if _esx_lock_off | bool -%}
       {%-   for h in _esx_ready if h.lockdown | default('') == 'normal' -%}
-      {%-     set _ = out.append({'name': h.name, 'vcenter': h.vcenter_picked | default(h.vcenter | default(''), true)}) -%}
+      {%-     set _ = out.append({'name': h.name, 'vcenter': h.vcenter_picked | default(h.vcenter | default(''), true),
+                                  'vc_uuid': h.vc_uuid | default(''), 'host_uuid': h.host_uuid | default(''), 'host_moid': h.host_moid | default(''),
+                                  'run': 'esxi-ssh-lock-job' ~ (awx_job_id | default('0')), 'job': awx_job_id | default('') | string}) -%}
       {%-   endfor -%}
       {%- endif -%}
       {{ out }}
 
-- name: "ESXi SSH | lockdown turned off for the run through vCenter (normal lockdown only){{ ' - DRY RUN' if ansible_check_mode else '' }}"
+- name: "ESXi SSH | each host's lockdown record written to the share and read back BEFORE any change{{ ' - DRY RUN' if ansible_check_mode else '' }}"
+  site_vmware_esxi_ssh_share:
+    action: lock_record
+    dest: "{{ _esx_dir }}"
+    auth: "{{ vmware_cert_dir_auth }}"
+    encrypt: "{{ vmware_cert_dir_encrypt | bool }}"
+    port: "{{ vmware_cert_dir_port | int }}"
+    items: "{{ _esx_lock_items }}"
+  register: _esx_lock_rec
+  when: _esx_lock_items | length > 0
+
+- name: ESXi SSH | the records the end of the run puts back (none in a dry run)
+  ansible.builtin.set_fact:
+    _esx_lock_changed: "{{ [] if ansible_check_mode else (_esx_lock_rec.records | default([])) }}"
+
+- name: "ESXi SSH | lockdown turned off for the run through vCenter, host by host (normal lockdown only){{ ' - DRY RUN' if ansible_check_mode else '' }}"
   site_vmware_esxi_ssh:
     action: lockdown
-    items: "{{ _esx_lock_items | map('combine', {'off': true}) | list }}"
+    items: "{{ [item | combine({'off': true})] }}"
     vcenters: "{{ (vmware_vcenters | replace(',', ' ')).split() if vmware_vcenters is string else vmware_vcenters }}"
     validate_certs: "{{ vmware_validate_certs | bool }}"
   register: _esx_lock_on
-  when: _esx_lock_items | length > 0
+  failed_when: false
+  loop: "{{ _esx_lock_items }}"
+  loop_control:
+    label: "{{ item.name }} ({{ item.vcenter }})"
 
 - name: ESXi SSH | the ones lockdown could not be turned off for (refused; put back at the end all the same)
   ansible.builtin.set_fact:
     _esx_lock_lines: >-
       {%- set out = [] -%}
-      {%- for r in _esx_lock_on.lockdown | default([]) if r.status.startswith('would') -%}
+      {%- for r in _esx_lock_res if r.status.startswith('would') -%}
       {%-   set _ = out.append('WOULD TURN LOCKDOWN OFF | ' ~ r.name ~ ' | normal -> off for the run through vCenter, back to normal at the end') -%}
       {%- endfor -%}
       {{ out }}
@@ -47,10 +67,20 @@
       {%- endfor -%}
       {{ out }}
   vars:
+    _esx_lock_res: >-
+      {%- set res = _esx_lock_on.results | default([]) -%}
+      {%- set out = [] -%}
+      {%- for h in _esx_lock_items -%}
+      {%-   set t = res[loop.index0] if loop.index0 < res | length else {} -%}
+      {%-   set r = (t.lockdown | default([{}]))[0] -%}
+      {%-   set _ = out.append({'name': h.name, 'vcenter': h.vcenter, 'status': r.status | default('failed'),
+                                'error': r.error | default('') or t.msg | default('no result from vCenter')}) -%}
+      {%- endfor -%}
+      {{ out }}
     _esx_lock_failed: >-
       {%- set out = [] -%}
-      {%- for r in _esx_lock_on.lockdown | default([]) if r.status == 'failed' -%}
+      {%- for r in _esx_lock_res if r.status == 'failed' -%}
       {%-   set _ = out.append({'name': r.name, 'key': r.name ~ '@' ~ r.vcenter,
-                                'code': 'SA-VMCERT-34' if 'SA-VMCERT-34' in r.error else 'SA-VMCERT-25', 'reason': r.error}) -%}
+                                'code': 'SA-VMCERT-34' if 'SA-VMCERT-34' in r.error else ('SA-VMCERT-33' if 'SA-VMCERT-33' in r.error else 'SA-VMCERT-25'), 'reason': r.error}) -%}
       {%- endfor -%}
       {{ out }}

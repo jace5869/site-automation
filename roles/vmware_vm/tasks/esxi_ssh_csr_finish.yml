@@ -113,7 +113,7 @@
       {%-   set host_off = (m.result.vars.ssh_off | default('')) == 'host' -%}
       {%-   set _ = out.append('SSH | ' ~ s.name ~ ' | ' ~ s.status ~ (' (turned off on the host itself as the CSR script ended; vCenter confirms)' if host_off else ' (through vCenter)')) -%}
       {%- endfor -%}
-      {%- for l in _esx_lock_lines | default([]) -%}{%- set _ = out.append(l) -%}{%- endfor -%}
+      {%- for l in (_esx_leftover_lines | default([])) + (_esx_lock_lines | default([])) -%}{%- set _ = out.append(l) -%}{%- endfor -%}
       {%- if _esx_written.zip | default('') -%}
       {%-   set _ = out.append('ZIP | ' ~ _esx_written.zip ~ ' | the CSRs and request.json for the PKI') -%}
       {%- endif -%}
@@ -146,5 +146,5 @@
          + (_esx_written.written | default([]) | selectattr('status', 'equalto', 'failed') | map(attribute='error') | list)
          + ([_esx_share_error] if _esx_share_error | default('') else [])
          + (_esx_ssh_off.ssh | default([]) | selectattr('status', 'equalto', 'failed') | map(attribute='error') | list)
-         + (_esx_lock_errors | default([])) }}
+         + (_esx_lock_errors | default([])) + (_esx_leftover_errors | default([])) }}
   when: _esx_errors | length > 0

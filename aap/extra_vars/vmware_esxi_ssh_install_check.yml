@@ -73,6 +73,18 @@
 ## refused, as before.
 # vmware_esxi_lockdown_off_for_run: false
 
+## 1.159.3: before lockdown is turned off each host is written to the share as a lockdown record
+## (<share>/lockdown-restore/), removed once the end of the run read it back normal. A record left
+## by a run that died is put back by the next run of any ESXi job over SSH once it is this many
+## minutes old (a younger one may belong to a run still going) - SA-VMCERT-36.
+# vmware_esxi_lockdown_leftover_minutes: 180
+
+## The put-back of each host is tried this many times, this many seconds apart, before it is FAILED
+## (SA-VMCERT-34).
+# vmware_esxi_lockdown_back_retries: 3
+
+# vmware_esxi_lockdown_back_delay: 10
+
 # ---- servicenow ----------------------------------------------------------------------------------
 ## ---- Certificate install: the issued certificate, from its request (cert_install_check.yml,
 ## win_cert_install_check.yml) ---- The PKI puts the issued certificate on the request (RITM) that

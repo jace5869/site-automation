@@ -26,6 +26,9 @@
 - name: VMware | a vCenter credential is attached
   ansible.builtin.include_tasks: credential.yml
 
+- name: ESXi SSH | lockdown an earlier run left off put back first (lockdown records on the share - SA-VMCERT-36)
+  ansible.builtin.include_tasks: esxi_ssh_lockdown_leftover.yml
+
 - name: ESXi SSH install | the issued certificates in the inbox, each matched to its host by public key
   site_vmware_esxi_ssh_share:
     action: read_inbox
