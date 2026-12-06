@@ -1144,6 +1144,16 @@ class CodesAndCatalog(unittest.TestCase):
         self.assertEqual(nodes["install"]["template"], "VMware - ESXi certificate install over SSH - approved")
         self.assertIn("approval", nodes["approve"])
         self.assertIn("vmware_esxi_lockdown_off_for_run", [q["variable"] for q in wf[0]["survey"]])
+        # the workflow's survey answer reaches its steps: AAP passes a workflow's extra vars (its survey answers) to every
+        # job node whatever the template prompts; no node and no step's fixed Variables set it (that would override it), and
+        # both the check step and the approved step read it
+        for n in wf[0]["nodes"]:
+            self.assertNotIn("vmware_esxi_lockdown_off_for_run", (n.get("extra_data") or {}), n["id"])
+        for t in (check, approved):
+            self.assertNotIn("vmware_esxi_lockdown_off_for_run", t.get("extra_vars") or {}, t["name"])
+        tasks = os.path.join(REPO, "roles", "vmware_vm", "tasks")
+        for name in ("esxi_ssh_install_check.yml", "esxi_ssh_install_prepare.yml"):
+            self.assertIn("vmware_esxi_lockdown_off_for_run | default(false) | bool", open(os.path.join(tasks, name), encoding="utf-8").read(), name)
 
     def test_pick_list_refresh_covers_the_new_request_template(self):
         import yaml

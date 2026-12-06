@@ -326,13 +326,60 @@ class Builder(unittest.TestCase):
         self.assertEqual(len(api.call.call_args_list), 2)
         self.assertIn("it has no survey (taken off by hand?): left as it is - aap_templates_overwrite: true writes it", s.results[-1]["survey"])
 
-    def test_survey_there_is_never_changed(self):
-        w = {"name": "W", "survey": [self.Q]}
+    def test_survey_there_missing_question_added_others_untouched(self):
+        """1.159.2 (no manual steps): an existing workflow's survey gets the catalog's MISSING questions added - as the job
+        templates' surveys do - every question there kept as it is, never one changed or taken off; Check says would add."""
+        w = {"name": "W", "survey": [self.Q, {"question_name": "Turn lockdown off for the run?", "variable": "lock", "type": "multiplechoice",
+                                              "choices": ["false", "true"], "default": "false", "required": False}]}
         on = (200, {"results": [{"id": 7, "name": "W", "organization": 1, "survey_enabled": True}]})
-        s, api = self.sync(False, [(200, {"spec": [{"variable": "other", "type": "text"}]}), on])
-        s.survey(7, w)
+        theirs = [{"variable": "other", "type": "text", "question_name": "Theirs"},
+                  {"variable": "v", "type": "text", "question_name": "Q as the site changed it", "required": False}]
+        have = {"name": "Mine", "description": "d", "spec": [dict(q) for q in theirs]}
+        s, api = self.sync(False, [(200, have), on, (200, {})])
+        s.survey(7, w, False)                                  # unchanged workflow, no overwrite
+        method, path, body = api.call.call_args_list[-1].args
+        self.assertEqual((method, path), ("POST", "workflow_job_templates/7/survey_spec/"))
+        self.assertEqual(body["spec"][:2], theirs)             # the site's questions as they were (v changed by hand: left)
+        self.assertEqual([q["variable"] for q in body["spec"]], ["other", "v", "lock"])
+        self.assertEqual((body["name"], body["description"]), ("Mine", "d"))
+        self.assertEqual(s.results[-1]["survey"], "added lock")
+        self.assertTrue(s.wrote_survey)
+        # Check: said, nothing written
+        s, api = self.sync(True, [(200, have), on])
+        s.write = Mock()
+        s.survey(7, w, False)
+        self.assertEqual(s.results[-1]["survey"], "would add lock")
+        # every question there (one changed by hand): nothing written, nothing said
+        s, api = self.sync(False, [(200, {"spec": theirs + [{"variable": "lock", "question_name": "mine", "type": "text"}]}), on])
+        s.survey(7, w, False)
         self.assertEqual(len(api.call.call_args_list), 2)
-        self.assertIn("its survey is yours, left as it is: it has no question v", s.results[-1]["survey"])
+        self.assertNotIn("survey", s.results[-1])
+
+    def test_esxi_ssh_workflow_gets_the_lockdown_question_on_a_rerun(self):
+        """1.159.2: the real catalog entry - an existing "ESXi certificate install over SSH, with an approval" (unchanged, or
+        hand-edited / not this job's: left as it is) whose survey has only the SSH question gets "Turn lockdown off for the
+        run?" added; its own question untouched; never a survey written where it has none without overwrite."""
+        wf = next(x for x in WFS if x["name"] == "ESXi certificate install over SSH, with an approval")
+        ssh_q = {"question_name": "Turn SSH off when done?", "variable": "vmware_esxi_ssh_off_after", "type": "multiplechoice",
+                 "choices": ["true", "false"], "default": "false", "required": False}          # the site changed its default
+        on = (200, {"results": [{"id": 7, "name": wf["name"], "organization": 1, "survey_enabled": True}]})
+        for action in ("unchanged", "hand-edited", "not ours"):
+            s, api = self.sync(False, [(200, {"name": "", "description": "", "spec": [dict(ssh_q)]}), on, (200, {})])
+            s.reconcile = Mock(return_value=(7, action))
+            s.by_name = Mock(side_effect=lambda kind, name: on[1]["results"])
+            s.workflow(dict(wf, nodes=[]), {}, {"org": 1})
+            posts = [c.args for c in api.call.call_args_list if c.args[0] == "POST"]
+            self.assertEqual(len(posts), 1, action)
+            spec = posts[0][2]["spec"]
+            self.assertEqual(spec[0], ssh_q, action)
+            self.assertEqual([q["variable"] for q in spec], ["vmware_esxi_ssh_off_after", "vmware_esxi_lockdown_off_for_run"], action)
+            self.assertEqual((spec[1]["choices"], spec[1]["default"]), (["false", "true"], "false"))
+        # left as it is and no survey there: nothing written (a survey taken off by hand stays off)
+        s, api = self.sync(False, [(200, {}), on])
+        s.reconcile = Mock(return_value=(7, "hand-edited"))
+        s.by_name = Mock(side_effect=lambda kind, name: on[1]["results"])
+        s.workflow(dict(wf, nodes=[]), {}, {"org": 1})
+        self.assertFalse([c for c in api.call.call_args_list if c.args[0] != "GET"])
 
     def test_review_survey_off_said_or_turned_on(self):
         """Review P2: a survey there but switched off - said (no overwrite), turned on with overwrite, changed."""

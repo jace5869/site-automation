@@ -6,7 +6,7 @@
 # as the catalog has it, its survey and its Variables, no portal label (the STIG jobs only); the site portal's own
 # workflows are left to their job; with the templates' survey questions there every workflow is made; a second run is
 # already right; a workflow changed by hand, or made by hand under the name, is said node by node and changed only with
-# aap_templates_overwrite; a survey there is never changed; the site's own workflow with the same steps under another
+# aap_templates_overwrite; a survey there is never changed (1.159.2: a missing question added); the site's own workflow with the same steps under another
 # name is never made twice (aap_templates_create_alias makes it); aap_templates_create_missing: false makes none; a step
 # that does not prompt for the Job type its node sets: skipped, said; never a DELETE but a workflow's own nodes.
 #   bash tests/portal_setup/run_aap_catalog_workflows_test.sh        (ANSIBLE_PLAYBOOK=... for another ansible-core)
@@ -201,6 +201,21 @@ ch="$(st "[x['spec'][0]['choices'] for k, x in s['surveys'].items() if k == 'wor
 [ $rc = 0 ] && [ "$(writes)" = "$before" ] && has "already right - workflow 'VM - delete picked snapshots (workflow)'" \
     && [ "$ch" = "[['snap1 [vc/vm-1/2]', 'snap2 [vc/vm-1/3]']]" ] && pass "a survey there (the refresh's choices): kept, the workflow already right" \
     || fail "survey kept" "rc $rc; $ch; $(grep -E "picked snapshots|fatal" "$work/out.txt" | head -5)"
+[ $rc = 0 ] && seed 53
+
+# ---- 1.159.2: a question the catalog added later (an older release's survey there): added, the site's questions untouched
+setst "w = [x for x in s['workflow_job_templates'] if x['name'] == 'ESXi certificate install over SSH, with an approval'][0];
+sv = s['surveys']['workflow_job_templates/%d' % w['id']]; sv['spec'] = [q for q in sv['spec'] if q['variable'] != 'vmware_esxi_lockdown_off_for_run'];
+sv['spec'][0]['default'] = 'false'"
+run --check -e '{"awx_job_id": 53, "awx_job_template_id": 7}'; rc=$?
+[ $rc = 0 ] && has "would add vmware_esxi_lockdown_off_for_run" && pass "Check: a missing workflow survey question - would add" \
+    || fail "would add" "rc $rc; $(grep -A3 "over SSH, with an approval" "$work/out.txt" | head -6)"
+run -e '{"awx_job_id": 53, "awx_job_template_id": 7}'; rc=$?
+sp="$(st "[(q['variable'], q['default']) for k, x in s['surveys'].items() if k == 'workflow_job_templates/%d' % [w['id'] for w in s['workflow_job_templates'] if w['name'] == 'ESXi certificate install over SSH, with an approval'][0] for q in x['spec']]")"
+[ $rc = 0 ] && has "added vmware_esxi_lockdown_off_for_run" \
+    && [ "$sp" = "[('vmware_esxi_ssh_off_after', 'false'), ('vmware_esxi_lockdown_off_for_run', 'false')]" ] \
+    && pass "a missing workflow survey question added on a re-run (the lockdown question), the site's question as it was" \
+    || fail "question added" "rc $rc; $sp; $(grep -A3 "over SSH, with an approval" "$work/out.txt" | head -6)"
 [ $rc = 0 ] && seed 53
 
 # ---- a survey taken off by hand: said, never put back without aap_templates_overwrite
