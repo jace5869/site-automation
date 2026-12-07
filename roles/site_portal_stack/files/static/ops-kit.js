@@ -373,7 +373,13 @@
     };
     var groups = Array.prototype.slice.call(svg.querySelectorAll(".ok-lgrp")).concat(o.legend ? Array.prototype.slice.call(o.legend.querySelectorAll(".ok-leg-row")) : []);
     groups.forEach(function (g) {
-      g.addEventListener("mouseenter", function () { api.highlight(g.getAttribute("data-edge")); if (o.onHover) { o.onHover(g.getAttribute("data-edge")); } api.showPop(g); });
+      // a pinned list stays until another click or its x; a legend row only lights its line on hover (its list could cover
+      // the row and close on the way to it) - a click opens and pins it
+      g.addEventListener("mouseenter", function () {
+        if (api.pinned) { return; }
+        api.highlight(g.getAttribute("data-edge")); if (o.onHover) { o.onHover(g.getAttribute("data-edge")); }
+        if (!g.classList.contains("ok-leg-row")) { api.showPop(g); }
+      });
       g.addEventListener("mouseleave", function () { if (!api.pinned) { api.hidePop(); api.highlight(null); if (o.onHover) { o.onHover(null); } } });
       g.addEventListener("click", function () { api.pinned = true; api.showPop(g); api.highlight(g.getAttribute("data-edge")); if (o.onHover) { o.onHover(g.getAttribute("data-edge")); } });
     });

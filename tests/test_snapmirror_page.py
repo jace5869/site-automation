@@ -854,8 +854,16 @@ class ChromeTests(unittest.TestCase):
                 self.assertTrue(any("failed" in t for t in leg["pills"]) and all(" · " in t for t in leg["pills"]), leg["pills"])
                 cdp.js("document.querySelector('#sm-leg .ok-leg-row').dispatchEvent(new MouseEvent('mouseenter'))")
                 hl = json.loads(cdp.js("JSON.stringify({row: document.querySelector('#sm-leg .ok-leg-row').getAttribute('data-edge'), line: (document.querySelector('#sm-map .ok-lgrp.hl') || {getAttribute: function () { return null; }}).getAttribute('data-edge'), pop: !document.getElementById('sm-pop').hidden})"))
-                self.assertEqual((hl["line"], hl["pop"]), (hl["row"], True), hl)
-                cdp.js("document.querySelector('#sm-leg .ok-leg-row').dispatchEvent(new MouseEvent('mouseleave'))")
+                self.assertEqual((hl["line"], hl["pop"]), (hl["row"], False), hl)        # hover: the line lit, no list
+                rows2 = cdp.js("JSON.stringify([].map.call(document.querySelectorAll('#sm-leg .ok-leg-row'), function (r) { return r.getAttribute('data-edge'); }))")
+                rows2 = json.loads(rows2)
+                cdp.js("document.querySelector('#sm-leg .ok-leg-row').dispatchEvent(new MouseEvent('click', {bubbles: true}))")
+                cdp.js("document.querySelectorAll('#sm-leg .ok-leg-row')[1].dispatchEvent(new MouseEvent('mouseenter'))")   # pinned: another row's hover changes nothing
+                pin = json.loads(cdp.js("JSON.stringify({pop: !document.getElementById('sm-pop').hidden, line: document.querySelector('#sm-map .ok-lgrp.hl').getAttribute('data-edge'), ft: document.querySelector('#sm-pop .ft').textContent})"))
+                self.assertEqual((pin["pop"], pin["line"]), (True, rows2[0]), pin)
+                self.assertIn("Pinned", pin["ft"])
+                cdp.js("document.querySelector('#sm-pop .x').dispatchEvent(new MouseEvent('click', {bubbles: true}))")
+                self.assertTrue(cdp.js("document.getElementById('sm-pop').hidden"))
                 cdp.js("document.querySelector('#sm-map .ok-node[data-node]:not([data-node=\"?\"])').dispatchEvent(new MouseEvent('click', {bubbles: true}))")
                 self.assertTrue(cdp.wait_js("!!document.querySelector('#sm-map .ok-node.sel')", timeout=10))
                 cdp.js("new Promise(function (r) { setTimeout(r, 400); })")
