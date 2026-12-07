@@ -222,20 +222,26 @@ def _sm_src_row(r, cli, c):
             "seen": "source"}
 
 
+SM_RANK = {"critical": 0, "warning": 1, "unknown": 2}
+
+
 def _sm_answer(cluster, rest):
     data = cluster.get("data") or {}
     keys = (rest + "_cli", rest)
     # Keep known records, prefer a complete list, and break ties in favor of the CLI fields.
     available = [k for k in keys if data.get(k) is not None and (not data[k].get("error") or _recs(cluster, k))]
     if not available:
-        return [], False, _err(cluster, keys) or ["%s: %s not read" % (cluster["_name"], rest)]
+        return [], _err(cluster, keys) or ["%s: %s not read" % (cluster["_name"], rest)]
     # A later page can fail after earlier pages returned valid records.
     key = min(available, key=lambda k: (not bool(_recs(cluster, k)), bool(data[k].get("error") or data[k].get("truncated"))))
-    records = _recs(cluster, key)
-    issues = _err(cluster, [key])
-    if data[key].get("truncated"):
-        issues.append("%s: %s list incomplete: %d+ relationships" % (cluster["_name"], key, len(records)))
-    return records, key == keys[0], issues
+    partial = [k for k in available if _recs(cluster, k) and (data[k].get("error") or data[k].get("truncated"))]
+    # Both lists partial: keep both (each with its own fields); the caller keeps the worse row of a relationship.
+    picked = partial if len(partial) > 1 and key in partial else [key]
+    issues = _err(cluster, picked)
+    for k in picked:
+        if data[k].get("truncated"):
+            issues.append("%s: %s list incomplete: %d+ relationships" % (cluster["_name"], k, len(_recs(cluster, k))))
+    return [(r, k == keys[0]) for k in picked for r in _recs(cluster, k)], issues
 
 
 def _snapmirror_read(cluster):
@@ -253,17 +259,22 @@ def _snapmirror(up, o):
     lw, lc = float(o.get("lag_warn_hours", 24)) * 3600, float(o.get("lag_crit_hours", 48)) * 3600
     rows, errs, src_rows = [], [], []
     for c in up:
-        recs, cli, issues = _sm_answer(c, "snapmirror")
+        recs, issues = _sm_answer(c, "snapmirror")
         errs.extend(issues)
         scheds = dict((s.get("name"), period_seconds(s)) for s in _recs(c, "schedules"))
-        for r in recs:
-            rows.append(_sm_row(r, bool(cli), c, scheds, lw, lc))
+        mine, both = {}, len(set(cli for _, cli in recs)) > 1
+        for i, (r, cli) in enumerate(recs):
+            x = _sm_row(r, bool(cli), c, scheds, lw, lc)
+            k = (_norm_path(x["src"]), _norm_path(x["dst"])) if both else i
+            if k not in mine or SM_RANK.get(x["st"], 3) < SM_RANK.get(mine[k]["st"], 3):
+                mine[k] = x
+        rows.extend(mine.values())
         # 1.157.0: the source side (list-destinations) - only what no destination cluster showed
-        sources, scli, issues = _sm_answer(c, "snapmirror_src")
+        sources, issues = _sm_answer(c, "snapmirror_src")
         if issues:
             errs.append("%s: source-only relationships may be missing" % c["_name"])
             errs.extend(issues)
-        for r in sources:
+        for r, scli in sources:
             src_rows.append(_sm_src_row(r, bool(scli), c))
     destinations = {}
     seen = set()

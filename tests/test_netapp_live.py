@@ -456,6 +456,18 @@ class Writer(unittest.TestCase):
         self.assertTrue(part["counts"]["incomplete"])
         self.assertIn("page two failed", " ".join(part["errors"]))
 
+    def test_two_partial_lists_keep_the_worse_row(self):
+        cli = {"source_path": "a:v", "destination_path": "b:v", "healthy": "true", "lag_time": "PT1H"}
+        rest = {"source": {"path": "a:v"}, "destination": {"path": "b:v"}, "healthy": False}
+        for first in ("cli", "rest"):
+            data = {"snapmirror_cli": {"records": [cli], "error": "page two failed"},
+                    "snapmirror": {"records": [rest], "truncated": True}, "snapmirror_src": {"records": []}}
+            if first == "rest":
+                data = dict(reversed(list(data.items())))
+            part = lf._snapmirror([{"_name": "SITEA", "data": data}], {})
+            self.assertEqual([(r["src"], r["st"]) for r in part["rows"]], [("a:v", "critical")])
+            self.assertTrue(part["counts"]["incomplete"])
+
     def test_ambiguous_source_in_either_order(self):
         paths = {"source_path": "a:v", "destination_path": "b:v"}
         dest = {"_name": "SITED", "data": {"snapmirror_cli": {"records": [paths]}, "snapmirror_src_cli": {"records": []}}}
@@ -485,13 +497,20 @@ class Writer(unittest.TestCase):
 
     def test_packet_limit_reserves_space_for_query(self):
         db = Lite()
-        part = {"counts": {"all": 2}, "rows": [{"why": "x" * 650000}] * 2}
+        part = {"counts": {"all": 2}, "rows": [{"why": "x" * 900000}] * 2}
         cur = db.cursor()
         cur.execute = lambda sql: None
         cur.rows = [(2 * 1024 * 1024,)]
         body, notice = ldb._snapmirror_body(part, db, cur)
-        self.assertLessEqual(len(escape_string(body)), 1024 * 1024)
+        self.assertLessEqual(len(escape_string(body)), 1536 * 1024)
         self.assertEqual(notice, "SnapMirror list cut at 1")
+        # A small packet never stops the refresh: 1 MiB still saves an empty list, a tiny one saves none (said).
+        cur.rows = [(1024 * 1024,)]
+        body, notice = ldb._snapmirror_body({"counts": {"all": 0}, "rows": []}, db, cur)
+        self.assertEqual((json.loads(body)["rows"], notice), ([], ""))
+        cur.rows = [(40,)]
+        body, notice = ldb._snapmirror_body(part, db, cur)
+        self.assertEqual((body, notice), (None, "SnapMirror list not saved: max_allowed_packet too small"))
         # SQLite rejects the MySQL setting query, so the 12 MiB fallback keeps both rows.
         body, notice = ldb._snapmirror_body(part, db, db.cursor())
         self.assertEqual((len(json.loads(body)["rows"]), notice), (2, ""))

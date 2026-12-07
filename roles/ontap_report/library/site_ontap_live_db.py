@@ -238,7 +238,8 @@ SM_MAX_BYTES = 12 * 1024 * 1024
 def _snapmirror_body(part, conn, cur):
     try:
         cur.execute("SELECT @@max_allowed_packet")
-        cap = min(SM_MAX_BYTES, int(cur.fetchone()[0]) - 1024 * 1024)
+        packet = int(cur.fetchone()[0])
+        cap = min(SM_MAX_BYTES, packet - min(1024 * 1024, packet // 4))   # room for the statement itself
     except Exception:
         cap = SM_MAX_BYTES
 
@@ -268,8 +269,8 @@ def _snapmirror_body(part, conn, cur):
     notice = "SnapMirror list cut at %d" % len(limited["rows"])
     limited["errors"].append(notice)
     body = encode(limited)
-    if size(body) > cap:
-        raise ValueError("max_allowed_packet leaves too little room for the SnapMirror cut notice")
+    if size(body) > cap:                             # packet too small even for the notice: no list for this run, said
+        return None, "SnapMirror list not saved: max_allowed_packet too small"
     return body, notice
 
 
@@ -343,6 +344,8 @@ def write(conn, now, job, template_id, run, expand_template="", expand_question=
                 cur.execute(INSERT_PART, (rid, "sm_summary", json.dumps(summary)))
                 if notice and notices is not None:
                     notices.append(notice)
+                if body is None:
+                    continue
             else:
                 body = json.dumps(p, separators=(",", ":"), default=str)
             cur.execute(INSERT_PART, (rid, name, body))
