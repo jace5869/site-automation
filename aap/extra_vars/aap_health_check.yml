@@ -58,7 +58,8 @@
 ## seconds for one API call
 # aap_health_api_timeout: 60
 
-## an inventory's hosts/?page_size=100 slower than this (or not 200): FAIL
+## an inventory's hosts/?page_size=100 slower than this (or not 200): WARN (FAIL when page_size=1
+## fails too)
 # aap_health_api_slow_s: 5
 
 ## inventory IDs whose hosts page is timed; [] = every inventory (up to aap_health_api_time_max)

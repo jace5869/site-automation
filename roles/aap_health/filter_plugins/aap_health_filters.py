@@ -1409,11 +1409,17 @@ def api(resp, timings, cfg):
             slow.append(t)
             if scode == 200:
                 slim_txt = "with page_size=1: HTTP 200 in %.1f s, %s" % (ssecs, kb(ssize))
+                if st == "FAIL" and ssecs <= cfg["api_slow_s"]:
+                    # 1.159.4: one host answers in time - the API works and jobs are not affected (a job reads its
+                    # inventory another way); only the UI's Hosts tab (100 at a time) is slow or times out: WARN
+                    st = "WARN"
                 hint = ("One host is fast and 100 are slow = each host costs time: its variables (the db row's sizes) or its "
                         "job history (the db row's job host summaries - the Hosts list shows each host's recent jobs). The "
                         "UI's Hosts tab asks for the 100."
                         if ssecs * 3 < secs else "One host is as slow as 100 = the request itself is slow, not its hosts: "
                         "the controller (the logs and containers rows: HARAKIRI, memory) or the database (the db rows).")
+                if st == "WARN":
+                    hint = "Jobs are not affected (they read the inventory another way); the UI's Hosts tab is slow. " + hint
             else:
                 slim_txt = "with page_size=1: HTTP %s in %.1f s" % (scode or "none", ssecs)
                 hint = ("Even one host fails: the request itself is slow, not its hosts - the controller (HARAKIRI, memory) or "

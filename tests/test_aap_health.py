@@ -772,9 +772,10 @@ class Playbook(unittest.TestCase):
         self.assertEqual(st(rows, "api", "cleanup: activity stream"), "PASS")
         self.assertEqual(st(rows, "api", "cleanup: job details"), "FAIL")
         hp = [r for r in rows if r["check"] == "hosts page: AD hosts (ID 8)"][0]
-        self.assertEqual(hp["status"], "FAIL")
+        self.assertEqual(hp["status"], "WARN")                    # 1.159.4: one host in time = jobs fine, the UI's tab slow
         self.assertRegex(hp["detail"], r"HTTP 503 in 1\.\d s.*with page_size=1: HTTP 200 in 0\.\d s")
         self.assertIn("each host costs time", hp["hint"])
+        self.assertIn("Jobs are not affected", hp["hint"])
         self.assertEqual(st(rows, "api", "hosts page: other inventories"), "PASS")
         self.assertEqual(st(rows, "api", "gateway service clusters"), "WARN")
         # receptor, certs
@@ -834,6 +835,7 @@ class Playbook(unittest.TestCase):
         hp = [r for r in rows if r["check"] == "hosts page: AD hosts (ID 8)"][0]
         self.assertIn("with page_size=1: HTTP 503", hp["detail"])
         self.assertIn("Even one host fails", hp["hint"])
+        self.assertEqual(hp["status"], "FAIL")                    # even one host fails: still FAIL
         self.assertNotIn("tok-for-api", res.stdout)
 
     def test_imported_from_another_playbook(self):

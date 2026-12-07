@@ -148,7 +148,7 @@ File: `roles/aap_health/defaults/main.yml`
 | `aap_token` | `"{{ lookup('ansible.builtin.env', 'CONTROLLER_OAUTH_TOKEN') or lookup('ansible.builtin.en…` | an API token instead of the username and password (sent as a Bearer token) |
 | `aap_health_validate_certs` | `false` | Check the gateway's HTTPS certificate. Its own setting, not aap_validate_certs: an AAP credential on the template sets that one (its "Verify SSL"), and a certificate never names localhost - with aap_url https://localhost it can only fail. |
 | `aap_health_api_timeout` | `60` | seconds for one API call |
-| `aap_health_api_slow_s` | `5` | an inventory's hosts/?page_size=100 slower than this (or not 200): FAIL |
+| `aap_health_api_slow_s` | `5` | an inventory's hosts/?page_size=100 slower than this (or not 200): WARN (FAIL when page_size=1 fails too) |
 | `aap_health_api_time_inventories` | `[]` | inventory IDs whose hosts page is timed; [] = every inventory (up to aap_health_api_time_max) |
 | `aap_health_api_time_max` | `50` | inventories timed at most |
 | `aap_health_focus_inventories` | `[]` | inventory IDs always reported (db and api), even when fine, e.g. [8] |
