@@ -87,7 +87,9 @@ class Database(object):
             finally:
                 conn.close()
 
-    def snapmirror_days(self, today, zone, days=14):
+    def snapmirror_days(self, today, zone, days=14, opts=None):
+        from snapmirror_page import summary_worst
+
         summaries = empty_days(today, days)
         by_day = {s["day"]: s for s in summaries}
         start = today - datetime.timedelta(days=days - 1)
@@ -97,7 +99,7 @@ class Database(object):
         for at, body in records:
             utc = datetime.datetime.strptime(_iso(at), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
             summary = by_day[utc.astimezone(zone).date().isoformat()]
-            worst = _json(body, {}).get("worst", "unknown")
+            worst = summary_worst(_json(body, {}), opts)
             if not summary["runs"] or RANK[worst] < RANK[summary["worst"]]:
                 summary["worst"] = worst
             summary["runs"] += 1

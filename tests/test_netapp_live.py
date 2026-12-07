@@ -26,6 +26,7 @@ ROOT = os.path.dirname(HERE)
 FILES = os.path.join(ROOT, "roles", "site_portal_stack", "files")
 sys.path[:0] = [os.path.join(ROOT, "plugins", "module_utils"), os.path.join(ROOT, "plugins", "filter"), FILES, HERE,
                 os.path.join(HERE, "netapp"), os.path.join(HERE, "site_portal")]
+from pymysql.converters import escape_string
 import site_report_db  # noqa: E402
 import site_ontap_live as L  # noqa: E402
 import ansible.module_utils  # noqa: E402
@@ -59,6 +60,8 @@ class Lite(object):
         if tables:
             for c in ldb.CREATE:
                 self.db.execute(sqlite_schema(c))
+
+    escape_string = staticmethod(escape_string)
 
     def cursor(self):
         db = self.db
@@ -444,11 +447,76 @@ class Writer(unittest.TestCase):
             self.assertEqual(json.loads(summary)["worst"], expected)
             self.assertEqual(json.loads(summary)["counts"]["incomplete"], source_failed)
 
+    def test_partial_rest_keeps_unhealthy_relationship(self):
+        c = {"_name": "SITEA", "data": {"snapmirror_cli": {"error": "denied"}, "snapmirror_src": {"records": []},
+             "snapmirror": {"records": [{"source": {"path": "a:v"}, "destination": {"path": "b:v"}, "healthy": False}],
+                            "error": "page two failed"}}}
+        part = lf._snapmirror([c], {})
+        self.assertEqual([(r["src"], r["st"]) for r in part["rows"]], [("a:v", "critical")])
+        self.assertTrue(part["counts"]["incomplete"])
+        self.assertIn("page two failed", " ".join(part["errors"]))
+
+    def test_ambiguous_source_in_either_order(self):
+        paths = {"source_path": "a:v", "destination_path": "b:v"}
+        dest = {"_name": "SITED", "data": {"snapmirror_cli": {"records": [paths]}, "snapmirror_src_cli": {"records": []}}}
+        for names in (["SITEA", "SITEB"], ["SITEB", "SITEA"]):
+            sources = [{"_name": name, "data": {"snapmirror_cli": {"records": []},
+                        "snapmirror_src_cli": {"records": [paths]}}} for name in names]
+            row, = lf._snapmirror([dest] + sources, {})["rows"]
+            self.assertEqual(row["src_cluster"] or "?", "?")
+
+    def test_day_and_run_use_portal_lag_thresholds(self):
+        c = {"_name": "SITEA", "data": {"snapmirror_cli": {"records": [
+            {"source_path": "a:v", "destination_path": "b:v", "healthy": True, "lag_time": "PT60H"}]},
+            "snapmirror_src_cli": {"records": []}}}
+        db = Lite()
+        reader = nl.Database(lambda: db)
+        part = lf._snapmirror([c], {})
+        self.assertEqual(part["rows"][0]["st"], "critical")
+        rid, *_ = ldb.write(db, fx.at(0), 1, 1, {"parts": {"snapmirror": part}})
+        for opts, expected in (({}, "warning"), ({"snapmirror_lag_warn_hours": 70}, "ok"),
+                               ({"snapmirror_lag_crit_hours": 59}, "critical")):
+            saved = sp.snapmirror_page.build_saved_doc(reader.snapmirror_run(rid), opts)
+            self.assertEqual(saved["rows"][0]["st"], expected)
+            day = reader.snapmirror_days(fx.at(0).date(), datetime.timezone.utc, opts=opts)[-1]
+            self.assertEqual(day["worst"], expected)
+        db.db.execute("UPDATE ontap_live_part SET body=? WHERE part='sm_summary'", ('{"worst":"critical"}',))
+        self.assertEqual(reader.snapmirror_days(fx.at(0).date(), datetime.timezone.utc)[-1]["worst"], "critical")
+
+    def test_packet_limit_reserves_space_for_query(self):
+        db = Lite()
+        part = {"counts": {"all": 2}, "rows": [{"why": "x" * 650000}] * 2}
+        cur = db.cursor()
+        cur.execute = lambda sql: None
+        cur.rows = [(2 * 1024 * 1024,)]
+        body, notice = ldb._snapmirror_body(part, db, cur)
+        self.assertLessEqual(len(escape_string(body)), 1024 * 1024)
+        self.assertEqual(notice, "SnapMirror list cut at 1")
+        # SQLite rejects the MySQL setting query, so the 12 MiB fallback keeps both rows.
+        body, notice = ldb._snapmirror_body(part, db, db.cursor())
+        self.assertEqual((len(json.loads(body)["rows"]), notice), (2, ""))
+
     def test_large_snapmirror_run_is_saved_with_cut_notice_and_small_index(self):
         db = Lite()
         run, _ = payload()
         part = run["parts"]["snapmirror"]
-        row = dict(part["rows"][0], why="é" * 150)
+        row = dict(part["rows"][0], why="""\\"'""" * 100)
+        packet = 16 * 1024 * 1024
+        cursor = db.cursor()
+        execute = cursor.execute
+        packet_reads = []
+
+        def packet_execute(sql, args=()):
+            if sql == "SELECT @@max_allowed_packet":
+                packet_reads.append(sql)
+                cursor.rows = [(packet,)]
+                return
+            if sql == ldb.INSERT_PART:
+                self.assertLess(len(sql) + len(escape_string(args[2])), packet)
+            return execute(sql, args)
+
+        cursor.execute = packet_execute
+        db.cursor = lambda: cursor
         part.update(rows=[dict(row, dst="svm:vol%d" % i) for i in range(20000)], errors=[])
         part["counts"].update(all=20000, incomplete=False)
         notices = []
@@ -456,7 +524,8 @@ class Writer(unittest.TestCase):
         db.commit()
         self.assertGreater(volumes, 0)
         bodies = dict(db.db.execute("SELECT part, body FROM ontap_live_part WHERE run_id=?", (rid,)))
-        self.assertLessEqual(len(bodies["snapmirror"].encode()), 12 * 1024 * 1024)
+        self.assertLessEqual(len(escape_string(bodies["snapmirror"]).encode()), 12 * 1024 * 1024)
+        self.assertEqual(len(packet_reads), 1)
         kept = json.loads(bodies["snapmirror"])
         self.assertGreater(len(kept["rows"]), 0)
         self.assertLess(len(kept["rows"]), 20000)

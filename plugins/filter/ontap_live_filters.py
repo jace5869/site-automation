@@ -226,10 +226,11 @@ def _sm_answer(cluster, rest):
     data = cluster.get("data") or {}
     keys = (rest + "_cli", rest)
     # Keep known records, prefer a complete list, and break ties in favor of the CLI fields.
-    available = [k for k in keys if data.get(k) is not None and not data[k].get("error")]
+    available = [k for k in keys if data.get(k) is not None and (not data[k].get("error") or _recs(cluster, k))]
     if not available:
         return [], False, _err(cluster, keys) or ["%s: %s not read" % (cluster["_name"], rest)]
-    key = min(available, key=lambda k: (not bool(_recs(cluster, k)), bool(data[k].get("truncated"))))
+    # A later page can fail after earlier pages returned valid records.
+    key = min(available, key=lambda k: (not bool(_recs(cluster, k)), bool(data[k].get("error") or data[k].get("truncated"))))
     records = _recs(cluster, key)
     issues = _err(cluster, [key])
     if data[key].get("truncated"):
@@ -271,6 +272,7 @@ def _snapmirror(up, o):
         dest = x["dst_cluster"].casefold()
         destinations.setdefault(paths, {})[dest] = x
         seen.add((paths, dest))
+    source_candidates = {}
     src_only = 0
     for x in src_rows:
         paths = (_norm_path(x["src"]), _norm_path(x["dst"]))
@@ -280,19 +282,33 @@ def _snapmirror(up, o):
         if not dest and len(matches) == 1:
             dest = next(iter(matches))
         if dest in matches and not matches[dest]["src_cluster"]:
-            matches[dest]["src_cluster"] = x["src_cluster"]
+            source_candidates.setdefault((paths, dest), set()).add(x["src_cluster"])
         if (paths, dest) in seen:
             continue
         seen.add((paths, dest))
         rows.append(x)
         src_only += 1
+    for (paths, dest), candidates in source_candidates.items():
+        if len(candidates) == 1:
+            destinations[paths][dest]["src_cluster"] = next(iter(candidates))
     rank = {"critical": 0, "warning": 1, "unknown": 2}
     rows.sort(key=lambda x: (rank.get(x["st"], 3), 0 if x["word"] == "Transferring" else 1, -(x["lag"] or 0), x["dst"]))
     counts = {"all": len(rows), "broken": sum(1 for x in rows if x["st"] == "critical"), "lagging": sum(1 for x in rows if x["st"] == "warning"),
               "transferring": sum(1 for x in rows if x["word"] == "Transferring"), "source_only": src_only,
               "unknown": sum(1 for x in rows if x["st"] == "unknown"), "healthy": sum(1 for x in rows if x["st"] == "ok" and x["word"] != "Transferring")}
     counts["incomplete"] = bool(errs)
-    return {"rows": rows, "counts": counts, "errors": errs}     # saved runs power the SnapMirror history table and map
+    # Keep schedule/state warnings even when the portal uses different absolute lag limits.
+    non_lag = dict.fromkeys(("critical", "warning", "unknown", "ok"), 0)
+    max_lag = None
+    for row in rows:
+        if "healthy" not in row:                     # seen from the source only: keep its own state
+            non_lag[row["st"]] = non_lag.get(row["st"], 0) + 1
+            continue
+        st, _ = sm_judge(row["state"], row["healthy"], row["lag"], row["status"], row["per"], float("inf"), float("inf"))
+        non_lag[st] += 1
+        if st != "critical" and row["lag"] is not None:
+            max_lag = row["lag"] if max_lag is None else max(max_lag, row["lag"])
+    return {"rows": rows, "counts": counts, "errors": errs, "day_facts": {"states": non_lag, "max_lag": max_lag}}
 
 
 def _nodes(up, o):

@@ -148,6 +148,22 @@ def _limits(o):
     return warn_h, crit_h
 
 
+def summary_worst(summary, opts):
+    facts = summary.get("day_facts")
+    if facts is None:
+        return summary.get("worst", "unknown")
+    states = facts["states"]
+    warn_h, crit_h = _limits(opts or {})
+    lag_state, _ = judge("", True, facts["max_lag"], "", None, warn_h * 3600, crit_h * 3600)
+    if states["critical"] or lag_state == "critical":
+        return "critical"
+    if states["warning"] or lag_state == "warning":
+        return "warning"
+    if states["unknown"] or summary["counts"]["incomplete"] or not summary["counts"]["all"]:
+        return "unknown"
+    return "ok"
+
+
 def build_doc(view=None, opts=None, now=None, zone="UTC", base="/portal/", **_ignored):
     """-> the page's JSON: rows (every relationship of the live reads, problems first), clusters (name, site), edges
     (source cluster -> destination cluster: count, worst state, transferring), counts, capacity (sum + which field),

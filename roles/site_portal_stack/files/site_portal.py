@@ -8731,7 +8731,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None):
         zone = cfg.tz_name if cfg.tz else "UTC"
         today = datetime.datetime.now(tz).date()
         if path.endswith("/days"):
-            days = sm_db.snapmirror_days(today, tz) if sm_db else netapp_live.empty_days(today)
+            days = sm_db.snapmirror_days(today, tz, opts=getattr(cfg, "wall_opts", {})) if sm_db else netapp_live.empty_days(today)
             return 200, {"zone": zone, "days": days}
         if path.endswith("/runs"):
             raw = query.get("day", [""])[0]
