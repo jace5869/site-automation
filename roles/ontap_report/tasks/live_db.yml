@@ -75,3 +75,4 @@
                    (', ' ~ (_ol_live_db.parts | join(', '))) if _ol_live_db.parts | default([]) | length > 0 else ''))
          if _ol_live_db.ok | default(false)
          else 'Not kept in the report database: ' ~ (_ol_live_db.error | default(_ol_live_db.msg | default('the module stopped'), true)) }}
+      {{ _ol_live_db.notices | default([]) | join('. ') }}

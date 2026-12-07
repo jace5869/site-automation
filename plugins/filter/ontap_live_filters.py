@@ -222,6 +222,21 @@ def _sm_src_row(r, cli, c):
             "seen": "source"}
 
 
+def _sm_answer(cluster, rest):
+    data = cluster.get("data") or {}
+    keys = (rest + "_cli", rest)
+    # Keep known records, prefer a complete list, and break ties in favor of the CLI fields.
+    available = [k for k in keys if data.get(k) is not None and not data[k].get("error")]
+    if not available:
+        return [], False, _err(cluster, keys) or ["%s: %s not read" % (cluster["_name"], rest)]
+    key = min(available, key=lambda k: (not bool(_recs(cluster, k)), bool(data[k].get("truncated"))))
+    records = _recs(cluster, key)
+    issues = _err(cluster, [key])
+    if data[key].get("truncated"):
+        issues.append("%s: %s list incomplete: %d+ relationships" % (cluster["_name"], key, len(records)))
+    return records, key == keys[0], issues
+
+
 def _snapmirror_read(cluster):
     error = cluster.get("error") or ""
     if not error:
@@ -235,35 +250,38 @@ def _snapmirror_read(cluster):
 
 def _snapmirror(up, o):
     lw, lc = float(o.get("lag_warn_hours", 24)) * 3600, float(o.get("lag_crit_hours", 48)) * 3600
-    rows, errs, n, src_rows, truncated = [], [], 0, [], False
+    rows, errs, src_rows = [], [], []
     for c in up:
-        cli = _recs(c, "snapmirror_cli")
-        recs = cli or _recs(c, "snapmirror")
-        errs += _err(c, ["snapmirror_cli"] if cli else ["snapmirror_cli", "snapmirror"])
-        for k in ("snapmirror_cli", "snapmirror", "snapmirror_src_cli", "snapmirror_src"):
-            if ((c.get("data") or {}).get(k) or {}).get("truncated"):
-                truncated = True                               # a page left unread: the list is incomplete, never silently whole
+        recs, cli, issues = _sm_answer(c, "snapmirror")
+        errs.extend(issues)
         scheds = dict((s.get("name"), period_seconds(s)) for s in _recs(c, "schedules"))
         for r in recs:
-            n += 1
             rows.append(_sm_row(r, bool(cli), c, scheds, lw, lc))
         # 1.157.0: the source side (list-destinations) - only what no destination cluster showed
-        scli = _recs(c, "snapmirror_src_cli")
-        for r in scli or _recs(c, "snapmirror_src"):
+        sources, scli, issues = _sm_answer(c, "snapmirror_src")
+        if issues:
+            errs.append("%s: source-only relationships may be missing" % c["_name"])
+            errs.extend(issues)
+        for r in sources:
             src_rows.append(_sm_src_row(r, bool(scli), c))
     destinations = {}
     seen = set()
     for x in rows:
         paths = (_norm_path(x["src"]), _norm_path(x["dst"]))
         dest = x["dst_cluster"].casefold()
-        destinations.setdefault(paths, set()).add(dest)
+        destinations.setdefault(paths, {})[dest] = x
         seen.add((paths, dest))
     src_only = 0
     for x in src_rows:
         paths = (_norm_path(x["src"]), _norm_path(x["dst"]))
         dest = x["dst_cluster"].casefold()
         # A CLI source listing may omit the destination cluster. Match it only if the destination is unambiguous.
-        if (paths, dest) in seen or (not dest and len(destinations.get(paths, ())) == 1):
+        matches = destinations.get(paths, {})
+        if not dest and len(matches) == 1:
+            dest = next(iter(matches))
+        if dest in matches and not matches[dest]["src_cluster"]:
+            matches[dest]["src_cluster"] = x["src_cluster"]
+        if (paths, dest) in seen:
             continue
         seen.add((paths, dest))
         rows.append(x)
@@ -273,9 +291,7 @@ def _snapmirror(up, o):
     counts = {"all": len(rows), "broken": sum(1 for x in rows if x["st"] == "critical"), "lagging": sum(1 for x in rows if x["st"] == "warning"),
               "transferring": sum(1 for x in rows if x["word"] == "Transferring"), "source_only": src_only,
               "unknown": sum(1 for x in rows if x["st"] == "unknown"), "healthy": sum(1 for x in rows if x["st"] == "ok" and x["word"] != "Transferring")}
-    if truncated:
-        errs.append("SnapMirror list incomplete: %d+ relationships (a cluster's answer had more pages than were read)" % len(rows))
-    counts["incomplete"] = truncated
+    counts["incomplete"] = bool(errs)
     return {"rows": rows, "counts": counts, "errors": errs}     # saved runs power the SnapMirror history table and map
 
 

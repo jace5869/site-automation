@@ -1509,7 +1509,7 @@ INSERT INTO schema_version (component, version, applied_at) VALUES ('ontap_live'
 | `ontap_live_db` | `true` | Keep each run here when the template has the credential |
 | `ontap_live_db_create` | `true` | Make the tables on the first run |
 | `ontap_live_db_keep_days` / `_keep_hours` | `14` / `48` | Keep growth points for this many days and full runs for this many hours (the newest run is always kept) |
-| `ontap_live_db_snapmirror_days` | `14` | Keep the run header and SnapMirror part for this many days. After the full-run window, delete volumes, aggregates and other parts. A run without SnapMirror expires with the full-run window. Set to `0` to disable extended retention. |
+| `ontap_live_db_snapmirror_days` | `14` | Keep the run header, SnapMirror part and its small `sm_summary` part for this many days. The day strip reads the summary and the time selector reads run IDs and timestamps. Only opening a saved run loads its relationship list. After the full-run window, delete volumes, aggregates and other parts. A run without SnapMirror expires with the full-run window. Set to `0` to disable extended retention. |
 
 ## The heat grid's points (1.65.0)
 

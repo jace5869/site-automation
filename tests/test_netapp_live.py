@@ -359,7 +359,7 @@ class Writer(unittest.TestCase):
         self.assertAlmostEqual(a["aggr2_c2n2"][1], 21.6 * 1024 * (97 - 91.2) / 100.0 / 28, delta=0.05)
         self.assertEqual(a["aggr2_c2n2"][3], "critical")
         parts = [r[0] for r in q("SELECT part FROM ontap_live_part WHERE run_id = ? ORDER BY part", rid)]
-        self.assertEqual(parts, ["clusters", "disks", "ems", "nodes", "perf", "snapmirror"])
+        self.assertEqual(parts, ["clusters", "disks", "ems", "nodes", "perf", "sm_summary", "snapmirror"])
         run = q("SELECT expand_template, expand_question, volumes, offered FROM ontap_live_run WHERE run_id = ?", rid)[0]
         self.assertEqual(run[:2], ("NetApp - expand a volume", "ontap_expand_volume"))
         obj = q("SELECT pt_obj FROM ontap_live_volume WHERE run_id = ? AND lun = '/vol/vol_ds01/lun1'", rid)[0][0]
@@ -430,6 +430,51 @@ class Writer(unittest.TestCase):
         self.assertTrue([q for q, _a in sent if q.startswith("CREATE TABLE IF NOT EXISTS ontap_live_part")])
         self.assertEqual([q for q, _a in sent if q.startswith("ALTER")], ["ALTER TABLE ontap_live_volume ADD COLUMN pt_obj CHAR(40) NOT NULL DEFAULT ''"])
 
+    def test_day_summary_uses_successful_fallback_and_marks_missing_sources(self):
+        c = {"_name": "SITEA", "data": {"snapmirror_cli": {"error": "denied"}, "snapmirror_src_cli": {"error": "denied"},
+                                        "snapmirror_src": {"records": []}, "snapmirror": {"records": [
+                                            {"source": {"path": "a:v"}, "destination": {"path": "b:v"}, "healthy": True}]}}}
+        db = Lite()
+        for source_failed, expected in ((False, "ok"), (True, "unknown")):
+            if source_failed:
+                c["data"]["snapmirror_src"] = {"error": "denied"}
+            part = lf._snapmirror([c], {})
+            rid, *_ = ldb.write(db, fx.at(0), 1, 1, {"parts": {"snapmirror": part}})
+            summary, = db.db.execute("SELECT body FROM ontap_live_part WHERE run_id=? AND part='sm_summary'", (rid,)).fetchone()
+            self.assertEqual(json.loads(summary)["worst"], expected)
+            self.assertEqual(json.loads(summary)["counts"]["incomplete"], source_failed)
+
+    def test_large_snapmirror_run_is_saved_with_cut_notice_and_small_index(self):
+        db = Lite()
+        run, _ = payload()
+        part = run["parts"]["snapmirror"]
+        row = dict(part["rows"][0], why="é" * 150)
+        part.update(rows=[dict(row, dst="svm:vol%d" % i) for i in range(20000)], errors=[])
+        part["counts"].update(all=20000, incomplete=False)
+        notices = []
+        rid, volumes, *_ = ldb.write(db, fx.at(0), 1, 1, run, notices=notices)
+        db.commit()
+        self.assertGreater(volumes, 0)
+        bodies = dict(db.db.execute("SELECT part, body FROM ontap_live_part WHERE run_id=?", (rid,)))
+        self.assertLessEqual(len(bodies["snapmirror"].encode()), 12 * 1024 * 1024)
+        kept = json.loads(bodies["snapmirror"])
+        self.assertGreater(len(kept["rows"]), 0)
+        self.assertLess(len(kept["rows"]), 20000)
+        self.assertEqual(notices, ["SnapMirror list cut at %d" % len(kept["rows"])])
+        self.assertIn(notices[0], kept["errors"])
+        self.assertTrue(kept["counts"]["incomplete"])
+        self.assertTrue(json.loads(bodies["sm_summary"])["counts"]["incomplete"])
+        queries = []
+        db.db.set_trace_callback(queries.append)
+        reader = nl.Database(lambda: db)
+        day, zone = fx.at(0).date(), datetime.timezone.utc
+        self.assertEqual(reader.snapmirror_days(day, zone)[-1]["runs"], 1)
+        self.assertEqual(reader.snapmirror_runs(day, zone)[0]["run_id"], rid)
+        selects = [q for q in queries if "JOIN ontap_live_part" in q]
+        self.assertEqual(len(selects), 2)
+        self.assertIn("s.body", selects[0])
+        self.assertTrue(all("p.body" not in q for q in selects))
+
     def test_prune(self):
         db = fill()
         now = fx.at(0)
@@ -456,7 +501,7 @@ class Writer(unittest.TestCase):
         self.assertEqual(ids("ontap_live_volume"), {7, 8})
         self.assertEqual(ids("ontap_live_aggr"), {7, 8})
         parts = set(db.db.execute("SELECT run_id, part FROM ontap_live_part"))
-        self.assertEqual({pair for pair in parts if pair[0] < 7}, {(i, "snapmirror") for i in (2, 3, 5, 6)})
+        self.assertEqual({pair for pair in parts if pair[0] < 7}, {(i, part) for i in (2, 3, 5, 6) for part in ("snapmirror", "sm_summary")})
         self.assertIn((7, "nodes"), parts)
         self.assertIn((8, "snapmirror"), parts)
         self.assertEqual(ldb.prune(db, now, 8, 0, 48)["runs"], 0)

@@ -232,7 +232,36 @@ def _vol_obj(v):
     return L.row_key(str(v.get("address") or "").lower(), v.get("svm"), v.get("volume"), v.get("lun"), v.get("full_src") or "volume", v.get("uid"))
 
 
-def write(conn, now, job, template_id, run, expand_template="", expand_question="", opts=None):
+SM_MAX_BYTES = 12 * 1024 * 1024
+
+
+def _snapmirror_body(part):
+    # json.dumps defaults to ASCII, so these lengths count the bytes sent to MEDIUMTEXT.
+    def encode(value):
+        return json.dumps(value, separators=(",", ":"), default=str)
+
+    body = encode(part)
+    if len(body) <= SM_MAX_BYTES:
+        return body, ""
+    rows = part.get("rows") or []
+    limited = dict(part, rows=[], counts=dict(part["counts"], incomplete=True), errors=list(part.get("errors") or []))
+    # Reserve room for the longest possible cut notice and its JSON punctuation.
+    notice = "SnapMirror list cut at %d" % len(rows)
+    remaining = SM_MAX_BYTES - len(encode(limited)) - len(encode(notice)) - 1
+    if remaining < 0:
+        limited.update(reads=[], errors=[])
+        remaining = SM_MAX_BYTES - len(encode(limited)) - len(encode(notice)) - 1
+    for row in rows:
+        remaining -= len(encode(row)) + 1
+        if remaining < 0:
+            break
+        limited["rows"].append(row)
+    notice = "SnapMirror list cut at %d" % len(limited["rows"])
+    limited["errors"].append(notice)
+    return encode(limited), notice
+
+
+def write(conn, now, job, template_id, run, expand_template="", expand_question="", opts=None, notices=None):
     """(run_id, volumes, aggrs, points, parts): the run and its rows, in the caller's transaction."""
     o = opts or {}
     r = run or {}
@@ -288,7 +317,18 @@ def write(conn, now, job, template_id, run, expand_template="", expand_question=
     for name in PARTS:
         p = (r.get("parts") or {}).get(name)
         if isinstance(p, dict):
-            cur.execute(INSERT_PART, (rid, name, json.dumps(p, separators=(",", ":"), default=str)))
+            if name == "snapmirror":
+                body, notice = _snapmirror_body(p)
+                counts = dict(p.get("counts") or {})
+                counts["incomplete"] = bool(notice or counts.get("incomplete") or p.get("errors"))
+                worst = ("critical" if counts.get("broken") else "warning" if counts.get("lagging") else
+                         "unknown" if counts["incomplete"] or counts.get("unknown") or not counts.get("all") else "ok")
+                cur.execute(INSERT_PART, (rid, "sm_summary", json.dumps({"counts": counts, "worst": worst})))
+                if notice and notices is not None:
+                    notices.append(notice)
+            else:
+                body = json.dumps(p, separators=(",", ":"), default=str)
+            cur.execute(INSERT_PART, (rid, name, body))
             parts.append(name)
     return rid, len(rows), len(arows), len(pts), parts
 
@@ -357,7 +397,7 @@ def prune(conn, now, rid, keep_days, keep_hours, snapmirror_days=14):
             marks = ", ".join(["%s"] * len(ids))
             for table in ("ontap_live_volume", "ontap_live_aggr"):
                 cur.execute("DELETE FROM %s WHERE run_id IN (%s)" % (table, marks), ids)
-            cur.execute("DELETE FROM ontap_live_part WHERE part <> 'snapmirror' AND run_id IN (%s)" % marks, ids)
+            cur.execute("DELETE FROM ontap_live_part WHERE part NOT IN ('snapmirror', 'sm_summary') AND run_id IN (%s)" % marks, ids)
             expired = [run_id for run_id, keep in batch if not keep]
             if expired:
                 marks = ", ".join(["%s"] * len(expired))
@@ -397,7 +437,7 @@ def main():
     p = module.params
     where = "%s:%s/%s" % (p["host"], p["port"], p["database"])
     res = {"changed": False, "ok": False, "error": "", "tls": "", "where": where, "run_id": 0, "volumes": 0, "aggrs": 0, "points": 0,
-           "parts": [], "rated": 0, "pruned": {}, "created": False}
+           "parts": [], "notices": [], "rated": 0, "pruned": {}, "created": False}
 
     def give_up(msg):
         res["error"] = msg
@@ -423,7 +463,7 @@ def main():
             shut(conn)
             module.exit_json(**res)
         rid, res["volumes"], res["aggrs"], res["points"], res["parts"] = write(conn, now, p["job"], p["template_id"], p["run"],
-                                                                              p["expand_template"], p["expand_question"], p["opts"])
+                                                                              p["expand_template"], p["expand_question"], p["opts"], res["notices"])
         res["run_id"] = rid
         res["rated"] = rate_all(conn, now, rid, p["opts"])
         res["pruned"] = prune(conn, now, rid, p["keep_days"], p["keep_hours"], p["snapmirror_days"])

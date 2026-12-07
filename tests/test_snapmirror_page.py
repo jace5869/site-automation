@@ -55,6 +55,7 @@ def rest_rec(**kw):
 
 def cluster(**data):
     c = dict(CL)
+    data.setdefault("snapmirror_src", [])
     c["data"] = dict((k, {"records": v}) for k, v in data.items())
     return c
 
@@ -71,6 +72,17 @@ class FilterTests(unittest.TestCase):
         # the rows the VI & NetApp dashboard uses keep their meaning
         for k in ("st", "word", "src", "dst", "dc", "addr", "state", "why", "lag", "sched", "per", "last"):
             self.assertIn(k, p["rows"][0])
+
+    def test_denied_cli_with_complete_rest_and_failed_source_fallback(self):
+        c = cluster(snapmirror=[rest_rec(transfer={})])
+        c["data"]["snapmirror_cli"] = {"error": "denied"}
+        c["data"]["snapmirror_src_cli"] = {"error": "denied"}
+        part = L._snapmirror([c], OPTS)
+        self.assertEqual((part["errors"], part["counts"]["incomplete"], part["counts"]["healthy"]), ([], False, 1))
+        c["data"]["snapmirror_src"] = {"error": "unavailable"}
+        partial = L._snapmirror([c], OPTS)
+        self.assertTrue(partial["counts"]["incomplete"])
+        self.assertTrue(any("snapmirror_src not read" in msg for msg in partial["errors"]))
 
     def test_rest_shape(self):
         p = L._snapmirror([cluster(snapmirror=[rest_rec()])], OPTS)
@@ -134,7 +146,7 @@ class FilterTests(unittest.TestCase):
         self.assertIn("seen from the source only", far["why"])
         self.assertIsNone(far["lag"])
         both = [r for r in p["rows"] if r["dst_vol"] == "vol_ds01_dr"][0]
-        self.assertEqual(both["seen"], "destination")
+        self.assertEqual((both["seen"], both["src_cluster"], both["dst_cluster"]), ("destination", "cluster-a01", "cluster-b01"))
         # REST shape of the source side
         a2 = cluster(snapmirror_src=[{"source": {"path": "svm01:v", "cluster": {"name": "cluster-a01"}}, "destination": {"path": "svm_y:v_dr", "cluster": {"name": "cluster-y"}}, "policy": {"type": "sync"}}])
         r = L._snapmirror([a2], OPTS)["rows"][0]
@@ -942,6 +954,8 @@ class ChromeTests(unittest.TestCase):
             for rid, day, hour in ((1, previous, 4), (2, today, 0), (3, today, 1)):
                 subset = rows if rid == 2 else rows[:rid]
                 part = {"rows": subset, "errors": [], "counts": {"all": len(subset), "broken": 1}}
+                if rid == 2:
+                    part["errors"].append("SITEA: source-only relationships may be missing")
                 conn.execute("INSERT INTO ontap_live_run VALUES (?, ?, ?, '[]', '{}')",
                              (rid, "%s %02d:00:00" % (day, hour), json.dumps(clusters)))
                 conn.execute("INSERT INTO ontap_live_part VALUES (?, 'snapmirror', ?)", (rid, json.dumps(part)))
@@ -966,7 +980,19 @@ class ChromeTests(unittest.TestCase):
             const fetchPage = window.fetch;
             window.liveRequests = 0;
             window.fetch = (...args) => {
-              if (new URL(args[0], location.href).pathname.endsWith('/api/ops/snapmirror')) window.liveRequests++;
+              const path = new URL(args[0], location.href).pathname;
+              if (path.endsWith('/days') && location.search.includes('indexfail')) return Promise.reject(Error("index unavailable"));
+              if (path.endsWith('/api/ops/snapmirror')) {
+                window.liveRequests++;
+                if (window.failLive) return Promise.reject(Error("refresh failed"));
+              }
+              if (path.endsWith('/snapmirror/run') || path.endsWith('/api/ops/snapmirror')) {
+                return fetchPage(...args).then(async response => {
+                  const doc = await response.json();
+                  doc.zone = new URL(location).searchParams.get("zone") || "UTC";
+                  return new Response(JSON.stringify(doc), {status: response.status});
+                });
+              }
               return fetchPage(...args);
             };
         """)
@@ -985,10 +1011,11 @@ class ChromeTests(unittest.TestCase):
             for w in (1280, 800):
                 with self.subTest(scheme=scheme, width=w):
                     cdp.set_viewport(w, 800)
-                    cdp.go(page + "?at=2")
+                    cdp.go(page + "?at=2&zone=" + ("Z" if w == 800 else "UTC"))
                     selected(2)
                     self.assertIn("HISTORY", cdp.js("document.querySelector('#sm-live').textContent"))
                     banner = cdp.js("document.querySelector('#sm-history-banner').innerText")
+                    self.assertIn("source-only relationships may be missing", banner)
                     self.assertIn("run 1 of 2", banner)
                     self.assertIn("auto-refresh paused", banner)
                     out = json.loads(cdp.js(self.CHECK_JS))
@@ -1011,6 +1038,13 @@ class ChromeTests(unittest.TestCase):
                     self.assertTrue(cdp.wait_js("window.__smState?.doc?.source === 'live' && !new URL(location).searchParams.has('at')"))
                     self.assertTrue(cdp.wait_js("!document.querySelector('#sm-prev-run').disabled"))
                     self.assertTrue(cdp.js("before = liveRequests; advanceRefresh(); liveRequests > before"))
+        self.assertTrue(cdp.wait_js("!document.querySelector('#sm-prev-run').disabled"))
+        cdp.js("window.failLive = true; advanceRefresh()")
+        self.assertTrue(cdp.wait_js("document.querySelector('#sm-live.stale')?.textContent.includes('STALE')"))
+        cdp.js("Date.now = () => Math.max(...window.__smState.doc.reads.filter(r => r.state === 'ok').map(r => Date.parse(r.at))) + 3600000; advanceRefresh()")
+        self.assertTrue(cdp.wait_js("document.querySelector('#sm-live').textContent.includes('1h 00m ago')"))
+        cdp.go(page + "?at=2&indexfail")
+        self.assertTrue(cdp.wait_js("window.__smState?.doc?.run_id === 2 && document.querySelector('#sm-history-banner').innerText.includes('index unavailable')"))
         cdp.go(page + "?at=missing")
         self.assertTrue(cdp.wait_js("document.querySelector('#sm-history-banner')?.innerText.includes('SA-PORTAL-50')"))
         click("#sm-back")

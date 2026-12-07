@@ -465,6 +465,8 @@ class ViNetAppModelAndRoutesTests(unittest.TestCase):
                 row = {"src": "SITEA://svm/vol", "dst": "SITEB://svm/vol", "st": state, "dc": "SITEB"}
                 body = {"counts": dict(counts, broken=int(state == "critical"), unknown=int(state == "unknown")), "rows": [row]}
                 connection.execute("INSERT INTO ontap_live_part VALUES (?, ?, ?)", (rid, "nodes" if rid == 4 else "snapmirror", json.dumps(body)))
+                if rid in (1, 2):
+                    connection.execute("INSERT INTO ontap_live_part VALUES (?, 'sm_summary', ?)", (rid, json.dumps({"worst": state})))
         connection.close()
         self.assertEqual(get("days")[1]["days"][-2:], [
             {"day": (today - datetime.timedelta(days=1)).isoformat(), "runs": 1, "worst": "ok"},
@@ -537,6 +539,17 @@ class ViNetAppModelAndRoutesTests(unittest.TestCase):
         self.assertEqual(saved["capacity"], live["capacity"])
         self.assertTrue(saved["incomplete"])
         self.assertIn("1 of 2", saved["errors"][0])
+
+    def test_saved_lag_uses_portal_limits_at_read_time(self):
+        sm = sp.snapmirror_page
+        row = {"src": "a:v", "dst": "b:v", "healthy": True, "lag": 60 * 3600, "st": "critical", "word": "Lagging"}
+        run = {"run_id": 1, "read_at": sm._iso(NOW), "opts": {"lag_crit_hours": 48}, "part": {"rows": [row]},
+               "clusters": [], "not_read": []}
+        for opts, expected in (({}, "warning"), ({"snapmirror_lag_crit_hours": 50}, "critical"),
+                               ({"snapmirror_lag_warn_hours": 65}, "ok")):
+            saved = sm.build_saved_doc(run, opts)
+            self.assertEqual(saved["rows"][0]["st"], expected)
+            self.assertEqual(saved["limits"], sm.build_doc(opts=opts)["limits"])
 
     def test_ancc_retired_and_operations_menu_exact(self):
         self.assertFalse(hasattr(sp, "_ancc_nav"))

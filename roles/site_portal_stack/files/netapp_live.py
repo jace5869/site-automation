@@ -66,14 +66,15 @@ class Database(object):
         cur.execute(sql.replace("%s", self.mark), tuple(args))
         return cur.fetchall()
 
-    def _snapmirror(self, columns, where, args):
+    def _snapmirror(self, columns, where, args, summary=False):
         conn = self.connect()
         try:
             cur = conn.cursor()
             if self.mark == "%s":
                 conn.rollback()
                 cur.execute("START TRANSACTION READ ONLY")
-            sql = ("SELECT " + columns + " FROM ontap_live_run r JOIN ontap_live_part p ON p.run_id = r.run_id "
+            sql = ("SELECT " + columns + " FROM ontap_live_run r JOIN ontap_live_part p ON p.run_id = r.run_id " +
+                   ("LEFT JOIN ontap_live_part s ON s.run_id = r.run_id AND s.part = 'sm_summary' " if summary else "") +
                    "WHERE p.part = 'snapmirror' AND " + where + " ORDER BY r.read_at, r.run_id")
             return self._q(cur, sql, args)
         except Exception as exc:
@@ -90,22 +91,13 @@ class Database(object):
         summaries = empty_days(today, days)
         by_day = {s["day"]: s for s in summaries}
         start = today - datetime.timedelta(days=days - 1)
-        records = self._snapmirror("r.read_at, JSON_EXTRACT(p.body, '$.counts'), JSON_EXTRACT(p.body, '$.errors[0]'), "
-                                   "CASE WHEN JSON_EXTRACT(p.body, '$.reads') IS NULL THEN r.not_read END",
-                                   "r.read_at >= %s AND r.read_at < %s",
-                                   (_utc_midnight(start, zone), _utc_midnight(today + datetime.timedelta(days=1), zone)))
-        for at, counts_json, error, not_read in records:
+        records = self._snapmirror("r.read_at, s.body", "r.read_at >= %s AND r.read_at < %s",
+                                   (_utc_midnight(start, zone), _utc_midnight(today + datetime.timedelta(days=1), zone)),
+                                   summary=True)
+        for at, body in records:
             utc = datetime.datetime.strptime(_iso(at), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
             summary = by_day[utc.astimezone(zone).date().isoformat()]
-            c = _json(counts_json, {})
-            if c.get("broken"):
-                worst = "critical"
-            elif c.get("lagging"):
-                worst = "warning"
-            elif c.get("unknown") or c.get("incomplete") or error or _json(not_read, []) or not c.get("all"):
-                worst = "unknown"
-            else:
-                worst = "ok"
+            worst = _json(body, {}).get("worst", "unknown")
             if not summary["runs"] or RANK[worst] < RANK[summary["worst"]]:
                 summary["worst"] = worst
             summary["runs"] += 1

@@ -223,6 +223,16 @@
     document.getElementById("sm-scope").textContent = (historical() ? "Saved ONTAP run" : S.doc.source === "live" ? "Live from ONTAP (" + live + " clusters read)" : "No ONTAP cluster read") +
       " · " + tot + " relationships · showing " + vis + (S.sys !== "all" ? " · system " + S.sys : "");
   }
+  var liveFailed = false;
+  function livePill() {
+    var reads = S.doc.reads;
+    if (liveFailed) {
+      reads = reads.map(function (r) {
+        return Object.assign({}, r, {fresh: "stale", age_s: r.at ? Math.max(0, (Date.now() - Date.parse(r.at)) / 1000) : null});
+      });
+    }
+    K.live(el("live"), {reads: reads, left: S.left, zone: S.doc.zone});
+  }
   function renderReads() {
     var pill = el("live");
     if (historical()) {
@@ -232,7 +242,7 @@
       el("live-t").textContent = "⏱ HISTORY · " + stamp.day.slice(5) + " " + stamp.time;
     } else {
       pill.title = "Live ONTAP reads · refresh every " + REFRESH + " s";
-      K.live(pill, {reads: S.doc.reads, left: S.left, zone: S.doc.zone});
+      livePill();
     }
     var d = document.getElementById("sm-reads"), errs = S.doc.errors || [];
     d.querySelector("summary").textContent = "Sources: " + S.doc.reads.length + " read" + (errs.length ? " · " + errs.length + " note(s)" : "") + " · details";
@@ -244,9 +254,9 @@
   function render() { fillSelects(); renderTiles(); renderMap(); renderTable(); renderScope(); renderReads(); }
 
   function historical() { return S.doc && S.doc.source === "history"; }
-  function localTime(iso, zone) {
+  function localTime(iso) {
     var parts = {};
-    new Intl.DateTimeFormat("en-GB", {timeZone: zone || S.doc.zone, weekday: "short", year: "numeric", month: "2-digit",
+    new Intl.DateTimeFormat("en-GB", {timeZone: S.doc.zone, weekday: "short", year: "numeric", month: "2-digit",
       day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23"}).formatToParts(new Date(iso)).forEach(function (p) { parts[p.type] = p.value; });
     return {day: parts.year + "-" + parts.month + "-" + parts.day, time: parts.hour + ":" + parts.minute, weekday: parts.weekday};
   }
@@ -304,6 +314,8 @@
   }
   function showDocument(doc) {
     if (!doc || !Array.isArray(doc.rows)) { throw new Error("Unrecognized SnapMirror data"); }
+    if (doc.zone === "Z") { doc.zone = "UTC"; }
+    liveFailed = false;
     S.doc = doc;
     S.left = REFRESH;
     el("content").hidden = false;
@@ -321,6 +333,13 @@
     if (id == null) { url.searchParams.delete("at"); } else { url.searchParams.set("at", id); }
     if (url.href !== location.href) { window.history.pushState(null, "", url); }
   }
+  function historyBanner(doc, note) {
+    var stamp = localTime(doc.at), age = Math.max(0, (Date.now() - Date.parse(doc.at)) / 1000);
+    var positionText = position() >= 0 ? " · run " + (position() + 1) + " of " + runs.length + " that day" : "";
+    banner("⏱ HISTORY · as of " + stamp.weekday + " " + stamp.day + " " + stamp.time + " (" + fmt.ago(age) +
+      ")" + positionText + " · not live, auto-refresh paused" +
+      (doc.incomplete ? " · List incomplete. " + (doc.errors || []).join(" · ") : "") + (note ? " · " + note : ""), true);
+  }
   var indexRead = 0;
   async function pick(choice) {
     var seq = ++generation, doc, selected, list, target = choice.id, live = target == null && choice.day == null;
@@ -332,6 +351,14 @@
         if (seq !== generation) { return; }
         runs = []; day = "";
         showDocument(doc); setUrl(null); banner("", false);
+      }
+      if (target != null) {
+        doc = await get("/run?at=" + encodeURIComponent(target));
+        if (seq !== generation) { return; }
+        showDocument(doc); setUrl(target);
+        selected = localTime(doc.at).day;
+        day = selected; runs = [];
+        historyBanner(doc);
       }
       if (!indexRead || (live && Date.now() - indexRead >= 60000)) {
         var index = await get("/days");
@@ -345,10 +372,6 @@
       } else if (choice.day != null) {
         selected = choice.day;
         if (!days.some(function (d) { return d.day === selected && d.runs; })) { throw new Error("No saved runs on this day"); }
-      } else {
-        doc = await get("/run?at=" + encodeURIComponent(target));
-        if (seq !== generation) { return; }
-        selected = localTime(doc.at, doc.zone).day;
       }
       list = selected ? await dayRuns(selected) : [];
       if (seq !== generation) { return; }
@@ -360,18 +383,18 @@
       }
       runs = list; day = selected;
       if (!live) {
-        showDocument(doc); setUrl(target);
-        var stamp = localTime(doc.at), age = Math.max(0, (Date.now() - Date.parse(doc.at)) / 1000);
-        banner("⏱ HISTORY · as of " + stamp.weekday + " " + stamp.day + " " + stamp.time + " (" + fmt.ago(age) +
-          ") · run " + (position() + 1) + " of " + runs.length + " that day · not live, auto-refresh paused", true);
+        if (choice.day != null) { showDocument(doc); setUrl(target); }
+        historyBanner(doc);
       }
     } catch (e) {
       if (seq !== generation) { return; }
       var atLink = new URL(location.href).searchParams.has("at");
+      if (live && !doc && S.doc && !historical()) { liveFailed = true; livePill(); }
       if (!S.doc) {
         el("live").className = "ok-live bad";
         el("live-t").textContent = live ? "NOT READ" : "RUN UNAVAILABLE";
       }
+      if (doc && historical() && doc === S.doc) { historyBanner(doc, e.message); return; }
       banner((live && !doc ? "SA-OPS-05: unable to read live SnapMirror data · " : "") + e.message, atLink || historical());
     } finally {
       if (seq === generation) { pending = false; controls(); }
@@ -385,7 +408,8 @@
     if (pending || historical() || new URL(location.href).searchParams.has("at")) { return; }
     S.left -= 1;
     if (S.left <= 0) { S.left = REFRESH; pick({}); return; }
-    if (S.doc) { K.liveTick(el("live"), S.left); }
+    if (liveFailed) { livePill(); }
+    else if (S.doc) { K.liveTick(el("live"), S.left); }
   }
   root.classList.add("ok-root"); shell(); fromUrl();
   window.addEventListener("popstate", fromUrl);

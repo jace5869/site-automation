@@ -142,6 +142,12 @@ def _merge(keep, new):
     return win
 
 
+def _limits(o):
+    warn_h = float(o.get("snapmirror_lag_warn_hours", WARN_H) or WARN_H)
+    crit_h = float(o.get("snapmirror_lag_crit_hours", CRIT_H) or CRIT_H)
+    return warn_h, crit_h
+
+
 def build_doc(view=None, opts=None, now=None, zone="UTC", base="/portal/", **_ignored):
     """-> the page's JSON: rows (every relationship of the live reads, problems first), clusters (name, site), edges
     (source cluster -> destination cluster: count, worst state, transferring), counts, capacity (sum + which field),
@@ -151,8 +157,7 @@ def build_doc(view=None, opts=None, now=None, zone="UTC", base="/portal/", **_ig
     and counted as such, never as healthy."""
     now = time.time() if now is None else float(now)
     o = opts if isinstance(opts, dict) else {}
-    warn_h = float(o.get("snapmirror_lag_warn_hours", WARN_H) or WARN_H)
-    crit_h = float(o.get("snapmirror_lag_crit_hours", CRIT_H) or CRIT_H)
+    warn_h, crit_h = _limits(o)
     warn_s, crit_s = warn_h * 3600.0, crit_h * 3600.0
     site_pat = str(o.get("site_pattern") or "")
     rows, seen, reads, errors, not_read, incomplete = [], {}, [], [], [], 0
@@ -249,8 +254,7 @@ def build_saved_doc(run, opts=None, zone="UTC", base="/portal/"):
     at = run["read_at"]
     now = datetime.datetime.strptime(at, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc).timestamp()
     part, settings = run["part"], run["opts"]
-    warn_h = float(settings.get("lag_warn_hours", WARN_H))
-    crit_h = float(settings.get("lag_crit_hours", 48.0))
+    warn_h, crit_h = _limits(opts or {})
     counts = part.get("counts") or {}
     stored = part.get("rows") or []
     clusters = _saved_clusters(run, part, stored)
@@ -266,9 +270,13 @@ def build_saved_doc(run, opts=None, zone="UTC", base="/portal/"):
         cluster = str(m.get("dc") or "")
         source_side = m.get("seen") == "source"
         fields = dict(m, lag_s=m.get("lag"), last_dur_s=m.get("last_dur"))
+        if "healthy" not in m and m.get("word") == "Unhealthy":
+            fields["healthy"] = False
         r = _row_live(fields, cluster, {m.get("sched"): m.get("per")}, warn_h * 3600, crit_h * 3600, src_side=source_side)
-        # Preserve the writer's judgement (older parts did not store 'healthy') and distinguish size from in-flight progress.
-        r.update(st=m.get("st") or r["st"], word=m.get("word") or r["word"], last_size=_f(m.get("last_size")),
+        # Older parts with no health inputs carry only the writer's judgement.
+        if source_side or ("healthy" not in m and m.get("lag") is None):
+            r.update(st=m.get("st") or r["st"], word=m.get("word") or r["word"])
+        r.update(last_size=_f(m.get("last_size")),
                  stale=False, retained=False, read_at=at, age_s=0)
         r["from"] = "history"
         if "src_cluster" in m:
@@ -279,7 +287,7 @@ def build_saved_doc(run, opts=None, zone="UTC", base="/portal/"):
               "age_s": None if why else 0, "why": why} for name, why in sorted(clusters.items())]
     doc = _document(rows, reads, errors, [c for c in clusters if clusters[c]], int(incomplete), "history", now, zone, base,
                     (opts or {}).get("site_pattern") or settings.get("site_pattern"), warn_h, crit_h,
-                    "ontap_snapmirror_lag_warn_hours / ontap_snapmirror_lag_crit_hours at the saved run")
+                    LIMITS_SOURCE)
     doc.update(at=at, run_id=run["run_id"])
     return doc
 

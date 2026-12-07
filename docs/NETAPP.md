@@ -574,7 +574,7 @@ database previously kept full runs for 48 hours by default, so the longer histor
 | `ontap_live_days_warn` / `_crit` | `30` / `7` | a volume or LUN full within these days: amber / red (an aggregate's status on the page is its used % only, `ontap_aggr_warn_pct` / `_crit_pct`) |
 | `ontap_live_list_days` | `90` | the runway's short view: every VMware datastore, plus the ones over `ontap_volume_warn_pct` or full within these days ("Show all" for the rest; every volume and LUN however small - `ontap_volume_min_gb` is the health report's) |
 | `ontap_live_db_keep_days` / `_keep_hours` | `14` / `48` | keep growth points for this many days and full runs for this many hours |
-| `ontap_live_db_snapmirror_days` | `14` | keep saved SnapMirror lists for Operations → SnapMirror history. Set to `0` to keep them only for the full-run window. |
+| `ontap_live_db_snapmirror_days` | `14` | keep saved SnapMirror lists for Operations → SnapMirror history. Each snapshot holds up to 12 MiB of serialized data, with problems first. If the list exceeds that limit, the job output and history banner show how many rows were saved. Set to `0` to keep them only for the full-run window. |
 | `ontap_live_site_pattern` | (empty) | the site filter: a regular expression, its first group the site, on the cluster's name then the SVM's; empty = `^([A-Za-z]{4}[0-9]{2})` |
 | `portal_netapp` / `portal_netapp_old_minutes` | `true` / `60` | the portal's page on or off; a run older than this is said old |
 
