@@ -3,6 +3,7 @@
 ## 1.159.4 — 2026-12-07
 - **AAP health check - a slow hosts page is WARN, not FAIL, when one host answers in time:** `hosts/?page_size=100` slower than `aap_health_api_slow_s` (or not 200) while `hosts/?page_size=1` answers 200 in time means the API works and jobs are not affected (they read the inventory another way) - only the UI's Hosts tab is slow. The row says so first. It stays FAIL when even one host fails.
 - Tests: `tests/test_aap_health.py` (the 503 page with a fast single host: WARN; a failing single host: FAIL).
+- **ESXi over SSH - SA-VMCERT-25 names the fix that exists now:** a host in lockdown said "the job never changes lockdown", true before 1.159.3. It now says: answer true to *Turn lockdown off for the run?* (normal lockdown), and when the survey has no such question, run *AAP - set up job templates* for the template; strict lockdown: the Exception Users only.
 - **To set up:** nothing.
 
 ## 1.159.3 — 2026-12-07
