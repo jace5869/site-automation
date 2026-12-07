@@ -775,7 +775,7 @@ class Playbook(unittest.TestCase):
         self.assertEqual(hp["status"], "WARN")                    # 1.159.4: one host in time = jobs fine, the UI's tab slow
         self.assertRegex(hp["detail"], r"HTTP 503 in 1\.\d s.*with page_size=1: HTTP 200 in 0\.\d s")
         self.assertIn("each host costs time", hp["hint"])
-        self.assertIn("Jobs are not affected", hp["hint"])
+        self.assertIn("One host answers in time, so the API works", hp["hint"])
         self.assertEqual(st(rows, "api", "hosts page: other inventories"), "PASS")
         self.assertEqual(st(rows, "api", "gateway service clusters"), "WARN")
         # receptor, certs

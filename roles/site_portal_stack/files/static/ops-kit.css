@@ -89,6 +89,17 @@
 .ok-pop .m { color: var(--muted); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ok-pop .ft { padding: 6px 10px; border-top: 1px solid var(--line); color: var(--muted); font-size: 11px; }
 .ok-pop .v { display: block; }
+/* 1.159.4: the flow map's legend - one row per line (count and worst state), under the map, right-aligned */
+.ok-flow-legend { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px 8px; padding: 8px 4px 2px; border-top: 1px solid var(--line); margin-top: 6px; }
+.ok-leg-row { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; min-width: 0; padding: 3px 7px; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: var(--ink); font: 600 11px var(--ok-mono); cursor: pointer; transition: opacity .15s, background .15s; }
+.ok-leg-row:hover, .ok-leg-row.hl, .ok-leg-row:focus-visible { background: var(--hover); border-color: var(--edge); }
+.ok-leg-nm { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; max-width: 360px; }
+.ok-leg-row .ok-pill { white-space: nowrap; flex: none; }
+.ok-leg-sw { width: 16px; height: 4px; border-radius: 2px; flex: none; background: var(--ok-unk); }
+.ok-leg-sw.ok { background: #3f9b62; } .ok-leg-sw.warning { background: var(--ok-warn-bar); } .ok-leg-sw.critical { background: var(--ok-crit); }
+.ok-leg-sw.unknown { background: repeating-linear-gradient(90deg, var(--ok-unk) 0 5px, transparent 5px 8px); }
+.ok-flow-legend.dim .ok-leg-row { opacity: .35; } .ok-flow-legend.dim .ok-leg-row.hl { opacity: 1; } .ok-leg-row.fade { opacity: .35; }
+.ok-motion-off .ok-leg-row { transition: none; }
 .ok-dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; flex: none; }
 .ok-dot.ok { background: var(--ok-ok); } .ok-dot.warning { background: var(--ok-warn-bar); } .ok-dot.critical { background: var(--ok-crit); } .ok-dot.unknown { background: var(--ok-unk); }
 .ok-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 12px; border-bottom: 1px solid var(--line); }

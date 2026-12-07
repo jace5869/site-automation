@@ -848,6 +848,14 @@ class ChromeTests(unittest.TestCase):
                 cdp.go(base + "/portal/ops/snapmirror")
                 self.assertTrue(cdp.wait_js("document.querySelectorAll('#sm-t tbody[data-edge]').length === %d" % FIELD_ROWS, timeout=20))
                 self.assertEqual(cdp.js("document.querySelectorAll('#sm-map .fade').length"), 0)          # nothing picked: nothing faded
+                # 1.159.4: the count pills are in the legend under the map, one row per line, none on the lines
+                leg = json.loads(cdp.js("JSON.stringify({rows: document.querySelectorAll('#sm-leg .ok-leg-row').length, lines: document.querySelectorAll('#sm-map .ok-lgrp').length, onLine: document.querySelectorAll('#sm-map .ok-lbl').length, pills: [].map.call(document.querySelectorAll('#sm-leg .ok-leg-row .ok-pill'), function (p) { return p.textContent; }), wide: document.documentElement.scrollWidth > window.innerWidth})"))
+                self.assertEqual((leg["rows"], leg["onLine"], leg["wide"]), (leg["lines"], 0, False), leg)
+                self.assertTrue(any("failed" in t for t in leg["pills"]) and all(" · " in t for t in leg["pills"]), leg["pills"])
+                cdp.js("document.querySelector('#sm-leg .ok-leg-row').dispatchEvent(new MouseEvent('mouseenter'))")
+                hl = json.loads(cdp.js("JSON.stringify({row: document.querySelector('#sm-leg .ok-leg-row').getAttribute('data-edge'), line: (document.querySelector('#sm-map .ok-lgrp.hl') || {getAttribute: function () { return null; }}).getAttribute('data-edge'), pop: !document.getElementById('sm-pop').hidden})"))
+                self.assertEqual((hl["line"], hl["pop"]), (hl["row"], True), hl)
+                cdp.js("document.querySelector('#sm-leg .ok-leg-row').dispatchEvent(new MouseEvent('mouseleave'))")
                 cdp.js("document.querySelector('#sm-map .ok-node[data-node]:not([data-node=\"?\"])').dispatchEvent(new MouseEvent('click', {bubbles: true}))")
                 self.assertTrue(cdp.wait_js("!!document.querySelector('#sm-map .ok-node.sel')", timeout=10))
                 cdp.js("new Promise(function (r) { setTimeout(r, 400); })")

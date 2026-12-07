@@ -2266,9 +2266,10 @@ PUT BACK | esx02.corp.example.mil | installed, but after 300 s port 443 does not
 2. **The credentials**: *VMware vCenter* (reads the hosts, starts and stops the SSH service - `Host.Config.Settings`;
    reconnects the host - `Host.Config.Connection`; reads and adds trusted roots - CAAdmins or Certificate Management), a
    **Machine** credential with the ESXi local administrator (`root`) and its password or SSH key - the same account on
-   every host of a run; *Windows file share* when the share is SMB. Lockdown mode: add that account to the hosts'
-   Exception Users, or answer **Turn lockdown off for the run?** `true` (1.159.3, normal lockdown only) - otherwise the job
-   refuses a host in lockdown (or whose lockdown state vCenter does not report) and changes nothing. The vCenter account also reads the hosts' UUID (`hardware.systemInfo.uuid`, any
+   every host of a run; *Windows file share* when the share is SMB. Lockdown mode: answer **Turn lockdown off for the run?**
+   `true` (1.159.3, normal lockdown only), or set Lockdown Mode to Disabled in vCenter for the run - otherwise the job
+   refuses a host in lockdown (or whose lockdown state vCenter does not report) and changes nothing. The hosts' Exception
+   Users are not read: an account on that list is refused all the same. The vCenter account also reads the hosts' UUID (`hardware.systemInfo.uuid`, any
    read-only role) - the SSH steps check it on the host first.
 3. **The templates and the workflow**: run **AAP - set up job templates** with
    `aap_templates_only: ["VMware - ESXi CSR over SSH", "VMware - ESXi certificate install over SSH - check", "VMware - ESXi certificate install over SSH - approved", "ESXi certificate install over SSH, with an approval"]`
@@ -2320,7 +2321,7 @@ PUT BACK | esx02.corp.example.mil | installed, but after 300 s port 443 does not
 
 | Code | Meaning | One-line fix |
 |---|---|---|
-| `SA-VMCERT-25` | The host is in lockdown mode (normal or strict), or vCenter did not report its lockdown state (refused either way, whatever `vmware_esxi_ssh_manage`) | Add the Machine credential's account to the host's Exception Users, or answer **Turn lockdown off for the run?** `true` (normal lockdown only; strict is never changed). No such question on the survey: run **AAP - set up job templates** with `aap_templates_only` naming the template (1.159.3) |
+| `SA-VMCERT-25` | The host is in lockdown mode (normal or strict), or vCenter did not report its lockdown state (refused either way, whatever `vmware_esxi_ssh_manage`) | Answer **Turn lockdown off for the run?** `true` (normal lockdown only; strict is never changed), or set Lockdown Mode to Disabled in vCenter for the run (strict: only that). The Exception Users list is not read: adding the account there does not help. No such question on the survey: run **AAP - set up job templates** with `aap_templates_only` naming the template (1.159.3) |
 | `SA-VMCERT-34` | Lockdown could not be turned off for the run, or was NOT put back to normal at the end (the change did not hold when read back) | Put it back by hand at once: vSphere Client > the host > Configure > System > Security Profile > Lockdown Mode > Edit > Normal; give the VMware vCenter account Host.Config.Settings |
 | `SA-VMCERT-35` | A setting is not in the form the job needs - checked before anything is changed: `vmware_cert_csr_fields` is not a mapping (e.g. a string `O=Example`), or a `vmware_cert_install_host_tls_map` entry has a port that is not a whole number 1-65535 (e.g. `port: https`) | Correct it in the survey or the Variables (`vmware_cert_csr_fields: {organization: Example Org, country: US}`; `vmware_cert_install_host_tls_map: {esx01.corp.example.mil: {host: 192.0.2.10, port: 443}}`) and run again |
 | `SA-VMCERT-36` | Lockdown left off by an earlier run (it died before its end put lockdown back) was put back to normal at the start of this run, from its record on the share (`lockdown-restore/`) | Nothing to do for the host; look at why that run died (its AAP job number is on the line) |

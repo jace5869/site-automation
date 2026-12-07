@@ -1410,8 +1410,8 @@ def api(resp, timings, cfg):
             if scode == 200:
                 slim_txt = "with page_size=1: HTTP 200 in %.1f s, %s" % (ssecs, kb(ssize))
                 if st == "FAIL" and ssecs <= cfg["api_slow_s"]:
-                    # 1.159.4: one host answers in time - the API works and jobs are not affected (a job reads its
-                    # inventory another way); only the UI's Hosts tab (100 at a time) is slow or times out: WARN
+                    # 1.159.4: one host answers in time - the API works; the 100-host page (the UI's Hosts tab) is slow or
+                    # fails. A job reads its inventory another way: WARN, not FAIL
                     st = "WARN"
                 hint = ("One host is fast and 100 are slow = each host costs time: its variables (the db row's sizes) or its "
                         "job history (the db row's job host summaries - the Hosts list shows each host's recent jobs). The "
@@ -1419,7 +1419,8 @@ def api(resp, timings, cfg):
                         if ssecs * 3 < secs else "One host is as slow as 100 = the request itself is slow, not its hosts: "
                         "the controller (the logs and containers rows: HARAKIRI, memory) or the database (the db rows).")
                 if st == "WARN":
-                    hint = "Jobs are not affected (they read the inventory another way); the UI's Hosts tab is slow. " + hint
+                    hint = ("One host answers in time, so the API works; the 100-host page the UI's Hosts tab asks for is slow or fails "
+                            "(jobs read the inventory another way - not timed here). " + hint)
             else:
                 slim_txt = "with page_size=1: HTTP %s in %.1f s" % (scode or "none", ssecs)
                 hint = ("Even one host fails: the request itself is slow, not its hosts - the controller (HARAKIRI, memory) or "

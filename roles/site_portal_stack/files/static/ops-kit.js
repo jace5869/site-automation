@@ -314,7 +314,7 @@
           '<text class="nsub" x="' + p.cx + '" y="' + (p.cy + 12) + '" text-anchor="middle">' + K.esc(name === "?" ? (o.unknownSub || "") : cfg.sub ? cfg.sub : (cfg.site || o.nodeWord || "")) + '</text></g>';
       });
     });
-    var lines = "", placed = [], hidden = [], maxN = 1;
+    var lines = "", placed = [], hidden = [], maxN = 1, legRows = [];
     o.edges.forEach(function (e) { maxN = Math.max(maxN, e.n || 1); });
     var edges = o.edges.slice().sort(function (a, b) { var A = left.nodes[a.src] || left.nodes["?"], B = left.nodes[b.src] || left.nodes["?"]; return (A ? A.cy : 0) - (B ? B.cy : 0) || ((right.nodes[a.dst] || {cy: 0}).cy - (right.nodes[b.dst] || {cy: 0}).cy); });
     var fits = function (box) { return box[1] >= 0 && box[3] <= H && !placed.some(function (p) { return box[0] < p[2] + 4 && p[0] < box[2] + 4 && box[1] < p[3] + 4 && p[1] < box[3] + 4; }); };
@@ -325,6 +325,15 @@
       var d = "M" + x1.toFixed(1) + " " + y1.toFixed(1) + " C" + mx.toFixed(1) + " " + y1.toFixed(1) + " " + mx.toFixed(1) + " " + y2.toFixed(1) + " " + x2.toFixed(1) + " " + y2.toFixed(1);
       var sw = (2 + 6 * ((e.n || 1) / maxN)).toFixed(1);
       var txt = e.label || (e.n + (e.critical ? " · " + e.critical + " failed" : e.warning ? " · " + e.warning + " warn" : e.unknown === e.n ? " · not read" : " · ok") + (e.transferring ? " · " + e.transferring + "⇄" : ""));
+      var fade = focus && !inFocus(e.src) && !inFocus(e.dst);
+      if (o.legend) {
+        // 1.159.4: the count pills in a legend under the map (o.legend), not on the lines - lines and rows match on hover
+        legRows.push('<button type="button" class="ok-leg-row ' + K.esc(e.worst) + (fade ? " fade" : "") + '" data-edge="' + K.esc(e.id) + '" title="' + K.esc(e.src + " → " + e.dst + " · " + txt + " · hover to find its line · click to pin its list") + '">' +
+          '<i class="ok-leg-sw ' + K.esc(e.worst) + '"></i><span class="ok-leg-nm">' + K.esc(e.src + " → " + e.dst) + '</span>' + K.chip(e.worst, txt) + '</button>');
+        lines += '<g class="ok-lgrp' + (fade ? " fade" : "") + '" data-edge="' + K.esc(e.id) + '" tabindex="0" role="button" aria-label="' + K.esc(e.src + " to " + e.dst + ": " + txt) + '"><title>' + K.esc(e.src + " → " + e.dst + " · " + txt + " · click to pin its list") + '</title>' +
+          '<path class="ok-ln ' + K.esc(e.worst) + '" d="' + d + '" marker-end="url(#ok-ar-' + K.esc(e.worst) + '-' + gid + ')" data-sw="' + sw + '"/>' + (e.transferring ? '<path class="ok-flow" d="' + d + '"/>' : "") + '<path class="ok-ln-hit" d="' + d + '"/></g>';
+        return;
+      }
       var tw = Math.min(lane - 8, txt.length * 6.6 + 14), by = (y1 + y2) / 2, step = 0, box = [mx - tw / 2, by - BADGE_H / 2, mx + tw / 2, by + BADGE_H / 2], ok = fits(box);
       while (!ok && step < 40) { step += 1; var yy = by + (step % 2 ? 1 : -1) * Math.ceil(step / 2) * BADGE_STEP; box = [mx - tw / 2, yy - BADGE_H / 2, mx + tw / 2, yy + BADGE_H / 2]; ok = fits(box); }
       if (ok) { placed.push(box); } else { hidden.push(e.src + " → " + e.dst + ": " + txt); }
@@ -337,11 +346,16 @@
     svg.setAttribute("height", H);
     svg.innerHTML = s + lines;
     svg.classList.toggle("focus", !!focus);
+    if (o.legend) { o.legend.innerHTML = legRows.join(""); o.legend.hidden = !legRows.length; }
     Array.prototype.forEach.call(svg.querySelectorAll(".ok-ln[data-sw]"), function (p) { p.style.strokeWidth = p.getAttribute("data-sw") + "px"; });
     var api = {pinned: false, hiddenLabels: hidden};
     api.highlight = function (edge) {
       svg.classList.toggle("dim", !!edge);
       Array.prototype.forEach.call(svg.querySelectorAll(".ok-lgrp"), function (g) { g.classList.toggle("hl", g.getAttribute("data-edge") === edge); });
+      if (o.legend) {
+        o.legend.classList.toggle("dim", !!edge);
+        Array.prototype.forEach.call(o.legend.querySelectorAll(".ok-leg-row"), function (r) { r.classList.toggle("hl", r.getAttribute("data-edge") === edge); });
+      }
     };
     api.hidePop = function () { if (pop) { pop.hidden = true; } api.pinned = false; };
     api.showPop = function (g) {
@@ -349,13 +363,16 @@
       var edge = g.getAttribute("data-edge"), e = o.edges.filter(function (x) { return x.id === edge; })[0];
       pop.innerHTML = o.popHtml(e, api.pinned);
       pop.hidden = false;
-      var box = svg.parentNode.getBoundingClientRect(), lb = g.querySelector(".ok-lbl rect").getBoundingClientRect();
-      var x = lb.left - box.left + lb.width / 2 - pop.offsetWidth / 2, y = lb.bottom - box.top + 6;
+      // under the line's badge, a legend row, or the middle of the line (a legend map has no badge)
+      var anc = g.querySelector(".ok-lbl rect") || (g.classList.contains("ok-leg-row") ? g : null), mid = !anc;
+      var box = svg.parentNode.getBoundingClientRect(), lb = (anc || g.querySelector(".ok-ln-hit") || g).getBoundingClientRect();
+      var x = lb.left - box.left + lb.width / 2 - pop.offsetWidth / 2, y = (mid ? lb.top + lb.height / 2 : lb.bottom) - box.top + 6;
       x = Math.max(4, Math.min(x, box.width - pop.offsetWidth - 4));
-      if (y + pop.offsetHeight > box.height + 140) { y = Math.max(4, lb.top - box.top - pop.offsetHeight - 6); }
+      if (y + pop.offsetHeight > box.height + 140 || (anc && anc.classList && anc.classList.contains("ok-leg-row"))) { y = Math.max(4, (mid ? lb.top + lb.height / 2 : lb.top) - box.top - pop.offsetHeight - 6); }
       pop.style.left = x + "px"; pop.style.top = y + "px";
     };
-    Array.prototype.forEach.call(svg.querySelectorAll(".ok-lgrp"), function (g) {
+    var groups = Array.prototype.slice.call(svg.querySelectorAll(".ok-lgrp")).concat(o.legend ? Array.prototype.slice.call(o.legend.querySelectorAll(".ok-leg-row")) : []);
+    groups.forEach(function (g) {
       g.addEventListener("mouseenter", function () { api.highlight(g.getAttribute("data-edge")); if (o.onHover) { o.onHover(g.getAttribute("data-edge")); } api.showPop(g); });
       g.addEventListener("mouseleave", function () { if (!api.pinned) { api.hidePop(); api.highlight(null); if (o.onHover) { o.onHover(null); } } });
       g.addEventListener("click", function () { api.pinned = true; api.showPop(g); api.highlight(g.getAttribute("data-edge")); if (o.onHover) { o.onHover(g.getAttribute("data-edge")); } });

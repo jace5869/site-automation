@@ -81,9 +81,9 @@
       '<span class="ok-live" id="sm-live" title="Read from ONTAP live - the VI & NetApp dashboard\'s reads; the page asks again every ' + REFRESH + ' s"><b></b><span id="sm-live-t">reading…</span></span>' +
       '<button type="button" class="ok-btn" id="sm-mot" aria-pressed="true" title="Moving dashes and stripes show transfers; off with the system\'s reduced-motion setting">▶ Motion on</button></div>' +
       '<div class="ok-tiles" id="sm-tiles" role="group" aria-label="Summary - click a tile to filter"></div>' +
-      '<div class="ok-card" id="sm-mapcard"><div class="ok-card-hd"><h2>Clusters and sites</h2><span class="ok-hint">source → destination lines: count · worst state · hover a row or a line to match them · click a line to pin its list · click a cluster to focus its transfers (again: all)</span>' +
+      '<div class="ok-card" id="sm-mapcard"><div class="ok-card-hd"><h2>Clusters and sites</h2><span class="ok-hint">source → destination lines · count and worst state in the legend under the map · hover a legend row, a table row or a line to match them · click one to pin its list · click a cluster to focus its transfers (again: all)</span>' +
       '<span class="ok-legend"><span><i class="ok-sw ok"></i>healthy</span><span><i class="ok-sw warn"></i>warning</span><span><i class="ok-sw crit"></i>failed</span><span><i class="ok-sw unk"></i>not read</span><span><i class="ok-sw flow"></i>transferring</span></span></div>' +
-      '<div class="ok-mapbox"><svg class="ok-map" id="sm-map" role="img" aria-label="Clusters with SnapMirror lines"></svg><div class="ok-pop" id="sm-pop" hidden></div></div>' +
+      '<div class="ok-mapbox"><svg class="ok-map" id="sm-map" role="img" aria-label="Clusters with SnapMirror lines"></svg><div class="ok-flow-legend" id="sm-leg" role="group" aria-label="Lines: count and worst state"></div><div class="ok-pop" id="sm-pop" hidden></div></div>' +
       '<div class="sm-mstat" id="sm-mstat"></div></div>' +
       '<div class="ok-card"><div class="ok-bar">' +
       '<input class="ok-search" id="sm-q" type="search" placeholder="Search volume, SVM, cluster, site, policy, reason…" aria-label="Search relationships">' +
@@ -179,7 +179,7 @@
     var svg = document.getElementById("sm-map"), pop = document.getElementById("sm-pop");
     map = K.flowMap(svg, pop, {
       nodes: S.doc.clusters.map(function (c) { return c.read === false ? {name: c.name, site: c.site, sub: "not read", cls: "unread"} : c.retained ? {name: c.name, site: c.site, sub: "read failed · last snapshot", cls: "db stale"} : c; }),
-      edges: S.doc.edges, selected: S.sys, nodeWord: "cluster", unknownLabel: "Destination not read", unknownSub: "destination", unknownTitle: "destination cluster not read",
+      edges: S.doc.edges, selected: S.sys, legend: document.getElementById("sm-leg"), nodeWord: "cluster", unknownLabel: "Destination not read", unknownSub: "destination", unknownTitle: "destination cluster not read",
       onPick: function (c) { S.sys = S.sys === c ? "all" : c; render(); },
       onHover: function (edge) { if (cross) { cross.fromMap(edge); } },
       popHtml: function (e, pinned) {
@@ -190,7 +190,7 @@
               '<span class="m">' + esc(r.state || "state ?") + ' · ' + esc(r.transferring ? "transferring" : (r.status || "idle")) + ' · lag ' + esc(fmt.dur(r.lag)) + '</span></span>' +
               (r.dst_vol ? '<a class="ok-pill src" href="' + esc(volLink(r.dst_svm, r.dst_vol)) + '" title="Open the destination volume on the VI &amp; NetApp page (information)">Volume ↗</a>' : "<span></span>") + '</li>';
           }).join("") + (list.length > 200 ? '<li><span></span><span class="m">… ' + (list.length - 200) + " more: filter the table by this system</span><span></span></li>" : "") +
-          '</ul><div class="ft">' + (pinned ? "Pinned · × to close" : "Click the line to pin this list") + '</div>';
+          '</ul><div class="ft">' + (pinned ? "Pinned · × to close" : "Click the line or its legend row to pin this list") + '</div>';
       }
     });
     cross = K.crossHighlight(document.getElementById("sm-t"), map);
