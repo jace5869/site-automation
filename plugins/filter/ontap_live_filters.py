@@ -222,30 +222,21 @@ def _sm_src_row(r, cli, c):
             "seen": "source"}
 
 
-SM_RANK = {"critical": 0, "warning": 1, "unknown": 2}
-
-
-def _sm_worse(x):
-    return SM_RANK.get(x["st"], 3), x.get("healthy") is not False
-
-
 def _sm_answer(cluster, rest):
     data = cluster.get("data") or {}
     keys = (rest + "_cli", rest)
     # Keep known records, prefer a complete list, and break ties in favor of the CLI fields.
     available = [k for k in keys if data.get(k) is not None and (not data[k].get("error") or _recs(cluster, k))]
     if not available:
-        return [], _err(cluster, keys) or ["%s: %s not read" % (cluster["_name"], rest)]
+        return [], False, _err(cluster, keys) or ["%s: %s not read" % (cluster["_name"], rest)]
     # A later page can fail after earlier pages returned valid records.
     key = min(available, key=lambda k: (not bool(_recs(cluster, k)), bool(data[k].get("error") or data[k].get("truncated"))))
-    partial = [k for k in available if _recs(cluster, k) and (data[k].get("error") or data[k].get("truncated"))]
-    # Both lists partial: keep both (each with its own fields); the caller keeps the worse row of a relationship.
-    picked = partial if len(partial) > 1 and key in partial else [key]
-    issues = _err(cluster, picked)
-    for k in picked:
-        if data[k].get("truncated"):
-            issues.append("%s: %s list incomplete: %d+ relationships" % (cluster["_name"], k, len(_recs(cluster, k))))
-    return [(r, k == keys[0]) for k in picked for r in _recs(cluster, k)], issues
+    # One list only (rows are never merged across the two): a partial pick is said, so the run shows incomplete.
+    records = _recs(cluster, key)
+    issues = _err(cluster, [key])
+    if data[key].get("truncated"):
+        issues.append("%s: %s list incomplete: %d+ relationships" % (cluster["_name"], key, len(records)))
+    return records, key == keys[0], issues
 
 
 def _snapmirror_read(cluster):
@@ -263,29 +254,18 @@ def _snapmirror(up, o):
     lw, lc = float(o.get("lag_warn_hours", 24)) * 3600, float(o.get("lag_crit_hours", 48)) * 3600
     rows, errs, src_rows = [], [], []
     for c in up:
-        recs, issues = _sm_answer(c, "snapmirror")
+        recs, cli, issues = _sm_answer(c, "snapmirror")
         errs.extend(issues)
         scheds = dict((s.get("name"), period_seconds(s)) for s in _recs(c, "schedules"))
-        mine, both = {}, len(set(cli for _, cli in recs)) > 1
-        for i, (r, cli) in enumerate(recs):
-            x = _sm_row(r, bool(cli), c, scheds, lw, lc)
-            k = (_norm_path(x["src"]), _norm_path(x["dst"])) if both else i
-            # the worse row wins; on a tie an explicit "unhealthy" beats a lag (the portal judges lag with its own limits)
-            if k not in mine or _sm_worse(x) < _sm_worse(mine[k]):
-                mine[k] = x
-        rows.extend(mine.values())
+        for r in recs:
+            rows.append(_sm_row(r, bool(cli), c, scheds, lw, lc))
         # 1.157.0: the source side (list-destinations) - only what no destination cluster showed
-        sources, issues = _sm_answer(c, "snapmirror_src")
+        sources, scli, issues = _sm_answer(c, "snapmirror_src")
         if issues:
             errs.append("%s: source-only relationships may be missing" % c["_name"])
             errs.extend(issues)
-        theirs, sboth = {}, len(set(scli for _, scli in sources)) > 1
-        for i, (r, scli) in enumerate(sources):
-            x = _sm_src_row(r, bool(scli), c)
-            k = (_norm_path(x["src"]), _norm_path(x["dst"])) if sboth else i
-            if k not in theirs or (x["dst_cluster"] and not theirs[k]["dst_cluster"]):   # one row, the one naming its destination
-                theirs[k] = x
-        src_rows.extend(theirs.values())
+        for r in sources:
+            src_rows.append(_sm_src_row(r, bool(scli), c))
     destinations = {}
     seen = set()
     for x in rows:

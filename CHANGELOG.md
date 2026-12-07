@@ -6,6 +6,7 @@
 - The refresh job saves the collected relationships up to 12 MiB per list, with problems first. The job output and history banner report any cut. The day strip reads small saved summaries. Earlier snapshots kept up to 50. SnapMirror parts have their own retention window, so volume and aggregate retention stays at its configured duration.
 - History preserves known source clusters, accepts complete REST fallback reads, and flags missing source lists. Saved relationships use portal lag limits. UTC and Z work in the selector, and failed live refreshes show the last read’s age.
 - Tests cover oversized runs, summary-only reads, fallback and failure handling, pruning across both windows, saved-run reads and access checks, live and saved row parity, and browser navigation at 800 and 1280 pixels in both themes.
+- **Known limit:** when a cluster's CLI and REST SnapMirror lists both stop part way, one of them is shown (not merged) and the run is marked incomplete.
 - **To set up:** keep **NetApp - refresh volume list** on its 30-minute schedule and run **Site portal - deploy**. Optionally set `ontap_live_db_snapmirror_days` (default 14, zero disables extended retention). The longer history fills from this update onward. Previous releases kept only 48 hours by default.
 
 ## 1.159.4 — 2026-12-07
