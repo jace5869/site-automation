@@ -225,6 +225,10 @@ def _sm_src_row(r, cli, c):
 SM_RANK = {"critical": 0, "warning": 1, "unknown": 2}
 
 
+def _sm_worse(x):
+    return SM_RANK.get(x["st"], 3), x.get("healthy") is not False
+
+
 def _sm_answer(cluster, rest):
     data = cluster.get("data") or {}
     keys = (rest + "_cli", rest)
@@ -266,7 +270,8 @@ def _snapmirror(up, o):
         for i, (r, cli) in enumerate(recs):
             x = _sm_row(r, bool(cli), c, scheds, lw, lc)
             k = (_norm_path(x["src"]), _norm_path(x["dst"])) if both else i
-            if k not in mine or SM_RANK.get(x["st"], 3) < SM_RANK.get(mine[k]["st"], 3):
+            # the worse row wins; on a tie an explicit "unhealthy" beats a lag (the portal judges lag with its own limits)
+            if k not in mine or _sm_worse(x) < _sm_worse(mine[k]):
                 mine[k] = x
         rows.extend(mine.values())
         # 1.157.0: the source side (list-destinations) - only what no destination cluster showed
@@ -274,8 +279,13 @@ def _snapmirror(up, o):
         if issues:
             errs.append("%s: source-only relationships may be missing" % c["_name"])
             errs.extend(issues)
-        for r, scli in sources:
-            src_rows.append(_sm_src_row(r, bool(scli), c))
+        theirs, sboth = {}, len(set(scli for _, scli in sources)) > 1
+        for i, (r, scli) in enumerate(sources):
+            x = _sm_src_row(r, bool(scli), c)
+            k = (_norm_path(x["src"]), _norm_path(x["dst"])) if sboth else i
+            if k not in theirs or (x["dst_cluster"] and not theirs[k]["dst_cluster"]):   # one row, the one naming its destination
+                theirs[k] = x
+        src_rows.extend(theirs.values())
     destinations = {}
     seen = set()
     for x in rows:

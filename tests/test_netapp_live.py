@@ -468,6 +468,26 @@ class Writer(unittest.TestCase):
             self.assertEqual([(r["src"], r["st"]) for r in part["rows"]], [("a:v", "critical")])
             self.assertTrue(part["counts"]["incomplete"])
 
+    def test_two_partial_lists_tie_keeps_the_unhealthy_row_and_counts_a_source_once(self):
+        cli = {"source_path": "a:v", "destination_path": "b:v", "healthy": "true", "lag_time": "PT60H"}
+        rest = {"source": {"path": "a:v"}, "destination": {"path": "b:v"}, "healthy": False}
+        for first in ("cli", "rest"):
+            data = {"snapmirror_cli": {"records": [cli], "error": "page two failed"},
+                    "snapmirror": {"records": [rest], "truncated": True}, "snapmirror_src": {"records": []}}
+            if first == "rest":
+                data = dict(reversed(list(data.items())))
+            row, = lf._snapmirror([{"_name": "SITEA", "data": data}], {})["rows"]
+            self.assertIs(row["healthy"], False)
+        src_cli = {"source_path": "a:w", "destination_path": "b:w"}
+        src_rest = {"source": {"path": "a:w", "cluster": {"name": "SITEA"}}, "destination": {"path": "b:w", "cluster": {"name": "SITEB"}}}
+        for first in ("cli", "rest"):
+            data = {"snapmirror_cli": {"records": []}, "snapmirror_src_cli": {"records": [src_cli], "error": "page two failed"},
+                    "snapmirror_src": {"records": [src_rest], "truncated": True}}
+            if first == "rest":
+                data = dict(reversed(list(data.items())))
+            part = lf._snapmirror([{"_name": "SITEA", "data": data}], {})
+            self.assertEqual((part["counts"]["source_only"], part["rows"][0]["dst_cluster"]), (1, "SITEB"))
+
     def test_ambiguous_source_in_either_order(self):
         paths = {"source_path": "a:v", "destination_path": "b:v"}
         dest = {"_name": "SITED", "data": {"snapmirror_cli": {"records": [paths]}, "snapmirror_src_cli": {"records": []}}}
